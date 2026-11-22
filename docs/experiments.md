@@ -387,4 +387,79 @@ Isolating the network failure with `python3 -m http.server` in the uv image:
 
 ## 6. Job + service
 
-Not run yet.
+**Result: works, on a per-job network.** A job container reached the Spanner
+emulator by name in 0.53 s, both under gVisor with its own network stack
+(`network=sandbox`), when the two share a user-defined Podman network.
+Podman pods don't work with gVisor at all.
+
+### Setup (2026-11-22)
+
+- Service: the emulator image from experiment 5. Job: the uv image from
+  experiment 4, running a Python loop that polls
+  `GET http://<service>:9020/v1/projects/p/instances` every 100 ms for up to
+  30 s.
+- Both containers under
+  `podman --runtime …/runsc --runtime-flag ignore-cgroups --runtime-flag network=<mode>`.
+- Three wirings tried:
+  1. a user-defined network (`podman network create exp6net`), job reaches
+     the service by container name;
+  2. a Podman pod, job reaches the service on `localhost`, `network=sandbox`;
+  3. the same pod with `network=host`.
+
+### Raw results
+
+| Wiring | Result |
+|---|---|
+| User network, `network=sandbox` | `200` after 0.53 s |
+| Pod, infra container under crun | never ran: the gVisor-only flag `--ignore-cgroups` was passed to crun (`unrecognized option`) — a setup error on my side |
+| Pod, infra container under runsc, `network=sandbox` | `FetchSpec failed: reading spec: joining UTS namespace "/proc/…/ns/uts" is not supported` |
+| Pod, infra container under runsc, `network=host` | same error |
+
+### What we learned
+
+- **Job-to-service networking works with gVisor's own network stack** on a
+  user-defined network. That keeps the stronger isolation that experiment 5's
+  `network=host` gave up. It also fits the loopback hypothesis from
+  experiment 5 (traffic arriving on a real interface gets through; traffic
+  forwarded onto loopback didn't), but doesn't prove it.
+- **Podman pods are out with `runsc`.** gVisor can't join another container's
+  UTS namespace, so the "everything on localhost" model of a pod isn't
+  available. Services are reached by name, which is what Compose does anyway.
+- **Not tested here:** what else a job on that network can reach (the LAN,
+  smaug's host ports, other jobs' networks). That's the job network policy
+  ("internet yes, private ranges no") and needs its own experiment.
+
+### What it changes
+
+- One user-defined network per job, created and destroyed by the runner, with
+  services reached by their Compose names. Jobs are then isolated from each
+  other by network as well as by sandbox.
+- "One gVisor sandbox per job holding several containers" (the pod model) is
+  off the table with Podman. A sandbox per container on a shared per-job
+  network replaces it; experiment 5's memory overhead then applies per
+  container, not per job, which makes measuring it properly more urgent.
+
+## Round 1 summary
+
+| # | Question | Answer |
+|---|---|---|
+| 1 | Transport | Yes: certificate SSH over tailcat, ~50 ms per command on the LAN |
+| 2 | Sandbox | Yes, rootless, but with no cgroups, so no CPU or memory limits |
+| 3 | Snapshot | Yes, exact and kilobytes per job; Git LFS needs design work |
+| 4 | Real suite | Yes; gVisor adds ~15% to test time; `.venv` setup dominates short jobs |
+| 5 | One service | Yes, ~1.2 s to usable; published ports need `network=host`; ~410 MiB per sandbox (unexplained) |
+| 6 | Job + service | Yes, on a per-job network with gVisor's own stack; pods unsupported |
+
+Open items this round surfaced, most important first:
+
+1. **cgroups for rootless runners** (experiment 2): without them a job can
+   exhaust the owner's machine.
+2. **gVisor memory per sandbox** (experiments 5 and 6): measure properly; it
+   decides how many jobs a runner can hold.
+3. **Job network policy** (experiment 6): verify a job can't reach the LAN,
+   the host or other jobs.
+4. **Git LFS** (experiment 3): detect it and fail visibly until content can
+   be supplied.
+5. **Warm per-repo environments** (experiment 4).
+6. **Relayed and off-LAN tailcat paths** (experiment 1).
+7. **macOS (`apple/container`) and Bazzite** hosts: round 2.
