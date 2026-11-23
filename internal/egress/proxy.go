@@ -69,7 +69,9 @@ type Proxy struct {
 	// cannot stall admission of new connections.
 	logMu sync.Mutex
 	// drains bounds the refusals that linger to drain the client's request.
-	// Refusals beyond it are answered and closed at once.
+	// Refusals beyond it are answered and closed at once, so a client still
+	// sending may get a reset in place of the response. A job that keeps the
+	// slots full degrades other refusals that way; it gains no access.
 	drains chan struct{}
 }
 

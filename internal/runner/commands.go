@@ -229,6 +229,8 @@ func (r *Runner) cmdReceivePack(ctx context.Context, s sshsrv.Session) error {
 const newRepoPrefix = ".new-"
 
 // removeUnfinishedRepos deletes repos a crashed runner left half-made.
+// Reconcile calls it before the runner serves any push; repoMu keeps it from
+// removing the temp repo of an ensureRepo in flight should that ever change.
 func (r *Runner) removeUnfinishedRepos() {
 	r.repoMu.Lock()
 	defer r.repoMu.Unlock()
