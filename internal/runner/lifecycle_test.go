@@ -218,6 +218,12 @@ func TestJobThatChangesItsWorkspaceStillEnds(t *testing.T) {
 				t.Fatal(err)
 			}
 		},
+		// The runner, as owner, can't even open it for reading.
+		"chmod 000": func(t *testing.T, ws string) {
+			if err := os.Chmod(ws, 0); err != nil {
+				t.Fatal(err)
+			}
+		},
 		"chgrp": func(t *testing.T, ws string) {
 			fi, err := os.Stat(ws)
 			if err != nil {

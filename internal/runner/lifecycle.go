@@ -585,46 +585,29 @@ func (r *Runner) stopOnce(runID string) error {
 // permission on the directory itself, and the helper has that only through
 // the staging root's group (allmyram-stage on an installed host, which only
 // the runner and the helper are in). The helper can't restore it: it is neither the
-// directory's owner nor privileged. The runner is the owner. It opens the
-// directory without following symlinks (the entry is in the helper's root,
-// which the runner and jobs can't change). It reports whether it changed
-// anything.
+// directory's owner nor privileged. The runner is the owner. The
+// directory is reached without following symlinks (the entry is in the
+// helper's root, which the runner and jobs can't change), and without
+// needing read permission on it, which a job can take away too. It reports
+// whether it changed anything.
 func (r *Runner) restoreWorkspaceAccess(runID string) (bool, error) {
 	if r.cfg.WorkspaceRoot == "" {
 		return false, nil
-	}
-	f, err := os.OpenFile(filepath.Join(r.cfg.WorkspaceRoot, runID), os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
-	if errors.Is(err, fs.ErrNotExist) {
-		return false, nil // already moved back, or never moved
-	}
-	if err != nil {
-		return false, err
-	}
-	defer f.Close()
-	fi, err := f.Stat()
-	if err != nil {
-		return false, err
 	}
 	staging, err := os.Stat(r.cfg.StagingRoot)
 	if err != nil {
 		return false, err
 	}
-	changed := false
-	if gid := staging.Sys().(*syscall.Stat_t).Gid; fi.Sys().(*syscall.Stat_t).Gid != gid {
-		if err := f.Chown(-1, int(gid)); err != nil {
-			return false, err
-		}
-		changed = true
+	changed, err := restoreDirAccess(filepath.Join(r.cfg.WorkspaceRoot, runID), staging.Sys().(*syscall.Stat_t).Gid)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil // already moved back, or never moved
 	}
-	const want = os.ModeSetgid | 0o770
-	if fi.Mode()&(os.ModeSetgid|os.ModePerm) != want || changed {
-		if err := f.Chmod(want); err != nil {
-			return changed, err
-		}
-		changed = true
-	}
-	return changed, nil
+	return changed, err
 }
+
+// workspaceDirMode is what a workspace's top directory must have for the
+// helper to move it: group write, and setgid so entries keep the group.
+const workspaceDirMode = 0o2770
 
 // cleanup removes an ended run's staged workspace and forgets its pod.
 func (r *Runner) cleanup(runID, podIP string) {
