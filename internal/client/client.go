@@ -617,10 +617,17 @@ func (c *Client) Run(ctx context.Context, req RunRequest, stdout, stderr io.Writ
 		fmt.Fprintf(stderr, "allmyram: interrupted; waiting for runner %q to answer the submit, so the run can be cancelled (interrupt again to stop waiting)\n", c.name)
 	})
 	var runID string
+	var refused error // the last attempt's refusal, if it was refused
 	err = f.retry(submitCtx, func() error {
 		// The same idempotency key every time: a submit whose reply was lost
 		// returns the run it started rather than starting another.
 		out, err := c.call(submitCtx, "submit", bytes.NewReader(submit))
+		var r refusalError
+		if errors.As(err, &r) {
+			refused = err
+		} else {
+			refused = nil // only the last answer counts
+		}
 		if err != nil {
 			return err
 		}
@@ -635,6 +642,11 @@ func (c *Client) Run(ctx context.Context, req RunRequest, stdout, stderr io.Writ
 		return nil
 	})
 	stopNotice() // the notice is about the submit, which is over
+	if err != nil && ctx.Err() != nil && !isPermanent(err) && refused != nil {
+		// The runner answered with a refusal, so no run is going.
+		fmt.Fprintf(stderr, "allmyram: interrupted; runner %q refused the run: %v\n", c.name, refused)
+		return ExitFailed
+	}
 	if err != nil && ctx.Err() != nil && !isPermanent(err) {
 		fmt.Fprintf(stderr, "allmyram: interrupted before runner %q answered the submit, so a run may have started there that this client can't name or cancel; it stops at its time limit, and the runner's log names it (journalctl -u allmyram-runner)\n", c.name)
 		return ExitRunnerLost

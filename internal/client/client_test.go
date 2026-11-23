@@ -1539,7 +1539,7 @@ func holdSubmits(g *rig) (entered chan struct{}, release chan struct{}) {
 
 // startInterruptibleRun starts a run with signals going through
 // NotifyInterrupts, as in the binary.
-func startInterruptibleRun(t *testing.T, g *rig, stderr *lockedBuffer) <-chan int {
+func startInterruptibleRun(t *testing.T, g *rig, stderr *lockedBuffer, tweaks ...func(*Client)) <-chan int {
 	t.Helper()
 	dir := workRepo(t, map[string]string{"a.txt": "a\n"})
 	g.writeLog(criLine("stdout", "F", "working"))
@@ -1548,6 +1548,9 @@ func startInterruptibleRun(t *testing.T, g *rig, stderr *lockedBuffer) <-chan in
 	t.Cleanup(intr.Stop)
 	c := g.client(runnerName)
 	c.AbortWaitOn(intr.Abort)
+	for _, tweak := range tweaks {
+		tweak(c)
+	}
 	code := make(chan int, 1)
 	go func() {
 		code <- c.Run(intr.Cancel, RunRequest{Dir: dir, Job: testJob(), Self: os.Args[0]}, io.Discard, stderr)
@@ -1628,5 +1631,39 @@ func TestInterruptWhileFollowingSaysNothingOfTheSubmit(t *testing.T) {
 	waitCode(t, code, 10*time.Second)
 	if strings.Contains(stderr.String(), "answer the submit") {
 		t.Errorf("stderr %q mentions the submit, which had long been answered", stderr.String())
+	}
+}
+
+// When the runner's last answer to the interrupted submit was a refusal,
+// no run is going: say what the runner said, not that a run may have
+// started. Here the second interrupt comes while the client waits to try
+// the refused submit again.
+func TestInterruptedSubmitThatWasRefused(t *testing.T) {
+	g := newRig(t)
+	entered, release := make(chan struct{}, 4), make(chan struct{})
+	refused := make(chan struct{})
+	g.wrapCommands = func(cmds map[string]sshsrv.Handler) {
+		cmds["submit"] = func(ctx context.Context, s sshsrv.Session) error {
+			entered <- struct{}{}
+			<-release
+			defer close(refused)
+			return errors.New("egress self-check has not passed")
+		}
+	}
+	g.mu.Lock()
+	r := g.r
+	g.mu.Unlock()
+	g.start(r)
+	var stderr lockedBuffer
+	code := startInterruptibleRun(t, g, &stderr, func(c *Client) { c.retryMin = 5 * time.Second })
+	<-entered
+	signalSelf(t, syscall.SIGINT)
+	close(release)
+	<-refused
+	time.Sleep(200 * time.Millisecond) // the refusal reaches the client, which waits to retry
+	signalSelf(t, syscall.SIGINT)
+	got := waitCode(t, code, 4*time.Second)
+	if got != ExitFailed || !strings.Contains(stderr.String(), "refused") || !strings.Contains(stderr.String(), "egress self-check has not passed") || strings.Contains(stderr.String(), "may have started") {
+		t.Errorf("exit %d, stderr %q; want 125 and the runner's refusal", got, stderr.String())
 	}
 }
