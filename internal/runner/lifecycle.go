@@ -322,6 +322,14 @@ func (r *Runner) checkSnapshot(ctx context.Context, repo, sha string) error {
 	if len(lfs) > 0 {
 		return fmt.Errorf("snapshot %s has Git LFS paths, which runners cannot fetch: %s", sha, strings.Join(lfs, ", "))
 	}
+	subs, err := submodulePaths(ctx, path, sha)
+	if err != nil {
+		r.log.Error("check snapshot for submodules", "repo", repo, "snapshot", sha, "err", err)
+		return fmt.Errorf("could not check snapshot %s for submodules", sha)
+	}
+	if len(subs) > 0 {
+		return fmt.Errorf("snapshot %s has submodules or embedded repos, whose content is not in the snapshot and which runners cannot fetch: %s", sha, strings.Join(subs, ", "))
+	}
 	return nil
 }
 

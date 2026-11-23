@@ -257,3 +257,56 @@ func TestWorkspaceLimits(t *testing.T) {
 		})
 	}
 }
+
+// The workspace is the snapshot's tree byte for byte: .gitattributes
+// export rules, which git archive applies, must not change it.
+func TestWorkspaceIgnoresExportAttributes(t *testing.T) {
+	g := newTestRig(t)
+	repo, snap := g.seed(map[string]string{
+		".gitattributes":  "tests export-ignore\nversion.txt export-subst\n",
+		"tests/a_test.sh": "echo test\n",
+		"version.txt":     "$Format:%H$\n",
+	})
+	runID := job.NewRunID()
+	ws, err := g.r.prepareWorkspace(context.Background(), g.r.repoPath(repo), snap, runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{"tests/a_test.sh": "echo test\n", "version.txt": "$Format:%H$\n"} {
+		got, err := os.ReadFile(filepath.Join(ws, name))
+		if err != nil || string(got) != want {
+			t.Errorf("%s: %q, %v; want %q as committed", name, got, err, want)
+		}
+	}
+}
+
+// A submodule (or an embedded repo, which git stores the same way) has no
+// content in the snapshot; running without it would be running a different
+// tree, so the submit is refused and names it.
+func TestSubmoduleRefused(t *testing.T) {
+	g := newTestRig(t)
+	dir, _ := workRepo(t, map[string]string{"a.txt": "a\n"})
+	_, innerSHA := workRepo(t, map[string]string{"b.txt": "b\n"})
+	testGit(t, dir, "update-index", "--add", "--cacheinfo", "160000,"+innerSHA+",vendor/lib")
+	testGit(t, dir, "-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-q", "-m", "submodule")
+	snap := testGit(t, dir, "rev-parse", "HEAD")
+	root := testGit(t, dir, "rev-list", "--max-parents=0", "HEAD")
+	if err := os.MkdirAll(g.cfg.RepoDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	testGit(t, dir, "clone", "-q", "--bare", dir, g.r.repoPath(root))
+
+	_, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: root, Snapshot: snap})
+	if err == nil || !strings.Contains(err.Error(), "vendor/lib") || !strings.Contains(err.Error(), "submodule") {
+		t.Fatalf("err %v, want a refusal naming the submodule vendor/lib", err)
+	}
+	if recs, _ := g.r.store.List(); len(recs) != 0 {
+		t.Errorf("records created: %+v", recs)
+	}
+	// Extraction refuses one too, should a snapshot get that far.
+	_, err = g.r.prepareWorkspace(context.Background(), g.r.repoPath(root), snap, job.NewRunID())
+	if err == nil || !strings.Contains(err.Error(), "vendor/lib") {
+		t.Errorf("prepareWorkspace err %v, want a refusal naming vendor/lib", err)
+	}
+	assertEmpty(t, g.cfg.StagingRoot)
+}
