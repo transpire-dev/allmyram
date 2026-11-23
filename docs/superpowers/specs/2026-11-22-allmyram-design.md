@@ -79,8 +79,11 @@ These would make allmyram a failure even if it worked:
 - **macOS sandbox is `apple/container`**, one VM per container (1.7.1
   tested, macOS 27.2.1, Apple Silicon).
 - **Runner hosts** in v1: smaug (Debian 13, x86-64, no GPU, 12 cores,
-  27 GiB, ZFS), the gaming desktop (Bazzite, x86-64, RTX 3080; untested),
-  Mac minis and laptops (Apple Silicon). Architectures are mixed, so jobs
+  27 GiB, ZFS); the gaming desktop as a CPU runner (Bazzite 45, x86-64,
+  32 threads, 62 GiB, SELinux enforcing, containerd 2.4; #15 passed); Mac
+  minis and laptops (Apple Silicon). GPU jobs are out of v1: the desktop's
+  NVIDIA driver (620.70.06) is newer than any gVisor GPU support
+  (620.51.03), and Bazzite's driver updates will keep outrunning gVisor. Architectures are mixed, so jobs
   carry their image's platform and runners advertise theirs.
 - **Single owner, single root key.**
 
@@ -393,8 +396,11 @@ coverage) in v1; agents need output and the exit code.
   `apple/container` VM (macOS) whose only reachable outside address is the
   runner's proxy. Not yet shown to work; one experiment per platform before
   the design depends on it.
-- **The Bazzite gaming desktop**: untested; SELinux, rpm-ostree, and gVisor's
-  GPU support (nvproxy) driver matching.
+- **SELinux denials on Bazzite** that don't break anything weren't checked
+  (#15: the audit log needs root).
+- **GPU jobs**: need gVisor to support the installed NVIDIA driver; a
+  runner should check `runsc nvproxy list-supported-drivers` before
+  advertising a GPU.
 - **Relayed and off-LAN tailcat paths:** only same-LAN direct paths were
   measured.
 - **Warm per-repo environments:** building a fresh `.venv` was the biggest
