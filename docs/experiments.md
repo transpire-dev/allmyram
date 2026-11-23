@@ -67,6 +67,9 @@ Decided in the 2026-11-22 brainstorm:
   owner's networks (private ranges, link-local, 100.64/10, the tailnet),
   deciding on resolved addresses, with enough logging and tested denials to
   prove it. The runner holds each job's tailcat endpoint outside the sandbox.
+- **Runners are opportunistic** (Gavin: machines are often idle; one human):
+  CPU at idle priority, memory admitted against what's free now, and under
+  memory pressure the newest jobs are preempted and reported as preempted.
 
 ## Hosts
 

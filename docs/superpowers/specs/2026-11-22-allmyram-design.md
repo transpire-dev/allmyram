@@ -310,12 +310,32 @@ the two backends separate and leaves room for native gVisor on macOS later.
 - A runner that vanishes is a visible failure: its jobs are reported as
   "runner gone" with the time it was last heard from, never as passed.
 
-### Choosing a runner
+### Capacity: grab what's free, give it back when the owner needs it
 
-My call, to be checked: the client asks the runners it knows for their
-capabilities and free capacity, picks one that fits, and submits; the runner
-admits or refuses against its own budget. The tracker, if present, can
-supply the runner list and recent load as a hint, never as a requirement.
+Runner machines are usually idle, so a fixed share would leave capacity
+unused (Gavin). Runners are opportunistic instead. There is one human, so
+the owner who needs the machine back is the same person whose job gets
+preempted; nothing needs protecting between them beyond clear reporting.
+
+- **CPU:** jobs may use every free core, at idle priority. On Linux each job
+  cgroup gets `cpu.idle`, so the owner's processes always win immediately.
+  On macOS each job's VM process runs at background priority (how far that
+  holds a VM back is unverified).
+- **Memory admission:** a runner admits a job when the memory available now
+  covers the job's limit, its sandbox overhead (~20 MiB gVisor, ~300 MB per
+  macOS VM) and a reserve for the owner. On smaug, ZFS's cache counts as
+  available, since it shrinks under pressure, even though it shows as used.
+- **Preemption:** under memory pressure (PSI on Linux, memory-pressure
+  notifications on macOS) the runner stops admitting; if pressure rises
+  further it kills jobs, newest first, batch and service alike, and reports
+  each as **preempted** with job, runner and time; never as failed or
+  passed. The tracker shows it.
+- **Choosing a runner (my call, to be checked):** the client asks the runners
+  it knows for their capabilities and what they'd admit now, picks one, and
+  submits; a runner that can't admit refuses, and the client tries another
+  or waits. Runners don't queue: with many agents submitting at once, a
+  client needs to see which runners are free now. The tracker can supply the
+  runner list and recent load as a hint, never as a requirement.
 
 ### Tracker
 
@@ -381,6 +401,3 @@ coverage) in v1; agents need output and the exit code.
   share of a short job (#4).
 - **Git LFS content:** detection and refusal are designed; supplying content
   is not.
-- **The runner's owner using the machine:** what a runner does when its
-  owner needs the machine (gaming on the desktop, for instance) isn't
-  designed yet.
