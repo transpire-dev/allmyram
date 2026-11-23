@@ -21,13 +21,31 @@ const cpuPeriodMicros = 100000
 
 var runIDPattern = regexp.MustCompile(`^r-[0-9a-f]{16}$`)
 
+// allowPlainDirForTests lets Create and Remove work on an ordinary directory
+// standing in for the delegated cgroup root. Only _test.go files set it: a
+// "cgroup" on a plain directory carries no limits.
+var allowPlainDirForTests bool
+
+// requireCgroup2 reports whether dir is on cgroup v2, and errors if it is
+// not and the test-only escape hatch is off.
+func requireCgroup2(dir string) (bool, error) {
+	onCgroupfs, err := isCgroupfs(dir)
+	if err != nil {
+		return false, err
+	}
+	if !onCgroupfs && !allowPlainDirForTests {
+		return false, fmt.Errorf("cgroup: %s is not on a cgroup v2 filesystem", dir)
+	}
+	return onCgroupfs, nil
+}
+
 // Create makes root/runID and writes l's limits into it. root is the
 // delegated parent cgroup. It returns the new cgroup's path.
 func Create(root, runID string, l job.Limits) (string, error) {
 	if !runIDPattern.MatchString(runID) {
 		return "", fmt.Errorf("cgroup: run ID %q is not of the form r-<16 hex digits>", runID)
 	}
-	onCgroupfs, err := isCgroupfs(root)
+	onCgroupfs, err := requireCgroup2(root)
 	if err != nil {
 		return "", err
 	}
@@ -75,7 +93,10 @@ func writeLimit(path, value string, onCgroupfs bool) error {
 
 // Remove deletes a cgroup made by Create. The cgroup must have no processes.
 func Remove(path string) error {
-	onCgroupfs, err := isCgroupfs(filepath.Dir(path))
+	if !runIDPattern.MatchString(filepath.Base(path)) {
+		return fmt.Errorf("cgroup: %s is not a job cgroup (base name is not a run ID)", path)
+	}
+	onCgroupfs, err := requireCgroup2(filepath.Dir(path))
 	if err != nil {
 		return err
 	}
@@ -83,7 +104,7 @@ func Remove(path string) error {
 		// rmdir is the only way to remove a cgroup; its control files go with it.
 		return os.Remove(path)
 	}
-	return os.RemoveAll(path)
+	return os.RemoveAll(path) // test-only: reached only with allowPlainDirForTests
 }
 
 // Peak returns the cgroup's high-water memory use in bytes (memory.peak).
