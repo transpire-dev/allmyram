@@ -52,6 +52,9 @@
 # config.toml.before-allmyram-install); /etc/cni/net.d/05-allmyram-egress.conflist;
 # /usr/local/bin/{allmyram,allmyram-helper,runsc,containerd-shim-runsc-v1,gvisor-bin/};
 # /etc/allmyram; /var/lib/allmyram; four units in /etc/systemd/system.
+# /var/lib/allmyram/staging and /var/lib/allmyram/helper/workspaces must stay
+# on one mount, on the host and in the helper's namespace: the helper renames
+# workspaces between them.
 #
 # Undo:
 #   systemctl disable --now allmyram-runner allmyram-helper allmyram-egress
@@ -163,8 +166,10 @@ runner_gid=$(id -g allmyram-runner)
 id allmyram-helper allmyram-runner
 
 echo "== directories"
-# One directory per owner; staging and helper/workspaces share a filesystem
-# because the helper moves a run's workspace between them with rename(2).
+# One directory per owner. staging and helper/workspaces must stay on one
+# mount, both on the host and inside the helper's namespace (hence its single
+# ReadWritePaths=/var/lib/allmyram): the helper moves a run's workspace
+# between them with rename(2), which fails with EXDEV across mounts.
 install -d -o root -g root -m 0755 "$lib" "$etc"
 install -d -o allmyram-runner -g allmyram-runner -m 0700 "$lib/runner" "$lib/runner/state" "$lib/runner/repos"
 install -d -o allmyram-runner -g allmyram-helper -m 2770 "$lib/staging"

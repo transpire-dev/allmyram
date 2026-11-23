@@ -34,6 +34,12 @@ gVisor (`runsc`).
 | `/var/lib/allmyram/helper/workspaces` | allmyram-helper, 0755 | a running job's workspace (moved here by rename from staging) |
 | `/var/lib/allmyram/helper/logs` | allmyram-helper, 0755, default ACL | CRI logs; containerd writes them as root, the ACL keeps them readable by the helper and the runner |
 
+`staging` and `helper/workspaces` must stay on one mount, both on the host
+and inside the helper's mount namespace: the helper moves a workspace
+between them with rename(2), which fails across mounts. That is why the
+helper unit's `ReadWritePaths=` names `/var/lib/allmyram` whole (each entry
+becomes its own bind mount); file modes keep the helper out of `runner/`.
+
 cgroups: `allmyram-helper.service` runs in `allmyram.slice` with
 `Delegate=yes`, so it owns
 `/sys/fs/cgroup/allmyram.slice/allmyram-helper.service`. systemd starts the
