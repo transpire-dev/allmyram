@@ -122,6 +122,31 @@ func TestFramesFromOffsets(t *testing.T) {
 	}
 }
 
+// Offsets are per stream: resuming stdout at one point and stderr at another
+// from an interleaved log yields exactly each stream's remainder, and an
+// offset at or beyond a stream's end yields nothing rather than an error.
+func TestFramesFromOffsetsPerStream(t *testing.T) {
+	p := writeLog(t,
+		ts+" stdout P ab", ts+" stderr F xyz", ts+" stdout F cd",
+		ts+" stderr P pq", ts+" stderr F r", ts+" stdout F efg")
+	full := readAll(t, p, nil)
+	if string(full["stdout"]) != "abcd\nefg\n" || string(full["stderr"]) != "xyz\npqr\n" {
+		t.Fatalf("full %q", full)
+	}
+	for so := 0; so <= len(full["stdout"]); so++ {
+		for se := 0; se <= len(full["stderr"]); se++ {
+			got := readAll(t, p, map[string]int64{"stdout": int64(so), "stderr": int64(se)})
+			if !bytes.Equal(got["stdout"], full["stdout"][so:]) || !bytes.Equal(got["stderr"], full["stderr"][se:]) {
+				t.Fatalf("from stdout %d stderr %d: got %q", so, se, got)
+			}
+		}
+	}
+	past := map[string]int64{"stdout": int64(len(full["stdout"])) + 100, "stderr": int64(len(full["stderr"])) + 1}
+	if got := readAll(t, p, past); len(got) != 0 {
+		t.Fatalf("offsets past the end: got %q", got)
+	}
+}
+
 func TestFramesFollowPicksUpAppendedLines(t *testing.T) {
 	p := writeLog(t, ts+" stdout F one")
 	appendTo := func(s string) {
