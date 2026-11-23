@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"allmyram/internal/job"
 )
@@ -307,6 +308,28 @@ func TestSubmoduleRefused(t *testing.T) {
 	_, err = g.r.prepareWorkspace(context.Background(), g.r.repoPath(root), snap, job.NewRunID())
 	if err == nil || !strings.Contains(err.Error(), "vendor/lib") {
 		t.Errorf("prepareWorkspace err %v, want a refusal naming vendor/lib", err)
+	}
+	assertEmpty(t, g.cfg.StagingRoot)
+}
+
+// A refusal partway through a large blob must not wait on git, which is
+// still writing it.
+func TestWorkspaceLimitStopsMidBlob(t *testing.T) {
+	g := newTestRig(t)
+	g.r.cfg.MaxWorkspaceBytes = 10
+	repo, snap := g.seed(map[string]string{"big.bin": strings.Repeat("x", 4<<20)})
+	done := make(chan error, 1)
+	go func() {
+		_, err := g.r.prepareWorkspace(context.Background(), g.r.repoPath(repo), snap, job.NewRunID())
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "larger than 10 bytes") {
+			t.Errorf("err %v, want the size refusal", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("extraction hung after refusing the snapshot")
 	}
 	assertEmpty(t, g.cfg.StagingRoot)
 }

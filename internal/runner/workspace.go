@@ -91,6 +91,7 @@ func extractSnapshot(ctx context.Context, repoPath, sha, dir string, limits work
 		return err
 	}
 	if err := extractListing(listing, x, cat); err != nil {
+		cancel() // git may be blocked writing a blob nobody will read
 		cat.abandon()
 		return err
 	}
@@ -247,8 +248,8 @@ func (c *catFile) finish() error {
 	return nil
 }
 
-// abandon ends cat-file after a failed extraction; the caller's context
-// cancellation has already told it to stop.
+// abandon reaps cat-file after a failed extraction, once the caller has
+// cancelled its context: git may be blocked writing a blob nobody will read.
 func (c *catFile) abandon() {
 	c.in.Close()
 	_ = c.cmd.Wait()
