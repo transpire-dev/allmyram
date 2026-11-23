@@ -450,9 +450,9 @@ coverage) in v1; agents need output and the exit code.
 
 ## Left to the builder
 
-- **Language:** Gavin left it open ("language smanglange"). My call: Go.
-  tailcat, containerd's CRI client, gVisor and `golang.org/x/crypto/ssh`
-  are Go, and Go gives single static binaries for Linux and macOS.
+- **Language: Go** (Gavin: "this is very network centric, gVisor and
+  Tailcat are both Go"). containerd's CRI client and `golang.org/x/crypto/ssh`
+  are Go too, and Go gives single static binaries for Linux and macOS.
 - The helper's local socket protocol and its authentication (peer
   credentials: only the runner's user may connect).
 - Image caching and pre-pulling on runners; the runner keeps per-repo clones
