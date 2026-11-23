@@ -65,6 +65,11 @@ type Config struct {
 	DefaultTimeLimit time.Duration
 	// ProxyListen (proxy_listen) is the egress proxy's address. Default 10.78.0.1:3128.
 	ProxyListen string
+	// EgressCheckTailnetPeer (egress_check_tailnet_peer) is the tailnet address
+	// of another machine, such as the laptop. The egress self-check proves a
+	// job can reach neither it nor anything else but through the proxy.
+	// Optional here; `allmyram runner` refuses to start without it.
+	EgressCheckTailnetPeer string
 	// Allowed (allowed) lists the tailcat node keys ("nodekey:...") of the
 	// clients that may connect. It must not be empty.
 	Allowed []string
@@ -84,17 +89,18 @@ const (
 
 // configFile is Config's JSON form.
 type configFile struct {
-	Name             string   `json:"name"`
-	StateDir         string   `json:"state_dir"`
-	RepoDir          string   `json:"repo_dir"`
-	StagingRoot      string   `json:"staging_root"`
-	HelperSocket     string   `json:"helper_socket"`
-	DefaultTimeLimit string   `json:"default_time_limit"`
-	ProxyListen      string   `json:"proxy_listen"`
-	Allowed          []string `json:"allowed"`
-	CAPublicKey      string   `json:"ca_public_key"`
-	HostKey          string   `json:"host_key"`
-	HostCert         string   `json:"host_cert"`
+	Name                   string   `json:"name"`
+	StateDir               string   `json:"state_dir"`
+	RepoDir                string   `json:"repo_dir"`
+	StagingRoot            string   `json:"staging_root"`
+	HelperSocket           string   `json:"helper_socket"`
+	DefaultTimeLimit       string   `json:"default_time_limit"`
+	ProxyListen            string   `json:"proxy_listen"`
+	EgressCheckTailnetPeer string   `json:"egress_check_tailnet_peer"`
+	Allowed                []string `json:"allowed"`
+	CAPublicKey            string   `json:"ca_public_key"`
+	HostKey                string   `json:"host_key"`
+	HostCert               string   `json:"host_cert"`
 }
 
 // LoadConfig reads the runner's JSON config, fills in defaults and refuses
@@ -114,7 +120,8 @@ func LoadConfig(path string) (Config, error) {
 		Name: f.Name, StateDir: f.StateDir, RepoDir: f.RepoDir, StagingRoot: f.StagingRoot,
 		HelperSocket: f.HelperSocket, ProxyListen: f.ProxyListen, Allowed: f.Allowed,
 		CAPublicKey: f.CAPublicKey, HostKey: f.HostKey, HostCert: f.HostCert,
-		DefaultTimeLimit: defaultTimeLimit,
+		EgressCheckTailnetPeer: f.EgressCheckTailnetPeer,
+		DefaultTimeLimit:       defaultTimeLimit,
 	}
 	if f.DefaultTimeLimit != "" {
 		d, err := time.ParseDuration(f.DefaultTimeLimit)
@@ -128,6 +135,11 @@ func LoadConfig(path string) (Config, error) {
 	}
 	if _, err := netip.ParseAddrPort(cfg.ProxyListen); err != nil {
 		return Config{}, fmt.Errorf("%s: proxy_listen: %w", path, err)
+	}
+	if cfg.EgressCheckTailnetPeer != "" {
+		if _, err := netip.ParseAddr(cfg.EgressCheckTailnetPeer); err != nil {
+			return Config{}, fmt.Errorf("%s: egress_check_tailnet_peer: %w", path, err)
+		}
 	}
 	for _, req := range []struct{ name, value string }{
 		{"name", cfg.Name}, {"state_dir", cfg.StateDir}, {"repo_dir", cfg.RepoDir},

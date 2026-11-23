@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/netip"
 	"os"
@@ -18,6 +19,7 @@ import (
 	"allmyram/internal/egress"
 	"allmyram/internal/helper"
 	"allmyram/internal/runner"
+	"allmyram/internal/selfcheck"
 	"allmyram/internal/sshsrv"
 	"allmyram/internal/transport"
 )
@@ -57,7 +59,11 @@ func serveRunner(ctx context.Context, configPath string, proxyLog io.Writer) err
 		return fmt.Errorf("proxy_listen: %w", err)
 	}
 
-	r := runner.New(cfg, helper.Client{Socket: cfg.HelperSocket})
+	if cfg.EgressCheckTailnetPeer == "" {
+		return errors.New("egress_check_tailnet_peer is required: the egress self-check needs a tailnet address a job must not reach")
+	}
+	backend := helper.Client{Socket: cfg.HelperSocket}
+	r := runner.New(cfg, backend)
 	defer r.Close()
 	if err := r.Reconcile(ctx); err != nil {
 		return fmt.Errorf("reconcile runs left from before the restart: %w", err)
@@ -75,6 +81,16 @@ func serveRunner(ctx context.Context, configPath string, proxyLog io.Writer) err
 	proxyErr := make(chan error, 1)
 	go func() { proxyErr <- proxy.Serve(ctx) }()
 
+	// The runner takes no jobs until the check passes, so it can start
+	// serving at once. The probe job's only way out is the proxy above.
+	go watchEgress(ctx, r, slog.Default(), func(ctx context.Context) (selfcheck.Report, error) {
+		gw, err := lanGateway()
+		if err != nil {
+			return selfcheck.Report{}, err
+		}
+		return selfcheck.Run(ctx, backend, cfg.StagingRoot, gw.String(), cfg.EgressCheckTailnetPeer)
+	}, egressCheckInterval, egressRetryInterval)
+
 	srv := sshsrv.NewServer(caKey, hostSigner, r.Commands())
 	if _, err := transport.Listen(ctx, cfg.TailcatKeyFile(), allowed, func(c net.Conn) { srv.ServeConn(ctx, c) }); err != nil {
 		return err
@@ -88,6 +104,16 @@ func serveRunner(ctx context.Context, configPath string, proxyLog io.Writer) err
 		}
 		return fmt.Errorf("egress proxy: %w", err)
 	}
+}
+
+// lanGateway is the host's IPv4 default gateway, read from the route table.
+func lanGateway() (netip.Addr, error) {
+	f, err := os.Open("/proc/net/route")
+	if err != nil {
+		return netip.Addr{}, fmt.Errorf("find the LAN gateway: %w", err)
+	}
+	defer f.Close()
+	return selfcheck.DefaultGateway(f)
 }
 
 // loadSSHKeys reads the CA's public key and the runner's host key and

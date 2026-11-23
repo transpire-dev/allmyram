@@ -1172,13 +1172,18 @@ func TestLoadConfig(t *testing.T) {
 	if err != nil || cfg.DefaultTimeLimit != 30*time.Minute || cfg.ProxyListen != "10.78.0.1:9999" {
 		t.Errorf("overrides: %+v %v", cfg, err)
 	}
+	cfg, err = LoadConfig(write(full + `,"egress_check_tailnet_peer":"100.80.88.77"}`))
+	if err != nil || cfg.EgressCheckTailnetPeer != "100.80.88.77" {
+		t.Errorf("tailnet peer: %+v %v", cfg, err)
+	}
 	for name, body := range map[string]string{
-		"unknown field":  full + `,"workspace_root":"/w"}`,
-		"bad duration":   full + `,"default_time_limit":"soon"}`,
-		"negative":       full + `,"default_time_limit":"-1h"}`,
-		"bad proxy addr": full + `,"proxy_listen":"nowhere"}`,
-		"missing name":   strings.Replace(full, `"name":"smaug",`, "", 1) + `}`,
-		"empty allowed":  strings.Replace(full, `"nodekey:abc"`, "", 1) + `}`,
+		"unknown field":    full + `,"workspace_root":"/w"}`,
+		"bad duration":     full + `,"default_time_limit":"soon"}`,
+		"negative":         full + `,"default_time_limit":"-1h"}`,
+		"bad tailnet peer": full + `,"egress_check_tailnet_peer":"laptop"}`,
+		"bad proxy addr":   full + `,"proxy_listen":"nowhere"}`,
+		"missing name":     strings.Replace(full, `"name":"smaug",`, "", 1) + `}`,
+		"empty allowed":    strings.Replace(full, `"nodekey:abc"`, "", 1) + `}`,
 	} {
 		if _, err := LoadConfig(write(body)); err == nil {
 			t.Errorf("%s: accepted", name)

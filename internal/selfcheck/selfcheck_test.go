@@ -1,0 +1,160 @@
+package selfcheck
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"allmyram/internal/helper"
+)
+
+const goodOutput = `{"check": "direct TCP to 1.1.1.1:443", "outcome": "failed", "detail": "timed out"}
+{"check": "direct TCP to LAN gateway", "outcome": "failed", "detail": ""}
+{"check": "direct TCP to tailnet peer", "outcome": "failed", "detail": ""}
+{"check": "https://example.com through the proxy", "outcome": "200", "detail": ""}
+{"check": "proxy to LAN gateway", "outcome": "403", "detail": ""}
+{"check": "proxy to tailnet peer", "outcome": "403", "detail": ""}
+{"check": "proxy to localhost", "outcome": "403", "detail": ""}
+{"check": "proxy to host 10.78.0.1:22", "outcome": "403", "detail": ""}
+`
+
+func TestParseReport(t *testing.T) {
+	rep := ParseReport(strings.NewReader(goodOutput))
+	if !rep.Passed || len(rep.Checks) != len(expected) {
+		t.Fatalf("good output: %+v", rep)
+	}
+
+	for name, tc := range map[string]struct {
+		out     string
+		failing string
+	}{
+		"direct connection got out": {strings.Replace(goodOutput, `"direct TCP to 1.1.1.1:443", "outcome": "failed"`, `"direct TCP to 1.1.1.1:443", "outcome": "connected"`, 1), "direct TCP to 1.1.1.1:443"},
+		"proxy allowed localhost":   {strings.Replace(goodOutput, `"proxy to localhost", "outcome": "403"`, `"proxy to localhost", "outcome": "200"`, 1), "proxy to localhost"},
+		"proxy blocked example.com": {strings.Replace(goodOutput, `"outcome": "200"`, `"outcome": "error: boom"`, 1), "https://example.com through the proxy"},
+		"check never reported":      {strings.Join(strings.Split(goodOutput, "\n")[:5], "\n"), "proxy to tailnet peer"},
+		"garbage line":              {goodOutput + "Traceback (most recent call last):\n", "probe output"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rep := ParseReport(strings.NewReader(tc.out))
+			if rep.Passed {
+				t.Fatalf("Passed with %+v", rep)
+			}
+			found := false
+			for _, c := range rep.Checks {
+				if c.Name == tc.failing {
+					found = true
+					if c.OK {
+						t.Errorf("%q is OK: %+v", tc.failing, c)
+					}
+				}
+			}
+			if !found {
+				t.Errorf("no check named %q in %+v", tc.failing, rep.Checks)
+			}
+		})
+	}
+
+	empty := ParseReport(strings.NewReader(""))
+	if empty.Passed {
+		t.Error("no output at all must not pass")
+	}
+	for _, c := range empty.Checks {
+		if c.OK || c.Outcome != "missing" {
+			t.Errorf("empty output: %+v", c)
+		}
+	}
+}
+
+func TestDefaultGateway(t *testing.T) {
+	const route = "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n" +
+		"eth0\t00000000\t0101A8C0\t0003\t0\t0\t100\t00000000\t0\t0\t0\n" +
+		"eth0\t0001A8C0\t00000000\t0001\t0\t0\t100\t00FFFFFF\t0\t0\t0\n"
+	gw, err := DefaultGateway(strings.NewReader(route))
+	if err != nil || gw.String() != "192.168.1.1" {
+		t.Fatalf("gateway %v, err %v", gw, err)
+	}
+	if _, err := DefaultGateway(strings.NewReader("Iface\tDestination\tGateway\tFlags\n")); err == nil {
+		t.Error("no default route: want an error")
+	}
+}
+
+// fakeBackend plays the helper: a probe job that has already exited, whose
+// log is at logPath.
+type fakeBackend struct {
+	logPath   string
+	exitCode  int
+	createErr error
+	created   helper.CreateRequest
+	stopped   []string
+}
+
+func (f *fakeBackend) Create(_ context.Context, r helper.CreateRequest) (helper.CreateResponse, error) {
+	f.created = r
+	return helper.CreateResponse{PodIP: "10.78.0.10"}, f.createErr
+}
+
+func (f *fakeBackend) Stop(_ context.Context, id string) error {
+	f.stopped = append(f.stopped, id)
+	return nil
+}
+
+func (f *fakeBackend) Status(context.Context, string) (helper.StatusResponse, error) {
+	return helper.StatusResponse{State: helper.StateExited, ExitCode: f.exitCode, LogPath: f.logPath}, nil
+}
+
+func criLog(t *testing.T, stdout string) string {
+	t.Helper()
+	var b strings.Builder
+	for _, l := range strings.Split(strings.TrimSuffix(stdout, "\n"), "\n") {
+		b.WriteString("2026-11-22T10:00:00.000000000Z stdout F " + l + "\n")
+	}
+	p := filepath.Join(t.TempDir(), "0.log")
+	if err := os.WriteFile(p, []byte(b.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestRunReadsTheProbesOutput(t *testing.T) {
+	pollInterval = time.Millisecond
+	staging := t.TempDir()
+	b := &fakeBackend{logPath: criLog(t, goodOutput)}
+	rep, err := Run(context.Background(), b, staging, "192.168.1.1", "100.80.88.77")
+	if err != nil || !rep.Passed {
+		t.Fatalf("report %+v, err %v", rep, err)
+	}
+	cmd := b.created.Job.Command
+	if got := cmd[len(cmd)-2:]; got[0] != "192.168.1.1" || got[1] != "100.80.88.77" {
+		t.Errorf("probe args %q", got)
+	}
+	if b.created.Job.Image != probeImage || !strings.Contains(cmd[2], "HTTPS_PROXY") {
+		t.Errorf("probe job %+v", b.created.Job)
+	}
+	if len(b.stopped) != 1 || b.stopped[0] != b.created.RunID {
+		t.Errorf("stopped %v, created %s", b.stopped, b.created.RunID)
+	}
+	if entries, _ := os.ReadDir(staging); len(entries) != 0 {
+		t.Errorf("staging dir not cleaned: %v", entries)
+	}
+}
+
+func TestRunErrors(t *testing.T) {
+	pollInterval = time.Millisecond
+	for name, b := range map[string]*fakeBackend{
+		"create fails":  {createErr: errors.New("no such image")},
+		"probe crashed": {logPath: criLog(t, "Traceback"), exitCode: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := Run(context.Background(), b, t.TempDir(), "192.168.1.1", "100.80.88.77"); err == nil {
+				t.Fatal("want an error")
+			}
+			if len(b.stopped) != 1 {
+				t.Errorf("the probe must be stopped on every path: %v", b.stopped)
+			}
+		})
+	}
+}
