@@ -149,9 +149,13 @@ key_identity() {
 }
 if [[ -n $key_in ]]; then
   command -v ssh-keygen >/dev/null || die "--host-key needs ssh-keygen (apt install openssh-client) to check the key"
-  key_in_id=$(key_identity "$key_in") && [[ -n $key_in_id ]] ||
+  # Read once into private copies: what is checked is what gets installed,
+  # even if the files given change while the script runs.
+  install -m 0600 "$key_in" "$tmp/host-key-in"
+  install -m 0600 "$key_in.pub" "$tmp/host-key-in.pub"
+  key_in_id=$(key_identity "$tmp/host-key-in") && [[ -n $key_in_id ]] ||
     die "--host-key $key_in: ssh-keygen could not read it; it must be an unencrypted OpenSSH private key"
-  [[ $(awk '{print $1, $2; exit}' "$key_in.pub") == "$key_in_id" ]] ||
+  [[ $(awk '{print $1, $2; exit}' "$tmp/host-key-in.pub") == "$key_in_id" ]] ||
     die "--host-key $key_in: $key_in.pub is not its public half (the certificate must be signed for the key the runner holds)"
 fi
 registries_list() {
@@ -300,8 +304,8 @@ if [[ -n $key_in ]]; then
       echo "the host key changed: removed the old host certificate; sign the new key"
     fi
   fi
-  install -o root -g allmyram-runner -m 0640 "$key_in" "$host_key"
-  install -o root -g root -m 0644 "$key_in.pub" "$host_key.pub"
+  install -o root -g allmyram-runner -m 0640 "$tmp/host-key-in" "$host_key"
+  install -o root -g root -m 0644 "$tmp/host-key-in.pub" "$host_key.pub"
 elif [[ ! -f $host_key ]]; then
   /usr/local/bin/allmyram keygen --out "$host_key" >/dev/null
 fi
@@ -370,19 +374,22 @@ if [[ $runner_ready == yes ]]; then
   [[ $invocation =~ ^[0-9a-f]{32}$ ]] || die "allmyram-runner has no invocation ID after its start ($invocation)"
   runner_log() { journalctl "_SYSTEMD_INVOCATION_ID=$invocation" --no-pager -o cat; }
   echo "waiting up to 5 minutes for the runner's egress self-check (it pulls a probe image the first time)"
-  # Only the summary line ("egress self-check" with passed=true or
-  # passed=false) or "egress self-check could not run" ends the wait. Other
-  # lines mention the check too: a submit refused while it runs logs
-  # err="egress self-check has not passed". The journal is captured whole,
-  # not piped to grep -q: under pipefail, grep -q exiting at the first match
-  # makes journalctl fail with SIGPIPE.
+  # Only the summary line or "egress self-check could not run" ends the
+  # wait, matched as the line's message: the runner logs through Go's
+  # default slog handler, "YYYY/MM/DD hh:mm:ss LEVEL message key=value...",
+  # which quotes any value holding a newline. So a client's string, which
+  # only ever appears as a value, can't pass for the verdict, and neither
+  # can a refusal logging err="egress self-check has not passed". The
+  # journal is captured whole, not piped to grep: under pipefail, grep -q
+  # exiting at the first match makes journalctl fail with SIGPIPE.
+  line_start='^[0-9]{4}/[0-9]{2}/[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} (INFO|ERROR) egress self-check'
   self_check="did not report within 5 minutes"
   for _ in $(seq 300); do
     log=$(runner_log)
-    if [[ $log =~ egress\ self-check\"?\ passed=true ]]; then
+    if grep -Eq "$line_start passed=true( |\$)" <<<"$log"; then
       self_check=passed
       break
-    elif [[ $log =~ egress\ self-check\"?\ passed=false || $log == *"egress self-check could not run"* ]]; then
+    elif grep -Eq "$line_start (passed=false( |\$)|could not run)" <<<"$log"; then
       self_check=failed
       break
     fi
