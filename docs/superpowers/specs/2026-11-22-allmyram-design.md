@@ -437,6 +437,15 @@ preempted; nothing needs protecting between them beyond clear reporting.
   runner's tailcat connection to the tracker. It's the standard Go has
   libraries for, and it lets the tracker's storage be any OpenTelemetry
   backend rather than something we write.
+- **Shipping must use next to no RAM** (Gavin). So: no OpenTelemetry
+  Collector on runners and no in-memory queue of logs. The runner's local
+  log files are the buffer; the shipper reads them sequentially in small,
+  bounded batches and records how far the tracker has confirmed. Metrics
+  are a handful of gauges sampled at a low rate. If the OpenTelemetry Go
+  SDK's exporters can't stay small, the shipper writes OTLP's protobuf over
+  HTTP itself. *My call, to be measured in the plan:* the shipper's share
+  of the runner's memory stays under about 10 MiB regardless of how much
+  there is to ship.
 - Answers "what's going on?": runners with last-heard times, running jobs,
   recent jobs including runner-gone ones, service leases. Every piece of
   data shows its age.
