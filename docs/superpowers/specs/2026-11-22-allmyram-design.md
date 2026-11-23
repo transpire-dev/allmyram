@@ -359,7 +359,14 @@ the two backends separate and leaves room for native gVisor on macOS later.
   with the owner's CA configuration and installed into each helper's
   root-owned config when a runner is installed or updated, never taken
   from a request, since the helper doesn't trust the runner that relays
-  requests. A job can name registries only within it.
+  requests. A job can name registries only within it. Lists differ by
+  project, not by job (Gavin): the owner keeps named policies keyed by
+  repo (the repo key, its root commit) plus a default, every helper gets
+  the whole set, and a create request names its repo. The repo comes via
+  the untrusted runner, so a compromised runner gets at most the union of
+  the owner's approved registries; per-project lists keep projects tidy
+  rather than stop an attacker. Plan 1 ships the single default list;
+  per-project policies belong with the job-spec design.
 - **The proxy is bounded per job**, because its memory is the runner's, not
   the job's: a cap on concurrent connections per job, idle timeouts, and
   rotated, size-capped logs. Its overhead counts in capacity accounting.
