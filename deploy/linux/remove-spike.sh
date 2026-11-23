@@ -18,8 +18,9 @@
 #     (allmyram-e0 stays: install.sh reuses it);
 #   - the spike's nerdctl containers in containerd's "default" namespace;
 #   - the cgroup /sys/fs/cgroup/allmyram (refused if a process is in it);
-#   - nerdctl, crictl and /etc/crictl.yaml, and the /opt/cni/bin symlink
-#     nerdctl needed.
+#   - nerdctl and the /opt/cni/bin symlink it needed.
+# crictl and /etc/crictl.yaml stay: acceptance checks use `crictl pods`
+# (members of group allmyram-helper can use containerd's socket without sudo).
 # It leaves /etc/containerd/config.toml alone (install.sh replaces it) and
 # keeps deploy/linux/dev-host.sh's setup (group allmyram-helper,
 # /var/lib/allmyram-dev).
@@ -111,13 +112,11 @@ if [[ -d $cg ]]; then
   removed "$cg"
 fi
 
-# 7. Spike-only tools.
-for f in "$bin/nerdctl" "$bin/crictl" /etc/crictl.yaml; do
-  if [[ -f $f ]]; then
-    rm -f "$f"
-    removed "$f"
-  fi
-done
+# 7. nerdctl, used only by the spike.
+if [[ -f $bin/nerdctl ]]; then
+  rm -f "$bin/nerdctl"
+  removed "$bin/nerdctl"
+fi
 if [[ -L /opt/cni/bin && $(readlink /opt/cni/bin) == /usr/lib/cni ]]; then
   rm -f /opt/cni/bin
   rmdir /opt/cni 2>/dev/null || true

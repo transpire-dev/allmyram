@@ -52,6 +52,7 @@ mkdir -p ~/.config/allmyram
 cp ~/.config/allmyram-ca/ca.pub ~/.config/allmyram/
 allmyram keygen --out ~/.config/allmyram/client
 allmyram ca sign-client --ca ~/.config/allmyram-ca --key ~/.config/allmyram/client.pub --id <your name>
+allmyram client-key                   # prints the client's nodekey:... for --allowed
 ```
 
 Copy `deploy/linux/`, the two binaries and gVisor's tarball to the host:
@@ -81,8 +82,10 @@ On the host, second run:
 ```sh
 cd ~/allmyram-install
 sudo bash install.sh --ca-pub ca.pub --host-cert smaug-host-cert.pub \
-  --allowed nodekey:<client's tailcat node key> --tailnet-peer <laptop's tailnet IP>
+  --allowed <output of allmyram client-key> --tailnet-peer <laptop's tailnet IP>
 ```
+
+Repeat `--allowed` for each client; the list given replaces the stored one.
 
 `--tailnet-peer` should be a machine that is usually up (`tailscale ip -4`
 on it). `--registries FILE` sets the owner's registry allowlist, one
@@ -116,5 +119,6 @@ users.
 ## Hosts the spike used
 
 `remove-spike.sh` clears what the spike's scripts left (its sudo rule, nft
-tables, bridges, CNI configs, cgroup, debug wrapper, nerdctl and crictl).
+tables, bridges, CNI configs, cgroup, debug wrapper and nerdctl; crictl
+stays).
 Run it once, with sudo, before the first `install.sh`.
