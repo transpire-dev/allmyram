@@ -1,0 +1,107 @@
+# Zensical configuration for the allmyram documentation site.
+#
+# Source lives in docs/. Build with `just docs-build`, preview with
+# `just docs-serve`. See https://zensical.org/docs/ for the full reference.
+
+[project]
+site_name = "allmyram"
+site_description = "Run development jobs on machines you already own and aren't using."
+site_author = "Gavin Carothers"
+copyright = "Copyright &copy; 2026 Gavin Carothers"
+
+docs_dir = "docs"
+site_dir = "site"
+
+# Curated navigation. A page not listed here still builds and is reachable by
+# URL and search, but stays out of the sidebar; add every new page here.
+nav = [
+    { "Home" = "index.md" },
+    { "Design records" = [
+        { "Design" = "superpowers/specs/2026-11-22-allmyram-design.md" },
+        { "Docs site design" = "superpowers/specs/2026-11-23-docs-site-design.md" },
+        { "Plan 1: one job on smaug" = "superpowers/plans/2026-11-22-plan-1-one-job-on-smaug.md" },
+        { "Docs site plan" = "superpowers/plans/2026-11-23-docs-site.md" },
+        { "Plan 1 acceptance" = "acceptance/plan-1.md" },
+        { "Spike experiments" = "experiments.md" },
+    ] },
+]
+
+[project.theme]
+language = "en"
+
+features = [
+    "content.code.annotate",
+    "content.code.copy",
+    "content.code.select",
+    "content.footnote.tooltips",
+    "content.tabs.link",
+    "content.tooltips",
+    "navigation.footer",
+    "navigation.indexes",
+    "navigation.instant",
+    "navigation.instant.prefetch",
+    "navigation.path",
+    "navigation.sections",
+    "navigation.top",
+    "navigation.tracking",
+    "search.highlight",
+    "toc.follow",
+]
+
+# Amber echoes the "hoard gold" the diagrams use for the allowed path.
+[[project.theme.palette]]
+scheme = "default"
+primary = "amber"
+accent = "deep orange"
+toggle.icon = "lucide/sun"
+toggle.name = "Switch to dark mode"
+
+[[project.theme.palette]]
+scheme = "slate"
+primary = "black"
+accent = "amber"
+toggle.icon = "lucide/moon"
+toggle.name = "Switch to light mode"
+
+# Markdown extensions: Zensical's default set (admonitions, fenced code, content
+# tabs, task lists, footnotes, math), plus snippets for including diagram files
+# and a Mermaid fence.
+[project.markdown_extensions.abbr]
+[project.markdown_extensions.admonition]
+[project.markdown_extensions.attr_list]
+[project.markdown_extensions.def_list]
+[project.markdown_extensions.footnotes]
+[project.markdown_extensions.md_in_html]
+[project.markdown_extensions.toc]
+permalink = true
+[project.markdown_extensions.pymdownx.arithmatex]
+generic = true
+[project.markdown_extensions.pymdownx.betterem]
+[project.markdown_extensions.pymdownx.caret]
+[project.markdown_extensions.pymdownx.details]
+[project.markdown_extensions.pymdownx.emoji]
+emoji_generator = "zensical.extensions.emoji.to_svg"
+emoji_index = "zensical.extensions.emoji.twemoji"
+[project.markdown_extensions.pymdownx.highlight]
+anchor_linenums = true
+line_spans = "__span"
+pygments_lang_class = true
+[project.markdown_extensions.pymdownx.inlinehilite]
+[project.markdown_extensions.pymdownx.keys]
+[project.markdown_extensions.pymdownx.magiclink]
+[project.markdown_extensions.pymdownx.mark]
+[project.markdown_extensions.pymdownx.smartsymbols]
+# Pulls files into a page with `--8<-- "path"` (paths are relative to the repo
+# root). check_paths makes a missing file fail the build.
+[project.markdown_extensions.pymdownx.snippets]
+check_paths = true
+[project.markdown_extensions.pymdownx.superfences]
+custom_fences = [
+  { name = "mermaid", class = "mermaid", format = "pymdownx.superfences.fence_code_format" }
+]
+[project.markdown_extensions.pymdownx.tabbed]
+alternate_style = true
+combine_header_slug = true
+[project.markdown_extensions.pymdownx.tasklist]
+custom_checkbox = true
+[project.markdown_extensions.pymdownx.tilde]

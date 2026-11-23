@@ -4,3 +4,4 @@ spike/.cache/
 dist/
 .worktrees/
 .kata.local.toml
+site/
