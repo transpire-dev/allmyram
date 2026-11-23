@@ -35,8 +35,10 @@ Restart=on-failure
 RestartSec=5
 # Stopping the runner stops its jobs and records them RunnerRestarted: first
 # the egress self-check's probe job (one Stop, up to 30s), then every run at
-# once (up to two Stops of 30s each). 150s covers that with room to spare;
-# systemd's default of 90s would not.
+# once, each with one attempt (up to two Stops of 30s; an attempt already
+# under way when the stop began counts as that one). That is at most 90s;
+# 150s leaves a minute to spare, and systemd's default of 90s would leave
+# none.
 TimeoutStopSec=150
 NoNewPrivileges=yes
 CapabilityBoundingSet=

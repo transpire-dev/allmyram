@@ -822,3 +822,26 @@ func TestAttachOfAnExitedRunDoesNotWaitOnTeardown(t *testing.T) {
 
 // b64 is data as attach's frames carry it.
 func b64(data string) string { return base64.StdEncoding.EncodeToString([]byte(data)) }
+
+// An attempt already under way when shutdown begins is the run's last: a
+// further one could take the shutdown past the unit's stop timeout.
+func TestShutdownMakesNoAttemptAfterOneInFlight(t *testing.T) {
+	g := newTestRig(t)
+	g.r.poll = time.Millisecond
+	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
+	id, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.backend.mu.Lock()
+	g.backend.stopErr = errHelperDown
+	g.backend.stopDelay = 300 * time.Millisecond
+	g.backend.mu.Unlock()
+	g.backend.setStatus(id, helper.StatusResponse{State: helper.StateExited, ExitCode: 0, Reason: "Completed"})
+	g.waitStops(2) // retrying; the second attempt is under way for 300ms
+	before := len(g.backend.stopped())
+	g.r.Close()
+	if after := len(g.backend.stopped()); after != before {
+		t.Errorf("%d Stop calls after shutdown began, want none beyond the one in flight", after-before)
+	}
+}

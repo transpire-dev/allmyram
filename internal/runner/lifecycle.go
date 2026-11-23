@@ -757,10 +757,6 @@ func (r *Runner) retryEnd(e *ending) {
 	defer tick.Stop()
 	var failingSince, lastLogged time.Time
 	for {
-		// Once the runner is shutting down, this attempt is the last: the
-		// unit's stop timeout leaves room for one, and Reconcile takes over
-		// at the next start.
-		last := r.ctx.Err() != nil
 		err := r.endStep(e)
 		if err == nil {
 			if !failingSince.IsZero() {
@@ -777,11 +773,14 @@ func (r *Runner) retryEnd(e *ending) {
 			r.log.Error("run's sandbox is still not stopped; retrying", "run_id", e.runID,
 				"failing_for", now.Sub(failingSince).Round(time.Second), "err", err)
 		}
-		if last {
+		// At most one attempt overlaps a shutdown: one already under way
+		// when it began, or else one made at once. The unit's stop timeout
+		// leaves room for one; Reconcile takes over at the next start.
+		if r.ctx.Err() != nil {
 			return
 		}
 		select {
-		case <-r.ctx.Done(): // one more, final attempt
+		case <-r.ctx.Done(): // one final attempt
 		case <-tick.C:
 		}
 	}
