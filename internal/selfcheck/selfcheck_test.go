@@ -110,8 +110,10 @@ func (f *fakeTracker) UntrackProbe(id string) error {
 // fakeBackend plays the helper: a probe job that has already exited, whose
 // log is at logPath.
 type fakeBackend struct {
-	logPath   string
-	exitCode  int
+	logPath  string
+	exitCode int
+	// state is what Status reports; empty means the probe has exited.
+	state     string
 	createErr error
 	created   helper.CreateRequest
 	stopped   []string
@@ -134,7 +136,11 @@ func (f *fakeBackend) Stop(_ context.Context, id string) error {
 }
 
 func (f *fakeBackend) Status(context.Context, string) (helper.StatusResponse, error) {
-	return helper.StatusResponse{State: helper.StateExited, ExitCode: f.exitCode, LogPath: f.logPath}, nil
+	state := f.state
+	if state == "" {
+		state = helper.StateExited
+	}
+	return helper.StatusResponse{State: state, ExitCode: f.exitCode, LogPath: f.logPath}, nil
 }
 
 func criLog(t *testing.T, stdout string) string {
@@ -151,12 +157,11 @@ func criLog(t *testing.T, stdout string) string {
 }
 
 func TestRunReadsTheProbesOutput(t *testing.T) {
-	pollInterval = time.Millisecond
 	staging := t.TempDir()
 	b := &fakeBackend{logPath: criLog(t, goodOutput)}
 	tracker := &fakeTracker{}
 	b.tracker = tracker
-	rep, err := Run(context.Background(), b, tracker, staging, "192.168.1.1", "100.80.88.77")
+	rep, err := run(context.Background(), time.Millisecond, b, tracker, staging, "192.168.1.1", "100.80.88.77")
 	if err != nil || !rep.Passed {
 		t.Fatalf("report %+v, err %v", rep, err)
 	}
@@ -192,10 +197,9 @@ func TestRunFailsWhenTheProbeCannotBeStopped(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
 	t.Cleanup(func() { slog.SetDefault(prev) })
 
-	pollInterval = time.Millisecond
 	b := &stopFails{fakeBackend{logPath: criLog(t, goodOutput)}}
 	tracker := &fakeTracker{}
-	rep, err := Run(context.Background(), b, tracker, t.TempDir(), "192.168.1.1", "100.80.88.77")
+	rep, err := run(context.Background(), time.Millisecond, b, tracker, t.TempDir(), "192.168.1.1", "100.80.88.77")
 	if err == nil || !strings.Contains(err.Error(), "helper unreachable") {
 		t.Fatalf("want the stop failure, got %v (report %+v)", err, rep)
 	}
@@ -218,7 +222,7 @@ func TestRunWithTheHelperDownLogsNoStopFailure(t *testing.T) {
 
 	b := helper.Client{Socket: filepath.Join(t.TempDir(), "absent.sock")}
 	tracker := &fakeTracker{}
-	_, err := Run(context.Background(), b, tracker, t.TempDir(), "192.168.1.1", "100.80.88.77")
+	_, err := run(context.Background(), time.Millisecond, b, tracker, t.TempDir(), "192.168.1.1", "100.80.88.77")
 	if err == nil || !helper.Unreachable(err) {
 		t.Fatalf("err %v, want the helper's dial failure", err)
 	}
@@ -251,7 +255,7 @@ func TestRunReportsAProbeLeftRunningWhenTheHelperGoesAway(t *testing.T) {
 	t.Cleanup(func() { slog.SetDefault(prev) })
 
 	b := helperGoneAfterCreate{helper.Client{Socket: filepath.Join(t.TempDir(), "gone.sock")}}
-	_, err := Run(context.Background(), b, &fakeTracker{}, t.TempDir(), "192.168.1.1", "100.80.88.77")
+	_, err := run(context.Background(), time.Millisecond, b, &fakeTracker{}, t.TempDir(), "192.168.1.1", "100.80.88.77")
 	if err == nil || !strings.Contains(err.Error(), "probe job status") {
 		t.Fatalf("err %v, want the status failure", err)
 	}
@@ -319,20 +323,67 @@ func TestProbeOutputParses(t *testing.T) {
 	}
 }
 
+// partialOutput is the probe's output cut off after its first two checks.
+func partialOutput() string {
+	return strings.Join(strings.Split(goodOutput, "\n")[:2], "\n")
+}
+
 func TestRunErrors(t *testing.T) {
-	pollInterval = time.Millisecond
-	for name, b := range map[string]*fakeBackend{
-		"create fails":  {createErr: errors.New("no such image")},
-		"probe crashed": {logPath: criLog(t, "Traceback"), exitCode: 1},
+	for name, tc := range map[string]struct {
+		b       *fakeBackend
+		timeout time.Duration // 0: no deadline
+		want    string
+	}{
+		"create fails":                   {b: &fakeBackend{createErr: errors.New("no such image")}, want: "no such image"},
+		"probe crashed":                  {b: &fakeBackend{logPath: criLog(t, "Traceback"), exitCode: 1}, want: "exited with code 1"},
+		"probe died after a partial log": {b: &fakeBackend{logPath: criLog(t, partialOutput()), exitCode: 137}, want: "exited with code 137"},
+		"probe never finishes":           {b: &fakeBackend{state: helper.StateRunning}, timeout: 20 * time.Millisecond, want: "did not finish"},
+		"probe is not running":           {b: &fakeBackend{state: helper.StateUnknown}, want: "unknown, not running"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if _, err := Run(context.Background(), b, &fakeTracker{}, t.TempDir(), "192.168.1.1", "100.80.88.77"); err == nil {
-				t.Fatal("want an error")
+			ctx := context.Background()
+			if tc.timeout != 0 {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, tc.timeout)
+				defer cancel()
 			}
-			if len(b.stopped) != 1 {
-				t.Errorf("the probe must be stopped on every path: %v", b.stopped)
+			tracker := &fakeTracker{}
+			rep, err := run(ctx, time.Millisecond, tc.b, tracker, t.TempDir(), "192.168.1.1", "100.80.88.77")
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err %v, want one containing %q", err, tc.want)
+			}
+			if rep.Passed {
+				t.Errorf("a failed run must not pass: %+v", rep)
+			}
+			if len(tc.b.stopped) != 1 {
+				t.Errorf("the probe must be stopped on every path: %v", tc.b.stopped)
+			}
+			if len(tracker.untracked) != 1 {
+				t.Errorf("untracked %v: a stopped probe must be forgotten", tracker.untracked)
 			}
 		})
+	}
+}
+
+// The log a probe left before dying still reports the checks it finished, so
+// the failure shows how far it got.
+func TestRunKeepsAPartialReportWhenTheProbeDies(t *testing.T) {
+	b := &fakeBackend{logPath: criLog(t, partialOutput()), exitCode: 137}
+	rep, err := run(context.Background(), time.Millisecond, b, &fakeTracker{}, t.TempDir(), "192.168.1.1", "100.80.88.77")
+	if err == nil {
+		t.Fatal("want an error")
+	}
+	var ok, missing int
+	for _, c := range rep.Checks {
+		switch {
+		case c.OK:
+			ok++
+		case c.Outcome == "missing":
+			missing++
+		}
+	}
+	if ok != 2 || missing != len(expected)-2 {
+		t.Errorf("%d checks ok, %d missing; want 2 and %d: %+v", ok, missing, len(expected)-2, rep.Checks)
 	}
 }
 
@@ -340,7 +391,7 @@ func TestRunErrors(t *testing.T) {
 // would never stop it.
 func TestRunRefusesAnUntrackedProbe(t *testing.T) {
 	b := &fakeBackend{}
-	_, err := Run(context.Background(), b, &fakeTracker{trackErr: errors.New("disk full")}, t.TempDir(), "192.168.1.1", "100.80.88.77")
+	_, err := run(context.Background(), time.Millisecond, b, &fakeTracker{trackErr: errors.New("disk full")}, t.TempDir(), "192.168.1.1", "100.80.88.77")
 	if err == nil || !strings.Contains(err.Error(), "disk full") {
 		t.Fatalf("err %v, want the tracking failure", err)
 	}
@@ -376,7 +427,7 @@ func TestAbandonedCreateKeepsTheProbeTracked(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		_, err := Run(ctx, b, tracker, t.TempDir(), "192.168.1.1", "100.80.88.77")
+		_, err := run(ctx, time.Millisecond, b, tracker, t.TempDir(), "192.168.1.1", "100.80.88.77")
 		done <- err
 	}()
 	<-b.entered

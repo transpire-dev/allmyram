@@ -86,8 +86,8 @@ const (
 	probeTimeLimit = 5 * time.Minute
 )
 
-// pollInterval is how often Run asks whether the probe has exited.
-var pollInterval = 250 * time.Millisecond
+// defaultPollInterval is how often Run asks whether the probe has exited.
+const defaultPollInterval = 250 * time.Millisecond
 
 // Run runs the probe job through b and reports what it found. probes tracks
 // the probe from before its Create until its Stop succeeds. stagingRoot is
@@ -95,7 +95,13 @@ var pollInterval = 250 * time.Millisecond
 // for any run. lanGateway and tailnetPeer are addresses a job must not reach.
 // An error means the check could not be carried out; a check that ran and
 // found a leak is a Report with Passed false.
-func Run(ctx context.Context, b Backend, probes ProbeTracker, stagingRoot, lanGateway, tailnetPeer string) (rep Report, err error) {
+func Run(ctx context.Context, b Backend, probes ProbeTracker, stagingRoot, lanGateway, tailnetPeer string) (Report, error) {
+	return run(ctx, defaultPollInterval, b, probes, stagingRoot, lanGateway, tailnetPeer)
+}
+
+// run is Run with the interval between status polls given, so tests need not
+// wait a real one.
+func run(ctx context.Context, pollInterval time.Duration, b Backend, probes ProbeTracker, stagingRoot, lanGateway, tailnetPeer string) (rep Report, err error) {
 	ctx, cancel := context.WithTimeout(ctx, probeTimeLimit)
 	defer cancel()
 
@@ -161,7 +167,7 @@ func Run(ctx context.Context, b Backend, probes ProbeTracker, stagingRoot, lanGa
 		createAbandoned = !createUnreachable && ctx.Err() != nil
 		return Report{}, fmt.Errorf("start the probe job: %w", err)
 	}
-	st, err := waitForExit(ctx, b, runID)
+	st, err := waitForExit(ctx, b, runID, pollInterval)
 	if err != nil {
 		return Report{}, err
 	}
@@ -188,7 +194,7 @@ func Run(ctx context.Context, b Backend, probes ProbeTracker, stagingRoot, lanGa
 	return rep, nil
 }
 
-func waitForExit(ctx context.Context, b Backend, runID string) (helper.StatusResponse, error) {
+func waitForExit(ctx context.Context, b Backend, runID string, pollInterval time.Duration) (helper.StatusResponse, error) {
 	for {
 		st, err := b.Status(ctx, runID)
 		if err != nil {
@@ -286,7 +292,10 @@ func DefaultGateway(route io.Reader) (netip.Addr, error) {
 			return netip.Addr{}, fmt.Errorf("route table: bad gateway %q", f[2])
 		}
 		var b [4]byte
-		binary.LittleEndian.PutUint32(b[:], uint32(gw)) // /proc/net/route prints the address in host byte order
+		// The kernel prints the address's four network-order bytes as one
+		// host-order integer ("0101A8C0" for 192.168.1.1 on a little-endian
+		// host); writing it back in host order restores the original bytes.
+		binary.NativeEndian.PutUint32(b[:], uint32(gw))
 		return netip.AddrFrom4(b), nil
 	}
 	if err := sc.Err(); err != nil {
