@@ -125,9 +125,10 @@ func TestListenAddressStableAcrossRestarts(t *testing.T) {
 	dir := t.TempDir()
 	keyFile := filepath.Join(dir, "server.key")
 	noop := func(net.Conn) {}
+	allowed := []key.NodePublic{key.NewNode().Public()}
 
 	ctx1, cancel1 := context.WithTimeout(context.Background(), 60*time.Second)
-	first, err := Listen(ctx1, keyFile, nil, noop)
+	first, err := Listen(ctx1, keyFile, allowed, noop)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +137,7 @@ func TestListenAddressStableAcrossRestarts(t *testing.T) {
 
 	ctx2, cancel2 := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel2()
-	second, err := Listen(ctx2, keyFile, nil, noop)
+	second, err := Listen(ctx2, keyFile, allowed, noop)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,7 +154,7 @@ func TestAddressNeverLoggedInFull(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	keyFile := filepath.Join(t.TempDir(), "server.key")
-	addr, err := Listen(ctx, keyFile, nil, func(net.Conn) {})
+	addr, err := Listen(ctx, keyFile, []key.NodePublic{key.NewNode().Public()}, func(net.Conn) {})
 	if err != nil {
 		t.Fatal(err)
 	}

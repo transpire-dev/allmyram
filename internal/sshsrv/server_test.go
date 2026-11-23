@@ -8,6 +8,7 @@ import (
 	"net"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -44,6 +45,10 @@ type rig struct {
 	addr    string
 	runner  string
 	handler map[string]Handler
+
+	started   chan struct{} // closed-by-send when "block" starts
+	cancelled chan struct{} // receives when the "block" handler's ctx is cancelled
+	served    sync.WaitGroup
 }
 
 // newRig starts a Server on a loopback TCP listener whose host key is
@@ -59,7 +64,15 @@ func newRig(t *testing.T) *rig {
 	if err != nil {
 		t.Fatal(err)
 	}
+	started := make(chan struct{}, 1)
+	cancelled := make(chan struct{}, 1)
 	commands := map[string]Handler{
+		"block": func(ctx context.Context, s Session) error {
+			started <- struct{}{}
+			<-ctx.Done()
+			cancelled <- struct{}{}
+			return ctx.Err()
+		},
 		"echo-args": func(ctx context.Context, s Session) error {
 			_, err := fmt.Fprint(s.Stdout(), strings.Join(s.Args(), " "))
 			return err
@@ -79,16 +92,21 @@ func newRig(t *testing.T) *rig {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { ln.Close() })
+	r := &rig{t: t, ca: caSigner, addr: ln.Addr().String(), runner: "runner-1", started: started, cancelled: cancelled}
 	go func() {
 		for {
 			c, err := ln.Accept()
 			if err != nil {
 				return
 			}
-			go srv.ServeConn(context.Background(), c)
+			r.served.Add(1)
+			go func() {
+				defer r.served.Done()
+				srv.ServeConn(context.Background(), c)
+			}()
 		}
 	}()
-	return &rig{t: t, ca: caSigner, addr: ln.Addr().String(), runner: "runner-1"}
+	return r
 }
 
 func (r *rig) hostCallback() ssh.HostKeyCallback {
@@ -201,11 +219,31 @@ func TestRejected(t *testing.T) {
 		return certSigner(t, key, cert)
 	}
 
+	signCustom := func(mutate func(*ssh.Certificate)) ssh.Signer {
+		key := newSigner(t)
+		cert, err := ca.SignClient(r.ca, key.PublicKey(), "k", time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		mutate(cert)
+		if err := cert.SignCert(rand.Reader, r.ca); err != nil {
+			t.Fatal(err)
+		}
+		return certSigner(t, key, cert)
+	}
+
 	cases := map[string]ssh.Signer{
-		"other CA":           signWith(otherCA, "client", time.Now()),
-		"expired":            signWith(r.ca, "client", time.Now().Add(-48*time.Hour)),
-		"wrong principal":    signWith(r.ca, "runner", time.Now()),
-		"plain key, no cert": newSigner(t),
+		"source-address option": signCustom(func(c *ssh.Certificate) {
+			c.CriticalOptions = map[string]string{"source-address": "10.0.0.0/8"}
+		}),
+		"force-command option": signCustom(func(c *ssh.Certificate) {
+			c.CriticalOptions = map[string]string{"force-command": "true"}
+		}),
+		"host cert as client cert": signCustom(func(c *ssh.Certificate) { c.CertType = ssh.HostCert }),
+		"other CA":                 signWith(otherCA, "client", time.Now()),
+		"expired":                  signWith(r.ca, "client", time.Now().Add(-48*time.Hour)),
+		"wrong principal":          signWith(r.ca, "runner", time.Now()),
+		"plain key, no cert":       newSigner(t),
 	}
 	for name, signer := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -218,6 +256,64 @@ func TestRejected(t *testing.T) {
 				t.Errorf("want an authentication failure, got %v", err)
 			}
 		})
+	}
+}
+
+func TestWrongLoginNameRejected(t *testing.T) {
+	r := newRig(t)
+	if c, err := r.connect("root", r.clientCert("k", time.Now())); err == nil {
+		c.Close()
+		t.Error("login as root accepted")
+	}
+}
+
+func TestBadQuotingExitsTwo(t *testing.T) {
+	r := newRig(t)
+	c, err := r.connect("client", r.clientCert("k", time.Now()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	_, stderr, status := run(t, c, "echo-args 'unterminated")
+	if status != 2 || !strings.Contains(stderr, "bad command line") {
+		t.Errorf("status=%d stderr=%q", status, stderr)
+	}
+}
+
+func TestDisconnectMidCommandCancelsHandler(t *testing.T) {
+	r := newRig(t)
+	c, err := r.connect("client", r.clientCert("k", time.Now()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess, err := c.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sess.Start("block"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-r.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("handler never started")
+	}
+	// Flood the session with requests the server must keep draining.
+	for i := 0; i < 40; i++ {
+		sess.SendRequest("env", false, ssh.Marshal(struct{ N, V string }{"A", "b"}))
+	}
+	c.Close()
+	select {
+	case <-r.cancelled:
+	case <-time.After(5 * time.Second):
+		t.Fatal("handler context was not cancelled after the client disconnected")
+	}
+	done := make(chan struct{})
+	go func() { r.served.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("ServeConn did not return")
 	}
 }
 

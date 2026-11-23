@@ -14,6 +14,7 @@ import (
 	"log"
 	"net"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 
@@ -34,7 +35,10 @@ const logPrefixLen = 12
 type serverKeyFile struct {
 	Private      key.NodePrivate
 	PresharedKey tailcat.PresharedKey
-	RegionID     tailcfg.DERPRegionID
+	// Region is the expanded DERP region chosen when the key was created. It is
+	// part of the address, so it is pinned here rather than refetched from the
+	// DERP map, which Tailscale may change.
+	Region *tailcfg.DERPRegion
 }
 
 type clientKeyFile struct {
@@ -58,17 +62,21 @@ func redactingLogf(secret *atomic.Value) func(format string, args ...any) {
 // to port 22 to onConn. It returns the server's address, also written to
 // keyFile+".addr" (mode 0600), and serves until ctx is cancelled.
 //
-// The DERP region is chosen once, when the key is created, and saved with it,
-// so the address is identical on every later start.
+// allowed must not be empty: tailcat treats an empty list as "everyone".
+//
+// The DERP region (with its relay nodes) is chosen once, when the key is
+// created, and saved with it, so the address is identical on every later start
+// and no start after the first fetches the DERP map.
 func Listen(ctx context.Context, keyFile string, allowed []key.NodePublic, onConn func(net.Conn)) (tailcat.Addr, error) {
+	if len(allowed) == 0 {
+		return "", errors.New("refusing to listen with an empty allow list: tailcat would admit every client")
+	}
 	saved, err := loadServerKey(keyFile)
 	if err != nil {
 		return "", err
 	}
 	isNew := saved == nil
 	if isNew {
-		// A tailcat address does not record the numeric DERP region, so the
-		// region is picked here, where its ID is known, and saved with the key.
 		region, err := pickRegion(ctx)
 		if err != nil {
 			return "", err
@@ -76,7 +84,7 @@ func Listen(ctx context.Context, keyFile string, allowed []key.NodePublic, onCon
 		saved = &serverKeyFile{
 			Private:      key.NewNode(),
 			PresharedKey: tailcat.NewPresharedKey(),
-			RegionID:     region,
+			Region:       region,
 		}
 	}
 
@@ -84,7 +92,7 @@ func Listen(ctx context.Context, keyFile string, allowed []key.NodePublic, onCon
 	srv := &tailcat.Server{
 		Key:            saved.Private,
 		PresharedKey:   saved.PresharedKey,
-		RegionID:       saved.RegionID,
+		Region:         saved.Region,
 		AllowedClients: allowed,
 		Logf:           redactingLogf(&secret),
 		OnTCP: func(port uint16) func(net.Conn) {
@@ -110,13 +118,9 @@ func Listen(ctx context.Context, keyFile string, allowed []key.NodePublic, onCon
 			return "", err
 		}
 	}
-	if err := os.WriteFile(keyFile+".addr", []byte(addr+"\n"), 0o600); err != nil {
+	if err := writeFileAtomic(keyFile+".addr", []byte(addr+"\n")); err != nil {
 		srv.Close()
-		return "", fmt.Errorf("write address file: %w", err)
-	}
-	if err := os.Chmod(keyFile+".addr", 0o600); err != nil { // WriteFile keeps the mode of an existing file
-		srv.Close()
-		return "", fmt.Errorf("chmod address file: %w", err)
+		return "", err
 	}
 	log.Printf("tailcat listening; address %s… saved to %s.addr", addr[:logPrefixLen], keyFile)
 	return addr, nil
@@ -166,17 +170,17 @@ func (c *clientConn) Close() error {
 	return err
 }
 
-// pickRegion returns the DERP region nearest this machine.
-func pickRegion(ctx context.Context) (tailcfg.DERPRegionID, error) {
-	dm, err := tailcat.FetchDERPMap(ctx, tailcat.ExpandForServer)
-	if err != nil {
-		return 0, fmt.Errorf("fetch DERP map: %w", err)
+// pickRegion returns the DERP region nearest this machine, expanded the way a
+// tailcat server would expand it at start.
+func pickRegion(ctx context.Context) (*tailcfg.DERPRegion, error) {
+	ci := &tailcat.ConnInfo{RegionID: -1} // -1: pick by latency
+	if err := ci.Expand(ctx, tailcat.ExpandForServer); err != nil {
+		return nil, fmt.Errorf("pick DERP region: %w", err)
 	}
-	region, err := tailcat.PickBestRegion(ctx, dm)
-	if err != nil {
-		return 0, fmt.Errorf("pick DERP region: %w", err)
+	if len(ci.Region) != 1 {
+		return nil, fmt.Errorf("pick DERP region: got %d regions, want 1", len(ci.Region))
 	}
-	return region, nil
+	return ci.Region[0], nil
 }
 
 func loadServerKey(path string) (*serverKeyFile, error) {
@@ -187,7 +191,7 @@ func loadServerKey(path string) (*serverKeyFile, error) {
 		}
 		return nil, err
 	}
-	if k.Private.IsZero() || k.RegionID == 0 {
+	if k.Private.IsZero() || k.PresharedKey.IsZero() || k.Region == nil || k.Region.RegionID == 0 {
 		return nil, fmt.Errorf("%s is incomplete; delete it to create a new identity (this changes the address)", path)
 	}
 	return &k, nil
@@ -214,6 +218,13 @@ func loadOrCreateClientKey(path string) (key.NodePrivate, error) {
 }
 
 func readJSON(path string, v any) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if info.Mode().Perm()&0o077 != 0 {
+		return fmt.Errorf("%s has mode %04o; it holds secrets, so it must be 0600 (chmod 600 it)", path, info.Mode().Perm())
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return err
@@ -239,4 +250,26 @@ func writeJSON(path string, v any) error {
 		return fmt.Errorf("write %s: %w", path, err)
 	}
 	return f.Close()
+}
+
+// writeFileAtomic writes data to path with mode 0600 by creating a temporary
+// file beside it and renaming it into place, so it never writes through an
+// existing file or link at path.
+func writeFileAtomic(path string, data []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".addr-*") // created 0600
+	if err != nil {
+		return fmt.Errorf("write %s: %w", path, err)
+	}
+	defer os.Remove(tmp.Name()) // no-op after a successful rename
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return fmt.Errorf("write %s: %w", path, err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("write %s: %w", path, err)
+	}
+	if err := os.Rename(tmp.Name(), path); err != nil {
+		return fmt.Errorf("write %s: %w", path, err)
+	}
+	return nil
 }

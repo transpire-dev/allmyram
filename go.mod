@@ -1,11 +1,11 @@
 module allmyram
 
-go 1.27.4
+go 1.27.1
 
 require (
 	github.com/tailscale/tailcat v0.7.0
 	golang.org/x/crypto v0.59.0
-	tailscale.com v1.104.7
+	tailscale.com v1.103.0-pre.0.20260916030321-a2263542f260
 )
 
 require (

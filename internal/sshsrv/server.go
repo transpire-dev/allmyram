@@ -59,6 +59,12 @@ func NewServer(caKey ssh.PublicKey, host ssh.Signer, commands map[string]Handler
 				return nil, err
 			}
 			cert := key.(*ssh.Certificate) // Authenticate rejects plain keys
+			// Critical options (source-address, force-command) restrict a
+			// certificate, but this server returns its own Permissions and
+			// would silently drop them. SignClient never sets any, so refuse.
+			if len(cert.CriticalOptions) > 0 {
+				return nil, errors.New("certificates with critical options are not accepted")
+			}
 			return &ssh.Permissions{Extensions: map[string]string{keyIDExtension: cert.KeyId}}, nil
 		},
 	}
@@ -98,6 +104,8 @@ func (s *Server) ServeConn(ctx context.Context, c net.Conn) {
 
 func (s *Server) serveSession(ctx context.Context, ch ssh.Channel, reqs <-chan *ssh.Request, keyID string) {
 	defer ch.Close()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	for req := range reqs {
 		if req.Type != "exec" {
 			req.Reply(false, nil)
@@ -109,6 +117,15 @@ func (s *Server) serveSession(ctx context.Context, ch ssh.Channel, reqs <-chan *
 			continue
 		}
 		req.Reply(true, nil)
+		// Keep draining requests while the command runs, or the mux stalls the
+		// whole connection after a few of them. The channel closing (the client
+		// went away) ends the loop and cancels the handler.
+		go func() {
+			defer cancel()
+			for r := range reqs {
+				r.Reply(false, nil)
+			}
+		}()
 		status := s.runCommand(ctx, ch, payload.Command, keyID)
 		ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{status}))
 		return
