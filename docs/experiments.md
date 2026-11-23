@@ -1173,3 +1173,26 @@ Expected gaps, to be checked rather than assumed:
   and must be tested before macOS ships as a runner.
 - Jobs should get a DNS setting that fails fast, or none, so tools don't
   stall 5 s before using the proxy.
+
+### With the `pf` anchor (2026-11-22)
+
+Gavin ran `spike/macos_pf_anchor.sh on` (rules in anchor
+`com.apple/allmyram`: pass TCP from each job network to its host address
+port 3128, block everything else in from the job networks; `pfctl -E` with
+a token). Same checks, run again:
+
+| Check | Without `pf` | With `pf` |
+|---|---|---|
+| `https://example.com` via proxy | 200 | 200 |
+| Proxy → private targets (5) | 403 | 403 |
+| Direct TCP Mac 192.168.128.1 :5000, :7000, :49265 | connected | **timed out** |
+| Direct TCP Mac LAN 192.168.1.189:5000, 192.168.1.154:5000 | connected | **timed out** |
+| Direct TCP Mac tailnet 100.80.88.77:5000 | connected | **timed out** |
+| Everything else | as above | unchanged |
+
+**The gap is closed.** With the anchor, a job VM reaches the public
+internet through the proxy and nothing else: not the Mac, the LAN, the
+tailnet or other jobs. macOS passes the forced-egress gate for v1, with the
+anchor and `pf` enabled as part of the one-time root install. The runner
+must keep the anchor's job-network list in step with the networks it
+creates (or reserve one address range for them).

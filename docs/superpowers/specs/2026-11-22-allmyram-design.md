@@ -239,6 +239,8 @@ hash is for identification and de-duplicating an in-flight retry.
   spec) → id; stop-job; and job status/exit. Nothing else.
 - Runners always name the runtime handler; Debian's containerd also installs
   `runc`, which must never run a job by default.
+- The runner rejects job specs requesting Linux capabilities: with
+  `NET_ADMIN` a job can add routes inside gVisor (#13).
 
 ### Running a job on macOS
 
@@ -249,9 +251,11 @@ hash is for identification and de-duplicating an in-flight retry.
 - Services are separate VMs; the runner passes their addresses to the job
   (environment variables or a hosts entry). Jobs should not need to know
   which platform they're on beyond that.
-- The runner sets each VM's DNS to a resolver that answers immediately:
-  `apple/container`'s forwarder ignores a new VM for ~2.5 s, costing every
-  early lookup 2.5 s (musl) or 5 s (Go) (#12).
+- Jobs reach the internet only through the proxy, which resolves names
+  itself, so a job VM needs no general DNS. Its DNS should fail fast (or
+  resolve only its services' names): `apple/container`'s forwarder ignores
+  a new VM for ~2.5 s (#12), and on a host-only network a lookup stalls
+  5 s before failing (#14).
 - No helper is needed; `apple/container`'s services run as the user. Root
   is used once, by Apple's installer.
 
@@ -387,15 +391,19 @@ coverage) in v1; agents need output and the exit code.
   between jobs.
 - Log storage and retention on runners.
 - The exact invite flow and certificate lifetimes.
-- The mechanism that leaves the proxy as each platform's only exit, once
-  the forced-egress experiments show one that works.
+- Packaging the forced-egress mechanisms from #13 and #14 for install:
+  the nft table loaded by allmyram's own systemd unit (never Debian's
+  `nftables.service`), and the `pf` anchor loaded at boot on macOS.
 
 ## Open and unverified
 
-- **Forced egress** on both platforms: a gVisor pod (Linux) and an
-  `apple/container` VM (macOS) whose only reachable outside address is the
-  runner's proxy. Not yet shown to work; one experiment per platform before
-  the design depends on it.
+- **Forced egress** is shown to work on both platforms (#13, #14). Linux:
+  a CNI network with no route out, an nft table admitting only the proxy
+  port, no pod-to-pod bridging; the firewall holds even if a job adds a
+  route. macOS: one `--internal` network per job plus a `pf` anchor
+  (`com.apple/allmyram`) admitting only the proxy port; without the anchor a
+  job reaches every service the Mac listens on. Still to do: the anchor's
+  job-network list must track the networks the runner creates.
 - **SELinux denials on Bazzite** that don't break anything weren't checked
   (#15: the audit log needs root).
 - **GPU jobs**: need gVisor to support the installed NVIDIA driver; a
