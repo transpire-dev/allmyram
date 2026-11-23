@@ -89,13 +89,20 @@ func Take(ctx context.Context, repoDir, message string) (string, error) {
 func LFSPaths(ctx context.Context, repoDir, treeish string) ([]string, error) {
 	// Work from the top level so a subdirectory repoDir still sees every path:
 	// ls-tree --full-tree lists root-relative paths and check-attr reads them
-	// relative to its working directory.
-	top, err := gitLine(ctx, repoDir, nil, "rev-parse", "--show-toplevel")
+	// relative to its working directory. A bare repo has no top level, so it
+	// runs from repoDir.
+	workDir := repoDir
+	bare, err := gitLine(ctx, repoDir, nil, "rev-parse", "--is-bare-repository")
 	if err != nil {
 		return nil, err
 	}
-	repoDir = top
-	listing, err := git(ctx, repoDir, nil, nil, "ls-tree", "-r", "-z", "--full-tree", "--name-only", treeish)
+	if bare != "true" {
+		workDir, err = gitLine(ctx, repoDir, nil, "rev-parse", "--show-toplevel")
+		if err != nil {
+			return nil, err
+		}
+	}
+	listing, err := git(ctx, workDir, nil, nil, "ls-tree", "-r", "-z", "--full-tree", "--name-only", treeish)
 	if err != nil {
 		return nil, err
 	}
@@ -103,7 +110,7 @@ func LFSPaths(ctx context.Context, repoDir, treeish string) ([]string, error) {
 	if len(listing) == 0 {
 		return paths, nil
 	}
-	out, err := git(ctx, repoDir, nil, bytes.NewReader(listing),
+	out, err := git(ctx, workDir, nil, bytes.NewReader(listing),
 		"check-attr", "-z", "--stdin", "--source="+treeish, "filter")
 	if err != nil {
 		return nil, err

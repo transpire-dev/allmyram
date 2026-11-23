@@ -319,3 +319,43 @@ func TestLFSPathsFromSubdirectory(t *testing.T) {
 		t.Errorf("LFSPaths = %q, want %q", got, want)
 	}
 }
+
+// newLFSRepo returns a repo whose HEAD tree has a.bin matching an LFS filter.
+func newLFSRepo(t *testing.T) string {
+	t.Helper()
+	repo := newRepo(t)
+	writeFile(t, repo, ".gitattributes", "*.bin filter=lfs diff=lfs merge=lfs -text\n")
+	writeFile(t, repo, "a.bin", "x\n")
+	runGit(t, repo, "add", ".")
+	runGit(t, repo, "commit", "-q", "-m", "lfs")
+	return repo
+}
+
+func TestLFSPathsInBareRepository(t *testing.T) {
+	repo := newLFSRepo(t)
+	bare := filepath.Join(filepath.Dir(repo), "bare.git")
+	runGit(t, repo, "clone", "-q", "--bare", repo, bare)
+	sha := runGit(t, repo, "rev-parse", "HEAD")
+
+	got, err := LFSPaths(context.Background(), bare, sha)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"a.bin"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("LFSPaths = %q, want %q", got, want)
+	}
+}
+
+func TestLFSPathsInLinkedWorktree(t *testing.T) {
+	repo := newLFSRepo(t)
+	wt := filepath.Join(filepath.Dir(repo), "wt")
+	runGit(t, repo, "worktree", "add", "-q", wt)
+
+	got, err := LFSPaths(context.Background(), wt, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"a.bin"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("LFSPaths = %q, want %q", got, want)
+	}
+}
