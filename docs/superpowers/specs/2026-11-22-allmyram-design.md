@@ -558,7 +558,13 @@ coverage) in v1; agents need output and the exit code.
   runner should check `runsc nvproxy list-supported-drivers` before
   advertising a GPU.
 - **Relayed and off-LAN tailcat paths:** only same-LAN direct paths were
-  measured.
+  measured. New connections start over DERP until a direct path is found,
+  and stay relayed when NAT traversal fails, so a submit from a hostile
+  network could crawl through the public, rate-limited relays. The client
+  should say when a connection is relayed.
+- **Our own DERP relay** (Gavin, to look into): one node on whatever host is
+  cheapest, needing IPv4 and IPv6 and little else; adopting it is a
+  key-generation change (`genkey --region=<host>`), not client config.
 - **Warm per-repo environments and shared caches over time** (Gavin):
   building a fresh `.venv` was the biggest share of a short job (#4), and
   Rust compile jobs will need a cache that persists across jobs (cargo's
