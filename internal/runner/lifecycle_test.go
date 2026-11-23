@@ -165,9 +165,10 @@ func TestCloseDuringCreateStillStops(t *testing.T) {
 	if err := <-submitted; err == nil {
 		t.Fatal("Submit succeeded though Create was abandoned")
 	}
-	// Close must not cut short the Stop that follows an abandoned Create.
-	if rec := g.record(id); rec.State != Stopped || rec.Reason != "StartFailed" {
-		t.Errorf("record %+v, want Stopped/StartFailed", rec)
+	// Close must not cut short the Stop that follows an abandoned Create,
+	// and the run ended because the runner stopped, as Reconcile would say.
+	if rec := g.record(id); rec.State != Stopped || rec.Reason != "RunnerRestarted" || rec.TeardownPending {
+		t.Errorf("record %+v, want Stopped/RunnerRestarted and torn down", rec)
 	}
 	events := g.backend.eventLog()
 	if !slices.Equal(events, []string{"create-returned", "stop"}) {
@@ -403,5 +404,55 @@ func TestReconcileCarriesOnWhenCleanupFails(t *testing.T) {
 	}
 	if !strings.Contains(g.logs.String(), "remove staged workspace") {
 		t.Errorf("cleanup failure not logged:\n%s", g.logs)
+	}
+}
+
+// Stopping the runner stops its jobs: nothing else would hold them to their
+// time limits until the next start.
+func TestCloseStopsActiveRuns(t *testing.T) {
+	g := newTestRig(t)
+	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
+	var ids []string
+	for range 2 {
+		id, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+	}
+	g.r.Close()
+	for _, id := range ids {
+		if rec := g.record(id); rec.State != Stopped || rec.Reason != "RunnerRestarted" || rec.TeardownPending {
+			t.Errorf("record %+v, want Stopped/RunnerRestarted and torn down", rec)
+		}
+		if !slices.Contains(g.backend.stopped(), id) {
+			t.Errorf("%s was not stopped", id)
+		}
+	}
+	assertEmpty(t, g.cfg.StagingRoot)
+}
+
+// A Stop that fails at shutdown is tried once; the record says so and
+// Reconcile finishes the job at the next start.
+func TestCloseWhenStopFails(t *testing.T) {
+	g := newTestRig(t)
+	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
+	id, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.backend.setStopErr(errHelperDown)
+	done := make(chan struct{})
+	go func() { g.r.Close(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close kept retrying a Stop that fails")
+	}
+	if rec := g.record(id); rec.Reason != "RunnerRestarted" || !rec.TeardownPending {
+		t.Errorf("record %+v, want RunnerRestarted with its teardown pending", rec)
+	}
+	if !strings.Contains(g.logs.String(), "could not end run") {
+		t.Errorf("failed Stop at shutdown not logged:\n%s", g.logs)
 	}
 }

@@ -125,8 +125,10 @@ func New(cfg Config, b Backend) *Runner {
 	}
 }
 
-// Close stops monitoring runs and waits for the monitors to return. Runs left
-// going are stopped by Reconcile at the next start.
+// Close stops every active run, recording it as RunnerRestarted, and waits
+// for that to finish. Each run gets one attempt (at most two Stop calls of
+// stopTimeout each, all runs at once); a run whose Stop fails keeps
+// TeardownPending, and Reconcile stops it at the next start.
 func (r *Runner) Close() {
 	r.closeMu.Lock()
 	r.closed = true
@@ -237,6 +239,9 @@ var (
 	outcomeCancelled   = outcome{state: Stopped, reason: "Cancelled", exitCode: -1}
 	outcomeStartFailed = outcome{state: Stopped, reason: "StartFailed", exitCode: -1}
 	outcomeTimedOut    = outcome{state: Exited, reason: "TimedOut", exitCode: -1}
+	// outcomeRunnerRestarted ends a run the runner stopped because it was
+	// shutting down, or found left over at start.
+	outcomeRunnerRestarted = outcome{state: Stopped, reason: "RunnerRestarted", exitCode: -1}
 )
 
 // recordEnd records how an active run ended (a run that has already ended
@@ -388,6 +393,12 @@ func (r *Runner) start(ctx context.Context, rec Record, ctl *runCtl) error {
 		r.stopAndWait(ctl, id, resp.PodIP, outcomeCancelled)
 		return nil
 	}
+	if err != nil && r.ctx.Err() != nil {
+		// The runner is shutting down and abandoned the Create.
+		r.log.Error("create sandbox", "run_id", id, "err", err)
+		r.stopAndWait(ctl, id, "", outcomeRunnerRestarted)
+		return fmt.Errorf("failed to start: the runner is shutting down (run %s)", id)
+	}
 	if err != nil {
 		r.log.Error("create sandbox", "run_id", id, "err", err)
 		detail := resp.Detail
@@ -445,10 +456,12 @@ func (r *Runner) launch(ctl *runCtl, runID, podIP string, limit time.Duration, e
 	r.closeMu.Lock()
 	if r.closed {
 		r.closeMu.Unlock()
+		o := outcomeRunnerRestarted
 		if end != nil {
-			if err := r.endStep(&ending{runID: runID, podIP: podIP, o: *end}); err != nil {
-				r.log.Error("could not end run while shutting down; Reconcile will stop it", "run_id", runID, "err", err)
-			}
+			o = *end
+		}
+		if err := r.endStep(&ending{runID: runID, podIP: podIP, o: o}); err != nil {
+			r.log.Error("could not end run while shutting down; Reconcile will stop it", "run_id", runID, "err", err)
 		}
 		r.releaseCtl(ctl, runID)
 		return
@@ -642,15 +655,13 @@ func (r *Runner) monitor(ctl *runCtl, runID, podIP string, limit time.Duration, 
 	defer r.monitors.Done()
 	defer r.releaseCtl(ctl, runID)
 	if end == nil {
-		if end = r.watch(ctl, runID, limit); end == nil {
-			return // shutting down
-		}
+		end = r.watch(ctl, runID, limit)
 	}
 	r.retryEnd(&ending{runID: runID, podIP: podIP, o: *end})
 }
 
-// watch polls a running run's status until it ends, runs out of time or is
-// cancelled, and returns how it ended; nil when the runner shuts down first.
+// watch polls a running run's status until it ends, runs out of time, is
+// cancelled or the runner shuts down, and returns how it ended.
 func (r *Runner) watch(ctl *runCtl, runID string, limit time.Duration) *outcome {
 	deadline := time.NewTimer(limit)
 	defer deadline.Stop()
@@ -660,7 +671,7 @@ func (r *Runner) watch(ctl *runCtl, runID string, limit time.Duration) *outcome 
 	for {
 		select {
 		case <-r.ctx.Done():
-			return nil
+			return &outcomeRunnerRestarted
 		case <-deadline.C:
 			return &outcomeTimedOut
 		case <-ctl.cancelReq:
@@ -725,7 +736,9 @@ func (r *Runner) retryEnd(e *ending) {
 		}
 		select {
 		case <-r.ctx.Done():
-			return // Reconcile takes over at the next start
+			// One attempt is all a shutdown allows; Reconcile takes over at
+			// the next start.
+			return
 		case <-tick.C:
 		}
 	}
@@ -819,7 +832,6 @@ func (r *Runner) Reconcile(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	restarted := outcome{state: Stopped, reason: "RunnerRestarted", exitCode: -1}
 	for _, rec := range recs {
 		if ctx.Err() != nil {
 			r.log.Warn("shut down while reconciling; the next start stops the runs left", "err", ctx.Err())
@@ -829,7 +841,7 @@ func (r *Runner) Reconcile(ctx context.Context) error {
 			r.removeStaged(rec.RunID)
 			continue
 		}
-		e := &ending{runID: rec.RunID, podIP: rec.PodIP, o: restarted}
+		e := &ending{runID: rec.RunID, podIP: rec.PodIP, o: outcomeRunnerRestarted}
 		if err := r.endStep(e); err != nil {
 			r.log.Error("could not stop run left from before the restart; retrying in the background", "run_id", rec.RunID, "err", err)
 			r.closeMu.Lock()
