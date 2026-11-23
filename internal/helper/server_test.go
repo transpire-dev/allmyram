@@ -408,7 +408,11 @@ func TestConfigCreateTimeoutJSON(t *testing.T) {
 // fakeCRI stands in for containerd. With blockPulls, EnsureImage reports on
 // pullStarted, waits for its context to end, and reports on pullEnded.
 type fakeCRI struct {
-	blockPulls  bool
+	blockPulls bool
+	// pods is what PodsLabelled finds, and mainStatus what ContainerStatus
+	// reports for each.
+	pods        []string
+	mainStatus  *runtimeapi.ContainerStatus
 	runPods     atomic.Int32 // RunPod calls
 	pullStarted chan struct{}
 	pullEnded   chan error
@@ -439,11 +443,11 @@ func (f *fakeCRI) StartContainer(context.Context, string, *runtimeapi.ContainerC
 }
 func (f *fakeCRI) PodIP(context.Context, string) (string, error) { return "", errFake }
 func (f *fakeCRI) PodsLabelled(context.Context, map[string]string) ([]string, error) {
-	return nil, nil
+	return f.pods, nil
 }
 func (f *fakeCRI) RemovePod(context.Context, string) error { return nil }
 func (f *fakeCRI) ContainerStatus(context.Context, string, string) (*runtimeapi.ContainerStatus, error) {
-	return nil, nil
+	return f.mainStatus, nil
 }
 
 // startFakeServer serves cfg against fake; tweak may adjust the server first.
@@ -743,5 +747,25 @@ func TestAcceptRetriesWithBackoff(t *testing.T) {
 	}
 	if !strings.Contains(got, "after=5ms") || !strings.Contains(got, "after=10ms") || !strings.Contains(got, "too many open files") {
 		t.Errorf("retry log lines lack the error or the doubling backoff:\n%s", got)
+	}
+}
+
+// memory.peak is missing on kernels before 5.19 and for a job cgroup that is
+// already gone; the job's exit must still be reported.
+func TestStatusWithoutMemoryPeak(t *testing.T) {
+	cfg, logs := testConfig(t)
+	fake := newFakeCRI(false)
+	fake.pods = []string{"pod-1"}
+	fake.mainStatus = &runtimeapi.ContainerStatus{State: runtimeapi.ContainerState_CONTAINER_EXITED, ExitCode: 3, Reason: "Error"}
+	client := startFakeServer(t, cfg, fake, nil)
+	run := job.NewRunID()
+	for range 2 {
+		st, err := client.Status(context.Background(), run)
+		if err != nil || st.State != StateExited || st.ExitCode != 3 || st.MemoryPeak != 0 {
+			t.Fatalf("Status = %+v, %v; want exited 3 with no memory peak", st, err)
+		}
+	}
+	if n := strings.Count(logs.String(), "memory peak unavailable"); n != 1 {
+		t.Errorf("logged the missing memory peak %d times, want once per run:\n%s", n, logs)
 	}
 }

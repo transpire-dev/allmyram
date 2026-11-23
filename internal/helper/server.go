@@ -130,6 +130,9 @@ type server struct {
 	creating map[string]map[*int]context.CancelFunc
 	// registries is the set of registries images may come from.
 	registries map[string]bool
+	// peakWarned holds the runs whose missing memory.peak has been logged,
+	// so a run polled every second logs it once. Guarded by mu.
+	peakWarned map[string]bool
 	// testHookCreateRegistered, if set, runs once a Create has registered
 	// itself as in progress. Tests use it to land a Stop at that point.
 	testHookCreateRegistered func(runID string)
@@ -205,6 +208,7 @@ func newServer(cfg ServerConfig, api criAPI) *server {
 		writeTimeout:  responseWriteTimeout,
 		runs:          map[string]*runLock{},
 		creating:      map[string]map[*int]context.CancelFunc{},
+		peakWarned:    map[string]bool{},
 	}
 	if s.log == nil {
 		s.log = slog.Default()
@@ -535,6 +539,9 @@ func (s *server) doStop(ctx context.Context, runID string) error {
 	}
 	s.cancelCreates(runID)
 	defer s.lockRun(runID)()
+	s.mu.Lock()
+	delete(s.peakWarned, runID)
+	s.mu.Unlock()
 	if err := s.removePods(ctx, runID); err != nil {
 		return err
 	}
@@ -614,8 +621,18 @@ func (s *server) doStatus(ctx context.Context, runID string) (StatusResponse, er
 			resp.State = StateUnknown
 		}
 	}
-	if resp.MemoryPeak, err = cgroup.Peak(filepath.Join(s.cfg.CgroupRoot, runID)); err != nil {
-		return StatusResponse{}, err
+	// The peak is a report, not the run's state: a kernel without
+	// memory.peak (before 5.19) must not hide a job's exit.
+	if peak, err := cgroup.Peak(filepath.Join(s.cfg.CgroupRoot, runID)); err == nil {
+		resp.MemoryPeak = peak
+	} else {
+		s.mu.Lock()
+		first := !s.peakWarned[runID]
+		s.peakWarned[runID] = true
+		s.mu.Unlock()
+		if first {
+			s.log.Warn("memory peak unavailable; reporting none", "run_id", runID, "err", err)
+		}
 	}
 	return resp, nil
 }

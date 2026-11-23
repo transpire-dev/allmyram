@@ -53,7 +53,7 @@ type StatusResponse struct {
 	State      string // StateRunning, StateExited or StateUnknown
 	ExitCode   int
 	Reason     string // CRI reason, e.g. "Completed", "Error", "OOMKilled"
-	MemoryPeak int64  // the job cgroup's memory.peak, in bytes
+	MemoryPeak int64  // the job cgroup's memory.peak, in bytes; 0 when the kernel has none
 	LogPath    string // the main container's CRI log file
 	Error      string
 }
