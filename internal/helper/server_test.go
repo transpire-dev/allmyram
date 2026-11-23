@@ -5,6 +5,8 @@ package helper
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"log/slog"
 	"net"
 	"net/netip"
@@ -16,6 +18,7 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+	runtimeapi "k8s.io/cri-api/pkg/apis/runtime/v1"
 
 	"allmyram/internal/job"
 )
@@ -73,7 +76,9 @@ func (b *logBuffer) String() string {
 	return b.buf.String()
 }
 
-func startServer(t *testing.T) (Client, ServerConfig, *logBuffer) {
+// testConfig returns a config over fresh temp dirs, with CRISocket pointing
+// at a path that does not exist, and the buffer its log goes to.
+func testConfig(t *testing.T) (ServerConfig, *logBuffer) {
 	t.Helper()
 	dir := t.TempDir()
 	logs := &logBuffer{}
@@ -94,9 +99,24 @@ func startServer(t *testing.T) (Client, ServerConfig, *logBuffer) {
 			t.Fatal(err)
 		}
 	}
+	return cfg, logs
+}
+
+// startServer runs Serve on a test config, so any request that got as far
+// as calling CRI would fail with a dial error.
+func startServer(t *testing.T) (Client, ServerConfig, *logBuffer) {
+	t.Helper()
+	cfg, logs := testConfig(t)
+	runServer(t, cfg, func(ctx context.Context) error { return Serve(ctx, cfg) })
+	return Client{Socket: cfg.Socket}, cfg, logs
+}
+
+// runServer runs serve until the test ends and waits for its socket.
+func runServer(t *testing.T, cfg ServerConfig, serve func(context.Context) error) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- Serve(ctx, cfg) }()
+	go func() { done <- serve(ctx) }()
 	t.Cleanup(func() {
 		cancel()
 		if err := <-done; err != nil {
@@ -113,7 +133,6 @@ func startServer(t *testing.T) (Client, ServerConfig, *logBuffer) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	return Client{Socket: cfg.Socket}, cfg, logs
 }
 
 func TestRequestValidation(t *testing.T) {
@@ -265,5 +284,282 @@ func TestCgroupParent(t *testing.T) {
 	}
 	if _, err := cgroupParent("/tmp/r-0123456789abcdef"); err == nil {
 		t.Error("a path outside the cgroup mount was accepted")
+	}
+}
+
+func TestValidateConfig(t *testing.T) {
+	base, _ := testConfig(t)
+	if err := validateConfig(base); err != nil {
+		t.Fatalf("test config refused: %v", err)
+	}
+	cases := []struct {
+		name   string
+		mutate func(*ServerConfig)
+		want   string
+	}{
+		{"no socket", func(c *ServerConfig) { c.Socket = "" }, "socket is not configured"},
+		{"no log root", func(c *ServerConfig) { c.LogRoot = "" }, "log_root is not configured"},
+		{"root allowed uid", func(c *ServerConfig) { c.AllowedUID = 0 }, "allowed_uid"},
+		{"root runner uid", func(c *ServerConfig) { c.RunnerUID = 0 }, "runner_uid"},
+		{"root runner gid", func(c *ServerConfig) { c.RunnerGID = 0 }, "runner_gid"},
+		{"negative runner uid", func(c *ServerConfig) { c.RunnerUID = -1 }, "runner_uid"},
+		{"negative create timeout", func(c *ServerConfig) { c.CreateTimeout = -1 }, "create_timeout"},
+		{"self cgroup not a sibling", func(c *ServerConfig) {
+			c.CgroupRoot = "/sys/fs/cgroup/a/jobs"
+			c.SelfCgroup = "/sys/fs/cgroup/b/helper"
+		}, "siblings"},
+		{"self cgroup is the root", func(c *ServerConfig) {
+			c.CgroupRoot = "/sys/fs/cgroup/a/jobs"
+			c.SelfCgroup = "/sys/fs/cgroup/a/jobs"
+		}, "siblings"},
+		{"self cgroup inside the root", func(c *ServerConfig) {
+			c.CgroupRoot = "/sys/fs/cgroup/a/jobs"
+			c.SelfCgroup = "/sys/fs/cgroup/a/jobs/helper"
+		}, "siblings"},
+	}
+	for _, c := range cases {
+		cfg := base
+		c.mutate(&cfg)
+		if err := validateConfig(cfg); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: err = %v, want one containing %q", c.name, err, c.want)
+		}
+	}
+	sib := base
+	sib.CgroupRoot, sib.SelfCgroup = "/sys/fs/cgroup/a/jobs", "/sys/fs/cgroup/a/helper"
+	if err := validateConfig(sib); err != nil {
+		t.Errorf("sibling self cgroup refused: %v", err)
+	}
+	// Serve refuses before listening.
+	bad := base
+	bad.RunnerUID = 0
+	if err := Serve(context.Background(), bad); err == nil || !strings.Contains(err.Error(), "runner_uid") {
+		t.Errorf("Serve with runner_uid 0: err = %v", err)
+	}
+	if _, err := os.Stat(bad.Socket); err == nil {
+		t.Error("Serve listened despite a bad config")
+	}
+}
+
+func TestConfigCreateTimeoutJSON(t *testing.T) {
+	var cfg ServerConfig
+	if err := json.Unmarshal([]byte(`{"create_timeout":"90s"}`), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if time.Duration(cfg.CreateTimeout) != 90*time.Second {
+		t.Errorf("create_timeout = %v, want 90s", time.Duration(cfg.CreateTimeout))
+	}
+	if newServer(ServerConfig{}, nil).createTimeout != DefaultCreateTimeout {
+		t.Error("an unset create_timeout does not default")
+	}
+}
+
+// fakeCRI stands in for containerd. With blockPulls, EnsureImage reports on
+// pullStarted, waits for its context to end, and reports on pullEnded.
+type fakeCRI struct {
+	blockPulls  bool
+	pullStarted chan struct{}
+	pullEnded   chan error
+}
+
+func newFakeCRI(block bool) *fakeCRI {
+	return &fakeCRI{blockPulls: block, pullStarted: make(chan struct{}, 10), pullEnded: make(chan error, 10)}
+}
+
+func (f *fakeCRI) EnsureImage(ctx context.Context, ref string) error {
+	if !f.blockPulls {
+		return nil
+	}
+	f.pullStarted <- struct{}{}
+	<-ctx.Done()
+	f.pullEnded <- ctx.Err()
+	return ctx.Err()
+}
+
+var errFake = errors.New("fake cri: not available")
+
+func (f *fakeCRI) RunPod(context.Context, *runtimeapi.PodSandboxConfig, string) (string, error) {
+	return "", errFake
+}
+func (f *fakeCRI) StartContainer(context.Context, string, *runtimeapi.ContainerConfig, *runtimeapi.PodSandboxConfig) (string, error) {
+	return "", errFake
+}
+func (f *fakeCRI) PodIP(context.Context, string) (string, error) { return "", errFake }
+func (f *fakeCRI) PodsLabelled(context.Context, map[string]string) ([]string, error) {
+	return nil, nil
+}
+func (f *fakeCRI) RemovePod(context.Context, string) error { return nil }
+func (f *fakeCRI) ContainerStatus(context.Context, string, string) (*runtimeapi.ContainerStatus, error) {
+	return nil, nil
+}
+
+// startFakeServer serves cfg against fake; tweak may adjust the server first.
+func startFakeServer(t *testing.T, cfg ServerConfig, fake *fakeCRI, tweak func(*server)) Client {
+	t.Helper()
+	s := newServer(cfg, fake)
+	if tweak != nil {
+		tweak(s)
+	}
+	runServer(t, cfg, s.serve)
+	return Client{Socket: cfg.Socket}
+}
+
+func stageRun(t *testing.T, cfg ServerConfig) string {
+	t.Helper()
+	runID := job.NewRunID()
+	if err := os.Mkdir(filepath.Join(cfg.StagingRoot, runID), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return runID
+}
+
+func simpleJob() job.Job {
+	return job.Job{Image: "docker.io/library/alpine:3.20", Command: []string{"true"},
+		Limits: job.Limits{MemoryBytes: 256 << 20, CPUMillis: 1000, Pids: 512}}
+}
+
+func waitSignal[T any](t *testing.T, ch <-chan T, what string) T {
+	t.Helper()
+	select {
+	case v := <-ch:
+		return v
+	case <-time.After(5 * time.Second):
+		t.Fatalf("timed out waiting for %s", what)
+	}
+	var zero T
+	return zero
+}
+
+func TestSlowPullBlocksNeitherStopNorStatus(t *testing.T) {
+	cfg, logs := testConfig(t)
+	fake := newFakeCRI(true)
+	client := startFakeServer(t, cfg, fake, nil)
+	slow, other := stageRun(t, cfg), stageRun(t, cfg)
+
+	ctx, hangUp := context.WithCancel(context.Background())
+	created := make(chan error, 1)
+	go func() {
+		_, err := client.Create(ctx, CreateRequest{RunID: slow, Job: simpleJob()})
+		created <- err
+	}()
+	waitSignal(t, fake.pullStarted, "the pull to start")
+
+	quick, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if st, err := client.Status(quick, slow); err != nil || st.State != StateRunning {
+		t.Errorf("Status during the pull = %+v, %v; want running", st, err)
+	}
+	if err := client.Stop(quick, other); err != nil {
+		t.Errorf("Stop of another run while a pull is stalled: %v", err)
+	}
+
+	hangUp() // the runner gives up: the client closes its connection
+	if err := waitSignal(t, fake.pullEnded, "the pull to be cancelled"); !errors.Is(err, context.Canceled) {
+		t.Errorf("pull ended with %v, want context.Canceled", err)
+	}
+	waitSignal(t, created, "Create to return")
+	if _, err := os.Stat(filepath.Join(cfg.StagingRoot, slow)); err != nil {
+		t.Errorf("cancelled Create moved the staged workspace: %v", err)
+	}
+	// The server logs the cancelled Create once it notices.
+	deadline := time.Now().Add(5 * time.Second)
+	for !strings.Contains(logs.String(), `msg="create failed" run_id=`+slow) && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !strings.Contains(logs.String(), "context canceled") {
+		t.Errorf("log does not record the cancelled Create:\n%s", logs)
+	}
+}
+
+func TestStopCancelsCreateOfSameRun(t *testing.T) {
+	cfg, logs := testConfig(t)
+	fake := newFakeCRI(true)
+	client := startFakeServer(t, cfg, fake, nil)
+	run := stageRun(t, cfg)
+
+	created := make(chan error, 1)
+	go func() {
+		_, err := client.Create(context.Background(), CreateRequest{RunID: run, Job: simpleJob()})
+		created <- err
+	}()
+	waitSignal(t, fake.pullStarted, "the pull to start")
+	if err := client.Stop(context.Background(), run); err != nil {
+		t.Fatal(err)
+	}
+	if err := waitSignal(t, created, "Create to return"); err == nil || !strings.Contains(err.Error(), "context canceled") {
+		t.Errorf("Create after Stop: err = %v, want cancelled", err)
+	}
+	if st, err := client.Status(context.Background(), run); err != nil || st.State != StateUnknown {
+		t.Errorf("Status after Stop = %+v, %v; want unknown", st, err)
+	}
+	if _, err := os.Stat(filepath.Join(cfg.StagingRoot, run)); err != nil {
+		t.Errorf("staged workspace gone: %v", err)
+	}
+	if got := logs.String(); !strings.Contains(got, "msg=stopped run_id="+run) || !strings.Contains(got, `msg="create failed" run_id=`+run) {
+		t.Errorf("log missing the stop or the failed create:\n%s", got)
+	}
+}
+
+func TestCreateTimesOut(t *testing.T) {
+	cfg, logs := testConfig(t)
+	cfg.CreateTimeout = Duration(100 * time.Millisecond)
+	fake := newFakeCRI(true)
+	client := startFakeServer(t, cfg, fake, nil)
+	run := stageRun(t, cfg)
+	_, err := client.Create(context.Background(), CreateRequest{RunID: run, Job: simpleJob()})
+	if err == nil || !strings.Contains(err.Error(), "deadline exceeded") {
+		t.Errorf("Create with a stalled pull: err = %v, want a deadline error", err)
+	}
+	if !strings.Contains(logs.String(), "create failed") {
+		t.Errorf("timeout not logged:\n%s", logs)
+	}
+}
+
+func TestCreateRefusesStaleWorkspace(t *testing.T) {
+	cfg, logs := testConfig(t)
+	client := startFakeServer(t, cfg, newFakeCRI(false), nil)
+	run := stageRun(t, cfg)
+	stale := filepath.Join(cfg.WorkspaceRoot, run)
+	if err := os.Mkdir(stale, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(stale, "left-by-an-earlier-run")
+	if err := os.WriteFile(marker, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := client.Create(context.Background(), CreateRequest{RunID: run, Job: simpleJob()})
+	if err == nil || !strings.Contains(err.Error(), "file exists") {
+		t.Errorf("Create over a stale workspace: err = %v, want 'file exists'", err)
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Errorf("stale workspace was replaced: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(cfg.StagingRoot, run)); err != nil {
+		t.Errorf("staged workspace gone: %v", err)
+	}
+	if !strings.Contains(logs.String(), "create failed") {
+		t.Errorf("refusal not logged:\n%s", logs)
+	}
+}
+
+func TestSilentConnectionIsDropped(t *testing.T) {
+	cfg, logs := testConfig(t)
+	startFakeServer(t, cfg, newFakeCRI(false), func(s *server) { s.readTimeout = 100 * time.Millisecond })
+	conn, err := net.Dial("unix", cfg.Socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := conn.Read(make([]byte, 1)); err == nil {
+		t.Error("server sent something to a client that never asked")
+	} else if ne, ok := err.(net.Error); ok && ne.Timeout() {
+		t.Error("server kept a silent connection open")
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for !strings.Contains(logs.String(), "unreadable request") && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !strings.Contains(logs.String(), "i/o timeout") {
+		t.Errorf("read timeout not logged:\n%s", logs)
 	}
 }

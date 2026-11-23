@@ -11,7 +11,9 @@
 #      containerd's socket (root-equivalent, as the helper's user is in
 #      production), and restarts containerd. The original config is kept as
 #      /etc/containerd/config.toml.before-allmyram-dev and the edit is always
-#      made from that copy;
+#      made from that copy. The edited config is checked with
+#      `containerd config dump` before it is installed, and the previous one
+#      comes back if containerd fails to restart;
 #   3. creates /var/lib/allmyram-dev/{logs,staging,workspaces} owned by the
 #      invoking user, with a default ACL on logs so the CRI logs containerd
 #      writes there as root stay readable by that user.
@@ -52,9 +54,21 @@ awk -v gid="$gid" '
     if (!done) { print ""; print "# allmyram dev host: the allmyram-helper group may use the socket"; print "[grpc]"; print "  gid = " gid }
   }
 ' "$config.before-allmyram-dev" > "$config.new"
+# containerd parses the new config before it replaces the running one.
+if ! containerd -c "$config.new" config dump >/dev/null; then
+  rm -f "$config.new"
+  echo "the edited containerd config does not parse; $config is unchanged" >&2
+  exit 1
+fi
+cp "$config" "$config.previous"
 mv -f "$config.new" "$config"
-systemctl restart containerd
-systemctl is-active containerd
+if ! systemctl restart containerd || ! systemctl is-active containerd; then
+  echo "containerd did not come back with the new config; restoring the previous one" >&2
+  mv -f "$config.previous" "$config"
+  systemctl restart containerd
+  exit 1
+fi
+rm -f "$config.previous"
 
 # 3. dev roots
 install -d -o "$user" -g "$user" -m 755 "$root" "$root/logs" "$root/staging" "$root/workspaces"

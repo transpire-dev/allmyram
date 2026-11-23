@@ -42,11 +42,37 @@ type ServerConfig struct {
 	// SelfCgroup, if set, is a leaf cgroup the helper moves itself into at
 	// start, so the cgroup above it may hand controllers to CgroupRoot
 	// (cgroup v2 allows no processes in a cgroup whose children have
-	// controllers enabled).
+	// controllers enabled). It must be CgroupRoot's sibling.
 	SelfCgroup string `json:"self_cgroup,omitempty"`
+	// CreateTimeout bounds one Create, image pulls included. Zero means
+	// DefaultCreateTimeout. Written as a Go duration string ("10m").
+	CreateTimeout Duration `json:"create_timeout,omitempty"`
 	// Logger receives a line per request outcome; nil means slog.Default().
 	Logger *slog.Logger `json:"-"`
 }
+
+// Duration is a time.Duration written in JSON as a Go duration string.
+type Duration time.Duration
+
+// UnmarshalJSON reads a duration string such as "10m".
+func (d *Duration) UnmarshalJSON(b []byte) error {
+	var s string
+	if err := json.Unmarshal(b, &s); err != nil {
+		return fmt.Errorf("duration: %w", err)
+	}
+	v, err := time.ParseDuration(s)
+	if err != nil {
+		return err
+	}
+	*d = Duration(v)
+	return nil
+}
+
+// MarshalJSON writes the duration as a string.
+func (d Duration) MarshalJSON() ([]byte, error) { return json.Marshal(time.Duration(d).String()) }
+
+// DefaultCreateTimeout bounds a Create when the config sets no CreateTimeout.
+const DefaultCreateTimeout = 10 * time.Minute
 
 // cgroupMount is where cgroup v2 is mounted; containerd takes cgroup_parent
 // relative to it.
@@ -55,28 +81,58 @@ const cgroupMount = "/sys/fs/cgroup"
 // jobControllers are the controllers a job's cgroup carries limits for.
 const jobControllers = "+cpu +memory +pids"
 
-// cleanupTimeout bounds undoing a failed Create, which runs even after the
-// request's context is cancelled.
-const cleanupTimeout = 30 * time.Second
+const (
+	// cleanupTimeout bounds undoing a failed Create, which runs even after the
+	// request's context is cancelled.
+	cleanupTimeout = 30 * time.Second
+	// requestReadTimeout bounds reading a request; responseWriteTimeout bounds
+	// writing the answer.
+	requestReadTimeout   = 30 * time.Second
+	responseWriteTimeout = 30 * time.Second
+	// Accept retries a failing accept after a pause that starts here and
+	// doubles up to the maximum.
+	acceptBackoffMin = 5 * time.Millisecond
+	acceptBackoffMax = time.Second
+)
+
+// criAPI is what the server needs from containerd; *cri.Client provides it.
+type criAPI interface {
+	EnsureImage(ctx context.Context, ref string) error
+	RunPod(ctx context.Context, cfg *runtimeapi.PodSandboxConfig, handler string) (string, error)
+	StartContainer(ctx context.Context, podID string, cfg *runtimeapi.ContainerConfig, podCfg *runtimeapi.PodSandboxConfig) (string, error)
+	PodIP(ctx context.Context, podID string) (string, error)
+	PodsLabelled(ctx context.Context, labels map[string]string) ([]string, error)
+	RemovePod(ctx context.Context, podID string) error
+	ContainerStatus(ctx context.Context, podID, name string) (*runtimeapi.ContainerStatus, error)
+}
 
 type server struct {
-	cfg ServerConfig
-	cri *cri.Client
-	log *slog.Logger
-	// mu serialises Create and Stop, so a run is never torn down while it is
-	// being set up.
+	cfg           ServerConfig
+	cri           criAPI
+	log           *slog.Logger
+	createTimeout time.Duration
+	readTimeout   time.Duration
+	writeTimeout  time.Duration
+
+	// mu guards runs and creating.
 	mu sync.Mutex
+	// runs holds a lock per run, so Create and Stop of one run never
+	// interleave and never wait on another run.
+	runs map[string]*runLock
+	// creating holds, per run, a cancel function for each Create in
+	// progress. Stop cancels them; Status reports such a run as running.
+	creating map[string]map[*int]context.CancelFunc
+}
+
+type runLock struct {
+	mu   sync.Mutex
+	refs int
 }
 
 // Serve answers requests on cfg.Socket until ctx is cancelled.
 func Serve(ctx context.Context, cfg ServerConfig) error {
-	for name, v := range map[string]string{
-		"socket": cfg.Socket, "cri_socket": cfg.CRISocket, "cgroup_root": cfg.CgroupRoot,
-		"staging_root": cfg.StagingRoot, "workspace_root": cfg.WorkspaceRoot, "log_root": cfg.LogRoot,
-	} {
-		if v == "" {
-			return fmt.Errorf("helper: %s is not configured", name)
-		}
+	if err := validateConfig(cfg); err != nil {
+		return err
 	}
 	if cfg.SelfCgroup != "" {
 		if err := enterLeafCgroup(cfg.SelfCgroup, cfg.CgroupRoot, os.Getpid()); err != nil {
@@ -88,21 +144,72 @@ func Serve(ctx context.Context, cfg ServerConfig) error {
 		return err
 	}
 	defer c.Close()
-	s := &server{cfg: cfg, cri: c, log: cfg.Logger}
+	return newServer(cfg, c).serve(ctx)
+}
+
+// validateConfig refuses a configuration with a missing path, a root uid or
+// gid (an absent field reads as 0), or a SelfCgroup that is not CgroupRoot's
+// sibling.
+func validateConfig(cfg ServerConfig) error {
+	for _, f := range []struct{ name, v string }{
+		{"socket", cfg.Socket}, {"cri_socket", cfg.CRISocket}, {"cgroup_root", cfg.CgroupRoot},
+		{"staging_root", cfg.StagingRoot}, {"workspace_root", cfg.WorkspaceRoot}, {"log_root", cfg.LogRoot},
+	} {
+		if f.v == "" {
+			return fmt.Errorf("helper: %s is not configured", f.name)
+		}
+	}
+	for _, f := range []struct {
+		name string
+		v    int64
+	}{
+		{"allowed_uid", int64(cfg.AllowedUID)}, {"runner_uid", cfg.RunnerUID}, {"runner_gid", cfg.RunnerGID},
+	} {
+		if f.v <= 0 {
+			return fmt.Errorf("helper: %s must be set to a non-root id, got %d", f.name, f.v)
+		}
+	}
+	if cfg.CreateTimeout < 0 {
+		return fmt.Errorf("helper: create_timeout %v is negative", time.Duration(cfg.CreateTimeout))
+	}
+	if cfg.SelfCgroup != "" {
+		self, root := filepath.Clean(cfg.SelfCgroup), filepath.Clean(cfg.CgroupRoot)
+		if self == root || filepath.Dir(self) != filepath.Dir(root) {
+			return fmt.Errorf("helper: self_cgroup %s and cgroup_root %s must be siblings under one parent", self, root)
+		}
+	}
+	return nil
+}
+
+func newServer(cfg ServerConfig, api criAPI) *server {
+	s := &server{
+		cfg: cfg, cri: api, log: cfg.Logger,
+		createTimeout: time.Duration(cfg.CreateTimeout),
+		readTimeout:   requestReadTimeout,
+		writeTimeout:  responseWriteTimeout,
+		runs:          map[string]*runLock{},
+		creating:      map[string]map[*int]context.CancelFunc{},
+	}
 	if s.log == nil {
 		s.log = slog.Default()
 	}
-
-	// A socket left by an earlier helper would make Listen fail.
-	if fi, err := os.Lstat(cfg.Socket); err == nil && fi.Mode()&fs.ModeSocket != 0 {
-		_ = os.Remove(cfg.Socket)
+	if s.createTimeout == 0 {
+		s.createTimeout = DefaultCreateTimeout
 	}
-	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: cfg.Socket, Net: "unix"})
+	return s
+}
+
+func (s *server) serve(ctx context.Context) error {
+	// A socket left by an earlier helper would make Listen fail.
+	if fi, err := os.Lstat(s.cfg.Socket); err == nil && fi.Mode()&fs.ModeSocket != 0 {
+		_ = os.Remove(s.cfg.Socket)
+	}
+	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: s.cfg.Socket, Net: "unix"})
 	if err != nil {
 		return fmt.Errorf("helper: listen: %w", err)
 	}
 	// Anyone may connect; checkPeer then refuses every uid but AllowedUID.
-	if err := os.Chmod(cfg.Socket, 0o666); err != nil {
+	if err := os.Chmod(s.cfg.Socket, 0o666); err != nil {
 		ln.Close()
 		return fmt.Errorf("helper: %w", err)
 	}
@@ -111,14 +218,25 @@ func Serve(ctx context.Context, cfg ServerConfig) error {
 
 	var wg sync.WaitGroup
 	defer wg.Wait()
+	backoff := acceptBackoffMin
 	for {
 		conn, err := ln.AcceptUnix()
 		if err != nil {
-			if ctx.Err() != nil {
+			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
 				return nil
 			}
-			return fmt.Errorf("helper: accept: %w", err)
+			// Running out of file descriptors, say: wait and try again
+			// rather than leave the runner with no helper.
+			s.log.Warn("accept failed; retrying", "err", err, "after", backoff)
+			select {
+			case <-time.After(backoff):
+			case <-ctx.Done():
+				return nil
+			}
+			backoff = min(2*backoff, acceptBackoffMax)
+			continue
 		}
+		backoff = acceptBackoffMin
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -133,11 +251,24 @@ func (s *server) handle(ctx context.Context, conn *net.UnixConn) {
 		s.log.Warn("refused connection", "err", err)
 		return
 	}
+	_ = conn.SetReadDeadline(time.Now().Add(s.readTimeout))
 	var req request
 	if err := json.NewDecoder(io.LimitReader(conn, maxRequestBytes)).Decode(&req); err != nil {
 		s.log.Warn("unreadable request", "err", err)
 		return
 	}
+	_ = conn.SetReadDeadline(time.Time{})
+
+	// The request's context ends when the runner hangs up: the client sends
+	// nothing more, so a read returns only once the connection closes.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go func() {
+		var b [1]byte
+		_, _ = conn.Read(b[:])
+		cancel()
+	}()
+
 	var resp any
 	switch {
 	case req.Create != nil && req.Stop == nil && req.Status == nil:
@@ -150,8 +281,63 @@ func (s *server) handle(ctx context.Context, conn *net.UnixConn) {
 		s.log.Warn("request names no single operation")
 		return
 	}
+	_ = conn.SetWriteDeadline(time.Now().Add(s.writeTimeout))
 	if err := json.NewEncoder(conn).Encode(resp); err != nil {
 		s.log.Warn("could not send response", "err", err)
+	}
+}
+
+// lockRun takes runID's lock and returns the function that releases it.
+func (s *server) lockRun(runID string) (unlock func()) {
+	s.mu.Lock()
+	l := s.runs[runID]
+	if l == nil {
+		l = &runLock{}
+		s.runs[runID] = l
+	}
+	l.refs++
+	s.mu.Unlock()
+	l.mu.Lock()
+	return func() {
+		l.mu.Unlock()
+		s.mu.Lock()
+		if l.refs--; l.refs == 0 {
+			delete(s.runs, runID)
+		}
+		s.mu.Unlock()
+	}
+}
+
+// startCreating records a Create in progress for runID, cancellable by Stop.
+func (s *server) startCreating(runID string, cancel context.CancelFunc) (done func()) {
+	key := new(int)
+	s.mu.Lock()
+	if s.creating[runID] == nil {
+		s.creating[runID] = map[*int]context.CancelFunc{}
+	}
+	s.creating[runID][key] = cancel
+	s.mu.Unlock()
+	return func() {
+		s.mu.Lock()
+		delete(s.creating[runID], key)
+		if len(s.creating[runID]) == 0 {
+			delete(s.creating, runID)
+		}
+		s.mu.Unlock()
+	}
+}
+
+func (s *server) isCreating(runID string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.creating[runID]) > 0
+}
+
+func (s *server) cancelCreates(runID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, cancel := range s.creating[runID] {
+		cancel()
 	}
 }
 
@@ -204,8 +390,22 @@ func (s *server) doCreate(ctx context.Context, r CreateRequest) (ip string, err 
 		}
 	}
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	ctx, cancel := context.WithTimeout(ctx, s.createTimeout)
+	defer cancel()
+	defer s.startCreating(r.RunID, cancel)()
+
+	// Pulling touches no run state, so it happens before the run's lock is
+	// taken: a slow pull holds up nothing but this Create.
+	for _, ref := range images {
+		if err := s.cri.EnsureImage(ctx, ref); err != nil {
+			return "", err
+		}
+	}
+
+	defer s.lockRun(r.RunID)()
+	if err := ctx.Err(); err != nil {
+		return "", fmt.Errorf("helper: create cancelled: %w", err)
+	}
 
 	// undo holds the steps that reverse what has been done so far, run in
 	// reverse order if a later step fails.
@@ -225,10 +425,10 @@ func (s *server) doCreate(ctx context.Context, r CreateRequest) (ip string, err 
 
 	staging := filepath.Join(s.cfg.StagingRoot, r.RunID)
 	workspace := filepath.Join(s.cfg.WorkspaceRoot, r.RunID)
-	if err := os.Rename(staging, workspace); err != nil {
+	if err := renameNoReplace(staging, workspace); err != nil {
 		return "", fmt.Errorf("helper: move workspace into place: %w", err)
 	}
-	undo = append(undo, func(context.Context) error { return os.Rename(workspace, staging) })
+	undo = append(undo, func(context.Context) error { return renameNoReplace(workspace, staging) })
 
 	cgPath := filepath.Join(s.cfg.CgroupRoot, r.RunID)
 	parent, err := cgroupParent(cgPath)
@@ -248,12 +448,6 @@ func (s *server) doCreate(ctx context.Context, r CreateRequest) (ip string, err 
 	}
 	undo = append(undo, func(context.Context) error { return cgroup.Remove(cgPath) })
 
-	for _, ref := range images {
-		if err := s.cri.EnsureImage(ctx, ref); err != nil {
-			return "", err
-		}
-	}
-
 	// Registered before RunPod: a pod that failed half-way may still exist.
 	undo = append(undo, func(cctx context.Context) error { return s.removePods(cctx, r.RunID) })
 	podID, err := s.cri.RunPod(ctx, spec.Sandbox, RuntimeHandler)
@@ -268,6 +462,15 @@ func (s *server) doCreate(ctx context.Context, r CreateRequest) (ip string, err 
 	return s.cri.PodIP(ctx, podID)
 }
 
+// renameNoReplace renames from to to, failing rather than replacing anything
+// already at to.
+func renameNoReplace(from, to string) error {
+	if err := unix.Renameat2(unix.AT_FDCWD, from, unix.AT_FDCWD, to, unix.RENAME_NOREPLACE); err != nil {
+		return &os.LinkError{Op: "rename", Old: from, New: to, Err: err}
+	}
+	return nil
+}
+
 func (s *server) stop(ctx context.Context, runID string) StopResponse {
 	if err := s.doStop(ctx, runID); err != nil {
 		s.log.Warn("stop failed", "run_id", runID, "err", err)
@@ -277,24 +480,28 @@ func (s *server) stop(ctx context.Context, runID string) StopResponse {
 	return StopResponse{}
 }
 
-// doStop removes whatever is left of a run; parts already gone are skipped.
+// doStop cancels any Create of the run still in progress, then removes
+// whatever is left of the run; parts already gone are skipped.
 func (s *server) doStop(ctx context.Context, runID string) error {
 	if !runIDPattern.MatchString(runID) {
 		return fmt.Errorf("helper: run id %q is not of the form r-<16 hex digits>", runID)
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.cancelCreates(runID)
+	defer s.lockRun(runID)()
 	if err := s.removePods(ctx, runID); err != nil {
 		return err
 	}
-	if err := cgroup.Remove(filepath.Join(s.cfg.CgroupRoot, runID)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
+	cgPath := filepath.Join(s.cfg.CgroupRoot, runID)
+	if _, err := os.Lstat(cgPath); err == nil {
+		if err := cgroup.Remove(cgPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
 	}
 	workspace := filepath.Join(s.cfg.WorkspaceRoot, runID)
 	if _, err := os.Lstat(workspace); errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
-	if err := os.Rename(workspace, filepath.Join(s.cfg.StagingRoot, runID)); err != nil {
+	if err := renameNoReplace(workspace, filepath.Join(s.cfg.StagingRoot, runID)); err != nil {
 		return fmt.Errorf("helper: move workspace back: %w", err)
 	}
 	return nil
@@ -322,9 +529,16 @@ func (s *server) status(ctx context.Context, runID string) StatusResponse {
 	return resp
 }
 
+// doStatus reports a run as running while a Create for it is in progress or
+// its pod exists without an exited main container; unknown when there is
+// neither a Create nor a pod.
 func (s *server) doStatus(ctx context.Context, runID string) (StatusResponse, error) {
 	if !runIDPattern.MatchString(runID) {
 		return StatusResponse{}, fmt.Errorf("helper: run id %q is not of the form r-<16 hex digits>", runID)
+	}
+	logPath := filepath.Join(s.cfg.LogRoot, runID, mainName+".log")
+	if s.isCreating(runID) {
+		return StatusResponse{State: StateRunning, LogPath: logPath}, nil
 	}
 	ids, err := s.cri.PodsLabelled(ctx, map[string]string{LabelRunID: runID})
 	if err != nil {
@@ -341,19 +555,17 @@ func (s *server) doStatus(ctx context.Context, runID string) (StatusResponse, er
 	if err != nil {
 		return StatusResponse{}, err
 	}
-	if st == nil {
-		return StatusResponse{State: StateUnknown}, nil
-	}
-	resp := StatusResponse{LogPath: filepath.Join(s.cfg.LogRoot, runID, mainName+".log")}
-	switch st.State {
-	case runtimeapi.ContainerState_CONTAINER_CREATED, runtimeapi.ContainerState_CONTAINER_RUNNING:
-		resp.State = StateRunning
-	case runtimeapi.ContainerState_CONTAINER_EXITED:
-		resp.State = StateExited
-		resp.ExitCode = int(st.ExitCode)
-		resp.Reason = st.Reason
-	default:
-		resp.State = StateUnknown
+	resp := StatusResponse{State: StateRunning, LogPath: logPath}
+	if st != nil {
+		switch st.State {
+		case runtimeapi.ContainerState_CONTAINER_CREATED, runtimeapi.ContainerState_CONTAINER_RUNNING:
+		case runtimeapi.ContainerState_CONTAINER_EXITED:
+			resp.State = StateExited
+			resp.ExitCode = int(st.ExitCode)
+			resp.Reason = st.Reason
+		default:
+			resp.State = StateUnknown
+		}
 	}
 	if resp.MemoryPeak, err = cgroup.Peak(filepath.Join(s.cfg.CgroupRoot, runID)); err != nil {
 		return StatusResponse{}, err
