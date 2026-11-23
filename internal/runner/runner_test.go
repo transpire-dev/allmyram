@@ -453,6 +453,37 @@ func TestSubmitPersistsBeforeCreate(t *testing.T) {
 	}
 }
 
+// A submit whose record could not be stored started nothing, so a retry with
+// the same key starts the run rather than finding a leftover.
+func TestSubmitRetryAfterRecordFailureStarts(t *testing.T) {
+	skipIfRoot(t)
+	g := newTestRig(t)
+	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
+	req := SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap, IdempotencyKey: "k-retry"}
+	if err := os.MkdirAll(g.r.store.Dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(g.r.store.Dir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.r.Submit(context.Background(), req); err == nil || !strings.Contains(err.Error(), "failed to record the run") {
+		t.Fatalf("Submit with an unwritable store: %v", err)
+	}
+	if err := os.Chmod(g.r.store.Dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	id, err := g.r.Submit(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := g.backend.createCount(); n != 1 {
+		t.Errorf("Create called %d times, want 1", n)
+	}
+	if rec := g.record(id); rec.IdempotencyKey != "k-retry" {
+		t.Errorf("record %+v", rec)
+	}
+}
+
 func TestIdempotencyKey(t *testing.T) {
 	g := newTestRig(t)
 	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})

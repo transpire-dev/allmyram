@@ -108,23 +108,53 @@ func (s *Store) Put(r Record) error {
 		return err
 	}
 	// Without this the rename can be lost in a power cut, taking the new
-	// record with it. A failure is not returned: the record is already
-	// visible, and a caller told the write failed would act as if it were
-	// not there, while a later lookup by idempotency key finds it.
-	_ = syncDir(s.Dir)
+	// record with it. If it fails the record is visible but not durable, so
+	// Put fails; a caller that wrote a new record removes it with Delete.
+	return syncDir(s.Dir)
+}
+
+// Delete removes runID's record. A record that is already gone is not an
+// error.
+func (s *Store) Delete(runID string) error {
+	if err := checkRunID(runID); err != nil {
+		return err
+	}
+	if err := os.Remove(s.path(runID)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
 	return nil
 }
 
-// ensureDir creates Dir if it is missing and syncs its parent, so a power cut
-// cannot lose the directory along with the records in it.
+// ensureDir creates Dir and any missing ancestors, syncing the parent of each
+// one it creates, so a power cut cannot lose the store's directories along
+// with the records in them.
 func (s *Store) ensureDir() error {
-	if _, err := os.Stat(s.Dir); !errors.Is(err, fs.ErrNotExist) {
-		return err
+	var missing []string // deepest first
+	for d := s.Dir; ; d = filepath.Dir(d) {
+		_, err := os.Stat(d)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		missing = append(missing, d)
+		if filepath.Dir(d) == d {
+			break
+		}
+	}
+	if len(missing) == 0 {
+		return nil
 	}
 	if err := os.MkdirAll(s.Dir, 0o755); err != nil {
 		return err
 	}
-	return syncDir(filepath.Dir(s.Dir))
+	for _, d := range missing {
+		if err := syncDir(filepath.Dir(d)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func syncDir(dir string) error {
