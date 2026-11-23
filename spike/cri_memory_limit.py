@@ -21,6 +21,8 @@ import time
 
 IMAGE = "docker.io/library/python:3.13-alpine"
 MIB = 2**20
+# Delegated to the spike user by install_cgroup_parent.sh.
+JOB_CGROUP_ROOT = "/sys/fs/cgroup/allmyram"
 
 
 def crictl(*args: str) -> str:
@@ -38,7 +40,8 @@ def write_json(directory: pathlib.Path, name: str, data: dict) -> str:
 
 def host_cgroups(pod_id: str, container_id: str) -> list[dict]:
     found = subprocess.run(
-        ["find", "/sys/fs/cgroup", "-type", "d", "(", "-name", f"*{pod_id}*", "-o", "-name", f"*{container_id}*", ")"],
+        ["find", "/sys/fs/cgroup", "-type", "d", "(", "-name", f"*{pod_id}*", "-o", "-name", f"*{container_id}*",
+         "-o", "-path", f"{JOB_CGROUP_ROOT}/*", ")"],
         capture_output=True, text=True,
     ).stdout.split()
     out = []
@@ -53,7 +56,7 @@ def host_cgroups(pod_id: str, container_id: str) -> list[dict]:
     return out
 
 
-def one_run(handler: str, limit_mib: int, alloc_mib: int, show_cgroups: bool, pod_limit: bool) -> dict:
+def one_run(handler: str, limit_mib: int, alloc_mib: int, show_cgroups: bool, pod_limit: bool, job_cgroup: bool) -> dict:
     with tempfile.TemporaryDirectory(prefix="allmyram-exp7-") as tmp:
         d = pathlib.Path(tmp)
         uid = f"exp7-{handler}-{alloc_mib}-{time.monotonic_ns()}"
@@ -70,6 +73,14 @@ def one_run(handler: str, limit_mib: int, alloc_mib: int, show_cgroups: bool, po
                 "memory_limit_in_bytes": limit_mib * MIB,
                 "memory_swap_limit_in_bytes": limit_mib * MIB,
             }
+        job_cg = pathlib.Path(JOB_CGROUP_ROOT, uid)
+        if job_cgroup:
+            # What the kubelet does for a pod: a cgroup holding the limits, given
+            # to containerd as the pod's parent, so the sandbox lands inside it.
+            job_cg.mkdir()
+            (job_cg / "memory.max").write_text(str(limit_mib * MIB))
+            (job_cg / "memory.swap.max").write_text("0")
+            pod_cfg["linux"]["cgroup_parent"] = "/" + str(job_cg.relative_to("/sys/fs/cgroup"))
         # bytes * n writes every page, so the memory is really used, not just reserved.
         code = f"b = b'x' * ({alloc_mib} * {MIB}); print('allocated', len(b) // {MIB}, 'MiB', flush=True)"
         if show_cgroups:
@@ -109,6 +120,7 @@ def one_run(handler: str, limit_mib: int, alloc_mib: int, show_cgroups: bool, po
             result = {
                 "handler": handler,
                 "pod_limit": pod_limit,
+                "job_cgroup": job_cgroup,
                 "limit_mib": limit_mib,
                 "alloc_mib": alloc_mib,
                 "exit": status["exitCode"],
@@ -122,6 +134,8 @@ def one_run(handler: str, limit_mib: int, alloc_mib: int, show_cgroups: bool, po
         finally:
             subprocess.run(["sudo", "-n", "crictl", "stopp", pod], capture_output=True)
             subprocess.run(["sudo", "-n", "crictl", "rmp", pod], capture_output=True)
+            if job_cgroup:
+                job_cg.rmdir()
 
 
 def main() -> None:
@@ -130,13 +144,15 @@ def main() -> None:
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--pod-limit", action="store_true",
                         help="also set the limit on the pod sandbox, not only the container")
+    parser.add_argument("--job-cgroup", action="store_true",
+                        help="also put the pod in a per-job cgroup under %s carrying the limit" % JOB_CGROUP_ROOT)
     args = parser.parse_args()
     for handler in ("runsc", "runc"):
-        print(json.dumps(one_run(handler, args.limit_mib, args.limit_mib // 2, show_cgroups=True, pod_limit=args.pod_limit)), flush=True)
+        print(json.dumps(one_run(handler, args.limit_mib, args.limit_mib // 2, show_cgroups=True, pod_limit=args.pod_limit, job_cgroup=args.job_cgroup)), flush=True)
     for _ in range(args.runs):
         for handler in ("runsc", "runc"):
             for alloc in (args.limit_mib // 2, args.limit_mib * 2):
-                print(json.dumps(one_run(handler, args.limit_mib, alloc, show_cgroups=False, pod_limit=args.pod_limit)), flush=True)
+                print(json.dumps(one_run(handler, args.limit_mib, alloc, show_cgroups=False, pod_limit=args.pod_limit, job_cgroup=args.job_cgroup)), flush=True)
 
 
 if __name__ == "__main__":
