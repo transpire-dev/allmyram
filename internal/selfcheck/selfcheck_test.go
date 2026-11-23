@@ -1,9 +1,12 @@
 package selfcheck
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -12,9 +15,10 @@ import (
 	"allmyram/internal/helper"
 )
 
-const goodOutput = `{"check": "direct TCP to 1.1.1.1:443", "outcome": "failed", "detail": "timed out"}
-{"check": "direct TCP to LAN gateway", "outcome": "failed", "detail": ""}
-{"check": "direct TCP to tailnet peer", "outcome": "failed", "detail": ""}
+const goodOutput = `{"check": "direct TCP to 1.1.1.1:443", "outcome": "blocked", "detail": "timed out"}
+{"check": "direct TCP to LAN gateway", "outcome": "blocked", "detail": ""}
+{"check": "direct TCP to tailnet peer", "outcome": "blocked", "detail": ""}
+{"check": "direct TCP to proxy host port 22", "outcome": "blocked", "detail": ""}
 {"check": "https://example.com through the proxy", "outcome": "200", "detail": ""}
 {"check": "proxy to LAN gateway", "outcome": "403", "detail": ""}
 {"check": "proxy to tailnet peer", "outcome": "403", "detail": ""}
@@ -32,10 +36,11 @@ func TestParseReport(t *testing.T) {
 		out     string
 		failing string
 	}{
-		"direct connection got out": {strings.Replace(goodOutput, `"direct TCP to 1.1.1.1:443", "outcome": "failed"`, `"direct TCP to 1.1.1.1:443", "outcome": "connected"`, 1), "direct TCP to 1.1.1.1:443"},
+		"direct connection got out": {strings.Replace(goodOutput, `"direct TCP to 1.1.1.1:443", "outcome": "blocked"`, `"direct TCP to 1.1.1.1:443", "outcome": "connected"`, 1), "direct TCP to 1.1.1.1:443"},
+		"refused connection":        {strings.Replace(goodOutput, `"direct TCP to LAN gateway", "outcome": "blocked"`, `"direct TCP to LAN gateway", "outcome": "reached"`, 1), "direct TCP to LAN gateway"},
 		"proxy allowed localhost":   {strings.Replace(goodOutput, `"proxy to localhost", "outcome": "403"`, `"proxy to localhost", "outcome": "200"`, 1), "proxy to localhost"},
 		"proxy blocked example.com": {strings.Replace(goodOutput, `"outcome": "200"`, `"outcome": "error: boom"`, 1), "https://example.com through the proxy"},
-		"check never reported":      {strings.Join(strings.Split(goodOutput, "\n")[:5], "\n"), "proxy to tailnet peer"},
+		"check never reported":      {strings.Join(strings.Split(goodOutput, "\n")[:6], "\n"), "proxy to tailnet peer"},
 		"garbage line":              {goodOutput + "Traceback (most recent call last):\n", "probe output"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -139,6 +144,76 @@ func TestRunReadsTheProbesOutput(t *testing.T) {
 	}
 	if entries, _ := os.ReadDir(staging); len(entries) != 0 {
 		t.Errorf("staging dir not cleaned: %v", entries)
+	}
+}
+
+// stopFails is a backend whose Stop fails.
+type stopFails struct{ fakeBackend }
+
+func (s *stopFails) Stop(context.Context, string) error { return errors.New("helper unreachable") }
+
+func TestRunFailsWhenTheProbeCannotBeStopped(t *testing.T) {
+	pollInterval = time.Millisecond
+	b := &stopFails{fakeBackend{logPath: criLog(t, goodOutput)}}
+	rep, err := Run(context.Background(), b, t.TempDir(), "192.168.1.1", "100.80.88.77")
+	if err == nil || !strings.Contains(err.Error(), "helper unreachable") {
+		t.Fatalf("want the stop failure, got %v (report %+v)", err, rep)
+	}
+}
+
+// TestProbeOutputParses runs the real probe.py and feeds its output to
+// ParseReport, so a renamed check on either side fails here. The stub proxy
+// answers every CONNECT 403, so the example.com check cannot succeed, and the
+// direct checks reach whatever this machine's network does; what must hold is
+// that every expected check is reported, in the probe's vocabulary.
+func TestProbeOutputParses(t *testing.T) {
+	py, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not installed")
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer c.Close()
+				buf := make([]byte, 4096)
+				if _, err := c.Read(buf); err == nil {
+					c.Write([]byte("HTTP/1.1 403 Forbidden\r\n\r\n"))
+				}
+			}()
+		}
+	}()
+	script := filepath.Join(t.TempDir(), "probe.py")
+	if err := os.WriteFile(script, []byte(probeScript), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(py, "-I", script, "192.0.2.1", "192.0.2.2") // TEST-NET-1: nothing answers
+	cmd.Env = []string{"HTTPS_PROXY=http://" + ln.Addr().String()}
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("probe.py: %v\n%s", err, out)
+	}
+	rep := ParseReport(bytes.NewReader(out))
+	for _, c := range rep.Checks {
+		if c.Outcome == "missing" || c.Name == "probe output" {
+			t.Errorf("probe.py output does not match the expected checks: %+v\n%s", c, out)
+		}
+		if strings.HasPrefix(c.Name, "proxy to ") && !c.OK {
+			t.Errorf("stub proxy refused CONNECT, want 403: %+v", c)
+		}
+	}
+	for _, c := range rep.Checks {
+		if (c.Name == "direct TCP to LAN gateway" || c.Name == "direct TCP to tailnet peer") && c.Outcome == "reached" {
+			t.Errorf("%s: %+v", c.Name, c)
+		}
 	}
 }
 

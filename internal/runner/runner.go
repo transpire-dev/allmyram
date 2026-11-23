@@ -67,7 +67,9 @@ type Config struct {
 	ProxyListen string
 	// EgressCheckTailnetPeer (egress_check_tailnet_peer) is the tailnet address
 	// of another machine, such as the laptop. The egress self-check proves a
-	// job can reach neither it nor anything else but through the proxy.
+	// job can reach neither it nor anything else but through the proxy. It
+	// should be a machine that is up: a down host drops packets whether or not
+	// egress is blocked, which weakens the check.
 	// Optional here; `allmyram runner` refuses to start without it.
 	EgressCheckTailnetPeer string
 	// Allowed (allowed) lists the tailcat node keys ("nodekey:...") of the

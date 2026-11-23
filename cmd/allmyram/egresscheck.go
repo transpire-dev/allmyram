@@ -27,11 +27,11 @@ func applyEgressReport(gate egressGate, log *slog.Logger, rep selfcheck.Report) 
 	if !rep.Passed {
 		level = slog.LevelError
 	}
-	attrs := []any{"passed", rep.Passed}
+	log.Log(context.Background(), level, "egress self-check", "passed", rep.Passed, "run_id", rep.RunID, "pod_ip", rep.PodIP)
 	for _, c := range rep.Checks {
-		attrs = append(attrs, slog.Group(c.Name, "expected", c.Expected, "outcome", c.Outcome, "ok", c.OK, "detail", c.Detail))
+		log.Log(context.Background(), level, "egress self-check result", "run_id", rep.RunID,
+			"check", c.Name, "expected", c.Expected, "outcome", c.Outcome, "ok", c.OK, "detail", c.Detail)
 	}
-	log.Log(context.Background(), level, "egress self-check", attrs...)
 }
 
 // watchEgress runs check now and again after each interval until ctx is done,

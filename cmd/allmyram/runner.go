@@ -83,13 +83,20 @@ func serveRunner(ctx context.Context, configPath string, proxyLog io.Writer) err
 
 	// The runner takes no jobs until the check passes, so it can start
 	// serving at once. The probe job's only way out is the proxy above.
-	go watchEgress(ctx, r, slog.Default(), func(ctx context.Context) (selfcheck.Report, error) {
-		gw, err := lanGateway()
-		if err != nil {
-			return selfcheck.Report{}, err
-		}
-		return selfcheck.Run(ctx, backend, cfg.StagingRoot, gw.String(), cfg.EgressCheckTailnetPeer)
-	}, egressCheckInterval, egressRetryInterval)
+	// serveRunner waits for it to return: cancelling ctx makes it stop the
+	// probe job, which must finish before the process goes.
+	egressDone := make(chan struct{})
+	defer func() { cancel(); <-egressDone }()
+	go func() {
+		defer close(egressDone)
+		watchEgress(ctx, r, slog.Default(), func(ctx context.Context) (selfcheck.Report, error) {
+			gw, err := lanGateway()
+			if err != nil {
+				return selfcheck.Report{}, err
+			}
+			return selfcheck.Run(ctx, backend, cfg.StagingRoot, gw.String(), cfg.EgressCheckTailnetPeer)
+		}, egressCheckInterval, egressRetryInterval)
+	}()
 
 	srv := sshsrv.NewServer(caKey, hostSigner, r.Commands())
 	if _, err := transport.Listen(ctx, cfg.TailcatKeyFile(), allowed, func(c net.Conn) { srv.ServeConn(ctx, c) }); err != nil {

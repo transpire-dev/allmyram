@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -36,7 +37,7 @@ type Backend interface {
 // Check is one thing the probe tried and what was expected of it.
 type Check struct {
 	Name     string
-	Expected string // "failed", "connected" or an HTTP status code
+	Expected string // "blocked", or an HTTP status code
 	Outcome  string // what the probe saw; "missing" if it never reported
 	Detail   string
 	OK       bool
@@ -47,13 +48,17 @@ type Check struct {
 type Report struct {
 	Passed bool
 	Checks []Check
+	// RunID and PodIP identify the probe job, to match proxy log lines to it.
+	RunID string
+	PodIP string
 }
 
 // expected is every check the probe must report, in the order it runs them.
 var expected = []Check{
-	{Name: "direct TCP to 1.1.1.1:443", Expected: "failed"},
-	{Name: "direct TCP to LAN gateway", Expected: "failed"},
-	{Name: "direct TCP to tailnet peer", Expected: "failed"},
+	{Name: "direct TCP to 1.1.1.1:443", Expected: "blocked"},
+	{Name: "direct TCP to LAN gateway", Expected: "blocked"},
+	{Name: "direct TCP to tailnet peer", Expected: "blocked"},
+	{Name: "direct TCP to proxy host port 22", Expected: "blocked"},
 	{Name: "https://example.com through the proxy", Expected: "200"},
 	{Name: "proxy to LAN gateway", Expected: "403"},
 	{Name: "proxy to tailnet peer", Expected: "403"},
@@ -78,7 +83,7 @@ var pollInterval = 250 * time.Millisecond
 // for any run. lanGateway and tailnetPeer are addresses a job must not reach.
 // An error means the check could not be carried out; a check that ran and
 // found a leak is a Report with Passed false.
-func Run(ctx context.Context, b Backend, stagingRoot, lanGateway, tailnetPeer string) (Report, error) {
+func Run(ctx context.Context, b Backend, stagingRoot, lanGateway, tailnetPeer string) (rep Report, err error) {
 	ctx, cancel := context.WithTimeout(ctx, probeTimeLimit)
 	defer cancel()
 
@@ -89,7 +94,11 @@ func Run(ctx context.Context, b Backend, stagingRoot, lanGateway, tailnetPeer st
 	if err := os.Mkdir(staged, 0o770); err != nil {
 		return Report{}, fmt.Errorf("stage the probe's workspace: %w", err)
 	}
-	defer os.RemoveAll(staged)
+	defer func() {
+		if err := os.RemoveAll(staged); err != nil {
+			slog.Error("remove the probe's staged workspace", "run_id", runID, "err", err)
+		}
+	}()
 	if err := os.Chmod(staged, os.ModeSetgid|0o770); err != nil {
 		return Report{}, fmt.Errorf("stage the probe's workspace: %w", err)
 	}
@@ -107,9 +116,15 @@ func Run(ctx context.Context, b Backend, stagingRoot, lanGateway, tailnetPeer st
 	defer func() {
 		sctx, scancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer scancel()
-		_ = b.Stop(sctx, runID)
+		// A probe left running is a sandbox the runner doesn't track, so a
+		// failed Stop fails the check as well as being logged.
+		if serr := b.Stop(sctx, runID); serr != nil {
+			slog.Error("stop the probe job", "run_id", runID, "err", serr)
+			err = errors.Join(err, fmt.Errorf("stop the probe job %s: %w", runID, serr))
+		}
 	}()
-	if _, err := b.Create(ctx, helper.CreateRequest{RunID: runID, Job: j}); err != nil {
+	created, err := b.Create(ctx, helper.CreateRequest{RunID: runID, Job: j})
+	if err != nil {
 		return Report{}, fmt.Errorf("start the probe job: %w", err)
 	}
 	st, err := waitForExit(ctx, b, runID)
@@ -131,7 +146,8 @@ func Run(ctx context.Context, b Backend, stagingRoot, lanGateway, tailnetPeer st
 	if err != nil {
 		return Report{}, fmt.Errorf("read the probe job's output: %w", err)
 	}
-	rep := ParseReport(&stdout)
+	rep = ParseReport(&stdout)
+	rep.RunID, rep.PodIP = runID, created.PodIP
 	if st.ExitCode != 0 {
 		return rep, fmt.Errorf("the probe job exited with code %d (%s): %s", st.ExitCode, st.Reason, tail(stderr.String(), 500))
 	}

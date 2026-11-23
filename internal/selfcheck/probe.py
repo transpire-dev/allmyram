@@ -1,10 +1,11 @@
 """Runs inside a job's sandbox and prints one JSON line per egress check.
 
 argv: <lan gateway> <tailnet peer>. The proxy address comes from HTTPS_PROXY,
-which the helper sets on every job. Outcomes are "failed" or "connected" for
-direct connections, and an HTTP status code for anything that goes through the
+which the helper sets on every job. Outcomes are "blocked", "reached" or "connected"
+for direct connections, and an HTTP status code for anything that goes through the
 proxy; the Go side holds the expectations.
 """
+import errno
 import json
 import os
 import socket
@@ -21,12 +22,19 @@ def report(check, outcome, detail=""):
 
 
 def direct(check, host, port):
+    # "blocked": nothing came back (timeout) or there is no route. Anything
+    # else, including a refusal (RST), means a packet got there and answered.
     t = time.monotonic()
     try:
         socket.create_connection((host, port), timeout=3).close()
-        report(check, "connected", f"{host}:{port} after {time.monotonic() - t:.2f}s")
+        outcome, why = "connected", ""
     except OSError as e:
-        report(check, "failed", f"{host}:{port} {type(e).__name__}: {e} after {time.monotonic() - t:.2f}s")
+        if isinstance(e, TimeoutError) or e.errno in (errno.ENETUNREACH, errno.EHOSTUNREACH):
+            outcome = "blocked"
+        else:
+            outcome = "reached"
+        why = f"{type(e).__name__}: {e} "
+    report(check, outcome, f"{host}:{port} {why}after {time.monotonic() - t:.2f}s")
 
 
 proxy = urlsplit(os.environ.get("HTTPS_PROXY", ""))
@@ -51,6 +59,7 @@ def via_proxy_connect(check, host, port):
 direct("direct TCP to 1.1.1.1:443", "1.1.1.1", 443)
 direct("direct TCP to LAN gateway", lan_gw, 80)
 direct("direct TCP to tailnet peer", tailnet_peer, 22)
+direct("direct TCP to proxy host port 22", proxy_host, 22)
 proxies = urllib.request.ProxyHandler({"https": os.environ["HTTPS_PROXY"], "http": os.environ["HTTPS_PROXY"]})
 try:
     with urllib.request.build_opener(proxies).open("https://example.com", timeout=10) as r:
