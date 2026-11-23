@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -80,7 +81,7 @@ func (s *Store) Put(r Record) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(s.Dir, 0o755); err != nil {
+	if err := s.ensureDir(); err != nil {
 		return err
 	}
 	tmp := filepath.Join(s.Dir, "."+r.RunID+".json.tmp")
@@ -107,8 +108,23 @@ func (s *Store) Put(r Record) error {
 		return err
 	}
 	// Without this the rename can be lost in a power cut, taking the new
-	// record with it.
-	return syncDir(s.Dir)
+	// record with it. A failure is not returned: the record is already
+	// visible, and a caller told the write failed would act as if it were
+	// not there, while a later lookup by idempotency key finds it.
+	_ = syncDir(s.Dir)
+	return nil
+}
+
+// ensureDir creates Dir if it is missing and syncs its parent, so a power cut
+// cannot lose the directory along with the records in it.
+func (s *Store) ensureDir() error {
+	if _, err := os.Stat(s.Dir); !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if err := os.MkdirAll(s.Dir, 0o755); err != nil {
+		return err
+	}
+	return syncDir(filepath.Dir(s.Dir))
 }
 
 func syncDir(dir string) error {

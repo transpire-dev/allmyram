@@ -71,6 +71,17 @@ func TestStoreRoundTripAndAtomic(t *testing.T) {
 	}
 }
 
+// The first Put makes the runs directory, as on a fresh install.
+func TestStorePutCreatesItsDirectory(t *testing.T) {
+	s := &Store{Dir: filepath.Join(t.TempDir(), "state", "runs")}
+	if err := s.Put(Record{RunID: "r1", State: Starting}); err != nil {
+		t.Fatal(err)
+	}
+	if rec, err := s.Get("r1"); err != nil || rec.State != Starting {
+		t.Fatalf("Get = %+v, %v", rec, err)
+	}
+}
+
 func TestStoreGetMissing(t *testing.T) {
 	s := &Store{Dir: t.TempDir()}
 	if _, err := s.Get("nope"); !errors.Is(err, fs.ErrNotExist) {
