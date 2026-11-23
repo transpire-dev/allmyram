@@ -28,6 +28,19 @@ func skipIfRoot(t *testing.T) {
 	}
 }
 
+// waitLog waits until the runner has logged a line containing s. A record is
+// visible as soon as it is stored, before the code that stored it logs.
+func (g *testRig) waitLog(s string) {
+	g.t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !strings.Contains(g.logs.String(), s) {
+		if time.Now().After(deadline) {
+			g.t.Fatalf("never logged %q:\n%s", s, g.logs)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 // waitStops waits until Stop has been called at least n times.
 func (g *testRig) waitStops(n int) {
 	g.t.Helper()
@@ -59,11 +72,9 @@ func TestFailedStartIsRecordedWhileItsStopIsRetried(t *testing.T) {
 	if rec.State != Stopped || rec.Reason != "StartFailed" {
 		t.Errorf("record %+v, want Stopped/StartFailed once Stop works", rec)
 	}
+	g.waitLog("ended run after retrying")
 	if n := strings.Count(g.logs.String(), "could not end run"); n != 1 {
 		t.Errorf("logged the failing Stop %d times, want once:\n%s", n, g.logs)
-	}
-	if !strings.Contains(g.logs.String(), "ended run after retrying") {
-		t.Errorf("recovery not logged:\n%s", g.logs)
 	}
 }
 
@@ -373,13 +384,7 @@ func TestExitIsRecordedWhileTeardownFails(t *testing.T) {
 	}
 	g.backend.setStopErr(nil)
 	g.waitFor(id, tornDown)
-	// The record is visible before the retry loop logs its recovery.
-	for !strings.Contains(g.logs.String(), "ended run after retrying") {
-		if time.Now().After(deadline.Add(2 * time.Second)) {
-			t.Fatalf("recovery not logged:\n%s", g.logs)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	g.waitLog("ended run after retrying")
 	logs := g.logs.String()
 	stops, reminders := len(g.backend.stopped()), strings.Count(logs, "still not stopped")
 	if strings.Count(logs, "could not end run") != 1 || reminders >= stops-1 {
