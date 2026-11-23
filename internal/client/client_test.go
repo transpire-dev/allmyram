@@ -1375,3 +1375,16 @@ func TestInterruptedPushSubmitsNothing(t *testing.T) {
 		t.Error("the client submitted after the push failed")
 	}
 }
+
+// The suggested command must work when pasted into a shell.
+func TestMissingTailcatKeyHintQuotesTheConfig(t *testing.T) {
+	for config, want := range map[string]string{
+		"/home/me/.config/allmyram/client.json": "--config /home/me/.config/allmyram/client.json`",
+		"/Users/me/My Config/client.json":       "--config '/Users/me/My Config/client.json'`",
+		"/tmp/it's/client.json":                 `--config '/tmp/it'\''s/client.json'` + "`",
+	} {
+		if got := missingTailcatKey("/k", config).Error(); !strings.Contains(got, want) {
+			t.Errorf("hint %q, want it to contain %q", got, want)
+		}
+	}
+}

@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -222,10 +223,9 @@ func checkPrivate(path, what string) error {
 // makes one: a new identity is in no runner's allow list, and every
 // connection would fail as if the runner were down.
 func checkTailcatKey(path, configPath string) error {
-	if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
+	if err := checkPrivate(path, "the client's tailcat private key"); errors.Is(err, fs.ErrNotExist) {
 		return missingTailcatKey(path, configPath)
-	}
-	if err := checkPrivate(path, "the client's tailcat private key"); err != nil {
+	} else if err != nil {
 		return err
 	}
 	if _, err := transport.LoadClientPublicKey(path); err != nil {
@@ -238,7 +238,18 @@ func checkTailcatKey(path, configPath string) error {
 }
 
 func missingTailcatKey(path, configPath string) error {
-	return fmt.Errorf("the client's tailcat identity %s does not exist; run `allmyram client-key --config %s` to create it, and add the node key it prints to each runner's allowed list", path, configPath)
+	return fmt.Errorf("the client's tailcat identity %s does not exist; run `allmyram client-key --config %s` to create it, and add the node key it prints to each runner's allowed list", path, shellWord(configPath))
+}
+
+var shellSafe = regexp.MustCompile(`^[A-Za-z0-9_@%+=:,./-]+$`)
+
+// shellWord is s as a shell word for a command the user is told to run:
+// bare when it needs no quoting, quoted otherwise.
+func shellWord(s string) string {
+	if shellSafe.MatchString(s) {
+		return s
+	}
+	return shellQuote(s)
 }
 
 func readPublicKey(path string) (ssh.PublicKey, error) {
