@@ -68,6 +68,9 @@ This round runs on smaug only. macOS and Bazzite get their own round.
 | 6 | Job + service | Can a job and a service share one gVisor sandbox network? | A `curl` container reaching the emulator from #5 inside one sandbox. |
 | 7 | Limits | Does rootful containerd with gVisor's shim enforce a memory limit, stopping only the job that exceeds it? | One container with a 256 MiB limit allocating 512 MiB, plus a control allocating 128 MiB. No network, no repo. |
 | 8 | Shared sandbox | Can a job and a service run as two containers in one gVisor sandbox under containerd, reaching each other on localhost? | The emulator as the sandbox's first container, then a `curl` container added to it by the shim's `io.kubernetes.cri.*` annotations. No tests, no repo. |
+| 9 | VM per job | Does `apple/container` run on a Mac here, and what does one VM per container cost to start and to keep in memory? | `container run --rm` of a small image running `true`, timed cold and warm; host memory of one idle container. No limits, no network, no repo. |
+| 10 | Limits (macOS) | Does a container memory limit stop only the job that exceeds it? | #7's test: a 256 MiB container writing 128 MiB (control) and 512 MiB. |
+| 11 | Job + service (macOS) | Can a job reach a service running in another container's VM, and how long until usable? | The emulator in one container, #8's probe in another, reaching it over the container network. |
 
 Deliberately left out: `schema-control-test-spanner-emulator` only combines
 #4–#6 (a final check, not an experiment), and `scripts-test-emulator` adds
@@ -78,6 +81,11 @@ containerd. They reuse #5's emulator image and nothing else, and #8 assumes
 nothing about limits, so neither depends on the other's answer.
 `nerdctl` is the client for the spike only; the product would use
 containerd's Go client.
+
+Experiments 9–11 are the macOS round, run on Gavin's MacBook Pro (Apple M5,
+32 GiB, macOS 27.2.1) standing in for a Mac mini. They ask #2, #7 and #8's
+questions of `apple/container`, where every container is its own VM, so a
+job and its service can't share one sandbox and must talk over a network.
 
 Each result section records: setup (exact commands and versions), raw
 results, what we learned, and what it changes in the design.
