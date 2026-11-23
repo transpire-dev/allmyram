@@ -62,13 +62,17 @@ someone's personal machine.
 These would make allmyram a failure even if it worked:
 
 - **Harming the runner's owner.** A job that eats the owner's memory, reaches
-  their LAN, their tailnet or their files, or keeps running after its
-  requester has gone, breaks the deal that lets anyone lend a machine.
+  their LAN, their tailnet or their files, or runs without bound (a service
+  outliving its lease, a batch job with no time limit, a sandbox left behind
+  by a crashed runner), breaks the deal that lets anyone lend a machine.
 - **Silent failure.** A job that vanished, ran against wrong inputs (LFS
   pointer files, a stale snapshot) or lost its exit code must say so. A
   confident wrong "passed" is worse than a visible unknown.
-- **Public exposure.** Nothing allmyram runs is ever reachable from the
-  internet; there is nothing like Tailscale Funnel.
+- **Public exposure.** No job, service or runner endpoint is ever reachable
+  from the internet; there is nothing like Tailscale Funnel. The owner's
+  DERP relay is the one internet-facing part, by necessity: it forwards
+  end-to-end encrypted WireGuard packets between keys and can't reach any
+  job.
 - **A cluster to operate.** No Kubernetes, no Docker, no control plane that
   must be up for jobs to run (Gavin: k8s is "a configuration nightmare").
 - **Being precluded from cloud workers or cloud agents later.**
@@ -87,7 +91,10 @@ These would make allmyram a failure even if it worked:
   tested, macOS 27.2.1, Apple Silicon).
 - **Runner hosts** in v1: smaug (Debian 13, x86-64, no GPU, 12 cores,
   27 GiB, ZFS); the gaming desktop as a CPU runner (Bazzite 45, x86-64,
-  32 threads, 62 GiB, SELinux enforcing, containerd 2.4; #15 passed); Mac
+  32 threads, 62 GiB, SELinux enforcing, containerd 2.4; limits passed in
+  #15, forced egress **not yet tested there**: its spike network still has a
+  default route and masquerading, so it doesn't run jobs until #13's check
+  passes on it); Mac
   minis and laptops (Apple Silicon). GPU jobs are out of v1: the desktop's
   NVIDIA driver (620.70.06) is newer than any gVisor GPU support
   (620.51.03), and Bazzite's driver updates will keep outrunning gVisor. Architectures are mixed, so jobs
@@ -208,9 +215,16 @@ jobs get no secrets or registry credentials in v1. Transpire's `just check`
 needs only public images (a Python/uv image, the Spanner emulator) and public
 package downloads.
 
-Its ID is a content hash of those inputs, so submitting the same job twice
-can be recognised. It still runs twice when asked (no result caching); the
-hash is for identification and de-duplicating an in-flight retry.
+Each accepted job gets a unique **run ID**, which everything else (attach,
+cancel, logs, status) uses. Separately, the job's **content hash** of its
+inputs is recorded, so the same job submitted twice can be recognised; it
+still runs twice (no result caching). A client retrying a submission it
+isn't sure arrived sends an **idempotency key**, and the runner returns the
+existing run for a repeated key instead of starting another.
+
+*My call:* every batch job has a time limit, set in the job or defaulting
+to a runner-configured value (for example 2 hours); hitting it stops the job
+and reports it as timed out.
 
 ### Snapshot and source transfer
 
@@ -242,8 +256,15 @@ hash is for identification and de-duplicating an in-flight retry.
   their readiness checks, run from inside the pod; everything shares
   localhost (#8: emulator usable ~1.5 s after the pod starts; ~20 MiB of
   gVisor overhead per pod).
-- The helper's interface is three operations: create-job (limits, pod
-  spec) → id; stop-job; and job status/exit. Nothing else.
+- The helper's interface is three operations: create-job → id; stop-job;
+  and job status/exit. Nothing else.
+- **The helper builds the pod spec itself and trusts nothing from the
+  runner beyond a constrained job description:** image references,
+  commands, environment, limits and service list. It always sets the
+  `runsc` handler, the job's own cgroup, the forced-egress network, no
+  added capabilities, no privileged mode, no host namespaces and no host
+  mounts other than the job's own workspace. A compromised runner can ask
+  for jobs, but not for a privileged pod; that is the point of the split.
 - Runners always name the runtime handler; Debian's containerd also installs
   `runc`, which must never run a job by default.
 - The runner rejects job specs requesting Linux capabilities: with
@@ -252,7 +273,13 @@ hash is for identification and de-duplicating an in-flight retry.
 ### Running a job on macOS
 
 - Each container is its own `apple/container` VM with `--memory` and
-  `--cpus` from the job's limits; the VM's kernel enforces them (#10).
+  `--cpus`; the VM's kernel enforces them (#10). A job's memory and CPU
+  limits are a total across its job and service VMs: the job spec divides
+  them between containers (the follow-up job-spec design says how), and the
+  runner refuses a split that exceeds the total.
+- The process limit protects the host on Linux (`pids.max`). On macOS each
+  VM has its own kernel and process table, so a fork bomb exhausts only its
+  own VM; no host process limit is needed or set.
 - Budget ~300 MB of host memory per VM on top of its limit (#9: an idle VM
   costs 270–313 MB regardless of size). A job with one service is two VMs.
 - Services are separate VMs; the runner passes their addresses to the job
@@ -263,8 +290,17 @@ hash is for identification and de-duplicating an in-flight retry.
   resolve only its services' names): `apple/container`'s forwarder ignores
   a new VM for ~2.5 s (#12), and on a host-only network a lookup stalls
   5 s before failing (#14).
+- **Job networks come from a reserved pool.** The one-time install reserves
+  an address range for job networks (for example 192.168.128.0/18) and
+  loads the `pf` anchor for the whole range: from it, only TCP to the
+  proxy port on each network's host address is admitted. The runner creates
+  each job's `--internal` network with an explicit `--subnet` inside the
+  pool, never takes `apple/container`'s default, and before starting a job
+  checks that its network is in the pool and the proxy is listening on its
+  host address; if not, the job fails without starting. No root is needed
+  per job (#14 showed the anchor closes the gap for two fixed subnets).
 - No helper is needed; `apple/container`'s services run as the user. Root
-  is used once, by Apple's installer.
+  is used once: Apple's installer and allmyram's `pf` anchor.
 
 ### Runtime backend interface
 
@@ -286,22 +322,27 @@ the two backends separate and leaves room for native gVisor on macOS later.
   it now"). A job can reach exactly three things: its own services, the
   runner's proxy, and the tailcat ports the runner forwards to it. The
   sandbox has no other route, so anything that ignores the proxy fails
-  immediately and visibly. Jobs get `HTTP_PROXY`, `HTTPS_PROXY` and
-  `NO_PROXY` pointing at it.
+  immediately and visibly. Jobs get `HTTP_PROXY` and `HTTPS_PROXY` set to
+  the proxy, and `NO_PROXY` listing only loopback and the job's own
+  service names and addresses.
 - **The proxy** is an HTTP CONNECT proxy in the unprivileged runner. It
   resolves names itself (so jobs need no DNS beyond their services' names,
   which also avoids `apple/container`'s DNS stall, #12) and decides on the
   resolved address, never the name. v1 policy is deliberately crude: allow
   the public internet; refuse private ranges, link-local, 100.64.0.0/10, and
   the owner's tailnet addresses.
+- **The proxy is bounded per job**, because its memory is the runner's, not
+  the job's: a cap on concurrent connections per job, idle timeouts, and
+  rotated, size-capped logs. Its overhead counts in capacity accounting.
 - **It logs and denies enough to prove that** (Gavin): every decision is
   logged with job ID, requested host and port, resolved address, and
   allow/deny with the rule that decided; and the test suite shows a job
   being refused for each blocked range, a hostname resolving to a private
   address being refused, and a direct (non-proxy) connection failing.
-- How each platform builds a sandbox whose only exit is the proxy is
-  unverified; see "Open and unverified". A platform where it can't be shown
-  to work doesn't ship as a runner in v1.
+- Each platform's sandbox-with-only-the-proxy-as-exit is shown in #13
+  (Linux, smaug) and #14 (macOS, with the `pf` anchor). **Every runner host
+  type must pass the same behavioural egress check before it advertises
+  capacity;** a platform or host where it can't be shown doesn't run jobs.
 
 ### Service jobs and leases
 
@@ -312,6 +353,9 @@ the two backends separate and leaves room for native gVisor on macOS later.
   a small holding process (`allmyram hold <job>`) that keeps the session
   open. When that session drops, the service keeps running for a
   15-minute grace window (network changes, short sleeps), then stops itself.
+- A service's tailcat endpoint admits only the requester's key, and only
+  the requester can attach to, extend or cancel it. Sharing a service with
+  another key is a deliberate operation, left to the job-management design.
 - The tracker shows each service's lease state and expiry.
 
 ### Job ownership, resuming and cancelling
@@ -323,6 +367,10 @@ the two backends separate and leaves room for native gVisor on macOS later.
 - A client may cancel, or give up and submit elsewhere.
 - A runner that vanishes is a visible failure: its jobs are reported as
   "runner gone" with the time it was last heard from, never as passed.
+- *My call:* when a runner starts (after a crash, restart or reboot) it
+  asks its backend for every sandbox it owns and stops any it doesn't have
+  a live record for, reporting those runs as "stopped: runner restarted".
+  No sandbox outlives the runner's knowledge of it.
 
 ### Capacity: grab what's free, give it back when the owner needs it
 
@@ -335,7 +383,9 @@ preempted; nothing needs protecting between them beyond clear reporting.
   cgroup gets `cpu.idle`, so the owner's processes always win immediately.
   On macOS each job's VM process runs at background priority (how far that
   holds a VM back is unverified).
-- **Memory admission:** a runner admits a job when the memory available now
+- **Memory admission:** admission reserves capacity atomically (concurrent
+  submissions can't all pass the same check) and releases it when the job
+  ends or fails to start. A runner admits a job when the memory available now
   covers the job's limit, its sandbox overhead (~20 MiB gVisor, ~300 MB per
   macOS VM) and a reserve for the owner. On smaug, ZFS's cache counts as
   available, since it shrinks under pressure, even though it shows as used.
