@@ -1,0 +1,361 @@
+package snapshot
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"sort"
+	"strings"
+	"testing"
+)
+
+// runGit runs git in dir with the developer's global and system config
+// disabled, so hooks and settings cannot leak into the tests.
+func runGit(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func writeFile(t *testing.T, dir, name, content string) {
+	t.Helper()
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// newRepo builds a repo with one commit containing committed.txt and
+// modified.txt, and returns its directory.
+func newRepo(t *testing.T) string {
+	t.Helper()
+	t.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+	t.Setenv("GIT_CONFIG_SYSTEM", "/dev/null")
+	// Resolve symlinks (macOS /var -> /private/var) so paths compare equal.
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := filepath.Join(dir, "repo")
+	if err := os.Mkdir(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, repo, "init", "-q")
+	runGit(t, repo, "config", "user.name", "Test")
+	runGit(t, repo, "config", "user.email", "test@example.com")
+	writeFile(t, repo, "committed.txt", "committed\n")
+	writeFile(t, repo, "modified.txt", "original\n")
+	runGit(t, repo, "add", ".")
+	runGit(t, repo, "commit", "-q", "-m", "initial")
+	return repo
+}
+
+func TestTakeIncludesUntrackedExcludesIgnored(t *testing.T) {
+	repo := newRepo(t)
+	writeFile(t, repo, ".gitignore", "ignored.txt\n")
+	runGit(t, repo, "add", ".gitignore")
+	runGit(t, repo, "commit", "-q", "-m", "ignore")
+	writeFile(t, repo, "modified.txt", "changed\n")
+	writeFile(t, repo, "untracked.txt", "new\n")
+	writeFile(t, repo, "ignored.txt", "secret\n")
+
+	sha, err := Take(context.Background(), repo, "snap")
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := strings.Fields(runGit(t, repo, "ls-tree", "-r", "--name-only", sha))
+	for _, want := range []string{"committed.txt", "modified.txt", "untracked.txt"} {
+		found := false
+		for _, f := range files {
+			if f == want {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("snapshot lacks %s; has %v", want, files)
+		}
+	}
+	for _, f := range files {
+		if f == "ignored.txt" {
+			t.Errorf("snapshot contains ignored file; has %v", files)
+		}
+	}
+	if got := runGit(t, repo, "show", sha+":modified.txt"); got != "changed" {
+		t.Errorf("modified.txt = %q, want %q", got, "changed")
+	}
+	if got := runGit(t, repo, "log", "-1", "--format=%s", sha); got != "snap" {
+		t.Errorf("message = %q, want snap", got)
+	}
+}
+
+func TestTakeLeavesUserStateAlone(t *testing.T) {
+	repo := newRepo(t)
+	writeFile(t, repo, "modified.txt", "changed\n")
+	writeFile(t, repo, "untracked.txt", "new\n")
+	runGit(t, repo, "add", "modified.txt")
+	writeFile(t, repo, "modified.txt", "changed again\n")
+
+	state := func() []string {
+		index, err := os.ReadFile(filepath.Join(repo, ".git", "index"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return []string{
+			runGit(t, repo, "rev-parse", "HEAD"),
+			runGit(t, repo, "status", "--porcelain"),
+			string(index),
+			runGit(t, repo, "stash", "list"),
+		}
+	}
+	before := state()
+	if _, err := Take(context.Background(), repo, "snap"); err != nil {
+		t.Fatal(err)
+	}
+	after := state()
+	if !reflect.DeepEqual(before, after) {
+		t.Errorf("user state changed:\nbefore %q\nafter  %q", before, after)
+	}
+}
+
+func TestTakeInWorktree(t *testing.T) {
+	repo := newRepo(t)
+	wt := filepath.Join(filepath.Dir(repo), "wt")
+	runGit(t, repo, "worktree", "add", "-q", wt)
+	writeFile(t, wt, "modified.txt", "from worktree\n")
+
+	mainIndex, err := os.ReadFile(filepath.Join(repo, ".git", "index"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sha, err := Take(context.Background(), wt, "snap")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := runGit(t, wt, "show", sha+":modified.txt"); got != "from worktree" {
+		t.Errorf("modified.txt = %q, want worktree content", got)
+	}
+	after, err := os.ReadFile(filepath.Join(repo, ".git", "index"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != string(mainIndex) {
+		t.Error("main checkout's index changed")
+	}
+}
+
+func TestTakeDetachedHead(t *testing.T) {
+	repo := newRepo(t)
+	runGit(t, repo, "checkout", "-q", "--detach")
+	writeFile(t, repo, "untracked.txt", "new\n")
+
+	sha, err := Take(context.Background(), repo, "snap")
+	if err != nil {
+		t.Fatal(err)
+	}
+	head := runGit(t, repo, "rev-parse", "HEAD")
+	if parent := runGit(t, repo, "rev-parse", sha+"^"); parent != head {
+		t.Errorf("parent = %s, want HEAD %s", parent, head)
+	}
+}
+
+func TestTakeWithoutIndexFile(t *testing.T) {
+	repo := newRepo(t)
+	if err := os.Remove(filepath.Join(repo, ".git", "index")); err != nil {
+		t.Fatal(err)
+	}
+	sha, err := Take(context.Background(), repo, "snap")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := runGit(t, repo, "show", sha+":committed.txt"); got != "committed" {
+		t.Errorf("committed.txt = %q", got)
+	}
+}
+
+func TestTakeNotARepo(t *testing.T) {
+	if _, err := Take(context.Background(), t.TempDir(), "snap"); err == nil {
+		t.Error("Take outside a repo succeeded")
+	}
+}
+
+func TestLFSPaths(t *testing.T) {
+	repo := newRepo(t)
+	ctx := context.Background()
+
+	got, err := LFSPaths(ctx, repo, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 0 {
+		t.Errorf("no LFS attributes: got %v, want empty", got)
+	}
+
+	writeFile(t, repo, ".gitattributes", "*.bin filter=lfs diff=lfs merge=lfs -text\n")
+	writeFile(t, repo, "a.bin", "binary\n")
+	writeFile(t, repo, "b.txt", "text\n")
+	runGit(t, repo, "add", ".")
+	runGit(t, repo, "commit", "-q", "-m", "lfs")
+
+	got, err = LFSPaths(ctx, repo, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"a.bin"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("LFSPaths = %v, want %v", got, want)
+	}
+}
+
+func TestRepoKeySameAcrossWorktree(t *testing.T) {
+	repo := newRepo(t)
+	wt := filepath.Join(filepath.Dir(repo), "wt")
+	runGit(t, repo, "worktree", "add", "-q", wt)
+
+	ctx := context.Background()
+	a, err := RepoKey(ctx, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := RepoKey(ctx, wt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a != b {
+		t.Errorf("repo key %s != worktree key %s", a, b)
+	}
+	if want := runGit(t, repo, "rev-list", "--max-parents=0", "HEAD"); a != want {
+		t.Errorf("key = %s, want root commit %s", a, want)
+	}
+}
+
+func TestRepoKeyPicksLexicallyFirstRoot(t *testing.T) {
+	repo := newRepo(t)
+	// Merge in an unrelated history so the repo has two root commits.
+	original := runGit(t, repo, "rev-parse", "--abbrev-ref", "HEAD")
+	runGit(t, repo, "checkout", "-q", "--orphan", "other")
+	runGit(t, repo, "rm", "-rfq", ".")
+	writeFile(t, repo, "other.txt", "other\n")
+	runGit(t, repo, "add", ".")
+	runGit(t, repo, "commit", "-q", "-m", "other root")
+	runGit(t, repo, "checkout", "-q", original)
+	runGit(t, repo, "merge", "-q", "--allow-unrelated-histories", "-m", "merge", "other")
+
+	roots := strings.Fields(runGit(t, repo, "rev-list", "--max-parents=0", "HEAD"))
+	if len(roots) != 2 {
+		t.Fatalf("setup: want 2 roots, got %v", roots)
+	}
+	want := roots[0]
+	if roots[1] < want {
+		want = roots[1]
+	}
+	got, err := RepoKey(context.Background(), repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != want {
+		t.Errorf("RepoKey = %s, want %s", got, want)
+	}
+}
+
+func TestTakeWithoutConfiguredIdentity(t *testing.T) {
+	repo := newRepo(t)
+	runGit(t, repo, "config", "--unset", "user.name")
+	runGit(t, repo, "config", "--unset", "user.email")
+	writeFile(t, repo, "untracked.txt", "new\n")
+
+	sha, err := Take(context.Background(), repo, "snap")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := runGit(t, repo, "log", "-1", "--format=%an <%ae>|%cn <%ce>", sha); got != "allmyram <allmyram@localhost>|allmyram <allmyram@localhost>" {
+		t.Errorf("identity = %q", got)
+	}
+}
+
+func TestLFSPathsSpecialNames(t *testing.T) {
+	repo := newRepo(t)
+	writeFile(t, repo, ".gitattributes", "*.bin filter=lfs diff=lfs merge=lfs -text\n")
+	writeFile(t, repo, "with space.bin", "x\n")
+	writeFile(t, repo, "a\nb.bin", "x\n")
+	writeFile(t, repo, "plain.txt", "x\n")
+	runGit(t, repo, "add", ".")
+	runGit(t, repo, "commit", "-q", "-m", "lfs")
+
+	got, err := LFSPaths(context.Background(), repo, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sort.Strings(got)
+	want := []string{"a\nb.bin", "with space.bin"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("LFSPaths = %q, want %q", got, want)
+	}
+}
+
+func TestLFSPathsFromSubdirectory(t *testing.T) {
+	repo := newRepo(t)
+	writeFile(t, repo, ".gitattributes", "*.bin filter=lfs diff=lfs merge=lfs -text\n")
+	writeFile(t, repo, "top.bin", "x\n")
+	if err := os.Mkdir(filepath.Join(repo, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(repo, "sub"), "deep.bin", "x\n")
+	runGit(t, repo, "add", ".")
+	runGit(t, repo, "commit", "-q", "-m", "lfs")
+
+	got, err := LFSPaths(context.Background(), filepath.Join(repo, "sub"), "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sort.Strings(got)
+	if want := []string{"sub/deep.bin", "top.bin"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("LFSPaths = %q, want %q", got, want)
+	}
+}
+
+// newLFSRepo returns a repo whose HEAD tree has a.bin matching an LFS filter.
+func newLFSRepo(t *testing.T) string {
+	t.Helper()
+	repo := newRepo(t)
+	writeFile(t, repo, ".gitattributes", "*.bin filter=lfs diff=lfs merge=lfs -text\n")
+	writeFile(t, repo, "a.bin", "x\n")
+	runGit(t, repo, "add", ".")
+	runGit(t, repo, "commit", "-q", "-m", "lfs")
+	return repo
+}
+
+func TestLFSPathsInBareRepository(t *testing.T) {
+	repo := newLFSRepo(t)
+	bare := filepath.Join(filepath.Dir(repo), "bare.git")
+	runGit(t, repo, "clone", "-q", "--bare", repo, bare)
+	sha := runGit(t, repo, "rev-parse", "HEAD")
+
+	got, err := LFSPaths(context.Background(), bare, sha)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"a.bin"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("LFSPaths = %q, want %q", got, want)
+	}
+}
+
+func TestLFSPathsInLinkedWorktree(t *testing.T) {
+	repo := newLFSRepo(t)
+	wt := filepath.Join(filepath.Dir(repo), "wt")
+	runGit(t, repo, "worktree", "add", "-q", wt)
+
+	got, err := LFSPaths(context.Background(), wt, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"a.bin"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("LFSPaths = %q, want %q", got, want)
+	}
+}

@@ -1,0 +1,145 @@
+// Package snapshot captures a git working tree as a commit without touching
+// the user's index, HEAD, branches or stash, so the tree can be sent to a
+// runner.
+package snapshot
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+)
+
+// git runs git -C repoDir args... with extraEnv appended to the environment,
+// feeding stdin if non-nil, and returns stdout.
+func git(ctx context.Context, repoDir string, extraEnv []string, stdin io.Reader, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", repoDir}, args...)...)
+	cmd.Env = append(os.Environ(), extraEnv...)
+	cmd.Stdin = stdin
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return nil, fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+	}
+	return stdout.Bytes(), nil
+}
+
+func gitLine(ctx context.Context, repoDir string, extraEnv []string, args ...string) (string, error) {
+	out, err := git(ctx, repoDir, extraEnv, nil, args...)
+	return strings.TrimSpace(string(out)), err
+}
+
+// Take commits the working tree of repoDir (tracked changes plus untracked
+// files that .gitignore does not exclude) as a child of HEAD and returns the
+// commit's SHA. It stages into a throwaway index, so the user's index, HEAD,
+// branches and stash are untouched; it only adds objects to the object store.
+func Take(ctx context.Context, repoDir, message string) (string, error) {
+	realIndex, err := gitLine(ctx, repoDir, nil, "rev-parse", "--path-format=absolute", "--git-path", "index")
+	if err != nil {
+		return "", err
+	}
+	head, err := gitLine(ctx, repoDir, nil, "rev-parse", "--verify", "HEAD")
+	if err != nil {
+		return "", err
+	}
+	tmp, err := os.MkdirTemp("", "allmyram-snapshot-")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(tmp)
+
+	tempIndex := filepath.Join(tmp, "index")
+	// Starting from a copy of the real index lets git reuse its cached file
+	// stats, so unchanged files are not re-hashed. A repo with no index yet
+	// starts empty.
+	data, err := os.ReadFile(realIndex)
+	switch {
+	case err == nil:
+		if err := os.WriteFile(tempIndex, data, 0o600); err != nil {
+			return "", err
+		}
+	case !errors.Is(err, os.ErrNotExist):
+		return "", err
+	}
+	env := []string{"GIT_INDEX_FILE=" + tempIndex}
+	if _, err := git(ctx, repoDir, env, nil, "add", "--all"); err != nil {
+		return "", err
+	}
+	tree, err := gitLine(ctx, repoDir, env, "write-tree")
+	if err != nil {
+		return "", err
+	}
+	// A fixed identity keeps snapshots working on hosts with no git identity
+	// configured, and keeps the user's identity out of runner-bound commits.
+	identity := []string{
+		"GIT_AUTHOR_NAME=allmyram", "GIT_AUTHOR_EMAIL=allmyram@localhost",
+		"GIT_COMMITTER_NAME=allmyram", "GIT_COMMITTER_EMAIL=allmyram@localhost",
+	}
+	return gitLine(ctx, repoDir, identity, "commit-tree", tree, "-p", head, "-m", message)
+}
+
+// LFSPaths returns the paths in treeish whose "filter" attribute is "lfs".
+func LFSPaths(ctx context.Context, repoDir, treeish string) ([]string, error) {
+	// Work from the top level so a subdirectory repoDir still sees every path:
+	// ls-tree --full-tree lists root-relative paths and check-attr reads them
+	// relative to its working directory. A bare repo has no top level, so it
+	// runs from repoDir.
+	workDir := repoDir
+	bare, err := gitLine(ctx, repoDir, nil, "rev-parse", "--is-bare-repository")
+	if err != nil {
+		return nil, err
+	}
+	if bare != "true" {
+		workDir, err = gitLine(ctx, repoDir, nil, "rev-parse", "--show-toplevel")
+		if err != nil {
+			return nil, err
+		}
+	}
+	listing, err := git(ctx, workDir, nil, nil, "ls-tree", "-r", "-z", "--full-tree", "--name-only", treeish)
+	if err != nil {
+		return nil, err
+	}
+	paths := []string{}
+	if len(listing) == 0 {
+		return paths, nil
+	}
+	out, err := git(ctx, workDir, nil, bytes.NewReader(listing),
+		"check-attr", "-z", "--stdin", "--source="+treeish, "filter")
+	if err != nil {
+		return nil, err
+	}
+	// Output is a stream of NUL-terminated triples: path, attribute, value.
+	fields := bytes.Split(bytes.TrimSuffix(out, []byte{0}), []byte{0})
+	if len(fields)%3 != 0 {
+		return nil, fmt.Errorf("git check-attr: unexpected output with %d fields", len(fields))
+	}
+	for i := 0; i < len(fields); i += 3 {
+		if string(fields[i+2]) == "lfs" {
+			paths = append(paths, string(fields[i]))
+		}
+	}
+	return paths, nil
+}
+
+// RepoKey returns the lexically first root commit SHA reachable from HEAD,
+// which identifies a repo across clones and worktrees. It is 40 hex
+// characters in a SHA-1 repo and 64 in a SHA-256 repo.
+func RepoKey(ctx context.Context, repoDir string) (string, error) {
+	out, err := gitLine(ctx, repoDir, nil, "rev-list", "--max-parents=0", "HEAD")
+	if err != nil {
+		return "", err
+	}
+	roots := strings.Fields(out)
+	if len(roots) == 0 {
+		return "", errors.New("repository has no root commit")
+	}
+	sort.Strings(roots)
+	return roots[0], nil
+}
