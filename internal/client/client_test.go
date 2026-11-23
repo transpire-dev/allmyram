@@ -19,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -1397,5 +1398,113 @@ func TestConcludeWarnsOfIncompleteOutput(t *testing.T) {
 	code := f.conclude(finalLine{State: runner.Exited, ExitCode: -1, Reason: "TimedOut", OutputMayBeIncomplete: true})
 	if code != ExitTimedOut || !strings.Contains(stderr.String(), "output may be incomplete") {
 		t.Errorf("exit %d, stderr %q; want 124 and a warning that output may be incomplete", code, stderr.String())
+	}
+}
+
+// interruptRun starts a run that follows a running job, with SIGINT and
+// SIGTERM going through NotifyInterrupts as in the binary, and returns the
+// run's exit status channel once the run is being followed.
+func interruptRun(t *testing.T, g *rig, c *Client, stderr *lockedBuffer) <-chan int {
+	t.Helper()
+	dir := workRepo(t, map[string]string{"a.txt": "a\n"})
+	g.writeLog(criLine("stdout", "F", "working"))
+	g.running()
+	intr := NotifyInterrupts()
+	t.Cleanup(intr.Stop)
+	c.AbortWaitOn(intr.Abort)
+	var stdout lockedBuffer
+	code := make(chan int, 1)
+	go func() {
+		code <- c.Run(intr.Cancel, RunRequest{Dir: dir, Job: testJob(), Self: os.Args[0]}, &stdout, stderr)
+	}()
+	deadline := time.Now().Add(10 * time.Second)
+	for !strings.Contains(stdout.String(), "working") {
+		if time.Now().After(deadline) {
+			t.Fatalf("the run never started; stderr %q", stderr.String())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return code
+}
+
+func signalSelf(t *testing.T, sig syscall.Signal) {
+	t.Helper()
+	if err := syscall.Kill(os.Getpid(), sig); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func waitCode(t *testing.T, code <-chan int, within time.Duration) int {
+	t.Helper()
+	select {
+	case c := <-code:
+		return c
+	case <-time.After(within):
+		t.Fatalf("run did not return within %v", within)
+		return 0
+	}
+}
+
+// Ctrl-C (or a harness's SIGTERM) cancels the run, and the client waits for
+// the runner to confirm before exiting 130.
+func TestInterruptCancelsTheRun(t *testing.T) {
+	for name, sig := range map[string]syscall.Signal{"SIGINT": syscall.SIGINT, "SIGTERM": syscall.SIGTERM} {
+		t.Run(name, func(t *testing.T) {
+			g := newRig(t)
+			var stderr lockedBuffer
+			code := interruptRun(t, g, g.client(runnerName), &stderr)
+			signalSelf(t, sig)
+			if c := waitCode(t, code, 10*time.Second); c != ExitCancelled || !strings.Contains(stderr.String(), "was cancelled") {
+				t.Errorf("exit %d, stderr %q; want 130 and the cancellation", c, stderr.String())
+			}
+			ids := g.backend.runIDs()
+			out, err := g.client(runnerName).call(context.Background(), "status "+ids[0], nil)
+			if err != nil || !strings.Contains(string(out), `"reason":"Cancelled"`) {
+				t.Errorf("runner status %s, %v; want the run Cancelled", out, err)
+			}
+		})
+	}
+}
+
+// If the runner can't confirm the cancel, the client says so, says how to
+// get back to the run, and exits 126.
+func TestInterruptWithTheRunnerGone(t *testing.T) {
+	g := newRig(t)
+	c := g.client(runnerName)
+	c.cancelTimeout = 2 * time.Second
+	var stderr lockedBuffer
+	code := interruptRun(t, g, c, &stderr)
+	g.stop()
+	g.drop()
+	signalSelf(t, syscall.SIGINT)
+	got := waitCode(t, code, 10*time.Second)
+	if got != ExitRunnerLost || !strings.Contains(stderr.String(), "could not confirm") || !strings.Contains(stderr.String(), "allmyram attach --runner "+runnerName) {
+		t.Errorf("exit %d, stderr %q; want 126, the failure and the attach hint", got, stderr.String())
+	}
+}
+
+// A second interrupt while the cancel waits on the runner exits at once.
+func TestSecondInterruptStopsWaiting(t *testing.T) {
+	g := newRig(t)
+	cancelEntered := make(chan struct{}, 1)
+	g.wrapCommands = func(cmds map[string]sshsrv.Handler) {
+		cmds["cancel"] = func(ctx context.Context, s sshsrv.Session) error {
+			cancelEntered <- struct{}{}
+			<-ctx.Done() // a runner that never answers
+			return ctx.Err()
+		}
+	}
+	g.mu.Lock()
+	r := g.r
+	g.mu.Unlock()
+	g.start(r)
+	var stderr lockedBuffer
+	code := interruptRun(t, g, g.client(runnerName), &stderr)
+	signalSelf(t, syscall.SIGINT)
+	<-cancelEntered
+	signalSelf(t, syscall.SIGINT)
+	got := waitCode(t, code, 5*time.Second)
+	if got != ExitRunnerLost || !strings.Contains(stderr.String(), "stopped waiting") || !strings.Contains(stderr.String(), "allmyram attach --runner "+runnerName) {
+		t.Errorf("exit %d, stderr %q; want 126 and the attach hint", got, stderr.String())
 	}
 }

@@ -17,6 +17,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -114,6 +115,11 @@ type Client struct {
 	// closed, so a laptop waking from sleep reconnects instead of waiting on
 	// a connection that is gone.
 	keepaliveEvery, keepaliveTimeout time.Duration
+
+	// abort, when done, stops the wait for a cancel to be confirmed;
+	// cancelTimeout bounds that wait. See AbortWaitOn.
+	abort         context.Context
+	cancelTimeout time.Duration
 }
 
 // Load reads the client config at path and prepares a client for the runner
@@ -148,8 +154,63 @@ func Load(path, name string) (*Client, error) {
 		tailcatKey: tailcatKey,
 		retryMin:   time.Second, retryMax: 30 * time.Second, giveUp: 10 * time.Minute,
 		keepaliveEvery: 15 * time.Second, keepaliveTimeout: 15 * time.Second,
+		abort: context.Background(), cancelTimeout: defaultCancelTimeout,
 	}, nil
 }
+
+// defaultCancelTimeout bounds the wait for a runner to confirm a cancel. The
+// runner itself answers within its stop wait (65s), so this leaves room for
+// connecting.
+const defaultCancelTimeout = 90 * time.Second
+
+// AbortWaitOn makes Run and Attach stop waiting for a cancel to be
+// confirmed once abort is done (a second Ctrl-C; see NotifyInterrupts).
+func (c *Client) AbortWaitOn(abort context.Context) { c.abort = abort }
+
+// Interrupts turns SIGINT and SIGTERM into the two steps of stopping `run`
+// or `attach`. The first ends Cancel: pass it as Run's or Attach's context,
+// and they cancel the run and wait for the runner to confirm. A second ends
+// Abort: pass it to AbortWaitOn, and that wait stops at once.
+type Interrupts struct {
+	Cancel, Abort context.Context
+	stop          func()
+}
+
+// NotifyInterrupts starts catching SIGINT and SIGTERM until Stop.
+func NotifyInterrupts() *Interrupts {
+	sigs := make(chan os.Signal, 2)
+	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM)
+	cancelCtx, cancel := context.WithCancel(context.Background())
+	abortCtx, abort := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		for first := true; ; first = false {
+			select {
+			case <-sigs:
+			case <-done:
+				return
+			}
+			if first {
+				cancel()
+				continue
+			}
+			abort()
+			return
+		}
+	}()
+	var once sync.Once
+	return &Interrupts{Cancel: cancelCtx, Abort: abortCtx, stop: func() {
+		once.Do(func() {
+			signal.Stop(sigs)
+			close(done)
+			cancel()
+			abort()
+		})
+	}}
+}
+
+// Stop stops catching the signals.
+func (i *Interrupts) Stop() { i.stop() }
 
 // LogTailcat sends tailcat's connection log lines (filtered, with keys
 // shortened) to w. Without it they are discarded; errors reach the caller
@@ -793,11 +854,37 @@ func (f *follower) follow(ctx context.Context) int {
 		return f.conclude(final)
 	}
 	if ctx.Err() != nil {
-		fmt.Fprintf(f.stderr, "allmyram: stopped following run %s; it keeps running on runner %q. Reattach with: allmyram attach --runner %s %s (or stop it with allmyram cancel)\n",
-			f.runID, f.c.name, f.c.name, f.runID)
-		return ExitFailed
+		return f.cancelRun()
 	}
 	return f.failed(err)
+}
+
+// cancelRun cancels the run after an interrupt and waits, up to the
+// client's cancel timeout or a second interrupt, for the runner to confirm.
+// Confirmed, it reports how the run ended (130 when the cancel ended it);
+// otherwise it says the run may still be running, how to get back to it,
+// and returns ExitRunnerLost.
+func (f *follower) cancelRun() int {
+	fmt.Fprintf(f.stderr, "allmyram: interrupted; cancelling run %s on runner %q (interrupt again to stop waiting)\n", f.runID, f.c.name)
+	ctx, cancel := context.WithTimeout(f.c.abort, f.c.cancelTimeout)
+	defer cancel()
+	err := f.c.Cancel(ctx, f.runID)
+	if err == nil {
+		// The run has ended: by this cancel, or on its own just before.
+		var final finalLine
+		if out, serr := f.c.call(ctx, "status "+f.runID, nil); serr == nil && json.Unmarshal(out, &final) == nil && final.Reason != "" {
+			return f.conclude(final)
+		}
+		fmt.Fprintf(f.stderr, "allmyram: run %s was cancelled\n", f.runID)
+		return ExitCancelled
+	}
+	hint := fmt.Sprintf("it may still be running. Reattach with: allmyram attach --runner %s %s (or stop it with allmyram cancel)", f.c.name, f.runID)
+	if f.c.abort.Err() != nil {
+		fmt.Fprintf(f.stderr, "allmyram: stopped waiting for runner %q to confirm that run %s is cancelled; %s\n", f.c.name, f.runID, hint)
+	} else {
+		fmt.Fprintf(f.stderr, "allmyram: could not confirm that run %s on runner %q was cancelled (%v); %s\n", f.runID, f.c.name, err, hint)
+	}
+	return ExitRunnerLost
 }
 
 // attachOnce attaches from the current offsets and prints frames until the

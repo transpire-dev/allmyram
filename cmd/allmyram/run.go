@@ -7,10 +7,8 @@ import (
 	"io"
 	"math"
 	"os"
-	"os/signal"
 	"strconv"
 	"strings"
-	"syscall"
 
 	"allmyram/internal/client"
 	"allmyram/internal/job"
@@ -68,12 +66,6 @@ func runClientKey(args []string, stdout, stderr io.Writer) int {
 	}
 	fmt.Fprintln(stdout, k)
 	return 0
-}
-
-// signalContext is cancelled by SIGINT or SIGTERM, so run and attach can say
-// how to get back to the run before they exit.
-func signalContext() (context.Context, context.CancelFunc) {
-	return signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 }
 
 // envFlag collects repeated --env K=V.
@@ -141,7 +133,11 @@ output appears on the matching local streams and survives disconnects, and
 allmyram exits with the job's exit status, except: 124 the job hit its time
 limit; 125 allmyram itself failed or the job never started or lost its
 sandbox; 126 the runner restarted under the job or stayed unreachable for 10
-minutes; 130 the run was cancelled.
+minutes, or could not confirm a cancel; 130 the run was cancelled.
+
+Ctrl-C or SIGTERM cancels the run and waits for the runner to confirm; a
+second one stops waiting. A client killed outright leaves the run going, to
+follow again with allmyram attach.
 
 flags:
 `)
@@ -222,9 +218,12 @@ func runRun(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "allmyram run: %v\n", err)
 		return client.ExitFailed
 	}
-	ctx, stop := signalContext()
-	defer stop()
-	return c.Run(ctx, client.RunRequest{Dir: dir, Job: opts.job, Self: self}, stdout, stderr)
+	// SIGINT or SIGTERM cancels the run; a second stops waiting for the
+	// runner to confirm.
+	intr := client.NotifyInterrupts()
+	defer intr.Stop()
+	c.AbortWaitOn(intr.Abort)
+	return c.Run(intr.Cancel, client.RunRequest{Dir: dir, Job: opts.job, Self: self}, stdout, stderr)
 }
 
 // runCommandFlags parses the flags of attach, status and cancel, which all
@@ -260,7 +259,7 @@ func runCommandFlags(name, when string, args []string, stderr io.Writer, usageCo
 
 func runAttach(args []string, stdout, stderr io.Writer) int {
 	config, runner, runID, verbose, code, ok := runCommandFlags("attach",
-		"to follow a run's output from its start, as `allmyram run` does, and exit with its exit status (124, 125, 126 and 130 as for run).",
+		"to follow a run's output from its start, as `allmyram run` does, and exit with its exit status (124, 125, 126 and 130 as for run). Ctrl-C or SIGTERM cancels the run, as for run.",
 		args, stderr, client.ExitFailed)
 	if !ok {
 		return code
@@ -270,9 +269,10 @@ func runAttach(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "allmyram attach: %v\n", err)
 		return client.ExitFailed
 	}
-	ctx, stop := signalContext()
-	defer stop()
-	return c.Attach(ctx, runID, stdout, stderr)
+	intr := client.NotifyInterrupts()
+	defer intr.Stop()
+	c.AbortWaitOn(intr.Abort)
+	return c.Attach(intr.Cancel, runID, stdout, stderr)
 }
 
 func runStatus(args []string, stdout, stderr io.Writer) int {
