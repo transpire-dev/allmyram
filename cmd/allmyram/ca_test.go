@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -122,7 +123,7 @@ func TestCAFlow(t *testing.T) {
 
 func TestCAInitRefusesOverwrite(t *testing.T) {
 	for _, existing := range []string{"ca", "ca.pub"} {
-		dir := t.TempDir()
+		dir := privateTempDir(t)
 		if err := os.WriteFile(filepath.Join(dir, existing), []byte("keep me"), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -189,11 +190,63 @@ func TestUnknownSubcommand(t *testing.T) {
 }
 
 func TestHelp(t *testing.T) {
-	for _, args := range [][]string{{"ca", "init", "-h"}, {"keygen", "-h"}, {"ca", "sign-client", "-h"}, {"ca", "sign-host", "-h"}} {
-		code, _, errs := runCmd(t, args...)
-		if code != 0 || !strings.Contains(errs, "Use ") {
-			t.Errorf("%v: code=%d stderr=%q", args, code, errs)
+	for _, tc := range []struct {
+		args  []string
+		usage string
+		flags []string
+	}{
+		{[]string{"ca", "init", "-h"}, "usage: allmyram ca init", []string{"-dir"}},
+		{[]string{"keygen", "-h"}, "usage: allmyram keygen", []string{"-out"}},
+		{[]string{"ca", "sign-client", "-h"}, "usage: allmyram ca sign-client", []string{"-ca", "-key", "-id"}},
+		{[]string{"ca", "sign-host", "-h"}, "usage: allmyram ca sign-host", []string{"-ca", "-key", "-name"}},
+	} {
+		code, out, errs := runCmd(t, tc.args...)
+		if code != 0 || out != "" {
+			t.Errorf("%v: code=%d stdout=%q", tc.args, code, out)
 		}
+		for _, want := range append([]string{tc.usage, "Use ", "flags:"}, tc.flags...) {
+			if !strings.Contains(errs, want) {
+				t.Errorf("%v: stderr lacks %q: %q", tc.args, want, errs)
+			}
+		}
+	}
+}
+
+func TestSignClientRejectsBadIDs(t *testing.T) {
+	dir := t.TempDir()
+	caDir := filepath.Join(dir, "c")
+	mustRun(t, "ca", "init", "--dir", caDir)
+	mustRun(t, "keygen", "--out", filepath.Join(dir, "k"))
+	for _, id := range []string{" ", "\t", " gavin", "gavin ", "ga\nvin", "ga\x01vin"} {
+		code, _, errs := runCmd(t, "ca", "sign-client", "--ca", caDir, "--key", filepath.Join(dir, "k.pub"), "--id", id)
+		if code != 2 || !strings.Contains(errs, "--id") {
+			t.Errorf("id %q: code=%d stderr=%q", id, code, errs)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "k-cert.pub")); err == nil {
+			t.Fatalf("id %q: cert written", id)
+		}
+	}
+	mustRun(t, "ca", "sign-client", "--ca", caDir, "--key", filepath.Join(dir, "k.pub"), "--id", "Gavin Carothers")
+}
+
+func TestCAInitRefusesWideExistingDir(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	code, _, errs := runCmd(t, "ca", "init", "--dir", dir)
+	if code != 1 || !strings.Contains(errs, "0700") {
+		t.Errorf("code=%d stderr=%q", code, errs)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "ca")); err == nil {
+		t.Error("CA key written into wide directory")
+	}
+	info, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o755 {
+		t.Errorf("directory mode changed to %v", info.Mode().Perm())
 	}
 }
 
@@ -215,7 +268,7 @@ func TestSignHostRejectsBadNames(t *testing.T) {
 }
 
 func TestCAInitLeavesNothingWhenSecondWriteFails(t *testing.T) {
-	dir := t.TempDir()
+	dir := privateTempDir(t)
 	if err := os.Mkdir(filepath.Join(dir, "ca"), 0o755); err != nil { // obstacle for the private key
 		t.Fatal(err)
 	}
@@ -230,6 +283,25 @@ func TestCAInitLeavesNothingWhenSecondWriteFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	mustRun(t, "ca", "init", "--dir", dir)
+}
+
+func TestPrepareCADirRemovesDirItCreatedWhenFillFails(t *testing.T) {
+	parent := t.TempDir()
+	created := filepath.Join(parent, "new-ca")
+	if err := prepareCADir(created, func() error { return errors.New("boom") }); err == nil || !strings.Contains(err.Error(), "boom") {
+		t.Fatalf("err = %v", err)
+	}
+	if _, err := os.Stat(created); err == nil {
+		t.Error("directory this call created was left behind")
+	}
+
+	existing := privateTempDir(t)
+	if err := prepareCADir(existing, func() error { return errors.New("boom") }); err == nil {
+		t.Fatal("expected error")
+	}
+	if _, err := os.Stat(existing); err != nil {
+		t.Errorf("pre-existing directory was removed: %v", err)
+	}
 }
 
 func TestKeygenLeavesNothingWhenSecondWriteFails(t *testing.T) {
@@ -264,4 +336,15 @@ func TestMissingFlagsReportedInFixedOrder(t *testing.T) {
 			t.Fatalf("stderr = %q", errs)
 		}
 	}
+}
+
+// privateTempDir is a temp directory with the 0700 mode ca init requires of an
+// existing directory (t.TempDir follows the umask).
+func privateTempDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return dir
 }

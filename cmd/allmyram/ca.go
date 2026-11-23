@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
 
 	"allmyram/internal/ca"
 
@@ -55,12 +56,12 @@ func runCA(args []string, stdout, stderr io.Writer) int {
 }
 
 func runCAInit(args []string, stdout, stderr io.Writer) int {
-	fs := newFlagSet("ca init", "once, on the owner's machine, to create the root CA. It refuses to overwrite an existing CA; keep the directory private and backed up.", stderr)
-	dir := fs.String("dir", "", "directory to create the CA in (holds `ca` and `ca.pub`)")
-	if code, ok := parseFlags(fs, args); !ok {
+	flagSet := newFlagSet("ca init", "once, on the owner's machine, to create the root CA. It refuses to overwrite an existing CA; keep the directory private and backed up.", stderr)
+	dir := flagSet.String("dir", "", "directory to create the CA in (holds `ca` and `ca.pub`)")
+	if code, ok := parseFlags(flagSet, args); !ok {
 		return code
 	}
-	if !requireFlags(fs, stderr, requiredFlag{"dir", *dir}) {
+	if !requireFlags(flagSet, stderr, requiredFlag{"dir", *dir}) {
 		return 2
 	}
 
@@ -70,11 +71,10 @@ func runCAInit(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "allmyram ca init: %v\n", err)
 		return 1
 	}
-	if err := os.MkdirAll(*dir, 0o700); err != nil {
-		fmt.Fprintf(stderr, "allmyram ca init: %v\n", err)
-		return 1
-	}
-	if err := createPair(pubPath, ssh.MarshalAuthorizedKey(signer.PublicKey()), keyPath, keyPEM); err != nil {
+	err = prepareCADir(*dir, func() error {
+		return createPair(pubPath, ssh.MarshalAuthorizedKey(signer.PublicKey()), keyPath, keyPEM)
+	})
+	if err != nil {
 		fmt.Fprintf(stderr, "allmyram ca init: %v\n", err)
 		return 1
 	}
@@ -82,32 +82,58 @@ func runCAInit(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
+// prepareCADir makes sure dir exists and is private, then runs fill. A
+// directory that already exists is the owner's to keep, so one open to group or
+// others is refused instead of chmodded (it may be a shared directory such as
+// $HOME). If fill fails, a directory this call created is removed again.
+func prepareCADir(dir string, fill func() error) error {
+	info, err := os.Stat(dir)
+	existed := err == nil
+	if existed && info.Mode().Perm()&0o077 != 0 {
+		return fmt.Errorf("%s has mode %04o; the CA directory must be 0700 (chmod it, or choose a new directory)", dir, info.Mode().Perm())
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	if err := fill(); err != nil {
+		if !existed {
+			os.Remove(dir) // fails harmlessly if something else is in it
+		}
+		return err
+	}
+	return nil
+}
+
 func runCASign(args []string, stdout, stderr io.Writer, host bool) int {
 	name, when := "ca sign-client", "to certify a client's public key for 24 hours. Writes <key minus .pub>-cert.pub next to the key; rerun it to renew."
 	if host {
 		name, when = "ca sign-host", "to certify a runner's SSH host public key for 30 days. Writes <key minus .pub>-cert.pub next to the key; rerun it to renew."
 	}
-	fs := newFlagSet(name, when, stderr)
-	caDir := fs.String("ca", "", "CA directory made by `allmyram ca init`")
-	keyFile := fs.String("key", "", "public key file to sign (must end in .pub)")
+	flagSet := newFlagSet(name, when, stderr)
+	caDir := flagSet.String("ca", "", "CA directory made by `allmyram ca init`")
+	keyFile := flagSet.String("key", "", "public key file to sign (must end in .pub)")
 	var subject *string
 	if host {
-		subject = fs.String("name", "", "runner name; becomes the certificate's principal")
+		subject = flagSet.String("name", "", "runner name; becomes the certificate's principal")
 	} else {
-		subject = fs.String("id", "", "certificate identity, e.g. your name; logged by runners")
+		subject = flagSet.String("id", "", "certificate identity, e.g. your name; logged by runners")
 	}
-	if code, ok := parseFlags(fs, args); !ok {
+	if code, ok := parseFlags(flagSet, args); !ok {
 		return code
 	}
 	subjectFlag := "id"
 	if host {
 		subjectFlag = "name"
 	}
-	if !requireFlags(fs, stderr, requiredFlag{"ca", *caDir}, requiredFlag{"key", *keyFile}, requiredFlag{subjectFlag, *subject}) {
+	if !requireFlags(flagSet, stderr, requiredFlag{"ca", *caDir}, requiredFlag{"key", *keyFile}, requiredFlag{subjectFlag, *subject}) {
 		return 2
 	}
 	if host && !runnerNameRE.MatchString(*subject) {
 		fmt.Fprintf(stderr, "allmyram %s: --name %q must be a DNS label: lowercase letters, digits and hyphens, 1-63 characters, starting and ending with a letter or digit\n", name, *subject)
+		return 2
+	}
+	if !host && !validCertID(*subject) {
+		fmt.Fprintf(stderr, "allmyram %s: --id %q must not start or end with whitespace or contain control characters\n", name, *subject)
 		return 2
 	}
 	if !strings.HasSuffix(*keyFile, ".pub") {
@@ -148,6 +174,16 @@ func runCASign(args []string, stdout, stderr io.Writer, host bool) int {
 	return 0
 }
 
+// validCertID reports whether id is safe to put in a certificate identity that
+// runners write to their logs: no surrounding whitespace (which also rules out
+// an all-space id) and no control characters such as newlines.
+func validCertID(id string) bool {
+	if strings.TrimSpace(id) != id {
+		return false
+	}
+	return !strings.ContainsFunc(id, unicode.IsControl)
+}
+
 // loadCA reads the CA private key from dir, refusing one readable by others.
 func loadCA(dir string) (ssh.Signer, error) {
 	path := filepath.Join(dir, caKeyFile)
@@ -175,12 +211,12 @@ func loadCA(dir string) (ssh.Signer, error) {
 }
 
 func runKeygen(args []string, stdout, stderr io.Writer) int {
-	fs := newFlagSet("keygen", "to make an ed25519 SSH key pair for a client or a runner host. Writes FILE (0600) and FILE.pub; refuses to overwrite either.", stderr)
-	out := fs.String("out", "", "path for the private key; the public key goes to <out>.pub")
-	if code, ok := parseFlags(fs, args); !ok {
+	flagSet := newFlagSet("keygen", "to make an ed25519 SSH key pair for a client or a runner host. Writes FILE (0600) and FILE.pub; refuses to overwrite either.", stderr)
+	out := flagSet.String("out", "", "path for the private key; the public key goes to <out>.pub")
+	if code, ok := parseFlags(flagSet, args); !ok {
 		return code
 	}
-	if !requireFlags(fs, stderr, requiredFlag{"out", *out}) {
+	if !requireFlags(flagSet, stderr, requiredFlag{"out", *out}) {
 		return 2
 	}
 	fail := func(err error) int {
