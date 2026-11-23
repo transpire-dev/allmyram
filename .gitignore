@@ -2,3 +2,4 @@ spike/__pycache__/
 spike/.cache/
 .superpowers/
 dist/
+.worktrees/
