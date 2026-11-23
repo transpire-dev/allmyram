@@ -542,8 +542,13 @@ coverage) in v1; agents need output and the exit code.
   advertising a GPU.
 - **Relayed and off-LAN tailcat paths:** only same-LAN direct paths were
   measured.
-- **Warm per-repo environments:** building a fresh `.venv` was the biggest
-  share of a short job (#4).
+- **Warm per-repo environments and shared caches over time** (Gavin):
+  building a fresh `.venv` was the biggest share of a short job (#4), and
+  Rust compile jobs will need a cache that persists across jobs (cargo's
+  registry and build artifacts, or a compiler cache like sccache). Needs a
+  design for what is shared between jobs, how it's kept safe when one job
+  can poison what the next one reads, and how it's bounded on the runner's
+  disk.
 - **Git LFS content:** detection and refusal are designed; supplying content
   is not.
 
