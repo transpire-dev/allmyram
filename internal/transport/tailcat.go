@@ -1,0 +1,275 @@
+// Package transport carries SSH between allmyram clients and runners over
+// tailcat, Tailscale's userspace WireGuard library without a control plane.
+//
+// A tailcat address is a bearer capability (it embeds the server's keys), so it
+// is written only to a 0600 file and never logged in full.
+package transport
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+
+	"github.com/tailscale/tailcat"
+	"tailscale.com/tailcfg"
+	"tailscale.com/types/key"
+)
+
+// SSHPort is the port runners serve SSH on, inside the tailcat tunnel.
+const SSHPort = 22
+
+// logPrefixLen is how much of an address may appear in a log line.
+const logPrefixLen = 12
+
+// serverKeyFile is what Listen persists. The pre-shared key and region are
+// part of the address, so all three must survive restarts for the address to
+// stay valid.
+type serverKeyFile struct {
+	Private      key.NodePrivate
+	PresharedKey tailcat.PresharedKey
+	// Region is the expanded DERP region chosen when the key was created. It is
+	// part of the address, so it is pinned here rather than refetched from the
+	// DERP map, which Tailscale may change.
+	Region *tailcfg.DERPRegion
+}
+
+type clientKeyFile struct {
+	Private key.NodePrivate
+}
+
+// redactingLogf returns a log function for tailcat that shortens the address
+// held in *secret (once known) wherever it appears.
+func redactingLogf(secret *atomic.Value) func(format string, args ...any) {
+	return func(format string, args ...any) {
+		msg := fmt.Sprintf(format, args...)
+		if a, _ := secret.Load().(string); a != "" {
+			msg = strings.ReplaceAll(msg, a, a[:logPrefixLen]+"…")
+		}
+		log.Print(msg)
+	}
+}
+
+// Listen starts a tailcat server whose identity lives in keyFile (created if
+// absent), accepting only the allowed client keys, and hands each connection
+// to port 22 to onConn. It returns the server's address, also written to
+// keyFile+".addr" (mode 0600), and serves until ctx is cancelled.
+//
+// allowed must not be empty: tailcat treats an empty list as "everyone".
+//
+// The DERP region (with its relay nodes) is chosen once, when the key is
+// created, and saved with it, so the address is identical on every later start
+// and no start after the first fetches the DERP map.
+func Listen(ctx context.Context, keyFile string, allowed []key.NodePublic, onConn func(net.Conn)) (tailcat.Addr, error) {
+	if len(allowed) == 0 {
+		return "", errors.New("refusing to listen with an empty allow list: tailcat would admit every client")
+	}
+	saved, err := loadServerKey(keyFile)
+	if err != nil {
+		return "", err
+	}
+	isNew := saved == nil
+	if isNew {
+		region, err := pickRegion(ctx)
+		if err != nil {
+			return "", err
+		}
+		saved = &serverKeyFile{
+			Private:      key.NewNode(),
+			PresharedKey: tailcat.NewPresharedKey(),
+			Region:       region,
+		}
+	}
+
+	var secret atomic.Value
+	srv := &tailcat.Server{
+		Key:            saved.Private,
+		PresharedKey:   saved.PresharedKey,
+		Region:         saved.Region,
+		AllowedClients: allowed,
+		Logf:           redactingLogf(&secret),
+		OnTCP: func(port uint16) func(net.Conn) {
+			if port != SSHPort {
+				return nil
+			}
+			return func(c net.Conn) { go onConn(c) }
+		},
+	}
+	if err := srv.Start(); err != nil {
+		return "", fmt.Errorf("start tailcat server: %w", err)
+	}
+	go func() {
+		<-ctx.Done()
+		srv.Close()
+	}()
+
+	addr := srv.TailcatAddr()
+	secret.Store(string(addr))
+	if isNew {
+		if err := writeJSON(keyFile, saved); err != nil {
+			srv.Close()
+			return "", err
+		}
+	}
+	if err := writeFileAtomic(keyFile+".addr", []byte(addr+"\n")); err != nil {
+		srv.Close()
+		return "", err
+	}
+	log.Printf("tailcat listening; address %s… saved to %s.addr", addr[:logPrefixLen], keyFile)
+	return addr, nil
+}
+
+// ClientPublicKey returns the node public key of the client identity in
+// clientKeyFile, creating the identity if the file does not exist. Runners
+// need it in their allow list.
+func ClientPublicKey(clientKeyPath string) (key.NodePublic, error) {
+	k, err := loadOrCreateClientKey(clientKeyPath)
+	if err != nil {
+		return key.NodePublic{}, err
+	}
+	return k.Public(), nil
+}
+
+// Dial connects to the runner at addr as the client identity in clientKeyFile
+// (created if absent) and returns the raw stream to its SSH port. Closing the
+// connection also shuts down the tunnel.
+func Dial(ctx context.Context, addr tailcat.Addr, clientKeyPath string) (net.Conn, error) {
+	k, err := loadOrCreateClientKey(clientKeyPath)
+	if err != nil {
+		return nil, err
+	}
+	var secret atomic.Value
+	secret.Store(string(addr))
+	client := tailcat.NewClient(addr)
+	client.Key = k
+	client.Logf = redactingLogf(&secret)
+	conn, err := client.DialTCPPort(ctx, SSHPort)
+	if err != nil {
+		client.Close()
+		return nil, fmt.Errorf("dial runner: %w", err)
+	}
+	return &clientConn{Conn: conn, client: client}, nil
+}
+
+// clientConn closes its tailcat client along with the connection.
+type clientConn struct {
+	net.Conn
+	client *tailcat.Client
+}
+
+func (c *clientConn) Close() error {
+	err := c.Conn.Close()
+	c.client.Close()
+	return err
+}
+
+// pickRegion returns the DERP region nearest this machine, expanded the way a
+// tailcat server would expand it at start.
+func pickRegion(ctx context.Context) (*tailcfg.DERPRegion, error) {
+	ci := &tailcat.ConnInfo{RegionID: -1} // -1: pick by latency
+	if err := ci.Expand(ctx, tailcat.ExpandForServer); err != nil {
+		return nil, fmt.Errorf("pick DERP region: %w", err)
+	}
+	if len(ci.Region) != 1 {
+		return nil, fmt.Errorf("pick DERP region: got %d regions, want 1", len(ci.Region))
+	}
+	return ci.Region[0], nil
+}
+
+func loadServerKey(path string) (*serverKeyFile, error) {
+	var k serverKeyFile
+	if err := readJSON(path, &k); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if k.Private.IsZero() || k.PresharedKey.IsZero() || k.Region == nil || k.Region.RegionID == 0 {
+		return nil, fmt.Errorf("%s is incomplete; delete it to create a new identity (this changes the address)", path)
+	}
+	return &k, nil
+}
+
+func loadOrCreateClientKey(path string) (key.NodePrivate, error) {
+	var k clientKeyFile
+	err := readJSON(path, &k)
+	switch {
+	case err == nil:
+		if k.Private.IsZero() {
+			return key.NodePrivate{}, fmt.Errorf("%s holds no key", path)
+		}
+		return k.Private, nil
+	case errors.Is(err, fs.ErrNotExist):
+		k.Private = key.NewNode()
+		if err := writeJSON(path, k); err != nil {
+			return key.NodePrivate{}, err
+		}
+		return k.Private, nil
+	default:
+		return key.NodePrivate{}, err
+	}
+}
+
+func readJSON(path string, v any) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if info.Mode().Perm()&0o077 != 0 {
+		return fmt.Errorf("%s has mode %04o; it holds secrets, so it must be 0600 (chmod 600 it)", path, info.Mode().Perm())
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	if err := json.Unmarshal(data, v); err != nil {
+		return fmt.Errorf("parse %s: %w", path, err)
+	}
+	return nil
+}
+
+// writeJSON creates path with mode 0600, refusing to overwrite an existing file.
+func writeJSON(path string, v any) error {
+	data, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return fmt.Errorf("create %s: %w", path, err)
+	}
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		return fmt.Errorf("write %s: %w", path, err)
+	}
+	return f.Close()
+}
+
+// writeFileAtomic writes data to path with mode 0600 by creating a temporary
+// file beside it and renaming it into place, so it never writes through an
+// existing file or link at path.
+func writeFileAtomic(path string, data []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".addr-*") // created 0600
+	if err != nil {
+		return fmt.Errorf("write %s: %w", path, err)
+	}
+	defer os.Remove(tmp.Name()) // no-op after a successful rename
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return fmt.Errorf("write %s: %w", path, err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("write %s: %w", path, err)
+	}
+	if err := os.Rename(tmp.Name(), path); err != nil {
+		return fmt.Errorf("write %s: %w", path, err)
+	}
+	return nil
+}
