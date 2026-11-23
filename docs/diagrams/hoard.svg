@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 850 460" role="img" aria-label="The laptop's client sends jobs over tailcat SSH to runners on smaug, the desktop and a Mac mini; runners ship logs and metrics to the tracker sink, which the tracker UI on the laptop reads.">
+  <defs>
+    <marker id="h-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="head" d="M0 0 L10 5 L0 10 z"/></marker>
+    <marker id="h-m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="head-muted" d="M0 0 L10 5 L0 10 z"/></marker>
+  </defs>
+
+  <!-- laptop -->
+  <rect class="frame" x="20" y="30" width="240" height="300" rx="10"/>
+  <text class="t-strong" x="36" y="54">Your laptop</text>
+  <rect class="box" x="36" y="70" width="208" height="30" rx="6"/>
+  <text x="140" y="90" text-anchor="middle">AI agents (many at once)</text>
+  <line class="wire" x1="140" y1="100" x2="140" y2="128" marker-end="url(#h-a)"/>
+  <text class="t-mono" x="148" y="119">allmyram run</text>
+  <rect class="box" x="36" y="130" width="208" height="44" rx="6"/>
+  <text class="t-strong" x="140" y="150" text-anchor="middle">allmyram client</text>
+  <text class="t-muted" x="140" y="166" text-anchor="middle">snapshots the working tree</text>
+  <rect class="box" x="36" y="208" width="100" height="44" rx="6"/>
+  <text x="86" y="228" text-anchor="middle">root key</text>
+  <text class="t-muted" x="86" y="243" text-anchor="middle">signs certificates</text>
+  <line class="wire" x1="86" y1="208" x2="86" y2="176" marker-end="url(#h-a)"/>
+  <rect class="box" x="144" y="208" width="100" height="44" rx="6"/>
+  <text x="194" y="228" text-anchor="middle">tracker UI</text>
+  <text class="t-muted" x="194" y="243" text-anchor="middle">DuckDB queries</text>
+  <text class="t-muted" x="36" y="300">Agents never wait on you: client</text>
+  <text class="t-muted" x="36" y="315">certificates renew without a prompt.</text>
+
+  <!-- tailcat band -->
+  <rect class="band" x="290" y="30" width="100" height="300" rx="10"/>
+  <text class="t-strong" x="340" y="54" text-anchor="middle">tailcat</text>
+  <text class="t-muted" x="340" y="70" text-anchor="middle">WireGuard</text>
+  <text class="t-muted" x="340" y="300" text-anchor="middle">direct, or via</text>
+  <text class="t-muted" x="340" y="315" text-anchor="middle">a DERP relay</text>
+
+  <!-- client to runners -->
+  <path class="wire" d="M244 152 H400"/>
+  <text x="330" y="143" text-anchor="middle">SSH, certificate auth</text>
+  <text class="t-mono" x="340" y="176" text-anchor="middle">submit</text>
+  <text class="t-mono" x="340" y="190" text-anchor="middle">attach</text>
+  <text class="t-mono" x="340" y="204" text-anchor="middle">cancel</text>
+  <path class="wire" d="M400 75 V290"/>
+  <path class="wire" d="M400 75 H418" marker-end="url(#h-a)"/>
+  <path class="wire" d="M400 185 H418" marker-end="url(#h-a)"/>
+  <path class="wire" d="M400 290 H418" marker-end="url(#h-a)"/>
+
+  <!-- runners -->
+  <rect class="frame" x="420" y="30" width="400" height="90" rx="10"/>
+  <text class="t-strong" x="436" y="52">smaug</text>
+  <text class="t-muted" x="484" y="52">Debian · gVisor</text>
+  <rect class="box" x="436" y="64" width="110" height="40" rx="6"/><text x="491" y="88" text-anchor="middle">runner</text>
+  <rect class="box" x="556" y="64" width="110" height="40" rx="6"/><text x="611" y="88" text-anchor="middle">helper</text>
+  <rect class="box" x="676" y="64" width="130" height="40" rx="6"/><text x="741" y="88" text-anchor="middle">gVisor pods</text>
+
+  <rect class="frame" x="420" y="140" width="400" height="90" rx="10"/>
+  <text class="t-strong" x="436" y="162">desktop</text>
+  <text class="t-muted" x="494" y="162">Bazzite · gVisor · CPU only</text>
+  <rect class="box" x="436" y="174" width="110" height="40" rx="6"/><text x="491" y="198" text-anchor="middle">runner</text>
+  <rect class="box" x="556" y="174" width="110" height="40" rx="6"/><text x="611" y="198" text-anchor="middle">helper</text>
+  <rect class="box" x="676" y="174" width="130" height="40" rx="6"/><text x="741" y="198" text-anchor="middle">gVisor pods</text>
+
+  <rect class="frame" x="420" y="250" width="400" height="80" rx="10"/>
+  <text class="t-strong" x="436" y="272">Mac mini</text>
+  <text class="t-muted" x="500" y="272">macOS · apple/container</text>
+  <rect class="box" x="436" y="282" width="110" height="36" rx="6"/><text x="491" y="304" text-anchor="middle">runner</text>
+  <rect class="box" x="556" y="282" width="250" height="36" rx="6"/><text x="681" y="304" text-anchor="middle">one VM per container</text>
+
+  <!-- shipping to sink: each runner joins one collector line down the right
+       edge, which turns in to the sink under the runners -->
+  <rect class="box" x="520" y="372" width="200" height="50" rx="8"/>
+  <text class="t-strong" x="620" y="393" text-anchor="middle">tracker sink</text>
+  <text class="t-muted" x="620" y="410" text-anchor="middle">appends OTLP to JSON-line files</text>
+  <path class="wire-muted" d="M820 185 H838"/>
+  <path class="wire-muted" d="M820 290 H838"/>
+  <path class="wire-muted" d="M820 75 H838 V397 H722" marker-end="url(#h-m)"/>
+  <text class="t-muted" x="780" y="389" text-anchor="middle">logs + metrics</text>
+
+  <!-- UI reads sink: leaves the UI box right of the laptop note so it
+       crosses no text -->
+  <path class="wire-muted" d="M238 252 V397 H518" marker-end="url(#h-m)"/>
+  <text class="t-muted" x="380" y="389" text-anchor="middle">the UI reads what the sink wrote</text>
+  <text class="t-muted" x="430" y="446" text-anchor="middle">neither the sink nor the UI is in a job's path</text>
+</svg>

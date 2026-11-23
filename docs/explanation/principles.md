@@ -1,0 +1,129 @@
+# Principles
+
+These are the rules the [design](../superpowers/specs/2026-11-22-allmyram-design.md)
+keeps returning to. Each one decides several things below it; when a new
+question comes up, these are what to check the answer against. The examples
+come from the design, and some of them (preemption, the tracker) aren't built
+yet.
+
+## The machine's owner comes first
+
+Someone lends allmyram a machine they'll want back. A job that slows them
+down, eats their memory or reaches their network breaks that deal, and no
+amount of throughput makes up for it.
+
+- Jobs run at idle priority, so the owner's own work always wins the CPU.
+- A runner admits a job only when the memory free right now covers the job,
+  its sandbox overhead and a reserve for the owner. Under memory pressure it
+  stops admitting, then preempts the newest jobs.
+- Everything a job starts is bounded: batch jobs have a time limit, services
+  have a lease, and a restarted runner stops any sandbox it has no record of.
+- No job can reach the owner's LAN, tailnet or files.
+
+## Spend the memory on jobs
+
+The point is to put idle RAM to use, so allmyram's own share of a runner is a
+cost to keep small and to measure, never an afterthought.
+
+- The log shipper reads the runner's own log files in small batches instead
+  of holding a queue in memory, and aims to stay under about 10 MiB.
+- The tracker's always-on half only appends to files. The half that
+  interprets them runs only while someone is looking.
+- No heavy collector agent on runners. A collector is welcome if it can be
+  made light enough; what's ruled out is the memory, not the idea.
+
+## Say what happened, never a confident wrong answer
+
+A wrong "passed" is worse than a visible "unknown". Every run ends in a state
+that says what happened, and allmyram refuses to run when it can't be sure of
+its inputs.
+
+- A snapshot with Git LFS files refuses to run, naming the paths, rather than
+  testing against pointer files.
+- Jobs start through containerd's CRI because the simpler tools lost gVisor
+  jobs' exit codes and output.
+- Preempted, timed-out, cancelled and runner-restarted runs are each reported
+  as such. A runner that vanishes is reported as gone, with when it was last
+  heard from.
+
+## Root once, at install
+
+Every bug in code that runs as root is a root bug on someone's personal
+machine. The owner runs one root step to install; after that, nothing
+allmyram ships runs as root.
+
+- On Linux the network-facing runner can't reach containerd. A separate small
+  helper can, and it builds every pod spec itself from a constrained job
+  description: gVisor, the job's own cgroup, the egress network, no added
+  capabilities, one workspace mount. A compromised runner can ask for jobs,
+  never for a privileged pod.
+- The helper stays small enough to read in one sitting, because through
+  containerd it is effectively root.
+- Image pulls are limited to registries on the owner's allowlist, which the
+  helper reads from root-owned config, never from a request.
+
+## Closed unless deliberately opened
+
+Nothing is reachable by default, in either direction, and the rule is
+enforced by the network, not by asking jobs to behave.
+
+- Nothing allmyram runs is ever reachable from the internet.
+- A job or service is reachable only over tailcat, by the keys on its allow
+  list. Its tailcat key stays with the runner, outside the sandbox.
+- A job's only way out is the runner's proxy, which allows the public
+  internet and refuses private, link-local and tailnet addresses. It decides
+  on the resolved address, never the name, and logs every decision.
+- Tailcat addresses carry a secret, so they're never logged in full.
+
+## Check it, don't assume it
+
+Claims about isolation and limits are checked, on the machines in question,
+before anything depends on them.
+
+- Every measured claim in the design cites an experiment in
+  [the spike](../experiments.md).
+- Every runner checks its own egress when it starts (direct connections fail;
+  the proxy allows public and refuses private targets) and takes no jobs
+  until it passes. That covers machines the spike never tested.
+- What hasn't been verified is written down as unverified.
+
+## No control plane, no cluster
+
+Nothing has to be up for a job to run except the laptop and the runner it
+talks to. There's nothing to operate.
+
+- The client asks runners what they'd take now and submits straight to one.
+- Every machine joins the hoard the same way, with a certificate from one
+  root key, and none is special.
+- The tracker is optional, like a BitTorrent tracker: it helps, it is never
+  necessary, and it is never in a job's path. Losing it loses visibility,
+  never jobs.
+- No Kubernetes and no Docker. allmyram keeps only Kubernetes' runtime
+  interface, CRI.
+
+## One owner, and the simplest design that holds
+
+v1 serves one person with one root key, and the design takes every
+simplification that buys, without closing off what comes later.
+
+- Preemption needs no fairness rules: the owner who wants the machine back
+  is the person whose job gets preempted.
+- Jobs get no secrets or registry credentials, and client and runner need no
+  compatibility promise, because one owner upgrades both.
+- Short certificate lifetimes stand in for revocation.
+- The proxy's v1 policy is deliberately crude, and correct.
+- Nothing rules out cloud workers or more owners later; provisioning stays
+  separate for that reason.
+
+## As if it ran locally
+
+A job should feel like running the command on your laptop: your working tree
+as it is right now, output streaming back, and the exit code that means what
+it would locally.
+
+- The snapshot includes uncommitted and untracked files, and never touches
+  the repository's index, HEAD, branches or stash.
+- If the laptop sleeps, the client reattaches where it left off, so nothing
+  prints twice and nothing is lost.
+- Linux and macOS enforce the same rules with different mechanisms, behind one
+  interface, so a job doesn't need to know which platform it landed on.

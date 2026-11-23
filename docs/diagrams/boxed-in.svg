@@ -1,0 +1,84 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 850 364" role="img" aria-label="Linux: a gVisor pod on a bridge with no route out reaches only the runner's proxy; LAN, tailnet and host are blocked by no route and nftables; services share the pod's localhost. macOS: a job VM on a host-only network reaches only the proxy; LAN, tailnet and the Mac's own services are blocked by a pf anchor; services are separate VMs reached by IP.">
+  <defs>
+    <marker id="b-a" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path class="head" d="M0 0 L10 5 L0 10 z"/></marker>
+    <marker id="b-o" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path class="head-ok" d="M0 0 L10 5 L0 10 z"/></marker>
+  </defs>
+
+  <!-- The two panels share one grid; the macOS panel is the Linux one moved
+       430 to the right. Per panel: internet above, runner frame in the
+       middle, the blocked destinations below, outside the frame. -->
+
+  <!-- Linux -->
+  <rect class="box" x="46" y="10" width="120" height="32" rx="16"/>
+  <text x="106" y="31" text-anchor="middle">internet</text>
+  <rect class="frame" x="10" y="60" width="400" height="240" rx="10"/>
+  <text x="394" y="82" text-anchor="end"><tspan class="t-strong">Linux runner</tspan><tspan class="t-muted" dx="6">smaug, desktop</tspan></text>
+
+  <rect class="box" x="26" y="100" width="160" height="64" rx="8"/>
+  <text class="t-strong" x="106" y="122" text-anchor="middle">runner</text>
+  <text class="t-muted" x="106" y="138" text-anchor="middle">user allmyram-runner</text>
+  <text class="t-mono" x="106" y="154" text-anchor="middle">proxy 10.78.0.1:3128</text>
+  <rect class="box" x="26" y="196" width="160" height="48" rx="8"/>
+  <text class="t-strong" x="106" y="216" text-anchor="middle">helper</text>
+  <text class="t-muted" x="106" y="232" text-anchor="middle">user allmyram-helper</text>
+  <line class="wire" x1="186" y1="220" x2="238" y2="220" marker-end="url(#b-a)"/>
+  <text class="t-mono" x="213" y="212" text-anchor="middle">creates</text>
+
+  <rect class="frame surface" x="240" y="100" width="156" height="184" rx="10"/>
+  <text class="t-strong" x="318" y="120" text-anchor="middle">gVisor pod</text>
+  <rect class="box" x="252" y="132" width="132" height="30" rx="6"/>
+  <text x="318" y="152" text-anchor="middle">job</text>
+  <text class="t-mono" x="318" y="177" text-anchor="middle">localhost</text>
+  <rect class="box" x="252" y="186" width="132" height="30" rx="6"/>
+  <text x="318" y="206" text-anchor="middle">service</text>
+  <text class="t-muted" x="318" y="252" text-anchor="middle">bridge allmyram-e0,</text>
+  <text class="t-muted" x="318" y="266" text-anchor="middle">no default route</text>
+
+  <path class="ok" d="M252 147 H188" marker-end="url(#b-o)"/>
+  <text class="t-accent" x="220" y="139" text-anchor="middle">PROXY</text>
+  <path class="ok" d="M106 100 V44" marker-end="url(#b-o)"/>
+  <text class="t-accent" x="114" y="86">public only</text>
+
+  <path class="no" d="M318 284 V318"/>
+  <path class="x" d="M310 292 L326 308 M326 292 L310 308"/>
+  <rect class="blocked" x="233" y="320" width="170" height="34" rx="8"/>
+  <text x="318" y="341" text-anchor="middle">LAN · tailnet · host</text>
+  <text class="t-block" x="226" y="341" text-anchor="end">no route, nft drop</text>
+
+  <!-- macOS -->
+  <rect class="box" x="476" y="10" width="120" height="32" rx="16"/>
+  <text x="536" y="31" text-anchor="middle">internet</text>
+  <rect class="frame" x="440" y="60" width="400" height="240" rx="10"/>
+  <text x="824" y="82" text-anchor="end"><tspan class="t-strong">macOS runner</tspan><tspan class="t-muted" dx="6">Mac mini</tspan></text>
+
+  <rect class="box" x="456" y="100" width="160" height="64" rx="8"/>
+  <text class="t-strong" x="536" y="122" text-anchor="middle">runner</text>
+  <text class="t-muted" x="536" y="138" text-anchor="middle">your user account</text>
+  <text class="t-mono" x="536" y="154" text-anchor="middle">proxy on network .1:3128</text>
+  <rect class="box" x="456" y="196" width="160" height="48" rx="8"/>
+  <text class="t-strong" x="536" y="216" text-anchor="middle">apple/container</text>
+  <text class="t-muted" x="536" y="232" text-anchor="middle">one VM per container</text>
+  <line class="wire" x1="616" y1="220" x2="668" y2="220" marker-end="url(#b-a)"/>
+  <text class="t-mono" x="643" y="212" text-anchor="middle">starts</text>
+
+  <rect class="frame surface" x="670" y="100" width="156" height="184" rx="10"/>
+  <text class="t-strong" x="748" y="120" text-anchor="middle">job's own network</text>
+  <rect class="box" x="682" y="132" width="132" height="30" rx="6"/>
+  <text x="748" y="152" text-anchor="middle">job VM</text>
+  <text class="t-mono" x="748" y="177" text-anchor="middle">by IP address</text>
+  <rect class="box" x="682" y="186" width="132" height="30" rx="6"/>
+  <text x="748" y="206" text-anchor="middle">service VM</text>
+  <text class="t-muted" x="748" y="252" text-anchor="middle">host-only, from a</text>
+  <text class="t-muted" x="748" y="266" text-anchor="middle">reserved address pool</text>
+
+  <path class="ok" d="M682 147 H618" marker-end="url(#b-o)"/>
+  <text class="t-accent" x="650" y="139" text-anchor="middle">PROXY</text>
+  <path class="ok" d="M536 100 V44" marker-end="url(#b-o)"/>
+  <text class="t-accent" x="544" y="86">public only</text>
+
+  <path class="no" d="M748 284 V318"/>
+  <path class="x" d="M740 292 L756 308 M756 292 L740 308"/>
+  <rect class="blocked" x="653" y="320" width="190" height="34" rx="8"/>
+  <text x="748" y="341" text-anchor="middle">LAN · tailnet · Mac's services</text>
+  <text class="t-block" x="646" y="341" text-anchor="end">pf anchor drops</text>
+</svg>

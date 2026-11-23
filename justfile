@@ -17,3 +17,18 @@ test-smaug PKG:
     ssh smaug "mkdir -p allmyram-test"
     scp dist/test/{{replace(trim_start_match(PKG, "./"), "/", "_")}}.test smaug:allmyram-test/
     ssh smaug "bash -c 'cd allmyram-test && ./{{replace(trim_start_match(PKG, "./"), "/", "_")}}.test -test.v'"
+
+# The docs build runs zensical in its own tool environment through uvx, so the
+# repo needs no Python project. zensical publishes no free-threaded wheels, so
+# it asks for a GIL-enabled Python rather than whichever 3.14 uv finds first.
+zensical := "uvx --python 3.14+gil --from 'zensical>=0.0.52' zensical"
+
+# Build the documentation site (docs/ -> site/). Use before committing a docs change; fails on any warning, such as a broken link or a missing diagram file.
+[group('docs')]
+docs-build *ARGS:
+    {{zensical}} build --clean --strict {{ARGS}}
+
+# Serve the documentation site locally with live reload. Use while writing docs.
+[group('docs')]
+docs-serve *ARGS:
+    {{zensical}} serve {{ARGS}}
