@@ -139,7 +139,7 @@ func Load(path, name string) (*Client, error) {
 		return nil, err
 	}
 	tailcatKey := orDefault(cfg.TailcatKey, "tailcat.json")
-	if err := checkTailcatKey(tailcatKey); err != nil {
+	if err := checkTailcatKey(tailcatKey, path); err != nil {
 		return nil, err
 	}
 	return &Client{
@@ -217,20 +217,28 @@ func checkPrivate(path, what string) error {
 	return nil
 }
 
-// checkTailcatKey requires the client's tailcat identity to exist and load.
-// transport.Dial would otherwise make a new one, which no runner's allow
-// list holds, and every connection would fail as if the runner were down.
-func checkTailcatKey(path string) error {
+// checkTailcatKey requires the client's tailcat identity at path, named by
+// the config at configPath, to exist and load. Only `allmyram client-key`
+// makes one: a new identity is in no runner's allow list, and every
+// connection would fail as if the runner were down.
+func checkTailcatKey(path, configPath string) error {
 	if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("the client's tailcat identity %s does not exist; run `allmyram client-key` to create it, and add the node key it prints to each runner's allowed list", path)
+		return missingTailcatKey(path, configPath)
 	}
 	if err := checkPrivate(path, "the client's tailcat private key"); err != nil {
 		return err
 	}
-	if _, err := transport.ClientPublicKey(path); err != nil {
+	if _, err := transport.LoadClientPublicKey(path); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return missingTailcatKey(path, configPath)
+		}
 		return fmt.Errorf("the client's tailcat identity: %w", err)
 	}
 	return nil
+}
+
+func missingTailcatKey(path, configPath string) error {
+	return fmt.Errorf("the client's tailcat identity %s does not exist; run `allmyram client-key --config %s` to create it, and add the node key it prints to each runner's allowed list", path, configPath)
 }
 
 func readPublicKey(path string) (ssh.PublicKey, error) {
@@ -313,10 +321,13 @@ const handshakeTimeout = 30 * time.Second
 func (c *Client) connect(ctx context.Context, onReply func()) (*ssh.Client, error) {
 	// Checked on every connect, not only at Load: Dial would quietly make a
 	// new identity if the file had gone, and that fails like a dead runner.
-	if err := checkTailcatKey(c.tailcatKey); err != nil {
+	if err := checkTailcatKey(c.tailcatKey, c.configPath); err != nil {
 		return nil, permanent(err)
 	}
 	conn, err := dialRunner(ctx, c.runner.Address, c.tailcatKey, c.tailcatLog)
+	if errors.Is(err, fs.ErrNotExist) { // the identity went after the check
+		return nil, permanent(missingTailcatKey(c.tailcatKey, c.configPath))
+	}
 	if err != nil {
 		return nil, fmt.Errorf("could not reach runner %q: %w", c.name, err)
 	}
