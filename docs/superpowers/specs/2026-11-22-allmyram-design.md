@@ -1,0 +1,333 @@
+# allmyram: design
+
+Status: draft for Gavin's review, 2026-11-22. Evidence for every measured
+claim below is in `docs/experiments.md` (experiments 1–12, on smaug and on
+Gavin's MacBook Pro), cited as "#n".
+
+## Intent
+
+allmyram runs development jobs on machines a person already owns and isn't
+fully using: a Debian server (smaug), a Bazzite gaming desktop with a GPU,
+Mac minis. It is open source. Transpire is the first user: its laptop-side
+AI agents each run `just check`-style suites, and ten of them at once
+exhaust the laptop's CPU and memory, which made local checks useless. Those
+jobs should run on the idle machines instead, sandboxed, with their output
+streamed back as if they had run locally.
+
+The closest existing systems are k3s (people use it for CI/CD, and it does
+mesh networking) and HTCondor (scavenging idle machines). allmyram differs
+in being a thin layer over tailcat with no control plane, no cluster to
+operate, and sandboxes chosen for running other people's (or agents') code on
+someone's personal machine.
+
+## Goals
+
+- Run a job (an OCI image, a git snapshot of a working tree, a command, and
+  the services it needs) on a runner machine, streaming output back, with
+  the exit code and failure reasons reported faithfully.
+- Run a development service on a runner for as long as the person or agent
+  who asked for it is around, reachable only by them.
+- Let jobs talk to each other, across machines, over tailcat.
+- Protect the runner's owner: every job sandboxed, every job inside a CPU,
+  memory and process limit, no job able to reach the owner's LAN or tailnet.
+- Show at a glance what is going on: which runners exist, when each was last
+  heard from, what is running, what failed and why, including runners that
+  vanished.
+- Install on a runner with one root step by the machine's owner. After
+  that, nothing allmyram ships runs as root (Gavin: "we do not want to run
+  as root").
+
+## Non-goals (v1)
+
+- More than one owner. One person's root key signs everything. Pooling
+  machines between people is a later problem (Gavin: "If we don't assume
+  single developer all hell breaks lose").
+- Windows runners.
+- Native macOS jobs (Xcode builds and the like). macOS runners run Linux
+  arm64 containers.
+- Result caching. The same job submitted twice runs twice.
+- Scheduling across a fleet, autoscaling, or provisioning machines.
+  Provisioning stays separate, so cloud workers can be added later.
+- Native gVisor on macOS (#1270 study): watched, not planned on.
+
+## Anti-goals
+
+These would make allmyram a failure even if it worked:
+
+- **Harming the runner's owner.** A job that eats the owner's memory, reaches
+  their LAN, their tailnet or their files, or keeps running after its
+  requester has gone, breaks the deal that lets anyone lend a machine.
+- **Silent failure.** A job that vanished, ran against wrong inputs (LFS
+  pointer files, a stale snapshot) or lost its exit code must say so. A
+  confident wrong "passed" is worse than a visible unknown.
+- **Public exposure.** Nothing allmyram runs is ever reachable from the
+  internet; there is nothing like Tailscale Funnel.
+- **A cluster to operate.** No Kubernetes, no Docker, no control plane that
+  must be up for jobs to run (Gavin: k8s is "a configuration nightmare").
+- **Being precluded from cloud workers or cloud agents later.**
+
+## Constraints
+
+- **Transport is tailcat** (github.com/tailscale/tailcat, v0.7.0 tested). It
+  has no API or wire stability promise, ships Linux and Windows binaries but
+  no macOS release (build with `go install`), and by default uses the public,
+  rate-limited `tailcat.dev` DERP map. allmyram runs its own DERP relay.
+- **Linux sandbox is gVisor through containerd's CRI.** gVisor supports
+  containerd (and Kubernetes through it); it does not support Podman or
+  rootless operation. On this containerd (Debian 13, 1.7.24), `nerdctl` and
+  `ctr` both lose a gVisor job's exit code and output; CRI does not (#7).
+- **macOS sandbox is `apple/container`**, one VM per container (1.7.1
+  tested, macOS 27.2.1, Apple Silicon).
+- **Runner hosts** in v1: smaug (Debian 13, x86-64, no GPU, 12 cores,
+  27 GiB, ZFS), the gaming desktop (Bazzite, x86-64, RTX 3080; untested),
+  Mac minis and laptops (Apple Silicon). Architectures are mixed, so jobs
+  carry their image's platform and runners advertise theirs.
+- **Single owner, single root key.**
+
+## Approaches considered
+
+### How to build the system
+
+1. **Thin runner on tailcat (chosen).** Each runner is a small daemon
+   reached directly over tailcat; clients pick a runner and talk to it; an
+   optional tracker observes. No control plane in any job's path.
+2. **k3s, with tailcat underneath.** Gives scheduling, pods and a familiar
+   API. Rejected: the k3s agent is Linux-only, so Macs can't join; it
+   schedules by pushing work to nodes and takes ~5.5 minutes to evict a
+   vanished one; tailcat can't serve as its network plugin; and it is the
+   cluster to operate that the anti-goals rule out.
+3. **Knative on k3s.** Gavin raised it as reducing Kubernetes' wildness. It
+   still needs k3s underneath, and it is built for scaling HTTP request
+   handlers, not batch commands.
+
+What we kept from Kubernetes is its runtime interface: containerd's CRI,
+with one pod per job, is the path gVisor tests, and needs no Kubernetes (#7,
+#8).
+
+### Where privilege lives on a Linux runner
+
+containerd itself always runs as root, and anything that can create CRI
+pods can ask for a privileged one, so whoever holds containerd's socket is
+effectively root. The question is which of our processes holds it.
+
+1. **Split runner, two systemd services, neither root (chosen by Gavin).**
+   The network-facing runner holds tailcat, SSH certificates, leases and job
+   state, and cannot reach containerd. A small helper, running as its own
+   system user that owns containerd's socket (through containerd's
+   `[grpc] gid`) and the delegated job slice, does only job cgroups and CRI
+   pods, over a local socket. Root is used once, at install.
+2. **Runner as root.** Simplest, but every bug in the network-facing code is
+   a root bug on someone's machine. Rejected.
+3. **Helper as root.** Same split as option 1, but bugs in the helper's
+   non-containerd code (parsing, files) would run as root. Rejected: no
+   advantage over option 1.
+4. **One unprivileged runner holding containerd's socket.** One process, but
+   then the network-facing code is effectively root. Rejected.
+
+### macOS runtime
+
+1. **One `apple/container` VM per container (chosen).** Clean every time;
+   sub-second warm start; limits enforced by the VM's size (#9, #10).
+2. **One shared Lima VM running containerd and gVisor.** One stack on every
+   host, but a long-lived VM accumulates state until someone wipes it, as
+   Rancher Desktop's reset shows. Rejected.
+
+### Snapshot
+
+1. **git plumbing (chosen):** a temporary `GIT_INDEX_FILE`, `commit-tree`,
+   `send-pack` to a runner ref (#3).
+2. **jj.** Rejected: it mutates the repo, doesn't support git worktrees, and
+   silently skips files over 1 MiB. jj repos may become an input later.
+
+## Design
+
+### Parts
+
+- **`allmyram` binary**: client and runner in one binary (Gavin's call).
+  - Client mode: snapshot, submit, attach/stream, cancel, list.
+  - Runner mode: the unprivileged runner service.
+- **`allmyram-helper`**: the job helper, Linux only, running as the
+  `allmyram-helper` system user. A separate small binary so its code can be
+  read in one sitting. It is effectively root through containerd, so it
+  stays tiny.
+- **Tracker**: optional; may be a mode of the same binary or its own (Gavin
+  left this open). See below.
+- **A DERP relay** run by the owner, used in place of `tailcat.dev`.
+
+### Identity and joining
+
+- The owner has one root key (an SSH CA key). Runners and clients get
+  short-lived SSH certificates signed by it.
+- A new machine joins by invite: the owner issues a one-time invite; the
+  machine presents it and gets its certificate and the list of runner
+  addresses. Keys are shared ahead of time otherwise (Gavin: "keys are
+  shared somewhat ahead of time, obviously we need a way to join more
+  nodes").
+- Runner tailcat endpoints use saved keys pinned to a DERP region and
+  `--allow` lists of known clients.
+- Job protocol is SSH over tailcat (#1: ~50 ms per command on the LAN, about
+  half of Tailscale's throughput, irrelevant for logs and snapshots).
+
+### A job
+
+A job is:
+
+- an OCI image (with platform),
+- a git snapshot (a commit object on top of the client's HEAD, carrying
+  tracked changes and untracked, non-ignored files),
+- a command,
+- the services it needs (images, readiness checks),
+- limits (CPU, memory, processes) and capability requirements (arch,
+  memory, GPU),
+- a kind: **batch** (runs to exit) or **service** (runs on a lease).
+
+Its ID is a content hash of those inputs, so submitting the same job twice
+can be recognised. It still runs twice when asked (no result caching); the
+hash is for identification and de-duplicating an in-flight retry.
+
+### Snapshot and source transfer
+
+- The client snapshots with git plumbing: copy the real index to a
+  temporary file, `add --all` against it, `write-tree`, `commit-tree -p
+  HEAD`. User state (index, HEAD, branches, stash) is never touched; 0.19 s
+  for ~3,000 files (#3).
+- The client pushes it with `send-pack` (no push hooks) to a ref on the
+  runner's per-repo clone. The first push seeds the clone (91.5 MiB for
+  Transpire with full history); later pushes are kilobytes (#3).
+- **Git LFS:** if any path in the snapshot's tree is LFS-tracked, the job
+  refuses to run, saying which paths, until there's a supported way to
+  supply the content. Running tests against pointer files is a silent wrong
+  answer.
+
+### Running a job on Linux
+
+- The runner asks the helper to create a job: the helper makes a cgroup
+  under a systemd slice with `Delegate=yes` delegated to the helper's user
+  (no root needed per job; #7 created and limited job cgroups unprivileged
+  in a delegated tree), sets `memory.max`,
+  `memory.swap.max`, `cpu.max` and `pids.max`, and starts a CRI pod with the
+  `runsc` handler and that cgroup as `cgroup_parent` (#7).
+- **Limits must be on the job's cgroup.** Under gVisor a container's own
+  limit lands on an empty cgroup and does nothing; CRI's pod-level resources
+  field does nothing either (#7). Limits include gVisor's own overhead
+  (about 18 MB more than `runc` for the same job, #7).
+- Services are containers in the same pod, started first; the job waits on
+  their readiness checks, run from inside the pod; everything shares
+  localhost (#8: emulator usable ~1.5 s after the pod starts; ~20 MiB of
+  gVisor overhead per pod).
+- The helper's interface is three operations: create-job (limits, pod
+  spec) → id; stop-job; and job status/exit. Nothing else.
+- Runners always name the runtime handler; Debian's containerd also installs
+  `runc`, which must never run a job by default.
+
+### Running a job on macOS
+
+- Each container is its own `apple/container` VM with `--memory` and
+  `--cpus` from the job's limits; the VM's kernel enforces them (#10).
+- Budget ~300 MB of host memory per VM on top of its limit (#9: an idle VM
+  costs 270–313 MB regardless of size). A job with one service is two VMs.
+- Services are separate VMs; the runner passes their addresses to the job
+  (environment variables or a hosts entry). Jobs should not need to know
+  which platform they're on beyond that.
+- The runner sets each VM's DNS to a resolver that answers immediately:
+  `apple/container`'s forwarder ignores a new VM for ~2.5 s, costing every
+  early lookup 2.5 s (musl) or 5 s (Go) (#12).
+- No helper is needed; `apple/container`'s services run as the user. Root
+  is used once, by Apple's installer.
+
+### Runtime backend interface
+
+Both platforms sit behind one narrow interface: run this pod (containers,
+limits, services), report state and exit, stream logs, stop it. This keeps
+the two backends separate and leaves room for native gVisor on macOS later.
+
+### Networking
+
+- **Inbound:** a job or service is reachable only through tailcat, by keys
+  on its `--allow` list. Nothing is ever exposed publicly.
+- **Between jobs:** over tailcat. A job that offers something gets its own
+  ephemeral tailcat key and endpoint (#12: ~21 MiB and under a second to
+  start once DNS works); a leaked key exposes only that job.
+- **Outbound:** a job may reach the internet sources it needs and tailcat,
+  and nothing on the owner's LAN or tailnet. #12 showed an `apple/container`
+  VM reaches the Mac's whole tailnet today. Enforcement is unverified on
+  both platforms and is the first thing to build and test.
+
+### Service jobs and leases
+
+- A service job's lease is the requester's live tailcat session to the
+  runner. When that session drops, the service keeps running for a
+  15-minute grace window (network changes, short sleeps), then stops itself.
+- The tracker shows each service's lease state and expiry.
+
+### Job ownership, resuming and cancelling
+
+- The runner owns a job once accepted; a client that disconnects can
+  reattach by job ID and output offset and continue (Eternal Terminal style,
+  not mosh). Batch jobs keep running without a client; service jobs follow
+  their lease.
+- A client may cancel, or give up and submit elsewhere.
+- A runner that vanishes is a visible failure: its jobs are reported as
+  "runner gone" with the time it was last heard from, never as passed.
+
+### Choosing a runner
+
+My call, to be checked: the client asks the runners it knows for their
+capabilities and free capacity, picks one that fits, and submits; the runner
+admits or refuses against its own budget. The tracker, if present, can
+supply the runner list and recent load as a hint, never as a requirement.
+
+### Tracker
+
+- Optional, in the BitTorrent sense: it helps, it is never necessary, and it
+  never sits in a job's path.
+- Answers "what's going on?": runners with last-heard times, running jobs,
+  recent jobs including runner-gone ones, service leases. Every piece of
+  data shows its age.
+- My call, to be checked: look-only in v1 (it observes; it doesn't cancel
+  or schedule).
+
+### Install
+
+- **Linux runner:** the owner runs one root install step: containerd, gVisor
+  (`runsc` and its shim, root-owned), containerd's CRI runtime entries for
+  `runc` and `runsc` (both must be listed, #7), containerd's socket group
+  set to an `allmyram-helper` group (`[grpc] gid`, present in containerd
+  1.7.24's config), two system users, the allmyram slice with `Delegate=yes`
+  to the helper's user, and two systemd units: `allmyram-helper` and
+  `allmyram-runner`, each as its own unprivileged user. Nothing allmyram
+  ships runs as root after this step.
+- **macOS runner:** `apple/container` (Apple's signed installer, needs admin
+  once), then the runner as a user launchd agent.
+- **Client:** the binary and a certificate.
+
+## Left to the builder
+
+- **Language:** Gavin left it open ("language smanglange"). My call: Go.
+  tailcat, containerd's CRI client, gVisor and `golang.org/x/crypto/ssh`
+  are Go, and Go gives single static binaries for Linux and macOS.
+- The helper's local socket protocol and its authentication (peer
+  credentials: only the runner's user may connect).
+- Image caching and pre-pulling on runners; the runner keeps per-repo clones
+  between jobs.
+- Log storage and retention on runners.
+- The exact invite flow and certificate lifetimes.
+- How the outbound network policy is enforced on each platform (gVisor's
+  netstack plus host rules on Linux; VM networking on macOS), as long as it
+  is tested.
+
+## Open and unverified
+
+- **Outbound network policy** on both platforms: designed above, not yet
+  shown to work.
+- **The Bazzite gaming desktop**: untested; SELinux, rpm-ostree, and gVisor's
+  GPU support (nvproxy) driver matching.
+- **Relayed and off-LAN tailcat paths:** only same-LAN direct paths were
+  measured.
+- **Warm per-repo environments:** building a fresh `.venv` was the biggest
+  share of a short job (#4).
+- **Git LFS content:** detection and refusal are designed; supplying content
+  is not.
+- **The runner's owner using the machine:** what a runner does when its
+  owner needs the machine (gaming on the desktop, for instance) isn't
+  designed yet.

@@ -55,11 +55,12 @@ Decided in the 2026-11-22 brainstorm:
 - **Install:** a one-time root step by the machine's owner is acceptable, so
   jobs get cgroup limits. With rootful containerd, that step is installing
   and running containerd.
-- **Linux runner is two systemd services** (Gavin, after #12): an
-  unprivileged runner (tailcat, SSH certificates, leases, job state) and a
-  small root helper that only creates a job's cgroup, starts its CRI pod in
-  it, and tears it down, over a local socket. Nothing network-facing runs
-  as root.
+- **Linux runner is two systemd services, neither running as root**
+  (Gavin, after #12: "we do not want to run as root"): an unprivileged
+  runner (tailcat, SSH certificates, leases, job state) and a small helper,
+  as its own system user holding containerd's socket and the delegated job
+  slice, that only creates a job's cgroup, starts its CRI pod in it, and
+  tears it down, over a local socket. Root is used once, at install.
 
 ## Hosts
 
