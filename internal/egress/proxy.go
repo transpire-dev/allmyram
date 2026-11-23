@@ -18,16 +18,17 @@ import (
 )
 
 const (
-	requestHeadTimeout   = 10 * time.Second
-	dialTimeout          = 10 * time.Second
-	defaultIdleTimeout   = 5 * time.Minute
-	defaultMaxConns      = 64
-	maxLingeringRefusals = 128
-	acceptBackoffMin     = 5 * time.Millisecond
-	acceptBackoffMax     = time.Second
-	maxHeadBytes         = 64 << 10 // as net/http's default MaxHeaderBytes
-	drainTimeout         = time.Second
-	maxDrainBytes        = 64 << 10
+	requestHeadTimeout    = 10 * time.Second
+	dialTimeout           = 10 * time.Second
+	defaultResolveTimeout = 10 * time.Second
+	defaultIdleTimeout    = 5 * time.Minute
+	defaultMaxConns       = 64
+	maxLingeringRefusals  = 128
+	acceptBackoffMin      = 5 * time.Millisecond
+	acceptBackoffMax      = time.Second
+	maxHeadBytes          = 64 << 10 // as net/http's default MaxHeaderBytes
+	drainTimeout          = time.Second
+	maxDrainBytes         = 64 << 10
 )
 
 // Resolver looks up a host's addresses. *net.Resolver satisfies it.
@@ -55,11 +56,18 @@ type Proxy struct {
 	// address; further ones get 429. Zero means 64.
 	MaxConnsPerClient int
 	// IdleTimeout closes a tunnel with no traffic in either direction. Zero
-	// means five minutes.
+	// means five minutes. It bounds idleness only: a peer that sends a byte
+	// before each deadline keeps a tunnel open indefinitely. The runner ends a
+	// job's tunnels by stopping the job, so the proxy has no lifetime cap.
 	IdleTimeout time.Duration
+	// ResolveTimeout bounds the lookup of a hostname. Zero means ten seconds.
+	ResolveTimeout time.Duration
 
-	mu    sync.Mutex // guards conns and the Log writes
+	mu    sync.Mutex // guards conns
 	conns map[netip.Addr]int
+	// logMu serialises Log writes. It is separate from mu so a slow log sink
+	// cannot stall admission of new connections.
+	logMu sync.Mutex
 	// drains bounds the refusals that linger to drain the client's request.
 	// Refusals beyond it are answered and closed at once.
 	drains chan struct{}
@@ -160,7 +168,7 @@ func (p *Proxy) handle(ctx context.Context, c net.Conn) {
 			return
 		}
 		p.logDecision(r, "deny", "bad-request")
-		p.respond(c, http.StatusBadRequest, "malformed request")
+		p.refuseAndClose(c, http.StatusBadRequest, "malformed request")
 		return
 	}
 	head.N = math.MaxInt64
@@ -169,7 +177,7 @@ func (p *Proxy) handle(ctx context.Context, c net.Conn) {
 	host, port, err := target(req)
 	if err != nil {
 		p.logDecision(r, "deny", "bad-request")
-		p.respond(c, http.StatusBadRequest, err.Error())
+		p.refuseAndClose(c, http.StatusBadRequest, err.Error())
 		return
 	}
 	r.host, r.port = host, port
@@ -286,7 +294,9 @@ func (p *Proxy) connectUpstream(ctx context.Context, c net.Conn, r *request) (ne
 	if ip, perr := netip.ParseAddr(r.host); perr == nil {
 		addrs = []netip.Addr{ip}
 	} else {
-		addrs, err = p.Resolver.LookupNetIP(ctx, "ip", r.host)
+		lctx, cancel := context.WithTimeout(ctx, p.resolveTimeout())
+		defer cancel()
+		addrs, err = p.Resolver.LookupNetIP(lctx, "ip", r.host)
 	}
 	// One normalised list serves the decision, the log and the dial.
 	for _, a := range addrs {
@@ -294,13 +304,13 @@ func (p *Proxy) connectUpstream(ctx context.Context, c net.Conn, r *request) (ne
 	}
 	if err != nil {
 		p.logDecision(r, "error", "resolve-failed")
-		p.respond(c, http.StatusBadGateway, "resolve failed")
+		p.refuseAndClose(c, http.StatusBadGateway, "resolve failed")
 		return nil, false
 	}
 	allowed, rule := Decide(r.resolved)
 	if !allowed {
 		p.logDecision(r, "deny", rule)
-		p.respond(c, http.StatusForbidden, rule)
+		p.refuseAndClose(c, http.StatusForbidden, rule)
 		return nil, false
 	}
 
@@ -314,7 +324,7 @@ func (p *Proxy) connectUpstream(ctx context.Context, c net.Conn, r *request) (ne
 		}
 	}
 	p.logDecision(r, "error", "dial-failed")
-	p.respond(c, http.StatusBadGateway, "connect failed")
+	p.refuseAndClose(c, http.StatusBadGateway, "connect failed")
 	return nil, false
 }
 
@@ -326,6 +336,15 @@ func forward(req *http.Request, up io.Writer) error {
 			delete(req.Header, k)
 		}
 	}
+	// Headers the client names in Connection are hop-by-hop: for the proxy,
+	// not the origin.
+	for _, v := range req.Header.Values("Connection") {
+		for _, name := range strings.Split(v, ",") {
+			if name = strings.TrimSpace(name); name != "" {
+				req.Header.Del(name)
+			}
+		}
+	}
 	req.Header.Del("Connection")
 	req.Header.Del("Keep-Alive")
 	if _, ok := req.Header["User-Agent"]; !ok {
@@ -334,6 +353,13 @@ func forward(req *http.Request, up io.Writer) error {
 	req.Close = true
 	req.RequestURI = ""
 	return req.Write(up)
+}
+
+func (p *Proxy) resolveTimeout() time.Duration {
+	if p.ResolveTimeout == 0 {
+		return defaultResolveTimeout
+	}
+	return p.ResolveTimeout
 }
 
 func (p *Proxy) idleTimeout() time.Duration {
@@ -436,8 +462,8 @@ func (p *Proxy) logDecision(r *request, decision, rule string) {
 	if err != nil {
 		return
 	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
+	p.logMu.Lock()
+	defer p.logMu.Unlock()
 	p.Log.Write(append(line, '\n'))
 }
 
