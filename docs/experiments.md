@@ -49,7 +49,9 @@ Decided in the 2026-11-22 brainstorm:
 - **Service jobs live on a lease** renewed by whoever asked for them; when
   that requester's network presence goes away, the service stops itself.
   Services are reachable only by allowed tailcat keys: never published to
-  the internet, nothing like Tailscale Funnel (Gavin).
+  the internet, nothing like Tailscale Funnel (Gavin). The lease is the
+  requester's live tailcat session; after it drops, the service gets a
+  15-minute grace window to survive network changes and short sleeps.
 - **Install:** a one-time root step by the machine's owner is acceptable, so
   jobs get cgroup limits. With rootful containerd, that step is installing
   and running containerd.
