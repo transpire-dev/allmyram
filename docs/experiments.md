@@ -46,6 +46,10 @@ Decided in the 2026-11-22 brainstorm:
   be a service someone needs for a while in development, reachable the same
   way. Within one job, services stay on localhost (Linux) or the job's own
   VMs (macOS).
+- **Service jobs live on a lease** renewed by whoever asked for them; when
+  that requester's network presence goes away, the service stops itself.
+  Services are reachable only by allowed tailcat keys: never published to
+  the internet, nothing like Tailscale Funnel (Gavin).
 - **Install:** a one-time root step by the machine's owner is acceptable, so
   jobs get cgroup limits. With rootful containerd, that step is installing
   and running containerd.
