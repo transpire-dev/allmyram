@@ -47,7 +47,9 @@
 # and reconciles them on start).
 #
 # What it changes: apt packages (containerd, containernetworking-plugins,
-# nftables, acl, zstd, git); users allmyram-helper and allmyram-runner;
+# nftables, acl, zstd, git); users allmyram-helper and allmyram-runner, and
+# group allmyram-stage, which the two share (allmyram-helper, the helper's
+# own group, is containerd's socket group and root-equivalent);
 # /etc/containerd/config.toml (first original kept as
 # config.toml.before-allmyram-install); /etc/cni/net.d/05-allmyram-egress.conflist;
 # /usr/local/bin/{allmyram,allmyram-helper,runsc,containerd-shim-runsc-v1,gvisor-bin/};
@@ -68,7 +70,7 @@
 #   rm -r /etc/allmyram /var/lib/allmyram
 #   rm -r /usr/local/bin/{allmyram,allmyram-helper,runsc,containerd-shim-runsc-v1,gvisor-bin}
 #   userdel allmyram-runner; userdel allmyram-helper   (keep the group if a
-#   developer still uses it: deploy/linux/dev-host.sh)
+#   developer still uses it: deploy/linux/dev-host.sh); groupdel allmyram-stage
 set -euo pipefail
 
 die() { echo "install.sh: $*" >&2; exit 1; }
@@ -180,6 +182,14 @@ getent passwd allmyram-helper >/dev/null ||
 getent group allmyram-runner >/dev/null || groupadd --system allmyram-runner
 getent passwd allmyram-runner >/dev/null ||
   useradd --system -g allmyram-runner --home-dir "$lib/runner" --no-create-home --shell /usr/sbin/nologin allmyram-runner
+# The runner and the helper share staging through allmyram-stage; each unit
+# adds it with SupplementaryGroups=. allmyram-helper is containerd's socket
+# group, root-equivalent, so the runner must never be in it; an earlier
+# install's unit put it there, and this takes it out of the group file too.
+getent group allmyram-stage >/dev/null || groupadd --system allmyram-stage
+if [[ " $(id -nG allmyram-runner) " == *" allmyram-helper "* ]]; then
+  gpasswd -d allmyram-runner allmyram-helper
+fi
 helper_gid=$(getent group allmyram-helper | cut -d: -f3)
 runner_uid=$(id -u allmyram-runner)
 runner_gid=$(id -g allmyram-runner)
@@ -192,8 +202,16 @@ echo "== directories"
 # between them with rename(2), which fails with EXDEV across mounts.
 install -d -o root -g root -m 0755 "$lib" "$etc"
 install -d -o allmyram-runner -g allmyram-runner -m 0700 "$lib/runner" "$lib/runner/state" "$lib/runner/repos"
-install -d -o allmyram-runner -g allmyram-helper -m 2770 "$lib/staging"
+install -d -o allmyram-runner -g allmyram-stage -m 2770 "$lib/staging"
 install -d -o allmyram-helper -g allmyram-helper -m 0755 "$lib/helper" "$lib/helper/workspaces" "$lib/helper/logs"
+# An earlier install gave staging and the run workspaces the group
+# allmyram-helper. install -d resets staging itself; a run's directory in
+# staging or in helper/workspaces moves to allmyram-stage here (find -type d
+# never matches a symlink, so nothing is followed).
+chgrp allmyram-stage "$lib/staging"
+chmod 2770 "$lib/staging"
+find "$lib/staging" "$lib/helper/workspaces" -mindepth 1 -maxdepth 1 -type d -group allmyram-helper \
+  -exec chgrp allmyram-stage {} + -exec chmod g+s {} +
 # containerd writes the CRI logs as root; the default ACL keeps them readable
 # by the helper and the runner.
 setfacl -m u:allmyram-runner:rX \
@@ -394,6 +412,21 @@ echo "== status"
 for u in allmyram-egress allmyram-helper allmyram-runner; do
   printf '%-16s %s\n' "$u" "$(systemctl is-active "$u" || true)"
 done
+# The runner in allmyram-helper (containerd's socket group) would hold root
+# through containerd. Checked in the group file and in the running process.
+runner_pid=$(systemctl show -p MainPID --value allmyram-runner)
+in_helper_group() {
+  [[ " $(id -nG allmyram-runner) " == *" allmyram-helper "* ]] && return 0
+  [[ $runner_pid =~ ^[1-9][0-9]*$ ]] &&
+    awk -v g="$helper_gid" '/^Groups:/ { for (i = 2; i <= NF; i++) if ($i == g) found = 1 } END { exit !found }' "/proc/$runner_pid/status"
+}
+if in_helper_group; then
+  die "allmyram-runner is in group allmyram-helper, containerd's socket group, which is root-equivalent; remove it (gpasswd -d allmyram-runner allmyram-helper, and any SupplementaryGroups= naming it) and rerun"
+fi
+other_members=$(getent group allmyram-helper | cut -d: -f4)
+if [[ -n $other_members ]]; then
+  echo "note: group allmyram-helper (containerd's socket, root-equivalent) also has: $other_members" >&2
+fi
 ps -eo user:20,comm | grep allmyram || true
 echo "egress self-check: $self_check"
 if [[ $runner_ready != yes ]]; then

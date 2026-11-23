@@ -549,7 +549,8 @@ func (r *Runner) stopOnce(runID string) error {
 // the runner's user, so it owns that directory as its /workspace and can
 // chmod or chgrp it. Moving a directory to a new parent needs write
 // permission on the directory itself, and the helper has that only through
-// the staging root's group. The helper can't restore it: it is neither the
+// the staging root's group (allmyram-stage on an installed host, which only
+// the runner and the helper are in). The helper can't restore it: it is neither the
 // directory's owner nor privileged. The runner is the owner. It opens the
 // directory without following symlinks (the entry is in the helper's root,
 // which the runner and jobs can't change). It reports whether it changed

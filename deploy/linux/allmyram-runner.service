@@ -15,14 +15,19 @@ After=allmyram-egress.service allmyram-helper.service network-online.target
 [Service]
 User=allmyram-runner
 Group=allmyram-runner
-# A job runs as allmyram-runner, so it can chmod or chgrp its /workspace and
-# take away the group write the helper needs to move it back to staging.
-# The runner owns that directory and puts its mode and group back (see
-# runner.restoreWorkspaceAccess); setting the group to allmyram-helper needs
-# membership of it, and writing the directory's inode needs it writable in
-# the runner's namespace. Unix permissions still keep the runner from
-# changing anything in helper/workspaces that it doesn't own.
-SupplementaryGroups=allmyram-helper
+# allmyram-stage is the group the runner and the helper share, and nothing
+# else: staging and each run's workspace belong to it. A job runs as
+# allmyram-runner, so it can chmod or chgrp its /workspace and take away the
+# group write the helper needs to move it back to staging. The runner owns
+# that directory and puts its mode and group back (see
+# runner.restoreWorkspaceAccess); setting the group needs membership of
+# allmyram-stage, and writing the directory's inode needs it writable in the
+# runner's namespace. Unix permissions still keep the runner from changing
+# anything in helper/workspaces that it doesn't own.
+#
+# Never allmyram-helper: that group is containerd's socket group, which is
+# root-equivalent. install.sh refuses an install where the runner is in it.
+SupplementaryGroups=allmyram-stage
 # git, run by the runner for each pushed repo, reads config from HOME.
 Environment=HOME=/var/lib/allmyram/runner
 ExecStart=/usr/local/bin/allmyram runner -config /etc/allmyram/runner.json
