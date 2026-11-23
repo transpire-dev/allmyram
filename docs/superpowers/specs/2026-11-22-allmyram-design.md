@@ -44,6 +44,11 @@ someone's personal machine.
   that, nothing allmyram ships runs as root (Gavin: "we do not want to run
   as root").
 
+- **Spend the runner's memory on jobs** (Gavin: "we're trying to use the
+  memory for useful things"). allmyram's own processes on a runner (runner,
+  helper, proxy, shipper, tailcat endpoints) keep a small, measured
+  footprint; every MiB they hold is a MiB a job can't use.
+
 ## Non-goals (v1)
 
 - More than one owner. One person's root key signs everything. Pooling
@@ -443,7 +448,9 @@ preempted; nothing needs protecting between them beyond clear reporting.
   bounded batches and records how far the tracker has confirmed. Metrics
   are a handful of gauges sampled at a low rate. If the OpenTelemetry Go
   SDK's exporters can't stay small, the shipper writes OTLP's protobuf over
-  HTTP itself. *My call, to be measured in the plan:* the shipper's share
+  HTTP itself; and if Go can't do it small enough, a small Rust shipping
+  binary that does it in very little memory is an acceptable separate
+  process (Gavin). *My call, to be measured in the plan:* the shipper's share
   of the runner's memory stays under about 10 MiB regardless of how much
   there is to ship.
 - Answers "what's going on?": runners with last-heard times, running jobs,
