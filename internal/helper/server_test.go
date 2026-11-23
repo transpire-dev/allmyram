@@ -1,0 +1,713 @@
+//go:build linux
+
+package helper
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"log/slog"
+	"net"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
+	runtimeapi "k8s.io/cri-api/pkg/apis/runtime/v1"
+
+	"allmyram/internal/job"
+)
+
+// socketPair returns the two ends of a connected unix socket pair.
+func socketPair(t *testing.T) (*net.UnixConn, *net.UnixConn) {
+	t.Helper()
+	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conns := make([]*net.UnixConn, 2)
+	for i, fd := range fds {
+		f := os.NewFile(uintptr(fd), "socketpair")
+		c, err := net.FileConn(f)
+		f.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		conns[i] = c.(*net.UnixConn)
+		t.Cleanup(func() { c.Close() })
+	}
+	return conns[0], conns[1]
+}
+
+func TestPeerUIDRefused(t *testing.T) {
+	a, _ := socketPair(t)
+	me := uint32(os.Getuid())
+	if err := checkPeer(a, me); err != nil {
+		t.Errorf("own uid refused: %v", err)
+	}
+	err := checkPeer(a, me+1)
+	if err == nil || !strings.Contains(err.Error(), "not allowed") {
+		t.Errorf("other uid: err = %v, want a refusal", err)
+	}
+}
+
+// startServer runs Serve against a CRI socket that does not exist, so any
+// request that got as far as calling CRI would fail with a dial error.
+// logBuffer collects the server's log lines; handlers log from their own goroutines.
+type logBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *logBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *logBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// testConfig returns a config over fresh temp dirs, with CRISocket pointing
+// at a path that does not exist, and the buffer its log goes to.
+func testConfig(t *testing.T) (ServerConfig, *logBuffer) {
+	t.Helper()
+	dir := t.TempDir()
+	logs := &logBuffer{}
+	cfg := ServerConfig{
+		Socket:        filepath.Join(dir, "helper.sock"),
+		CRISocket:     filepath.Join(dir, "no-such-containerd.sock"),
+		CgroupRoot:    filepath.Join(dir, "cgroup"),
+		StagingRoot:   filepath.Join(dir, "staging"),
+		WorkspaceRoot: filepath.Join(dir, "workspaces"),
+		LogRoot:       filepath.Join(dir, "logs"),
+		AllowedUID:    uint32(os.Getuid()),
+		RunnerUID:     int64(os.Getuid()),
+		RunnerGID:     int64(os.Getgid()),
+		Logger:        slog.New(slog.NewTextHandler(logs, nil)),
+	}
+	for _, d := range []string{cfg.CgroupRoot, cfg.StagingRoot, cfg.WorkspaceRoot, cfg.LogRoot} {
+		if err := os.Mkdir(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return cfg, logs
+}
+
+// startServer runs Serve on a test config, so any request that got as far
+// as calling CRI would fail with a dial error.
+func startServer(t *testing.T) (Client, ServerConfig, *logBuffer) {
+	t.Helper()
+	cfg, logs := testConfig(t)
+	runServer(t, cfg, func(ctx context.Context) error { return Serve(ctx, cfg) })
+	return Client{Socket: cfg.Socket}, cfg, logs
+}
+
+// runServer runs serve until the test ends and waits for its socket.
+func runServer(t *testing.T, cfg ServerConfig, serve func(context.Context) error) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- serve(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("Serve: %v", err)
+		}
+	})
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, err := os.Stat(cfg.Socket); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("helper socket never appeared")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestRequestValidation(t *testing.T) {
+	client, cfg, logs := startServer(t)
+	good := job.Job{Image: "docker.io/library/alpine:3.20", Command: []string{"true"},
+		Limits: job.Limits{MemoryBytes: 256 << 20, CPUMillis: 1000, Pids: 512}}
+	const run = "r-0123456789abcdef"
+	if err := os.Mkdir(filepath.Join(cfg.StagingRoot, run), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	withImage := func(ref string) job.Job { j := good; j.Image = ref; return j }
+	withServiceImage := func(ref string) job.Job {
+		j := good
+		j.Services = []job.Service{{Name: "db", Image: ref}}
+		return j
+	}
+	noCPU := good
+	noCPU.Limits.CPUMillis = 0
+
+	cases := []struct {
+		name string
+		req  CreateRequest
+		want string
+	}{
+		{"bad run id", CreateRequest{RunID: "r-XYZ", Job: good}, "not of the form"},
+		{"path in run id", CreateRequest{RunID: "../r-0123456789abcdef", Job: good}, "not of the form"},
+		{"invalid job", CreateRequest{RunID: run, Job: noCPU}, "limits must all be positive"},
+		{"localhost registry", CreateRequest{RunID: run, Job: withImage("localhost:5000/x:1")}, `registry "localhost:5000" is not in`},
+		{"lan registry", CreateRequest{RunID: run, Job: withImage("10.1.2.3/x:1")}, `registry "10.1.2.3" is not in`},
+		{"service from unlisted registry", CreateRequest{RunID: run, Job: withServiceImage("registry.example.com/db:1")}, `registry "registry.example.com" is not in`},
+	}
+	ctx := context.Background()
+	for _, c := range cases {
+		_, err := client.Create(ctx, c.req)
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: err = %v, want one containing %q", c.name, err, c.want)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(cfg.StagingRoot, run)); err != nil {
+		t.Errorf("a refused request moved the staged workspace: %v", err)
+	}
+	if err := client.Stop(ctx, "r-../../etc"); err == nil || !strings.Contains(err.Error(), "not of the form") {
+		t.Errorf("Stop with a bad run id: err = %v", err)
+	}
+	if _, err := client.Status(ctx, "r-../../etc"); err == nil || !strings.Contains(err.Error(), "not of the form") {
+		t.Errorf("Status with a bad run id: err = %v", err)
+	}
+	// Each refused Create and Stop is logged once, and nothing reached CRI.
+	got := logs.String()
+	if n := strings.Count(got, "create failed"); n != len(cases) {
+		t.Errorf("%d 'create failed' log lines, want %d:\n%s", n, len(cases), got)
+	}
+	if n := strings.Count(got, "stop failed"); n != 1 {
+		t.Errorf("%d 'stop failed' log lines, want 1:\n%s", n, got)
+	}
+	if strings.Contains(got, "no-such-containerd.sock") {
+		t.Errorf("a refused request reached CRI:\n%s", got)
+	}
+}
+
+func TestImageRegistry(t *testing.T) {
+	cases := map[string]string{
+		"alpine":                             "docker.io",
+		"alpine:3.20":                        "docker.io",
+		"library/alpine:3.20":                "docker.io",
+		"docker.io/library/alpine:3.20":      "docker.io",
+		"index.docker.io/library/alpine:3.2": "docker.io",
+		"INDEX.DOCKER.IO/library/alpine":     "docker.io",
+		"ghcr.io/owner/img@sha256:abcd":      "ghcr.io",
+		"localhost/img":                      "localhost",
+		"localhost:5000/img":                 "localhost:5000",
+		"registry.lan:5000/a/b:1":            "registry.lan:5000",
+		"10.0.0.5:5000/img":                  "10.0.0.5:5000",
+		"[fd00::1]:5000/img":                 "[fd00::1]:5000",
+		"Upper/img":                          "upper",
+	}
+	for ref, want := range cases {
+		if got := imageRegistry(ref); got != want {
+			t.Errorf("imageRegistry(%q) = %q, want %q", ref, got, want)
+		}
+	}
+}
+
+func TestRegistryAllowlist(t *testing.T) {
+	defaults := newServer(ServerConfig{}, nil).registries
+	for _, ref := range []string{
+		"alpine:3.20", "index.docker.io/library/alpine:3.20", "ghcr.io/o/i:1", "gcr.io/p/i:1",
+		"quay.io/o/i:1", "registry.k8s.io/pause:3.10",
+	} {
+		if err := checkRegistry(ref, defaults); err != nil {
+			t.Errorf("default list refused %s: %v", ref, err)
+		}
+	}
+	for _, ref := range []string{"localhost:5000/x", "localhost/x", "registry.example.com/x", "10.0.0.5/x", "mcr.microsoft.com/x"} {
+		if err := checkRegistry(ref, defaults); err == nil {
+			t.Errorf("default list allowed %s", ref)
+		}
+	}
+	if len(newServer(ServerConfig{Registries: []string{}}, nil).registries) != 0 {
+		t.Error("an empty registries list is not empty")
+	}
+
+	// Through the server: an owner list naming localhost:5000 allows it for
+	// the job and its services, and refuses Docker Hub, which it omits.
+	cfg, _ := testConfig(t)
+	cfg.Registries = []string{"localhost:5000", "Index.Docker.IO"}
+	client := startFakeServer(t, cfg, newFakeCRI(false), nil)
+	withServiceImage := func(ref string) job.Job {
+		j := simpleJob()
+		j.Image = "localhost:5000/main:1"
+		j.Services = []job.Service{{Name: "db", Image: ref}}
+		return j
+	}
+	ctx := context.Background()
+	_, err := client.Create(ctx, CreateRequest{RunID: stageRun(t, cfg), Job: withServiceImage("localhost:5000/db:1")})
+	if err == nil || strings.Contains(err.Error(), "registries list") {
+		t.Errorf("listed registry: err = %v, want it past the registry check", err)
+	}
+	_, err = client.Create(ctx, CreateRequest{RunID: stageRun(t, cfg), Job: withServiceImage("alpine:3.20")})
+	if err != nil && strings.Contains(err.Error(), "registries list") {
+		t.Errorf("docker.io listed as index.docker.io was refused: %v", err)
+	}
+	_, err = client.Create(ctx, CreateRequest{RunID: stageRun(t, cfg), Job: withServiceImage("ghcr.io/o/db:1")})
+	if err == nil || !strings.Contains(err.Error(), `registry "ghcr.io" is not in`) {
+		t.Errorf("unlisted service registry: err = %v", err)
+	}
+	j := simpleJob()
+	j.Image = "ghcr.io/o/main:1"
+	_, err = client.Create(ctx, CreateRequest{RunID: stageRun(t, cfg), Job: j})
+	if err == nil || !strings.Contains(err.Error(), `registry "ghcr.io" is not in`) {
+		t.Errorf("unlisted main registry: err = %v", err)
+	}
+}
+
+func TestEnterLeafCgroup(t *testing.T) {
+	service := t.TempDir()
+	self := filepath.Join(service, "helper")
+	jobs := filepath.Join(service, "jobs")
+	if err := enterLeafCgroup(self, jobs, 4242); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		filepath.Join(self, "cgroup.procs"):              "4242",
+		filepath.Join(service, "cgroup.subtree_control"): "+cpu +memory +pids",
+		filepath.Join(jobs, "cgroup.subtree_control"):    "+cpu +memory +pids",
+	}
+	for f, v := range want {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Errorf("%s: %v", f, err)
+			continue
+		}
+		if string(b) != v {
+			t.Errorf("%s = %q, want %q", f, b, v)
+		}
+	}
+}
+
+func TestCgroupParent(t *testing.T) {
+	got, err := cgroupParent("/sys/fs/cgroup/allmyram/r-0123456789abcdef")
+	if err != nil || got != "/allmyram/r-0123456789abcdef" {
+		t.Errorf("cgroupParent = %q, %v", got, err)
+	}
+	if _, err := cgroupParent("/tmp/r-0123456789abcdef"); err == nil {
+		t.Error("a path outside the cgroup mount was accepted")
+	}
+}
+
+func TestValidateConfig(t *testing.T) {
+	base, _ := testConfig(t)
+	if err := validateConfig(base); err != nil {
+		t.Fatalf("test config refused: %v", err)
+	}
+	cases := []struct {
+		name   string
+		mutate func(*ServerConfig)
+		want   string
+	}{
+		{"no socket", func(c *ServerConfig) { c.Socket = "" }, "socket is not configured"},
+		{"no log root", func(c *ServerConfig) { c.LogRoot = "" }, "log_root is not configured"},
+		{"root allowed uid", func(c *ServerConfig) { c.AllowedUID = 0 }, "allowed_uid"},
+		{"root runner uid", func(c *ServerConfig) { c.RunnerUID = 0 }, "runner_uid"},
+		{"root runner gid", func(c *ServerConfig) { c.RunnerGID = 0 }, "runner_gid"},
+		{"negative runner uid", func(c *ServerConfig) { c.RunnerUID = -1 }, "runner_uid"},
+		{"negative create timeout", func(c *ServerConfig) { c.CreateTimeout = -1 }, "create_timeout"},
+		{"empty registry", func(c *ServerConfig) { c.Registries = []string{"docker.io", ""} }, "registries entry"},
+		{"registry with a path", func(c *ServerConfig) { c.Registries = []string{"ghcr.io/owner"} }, "registries entry"},
+		{"self cgroup not a sibling", func(c *ServerConfig) {
+			c.CgroupRoot = "/sys/fs/cgroup/a/jobs"
+			c.SelfCgroup = "/sys/fs/cgroup/b/helper"
+		}, "siblings"},
+		{"self cgroup is the root", func(c *ServerConfig) {
+			c.CgroupRoot = "/sys/fs/cgroup/a/jobs"
+			c.SelfCgroup = "/sys/fs/cgroup/a/jobs"
+		}, "siblings"},
+		{"self cgroup inside the root", func(c *ServerConfig) {
+			c.CgroupRoot = "/sys/fs/cgroup/a/jobs"
+			c.SelfCgroup = "/sys/fs/cgroup/a/jobs/helper"
+		}, "siblings"},
+	}
+	for _, c := range cases {
+		cfg := base
+		c.mutate(&cfg)
+		if err := validateConfig(cfg); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: err = %v, want one containing %q", c.name, err, c.want)
+		}
+	}
+	sib := base
+	sib.CgroupRoot, sib.SelfCgroup = "/sys/fs/cgroup/a/jobs", "/sys/fs/cgroup/a/helper"
+	if err := validateConfig(sib); err != nil {
+		t.Errorf("sibling self cgroup refused: %v", err)
+	}
+	// Serve refuses before listening.
+	bad := base
+	bad.RunnerUID = 0
+	if err := Serve(context.Background(), bad); err == nil || !strings.Contains(err.Error(), "runner_uid") {
+		t.Errorf("Serve with runner_uid 0: err = %v", err)
+	}
+	if _, err := os.Stat(bad.Socket); err == nil {
+		t.Error("Serve listened despite a bad config")
+	}
+}
+
+func TestConfigCreateTimeoutJSON(t *testing.T) {
+	var cfg ServerConfig
+	if err := json.Unmarshal([]byte(`{"create_timeout":"90s"}`), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if time.Duration(cfg.CreateTimeout) != 90*time.Second {
+		t.Errorf("create_timeout = %v, want 90s", time.Duration(cfg.CreateTimeout))
+	}
+	if newServer(ServerConfig{}, nil).createTimeout != DefaultCreateTimeout {
+		t.Error("an unset create_timeout does not default")
+	}
+}
+
+// fakeCRI stands in for containerd. With blockPulls, EnsureImage reports on
+// pullStarted, waits for its context to end, and reports on pullEnded.
+type fakeCRI struct {
+	blockPulls  bool
+	runPods     atomic.Int32 // RunPod calls
+	pullStarted chan struct{}
+	pullEnded   chan error
+}
+
+func newFakeCRI(block bool) *fakeCRI {
+	return &fakeCRI{blockPulls: block, pullStarted: make(chan struct{}, 10), pullEnded: make(chan error, 10)}
+}
+
+func (f *fakeCRI) EnsureImage(ctx context.Context, ref string) error {
+	if !f.blockPulls {
+		return nil
+	}
+	f.pullStarted <- struct{}{}
+	<-ctx.Done()
+	f.pullEnded <- ctx.Err()
+	return ctx.Err()
+}
+
+var errFake = errors.New("fake cri: not available")
+
+func (f *fakeCRI) RunPod(context.Context, *runtimeapi.PodSandboxConfig, string) (string, error) {
+	f.runPods.Add(1)
+	return "", errFake
+}
+func (f *fakeCRI) StartContainer(context.Context, string, *runtimeapi.ContainerConfig, *runtimeapi.PodSandboxConfig) (string, error) {
+	return "", errFake
+}
+func (f *fakeCRI) PodIP(context.Context, string) (string, error) { return "", errFake }
+func (f *fakeCRI) PodsLabelled(context.Context, map[string]string) ([]string, error) {
+	return nil, nil
+}
+func (f *fakeCRI) RemovePod(context.Context, string) error { return nil }
+func (f *fakeCRI) ContainerStatus(context.Context, string, string) (*runtimeapi.ContainerStatus, error) {
+	return nil, nil
+}
+
+// startFakeServer serves cfg against fake; tweak may adjust the server first.
+func startFakeServer(t *testing.T, cfg ServerConfig, fake *fakeCRI, tweak func(*server)) Client {
+	t.Helper()
+	s := newServer(cfg, fake)
+	if tweak != nil {
+		tweak(s)
+	}
+	runServer(t, cfg, s.serve)
+	return Client{Socket: cfg.Socket}
+}
+
+func stageRun(t *testing.T, cfg ServerConfig) string {
+	t.Helper()
+	runID := job.NewRunID()
+	if err := os.Mkdir(filepath.Join(cfg.StagingRoot, runID), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return runID
+}
+
+func simpleJob() job.Job {
+	return job.Job{Image: "docker.io/library/alpine:3.20", Command: []string{"true"},
+		Limits: job.Limits{MemoryBytes: 256 << 20, CPUMillis: 1000, Pids: 512}}
+}
+
+func waitSignal[T any](t *testing.T, ch <-chan T, what string) T {
+	t.Helper()
+	select {
+	case v := <-ch:
+		return v
+	case <-time.After(5 * time.Second):
+		t.Fatalf("timed out waiting for %s", what)
+	}
+	var zero T
+	return zero
+}
+
+func TestSlowPullBlocksNeitherStopNorStatus(t *testing.T) {
+	cfg, logs := testConfig(t)
+	fake := newFakeCRI(true)
+	client := startFakeServer(t, cfg, fake, nil)
+	slow, other := stageRun(t, cfg), stageRun(t, cfg)
+
+	ctx, hangUp := context.WithCancel(context.Background())
+	created := make(chan error, 1)
+	go func() {
+		_, err := client.Create(ctx, CreateRequest{RunID: slow, Job: simpleJob()})
+		created <- err
+	}()
+	waitSignal(t, fake.pullStarted, "the pull to start")
+
+	quick, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if st, err := client.Status(quick, slow); err != nil || st.State != StateRunning {
+		t.Errorf("Status during the pull = %+v, %v; want running", st, err)
+	}
+	if err := client.Stop(quick, other); err != nil {
+		t.Errorf("Stop of another run while a pull is stalled: %v", err)
+	}
+
+	hangUp() // the runner gives up: the client closes its connection
+	if err := waitSignal(t, fake.pullEnded, "the pull to be cancelled"); !errors.Is(err, context.Canceled) {
+		t.Errorf("pull ended with %v, want context.Canceled", err)
+	}
+	waitSignal(t, created, "Create to return")
+	if _, err := os.Stat(filepath.Join(cfg.StagingRoot, slow)); err != nil {
+		t.Errorf("cancelled Create moved the staged workspace: %v", err)
+	}
+	// The server logs the cancelled Create once it notices.
+	deadline := time.Now().Add(5 * time.Second)
+	for !strings.Contains(logs.String(), `msg="create failed" run_id=`+slow) && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !strings.Contains(logs.String(), "context canceled") {
+		t.Errorf("log does not record the cancelled Create:\n%s", logs)
+	}
+}
+
+func TestStopCancelsCreateOfSameRun(t *testing.T) {
+	cfg, logs := testConfig(t)
+	fake := newFakeCRI(true)
+	client := startFakeServer(t, cfg, fake, nil)
+	run := stageRun(t, cfg)
+
+	created := make(chan error, 1)
+	go func() {
+		_, err := client.Create(context.Background(), CreateRequest{RunID: run, Job: simpleJob()})
+		created <- err
+	}()
+	waitSignal(t, fake.pullStarted, "the pull to start")
+	if err := client.Stop(context.Background(), run); err != nil {
+		t.Fatal(err)
+	}
+	if err := waitSignal(t, created, "Create to return"); err == nil || !strings.Contains(err.Error(), "context canceled") {
+		t.Errorf("Create after Stop: err = %v, want cancelled", err)
+	}
+	if st, err := client.Status(context.Background(), run); err != nil || st.State != StateUnknown {
+		t.Errorf("Status after Stop = %+v, %v; want unknown", st, err)
+	}
+	if _, err := os.Stat(filepath.Join(cfg.StagingRoot, run)); err != nil {
+		t.Errorf("staged workspace gone: %v", err)
+	}
+	if got := logs.String(); !strings.Contains(got, "msg=stopped run_id="+run) || !strings.Contains(got, `msg="create failed" run_id=`+run) {
+		t.Errorf("log missing the stop or the failed create:\n%s", got)
+	}
+}
+
+func TestCreateTimesOut(t *testing.T) {
+	cfg, logs := testConfig(t)
+	cfg.CreateTimeout = Duration(100 * time.Millisecond)
+	fake := newFakeCRI(true)
+	client := startFakeServer(t, cfg, fake, nil)
+	run := stageRun(t, cfg)
+	_, err := client.Create(context.Background(), CreateRequest{RunID: run, Job: simpleJob()})
+	if err == nil || !strings.Contains(err.Error(), "deadline exceeded") {
+		t.Errorf("Create with a stalled pull: err = %v, want a deadline error", err)
+	}
+	if !strings.Contains(logs.String(), "create failed") {
+		t.Errorf("timeout not logged:\n%s", logs)
+	}
+}
+
+func TestCreateRefusesStaleWorkspace(t *testing.T) {
+	cfg, logs := testConfig(t)
+	client := startFakeServer(t, cfg, newFakeCRI(false), nil)
+	run := stageRun(t, cfg)
+	stale := filepath.Join(cfg.WorkspaceRoot, run)
+	if err := os.Mkdir(stale, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(stale, "left-by-an-earlier-run")
+	if err := os.WriteFile(marker, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := client.Create(context.Background(), CreateRequest{RunID: run, Job: simpleJob()})
+	if err == nil || !strings.Contains(err.Error(), "file exists") {
+		t.Errorf("Create over a stale workspace: err = %v, want 'file exists'", err)
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Errorf("stale workspace was replaced: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(cfg.StagingRoot, run)); err != nil {
+		t.Errorf("staged workspace gone: %v", err)
+	}
+	if !strings.Contains(logs.String(), "create failed") {
+		t.Errorf("refusal not logged:\n%s", logs)
+	}
+}
+
+func TestSilentConnectionIsDropped(t *testing.T) {
+	cfg, logs := testConfig(t)
+	startFakeServer(t, cfg, newFakeCRI(false), func(s *server) { s.readTimeout = 100 * time.Millisecond })
+	conn, err := net.Dial("unix", cfg.Socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := conn.Read(make([]byte, 1)); err == nil {
+		t.Error("server sent something to a client that never asked")
+	} else if ne, ok := err.(net.Error); ok && ne.Timeout() {
+		t.Error("server kept a silent connection open")
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for !strings.Contains(logs.String(), "unreadable request") && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !strings.Contains(logs.String(), "i/o timeout") {
+		t.Errorf("read timeout not logged:\n%s", logs)
+	}
+}
+
+// paddedCreate returns a Create request whose JSON (without the encoder's
+// trailing newline) is exactly size bytes.
+func paddedCreate(t *testing.T, runID string, size int) CreateRequest {
+	t.Helper()
+	r := CreateRequest{RunID: runID, Job: simpleJob()}
+	r.Job.Env = map[string]string{"PAD": ""}
+	b, err := json.Marshal(request{Create: &r})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(b) > size {
+		t.Fatalf("an unpadded request is already %d bytes", len(b))
+	}
+	r.Job.Env["PAD"] = strings.Repeat("x", size-len(b))
+	if b, _ = json.Marshal(request{Create: &r}); len(b) != size {
+		t.Fatalf("padded request is %d bytes, want %d", len(b), size)
+	}
+	return r
+}
+
+// The decoder reads in 512-byte steps, so a 512-byte request leaves the
+// encoder's newline unread; the hang-up watcher must not take it for a hang-up.
+func TestRequestSizeDoesNotCancelCreate(t *testing.T) {
+	for _, size := range []int{511, 512, 513, 1024, 1025} {
+		t.Run(strconv.Itoa(size), func(t *testing.T) {
+			cfg, _ := testConfig(t)
+			fake := newFakeCRI(true)
+			client := startFakeServer(t, cfg, fake, nil)
+			req := paddedCreate(t, stageRun(t, cfg), size)
+			ctx, hangUp := context.WithCancel(context.Background())
+			created := make(chan error, 1)
+			go func() {
+				_, err := client.Create(ctx, req)
+				created <- err
+			}()
+			waitSignal(t, fake.pullStarted, "the pull to start")
+			select {
+			case err := <-fake.pullEnded:
+				t.Fatalf("Create cancelled while the client was still waiting: %v", err)
+			case <-time.After(300 * time.Millisecond):
+			}
+			hangUp()
+			if err := waitSignal(t, fake.pullEnded, "the pull to be cancelled"); !errors.Is(err, context.Canceled) {
+				t.Errorf("pull ended with %v, want context.Canceled", err)
+			}
+			waitSignal(t, created, "Create to return")
+		})
+	}
+}
+
+func TestStopCancelsCreateBeforeItsChecks(t *testing.T) {
+	cfg, logs := testConfig(t)
+	fake := newFakeCRI(false)
+	registered, release := make(chan struct{}), make(chan struct{})
+	client := startFakeServer(t, cfg, fake, func(s *server) {
+		s.testHookCreateRegistered = func(string) {
+			registered <- struct{}{}
+			<-release
+		}
+	})
+	run := stageRun(t, cfg)
+	created := make(chan error, 1)
+	go func() {
+		_, err := client.Create(context.Background(), CreateRequest{RunID: run, Job: simpleJob()})
+		created <- err
+	}()
+	waitSignal(t, registered, "Create to register")
+	quick, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := client.Stop(quick, run); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	if err := waitSignal(t, created, "Create to return"); err == nil || !strings.Contains(err.Error(), "cancel") {
+		t.Errorf("Create after Stop: err = %v, want cancelled", err)
+	}
+	if n := fake.runPods.Load(); n != 0 {
+		t.Errorf("RunPod called %d times after Stop", n)
+	}
+	if _, err := os.Stat(filepath.Join(cfg.StagingRoot, run)); err != nil {
+		t.Errorf("staged workspace moved: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(cfg.WorkspaceRoot, run)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("workspace root has an entry for the stopped run (lstat err %v)", err)
+	}
+	if !strings.Contains(logs.String(), `msg="create failed" run_id=`+run) {
+		t.Errorf("cancelled Create not logged:\n%s", logs)
+	}
+}
+
+// failingAcceptor fails with EMFILE a given number of times, then reports
+// the listener closed.
+type failingAcceptor struct {
+	failures int
+	calls    int
+}
+
+func (a *failingAcceptor) AcceptUnix() (*net.UnixConn, error) {
+	a.calls++
+	if a.calls <= a.failures {
+		return nil, &net.OpError{Op: "accept", Net: "unix", Err: os.NewSyscallError("accept4", unix.EMFILE)}
+	}
+	return nil, net.ErrClosed
+}
+
+func TestAcceptRetriesWithBackoff(t *testing.T) {
+	cfg, logs := testConfig(t)
+	s := newServer(cfg, nil)
+	ln := &failingAcceptor{failures: 2}
+	start := time.Now()
+	if err := s.acceptLoop(context.Background(), ln); err != nil {
+		t.Fatalf("acceptLoop: %v", err)
+	}
+	if ln.calls != 3 {
+		t.Errorf("%d accepts, want 3", ln.calls)
+	}
+	if elapsed := time.Since(start); elapsed < 15*time.Millisecond {
+		t.Errorf("returned after %v, want at least the 5 ms + 10 ms backoff", elapsed)
+	}
+	got := logs.String()
+	if n := strings.Count(got, "accept failed; retrying"); n != 2 {
+		t.Errorf("%d retry log lines, want 2:\n%s", n, got)
+	}
+	if !strings.Contains(got, "after=5ms") || !strings.Contains(got, "after=10ms") || !strings.Contains(got, "too many open files") {
+		t.Errorf("retry log lines lack the error or the doubling backoff:\n%s", got)
+	}
+}

@@ -40,6 +40,10 @@ type Job struct {
 	Services   []Service         `json:"services,omitempty"`
 }
 
+// minCPUMillis is the smallest CPU limit the kernel accepts: cpu.max's quota
+// must be at least 1000µs, and the period is 100000µs.
+const minCPUMillis = 10
+
 var serviceName = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 
 // Validate reports the first reason the job cannot be run.
@@ -58,6 +62,9 @@ func (j Job) Validate() error {
 	}
 	if j.Limits.MemoryBytes <= 0 || j.Limits.CPUMillis <= 0 || j.Limits.Pids <= 0 {
 		return fmt.Errorf("job: memory, cpu and pids limits must all be positive")
+	}
+	if j.Limits.CPUMillis < minCPUMillis {
+		return fmt.Errorf("job: cpu limit %d millicores is below the minimum of %d", j.Limits.CPUMillis, minCPUMillis)
 	}
 	if j.WorkingDir != "" {
 		clean := path.Clean(j.WorkingDir)
