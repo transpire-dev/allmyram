@@ -87,13 +87,16 @@ def write_json(d: pathlib.Path, name: str, data: dict) -> str:
     return str(p)
 
 
-def start_pod(d: pathlib.Path, name: str, command: list[str], env: dict[str, str] | None = None) -> tuple[str, str]:
+def start_pod(d: pathlib.Path, name: str, command: list[str], env: dict[str, str] | None = None,
+              net_admin: bool = False) -> tuple[str, str]:
     uid = f"exp13-{name}-{time.monotonic_ns()}"
     pod_cfg = {"metadata": {"name": uid, "namespace": "allmyram", "uid": uid, "attempt": 1},
                "log_directory": f"/tmp/allmyram-exp13/{uid}", "linux": {}}
     ctr_cfg = {"metadata": {"name": name}, "image": {"image": IMAGE}, "command": command,
                "envs": [{"key": k, "value": v} for k, v in (env or {}).items()],
                "log_path": f"{name}.log", "linux": {}}
+    if net_admin:
+        ctr_cfg["linux"]["security_context"] = {"capabilities": {"add_capabilities": ["NET_ADMIN"]}}
     pod_json = write_json(d, f"{name}-pod.json", pod_cfg)
     ctr_json = write_json(d, f"{name}-ctr.json", ctr_cfg)
     pod = crictl("runp", "--runtime", "runsc", pod_json)
@@ -112,6 +115,8 @@ def main() -> None:
     parser.add_argument("--proxy-log", required=True)
     parser.add_argument("--lan-gateway", required=True)
     parser.add_argument("--tailnet-peer", required=True)
+    parser.add_argument("--with-route", action="store_true",
+                        help="give the probe NET_ADMIN and a default route via the host, to test the firewall alone")
     args = parser.parse_args()
     proxy_host, proxy_port = args.proxy.rsplit(":", 1)
     log = pathlib.Path(args.proxy_log)
@@ -132,9 +137,14 @@ def main() -> None:
             except OSError as e:
                 host_view = f"failed: {e}"
             print(json.dumps({"check": "from host, TCP to other pod:8000", "expected": "connected", "outcome": host_view}), flush=True)
-            probe, cid = start_pod(d, "probe", ["python3", "-c", PROBE, proxy_host, proxy_port,
-                                                args.lan_gateway, args.tailnet_peer, target_ip],
-                                   env={"HTTPS_PROXY": f"http://{args.proxy}", "HTTP_PROXY": f"http://{args.proxy}"})
+            probe_cmd = ["python3", "-c", PROBE, proxy_host, proxy_port, args.lan_gateway, args.tailnet_peer, target_ip]
+            if args.with_route:
+                # Simulate the no-route layer failing: add a default route via the host first.
+                quoted = " ".join("'" + a.replace("'", "'\\''") + "'" for a in probe_cmd)
+                probe_cmd = ["sh", "-c", f"ip route add default via {proxy_host} && echo route-added || echo route-add-failed; ip route; exec {quoted}"]
+            probe, cid = start_pod(d, "probe", probe_cmd,
+                                   env={"HTTPS_PROXY": f"http://{args.proxy}", "HTTP_PROXY": f"http://{args.proxy}"},
+                                   net_admin=args.with_route)
             pods.append(probe)
             print(json.dumps({"probe_pod_ip": pod_ip(probe)}), flush=True)
             t0 = time.monotonic()
