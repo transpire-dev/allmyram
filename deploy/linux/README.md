@@ -29,7 +29,7 @@ gVisor (`runsc`).
 | `/etc/allmyram/` | root, 0755 | configs and keys; nothing in it is writable by allmyram's users |
 | `/etc/allmyram/helper.json` | root, 0644 | helper config, including the owner's registry allowlist |
 | `/etc/allmyram/runner.json`, `runner-host-key` | root:allmyram-runner, 0640 | runner config and SSH host key |
-| `/var/lib/allmyram/runner/{state,repos}` | allmyram-runner, 0700 | run records, tailcat identity, pushed repos |
+| `/var/lib/allmyram/runner/{state,repos}` | allmyram-runner, 0700 | run records, markers for egress probes in flight, tailcat identity, pushed repos |
 | `/var/lib/allmyram/staging` | allmyram-runner:allmyram-helper, 2770 | the runner prepares each run's workspace here |
 | `/var/lib/allmyram/helper/workspaces` | allmyram-helper, 0755 | a running job's workspace (moved here by rename from staging) |
 | `/var/lib/allmyram/helper/logs` | allmyram-helper, 0755, default ACL | CRI logs; containerd writes them as root, the ACL keeps them readable by the helper and the runner |
@@ -39,6 +39,20 @@ and inside the helper's mount namespace: the helper moves a workspace
 between them with rename(2), which fails across mounts. That is why the
 helper unit's `ReadWritePaths=` names `/var/lib/allmyram` whole (each entry
 becomes its own bind mount); file modes keep the helper out of `runner/`.
+
+A job runs as `allmyram-runner`, so it owns its `/workspace` and can chmod or
+chgrp it, taking away the group write the helper needs to move it back to
+staging. When that makes a Stop fail, the runner, as the directory's owner,
+puts its mode and group back and asks again; the helper never changes a
+path a job controls. For that the runner unit has
+`SupplementaryGroups=allmyram-helper` and `helper/workspaces` in its
+`ReadWritePaths=`; file modes still keep it from changing anything there it
+doesn't own.
+
+Stopping the runner stops its jobs and records them `RunnerRestarted`; the
+unit's `TimeoutStopSec=150` leaves room for that. A job whose sandbox could
+not be stopped is retried at the next start, and the runner logs a reminder
+every ten minutes while a teardown keeps failing.
 
 cgroups: `allmyram-helper.service` runs in `allmyram.slice` with
 `Delegate=yes`, so it owns
