@@ -631,3 +631,37 @@ func TestCloseWaitsForAStartInFlight(t *testing.T) {
 		t.Errorf("Submit after Close: %v, want a refusal", err)
 	}
 }
+
+// Staging belongs to the run, not to the request: a client that hangs up
+// while its snapshot extracts still gets its run.
+func TestStagingOutlivesTheRequest(t *testing.T) {
+	g := newTestRig(t)
+	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
+	ctx, hangUp := context.WithCancel(context.Background())
+	g.r.testHookStaging = func(string) { hangUp() }
+	id, err := g.r.Submit(ctx, SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	if rec := g.record(id); rec.State != Running {
+		t.Errorf("record %+v, want Running", rec)
+	}
+}
+
+// A cancel that arrives while the snapshot extracts interrupts it.
+func TestCancelDuringStaging(t *testing.T) {
+	g := newTestRig(t)
+	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
+	g.r.testHookStaging = func(id string) { g.r.ctl(id).requestCancel() }
+	id, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	if rec := g.record(id); rec.State != Stopped || rec.Reason != "Cancelled" {
+		t.Errorf("record %+v, want Stopped/Cancelled", rec)
+	}
+	if n := g.backend.createCount(); n != 0 {
+		t.Errorf("Create called %d times", n)
+	}
+	assertEmpty(t, g.cfg.StagingRoot)
+}

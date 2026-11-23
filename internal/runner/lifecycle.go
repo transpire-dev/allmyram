@@ -68,6 +68,9 @@ type Runner struct {
 	// starts counts Submits under way, so Close can wait for a start whose
 	// Create is in flight: its sandbox must not outlive the runner unseen.
 	starts sync.WaitGroup
+
+	// testHookStaging, if set, runs as a start begins staging the run.
+	testHookStaging func(runID string)
 }
 
 // runCtl is this process's handle on a run it owns, from Submit until the run
@@ -336,7 +339,7 @@ func (r *Runner) Submit(ctx context.Context, req SubmitRequest) (string, error) 
 		}
 		return prev.RunID, nil
 	}
-	return rec.RunID, r.start(ctx, rec, ctl)
+	return rec.RunID, r.start(rec, ctl)
 }
 
 // checkSnapshot refuses a snapshot the runner doesn't have or can't run.
@@ -369,7 +372,7 @@ func (r *Runner) checkSnapshot(ctx context.Context, repo, sha string) error {
 
 // start stages the workspace and asks the backend for a sandbox. It owns the
 // run until it hands it to a monitor.
-func (r *Runner) start(ctx context.Context, rec Record, ctl *runCtl) error {
+func (r *Runner) start(rec Record, ctl *runCtl) error {
 	id := rec.RunID
 	// startFailed reports detail to the client now and keeps it on the
 	// record for a client that asks again.
@@ -378,9 +381,23 @@ func (r *Runner) start(ctx context.Context, rec Record, ctl *runCtl) error {
 		o.detail = detail
 		return o, fmt.Errorf("failed to start: %s (run %s)", detail, id)
 	}
-	dir, err := r.prepareWorkspace(ctx, r.repoPath(rec.Repo), rec.Snapshot, id)
+	if r.testHookStaging != nil {
+		r.testHookStaging(id)
+	}
+	// Staged under the run's own context, not the request's: a client that
+	// hangs up mid-extraction still gets its run, and Cancel or Close can
+	// still interrupt it.
+	dir, err := r.prepareWorkspace(ctl.createCtx, r.repoPath(rec.Repo), rec.Snapshot, id)
 	if err == nil {
 		err = checkWorkdir(dir, rec.Job.WorkingDir) // endUnstarted removes dir
+	}
+	if err != nil && ctl.cancelRequested() {
+		r.endUnstarted(ctl, id, outcomeCancelled)
+		return nil
+	}
+	if err != nil && r.ctx.Err() != nil {
+		r.endUnstarted(ctl, id, outcomeRunnerRestarted)
+		return fmt.Errorf("failed to start: the runner is shutting down (run %s)", id)
 	}
 	if err != nil {
 		r.log.Error("prepare workspace", "run_id", id, "err", err)
