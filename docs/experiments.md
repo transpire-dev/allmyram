@@ -59,10 +59,18 @@ This round runs on smaug only. macOS and Bazzite get their own round.
 | 4 | Real suite | Does a real Python suite with uv caches work under gVisor, and how slow is it versus the laptop? | `meristem` `test-unit` (no emulator: it ignores `tests/integration`) in `runsc` on the checkout from #3. |
 | 5 | One service | Does the Spanner emulator run under gVisor, and how long until healthy? | Start only the emulator image in `runsc`; poll its health. No tests. |
 | 6 | Job + service | Can a job and a service share one gVisor sandbox network? | A `curl` container reaching the emulator from #5 inside one sandbox. |
+| 7 | Limits | Does rootful containerd with gVisor's shim enforce a memory limit, stopping only the job that exceeds it? | One container with a 256 MiB limit allocating 512 MiB, plus a control allocating 128 MiB. No network, no repo. |
+| 8 | Shared sandbox | Can a job and a service run as two containers in one gVisor sandbox under containerd, reaching each other on localhost? | The emulator as the sandbox's first container, then a `curl` container added to it by the shim's `io.kubernetes.cri.*` annotations. No tests, no repo. |
 
 Deliberately left out: `schema-control-test-spanner-emulator` only combines
 #4–#6 (a final check, not an experiment), and `scripts-test-emulator` adds
 Postgres, which is not an open question under gVisor.
+
+Experiments 7 and 8 were added after round 1 moved Linux to rootful
+containerd. They reuse #5's emulator image and nothing else, and #8 assumes
+nothing about limits, so neither depends on the other's answer.
+`nerdctl` is the client for the spike only; the product would use
+containerd's Go client.
 
 Each result section records: setup (exact commands and versions), raw
 results, what we learned, and what it changes in the design.
