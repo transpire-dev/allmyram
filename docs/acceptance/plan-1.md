@@ -56,7 +56,13 @@ The idle range covers 2026-11-22 and 2026-11-23. The runner's first start measur
 
 ## Step 7: nothing runs as root
 
-`ps -eo user,comm | grep allmyram` shows `allmyram-helper` running as `allmyram-helper`, and `allmyram` (the runner) running as `allmyram-runner`. Root is used only for the install.
+`ps -eo user,comm | grep allmyram` shows `allmyram-helper` running as `allmyram-helper`, and `allmyram` (the runner) running as `allmyram-runner`. The long-running services never run as root.
+
+Root is used by `install.sh`, and by `allmyram-egress.service`, a one-shot unit that runs `ip` and `nft` as root at every boot and every egress restart and then exits. That unit counts as part of install: it rebuilds the jobs' bridge and firewall rules, which don't persist across a reboot. The process check doesn't show it because it has already exited.
+
+## Output fidelity
+
+Job output reaches the client byte for byte, with one exception. A `\r\n` line ending arrives as `\n`, because containerd's CRI logger splits lines and drops the `\r` before the newline. A lone `\r`, such as a progress bar's, arrives unchanged. (Checked with `printf 'a\r\nb\rc\n'`, which arrived as `a\nb\rc\n`.)
 
 ## Known gaps
 
