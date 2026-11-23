@@ -16,11 +16,12 @@ I don't want to take *your* RAM. I just want to make better use of…
 ## What it does
 
 allmyram runs development jobs on machines you already own and aren't fully
-using: a home server, a gaming desktop, a Mac mini. Each job runs sandboxed,
-with its output streamed back as if it had run locally. There's no control
-plane and no cluster to operate: allmyram is a thin layer over tailcat, and
-every machine joins your hoard with a certificate from one root key on your
-laptop.
+using at the moment: a home server, a gaming desktop, a Mac mini. You'll use
+them again soon, to do something else; until then, they can run your jobs.
+Each job runs sandboxed, with its output streamed back as if it had run
+locally. There's no control plane and no cluster to operate: allmyram is a
+thin layer over tailcat, and every machine joins your hoard with a certificate
+from one root key on your laptop.
 
 [How allmyram runs](explanation/how-allmyram-runs.md) follows one job from
 your laptop to a sandbox and back, in four drawings.
