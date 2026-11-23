@@ -1,14 +1,18 @@
 package transport
 
 import (
+	"context"
+	"net"
+	"path/filepath"
 	"strings"
 	"testing"
 )
 
 func TestFilterTailcatLog(t *testing.T) {
-	const addr = "tailcat:ABCDEFGHIJKLMNOP.secretpart"
+	const addr = "tcomFwWCabcdefghijklmnopqrstuvwxyz0123456789_-ABCDEFGHIJKLMNOP"
 	const nodeKey = "nodekey:87bf5ca6c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f60718293a4b5c6d7e8f901234"
 	const discoKey = "discokey:2420aabbccddeeff00112233445566778899aabbccddeeff0011223344556677"
+	const psk = "psk:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
 	tests := []struct {
 		name    string
@@ -22,29 +26,34 @@ func TestFilterTailcatLog(t *testing.T) {
 			dropped: true,
 		},
 		{
-			name:    "v1 magicsock line",
-			line:    "[v1] magicsock: disco: node " + nodeKey + " d:2420 changed from discokey:aaaa to " + discoKey,
+			name:    "v2 netstack line",
+			line:    "[v2] netstack: registered IP fd7a:115c:a1e0:ab12:4843:cd96:6200:1/128",
 			dropped: true,
 		},
 		{
-			name:    "v2 line after a component prefix",
-			line:    "wg: [v2] Routine: receive incoming IPv4 - started",
+			name:    "v1 line after a component prefix",
+			line:    "magicsock: [v1] derp-9 connected",
 			dropped: true,
 		},
 		{
-			name: "derp connected with node key",
-			line: "magicsock: adding connection to derp-9 for home-keep-alive; peer " + nodeKey + " connected",
-			want: "magicsock: adding connection to derp-9 for home-keep-alive; peer nodekey:87bf… connected",
+			name: "disco public key line",
+			line: "disco pub key: " + discoKey,
+			want: "disco pub key: discokey:2420…",
 		},
 		{
-			name: "disco key",
-			line: "peer " + discoKey + " seen",
-			want: "peer discokey:2420… seen",
+			name: "node key",
+			line: "self " + nodeKey + " up",
+			want: "self nodekey:87bf… up",
+		},
+		{
+			name: "pre-shared key",
+			line: "using " + psk,
+			want: "using psk:0123…",
 		},
 		{
 			name: "full address",
 			line: "dialing " + addr + " now",
-			want: "dialing tailcat:ABCD… now",
+			want: "dialing tcomFwWCabcd… now",
 		},
 		{
 			name: "ordinary warning",
@@ -67,12 +76,23 @@ func TestFilterTailcatLog(t *testing.T) {
 			if got != tt.want {
 				t.Errorf("got  %q\nwant %q", got, tt.want)
 			}
-			for _, secret := range []string{addr, nodeKey, discoKey} {
+			for _, secret := range []string{addr, nodeKey, discoKey, psk} {
 				if strings.Contains(got, secret) {
 					t.Errorf("output still contains %q", secret)
 				}
 			}
 		})
+	}
+}
+
+func TestListenAndDialRefuseDebugAddr(t *testing.T) {
+	t.Setenv("TS_DEBUG_ADDR", "1")
+	dir := t.TempDir()
+	if _, err := Listen(context.Background(), filepath.Join(dir, "k"), someone(), func(net.Conn) {}); err == nil || !strings.Contains(err.Error(), "TS_DEBUG_ADDR") {
+		t.Errorf("Listen err = %v", err)
+	}
+	if _, err := Dial(context.Background(), "tcomFwWC", filepath.Join(dir, "c")); err == nil || !strings.Contains(err.Error(), "TS_DEBUG_ADDR") {
+		t.Errorf("Dial err = %v", err)
 	}
 }
 
