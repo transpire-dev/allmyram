@@ -32,16 +32,21 @@ timeout: 30
 EOF
 
 # 2. runsc handler in containerd's CRI plugin
+# Listing any runtime replaces containerd's built-in list, so runc (the
+# default runtime name) has to be listed too, as in the quick start.
 config=/etc/containerd/config.toml
-if ! grep -q 'runtimes.runsc' "$config"; then
+if [[ ! -f "$config.before-allmyram" ]]; then
   cp "$config" "$config.before-allmyram"
-  cat >> "$config" <<'EOF'
+fi
+cp "$config.before-allmyram" "$config"
+cat >> "$config" <<'EOF'
 
-  # allmyram spike: gVisor runtime handler for CRI (gVisor containerd quick start)
+  # allmyram spike: runtime handlers for CRI (gVisor containerd quick start)
+  [plugins."io.containerd.grpc.v1.cri".containerd.runtimes.runc]
+    runtime_type = "io.containerd.runc.v2"
   [plugins."io.containerd.grpc.v1.cri".containerd.runtimes.runsc]
     runtime_type = "io.containerd.runsc.v1"
 EOF
-fi
 systemctl restart containerd
 systemctl is-active containerd
 
