@@ -102,6 +102,9 @@ type finalLine struct {
 	// OutputTruncated reports that the output ended mid-line, as when the job
 	// was stopped mid-write; the unterminated piece was not delivered.
 	OutputTruncated bool `json:"output_truncated"`
+	// OutputMayBeIncomplete reports that the run's sandbox could not be torn
+	// down within outputWait, so it may have written more than was sent.
+	OutputMayBeIncomplete bool `json:"output_may_be_incomplete,omitempty"`
 }
 
 // cmdAttach streams a run's output from the given offsets, following it until
@@ -138,12 +141,17 @@ func (r *Runner) cmdAttach(ctx context.Context, s sshsrv.Session) error {
 		}
 	}
 
-	truncated := false
+	truncated, mayBeIncomplete := false, false
 	if rec.LogPath != "" {
 		enc := json.NewEncoder(s.Stdout())
 		follow := func() bool {
 			cur, err := r.store.Get(runID)
-			return err == nil && active(cur.State)
+			if err != nil {
+				return false
+			}
+			more, incomplete := r.outputMayGrow(cur)
+			mayBeIncomplete = incomplete
+			return more
 		}
 		err := crilog.ReadFrames(ctx, rec.LogPath, from, follow, func(f crilog.Frame) error { return enc.Encode(f) })
 		switch {
@@ -163,8 +171,33 @@ func (r *Runner) cmdAttach(ctx context.Context, s sshsrv.Session) error {
 		return err
 	}
 	return json.NewEncoder(s.Stdout()).Encode(finalLine{
-		State: rec.State, ExitCode: rec.ExitCode, Reason: rec.Reason, Detail: rec.FailureDetail, OutputTruncated: truncated,
+		State: rec.State, ExitCode: rec.ExitCode, Reason: rec.Reason, Detail: rec.FailureDetail,
+		OutputTruncated: truncated, OutputMayBeIncomplete: mayBeIncomplete,
 	})
+}
+
+// outputMayGrow reports whether a run's log may still grow, so attach keeps
+// reading it. The outcome is recorded before the sandbox is stopped, and a
+// job stopped by the runner (time limit, cancel, restart) can write until
+// its Stop has finished; a job that exited on its own wrote everything
+// first. If the Stop keeps failing, attach reads on for outputWait after the
+// outcome and then gives up, saying the output may be incomplete.
+func (r *Runner) outputMayGrow(rec Record) (more, mayBeIncomplete bool) {
+	switch {
+	case active(rec.State):
+		return true, false
+	case !rec.TeardownPending || ownExit(rec):
+		return false, false
+	case time.Since(rec.Finished) < r.outputWait:
+		return true, false
+	default:
+		return false, true
+	}
+}
+
+// ownExit reports whether the run's job exited on its own.
+func ownExit(rec Record) bool {
+	return rec.State == Exited && (rec.Reason == "Completed" || rec.Reason == "Error" || rec.Reason == "OOMKilled")
 }
 
 // cmdReceivePack runs git receive-pack on the bare repo for REPO, creating it

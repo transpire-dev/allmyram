@@ -1388,3 +1388,14 @@ func TestMissingTailcatKeyHintQuotesTheConfig(t *testing.T) {
 		}
 	}
 }
+
+// The runner says when a run's sandbox could not be stopped in time to be
+// sure its output was all read; the client passes that on.
+func TestConcludeWarnsOfIncompleteOutput(t *testing.T) {
+	var stderr bytes.Buffer
+	f := &follower{c: &Client{name: runnerName}, runID: "r-0123456789abcdef", stderr: &stderr}
+	code := f.conclude(finalLine{State: runner.Exited, ExitCode: -1, Reason: "TimedOut", OutputMayBeIncomplete: true})
+	if code != ExitTimedOut || !strings.Contains(stderr.String(), "output may be incomplete") {
+		t.Errorf("exit %d, stderr %q; want 124 and a warning that output may be incomplete", code, stderr.String())
+	}
+}

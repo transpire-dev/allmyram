@@ -40,6 +40,9 @@ type Runner struct {
 	// teardownReminder is how often a run whose sandbox can't be stopped is
 	// logged again.
 	teardownReminder time.Duration
+	// outputWait bounds how long attach keeps reading a stopped run's output
+	// while its sandbox, which may still be writing it, is not torn down.
+	outputWait time.Duration
 
 	egressReady atomic.Bool
 
@@ -124,6 +127,7 @@ func New(cfg Config, b Backend) *Runner {
 		stopTimeout:      defaultStopTimeout,
 		stopWait:         defaultStopWait,
 		teardownReminder: defaultTeardownReminder,
+		outputWait:       defaultStopWait,
 		pods:             map[netip.Addr]string{},
 		ctls:             map[string]*runCtl{},
 		ctx:              ctx,

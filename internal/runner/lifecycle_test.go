@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"io/fs"
 	"net/netip"
@@ -717,3 +718,107 @@ func TestKeyedSubmitRefusedWhileARecordIsUnreadable(t *testing.T) {
 		t.Errorf("unkeyed Submit: %v", err)
 	}
 }
+
+// attachInBackground runs attach for id and returns its output when done.
+func (s *sshRig) attachInBackground(id string) <-chan string {
+	out := make(chan string, 1)
+	go func() {
+		stdout, _, _ := s.run("attach "+id, "")
+		out <- stdout
+	}()
+	return out
+}
+
+// A job stopped at its time limit may write until its Stop has finished,
+// which is after its outcome is recorded. Attach reads all of it.
+func TestAttachReadsOutputWrittenAfterTheOutcome(t *testing.T) {
+	s := newSSHRig(t)
+	repo, snap := s.seed(map[string]string{"a.txt": "a\n"})
+	j := testJob()
+	j.TimeLimit = 200 * time.Millisecond
+	id, err := s.r.Submit(context.Background(), SubmitRequest{Job: j, Repo: repo, Snapshot: snap})
+	if err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(t.TempDir(), "main.log")
+	if err := os.WriteFile(logPath, []byte(criLine("stdout", "F", "early")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s.backend.setStatus(id, helper.StatusResponse{State: helper.StateRunning, LogPath: logPath})
+	s.backend.mu.Lock()
+	s.backend.stopDelay = 800 * time.Millisecond
+	s.backend.mu.Unlock()
+	out := s.attachInBackground(id)
+	s.waitFor(id, finished)
+	time.Sleep(300 * time.Millisecond) // the outcome is recorded; the Stop is still under way
+	f, err := os.OpenFile(logPath, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.WriteString(criLine("stdout", "F", "late"))
+	f.Close()
+	got := <-out
+	if !strings.Contains(got, b64("late\n")) || !strings.Contains(got, `"reason":"TimedOut"`) {
+		t.Errorf("attach output %q, want the late line and the TimedOut ending", got)
+	}
+	if strings.Contains(got, "output_may_be_incomplete") {
+		t.Errorf("attach output %q says output may be incomplete, though the teardown finished", got)
+	}
+}
+
+// If the sandbox can't be stopped, attach doesn't wait forever: it says the
+// output may be incomplete and ends.
+func TestAttachSaysOutputMayBeIncompleteWhileTeardownFails(t *testing.T) {
+	s := newSSHRig(t)
+	s.r.outputWait = 300 * time.Millisecond
+	repo, snap := s.seed(map[string]string{"a.txt": "a\n"})
+	j := testJob()
+	j.TimeLimit = 100 * time.Millisecond
+	id, err := s.r.Submit(context.Background(), SubmitRequest{Job: j, Repo: repo, Snapshot: snap})
+	if err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(t.TempDir(), "main.log")
+	if err := os.WriteFile(logPath, []byte(criLine("stdout", "F", "early")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s.backend.setStatus(id, helper.StatusResponse{State: helper.StateRunning, LogPath: logPath})
+	s.backend.setStopErr(errHelperDown)
+	select {
+	case got := <-s.attachInBackground(id):
+		if !strings.Contains(got, `"output_may_be_incomplete":true`) || !strings.Contains(got, b64("early\n")) {
+			t.Errorf("attach output %q, want the output so far and a warning it may be incomplete", got)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("attach kept following a run whose teardown keeps failing")
+	}
+}
+
+// A job that exited on its own wrote everything before it exited, so a
+// failing teardown doesn't make attach wait or warn.
+func TestAttachOfAnExitedRunDoesNotWaitOnTeardown(t *testing.T) {
+	s := newSSHRig(t)
+	s.r.outputWait = time.Hour
+	repo, snap := s.seed(map[string]string{"a.txt": "a\n"})
+	id, err := s.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
+	if err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(t.TempDir(), "main.log")
+	if err := os.WriteFile(logPath, []byte(criLine("stdout", "F", "done")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s.backend.setStopErr(errHelperDown)
+	s.backend.setStatus(id, helper.StatusResponse{State: helper.StateExited, ExitCode: 0, Reason: "Completed", LogPath: logPath})
+	select {
+	case got := <-s.attachInBackground(id):
+		if !strings.Contains(got, b64("done\n")) || strings.Contains(got, "output_may_be_incomplete") {
+			t.Errorf("attach output %q", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("attach waited on the teardown of a run that exited on its own")
+	}
+}
+
+// b64 is data as attach's frames carry it.
+func b64(data string) string { return base64.StdEncoding.EncodeToString([]byte(data)) }

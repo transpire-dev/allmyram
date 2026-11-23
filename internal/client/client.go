@@ -772,6 +772,9 @@ type finalLine struct {
 	Reason          string       `json:"reason"`
 	Detail          string       `json:"detail"` // why a StartFailed run did not start
 	OutputTruncated bool         `json:"output_truncated"`
+	// OutputMayBeIncomplete: the runner could not stop the run's sandbox in
+	// time to be sure it had sent all of the output.
+	OutputMayBeIncomplete bool `json:"output_may_be_incomplete"`
 }
 
 // follow attaches to the run, reattaching after disconnects, until the run
@@ -891,6 +894,9 @@ func (f *follower) print(frame crilog.Frame) error {
 func (f *follower) conclude(final finalLine) int {
 	if final.OutputTruncated {
 		fmt.Fprintf(f.stderr, "allmyram: warning: run %s's output ended mid-line; that unfinished last line was not delivered\n", f.runID)
+	}
+	if final.OutputMayBeIncomplete {
+		fmt.Fprintf(f.stderr, "allmyram: warning: runner %q could not stop run %s's sandbox, so its output may be incomplete; the runner keeps trying to stop it\n", f.c.name, f.runID)
 	}
 	ownExit := final.State == runner.Exited && (final.Reason == "Completed" || final.Reason == "Error" || final.Reason == "OOMKilled")
 	switch {
