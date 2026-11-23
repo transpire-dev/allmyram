@@ -30,6 +30,13 @@ Decided in the 2026-11-22 brainstorm:
   would give one Linux stack everywhere, but its state builds up and
   eventually has to be wiped, as Rancher Desktop's reset shows. Two runtime
   backends is the price.
+- **Native gVisor on macOS (watch, don't plan on it):** a 2026-11-06
+  feasibility study (milantracy/gvisor@a5b11f8, tracking google/gvisor#1270)
+  targets a Hypervisor.framework platform. It aims at a `runsc do`-style
+  CLI, not containerd/OCI; has no seccomp and calls its first phase not a
+  sandbox; puts host files and networking in phase 2; and estimates more
+  than a year before that. Keep the runtime backend behind a narrow
+  interface so it could replace `apple/container` later.
 - **Snapshot:** git plumbing (temporary `GIT_INDEX_FILE`, `commit-tree`, push a
   ref), not jj.
 - **Tracker:** optional, BitTorrent sense. Answers "what's going on?" at a
