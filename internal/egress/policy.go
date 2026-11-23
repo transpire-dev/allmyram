@@ -25,6 +25,16 @@ var reserved = []netip.Prefix{
 	netip.MustParsePrefix("64:ff9b:1::/48"), // local-use NAT64
 }
 
+// embedsIPv4 lists IPv6 prefixes whose last 32 bits are an IPv4 address that a
+// gateway or the host stack may deliver to. NAT64 (64:ff9b::/96) carries a
+// private IPv4 as readily as a public one, so these are judged by the IPv4
+// they hold.
+var embedsIPv4 = []netip.Prefix{
+	netip.MustParsePrefix("64:ff9b::/96"),    // NAT64
+	netip.MustParsePrefix("::/96"),           // IPv4-compatible
+	netip.MustParsePrefix("::ffff:0:0:0/96"), // SIIT
+}
+
 // Decide reports whether a connection may go to a host that resolved to
 // addrs, and the rule that decided. Every address must be globally routable:
 // one private address in the answer refuses the whole answer. The rule is
@@ -45,6 +55,16 @@ func Decide(addrs []netip.Addr) (allowed bool, rule string) {
 }
 
 func isGlobal(a netip.Addr) bool {
+	if a.Is6() {
+		for _, p := range embedsIPv4 {
+			if p.Contains(a) {
+				b := a.As16()
+				if !isGlobal(netip.AddrFrom4([4]byte(b[12:]))) {
+					return false
+				}
+			}
+		}
+	}
 	if !a.IsValid() || a.IsPrivate() || a.IsLoopback() || a.IsLinkLocalUnicast() ||
 		a.IsLinkLocalMulticast() || a.IsMulticast() || a.IsUnspecified() {
 		return false

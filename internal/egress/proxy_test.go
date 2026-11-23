@@ -73,6 +73,8 @@ type harness struct {
 	dialed []string
 	mu     sync.Mutex
 	log    *syncBuffer
+	// stop cancels the proxy and reports how long Serve took to return.
+	stop func() time.Duration
 }
 
 func (h *harness) dials() []string {
@@ -105,12 +107,21 @@ func startProxy(t *testing.T, p *Proxy, upstream string) *harness {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- p.serve(ctx, ln) }()
-	t.Cleanup(func() {
+	stopped := false
+	h.stop = func() time.Duration {
+		start := time.Now()
 		cancel()
 		select {
 		case <-done:
 		case <-time.After(5 * time.Second):
 			t.Error("proxy did not stop")
+		}
+		stopped = true
+		return time.Since(start)
+	}
+	t.Cleanup(func() {
+		if !stopped {
+			h.stop()
 		}
 	})
 	return h
@@ -224,6 +235,24 @@ func TestResolveFailureIsBadGateway(t *testing.T) {
 	_, resp := connect(t, h.addr, "nowhere.test:443")
 	if resp.StatusCode != 502 || len(h.dials()) != 0 {
 		t.Errorf("status %d dials %v", resp.StatusCode, h.dials())
+	}
+	if !strings.Contains(h.log.String(), `"rule":"resolve-failed"`) || strings.Contains(h.log.String(), "no such host") {
+		t.Errorf("log %q", h.log.String())
+	}
+}
+
+func TestDialFailureLogsFixedRule(t *testing.T) {
+	// Nothing listens on the upstream address, so the dial fails.
+	ln, _ := net.Listen("tcp", "127.0.0.1:0")
+	dead := ln.Addr().String()
+	ln.Close()
+	h := startProxy(t, &Proxy{Resolver: resolverOf("example.test", "93.184.216.34")}, dead)
+	_, resp := connect(t, h.addr, "example.test:443")
+	if resp.StatusCode != 502 {
+		t.Errorf("status %d", resp.StatusCode)
+	}
+	if !strings.Contains(h.log.String(), `"rule":"dial-failed"`) || strings.Contains(h.log.String(), "refused") {
+		t.Errorf("log %q", h.log.String())
 	}
 }
 
@@ -425,7 +454,7 @@ func TestIdleTimeout(t *testing.T) {
 }
 
 func TestRefusesWildcardListen(t *testing.T) {
-	for _, s := range []string{"0.0.0.0:3128", "[::]:3128"} {
+	for _, s := range []string{"0.0.0.0:3128", "[::]:3128", "[::ffff:0.0.0.0]:3128"} {
 		p := &Proxy{Listen: netip.MustParseAddrPort(s), Resolver: resolverOf()}
 		done := make(chan error, 1)
 		go func() { done <- p.Serve(context.Background()) }()
@@ -454,5 +483,121 @@ func TestServeStopsOnContextCancel(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Error("Serve did not return")
+	}
+}
+
+func TestOversizedHeadRefused(t *testing.T) {
+	h := startProxy(t, &Proxy{Resolver: resolverOf("example.test", "93.184.216.34")}, "127.0.0.1:1")
+	c, err := net.Dial("tcp", h.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(5 * time.Second))
+	go fmt.Fprintf(c, "GET http://example.test/ HTTP/1.1\r\nHost: example.test\r\nX-Pad: %s\r\n\r\n", strings.Repeat("a", 100<<10))
+	br := bufio.NewReader(c)
+	resp, err := http.ReadResponse(br, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusRequestHeaderFieldsTooLarge {
+		t.Errorf("status %d", resp.StatusCode)
+	}
+	io.Copy(io.Discard, br) // the connection closes
+	if len(h.dials()) != 0 {
+		t.Errorf("dialed %v", h.dials())
+	}
+}
+
+func TestOverCapRefusedWithoutReadingTheRequest(t *testing.T) {
+	up := upstreamServer(t, func(w http.ResponseWriter, r *http.Request) {})
+	h := startProxy(t, &Proxy{Resolver: resolverOf("example.test", "93.184.216.34"), MaxConnsPerClient: 1}, up)
+	connect(t, h.addr, "example.test:443")
+	c, err := net.Dial("tcp", h.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(5 * time.Second))
+	// No request at all: the 429 still arrives.
+	resp, err := http.ReadResponse(bufio.NewReader(c), nil)
+	if err != nil || resp.StatusCode != 429 {
+		t.Errorf("resp %v err %v", resp, err)
+	}
+}
+
+// A peer that stops reading must not hold a tunnel, or its cap slot, forever.
+func TestStalledUpstreamWriteReleasesTunnelAndSlot(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() { // accepts, never reads
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			defer c.Close()
+		}
+	}()
+	h := startProxy(t, &Proxy{Resolver: resolverOf("example.test", "93.184.216.34"),
+		MaxConnsPerClient: 1, IdleTimeout: 200 * time.Millisecond}, ln.Addr().String())
+	c, resp := connect(t, h.addr, "example.test:443")
+	if resp.StatusCode != 200 {
+		t.Fatal(resp.StatusCode)
+	}
+	go func() { // fills every buffer on the path
+		chunk := make([]byte, 1<<20)
+		for i := 0; i < 256; i++ {
+			if _, err := c.Write(chunk); err != nil {
+				return
+			}
+		}
+	}()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		_, resp := connect(t, h.addr, "example.test:443")
+		if resp.StatusCode == 200 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("slot still held: status %d", resp.StatusCode)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func TestStalledForwardTimesOut(t *testing.T) {
+	up := upstreamServer(t, func(w http.ResponseWriter, r *http.Request) {})
+	h := startProxy(t, &Proxy{Resolver: resolverOf("example.test", "93.184.216.34"), IdleTimeout: 200 * time.Millisecond}, up)
+	c, err := net.Dial("tcp", h.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	// Promises a body, sends part of it, then stalls.
+	fmt.Fprint(c, "POST http://example.test/ HTTP/1.1\r\nHost: example.test\r\nContent-Length: 100\r\n\r\npart")
+	c.SetReadDeadline(time.Now().Add(time.Second))
+	if _, err := io.Copy(io.Discard, c); err != nil {
+		t.Errorf("connection not closed within 1s: %v", err)
+	}
+}
+
+func TestServeStopsWithStalledForwardInFlight(t *testing.T) {
+	up := upstreamServer(t, func(w http.ResponseWriter, r *http.Request) {})
+	h := startProxy(t, &Proxy{Resolver: resolverOf("example.test", "93.184.216.34")}, up) // default 5 min idle
+	c, err := net.Dial("tcp", h.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	fmt.Fprint(c, "POST http://example.test/ HTTP/1.1\r\nHost: example.test\r\nContent-Length: 100\r\n\r\npart")
+	for i := 0; len(h.dials()) == 0 && i < 100; i++ {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if took := h.stop(); took > time.Second {
+		t.Errorf("Serve took %v to return", took)
 	}
 }

@@ -12,7 +12,9 @@ func TestDecide(t *testing.T) {
 		// Reserved and documentation space that Python's is_global also refuses.
 		"192.0.0.1", "192.0.2.1", "198.18.0.1", "198.51.100.1", "203.0.113.1",
 		"255.255.255.255", "2001:db8::1", "2002::1", "64:ff9b:1::1", "100::1", "2001::1",
-		"3fff::1", "ff02::1"}
+		"3fff::1", "ff02::1",
+		// Embedded private IPv4: NAT64, IPv4-compatible, SIIT.
+		"64:ff9b::a00:1", "64:ff9b::c0a8:105", "::a00:1", "::c0a8:105", "::ffff:0:a00:1", "::ffff:0:c0a8:105"}
 	for _, s := range deny {
 		if ok, rule := Decide([]netip.Addr{netip.MustParseAddr(s)}); ok || rule != "not-global:"+s {
 			t.Errorf("%s: got %v %q", s, ok, rule)

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/netip"
@@ -20,6 +21,9 @@ const (
 	requestHeadTimeout = 10 * time.Second
 	dialTimeout        = 10 * time.Second
 	defaultIdleTimeout = 5 * time.Minute
+	maxHeadBytes       = 64 << 10 // as net/http's default MaxHeaderBytes
+	drainTimeout       = time.Second
+	maxDrainBytes      = 64 << 10
 )
 
 // Resolver looks up a host's addresses. *net.Resolver satisfies it.
@@ -57,7 +61,7 @@ type Proxy struct {
 // Serve listens on p.Listen and serves until ctx is cancelled, which returns
 // nil. It refuses a wildcard Listen address without listening.
 func (p *Proxy) Serve(ctx context.Context) error {
-	if p.Listen.Addr().IsUnspecified() {
+	if p.Listen.Addr().Unmap().IsUnspecified() {
 		return fmt.Errorf("egress: refusing to listen on %s: that would open the proxy to the whole network", p.Listen)
 	}
 	ln, err := net.Listen("tcp", p.Listen.String())
@@ -99,10 +103,11 @@ type request struct {
 
 func (p *Proxy) handle(ctx context.Context, c net.Conn) {
 	defer c.Close()
+	// Shutdown closes the client at any phase, so Serve cannot hang on a
+	// connection that is waiting for a head, a body or a reply.
+	defer context.AfterFunc(ctx, func() { c.Close() })()
 	client := clientAddr(c)
 	if !p.acquire(client) {
-		// Over the cap: still read the request head so the refusal is
-		// delivered, not lost to a reset.
 		p.refuseOverCap(c, client)
 		return
 	}
@@ -112,14 +117,25 @@ func (p *Proxy) handle(ctx context.Context, c net.Conn) {
 	if p.RunIDFor != nil {
 		r.runID = p.RunIDFor(client)
 	}
-	br := bufio.NewReader(c)
+	g := &idleGuard{client: c, idle: p.idleTimeout()}
+	cc := &activityConn{Conn: c, g: g}
+	// The head is read through a size limit that is lifted once it is parsed,
+	// so body and tunnel bytes are unbounded but a head cannot be.
+	head := &io.LimitedReader{R: cc, N: maxHeadBytes}
+	br := bufio.NewReader(head)
 	c.SetReadDeadline(time.Now().Add(requestHeadTimeout))
 	req, err := http.ReadRequest(br)
 	if err != nil {
+		if head.N <= 0 {
+			p.logDecision(r, "deny", "head-too-large")
+			p.refuseAndClose(c, http.StatusRequestHeaderFieldsTooLarge, "request head too large")
+			return
+		}
 		p.logDecision(r, "deny", "bad-request")
 		p.respond(c, http.StatusBadRequest, "malformed request")
 		return
 	}
+	head.N = math.MaxInt64
 	c.SetReadDeadline(time.Time{})
 
 	host, port, err := target(req)
@@ -135,16 +151,75 @@ func (p *Proxy) handle(ctx context.Context, c net.Conn) {
 		return
 	}
 	defer up.Close()
+	defer context.AfterFunc(ctx, func() { up.Close() })()
+	g.up = up
+	uc := &activityConn{Conn: up, g: g}
+	g.touch()
 
 	if req.Method == http.MethodConnect {
-		io.WriteString(c, "HTTP/1.1 200 Connection established\r\n\r\n")
-		p.tunnel(ctx, c, io.MultiReader(br, c), up)
+		io.WriteString(cc, "HTTP/1.1 200 Connection established\r\n\r\n")
+		// br holds any bytes the client sent after the head.
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() { defer wg.Done(); g.pipe(uc, br) }()
+		go func() { defer wg.Done(); g.pipe(cc, uc) }()
+		wg.Wait()
 		return
 	}
-	if err := forward(req, up); err != nil {
+	if err := forward(req, uc); err != nil {
 		return
 	}
-	p.relayResponse(ctx, c, up)
+	g.pipe(cc, uc)
+}
+
+// idleGuard gives a client/upstream pair one idle deadline that traffic in
+// either direction pushes back, on reads and writes alike, so a stalled peer
+// cannot hold a connection (or a per-client slot) open.
+type idleGuard struct {
+	client, up net.Conn // up is nil until the upstream is dialled
+	idle       time.Duration
+}
+
+func (g *idleGuard) touch() {
+	if g.up == nil {
+		return
+	}
+	d := time.Now().Add(g.idle)
+	g.client.SetDeadline(d)
+	g.up.SetDeadline(d)
+}
+
+// pipe copies src to dst. At end of stream it half-closes dst; on any other
+// error, including the idle deadline, it closes both connections.
+func (g *idleGuard) pipe(dst *activityConn, src io.Reader) {
+	if _, err := io.Copy(dst, src); err != nil {
+		g.client.Close()
+		g.up.Close()
+		return
+	}
+	closeWrite(dst.Conn)
+}
+
+// activityConn counts every transfer as activity.
+type activityConn struct {
+	net.Conn
+	g *idleGuard
+}
+
+func (a *activityConn) Read(b []byte) (int, error) {
+	n, err := a.Conn.Read(b)
+	if n > 0 {
+		a.g.touch()
+	}
+	return n, err
+}
+
+func (a *activityConn) Write(b []byte) (int, error) {
+	n, err := a.Conn.Write(b)
+	if n > 0 {
+		a.g.touch()
+	}
+	return n, err
 }
 
 // target extracts the host and port a request asks for. Only CONNECT and
@@ -175,16 +250,22 @@ func target(req *http.Request) (host string, port int, err error) {
 
 // connectUpstream resolves r.host once, applies the policy and dials a
 // checked address. On any failure it has already answered the client and
-// logged the request.
+// logged the request. The log carries fixed rule tokens, never error text,
+// which can name the resolver's own address.
 func (p *Proxy) connectUpstream(ctx context.Context, c net.Conn, r *request) (net.Conn, bool) {
+	var addrs []netip.Addr
 	var err error
 	if ip, perr := netip.ParseAddr(r.host); perr == nil {
-		r.resolved = []netip.Addr{ip}
+		addrs = []netip.Addr{ip}
 	} else {
-		r.resolved, err = p.Resolver.LookupNetIP(ctx, "ip", r.host)
+		addrs, err = p.Resolver.LookupNetIP(ctx, "ip", r.host)
+	}
+	// One normalised list serves the decision, the log and the dial.
+	for _, a := range addrs {
+		r.resolved = append(r.resolved, a.Unmap().WithZone(""))
 	}
 	if err != nil {
-		p.logDecision(r, "error", "resolve-failed:"+err.Error())
+		p.logDecision(r, "error", "resolve-failed")
 		p.respond(c, http.StatusBadGateway, "resolve failed")
 		return nil, false
 	}
@@ -197,23 +278,21 @@ func (p *Proxy) connectUpstream(ctx context.Context, c net.Conn, r *request) (ne
 
 	dctx, cancel := context.WithTimeout(ctx, dialTimeout)
 	defer cancel()
-	var dialErr error
 	for _, a := range r.resolved {
-		up, err := p.Dial(dctx, "tcp", net.JoinHostPort(a.Unmap().String(), strconv.Itoa(r.port)))
+		up, err := p.Dial(dctx, "tcp", net.JoinHostPort(a.String(), strconv.Itoa(r.port)))
 		if err == nil {
 			p.logDecision(r, "allow", rule)
 			return up, true
 		}
-		dialErr = err
 	}
-	p.logDecision(r, "error", "dial-failed:"+dialErr.Error())
+	p.logDecision(r, "error", "dial-failed")
 	p.respond(c, http.StatusBadGateway, "connect failed")
 	return nil, false
 }
 
 // forward sends an absolute-form request upstream in origin form, without
 // the proxy's own headers, and asks the upstream to close after replying.
-func forward(req *http.Request, up net.Conn) error {
+func forward(req *http.Request, up io.Writer) error {
 	for k := range req.Header {
 		if strings.HasPrefix(strings.ToLower(k), "proxy-") {
 			delete(req.Header, k)
@@ -229,65 +308,11 @@ func forward(req *http.Request, up net.Conn) error {
 	return req.Write(up)
 }
 
-// relayResponse copies the upstream's reply to the client until it ends or
-// goes idle. The request has been sent; nothing more flows toward the upstream.
-func (p *Proxy) relayResponse(ctx context.Context, client, up net.Conn) {
-	stop := context.AfterFunc(ctx, func() { client.Close(); up.Close() })
-	defer stop()
-	touch := func() { up.SetReadDeadline(time.Now().Add(p.idleTimeout())) }
-	touch()
-	copyAlive(client, up, touch)
-}
-
 func (p *Proxy) idleTimeout() time.Duration {
 	if p.IdleTimeout == 0 {
 		return defaultIdleTimeout
 	}
 	return p.IdleTimeout
-}
-
-// tunnel copies both ways until either side ends or the tunnel is idle.
-// Bytes the client sent are read from pending, which holds any the request
-// parser already buffered.
-func (p *Proxy) tunnel(ctx context.Context, client net.Conn, pending io.Reader, up net.Conn) {
-	idle := p.idleTimeout()
-	stop := context.AfterFunc(ctx, func() { client.Close(); up.Close() })
-	defer stop()
-
-	touch := func() {
-		d := time.Now().Add(idle)
-		client.SetReadDeadline(d)
-		up.SetReadDeadline(d)
-	}
-	touch()
-	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() { defer wg.Done(); copyAlive(up, pending, touch); closeWrite(up) }()
-	go func() { defer wg.Done(); copyAlive(client, up, touch); closeWrite(client) }()
-	wg.Wait()
-}
-
-// copyAlive copies src to dst, calling touch on every chunk. On a read error
-// other than end of stream (including the idle deadline) it closes dst's
-// connection so the opposite copy stops too.
-func copyAlive(dst net.Conn, src io.Reader, touch func()) {
-	buf := make([]byte, 32*1024)
-	for {
-		n, err := src.Read(buf)
-		if n > 0 {
-			touch()
-			if _, werr := dst.Write(buf[:n]); werr != nil {
-				dst.Close()
-				return
-			}
-		}
-		if err != nil {
-			if err != io.EOF {
-				dst.Close()
-			}
-			return
-		}
-	}
 }
 
 func closeWrite(c net.Conn) {
@@ -321,17 +346,25 @@ func (p *Proxy) release(client netip.Addr) {
 	}
 }
 
+// refuseOverCap answers 429 without parsing the request, so a flood of
+// over-cap connections costs a goroutine for at most drainTimeout each.
 func (p *Proxy) refuseOverCap(c net.Conn, client netip.Addr) {
 	r := &request{client: client}
 	if p.RunIDFor != nil {
 		r.runID = p.RunIDFor(client)
 	}
-	c.SetReadDeadline(time.Now().Add(requestHeadTimeout))
-	if req, err := http.ReadRequest(bufio.NewReader(c)); err == nil {
-		r.host, r.port, _ = target(req)
-	}
 	p.logDecision(r, "deny", "client-cap")
-	p.respond(c, http.StatusTooManyRequests, "too many connections from this client")
+	p.refuseAndClose(c, http.StatusTooManyRequests, "too many connections from this client")
+}
+
+// refuseAndClose answers, then reads and discards a bounded amount of what
+// the client is still sending, so closing does not reset the connection
+// before the client has read the answer.
+func (p *Proxy) refuseAndClose(c net.Conn, status int, reason string) {
+	p.respond(c, status, reason)
+	closeWrite(c)
+	c.SetReadDeadline(time.Now().Add(drainTimeout))
+	io.CopyN(io.Discard, c, maxDrainBytes)
 }
 
 func (p *Proxy) respond(c net.Conn, status int, reason string) {
