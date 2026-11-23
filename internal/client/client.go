@@ -616,7 +616,6 @@ func (c *Client) Run(ctx context.Context, req RunRequest, stdout, stderr io.Writ
 	stopNotice := context.AfterFunc(ctx, func() {
 		fmt.Fprintf(stderr, "allmyram: interrupted; waiting for runner %q to answer the submit, so the run can be cancelled (interrupt again to stop waiting)\n", c.name)
 	})
-	defer stopNotice()
 	var runID string
 	err = f.retry(submitCtx, func() error {
 		// The same idempotency key every time: a submit whose reply was lost
@@ -635,6 +634,7 @@ func (c *Client) Run(ctx context.Context, req RunRequest, stdout, stderr io.Writ
 		f.heardNow()
 		return nil
 	})
+	stopNotice() // the notice is about the submit, which is over
 	if err != nil && ctx.Err() != nil && !isPermanent(err) {
 		fmt.Fprintf(stderr, "allmyram: interrupted before runner %q answered the submit, so a run may have started there that this client can't name or cancel; it stops at its time limit, and the runner's log names it (journalctl -u allmyram-runner)\n", c.name)
 		return ExitRunnerLost

@@ -1617,3 +1617,16 @@ func TestCancelOfAnEndedRunWhoseTeardownIsPending(t *testing.T) {
 		t.Errorf("exit %d, stderr %q; want 126 and that the run ended but its sandbox is not stopped", code, stderr.String())
 	}
 }
+
+// The notice about waiting for the submit belongs to the submit: an
+// interrupt once the run is being followed must not print it.
+func TestInterruptWhileFollowingSaysNothingOfTheSubmit(t *testing.T) {
+	g := newRig(t)
+	var stderr lockedBuffer
+	code := interruptRun(t, g, g.client(runnerName), &stderr)
+	signalSelf(t, syscall.SIGINT)
+	waitCode(t, code, 10*time.Second)
+	if strings.Contains(stderr.String(), "answer the submit") {
+		t.Errorf("stderr %q mentions the submit, which had long been answered", stderr.String())
+	}
+}
