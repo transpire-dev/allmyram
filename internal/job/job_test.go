@@ -24,6 +24,7 @@ func TestValidateRejects(t *testing.T) {
 		"duplicate service":     func(j *Job) { j.Services = []Service{{Name: "db", Image: "x"}, {Name: "db", Image: "y"}} },
 		"proxy env override":    func(j *Job) { j.Env = map[string]string{"HTTPS_PROXY": "http://evil"} },
 		"zero cpu":              func(j *Job) { j.Limits.CPUMillis = 0 },
+		"cpu below kernel min":  func(j *Job) { j.Limits.CPUMillis = 9 },
 		"service no image":      func(j *Job) { j.Services = []Service{{Name: "db"}} },
 		"service proxy env": func(j *Job) {
 			j.Services = []Service{{Name: "db", Image: "x", Env: map[string]string{"HTTPS_PROXY": "http://evil"}}}

@@ -1,0 +1,133 @@
+// Package cri is a thin client for containerd's Kubernetes runtime interface
+// (CRI), the only path that drives gVisor correctly on our hosts (experiment 7).
+package cri
+
+import (
+	"context"
+	"fmt"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
+	runtimeapi "k8s.io/cri-api/pkg/apis/runtime/v1"
+)
+
+// Client talks to one CRI endpoint over a unix socket.
+type Client struct {
+	conn    *grpc.ClientConn
+	runtime runtimeapi.RuntimeServiceClient
+	images  runtimeapi.ImageServiceClient
+}
+
+// New returns a client for the CRI socket at path. It does not connect until
+// the first call, so a bad path shows up as that call's error.
+func New(path string) (*Client, error) {
+	conn, err := grpc.NewClient("unix://"+path, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		return nil, fmt.Errorf("cri: %w", err)
+	}
+	return &Client{
+		conn:    conn,
+		runtime: runtimeapi.NewRuntimeServiceClient(conn),
+		images:  runtimeapi.NewImageServiceClient(conn),
+	}, nil
+}
+
+// Close releases the connection.
+func (c *Client) Close() error { return c.conn.Close() }
+
+// EnsureImage pulls ref unless the runtime already has it.
+func (c *Client) EnsureImage(ctx context.Context, ref string) error {
+	spec := &runtimeapi.ImageSpec{Image: ref}
+	st, err := c.images.ImageStatus(ctx, &runtimeapi.ImageStatusRequest{Image: spec})
+	if err != nil {
+		return fmt.Errorf("cri: image status %s: %w", ref, err)
+	}
+	if st.GetImage() != nil {
+		return nil
+	}
+	if _, err := c.images.PullImage(ctx, &runtimeapi.PullImageRequest{Image: spec}); err != nil {
+		return fmt.Errorf("cri: pull %s: %w", ref, err)
+	}
+	return nil
+}
+
+// RunPod starts a pod sandbox under the given runtime handler and returns its ID.
+func (c *Client) RunPod(ctx context.Context, cfg *runtimeapi.PodSandboxConfig, handler string) (string, error) {
+	r, err := c.runtime.RunPodSandbox(ctx, &runtimeapi.RunPodSandboxRequest{Config: cfg, RuntimeHandler: handler})
+	if err != nil {
+		return "", fmt.Errorf("cri: run pod sandbox: %w", err)
+	}
+	return r.PodSandboxId, nil
+}
+
+// StartContainer creates a container in a pod and starts it.
+func (c *Client) StartContainer(ctx context.Context, podID string, cfg *runtimeapi.ContainerConfig, podCfg *runtimeapi.PodSandboxConfig) (string, error) {
+	name := cfg.GetMetadata().GetName()
+	r, err := c.runtime.CreateContainer(ctx, &runtimeapi.CreateContainerRequest{
+		PodSandboxId: podID, Config: cfg, SandboxConfig: podCfg,
+	})
+	if err != nil {
+		return "", fmt.Errorf("cri: create container %s: %w", name, err)
+	}
+	if _, err := c.runtime.StartContainer(ctx, &runtimeapi.StartContainerRequest{ContainerId: r.ContainerId}); err != nil {
+		return "", fmt.Errorf("cri: start container %s: %w", name, err)
+	}
+	return r.ContainerId, nil
+}
+
+// PodIP returns a pod sandbox's primary IP address.
+func (c *Client) PodIP(ctx context.Context, podID string) (string, error) {
+	r, err := c.runtime.PodSandboxStatus(ctx, &runtimeapi.PodSandboxStatusRequest{PodSandboxId: podID})
+	if err != nil {
+		return "", fmt.Errorf("cri: pod sandbox status: %w", err)
+	}
+	return r.GetStatus().GetNetwork().GetIp(), nil
+}
+
+// PodsLabelled returns the IDs of every pod sandbox carrying all the given labels.
+func (c *Client) PodsLabelled(ctx context.Context, labels map[string]string) ([]string, error) {
+	r, err := c.runtime.ListPodSandbox(ctx, &runtimeapi.ListPodSandboxRequest{
+		Filter: &runtimeapi.PodSandboxFilter{LabelSelector: labels},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("cri: list pod sandboxes: %w", err)
+	}
+	ids := make([]string, 0, len(r.Items))
+	for _, p := range r.Items {
+		ids = append(ids, p.Id)
+	}
+	return ids, nil
+}
+
+// RemovePod stops a pod sandbox, killing its containers, and removes it.
+func (c *Client) RemovePod(ctx context.Context, podID string) error {
+	if _, err := c.runtime.StopPodSandbox(ctx, &runtimeapi.StopPodSandboxRequest{PodSandboxId: podID}); err != nil {
+		return fmt.Errorf("cri: stop pod sandbox: %w", err)
+	}
+	if _, err := c.runtime.RemovePodSandbox(ctx, &runtimeapi.RemovePodSandboxRequest{PodSandboxId: podID}); err != nil {
+		return fmt.Errorf("cri: remove pod sandbox: %w", err)
+	}
+	return nil
+}
+
+// ContainerStatus returns the status of the container named name in pod podID,
+// or nil if the pod has no such container.
+func (c *Client) ContainerStatus(ctx context.Context, podID, name string) (*runtimeapi.ContainerStatus, error) {
+	r, err := c.runtime.ListContainers(ctx, &runtimeapi.ListContainersRequest{
+		Filter: &runtimeapi.ContainerFilter{PodSandboxId: podID},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("cri: list containers: %w", err)
+	}
+	for _, ctr := range r.Containers {
+		if ctr.GetMetadata().GetName() != name {
+			continue
+		}
+		st, err := c.runtime.ContainerStatus(ctx, &runtimeapi.ContainerStatusRequest{ContainerId: ctr.Id})
+		if err != nil {
+			return nil, fmt.Errorf("cri: container status %s: %w", name, err)
+		}
+		return st.GetStatus(), nil
+	}
+	return nil, nil
+}
