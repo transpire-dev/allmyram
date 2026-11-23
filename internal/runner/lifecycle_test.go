@@ -517,3 +517,32 @@ func TestProbeTracking(t *testing.T) {
 		t.Errorf("Stop calls %v for an untracked probe", got)
 	}
 }
+
+// A helper that never answers Stop must not hold up the runner's start, and
+// the log must say what happened.
+func TestReconcileStopHasADeadline(t *testing.T) {
+	g := newTestRig(t)
+	g.r.stopTimeout = 50 * time.Millisecond
+	g.backend.hangStop = true
+	rec := Record{RunID: "r-0000000000000001", State: Running, Job: testJob(), Created: time.Now().UTC()}
+	if err := g.r.store.Put(rec); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- g.r.Reconcile(context.Background()) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Reconcile: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Reconcile waited on a Stop that never returns")
+	}
+	if !strings.Contains(g.logs.String(), "did not finish stopping the run within 50ms") {
+		t.Errorf("the overrun is not logged:\n%s", g.logs)
+	}
+	g.backend.mu.Lock()
+	g.backend.hangStop = false
+	g.backend.mu.Unlock()
+	g.waitFor(rec.RunID, tornDown)
+}

@@ -130,6 +130,8 @@ type fakeBackend struct {
 	// staging root's group, so Stop fails as the helper's does when a job
 	// has taken either away.
 	stagingRoot, workspaceRoot string
+	// hangStop makes Stop wait until its context ends, as a stuck helper would.
+	hangStop bool
 }
 
 func (f *fakeBackend) Create(ctx context.Context, r helper.CreateRequest) (helper.CreateResponse, error) {
@@ -168,6 +170,11 @@ func (f *fakeBackend) Stop(ctx context.Context, runID string) error {
 	defer f.mu.Unlock()
 	f.stops = append(f.stops, runID)
 	f.events = append(f.events, "stop")
+	if f.hangStop {
+		f.mu.Unlock()
+		<-ctx.Done()
+		f.mu.Lock()
+	}
 	if ctx.Err() != nil {
 		return ctx.Err() // as the real client fails on a cancelled context
 	}
