@@ -19,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -78,6 +79,9 @@ type fakeBackend struct {
 	status    helper.StatusResponse
 	creates   []string
 	createErr error
+	// createDetail is the client-safe reason the helper gives with createErr.
+	createDetail string
+	stopErr      error
 }
 
 func (f *fakeBackend) Create(ctx context.Context, r helper.CreateRequest) (helper.CreateResponse, error) {
@@ -85,12 +89,16 @@ func (f *fakeBackend) Create(ctx context.Context, r helper.CreateRequest) (helpe
 	defer f.mu.Unlock()
 	f.creates = append(f.creates, r.RunID)
 	if f.createErr != nil {
-		return helper.CreateResponse{Error: f.createErr.Error()}, f.createErr
+		return helper.CreateResponse{Error: f.createErr.Error(), Detail: f.createDetail}, f.createErr
 	}
 	return helper.CreateResponse{PodIP: "10.78.0.10"}, nil
 }
 
-func (f *fakeBackend) Stop(ctx context.Context, runID string) error { return nil }
+func (f *fakeBackend) Stop(ctx context.Context, runID string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.stopErr
+}
 
 func (f *fakeBackend) Status(ctx context.Context, runID string) (helper.StatusResponse, error) {
 	f.mu.Lock()
@@ -1141,7 +1149,7 @@ func TestLoadRefusesExposedOrMissingSecrets(t *testing.T) {
 	}{
 		{"readable SSH key", func() error { return os.Chmod(key, 0o644) }, func() error { return os.Chmod(key, 0o600) }, []string{key, "0600"}},
 		{"readable tailcat key", func() error { return os.Chmod(tailcatKey, 0o640) }, func() error { return os.Chmod(tailcatKey, 0o600) }, []string{tailcatKey, "0600"}},
-		{"missing tailcat key", func() error { return os.Rename(tailcatKey, tailcatKey+".away") }, func() error { return os.Rename(tailcatKey+".away", tailcatKey) }, []string{tailcatKey, "allmyram client-key"}},
+		{"missing tailcat key", func() error { return os.Rename(tailcatKey, tailcatKey+".away") }, func() error { return os.Rename(tailcatKey+".away", tailcatKey) }, []string{tailcatKey, "allmyram client-key --config " + g.configPath}},
 	} {
 		if err := tc.spoil(); err != nil {
 			t.Fatal(err)
@@ -1300,7 +1308,7 @@ func TestEndingsWithoutAJobStatus(t *testing.T) {
 		setup func(g *rig)
 		want  string
 	}{
-		"start failed": {func(g *rig) { g.backend.createErr = fmt.Errorf("boom") }, "failed to start"},
+		"start failed": {func(g *rig) { g.backend.createErr = fmt.Errorf("boom") }, "failed to start on runner \"smaug\": the helper could not create the sandbox"},
 		"sandbox lost": {func(g *rig) {
 			g.backend.setStatus(helper.StatusResponse{State: helper.StateUnknown, LogPath: g.logPath})
 		}, "without an exit status"},
@@ -1322,6 +1330,44 @@ func TestEndingsWithoutAJobStatus(t *testing.T) {
 	}
 }
 
+// The client's submit is retried with the same idempotency key, so the
+// answer it acts on is the failed run's record: the reason must be there.
+func TestStartFailureReasonReachesTheClient(t *testing.T) {
+	for name, tc := range map[string]struct {
+		setup func(g *rig, j *job.Job)
+		want  string
+	}{
+		"registry refusal": {func(g *rig, j *job.Job) {
+			g.backend.createErr = errors.New(`helper: image "ghcr.io/o/x:1": registry "ghcr.io" is not in this helper's registries list`)
+			g.backend.createDetail = `image "ghcr.io/o/x:1": registry "ghcr.io" is not in this helper's registries list`
+		}, `registry "ghcr.io" is not in this helper's registries list`},
+		"pull failure": {func(g *rig, j *job.Job) {
+			g.backend.createErr = errors.New("failed to pull: not found")
+			g.backend.createDetail = `could not pull image "docker.io/library/nope:1": not found`
+		}, `could not pull image "docker.io/library/nope:1": not found`},
+		"bad workdir": {func(g *rig, j *job.Job) { j.WorkingDir = "nope" }, `working directory "nope" is not a directory in the snapshot`},
+		"oversize snapshot": {func(g *rig, j *job.Job) {
+			g.runnerCfg.MaxWorkspaceBytes = 1
+			g.restart()
+		}, "snapshot is larger than 1 bytes"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newRig(t)
+			dir := workRepo(t, map[string]string{"a.txt": "a\n"})
+			j := testJob()
+			tc.setup(g, &j)
+			var stdout, stderr bytes.Buffer
+			code := g.client(runnerName).Run(context.Background(), RunRequest{Dir: dir, Job: j, Self: os.Args[0]}, &stdout, &stderr)
+			if code != 125 || !strings.Contains(stderr.String(), "failed to start") || !strings.Contains(stderr.String(), tc.want) {
+				t.Errorf("exit %d, stderr %q; want 125 and %q", code, stderr.String(), tc.want)
+			}
+			if strings.Contains(stderr.String(), "details in the runner's log") {
+				t.Errorf("stderr %q points to the runner's log for a reason it could give", stderr.String())
+			}
+		})
+	}
+}
+
 func TestInterruptedPushSubmitsNothing(t *testing.T) {
 	g := newRig(t)
 	dir := workRepo(t, map[string]string{"a.txt": "a\n"})
@@ -1333,5 +1379,291 @@ func TestInterruptedPushSubmitsNothing(t *testing.T) {
 	}
 	if len(g.backend.runIDs()) != 0 || g.dials.Load() != 0 {
 		t.Error("the client submitted after the push failed")
+	}
+}
+
+// The suggested command must work when pasted into a shell.
+func TestMissingTailcatKeyHintQuotesTheConfig(t *testing.T) {
+	for config, want := range map[string]string{
+		"/home/me/.config/allmyram/client.json": "--config /home/me/.config/allmyram/client.json`",
+		"/Users/me/My Config/client.json":       "--config '/Users/me/My Config/client.json'`",
+		"/tmp/it's/client.json":                 `--config '/tmp/it'\''s/client.json'` + "`",
+	} {
+		if got := missingTailcatKey("/k", config).Error(); !strings.Contains(got, want) {
+			t.Errorf("hint %q, want it to contain %q", got, want)
+		}
+	}
+}
+
+// The runner says when a run's sandbox could not be stopped in time to be
+// sure its output was all read; the client passes that on.
+func TestConcludeWarnsOfIncompleteOutput(t *testing.T) {
+	var stderr bytes.Buffer
+	f := &follower{c: &Client{name: runnerName}, runID: "r-0123456789abcdef", stderr: &stderr}
+	code := f.conclude(finalLine{State: runner.Exited, ExitCode: -1, Reason: "TimedOut", OutputMayBeIncomplete: true})
+	if code != ExitTimedOut || !strings.Contains(stderr.String(), "output may be incomplete") {
+		t.Errorf("exit %d, stderr %q; want 124 and a warning that output may be incomplete", code, stderr.String())
+	}
+}
+
+// interruptRun starts a run that follows a running job, with SIGINT and
+// SIGTERM going through NotifyInterrupts as in the binary, and returns the
+// run's exit status channel once the run is being followed.
+func interruptRun(t *testing.T, g *rig, c *Client, stderr *lockedBuffer) <-chan int {
+	t.Helper()
+	dir := workRepo(t, map[string]string{"a.txt": "a\n"})
+	g.writeLog(criLine("stdout", "F", "working"))
+	g.running()
+	intr := NotifyInterrupts()
+	t.Cleanup(intr.Stop)
+	c.AbortWaitOn(intr.Abort)
+	var stdout lockedBuffer
+	code := make(chan int, 1)
+	go func() {
+		code <- c.Run(intr.Cancel, RunRequest{Dir: dir, Job: testJob(), Self: os.Args[0]}, &stdout, stderr)
+	}()
+	deadline := time.Now().Add(10 * time.Second)
+	for !strings.Contains(stdout.String(), "working") {
+		if time.Now().After(deadline) {
+			t.Fatalf("the run never started; stderr %q", stderr.String())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return code
+}
+
+func signalSelf(t *testing.T, sig syscall.Signal) {
+	t.Helper()
+	if err := syscall.Kill(os.Getpid(), sig); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func waitCode(t *testing.T, code <-chan int, within time.Duration) int {
+	t.Helper()
+	select {
+	case c := <-code:
+		return c
+	case <-time.After(within):
+		t.Fatalf("run did not return within %v", within)
+		return 0
+	}
+}
+
+// Ctrl-C (or a harness's SIGTERM) cancels the run, and the client waits for
+// the runner to confirm before exiting 130.
+func TestInterruptCancelsTheRun(t *testing.T) {
+	for name, sig := range map[string]syscall.Signal{"SIGINT": syscall.SIGINT, "SIGTERM": syscall.SIGTERM} {
+		t.Run(name, func(t *testing.T) {
+			g := newRig(t)
+			var stderr lockedBuffer
+			code := interruptRun(t, g, g.client(runnerName), &stderr)
+			signalSelf(t, sig)
+			if c := waitCode(t, code, 10*time.Second); c != ExitCancelled || !strings.Contains(stderr.String(), "was cancelled") {
+				t.Errorf("exit %d, stderr %q; want 130 and the cancellation", c, stderr.String())
+			}
+			ids := g.backend.runIDs()
+			out, err := g.client(runnerName).call(context.Background(), "status "+ids[0], nil)
+			if err != nil || !strings.Contains(string(out), `"reason":"Cancelled"`) {
+				t.Errorf("runner status %s, %v; want the run Cancelled", out, err)
+			}
+		})
+	}
+}
+
+// If the runner can't confirm the cancel, the client says so, says how to
+// get back to the run, and exits 126.
+func TestInterruptWithTheRunnerGone(t *testing.T) {
+	g := newRig(t)
+	c := g.client(runnerName)
+	c.cancelTimeout = 2 * time.Second
+	var stderr lockedBuffer
+	code := interruptRun(t, g, c, &stderr)
+	g.stop()
+	g.drop()
+	signalSelf(t, syscall.SIGINT)
+	got := waitCode(t, code, 10*time.Second)
+	if got != ExitRunnerLost || !strings.Contains(stderr.String(), "could not confirm") || !strings.Contains(stderr.String(), "allmyram attach --runner "+runnerName) {
+		t.Errorf("exit %d, stderr %q; want 126, the failure and the attach hint", got, stderr.String())
+	}
+}
+
+// A second interrupt while the cancel waits on the runner exits at once.
+func TestSecondInterruptStopsWaiting(t *testing.T) {
+	g := newRig(t)
+	cancelEntered := make(chan struct{}, 1)
+	g.wrapCommands = func(cmds map[string]sshsrv.Handler) {
+		cmds["cancel"] = func(ctx context.Context, s sshsrv.Session) error {
+			cancelEntered <- struct{}{}
+			<-ctx.Done() // a runner that never answers
+			return ctx.Err()
+		}
+	}
+	g.mu.Lock()
+	r := g.r
+	g.mu.Unlock()
+	g.start(r)
+	var stderr lockedBuffer
+	code := interruptRun(t, g, g.client(runnerName), &stderr)
+	signalSelf(t, syscall.SIGINT)
+	<-cancelEntered
+	signalSelf(t, syscall.SIGINT)
+	got := waitCode(t, code, 5*time.Second)
+	if got != ExitRunnerLost || !strings.Contains(stderr.String(), "stopped waiting") || !strings.Contains(stderr.String(), "allmyram attach --runner "+runnerName) {
+		t.Errorf("exit %d, stderr %q; want 126 and the attach hint", got, stderr.String())
+	}
+}
+
+// holdSubmits makes the rig's runner hold each submit until release is
+// closed (or forever, if it never is), signalling entered as one arrives.
+func holdSubmits(g *rig) (entered chan struct{}, release chan struct{}) {
+	entered, release = make(chan struct{}, 4), make(chan struct{})
+	g.wrapCommands = func(cmds map[string]sshsrv.Handler) {
+		submit := cmds["submit"]
+		cmds["submit"] = func(ctx context.Context, s sshsrv.Session) error {
+			entered <- struct{}{}
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			return submit(ctx, s)
+		}
+	}
+	g.mu.Lock()
+	r := g.r
+	g.mu.Unlock()
+	g.start(r)
+	return entered, release
+}
+
+// startInterruptibleRun starts a run with signals going through
+// NotifyInterrupts, as in the binary.
+func startInterruptibleRun(t *testing.T, g *rig, stderr *lockedBuffer, tweaks ...func(*Client)) <-chan int {
+	t.Helper()
+	dir := workRepo(t, map[string]string{"a.txt": "a\n"})
+	g.writeLog(criLine("stdout", "F", "working"))
+	g.running()
+	intr := NotifyInterrupts()
+	t.Cleanup(intr.Stop)
+	c := g.client(runnerName)
+	c.AbortWaitOn(intr.Abort)
+	for _, tweak := range tweaks {
+		tweak(c)
+	}
+	code := make(chan int, 1)
+	go func() {
+		code <- c.Run(intr.Cancel, RunRequest{Dir: dir, Job: testJob(), Self: os.Args[0]}, io.Discard, stderr)
+	}()
+	return code
+}
+
+// The runner starts a run before it answers the submit (the image pull
+// included), so an interrupt then must still find and cancel that run.
+func TestInterruptDuringSubmitCancelsTheRun(t *testing.T) {
+	g := newRig(t)
+	entered, release := holdSubmits(g)
+	var stderr lockedBuffer
+	code := startInterruptibleRun(t, g, &stderr)
+	<-entered
+	signalSelf(t, syscall.SIGINT)
+	time.Sleep(100 * time.Millisecond) // the client must keep waiting for the reply
+	close(release)
+	if c := waitCode(t, code, 10*time.Second); c != ExitCancelled || !strings.Contains(stderr.String(), "was cancelled") {
+		t.Errorf("exit %d, stderr %q; want 130 and the cancellation", c, stderr.String())
+	}
+	ids := g.backend.runIDs()
+	if len(ids) != 1 {
+		t.Fatalf("runs %v", ids)
+	}
+	out, err := g.client(runnerName).call(context.Background(), "status "+ids[0], nil)
+	if err != nil || !strings.Contains(string(out), `"reason":"Cancelled"`) {
+		t.Errorf("runner status %s, %v; want the run Cancelled", out, err)
+	}
+}
+
+// A second interrupt before the reply ends the wait, and the client says a
+// run may have started, which it can't name.
+func TestSecondInterruptDuringSubmit(t *testing.T) {
+	g := newRig(t)
+	entered, _ := holdSubmits(g)
+	var stderr lockedBuffer
+	code := startInterruptibleRun(t, g, &stderr)
+	<-entered
+	signalSelf(t, syscall.SIGINT)
+	time.Sleep(100 * time.Millisecond)
+	signalSelf(t, syscall.SIGINT)
+	got := waitCode(t, code, 5*time.Second)
+	if got != ExitRunnerLost || !strings.Contains(stderr.String(), "may have started") || strings.Contains(stderr.String(), "context canceled") {
+		t.Errorf("exit %d, stderr %q; want 126 and that a run may have started", got, stderr.String())
+	}
+}
+
+// A cancel that reaches a run which has already ended, but whose sandbox
+// the runner can't stop yet, must not say the run may still be running.
+func TestCancelOfAnEndedRunWhoseTeardownIsPending(t *testing.T) {
+	g := newRig(t)
+	g.backend.mu.Lock()
+	g.backend.stopErr = errors.New("helper: dial unix: connection refused")
+	g.backend.mu.Unlock()
+	dir := workRepo(t, map[string]string{"a.txt": "a\n"})
+	g.writeLog(criLine("stdout", "F", "done"))
+	g.exited(0)
+	c := g.client(runnerName)
+	if code := c.Run(context.Background(), RunRequest{Dir: dir, Job: testJob(), Self: os.Args[0]}, io.Discard, io.Discard); code != 0 {
+		t.Fatalf("run exited %d", code)
+	}
+	var stderr bytes.Buffer
+	f := &follower{c: c, runID: g.backend.runIDs()[0], stderr: &stderr}
+	code := f.cancelRun()
+	if code != ExitRunnerLost || !strings.Contains(stderr.String(), "has already ended") || strings.Contains(stderr.String(), "may still be running") {
+		t.Errorf("exit %d, stderr %q; want 126 and that the run ended but its sandbox is not stopped", code, stderr.String())
+	}
+}
+
+// The notice about waiting for the submit belongs to the submit: an
+// interrupt once the run is being followed must not print it.
+func TestInterruptWhileFollowingSaysNothingOfTheSubmit(t *testing.T) {
+	g := newRig(t)
+	var stderr lockedBuffer
+	code := interruptRun(t, g, g.client(runnerName), &stderr)
+	signalSelf(t, syscall.SIGINT)
+	waitCode(t, code, 10*time.Second)
+	if strings.Contains(stderr.String(), "answer the submit") {
+		t.Errorf("stderr %q mentions the submit, which had long been answered", stderr.String())
+	}
+}
+
+// When the runner's last answer to the interrupted submit was a refusal,
+// no run is going: say what the runner said, not that a run may have
+// started. Here the second interrupt comes while the client waits to try
+// the refused submit again.
+func TestInterruptedSubmitThatWasRefused(t *testing.T) {
+	g := newRig(t)
+	entered, release := make(chan struct{}, 4), make(chan struct{})
+	refused := make(chan struct{})
+	g.wrapCommands = func(cmds map[string]sshsrv.Handler) {
+		cmds["submit"] = func(ctx context.Context, s sshsrv.Session) error {
+			entered <- struct{}{}
+			<-release
+			defer close(refused)
+			return errors.New("egress self-check has not passed")
+		}
+	}
+	g.mu.Lock()
+	r := g.r
+	g.mu.Unlock()
+	g.start(r)
+	var stderr lockedBuffer
+	code := startInterruptibleRun(t, g, &stderr, func(c *Client) { c.retryMin = 5 * time.Second })
+	<-entered
+	signalSelf(t, syscall.SIGINT)
+	close(release)
+	<-refused
+	time.Sleep(200 * time.Millisecond) // the refusal reaches the client, which waits to retry
+	signalSelf(t, syscall.SIGINT)
+	got := waitCode(t, code, 4*time.Second)
+	if got != ExitFailed || !strings.Contains(stderr.String(), "refused") || !strings.Contains(stderr.String(), "egress self-check has not passed") || strings.Contains(stderr.String(), "may have started") {
+		t.Errorf("exit %d, stderr %q; want 125 and the runner's refusal", got, stderr.String())
 	}
 }

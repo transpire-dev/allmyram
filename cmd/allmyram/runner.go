@@ -94,7 +94,7 @@ func serveRunner(ctx context.Context, configPath string, proxyLog io.Writer) err
 			if err != nil {
 				return selfcheck.Report{}, err
 			}
-			return selfcheck.Run(ctx, backend, cfg.StagingRoot, gw.String(), cfg.EgressCheckTailnetPeer)
+			return selfcheck.Run(ctx, backend, r, cfg.StagingRoot, gw.String(), cfg.EgressCheckTailnetPeer)
 		}
 		watchEgress(ctx, r, slog.Default(), func(ctx context.Context) (selfcheck.Report, error) {
 			return retryWhileHelperDown(ctx, check, helperDownInterval, helperDownLimit)

@@ -47,7 +47,9 @@
 # and reconciles them on start).
 #
 # What it changes: apt packages (containerd, containernetworking-plugins,
-# nftables, acl, zstd, git); users allmyram-helper and allmyram-runner;
+# nftables, acl, zstd, git); users allmyram-helper and allmyram-runner, and
+# group allmyram-stage, which the two share (allmyram-helper, the helper's
+# own group, is containerd's socket group and root-equivalent);
 # /etc/containerd/config.toml (first original kept as
 # config.toml.before-allmyram-install); /etc/cni/net.d/05-allmyram-egress.conflist;
 # /usr/local/bin/{allmyram,allmyram-helper,runsc,containerd-shim-runsc-v1,gvisor-bin/};
@@ -68,7 +70,7 @@
 #   rm -r /etc/allmyram /var/lib/allmyram
 #   rm -r /usr/local/bin/{allmyram,allmyram-helper,runsc,containerd-shim-runsc-v1,gvisor-bin}
 #   userdel allmyram-runner; userdel allmyram-helper   (keep the group if a
-#   developer still uses it: deploy/linux/dev-host.sh)
+#   developer still uses it: deploy/linux/dev-host.sh); groupdel allmyram-stage
 set -euo pipefail
 
 die() { echo "install.sh: $*" >&2; exit 1; }
@@ -132,6 +134,30 @@ for f in "$ca_pub" "$cert_in" "$key_in" "$registries_in"; do
   [[ -z $f || -f $f ]] || die "$f does not exist"
 done
 [[ -z $key_in || -f $key_in.pub ]] || die "--host-key $key_in needs its public half beside it, $key_in.pub"
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+# key_identity FILE prints the key type and key of private key FILE's public
+# half, as ssh-keygen derives it, so a comment or a different serialisation
+# of the same key compares equal. ssh-keygen refuses a private key file that
+# others may read, so it reads a 0600 copy.
+key_identity() {
+  install -m 0600 "$1" "$tmp/key-copy" &&
+    ssh-keygen -y -P '' -f "$tmp/key-copy" | awk '{print $1, $2}'
+  local rc=$?
+  rm -f "$tmp/key-copy"
+  return $rc
+}
+if [[ -n $key_in ]]; then
+  command -v ssh-keygen >/dev/null || die "--host-key needs ssh-keygen (apt install openssh-client) to check the key"
+  # Read once into private copies: what is checked is what gets installed,
+  # even if the files given change while the script runs.
+  install -m 0600 "$key_in" "$tmp/host-key-in"
+  install -m 0600 "$key_in.pub" "$tmp/host-key-in.pub"
+  key_in_id=$(key_identity "$tmp/host-key-in") && [[ -n $key_in_id ]] ||
+    die "--host-key $key_in: ssh-keygen could not read it; it must be an unencrypted OpenSSH private key"
+  [[ $(awk '{print $1, $2; exit}' "$tmp/host-key-in.pub") == "$key_in_id" ]] ||
+    die "--host-key $key_in: $key_in.pub is not its public half (the certificate must be signed for the key the runner holds)"
+fi
 registries_list() {
   local line out=() re='^[A-Za-z0-9.-]+(:[0-9]+)?$'
   while IFS= read -r line || [[ -n $line ]]; do
@@ -160,6 +186,14 @@ getent passwd allmyram-helper >/dev/null ||
 getent group allmyram-runner >/dev/null || groupadd --system allmyram-runner
 getent passwd allmyram-runner >/dev/null ||
   useradd --system -g allmyram-runner --home-dir "$lib/runner" --no-create-home --shell /usr/sbin/nologin allmyram-runner
+# The runner and the helper share staging through allmyram-stage; each unit
+# adds it with SupplementaryGroups=. allmyram-helper is containerd's socket
+# group, root-equivalent, so the runner must never be in it; an earlier
+# install's unit put it there, and this takes it out of the group file too.
+getent group allmyram-stage >/dev/null || groupadd --system allmyram-stage
+if [[ " $(id -nG allmyram-runner) " == *" allmyram-helper "* ]]; then
+  gpasswd -d allmyram-runner allmyram-helper
+fi
 helper_gid=$(getent group allmyram-helper | cut -d: -f3)
 runner_uid=$(id -u allmyram-runner)
 runner_gid=$(id -g allmyram-runner)
@@ -172,8 +206,16 @@ echo "== directories"
 # between them with rename(2), which fails with EXDEV across mounts.
 install -d -o root -g root -m 0755 "$lib" "$etc"
 install -d -o allmyram-runner -g allmyram-runner -m 0700 "$lib/runner" "$lib/runner/state" "$lib/runner/repos"
-install -d -o allmyram-runner -g allmyram-helper -m 2770 "$lib/staging"
+install -d -o allmyram-runner -g allmyram-stage -m 2770 "$lib/staging"
 install -d -o allmyram-helper -g allmyram-helper -m 0755 "$lib/helper" "$lib/helper/workspaces" "$lib/helper/logs"
+# An earlier install gave staging and the run workspaces the group
+# allmyram-helper. install -d resets staging itself; a run's directory in
+# staging or in helper/workspaces moves to allmyram-stage here (find -type d
+# never matches a symlink, so nothing is followed).
+chgrp allmyram-stage "$lib/staging"
+chmod 2770 "$lib/staging"
+find "$lib/staging" "$lib/helper/workspaces" -mindepth 1 -maxdepth 1 -type d -group allmyram-helper \
+  -exec chgrp allmyram-stage {} + -exec chmod g+s {} +
 # containerd writes the CRI logs as root; the default ACL keeps them readable
 # by the helper and the runner.
 setfacl -m u:allmyram-runner:rX \
@@ -181,8 +223,6 @@ setfacl -m u:allmyram-runner:rX \
 
 echo "== binaries"
 install -o root -g root -m 0755 "$bin_dir/allmyram" "$bin_dir/allmyram-helper" /usr/local/bin/
-tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
 # Copied first, so the file checked is the file unpacked.
 cp "$bin_dir/gvisor.tar.zstd" "$tmp/gvisor.tar.zstd"
 echo "$gvisor_sha512  $tmp/gvisor.tar.zstd" | sha512sum -c --quiet - || die "gvisor.tar.zstd does not match the pinned sha512"
@@ -253,13 +293,19 @@ mv -f "$etc/helper.json.new" "$etc/helper.json"
 
 # Runner identity. The host key is readable only by allmyram-runner.
 if [[ -n $key_in ]]; then
-  # A certificate names one key; a different key makes the stored one useless.
-  if [[ -f $host_key ]] && ! cmp -s "$key_in" "$host_key" && [[ -z $cert_in && -f $host_cert ]]; then
-    rm -f "$host_cert"
-    echo "the host key changed: removed the old host certificate; sign the new key"
+  # A certificate names one key; a different key makes the stored one
+  # useless. The same key with a new comment or layout keeps it.
+  if [[ -f $host_key && -z $cert_in && -f $host_cert ]]; then
+    if ! old_id=$(key_identity "$host_key"); then
+      rm -f "$host_cert"
+      echo "could not read the old host key to compare: removed the old host certificate; sign the new key"
+    elif [[ $old_id != "$key_in_id" ]]; then
+      rm -f "$host_cert"
+      echo "the host key changed: removed the old host certificate; sign the new key"
+    fi
   fi
-  install -o root -g allmyram-runner -m 0640 "$key_in" "$host_key"
-  install -o root -g root -m 0644 "$key_in.pub" "$host_key.pub"
+  install -o root -g allmyram-runner -m 0640 "$tmp/host-key-in" "$host_key"
+  install -o root -g root -m 0644 "$tmp/host-key-in.pub" "$host_key.pub"
 elif [[ ! -f $host_key ]]; then
   /usr/local/bin/allmyram keygen --out "$host_key" >/dev/null
 fi
@@ -286,6 +332,7 @@ if [[ $runner_ready == yes ]]; then
   "state_dir": "$lib/runner/state",
   "repo_dir": "$lib/runner/repos",
   "staging_root": "$lib/staging",
+  "workspace_root": "$lib/helper/workspaces",
   "helper_socket": "$helper_socket",
   "egress_check_tailnet_peer": "$(cat "$etc/tailnet-peer")",
   "allowed": [$allowed_json],
@@ -327,17 +374,22 @@ if [[ $runner_ready == yes ]]; then
   [[ $invocation =~ ^[0-9a-f]{32}$ ]] || die "allmyram-runner has no invocation ID after its start ($invocation)"
   runner_log() { journalctl "_SYSTEMD_INVOCATION_ID=$invocation" --no-pager -o cat; }
   echo "waiting up to 5 minutes for the runner's egress self-check (it pulls a probe image the first time)"
-  # The summary line ("egress self-check" with passed=true or passed=false)
-  # and "egress self-check could not run" all end the wait. The journal is
-  # captured whole, not piped to grep -q: under pipefail, grep -q exiting at
-  # the first match makes journalctl fail with SIGPIPE.
+  # Only the summary line or "egress self-check could not run" ends the
+  # wait, matched as the line's message: the runner logs through Go's
+  # default slog handler, "YYYY/MM/DD hh:mm:ss LEVEL message key=value...",
+  # which quotes any value holding a newline. So a client's string, which
+  # only ever appears as a value, can't pass for the verdict, and neither
+  # can a refusal logging err="egress self-check has not passed". The
+  # journal is captured whole, not piped to grep: under pipefail, grep -q
+  # exiting at the first match makes journalctl fail with SIGPIPE.
+  line_start='^[0-9]{4}/[0-9]{2}/[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} (INFO|ERROR) egress self-check'
   self_check="did not report within 5 minutes"
   for _ in $(seq 300); do
     log=$(runner_log)
-    if [[ $log =~ egress\ self-check\"?\ passed=true ]]; then
+    if grep -Eq "$line_start passed=true( |\$)" <<<"$log"; then
       self_check=passed
       break
-    elif [[ $log == *"egress self-check"* ]]; then
+    elif grep -Eq "$line_start (passed=false( |\$)|could not run)" <<<"$log"; then
       self_check=failed
       break
     fi
@@ -367,6 +419,21 @@ echo "== status"
 for u in allmyram-egress allmyram-helper allmyram-runner; do
   printf '%-16s %s\n' "$u" "$(systemctl is-active "$u" || true)"
 done
+# The runner in allmyram-helper (containerd's socket group) would hold root
+# through containerd. Checked in the group file and in the running process.
+runner_pid=$(systemctl show -p MainPID --value allmyram-runner)
+in_helper_group() {
+  [[ " $(id -nG allmyram-runner) " == *" allmyram-helper "* ]] && return 0
+  [[ $runner_pid =~ ^[1-9][0-9]*$ ]] &&
+    awk -v g="$helper_gid" '/^Groups:/ { for (i = 2; i <= NF; i++) if ($i == g) found = 1 } END { exit !found }' "/proc/$runner_pid/status"
+}
+if in_helper_group; then
+  die "allmyram-runner is in group allmyram-helper, containerd's socket group, which is root-equivalent; remove it (gpasswd -d allmyram-runner allmyram-helper, and any SupplementaryGroups= naming it) and rerun"
+fi
+other_members=$(getent group allmyram-helper | cut -d: -f4)
+if [[ -n $other_members ]]; then
+  echo "note: group allmyram-helper (containerd's socket, root-equivalent) also has: $other_members" >&2
+fi
 ps -eo user:20,comm | grep allmyram || true
 echo "egress self-check: $self_check"
 if [[ $runner_ready != yes ]]; then

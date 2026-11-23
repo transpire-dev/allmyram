@@ -130,6 +130,9 @@ type server struct {
 	creating map[string]map[*int]context.CancelFunc
 	// registries is the set of registries images may come from.
 	registries map[string]bool
+	// peakWarned holds the runs whose missing memory.peak has been logged,
+	// so a run polled every second logs it once. Guarded by mu.
+	peakWarned map[string]bool
 	// testHookCreateRegistered, if set, runs once a Create has registered
 	// itself as in progress. Tests use it to land a Stop at that point.
 	testHookCreateRegistered func(runID string)
@@ -205,6 +208,7 @@ func newServer(cfg ServerConfig, api criAPI) *server {
 		writeTimeout:  responseWriteTimeout,
 		runs:          map[string]*runLock{},
 		creating:      map[string]map[*int]context.CancelFunc{},
+		peakWarned:    map[string]bool{},
 	}
 	if s.log == nil {
 		s.log = slog.Default()
@@ -409,7 +413,12 @@ func (s *server) create(ctx context.Context, r CreateRequest) CreateResponse {
 	ip, err := s.doCreate(ctx, r)
 	if err != nil {
 		s.log.Warn("create failed", "run_id", r.RunID, "err", err)
-		return CreateResponse{Error: err.Error()}
+		resp := CreateResponse{Error: err.Error()}
+		var ref *refusal
+		if errors.As(err, &ref) {
+			resp.Detail = ref.detail
+		}
+		return resp
 	}
 	s.log.Info("created", "run_id", r.RunID, "pod_ip", ip)
 	return CreateResponse{PodIP: ip}
@@ -429,7 +438,7 @@ func (s *server) doCreate(ctx context.Context, r CreateRequest) (ip string, err 
 	}
 
 	if err := r.Job.Validate(); err != nil {
-		return "", err
+		return "", refuse(err.Error(), err)
 	}
 	images := []string{r.Job.Image}
 	for _, svc := range r.Job.Services {
@@ -437,7 +446,7 @@ func (s *server) doCreate(ctx context.Context, r CreateRequest) (ip string, err 
 	}
 	for _, ref := range images {
 		if err := checkRegistry(ref, s.registries); err != nil {
-			return "", err
+			return "", refuse(fmt.Sprintf("image %q is from registry %q, which this runner does not allow", ref, imageRegistry(ref)), err)
 		}
 	}
 
@@ -445,7 +454,10 @@ func (s *server) doCreate(ctx context.Context, r CreateRequest) (ip string, err 
 	// taken: a slow pull holds up nothing but this Create.
 	for _, ref := range images {
 		if err := s.cri.EnsureImage(ctx, ref); err != nil {
-			return "", err
+			if ctx.Err() != nil {
+				return "", err // cancelled: nobody is waiting for a reason
+			}
+			return "", pullFailure(ref, err)
 		}
 	}
 
@@ -499,14 +511,70 @@ func (s *server) doCreate(ctx context.Context, r CreateRequest) (ip string, err 
 	undo = append(undo, func(cctx context.Context) error { return s.removePods(cctx, r.RunID) })
 	podID, err := s.cri.RunPod(ctx, spec.Sandbox, RuntimeHandler)
 	if err != nil {
-		return "", err
+		if ctx.Err() != nil {
+			return "", err
+		}
+		return "", startFailure(err)
 	}
 	for _, ctr := range append(spec.Services, spec.Main) {
 		if _, err := s.cri.StartContainer(ctx, podID, ctr, spec.Sandbox); err != nil {
-			return "", err
+			if ctx.Err() != nil {
+				return "", err
+			}
+			return "", startFailure(err)
 		}
 	}
 	return s.cri.PodIP(ctx, podID)
+}
+
+// refusal is a Create failure whose reason the client may see: detail says
+// what went wrong without naming anything on the host.
+type refusal struct {
+	detail string
+	err    error
+}
+
+func (e *refusal) Error() string { return e.err.Error() }
+func (e *refusal) Unwrap() error { return e.err }
+
+func refuse(detail string, err error) error { return &refusal{detail: detail, err: err} }
+
+// The client sees a fixed sentence per failure class, never containerd's or
+// runsc's own text, which names host paths in more forms than any filter
+// would catch. The raw error still reaches the runner's log.
+
+// startFailure is a refusal for a sandbox or container that would not start.
+func startFailure(err error) error {
+	return refuse("the job's sandbox failed to start (details in the runner's log)", err)
+}
+
+// pullFailure is a refusal for an image that could not be pulled. It adds
+// the registry's short reason ("not found", "unauthorized") when the error
+// ends with one that names nothing on the host.
+func pullFailure(ref string, err error) error {
+	detail := fmt.Sprintf("could not pull image %q", ref)
+	if reason := shortReason(err.Error()); reason != "" {
+		detail += ": " + reason
+	}
+	return refuse(detail, err)
+}
+
+// shortReason returns the last ": "-separated part of a containerd error if
+// it is a short phrase with no path in it, and "" otherwise.
+func shortReason(msg string) string {
+	parts := strings.Split(msg, ": ")
+	reason := strings.TrimSpace(parts[len(parts)-1])
+	if len(parts) < 2 || reason == "" || len(reason) > 80 {
+		return ""
+	}
+	for _, c := range reason {
+		ok := c == ' ' || c == '_' || c == '-' || c == '\'' ||
+			c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
+		if !ok {
+			return ""
+		}
+	}
+	return reason
 }
 
 // renameNoReplace renames from to to, failing rather than replacing anything
@@ -535,6 +603,9 @@ func (s *server) doStop(ctx context.Context, runID string) error {
 	}
 	s.cancelCreates(runID)
 	defer s.lockRun(runID)()
+	s.mu.Lock()
+	delete(s.peakWarned, runID)
+	s.mu.Unlock()
 	if err := s.removePods(ctx, runID); err != nil {
 		return err
 	}
@@ -614,8 +685,18 @@ func (s *server) doStatus(ctx context.Context, runID string) (StatusResponse, er
 			resp.State = StateUnknown
 		}
 	}
-	if resp.MemoryPeak, err = cgroup.Peak(filepath.Join(s.cfg.CgroupRoot, runID)); err != nil {
-		return StatusResponse{}, err
+	// The peak is a report, not the run's state: a kernel without
+	// memory.peak (before 5.19) must not hide a job's exit.
+	if peak, err := cgroup.Peak(filepath.Join(s.cfg.CgroupRoot, runID)); err == nil {
+		resp.MemoryPeak = peak
+	} else {
+		s.mu.Lock()
+		first := !s.peakWarned[runID]
+		s.peakWarned[runID] = true
+		s.mu.Unlock()
+		if first {
+			s.log.Warn("memory peak unavailable; reporting none", "run_id", runID, "err", err)
+		}
 	}
 	return resp, nil
 }

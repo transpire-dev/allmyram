@@ -17,7 +17,9 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -113,6 +115,11 @@ type Client struct {
 	// closed, so a laptop waking from sleep reconnects instead of waiting on
 	// a connection that is gone.
 	keepaliveEvery, keepaliveTimeout time.Duration
+
+	// abort, when done, stops the wait for a cancel to be confirmed;
+	// cancelTimeout bounds that wait. See AbortWaitOn.
+	abort         context.Context
+	cancelTimeout time.Duration
 }
 
 // Load reads the client config at path and prepares a client for the runner
@@ -139,7 +146,7 @@ func Load(path, name string) (*Client, error) {
 		return nil, err
 	}
 	tailcatKey := orDefault(cfg.TailcatKey, "tailcat.json")
-	if err := checkTailcatKey(tailcatKey); err != nil {
+	if err := checkTailcatKey(tailcatKey, path); err != nil {
 		return nil, err
 	}
 	return &Client{
@@ -147,8 +154,63 @@ func Load(path, name string) (*Client, error) {
 		tailcatKey: tailcatKey,
 		retryMin:   time.Second, retryMax: 30 * time.Second, giveUp: 10 * time.Minute,
 		keepaliveEvery: 15 * time.Second, keepaliveTimeout: 15 * time.Second,
+		abort: context.Background(), cancelTimeout: defaultCancelTimeout,
 	}, nil
 }
+
+// defaultCancelTimeout bounds the wait for a runner to confirm a cancel. The
+// runner itself answers within its stop wait (65s), so this leaves room for
+// connecting.
+const defaultCancelTimeout = 90 * time.Second
+
+// AbortWaitOn makes Run and Attach stop waiting for a cancel to be
+// confirmed once abort is done (a second Ctrl-C; see NotifyInterrupts).
+func (c *Client) AbortWaitOn(abort context.Context) { c.abort = abort }
+
+// Interrupts turns SIGINT and SIGTERM into the two steps of stopping `run`
+// or `attach`. The first ends Cancel: pass it as Run's or Attach's context,
+// and they cancel the run and wait for the runner to confirm. A second ends
+// Abort: pass it to AbortWaitOn, and that wait stops at once.
+type Interrupts struct {
+	Cancel, Abort context.Context
+	stop          func()
+}
+
+// NotifyInterrupts starts catching SIGINT and SIGTERM until Stop.
+func NotifyInterrupts() *Interrupts {
+	sigs := make(chan os.Signal, 2)
+	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM)
+	cancelCtx, cancel := context.WithCancel(context.Background())
+	abortCtx, abort := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		for first := true; ; first = false {
+			select {
+			case <-sigs:
+			case <-done:
+				return
+			}
+			if first {
+				cancel()
+				continue
+			}
+			abort()
+			return
+		}
+	}()
+	var once sync.Once
+	return &Interrupts{Cancel: cancelCtx, Abort: abortCtx, stop: func() {
+		once.Do(func() {
+			signal.Stop(sigs)
+			close(done)
+			cancel()
+			abort()
+		})
+	}}
+}
+
+// Stop stops catching the signals.
+func (i *Interrupts) Stop() { i.stop() }
 
 // LogTailcat sends tailcat's connection log lines (filtered, with keys
 // shortened) to w. Without it they are discarded; errors reach the caller
@@ -217,20 +279,38 @@ func checkPrivate(path, what string) error {
 	return nil
 }
 
-// checkTailcatKey requires the client's tailcat identity to exist and load.
-// transport.Dial would otherwise make a new one, which no runner's allow
-// list holds, and every connection would fail as if the runner were down.
-func checkTailcatKey(path string) error {
-	if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("the client's tailcat identity %s does not exist; run `allmyram client-key` to create it, and add the node key it prints to each runner's allowed list", path)
-	}
-	if err := checkPrivate(path, "the client's tailcat private key"); err != nil {
+// checkTailcatKey requires the client's tailcat identity at path, named by
+// the config at configPath, to exist and load. Only `allmyram client-key`
+// makes one: a new identity is in no runner's allow list, and every
+// connection would fail as if the runner were down.
+func checkTailcatKey(path, configPath string) error {
+	if err := checkPrivate(path, "the client's tailcat private key"); errors.Is(err, fs.ErrNotExist) {
+		return missingTailcatKey(path, configPath)
+	} else if err != nil {
 		return err
 	}
-	if _, err := transport.ClientPublicKey(path); err != nil {
+	if _, err := transport.LoadClientPublicKey(path); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return missingTailcatKey(path, configPath)
+		}
 		return fmt.Errorf("the client's tailcat identity: %w", err)
 	}
 	return nil
+}
+
+func missingTailcatKey(path, configPath string) error {
+	return fmt.Errorf("the client's tailcat identity %s does not exist; run `allmyram client-key --config %s` to create it, and add the node key it prints to each runner's allowed list", path, shellWord(configPath))
+}
+
+var shellSafe = regexp.MustCompile(`^[A-Za-z0-9_@%+=:,./-]+$`)
+
+// shellWord is s as a shell word for a command the user is told to run:
+// bare when it needs no quoting, quoted otherwise.
+func shellWord(s string) string {
+	if shellSafe.MatchString(s) {
+		return s
+	}
+	return shellQuote(s)
 }
 
 func readPublicKey(path string) (ssh.PublicKey, error) {
@@ -313,10 +393,13 @@ const handshakeTimeout = 30 * time.Second
 func (c *Client) connect(ctx context.Context, onReply func()) (*ssh.Client, error) {
 	// Checked on every connect, not only at Load: Dial would quietly make a
 	// new identity if the file had gone, and that fails like a dead runner.
-	if err := checkTailcatKey(c.tailcatKey); err != nil {
+	if err := checkTailcatKey(c.tailcatKey, c.configPath); err != nil {
 		return nil, permanent(err)
 	}
 	conn, err := dialRunner(ctx, c.runner.Address, c.tailcatKey, c.tailcatLog)
+	if errors.Is(err, fs.ErrNotExist) { // the identity went after the check
+		return nil, permanent(missingTailcatKey(c.tailcatKey, c.configPath))
+	}
 	if err != nil {
 		return nil, fmt.Errorf("could not reach runner %q: %w", c.name, err)
 	}
@@ -525,11 +608,26 @@ func (c *Client) Run(ctx context.Context, req RunRequest, stdout, stderr io.Writ
 		return fail(err)
 	}
 	f := &follower{c: c, stdout: stdout, stderr: stderr, offsets: map[string]int64{}}
+	// The runner starts the run (the image pull included) before it
+	// answers, so an interrupt here must not drop the submit: the run would
+	// go on unseen. The submit is bounded only by a second interrupt, and an
+	// interrupted one is then cancelled by its run ID.
+	submitCtx := c.abort
+	stopNotice := context.AfterFunc(ctx, func() {
+		fmt.Fprintf(stderr, "allmyram: interrupted; waiting for runner %q to answer the submit, so the run can be cancelled (interrupt again to stop waiting)\n", c.name)
+	})
 	var runID string
-	err = f.retry(ctx, func() error {
+	var refused error // the last attempt's refusal, if it was refused
+	err = f.retry(submitCtx, func() error {
 		// The same idempotency key every time: a submit whose reply was lost
 		// returns the run it started rather than starting another.
-		out, err := c.call(ctx, "submit", bytes.NewReader(submit))
+		out, err := c.call(submitCtx, "submit", bytes.NewReader(submit))
+		var r refusalError
+		if errors.As(err, &r) {
+			refused = err
+		} else {
+			refused = nil // only the last answer counts
+		}
 		if err != nil {
 			return err
 		}
@@ -543,10 +641,23 @@ func (c *Client) Run(ctx context.Context, req RunRequest, stdout, stderr io.Writ
 		f.heardNow()
 		return nil
 	})
+	stopNotice() // the notice is about the submit, which is over
+	if err != nil && ctx.Err() != nil && !isPermanent(err) && refused != nil {
+		// The runner answered with a refusal, so no run is going.
+		fmt.Fprintf(stderr, "allmyram: interrupted; runner %q refused the run: %v\n", c.name, refused)
+		return ExitFailed
+	}
+	if err != nil && ctx.Err() != nil && !isPermanent(err) {
+		fmt.Fprintf(stderr, "allmyram: interrupted before runner %q answered the submit, so a run may have started there that this client can't name or cancel; it stops at its time limit, and the runner's log names it (journalctl -u allmyram-runner)\n", c.name)
+		return ExitRunnerLost
+	}
 	if err != nil {
 		return f.failed(err)
 	}
 	f.runID = runID
+	if ctx.Err() != nil {
+		return f.cancelRun()
+	}
 	return f.follow(ctx)
 }
 
@@ -748,7 +859,11 @@ type finalLine struct {
 	State           runner.State `json:"state"`
 	ExitCode        int          `json:"exit_code"`
 	Reason          string       `json:"reason"`
+	Detail          string       `json:"detail"` // why a StartFailed run did not start
 	OutputTruncated bool         `json:"output_truncated"`
+	// OutputMayBeIncomplete: the runner could not stop the run's sandbox in
+	// time to be sure it had sent all of the output.
+	OutputMayBeIncomplete bool `json:"output_may_be_incomplete"`
 }
 
 // follow attaches to the run, reattaching after disconnects, until the run
@@ -767,11 +882,48 @@ func (f *follower) follow(ctx context.Context) int {
 		return f.conclude(final)
 	}
 	if ctx.Err() != nil {
-		fmt.Fprintf(f.stderr, "allmyram: stopped following run %s; it keeps running on runner %q. Reattach with: allmyram attach --runner %s %s (or stop it with allmyram cancel)\n",
-			f.runID, f.c.name, f.c.name, f.runID)
-		return ExitFailed
+		return f.cancelRun()
 	}
 	return f.failed(err)
+}
+
+// cancelRun cancels the run after an interrupt and waits, up to the
+// client's cancel timeout or a second interrupt, for the runner to confirm.
+// Confirmed, it reports how the run ended (130 when the cancel ended it);
+// otherwise it says the run may still be running, how to get back to it,
+// and returns ExitRunnerLost.
+func (f *follower) cancelRun() int {
+	fmt.Fprintf(f.stderr, "allmyram: interrupted; cancelling run %s on runner %q (interrupt again to stop waiting)\n", f.runID, f.c.name)
+	ctx, cancel := context.WithTimeout(f.c.abort, f.c.cancelTimeout)
+	defer cancel()
+	err := f.c.Cancel(ctx, f.runID)
+	if err == nil {
+		// The run has ended: by this cancel, or on its own just before.
+		var final finalLine
+		if out, serr := f.c.call(ctx, "status "+f.runID, nil); serr == nil && json.Unmarshal(out, &final) == nil && final.Reason != "" {
+			return f.conclude(final)
+		}
+		fmt.Fprintf(f.stderr, "allmyram: run %s was cancelled\n", f.runID)
+		return ExitCancelled
+	}
+	// A run that has ended but whose sandbox the runner can't stop yet:
+	// nothing of the job runs on, but the runner still has work to do.
+	var st struct {
+		State  runner.State `json:"state"`
+		Reason string       `json:"reason"`
+	}
+	if out, serr := f.c.call(ctx, "status "+f.runID, nil); serr == nil && json.Unmarshal(out, &st) == nil &&
+		(st.State == runner.Exited || st.State == runner.Stopped) {
+		fmt.Fprintf(f.stderr, "allmyram: run %s has already ended (%s), but runner %q could not stop its sandbox yet and keeps trying (%v)\n", f.runID, st.Reason, f.c.name, err)
+		return ExitRunnerLost
+	}
+	hint := fmt.Sprintf("it may still be running. Reattach with: allmyram attach --runner %s %s (or stop it with allmyram cancel)", f.c.name, f.runID)
+	if f.c.abort.Err() != nil {
+		fmt.Fprintf(f.stderr, "allmyram: stopped waiting for runner %q to confirm that run %s is cancelled; %s\n", f.c.name, f.runID, hint)
+	} else {
+		fmt.Fprintf(f.stderr, "allmyram: could not confirm that run %s on runner %q was cancelled (%v); %s\n", f.runID, f.c.name, err, hint)
+	}
+	return ExitRunnerLost
 }
 
 // attachOnce attaches from the current offsets and prints frames until the
@@ -869,6 +1021,9 @@ func (f *follower) conclude(final finalLine) int {
 	if final.OutputTruncated {
 		fmt.Fprintf(f.stderr, "allmyram: warning: run %s's output ended mid-line; that unfinished last line was not delivered\n", f.runID)
 	}
+	if final.OutputMayBeIncomplete {
+		fmt.Fprintf(f.stderr, "allmyram: warning: runner %q could not stop run %s's sandbox, so its output may be incomplete; the runner keeps trying to stop it\n", f.c.name, f.runID)
+	}
 	ownExit := final.State == runner.Exited && (final.Reason == "Completed" || final.Reason == "Error" || final.Reason == "OOMKilled")
 	switch {
 	case ownExit && final.ExitCode >= 0 && final.ExitCode <= 255:
@@ -893,6 +1048,8 @@ func (f *follower) conclude(final finalLine) int {
 	case final.Reason == "Cancelled":
 		fmt.Fprintf(f.stderr, "allmyram: run %s was cancelled\n", f.runID)
 		return ExitCancelled
+	case final.Reason == "StartFailed" && final.Detail != "":
+		fmt.Fprintf(f.stderr, "allmyram: run %s failed to start on runner %q: %s\n", f.runID, f.c.name, final.Detail)
 	case final.Reason == "StartFailed":
 		fmt.Fprintf(f.stderr, "allmyram: run %s failed to start on runner %q (details in the runner's log)\n", f.runID, f.c.name)
 	default:

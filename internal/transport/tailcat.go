@@ -198,9 +198,19 @@ func ClientPublicKey(clientKeyPath string) (key.NodePublic, error) {
 	return k.Public(), nil
 }
 
+// LoadClientPublicKey returns the node public key of the client identity in
+// clientKeyPath, which must exist: it never creates one.
+func LoadClientPublicKey(clientKeyPath string) (key.NodePublic, error) {
+	k, err := loadClientKey(clientKeyPath)
+	if err != nil {
+		return key.NodePublic{}, err
+	}
+	return k.Public(), nil
+}
+
 // Dial connects to the runner at addr as the client identity in clientKeyFile
-// (created if absent) and returns the raw stream to its SSH port. Closing the
-// connection also shuts down the tunnel.
+// (which must exist; ClientPublicKey creates it) and returns the raw stream
+// to its SSH port. Closing the connection also shuts down the tunnel.
 //
 // tailcat's own log lines are discarded when logOut is nil; otherwise the ones
 // filterTailcatLog keeps are written to it. A failed dial is always reported
@@ -209,7 +219,7 @@ func Dial(ctx context.Context, addr tailcat.Addr, clientKeyPath string, logOut i
 	if err := refuseDebugAddr(); err != nil {
 		return nil, err
 	}
-	k, err := loadOrCreateClientKey(clientKeyPath)
+	k, err := loadClientKey(clientKeyPath)
 	if err != nil {
 		return nil, err
 	}
@@ -263,24 +273,34 @@ func loadServerKey(path string) (*serverKeyFile, error) {
 	return &k, nil
 }
 
-func loadOrCreateClientKey(path string) (key.NodePrivate, error) {
+// loadClientKey reads the client identity at path. A missing file satisfies
+// errors.Is(err, fs.ErrNotExist).
+func loadClientKey(path string) (key.NodePrivate, error) {
 	var k clientKeyFile
-	err := readJSON(path, &k)
-	switch {
-	case err == nil:
-		if k.Private.IsZero() {
-			return key.NodePrivate{}, fmt.Errorf("%s holds no key", path)
-		}
-		return k.Private, nil
-	case errors.Is(err, fs.ErrNotExist):
-		k.Private = key.NewNode()
-		if err := writeJSON(path, k); err != nil {
-			return key.NodePrivate{}, err
-		}
-		return k.Private, nil
-	default:
+	if err := readJSON(path, &k); err != nil {
 		return key.NodePrivate{}, err
 	}
+	if k.Private.IsZero() {
+		return key.NodePrivate{}, fmt.Errorf("%s holds no key", path)
+	}
+	return k.Private, nil
+}
+
+func loadOrCreateClientKey(path string) (key.NodePrivate, error) {
+	k, err := loadClientKey(path)
+	if !errors.Is(err, fs.ErrNotExist) {
+		return k, err
+	}
+	k = key.NewNode()
+	err = writeJSON(path, clientKeyFile{Private: k})
+	if errors.Is(err, fs.ErrExist) {
+		// Another process made it first; theirs is the identity.
+		return loadClientKey(path)
+	}
+	if err != nil {
+		return key.NodePrivate{}, err
+	}
+	return k, nil
 }
 
 func readJSON(path string, v any) error {
@@ -301,21 +321,31 @@ func readJSON(path string, v any) error {
 	return nil
 }
 
-// writeJSON creates path with mode 0600, refusing to overwrite an existing file.
+// writeJSON creates path with mode 0600, refusing to overwrite an existing
+// file (the error then satisfies errors.Is(err, fs.ErrExist)). The content
+// is written to a temporary file first and linked into place, so a reader
+// never sees path half written.
 func writeJSON(path string, v any) error {
 	data, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
 		return err
 	}
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".new-*") // created 0600
 	if err != nil {
 		return fmt.Errorf("create %s: %w", path, err)
 	}
-	if _, err := f.Write(data); err != nil {
-		f.Close()
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
 		return fmt.Errorf("write %s: %w", path, err)
 	}
-	return f.Close()
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("write %s: %w", path, err)
+	}
+	if err := os.Link(tmp.Name(), path); err != nil {
+		return fmt.Errorf("create %s: %w", path, err)
+	}
+	return nil
 }
 
 // writeFileAtomic writes data to path with mode 0600 by creating a temporary

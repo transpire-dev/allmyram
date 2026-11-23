@@ -24,6 +24,10 @@ type CreateRequest struct {
 type CreateResponse struct {
 	PodIP string
 	Error string
+	// Detail says why a Create failed in words fit for the client, with no
+	// host paths. It is empty when the reason lies with the host (the
+	// runner then points to its log).
+	Detail string `json:",omitempty"`
 }
 
 // StopRequest asks the helper to tear a run down.
@@ -53,7 +57,7 @@ type StatusResponse struct {
 	State      string // StateRunning, StateExited or StateUnknown
 	ExitCode   int
 	Reason     string // CRI reason, e.g. "Completed", "Error", "OOMKilled"
-	MemoryPeak int64  // the job cgroup's memory.peak, in bytes
+	MemoryPeak int64  // the job cgroup's memory.peak, in bytes; 0 when the kernel has none
 	LogPath    string // the main container's CRI log file
 	Error      string
 }

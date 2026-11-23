@@ -2,10 +2,13 @@ package transport
 
 import (
 	"context"
+	"errors"
+	"io/fs"
 	"net"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"tailscale.com/types/key"
@@ -45,5 +48,44 @@ func TestListenRefusesKeyFileWithoutPresharedKey(t *testing.T) {
 	_, err := Listen(context.Background(), path, someone(), func(net.Conn) {})
 	if err == nil || !strings.Contains(err.Error(), "incomplete") {
 		t.Errorf("err = %v", err)
+	}
+}
+
+// Dial must never make an identity: a new one is in no runner's allow list,
+// and every connection would then fail as if the runner were down.
+func TestDialNeverCreatesClientIdentity(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tailcat.json")
+	if _, err := Dial(context.Background(), "tcx", path, nil); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("Dial err = %v, want one that says the identity does not exist", err)
+	}
+	if _, err := LoadClientPublicKey(path); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("LoadClientPublicKey err = %v, want not-exist", err)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("an identity was created: %v", err)
+	}
+}
+
+// Two `allmyram client-key`s racing to make the identity must agree on one.
+func TestClientPublicKeyConcurrentCreate(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tailcat.json")
+	const n = 16
+	keys := make([]key.NodePublic, n)
+	errs := make([]error, n)
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Go(func() { keys[i], errs[i] = ClientPublicKey(path) })
+	}
+	wg.Wait()
+	for i := range n {
+		if errs[i] != nil {
+			t.Fatalf("call %d: %v", i, errs[i])
+		}
+		if keys[i] != keys[0] {
+			t.Fatalf("call %d got %v, call 0 got %v", i, keys[i], keys[0])
+		}
+	}
+	if k, err := LoadClientPublicKey(path); err != nil || k != keys[0] {
+		t.Errorf("stored identity %v, %v; want %v", k, err, keys[0])
 	}
 }

@@ -22,11 +22,13 @@ type Limits struct {
 
 // Service is a sidecar container (a database, say) that runs beside the job.
 type Service struct {
-	Name         string            `json:"name"`
-	Image        string            `json:"image"`
-	Command      []string          `json:"command,omitempty"`
-	Env          map[string]string `json:"env,omitempty"`
-	ReadyTCPPort int               `json:"ready_tcp_port,omitempty"`
+	Name    string            `json:"name"`
+	Image   string            `json:"image"`
+	Command []string          `json:"command,omitempty"`
+	Env     map[string]string `json:"env,omitempty"`
+	// ReadyTCPPort is reserved for readiness checks, which don't exist yet;
+	// Validate refuses a service that sets it.
+	ReadyTCPPort int `json:"ready_tcp_port,omitempty"`
 }
 
 // Job is everything needed to run one command in a sandbox.
@@ -95,6 +97,11 @@ func (j Job) Validate() error {
 		}
 		if s.ReadyTCPPort < 0 || s.ReadyTCPPort > 65535 {
 			return fmt.Errorf("job: service %q ready_tcp_port %d is out of range", s.Name, s.ReadyTCPPort)
+		}
+		// Nothing waits for the port yet: accepting it would start the job
+		// against a service it was promised was ready.
+		if s.ReadyTCPPort != 0 {
+			return fmt.Errorf("job: service %q sets ready_tcp_port, but runners do not wait for service readiness yet; remove it and have the job wait for the service itself", s.Name)
 		}
 		if err := checkEnv("service "+s.Name, s.Env); err != nil {
 			return err

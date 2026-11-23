@@ -2,12 +2,15 @@ package runner
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
+	"io/fs"
 	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -28,7 +31,7 @@ func (g *testRig) waitStops(n int) {
 	}
 }
 
-func TestFailedStartIsNotEndedUntilStopped(t *testing.T) {
+func TestFailedStartIsRecordedWhileItsStopIsRetried(t *testing.T) {
 	g := newTestRig(t)
 	g.r.stopWait = 100 * time.Millisecond
 	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
@@ -38,12 +41,12 @@ func TestFailedStartIsNotEndedUntilStopped(t *testing.T) {
 	if err == nil || !strings.HasPrefix(err.Error(), "failed to start") {
 		t.Fatalf("err %v", err)
 	}
-	if rec := g.record(id); rec.State != Starting {
-		t.Fatalf("record %+v: a run whose sandbox could not be stopped must not be recorded as ended", rec)
+	if rec := g.record(id); rec.State != Stopped || rec.Reason != "StartFailed" || !rec.TeardownPending {
+		t.Fatalf("record %+v: want StartFailed recorded at once, with its teardown still pending", rec)
 	}
 	g.waitStops(3) // retried
 	g.backend.setStopErr(nil)
-	rec := g.waitFor(id, finished)
+	rec := g.waitFor(id, tornDown)
 	if rec.State != Stopped || rec.Reason != "StartFailed" {
 		t.Errorf("record %+v, want Stopped/StartFailed once Stop works", rec)
 	}
@@ -106,11 +109,11 @@ func TestCancelWhoseStopFails(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "not stopped yet") || strings.Contains(err.Error(), "/run/") {
 		t.Fatalf("Cancel err %v, want a short not-stopped-yet message", err)
 	}
-	if rec := g.record(id); rec.State != Running {
-		t.Fatalf("record %+v: still running until a Stop works", rec)
+	if rec := g.record(id); rec.Reason != "Cancelled" || !rec.TeardownPending {
+		t.Fatalf("record %+v: want Cancelled with its teardown pending until a Stop works", rec)
 	}
 	g.backend.setStopErr(nil)
-	if rec := g.waitFor(id, finished); rec.State != Stopped || rec.Reason != "Cancelled" {
+	if rec := g.waitFor(id, tornDown); rec.State != Stopped || rec.Reason != "Cancelled" {
 		t.Errorf("record %+v, want Stopped/Cancelled once Stop works", rec)
 	}
 }
@@ -136,8 +139,8 @@ func TestRecordFailureAfterCreateStillStops(t *testing.T) {
 	if rec := g.record(id); rec.State != Starting {
 		t.Fatalf("record %+v", rec)
 	}
-	if g.r.RunIDFor(netip.MustParseAddr("10.78.0.10")) != id {
-		t.Error("pod IP not mapped while the sandbox may still exist")
+	if g.r.RunIDFor(netip.MustParseAddr("10.78.0.10")) != "" {
+		t.Error("pod IP still mapped after its sandbox was stopped")
 	}
 	if err := os.Chmod(runs, 0o755); err != nil {
 		t.Fatal(err)
@@ -164,12 +167,681 @@ func TestCloseDuringCreateStillStops(t *testing.T) {
 	if err := <-submitted; err == nil {
 		t.Fatal("Submit succeeded though Create was abandoned")
 	}
-	// Close must not cut short the Stop that follows an abandoned Create.
-	if rec := g.record(id); rec.State != Stopped || rec.Reason != "StartFailed" {
-		t.Errorf("record %+v, want Stopped/StartFailed", rec)
+	// Close must not cut short the Stop that follows an abandoned Create,
+	// and the run ended because the runner stopped, as Reconcile would say.
+	if rec := g.record(id); rec.State != Stopped || rec.Reason != "RunnerRestarted" || rec.TeardownPending {
+		t.Errorf("record %+v, want Stopped/RunnerRestarted and torn down", rec)
 	}
 	events := g.backend.eventLog()
 	if !slices.Equal(events, []string{"create-returned", "stop"}) {
 		t.Errorf("events %v", events)
+	}
+}
+
+func tornDown(rec Record) bool { return finished(rec) && !rec.TeardownPending }
+
+// useWorkspaceRoot makes the rig's helper move workspaces into a workspace
+// root of its own, as the real one does.
+func (g *testRig) useWorkspaceRoot() string {
+	g.t.Helper()
+	root := filepath.Join(filepath.Dir(g.cfg.StagingRoot), "workspaces")
+	if err := os.Mkdir(root, 0o755); err != nil {
+		g.t.Fatal(err)
+	}
+	g.cfg.WorkspaceRoot, g.r.cfg.WorkspaceRoot = root, root
+	g.backend.stagingRoot, g.backend.workspaceRoot = g.cfg.StagingRoot, root
+	return root
+}
+
+// otherGroup returns a group this user is in other than gid, or skips.
+func otherGroup(t *testing.T, gid uint32) int {
+	t.Helper()
+	groups, err := os.Getgroups()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, g := range groups {
+		if uint32(g) != gid {
+			return g
+		}
+	}
+	t.Skip("this user is in only one group, so a job's chgrp can't be imitated")
+	return 0
+}
+
+// A job runs as the runner's user, so it owns its /workspace and can take
+// away the group write the helper needs to move it back to staging. Its
+// exit must still reach the client, and the run must still be torn down.
+func TestJobThatChangesItsWorkspaceStillEnds(t *testing.T) {
+	for name, spoil := range map[string]func(t *testing.T, ws string){
+		"chmod 0755": func(t *testing.T, ws string) {
+			if err := os.Chmod(ws, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		},
+		// The runner, as owner, can't even open it for reading.
+		"chmod 000": func(t *testing.T, ws string) {
+			if err := os.Chmod(ws, 0); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"chgrp": func(t *testing.T, ws string) {
+			fi, err := os.Stat(ws)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chown(ws, -1, otherGroup(t, fi.Sys().(*syscall.Stat_t).Gid)); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSSHRig(t)
+			wsRoot := s.useWorkspaceRoot()
+			repo, snap := s.seed(map[string]string{"a.txt": "a\n"})
+			id, err := s.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
+			if err != nil {
+				t.Fatal(err)
+			}
+			spoil(t, filepath.Join(wsRoot, id))
+			s.backend.setStatus(id, helper.StatusResponse{State: helper.StateExited, ExitCode: 3, Reason: "Error"})
+			if rec := s.waitFor(id, tornDown); rec.State != Exited || rec.ExitCode != 3 {
+				t.Errorf("record %+v, want Exited 3", rec)
+			}
+			out, _, status := s.run("attach "+id, "")
+			if status != 0 || !strings.Contains(out, `"exit_code":3`) {
+				t.Errorf("attach %d %q, want the job's exit code", status, out)
+			}
+			assertEmpty(t, wsRoot)
+			assertEmpty(t, s.cfg.StagingRoot)
+		})
+	}
+}
+
+// readOnlyTree fills dir with a directory a job made read-only, holding a
+// file and a directory with no permissions at all.
+func readOnlyTree(t *testing.T, dir string) {
+	t.Helper()
+	sub := filepath.Join(dir, "sub")
+	if err := os.MkdirAll(filepath.Join(sub, "locked"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sub, "f"), []byte("x"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(sub, "locked"), 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(sub, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { // so the test's own temp dir can go
+		os.Chmod(sub, 0o755)
+		os.Chmod(filepath.Join(sub, "locked"), 0o755)
+	})
+}
+
+func TestReadOnlyWorkspaceIsRemoved(t *testing.T) {
+	g := newTestRig(t)
+	wsRoot := g.useWorkspaceRoot()
+	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
+	id, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
+	if err != nil {
+		t.Fatal(err)
+	}
+	readOnlyTree(t, filepath.Join(wsRoot, id))
+	g.backend.setStatus(id, helper.StatusResponse{State: helper.StateExited, ExitCode: 0, Reason: "Completed"})
+	if rec := g.waitFor(id, tornDown); rec.State != Exited || rec.ExitCode != 0 {
+		t.Errorf("record %+v", rec)
+	}
+	assertEmpty(t, g.cfg.StagingRoot)
+	if strings.Contains(g.logs.String(), "remove staged workspace") {
+		t.Errorf("removal failed:\n%s", g.logs)
+	}
+}
+
+func TestReconcileEndsRunsWhoseJobsChangedTheirWorkspace(t *testing.T) {
+	g := newTestRig(t)
+	wsRoot := g.useWorkspaceRoot()
+	now := time.Now().UTC()
+	running := Record{RunID: "r-0000000000000001", State: Running, Job: testJob(), Created: now}
+	ended := Record{RunID: "r-0000000000000002", State: Exited, Reason: "Completed", Job: testJob(), Created: now, Finished: now}
+	for _, rec := range []Record{running, ended} {
+		if err := g.r.store.Put(rec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The running run's workspace is in the helper's root, chmodded by its
+	// job; the ended run left a read-only tree in staging.
+	ws := filepath.Join(wsRoot, running.RunID)
+	if err := os.Mkdir(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	readOnlyTree(t, ws)
+	leftover := filepath.Join(g.cfg.StagingRoot, ended.RunID)
+	if err := os.Mkdir(leftover, 0o770); err != nil {
+		t.Fatal(err)
+	}
+	readOnlyTree(t, leftover)
+
+	if err := g.r.Reconcile(context.Background()); err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	if rec := g.record(running.RunID); rec.State != Stopped || rec.Reason != "RunnerRestarted" || rec.TeardownPending {
+		t.Errorf("record %+v, want Stopped/RunnerRestarted and torn down", rec)
+	}
+	assertEmpty(t, wsRoot)
+	assertEmpty(t, g.cfg.StagingRoot)
+}
+
+// The client is told how a run ended as soon as the runner knows, even
+// while the helper keeps refusing to tear the sandbox down; the runner
+// keeps trying and keeps saying so.
+func TestExitIsRecordedWhileTeardownFails(t *testing.T) {
+	g := newTestRig(t)
+	g.r.teardownReminder = 60 * time.Millisecond
+	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
+	id, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.backend.setStopErr(errHelperDown)
+	g.backend.setStatus(id, helper.StatusResponse{State: helper.StateExited, ExitCode: 3, Reason: "Error"})
+	rec := g.waitFor(id, finished)
+	if rec.State != Exited || rec.ExitCode != 3 || !rec.TeardownPending {
+		t.Fatalf("record %+v, want Exited 3 with its teardown pending", rec)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for !strings.Contains(g.logs.String(), "still not stopped") {
+		if time.Now().After(deadline) {
+			t.Fatalf("no reminder that the teardown keeps failing:\n%s", g.logs)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	g.backend.setStopErr(nil)
+	g.waitFor(id, tornDown)
+	logs := g.logs.String()
+	stops, reminders := len(g.backend.stopped()), strings.Count(logs, "still not stopped")
+	if strings.Count(logs, "could not end run") != 1 || reminders >= stops-1 {
+		t.Errorf("%d Stop attempts logged as 1 failure and %d reminders; want one failure and rate-limited reminders:\n%s", stops, reminders, logs)
+	}
+	if !strings.Contains(logs, "ended run after retrying") {
+		t.Errorf("recovery not logged:\n%s", logs)
+	}
+}
+
+// A run Reconcile can't stop is recorded as ended by the restart, and the
+// runner starts anyway and keeps trying to stop it.
+func TestReconcileCarriesOnWhenStopFails(t *testing.T) {
+	g := newTestRig(t)
+	rec := Record{RunID: "r-0000000000000001", State: Running, Job: testJob(), Created: time.Now().UTC()}
+	if err := g.r.store.Put(rec); err != nil {
+		t.Fatal(err)
+	}
+	g.backend.setStopErr(errHelperDown)
+	if err := g.r.Reconcile(context.Background()); err != nil {
+		t.Fatalf("Reconcile refused to start over a run it could not stop: %v", err)
+	}
+	got := g.record(rec.RunID)
+	if got.State != Stopped || got.Reason != "RunnerRestarted" || !got.TeardownPending {
+		t.Errorf("record %+v, want Stopped/RunnerRestarted with its teardown pending", got)
+	}
+	if !strings.Contains(g.logs.String(), "could not stop run left from before the restart") {
+		t.Errorf("failure not logged:\n%s", g.logs)
+	}
+	g.backend.setStopErr(nil)
+	g.waitFor(rec.RunID, tornDown)
+}
+
+// Leftover files never keep the runner from starting.
+func TestReconcileCarriesOnWhenCleanupFails(t *testing.T) {
+	g := newTestRig(t)
+	rec := Record{RunID: "r-0000000000000001", State: Exited, Reason: "Completed", Job: testJob(), Created: time.Now().UTC()}
+	if err := g.r.store.Put(rec); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(g.cfg.StagingRoot, rec.RunID), 0o770); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(g.cfg.StagingRoot, 0o555); err != nil { // its entries can't be removed
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(g.cfg.StagingRoot, 0o770) })
+	if err := g.r.Reconcile(context.Background()); err != nil {
+		t.Fatalf("Reconcile refused to start over a leftover file: %v", err)
+	}
+	if !strings.Contains(g.logs.String(), "remove staged workspace") {
+		t.Errorf("cleanup failure not logged:\n%s", g.logs)
+	}
+}
+
+// Stopping the runner stops its jobs: nothing else would hold them to their
+// time limits until the next start.
+func TestCloseStopsActiveRuns(t *testing.T) {
+	g := newTestRig(t)
+	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
+	var ids []string
+	for range 2 {
+		id, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+	}
+	g.r.Close()
+	for _, id := range ids {
+		if rec := g.record(id); rec.State != Stopped || rec.Reason != "RunnerRestarted" || rec.TeardownPending {
+			t.Errorf("record %+v, want Stopped/RunnerRestarted and torn down", rec)
+		}
+		if !slices.Contains(g.backend.stopped(), id) {
+			t.Errorf("%s was not stopped", id)
+		}
+	}
+	assertEmpty(t, g.cfg.StagingRoot)
+}
+
+// A Stop that fails at shutdown is tried once; the record says so and
+// Reconcile finishes the job at the next start.
+func TestCloseWhenStopFails(t *testing.T) {
+	g := newTestRig(t)
+	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
+	id, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.backend.setStopErr(errHelperDown)
+	done := make(chan struct{})
+	go func() { g.r.Close(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close kept retrying a Stop that fails")
+	}
+	if rec := g.record(id); rec.Reason != "RunnerRestarted" || !rec.TeardownPending {
+		t.Errorf("record %+v, want RunnerRestarted with its teardown pending", rec)
+	}
+	if !strings.Contains(g.logs.String(), "could not end run") {
+		t.Errorf("failed Stop at shutdown not logged:\n%s", g.logs)
+	}
+}
+
+// A runner killed while its egress probe ran left a sandbox with no run
+// record; the probe's marker lets the next start stop it.
+func TestReconcileStopsLeftoverProbe(t *testing.T) {
+	g := newTestRig(t)
+	const probe = "r-00000000000000aa"
+	if err := g.r.TrackProbe(probe); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(g.cfg.StagingRoot, probe), 0o770); err != nil {
+		t.Fatal(err)
+	}
+	g.backend.setStopErr(errHelperDown)
+	if err := g.r.Reconcile(context.Background()); err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	if !strings.Contains(g.logs.String(), "could not stop") || !strings.Contains(g.logs.String(), probe) {
+		t.Errorf("the failed probe Stop is not logged:\n%s", g.logs)
+	}
+	g.waitStops(2) // retried in the background
+	g.backend.setStopErr(nil)
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		_, err := os.Stat(filepath.Join(g.cfg.StateDir, "probes", probe))
+		if errors.Is(err, fs.ErrNotExist) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("probe marker still there: %v", err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !slices.Contains(g.backend.stopped(), probe) {
+		t.Errorf("Stop calls %v, want the probe", g.backend.stopped())
+	}
+	assertEmpty(t, g.cfg.StagingRoot)
+	if recs, _ := g.r.store.List(); len(recs) != 0 {
+		t.Errorf("a probe became a run record: %+v", recs)
+	}
+}
+
+func TestProbeTracking(t *testing.T) {
+	g := newTestRig(t)
+	const probe = "r-00000000000000bb"
+	if err := g.r.TrackProbe("../escape"); err == nil {
+		t.Error("tracked a probe that is not a run ID")
+	}
+	if err := g.r.TrackProbe(probe); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.r.UntrackProbe(probe); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.r.Reconcile(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := g.backend.stopped(); len(got) != 0 {
+		t.Errorf("Stop calls %v for an untracked probe", got)
+	}
+}
+
+// A helper that never answers Stop must not hold up the runner's start, and
+// the log must say what happened.
+func TestReconcileStopHasADeadline(t *testing.T) {
+	g := newTestRig(t)
+	g.r.stopTimeout = 50 * time.Millisecond
+	g.backend.hangStop = true
+	rec := Record{RunID: "r-0000000000000001", State: Running, Job: testJob(), Created: time.Now().UTC()}
+	if err := g.r.store.Put(rec); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- g.r.Reconcile(context.Background()) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Reconcile: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Reconcile waited on a Stop that never returns")
+	}
+	if !strings.Contains(g.logs.String(), "did not finish stopping the run within 50ms") {
+		t.Errorf("the overrun is not logged:\n%s", g.logs)
+	}
+	g.backend.mu.Lock()
+	g.backend.hangStop = false
+	g.backend.mu.Unlock()
+	g.waitFor(rec.RunID, tornDown)
+}
+
+// The exit status is recorded before the Stop, so attach never waits on a
+// slow teardown to learn it.
+func TestExitIsRecordedBeforeTheStop(t *testing.T) {
+	g := newTestRig(t)
+	g.r.stopTimeout = 3 * time.Second
+	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
+	id, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.backend.mu.Lock()
+	g.backend.hangStop = true
+	g.backend.mu.Unlock()
+	g.backend.setStatus(id, helper.StatusResponse{State: helper.StateExited, ExitCode: 4, Reason: "Error"})
+	rec := g.waitFor(id, finished) // within 2s, while Stop hangs for a minute
+	if rec.ExitCode != 4 || !rec.TeardownPending {
+		t.Errorf("record %+v, want exit 4 with the teardown pending", rec)
+	}
+	g.backend.mu.Lock()
+	g.backend.hangStop = false
+	g.backend.mu.Unlock()
+}
+
+// Cancelling a run that has ended but whose sandbox can't be stopped must
+// not report success.
+func TestCancelOfAnEndedRunWithTeardownPending(t *testing.T) {
+	g := newTestRig(t)
+	rec := Record{RunID: "r-0000000000000001", State: Exited, Reason: "Completed", Job: testJob(),
+		Created: time.Now().UTC(), TeardownPending: true}
+	if err := g.r.store.Put(rec); err != nil {
+		t.Fatal(err)
+	}
+	err := g.r.Cancel(context.Background(), rec.RunID)
+	if err == nil || !strings.Contains(err.Error(), "not stopped yet") {
+		t.Errorf("Cancel = %v, want it to say the sandbox is not stopped yet", err)
+	}
+}
+
+// At shutdown each run gets one bounded attempt at its Stop, never a
+// retry that could run past the unit's TimeoutStopSec.
+func TestShutdownMakesOneStopAttempt(t *testing.T) {
+	g := newTestRig(t)
+	g.r.poll = time.Millisecond
+	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
+	const runs = 8
+	for range runs {
+		if _, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	g.backend.mu.Lock()
+	g.backend.stopErr = errHelperDown
+	g.backend.stopDelay = 20 * time.Millisecond // the poll ticker is ready when it fails
+	g.backend.mu.Unlock()
+	g.r.Close()
+	if n := len(g.backend.stopped()); n != runs {
+		t.Errorf("%d Stop calls for %d runs at shutdown, want one each", n, runs)
+	}
+}
+
+// Close waits for a start in flight: a sandbox whose Create was under way
+// when the runner stopped is stopped before Close returns.
+func TestCloseWaitsForAStartInFlight(t *testing.T) {
+	g := newTestRig(t)
+	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
+	g.backend.blockCreate = make(chan struct{})
+	g.backend.createEntered = make(chan struct{}, 1)
+	go g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
+	<-g.backend.createEntered
+	g.r.Close()
+	recs, err := g.r.store.List()
+	if err != nil || len(recs) != 1 {
+		t.Fatalf("records %+v, %v", recs, err)
+	}
+	if rec := recs[0]; rec.State != Stopped || rec.Reason != "RunnerRestarted" || rec.TeardownPending {
+		t.Errorf("record %+v when Close returned, want Stopped/RunnerRestarted and torn down", rec)
+	}
+	if got := g.backend.stopped(); len(got) != 1 {
+		t.Errorf("Stop calls %v when Close returned, want the run's", got)
+	}
+	if _, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap}); err == nil || !strings.Contains(err.Error(), "shutting down") {
+		t.Errorf("Submit after Close: %v, want a refusal", err)
+	}
+}
+
+// Staging belongs to the run, not to the request: a client that hangs up
+// while its snapshot extracts still gets its run.
+func TestStagingOutlivesTheRequest(t *testing.T) {
+	g := newTestRig(t)
+	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
+	ctx, hangUp := context.WithCancel(context.Background())
+	g.r.testHookStaging = func(string) { hangUp() }
+	id, err := g.r.Submit(ctx, SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	if rec := g.record(id); rec.State != Running {
+		t.Errorf("record %+v, want Running", rec)
+	}
+}
+
+// A cancel that arrives while the snapshot extracts interrupts it.
+func TestCancelDuringStaging(t *testing.T) {
+	g := newTestRig(t)
+	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
+	g.r.testHookStaging = func(id string) { g.r.ctl(id).requestCancel() }
+	id, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	if rec := g.record(id); rec.State != Stopped || rec.Reason != "Cancelled" {
+		t.Errorf("record %+v, want Stopped/Cancelled", rec)
+	}
+	if n := g.backend.createCount(); n != 0 {
+		t.Errorf("Create called %d times", n)
+	}
+	assertEmpty(t, g.cfg.StagingRoot)
+}
+
+// A run whose record can't be read may still have a sandbox: its run ID is
+// the file's name, and Reconcile stops it.
+func TestReconcileStopsTheSandboxOfAnUnreadableRecord(t *testing.T) {
+	g := newTestRig(t)
+	const id = "r-00000000000000bd"
+	if err := os.MkdirAll(filepath.Join(g.cfg.StateDir, "runs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(g.cfg.StateDir, "runs", id+".json"), []byte("{half"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(g.cfg.StagingRoot, id), 0o770); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.r.Reconcile(context.Background()); err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	if !slices.Contains(g.backend.stopped(), id) {
+		t.Errorf("Stop calls %v, want %s", g.backend.stopped(), id)
+	}
+	assertEmpty(t, g.cfg.StagingRoot)
+}
+
+// While a record can't be read, a keyed submit can't know whether its key
+// was used, so it is refused rather than risk a second run.
+func TestKeyedSubmitRefusedWhileARecordIsUnreadable(t *testing.T) {
+	g := newTestRig(t)
+	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
+	if err := os.MkdirAll(filepath.Join(g.cfg.StateDir, "runs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(g.cfg.StateDir, "runs", "r-00000000000000bd.json"), []byte("{half"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap, IdempotencyKey: "k"})
+	if err == nil || !strings.Contains(err.Error(), "r-00000000000000bd") || !strings.Contains(err.Error(), "can't read the records") {
+		t.Errorf("keyed Submit: %v, want a refusal naming the unreadable record", err)
+	}
+	if n := g.backend.createCount(); n != 0 {
+		t.Errorf("Create called %d times", n)
+	}
+	if _, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap}); err != nil {
+		t.Errorf("unkeyed Submit: %v", err)
+	}
+}
+
+// attachInBackground runs attach for id and returns its output when done.
+func (s *sshRig) attachInBackground(id string) <-chan string {
+	out := make(chan string, 1)
+	go func() {
+		stdout, _, _ := s.run("attach "+id, "")
+		out <- stdout
+	}()
+	return out
+}
+
+// A job stopped at its time limit may write until its Stop has finished,
+// which is after its outcome is recorded. Attach reads all of it.
+func TestAttachReadsOutputWrittenAfterTheOutcome(t *testing.T) {
+	s := newSSHRig(t)
+	repo, snap := s.seed(map[string]string{"a.txt": "a\n"})
+	j := testJob()
+	j.TimeLimit = 200 * time.Millisecond
+	id, err := s.r.Submit(context.Background(), SubmitRequest{Job: j, Repo: repo, Snapshot: snap})
+	if err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(t.TempDir(), "main.log")
+	if err := os.WriteFile(logPath, []byte(criLine("stdout", "F", "early")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s.backend.setStatus(id, helper.StatusResponse{State: helper.StateRunning, LogPath: logPath})
+	s.backend.mu.Lock()
+	s.backend.stopDelay = 800 * time.Millisecond
+	s.backend.mu.Unlock()
+	out := s.attachInBackground(id)
+	s.waitFor(id, finished)
+	time.Sleep(300 * time.Millisecond) // the outcome is recorded; the Stop is still under way
+	f, err := os.OpenFile(logPath, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.WriteString(criLine("stdout", "F", "late"))
+	f.Close()
+	got := <-out
+	if !strings.Contains(got, b64("late\n")) || !strings.Contains(got, `"reason":"TimedOut"`) {
+		t.Errorf("attach output %q, want the late line and the TimedOut ending", got)
+	}
+	if strings.Contains(got, "output_may_be_incomplete") {
+		t.Errorf("attach output %q says output may be incomplete, though the teardown finished", got)
+	}
+}
+
+// If the sandbox can't be stopped, attach doesn't wait forever: it says the
+// output may be incomplete and ends.
+func TestAttachSaysOutputMayBeIncompleteWhileTeardownFails(t *testing.T) {
+	s := newSSHRig(t)
+	s.r.outputWait = 300 * time.Millisecond
+	repo, snap := s.seed(map[string]string{"a.txt": "a\n"})
+	j := testJob()
+	j.TimeLimit = 100 * time.Millisecond
+	id, err := s.r.Submit(context.Background(), SubmitRequest{Job: j, Repo: repo, Snapshot: snap})
+	if err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(t.TempDir(), "main.log")
+	if err := os.WriteFile(logPath, []byte(criLine("stdout", "F", "early")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s.backend.setStatus(id, helper.StatusResponse{State: helper.StateRunning, LogPath: logPath})
+	s.backend.setStopErr(errHelperDown)
+	select {
+	case got := <-s.attachInBackground(id):
+		if !strings.Contains(got, `"output_may_be_incomplete":true`) || !strings.Contains(got, b64("early\n")) {
+			t.Errorf("attach output %q, want the output so far and a warning it may be incomplete", got)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("attach kept following a run whose teardown keeps failing")
+	}
+}
+
+// A job that exited on its own wrote everything before it exited, so a
+// failing teardown doesn't make attach wait or warn.
+func TestAttachOfAnExitedRunDoesNotWaitOnTeardown(t *testing.T) {
+	s := newSSHRig(t)
+	s.r.outputWait = time.Hour
+	repo, snap := s.seed(map[string]string{"a.txt": "a\n"})
+	id, err := s.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
+	if err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(t.TempDir(), "main.log")
+	if err := os.WriteFile(logPath, []byte(criLine("stdout", "F", "done")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s.backend.setStopErr(errHelperDown)
+	s.backend.setStatus(id, helper.StatusResponse{State: helper.StateExited, ExitCode: 0, Reason: "Completed", LogPath: logPath})
+	select {
+	case got := <-s.attachInBackground(id):
+		if !strings.Contains(got, b64("done\n")) || strings.Contains(got, "output_may_be_incomplete") {
+			t.Errorf("attach output %q", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("attach waited on the teardown of a run that exited on its own")
+	}
+}
+
+// b64 is data as attach's frames carry it.
+func b64(data string) string { return base64.StdEncoding.EncodeToString([]byte(data)) }
+
+// An attempt already under way when shutdown begins is the run's last: a
+// further one could take the shutdown past the unit's stop timeout.
+func TestShutdownMakesNoAttemptAfterOneInFlight(t *testing.T) {
+	g := newTestRig(t)
+	g.r.poll = time.Millisecond
+	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
+	id, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.backend.mu.Lock()
+	g.backend.stopErr = errHelperDown
+	g.backend.stopDelay = 300 * time.Millisecond
+	g.backend.mu.Unlock()
+	g.backend.setStatus(id, helper.StatusResponse{State: helper.StateExited, ExitCode: 0, Reason: "Completed"})
+	g.waitStops(2) // retrying; the second attempt is under way for 300ms
+	before := len(g.backend.stopped())
+	g.r.Close()
+	if after := len(g.backend.stopped()); after != before {
+		t.Errorf("%d Stop calls after shutdown began, want none beyond the one in flight", after-before)
 	}
 }

@@ -20,6 +20,9 @@ After=containerd.service allmyram-egress.service
 Type=notify
 User=allmyram-helper
 Group=allmyram-helper
+# allmyram-stage, shared with the runner, owns staging and the workspaces;
+# allmyram-helper, the helper's own group, is containerd's socket group.
+SupplementaryGroups=allmyram-stage
 Slice=allmyram.slice
 Delegate=yes
 DelegateSubgroup=helper

@@ -5,7 +5,8 @@ version = 2
 
 # The allmyram-helper group may use containerd's socket. That is
 # root-equivalent, which is why only the helper's user is in it (and, on a
-# development host, the developer).
+# development host, the developer). The runner shares staging with the
+# helper through a different group, allmyram-stage.
 [grpc]
   gid = @ALLMYRAM_HELPER_GID@
 

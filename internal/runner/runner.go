@@ -52,6 +52,9 @@ type Config struct {
 	// workspace, <StagingRoot>/<runID>, for the helper to move into place. It
 	// must be the helper's staging_root.
 	StagingRoot string
+	// WorkspaceRoot (workspace_root) is the helper's workspace_root, where a
+	// run's workspace lives while its sandbox exists.
+	WorkspaceRoot string
 	// HelperSocket (helper_socket) is the helper's unix socket.
 	HelperSocket string
 	// DefaultTimeLimit (default_time_limit, a Go duration such as "2h") bounds
@@ -101,6 +104,7 @@ type configFile struct {
 	StateDir               string   `json:"state_dir"`
 	RepoDir                string   `json:"repo_dir"`
 	StagingRoot            string   `json:"staging_root"`
+	WorkspaceRoot          string   `json:"workspace_root"`
 	HelperSocket           string   `json:"helper_socket"`
 	DefaultTimeLimit       string   `json:"default_time_limit"`
 	ProxyListen            string   `json:"proxy_listen"`
@@ -128,7 +132,7 @@ func LoadConfig(path string) (Config, error) {
 		return Config{}, fmt.Errorf("%s: %w", path, err)
 	}
 	cfg := Config{
-		Name: f.Name, StateDir: f.StateDir, RepoDir: f.RepoDir, StagingRoot: f.StagingRoot,
+		Name: f.Name, StateDir: f.StateDir, RepoDir: f.RepoDir, StagingRoot: f.StagingRoot, WorkspaceRoot: f.WorkspaceRoot,
 		HelperSocket: f.HelperSocket, ProxyListen: f.ProxyListen, Allowed: f.Allowed,
 		CAPublicKey: f.CAPublicKey, HostKey: f.HostKey, HostCert: f.HostCert,
 		EgressCheckTailnetPeer: f.EgressCheckTailnetPeer,
@@ -159,7 +163,7 @@ func LoadConfig(path string) (Config, error) {
 	}
 	for _, req := range []struct{ name, value string }{
 		{"name", cfg.Name}, {"state_dir", cfg.StateDir}, {"repo_dir", cfg.RepoDir},
-		{"staging_root", cfg.StagingRoot}, {"helper_socket", cfg.HelperSocket},
+		{"staging_root", cfg.StagingRoot}, {"workspace_root", cfg.WorkspaceRoot}, {"helper_socket", cfg.HelperSocket},
 		{"ca_public_key", cfg.CAPublicKey}, {"host_key", cfg.HostKey}, {"host_cert", cfg.HostCert},
 	} {
 		if req.value == "" {

@@ -2,7 +2,9 @@ package runner
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -38,14 +40,23 @@ type Record struct {
 	Reason string
 	PodIP  string
 	// LogPath is the main container's CRI log, as the helper reports it.
-	LogPath  string
-	Created  time.Time
-	Finished time.Time
+	LogPath string
+	// FailureDetail says why a StartFailed run did not start, in the words
+	// the client was given at submit: no host paths, no tailcat addresses.
+	FailureDetail string
+	// TeardownPending is set while a run that has ended may still have a
+	// sandbox: a Stop has not yet succeeded. The runner keeps retrying it,
+	// and after a restart Reconcile does.
+	TeardownPending bool
+	Created         time.Time
+	Finished        time.Time
 }
 
 // Store keeps one JSON file per run, <Dir>/<runID>.json.
 type Store struct {
 	Dir string
+	// Log receives a line for each record List skips; nil means slog.Default().
+	Log *slog.Logger
 }
 
 func (s *Store) path(runID string) string { return filepath.Join(s.Dir, runID+".json") }
@@ -100,38 +111,66 @@ func (s *Store) Get(runID string) (Record, error) {
 	return r, nil
 }
 
-// List returns every stored record, ignoring temp files.
+// List returns every readable record, ignoring temp files. An unreadable
+// one is logged and left out; ListAll names those too.
 func (s *Store) List() ([]Record, error) {
+	recs, _, err := s.ListAll()
+	return recs, err
+}
+
+// ListAll returns every readable record, and the run IDs (the names of
+// their files, which may be directories) of records that can't be read or
+// parsed, each of which it logs. A damaged record must not hide the others,
+// nor vanish: its run may still have a sandbox.
+func (s *Store) ListAll() (recs []Record, unreadable []string, err error) {
 	entries, err := os.ReadDir(s.Dir)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil, nil
+			return nil, nil, nil
 		}
-		return nil, err
+		return nil, nil, err
 	}
-	var out []Record
 	for _, e := range entries {
 		name := e.Name()
-		if e.IsDir() || strings.HasPrefix(name, ".") || !strings.HasSuffix(name, ".json") {
+		if strings.HasPrefix(name, ".") || !strings.HasSuffix(name, ".json") {
 			continue
 		}
-		r, err := s.Get(strings.TrimSuffix(name, ".json"))
-		if err != nil {
-			return nil, err
+		runID := strings.TrimSuffix(name, ".json")
+		r, err := s.Get(runID)
+		if err == nil && e.IsDir() {
+			err = errors.New("is a directory")
 		}
-		out = append(out, r)
+		if err != nil {
+			s.logger().Error("unreadable run record", "run_id", runID, "file", filepath.Join(s.Dir, name), "err", err)
+			unreadable = append(unreadable, runID)
+			continue
+		}
+		recs = append(recs, r)
 	}
-	return out, nil
+	return recs, unreadable, nil
 }
 
-// FindByIdempotencyKey returns the run submitted with key, if any.
+// UnreadableRecordsError refuses a keyed lookup while records can't be
+// read: any of them might hold the key. Its text is fit for a client.
+type UnreadableRecordsError struct{ RunIDs []string }
+
+func (e *UnreadableRecordsError) Error() string {
+	return fmt.Sprintf("this runner can't read the records of runs %s, so it can't tell whether this idempotency key was used already; the owner must repair or remove them (see the runner's log)", strings.Join(e.RunIDs, ", "))
+}
+
+// FindByIdempotencyKey returns the run submitted with key, if any. While a
+// record can't be read it refuses with an *UnreadableRecordsError, rather
+// than risk starting the same job twice.
 func (s *Store) FindByIdempotencyKey(key string) (Record, bool, error) {
 	if key == "" {
 		return Record{}, false, nil // records submitted without a key are not duplicates of each other
 	}
-	recs, err := s.List()
+	recs, unreadable, err := s.ListAll()
 	if err != nil {
 		return Record{}, false, err
+	}
+	if len(unreadable) > 0 {
+		return Record{}, false, &UnreadableRecordsError{unreadable}
 	}
 	for _, r := range recs {
 		if r.IdempotencyKey == key {
@@ -139,4 +178,11 @@ func (s *Store) FindByIdempotencyKey(key string) (Record, bool, error) {
 		}
 	}
 	return Record{}, false, nil
+}
+
+func (s *Store) logger() *slog.Logger {
+	if s.Log == nil {
+		return slog.Default()
+	}
+	return s.Log
 }

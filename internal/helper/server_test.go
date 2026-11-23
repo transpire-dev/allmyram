@@ -408,7 +408,12 @@ func TestConfigCreateTimeoutJSON(t *testing.T) {
 // fakeCRI stands in for containerd. With blockPulls, EnsureImage reports on
 // pullStarted, waits for its context to end, and reports on pullEnded.
 type fakeCRI struct {
-	blockPulls  bool
+	blockPulls bool
+	pullErr    error // what EnsureImage returns when it doesn't block
+	// pods is what PodsLabelled finds, and mainStatus what ContainerStatus
+	// reports for each.
+	pods        []string
+	mainStatus  *runtimeapi.ContainerStatus
 	runPods     atomic.Int32 // RunPod calls
 	pullStarted chan struct{}
 	pullEnded   chan error
@@ -420,7 +425,7 @@ func newFakeCRI(block bool) *fakeCRI {
 
 func (f *fakeCRI) EnsureImage(ctx context.Context, ref string) error {
 	if !f.blockPulls {
-		return nil
+		return f.pullErr
 	}
 	f.pullStarted <- struct{}{}
 	<-ctx.Done()
@@ -439,11 +444,11 @@ func (f *fakeCRI) StartContainer(context.Context, string, *runtimeapi.ContainerC
 }
 func (f *fakeCRI) PodIP(context.Context, string) (string, error) { return "", errFake }
 func (f *fakeCRI) PodsLabelled(context.Context, map[string]string) ([]string, error) {
-	return nil, nil
+	return f.pods, nil
 }
 func (f *fakeCRI) RemovePod(context.Context, string) error { return nil }
 func (f *fakeCRI) ContainerStatus(context.Context, string, string) (*runtimeapi.ContainerStatus, error) {
-	return nil, nil
+	return f.mainStatus, nil
 }
 
 // startFakeServer serves cfg against fake; tweak may adjust the server first.
@@ -743,5 +748,99 @@ func TestAcceptRetriesWithBackoff(t *testing.T) {
 	}
 	if !strings.Contains(got, "after=5ms") || !strings.Contains(got, "after=10ms") || !strings.Contains(got, "too many open files") {
 		t.Errorf("retry log lines lack the error or the doubling backoff:\n%s", got)
+	}
+}
+
+// memory.peak is missing on kernels before 5.19 and for a job cgroup that is
+// already gone; the job's exit must still be reported.
+func TestStatusWithoutMemoryPeak(t *testing.T) {
+	cfg, logs := testConfig(t)
+	fake := newFakeCRI(false)
+	fake.pods = []string{"pod-1"}
+	fake.mainStatus = &runtimeapi.ContainerStatus{State: runtimeapi.ContainerState_CONTAINER_EXITED, ExitCode: 3, Reason: "Error"}
+	client := startFakeServer(t, cfg, fake, nil)
+	run := job.NewRunID()
+	for range 2 {
+		st, err := client.Status(context.Background(), run)
+		if err != nil || st.State != StateExited || st.ExitCode != 3 || st.MemoryPeak != 0 {
+			t.Fatalf("Status = %+v, %v; want exited 3 with no memory peak", st, err)
+		}
+	}
+	if n := strings.Count(logs.String(), "memory peak unavailable"); n != 1 {
+		t.Errorf("logged the missing memory peak %d times, want once per run:\n%s", n, logs)
+	}
+}
+
+// A Create the helper refuses for a reason the client can act on carries
+// that reason in Detail, with host paths taken out; one that fails for the
+// host's own reasons carries none.
+func TestCreateFailureDetail(t *testing.T) {
+	cfg, _ := testConfig(t)
+	cfg.Registries = []string{"docker.io"}
+	fake := newFakeCRI(false)
+	client := startFakeServer(t, cfg, fake, nil)
+	ctx := context.Background()
+
+	j := simpleJob()
+	j.Image = "ghcr.io/o/main:1"
+	resp, err := client.Create(ctx, CreateRequest{RunID: stageRun(t, cfg), Job: j})
+	if err == nil || resp.Detail != `image "ghcr.io/o/main:1" is from registry "ghcr.io", which this runner does not allow` {
+		t.Errorf("registry refusal: detail %q, err %v", resp.Detail, err)
+	}
+
+	fake.pullErr = errors.New(`failed to pull and unpack image "docker.io/library/alpine:3.20": write /var/lib/containerd/io.containerd.content.v1.content/ingest/abc/data: no space left on device`)
+	resp, err = client.Create(ctx, CreateRequest{RunID: stageRun(t, cfg), Job: simpleJob()})
+	if err == nil || !strings.Contains(resp.Detail, "could not pull image") || !strings.Contains(resp.Detail, "no space left on device") {
+		t.Errorf("pull failure: detail %q, err %v", resp.Detail, err)
+	}
+	if strings.Contains(resp.Detail, "/var/lib") {
+		t.Errorf("pull failure detail shows a host path: %q", resp.Detail)
+	}
+
+	fake.pullErr = nil
+	resp, err = client.Create(ctx, CreateRequest{RunID: job.NewRunID(), Job: simpleJob()}) // nothing staged
+	if err == nil || resp.Detail != "" {
+		t.Errorf("internal failure: detail %q, err %v; want an error and no detail", resp.Detail, err)
+	}
+}
+
+// Pull errors as containerd writes them. The detail names the image and
+// gives the registry's short reason only when that carries no path; none
+// of the host's paths, in any of the forms containerd and runsc use, may
+// reach the client.
+func TestPullFailureDetail(t *testing.T) {
+	const ref = "docker.io/library/nope:1"
+	for raw, want := range map[string]string{
+		`failed to pull and unpack image "docker.io/library/nope:1": failed to resolve reference "docker.io/library/nope:1": docker.io/library/nope:1: not found`:                                                          `could not pull image "docker.io/library/nope:1": not found`,
+		`rpc error: code = Unknown desc = failed to pull and unpack image "docker.io/library/nope:1": failed to copy: write /var/lib/containerd/io.containerd.content.v1.content/ingest/abc/data: no space left on device`: `could not pull image "docker.io/library/nope:1": no space left on device`,
+		`failed to extract layer [/var/lib/containerd/tmpmounts/containerd-mount1 sha256:abc]: mount callback failed on {/var/lib/containerd/tmp mounts}`:                                                                  `could not pull image "docker.io/library/nope:1"`,
+		`connection error: desc = "transport: Error while dialing: dial unix:///run/containerd/containerd.sock"`:                                                                                                           `could not pull image "docker.io/library/nope:1"`,
+		`open /var/lib/my dir/with spaces, and commas`: `could not pull image "docker.io/library/nope:1"`,
+	} {
+		got := pullFailure(ref, errors.New(raw)).(*refusal).detail
+		if got != want {
+			t.Errorf("pullFailure(%q) = %q, want %q", raw, got, want)
+		}
+		for _, leak := range []string{"/var", "/run", "unix:", "[/", "{/", "tmpmounts", "ingest"} {
+			if strings.Contains(got, leak) {
+				t.Errorf("detail %q leaks %q", got, leak)
+			}
+		}
+	}
+}
+
+func TestStartFailureDetail(t *testing.T) {
+	for _, raw := range []string{
+		"rpc error: code = Unknown desc = failed to create containerd task: OCI runtime create failed: chdir /var/lib/allmyram/helper/workspaces/r-1/src: no such file or directory",
+		"failed to setup network for sandbox: plugin type=\"bridge\" failed (add): [/run/netns/cni-1 x]",
+		"runsc: open {/proc/self/fd/7 y}: permission denied",
+	} {
+		r := startFailure(errors.New(raw)).(*refusal)
+		if r.detail != "the job's sandbox failed to start (details in the runner's log)" {
+			t.Errorf("startFailure(%q) detail %q", raw, r.detail)
+		}
+		if r.Error() != raw {
+			t.Errorf("the raw error, for the runner's log, became %q", r.Error())
+		}
 	}
 }

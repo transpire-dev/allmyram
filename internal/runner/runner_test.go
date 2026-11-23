@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -112,14 +113,27 @@ type fakeBackend struct {
 	stops     []string
 	status    map[string]helper.StatusResponse // default: running
 	createErr error
-	stopErr   error
-	podIP     string
-	onCreate  func(helper.CreateRequest)
+	// createDetail is the client-safe reason sent with createErr.
+	createDetail string
+	stopErr      error
+	podIP        string
+	onCreate     func(helper.CreateRequest)
 	// blockCreate, if set, holds Create until it is closed or Create's
 	// context is cancelled; createEntered is signalled when Create starts.
 	blockCreate   chan struct{}
 	createEntered chan struct{}
 	events        []string // "create-returned", "stop" in call order
+	// stagingRoot and workspaceRoot, if set, make Create and Stop move the
+	// workspace between them as the helper does. The helper is neither the
+	// workspace's owner nor root: it can move the directory to a new parent
+	// only through group write, and only while the directory is in the
+	// staging root's group, so Stop fails as the helper's does when a job
+	// has taken either away.
+	stagingRoot, workspaceRoot string
+	// hangStop makes Stop wait until its context ends, as a stuck helper would.
+	hangStop bool
+	// stopDelay makes each Stop take this long first.
+	stopDelay time.Duration
 }
 
 func (f *fakeBackend) Create(ctx context.Context, r helper.CreateRequest) (helper.CreateResponse, error) {
@@ -142,8 +156,13 @@ func (f *fakeBackend) Create(ctx context.Context, r helper.CreateRequest) (helpe
 	defer f.mu.Unlock()
 	f.creates = append(f.creates, r)
 	f.events = append(f.events, "create-returned")
+	if f.workspaceRoot != "" && f.createErr == nil {
+		if err := os.Rename(filepath.Join(f.stagingRoot, r.RunID), filepath.Join(f.workspaceRoot, r.RunID)); err != nil {
+			return helper.CreateResponse{Error: err.Error()}, err
+		}
+	}
 	if f.createErr != nil {
-		return helper.CreateResponse{Error: f.createErr.Error()}, f.createErr
+		return helper.CreateResponse{Error: f.createErr.Error(), Detail: f.createDetail}, f.createErr
 	}
 	return helper.CreateResponse{PodIP: f.podIP}, nil
 }
@@ -153,10 +172,47 @@ func (f *fakeBackend) Stop(ctx context.Context, runID string) error {
 	defer f.mu.Unlock()
 	f.stops = append(f.stops, runID)
 	f.events = append(f.events, "stop")
+	if f.stopDelay > 0 {
+		f.mu.Unlock()
+		time.Sleep(f.stopDelay)
+		f.mu.Lock()
+	}
+	if f.hangStop {
+		f.mu.Unlock()
+		<-ctx.Done()
+		f.mu.Lock()
+	}
 	if ctx.Err() != nil {
 		return ctx.Err() // as the real client fails on a cancelled context
 	}
-	return f.stopErr
+	if f.stopErr != nil {
+		return f.stopErr
+	}
+	if f.workspaceRoot != "" {
+		return f.moveBack(runID)
+	}
+	return nil
+}
+
+// moveBack moves the run's workspace back to staging, as the helper's Stop
+// does, refusing as rename(2) would refuse the helper.
+func (f *fakeBackend) moveBack(runID string) error {
+	ws := filepath.Join(f.workspaceRoot, runID)
+	fi, err := os.Lstat(ws)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	staging, err := os.Stat(f.stagingRoot)
+	if err != nil {
+		return err
+	}
+	if fi.Mode().Perm()&0o020 == 0 || fi.Sys().(*syscall.Stat_t).Gid != staging.Sys().(*syscall.Stat_t).Gid {
+		return fmt.Errorf("helper: move workspace back: rename %s: permission denied", ws)
+	}
+	return os.Rename(ws, filepath.Join(f.stagingRoot, runID))
 }
 
 func (f *fakeBackend) setStopErr(err error) {
@@ -263,6 +319,7 @@ func newTestRig(t *testing.T) *testRig {
 	r := New(cfg, fb)
 	logs := &logBuffer{}
 	r.log = slog.New(slog.NewTextHandler(logs, nil))
+	r.store.Log = r.log
 	r.poll = 20 * time.Millisecond
 	r.SetEgressReady(true)
 	t.Cleanup(r.Close)
@@ -445,7 +502,7 @@ func TestTimeLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rec := g.waitFor(id, finished)
+	rec := g.waitFor(id, tornDown)
 	if elapsed := time.Since(start); elapsed < 300*time.Millisecond {
 		t.Errorf("stopped after %v, before the time limit", elapsed)
 	}
@@ -468,7 +525,7 @@ func TestExitIsRecorded(t *testing.T) {
 		t.Fatal(err)
 	}
 	g.backend.setStatus(id, helper.StatusResponse{State: helper.StateExited, ExitCode: 3, Reason: "Error", LogPath: "/logs/main.log"})
-	rec := g.waitFor(id, finished)
+	rec := g.waitFor(id, tornDown)
 	if rec.State != Exited || rec.ExitCode != 3 || rec.Reason != "Error" || rec.LogPath != "/logs/main.log" || rec.Finished.IsZero() {
 		t.Errorf("record %+v", rec)
 	}
@@ -530,6 +587,9 @@ func TestCreateFailureIsStartFailed(t *testing.T) {
 	rec := g.record(id)
 	if rec.State != Stopped || rec.Reason != "StartFailed" {
 		t.Errorf("record %+v, want Stopped/StartFailed", rec)
+	}
+	if !strings.Contains(rec.FailureDetail, "runner's log") || strings.Contains(rec.FailureDetail, "/var/lib") {
+		t.Errorf("failure detail %q, want a pointer to the log and no host detail", rec.FailureDetail)
 	}
 	if got := g.backend.stopped(); len(got) != 1 || got[0] != id {
 		t.Errorf("Stop calls %v: a failed Create is cleaned up", got)
@@ -623,21 +683,6 @@ func TestReconcileStopsOrphans(t *testing.T) {
 	}
 	if len(entries) != 0 {
 		t.Errorf("staging dirs left after reconcile: %v", entries)
-	}
-}
-
-func TestReconcileKeepsRunWhoseStopFails(t *testing.T) {
-	g := newTestRig(t)
-	rec := Record{RunID: "r-0000000000000001", State: Running, Job: testJob(), Created: time.Now().UTC()}
-	if err := g.r.store.Put(rec); err != nil {
-		t.Fatal(err)
-	}
-	g.backend.stopErr = errors.New("helper: dial unix: no such file")
-	if err := g.r.Reconcile(context.Background()); err == nil {
-		t.Error("Reconcile hid a failed Stop")
-	}
-	if got := g.record(rec.RunID); got.State != Running {
-		t.Errorf("record %+v: a run that was not stopped must stay Running", got)
 	}
 }
 
@@ -1050,6 +1095,30 @@ func TestSubmitAndStatusCommands(t *testing.T) {
 		t.Errorf("status after cancel %q", out)
 	}
 
+	// A run that failed to start says why in its status.
+	s.backend.createErr = errors.New("helper: boom")
+	s.backend.createDetail = "could not pull image \"x\": not found"
+	failBody, _ := json.Marshal(SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap, IdempotencyKey: "k2"})
+	if _, _, status := s.run("submit", string(failBody)); status == 0 {
+		t.Fatal("submit with a failing Create succeeded")
+	}
+	recs, _ := s.r.store.List()
+	var failedID string
+	for _, rec := range recs {
+		if rec.IdempotencyKey == "k2" {
+			failedID = rec.RunID
+		}
+	}
+	out, _, _ = s.run("status "+failedID, "")
+	if err := json.Unmarshal([]byte(out), &st); err != nil || st["reason"] != "StartFailed" || !strings.Contains(fmt.Sprint(st["detail"]), "could not pull image") {
+		t.Errorf("status of a failed start %q", out)
+	}
+	out, _, _ = s.run("attach "+failedID, "")
+	if !strings.Contains(out, `"detail":"could not pull image`) {
+		t.Errorf("attach of a failed start %q, want its detail in the final line", out)
+	}
+	s.backend.createErr = nil
+
 	// The egress gate refuses submit with a message, not a hang.
 	s.r.SetEgressReady(false)
 	_, stderr, status = s.run("submit", string(body))
@@ -1176,7 +1245,7 @@ func TestAttachToRunThatNeverStarted(t *testing.T) {
 	if status != 0 {
 		t.Fatalf("attach: %d %q", status, stderr)
 	}
-	if strings.TrimSpace(out) != `{"state":"Stopped","exit_code":-1,"reason":"StartFailed","output_truncated":false}` {
+	if strings.TrimSpace(out) != `{"state":"Stopped","exit_code":-1,"reason":"StartFailed","detail":"the helper could not create the sandbox (details in the runner's log)","output_truncated":false}` {
 		t.Errorf("attach output %q", out)
 	}
 }
@@ -1190,7 +1259,7 @@ func TestLoadConfig(t *testing.T) {
 		}
 		return p
 	}
-	full := `{"name":"smaug","state_dir":"/s","repo_dir":"/r","staging_root":"/st","helper_socket":"/h.sock",
+	full := `{"name":"smaug","state_dir":"/s","repo_dir":"/r","staging_root":"/st","workspace_root":"/ws","helper_socket":"/h.sock",
 		"allowed":["nodekey:abc"],"ca_public_key":"/ca.pub","host_key":"/hk","host_cert":"/hk-cert.pub"`
 	cfg, err := LoadConfig(write(full + `}`))
 	if err != nil {
@@ -1200,7 +1269,7 @@ func TestLoadConfig(t *testing.T) {
 		cfg.MaxPushBytes != 2<<30 || cfg.MaxWorkspaceBytes != 8<<30 || cfg.MaxWorkspaceEntries != 500000 {
 		t.Errorf("defaults: %+v", cfg)
 	}
-	if cfg.Name != "smaug" || cfg.StagingRoot != "/st" || cfg.HostCert != "/hk-cert.pub" || len(cfg.Allowed) != 1 {
+	if cfg.Name != "smaug" || cfg.StagingRoot != "/st" || cfg.WorkspaceRoot != "/ws" || cfg.HostCert != "/hk-cert.pub" || len(cfg.Allowed) != 1 {
 		t.Errorf("config %+v", cfg)
 	}
 	cfg, err = LoadConfig(write(full + `,"default_time_limit":"30m","proxy_listen":"10.78.0.1:9999",
@@ -1214,17 +1283,72 @@ func TestLoadConfig(t *testing.T) {
 		t.Errorf("tailnet peer: %+v %v", cfg, err)
 	}
 	for name, body := range map[string]string{
-		"unknown field":    full + `,"workspace_root":"/w"}`,
-		"bad duration":     full + `,"default_time_limit":"soon"}`,
-		"negative":         full + `,"default_time_limit":"-1h"}`,
-		"bad tailnet peer": full + `,"egress_check_tailnet_peer":"laptop"}`,
-		"bad proxy addr":   full + `,"proxy_listen":"nowhere"}`,
-		"negative limit":   full + `,"max_workspace_entries":-1}`,
-		"missing name":     strings.Replace(full, `"name":"smaug",`, "", 1) + `}`,
-		"empty allowed":    strings.Replace(full, `"nodekey:abc"`, "", 1) + `}`,
+		"unknown field":          full + `,"log_root":"/l"}`,
+		"missing workspace root": strings.Replace(full, `"workspace_root":"/ws",`, "", 1) + `}`,
+		"bad duration":           full + `,"default_time_limit":"soon"}`,
+		"negative":               full + `,"default_time_limit":"-1h"}`,
+		"bad tailnet peer":       full + `,"egress_check_tailnet_peer":"laptop"}`,
+		"bad proxy addr":         full + `,"proxy_listen":"nowhere"}`,
+		"negative limit":         full + `,"max_workspace_entries":-1}`,
+		"missing name":           strings.Replace(full, `"name":"smaug",`, "", 1) + `}`,
+		"empty allowed":          strings.Replace(full, `"nodekey:abc"`, "", 1) + `}`,
 	} {
 		if _, err := LoadConfig(write(body)); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+}
+
+// A run that failed to start keeps the reason the client was given, so a
+// client that resubmits with the same idempotency key, or attaches later,
+// learns it too.
+func TestStartFailureDetailIsRecorded(t *testing.T) {
+	for name, tc := range map[string]struct {
+		setup func(g *testRig, j *job.Job)
+		want  string
+	}{
+		"helper refusal": {func(g *testRig, j *job.Job) {
+			g.backend.createErr = errors.New(`helper: image "ghcr.io/o/x:1": registry "ghcr.io" is not in this helper's registries list`)
+			g.backend.createDetail = `image "ghcr.io/o/x:1": registry "ghcr.io" is not in this helper's registries list`
+		}, `registry "ghcr.io" is not in`},
+		"oversize snapshot": {func(g *testRig, j *job.Job) { g.r.cfg.MaxWorkspaceBytes = 1 }, "snapshot is larger than 1 bytes"},
+		"missing workdir":   {func(g *testRig, j *job.Job) { j.WorkingDir = "no/such/dir" }, `working directory "no/such/dir" is not a directory in the snapshot`},
+		"workdir is a file": {func(g *testRig, j *job.Job) { j.WorkingDir = "a.txt" }, `working directory "a.txt" is not a directory in the snapshot`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newTestRig(t)
+			repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
+			j := testJob()
+			tc.setup(g, &j)
+			req := SubmitRequest{Job: j, Repo: repo, Snapshot: snap, IdempotencyKey: "k"}
+			id, err := g.r.Submit(context.Background(), req)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Submit err %v, want %q", err, tc.want)
+			}
+			rec := g.record(id)
+			if rec.Reason != "StartFailed" || !strings.Contains(rec.FailureDetail, tc.want) {
+				t.Errorf("record %+v, want StartFailed with detail %q", rec, tc.want)
+			}
+			if again, err := g.r.Submit(context.Background(), req); again != id || err != nil {
+				t.Errorf("resubmit = %q, %v; want the same run", again, err)
+			}
+		})
+	}
+}
+
+func TestMissingWorkdirNeverReachesTheHelper(t *testing.T) {
+	g := newTestRig(t)
+	repo, snap := g.seed(map[string]string{"src/a.txt": "a\n"})
+	j := testJob()
+	j.WorkingDir = "src"
+	if _, err := g.r.Submit(context.Background(), SubmitRequest{Job: j, Repo: repo, Snapshot: snap}); err != nil {
+		t.Fatalf("a workdir that is in the snapshot was refused: %v", err)
+	}
+	j.WorkingDir = "nope"
+	if _, err := g.r.Submit(context.Background(), SubmitRequest{Job: j, Repo: repo, Snapshot: snap}); err == nil {
+		t.Fatal("a missing workdir was accepted")
+	}
+	if n := g.backend.createCount(); n != 1 {
+		t.Errorf("Create called %d times, want once (for the good workdir)", n)
 	}
 }

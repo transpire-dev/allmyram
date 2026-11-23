@@ -29,13 +29,16 @@ func TestValidateRejects(t *testing.T) {
 		"service proxy env": func(j *Job) {
 			j.Services = []Service{{Name: "db", Image: "x", Env: map[string]string{"HTTPS_PROXY": "http://evil"}}}
 		},
-		"lowercase proxy env":   func(j *Job) { j.Env = map[string]string{"https_proxy": "http://evil"} },
-		"negative time limit":   func(j *Job) { j.TimeLimit = -time.Second },
-		"port too high":         func(j *Job) { j.Services = []Service{{Name: "db", Image: "x", ReadyTCPPort: 65536}} },
-		"negative port":         func(j *Job) { j.Services = []Service{{Name: "db", Image: "x", ReadyTCPPort: -1}} },
-		"empty env key":         func(j *Job) { j.Env = map[string]string{"": "v"} },
-		"env key with equals":   func(j *Job) { j.Env = map[string]string{"A=B": "v"} },
-		"service empty env key": func(j *Job) { j.Services = []Service{{Name: "db", Image: "x", Env: map[string]string{"": "v"}}} },
+		"lowercase proxy env": func(j *Job) { j.Env = map[string]string{"https_proxy": "http://evil"} },
+		"negative time limit": func(j *Job) { j.TimeLimit = -time.Second },
+		"port too high":       func(j *Job) { j.Services = []Service{{Name: "db", Image: "x", ReadyTCPPort: 65536}} },
+		"negative port":       func(j *Job) { j.Services = []Service{{Name: "db", Image: "x", ReadyTCPPort: -1}} },
+		// Nothing waits on the port yet, so the main container would race
+		// a service it believes is ready.
+		"ready port before readiness exists": func(j *Job) { j.Services = []Service{{Name: "db", Image: "x", ReadyTCPPort: 5432}} },
+		"empty env key":                      func(j *Job) { j.Env = map[string]string{"": "v"} },
+		"env key with equals":                func(j *Job) { j.Env = map[string]string{"A=B": "v"} },
+		"service empty env key":              func(j *Job) { j.Services = []Service{{Name: "db", Image: "x", Env: map[string]string{"": "v"}}} },
 		"service env equals": func(j *Job) {
 			j.Services = []Service{{Name: "db", Image: "x", Env: map[string]string{"A=B": "v"}}}
 		},
@@ -46,6 +49,11 @@ func TestValidateRejects(t *testing.T) {
 	}
 	if err := ok.Validate(); err != nil {
 		t.Fatalf("valid job rejected: %v", err)
+	}
+	withService := ok
+	withService.Services = []Service{{Name: "db", Image: "x"}}
+	if err := withService.Validate(); err != nil {
+		t.Fatalf("job with a service and no ready port rejected: %v", err)
 	}
 	for name, mutate := range cases {
 		j := ok

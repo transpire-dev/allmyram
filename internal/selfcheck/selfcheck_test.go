@@ -88,6 +88,25 @@ func TestDefaultGateway(t *testing.T) {
 	}
 }
 
+// fakeTracker records which probes Run tracks and untracks.
+type fakeTracker struct {
+	tracked, untracked []string
+	trackErr           error
+}
+
+func (f *fakeTracker) TrackProbe(id string) error {
+	if f.trackErr != nil {
+		return f.trackErr
+	}
+	f.tracked = append(f.tracked, id)
+	return nil
+}
+
+func (f *fakeTracker) UntrackProbe(id string) error {
+	f.untracked = append(f.untracked, id)
+	return nil
+}
+
 // fakeBackend plays the helper: a probe job that has already exited, whose
 // log is at logPath.
 type fakeBackend struct {
@@ -96,10 +115,16 @@ type fakeBackend struct {
 	createErr error
 	created   helper.CreateRequest
 	stopped   []string
+	// tracker, if set, is checked at Create for the probe's run ID.
+	tracker         *fakeTracker
+	trackedAtCreate bool
 }
 
 func (f *fakeBackend) Create(_ context.Context, r helper.CreateRequest) (helper.CreateResponse, error) {
 	f.created = r
+	if f.tracker != nil {
+		f.trackedAtCreate = len(f.tracker.tracked) == 1 && f.tracker.tracked[0] == r.RunID
+	}
 	return helper.CreateResponse{PodIP: "10.78.0.10"}, f.createErr
 }
 
@@ -129,9 +154,17 @@ func TestRunReadsTheProbesOutput(t *testing.T) {
 	pollInterval = time.Millisecond
 	staging := t.TempDir()
 	b := &fakeBackend{logPath: criLog(t, goodOutput)}
-	rep, err := Run(context.Background(), b, staging, "192.168.1.1", "100.80.88.77")
+	tracker := &fakeTracker{}
+	b.tracker = tracker
+	rep, err := Run(context.Background(), b, tracker, staging, "192.168.1.1", "100.80.88.77")
 	if err != nil || !rep.Passed {
 		t.Fatalf("report %+v, err %v", rep, err)
+	}
+	if !b.trackedAtCreate {
+		t.Error("the probe was not tracked before Create")
+	}
+	if id := b.created.RunID; len(tracker.tracked) != 1 || tracker.tracked[0] != id || len(tracker.untracked) != 1 || tracker.untracked[0] != id {
+		t.Errorf("tracked %v, untracked %v; want %s in both once its Stop worked", tracker.tracked, tracker.untracked, id)
 	}
 	cmd := b.created.Job.Command
 	if got := cmd[len(cmd)-2:]; got[0] != "192.168.1.1" || got[1] != "100.80.88.77" {
@@ -161,9 +194,13 @@ func TestRunFailsWhenTheProbeCannotBeStopped(t *testing.T) {
 
 	pollInterval = time.Millisecond
 	b := &stopFails{fakeBackend{logPath: criLog(t, goodOutput)}}
-	rep, err := Run(context.Background(), b, t.TempDir(), "192.168.1.1", "100.80.88.77")
+	tracker := &fakeTracker{}
+	rep, err := Run(context.Background(), b, tracker, t.TempDir(), "192.168.1.1", "100.80.88.77")
 	if err == nil || !strings.Contains(err.Error(), "helper unreachable") {
 		t.Fatalf("want the stop failure, got %v (report %+v)", err, rep)
+	}
+	if len(tracker.tracked) != 1 || len(tracker.untracked) != 0 {
+		t.Errorf("tracked %v, untracked %v: a probe that may be running must stay tracked for Reconcile", tracker.tracked, tracker.untracked)
 	}
 	if !strings.Contains(logs.String(), "stop the probe job") {
 		t.Errorf("logged %q, want the Stop failure", logs.String())
@@ -180,9 +217,13 @@ func TestRunWithTheHelperDownLogsNoStopFailure(t *testing.T) {
 	t.Cleanup(func() { slog.SetDefault(prev) })
 
 	b := helper.Client{Socket: filepath.Join(t.TempDir(), "absent.sock")}
-	_, err := Run(context.Background(), b, t.TempDir(), "192.168.1.1", "100.80.88.77")
+	tracker := &fakeTracker{}
+	_, err := Run(context.Background(), b, tracker, t.TempDir(), "192.168.1.1", "100.80.88.77")
 	if err == nil || !helper.Unreachable(err) {
 		t.Fatalf("err %v, want the helper's dial failure", err)
+	}
+	if len(tracker.untracked) != 1 {
+		t.Errorf("untracked %v: no probe was made, so none is left to stop", tracker.untracked)
 	}
 	if strings.Contains(err.Error(), "stop the probe job") {
 		t.Errorf("err carries the Stop failure too: %v", err)
@@ -210,7 +251,7 @@ func TestRunReportsAProbeLeftRunningWhenTheHelperGoesAway(t *testing.T) {
 	t.Cleanup(func() { slog.SetDefault(prev) })
 
 	b := helperGoneAfterCreate{helper.Client{Socket: filepath.Join(t.TempDir(), "gone.sock")}}
-	_, err := Run(context.Background(), b, t.TempDir(), "192.168.1.1", "100.80.88.77")
+	_, err := Run(context.Background(), b, &fakeTracker{}, t.TempDir(), "192.168.1.1", "100.80.88.77")
 	if err == nil || !strings.Contains(err.Error(), "probe job status") {
 		t.Fatalf("err %v, want the status failure", err)
 	}
@@ -285,12 +326,71 @@ func TestRunErrors(t *testing.T) {
 		"probe crashed": {logPath: criLog(t, "Traceback"), exitCode: 1},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if _, err := Run(context.Background(), b, t.TempDir(), "192.168.1.1", "100.80.88.77"); err == nil {
+			if _, err := Run(context.Background(), b, &fakeTracker{}, t.TempDir(), "192.168.1.1", "100.80.88.77"); err == nil {
 				t.Fatal("want an error")
 			}
 			if len(b.stopped) != 1 {
 				t.Errorf("the probe must be stopped on every path: %v", b.stopped)
 			}
 		})
+	}
+}
+
+// A probe that can't be tracked isn't started: a runner killed while it ran
+// would never stop it.
+func TestRunRefusesAnUntrackedProbe(t *testing.T) {
+	b := &fakeBackend{}
+	_, err := Run(context.Background(), b, &fakeTracker{trackErr: errors.New("disk full")}, t.TempDir(), "192.168.1.1", "100.80.88.77")
+	if err == nil || !strings.Contains(err.Error(), "disk full") {
+		t.Fatalf("err %v, want the tracking failure", err)
+	}
+	if b.created.RunID != "" {
+		t.Error("Create was called for an untracked probe")
+	}
+}
+
+// abandonedCreate is a helper whose Create is still in flight when the
+// check is cancelled.
+type abandonedCreate struct {
+	fakeBackend
+	entered chan struct{}
+}
+
+func (a *abandonedCreate) Create(ctx context.Context, r helper.CreateRequest) (helper.CreateResponse, error) {
+	a.created = r
+	close(a.entered)
+	<-ctx.Done()
+	return helper.CreateResponse{}, ctx.Err()
+}
+
+// A Create abandoned mid-flight may still land in the helper after the
+// Stop that follows it, so the probe stays tracked for Reconcile.
+func TestAbandonedCreateKeepsTheProbeTracked(t *testing.T) {
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	b := &abandonedCreate{entered: make(chan struct{})}
+	tracker := &fakeTracker{}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		_, err := Run(ctx, b, tracker, t.TempDir(), "192.168.1.1", "100.80.88.77")
+		done <- err
+	}()
+	<-b.entered
+	cancel()
+	if err := <-done; err == nil {
+		t.Fatal("Run succeeded with its Create abandoned")
+	}
+	if len(b.stopped) != 1 {
+		t.Errorf("Stop calls %v, want one", b.stopped)
+	}
+	if len(tracker.tracked) != 1 || len(tracker.untracked) != 0 {
+		t.Errorf("tracked %v, untracked %v; want the probe kept tracked", tracker.tracked, tracker.untracked)
+	}
+	if !strings.Contains(logs.String(), "keeping the probe job tracked") {
+		t.Errorf("logged %q, want why the probe stays tracked", logs.String())
 	}
 }
