@@ -73,8 +73,11 @@ func ParseConfig(b []byte) (ServerConfig, error) {
 	if err := json.Unmarshal(b, &raw); err != nil {
 		return ServerConfig{}, err
 	}
-	if string(raw["registries"]) == "null" {
-		return ServerConfig{}, errors.New(`helper: "registries" is null; omit it for the default list or use [] to allow none`)
+	// Keys are compared as encoding/json matches them: case-insensitively.
+	for k, v := range raw {
+		if strings.EqualFold(k, "registries") && string(v) == "null" {
+			return ServerConfig{}, errors.New(`helper: "registries" is null; omit it for the default list or use [] to allow none`)
+		}
 	}
 	return cfg, nil
 }

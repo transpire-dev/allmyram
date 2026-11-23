@@ -353,8 +353,11 @@ func TestParseConfig(t *testing.T) {
 	}
 	// encoding/json reads null as absent, which would silently give the
 	// default registries to an owner who meant to restrict them.
-	if _, err = ParseConfig([]byte(`{` + base + `, "registries": null}`)); err == nil || !strings.Contains(err.Error(), "registries") {
-		t.Errorf("null registries: err = %v, want a refusal naming registries", err)
+	// encoding/json matches keys case-insensitively, so the refusal must too.
+	for _, key := range []string{"registries", "Registries", "REGISTRIES"} {
+		if _, err = ParseConfig([]byte(`{` + base + `, "` + key + `": null}`)); err == nil || !strings.Contains(err.Error(), "registries") {
+			t.Errorf("null %s: err = %v, want a refusal naming registries", key, err)
+		}
 	}
 	if _, err = ParseConfig([]byte(`{` + base + `, "nope": 1}`)); err == nil {
 		t.Error("an unknown field was accepted")
