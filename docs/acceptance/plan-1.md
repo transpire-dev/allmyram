@@ -64,6 +64,18 @@ Root is used by `install.sh`, and by `allmyram-egress.service`, a one-shot unit 
 
 Job output reaches the client byte for byte, with one exception. A `\r\n` line ending arrives as `\n`, because containerd's CRI logger splits lines and drops the `\r` before the newline. A lone `\r`, such as a progress bar's, arrives unchanged. (Checked with `printf 'a\r\nb\rc\n'`, which arrived as `a\nb\rc\n`.)
 
+## After the final-review fixes
+
+On 2026-11-23, smaug was reinstalled from the fix branch (`allmyram` 837c499e, `allmyram-helper` 26a3dee6) and these checks were rerun with a client from the same commit:
+
+- **Groups:** the runner process's groups are `allmyram-stage` and `allmyram-runner`, and never `allmyram-helper`, which owns containerd's socket. The helper's groups are `allmyram-stage` and `allmyram-helper`. Staging is `allmyram-runner:allmyram-stage 2770`.
+- **A job that breaks its workspace:** two jobs each made a read-only tree, then set `/workspace` to mode `000` in one and `755` in the other. Both ended normally with exit 0, and no workspace was left behind. Before the fix, either job would have kept its client waiting forever and stopped the runner from starting.
+- **Output before exit:** a job printing 20,000 lines and exiting 4 delivered all 20,000 lines and exited 4.
+- **Time limit:** `--time-limit 8s` exited 124, and the job's last lines (`t=7`, `t=8`) still arrived.
+- **Ctrl-C mid-job:** "cancelling run …", then "was cancelled", exit 130.
+- **Ctrl-C during the image pull, before the run had an ID:** the client waited for the submit, then cancelled the run, exit 130. No workspace was left behind.
+- **meristem:** 128 passed, exit 0, 14.0 s.
+
 ## Known gaps
 
 - The helper's pod-creating integration tests still use the old spike's cgroup, which no longer exists. They need a test cgroup that `dev-host.sh` sets up.
