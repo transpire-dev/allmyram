@@ -19,6 +19,15 @@ import (
 
 var errHelperDown = errors.New("helper: dial unix /run/allmyram/helper.sock: connection refused")
 
+// skipIfRoot skips tests that cause a failure by removing permissions: root
+// ignores them.
+func skipIfRoot(t *testing.T) {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		t.Skip("running as root, which ignores file permissions")
+	}
+}
+
 // waitStops waits until Stop has been called at least n times.
 func (g *testRig) waitStops(n int) {
 	g.t.Helper()
@@ -119,6 +128,7 @@ func TestCancelWhoseStopFails(t *testing.T) {
 }
 
 func TestRecordFailureAfterCreateStillStops(t *testing.T) {
+	skipIfRoot(t)
 	g := newTestRig(t)
 	g.r.stopWait = 100 * time.Millisecond
 	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
@@ -215,12 +225,14 @@ func otherGroup(t *testing.T, gid uint32) int {
 func TestJobThatChangesItsWorkspaceStillEnds(t *testing.T) {
 	for name, spoil := range map[string]func(t *testing.T, ws string){
 		"chmod 0755": func(t *testing.T, ws string) {
+			skipIfRoot(t)
 			if err := os.Chmod(ws, 0o755); err != nil {
 				t.Fatal(err)
 			}
 		},
 		// The runner, as owner, can't even open it for reading.
 		"chmod 000": func(t *testing.T, ws string) {
+			skipIfRoot(t)
 			if err := os.Chmod(ws, 0); err != nil {
 				t.Fatal(err)
 			}
@@ -262,6 +274,7 @@ func TestJobThatChangesItsWorkspaceStillEnds(t *testing.T) {
 // file and a directory with no permissions at all.
 func readOnlyTree(t *testing.T, dir string) {
 	t.Helper()
+	skipIfRoot(t)
 	sub := filepath.Join(dir, "sub")
 	if err := os.MkdirAll(filepath.Join(sub, "locked"), 0o755); err != nil {
 		t.Fatal(err)
@@ -360,6 +373,13 @@ func TestExitIsRecordedWhileTeardownFails(t *testing.T) {
 	}
 	g.backend.setStopErr(nil)
 	g.waitFor(id, tornDown)
+	// The record is visible before the retry loop logs its recovery.
+	for !strings.Contains(g.logs.String(), "ended run after retrying") {
+		if time.Now().After(deadline.Add(2 * time.Second)) {
+			t.Fatalf("recovery not logged:\n%s", g.logs)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	logs := g.logs.String()
 	stops, reminders := len(g.backend.stopped()), strings.Count(logs, "still not stopped")
 	if strings.Count(logs, "could not end run") != 1 || reminders >= stops-1 {
@@ -395,6 +415,7 @@ func TestReconcileCarriesOnWhenStopFails(t *testing.T) {
 
 // Leftover files never keep the runner from starting.
 func TestReconcileCarriesOnWhenCleanupFails(t *testing.T) {
+	skipIfRoot(t)
 	g := newTestRig(t)
 	rec := Record{RunID: "r-0000000000000001", State: Exited, Reason: "Completed", Job: testJob(), Created: time.Now().UTC()}
 	if err := g.r.store.Put(rec); err != nil {
@@ -412,6 +433,26 @@ func TestReconcileCarriesOnWhenCleanupFails(t *testing.T) {
 	}
 	if !strings.Contains(g.logs.String(), "remove staged workspace") {
 		t.Errorf("cleanup failure not logged:\n%s", g.logs)
+	}
+}
+
+// A runner that died while making a repo leaves its temporary directory
+// behind; the next start removes it and leaves real repos alone.
+func TestReconcileRemovesUnfinishedRepos(t *testing.T) {
+	g := newTestRig(t)
+	_, sha := g.seed(map[string]string{"a.txt": "a\n"})
+	leftover := filepath.Join(g.cfg.RepoDir, ".new-"+sha+"-123456")
+	if err := os.MkdirAll(filepath.Join(leftover, "objects"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.r.Reconcile(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(leftover); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("unfinished repo still there: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(g.cfg.RepoDir, sha+".git")); err != nil {
+		t.Errorf("real repo gone: %v", err)
 	}
 }
 

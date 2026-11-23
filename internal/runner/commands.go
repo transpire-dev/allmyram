@@ -9,7 +9,9 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"allmyram/internal/crilog"
@@ -223,6 +225,30 @@ func (r *Runner) cmdReceivePack(ctx context.Context, s sshsrv.Session) error {
 	return nil
 }
 
+// newRepoPrefix starts the name of a repo directory still being made.
+const newRepoPrefix = ".new-"
+
+// removeUnfinishedRepos deletes repos a crashed runner left half-made.
+func (r *Runner) removeUnfinishedRepos() {
+	r.repoMu.Lock()
+	defer r.repoMu.Unlock()
+	entries, err := os.ReadDir(r.cfg.RepoDir)
+	if err != nil {
+		if !errors.Is(err, fs.ErrNotExist) {
+			r.log.Error("list repos", "err", err)
+		}
+		return
+	}
+	for _, e := range entries {
+		if !strings.HasPrefix(e.Name(), newRepoPrefix) {
+			continue
+		}
+		if err := os.RemoveAll(filepath.Join(r.cfg.RepoDir, e.Name())); err != nil {
+			r.log.Error("remove unfinished repo", "dir", e.Name(), "err", err)
+		}
+	}
+}
+
 // ensureRepo returns the bare repo for key, creating it if it doesn't exist.
 // A 64-character key is a SHA-256 repo's root, so its repo uses SHA-256 too.
 func (r *Runner) ensureRepo(ctx context.Context, key string) (string, error) {
@@ -239,7 +265,8 @@ func (r *Runner) ensureRepo(ctx context.Context, key string) (string, error) {
 	}
 	// Made under a temporary name and renamed, so a crash never leaves a
 	// half-made repo at the real path.
-	tmp, err := os.MkdirTemp(r.cfg.RepoDir, ".new-"+key+"-")
+	// Reconcile removes the ones a crash leaves behind.
+	tmp, err := os.MkdirTemp(r.cfg.RepoDir, newRepoPrefix+key+"-")
 	if err != nil {
 		return "", err
 	}

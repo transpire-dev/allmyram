@@ -869,8 +869,8 @@ func (r *Runner) getRun(runID string) (Record, error) {
 // or running have nobody watching them any more, so it stops them and records
 // them Stopped/RunnerRestarted; runs whose teardown was still pending get
 // another Stop, as do egress probes still tracked (see TrackProbe); and it
-// removes staged workspaces of runs that have ended. A
-// run it cannot stop is recorded all the same, logged, and retried in the
+// removes staged workspaces of runs that have ended and repos left
+// half-made. A run it cannot stop is recorded all the same, logged, and retried in the
 // background, and a leftover file is logged: neither keeps the runner from
 // starting. Only a store it cannot list is an error.
 func (r *Runner) Reconcile(ctx context.Context) error {
@@ -910,6 +910,7 @@ func (r *Runner) Reconcile(ctx context.Context) error {
 		r.log.Info("stopped run left from before the restart", "run_id", rec.RunID)
 	}
 	r.reconcileProbes()
+	r.removeUnfinishedRepos()
 	return nil
 }
 

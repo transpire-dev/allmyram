@@ -61,9 +61,21 @@ type Store struct {
 
 func (s *Store) path(runID string) string { return filepath.Join(s.Dir, runID+".json") }
 
+// checkRunID refuses a run ID that is not a plain file name: it becomes
+// part of a path under Dir, and a leading dot marks the store's temp files.
+func checkRunID(runID string) error {
+	if runID == "" || strings.HasPrefix(runID, ".") || strings.ContainsRune(runID, filepath.Separator) {
+		return fmt.Errorf("invalid run ID %q", runID)
+	}
+	return nil
+}
+
 // Put writes the record atomically: a reader sees the old record or the new
 // one, never a partial write, even if the runner dies mid-Put.
 func (s *Store) Put(r Record) error {
+	if err := checkRunID(r.RunID); err != nil {
+		return err
+	}
 	b, err := json.Marshal(r)
 	if err != nil {
 		return err
@@ -94,12 +106,29 @@ func (s *Store) Put(r Record) error {
 		os.Remove(tmp)
 		return err
 	}
-	return nil
+	// Without this the rename can be lost in a power cut, taking the new
+	// record with it.
+	return syncDir(s.Dir)
+}
+
+func syncDir(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	if err := d.Sync(); err != nil {
+		d.Close()
+		return err
+	}
+	return d.Close()
 }
 
 // Get returns the record for runID. A missing run satisfies
 // errors.Is(err, fs.ErrNotExist).
 func (s *Store) Get(runID string) (Record, error) {
+	if err := checkRunID(runID); err != nil {
+		return Record{}, err
+	}
 	b, err := os.ReadFile(s.path(runID))
 	if err != nil {
 		return Record{}, err
@@ -158,9 +187,12 @@ func (e *UnreadableRecordsError) Error() string {
 	return fmt.Sprintf("this runner can't read the records of runs %s, so it can't tell whether this idempotency key was used already; the owner must repair or remove them (see the runner's log)", strings.Join(e.RunIDs, ", "))
 }
 
-// FindByIdempotencyKey returns the run submitted with key, if any. While a
-// record can't be read it refuses with an *UnreadableRecordsError, rather
-// than risk starting the same job twice.
+// FindByIdempotencyKey returns the run submitted with key, if any. It reads
+// every record. Records are small, but nothing prunes them yet, so this grows
+// with the runner's history; an index would be one more thing to keep
+// consistent with the files, so it waits until the scan is measurably slow.
+// While a record can't be read it refuses with an *UnreadableRecordsError,
+// rather than risk starting the same job twice.
 func (s *Store) FindByIdempotencyKey(key string) (Record, bool, error) {
 	if key == "" {
 		return Record{}, false, nil // records submitted without a key are not duplicates of each other

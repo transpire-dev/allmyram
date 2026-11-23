@@ -103,6 +103,9 @@ func TestPushRefusesPlantedSymlinkTree(t *testing.T) {
 			if err == nil {
 				t.Fatalf("push of a planted-symlink tree succeeded:\n%s", out)
 			}
+			if !strings.Contains(out, "duplicateEntries") || !strings.Contains(out, "fsck error") {
+				t.Errorf("push refused, but not by fsck:\n%s", out)
+			}
 			bare := filepath.Join(s.cfg.RepoDir, sha+".git")
 			cmd := exec.Command("git", "--git-dir="+bare, "cat-file", "-e", commit)
 			if cmd.Run() == nil {

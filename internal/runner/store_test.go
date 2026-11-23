@@ -141,3 +141,21 @@ func TestStoreUnreadableRecord(t *testing.T) {
 		t.Errorf("unkeyed lookup: %v %v", found, err)
 	}
 }
+
+// A run ID becomes a file name, so one that isn't a plain name can't reach
+// outside the store's directory.
+func TestStoreRefusesRunIDThatIsNotAFileName(t *testing.T) {
+	dir := t.TempDir()
+	s := &Store{Dir: filepath.Join(dir, "runs")}
+	for _, id := range []string{"", ".", "..", "../x", "a/b", ".hidden"} {
+		if err := s.Put(sampleRecord(id, "")); err == nil {
+			t.Errorf("Put accepted run ID %q", id)
+		}
+		if _, err := s.Get(id); err == nil || errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("Get(%q) err %v, want a refusal", id, err)
+		}
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+		t.Errorf("refused IDs left %v beside the store", entries)
+	}
+}
