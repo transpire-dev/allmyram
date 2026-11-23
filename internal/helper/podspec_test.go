@@ -200,6 +200,13 @@ func TestPodSpecWorkingDirDefaultsToWorkspace(t *testing.T) {
 	}
 }
 
+func removeDir(t *testing.T, dir string) {
+	t.Helper()
+	if err := os.Remove(dir); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestPodSpecRefusesUnsafeWorkspace(t *testing.T) {
 	build := func(root, runID string) error {
 		_, err := BuildPodSpec(runID, testJob(), "cg", root, "/logs", testUID, testGID)
@@ -214,7 +221,7 @@ func TestPodSpecRefusesUnsafeWorkspace(t *testing.T) {
 
 	t.Run("symlink at the workspace path", func(t *testing.T) {
 		root, ws := workspaceDirs(t)
-		os.Remove(ws)
+		removeDir(t, ws)
 		if err := os.Symlink("/", ws); err != nil {
 			t.Fatal(err)
 		}
@@ -222,7 +229,7 @@ func TestPodSpecRefusesUnsafeWorkspace(t *testing.T) {
 	})
 	t.Run("file at the workspace path", func(t *testing.T) {
 		root, ws := workspaceDirs(t)
-		os.Remove(ws)
+		removeDir(t, ws)
 		if err := os.WriteFile(ws, nil, 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -230,7 +237,7 @@ func TestPodSpecRefusesUnsafeWorkspace(t *testing.T) {
 	})
 	t.Run("missing workspace", func(t *testing.T) {
 		root, ws := workspaceDirs(t)
-		os.Remove(ws)
+		removeDir(t, ws)
 		wantErr(t, build(root, testRun), "podspec: workspace:")
 	})
 	t.Run("missing root", func(t *testing.T) {

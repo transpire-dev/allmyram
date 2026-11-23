@@ -207,7 +207,10 @@ echo "== directories"
 install -d -o root -g root -m 0755 "$lib" "$etc"
 install -d -o allmyram-runner -g allmyram-runner -m 0700 "$lib/runner" "$lib/runner/state" "$lib/runner/repos"
 install -d -o allmyram-runner -g allmyram-stage -m 2770 "$lib/staging"
-install -d -o allmyram-helper -g allmyram-helper -m 0755 "$lib/helper" "$lib/helper/workspaces" "$lib/helper/logs"
+install -d -o allmyram-helper -g allmyram-helper -m 0755 "$lib/helper"
+# 0711: the runner and containerd reach a run's directory by name, and nobody
+# but the helper needs to list which runs exist.
+install -d -o allmyram-helper -g allmyram-helper -m 0711 "$lib/helper/workspaces" "$lib/helper/logs"
 # An earlier install gave staging and the run workspaces the group
 # allmyram-helper. install -d resets staging itself; a run's directory in
 # staging or in helper/workspaces moves to allmyram-stage here (find -type d
@@ -217,7 +220,9 @@ chmod 2770 "$lib/staging"
 find "$lib/staging" "$lib/helper/workspaces" -mindepth 1 -maxdepth 1 -type d -group allmyram-helper \
   -exec chgrp allmyram-stage {} + -exec chmod g+s {} +
 # containerd writes the CRI logs as root; the default ACL keeps them readable
-# by the helper and the runner.
+# by the helper and the runner. This runs after the mode is set above:
+# setfacl recomputes the ACL mask, which chmod would otherwise leave at --x
+# and so cap the runner's read access.
 setfacl -m u:allmyram-runner:rX \
   -m d:u:allmyram-helper:rX -m d:u:allmyram-runner:rX "$lib/helper/logs"
 
@@ -252,8 +257,15 @@ else
   [[ -f $config ]] && cp "$config" "$config.previous"
   mv -f "$config.new" "$config"
   if ! systemctl restart containerd || ! systemctl is-active --quiet containerd; then
-    echo "containerd did not come back with the new config; restoring the previous one" >&2
-    [[ -f $config.previous ]] && mv -f "$config.previous" "$config"
+    if [[ -f $config.previous ]]; then
+      echo "containerd did not come back with the new config; restoring the previous one" >&2
+      mv -f "$config.previous" "$config"
+    else
+      # There was no config before: containerd ran on its built-in defaults,
+      # which only a missing file gives back.
+      echo "containerd did not come back with the new config; removing it so containerd runs on its defaults again" >&2
+      rm -f "$config"
+    fi
     systemctl restart containerd
     exit 1
   fi

@@ -337,6 +337,30 @@ func TestCgroupParent(t *testing.T) {
 	}
 }
 
+func TestParseConfig(t *testing.T) {
+	const base = `"socket": "/s"`
+	cfg, err := ParseConfig([]byte(`{` + base + `, "registries": ["ghcr.io"]}`))
+	if err != nil || cfg.Socket != "/s" || len(cfg.Registries) != 1 || cfg.Registries[0] != "ghcr.io" {
+		t.Errorf("valid config: cfg = %+v, err = %v", cfg, err)
+	}
+	cfg, err = ParseConfig([]byte(`{` + base + `}`))
+	if err != nil || cfg.Registries != nil {
+		t.Errorf("absent registries: cfg.Registries = %v, err = %v; want nil so the defaults apply", cfg.Registries, err)
+	}
+	cfg, err = ParseConfig([]byte(`{` + base + `, "registries": []}`))
+	if err != nil || cfg.Registries == nil || len(cfg.Registries) != 0 {
+		t.Errorf("empty registries: cfg.Registries = %#v, err = %v; want an empty non-nil list", cfg.Registries, err)
+	}
+	// encoding/json reads null as absent, which would silently give the
+	// default registries to an owner who meant to restrict them.
+	if _, err = ParseConfig([]byte(`{` + base + `, "registries": null}`)); err == nil || !strings.Contains(err.Error(), "registries") {
+		t.Errorf("null registries: err = %v, want a refusal naming registries", err)
+	}
+	if _, err = ParseConfig([]byte(`{` + base + `, "nope": 1}`)); err == nil {
+		t.Error("an unknown field was accepted")
+	}
+}
+
 func TestValidateConfig(t *testing.T) {
 	base, _ := testConfig(t)
 	if err := validateConfig(base); err != nil {

@@ -10,9 +10,7 @@
 package main
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -38,10 +36,8 @@ func run(configPath string) error {
 	if err != nil {
 		return err
 	}
-	var cfg helper.ServerConfig
-	dec := json.NewDecoder(bytes.NewReader(b))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&cfg); err != nil {
+	cfg, err := helper.ParseConfig(b)
+	if err != nil {
 		return fmt.Errorf("%s: %w", configPath, err)
 	}
 	// allmyram-helper.service is Type=notify, so the runner starts only once

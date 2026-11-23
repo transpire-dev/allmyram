@@ -3,6 +3,7 @@
 package helper
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -48,13 +49,34 @@ type ServerConfig struct {
 	CreateTimeout Duration `json:"create_timeout,omitempty"`
 	// Registries lists the registries (host or host:port) images may come
 	// from: the owner's policy, never a request's. Absent means
-	// DefaultRegistries; an empty list allows none.
+	// the default list (docker.io, ghcr.io, gcr.io, quay.io, registry.k8s.io);
+	// an empty list allows none.
 	Registries []string `json:"registries,omitempty"`
 	// Logger receives a line per request outcome; nil means slog.Default().
 	Logger *slog.Logger `json:"-"`
 	// Ready, if set, is called once, as soon as the socket accepts
 	// connections (allmyram-helper tells systemd then).
 	Ready func() `json:"-"`
+}
+
+// ParseConfig reads the helper's JSON config. Unknown fields are refused, and
+// so is "registries": null: encoding/json reads null as absent, which would
+// quietly give an owner who meant to restrict registries the default list.
+func ParseConfig(b []byte) (ServerConfig, error) {
+	var cfg ServerConfig
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&cfg); err != nil {
+		return ServerConfig{}, err
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(b, &raw); err != nil {
+		return ServerConfig{}, err
+	}
+	if string(raw["registries"]) == "null" {
+		return ServerConfig{}, errors.New(`helper: "registries" is null; omit it for the default list or use [] to allow none`)
+	}
+	return cfg, nil
 }
 
 // Duration is a time.Duration written in JSON as a Go duration string.
@@ -218,7 +240,7 @@ func newServer(cfg ServerConfig, api criAPI) *server {
 	}
 	registries := cfg.Registries
 	if registries == nil {
-		registries = DefaultRegistries
+		registries = defaultRegistries()
 	}
 	s.registries = map[string]bool{}
 	for _, r := range registries {
@@ -738,12 +760,20 @@ func enableControllers(dir string) error {
 	return nil
 }
 
-// DefaultRegistries is the registry allowlist when the config names none.
-var DefaultRegistries = []string{"docker.io", "ghcr.io", "gcr.io", "quay.io", "registry.k8s.io"}
+// defaultRegistries is the registry allowlist when the config names none.
+func defaultRegistries() []string {
+	return []string{"docker.io", "ghcr.io", "gcr.io", "quay.io", "registry.k8s.io"}
+}
 
 // checkRegistry refuses an image whose registry is not in allowed.
 // containerd pulls as root from the host's network, so which registries
 // may be reached is the owner's policy, never the job's.
+//
+// The list governs pulls only. A reference with no registry part, such as a
+// local image ID "sha256:<id>", reads as docker.io and so passes whenever
+// docker.io is listed; EnsureImage finds it in the local store and never
+// pulls. So while docker.io is listed, any image the host already holds is
+// usable by its ID, whichever registry it came from.
 func checkRegistry(ref string, allowed map[string]bool) error {
 	if reg := imageRegistry(ref); !allowed[reg] {
 		return fmt.Errorf("helper: image %q: registry %q is not in this helper's registries list", ref, reg)
