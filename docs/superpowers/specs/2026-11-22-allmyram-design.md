@@ -27,6 +27,11 @@ in being a thin layer over tailcat with no control plane, no cluster to
 operate, and sandboxes chosen for running other people's (or agents') code on
 someone's personal machine.
 
+**The hoard** (Gavin's name): the set of machines one owner's root key ties
+together: runners, clients and the tracker. Every member joins the same way,
+with a certificate from that key; none is special. "allmyram runs your jobs
+on your hoard."
+
 ## Goals
 
 - Run a job (an OCI image, a git snapshot of a working tree, a command, and
@@ -421,6 +426,9 @@ preempted; nothing needs protecting between them beyond clear reporting.
 
 - Optional, in the BitTorrent sense: it helps, it is never necessary, and it
   never sits in a job's path.
+- The tracker is just another member of the hoard: it joins by invite with a
+  certificate like any runner or client; its only difference is what it
+  does.
 - *My call:* runners push heartbeats to the tracker; if they can't reach it,
   nothing else is affected. Without a tracker, "runner gone" is reported by
   the client that lost its session to the runner. Only the owner's

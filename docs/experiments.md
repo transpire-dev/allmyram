@@ -42,6 +42,8 @@ Decided in the 2026-11-22 brainstorm:
 - **Tracker:** optional, BitTorrent sense. Answers "what's going on?" at a
   glance and never sits in a job's path.
 - **Not precluded:** cloud workers and cloud agents.
+- **The hoard** (Gavin): the name for one owner's set of machines (runners,
+  clients, tracker), all joined the same way.
 - **Jobs talk to each other over tailcat** (Gavin, after #12), and a job can
   be a service someone needs for a while in development, reachable the same
   way. Within one job, services stay on localhost (Linux) or the job's own
