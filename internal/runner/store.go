@@ -43,8 +43,12 @@ type Record struct {
 	// FailureDetail says why a StartFailed run did not start, in the words
 	// the client was given at submit: no host paths, no tailcat addresses.
 	FailureDetail string
-	Created       time.Time
-	Finished      time.Time
+	// TeardownPending is set while a run that has ended may still have a
+	// sandbox: a Stop has not yet succeeded. The runner keeps retrying it,
+	// and after a restart Reconcile does.
+	TeardownPending bool
+	Created         time.Time
+	Finished        time.Time
 }
 
 // Store keeps one JSON file per run, <Dir>/<runID>.json.

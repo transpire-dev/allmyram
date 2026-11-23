@@ -15,6 +15,14 @@ After=allmyram-egress.service allmyram-helper.service network-online.target
 [Service]
 User=allmyram-runner
 Group=allmyram-runner
+# A job runs as allmyram-runner, so it can chmod or chgrp its /workspace and
+# take away the group write the helper needs to move it back to staging.
+# The runner owns that directory and puts its mode and group back (see
+# runner.restoreWorkspaceAccess); setting the group to allmyram-helper needs
+# membership of it, and writing the directory's inode needs it writable in
+# the runner's namespace. Unix permissions still keep the runner from
+# changing anything in helper/workspaces that it doesn't own.
+SupplementaryGroups=allmyram-helper
 # git, run by the runner for each pushed repo, reads config from HOME.
 Environment=HOME=/var/lib/allmyram/runner
 ExecStart=/usr/local/bin/allmyram runner -config /etc/allmyram/runner.json
@@ -23,7 +31,7 @@ RestartSec=5
 NoNewPrivileges=yes
 CapabilityBoundingSet=
 ProtectSystem=strict
-ReadWritePaths=/var/lib/allmyram/runner /var/lib/allmyram/staging
+ReadWritePaths=/var/lib/allmyram/runner /var/lib/allmyram/staging /var/lib/allmyram/helper/workspaces
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 ProtectHome=yes
 PrivateTmp=yes

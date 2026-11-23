@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"allmyram/internal/helper"
@@ -21,10 +22,11 @@ import (
 
 // Runner runs jobs through a Backend and remembers them in a Store.
 //
-// One rule holds throughout: a run is recorded as ended only after a Stop of
-// its sandbox has succeeded (or no sandbox was ever asked for). Until then
-// its record stays Starting or Running, and either a monitor in this process
-// keeps retrying the Stop or, after a restart, Reconcile does.
+// How a run ended is recorded as soon as it is known, so the client never
+// waits on cleanup to learn it. Whether the run's sandbox is gone is tracked
+// apart from that: a run whose Stop has not yet succeeded keeps
+// TeardownPending set, and either a monitor in this process keeps retrying
+// the Stop or, after a restart, Reconcile does.
 type Runner struct {
 	cfg     Config
 	backend Backend
@@ -35,6 +37,9 @@ type Runner struct {
 	// failed start wait for the run to be stopped before answering.
 	stopTimeout time.Duration
 	stopWait    time.Duration
+	// teardownReminder is how often a run whose sandbox can't be stopped is
+	// logged again.
+	teardownReminder time.Duration
 
 	egressReady atomic.Bool
 
@@ -93,7 +98,10 @@ func (c *runCtl) cancelRequested() bool {
 
 const (
 	defaultStopTimeout = 30 * time.Second
-	defaultStopWait    = defaultStopTimeout + 5*time.Second
+	// A Stop may be tried twice (see stopSandbox), so Cancel and a failed
+	// start wait for both.
+	defaultStopWait         = 2*defaultStopTimeout + 5*time.Second
+	defaultTeardownReminder = 10 * time.Minute
 )
 
 // New returns a runner. Its egress gate starts closed: Submit refuses until
@@ -102,17 +110,18 @@ func New(cfg Config, b Backend) *Runner {
 	cfg.applyLimitDefaults()
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Runner{
-		cfg:         cfg,
-		backend:     b,
-		store:       &Store{Dir: filepath.Join(cfg.StateDir, "runs")},
-		log:         slog.Default(),
-		poll:        time.Second,
-		stopTimeout: defaultStopTimeout,
-		stopWait:    defaultStopWait,
-		pods:        map[netip.Addr]string{},
-		ctls:        map[string]*runCtl{},
-		ctx:         ctx,
-		cancel:      cancel,
+		cfg:              cfg,
+		backend:          b,
+		store:            &Store{Dir: filepath.Join(cfg.StateDir, "runs")},
+		log:              slog.Default(),
+		poll:             time.Second,
+		stopTimeout:      defaultStopTimeout,
+		stopWait:         defaultStopWait,
+		teardownReminder: defaultTeardownReminder,
+		pods:             map[netip.Addr]string{},
+		ctls:             map[string]*runCtl{},
+		ctx:              ctx,
+		cancel:           cancel,
 	}
 }
 
@@ -230,20 +239,26 @@ var (
 	outcomeTimedOut    = outcome{state: Exited, reason: "TimedOut", exitCode: -1}
 )
 
-// finish records how an active run ended. It reports false, writing nothing,
-// if the run had already ended.
-func (r *Runner) finish(runID string, o outcome) (bool, error) {
-	return r.update(runID, func(rec *Record) bool {
-		if !active(rec.State) {
-			return false
+// recordEnd records how an active run ended (a run that has already ended
+// keeps its outcome) and whether its sandbox may still exist.
+func (r *Runner) recordEnd(runID string, o outcome, teardownPending bool) error {
+	_, err := r.update(runID, func(rec *Record) bool {
+		changed := false
+		if active(rec.State) {
+			rec.State, rec.Reason, rec.ExitCode, rec.FailureDetail = o.state, o.reason, o.exitCode, o.detail
+			if o.logPath != "" {
+				rec.LogPath = o.logPath
+			}
+			rec.Finished = time.Now().UTC()
+			changed = true
 		}
-		rec.State, rec.Reason, rec.ExitCode, rec.FailureDetail = o.state, o.reason, o.exitCode, o.detail
-		if o.logPath != "" {
-			rec.LogPath = o.logPath
+		if rec.TeardownPending != teardownPending {
+			rec.TeardownPending = teardownPending
+			changed = true
 		}
-		rec.Finished = time.Now().UTC()
-		return true
+		return changed
 	})
+	return err
 }
 
 // Submit starts a run, or returns the existing run for a repeated idempotency
@@ -406,7 +421,7 @@ func (r *Runner) start(ctx context.Context, rec Record, ctl *runCtl) error {
 // staged workspace. If the record can't be written it stays Starting, and
 // Reconcile finishes it after a restart.
 func (r *Runner) endUnstarted(ctl *runCtl, runID string, o outcome) {
-	if _, err := r.finish(runID, o); err != nil {
+	if err := r.recordEnd(runID, o, false); err != nil {
 		r.log.Error("record run that did not start", "run_id", runID, "err", err)
 	}
 	r.cleanup(runID, "")
@@ -423,15 +438,15 @@ func (r *Runner) stopAndWait(ctl *runCtl, runID, podIP string, o outcome) {
 	}
 }
 
-// launch starts the run's monitor; with end set, the monitor only stops the
-// run and records end. After Close no monitor starts: a run to be ended gets
-// one Stop attempt here, and Reconcile handles anything still recorded active.
+// launch starts the run's monitor; with end set, the monitor only ends the
+// run as end says. After Close no monitor starts: a run to be ended gets one
+// attempt here, and Reconcile handles anything left at the next start.
 func (r *Runner) launch(ctl *runCtl, runID, podIP string, limit time.Duration, end *outcome) {
 	r.closeMu.Lock()
 	if r.closed {
 		r.closeMu.Unlock()
 		if end != nil {
-			if err := r.tryEnd(runID, podIP, *end); err != nil {
+			if err := r.endStep(&ending{runID: runID, podIP: podIP, o: *end}); err != nil {
 				r.log.Error("could not end run while shutting down; Reconcile will stop it", "run_id", runID, "err", err)
 			}
 		}
@@ -449,109 +464,270 @@ func (r *Runner) stopCtx() (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.Background(), r.stopTimeout)
 }
 
-// tryEnd stops the run's sandbox and, only if that worked, records o and
-// cleans up.
-func (r *Runner) tryEnd(runID, podIP string, o outcome) error {
+// ending is the work of ending one run: stopping its sandbox and recording
+// its outcome. Each is retried until it is done; the outcome is recorded on
+// the first attempt whether or not the Stop worked.
+type ending struct {
+	runID, podIP string
+	o            outcome
+	stopped      bool // the helper's Stop has succeeded
+}
+
+// endStep makes one attempt at what is left of ending the run. Once the
+// sandbox is stopped, the staged workspace is removed before the record
+// says so.
+func (r *Runner) endStep(e *ending) error {
+	var stopErr error
+	if !e.stopped {
+		if stopErr = r.stopSandbox(e.runID); stopErr == nil {
+			e.stopped = true
+			r.cleanup(e.runID, e.podIP)
+		}
+	}
+	if err := r.recordEnd(e.runID, e.o, !e.stopped); err != nil {
+		return errors.Join(stopErr, fmt.Errorf("record run end: %w", err))
+	}
+	if stopErr != nil {
+		return fmt.Errorf("stop sandbox: %w", stopErr)
+	}
+	return nil
+}
+
+// stopSandbox asks the helper to stop the run's sandbox. The helper's Stop
+// ends by moving the workspace back to staging, which a job can prevent by
+// changing its /workspace's mode or group (see restoreWorkspaceAccess): when
+// the runner had to restore them, it asks once more.
+func (r *Runner) stopSandbox(runID string) error {
+	err := r.stopOnce(runID)
+	if err == nil {
+		return nil
+	}
+	restored, rerr := r.restoreWorkspaceAccess(runID)
+	if rerr != nil {
+		return errors.Join(err, fmt.Errorf("restore the workspace's permissions: %w", rerr))
+	}
+	if !restored {
+		return err
+	}
+	r.log.Warn("the job changed its workspace's permissions; restored them and stopping again", "run_id", runID, "err", err)
+	return r.stopOnce(runID)
+}
+
+// stopOnce makes one Stop call, bounded by stopTimeout.
+func (r *Runner) stopOnce(runID string) error {
 	ctx, cancel := r.stopCtx()
 	defer cancel()
-	if err := r.backend.Stop(ctx, runID); err != nil {
-		return fmt.Errorf("stop sandbox: %w", err)
+	err := r.backend.Stop(ctx, runID)
+	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return fmt.Errorf("the helper did not finish stopping the run within %v: %w", r.stopTimeout, err)
 	}
-	if _, err := r.finish(runID, o); err != nil {
-		return fmt.Errorf("record run end: %w", err)
+	return err
+}
+
+// restoreWorkspaceAccess gives the helper back what it needs to move the
+// run's workspace, <WorkspaceRoot>/<runID>, back to staging. A job runs as
+// the runner's user, so it owns that directory as its /workspace and can
+// chmod or chgrp it. Moving a directory to a new parent needs write
+// permission on the directory itself, and the helper has that only through
+// the staging root's group. The helper can't restore it: it is neither the
+// directory's owner nor privileged. The runner is the owner. It opens the
+// directory without following symlinks (the entry is in the helper's root,
+// which the runner and jobs can't change). It reports whether it changed
+// anything.
+func (r *Runner) restoreWorkspaceAccess(runID string) (bool, error) {
+	if r.cfg.WorkspaceRoot == "" {
+		return false, nil
 	}
-	r.cleanup(runID, podIP)
-	return nil
+	f, err := os.OpenFile(filepath.Join(r.cfg.WorkspaceRoot, runID), os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil // already moved back, or never moved
+	}
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return false, err
+	}
+	staging, err := os.Stat(r.cfg.StagingRoot)
+	if err != nil {
+		return false, err
+	}
+	changed := false
+	if gid := staging.Sys().(*syscall.Stat_t).Gid; fi.Sys().(*syscall.Stat_t).Gid != gid {
+		if err := f.Chown(-1, int(gid)); err != nil {
+			return false, err
+		}
+		changed = true
+	}
+	const want = os.ModeSetgid | 0o770
+	if fi.Mode()&(os.ModeSetgid|os.ModePerm) != want || changed {
+		if err := f.Chmod(want); err != nil {
+			return changed, err
+		}
+		changed = true
+	}
+	return changed, nil
 }
 
 // cleanup removes an ended run's staged workspace and forgets its pod.
 func (r *Runner) cleanup(runID, podIP string) {
-	if err := os.RemoveAll(r.stagingDir(runID)); err != nil {
-		r.log.Error("remove staged workspace", "run_id", runID, "err", err)
-	}
+	r.removeStaged(runID)
 	r.unregisterPod(podIP, runID)
 }
 
+// removeStaged removes the run's staged workspace. A job may have left
+// directories it can't be removed from, so each gets u+rwx first. A failure
+// is logged: it leaves only files behind.
+func (r *Runner) removeStaged(runID string) {
+	dir := r.stagingDir(runID)
+	if err := makeRemovable(dir); err != nil {
+		r.log.Error("remove staged workspace", "run_id", runID, "err", err)
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		r.log.Error("remove staged workspace", "run_id", runID, "err", err)
+	}
+}
+
+// makeRemovable gives dir and every directory beneath it u+rwx, so RemoveAll
+// can list and empty them. Everything in a workspace belongs to the runner's
+// user, since jobs run as it. Symlinks are never followed.
+func makeRemovable(dir string) error {
+	fi, err := os.Lstat(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !fi.IsDir() {
+		return nil
+	}
+	if err := os.Chmod(dir, fi.Mode().Perm()|0o700); err != nil {
+		return err
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	var errs []error
+	// WalkDir calls fn for a directory before reading it, so the chmod
+	// comes in time for the read.
+	fs.WalkDir(root.FS(), ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			errs = append(errs, err)
+			return nil
+		}
+		if p == "." || !d.IsDir() {
+			return nil
+		}
+		info, err := d.Info()
+		if err == nil {
+			err = root.Chmod(p, info.Mode().Perm()|0o700)
+		}
+		if err != nil {
+			errs = append(errs, err)
+			return fs.SkipDir
+		}
+		return nil
+	})
+	return errors.Join(errs...)
+}
+
 // monitor watches a run until it exits, is lost, runs out of time or is
-// cancelled (or, with end already set, just ends it), then stops its sandbox
-// and records how it ended, retrying every poll until both succeed.
+// cancelled (or, with end already set, just ends it), then ends it.
 func (r *Runner) monitor(ctl *runCtl, runID, podIP string, limit time.Duration, end *outcome) {
 	defer r.monitors.Done()
 	defer r.releaseCtl(ctl, runID)
-	var deadline <-chan time.Time
 	if end == nil {
-		t := time.NewTimer(limit)
-		defer t.Stop()
-		deadline = t.C
+		if end = r.watch(ctl, runID, limit); end == nil {
+			return // shutting down
+		}
 	}
+	r.retryEnd(&ending{runID: runID, podIP: podIP, o: *end})
+}
+
+// watch polls a running run's status until it ends, runs out of time or is
+// cancelled, and returns how it ended; nil when the runner shuts down first.
+func (r *Runner) watch(ctl *runCtl, runID string, limit time.Duration) *outcome {
+	deadline := time.NewTimer(limit)
+	defer deadline.Stop()
 	tick := time.NewTicker(r.poll)
 	defer tick.Stop()
-	cancelReq := ctl.cancelReq
+	statusFailing := false
+	for {
+		select {
+		case <-r.ctx.Done():
+			return nil
+		case <-deadline.C:
+			return &outcomeTimedOut
+		case <-ctl.cancelReq:
+			return &outcomeCancelled
+		case <-tick.C:
+		}
+		rec, err := r.store.Get(runID)
+		if err != nil {
+			r.log.Error("read run record", "run_id", runID, "err", err)
+			continue
+		}
+		if !active(rec.State) {
+			// Ended by someone else; its sandbox may still exist.
+			return &outcome{state: rec.State, reason: rec.Reason, exitCode: rec.ExitCode}
+		}
+		st, err := r.backend.Status(r.ctx, runID)
+		if err != nil {
+			if !statusFailing {
+				r.log.Warn("run status unavailable; retrying", "run_id", runID, "err", err)
+			}
+			statusFailing = true
+			continue
+		}
+		statusFailing = false
+		if st.LogPath != "" && rec.LogPath == "" {
+			r.recordLogPath(runID, st.LogPath)
+		}
+		switch st.State {
+		case helper.StateRunning:
+		case helper.StateExited:
+			return &outcome{state: Exited, reason: exitReason(st), exitCode: st.ExitCode, logPath: st.LogPath}
+		default:
+			r.log.Error("run's sandbox is gone", "run_id", runID, "state", st.State)
+			return &outcome{state: Stopped, reason: "Error", exitCode: -1}
+		}
+	}
+}
 
-	statusFailing, endFailing := false, false
-	for wait := end == nil; ; wait = true {
-		if wait {
-			select {
-			case <-r.ctx.Done():
-				return
-			case <-deadline:
-				if end == nil {
-					end = &outcomeTimedOut
-				}
-			case <-cancelReq:
-				cancelReq = nil // closed for good; don't spin on it
-				if end == nil {
-					end = &outcomeCancelled
-				}
-			case <-tick.C:
+// retryEnd ends the run, trying again every poll until it is done or the
+// runner shuts down. The first failure is logged, then a reminder every
+// teardownReminder while it keeps failing.
+func (r *Runner) retryEnd(e *ending) {
+	tick := time.NewTicker(r.poll)
+	defer tick.Stop()
+	var failingSince, lastLogged time.Time
+	for {
+		err := r.endStep(e)
+		if err == nil {
+			if !failingSince.IsZero() {
+				r.log.Info("ended run after retrying", "run_id", e.runID, "reason", e.o.reason)
 			}
+			return
 		}
-		if end == nil {
-			rec, err := r.store.Get(runID)
-			if err != nil {
-				r.log.Error("read run record", "run_id", runID, "err", err)
-				continue
-			}
-			if !active(rec.State) {
-				// Ended by someone else; its sandbox may still exist.
-				end = &outcome{state: rec.State, reason: rec.Reason, exitCode: rec.ExitCode}
-			} else {
-				st, err := r.backend.Status(r.ctx, runID)
-				if err != nil {
-					if !statusFailing {
-						r.log.Warn("run status unavailable; retrying", "run_id", runID, "err", err)
-					}
-					statusFailing = true
-					continue
-				}
-				statusFailing = false
-				if st.LogPath != "" && rec.LogPath == "" {
-					r.recordLogPath(runID, st.LogPath)
-				}
-				switch st.State {
-				case helper.StateRunning:
-				case helper.StateExited:
-					end = &outcome{state: Exited, reason: exitReason(st), exitCode: st.ExitCode, logPath: st.LogPath}
-				default:
-					r.log.Error("run's sandbox is gone", "run_id", runID, "state", st.State)
-					end = &outcome{state: Stopped, reason: "Error", exitCode: -1}
-				}
-			}
+		switch now := time.Now(); {
+		case failingSince.IsZero():
+			failingSince, lastLogged = now, now
+			r.log.Error("could not end run; retrying", "run_id", e.runID, "reason", e.o.reason, "err", err)
+		case now.Sub(lastLogged) >= r.teardownReminder:
+			lastLogged = now
+			r.log.Error("run's sandbox is still not stopped; retrying", "run_id", e.runID,
+				"failing_for", now.Sub(failingSince).Round(time.Second), "err", err)
 		}
-		if end == nil {
-			continue
+		select {
+		case <-r.ctx.Done():
+			return // Reconcile takes over at the next start
+		case <-tick.C:
 		}
-		if err := r.tryEnd(runID, podIP, *end); err != nil {
-			if !endFailing {
-				r.log.Error("could not end run; retrying", "run_id", runID, "reason", end.reason, "err", err)
-			}
-			endFailing = true
-			continue
-		}
-		if endFailing {
-			r.log.Info("ended run after retrying", "run_id", runID, "reason", end.reason)
-		}
-		return
 	}
 }
 
@@ -593,7 +769,7 @@ func (r *Runner) Cancel(ctx context.Context, runID string) error {
 	ctl := r.ctl(runID)
 	if ctl == nil {
 		// Nothing in this process owns the run (it outlived a Close).
-		if err := r.tryEnd(runID, rec.PodIP, outcomeCancelled); err != nil {
+		if err := r.endStep(&ending{runID: runID, podIP: rec.PodIP, o: outcomeCancelled}); err != nil {
 			r.log.Error("cancel run", "run_id", runID, "err", err)
 			return fmt.Errorf("failed to cancel run %s: the helper could not stop it (details in the runner's log)", runID)
 		}
@@ -609,7 +785,7 @@ func (r *Runner) Cancel(ctx context.Context, runID string) error {
 	if rec, err = r.getRun(runID); err != nil {
 		return err
 	}
-	if active(rec.State) {
+	if active(rec.State) || rec.TeardownPending {
 		return fmt.Errorf("run %s is not stopped yet: the helper could not stop it, and the runner keeps trying (details in the runner's log)", runID)
 	}
 	return nil
@@ -633,29 +809,41 @@ func (r *Runner) getRun(runID string) (Record, error) {
 
 // Reconcile runs at start-up, before any request. Runs recorded as starting
 // or running have nobody watching them any more, so it stops them and records
-// them Stopped/RunnerRestarted, and it removes staged workspaces of runs that
-// have ended. A run it cannot stop keeps its record, and the error says so.
+// them Stopped/RunnerRestarted; runs whose teardown was still pending get
+// another Stop; and it removes staged workspaces of runs that have ended. A
+// run it cannot stop is recorded all the same, logged, and retried in the
+// background, and a leftover file is logged: neither keeps the runner from
+// starting. Only a store it cannot list is an error.
 func (r *Runner) Reconcile(ctx context.Context) error {
 	recs, err := r.store.List()
 	if err != nil {
 		return err
 	}
-	var errs []error
+	restarted := outcome{state: Stopped, reason: "RunnerRestarted", exitCode: -1}
 	for _, rec := range recs {
-		if active(rec.State) {
-			if err := r.backend.Stop(ctx, rec.RunID); err != nil {
-				errs = append(errs, fmt.Errorf("stop run %s: %w", rec.RunID, err))
-				continue
-			}
-			if _, err := r.finish(rec.RunID, outcome{state: Stopped, reason: "RunnerRestarted", exitCode: -1}); err != nil {
-				errs = append(errs, fmt.Errorf("record run %s: %w", rec.RunID, err))
-				continue
-			}
-			r.log.Info("stopped run left from before the restart", "run_id", rec.RunID)
+		if ctx.Err() != nil {
+			r.log.Warn("shut down while reconciling; the next start stops the runs left", "err", ctx.Err())
+			return nil
 		}
-		if err := os.RemoveAll(r.stagingDir(rec.RunID)); err != nil {
-			errs = append(errs, err)
+		if !active(rec.State) && !rec.TeardownPending {
+			r.removeStaged(rec.RunID)
+			continue
 		}
+		e := &ending{runID: rec.RunID, podIP: rec.PodIP, o: restarted}
+		if err := r.endStep(e); err != nil {
+			r.log.Error("could not stop run left from before the restart; retrying in the background", "run_id", rec.RunID, "err", err)
+			r.closeMu.Lock()
+			if !r.closed {
+				r.monitors.Add(1)
+				go func() {
+					defer r.monitors.Done()
+					r.retryEnd(e)
+				}()
+			}
+			r.closeMu.Unlock()
+			continue
+		}
+		r.log.Info("stopped run left from before the restart", "run_id", rec.RunID)
 	}
-	return errors.Join(errs...)
+	return nil
 }

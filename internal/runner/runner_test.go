@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -122,6 +123,13 @@ type fakeBackend struct {
 	blockCreate   chan struct{}
 	createEntered chan struct{}
 	events        []string // "create-returned", "stop" in call order
+	// stagingRoot and workspaceRoot, if set, make Create and Stop move the
+	// workspace between them as the helper does. The helper is neither the
+	// workspace's owner nor root: it can move the directory to a new parent
+	// only through group write, and only while the directory is in the
+	// staging root's group, so Stop fails as the helper's does when a job
+	// has taken either away.
+	stagingRoot, workspaceRoot string
 }
 
 func (f *fakeBackend) Create(ctx context.Context, r helper.CreateRequest) (helper.CreateResponse, error) {
@@ -144,6 +152,11 @@ func (f *fakeBackend) Create(ctx context.Context, r helper.CreateRequest) (helpe
 	defer f.mu.Unlock()
 	f.creates = append(f.creates, r)
 	f.events = append(f.events, "create-returned")
+	if f.workspaceRoot != "" && f.createErr == nil {
+		if err := os.Rename(filepath.Join(f.stagingRoot, r.RunID), filepath.Join(f.workspaceRoot, r.RunID)); err != nil {
+			return helper.CreateResponse{Error: err.Error()}, err
+		}
+	}
 	if f.createErr != nil {
 		return helper.CreateResponse{Error: f.createErr.Error(), Detail: f.createDetail}, f.createErr
 	}
@@ -158,7 +171,34 @@ func (f *fakeBackend) Stop(ctx context.Context, runID string) error {
 	if ctx.Err() != nil {
 		return ctx.Err() // as the real client fails on a cancelled context
 	}
-	return f.stopErr
+	if f.stopErr != nil {
+		return f.stopErr
+	}
+	if f.workspaceRoot != "" {
+		return f.moveBack(runID)
+	}
+	return nil
+}
+
+// moveBack moves the run's workspace back to staging, as the helper's Stop
+// does, refusing as rename(2) would refuse the helper.
+func (f *fakeBackend) moveBack(runID string) error {
+	ws := filepath.Join(f.workspaceRoot, runID)
+	fi, err := os.Lstat(ws)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	staging, err := os.Stat(f.stagingRoot)
+	if err != nil {
+		return err
+	}
+	if fi.Mode().Perm()&0o020 == 0 || fi.Sys().(*syscall.Stat_t).Gid != staging.Sys().(*syscall.Stat_t).Gid {
+		return fmt.Errorf("helper: move workspace back: rename %s: permission denied", ws)
+	}
+	return os.Rename(ws, filepath.Join(f.stagingRoot, runID))
 }
 
 func (f *fakeBackend) setStopErr(err error) {
@@ -629,21 +669,6 @@ func TestReconcileStopsOrphans(t *testing.T) {
 	}
 	if len(entries) != 0 {
 		t.Errorf("staging dirs left after reconcile: %v", entries)
-	}
-}
-
-func TestReconcileKeepsRunWhoseStopFails(t *testing.T) {
-	g := newTestRig(t)
-	rec := Record{RunID: "r-0000000000000001", State: Running, Job: testJob(), Created: time.Now().UTC()}
-	if err := g.r.store.Put(rec); err != nil {
-		t.Fatal(err)
-	}
-	g.backend.stopErr = errors.New("helper: dial unix: no such file")
-	if err := g.r.Reconcile(context.Background()); err == nil {
-		t.Error("Reconcile hid a failed Stop")
-	}
-	if got := g.record(rec.RunID); got.State != Running {
-		t.Errorf("record %+v: a run that was not stopped must stay Running", got)
 	}
 }
 
@@ -1220,7 +1245,7 @@ func TestLoadConfig(t *testing.T) {
 		}
 		return p
 	}
-	full := `{"name":"smaug","state_dir":"/s","repo_dir":"/r","staging_root":"/st","helper_socket":"/h.sock",
+	full := `{"name":"smaug","state_dir":"/s","repo_dir":"/r","staging_root":"/st","workspace_root":"/ws","helper_socket":"/h.sock",
 		"allowed":["nodekey:abc"],"ca_public_key":"/ca.pub","host_key":"/hk","host_cert":"/hk-cert.pub"`
 	cfg, err := LoadConfig(write(full + `}`))
 	if err != nil {
@@ -1230,7 +1255,7 @@ func TestLoadConfig(t *testing.T) {
 		cfg.MaxPushBytes != 2<<30 || cfg.MaxWorkspaceBytes != 8<<30 || cfg.MaxWorkspaceEntries != 500000 {
 		t.Errorf("defaults: %+v", cfg)
 	}
-	if cfg.Name != "smaug" || cfg.StagingRoot != "/st" || cfg.HostCert != "/hk-cert.pub" || len(cfg.Allowed) != 1 {
+	if cfg.Name != "smaug" || cfg.StagingRoot != "/st" || cfg.WorkspaceRoot != "/ws" || cfg.HostCert != "/hk-cert.pub" || len(cfg.Allowed) != 1 {
 		t.Errorf("config %+v", cfg)
 	}
 	cfg, err = LoadConfig(write(full + `,"default_time_limit":"30m","proxy_listen":"10.78.0.1:9999",
@@ -1244,14 +1269,15 @@ func TestLoadConfig(t *testing.T) {
 		t.Errorf("tailnet peer: %+v %v", cfg, err)
 	}
 	for name, body := range map[string]string{
-		"unknown field":    full + `,"workspace_root":"/w"}`,
-		"bad duration":     full + `,"default_time_limit":"soon"}`,
-		"negative":         full + `,"default_time_limit":"-1h"}`,
-		"bad tailnet peer": full + `,"egress_check_tailnet_peer":"laptop"}`,
-		"bad proxy addr":   full + `,"proxy_listen":"nowhere"}`,
-		"negative limit":   full + `,"max_workspace_entries":-1}`,
-		"missing name":     strings.Replace(full, `"name":"smaug",`, "", 1) + `}`,
-		"empty allowed":    strings.Replace(full, `"nodekey:abc"`, "", 1) + `}`,
+		"unknown field":          full + `,"log_root":"/l"}`,
+		"missing workspace root": strings.Replace(full, `"workspace_root":"/ws",`, "", 1) + `}`,
+		"bad duration":           full + `,"default_time_limit":"soon"}`,
+		"negative":               full + `,"default_time_limit":"-1h"}`,
+		"bad tailnet peer":       full + `,"egress_check_tailnet_peer":"laptop"}`,
+		"bad proxy addr":         full + `,"proxy_listen":"nowhere"}`,
+		"negative limit":         full + `,"max_workspace_entries":-1}`,
+		"missing name":           strings.Replace(full, `"name":"smaug",`, "", 1) + `}`,
+		"empty allowed":          strings.Replace(full, `"nodekey:abc"`, "", 1) + `}`,
 	} {
 		if _, err := LoadConfig(write(body)); err == nil {
 			t.Errorf("%s: accepted", name)

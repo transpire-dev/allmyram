@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -28,7 +29,7 @@ func (g *testRig) waitStops(n int) {
 	}
 }
 
-func TestFailedStartIsNotEndedUntilStopped(t *testing.T) {
+func TestFailedStartIsRecordedWhileItsStopIsRetried(t *testing.T) {
 	g := newTestRig(t)
 	g.r.stopWait = 100 * time.Millisecond
 	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
@@ -38,12 +39,12 @@ func TestFailedStartIsNotEndedUntilStopped(t *testing.T) {
 	if err == nil || !strings.HasPrefix(err.Error(), "failed to start") {
 		t.Fatalf("err %v", err)
 	}
-	if rec := g.record(id); rec.State != Starting {
-		t.Fatalf("record %+v: a run whose sandbox could not be stopped must not be recorded as ended", rec)
+	if rec := g.record(id); rec.State != Stopped || rec.Reason != "StartFailed" || !rec.TeardownPending {
+		t.Fatalf("record %+v: want StartFailed recorded at once, with its teardown still pending", rec)
 	}
 	g.waitStops(3) // retried
 	g.backend.setStopErr(nil)
-	rec := g.waitFor(id, finished)
+	rec := g.waitFor(id, tornDown)
 	if rec.State != Stopped || rec.Reason != "StartFailed" {
 		t.Errorf("record %+v, want Stopped/StartFailed once Stop works", rec)
 	}
@@ -106,11 +107,11 @@ func TestCancelWhoseStopFails(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "not stopped yet") || strings.Contains(err.Error(), "/run/") {
 		t.Fatalf("Cancel err %v, want a short not-stopped-yet message", err)
 	}
-	if rec := g.record(id); rec.State != Running {
-		t.Fatalf("record %+v: still running until a Stop works", rec)
+	if rec := g.record(id); rec.Reason != "Cancelled" || !rec.TeardownPending {
+		t.Fatalf("record %+v: want Cancelled with its teardown pending until a Stop works", rec)
 	}
 	g.backend.setStopErr(nil)
-	if rec := g.waitFor(id, finished); rec.State != Stopped || rec.Reason != "Cancelled" {
+	if rec := g.waitFor(id, tornDown); rec.State != Stopped || rec.Reason != "Cancelled" {
 		t.Errorf("record %+v, want Stopped/Cancelled once Stop works", rec)
 	}
 }
@@ -136,8 +137,8 @@ func TestRecordFailureAfterCreateStillStops(t *testing.T) {
 	if rec := g.record(id); rec.State != Starting {
 		t.Fatalf("record %+v", rec)
 	}
-	if g.r.RunIDFor(netip.MustParseAddr("10.78.0.10")) != id {
-		t.Error("pod IP not mapped while the sandbox may still exist")
+	if g.r.RunIDFor(netip.MustParseAddr("10.78.0.10")) != "" {
+		t.Error("pod IP still mapped after its sandbox was stopped")
 	}
 	if err := os.Chmod(runs, 0o755); err != nil {
 		t.Fatal(err)
@@ -171,5 +172,236 @@ func TestCloseDuringCreateStillStops(t *testing.T) {
 	events := g.backend.eventLog()
 	if !slices.Equal(events, []string{"create-returned", "stop"}) {
 		t.Errorf("events %v", events)
+	}
+}
+
+func tornDown(rec Record) bool { return finished(rec) && !rec.TeardownPending }
+
+// useWorkspaceRoot makes the rig's helper move workspaces into a workspace
+// root of its own, as the real one does.
+func (g *testRig) useWorkspaceRoot() string {
+	g.t.Helper()
+	root := filepath.Join(filepath.Dir(g.cfg.StagingRoot), "workspaces")
+	if err := os.Mkdir(root, 0o755); err != nil {
+		g.t.Fatal(err)
+	}
+	g.cfg.WorkspaceRoot, g.r.cfg.WorkspaceRoot = root, root
+	g.backend.stagingRoot, g.backend.workspaceRoot = g.cfg.StagingRoot, root
+	return root
+}
+
+// otherGroup returns a group this user is in other than gid, or skips.
+func otherGroup(t *testing.T, gid uint32) int {
+	t.Helper()
+	groups, err := os.Getgroups()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, g := range groups {
+		if uint32(g) != gid {
+			return g
+		}
+	}
+	t.Skip("this user is in only one group, so a job's chgrp can't be imitated")
+	return 0
+}
+
+// A job runs as the runner's user, so it owns its /workspace and can take
+// away the group write the helper needs to move it back to staging. Its
+// exit must still reach the client, and the run must still be torn down.
+func TestJobThatChangesItsWorkspaceStillEnds(t *testing.T) {
+	for name, spoil := range map[string]func(t *testing.T, ws string){
+		"chmod 0755": func(t *testing.T, ws string) {
+			if err := os.Chmod(ws, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"chgrp": func(t *testing.T, ws string) {
+			fi, err := os.Stat(ws)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chown(ws, -1, otherGroup(t, fi.Sys().(*syscall.Stat_t).Gid)); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSSHRig(t)
+			wsRoot := s.useWorkspaceRoot()
+			repo, snap := s.seed(map[string]string{"a.txt": "a\n"})
+			id, err := s.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
+			if err != nil {
+				t.Fatal(err)
+			}
+			spoil(t, filepath.Join(wsRoot, id))
+			s.backend.setStatus(id, helper.StatusResponse{State: helper.StateExited, ExitCode: 3, Reason: "Error"})
+			if rec := s.waitFor(id, tornDown); rec.State != Exited || rec.ExitCode != 3 {
+				t.Errorf("record %+v, want Exited 3", rec)
+			}
+			out, _, status := s.run("attach "+id, "")
+			if status != 0 || !strings.Contains(out, `"exit_code":3`) {
+				t.Errorf("attach %d %q, want the job's exit code", status, out)
+			}
+			assertEmpty(t, wsRoot)
+			assertEmpty(t, s.cfg.StagingRoot)
+		})
+	}
+}
+
+// readOnlyTree fills dir with a directory a job made read-only, holding a
+// file and a directory with no permissions at all.
+func readOnlyTree(t *testing.T, dir string) {
+	t.Helper()
+	sub := filepath.Join(dir, "sub")
+	if err := os.MkdirAll(filepath.Join(sub, "locked"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sub, "f"), []byte("x"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(sub, "locked"), 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(sub, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { // so the test's own temp dir can go
+		os.Chmod(sub, 0o755)
+		os.Chmod(filepath.Join(sub, "locked"), 0o755)
+	})
+}
+
+func TestReadOnlyWorkspaceIsRemoved(t *testing.T) {
+	g := newTestRig(t)
+	wsRoot := g.useWorkspaceRoot()
+	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
+	id, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
+	if err != nil {
+		t.Fatal(err)
+	}
+	readOnlyTree(t, filepath.Join(wsRoot, id))
+	g.backend.setStatus(id, helper.StatusResponse{State: helper.StateExited, ExitCode: 0, Reason: "Completed"})
+	if rec := g.waitFor(id, tornDown); rec.State != Exited || rec.ExitCode != 0 {
+		t.Errorf("record %+v", rec)
+	}
+	assertEmpty(t, g.cfg.StagingRoot)
+	if strings.Contains(g.logs.String(), "remove staged workspace") {
+		t.Errorf("removal failed:\n%s", g.logs)
+	}
+}
+
+func TestReconcileEndsRunsWhoseJobsChangedTheirWorkspace(t *testing.T) {
+	g := newTestRig(t)
+	wsRoot := g.useWorkspaceRoot()
+	now := time.Now().UTC()
+	running := Record{RunID: "r-0000000000000001", State: Running, Job: testJob(), Created: now}
+	ended := Record{RunID: "r-0000000000000002", State: Exited, Reason: "Completed", Job: testJob(), Created: now, Finished: now}
+	for _, rec := range []Record{running, ended} {
+		if err := g.r.store.Put(rec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The running run's workspace is in the helper's root, chmodded by its
+	// job; the ended run left a read-only tree in staging.
+	ws := filepath.Join(wsRoot, running.RunID)
+	if err := os.Mkdir(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	readOnlyTree(t, ws)
+	leftover := filepath.Join(g.cfg.StagingRoot, ended.RunID)
+	if err := os.Mkdir(leftover, 0o770); err != nil {
+		t.Fatal(err)
+	}
+	readOnlyTree(t, leftover)
+
+	if err := g.r.Reconcile(context.Background()); err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	if rec := g.record(running.RunID); rec.State != Stopped || rec.Reason != "RunnerRestarted" || rec.TeardownPending {
+		t.Errorf("record %+v, want Stopped/RunnerRestarted and torn down", rec)
+	}
+	assertEmpty(t, wsRoot)
+	assertEmpty(t, g.cfg.StagingRoot)
+}
+
+// The client is told how a run ended as soon as the runner knows, even
+// while the helper keeps refusing to tear the sandbox down; the runner
+// keeps trying and keeps saying so.
+func TestExitIsRecordedWhileTeardownFails(t *testing.T) {
+	g := newTestRig(t)
+	g.r.teardownReminder = 60 * time.Millisecond
+	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
+	id, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.backend.setStopErr(errHelperDown)
+	g.backend.setStatus(id, helper.StatusResponse{State: helper.StateExited, ExitCode: 3, Reason: "Error"})
+	rec := g.waitFor(id, finished)
+	if rec.State != Exited || rec.ExitCode != 3 || !rec.TeardownPending {
+		t.Fatalf("record %+v, want Exited 3 with its teardown pending", rec)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for !strings.Contains(g.logs.String(), "still not stopped") {
+		if time.Now().After(deadline) {
+			t.Fatalf("no reminder that the teardown keeps failing:\n%s", g.logs)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	g.backend.setStopErr(nil)
+	g.waitFor(id, tornDown)
+	logs := g.logs.String()
+	stops, reminders := len(g.backend.stopped()), strings.Count(logs, "still not stopped")
+	if strings.Count(logs, "could not end run") != 1 || reminders >= stops-1 {
+		t.Errorf("%d Stop attempts logged as 1 failure and %d reminders; want one failure and rate-limited reminders:\n%s", stops, reminders, logs)
+	}
+	if !strings.Contains(logs, "ended run after retrying") {
+		t.Errorf("recovery not logged:\n%s", logs)
+	}
+}
+
+// A run Reconcile can't stop is recorded as ended by the restart, and the
+// runner starts anyway and keeps trying to stop it.
+func TestReconcileCarriesOnWhenStopFails(t *testing.T) {
+	g := newTestRig(t)
+	rec := Record{RunID: "r-0000000000000001", State: Running, Job: testJob(), Created: time.Now().UTC()}
+	if err := g.r.store.Put(rec); err != nil {
+		t.Fatal(err)
+	}
+	g.backend.setStopErr(errHelperDown)
+	if err := g.r.Reconcile(context.Background()); err != nil {
+		t.Fatalf("Reconcile refused to start over a run it could not stop: %v", err)
+	}
+	got := g.record(rec.RunID)
+	if got.State != Stopped || got.Reason != "RunnerRestarted" || !got.TeardownPending {
+		t.Errorf("record %+v, want Stopped/RunnerRestarted with its teardown pending", got)
+	}
+	if !strings.Contains(g.logs.String(), "could not stop run left from before the restart") {
+		t.Errorf("failure not logged:\n%s", g.logs)
+	}
+	g.backend.setStopErr(nil)
+	g.waitFor(rec.RunID, tornDown)
+}
+
+// Leftover files never keep the runner from starting.
+func TestReconcileCarriesOnWhenCleanupFails(t *testing.T) {
+	g := newTestRig(t)
+	rec := Record{RunID: "r-0000000000000001", State: Exited, Reason: "Completed", Job: testJob(), Created: time.Now().UTC()}
+	if err := g.r.store.Put(rec); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(g.cfg.StagingRoot, rec.RunID), 0o770); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(g.cfg.StagingRoot, 0o555); err != nil { // its entries can't be removed
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(g.cfg.StagingRoot, 0o770) })
+	if err := g.r.Reconcile(context.Background()); err != nil {
+		t.Fatalf("Reconcile refused to start over a leftover file: %v", err)
+	}
+	if !strings.Contains(g.logs.String(), "remove staged workspace") {
+		t.Errorf("cleanup failure not logged:\n%s", g.logs)
 	}
 }

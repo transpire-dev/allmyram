@@ -310,6 +310,7 @@ if [[ $runner_ready == yes ]]; then
   "state_dir": "$lib/runner/state",
   "repo_dir": "$lib/runner/repos",
   "staging_root": "$lib/staging",
+  "workspace_root": "$lib/helper/workspaces",
   "helper_socket": "$helper_socket",
   "egress_check_tailnet_peer": "$(cat "$etc/tailnet-peer")",
   "allowed": [$allowed_json],
