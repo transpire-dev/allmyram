@@ -3,3 +3,4 @@ spike/.cache/
 .superpowers/
 dist/
 .worktrees/
+.kata.local.toml

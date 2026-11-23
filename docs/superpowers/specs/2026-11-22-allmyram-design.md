@@ -350,6 +350,23 @@ the two backends separate and leaves room for native gVisor on macOS later.
   resolved address, never the name. v1 policy is deliberately crude: allow
   the public internet; refuse private ranges, link-local, 100.64.0.0/10, and
   the owner's tailnet addresses.
+- **Image pulls are limited to allowed registries** (Gavin). containerd
+  pulls as root on the host network, outside the proxy, and by default
+  follows registry redirects anywhere (checked in containerd 1.7.24's
+  source). The helper refuses any image whose registry isn't on the
+  owner's allowlist; redirects from allowed registries are followed as
+  containerd does by default. The list is the owner's policy (Gavin): kept
+  with the owner's CA configuration and installed into each helper's
+  root-owned config when a runner is installed or updated, never taken
+  from a request, since the helper doesn't trust the runner that relays
+  requests. A job can name registries only within it. Lists differ by
+  project, not by job (Gavin): the owner keeps named policies keyed by
+  repo (the repo key, its root commit) plus a default, every helper gets
+  the whole set, and a create request names its repo. The repo comes via
+  the untrusted runner, so a compromised runner gets at most the union of
+  the owner's approved registries; per-project lists keep projects tidy
+  rather than stop an attacker. Plan 1 ships the single default list;
+  per-project policies belong with the job-spec design.
 - **The proxy is bounded per job**, because its memory is the runner's, not
   the job's: a cap on concurrent connections per job, idle timeouts, and
   rotated, size-capped logs. Its overhead counts in capacity accounting.
@@ -541,9 +558,28 @@ coverage) in v1; agents need output and the exit code.
   runner should check `runsc nvproxy list-supported-drivers` before
   advertising a GPU.
 - **Relayed and off-LAN tailcat paths:** only same-LAN direct paths were
-  measured.
-- **Warm per-repo environments:** building a fresh `.venv` was the biggest
-  share of a short job (#4).
+  measured. New connections start over DERP until a direct path is found,
+  and stay relayed when NAT traversal fails, so a submit from a hostile
+  network could crawl through the public, rate-limited relays. The client
+  should say when a connection is relayed.
+- **Our own DERP relay** (Gavin, to look into): one node on whatever host is
+  cheapest, needing IPv4 and IPv6 and little else; adopting it is a
+  key-generation change (`genkey --region=<host>`), not client config.
+  Start from Tailscale's derper README:
+  https://github.com/tailscale/tailscale/blob/main/cmd/derper/README.md
+- **Warm per-repo environments and shared caches over time** (Gavin):
+  building a fresh `.venv` was the biggest share of a short job (#4), and
+  Rust compile jobs will need a cache that persists across jobs (cargo's
+  registry and build artifacts, or a compiler cache like sccache). Gavin's
+  shape: **named scratch pads**. A job is allowed to use named pad X, which
+  has a soft maximum size Y; pads persist on a runner between jobs.
+  Decided (Gavin): the job's creator specifies which pads a job may use
+  and whether it may write them ("no way around that": with one owner,
+  the creator is trusted to choose); a soft limit means a pad over Y is
+  reported and becomes a candidate for clean-up, never a failed job; and
+  each runner has a hard limit on the total disk all its pads may use.
+  Still to design: how pads appear in the job spec format, and what
+  clean-up removes first when the runner's hard limit is reached.
 - **Git LFS content:** detection and refusal are designed; supplying content
   is not.
 
