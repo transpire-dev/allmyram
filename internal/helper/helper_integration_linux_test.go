@@ -1,0 +1,238 @@
+//go:build integration
+
+package helper
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log/slog"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"allmyram/internal/cri"
+	"allmyram/internal/job"
+)
+
+// The smaug dev host, as set up by deploy/linux/dev-host.sh (CRI socket
+// group, log ACL, the dev roots) and spike/install_cgroup_parent.sh (the
+// delegated cgroup).
+const (
+	devCRISocket  = "/run/containerd/containerd.sock"
+	devCgroupRoot = "/sys/fs/cgroup/allmyram"
+	devRoot       = "/var/lib/allmyram-dev"
+)
+
+// egressSubnet is the allmyram-egress CNI network every pod must land on.
+var egressSubnet = netip.MustParsePrefix("10.78.0.0/24")
+
+func startDevHelper(t *testing.T) (Client, ServerConfig) {
+	t.Helper()
+	cfg := ServerConfig{
+		Socket:        filepath.Join(t.TempDir(), "helper.sock"),
+		CRISocket:     devCRISocket,
+		CgroupRoot:    devCgroupRoot,
+		StagingRoot:   filepath.Join(devRoot, "staging"),
+		WorkspaceRoot: filepath.Join(devRoot, "workspaces"),
+		LogRoot:       filepath.Join(devRoot, "logs"),
+		AllowedUID:    uint32(os.Getuid()),
+		RunnerUID:     int64(os.Getuid()),
+		RunnerGID:     int64(os.Getgid()),
+		Logger:        slog.New(slog.NewTextHandler(testLogWriter{t}, nil)),
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- Serve(ctx, cfg) }()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("Serve: %v", err)
+		}
+	})
+	waitFor(t, 5*time.Second, func() bool { _, err := os.Stat(cfg.Socket); return err == nil })
+	return Client{Socket: cfg.Socket}, cfg
+}
+
+// testLogWriter sends the helper's log lines to the test log, shown only
+// for failing tests or with -test.v.
+type testLogWriter struct{ t *testing.T }
+
+func (w testLogWriter) Write(p []byte) (int, error) {
+	w.t.Log(strings.TrimRight(string(p), "\n"))
+	return len(p), nil
+}
+
+func waitFor(t *testing.T, limit time.Duration, ok func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(limit)
+	for !ok() {
+		if time.Now().After(deadline) {
+			t.Fatalf("condition not met within %v", limit)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// stage makes a fresh run's staged workspace, and removes it (and whatever
+// else of the run remains) when the test ends.
+func stage(t *testing.T, client Client, cfg ServerConfig) string {
+	t.Helper()
+	runID := job.NewRunID()
+	staging := filepath.Join(cfg.StagingRoot, runID)
+	if err := os.Mkdir(staging, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		if err := client.Stop(ctx, runID); err != nil {
+			t.Errorf("cleanup Stop: %v", err)
+		}
+		_ = os.RemoveAll(staging)
+	})
+	return runID
+}
+
+func limits(memMiB int64) job.Limits {
+	return job.Limits{MemoryBytes: memMiB << 20, CPUMillis: 1000, Pids: 256}
+}
+
+// runToExit creates the run, waits for its main container to exit, and
+// returns the final status and the main container's log.
+func runToExit(t *testing.T, client Client, cfg ServerConfig, j job.Job) (StatusResponse, string) {
+	t.Helper()
+	runID := stage(t, client, cfg)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	created, err := client.Create(ctx, CreateRequest{RunID: runID, Job: j})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ip, err := netip.ParseAddr(created.PodIP); err != nil || !egressSubnet.Contains(ip) {
+		t.Errorf("pod IP %q is not on the egress network %v", created.PodIP, egressSubnet)
+	}
+	var st StatusResponse
+	waitFor(t, 2*time.Minute, func() bool {
+		st, err = client.Status(ctx, runID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return st.State == StateExited
+	})
+	if want := filepath.Join(cfg.LogRoot, runID, "main.log"); st.LogPath != want {
+		t.Errorf("LogPath = %q, want %q", st.LogPath, want)
+	}
+	log, err := os.ReadFile(st.LogPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return st, string(log)
+}
+
+func TestCreateRunsInGVisor(t *testing.T) {
+	client, cfg := startDevHelper(t)
+	st, log := runToExit(t, client, cfg, job.Job{
+		Image: "docker.io/library/alpine:3.20", Command: []string{"dmesg"}, Limits: limits(256),
+	})
+	if st.ExitCode != 0 {
+		t.Errorf("exit %d (%s), want 0; log:\n%s", st.ExitCode, st.Reason, log)
+	}
+	if !strings.Contains(log, "gVisor") {
+		t.Errorf("log does not mention gVisor:\n%s", log)
+	}
+}
+
+func TestLimitEnforced(t *testing.T) {
+	client, cfg := startDevHelper(t)
+	allocate := func(mib int) job.Job {
+		code := fmt.Sprintf("b = b'x' * (%d * 2**20); print('allocated', len(b) >> 20, 'MiB', flush=True)", mib)
+		return job.Job{
+			Image: "docker.io/library/python:3.13-alpine", Command: []string{"python3", "-c", code}, Limits: limits(256),
+		}
+	}
+	st, log := runToExit(t, client, cfg, allocate(512))
+	if st.ExitCode != 137 || st.Reason != "OOMKilled" {
+		t.Errorf("512 MiB under a 256 MiB limit: exit %d (%s), want 137 (OOMKilled); log:\n%s", st.ExitCode, st.Reason, log)
+	}
+	st, log = runToExit(t, client, cfg, allocate(128))
+	if st.ExitCode != 0 || !strings.Contains(log, "allocated 128 MiB") {
+		t.Errorf("128 MiB control: exit %d (%s), want 0; log:\n%s", st.ExitCode, st.Reason, log)
+	}
+	if st.MemoryPeak < 128<<20 {
+		t.Errorf("control's memory peak %d is below the 128 MiB it allocated", st.MemoryPeak)
+	}
+}
+
+func TestStopRemovesSandboxAndCgroup(t *testing.T) {
+	client, cfg := startDevHelper(t)
+	runID := stage(t, client, cfg)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	if _, err := client.Create(ctx, CreateRequest{RunID: runID, Job: job.Job{
+		Image: "docker.io/library/alpine:3.20", Command: []string{"sleep", "300"}, Limits: limits(256),
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := client.Status(ctx, runID); err != nil || st.State != StateRunning {
+		t.Fatalf("Status before Stop = %+v, %v; want running", st, err)
+	}
+	if err := client.Stop(ctx, runID); err != nil {
+		t.Fatal(err)
+	}
+	assertRunGone(t, cfg, runID)
+	if err := client.Stop(ctx, runID); err != nil {
+		t.Errorf("second Stop: %v", err)
+	}
+	if err := client.Stop(ctx, job.NewRunID()); err != nil {
+		t.Errorf("Stop of an unknown run: %v", err)
+	}
+	if st, err := client.Status(ctx, runID); err != nil || st.State != StateUnknown {
+		t.Errorf("Status after Stop = %+v, %v; want unknown", st, err)
+	}
+}
+
+func TestCreateUndoesOnFailure(t *testing.T) {
+	client, cfg := startDevHelper(t)
+	runID := stage(t, client, cfg)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	_, err := client.Create(ctx, CreateRequest{RunID: runID, Job: job.Job{
+		Image: "docker.io/library/allmyram-no-such-image:0", Command: []string{"true"}, Limits: limits(256),
+	}})
+	if err == nil || !strings.Contains(err.Error(), "pull") {
+		t.Fatalf("Create with a missing image: err = %v, want a pull error", err)
+	}
+	assertRunGone(t, cfg, runID)
+}
+
+// assertRunGone checks that no pod carries the run's label, its cgroup is
+// gone, and its workspace is back in staging.
+func assertRunGone(t *testing.T, cfg ServerConfig, runID string) {
+	t.Helper()
+	c, err := cri.New(cfg.CRISocket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	pods, err := c.PodsLabelled(context.Background(), map[string]string{LabelRunID: runID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pods) != 0 {
+		t.Errorf("pods still labelled %s: %v", runID, pods)
+	}
+	if _, err := os.Stat(filepath.Join(cfg.CgroupRoot, runID)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("cgroup still present (stat err %v)", err)
+	}
+	if _, err := os.Stat(filepath.Join(cfg.WorkspaceRoot, runID)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("workspace still in the workspace root (stat err %v)", err)
+	}
+	if fi, err := os.Stat(filepath.Join(cfg.StagingRoot, runID)); err != nil || !fi.IsDir() {
+		t.Errorf("workspace not back in staging: %v", err)
+	}
+}
