@@ -5,7 +5,9 @@
 #
 # inet allmyram_egress: from bridge allmyram-e0 the host accepts only new TCP
 #   to the egress proxy (10.78.0.1:3128) and replies to connections the host
-#   opened; nothing from or to the bridge is forwarded.
+#   opened; nothing from or to the bridge is forwarded. The proxy's address
+#   takes traffic only from the bridge and loopback, so LAN hosts can't use
+#   the proxy.
 # bridge allmyram_isolate: no frames are bridged between pods.
 
 table inet allmyram_egress
@@ -13,6 +15,7 @@ delete table inet allmyram_egress
 table inet allmyram_egress {
   chain input {
     type filter hook input priority 0; policy accept;
+    ip daddr 10.78.0.1 iifname != { "allmyram-e0", "lo" } counter drop
     iifname "allmyram-e0" ct state established,related accept
     iifname "allmyram-e0" ip daddr 10.78.0.1 tcp dport 3128 ct state new accept
     iifname "allmyram-e0" counter drop
