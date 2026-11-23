@@ -29,7 +29,8 @@ cost to keep small and to measure, never an afterthought.
   of holding a queue in memory, and aims to stay under about 10 MiB.
 - The tracker's always-on half only appends to files. The half that
   interprets them runs only while someone is looking.
-- There's no OpenTelemetry Collector or other agent on runners.
+- No heavy collector agent on runners. A collector is welcome if it can be
+  made light enough; what's ruled out is the memory, not the idea.
 
 ## Say what happened, never a confident wrong answer
 
