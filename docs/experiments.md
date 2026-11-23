@@ -881,3 +881,25 @@ Inside a fresh VM:
   `apple/container`'s forwarder.
 - Job network policy moves up: on macOS a job needs its outbound traffic
   restricted, or the owner's tailnet and LAN are open to it.
+
+## Bazzite survey (no experiment)
+
+Read-only look at the gaming desktop over SSH, 2026-11-22, before planning
+a Bazzite round.
+
+- Bazzite 45.20261117.1 (Kinoite), image `bazzite-dx-nvidia:stable`,
+  kernel 7.3.4-ogc8.1.fc45, systemd 262. 32 threads, 62 GiB (44 available).
+- SELinux **Enforcing**. Root is a read-only composefs; `/usr/local` is a
+  link to `/var/usrlocal`, which is writable, so a `/usr/local/bin` install
+  works as on smaug.
+- The `-dx` image ships Docker, containerd, `runc` and `crun`. Docker and
+  containerd are installed but inactive; `/etc/containerd/config.toml` has
+  `disabled_plugins = ["cri"]` (Docker's default). Enabling CRI for
+  allmyram means editing a config Docker also uses.
+- cgroup v2 with `cpu`, `memory`, `pids` (and `dmem`) available.
+- RTX 3080, NVIDIA driver **620.70.06**. gVisor `release-20261116.0`'s
+  `runsc nvproxy list-supported-drivers` ends at 620.51.03, so **GPU jobs
+  under gVisor won't run on this driver**. Bazzite updates drivers with its
+  image; gVisor adds support after the fact, so mismatches will recur.
+- gVisor downloaded and checked (sha512) to `~/allmyram-spike/dl/gvisor`;
+  nothing installed.
