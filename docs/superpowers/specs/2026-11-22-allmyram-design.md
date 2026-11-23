@@ -438,6 +438,14 @@ preempted; nothing needs protecting between them beyond clear reporting.
     (runners and when each was last heard from, running jobs, preemptions,
     runner-gone jobs, leases). It runs only while someone is looking, so it
     costs nothing otherwise and can be as rich as it needs to be.
+  - **Storage is files, queried with DuckDB** (Gavin). The sink appends
+    OTLP's JSON encoding as newline-delimited JSON, one record per line, in
+    time-rotated files: appending lines needs almost no memory (Parquet would
+    query faster but buffers rows to write them). The UI queries the files
+    directly with DuckDB: no import step, no database server, memory used
+    only while the UI is open and capped by DuckDB's memory limit. Old files
+    can later be compressed or compacted to Parquet offline; whether DuckDB
+    reads compressed JSON directly is to verify in the plan.
   - Losing either loses visibility, never jobs. How the UI reaches the
     sink's data (same machine, or a small read interface over tailcat) is
     for the job-management and interaction design.
