@@ -101,9 +101,10 @@ These would make allmyram a failure even if it worked:
 - **Runner hosts** in v1: smaug (Debian 13, x86-64, no GPU, 12 cores,
   27 GiB, ZFS); the gaming desktop as a CPU runner (Bazzite 45, x86-64,
   32 threads, 62 GiB, SELinux enforcing, containerd 2.4; limits passed in
-  #15, forced egress **not yet tested there**: its spike network still has a
-  default route and masquerading, so it doesn't run jobs until #13's check
-  passes on it); Mac
+  #15; forced egress uses the same Linux mechanism as smaug's #13 but
+  wasn't tested there, and it runs `firewalld`, which smaug doesn't. Gavin:
+  "we know it roughly works", so it isn't a spike gate; the runner's own
+  egress self-check, below, is what stops it running jobs if it doesn't); Mac
   minis and laptops (Apple Silicon). GPU jobs are out of v1: the desktop's
   NVIDIA driver (620.70.06) is newer than any gVisor GPU support
   (620.51.03), and Bazzite's driver updates will keep outrunning gVisor. Architectures are mixed, so jobs
@@ -348,9 +349,11 @@ the two backends separate and leaves room for native gVisor on macOS later.
   being refused for each blocked range, a hostname resolving to a private
   address being refused, and a direct (non-proxy) connection failing.
 - Each platform's sandbox-with-only-the-proxy-as-exit is shown in #13
-  (Linux, smaug) and #14 (macOS, with the `pf` anchor). **Every runner host
-  type must pass the same behavioural egress check before it advertises
-  capacity;** a platform or host where it can't be shown doesn't run jobs.
+  (Linux, smaug) and #14 (macOS, with the `pf` anchor). **Every runner runs
+  the same behavioural egress check (direct connections fail; the proxy
+  allows public and refuses private targets) when it starts, and doesn't
+  advertise capacity unless it passes.** That covers hosts the spike didn't
+  test, like the `firewalld`-managed desktop.
 
 ### Service jobs and leases
 
