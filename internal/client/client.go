@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -54,15 +55,19 @@ const (
 const (
 	RunnerEnv = "ALLMYRAM_RUNNER"
 	ConfigEnv = "ALLMYRAM_CONFIG"
+	// VerboseEnv, when "1", makes `git-ssh` print tailcat's log lines as
+	// `run --verbose` does.
+	VerboseEnv = "ALLMYRAM_VERBOSE"
 )
 
 // gitHost is the host part of the scp-like remote URL allmyram:<repo key>.
 const gitHost = "allmyram"
 
-// dialRunner opens the raw stream to a runner's SSH port. Tests swap it for
-// loopback TCP.
-var dialRunner = func(ctx context.Context, addr, tailcatKey string) (net.Conn, error) {
-	return transport.Dial(ctx, tailcat.Addr(addr), tailcatKey)
+// dialRunner opens the raw stream to a runner's SSH port. tailcatLog is where
+// tailcat's own log lines go (nil discards them). Tests swap it for loopback
+// TCP.
+var dialRunner = func(ctx context.Context, addr, tailcatKey string, tailcatLog io.Writer) (net.Conn, error) {
+	return transport.Dial(ctx, tailcat.Addr(addr), tailcatKey, tailcatLog)
 }
 
 // RunnerEntry is one runner in client.json.
@@ -98,6 +103,8 @@ type Client struct {
 	caKey      ssh.PublicKey
 	auth       ssh.Signer
 	tailcatKey string
+	// tailcatLog receives tailcat's connection log lines; nil discards them.
+	tailcatLog io.Writer
 
 	// Reconnecting: waits grow from retryMin to retryMax; the client gives
 	// up when it has heard nothing from the runner for giveUp.
@@ -142,6 +149,11 @@ func Load(path, name string) (*Client, error) {
 		keepaliveEvery: 15 * time.Second, keepaliveTimeout: 15 * time.Second,
 	}, nil
 }
+
+// LogTailcat sends tailcat's connection log lines (filtered, with keys
+// shortened) to w. Without it they are discarded; errors reach the caller
+// regardless.
+func (c *Client) LogTailcat(w io.Writer) { c.tailcatLog = w }
 
 // readConfig reads client.json, refusing unknown fields and a file others
 // may read.
@@ -304,7 +316,7 @@ func (c *Client) connect(ctx context.Context, onReply func()) (*ssh.Client, erro
 	if err := checkTailcatKey(c.tailcatKey); err != nil {
 		return nil, permanent(err)
 	}
-	conn, err := dialRunner(ctx, c.runner.Address, c.tailcatKey)
+	conn, err := dialRunner(ctx, c.runner.Address, c.tailcatKey, c.tailcatLog)
 	if err != nil {
 		return nil, fmt.Errorf("could not reach runner %q: %w", c.name, err)
 	}
@@ -553,18 +565,71 @@ func (c *Client) sendSnapshot(ctx context.Context, dir, self, repo, sha string) 
 	// git release that starts to, which would fail every run.
 	cmd := exec.CommandContext(ctx, "git", "send-pack", "--no-signed", gitHost+":"+repo, sha+":refs/allmyram/"+sha)
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(),
-		"GIT_SSH_COMMAND="+shellQuote(self)+" git-ssh",
-		// simple: git passes only "HOST COMMAND", no OpenSSH options.
-		"GIT_SSH_VARIANT=simple",
-		RunnerEnv+"="+c.name,
-		ConfigEnv+"="+c.configPath,
-	)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("sending the snapshot to runner %q was interrupted (%w), so nothing was submitted; rerun to try again. git said:\n%s", c.name, err, strings.TrimSpace(string(out)))
+	cmd.Env = c.sendPackEnv(os.Environ(), self)
+	if out, err := runCapturingOutput(cmd, c.tailcatLog); err != nil {
+		return fmt.Errorf("sending the snapshot to runner %q was interrupted (%w), so nothing was submitted; rerun to try again. git said:\n%s", c.name, err, strings.TrimSpace(out))
 	}
 	return nil
+}
+
+// runCapturingOutput runs cmd and returns its stdout and stderr together, for
+// an error message. git-ssh's stderr, tailcat's log when verbose, is git's
+// stderr; when live is not nil that stderr also goes to live as it arrives.
+// os/exec copies stdout and stderr in separate goroutines, so both go through
+// one lock. live is written only from here: git-ssh is a separate process, so
+// nothing else in this one writes tailcat's log during the push.
+func runCapturingOutput(cmd *exec.Cmd, live io.Writer) (string, error) {
+	var out bytes.Buffer
+	var mu sync.Mutex
+	cmd.Stdout = &lockedWriter{mu: &mu, w: &out}
+	cmd.Stderr = &lockedWriter{mu: &mu, w: &out, live: live}
+	err := cmd.Run()
+	mu.Lock()
+	defer mu.Unlock()
+	return out.String(), err
+}
+
+// lockedWriter writes to w, and to live when set, holding mu.
+type lockedWriter struct {
+	mu   *sync.Mutex
+	w    io.Writer
+	live io.Writer
+}
+
+func (l *lockedWriter) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.live != nil {
+		_, _ = l.live.Write(p) // best effort: the user's terminal must not fail the push
+	}
+	return l.w.Write(p)
+}
+
+// sendPackEnv is the environment for git send-pack: base with the variables
+// git-ssh reads set, replacing any inherited values. VerboseEnv is always
+// explicit, 1 or 0.
+func (c *Client) sendPackEnv(base []string, self string) []string {
+	own := map[string]string{
+		"GIT_SSH_COMMAND": shellQuote(self) + " git-ssh",
+		// simple: git passes only "HOST COMMAND", no OpenSSH options.
+		"GIT_SSH_VARIANT": "simple",
+		RunnerEnv:         c.name,
+		ConfigEnv:         c.configPath,
+		VerboseEnv:        "0",
+	}
+	if c.tailcatLog != nil {
+		own[VerboseEnv] = "1"
+	}
+	env := make([]string, 0, len(base)+len(own))
+	for _, kv := range base {
+		if k, _, _ := strings.Cut(kv, "="); own[k] == "" {
+			env = append(env, kv)
+		}
+	}
+	for k, v := range own {
+		env = append(env, k+"="+v)
+	}
+	return env
 }
 
 // shellQuote quotes s for sh, which runs GIT_SSH_COMMAND.
@@ -866,6 +931,9 @@ func GitSSH(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	c, err := Load(path, name)
 	if err != nil {
 		return fail(err)
+	}
+	if os.Getenv(VerboseEnv) == "1" {
+		c.LogTailcat(stderr)
 	}
 	ctx := context.Background()
 	client, err := c.connect(ctx, nil)

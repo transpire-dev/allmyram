@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log"
 	"net"
@@ -17,6 +18,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"github.com/tailscale/tailcat"
@@ -78,9 +80,8 @@ func refuseDebugAddr() error {
 	return nil
 }
 
-// redactingLogf returns the log function handed to tailcat's Server and
-// Client. It applies filterTailcatLog with the address held in *secret (once
-// known).
+// redactingLogf returns the log function handed to tailcat's Server. It
+// applies filterTailcatLog with the address held in *secret (once known).
 //
 // TS_DEBUG_ADDR must never be set on runners: tailcat then prints connection
 // details through log.Printf, bypassing this filter. Listen and Dial refuse to
@@ -91,6 +92,26 @@ func redactingLogf(secret *atomic.Value) func(format string, args ...any) {
 		if msg, ok := filterTailcatLog(fmt.Sprintf(format, args...), a); ok {
 			log.Print(msg)
 		}
+	}
+}
+
+// clientLogf returns the log function handed to tailcat's Client. A nil w
+// discards everything, since tailcat's routine chatter (interface lists, DNS
+// and WireGuard setup, DERP connects) would drown the job's own output;
+// otherwise the lines that filterTailcatLog keeps go to w, one per line.
+func clientLogf(addr tailcat.Addr, w io.Writer) func(format string, args ...any) {
+	if w == nil {
+		return func(string, ...any) {}
+	}
+	var mu sync.Mutex
+	return func(format string, args ...any) {
+		msg, ok := filterTailcatLog(fmt.Sprintf(format, args...), string(addr))
+		if !ok {
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		fmt.Fprintln(w, strings.TrimRight(msg, "\n"))
 	}
 }
 
@@ -180,7 +201,11 @@ func ClientPublicKey(clientKeyPath string) (key.NodePublic, error) {
 // Dial connects to the runner at addr as the client identity in clientKeyFile
 // (created if absent) and returns the raw stream to its SSH port. Closing the
 // connection also shuts down the tunnel.
-func Dial(ctx context.Context, addr tailcat.Addr, clientKeyPath string) (net.Conn, error) {
+//
+// tailcat's own log lines are discarded when logOut is nil; otherwise the ones
+// filterTailcatLog keeps are written to it. A failed dial is always reported
+// through the returned error.
+func Dial(ctx context.Context, addr tailcat.Addr, clientKeyPath string, logOut io.Writer) (net.Conn, error) {
 	if err := refuseDebugAddr(); err != nil {
 		return nil, err
 	}
@@ -188,11 +213,9 @@ func Dial(ctx context.Context, addr tailcat.Addr, clientKeyPath string) (net.Con
 	if err != nil {
 		return nil, err
 	}
-	var secret atomic.Value
-	secret.Store(string(addr))
 	client := tailcat.NewClient(addr)
 	client.Key = k
-	client.Logf = redactingLogf(&secret)
+	client.Logf = clientLogf(addr, logOut)
 	conn, err := client.DialTCPPort(ctx, SSHPort)
 	if err != nil {
 		client.Close()

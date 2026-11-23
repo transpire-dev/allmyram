@@ -29,7 +29,7 @@ func TestListenRefusesKeyFileWiderThan0600(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), "0644") {
 		t.Errorf("err = %v", err)
 	}
-	if _, err := Dial(context.Background(), "tcx", path); err == nil || !strings.Contains(err.Error(), "0644") {
+	if _, err := Dial(context.Background(), "tcx", path, nil); err == nil || !strings.Contains(err.Error(), "0644") {
 		t.Errorf("Dial err = %v", err)
 	}
 }

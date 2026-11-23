@@ -70,7 +70,7 @@ func TestSSHOverTailcat(t *testing.T) {
 	}
 
 	// The allowed client reaches the runner and runs a command.
-	conn, err := Dial(ctx, addr, clientKeyFile)
+	conn, err := Dial(ctx, addr, clientKeyFile, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +115,7 @@ func TestSSHOverTailcat(t *testing.T) {
 	// A client whose key is not allowed gets nowhere.
 	shortCtx, shortCancel := context.WithTimeout(ctx, 10*time.Second)
 	defer shortCancel()
-	if c, err := Dial(shortCtx, addr, filepath.Join(dir, "stranger.key")); err == nil {
+	if c, err := Dial(shortCtx, addr, filepath.Join(dir, "stranger.key"), nil); err == nil {
 		c.Close()
 		t.Error("a client outside the allow list connected")
 	}

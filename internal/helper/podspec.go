@@ -75,6 +75,7 @@ func BuildPodSpec(runID string, j job.Job, cgroupParent, workspaceRoot, logDir s
 	spec := PodSpec{
 		Sandbox: &runtimeapi.PodSandboxConfig{
 			Metadata:     &runtimeapi.PodSandboxMetadata{Name: runID, Uid: runID, Namespace: sandboxNamespace},
+			Hostname:     runID,
 			LogDirectory: logDir,
 			Labels:       map[string]string{LabelRunID: runID},
 			Linux: &runtimeapi.LinuxPodSandboxConfig{
@@ -101,9 +102,15 @@ func BuildPodSpec(runID string, j job.Job, cgroupParent, workspaceRoot, logDir s
 	}
 
 	noProxy := strings.Join(append([]string{"localhost", "127.0.0.1", "::1"}, serviceNames...), ",")
+	// The main container runs as the runner's uid, which no image's passwd
+	// names, so HOME would default to the root-owned /. /tmp is writable in
+	// every image; the job's own non-empty HOME wins.
 	mainEnv := map[string]string{}
 	for k, v := range j.Env {
 		mainEnv[k] = v
+	}
+	if mainEnv["HOME"] == "" { // unset or empty: an empty HOME fails the same way
+		mainEnv["HOME"] = "/tmp"
 	}
 	mainEnv["HTTP_PROXY"] = ProxyURL
 	mainEnv["HTTPS_PROXY"] = ProxyURL

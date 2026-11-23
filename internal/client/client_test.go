@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -38,7 +39,7 @@ var runnerLogs = &lockedBuffer{}
 
 // tcpDial stands in for tailcat: every test runner listens on loopback TCP,
 // and its "address" in client.json is host:port.
-func tcpDial(ctx context.Context, addr, _ string) (net.Conn, error) {
+func tcpDial(ctx context.Context, addr, _ string, _ io.Writer) (net.Conn, error) {
 	var d net.Dialer
 	return d.DialContext(ctx, "tcp", addr)
 }
@@ -132,10 +133,11 @@ type rig struct {
 	srvCancel    context.CancelFunc
 	served       sync.WaitGroup
 
-	dials     atomic.Int32
-	failDials atomic.Int32 // fail this many dials before letting them through
-	connMu    sync.Mutex
-	conns     []*testConn
+	dials      atomic.Int32
+	failDials  atomic.Int32 // fail this many dials before letting them through
+	tailcatLog io.Writer    // the log writer the last dial was given, under connMu
+	connMu     sync.Mutex
+	conns      []*testConn
 }
 
 func newRig(t *testing.T) *rig {
@@ -203,13 +205,16 @@ func newRig(t *testing.T) *rig {
 
 	g.configPath = g.writeClientConfig(dir, g.caSigner, nil)
 	prev := dialRunner
-	dialRunner = func(ctx context.Context, addr, keyFile string) (net.Conn, error) {
+	dialRunner = func(ctx context.Context, addr, keyFile string, tailcatLog io.Writer) (net.Conn, error) {
+		g.connMu.Lock()
+		g.tailcatLog = tailcatLog
+		g.connMu.Unlock()
 		g.dials.Add(1)
 		if g.failDials.Load() > 0 {
 			g.failDials.Add(-1)
 			return nil, fmt.Errorf("test: dial refused")
 		}
-		c, err := tcpDial(ctx, addr, keyFile)
+		c, err := tcpDial(ctx, addr, keyFile, tailcatLog)
 		if err != nil {
 			return nil, err
 		}
@@ -872,6 +877,72 @@ func TestStatusUnknownRun(t *testing.T) {
 	err := g.client(runnerName).Status(context.Background(), "r-0123456789abcdef", &out)
 	if err == nil || !strings.Contains(err.Error(), "no run r-0123456789abcdef") {
 		t.Errorf("status of an unknown run: %v", err)
+	}
+}
+
+func TestTailcatLogIsQuietUnlessAsked(t *testing.T) {
+	g := newRig(t)
+	lastLog := func() io.Writer {
+		g.connMu.Lock()
+		defer g.connMu.Unlock()
+		return g.tailcatLog
+	}
+	c := g.client(runnerName)
+	_ = c.Status(context.Background(), "r-0123456789abcdef", io.Discard)
+	if w := lastLog(); w != nil {
+		t.Errorf("dialled with log writer %v; tailcat should be discarded by default", w)
+	}
+	var log bytes.Buffer
+	c.LogTailcat(&log)
+	_ = c.Status(context.Background(), "r-0123456789abcdef", io.Discard)
+	if lastLog() != io.Writer(&log) {
+		t.Error("after LogTailcat the dial did not get the writer")
+	}
+}
+
+func TestSendPackEnvSetsVerboseExplicitly(t *testing.T) {
+	inherited := []string{"PATH=/bin", VerboseEnv + "=1", "GIT_SSH_VARIANT=ssh"}
+	c := &Client{name: "smaug", configPath: "/c.json"}
+	count := func(env []string, kv string) (n int) {
+		for _, e := range env {
+			if e == kv {
+				n++
+			}
+		}
+		return n
+	}
+	quiet := c.sendPackEnv(inherited, "/bin/allmyram")
+	if count(quiet, VerboseEnv+"=0") != 1 || count(quiet, VerboseEnv+"=1") != 0 {
+		t.Errorf("quiet env %v: want one %s=0 and no inherited =1", quiet, VerboseEnv)
+	}
+	if count(quiet, "GIT_SSH_VARIANT=simple") != 1 || count(quiet, "GIT_SSH_VARIANT=ssh") != 0 || count(quiet, "PATH=/bin") != 1 {
+		t.Errorf("env %v: want own settings replacing inherited ones, others kept", quiet)
+	}
+	c.LogTailcat(io.Discard)
+	loud := c.sendPackEnv(inherited, "/bin/allmyram")
+	if count(loud, VerboseEnv+"=1") != 1 || count(loud, VerboseEnv+"=0") != 0 {
+		t.Errorf("verbose env %v: want one %s=1", loud, VerboseEnv)
+	}
+}
+
+func TestRunCapturingOutputIsRaceFree(t *testing.T) {
+	// A real subprocess writing to stdout and stderr at once; run with -race.
+	script := `i=0; while [ $i -lt 300 ]; do echo "out $i"; echo "err $i" >&2; i=$((i+1)); done; exit 3`
+	var live bytes.Buffer
+	out, err := runCapturingOutput(exec.Command("sh", "-c", script), &live)
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 3 {
+		t.Fatalf("err = %v, want exit status 3", err)
+	}
+	if n := strings.Count(out, "out ") + strings.Count(out, "err "); n != 600 {
+		t.Errorf("captured %d lines, want 600", n)
+	}
+	if strings.Contains(live.String(), "out ") || strings.Count(live.String(), "err ") != 300 {
+		t.Errorf("live got %d stderr lines and stdout=%v; want only the 300 stderr lines", strings.Count(live.String(), "err "), strings.Contains(live.String(), "out "))
+	}
+	out, err = runCapturingOutput(exec.Command("sh", "-c", "echo a; echo b >&2"), nil)
+	if err != nil || !strings.Contains(out, "a") || !strings.Contains(out, "b") {
+		t.Errorf("without live: %q, %v", out, err)
 	}
 }
 

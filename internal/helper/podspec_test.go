@@ -297,3 +297,34 @@ func TestServicesBeforeMain(t *testing.T) {
 		t.Errorf("sandbox metadata = %v", md)
 	}
 }
+
+func TestPodSpecSandboxHostnameIsRunID(t *testing.T) {
+	spec, _, _ := build(t, testJob())
+	if spec.Sandbox.Hostname != testRun {
+		t.Errorf("sandbox hostname = %q, want %q", spec.Sandbox.Hostname, testRun)
+	}
+}
+
+func TestPodSpecMainHome(t *testing.T) {
+	for name, tc := range map[string]struct {
+		jobEnv map[string]string
+		want   string
+	}{
+		"default":           {map[string]string{"FOO": "bar"}, "/tmp"},
+		"job sets HOME":     {map[string]string{"HOME": "/workspace/.home"}, "/workspace/.home"},
+		"job sets it empty": {map[string]string{"HOME": ""}, "/tmp"},
+	} {
+		j := testJob()
+		j.Env = tc.jobEnv
+		spec, _, _ := build(t, j)
+		got, ok := envMap(spec.Main)["HOME"]
+		if !ok || got != tc.want {
+			t.Errorf("%s: main HOME = %q (set %v), want %q", name, got, ok, tc.want)
+		}
+		for _, svc := range spec.Services {
+			if _, ok := envMap(svc)["HOME"]; ok {
+				t.Errorf("%s: service %s got a HOME", name, svc.Metadata.Name)
+			}
+		}
+	}
+}

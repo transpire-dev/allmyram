@@ -1,6 +1,7 @@
 package transport
 
 import (
+	"bytes"
 	"context"
 	"net"
 	"path/filepath"
@@ -91,7 +92,7 @@ func TestListenAndDialRefuseDebugAddr(t *testing.T) {
 	if _, err := Listen(context.Background(), filepath.Join(dir, "k"), someone(), func(net.Conn) {}); err == nil || !strings.Contains(err.Error(), "TS_DEBUG_ADDR") {
 		t.Errorf("Listen err = %v", err)
 	}
-	if _, err := Dial(context.Background(), "tcomFwWC", filepath.Join(dir, "c")); err == nil || !strings.Contains(err.Error(), "TS_DEBUG_ADDR") {
+	if _, err := Dial(context.Background(), "tcomFwWC", filepath.Join(dir, "c"), nil); err == nil || !strings.Contains(err.Error(), "TS_DEBUG_ADDR") {
 		t.Errorf("Dial err = %v", err)
 	}
 }
@@ -101,4 +102,26 @@ func TestFilterTailcatLogWithoutKnownAddress(t *testing.T) {
 	if !keep || got != "peer nodekey:87bf… up" {
 		t.Errorf("got %q, %v", got, keep)
 	}
+}
+
+func TestClientLogf(t *testing.T) {
+	const addr = "tcomFwWCabcdefghijklmnopqrstuvwxyz0123456789_-ABCDEFGHIJKLMNOP"
+	lines := func(logf func(string, ...any)) {
+		logf("dns: using dns.noopManager")
+		logf("magicsock: [v1] derp-9 connected")
+		logf("dialing %s now", addr)
+		logf("self nodekey:87bf5ca6c1d2e3f4 up\n")
+	}
+
+	t.Run("quiet when no writer", func(t *testing.T) {
+		lines(clientLogf(addr, nil)) // discards; must not panic
+	})
+	t.Run("filtered lines when a writer is given", func(t *testing.T) {
+		var out bytes.Buffer
+		lines(clientLogf(addr, &out))
+		want := "dns: using dns.noopManager\ndialing tcomFwWCabcd… now\nself nodekey:87bf… up\n"
+		if out.String() != want {
+			t.Errorf("got %q\nwant %q", out.String(), want)
+		}
+	})
 }

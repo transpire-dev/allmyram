@@ -26,16 +26,25 @@ func runnerFlag(fs *flag.FlagSet) *string {
 	return fs.String("runner", "", "the runner, by its name in the client config (required)")
 }
 
+// verboseFlag adds --verbose to fs.
+func verboseFlag(fs *flag.FlagSet) *bool {
+	return fs.Bool("verbose", false, "also print tailcat's connection log lines to stderr (hidden by default)")
+}
+
 // loadClient loads the client for the named runner from configPath, or from
 // the default config when configPath is empty.
-func loadClient(configPath, runner string) (*client.Client, error) {
+func loadClient(configPath, runner string, verbose bool, stderr io.Writer) (*client.Client, error) {
 	if configPath == "" {
 		var err error
 		if configPath, err = client.DefaultConfigPath(); err != nil {
 			return nil, err
 		}
 	}
-	return client.Load(configPath, runner)
+	c, err := client.Load(configPath, runner)
+	if err == nil && verbose {
+		c.LogTailcat(stderr)
+	}
+	return c, err
 }
 
 func runClientKey(args []string, stdout, stderr io.Writer) int {
@@ -113,6 +122,7 @@ func parseCPUs(s string) (int64, error) {
 // runOptions is a parsed `allmyram run`.
 type runOptions struct {
 	config, runner string
+	verbose        bool
 	job            job.Job
 }
 
@@ -139,6 +149,7 @@ flags:
 	}
 	config := configFlag(fs)
 	runner := runnerFlag(fs)
+	verbose := verboseFlag(fs)
 	image := fs.String("image", "", "container image to run COMMAND in (required)")
 	memory := fs.String("memory", "4G", "memory limit: bytes, or a number with K, M, G or T (powers of 1024)")
 	cpus := fs.String("cpus", "4", "CPU limit in CPUs; fractions allowed, such as 0.5")
@@ -188,7 +199,7 @@ flags:
 	if err := j.Validate(); err != nil {
 		return usage("%v", err)
 	}
-	return runOptions{config: *config, runner: *runner, job: j}, 0, true
+	return runOptions{config: *config, runner: *runner, verbose: *verbose, job: j}, 0, true
 }
 
 func runRun(args []string, stdout, stderr io.Writer) int {
@@ -196,7 +207,7 @@ func runRun(args []string, stdout, stderr io.Writer) int {
 	if !ok {
 		return code
 	}
-	c, err := loadClient(opts.config, opts.runner)
+	c, err := loadClient(opts.config, opts.runner, opts.verbose, stderr)
 	if err != nil {
 		fmt.Fprintf(stderr, "allmyram run: %v\n", err)
 		return client.ExitFailed
@@ -219,7 +230,7 @@ func runRun(args []string, stdout, stderr io.Writer) int {
 // runCommandFlags parses the flags of attach, status and cancel, which all
 // take --runner and one run ID. ok is false when the caller should return
 // code: 0 after -h, usageCode for bad usage.
-func runCommandFlags(name, when string, args []string, stderr io.Writer, usageCode int) (config, runner, runID string, code int, ok bool) {
+func runCommandFlags(name, when string, args []string, stderr io.Writer, usageCode int) (config, runner, runID string, verbose bool, code int, ok bool) {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.Usage = func() {
@@ -228,32 +239,33 @@ func runCommandFlags(name, when string, args []string, stderr io.Writer, usageCo
 	}
 	configPath := configFlag(fs)
 	runnerName := runnerFlag(fs)
+	verboseOn := verboseFlag(fs)
 	if err := fs.Parse(args); err != nil {
 		if err == flag.ErrHelp {
-			return "", "", "", 0, false
+			return "", "", "", false, 0, false
 		}
-		return "", "", "", usageCode, false
+		return "", "", "", false, usageCode, false
 	}
 	if *runnerName == "" {
 		fmt.Fprintf(stderr, "allmyram %s: --runner is required\n", name)
-		return "", "", "", usageCode, false
+		return "", "", "", false, usageCode, false
 	}
 	if fs.NArg() != 1 {
 		fmt.Fprintf(stderr, "allmyram %s: want one run ID, got %q\n", name, fs.Args())
 		fs.Usage()
-		return "", "", "", usageCode, false
+		return "", "", "", false, usageCode, false
 	}
-	return *configPath, *runnerName, fs.Arg(0), 0, true
+	return *configPath, *runnerName, fs.Arg(0), *verboseOn, 0, true
 }
 
 func runAttach(args []string, stdout, stderr io.Writer) int {
-	config, runner, runID, code, ok := runCommandFlags("attach",
+	config, runner, runID, verbose, code, ok := runCommandFlags("attach",
 		"to follow a run's output from its start, as `allmyram run` does, and exit with its exit status (124, 125, 126 and 130 as for run).",
 		args, stderr, client.ExitFailed)
 	if !ok {
 		return code
 	}
-	c, err := loadClient(config, runner)
+	c, err := loadClient(config, runner, verbose, stderr)
 	if err != nil {
 		fmt.Fprintf(stderr, "allmyram attach: %v\n", err)
 		return client.ExitFailed
@@ -264,13 +276,13 @@ func runAttach(args []string, stdout, stderr io.Writer) int {
 }
 
 func runStatus(args []string, stdout, stderr io.Writer) int {
-	config, runner, runID, code, ok := runCommandFlags("status",
+	config, runner, runID, verbose, code, ok := runCommandFlags("status",
 		"to print a run's state as JSON: run_id, state (Starting, Running, Exited or Stopped), exit_code, reason, created and finished.",
 		args, stderr, 2)
 	if !ok {
 		return code
 	}
-	c, err := loadClient(config, runner)
+	c, err := loadClient(config, runner, verbose, stderr)
 	if err == nil {
 		err = c.Status(context.Background(), runID, stdout)
 	}
@@ -282,13 +294,13 @@ func runStatus(args []string, stdout, stderr io.Writer) int {
 }
 
 func runCancel(args []string, stdout, stderr io.Writer) int {
-	config, runner, runID, code, ok := runCommandFlags("cancel",
+	config, runner, runID, verbose, code, ok := runCommandFlags("cancel",
 		"to stop a run. Cancelling a run that has already ended does nothing.",
 		args, stderr, 2)
 	if !ok {
 		return code
 	}
-	c, err := loadClient(config, runner)
+	c, err := loadClient(config, runner, verbose, stderr)
 	if err == nil {
 		err = c.Cancel(context.Background(), runID)
 	}
