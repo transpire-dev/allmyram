@@ -22,11 +22,11 @@ type workspaceLimits struct {
 	entries int   // files, directories and symlinks
 }
 
-// limitError reports a snapshot over a workspace limit. Its text is safe to
-// show a client.
-type limitError struct{ msg string }
+// clientError is a workspace refusal whose text is safe to show a client:
+// a snapshot over a limit, or a working directory it doesn't have.
+type clientError struct{ msg string }
 
-func (e *limitError) Error() string { return e.msg }
+func (e *clientError) Error() string { return e.msg }
 
 // prepareWorkspace extracts the snapshot sha from the bare repo at repoPath
 // into <StagingRoot>/<runID> and returns that directory. On failure it leaves
@@ -49,6 +49,24 @@ func (r *Runner) prepareWorkspace(ctx context.Context, repoPath, sha, runID stri
 		return "", err
 	}
 	return dir, nil
+}
+
+// checkWorkdir refuses a working directory that is not a directory in the
+// workspace at dir. Git keeps no empty directories, so a directory that was
+// empty on the client is not in the snapshot.
+func checkWorkdir(dir, workdir string) error {
+	if workdir == "" {
+		return nil
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	if fi, err := root.Stat(path.Clean(workdir)); err != nil || !fi.IsDir() {
+		return &clientError{fmt.Sprintf("working directory %q is not a directory in the snapshot (git keeps no empty directories)", workdir)}
+	}
+	return nil
 }
 
 // extractSnapshot writes the tree of commit sha into dir exactly as it is
@@ -309,7 +327,7 @@ func (x *extractor) add(h *tar.Header, content io.Reader) error {
 		return fmt.Errorf("snapshot entry %q is not inside a directory of the snapshot (its parent is a symlink, a file, or missing)", h.Name)
 	}
 	if x.entries++; x.entries > x.limits.entries {
-		return &limitError{fmt.Sprintf("snapshot has more than %d entries, the runner's limit", x.limits.entries)}
+		return &clientError{fmt.Sprintf("snapshot has more than %d entries, the runner's limit", x.limits.entries)}
 	}
 	var err error
 	switch h.Typeflag {
@@ -319,7 +337,7 @@ func (x *extractor) add(h *tar.Header, content io.Reader) error {
 		}
 	case tar.TypeReg:
 		if h.Size < 0 || h.Size > x.limits.bytes-x.total {
-			return &limitError{fmt.Sprintf("snapshot is larger than %d bytes, the runner's limit", x.limits.bytes)}
+			return &clientError{fmt.Sprintf("snapshot is larger than %d bytes, the runner's limit", x.limits.bytes)}
 		}
 		x.total += h.Size
 		mode := os.FileMode(0o644)

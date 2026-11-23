@@ -24,6 +24,10 @@ type CreateRequest struct {
 type CreateResponse struct {
 	PodIP string
 	Error string
+	// Detail says why a Create failed in words fit for the client, with no
+	// host paths. It is empty when the reason lies with the host (the
+	// runner then points to its log).
+	Detail string `json:",omitempty"`
 }
 
 // StopRequest asks the helper to tear a run down.

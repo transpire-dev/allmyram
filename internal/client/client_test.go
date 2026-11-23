@@ -78,6 +78,8 @@ type fakeBackend struct {
 	status    helper.StatusResponse
 	creates   []string
 	createErr error
+	// createDetail is the client-safe reason the helper gives with createErr.
+	createDetail string
 }
 
 func (f *fakeBackend) Create(ctx context.Context, r helper.CreateRequest) (helper.CreateResponse, error) {
@@ -85,7 +87,7 @@ func (f *fakeBackend) Create(ctx context.Context, r helper.CreateRequest) (helpe
 	defer f.mu.Unlock()
 	f.creates = append(f.creates, r.RunID)
 	if f.createErr != nil {
-		return helper.CreateResponse{Error: f.createErr.Error()}, f.createErr
+		return helper.CreateResponse{Error: f.createErr.Error(), Detail: f.createDetail}, f.createErr
 	}
 	return helper.CreateResponse{PodIP: "10.78.0.10"}, nil
 }
@@ -1300,7 +1302,7 @@ func TestEndingsWithoutAJobStatus(t *testing.T) {
 		setup func(g *rig)
 		want  string
 	}{
-		"start failed": {func(g *rig) { g.backend.createErr = fmt.Errorf("boom") }, "failed to start"},
+		"start failed": {func(g *rig) { g.backend.createErr = fmt.Errorf("boom") }, "failed to start on runner \"smaug\": the helper could not create the sandbox"},
 		"sandbox lost": {func(g *rig) {
 			g.backend.setStatus(helper.StatusResponse{State: helper.StateUnknown, LogPath: g.logPath})
 		}, "without an exit status"},
@@ -1317,6 +1319,44 @@ func TestEndingsWithoutAJobStatus(t *testing.T) {
 			code := g.client(runnerName).Run(context.Background(), RunRequest{Dir: dir, Job: testJob(), Self: os.Args[0]}, &stdout, &stderr)
 			if code != 125 || !strings.Contains(stderr.String(), tc.want) {
 				t.Errorf("exit %d, stderr %q; want 125 mentioning %q", code, stderr.String(), tc.want)
+			}
+		})
+	}
+}
+
+// The client's submit is retried with the same idempotency key, so the
+// answer it acts on is the failed run's record: the reason must be there.
+func TestStartFailureReasonReachesTheClient(t *testing.T) {
+	for name, tc := range map[string]struct {
+		setup func(g *rig, j *job.Job)
+		want  string
+	}{
+		"registry refusal": {func(g *rig, j *job.Job) {
+			g.backend.createErr = errors.New(`helper: image "ghcr.io/o/x:1": registry "ghcr.io" is not in this helper's registries list`)
+			g.backend.createDetail = `image "ghcr.io/o/x:1": registry "ghcr.io" is not in this helper's registries list`
+		}, `registry "ghcr.io" is not in this helper's registries list`},
+		"pull failure": {func(g *rig, j *job.Job) {
+			g.backend.createErr = errors.New("failed to pull: not found")
+			g.backend.createDetail = `could not pull image "docker.io/library/nope:1": not found`
+		}, `could not pull image "docker.io/library/nope:1": not found`},
+		"bad workdir": {func(g *rig, j *job.Job) { j.WorkingDir = "nope" }, `working directory "nope" is not a directory in the snapshot`},
+		"oversize snapshot": {func(g *rig, j *job.Job) {
+			g.runnerCfg.MaxWorkspaceBytes = 1
+			g.restart()
+		}, "snapshot is larger than 1 bytes"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newRig(t)
+			dir := workRepo(t, map[string]string{"a.txt": "a\n"})
+			j := testJob()
+			tc.setup(g, &j)
+			var stdout, stderr bytes.Buffer
+			code := g.client(runnerName).Run(context.Background(), RunRequest{Dir: dir, Job: j, Self: os.Args[0]}, &stdout, &stderr)
+			if code != 125 || !strings.Contains(stderr.String(), "failed to start") || !strings.Contains(stderr.String(), tc.want) {
+				t.Errorf("exit %d, stderr %q; want 125 and %q", code, stderr.String(), tc.want)
+			}
+			if strings.Contains(stderr.String(), "details in the runner's log") {
+				t.Errorf("stderr %q points to the runner's log for a reason it could give", stderr.String())
 			}
 		})
 	}

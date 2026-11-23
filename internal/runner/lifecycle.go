@@ -221,6 +221,7 @@ type outcome struct {
 	reason   string
 	exitCode int
 	logPath  string
+	detail   string // FailureDetail, for StartFailed
 }
 
 var (
@@ -236,7 +237,7 @@ func (r *Runner) finish(runID string, o outcome) (bool, error) {
 		if !active(rec.State) {
 			return false
 		}
-		rec.State, rec.Reason, rec.ExitCode = o.state, o.reason, o.exitCode
+		rec.State, rec.Reason, rec.ExitCode, rec.FailureDetail = o.state, o.reason, o.exitCode, o.detail
 		if o.logPath != "" {
 			rec.LogPath = o.logPath
 		}
@@ -337,14 +338,29 @@ func (r *Runner) checkSnapshot(ctx context.Context, repo, sha string) error {
 // run until it hands it to a monitor.
 func (r *Runner) start(ctx context.Context, rec Record, ctl *runCtl) error {
 	id := rec.RunID
-	if _, err := r.prepareWorkspace(ctx, r.repoPath(rec.Repo), rec.Snapshot, id); err != nil {
-		r.log.Error("prepare workspace", "run_id", id, "err", err)
-		r.endUnstarted(ctl, id, outcomeStartFailed)
-		var le *limitError
-		if errors.As(err, &le) {
-			return fmt.Errorf("failed to start: %s (run %s)", le, id)
+	// startFailed reports detail to the client now and keeps it on the
+	// record for a client that asks again.
+	startFailed := func(detail string) (outcome, error) {
+		o := outcomeStartFailed
+		o.detail = detail
+		return o, fmt.Errorf("failed to start: %s (run %s)", detail, id)
+	}
+	dir, err := r.prepareWorkspace(ctx, r.repoPath(rec.Repo), rec.Snapshot, id)
+	if err == nil {
+		if err = checkWorkdir(dir, rec.Job.WorkingDir); err != nil {
+			os.RemoveAll(dir)
 		}
-		return fmt.Errorf("failed to start: could not prepare the workspace (run %s)", id)
+	}
+	if err != nil {
+		r.log.Error("prepare workspace", "run_id", id, "err", err)
+		detail := "could not prepare the workspace (details in the runner's log)"
+		var ce *clientError
+		if errors.As(err, &ce) {
+			detail = ce.Error()
+		}
+		o, err := startFailed(detail)
+		r.endUnstarted(ctl, id, o)
+		return err
 	}
 	if ctl.cancelRequested() {
 		r.endUnstarted(ctl, id, outcomeCancelled)
@@ -359,8 +375,13 @@ func (r *Runner) start(ctx context.Context, rec Record, ctl *runCtl) error {
 	}
 	if err != nil {
 		r.log.Error("create sandbox", "run_id", id, "err", err)
-		r.stopAndWait(ctl, id, "", outcomeStartFailed)
-		return fmt.Errorf("failed to start: the helper could not create the sandbox (run %s; details in the runner's log)", id)
+		detail := resp.Detail
+		if detail == "" {
+			detail = "the helper could not create the sandbox (details in the runner's log)"
+		}
+		o, err := startFailed(detail)
+		r.stopAndWait(ctl, id, "", o)
+		return err
 	}
 	// Registered first, so the proxy's log names the run from the pod's first connection.
 	r.registerPod(resp.PodIP, id)
@@ -373,8 +394,9 @@ func (r *Runner) start(ctx context.Context, rec Record, ctl *runCtl) error {
 	})
 	if err != nil || !running {
 		r.log.Error("record running run", "run_id", id, "err", err, "recorded", running)
-		r.stopAndWait(ctl, id, resp.PodIP, outcomeStartFailed)
-		return fmt.Errorf("failed to start: could not record the run (run %s)", id)
+		o, err := startFailed("could not record the run (details in the runner's log)")
+		r.stopAndWait(ctl, id, resp.PodIP, o)
+		return err
 	}
 	r.launch(ctl, id, resp.PodIP, rec.Job.TimeLimit, nil)
 	return nil

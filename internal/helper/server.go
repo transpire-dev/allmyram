@@ -13,6 +13,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -413,7 +414,12 @@ func (s *server) create(ctx context.Context, r CreateRequest) CreateResponse {
 	ip, err := s.doCreate(ctx, r)
 	if err != nil {
 		s.log.Warn("create failed", "run_id", r.RunID, "err", err)
-		return CreateResponse{Error: err.Error()}
+		resp := CreateResponse{Error: err.Error()}
+		var ref *refusal
+		if errors.As(err, &ref) {
+			resp.Detail = ref.detail
+		}
+		return resp
 	}
 	s.log.Info("created", "run_id", r.RunID, "pod_ip", ip)
 	return CreateResponse{PodIP: ip}
@@ -433,7 +439,7 @@ func (s *server) doCreate(ctx context.Context, r CreateRequest) (ip string, err 
 	}
 
 	if err := r.Job.Validate(); err != nil {
-		return "", err
+		return "", refuse(err.Error(), err)
 	}
 	images := []string{r.Job.Image}
 	for _, svc := range r.Job.Services {
@@ -441,7 +447,7 @@ func (s *server) doCreate(ctx context.Context, r CreateRequest) (ip string, err 
 	}
 	for _, ref := range images {
 		if err := checkRegistry(ref, s.registries); err != nil {
-			return "", err
+			return "", refuse(strings.TrimPrefix(err.Error(), "helper: "), err)
 		}
 	}
 
@@ -449,7 +455,10 @@ func (s *server) doCreate(ctx context.Context, r CreateRequest) (ip string, err 
 	// taken: a slow pull holds up nothing but this Create.
 	for _, ref := range images {
 		if err := s.cri.EnsureImage(ctx, ref); err != nil {
-			return "", err
+			if ctx.Err() != nil {
+				return "", err // cancelled: nobody is waiting for a reason
+			}
+			return "", refuse(fmt.Sprintf("could not pull image %q: %s", ref, scrubHostPaths(err.Error())), err)
 		}
 	}
 
@@ -503,15 +512,48 @@ func (s *server) doCreate(ctx context.Context, r CreateRequest) (ip string, err 
 	undo = append(undo, func(cctx context.Context) error { return s.removePods(cctx, r.RunID) })
 	podID, err := s.cri.RunPod(ctx, spec.Sandbox, RuntimeHandler)
 	if err != nil {
-		return "", err
+		if ctx.Err() != nil {
+			return "", err
+		}
+		return "", startFailure(err)
 	}
 	for _, ctr := range append(spec.Services, spec.Main) {
 		if _, err := s.cri.StartContainer(ctx, podID, ctr, spec.Sandbox); err != nil {
-			return "", err
+			if ctx.Err() != nil {
+				return "", err
+			}
+			return "", startFailure(err)
 		}
 	}
 	return s.cri.PodIP(ctx, podID)
 }
+
+// refusal is a Create failure whose reason the client may see: detail says
+// what went wrong without naming anything on the host.
+type refusal struct {
+	detail string
+	err    error
+}
+
+func (e *refusal) Error() string { return e.err.Error() }
+func (e *refusal) Unwrap() error { return e.err }
+
+func refuse(detail string, err error) error { return &refusal{detail: detail, err: err} }
+
+// startFailure is a refusal for a sandbox or container that would not start,
+// as when the job's image has no such command or working directory.
+func startFailure(err error) error {
+	return refuse("the job's sandbox could not start: "+scrubHostPaths(err.Error()), err)
+}
+
+// hostPath matches an absolute path that starts a word (after a space, a
+// quote, a bracket, '=' or ':'). A URL's path follows its host, not one of
+// those, so URLs are left whole.
+var hostPath = regexp.MustCompile(`(^|[\s"'(=:])/[A-Za-z0-9._@+-][^\s"',):]*`)
+
+// scrubHostPaths replaces the absolute paths in a containerd or runsc error
+// with <path>: the client may see the error, but not the host's layout.
+func scrubHostPaths(s string) string { return hostPath.ReplaceAllString(s, "${1}<path>") }
 
 // renameNoReplace renames from to to, failing rather than replacing anything
 // already at to.

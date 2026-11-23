@@ -63,6 +63,7 @@ type statusLine struct {
 	State    State     `json:"state"`
 	ExitCode int       `json:"exit_code"`
 	Reason   string    `json:"reason"`
+	Detail   string    `json:"detail,omitempty"` // why a StartFailed run did not start
 	Created  time.Time `json:"created"`
 	Finished time.Time `json:"finished,omitzero"`
 }
@@ -77,7 +78,7 @@ func (r *Runner) cmdStatus(ctx context.Context, s sshsrv.Session) error {
 	}
 	return json.NewEncoder(s.Stdout()).Encode(statusLine{
 		RunID: rec.RunID, State: rec.State, ExitCode: rec.ExitCode, Reason: rec.Reason,
-		Created: rec.Created, Finished: rec.Finished,
+		Detail: rec.FailureDetail, Created: rec.Created, Finished: rec.Finished,
 	})
 }
 
@@ -97,6 +98,7 @@ type finalLine struct {
 	State    State  `json:"state"`
 	ExitCode int    `json:"exit_code"`
 	Reason   string `json:"reason"`
+	Detail   string `json:"detail,omitempty"` // why a StartFailed run did not start
 	// OutputTruncated reports that the output ended mid-line, as when the job
 	// was stopped mid-write; the unterminated piece was not delivered.
 	OutputTruncated bool `json:"output_truncated"`
@@ -161,7 +163,7 @@ func (r *Runner) cmdAttach(ctx context.Context, s sshsrv.Session) error {
 		return err
 	}
 	return json.NewEncoder(s.Stdout()).Encode(finalLine{
-		State: rec.State, ExitCode: rec.ExitCode, Reason: rec.Reason, OutputTruncated: truncated,
+		State: rec.State, ExitCode: rec.ExitCode, Reason: rec.Reason, Detail: rec.FailureDetail, OutputTruncated: truncated,
 	})
 }
 

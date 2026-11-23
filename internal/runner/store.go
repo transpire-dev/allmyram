@@ -39,9 +39,12 @@ type Record struct {
 	Reason string
 	PodIP  string
 	// LogPath is the main container's CRI log, as the helper reports it.
-	LogPath  string
-	Created  time.Time
-	Finished time.Time
+	LogPath string
+	// FailureDetail says why a StartFailed run did not start, in the words
+	// the client was given at submit: no host paths, no tailcat addresses.
+	FailureDetail string
+	Created       time.Time
+	Finished      time.Time
 }
 
 // Store keeps one JSON file per run, <Dir>/<runID>.json.

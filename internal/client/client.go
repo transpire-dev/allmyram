@@ -759,6 +759,7 @@ type finalLine struct {
 	State           runner.State `json:"state"`
 	ExitCode        int          `json:"exit_code"`
 	Reason          string       `json:"reason"`
+	Detail          string       `json:"detail"` // why a StartFailed run did not start
 	OutputTruncated bool         `json:"output_truncated"`
 }
 
@@ -904,6 +905,8 @@ func (f *follower) conclude(final finalLine) int {
 	case final.Reason == "Cancelled":
 		fmt.Fprintf(f.stderr, "allmyram: run %s was cancelled\n", f.runID)
 		return ExitCancelled
+	case final.Reason == "StartFailed" && final.Detail != "":
+		fmt.Fprintf(f.stderr, "allmyram: run %s failed to start on runner %q: %s\n", f.runID, f.c.name, final.Detail)
 	case final.Reason == "StartFailed":
 		fmt.Fprintf(f.stderr, "allmyram: run %s failed to start on runner %q (details in the runner's log)\n", f.runID, f.c.name)
 	default:

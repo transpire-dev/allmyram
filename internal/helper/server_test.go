@@ -409,6 +409,7 @@ func TestConfigCreateTimeoutJSON(t *testing.T) {
 // pullStarted, waits for its context to end, and reports on pullEnded.
 type fakeCRI struct {
 	blockPulls bool
+	pullErr    error // what EnsureImage returns when it doesn't block
 	// pods is what PodsLabelled finds, and mainStatus what ContainerStatus
 	// reports for each.
 	pods        []string
@@ -424,7 +425,7 @@ func newFakeCRI(block bool) *fakeCRI {
 
 func (f *fakeCRI) EnsureImage(ctx context.Context, ref string) error {
 	if !f.blockPulls {
-		return nil
+		return f.pullErr
 	}
 	f.pullStarted <- struct{}{}
 	<-ctx.Done()
@@ -767,5 +768,60 @@ func TestStatusWithoutMemoryPeak(t *testing.T) {
 	}
 	if n := strings.Count(logs.String(), "memory peak unavailable"); n != 1 {
 		t.Errorf("logged the missing memory peak %d times, want once per run:\n%s", n, logs)
+	}
+}
+
+// A Create the helper refuses for a reason the client can act on carries
+// that reason in Detail, with host paths taken out; one that fails for the
+// host's own reasons carries none.
+func TestCreateFailureDetail(t *testing.T) {
+	cfg, _ := testConfig(t)
+	cfg.Registries = []string{"docker.io"}
+	fake := newFakeCRI(false)
+	client := startFakeServer(t, cfg, fake, nil)
+	ctx := context.Background()
+
+	j := simpleJob()
+	j.Image = "ghcr.io/o/main:1"
+	resp, err := client.Create(ctx, CreateRequest{RunID: stageRun(t, cfg), Job: j})
+	if err == nil || !strings.Contains(resp.Detail, `registry "ghcr.io" is not in`) || strings.HasPrefix(resp.Detail, "helper:") {
+		t.Errorf("registry refusal: detail %q, err %v", resp.Detail, err)
+	}
+
+	fake.pullErr = errors.New(`failed to pull and unpack image "docker.io/library/alpine:3.20": write /var/lib/containerd/io.containerd.content.v1.content/ingest/abc/data: no space left on device`)
+	resp, err = client.Create(ctx, CreateRequest{RunID: stageRun(t, cfg), Job: simpleJob()})
+	if err == nil || !strings.Contains(resp.Detail, "could not pull image") || !strings.Contains(resp.Detail, "no space left on device") {
+		t.Errorf("pull failure: detail %q, err %v", resp.Detail, err)
+	}
+	if strings.Contains(resp.Detail, "/var/lib") {
+		t.Errorf("pull failure detail shows a host path: %q", resp.Detail)
+	}
+
+	fake.pullErr = nil
+	resp, err = client.Create(ctx, CreateRequest{RunID: job.NewRunID(), Job: simpleJob()}) // nothing staged
+	if err == nil || resp.Detail != "" {
+		t.Errorf("internal failure: detail %q, err %v; want an error and no detail", resp.Detail, err)
+	}
+}
+
+func TestScrubHostPaths(t *testing.T) {
+	for in, want := range map[string]string{
+		`chdir /var/lib/allmyram/helper/workspaces/r-1/src: no such file`: `chdir <path>: no such file`,
+		`open "/run/containerd/x.sock": refused`:                          `open "<path>": refused`,
+		`pull https://registry-1.docker.io/v2/library/x/manifests/latest`: `pull https://registry-1.docker.io/v2/library/x/manifests/latest`,
+		`image "docker.io/library/alpine:3.20" not found`:                 `image "docker.io/library/alpine:3.20" not found`,
+		`starting container process caused: exec: "/bin/nope": not found`: `starting container process caused: exec: "<path>": not found`,
+	} {
+		if got := scrubHostPaths(in); got != want {
+			t.Errorf("scrubHostPaths(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestStartFailureDetail(t *testing.T) {
+	err := startFailure(errors.New("rpc error: chdir /var/lib/allmyram/helper/workspaces/r-1/src: no such file or directory"))
+	var r *refusal
+	if !errors.As(err, &r) || !strings.Contains(r.detail, "could not start") || !strings.Contains(r.detail, "no such file or directory") || strings.Contains(r.detail, "/var/lib") {
+		t.Errorf("start failure: %v, detail %+v", err, r)
 	}
 }
