@@ -169,7 +169,9 @@ func TestRetryWhileHelperDownStopsWithTheContext(t *testing.T) {
 		return selfcheck.Report{}, down
 	}
 	done := make(chan error, 1)
-	go func() { _, err := retryWhileHelperDown(ctx, check, time.Hour, time.Hour); done <- err }()
+	// The limit leaves room for a second attempt an hour on, so only the
+	// context can end the wait in time.
+	go func() { _, err := retryWhileHelperDown(ctx, check, time.Hour, 2*time.Hour); done <- err }()
 	select {
 	case err := <-done:
 		if !errors.Is(err, down) {
