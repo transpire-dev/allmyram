@@ -147,6 +147,7 @@ def main() -> None:
     parser.add_argument("--job-cgroup", action="store_true",
                         help="also put the pod in a per-job cgroup under %s carrying the limit" % JOB_CGROUP_ROOT)
     args = parser.parse_args()
+    crictl("pull", IMAGE)
     for handler in ("runsc", "runc"):
         print(json.dumps(one_run(handler, args.limit_mib, args.limit_mib // 2, show_cgroups=True, pod_limit=args.pod_limit, job_cgroup=args.job_cgroup)), flush=True)
     for _ in range(args.runs):
