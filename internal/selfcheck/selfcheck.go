@@ -34,6 +34,17 @@ type Backend interface {
 	Status(ctx context.Context, runID string) (helper.StatusResponse, error)
 }
 
+// ProbeTracker remembers probe jobs whose sandbox may exist, so that a
+// runner killed mid-check stops them at its next start; runner.Runner is
+// one. The helper has no way to list sandboxes, so a probe it was never
+// told to stop would run on.
+type ProbeTracker interface {
+	// TrackProbe is called before the probe's Create.
+	TrackProbe(runID string) error
+	// UntrackProbe is called once no probe sandbox can exist.
+	UntrackProbe(runID string) error
+}
+
 // Check is one thing the probe tried and what was expected of it.
 type Check struct {
 	Name     string
@@ -78,12 +89,13 @@ const (
 // pollInterval is how often Run asks whether the probe has exited.
 var pollInterval = 250 * time.Millisecond
 
-// Run runs the probe job through b and reports what it found. stagingRoot is
+// Run runs the probe job through b and reports what it found. probes tracks
+// the probe from before its Create until its Stop succeeds. stagingRoot is
 // the runner's staging root; the probe's empty workspace is staged there as
 // for any run. lanGateway and tailnetPeer are addresses a job must not reach.
 // An error means the check could not be carried out; a check that ran and
 // found a leak is a Report with Passed false.
-func Run(ctx context.Context, b Backend, stagingRoot, lanGateway, tailnetPeer string) (rep Report, err error) {
+func Run(ctx context.Context, b Backend, probes ProbeTracker, stagingRoot, lanGateway, tailnetPeer string) (rep Report, err error) {
 	ctx, cancel := context.WithTimeout(ctx, probeTimeLimit)
 	defer cancel()
 
@@ -112,6 +124,9 @@ func Run(ctx context.Context, b Backend, stagingRoot, lanGateway, tailnetPeer st
 	if err := j.Validate(); err != nil {
 		return Report{}, err
 	}
+	if err := probes.TrackProbe(runID); err != nil {
+		return Report{}, fmt.Errorf("record the probe job before starting it: %w", err)
+	}
 	// createUnreachable is set when Create could not reach the helper at all.
 	var createUnreachable bool
 	// Stop must work even when ctx has ended, so it gets its own context.
@@ -120,15 +135,18 @@ func Run(ctx context.Context, b Backend, stagingRoot, lanGateway, tailnetPeer st
 		defer scancel()
 		// A probe left running is a sandbox the runner doesn't track, so a
 		// failed Stop fails the check as well as being logged.
-		if serr := b.Stop(sctx, runID); serr != nil {
-			// Create never reached the helper, so there is no probe to stop,
-			// and the Create failure already says why. If Create did reach
-			// it, an unreachable helper may have left the probe running.
-			if createUnreachable && helper.Unreachable(serr) {
-				return
-			}
+		serr := b.Stop(sctx, runID)
+		// Create never reached the helper, so there is no probe to stop,
+		// and the Create failure already says why. If Create did reach it,
+		// an unreachable helper may have left the probe running.
+		if serr != nil && !(createUnreachable && helper.Unreachable(serr)) {
+			// It stays tracked, for the runner's next start to stop.
 			slog.Error("stop the probe job", "run_id", runID, "err", serr)
 			err = errors.Join(err, fmt.Errorf("stop the probe job %s: %w", runID, serr))
+			return
+		}
+		if uerr := probes.UntrackProbe(runID); uerr != nil {
+			slog.Error("forget the stopped probe job", "run_id", runID, "err", uerr)
 		}
 	}()
 	created, err := b.Create(ctx, helper.CreateRequest{RunID: runID, Job: j})

@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -454,5 +455,65 @@ func TestCloseWhenStopFails(t *testing.T) {
 	}
 	if !strings.Contains(g.logs.String(), "could not end run") {
 		t.Errorf("failed Stop at shutdown not logged:\n%s", g.logs)
+	}
+}
+
+// A runner killed while its egress probe ran left a sandbox with no run
+// record; the probe's marker lets the next start stop it.
+func TestReconcileStopsLeftoverProbe(t *testing.T) {
+	g := newTestRig(t)
+	const probe = "r-00000000000000aa"
+	if err := g.r.TrackProbe(probe); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(g.cfg.StagingRoot, probe), 0o770); err != nil {
+		t.Fatal(err)
+	}
+	g.backend.setStopErr(errHelperDown)
+	if err := g.r.Reconcile(context.Background()); err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	if !strings.Contains(g.logs.String(), "could not stop") || !strings.Contains(g.logs.String(), probe) {
+		t.Errorf("the failed probe Stop is not logged:\n%s", g.logs)
+	}
+	g.waitStops(2) // retried in the background
+	g.backend.setStopErr(nil)
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		_, err := os.Stat(filepath.Join(g.cfg.StateDir, "probes", probe))
+		if errors.Is(err, fs.ErrNotExist) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("probe marker still there: %v", err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !slices.Contains(g.backend.stopped(), probe) {
+		t.Errorf("Stop calls %v, want the probe", g.backend.stopped())
+	}
+	assertEmpty(t, g.cfg.StagingRoot)
+	if recs, _ := g.r.store.List(); len(recs) != 0 {
+		t.Errorf("a probe became a run record: %+v", recs)
+	}
+}
+
+func TestProbeTracking(t *testing.T) {
+	g := newTestRig(t)
+	const probe = "r-00000000000000bb"
+	if err := g.r.TrackProbe("../escape"); err == nil {
+		t.Error("tracked a probe that is not a run ID")
+	}
+	if err := g.r.TrackProbe(probe); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.r.UntrackProbe(probe); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.r.Reconcile(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := g.backend.stopped(); len(got) != 0 {
+		t.Errorf("Stop calls %v for an untracked probe", got)
 	}
 }

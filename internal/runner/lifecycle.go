@@ -484,6 +484,9 @@ type ending struct {
 	runID, podIP string
 	o            outcome
 	stopped      bool // the helper's Stop has succeeded
+	// probe marks an egress self-check probe: it has a marker (see
+	// TrackProbe) instead of a run record.
+	probe bool
 }
 
 // endStep makes one attempt at what is left of ending the run. Once the
@@ -496,6 +499,12 @@ func (r *Runner) endStep(e *ending) error {
 			e.stopped = true
 			r.cleanup(e.runID, e.podIP)
 		}
+	}
+	if e.probe {
+		if stopErr != nil {
+			return fmt.Errorf("stop sandbox: %w", stopErr)
+		}
+		return r.UntrackProbe(e.runID)
 	}
 	if err := r.recordEnd(e.runID, e.o, !e.stopped); err != nil {
 		return errors.Join(stopErr, fmt.Errorf("record run end: %w", err))
@@ -823,7 +832,8 @@ func (r *Runner) getRun(runID string) (Record, error) {
 // Reconcile runs at start-up, before any request. Runs recorded as starting
 // or running have nobody watching them any more, so it stops them and records
 // them Stopped/RunnerRestarted; runs whose teardown was still pending get
-// another Stop; and it removes staged workspaces of runs that have ended. A
+// another Stop, as do egress probes still tracked (see TrackProbe); and it
+// removes staged workspaces of runs that have ended. A
 // run it cannot stop is recorded all the same, logged, and retried in the
 // background, and a leftover file is logged: neither keeps the runner from
 // starting. Only a store it cannot list is an error.
@@ -844,18 +854,86 @@ func (r *Runner) Reconcile(ctx context.Context) error {
 		e := &ending{runID: rec.RunID, podIP: rec.PodIP, o: outcomeRunnerRestarted}
 		if err := r.endStep(e); err != nil {
 			r.log.Error("could not stop run left from before the restart; retrying in the background", "run_id", rec.RunID, "err", err)
-			r.closeMu.Lock()
-			if !r.closed {
-				r.monitors.Add(1)
-				go func() {
-					defer r.monitors.Done()
-					r.retryEnd(e)
-				}()
-			}
-			r.closeMu.Unlock()
+			r.retryInBackground(e)
 			continue
 		}
 		r.log.Info("stopped run left from before the restart", "run_id", rec.RunID)
+	}
+	r.reconcileProbes()
+	return nil
+}
+
+// reconcileProbes stops the egress probes a runner that died mid-check left
+// behind, as Reconcile does runs.
+func (r *Runner) reconcileProbes() {
+	entries, err := os.ReadDir(r.probeDir())
+	if err != nil {
+		if !errors.Is(err, fs.ErrNotExist) {
+			r.log.Error("list egress probes left from before the restart", "err", err)
+		}
+		return
+	}
+	for _, ent := range entries {
+		id := ent.Name()
+		if !runIDPattern.MatchString(id) {
+			r.log.Warn("ignoring a stray file among the probe markers", "file", filepath.Join(r.probeDir(), id))
+			continue
+		}
+		e := &ending{runID: id, o: outcomeRunnerRestarted, probe: true}
+		if err := r.endStep(e); err != nil {
+			r.log.Error("could not stop the egress probe left from before the restart; retrying in the background", "run_id", id, "err", err)
+			r.retryInBackground(e)
+			continue
+		}
+		r.log.Info("stopped the egress probe left from before the restart", "run_id", id)
+	}
+}
+
+// retryInBackground keeps trying to end e until it works or the runner
+// shuts down.
+func (r *Runner) retryInBackground(e *ending) {
+	r.closeMu.Lock()
+	defer r.closeMu.Unlock()
+	if r.closed {
+		return
+	}
+	r.monitors.Add(1)
+	go func() {
+		defer r.monitors.Done()
+		r.retryEnd(e)
+	}()
+}
+
+func (r *Runner) probeDir() string { return filepath.Join(r.cfg.StateDir, "probes") }
+
+// TrackProbe records an egress self-check probe before its Create, so that
+// Reconcile stops it if the runner dies before the probe's own Stop. The
+// helper can't list sandboxes, so nothing else would find it.
+func (r *Runner) TrackProbe(runID string) error {
+	if !runIDPattern.MatchString(runID) {
+		return fmt.Errorf("%q is not a run ID", runID)
+	}
+	if err := os.MkdirAll(r.probeDir(), 0o700); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(filepath.Join(r.probeDir(), runID), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
+}
+
+// UntrackProbe forgets a probe whose sandbox is gone.
+func (r *Runner) UntrackProbe(runID string) error {
+	if !runIDPattern.MatchString(runID) {
+		return fmt.Errorf("%q is not a run ID", runID)
+	}
+	if err := os.Remove(filepath.Join(r.probeDir(), runID)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
 	}
 	return nil
 }
