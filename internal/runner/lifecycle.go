@@ -487,30 +487,34 @@ type ending struct {
 	probe bool
 }
 
-// endStep makes one attempt at what is left of ending the run. Once the
-// sandbox is stopped, the staged workspace is removed before the record
-// says so.
+// endStep makes one attempt at what is left of ending the run. The outcome
+// is recorded first, so attach never waits on a slow teardown to learn it;
+// then the sandbox is stopped, the staged workspace removed, and the record
+// told the teardown is done.
 func (r *Runner) endStep(e *ending) error {
-	var stopErr error
-	if !e.stopped {
-		if stopErr = r.stopSandbox(e.runID); stopErr == nil {
-			e.stopped = true
-			r.cleanup(e.runID, e.podIP)
-		}
-	}
 	if e.probe {
-		if stopErr != nil {
-			return fmt.Errorf("stop sandbox: %w", stopErr)
+		if err := r.stopSandbox(e.runID); err != nil {
+			return fmt.Errorf("stop sandbox: %w", err)
 		}
+		e.stopped = true
+		r.cleanup(e.runID, e.podIP)
 		return r.UntrackProbe(e.runID)
 	}
-	if err := r.recordEnd(e.runID, e.o, !e.stopped); err != nil {
-		return errors.Join(stopErr, fmt.Errorf("record run end: %w", err))
+	var errs []error
+	if !e.stopped {
+		if err := r.recordEnd(e.runID, e.o, true); err != nil {
+			errs = append(errs, fmt.Errorf("record run end: %w", err))
+		}
+		if err := r.stopSandbox(e.runID); err != nil {
+			return errors.Join(append(errs, fmt.Errorf("stop sandbox: %w", err))...)
+		}
+		e.stopped = true
+		r.cleanup(e.runID, e.podIP)
 	}
-	if stopErr != nil {
-		return fmt.Errorf("stop sandbox: %w", stopErr)
+	if err := r.recordEnd(e.runID, e.o, false); err != nil {
+		errs = append(errs, fmt.Errorf("record run end: %w", err))
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // stopSandbox asks the helper to stop the run's sandbox. The helper's Stop
@@ -726,6 +730,10 @@ func (r *Runner) retryEnd(e *ending) {
 	defer tick.Stop()
 	var failingSince, lastLogged time.Time
 	for {
+		// Once the runner is shutting down, this attempt is the last: the
+		// unit's stop timeout leaves room for one, and Reconcile takes over
+		// at the next start.
+		last := r.ctx.Err() != nil
 		err := r.endStep(e)
 		if err == nil {
 			if !failingSince.IsZero() {
@@ -742,11 +750,11 @@ func (r *Runner) retryEnd(e *ending) {
 			r.log.Error("run's sandbox is still not stopped; retrying", "run_id", e.runID,
 				"failing_for", now.Sub(failingSince).Round(time.Second), "err", err)
 		}
-		select {
-		case <-r.ctx.Done():
-			// One attempt is all a shutdown allows; Reconcile takes over at
-			// the next start.
+		if last {
 			return
+		}
+		select {
+		case <-r.ctx.Done(): // one more, final attempt
 		case <-tick.C:
 		}
 	}
@@ -785,6 +793,9 @@ func (r *Runner) Cancel(ctx context.Context, runID string) error {
 		return err
 	}
 	if !active(rec.State) {
+		if rec.TeardownPending {
+			return fmt.Errorf("run %s has ended (%s), but its sandbox is not stopped yet; the runner keeps trying (details in the runner's log)", runID, rec.Reason)
+		}
 		return nil
 	}
 	ctl := r.ctl(runID)

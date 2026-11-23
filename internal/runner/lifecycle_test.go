@@ -546,3 +546,63 @@ func TestReconcileStopHasADeadline(t *testing.T) {
 	g.backend.mu.Unlock()
 	g.waitFor(rec.RunID, tornDown)
 }
+
+// The exit status is recorded before the Stop, so attach never waits on a
+// slow teardown to learn it.
+func TestExitIsRecordedBeforeTheStop(t *testing.T) {
+	g := newTestRig(t)
+	g.r.stopTimeout = 3 * time.Second
+	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
+	id, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.backend.mu.Lock()
+	g.backend.hangStop = true
+	g.backend.mu.Unlock()
+	g.backend.setStatus(id, helper.StatusResponse{State: helper.StateExited, ExitCode: 4, Reason: "Error"})
+	rec := g.waitFor(id, finished) // within 2s, while Stop hangs for a minute
+	if rec.ExitCode != 4 || !rec.TeardownPending {
+		t.Errorf("record %+v, want exit 4 with the teardown pending", rec)
+	}
+	g.backend.mu.Lock()
+	g.backend.hangStop = false
+	g.backend.mu.Unlock()
+}
+
+// Cancelling a run that has ended but whose sandbox can't be stopped must
+// not report success.
+func TestCancelOfAnEndedRunWithTeardownPending(t *testing.T) {
+	g := newTestRig(t)
+	rec := Record{RunID: "r-0000000000000001", State: Exited, Reason: "Completed", Job: testJob(),
+		Created: time.Now().UTC(), TeardownPending: true}
+	if err := g.r.store.Put(rec); err != nil {
+		t.Fatal(err)
+	}
+	err := g.r.Cancel(context.Background(), rec.RunID)
+	if err == nil || !strings.Contains(err.Error(), "not stopped yet") {
+		t.Errorf("Cancel = %v, want it to say the sandbox is not stopped yet", err)
+	}
+}
+
+// At shutdown each run gets one bounded attempt at its Stop, never a
+// retry that could run past the unit's TimeoutStopSec.
+func TestShutdownMakesOneStopAttempt(t *testing.T) {
+	g := newTestRig(t)
+	g.r.poll = time.Millisecond
+	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
+	const runs = 8
+	for range runs {
+		if _, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	g.backend.mu.Lock()
+	g.backend.stopErr = errHelperDown
+	g.backend.stopDelay = 20 * time.Millisecond // the poll ticker is ready when it fails
+	g.backend.mu.Unlock()
+	g.r.Close()
+	if n := len(g.backend.stopped()); n != runs {
+		t.Errorf("%d Stop calls for %d runs at shutdown, want one each", n, runs)
+	}
+}

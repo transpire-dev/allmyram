@@ -132,6 +132,8 @@ type fakeBackend struct {
 	stagingRoot, workspaceRoot string
 	// hangStop makes Stop wait until its context ends, as a stuck helper would.
 	hangStop bool
+	// stopDelay makes each Stop take this long first.
+	stopDelay time.Duration
 }
 
 func (f *fakeBackend) Create(ctx context.Context, r helper.CreateRequest) (helper.CreateResponse, error) {
@@ -170,6 +172,11 @@ func (f *fakeBackend) Stop(ctx context.Context, runID string) error {
 	defer f.mu.Unlock()
 	f.stops = append(f.stops, runID)
 	f.events = append(f.events, "stop")
+	if f.stopDelay > 0 {
+		f.mu.Unlock()
+		time.Sleep(f.stopDelay)
+		f.mu.Lock()
+	}
 	if f.hangStop {
 		f.mu.Unlock()
 		<-ctx.Done()
@@ -495,7 +502,7 @@ func TestTimeLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rec := g.waitFor(id, finished)
+	rec := g.waitFor(id, tornDown)
 	if elapsed := time.Since(start); elapsed < 300*time.Millisecond {
 		t.Errorf("stopped after %v, before the time limit", elapsed)
 	}
@@ -518,7 +525,7 @@ func TestExitIsRecorded(t *testing.T) {
 		t.Fatal(err)
 	}
 	g.backend.setStatus(id, helper.StatusResponse{State: helper.StateExited, ExitCode: 3, Reason: "Error", LogPath: "/logs/main.log"})
-	rec := g.waitFor(id, finished)
+	rec := g.waitFor(id, tornDown)
 	if rec.State != Exited || rec.ExitCode != 3 || rec.Reason != "Error" || rec.LogPath != "/logs/main.log" || rec.Finished.IsZero() {
 		t.Errorf("record %+v", rec)
 	}
