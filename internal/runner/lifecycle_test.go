@@ -671,3 +671,49 @@ func TestCancelDuringStaging(t *testing.T) {
 	}
 	assertEmpty(t, g.cfg.StagingRoot)
 }
+
+// A run whose record can't be read may still have a sandbox: its run ID is
+// the file's name, and Reconcile stops it.
+func TestReconcileStopsTheSandboxOfAnUnreadableRecord(t *testing.T) {
+	g := newTestRig(t)
+	const id = "r-00000000000000bd"
+	if err := os.MkdirAll(filepath.Join(g.cfg.StateDir, "runs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(g.cfg.StateDir, "runs", id+".json"), []byte("{half"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(g.cfg.StagingRoot, id), 0o770); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.r.Reconcile(context.Background()); err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	if !slices.Contains(g.backend.stopped(), id) {
+		t.Errorf("Stop calls %v, want %s", g.backend.stopped(), id)
+	}
+	assertEmpty(t, g.cfg.StagingRoot)
+}
+
+// While a record can't be read, a keyed submit can't know whether its key
+// was used, so it is refused rather than risk a second run.
+func TestKeyedSubmitRefusedWhileARecordIsUnreadable(t *testing.T) {
+	g := newTestRig(t)
+	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
+	if err := os.MkdirAll(filepath.Join(g.cfg.StateDir, "runs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(g.cfg.StateDir, "runs", "r-00000000000000bd.json"), []byte("{half"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap, IdempotencyKey: "k"})
+	if err == nil || !strings.Contains(err.Error(), "r-00000000000000bd") || !strings.Contains(err.Error(), "can't read the records") {
+		t.Errorf("keyed Submit: %v, want a refusal naming the unreadable record", err)
+	}
+	if n := g.backend.createCount(); n != 0 {
+		t.Errorf("Create called %d times", n)
+	}
+	if _, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap}); err != nil {
+		t.Errorf("unkeyed Submit: %v", err)
+	}
+}

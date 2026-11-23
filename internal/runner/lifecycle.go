@@ -329,6 +329,10 @@ func (r *Runner) Submit(ctx context.Context, req SubmitRequest) (string, error) 
 		}
 	}
 	r.submitMu.Unlock()
+	var unreadable *UnreadableRecordsError
+	if errors.As(err, &unreadable) {
+		return "", err
+	}
 	if err != nil {
 		r.log.Error("store run record", "err", err)
 		return "", errors.New("failed to record the run")
@@ -515,6 +519,9 @@ type ending struct {
 	// probe marks an egress self-check probe: it has a marker (see
 	// TrackProbe) instead of a run record.
 	probe bool
+	// damaged marks a run whose record can't be read: its sandbox is
+	// stopped, and nothing is recorded.
+	damaged bool
 }
 
 // endStep makes one attempt at what is left of ending the run. The outcome
@@ -522,13 +529,16 @@ type ending struct {
 // then the sandbox is stopped, the staged workspace removed, and the record
 // told the teardown is done.
 func (r *Runner) endStep(e *ending) error {
-	if e.probe {
+	if e.probe || e.damaged {
 		if err := r.stopSandbox(e.runID); err != nil {
 			return fmt.Errorf("stop sandbox: %w", err)
 		}
 		e.stopped = true
 		r.cleanup(e.runID, e.podIP)
-		return r.UntrackProbe(e.runID)
+		if e.probe {
+			return r.UntrackProbe(e.runID)
+		}
+		return nil
 	}
 	var errs []error
 	if !e.stopped {
@@ -861,9 +871,23 @@ func (r *Runner) getRun(runID string) (Record, error) {
 // background, and a leftover file is logged: neither keeps the runner from
 // starting. Only a store it cannot list is an error.
 func (r *Runner) Reconcile(ctx context.Context) error {
-	recs, err := r.store.List()
+	recs, unreadable, err := r.store.ListAll()
 	if err != nil {
 		return err
+	}
+	// A record that can't be read may belong to a run whose sandbox still
+	// exists; its file's name is the run ID, so the sandbox can be stopped.
+	for _, id := range unreadable {
+		if !runIDPattern.MatchString(id) {
+			continue // logged by ListAll; no run ID to stop
+		}
+		e := &ending{runID: id, damaged: true}
+		if err := r.endStep(e); err != nil {
+			r.log.Error("could not stop the sandbox of a run whose record can't be read; retrying in the background", "run_id", id, "err", err)
+			r.retryInBackground(e)
+			continue
+		}
+		r.log.Warn("stopped any sandbox of a run whose record can't be read; the record is left for the owner", "run_id", id)
 	}
 	for _, rec := range recs {
 		if ctx.Err() != nil {

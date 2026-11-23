@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -105,25 +106,38 @@ func TestStoreFindByIdempotencyKeyIgnoresEmptyKey(t *testing.T) {
 	}
 }
 
-// One damaged record must not take every other run with it: Reconcile and
-// every idempotency lookup go through List.
-func TestStoreListSkipsUnreadableRecord(t *testing.T) {
+// One damaged record must not take every other run with it, but it must
+// not vanish either: ListAll names it, and keyed lookups refuse while it is
+// there, since it might hold the key.
+func TestStoreUnreadableRecord(t *testing.T) {
 	logs := &logBuffer{}
 	s := &Store{Dir: t.TempDir(), Log: slog.New(slog.NewTextHandler(logs, nil))}
 	if err := s.Put(sampleRecord("good", "k")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(s.Dir, "bad.json"), []byte("{half"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(s.Dir, "r-00000000000000bd.json"), []byte("{half"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	list, err := s.List()
+	if err := os.Mkdir(filepath.Join(s.Dir, "r-00000000000000dd.json"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	list, unreadable, err := s.ListAll()
 	if err != nil {
-		t.Fatalf("List: %v", err)
+		t.Fatalf("ListAll: %v", err)
 	}
 	if len(list) != 1 || list[0].RunID != "good" {
 		t.Errorf("list %+v, want only the readable record", list)
 	}
-	if got := logs.String(); !strings.Contains(got, "skipping unreadable run record") || !strings.Contains(got, "bad") {
-		t.Errorf("unreadable record not logged:\n%s", got)
+	if !slices.Equal(unreadable, []string{"r-00000000000000bd", "r-00000000000000dd"}) {
+		t.Errorf("unreadable %v", unreadable)
+	}
+	if got := logs.String(); !strings.Contains(got, "unreadable run record") || !strings.Contains(got, "run_id=r-00000000000000bd") {
+		t.Errorf("unreadable record not logged with its run ID:\n%s", got)
+	}
+	if _, _, err := s.FindByIdempotencyKey("other"); err == nil || !strings.Contains(err.Error(), "r-00000000000000bd") {
+		t.Errorf("keyed lookup with an unreadable record: %v, want a refusal naming it", err)
+	}
+	if _, found, err := s.FindByIdempotencyKey(""); err != nil || found {
+		t.Errorf("unkeyed lookup: %v %v", found, err)
 	}
 }
