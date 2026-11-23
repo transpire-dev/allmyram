@@ -102,7 +102,10 @@ func BuildPodSpec(runID string, j job.Job, cgroupParent, workspaceRoot, logDir s
 	}
 
 	noProxy := strings.Join(append([]string{"localhost", "127.0.0.1", "::1"}, serviceNames...), ",")
-	mainEnv := map[string]string{}
+	// The main container runs as the runner's uid, which no image's passwd
+	// names, so HOME would default to the root-owned /. /tmp is writable in
+	// every image; the job's own HOME wins.
+	mainEnv := map[string]string{"HOME": "/tmp"}
 	for k, v := range j.Env {
 		mainEnv[k] = v
 	}
