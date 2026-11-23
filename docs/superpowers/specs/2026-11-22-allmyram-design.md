@@ -355,7 +355,11 @@ the two backends separate and leaves room for native gVisor on macOS later.
   follows registry redirects anywhere (checked in containerd 1.7.24's
   source). The helper refuses any image whose registry isn't on the
   owner's allowlist; redirects from allowed registries are followed as
-  containerd does by default.
+  containerd does by default. The list is the owner's policy (Gavin): kept
+  with the owner's CA configuration and installed into each helper's
+  root-owned config when a runner is installed or updated, never taken
+  from a request, since the helper doesn't trust the runner that relays
+  requests. A job can name registries only within it.
 - **The proxy is bounded per job**, because its memory is the runner's, not
   the job's: a cap on concurrent connections per job, idle timeouts, and
   rotated, size-capped logs. Its overhead counts in capacity accounting.
