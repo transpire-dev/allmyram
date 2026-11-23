@@ -3,9 +3,11 @@ package runner
 import (
 	"errors"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -100,5 +102,28 @@ func TestStoreFindByIdempotencyKeyIgnoresEmptyKey(t *testing.T) {
 	_, ok, err := s.FindByIdempotencyKey("")
 	if err != nil || ok {
 		t.Fatalf("empty key matched: ok=%v err=%v", ok, err)
+	}
+}
+
+// One damaged record must not take every other run with it: Reconcile and
+// every idempotency lookup go through List.
+func TestStoreListSkipsUnreadableRecord(t *testing.T) {
+	logs := &logBuffer{}
+	s := &Store{Dir: t.TempDir(), Log: slog.New(slog.NewTextHandler(logs, nil))}
+	if err := s.Put(sampleRecord("good", "k")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(s.Dir, "bad.json"), []byte("{half"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	list, err := s.List()
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(list) != 1 || list[0].RunID != "good" {
+		t.Errorf("list %+v, want only the readable record", list)
+	}
+	if got := logs.String(); !strings.Contains(got, "skipping unreadable run record") || !strings.Contains(got, "bad") {
+		t.Errorf("unreadable record not logged:\n%s", got)
 	}
 }

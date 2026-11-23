@@ -3,6 +3,7 @@ package runner
 import (
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -46,6 +47,8 @@ type Record struct {
 // Store keeps one JSON file per run, <Dir>/<runID>.json.
 type Store struct {
 	Dir string
+	// Log receives a line for each record List skips; nil means slog.Default().
+	Log *slog.Logger
 }
 
 func (s *Store) path(runID string) string { return filepath.Join(s.Dir, runID+".json") }
@@ -100,7 +103,9 @@ func (s *Store) Get(runID string) (Record, error) {
 	return r, nil
 }
 
-// List returns every stored record, ignoring temp files.
+// List returns every stored record, ignoring temp files. A record that can't
+// be read or parsed is logged and skipped, so one damaged file never hides
+// the others.
 func (s *Store) List() ([]Record, error) {
 	entries, err := os.ReadDir(s.Dir)
 	if err != nil {
@@ -117,7 +122,8 @@ func (s *Store) List() ([]Record, error) {
 		}
 		r, err := s.Get(strings.TrimSuffix(name, ".json"))
 		if err != nil {
-			return nil, err
+			s.logger().Error("skipping unreadable run record", "file", filepath.Join(s.Dir, name), "err", err)
+			continue
 		}
 		out = append(out, r)
 	}
@@ -139,4 +145,11 @@ func (s *Store) FindByIdempotencyKey(key string) (Record, bool, error) {
 		}
 	}
 	return Record{}, false, nil
+}
+
+func (s *Store) logger() *slog.Logger {
+	if s.Log == nil {
+		return slog.Default()
+	}
+	return s.Log
 }
