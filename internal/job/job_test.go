@@ -1,8 +1,12 @@
 package job
 
 import (
+	"encoding/json"
+	"reflect"
 	"regexp"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestValidateRejects(t *testing.T) {
@@ -18,6 +22,25 @@ func TestValidateRejects(t *testing.T) {
 		"bad service name":   func(j *Job) { j.Services = []Service{{Name: "Bad_Name", Image: "x"}} },
 		"duplicate service":  func(j *Job) { j.Services = []Service{{Name: "db", Image: "x"}, {Name: "db", Image: "y"}} },
 		"proxy env override": func(j *Job) { j.Env = map[string]string{"HTTPS_PROXY": "http://evil"} },
+		"zero cpu":           func(j *Job) { j.Limits.CPUMillis = 0 },
+		"service no image":   func(j *Job) { j.Services = []Service{{Name: "db"}} },
+		"service proxy env": func(j *Job) {
+			j.Services = []Service{{Name: "db", Image: "x", Env: map[string]string{"HTTPS_PROXY": "http://evil"}}}
+		},
+		"lowercase proxy env":   func(j *Job) { j.Env = map[string]string{"https_proxy": "http://evil"} },
+		"negative time limit":   func(j *Job) { j.TimeLimit = -time.Second },
+		"port too high":         func(j *Job) { j.Services = []Service{{Name: "db", Image: "x", ReadyTCPPort: 65536}} },
+		"negative port":         func(j *Job) { j.Services = []Service{{Name: "db", Image: "x", ReadyTCPPort: -1}} },
+		"empty env key":         func(j *Job) { j.Env = map[string]string{"": "v"} },
+		"env key with equals":   func(j *Job) { j.Env = map[string]string{"A=B": "v"} },
+		"service empty env key": func(j *Job) { j.Services = []Service{{Name: "db", Image: "x", Env: map[string]string{"": "v"}}} },
+		"service env equals": func(j *Job) {
+			j.Services = []Service{{Name: "db", Image: "x", Env: map[string]string{"A=B": "v"}}}
+		},
+		"empty command[0]": func(j *Job) { j.Command = []string{""} },
+		"empty service command[0]": func(j *Job) {
+			j.Services = []Service{{Name: "db", Image: "x", Command: []string{"", "arg"}}}
+		},
 	}
 	if err := ok.Validate(); err != nil {
 		t.Fatalf("valid job rejected: %v", err)
@@ -40,6 +63,16 @@ func TestContentHashStableAndSensitive(t *testing.T) {
 	if j.ContentHash("s1") == j.ContentHash("s2") {
 		t.Error("snapshot not in hash")
 	}
+	c := j
+	c.Command = []string{"y"}
+	if c.ContentHash("s1") == j.ContentHash("s1") {
+		t.Error("command not in hash")
+	}
+	m := j
+	m.Limits.MemoryBytes = 1
+	if m.ContentHash("s1") == j.ContentHash("s1") {
+		t.Error("memory limit not in hash")
+	}
 }
 
 func TestNewRunID(t *testing.T) {
@@ -51,5 +84,28 @@ func TestNewRunID(t *testing.T) {
 			t.Fatalf("bad or repeated id %q", id)
 		}
 		seen[id] = true
+	}
+}
+
+func TestJSONRoundTripWithDurationString(t *testing.T) {
+	j := Job{Image: "a", Command: []string{"x"}, TimeLimit: 2 * time.Hour,
+		Limits:   Limits{MemoryBytes: 1, CPUMillis: 2, Pids: 3},
+		Services: []Service{{Name: "db", Image: "pg", ReadyTCPPort: 5432}}}
+	b, err := json.Marshal(j)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `"time_limit":"2h0m0s"`) {
+		t.Errorf("duration not a string: %s", b)
+	}
+	var back Job
+	if err := json.Unmarshal(b, &back); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(j, back) {
+		t.Errorf("round trip changed job: %+v vs %+v", j, back)
+	}
+	if err := json.Unmarshal([]byte(`{"time_limit":"soon"}`), &back); err == nil {
+		t.Error("bad duration accepted")
 	}
 }

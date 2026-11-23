@@ -36,7 +36,7 @@ type Job struct {
 	Env        map[string]string `json:"env,omitempty"`
 	WorkingDir string            `json:"working_dir,omitempty"`
 	Limits     Limits            `json:"limits"`
-	TimeLimit  time.Duration     `json:"time_limit,omitempty"`
+	TimeLimit  time.Duration     `json:"time_limit,omitempty"` // wire form: see MarshalJSON
 	Services   []Service         `json:"services,omitempty"`
 }
 
@@ -49,6 +49,12 @@ func (j Job) Validate() error {
 	}
 	if len(j.Command) == 0 {
 		return fmt.Errorf("job: command is empty")
+	}
+	if j.Command[0] == "" {
+		return fmt.Errorf("job: command[0] is empty")
+	}
+	if j.TimeLimit < 0 {
+		return fmt.Errorf("job: time_limit %v is negative", j.TimeLimit)
 	}
 	if j.Limits.MemoryBytes <= 0 || j.Limits.CPUMillis <= 0 || j.Limits.Pids <= 0 {
 		return fmt.Errorf("job: memory, cpu and pids limits must all be positive")
@@ -74,6 +80,12 @@ func (j Job) Validate() error {
 		if s.Image == "" {
 			return fmt.Errorf("job: service %q has no image", s.Name)
 		}
+		if len(s.Command) > 0 && s.Command[0] == "" {
+			return fmt.Errorf("job: service %q command[0] is empty", s.Name)
+		}
+		if s.ReadyTCPPort < 0 || s.ReadyTCPPort > 65535 {
+			return fmt.Errorf("job: service %q ready_tcp_port %d is out of range", s.Name, s.ReadyTCPPort)
+		}
 		if err := checkEnv("service "+s.Name, s.Env); err != nil {
 			return err
 		}
@@ -84,11 +96,51 @@ func (j Job) Validate() error {
 // checkEnv rejects the proxy variables, which the helper sets itself.
 func checkEnv(owner string, env map[string]string) error {
 	for k := range env {
+		if k == "" || strings.Contains(k, "=") {
+			return fmt.Errorf("%s: env key %q is empty or contains '='", owner, k)
+		}
 		switch strings.ToUpper(k) {
 		case "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY":
 			return fmt.Errorf("%s: env %q is set by the helper and cannot be overridden", owner, k)
 		}
 	}
+	return nil
+}
+
+// jobWire is Job's JSON form, with TimeLimit as a Go duration string ("2h0m0s").
+type jobWire struct {
+	Image      string            `json:"image"`
+	Command    []string          `json:"command"`
+	Env        map[string]string `json:"env,omitempty"`
+	WorkingDir string            `json:"working_dir,omitempty"`
+	Limits     Limits            `json:"limits"`
+	TimeLimit  string            `json:"time_limit,omitempty"`
+	Services   []Service         `json:"services,omitempty"`
+}
+
+// MarshalJSON writes TimeLimit as a duration string so it reads well on the wire.
+func (j Job) MarshalJSON() ([]byte, error) {
+	w := jobWire{j.Image, j.Command, j.Env, j.WorkingDir, j.Limits, "", j.Services}
+	if j.TimeLimit != 0 {
+		w.TimeLimit = j.TimeLimit.String()
+	}
+	return json.Marshal(w)
+}
+
+// UnmarshalJSON reads TimeLimit from a duration string.
+func (j *Job) UnmarshalJSON(b []byte) error {
+	var w jobWire
+	if err := json.Unmarshal(b, &w); err != nil {
+		return err
+	}
+	var d time.Duration
+	if w.TimeLimit != "" {
+		var err error
+		if d, err = time.ParseDuration(w.TimeLimit); err != nil {
+			return fmt.Errorf("job: time_limit: %w", err)
+		}
+	}
+	*j = Job{w.Image, w.Command, w.Env, w.WorkingDir, w.Limits, d, w.Services}
 	return nil
 }
 
