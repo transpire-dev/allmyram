@@ -84,8 +84,14 @@ These would make allmyram a failure even if it worked:
   rate-limited `tailcat.dev` DERP map. v1 uses that default (Gavin: "We
   don't need to run our own DERP relay to start"). Public relay operators
   see peers' public keys, not traffic; tailcat's pre-shared key in the
-  address (on by default) adds protection. Running our own relay stays
-  possible later through `--derpmap-url`.
+  address (on by default) adds protection. Moving to our own relay later is
+  a key-generation change: `tailcat genkey --region=<relay hostname>` bakes
+  the relay into the saved key and the printed address, so clients need no
+  configuration (`--derpmap-url` is tailcat's option for a fleet of relays).
+- **A tailcat address is a secret.** Its default form carries the
+  pre-shared key, so tailcat's README calls it "a secret bearer capability".
+  Job and service addresses are given only to the keys allowed to use them,
+  and never logged in full or shown by the tracker.
 - **Linux sandbox is gVisor through containerd's CRI.** gVisor supports
   containerd (and Kubernetes through it); it does not support Podman or
   rootless operation. On this containerd (Debian 13, 1.7.24), `nerdctl` and
