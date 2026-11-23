@@ -1,0 +1,225 @@
+package runner
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"os/exec"
+	"strconv"
+	"time"
+
+	"allmyram/internal/crilog"
+	"allmyram/internal/sshsrv"
+)
+
+// maxSubmitBytes bounds a submit request read from a client.
+const maxSubmitBytes = 1 << 20
+
+// Commands returns the SSH commands the runner serves:
+//
+//	submit                                 SubmitRequest JSON on stdin; prints {"run_id": ...}
+//	attach RUN [STDOUT_OFFSET STDERR_OFFSET]  output frames as JSON lines, then the final status
+//	status RUN                             the run's state as JSON
+//	cancel RUN                             stops the run
+//	git-receive-pack REPO                  receives a snapshot into the repo keyed REPO
+func (r *Runner) Commands() map[string]sshsrv.Handler {
+	return map[string]sshsrv.Handler{
+		"submit":           r.cmdSubmit,
+		"attach":           r.cmdAttach,
+		"status":           r.cmdStatus,
+		"cancel":           r.cmdCancel,
+		"git-receive-pack": r.cmdReceivePack,
+	}
+}
+
+func (r *Runner) cmdSubmit(ctx context.Context, s sshsrv.Session) error {
+	if len(s.Args()) != 0 {
+		return errors.New("usage: submit (with the request as JSON on stdin)")
+	}
+	var req SubmitRequest
+	dec := json.NewDecoder(io.LimitReader(s.Stdin(), maxSubmitBytes))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		return fmt.Errorf("submit: bad request: %w", err)
+	}
+	id, err := r.Submit(ctx, req)
+	if err != nil {
+		r.log.Info("submit refused", "client", s.KeyID(), "run_id", id, "err", err)
+		return err
+	}
+	r.log.Info("submitted", "client", s.KeyID(), "run_id", id)
+	return json.NewEncoder(s.Stdout()).Encode(struct {
+		RunID string `json:"run_id"`
+	}{id})
+}
+
+// statusLine is what `status` prints.
+type statusLine struct {
+	RunID    string    `json:"run_id"`
+	State    State     `json:"state"`
+	ExitCode int       `json:"exit_code"`
+	Reason   string    `json:"reason"`
+	Created  time.Time `json:"created"`
+	Finished time.Time `json:"finished,omitzero"`
+}
+
+func (r *Runner) cmdStatus(ctx context.Context, s sshsrv.Session) error {
+	if len(s.Args()) != 1 {
+		return errors.New("usage: status RUN")
+	}
+	rec, err := r.getRun(s.Args()[0])
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(s.Stdout()).Encode(statusLine{
+		RunID: rec.RunID, State: rec.State, ExitCode: rec.ExitCode, Reason: rec.Reason,
+		Created: rec.Created, Finished: rec.Finished,
+	})
+}
+
+func (r *Runner) cmdCancel(ctx context.Context, s sshsrv.Session) error {
+	if len(s.Args()) != 1 {
+		return errors.New("usage: cancel RUN")
+	}
+	if err := r.Cancel(ctx, s.Args()[0]); err != nil {
+		return err
+	}
+	r.log.Info("cancelled", "client", s.KeyID(), "run_id", s.Args()[0])
+	return nil
+}
+
+// finalLine ends attach's output.
+type finalLine struct {
+	State    State  `json:"state"`
+	ExitCode int    `json:"exit_code"`
+	Reason   string `json:"reason"`
+	// OutputTruncated reports that the output ended mid-line, as when the job
+	// was stopped mid-write; the unterminated piece was not delivered.
+	OutputTruncated bool `json:"output_truncated"`
+}
+
+// cmdAttach streams a run's output from the given offsets, following it until
+// the run ends, then prints the final status.
+func (r *Runner) cmdAttach(ctx context.Context, s sshsrv.Session) error {
+	args := s.Args()
+	if len(args) != 1 && len(args) != 3 {
+		return errors.New("usage: attach RUN [STDOUT_OFFSET STDERR_OFFSET]")
+	}
+	from := map[string]int64{}
+	if len(args) == 3 {
+		for i, stream := range []string{"stdout", "stderr"} {
+			n, err := strconv.ParseInt(args[1+i], 10, 64)
+			if err != nil || n < 0 {
+				return fmt.Errorf("attach: %s offset %q must be a non-negative integer", stream, args[1+i])
+			}
+			from[stream] = n
+		}
+	}
+	runID := args[0]
+	rec, err := r.getRun(runID)
+	if err != nil {
+		return err
+	}
+	// The log path is known once the monitor has seen the sandbox.
+	for rec.LogPath == "" && active(rec.State) {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(r.poll):
+		}
+		if rec, err = r.getRun(runID); err != nil {
+			return err
+		}
+	}
+
+	truncated := false
+	if rec.LogPath != "" {
+		enc := json.NewEncoder(s.Stdout())
+		follow := func() bool {
+			cur, err := r.store.Get(runID)
+			return err == nil && active(cur.State)
+		}
+		err := crilog.ReadFrames(ctx, rec.LogPath, from, follow, func(f crilog.Frame) error { return enc.Encode(f) })
+		switch {
+		case errors.Is(err, crilog.ErrTruncatedFinalLine):
+			truncated = true
+		case ctx.Err() != nil:
+			return ctx.Err()
+		case errors.Is(err, fs.ErrNotExist):
+			r.log.Error("run output missing", "run_id", runID, "err", err)
+			return fmt.Errorf("run %s's output is no longer on this runner", runID)
+		case err != nil:
+			r.log.Error("read run output", "run_id", runID, "err", err)
+			return fmt.Errorf("could not read run %s's output (details in the runner's log)", runID)
+		}
+	}
+	if rec, err = r.getRun(runID); err != nil {
+		return err
+	}
+	return json.NewEncoder(s.Stdout()).Encode(finalLine{
+		State: rec.State, ExitCode: rec.ExitCode, Reason: rec.Reason, OutputTruncated: truncated,
+	})
+}
+
+// cmdReceivePack runs git receive-pack on the bare repo for REPO, creating it
+// on first use. Git sends `git-receive-pack '<repo key>'` for the remote URL
+// allmyram:<repo key>.
+func (r *Runner) cmdReceivePack(ctx context.Context, s sshsrv.Session) error {
+	if len(s.Args()) != 1 || !shaPattern.MatchString(s.Args()[0]) {
+		return fmt.Errorf("git-receive-pack: argument must be one repo key (a root commit SHA), got %q", s.Args())
+	}
+	key := s.Args()[0]
+	path, err := r.ensureRepo(ctx, key)
+	if err != nil {
+		r.log.Error("create repo", "repo", key, "err", err)
+		return fmt.Errorf("could not create repo %s", key)
+	}
+	cmd := exec.CommandContext(ctx, "git", "receive-pack", path)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = s.Stdin(), s.Stdout(), s.Stderr()
+	if err := cmd.Run(); err != nil {
+		r.log.Warn("receive-pack failed", "client", s.KeyID(), "repo", key, "err", err)
+		return errors.New("git receive-pack failed")
+	}
+	r.log.Info("received snapshot", "client", s.KeyID(), "repo", key)
+	return nil
+}
+
+// ensureRepo returns the bare repo for key, creating it if it doesn't exist.
+// A 64-character key is a SHA-256 repo's root, so its repo uses SHA-256 too.
+func (r *Runner) ensureRepo(ctx context.Context, key string) (string, error) {
+	path := r.repoPath(key)
+	r.repoMu.Lock()
+	defer r.repoMu.Unlock()
+	if _, err := os.Stat(path); err == nil {
+		return path, nil
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return "", err
+	}
+	if err := os.MkdirAll(r.cfg.RepoDir, 0o700); err != nil {
+		return "", err
+	}
+	// Made under a temporary name and renamed, so a crash never leaves a
+	// half-made repo at the real path.
+	tmp, err := os.MkdirTemp(r.cfg.RepoDir, ".new-"+key+"-")
+	if err != nil {
+		return "", err
+	}
+	format := "sha1"
+	if len(key) == 64 {
+		format = "sha256"
+	}
+	// No template: the repo gets no hooks, sample or otherwise.
+	if _, err := runGit(ctx, "init", "--quiet", "--bare", "--template=", "--object-format="+format, tmp); err != nil {
+		os.RemoveAll(tmp)
+		return "", err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		os.RemoveAll(tmp)
+		return "", err
+	}
+	return path, nil
+}

@@ -1,0 +1,145 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/netip"
+	"os"
+	"os/signal"
+	"slices"
+	"syscall"
+
+	"golang.org/x/crypto/ssh"
+	"tailscale.com/types/key"
+
+	"allmyram/internal/egress"
+	"allmyram/internal/helper"
+	"allmyram/internal/runner"
+	"allmyram/internal/sshsrv"
+	"allmyram/internal/transport"
+)
+
+func runRunner(args []string, stdout, stderr io.Writer) int {
+	fs := newFlagSet("runner", "to run the runner service on a host that lends its idle time (systemd starts it as allmyram-runner). It stops runs left from before a restart, then serves clients over tailcat and runs the egress proxy until SIGINT or SIGTERM.", stderr)
+	configPath := fs.String("config", "/etc/allmyram/runner.json", "runner config file (JSON; see runner.Config)")
+	if code, ok := parseFlags(fs, args); !ok {
+		return code
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	if err := serveRunner(ctx, *configPath, stdout); err != nil {
+		fmt.Fprintf(stderr, "allmyram runner: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+// serveRunner runs the runner until ctx is done. Proxy decisions go to
+// proxyLog as JSON lines.
+func serveRunner(ctx context.Context, configPath string, proxyLog io.Writer) error {
+	cfg, err := runner.LoadConfig(configPath)
+	if err != nil {
+		return err
+	}
+	caKey, hostSigner, err := loadSSHKeys(cfg)
+	if err != nil {
+		return err
+	}
+	allowed, err := parseNodeKeys(cfg.Allowed)
+	if err != nil {
+		return err
+	}
+	proxyAddr, err := netip.ParseAddrPort(cfg.ProxyListen)
+	if err != nil {
+		return fmt.Errorf("proxy_listen: %w", err)
+	}
+
+	r := runner.New(cfg, helper.Client{Socket: cfg.HelperSocket})
+	defer r.Close()
+	if err := r.Reconcile(ctx); err != nil {
+		return fmt.Errorf("reconcile runs left from before the restart: %w", err)
+	}
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	proxy := &egress.Proxy{
+		Listen:   proxyAddr,
+		Resolver: net.DefaultResolver,
+		Dial:     (&net.Dialer{}).DialContext,
+		Log:      proxyLog,
+		RunIDFor: r.RunIDFor,
+	}
+	proxyErr := make(chan error, 1)
+	go func() { proxyErr <- proxy.Serve(ctx) }()
+
+	srv := sshsrv.NewServer(caKey, hostSigner, r.Commands())
+	if _, err := transport.Listen(ctx, cfg.TailcatKeyFile(), allowed, func(c net.Conn) { srv.ServeConn(ctx, c) }); err != nil {
+		return err
+	}
+	select {
+	case <-ctx.Done():
+		return nil
+	case err := <-proxyErr:
+		if err == nil {
+			err = errors.New("stopped unexpectedly")
+		}
+		return fmt.Errorf("egress proxy: %w", err)
+	}
+}
+
+// loadSSHKeys reads the CA's public key and the runner's host key and
+// certificate, and checks that the certificate names this runner.
+func loadSSHKeys(cfg runner.Config) (ssh.PublicKey, ssh.Signer, error) {
+	caText, err := os.ReadFile(cfg.CAPublicKey)
+	if err != nil {
+		return nil, nil, err
+	}
+	caKey, _, _, _, err := ssh.ParseAuthorizedKey(caText)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%s: %w", cfg.CAPublicKey, err)
+	}
+	keyPEM, err := os.ReadFile(cfg.HostKey)
+	if err != nil {
+		return nil, nil, err
+	}
+	hostKey, err := ssh.ParsePrivateKey(keyPEM)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%s: %w", cfg.HostKey, err)
+	}
+	certText, err := os.ReadFile(cfg.HostCert)
+	if err != nil {
+		return nil, nil, err
+	}
+	pub, _, _, _, err := ssh.ParseAuthorizedKey(certText)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%s: %w", cfg.HostCert, err)
+	}
+	cert, ok := pub.(*ssh.Certificate)
+	if !ok || cert.CertType != ssh.HostCert {
+		return nil, nil, fmt.Errorf("%s is not an SSH host certificate", cfg.HostCert)
+	}
+	if !slices.Contains(cert.ValidPrincipals, cfg.Name) {
+		return nil, nil, fmt.Errorf("%s certifies %v, not this runner's name %q", cfg.HostCert, cert.ValidPrincipals, cfg.Name)
+	}
+	signer, err := ssh.NewCertSigner(cert, hostKey)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%s does not certify %s: %w", cfg.HostCert, cfg.HostKey, err)
+	}
+	return caKey, signer, nil
+}
+
+// parseNodeKeys parses "nodekey:<hex>" client keys.
+func parseNodeKeys(ss []string) ([]key.NodePublic, error) {
+	keys := make([]key.NodePublic, 0, len(ss))
+	for _, s := range ss {
+		var k key.NodePublic
+		if err := k.UnmarshalText([]byte(s)); err != nil {
+			return nil, fmt.Errorf("allowed: %q is not a node key (nodekey:...): %w", s, err)
+		}
+		keys = append(keys, k)
+	}
+	return keys, nil
+}

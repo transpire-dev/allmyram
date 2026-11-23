@@ -1,4 +1,3 @@
-// Package runner holds the runner's on-disk record of each run.
 package runner
 
 import (
@@ -31,11 +30,15 @@ type Record struct {
 	Snapshot       string
 	Job            job.Job
 	State          State
-	ExitCode       int
+	// ExitCode is the job's exit status when Reason is "Completed", "Error"
+	// or "OOMKilled", and -1 when the job did not exit on its own.
+	ExitCode int
 	// Reason is one of "Completed", "Error", "OOMKilled", "TimedOut",
 	// "Cancelled", "RunnerRestarted" or "StartFailed".
-	Reason   string
-	PodIP    string
+	Reason string
+	PodIP  string
+	// LogPath is the main container's CRI log, as the helper reports it.
+	LogPath  string
 	Created  time.Time
 	Finished time.Time
 }
