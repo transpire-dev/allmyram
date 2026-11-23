@@ -167,6 +167,17 @@ effectively root. The question is which of our processes holds it.
   `--allow` lists of known clients.
 - Job protocol is SSH over tailcat (#1: ~50 ms per command on the LAN, about
   half of Tailscale's throughput, irrelevant for logs and snapshots).
+- *My call:* the runner's SSH server is built into the runner binary with
+  `golang.org/x/crypto/ssh` (its `CertChecker` verifies certificates), not
+  a stock `sshd` as in #1; the job API is a small set of SSH exec commands
+  (submit, attach, cancel, status, list) with a defined framing for output
+  and offsets. No compatibility promise between client and runner versions
+  in v1: one owner upgrades both.
+- *My call:* the owner's CA key lives on the owner's laptop. The client
+  there holds a certificate valid for about a day, renewed without a prompt,
+  so agents can submit dozens of jobs unattended. Runner certificates last
+  longer (weeks) so a sleeping Mac doesn't lose its identity, and are renewed
+  by the owner's tool. No revocation in v1; short lifetimes stand in for it.
 
 ### A job
 
@@ -180,6 +191,12 @@ A job is:
 - limits (CPU, memory, processes) and capability requirements (arch,
   memory, GPU),
 - a kind: **batch** (runs to exit) or **service** (runs on a lease).
+
+*My call:* a job names an image that already exists in a registry the runner
+can pull from without credentials; runners don't build images in v1, and
+jobs get no secrets or registry credentials in v1. Transpire's `just check`
+needs only public images (a Python/uv image, the Spanner emulator) and public
+package downloads.
 
 Its ID is a content hash of those inputs, so submitting the same job twice
 can be recognised. It still runs twice when asked (no result caching); the
@@ -255,8 +272,12 @@ the two backends separate and leaves room for native gVisor on macOS later.
 
 ### Service jobs and leases
 
+- *My call:* batch jobs come first; service jobs follow in v1, since
+  Transpire's checks run their services inside the job's own pod.
 - A service job's lease is the requester's live tailcat session to the
-  runner. When that session drops, the service keeps running for a
+  runner. A short-lived CLI process that wants a service to outlive it runs
+  a small holding process (`allmyram hold <job>`) that keeps the session
+  open. When that session drops, the service keeps running for a
   15-minute grace window (network changes, short sleeps), then stops itself.
 - The tracker shows each service's lease state and expiry.
 
@@ -281,6 +302,12 @@ supply the runner list and recent load as a hint, never as a requirement.
 
 - Optional, in the BitTorrent sense: it helps, it is never necessary, and it
   never sits in a job's path.
+- *My call:* runners push heartbeats to the tracker; if they can't reach it,
+  nothing else is affected. Without a tracker, "runner gone" is reported by
+  the client that lost its session to the runner. The tracker holds only job
+  metadata (IDs, commands, states, times), never output or source, and only
+  the owner's certificates can read it. It is built after the runner and
+  client, within v1.
 - Answers "what's going on?": runners with last-heard times, running jobs,
   recent jobs including runner-gone ones, service leases. Every piece of
   data shows its age.
@@ -300,6 +327,12 @@ supply the runner list and recent load as a hint, never as a requirement.
 - **macOS runner:** `apple/container` (Apple's signed installer, needs admin
   once), then the runner as a user launchd agent.
 - **Client:** the binary and a certificate.
+
+### Output
+
+*My call:* v1 streams stdout and stderr separately, plus the exit code and
+failure reason. No TTY or interactive mode, and no artifact download (junit,
+coverage) in v1; agents need output and the exit code.
 
 ## Left to the builder
 
