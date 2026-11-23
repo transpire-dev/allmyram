@@ -418,10 +418,25 @@ preempted; nothing needs protecting between them beyond clear reporting.
   never sits in a job's path.
 - *My call:* runners push heartbeats to the tracker; if they can't reach it,
   nothing else is affected. Without a tracker, "runner gone" is reported by
-  the client that lost its session to the runner. The tracker holds only job
-  metadata (IDs, commands, states, times), never output or source, and only
-  the owner's certificates can read it. It is built after the runner and
+  the client that lost its session to the runner. Only the owner's
+  certificates can read the tracker. It is built after the runner and
   client, within v1.
+- **Runners ship everything to the tracker, blindly** (Gavin): every job's
+  output, the runner's own operational logs (including the proxy's
+  allow/deny decisions), and general metrics (host CPU, memory and memory
+  pressure, per-job resource use, proxy counts). No filtering or selection
+  on the runner; the tracker is where it's looked at. Shipping happens in
+  the background, resumes where it stopped after a disconnect, and never
+  slows or holds up a job.
+- The tracker is therefore where logs outlive their runner: a preempted
+  job's output, or a sleeping Mac mini's, is still readable there. It holds
+  job output and so sensitive data; acceptable with one owner and no
+  secrets in jobs (my call above). Tailcat addresses are still never stored
+  in full.
+- *My call:* logs and metrics travel as OpenTelemetry (OTLP) over the
+  runner's tailcat connection to the tracker. It's the standard Go has
+  libraries for, and it lets the tracker's storage be any OpenTelemetry
+  backend rather than something we write.
 - Answers "what's going on?": runners with last-heard times, running jobs,
   recent jobs including runner-gone ones, service leases. Every piece of
   data shows its age.
@@ -457,7 +472,11 @@ coverage) in v1; agents need output and the exit code.
   credentials: only the runner's user may connect).
 - Image caching and pre-pulling on runners; the runner keeps per-repo clones
   between jobs.
-- Log storage and retention on runners.
+- Log retention details, within this shape: runners keep logs locally
+  first (attach and reattach read the runner's copy; nothing depends on the
+  tracker), keep each job's logs until the tracker confirms receipt plus a
+  short window (days), and cap by size and age when there's no tracker; the
+  tracker keeps logs and metrics for a period the owner sets (30 days, say).
 - The exact invite flow and certificate lifetimes.
 - Packaging the forced-egress mechanisms from #13 and #14 for install:
   the nft table loaded by allmyram's own systemd unit (never Debian's
