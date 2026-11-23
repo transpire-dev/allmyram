@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -101,6 +103,80 @@ func TestWatchEgressTracksEachCheck(t *testing.T) {
 		if gate[i] != w {
 			t.Fatalf("gate sequence %v, want %v", gate, want)
 		}
+	}
+}
+
+// helperDownErr is the error a self-check returns when the helper's socket
+// is not there yet: a real dial failure, wrapped as selfcheck.Run wraps it.
+func helperDownErr(t *testing.T) error {
+	t.Helper()
+	_, err := helper.Client{Socket: filepath.Join(t.TempDir(), "absent.sock")}.Status(context.Background(), "r-0000000000000000")
+	if err == nil {
+		t.Fatal("status through a missing socket succeeded")
+	}
+	return fmt.Errorf("start the probe job: %w", err)
+}
+
+func TestRetryWhileHelperDownWaitsForTheHelper(t *testing.T) {
+	down := helperDownErr(t)
+	calls := 0
+	check := func(context.Context) (selfcheck.Report, error) {
+		calls++
+		if calls < 3 {
+			return selfcheck.Report{}, down
+		}
+		return selfcheck.Report{Passed: true}, nil
+	}
+	rep, err := retryWhileHelperDown(context.Background(), check, time.Millisecond, time.Minute)
+	if err != nil || !rep.Passed || calls != 3 {
+		t.Fatalf("got %+v, %v after %d calls; want a pass after 3", rep, err, calls)
+	}
+}
+
+func TestRetryWhileHelperDownGivesUpAfterTheLimit(t *testing.T) {
+	down := helperDownErr(t)
+	calls := 0
+	check := func(context.Context) (selfcheck.Report, error) {
+		calls++
+		return selfcheck.Report{}, down
+	}
+	_, err := retryWhileHelperDown(context.Background(), check, time.Millisecond, 20*time.Millisecond)
+	if !errors.Is(err, down) {
+		t.Fatalf("err %v, want the helper's dial error", err)
+	}
+	if calls < 2 {
+		t.Fatalf("%d calls; want retries before giving up", calls)
+	}
+}
+
+func TestRetryWhileHelperDownReturnsOtherErrorsAtOnce(t *testing.T) {
+	other := errors.New("the probe job exited with code 1")
+	calls := 0
+	check := func(context.Context) (selfcheck.Report, error) {
+		calls++
+		return selfcheck.Report{}, other
+	}
+	if _, err := retryWhileHelperDown(context.Background(), check, time.Millisecond, time.Minute); !errors.Is(err, other) || calls != 1 {
+		t.Fatalf("err %v after %d calls; want the error after 1", err, calls)
+	}
+}
+
+func TestRetryWhileHelperDownStopsWithTheContext(t *testing.T) {
+	down := helperDownErr(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	check := func(context.Context) (selfcheck.Report, error) {
+		cancel()
+		return selfcheck.Report{}, down
+	}
+	done := make(chan error, 1)
+	go func() { _, err := retryWhileHelperDown(ctx, check, time.Hour, time.Hour); done <- err }()
+	select {
+	case err := <-done:
+		if !errors.Is(err, down) {
+			t.Fatalf("err %v, want the helper's dial error", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("retryWhileHelperDown kept waiting after its context ended")
 	}
 }
 

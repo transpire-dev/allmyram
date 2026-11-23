@@ -4,8 +4,11 @@
 # /etc/systemd/system/allmyram-runner.service.
 [Unit]
 Description=allmyram runner: lends this host's idle time to the owner's clients
-Requires=allmyram-egress.service
-Wants=allmyram-helper.service network-online.target
+# The helper is Type=notify, so the runner starts only once the helper's
+# socket takes connections. Requires= also restarts the runner with the
+# helper (and with allmyram-egress).
+Requires=allmyram-egress.service allmyram-helper.service
+Wants=network-online.target
 After=allmyram-egress.service allmyram-helper.service network-online.target
 
 [Service]

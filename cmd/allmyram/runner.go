@@ -89,12 +89,15 @@ func serveRunner(ctx context.Context, configPath string, proxyLog io.Writer) err
 	defer func() { cancel(); <-egressDone }()
 	go func() {
 		defer close(egressDone)
-		watchEgress(ctx, r, slog.Default(), func(ctx context.Context) (selfcheck.Report, error) {
+		check := func(ctx context.Context) (selfcheck.Report, error) {
 			gw, err := lanGateway()
 			if err != nil {
 				return selfcheck.Report{}, err
 			}
 			return selfcheck.Run(ctx, backend, cfg.StagingRoot, gw.String(), cfg.EgressCheckTailnetPeer)
+		}
+		watchEgress(ctx, r, slog.Default(), func(ctx context.Context) (selfcheck.Report, error) {
+			return retryWhileHelperDown(ctx, check, helperDownInterval, helperDownLimit)
 		}, egressCheckInterval, egressRetryInterval)
 	}()
 

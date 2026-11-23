@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
+	"net"
 	"time"
 
 	"allmyram/internal/selfcheck"
@@ -14,7 +16,37 @@ const (
 	// egressRetryInterval is how soon a runner whose check failed or could not
 	// run tries again; until it passes the runner accepts no jobs.
 	egressRetryInterval = time.Minute
+	// While the helper's socket cannot be dialled (the helper is still
+	// starting, say), a check is retried this often, for up to
+	// helperDownLimit, before it counts as unable to run.
+	helperDownInterval = 2 * time.Second
+	helperDownLimit    = 30 * time.Second
 )
+
+// retryWhileHelperDown runs check, and runs it again every interval while it
+// fails only because the helper's socket could not be dialled, until limit
+// has passed or ctx ends. Any other outcome returns at once.
+func retryWhileHelperDown(ctx context.Context, check func(context.Context) (selfcheck.Report, error), interval, limit time.Duration) (selfcheck.Report, error) {
+	deadline := time.Now().Add(limit)
+	for {
+		rep, err := check(ctx)
+		if err == nil || !helperUnreachable(err) || time.Now().Add(interval).After(deadline) {
+			return rep, err
+		}
+		select {
+		case <-ctx.Done():
+			return rep, err
+		case <-time.After(interval):
+		}
+	}
+}
+
+// helperUnreachable reports whether err is a failure to dial the helper's
+// socket. The self-check dials nothing else; its probe runs inside the job.
+func helperUnreachable(err error) bool {
+	var op *net.OpError
+	return errors.As(err, &op) && op.Op == "dial"
+}
 
 // egressGate is the runner's egress gate (runner.Runner.SetEgressReady).
 type egressGate interface{ SetEgressReady(ok bool) }

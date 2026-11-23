@@ -52,6 +52,9 @@ type ServerConfig struct {
 	Registries []string `json:"registries,omitempty"`
 	// Logger receives a line per request outcome; nil means slog.Default().
 	Logger *slog.Logger `json:"-"`
+	// Ready, if set, is called once, as soon as the socket accepts
+	// connections (allmyram-helper tells systemd then).
+	Ready func() `json:"-"`
 }
 
 // Duration is a time.Duration written in JSON as a Go duration string.
@@ -236,6 +239,9 @@ func (s *server) serve(ctx context.Context) error {
 	}
 	stop := context.AfterFunc(ctx, func() { ln.Close() })
 	defer stop()
+	if s.cfg.Ready != nil {
+		s.cfg.Ready()
+	}
 	return s.acceptLoop(ctx, ln)
 }
 

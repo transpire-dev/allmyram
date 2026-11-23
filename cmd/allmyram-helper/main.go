@@ -15,11 +15,13 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/signal"
 	"syscall"
 
 	"allmyram/internal/helper"
+	"allmyram/internal/sdnotify"
 )
 
 func main() {
@@ -41,6 +43,14 @@ func run(configPath string) error {
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&cfg); err != nil {
 		return fmt.Errorf("%s: %w", configPath, err)
+	}
+	// allmyram-helper.service is Type=notify, so the runner starts only once
+	// the helper's socket takes connections. If the notification fails,
+	// systemd fails the start when its timeout passes; this says why.
+	cfg.Ready = func() {
+		if err := sdnotify.Ready(); err != nil {
+			slog.Error("tell systemd the helper is ready", "err", err)
+		}
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()

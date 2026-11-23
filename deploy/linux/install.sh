@@ -303,19 +303,35 @@ echo "== services"
 install -o root -g root -m 0644 "$here/allmyram.slice" "$here/allmyram-egress.service" \
   "$here/allmyram-helper.service" "$here/allmyram-runner.service" /etc/systemd/system/
 systemctl daemon-reload
-systemctl enable --quiet allmyram-egress allmyram-helper
-systemctl restart allmyram-egress
-systemctl restart allmyram-helper
-for _ in $(seq 100); do
-  [[ -S $helper_socket ]] && break
-  sleep 0.1
-done
-[[ -S $helper_socket ]] || { journalctl -u allmyram-helper -n 20 --no-pager >&2; die "the helper did not open $helper_socket"; }
+units=(allmyram-egress allmyram-helper)
+if [[ $runner_ready == yes ]]; then
+  units+=(allmyram-runner)
+else
+  systemctl disable --quiet --now allmyram-runner 2>/dev/null || true
+fi
+systemctl enable --quiet "${units[@]}"
+# Only journal entries after this cursor count: earlier runner runs logged
+# their own self-checks. A runner that never logged has no cursor, and then
+# all its entries are new.
+cursor=$(journalctl -u allmyram-runner -n 0 --show-cursor --no-pager -q | sed -n 's/^-- cursor: //p')
+runner_log() {
+  if [[ -n $cursor ]]; then
+    journalctl -u allmyram-runner --after-cursor "$cursor" --no-pager -o cat
+  else
+    journalctl -u allmyram-runner --no-pager -o cat
+  fi
+}
+# One transaction, so each unit restarts once, in dependency order: egress,
+# then the helper (Type=notify: started once its socket takes connections),
+# then the runner.
+if ! systemctl restart "${units[@]}"; then
+  for u in "${units[@]}"; do
+    journalctl -u "$u" -n 10 --no-pager >&2 || true
+  done
+  die "restarting ${units[*]} failed"
+fi
 
 if [[ $runner_ready == yes ]]; then
-  started=$(date '+%Y-%m-%d %H:%M:%S')
-  systemctl enable --quiet allmyram-runner
-  systemctl restart allmyram-runner
   echo "waiting up to 5 minutes for the runner's egress self-check (it pulls a probe image the first time)"
   # The summary line ("egress self-check" with passed=true or passed=false)
   # and "egress self-check could not run" all end the wait. The journal is
@@ -323,7 +339,7 @@ if [[ $runner_ready == yes ]]; then
   # the first match makes journalctl fail with SIGPIPE.
   self_check="did not report within 5 minutes"
   for _ in $(seq 300); do
-    log=$(journalctl -u allmyram-runner --since "$started" --no-pager -o cat)
+    log=$(runner_log)
     if [[ $log =~ egress\ self-check\"?\ passed=true ]]; then
       self_check=passed
       break
@@ -338,10 +354,9 @@ if [[ $runner_ready == yes ]]; then
     sleep 1
   done
   sleep 2 # the per-check lines follow the summary line
-  journalctl -u allmyram-runner --since "$started" --no-pager -o cat | grep -E 'egress self-check|tailcat listening|error|ERROR' || true
+  runner_log | grep -E 'egress self-check|tailcat listening|error|ERROR' || true
 else
   self_check="not run: the runner is not configured"
-  systemctl disable --quiet --now allmyram-runner 2>/dev/null || true
   echo
   echo "The runner is not configured yet. Its host public key, to sign on the owner's laptop:"
   echo

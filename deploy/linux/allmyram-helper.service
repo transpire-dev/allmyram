@@ -16,6 +16,8 @@ Requires=containerd.service allmyram-egress.service
 After=containerd.service allmyram-egress.service
 
 [Service]
+# The helper sends READY=1 once its socket takes connections.
+Type=notify
 User=allmyram-helper
 Group=allmyram-helper
 Slice=allmyram.slice
