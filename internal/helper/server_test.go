@@ -784,7 +784,7 @@ func TestCreateFailureDetail(t *testing.T) {
 	j := simpleJob()
 	j.Image = "ghcr.io/o/main:1"
 	resp, err := client.Create(ctx, CreateRequest{RunID: stageRun(t, cfg), Job: j})
-	if err == nil || !strings.Contains(resp.Detail, `registry "ghcr.io" is not in`) || strings.HasPrefix(resp.Detail, "helper:") {
+	if err == nil || resp.Detail != `image "ghcr.io/o/main:1" is from registry "ghcr.io", which this runner does not allow` {
 		t.Errorf("registry refusal: detail %q, err %v", resp.Detail, err)
 	}
 
@@ -804,24 +804,43 @@ func TestCreateFailureDetail(t *testing.T) {
 	}
 }
 
-func TestScrubHostPaths(t *testing.T) {
-	for in, want := range map[string]string{
-		`chdir /var/lib/allmyram/helper/workspaces/r-1/src: no such file`: `chdir <path>: no such file`,
-		`open "/run/containerd/x.sock": refused`:                          `open "<path>": refused`,
-		`pull https://registry-1.docker.io/v2/library/x/manifests/latest`: `pull https://registry-1.docker.io/v2/library/x/manifests/latest`,
-		`image "docker.io/library/alpine:3.20" not found`:                 `image "docker.io/library/alpine:3.20" not found`,
-		`starting container process caused: exec: "/bin/nope": not found`: `starting container process caused: exec: "<path>": not found`,
+// Pull errors as containerd writes them. The detail names the image and
+// gives the registry's short reason only when that carries no path; none
+// of the host's paths, in any of the forms containerd and runsc use, may
+// reach the client.
+func TestPullFailureDetail(t *testing.T) {
+	const ref = "docker.io/library/nope:1"
+	for raw, want := range map[string]string{
+		`failed to pull and unpack image "docker.io/library/nope:1": failed to resolve reference "docker.io/library/nope:1": docker.io/library/nope:1: not found`:                                                          `could not pull image "docker.io/library/nope:1": not found`,
+		`rpc error: code = Unknown desc = failed to pull and unpack image "docker.io/library/nope:1": failed to copy: write /var/lib/containerd/io.containerd.content.v1.content/ingest/abc/data: no space left on device`: `could not pull image "docker.io/library/nope:1": no space left on device`,
+		`failed to extract layer [/var/lib/containerd/tmpmounts/containerd-mount1 sha256:abc]: mount callback failed on {/var/lib/containerd/tmp mounts}`:                                                                  `could not pull image "docker.io/library/nope:1"`,
+		`connection error: desc = "transport: Error while dialing: dial unix:///run/containerd/containerd.sock"`:                                                                                                           `could not pull image "docker.io/library/nope:1"`,
+		`open /var/lib/my dir/with spaces, and commas`: `could not pull image "docker.io/library/nope:1"`,
 	} {
-		if got := scrubHostPaths(in); got != want {
-			t.Errorf("scrubHostPaths(%q) = %q, want %q", in, got, want)
+		got := pullFailure(ref, errors.New(raw)).(*refusal).detail
+		if got != want {
+			t.Errorf("pullFailure(%q) = %q, want %q", raw, got, want)
+		}
+		for _, leak := range []string{"/var", "/run", "unix:", "[/", "{/", "tmpmounts", "ingest"} {
+			if strings.Contains(got, leak) {
+				t.Errorf("detail %q leaks %q", got, leak)
+			}
 		}
 	}
 }
 
 func TestStartFailureDetail(t *testing.T) {
-	err := startFailure(errors.New("rpc error: chdir /var/lib/allmyram/helper/workspaces/r-1/src: no such file or directory"))
-	var r *refusal
-	if !errors.As(err, &r) || !strings.Contains(r.detail, "could not start") || !strings.Contains(r.detail, "no such file or directory") || strings.Contains(r.detail, "/var/lib") {
-		t.Errorf("start failure: %v, detail %+v", err, r)
+	for _, raw := range []string{
+		"rpc error: code = Unknown desc = failed to create containerd task: OCI runtime create failed: chdir /var/lib/allmyram/helper/workspaces/r-1/src: no such file or directory",
+		"failed to setup network for sandbox: plugin type=\"bridge\" failed (add): [/run/netns/cni-1 x]",
+		"runsc: open {/proc/self/fd/7 y}: permission denied",
+	} {
+		r := startFailure(errors.New(raw)).(*refusal)
+		if r.detail != "the job's sandbox failed to start (details in the runner's log)" {
+			t.Errorf("startFailure(%q) detail %q", raw, r.detail)
+		}
+		if r.Error() != raw {
+			t.Errorf("the raw error, for the runner's log, became %q", r.Error())
+		}
 	}
 }

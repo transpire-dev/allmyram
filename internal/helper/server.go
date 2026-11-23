@@ -13,7 +13,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -447,7 +446,7 @@ func (s *server) doCreate(ctx context.Context, r CreateRequest) (ip string, err 
 	}
 	for _, ref := range images {
 		if err := checkRegistry(ref, s.registries); err != nil {
-			return "", refuse(strings.TrimPrefix(err.Error(), "helper: "), err)
+			return "", refuse(fmt.Sprintf("image %q is from registry %q, which this runner does not allow", ref, imageRegistry(ref)), err)
 		}
 	}
 
@@ -458,7 +457,7 @@ func (s *server) doCreate(ctx context.Context, r CreateRequest) (ip string, err 
 			if ctx.Err() != nil {
 				return "", err // cancelled: nobody is waiting for a reason
 			}
-			return "", refuse(fmt.Sprintf("could not pull image %q: %s", ref, scrubHostPaths(err.Error())), err)
+			return "", pullFailure(ref, err)
 		}
 	}
 
@@ -540,20 +539,43 @@ func (e *refusal) Unwrap() error { return e.err }
 
 func refuse(detail string, err error) error { return &refusal{detail: detail, err: err} }
 
-// startFailure is a refusal for a sandbox or container that would not start,
-// as when the job's image has no such command or working directory.
+// The client sees a fixed sentence per failure class, never containerd's or
+// runsc's own text, which names host paths in more forms than any filter
+// would catch. The raw error still reaches the runner's log.
+
+// startFailure is a refusal for a sandbox or container that would not start.
 func startFailure(err error) error {
-	return refuse("the job's sandbox could not start: "+scrubHostPaths(err.Error()), err)
+	return refuse("the job's sandbox failed to start (details in the runner's log)", err)
 }
 
-// hostPath matches an absolute path that starts a word (after a space, a
-// quote, a bracket, '=' or ':'). A URL's path follows its host, not one of
-// those, so URLs are left whole.
-var hostPath = regexp.MustCompile(`(^|[\s"'(=:])/[A-Za-z0-9._@+-][^\s"',):]*`)
+// pullFailure is a refusal for an image that could not be pulled. It adds
+// the registry's short reason ("not found", "unauthorized") when the error
+// ends with one that names nothing on the host.
+func pullFailure(ref string, err error) error {
+	detail := fmt.Sprintf("could not pull image %q", ref)
+	if reason := shortReason(err.Error()); reason != "" {
+		detail += ": " + reason
+	}
+	return refuse(detail, err)
+}
 
-// scrubHostPaths replaces the absolute paths in a containerd or runsc error
-// with <path>: the client may see the error, but not the host's layout.
-func scrubHostPaths(s string) string { return hostPath.ReplaceAllString(s, "${1}<path>") }
+// shortReason returns the last ": "-separated part of a containerd error if
+// it is a short phrase with no path in it, and "" otherwise.
+func shortReason(msg string) string {
+	parts := strings.Split(msg, ": ")
+	reason := strings.TrimSpace(parts[len(parts)-1])
+	if len(parts) < 2 || reason == "" || len(reason) > 80 {
+		return ""
+	}
+	for _, c := range reason {
+		ok := c == ' ' || c == '_' || c == '-' || c == '\'' ||
+			c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
+		if !ok {
+			return ""
+		}
+	}
+	return reason
+}
 
 // renameNoReplace renames from to to, failing rather than replacing anything
 // already at to.
