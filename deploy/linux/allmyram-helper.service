@@ -1,0 +1,35 @@
+# The only part of allmyram that can reach containerd. Installed by
+# deploy/linux/install.sh as /etc/systemd/system/allmyram-helper.service.
+#
+# cgroups: the service owns /sys/fs/cgroup/allmyram.slice/allmyram-helper.service
+# (Delegate=yes). systemd starts the helper in its leaf "helper"
+# (DelegateSubgroup), the helper enables cpu, memory and pids for the
+# service's children, and each job gets a cgroup under "jobs" that containerd
+# uses as the pod's cgroup_parent.
+#
+# KillMode=process: the job sandboxes live in this unit's cgroup, under
+# jobs/. Stopping or restarting the helper must not kill them; the runner
+# stops jobs through the helper.
+[Unit]
+Description=allmyram helper: starts and stops confined jobs through containerd's CRI
+Requires=containerd.service allmyram-egress.service
+After=containerd.service allmyram-egress.service
+
+[Service]
+User=allmyram-helper
+Group=allmyram-helper
+Slice=allmyram.slice
+Delegate=yes
+DelegateSubgroup=helper
+KillMode=process
+RuntimeDirectory=allmyram-helper
+RuntimeDirectoryMode=0755
+ExecStart=/usr/local/bin/allmyram-helper -config /etc/allmyram/helper.json
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

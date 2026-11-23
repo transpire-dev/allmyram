@@ -1,0 +1,26 @@
+# containerd 1.7 (Debian) config for an allmyram runner host. Installed by
+# deploy/linux/install.sh as /etc/containerd/config.toml, with
+# @ALLMYRAM_HELPER_GID@ replaced by the allmyram-helper group's gid.
+version = 2
+
+# The allmyram-helper group may use containerd's socket. That is
+# root-equivalent, which is why only the helper's user is in it (and, on a
+# development host, the developer).
+[grpc]
+  gid = @ALLMYRAM_HELPER_GID@
+
+[plugins]
+  [plugins."io.containerd.grpc.v1.cri"]
+    # containerd's CRI uses the first config in conf_dir:
+    # 05-allmyram-egress.conflist.
+    [plugins."io.containerd.grpc.v1.cri".cni]
+      bin_dir = "/usr/lib/cni"
+      conf_dir = "/etc/cni/net.d"
+  # Listing any runtime replaces containerd's built-in list, so runc (the
+  # default runtime) is listed beside runsc, which every job uses.
+  [plugins."io.containerd.grpc.v1.cri".containerd.runtimes.runc]
+    runtime_type = "io.containerd.runc.v2"
+  [plugins."io.containerd.grpc.v1.cri".containerd.runtimes.runsc]
+    runtime_type = "io.containerd.runsc.v1"
+  [plugins."io.containerd.internal.v1.opt"]
+    path = "/var/lib/containerd/opt"

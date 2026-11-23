@@ -1,0 +1,325 @@
+#!/usr/bin/env bash
+# Install an allmyram runner on a Debian 13 host. This is the one step that
+# runs as root; afterwards nothing allmyram ships runs as root: the runner runs
+# as allmyram-runner and the helper (the only part that reaches containerd) as
+# allmyram-helper. See deploy/linux/README.md for the owner's steps around it.
+#
+#   sudo bash install.sh [flags]
+#
+# Run it from a directory holding this script's siblings from deploy/linux/,
+# the binaries from `just build-linux` (allmyram, allmyram-helper) and gVisor's
+# release tarball (gvisor.tar.zstd, checked against the sha512 pinned below).
+# --bin-dir points elsewhere for the binaries and tarball.
+#
+# Flags (each stored under /etc/allmyram, so a rerun without them keeps them):
+#   --name NAME           runner name, the host certificate's principal
+#                         (default: the short hostname)
+#   --ca-pub FILE         the owner's CA public key (ca.pub)
+#   --host-cert FILE      this runner's host certificate from
+#                         `allmyram ca sign-host`; rerun with a new one to renew
+#   --host-key FILE       use this host private key instead of generating one
+#   --allowed NODEKEY     a client's tailcat node key (nodekey:...); repeat for
+#                         each client; replaces the stored list
+#   --tailnet-peer ADDR   another tailnet machine that is up (the laptop); the
+#                         egress self-check proves jobs cannot reach it
+#   --registries FILE     the owner's registry allowlist, one host[:port] per
+#                         line (# comments allowed); without it the helper's
+#                         defaults apply
+#   --bin-dir DIR         where allmyram, allmyram-helper and gvisor.tar.zstd
+#                         are (default: this script's directory)
+#
+# Without --ca-pub, --host-cert, --allowed and --tailnet-peer (given now or on
+# an earlier run) everything but the runner is installed, and the script prints
+# the host public key to sign and the next command.
+#
+# It is idempotent: each run rewrites the configs from their inputs, replaces
+# the binaries and restarts the three units (the runner stops its running jobs
+# and reconciles them on start).
+#
+# What it changes: apt packages (containerd, containernetworking-plugins,
+# nftables, acl, zstd, git); users allmyram-helper and allmyram-runner;
+# /etc/containerd/config.toml (first original kept as
+# config.toml.before-allmyram-install); /etc/cni/net.d/05-allmyram-egress.conflist;
+# /usr/local/bin/{allmyram,allmyram-helper,runsc,containerd-shim-runsc-v1,gvisor-bin/};
+# /etc/allmyram; /var/lib/allmyram; four units in /etc/systemd/system.
+#
+# Undo:
+#   systemctl disable --now allmyram-runner allmyram-helper allmyram-egress
+#   rm /etc/systemd/system/allmyram{.slice,-runner.service,-helper.service,-egress.service}
+#   systemctl daemon-reload
+#   nft delete table inet allmyram_egress; nft delete table bridge allmyram_isolate
+#   ip link del allmyram-e0
+#   rm /etc/cni/net.d/05-allmyram-egress.conflist
+#   cp /etc/containerd/config.toml.before-allmyram-install /etc/containerd/config.toml
+#   systemctl restart containerd
+#   rm -r /etc/allmyram /var/lib/allmyram
+#   rm -r /usr/local/bin/{allmyram,allmyram-helper,runsc,containerd-shim-runsc-v1,gvisor-bin}
+#   userdel allmyram-runner; userdel allmyram-helper   (keep the group if a
+#   developer still uses it: deploy/linux/dev-host.sh)
+set -euo pipefail
+
+die() { echo "install.sh: $*" >&2; exit 1; }
+
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+
+# gVisor release-20261116.0, the release the experiments used:
+# https://storage.googleapis.com/gvisor/releases/release/20261116.0/x86_64/gvisor.tar.zstd
+gvisor_sha512=a34261504066142b6c1cc4d1813bb2d092761675416e350edc98c4cc66469b63b6f41acdeed09681b6c717c00e80e437f5f2f9c8d37705b8a9260632867c2b7d
+
+etc=/etc/allmyram
+lib=/var/lib/allmyram
+helper_socket=/run/allmyram-helper/helper.sock
+service_cgroup=/sys/fs/cgroup/allmyram.slice/allmyram-helper.service
+host_key=$etc/runner-host-key
+host_cert=$etc/runner-host-key-cert.pub
+
+name="" ca_pub="" cert_in="" key_in="" peer="" registries_in="" bin_dir="$here"
+allowed=()
+while [[ $# -gt 0 ]]; do
+  case $1 in
+    --name) name=${2:?--name needs a value}; shift 2 ;;
+    --ca-pub) ca_pub=${2:?--ca-pub needs a file}; shift 2 ;;
+    --host-cert) cert_in=${2:?--host-cert needs a file}; shift 2 ;;
+    --host-key) key_in=${2:?--host-key needs a file}; shift 2 ;;
+    --allowed) allowed+=("${2:?--allowed needs a node key}"); shift 2 ;;
+    --tailnet-peer) peer=${2:?--tailnet-peer needs an address}; shift 2 ;;
+    --registries) registries_in=${2:?--registries needs a file}; shift 2 ;;
+    --bin-dir) bin_dir=${2:?--bin-dir needs a directory}; shift 2 ;;
+    -h|--help) sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
+    *) die "unknown argument $1 (see --help)" ;;
+  esac
+done
+
+[[ $EUID -eq 0 && -n ${SUDO_USER:-} ]] || die "run with sudo: sudo bash $0 [flags]"
+
+# Check every input before changing anything.
+for f in allmyram allmyram-helper gvisor.tar.zstd; do
+  [[ -f $bin_dir/$f ]] || die "$bin_dir/$f is missing (see --bin-dir)"
+done
+for f in allmyram.slice allmyram-egress.service allmyram-helper.service allmyram-runner.service \
+         egress.nft 05-allmyram-egress.conflist containerd-cri-1.7.toml; do
+  [[ -f $here/$f ]] || die "$here/$f is missing; copy all of deploy/linux/ beside this script"
+done
+[[ -e /usr/local/bin/runsc.real ]] && die "/usr/local/bin/runsc.real exists: the spike's runsc debug wrapper is still installed; run remove-spike.sh first"
+if [[ -n $name ]] && ! [[ $name =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]]; then
+  die "--name $name must be a DNS label (lowercase letters, digits, hyphens)"
+fi
+for k in "${allowed[@]}"; do
+  [[ $k =~ ^nodekey:[0-9a-f]{64}$ ]] || die "--allowed $k is not a node key (nodekey: and 64 hex digits)"
+done
+if [[ -n $peer ]] && ! [[ $peer =~ ^[0-9a-fA-F:.]+$ ]]; then
+  die "--tailnet-peer $peer is not an IP address"
+fi
+for f in "$ca_pub" "$cert_in" "$key_in" "$registries_in"; do
+  [[ -z $f || -f $f ]] || die "$f does not exist"
+done
+registries_list() {
+  local line out=() re='^[A-Za-z0-9.-]+(:[0-9]+)?$'
+  while IFS= read -r line || [[ -n $line ]]; do
+    line=${line%%#*}; line=${line//[[:space:]]/}
+    [[ -z $line ]] && continue
+    [[ $line =~ $re ]] || die "$1: $line is not a registry host[:port]"
+    out+=("\"$line\"")
+  done < "$1"
+  local IFS=,
+  echo "[${out[*]}]"
+}
+if [[ -n $registries_in ]]; then
+  registries_list "$registries_in" >/dev/null
+fi
+
+echo "== packages"
+apt-get install -y --no-install-recommends containerd containernetworking-plugins nftables acl zstd git iproute2 >/dev/null
+if [[ $(systemctl is-enabled nftables.service 2>/dev/null || true) == enabled ]]; then
+  echo "warning: Debian's nftables.service is enabled; at boot it flushes every ruleset, allmyram's included" >&2
+fi
+
+echo "== users"
+getent group allmyram-helper >/dev/null || groupadd --system allmyram-helper
+getent passwd allmyram-helper >/dev/null ||
+  useradd --system -g allmyram-helper --home-dir "$lib/helper" --no-create-home --shell /usr/sbin/nologin allmyram-helper
+getent group allmyram-runner >/dev/null || groupadd --system allmyram-runner
+getent passwd allmyram-runner >/dev/null ||
+  useradd --system -g allmyram-runner --home-dir "$lib/runner" --no-create-home --shell /usr/sbin/nologin allmyram-runner
+helper_gid=$(getent group allmyram-helper | cut -d: -f3)
+runner_uid=$(id -u allmyram-runner)
+runner_gid=$(id -g allmyram-runner)
+id allmyram-helper allmyram-runner
+
+echo "== directories"
+# One directory per owner; staging and helper/workspaces share a filesystem
+# because the helper moves a run's workspace between them with rename(2).
+install -d -o root -g root -m 0755 "$lib" "$etc"
+install -d -o allmyram-runner -g allmyram-runner -m 0700 "$lib/runner" "$lib/runner/state" "$lib/runner/repos"
+install -d -o allmyram-runner -g allmyram-helper -m 2770 "$lib/staging"
+install -d -o allmyram-helper -g allmyram-helper -m 0755 "$lib/helper" "$lib/helper/workspaces" "$lib/helper/logs"
+# containerd writes the CRI logs as root; the default ACL keeps them readable
+# by the helper and the runner.
+setfacl -m u:allmyram-runner:rX \
+  -m d:u:allmyram-helper:rX -m d:u:allmyram-runner:rX "$lib/helper/logs"
+
+echo "== binaries"
+install -o root -g root -m 0755 "$bin_dir/allmyram" "$bin_dir/allmyram-helper" /usr/local/bin/
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+# Copied first, so the file checked is the file unpacked.
+cp "$bin_dir/gvisor.tar.zstd" "$tmp/gvisor.tar.zstd"
+echo "$gvisor_sha512  $tmp/gvisor.tar.zstd" | sha512sum -c --quiet - || die "gvisor.tar.zstd does not match the pinned sha512"
+mkdir "$tmp/gvisor"
+tar --zstd -xf "$tmp/gvisor.tar.zstd" -C "$tmp/gvisor"
+# runsc finds its sidecar binaries in gvisor-bin/ next to itself.
+install -o root -g root -m 0755 "$tmp/gvisor/runsc" "$tmp/gvisor/containerd-shim-runsc-v1" /usr/local/bin/
+rm -rf /usr/local/bin/gvisor-bin.new
+cp -r "$tmp/gvisor/gvisor-bin" /usr/local/bin/gvisor-bin.new
+chown -R root:root /usr/local/bin/gvisor-bin.new
+chmod -R go-w /usr/local/bin/gvisor-bin.new
+rm -rf /usr/local/bin/gvisor-bin
+mv /usr/local/bin/gvisor-bin.new /usr/local/bin/gvisor-bin
+/usr/local/bin/runsc --version | head -1
+
+echo "== containerd"
+config=/etc/containerd/config.toml
+sed "s/@ALLMYRAM_HELPER_GID@/$helper_gid/" "$here/containerd-cri-1.7.toml" > "$config.new"
+containerd -c "$config.new" config dump >/dev/null || { rm -f "$config.new"; die "the rendered containerd config does not parse; $config is unchanged"; }
+if [[ -f $config ]] && cmp -s "$config" "$config.new"; then
+  rm -f "$config.new"
+  echo "$config unchanged"
+else
+  if [[ -f $config && ! -f $config.before-allmyram-install ]]; then
+    cp "$config" "$config.before-allmyram-install"
+  fi
+  [[ -f $config ]] && cp "$config" "$config.previous"
+  mv -f "$config.new" "$config"
+  if ! systemctl restart containerd || ! systemctl is-active --quiet containerd; then
+    echo "containerd did not come back with the new config; restoring the previous one" >&2
+    [[ -f $config.previous ]] && mv -f "$config.previous" "$config"
+    systemctl restart containerd
+    exit 1
+  fi
+  rm -f "$config.previous"
+fi
+systemctl enable --quiet containerd
+install -o root -g root -m 0644 "$here/05-allmyram-egress.conflist" /etc/cni/net.d/
+
+echo "== configs"
+install -o root -g root -m 0644 "$here/egress.nft" "$etc/egress.nft"
+if [[ -n $registries_in ]]; then
+  install -o root -g root -m 0644 "$registries_in" "$etc/registries"
+fi
+registries_line=""
+if [[ -f $etc/registries ]]; then
+  registries_line=",
+  \"registries\": $(registries_list "$etc/registries")"
+fi
+# The helper's config is root-owned: its registry list is the owner's policy,
+# and nothing in it may come from the runner.
+cat > "$etc/helper.json.new" <<EOF
+{
+  "socket": "$helper_socket",
+  "cri_socket": "/run/containerd/containerd.sock",
+  "cgroup_root": "$service_cgroup/jobs",
+  "self_cgroup": "$service_cgroup/helper",
+  "staging_root": "$lib/staging",
+  "workspace_root": "$lib/helper/workspaces",
+  "log_root": "$lib/helper/logs",
+  "allowed_uid": $runner_uid,
+  "runner_uid": $runner_uid,
+  "runner_gid": $runner_gid$registries_line
+}
+EOF
+chmod 0644 "$etc/helper.json.new"
+mv -f "$etc/helper.json.new" "$etc/helper.json"
+
+# Runner identity. The host key is readable only by allmyram-runner.
+if [[ -n $key_in ]]; then
+  install -o root -g allmyram-runner -m 0640 "$key_in" "$host_key"
+  ssh-keygen -y -f "$host_key" > "$host_key.pub"
+elif [[ ! -f $host_key ]]; then
+  /usr/local/bin/allmyram keygen --out "$host_key" >/dev/null
+fi
+chown root:allmyram-runner "$host_key"
+chmod 0640 "$host_key"
+chmod 0644 "$host_key.pub"
+[[ -n $name ]] && echo "$name" > "$etc/runner-name"
+[[ -f $etc/runner-name ]] || hostname -s > "$etc/runner-name"
+name=$(cat "$etc/runner-name")
+[[ -n $ca_pub ]] && install -o root -g root -m 0644 "$ca_pub" "$etc/ca.pub"
+[[ -n $cert_in ]] && install -o root -g root -m 0644 "$cert_in" "$host_cert"
+[[ -n $peer ]] && echo "$peer" > "$etc/tailnet-peer"
+if [[ ${#allowed[@]} -gt 0 ]]; then
+  printf '%s\n' "${allowed[@]}" > "$etc/allowed-clients"
+fi
+runner_ready=yes
+for f in ca.pub runner-host-key-cert.pub tailnet-peer allowed-clients; do
+  [[ -s $etc/$f ]] || runner_ready=no
+done
+if [[ $runner_ready == yes ]]; then
+  allowed_json=$(sed 's/.*/"&"/' "$etc/allowed-clients" | paste -sd, -)
+  cat > "$etc/runner.json.new" <<EOF
+{
+  "name": "$name",
+  "state_dir": "$lib/runner/state",
+  "repo_dir": "$lib/runner/repos",
+  "staging_root": "$lib/staging",
+  "helper_socket": "$helper_socket",
+  "egress_check_tailnet_peer": "$(cat "$etc/tailnet-peer")",
+  "allowed": [$allowed_json],
+  "ca_public_key": "$etc/ca.pub",
+  "host_key": "$host_key",
+  "host_cert": "$host_cert"
+}
+EOF
+  chown root:allmyram-runner "$etc/runner.json.new"
+  chmod 0640 "$etc/runner.json.new"
+  mv -f "$etc/runner.json.new" "$etc/runner.json"
+fi
+
+echo "== services"
+install -o root -g root -m 0644 "$here/allmyram.slice" "$here/allmyram-egress.service" \
+  "$here/allmyram-helper.service" "$here/allmyram-runner.service" /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --quiet allmyram-egress allmyram-helper
+systemctl restart allmyram-egress
+systemctl restart allmyram-helper
+for _ in $(seq 100); do
+  [[ -S $helper_socket ]] && break
+  sleep 0.1
+done
+[[ -S $helper_socket ]] || { journalctl -u allmyram-helper -n 20 --no-pager >&2; die "the helper did not open $helper_socket"; }
+
+if [[ $runner_ready == yes ]]; then
+  started=$(date '+%Y-%m-%d %H:%M:%S')
+  systemctl enable --quiet allmyram-runner
+  systemctl restart allmyram-runner
+  echo "waiting up to 5 minutes for the runner's egress self-check (it pulls a probe image the first time)"
+  for _ in $(seq 300); do
+    journalctl -u allmyram-runner --since "$started" --no-pager -o cat | grep -q 'egress self-check' && break
+    systemctl is-active --quiet allmyram-runner || break
+    sleep 1
+  done
+  sleep 2 # the per-check lines follow the summary line
+  journalctl -u allmyram-runner --since "$started" --no-pager -o cat | grep -E 'egress self-check|tailcat listening|error|ERROR' || true
+else
+  systemctl disable --quiet --now allmyram-runner 2>/dev/null || true
+  echo
+  echo "The runner is not configured yet. Its host public key, to sign on the owner's laptop:"
+  echo
+  cat "$host_key.pub"
+  echo
+  echo "Save that line as $name-host.pub on the laptop, then there:"
+  echo "  allmyram ca sign-host --ca <CA dir> --key $name-host.pub --name $name"
+  echo "Copy $name-host-cert.pub and the CA's ca.pub here and rerun:"
+  echo "  sudo bash $0 --ca-pub ca.pub --host-cert $name-host-cert.pub --allowed nodekey:... --tailnet-peer <laptop tailnet IP>"
+fi
+
+echo
+echo "== status"
+for u in allmyram-egress allmyram-helper allmyram-runner; do
+  printf '%-16s %s\n' "$u" "$(systemctl is-active "$u" || true)"
+done
+ps -eo user,comm | grep allmyram || true
+if [[ $runner_ready == yes ]]; then
+  echo
+  echo "The runner's tailcat address (a secret; give it to the client once):"
+  echo "  sudo cat $lib/runner/state/tailcat-key.json.addr"
+fi

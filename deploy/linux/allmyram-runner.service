@@ -1,0 +1,24 @@
+# The runner: serves clients over tailcat, keeps run records, runs the egress
+# proxy on 10.78.0.1:3128, and asks the helper to start and stop jobs.
+# Installed by deploy/linux/install.sh as
+# /etc/systemd/system/allmyram-runner.service.
+[Unit]
+Description=allmyram runner: lends this host's idle time to the owner's clients
+Requires=allmyram-egress.service
+Wants=allmyram-helper.service network-online.target
+After=allmyram-egress.service allmyram-helper.service network-online.target
+
+[Service]
+User=allmyram-runner
+Group=allmyram-runner
+# git, run by the runner for each pushed repo, reads config from HOME.
+Environment=HOME=/var/lib/allmyram/runner
+ExecStart=/usr/local/bin/allmyram runner -config /etc/allmyram/runner.json
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
