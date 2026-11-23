@@ -75,6 +75,7 @@ func BuildPodSpec(runID string, j job.Job, cgroupParent, workspaceRoot, logDir s
 	spec := PodSpec{
 		Sandbox: &runtimeapi.PodSandboxConfig{
 			Metadata:     &runtimeapi.PodSandboxMetadata{Name: runID, Uid: runID, Namespace: sandboxNamespace},
+			Hostname:     runID,
 			LogDirectory: logDir,
 			Labels:       map[string]string{LabelRunID: runID},
 			Linux: &runtimeapi.LinuxPodSandboxConfig{

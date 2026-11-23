@@ -297,3 +297,10 @@ func TestServicesBeforeMain(t *testing.T) {
 		t.Errorf("sandbox metadata = %v", md)
 	}
 }
+
+func TestPodSpecSandboxHostnameIsRunID(t *testing.T) {
+	spec, _, _ := build(t, testJob())
+	if spec.Sandbox.Hostname != testRun {
+		t.Errorf("sandbox hostname = %q, want %q", spec.Sandbox.Hostname, testRun)
+	}
+}
