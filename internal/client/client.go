@@ -894,6 +894,17 @@ func (f *follower) cancelRun() int {
 		fmt.Fprintf(f.stderr, "allmyram: run %s was cancelled\n", f.runID)
 		return ExitCancelled
 	}
+	// A run that has ended but whose sandbox the runner can't stop yet:
+	// nothing of the job runs on, but the runner still has work to do.
+	var st struct {
+		State  runner.State `json:"state"`
+		Reason string       `json:"reason"`
+	}
+	if out, serr := f.c.call(ctx, "status "+f.runID, nil); serr == nil && json.Unmarshal(out, &st) == nil &&
+		(st.State == runner.Exited || st.State == runner.Stopped) {
+		fmt.Fprintf(f.stderr, "allmyram: run %s has already ended (%s), but runner %q could not stop its sandbox yet and keeps trying (%v)\n", f.runID, st.Reason, f.c.name, err)
+		return ExitRunnerLost
+	}
 	hint := fmt.Sprintf("it may still be running. Reattach with: allmyram attach --runner %s %s (or stop it with allmyram cancel)", f.c.name, f.runID)
 	if f.c.abort.Err() != nil {
 		fmt.Fprintf(f.stderr, "allmyram: stopped waiting for runner %q to confirm that run %s is cancelled; %s\n", f.c.name, f.runID, hint)

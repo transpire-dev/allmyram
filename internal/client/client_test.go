@@ -81,6 +81,7 @@ type fakeBackend struct {
 	createErr error
 	// createDetail is the client-safe reason the helper gives with createErr.
 	createDetail string
+	stopErr      error
 }
 
 func (f *fakeBackend) Create(ctx context.Context, r helper.CreateRequest) (helper.CreateResponse, error) {
@@ -93,7 +94,11 @@ func (f *fakeBackend) Create(ctx context.Context, r helper.CreateRequest) (helpe
 	return helper.CreateResponse{PodIP: "10.78.0.10"}, nil
 }
 
-func (f *fakeBackend) Stop(ctx context.Context, runID string) error { return nil }
+func (f *fakeBackend) Stop(ctx context.Context, runID string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.stopErr
+}
 
 func (f *fakeBackend) Status(ctx context.Context, runID string) (helper.StatusResponse, error) {
 	f.mu.Lock()
@@ -1588,5 +1593,27 @@ func TestSecondInterruptDuringSubmit(t *testing.T) {
 	got := waitCode(t, code, 5*time.Second)
 	if got != ExitRunnerLost || !strings.Contains(stderr.String(), "may have started") || strings.Contains(stderr.String(), "context canceled") {
 		t.Errorf("exit %d, stderr %q; want 126 and that a run may have started", got, stderr.String())
+	}
+}
+
+// A cancel that reaches a run which has already ended, but whose sandbox
+// the runner can't stop yet, must not say the run may still be running.
+func TestCancelOfAnEndedRunWhoseTeardownIsPending(t *testing.T) {
+	g := newRig(t)
+	g.backend.mu.Lock()
+	g.backend.stopErr = errors.New("helper: dial unix: connection refused")
+	g.backend.mu.Unlock()
+	dir := workRepo(t, map[string]string{"a.txt": "a\n"})
+	g.writeLog(criLine("stdout", "F", "done"))
+	g.exited(0)
+	c := g.client(runnerName)
+	if code := c.Run(context.Background(), RunRequest{Dir: dir, Job: testJob(), Self: os.Args[0]}, io.Discard, io.Discard); code != 0 {
+		t.Fatalf("run exited %d", code)
+	}
+	var stderr bytes.Buffer
+	f := &follower{c: c, runID: g.backend.runIDs()[0], stderr: &stderr}
+	code := f.cancelRun()
+	if code != ExitRunnerLost || !strings.Contains(stderr.String(), "has already ended") || strings.Contains(stderr.String(), "may still be running") {
+		t.Errorf("exit %d, stderr %q; want 126 and that the run ended but its sandbox is not stopped", code, stderr.String())
 	}
 }
