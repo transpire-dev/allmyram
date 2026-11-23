@@ -354,7 +354,7 @@ func TestDecide(t *testing.T) {
 - Create: `internal/selfcheck/selfcheck.go`, `internal/selfcheck/probe.py` (embedded with `//go:embed`), `internal/selfcheck/selfcheck_test.go`
 
 **Interfaces:**
-- Create also: Modify `internal/runner/runner.go` to add `func (r *Runner) SetEgressReport(rep selfcheck.Report)`.
+- Modify: `internal/runner/runner.go`: add `func (r *Runner) SetEgressReport(rep selfcheck.Report)`.
 - Consumes: `crilog.ReadFrames`; helper request/response types
 - Produces: `type Backend interface` with the same three methods as `runner.Backend` (declared here so `selfcheck` doesn't import `runner`); `func Run(ctx context.Context, b Backend, lanGateway, tailnetPeer string) (Report, error)`; `type Report struct { Passed bool; Checks []Check }`; `type Check struct { Name, Expected, Outcome string; OK bool }`
 
