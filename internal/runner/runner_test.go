@@ -115,15 +115,33 @@ type fakeBackend struct {
 	stopErr   error
 	podIP     string
 	onCreate  func(helper.CreateRequest)
+	// blockCreate, if set, holds Create until it is closed or Create's
+	// context is cancelled; createEntered is signalled when Create starts.
+	blockCreate   chan struct{}
+	createEntered chan struct{}
+	events        []string // "create-returned", "stop" in call order
 }
 
 func (f *fakeBackend) Create(ctx context.Context, r helper.CreateRequest) (helper.CreateResponse, error) {
 	if f.onCreate != nil {
 		f.onCreate(r)
 	}
+	if f.blockCreate != nil {
+		f.createEntered <- struct{}{}
+		select {
+		case <-f.blockCreate:
+		case <-ctx.Done():
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			f.creates = append(f.creates, r)
+			f.events = append(f.events, "create-returned")
+			return helper.CreateResponse{}, ctx.Err()
+		}
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.creates = append(f.creates, r)
+	f.events = append(f.events, "create-returned")
 	if f.createErr != nil {
 		return helper.CreateResponse{Error: f.createErr.Error()}, f.createErr
 	}
@@ -134,7 +152,23 @@ func (f *fakeBackend) Stop(ctx context.Context, runID string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.stops = append(f.stops, runID)
+	f.events = append(f.events, "stop")
+	if ctx.Err() != nil {
+		return ctx.Err() // as the real client fails on a cancelled context
+	}
 	return f.stopErr
+}
+
+func (f *fakeBackend) setStopErr(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.stopErr = err
+}
+
+func (f *fakeBackend) eventLog() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.events...)
 }
 
 func (f *fakeBackend) Status(ctx context.Context, runID string) (helper.StatusResponse, error) {
@@ -925,7 +959,7 @@ func TestUntarRefusesEscapes(t *testing.T) {
 		if err := os.Mkdir(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := untar(&buf, dir); err == nil {
+		if err := untar(&buf, dir, generousLimits); err == nil {
 			t.Errorf("%s (type %q) was extracted", h.Name, h.Typeflag)
 		}
 		entries, _ := os.ReadDir(parent)
@@ -1162,23 +1196,32 @@ func TestLoadConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.DefaultTimeLimit != 2*time.Hour || cfg.ProxyListen != "10.78.0.1:3128" {
+	if cfg.DefaultTimeLimit != 2*time.Hour || cfg.ProxyListen != "10.78.0.1:3128" ||
+		cfg.MaxPushBytes != 2<<30 || cfg.MaxWorkspaceBytes != 8<<30 || cfg.MaxWorkspaceEntries != 500000 {
 		t.Errorf("defaults: %+v", cfg)
 	}
 	if cfg.Name != "smaug" || cfg.StagingRoot != "/st" || cfg.HostCert != "/hk-cert.pub" || len(cfg.Allowed) != 1 {
 		t.Errorf("config %+v", cfg)
 	}
-	cfg, err = LoadConfig(write(full + `,"default_time_limit":"30m","proxy_listen":"10.78.0.1:9999"}`))
-	if err != nil || cfg.DefaultTimeLimit != 30*time.Minute || cfg.ProxyListen != "10.78.0.1:9999" {
+	cfg, err = LoadConfig(write(full + `,"default_time_limit":"30m","proxy_listen":"10.78.0.1:9999",
+		"max_push_bytes":100,"max_workspace_bytes":200,"max_workspace_entries":300}`))
+	if err != nil || cfg.DefaultTimeLimit != 30*time.Minute || cfg.ProxyListen != "10.78.0.1:9999" ||
+		cfg.MaxPushBytes != 100 || cfg.MaxWorkspaceBytes != 200 || cfg.MaxWorkspaceEntries != 300 {
 		t.Errorf("overrides: %+v %v", cfg, err)
 	}
+	cfg, err = LoadConfig(write(full + `,"egress_check_tailnet_peer":"100.80.88.77"}`))
+	if err != nil || cfg.EgressCheckTailnetPeer != "100.80.88.77" {
+		t.Errorf("tailnet peer: %+v %v", cfg, err)
+	}
 	for name, body := range map[string]string{
-		"unknown field":  full + `,"workspace_root":"/w"}`,
-		"bad duration":   full + `,"default_time_limit":"soon"}`,
-		"negative":       full + `,"default_time_limit":"-1h"}`,
-		"bad proxy addr": full + `,"proxy_listen":"nowhere"}`,
-		"missing name":   strings.Replace(full, `"name":"smaug",`, "", 1) + `}`,
-		"empty allowed":  strings.Replace(full, `"nodekey:abc"`, "", 1) + `}`,
+		"unknown field":    full + `,"workspace_root":"/w"}`,
+		"bad duration":     full + `,"default_time_limit":"soon"}`,
+		"negative":         full + `,"default_time_limit":"-1h"}`,
+		"bad tailnet peer": full + `,"egress_check_tailnet_peer":"laptop"}`,
+		"bad proxy addr":   full + `,"proxy_listen":"nowhere"}`,
+		"negative limit":   full + `,"max_workspace_entries":-1}`,
+		"missing name":     strings.Replace(full, `"name":"smaug",`, "", 1) + `}`,
+		"empty allowed":    strings.Replace(full, `"nodekey:abc"`, "", 1) + `}`,
 	} {
 		if _, err := LoadConfig(write(body)); err == nil {
 			t.Errorf("%s: accepted", name)
