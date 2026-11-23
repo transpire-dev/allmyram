@@ -3,8 +3,12 @@
 package cgroup
 
 import (
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 
 	"allmyram/internal/job"
@@ -13,8 +17,20 @@ import (
 // delegatedRoot is created by spike/install_cgroup_parent.sh.
 const delegatedRoot = "/sys/fs/cgroup/allmyram"
 
+// newRunID returns a fresh run ID so tests never collide with each other or
+// with a cgroup leaked by an earlier run.
+func newRunID(t *testing.T) string {
+	t.Helper()
+	b := make([]byte, 8)
+	if _, err := rand.Read(b); err != nil {
+		t.Fatal(err)
+	}
+	return "r-" + hex.EncodeToString(b)
+}
+
 func TestCreateOnCgroupfs(t *testing.T) {
-	path, err := Create(delegatedRoot, "r-feedfacecafe0001", job.Limits{MemoryBytes: 256 << 20, CPUMillis: 1500, Pids: 512})
+	requireDelegatedRoot(t)
+	path, err := Create(delegatedRoot, newRunID(t), job.Limits{MemoryBytes: 256 << 20, CPUMillis: 1500, Pids: 512})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,5 +56,59 @@ func TestCreateOnCgroupfs(t *testing.T) {
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Errorf("cgroup directory still present: %v", err)
+	}
+}
+
+// A cgroup that still has a child cannot be removed: the kernel answers EBUSY,
+// as it does for one that still holds a process. Making a child needs only
+// ownership of the job cgroup, whereas moving a process in needs write access
+// to the common ancestor's cgroup.procs. Remove must pass EBUSY through and
+// succeed once the cgroup is empty.
+func TestRemoveBusyCgroup(t *testing.T) {
+	requireDelegatedRoot(t)
+	path, err := Create(delegatedRoot, newRunID(t), job.Limits{MemoryBytes: 256 << 20, CPUMillis: 1000, Pids: 64})
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := filepath.Join(path, "child")
+	if err := os.Mkdir(child, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Remove(child); _ = os.Remove(path) })
+
+	if err := Remove(path); !errors.Is(err, syscall.EBUSY) {
+		t.Fatalf("Remove of a cgroup with a child = %v, want EBUSY", err)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Errorf("busy cgroup was removed anyway: %v", err)
+	}
+
+	if err := os.Remove(child); err != nil {
+		t.Fatal(err)
+	}
+	if err := Remove(path); err != nil {
+		t.Errorf("Remove of the emptied cgroup: %v", err)
+	}
+}
+
+// requireDelegatedRoot fails with the set-up step when the delegated cgroup is
+// missing, so no test can pass just because Create failed early.
+func requireDelegatedRoot(t *testing.T) {
+	t.Helper()
+	if _, err := os.Stat(delegatedRoot); err != nil {
+		t.Fatalf("%v: create it on the test host with sudo bash spike/install_cgroup_parent.sh (it does not survive a reboot)", err)
+	}
+}
+
+// When a limit cannot be written, Create removes the half-made cgroup.
+func TestCreateRemovesCgroupWhenLimitWriteFails(t *testing.T) {
+	requireDelegatedRoot(t)
+	id := newRunID(t)
+	// memory.max does not accept a negative number.
+	if _, err := Create(delegatedRoot, id, job.Limits{MemoryBytes: -5, CPUMillis: 1000, Pids: 64}); err == nil {
+		t.Fatal("Create accepted an invalid memory limit")
+	}
+	if _, err := os.Stat(filepath.Join(delegatedRoot, id)); !os.IsNotExist(err) {
+		t.Errorf("failed Create left its cgroup behind: %v", err)
 	}
 }

@@ -4,6 +4,7 @@
 package cgroup
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -62,8 +63,8 @@ func Create(root, runID string, l job.Limits) (string, error) {
 	}
 	for _, f := range files {
 		if err := writeLimit(filepath.Join(path, f.name), f.value, onCgroupfs); err != nil {
-			_ = Remove(path)
-			return "", err
+			// Report a failed cleanup too: a leaked cgroup is otherwise invisible.
+			return "", errors.Join(err, Remove(path))
 		}
 	}
 	return path, nil
