@@ -132,6 +132,26 @@ for f in "$ca_pub" "$cert_in" "$key_in" "$registries_in"; do
   [[ -z $f || -f $f ]] || die "$f does not exist"
 done
 [[ -z $key_in || -f $key_in.pub ]] || die "--host-key $key_in needs its public half beside it, $key_in.pub"
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+# key_identity FILE prints the key type and key of private key FILE's public
+# half, as ssh-keygen derives it, so a comment or a different serialisation
+# of the same key compares equal. ssh-keygen refuses a private key file that
+# others may read, so it reads a 0600 copy.
+key_identity() {
+  install -m 0600 "$1" "$tmp/key-copy" &&
+    ssh-keygen -y -P '' -f "$tmp/key-copy" | awk '{print $1, $2}'
+  local rc=$?
+  rm -f "$tmp/key-copy"
+  return $rc
+}
+if [[ -n $key_in ]]; then
+  command -v ssh-keygen >/dev/null || die "--host-key needs ssh-keygen (apt install openssh-client) to check the key"
+  key_in_id=$(key_identity "$key_in") && [[ -n $key_in_id ]] ||
+    die "--host-key $key_in: ssh-keygen could not read it; it must be an unencrypted OpenSSH private key"
+  [[ $(awk '{print $1, $2; exit}' "$key_in.pub") == "$key_in_id" ]] ||
+    die "--host-key $key_in: $key_in.pub is not its public half (the certificate must be signed for the key the runner holds)"
+fi
 registries_list() {
   local line out=() re='^[A-Za-z0-9.-]+(:[0-9]+)?$'
   while IFS= read -r line || [[ -n $line ]]; do
@@ -181,8 +201,6 @@ setfacl -m u:allmyram-runner:rX \
 
 echo "== binaries"
 install -o root -g root -m 0755 "$bin_dir/allmyram" "$bin_dir/allmyram-helper" /usr/local/bin/
-tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
 # Copied first, so the file checked is the file unpacked.
 cp "$bin_dir/gvisor.tar.zstd" "$tmp/gvisor.tar.zstd"
 echo "$gvisor_sha512  $tmp/gvisor.tar.zstd" | sha512sum -c --quiet - || die "gvisor.tar.zstd does not match the pinned sha512"
@@ -253,10 +271,16 @@ mv -f "$etc/helper.json.new" "$etc/helper.json"
 
 # Runner identity. The host key is readable only by allmyram-runner.
 if [[ -n $key_in ]]; then
-  # A certificate names one key; a different key makes the stored one useless.
-  if [[ -f $host_key ]] && ! cmp -s "$key_in" "$host_key" && [[ -z $cert_in && -f $host_cert ]]; then
-    rm -f "$host_cert"
-    echo "the host key changed: removed the old host certificate; sign the new key"
+  # A certificate names one key; a different key makes the stored one
+  # useless. The same key with a new comment or layout keeps it.
+  if [[ -f $host_key && -z $cert_in && -f $host_cert ]]; then
+    if ! old_id=$(key_identity "$host_key"); then
+      rm -f "$host_cert"
+      echo "could not read the old host key to compare: removed the old host certificate; sign the new key"
+    elif [[ $old_id != "$key_in_id" ]]; then
+      rm -f "$host_cert"
+      echo "the host key changed: removed the old host certificate; sign the new key"
+    fi
   fi
   install -o root -g allmyram-runner -m 0640 "$key_in" "$host_key"
   install -o root -g root -m 0644 "$key_in.pub" "$host_key.pub"
@@ -327,17 +351,19 @@ if [[ $runner_ready == yes ]]; then
   [[ $invocation =~ ^[0-9a-f]{32}$ ]] || die "allmyram-runner has no invocation ID after its start ($invocation)"
   runner_log() { journalctl "_SYSTEMD_INVOCATION_ID=$invocation" --no-pager -o cat; }
   echo "waiting up to 5 minutes for the runner's egress self-check (it pulls a probe image the first time)"
-  # The summary line ("egress self-check" with passed=true or passed=false)
-  # and "egress self-check could not run" all end the wait. The journal is
-  # captured whole, not piped to grep -q: under pipefail, grep -q exiting at
-  # the first match makes journalctl fail with SIGPIPE.
+  # Only the summary line ("egress self-check" with passed=true or
+  # passed=false) or "egress self-check could not run" ends the wait. Other
+  # lines mention the check too: a submit refused while it runs logs
+  # err="egress self-check has not passed". The journal is captured whole,
+  # not piped to grep -q: under pipefail, grep -q exiting at the first match
+  # makes journalctl fail with SIGPIPE.
   self_check="did not report within 5 minutes"
   for _ in $(seq 300); do
     log=$(runner_log)
     if [[ $log =~ egress\ self-check\"?\ passed=true ]]; then
       self_check=passed
       break
-    elif [[ $log == *"egress self-check"* ]]; then
+    elif [[ $log =~ egress\ self-check\"?\ passed=false || $log == *"egress self-check could not run"* ]]; then
       self_check=failed
       break
     fi
