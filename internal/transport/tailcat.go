@@ -142,6 +142,9 @@ func Listen(ctx context.Context, keyFile string, allowed []key.NodePublic, onCon
 		if err != nil {
 			return "", err
 		}
+		// tailcat falls back to a random region when its latency check finds none
+		// usable, and does not say so; log the choice so a far-away relay shows.
+		log.Printf("tailcat DERP region %d (%s) chosen for the new address", region.RegionID, region.RegionName)
 		saved = &serverKeyFile{
 			Private:      key.NewNode(),
 			PresharedKey: tailcat.NewPresharedKey(),
@@ -163,6 +166,8 @@ func Listen(ctx context.Context, keyFile string, allowed []key.NodePublic, onCon
 			return func(c net.Conn) { go onConn(c) }
 		},
 	}
+	// Region is set, so Start has no DERP map fetch or region pick for ctx to
+	// bound; ctx ends the server through Close below.
 	if err := srv.Start(); err != nil {
 		return "", fmt.Errorf("start tailcat server: %w", err)
 	}

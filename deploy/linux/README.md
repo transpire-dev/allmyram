@@ -31,8 +31,8 @@ gVisor (`runsc`).
 | `/etc/allmyram/runner.json`, `runner-host-key` | root:allmyram-runner, 0640 | runner config and SSH host key |
 | `/var/lib/allmyram/runner/{state,repos}` | allmyram-runner, 0700 | run records, markers for egress probes in flight, tailcat identity, pushed repos |
 | `/var/lib/allmyram/staging` | allmyram-runner:allmyram-stage, 2770 | the runner prepares each run's workspace here |
-| `/var/lib/allmyram/helper/workspaces` | allmyram-helper, 0755 | a running job's workspace (moved here by rename from staging) |
-| `/var/lib/allmyram/helper/logs` | allmyram-helper, 0755, default ACL | CRI logs; containerd writes them as root, the ACL keeps them readable by the helper and the runner |
+| `/var/lib/allmyram/helper/workspaces` | allmyram-helper, 0711 | a running job's workspace (moved here by rename from staging) |
+| `/var/lib/allmyram/helper/logs` | allmyram-helper, 0711, default ACL | CRI logs; containerd writes them as root, the ACL keeps them readable by the helper and the runner |
 
 `staging` and `helper/workspaces` must stay on one mount, both on the host
 and inside the helper's mount namespace: the helper moves a workspace
@@ -138,6 +138,10 @@ under the runner's name, which must match its host certificate:
 ```json
 { "runners": { "smaug": { "address": "<the address>" } } }
 ```
+
+Never set `TS_DEBUG_ADDR` on the runner or the client. tailcat then logs the
+full connection info, pre-shared key included, outside allmyram's log
+filter. The runner and the client refuse to start while it is set.
 
 The client's other files default to names beside `client.json`: `ca.pub`,
 `client`, `client-cert.pub` and `tailcat.json` (the fields `ca_public_key`,

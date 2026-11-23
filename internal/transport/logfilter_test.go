@@ -32,8 +32,17 @@ func TestFilterTailcatLog(t *testing.T) {
 			dropped: true,
 		},
 		{
-			name:    "v1 line after a component prefix",
-			line:    "magicsock: [v1] derp-9 connected",
+			name: "v1 magicsock line",
+			// Format from tailscale.com wgengine/magicsock/derp.go: the marker
+			// leads the line.
+			line:    "[v1] magicsock: derp route for [Ab12c] set to derp-9 (home)",
+			dropped: true,
+		},
+		{
+			name: "v1 line after a component prefix",
+			// magicsock hands netcheck logger.WithPrefix(c.logf, "netcheck: "),
+			// and net/netcheck/netcheck.go logs "[v1] measureAllICMPLatency: %v".
+			line:    "netcheck: [v1] measureAllICMPLatency: operation not permitted",
 			dropped: true,
 		},
 		{
@@ -58,8 +67,9 @@ func TestFilterTailcatLog(t *testing.T) {
 		},
 		{
 			name: "ordinary warning",
-			line: "magicsock: derp-9 write error: broken pipe",
-			want: "magicsock: derp-9 write error: broken pipe",
+			// Format from tailscale.com wgengine/magicsock/derp.go.
+			line: "magicsock: derp-9 connected; connGen=1",
+			want: "magicsock: derp-9 connected; connGen=1",
 		},
 	}
 	for _, tt := range tests {
@@ -108,7 +118,7 @@ func TestClientLogf(t *testing.T) {
 	const addr = "tcomFwWCabcdefghijklmnopqrstuvwxyz0123456789_-ABCDEFGHIJKLMNOP"
 	lines := func(logf func(string, ...any)) {
 		logf("dns: using dns.noopManager")
-		logf("magicsock: [v1] derp-9 connected")
+		logf("[v1] magicsock: derp route for [Ab12c] set to derp-9 (home)")
 		logf("dialing %s now", addr)
 		logf("self nodekey:87bf5ca6c1d2e3f4 up\n")
 	}
