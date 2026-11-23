@@ -1,0 +1,259 @@
+package runner
+
+import (
+	"archive/tar"
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"allmyram/internal/job"
+)
+
+var generousLimits = workspaceLimits{bytes: 1 << 30, entries: 1000}
+
+// gitStdin runs git in dir with stdin and returns its trimmed stdout.
+func gitStdin(t *testing.T, dir string, stdin []byte, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null")
+	cmd.Stdin = bytes.NewReader(stdin)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, stderr.String())
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// treeEntry is one raw entry of a git tree object.
+func treeEntry(t *testing.T, mode, name, sha string) []byte {
+	t.Helper()
+	raw, err := hex.DecodeString(sha)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return append([]byte(mode+" "+name+"\x00"), raw...)
+}
+
+// plantedSymlinkCommit adds to the repo at dir a commit whose malformed root
+// tree holds both a symlink x -> target and a directory x containing
+// hooks/pre-receive. fsck refuses such a tree; git archive emits the symlink
+// and then the paths beneath it. It returns the commit's SHA, also at
+// refs/heads/planted.
+func plantedSymlinkCommit(t *testing.T, dir, target string) string {
+	t.Helper()
+	link := gitStdin(t, dir, []byte(target), "hash-object", "-w", "--stdin")
+	hook := gitStdin(t, dir, []byte("#!/bin/sh\ntouch pwned\n"), "hash-object", "-w", "--stdin")
+	mktree := func(entries ...[]byte) string {
+		return gitStdin(t, dir, bytes.Join(entries, nil), "hash-object", "-w", "--literally", "-t", "tree", "--stdin")
+	}
+	hooks := mktree(treeEntry(t, "100755", "pre-receive", hook))
+	xdir := mktree(treeEntry(t, "40000", "hooks", hooks))
+	root := mktree(treeEntry(t, "120000", "x", link), treeEntry(t, "40000", "x", xdir))
+	commit := gitStdin(t, dir, nil, "-c", "user.name=T", "-c", "user.email=t@example.com", "commit-tree", root, "-m", "planted")
+	testGit(t, dir, "update-ref", "refs/heads/planted", commit)
+	return commit
+}
+
+// victim makes an empty directory beside the rig's staging root, the place a
+// planted symlink aims at.
+func (g *testRig) victim() string {
+	g.t.Helper()
+	v := filepath.Join(filepath.Dir(g.cfg.StagingRoot), "victim")
+	if err := os.Mkdir(v, 0o755); err != nil {
+		g.t.Fatal(err)
+	}
+	return v
+}
+
+func assertEmpty(t *testing.T, dir string) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("%s holds %v; nothing may be written there", dir, entries)
+	}
+}
+
+// symlinkTargets are the planted link's targets, from <staging>/<runID>/x.
+func symlinkTargets(victim string) map[string]string {
+	return map[string]string{"relative": "../../victim", "absolute": victim}
+}
+
+func TestPushRefusesPlantedSymlinkTree(t *testing.T) {
+	for name, target := range map[string]string{"relative": "../../victim", "absolute": "/tmp/allmyram-victim"} {
+		t.Run(name, func(t *testing.T) {
+			s := newSSHRig(t)
+			dir, sha := workRepo(t, map[string]string{"a.txt": "a\n"})
+			commit := plantedSymlinkCommit(t, dir, target)
+			out, err := s.push(dir, sha, commit)
+			if err == nil {
+				t.Fatalf("push of a planted-symlink tree succeeded:\n%s", out)
+			}
+			bare := filepath.Join(s.cfg.RepoDir, sha+".git")
+			cmd := exec.Command("git", "--git-dir="+bare, "cat-file", "-e", commit)
+			if cmd.Run() == nil {
+				t.Error("the refused commit is in the runner's repo")
+			}
+		})
+	}
+}
+
+func TestWorkspaceRefusesPlantedSymlinkTree(t *testing.T) {
+	for name := range symlinkTargets("") {
+		t.Run(name, func(t *testing.T) {
+			g := newTestRig(t)
+			victim := g.victim()
+			dir, _ := workRepo(t, map[string]string{"a.txt": "a\n"})
+			commit := plantedSymlinkCommit(t, dir, symlinkTargets(victim)[name])
+			// A local clone copies objects without fsck: as if the push check
+			// had been bypassed.
+			bare := filepath.Join(g.cfg.RepoDir, "planted.git")
+			testGit(t, dir, "clone", "-q", "--bare", dir, bare)
+
+			runID := job.NewRunID()
+			_, err := g.r.prepareWorkspace(context.Background(), bare, commit, runID)
+			if err == nil || !strings.Contains(err.Error(), `snapshot entry "x/" appears twice`) {
+				t.Fatalf("err %v, want untar's refusal", err)
+			}
+			assertEmpty(t, victim)
+			if _, err := os.Lstat(filepath.Join(g.cfg.StagingRoot, runID)); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("staging dir left behind: %v", err)
+			}
+		})
+	}
+}
+
+func TestUntarNeverWritesThroughAParent(t *testing.T) {
+	parent := t.TempDir()
+	victim := filepath.Join(parent, "victim")
+	if err := os.Mkdir(victim, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	type entry struct {
+		typ  byte
+		name string
+		link string
+	}
+	cases := map[string][]entry{
+		"relative symlink then paths beneath": {
+			{tar.TypeSymlink, "x", "../victim"}, {tar.TypeDir, "x/", ""}, {tar.TypeDir, "x/hooks/", ""}, {tar.TypeReg, "x/hooks/pre-receive", ""},
+		},
+		"absolute symlink then a file beneath": {
+			{tar.TypeSymlink, "x", victim}, {tar.TypeReg, "x/pre-receive", ""},
+		},
+		"in-workspace symlink as a parent": {
+			{tar.TypeDir, "d/", ""}, {tar.TypeSymlink, "x", "d"}, {tar.TypeReg, "x/f", ""},
+		},
+		"file as a parent":   {{tar.TypeReg, "f", ""}, {tar.TypeReg, "f/g", ""}},
+		"missing parent dir": {{tar.TypeReg, "a/b", ""}},
+	}
+	for name, entries := range cases {
+		t.Run(name, func(t *testing.T) {
+			var buf bytes.Buffer
+			tw := tar.NewWriter(&buf)
+			for _, e := range entries {
+				h := &tar.Header{Name: e.name, Typeflag: e.typ, Linkname: e.link, Mode: 0o755}
+				if e.typ == tar.TypeReg {
+					h.Size = 4
+				}
+				if err := tw.WriteHeader(h); err != nil {
+					t.Fatal(err)
+				}
+				if e.typ == tar.TypeReg {
+					tw.Write([]byte("evil"))
+				}
+			}
+			tw.Close()
+			ws := filepath.Join(parent, "ws-"+strings.ReplaceAll(name, " ", "-"))
+			if err := os.Mkdir(ws, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			err := untar(&buf, ws, generousLimits)
+			if err == nil || !strings.Contains(err.Error(), "snapshot entry") {
+				t.Errorf("err %v, want a refusal naming the entry", err)
+			}
+			assertEmpty(t, victim)
+			// Top-level files may be written before the refusal (the caller
+			// removes the workspace); nothing may land deeper.
+			filepath.WalkDir(ws, func(p string, d fs.DirEntry, err error) error {
+				if err == nil && d.Type().IsRegular() && filepath.Dir(p) != ws {
+					t.Errorf("wrote %s", p)
+				}
+				return nil
+			})
+		})
+	}
+}
+
+func TestNewRepoChecksPushes(t *testing.T) {
+	s := newSSHRig(t)
+	dir, sha := workRepo(t, map[string]string{"a.txt": "a\n"})
+	if out, err := s.push(dir, sha, sha); err != nil {
+		t.Fatalf("push: %v\n%s", err, out)
+	}
+	bare := filepath.Join(s.cfg.RepoDir, sha+".git")
+	for key, want := range map[string]string{
+		"receive.fsckObjects":  "true",
+		"transfer.fsckObjects": "true",
+		"receive.maxInputSize": "2147483648",
+	} {
+		if got := testGit(t, bare, "config", "--get", key); got != want {
+			t.Errorf("%s = %q, want %q", key, got, want)
+		}
+	}
+}
+
+func TestPushOverSizeLimit(t *testing.T) {
+	s := newSSHRig(t)
+	s.r.cfg.MaxPushBytes = 16 << 10
+	big := make([]byte, 256<<10)
+	rand.Read(big) // incompressible, so the pack is larger than the limit
+	dir, sha := workRepo(t, map[string]string{"big.bin": string(big)})
+	if out, err := s.push(dir, sha, sha); err == nil {
+		t.Fatalf("a push over the limit succeeded:\n%s", out)
+	}
+	bare := filepath.Join(s.cfg.RepoDir, sha+".git")
+	if exec.Command("git", "--git-dir="+bare, "cat-file", "-e", sha).Run() == nil {
+		t.Error("the oversized push's commit is in the repo")
+	}
+}
+
+func TestWorkspaceLimits(t *testing.T) {
+	for name, tc := range map[string]struct {
+		set  func(*Config)
+		want string
+	}{
+		"bytes":   {func(c *Config) { c.MaxWorkspaceBytes = 10 }, "snapshot is larger than 10 bytes"},
+		"entries": {func(c *Config) { c.MaxWorkspaceEntries = 2 }, "snapshot has more than 2 entries"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newTestRig(t)
+			tc.set(&g.r.cfg)
+			repo, snap := g.seed(map[string]string{"a.txt": "0123456789\n", "b.txt": "b\n", "c.txt": "c\n"})
+			id, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err %v, want %q", err, tc.want)
+			}
+			if rec := g.record(id); rec.State != Stopped || rec.Reason != "StartFailed" {
+				t.Errorf("record %+v", rec)
+			}
+			if n := g.backend.createCount(); n != 0 {
+				t.Errorf("Create called %d times", n)
+			}
+			assertEmpty(t, g.cfg.StagingRoot)
+		})
+	}
+}
