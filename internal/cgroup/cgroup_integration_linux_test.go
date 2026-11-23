@@ -112,9 +112,10 @@ func TestCreateRemovesCgroupWhenLimitWriteFails(t *testing.T) {
 	if err == nil {
 		t.Fatal("Create accepted an invalid memory limit")
 	}
-	// Any earlier failure would leave nothing to clean up, proving nothing.
-	if !strings.Contains(err.Error(), "memory.max") {
-		t.Fatalf("Create failed before writing memory.max: %v", err)
+	// Only a refused write exercises the cleanup this test is about; failing to
+	// open memory.max means the memory controller is not enabled on the root.
+	if !strings.Contains(err.Error(), "cgroup: write "+filepath.Join(delegatedRoot, id, "memory.max")) {
+		t.Fatalf("Create did not fail on writing memory.max (is the memory controller enabled on %s?): %v", delegatedRoot, err)
 	}
 	if _, err := os.Stat(filepath.Join(delegatedRoot, id)); !os.IsNotExist(err) {
 		t.Errorf("failed Create left its cgroup behind: %v", err)
