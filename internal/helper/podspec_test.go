@@ -3,6 +3,7 @@ package helper
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -14,6 +15,7 @@ import (
 const (
 	testUID = 1500
 	testGID = 1501
+	testRun = "r-0123456789abcdef"
 )
 
 func testJob() job.Job {
@@ -30,14 +32,14 @@ func testJob() job.Job {
 	}
 }
 
-// workspaceDirs makes a workspace root and a workspace inside it, with symlinks resolved.
+// workspaceDirs makes a workspace root holding a workspace for testRun, with symlinks resolved.
 func workspaceDirs(t *testing.T) (root, workspace string) {
 	t.Helper()
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	workspace = filepath.Join(root, "run1")
+	workspace = filepath.Join(root, testRun)
 	if err := os.Mkdir(workspace, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -47,7 +49,7 @@ func workspaceDirs(t *testing.T) (root, workspace string) {
 func build(t *testing.T, j job.Job) (PodSpec, string, string) {
 	t.Helper()
 	root, ws := workspaceDirs(t)
-	spec, err := BuildPodSpec("r-abc", j, "allmyram.slice/run-r-abc", ws, root, "/var/log/allmyram/r-abc", testUID, testGID)
+	spec, err := BuildPodSpec(testRun, j, "allmyram.slice/run-"+testRun, root, "/var/log/allmyram/"+testRun, testUID, testGID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,10 +71,10 @@ func envMap(c *runtimeapi.ContainerConfig) map[string]string {
 func TestPodSpecIsConfined(t *testing.T) {
 	spec, _, ws := build(t, testJob())
 
-	if got := spec.Sandbox.Linux.CgroupParent; got != "allmyram.slice/run-r-abc" {
+	if got := spec.Sandbox.Linux.CgroupParent; got != "allmyram.slice/run-"+testRun {
 		t.Errorf("CgroupParent = %q", got)
 	}
-	if got := spec.Sandbox.Labels[LabelRunID]; got != "r-abc" {
+	if got := spec.Sandbox.Labels[LabelRunID]; got != testRun {
 		t.Errorf("run-id label = %q", got)
 	}
 	sb := spec.Sandbox.Linux.SecurityContext
@@ -80,6 +82,10 @@ func TestPodSpecIsConfined(t *testing.T) {
 		t.Fatalf("sandbox security context = %v", sb)
 	}
 	assertPodNamespaces(t, "sandbox", sb.NamespaceOptions)
+	assertNoUnconfined(t, "sandbox", sb.Seccomp, sb.Apparmor)
+	if len(spec.Sandbox.Annotations) != 0 || len(spec.Sandbox.Linux.Sysctls) != 0 {
+		t.Errorf("sandbox annotations %v or sysctls %v set", spec.Sandbox.Annotations, spec.Sandbox.Linux.Sysctls)
+	}
 
 	if len(spec.Services) != 2 {
 		t.Fatalf("got %d services", len(spec.Services))
@@ -96,6 +102,10 @@ func TestPodSpecIsConfined(t *testing.T) {
 			t.Errorf("%s: adds capabilities %v", c.Metadata.Name, sc.Capabilities.AddCapabilities)
 		}
 		assertPodNamespaces(t, c.Metadata.Name, sc.NamespaceOptions)
+		assertNoUnconfined(t, c.Metadata.Name, sc.Seccomp, sc.Apparmor)
+		if len(c.Annotations) != 0 || len(c.Devices) != 0 || len(c.CDIDevices) != 0 {
+			t.Errorf("%s: annotations %v, devices %v or CDI devices %v set", c.Metadata.Name, c.Annotations, c.Devices, c.CDIDevices)
+		}
 		for _, m := range c.Mounts {
 			if c != spec.Main {
 				t.Errorf("%s: has mount %v; only main may", c.Metadata.Name, m)
@@ -109,6 +119,15 @@ func TestPodSpecIsConfined(t *testing.T) {
 	m := spec.Main.Mounts[0]
 	if m.HostPath != ws || m.ContainerPath != "/workspace" {
 		t.Errorf("main mount = %s -> %s", m.HostPath, m.ContainerPath)
+	}
+}
+
+func assertNoUnconfined(t *testing.T, who string, profiles ...*runtimeapi.SecurityProfile) {
+	t.Helper()
+	for _, p := range profiles {
+		if p != nil && p.ProfileType == runtimeapi.SecurityProfile_Unconfined {
+			t.Errorf("%s: unconfined security profile", who)
+		}
 	}
 }
 
@@ -132,8 +151,17 @@ func TestPodSpecRunsMainAsGivenUser(t *testing.T) {
 	if sc.RunAsGroup == nil || sc.RunAsGroup.Value != testGID {
 		t.Errorf("main RunAsGroup = %v, want %d", sc.RunAsGroup, testGID)
 	}
+	if !sc.NoNewPrivs {
+		t.Error("main does not set NoNewPrivs")
+	}
+	if sc.Capabilities == nil || !slices.Equal(sc.Capabilities.DropCapabilities, []string{"ALL"}) {
+		t.Errorf("main capabilities = %v, want drop ALL", sc.Capabilities)
+	}
 	for _, c := range spec.Services {
 		s := c.Linux.SecurityContext
+		if s.NoNewPrivs || (s.Capabilities != nil && len(s.Capabilities.DropCapabilities) != 0) {
+			t.Errorf("service %s gets main's privilege drops", c.Metadata.Name)
+		}
 		if s.RunAsUser != nil || s.RunAsGroup != nil || s.RunAsUsername != "" {
 			t.Errorf("service %s overrides the image user", c.Metadata.Name)
 		}
@@ -172,64 +200,83 @@ func TestPodSpecWorkingDirDefaultsToWorkspace(t *testing.T) {
 	}
 }
 
-func TestPodSpecRefusesWorkspaceOutsideRoot(t *testing.T) {
-	root, ws := workspaceDirs(t)
-	outside, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
+func TestPodSpecRefusesUnsafeWorkspace(t *testing.T) {
+	build := func(root, runID string) error {
+		_, err := BuildPodSpec(runID, testJob(), "cg", root, "/logs", testUID, testGID)
+		return err
 	}
-	if err := os.Symlink(outside, filepath.Join(root, "escape")); err != nil {
-		t.Fatal(err)
+	wantErr := func(t *testing.T, err error, substr string) {
+		t.Helper()
+		if err == nil || !strings.Contains(err.Error(), substr) {
+			t.Errorf("err = %v, want it to contain %q", err, substr)
+		}
 	}
-	// A sibling whose name starts with the root's name must not pass a prefix check.
-	sibling := root + "-sibling"
-	if err := os.Mkdir(sibling, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.Remove(sibling) })
 
-	cases := map[string]string{
-		"elsewhere":       outside,
-		"dotdot":          filepath.Join(ws, "..", "..", filepath.Base(outside)),
-		"symlink escape":  filepath.Join(root, "escape"),
-		"sibling prefix":  sibling,
-		"the root itself": root,
-		"missing":         filepath.Join(root, "nope"),
-	}
-	for name, workspace := range cases {
-		t.Run(name, func(t *testing.T) {
-			_, err := BuildPodSpec("r-abc", testJob(), "cg", workspace, root, "/logs", testUID, testGID)
-			if err == nil {
-				t.Fatalf("workspace %s was accepted", workspace)
-			}
+	t.Run("symlink at the workspace path", func(t *testing.T) {
+		root, ws := workspaceDirs(t)
+		os.Remove(ws)
+		if err := os.Symlink("/", ws); err != nil {
+			t.Fatal(err)
+		}
+		wantErr(t, build(root, testRun), "is not a real directory")
+	})
+	t.Run("file at the workspace path", func(t *testing.T) {
+		root, ws := workspaceDirs(t)
+		os.Remove(ws)
+		if err := os.WriteFile(ws, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		wantErr(t, build(root, testRun), "is not a real directory")
+	})
+	t.Run("missing workspace", func(t *testing.T) {
+		root, ws := workspaceDirs(t)
+		os.Remove(ws)
+		wantErr(t, build(root, testRun), "podspec: workspace:")
+	})
+	t.Run("missing root", func(t *testing.T) {
+		root, _ := workspaceDirs(t)
+		wantErr(t, build(filepath.Join(root, "nope"), testRun), "podspec: workspace root:")
+	})
+	t.Run("root is a file", func(t *testing.T) {
+		root, _ := workspaceDirs(t)
+		f := filepath.Join(root, "file")
+		if err := os.WriteFile(f, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		wantErr(t, build(f, testRun), "is not a directory")
+	})
+	for _, id := range []string{"", "r-abc", "../r-0123456789abcdef", "r-0123456789abcdeg", "r-0123456789ABCDEF", "r-0123456789abcdef/x", "x-0123456789abcdef"} {
+		t.Run("bad run id "+id, func(t *testing.T) {
+			root, _ := workspaceDirs(t)
+			wantErr(t, build(root, id), "is not of the form r-<16 hex digits>")
 		})
 	}
 }
 
-func TestPodSpecMountsResolvedWorkspace(t *testing.T) {
+func TestPodSpecMountsWorkspaceUnderSymlinkedRoot(t *testing.T) {
 	root, ws := workspaceDirs(t)
-	link := filepath.Join(root, "link")
-	if err := os.Symlink(ws, link); err != nil {
+	link := filepath.Join(t.TempDir(), "rootlink")
+	if err := os.Symlink(root, link); err != nil {
 		t.Fatal(err)
 	}
-	spec, err := BuildPodSpec("r-abc", testJob(), "cg", link, root, "/logs", testUID, testGID)
+	spec, err := BuildPodSpec(testRun, testJob(), "cg", link, "/logs", testUID, testGID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got := spec.Main.Mounts[0].HostPath; got != ws {
-		t.Errorf("HostPath = %q, want resolved %q", got, ws)
+		t.Errorf("HostPath = %q, want %q", got, ws)
 	}
 }
 
 func TestPodSpecRefusesInvalidJob(t *testing.T) {
-	root, ws := workspaceDirs(t)
+	root, _ := workspaceDirs(t)
 	j := testJob()
 	j.Env = map[string]string{"http_proxy": "http://evil"}
 	want := j.Validate()
 	if want == nil {
 		t.Fatal("test job should be invalid")
 	}
-	_, err := BuildPodSpec("r-abc", j, "cg", ws, root, "/logs", testUID, testGID)
+	_, err := BuildPodSpec(testRun, j, "cg", root, "/logs", testUID, testGID)
 	if err == nil || err.Error() != want.Error() {
 		t.Errorf("err = %v, want %v", err, want)
 	}
@@ -237,7 +284,7 @@ func TestPodSpecRefusesInvalidJob(t *testing.T) {
 
 func TestServicesBeforeMain(t *testing.T) {
 	spec, _, _ := build(t, testJob())
-	if spec.Sandbox.LogDirectory != "/var/log/allmyram/r-abc" {
+	if spec.Sandbox.LogDirectory != "/var/log/allmyram/"+testRun {
 		t.Errorf("LogDirectory = %q", spec.Sandbox.LogDirectory)
 	}
 	if spec.Services[0].Metadata.Name != "db" || spec.Services[1].Metadata.Name != "cache" {
@@ -246,7 +293,7 @@ func TestServicesBeforeMain(t *testing.T) {
 	if spec.Services[0].LogPath != "db.log" || spec.Services[1].LogPath != "cache.log" || spec.Main.LogPath != "main.log" {
 		t.Errorf("log paths = %q %q %q", spec.Services[0].LogPath, spec.Services[1].LogPath, spec.Main.LogPath)
 	}
-	if md := spec.Sandbox.Metadata; md.Name != "r-abc" || md.Uid != "r-abc" || md.Namespace != "allmyram" {
+	if md := spec.Sandbox.Metadata; md.Name != testRun || md.Uid != testRun || md.Namespace != "allmyram" {
 		t.Errorf("sandbox metadata = %v", md)
 	}
 }

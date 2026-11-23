@@ -4,8 +4,10 @@ package helper
 
 import (
 	"fmt"
+	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -35,17 +37,28 @@ type PodSpec struct {
 	Main     *runtimeapi.ContainerConfig
 }
 
+var runIDPattern = regexp.MustCompile(`^r-[0-9a-f]{16}$`)
+
 // BuildPodSpec builds the confined pod for a run. The helper holds containerd's
 // socket, so it never accepts a pod spec from the runner: every field here comes
 // from the validated job or from the helper's own arguments. Only Main mounts the
-// workspace, which must resolve to a directory strictly inside workspaceRoot;
-// Main runs as runAsUID:runAsGID so the files it writes belong to the runner.
-// Container log paths are relative to the sandbox's logDir.
-func BuildPodSpec(runID string, j job.Job, cgroupParent, workspace, workspaceRoot, logDir string, runAsUID, runAsGID int64) (PodSpec, error) {
+// workspace, <workspaceRoot>/<runID>, which must be a real directory. Main runs
+// as runAsUID:runAsGID with no capabilities and no new privileges, so the files
+// it writes belong to the runner. Container log paths are relative to the
+// sandbox's logDir.
+//
+// The workspace check assumes workspaceRoot is owned by the helper's user and
+// not writable by the runner (the helper moves the runner's staged directory
+// into it). Nobody else can then swap the entry for a symlink between this check
+// and containerd's mount.
+func BuildPodSpec(runID string, j job.Job, cgroupParent, workspaceRoot, logDir string, runAsUID, runAsGID int64) (PodSpec, error) {
+	if !runIDPattern.MatchString(runID) {
+		return PodSpec{}, fmt.Errorf("podspec: run id %q is not of the form r-<16 hex digits>", runID)
+	}
 	if err := j.Validate(); err != nil {
 		return PodSpec{}, err
 	}
-	hostWorkspace, err := resolveWorkspace(workspace, workspaceRoot)
+	hostWorkspace, err := checkWorkspace(workspaceRoot, runID)
 	if err != nil {
 		return PodSpec{}, err
 	}
@@ -99,6 +112,8 @@ func BuildPodSpec(runID string, j job.Job, cgroupParent, workspace, workspaceRoo
 	mainSecurity := confined()
 	mainSecurity.RunAsUser = &runtimeapi.Int64Value{Value: runAsUID}
 	mainSecurity.RunAsGroup = &runtimeapi.Int64Value{Value: runAsGID}
+	mainSecurity.NoNewPrivs = true
+	mainSecurity.Capabilities = &runtimeapi.Capability{DropCapabilities: []string{"ALL"}}
 	spec.Main = &runtimeapi.ContainerConfig{
 		Metadata:   &runtimeapi.ContainerMetadata{Name: mainName},
 		Image:      &runtimeapi.ImageSpec{Image: j.Image},
@@ -113,23 +128,25 @@ func BuildPodSpec(runID string, j job.Job, cgroupParent, workspace, workspaceRoo
 	return spec, nil
 }
 
-// resolveWorkspace returns the symlink-free path of workspace, or an error unless
-// it is a directory strictly inside workspaceRoot. The resolved path is what gets
-// mounted, so a symlink swapped in later cannot redirect the mount.
-func resolveWorkspace(workspace, workspaceRoot string) (string, error) {
+// checkWorkspace returns <workspaceRoot>/<runID> after checking that the root
+// resolves to a directory and the entry itself is a real directory, not a symlink.
+func checkWorkspace(workspaceRoot, runID string) (string, error) {
 	root, err := filepath.EvalSymlinks(workspaceRoot)
 	if err != nil {
 		return "", fmt.Errorf("podspec: workspace root: %w", err)
 	}
-	ws, err := filepath.EvalSymlinks(workspace)
+	if fi, err := os.Stat(root); err != nil || !fi.IsDir() {
+		return "", fmt.Errorf("podspec: workspace root %q is not a directory", workspaceRoot)
+	}
+	workspace := filepath.Join(root, runID)
+	fi, err := os.Lstat(workspace)
 	if err != nil {
 		return "", fmt.Errorf("podspec: workspace: %w", err)
 	}
-	rel, err := filepath.Rel(root, ws)
-	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return "", fmt.Errorf("podspec: workspace %q is not inside workspace root %q", workspace, workspaceRoot)
+	if !fi.IsDir() {
+		return "", fmt.Errorf("podspec: workspace %q is not a real directory (mode %v)", workspace, fi.Mode().Type())
 	}
-	return ws, nil
+	return workspace, nil
 }
 
 // envList turns a map into CRI env entries in a stable order.

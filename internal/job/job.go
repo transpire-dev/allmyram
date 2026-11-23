@@ -73,6 +73,9 @@ func (j Job) Validate() error {
 		if !serviceName.MatchString(s.Name) {
 			return fmt.Errorf("job: service name %q is not a DNS label", s.Name)
 		}
+		if s.Name == "main" {
+			return fmt.Errorf("job: service name %q is reserved for the job's own container", s.Name)
+		}
 		if seen[s.Name] {
 			return fmt.Errorf("job: duplicate service %q", s.Name)
 		}
