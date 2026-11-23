@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 850 364" role="img" aria-label="Linux: a gVisor pod on a bridge with no route out reaches only the runner's proxy; LAN, tailnet and host are blocked by no route and nftables; services share the pod's localhost. macOS: a job VM on a host-only network reaches only the proxy; LAN, tailnet and the Mac's own services are blocked by a pf anchor; services are separate VMs reached by IP.">
   <defs>
-    <marker id="b-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="head" d="M0 0 L10 5 L0 10 z"/></marker>
-    <marker id="b-o" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="head-ok" d="M0 0 L10 5 L0 10 z"/></marker>
+    <marker id="b-a" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path class="head" d="M0 0 L10 5 L0 10 z"/></marker>
+    <marker id="b-o" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path class="head-ok" d="M0 0 L10 5 L0 10 z"/></marker>
   </defs>
 
   <!-- The two panels share one grid; the macOS panel is the Linux one moved
@@ -35,7 +35,7 @@
   <text class="t-muted" x="318" y="266" text-anchor="middle">no default route</text>
 
   <path class="ok" d="M252 147 H188" marker-end="url(#b-o)"/>
-  <text class="t-accent" x="220" y="139" text-anchor="middle">PROXY</text>
+  <text class="t-accent" x="228" y="135" text-anchor="middle">PROXY</text>
   <path class="ok" d="M106 100 V44" marker-end="url(#b-o)"/>
   <text class="t-accent" x="114" y="86">public only</text>
 
@@ -72,7 +72,7 @@
   <text class="t-muted" x="748" y="266" text-anchor="middle">reserved address pool</text>
 
   <path class="ok" d="M682 147 H618" marker-end="url(#b-o)"/>
-  <text class="t-accent" x="650" y="139" text-anchor="middle">PROXY</text>
+  <text class="t-accent" x="658" y="135" text-anchor="middle">PROXY</text>
   <path class="ok" d="M536 100 V44" marker-end="url(#b-o)"/>
   <text class="t-accent" x="544" y="86">public only</text>
 
