@@ -187,8 +187,8 @@ effectively root. The question is which of our processes holds it.
   `allmyram-helper` system user. A separate small binary so its code can be
   read in one sitting. It is effectively root through containerd, so it
   stays tiny.
-- **Tracker**: optional; may be a mode of the same binary or its own (Gavin
-  left this open). See below.
+- **Tracker**: optional, and two programs: a sink that writes what runners
+  ship to disk, and a UI that reads it. See below.
 
 ### Identity and joining
 
@@ -429,6 +429,18 @@ preempted; nothing needs protecting between them beyond clear reporting.
 - The tracker is just another member of the hoard: it joins by invite with a
   certificate like any runner or client; its only difference is what it
   does.
+- **It is two programs, not one** (Gavin):
+  - **The sink:** small and near-zero RAM. It accepts OTLP (logs, metrics,
+    and heartbeats as just another metric) from members of the hoard and
+    appends it to disk, with no interpretation and no indexes. It's the part
+    that is always on (on smaug, say).
+  - **The UI:** reads what the sink wrote and works out "what's going on"
+    (runners and when each was last heard from, running jobs, preemptions,
+    runner-gone jobs, leases). It runs only while someone is looking, so it
+    costs nothing otherwise and can be as rich as it needs to be.
+  - Losing either loses visibility, never jobs. How the UI reaches the
+    sink's data (same machine, or a small read interface over tailcat) is
+    for the job-management and interaction design.
 - *My call:* runners push heartbeats to the tracker; if they can't reach it,
   nothing else is affected. Without a tracker, "runner gone" is reported by
   the client that lost its session to the runner. Only the owner's
