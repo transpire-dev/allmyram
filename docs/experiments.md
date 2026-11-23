@@ -654,3 +654,122 @@ The emulator was still running when the probe exited in every run.
   services' readiness checks, which run inside the pod.
 - Memory per sandbox no longer limits how many jobs a runner can hold;
   the jobs' own memory does.
+
+## 9. VM per job
+
+**Result: works, fast to start, heavy to keep.** `apple/container` starts a
+container, each in its own VM, in about 0.5 s warm. Each idle VM holds
+270–313 MB of the Mac's memory, whatever memory size it is given.
+
+### Setup (2026-11-22)
+
+- Gavin's MacBook Pro: Apple M5, 10 cores, 32 GiB, macOS 27.2.1.
+- `apple/container` 1.7.1 (released 2026-11-06), from
+  `container-1.7.1-installer-signed.pkg` (signed "Developer ID Installer:
+  Apple Inc. - Containerization", notarized), installed by Gavin with
+  `sudo installer`. Then `container system start --enable-kernel-install`
+  as the user: 13.8 s, installing the default Kata kernel.
+- `spike/macos_vm_cost.py`: five warm `container run --rm alpine:3.20 true`,
+  then one idle `sleep 300` container per memory size, measured with
+  `footprint` on its `com.apple.Virtualization.VirtualMachine` process and
+  with `container stats` inside.
+
+### Raw results
+
+- First run ever: 4.74 s (fetching the kernel and init image). Warm:
+  0.50, 0.55, 0.50, 0.49, 0.51 s.
+- Defaults: 4 CPUs and 1024 MB per container, all on one `default` network,
+  192.168.64.0/24.
+
+| `--memory` | Host footprint of the VM | Guest's own usage |
+|---|---|---|
+| default (1 GiB) | 287 MB | 1.9 MiB |
+| 256M | 269 MB | 1.9 MiB |
+| 2G | 313 MB | 1.9 MiB |
+
+### What we learned
+
+- Start-up is as fast as gVisor's (about 0.5 s), despite a full VM.
+- The floor is memory: an idle VM costs the host about 270–310 MB before
+  the job does anything, against about 20 MiB per gVisor pod on Linux. A
+  256 MB container costs more than 256 MB. Most of it is the guest's memory
+  that the VM has touched (250 MB in one tagged region).
+
+### What it changes
+
+- A Mac's job capacity is its memory divided by (job + ~300 MB), not by
+  the job alone. A 16 GiB Mac mini with room for its owner holds a handful
+  of jobs, not dozens.
+
+## 10. Limits (macOS)
+
+**Result: works with nothing to set up.** A container's `--memory` is its
+VM's size, and the kernel inside the VM kills the job that exceeds it.
+
+### Setup (2026-11-22)
+
+As #9. `spike/macos_memory_limit.py`: `container run --rm --memory 256M
+python:3.13-alpine` writing 128 MiB (control) or 512 MiB, three runs each.
+
+### Raw results
+
+| Job | Exit | Output | Time (s) |
+|---|---|---|---|
+| 128 MiB | 0 | "allocated 128 MiB" | 0.54, 0.54, 0.54 |
+| 512 MiB | 137 | none | 0.57, 0.58, 0.59 |
+
+### What we learned
+
+- Limits on macOS need nothing like Linux's job cgroups: one VM per job is
+  one limit per job.
+- The limit doesn't include the host-side cost from #9, so a runner has to
+  budget ~300 MB on top of each job's limit.
+
+### What it changes
+
+Nothing new in the design; the runner sets `--memory` from the job's limit.
+
+## 11. Job + service (macOS)
+
+**Result: works.** A job in one VM reaches the emulator in another by IP on
+the default container network; usable about 1.6 s after the emulator starts.
+
+### Setup (2026-11-22)
+
+As #9. `spike/macos_job_service.py`: start the emulator (arm64 variant of
+`gcr.io/cloud-spanner-emulator/emulator:latest`; the image ships arm64 and
+amd64) with `--memory 1G`, read its IP from `container inspect`, run #8's
+probe in a second container against `http://<ip>:9020`. Three runs.
+
+### Raw results
+
+| Run | Probe exit | Probe: live / usable (s) | Emulator start → probe exit (s) | VM footprints (MB) |
+|---|---|---|---|---|
+| 1 | 0 | 0.07 / 0.08 | 1.98 | emulator 393 |
+| 2 | 0 | 0.35 / 0.36 | 1.61 | emulator 393 |
+| 3 | 0 | 0.39 / 0.40 | 1.61 | emulator 394, probe 319 |
+
+The probe's footprint was only captured once; in runs 1 and 2 its VM had
+not started, or had no readable footprint, when the script measured.
+
+### What we learned
+
+- Container-to-container traffic works on macOS 27.2.1, by IP, with no
+  setup. Name lookup between containers would need `container system dns`,
+  which wasn't tried.
+- The job and its service cost about 710 MB of host memory together,
+  against 36–39 MiB for the same pod under gVisor on smaug. The two numbers
+  are measured differently (VM footprint versus job cgroup), so treat the
+  gap as an order of magnitude, not a ratio.
+- Every container shares one network with every other container, so jobs
+  can reach each other's services by default. The job network policy open
+  item applies to macOS too.
+
+### What it changes
+
+- On macOS a job is a group of VMs on a network, not one sandbox. The
+  runner passes services' addresses to the job (by environment variable or
+  a hosts entry), where Linux gives them localhost. Hiding that difference
+  from jobs is the runtime backend's job.
+- A per-job network (if `apple/container` can make one) is the likely
+  answer to the network policy item on macOS.
