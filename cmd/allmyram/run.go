@@ -38,6 +38,29 @@ func loadClient(configPath, runner string) (*client.Client, error) {
 	return client.Load(configPath, runner)
 }
 
+func runClientKey(args []string, stdout, stderr io.Writer) int {
+	fs := newFlagSet("client-key", "to print this client's tailcat node key (nodekey:...) for runners' allowed lists. The first time, it creates the client's tailcat identity (0600, beside the client config unless its tailcat_key says otherwise); this is the way to create it.", stderr)
+	configPath := configFlag(fs)
+	if code, ok := parseFlags(fs, args); !ok {
+		return code
+	}
+	path := *configPath
+	if path == "" {
+		var err error
+		if path, err = client.DefaultConfigPath(); err != nil {
+			fmt.Fprintf(stderr, "allmyram client-key: %v\n", err)
+			return 1
+		}
+	}
+	k, err := client.ClientKey(path)
+	if err != nil {
+		fmt.Fprintf(stderr, "allmyram client-key: %v\n", err)
+		return 1
+	}
+	fmt.Fprintln(stdout, k)
+	return 0
+}
+
 // signalContext is cancelled by SIGINT or SIGTERM, so run and attach can say
 // how to get back to the run before they exit.
 func signalContext() (context.Context, context.CancelFunc) {

@@ -2,7 +2,10 @@ package main
 
 import (
 	"bytes"
+	"os"
+	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -137,5 +140,26 @@ func TestGitSSHUsage(t *testing.T) {
 	code, _, errs = runCmd(t, "git-ssh", "allmyram", "git-receive-pack 'x'")
 	if code != 255 || !strings.Contains(errs, "ALLMYRAM_RUNNER") {
 		t.Errorf("without ALLMYRAM_RUNNER: code=%d stderr=%q", code, errs)
+	}
+}
+
+func TestClientKeyCommand(t *testing.T) {
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "client.json")
+	out := mustRun(t, "client-key", "--config", cfg)
+	if !regexp.MustCompile(`^nodekey:[0-9a-f]{64}\n$`).MatchString(out) {
+		t.Errorf("output %q is not one nodekey:<64 hex> line", out)
+	}
+	if info, err := os.Stat(filepath.Join(dir, "tailcat.json")); err != nil || info.Mode().Perm() != 0o600 {
+		t.Errorf("identity file: %v %v", info, err)
+	}
+	if again := mustRun(t, "client-key", "--config", cfg); again != out {
+		t.Errorf("second run printed %q, want the same key %q", again, out)
+	}
+	if code, _, errs := runCmd(t, "client-key", "extra"); code != 2 || !strings.Contains(errs, "usage") {
+		t.Errorf("extra argument: code=%d stderr=%q", code, errs)
+	}
+	if code, _, errs := runCmd(t, "client-key", "-h"); code != 0 || !strings.Contains(errs, "Use ") {
+		t.Errorf("-h: code=%d stderr=%q", code, errs)
 	}
 }

@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -23,10 +24,12 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"allmyram/internal/ca"
+	"allmyram/internal/crilog"
 	"allmyram/internal/helper"
 	"allmyram/internal/job"
 	"allmyram/internal/runner"
 	"allmyram/internal/sshsrv"
+	"allmyram/internal/transport"
 )
 
 // runnerLogs collects the in-process runners' log lines, keeping them out of
@@ -253,6 +256,15 @@ func (g *rig) restart() {
 	g.start(r)
 }
 
+// restartWithHostKey serves the same runner presenting host as its host key.
+func (g *rig) restartWithHostKey(host ssh.Signer) {
+	g.mu.Lock()
+	g.hostSigner = host
+	r := g.r
+	g.mu.Unlock()
+	g.start(r)
+}
+
 // stop takes the runner off the network for good.
 func (g *rig) stop() {
 	g.ln.Close()
@@ -327,6 +339,10 @@ func (g *rig) writeClientConfig(dir string, caSigner ssh.Signer, extraRunners ma
 	write("client", pem.EncodeToMemory(block), 0o600)
 	write("client-cert.pub", ssh.MarshalAuthorizedKey(cert), 0o644)
 	write("ca.pub", ssh.MarshalAuthorizedKey(g.caSigner.PublicKey()), 0o644)
+	// A real client tailcat identity (created 0600), though tests dial TCP.
+	if _, err := transport.ClientPublicKey(filepath.Join(cfgDir, "tailcat.json")); err != nil {
+		g.t.Fatal(err)
+	}
 	runners := map[string]map[string]string{runnerName: {"address": g.ln.Addr().String()}}
 	for k, v := range extraRunners {
 		runners[k] = v
@@ -818,8 +834,8 @@ func TestAttachUnknownRun(t *testing.T) {
 	if code != 125 || !strings.Contains(stderr.String(), "no run r-0123456789abcdef") {
 		t.Errorf("exit %d, stderr %q", code, stderr.String())
 	}
-	if g.dials.Load() != 1 {
-		t.Errorf("dialled %d times; a refusal must not be retried", g.dials.Load())
+	if g.dials.Load() != 2 {
+		t.Errorf("dialled %d times; a refusal is retried once on a fresh connection, then final", g.dials.Load())
 	}
 }
 
@@ -890,16 +906,134 @@ func TestRefusesUncertifiedRunner(t *testing.T) {
 			t.Errorf("status against a runner certified by another CA: %v", err)
 		}
 	})
-	t.Run("host principal override", func(t *testing.T) {
+	t.Run("plain host key", func(t *testing.T) {
 		g := newRig(t)
-		g.configPath = g.writeClientConfig(t.TempDir(), g.caSigner, map[string]map[string]string{
-			"alias": {"address": g.ln.Addr().String(), "host_principal": runnerName},
-		})
-		err := g.client("alias").Status(context.Background(), "r-0123456789abcdef", io.Discard)
-		if err == nil || !strings.Contains(err.Error(), "no run") {
-			t.Errorf("status through an alias whose host_principal matches: %v", err)
+		g.restartWithHostKey(newSigner(t))
+		var stdout, stderr bytes.Buffer
+		code := g.client(runnerName).Attach(context.Background(), "r-0123456789abcdef", &stdout, &stderr)
+		if code != 125 || !strings.Contains(stderr.String(), "host") {
+			t.Errorf("attach to a runner with a plain host key: exit %d, stderr %q", code, stderr.String())
+		}
+		if g.dials.Load() != 1 {
+			t.Errorf("dialled %d times; a bad host key must not be retried", g.dials.Load())
 		}
 	})
+}
+
+func TestHandshakeHonoursCancel(t *testing.T) {
+	g := newRig(t)
+	// A peer that accepts and then never speaks SSH.
+	silent, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer silent.Close()
+	var held []net.Conn
+	var heldMu sync.Mutex
+	go func() {
+		for {
+			c, err := silent.Accept()
+			if err != nil {
+				return
+			}
+			heldMu.Lock()
+			held = append(held, c)
+			heldMu.Unlock()
+		}
+	}()
+	defer func() {
+		heldMu.Lock()
+		defer heldMu.Unlock()
+		for _, c := range held {
+			c.Close()
+		}
+	}()
+	g.configPath = g.writeClientConfig(t.TempDir(), g.caSigner, map[string]map[string]string{
+		"silent": {"address": silent.Addr().String()},
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	err = g.client("silent").Status(ctx, "r-0123456789abcdef", io.Discard)
+	if err == nil || time.Since(start) > 5*time.Second {
+		t.Errorf("status against a silent peer returned %v after %v; cancelling must end the handshake", err, time.Since(start))
+	}
+}
+
+func TestReattachAfterOneRefusal(t *testing.T) {
+	g := newRig(t)
+	dir := workRepo(t, map[string]string{"a.txt": "a\n"})
+	g.writeLog(criLine("stdout", "F", "out"), criLine("stderr", "F", "err"))
+	g.exited(3)
+	// A runner shutting down ends attach with exit status 1; the next
+	// connection must be tried before calling that a refusal.
+	var attaches atomic.Int32
+	g.wrapCommands = func(cmds map[string]sshsrv.Handler) {
+		attach := cmds["attach"]
+		cmds["attach"] = func(ctx context.Context, s sshsrv.Session) error {
+			if attaches.Add(1) == 1 {
+				return fmt.Errorf("context canceled")
+			}
+			return attach(ctx, s)
+		}
+	}
+	g.mu.Lock()
+	r := g.r
+	g.mu.Unlock()
+	g.start(r)
+
+	var stdout, stderr bytes.Buffer
+	code := g.client(runnerName).Run(context.Background(), RunRequest{Dir: dir, Job: testJob(), Self: os.Args[0]}, &stdout, &stderr)
+	if code != 3 || stdout.String() != "out\n" || stderr.String() != "err\n" {
+		t.Errorf("exit %d, stdout %q, stderr %q; want 3, out, err", code, stdout.String(), stderr.String())
+	}
+	if n := attaches.Load(); n != 2 {
+		t.Errorf("runner saw %d attaches, want 2", n)
+	}
+}
+
+func TestSendPackIgnoresGPGSignConfig(t *testing.T) {
+	g := newRig(t)
+	global := filepath.Join(t.TempDir(), "gitconfig")
+	if err := os.WriteFile(global, []byte("[push]\n\tgpgSign = true\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", global)
+	dir := workRepo(t, map[string]string{"a.txt": "a\n"})
+	g.writeLog()
+	g.exited(0)
+	var stdout, stderr bytes.Buffer
+	if code := g.client(runnerName).Run(context.Background(), RunRequest{Dir: dir, Job: testJob(), Self: os.Args[0]}, &stdout, &stderr); code != 0 {
+		t.Errorf("with push.gpgSign=true: exit %d, stderr %q", code, stderr.String())
+	}
+}
+
+func TestPrintSkipsWhatWasPrinted(t *testing.T) {
+	for name, tc := range map[string]struct {
+		have    int64 // stdout bytes already printed
+		frame   crilog.Frame
+		printed string
+		offset  int64
+		wantErr string
+	}{
+		"next":        {3, crilog.Frame{Stream: "stdout", Offset: 3, Data: []byte("def")}, "def", 6, ""},
+		"overlapping": {3, crilog.Frame{Stream: "stdout", Offset: 1, Data: []byte("bcde")}, "de", 5, ""},
+		"duplicate":   {3, crilog.Frame{Stream: "stdout", Offset: 0, Data: []byte("abc")}, "", 3, ""},
+		"gap":         {3, crilog.Frame{Stream: "stdout", Offset: 5, Data: []byte("fg")}, "", 3, "skipped"},
+		"unknown":     {3, crilog.Frame{Stream: "stdin", Offset: 0, Data: []byte("x")}, "", 3, "unknown stream"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			f := &follower{c: &Client{name: runnerName}, runID: "r-0123456789abcdef", stdout: &stdout, stderr: &stderr, offsets: map[string]int64{"stdout": tc.have}}
+			err := f.print(tc.frame)
+			if (tc.wantErr == "" && err != nil) || (tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr))) {
+				t.Errorf("err %v, want %q", err, tc.wantErr)
+			}
+			if stdout.String() != tc.printed || stderr.Len() != 0 || f.offsets["stdout"] != tc.offset {
+				t.Errorf("printed %q (stderr %q), offset %d; want %q, offset %d", stdout.String(), stderr.String(), f.offsets["stdout"], tc.printed, tc.offset)
+			}
+		})
+	}
 }
 
 func TestLoad(t *testing.T) {
@@ -921,6 +1055,94 @@ func TestLoad(t *testing.T) {
 	}
 	if _, err := Load(g.configPath, runnerName); err == nil || !strings.Contains(err.Error(), "surprise") {
 		t.Errorf("unknown field: %v", err)
+	}
+}
+
+func TestLoadRefusesExposedOrMissingSecrets(t *testing.T) {
+	g := newRig(t)
+	dir := filepath.Dir(g.configPath)
+	key, tailcatKey := filepath.Join(dir, "client"), filepath.Join(dir, "tailcat.json")
+	for _, tc := range []struct {
+		name  string
+		spoil func() error
+		fix   func() error
+		want  []string
+	}{
+		{"readable SSH key", func() error { return os.Chmod(key, 0o644) }, func() error { return os.Chmod(key, 0o600) }, []string{key, "0600"}},
+		{"readable tailcat key", func() error { return os.Chmod(tailcatKey, 0o640) }, func() error { return os.Chmod(tailcatKey, 0o600) }, []string{tailcatKey, "0600"}},
+		{"missing tailcat key", func() error { return os.Rename(tailcatKey, tailcatKey+".away") }, func() error { return os.Rename(tailcatKey+".away", tailcatKey) }, []string{tailcatKey, "allmyram client-key"}},
+	} {
+		if err := tc.spoil(); err != nil {
+			t.Fatal(err)
+		}
+		_, err := Load(g.configPath, runnerName)
+		for _, w := range tc.want {
+			if err == nil || !strings.Contains(err.Error(), w) {
+				t.Errorf("%s: Load = %v, want an error mentioning %q", tc.name, err, w)
+			}
+		}
+		if _, err := os.Stat(tailcatKey + ".away"); err == nil {
+			if _, err := os.Stat(tailcatKey); err == nil {
+				t.Errorf("%s: Load created a new tailcat identity", tc.name)
+			}
+		}
+		if err := tc.fix(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := Load(g.configPath, runnerName); err != nil {
+		t.Errorf("after fixing: %v", err)
+	}
+}
+
+func TestMissingTailcatKeyFailsAtOnce(t *testing.T) {
+	g := newRig(t)
+	c := g.client(runnerName)
+	tailcatKey := filepath.Join(filepath.Dir(g.configPath), "tailcat.json")
+	if err := os.Remove(tailcatKey); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	code := c.Attach(context.Background(), "r-0123456789abcdef", &stdout, &stderr)
+	if code != 125 || !strings.Contains(stderr.String(), "allmyram client-key") {
+		t.Errorf("exit %d, stderr %q; want 125 and how to create the identity", code, stderr.String())
+	}
+	if g.dials.Load() != 0 {
+		t.Errorf("dialled %d times with no client identity", g.dials.Load())
+	}
+	if _, err := os.Stat(tailcatKey); err == nil {
+		t.Error("a new tailcat identity was created behind the user's back")
+	}
+}
+
+func TestClientKey(t *testing.T) {
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "allmyram", "client.json") // neither exists yet
+	k1, err := ClientKey(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !regexp.MustCompile(`^nodekey:[0-9a-f]{64}$`).MatchString(k1) {
+		t.Errorf("key %q is not nodekey:<64 hex>", k1)
+	}
+	info, err := os.Stat(filepath.Join(dir, "allmyram", "tailcat.json"))
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("identity file: %v %v", info, err)
+	}
+	if k2, err := ClientKey(cfg); err != nil || k2 != k1 {
+		t.Errorf("second call = %q, %v; want the same key %q", k2, err, k1)
+	}
+	// A config naming its own tailcat_key is followed.
+	custom := filepath.Join(dir, "custom.json")
+	if err := os.WriteFile(cfg, []byte(`{"runners":{},"tailcat_key":"`+custom+`"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	k3, err := ClientKey(cfg)
+	if err != nil || k3 == k1 {
+		t.Errorf("with tailcat_key: %q, %v; want a new key", k3, err)
+	}
+	if _, err := os.Stat(custom); err != nil {
+		t.Errorf("tailcat_key file: %v", err)
 	}
 }
 

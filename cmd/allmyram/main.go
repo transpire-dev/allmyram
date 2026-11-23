@@ -11,14 +11,15 @@ import (
 const usage = `usage: allmyram <command> [flags]
 
 commands:
-  run      run a command on a runner against a snapshot of this working tree
-  attach   follow a run's output until it ends
-  status   print a run's state
-  cancel   stop a run
-  ca       create the root CA and sign client and runner host certificates
-  keygen   generate an ed25519 SSH key pair
-  runner   run the runner service on a host that lends its idle time
-  git-ssh  git's ssh during run (not for direct use)
+  run         run a command on a runner against a snapshot of this working tree
+  attach      follow a run's output until it ends
+  status      print a run's state
+  cancel      stop a run
+  client-key  print this client's tailcat node key, creating it the first time
+  ca          create the root CA and sign client and runner host certificates
+  keygen      generate an ed25519 SSH key pair
+  runner      run the runner service on a host that lends its idle time
+  git-ssh     git's ssh during run (not for direct use)
 
 Run "allmyram <command> -h" for details.
 `
@@ -46,6 +47,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runStatus(args[1:], stdout, stderr)
 	case "cancel":
 		return runCancel(args[1:], stdout, stderr)
+	case "client-key":
+		return runClientKey(args[1:], stdout, stderr)
 	case "git-ssh":
 		return runGitSSH(args[1:], os.Stdin, stdout, stderr)
 	case "ca":

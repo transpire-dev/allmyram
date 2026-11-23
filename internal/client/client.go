@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -67,10 +68,8 @@ var dialRunner = func(ctx context.Context, addr, tailcatKey string) (net.Conn, e
 // RunnerEntry is one runner in client.json.
 type RunnerEntry struct {
 	// Address (address) is the runner's tailcat address. It is a secret.
+	// The runner's host certificate must name the runner as it is named here.
 	Address string `json:"address"`
-	// HostPrincipal (host_principal) is the name the runner's host
-	// certificate must certify. Default: the runner's name in the config.
-	HostPrincipal string `json:"host_principal,omitempty"`
 }
 
 // Config is client.json. Paths left empty default to files beside it.
@@ -112,22 +111,9 @@ type Client struct {
 // Load reads the client config at path and prepares a client for the runner
 // it calls name.
 func Load(path, name string) (*Client, error) {
-	info, err := os.Stat(path)
+	cfg, err := readConfig(path)
 	if err != nil {
 		return nil, err
-	}
-	if info.Mode().Perm()&0o077 != 0 {
-		return nil, fmt.Errorf("%s has mode %04o; it holds runner addresses, which are secrets, so it must be 0600 (chmod 600 it)", path, info.Mode().Perm())
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	var cfg Config
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&cfg); err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	entry, ok := cfg.Runners[name]
 	if !ok || name == "" {
@@ -136,16 +122,7 @@ func Load(path, name string) (*Client, error) {
 	if entry.Address == "" {
 		return nil, fmt.Errorf("%s: runner %q has no address", path, name)
 	}
-	if entry.HostPrincipal == "" {
-		entry.HostPrincipal = name
-	}
-	dir := filepath.Dir(path)
-	orDefault := func(p, def string) string {
-		if p == "" {
-			return filepath.Join(dir, def)
-		}
-		return p
-	}
+	orDefault := defaultsBeside(path)
 	caKey, err := readPublicKey(orDefault(cfg.CAPublicKey, "ca.pub"))
 	if err != nil {
 		return nil, err
@@ -154,12 +131,94 @@ func Load(path, name string) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
+	tailcatKey := orDefault(cfg.TailcatKey, "tailcat.json")
+	if err := checkTailcatKey(tailcatKey); err != nil {
+		return nil, err
+	}
 	return &Client{
 		name: name, runner: entry, configPath: path, caKey: caKey, auth: auth,
-		tailcatKey: orDefault(cfg.TailcatKey, "tailcat.json"),
+		tailcatKey: tailcatKey,
 		retryMin:   time.Second, retryMax: 30 * time.Second, giveUp: 10 * time.Minute,
 		keepaliveEvery: 15 * time.Second, keepaliveTimeout: 15 * time.Second,
 	}, nil
+}
+
+// readConfig reads client.json, refusing unknown fields and a file others
+// may read.
+func readConfig(path string) (Config, error) {
+	if err := checkPrivate(path, "runner addresses, which are secrets"); err != nil {
+		return Config{}, err
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return Config{}, err
+	}
+	var cfg Config
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&cfg); err != nil {
+		return Config{}, fmt.Errorf("%s: %w", path, err)
+	}
+	return cfg, nil
+}
+
+// defaultsBeside returns a function that resolves a configured path, or the
+// default name in the config file's directory when it is empty.
+func defaultsBeside(configPath string) func(p, def string) string {
+	return func(p, def string) string {
+		if p == "" {
+			return filepath.Join(filepath.Dir(configPath), def)
+		}
+		return p
+	}
+}
+
+// ClientKey returns the client's tailcat node key ("nodekey:<hex>"), for the
+// runners' allow lists, creating the identity (0600) if it doesn't exist yet.
+// It lives where the config at configPath says (tailcat_key), or in
+// tailcat.json beside it, including when the config doesn't exist yet.
+func ClientKey(configPath string) (string, error) {
+	cfg, err := readConfig(configPath)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return "", err
+	}
+	path := defaultsBeside(configPath)(cfg.TailcatKey, "tailcat.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return "", err
+	}
+	k, err := transport.ClientPublicKey(path)
+	if err != nil {
+		return "", err
+	}
+	return k.String(), nil
+}
+
+// checkPrivate refuses a secret file that others may read.
+func checkPrivate(path, what string) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if info.Mode().Perm()&0o077 != 0 {
+		return fmt.Errorf("%s has mode %04o; it holds %s, so it must be 0600 (chmod 600 it)", path, info.Mode().Perm(), what)
+	}
+	return nil
+}
+
+// checkTailcatKey requires the client's tailcat identity to exist and load.
+// transport.Dial would otherwise make a new one, which no runner's allow
+// list holds, and every connection would fail as if the runner were down.
+func checkTailcatKey(path string) error {
+	if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("the client's tailcat identity %s does not exist; run `allmyram client-key` to create it, and add the node key it prints to each runner's allowed list", path)
+	}
+	if err := checkPrivate(path, "the client's tailcat private key"); err != nil {
+		return err
+	}
+	if _, err := transport.ClientPublicKey(path); err != nil {
+		return fmt.Errorf("the client's tailcat identity: %w", err)
+	}
+	return nil
 }
 
 func readPublicKey(path string) (ssh.PublicKey, error) {
@@ -178,6 +237,9 @@ func readPublicKey(path string) (ssh.PublicKey, error) {
 // refusing one that is not valid at now: the runner would refuse it with no
 // reason given.
 func loadClientIdentity(keyPath, certPath string, now time.Time) (ssh.Signer, error) {
+	if err := checkPrivate(keyPath, "the client's SSH private key"); err != nil {
+		return nil, err
+	}
 	keyPEM, err := os.ReadFile(keyPath)
 	if err != nil {
 		return nil, err
@@ -234,9 +296,14 @@ func networkError(err error) bool {
 const handshakeTimeout = 30 * time.Second
 
 // connect dials the runner and completes the SSH handshake. The runner must
-// present a host certificate from the owner's CA naming its host principal.
-// onReply is called for each answered keepalive.
+// present a host certificate from the owner's CA naming it as the config
+// does. onReply is called for each answered keepalive.
 func (c *Client) connect(ctx context.Context, onReply func()) (*ssh.Client, error) {
+	// Checked on every connect, not only at Load: Dial would quietly make a
+	// new identity if the file had gone, and that fails like a dead runner.
+	if err := checkTailcatKey(c.tailcatKey); err != nil {
+		return nil, permanent(err)
+	}
 	conn, err := dialRunner(ctx, c.runner.Address, c.tailcatKey)
 	if err != nil {
 		return nil, fmt.Errorf("could not reach runner %q: %w", c.name, err)
@@ -252,16 +319,31 @@ func (c *Client) connect(ctx context.Context, onReply func()) (*ssh.Client, erro
 		Auth: []ssh.AuthMethod{ssh.PublicKeys(c.auth)},
 		HostKeyCallback: func(addr string, remote net.Addr, key ssh.PublicKey) error {
 			hostErr = checker.CheckHostKey(addr, remote, key)
+			// Older x/crypto releases took a certificate with no principals
+			// as valid for every host; require this runner's name explicitly
+			// so the check doesn't depend on the library version.
+			if cert, ok := key.(*ssh.Certificate); hostErr == nil && (!ok || !slices.Contains(cert.ValidPrincipals, c.name)) {
+				hostErr = fmt.Errorf("host certificate does not name %q", c.name)
+			}
 			return hostErr
 		},
 	}
 	conn.SetDeadline(time.Now().Add(handshakeTimeout))
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	// CheckHostKey takes the principal from the host part of this address.
-	sc, chans, reqs, err := ssh.NewClientConn(conn, net.JoinHostPort(c.runner.HostPrincipal, "22"), cfg)
+	sc, chans, reqs, err := ssh.NewClientConn(conn, net.JoinHostPort(c.name, "22"), cfg)
+	stop()
+	if err == nil && ctx.Err() != nil {
+		sc.Close()
+		err = ctx.Err()
+	}
 	if err != nil {
 		conn.Close()
 		if hostErr != nil {
-			return nil, permanent(fmt.Errorf("runner %q failed its host check (its certificate must come from the owner's CA and name %q): %w", c.name, c.runner.HostPrincipal, hostErr))
+			return nil, permanent(fmt.Errorf("runner %q failed its host check (its certificate must come from the owner's CA and name %q): %w", c.name, c.name, hostErr))
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
 		}
 		if networkError(err) {
 			return nil, fmt.Errorf("lost the connection to runner %q during the handshake: %w", c.name, err)
@@ -338,8 +420,16 @@ func (c *Client) call(ctx context.Context, command string, stdin io.Reader) ([]b
 	return stdout.Bytes(), nil
 }
 
-// sessionError turns a failed command into a permanent refusal when the
-// runner answered, and into a retryable error when the connection broke.
+// refusalError is the runner ending a command with a non-zero exit. It
+// usually means no, but a runner shutting down also ends commands that way,
+// so retry treats a refusal as final only when a fresh connection repeats it.
+type refusalError struct{ err error }
+
+func (e refusalError) Error() string { return e.err.Error() }
+func (e refusalError) Unwrap() error { return e.err }
+
+// sessionError turns a failed command into a refusal when the runner
+// answered, and into a retryable error when the connection broke.
 func sessionError(runnerName string, err error, stderr string) error {
 	var exit *ssh.ExitError
 	if errors.As(err, &exit) {
@@ -347,7 +437,7 @@ func sessionError(runnerName string, err error, stderr string) error {
 		if msg == "" {
 			msg = fmt.Sprintf("exit status %d", exit.ExitStatus())
 		}
-		return permanent(fmt.Errorf("runner %q: %s", runnerName, msg))
+		return refusalError{fmt.Errorf("runner %q: %s", runnerName, msg)}
 	}
 	return fmt.Errorf("lost the connection to runner %q: %w", runnerName, err)
 }
@@ -458,7 +548,10 @@ func (c *Client) Attach(ctx context.Context, runID string, stdout, stderr io.Wri
 // refs/allmyram/<sha>. It uses git send-pack, which runs none of the client
 // repo's hooks, with this executable as git's ssh.
 func (c *Client) sendSnapshot(ctx context.Context, dir, self, repo, sha string) error {
-	cmd := exec.CommandContext(ctx, "git", "send-pack", gitHost+":"+repo, sha+":refs/allmyram/"+sha)
+	// --no-signed: the runner does not accept signed pushes. send-pack does
+	// not read push.gpgSign today (git push does), so this guards against a
+	// git release that starts to, which would fail every run.
+	cmd := exec.CommandContext(ctx, "git", "send-pack", "--no-signed", gitHost+":"+repo, sha+":refs/allmyram/"+sha)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(),
 		"GIT_SSH_COMMAND="+shellQuote(self)+" git-ssh",
@@ -516,14 +609,30 @@ func (f *follower) heardKeepalive() {
 
 // retry runs attempt until it succeeds or fails permanently, waiting between
 // attempts with growing delays, and gives up when the runner has been silent
-// for the client's giveUp.
+// for the client's giveUp. A refusal is final when the next attempt, on a
+// fresh connection, is refused too.
 func (f *follower) retry(ctx context.Context, attempt func() error) error {
 	delay := f.c.retryMin
+	refusedBefore := false
 	for {
 		err := attempt()
 		if err == nil || isPermanent(err) || ctx.Err() != nil {
 			return err
 		}
+		var refused refusalError
+		if errors.As(err, &refused) {
+			if refusedBefore {
+				return permanent(err)
+			}
+			refusedBefore = true
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(f.c.retryMin):
+			}
+			continue
+		}
+		refusedBefore = false
 		if f.lastHeard.IsZero() {
 			f.lastHeard = time.Now() // nothing heard yet: count from the first failure
 		}
@@ -588,15 +697,16 @@ func (f *follower) follow(ctx context.Context) int {
 		}
 		return err
 	})
+	if err == nil {
+		// The run's end arrived, even if a signal came in after it.
+		return f.conclude(final)
+	}
 	if ctx.Err() != nil {
 		fmt.Fprintf(f.stderr, "allmyram: stopped following run %s; it keeps running on runner %q. Reattach with: allmyram attach --runner %s %s (or stop it with allmyram cancel)\n",
 			f.runID, f.c.name, f.c.name, f.runID)
 		return ExitFailed
 	}
-	if err != nil {
-		return f.failed(err)
-	}
-	return f.conclude(final)
+	return f.failed(err)
 }
 
 // attachOnce attaches from the current offsets and prints frames until the
