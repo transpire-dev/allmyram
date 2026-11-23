@@ -163,3 +163,25 @@ func TestClientKeyCommand(t *testing.T) {
 		t.Errorf("-h: code=%d stderr=%q", code, errs)
 	}
 }
+
+func TestVerboseFlag(t *testing.T) {
+	var stderr bytes.Buffer
+	opts, _, ok := parseRunFlags([]string{"--runner", "smaug", "--image", "alpine", "--verbose", "true"}, &stderr)
+	if !ok || !opts.verbose {
+		t.Errorf("run --verbose: ok=%v verbose=%v %s", ok, opts.verbose, stderr.String())
+	}
+	opts, _, _ = parseRunFlags([]string{"--runner", "smaug", "--image", "alpine", "true"}, &stderr)
+	if opts.verbose {
+		t.Error("run is verbose by default")
+	}
+	for _, name := range []string{"attach", "status", "cancel"} {
+		_, _, _, verbose, _, ok := runCommandFlags(name, "x", []string{"--runner", "smaug", "--verbose", "r-1"}, &stderr, 2)
+		if !ok || !verbose {
+			t.Errorf("%s --verbose: ok=%v verbose=%v", name, ok, verbose)
+		}
+		_, _, _, verbose, _, ok = runCommandFlags(name, "x", []string{"--runner", "smaug", "r-1"}, &stderr, 2)
+		if !ok || verbose {
+			t.Errorf("%s default: ok=%v verbose=%v", name, ok, verbose)
+		}
+	}
+}

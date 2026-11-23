@@ -54,15 +54,19 @@ const (
 const (
 	RunnerEnv = "ALLMYRAM_RUNNER"
 	ConfigEnv = "ALLMYRAM_CONFIG"
+	// VerboseEnv, when "1", makes `git-ssh` print tailcat's log lines as
+	// `run --verbose` does.
+	VerboseEnv = "ALLMYRAM_VERBOSE"
 )
 
 // gitHost is the host part of the scp-like remote URL allmyram:<repo key>.
 const gitHost = "allmyram"
 
-// dialRunner opens the raw stream to a runner's SSH port. Tests swap it for
-// loopback TCP.
-var dialRunner = func(ctx context.Context, addr, tailcatKey string) (net.Conn, error) {
-	return transport.Dial(ctx, tailcat.Addr(addr), tailcatKey)
+// dialRunner opens the raw stream to a runner's SSH port. tailcatLog is where
+// tailcat's own log lines go (nil discards them). Tests swap it for loopback
+// TCP.
+var dialRunner = func(ctx context.Context, addr, tailcatKey string, tailcatLog io.Writer) (net.Conn, error) {
+	return transport.Dial(ctx, tailcat.Addr(addr), tailcatKey, tailcatLog)
 }
 
 // RunnerEntry is one runner in client.json.
@@ -98,6 +102,8 @@ type Client struct {
 	caKey      ssh.PublicKey
 	auth       ssh.Signer
 	tailcatKey string
+	// tailcatLog receives tailcat's connection log lines; nil discards them.
+	tailcatLog io.Writer
 
 	// Reconnecting: waits grow from retryMin to retryMax; the client gives
 	// up when it has heard nothing from the runner for giveUp.
@@ -142,6 +148,11 @@ func Load(path, name string) (*Client, error) {
 		keepaliveEvery: 15 * time.Second, keepaliveTimeout: 15 * time.Second,
 	}, nil
 }
+
+// LogTailcat sends tailcat's connection log lines (filtered, with keys
+// shortened) to w. Without it they are discarded; errors reach the caller
+// regardless.
+func (c *Client) LogTailcat(w io.Writer) { c.tailcatLog = w }
 
 // readConfig reads client.json, refusing unknown fields and a file others
 // may read.
@@ -304,7 +315,7 @@ func (c *Client) connect(ctx context.Context, onReply func()) (*ssh.Client, erro
 	if err := checkTailcatKey(c.tailcatKey); err != nil {
 		return nil, permanent(err)
 	}
-	conn, err := dialRunner(ctx, c.runner.Address, c.tailcatKey)
+	conn, err := dialRunner(ctx, c.runner.Address, c.tailcatKey, c.tailcatLog)
 	if err != nil {
 		return nil, fmt.Errorf("could not reach runner %q: %w", c.name, err)
 	}
@@ -560,6 +571,9 @@ func (c *Client) sendSnapshot(ctx context.Context, dir, self, repo, sha string) 
 		RunnerEnv+"="+c.name,
 		ConfigEnv+"="+c.configPath,
 	)
+	if c.tailcatLog != nil {
+		cmd.Env = append(cmd.Env, VerboseEnv+"=1")
+	}
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("sending the snapshot to runner %q was interrupted (%w), so nothing was submitted; rerun to try again. git said:\n%s", c.name, err, strings.TrimSpace(string(out)))
@@ -866,6 +880,9 @@ func GitSSH(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	c, err := Load(path, name)
 	if err != nil {
 		return fail(err)
+	}
+	if os.Getenv(VerboseEnv) == "1" {
+		c.LogTailcat(stderr)
 	}
 	ctx := context.Background()
 	client, err := c.connect(ctx, nil)

@@ -38,7 +38,7 @@ var runnerLogs = &lockedBuffer{}
 
 // tcpDial stands in for tailcat: every test runner listens on loopback TCP,
 // and its "address" in client.json is host:port.
-func tcpDial(ctx context.Context, addr, _ string) (net.Conn, error) {
+func tcpDial(ctx context.Context, addr, _ string, _ io.Writer) (net.Conn, error) {
 	var d net.Dialer
 	return d.DialContext(ctx, "tcp", addr)
 }
@@ -134,6 +134,7 @@ type rig struct {
 
 	dials     atomic.Int32
 	failDials atomic.Int32 // fail this many dials before letting them through
+	tailcatLog io.Writer // the log writer the last dial was given, under connMu
 	connMu    sync.Mutex
 	conns     []*testConn
 }
@@ -203,13 +204,16 @@ func newRig(t *testing.T) *rig {
 
 	g.configPath = g.writeClientConfig(dir, g.caSigner, nil)
 	prev := dialRunner
-	dialRunner = func(ctx context.Context, addr, keyFile string) (net.Conn, error) {
+	dialRunner = func(ctx context.Context, addr, keyFile string, tailcatLog io.Writer) (net.Conn, error) {
+		g.connMu.Lock()
+		g.tailcatLog = tailcatLog
+		g.connMu.Unlock()
 		g.dials.Add(1)
 		if g.failDials.Load() > 0 {
 			g.failDials.Add(-1)
 			return nil, fmt.Errorf("test: dial refused")
 		}
-		c, err := tcpDial(ctx, addr, keyFile)
+		c, err := tcpDial(ctx, addr, keyFile, tailcatLog)
 		if err != nil {
 			return nil, err
 		}
@@ -872,6 +876,26 @@ func TestStatusUnknownRun(t *testing.T) {
 	err := g.client(runnerName).Status(context.Background(), "r-0123456789abcdef", &out)
 	if err == nil || !strings.Contains(err.Error(), "no run r-0123456789abcdef") {
 		t.Errorf("status of an unknown run: %v", err)
+	}
+}
+
+func TestTailcatLogIsQuietUnlessAsked(t *testing.T) {
+	g := newRig(t)
+	lastLog := func() io.Writer {
+		g.connMu.Lock()
+		defer g.connMu.Unlock()
+		return g.tailcatLog
+	}
+	c := g.client(runnerName)
+	_ = c.Status(context.Background(), "r-0123456789abcdef", io.Discard)
+	if w := lastLog(); w != nil {
+		t.Errorf("dialled with log writer %v; tailcat should be discarded by default", w)
+	}
+	var log bytes.Buffer
+	c.LogTailcat(&log)
+	_ = c.Status(context.Background(), "r-0123456789abcdef", io.Discard)
+	if lastLog() != io.Writer(&log) {
+		t.Error("after LogTailcat the dial did not get the writer")
 	}
 }
 
