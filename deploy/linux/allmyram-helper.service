@@ -32,9 +32,9 @@ RestartSec=5
 NoNewPrivileges=yes
 CapabilityBoundingSet=
 # Writes only under /var/lib/allmyram and its delegated cgroup.
-# ProtectSystem=strict leaves /sys writable, and there is no
-# ProtectControlGroups, which would make that cgroup read-only. Its only
-# sockets are unix ones: its own and containerd's.
+# ProtectSystem=strict leaves /sys writable, which the cgroup needs;
+# ProtectControlGroups stays off because it would make the cgroup read-only.
+# Its only sockets are unix ones: its own and containerd's.
 # /var/lib/allmyram is one ReadWritePaths entry, not staging and helper
 # separately: each entry becomes its own bind mount in the helper's
 # namespace, and the helper renames workspaces between staging and

@@ -154,11 +154,19 @@ type stopFails struct{ fakeBackend }
 func (s *stopFails) Stop(context.Context, string) error { return errors.New("helper unreachable") }
 
 func TestRunFailsWhenTheProbeCannotBeStopped(t *testing.T) {
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
 	pollInterval = time.Millisecond
 	b := &stopFails{fakeBackend{logPath: criLog(t, goodOutput)}}
 	rep, err := Run(context.Background(), b, t.TempDir(), "192.168.1.1", "100.80.88.77")
 	if err == nil || !strings.Contains(err.Error(), "helper unreachable") {
 		t.Fatalf("want the stop failure, got %v (report %+v)", err, rep)
+	}
+	if !strings.Contains(logs.String(), "stop the probe job") {
+		t.Errorf("logged %q, want the Stop failure", logs.String())
 	}
 }
 
@@ -181,6 +189,36 @@ func TestRunWithTheHelperDownLogsNoStopFailure(t *testing.T) {
 	}
 	if logs.Len() != 0 {
 		t.Errorf("logged %q, want nothing", logs.String())
+	}
+}
+
+// helperGoneAfterCreate is a helper that starts the probe and then goes away:
+// Create succeeds, and Status and Stop dial a socket that no longer exists.
+type helperGoneAfterCreate struct{ helper.Client }
+
+func (helperGoneAfterCreate) Create(context.Context, helper.CreateRequest) (helper.CreateResponse, error) {
+	return helper.CreateResponse{PodIP: "10.78.0.10"}, nil
+}
+
+// Once Create has succeeded the probe may still be running, and the helper
+// keeps sandboxes across its restarts, so a Stop that cannot reach the helper
+// is logged and fails the check even though the run failed the same way.
+func TestRunReportsAProbeLeftRunningWhenTheHelperGoesAway(t *testing.T) {
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	b := helperGoneAfterCreate{helper.Client{Socket: filepath.Join(t.TempDir(), "gone.sock")}}
+	_, err := Run(context.Background(), b, t.TempDir(), "192.168.1.1", "100.80.88.77")
+	if err == nil || !strings.Contains(err.Error(), "probe job status") {
+		t.Fatalf("err %v, want the status failure", err)
+	}
+	if !strings.Contains(err.Error(), "stop the probe job") {
+		t.Errorf("err lacks the Stop failure: %v", err)
+	}
+	if !strings.Contains(logs.String(), "stop the probe job") {
+		t.Errorf("logged %q, want the Stop failure", logs.String())
 	}
 }
 
