@@ -65,6 +65,9 @@ type Runner struct {
 	closeMu  sync.Mutex
 	closed   bool
 	monitors sync.WaitGroup
+	// starts counts Submits under way, so Close can wait for a start whose
+	// Create is in flight: its sandbox must not outlive the runner unseen.
+	starts sync.WaitGroup
 }
 
 // runCtl is this process's handle on a run it owns, from Submit until the run
@@ -126,14 +129,16 @@ func New(cfg Config, b Backend) *Runner {
 }
 
 // Close stops every active run, recording it as RunnerRestarted, and waits
-// for that to finish. Each run gets one attempt (at most two Stop calls of
+// for that to finish, including a start whose Create it abandons; Submit
+// refuses from then on. Each run gets one attempt (at most two Stop calls of
 // stopTimeout each, all runs at once); a run whose Stop fails keeps
 // TeardownPending, and Reconcile stops it at the next start.
 func (r *Runner) Close() {
 	r.closeMu.Lock()
 	r.closed = true
-	r.cancel()
+	r.cancel() // abandons any Create in flight
 	r.closeMu.Unlock()
+	r.starts.Wait()
 	r.monitors.Wait()
 }
 
@@ -273,6 +278,14 @@ func (r *Runner) Submit(ctx context.Context, req SubmitRequest) (string, error) 
 	if !r.egressReady.Load() {
 		return "", errors.New("egress self-check has not passed")
 	}
+	r.closeMu.Lock()
+	if r.closed {
+		r.closeMu.Unlock()
+		return "", errors.New("the runner is shutting down")
+	}
+	r.starts.Add(1)
+	r.closeMu.Unlock()
+	defer r.starts.Done()
 	if err := req.Job.Validate(); err != nil {
 		return "", err
 	}

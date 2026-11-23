@@ -606,3 +606,28 @@ func TestShutdownMakesOneStopAttempt(t *testing.T) {
 		t.Errorf("%d Stop calls for %d runs at shutdown, want one each", n, runs)
 	}
 }
+
+// Close waits for a start in flight: a sandbox whose Create was under way
+// when the runner stopped is stopped before Close returns.
+func TestCloseWaitsForAStartInFlight(t *testing.T) {
+	g := newTestRig(t)
+	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
+	g.backend.blockCreate = make(chan struct{})
+	g.backend.createEntered = make(chan struct{}, 1)
+	go g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
+	<-g.backend.createEntered
+	g.r.Close()
+	recs, err := g.r.store.List()
+	if err != nil || len(recs) != 1 {
+		t.Fatalf("records %+v, %v", recs, err)
+	}
+	if rec := recs[0]; rec.State != Stopped || rec.Reason != "RunnerRestarted" || rec.TeardownPending {
+		t.Errorf("record %+v when Close returned, want Stopped/RunnerRestarted and torn down", rec)
+	}
+	if got := g.backend.stopped(); len(got) != 1 {
+		t.Errorf("Stop calls %v when Close returned, want the run's", got)
+	}
+	if _, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap}); err == nil || !strings.Contains(err.Error(), "shutting down") {
+		t.Errorf("Submit after Close: %v, want a refusal", err)
+	}
+}
