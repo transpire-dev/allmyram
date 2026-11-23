@@ -17,20 +17,30 @@
 #   --ca-pub FILE         the owner's CA public key (ca.pub)
 #   --host-cert FILE      this runner's host certificate from
 #                         `allmyram ca sign-host`; rerun with a new one to renew
-#   --host-key FILE       use this host private key instead of generating one
+#   --host-key FILE       use this host private key (and its public half,
+#                         FILE.pub) instead of generating one; a new host key
+#                         needs a new host certificate, so the stored one is
+#                         dropped unless --host-cert comes with it
 #   --allowed NODEKEY     a client's tailcat node key (nodekey:...); repeat for
 #                         each client; replaces the stored list
 #   --tailnet-peer ADDR   another tailnet machine that is up (the laptop); the
 #                         egress self-check proves jobs cannot reach it
 #   --registries FILE     the owner's registry allowlist, one host[:port] per
-#                         line (# comments allowed); without it the helper's
-#                         defaults apply
+#                         line (# comments allowed), kept as
+#                         /etc/allmyram/registries; without one the helper's
+#                         defaults apply (delete that file and rerun to return
+#                         to them)
 #   --bin-dir DIR         where allmyram, allmyram-helper and gvisor.tar.zstd
 #                         are (default: this script's directory)
 #
 # Without --ca-pub, --host-cert, --allowed and --tailnet-peer (given now or on
 # an earlier run) everything but the runner is installed, and the script prints
 # the host public key to sign and the next command.
+#
+# Exit status: 0 when the runner's egress self-check passed; 1 on any failure,
+# including a self-check that failed, could not run or did not report within
+# 5 minutes; 2 when everything but the runner is installed (it awaits its
+# certificate and the inputs above).
 #
 # It is idempotent: each run rewrites the configs from their inputs, replaces
 # the binaries and restarts the three units (the runner stops its running jobs
@@ -101,18 +111,24 @@ for f in allmyram.slice allmyram-egress.service allmyram-helper.service allmyram
   [[ -f $here/$f ]] || die "$here/$f is missing; copy all of deploy/linux/ beside this script"
 done
 [[ -e /usr/local/bin/runsc.real ]] && die "/usr/local/bin/runsc.real exists: the spike's runsc debug wrapper is still installed; run remove-spike.sh first"
+if [[ -z $name && ! -f $etc/runner-name ]]; then
+  name=$(hostname -s)
+fi
 if [[ -n $name ]] && ! [[ $name =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]]; then
-  die "--name $name must be a DNS label (lowercase letters, digits, hyphens)"
+  die "runner name $name must be a DNS label (lowercase letters, digits, hyphens); pass --name"
 fi
 for k in "${allowed[@]}"; do
   [[ $k =~ ^nodekey:[0-9a-f]{64}$ ]] || die "--allowed $k is not a node key (nodekey: and 64 hex digits)"
 done
-if [[ -n $peer ]] && ! [[ $peer =~ ^[0-9a-fA-F:.]+$ ]]; then
-  die "--tailnet-peer $peer is not an IP address"
+if [[ -n $peer ]]; then
+  command -v python3 >/dev/null || die "python3 is needed to check --tailnet-peer"
+  python3 -I -c 'import ipaddress, sys; ipaddress.ip_address(sys.argv[1])' "$peer" 2>/dev/null ||
+    die "--tailnet-peer $peer is not an IP address"
 fi
 for f in "$ca_pub" "$cert_in" "$key_in" "$registries_in"; do
   [[ -z $f || -f $f ]] || die "$f does not exist"
 done
+[[ -z $key_in || -f $key_in.pub ]] || die "--host-key $key_in needs its public half beside it, $key_in.pub"
 registries_list() {
   local line out=() re='^[A-Za-z0-9.-]+(:[0-9]+)?$'
   while IFS= read -r line || [[ -n $line ]]; do
@@ -232,8 +248,13 @@ mv -f "$etc/helper.json.new" "$etc/helper.json"
 
 # Runner identity. The host key is readable only by allmyram-runner.
 if [[ -n $key_in ]]; then
+  # A certificate names one key; a different key makes the stored one useless.
+  if [[ -f $host_key ]] && ! cmp -s "$key_in" "$host_key" && [[ -z $cert_in && -f $host_cert ]]; then
+    rm -f "$host_cert"
+    echo "the host key changed: removed the old host certificate; sign the new key"
+  fi
   install -o root -g allmyram-runner -m 0640 "$key_in" "$host_key"
-  ssh-keygen -y -f "$host_key" > "$host_key.pub"
+  install -o root -g root -m 0644 "$key_in.pub" "$host_key.pub"
 elif [[ ! -f $host_key ]]; then
   /usr/local/bin/allmyram keygen --out "$host_key" >/dev/null
 fi
@@ -241,7 +262,6 @@ chown root:allmyram-runner "$host_key"
 chmod 0640 "$host_key"
 chmod 0644 "$host_key.pub"
 [[ -n $name ]] && echo "$name" > "$etc/runner-name"
-[[ -f $etc/runner-name ]] || hostname -s > "$etc/runner-name"
 name=$(cat "$etc/runner-name")
 [[ -n $ca_pub ]] && install -o root -g root -m 0644 "$ca_pub" "$etc/ca.pub"
 [[ -n $cert_in ]] && install -o root -g root -m 0644 "$cert_in" "$host_cert"
@@ -296,15 +316,26 @@ if [[ $runner_ready == yes ]]; then
   # and "egress self-check could not run" all end the wait. The journal is
   # captured whole, not piped to grep -q: under pipefail, grep -q exiting at
   # the first match makes journalctl fail with SIGPIPE.
+  self_check="did not report within 5 minutes"
   for _ in $(seq 300); do
     log=$(journalctl -u allmyram-runner --since "$started" --no-pager -o cat)
-    [[ $log == *"egress self-check"* ]] && break
-    systemctl is-active --quiet allmyram-runner || break
+    if [[ $log =~ egress\ self-check\"?\ passed=true ]]; then
+      self_check=passed
+      break
+    elif [[ $log == *"egress self-check"* ]]; then
+      self_check=failed
+      break
+    fi
+    if ! systemctl is-active --quiet allmyram-runner; then
+      self_check="not reached: the runner stopped"
+      break
+    fi
     sleep 1
   done
   sleep 2 # the per-check lines follow the summary line
   journalctl -u allmyram-runner --since "$started" --no-pager -o cat | grep -E 'egress self-check|tailcat listening|error|ERROR' || true
 else
+  self_check="not run: the runner is not configured"
   systemctl disable --quiet --now allmyram-runner 2>/dev/null || true
   echo
   echo "The runner is not configured yet. Its host public key, to sign on the owner's laptop:"
@@ -314,7 +345,7 @@ else
   echo "Save that line as $name-host.pub on the laptop, then there:"
   echo "  allmyram ca sign-host --ca <CA dir> --key $name-host.pub --name $name"
   echo "Copy $name-host-cert.pub and the CA's ca.pub here and rerun:"
-  echo "  sudo bash $0 --ca-pub ca.pub --host-cert $name-host-cert.pub --allowed nodekey:... --tailnet-peer <laptop tailnet IP>"
+  echo "  sudo bash $0 --ca-pub ca.pub --host-cert $name-host-cert.pub --allowed <allmyram client-key output> --tailnet-peer <laptop tailnet IP>"
 fi
 
 echo
@@ -322,9 +353,13 @@ echo "== status"
 for u in allmyram-egress allmyram-helper allmyram-runner; do
   printf '%-16s %s\n' "$u" "$(systemctl is-active "$u" || true)"
 done
-ps -eo user,comm | grep allmyram || true
-if [[ $runner_ready == yes ]]; then
-  echo
-  echo "The runner's tailcat address (a secret; give it to the client once):"
-  echo "  sudo cat $lib/runner/state/tailcat-key.json.addr"
+ps -eo user:20,comm | grep allmyram || true
+echo "egress self-check: $self_check"
+if [[ $runner_ready != yes ]]; then
+  exit 2
 fi
+echo
+echo "The runner's tailcat address (a secret; give it to the client once):"
+echo "  sudo cat $lib/runner/state/tailcat-key.json.addr"
+echo "Its log: sudo journalctl -u allmyram-runner"
+[[ $self_check == passed ]] || exit 1

@@ -17,6 +17,10 @@ ExecStart=/usr/local/bin/allmyram runner -config /etc/allmyram/runner.json
 Restart=on-failure
 RestartSec=5
 NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ReadWritePaths=/var/lib/allmyram/runner /var/lib/allmyram/staging
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 ProtectHome=yes
 PrivateTmp=yes
 

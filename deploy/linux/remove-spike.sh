@@ -5,14 +5,14 @@
 #
 #   sudo bash remove-spike.sh
 #
-# Safe to run again: each step checks what is there, prints what it removes,
-# and skips what is already gone. It removes:
+# It is for a host where install.sh has not run yet, and refuses to run once
+# allmyram-egress.service is installed. Before that it may be run again: each
+# step checks what is there, prints what it removes, and skips what is
+# already gone. It removes:
 #   - the spike's egress proxy (python3 egress_proxy.py, run as the sudo user);
 #   - the runsc debug wrapper (moves runsc.real back over it) and its logs in
 #     /var/log/runsc;
 #   - /etc/sudoers.d/allmyram-spike;
-#   - the spike's nft tables (inet allmyram_egress, bridge allmyram_isolate;
-#     install.sh loads its own);
 #   - the spike's CNI configs 10-allmyram.conflist and nerdctl-bridge.conflist
 #     (Podman's stay), nerdctl's state, and the bridges allmyram0 and nerdctl0
 #     (allmyram-e0 stays: install.sh reuses it);
@@ -21,7 +21,9 @@
 #   - nerdctl and the /opt/cni/bin symlink it needed.
 # crictl and /etc/crictl.yaml stay: acceptance checks use `crictl pods`
 # (members of group allmyram-helper can use containerd's socket without sudo).
-# It leaves /etc/containerd/config.toml alone (install.sh replaces it) and
+# It leaves the spike's nft tables (install.sh's egress.nft replaces both
+# whole; they carry the same names) and /etc/containerd/config.toml (install.sh
+# replaces it) alone, and
 # keeps deploy/linux/dev-host.sh's setup (group allmyram-helper,
 # /var/lib/allmyram-dev).
 #
@@ -29,6 +31,10 @@
 set -euo pipefail
 
 [[ $EUID -eq 0 && -n ${SUDO_USER:-} ]] || { echo "run with sudo: sudo bash $0" >&2; exit 1; }
+if [[ -e /etc/systemd/system/allmyram-egress.service ]]; then
+  echo "allmyram is installed here (allmyram-egress.service exists); remove-spike.sh is only for a host before install.sh" >&2
+  exit 1
+fi
 user=$SUDO_USER
 bin=/usr/local/bin
 
@@ -61,16 +67,7 @@ if [[ -f /etc/sudoers.d/allmyram-spike ]]; then
   removed /etc/sudoers.d/allmyram-spike
 fi
 
-# 4. nft tables.
-for t in "inet allmyram_egress" "bridge allmyram_isolate"; do
-  # shellcheck disable=SC2086 # family and name are two words
-  if nft list table $t >/dev/null 2>&1; then
-    nft delete table $t
-    removed "nft table $t"
-  fi
-done
-
-# 5. nerdctl containers, then CNI configs, nerdctl state and bridges.
+# 4. nerdctl containers, then CNI configs, nerdctl state and bridges.
 if command -v ctr >/dev/null; then
   for id in $(ctr -n default containers ls -q 'labels."nerdctl/name"'); do
     echo "$id $(ctr -n default containers info "$id" | grep -m1 '"nerdctl/name"' | tr -d ' ,')"
@@ -100,7 +97,7 @@ for br in allmyram0 nerdctl0; do
   fi
 done
 
-# 6. The spike's delegated cgroup.
+# 5. The spike's delegated cgroup.
 cg=/sys/fs/cgroup/allmyram
 if [[ -d $cg ]]; then
   procs=$(find "$cg" -name cgroup.procs -exec cat {} + | wc -l)
@@ -112,7 +109,7 @@ if [[ -d $cg ]]; then
   removed "$cg"
 fi
 
-# 7. nerdctl, used only by the spike.
+# 6. nerdctl, used only by the spike.
 if [[ -f $bin/nerdctl ]]; then
   rm -f "$bin/nerdctl"
   removed "$bin/nerdctl"

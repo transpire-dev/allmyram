@@ -28,6 +28,13 @@ ExecStart=/usr/local/bin/allmyram-helper -config /etc/allmyram/helper.json
 Restart=on-failure
 RestartSec=5
 NoNewPrivileges=yes
+CapabilityBoundingSet=
+# Writes only its directories and its delegated cgroup; no
+# ProtectControlGroups, which would make that cgroup read-only. Its only
+# sockets are unix ones: its own and containerd's.
+ProtectSystem=strict
+ReadWritePaths=/var/lib/allmyram/helper /var/lib/allmyram/staging /sys/fs/cgroup/allmyram.slice/allmyram-helper.service
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
 ProtectHome=yes
 PrivateTmp=yes
 

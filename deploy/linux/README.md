@@ -11,8 +11,9 @@ step that runs as root. Afterwards nothing allmyram ships runs as root:
   requests only from the runner's uid.
 - `allmyram-egress.service` is a oneshot that creates the jobs' bridge
   `allmyram-e0` (`10.78.0.1/24`) and loads `egress.nft`, so a job's only way
-  out is the proxy. Debian's `nftables.service` is never enabled: it flushes
-  every ruleset at boot.
+  out is the proxy. It runs `ip` and `nft` as root at boot (and on each
+  install) and exits; nothing of it stays running. Debian's
+  `nftables.service` is never enabled: it flushes every ruleset at boot.
 
 containerd itself runs as root, as Debian ships it; every job runs under
 gVisor (`runsc`).
@@ -59,6 +60,7 @@ Copy `deploy/linux/`, the two binaries and gVisor's tarball to the host:
 
 ```sh
 curl -fsSLO https://storage.googleapis.com/gvisor/releases/release/20261116.0/x86_64/gvisor.tar.zstd
+ssh smaug mkdir -p allmyram-install
 scp deploy/linux/* dist/linux-amd64/allmyram dist/linux-amd64/allmyram-helper gvisor.tar.zstd smaug:allmyram-install/
 ```
 
@@ -89,20 +91,35 @@ Repeat `--allowed` for each client; the list given replaces the stored one.
 
 `--tailnet-peer` should be a machine that is usually up (`tailscale ip -4`
 on it). `--registries FILE` sets the owner's registry allowlist, one
-`host[:port]` per line; without it the helper allows docker.io, ghcr.io,
-gcr.io, quay.io and registry.k8s.io.
+`host[:port]` per line; it is kept as `/etc/allmyram/registries`. Without
+one the helper allows docker.io, ghcr.io, gcr.io, quay.io and
+registry.k8s.io; to return to those, `sudo rm /etc/allmyram/registries` and
+rerun `install.sh`.
 
 The script ends by printing the three units' state, the allmyram processes
 with their users (none may be root), and the runner's egress self-check: a
-line `egress self-check passed=true` and one `ok=true` line per check.
+line `egress self-check passed=true` and one `ok=true` line per check. It
+exits 0 only when the self-check passed, 1 on any failure (a failed
+self-check, one that could not run, or none within 5 minutes), and 2 after a
+first run that left the runner unconfigured.
 
 The runner's tailcat address is a secret, written once the runner first
-starts. Read it on the host and put it in the client's
-`~/.config/allmyram/client.json`:
+starts. Read it on the host:
 
 ```sh
 sudo cat /var/lib/allmyram/runner/state/tailcat-key.json.addr
 ```
+
+and put it in the client's `~/.config/allmyram/client.json` (mode 0600),
+under the runner's name, which must match its host certificate:
+
+```json
+{ "runners": { "smaug": { "address": "<the address>" } } }
+```
+
+The client's other files default to names beside `client.json`: `ca.pub`,
+`client`, `client-cert.pub` and `tailcat.json` (the fields `ca_public_key`,
+`client_key`, `client_cert` and `tailcat_key` override them).
 
 The runner and the helper log to the journal (the runner's lines include
 every egress proxy decision and each self-check result):
@@ -126,7 +143,7 @@ users.
 
 ## Hosts the spike used
 
-`remove-spike.sh` clears what the spike's scripts left (its sudo rule, nft
-tables, bridges, CNI configs, cgroup, debug wrapper and nerdctl; crictl
-stays).
-Run it once, with sudo, before the first `install.sh`.
+`remove-spike.sh` clears what the spike's scripts left (its sudo rule,
+bridges, CNI configs, cgroup, debug wrapper and nerdctl; crictl stays, and
+`egress.nft` replaces the spike's nft tables). Run it with sudo before the
+first `install.sh`; it refuses to run once allmyram is installed.
