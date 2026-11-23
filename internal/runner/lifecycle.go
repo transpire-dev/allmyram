@@ -367,9 +367,7 @@ func (r *Runner) start(ctx context.Context, rec Record, ctl *runCtl) error {
 	}
 	dir, err := r.prepareWorkspace(ctx, r.repoPath(rec.Repo), rec.Snapshot, id)
 	if err == nil {
-		if err = checkWorkdir(dir, rec.Job.WorkingDir); err != nil {
-			os.RemoveAll(dir)
-		}
+		err = checkWorkdir(dir, rec.Job.WorkingDir) // endUnstarted removes dir
 	}
 	if err != nil {
 		r.log.Error("prepare workspace", "run_id", id, "err", err)
