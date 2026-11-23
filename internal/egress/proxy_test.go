@@ -602,28 +602,40 @@ func TestServeStopsWithStalledForwardInFlight(t *testing.T) {
 	}
 }
 
-func TestOverCapRefusalClosesAtOnceWhenDrainsAreFull(t *testing.T) {
-	up := upstreamServer(t, func(w http.ResponseWriter, r *http.Request) {})
-	p := &Proxy{Resolver: resolverOf("example.test", "93.184.216.34"), MaxConnsPerClient: 1,
-		drains: make(chan struct{}, 1)}
-	p.drains <- struct{}{} // at capacity
-	h := startProxy(t, p, up)
-	connect(t, h.addr, "example.test:443")
-	c, err := net.Dial("tcp", h.addr)
-	if err != nil {
-		t.Fatal(err)
+// refuseAndClose must not linger to drain the client when the lingering
+// budget is spent. The client here sends nothing, so a drain waits out
+// drainTimeout; the FIN after the answer is no evidence either way, so the
+// test times refuseAndClose itself on the server side of a loopback pair.
+func TestRefuseAndCloseSkipsDrainWhenBudgetIsSpent(t *testing.T) {
+	timeRefusal := func(drains chan struct{}) time.Duration {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ln.Close()
+		client, err := net.Dial("tcp", ln.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer client.Close()
+		server, err := ln.Accept()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer server.Close()
+		p := &Proxy{drains: drains}
+		start := time.Now()
+		p.refuseAndClose(server, http.StatusTooManyRequests, "test")
+		return time.Since(start)
 	}
-	defer c.Close()
-	start := time.Now()
-	c.SetDeadline(time.Now().Add(3 * time.Second))
-	br := bufio.NewReader(c)
-	resp, err := http.ReadResponse(br, nil)
-	if err != nil || resp.StatusCode != 429 {
-		t.Fatalf("resp %v err %v", resp, err)
+
+	full := make(chan struct{}, 1)
+	full <- struct{}{}
+	if took := timeRefusal(full); took > 200*time.Millisecond {
+		t.Errorf("budget spent: refuseAndClose took %v", took)
 	}
-	io.Copy(io.Discard, br) // the proxy closes without waiting for the client
-	if took := time.Since(start); took > 500*time.Millisecond {
-		t.Errorf("refusal lingered %v", took)
+	if took := timeRefusal(make(chan struct{}, 1)); took < drainTimeout/2 {
+		t.Errorf("budget free: refuseAndClose took %v, expected to drain for about %v", took, drainTimeout)
 	}
 }
 
