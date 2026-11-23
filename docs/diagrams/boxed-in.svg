@@ -35,7 +35,7 @@
   <text class="t-muted" x="318" y="266" text-anchor="middle">no default route</text>
 
   <path class="ok" d="M252 147 H188" marker-end="url(#b-o)"/>
-  <text class="t-accent" x="228" y="135" text-anchor="middle">PROXY</text>
+  <text class="t-accent" x="220" y="139" text-anchor="middle">PROXY</text>
   <path class="ok" d="M106 100 V44" marker-end="url(#b-o)"/>
   <text class="t-accent" x="114" y="86">public only</text>
 
@@ -72,7 +72,7 @@
   <text class="t-muted" x="748" y="266" text-anchor="middle">reserved address pool</text>
 
   <path class="ok" d="M682 147 H618" marker-end="url(#b-o)"/>
-  <text class="t-accent" x="658" y="135" text-anchor="middle">PROXY</text>
+  <text class="t-accent" x="650" y="139" text-anchor="middle">PROXY</text>
   <path class="ok" d="M536 100 V44" marker-end="url(#b-o)"/>
   <text class="t-accent" x="544" y="86">public only</text>
 
