@@ -82,6 +82,33 @@ func TestStorePutCreatesItsDirectory(t *testing.T) {
 	}
 }
 
+// A parent directory sync that fails on the first Put is retried by the next,
+// so the new directories become durable before any Put succeeds.
+func TestStoreRetriesAFailedParentSync(t *testing.T) {
+	root := t.TempDir()
+	s := &Store{Dir: filepath.Join(root, "state", "runs")}
+	var synced []string
+	fail := true
+	s.dirSync = func(dir string) error {
+		if dir == root && fail {
+			return errors.New("injected sync failure")
+		}
+		synced = append(synced, dir)
+		return syncDir(dir)
+	}
+	if err := s.Put(Record{RunID: "r1", State: Starting}); err == nil {
+		t.Fatal("Put succeeded although its new directory's parent was not synced")
+	}
+	fail = false
+	if err := s.Put(Record{RunID: "r1", State: Starting}); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{filepath.Join(root, "state"), root, s.Dir}
+	if !slices.Equal(synced, want) {
+		t.Errorf("synced %q, want %q", synced, want)
+	}
+}
+
 func TestStoreDelete(t *testing.T) {
 	s := &Store{Dir: t.TempDir()}
 	if err := s.Put(Record{RunID: "r1", State: Starting}); err != nil {
