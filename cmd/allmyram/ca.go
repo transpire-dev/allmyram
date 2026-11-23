@@ -86,19 +86,39 @@ func runCAInit(args []string, stdout, stderr io.Writer) int {
 // directory that already exists is the owner's to keep, so one open to group or
 // others is refused instead of chmodded (it may be a shared directory such as
 // $HOME). If fill fails, a directory this call created is removed again.
+//
+// The mode is checked after the directory is made or found, right before
+// fill, so a directory someone else creates in between is checked too.
 func prepareCADir(dir string, fill func() error) error {
-	info, err := os.Stat(dir)
-	existed := err == nil
-	if existed && info.Mode().Perm()&0o077 != 0 {
-		return fmt.Errorf("%s has mode %04o; the CA directory must be 0700 (chmod it, or choose a new directory)", dir, info.Mode().Perm())
-	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
 		return err
 	}
-	if err := fill(); err != nil {
-		if !existed {
+	created := true
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		if !errors.Is(err, fs.ErrExist) {
+			return err
+		}
+		created = false
+	}
+	removeIfCreated := func() {
+		if created {
 			os.Remove(dir) // fails harmlessly if something else is in it
 		}
+	}
+	info, err := os.Stat(dir)
+	if err != nil {
+		removeIfCreated()
+		return err
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("%s is not a directory", dir)
+	}
+	if info.Mode().Perm()&0o077 != 0 {
+		removeIfCreated()
+		return fmt.Errorf("%s has mode %04o; the CA directory must be 0700 (chmod it, or choose a new directory)", dir, info.Mode().Perm())
+	}
+	if err := fill(); err != nil {
+		removeIfCreated()
 		return err
 	}
 	return nil
