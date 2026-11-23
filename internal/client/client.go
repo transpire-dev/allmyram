@@ -1,0 +1,890 @@
+// Package client is the laptop half of allmyram: it sends a working tree's
+// snapshot to a runner, submits a job, and follows its output to the end,
+// reattaching from where it left off when the connection drops.
+package client
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"syscall"
+	"time"
+
+	"github.com/tailscale/tailcat"
+	"golang.org/x/crypto/ssh"
+
+	"allmyram/internal/ca"
+	"allmyram/internal/crilog"
+	"allmyram/internal/job"
+	"allmyram/internal/runner"
+	"allmyram/internal/snapshot"
+	"allmyram/internal/transport"
+)
+
+// Exit statuses of run and attach that are not the job's own.
+const (
+	// ExitFailed is allmyram's own failure: the job's exit status is unknown
+	// or the job never ran.
+	ExitFailed = 125
+	// ExitRunnerLost means the runner restarted under the run, or could not
+	// be reached for so long that the client gave up.
+	ExitRunnerLost = 126
+	// ExitTimedOut means the runner stopped the job at its time limit, the
+	// status timeout(1) uses.
+	ExitTimedOut = 124
+	// ExitCancelled means someone cancelled the run.
+	ExitCancelled = 130
+)
+
+// Environment variables that `run` sets for `git-ssh`, which git starts.
+const (
+	RunnerEnv = "ALLMYRAM_RUNNER"
+	ConfigEnv = "ALLMYRAM_CONFIG"
+)
+
+// gitHost is the host part of the scp-like remote URL allmyram:<repo key>.
+const gitHost = "allmyram"
+
+// dialRunner opens the raw stream to a runner's SSH port. Tests swap it for
+// loopback TCP.
+var dialRunner = func(ctx context.Context, addr, tailcatKey string) (net.Conn, error) {
+	return transport.Dial(ctx, tailcat.Addr(addr), tailcatKey)
+}
+
+// RunnerEntry is one runner in client.json.
+type RunnerEntry struct {
+	// Address (address) is the runner's tailcat address. It is a secret.
+	// The runner's host certificate must name the runner as it is named here.
+	Address string `json:"address"`
+}
+
+// Config is client.json. Paths left empty default to files beside it.
+type Config struct {
+	Runners     map[string]RunnerEntry `json:"runners"`
+	CAPublicKey string                 `json:"ca_public_key,omitempty"` // default ca.pub
+	ClientKey   string                 `json:"client_key,omitempty"`    // default client
+	ClientCert  string                 `json:"client_cert,omitempty"`   // default client-cert.pub
+	TailcatKey  string                 `json:"tailcat_key,omitempty"`   // default tailcat.json
+}
+
+// DefaultConfigPath is ~/.config/allmyram/client.json.
+func DefaultConfigPath() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".config", "allmyram", "client.json"), nil
+}
+
+// Client talks to one runner.
+type Client struct {
+	name       string
+	runner     RunnerEntry
+	configPath string
+	caKey      ssh.PublicKey
+	auth       ssh.Signer
+	tailcatKey string
+
+	// Reconnecting: waits grow from retryMin to retryMax; the client gives
+	// up when it has heard nothing from the runner for giveUp.
+	retryMin, retryMax, giveUp time.Duration
+	// A connection whose keepalive goes unanswered for keepaliveTimeout is
+	// closed, so a laptop waking from sleep reconnects instead of waiting on
+	// a connection that is gone.
+	keepaliveEvery, keepaliveTimeout time.Duration
+}
+
+// Load reads the client config at path and prepares a client for the runner
+// it calls name.
+func Load(path, name string) (*Client, error) {
+	cfg, err := readConfig(path)
+	if err != nil {
+		return nil, err
+	}
+	entry, ok := cfg.Runners[name]
+	if !ok || name == "" {
+		return nil, fmt.Errorf("%s names no runner %q", path, name)
+	}
+	if entry.Address == "" {
+		return nil, fmt.Errorf("%s: runner %q has no address", path, name)
+	}
+	orDefault := defaultsBeside(path)
+	caKey, err := readPublicKey(orDefault(cfg.CAPublicKey, "ca.pub"))
+	if err != nil {
+		return nil, err
+	}
+	auth, err := loadClientIdentity(orDefault(cfg.ClientKey, "client"), orDefault(cfg.ClientCert, "client-cert.pub"), time.Now())
+	if err != nil {
+		return nil, err
+	}
+	tailcatKey := orDefault(cfg.TailcatKey, "tailcat.json")
+	if err := checkTailcatKey(tailcatKey); err != nil {
+		return nil, err
+	}
+	return &Client{
+		name: name, runner: entry, configPath: path, caKey: caKey, auth: auth,
+		tailcatKey: tailcatKey,
+		retryMin:   time.Second, retryMax: 30 * time.Second, giveUp: 10 * time.Minute,
+		keepaliveEvery: 15 * time.Second, keepaliveTimeout: 15 * time.Second,
+	}, nil
+}
+
+// readConfig reads client.json, refusing unknown fields and a file others
+// may read.
+func readConfig(path string) (Config, error) {
+	if err := checkPrivate(path, "runner addresses, which are secrets"); err != nil {
+		return Config{}, err
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return Config{}, err
+	}
+	var cfg Config
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&cfg); err != nil {
+		return Config{}, fmt.Errorf("%s: %w", path, err)
+	}
+	return cfg, nil
+}
+
+// defaultsBeside returns a function that resolves a configured path, or the
+// default name in the config file's directory when it is empty.
+func defaultsBeside(configPath string) func(p, def string) string {
+	return func(p, def string) string {
+		if p == "" {
+			return filepath.Join(filepath.Dir(configPath), def)
+		}
+		return p
+	}
+}
+
+// ClientKey returns the client's tailcat node key ("nodekey:<hex>"), for the
+// runners' allow lists, creating the identity (0600) if it doesn't exist yet.
+// It lives where the config at configPath says (tailcat_key), or in
+// tailcat.json beside it, including when the config doesn't exist yet.
+func ClientKey(configPath string) (string, error) {
+	cfg, err := readConfig(configPath)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return "", err
+	}
+	path := defaultsBeside(configPath)(cfg.TailcatKey, "tailcat.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return "", err
+	}
+	k, err := transport.ClientPublicKey(path)
+	if err != nil {
+		return "", err
+	}
+	return k.String(), nil
+}
+
+// checkPrivate refuses a secret file that others may read.
+func checkPrivate(path, what string) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if info.Mode().Perm()&0o077 != 0 {
+		return fmt.Errorf("%s has mode %04o; it holds %s, so it must be 0600 (chmod 600 it)", path, info.Mode().Perm(), what)
+	}
+	return nil
+}
+
+// checkTailcatKey requires the client's tailcat identity to exist and load.
+// transport.Dial would otherwise make a new one, which no runner's allow
+// list holds, and every connection would fail as if the runner were down.
+func checkTailcatKey(path string) error {
+	if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("the client's tailcat identity %s does not exist; run `allmyram client-key` to create it, and add the node key it prints to each runner's allowed list", path)
+	}
+	if err := checkPrivate(path, "the client's tailcat private key"); err != nil {
+		return err
+	}
+	if _, err := transport.ClientPublicKey(path); err != nil {
+		return fmt.Errorf("the client's tailcat identity: %w", err)
+	}
+	return nil
+}
+
+func readPublicKey(path string) (ssh.PublicKey, error) {
+	text, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	k, _, _, _, err := ssh.ParseAuthorizedKey(text)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return k, nil
+}
+
+// loadClientIdentity returns a signer that presents the client certificate,
+// refusing one that is not valid at now: the runner would refuse it with no
+// reason given.
+func loadClientIdentity(keyPath, certPath string, now time.Time) (ssh.Signer, error) {
+	if err := checkPrivate(keyPath, "the client's SSH private key"); err != nil {
+		return nil, err
+	}
+	keyPEM, err := os.ReadFile(keyPath)
+	if err != nil {
+		return nil, err
+	}
+	key, err := ssh.ParsePrivateKey(keyPEM)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", keyPath, err)
+	}
+	pub, err := readPublicKey(certPath)
+	if err != nil {
+		return nil, err
+	}
+	cert, ok := pub.(*ssh.Certificate)
+	if !ok || cert.CertType != ssh.UserCert {
+		return nil, fmt.Errorf("%s is not an SSH client certificate", certPath)
+	}
+	if before := time.Unix(int64(cert.ValidBefore), 0); !now.Before(before) {
+		return nil, fmt.Errorf("client certificate %s expired at %s; ask the owner to renew it with `allmyram ca sign-client`", certPath, before.Format(time.DateTime))
+	}
+	if after := time.Unix(int64(cert.ValidAfter), 0); now.Before(after) {
+		return nil, fmt.Errorf("client certificate %s is not valid until %s", certPath, after.Format(time.DateTime))
+	}
+	signer, err := ssh.NewCertSigner(cert, key)
+	if err != nil {
+		return nil, fmt.Errorf("%s does not certify %s: %w", certPath, keyPath, err)
+	}
+	return signer, nil
+}
+
+// permanentError is a failure that retrying cannot fix: the runner refused
+// the request, or the runner is not who it should be.
+type permanentError struct{ err error }
+
+func (e permanentError) Error() string { return e.err.Error() }
+func (e permanentError) Unwrap() error { return e.err }
+
+func permanent(err error) error { return permanentError{err} }
+
+func isPermanent(err error) bool {
+	var p permanentError
+	return errors.As(err, &p)
+}
+
+// networkError reports whether a handshake failed because the connection
+// did; any other handshake failure (a host certificate that doesn't check
+// out, a refused client certificate) is permanent.
+func networkError(err error) bool {
+	var opErr *net.OpError
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, net.ErrClosed) || errors.Is(err, os.ErrDeadlineExceeded) ||
+		errors.Is(err, syscall.ECONNRESET) || errors.As(err, &opErr)
+}
+
+const handshakeTimeout = 30 * time.Second
+
+// connect dials the runner and completes the SSH handshake. The runner must
+// present a host certificate from the owner's CA naming it as the config
+// does. onReply is called for each answered keepalive.
+func (c *Client) connect(ctx context.Context, onReply func()) (*ssh.Client, error) {
+	// Checked on every connect, not only at Load: Dial would quietly make a
+	// new identity if the file had gone, and that fails like a dead runner.
+	if err := checkTailcatKey(c.tailcatKey); err != nil {
+		return nil, permanent(err)
+	}
+	conn, err := dialRunner(ctx, c.runner.Address, c.tailcatKey)
+	if err != nil {
+		return nil, fmt.Errorf("could not reach runner %q: %w", c.name, err)
+	}
+	checker := &ssh.CertChecker{
+		IsHostAuthority: func(auth ssh.PublicKey, _ string) bool {
+			return bytes.Equal(auth.Marshal(), c.caKey.Marshal())
+		},
+	}
+	var hostErr error
+	cfg := &ssh.ClientConfig{
+		User: ca.ClientPrincipal,
+		Auth: []ssh.AuthMethod{ssh.PublicKeys(c.auth)},
+		HostKeyCallback: func(addr string, remote net.Addr, key ssh.PublicKey) error {
+			hostErr = checker.CheckHostKey(addr, remote, key)
+			// Older x/crypto releases took a certificate with no principals
+			// as valid for every host; require this runner's name explicitly
+			// so the check doesn't depend on the library version.
+			if cert, ok := key.(*ssh.Certificate); hostErr == nil && (!ok || !slices.Contains(cert.ValidPrincipals, c.name)) {
+				hostErr = fmt.Errorf("host certificate does not name %q", c.name)
+			}
+			return hostErr
+		},
+	}
+	conn.SetDeadline(time.Now().Add(handshakeTimeout))
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	// CheckHostKey takes the principal from the host part of this address.
+	sc, chans, reqs, err := ssh.NewClientConn(conn, net.JoinHostPort(c.name, "22"), cfg)
+	stop()
+	if err == nil && ctx.Err() != nil {
+		sc.Close()
+		err = ctx.Err()
+	}
+	if err != nil {
+		conn.Close()
+		if hostErr != nil {
+			return nil, permanent(fmt.Errorf("runner %q failed its host check (its certificate must come from the owner's CA and name %q): %w", c.name, c.name, hostErr))
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if networkError(err) {
+			return nil, fmt.Errorf("lost the connection to runner %q during the handshake: %w", c.name, err)
+		}
+		return nil, permanent(fmt.Errorf("runner %q refused the connection: %w", c.name, err))
+	}
+	conn.SetDeadline(time.Time{})
+	client := ssh.NewClient(sc, chans, reqs)
+	go c.keepalive(client, onReply)
+	return client, nil
+}
+
+// keepalive closes client if the runner stops answering.
+func (c *Client) keepalive(client *ssh.Client, onReply func()) {
+	done := make(chan struct{})
+	go func() {
+		client.Wait()
+		close(done)
+	}()
+	tick := time.NewTicker(c.keepaliveEvery)
+	defer tick.Stop()
+	for {
+		select {
+		case <-done:
+			return
+		case <-tick.C:
+		}
+		reply := make(chan error, 1)
+		go func() {
+			_, _, err := client.SendRequest("keepalive@openssh.com", true, nil)
+			reply <- err
+		}()
+		timeout := time.NewTimer(c.keepaliveTimeout)
+		select {
+		case err := <-reply:
+			timeout.Stop()
+			if err != nil {
+				client.Close()
+				return
+			}
+			if onReply != nil {
+				onReply()
+			}
+		case <-timeout.C:
+			client.Close()
+			return
+		case <-done:
+			timeout.Stop()
+			return
+		}
+	}
+}
+
+// call runs command on the runner once and returns its stdout. A non-zero
+// exit is the runner refusing, and the error carries what it said.
+func (c *Client) call(ctx context.Context, command string, stdin io.Reader) ([]byte, error) {
+	client, err := c.connect(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer client.Close()
+	stop := context.AfterFunc(ctx, func() { client.Close() })
+	defer stop()
+	sess, err := client.NewSession()
+	if err != nil {
+		return nil, fmt.Errorf("lost the connection to runner %q: %w", c.name, err)
+	}
+	defer sess.Close()
+	var stdout, stderr bytes.Buffer
+	sess.Stdin, sess.Stdout, sess.Stderr = stdin, &stdout, &limitedBuffer{buf: &stderr, max: 64 << 10}
+	if err := sess.Run(command); err != nil {
+		return nil, sessionError(c.name, err, stderr.String())
+	}
+	return stdout.Bytes(), nil
+}
+
+// refusalError is the runner ending a command with a non-zero exit. It
+// usually means no, but a runner shutting down also ends commands that way,
+// so retry treats a refusal as final only when a fresh connection repeats it.
+type refusalError struct{ err error }
+
+func (e refusalError) Error() string { return e.err.Error() }
+func (e refusalError) Unwrap() error { return e.err }
+
+// sessionError turns a failed command into a refusal when the runner
+// answered, and into a retryable error when the connection broke.
+func sessionError(runnerName string, err error, stderr string) error {
+	var exit *ssh.ExitError
+	if errors.As(err, &exit) {
+		msg := strings.TrimSpace(stderr)
+		if msg == "" {
+			msg = fmt.Sprintf("exit status %d", exit.ExitStatus())
+		}
+		return refusalError{fmt.Errorf("runner %q: %s", runnerName, msg)}
+	}
+	return fmt.Errorf("lost the connection to runner %q: %w", runnerName, err)
+}
+
+// limitedBuffer keeps the first max bytes written to it and drops the rest.
+type limitedBuffer struct {
+	buf *bytes.Buffer
+	max int
+}
+
+func (l *limitedBuffer) Write(p []byte) (int, error) {
+	if room := l.max - l.buf.Len(); room > 0 {
+		l.buf.Write(p[:min(room, len(p))])
+	}
+	return len(p), nil
+}
+
+// Status writes the run's state, as the runner reports it in JSON, to stdout.
+func (c *Client) Status(ctx context.Context, runID string, stdout io.Writer) error {
+	out, err := c.call(ctx, "status "+runID, nil)
+	if err != nil {
+		return err
+	}
+	_, err = stdout.Write(out)
+	return err
+}
+
+// Cancel stops the run.
+func (c *Client) Cancel(ctx context.Context, runID string) error {
+	_, err := c.call(ctx, "cancel "+runID, nil)
+	return err
+}
+
+// RunRequest is one `allmyram run`.
+type RunRequest struct {
+	Dir  string  // inside the git working tree to snapshot
+	Job  job.Job // the job to run on the snapshot
+	Self string  // the allmyram executable, which git runs as its ssh
+}
+
+// Run snapshots the working tree, sends it to the runner, runs the job and
+// follows its output, returning the exit status for `allmyram run`: the
+// job's own, or one of the Exit constants with the reason on stderr.
+func (c *Client) Run(ctx context.Context, req RunRequest, stdout, stderr io.Writer) int {
+	fail := func(err error) int {
+		fmt.Fprintf(stderr, "allmyram run: %v\n", err)
+		return ExitFailed
+	}
+	if err := req.Job.Validate(); err != nil {
+		return fail(err)
+	}
+	sha, err := snapshot.Take(ctx, req.Dir, "allmyram run")
+	if err != nil {
+		return fail(fmt.Errorf("snapshot the working tree: %w", err))
+	}
+	repo, err := snapshot.RepoKey(ctx, req.Dir)
+	if err != nil {
+		return fail(err)
+	}
+	lfs, err := snapshot.LFSPaths(ctx, req.Dir, sha)
+	if err != nil {
+		return fail(fmt.Errorf("check the snapshot for Git LFS paths: %w", err))
+	}
+	if len(lfs) > 0 {
+		return fail(fmt.Errorf("the working tree has Git LFS paths, which runners cannot fetch: %s", strings.Join(lfs, ", ")))
+	}
+	if err := c.sendSnapshot(ctx, req.Dir, req.Self, repo, sha); err != nil {
+		return fail(err)
+	}
+
+	submit, err := json.Marshal(runner.SubmitRequest{Job: req.Job, Repo: repo, Snapshot: sha, IdempotencyKey: newIdempotencyKey()})
+	if err != nil {
+		return fail(err)
+	}
+	f := &follower{c: c, stdout: stdout, stderr: stderr, offsets: map[string]int64{}}
+	var runID string
+	err = f.retry(ctx, func() error {
+		// The same idempotency key every time: a submit whose reply was lost
+		// returns the run it started rather than starting another.
+		out, err := c.call(ctx, "submit", bytes.NewReader(submit))
+		if err != nil {
+			return err
+		}
+		var reply struct {
+			RunID string `json:"run_id"`
+		}
+		if err := json.Unmarshal(out, &reply); err != nil || reply.RunID == "" {
+			return permanent(fmt.Errorf("runner %q sent an unreadable submit reply %q", c.name, out))
+		}
+		runID = reply.RunID
+		f.heardNow()
+		return nil
+	})
+	if err != nil {
+		return f.failed(err)
+	}
+	f.runID = runID
+	return f.follow(ctx)
+}
+
+// Attach follows a run's output from its start and returns as Run does.
+func (c *Client) Attach(ctx context.Context, runID string, stdout, stderr io.Writer) int {
+	f := &follower{c: c, runID: runID, stdout: stdout, stderr: stderr, offsets: map[string]int64{}, lastHeard: time.Now()}
+	return f.follow(ctx)
+}
+
+// sendSnapshot pushes commit sha to the runner's repo for repo key, at
+// refs/allmyram/<sha>. It uses git send-pack, which runs none of the client
+// repo's hooks, with this executable as git's ssh.
+func (c *Client) sendSnapshot(ctx context.Context, dir, self, repo, sha string) error {
+	// --no-signed: the runner does not accept signed pushes. send-pack does
+	// not read push.gpgSign today (git push does), so this guards against a
+	// git release that starts to, which would fail every run.
+	cmd := exec.CommandContext(ctx, "git", "send-pack", "--no-signed", gitHost+":"+repo, sha+":refs/allmyram/"+sha)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(),
+		"GIT_SSH_COMMAND="+shellQuote(self)+" git-ssh",
+		// simple: git passes only "HOST COMMAND", no OpenSSH options.
+		"GIT_SSH_VARIANT=simple",
+		RunnerEnv+"="+c.name,
+		ConfigEnv+"="+c.configPath,
+	)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("sending the snapshot to runner %q was interrupted (%w), so nothing was submitted; rerun to try again. git said:\n%s", c.name, err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+// shellQuote quotes s for sh, which runs GIT_SSH_COMMAND.
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+func newIdempotencyKey() string {
+	b := make([]byte, 16)
+	rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+// follower prints one run's output and keeps track of how much of each
+// stream it has printed, so a reattach resumes exactly there.
+type follower struct {
+	c       *Client
+	runID   string
+	stdout  io.Writer
+	stderr  io.Writer
+	offsets map[string]int64
+
+	lastHeard     time.Time    // the last output or reply from the runner
+	keepaliveSeen atomic.Int64 // unix nanos of the last answered keepalive
+	// inOutage is set from a failed attempt until the runner is heard from
+	// again; lastLost is lastHeard as the latest outage began.
+	inOutage bool
+	lastLost time.Time
+}
+
+// heardNow records hearing from the runner, which ends any outage.
+func (f *follower) heardNow() {
+	f.lastHeard, f.inOutage = time.Now(), false
+}
+
+// heardKeepalive counts an answered keepalive as hearing from the runner.
+func (f *follower) heardKeepalive() {
+	if t := time.Unix(0, f.keepaliveSeen.Load()); t.After(f.lastHeard) {
+		f.lastHeard = t
+	}
+}
+
+// retry runs attempt until it succeeds or fails permanently, waiting between
+// attempts with growing delays, and gives up when the runner has been silent
+// for the client's giveUp. A refusal is final when the next attempt, on a
+// fresh connection, is refused too.
+func (f *follower) retry(ctx context.Context, attempt func() error) error {
+	delay := f.c.retryMin
+	refusedBefore := false
+	for {
+		err := attempt()
+		if err == nil || isPermanent(err) || ctx.Err() != nil {
+			return err
+		}
+		var refused refusalError
+		if errors.As(err, &refused) {
+			if refusedBefore {
+				return permanent(err)
+			}
+			refusedBefore = true
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(f.c.retryMin):
+			}
+			continue
+		}
+		refusedBefore = false
+		if f.lastHeard.IsZero() {
+			f.lastHeard = time.Now() // nothing heard yet: count from the first failure
+		}
+		f.heardKeepalive()
+		if time.Since(f.lastHeard) >= f.c.giveUp {
+			return gaveUpError{err}
+		}
+		if !f.inOutage {
+			f.inOutage, f.lastLost, delay = true, f.lastHeard, f.c.retryMin
+			fmt.Fprintf(f.stderr, "allmyram: %v; reconnecting\n", err)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(delay):
+		}
+		delay = min(2*delay, f.c.retryMax)
+	}
+}
+
+// gaveUpError is retry giving up on an unreachable runner.
+type gaveUpError struct{ err error }
+
+func (e gaveUpError) Error() string { return e.err.Error() }
+
+// failed reports an error that ended Run or Attach and returns the exit status.
+func (f *follower) failed(err error) int {
+	var gave gaveUpError
+	switch {
+	case errors.As(err, &gave):
+		heard := f.lastHeard.Format(time.DateTime + " MST")
+		if f.runID == "" {
+			fmt.Fprintf(f.stderr, "allmyram: gave up on runner %q after %v without contact (last heard from it at %s; %v); the job may or may not have been submitted\n",
+				f.c.name, f.c.giveUp, heard, gave.err)
+		} else {
+			fmt.Fprintf(f.stderr, "allmyram: gave up on runner %q after %v without contact (last heard from it at %s; %v); run %s may still be running there. Reattach with: allmyram attach --runner %s %s\n",
+				f.c.name, f.c.giveUp, heard, gave.err, f.runID, f.c.name, f.runID)
+		}
+		return ExitRunnerLost
+	default:
+		fmt.Fprintf(f.stderr, "allmyram: %v\n", err)
+		return ExitFailed
+	}
+}
+
+// finalLine is attach's last line.
+type finalLine struct {
+	State           runner.State `json:"state"`
+	ExitCode        int          `json:"exit_code"`
+	Reason          string       `json:"reason"`
+	OutputTruncated bool         `json:"output_truncated"`
+}
+
+// follow attaches to the run, reattaching after disconnects, until the run
+// ends, and returns the exit status.
+func (f *follower) follow(ctx context.Context) int {
+	var final finalLine
+	err := f.retry(ctx, func() error {
+		fl, err := f.attachOnce(ctx)
+		if err == nil {
+			final = fl
+		}
+		return err
+	})
+	if err == nil {
+		// The run's end arrived, even if a signal came in after it.
+		return f.conclude(final)
+	}
+	if ctx.Err() != nil {
+		fmt.Fprintf(f.stderr, "allmyram: stopped following run %s; it keeps running on runner %q. Reattach with: allmyram attach --runner %s %s (or stop it with allmyram cancel)\n",
+			f.runID, f.c.name, f.c.name, f.runID)
+		return ExitFailed
+	}
+	return f.failed(err)
+}
+
+// attachOnce attaches from the current offsets and prints frames until the
+// final line or a disconnect.
+func (f *follower) attachOnce(ctx context.Context) (finalLine, error) {
+	client, err := f.c.connect(ctx, func() { f.keepaliveSeen.Store(time.Now().UnixNano()) })
+	if err != nil {
+		return finalLine{}, err
+	}
+	defer client.Close()
+	stop := context.AfterFunc(ctx, func() { client.Close() })
+	defer stop()
+	sess, err := client.NewSession()
+	if err != nil {
+		return finalLine{}, fmt.Errorf("lost the connection to runner %q: %w", f.c.name, err)
+	}
+	defer sess.Close()
+	out, err := sess.StdoutPipe()
+	if err != nil {
+		return finalLine{}, err
+	}
+	var stderr bytes.Buffer
+	sess.Stderr = &limitedBuffer{buf: &stderr, max: 64 << 10}
+	command := fmt.Sprintf("attach %s %d %d", f.runID, f.offsets["stdout"], f.offsets["stderr"])
+	if err := sess.Start(command); err != nil {
+		return finalLine{}, fmt.Errorf("lost the connection to runner %q: %w", f.c.name, err)
+	}
+
+	dec := json.NewDecoder(bufio.NewReader(out))
+	for {
+		var line struct {
+			crilog.Frame
+			finalLine
+		}
+		err := dec.Decode(&line)
+		if err != nil {
+			if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || isNetClosed(err) {
+				// The stream ended without a final line: the runner refused,
+				// or the connection broke.
+				werr := sess.Wait()
+				if werr == nil {
+					return finalLine{}, permanent(fmt.Errorf("runner %q ended attach without the run's final status", f.c.name))
+				}
+				return finalLine{}, sessionError(f.c.name, werr, stderr.String())
+			}
+			return finalLine{}, permanent(fmt.Errorf("runner %q sent unreadable output: %w", f.c.name, err))
+		}
+		f.heardNow()
+		switch {
+		case line.Stream != "":
+			if err := f.print(line.Frame); err != nil {
+				return finalLine{}, permanent(err)
+			}
+		case line.State != "":
+			return line.finalLine, nil
+		default:
+			return finalLine{}, permanent(fmt.Errorf("runner %q sent an unrecognised line", f.c.name))
+		}
+	}
+}
+
+func isNetClosed(err error) bool {
+	return errors.Is(err, net.ErrClosed) || errors.Is(err, fs.ErrClosed)
+}
+
+// print writes the part of frame not printed yet to its local stream.
+func (f *follower) print(frame crilog.Frame) error {
+	var w io.Writer
+	switch frame.Stream {
+	case "stdout":
+		w = f.stdout
+	case "stderr":
+		w = f.stderr
+	default:
+		return fmt.Errorf("runner %q sent output for unknown stream %q", f.c.name, frame.Stream)
+	}
+	have := f.offsets[frame.Stream]
+	end := frame.Offset + int64(len(frame.Data))
+	if frame.Offset > have {
+		return fmt.Errorf("runner %q skipped %s bytes %d to %d of run %s", f.c.name, frame.Stream, have, frame.Offset, f.runID)
+	}
+	if end <= have {
+		return nil // already printed before a reattach
+	}
+	n, err := w.Write(frame.Data[have-frame.Offset:])
+	f.offsets[frame.Stream] = have + int64(n)
+	if err != nil {
+		return fmt.Errorf("write the run's %s: %w", frame.Stream, err)
+	}
+	return nil
+}
+
+// conclude reports how the run ended and returns the exit status.
+func (f *follower) conclude(final finalLine) int {
+	if final.OutputTruncated {
+		fmt.Fprintf(f.stderr, "allmyram: warning: run %s's output ended mid-line; that unfinished last line was not delivered\n", f.runID)
+	}
+	ownExit := final.State == runner.Exited && (final.Reason == "Completed" || final.Reason == "Error" || final.Reason == "OOMKilled")
+	switch {
+	case ownExit && final.ExitCode >= 0 && final.ExitCode <= 255:
+		if final.Reason == "OOMKilled" {
+			fmt.Fprintf(f.stderr, "allmyram: run %s was killed for running out of memory\n", f.runID)
+		}
+		return final.ExitCode
+	case ownExit:
+		fmt.Fprintf(f.stderr, "allmyram: run %s exited with status %d, which is out of range for an exit status\n", f.runID, final.ExitCode)
+		return ExitFailed
+	case final.Reason == "RunnerRestarted":
+		heard := f.lastHeard
+		if !f.lastLost.IsZero() {
+			heard = f.lastLost
+		}
+		fmt.Fprintf(f.stderr, "allmyram: runner %q restarted and stopped run %s; last heard from it at %s\n",
+			f.c.name, f.runID, heard.Format(time.DateTime+" MST"))
+		return ExitRunnerLost
+	case final.Reason == "TimedOut":
+		fmt.Fprintf(f.stderr, "allmyram: run %s was stopped at its time limit\n", f.runID)
+		return ExitTimedOut
+	case final.Reason == "Cancelled":
+		fmt.Fprintf(f.stderr, "allmyram: run %s was cancelled\n", f.runID)
+		return ExitCancelled
+	case final.Reason == "StartFailed":
+		fmt.Fprintf(f.stderr, "allmyram: run %s failed to start on runner %q (details in the runner's log)\n", f.runID, f.c.name)
+	default:
+		fmt.Fprintf(f.stderr, "allmyram: run %s ended %s (%s) without an exit status of its own\n", f.runID, final.State, final.Reason)
+	}
+	return ExitFailed
+}
+
+// GitSSH is git's ssh for `allmyram run`: git runs it as
+// "allmyram git-ssh allmyram <command>", and it runs the command on the
+// runner named by ALLMYRAM_RUNNER (from the config in ALLMYRAM_CONFIG, or the
+// default), piping stdin and stdout. It returns the command's exit status,
+// or 255 when it could not run it, as ssh does.
+func GitSSH(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	fail := func(err error) int {
+		fmt.Fprintf(stderr, "allmyram git-ssh: %v\n", err)
+		return 255
+	}
+	if len(args) < 2 {
+		return fail(errors.New("usage: allmyram git-ssh HOST COMMAND... (git runs this; see allmyram run)"))
+	}
+	if args[0] != gitHost {
+		return fail(fmt.Errorf("host must be %q, got %q", gitHost, args[0]))
+	}
+	name := os.Getenv(RunnerEnv)
+	if name == "" {
+		return fail(fmt.Errorf("%s is not set; allmyram run sets it", RunnerEnv))
+	}
+	path := os.Getenv(ConfigEnv)
+	if path == "" {
+		var err error
+		if path, err = DefaultConfigPath(); err != nil {
+			return fail(err)
+		}
+	}
+	c, err := Load(path, name)
+	if err != nil {
+		return fail(err)
+	}
+	ctx := context.Background()
+	client, err := c.connect(ctx, nil)
+	if err != nil {
+		return fail(err)
+	}
+	defer client.Close()
+	sess, err := client.NewSession()
+	if err != nil {
+		return fail(err)
+	}
+	defer sess.Close()
+	sess.Stdin, sess.Stdout, sess.Stderr = stdin, stdout, stderr
+	if err := sess.Run(strings.Join(args[1:], " ")); err != nil {
+		var exit *ssh.ExitError
+		if errors.As(err, &exit) {
+			return exit.ExitStatus()
+		}
+		return fail(err)
+	}
+	return 0
+}

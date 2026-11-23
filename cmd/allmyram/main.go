@@ -11,9 +11,15 @@ import (
 const usage = `usage: allmyram <command> [flags]
 
 commands:
-  ca       create the root CA and sign client and runner host certificates
-  keygen   generate an ed25519 SSH key pair
-  runner   run the runner service on a host that lends its idle time
+  run         run a command on a runner against a snapshot of this working tree
+  attach      follow a run's output until it ends
+  status      print a run's state
+  cancel      stop a run
+  client-key  print this client's tailcat node key, creating it the first time
+  ca          create the root CA and sign client and runner host certificates
+  keygen      generate an ed25519 SSH key pair
+  runner      run the runner service on a host that lends its idle time
+  git-ssh     git's ssh during run (not for direct use)
 
 Run "allmyram <command> -h" for details.
 `
@@ -23,13 +29,28 @@ func main() {
 }
 
 // run dispatches one allmyram invocation and returns its exit status:
-// 0 success, 1 operation failed, 2 usage error.
+// 0 success, 1 operation failed, 2 usage error. run and attach instead exit
+// with the job's status, or one of client's Exit statuses (124, 125, 126,
+// 130); git-ssh exits with the remote command's status, or
+// 255, as ssh does.
 func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
 		fmt.Fprint(stderr, usage)
 		return 2
 	}
 	switch args[0] {
+	case "run":
+		return runRun(args[1:], stdout, stderr)
+	case "attach":
+		return runAttach(args[1:], stdout, stderr)
+	case "status":
+		return runStatus(args[1:], stdout, stderr)
+	case "cancel":
+		return runCancel(args[1:], stdout, stderr)
+	case "client-key":
+		return runClientKey(args[1:], stdout, stderr)
+	case "git-ssh":
+		return runGitSSH(args[1:], os.Stdin, stdout, stderr)
 	case "ca":
 		return runCA(args[1:], stdout, stderr)
 	case "keygen":
