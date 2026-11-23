@@ -217,6 +217,19 @@ func (r *Runner) ensureRepo(ctx context.Context, key string) (string, error) {
 		os.RemoveAll(tmp)
 		return "", err
 	}
+	// Pushed objects are checked before they are accepted, so a malformed
+	// tree (duplicate names: a symlink and a directory both called x) is
+	// refused at the door. untar refuses such trees too.
+	for _, kv := range [][2]string{
+		{"receive.fsckObjects", "true"},
+		{"transfer.fsckObjects", "true"},
+		{"receive.maxInputSize", strconv.FormatInt(r.cfg.MaxPushBytes, 10)},
+	} {
+		if _, err := runGit(ctx, "--git-dir="+tmp, "config", kv[0], kv[1]); err != nil {
+			os.RemoveAll(tmp)
+			return "", err
+		}
+	}
 	if err := os.Rename(tmp, path); err != nil {
 		os.RemoveAll(tmp)
 		return "", err
