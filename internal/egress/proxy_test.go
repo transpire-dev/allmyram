@@ -601,3 +601,93 @@ func TestServeStopsWithStalledForwardInFlight(t *testing.T) {
 		t.Errorf("Serve took %v to return", took)
 	}
 }
+
+func TestOverCapRefusalClosesAtOnceWhenDrainsAreFull(t *testing.T) {
+	up := upstreamServer(t, func(w http.ResponseWriter, r *http.Request) {})
+	p := &Proxy{Resolver: resolverOf("example.test", "93.184.216.34"), MaxConnsPerClient: 1,
+		drains: make(chan struct{}, 1)}
+	p.drains <- struct{}{} // at capacity
+	h := startProxy(t, p, up)
+	connect(t, h.addr, "example.test:443")
+	c, err := net.Dial("tcp", h.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	start := time.Now()
+	c.SetDeadline(time.Now().Add(3 * time.Second))
+	br := bufio.NewReader(c)
+	resp, err := http.ReadResponse(br, nil)
+	if err != nil || resp.StatusCode != 429 {
+		t.Fatalf("resp %v err %v", resp, err)
+	}
+	io.Copy(io.Discard, br) // the proxy closes without waiting for the client
+	if took := time.Since(start); took > 500*time.Millisecond {
+		t.Errorf("refusal lingered %v", took)
+	}
+}
+
+func TestDefaultMaxConnsPerClient(t *testing.T) {
+	up := upstreamServer(t, func(w http.ResponseWriter, r *http.Request) {})
+	h := startProxy(t, &Proxy{Resolver: resolverOf("example.test", "93.184.216.34")}, up)
+	for i := 0; i < defaultMaxConns; i++ {
+		if _, resp := connect(t, h.addr, "example.test:443"); resp.StatusCode != 200 {
+			t.Fatalf("tunnel %d: status %d", i, resp.StatusCode)
+		}
+	}
+	if _, resp := connect(t, h.addr, "example.test:443"); resp.StatusCode != 429 {
+		t.Errorf("tunnel past the default cap: status %d", resp.StatusCode)
+	}
+}
+
+type tempError struct{}
+
+func (tempError) Error() string   { return "accept: too many open files" }
+func (tempError) Temporary() bool { return true }
+
+// flakyListener fails its first accepts with a temporary error.
+type flakyListener struct {
+	net.Listener
+	mu    sync.Mutex
+	fails int
+}
+
+func (l *flakyListener) Accept() (net.Conn, error) {
+	l.mu.Lock()
+	if l.fails > 0 {
+		l.fails--
+		l.mu.Unlock()
+		return nil, tempError{}
+	}
+	l.mu.Unlock()
+	return l.Listener.Accept()
+}
+
+func TestServeSurvivesTemporaryAcceptErrors(t *testing.T) {
+	up := upstreamServer(t, func(w http.ResponseWriter, r *http.Request) {})
+	p := &Proxy{Resolver: resolverOf("example.test", "93.184.216.34")}
+	p.Dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, "tcp", up)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- p.serve(ctx, &flakyListener{Listener: ln, fails: 3}) }()
+	_, resp := connect(t, ln.Addr().String(), "example.test:443")
+	if resp.StatusCode != 200 {
+		t.Errorf("status %d", resp.StatusCode)
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Errorf("serve: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Error("serve did not stop")
+	}
+}

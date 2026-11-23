@@ -18,12 +18,16 @@ import (
 )
 
 const (
-	requestHeadTimeout = 10 * time.Second
-	dialTimeout        = 10 * time.Second
-	defaultIdleTimeout = 5 * time.Minute
-	maxHeadBytes       = 64 << 10 // as net/http's default MaxHeaderBytes
-	drainTimeout       = time.Second
-	maxDrainBytes      = 64 << 10
+	requestHeadTimeout   = 10 * time.Second
+	dialTimeout          = 10 * time.Second
+	defaultIdleTimeout   = 5 * time.Minute
+	defaultMaxConns      = 64
+	maxLingeringRefusals = 128
+	acceptBackoffMin     = 5 * time.Millisecond
+	acceptBackoffMax     = time.Second
+	maxHeadBytes         = 64 << 10 // as net/http's default MaxHeaderBytes
+	drainTimeout         = time.Second
+	maxDrainBytes        = 64 << 10
 )
 
 // Resolver looks up a host's addresses. *net.Resolver satisfies it.
@@ -48,7 +52,7 @@ type Proxy struct {
 	// logs an empty run_id.
 	RunIDFor func(client netip.Addr) string
 	// MaxConnsPerClient bounds concurrent connections from one client
-	// address; further ones get 429. Zero means no bound.
+	// address; further ones get 429. Zero means 64.
 	MaxConnsPerClient int
 	// IdleTimeout closes a tunnel with no traffic in either direction. Zero
 	// means five minutes.
@@ -56,6 +60,9 @@ type Proxy struct {
 
 	mu    sync.Mutex // guards conns and the Log writes
 	conns map[netip.Addr]int
+	// drains bounds the refusals that linger to drain the client's request.
+	// Refusals beyond it are answered and closed at once.
+	drains chan struct{}
 }
 
 // Serve listens on p.Listen and serves until ctx is cancelled, which returns
@@ -75,15 +82,36 @@ func (p *Proxy) serve(ctx context.Context, ln net.Listener) error {
 	var wg sync.WaitGroup
 	stop := context.AfterFunc(ctx, func() { ln.Close() })
 	defer stop()
+	if p.drains == nil {
+		p.drains = make(chan struct{}, maxLingeringRefusals)
+	}
+	var backoff time.Duration
 	for {
 		c, err := ln.Accept()
 		if err != nil {
+			// Running out of file descriptors or a connection aborted before
+			// accept must not take the proxy down for every job: back off and
+			// retry, as net/http does.
+			var te interface{ Temporary() bool }
+			if ctx.Err() == nil && errors.As(err, &te) && te.Temporary() {
+				if backoff == 0 {
+					backoff = acceptBackoffMin
+				} else if backoff *= 2; backoff > acceptBackoffMax {
+					backoff = acceptBackoffMax
+				}
+				select {
+				case <-time.After(backoff):
+					continue
+				case <-ctx.Done():
+				}
+			}
 			wg.Wait()
 			if ctx.Err() != nil {
 				return nil
 			}
 			return err
 		}
+		backoff = 0
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -331,7 +359,11 @@ func (p *Proxy) acquire(client netip.Addr) bool {
 	if p.conns == nil {
 		p.conns = map[netip.Addr]int{}
 	}
-	if p.MaxConnsPerClient > 0 && p.conns[client] >= p.MaxConnsPerClient {
+	limit := p.MaxConnsPerClient
+	if limit <= 0 {
+		limit = defaultMaxConns
+	}
+	if p.conns[client] >= limit {
 		return false
 	}
 	p.conns[client]++
@@ -359,10 +391,17 @@ func (p *Proxy) refuseOverCap(c net.Conn, client netip.Addr) {
 
 // refuseAndClose answers, then reads and discards a bounded amount of what
 // the client is still sending, so closing does not reset the connection
-// before the client has read the answer.
+// before the client has read the answer. Only maxLingeringRefusals may do
+// that at once; the rest are closed straight after the answer.
 func (p *Proxy) refuseAndClose(c net.Conn, status int, reason string) {
 	p.respond(c, status, reason)
 	closeWrite(c)
+	select {
+	case p.drains <- struct{}{}:
+		defer func() { <-p.drains }()
+	default:
+		return // too many lingering already; the caller closes
+	}
 	c.SetReadDeadline(time.Now().Add(drainTimeout))
 	io.CopyN(io.Discard, c, maxDrainBytes)
 }
