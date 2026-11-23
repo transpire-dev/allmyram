@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"fmt"
 	"io"
 	"log"
 	"net"
@@ -181,5 +182,15 @@ func TestAddressNeverLoggedInFull(t *testing.T) {
 	}
 	if logged.Len() == 0 {
 		t.Error("expected Listen to log something, so this test can see logging")
+	}
+
+	// The region pinned in the key file is the one Listen reported choosing.
+	sk, err := loadServerKey(keyFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := fmt.Sprintf("tailcat DERP region %d (%s) chosen", sk.Region.RegionID, sk.Region.RegionName)
+	if !strings.Contains(logged.String(), want) {
+		t.Errorf("log lacks %q:\n%s", want, logged.String())
 	}
 }

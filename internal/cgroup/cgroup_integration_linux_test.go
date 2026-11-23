@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 
@@ -70,11 +71,13 @@ func TestRemoveBusyCgroup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = os.Remove(path) })
 	child := filepath.Join(path, "child")
 	if err := os.Mkdir(child, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = os.Remove(child); _ = os.Remove(path) })
+	// Cleanups run last-first, so the child goes before its parent.
+	t.Cleanup(func() { _ = os.Remove(child) })
 
 	if err := Remove(path); !errors.Is(err, syscall.EBUSY) {
 		t.Fatalf("Remove of a cgroup with a child = %v, want EBUSY", err)
@@ -105,8 +108,13 @@ func TestCreateRemovesCgroupWhenLimitWriteFails(t *testing.T) {
 	requireDelegatedRoot(t)
 	id := newRunID(t)
 	// memory.max does not accept a negative number.
-	if _, err := Create(delegatedRoot, id, job.Limits{MemoryBytes: -5, CPUMillis: 1000, Pids: 64}); err == nil {
+	_, err := Create(delegatedRoot, id, job.Limits{MemoryBytes: -5, CPUMillis: 1000, Pids: 64})
+	if err == nil {
 		t.Fatal("Create accepted an invalid memory limit")
+	}
+	// Any earlier failure would leave nothing to clean up, proving nothing.
+	if !strings.Contains(err.Error(), "memory.max") {
+		t.Fatalf("Create failed before writing memory.max: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(delegatedRoot, id)); !os.IsNotExist(err) {
 		t.Errorf("failed Create left its cgroup behind: %v", err)

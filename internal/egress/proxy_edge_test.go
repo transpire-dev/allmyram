@@ -142,10 +142,15 @@ func (f writerFunc) Write(b []byte) (int, error) { return f(b) }
 // A slow log sink must not hold up the per-client connection accounting.
 func TestSlowLogDoesNotBlockAdmission(t *testing.T) {
 	release := make(chan struct{})
-	p := &Proxy{Log: writerFunc(func(b []byte) (int, error) { <-release; return len(b), nil })}
+	writing := make(chan struct{})
+	p := &Proxy{Log: writerFunc(func(b []byte) (int, error) {
+		close(writing)
+		<-release
+		return len(b), nil
+	})}
 	defer close(release)
 	go p.logDecision(&request{}, "deny", "test")
-	time.Sleep(50 * time.Millisecond) // let it enter the blocked Write
+	<-writing // the log write now holds whatever lock it takes
 	done := make(chan struct{})
 	go func() {
 		p.acquire(netip.MustParseAddr("10.78.0.2"))

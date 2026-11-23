@@ -385,6 +385,22 @@ func TestTakeIgnoresAmbientGitEnvironment(t *testing.T) {
 	}
 }
 
+// Take finds the repo's index through git, which honours GIT_INDEX_FILE, so
+// an ambient one pointing somewhere unusable must not reach it.
+func TestTakeIgnoresAmbientIndexFile(t *testing.T) {
+	repo := newRepo(t)
+	writeFile(t, repo, "untracked.txt", "new\n")
+	t.Setenv("GIT_INDEX_FILE", t.TempDir()) // a directory, not an index
+
+	sha, err := Take(context.Background(), repo, "snap")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if files := runGit(t, repo, "ls-tree", "-r", "--name-only", sha); !strings.Contains(files, "untracked.txt") {
+		t.Errorf("snapshot lacks the untracked file; files:\n%s", files)
+	}
+}
+
 // A failed Take must not leave its throwaway index directory behind.
 func TestTakeRemovesTempDirOnError(t *testing.T) {
 	repo := newRepo(t)
