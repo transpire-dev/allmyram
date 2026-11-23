@@ -7,6 +7,9 @@ plane and no cluster to operate: allmyram is a thin layer over tailcat, and
 every machine joins your hoard with a certificate from one root key on your
 laptop.
 
+[How allmyram runs](explanation/how-allmyram-runs.md) follows one job from
+your laptop to a sandbox and back, in four drawings.
+
 ## Design records
 
 - [Design](superpowers/specs/2026-11-22-allmyram-design.md): where jobs run,
