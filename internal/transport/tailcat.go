@@ -15,6 +15,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync/atomic"
 
@@ -45,15 +46,40 @@ type clientKeyFile struct {
 	Private key.NodePrivate
 }
 
-// redactingLogf returns a log function for tailcat that shortens the address
-// held in *secret (once known) wherever it appears.
+// verboseLine matches tailscale's verbose-log markers ("[v1]", "[v2]"), which
+// may follow a component prefix such as "wg: ".
+var verboseLine = regexp.MustCompile(`(^|\s)\[v[12]\]`)
+
+// keyToken matches the node and disco public keys tailcat logs. The server's
+// node key is part of its address, which is a secret, so only a prefix stays.
+var keyToken = regexp.MustCompile(`\b(nodekey|discokey):([0-9a-f]{4})[0-9a-f]*`)
+
+// filterTailcatLog decides what of tailcat's library logging reaches our log.
+// It drops verbose lines and NetworkMap dumps, and in the rest shortens the
+// address (when known) and every node or disco key. Warnings, errors and
+// connection-state lines (DERP connects, home DERP) pass through.
+func filterTailcatLog(msg, addr string) (string, bool) {
+	if verboseLine.MatchString(msg) || strings.HasPrefix(strings.TrimSpace(msg), "NetworkMap:") {
+		return "", false
+	}
+	if addr != "" {
+		msg = strings.ReplaceAll(msg, addr, addr[:logPrefixLen]+"…")
+	}
+	return keyToken.ReplaceAllString(msg, "$1:$2…"), true
+}
+
+// redactingLogf returns the log function handed to tailcat's Server and
+// Client. It applies filterTailcatLog with the address held in *secret (once
+// known).
+//
+// TS_DEBUG_ADDR must never be set on runners: tailcat then prints connection
+// details through log.Printf, bypassing this filter.
 func redactingLogf(secret *atomic.Value) func(format string, args ...any) {
 	return func(format string, args ...any) {
-		msg := fmt.Sprintf(format, args...)
-		if a, _ := secret.Load().(string); a != "" {
-			msg = strings.ReplaceAll(msg, a, a[:logPrefixLen]+"…")
+		a, _ := secret.Load().(string)
+		if msg, ok := filterTailcatLog(fmt.Sprintf(format, args...), a); ok {
+			log.Print(msg)
 		}
-		log.Print(msg)
 	}
 }
 
