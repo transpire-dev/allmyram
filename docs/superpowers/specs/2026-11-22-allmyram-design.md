@@ -350,6 +350,12 @@ the two backends separate and leaves room for native gVisor on macOS later.
   resolved address, never the name. v1 policy is deliberately crude: allow
   the public internet; refuse private ranges, link-local, 100.64.0.0/10, and
   the owner's tailnet addresses.
+- **Image pulls are limited to allowed registries** (Gavin). containerd
+  pulls as root on the host network, outside the proxy, and by default
+  follows registry redirects anywhere (checked in containerd 1.7.24's
+  source). The helper refuses any image whose registry isn't on the
+  owner's allowlist; redirects from allowed registries are followed as
+  containerd does by default.
 - **The proxy is bounded per job**, because its memory is the runner's, not
   the job's: a cap on concurrent connections per job, idle timeouts, and
   rotated, size-capped logs. Its overhead counts in capacity accounting.
