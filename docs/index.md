@@ -1,5 +1,19 @@
 # allmyram
 
+When Sam Altman said "But from a global allocation perspective, actually, it's
+quite terrible to have everybody have a bunch of the world's limited supply of
+DRAM sitting in their own computer," he was very wrong. He also had something
+of a point.
+
+A few weeks later I ran out of memory on my 32 GB M5 laptop, running a few too
+many VMs at once. That got me thinking about the other RAM around me: machines
+I already own, sitting idle, doing me no good at that moment.
+
+I don't want to take *your* RAM. I just want to make better use of…
+`allmyram`.
+
+## What it does
+
 allmyram runs development jobs on machines you already own and aren't fully
 using: a home server, a gaming desktop, a Mac mini. Each job runs sandboxed,
 with its output streamed back as if it had run locally. There's no control
