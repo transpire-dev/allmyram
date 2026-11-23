@@ -20,9 +20,11 @@
   --diagram-block: #ef6a55;
 }
 
-/* Wide figures scroll inside their frame instead of widening the page. */
+/* Wide figures scroll inside their frame instead of widening the page. The
+   minimum is below the narrowest desktop content column (688px at a 1300px
+   window), so figures fit on desktop and scroll only on small screens. */
 .diagram .scroll { overflow-x: auto; }
-.diagram .scroll svg { display: block; min-width: 760px; width: 100%; height: auto; }
+.diagram .scroll svg { display: block; min-width: 640px; width: 100%; height: auto; }
 
 /* The theme centers and italicizes figure captions; these run to several
    sentences, so set them as ordinary left-aligned text. */

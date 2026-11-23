@@ -84,37 +84,40 @@ no jobs until it passes. The evidence is in the
 Every run ends in a state that says what happened. A vanished runner or a
 preempted job is never reported as passed.
 
-A batch job:
+A batch job is Starting, then Running, and ends either Exited (the job
+finished on its own, or hit its time limit) or Stopped (something ended it
+from outside). A run that has ended also carries a reason, shown on each
+arrow:
 
 ```mermaid
 stateDiagram-v2
     direction LR
     [*] --> Starting
     Starting --> Running: pod up
-    Running --> Exited
-    Running --> TimedOut
-    Running --> Cancelled
-    Running --> Preempted
-    Running --> Stopped
-    Exited: Exited (Completed · Error · OOMKilled)
-    TimedOut: TimedOut (time limit, 2 h default)
-    Cancelled: Cancelled (by you)
-    Preempted: Preempted (by memory)
-    Stopped: Stopped (runner restarted)
+    Starting --> Stopped: StartFailed · Cancelled
+    Running --> Exited: Completed · Error · OOMKilled
+    Running --> Exited: TimedOut (2 h default)
+    Running --> Stopped: Cancelled · RunnerRestarted · Preempted
 ```
 
-A service job:
+Preempted is designed but not built yet. A runner that vanishes can't record
+anything, so the client gives up on it after a while without contact, says
+when it last heard from the runner, and says the run may still be running
+there, with the command to reattach.
+
+A service job holds a lease for as long as its requester's session is live:
 
 ```mermaid
 stateDiagram-v2
     direction LR
     Lease: Lease held, session live
     Grace: Grace window, 15 min
-    Gone: Stops itself
+    Gone: Stopped
     [*] --> Lease
     Lease --> Grace: session drops
     Grace --> Lease: session returns
     Grace --> Gone: no return
+    Lease --> Gone: cancelled by the requester, or preempted
 ```
 
 **Runners are opportunistic.** Jobs take every idle core at idle priority and
