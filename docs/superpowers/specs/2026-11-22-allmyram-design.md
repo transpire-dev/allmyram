@@ -565,6 +565,8 @@ coverage) in v1; agents need output and the exit code.
 - **Our own DERP relay** (Gavin, to look into): one node on whatever host is
   cheapest, needing IPv4 and IPv6 and little else; adopting it is a
   key-generation change (`genkey --region=<host>`), not client config.
+  Start from Tailscale's derper README:
+  https://github.com/tailscale/tailscale/blob/main/cmd/derper/README.md
 - **Warm per-repo environments and shared caches over time** (Gavin):
   building a fresh `.venv` was the biggest share of a short job (#4), and
   Rust compile jobs will need a cache that persists across jobs (cargo's
