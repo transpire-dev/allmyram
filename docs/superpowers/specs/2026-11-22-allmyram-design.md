@@ -545,10 +545,13 @@ coverage) in v1; agents need output and the exit code.
 - **Warm per-repo environments and shared caches over time** (Gavin):
   building a fresh `.venv` was the biggest share of a short job (#4), and
   Rust compile jobs will need a cache that persists across jobs (cargo's
-  registry and build artifacts, or a compiler cache like sccache). Needs a
-  design for what is shared between jobs, how it's kept safe when one job
-  can poison what the next one reads, and how it's bounded on the runner's
-  disk.
+  registry and build artifacts, or a compiler cache like sccache). Gavin's
+  shape: **named scratch pads**. A job is allowed to use named pad X, which
+  has a soft maximum size Y; pads persist on a runner between jobs. Still to
+  design: who may write a pad versus only read it (one job can poison what
+  the next reads), what "soft" does when Y is passed (evict oldest after
+  the job, warn, or refuse new writes), and how pads relate to the job
+  spec format.
 - **Git LFS content:** detection and refusal are designed; supplying content
   is not.
 
