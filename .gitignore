@@ -5,3 +5,4 @@ dist/
 .worktrees/
 .kata.local.toml
 site/
+.claude/worktrees/
