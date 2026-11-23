@@ -61,6 +61,12 @@ Decided in the 2026-11-22 brainstorm:
   as its own system user holding containerd's socket and the delegated job
   slice, that only creates a job's cgroup, starts its CRI pod in it, and
   tears it down, over a local socket. Root is used once, at install.
+- **Outbound traffic goes through a forced proxy from v1** (Gavin). A job
+  can reach only its own services, the runner's proxy and runner-forwarded
+  tailcat ports. The v1 proxy allows the public internet and refuses the
+  owner's networks (private ranges, link-local, 100.64/10, the tailnet),
+  deciding on resolved addresses, with enough logging and tested denials to
+  prove it. The runner holds each job's tailcat endpoint outside the sandbox.
 
 ## Hosts
 
@@ -88,6 +94,8 @@ This round runs on smaug only. macOS and Bazzite get their own round.
 | 10 | Limits (macOS) | Does a container memory limit stop only the job that exceeds it? | #7's test: a 256 MiB container writing 128 MiB (control) and 512 MiB. |
 | 11 | Job + service (macOS) | Can a job reach a service running in another container's VM, and how long until usable? | The emulator in one container, #8's probe in another, reaching it over the container network. |
 | 12 | Job on tailcat | Can a job be its own tailcat endpoint without costing too much, on macOS in particular? | `tailcat serve --key new` inside one `apple/container` VM, beside an identical idle VM; also on smaug's host for reference. |
+| 13 | Forced egress (Linux) | Can a gVisor CRI pod be given a network whose only reachable outside address is a proxy on the host? | A pod whose `curl` to the internet fails directly and succeeds through a host proxy; LAN and tailnet unreachable either way. |
+| 14 | Forced egress (macOS) | Can an `apple/container` VM be given a network whose only reachable outside address is a proxy on the Mac? | The same three checks from a VM. |
 
 Deliberately left out: `schema-control-test-spanner-emulator` only combines
 #4–#6 (a final check, not an experiment), and `scripts-test-emulator` adds

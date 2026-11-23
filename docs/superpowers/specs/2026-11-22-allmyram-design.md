@@ -262,13 +262,32 @@ the two backends separate and leaves room for native gVisor on macOS later.
 
 - **Inbound:** a job or service is reachable only through tailcat, by keys
   on its `--allow` list. Nothing is ever exposed publicly.
-- **Between jobs:** over tailcat. A job that offers something gets its own
-  ephemeral tailcat key and endpoint (#12: ~21 MiB and under a second to
-  start once DNS works); a leaked key exposes only that job.
-- **Outbound:** a job may reach the internet sources it needs and tailcat,
-  and nothing on the owner's LAN or tailnet. #12 showed an `apple/container`
-  VM reaches the Mac's whole tailnet today. Enforcement is unverified on
-  both platforms and is the first thing to build and test.
+- **The runner holds each job's tailcat endpoint, outside the sandbox.** A
+  job that offers something gets an ephemeral tailcat key and endpoint
+  (#12: ~21 MiB, under a second to start when DNS works) run by the runner,
+  which forwards connections to and from the job's ports. The key never
+  enters the sandbox, and the job needs no direct UDP paths out.
+- **Between jobs:** over those runner-held tailcat endpoints.
+- **Outbound goes through a forced proxy, from v1** (Gavin: "we have to do
+  it now"). A job can reach exactly three things: its own services, the
+  runner's proxy, and the tailcat ports the runner forwards to it. The
+  sandbox has no other route, so anything that ignores the proxy fails
+  immediately and visibly. Jobs get `HTTP_PROXY`, `HTTPS_PROXY` and
+  `NO_PROXY` pointing at it.
+- **The proxy** is an HTTP CONNECT proxy in the unprivileged runner. It
+  resolves names itself (so jobs need no DNS beyond their services' names,
+  which also avoids `apple/container`'s DNS stall, #12) and decides on the
+  resolved address, never the name. v1 policy is deliberately crude: allow
+  the public internet; refuse private ranges, link-local, 100.64.0.0/10, and
+  the owner's tailnet addresses.
+- **It logs and denies enough to prove that** (Gavin): every decision is
+  logged with job ID, requested host and port, resolved address, and
+  allow/deny with the rule that decided; and the test suite shows a job
+  being refused for each blocked range, a hostname resolving to a private
+  address being refused, and a direct (non-proxy) connection failing.
+- How each platform builds a sandbox whose only exit is the proxy is
+  unverified; see "Open and unverified". A platform where it can't be shown
+  to work doesn't ship as a runner in v1.
 
 ### Service jobs and leases
 
@@ -345,14 +364,15 @@ coverage) in v1; agents need output and the exit code.
   between jobs.
 - Log storage and retention on runners.
 - The exact invite flow and certificate lifetimes.
-- How the outbound network policy is enforced on each platform (gVisor's
-  netstack plus host rules on Linux; VM networking on macOS), as long as it
-  is tested.
+- The mechanism that leaves the proxy as each platform's only exit, once
+  the forced-egress experiments show one that works.
 
 ## Open and unverified
 
-- **Outbound network policy** on both platforms: designed above, not yet
-  shown to work.
+- **Forced egress** on both platforms: a gVisor pod (Linux) and an
+  `apple/container` VM (macOS) whose only reachable outside address is the
+  runner's proxy. Not yet shown to work; one experiment per platform before
+  the design depends on it.
 - **The Bazzite gaming desktop**: untested; SELinux, rpm-ostree, and gVisor's
   GPU support (nvproxy) driver matching.
 - **Relayed and off-LAN tailcat paths:** only same-LAN direct paths were
