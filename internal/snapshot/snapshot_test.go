@@ -17,7 +17,7 @@ func runGit(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("git", args...)
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null")
+	cmd.Env = append(withoutRepoSelection(os.Environ()), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
@@ -357,5 +357,52 @@ func TestLFSPathsInLinkedWorktree(t *testing.T) {
 	}
 	if want := []string{"a.bin"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("LFSPaths = %q, want %q", got, want)
+	}
+}
+
+// Take must work on the repo it is given even when the caller's shell exports
+// GIT_DIR, GIT_INDEX_FILE or GIT_WORK_TREE (as git hooks do).
+func TestTakeIgnoresAmbientGitEnvironment(t *testing.T) {
+	repo := newRepo(t)
+	other := newRepo(t)
+	writeFile(t, repo, "untracked.txt", "new\n")
+	t.Setenv("GIT_DIR", filepath.Join(other, ".git"))
+	t.Setenv("GIT_WORK_TREE", other)
+	t.Setenv("GIT_INDEX_FILE", filepath.Join(other, ".git", "index"))
+
+	sha, err := Take(context.Background(), repo, "snap")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := runGit(t, repo, "rev-parse", sha+"^"), runGit(t, repo, "rev-parse", "HEAD"); got != want {
+		t.Errorf("snapshot parent = %s, want this repo's HEAD %s", got, want)
+	}
+	if files := runGit(t, repo, "ls-tree", "-r", "--name-only", sha); !strings.Contains(files, "untracked.txt") {
+		t.Errorf("snapshot lacks this repo's untracked file; files:\n%s", files)
+	}
+	if status := runGit(t, other, "status", "--porcelain"); status != "" {
+		t.Errorf("Take disturbed the other repo:\n%s", status)
+	}
+}
+
+// A failed Take must not leave its throwaway index directory behind.
+func TestTakeRemovesTempDirOnError(t *testing.T) {
+	repo := newRepo(t)
+	// An index that is a directory makes reading it fail after the temp dir exists.
+	index := filepath.Join(repo, ".git", "index")
+	if err := os.Remove(index); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(index, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	tmpRoot := t.TempDir()
+	t.Setenv("TMPDIR", tmpRoot)
+
+	if _, err := Take(context.Background(), repo, "snap"); err == nil {
+		t.Fatal("Take succeeded with an unreadable index")
+	}
+	if entries, _ := os.ReadDir(tmpRoot); len(entries) != 0 {
+		t.Errorf("Take left %d entries in the temp dir", len(entries))
 	}
 }

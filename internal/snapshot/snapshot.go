@@ -16,11 +16,26 @@ import (
 	"strings"
 )
 
+// withoutRepoSelection drops the variables that make git ignore -C and work on
+// a different repo, index or tree (git hooks export them). Take sets its own
+// GIT_INDEX_FILE through extraEnv.
+func withoutRepoSelection(env []string) []string {
+	kept := make([]string, 0, len(env))
+	for _, kv := range env {
+		switch strings.SplitN(kv, "=", 2)[0] {
+		case "GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE":
+			continue
+		}
+		kept = append(kept, kv)
+	}
+	return kept
+}
+
 // git runs git -C repoDir args... with extraEnv appended to the environment,
 // feeding stdin if non-nil, and returns stdout.
 func git(ctx context.Context, repoDir string, extraEnv []string, stdin io.Reader, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", repoDir}, args...)...)
-	cmd.Env = append(os.Environ(), extraEnv...)
+	cmd.Env = append(withoutRepoSelection(os.Environ()), extraEnv...)
 	cmd.Stdin = stdin
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
