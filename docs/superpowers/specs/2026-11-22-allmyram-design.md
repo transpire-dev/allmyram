@@ -69,10 +69,9 @@ These would make allmyram a failure even if it worked:
   pointer files, a stale snapshot) or lost its exit code must say so. A
   confident wrong "passed" is worse than a visible unknown.
 - **Public exposure.** No job, service or runner endpoint is ever reachable
-  from the internet; there is nothing like Tailscale Funnel. The owner's
-  DERP relay is the one internet-facing part, by necessity: it forwards
-  end-to-end encrypted WireGuard packets between keys and can't reach any
-  job.
+  from the internet; there is nothing like Tailscale Funnel. The DERP relays
+  tailcat uses are the only internet-facing part, and they only forward
+  end-to-end encrypted WireGuard packets between keys.
 - **A cluster to operate.** No Kubernetes, no Docker, no control plane that
   must be up for jobs to run (Gavin: k8s is "a configuration nightmare").
 - **Being precluded from cloud workers or cloud agents later.**
@@ -82,7 +81,11 @@ These would make allmyram a failure even if it worked:
 - **Transport is tailcat** (github.com/tailscale/tailcat, v0.7.0 tested). It
   has no API or wire stability promise, ships Linux and Windows binaries but
   no macOS release (build with `go install`), and by default uses the public,
-  rate-limited `tailcat.dev` DERP map. allmyram runs its own DERP relay.
+  rate-limited `tailcat.dev` DERP map. v1 uses that default (Gavin: "We
+  don't need to run our own DERP relay to start"). Public relay operators
+  see peers' public keys, not traffic; tailcat's pre-shared key in the
+  address (on by default) adds protection. Running our own relay stays
+  possible later through `--derpmap-url`.
 - **Linux sandbox is gVisor through containerd's CRI.** gVisor supports
   containerd (and Kubernetes through it); it does not support Podman or
   rootless operation. On this containerd (Debian 13, 1.7.24), `nerdctl` and
@@ -169,7 +172,6 @@ effectively root. The question is which of our processes holds it.
   stays tiny.
 - **Tracker**: optional; may be a mode of the same binary or its own (Gavin
   left this open). See below.
-- **A DERP relay** run by the owner, used in place of `tailcat.dev`.
 
 ### Identity and joining
 

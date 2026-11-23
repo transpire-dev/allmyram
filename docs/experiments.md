@@ -870,7 +870,8 @@ Inside a fresh VM:
   smaug's SSH or any other tailnet or LAN service. The job network policy
   item is urgent on macOS, not just Linux (where it is still unverified).
 - tailcat still uses the public `tailcat.dev` DERP map and a San Francisco
-  relay here; the decision to run our own relay stands.
+  relay here. (Gavin, after the design review: v1 doesn't need its own
+  relay; the default is fine to start.)
 
 ### What it changes
 
