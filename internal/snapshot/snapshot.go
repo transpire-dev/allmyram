@@ -76,12 +76,26 @@ func Take(ctx context.Context, repoDir, message string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return gitLine(ctx, repoDir, nil, "commit-tree", tree, "-p", head, "-m", message)
+	// A fixed identity keeps snapshots working on hosts with no git identity
+	// configured, and keeps the user's identity out of runner-bound commits.
+	identity := []string{
+		"GIT_AUTHOR_NAME=allmyram", "GIT_AUTHOR_EMAIL=allmyram@localhost",
+		"GIT_COMMITTER_NAME=allmyram", "GIT_COMMITTER_EMAIL=allmyram@localhost",
+	}
+	return gitLine(ctx, repoDir, identity, "commit-tree", tree, "-p", head, "-m", message)
 }
 
 // LFSPaths returns the paths in treeish whose "filter" attribute is "lfs".
 func LFSPaths(ctx context.Context, repoDir, treeish string) ([]string, error) {
-	listing, err := git(ctx, repoDir, nil, nil, "ls-tree", "-r", "-z", "--name-only", treeish)
+	// Work from the top level so a subdirectory repoDir still sees every path:
+	// ls-tree --full-tree lists root-relative paths and check-attr reads them
+	// relative to its working directory.
+	top, err := gitLine(ctx, repoDir, nil, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return nil, err
+	}
+	repoDir = top
+	listing, err := git(ctx, repoDir, nil, nil, "ls-tree", "-r", "-z", "--full-tree", "--name-only", treeish)
 	if err != nil {
 		return nil, err
 	}

@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"strings"
 	"testing"
 )
@@ -260,5 +261,61 @@ func TestRepoKeyPicksLexicallyFirstRoot(t *testing.T) {
 	}
 	if got != want {
 		t.Errorf("RepoKey = %s, want %s", got, want)
+	}
+}
+
+func TestTakeWithoutConfiguredIdentity(t *testing.T) {
+	repo := newRepo(t)
+	runGit(t, repo, "config", "--unset", "user.name")
+	runGit(t, repo, "config", "--unset", "user.email")
+	writeFile(t, repo, "untracked.txt", "new\n")
+
+	sha, err := Take(context.Background(), repo, "snap")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := runGit(t, repo, "log", "-1", "--format=%an <%ae>|%cn <%ce>", sha); got != "allmyram <allmyram@localhost>|allmyram <allmyram@localhost>" {
+		t.Errorf("identity = %q", got)
+	}
+}
+
+func TestLFSPathsSpecialNames(t *testing.T) {
+	repo := newRepo(t)
+	writeFile(t, repo, ".gitattributes", "*.bin filter=lfs diff=lfs merge=lfs -text\n")
+	writeFile(t, repo, "with space.bin", "x\n")
+	writeFile(t, repo, "a\nb.bin", "x\n")
+	writeFile(t, repo, "plain.txt", "x\n")
+	runGit(t, repo, "add", ".")
+	runGit(t, repo, "commit", "-q", "-m", "lfs")
+
+	got, err := LFSPaths(context.Background(), repo, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sort.Strings(got)
+	want := []string{"a\nb.bin", "with space.bin"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("LFSPaths = %q, want %q", got, want)
+	}
+}
+
+func TestLFSPathsFromSubdirectory(t *testing.T) {
+	repo := newRepo(t)
+	writeFile(t, repo, ".gitattributes", "*.bin filter=lfs diff=lfs merge=lfs -text\n")
+	writeFile(t, repo, "top.bin", "x\n")
+	if err := os.Mkdir(filepath.Join(repo, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(repo, "sub"), "deep.bin", "x\n")
+	runGit(t, repo, "add", ".")
+	runGit(t, repo, "commit", "-q", "-m", "lfs")
+
+	got, err := LFSPaths(context.Background(), filepath.Join(repo, "sub"), "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sort.Strings(got)
+	if want := []string{"sub/deep.bin", "top.bin"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("LFSPaths = %q, want %q", got, want)
 	}
 }
