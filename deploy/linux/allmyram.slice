@@ -1,0 +1,8 @@
+# The slice holding allmyram-helper.service and, below it, every job's cgroup.
+# Installed by deploy/linux/install.sh as /etc/systemd/system/allmyram.slice.
+#
+# No Delegate= here: systemd (257 on Debian 13) supports it only on services
+# and scopes, and ignores it on a slice. allmyram-helper.service delegates its
+# own cgroup, and systemd enables the delegated controllers on the slice for it.
+[Unit]
+Description=allmyram: the helper and the confined jobs it starts

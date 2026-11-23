@@ -137,6 +137,40 @@ func runServer(t *testing.T, cfg ServerConfig, serve func(context.Context) error
 	}
 }
 
+// Ready must come only once a client can connect: systemd starts the runner
+// on it.
+func TestReadyCalledOnceListening(t *testing.T) {
+	cfg, _ := testConfig(t)
+	ready := make(chan error, 2)
+	cfg.Ready = func() {
+		fi, err := os.Stat(cfg.Socket)
+		if err == nil && fi.Mode().Perm() != 0o666 {
+			err = errors.New("socket mode " + fi.Mode().Perm().String() + ", want 0666")
+		}
+		if err == nil {
+			var c net.Conn
+			if c, err = net.Dial("unix", cfg.Socket); err == nil {
+				c.Close()
+			}
+		}
+		ready <- err
+	}
+	runServer(t, cfg, func(ctx context.Context) error { return Serve(ctx, cfg) })
+	select {
+	case err := <-ready:
+		if err != nil {
+			t.Fatalf("Ready came before the socket was usable: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Ready was never called")
+	}
+	select {
+	case <-ready:
+		t.Fatal("Ready was called twice")
+	case <-time.After(50 * time.Millisecond):
+	}
+}
+
 func TestRequestValidation(t *testing.T) {
 	client, cfg, logs := startServer(t)
 	good := job.Job{Image: "docker.io/library/alpine:3.20", Command: []string{"true"},

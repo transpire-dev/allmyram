@@ -112,6 +112,8 @@ func Run(ctx context.Context, b Backend, stagingRoot, lanGateway, tailnetPeer st
 	if err := j.Validate(); err != nil {
 		return Report{}, err
 	}
+	// createUnreachable is set when Create could not reach the helper at all.
+	var createUnreachable bool
 	// Stop must work even when ctx has ended, so it gets its own context.
 	defer func() {
 		sctx, scancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
@@ -119,12 +121,19 @@ func Run(ctx context.Context, b Backend, stagingRoot, lanGateway, tailnetPeer st
 		// A probe left running is a sandbox the runner doesn't track, so a
 		// failed Stop fails the check as well as being logged.
 		if serr := b.Stop(sctx, runID); serr != nil {
+			// Create never reached the helper, so there is no probe to stop,
+			// and the Create failure already says why. If Create did reach
+			// it, an unreachable helper may have left the probe running.
+			if createUnreachable && helper.Unreachable(serr) {
+				return
+			}
 			slog.Error("stop the probe job", "run_id", runID, "err", serr)
 			err = errors.Join(err, fmt.Errorf("stop the probe job %s: %w", runID, serr))
 		}
 	}()
 	created, err := b.Create(ctx, helper.CreateRequest{RunID: runID, Job: j})
 	if err != nil {
+		createUnreachable = helper.Unreachable(err)
 		return Report{}, fmt.Errorf("start the probe job: %w", err)
 	}
 	st, err := waitForExit(ctx, b, runID)
