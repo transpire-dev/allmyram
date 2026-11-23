@@ -564,21 +564,46 @@ func (c *Client) sendSnapshot(ctx context.Context, dir, self, repo, sha string) 
 	// git release that starts to, which would fail every run.
 	cmd := exec.CommandContext(ctx, "git", "send-pack", "--no-signed", gitHost+":"+repo, sha+":refs/allmyram/"+sha)
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(),
-		"GIT_SSH_COMMAND="+shellQuote(self)+" git-ssh",
-		// simple: git passes only "HOST COMMAND", no OpenSSH options.
-		"GIT_SSH_VARIANT=simple",
-		RunnerEnv+"="+c.name,
-		ConfigEnv+"="+c.configPath,
-	)
+	cmd.Env = c.sendPackEnv(os.Environ(), self)
+	// git-ssh's stderr, tailcat's log when verbose, is git's stderr. Keep it
+	// for the error, and show it as it comes when verbose.
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &out
 	if c.tailcatLog != nil {
-		cmd.Env = append(cmd.Env, VerboseEnv+"=1")
+		cmd.Stderr = io.MultiWriter(&out, c.tailcatLog)
 	}
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("sending the snapshot to runner %q was interrupted (%w), so nothing was submitted; rerun to try again. git said:\n%s", c.name, err, strings.TrimSpace(string(out)))
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("sending the snapshot to runner %q was interrupted (%w), so nothing was submitted; rerun to try again. git said:\n%s", c.name, err, strings.TrimSpace(out.String()))
 	}
 	return nil
+}
+
+// sendPackEnv is the environment for git send-pack: base with the variables
+// git-ssh reads set, replacing any inherited values. VerboseEnv is always
+// explicit, 1 or 0.
+func (c *Client) sendPackEnv(base []string, self string) []string {
+	own := map[string]string{
+		"GIT_SSH_COMMAND": shellQuote(self) + " git-ssh",
+		// simple: git passes only "HOST COMMAND", no OpenSSH options.
+		"GIT_SSH_VARIANT": "simple",
+		RunnerEnv:         c.name,
+		ConfigEnv:         c.configPath,
+		VerboseEnv:        "0",
+	}
+	if c.tailcatLog != nil {
+		own[VerboseEnv] = "1"
+	}
+	env := make([]string, 0, len(base)+len(own))
+	for _, kv := range base {
+		if k, _, _ := strings.Cut(kv, "="); own[k] == "" {
+			env = append(env, kv)
+		}
+	}
+	for k, v := range own {
+		env = append(env, k+"="+v)
+	}
+	return env
 }
 
 // shellQuote quotes s for sh, which runs GIT_SSH_COMMAND.

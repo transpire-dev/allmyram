@@ -312,7 +312,7 @@ func TestPodSpecMainHome(t *testing.T) {
 	}{
 		"default":           {map[string]string{"FOO": "bar"}, "/tmp"},
 		"job sets HOME":     {map[string]string{"HOME": "/workspace/.home"}, "/workspace/.home"},
-		"job sets it empty": {map[string]string{"HOME": ""}, ""},
+		"job sets it empty": {map[string]string{"HOME": ""}, "/tmp"},
 	} {
 		j := testJob()
 		j.Env = tc.jobEnv

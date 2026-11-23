@@ -899,6 +899,31 @@ func TestTailcatLogIsQuietUnlessAsked(t *testing.T) {
 	}
 }
 
+func TestSendPackEnvSetsVerboseExplicitly(t *testing.T) {
+	inherited := []string{"PATH=/bin", VerboseEnv + "=1", "GIT_SSH_VARIANT=ssh"}
+	c := &Client{name: "smaug", configPath: "/c.json"}
+	count := func(env []string, kv string) (n int) {
+		for _, e := range env {
+			if e == kv {
+				n++
+			}
+		}
+		return n
+	}
+	quiet := c.sendPackEnv(inherited, "/bin/allmyram")
+	if count(quiet, VerboseEnv+"=0") != 1 || count(quiet, VerboseEnv+"=1") != 0 {
+		t.Errorf("quiet env %v: want one %s=0 and no inherited =1", quiet, VerboseEnv)
+	}
+	if count(quiet, "GIT_SSH_VARIANT=simple") != 1 || count(quiet, "GIT_SSH_VARIANT=ssh") != 0 || count(quiet, "PATH=/bin") != 1 {
+		t.Errorf("env %v: want own settings replacing inherited ones, others kept", quiet)
+	}
+	c.LogTailcat(io.Discard)
+	loud := c.sendPackEnv(inherited, "/bin/allmyram")
+	if count(loud, VerboseEnv+"=1") != 1 || count(loud, VerboseEnv+"=0") != 0 {
+		t.Errorf("verbose env %v: want one %s=1", loud, VerboseEnv)
+	}
+}
+
 func TestRefusesUncertifiedRunner(t *testing.T) {
 	t.Run("wrong principal", func(t *testing.T) {
 		g := newRig(t)

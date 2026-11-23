@@ -80,8 +80,8 @@ func refuseDebugAddr() error {
 	return nil
 }
 
-// redactingLogf returns the log function handed to tailcat's Server. It applies filterTailcatLog with the address held in *secret (once
-// known).
+// redactingLogf returns the log function handed to tailcat's Server. It
+// applies filterTailcatLog with the address held in *secret (once known).
 //
 // TS_DEBUG_ADDR must never be set on runners: tailcat then prints connection
 // details through log.Printf, bypassing this filter. Listen and Dial refuse to
