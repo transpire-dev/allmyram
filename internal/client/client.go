@@ -608,11 +608,20 @@ func (c *Client) Run(ctx context.Context, req RunRequest, stdout, stderr io.Writ
 		return fail(err)
 	}
 	f := &follower{c: c, stdout: stdout, stderr: stderr, offsets: map[string]int64{}}
+	// The runner starts the run (the image pull included) before it
+	// answers, so an interrupt here must not drop the submit: the run would
+	// go on unseen. The submit is bounded only by a second interrupt, and an
+	// interrupted one is then cancelled by its run ID.
+	submitCtx := c.abort
+	stopNotice := context.AfterFunc(ctx, func() {
+		fmt.Fprintf(stderr, "allmyram: interrupted; waiting for runner %q to answer the submit, so the run can be cancelled (interrupt again to stop waiting)\n", c.name)
+	})
+	defer stopNotice()
 	var runID string
-	err = f.retry(ctx, func() error {
+	err = f.retry(submitCtx, func() error {
 		// The same idempotency key every time: a submit whose reply was lost
 		// returns the run it started rather than starting another.
-		out, err := c.call(ctx, "submit", bytes.NewReader(submit))
+		out, err := c.call(submitCtx, "submit", bytes.NewReader(submit))
 		if err != nil {
 			return err
 		}
@@ -626,10 +635,17 @@ func (c *Client) Run(ctx context.Context, req RunRequest, stdout, stderr io.Writ
 		f.heardNow()
 		return nil
 	})
+	if err != nil && ctx.Err() != nil && !isPermanent(err) {
+		fmt.Fprintf(stderr, "allmyram: interrupted before runner %q answered the submit, so a run may have started there that this client can't name or cancel; it stops at its time limit, and the runner's log names it (journalctl -u allmyram-runner)\n", c.name)
+		return ExitRunnerLost
+	}
 	if err != nil {
 		return f.failed(err)
 	}
 	f.runID = runID
+	if ctx.Err() != nil {
+		return f.cancelRun()
+	}
 	return f.follow(ctx)
 }
 

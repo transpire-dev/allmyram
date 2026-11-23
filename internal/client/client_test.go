@@ -1508,3 +1508,85 @@ func TestSecondInterruptStopsWaiting(t *testing.T) {
 		t.Errorf("exit %d, stderr %q; want 126 and the attach hint", got, stderr.String())
 	}
 }
+
+// holdSubmits makes the rig's runner hold each submit until release is
+// closed (or forever, if it never is), signalling entered as one arrives.
+func holdSubmits(g *rig) (entered chan struct{}, release chan struct{}) {
+	entered, release = make(chan struct{}, 4), make(chan struct{})
+	g.wrapCommands = func(cmds map[string]sshsrv.Handler) {
+		submit := cmds["submit"]
+		cmds["submit"] = func(ctx context.Context, s sshsrv.Session) error {
+			entered <- struct{}{}
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			return submit(ctx, s)
+		}
+	}
+	g.mu.Lock()
+	r := g.r
+	g.mu.Unlock()
+	g.start(r)
+	return entered, release
+}
+
+// startInterruptibleRun starts a run with signals going through
+// NotifyInterrupts, as in the binary.
+func startInterruptibleRun(t *testing.T, g *rig, stderr *lockedBuffer) <-chan int {
+	t.Helper()
+	dir := workRepo(t, map[string]string{"a.txt": "a\n"})
+	g.writeLog(criLine("stdout", "F", "working"))
+	g.running()
+	intr := NotifyInterrupts()
+	t.Cleanup(intr.Stop)
+	c := g.client(runnerName)
+	c.AbortWaitOn(intr.Abort)
+	code := make(chan int, 1)
+	go func() {
+		code <- c.Run(intr.Cancel, RunRequest{Dir: dir, Job: testJob(), Self: os.Args[0]}, io.Discard, stderr)
+	}()
+	return code
+}
+
+// The runner starts a run before it answers the submit (the image pull
+// included), so an interrupt then must still find and cancel that run.
+func TestInterruptDuringSubmitCancelsTheRun(t *testing.T) {
+	g := newRig(t)
+	entered, release := holdSubmits(g)
+	var stderr lockedBuffer
+	code := startInterruptibleRun(t, g, &stderr)
+	<-entered
+	signalSelf(t, syscall.SIGINT)
+	time.Sleep(100 * time.Millisecond) // the client must keep waiting for the reply
+	close(release)
+	if c := waitCode(t, code, 10*time.Second); c != ExitCancelled || !strings.Contains(stderr.String(), "was cancelled") {
+		t.Errorf("exit %d, stderr %q; want 130 and the cancellation", c, stderr.String())
+	}
+	ids := g.backend.runIDs()
+	if len(ids) != 1 {
+		t.Fatalf("runs %v", ids)
+	}
+	out, err := g.client(runnerName).call(context.Background(), "status "+ids[0], nil)
+	if err != nil || !strings.Contains(string(out), `"reason":"Cancelled"`) {
+		t.Errorf("runner status %s, %v; want the run Cancelled", out, err)
+	}
+}
+
+// A second interrupt before the reply ends the wait, and the client says a
+// run may have started, which it can't name.
+func TestSecondInterruptDuringSubmit(t *testing.T) {
+	g := newRig(t)
+	entered, _ := holdSubmits(g)
+	var stderr lockedBuffer
+	code := startInterruptibleRun(t, g, &stderr)
+	<-entered
+	signalSelf(t, syscall.SIGINT)
+	time.Sleep(100 * time.Millisecond)
+	signalSelf(t, syscall.SIGINT)
+	got := waitCode(t, code, 5*time.Second)
+	if got != ExitRunnerLost || !strings.Contains(stderr.String(), "may have started") || strings.Contains(stderr.String(), "context canceled") {
+		t.Errorf("exit %d, stderr %q; want 126 and that a run may have started", got, stderr.String())
+	}
+}
