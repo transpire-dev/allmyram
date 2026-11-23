@@ -132,11 +132,11 @@ type rig struct {
 	srvCancel    context.CancelFunc
 	served       sync.WaitGroup
 
-	dials     atomic.Int32
-	failDials atomic.Int32 // fail this many dials before letting them through
-	tailcatLog io.Writer // the log writer the last dial was given, under connMu
-	connMu    sync.Mutex
-	conns     []*testConn
+	dials      atomic.Int32
+	failDials  atomic.Int32 // fail this many dials before letting them through
+	tailcatLog io.Writer    // the log writer the last dial was given, under connMu
+	connMu     sync.Mutex
+	conns      []*testConn
 }
 
 func newRig(t *testing.T) *rig {
