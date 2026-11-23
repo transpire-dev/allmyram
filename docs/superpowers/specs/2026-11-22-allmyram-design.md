@@ -1,8 +1,15 @@
-# allmyram: design
+# allmyram: fundamentals
 
 Status: draft for Gavin's review, 2026-11-22. Evidence for every measured
-claim below is in `docs/experiments.md` (experiments 1–12, on smaug and on
-Gavin's MacBook Pro), cited as "#n".
+claim below is in `docs/experiments.md` (experiments 1–15, on smaug, the
+Bazzite desktop and Gavin's MacBook Pro), cited as "#n".
+
+This document covers the fundamentals of how anything runs at all: where
+jobs run, how they're sandboxed and limited, what they can reach, who holds
+privilege, and how runners share a machine with its owner. If these don't
+hold, nothing built on them matters (Gavin). What a person or agent touches
+(the job spec format, job management, job interaction) is a follow-up
+design; see the end.
 
 ## Intent
 
@@ -415,3 +422,19 @@ coverage) in v1; agents need output and the exit code.
   share of a short job (#4).
 - **Git LFS content:** detection and refusal are designed; supplying content
   is not.
+
+## Follow-up designs
+
+These build on the fundamentals above and get their own brainstorm and
+document (Gavin, after the first review):
+
+- **Job spec format:** how a repo describes a job (image, command,
+  services, limits, capabilities); including whether it reuses Compose
+  service definitions, since Transpire already keeps its services in
+  `docker-compose.yml`.
+- **Job management:** listing, cancelling, retention of logs and records,
+  retries, and how preempted and runner-gone jobs appear to whoever
+  submitted them.
+- **Job interaction:** attaching and reattaching to output, signals and
+  stdin, reaching service jobs from the laptop, and how agents consume all
+  of this compared with a person at a terminal.
