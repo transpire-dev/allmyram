@@ -453,42 +453,6 @@ func TestSubmitPersistsBeforeCreate(t *testing.T) {
 	}
 }
 
-// A submit whose record was written but could not be made durable started
-// nothing, so it leaves no record, and a retry with the same key starts the
-// run rather than finding the leftover.
-func TestSubmitRetryAfterRecordSyncFailureStarts(t *testing.T) {
-	g := newTestRig(t)
-	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
-	req := SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap, IdempotencyKey: "k-retry"}
-	failed := false
-	g.r.store.dirSync = func(dir string) error {
-		if dir == g.r.store.Dir && !failed {
-			failed = true // the sync after the rename; Delete's sync works
-			return errors.New("injected sync failure")
-		}
-		return syncDir(dir)
-	}
-	if _, err := g.r.Submit(context.Background(), req); err == nil || !strings.Contains(err.Error(), "failed to record the run") {
-		t.Fatalf("Submit whose record sync failed: %v", err)
-	}
-	if !failed {
-		t.Fatal("the store directory was never synced")
-	}
-	if _, found, err := g.r.store.FindByIdempotencyKey("k-retry"); err != nil || found {
-		t.Fatalf("after the failed submit: found %v, err %v; want no record", found, err)
-	}
-	id, err := g.r.Submit(context.Background(), req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if n := g.backend.createCount(); n != 1 {
-		t.Errorf("Create called %d times, want 1", n)
-	}
-	if rec := g.record(id); rec.IdempotencyKey != "k-retry" {
-		t.Errorf("record %+v", rec)
-	}
-}
-
 func TestIdempotencyKey(t *testing.T) {
 	g := newTestRig(t)
 	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})

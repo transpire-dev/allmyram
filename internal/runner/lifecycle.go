@@ -329,12 +329,6 @@ func (r *Runner) Submit(ctx context.Context, req SubmitRequest) (string, error) 
 		// Reconcile.
 		ctl = r.newCtl(rec.RunID)
 		if err = r.store.Put(rec); err != nil {
-			// Put can fail after the record became visible. Nothing has
-			// started, so remove it: a retry with the same key must start
-			// the run, not find this one.
-			if derr := r.store.Delete(rec.RunID); derr != nil {
-				r.log.Error("remove the record of a run that was not started", "run_id", rec.RunID, "err", derr)
-			}
 			r.releaseCtl(ctl, rec.RunID)
 		}
 	}

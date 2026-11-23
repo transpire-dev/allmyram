@@ -82,52 +82,6 @@ func TestStorePutCreatesItsDirectory(t *testing.T) {
 	}
 }
 
-// A parent directory sync that fails on the first Put is retried by the next,
-// so the new directories become durable before any Put succeeds.
-func TestStoreRetriesAFailedParentSync(t *testing.T) {
-	root := t.TempDir()
-	s := &Store{Dir: filepath.Join(root, "state", "runs")}
-	var synced []string
-	fail := true
-	s.dirSync = func(dir string) error {
-		if dir == root && fail {
-			return errors.New("injected sync failure")
-		}
-		synced = append(synced, dir)
-		return syncDir(dir)
-	}
-	if err := s.Put(Record{RunID: "r1", State: Starting}); err == nil {
-		t.Fatal("Put succeeded although its new directory's parent was not synced")
-	}
-	fail = false
-	if err := s.Put(Record{RunID: "r1", State: Starting}); err != nil {
-		t.Fatal(err)
-	}
-	want := []string{filepath.Join(root, "state"), root, s.Dir}
-	if !slices.Equal(synced, want) {
-		t.Errorf("synced %q, want %q", synced, want)
-	}
-}
-
-func TestStoreDelete(t *testing.T) {
-	s := &Store{Dir: t.TempDir()}
-	if err := s.Put(Record{RunID: "r1", State: Starting}); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Delete("r1"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.Get("r1"); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("Get after Delete: %v, want not-exist", err)
-	}
-	if err := s.Delete("r1"); err != nil {
-		t.Errorf("Delete of a missing record: %v", err)
-	}
-	if err := s.Delete("../r1"); err == nil {
-		t.Error("Delete accepted a path-like run ID")
-	}
-}
-
 func TestStoreGetMissing(t *testing.T) {
 	s := &Store{Dir: t.TempDir()}
 	if _, err := s.Get("nope"); !errors.Is(err, fs.ErrNotExist) {

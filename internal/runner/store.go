@@ -4,12 +4,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 
 	"allmyram/internal/job"
@@ -59,24 +57,6 @@ type Store struct {
 	Dir string
 	// Log receives a line for each record List skips; nil means slog.Default().
 	Log *slog.Logger
-
-	// dirSync syncs a directory; nil means fsync. Tests set it to inject a
-	// failure.
-	dirSync func(dir string) error
-
-	dirMu sync.Mutex
-	// dirMade is set once Dir exists. pendingSyncs lists the parents of the
-	// directories this store created whose sync has not yet succeeded; Put
-	// retries them until it does, so a failed sync is never forgotten.
-	dirMade      bool
-	pendingSyncs []string
-}
-
-func (s *Store) syncDir(dir string) error {
-	if s.dirSync != nil {
-		return s.dirSync(dir)
-	}
-	return syncDir(dir)
 }
 
 func (s *Store) path(runID string) string { return filepath.Join(s.Dir, runID+".json") }
@@ -100,7 +80,7 @@ func (s *Store) Put(r Record) error {
 	if err != nil {
 		return err
 	}
-	if err := s.ensureDir(); err != nil {
+	if err := os.MkdirAll(s.Dir, 0o755); err != nil {
 		return err
 	}
 	tmp := filepath.Join(s.Dir, "."+r.RunID+".json.tmp")
@@ -126,75 +106,7 @@ func (s *Store) Put(r Record) error {
 		os.Remove(tmp)
 		return err
 	}
-	// Without this the rename can be lost in a power cut, taking the new
-	// record with it. If it fails the record is visible but not durable, so
-	// Put fails; a caller that wrote a new record removes it with Delete.
-	return s.syncDir(s.Dir)
-}
-
-// Delete removes runID's record durably. A record that is already gone is
-// not an error.
-func (s *Store) Delete(runID string) error {
-	if err := checkRunID(runID); err != nil {
-		return err
-	}
-	if err := os.Remove(s.path(runID)); err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil
-		}
-		return err
-	}
-	// Without this a power cut can bring the record back.
-	return s.syncDir(s.Dir)
-}
-
-// ensureDir creates Dir and any missing ancestors, and syncs the parent of
-// each one it created, so a power cut cannot lose the store's directories
-// along with the records in them.
-func (s *Store) ensureDir() error {
-	s.dirMu.Lock()
-	defer s.dirMu.Unlock()
-	if !s.dirMade {
-		var parents []string // of each missing directory, deepest first
-		for d := s.Dir; ; d = filepath.Dir(d) {
-			_, err := os.Stat(d)
-			if err == nil {
-				break
-			}
-			if !errors.Is(err, fs.ErrNotExist) {
-				return err
-			}
-			parents = append(parents, filepath.Dir(d))
-			if filepath.Dir(d) == d {
-				break
-			}
-		}
-		// Queued before MkdirAll, which can fail after creating some of them.
-		s.pendingSyncs = append(s.pendingSyncs, parents...)
-		if err := os.MkdirAll(s.Dir, 0o755); err != nil {
-			return err
-		}
-		s.dirMade = true
-	}
-	for len(s.pendingSyncs) > 0 {
-		if err := s.syncDir(s.pendingSyncs[0]); err != nil {
-			return err
-		}
-		s.pendingSyncs = s.pendingSyncs[1:]
-	}
 	return nil
-}
-
-func syncDir(dir string) error {
-	d, err := os.Open(dir)
-	if err != nil {
-		return err
-	}
-	if err := d.Sync(); err != nil {
-		d.Close()
-		return err
-	}
-	return d.Close()
 }
 
 // Get returns the record for runID. A missing run satisfies
