@@ -105,9 +105,10 @@ func parseRunFlags(args []string, stderr io.Writer) (opts runOptions, code int, 
 Use to run COMMAND on a runner against a snapshot of this git working tree
 (tracked changes, plus untracked files .gitignore does not exclude). The job's
 output appears on the matching local streams and survives disconnects, and
-allmyram exits with the job's exit status. 125 means allmyram itself failed or
-the job never exited on its own; 126 means the runner restarted under the job
-or stayed unreachable for 10 minutes.
+allmyram exits with the job's exit status, except: 124 the job hit its time
+limit; 125 allmyram itself failed or the job never started or lost its
+sandbox; 126 the runner restarted under the job or stayed unreachable for 10
+minutes; 130 the run was cancelled.
 
 flags:
 `)
@@ -224,7 +225,7 @@ func runCommandFlags(name, when string, args []string, stderr io.Writer, usageCo
 
 func runAttach(args []string, stdout, stderr io.Writer) int {
 	config, runner, runID, code, ok := runCommandFlags("attach",
-		"to follow a run's output from its start, as `allmyram run` does, and exit with its exit status (125 and 126 as for run).",
+		"to follow a run's output from its start, as `allmyram run` does, and exit with its exit status (124, 125, 126 and 130 as for run).",
 		args, stderr, client.ExitFailed)
 	if !ok {
 		return code

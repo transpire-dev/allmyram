@@ -70,15 +70,19 @@ func (b *lockedBuffer) String() string {
 // fakeBackend stands in for the helper. Every run reports the same status,
 // which the test sets; nothing is created for real.
 type fakeBackend struct {
-	mu      sync.Mutex
-	status  helper.StatusResponse
-	creates []string
+	mu        sync.Mutex
+	status    helper.StatusResponse
+	creates   []string
+	createErr error
 }
 
 func (f *fakeBackend) Create(ctx context.Context, r helper.CreateRequest) (helper.CreateResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.creates = append(f.creates, r.RunID)
+	if f.createErr != nil {
+		return helper.CreateResponse{Error: f.createErr.Error()}, f.createErr
+	}
 	return helper.CreateResponse{PodIP: "10.78.0.10"}, nil
 }
 
@@ -116,12 +120,14 @@ type rig struct {
 	configPath string
 	logPath    string // the job's CRI log
 
-	mu         sync.Mutex
-	r          *runner.Runner
-	srv        *sshsrv.Server
-	srvContext context.Context
-	srvCancel  context.CancelFunc
-	served     sync.WaitGroup
+	mu  sync.Mutex
+	r   *runner.Runner
+	srv *sshsrv.Server
+	// wrapCommands, if set before start, may replace the runner's handlers.
+	wrapCommands func(map[string]sshsrv.Handler)
+	srvContext   context.Context
+	srvCancel    context.CancelFunc
+	served       sync.WaitGroup
 
 	dials     atomic.Int32
 	failDials atomic.Int32 // fail this many dials before letting them through
@@ -218,10 +224,19 @@ func newRig(t *testing.T) *rig {
 func (g *rig) start(r *runner.Runner) {
 	r.SetEgressReady(true)
 	ctx, cancel := context.WithCancel(context.Background())
+	commands := r.Commands()
+	if g.wrapCommands != nil {
+		g.wrapCommands(commands)
+	}
 	g.mu.Lock()
-	g.r, g.srv, g.srvContext, g.srvCancel = r, sshsrv.NewServer(g.caSigner.PublicKey(), g.hostSigner, r.Commands()), ctx, cancel
+	g.r, g.srv, g.srvContext, g.srvCancel = r, sshsrv.NewServer(g.caSigner.PublicKey(), g.hostSigner, commands), ctx, cancel
 	g.mu.Unlock()
 }
+
+// replyLostSession hides a command's output from the client.
+type replyLostSession struct{ sshsrv.Session }
+
+func (replyLostSession) Stdout() io.Writer { return io.Discard }
 
 // restart simulates the runner process restarting: open connections drop, the
 // old runner stops, and a new one over the same state reconciles and serves.
@@ -824,8 +839,8 @@ func TestCancel(t *testing.T) {
 		}
 	})
 	code := g.client(runnerName).Run(context.Background(), RunRequest{Dir: dir, Job: testJob(), Self: os.Args[0]}, stdout, stderr)
-	if code != 125 {
-		t.Errorf("exit %d, want 125", code)
+	if code != 130 {
+		t.Errorf("exit %d, want 130", code)
 	}
 	if got := cancelErr.Load(); got != "<nil>" {
 		t.Errorf("cancel: %v", got)
@@ -929,5 +944,101 @@ func TestLoadRefusesExpiredCertificate(t *testing.T) {
 	}
 	if _, err := Load(g.configPath, runnerName); err == nil || !strings.Contains(err.Error(), "expired") {
 		t.Errorf("expired client certificate: %v", err)
+	}
+}
+
+func TestSubmitReplayAfterLostReply(t *testing.T) {
+	g := newRig(t)
+	dir := workRepo(t, map[string]string{"a.txt": "a\n"})
+	g.writeLog(criLine("stdout", "F", "once"))
+	g.exited(0)
+
+	// The first submit runs on the runner, but its reply never reaches the
+	// client: the connection drops right after.
+	var submits atomic.Int32
+	g.wrapCommands = func(cmds map[string]sshsrv.Handler) {
+		submit := cmds["submit"]
+		cmds["submit"] = func(ctx context.Context, s sshsrv.Session) error {
+			if submits.Add(1) > 1 {
+				return submit(ctx, s)
+			}
+			if err := submit(ctx, replyLostSession{s}); err != nil {
+				return err
+			}
+			g.drop()
+			<-ctx.Done()
+			return ctx.Err()
+		}
+	}
+	g.mu.Lock()
+	r := g.r
+	g.mu.Unlock()
+	g.start(r)
+
+	var stdout, stderr bytes.Buffer
+	code := g.client(runnerName).Run(context.Background(), RunRequest{Dir: dir, Job: testJob(), Self: os.Args[0]}, &stdout, &stderr)
+	if code != 0 || stdout.String() != "once\n" {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, stdout.String(), stderr.String())
+	}
+	if n := submits.Load(); n != 2 {
+		t.Errorf("runner saw %d submits, want 2 (the lost one and its replay)", n)
+	}
+	if n := len(g.backend.runIDs()); n != 1 {
+		t.Errorf("runner created %d sandboxes, want 1: the replay must return the same run", n)
+	}
+}
+
+func TestTimedOutExits124(t *testing.T) {
+	g := newRig(t)
+	dir := workRepo(t, map[string]string{"a.txt": "a\n"})
+	g.writeLog(criLine("stdout", "F", "slow"))
+	g.running()
+	j := testJob()
+	j.TimeLimit = time.Second
+	var stdout, stderr bytes.Buffer
+	code := g.client(runnerName).Run(context.Background(), RunRequest{Dir: dir, Job: j, Self: os.Args[0]}, &stdout, &stderr)
+	if code != 124 || !strings.Contains(stderr.String(), "time limit") {
+		t.Errorf("exit %d, stderr %q; want 124 and a time-limit message", code, stderr.String())
+	}
+}
+
+func TestEndingsWithoutAJobStatus(t *testing.T) {
+	for name, tc := range map[string]struct {
+		setup func(g *rig)
+		want  string
+	}{
+		"start failed": {func(g *rig) { g.backend.createErr = fmt.Errorf("boom") }, "failed to start"},
+		"sandbox lost": {func(g *rig) {
+			g.backend.setStatus(helper.StatusResponse{State: helper.StateUnknown, LogPath: g.logPath})
+		}, "without an exit status"},
+		"status out of range": {func(g *rig) {
+			g.backend.setStatus(helper.StatusResponse{State: helper.StateExited, ExitCode: 300, Reason: "Error", LogPath: g.logPath})
+		}, "out of range"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newRig(t)
+			dir := workRepo(t, map[string]string{"a.txt": "a\n"})
+			g.writeLog()
+			tc.setup(g)
+			var stdout, stderr bytes.Buffer
+			code := g.client(runnerName).Run(context.Background(), RunRequest{Dir: dir, Job: testJob(), Self: os.Args[0]}, &stdout, &stderr)
+			if code != 125 || !strings.Contains(stderr.String(), tc.want) {
+				t.Errorf("exit %d, stderr %q; want 125 mentioning %q", code, stderr.String(), tc.want)
+			}
+		})
+	}
+}
+
+func TestInterruptedPushSubmitsNothing(t *testing.T) {
+	g := newRig(t)
+	dir := workRepo(t, map[string]string{"a.txt": "a\n"})
+	g.stop()
+	var stdout, stderr bytes.Buffer
+	code := g.client(runnerName).Run(context.Background(), RunRequest{Dir: dir, Job: testJob(), Self: os.Args[0]}, &stdout, &stderr)
+	if code != 125 || !strings.Contains(stderr.String(), "interrupted") || !strings.Contains(stderr.String(), "nothing was submitted") {
+		t.Errorf("exit %d, stderr %q", code, stderr.String())
+	}
+	if len(g.backend.runIDs()) != 0 || g.dials.Load() != 0 {
+		t.Error("the client submitted after the push failed")
 	}
 }

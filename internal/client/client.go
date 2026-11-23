@@ -42,6 +42,11 @@ const (
 	// ExitRunnerLost means the runner restarted under the run, or could not
 	// be reached for so long that the client gave up.
 	ExitRunnerLost = 126
+	// ExitTimedOut means the runner stopped the job at its time limit, the
+	// status timeout(1) uses.
+	ExitTimedOut = 124
+	// ExitCancelled means someone cancelled the run.
+	ExitCancelled = 130
 )
 
 // Environment variables that `run` sets for `git-ssh`, which git starts.
@@ -385,7 +390,7 @@ type RunRequest struct {
 
 // Run snapshots the working tree, sends it to the runner, runs the job and
 // follows its output, returning the exit status for `allmyram run`: the
-// job's own, or ExitFailed or ExitRunnerLost with the reason on stderr.
+// job's own, or one of the Exit constants with the reason on stderr.
 func (c *Client) Run(ctx context.Context, req RunRequest, stdout, stderr io.Writer) int {
 	fail := func(err error) int {
 		fmt.Fprintf(stderr, "allmyram run: %v\n", err)
@@ -464,7 +469,7 @@ func (c *Client) sendSnapshot(ctx context.Context, dir, self, repo, sha string) 
 	)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("send the snapshot to runner %q: %w\n%s", c.name, err, strings.TrimSpace(string(out)))
+		return fmt.Errorf("sending the snapshot to runner %q was interrupted (%w), so nothing was submitted; rerun to try again. git said:\n%s", c.name, err, strings.TrimSpace(string(out)))
 	}
 	return nil
 }
@@ -709,8 +714,10 @@ func (f *follower) conclude(final finalLine) int {
 		return ExitRunnerLost
 	case final.Reason == "TimedOut":
 		fmt.Fprintf(f.stderr, "allmyram: run %s was stopped at its time limit\n", f.runID)
+		return ExitTimedOut
 	case final.Reason == "Cancelled":
 		fmt.Fprintf(f.stderr, "allmyram: run %s was cancelled\n", f.runID)
+		return ExitCancelled
 	case final.Reason == "StartFailed":
 		fmt.Fprintf(f.stderr, "allmyram: run %s failed to start on runner %q (details in the runner's log)\n", f.runID, f.c.name)
 	default:
