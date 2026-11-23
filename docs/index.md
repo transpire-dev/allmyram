@@ -23,8 +23,9 @@ locally. There's no control plane and no cluster to operate: your machines
 talk to each other over [tailcat](https://github.com/tailscale/tailcat), and each one joins your hoard with a
 certificate from one root key on your laptop.
 
-[How allmyram runs](explanation/how-allmyram-runs.md) follows one job from
-your laptop to a sandbox and back, in four drawings.
+[Principles](explanation/principles.md) are the rules the design keeps
+returning to. [How allmyram runs](explanation/how-allmyram-runs.md) follows
+one job from your laptop to a sandbox and back, in four drawings.
 
 ## Design records
 

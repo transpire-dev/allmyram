@@ -20,6 +20,7 @@ extra_css = ["stylesheets/diagrams.css"]
 nav = [
     { "Home" = "index.md" },
     { "Explanation" = [
+        { "Principles" = "explanation/principles.md" },
         { "How allmyram runs" = "explanation/how-allmyram-runs.md" },
     ] },
     { "Design records" = [
