@@ -20,7 +20,7 @@ using at the moment: a home server, a gaming desktop, a Mac mini. You'll use
 them again soon, to do something else; until then, they can run your jobs.
 Each job runs sandboxed, with its output streamed back as if it had run
 locally. There's no control plane and no cluster to operate: your machines
-talk to each other over tailcat, and each one joins your hoard with a
+talk to each other over [tailcat](https://github.com/tailscale/tailcat), and each one joins your hoard with a
 certificate from one root key on your laptop.
 
 [How allmyram runs](explanation/how-allmyram-runs.md) follows one job from
