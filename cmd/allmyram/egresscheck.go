@@ -2,11 +2,10 @@ package main
 
 import (
 	"context"
-	"errors"
 	"log/slog"
-	"net"
 	"time"
 
+	"allmyram/internal/helper"
 	"allmyram/internal/selfcheck"
 )
 
@@ -30,7 +29,9 @@ func retryWhileHelperDown(ctx context.Context, check func(context.Context) (self
 	deadline := time.Now().Add(limit)
 	for {
 		rep, err := check(ctx)
-		if err == nil || !helperUnreachable(err) || time.Now().Add(interval).After(deadline) {
+		// The self-check dials nothing but the helper; its probe runs inside
+		// the job.
+		if err == nil || !helper.Unreachable(err) || time.Now().Add(interval).After(deadline) {
 			return rep, err
 		}
 		select {
@@ -39,13 +40,6 @@ func retryWhileHelperDown(ctx context.Context, check func(context.Context) (self
 		case <-time.After(interval):
 		}
 	}
-}
-
-// helperUnreachable reports whether err is a failure to dial the helper's
-// socket. The self-check dials nothing else; its probe runs inside the job.
-func helperUnreachable(err error) bool {
-	var op *net.OpError
-	return errors.As(err, &op) && op.Op == "dial"
 }
 
 // egressGate is the runner's egress gate (runner.Runner.SetEgressReady).

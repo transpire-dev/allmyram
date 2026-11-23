@@ -119,6 +119,11 @@ func Run(ctx context.Context, b Backend, stagingRoot, lanGateway, tailnetPeer st
 		// A probe left running is a sandbox the runner doesn't track, so a
 		// failed Stop fails the check as well as being logged.
 		if serr := b.Stop(sctx, runID); serr != nil {
+			// The helper was never reached, so there is no probe to stop,
+			// and the Create failure already says why.
+			if helper.Unreachable(err) && helper.Unreachable(serr) {
+				return
+			}
 			slog.Error("stop the probe job", "run_id", runID, "err", serr)
 			err = errors.Join(err, fmt.Errorf("stop the probe job %s: %w", runID, serr))
 		}

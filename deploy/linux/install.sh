@@ -310,17 +310,6 @@ else
   systemctl disable --quiet --now allmyram-runner 2>/dev/null || true
 fi
 systemctl enable --quiet "${units[@]}"
-# Only journal entries after this cursor count: earlier runner runs logged
-# their own self-checks. A runner that never logged has no cursor, and then
-# all its entries are new.
-cursor=$(journalctl -u allmyram-runner -n 0 --show-cursor --no-pager -q | sed -n 's/^-- cursor: //p')
-runner_log() {
-  if [[ -n $cursor ]]; then
-    journalctl -u allmyram-runner --after-cursor "$cursor" --no-pager -o cat
-  else
-    journalctl -u allmyram-runner --no-pager -o cat
-  fi
-}
 # One transaction, so each unit restarts once, in dependency order: egress,
 # then the helper (Type=notify: started once its socket takes connections),
 # then the runner.
@@ -332,6 +321,11 @@ if ! systemctl restart "${units[@]}"; then
 fi
 
 if [[ $runner_ready == yes ]]; then
+  # Only the runner started just now counts: earlier runs logged their own
+  # self-checks. Its journal entries carry this invocation's ID.
+  invocation=$(systemctl show -p InvocationID --value allmyram-runner)
+  [[ $invocation =~ ^[0-9a-f]{32}$ ]] || die "allmyram-runner has no invocation ID after its start ($invocation)"
+  runner_log() { journalctl "_SYSTEMD_INVOCATION_ID=$invocation" --no-pager -o cat; }
   echo "waiting up to 5 minutes for the runner's egress self-check (it pulls a probe image the first time)"
   # The summary line ("egress self-check" with passed=true or passed=false)
   # and "egress self-check could not run" all end the wait. The journal is

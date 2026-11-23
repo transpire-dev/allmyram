@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"net"
 	"os"
 	"os/exec"
@@ -158,6 +159,28 @@ func TestRunFailsWhenTheProbeCannotBeStopped(t *testing.T) {
 	rep, err := Run(context.Background(), b, t.TempDir(), "192.168.1.1", "100.80.88.77")
 	if err == nil || !strings.Contains(err.Error(), "helper unreachable") {
 		t.Fatalf("want the stop failure, got %v (report %+v)", err, rep)
+	}
+}
+
+// While the helper is down, Create and Stop both fail to dial it. There is no
+// probe to stop, so Run returns the Create failure alone and logs nothing:
+// the runner retries such checks and logs one line if they keep failing.
+func TestRunWithTheHelperDownLogsNoStopFailure(t *testing.T) {
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	b := helper.Client{Socket: filepath.Join(t.TempDir(), "absent.sock")}
+	_, err := Run(context.Background(), b, t.TempDir(), "192.168.1.1", "100.80.88.77")
+	if err == nil || !helper.Unreachable(err) {
+		t.Fatalf("err %v, want the helper's dial failure", err)
+	}
+	if strings.Contains(err.Error(), "stop the probe job") {
+		t.Errorf("err carries the Stop failure too: %v", err)
+	}
+	if logs.Len() != 0 {
+		t.Errorf("logged %q, want nothing", logs.String())
 	}
 }
 

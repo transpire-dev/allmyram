@@ -31,16 +31,18 @@ Restart=on-failure
 RestartSec=5
 NoNewPrivileges=yes
 CapabilityBoundingSet=
-# Writes only under /var/lib/allmyram and its delegated cgroup; no
+# Writes only under /var/lib/allmyram and its delegated cgroup.
+# ProtectSystem=strict leaves /sys writable, and there is no
 # ProtectControlGroups, which would make that cgroup read-only. Its only
 # sockets are unix ones: its own and containerd's.
 # /var/lib/allmyram is one ReadWritePaths entry, not staging and helper
 # separately: each entry becomes its own bind mount in the helper's
 # namespace, and the helper renames workspaces between staging and
-# helper/workspaces, which fails with EXDEV across mounts. File modes still
-# keep it out of runner/ (allmyram-runner, 0700).
+# helper/workspaces, which fails with EXDEV across mounts. runner/ is hidden
+# from it entirely.
 ProtectSystem=strict
-ReadWritePaths=/var/lib/allmyram /sys/fs/cgroup/allmyram.slice/allmyram-helper.service
+ReadWritePaths=/var/lib/allmyram
+InaccessiblePaths=/var/lib/allmyram/runner
 RestrictAddressFamilies=AF_UNIX AF_NETLINK
 ProtectHome=yes
 PrivateTmp=yes

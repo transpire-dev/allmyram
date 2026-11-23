@@ -140,3 +140,11 @@ func (c Client) call(ctx context.Context, req request, resp any) error {
 	}
 	return nil
 }
+
+// Unreachable reports whether err is a failure to dial the helper's socket
+// (the helper is not running, or still starting) rather than an answer from
+// it.
+func Unreachable(err error) bool {
+	var op *net.OpError
+	return errors.As(err, &op) && op.Op == "dial"
+}
