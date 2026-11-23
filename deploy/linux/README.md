@@ -32,7 +32,7 @@ gVisor (`runsc`).
 | `/var/lib/allmyram/runner/{state,repos}` | allmyram-runner, 0700 | run records, markers for egress probes in flight, tailcat identity, pushed repos |
 | `/var/lib/allmyram/staging` | allmyram-runner:allmyram-stage, 2770 | the runner prepares each run's workspace here |
 | `/var/lib/allmyram/helper/workspaces` | allmyram-helper, 0711 | a running job's workspace (moved here by rename from staging) |
-| `/var/lib/allmyram/helper/logs` | allmyram-helper, 0711, default ACL | CRI logs; containerd writes them as root, the ACL keeps them readable by the helper and the runner |
+| `/var/lib/allmyram/helper/logs` | allmyram-helper, 0711 (ACL: runner x, default runner and helper rX) | CRI logs; containerd writes them as root, the default ACL keeps them readable by the helper and the runner, who reach them by path |
 
 `staging` and `helper/workspaces` must stay on one mount, both on the host
 and inside the helper's mount namespace: the helper moves a workspace

@@ -772,11 +772,13 @@ func defaultRegistries() []string {
 // containerd pulls as root from the host's network, so which registries
 // may be reached is the owner's policy, never the job's.
 //
-// The list governs pulls only. A reference with no registry part, such as a
-// local image ID "sha256:<id>", reads as docker.io and so passes whenever
-// docker.io is listed; EnsureImage finds it in the local store and never
-// pulls. So while docker.io is listed, any image the host already holds is
-// usable by its ID, whichever registry it came from.
+// Create checks every reference here before EnsureImage looks in the local
+// store or pulls, so a cached image named for an unlisted registry is refused
+// too. A reference with no registry part, such as a local image ID
+// "sha256:<id>", reads as docker.io and so passes whenever docker.io is
+// listed; EnsureImage then finds it locally and never pulls. So while
+// docker.io is listed, any image the host already holds is usable by its ID,
+// whichever registry it came from.
 func checkRegistry(ref string, allowed map[string]bool) error {
 	if reg := imageRegistry(ref); !allowed[reg] {
 		return fmt.Errorf("helper: image %q: registry %q is not in this helper's registries list", ref, reg)

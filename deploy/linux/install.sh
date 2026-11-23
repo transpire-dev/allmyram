@@ -220,10 +220,11 @@ chmod 2770 "$lib/staging"
 find "$lib/staging" "$lib/helper/workspaces" -mindepth 1 -maxdepth 1 -type d -group allmyram-helper \
   -exec chgrp allmyram-stage {} + -exec chmod g+s {} +
 # containerd writes the CRI logs as root; the default ACL keeps them readable
-# by the helper and the runner. This runs after the mode is set above:
-# setfacl recomputes the ACL mask, which chmod would otherwise leave at --x
-# and so cap the runner's read access.
-setfacl -m u:allmyram-runner:rX \
+# by the helper and the runner. On the root itself the runner only needs to
+# pass through: it opens a run's log by the path the helper reports and never
+# lists the root, so its entry there is x and the mask, recomputed by setfacl,
+# stays --x, matching the 0711 above.
+setfacl -m u:allmyram-runner:x \
   -m d:u:allmyram-helper:rX -m d:u:allmyram-runner:rX "$lib/helper/logs"
 
 echo "== binaries"
