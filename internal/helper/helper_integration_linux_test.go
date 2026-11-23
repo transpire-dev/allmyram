@@ -236,3 +236,44 @@ func assertRunGone(t *testing.T, cfg ServerConfig, runID string) {
 		t.Errorf("workspace not back in staging: %v", err)
 	}
 }
+
+func TestCreateRefusesUnsafeStagedWorkspace(t *testing.T) {
+	client, cfg := startDevHelper(t)
+	target := t.TempDir()
+	cases := map[string]func(path string) error{
+		"symlink to a directory": func(path string) error { return os.Symlink(target, path) },
+		"regular file":           func(path string) error { return os.WriteFile(path, []byte("x"), 0o644) },
+	}
+	for name, place := range cases {
+		t.Run(name, func(t *testing.T) {
+			runID := job.NewRunID()
+			staging := filepath.Join(cfg.StagingRoot, runID)
+			if err := place(staging); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Remove(staging) })
+			want, err := os.Lstat(staging)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+			defer cancel()
+			_, err = client.Create(ctx, CreateRequest{RunID: runID, Job: job.Job{
+				Image: "docker.io/library/alpine:3.20", Command: []string{"true"}, Limits: limits(256),
+			}})
+			if err == nil || !strings.Contains(err.Error(), "not a real directory") {
+				t.Fatalf("Create: err = %v, want a workspace refusal", err)
+			}
+			got, err := os.Lstat(staging)
+			if err != nil || got.Mode().Type() != want.Mode().Type() {
+				t.Errorf("staged entry not back as it was: %v, %v", got, err)
+			}
+			if _, err := os.Lstat(filepath.Join(cfg.WorkspaceRoot, runID)); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("entry left in the workspace root (lstat err %v)", err)
+			}
+			if _, err := os.Stat(filepath.Join(cfg.CgroupRoot, runID)); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("cgroup left behind (stat err %v)", err)
+			}
+		})
+	}
+}

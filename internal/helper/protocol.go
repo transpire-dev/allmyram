@@ -74,6 +74,12 @@ type Client struct {
 }
 
 // Create starts a run. A refusal from the helper is returned as the error.
+//
+// Cancelling ctx closes the connection, and the helper then cancels the
+// Create. A runner abandoning a Create must cancel the Create call before it
+// calls Stop for that run: Stop cancels every Create the helper has begun,
+// but a Create still in flight to the helper when Stop returns would go on
+// to start the run.
 func (c Client) Create(ctx context.Context, r CreateRequest) (CreateResponse, error) {
 	var resp CreateResponse
 	if err := c.call(ctx, request{Create: &r}, &resp); err != nil {
@@ -85,7 +91,8 @@ func (c Client) Create(ctx context.Context, r CreateRequest) (CreateResponse, er
 	return resp, nil
 }
 
-// Stop tears a run down. Stopping a run the helper doesn't know is not an error.
+// Stop tears a run down, first cancelling any Create of it in progress.
+// Stopping a run the helper doesn't know is not an error.
 func (c Client) Stop(ctx context.Context, runID string) error {
 	var resp StopResponse
 	if err := c.call(ctx, request{Stop: &StopRequest{RunID: runID}}, &resp); err != nil {
