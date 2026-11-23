@@ -21,13 +21,23 @@ Decided in the 2026-11-22 brainstorm:
   a vanished runner is a visible failure.
 - **Sandbox:** gVisor on Linux, one `apple/container` VM per job on macOS.
   Windows is a non-goal for now.
+- **Linux runtime (after round 1):** rootful containerd with gVisor's `runsc`
+  shim. Round 1 ran `runsc` under rootless Podman, which gVisor doesn't
+  support: Podman isn't a documented platform, our first cgroup error is open
+  issue google/gvisor#11543, and the fix is the unmerged pull request #17702.
+  Docker and Kubernetes are out (Gavin: too much configuration).
+- **macOS runtime:** stays one VM per job. A shared Lima VM running containerd
+  would give one Linux stack everywhere, but its state builds up and
+  eventually has to be wiped, as Rancher Desktop's reset shows. Two runtime
+  backends is the price.
 - **Snapshot:** git plumbing (temporary `GIT_INDEX_FILE`, `commit-tree`, push a
   ref), not jj.
 - **Tracker:** optional, BitTorrent sense. Answers "what's going on?" at a
   glance and never sits in a job's path.
 - **Not precluded:** cloud workers and cloud agents.
 - **Install:** a one-time root step by the machine's owner is acceptable, so
-  jobs get cgroup limits. Which root step is still open (after round 1).
+  jobs get cgroup limits. With rootful containerd, that step is installing
+  and running containerd.
 
 ## Hosts
 
