@@ -99,6 +99,7 @@ This round runs on smaug only. macOS and Bazzite get their own round.
 | 12 | Job on tailcat | Can a job be its own tailcat endpoint without costing too much, on macOS in particular? | `tailcat serve --key new` inside one `apple/container` VM, beside an identical idle VM; also on smaug's host for reference. |
 | 13 | Forced egress (Linux) | Can a gVisor CRI pod be given a network whose only reachable outside address is a proxy on the host? | A pod whose `curl` to the internet fails directly and succeeds through a host proxy; LAN and tailnet unreachable either way. |
 | 14 | Forced egress (macOS) | Can an `apple/container` VM be given a network whose only reachable outside address is a proxy on the Mac? | The same three checks from a VM. |
+| 15 | Limits (Bazzite) | Does #7's setup (containerd CRI, gVisor, a per-job cgroup) enforce a memory limit on Bazzite with SELinux enforcing? | #7's test, unchanged, on the desktop. |
 
 Deliberately left out: `schema-control-test-spanner-emulator` only combines
 #4–#6 (a final check, not an experiment), and `scripts-test-emulator` adds
