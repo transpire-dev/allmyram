@@ -127,8 +127,10 @@ func Run(ctx context.Context, b Backend, probes ProbeTracker, stagingRoot, lanGa
 	if err := probes.TrackProbe(runID); err != nil {
 		return Report{}, fmt.Errorf("record the probe job before starting it: %w", err)
 	}
-	// createUnreachable is set when Create could not reach the helper at all.
-	var createUnreachable bool
+	// createUnreachable is set when Create could not reach the helper at
+	// all; createAbandoned when the check gave up on a Create in flight,
+	// which the helper may still carry out after the Stop below.
+	var createUnreachable, createAbandoned bool
 	// Stop must work even when ctx has ended, so it gets its own context.
 	defer func() {
 		sctx, scancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
@@ -145,6 +147,10 @@ func Run(ctx context.Context, b Backend, probes ProbeTracker, stagingRoot, lanGa
 			err = errors.Join(err, fmt.Errorf("stop the probe job %s: %w", runID, serr))
 			return
 		}
+		if createAbandoned {
+			slog.Info("keeping the probe job tracked: its Create was abandoned and may still start it; the runner's next start stops it", "run_id", runID)
+			return
+		}
 		if uerr := probes.UntrackProbe(runID); uerr != nil {
 			slog.Error("forget the stopped probe job", "run_id", runID, "err", uerr)
 		}
@@ -152,6 +158,7 @@ func Run(ctx context.Context, b Backend, probes ProbeTracker, stagingRoot, lanGa
 	created, err := b.Create(ctx, helper.CreateRequest{RunID: runID, Job: j})
 	if err != nil {
 		createUnreachable = helper.Unreachable(err)
+		createAbandoned = !createUnreachable && ctx.Err() != nil
 		return Report{}, fmt.Errorf("start the probe job: %w", err)
 	}
 	st, err := waitForExit(ctx, b, runID)

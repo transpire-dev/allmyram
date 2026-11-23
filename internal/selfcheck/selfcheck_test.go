@@ -348,3 +348,49 @@ func TestRunRefusesAnUntrackedProbe(t *testing.T) {
 		t.Error("Create was called for an untracked probe")
 	}
 }
+
+// abandonedCreate is a helper whose Create is still in flight when the
+// check is cancelled.
+type abandonedCreate struct {
+	fakeBackend
+	entered chan struct{}
+}
+
+func (a *abandonedCreate) Create(ctx context.Context, r helper.CreateRequest) (helper.CreateResponse, error) {
+	a.created = r
+	close(a.entered)
+	<-ctx.Done()
+	return helper.CreateResponse{}, ctx.Err()
+}
+
+// A Create abandoned mid-flight may still land in the helper after the
+// Stop that follows it, so the probe stays tracked for Reconcile.
+func TestAbandonedCreateKeepsTheProbeTracked(t *testing.T) {
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	b := &abandonedCreate{entered: make(chan struct{})}
+	tracker := &fakeTracker{}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		_, err := Run(ctx, b, tracker, t.TempDir(), "192.168.1.1", "100.80.88.77")
+		done <- err
+	}()
+	<-b.entered
+	cancel()
+	if err := <-done; err == nil {
+		t.Fatal("Run succeeded with its Create abandoned")
+	}
+	if len(b.stopped) != 1 {
+		t.Errorf("Stop calls %v, want one", b.stopped)
+	}
+	if len(tracker.tracked) != 1 || len(tracker.untracked) != 0 {
+		t.Errorf("tracked %v, untracked %v; want the probe kept tracked", tracker.tracked, tracker.untracked)
+	}
+	if !strings.Contains(logs.String(), "keeping the probe job tracked") {
+		t.Errorf("logged %q, want why the probe stays tracked", logs.String())
+	}
+}
