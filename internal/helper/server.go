@@ -11,7 +11,6 @@ import (
 	"io/fs"
 	"log/slog"
 	"net"
-	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -47,6 +46,10 @@ type ServerConfig struct {
 	// CreateTimeout bounds one Create, image pulls included. Zero means
 	// DefaultCreateTimeout. Written as a Go duration string ("10m").
 	CreateTimeout Duration `json:"create_timeout,omitempty"`
+	// Registries lists the registries (host or host:port) images may come
+	// from: the owner's policy, never a request's. Absent means
+	// DefaultRegistries; an empty list allows none.
+	Registries []string `json:"registries,omitempty"`
 	// Logger receives a line per request outcome; nil means slog.Default().
 	Logger *slog.Logger `json:"-"`
 }
@@ -122,6 +125,11 @@ type server struct {
 	// creating holds, per run, a cancel function for each Create in
 	// progress. Stop cancels them; Status reports such a run as running.
 	creating map[string]map[*int]context.CancelFunc
+	// registries is the set of registries images may come from.
+	registries map[string]bool
+	// testHookCreateRegistered, if set, runs once a Create has registered
+	// itself as in progress. Tests use it to land a Stop at that point.
+	testHookCreateRegistered func(runID string)
 }
 
 type runLock struct {
@@ -169,6 +177,11 @@ func validateConfig(cfg ServerConfig) error {
 			return fmt.Errorf("helper: %s must be set to a non-root id, got %d", f.name, f.v)
 		}
 	}
+	for _, r := range cfg.Registries {
+		if r == "" || strings.ContainsAny(r, "/ ") {
+			return fmt.Errorf("helper: registries entry %q is not a registry host[:port]", r)
+		}
+	}
 	if cfg.CreateTimeout < 0 {
 		return fmt.Errorf("helper: create_timeout %v is negative", time.Duration(cfg.CreateTimeout))
 	}
@@ -196,6 +209,14 @@ func newServer(cfg ServerConfig, api criAPI) *server {
 	if s.createTimeout == 0 {
 		s.createTimeout = DefaultCreateTimeout
 	}
+	registries := cfg.Registries
+	if registries == nil {
+		registries = DefaultRegistries
+	}
+	s.registries = map[string]bool{}
+	for _, r := range registries {
+		s.registries[normaliseRegistry(r)] = true
+	}
 	return s
 }
 
@@ -215,7 +236,17 @@ func (s *server) serve(ctx context.Context) error {
 	}
 	stop := context.AfterFunc(ctx, func() { ln.Close() })
 	defer stop()
+	return s.acceptLoop(ctx, ln)
+}
 
+// acceptor is the part of a listener acceptLoop uses.
+type acceptor interface {
+	AcceptUnix() (*net.UnixConn, error)
+}
+
+// acceptLoop handles connections until the listener closes or ctx ends,
+// then waits for the handlers to finish.
+func (s *server) acceptLoop(ctx context.Context, ln acceptor) error {
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	backoff := acceptBackoffMin
@@ -259,14 +290,19 @@ func (s *server) handle(ctx context.Context, conn *net.UnixConn) {
 	}
 	_ = conn.SetReadDeadline(time.Time{})
 
-	// The request's context ends when the runner hangs up: the client sends
-	// nothing more, so a read returns only once the connection closes.
+	// The request's context ends when the runner hangs up. Bytes may still
+	// arrive (the decoder can leave the encoder's trailing newline unread),
+	// so only a failed read, EOF included, means the connection is gone.
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	go func() {
-		var b [1]byte
-		_, _ = conn.Read(b[:])
-		cancel()
+		var b [64]byte
+		for {
+			if _, err := conn.Read(b[:]); err != nil {
+				cancel()
+				return
+			}
+		}
 	}()
 
 	var resp any
@@ -377,6 +413,15 @@ func (s *server) doCreate(ctx context.Context, r CreateRequest) (ip string, err 
 	if !runIDPattern.MatchString(r.RunID) {
 		return "", fmt.Errorf("helper: run id %q is not of the form r-<16 hex digits>", r.RunID)
 	}
+	// Registered first, so a Stop arriving at any later point cancels this
+	// Create.
+	ctx, cancel := context.WithTimeout(ctx, s.createTimeout)
+	defer cancel()
+	defer s.startCreating(r.RunID, cancel)()
+	if s.testHookCreateRegistered != nil {
+		s.testHookCreateRegistered(r.RunID)
+	}
+
 	if err := r.Job.Validate(); err != nil {
 		return "", err
 	}
@@ -385,14 +430,10 @@ func (s *server) doCreate(ctx context.Context, r CreateRequest) (ip string, err 
 		images = append(images, svc.Image)
 	}
 	for _, ref := range images {
-		if err := checkImageRef(ctx, ref); err != nil {
+		if err := checkRegistry(ref, s.registries); err != nil {
 			return "", err
 		}
 	}
-
-	ctx, cancel := context.WithTimeout(ctx, s.createTimeout)
-	defer cancel()
-	defer s.startCreating(r.RunID, cancel)()
 
 	// Pulling touches no run state, so it happens before the run's lock is
 	// taken: a slow pull holds up nothing but this Create.
@@ -610,91 +651,39 @@ func enableControllers(dir string) error {
 	return nil
 }
 
-// checkImageRef refuses an image whose registry is this host or any
-// non-global address: containerd pulls as root from the host's network, so
-// a pull is a request the job could aim at the machine or its LAN.
-func checkImageRef(ctx context.Context, ref string) error {
-	host := registryHost(ref)
-	if strings.EqualFold(host, "localhost") {
-		return fmt.Errorf("helper: image %q: registry %q is this host", ref, host)
-	}
-	if addr, err := netip.ParseAddr(host); err == nil {
-		if !isGlobal(addr) {
-			return fmt.Errorf("helper: image %q: registry address %s is not globally routable", ref, addr)
-		}
-		return nil
-	}
-	addrs, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
-	if err != nil {
-		return fmt.Errorf("helper: image %q: resolve registry: %w", ref, err)
-	}
-	if len(addrs) == 0 {
-		return fmt.Errorf("helper: image %q: registry %q has no addresses", ref, host)
-	}
-	for _, a := range addrs {
-		if !isGlobal(a) {
-			return fmt.Errorf("helper: image %q: registry %q resolves to %s, which is not globally routable", ref, host, a)
-		}
+// DefaultRegistries is the registry allowlist when the config names none.
+var DefaultRegistries = []string{"docker.io", "ghcr.io", "gcr.io", "quay.io", "registry.k8s.io"}
+
+// checkRegistry refuses an image whose registry is not in allowed.
+// containerd pulls as root from the host's network, so which registries
+// may be reached is the owner's policy, never the job's.
+func checkRegistry(ref string, allowed map[string]bool) error {
+	if reg := imageRegistry(ref); !allowed[reg] {
+		return fmt.Errorf("helper: image %q: registry %q is not in this helper's registries list", ref, reg)
 	}
 	return nil
 }
 
-// registryHost returns the registry host of an image reference, without its
-// port, following Docker's rule: the first path component names a registry
-// only if it is "localhost" or contains '.', ':' or an uppercase letter;
+// imageRegistry returns an image reference's registry, port included,
+// following Docker's rule: the first path component names a registry only
+// if it is "localhost" or contains '.', ':' or an uppercase letter;
 // otherwise the image is on Docker Hub.
-func registryHost(ref string) string {
-	i := strings.IndexByte(ref, '/')
-	if i < 0 {
-		return "docker.io"
-	}
-	first := ref[:i]
-	if first != "localhost" && !strings.ContainsAny(first, ".:") && strings.ToLower(first) == first {
-		return "docker.io"
-	}
-	if strings.HasPrefix(first, "[") {
-		if j := strings.IndexByte(first, ']'); j > 0 {
-			return first[1:j]
-		}
-		return first
-	}
-	if j := strings.LastIndexByte(first, ':'); j >= 0 {
-		return first[:j]
-	}
-	return first
-}
-
-// nonGlobal lists the special-purpose ranges, beyond those netip.Addr's
-// methods name, that Python's ipaddress module treats as not global.
-var nonGlobal = []netip.Prefix{
-	netip.MustParsePrefix("0.0.0.0/8"),
-	netip.MustParsePrefix("100.64.0.0/10"),
-	netip.MustParsePrefix("192.0.0.0/24"),
-	netip.MustParsePrefix("192.0.2.0/24"),
-	netip.MustParsePrefix("198.18.0.0/15"),
-	netip.MustParsePrefix("198.51.100.0/24"),
-	netip.MustParsePrefix("203.0.113.0/24"),
-	netip.MustParsePrefix("240.0.0.0/4"), // reserved, including 255.255.255.255
-	netip.MustParsePrefix("64:ff9b:1::/48"),
-	netip.MustParsePrefix("100::/64"),
-	netip.MustParsePrefix("2001::/23"),
-	netip.MustParsePrefix("2001:db8::/32"),
-	netip.MustParsePrefix("2002::/16"),
-}
-
-// isGlobal reports whether addr is globally routable: not private, loopback,
-// link-local, shared (100.64.0.0/10), unique-local, multicast, unspecified or
-// reserved. An IPv4-mapped IPv6 address is judged as its IPv4 address.
-func isGlobal(addr netip.Addr) bool {
-	addr = addr.Unmap()
-	if !addr.IsValid() || addr.IsUnspecified() || addr.IsLoopback() || addr.IsPrivate() ||
-		addr.IsLinkLocalUnicast() || addr.IsMulticast() {
-		return false
-	}
-	for _, p := range nonGlobal {
-		if p.Contains(addr) {
-			return false
+func imageRegistry(ref string) string {
+	if i := strings.IndexByte(ref, '/'); i >= 0 {
+		first := ref[:i]
+		if first == "localhost" || strings.ContainsAny(first, ".:") || strings.ToLower(first) != first {
+			return normaliseRegistry(first)
 		}
 	}
-	return true
+	return "docker.io"
+}
+
+// normaliseRegistry lowercases a registry name and folds Docker Hub's
+// legacy name into docker.io.
+func normaliseRegistry(r string) string {
+	r = strings.ToLower(r)
+	if r == "index.docker.io" {
+		return "docker.io"
+	}
+	return r
 }

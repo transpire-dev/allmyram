@@ -7,13 +7,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"log/slog"
 	"net"
-	"net/netip"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -160,11 +162,9 @@ func TestRequestValidation(t *testing.T) {
 		{"bad run id", CreateRequest{RunID: "r-XYZ", Job: good}, "not of the form"},
 		{"path in run id", CreateRequest{RunID: "../r-0123456789abcdef", Job: good}, "not of the form"},
 		{"invalid job", CreateRequest{RunID: run, Job: noCPU}, "limits must all be positive"},
-		{"localhost registry", CreateRequest{RunID: run, Job: withImage("localhost:5000/x:1")}, "is this host"},
-		{"loopback registry", CreateRequest{RunID: run, Job: withImage("127.0.0.1:5000/x:1")}, "not globally routable"},
-		{"private registry", CreateRequest{RunID: run, Job: withImage("10.1.2.3/x:1")}, "not globally routable"},
-		{"ipv6 loopback registry", CreateRequest{RunID: run, Job: withImage("[::1]:5000/x:1")}, "not globally routable"},
-		{"service from lan registry", CreateRequest{RunID: run, Job: withServiceImage("192.168.1.5:5000/db:1")}, "not globally routable"},
+		{"localhost registry", CreateRequest{RunID: run, Job: withImage("localhost:5000/x:1")}, `registry "localhost:5000" is not in`},
+		{"lan registry", CreateRequest{RunID: run, Job: withImage("10.1.2.3/x:1")}, `registry "10.1.2.3" is not in`},
+		{"service from unlisted registry", CreateRequest{RunID: run, Job: withServiceImage("registry.example.com/db:1")}, `registry "registry.example.com" is not in`},
 	}
 	ctx := context.Background()
 	for _, c := range cases {
@@ -195,61 +195,77 @@ func TestRequestValidation(t *testing.T) {
 	}
 }
 
-func TestIsGlobal(t *testing.T) {
-	cases := map[string]bool{
-		"1.1.1.1":          true,
-		"8.8.8.8":          true,
-		"2606:4700::1111":  true,
-		"::ffff:8.8.8.8":   true,
-		"10.0.0.1":         false,
-		"172.16.0.1":       false,
-		"192.168.1.1":      false,
-		"127.0.0.1":        false,
-		"169.254.1.1":      false,
-		"100.64.0.1":       false,
-		"0.0.0.0":          false,
-		"0.1.2.3":          false,
-		"224.0.0.1":        false,
-		"240.0.0.1":        false,
-		"255.255.255.255":  false,
-		"192.0.2.1":        false,
-		"198.18.0.1":       false,
-		"198.51.100.1":     false,
-		"203.0.113.1":      false,
-		"::":               false,
-		"::1":              false,
-		"fe80::1":          false,
-		"fd00::1":          false,
-		"ff02::1":          false,
-		"2001:db8::1":      false,
-		"::ffff:10.0.0.1":  false,
-		"::ffff:127.0.0.1": false,
+func TestImageRegistry(t *testing.T) {
+	cases := map[string]string{
+		"alpine":                             "docker.io",
+		"alpine:3.20":                        "docker.io",
+		"library/alpine:3.20":                "docker.io",
+		"docker.io/library/alpine:3.20":      "docker.io",
+		"index.docker.io/library/alpine:3.2": "docker.io",
+		"INDEX.DOCKER.IO/library/alpine":     "docker.io",
+		"ghcr.io/owner/img@sha256:abcd":      "ghcr.io",
+		"localhost/img":                      "localhost",
+		"localhost:5000/img":                 "localhost:5000",
+		"registry.lan:5000/a/b:1":            "registry.lan:5000",
+		"10.0.0.5:5000/img":                  "10.0.0.5:5000",
+		"[fd00::1]:5000/img":                 "[fd00::1]:5000",
+		"Upper/img":                          "upper",
 	}
-	for s, want := range cases {
-		if got := isGlobal(netip.MustParseAddr(s)); got != want {
-			t.Errorf("isGlobal(%s) = %v, want %v", s, got, want)
+	for ref, want := range cases {
+		if got := imageRegistry(ref); got != want {
+			t.Errorf("imageRegistry(%q) = %q, want %q", ref, got, want)
 		}
 	}
 }
 
-func TestRegistryHost(t *testing.T) {
-	cases := map[string]string{
-		"alpine":                        "docker.io",
-		"alpine:3.20":                   "docker.io",
-		"library/alpine:3.20":           "docker.io",
-		"docker.io/library/alpine:3.20": "docker.io",
-		"ghcr.io/owner/img@sha256:abcd": "ghcr.io",
-		"localhost/img":                 "localhost",
-		"localhost:5000/img":            "localhost",
-		"registry.lan:5000/a/b:1":       "registry.lan",
-		"10.0.0.5:5000/img":             "10.0.0.5",
-		"[fd00::1]:5000/img":            "fd00::1",
-		"Upper/img":                     "Upper",
-	}
-	for ref, want := range cases {
-		if got := registryHost(ref); got != want {
-			t.Errorf("registryHost(%q) = %q, want %q", ref, got, want)
+func TestRegistryAllowlist(t *testing.T) {
+	defaults := newServer(ServerConfig{}, nil).registries
+	for _, ref := range []string{
+		"alpine:3.20", "index.docker.io/library/alpine:3.20", "ghcr.io/o/i:1", "gcr.io/p/i:1",
+		"quay.io/o/i:1", "registry.k8s.io/pause:3.10",
+	} {
+		if err := checkRegistry(ref, defaults); err != nil {
+			t.Errorf("default list refused %s: %v", ref, err)
 		}
+	}
+	for _, ref := range []string{"localhost:5000/x", "localhost/x", "registry.example.com/x", "10.0.0.5/x", "mcr.microsoft.com/x"} {
+		if err := checkRegistry(ref, defaults); err == nil {
+			t.Errorf("default list allowed %s", ref)
+		}
+	}
+	if len(newServer(ServerConfig{Registries: []string{}}, nil).registries) != 0 {
+		t.Error("an empty registries list is not empty")
+	}
+
+	// Through the server: an owner list naming localhost:5000 allows it for
+	// the job and its services, and refuses Docker Hub, which it omits.
+	cfg, _ := testConfig(t)
+	cfg.Registries = []string{"localhost:5000", "Index.Docker.IO"}
+	client := startFakeServer(t, cfg, newFakeCRI(false), nil)
+	withServiceImage := func(ref string) job.Job {
+		j := simpleJob()
+		j.Image = "localhost:5000/main:1"
+		j.Services = []job.Service{{Name: "db", Image: ref}}
+		return j
+	}
+	ctx := context.Background()
+	_, err := client.Create(ctx, CreateRequest{RunID: stageRun(t, cfg), Job: withServiceImage("localhost:5000/db:1")})
+	if err == nil || strings.Contains(err.Error(), "registries list") {
+		t.Errorf("listed registry: err = %v, want it past the registry check", err)
+	}
+	_, err = client.Create(ctx, CreateRequest{RunID: stageRun(t, cfg), Job: withServiceImage("alpine:3.20")})
+	if err != nil && strings.Contains(err.Error(), "registries list") {
+		t.Errorf("docker.io listed as index.docker.io was refused: %v", err)
+	}
+	_, err = client.Create(ctx, CreateRequest{RunID: stageRun(t, cfg), Job: withServiceImage("ghcr.io/o/db:1")})
+	if err == nil || !strings.Contains(err.Error(), `registry "ghcr.io" is not in`) {
+		t.Errorf("unlisted service registry: err = %v", err)
+	}
+	j := simpleJob()
+	j.Image = "ghcr.io/o/main:1"
+	_, err = client.Create(ctx, CreateRequest{RunID: stageRun(t, cfg), Job: j})
+	if err == nil || !strings.Contains(err.Error(), `registry "ghcr.io" is not in`) {
+		t.Errorf("unlisted main registry: err = %v", err)
 	}
 }
 
@@ -304,6 +320,8 @@ func TestValidateConfig(t *testing.T) {
 		{"root runner gid", func(c *ServerConfig) { c.RunnerGID = 0 }, "runner_gid"},
 		{"negative runner uid", func(c *ServerConfig) { c.RunnerUID = -1 }, "runner_uid"},
 		{"negative create timeout", func(c *ServerConfig) { c.CreateTimeout = -1 }, "create_timeout"},
+		{"empty registry", func(c *ServerConfig) { c.Registries = []string{"docker.io", ""} }, "registries entry"},
+		{"registry with a path", func(c *ServerConfig) { c.Registries = []string{"ghcr.io/owner"} }, "registries entry"},
 		{"self cgroup not a sibling", func(c *ServerConfig) {
 			c.CgroupRoot = "/sys/fs/cgroup/a/jobs"
 			c.SelfCgroup = "/sys/fs/cgroup/b/helper"
@@ -357,6 +375,7 @@ func TestConfigCreateTimeoutJSON(t *testing.T) {
 // pullStarted, waits for its context to end, and reports on pullEnded.
 type fakeCRI struct {
 	blockPulls  bool
+	runPods     atomic.Int32 // RunPod calls
 	pullStarted chan struct{}
 	pullEnded   chan error
 }
@@ -378,6 +397,7 @@ func (f *fakeCRI) EnsureImage(ctx context.Context, ref string) error {
 var errFake = errors.New("fake cri: not available")
 
 func (f *fakeCRI) RunPod(context.Context, *runtimeapi.PodSandboxConfig, string) (string, error) {
+	f.runPods.Add(1)
 	return "", errFake
 }
 func (f *fakeCRI) StartContainer(context.Context, string, *runtimeapi.ContainerConfig, *runtimeapi.PodSandboxConfig) (string, error) {
@@ -561,5 +581,133 @@ func TestSilentConnectionIsDropped(t *testing.T) {
 	}
 	if !strings.Contains(logs.String(), "i/o timeout") {
 		t.Errorf("read timeout not logged:\n%s", logs)
+	}
+}
+
+// paddedCreate returns a Create request whose JSON (without the encoder's
+// trailing newline) is exactly size bytes.
+func paddedCreate(t *testing.T, runID string, size int) CreateRequest {
+	t.Helper()
+	r := CreateRequest{RunID: runID, Job: simpleJob()}
+	r.Job.Env = map[string]string{"PAD": ""}
+	b, err := json.Marshal(request{Create: &r})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(b) > size {
+		t.Fatalf("an unpadded request is already %d bytes", len(b))
+	}
+	r.Job.Env["PAD"] = strings.Repeat("x", size-len(b))
+	if b, _ = json.Marshal(request{Create: &r}); len(b) != size {
+		t.Fatalf("padded request is %d bytes, want %d", len(b), size)
+	}
+	return r
+}
+
+// The decoder reads in 512-byte steps, so a 512-byte request leaves the
+// encoder's newline unread; the hang-up watcher must not take it for a hang-up.
+func TestRequestSizeDoesNotCancelCreate(t *testing.T) {
+	for _, size := range []int{511, 512, 513, 1024, 1025} {
+		t.Run(strconv.Itoa(size), func(t *testing.T) {
+			cfg, _ := testConfig(t)
+			fake := newFakeCRI(true)
+			client := startFakeServer(t, cfg, fake, nil)
+			req := paddedCreate(t, stageRun(t, cfg), size)
+			ctx, hangUp := context.WithCancel(context.Background())
+			created := make(chan error, 1)
+			go func() {
+				_, err := client.Create(ctx, req)
+				created <- err
+			}()
+			waitSignal(t, fake.pullStarted, "the pull to start")
+			select {
+			case err := <-fake.pullEnded:
+				t.Fatalf("Create cancelled while the client was still waiting: %v", err)
+			case <-time.After(300 * time.Millisecond):
+			}
+			hangUp()
+			if err := waitSignal(t, fake.pullEnded, "the pull to be cancelled"); !errors.Is(err, context.Canceled) {
+				t.Errorf("pull ended with %v, want context.Canceled", err)
+			}
+			waitSignal(t, created, "Create to return")
+		})
+	}
+}
+
+func TestStopCancelsCreateBeforeItsChecks(t *testing.T) {
+	cfg, logs := testConfig(t)
+	fake := newFakeCRI(false)
+	registered, release := make(chan struct{}), make(chan struct{})
+	client := startFakeServer(t, cfg, fake, func(s *server) {
+		s.testHookCreateRegistered = func(string) {
+			registered <- struct{}{}
+			<-release
+		}
+	})
+	run := stageRun(t, cfg)
+	created := make(chan error, 1)
+	go func() {
+		_, err := client.Create(context.Background(), CreateRequest{RunID: run, Job: simpleJob()})
+		created <- err
+	}()
+	waitSignal(t, registered, "Create to register")
+	quick, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := client.Stop(quick, run); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	if err := waitSignal(t, created, "Create to return"); err == nil || !strings.Contains(err.Error(), "cancel") {
+		t.Errorf("Create after Stop: err = %v, want cancelled", err)
+	}
+	if n := fake.runPods.Load(); n != 0 {
+		t.Errorf("RunPod called %d times after Stop", n)
+	}
+	if _, err := os.Stat(filepath.Join(cfg.StagingRoot, run)); err != nil {
+		t.Errorf("staged workspace moved: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(cfg.WorkspaceRoot, run)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("workspace root has an entry for the stopped run (lstat err %v)", err)
+	}
+	if !strings.Contains(logs.String(), `msg="create failed" run_id=`+run) {
+		t.Errorf("cancelled Create not logged:\n%s", logs)
+	}
+}
+
+// failingAcceptor fails with EMFILE a given number of times, then reports
+// the listener closed.
+type failingAcceptor struct {
+	failures int
+	calls    int
+}
+
+func (a *failingAcceptor) AcceptUnix() (*net.UnixConn, error) {
+	a.calls++
+	if a.calls <= a.failures {
+		return nil, &net.OpError{Op: "accept", Net: "unix", Err: os.NewSyscallError("accept4", unix.EMFILE)}
+	}
+	return nil, net.ErrClosed
+}
+
+func TestAcceptRetriesWithBackoff(t *testing.T) {
+	cfg, logs := testConfig(t)
+	s := newServer(cfg, nil)
+	ln := &failingAcceptor{failures: 2}
+	start := time.Now()
+	if err := s.acceptLoop(context.Background(), ln); err != nil {
+		t.Fatalf("acceptLoop: %v", err)
+	}
+	if ln.calls != 3 {
+		t.Errorf("%d accepts, want 3", ln.calls)
+	}
+	if elapsed := time.Since(start); elapsed < 15*time.Millisecond {
+		t.Errorf("returned after %v, want at least the 5 ms + 10 ms backoff", elapsed)
+	}
+	got := logs.String()
+	if n := strings.Count(got, "accept failed; retrying"); n != 2 {
+		t.Errorf("%d retry log lines, want 2:\n%s", n, got)
+	}
+	if !strings.Contains(got, "after=5ms") || !strings.Contains(got, "after=10ms") || !strings.Contains(got, "too many open files") {
+		t.Errorf("retry log lines lack the error or the doubling backoff:\n%s", got)
 	}
 }
