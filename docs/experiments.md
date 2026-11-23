@@ -42,6 +42,10 @@ Decided in the 2026-11-22 brainstorm:
 - **Tracker:** optional, BitTorrent sense. Answers "what's going on?" at a
   glance and never sits in a job's path.
 - **Not precluded:** cloud workers and cloud agents.
+- **Jobs talk to each other over tailcat** (Gavin, after #12), and a job can
+  be a service someone needs for a while in development, reachable the same
+  way. Within one job, services stay on localhost (Linux) or the job's own
+  VMs (macOS).
 - **Install:** a one-time root step by the machine's owner is acceptable, so
   jobs get cgroup limits. With rootful containerd, that step is installing
   and running containerd.
