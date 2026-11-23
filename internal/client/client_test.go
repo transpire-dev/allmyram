@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -921,6 +922,27 @@ func TestSendPackEnvSetsVerboseExplicitly(t *testing.T) {
 	loud := c.sendPackEnv(inherited, "/bin/allmyram")
 	if count(loud, VerboseEnv+"=1") != 1 || count(loud, VerboseEnv+"=0") != 0 {
 		t.Errorf("verbose env %v: want one %s=1", loud, VerboseEnv)
+	}
+}
+
+func TestRunCapturingOutputIsRaceFree(t *testing.T) {
+	// A real subprocess writing to stdout and stderr at once; run with -race.
+	script := `i=0; while [ $i -lt 300 ]; do echo "out $i"; echo "err $i" >&2; i=$((i+1)); done; exit 3`
+	var live bytes.Buffer
+	out, err := runCapturingOutput(exec.Command("sh", "-c", script), &live)
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 3 {
+		t.Fatalf("err = %v, want exit status 3", err)
+	}
+	if n := strings.Count(out, "out ") + strings.Count(out, "err "); n != 600 {
+		t.Errorf("captured %d lines, want 600", n)
+	}
+	if strings.Contains(live.String(), "out ") || strings.Count(live.String(), "err ") != 300 {
+		t.Errorf("live got %d stderr lines and stdout=%v; want only the 300 stderr lines", strings.Count(live.String(), "err "), strings.Contains(live.String(), "out "))
+	}
+	out, err = runCapturingOutput(exec.Command("sh", "-c", "echo a; echo b >&2"), nil)
+	if err != nil || !strings.Contains(out, "a") || !strings.Contains(out, "b") {
+		t.Errorf("without live: %q, %v", out, err)
 	}
 }
 

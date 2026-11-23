@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -565,18 +566,43 @@ func (c *Client) sendSnapshot(ctx context.Context, dir, self, repo, sha string) 
 	cmd := exec.CommandContext(ctx, "git", "send-pack", "--no-signed", gitHost+":"+repo, sha+":refs/allmyram/"+sha)
 	cmd.Dir = dir
 	cmd.Env = c.sendPackEnv(os.Environ(), self)
-	// git-ssh's stderr, tailcat's log when verbose, is git's stderr. Keep it
-	// for the error, and show it as it comes when verbose.
-	var out bytes.Buffer
-	cmd.Stdout = &out
-	cmd.Stderr = &out
-	if c.tailcatLog != nil {
-		cmd.Stderr = io.MultiWriter(&out, c.tailcatLog)
-	}
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("sending the snapshot to runner %q was interrupted (%w), so nothing was submitted; rerun to try again. git said:\n%s", c.name, err, strings.TrimSpace(out.String()))
+	if out, err := runCapturingOutput(cmd, c.tailcatLog); err != nil {
+		return fmt.Errorf("sending the snapshot to runner %q was interrupted (%w), so nothing was submitted; rerun to try again. git said:\n%s", c.name, err, strings.TrimSpace(out))
 	}
 	return nil
+}
+
+// runCapturingOutput runs cmd and returns its stdout and stderr together, for
+// an error message. git-ssh's stderr, tailcat's log when verbose, is git's
+// stderr; when live is not nil that stderr also goes to live as it arrives.
+// os/exec copies stdout and stderr in separate goroutines, so both go through
+// one lock. live is written only from here: git-ssh is a separate process, so
+// nothing else in this one writes tailcat's log during the push.
+func runCapturingOutput(cmd *exec.Cmd, live io.Writer) (string, error) {
+	var out bytes.Buffer
+	var mu sync.Mutex
+	cmd.Stdout = &lockedWriter{mu: &mu, w: &out}
+	cmd.Stderr = &lockedWriter{mu: &mu, w: &out, live: live}
+	err := cmd.Run()
+	mu.Lock()
+	defer mu.Unlock()
+	return out.String(), err
+}
+
+// lockedWriter writes to w, and to live when set, holding mu.
+type lockedWriter struct {
+	mu   *sync.Mutex
+	w    io.Writer
+	live io.Writer
+}
+
+func (l *lockedWriter) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.live != nil {
+		_, _ = l.live.Write(p) // best effort: the user's terminal must not fail the push
+	}
+	return l.w.Write(p)
 }
 
 // sendPackEnv is the environment for git send-pack: base with the variables
