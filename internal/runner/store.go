@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"allmyram/internal/job"
+
+	"github.com/google/renameio/v2"
 )
 
 // State is where a run is in its life.
@@ -83,30 +85,9 @@ func (s *Store) Put(r Record) error {
 	if err := os.MkdirAll(s.Dir, 0o755); err != nil {
 		return err
 	}
-	tmp := filepath.Join(s.Dir, "."+r.RunID+".json.tmp")
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
-	if err != nil {
-		return err
-	}
-	if _, err := f.Write(b); err != nil {
-		f.Close()
-		os.Remove(tmp)
-		return err
-	}
-	if err := f.Sync(); err != nil {
-		f.Close()
-		os.Remove(tmp)
-		return err
-	}
-	if err := f.Close(); err != nil {
-		os.Remove(tmp)
-		return err
-	}
-	if err := os.Rename(tmp, s.path(r.RunID)); err != nil {
-		os.Remove(tmp)
-		return err
-	}
-	return nil
+	// The temp file goes in Dir itself, named ".<runID>.json<random>", which
+	// List skips; without WithTempDir renameio probes $TMPDIR on every call.
+	return renameio.WriteFile(s.path(r.RunID), b, 0o644, renameio.WithTempDir(s.Dir))
 }
 
 // Get returns the record for runID. A missing run satisfies

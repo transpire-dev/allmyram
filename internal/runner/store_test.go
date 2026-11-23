@@ -43,7 +43,7 @@ func TestStoreRoundTripAndAtomic(t *testing.T) {
 	}
 
 	// Leftover temp files from a crashed Put are ignored.
-	if err := os.WriteFile(filepath.Join(s.Dir, ".run2.json.tmp"), []byte("{half"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(s.Dir, ".run2.json8675309"), []byte("{half"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(s.Dir, "stray.tmp"), []byte("x"), 0o644); err != nil {
@@ -66,8 +66,8 @@ func TestStoreRoundTripAndAtomic(t *testing.T) {
 	if err != nil || got.State != Stopped {
 		t.Fatalf("got %+v %v", got, err)
 	}
-	if _, err := os.Stat(filepath.Join(s.Dir, ".run1.json.tmp")); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("temp file left: %v", err)
+	if left, _ := filepath.Glob(filepath.Join(s.Dir, ".run1.json*")); len(left) != 0 {
+		t.Fatalf("temp files left: %q", left)
 	}
 }
 
