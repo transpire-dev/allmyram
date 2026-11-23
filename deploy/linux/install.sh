@@ -292,8 +292,13 @@ if [[ $runner_ready == yes ]]; then
   systemctl enable --quiet allmyram-runner
   systemctl restart allmyram-runner
   echo "waiting up to 5 minutes for the runner's egress self-check (it pulls a probe image the first time)"
+  # The summary line ("egress self-check" with passed=true or passed=false)
+  # and "egress self-check could not run" all end the wait. The journal is
+  # captured whole, not piped to grep -q: under pipefail, grep -q exiting at
+  # the first match makes journalctl fail with SIGPIPE.
   for _ in $(seq 300); do
-    journalctl -u allmyram-runner --since "$started" --no-pager -o cat | grep -q 'egress self-check' && break
+    log=$(journalctl -u allmyram-runner --since "$started" --no-pager -o cat)
+    [[ $log == *"egress self-check"* ]] && break
     systemctl is-active --quiet allmyram-runner || break
     sleep 1
   done

@@ -104,6 +104,14 @@ starts. Read it on the host and put it in the client's
 sudo cat /var/lib/allmyram/runner/state/tailcat-key.json.addr
 ```
 
+The runner and the helper log to the journal (the runner's lines include
+every egress proxy decision and each self-check result):
+
+```sh
+sudo journalctl -u allmyram-runner        # add -f to follow
+sudo journalctl -u allmyram-helper
+```
+
 Every flag's value is kept under `/etc/allmyram`, so rerunning `install.sh`
 without flags (to install new binaries, say) keeps the runner's identity and
 configuration.
