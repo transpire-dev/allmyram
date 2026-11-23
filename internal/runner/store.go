@@ -123,6 +123,9 @@ func (s *Store) List() ([]Record, error) {
 
 // FindByIdempotencyKey returns the run submitted with key, if any.
 func (s *Store) FindByIdempotencyKey(key string) (Record, bool, error) {
+	if key == "" {
+		return Record{}, false, nil // records submitted without a key are not duplicates of each other
+	}
 	recs, err := s.List()
 	if err != nil {
 		return Record{}, false, err

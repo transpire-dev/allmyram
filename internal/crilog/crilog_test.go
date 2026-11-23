@@ -221,3 +221,85 @@ func TestFramesBoundedMemory(t *testing.T) {
 		t.Fatalf("HeapInuse peaked at %d MiB", peak>>20)
 	}
 }
+
+func TestFramesTruncatedFinalLine(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "0.log")
+	if err := os.WriteFile(p, []byte(ts+" stdout F one\n"+ts+" stdout F tor"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var got []byte
+	err := ReadFrames(context.Background(), p, nil, noFollow, func(f Frame) error {
+		got = append(got, f.Data...)
+		return nil
+	})
+	if !errors.Is(err, ErrTruncatedFinalLine) {
+		t.Fatalf("want ErrTruncatedFinalLine, got %v", err)
+	}
+	if string(got) != "one\n" {
+		t.Fatalf("frames before the torn line: %q", got)
+	}
+}
+
+// lineOfLen builds a CRI line that is n bytes long including its newline.
+func lineOfLen(n int) string {
+	prefix := ts + " stdout F "
+	return prefix + strings.Repeat("x", n-len(prefix)-1) + "\n"
+}
+
+func TestFramesLineLimit(t *testing.T) {
+	t.Run("exactly the limit including newline is accepted", func(t *testing.T) {
+		p := filepath.Join(t.TempDir(), "0.log")
+		if err := os.WriteFile(p, []byte(lineOfLen(maxLine)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		got := readAll(t, p, nil)["stdout"]
+		if len(got) != maxLine-len(ts+" stdout F ") {
+			t.Fatalf("got %d bytes", len(got))
+		}
+	})
+	t.Run("one byte over is a hard error and keeps earlier frames", func(t *testing.T) {
+		p := filepath.Join(t.TempDir(), "0.log")
+		if err := os.WriteFile(p, []byte(ts+" stdout F ok\n"+lineOfLen(maxLine+1)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		var got []byte
+		err := ReadFrames(context.Background(), p, nil, noFollow, func(f Frame) error {
+			got = append(got, f.Data...)
+			return nil
+		})
+		if err == nil || errors.Is(err, ErrTruncatedFinalLine) {
+			t.Fatalf("want line-limit error, got %v", err)
+		}
+		if string(got) != "ok\n" {
+			t.Fatalf("earlier frames: %q", got)
+		}
+	})
+	t.Run("over-limit line growing across follow polls", func(t *testing.T) {
+		p := filepath.Join(t.TempDir(), "0.log")
+		big := lineOfLen(maxLine + 1)
+		if err := os.WriteFile(p, []byte(big[:maxLine/2]), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		polls := 0
+		err := ReadFrames(context.Background(), p, nil, func() bool {
+			polls++
+			f, err := os.OpenFile(p, os.O_APPEND|os.O_WRONLY, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer f.Close()
+			if polls == 1 {
+				f.WriteString(big[maxLine/2 : maxLine])
+			} else {
+				f.WriteString(big[maxLine:])
+			}
+			return polls < 5
+		}, func(Frame) error { return nil })
+		if err == nil || errors.Is(err, ErrTruncatedFinalLine) {
+			t.Fatalf("want line-limit error, got %v", err)
+		}
+		if polls > 3 {
+			t.Fatalf("limit not enforced promptly: %d polls", polls)
+		}
+	})
+}

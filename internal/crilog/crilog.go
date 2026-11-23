@@ -13,9 +13,14 @@ import (
 	"time"
 )
 
-// maxLine bounds one CRI log line (prefix and content); containerd splits job
-// output into pieces far smaller than this.
+// maxLine bounds one CRI log line, counting its prefix, content and trailing
+// newline: a line of exactly maxLine bytes is accepted, one more byte is an
+// error. containerd splits job output into pieces far smaller than this.
 const maxLine = 64 << 10
+
+// ErrTruncatedFinalLine reports that the log ended in a line with no newline,
+// as when the container exits mid-write. Everything before it was emitted.
+var ErrTruncatedFinalLine = errors.New("CRI log ends in an unterminated line")
 
 const pollInterval = 100 * time.Millisecond
 
@@ -81,7 +86,8 @@ func ParseCRILine(line []byte) (stream string, partial bool, content []byte, err
 // partial (P) line contributes its content; a full (F) line contributes its
 // content and a newline. At the end of the file it returns if follow reports
 // false, after one last read that picks up anything written before follow was
-// asked; otherwise it polls for more. It reads a bounded amount at a time.
+// asked; otherwise it polls for more. A final line with no newline is
+// reported as ErrTruncatedFinalLine, never silently dropped. It reads a bounded amount at a time.
 func ReadFrames(ctx context.Context, criLog string, from map[string]int64, follow func() bool, emit func(Frame) error) error {
 	f, err := os.Open(criLog)
 	if err != nil {
@@ -119,6 +125,9 @@ func ReadFrames(ctx context.Context, criLog string, from map[string]int64, follo
 			return err
 		}
 		if lastPass {
+			if len(pending) > 0 {
+				return fmt.Errorf("%w: %d bytes without a newline", ErrTruncatedFinalLine, len(pending))
+			}
 			return nil
 		}
 		if !follow() {

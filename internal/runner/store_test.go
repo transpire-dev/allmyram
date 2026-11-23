@@ -91,3 +91,14 @@ func TestStoreFindByIdempotencyKey(t *testing.T) {
 		t.Fatalf("got ok=%v err=%v", ok, err)
 	}
 }
+
+func TestStoreFindByIdempotencyKeyIgnoresEmptyKey(t *testing.T) {
+	s := &Store{Dir: t.TempDir()}
+	if err := s.Put(sampleRecord("nokey", "")); err != nil {
+		t.Fatal(err)
+	}
+	_, ok, err := s.FindByIdempotencyKey("")
+	if err != nil || ok {
+		t.Fatalf("empty key matched: ok=%v err=%v", ok, err)
+	}
+}
