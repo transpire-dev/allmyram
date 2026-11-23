@@ -26,6 +26,8 @@ Decided in the 2026-11-22 brainstorm:
 - **Tracker:** optional, BitTorrent sense. Answers "what's going on?" at a
   glance and never sits in a job's path.
 - **Not precluded:** cloud workers and cloud agents.
+- **Install:** a one-time root step by the machine's owner is acceptable, so
+  jobs get cgroup limits. Which root step is still open (after round 1).
 
 ## Hosts
 
