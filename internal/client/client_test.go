@@ -1,0 +1,933 @@
+package client
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/json"
+	"encoding/pem"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+
+	"allmyram/internal/ca"
+	"allmyram/internal/helper"
+	"allmyram/internal/job"
+	"allmyram/internal/runner"
+	"allmyram/internal/sshsrv"
+)
+
+// runnerLogs collects the in-process runners' log lines, keeping them out of
+// the test output; a failing test prints them.
+var runnerLogs = &lockedBuffer{}
+
+// tcpDial stands in for tailcat: every test runner listens on loopback TCP,
+// and its "address" in client.json is host:port.
+func tcpDial(ctx context.Context, addr, _ string) (net.Conn, error) {
+	var d net.Dialer
+	return d.DialContext(ctx, "tcp", addr)
+}
+
+func TestMain(m *testing.M) {
+	dialRunner = tcpDial
+	// git runs the test binary as its ssh: "<self> git-ssh HOST CMD".
+	if len(os.Args) > 1 && os.Args[1] == "git-ssh" {
+		os.Exit(GitSSH(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
+	}
+	slog.SetDefault(slog.New(slog.NewTextHandler(runnerLogs, nil)))
+	os.Exit(m.Run())
+}
+
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// fakeBackend stands in for the helper. Every run reports the same status,
+// which the test sets; nothing is created for real.
+type fakeBackend struct {
+	mu      sync.Mutex
+	status  helper.StatusResponse
+	creates []string
+}
+
+func (f *fakeBackend) Create(ctx context.Context, r helper.CreateRequest) (helper.CreateResponse, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.creates = append(f.creates, r.RunID)
+	return helper.CreateResponse{PodIP: "10.78.0.10"}, nil
+}
+
+func (f *fakeBackend) Stop(ctx context.Context, runID string) error { return nil }
+
+func (f *fakeBackend) Status(ctx context.Context, runID string) (helper.StatusResponse, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.status, nil
+}
+
+func (f *fakeBackend) setStatus(st helper.StatusResponse) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.status = st
+}
+
+func (f *fakeBackend) runIDs() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.creates...)
+}
+
+const runnerName = "smaug"
+
+// rig is an in-process runner served over SSH on loopback, and a client
+// config that names it.
+type rig struct {
+	t          *testing.T
+	runnerCfg  runner.Config
+	backend    *fakeBackend
+	caSigner   ssh.Signer
+	hostSigner ssh.Signer
+	ln         net.Listener
+	configPath string
+	logPath    string // the job's CRI log
+
+	mu         sync.Mutex
+	r          *runner.Runner
+	srv        *sshsrv.Server
+	srvContext context.Context
+	srvCancel  context.CancelFunc
+	served     sync.WaitGroup
+
+	dials     atomic.Int32
+	failDials atomic.Int32 // fail this many dials before letting them through
+	connMu    sync.Mutex
+	conns     []*testConn
+}
+
+func newRig(t *testing.T) *rig {
+	t.Helper()
+	t.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+	t.Setenv("GIT_CONFIG_SYSTEM", "/dev/null")
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := &rig{
+		t: t,
+		runnerCfg: runner.Config{
+			Name:             runnerName,
+			StateDir:         filepath.Join(dir, "state"),
+			RepoDir:          filepath.Join(dir, "repos"),
+			StagingRoot:      filepath.Join(dir, "staging"),
+			DefaultTimeLimit: 2 * time.Hour,
+		},
+		backend: &fakeBackend{},
+		logPath: filepath.Join(dir, "main.log"),
+	}
+	if err := os.Mkdir(g.runnerCfg.StagingRoot, 0o770); err != nil {
+		t.Fatal(err)
+	}
+	logStart := len(runnerLogs.String())
+	if g.caSigner, _, err = ca.NewCA(); err != nil {
+		t.Fatal(err)
+	}
+	g.hostSigner = g.hostCertSigner(g.caSigner, runnerName)
+
+	g.ln, err = net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.start(runner.New(g.runnerCfg, g.backend))
+	go func() {
+		for {
+			c, err := g.ln.Accept()
+			if err != nil {
+				return
+			}
+			g.mu.Lock()
+			srv, ctx := g.srv, g.srvContext
+			g.served.Add(1)
+			g.mu.Unlock()
+			go func() {
+				defer g.served.Done()
+				srv.ServeConn(ctx, c)
+			}()
+		}
+	}()
+	t.Cleanup(func() {
+		g.ln.Close()
+		g.mu.Lock()
+		g.srvCancel()
+		r := g.r
+		g.mu.Unlock()
+		g.served.Wait()
+		r.Close()
+		if t.Failed() {
+			t.Logf("runner logs:\n%s", runnerLogs.String()[logStart:])
+		}
+	})
+
+	g.configPath = g.writeClientConfig(dir, g.caSigner, nil)
+	prev := dialRunner
+	dialRunner = func(ctx context.Context, addr, keyFile string) (net.Conn, error) {
+		g.dials.Add(1)
+		if g.failDials.Load() > 0 {
+			g.failDials.Add(-1)
+			return nil, fmt.Errorf("test: dial refused")
+		}
+		c, err := tcpDial(ctx, addr, keyFile)
+		if err != nil {
+			return nil, err
+		}
+		tc := newTestConn(c)
+		g.connMu.Lock()
+		g.conns = append(g.conns, tc)
+		g.connMu.Unlock()
+		return tc, nil
+	}
+	t.Cleanup(func() { dialRunner = prev })
+	return g
+}
+
+// start serves r's commands; connections made from now on reach it.
+func (g *rig) start(r *runner.Runner) {
+	r.SetEgressReady(true)
+	ctx, cancel := context.WithCancel(context.Background())
+	g.mu.Lock()
+	g.r, g.srv, g.srvContext, g.srvCancel = r, sshsrv.NewServer(g.caSigner.PublicKey(), g.hostSigner, r.Commands()), ctx, cancel
+	g.mu.Unlock()
+}
+
+// restart simulates the runner process restarting: open connections drop, the
+// old runner stops, and a new one over the same state reconciles and serves.
+func (g *rig) restart() {
+	g.mu.Lock()
+	g.srvCancel()
+	old := g.r
+	g.mu.Unlock()
+	old.Close()
+	r := runner.New(g.runnerCfg, g.backend)
+	if err := r.Reconcile(context.Background()); err != nil {
+		g.t.Errorf("reconcile: %v", err)
+	}
+	g.start(r)
+}
+
+// stop takes the runner off the network for good.
+func (g *rig) stop() {
+	g.ln.Close()
+	g.mu.Lock()
+	g.srvCancel()
+	g.mu.Unlock()
+}
+
+// drop closes every client connection made so far, as a network change would.
+func (g *rig) drop() {
+	g.connMu.Lock()
+	defer g.connMu.Unlock()
+	for _, c := range g.conns {
+		c.Close()
+	}
+}
+
+// freeze makes every client connection made so far go silent without closing,
+// as a laptop going to sleep does: reads block and writes vanish.
+func (g *rig) freeze() {
+	g.connMu.Lock()
+	defer g.connMu.Unlock()
+	for _, c := range g.conns {
+		c.freeze()
+	}
+}
+
+func (g *rig) hostCertSigner(caSigner ssh.Signer, principal string) ssh.Signer {
+	g.t.Helper()
+	hostKey := newSigner(g.t)
+	cert, err := ca.SignHost(caSigner, hostKey.PublicKey(), principal, time.Now())
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	s, err := ssh.NewCertSigner(cert, hostKey)
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	return s
+}
+
+// writeClientConfig writes a client key, its certificate from caSigner, the
+// CA's public key (trustedCA, or caSigner's if nil) and a client.json naming
+// the rig's runner, and returns the config's path.
+func (g *rig) writeClientConfig(dir string, caSigner ssh.Signer, extraRunners map[string]map[string]string) string {
+	g.t.Helper()
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	signer, err := ssh.NewSignerFromKey(priv)
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	cert, err := ca.SignClient(caSigner, signer.PublicKey(), "test-client", time.Now())
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	block, err := ssh.MarshalPrivateKey(priv, "")
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	cfgDir := filepath.Join(dir, "client")
+	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
+		g.t.Fatal(err)
+	}
+	write := func(name string, data []byte, mode os.FileMode) {
+		if err := os.WriteFile(filepath.Join(cfgDir, name), data, mode); err != nil {
+			g.t.Fatal(err)
+		}
+	}
+	write("client", pem.EncodeToMemory(block), 0o600)
+	write("client-cert.pub", ssh.MarshalAuthorizedKey(cert), 0o644)
+	write("ca.pub", ssh.MarshalAuthorizedKey(g.caSigner.PublicKey()), 0o644)
+	runners := map[string]map[string]string{runnerName: {"address": g.ln.Addr().String()}}
+	for k, v := range extraRunners {
+		runners[k] = v
+	}
+	cfg, err := json.Marshal(map[string]any{"runners": runners})
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	write("client.json", cfg, 0o600)
+	return filepath.Join(cfgDir, "client.json")
+}
+
+func (g *rig) client(name string) *Client {
+	g.t.Helper()
+	c, err := Load(g.configPath, name)
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	c.retryMin, c.retryMax = 10*time.Millisecond, 50*time.Millisecond
+	return c
+}
+
+// writeLog sets the job's CRI log to lines.
+func (g *rig) writeLog(lines ...string) {
+	g.t.Helper()
+	if err := os.WriteFile(g.logPath, []byte(strings.Join(lines, "")), 0o644); err != nil {
+		g.t.Fatal(err)
+	}
+}
+
+func (g *rig) appendLog(lines ...string) {
+	g.t.Helper()
+	f, err := os.OpenFile(g.logPath, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := io.WriteString(f, strings.Join(lines, "")); err != nil {
+		g.t.Fatal(err)
+	}
+}
+
+func (g *rig) running() {
+	g.backend.setStatus(helper.StatusResponse{State: helper.StateRunning, LogPath: g.logPath})
+}
+
+func (g *rig) exited(code int) {
+	reason := "Completed"
+	if code != 0 {
+		reason = "Error"
+	}
+	g.backend.setStatus(helper.StatusResponse{State: helper.StateExited, ExitCode: code, Reason: reason, LogPath: g.logPath})
+}
+
+// waitDials waits until the client has dialled n times.
+func (g *rig) waitDials(n int32) {
+	g.t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for g.dials.Load() < n {
+		if time.Now().After(deadline) {
+			g.t.Fatalf("client dialled %d times, want %d", g.dials.Load(), n)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// testConn is a client connection the test can freeze.
+type testConn struct {
+	net.Conn
+	once   sync.Once
+	closed chan struct{}
+	frozen atomic.Bool
+}
+
+func newTestConn(c net.Conn) *testConn { return &testConn{Conn: c, closed: make(chan struct{})} }
+
+func (c *testConn) freeze() { c.frozen.Store(true) }
+
+func (c *testConn) Read(p []byte) (int, error) {
+	if c.frozen.Load() {
+		<-c.closed
+		return 0, net.ErrClosed
+	}
+	n, err := c.Conn.Read(p)
+	if c.frozen.Load() {
+		// Data that arrived just as the connection froze never reaches anyone.
+		<-c.closed
+		return 0, net.ErrClosed
+	}
+	return n, err
+}
+
+func (c *testConn) Write(p []byte) (int, error) {
+	if c.frozen.Load() {
+		return len(p), nil
+	}
+	return c.Conn.Write(p)
+}
+
+func (c *testConn) Close() error {
+	c.once.Do(func() { close(c.closed) })
+	return c.Conn.Close()
+}
+
+func newSigner(t *testing.T) ssh.Signer {
+	t.Helper()
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := ssh.NewSignerFromKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+// testGit runs git in dir with the developer's config disabled.
+func testGit(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// workRepo makes a client repo with one commit holding files.
+func workRepo(t *testing.T, files map[string]string) string {
+	t.Helper()
+	parent, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(parent, "work")
+	testGit(t, parent, "init", "-q", dir)
+	for name, content := range files {
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	testGit(t, dir, "add", "-A")
+	testGit(t, dir, "-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-q", "-m", "first")
+	return dir
+}
+
+func criLine(stream, tag, content string) string {
+	return fmt.Sprintf("2026-11-22T10:00:00.000000000Z %s %s %s\n", stream, tag, content)
+}
+
+func testJob() job.Job {
+	return job.Job{
+		Image:   "docker.io/library/alpine:3.20",
+		Command: []string{"sh", "-c", "echo out; echo err >&2; exit 3"},
+		Limits:  job.Limits{MemoryBytes: 1 << 30, CPUMillis: 1000, Pids: 100},
+	}
+}
+
+// streamWriter collects one local stream. Every Write counts toward a total
+// shared with its sibling; onWrite sees that count after each write.
+type streamWriter struct {
+	mu      *sync.Mutex
+	buf     bytes.Buffer
+	writes  *int
+	onWrite func(n int)
+}
+
+func newStreams(onWrite func(n int)) (stdout, stderr *streamWriter) {
+	mu, n := &sync.Mutex{}, new(int)
+	return &streamWriter{mu: mu, writes: n, onWrite: onWrite}, &streamWriter{mu: mu, writes: n, onWrite: onWrite}
+}
+
+func (w *streamWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	w.buf.Write(p)
+	*w.writes++
+	n := *w.writes
+	w.mu.Unlock()
+	if w.onWrite != nil {
+		w.onWrite(n)
+	}
+	return len(p), nil
+}
+
+func (w *streamWriter) String() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.buf.String()
+}
+
+// jobStderr is stderr without allmyram's own notices.
+func jobStderr(s string) string {
+	var b strings.Builder
+	for _, line := range strings.SplitAfter(s, "\n") {
+		if !strings.HasPrefix(line, "allmyram") {
+			b.WriteString(line)
+		}
+	}
+	return b.String()
+}
+
+func TestRunStreamsAndExits(t *testing.T) {
+	g := newRig(t)
+	dir := workRepo(t, map[string]string{"a.txt": "a\n"})
+	g.writeLog(criLine("stdout", "F", "out"), criLine("stderr", "F", "err"))
+	g.exited(3)
+
+	var stdout, stderr bytes.Buffer
+	code := g.client(runnerName).Run(context.Background(), RunRequest{Dir: dir, Job: testJob(), Self: os.Args[0]}, &stdout, &stderr)
+	if code != 3 {
+		t.Errorf("exit code %d, want 3; stderr %q", code, stderr.String())
+	}
+	if stdout.String() != "out\n" {
+		t.Errorf("stdout %q, want %q", stdout.String(), "out\n")
+	}
+	if stderr.String() != "err\n" {
+		t.Errorf("stderr %q, want %q", stderr.String(), "err\n")
+	}
+
+	// The runner got the snapshot of the working tree and ran the job on it.
+	ids := g.backend.runIDs()
+	if len(ids) != 1 {
+		t.Fatalf("runner created %d runs, want 1", len(ids))
+	}
+	var status bytes.Buffer
+	if err := g.client(runnerName).Status(context.Background(), ids[0], &status); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(status.String(), `"state":"Exited"`) || !strings.Contains(status.String(), `"exit_code":3`) {
+		t.Errorf("status %q", status.String())
+	}
+}
+
+func TestSnapshotIncludesUncommittedWork(t *testing.T) {
+	g := newRig(t)
+	dir := workRepo(t, map[string]string{"a.txt": "a\n"})
+	if err := os.WriteFile(filepath.Join(dir, "new.txt"), []byte("new\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	g.writeLog()
+	g.exited(0)
+
+	var stdout, stderr bytes.Buffer
+	if code := g.client(runnerName).Run(context.Background(), RunRequest{Dir: dir, Job: testJob(), Self: os.Args[0]}, &stdout, &stderr); code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr.String())
+	}
+	key := testGit(t, dir, "rev-list", "--max-parents=0", "HEAD")
+	repo := filepath.Join(g.runnerCfg.RepoDir, key+".git")
+	refs := testGit(t, repo, "for-each-ref", "--format=%(refname) %(objectname)", "refs/allmyram/")
+	fields := strings.Fields(refs)
+	if len(fields) != 2 || fields[0] != "refs/allmyram/"+fields[1] {
+		t.Fatalf("runner refs %q, want one refs/allmyram/<snapshot sha>", refs)
+	}
+	if got := testGit(t, repo, "show", fields[1]+":new.txt"); got != "new" {
+		t.Errorf("snapshot's new.txt = %q", got)
+	}
+	if status := testGit(t, dir, "status", "--porcelain"); status != "?? new.txt" {
+		t.Errorf("client repo status %q: the snapshot must not touch the index", status)
+	}
+}
+
+func TestResumeAfterDisconnect(t *testing.T) {
+	g := newRig(t)
+	dir := workRepo(t, map[string]string{"a.txt": "a\n"})
+	g.writeLog(
+		criLine("stdout", "F", "one"),
+		criLine("stderr", "F", "uno"),
+		criLine("stdout", "P", "tw"),
+		criLine("stdout", "F", "o"),
+		criLine("stderr", "F", "dos"),
+		criLine("stdout", "F", "three"),
+	)
+	g.running()
+
+	var dropped atomic.Bool
+	stdout, stderr := newStreams(func(n int) {
+		if n == 3 && dropped.CompareAndSwap(false, true) {
+			g.drop()
+		}
+	})
+	done := make(chan int)
+	go func() {
+		done <- g.client(runnerName).Run(context.Background(), RunRequest{Dir: dir, Job: testJob(), Self: os.Args[0]}, stdout, stderr)
+	}()
+	// Dials: submit, attach, then the reattach after the drop.
+	g.waitDials(3)
+	g.appendLog(criLine("stderr", "F", "tres"), criLine("stdout", "F", "four"))
+	g.exited(0)
+
+	if code := <-done; code != 0 {
+		t.Fatalf("exit code %d, want 0; stderr %q", code, stderr.String())
+	}
+	if !dropped.Load() {
+		t.Fatal("the connection was never dropped")
+	}
+	if got, want := stdout.String(), "one\ntwo\nthree\nfour\n"; got != want {
+		t.Errorf("stdout %q, want %q", got, want)
+	}
+	if got, want := jobStderr(stderr.String()), "uno\ndos\ntres\n"; got != want {
+		t.Errorf("job stderr %q, want %q (all stderr %q)", got, want, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "reconnecting") {
+		t.Errorf("stderr %q does not say the client is reconnecting", stderr.String())
+	}
+}
+
+func TestResumeAfterSleep(t *testing.T) {
+	g := newRig(t)
+	dir := workRepo(t, map[string]string{"a.txt": "a\n"})
+	g.writeLog(criLine("stdout", "F", "before"), criLine("stderr", "F", "e"), criLine("stdout", "F", "after"))
+	g.exited(0)
+
+	var frozen atomic.Bool
+	stdout, stderr := newStreams(func(n int) {
+		if n == 1 && frozen.CompareAndSwap(false, true) {
+			g.freeze()
+		}
+	})
+	c := g.client(runnerName)
+	c.keepaliveEvery, c.keepaliveTimeout = 20*time.Millisecond, 50*time.Millisecond
+	code := c.Run(context.Background(), RunRequest{Dir: dir, Job: testJob(), Self: os.Args[0]}, stdout, stderr)
+	if code != 0 {
+		t.Fatalf("exit code %d, want 0; stderr %q", code, stderr.String())
+	}
+	if got, want := stdout.String(), "before\nafter\n"; got != want {
+		t.Errorf("stdout %q, want %q", got, want)
+	}
+	if got, want := jobStderr(stderr.String()), "e\n"; got != want {
+		t.Errorf("job stderr %q, want %q", got, want)
+	}
+}
+
+func TestRunnerGoneExit(t *testing.T) {
+	g := newRig(t)
+	dir := workRepo(t, map[string]string{"a.txt": "a\n"})
+	g.writeLog(criLine("stdout", "F", "working"))
+	g.running()
+
+	var restarted atomic.Bool
+	stdout, stderr := newStreams(func(n int) {
+		if n == 1 && restarted.CompareAndSwap(false, true) {
+			g.restart()
+		}
+	})
+	code := g.client(runnerName).Run(context.Background(), RunRequest{Dir: dir, Job: testJob(), Self: os.Args[0]}, stdout, stderr)
+	if code != 126 {
+		t.Fatalf("exit code %d, want 126; stderr %q", code, stderr.String())
+	}
+	msg := stderr.String()
+	if !strings.Contains(msg, `"smaug"`) || !strings.Contains(msg, "restarted") || !strings.Contains(msg, "last heard from it at") {
+		t.Errorf("stderr %q should say runner \"smaug\" restarted and when it was last heard from", msg)
+	}
+	if stdout.String() != "working\n" {
+		t.Errorf("stdout %q", stdout.String())
+	}
+}
+
+func TestGivesUpOnUnreachableRunner(t *testing.T) {
+	g := newRig(t)
+	dir := workRepo(t, map[string]string{"a.txt": "a\n"})
+	g.writeLog(criLine("stdout", "F", "working"))
+	g.running()
+
+	var stopped atomic.Bool
+	stdout, stderr := newStreams(func(n int) {
+		if n == 1 && stopped.CompareAndSwap(false, true) {
+			g.stop()
+			g.drop()
+		}
+	})
+	c := g.client(runnerName)
+	c.giveUp = 300 * time.Millisecond
+	code := c.Run(context.Background(), RunRequest{Dir: dir, Job: testJob(), Self: os.Args[0]}, stdout, stderr)
+	if code != 126 {
+		t.Fatalf("exit code %d, want 126; stderr %q", code, stderr.String())
+	}
+	ids := g.backend.runIDs()
+	msg := stderr.String()
+	if len(ids) != 1 || !strings.Contains(msg, `"smaug"`) || !strings.Contains(msg, ids[0]) || !strings.Contains(msg, "allmyram attach --runner smaug "+ids[0]) {
+		t.Errorf("stderr %q should name the runner, the run and how to reattach", msg)
+	}
+	if !strings.Contains(msg, "last heard from it at") {
+		t.Errorf("stderr %q should say when the runner was last heard from", msg)
+	}
+}
+
+func TestRetriesFailedDials(t *testing.T) {
+	g := newRig(t)
+	dir := workRepo(t, map[string]string{"a.txt": "a\n"})
+	g.writeLog(criLine("stdout", "F", "ok"))
+	g.exited(0)
+	g.failDials.Store(2) // the submit's first two dials
+
+	var stdout, stderr bytes.Buffer
+	code := g.client(runnerName).Run(context.Background(), RunRequest{Dir: dir, Job: testJob(), Self: os.Args[0]}, &stdout, &stderr)
+	if code != 0 || stdout.String() != "ok\n" {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, stdout.String(), stderr.String())
+	}
+	if n := len(g.backend.runIDs()); n != 1 {
+		t.Errorf("runner created %d runs, want 1", n)
+	}
+}
+
+func TestSendPackUsesNoHooks(t *testing.T) {
+	g := newRig(t)
+	dir := workRepo(t, map[string]string{"a.txt": "a\n"})
+	marker := filepath.Join(t.TempDir(), "hook-ran")
+	hook := "#!/bin/sh\ntouch '" + marker + "'\n"
+	for _, name := range []string{"pre-push", "reference-transaction", "post-update"} {
+		if err := os.WriteFile(filepath.Join(dir, ".git", "hooks", name), []byte(hook), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	g.writeLog()
+	g.exited(0)
+
+	var stdout, stderr bytes.Buffer
+	if code := g.client(runnerName).Run(context.Background(), RunRequest{Dir: dir, Job: testJob(), Self: os.Args[0]}, &stdout, &stderr); code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr.String())
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Error("a hook in the client repo ran during the snapshot transfer")
+	}
+}
+
+func TestLFSPathsRefused(t *testing.T) {
+	g := newRig(t)
+	dir := workRepo(t, map[string]string{".gitattributes": "*.bin filter=lfs\n", "a.bin": "x", "b.txt": "b"})
+	var stdout, stderr bytes.Buffer
+	code := g.client(runnerName).Run(context.Background(), RunRequest{Dir: dir, Job: testJob(), Self: os.Args[0]}, &stdout, &stderr)
+	if code != 125 {
+		t.Fatalf("exit %d, want 125", code)
+	}
+	if !strings.Contains(stderr.String(), "a.bin") || strings.Contains(stderr.String(), "b.txt") {
+		t.Errorf("stderr %q should list exactly the LFS paths", stderr.String())
+	}
+	if _, err := os.Stat(g.runnerCfg.RepoDir); err == nil {
+		t.Error("the snapshot was sent to the runner anyway")
+	}
+	if g.dials.Load() != 0 {
+		t.Error("the client contacted the runner anyway")
+	}
+}
+
+func TestOutputTruncatedWarns(t *testing.T) {
+	g := newRig(t)
+	dir := workRepo(t, map[string]string{"a.txt": "a\n"})
+	g.writeLog(criLine("stdout", "F", "whole"), "2026-11-22T10:00:00.000000000Z stdout F cut")
+	g.exited(0)
+	var stdout, stderr bytes.Buffer
+	if code := g.client(runnerName).Run(context.Background(), RunRequest{Dir: dir, Job: testJob(), Self: os.Args[0]}, &stdout, &stderr); code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr.String())
+	}
+	if stdout.String() != "whole\n" {
+		t.Errorf("stdout %q", stdout.String())
+	}
+	if !strings.Contains(stderr.String(), "warning") || !strings.Contains(stderr.String(), "mid-line") {
+		t.Errorf("stderr %q has no truncation warning", stderr.String())
+	}
+}
+
+func TestAttachReplaysFinishedRun(t *testing.T) {
+	g := newRig(t)
+	dir := workRepo(t, map[string]string{"a.txt": "a\n"})
+	g.writeLog(criLine("stdout", "F", "out"), criLine("stderr", "F", "err"))
+	g.exited(3)
+	var stdout, stderr bytes.Buffer
+	if code := g.client(runnerName).Run(context.Background(), RunRequest{Dir: dir, Job: testJob(), Self: os.Args[0]}, &stdout, &stderr); code != 3 {
+		t.Fatalf("run exit %d: %s", code, stderr.String())
+	}
+	stdout.Reset()
+	stderr.Reset()
+	code := g.client(runnerName).Attach(context.Background(), g.backend.runIDs()[0], &stdout, &stderr)
+	if code != 3 || stdout.String() != "out\n" || stderr.String() != "err\n" {
+		t.Errorf("attach: exit %d, stdout %q, stderr %q", code, stdout.String(), stderr.String())
+	}
+}
+
+func TestAttachUnknownRun(t *testing.T) {
+	g := newRig(t)
+	var stdout, stderr bytes.Buffer
+	code := g.client(runnerName).Attach(context.Background(), "r-0123456789abcdef", &stdout, &stderr)
+	if code != 125 || !strings.Contains(stderr.String(), "no run r-0123456789abcdef") {
+		t.Errorf("exit %d, stderr %q", code, stderr.String())
+	}
+	if g.dials.Load() != 1 {
+		t.Errorf("dialled %d times; a refusal must not be retried", g.dials.Load())
+	}
+}
+
+func TestCancel(t *testing.T) {
+	g := newRig(t)
+	dir := workRepo(t, map[string]string{"a.txt": "a\n"})
+	g.writeLog(criLine("stdout", "F", "working"))
+	g.running()
+
+	var cancelErr atomic.Value
+	stdout, stderr := newStreams(func(n int) {
+		if n == 1 {
+			go func() {
+				err := g.client(runnerName).Cancel(context.Background(), g.backend.runIDs()[0])
+				cancelErr.Store(fmt.Sprint(err))
+			}()
+		}
+	})
+	code := g.client(runnerName).Run(context.Background(), RunRequest{Dir: dir, Job: testJob(), Self: os.Args[0]}, stdout, stderr)
+	if code != 125 {
+		t.Errorf("exit %d, want 125", code)
+	}
+	if got := cancelErr.Load(); got != "<nil>" {
+		t.Errorf("cancel: %v", got)
+	}
+	if !strings.Contains(stderr.String(), "cancelled") {
+		t.Errorf("stderr %q should say the run was cancelled", stderr.String())
+	}
+}
+
+func TestStatusUnknownRun(t *testing.T) {
+	g := newRig(t)
+	var out bytes.Buffer
+	err := g.client(runnerName).Status(context.Background(), "r-0123456789abcdef", &out)
+	if err == nil || !strings.Contains(err.Error(), "no run r-0123456789abcdef") {
+		t.Errorf("status of an unknown run: %v", err)
+	}
+}
+
+func TestRefusesUncertifiedRunner(t *testing.T) {
+	t.Run("wrong principal", func(t *testing.T) {
+		g := newRig(t)
+		// "impostor" is the same address, but the host certificate names smaug.
+		g.configPath = g.writeClientConfig(t.TempDir(), g.caSigner, map[string]map[string]string{
+			"impostor": {"address": g.ln.Addr().String()},
+		})
+		err := g.client("impostor").Status(context.Background(), "r-0123456789abcdef", io.Discard)
+		if err == nil || !strings.Contains(err.Error(), "host") {
+			t.Errorf("status against a runner certified for another name: %v", err)
+		}
+		if g.dials.Load() != 1 {
+			t.Errorf("dialled %d times; a bad host certificate must not be retried", g.dials.Load())
+		}
+	})
+	t.Run("other CA", func(t *testing.T) {
+		g := newRig(t)
+		other, _, err := ca.NewCA()
+		if err != nil {
+			t.Fatal(err)
+		}
+		g.mu.Lock()
+		g.hostSigner = g.hostCertSigner(other, runnerName)
+		r := g.r
+		g.mu.Unlock()
+		g.start(r)
+		err = g.client(runnerName).Status(context.Background(), "r-0123456789abcdef", io.Discard)
+		if err == nil || !strings.Contains(err.Error(), "host") {
+			t.Errorf("status against a runner certified by another CA: %v", err)
+		}
+	})
+	t.Run("host principal override", func(t *testing.T) {
+		g := newRig(t)
+		g.configPath = g.writeClientConfig(t.TempDir(), g.caSigner, map[string]map[string]string{
+			"alias": {"address": g.ln.Addr().String(), "host_principal": runnerName},
+		})
+		err := g.client("alias").Status(context.Background(), "r-0123456789abcdef", io.Discard)
+		if err == nil || !strings.Contains(err.Error(), "no run") {
+			t.Errorf("status through an alias whose host_principal matches: %v", err)
+		}
+	})
+}
+
+func TestLoad(t *testing.T) {
+	g := newRig(t)
+	if _, err := Load(g.configPath, "nope"); err == nil || !strings.Contains(err.Error(), `"nope"`) {
+		t.Errorf("unknown runner: %v", err)
+	}
+	if err := os.Chmod(g.configPath, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(g.configPath, runnerName); err == nil || !strings.Contains(err.Error(), "0600") {
+		t.Errorf("world-readable config: %v", err)
+	}
+	if err := os.Chmod(g.configPath, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(g.configPath, []byte(`{"runners":{},"surprise":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(g.configPath, runnerName); err == nil || !strings.Contains(err.Error(), "surprise") {
+		t.Errorf("unknown field: %v", err)
+	}
+}
+
+func TestLoadRefusesExpiredCertificate(t *testing.T) {
+	g := newRig(t)
+	cfgDir := filepath.Dir(g.configPath)
+	keyPEM, err := os.ReadFile(filepath.Join(cfgDir, "client"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := ssh.ParsePrivateKey(keyPEM)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := ca.SignClient(g.caSigner, key.PublicKey(), "old", time.Now().Add(-48*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfgDir, "client-cert.pub"), ssh.MarshalAuthorizedKey(cert), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(g.configPath, runnerName); err == nil || !strings.Contains(err.Error(), "expired") {
+		t.Errorf("expired client certificate: %v", err)
+	}
+}
