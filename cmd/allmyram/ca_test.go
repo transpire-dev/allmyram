@@ -196,3 +196,72 @@ func TestHelp(t *testing.T) {
 		}
 	}
 }
+
+func TestSignHostRejectsBadNames(t *testing.T) {
+	dir := t.TempDir()
+	caDir := filepath.Join(dir, "c")
+	mustRun(t, "ca", "init", "--dir", caDir)
+	mustRun(t, "keygen", "--out", filepath.Join(dir, "k"))
+	for _, name := range []string{" ", "a b", "a\x01b", "Upper", "-a", "a-", strings.Repeat("a", 64)} {
+		code, _, errs := runCmd(t, "ca", "sign-host", "--ca", caDir, "--key", filepath.Join(dir, "k.pub"), "--name", name)
+		if code != 2 || !strings.Contains(errs, "--name") {
+			t.Errorf("name %q: code=%d stderr=%q", name, code, errs)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "k-cert.pub")); err == nil {
+			t.Fatalf("name %q: cert written", name)
+		}
+	}
+	mustRun(t, "ca", "sign-host", "--ca", caDir, "--key", filepath.Join(dir, "k.pub"), "--name", "smaug-1")
+}
+
+func TestCAInitLeavesNothingWhenSecondWriteFails(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "ca"), 0o755); err != nil { // obstacle for the private key
+		t.Fatal(err)
+	}
+	code, _, _ := runCmd(t, "ca", "init", "--dir", dir)
+	if code != 1 {
+		t.Fatalf("code = %d", code)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "ca.pub")); err == nil {
+		t.Error("ca.pub left behind")
+	}
+	if err := os.Remove(filepath.Join(dir, "ca")); err != nil {
+		t.Fatal(err)
+	}
+	mustRun(t, "ca", "init", "--dir", dir)
+}
+
+func TestKeygenLeavesNothingWhenSecondWriteFails(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "k")
+	if err := os.Mkdir(out, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	code, _, _ := runCmd(t, "keygen", "--out", out)
+	if code != 1 {
+		t.Fatalf("code = %d", code)
+	}
+	if _, err := os.Stat(out + ".pub"); err == nil {
+		t.Error("k.pub left behind")
+	}
+	if err := os.Remove(out); err != nil {
+		t.Fatal(err)
+	}
+	mustRun(t, "keygen", "--out", out)
+}
+
+func TestExtraArgumentsAreUsageErrors(t *testing.T) {
+	code, _, errs := runCmd(t, "keygen", "--out", filepath.Join(t.TempDir(), "k"), "stray")
+	if code != 2 || !strings.Contains(errs, "stray") {
+		t.Errorf("code=%d stderr=%q", code, errs)
+	}
+}
+
+func TestMissingFlagsReportedInFixedOrder(t *testing.T) {
+	for i := 0; i < 20; i++ {
+		_, _, errs := runCmd(t, "ca", "sign-client")
+		if !strings.Contains(errs, "--ca is required") {
+			t.Fatalf("stderr = %q", errs)
+		}
+	}
+}

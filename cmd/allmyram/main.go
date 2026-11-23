@@ -58,14 +58,22 @@ func parseFlags(fs *flag.FlagSet, args []string) (code int, ok bool) {
 		}
 		return 2, false
 	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(fs.Output(), "allmyram %s: unexpected arguments: %v\n", fs.Name(), fs.Args())
+		fs.Usage()
+		return 2, false
+	}
 	return 0, true
 }
 
-// requireFlags reports a usage error for any named string flag left empty.
-func requireFlags(fs *flag.FlagSet, stderr io.Writer, vals map[string]string) bool {
-	for name, v := range vals {
-		if v == "" {
-			fmt.Fprintf(stderr, "allmyram %s: --%s is required\n", fs.Name(), name)
+// requiredFlag is a string flag that must be non-empty.
+type requiredFlag struct{ name, value string }
+
+// requireFlags reports a usage error for the first required flag left empty.
+func requireFlags(fs *flag.FlagSet, stderr io.Writer, flags ...requiredFlag) bool {
+	for _, f := range flags {
+		if f.value == "" {
+			fmt.Fprintf(stderr, "allmyram %s: --%s is required\n", fs.Name(), f.name)
 			return false
 		}
 	}

@@ -4,10 +4,13 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -15,6 +18,9 @@ import (
 
 	"golang.org/x/crypto/ssh"
 )
+
+// runnerNameRE is a DNS label, like service names.
+var runnerNameRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 
 const (
 	caKeyFile = "ca"
@@ -54,17 +60,11 @@ func runCAInit(args []string, stdout, stderr io.Writer) int {
 	if code, ok := parseFlags(fs, args); !ok {
 		return code
 	}
-	if !requireFlags(fs, stderr, map[string]string{"dir": *dir}) {
+	if !requireFlags(fs, stderr, requiredFlag{"dir", *dir}) {
 		return 2
 	}
 
 	keyPath, pubPath := filepath.Join(*dir, caKeyFile), filepath.Join(*dir, caPubFile)
-	for _, p := range []string{keyPath, pubPath} {
-		if _, err := os.Lstat(p); err == nil {
-			fmt.Fprintf(stderr, "allmyram ca init: %s already exists; refusing to overwrite it\n", p)
-			return 1
-		}
-	}
 	signer, keyPEM, err := ca.NewCA()
 	if err != nil {
 		fmt.Fprintf(stderr, "allmyram ca init: %v\n", err)
@@ -74,11 +74,7 @@ func runCAInit(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "allmyram ca init: %v\n", err)
 		return 1
 	}
-	if err := createExclusive(keyPath, keyPEM, 0o600); err != nil {
-		fmt.Fprintf(stderr, "allmyram ca init: %v\n", err)
-		return 1
-	}
-	if err := createExclusive(pubPath, ssh.MarshalAuthorizedKey(signer.PublicKey()), 0o644); err != nil {
+	if err := createPair(pubPath, ssh.MarshalAuthorizedKey(signer.PublicKey()), keyPath, keyPEM); err != nil {
 		fmt.Fprintf(stderr, "allmyram ca init: %v\n", err)
 		return 1
 	}
@@ -107,7 +103,11 @@ func runCASign(args []string, stdout, stderr io.Writer, host bool) int {
 	if host {
 		subjectFlag = "name"
 	}
-	if !requireFlags(fs, stderr, map[string]string{"ca": *caDir, "key": *keyFile, subjectFlag: *subject}) {
+	if !requireFlags(fs, stderr, requiredFlag{"ca", *caDir}, requiredFlag{"key", *keyFile}, requiredFlag{subjectFlag, *subject}) {
+		return 2
+	}
+	if host && !runnerNameRE.MatchString(*subject) {
+		fmt.Fprintf(stderr, "allmyram %s: --name %q must be a DNS label: lowercase letters, digits and hyphens, 1-63 characters, starting and ending with a letter or digit\n", name, *subject)
 		return 2
 	}
 	if !strings.HasSuffix(*keyFile, ".pub") {
@@ -180,17 +180,12 @@ func runKeygen(args []string, stdout, stderr io.Writer) int {
 	if code, ok := parseFlags(fs, args); !ok {
 		return code
 	}
-	if !requireFlags(fs, stderr, map[string]string{"out": *out}) {
+	if !requireFlags(fs, stderr, requiredFlag{"out", *out}) {
 		return 2
 	}
 	fail := func(err error) int {
 		fmt.Fprintf(stderr, "allmyram keygen: %v\n", err)
 		return 1
-	}
-	for _, p := range []string{*out, *out + ".pub"} {
-		if _, err := os.Lstat(p); err == nil {
-			return fail(fmt.Errorf("%s already exists; refusing to overwrite it", p))
-		}
 	}
 	pubKey, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -204,27 +199,47 @@ func runKeygen(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(err)
 	}
-	if err := createExclusive(*out, pem.EncodeToMemory(block), 0o600); err != nil {
-		return fail(err)
-	}
-	if err := createExclusive(*out+".pub", ssh.MarshalAuthorizedKey(pub), 0o644); err != nil {
+	if err := createPair(*out+".pub", ssh.MarshalAuthorizedKey(pub), *out, pem.EncodeToMemory(block)); err != nil {
 		return fail(err)
 	}
 	fmt.Fprintf(stdout, "wrote %s and %s.pub\n", *out, *out)
 	return 0
 }
 
+// createPair writes a public file (0644) and then a private file (0600), each
+// to a new path. If either write fails, nothing this call created remains, so
+// the command can be rerun. The private file goes last so a secret never exists
+// without its public half.
+func createPair(pubPath string, pub []byte, privPath string, priv []byte) error {
+	if err := createExclusive(pubPath, pub, 0o644); err != nil {
+		return err
+	}
+	if err := createExclusive(privPath, priv, 0o600); err != nil {
+		os.Remove(pubPath) // we created it: O_EXCL
+		return err
+	}
+	return nil
+}
+
 // createExclusive writes data to a new file at path, failing if it exists.
 func createExclusive(path string, data []byte, mode os.FileMode) error {
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
 	if err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			return fmt.Errorf("%s already exists; refusing to overwrite it", path)
+		}
 		return err
 	}
 	if _, err := f.Write(data); err != nil {
 		f.Close()
+		os.Remove(path)
 		return err
 	}
-	return f.Close()
+	if err := f.Close(); err != nil {
+		os.Remove(path)
+		return err
+	}
+	return nil
 }
 
 // writeFileAtomic writes data to path through a temp file and rename, so a
