@@ -391,7 +391,7 @@ func TestSplitCommand(t *testing.T) {
 			t.Errorf("%q = %q, want %q", c.in, got, c.want)
 		}
 	}
-	for _, bad := range []string{`x 'unterminated`, `x "unterminated`, `x \`} {
+	for _, bad := range []string{`x 'unterminated`, `x "unterminated`, `x \`, "x a\x00b", "x \xff\xfe"} {
 		if _, err := splitCommand(bad); err == nil {
 			t.Errorf("%q: expected an error", bad)
 		}

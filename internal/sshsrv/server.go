@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"strings"
+	"unicode/utf8"
 
 	"golang.org/x/crypto/ssh"
 
@@ -170,7 +171,14 @@ func (s *session) KeyID() string     { return s.keyID }
 // quoting only: single quotes are literal, double quotes honour \" and \\,
 // and a backslash outside quotes escapes the next character. Git sends
 // `git-receive-pack '/path'`.
+//
+// A line holding a NUL or invalid UTF-8 is rejected: ranging over runes would
+// silently turn invalid bytes into U+FFFD, so handlers would see words the
+// client never sent.
 func splitCommand(line string) ([]string, error) {
+	if !utf8.ValidString(line) || strings.ContainsRune(line, 0) {
+		return nil, errors.New("command line holds a NUL or invalid UTF-8")
+	}
 	var (
 		words   []string
 		cur     strings.Builder
