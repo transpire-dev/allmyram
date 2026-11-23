@@ -1,6 +1,6 @@
 # allmyram: fundamentals
 
-Status: draft for Gavin's review, 2026-11-22. Evidence for every measured
+Status: approved by Gavin, 2026-11-22. Evidence for every measured
 claim below is in `docs/experiments.md` (experiments 1–15, on smaug, the
 Bazzite desktop and Gavin's MacBook Pro), cited as "#n".
 
