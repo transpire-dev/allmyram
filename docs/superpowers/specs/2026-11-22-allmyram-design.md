@@ -547,11 +547,14 @@ coverage) in v1; agents need output and the exit code.
   Rust compile jobs will need a cache that persists across jobs (cargo's
   registry and build artifacts, or a compiler cache like sccache). Gavin's
   shape: **named scratch pads**. A job is allowed to use named pad X, which
-  has a soft maximum size Y; pads persist on a runner between jobs. Still to
-  design: who may write a pad versus only read it (one job can poison what
-  the next reads), what "soft" does when Y is passed (evict oldest after
-  the job, warn, or refuse new writes), and how pads relate to the job
-  spec format.
+  has a soft maximum size Y; pads persist on a runner between jobs.
+  Decided (Gavin): the job's creator specifies which pads a job may use
+  and whether it may write them ("no way around that": with one owner,
+  the creator is trusted to choose); a soft limit means a pad over Y is
+  reported and becomes a candidate for clean-up, never a failed job; and
+  each runner has a hard limit on the total disk all its pads may use.
+  Still to design: how pads appear in the job spec format, and what
+  clean-up removes first when the runner's hard limit is reached.
 - **Git LFS content:** detection and refusal are designed; supplying content
   is not.
 
