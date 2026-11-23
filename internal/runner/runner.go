@@ -66,8 +66,7 @@ type Config struct {
 	// of another machine, such as the laptop. The egress self-check proves a
 	// job can reach neither it nor anything else but through the proxy. It
 	// should be a machine that is up: a down host drops packets whether or not
-	// egress is blocked, which weakens the check.
-	// Optional here; `allmyram runner` refuses to start without it.
+	// egress is blocked, which weakens the check. Required.
 	EgressCheckTailnetPeer string
 	// Allowed (allowed) lists the tailcat node keys ("nodekey:...") of the
 	// clients that may connect. It must not be empty.
@@ -156,10 +155,11 @@ func LoadConfig(path string) (Config, error) {
 	if _, err := netip.ParseAddrPort(cfg.ProxyListen); err != nil {
 		return Config{}, fmt.Errorf("%s: proxy_listen: %w", path, err)
 	}
-	if cfg.EgressCheckTailnetPeer != "" {
-		if _, err := netip.ParseAddr(cfg.EgressCheckTailnetPeer); err != nil {
-			return Config{}, fmt.Errorf("%s: egress_check_tailnet_peer: %w", path, err)
-		}
+	if cfg.EgressCheckTailnetPeer == "" {
+		return Config{}, fmt.Errorf("%s: egress_check_tailnet_peer is required: the egress self-check needs a tailnet address a job must not reach", path)
+	}
+	if _, err := netip.ParseAddr(cfg.EgressCheckTailnetPeer); err != nil {
+		return Config{}, fmt.Errorf("%s: egress_check_tailnet_peer: %w", path, err)
 	}
 	for _, req := range []struct{ name, value string }{
 		{"name", cfg.Name}, {"state_dir", cfg.StateDir}, {"repo_dir", cfg.RepoDir},

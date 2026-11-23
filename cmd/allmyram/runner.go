@@ -59,9 +59,6 @@ func serveRunner(ctx context.Context, configPath string, proxyLog io.Writer) err
 		return fmt.Errorf("proxy_listen: %w", err)
 	}
 
-	if cfg.EgressCheckTailnetPeer == "" {
-		return errors.New("egress_check_tailnet_peer is required: the egress self-check needs a tailnet address a job must not reach")
-	}
 	backend := helper.Client{Socket: cfg.HelperSocket}
 	r := runner.New(cfg, backend)
 	defer r.Close()

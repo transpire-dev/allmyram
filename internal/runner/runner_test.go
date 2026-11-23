@@ -1259,11 +1259,15 @@ func TestLoadConfig(t *testing.T) {
 		}
 		return p
 	}
-	full := `{"name":"smaug","state_dir":"/s","repo_dir":"/r","staging_root":"/st","workspace_root":"/ws","helper_socket":"/h.sock",
+	noPeer := `{"name":"smaug","state_dir":"/s","repo_dir":"/r","staging_root":"/st","workspace_root":"/ws","helper_socket":"/h.sock",
 		"allowed":["nodekey:abc"],"ca_public_key":"/ca.pub","host_key":"/hk","host_cert":"/hk-cert.pub"`
+	full := noPeer + `,"egress_check_tailnet_peer":"100.80.88.77"`
 	cfg, err := LoadConfig(write(full + `}`))
 	if err != nil {
 		t.Fatal(err)
+	}
+	if cfg.EgressCheckTailnetPeer != "100.80.88.77" {
+		t.Errorf("tailnet peer: %+v", cfg)
 	}
 	if cfg.DefaultTimeLimit != 2*time.Hour || cfg.ProxyListen != "10.78.0.1:3128" ||
 		cfg.MaxPushBytes != 2<<30 || cfg.MaxWorkspaceBytes != 8<<30 || cfg.MaxWorkspaceEntries != 500000 {
@@ -1278,16 +1282,13 @@ func TestLoadConfig(t *testing.T) {
 		cfg.MaxPushBytes != 100 || cfg.MaxWorkspaceBytes != 200 || cfg.MaxWorkspaceEntries != 300 {
 		t.Errorf("overrides: %+v %v", cfg, err)
 	}
-	cfg, err = LoadConfig(write(full + `,"egress_check_tailnet_peer":"100.80.88.77"}`))
-	if err != nil || cfg.EgressCheckTailnetPeer != "100.80.88.77" {
-		t.Errorf("tailnet peer: %+v %v", cfg, err)
-	}
 	for name, body := range map[string]string{
 		"unknown field":          full + `,"log_root":"/l"}`,
 		"missing workspace root": strings.Replace(full, `"workspace_root":"/ws",`, "", 1) + `}`,
 		"bad duration":           full + `,"default_time_limit":"soon"}`,
 		"negative":               full + `,"default_time_limit":"-1h"}`,
-		"bad tailnet peer":       full + `,"egress_check_tailnet_peer":"laptop"}`,
+		"bad tailnet peer":       strings.Replace(full, `"100.80.88.77"`, `"laptop"`, 1) + `}`,
+		"missing tailnet peer":   noPeer + `}`,
 		"bad proxy addr":         full + `,"proxy_listen":"nowhere"}`,
 		"negative limit":         full + `,"max_workspace_entries":-1}`,
 		"missing name":           strings.Replace(full, `"name":"smaug",`, "", 1) + `}`,
