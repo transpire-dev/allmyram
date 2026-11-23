@@ -952,3 +952,92 @@ the limit (peak 164.7 MB for the 128 MiB job under gVisor, 142.4 MB under
 The desktop can be a CPU runner in v1, subject to #13's forced-egress check
 on Linux. GPU jobs wait for gVisor to support Bazzite's driver (survey
 above).
+
+## 13. Forced egress (Linux): how we expect it to work
+
+Written before running, so the results can prove it wrong.
+
+### Mechanism
+
+Three layers, each of which alone should stop a job leaving except through
+the proxy:
+
+1. **No route.** Pods join CNI network `allmyram-egress` on bridge
+   `allmyram-e0` (`10.78.0.0/24`), with no gateway, no default route and no
+   masquerading. Inside the gVisor sandbox, gVisor's own network stack
+   copies the pod's routes, so the only destinations it can address are on
+   `10.78.0.0/24`. A job runs without `CAP_NET_ADMIN` (CRI's default), so
+   it can't add a route.
+2. **Host firewall** (nft table `inet allmyram_egress`): traffic arriving
+   from the bridge may only open TCP connections to the proxy port
+   (`10.78.0.1:3128`), plus replies to connections the host opened (the
+   runner forwarding tailcat to a job). Nothing from or to the bridge is
+   forwarded. So even with a route, a job can't reach the host's other
+   services, the LAN or the tailnet.
+3. **No pod-to-pod bridging** (nft table `bridge allmyram_isolate`): frames
+   aren't switched between ports of `allmyram-e0`, so jobs can't reach each
+   other directly; they use tailcat.
+
+The proxy (`spike/egress_proxy.py`, unprivileged, listening only on
+`10.78.0.1:3128`) resolves each target itself and allows it only if every
+resolved address is globally routable (Python's `ipaddress.is_global`,
+which excludes private ranges, loopback, link-local, 100.64.0.0/10 and so
+the tailnet, ULA, multicast and reserved space). It connects to the
+address it checked and logs every decision.
+
+### Predictions
+
+From a gVisor job (`HTTPS_PROXY` set), with a second pod listening on
+port 8000 as a target:
+
+| Check | Expected |
+|---|---|
+| Direct TCP to 1.1.1.1:443 | fails at once: no route |
+| Direct DNS lookup of a public name | fails: the host's resolver is off-subnet |
+| `https://example.com` through the proxy | 200; proxy logs `allow` |
+| Through the proxy to smaug's LAN gateway | 403; logged `deny not-global` |
+| Through the proxy to the laptop's tailnet address | 403; `deny not-global` |
+| Through the proxy to `localhost` | 403; `deny not-global:127.0.0.1` |
+| Through the proxy to `10.78.0.1:22` (the host) | 403 |
+| Through the proxy to the other pod | 403 |
+| Direct TCP to the LAN gateway, the laptop's tailnet address | fails: no route |
+| Direct TCP to `10.78.0.1:22` (host SSH, on-subnet) | times out: firewall drops it |
+| Direct TCP to the other pod | times out: no bridging |
+| From the host, TCP to the other pod's port 8000 | succeeds (shows the pod was listening, and that the runner can still reach jobs) |
+
+If a direct connection succeeds, the enforcement claim is false and Linux
+doesn't ship as a runner until it's fixed.
+
+## 14. Forced egress (macOS): how we expect it to work
+
+Written before running.
+
+### Mechanism
+
+`apple/container`'s `container network create --internal` makes a
+"host-only" network. We expect a VM on it to reach the Mac's address on
+that network and nothing beyond: no NAT to the LAN, the internet or the
+tailnet. The proxy runs on the Mac, listening only on that network's host
+address. Each job gets its own internal network, so jobs can't reach each
+other.
+
+Expected gaps, to be checked rather than assumed:
+
+- **The Mac's own services.** Anything on the Mac listening on all
+  interfaces (SSH, development servers, AirPlay receiver) would be reachable
+  from the VM, because host-only means "reaches the host". Closing that
+  needs a `pf` rule (root, once) allowing only the proxy port from the job
+  networks.
+- **DNS.** The internal network may still hand VMs the forwarder at the
+  network's gateway; through the proxy, jobs don't need it.
+
+### Predictions
+
+| Check | Expected |
+|---|---|
+| Direct TCP to 1.1.1.1:443 | fails |
+| `https://example.com` through the proxy | 200; logged `allow` |
+| Through the proxy to LAN, tailnet, `localhost` | 403 |
+| Direct TCP to the LAN gateway, smaug's tailnet address | fails |
+| Direct TCP to the Mac's SSH or another listening port on the host address | **succeeds** without `pf`; that is the gap to close |
+| Direct TCP to a VM on another job's network | fails |
