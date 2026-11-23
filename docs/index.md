@@ -1,6 +1,7 @@
 # allmyram
 
-When Sam Altman said "But from a global allocation perspective, actually, it's
+When Sam Altman
+[said on Cheeky Pint](https://cheekypint.transistor.fm/39/transcript) "But from a global allocation perspective, actually, it's
 quite terrible to have everybody have a bunch of the world's limited supply of
 DRAM sitting in their own computer," he was very wrong. He also had something
 of a point.
