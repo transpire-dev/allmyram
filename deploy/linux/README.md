@@ -27,9 +27,10 @@ gVisor (`runsc`).
 | `/etc/containerd/config.toml` | root | from `containerd-cri-1.7.toml`: CRI handlers `runc` and `runsc`, socket group `allmyram-warden` (root-equivalent: only the warden's user is in it) |
 | `/etc/cni/net.d/05-allmyram-egress.conflist` | root | network `allmyram-egress`: pods get `10.78.0.10`+, no route out, no masquerade |
 | `/etc/allmyram/` | root, 0755 | configs and keys; nothing in it is writable by allmyram's users |
+| `/etc/allmyram/trust.json` | root:allmyram-runner, 0640 | the owner's public key, the client node keys allowed to connect and the tailnet peer for the egress self-check; written only by `allmyram install-step`, from a join the owner approved |
 | `/etc/allmyram/warden.json` | root, 0644 | warden config, including the owner's registry allowlist |
 | `/etc/allmyram/runner.json`, `runner-host-key` | root:allmyram-runner, 0640 | runner config and SSH host key |
-| `/var/lib/allmyram/runner/{state,repos}` | allmyram-runner, 0700 | run records, markers for egress probes in flight, tailcat identity, pushed repos |
+| `/var/lib/allmyram/runner/{state,repos}` | allmyram-runner, 0700 | run records, markers for egress probes in flight, tailcat identity, pushed repos, and the two things only the owner key can sign: `host-cert.pub` and `revocations` |
 | `/var/lib/allmyram/staging` | allmyram-runner:allmyram-stage, 2770 | the runner prepares each run's workspace here |
 | `/var/lib/allmyram/warden/workspaces` | allmyram-warden, 0711 | a running job's workspace (moved here by rename from staging) |
 | `/var/lib/allmyram/warden/logs` | allmyram-warden, 0711 (ACL: runner x, default runner and warden rX) | CRI logs; containerd writes them as root, the default ACL keeps them readable by the warden and the runner, who reach them by path |
@@ -65,17 +66,19 @@ warden in the leaf `warden/` beneath it, and each job gets a cgroup under
 
 ## Owner steps
 
-On the laptop, once (skip what you already have; keep the CA directory
-private and backed up):
+A runner joins the owner's hoard by invite: the laptop and the runner swap
+what they need to trust each other over a one-time connection, and the owner
+approves it by comparing a fingerprint on both screens. No certificate or key
+is copied by hand.
+
+On the laptop, once. The owner key must be a key in an ssh-agent that asks
+for the owner on every use, such as a Secretive key with current biometry
+(Touch ID). The key never leaves the agent.
 
 ```sh
 just build-linux                      # dist/linux-amd64/{allmyram,allmyram-warden}
-allmyram ca init --dir ~/.config/allmyram-ca
-mkdir -p ~/.config/allmyram
-cp ~/.config/allmyram-ca/ca.pub ~/.config/allmyram/
-allmyram keygen --out ~/.config/allmyram/client
-allmyram ca sign-client --ca ~/.config/allmyram-ca --key ~/.config/allmyram/client.pub --id <your name>
-allmyram client-key                   # prints the client's nodekey:... for --allowed
+ssh-add -l                            # find the owner key's SHA256:... fingerprint
+allmyram init --owner-key SHA256:...  # two Touch ID prompts
 ```
 
 Copy `deploy/linux/`, the two binaries and gVisor's tarball to the host:
@@ -86,33 +89,38 @@ ssh smaug mkdir -p allmyram-install
 scp deploy/linux/* dist/linux-amd64/allmyram dist/linux-amd64/allmyram-warden gvisor.tar.zstd smaug:allmyram-install/
 ```
 
-On the host, first run (installs everything but the runner, and prints the
-runner's SSH host public key):
+To add a runner, on the laptop:
 
 ```sh
-sudo bash ~/allmyram-install/install.sh --name smaug
+allmyram invite
 ```
 
-On the laptop, save the printed line as `smaug-host.pub` and sign it (the
-certificate is valid for 30 days; repeat this and the next step to renew):
+It prints an invite, a secret that is good for 15 minutes and one
+connection, and waits. On the host, run the script and paste the invite when
+it asks (it reads the invite from the terminal, or one line of stdin, never
+from an argument, so `ps` and shell history never hold it):
 
 ```sh
-allmyram ca sign-host --ca ~/.config/allmyram-ca --key smaug-host.pub --name smaug
-scp smaug-host-cert.pub ~/.config/allmyram/ca.pub smaug:allmyram-install/
+sudo bash ~/allmyram-install/install.sh --name smaug --join
 ```
 
-On the host, second run:
+The script checks the invite's form first, so a bad paste fails before
+anything is installed. It then installs everything, and the join prints a
+fingerprint on the host. Check that the laptop shows the same fingerprint
+and the right runner name, then approve on the laptop (Touch ID). The laptop
+signs the runner's 30-day host certificate and records the runner in
+`client.json`; the host saves its trust settings and starts the runner.
 
-```sh
-cd ~/allmyram-install
-sudo bash install.sh --ca-pub ca.pub --host-cert smaug-host-cert.pub \
-  --allowed <output of allmyram client-key> --tailnet-peer <laptop's tailnet IP>
-```
+`--join` is never remembered: pass it for every join and every rejoin (to
+move a runner to a new owner key, or after `allmyram init --new-owner`). A
+host installed before joins existed has no `trust.json`, so its runner stays
+stopped (its old `runner.json` is refused) until it joins; `install.sh`
+no longer takes `--ca-pub`, `--host-cert` or `--allowed`.
 
-Repeat `--allowed` for each client; the list given replaces the stored one.
-
-`--tailnet-peer` should be a machine that is usually up (`tailscale ip -4`
-on it). `--registries FILE` sets the owner's registry allowlist, one
+`--tailnet-peer ADDR` overrides the machine the egress self-check proves jobs
+cannot reach; without it the laptop's own tailnet IP is used. It is written
+into `trust.json`: with `--join` for the new one, and without it into the
+existing one. `--registries FILE` sets the owner's registry allowlist, one
 `host[:port]` per line; it is kept as `/etc/allmyram/registries`. Without
 one the warden allows docker.io, ghcr.io, gcr.io, quay.io and
 registry.k8s.io; to return to those, `sudo rm /etc/allmyram/registries` and
@@ -122,37 +130,39 @@ The script ends by printing the three units' state, the allmyram processes
 with their users (none may be root), and the runner's egress self-check: a
 line `egress self-check passed=true` and one `ok=true` line per check. It
 exits 0 only when the self-check passed, 1 on any failure (a failed
-self-check, one that could not run, or none within 5 minutes), and 2 after a
-first run that left the runner unconfigured.
+self-check, one that could not run, or none within 5 minutes), and 2 when
+it ran without `--join` and the runner has not joined.
 
-The runner's tailcat address is a secret, written once the runner first
-starts. Read it on the host:
+### Keeping it going
 
-```sh
-sudo cat /var/lib/allmyram/runner/state/tailcat-key.json.addr
-```
+- Day key and client certificate: the laptop renews them itself, once a day
+  at most, with one Touch ID prompt. `allmyram renew-day-key` gets a fresh
+  day key now, say before leaving agents running overnight.
+- Host certificate: it lasts 30 days and renews itself whenever the laptop
+  connects with under 10 days left. After a long absence it expires; run
+  `allmyram renew smaug` on the laptop to send a new one.
+- `allmyram info` shows the keys, certificates, runners and revocations.
+- `allmyram revoke KEY` revokes a client key on every runner (Touch ID).
+  Runners it cannot reach get it on the next connection.
+- `allmyram rotate-client-key` replaces the laptop's client key, after a
+  copy of it may have leaked, and revokes the old one. It works at once on
+  every runner.
+- `allmyram remove smaug` stops the laptop using a runner. Nothing changes on
+  the runner; uninstall allmyram there to retire it.
+- A lost owner key (or one a fingerprint change invalidated): run
+  `allmyram init --new-owner` with a new key and rejoin every runner with
+  `allmyram invite` and `install.sh --join`. A join under a new owner key
+  replaces the old key and drops the revocations made under it.
 
-and put it in the client's `~/.config/allmyram/client.json` (mode 0600),
-under the runner's name, which must match its host certificate:
-
-```json
-{ "runners": { "smaug": { "address": "<the address>" } } }
-```
-
-The address includes the Tailscale relay (DERP) region the runner chose when
-it first started (the journal says which: `tailcat DERP region N (name)
-chosen`), and the runner keeps that region for good. If Tailscale retires the
-region, clients can no longer reach the runner. To get a new address, delete
-`/var/lib/allmyram/runner/state/tailcat-key.json` and its `.addr` file,
-restart `allmyram-runner`, and give clients the new address.
+The runner's tailcat address is made when it joins, and goes to the laptop in
+the join; nothing is copied by hand. It includes the Tailscale relay (DERP)
+region the runner chose then. The runner keeps that region for good. If
+Tailscale retires the region, clients can no longer reach the runner: delete
+`/var/lib/allmyram/runner/state/tailcat-key.json` and rejoin.
 
 Never set `TS_DEBUG_ADDR` on the runner or the client. tailcat then logs the
 full connection info, pre-shared key included, outside allmyram's log
 filter. The runner and the client refuse to start while it is set.
-
-The client's other files default to names beside `client.json`: `ca.pub`,
-`client`, `client-cert.pub` and `tailcat.json` (the fields `ca_public_key`,
-`client_key`, `client_cert` and `tailcat_key` override them).
 
 The runner and the warden log to the journal (the runner's lines include
 every egress proxy decision and each self-check result):
@@ -162,9 +172,9 @@ sudo journalctl -u allmyram-runner        # add -f to follow
 sudo journalctl -u allmyram-warden
 ```
 
-Every flag's value is kept under `/etc/allmyram`, so rerunning `install.sh`
-without flags (to install new binaries, say) keeps the runner's identity and
-configuration.
+Every flag's value but `--join` is kept under `/etc/allmyram`, so rerunning
+`install.sh` without flags (to install new binaries, say) keeps the runner's
+identity, its trust settings and its configuration.
 
 The warden used to be called the helper. On a host installed under that
 name, `install.sh` stops the runner (and so its jobs), renames the
