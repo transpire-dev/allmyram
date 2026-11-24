@@ -32,3 +32,7 @@ docs-build *ARGS:
 [group('docs')]
 docs-serve *ARGS:
     {{zensical}} serve {{ARGS}}
+
+# Run PKG's integration tests on this Mac against a real Lima VM. Use for limavm changes.
+test-mac PKG:
+    go test -tags integration -v {{PKG}}

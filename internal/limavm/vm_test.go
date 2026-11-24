@@ -1,0 +1,249 @@
+package limavm
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func testConfig(t *testing.T) Config {
+	t.Helper()
+	// t.TempDir is too long under macOS's /var/folders for Lima's sockets.
+	root, err := os.MkdirTemp("/tmp", "limavm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(root) })
+	return Config{
+		Limactl:    "/opt/homebrew/bin/limactl",
+		Home:       filepath.Join(root, "lima"),
+		ShareDir:   filepath.Join(root, "vm-share"),
+		BinDir:     filepath.Join(root, "bin"),
+		CPUs:       4,
+		Memory:     "8GiB",
+		AllowedUID: 0,
+	}
+}
+
+func mustNew(t *testing.T, cfg Config) *VM {
+	t.Helper()
+	v, err := New(cfg)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	return v
+}
+
+func TestRenderIsDeterministic(t *testing.T) {
+	cfg := testConfig(t)
+	a, hashA, err := mustNew(t, cfg).Render()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, hashB, err := mustNew(t, cfg).Render()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(a) != string(b) || hashA != hashB {
+		t.Error("same config rendered differently")
+	}
+
+	cfg.Memory = "4GiB"
+	_, hashC, err := mustNew(t, cfg).Render()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hashC == hashA {
+		t.Error("a different Memory kept the same hash")
+	}
+
+	text := string(a)
+	if n := strings.Count(text, "mountPoint:"); n != 1 {
+		t.Errorf("rendered template has %d mounts, want exactly the share", n)
+	}
+	for _, want := range []string{
+		"vmType: vz",
+		"plain: false",
+		"mountType: virtiofs",
+		`memory: "8GiB"`,
+		"cpus: 4",
+		"mountPoint: /var/lib/allmyram/share",
+		"writable: true",
+		"guestSocket: /run/allmyram-warden/warden.sock",
+		"ignore: true",
+		"--vm --share /var/lib/allmyram/share --allowed-uid 0",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("rendered template lacks %q", want)
+		}
+	}
+	if !strings.Contains(text, cfg.ShareDir) {
+		t.Errorf("rendered template lacks the share's host path %q", cfg.ShareDir)
+	}
+	if !strings.Contains(text, filepath.Join(cfg.Home, "warden.sock")) {
+		t.Error("rendered template lacks the warden socket's host path")
+	}
+	if strings.Contains(text, cfg.BinDir) {
+		t.Error("BinDir is copied into the share, not mounted")
+	}
+	// The socket forward must come before the rule that ignores every port.
+	if strings.Index(text, "guestSocket:") > strings.Index(text, "ignore: true") {
+		t.Error("the ignore-all rule precedes the warden socket forward")
+	}
+}
+
+func TestNewRefusesSharedHomes(t *testing.T) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := map[string]func(*Config){
+		"relative limactl": func(c *Config) { c.Limactl = "limactl" },
+		"owner's .lima":    func(c *Config) { c.Home = filepath.Join(home, ".lima") },
+		"inside .lima":     func(c *Config) { c.Home = filepath.Join(home, ".lima", "x") },
+		"relative home":    func(c *Config) { c.Home = "lima" },
+		"empty home":       func(c *Config) { c.Home = "" },
+		"relative share":   func(c *Config) { c.ShareDir = "share" },
+		"no cpus":          func(c *Config) { c.CPUs = 0 },
+		"no memory":        func(c *Config) { c.Memory = "" },
+		"negative uid":     func(c *Config) { c.AllowedUID = -1 },
+	}
+	for name, mutate := range cases {
+		t.Run(name, func(t *testing.T) {
+			cfg := testConfig(t)
+			mutate(&cfg)
+			if _, err := New(cfg); err == nil {
+				t.Error("New accepted it")
+			}
+		})
+	}
+	if _, err := New(testConfig(t)); err != nil {
+		t.Errorf("New refused a good config: %v", err)
+	}
+}
+
+func TestNewRefusesLongHome(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.Home = "/tmp/" + strings.Repeat("a", 90)
+	_, err := New(cfg)
+	if err == nil || !strings.Contains(err.Error(), "too long") {
+		t.Errorf("err = %v, want a path-too-long error", err)
+	}
+}
+
+func TestLimactlEnv(t *testing.T) {
+	t.Setenv("LIMA_HOME", "/somewhere/else")
+	t.Setenv("LIMA_INSTANCE", "default")
+	t.Setenv("ALLMYRAM_TEST_MARKER", "kept")
+	cfg := testConfig(t)
+	v := mustNew(t, cfg)
+
+	cmd := v.command(context.Background(), "list", "--json")
+	var want []string
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "LIMA_HOME=") && !strings.HasPrefix(kv, "LIMA_INSTANCE=") {
+			want = append(want, kv)
+		}
+	}
+	want = append(want, "LIMA_HOME="+cfg.Home)
+	slices.Sort(want)
+	got := slices.Clone(cmd.Env)
+	slices.Sort(got)
+	if !slices.Equal(got, want) {
+		t.Errorf("env = %v, want %v", got, want)
+	}
+	if cmd.Path != cfg.Limactl {
+		t.Errorf("path = %q, want %q", cmd.Path, cfg.Limactl)
+	}
+}
+
+func TestWardenSocket(t *testing.T) {
+	cfg := testConfig(t)
+	if got, want := mustNew(t, cfg).WardenSocket(), filepath.Join(cfg.Home, "warden.sock"); got != want {
+		t.Errorf("WardenSocket = %q, want %q", got, want)
+	}
+}
+
+func TestParseState(t *testing.T) {
+	cases := []struct {
+		name    string
+		out     string
+		want    State
+		wantErr bool
+	}{
+		{"none", "", Absent, false},
+		{"running", `{"name":"allmyram","status":"Running","vmType":"vz"}` + "\n", Running, false},
+		{"stopped", `{"name":"allmyram","status":"Stopped"}` + "\n", Stopped, false},
+		{"other instance only", `{"name":"default","status":"Running"}` + "\n", Absent, false},
+		{"among others", `{"name":"default","status":"Running"}` + "\n" + `{"name":"allmyram","status":"Stopped"}` + "\n", Stopped, false},
+		{"broken", `{"name":"allmyram","status":"Broken"}` + "\n", "", true},
+		{"garbage", "not json\n", "", true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got, err := parseState([]byte(c.out))
+			if (err != nil) != c.wantErr {
+				t.Fatalf("err = %v, wantErr %v", err, c.wantErr)
+			}
+			if got != c.want {
+				t.Errorf("state = %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+func TestParseGateway(t *testing.T) {
+	// The output of `ip -4 route show default` in the VM (experiment 18).
+	addr, err := parseGateway([]byte("default via 192.168.5.2 dev eth0 proto dhcp src 192.168.5.15 metric 100\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if addr.String() != "192.168.5.2" {
+		t.Errorf("gateway = %v", addr)
+	}
+	for _, bad := range []string{"", "default dev eth0\n", "default via nonsense dev eth0\n", "default via ::1 dev eth0\n"} {
+		if _, err := parseGateway([]byte(bad)); err == nil {
+			t.Errorf("parseGateway(%q) succeeded", bad)
+		}
+	}
+}
+
+func TestPrepareShareCopiesBinDirFresh(t *testing.T) {
+	cfg := testConfig(t)
+	if err := os.MkdirAll(filepath.Join(cfg.BinDir, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write := func(p, s string, mode os.FileMode) {
+		t.Helper()
+		if err := os.WriteFile(p, []byte(s), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(filepath.Join(cfg.BinDir, "install.sh"), "#!/bin/bash\n", 0o755)
+	write(filepath.Join(cfg.BinDir, "sub", "x.conf"), "x", 0o644)
+	// A leftover from an earlier create must not survive.
+	if err := os.MkdirAll(filepath.Join(cfg.ShareDir, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write(filepath.Join(cfg.ShareDir, "bin", "stale"), "old", 0o644)
+
+	if err := mustNew(t, cfg).prepareShare(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(cfg.ShareDir, "bin", "stale")); !os.IsNotExist(err) {
+		t.Errorf("stale file survived: %v", err)
+	}
+	fi, err := os.Stat(filepath.Join(cfg.ShareDir, "bin", "install.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Perm() != 0o755 {
+		t.Errorf("install.sh mode = %v, want 0755", fi.Mode().Perm())
+	}
+	if b, err := os.ReadFile(filepath.Join(cfg.ShareDir, "bin", "sub", "x.conf")); err != nil || string(b) != "x" {
+		t.Errorf("sub/x.conf = %q, %v", b, err)
+	}
+}

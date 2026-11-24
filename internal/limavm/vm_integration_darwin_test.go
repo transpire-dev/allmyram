@@ -1,0 +1,229 @@
+//go:build integration && darwin
+
+package limavm
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"allmyram/internal/warden"
+)
+
+// These tests start a real Lima VM and take a few minutes. Run them with
+// `just test-mac ./internal/limavm/`.
+//
+// The VM's provisioning needs linux/arm64 builds of allmyram and
+// allmyram-warden plus install.sh and its siblings. The test builds the
+// binaries and copies deploy/linux. If ALLMYRAM_TEST_GVISOR names a
+// gvisor.tar.zstd, that is copied in too. ALLMYRAM_TEST_LIMACTL overrides the
+// limactl path (default /opt/homebrew/bin/limactl).
+
+func limactlPath() string {
+	if p := os.Getenv("ALLMYRAM_TEST_LIMACTL"); p != "" {
+		return p
+	}
+	return "/opt/homebrew/bin/limactl"
+}
+
+// otherLimaHomes are the Lima homes the owner has that allmyram must not
+// touch: the default one (LIMA_HOME unset) and Rancher Desktop's, if present.
+func otherLimaHomes() []string {
+	homes := []string{""}
+	if h, err := os.UserHomeDir(); err == nil {
+		rd := filepath.Join(h, "Library", "Application Support", "rancher-desktop", "lima")
+		if _, err := os.Stat(rd); err == nil {
+			homes = append(homes, rd)
+		}
+	}
+	return homes
+}
+
+// listOthers is `limactl list --json` for each of the owner's own Lima homes.
+// It only reads.
+func listOthers() (map[string]string, error) {
+	out := map[string]string{}
+	for _, home := range otherLimaHomes() {
+		cmd := exec.Command(limactlPath(), "list", "--json")
+		for _, kv := range os.Environ() {
+			if !strings.HasPrefix(kv, "LIMA_HOME=") && !strings.HasPrefix(kv, "LIMA_INSTANCE=") {
+				cmd.Env = append(cmd.Env, kv)
+			}
+		}
+		if home != "" {
+			cmd.Env = append(cmd.Env, "LIMA_HOME="+home)
+		}
+		b, err := cmd.Output()
+		if err != nil {
+			return nil, fmt.Errorf("limactl list in %q: %w", home, err)
+		}
+		out[home] = string(b)
+	}
+	return out, nil
+}
+
+var othersBefore map[string]string
+
+func TestMain(m *testing.M) {
+	var err error
+	if othersBefore, err = listOthers(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	os.Exit(m.Run())
+}
+
+// virtualizationProcesses counts the macOS processes that run VMs.
+func virtualizationProcesses(t *testing.T) int {
+	t.Helper()
+	b, err := exec.Command("ps", "-axo", "command").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Count(string(b), "com.apple.Virtualization.VirtualMachine")
+}
+
+// buildBinDir makes a BinDir: linux/arm64 builds, deploy/linux's files and,
+// if given, a gvisor tarball.
+func buildBinDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", "limavmbin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	for _, cmdName := range []string{"allmyram", "allmyram-warden"} {
+		build := exec.Command("go", "build", "-o", filepath.Join(dir, cmdName), "allmyram/cmd/"+cmdName)
+		build.Env = append(os.Environ(), "GOOS=linux", "GOARCH=arm64", "CGO_ENABLED=0")
+		if out, err := build.CombinedOutput(); err != nil {
+			t.Fatalf("build %s: %v\n%s", cmdName, err, out)
+		}
+	}
+	entries, err := os.ReadDir("../../deploy/linux")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		src := filepath.Join("../../deploy/linux", e.Name())
+		info, err := e.Info()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := copyFile(src, filepath.Join(dir, e.Name()), info.Mode().Perm()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if g := os.Getenv("ALLMYRAM_TEST_GVISOR"); g != "" {
+		if err := copyFile(g, filepath.Join(dir, "gvisor.tar.zstd"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+func TestStartStopRebuild(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.Limactl = limactlPath()
+	cfg.BinDir = buildBinDir(t)
+	if err := os.MkdirAll(cfg.ShareDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	v := mustNew(t, cfg)
+	ctx := context.Background()
+	t.Cleanup(func() {
+		state, err := v.State(ctx)
+		if err != nil {
+			t.Logf("cleanup: %v", err)
+			return
+		}
+		if err := v.destroy(ctx, state); err != nil {
+			t.Errorf("cleanup: %v", err)
+		}
+	})
+
+	assertState := func(want State) {
+		t.Helper()
+		got, err := v.State(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != want {
+			t.Fatalf("state = %q, want %q", got, want)
+		}
+	}
+	assertState(Absent)
+	vmsBefore := virtualizationProcesses(t)
+
+	if err := v.Start(ctx); err != nil {
+		t.Fatalf("Start from Absent: %v", err)
+	}
+	assertState(Running)
+
+	// The warden answers through the forwarded socket.
+	status, err := warden.Client{Socket: v.WardenSocket()}.Status(ctx, "r-0000000000000000")
+	if err != nil {
+		t.Fatalf("warden Status: %v", err)
+	}
+	if status.State != warden.StateUnknown {
+		t.Errorf("Status of an unknown run = %q, want %q", status.State, warden.StateUnknown)
+	}
+	if gw, err := v.Gateway(ctx); err != nil || !gw.Is4() {
+		t.Errorf("Gateway = %v, %v", gw, err)
+	}
+
+	if err := v.Stop(ctx); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	assertState(Stopped)
+	if n := virtualizationProcesses(t); n != vmsBefore {
+		t.Errorf("%d virtualization processes after Stop, %d before Start", n, vmsBefore)
+	}
+
+	begin := time.Now()
+	if err := v.Start(ctx); err != nil {
+		t.Fatalf("Start from Stopped: %v", err)
+	}
+	if d := time.Since(begin); d > 15*time.Second {
+		t.Errorf("Start of a stopped VM took %v, want under 15s", d)
+	}
+	assertState(Running)
+
+	// A changed template recreates the VM.
+	hashBefore := v.storedHash()
+	cfg.Memory = "4GiB"
+	v = mustNew(t, cfg)
+	if err := v.Start(ctx); err != nil {
+		t.Fatalf("Start after changing Memory: %v", err)
+	}
+	assertState(Running)
+	if hashAfter := v.storedHash(); hashAfter == "" || hashAfter == hashBefore {
+		t.Errorf("template hash %q after the change, %q before: VM not recreated", hashAfter, hashBefore)
+	}
+
+	if err := v.Rebuild(ctx); err != nil {
+		t.Fatalf("Rebuild: %v", err)
+	}
+	assertState(Running)
+}
+
+// TestOtherLimaUntouched runs last: the owner's Lima VMs are as they were
+// when the tests began.
+func TestOtherLimaUntouched(t *testing.T) {
+	after, err := listOthers()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for home, before := range othersBefore {
+		if after[home] != before {
+			t.Errorf("limactl list for LIMA_HOME=%q changed:\nbefore: %s\nafter:  %s", home, before, after[home])
+		}
+	}
+}

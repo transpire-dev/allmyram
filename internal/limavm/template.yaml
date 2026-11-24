@@ -1,0 +1,37 @@
+# allmyram's Lima VM. Rendered by internal/limavm; the rendering's sha256 is
+# how the runner knows the VM is out of date and rebuilds it.
+minimumLimaVersion: 2.0.0
+base:
+- template:_images/debian-13
+vmType: vz
+cpus: {{.CPUs}}
+memory: {{q .Memory}}
+disk: 30GiB
+# Plain mode drops mounts and socket forwards, so it is off, and what plain
+# would have turned off is turned off here one by one.
+plain: false
+containerd:
+  system: false
+  user: false
+ssh:
+  forwardAgent: false
+mountType: virtiofs
+# The share is the only thing of the Mac's the VM sees.
+mounts:
+- location: {{q .ShareDir}}
+  mountPoint: /var/lib/allmyram/share
+  writable: true
+portForwards:
+- guestSocket: /run/allmyram-warden/warden.sock
+  hostSocket: {{q .WardenSocket}}
+# Lima forwards every TCP port the VM listens on to the Mac's localhost by
+# default; nothing of the VM's is to be reachable from the Mac but the socket.
+- guestPortRange: [1, 65535]
+  guestIP: 0.0.0.0
+  ignore: true
+provision:
+- mode: system
+  script: |
+    #!/bin/bash
+    set -eux -o pipefail
+    bash /var/lib/allmyram/share/bin/install.sh --vm --share /var/lib/allmyram/share --allowed-uid {{.AllowedUID}}
