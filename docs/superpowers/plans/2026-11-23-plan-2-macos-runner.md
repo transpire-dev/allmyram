@@ -158,24 +158,43 @@ On a Mac the VM has a path to the Mac. The self-check has to show that pods can'
 - [ ] **Step 5: On smaug,** deploy as Plan 1's README says and restart the runner. It logs `egress self-check passed` with the new checks OK. If not, that is a real Linux hole: stop and report it.
 - [ ] **Step 6: Commit** `selfcheck: prove jobs cannot reach the runner host's own services`.
 
-### Task 7: macOS install
+### Task 7: The binary carries everything but gVisor and Lima
+
+Replaced 2026-11-23 (Gavin): the bash install (79ec18b, merged; fix round 75a6869 never merged) gave way to a Go subcommand, because the binary is the unit that gets signed and notarized, and whatever lies outside it is unsigned and can drift from it. gVisor and Lima stay outside it. Two parts, run in parallel; 7b writes a config without `vm_bin_dir`, which 7a removes.
+
+#### Task 7a: VM payload embedded, gVisor downloaded
 
 **Files:**
-- Create: `deploy/macos/install.sh`, `deploy/macos/name.allmyram.runner.plist`, `deploy/macos/README.md`
-- Modify: `justfile` (recipe `build-darwin`: `GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -o dist/darwin-arm64/ ./cmd/allmyram`)
+- Create: `deploy/deploy.go` (package `deploy`: `//go:embed linux` for `deploy/linux/*`, and `//go:embed payload` for `deploy/payload/`, which holds a committed `README` and the gitignored `linux-arm64/allmyram.gz` and `linux-arm64/allmyram-warden.gz`), `internal/vmpayload/vmpayload.go`, `internal/vmpayload/vmpayload_test.go`
+- Modify: `justfile` (`build-darwin` first builds both linux/arm64 binaries with `-trimpath -ldflags='-s -w'`, gzips them into `deploy/payload/linux-arm64/`, then builds the darwin binary), `.gitignore`, `internal/runner/runner.go` (remove `vm_bin_dir`; `Config.VMBinDir()` = `<state_dir>/vm-bin`, derived), `cmd/allmyram/runner.go` (assemble before building the VM)
 
-The install runs as the owner, with no `sudo`:
-- It takes `--limactl PATH` (Lima's source is open in the spec; the README says Homebrew's works) and Plan 1's identity flags (`--name`, `--ca-pub`, `--host-cert`, `--host-key`, `--allowed`, `--tailnet-peer`, `--registries`).
-- State goes in `~/Library/Application Support/allmyram/`: the config, keys, `lima/`, `vm-share/`, and `vm-bin/` (the linux/arm64 binaries, `gvisor.tar.zstd` checked against the aarch64 sha512 from #17, and `deploy/linux/`).
-- The runner binary goes in `~/Library/Application Support/allmyram/bin/allmyram`.
-- The LaunchAgent runs `allmyram runner --config …` with `KeepAlive`, logging to `~/Library/Logs/allmyram/`.
-- It ends by waiting for the runner's first `egress self-check passed` (the first VM build, about 70 s) and printing it. Exit codes as on Linux: 0 passed, 1 failed, 2 awaiting identity inputs.
+**Interfaces:**
+- `const GVisorRelease = "20261116.0"`, `GVisorURL` (the aarch64 `gvisor.tar.zstd` URL), `GVisorSHA512` (the aarch64 value pinned in `deploy/linux/install.sh`)
+- `func Assemble(ctx context.Context, dir, cacheDir string, fetch func(ctx context.Context, url string) (io.ReadCloser, error)) error`: writes into `dir` (replacing what's there, via a sibling temp dir and rename) the embedded `deploy/linux` files, the two gunzipped binaries (mode 0755), and `gvisor.tar.zstd` taken from `cacheDir`. If the cached file is missing or fails the sha512, it is downloaded with `fetch` and checked against `GVisorSHA512` before use (into a temp file, renamed into the cache only once verified). It errors clearly when the binary was built without the payload: `this allmyram was built without the Mac runner's VM payload; build it with just build-darwin`.
+- `serveLimaRunner` calls `Assemble(ctx, cfg.VMBinDir(), <state_dir>/cache, httpFetch)` before `limavm.New`, so `vm-bin` always matches the running binary and an upgrade changes the build hash, which rebuilds the VM.
 
-- [ ] **Step 1: Write `deploy/macos/README.md`:** what it installs and where; that it needs no root and touches no other Lima; how to undo it (`launchctl bootout`, then remove the state directory, which also removes the VM); that the VM is rebuilt on every runner upgrade.
-- [ ] **Step 2: Write the plist and `install.sh`** (idempotent; a rerun replaces the binaries and restarts the agent, and the runner rebuilds the VM when the template changed).
-- [ ] **Step 3: Gavin runs** `bash deploy/macos/install.sh --limactl /opt/homebrew/bin/limactl …` on the MacBook. Expected: exit 0, `egress self-check passed` with every check OK, and after `vm_idle_stop` no `com.apple.Virtualization.VirtualMachine` process for allmyram's VM. Rancher Desktop's `limactl list` is unchanged.
-- [ ] **Step 4: Remove #17's spike VM** from the default Lima home (`limactl delete allmyram` with `LIMA_HOME` unset), since the installed runner has its own.
-- [ ] **Step 5: Commit** `deploy: install a macOS runner as the owner's user`.
+- [ ] **Step 1: Write the failing tests:** `TestAssembleWritesPayload` (with a test payload, the files and modes are right and a rerun gives identical bytes); `TestAssembleDownloadsAndVerifiesGVisor` (an empty cache → one fetch; a cache hit → none; a fetch whose bytes fail the sha512 → error and nothing cached; the expected hash is injected for the test); `TestAssembleRefusesMissingPayload`; `TestGVisorPinMatchesLinuxInstall` (`GVisorSHA512` equals the aarch64 value in `deploy/linux/install.sh`, read from the embedded copy).
+- [ ] **Step 2: Run:** FAIL. **Step 3: Implement.** **Step 4: Run:** `just test`, `just vet`, `GOOS=linux GOARCH=amd64 go vet ./...`, `just build-darwin` → PASS; `go build ./...` without the payload still compiles.
+- [ ] **Step 5: Commit** `deploy: carry the VM's contents inside the runner binary`.
+
+#### Task 7b: `allmyram install` in Go
+
+**Files:**
+- Create: `cmd/allmyram/install_darwin.go`, `cmd/allmyram/install_darwin_test.go`, `cmd/allmyram/launchagent.plist.tmpl` (embedded)
+- Modify: `cmd/allmyram/main.go` (register `install` on darwin), `internal/runner/runner.go` (`func WriteConfig(path string, c Config) error`, writing the JSON `LoadConfig` reads, so the two can't disagree), `deploy/macos/README.md`
+- Delete: `deploy/macos/install.sh`, `deploy/macos/name.allmyram.runner.plist`
+
+Behaviour: the bash script's, as reviewed (79ec18b + 75a6869, see `git show 75a6869` on branch `worktree-agent-a77bdbe46267cd210`), in Go. That means the same flags minus `--dist` and `--gvisor`; values stored under `~/Library/Application Support/allmyram` so a rerun can omit them; it refuses root; it validates everything before changing anything; it copies itself (`os.Executable`) to `<state>/bin/allmyram`; it prints the host key and the next command and exits 2 without identity inputs; it stops the agent and waits until launchd has dropped it, then bootstraps; and it waits up to 5 minutes for the start-up verdict. The verdict strings are shared constants with `cmd/allmyram/egresscheck.go` and `warmInBackground`, never a copy. Exit 0 passed, 1 failed, 2 awaiting identity. The plist has `ExitTimeOut` 150 and `KeepAlive`. An `--no-launchd` flag (hidden, for tests) skips launchctl and the wait.
+
+- [ ] **Step 1: Write the failing tests:** `TestInstallFirstRunAwaitsIdentity` (HOME in a temp dir, `--no-launchd`: exit 2, host key printed, nothing loaded); `TestInstallWritesConfigThatLoads` (with identity inputs: `runner.LoadConfig` accepts the written config); `TestInstallRerunKeepsValues`; `TestInstallRefusesBadInputs` (relative limactl, bad node key, bad peer, bad name, missing CA); `TestPlistRendersValid` (`plutil -lint` on the rendered plist when `plutil` exists); `TestWaitForVerdict` (a log with `passed=false` then `passed=true` → passed; the failure line → failed; nothing → timeout; lines from before the start offset ignored).
+- [ ] **Step 2: Run:** FAIL. **Step 3: Implement.** **Step 4: Run:** `just test`, `just vet`, `GOOS=linux GOARCH=amd64 go vet ./...` → PASS.
+- [ ] **Step 5: Rewrite `deploy/macos/README.md`** around `allmyram install` (download, run it, sign the host key, run it again; upgrade = new binary + `allmyram install`; undo, including checking that the agent and its VM have stopped before removing the state directory).
+- [ ] **Step 6: Commit** `cli: install a macOS runner from the binary itself`.
+
+#### Task 7c (controller, with Gavin)
+
+- [ ] Gavin runs `allmyram install --limactl /opt/homebrew/bin/limactl …` on the MacBook from a `just build-darwin` binary. Expected: exit 0, `egress self-check passed=true` with every check OK, and after `vm_idle_stop` no `com.apple.Virtualization.VirtualMachine` process for allmyram's VM; Rancher Desktop's `limactl list` unchanged.
+- [ ] Remove #17's spike VM from the default Lima home (`limactl delete allmyram` with `LIMA_HOME` unset) and #18's (`LIMA_HOME=/tmp/claude-501/l18 limactl delete x18`).
 
 ### Task 8: Documentation
 
@@ -202,4 +221,4 @@ No new code. This is the plan's exit gate. Record every result in `docs/acceptan
 
 ## Order and parallelism
 
-Task 1 first, alone (it gates everything). Then Tasks 2, 3 and 6 in parallel: they touch different files. Task 4 needs 3. Task 5 needs 2, 4 and 6. Task 7 needs 5. Then 8, then 9.
+Task 1 first, alone (it gates everything). Then Tasks 2, 3 and 6 in parallel: they touch different files. Task 4 needs 3. Task 5 needs 2, 4 and 6. Task 7a and 7b in parallel, after 5; 7c after both. Then 8, then 9.

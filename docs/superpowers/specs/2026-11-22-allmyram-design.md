@@ -562,9 +562,16 @@ preempted; nothing needs protecting between them beyond clear reporting.
   to the warden's user, and two systemd units: `allmyram-warden` and
   `allmyram-runner`, each as its own unprivileged user. Nothing allmyram
   ships runs as root after this step.
-- **macOS runner:** Lima and the runner as a user launchd agent; no root.
-  Whether allmyram ships its own Lima or takes it from Homebrew is open
-  (#17 used Homebrew's 2.3.0). The runner builds its own VM on first start.
+- **macOS runner:** one command as the owner, `allmyram install`, run from
+  the downloaded binary; no root. The binary is what gets signed, so as much
+  as possible lives inside it (Gavin): the install itself, the LaunchAgent,
+  and the VM's contents (the linux/arm64 warden and proxy binaries and the
+  VM's setup files). gVisor and Lima are not embedded: the binary pins
+  gVisor's release by URL and sha512 and the runner downloads and checks
+  it; whether allmyram ships its own Lima or takes it from Homebrew is open
+  (#17 used Homebrew's 2.3.0). The runner builds its own VM on first start,
+  and an upgrade is a new binary: the VM's contents change with it, so the
+  VM is rebuilt.
 - **Client:** the binary and a certificate.
 
 ### Output
