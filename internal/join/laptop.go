@@ -70,7 +70,10 @@ type runnerHello struct {
 // RunLaptop runs the laptop's side of a join over conn, which the invite
 // listener accepted from the tailnet address peer. signKey is the invite's
 // signing key. It returns the runner it approved and recorded, or ErrRefused
-// if the owner refused. If ctx ends, conn is closed.
+// if the owner refused. When it stops on its own error at or after the
+// owner's decision, it first tells the runner (ErrLaptopFailed there). If the
+// runner is recorded but the final acknowledgement cannot be sent, it returns
+// the Pending with ErrAckLost. If ctx ends, conn is closed.
 func RunLaptop(ctx context.Context, conn net.Conn, peer netip.Addr, inv Invite, signKey ed25519.PrivateKey, hello LaptopHello, h LaptopHooks) (Pending, error) {
 	if err := checkLaptopArgs(inv, signKey, hello, h); err != nil {
 		return Pending{}, err
@@ -113,7 +116,7 @@ func RunLaptop(ctx context.Context, conn net.Conn, peer netip.Addr, inv Invite, 
 			return Pending{}, fmt.Errorf("join: the runner's revocations: %w", err)
 		}
 		if set.Has(hello.ClientKey) {
-			if _, err := s.send("send refusal", revealMsg{Refused: true}, exchangeTimeout); err != nil {
+			if _, err := s.send("send refusal", revealMsg{Refused: refusedClientKeyRevoked}, exchangeTimeout); err != nil {
 				return Pending{}, fmt.Errorf("%w (%v)", ErrClientKeyRevoked, err)
 			}
 			return Pending{}, ErrClientKeyRevoked
@@ -132,12 +135,19 @@ func RunLaptop(ctx context.Context, conn net.Conn, peer netip.Addr, inv Invite, 
 		Fingerprint: Fingerprint(inv, rh.nodeKey, nonce, rh.nonce, msg.Body, body),
 		Replacement: h.IsReplacement(rh.name, rh.hostKey, rh.address),
 	}
-	ok, err := h.Approve(ctx, p)
-	if err != nil {
+	// fail tells the runner the laptop stopped, so it does not wait on a
+	// connection that will only close. A failure to send changes nothing:
+	// err is what the laptop's driver needs to show.
+	fail := func(err error) (Pending, error) {
+		s.send("send refusal", finishMsg{Refused: refusedLaptopFailed}, exchangeTimeout)
 		return p, err
 	}
+	ok, err := h.Approve(ctx, p)
+	if err != nil {
+		return fail(err)
+	}
 	if !ok {
-		if _, err := s.send("send refusal", finishMsg{Refused: true}, exchangeTimeout); err != nil {
+		if _, err := s.send("send refusal", finishMsg{Refused: refusedByOwner}, exchangeTimeout); err != nil {
 			return p, fmt.Errorf("%w (%v)", ErrRefused, err)
 		}
 		return p, ErrRefused
@@ -145,10 +155,10 @@ func RunLaptop(ctx context.Context, conn net.Conn, peer netip.Addr, inv Invite, 
 
 	cert, revs, err := h.Finish(ctx, p, runnerRevs)
 	if err != nil {
-		return p, err
+		return fail(err)
 	}
 	if cert == nil || revs == nil || !keysEqual(revs.Owner(), hello.Owner) {
-		return p, errors.New("join: Finish returned no certificate or revocations under another owner")
+		return fail(errors.New("join: Finish returned no certificate or revocations under another owner"))
 	}
 	bundle, err := SignBundle(signKey, TrustBundle{
 		Name:    rh.name,
@@ -160,7 +170,7 @@ func RunLaptop(ctx context.Context, conn net.Conn, peer netip.Addr, inv Invite, 
 		},
 	})
 	if err != nil {
-		return p, err
+		return fail(err)
 	}
 	fin := finishMsg{HostCert: authorizedLine(cert), Revocations: revs.Marshal(), Bundle: bundle}
 	if _, err := s.send("send the host certificate", fin, exchangeTimeout); err != nil {
@@ -177,7 +187,7 @@ func RunLaptop(ctx context.Context, conn net.Conn, peer netip.Addr, inv Invite, 
 		return p, err
 	}
 	if _, err := s.send("send acknowledgement", ackMsg{Ack: true}, exchangeTimeout); err != nil {
-		return p, err
+		return p, fmt.Errorf("%w: %v", ErrAckLost, err)
 	}
 	return p, nil
 }

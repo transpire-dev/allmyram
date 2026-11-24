@@ -64,3 +64,15 @@ func TestFingerprintFormat(t *testing.T) {
 		t.Fatal("another invite kept the fingerprint")
 	}
 }
+
+func TestDecodeStrict(t *testing.T) {
+	var d doneMsg
+	if err := decodeStrict([]byte("{\"done\":true}\n"), &d); err != nil || !d.Done {
+		t.Fatalf("got %v, %+v", err, d)
+	}
+	for _, in := range []string{`{"done":true}}`, `{"done":true} {}`, `{"done":true,"x":1}`, `{"done":true`, ``} {
+		if err := decodeStrict([]byte(in), &d); err == nil {
+			t.Errorf("accepted %q", in)
+		}
+	}
+}

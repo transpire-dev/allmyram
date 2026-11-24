@@ -1,19 +1,26 @@
 package join
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"strings"
 	"testing"
+	"time"
 
+	"allmyram/internal/runner"
 	"allmyram/internal/trust"
 	"allmyram/internal/trust/trusttest"
 
 	"golang.org/x/crypto/ssh"
+	"tailscale.com/types/key"
 )
 
 // revocationOf has owner revoke a fresh key and returns the revocation.
@@ -170,5 +177,246 @@ func TestFullRevocationSetFits(t *testing.T) {
 	}
 	if o.result.Revocations.Len() != trust.MaxRevocations {
 		t.Fatalf("runner ended with %d revocations", o.result.Revocations.Len())
+	}
+}
+
+// TestFinishChecks rewrites the laptop's step-5 message in transit. The
+// runner must refuse each change before saving anything.
+func TestFinishChecks(t *testing.T) {
+	// Each case prepares its values in the test goroutine and returns the
+	// change the relay applies.
+	cases := []struct {
+		name, want string
+		prepare    func(t *testing.T, r *rig) func(*finishMsg)
+	}{
+		{"cert for another name", "host certificate", func(t *testing.T, r *rig) func(*finishMsg) {
+			line := hostCertLine(t, r.day, r.params.HostKey.PublicKey(), "bilbo", time.Now())
+			return func(f *finishMsg) { f.HostCert = line }
+		}},
+		{"cert for another key", "host certificate", func(t *testing.T, r *rig) func(*finishMsg) {
+			line := hostCertLine(t, r.day, trusttest.Ed25519Signer(t).PublicKey(), "smaug", time.Now())
+			return func(f *finishMsg) { f.HostCert = line }
+		}},
+		{"expired cert", "host certificate", func(t *testing.T, r *rig) func(*finishMsg) {
+			then := time.Now().Add(-40 * 24 * time.Hour)
+			line := hostCertLine(t, dayKeyAt(t, r.owner, then), r.params.HostKey.PublicKey(), "smaug", then)
+			return func(f *finishMsg) { f.HostCert = line }
+		}},
+		{"expired day key", "day key", func(t *testing.T, r *rig) func(*finishMsg) {
+			// The host certificate itself is still valid; only its day key
+			// has expired, which CheckHostCert allows and the join must not.
+			then := time.Now().Add(-2 * 24 * time.Hour)
+			line := hostCertLine(t, dayKeyAt(t, r.owner, then), r.params.HostKey.PublicKey(), "smaug", then)
+			return func(f *finishMsg) { f.HostCert = line }
+		}},
+		{"plain key for the cert", "plain key", func(t *testing.T, r *rig) func(*finishMsg) {
+			line := authorizedLine(r.params.HostKey.PublicKey())
+			return func(f *finishMsg) { f.HostCert = line }
+		}},
+		{"revocations from another owner", "revocations", func(t *testing.T, r *rig) func(*finishMsg) {
+			other := trusttest.Ed25519Signer(t)
+			revs := setOf(t, other.PublicKey(), revocationOf(t, other)).Marshal()
+			return func(f *finishMsg) { f.Revocations = revs }
+		}},
+		{"bundle naming another owner", "another owner", func(t *testing.T, r *rig) func(*finishMsg) {
+			b := r.bundle(t, func(b *TrustBundle) {
+				b.Trust.OwnerPublicKey = authorizedLine(trusttest.Ed25519Signer(t).PublicKey())
+			})
+			return func(f *finishMsg) { f.Bundle = b }
+		}},
+		{"bundle owner line with two keys", "bundle's owner key", func(t *testing.T, r *rig) func(*finishMsg) {
+			b := r.bundle(t, func(b *TrustBundle) {
+				b.Trust.OwnerPublicKey += "\n" + authorizedLine(trusttest.Ed25519Signer(t).PublicKey())
+			})
+			return func(f *finishMsg) { f.Bundle = b }
+		}},
+		{"bundle allowing another node key", "allowed", func(t *testing.T, r *rig) func(*finishMsg) {
+			b := r.bundle(t, func(b *TrustBundle) { b.Trust.Allowed = []string{key.NewNode().Public().String()} })
+			return func(f *finishMsg) { f.Bundle = b }
+		}},
+		{"bundle allowing an extra node key", "allowed", func(t *testing.T, r *rig) func(*finishMsg) {
+			b := r.bundle(t, func(b *TrustBundle) {
+				b.Trust.Allowed = append(b.Trust.Allowed, key.NewNode().Public().String())
+			})
+			return func(f *finishMsg) { f.Bundle = b }
+		}},
+		{"bundle naming another tailnet peer", "tailnet peer", func(t *testing.T, r *rig) func(*finishMsg) {
+			b := r.bundle(t, func(b *TrustBundle) { b.Trust.EgressCheckTailnetPeer = "100.64.9.9" })
+			return func(f *finishMsg) { f.Bundle = b }
+		}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			r := newRig(t)
+			change := c.prepare(t, r)
+			o := r.run(func(dir string, i int, f []byte) []byte {
+				if dir != "laptop->runner" || i != 2 {
+					return f
+				}
+				var m finishMsg
+				unmarshalT(t, f, &m)
+				change(&m)
+				return marshalT(t, m)
+			})
+			if o.runnerErr == nil || !strings.Contains(o.runnerErr.Error(), c.want) {
+				t.Fatalf("runner: %v, want an error mentioning %q", o.runnerErr, c.want)
+			}
+			if o.laptopErr == nil {
+				t.Fatal("laptop finished")
+			}
+			r.noWrites()
+		})
+	}
+}
+
+func hostCertLine(t *testing.T, day trust.DayKey, host ssh.PublicKey, name string, now time.Time) string {
+	t.Helper()
+	cert, err := day.SignHost(host, name, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return authorizedLine(cert)
+}
+
+func dayKeyAt(t *testing.T, owner ssh.Signer, now time.Time) trust.DayKey {
+	t.Helper()
+	day, _, err := trust.NewDayKey(owner, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return day
+}
+
+// bundle signs, with the invite's key, the bundle the laptop would send,
+// after change.
+func (r *rig) bundle(t *testing.T, change func(*TrustBundle)) []byte {
+	t.Helper()
+	b := TrustBundle{
+		Name:    r.params.Name,
+		HostKey: authorizedLine(r.params.HostKey.PublicKey()),
+		Trust: runner.TrustFile{
+			OwnerPublicKey:         authorizedLine(r.owner.PublicKey()),
+			Allowed:                []string{r.hello.NodeKey.String()},
+			EgressCheckTailnetPeer: r.hello.TailnetPeer.String(),
+		},
+	}
+	change(&b)
+	data, err := SignBundle(r.signPriv, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+// revealTo plays a laptop that commits to body and reveals it honestly, so
+// only the runner's checks on the values decide. It then refuses, so a
+// runner that accepted the reveal returns ErrRefused.
+func revealTo(t *testing.T, r *rig, body laptopHelloBody) error {
+	t.Helper()
+	b, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var nonce [32]byte
+	rand.Read(nonce[:])
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	laptopConn, runnerConn := net.Pipe()
+	defer laptopConn.Close()
+	done := make(chan error, 1)
+	go func() {
+		_, err := RunRunner(ctx, runnerConn, r.runnerInv, r.params, r.save)
+		runnerConn.Close()
+		done <- err
+	}()
+
+	send := func(v any) {
+		f, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeFrame(laptopConn, f) // fails only once the runner has stopped
+	}
+	send(commitMsg{Commitment: commitment(nonce, b)})
+	if _, err := readFrame(laptopConn); err != nil {
+		t.Fatalf("read the runner's hello: %v", err)
+	}
+	send(revealMsg{Nonce: nonce[:], Body: b})
+	send(finishMsg{Refused: refusedByOwner})
+	return <-done
+}
+
+func TestRevealChecks(t *testing.T) {
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rsaPub, err := ssh.NewPublicKey(&rsaKey.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name, want string
+		prepare    func(t *testing.T, r *rig) func(*laptopHelloBody)
+	}{
+		{"RSA owner", "laptop's owner key", func(t *testing.T, r *rig) func(*laptopHelloBody) {
+			return func(b *laptopHelloBody) { b.Owner = authorizedLine(rsaPub) }
+		}},
+		{"certificate owner", "laptop's owner key", func(t *testing.T, r *rig) func(*laptopHelloBody) {
+			line := hostCertLine(t, r.day, r.owner.PublicKey(), "owner", time.Now())
+			return func(b *laptopHelloBody) { b.Owner = line }
+		}},
+		{"certificate client key", "client key", func(t *testing.T, r *rig) func(*laptopHelloBody) {
+			line := hostCertLine(t, r.day, r.hello.ClientKey, "client", time.Now())
+			return func(b *laptopHelloBody) { b.ClientKey = line }
+		}},
+		{"bad tailnet IP", "tailnet", func(t *testing.T, r *rig) func(*laptopHelloBody) {
+			return func(b *laptopHelloBody) { b.TailnetPeer = "100.64.1" }
+		}},
+		{"forged revocation", "revocations", func(t *testing.T, r *rig) func(*laptopHelloBody) {
+			other := trusttest.Ed25519Signer(t)
+			revs := setOf(t, other.PublicKey(), revocationOf(t, other)).Marshal()
+			return func(b *laptopHelloBody) { b.Revocations = revs }
+		}},
+		{"bad node key", "node key", func(t *testing.T, r *rig) func(*laptopHelloBody) {
+			return func(b *laptopHelloBody) { b.NodeKey = "nodekey:00" }
+		}},
+	}
+
+	honest := func(r *rig) laptopHelloBody {
+		return laptopHelloBody{
+			Owner:         authorizedLine(r.owner.PublicKey()),
+			ClientKey:     authorizedLine(r.hello.ClientKey),
+			Revocations:   r.laptopRevs.Marshal(),
+			NodeKey:       r.hello.NodeKey.String(),
+			TailnetPeer:   r.hello.TailnetPeer.String(),
+			InviteSignKey: r.inv.SignKey,
+		}
+	}
+
+	t.Run("honest reveal", func(t *testing.T) {
+		r := newRig(t)
+		if err := revealTo(t, r, honest(r)); !errors.Is(err, ErrRefused) {
+			t.Fatalf("runner: %v, want ErrRefused after accepting the reveal", err)
+		}
+		if len(r.shown) != 1 {
+			t.Fatalf("shown %d fingerprints, want 1", len(r.shown))
+		}
+	})
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			r := newRig(t)
+			body := honest(r)
+			c.prepare(t, r)(&body)
+			err := revealTo(t, r, body)
+			if err == nil || errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("runner: %v, want an error mentioning %q", err, c.want)
+			}
+			if len(r.shown) != 0 {
+				t.Fatal("ShowFingerprint called")
+			}
+			r.noWrites()
+		})
 	}
 }

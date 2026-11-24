@@ -43,11 +43,44 @@ var runnerNameRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 var (
 	// ErrRefused means the owner refused the join. Nothing was written.
 	ErrRefused = errors.New("join: the owner refused the join; nothing was written")
-	// ErrClientKeyRevoked means the runner holds a revocation of the laptop's
-	// active client key. Nothing was written.
+	// ErrClientKeyRevoked is the laptop's error when the runner holds a
+	// revocation of the laptop's active client key. Nothing was written.
 	ErrClientKeyRevoked = errors.New("join: the runner holds a revocation of this laptop's client key; " +
 		"run `allmyram rotate-client-key`, then join again")
+	// ErrLaptopKeyRevoked is the runner's error for the same case.
+	ErrLaptopKeyRevoked = errors.New("join: the laptop's client key is revoked on this runner; " +
+		"run `allmyram rotate-client-key` on the laptop, then join again; nothing was written")
+	// ErrLaptopFailed is the runner's error when the laptop stopped the join
+	// on an error of its own, after or instead of the owner's approval. The
+	// laptop's screen says why. Nothing was written.
+	ErrLaptopFailed = errors.New("join: the laptop stopped the join on an error (the laptop says why); nothing was written")
+	// ErrAckLost is the laptop's error when it recorded the runner but could
+	// not send the final acknowledgement. The join is complete on both sides
+	// (the runner saved before the laptop recorded it), though the runner may
+	// report that it did not hear back. RunLaptop still returns the Pending.
+	ErrAckLost = errors.New("join: the runner is recorded, but the final acknowledgement did not reach it")
 )
+
+// Reasons a laptop gives in a refusal message, so the runner can say why the
+// join stopped.
+const (
+	refusedByOwner          = "owner"
+	refusedClientKeyRevoked = "client-key-revoked"
+	refusedLaptopFailed     = "laptop-failed"
+)
+
+// refusal is the runner's error for a refusal reason. An unknown reason
+// reads as the owner's refusal.
+func refusal(reason string) error {
+	switch reason {
+	case refusedClientKeyRevoked:
+		return ErrLaptopKeyRevoked
+	case refusedLaptopFailed:
+		return ErrLaptopFailed
+	default:
+		return ErrRefused
+	}
+}
 
 // Step 1, laptop to runner.
 type commitMsg struct {
@@ -78,9 +111,9 @@ type runnerHelloBody struct {
 	Revocations []byte `json:"revocations,omitempty"`
 }
 
-// Step 3, laptop to runner: the reveal, or Refused alone.
+// Step 3, laptop to runner: the reveal, or a refusal reason alone.
 type revealMsg struct {
-	Refused bool            `json:"refused,omitempty"`
+	Refused string          `json:"refused,omitempty"`
 	Nonce   []byte          `json:"nonce,omitempty"`
 	Body    json.RawMessage `json:"body,omitempty"`
 }
@@ -94,9 +127,9 @@ type laptopHelloBody struct {
 	InviteSignKey []byte `json:"invite_sign_key"`
 }
 
-// Step 5, laptop to runner: the finish, or Refused alone.
+// Step 5, laptop to runner: the finish, or a refusal reason alone.
 type finishMsg struct {
-	Refused     bool   `json:"refused,omitempty"`
+	Refused     string `json:"refused,omitempty"`
 	HostCert    string `json:"host_cert,omitempty"`
 	Revocations []byte `json:"revocations,omitempty"`
 	Bundle      []byte `json:"bundle,omitempty"`
@@ -147,7 +180,7 @@ func decodeStrict(b []byte, v any) error {
 	if err := dec.Decode(v); err != nil {
 		return err
 	}
-	if dec.More() {
+	if _, err := dec.Token(); err != io.EOF {
 		return errors.New("trailing data")
 	}
 	return nil

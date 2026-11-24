@@ -61,7 +61,8 @@ type laptopHello struct {
 // invite inv. It calls save with everything checked and, once save succeeds,
 // tells the laptop and waits for its acknowledgement. If the acknowledgement
 // does not come, it returns the saved result with an error. It returns
-// ErrRefused if the owner refused. If ctx ends, conn is closed.
+// ErrRefused if the owner refused, ErrLaptopKeyRevoked or ErrLaptopFailed if
+// the laptop stopped the join. If ctx ends, conn is closed.
 func RunRunner(ctx context.Context, conn net.Conn, inv Invite, p RunnerParams, save func(RunnerResult) error) (RunnerResult, error) {
 	if err := checkRunnerArgs(inv, p, save); err != nil {
 		return RunnerResult{}, err
@@ -108,8 +109,8 @@ func RunRunner(ctx context.Context, conn net.Conn, inv Invite, p RunnerParams, s
 	if _, err := s.recv("read the laptop's reveal", &rev, exchangeTimeout); err != nil {
 		return RunnerResult{}, err
 	}
-	if rev.Refused {
-		return RunnerResult{}, ErrRefused
+	if rev.Refused != "" {
+		return RunnerResult{}, refusal(rev.Refused)
 	}
 	laptopNonce, err := nonce32(rev.Nonce)
 	if err != nil {
@@ -133,10 +134,10 @@ func RunRunner(ctx context.Context, conn net.Conn, inv Invite, p RunnerParams, s
 	if _, err := s.recv("wait for the owner's decision", &fin, 0); err != nil {
 		return RunnerResult{}, err
 	}
-	if fin.Refused {
-		return RunnerResult{}, ErrRefused
+	if fin.Refused != "" {
+		return RunnerResult{}, refusal(fin.Refused)
 	}
-	res, err := checkFinish(inv, p, lh.owner, fin, time.Now())
+	res, err := checkFinish(inv, p, lh, fin, time.Now())
 	if err != nil {
 		return RunnerResult{}, err
 	}
@@ -208,11 +209,13 @@ func checkLaptopHello(body []byte) (laptopHello, error) {
 	return lh, nil
 }
 
-// checkFinish checks everything the laptop sent on approval against owner,
-// the key it revealed, and builds what the runner saves. Under the same owner
-// the runner keeps its own revocations too; under a new one they are dropped,
-// since they only applied to the old key.
-func checkFinish(inv Invite, p RunnerParams, owner ssh.PublicKey, fin finishMsg, now time.Time) (RunnerResult, error) {
+// checkFinish checks everything the laptop sent on approval against what it
+// revealed, so root writes only values the fingerprint covered, and builds
+// what the runner saves. Under the same owner the runner keeps its own
+// revocations too; under a new one they are dropped, since they only applied
+// to the old key.
+func checkFinish(inv Invite, p RunnerParams, lh laptopHello, fin finishMsg, now time.Time) (RunnerResult, error) {
+	owner := lh.owner
 	hostKey := p.HostKey.PublicKey()
 	k, _, _, _, err := ssh.ParseAuthorizedKey([]byte(fin.HostCert))
 	if err != nil {
@@ -240,9 +243,18 @@ func checkFinish(inv Invite, p RunnerParams, owner ssh.PublicKey, fin finishMsg,
 	if err != nil {
 		return RunnerResult{}, err
 	}
-	bundleOwner, _ := parsePlainKey(tf.OwnerPublicKey) // Validate parsed it
+	bundleOwner, err := parsePlainKey(tf.OwnerPublicKey)
+	if err != nil {
+		return RunnerResult{}, fmt.Errorf("join: the trust bundle's owner key: %w", err)
+	}
 	if !keysEqual(bundleOwner, owner) {
 		return RunnerResult{}, errors.New("join: the trust bundle names another owner key")
+	}
+	if len(tf.Allowed) != 1 || tf.Allowed[0] != lh.nodeKey.String() {
+		return RunnerResult{}, errors.New("join: the trust bundle's allowed list is not the laptop's node key")
+	}
+	if peer, err := netip.ParseAddr(tf.EgressCheckTailnetPeer); err != nil || peer != lh.peer {
+		return RunnerResult{}, errors.New("join: the trust bundle's tailnet peer is not the laptop's")
 	}
 	if p.Owner != nil && keysEqual(p.Owner, owner) {
 		if _, err := revs.Merge(p.Revocations.List()); err != nil {

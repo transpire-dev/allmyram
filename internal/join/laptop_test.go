@@ -41,6 +41,14 @@ type rig struct {
 	// revocations, to show the runner keeps its own regardless.
 	finishOmitsRunnerRevs bool
 	saveErr               error
+	// approveErr and finishErr make those hooks fail; approveDelay makes
+	// Approve wait first; onCommit runs inside Commit.
+	approveErr   error
+	approveDelay time.Duration
+	finishErr    error
+	onCommit     func()
+	// runnerConn is the runner's end of the connection during run.
+	runnerConn net.Conn
 
 	mu               sync.Mutex
 	replacementAsked []Pending
@@ -118,15 +126,19 @@ func (r *rig) hooks() LaptopHooks {
 			return r.replacement
 		},
 		Approve: func(_ context.Context, p Pending) (bool, error) {
+			time.Sleep(r.approveDelay)
 			r.mu.Lock()
 			defer r.mu.Unlock()
 			r.approved = append(r.approved, p)
-			return r.approve, nil
+			return r.approve, r.approveErr
 		},
 		Finish: func(_ context.Context, p Pending, runnerRevs []trust.Revocation) (*ssh.Certificate, *trust.Revocations, error) {
 			r.mu.Lock()
 			r.finished = append(r.finished, runnerRevs)
 			r.mu.Unlock()
+			if r.finishErr != nil {
+				return nil, nil, r.finishErr
+			}
 			cert, err := r.day.SignHost(p.HostKey, p.Name, time.Now())
 			if err != nil {
 				return nil, nil, err
@@ -143,6 +155,9 @@ func (r *rig) hooks() LaptopHooks {
 			return cert, revs, nil
 		},
 		Commit: func(p Pending) error {
+			if r.onCommit != nil {
+				r.onCommit()
+			}
 			r.mu.Lock()
 			defer r.mu.Unlock()
 			r.committed = append(r.committed, p)
@@ -204,6 +219,7 @@ func (r *rig) run(rewrite rewriteFunc) outcome {
 		go forward(relayR, relayL, "runner->laptop")
 	}
 
+	r.runnerConn = runnerConn
 	var o outcome
 	wg.Add(1)
 	go func() {
@@ -427,8 +443,8 @@ func TestRunnerRevokedClientKey(t *testing.T) {
 	if !strings.Contains(o.laptopErr.Error(), "allmyram rotate-client-key") {
 		t.Fatalf("error %q does not point to rotate-client-key", o.laptopErr)
 	}
-	if !errors.Is(o.runnerErr, ErrRefused) {
-		t.Fatalf("runner: %v, want ErrRefused", o.runnerErr)
+	if !errors.Is(o.runnerErr, ErrLaptopKeyRevoked) {
+		t.Fatalf("runner: %v, want ErrLaptopKeyRevoked", o.runnerErr)
 	}
 	if len(r.approved) != 0 || len(r.shown) != 0 {
 		t.Fatalf("approved %d, shown %d; want neither", len(r.approved), len(r.shown))
@@ -478,4 +494,101 @@ func marshalT(t *testing.T, v any) []byte {
 		t.Error(err)
 	}
 	return b
+}
+
+func TestLaptopFailureTellsRunner(t *testing.T) {
+	failure := errors.New("touch id cancelled")
+	for name, set := range map[string]func(*rig){
+		"Approve fails": func(r *rig) { r.approveErr = failure },
+		"Finish fails":  func(r *rig) { r.finishErr = failure },
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t)
+			set(r)
+			o := r.run(nil)
+			if !errors.Is(o.laptopErr, failure) {
+				t.Fatalf("laptop: %v, want the hook's error", o.laptopErr)
+			}
+			if !errors.Is(o.runnerErr, ErrLaptopFailed) {
+				t.Fatalf("runner: %v, want ErrLaptopFailed", o.runnerErr)
+			}
+			r.noWrites()
+		})
+	}
+}
+
+func TestAckLost(t *testing.T) {
+	r := newRig(t)
+	// The runner disappears while the laptop records it.
+	r.onCommit = func() { r.runnerConn.Close() }
+	o := r.run(nil)
+	if !errors.Is(o.laptopErr, ErrAckLost) {
+		t.Fatalf("laptop: %v, want ErrAckLost", o.laptopErr)
+	}
+	if o.pending.Name != "smaug" || len(r.committed) != 1 {
+		t.Fatalf("laptop returned %+v and committed %d times, want the recorded runner", o.pending, len(r.committed))
+	}
+	if o.runnerErr == nil {
+		t.Fatal("runner reported success without the acknowledgement")
+	}
+	if len(r.saved) != 1 || o.result.HostCert == nil {
+		t.Fatal("runner did not return what it saved")
+	}
+}
+
+func TestAckTimeout(t *testing.T) {
+	old := ackTimeout
+	ackTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { ackTimeout = old })
+
+	r := newRig(t)
+	r.onCommit = func() { time.Sleep(4 * ackTimeout) }
+	o := r.run(nil)
+	if !errors.Is(o.runnerErr, os.ErrDeadlineExceeded) {
+		t.Fatalf("runner: %v, want a deadline error", o.runnerErr)
+	}
+	if len(r.saved) != 1 || o.result.HostCert == nil {
+		t.Fatal("runner did not return what it saved")
+	}
+	if !errors.Is(o.laptopErr, ErrAckLost) {
+		t.Fatalf("laptop: %v, want ErrAckLost", o.laptopErr)
+	}
+}
+
+// TestApprovalOutlastsExchangeTimeout shows the owner's decision runs under
+// no exchange deadline on either side.
+func TestApprovalOutlastsExchangeTimeout(t *testing.T) {
+	old := exchangeTimeout
+	exchangeTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { exchangeTimeout = old })
+
+	r := newRig(t)
+	r.approveDelay = 3 * exchangeTimeout
+	o := r.run(nil)
+	if o.laptopErr != nil || o.runnerErr != nil {
+		t.Fatalf("laptop: %v; runner: %v", o.laptopErr, o.runnerErr)
+	}
+	if len(r.saved) != 1 || len(r.committed) != 1 {
+		t.Fatalf("saved %d, committed %d; want 1 each", len(r.saved), len(r.committed))
+	}
+}
+
+func TestRunnerExchangeDeadline(t *testing.T) {
+	old := exchangeTimeout
+	exchangeTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { exchangeTimeout = old })
+
+	r := newRig(t)
+	silent, runnerConn := net.Pipe()
+	defer silent.Close()
+	// The laptop never sends its commitment.
+	_, err := RunRunner(context.Background(), runnerConn, r.runnerInv, r.params, r.save)
+	runnerConn.Close()
+	if !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("got %v, want a deadline error", err)
+	}
+	if len(r.shown) != 0 {
+		t.Fatal("ShowFingerprint called")
+	}
+	r.noWrites()
 }
