@@ -95,6 +95,9 @@ type Options struct {
 	// when a long run or attach outlives its day key. nil means the client
 	// only picks up a certificate something else renewed.
 	Refresh func(ctx context.Context) error
+	// Now is the laptop's clock, which judges when certificates are valid.
+	// nil means time.Now.
+	Now func() time.Time
 }
 
 // Client talks to one runner.
@@ -110,6 +113,9 @@ type Client struct {
 	// the certificate on disk (see Options.Refresh).
 	keyPath, certPath string
 	refresh           func(ctx context.Context) error
+	// now is the laptop's clock (see Options.Now). Only certificate
+	// validity goes by it; timeouts and waits use real time.
+	now func() time.Time
 
 	// idMu guards the identity loaded from keyPath and certPath: auth
 	// presents cert, which certifies clientKey.
@@ -176,7 +182,11 @@ func Load(path, name string, opts Options) (*Client, error) {
 	}
 	orDefault := laptopdir.DefaultsBeside(path)
 	keyPath, certPath := orDefault(cfg.ClientKey, laptopdir.ClientKeyFile), orDefault(cfg.ClientCert, laptopdir.ClientCertFile)
-	auth, err := loadClientIdentity(keyPath, certPath, owner, revoked, time.Now())
+	now := opts.Now
+	if now == nil {
+		now = time.Now
+	}
+	auth, err := loadClientIdentity(keyPath, certPath, owner, revoked, now())
 	if err != nil {
 		return nil, err
 	}
@@ -195,7 +205,7 @@ func Load(path, name string, opts Options) (*Client, error) {
 		name: name, runner: entry, dir: dir, configPath: path,
 		owner: owner, hostKey: hostKey,
 		clientKey: auth.PublicKey().(*ssh.Certificate).Key, cert: auth.PublicKey().(*ssh.Certificate), auth: auth,
-		tailcatKey: tailcatKey, keyPath: keyPath, certPath: certPath, refresh: opts.Refresh,
+		tailcatKey: tailcatKey, keyPath: keyPath, certPath: certPath, refresh: opts.Refresh, now: now,
 		signHost: opts.SignHost, relax: opts.RelaxHostExpiry, warn: warn, dial: dial,
 		retryMin: time.Second, retryMax: 30 * time.Second, giveUp: 10 * time.Minute,
 		keepaliveEvery: 15 * time.Second, keepaliveTimeout: 15 * time.Second, trustTimeout: trustExchangeTimeout,
@@ -395,7 +405,7 @@ func (c *Client) identity(ctx context.Context) (ssh.Signer, error) {
 	c.idMu.Lock()
 	defer c.idMu.Unlock()
 	ends := time.Unix(int64(c.cert.ValidBefore), 0)
-	expired := !time.Now().Before(ends)
+	expired := !c.now().Before(ends)
 	if expired && c.refresh != nil {
 		if err := c.refresh(ctx); err != nil {
 			return nil, renewError{fmt.Errorf("renew the client certificate, which expired at %s: %w", ends.Format(time.DateTime), err)}
@@ -409,7 +419,7 @@ func (c *Client) identity(ctx context.Context) (ssh.Signer, error) {
 	revoked, err := c.dir.Revocations()
 	var auth ssh.Signer
 	if err == nil {
-		auth, err = loadClientIdentity(c.keyPath, c.certPath, c.owner, revoked, time.Now())
+		auth, err = loadClientIdentity(c.keyPath, c.certPath, c.owner, revoked, c.now())
 	}
 	switch {
 	case err == nil && (expired || auth.PublicKey().(*ssh.Certificate).ValidBefore >= c.cert.ValidBefore):
@@ -528,7 +538,7 @@ func (c *Client) handshake(ctx context.Context, onReply func()) (*ssh.Client, *s
 				return hostErr
 			}
 			presented = cert
-			hostErr = trust.CheckHostCert(c.owner, cert, time.Now(), trust.HostCheck{Name: c.name, HostKey: c.hostKey, Role: trust.RoleRunner, IgnoreExpiry: c.relax})
+			hostErr = trust.CheckHostCert(c.owner, cert, c.now(), trust.HostCheck{Name: c.name, HostKey: c.hostKey, Role: trust.RoleRunner, IgnoreExpiry: c.relax})
 			return hostErr
 		},
 	}
@@ -551,7 +561,7 @@ func (c *Client) handshake(ctx context.Context, onReply func()) (*ssh.Client, *s
 		if networkError(err) {
 			return nil, nil, fmt.Errorf("lost the connection to runner %q during the handshake: %w", c.name, err)
 		}
-		if expires := c.certExpiry(); time.Until(expires) < trust.Skew {
+		if expires := c.certExpiry(); expires.Sub(c.now()) < trust.Skew {
 			// The runner's clock may be ahead of the laptop's and already
 			// past the certificate's end; it is renewed on a later attempt,
 			// once it has expired here too.
@@ -568,7 +578,7 @@ func (c *Client) handshake(ctx context.Context, onReply func()) (*ssh.Client, *s
 // hostCheckError explains a runner failing its host check.
 func (c *Client) hostCheckError(err error, presented *ssh.Certificate) error {
 	err = fmt.Errorf("runner %q failed its host check (its certificate must chain to owner.pub, name %q and certify the host key pinned in client.json): %w", c.name, c.name, err)
-	if presented != nil && !c.relax && !time.Now().Before(time.Unix(int64(presented.ValidBefore), 0)) {
+	if presented != nil && !c.relax && !c.now().Before(time.Unix(int64(presented.ValidBefore), 0)) {
 		err = fmt.Errorf("%w; renew it with `allmyram renew %s`", err, c.name)
 	}
 	return err

@@ -85,7 +85,7 @@ func (c *Client) exchangeTrust(ctx context.Context, client *ssh.Client, hostCert
 	if exCtx.Err() != nil {
 		return syncErr, nil
 	}
-	if forceRenew || (c.signHost != nil && time.Until(ends) < HostRenewBefore) {
+	if forceRenew || (c.signHost != nil && ends.Sub(c.now()) < HostRenewBefore) {
 		if err := c.renewHostCert(exCtx, client, hostCert); err != nil {
 			renewErr = fmt.Errorf("could not renew the host certificate, which ends %s: %w", ends.Format(time.DateTime), err)
 		}
