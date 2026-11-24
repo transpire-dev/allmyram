@@ -21,6 +21,10 @@ const HostRenewBefore = 10 * 24 * time.Hour
 // trust.MaxRevocations always fits.
 const maxSyncReply = 64 << 10
 
+// trustExchangeTimeout bounds the trust exchange (trust-sync, then
+// renew-host-cert) that follows each handshake.
+const trustExchangeTimeout = 30 * time.Second
+
 // SyncTrust connects to the runner and swaps revocations with it, as every
 // connection does, returning what went wrong with the swap instead of only
 // warning.
@@ -63,19 +67,26 @@ func (c *Client) RenewHostCert(ctx context.Context) error {
 // swap revocations with the runner, and send the runner a new host
 // certificate when SignHost is set and under HostRenewBefore is left (or
 // always, with forceRenew). A failure to note the expiry is warned about
-// here; the other two are returned.
+// here; the other two are returned. The swap and the renewal together get
+// trustTimeout; when it runs out, the one step it cut short fails and the
+// rest is skipped, so the caller has at most one thing to warn about.
 func (c *Client) exchangeTrust(ctx context.Context, client *ssh.Client, hostCert *ssh.Certificate, forceRenew bool) (syncErr, renewErr error) {
 	stop := context.AfterFunc(ctx, func() { client.Close() })
 	defer stop()
+	exCtx, cancel := context.WithTimeout(ctx, c.trustTimeout)
+	defer cancel()
 	ends := time.Unix(int64(hostCert.ValidBefore), 0)
 	if err := c.dir.RecordHostExpiry(c.name, ends); err != nil {
 		c.warnIf(fmt.Errorf("could not note the host certificate's expiry: %w", err))
 	}
-	if err := c.syncRevocations(client); err != nil {
+	if err := c.syncRevocations(exCtx, client); err != nil {
 		syncErr = fmt.Errorf("could not swap revocations: %w", err)
 	}
+	if exCtx.Err() != nil {
+		return syncErr, nil
+	}
 	if forceRenew || (c.signHost != nil && time.Until(ends) < HostRenewBefore) {
-		if err := c.renewHostCert(client, hostCert); err != nil {
+		if err := c.renewHostCert(exCtx, client, hostCert); err != nil {
 			renewErr = fmt.Errorf("could not renew the host certificate, which ends %s: %w", ends.Format(time.DateTime), err)
 		}
 	}
@@ -85,12 +96,12 @@ func (c *Client) exchangeTrust(ctx context.Context, client *ssh.Client, hostCert
 // syncRevocations sends the runner the laptop's revocations and adds the
 // ones in its reply that the laptop lacks. A reply that does not verify under
 // owner.pub changes nothing.
-func (c *Client) syncRevocations(client *ssh.Client) error {
+func (c *Client) syncRevocations(ctx context.Context, client *ssh.Client) error {
 	ours, err := c.dir.Revocations()
 	if err != nil {
 		return err
 	}
-	reply, err := c.runCommand(client, "trust-sync", ours.Marshal(), maxSyncReply)
+	reply, err := c.runCommand(ctx, client, "trust-sync", ours.Marshal(), maxSyncReply)
 	if err != nil {
 		return err
 	}
@@ -126,12 +137,12 @@ func (c *Client) syncRevocations(client *ssh.Client) error {
 
 // renewHostCert signs a new certificate for the host key current certifies
 // and sends it to the runner.
-func (c *Client) renewHostCert(client *ssh.Client, current *ssh.Certificate) error {
+func (c *Client) renewHostCert(ctx context.Context, client *ssh.Client, current *ssh.Certificate) error {
 	cert, err := c.signHost(current.Key, c.name)
 	if err != nil {
 		return err
 	}
-	_, err = c.runCommand(client, "renew-host-cert", ssh.MarshalAuthorizedKey(cert), 0)
+	_, err = c.runCommand(ctx, client, "renew-host-cert", ssh.MarshalAuthorizedKey(cert), 0)
 	if err != nil {
 		return err
 	}
@@ -142,8 +153,11 @@ func (c *Client) renewHostCert(client *ssh.Client, current *ssh.Certificate) err
 }
 
 // runCommand runs command on a new session of client with stdin, returning
-// its stdout, which may be at most max bytes (0: it must be empty).
-func (c *Client) runCommand(client *ssh.Client, command string, stdin []byte, max int) ([]byte, error) {
+// its stdout, which may be at most max bytes (0: it must be empty). When ctx
+// ends first it closes the session and returns without waiting for it: a
+// runner that never answers may not answer the close either, and the
+// connection's own close ends the wait.
+func (c *Client) runCommand(ctx context.Context, client *ssh.Client, command string, stdin []byte, max int) ([]byte, error) {
 	sess, err := client.NewSession()
 	if err != nil {
 		return nil, err
@@ -153,8 +167,15 @@ func (c *Client) runCommand(client *ssh.Client, command string, stdin []byte, ma
 	sess.Stdin = bytes.NewReader(stdin)
 	sess.Stdout = &limitedBuffer{buf: &stdout, max: max + 1}
 	sess.Stderr = &limitedBuffer{buf: &stderr, max: 64 << 10}
-	if err := sess.Run(command); err != nil {
-		return nil, sessionError(c.name, err, stderr.String())
+	done := make(chan error, 1)
+	go func() { done <- sess.Run(command) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			return nil, sessionError(c.name, err, stderr.String())
+		}
+	case <-ctx.Done():
+		return nil, fmt.Errorf("the runner did not answer %s within %s: %w", command, c.trustTimeout, ctx.Err())
 	}
 	if stdout.Len() > max {
 		return nil, fmt.Errorf("runner %q sent more than %d bytes", c.name, max)

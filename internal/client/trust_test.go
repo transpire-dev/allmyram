@@ -497,3 +497,30 @@ func TestCancelDuringSyncWarnsNothing(t *testing.T) {
 		t.Errorf("warnings %q; a sync cut short by the caller is not the runner's fault", warn.String())
 	}
 }
+
+func TestMuteRunnerExchangeTimesOut(t *testing.T) {
+	g := newRig(t)
+	g.addScriptedRunner("mute", nil)
+	var warn lockedBuffer
+	c := g.clientWith("mute", Options{Warn: &warn})
+	c.trustTimeout = 100 * time.Millisecond
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := c.Status(ctx, "r-0123456789abcdef", io.Discard); err != nil {
+		t.Errorf("status = %v; a runner that never answers the trust exchange must not stop the call", err)
+	}
+	if lines(warn.String()) != 1 || !strings.Contains(warn.String(), `"mute"`) || !strings.Contains(warn.String(), "did not answer") {
+		t.Errorf("warnings %q, want one line saying the runner did not answer", warn.String())
+	}
+
+	// SyncTrust reports the timeout instead of warning.
+	var warn2 lockedBuffer
+	c2 := g.clientWith("mute", Options{Warn: &warn2})
+	c2.trustTimeout = 100 * time.Millisecond
+	if err := c2.SyncTrust(ctx); err == nil || !strings.Contains(err.Error(), "did not answer") {
+		t.Errorf("SyncTrust = %v, want the exchange's timeout", err)
+	}
+	if warn2.String() != "" {
+		t.Errorf("SyncTrust warned %q", warn2.String())
+	}
+}

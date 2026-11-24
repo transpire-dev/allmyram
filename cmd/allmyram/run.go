@@ -78,7 +78,7 @@ func clientOptions(configPath string, atTerminal bool, stderr io.Writer) (client
 		}
 		return day.SignHost(hostKey, name, laptop.Now())
 	}
-	return client.Options{SignHost: signHost, Warn: stderr}, nil
+	return client.Options{SignHost: signHost, Warn: stderr, Dial: laptop.Dial}, nil
 }
 
 func runClientKey(args []string, stdout, stderr io.Writer) int {

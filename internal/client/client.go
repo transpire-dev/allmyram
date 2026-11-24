@@ -117,6 +117,10 @@ type Client struct {
 	// closed, so a laptop waking from sleep reconnects instead of waiting on
 	// a connection that is gone.
 	keepaliveEvery, keepaliveTimeout time.Duration
+	// trustTimeout bounds the trust exchange after each handshake, so a
+	// runner that accepts the sessions but never answers cannot hold up the
+	// command.
+	trustTimeout time.Duration
 
 	// abort, when done, stops the wait for a cancel to be confirmed;
 	// cancelTimeout bounds that wait. See AbortWaitOn.
@@ -178,7 +182,7 @@ func Load(path, name string, opts Options) (*Client, error) {
 		tailcatKey: tailcatKey,
 		signHost:   opts.SignHost, relax: opts.RelaxHostExpiry, warn: warn, dial: dial,
 		retryMin: time.Second, retryMax: 30 * time.Second, giveUp: 10 * time.Minute,
-		keepaliveEvery: 15 * time.Second, keepaliveTimeout: 15 * time.Second,
+		keepaliveEvery: 15 * time.Second, keepaliveTimeout: 15 * time.Second, trustTimeout: trustExchangeTimeout,
 		abort: context.Background(), cancelTimeout: defaultCancelTimeout,
 	}, nil
 }
