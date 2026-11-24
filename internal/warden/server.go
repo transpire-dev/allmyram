@@ -24,6 +24,7 @@ import (
 
 	"allmyram/internal/cgroup"
 	"allmyram/internal/cri"
+	"allmyram/internal/job"
 )
 
 // ServerConfig is the warden's own configuration. Nothing in it ever comes
@@ -170,6 +171,9 @@ type server struct {
 	creating map[string]map[*int]context.CancelFunc
 	// registries is the set of registries images may come from.
 	registries map[string]bool
+	// driverVersionFile holds the loaded NVIDIA driver's version;
+	// DriverVersionFile outside tests.
+	driverVersionFile string
 	// peakWarned holds the runs whose missing memory.peak has been logged,
 	// so a run polled every second logs it once. Guarded by mu.
 	peakWarned map[string]bool
@@ -261,6 +265,8 @@ func newServer(cfg ServerConfig, api criAPI) *server {
 		runs:          map[string]*runLock{},
 		creating:      map[string]map[*int]context.CancelFunc{},
 		peakWarned:    map[string]bool{},
+
+		driverVersionFile: DriverVersionFile,
 	}
 	if s.log == nil {
 		s.log = slog.Default()
@@ -492,6 +498,11 @@ func (s *server) doCreate(ctx context.Context, r CreateRequest) (ip string, err 
 	if err := r.Job.Validate(); err != nil {
 		return "", refuse(err.Error(), err)
 	}
+	// Before any pull: a GPU job this runner can't run is refused at once.
+	handler, cdiDevice, err := s.runtimeFor(r.Job)
+	if err != nil {
+		return "", err
+	}
 	images := []string{r.Job.Image}
 	for _, svc := range r.Job.Services {
 		images = append(images, svc.Image)
@@ -550,7 +561,7 @@ func (s *server) doCreate(ctx context.Context, r CreateRequest) (ip string, err 
 	if err := os.MkdirAll(logDir, 0o755); err != nil {
 		return "", fmt.Errorf("warden: log dir: %w", err)
 	}
-	spec, err := BuildPodSpec(r.RunID, r.Job, parent, s.cfg.WorkspaceRoot, logDir, "", s.cfg.RunnerUID, s.cfg.RunnerGID)
+	spec, err := BuildPodSpec(r.RunID, r.Job, parent, s.cfg.WorkspaceRoot, logDir, cdiDevice, s.cfg.RunnerUID, s.cfg.RunnerGID)
 	if err != nil {
 		return "", err
 	}
@@ -561,7 +572,7 @@ func (s *server) doCreate(ctx context.Context, r CreateRequest) (ip string, err 
 
 	// Registered before RunPod: a pod that failed half-way may still exist.
 	undo = append(undo, func(cctx context.Context) error { return s.removePods(cctx, r.RunID) })
-	podID, err := s.cri.RunPod(ctx, spec.Sandbox, RuntimeHandler)
+	podID, err := s.cri.RunPod(ctx, spec.Sandbox, handler)
 	if err != nil {
 		if ctx.Err() != nil {
 			return "", err
@@ -577,6 +588,32 @@ func (s *server) doCreate(ctx context.Context, r CreateRequest) (ip string, err 
 		}
 	}
 	return s.cri.PodIP(ctx, podID)
+}
+
+// DriverVersionFile holds the loaded NVIDIA kernel module's version.
+const DriverVersionFile = "/sys/module/nvidia/version"
+
+// runtimeFor picks the CRI handler for j and, for a GPU job, the CDI device to
+// attach. A GPU job runs only on the driver the GPU setup was checked against:
+// on another, nvproxy may misread the driver's ioctls, and a GPU sandbox that
+// fails at boot is slow to fail and leaves a shim behind (experiment 19).
+func (s *server) runtimeFor(j job.Job) (handler, cdiDevice string, err error) {
+	if !j.GPU {
+		return RuntimeHandler, "", nil
+	}
+	g := s.cfg.GPU
+	if g == nil {
+		return "", "", refuse("this runner has no GPU", errors.New("warden: job asks for a GPU and none is configured"))
+	}
+	b, err := os.ReadFile(s.driverVersionFile)
+	if err != nil {
+		return "", "", refuse("this runner's GPU driver is not loaded", fmt.Errorf("warden: NVIDIA driver version: %w", err))
+	}
+	if live := strings.TrimSpace(string(b)); live != g.Driver {
+		detail := fmt.Sprintf("this runner's GPU driver is %s, but its GPU setup was checked against %s; the runner's owner must rerun the install step", live, g.Driver)
+		return "", "", refuse(detail, errors.New("warden: "+detail))
+	}
+	return g.RuntimeHandler, g.CDIDevice, nil
 }
 
 // refusal is a Create failure whose reason the client may see: detail says

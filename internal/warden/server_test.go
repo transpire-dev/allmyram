@@ -890,3 +890,82 @@ func TestStartFailureDetail(t *testing.T) {
 		}
 	}
 }
+
+// gpuServer serves cfg with its NVIDIA driver version file reading version
+// ("" for no file: the driver isn't loaded). fake.pullErr is set, so a
+// refusal that came after the pull would show as a pull failure instead.
+func gpuServer(t *testing.T, cfg ServerConfig, version string) (Client, *fakeCRI) {
+	t.Helper()
+	versionFile := filepath.Join(t.TempDir(), "version")
+	if version != "" {
+		if err := os.WriteFile(versionFile, []byte(version), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fake := newFakeCRI(false)
+	fake.pullErr = errors.New("pulled before checking the GPU")
+	return startFakeServer(t, cfg, fake, func(s *server) { s.driverVersionFile = versionFile }), fake
+}
+
+func gpuJob() job.Job {
+	j := simpleJob()
+	j.GPU = true
+	return j
+}
+
+func TestGPUJobRefusedWithoutGPU(t *testing.T) {
+	cfg, _ := testConfig(t)
+	client, fake := gpuServer(t, cfg, "620.70.06\n")
+	resp, err := client.Create(context.Background(), CreateRequest{RunID: stageRun(t, cfg), Job: gpuJob()})
+	if err == nil || resp.Detail != "this runner has no GPU" {
+		t.Errorf("detail %q, err %v", resp.Detail, err)
+	}
+	if n := fake.runPods.Load(); n != 0 {
+		t.Errorf("RunPod called %d times", n)
+	}
+}
+
+func TestGPUJobRefusedOnDriverChange(t *testing.T) {
+	cfg, _ := testConfig(t)
+	cfg.GPU = testGPU()
+	client, fake := gpuServer(t, cfg, "620.80.01\n")
+	resp, err := client.Create(context.Background(), CreateRequest{RunID: stageRun(t, cfg), Job: gpuJob()})
+	want := "this runner's GPU driver is 620.80.01, but its GPU setup was checked against 620.70.06; the runner's owner must rerun the install step"
+	if err == nil || resp.Detail != want {
+		t.Errorf("detail %q, err %v; want %q", resp.Detail, err, want)
+	}
+	if n := fake.runPods.Load(); n != 0 {
+		t.Errorf("RunPod called %d times", n)
+	}
+}
+
+func TestGPUJobRefusedWhenDriverNotLoaded(t *testing.T) {
+	cfg, _ := testConfig(t)
+	cfg.GPU = testGPU()
+	client, fake := gpuServer(t, cfg, "")
+	resp, err := client.Create(context.Background(), CreateRequest{RunID: stageRun(t, cfg), Job: gpuJob()})
+	if err == nil || resp.Detail != "this runner's GPU driver is not loaded" {
+		t.Errorf("detail %q, err %v", resp.Detail, err)
+	}
+	if n := fake.runPods.Load(); n != 0 {
+		t.Errorf("RunPod called %d times", n)
+	}
+}
+
+func TestRuntimeFor(t *testing.T) {
+	cfg, _ := testConfig(t)
+	cfg.GPU = testGPU()
+	s := newServer(cfg, newFakeCRI(false))
+	s.driverVersionFile = filepath.Join(t.TempDir(), "version")
+	if err := os.WriteFile(s.driverVersionFile, []byte("620.70.06\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	handler, device, err := s.runtimeFor(gpuJob())
+	if err != nil || handler != "runsc-gpu" || device != "nvidia.com/gpu=all" {
+		t.Errorf("GPU job: %q, %q, %v; want runsc-gpu, nvidia.com/gpu=all", handler, device, err)
+	}
+	handler, device, err = s.runtimeFor(simpleJob())
+	if err != nil || handler != RuntimeHandler || device != "" {
+		t.Errorf("non-GPU job on a GPU runner: %q, %q, %v; want %q and no device", handler, device, err, RuntimeHandler)
+	}
+}
