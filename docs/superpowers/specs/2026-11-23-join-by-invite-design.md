@@ -27,11 +27,15 @@ screens, and an approval, with security kept as it is today.
 - Nothing is copied by hand except the invite. No host keys, certificates,
   `ca.pub` or node keys cross between machines through a person, and no one
   reads a secret file: the runner's address reaches `client.json` inside the
-  join session.
-- Host certificates renew themselves (Gavin chose automatic).
+  join session, and the laptop's tailnet IP (today's `--tailnet-peer`)
+  reaches the runner the same way.
+- Host certificates renew themselves while the runner is in use (Gavin chose
+  automatic). A runner left unused until its certificate expires is
+  recovered with one command, `allmyram renew <runner>`.
 - The laptop's own client certificate renews itself.
-- The owner can remove a runner and revoke a client certificate, with effect
-  on the next connection.
+- The owner can remove a runner and revoke a client certificate. A
+  revocation takes effect on each runner as soon as that runner has it; the
+  laptop keeps delivering it until every runner does.
 - The join protocol is independent of the CLI, so a UI (the tracker UI, a
   native app) can drive the same steps later (Gavin).
 - Every member joins the same way. The spec says of the hoard "none is
@@ -47,7 +51,8 @@ screens, and an approval, with security kept as it is today.
   scope; nothing here may make it harder (see "Left open").
 - Moving the CA off the laptop.
 - Changing the transport, the job protocol, or the egress self-check.
-  `--tailnet-peer` and `--registries` stay install flags.
+  `--registries` stays an install flag; `--tailnet-peer` stays as an
+  override.
 
 ## Anti-goals
 
@@ -77,8 +82,10 @@ screens, and an approval, with security kept as it is today.
   on main) has the same flags. *My call:* this work builds `allmyram join`
   as a command any installer can call, and wires it into `install.sh`. The
   macOS installer gains `--join` in whichever branch merges second.
-- The CA directory must stay 0700 and the CA key 0600 (`loadCA` enforces
-  this).
+- The CA directory must stay 0700 and the CA key 0600. Today `prepareCADir`
+  checks the directory only when the CA is created, and `loadCA` checks only
+  the key file. Every new path that reads the CA (`init`, `invite`, renewal,
+  `revoke`) checks both.
 
 ## Approaches
 
@@ -141,8 +148,12 @@ machine there is no network step and no fingerprint. `ca init`, `keygen` and
    first start, so it knows its address) if they do not exist, and dials the
    invite.
 3. Inside the session, the runner sends its name, its SSH host public key,
-   and its tailcat address. The laptop sends the CA public key and its own
-   client node key.
+   and its tailcat address. The laptop sends the CA public key, its own
+   client node key, and its tailnet IP for the egress self-check (what
+   `--tailnet-peer` gives today). *My call:* `invite` finds that IP on its
+   own (the laptop's address in Tailscale's 100.64.0.0/10 range) and takes
+   `--tailnet-peer` to override it; a `--tailnet-peer` given to the installer
+   still wins on the runner.
 4. Both sides print the same fingerprint: a hash of the invite's server key,
    the node key the runner dialed with, and every message exchanged in
    step 3 (so it covers the runner's name, host key and address, the CA
@@ -153,11 +164,17 @@ machine there is no network step and no fingerprint. `ca init`, `keygen` and
    the protocol is covered without anyone remembering to add it.
 5. On approval, the laptop signs the host certificate (30 days, principal =
    the runner's name) and sends it. The runner's side writes `ca.pub`, the
-   host certificate and the allowed list, and `install.sh` carries on to
-   start the runner. The laptop writes the runner's name, address and SSH
-   host public key into `client.json`.
-6. On refusal, timeout or a dropped session, neither side writes anything
-   and both say so.
+   host certificate, the allowed list and the tailnet peer, then tells the
+   laptop it is done. Only then does the laptop write the runner's name,
+   address and SSH host public key into `client.json`. `install.sh` carries
+   on to start the runner.
+6. Before approval, the only things written are the runner's own host and
+   tailcat keys from step 2, which a retry reuses. On refusal or timeout,
+   nothing else is written on either side, and both say so. If the session
+   drops after approval, the runner may be configured while the laptop has
+   no entry for it. The laptop then says the join did not finish, and the fix
+   is to run `invite` and `--join` again: a join replaces whatever an
+   earlier join wrote, so repeating one is always safe.
 
 The invite pins the laptop's key, so the runner can only be talking to the
 laptop that printed it. The fingerprint protects against an invite that
@@ -190,7 +207,9 @@ text. Not built until such a device exists.
   has one home, the runner's state directory, for joins, renewals and the
   manual `--host-cert` flag alike, because `/etc/allmyram` is not writable by
   the runner. One location means no rule is needed for which of two copies
-  wins.
+  wins. On an existing runner, rerunning `install.sh` moves the certificate
+  from `/etc/allmyram/runner-host-key-cert.pub` into the state directory and
+  points `runner.json` at it.
 - **An expired host certificate.** `allmyram renew <runner>` connects
   trusting the host key pinned in `client.json` at join (the certificate's
   key must match it) instead of the expired certificate, then pushes a new
@@ -208,13 +227,22 @@ text. Not built until such a device exists.
 
 ### Removing and revoking
 
-- `allmyram remove <runner>` drops the runner from `client.json`. The
-  laptop is the only client, so that runner is now unreachable.
+- `allmyram remove <runner>` drops the runner from `client.json`: the
+  laptop stops trusting and using it. It changes nothing on the runner, which
+  keeps trusting the laptop's key until that key is revoked or the runner is
+  uninstalled, and it gets no later revocations. That costs nothing while
+  the laptop is the only client: what the runner trusts is the laptop's own
+  key. To retire a machine, uninstall allmyram on it as well.
 - Runners keep a revoked list (certificate key fingerprints). `sshsrv` checks
   it through `CertChecker.IsRevoked`, so a revoked certificate is refused on
-  its next connection. `allmyram revoke <certificate or key>` pushes the
-  entry to every runner in `client.json` over SSH and reports which ones it
-  could not reach. With one client, the case this serves is a client key
+  its next connection to a runner that has the entry. `allmyram revoke
+  <certificate or key>` adds the entry to a revoked list on the laptop and
+  pushes it to every runner in `client.json` over SSH, reporting which ones
+  it could not reach. After that, every connection the laptop makes to a
+  runner first sends any entries that runner hasn't acknowledged, the same
+  way renewal piggybacks on connections, so a runner that was offline gets
+  them the next time the laptop reaches it. Until then that runner still
+  accepts the revoked certificate, and `revoke` says so by name. With one client, the case this serves is a client key
   copied away without the CA directory: make a new client key, then revoke
   the old one. If the CA directory itself is lost, revocation cannot help;
   the hoard needs a new CA, which is out of scope here. A runner cannot
@@ -241,7 +269,9 @@ manual flags (`--ca-pub`, `--host-cert`, `--allowed`) stay for now.
 
 - The wire format of the join messages.
 - The fingerprint's exact form (length, digits or words), as long as both
-  screens show it whole and it changes if any of the four keys differ.
+  screens show it whole and it is computed over everything step 4 of
+  "Joining a runner" lists: the invite's server key, the runner's dialing
+  key and the complete, ordered exchange.
 - Names and flags of the new commands, beyond those used above.
 - How `install.sh` and the macOS `allmyram install` hand the invite to
   `allmyram join` and pick up what it wrote.
