@@ -95,9 +95,9 @@ screens, and an approval, with security kept as it is today or better.
   on main) has the same flags. *My call:* this work builds `allmyram join`
   as a command any installer can call, and wires it into `install.sh`. The
   macOS installer gains `--join` in whichever branch merges second.
-- A CA key kept as a file stays 0600 in a 0700 directory. Today
-  `prepareCADir` checks the directory only when the CA is created, and
-  `loadCA` checks only the key file. Every new path that reads a CA key file
+- The day key's private half is a file on the laptop, kept 0600 in a 0700
+  directory. Today `prepareCADir` checks the directory only when the CA is
+  created, and `loadCA` checks only the key file; the day key's loader
   checks both.
 - OpenSSH certificates cannot chain: there is no intermediate CA. Any
   chaining is allmyram's own check, done in allmyram's client and runner.
@@ -146,7 +146,7 @@ unclear how we'd revoke addresses easily".
   entitlements.
 - *Sign through an ssh-agent (chosen).* The agent decides where the key
   lives: Secretive (Secure Enclave, Touch ID), 1Password, a YubiKey. No cgo
-  or entitlements in allmyram; a key file still works.
+  or entitlements in allmyram.
 
 **How a stolen laptop is cut off, and how Touch ID prompts stay at one a
 day.** Gavin asked how to stop a stolen laptop's access easily. The options
@@ -176,8 +176,7 @@ client's is a user certificate with principal `client`, as today.
 
 There is one CA key, **the owner key**. It is reached through an ssh-agent
 (`SSH_AUTH_SOCK`, or a socket named in the config), so it can live in the
-Secure Enclave behind Touch ID; a key file in the CA directory
-(`~/.config/allmyram-ca`) is the fallback for anyone without such an agent.
+Secure Enclave behind Touch ID. There is no key-file fallback (see below).
 The owner key signs only two things: **day-key certificates** (below) and
 **pin changes**.
 
@@ -213,11 +212,15 @@ allmyram's client and runner around `CertChecker`:
   and must be re-established, which the client does after renewing.
 - **A host certificate** (checked by the client) is valid if it is valid
   now, names the runner, certifies the host key pinned in `client.json`,
-  and its day key's certificate was valid **when the host certificate was
-  issued** (its `ValidAfter`). So a host certificate keeps its 30 days after
-  the day key that signed it has expired. A stolen day key could mint host
-  certificates for 30 days, but they only fool the laptop the thief already
-  holds, and the pinned host key still has to match.
+  and it ends no later than 30 days after its day key does
+  (`ValidBefore` of the host certificate ≤ the day key's `ValidBefore` + 30
+  days). So a host certificate keeps up to 30 days after the day key that
+  signed it has expired. A certificate's `ValidAfter` is chosen by the
+  signer and proves nothing about when it was signed, so the bound is on
+  the end date, which an expired day key cannot push forward: anyone holding
+  an old day key can mint host certificates only until 30 days after it
+  expired, and they must also hold that runner's host private key, since the
+  pinned host key still has to match.
 
 What a stolen laptop yields:
 
@@ -246,15 +249,22 @@ key costs only a fresh `allmyram init` and a rejoin of each runner
 (`invite` on the laptop, `install.sh --join` as root on the runner), which
 this design makes a few minutes' work: "Oh no, I have to spend a few minutes
 reconnecting the computers". allmyram still works with a presence-required
-key or a key file, and the docs say plainly what each gives.
+key, and the docs say plainly what it gives.
+
+*My call:* **no key-file fallback for the owner key.** A key file is
+readable by anyone using the laptop, so it would make day keys forever and
+void the 24-hour cutoff; offering it is a guardrail to get wrong. The owner
+key is always reached through an agent. Tests use an in-process agent
+(`x/crypto/ssh/agent`'s keyring).
 
 Recovering from a lost owner key, in order: create a new current-biometry
 key in Secretive, run `allmyram init` naming it, then rejoin each runner.
 `init` and every command that needs the owner key report clearly when the
 configured agent key is missing or no longer usable, and say these steps.
 
-When the client needs a signature and the day key has expired or has less
-than an hour left, it makes a new one, prompting for Touch ID. If the prompt
+When the client needs a signature and the day key has expired, it makes a
+new one, prompting for Touch ID. It does not renew early, so prompts are at
+least 24 hours apart. If the prompt
 is refused or the agent is unreachable, the command fails with a message
 saying so rather than waiting. Making a day key holds a lock file beside it;
 a process that waited on the lock rereads the day key and uses it if
@@ -267,7 +277,7 @@ is back to touch the sensor.
 ### Setting up the laptop: `allmyram init`
 
 One command that does what `ca init`, `keygen` and `ca sign-client` do today:
-uses the owner key from the agent (or creates a key file if told to),
+uses the owner key from the agent (named by its fingerprint),
 creates the laptop's client key and tailcat key, makes the first day key,
 and signs the first client certificate. *My call:* `ca init`, `keygen`,
 `ca sign-client` and `ca sign-host` are removed: their certificates carry no
