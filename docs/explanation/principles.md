@@ -125,5 +125,6 @@ it would locally.
   the repository's index, HEAD, branches or stash.
 - If the laptop sleeps, the client reattaches where it left off, so nothing
   prints twice and nothing is lost.
-- Linux and macOS enforce the same rules with different mechanisms, behind one
-  interface, so a job doesn't need to know which platform it landed on.
+- Linux and macOS enforce the same rules with the same mechanism, behind one
+  interface (a Mac runs it inside a VM the runner owns), so a job doesn't need
+  to know which platform it landed on.

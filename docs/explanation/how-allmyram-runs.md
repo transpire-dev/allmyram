@@ -57,7 +57,8 @@ prints twice and nothing is lost.
 ## What keeps a job boxed in
 
 On both platforms the proxy is a job's only way out, and it allows the public
-internet only. The mechanisms differ, and so does how a job finds its services.
+internet only. The mechanism is the same too: a Mac runner keeps a Linux
+machine of its own and runs the Linux setup inside it.
 
 <figure class="diagram" markdown>
 <div class="scroll">
@@ -65,17 +66,22 @@ internet only. The mechanisms differ, and so does how a job finds its services.
 </div>
 <div class="key">
 <span><span class="swatch ok"></span>the only way out: <code>HTTP(S)_PROXY</code> to the runner's proxy</span>
-<span><span class="swatch no"></span>blocked, shown working in experiments 13 and 14</span>
+<span><span class="swatch no"></span>blocked, shown working in experiment 13</span>
 </div>
 <figcaption markdown>
-**Two mechanisms, one rule.** Linux stacks three layers: no route out, a
+**One mechanism, two hosts.** A job gets three layers: no route out, a
 firewall that admits only the proxy port, and no pod-to-pod switching; the
-firewall held even when a job added its own route. On macOS a host-only network
-stops everything past the Mac, and a `pf` anchor stops the Mac's own services,
-which were reachable without it. The proxy decides on the resolved address and
-logs every decision. Every runner checks all of this when it starts and takes
-no jobs until it passes. The evidence is in the
-[spike experiments](../experiments.md), numbers 13 and 14.
+firewall held even when a job added its own route. On a Mac the runner owns
+one Lima VM and the same layers sit inside it. The runner starts the VM when
+there is work and stops it when there is none, which gives all its memory
+back, and it can rebuild the VM from a template whenever it wants. It uses its
+own copy of Lima, apart from any other on the Mac, and needs no root and no
+change to the Mac's firewall. A job's containers share a pod, so services
+reach each other on `localhost` on both platforms. The proxy decides on the
+resolved address and logs every decision. Every runner checks all of this when
+it starts (on a Mac, each time its VM starts) and takes no jobs until it
+passes. The evidence is in the [spike experiments](../experiments.md), numbers
+13, 16 and 17.
 </figcaption>
 </figure>
 

@@ -59,9 +59,9 @@
 
   <rect class="frame" x="420" y="250" width="400" height="80" rx="10"/>
   <text class="t-strong" x="436" y="272">Mac mini</text>
-  <text class="t-muted" x="500" y="272">macOS · apple/container</text>
+  <text class="t-muted" x="500" y="272">macOS · gVisor in a Lima VM</text>
   <rect class="box" x="436" y="282" width="110" height="36" rx="6"/><text x="491" y="304" text-anchor="middle">runner</text>
-  <rect class="box" x="556" y="282" width="250" height="36" rx="6"/><text x="681" y="304" text-anchor="middle">one VM per container</text>
+  <rect class="box" x="556" y="282" width="250" height="36" rx="6"/><text x="681" y="304" text-anchor="middle">Lima VM · started when there is work</text>
 
   <!-- shipping to sink: each runner joins one collector line down the right
        edge, which turns in to the sink under the runners -->
