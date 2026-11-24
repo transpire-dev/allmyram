@@ -13,6 +13,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"allmyram/internal/filelock"
 	"allmyram/internal/laptopdir"
 	"allmyram/internal/trust"
 	"allmyram/internal/trust/trusttest"
@@ -291,4 +292,57 @@ func TestInitRefusedLeavesLaptopUnchanged(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Init takes the revocations lock before the day-key lock, the order a join
+// takes them in, so the two never wait on each other.
+func TestInitTakesTheRevocationsLockFirst(t *testing.T) {
+	opts, _, _ := initFixture(t)
+	_, err := Init(ctx, opts)
+	must(t, err)
+	l, err := Open(opts.ConfigPath)
+	must(t, err)
+	h, err := l.Dir.LockRevocations()
+	must(t, err)
+	held := true
+	defer func() {
+		if held {
+			h.Unlock()
+		}
+	}()
+
+	agent2 := trusttest.StartAgent(t)
+	newPub := agent2.AddEd25519Owner(t)
+	opts.AgentSocket, opts.OwnerFingerprint, opts.NewOwner = agent2.Socket, ssh.FingerprintSHA256(newPub), true
+	inited := make(chan error, 1)
+	go func() {
+		_, err := Init(ctx, opts)
+		inited <- err
+	}()
+	// While Init waits for the revocations lock, it must not hold the day
+	// key's.
+	time.Sleep(200 * time.Millisecond)
+	dayLocked := make(chan func(), 1)
+	go func() {
+		unlock, err := filelock.Lock(l.Dir.File(laptopdir.DayKeyLock))
+		if err != nil {
+			t.Error(err)
+			unlock = func() {}
+		}
+		dayLocked <- unlock
+	}()
+	select {
+	case unlock := <-dayLocked:
+		unlock()
+	case <-time.After(2 * time.Second):
+		t.Error("Init holds the day-key lock while waiting for the revocations lock")
+		h.Unlock()
+		held = false
+		(<-dayLocked)()
+	}
+	if held {
+		h.Unlock()
+		held = false
+	}
+	must(t, <-inited)
 }

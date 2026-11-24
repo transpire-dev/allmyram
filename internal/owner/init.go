@@ -71,6 +71,12 @@ func Init(ctx context.Context, opts InitOptions) (InitResult, error) {
 		return InitResult{}, err
 	}
 	l := &Laptop{Dir: dir, Now: time.Now}
+	// The revocations lock first, in the laptop's lock order (see laptopdir).
+	revs, err := dir.LockRevocationsForReset()
+	if err != nil {
+		return InitResult{}, err
+	}
+	defer revs.Unlock()
 	unlock, err := filelock.Lock(dir.File(laptopdir.DayKeyLock))
 	if err != nil {
 		return InitResult{}, err
@@ -150,7 +156,7 @@ func Init(ctx context.Context, opts InitOptions) (InitResult, error) {
 	slices.Sort(res.DroppedRunners)
 	if opts.NewOwner {
 		// The old owner's revocations cannot be verified under the new one.
-		if err := dir.RemoveRevocations(); err != nil {
+		if err := revs.Remove(); err != nil {
 			return InitResult{}, err
 		}
 	}

@@ -329,11 +329,16 @@ func TestHostExpiries(t *testing.T) {
 	}
 }
 
-func TestRemoveRevocations(t *testing.T) {
+func TestResetRevocations(t *testing.T) {
 	d, owner := newDir(t)
-	if err := d.RemoveRevocations(); err != nil {
+	reset, err := d.LockRevocationsForReset()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := reset.Remove(); err != nil {
 		t.Fatalf("with no file: %v", err)
 	}
+	reset.Unlock()
 	r, err := trust.SignRevocation(owner, trusttest.Ed25519Signer(t).PublicKey())
 	if err != nil {
 		t.Fatal(err)
@@ -348,18 +353,42 @@ func TestRemoveRevocations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	removed := make(chan error, 1)
-	go func() { removed <- d.RemoveRevocations() }()
+	locked := make(chan *RevocationsReset, 1)
+	go func() {
+		reset, err := d.LockRevocationsForReset()
+		if err != nil {
+			t.Error(err)
+		}
+		locked <- reset
+	}()
 	select {
-	case err := <-removed:
-		t.Fatalf("RemoveRevocations finished (%v) while the lock was held", err)
+	case <-locked:
+		t.Fatal("LockRevocationsForReset returned while the lock was held")
 	case <-time.After(100 * time.Millisecond):
 	}
 	h.Unlock()
-	if err := <-removed; err != nil {
+	reset = <-locked
+	if err := reset.Remove(); err != nil {
 		t.Fatal(err)
 	}
+	reset.Unlock()
 	if _, err := os.Stat(d.File(RevocationsFile)); !os.IsNotExist(err) {
 		t.Errorf("revocations file: %v; want it gone", err)
+	}
+}
+
+// Init takes the reset lock before owner.pub exists.
+func TestResetRevocationsWithoutOwner(t *testing.T) {
+	d, _ := newDir(t)
+	if err := os.Remove(d.File(OwnerPubFile)); err != nil {
+		t.Fatal(err)
+	}
+	reset, err := d.LockRevocationsForReset()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reset.Unlock()
+	if err := reset.Remove(); err != nil {
+		t.Fatal(err)
 	}
 }

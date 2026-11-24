@@ -38,6 +38,13 @@ const (
 	HostExpiryLock  = "host-expiry.json.lock"
 )
 
+// A process that holds more than one of the locks at once takes them in this
+// order, so two processes never each hold one the other waits for:
+// RevocationsLock, then DayKeyLock, then ConfigLock. A join holds the
+// revocations lock while it renews the day key and names the runner in
+// client.json; init holds the first two while it sets the laptop up and
+// writes client.json. HostExpiryLock is never held with another.
+
 // RunnerEntry is one runner in client.json.
 type RunnerEntry struct {
 	// Address (address) is the runner's tailcat address. It is a secret.
@@ -220,19 +227,35 @@ func (d Dir) UpdateRevocations(f func(*trust.Revocations) error) error {
 	return h.Write(revs)
 }
 
-// RemoveRevocations deletes the saved revocations under their lock. A new
-// owner key needs this: it could not verify the old owner's revocations.
-func (d Dir) RemoveRevocations() error {
+// RevocationsReset holds the revocations lock for init, which runs before
+// owner.pub exists or while it is being replaced, and so cannot read the
+// revocations as a RevocationsHandle does.
+type RevocationsReset struct {
+	d      Dir
+	unlock func()
+}
+
+// LockRevocationsForReset takes the revocations lock without reading
+// owner.pub. Call Unlock when done.
+func (d Dir) LockRevocationsForReset() (*RevocationsReset, error) {
 	unlock, err := filelock.Lock(d.File(RevocationsLock))
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer unlock()
-	if err := os.Remove(d.File(RevocationsFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	return &RevocationsReset{d: d, unlock: unlock}, nil
+}
+
+// Remove deletes the saved revocations. A new owner key needs this: it could
+// not verify the old owner's revocations.
+func (r *RevocationsReset) Remove() error {
+	if err := os.Remove(r.d.File(RevocationsFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
 	return nil
 }
+
+// Unlock releases the lock.
+func (r *RevocationsReset) Unlock() { r.unlock() }
 
 // RevocationsHandle holds the revocations lock, for a change that must keep
 // it across steps UpdateRevocations cannot wrap (a join holds it from Finish
