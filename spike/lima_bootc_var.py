@@ -15,7 +15,8 @@ printing JSON lines:
              warden job (its image pulled again); timed
   fresh      delete the instance and its /var disk, create both from the
              template, start, then the warden job; timed
-  kill       start a warden job that sleeps, kill -9 the VM's process,
+  kill       (with --kill-after-boot S: first restart the VM and wait S
+             seconds) start a warden job that sleeps, kill -9 the VM's process,
              unlock, delete and recreate the /var disk, start, then check
              the root and run the next job
 
@@ -63,6 +64,7 @@ class VM:
         self.home = pathlib.Path(os.environ["LIMA_HOME"])
         self.socket = self.home / "warden.sock"
         self.disk_size = args.disk_size
+        self.after_boot = args.kill_after_boot
 
     def shell(self, script: str, check: bool = True) -> subprocess.CompletedProcess:
         return run("limactl", "shell", self.name, "sudo", "bash", "-c", script, check=check)
@@ -176,7 +178,8 @@ systemctl --failed --no-legend --plain | awk '{{print "failed", $1}}'
 echo vm-root > /var/lib/allmyram/share/written-by-vm && echo share-write ok
 touch /usr/bin/x 2>&1 | head -1
 ls -Zd /var /var/lib/allmyram /var/lib/allmyram/share | cat
-ausearch -m avc -ts boot 2>/dev/null | grep -c 'avc:' || true
+# No auditd in the image: AVC records go to the journal.
+echo "avc denials this boot: $(journalctl -b --grep 'avc:  denied' --no-pager -q | wc -l)"
 """, check=False)
     emit(check="vm", out=r.stdout.splitlines(), err=r.stderr[-400:])
     emit(check="share seen on the Mac", content=(vm.share / "written-by-vm").read_text().strip())
@@ -218,6 +221,12 @@ def fresh(vm: VM) -> None:
 
 
 def kill(vm: VM) -> None:
+    if vm.after_boot:
+        # A fresh boot, then wait: how long after boot the kill comes decides
+        # whether the root disk's /etc has been flushed (see experiments.md).
+        vm.stop()
+        vm.start()
+        time.sleep(vm.after_boot)
     before = vm.shell("bootc status --format json | python3 -c 'import json,sys; s=json.load(sys.stdin)[\"status\"][\"booted\"]; print(s[\"image\"][\"imageDigest\"])'; "
                       "cat /etc/machine-id; echo marker > /etc/x22-etc-marker; echo marker > /var/x22-var-marker").stdout.split()
     run_id = vm.start_job(["sleep", "600"])
@@ -238,7 +247,10 @@ def kill(vm: VM) -> None:
     emit(step="disk unlock", rc=r.returncode, err=r.stderr.strip().splitlines()[-1:] if r.stderr else [])
     vm.recreate_disk()
     t_start = time.monotonic()
-    vm.start()
+    r = run("limactl", "start", "--tty=false", "--timeout", "90s", vm.name, check=False)
+    if r.returncode != 0:
+        emit(step="restart failed", rc=r.returncode, err=r.stderr.strip().splitlines()[-2:])
+        return
     wait_socket(vm)
     emit(step="restarted", start_to_warden_s=round(time.monotonic() - t_start, 2))
     after = vm.shell("bootc status --format json | python3 -c 'import json,sys; s=json.load(sys.stdin)[\"status\"][\"booted\"]; print(s[\"image\"][\"imageDigest\"])'; "
@@ -257,6 +269,8 @@ def main() -> None:
     ap.add_argument("--share", required=True, help="the share's Mac directory")
     ap.add_argument("--disk-size", default="20GiB", help="size of a recreated /var disk")
     ap.add_argument("--repeat", type=int, default=1)
+    ap.add_argument("--kill-after-boot", type=float, default=0,
+                    help="kill: first stop and start the VM, and kill this many seconds after the start")
     args = ap.parse_args()
     if "LIMA_HOME" not in os.environ or os.environ["LIMA_HOME"].rstrip("/") == os.path.expanduser("~/.lima"):
         sys.exit("set LIMA_HOME to a scratch directory")
