@@ -179,7 +179,7 @@ func TestParseState(t *testing.T) {
 		{"stopped", `{"name":"allmyram","status":"Stopped"}` + "\n", Stopped, false},
 		{"other instance only", `{"name":"default","status":"Running"}` + "\n", Absent, false},
 		{"among others", `{"name":"default","status":"Running"}` + "\n" + `{"name":"allmyram","status":"Stopped"}` + "\n", Stopped, false},
-		{"broken", `{"name":"allmyram","status":"Broken"}` + "\n", "", true},
+		{"broken", `{"name":"allmyram","status":"Broken"}` + "\n", Broken, false},
 		{"garbage", "not json\n", "", true},
 	}
 	for _, c := range cases {

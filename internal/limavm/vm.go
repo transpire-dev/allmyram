@@ -24,6 +24,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"text/template"
 )
 
@@ -81,11 +82,16 @@ const (
 	Absent  State = "absent"
 	Stopped State = "stopped"
 	Running State = "running"
+	// Broken is a VM Lima reports in any other status. Only deleting it helps.
+	Broken State = "broken"
 )
 
 // VM is allmyram's Lima VM.
 type VM struct {
 	cfg Config
+	// mu keeps Start, Stop and Rebuild from interleaving their
+	// read-state-then-act steps.
+	mu sync.Mutex
 }
 
 // New checks cfg and returns the VM it describes. It refuses configurations
@@ -207,7 +213,7 @@ func parseState(out []byte) (State, error) {
 		case "Stopped":
 			return Stopped, nil
 		default:
-			return "", fmt.Errorf("limavm: VM is %q, rebuild it", inst.Status)
+			return Broken, nil
 		}
 	}
 }
@@ -215,16 +221,18 @@ func parseState(out []byte) (State, error) {
 // Start makes the VM Running. It creates the VM if there is none, or deletes
 // and creates it again if it was made from a different template.
 func (v *VM) Start(ctx context.Context) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
 	state, err := v.State(ctx)
 	if err != nil {
 		return err
 	}
-	_, hash, err := v.Render()
+	hash, err := v.buildHash()
 	if err != nil {
 		return err
 	}
-	if state != Absent && v.storedHash() != hash {
-		slog.Info("limavm: template changed, recreating the VM")
+	if state != Absent && (state == Broken || v.storedHash() != hash) {
+		slog.Info("limavm: VM is broken or out of date, recreating it")
 		if err := v.destroy(ctx, state); err != nil {
 			return err
 		}
@@ -247,6 +255,8 @@ func (v *VM) Start(ctx context.Context) error {
 
 // Stop stops the VM. Stopping one that isn't running is not an error.
 func (v *VM) Stop(ctx context.Context) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
 	state, err := v.State(ctx)
 	if err != nil {
 		return err
@@ -261,6 +271,8 @@ func (v *VM) Stop(ctx context.Context) error {
 // Rebuild stops and deletes the VM, creates it from the current template and
 // starts it.
 func (v *VM) Rebuild(ctx context.Context) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
 	state, err := v.State(ctx)
 	if err != nil {
 		return err
@@ -321,7 +333,7 @@ func (v *VM) destroy(ctx context.Context, state State) error {
 // create makes the VM from the rendered template, without starting it, and
 // records the template's hash.
 func (v *VM) create(ctx context.Context) error {
-	text, hash, err := v.Render()
+	text, _, err := v.Render()
 	if err != nil {
 		return err
 	}
@@ -337,6 +349,10 @@ func (v *VM) create(ctx context.Context) error {
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("limactl create: %w: %s", err, tail(stderr.String(), 2000))
+	}
+	hash, err := v.buildHash()
+	if err != nil {
+		return err
 	}
 	if err := os.WriteFile(v.hashPath(), []byte(hash+"\n"), 0o600); err != nil {
 		return fmt.Errorf("limavm: record template hash: %w", err)
@@ -397,6 +413,46 @@ func copyFile(src, dst string, mode fs.FileMode) error {
 		return err
 	}
 	return out.Close()
+}
+
+// buildHash identifies everything the VM is built from: the rendered template
+// and the files of BinDir. A stored hash that differs means the VM is stale.
+func (v *VM) buildHash() (string, error) {
+	_, tmplHash, err := v.Render()
+	if err != nil {
+		return "", err
+	}
+	h := sha256.New()
+	h.Write([]byte(tmplHash))
+	err = filepath.WalkDir(v.cfg.BinDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(v.cfg.BinDir, path)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(h, "\x00%s\x00", rel)
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(h, "%d\x00", info.Size())
+		f, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		_, err = io.Copy(h, f)
+		return err
+	})
+	if err != nil {
+		return "", fmt.Errorf("limavm: hash %s: %w", v.cfg.BinDir, err)
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 func (v *VM) hashPath() string { return filepath.Join(v.cfg.Home, hashFile) }
