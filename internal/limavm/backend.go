@@ -35,11 +35,9 @@ const checkFailedDetail = "the runner's VM failed its egress self-check (details
 // start, and stops the VM once no run has had a sandbox for idleStop.
 type Backend struct {
 	m        Machine
-	h        warden.Client
+	h        WardenView
 	check    Checker
 	idleStop time.Duration
-	// shareMac and shareVM are the share's path on the Mac and in the VM.
-	shareMac, shareVM string
 
 	// mu serialises the VM's transitions: starting and checking it for a
 	// Create, and stopping it when idle or at the runner's start.
@@ -65,8 +63,7 @@ type Backend struct {
 // the VM.
 func NewBackend(m Machine, h warden.Client, check Checker, idleStop time.Duration, shareMac, shareVM string) *Backend {
 	return &Backend{
-		m: m, h: h, check: check, idleStop: idleStop,
-		shareMac: filepath.Clean(shareMac), shareVM: filepath.Clean(shareVM),
+		m: m, h: NewWardenView(h, shareMac, shareVM), check: check, idleStop: idleStop,
 		runs: map[string]struct{}{},
 	}
 }
@@ -163,8 +160,43 @@ func (b *Backend) Status(ctx context.Context, runID string) (warden.StatusRespon
 	if state != Running {
 		return warden.StatusResponse{State: warden.StateUnknown}, nil
 	}
-	st, err := b.h.Status(ctx, runID)
-	logPath, terr := b.translateLogPath(st.LogPath)
+	return b.h.Status(ctx, runID)
+}
+
+// WardenView is the VM's warden as seen from the Mac: Create, Stop and Status
+// go straight to the warden, and Status's LogPath is rewritten from the VM's
+// share path to the Mac's. It does nothing to the VM and counts no runs.
+//
+// It is for callers that already hold the VM up. The egress self-check is
+// one: Backend's Create runs the check while holding its transition lock, so
+// the check's probe must not go through Backend.
+type WardenView struct {
+	h warden.Client
+	// shareMac and shareVM are the share's path on the Mac and in the VM.
+	shareMac, shareVM string
+}
+
+// NewWardenView returns a WardenView of the warden h, with the share at
+// shareMac on the Mac and at shareVM in the VM.
+func NewWardenView(h warden.Client, shareMac, shareVM string) WardenView {
+	return WardenView{h: h, shareMac: filepath.Clean(shareMac), shareVM: filepath.Clean(shareVM)}
+}
+
+// Create asks the warden to start a run.
+func (v WardenView) Create(ctx context.Context, r warden.CreateRequest) (warden.CreateResponse, error) {
+	return v.h.Create(ctx, r)
+}
+
+// Stop asks the warden to stop a run.
+func (v WardenView) Stop(ctx context.Context, runID string) error {
+	return v.h.Stop(ctx, runID)
+}
+
+// Status asks the warden for a run's state, with LogPath as the Mac sees it.
+// A log path outside the share is an error and is never passed on.
+func (v WardenView) Status(ctx context.Context, runID string) (warden.StatusResponse, error) {
+	st, err := v.h.Status(ctx, runID)
+	logPath, terr := v.translateLogPath(st.LogPath)
 	st.LogPath = logPath
 	if err != nil {
 		return st, err
@@ -177,18 +209,18 @@ func (b *Backend) Status(ctx context.Context, runID string) (warden.StatusRespon
 
 // translateLogPath maps a path under the share in the VM to the same file on
 // the Mac. Anything else is refused: the runner reads the file it is given.
-func (b *Backend) translateLogPath(p string) (string, error) {
+func (v WardenView) translateLogPath(p string) (string, error) {
 	if p == "" {
 		return "", nil
 	}
 	if !filepath.IsAbs(p) {
 		return "", fmt.Errorf("limavm: the warden's log path %q is not absolute", p)
 	}
-	rel, err := filepath.Rel(b.shareVM, p)
+	rel, err := filepath.Rel(v.shareVM, p)
 	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, "../") {
-		return "", fmt.Errorf("limavm: the warden's log path %q is outside the share %s", p, b.shareVM)
+		return "", fmt.Errorf("limavm: the warden's log path %q is outside the share %s", p, v.shareVM)
 	}
-	return filepath.Join(b.shareMac, rel), nil
+	return filepath.Join(v.shareMac, rel), nil
 }
 
 // StopIfRunning stops the VM, and with it every sandbox. The runner calls it

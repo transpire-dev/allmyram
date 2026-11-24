@@ -26,6 +26,7 @@ var (
 	_ Machine           = (*VM)(nil)
 	_ runner.Backend    = (*Backend)(nil)
 	_ selfcheck.Backend = (*Backend)(nil)
+	_ selfcheck.Backend = WardenView{}
 )
 
 // events is the order in which the machine, the check and the warden were
@@ -481,15 +482,20 @@ func TestLogPathTranslated(t *testing.T) {
 	}
 }
 
-func TestTranslateLogPath(t *testing.T) {
-	b := NewBackend(nil, warden.Client{}, nil, time.Hour, testShareMac, testShareVM)
+// TestWardenViewTranslatesLogPath runs each log path through a real warden
+// call: WardenView.Status maps paths under the VM's share to the Mac's and
+// refuses every other path.
+func TestWardenViewTranslatesLogPath(t *testing.T) {
+	f := newFixture(t, Stopped, time.Hour)
+	v := NewWardenView(warden.Client{Socket: f.h.socket}, testShareMac, testShareVM)
 	for in, want := range map[string]string{
 		"":                                     "",
 		"/var/lib/allmyram/share/logs/r/x.log": testShareMac + "/logs/r/x.log",
 	} {
-		got, err := b.translateLogPath(in)
-		if err != nil || got != want {
-			t.Errorf("translateLogPath(%q) = %q, %v; want %q", in, got, err, want)
+		f.h.setStatus(run1, warden.StatusResponse{State: warden.StateExited, LogPath: in})
+		got, err := v.Status(context.Background(), run1)
+		if err != nil || got.LogPath != want {
+			t.Errorf("Status with log path %q = %+v, %v; want LogPath %q", in, got, err, want)
 		}
 	}
 	for _, in := range []string{
@@ -499,9 +505,34 @@ func TestTranslateLogPath(t *testing.T) {
 		"/var/lib/allmyram/shared/logs/x.log",
 		"logs/x.log",
 	} {
-		if got, err := b.translateLogPath(in); err == nil {
-			t.Errorf("translateLogPath(%q) = %q, want an error", in, got)
+		f.h.setStatus(run1, warden.StatusResponse{State: warden.StateExited, LogPath: in})
+		if got, err := v.Status(context.Background(), run1); err == nil || got.LogPath != "" {
+			t.Errorf("Status with log path %q = %+v, %v; want an error and no path", in, got, err)
 		}
+	}
+}
+
+// TestWardenViewOnlyCallsWarden: WardenView goes straight to the warden and
+// never starts, checks or stops the VM, nor counts runs for the idle stop.
+func TestWardenViewOnlyCallsWarden(t *testing.T) {
+	f := newFixture(t, Running, 10*time.Millisecond)
+	v := NewWardenView(warden.Client{Socket: f.h.socket}, testShareMac, testShareVM)
+	ctx := context.Background()
+	resp, err := v.Create(ctx, warden.CreateRequest{RunID: run1, Job: testJob()})
+	if err != nil || resp.PodIP != "10.78.0.2" {
+		t.Fatalf("Create = %+v, %v", resp, err)
+	}
+	if st, err := v.Status(ctx, run1); err != nil || st.State != warden.StateUnknown {
+		t.Fatalf("Status = %+v, %v", st, err)
+	}
+	if err := v.Stop(ctx, run1); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	assertEvents(t, f.ev.take(), "warden.Create "+run1+" (VM running)",
+		"warden.Status "+run1+" (VM running)", "warden.Stop "+run1+" (VM running)")
+	if s := f.m.state(); s != Running {
+		t.Errorf("VM %s after WardenView calls, want running", s)
 	}
 }
 
