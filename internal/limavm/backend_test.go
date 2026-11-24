@@ -1,0 +1,521 @@
+package limavm
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"allmyram/internal/job"
+	"allmyram/internal/runner"
+	"allmyram/internal/selfcheck"
+	"allmyram/internal/warden"
+)
+
+var (
+	_ Machine           = (*VM)(nil)
+	_ runner.Backend    = (*Backend)(nil)
+	_ selfcheck.Backend = (*Backend)(nil)
+)
+
+// events is the order in which the machine, the check and the warden were
+// called, shared by all three.
+type events struct {
+	mu   sync.Mutex
+	list []string
+}
+
+func (e *events) add(s string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.list = append(e.list, s)
+}
+
+// take returns the events since the last take and forgets them.
+func (e *events) take() []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	l := e.list
+	e.list = nil
+	return l
+}
+
+// machine is a Machine that keeps Lima's state rules: Start of a running VM
+// and Stop of one that isn't running change nothing.
+type machine struct {
+	ev *events
+	mu sync.Mutex
+	st State
+	// stopGate, if set, holds Stop until it is closed; stopEntered is closed
+	// when Stop begins waiting on it.
+	stopGate    chan struct{}
+	stopEntered chan struct{}
+}
+
+func (m *machine) State(context.Context) (State, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.st, nil
+}
+
+func (m *machine) Start(context.Context) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.ev.add("Start")
+	m.st = Running
+	return nil
+}
+
+func (m *machine) Stop(context.Context) error {
+	m.mu.Lock()
+	gate, entered := m.stopGate, m.stopEntered
+	m.mu.Unlock()
+	if gate != nil {
+		close(entered)
+		<-gate
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.ev.add("Stop")
+	if m.st == Running {
+		m.st = Stopped
+	}
+	return nil
+}
+
+func (m *machine) Rebuild(context.Context) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.ev.add("Rebuild")
+	m.st = Running
+	return nil
+}
+
+func (m *machine) state() State {
+	s, _ := m.State(context.Background())
+	return s
+}
+
+// wardenServer answers Plan 1's warden protocol on a unix socket: one JSON
+// request and one JSON response per connection. It records each request with
+// the machine's state when it arrived.
+type wardenServer struct {
+	socket string
+	ev     *events
+	m      *machine
+	mu     sync.Mutex
+	status map[string]warden.StatusResponse
+}
+
+func startWardenServer(t *testing.T, ev *events, m *machine) *wardenServer {
+	t.Helper()
+	// t.TempDir is too long under macOS's /var/folders for a unix socket.
+	dir, err := os.MkdirTemp("/tmp", "limavmh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	s := &wardenServer{socket: filepath.Join(dir, "warden.sock"), ev: ev, m: m, status: map[string]warden.StatusResponse{}}
+	l, err := net.Listen("unix", s.socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Close() })
+	go func() {
+		for {
+			conn, err := l.Accept()
+			if err != nil {
+				return
+			}
+			go s.serve(conn)
+		}
+	}()
+	return s
+}
+
+func (s *wardenServer) setStatus(runID string, st warden.StatusResponse) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.status[runID] = st
+}
+
+func (s *wardenServer) serve(conn net.Conn) {
+	defer conn.Close()
+	var req struct {
+		Create *warden.CreateRequest
+		Stop   *warden.StopRequest
+		Status *warden.StatusRequest
+	}
+	if err := json.NewDecoder(conn).Decode(&req); err != nil {
+		return
+	}
+	var resp any
+	switch {
+	case req.Create != nil:
+		s.ev.add(fmt.Sprintf("warden.Create %s (VM %s)", req.Create.RunID, s.m.state()))
+		resp = warden.CreateResponse{PodIP: "10.78.0.2"}
+	case req.Stop != nil:
+		s.ev.add(fmt.Sprintf("warden.Stop %s (VM %s)", req.Stop.RunID, s.m.state()))
+		resp = warden.StopResponse{}
+	case req.Status != nil:
+		s.ev.add(fmt.Sprintf("warden.Status %s (VM %s)", req.Status.RunID, s.m.state()))
+		s.mu.Lock()
+		st, ok := s.status[req.Status.RunID]
+		s.mu.Unlock()
+		if !ok {
+			st = warden.StatusResponse{State: warden.StateUnknown}
+		}
+		resp = st
+	}
+	_ = json.NewEncoder(conn).Encode(resp)
+}
+
+const (
+	testShareVM  = "/var/lib/allmyram/share"
+	testShareMac = "/Users/someone/allmyram/vm-share"
+)
+
+// fixture is a Backend over a test machine, a test warden and a check that
+// fails as many times as checkFailures says.
+type fixture struct {
+	ev            *events
+	m             *machine
+	h             *wardenServer
+	b             *Backend
+	checkMu       sync.Mutex
+	checkFailures int
+	logs          *logBuffer
+}
+
+// logBuffer collects the backend's log lines; idle timers write to it from
+// their own goroutines.
+type logBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (l *logBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.Write(p)
+}
+
+// assertLogs checks that the backend logged exactly one line per entry of
+// want, each containing that entry, in order.
+func (f *fixture) assertLogs(t *testing.T, want ...string) {
+	t.Helper()
+	f.logs.mu.Lock()
+	text := strings.TrimSpace(f.logs.buf.String())
+	f.logs.mu.Unlock()
+	var lines []string
+	if text != "" {
+		lines = strings.Split(text, "\n")
+	}
+	ok := len(lines) == len(want)
+	for i := 0; ok && i < len(want); i++ {
+		ok = strings.Contains(lines[i], want[i])
+	}
+	if !ok {
+		t.Errorf("logs:\n%s\nwant lines containing %q", text, want)
+	}
+}
+
+func newFixture(t *testing.T, start State, idleStop time.Duration) *fixture {
+	t.Helper()
+	f := &fixture{ev: &events{}, logs: &logBuffer{}}
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(f.logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	f.m = &machine{ev: f.ev, st: start}
+	f.h = startWardenServer(t, f.ev, f.m)
+	check := func(context.Context) error {
+		f.checkMu.Lock()
+		defer f.checkMu.Unlock()
+		f.ev.add(fmt.Sprintf("check (VM %s)", f.m.state()))
+		if f.checkFailures > 0 {
+			f.checkFailures--
+			return errors.New("egress self-check: the job reached the LAN")
+		}
+		return nil
+	}
+	f.b = NewBackend(f.m, warden.Client{Socket: f.h.socket}, check, idleStop, testShareMac, testShareVM)
+	return f
+}
+
+func testJob() job.Job {
+	return job.Job{Image: "docker.io/library/alpine:3.20", Command: []string{"true"},
+		Limits: job.Limits{MemoryBytes: 256 << 20, CPUMillis: 500, Pids: 64}}
+}
+
+func (f *fixture) create(t *testing.T, runID string) {
+	t.Helper()
+	resp, err := f.b.Create(context.Background(), warden.CreateRequest{RunID: runID, Job: testJob()})
+	if err != nil {
+		t.Fatalf("Create %s: %v", runID, err)
+	}
+	if resp.PodIP != "10.78.0.2" {
+		t.Fatalf("Create %s: PodIP %q, want the warden's", runID, resp.PodIP)
+	}
+}
+
+func (f *fixture) stop(t *testing.T, runID string) {
+	t.Helper()
+	if err := f.b.Stop(context.Background(), runID); err != nil {
+		t.Fatalf("Stop %s: %v", runID, err)
+	}
+}
+
+func assertEvents(t *testing.T, got []string, want ...string) {
+	t.Helper()
+	if !slices.Equal(got, want) {
+		t.Errorf("calls:\n got  %q\n want %q", got, want)
+	}
+}
+
+// waitForState waits up to d for the machine to reach want.
+func waitForState(t *testing.T, m *machine, want State, d time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(d)
+	for m.state() != want {
+		if time.Now().After(deadline) {
+			t.Fatalf("VM %s after %v, want %s", m.state(), d, want)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+const (
+	run1 = "r-0000000000000001"
+	run2 = "r-0000000000000002"
+)
+
+func TestCreateStartsAndChecks(t *testing.T) {
+	f := newFixture(t, Stopped, time.Hour)
+	f.create(t, run1)
+	assertEvents(t, f.ev.take(), "Start", "check (VM running)", "warden.Create "+run1+" (VM running)")
+
+	f.create(t, run2)
+	assertEvents(t, f.ev.take(), "warden.Create "+run2+" (VM running)")
+	f.assertLogs(t)
+}
+
+func TestCreateStartsBrokenOrAbsentVM(t *testing.T) {
+	for _, st := range []State{Absent, Broken} {
+		f := newFixture(t, st, time.Hour)
+		f.create(t, run1)
+		assertEvents(t, f.ev.take(), "Start", "check (VM running)", "warden.Create "+run1+" (VM running)")
+	}
+}
+
+// A VM already running when the backend first sees it has not passed the
+// check since its start, as far as this backend knows.
+func TestCreateChecksRunningVMItHasNotChecked(t *testing.T) {
+	f := newFixture(t, Running, time.Hour)
+	f.create(t, run1)
+	assertEvents(t, f.ev.take(), "Start", "check (VM running)", "warden.Create "+run1+" (VM running)")
+}
+
+func TestFailedCheckRebuildsOnce(t *testing.T) {
+	f := newFixture(t, Stopped, time.Hour)
+	f.checkFailures = 1
+	f.create(t, run1)
+	assertEvents(t, f.ev.take(), "Start", "check (VM running)", "Rebuild", "check (VM running)",
+		"warden.Create "+run1+" (VM running)")
+	f.assertLogs(t, "failed its egress self-check; rebuilding it")
+
+	f = newFixture(t, Stopped, time.Hour)
+	f.checkFailures = 2
+	resp, err := f.b.Create(context.Background(), warden.CreateRequest{RunID: run1, Job: testJob()})
+	if err == nil {
+		t.Fatal("Create after two failed checks succeeded")
+	}
+	const want = "the runner's VM failed its egress self-check (details in the runner's log)"
+	if resp.Detail != want {
+		t.Errorf("Detail = %q, want %q", resp.Detail, want)
+	}
+	assertEvents(t, f.ev.take(), "Start", "check (VM running)", "Rebuild", "check (VM running)")
+	if !strings.Contains(err.Error(), "the job reached the LAN") {
+		t.Errorf("Create's error %q does not carry the check's report", err)
+	}
+	f.assertLogs(t, "rebuilding it", "the rebuilt VM failed its egress self-check too")
+
+	// The next Create tries again from the start.
+	f.create(t, run2)
+	assertEvents(t, f.ev.take(), "Start", "check (VM running)", "warden.Create "+run2+" (VM running)")
+}
+
+func TestIdleStop(t *testing.T) {
+	f := newFixture(t, Stopped, 100*time.Millisecond)
+	f.create(t, run1)
+	f.stop(t, run1)
+	waitForState(t, f.m, Stopped, time.Second)
+	f.assertLogs(t, "no runs for a while; stopping the VM")
+
+	f = newFixture(t, Stopped, 100*time.Millisecond)
+	f.create(t, run1)
+	f.create(t, run2)
+	f.stop(t, run1)
+	time.Sleep(300 * time.Millisecond)
+	if s := f.m.state(); s != Running {
+		t.Fatalf("VM %s with one run left, want running", s)
+	}
+	f.stop(t, run2)
+	waitForState(t, f.m, Stopped, time.Second)
+}
+
+// A Stop repeated for the same run, or a Stop of a run never created, must
+// not uncount another run.
+func TestStopCountsEachRunOnce(t *testing.T) {
+	f := newFixture(t, Stopped, 100*time.Millisecond)
+	f.create(t, run1)
+	f.create(t, run2)
+	f.stop(t, run1)
+	f.stop(t, run1)
+	f.stop(t, "r-00000000000000ff")
+	time.Sleep(300 * time.Millisecond)
+	if s := f.m.state(); s != Running {
+		t.Fatalf("VM %s with one run left, want running", s)
+	}
+}
+
+// A Create whose VM never passes the check counts no run, so the VM it
+// started is stopped when idle.
+func TestIdleStopAfterFailedCheck(t *testing.T) {
+	f := newFixture(t, Stopped, 100*time.Millisecond)
+	f.checkFailures = 2
+	if _, err := f.b.Create(context.Background(), warden.CreateRequest{RunID: run1, Job: testJob()}); err == nil {
+		t.Fatal("Create after two failed checks succeeded")
+	}
+	waitForState(t, f.m, Stopped, time.Second)
+}
+
+func TestCreateDuringIdleStop(t *testing.T) {
+	f := newFixture(t, Stopped, 10*time.Millisecond)
+	f.create(t, run1)
+	f.ev.take()
+	gate, entered := make(chan struct{}), make(chan struct{})
+	f.m.mu.Lock()
+	f.m.stopGate, f.m.stopEntered = gate, entered
+	f.m.mu.Unlock()
+	f.stop(t, run1)
+	<-entered
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := f.b.Create(context.Background(), warden.CreateRequest{RunID: run2, Job: testJob()})
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		t.Fatalf("Create returned while the VM was stopping: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(gate)
+	if err := <-done; err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	assertEvents(t, f.ev.take(), "warden.Stop "+run1+" (VM running)", "Stop",
+		"Start", "check (VM running)", "warden.Create "+run2+" (VM running)")
+}
+
+func TestStopWhenVMStopped(t *testing.T) {
+	for _, st := range []State{Stopped, Absent, Broken} {
+		f := newFixture(t, st, time.Hour)
+		if err := f.b.Stop(context.Background(), run1); err != nil {
+			t.Errorf("Stop with the VM %s: %v", st, err)
+		}
+		assertEvents(t, f.ev.take())
+	}
+}
+
+func TestStopWhenVMRunning(t *testing.T) {
+	f := newFixture(t, Stopped, time.Hour)
+	f.create(t, run1)
+	f.ev.take()
+	f.stop(t, run1)
+	assertEvents(t, f.ev.take(), "warden.Stop "+run1+" (VM running)")
+}
+
+func TestStatusWhenVMStopped(t *testing.T) {
+	for _, st := range []State{Stopped, Absent, Broken} {
+		f := newFixture(t, st, time.Hour)
+		got, err := f.b.Status(context.Background(), run1)
+		if err != nil || got.State != warden.StateUnknown {
+			t.Errorf("Status with the VM %s = %+v, %v; want state unknown", st, got, err)
+		}
+		assertEvents(t, f.ev.take())
+	}
+}
+
+func TestLogPathTranslated(t *testing.T) {
+	f := newFixture(t, Stopped, time.Hour)
+	f.create(t, run1)
+	f.create(t, run2)
+	f.h.setStatus(run1, warden.StatusResponse{State: warden.StateExited, ExitCode: 3, Reason: "Error",
+		LogPath: "/var/lib/allmyram/share/logs/" + run1 + "/main.log"})
+	f.h.setStatus(run2, warden.StatusResponse{State: warden.StateExited, LogPath: "/etc/passwd"})
+
+	got, err := f.b.Status(context.Background(), run1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := warden.StatusResponse{State: warden.StateExited, ExitCode: 3, Reason: "Error",
+		LogPath: testShareMac + "/logs/" + run1 + "/main.log"}
+	if got != want {
+		t.Errorf("Status = %+v, want %+v", got, want)
+	}
+
+	got, err = f.b.Status(context.Background(), run2)
+	if err == nil || strings.Contains(got.LogPath, "/etc/passwd") {
+		t.Errorf("Status with a log outside the share = %+v, %v; want an error and no path", got, err)
+	}
+}
+
+func TestTranslateLogPath(t *testing.T) {
+	b := NewBackend(nil, warden.Client{}, nil, time.Hour, testShareMac, testShareVM)
+	for in, want := range map[string]string{
+		"":                                     "",
+		"/var/lib/allmyram/share/logs/r/x.log": testShareMac + "/logs/r/x.log",
+	} {
+		got, err := b.translateLogPath(in)
+		if err != nil || got != want {
+			t.Errorf("translateLogPath(%q) = %q, %v; want %q", in, got, err, want)
+		}
+	}
+	for _, in := range []string{
+		"/etc/passwd",
+		"/var/lib/allmyram/share",
+		"/var/lib/allmyram/share/../../../etc/passwd",
+		"/var/lib/allmyram/shared/logs/x.log",
+		"logs/x.log",
+	} {
+		if got, err := b.translateLogPath(in); err == nil {
+			t.Errorf("translateLogPath(%q) = %q, want an error", in, got)
+		}
+	}
+}
+
+func TestStopIfRunning(t *testing.T) {
+	f := newFixture(t, Stopped, time.Hour)
+	f.create(t, run1)
+	f.ev.take()
+	if err := f.b.StopIfRunning(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := f.m.state(); s != Stopped {
+		t.Fatalf("VM %s after StopIfRunning, want stopped", s)
+	}
+	// The VM must pass the check again after its next start.
+	f.create(t, run2)
+	assertEvents(t, f.ev.take(), "Stop", "Start", "check (VM running)", "warden.Create "+run2+" (VM running)")
+}
