@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"net"
 	"net/netip"
 	"strings"
@@ -107,6 +108,8 @@ type joinOpts struct {
 	approve       func(context.Context, join.Pending) (bool, error)
 	onSave        func()
 	beforeRelease func()
+	// notAtTerminal runs the join as if not at a terminal.
+	notAtTerminal bool
 }
 
 // runJoin runs the laptop's hooks under join.RunLaptop against join.RunRunner
@@ -121,7 +124,7 @@ func runJoin(t *testing.T, l *Laptop, p join.RunnerParams, o joinOpts) joinRun {
 	inv := join.Invite{Addr: testAddr(t), SignKey: pub}
 	hello, err := l.laptopHello(testTailnetPeer)
 	must(t, err)
-	hooks, release := l.joinHooks(o.approve)
+	hooks, release := l.joinHooks(o.approve, !o.notAtTerminal)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
@@ -351,6 +354,20 @@ func TestJoinSignsHostCertWithDayKey(t *testing.T) {
 	must(t, trust.CheckHostCert(ownerPub, run.result.HostCert, time.Now(), trust.HostCheck{Name: "smaug", HostKey: p.HostKey.PublicKey()}))
 }
 
+// A join renews a day key with under EarlyRenewal left only at a terminal.
+func TestJoinRenewsShortDayKeyOnlyAtTerminal(t *testing.T) {
+	for _, tc := range []struct {
+		atTerminal bool
+		signs      int
+	}{{false, 0}, {true, 1}} {
+		t.Run(fmt.Sprintf("atTerminal=%v", tc.atTerminal), func(t *testing.T) {
+			l, agent := newJoinLaptop(t, time.Hour)
+			mustJoin(t, runJoin(t, l, newRunner(t, "smaug"), joinOpts{notAtTerminal: !tc.atTerminal}))
+			wantSigns(t, agent, tc.signs)
+		})
+	}
+}
+
 // pipeListener is an invite listener that hands out one end of a net.Pipe,
 // reporting remote as the runner's address.
 type pipeListener struct {
@@ -445,6 +462,32 @@ func TestWaitJoinsAndClosesListener(t *testing.T) {
 	}
 	if !ln.drained.Load() || !ln.closed.Load() {
 		t.Errorf("listener drained %v, closed %v; want both", ln.drained.Load(), ln.closed.Load())
+	}
+}
+
+// InviteOptions.AtTerminal reaches the join: at a terminal, a day key with
+// under EarlyRenewal left is renewed as the join finishes.
+func TestWaitPassesAtTerminal(t *testing.T) {
+	for _, tc := range []struct {
+		atTerminal bool
+		signs      int
+	}{{false, 0}, {true, 1}} {
+		t.Run(fmt.Sprintf("atTerminal=%v", tc.atTerminal), func(t *testing.T) {
+			l, agent := newJoinLaptop(t, time.Hour)
+			p := newRunner(t, "smaug")
+			i, _, rc := startPipeInvite(t, l, InviteOptions{TailnetPeer: testTailnetPeer, Approve: approveAll, AtTerminal: tc.atTerminal}, p.NodeKey, 0)
+			done := make(chan error, 1)
+			go func() {
+				defer rc.Close()
+				_, err := join.RunRunner(ctx, rc, i.Invite, p, func(join.RunnerResult) error { return nil })
+				done <- err
+			}()
+			_, err := i.Wait(ctx)
+			if rerr := <-done; err != nil || rerr != nil {
+				t.Fatalf("join: Wait %v, runner %v", err, rerr)
+			}
+			wantSigns(t, agent, tc.signs)
+		})
 	}
 }
 

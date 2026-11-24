@@ -44,6 +44,9 @@ type InviteOptions struct {
 	Wait time.Duration
 	// Log receives tailcat's log lines; nil discards them.
 	Log io.Writer
+	// AtTerminal says the owner is at a terminal, so a day key with under
+	// EarlyRenewal left is renewed as the join finishes.
+	AtTerminal bool
 }
 
 // inviteListener is what Wait needs of transport.InviteListener.
@@ -62,11 +65,12 @@ type Inviting struct {
 	// passed.
 	TailnetPeer netip.Addr
 
-	laptop  *Laptop
-	approve func(context.Context, join.Pending) (bool, error)
-	wait    time.Duration
-	signKey ed25519.PrivateKey
-	ln      inviteListener
+	laptop     *Laptop
+	approve    func(context.Context, join.Pending) (bool, error)
+	atTerminal bool
+	wait       time.Duration
+	signKey    ed25519.PrivateKey
+	ln         inviteListener
 }
 
 // StartInvite opens a single-use invite listener on a fresh tailcat identity,
@@ -115,6 +119,7 @@ func (l *Laptop) prepareInvite(ctx context.Context, opts InviteOptions) (*Inviti
 		TailnetPeer: peer,
 		laptop:      l,
 		approve:     opts.Approve,
+		atTerminal:  opts.AtTerminal,
 		wait:        wait,
 		signKey:     priv,
 	}, nil
@@ -168,7 +173,7 @@ func (i *Inviting) join(ctx context.Context, conn net.Conn) (join.Pending, error
 	if err != nil {
 		return join.Pending{}, err
 	}
-	hooks, release := i.laptop.joinHooks(i.approve)
+	hooks, release := i.laptop.joinHooks(i.approve, i.atTerminal)
 	defer release()
 	return join.RunLaptop(ctx, conn, ap.Addr().Unmap(), i.Invite, i.signKey, hello, hooks)
 }
@@ -216,7 +221,7 @@ func (l *Laptop) tailcatNodeKey(cfg laptopdir.Config) (key.NodePublic, error) {
 // until client.json names the runner and then reaches it like any other
 // runner; the hooks have no abort callback, so the caller must call release
 // once join.RunLaptop has returned, whatever it returned.
-func (l *Laptop) joinHooks(approve func(context.Context, join.Pending) (bool, error)) (hooks join.LaptopHooks, release func()) {
+func (l *Laptop) joinHooks(approve func(context.Context, join.Pending) (bool, error), atTerminal bool) (hooks join.LaptopHooks, release func()) {
 	var mu sync.Mutex
 	var unlock func()
 	release = func() {
@@ -263,9 +268,9 @@ func (l *Laptop) joinHooks(approve func(context.Context, join.Pending) (bool, er
 					return nil, nil, err
 				}
 			}
-			// The owner is at the screen approving, so a day key may be
-			// made now, with its prompt.
-			if err := l.EnsureClientCert(ctx, true); err != nil {
+			// The owner is at the screen approving, so a day key with
+			// little left may be renewed now, with its prompt.
+			if err := l.EnsureClientCert(ctx, atTerminal); err != nil {
 				return nil, nil, err
 			}
 			day, err := l.CurrentDayKey()

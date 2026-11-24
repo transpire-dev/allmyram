@@ -88,7 +88,8 @@ func runInvite(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "allmyram invite: %v\n", err)
 		return 1
 	}
-	if !stdinIsTerminal() {
+	atTerminal := stdinIsTerminal()
+	if !atTerminal {
 		return fail(errors.New("needs a terminal: the owner approves the join here, after comparing fingerprints"))
 	}
 	laptop, err := openLaptop(*configPath)
@@ -102,6 +103,7 @@ func runInvite(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		Approve: func(ctx context.Context, p join.Pending) (bool, error) {
 			return askApprovalUntil(ctx, stdin, stderr, p)
 		},
+		AtTerminal: atTerminal,
 	}
 	if *verbose {
 		opts.Log = stderr
@@ -360,7 +362,7 @@ func runRotateClientKey(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "allmyram rotate-client-key: %v\n", err)
 		return 1
 	}
-	rep, err := laptop.RotateClientKey(context.Background())
+	rep, err := laptop.RotateClientKey(context.Background(), stdinIsTerminal())
 	if err != nil {
 		// A *owner.RotateRevokeError says how to revoke the old key later.
 		fmt.Fprintf(stderr, "allmyram rotate-client-key: %v\n", err)

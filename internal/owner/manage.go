@@ -139,12 +139,13 @@ func (l *Laptop) syncWith(ctx context.Context, name string) error {
 
 // RotateClientKey replaces the laptop's client key with a new one: the owner
 // key approves the new key (a prompt), the day key certifies it (renewed first,
-// with a prompt, when under EarlyRenewal is left), the laptop switches to it,
+// with a prompt, when it has expired, or when atTerminal and under
+// EarlyRenewal is left), the laptop switches to it,
 // and then the owner key revokes the old key (a prompt), which is pushed as
 // Revoke pushes. The new key works at once on every runner, since its approval
 // travels in its certificate; runners not reached get the revocation on their
 // next connection. A full revocation set is refused before any prompt.
-func (l *Laptop) RotateClientKey(ctx context.Context) (PushReport, error) {
+func (l *Laptop) RotateClientKey(ctx context.Context, atTerminal bool) (PushReport, error) {
 	cfg, err := l.Dir.ReadConfig()
 	if err != nil {
 		return PushReport{}, err
@@ -185,7 +186,7 @@ func (l *Laptop) RotateClientKey(ctx context.Context) (PushReport, error) {
 	if err := ctx.Err(); err != nil {
 		return PushReport{}, err
 	}
-	if err := l.EnsureClientCert(ctx, true); err != nil {
+	if err := l.EnsureClientCert(ctx, atTerminal); err != nil {
 		return PushReport{}, err
 	}
 	if err := l.switchClientKey(newPub, newPEM, approval); err != nil {

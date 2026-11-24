@@ -367,7 +367,7 @@ func TestRotateReachesOfflineRunnerLater(t *testing.T) {
 	b.down.Store(true)
 	old := activeKey(t, l)
 
-	rep, err := l.RotateClientKey(ctx)
+	rep, err := l.RotateClientKey(ctx, true)
 	must(t, err)
 	if !slices.Equal(rep.Reached, []string{"a"}) || len(rep.NotReached) != 1 || rep.NotReached["b"] == nil {
 		t.Errorf("report = %+v, want a reached and b not", rep)
@@ -397,7 +397,7 @@ func TestRotatePrompts(t *testing.T) {
 	ownerPub, err := l.Dir.OwnerPub()
 	must(t, err)
 	old := activeKey(t, l)
-	n := signsDuring(agent, func() { _, err = l.RotateClientKey(ctx) })
+	n := signsDuring(agent, func() { _, err = l.RotateClientKey(ctx, true) })
 	must(t, err)
 	if n != 2 {
 		t.Errorf("%d signatures asked for with a valid day key, want 2 (approval, revocation)", n)
@@ -425,10 +425,20 @@ func TestRotatePrompts(t *testing.T) {
 func TestRotateRenewsShortDayKey(t *testing.T) {
 	l, agent := newLaptop(t, time.Hour)
 	var err error
-	n := signsDuring(agent, func() { _, err = l.RotateClientKey(ctx) })
+	n := signsDuring(agent, func() { _, err = l.RotateClientKey(ctx, true) })
 	must(t, err)
 	if n != 3 {
 		t.Errorf("%d signatures asked for with an hour left on the day key, want 3 (approval, day key, revocation)", n)
+	}
+}
+
+func TestRotateKeepsShortDayKeyWithoutTerminal(t *testing.T) {
+	l, agent := newLaptop(t, time.Hour)
+	var err error
+	n := signsDuring(agent, func() { _, err = l.RotateClientKey(ctx, false) })
+	must(t, err)
+	if n != 2 {
+		t.Errorf("%d signatures asked for with an hour left on the day key and no terminal, want 2 (approval, revocation)", n)
 	}
 }
 
@@ -439,7 +449,7 @@ func TestRotateRefusedApprovalChangesNothing(t *testing.T) {
 	certBefore, err := os.ReadFile(l.Dir.File(laptopdir.ClientCertFile))
 	must(t, err)
 	must(t, agent.Lock([]byte("locked")))
-	if _, err := l.RotateClientKey(ctx); err == nil {
+	if _, err := l.RotateClientKey(ctx, true); err == nil {
 		t.Fatal("RotateClientKey succeeded with the agent locked")
 	}
 	keyAfter, err := os.ReadFile(l.Dir.File(laptopdir.ClientKeyFile))
@@ -456,7 +466,7 @@ func TestRotateAtCap(t *testing.T) {
 	fillRevocations(t, l)
 	old := activeKey(t, l)
 	var err error
-	n := signsDuring(agent, func() { _, err = l.RotateClientKey(ctx) })
+	n := signsDuring(agent, func() { _, err = l.RotateClientKey(ctx, true) })
 	wantFullSetError(t, err)
 	if n != 0 {
 		t.Errorf("%d signatures asked for at the cap, want 0", n)
@@ -477,7 +487,7 @@ func TestRotateWithOwnKeyRevoked(t *testing.T) {
 		_, err := revs.Merge([]trust.Revocation{r})
 		return err
 	}))
-	n := signsDuring(agent, func() { _, err = l.RotateClientKey(ctx) })
+	n := signsDuring(agent, func() { _, err = l.RotateClientKey(ctx, true) })
 	must(t, err)
 	if n != 1 {
 		t.Errorf("%d signatures asked for, want 1 (the approval)", n)
@@ -549,7 +559,7 @@ func TestRotateKeepsOldKeyWhenRevocationRefused(t *testing.T) {
 	l, agent := newLaptop(t, 20*time.Hour)
 	old := activeKey(t, l)
 	agent.RefuseAfter(1) // the approval is signed; the revocation is refused
-	_, err := l.RotateClientKey(ctx)
+	_, err := l.RotateClientKey(ctx, true)
 	var rerr *RotateRevokeError
 	if !errors.As(err, &rerr) {
 		t.Fatalf("RotateClientKey = %v, want a *RotateRevokeError", err)
