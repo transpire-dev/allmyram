@@ -341,20 +341,30 @@ for after that work. The sink needs:
    as a runner's, nor a runner's as a sink's. Today `CheckHostCert` checks
    the name and the pinned host key, so a mix-up would need the same key
    pinned in both roles, but an explicit role is cheap and removes the
-   question.
+   question. Marking runner certificates changes the host-certificate
+   format join by invite is about to ship; it is cheapest before that
+   merges and smaug rejoins, since afterwards every runner must renew or
+   rejoin. Whether to add it there now is Gavin's call, raised by that
+   branch.
 2. **The sink runs `sshsrv` for the laptop,** like a runner, and nobody
    else uses it. Over it the laptop renews the sink's 30-day host
    certificate (automatically, as for runners, or with `allmyram renew`),
    syncs revocations, and pushes the runner list (below). Without renewal
    the sink's certificate would lapse on day 30.
-3. **An owner-signed "where the sink is" record:** a version number and the
-   sink's tailcat address, or no address to mean "no sink": stop shipping
+3. **An owner-signed "where the sink is" record:** the time it was signed
+   (unix seconds) and the sink's tailcat address, or no address to mean "no
+   sink": stop shipping
    and delete the spill files. Runners need nothing else, since tailcat
    authenticates the sink. The laptop signs it once when the sink joins,
    moves or is retired (one Touch ID prompt), keeps it, and hands it to each
    runner when it connects and at the runner's join, with no further
-   prompts. A runner keeps only a higher version than the one it has, in
-   its state directory beside the host certificate and revocations.
+   prompts. A runner keeps only a record signed later than the one it has,
+   in its state directory beside the host certificate and revocations. The
+   signing time orders records, not a counter kept on the laptop: restoring
+   `~/.config/allmyram` from a backup moves a counter backwards, after which
+   the laptop either signs records runners refuse or reuses a number for a
+   different address. The clock doesn't go back on a restore. (Join by
+   invite hit the same problem with revocations.)
    Root-owned `/etc/allmyram/trust.json` is untouched. The trust sync in
    `internal/sshsrv/trust.go` carries only revocations today, so this needs
    a new signed statement with its own domain tag in
