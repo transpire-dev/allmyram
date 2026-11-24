@@ -29,6 +29,7 @@ import statistics
 import subprocess
 import tempfile
 import time
+import urllib.error
 import urllib.request
 
 IMAGE = "docker.io/ollama/ollama:0.40.6"
@@ -51,8 +52,29 @@ def api(ip: str, path: str, body: dict | None = None, timeout: float = 600) -> d
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(f"http://{ip}:{PORT}{path}", data=data,
                                  headers={"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return json.loads(r.read())
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f"ollama {path}: HTTP {e.code}: {e.read().decode(errors='replace')[:500]}") from None
+
+
+def upstream_dns() -> list[str]:
+    """The host's upstream IPv4 resolvers, minus Tailscale's.
+
+    containerd copies the host's /etc/resolv.conf into the pod, and on
+    Bazzite that names systemd-resolved's stub (127.0.0.53), which the pod's
+    network namespace can't reach. The pod network is IPv4 only, and
+    Tailscale's resolver (100.100.100.100) would answer for the tailnet.
+    """
+    servers = []
+    for line in pathlib.Path("/run/systemd/resolve/resolv.conf").read_text().splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[0] == "nameserver" and "." in parts[1] and parts[1] != "100.100.100.100":
+            servers.append(parts[1])
+    if not servers:
+        raise RuntimeError("no upstream IPv4 resolver in /run/systemd/resolve/resolv.conf")
+    return servers
 
 
 class OllamaPod:
@@ -68,6 +90,7 @@ class OllamaPod:
         pod_json.write_text(json.dumps({
             "metadata": {"name": uid, "namespace": "allmyram", "uid": uid, "attempt": 1},
             "log_directory": f"/tmp/allmyram-exp20/{uid}",
+            "dns_config": {"servers": upstream_dns()},
             "linux": {},
         }))
         ctr_json = d / "ctr.json"
