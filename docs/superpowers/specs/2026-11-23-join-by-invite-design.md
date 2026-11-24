@@ -233,9 +233,12 @@ documentation as remembered (not yet re-read; check before building),
   every runner, and with no Touch ID sensor at hand (a closed laptop on an
   external keyboard without one) no day key can be made.
 
-Which mode to use is the owner's choice at `allmyram init`; allmyram works
-with either and the docs say plainly what each gives. The doc must not
-claim more than the chosen mode gives.
+**Current biometry is the recommended mode** (Gavin chose it). Losing the
+key costs only a fresh `allmyram init` and a rejoin of each runner
+(`invite` on the laptop, `install.sh --join` as root on the runner), which
+this design makes a few minutes' work: "Oh no, I have to spend a few minutes
+reconnecting the computers". allmyram still works with a presence-required
+key or a key file, and the docs say plainly what each gives.
 
 When the client needs a signature and the day key has expired or has less
 than an hour left, it makes a new one, prompting for Touch ID. If the prompt
@@ -364,7 +367,9 @@ text. Not built until such a device exists.
   new client key, pin it, then revoke the old one. A stolen laptop needs no
   action, since its access lapses with its day key; revoking from another
   machine would need the owner key, which is on the laptop. A lost owner
-  key means a new CA and rejoining every runner, which is out of scope here.
+  key (including one invalidated by a fingerprint change) means a new
+  `allmyram init` and rejoining every runner; a join replaces `owner.pub`,
+  so nothing else is needed.
   A runner cannot remove an old node key from tailcat without restarting;
   the SSH layer refusing is what makes revocation take effect.
 
