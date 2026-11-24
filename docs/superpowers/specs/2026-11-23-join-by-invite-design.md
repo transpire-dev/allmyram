@@ -33,8 +33,8 @@ screens, and an approval, with security kept as it is today or better.
 - **At most one Touch ID prompt a day in the background**, however many
   runners there are (Gavin: "ONCE a day", "not once a day per computer").
   A join uses the day key, so it prompts only if the day's prompt has not
-  been given yet. Pin and revoke are signed by the owner key itself and
-  always prompt, as actions the owner starts. Early day-key renewals happen
+  been given yet. Approving a new client key and revoking one are signed
+  by the owner key itself and always prompt, as actions the owner starts. Early day-key renewals happen
   only at a terminal, while the owner is there.
 - **A stolen laptop loses access on its own within a day**, without the
   owner noticing or doing anything, because renewing its access needs
@@ -111,7 +111,7 @@ screens, and an approval, with security kept as it is today or better.
 
 ## Approaches
 
-Four decisions shaped the design.
+Five decisions shaped the design.
 
 **Whether SSH certificates stay.**
 
@@ -167,13 +167,35 @@ fit host renewals into one prompt:
   certificates that never expire (Gavin: they "should still expire, on
   principle").
 
+**How runners know which client keys to admit, and how one is revoked.**
+
+- *A signed, versioned set of approved keys.* The owner key signs the whole
+  list of client keys plus a version number; runners keep the highest
+  version. Tried first, and dropped: the number lives in a file on the
+  laptop and goes backwards if `~/.config/allmyram` is restored, and a set
+  signed from stale contents can bring a revoked key back. Six rounds of
+  security review each found another such path, and each patch
+  (reconciling every runner's set, a per-runner record of removed keys, a
+  "re-pinned" marker) made the next path possible. The write-ups are
+  `2026-11-24-revocation-problem.md` and its response.
+- *Each key approved once, revocations permanent (chosen, from Carbon's
+  response).* The owner key signs an approval of each client key, which
+  rides in that key's certificates, so runners keep no list of approved
+  keys. Revoking signs a separate statement for one key; runners and the
+  laptop keep every revocation they have seen and swap them on each
+  connection. Revocations only accumulate and can only take access away,
+  so nothing depends on order, versions or the laptop's files being
+  current. The day key is not revoked this way (Gavin: that would leave "a
+  bunch of those lying around"); it cannot approve a client key, so a
+  copied day key gains nothing a revocation needs to stop.
+
 ## Design
 
 ### Operations are a library; the CLI is one front end
 
 Every operation this design names as a command (`init`, `invite` and
-approving a join, `join`, making and renewing a day key, `pin`, `revoke`,
-`remove`, `renew`) is a function in a Go package, with the CLI as a thin
+approving a join, `join`, making and renewing a day key, `revoke`,
+`rotate-client-key`, `remove`, `renew`) is a function in a Go package, with the CLI as a thin
 layer that parses flags, prints, and asks for confirmation (Gavin: "most
 of the things we're saying are cli commands should really be library
 commands that happen to have cli interfaces"). The library takes its
@@ -185,7 +207,7 @@ calls the same functions. Whether the caller is at a terminal (for early
 day-key renewal) is an input to the library, decided by the front end.
 
 *My call, left to the builder to refine:* one package for the owner's side
-(laptop: day key, invite, pin, revoke, renew) and one for the runner's side
+(laptop: day key, invite, revoke, rotate-client-key, renew) and one for the runner's side
 of the join, beside the existing `internal/client` and `internal/runner`.
 
 ### Members, roles and the owner key
@@ -197,13 +219,13 @@ client's is a user certificate with principal `client`, as today.
 There is one CA key, **the owner key**. It is reached through an ssh-agent
 (`SSH_AUTH_SOCK`, or a socket named in the config), so it can live in the
 Secure Enclave behind Touch ID. There is no key-file fallback (see below).
-The owner key signs only two things: **day-key certificates** (below) and
-**pinned sets**. A pinned set is signed over a canonical binary encoding
-(SSH wire format) that starts with a fixed domain tag,
-`"allmyram-pinned-clients-v1\x00"`, which no OpenSSH certificate can begin
-with, followed by `owner.pub`, the version (`uint64`, at least 1), and the
-pinned keys sorted and deduplicated, and the sorted list of keys marked
-re-pinned. Every signature the agent returns is
+The owner key signs only three things: **day-key certificates** (below),
+**client-key approvals** and **revocations** (both under "Removing and
+revoking"). An approval or a revocation is signed over a canonical binary
+encoding (SSH wire format) that starts with a fixed domain tag,
+`"allmyram-client-key-v1\x00"` or `"allmyram-revoke-v1\x00"`, which no
+OpenSSH certificate can begin with, followed by `owner.pub` and the client
+key it names. Every signature the agent returns is
 verified against `owner.pub` on the laptop before anything is saved, so a
 wrong or hijacked agent socket fails at once rather than later on a
 runner.
@@ -234,17 +256,18 @@ allmyram's client and runner around `CertChecker`:
   twice the clock-skew allowance (24h10m) is rejected, as is one whose
   `ValidAfter` is in the future.
 - **A client certificate** (checked by runners) is valid if it is valid
-  now, its day key's certificate is valid **now**, and the key it certifies
-  is pinned on that runner. So a client certificate dies with its day key:
+  now, its day key's certificate is valid **now**, it carries an
+  owner-signed approval of the key it certifies (in an extension), and that
+  key is not revoked on that runner. So a client certificate dies with its day key:
   at most 24 hours. **The limit also holds for connections already open.**
   An SSH connection authenticates once and can then open new sessions, so
   the runner closes each authenticated connection when the earlier of the
   client certificate's and its day key's expiry arrives, and when the
-  certified key is unpinned. A legitimate client renews and reconnects.
+  certified key is revoked. A legitimate client renews and reconnects.
   Closing cancels the connection's context, so its child processes (such
   as `git-receive-pack`) stop too. Two details keep this tight: the
   connection is registered in the runner's set of live connections under
-  the same lock that changes the pinned set, then rechecked (pinned, not
+  the same lock that records revocations, then rechecked (not revoked, not
   expired), so a revocation landing during the handshake is not missed;
   and expiry is checked against the wall clock before each new channel is
   accepted and on a 30-second ticker, not only by a timer, because
@@ -355,8 +378,8 @@ is back to touch the sensor.
 
 One command that does what `ca init`, `keygen` and `ca sign-client` do today:
 uses the owner key from the agent (named by its fingerprint),
-creates the laptop's client key and tailcat key, signs pinned set version 1
-containing the client key, makes the first day key, and signs the first
+creates the laptop's client key and tailcat key, signs the client key's
+approval, makes the first day key, and signs the first
 client certificate. That is two Touch ID prompts, once. Every file under
 `~/.config/allmyram` holding a secret is checked to be 0600 in a 0700
 directory, at `init` and whenever it is loaded (today's client only creates
@@ -392,12 +415,10 @@ second way to mint certificates is a guardrail to get wrong.
    hash of a fresh 256-bit nonce and its whole message. The runner then
    sends its nonce and its message: its name, its SSH host public key, its
    tailcat address, the throwaway node key it dialed with, the owner key it
-   currently trusts with its **complete current owner-signed pinned set**,
-   and its record of keys it has had unpinned (none of these on a first
-   join), all signed by its host key to prove it holds that key. The laptop
-   verifies that pinned set's signature and version before relying on it. Only then
-   does the laptop reveal its nonce and message: the owner public key, the
-   current signed pinned set, its tailcat node key, and its tailnet IP for
+   currently trusts and the revocations it holds under that key (neither on
+   a first join), all signed by its host key to prove it holds that key.
+   Only then does the laptop reveal its nonce and message: the owner public
+   key, its revocations, its tailcat node key, and its tailnet IP for
    the egress self-check (what `--tailnet-peer` gives today). The runner
    checks the reveal against the commitment before showing anything.
    Because the laptop is bound to its message before seeing the runner's,
@@ -417,30 +438,23 @@ second way to mint certificates is a guardrail to get wrong.
    an existing one** (same name, different host key or address), and asks
    the owner to approve.
 5. On approval, the laptop signs the host certificate with the day key
-   (making one first, with Touch ID, if none is valid). If the runner holds
-   a pinned set under the same owner key that **differs in any way** from
-   the laptop's, the join reconciles by the rule under "Removing and
-   revoking" (a Touch ID prompt) before finishing, even when the runner
-   already pins the laptop's key. If that set does not include the
-   laptop's client key, the laptop first asks a **separate, explicit
-   question** before anything is signed:
-   "smaug does not trust this laptop's client key <fingerprint>; pin it?",
-   saying plainly if that key appears in the runner's record of keys it has
-   had unpinned (runners keep that record and send it in step 3, so
-   restoring an old laptop backup cannot quietly bring back a revoked key).
-   Only on a yes is that key the reconciliation's one explicit addition.
-   This keeps rejoining after a fresh `init` with the same owner key from
-   leaving the laptop locked out, without bringing back any revoked key.
-   **The finish is serialized with pin changes.** From here until the
-   runner acknowledges, the laptop holds the pinned-set lock: it rereads the
-   latest signed set under the lock and sends that (so a `revoke` made while
-   the owner was approving is included, and a `revoke` started now waits
-   the few seconds until the join finishes and then reaches this runner
-   through `client.json` like any other). It sends the certificate and the
-   set. The runner's side validates every value it was sent (parses each
-   key, rejects certificates where a plain key belongs, parses the tailnet
-   IP). It writes the owner-signed items, the pinned set (following the
-   version rule under "Removing and revoking") and the host certificate,
+   (making one first, with Touch ID, if none is valid). If the runner
+   trusts the same owner key, the laptop verifies the runner's revocations
+   against it and adds them to its own. If one of them revokes the laptop's
+   active client key, the join stops here, writing nothing, and points to
+   `rotate-client-key`, after which the join is run again.
+   **The finish is serialized with revocations.** From here until the
+   runner acknowledges, the laptop holds the revocation lock: it rereads its
+   revocations under the lock and sends them (so a `revoke` made while the
+   owner was approving is included, and a `revoke` started now waits the
+   few seconds until the join finishes and then reaches this runner through
+   `client.json` like any other). It sends the certificate and the
+   revocations. The runner's side validates every value it was sent (parses
+   each key, rejects certificates where a plain key belongs, parses the
+   tailnet IP, verifies each revocation against the owner key). It writes
+   the owner-signed items, the revocations (added to those it holds under
+   the same owner key; under a new owner key the old ones are discarded,
+   since they only ever applied to the old key) and the host certificate,
    into its state directory. It does **not** write the trust settings
    (`owner.pub`, the allowed node keys, the tailnet peer). The laptop sends
    them as a **trust bundle signed with the invite signing key**, bound to
@@ -456,7 +470,7 @@ second way to mint certificates is a guardrail to get wrong.
    last bytes are not lost when the process ends). Only then does the
    laptop write the runner's name, address and SSH host public key into
    `client.json`, under its lock, rereading it first, and release the
-   pinned-set lock. `install.sh` carries on to start the runner.
+   revocation lock. `install.sh` carries on to start the runner.
 6. Before approval, the only things written are the runner's own host and
    tailcat keys from step 2, which a retry reuses. On refusal or timeout,
    nothing else is written on either side, and both say so. If the session
@@ -479,11 +493,11 @@ change only through `install.sh` (a join), which writes them with Go's
 `runner.json` as `install.sh` does today with `--tailnet-peer` and
 `--allowed`. The runner's state directory holds only things that must be
 signed by the owner key (directly or through a day key) to be accepted: the
-pinned set and the host certificate. A compromised runner account could
-roll its own pinned set back to an older owner-signed one; that cannot
-admit a key the owner never pinned, and a revoked key's certificates still
-die with their day key within 24 hours, so the most it buys is the rest of
-that day.
+revocations and the host certificate. A compromised runner account could
+delete revocations from its own state. That cannot admit a key the owner
+never approved, the laptop puts them back on its next connection, and a
+revoked key's certificates still die with their day key within 24 hours,
+so the most it buys is the rest of that day.
 
 The protocol messages are defined in a package of their own (say
 `internal/join`), with the CLI and the future UI as two drivers. "Wait for a
@@ -540,90 +554,63 @@ text. Not built until such a device exists.
 - `allmyram remove <runner>` drops the runner from `client.json`: the
   laptop stops trusting and using it, at once. It changes nothing on the
   runner, which keeps trusting the laptop's key until that key is revoked
-  or the runner is uninstalled, and it gets no later pin changes. That
+  or the runner is uninstalled, and it gets no later revocations. That
   costs nothing while the laptop is the only client: what the runner trusts
   is the laptop's own key. To retire a machine, uninstall allmyram on it as
   well.
-- Revoking a client means unpinning its key. Runners admit a client only
-  if its certificate's key is pinned, so `sshsrv` refuses an unpinned key
-  on its next connection and closes any connection it already has.
-- **The pinned set is signed whole, with a version.** The owner key signs
-  the complete list of pinned client keys plus a version number that only
-  goes up (kept on the laptop). A runner stores the latest set it accepted
-  and accepts a new one only if its version is higher; the same version
-  with the same content is acknowledged again, so retries are safe, and an
-  older signed set can never be replayed to bring a revoked key back. The
-  set is checked against `owner.pub` and signed by the owner key itself,
-  not the day key, so neither a stolen client key nor a stolen day key can
-  change it. Each change is a Touch ID prompt the owner started. A join
-  reads the current signed set under the same lock as pin changes and
-  sends it. On a rejoin under the **same** owner key, the runner keeps
-  whichever set has the higher version, its own or the join's, so a rejoin
-  can never undo a revocation the runner already has. Only a rejoin under a
-  **new** owner key replaces the set outright and starts the version afresh,
-  since the root who ran it vouches for the new `owner.pub`.
-- Changing the pinned set is one exclusive step on the laptop: take a lock
-  file, reread the stored set and version, apply the change, sign, save,
-  release. So two changes made at once (a `pin` racing a `revoke`) each
-  build on the other's result, and a later version can never quietly
-  restore a key an earlier one removed.
-- **Revocation is enforced by each runner, whatever the laptop's state.**
-  A runner keeps a record of every key it has ever seen unpinned (stored
-  with the pinned set, sent in the join exchange). When it accepts a newer
-  set, it still refuses any key in that record unless the set explicitly
-  marks that key as **re-pinned** (a field in the owner-signed set, set
-  only when the owner approved that key by fingerprint). So a revocation a
-  runner has seen stays in force even if the laptop was restored from an
-  old backup, signs from stale state, or never reached that runner while
-  reconciling.
-- **One reconciliation rule, because the laptop's counter can go
-  backwards.** Restoring an old laptop backup brings back an old pinned
-  set and version, so the laptop never trusts its own copy alone. Every
-  operation that signs a set (`pin`, `revoke`, `rotate-client-key`, and a
-  join's re-pin) first collects the verified current set of every runner it
-  can reach (and, for a join, the joining runner's), then, under the
-  pinned-set lock, signs a set at a version above **every** version it has
-  seen, containing only keys pinned on **all** of those sets and the
-  laptop's own, minus any key in any runner's record of unpinned keys, plus
-  only the key(s) the owner is explicitly adding in this operation (marked
-  re-pinned if any runner had unpinned them). A
-  revocation held anywhere therefore survives; an addition needs the
-  owner's explicit say-so. The operation succeeds only once each runner it
-  reports as done has acknowledged that set; the rest are listed as not
-  reached. A normal background connection never signs and never adopts a
-  runner's set: it only offers the laptop's own set to a runner holding a
-  lower version (which the runner accepts by the version rule). If a runner
-  holds a higher version than the laptop, or a set that differs at the same
-  version, the client says so and tells the owner to run `allmyram pin` to
-  reconcile; nothing propagates from one runner to another except through
-  a reconciliation the owner signed.
-- **No lockout by mistake.** An empty pinned set is refused by both the
-  laptop and the runner. `revoke` refuses to unpin the laptop's own active
-  client key. Replacing that key is one operation, `rotate-client-key`,
-  which runs the safe order on its own: make the new key, pin it, wait for
-  every runner to acknowledge, then revoke the old one (see below).
-- `allmyram revoke <key>` and `allmyram pin <key>` sign a new set and push
-  it to every runner in `client.json` over SSH, reporting which ones they
-  could not reach. After that, every connection the laptop makes to a
-  runner first sends the latest set if that runner has an older one, so a
-  runner that was offline gets it the next time the laptop reaches it.
-  Until then that runner still admits the old key, and `revoke` says so by
-  name.
+- **A client key is approved once, and the approval travels with it.**
+  When `init` or `rotate-client-key` makes a client key, the owner key signs
+  an approval of it (Touch ID). The laptop keeps the approval beside the
+  key and puts it in an extension of every client certificate it makes.
+  Runners keep no list of approved keys: a client certificate is accepted
+  only if it carries a valid approval of its own key under `owner.pub`. The
+  day key cannot make an approval, so someone holding a copied day key
+  cannot bring in a key of their own.
+- **A revocation is a signed statement about one key, and it is
+  permanent.** `allmyram revoke <key>` asks the owner key (Touch ID) to sign
+  a revocation of that key. There is no un-revoke under a given owner key:
+  a revoked key is replaced by a fresh one, which costs nothing. The laptop
+  and every runner each keep the set of revocations they have seen, every
+  one verified against `owner.pub` before it is kept. A runner refuses any
+  client certificate whose key is revoked and closes that key's open
+  connections as soon as the revocation arrives (under the lock described
+  under "The day key").
+- **Revocations only accumulate, and they spread both ways.** Whenever the
+  laptop connects to a runner, each sends the other the revocations it
+  lacks, and each verifies and adds them. Both directions are safe because
+  an owner-signed revocation can only take access away. Nothing depends on
+  versions or order, and replaying an old message cannot remove a
+  revocation. A restored or rebuilt `~/.config/allmyram` gets its
+  revocations back from the first runner it reaches, and a runner that
+  missed one gets it on the laptop's next connection.
+- Changing the laptop's revocations is one exclusive step: take a lock
+  file, reread them, add, save, release. A join finishing holds the same
+  lock (see step 5 of "Joining a runner").
+- `revoke` pushes the revocation to every runner in `client.json` over SSH
+  and names the runners it could not reach. Until reached, those still
+  admit the key, for as long as it holds a valid certificate.
+- **No lockout by mistake.** `revoke` refuses the laptop's own active client
+  key. Replacing that key is `rotate-client-key`: make a new key, sign its
+  approval (Touch ID), sign its client certificate with the day key, switch
+  to it and delete the old key, then sign the old key's revocation (Touch
+  ID) and push it as `revoke` does. The new key works at once on every
+  runner, including ones that are offline, because its approval comes with
+  its certificate; those runners receive the revocation on their next
+  connection. If the laptop learns that its own active key is revoked (say
+  after `~/.config/allmyram` was restored from a backup), it says so and
+  points to `rotate-client-key`. No rejoin is needed.
+- *My call:* revocations are read through a size limit wherever they are
+  sent, like every join message. A hoard that ever came near it would run
+  `init` with a new owner key and rejoin, which starts a new set.
 - With one client, the case this serves is a client key copied away:
-  `rotate-client-key` makes a new client key, pins it, then revokes the old
-  one. The laptop keeps the old
-  key and can still renew its certificate until every runner has
-  acknowledged the set that pins the new key; only then is the old key
-  revoked and deleted, so an offline runner never ends up trusting a key
-  the laptop no longer has. If the old key is gone first, that runner is
-  rejoined. A stolen laptop needs no
-  action, since its access lapses with its day key; revoking from another
-  machine would need the owner key, which is on the laptop. A lost owner
-  key (including one invalidated by a fingerprint change) means a new
-  `allmyram init` and rejoining every runner; a join replaces `owner.pub`,
-  so nothing else is needed.
-  A runner cannot remove an old node key from tailcat without restarting;
-  the SSH layer refusing is what makes revocation take effect.
+  `rotate-client-key`. A stolen laptop needs no action, since its access
+  lapses with its day key; revoking from another machine would need the
+  owner key, which is on the laptop. A lost owner key (including one
+  invalidated by a fingerprint change) means a new `allmyram init` and
+  rejoining every runner; a join under a new owner key replaces `owner.pub`
+  and discards the revocations made under the old one, so nothing else is
+  needed. A runner cannot remove an old node key from tailcat without
+  restarting; the SSH layer refusing is what makes revocation take effect.
 
 ### Existing runners
 
@@ -642,9 +629,11 @@ which all have a pinned host key.
 - **Renewal for a client away from the CA** (another machine, an iOS app).
   Such a client cannot reach the owner key on the laptop for its own day
   key. Decide when there is a second client.
-- **Adding a second client's node key to existing runners.** The same
-  owner-signed push as pinning would do it, with `AddAllowedClient`. Not
-  needed while the laptop is the only client.
+- **Adding a second client's node key to existing runners.** An
+  owner-signed push, delivered the way revocations are, would do it, with
+  `AddAllowedClient`. Not needed while the laptop is the only client. (A
+  second client's SSH key needs nothing on the runners: its approval
+  travels in its certificates.)
 - **Making lifetimes configurable**, if one prompt a day turns out to feel
   wrong (Gavin: "we can configure if that ends up feeling wrong").
 
@@ -658,7 +647,9 @@ which all have a pinned host key.
 - Names and flags of the new commands, beyond those used above.
 - How `install.sh` and the macOS `allmyram install` hand the invite to
   `allmyram join` and pick up what it wrote.
-- Where exactly the pinned keys and the host certificate live under the
+- Where exactly the revocations and the host certificate live under the
   runner's state directory, and how the runner reloads them.
-- The day-key principal and the extension name that carries a day key's
-  certificate.
+- The day-key principal, and the extension names that carry a day key's
+  certificate and a client key's approval.
+- How revocations are sent on a normal connection (an SSH exec command,
+  as host renewal uses, is the obvious fit).
