@@ -336,16 +336,12 @@ branch confirmed none of this conflicts with what's built, and has it noted
 for after that work. The sink needs:
 
 1. **A sink kind in `invite` and `join`.** It gets a host certificate with
-   its name, as a runner does, carrying its role. The role check is
-   mandatory and exclusive on both sides: a sink's certificate never passes
-   as a runner's, nor a runner's as a sink's. Today `CheckHostCert` checks
-   the name and the pinned host key, so a mix-up would need the same key
-   pinned in both roles, but an explicit role is cheap and removes the
-   question. Marking runner certificates changes the host-certificate
-   format join by invite is about to ship; it is cheapest before that
-   merges and smaug rejoins, since afterwards every runner must renew or
-   rejoin. Whether to add it there now is Gavin's call, raised by that
-   branch.
+   its name, as a runner does, and its role. Join by invite already carries
+   roles (`wip/bootstrap-design`, `f75ece1`): every host certificate has a
+   `role@allmyram` extension, and `CheckHostCert` refuses one whose role is
+   missing or differs from the one it expects, so a sink's certificate
+   never passes as a runner's or the reverse. `RoleRunner` is the only role
+   so far; the sink adds `RoleSink` in `internal/trust/daykey.go`.
 2. **The sink runs `sshsrv` for the laptop,** like a runner, and nobody
    else uses it. Over it the laptop renews the sink's 30-day host
    certificate (automatically, as for runners, or with `allmyram renew`),
