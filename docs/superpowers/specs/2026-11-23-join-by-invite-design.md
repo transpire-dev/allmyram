@@ -381,8 +381,7 @@ second way to mint certificates is a guardrail to get wrong.
    the slow install steps. `--join` is never saved for reruns. `install.sh`
    (as root) makes the host key as it does today, then runs `allmyram join`
    **as `allmyram-runner`** (via `runuser`), passing the invite on stdin, so
-   no network-facing code runs as root and every file `join` writes is
-   already owned by the runner. `join` makes the runner's tailcat key in its
+   no network-facing code runs as root. `join` makes the runner's tailcat key in its
    state directory (choosing the DERP region now rather than at first start,
    so it knows its address) if it does not exist, and dials the invite with
    a **fresh throwaway node key**, never the runner's permanent one, so the
@@ -390,9 +389,11 @@ second way to mint certificates is a guardrail to get wrong.
 3. **The exchange, commit first.** The laptop opens with a commitment: a
    hash of a fresh 256-bit nonce and its whole message. The runner then
    sends its nonce and its message: its name, its SSH host public key, its
-   tailcat address, the throwaway node key it dialed with, and the owner key
-   fingerprint and pinned-set version it currently holds (none on a first
-   join), all signed by its host key to prove it holds that key. Only then
+   tailcat address, the throwaway node key it dialed with, the owner key it
+   currently trusts with its **complete current owner-signed pinned set**,
+   and its record of keys it has had unpinned (none of these on a first
+   join), all signed by its host key to prove it holds that key. The laptop
+   verifies that pinned set's signature and version before relying on it. Only then
    does the laptop reveal its nonce and message: the owner public key, the
    current signed pinned set, its tailcat node key, and its tailnet IP for
    the egress self-check (what `--tailnet-peer` gives today). The runner
@@ -426,18 +427,27 @@ second way to mint certificates is a guardrail to get wrong.
    **runner's** verified current set plus this one key, at a higher version
    than the runner's, so every other revocation the runner holds stays in
    force. This keeps rejoining after a fresh `init` with the same owner key
-   from leaving the laptop locked out. It sends the
-   certificate and the set. The runner's side validates every value it was
-   sent (parses each key, rejects certificates where a plain key belongs,
-   parses the tailnet IP), writes `owner.pub`, the pinned set (following
-   the version rule under "Removing and revoking"), the host certificate,
-   the allowed list and the tailnet peer into its state directory, then
-   tells the laptop it is done and waits for the laptop's acknowledgement
-   before exiting (calling tailcat's `Client.DrainTCP` with a short
-   timeout, so the last bytes are not lost when the process ends). Only then
-   does the laptop write the runner's name, address and SSH host public key
-   into `client.json`, under a lock file, rereading it first.
-   `install.sh` carries on to start the runner.
+   from leaving the laptop locked out.
+   **The finish is serialized with pin changes.** From here until the
+   runner acknowledges, the laptop holds the pinned-set lock: it rereads the
+   latest signed set under the lock and sends that (so a `revoke` made while
+   the owner was approving is included, and a `revoke` started now waits
+   the few seconds until the join finishes and then reaches this runner
+   through `client.json` like any other). It sends the certificate and the
+   set. The runner's side validates every value it was sent (parses each
+   key, rejects certificates where a plain key belongs, parses the tailnet
+   IP). It writes the owner-signed items, the pinned set (following the
+   version rule under "Removing and revoking") and the host certificate,
+   into its state directory. It does **not** write the trust settings
+   (`owner.pub`, the allowed node keys, the tailnet peer): it prints them,
+   validated, on stdout to `install.sh`, which as root checks them again
+   and writes them into root-owned `/etc/allmyram`, as today. It then tells
+   the laptop it is done and waits for the laptop's acknowledgement before
+   exiting (calling tailcat's `Client.DrainTCP` with a short timeout, so the
+   last bytes are not lost when the process ends). Only then does the
+   laptop write the runner's name, address and SSH host public key into
+   `client.json`, under its lock, rereading it first, and release the
+   pinned-set lock. `install.sh` carries on to start the runner.
 6. Before approval, the only things written are the runner's own host and
    tailcat keys from step 2, which a retry reuses. On refusal or timeout,
    nothing else is written on either side, and both say so. If the session
@@ -451,10 +461,20 @@ fingerprint protect against an invite that leaked or was swapped: whoever
 uses it first is the one the laptop sees, and a person in the middle cannot
 make the two screens agree except by a one-in-2⁴⁰ guess.
 
-The runner's config values that a join supplies (`owner.pub`, pinned set,
-allowed list, tailnet peer) live in its state directory and are read by the
-runner in Go; none of them is spliced into `runner.json` by shell, as
-`install.sh` does today with `--tailnet-peer` and `--allowed`.
+**Who may write what on a runner.** The trust root and the outer gate
+(`owner.pub`, the allowed node keys, the tailnet peer) stay in root-owned
+`/etc/allmyram`, so a compromised `allmyram-runner` account cannot install
+its own owner key or admit its own client, now or after a restart. They
+change only through `install.sh` (a join), which writes them with Go's
+`json.Marshal` from validated values, never by splicing text into
+`runner.json` as `install.sh` does today with `--tailnet-peer` and
+`--allowed`. The runner's state directory holds only things that must be
+signed by the owner key (directly or through a day key) to be accepted: the
+pinned set and the host certificate. A compromised runner account could
+roll its own pinned set back to an older owner-signed one; that cannot
+admit a key the owner never pinned, and a revoked key's certificates still
+die with their day key within 24 hours, so the most it buys is the rest of
+that day.
 
 The protocol messages are defined in a package of their own (say
 `internal/join`), with the CLI and the future UI as two drivers. "Wait for a
