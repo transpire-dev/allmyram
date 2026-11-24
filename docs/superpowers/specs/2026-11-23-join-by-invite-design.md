@@ -324,7 +324,8 @@ today:
 - require no critical options on any of them, including the embedded
   day-key certificate (today's `sshsrv` rule);
 - client certificates: `ValidBefore <= ` the day key's `ValidBefore`;
-- host certificates: span at most 30 days plus the skew allowance.
+- host certificates: span at most 30 days plus twice the skew allowance
+  (30d10m).
 
 The verification lives in one shared function used by runner and client,
 with tests for each rule.
@@ -554,7 +555,8 @@ single-connection, time-limited server per invite; it never keeps one open
 listener for several joins, which would make an invite reusable.
 
 *My call:* the laptop's tailnet IP is found from Tailscale's own interface
-(`tailscale ip -4` when available, otherwise the address on the
+(`tailscale ip -4` when available, given at most 5 seconds since it waits
+on the Tailscale daemon, otherwise the address on the
 Tailscale interface: `tailscale0` on Linux, a `utun` interface with a /32
 in 100.64.0.0/10 on macOS, never `100.100.100.100`), since 100.64.0.0/10
 is also used by carriers, VMs and other VPNs. With no candidate or more
