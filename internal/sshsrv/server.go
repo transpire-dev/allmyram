@@ -142,7 +142,7 @@ func NewServer(cfg Config) (*Server, error) {
 		s.commands[name] = h
 	}
 
-	check := trust.HostCheck{Name: cfg.Name, HostKey: cfg.HostKey.PublicKey()}
+	check := trust.HostCheck{Name: cfg.Name, HostKey: cfg.HostKey.PublicKey(), Role: trust.RoleRunner}
 	now := s.now()
 	if err := trust.CheckHostCert(cfg.Owner, cfg.HostCert, now, check); err != nil {
 		check.IgnoreExpiry = true

@@ -309,7 +309,8 @@ allmyram's client and runner around `CertChecker`:
   pinned host key still has to match. The client checks the chain
   explicitly: the day-key certificate's signature under `owner.pub`, the
   host certificate's signing key equal to the day key, and the host
-  certificate's signature under it.
+  certificate's signature under it. Host certificates carry their member's
+  role (`role@allmyram`), checked exactly; today the only role is runner.
 
 **Rules for every certificate, on both sides.** A host certificate keeps
 working after its day key has expired, so `CertChecker.CheckCert` cannot

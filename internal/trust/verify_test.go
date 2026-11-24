@@ -258,7 +258,7 @@ func goodHost(t *testing.T) *hostSetup {
 	owner, daySig, hostKey := p256Signer(t), ed25519Signer(t), ed25519Pub(t)
 	s := &hostSetup{
 		owner: owner, daySig: daySig, signer: daySig, now: t0,
-		hc: HostCheck{Name: hostName, HostKey: hostKey},
+		hc: HostCheck{Name: hostName, HostKey: hostKey, Role: RoleRunner},
 		cert: &ssh.Certificate{
 			Key:             hostKey,
 			CertType:        ssh.HostCert,
@@ -266,7 +266,7 @@ func goodHost(t *testing.T) *hostSetup {
 			ValidPrincipals: []string{hostName},
 			ValidAfter:      unix(t0.Add(-Skew)),
 			ValidBefore:     unix(t0.Add(HostLifetime)),
-			Permissions:     ssh.Permissions{Extensions: map[string]string{}},
+			Permissions:     ssh.Permissions{Extensions: map[string]string{ExtRole: string(RoleRunner)}},
 		},
 	}
 	s.setDay(signed(t, dayTemplate(daySig), owner))
@@ -310,6 +310,12 @@ var hostCases = map[string]func(*testing.T, *hostSetup){
 	"signed by a key other than its day key": func(t *testing.T, s *hostSetup) { s.signer = ed25519Signer(t) },
 	"signed directly by the owner":           func(t *testing.T, s *hostSetup) { s.signer = s.owner },
 	"no day-key extension":                   func(t *testing.T, s *hostSetup) { delete(s.cert.Extensions, ExtDayCert) },
+	"no role extension":                      func(t *testing.T, s *hostSetup) { delete(s.cert.Extensions, ExtRole) },
+	"role sink, checked as a runner":         func(t *testing.T, s *hostSetup) { s.cert.Extensions[ExtRole] = "sink" },
+	"role runner, checked as a sink":         func(t *testing.T, s *hostSetup) { s.hc.Role = "sink" },
+	"role differs only in case":              func(t *testing.T, s *hostSetup) { s.cert.Extensions[ExtRole] = "Runner" },
+	"role empty in both":                     func(t *testing.T, s *hostSetup) { s.cert.Extensions[ExtRole], s.hc.Role = "", "" },
+	"check names no role":                    func(t *testing.T, s *hostSetup) { s.hc.Role = "" },
 	"day cert not from owner": func(t *testing.T, s *hostSetup) {
 		s.setDay(signed(t, dayTemplate(s.daySig), p256Signer(t)))
 	},

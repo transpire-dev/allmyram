@@ -17,6 +17,7 @@ import (
 	"allmyram/internal/job"
 	"allmyram/internal/laptopdir"
 	"allmyram/internal/owner"
+	"allmyram/internal/trust"
 )
 
 // configFlag adds --config, the client config, to fs.
@@ -77,7 +78,7 @@ func clientOptions(configPath string, atTerminal bool, stderr io.Writer) (client
 		if err != nil {
 			return nil, err
 		}
-		return day.SignHost(hostKey, name, laptop.Now())
+		return day.SignHost(hostKey, name, trust.RoleRunner, laptop.Now())
 	}
 	refresh := func(ctx context.Context) error { return laptop.EnsureClientCert(ctx, atTerminal) }
 	return client.Options{SignHost: signHost, Warn: stderr, Dial: laptop.Dial, Refresh: refresh}, nil

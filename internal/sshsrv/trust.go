@@ -157,7 +157,7 @@ func (s *Server) RenewHostCert(cert *ssh.Certificate) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()
-	if err := trust.CheckHostCert(s.owner, cert, now, trust.HostCheck{Name: s.name, HostKey: s.hostKey.PublicKey()}); err != nil {
+	if err := trust.CheckHostCert(s.owner, cert, now, trust.HostCheck{Name: s.name, HostKey: s.hostKey.PublicKey(), Role: trust.RoleRunner}); err != nil {
 		return err
 	}
 	day, err := trust.DayCertOf(cert)

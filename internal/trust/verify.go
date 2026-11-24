@@ -18,6 +18,7 @@ const (
 	DayKeyPrincipal = "allmyram-day-key"
 	ExtDayCert      = "day-key-cert@allmyram"
 	ExtApproval     = "client-key-approval@allmyram"
+	ExtRole         = "role@allmyram"
 
 	// Skew is how far behind a verifier's clock may be. Signers backdate
 	// ValidAfter by Skew; verifiers allow twice Skew on top of each lifetime.
@@ -118,19 +119,21 @@ func CheckClientCert(owner ssh.PublicKey, cert *ssh.Certificate, now time.Time, 
 	return time.Unix(int64(min(cert.ValidBefore, day.ValidBefore)), 0), nil
 }
 
-// HostCheck says what a host certificate must certify: the runner's name and
-// the host key pinned for it. IgnoreExpiry accepts a certificate that has
+// HostCheck says what a host certificate must certify: the member's name, the
+// host key pinned for it, and its role, which must match the certificate's
+// ExtRole exactly and may not be empty. IgnoreExpiry accepts a certificate that has
 // expired (still requiring every other rule), so a runner with an expired
 // certificate can be reached to renew it.
 type HostCheck struct {
 	Name         string
 	HostKey      ssh.PublicKey
+	Role         Role
 	IgnoreExpiry bool
 }
 
 // CheckHostCert checks a host certificate as the client does: signed by a day
-// key the owner certified, naming hc.Name, certifying hc.HostKey, valid at now
-// and ending no later than HostLifetime after its day key. The day key itself
+// key the owner certified, naming hc.Name, certifying hc.HostKey, stating
+// hc.Role, valid at now and ending no later than HostLifetime after its day key. The day key itself
 // may have expired.
 func CheckHostCert(owner ssh.PublicKey, cert *ssh.Certificate, now time.Time, hc HostCheck) error {
 	day, err := DayCertOf(cert)
@@ -145,6 +148,14 @@ func CheckHostCert(owner ssh.PublicKey, cert *ssh.Certificate, now time.Time, hc
 	}
 	if hc.HostKey == nil || !bytes.Equal(cert.Key.Marshal(), hc.HostKey.Marshal()) {
 		return errors.New("trust: host certificate certifies a key other than the pinned host key")
+	}
+	if hc.Role == "" {
+		return errors.New("trust: host check names no role")
+	}
+	if role, ok := cert.Extensions[ExtRole]; !ok {
+		return errors.New("trust: host certificate states no role")
+	} else if Role(role) != hc.Role {
+		return fmt.Errorf("trust: host certificate's role is %q, not %q", role, hc.Role)
 	}
 	if err := checkTimes(cert, now, maxHostSpan, hc.IgnoreExpiry); err != nil {
 		return fmt.Errorf("trust: host certificate: %w", err)

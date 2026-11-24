@@ -152,7 +152,7 @@ func newRigWith(t *testing.T, adjust func(*Server)) *rig {
 	r.day = newDayKey(t, r.owner, now)
 	// Signed as if two hours ago, so a test can renew it with a certificate
 	// that ends later even when that one comes from an older day key.
-	hostCert, err := r.day.SignHost(r.hostKey.PublicKey(), runnerName, now.Add(-2*time.Hour))
+	hostCert, err := r.day.SignHost(r.hostKey.PublicKey(), runnerName, trust.RoleRunner, now.Add(-2*time.Hour))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -231,7 +231,7 @@ func (r *rig) hostCallback(name string, seen **ssh.Certificate) ssh.HostKeyCallb
 		if seen != nil {
 			*seen = cert
 		}
-		return trust.CheckHostCert(r.owner.PublicKey(), cert, time.Now(), trust.HostCheck{Name: name, HostKey: r.hostKey.PublicKey()})
+		return trust.CheckHostCert(r.owner.PublicKey(), cert, time.Now(), trust.HostCheck{Name: name, HostKey: r.hostKey.PublicKey(), Role: trust.RoleRunner})
 	}
 }
 

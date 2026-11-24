@@ -274,7 +274,7 @@ func (l *Laptop) signHost(hostKey ssh.PublicKey, name string) (*ssh.Certificate,
 	if err != nil {
 		return nil, err
 	}
-	return day.SignHost(hostKey, name, l.Now())
+	return day.SignHost(hostKey, name, trust.RoleRunner, l.Now())
 }
 
 // Remove drops runner from client.json, so the laptop stops trusting and

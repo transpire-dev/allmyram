@@ -345,7 +345,7 @@ func (l *laptopSide) run(t *testing.T, ctx context.Context, conn net.Conn, runne
 		Approve:       func(context.Context, join.Pending) (bool, error) { return true, nil },
 		Finish: func(_ context.Context, p join.Pending, runnerRevs []trust.Revocation) (*ssh.Certificate, *trust.Revocations, error) {
 			l.runnerRevs = runnerRevs
-			cert, err := day.SignHost(p.HostKey, p.Name, time.Now())
+			cert, err := day.SignHost(p.HostKey, p.Name, trust.RoleRunner, time.Now())
 			if err != nil {
 				return nil, nil, err
 			}
@@ -421,7 +421,7 @@ func TestJoinSavesStateAndBundle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := trust.CheckHostCert(owner.PublicKey(), cert, time.Now(), trust.HostCheck{Name: "smaug", HostKey: hostKey.PublicKey()}); err != nil {
+	if err := trust.CheckHostCert(owner.PublicKey(), cert, time.Now(), trust.HostCheck{Name: "smaug", HostKey: hostKey.PublicKey(), Role: trust.RoleRunner}); err != nil {
 		t.Errorf("saved host certificate: %v", err)
 	}
 	if revs.Len() != 1 {

@@ -351,7 +351,7 @@ func TestJoinSignsHostCertWithDayKey(t *testing.T) {
 	}
 	ownerPub, err := l.Dir.OwnerPub()
 	must(t, err)
-	must(t, trust.CheckHostCert(ownerPub, run.result.HostCert, time.Now(), trust.HostCheck{Name: "smaug", HostKey: p.HostKey.PublicKey()}))
+	must(t, trust.CheckHostCert(ownerPub, run.result.HostCert, time.Now(), trust.HostCheck{Name: "smaug", HostKey: p.HostKey.PublicKey(), Role: trust.RoleRunner}))
 }
 
 // A join renews a day key with under EarlyRenewal left only at a terminal.

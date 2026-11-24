@@ -271,7 +271,7 @@ func TestFinishChecks(t *testing.T) {
 
 func hostCertLine(t *testing.T, day trust.DayKey, host ssh.PublicKey, name string, now time.Time) string {
 	t.Helper()
-	cert, err := day.SignHost(host, name, now)
+	cert, err := day.SignHost(host, name, trust.RoleRunner, now)
 	if err != nil {
 		t.Fatal(err)
 	}

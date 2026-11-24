@@ -158,7 +158,7 @@ func newStateRig(t *testing.T) stateRig {
 		t.Fatal(err)
 	}
 	host := trusttest.Ed25519Signer(t)
-	cert, err := day.SignHost(host.PublicKey(), "smaug", time.Now())
+	cert, err := day.SignHost(host.PublicKey(), "smaug", trust.RoleRunner, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -3,6 +3,7 @@ package client
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"io"
@@ -69,7 +70,7 @@ func (g *rig) serveHostCertAged(age time.Duration) *ssh.Certificate {
 	if err != nil {
 		g.t.Fatal(err)
 	}
-	cert, err := oldDay.SignHost(g.hostKey.PublicKey(), runnerName, then)
+	cert, err := oldDay.SignHost(g.hostKey.PublicKey(), runnerName, trust.RoleRunner, then)
 	if err != nil {
 		g.t.Fatal(err)
 	}
@@ -79,7 +80,7 @@ func (g *rig) serveHostCertAged(age time.Duration) *ssh.Certificate {
 
 // signHost is an Options.SignHost that signs with the rig's current day key.
 func (g *rig) signHost(k ssh.PublicKey, name string) (*ssh.Certificate, error) {
-	return g.day.SignHost(k, name, time.Now())
+	return g.day.SignHost(k, name, trust.RoleRunner, time.Now())
 }
 
 // addScriptedRunner serves, under name, an SSH server with a valid host
@@ -110,9 +111,23 @@ func (g *rig) addDeafRunner(name string) {
 // addSSHServer names, in client.json, a runner called name served by serve on
 // loopback with a valid host certificate.
 func (g *rig) addSSHServer(name string, serve func(net.Conn, *ssh.ServerConfig)) {
+	g.t.Helper()
+	g.addSSHServerCertified(name, func(k ssh.PublicKey) *ssh.Certificate {
+		cert, err := g.day.SignHost(k, name, trust.RoleRunner, time.Now())
+		if err != nil {
+			g.t.Fatal(err)
+		}
+		return cert
+	}, serve)
+}
+
+// addSSHServerCertified is addSSHServer presenting the host certificate
+// certify makes for its new host key.
+func (g *rig) addSSHServerCertified(name string, certify func(hostKey ssh.PublicKey) *ssh.Certificate, serve func(net.Conn, *ssh.ServerConfig)) {
 	t := g.t
 	t.Helper()
-	hostKey, cert := newHostCert(t, g.day, name)
+	hostKey := newSigner(t)
+	cert := certify(hostKey.PublicKey())
 	signer, err := ssh.NewCertSigner(cert, hostKey)
 	if err != nil {
 		t.Fatal(err)
@@ -204,6 +219,50 @@ func TestHostKeyMismatchRefused(t *testing.T) {
 	}
 	if g.dials.Load() != 1 {
 		t.Errorf("dialled %d times; a host key mismatch must not be retried", g.dials.Load())
+	}
+}
+
+// A host certificate that states another role, or none, fails the host
+// check: a sink's certificate never passes as a runner's.
+func TestHostCertOfAnotherRoleRefused(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		certify func(g *rig, hostKey ssh.PublicKey) *ssh.Certificate
+	}{
+		{"role sink", func(g *rig, k ssh.PublicKey) *ssh.Certificate {
+			cert, err := g.day.SignHost(k, "other", "sink", time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			return cert
+		}},
+		{"no role", func(g *rig, k ssh.PublicKey) *ssh.Certificate {
+			cert, err := g.day.SignHost(k, "other", trust.RoleRunner, time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			delete(cert.Extensions, trust.ExtRole)
+			if err := cert.SignCert(rand.Reader, g.day.Signer); err != nil {
+				t.Fatal(err)
+			}
+			return cert
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newRig(t)
+			g.addSSHServerCertified("other", func(k ssh.PublicKey) *ssh.Certificate { return tc.certify(g, k) },
+				func(c net.Conn, cfg *ssh.ServerConfig) { serveScripted(c, cfg, nil) })
+			err := g.client("other").SyncTrust(context.Background())
+			if err == nil || !strings.Contains(err.Error(), "host check") || !strings.Contains(err.Error(), "role") {
+				t.Errorf("SyncTrust = %v, want a failed host check about the role", err)
+			}
+			if !isPermanent(err) {
+				t.Errorf("error %v is not permanent", err)
+			}
+			if g.dials.Load() != 1 {
+				t.Errorf("dialled %d times; a host certificate of another role must not be retried", g.dials.Load())
+			}
+		})
 	}
 }
 

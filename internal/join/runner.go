@@ -225,7 +225,7 @@ func checkFinish(inv Invite, p RunnerParams, lh laptopHello, fin finishMsg, now 
 	if !ok {
 		return RunnerResult{}, errors.New("join: the laptop sent a plain key where the host certificate belongs")
 	}
-	if err := trust.CheckHostCert(owner, cert, now, trust.HostCheck{Name: p.Name, HostKey: hostKey}); err != nil {
+	if err := trust.CheckHostCert(owner, cert, now, trust.HostCheck{Name: p.Name, HostKey: hostKey, Role: trust.RoleRunner}); err != nil {
 		return RunnerResult{}, fmt.Errorf("join: the host certificate: %w", err)
 	}
 	day, err := trust.DayCertOf(cert)

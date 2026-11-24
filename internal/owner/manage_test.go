@@ -82,7 +82,7 @@ func (n *runnerNet) add(name string) *testRunner {
 	day, err := n.l.CurrentDayKey()
 	must(n.t, err)
 	hostKey := trusttest.Ed25519Signer(n.t)
-	cert, err := day.SignHost(hostKey.PublicKey(), name, time.Now())
+	cert, err := day.SignHost(hostKey.PublicKey(), name, trust.RoleRunner, time.Now())
 	must(n.t, err)
 	return n.addWithCert(name, hostKey, cert)
 }
@@ -505,7 +505,7 @@ func TestRenewAfterExpiry(t *testing.T) {
 	oldDay, _, err := trust.NewDayKey(ownerSigner(t, l), then)
 	must(t, err)
 	hostKey := trusttest.Ed25519Signer(t)
-	expired, err := oldDay.SignHost(hostKey.PublicKey(), "a", then)
+	expired, err := oldDay.SignHost(hostKey.PublicKey(), "a", trust.RoleRunner, then)
 	must(t, err)
 	a := rn.addWithCert("a", hostKey, expired)
 	if !strings.Contains(a.logs.String(), "the host certificate has expired") {

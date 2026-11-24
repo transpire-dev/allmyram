@@ -148,7 +148,7 @@ func TestNewServerRefusesOtherOwnersRevocations(t *testing.T) {
 	owner := newOwner(t)
 	day := newDayKey(t, owner, time.Now())
 	hostKey := trusttest.Ed25519Signer(t)
-	hostCert, err := day.SignHost(hostKey.PublicKey(), runnerName, time.Now())
+	hostCert, err := day.SignHost(hostKey.PublicKey(), runnerName, trust.RoleRunner, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -275,7 +275,7 @@ func TestRenewHostCert(t *testing.T) {
 
 	refused := map[string]*ssh.Certificate{}
 	sign := func(day trust.DayKey, key ssh.PublicKey, at time.Time) *ssh.Certificate {
-		cert, err := day.SignHost(key, runnerName, at)
+		cert, err := day.SignHost(key, runnerName, trust.RoleRunner, at)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -331,7 +331,7 @@ func TestBuiltinCommandNamesReserved(t *testing.T) {
 	owner := newOwner(t)
 	day := newDayKey(t, owner, time.Now())
 	hostKey := trusttest.Ed25519Signer(t)
-	hostCert, err := day.SignHost(hostKey.PublicKey(), runnerName, time.Now())
+	hostCert, err := day.SignHost(hostKey.PublicKey(), runnerName, trust.RoleRunner, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -362,7 +362,7 @@ func TestNewServerHostCert(t *testing.T) {
 	// a warning.
 	long := time.Now().Add(-40 * 24 * time.Hour)
 	oldDay := newDayKey(t, owner, long)
-	expired, err := oldDay.SignHost(hostKey.PublicKey(), runnerName, long)
+	expired, err := oldDay.SignHost(hostKey.PublicKey(), runnerName, trust.RoleRunner, long)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -375,11 +375,11 @@ func TestNewServerHostCert(t *testing.T) {
 	}
 
 	day := newDayKey(t, owner, time.Now())
-	otherKey, err := day.SignHost(trusttest.Ed25519Signer(t).PublicKey(), runnerName, time.Now())
+	otherKey, err := day.SignHost(trusttest.Ed25519Signer(t).PublicKey(), runnerName, trust.RoleRunner, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
-	otherName, err := day.SignHost(hostKey.PublicKey(), "runner-2", time.Now())
+	otherName, err := day.SignHost(hostKey.PublicKey(), "runner-2", trust.RoleRunner, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}

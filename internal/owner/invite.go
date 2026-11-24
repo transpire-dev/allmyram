@@ -277,7 +277,7 @@ func (l *Laptop) joinHooks(approve func(context.Context, join.Pending) (bool, er
 			if err != nil {
 				return nil, nil, err
 			}
-			cert, err := day.SignHost(p.HostKey, p.Name, l.Now())
+			cert, err := day.SignHost(p.HostKey, p.Name, trust.RoleRunner, l.Now())
 			if err != nil {
 				return nil, nil, err
 			}

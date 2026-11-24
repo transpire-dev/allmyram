@@ -434,7 +434,7 @@ func newHostCert(t *testing.T, day trust.DayKey, principal string) (ssh.Signer, 
 // newHostCertFor certifies hostKey under principal with day, now.
 func newHostCertFor(t *testing.T, day trust.DayKey, hostKey ssh.Signer, principal string) (ssh.Signer, *ssh.Certificate) {
 	t.Helper()
-	cert, err := day.SignHost(hostKey.PublicKey(), principal, time.Now())
+	cert, err := day.SignHost(hostKey.PublicKey(), principal, trust.RoleRunner, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}

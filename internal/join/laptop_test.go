@@ -139,7 +139,7 @@ func (r *rig) hooks() LaptopHooks {
 			if r.finishErr != nil {
 				return nil, nil, r.finishErr
 			}
-			cert, err := r.day.SignHost(p.HostKey, p.Name, time.Now())
+			cert, err := r.day.SignHost(p.HostKey, p.Name, trust.RoleRunner, time.Now())
 			if err != nil {
 				return nil, nil, err
 			}
@@ -269,7 +269,7 @@ func TestJoinHappyPath(t *testing.T) {
 	if !keysEqual(s.Owner, r.owner.PublicKey()) {
 		t.Fatal("saved another owner")
 	}
-	if err := trust.CheckHostCert(r.owner.PublicKey(), s.HostCert, time.Now(), trust.HostCheck{Name: "smaug", HostKey: host}); err != nil {
+	if err := trust.CheckHostCert(r.owner.PublicKey(), s.HostCert, time.Now(), trust.HostCheck{Name: "smaug", HostKey: host, Role: trust.RoleRunner}); err != nil {
 		t.Fatalf("saved host certificate: %v", err)
 	}
 	tf, err := VerifyBundle(r.inv, s.Bundle, "smaug", host)

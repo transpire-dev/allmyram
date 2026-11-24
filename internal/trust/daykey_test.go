@@ -57,14 +57,24 @@ func TestDayKeySignsPassingCerts(t *testing.T) {
 	}
 
 	host := trusttest.Ed25519Signer(t).PublicKey()
-	hc, err := day.SignHost(host, "runner-1", t0)
+	hc, err := day.SignHost(host, "runner-1", trust.RoleRunner, t0)
 	must(t, err)
-	must(t, trust.CheckHostCert(owner, hc, t0, trust.HostCheck{Name: "runner-1", HostKey: host}))
+	must(t, trust.CheckHostCert(owner, hc, t0, trust.HostCheck{Name: "runner-1", HostKey: host, Role: trust.RoleRunner}))
+	if got := hc.Extensions[trust.ExtRole]; got != "runner" {
+		t.Errorf("host role extension = %q, want %q", got, "runner")
+	}
 	if got, want := time.Duration(hc.ValidBefore-hc.ValidAfter)*time.Second, 30*24*time.Hour+5*time.Minute; got != want {
 		t.Errorf("host span = %v, want %v", got, want)
 	}
 	if hc.KeyId != "runner-1" {
 		t.Errorf("host KeyId = %q", hc.KeyId)
+	}
+}
+
+func TestSignHostNeedsARole(t *testing.T) {
+	_, _, day, _ := ownerAndDayKey(t)
+	if _, err := day.SignHost(trusttest.Ed25519Signer(t).PublicKey(), "runner-1", "", t0); err == nil {
+		t.Error("signed a host certificate with no role")
 	}
 }
 
@@ -90,9 +100,9 @@ func TestLoadDayKeyRoundTrip(t *testing.T) {
 	}
 	must(t, trust.CheckDayCert(owner, loaded.Cert, t0))
 	host := trusttest.Ed25519Signer(t).PublicKey()
-	hc, err := loaded.SignHost(host, "r", t0)
+	hc, err := loaded.SignHost(host, "r", trust.RoleRunner, t0)
 	must(t, err)
-	must(t, trust.CheckHostCert(owner, hc, t0, trust.HostCheck{Name: "r", HostKey: host}))
+	must(t, trust.CheckHostCert(owner, hc, t0, trust.HostCheck{Name: "r", HostKey: host, Role: trust.RoleRunner}))
 }
 
 func TestLoadDayKeyRejectsMismatch(t *testing.T) {

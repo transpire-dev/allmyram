@@ -96,8 +96,20 @@ func (d DayKey) SignClient(pub ssh.PublicKey, approval Approval, now time.Time) 
 	return cert, nil
 }
 
-// SignHost certifies a runner's host key under name for HostLifetime.
-func (d DayKey) SignHost(pub ssh.PublicKey, name string, now time.Time) (*ssh.Certificate, error) {
+// Role is what a member does for the owner, stated in its host certificate's
+// ExtRole extension and checked exactly, so one kind of member never passes
+// as another.
+type Role string
+
+// RoleRunner is a member that runs jobs.
+const RoleRunner Role = "runner"
+
+// SignHost certifies a member's host key under name, in role, for
+// HostLifetime.
+func (d DayKey) SignHost(pub ssh.PublicKey, name string, role Role, now time.Time) (*ssh.Certificate, error) {
+	if role == "" {
+		return nil, errors.New("trust: a host certificate needs a role")
+	}
 	cert := &ssh.Certificate{
 		Key:             pub,
 		CertType:        ssh.HostCert,
@@ -105,7 +117,10 @@ func (d DayKey) SignHost(pub ssh.PublicKey, name string, now time.Time) (*ssh.Ce
 		ValidPrincipals: []string{name},
 		ValidAfter:      uint64(now.Add(-Skew).Unix()),
 		ValidBefore:     uint64(now.Add(HostLifetime).Unix()),
-		Permissions:     ssh.Permissions{Extensions: map[string]string{ExtDayCert: string(d.Cert.Marshal())}},
+		Permissions: ssh.Permissions{Extensions: map[string]string{
+			ExtDayCert: string(d.Cert.Marshal()),
+			ExtRole:    string(role),
+		}},
 	}
 	if err := cert.SignCert(rand.Reader, d.Signer); err != nil {
 		return nil, fmt.Errorf("trust: sign host certificate: %w", err)

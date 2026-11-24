@@ -48,7 +48,7 @@ func sshServer(t *testing.T) testRunner {
 		t.Fatal(err)
 	}
 	hostKey := trusttest.Ed25519Signer(t)
-	hostCert, err := day.SignHost(hostKey.PublicKey(), "runner-1", time.Now())
+	hostCert, err := day.SignHost(hostKey.PublicKey(), "runner-1", trust.RoleRunner, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +116,7 @@ func TestSSHOverTailcat(t *testing.T) {
 		if !ok {
 			return fmt.Errorf("host presented a plain key")
 		}
-		return trust.CheckHostCert(tr.owner.PublicKey(), cert, time.Now(), trust.HostCheck{Name: "runner-1", HostKey: tr.hostKey})
+		return trust.CheckHostCert(tr.owner.PublicKey(), cert, time.Now(), trust.HostCheck{Name: "runner-1", HostKey: tr.hostKey, Role: trust.RoleRunner})
 	}
 	cc, chans, reqs, err := ssh.NewClientConn(conn, "runner-1:22", &ssh.ClientConfig{
 		User:            "client",

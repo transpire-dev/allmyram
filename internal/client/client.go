@@ -528,7 +528,7 @@ func (c *Client) handshake(ctx context.Context, onReply func()) (*ssh.Client, *s
 				return hostErr
 			}
 			presented = cert
-			hostErr = trust.CheckHostCert(c.owner, cert, time.Now(), trust.HostCheck{Name: c.name, HostKey: c.hostKey, IgnoreExpiry: c.relax})
+			hostErr = trust.CheckHostCert(c.owner, cert, time.Now(), trust.HostCheck{Name: c.name, HostKey: c.hostKey, Role: trust.RoleRunner, IgnoreExpiry: c.relax})
 			return hostErr
 		},
 	}

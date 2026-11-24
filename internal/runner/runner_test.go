@@ -791,7 +791,7 @@ func newSSHRig(t *testing.T) *sshRig {
 		t.Fatal(err)
 	}
 	hostSigner := newSigner(t)
-	hostCert, err := day.SignHost(hostSigner.PublicKey(), "runner-1", time.Now())
+	hostCert, err := day.SignHost(hostSigner.PublicKey(), "runner-1", trust.RoleRunner, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
