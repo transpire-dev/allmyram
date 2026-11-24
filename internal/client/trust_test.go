@@ -87,6 +87,29 @@ func (g *rig) signHost(k ssh.PublicKey, name string) (*ssh.Certificate, error) {
 // when reply is nil, never answers it) and every other command with nothing. It stands for a runner that sends what a
 // real one would not, or that still admits a key whose revocation it holds.
 func (g *rig) addScriptedRunner(name string, reply []byte) {
+	g.t.Helper()
+	g.addSSHServer(name, func(c net.Conn, cfg *ssh.ServerConfig) { serveScripted(c, cfg, reply) })
+}
+
+// addDeafRunner serves, under name, an SSH server with a valid host
+// certificate that admits any client and never answers a request to open a
+// session.
+func (g *rig) addDeafRunner(name string) {
+	g.t.Helper()
+	g.addSSHServer(name, func(c net.Conn, cfg *ssh.ServerConfig) {
+		defer c.Close()
+		sc, _, reqs, err := ssh.NewServerConn(c, cfg)
+		if err != nil {
+			return
+		}
+		go ssh.DiscardRequests(reqs)
+		sc.Wait()
+	})
+}
+
+// addSSHServer names, in client.json, a runner called name served by serve on
+// loopback with a valid host certificate.
+func (g *rig) addSSHServer(name string, serve func(net.Conn, *ssh.ServerConfig)) {
 	t := g.t
 	t.Helper()
 	hostKey, cert := newHostCert(t, g.day, name)
@@ -109,7 +132,7 @@ func (g *rig) addScriptedRunner(name string, reply []byte) {
 			if err != nil {
 				return
 			}
-			go serveScripted(c, cfg, reply)
+			go serve(c, cfg)
 		}
 	}()
 	err = g.laptop().UpdateConfig(func(c *laptopdir.Config) error {
@@ -522,5 +545,21 @@ func TestMuteRunnerExchangeTimesOut(t *testing.T) {
 	}
 	if warn2.String() != "" {
 		t.Errorf("SyncTrust warned %q", warn2.String())
+	}
+}
+
+func TestDeafRunnerExchangeTimesOut(t *testing.T) {
+	g := newRig(t)
+	g.addDeafRunner("deaf")
+	c := g.clientWith("deaf", Options{})
+	c.trustTimeout = 100 * time.Millisecond
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	err := c.SyncTrust(ctx)
+	if ctx.Err() != nil {
+		t.Fatalf("SyncTrust waited for the caller's context: %v; opening the session must fall within the exchange's deadline", err)
+	}
+	if err == nil || !strings.Contains(err.Error(), "did not answer") {
+		t.Errorf("SyncTrust = %v, want the exchange's timeout", err)
 	}
 }

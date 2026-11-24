@@ -233,3 +233,61 @@ func TestRecordHostExpiry(t *testing.T) {
 		t.Errorf("cache after a corrupt one = %v", m)
 	}
 }
+
+func TestLockRevocationsHoldsTheLock(t *testing.T) {
+	d, owner := newDir(t)
+	r, err := trust.SignRevocation(owner, trusttest.Ed25519Signer(t).PublicKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := d.LockRevocations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated := make(chan error, 1)
+	go func() {
+		updated <- d.UpdateRevocations(func(*trust.Revocations) error { return nil })
+	}()
+	revs, err := h.Read()
+	if err != nil || revs.Len() != 0 {
+		t.Fatalf("Read = %v, %v; want an empty set", revs, err)
+	}
+	if _, err := revs.Merge([]trust.Revocation{r}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Write(revs); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-updated:
+		t.Fatalf("UpdateRevocations finished (%v) while the handle held the lock", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	h.Unlock()
+	if err := <-updated; err != nil {
+		t.Fatal(err)
+	}
+	got, err := d.Revocations()
+	if err != nil || !got.Has(r.Key) {
+		t.Fatalf("saved set %v, %v; want the written revocation", got, err)
+	}
+	if info, err := os.Stat(d.File(RevocationsFile)); err != nil || info.Mode().Perm() != 0o600 {
+		t.Errorf("revocations file: %v %v, want mode 0600", info, err)
+	}
+}
+
+func TestLockRevocationsRefusesAnotherOwnersSet(t *testing.T) {
+	d, _ := newDir(t)
+	h, err := d.LockRevocations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Unlock()
+	other := trust.NewRevocations(trusttest.Ed25519Signer(t).PublicKey())
+	if err := h.Write(other); err == nil {
+		t.Fatal("Write saved a set under another owner, which owner.pub cannot verify")
+	}
+	if _, err := os.Stat(d.File(RevocationsFile)); !os.IsNotExist(err) {
+		t.Errorf("revocations file: %v; want none written", err)
+	}
+}

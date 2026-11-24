@@ -202,24 +202,60 @@ func (d Dir) revocations(owner ssh.PublicKey) (*trust.Revocations, error) {
 // UpdateRevocations rereads the revocations under their lock, applies f, and
 // saves the result 0600.
 func (d Dir) UpdateRevocations(f func(*trust.Revocations) error) error {
-	owner, err := d.OwnerPub()
+	h, err := d.LockRevocations()
 	if err != nil {
 		return err
 	}
-	unlock, err := filelock.Lock(d.File(RevocationsLock))
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	revs, err := d.revocations(owner)
+	defer h.Unlock()
+	revs, err := h.Read()
 	if err != nil {
 		return err
 	}
 	if err := f(revs); err != nil {
 		return err
 	}
-	return renameio.WriteFile(d.File(RevocationsFile), revs.Marshal(), 0o600)
+	return h.Write(revs)
 }
+
+// RevocationsHandle holds the revocations lock, for a change that must keep
+// it across steps UpdateRevocations cannot wrap (a join holds it from Finish
+// until client.json names the runner).
+type RevocationsHandle struct {
+	d      Dir
+	owner  ssh.PublicKey
+	unlock func()
+}
+
+// LockRevocations takes the revocations lock. Call Unlock when done.
+func (d Dir) LockRevocations() (*RevocationsHandle, error) {
+	owner, err := d.OwnerPub()
+	if err != nil {
+		return nil, err
+	}
+	unlock, err := filelock.Lock(d.File(RevocationsLock))
+	if err != nil {
+		return nil, err
+	}
+	return &RevocationsHandle{d: d, owner: owner, unlock: unlock}, nil
+}
+
+// Read reads the saved revocations, verifying each under the owner key. A
+// missing file is an empty set.
+func (h *RevocationsHandle) Read() (*trust.Revocations, error) {
+	return h.d.revocations(h.owner)
+}
+
+// Write saves revs 0600, replacing the file whole. revs must be under the
+// owner key the handle was opened with, or owner.pub could not read it back.
+func (h *RevocationsHandle) Write(revs *trust.Revocations) error {
+	if !bytes.Equal(revs.Owner().Marshal(), h.owner.Marshal()) {
+		return errors.New("laptopdir: the revocations are under another owner key than owner.pub")
+	}
+	return renameio.WriteFile(h.d.File(RevocationsFile), revs.Marshal(), 0o600)
+}
+
+// Unlock releases the lock.
+func (h *RevocationsHandle) Unlock() { h.unlock() }
 
 // AgentSocket is the ssh-agent socket that holds the owner key:
 // owner_agent_socket in client.json, else $SSH_AUTH_SOCK.

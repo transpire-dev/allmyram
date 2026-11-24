@@ -482,8 +482,11 @@ func TestWaitAckLostIsRecorded(t *testing.T) {
 	}()
 	pd, err := i.Wait(ctx)
 	<-done
-	if err != nil || pd.Name != "smaug" {
-		t.Fatalf("Wait = %q, %v; a lost acknowledgement after recording is a join", pd.Name, err)
+	if pd.Name != "smaug" || !errors.Is(err, join.ErrAckLost) {
+		t.Fatalf("Wait = %q, %v; want the runner together with join.ErrAckLost", pd.Name, err)
+	}
+	if !strings.Contains(err.Error(), "recorded on the laptop") || !strings.Contains(err.Error(), "may not have heard back") {
+		t.Errorf("Wait's error %q should say the runner is recorded but may not have heard back", err)
 	}
 	if _, ok := runners(t, l)["smaug"]; !ok {
 		t.Error("smaug is not in client.json")

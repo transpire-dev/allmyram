@@ -13,12 +13,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/google/renameio/v2"
 	"github.com/tailscale/tailcat"
 	"golang.org/x/crypto/ssh"
 	"tailscale.com/types/key"
 
-	"allmyram/internal/filelock"
 	"allmyram/internal/join"
 	"allmyram/internal/laptopdir"
 	"allmyram/internal/transport"
@@ -131,8 +129,10 @@ func (i *Inviting) listen(ln inviteListener, addr tailcat.Addr) {
 // runs the join with it, asking InviteOptions.Approve. It returns the runner
 // once the runner has saved everything and client.json names it, or
 // join.ErrRefused if the owner refused. If the runner's final acknowledgement
-// is lost after client.json names it, the join is complete and Wait returns
-// no error. Wait closes the invite, whatever happens; call it once.
+// is lost after client.json names it, Wait returns the runner together with an
+// error wrapping join.ErrAckLost: the runner is recorded on the laptop, but
+// may not have heard back, so the caller can tell the owner both. Wait closes
+// the invite, whatever happens; call it once.
 func (i *Inviting) Wait(ctx context.Context) (join.Pending, error) {
 	defer i.ln.Close()
 	acceptCtx, cancel := context.WithTimeout(ctx, i.wait)
@@ -154,7 +154,7 @@ func (i *Inviting) Wait(ctx context.Context) (join.Pending, error) {
 	i.ln.Drain(drainCtx) // best effort: the outcome is already settled
 	cancel()
 	if errors.Is(err, join.ErrAckLost) {
-		return p, nil
+		return p, fmt.Errorf("runner %q is recorded on the laptop; the runner may not have heard back, so check that its join finished: %w", p.Name, err)
 	}
 	return p, err
 }
@@ -240,17 +240,17 @@ func (l *Laptop) joinHooks(approve func(context.Context, join.Pending) (bool, er
 		},
 		Approve: approve,
 		Finish: func(ctx context.Context, p join.Pending, runnerRevs []trust.Revocation) (*ssh.Certificate, *trust.Revocations, error) {
-			u, err := filelock.Lock(l.Dir.File(laptopdir.RevocationsLock))
+			h, err := l.Dir.LockRevocations()
 			if err != nil {
 				return nil, nil, err
 			}
 			mu.Lock()
-			unlock = u
+			unlock = h.Unlock
 			mu.Unlock()
 
 			// Reread under the lock, so a revoke made while the owner was
 			// approving is sent.
-			revs, err := l.Dir.Revocations()
+			revs, err := h.Read()
 			if err != nil {
 				return nil, nil, err
 			}
@@ -259,9 +259,7 @@ func (l *Laptop) joinHooks(approve func(context.Context, join.Pending) (bool, er
 				return nil, nil, fmt.Errorf("the runner's revocations: %w", err)
 			}
 			if len(added) > 0 {
-				// The lock is held, so this writes directly rather than
-				// through UpdateRevocations.
-				if err := renameio.WriteFile(l.Dir.File(laptopdir.RevocationsFile), revs.Marshal(), 0o600); err != nil {
+				if err := h.Write(revs); err != nil {
 					return nil, nil, err
 				}
 			}

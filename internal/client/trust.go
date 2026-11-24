@@ -153,26 +153,38 @@ func (c *Client) renewHostCert(ctx context.Context, client *ssh.Client, current 
 }
 
 // runCommand runs command on a new session of client with stdin, returning
-// its stdout, which may be at most max bytes (0: it must be empty). When ctx
-// ends first it closes the session and returns without waiting for it: a
-// runner that never answers may not answer the close either, and the
-// connection's own close ends the wait.
+// its stdout, which may be at most max bytes (0: it must be empty). Opening
+// the session and running the command both fall within ctx. When ctx ends
+// first it returns without waiting for the session: a runner that never
+// answers may not answer the close either. The session is closed once it is
+// open, and the connection's own close ends a session that never opens.
 func (c *Client) runCommand(ctx context.Context, client *ssh.Client, command string, stdin []byte, max int) ([]byte, error) {
-	sess, err := client.NewSession()
-	if err != nil {
-		return nil, err
-	}
-	defer sess.Close()
+	sessCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	var stdout, stderr bytes.Buffer
-	sess.Stdin = bytes.NewReader(stdin)
-	sess.Stdout = &limitedBuffer{buf: &stdout, max: max + 1}
-	sess.Stderr = &limitedBuffer{buf: &stderr, max: 64 << 10}
 	done := make(chan error, 1)
-	go func() { done <- sess.Run(command) }()
+	go func() {
+		sess, err := client.NewSession()
+		if err != nil {
+			done <- fmt.Errorf("lost the connection to runner %q: %w", c.name, err)
+			return
+		}
+		stop := context.AfterFunc(sessCtx, func() { sess.Close() })
+		defer stop()
+		defer sess.Close()
+		sess.Stdin = bytes.NewReader(stdin)
+		sess.Stdout = &limitedBuffer{buf: &stdout, max: max + 1}
+		sess.Stderr = &limitedBuffer{buf: &stderr, max: 64 << 10}
+		if err := sess.Run(command); err != nil {
+			done <- sessionError(c.name, err, stderr.String())
+			return
+		}
+		done <- nil
+	}()
 	select {
 	case err := <-done:
 		if err != nil {
-			return nil, sessionError(c.name, err, stderr.String())
+			return nil, err
 		}
 	case <-ctx.Done():
 		return nil, fmt.Errorf("the runner did not answer %s within %s: %w", command, c.trustTimeout, ctx.Err())
