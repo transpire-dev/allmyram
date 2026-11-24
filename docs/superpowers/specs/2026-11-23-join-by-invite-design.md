@@ -21,7 +21,7 @@ screens, and an approval, with security kept as it is today or better.
 ## Goals
 
 - A new runner joins with `allmyram invite` on the laptop, one install
-  command with `--join <invite>` on the runner, and the owner's approval
+  command with `--join` on the runner (invite pasted on stdin), and the owner's approval
   after comparing a short fingerprint on both screens (Gavin: "have me
   manually allow it after presenting it and doing fingerprinting live").
 - Nothing is copied by hand except the invite. No host keys, certificates,
@@ -198,7 +198,14 @@ There is one CA key, **the owner key**. It is reached through an ssh-agent
 (`SSH_AUTH_SOCK`, or a socket named in the config), so it can live in the
 Secure Enclave behind Touch ID. There is no key-file fallback (see below).
 The owner key signs only two things: **day-key certificates** (below) and
-**pin changes**.
+**pinned sets**. A pinned set is signed over a canonical binary encoding
+(SSH wire format) that starts with a fixed domain tag,
+`"allmyram-pinned-clients-v1\x00"`, which no OpenSSH certificate can begin
+with, followed by `owner.pub`, the version (`uint64`, at least 1), and the
+pinned keys sorted and deduplicated. Every signature the agent returns is
+verified against `owner.pub` on the laptop before anything is saved, so a
+wrong or hijacked agent socket fails at once rather than later on a
+runner.
 
 ### The day key
 
@@ -219,6 +226,12 @@ allmyram's client and runner around `CertChecker`:
 - **A day-key certificate** is valid if the owner key signed it, it carries
   the day-key principal and nothing else, and it is a user certificate.
   Neither a client certificate nor a host certificate can pass as one.
+  **Verifiers cap its span themselves**: Touch ID does not show what is
+  being signed and any process of the owner's can reach the agent socket,
+  so a rogue process could get a ten-year day key signed on one tap. A
+  day-key certificate whose `ValidBefore - ValidAfter` exceeds 24 hours plus
+  twice the clock-skew allowance (24h10m) is rejected, as is one whose
+  `ValidAfter` is in the future.
 - **A client certificate** (checked by runners) is valid if it is valid
   now, its day key's certificate is valid **now**, and the key it certifies
   is pinned on that runner. So a client certificate dies with its day key:
@@ -227,6 +240,14 @@ allmyram's client and runner around `CertChecker`:
   the runner closes each authenticated connection when the earlier of the
   client certificate's and its day key's expiry arrives, and when the
   certified key is unpinned. A legitimate client renews and reconnects.
+  Closing cancels the connection's context, so its child processes (such
+  as `git-receive-pack`) stop too. Two details keep this tight: the
+  connection is registered in the runner's set of live connections under
+  the same lock that changes the pinned set, then rechecked (pinned, not
+  expired), so a revocation landing during the handshake is not missed;
+  and expiry is checked against the wall clock before each new channel is
+  accepted and on a 30-second ticker, not only by a timer, because
+  monotonic timers can stall while a Mac sleeps.
   Running jobs are not affected (they belong to the runner, not the
   connection); an attach or a service lease held on that connection drops
   and must be re-established, which the client does after renewing.
@@ -240,7 +261,28 @@ allmyram's client and runner around `CertChecker`:
   the end date, which an expired day key cannot push forward: anyone holding
   an old day key can mint host certificates only until 30 days after it
   expired, and they must also hold that runner's host private key, since the
-  pinned host key still has to match.
+  pinned host key still has to match. The client checks the chain
+  explicitly: the day-key certificate's signature under `owner.pub`, the
+  host certificate's signing key equal to the day key, and the host
+  certificate's signature under it.
+
+**Rules for every certificate, on both sides.** A host certificate keeps
+working after its day key has expired, so `CertChecker.CheckCert` cannot
+simply be run on the day-key certificate at the current time; the custom
+check must therefore restate everything `CheckCert` and `sshsrv` enforce
+today:
+
+- reject `ValidBefore == ssh.CertTimeInfinity` on day-key, client and host
+  certificates, and do the "+ 30 days" arithmetic only after that, so it
+  cannot wrap;
+- require `ValidAfter < ValidBefore` and `ValidAfter <= now`;
+- require no critical options on any of them, including the embedded
+  day-key certificate (today's `sshsrv` rule);
+- client certificates: `ValidBefore <= ` the day key's `ValidBefore`;
+- host certificates: span at most 30 days plus the skew allowance.
+
+The verification lives in one shared function used by runner and client,
+with tests for each rule.
 
 What a stolen laptop yields:
 
@@ -253,7 +295,7 @@ What a stolen laptop yields:
 `SecureEnclaveStore.swift` creates an authenticated key with one of two
 flag sets: "presence required" is `[.userPresence, .privateKeyUsage]` and
 "current biometry" is `[.biometryCurrentSet, .privateKeyUsage]`. Per Apple's
-documentation as remembered (not yet re-read; check before building),
+documentation as remembered, and as Gemini's review also states (neither has been checked against Apple's pages; check before building),
 `.userPresence` accepts the login password when Touch ID is unavailable and
 `.biometryCurrentSet` does not.
 
@@ -312,8 +354,12 @@ is back to touch the sensor.
 
 One command that does what `ca init`, `keygen` and `ca sign-client` do today:
 uses the owner key from the agent (named by its fingerprint),
-creates the laptop's client key and tailcat key, makes the first day key,
-and signs the first client certificate. *My call:* `ca init`, `keygen`,
+creates the laptop's client key and tailcat key, signs pinned set version 1
+containing the client key, makes the first day key, and signs the first
+client certificate. That is two Touch ID prompts, once. Every file under
+`~/.config/allmyram` holding a secret is checked to be 0600 in a 0700
+directory, at `init` and whenever it is loaded (today's client only creates
+the directory 0700 and never refuses a looser one). *My call:* `ca init`, `keygen`,
 `ca sign-client` and `ca sign-host` are removed: their certificates carry no
 day key, so runners on the new scheme would reject them, and keeping a
 second way to mint certificates is a guardrail to get wrong.
@@ -322,48 +368,86 @@ second way to mint certificates is a guardrail to get wrong.
 
 1. On the laptop, `allmyram invite` starts a tailcat server on a fresh,
    throwaway key with no allowed-client list (the invite's pre-shared key is
-   what gates it) and prints its address: that is the invite. It waits for
-   one connection, for at most 15 minutes, then closes the listener whether
-   or not anyone joined. It never accepts a second connection.
-2. On the runner, `install.sh --name smaug --join <invite> …` installs as
-   today and then runs `allmyram join` as root. `join` makes the runner's
-   host key and its tailcat key (choosing the DERP region now rather than at
-   first start, so it knows its address) if they do not exist, and dials the
-   invite.
-3. Inside the session, the runner sends its name, its SSH host public key,
-   and its tailcat address. The laptop sends the owner public key, its own
-   SSH client public key (to pin) and tailcat node key, and its tailnet IP
-   for the egress self-check (what `--tailnet-peer` gives today). *My
-   call:* `invite` finds that IP on its own (the laptop's address in
-   Tailscale's 100.64.0.0/10 range) and takes `--tailnet-peer` to override
-   it; a `--tailnet-peer` given to the installer still wins on the runner.
-4. Both sides print the same fingerprint: a hash of the invite's server key,
-   the node key the runner dialed with, and every message exchanged in
-   step 3 (so it covers the runner's name, host key and address, the owner
-   public key and the laptop's client keys: everything either side will
-   trust afterwards). Any difference changes it. The laptop shows the
-   runner's name and asks the owner to approve. *My call:* hash the whole
-   transcript rather than a fixed list of keys, so a later message added to
-   the protocol is covered without anyone remembering to add it.
+   what gates it), serving only the join port (`ServedTCPPorts`), and
+   writing no key or address file to disk. It prints its address: that is
+   the invite. It waits for one connection, for at most 15 minutes, then
+   closes the listener whether or not anyone joined. It never accepts a
+   second connection. Once a connection arrives, the exchange in step 3
+   must finish within 30 seconds (separate from the time the owner takes to
+   approve), and every join message is read through a 64 KiB limit.
+2. On the runner, `install.sh --name smaug --join -` installs as today, with
+   the runner service stopped, and reads the invite from stdin, never from
+   the command line, where `ps` would show it to other local users during
+   the slow install steps. `--join` is never saved for reruns. `install.sh`
+   (as root) makes the host key as it does today, then runs `allmyram join`
+   **as `allmyram-runner`** (via `runuser`), passing the invite on stdin, so
+   no network-facing code runs as root and every file `join` writes is
+   already owned by the runner. `join` makes the runner's tailcat key in its
+   state directory (choosing the DERP region now rather than at first start,
+   so it knows its address) if it does not exist, and dials the invite with
+   a **fresh throwaway node key**, never the runner's permanent one, so the
+   relay cannot link the invite session to the runner's long-lived address.
+3. **The exchange, commit first.** The laptop opens with a commitment: a
+   hash of a fresh 256-bit nonce and its whole message. The runner then
+   sends its nonce and its message: its name, its SSH host public key, its
+   tailcat address, the throwaway node key it dialed with, and the owner key
+   fingerprint and pinned-set version it currently holds (none on a first
+   join), all signed by its host key to prove it holds that key. Only then
+   does the laptop reveal its nonce and message: the owner public key, the
+   current signed pinned set, its tailcat node key, and its tailnet IP for
+   the egress self-check (what `--tailnet-peer` gives today). The runner
+   checks the reveal against the commitment before showing anything.
+   Because the laptop is bound to its message before seeing the runner's,
+   and the runner sends before seeing the laptop's, someone who swapped the
+   invite in transit and sits between the two cannot search offline for
+   messages that make both screens match: they get one blind guess. The
+   laptop also checks that the throwaway node key in the runner's message
+   is the one tailcat reports for the connection, and that the runner's
+   name is a valid runner name.
+4. Both sides show the same fingerprint, computed over the invite's server
+   key and pre-shared key, the runner's throwaway node key, both nonces and
+   the complete exchange, each part length-prefixed under a fixed domain
+   tag (`"allmyram-join-sas-v1\x00"`) with the direction of each message, so
+   no two different exchanges can hash alike. It carries at least 40 bits
+   (for instance four words from a fixed list). The laptop shows the
+   runner's name and whether this is **a new runner** or **a replacement for
+   an existing one** (same name, different host key or address), and asks
+   the owner to approve.
 5. On approval, the laptop signs the host certificate with the day key
-   (making one first, with Touch ID, if none is valid) and sends it. The
-   runner's side writes `owner.pub`, the pinned client key, the host
-   certificate, the allowed list and the tailnet peer, then tells the
-   laptop it is done. Only then does the laptop write the runner's name,
-   address and SSH host public key into `client.json`. `install.sh` carries
-   on to start the runner.
+   (making one first, with Touch ID, if none is valid). If the runner holds
+   a pinned set under the same owner key with a version at least the
+   laptop's, and that set does not include the laptop's client key, the
+   laptop re-signs a set with its key added at a higher version than the
+   runner's (a Touch ID prompt), so rejoining after a fresh `init` with the
+   same owner key does not leave the laptop locked out. It sends the
+   certificate and the set. The runner's side validates every value it was
+   sent (parses each key, rejects certificates where a plain key belongs,
+   parses the tailnet IP), writes `owner.pub`, the pinned set (following
+   the version rule under "Removing and revoking"), the host certificate,
+   the allowed list and the tailnet peer into its state directory, then
+   tells the laptop it is done and waits for the laptop's acknowledgement
+   before exiting (calling tailcat's `Client.DrainTCP` with a short
+   timeout, so the last bytes are not lost when the process ends). Only then
+   does the laptop write the runner's name, address and SSH host public key
+   into `client.json`, under a lock file, rereading it first.
+   `install.sh` carries on to start the runner.
 6. Before approval, the only things written are the runner's own host and
    tailcat keys from step 2, which a retry reuses. On refusal or timeout,
    nothing else is written on either side, and both say so. If the session
    drops after approval, the runner may be configured while the laptop has
    no entry for it. The laptop then says the join did not finish, and the fix
-   is to run `invite` and `--join` again: a join replaces whatever an
-   earlier join wrote, so repeating one is always safe.
+   is to run `invite` and `--join` again: repeating a join is always safe.
 
-The invite pins the laptop's key, so the runner can only be talking to the
-laptop that printed it. The fingerprint protects against an invite that
-leaked: whoever uses it first is the one the laptop sees, and the real
-runner's screen would then show an error or a different code.
+The invite carries the laptop's key, so a runner given the genuine invite
+can only be talking to the laptop that printed it. The commitment and the
+fingerprint protect against an invite that leaked or was swapped: whoever
+uses it first is the one the laptop sees, and a person in the middle cannot
+make the two screens agree except by a one-in-2⁴⁰ guess.
+
+The runner's config values that a join supplies (`owner.pub`, pinned set,
+allowed list, tailnet peer) live in its state directory and are read by the
+runner in Go; none of them is spliced into `runner.json` by shell, as
+`install.sh` does today with `--tailnet-peer` and `--allowed`.
 
 The protocol messages are defined in a package of their own (say
 `internal/join`), with the CLI and the future UI as two drivers. "Wait for a
@@ -375,7 +459,17 @@ deadline), so it shares the existing log redaction. "Not changing the
 transport" means not replacing tailcat; adding to the package is fine.
 tailcat v0.7.0 documents an empty `AllowedClients` as allowing every
 client, leaving the address's pre-shared key as the gate, which is what the
-invite needs.
+invite needs. A future UI showing pending joins still makes one such
+single-connection, time-limited server per invite; it never keeps one open
+listener for several joins, which would make an invite reusable.
+
+*My call:* the laptop's tailnet IP is found from Tailscale's own interface
+(`tailscale ip -4` when available, otherwise the address on the
+Tailscale interface: `tailscale0` on Linux, a `utun` interface with a /32
+in 100.64.0.0/10 on macOS, never `100.100.100.100`), since 100.64.0.0/10
+is also used by carriers, VMs and other VPNs. With no candidate or more
+than one, `invite` stops and asks for `--tailnet-peer`. It prints the IP it
+chose.
 
 The invite may also be shown as a QR code, for a joining device with a
 camera such as a future iOS client. The QR code is exactly as secret as the
@@ -387,14 +481,19 @@ text. Not built until such a device exists.
   fewer than 10 days left on its host certificate, it signs a new 30-day one
   with the day key and sends it over the same SSH session (a new SSH exec
   command). No extra prompt: the day key is already unlocked for the day's
-  client certificate. The runner checks the certificate chains to
-  `owner.pub` and certifies its own key and name, saves it, and uses it for
-  new connections without restarting.
-- **After expiry.** `allmyram renew <runner>` connects trusting the host
-  key pinned in `client.json` at join (the certificate's key must match it)
-  instead of the expired certificate, then pushes a new certificate. Only
-  `renew` accepts an expired host certificate; every other command keeps
-  refusing one.
+  client certificate. The runner applies every host-certificate rule the
+  client does, and in addition requires the signing day key to be valid
+  **now** and the new certificate to end later than the one it has, so a
+  stolen day key cannot swap in a certificate that expires in a second.
+  It saves it and uses it for new connections without restarting. If an
+  automatic renewal fails, the client logs a warning and carries on with
+  the connection; the current certificate still has days left.
+- **After expiry.** `allmyram renew <runner>` connects with every normal
+  host-certificate check except the expiry ones (the day key's and the
+  certificate's end dates): the chain to `owner.pub`, the host certificate
+  type, the runner's name, the host key pinned in `client.json`, no critical
+  options. It then pushes a new certificate. Only `renew` relaxes expiry;
+  every other command keeps refusing an expired certificate.
 - *My call:* the host certificate has one home, the runner's state
   directory, for joins and renewals alike, because `/etc/allmyram` is not
   writable by the runner. One location means no rule is needed for which of
@@ -432,6 +531,11 @@ text. Not built until such a device exists.
   release. So two changes made at once (a `pin` racing a `revoke`) each
   build on the other's result, and a later version can never quietly
   restore a key an earlier one removed.
+- **No lockout by mistake.** An empty pinned set is refused by both the
+  laptop and the runner. `revoke` refuses to unpin the laptop's own active
+  client key. Replacing that key is one operation, `rotate-client-key`,
+  which runs the safe order on its own: make the new key, pin it, wait for
+  every runner to acknowledge, then revoke the old one (see below).
 - `allmyram revoke <key>` and `allmyram pin <key>` sign a new set and push
   it to every runner in `client.json` over SSH, reporting which ones they
   could not reach. After that, every connection the laptop makes to a
@@ -439,8 +543,9 @@ text. Not built until such a device exists.
   runner that was offline gets it the next time the laptop reaches it.
   Until then that runner still admits the old key, and `revoke` says so by
   name.
-- With one client, the case this serves is a client key copied away: make a
-  new client key, pin it, then revoke the old one. The laptop keeps the old
+- With one client, the case this serves is a client key copied away:
+  `rotate-client-key` makes a new client key, pins it, then revokes the old
+  one. The laptop keeps the old
   key and can still renew its certificate until every runner has
   acknowledged the set that pins the new key; only then is the old key
   revoked and deleted, so an offline runner never ends up trusting a key
@@ -479,15 +584,15 @@ which all have a pinned host key.
 
 ## Left to the builder
 
-- The wire format of the join messages.
-- The fingerprint's exact form (length, digits or words), as long as both
-  screens show it whole and it is computed over everything step 4 of
-  "Joining a runner" lists: the invite's server key, the runner's dialing
-  key and the complete, ordered exchange.
+- The wire format of the join messages, within the rules above
+  (commitment first, length-prefixed, domain-tagged, size-limited).
+- The fingerprint's exact form (words or characters), as long as both
+  screens show it whole, it carries at least 40 bits, and it is computed
+  over everything step 4 of "Joining a runner" lists.
 - Names and flags of the new commands, beyond those used above.
 - How `install.sh` and the macOS `allmyram install` hand the invite to
   `allmyram join` and pick up what it wrote.
 - Where exactly the pinned keys and the host certificate live under the
   runner's state directory, and how the runner reloads them.
-- The format of an owner-signed pin change, the day-key principal, and the
-  extension name that carries a day key's certificate.
+- The day-key principal and the extension name that carries a day key's
+  certificate.
