@@ -60,11 +60,20 @@ plus what our jobs are using, minus the owner's reserve. Memory the owner's
 own programs and services use never counts.
 
 - **Linux:** `MemAvailable` from `/proc/meminfo`, plus 50% of the ZFS cache
-  (`size` in `/proc/spl/kstat/zfs/arcstats`) where there is one, plus our
-  job cgroups' `memory.current`, minus the owner's reserve. The 50% is
-  runner config. Gavin: giving away the whole cache costs the owner disk
-  speed; 50% is a starting point to adjust once smaug's numbers show how it
-  behaves.
+  that can shrink, plus our jobs' memory that `MemAvailable` left out,
+  minus the owner's reserve, and never more than `MemTotal` minus the
+  reserve.
+  - *The ZFS cache:* ZFS never shrinks its cache below its floor, so only
+    `size − c_min` (both in `/proc/spl/kstat/zfs/arcstats`) can be given
+    up. The 50% is runner config. Gavin: giving away the whole cache costs
+    the owner disk speed; 50% is a starting point to adjust once smaug's
+    numbers show how it behaves.
+  - *Our jobs:* `MemAvailable` already counts reclaimable page cache,
+    including the cache our jobs fill, so adding the jobs' whole
+    `memory.current` would count that cache twice and let admission
+    overcommit. Add only what can't be reclaimed: `anon`, `shmem`,
+    `kernel` and `sock` from `memory.stat`, read once from the parent
+    cgroup that holds every job cgroup (the kernel sums it).
 - **Mac:** to be defined together with admission on a Mac (see "Left open").
   The memory parts are available as sysctls (below).
 - **Admission starts from the same number.** A runner admits a job when
@@ -86,12 +95,20 @@ one OTLP metrics message whose gauges share a timestamp, so the design's
 - host memory pressure, hoardable memory, and host CPU use;
 - **hoardable GiB-minutes and idle core-minutes** since the last heartbeat:
   each sample times the time since the previous one, summed;
-- the runner's and warden's own memory (Go's `runtime/metrics`). The
-  shipper runs inside the runner process, so the runner's figure includes
-  it;
-- the shipper's state: bytes buffered in RAM, bytes spilled to disk, and the
-  age of the oldest unconfirmed record;
-- on a Mac: the VM's host footprint, and whether the VM is running;
+- the runner's own memory as the OS sees it (RSS on Linux,
+  `ri_phys_footprint` on a Mac), not Go's `runtime/metrics` total, which
+  counts memory Go has mapped but already handed back. The shipper runs
+  inside the runner process, so this includes it;
+- on Linux, the warden's memory: `memory.current` of its systemd service's
+  cgroup, read by the runner directly, with no call to the warden. On a
+  Mac the warden is inside the VM and the VM's footprint covers it;
+- the shipper's state: bytes buffered in RAM, bytes spilled to disk, the
+  age of the oldest unconfirmed record, and records dropped at the spill
+  cap;
+- on a Mac: whether the VM is running, its host footprint, and its
+  overhead: the footprint minus the memory of the jobs inside it. The raw
+  footprint includes the jobs, so on its own it would make a 6 GiB job look
+  like allmyram's own cost;
 - the runs in progress: each run's current memory and CPU time, as gauges
   labeled with its run ID.
 
@@ -146,10 +163,14 @@ runner currently ignores. `Status` gains two fields, read by
 - `memory.current`, for used GiB-minutes;
 - `usage_usec` from `cpu.stat`, for core-minutes.
 
-The runner keeps the latest values from each poll, and reads them one last
-time before the cgroup is removed. The warden gains a few file reads and no
-new operation. On a Mac the warden runs inside the VM, and the runner
-already reaches it there for `Status`, so per-job numbers work the same way.
+The runner keeps the latest values from each poll. A run that exits keeps
+the values from its last poll. A cancelled or timed-out run ends through the
+warden's `Stop`, which removes the cgroup straight after the pod
+(`internal/warden/server.go`, `doStop`), so `StopResponse` gains the same
+fields, read between removing the pod and removing the cgroup. The warden
+gains a few file reads and no new operation. On a Mac the warden runs inside
+the VM, and the runner already reaches it there, so per-job numbers work the
+same way.
 
 The cgroup counts page cache, so a job that writes many files peaks higher
 than its processes alone would.
@@ -184,17 +205,24 @@ macOS build is `CGO_ENABLED=0`.
   experiment #17 read with the `footprint` command (791 MB idle, 2865 MB
   during a 2 GiB job and still 2865 MB 60 s after it). That the two report
   the same number is likely but untested; check it when building. It is
-  the most direct measure of what allmyram costs a Mac.
+  what the Mac pays for the VM and everything in it; the heartbeat also
+  reports it net of the jobs inside.
 
 `host_statistics` and `proc_pid_rusage` are not in `x/sys/unix`. We call
 them through `github.com/ebitengine/purego`, which loads libSystem functions
 without cgo (Gavin approved it). gopsutil v4.26.10 makes both calls the same
 way (`internal/common/common_darwin.go`) and is the reference; we don't
 depend on gopsutil, which doesn't expose the footprint and is a large
-cross-platform package for two calls.
+cross-platform package for two calls. `host_statistics` takes the port from
+`mach_host_self()`, and each call to that hands out a new port right, so the
+runner gets it once and keeps it; calling it every heartbeat would leak a
+right every 30 seconds.
 
 The runner must find **its own** VM's process, never match by name, because
-the owner may run other Virtualization.framework VMs (see "Left open").
+the owner may run other Virtualization.framework VMs. Its parent PID doesn't
+help: launchd starts Virtualization's XPC services, so on this Mac both
+running `com.apple.Virtualization.VirtualMachine` processes have parent PID
+1 (see "Left open").
 
 ## Shipping
 
@@ -204,19 +232,32 @@ up, and touch disk only when it falls behind.
 
 - **Job output** is already on disk: containerd writes each job's CRI log
   file whether we ship it or not. The shipper keeps a read position in that
-  file and advances it as the sink confirms, saving it in the run's record
-  so a restarted runner resumes there. On a good network it stays just
-  behind the newest line, which is still in the page cache.
+  file and advances it as the sink confirms. On a good network it stays
+  just behind the newest line, which is still in the page cache. The
+  shipper keeps the positions in its own state file, written every few
+  seconds and when a run ends, not in the run's record, which the runner
+  fsyncs on every change under the run's lock. A restarted runner resumes
+  from the last saved position and resends a few lines at most. A log file
+  that has gone means that run's output is skipped and its position
+  dropped.
 - **Metrics and the runner's own logs** share one bounded RAM buffer.
   - *RAM mode:* records append to the buffer and go to the sink in batches;
     a record leaves the buffer when the sink confirms it.
   - *Spill:* when the buffer passes a threshold (*my call:* 1 MiB, or a
     record unconfirmed 30 seconds after it was first sent, which on a LAN
-    means the link is badly behind), the buffer is written to a file, and
-    every new record goes to that file too, so records stay in order.
-  - *Drain:* the shipper sends from the file in bounded batches. When the
-    file is fully confirmed it is deleted and the shipper returns to RAM
+    means the link is badly behind), the buffer is written to a spill file,
+    and every new record goes to the spill too, so records stay in order.
+  - *Two spill files:* new records go to one while the shipper drains the
+    other. When the draining file is fully confirmed it is deleted and the
+    two swap. With one file, a steady trickle of heartbeats onto its end
+    could keep the drain from ever reaching the end and deleting it.
+  - *Drain:* when both spill files are empty, the shipper returns to RAM
     mode.
+  - *Cap:* the spill files together hold at most 64 MiB (*my call*, runner
+    config). Past that the oldest records are dropped and counted, and the
+    count goes in the next heartbeat. A sink that is gone for days costs the
+    owner 64 MiB of disk, never more. Job output needs no cap: it is
+    containerd's file, kept as long as the run's logs are.
 - The sink's confirmations drive the spill: a growing buffer is the signal
   that the link can't keep up. They are not there to prevent loss; a crash
   loses what is in RAM (see the principle above).
@@ -225,12 +266,67 @@ up, and touch disk only when it falls behind.
   need no aggregation pipeline, and building the messages directly keeps
   memory flat.
 
+### On the wire
+
+OTLP over HTTP, as the [OTLP specification](https://opentelemetry.io/docs/specs/otlp/)
+(1.11.1) defines it, over tailcat:
+
+- **h2c:** HTTP/2 without TLS, since tailcat already encrypts. The OTLP
+  specification allows HTTP/2. Go's standard library has it
+  (`Protocols.SetUnencryptedHTTP2`, Go 1.24 and later), and every Go binary
+  using `net/http` already contains the HTTP/2 code, so it costs no binary
+  size. One connection carries logs and metrics side by side, so a
+  heartbeat never waits behind a large log batch, and `SendPingTimeout`
+  notices a dead tailcat path, which is a reason to spill. The sink caps
+  its per-connection buffers through `http.HTTP2Config`
+  (`MaxReceiveBufferPerConnection` and friends).
+- **Binary protobuf bodies** (`application/x-protobuf`). Job output makes
+  logs most of the volume, and OTLP's JSON encoding wraps every line in
+  repeated field names and escapes control characters (a terminal colour
+  code becomes six bytes). Protobuf keeps the wire small whatever a job
+  prints.
+- **One endpoint per kind,** as OTLP defines them: `/v1/logs` and
+  `/v1/metrics`. An OTLP request carries one kind only. Job output is logs,
+  with the run ID as an attribute. The shipper's buffer holds tagged
+  records and each batch takes one kind; order between logs and metrics
+  doesn't matter, since every record carries its own timestamp.
+- **Confirmation is the `200`.** The sink replies only after it has
+  appended the batch. 429, 502, 503 and 504 mean "later" (honouring
+  `Retry-After`); any other error means the batch is malformed or too big,
+  and the shipper logs it and drops it.
+- **Authentication is tailcat's, not SSH's.** Shipping bounded telemetry is
+  nowhere near running code, and tailcat (the pre-shared key in the sink's
+  address, the server's key, the client's node key) is already mutual
+  WireGuard authentication, so there is no TLS and no SSH certificate on
+  this path. Runners reach only the sink address in their owner-signed
+  record. The sink accepts a request only when its peer's node key
+  (`Server.PeerEnv`'s `TAILCAT_PEER_KEY`) is in its current runner list.
+  That check is in the handler, not only in tailcat, for two reasons:
+  tailcat can add an allowed key at run time but not remove one, so
+  dropping a runner would otherwise need a restart; and a tailcat server
+  with no allowed keys yet admits every client, so a sink with an empty
+  runner list must refuse everyone itself.
+
 ## The sink
 
 `allmyram sink --dir <path>` is a mode of the same binary. It accepts what
-runners ship and appends it to time-rotated files of OTLP JSON lines in that
-directory, as the design describes. It does nothing else. It is always on,
-on a machine such as smaug.
+runners ship, converts each batch from protobuf to OTLP's JSON encoding, and
+appends it as lines to time-rotated files in that directory: logs and
+metrics in separate files (`logs-*.jsonl`, `metrics-*.jsonl`), since they
+have different shapes and DuckDB queries one shape more simply than a mix.
+Batches are small and bounded, so the conversion costs the sink CPU, not
+memory. It does nothing else. It is always on, on a machine such as smaug.
+
+- **Bounded requests:** the sink reads at most a fixed size per batch
+  (*my call:* 4 MiB) and answers larger ones with `413`, as OTLP
+  specifies.
+- **Bounded disk:** files older than the retention period (the design's
+  "30 days, say") are deleted, and so are the oldest files once the
+  directory passes a size budget (`--max-bytes`), so an unattended sink
+  can't fill its machine's disk.
+- **OTLP's JSON** differs from Go's standard protobuf JSON: enums are
+  integers and trace and span IDs are hex, not base64. Tests check the
+  sink's output against the OTLP specification's rules.
 
 ### Joining the hoard
 
@@ -240,22 +336,38 @@ branch confirmed none of this conflicts with what's built, and has it noted
 for after that work. The sink needs:
 
 1. **A sink kind in `invite` and `join`.** It gets a host certificate with
-   its name, as a runner does, marked as a sink. A sink never runs jobs and
-   a runner never accepts telemetry.
-2. **An owner-signed "where the sink is" record** (the sink's tailcat address
-   and host key), pushed from the laptop to each runner over SSH and stored
-   in the runner's state directory, beside the host certificate and
-   revocations, whose trust files are all owner-signed. Root-owned
-   `/etc/allmyram/trust.json` is untouched. The trust sync in
+   its name, as a runner does, carrying its role. The role check is
+   mandatory and exclusive on both sides: a sink's certificate never passes
+   as a runner's, nor a runner's as a sink's. Today `CheckHostCert` checks
+   the name and the pinned host key, so a mix-up would need the same key
+   pinned in both roles, but an explicit role is cheap and removes the
+   question.
+2. **The sink runs `sshsrv` for the laptop,** like a runner, and nobody
+   else uses it. Over it the laptop renews the sink's 30-day host
+   certificate (automatically, as for runners, or with `allmyram renew`),
+   syncs revocations, and pushes the runner list (below). Without renewal
+   the sink's certificate would lapse on day 30.
+3. **An owner-signed "where the sink is" record:** a version number and the
+   sink's tailcat address, or no address to mean "no sink": stop shipping
+   and delete the spill files. Runners need nothing else, since tailcat
+   authenticates the sink. The laptop signs it once when the sink joins,
+   moves or is retired (one Touch ID prompt), keeps it, and hands it to each
+   runner when it connects and at the runner's join, with no further
+   prompts. A runner keeps only a higher version than the one it has, in
+   its state directory beside the host certificate and revocations.
+   Root-owned `/etc/allmyram/trust.json` is untouched. The trust sync in
    `internal/sshsrv/trust.go` carries only revocations today, so this needs
    a new signed statement with its own domain tag in
-   `internal/trust/signed.go`, a command or message to deliver it, and a
-   file and loader for it on the runner.
-3. **The sink learns which runners to accept:** their tailcat node keys and
-   host keys, which the laptop already holds for every runner it joined (a
-   runner's address embeds its permanent node key). The sink checks a
-   runner's host key against the owner chain.
-4. **Runners dial out to the sink.** It is the first connection a runner
+   `internal/trust/signed.go`, a way to deliver it, and a file and loader
+   for it on the runner.
+4. **The runner list on the sink:** each runner's name and tailcat node key,
+   which the laptop already holds for every runner it joined (a runner's
+   address embeds its permanent node key). The laptop pushes the whole list
+   over the sink's `sshsrv` whenever it changes: a runner joins or is
+   removed. The sink applies it at once: new keys go to
+   `AddAllowedClient`, and removed ones fail the handler's check on their
+   next request.
+5. **Runners dial out to the sink.** It is the first connection a runner
    makes to another member. It doesn't widen the runner's inbound allow
    list, which only a join can change.
 
@@ -277,11 +389,10 @@ for after that work. The sink needs:
 - **Hoardable memory on a Mac,** decided together with Mac admission: which
   of the page counts (free, speculative, file-backed) count, and whether
   compressed or swapped memory changes the answer.
-- **Finding our VM's process** among others on the Mac: by parent PID from
-  the `limactl` the runner started, or from a record Lima keeps. Not yet
-  checked. Plan 2 owns this.
+- **Finding our VM's process** among others on the Mac. Parent PID doesn't
+  work (launchd is the parent). Something Lima records, or the process's
+  open files or arguments naming our instance, may. Not yet checked. Plan
+  2 owns this.
 - **Per-job memory pressure** (`memory.pressure` in the job's cgroup): cheap
   to add to `Status` if it turns out to be useful.
 - **Splitting host CPU** into the owner's share and ours.
-- **The sink's protocol on the wire:** OTLP over HTTP or gRPC, on a tailcat
-  connection, and how the sink confirms receipt.
