@@ -387,6 +387,13 @@ func networkError(err error) bool {
 
 const handshakeTimeout = 30 * time.Second
 
+// gitKeepaliveTimeout replaces the usual keepalive timeout on git's
+// connection. A keepalive reply queues behind up to a channel window (2 MiB)
+// of pack data, which takes longer than 15s below about 140 KB/s, so the usual
+// timeout would kill a healthy push over a slow relay. Nothing reconnects
+// git's connection, so a short timeout only turns a hang into a failure.
+const gitKeepaliveTimeout = 5 * time.Minute
+
 // connect dials the runner and completes the SSH handshake. The runner must
 // present a host certificate from the owner's CA naming it as the config
 // does. onReply is called for each answered keepalive.
@@ -1089,6 +1096,7 @@ func GitSSH(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(err)
 	}
+	c.keepaliveTimeout = gitKeepaliveTimeout
 	if os.Getenv(VerboseEnv) == "1" {
 		c.LogTailcat(stderr)
 	}
