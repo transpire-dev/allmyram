@@ -1,0 +1,14 @@
+# Formats /var's disk when it holds no filesystem, so a blank disk gives a
+# fresh /var (tmpfiles.d fills it in). systemd-makefs leaves a disk that
+# already has a filesystem alone; it is what fstab's x-systemd.makefs runs.
+[Unit]
+Description=Format the /var disk when it is blank
+DefaultDependencies=no
+BindsTo=dev-vdb.device
+After=dev-vdb.device
+Before=var.mount
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/systemd/systemd-makefs xfs /dev/vdb

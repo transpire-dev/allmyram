@@ -1499,3 +1499,36 @@ a run's staged workspace onto the VM's own disk
 it at Stop. Its unit gains `CAP_CHOWN`, `CAP_FOWNER` and `CAP_DAC_OVERRIDE`
 in the VM only. The share keeps `staging/`, `logs/` and `pods/`; it has no
 `workspaces/`.
+
+## 22. An immutable VM OS under Lima
+
+The Mac runner's VM is Debian 13 provisioned at first boot by `install.sh
+--vm`, from an image that Lima's template fetches unpinned. Gavin
+(2026-11-24): make the VM an image we build, a digest-pinned Fedora bootc
+base plus our bits, read-only root, with `/var` on its own disk that the
+runner can throw away after an unclean stop. This asks whether that works
+under Lima. The stack inside (containerd, gVisor, SELinux enforcing, a
+composefs root) is #15's, so the questions are Lima's side.
+
+### Predictions
+
+Written before running. Lima 2.3.0, `vmType: vz`, arm64, 4 CPUs, 8 GiB.
+The image: `quay.io/fedora/fedora-bootc:45` by digest, plus cloud-init,
+containerd, gVisor, `deploy/linux`'s units and egress files and the
+`allmyram` binaries, built in a throwaway Fedora VM by osbuild's
+`image-builder` as a raw disk. Lima boots that file only; `/var` is a
+second Lima disk the image formats when blank.
+
+| Question | Expected |
+|---|---|
+| 1. Boots under Lima vz: guest agent, warden socket forwarded, share mounted and writable, SELinux enforcing | yes, after one or two fixes: cloud-init's user home and the guest agent's install prefix on a fresh `/var`, and an SELinux label on the blank disk's root |
+| 2. A gVisor job with forced egress (`spike/lima_egress_check.py`'s probe) | passes as in #18; the image's own `allmyram proxy` replaces the spike's proxy |
+| 3. Blank `/var` disk: services come up; first-boot time | yes; first boot 15–25 s (mkfs, cloud-init's per-instance work, tmpfiles) |
+| 4. Hard-kill mid-job, recreate the `/var` disk, boot | root intact (read-only, nothing written to it); the next job works after pulling its image again |
+| 5a. Warm start until a gVisor pod has exited (#17: 5.8–7.1 s) | similar, 6–9 s |
+| 5b. Start with a blank `/var` until the pod has exited (image pulled again) | 20–30 s |
+| 5c. Fresh instance (create, then start) until the pod has exited | 25–40 s (Lima copies the raw image, then 5b) |
+| 5d. Idle footprint at 8 GiB (#18: about 700 MB) | about the same, 650–750 MB |
+| 5e. Image size | raw about 10 GiB apparent, 2–3 GiB used; zstd about 1 GiB |
+| 6a. Build time | 5–10 min the first time (base pull, dnf, image-builder), 2–4 min cached |
+| 6b. Reproducible from the pinned base | no: `dnf install` takes the day's packages, so the same Containerfile gives a different image later; byte-identical even on the same day is unlikely |

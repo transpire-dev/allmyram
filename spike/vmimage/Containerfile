@@ -1,0 +1,67 @@
+# The Mac runner's Lima VM as an immutable image, for experiment 22: Fedora
+# bootc (composefs root, read-only) plus what deploy/linux/install.sh --vm
+# installs, baked in. /var is a separate disk (see var.mount) that the
+# runner can throw away; everything here lives in /usr or /etc, so nothing
+# the image needs is lost with it. Built by spike/vmimage/build.sh, which
+# stages this directory's siblings, deploy/linux/, gVisor's tarball and the
+# linux/arm64 binaries into the build context.
+#
+# Fedora 45, quay.io/fedora/fedora-bootc:45 as of 2026-11-24 (the manifest
+# list; its linux/arm64 manifest is
+# sha256:44a2bbcd559f277e7580e25c2b056b5406d3ed6d9f265d5044b30b9286d38251).
+FROM quay.io/fedora/fedora-bootc@sha256:d440aea898005f376bbf0bbe06c216abdba68dcdb6dfa5cb0fa246cd03fa8d8a
+
+# cloud-init: Lima speaks only cloud-init (its cidata disk); without it there
+# is no user, no guest agent, no mounts and no ready signal. openssh-server
+# and nftables are in the base already. Lima's boot scripts install rsync
+# when it is missing, which fails on a read-only root, so it is here.
+# cri-tools is for the spike's checks.
+RUN dnf -y install --setopt=install_weak_deps=False \
+      cloud-init containerd containernetworking-plugins cri-tools rsync && \
+    dnf clean all && rm -rf /var/cache/* /var/log/* /var/lib/dnf /run/dnf /run/cloud-init
+
+# Users with fixed ids, so warden.json and containerd's config can name them
+# at build time. sysusers.d creates them again on a boot whose /etc lacks
+# them; running it here puts them in the image's /etc.
+COPY sysusers.conf /usr/lib/sysusers.d/allmyram.conf
+RUN systemd-sysusers
+
+# gVisor, checked against install.sh's pinned sha512 by build.sh, where
+# install.sh puts it. /usr/local is a plain directory of the read-only /usr in
+# this base (not a link to /var/usrlocal, as on Bazzite), so what is installed
+# there is part of the image. runsc finds gvisor-bin/ next to itself.
+COPY gvisor.tar.zstd /tmp/gvisor.tar.zstd
+RUN mkdir /tmp/gvisor && tar --zstd -xf /tmp/gvisor.tar.zstd -C /tmp/gvisor && \
+    install -m 0755 /tmp/gvisor/runsc /tmp/gvisor/containerd-shim-runsc-v1 /usr/local/bin/ && \
+    cp -r /tmp/gvisor/gvisor-bin /usr/local/bin/gvisor-bin && chmod -R go-w /usr/local/bin/gvisor-bin && \
+    rm -rf /tmp/gvisor /tmp/gvisor.tar.zstd && /usr/local/bin/runsc --version | head -1
+
+COPY allmyram allmyram-warden /usr/local/bin/
+
+# containerd 2.x: install.sh's containerd-cri-1.7.toml in config version 3.
+COPY containerd.toml /etc/containerd/config.toml
+RUN containerd -c /etc/containerd/config.toml config dump >/dev/null
+
+# deploy/linux's units, egress rules and CNI network, with install.sh --vm's
+# changes: the warden's VM drop-in and the proxy's @SHARE@.
+COPY deploy-linux/05-allmyram-egress.conflist /etc/cni/net.d/
+COPY deploy-linux/egress.nft /etc/allmyram/egress.nft
+COPY deploy-linux/allmyram.slice deploy-linux/allmyram-egress.service \
+     deploy-linux/allmyram-warden.service deploy-linux/allmyram-proxy.service \
+     /usr/lib/systemd/system/
+COPY warden-vm.conf /usr/lib/systemd/system/allmyram-warden.service.d/vm.conf
+COPY warden.json /etc/allmyram/warden.json
+RUN sed -i 's|@SHARE@|/var/lib/allmyram/share|' /usr/lib/systemd/system/allmyram-proxy.service && \
+    systemctl enable containerd allmyram-egress allmyram-warden allmyram-proxy
+
+# Every /var path the units need, made at each boot, so a blank /var works.
+COPY tmpfiles.conf /usr/lib/tmpfiles.d/allmyram.conf
+
+# /var is Lima's additional disk, formatted when blank (see var.mount).
+COPY var.mount allmyram-var-makefs.service /etc/systemd/system/
+RUN systemctl enable var.mount
+
+# Lima's guest agent across a recreated /var (see the file).
+COPY lima-guestagent.conf /usr/lib/systemd/system/lima-guestagent.service.d/allmyram.conf
+
+RUN bootc container lint
