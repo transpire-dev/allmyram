@@ -184,10 +184,19 @@ fi
 # owners, the log ACL and containerd's socket gid stay valid. Run records
 # keep their old log paths, so logs of runs that ended before this can no
 # longer be read.
-if getent passwd allmyram-helper >/dev/null; then
+# Each step checks for itself, so a rerun finishes an interrupted rename.
+if getent passwd allmyram-helper >/dev/null || [[ -d $lib/helper ]]; then
   echo "== renaming allmyram-helper to allmyram-warden"
+  for db in passwd group; do
+    if getent "$db" allmyram-helper >/dev/null && getent "$db" allmyram-warden >/dev/null; then
+      die "$db has both allmyram-helper and allmyram-warden; remove allmyram-warden (dev-host.sh may have made it) and rerun"
+    fi
+  done
+  [[ -d $lib/helper && -e $lib/warden ]] && die "$lib/helper and $lib/warden both exist; remove $lib/warden and rerun"
   systemctl disable --quiet --now allmyram-runner allmyram-helper 2>/dev/null || true
-  usermod -l allmyram-warden -d "$lib/warden" allmyram-helper
+  if getent passwd allmyram-helper >/dev/null; then
+    usermod -l allmyram-warden -d "$lib/warden" allmyram-helper
+  fi
   if getent group allmyram-helper >/dev/null; then
     groupmod -n allmyram-warden allmyram-helper
   fi
