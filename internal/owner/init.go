@@ -1,0 +1,230 @@
+package owner
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/google/renameio/v2"
+	"golang.org/x/crypto/ssh"
+
+	"allmyram/internal/filelock"
+	"allmyram/internal/laptopdir"
+	"allmyram/internal/transport"
+	"allmyram/internal/trust"
+)
+
+// InitOptions says how to set up the laptop.
+type InitOptions struct {
+	// ConfigPath is client.json; the laptop's other files go beside it.
+	ConfigPath string
+	// AgentSocket is the ssh-agent that holds the owner key. Empty means
+	// $SSH_AUTH_SOCK.
+	AgentSocket string
+	// OwnerFingerprint picks the owner key in the agent (SHA256:...).
+	OwnerFingerprint string
+	// NewOwner replaces an existing owner: the runners and revocations of the
+	// old owner are dropped and the client key is replaced.
+	NewOwner bool
+}
+
+// InitResult reports what Init set up.
+type InitResult struct {
+	OwnerFingerprint     string
+	ClientKeyFingerprint string
+	// DroppedRunners are the runners removed from client.json by NewOwner.
+	DroppedRunners []string
+}
+
+// Init sets the laptop up from an owner key held in an ssh-agent. The agent is
+// asked for exactly two signatures, an approval of the new client key and the
+// first day key, and both are made before any file is changed, so a refused
+// prompt leaves the laptop as it was. client.json is written last.
+func Init(ctx context.Context, opts InitOptions) (InitResult, error) {
+	socket := opts.AgentSocket
+	if socket == "" {
+		socket = os.Getenv("SSH_AUTH_SOCK")
+	}
+	if socket == "" {
+		return InitResult{}, errors.New("no ssh-agent for the owner key: pass its socket or set SSH_AUTH_SOCK")
+	}
+	ownerPub, err := findAgentKey(socket, opts.OwnerFingerprint)
+	if err != nil {
+		return InitResult{}, err
+	}
+	if err := trust.CheckOwnerKeyType(ownerPub); err != nil {
+		return InitResult{}, err
+	}
+
+	dir, err := ensureDir(opts.ConfigPath)
+	if err != nil {
+		return InitResult{}, err
+	}
+	l := &Laptop{Dir: dir, Now: time.Now}
+	unlock, err := filelock.Lock(dir.File(laptopdir.DayKeyLock))
+	if err != nil {
+		return InitResult{}, err
+	}
+	defer unlock()
+
+	ownerPubPath := dir.File(laptopdir.OwnerPubFile)
+	if _, err := os.Stat(ownerPubPath); err == nil && !opts.NewOwner {
+		return InitResult{}, fmt.Errorf("%s exists: this laptop already has an owner; use --new-owner to replace it, which drops all runners", ownerPubPath)
+	} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return InitResult{}, err
+	}
+	old, err := dir.ReadConfig()
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return InitResult{}, err
+	}
+
+	clientPub, clientPEM, err := newClientKey()
+	if err != nil {
+		return InitResult{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return InitResult{}, err
+	}
+	o, err := trust.ConnectOwner(socket, ownerPub)
+	if err != nil {
+		return InitResult{}, err
+	}
+	approval, err := trust.SignApproval(o.Signer(), clientPub)
+	o.Close()
+	if err != nil {
+		return InitResult{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return InitResult{}, err
+	}
+	now := time.Now()
+	day, dayPEM, err := newDayKey(socket, ownerPub, now)
+	if err != nil {
+		return InitResult{}, err
+	}
+	clientCert, err := day.SignClient(clientPub, approval, now)
+	if err != nil {
+		return InitResult{}, err
+	}
+
+	// Both signatures are in hand; now change the laptop.
+	if err := renameio.WriteFile(ownerPubPath, ssh.MarshalAuthorizedKey(ownerPub), 0o600); err != nil {
+		return InitResult{}, err
+	}
+	if err := renameio.WriteFile(dir.File(laptopdir.ClientKeyFile), clientPEM, 0o600); err != nil {
+		return InitResult{}, err
+	}
+	if err := renameio.WriteFile(dir.File(laptopdir.ApprovalFile), approval.Marshal(), 0o600); err != nil {
+		return InitResult{}, err
+	}
+	if err := l.saveDayKey(day, dayPEM); err != nil {
+		return InitResult{}, err
+	}
+	tailcatPath := laptopdir.DefaultsBeside(opts.ConfigPath)(old.TailcatKey, laptopdir.TailcatKeyFile)
+	if _, err := transport.ClientPublicKey(tailcatPath); err != nil {
+		return InitResult{}, err
+	}
+	if err := renameio.WriteFile(dir.File(laptopdir.ClientCertFile), ssh.MarshalAuthorizedKey(clientCert), 0o600); err != nil {
+		return InitResult{}, err
+	}
+
+	res := InitResult{
+		OwnerFingerprint:     ssh.FingerprintSHA256(ownerPub),
+		ClientKeyFingerprint: ssh.FingerprintSHA256(clientPub),
+	}
+	if opts.NewOwner {
+		for name := range old.Runners {
+			res.DroppedRunners = append(res.DroppedRunners, name)
+		}
+		slices.Sort(res.DroppedRunners)
+		if err := removeRevocations(dir); err != nil {
+			return InitResult{}, err
+		}
+	}
+	err = dir.UpdateConfig(func(c *laptopdir.Config) error {
+		// The files above are at their default names; keep only the tailcat
+		// path, which Init did not move.
+		*c = laptopdir.Config{
+			Runners:          map[string]laptopdir.RunnerEntry{},
+			OwnerAgentSocket: socket,
+			TailcatKey:       old.TailcatKey,
+		}
+		return nil
+	})
+	if err != nil {
+		return InitResult{}, err
+	}
+	return res, nil
+}
+
+// findAgentKey returns the key in the agent with the given fingerprint. The
+// error for a miss lists what the agent offers.
+func findAgentKey(socket, fingerprint string) (ssh.PublicKey, error) {
+	keys, err := trust.AgentKeys(socket)
+	if err != nil {
+		return nil, err
+	}
+	var offered []string
+	for _, k := range keys {
+		fp := ssh.FingerprintSHA256(k)
+		if fp == fingerprint {
+			return k, nil
+		}
+		offered = append(offered, fmt.Sprintf("%s (%s)", fp, k.Type()))
+	}
+	if len(offered) == 0 {
+		return nil, fmt.Errorf("the ssh-agent at %s holds no keys", socket)
+	}
+	return nil, fmt.Errorf("the ssh-agent at %s has no key %s; it offers:\n  %s", socket, fingerprint, strings.Join(offered, "\n  "))
+}
+
+// ensureDir opens the laptop directory for configPath, creating it 0700.
+func ensureDir(configPath string) (laptopdir.Dir, error) {
+	d, err := laptopdir.Open(configPath)
+	if errors.Is(err, fs.ErrNotExist) {
+		if err := os.MkdirAll(filepath.Dir(configPath), 0o700); err != nil {
+			return laptopdir.Dir{}, err
+		}
+		d, err = laptopdir.Open(configPath)
+	}
+	return d, err
+}
+
+func newClientKey() (ssh.PublicKey, []byte, error) {
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, nil, err
+	}
+	signer, err := ssh.NewSignerFromKey(priv)
+	if err != nil {
+		return nil, nil, err
+	}
+	block, err := ssh.MarshalPrivateKey(priv, "allmyram client")
+	if err != nil {
+		return nil, nil, err
+	}
+	return signer.PublicKey(), pem.EncodeToMemory(block), nil
+}
+
+// removeRevocations deletes the old owner's revocations, which the new owner
+// could not verify.
+func removeRevocations(dir laptopdir.Dir) error {
+	unlock, err := filelock.Lock(dir.File(laptopdir.RevocationsLock))
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if err := os.Remove(dir.File(laptopdir.RevocationsFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
+}

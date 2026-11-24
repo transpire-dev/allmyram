@@ -72,22 +72,29 @@ func (l *Laptop) makeDayKey(ownerPub ssh.PublicKey, now time.Time) (trust.DayKey
 	if err != nil {
 		return trust.DayKey{}, err
 	}
+	day, keyPEM, err := newDayKey(socket, ownerPub, now)
+	if err != nil {
+		return trust.DayKey{}, err
+	}
+	return day, l.saveDayKey(day, keyPEM)
+}
+
+// newDayKey has the owner key in the agent at socket certify a new day key.
+func newDayKey(socket string, ownerPub ssh.PublicKey, now time.Time) (trust.DayKey, []byte, error) {
 	o, err := trust.ConnectOwner(socket, ownerPub)
 	if err != nil {
-		return trust.DayKey{}, err
+		return trust.DayKey{}, nil, err
 	}
 	defer o.Close()
-	day, keyPEM, err := trust.NewDayKey(o.Signer(), now)
-	if err != nil {
-		return trust.DayKey{}, err
-	}
+	return trust.NewDayKey(o.Signer(), now)
+}
+
+// saveDayKey writes the day key's files.
+func (l *Laptop) saveDayKey(day trust.DayKey, keyPEM []byte) error {
 	// A crash between the two writes leaves a certificate for another key,
 	// which loadDayKey reports.
 	if err := renameio.WriteFile(l.Dir.File(laptopdir.DayCertFile), ssh.MarshalAuthorizedKey(day.Cert), 0o600); err != nil {
-		return trust.DayKey{}, err
+		return err
 	}
-	if err := renameio.WriteFile(l.Dir.File(laptopdir.DayKeyFile), keyPEM, 0o600); err != nil {
-		return trust.DayKey{}, err
-	}
-	return day, nil
+	return renameio.WriteFile(l.Dir.File(laptopdir.DayKeyFile), keyPEM, 0o600)
 }

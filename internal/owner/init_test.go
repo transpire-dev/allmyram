@@ -1,0 +1,189 @@
+package owner
+
+import (
+	"crypto/rand"
+	"crypto/rsa"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+
+	"allmyram/internal/laptopdir"
+	"allmyram/internal/trust"
+	"allmyram/internal/trust/trusttest"
+)
+
+// initFixture is an agent holding a P-256 owner key and a config path in a
+// fresh laptop directory.
+func initFixture(t *testing.T) (opts InitOptions, agent *trusttest.Agent, ownerPub ssh.PublicKey) {
+	t.Helper()
+	agent = trusttest.StartAgent(t)
+	ownerPub = agent.AddP256Owner(t)
+	dir := filepath.Join(t.TempDir(), "allmyram")
+	opts = InitOptions{
+		ConfigPath:       filepath.Join(dir, "client.json"),
+		AgentSocket:      agent.Socket,
+		OwnerFingerprint: ssh.FingerprintSHA256(ownerPub),
+	}
+	return opts, agent, ownerPub
+}
+
+func mode(t *testing.T, path string) os.FileMode {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("missing %s: %v", path, err)
+	}
+	return info.Mode().Perm()
+}
+
+func TestInitFromAgent(t *testing.T) {
+	opts, agent, ownerPub := initFixture(t)
+	res, err := Init(ctx, opts)
+	must(t, err)
+	wantSigns(t, agent, 2)
+
+	dir := filepath.Dir(opts.ConfigPath)
+	if got := mode(t, dir); got != 0o700 {
+		t.Errorf("directory mode %04o, want 0700", got)
+	}
+	for _, name := range []string{
+		laptopdir.OwnerPubFile, laptopdir.ClientKeyFile, laptopdir.ClientCertFile, laptopdir.ApprovalFile,
+		laptopdir.DayKeyFile, laptopdir.DayCertFile, laptopdir.TailcatKeyFile, "client.json",
+	} {
+		if got := mode(t, filepath.Join(dir, name)); got != 0o600 {
+			t.Errorf("%s mode %04o, want 0600", name, got)
+		}
+	}
+	if res.OwnerFingerprint != ssh.FingerprintSHA256(ownerPub) {
+		t.Errorf("OwnerFingerprint = %q", res.OwnerFingerprint)
+	}
+
+	l, err := Open(opts.ConfigPath)
+	must(t, err)
+	cfg, err := l.Dir.ReadConfig()
+	must(t, err)
+	if cfg.Runners == nil || len(cfg.Runners) != 0 || cfg.OwnerAgentSocket != agent.Socket {
+		t.Errorf("config = %+v", cfg)
+	}
+	got, err := l.Dir.OwnerPub()
+	must(t, err)
+	if string(got.Marshal()) != string(ownerPub.Marshal()) {
+		t.Error("owner.pub is not the owner key")
+	}
+	cert := clientCert(t, l)
+	if res.ClientKeyFingerprint != ssh.FingerprintSHA256(cert.Key) {
+		t.Errorf("ClientKeyFingerprint = %q, want %q", res.ClientKeyFingerprint, ssh.FingerprintSHA256(cert.Key))
+	}
+	if _, err := trust.CheckClientCert(ownerPub, cert, time.Now(), nil); err != nil {
+		t.Errorf("client certificate: %v", err)
+	}
+	if _, err := l.CurrentDayKey(); err != nil {
+		t.Errorf("day key: %v", err)
+	}
+	// Day to day use signs nothing more.
+	must(t, l.EnsureClientCert(ctx, true))
+	wantSigns(t, agent, 2)
+}
+
+func TestInitRefusesExistingOwner(t *testing.T) {
+	opts, agent, _ := initFixture(t)
+	_, err := Init(ctx, opts)
+	must(t, err)
+	_, err = Init(ctx, opts)
+	if err == nil || !strings.Contains(err.Error(), "owner.pub") {
+		t.Fatalf("err = %v, want a refusal naming owner.pub", err)
+	}
+	wantSigns(t, agent, 2)
+}
+
+func TestInitNewOwnerResets(t *testing.T) {
+	opts, _, _ := initFixture(t)
+	first, err := Init(ctx, opts)
+	must(t, err)
+	l, err := Open(opts.ConfigPath)
+	must(t, err)
+	must(t, l.Dir.UpdateConfig(func(c *laptopdir.Config) error {
+		c.Runners = map[string]laptopdir.RunnerEntry{"b": {Address: "x"}, "a": {Address: "y"}}
+		return nil
+	}))
+	revPath := l.Dir.File(laptopdir.RevocationsFile)
+	must(t, os.WriteFile(revPath, nil, 0o600))
+
+	agent2 := trusttest.StartAgent(t)
+	newPub := agent2.AddEd25519Owner(t)
+	opts.AgentSocket = agent2.Socket
+	opts.OwnerFingerprint = ssh.FingerprintSHA256(newPub)
+	opts.NewOwner = true
+	second, err := Init(ctx, opts)
+	must(t, err)
+	wantSigns(t, agent2, 2)
+
+	if !slices.Equal(second.DroppedRunners, []string{"a", "b"}) {
+		t.Errorf("DroppedRunners = %v", second.DroppedRunners)
+	}
+	if second.ClientKeyFingerprint == first.ClientKeyFingerprint {
+		t.Error("client key was kept")
+	}
+	if _, err := os.Stat(revPath); !os.IsNotExist(err) {
+		t.Errorf("revocations file remains: %v", err)
+	}
+	cfg, err := l.Dir.ReadConfig()
+	must(t, err)
+	if len(cfg.Runners) != 0 || cfg.OwnerAgentSocket != agent2.Socket {
+		t.Errorf("config = %+v", cfg)
+	}
+	if _, err := trust.CheckClientCert(newPub, clientCert(t, l), time.Now(), nil); err != nil {
+		t.Errorf("client certificate under the new owner: %v", err)
+	}
+}
+
+func TestInitUnknownFingerprint(t *testing.T) {
+	opts, agent, ownerPub := initFixture(t)
+	opts.OwnerFingerprint = "SHA256:nope"
+	_, err := Init(ctx, opts)
+	if err == nil || !strings.Contains(err.Error(), ssh.FingerprintSHA256(ownerPub)) {
+		t.Fatalf("err = %v, want it to list %s", err, ssh.FingerprintSHA256(ownerPub))
+	}
+	wantSigns(t, agent, 0)
+	if _, err := os.Stat(filepath.Join(filepath.Dir(opts.ConfigPath), laptopdir.OwnerPubFile)); !os.IsNotExist(err) {
+		t.Errorf("owner.pub written after a refusal: %v", err)
+	}
+}
+
+func TestInitRejectsRSAOwner(t *testing.T) {
+	opts, agent, _ := initFixture(t)
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	must(t, err)
+	rsaPub := agent.AddKey(t, rsaKey)
+	opts.OwnerFingerprint = ssh.FingerprintSHA256(rsaPub)
+	if _, err := Init(ctx, opts); err == nil {
+		t.Fatal("RSA owner key accepted")
+	}
+	wantSigns(t, agent, 0)
+}
+
+func TestInitKeepsTailcatIdentity(t *testing.T) {
+	opts, _, _ := initFixture(t)
+	dir := filepath.Dir(opts.ConfigPath)
+	must(t, os.Mkdir(dir, 0o700))
+	// Make an identity the way an earlier install would have.
+	first, _, _ := initFixture(t)
+	_, err := Init(ctx, first)
+	must(t, err)
+	want, err := os.ReadFile(filepath.Join(filepath.Dir(first.ConfigPath), laptopdir.TailcatKeyFile))
+	must(t, err)
+	must(t, os.WriteFile(filepath.Join(dir, laptopdir.TailcatKeyFile), want, 0o600))
+
+	_, err = Init(ctx, opts)
+	must(t, err)
+	got, err := os.ReadFile(filepath.Join(dir, laptopdir.TailcatKeyFile))
+	must(t, err)
+	if string(got) != string(want) {
+		t.Error("tailcat.json was replaced")
+	}
+}
