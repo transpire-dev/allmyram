@@ -130,20 +130,24 @@ func buildBinDir(t *testing.T) string {
 	return dir
 }
 
-func TestStartStopRebuild(t *testing.T) {
+// integrationConfig is a Config for a real VM in its own short temp Lima
+// home, whose instance is stopped and deleted when the test ends (unless
+// KEEPVM is set). The VM is not created yet.
+func integrationConfig(t *testing.T) Config {
+	t.Helper()
 	cfg := testConfig(t)
 	cfg.Limactl = limactlPath()
 	cfg.BinDir = buildBinDir(t)
 	if err := os.MkdirAll(cfg.ShareDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	v := mustNew(t, cfg)
-	ctx := context.Background()
 	t.Cleanup(func() {
 		if os.Getenv("KEEPVM") != "" {
 			t.Logf("KEEP home %s", cfg.Home)
 			return
 		}
+		ctx := context.Background()
+		v := mustNew(t, cfg)
 		state, err := v.State(ctx)
 		if err != nil {
 			t.Logf("cleanup: %v", err)
@@ -153,6 +157,13 @@ func TestStartStopRebuild(t *testing.T) {
 			t.Errorf("cleanup: %v", err)
 		}
 	})
+	return cfg
+}
+
+func TestStartStopRebuild(t *testing.T) {
+	cfg := integrationConfig(t)
+	v := mustNew(t, cfg)
+	ctx := context.Background()
 
 	assertState := func(want State) {
 		t.Helper()
