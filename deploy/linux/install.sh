@@ -396,11 +396,11 @@ if [[ $join == yes ]]; then
   # changed anything (the host certificate is the first thing a join saves).
   was_ready=no
   [[ -f $etc/trust.json && -f $state_cert ]] && was_ready=yes
-  cert_before=$(cksum < "$state_cert" 2>/dev/null || true)
+  cert_before=$(cksum 2>/dev/null < "$state_cert" || true)
   systemctl stop allmyram-runner 2>/dev/null || true
   join_failed() {
     local cert_now
-    cert_now=$(cksum < "$state_cert" 2>/dev/null || true)
+    cert_now=$(cksum 2>/dev/null < "$state_cert" || true)
     if [[ $was_ready == yes && $cert_now == "$cert_before" ]]; then
       systemctl start allmyram-runner || true
       die "$1; nothing changed, so the runner was started again with its previous trust. Run allmyram invite on the laptop for a new invite and rerun with --join"
