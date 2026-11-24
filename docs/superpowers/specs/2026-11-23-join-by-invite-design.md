@@ -423,10 +423,13 @@ second way to mint certificates is a guardrail to get wrong.
    saying plainly if that key appears in the runner's record of keys it has
    had unpinned (runners keep that record and send it in step 3, so
    restoring an old laptop backup cannot quietly bring back a revoked key).
-   Only on a yes does it sign a new set (a Touch ID prompt) built from the
-   **runner's** verified current set plus this one key, at a higher version
-   than the runner's, so every other revocation the runner holds stays in
-   force. This keeps rejoining after a fresh `init` with the same owner key
+   Only on a yes does it sign a new set (a Touch ID prompt), under the
+   pinned-set lock, containing only the keys that **both** the runner's
+   verified set and the laptop's own set pin, plus this one key, at a
+   version higher than either. So a revocation held on either side stays in
+   force, and a key either side had unpinned (by its record of unpinned
+   keys) is never added back except as the one key the owner just approved
+   by fingerprint. This keeps rejoining after a fresh `init` with the same owner key
    from leaving the laptop locked out.
    **The finish is serialized with pin changes.** From here until the
    runner acknowledges, the laptop holds the pinned-set lock: it rereads the
