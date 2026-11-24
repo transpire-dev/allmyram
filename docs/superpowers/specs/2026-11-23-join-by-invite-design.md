@@ -21,7 +21,7 @@ screens, and an approval, with security kept as it is today or better.
 ## Goals
 
 - A new runner joins with `allmyram invite` on the laptop, one install
-  command with `--join` on the runner (invite pasted on stdin), and the owner's approval
+  command with `--join` on the runner (invite pasted at a prompt), and the owner's approval
   after comparing a short fingerprint on both screens (Gavin: "have me
   manually allow it after presenting it and doing fingerprinting live").
 - Nothing is copied by hand except the invite. No host keys, certificates,
@@ -206,6 +206,15 @@ come back as values, not printed text. The tracker UI or a native app then
 calls the same functions. Whether the caller is at a terminal (for early
 day-key renewal) is an input to the library, decided by the front end.
 
+**A read-only status operation** (Gavin: wanted "for debugging sanity"),
+`allmyram info` on the CLI (*my call* for the name: `status` already
+prints a run's state). It never asks the agent to sign, so it never
+prompts. It reports whether the owner key is offered by the agent, how
+long the day key and client certificate have left (or that they have
+expired), the runners in `client.json` with each one's host-certificate
+expiry as last seen on connecting, and how many revocations the laptop
+holds.
+
 *My call, left to the builder to refine:* one package for the owner's side
 (laptop: day key, invite, revoke, rotate-client-key, renew) and one for the runner's side
 of the join, beside the existing `internal/client` and `internal/runner`.
@@ -359,6 +368,11 @@ new one, prompting for Touch ID. New day keys may also be issued early
   agents running overnight.
 - Commands without a terminal (agents, scripts) never renew early; they
   prompt only once the day key has expired.
+- The decision is made once, when a command starts, not at each
+  connection. `allmyram run` reaches the runner first through `git push`,
+  whose `allmyram git-ssh` child has pipes rather than a terminal; deciding
+  per connection would skip renewal there and then prompt halfway through
+  the same `run`.
 
 So a prompt the owner did not expect comes at most once a day; an early
 renewal is one they were present for. *My call:* 8 hours, a constant like
@@ -400,11 +414,15 @@ second way to mint certificates is a guardrail to get wrong.
    second connection. Once a connection arrives, the exchange in step 3
    must finish within 30 seconds (separate from the time the owner takes to
    approve), and every join message is read through a 64 KiB limit.
-2. On the runner, `install.sh --name smaug --join -` installs as today, with
-   the runner service stopped, and reads the invite from stdin, never from
-   the command line, where `ps` would show it to other local users during
-   the slow install steps. `--join` is never saved for reruns. `install.sh`
-   (as root) makes the host key as it does today, then runs `allmyram join`
+2. On the runner, `install.sh --name smaug --join` installs as today, with
+   the runner service stopped. `--join` is a plain flag. Before any slow
+   install step, `install.sh` reads the invite: it prompts `Invite:` on the
+   terminal when there is one, and otherwise reads one line from stdin. The
+   invite is never on the command line, where `ps` would show it to other
+   local users and shell history would keep it. It then checks the invite's
+   form at once (a local `allmyram` check, no network), so a bad paste fails
+   before packages are installed. `--join` is never saved for reruns.
+   `install.sh` (as root) makes the host key as it does today, then runs `allmyram join`
    **as `allmyram-runner`** (via `runuser`), passing the invite on stdin, so
    no network-facing code runs as root. `join` makes the runner's tailcat key in its
    state directory (choosing the DERP region now rather than at first start,
@@ -418,9 +436,12 @@ second way to mint certificates is a guardrail to get wrong.
    currently trusts and the revocations it holds under that key (neither on
    a first join), all signed by its host key to prove it holds that key.
    Only then does the laptop reveal its nonce and message: the owner public
-   key, its revocations, its tailcat node key, and its tailnet IP for
-   the egress self-check (what `--tailnet-peer` gives today). The runner
-   checks the reveal against the commitment before showing anything.
+   key, its revocations, its tailcat node key, the invite signing key's
+   public half, and its tailnet IP for the egress self-check (what
+   `--tailnet-peer` gives today). The runner checks the reveal against the
+   commitment, and checks that the invite signing key matches the invite it
+   was given, before showing anything; a mismatch means the invite was
+   changed in transit, and `join` stops.
    Because the laptop is bound to its message before seeing the runner's,
    and the runner sends before seeing the laptop's, someone who swapped the
    invite in transit and sits between the two cannot search offline for
@@ -428,8 +449,9 @@ second way to mint certificates is a guardrail to get wrong.
    laptop also checks that the throwaway node key in the runner's message
    is the one tailcat reports for the connection, and that the runner's
    name is a valid runner name.
-4. Both sides show the same fingerprint, computed over the invite's server
-   key and pre-shared key, the runner's throwaway node key, both nonces and
+4. Both sides show the same fingerprint, computed over the whole invite
+   (server key, pre-shared key and invite signing key), the runner's
+   throwaway node key, both nonces and
    the complete exchange, each part length-prefixed under a fixed domain
    tag (`"allmyram-join-sas-v1\x00"`) with the direction of each message, so
    no two different exchanges can hash alike. It carries at least 40 bits
@@ -459,10 +481,12 @@ second way to mint certificates is a guardrail to get wrong.
    (`owner.pub`, the allowed node keys, the tailnet peer). The laptop sends
    them as a **trust bundle signed with the invite signing key**, bound to
    this runner's name and host key; `join` passes the bundle unchanged on
-   stdout to `install.sh`. `install.sh`, as root, verifies the signature
-   against the invite it read on stdin itself (never trusting anything the
-   runner process says about which key to use), then validates every value
-   and writes them into root-owned `/etc/allmyram`. A process running as
+   stdout to `install.sh`. `install.sh`, as root, hands the bundle and the
+   invite it read itself to a local `allmyram` subcommand (no network; shell
+   cannot check an ed25519 signature), never trusting anything the runner
+   process says about which key to use. That subcommand verifies the
+   signature, validates every value and writes them into root-owned
+   `/etc/allmyram`. A process running as
    `allmyram-runner` cannot forge the bundle, because it never sees the
    invite signing key's private half. It then tells
    the laptop it is done and waits for the laptop's acknowledgement before
@@ -599,9 +623,11 @@ text. Not built until such a device exists.
   connection. If the laptop learns that its own active key is revoked (say
   after `~/.config/allmyram` was restored from a backup), it says so and
   points to `rotate-client-key`. No rejoin is needed.
-- *My call:* revocations are read through a size limit wherever they are
-  sent, like every join message. A hoard that ever came near it would run
-  `init` with a new owner key and rejoin, which starts a new set.
+- **At most 256 revocations** under one owner key, enforced whenever a
+  revocation is added or merged, so a stored set always fits well inside the
+  size limit every message is read through. `revoke` at the cap is refused
+  and says to run `init` with a new owner key and rejoin, which starts a new
+  set.
 - With one client, the case this serves is a client key copied away:
   `rotate-client-key`. A stolen laptop needs no action, since its access
   lapses with its day key; revoking from another machine would need the
