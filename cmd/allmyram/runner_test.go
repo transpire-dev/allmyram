@@ -15,6 +15,7 @@ import (
 	"tailscale.com/types/key"
 
 	"allmyram/internal/runner"
+	"allmyram/internal/skew"
 )
 
 func TestLoadHostKey(t *testing.T) {
@@ -100,5 +101,22 @@ func TestParseNodeKeys(t *testing.T) {
 	}
 	if _, err := parseNodeKeys([]string{"nodekey:zz"}); err == nil {
 		t.Error("garbage accepted")
+	}
+}
+
+// The runner's clock check asks the server runner.json names, or none when
+// it says "off", and reads the kernel where it can.
+func TestNewRunnerClock(t *testing.T) {
+	for setting, want := range map[string]string{"": skew.DefaultNTPServer, "off": "", "time.example.org": "time.example.org"} {
+		c := newRunnerClock(runner.Config{NTPServer: setting})
+		if c.Server != want {
+			t.Errorf("ntp_server %q: Server = %q, want %q", setting, c.Server, want)
+		}
+		if c.Query == nil || c.Now == nil {
+			t.Errorf("ntp_server %q: Query or Now unset", setting)
+		}
+		if (c.KernelSynced == nil) != (skew.KernelSynced == nil) {
+			t.Errorf("ntp_server %q: kernel check not passed on", setting)
+		}
 	}
 }

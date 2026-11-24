@@ -20,6 +20,7 @@ import (
 	"allmyram/internal/join"
 	"allmyram/internal/laptopdir"
 	"allmyram/internal/owner"
+	"allmyram/internal/skew"
 )
 
 // openLaptop opens the laptop whose client config is configPath, or the
@@ -225,6 +226,14 @@ func printInfo(w io.Writer, info owner.Info, now time.Time) {
 		}
 	}
 	fmt.Fprintf(tw, "revocations:\t%d\n", info.Revocations)
+	switch {
+	case info.NTPOff:
+		fmt.Fprintf(tw, "laptop clock:\tnot measured (client.json's ntp_server is off)\n")
+	case info.LaptopClock.Kind == skew.Unknown:
+		fmt.Fprintf(tw, "laptop clock:\tnot measured (no disagreement seen)\n")
+	default:
+		fmt.Fprintf(tw, "laptop clock:\t%s at %s\n", info.LaptopClock, info.LaptopClock.At.Local().Format("2006-01-02 15:04 MST"))
+	}
 	tw.Flush()
 }
 

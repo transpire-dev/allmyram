@@ -81,7 +81,7 @@ func clientOptions(configPath string, atTerminal bool, stderr io.Writer) (client
 		return day.SignHost(hostKey, name, trust.RoleRunner, laptop.Now())
 	}
 	refresh := func(ctx context.Context) error { return laptop.EnsureClientCert(ctx, atTerminal) }
-	return client.Options{SignHost: signHost, Warn: stderr, Dial: laptop.Dial, Refresh: refresh}, nil
+	return client.Options{SignHost: signHost, Warn: stderr, Dial: laptop.Dial, Refresh: refresh, LaptopOffset: laptop.ClockOffset}, nil
 }
 
 func runClientKey(args []string, stdout, stderr io.Writer) int {

@@ -14,6 +14,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"allmyram/internal/laptopdir"
+	"allmyram/internal/skew"
 	"allmyram/internal/trust"
 )
 
@@ -46,6 +47,11 @@ type Info struct {
 	Runners []RunnerInfo
 	// Revocations is how many revocations the laptop holds.
 	Revocations int
+	// LaptopClock is the laptop's last measurement of its own clock, taken
+	// when it last disagreed with a runner; Unknown when there is none.
+	// NTPOff says client.json turns the measurement off.
+	LaptopClock skew.Offset
+	NTPOff      bool
 }
 
 // Info reports the laptop's state. It reads files and asks the agent only
@@ -102,6 +108,8 @@ func (l *Laptop) Info(ctx context.Context) (Info, error) {
 		info.Runners = append(info.Runners, RunnerInfo{Name: name, HostCertExpires: expiries[name]})
 	}
 	slices.SortFunc(info.Runners, func(a, b RunnerInfo) int { return strings.Compare(a.Name, b.Name) })
+	info.NTPOff = skew.NTPServer(cfg.NTPServer) == ""
+	info.LaptopClock, _ = skew.ReadLaptopOffset(l.Dir.File(laptopdir.ClockOffsetFile))
 	return info, nil
 }
 

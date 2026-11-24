@@ -238,9 +238,13 @@ func TestRefusedJoinWritesNothing(t *testing.T) {
 func TestJoinComparesClocksByTheLaptopsClock(t *testing.T) {
 	l, agent := newJoinLaptop(t, -time.Hour)
 	l.Now = func() time.Time { return time.Now().Add(-7 * time.Minute) }
+	l.NTPQuery = func(string) (time.Duration, error) { return -7 * time.Minute, nil }
 	run := runJoin(t, l, newRunner(t, "smaug"), joinOpts{})
 	if !errors.Is(run.laptopErr, join.ErrClockSkew) || !errors.Is(run.runnerErr, join.ErrLaptopRefusedClock) {
 		t.Fatalf("join: laptop %v, runner %v; want both to stop on the clocks", run.laptopErr, run.runnerErr)
+	}
+	if !strings.Contains(run.laptopErr.Error(), "set the clock right on this laptop") {
+		t.Errorf("laptop error %q does not name this laptop's clock, which NTP finds slow", run.laptopErr)
 	}
 	if rs := runners(t, l); len(rs) != 0 {
 		t.Errorf("runners = %+v after a refusal", rs)

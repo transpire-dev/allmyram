@@ -90,6 +90,12 @@ type Config struct {
 	// MaxWorkspaceEntries (max_workspace_entries) caps a snapshot's files,
 	// directories and symlinks. Default 500000.
 	MaxWorkspaceEntries int
+	// NTPServer (ntp_server) is the NTP server the runner asks about its own
+	// clock when the kernel does not keep it in sync, or a client's
+	// certificate is refused in a way that looks like clock trouble: "" for
+	// skew.DefaultNTPServer (pool.ntp.org, from the NTP Pool project), "off"
+	// to never ask.
+	NTPServer string
 }
 
 const (
@@ -115,6 +121,7 @@ type configFile struct {
 	MaxPushBytes        int64  `json:"max_push_bytes"`
 	MaxWorkspaceBytes   int64  `json:"max_workspace_bytes"`
 	MaxWorkspaceEntries int    `json:"max_workspace_entries"`
+	NTPServer           string `json:"ntp_server"`
 }
 
 // LoadConfig reads the runner's JSON config, fills in defaults and refuses
@@ -136,7 +143,7 @@ func LoadConfig(path string) (Config, error) {
 	cfg := Config{
 		Name: f.Name, StateDir: f.StateDir, RepoDir: f.RepoDir, StagingRoot: f.StagingRoot, WorkspaceRoot: f.WorkspaceRoot,
 		WardenSocket: f.WardenSocket, ProxyListen: f.ProxyListen,
-		TrustFile: f.TrustFile, HostKey: f.HostKey,
+		TrustFile: f.TrustFile, HostKey: f.HostKey, NTPServer: f.NTPServer,
 		DefaultTimeLimit: defaultTimeLimit,
 		MaxPushBytes:     f.MaxPushBytes, MaxWorkspaceBytes: f.MaxWorkspaceBytes, MaxWorkspaceEntries: f.MaxWorkspaceEntries,
 	}

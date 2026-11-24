@@ -17,26 +17,35 @@ const WarnBeyond = time.Minute
 
 const bannerPrefix = "allmyram-time "
 
-// Banner is the SSH banner a runner sends: its time in Unix seconds.
-func Banner(now time.Time) string {
-	return bannerPrefix + strconv.FormatInt(now.Unix(), 10) + "\n"
+// Banner is the SSH banner a runner sends: its time in Unix seconds and its
+// own clock's offset from true time, as far as it knows it.
+func Banner(now time.Time, off Offset) string {
+	return bannerPrefix + strconv.FormatInt(now.Unix(), 10) + " offset " + off.bannerField() + "\n"
 }
 
-// ParseBanner reads the time from a banner Banner made.
-func ParseBanner(b string) (time.Time, bool) {
+// ParseBanner reads the time and offset from a banner Banner made.
+func ParseBanner(b string) (time.Time, Offset, bool) {
 	rest, ok := strings.CutPrefix(b, bannerPrefix)
 	if !ok {
-		return time.Time{}, false
+		return time.Time{}, Offset{}, false
 	}
 	rest, ok = strings.CutSuffix(rest, "\n")
 	if !ok {
-		return time.Time{}, false
+		return time.Time{}, Offset{}, false
 	}
-	secs, err := strconv.ParseInt(rest, 10, 64)
+	fields := strings.Split(rest, " ")
+	if len(fields) != 3 || fields[1] != "offset" {
+		return time.Time{}, Offset{}, false
+	}
+	secs, err := strconv.ParseInt(fields[0], 10, 64)
 	if err != nil || secs < 0 {
-		return time.Time{}, false
+		return time.Time{}, Offset{}, false
 	}
-	return time.Unix(secs, 0), true
+	off, ok := parseBannerField(fields[2])
+	if !ok {
+		return time.Time{}, Offset{}, false
+	}
+	return time.Unix(secs, 0), off, true
 }
 
 // Gap is how far the peer's clock, stated at peer in whole seconds, is ahead

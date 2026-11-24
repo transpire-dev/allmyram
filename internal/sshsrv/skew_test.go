@@ -3,6 +3,7 @@ package sshsrv
 import (
 	"net"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -48,9 +49,24 @@ func TestBannerStatesTheRunnersTime(t *testing.T) {
 	if err == nil {
 		t.Fatal("connection accepted")
 	}
-	got, ok := skew.ParseBanner(banner)
+	got, off, ok := skew.ParseBanner(banner)
 	if !ok || !got.Equal(at) {
 		t.Errorf("banner %q, want the runner's time %v", banner, at)
+	}
+	if off.Kind != skew.Unknown {
+		t.Errorf("banner %q states an offset with no ClockOffset set", banner)
+	}
+}
+
+// The banner carries what the runner knows of its own clock.
+func TestBannerStatesTheRunnersOffset(t *testing.T) {
+	r := newRigConfig(t, func(c *Config) {
+		c.ClockOffset = func() skew.Offset { return skew.Offset{Kind: skew.Measured, Fast: 7 * time.Minute} }
+	}, nil)
+	auth, _ := r.client()
+	banner, _ := r.dialForBanner(auth)
+	if _, off, ok := skew.ParseBanner(banner); !ok || off.Kind != skew.Measured || off.Fast != 7*time.Minute {
+		t.Errorf("banner %q, want the offset 7m fast", banner)
 	}
 }
 
@@ -68,7 +84,8 @@ func TestSkewLookingRefusalLogged(t *testing.T) {
 		{"day key expired long ago", now.Add(trust.DayKeyLifetime + 3*time.Hour), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := newRig(t)
+			var disagreements atomic.Int32
+			r := newRigConfig(t, func(c *Config) { c.OnSkewedRefusal = func() { disagreements.Add(1) } }, nil)
 			auth, _ := r.clientCert(r.day, now, nil, nil)
 			r.clock.Set(tc.runner)
 			if _, err := r.dialForBanner(auth); err == nil {
@@ -77,6 +94,13 @@ func TestSkewLookingRefusalLogged(t *testing.T) {
 			log := r.log.String()
 			if got := strings.Contains(log, "clock"); got != tc.skewed {
 				t.Errorf("log mentions clocks: %v, want %v; log:\n%s", got, tc.skewed, log)
+			}
+			want := int32(0)
+			if tc.skewed {
+				want = 1
+			}
+			if got := disagreements.Load(); got != want {
+				t.Errorf("OnSkewedRefusal called %d times, want %d", got, want)
 			}
 			if tc.skewed && (!strings.Contains(log, "runner_time=") || !strings.Contains(log, "valid_after=") || !strings.Contains(log, "valid_before=")) {
 				t.Errorf("log does not give the runner's time and the certificate's: %s", log)

@@ -3,6 +3,7 @@ module allmyram
 go 1.27.1
 
 require (
+	github.com/beevik/ntp v1.6.0
 	github.com/google/renameio/v2 v2.0.2
 	github.com/tailscale/tailcat v0.7.0
 	golang.org/x/crypto v0.59.0

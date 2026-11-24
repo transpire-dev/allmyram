@@ -10,6 +10,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"allmyram/internal/laptopdir"
+	"allmyram/internal/skew"
 	"allmyram/internal/trust"
 	"allmyram/internal/trust/trusttest"
 )
@@ -129,5 +130,66 @@ func TestInfoWithoutAgent(t *testing.T) {
 	}
 	if info.OwnerFingerprint == "" || info.ClientKeyFingerprint == "" || !info.ApprovalOK || info.DayKeyExpires.IsZero() {
 		t.Errorf("Info = %+v; the rest should be filled without the agent", info)
+	}
+}
+
+// countingNTP is a Laptop.NTPQuery answering fast, counting the queries.
+func countingNTP(fast time.Duration, n *int) skew.QueryFunc {
+	return func(string) (time.Duration, error) { *n++; return fast, nil }
+}
+
+// The laptop measures its clock at most once an hour, and Info shows the
+// last measurement without measuring.
+func TestClockOffsetCachedAndShown(t *testing.T) {
+	l, _ := newLaptop(t, 10*time.Hour)
+	queries := 0
+	l.NTPQuery = countingNTP(-7*time.Minute, &queries)
+	info, err := l.Info(ctx)
+	must(t, err)
+	if info.LaptopClock.Kind != skew.Unknown || info.NTPOff || queries != 0 {
+		t.Errorf("before any disagreement: LaptopClock %+v, NTPOff %v, %d queries", info.LaptopClock, info.NTPOff, queries)
+	}
+	for range 2 {
+		if got := l.ClockOffset(); got.Kind != skew.Measured || got.Fast != -7*time.Minute {
+			t.Errorf("ClockOffset = %+v, want measured 7m slow", got)
+		}
+	}
+	if queries != 1 {
+		t.Errorf("%d queries within the hour, want 1", queries)
+	}
+	info, err = l.Info(ctx)
+	must(t, err)
+	if info.LaptopClock.Kind != skew.Measured || info.LaptopClock.Fast != -7*time.Minute || !info.LaptopClock.At.Equal(time.Unix(now.Unix(), 0)) || queries != 1 {
+		t.Errorf("after a measurement: LaptopClock %+v after %d queries", info.LaptopClock, queries)
+	}
+	at := l.Now()
+	l.Now = func() time.Time { return at.Add(time.Hour) }
+	l.ClockOffset()
+	if queries != 2 {
+		t.Errorf("%d queries an hour later, want 2", queries)
+	}
+}
+
+// client.json's ntp_server picks the server, and "off" stops the queries.
+func TestClockOffsetSetting(t *testing.T) {
+	l, _ := newLaptop(t, 10*time.Hour)
+	var asked []string
+	l.NTPQuery = func(server string) (time.Duration, error) { asked = append(asked, server); return 0, nil }
+	l.ClockOffset()
+	must(t, l.Dir.UpdateConfig(func(c *laptopdir.Config) error { c.NTPServer = "time.example.org"; return nil }))
+	l.Now = func() time.Time { return now.Add(time.Hour) }
+	l.ClockOffset()
+	if !slices.Equal(asked, []string{skew.DefaultNTPServer, "time.example.org"}) {
+		t.Errorf("asked %q", asked)
+	}
+	must(t, l.Dir.UpdateConfig(func(c *laptopdir.Config) error { c.NTPServer = "off"; return nil }))
+	l.Now = func() time.Time { return now.Add(2 * time.Hour) }
+	if got := l.ClockOffset(); got.Kind != skew.Unknown || len(asked) != 2 {
+		t.Errorf("with NTP off: %+v, asked %q", got, asked)
+	}
+	info, err := l.Info(ctx)
+	must(t, err)
+	if !info.NTPOff {
+		t.Error("Info does not say NTP is off")
 	}
 }

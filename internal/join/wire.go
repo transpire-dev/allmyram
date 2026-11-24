@@ -127,13 +127,18 @@ type runnerHelloBody struct {
 	Time int64 `json:"time"`
 }
 
-// clockSkewError is ErrClockSkew with the gap: the runner's time minus the
-// laptop's.
-type clockSkewError struct{ gap time.Duration }
+// clockSkewError is ErrClockSkew explained: what skew.Explain says of the
+// gap, and whose clock to set right.
+type clockSkewError struct{ what, fixOn string }
+
+func newClockSkewError(gap time.Duration, laptopOff skew.Offset) clockSkewError {
+	what, fixOn := skew.Explain("the runner", gap, skew.Offset{}, laptopOff)
+	return clockSkewError{what, fixOn}
+}
 
 func (e clockSkewError) Error() string {
-	return fmt.Sprintf("join: %s, more than the %v certificates allow; set the clock right on whichever machine is wrong, then join again; nothing was written",
-		skew.Describe("the runner", e.gap), trust.Skew)
+	return fmt.Sprintf("join: %s, more than the %v certificates allow; set the clock right on %s, then join again; nothing was written",
+		e.what, trust.Skew, e.fixOn)
 }
 
 func (e clockSkewError) Is(target error) bool { return target == ErrClockSkew }

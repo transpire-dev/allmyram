@@ -345,6 +345,24 @@ and tells the runner why. The runner logs a refusal that looks like skew (a
 certificate or its day key not valid yet, or expired within ten minutes)
 with its own time and the certificate's.
 
+**Each machine checks its own clock, so the message can say which is
+wrong.** The banner also carries the runner's offset from true time: "os"
+when the kernel keeps the clock in sync (Linux `adjtimex` read-only: state
+not `TIME_ERROR`, `STA_UNSYNC` clear), a measured offset from an NTP query
+otherwise (github.com/beevik/ntp, response validated), or "unknown". The
+runner checks at start and then every 6 hours give or take an hour, never
+more than 4 queries in an hour, pauses after a kiss of death until the next
+scheduled check, and also queries, within the same limit, after a refusal
+that looks like skew, even when the kernel reports sync. The laptop (macOS
+offers no unprivileged sync check, and keeps its clock in practice) queries
+only when it disagrees with a runner by more than a minute, at most once an
+hour, caching the result beside `client.json`; `allmyram info` shows the
+cached result and never queries. Messages then name the culprit ("runner
+"smaug"'s clock is 7m0s fast and this laptop's is correct"), falling back to
+the gap alone. NTP never gates anything: an unreachable server only makes an
+offset unknown. `ntp_server` in `runner.json` and `client.json` names the
+server ("" for the default, "off" for none).
+
 What a stolen laptop yields:
 
 | State when stolen | Today (CA file on the laptop) | This design |
@@ -695,6 +713,14 @@ which all have a pinned host key.
   travels in its certificates.)
 - **Making lifetimes configurable**, if one prompt a day turns out to feel
   wrong (Gavin: "we can configure if that ends up feeling wrong").
+- **An NTP vendor zone before broad release.** The default NTP server,
+  `pool.ntp.org`, is acceptable only for small-scale testing: the NTP Pool
+  does not allow software shipped to the public to default to it. Before
+  broad release, request a vendor zone at
+  https://manage.ntppool.org/manage/vendor and switch
+  `skew.DefaultNTPServer` to it, querying its four numbered names
+  (`{0,1,2,3}.<vendor>.pool.ntp.org`), one at random per query, another on
+  failure.
 
 ## Left to the builder
 

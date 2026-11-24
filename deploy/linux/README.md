@@ -181,6 +181,20 @@ region the runner chose then. The runner keeps that region for good. If
 Tailscale retires the region, clients can no longer reach the runner: delete
 `/var/lib/allmyram/runner/state/tailcat-key.json` and rejoin.
 
+Certificates are stamped by the laptop's clock and judged by the runner's,
+so the two clocks must agree to within five minutes. When they do not, the
+client says by how much instead of reporting a refused certificate, and the
+runner logs the refusal with both times. To say which clock is wrong, each
+machine checks its own against NTP: the runner when its kernel does not keep
+the clock in sync (as chrony or systemd-timesyncd do), every six hours or
+so, and whenever a refusal looks like clock trouble; the laptop only when it
+disagrees with a runner, at most once an hour (`allmyram info` shows the
+last result). They ask `pool.ntp.org`, run by the volunteers of the
+[NTP Pool project](https://www.ntppool.org/). Set `"ntp_server"` in
+`/etc/allmyram/runner.json` or the laptop's `client.json` to ask another
+server, or to `"off"` to never ask. NTP only explains a refusal; the clocks'
+gap decides it.
+
 Never set `TS_DEBUG_ADDR` on the runner or the client. tailcat then logs the
 full connection info, pre-shared key included, outside allmyram's log
 filter. The runner and the client refuse to start while it is set.

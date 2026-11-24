@@ -28,6 +28,7 @@ import (
 	"allmyram/internal/crilog"
 	"allmyram/internal/job"
 	"allmyram/internal/runner"
+	"allmyram/internal/skew"
 	"allmyram/internal/sshsrv"
 	"allmyram/internal/transport"
 	"allmyram/internal/trust"
@@ -138,8 +139,9 @@ type rig struct {
 	// saves.
 	srvRevocations []trust.Revocation
 	store          *recordingStore
-	srvNow         func() time.Time // the runner's clock; nil is time.Now
-	clientKey      ssh.PublicKey    // the laptop's client key
+	srvNow         func() time.Time   // the runner's clock; nil is time.Now
+	srvOffset      func() skew.Offset // what the runner knows of its clock; nil is unknown
+	clientKey      ssh.PublicKey      // the laptop's client key
 	// plainHostKey, if set, makes start serve SSH presenting this plain
 	// key instead of a runner.
 	plainHostKey ssh.Signer
@@ -281,6 +283,7 @@ func (g *rig) start(r *runner.Runner) {
 		Store:       g.store,
 		Commands:    commands,
 		Now:         g.srvNow,
+		ClockOffset: g.srvOffset,
 	})
 	if err != nil {
 		g.t.Fatal(err)

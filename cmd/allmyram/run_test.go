@@ -19,6 +19,7 @@ import (
 	"allmyram/internal/job"
 	"allmyram/internal/laptopdir"
 	"allmyram/internal/owner"
+	"allmyram/internal/skew"
 	"allmyram/internal/trust"
 	"allmyram/internal/trust/trusttest"
 )
@@ -162,6 +163,28 @@ func TestClientOptionsRefreshRenews(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The client options measure the laptop's clock through the laptop's own
+// hourly cache.
+func TestClientOptionsLaptopOffset(t *testing.T) {
+	configPath, _ := laptopWithDayKey(t, time.Hour)
+	dir, err := laptopdir.Open(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	skew.LaptopOffset(dir.File(laptopdir.ClockOffsetFile), skew.DefaultNTPServer,
+		func(string) (time.Duration, error) { return 3 * time.Minute, nil }, time.Now())
+	opts, err := clientOptions(configPath, false, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if opts.LaptopOffset == nil {
+		t.Fatal("clientOptions sets no LaptopOffset")
+	}
+	if got := opts.LaptopOffset(); got.Kind != skew.Measured || got.Fast != 3*time.Minute {
+		t.Errorf("LaptopOffset = %+v, want the cached 3m fast", got)
 	}
 }
 

@@ -1295,9 +1295,9 @@ func TestLoadConfig(t *testing.T) {
 		t.Errorf("config %+v", cfg)
 	}
 	cfg, err = LoadConfig(write(full + `,"default_time_limit":"30m","proxy_listen":"10.78.0.1:9999",
-		"max_push_bytes":100,"max_workspace_bytes":200,"max_workspace_entries":300}`))
+		"max_push_bytes":100,"max_workspace_bytes":200,"max_workspace_entries":300,"ntp_server":"off"}`))
 	if err != nil || cfg.DefaultTimeLimit != 30*time.Minute || cfg.ProxyListen != "10.78.0.1:9999" ||
-		cfg.MaxPushBytes != 100 || cfg.MaxWorkspaceBytes != 200 || cfg.MaxWorkspaceEntries != 300 {
+		cfg.MaxPushBytes != 100 || cfg.MaxWorkspaceBytes != 200 || cfg.MaxWorkspaceEntries != 300 || cfg.NTPServer != "off" {
 		t.Errorf("overrides: %+v %v", cfg, err)
 	}
 	for name, body := range map[string]string{

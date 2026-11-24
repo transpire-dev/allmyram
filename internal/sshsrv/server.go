@@ -65,6 +65,13 @@ type Config struct {
 	Now func() time.Time
 	// Log receives warnings and connection closings; nil means slog.Default().
 	Log *slog.Logger
+	// ClockOffset is what the runner knows of its own clock, stated in the
+	// banner; nil states it as unknown.
+	ClockOffset func() skew.Offset
+	// OnSkewedRefusal is called when a client certificate is refused in a
+	// way that looks like the runner's and the laptop's clocks disagree, so
+	// the runner can check its own; nil does nothing. It must not block.
+	OnSkewedRefusal func()
 }
 
 // Server serves SSH connections, routing exec requests to commands by name.
@@ -75,6 +82,10 @@ type Server struct {
 	commands map[string]Handler
 	now      func() time.Time
 	log      *slog.Logger
+	// clockOffset and onSkewed are Config.ClockOffset and
+	// Config.OnSkewedRefusal, never nil.
+	clockOffset func() skew.Offset
+	onSkewed    func()
 
 	// expiryCheckEvery is how often open connections are checked for an
 	// expired certificate. Tests shorten it before serving.
@@ -130,6 +141,13 @@ func NewServer(cfg Config) (*Server, error) {
 	if s.now == nil {
 		s.now = time.Now
 	}
+	s.clockOffset, s.onSkewed = cfg.ClockOffset, cfg.OnSkewedRefusal
+	if s.clockOffset == nil {
+		s.clockOffset = func() skew.Offset { return skew.Offset{} }
+	}
+	if s.onSkewed == nil {
+		s.onSkewed = func() {}
+	}
 	if s.log == nil {
 		s.log = slog.Default()
 	}
@@ -172,7 +190,7 @@ func (s *Server) serverConfig() (*ssh.ServerConfig, error) {
 		PublicKeyCallback: s.authenticate,
 		// Sent before authentication, so a client this runner refuses for
 		// a certificate its clock judges invalid can say whose clock is off.
-		BannerCallback: func(ssh.ConnMetadata) string { return skew.Banner(s.now()) },
+		BannerCallback: func(ssh.ConnMetadata) string { return skew.Banner(s.now(), s.clockOffset()) },
 	}
 	cfg.AddHostKey(hostSigner)
 	return cfg, nil
@@ -225,7 +243,9 @@ func (s *Server) logIfSkewed(cert *ssh.Certificate, now time.Time, refusal error
 	}
 	s.log.Warn("refused a client certificate that looks like the laptop's clock and this runner's disagree; check both clocks",
 		"runner_time", now.UTC().Format(time.RFC3339), "valid_after", after.UTC().Format(time.RFC3339),
-		"valid_before", before.UTC().Format(time.RFC3339), "key_id", cert.KeyId, "reason", refusal)
+		"valid_before", before.UTC().Format(time.RFC3339), "key_id", cert.KeyId, "reason", refusal,
+		"runner_clock", s.clockOffset().String())
+	s.onSkewed()
 }
 
 // ServeConn runs the SSH protocol on c until it closes, ctx is cancelled, or

@@ -8,12 +8,23 @@ import (
 
 func TestBannerRoundTrip(t *testing.T) {
 	now := time.Unix(1764000000, 700_000_000)
-	got, ok := ParseBanner(Banner(now))
-	if !ok {
-		t.Fatalf("ParseBanner(%q) failed", Banner(now))
-	}
-	if !got.Equal(time.Unix(1764000000, 0)) {
-		t.Errorf("time = %v, want %v", got, time.Unix(1764000000, 0))
+	for _, off := range []Offset{
+		{},
+		{Kind: OSSynced},
+		{Kind: Measured, Fast: 7*time.Minute + 250*time.Millisecond},
+		{Kind: Measured, Fast: -3 * time.Second},
+	} {
+		b := Banner(now, off)
+		got, gotOff, ok := ParseBanner(b)
+		if !ok {
+			t.Fatalf("ParseBanner(%q) failed", b)
+		}
+		if !got.Equal(time.Unix(1764000000, 0)) {
+			t.Errorf("%q: time = %v, want %v", b, got, time.Unix(1764000000, 0))
+		}
+		if gotOff.Kind != off.Kind || gotOff.Fast != off.Fast {
+			t.Errorf("%q: offset = %+v, want %+v", b, gotOff, off)
+		}
 	}
 }
 
@@ -24,10 +35,15 @@ func TestParseBannerRefusesOthers(t *testing.T) {
 		"allmyram-time\n",
 		"allmyram-time x\n",
 		"allmyram-time -5\n",
+		"allmyram-time 1764000000\n",
 		"allmyram-time 1764000000 extra\n",
-		"allmyram-time 1764000000",
+		"allmyram-time 1764000000 offset unknown",
+		"allmyram-time 1764000000 offset\n",
+		"allmyram-time 1764000000 offset fast\n",
+		"allmyram-time 1764000000 offset 12\n",
+		"allmyram-time 1764000000 offset unknown extra\n",
 	} {
-		if _, ok := ParseBanner(b); ok {
+		if _, _, ok := ParseBanner(b); ok {
 			t.Errorf("ParseBanner(%q) accepted", b)
 		}
 	}
@@ -63,7 +79,7 @@ func TestBeyond(t *testing.T) {
 // a peer exactly 7 minutes ahead reads as 7 minutes, never 6m59s.
 func TestGapComparesWholeSeconds(t *testing.T) {
 	laptop := time.Unix(1764000000, 900_000_000)
-	peer, _ := ParseBanner(Banner(laptop.Add(7 * time.Minute)))
+	peer, _, _ := ParseBanner(Banner(laptop.Add(7*time.Minute), Offset{}))
 	if got := Gap(peer, laptop); got != 7*time.Minute {
 		t.Errorf("Gap = %v, want 7m0s", got)
 	}

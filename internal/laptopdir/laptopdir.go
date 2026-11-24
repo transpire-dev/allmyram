@@ -31,6 +31,9 @@ const (
 	RevocationsFile = "revocations"
 	HostExpiryFile  = "host-expiry.json"
 	TailcatKeyFile  = "tailcat.json"
+	// ClockOffsetFile caches the laptop's last NTP measurement of its own
+	// clock (see skew.LaptopOffset).
+	ClockOffsetFile = "clock-offset.json"
 
 	DayKeyLock      = "day-key.lock"
 	RevocationsLock = "revocations.lock"
@@ -63,6 +66,10 @@ type Config struct {
 	ClientKey        string                 `json:"client_key,omitempty"`         // default client
 	ClientCert       string                 `json:"client_cert,omitempty"`        // default client-cert.pub
 	TailcatKey       string                 `json:"tailcat_key,omitempty"`        // default tailcat.json
+	// NTPServer (ntp_server) is the NTP server the laptop asks about its own
+	// clock when it disagrees with a runner's: "" for skew.DefaultNTPServer
+	// (pool.ntp.org, from the NTP Pool project), "off" to never ask.
+	NTPServer string `json:"ntp_server,omitempty"`
 }
 
 // DefaultConfigPath is ~/.config/allmyram/client.json.

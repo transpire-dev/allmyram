@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 	"tailscale.com/types/key"
@@ -18,6 +19,7 @@ import (
 	"allmyram/internal/egress"
 	"allmyram/internal/runner"
 	"allmyram/internal/selfcheck"
+	"allmyram/internal/skew"
 	"allmyram/internal/sshsrv"
 	"allmyram/internal/transport"
 	"allmyram/internal/warden"
@@ -101,6 +103,9 @@ func serveRunner(ctx context.Context, configPath string, proxyLog io.Writer) err
 		}, egressCheckInterval, egressRetryInterval)
 	}()
 
+	clock := newRunnerClock(cfg)
+	go clock.Run(ctx)
+
 	srv, err := sshsrv.NewServer(sshsrv.Config{
 		Name:        cfg.Name,
 		Owner:       cfg.Owner,
@@ -110,6 +115,10 @@ func serveRunner(ctx context.Context, configPath string, proxyLog io.Writer) err
 		Store:       runner.FileStore{Config: cfg},
 		Commands:    r.Commands(),
 		Log:         slog.Default(),
+		// Clients learn from the banner how far this runner's clock is
+		// off, and a refusal that looks like clock trouble has it checked.
+		ClockOffset:     clock.Offset,
+		OnSkewedRefusal: clock.Disagreed,
 	})
 	if err != nil {
 		return err
@@ -125,6 +134,17 @@ func serveRunner(ctx context.Context, configPath string, proxyLog io.Writer) err
 			err = errors.New("stopped unexpectedly")
 		}
 		return fmt.Errorf("egress proxy: %w", err)
+	}
+}
+
+// newRunnerClock makes the runner's check of its own clock from runner.json's
+// ntp_server.
+func newRunnerClock(cfg runner.Config) *skew.RunnerClock {
+	return &skew.RunnerClock{
+		Server:       skew.NTPServer(cfg.NTPServer),
+		Query:        skew.QueryNTP,
+		KernelSynced: skew.KernelSynced,
+		Now:          time.Now,
 	}
 }
 

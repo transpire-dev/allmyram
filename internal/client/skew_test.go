@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"context"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"allmyram/internal/skew"
 )
 
 // runnerClockOff serves the rig's runner with its clock off by d from the
@@ -104,5 +107,65 @@ func TestClockWithinAMinuteIsQuiet(t *testing.T) {
 	}
 	if warn.Len() != 0 {
 		t.Errorf("warned %q", warn.String())
+	}
+}
+
+// laptopOffset is an Options.LaptopOffset that reports off and counts how
+// often it was asked.
+func laptopOffset(off skew.Offset, asked *atomic.Int32) func() skew.Offset {
+	return func() skew.Offset { asked.Add(1); return off }
+}
+
+// With both offsets known, a refusal names the machine whose clock is wrong.
+func TestRefusalFromClockSkewNamesTheCulprit(t *testing.T) {
+	g := newRig(t)
+	g.srvOffset = func() skew.Offset { return skew.Offset{Kind: skew.Measured, Fast: -7*time.Minute - 30*time.Second} }
+	g.runnerClockOff(-7*time.Minute - 30*time.Second)
+	var asked atomic.Int32
+	c := g.clientWith(runnerName, Options{LaptopOffset: laptopOffset(skew.Offset{Kind: skew.OSSynced}, &asked)})
+	err := c.SyncTrust(context.Background())
+	if err == nil {
+		t.Fatal("SyncTrust succeeded")
+	}
+	for _, want := range []string{`runner "smaug"'s clock is 7m`, `slow and this laptop's is correct`, `set the clock right on runner "smaug"`} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not contain %q", err, want)
+		}
+	}
+	if asked.Load() != 1 {
+		t.Errorf("asked the laptop's offset %d times, want 1", asked.Load())
+	}
+}
+
+// The warning names the culprit too: here the laptop, whose clock NTP finds
+// slow while the runner's OS keeps the runner's.
+func TestSmallClockSkewWarningNamesTheCulprit(t *testing.T) {
+	g := newRig(t)
+	g.srvOffset = func() skew.Offset { return skew.Offset{Kind: skew.OSSynced} }
+	g.runnerClockOff(2*time.Minute + 30*time.Second)
+	var warn bytes.Buffer
+	var asked atomic.Int32
+	c := g.clientWith(runnerName, Options{Warn: &warn, LaptopOffset: laptopOffset(skew.Offset{Kind: skew.Measured, Fast: -2*time.Minute - 30*time.Second}, &asked)})
+	if err := c.SyncTrust(context.Background()); err != nil {
+		t.Fatalf("SyncTrust = %v", err)
+	}
+	for _, want := range []string{"this laptop's clock is 2m30s slow and runner \"smaug\"'s is correct", "set the clock right on this laptop"} {
+		if !strings.Contains(warn.String(), want) {
+			t.Errorf("warning %q does not contain %q", warn.String(), want)
+		}
+	}
+}
+
+// The laptop measures its own clock only when it disagrees with a runner.
+func TestLaptopOffsetAskedOnlyOnDisagreement(t *testing.T) {
+	g := newRig(t)
+	g.runnerClockOff(30 * time.Second)
+	var asked atomic.Int32
+	c := g.clientWith(runnerName, Options{LaptopOffset: laptopOffset(skew.Offset{}, &asked)})
+	if err := c.SyncTrust(context.Background()); err != nil {
+		t.Fatalf("SyncTrust = %v", err)
+	}
+	if asked.Load() != 0 {
+		t.Errorf("asked the laptop's offset %d times with clocks 30s apart", asked.Load())
 	}
 }

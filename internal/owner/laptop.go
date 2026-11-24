@@ -17,6 +17,7 @@ import (
 
 	"allmyram/internal/filelock"
 	"allmyram/internal/laptopdir"
+	"allmyram/internal/skew"
 	"allmyram/internal/trust"
 )
 
@@ -33,6 +34,25 @@ type Laptop struct {
 	// Dial is passed to the clients the laptop makes as client.Options.Dial:
 	// nil means tailcat; tests reach in-process runners through it.
 	Dial func(ctx context.Context, addr, tailcatKey string, logOut io.Writer) (net.Conn, error)
+	// NTPQuery measures the laptop's clock; nil means skew.QueryNTP. Tests
+	// set it.
+	NTPQuery skew.QueryFunc
+}
+
+// ClockOffset is how far the laptop's clock is from true time, measured over
+// NTP from client.json's ntp_server at most once an hour (see
+// skew.LaptopOffset); unknown when that is "off" or the query fails. Callers
+// ask only when the laptop disagrees with a runner.
+func (l *Laptop) ClockOffset() skew.Offset {
+	cfg, err := l.Dir.ReadConfig()
+	if err != nil {
+		return skew.Offset{}
+	}
+	query := l.NTPQuery
+	if query == nil {
+		query = skew.QueryNTP
+	}
+	return skew.LaptopOffset(l.Dir.File(laptopdir.ClockOffsetFile), skew.NTPServer(cfg.NTPServer), query, l.Now())
 }
 
 // Open opens the laptop directory that holds the config at configPath.

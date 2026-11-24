@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"allmyram/internal/skew"
 )
 
 // A runner whose clock is further from the laptop's than certificates allow
@@ -24,7 +26,7 @@ func TestClockSkewRefusedBeforeApproval(t *testing.T) {
 			if !errors.Is(o.laptopErr, ErrClockSkew) {
 				t.Fatalf("laptop: %v, want ErrClockSkew", o.laptopErr)
 			}
-			for _, want := range []string{"runner's clock is 7m", tc.direction + " this laptop's", "set the clock"} {
+			for _, want := range []string{"runner's clock is 7m", tc.direction + " this laptop's", "set the clock right on whichever machine is wrong"} {
 				if !strings.Contains(o.laptopErr.Error(), want) {
 					t.Errorf("laptop error %q does not contain %q", o.laptopErr, want)
 				}
@@ -62,5 +64,38 @@ func TestLaptopClockJudgesSkew(t *testing.T) {
 	o := r.run(nil)
 	if !errors.Is(o.laptopErr, ErrClockSkew) || !strings.Contains(o.laptopErr.Error(), "ahead of") {
 		t.Fatalf("laptop: %v, want ErrClockSkew with the runner ahead", o.laptopErr)
+	}
+}
+
+// Knowing its own clock is right, the laptop says the runner's is wrong.
+func TestClockSkewRefusalNamesTheRunner(t *testing.T) {
+	r := newRig(t)
+	r.params.Now = func() time.Time { return time.Now().Add(7*time.Minute + 30*time.Second) }
+	asked := 0
+	r.laptopOffset = func() skew.Offset { asked++; return skew.Offset{Kind: skew.Measured, Fast: 100 * time.Millisecond} }
+	o := r.run(nil)
+	if !errors.Is(o.laptopErr, ErrClockSkew) {
+		t.Fatalf("laptop: %v, want ErrClockSkew", o.laptopErr)
+	}
+	for _, want := range []string{"this laptop's clock is correct", "set the clock right on the runner"} {
+		if !strings.Contains(o.laptopErr.Error(), want) {
+			t.Errorf("laptop error %q does not contain %q", o.laptopErr, want)
+		}
+	}
+	if asked != 1 {
+		t.Errorf("asked the laptop's offset %d times, want 1", asked)
+	}
+}
+
+// Clocks within what certificates allow join without the laptop measuring.
+func TestJoinMeasuresOnlyOnSkew(t *testing.T) {
+	r := newRig(t)
+	asked := 0
+	r.laptopOffset = func() skew.Offset { asked++; return skew.Offset{} }
+	if o := r.run(nil); o.laptopErr != nil || o.runnerErr != nil {
+		t.Fatalf("laptop: %v; runner: %v", o.laptopErr, o.runnerErr)
+	}
+	if asked != 0 {
+		t.Errorf("asked the laptop's offset %d times", asked)
 	}
 }

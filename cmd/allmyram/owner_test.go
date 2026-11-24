@@ -14,6 +14,7 @@ import (
 
 	"allmyram/internal/join"
 	"allmyram/internal/laptopdir"
+	"allmyram/internal/skew"
 	"allmyram/internal/trust/trusttest"
 )
 
@@ -161,8 +162,8 @@ func TestInfoOutput(t *testing.T) {
 	if agent.Signs() != before {
 		t.Error("info asked the agent to sign")
 	}
-	if lines := strings.Split(strings.TrimSuffix(out, "\n"), "\n"); len(lines) != 8 {
-		t.Errorf("info printed %d lines, want 8 (owner, agent, client key, day key, client cert, 2 runners, revocations):\n%s", len(lines), out)
+	if lines := strings.Split(strings.TrimSuffix(out, "\n"), "\n"); len(lines) != 9 {
+		t.Errorf("info printed %d lines, want 9 (owner, agent, client key, day key, client cert, 2 runners, revocations, laptop clock):\n%s", len(lines), out)
 	}
 	checks := []struct{ label, want string }{
 		{"owner key:", ssh.FingerprintSHA256(ownerPub)},
@@ -173,6 +174,7 @@ func TestInfoOutput(t *testing.T) {
 		{"runner balrog:", "not seen yet"},
 		{"runner smaug:", "29d"},
 		{"revocations:", "0"},
+		{"laptop clock:", "not measured (no disagreement seen)"},
 	}
 	for _, c := range checks {
 		if line := infoLine(t, out, c.label); !strings.Contains(line, c.want) {
@@ -410,5 +412,31 @@ func TestReportInvite(t *testing.T) {
 	errb.Reset()
 	if code := reportInvite(join.Pending{}, join.ErrRefused, &out, &errb); code != 1 || out.String() != "" || !strings.Contains(errb.String(), "refused") {
 		t.Errorf("refused: code=%d stdout=%q stderr=%q, want 1 saying refused", code, out.String(), errb.String())
+	}
+}
+
+// info shows the laptop's last measurement of its clock without measuring,
+// and says when the measurement is off.
+func TestInfoShowsLaptopClock(t *testing.T) {
+	configPath, _ := laptopWithDayKey(t, time.Hour)
+	dir, err := laptopdir.Open(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	taken := time.Now().Add(-10 * time.Minute)
+	skew.LaptopOffset(dir.File(laptopdir.ClockOffsetFile), "time.example.org",
+		func(string) (time.Duration, error) { return -7 * time.Minute, nil }, taken)
+	_, out, _ := runCmd(t, "info", "--config", configPath)
+	line := infoLine(t, out, "laptop clock:")
+	if !strings.Contains(line, "7m0s slow by NTP") || !strings.Contains(line, taken.Local().Format("2006-01-02 15:04")) {
+		t.Errorf("laptop clock line %q, want the measurement and when it was taken", line)
+	}
+	err = dir.UpdateConfig(func(c *laptopdir.Config) error { c.NTPServer = "off"; return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, out, _ = runCmd(t, "info", "--config", configPath)
+	if line := infoLine(t, out, "laptop clock:"); !strings.Contains(line, "ntp_server is off") {
+		t.Errorf("laptop clock line %q, want it to say NTP is off", line)
 	}
 }

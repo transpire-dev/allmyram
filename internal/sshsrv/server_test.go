@@ -138,6 +138,13 @@ func newRig(t *testing.T) *rig { return newRigWith(t, nil) }
 // newRigWith is newRig, calling adjust on the server before it serves.
 func newRigWith(t *testing.T, adjust func(*Server)) *rig {
 	t.Helper()
+	return newRigConfig(t, nil, adjust)
+}
+
+// newRigConfig is newRigWith, calling configure on the server's Config
+// before making it.
+func newRigConfig(t *testing.T, configure func(*Config), adjust func(*Server)) *rig {
+	t.Helper()
 	now := time.Now()
 	r := &rig{
 		t:         t,
@@ -175,7 +182,7 @@ func newRigWith(t *testing.T, adjust func(*Server)) *rig {
 			return fmt.Errorf("boom")
 		},
 	}
-	r.srv, err = NewServer(Config{
+	cfg := Config{
 		Name:        runnerName,
 		Owner:       r.owner.PublicKey(),
 		HostKey:     r.hostKey,
@@ -185,7 +192,11 @@ func newRigWith(t *testing.T, adjust func(*Server)) *rig {
 		Commands:    commands,
 		Now:         r.clock.Now,
 		Log:         slog.New(slog.NewTextHandler(r.log, nil)),
-	})
+	}
+	if configure != nil {
+		configure(&cfg)
+	}
+	r.srv, err = NewServer(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -47,6 +47,10 @@ type LaptopHooks struct {
 	// Now is the laptop's clock, against which the runner's is judged; nil
 	// means time.Now.
 	Now func() time.Time
+	// LaptopOffset reports how far the laptop's clock is from true time, so
+	// a refusal over the clocks can say which is wrong. It is asked only
+	// then. nil means unknown.
+	LaptopOffset func() skew.Offset
 	// IsReplacement reports whether the laptop already knows a runner by
 	// this name with another host key or address.
 	IsReplacement func(name string, hostKey ssh.PublicKey, addr tailcat.Addr) bool
@@ -121,10 +125,15 @@ func RunLaptop(ctx context.Context, conn net.Conn, peer netip.Addr, inv Invite, 
 		now = time.Now
 	}
 	if gap := skew.Gap(rh.time, now()); skew.Beyond(gap, trust.Skew) {
-		if _, err := s.send("send refusal", revealMsg{Refused: refusedClockSkew}, exchangeTimeout); err != nil {
-			return Pending{}, fmt.Errorf("%w (%v)", clockSkewError{gap}, err)
+		var laptopOff skew.Offset
+		if h.LaptopOffset != nil {
+			laptopOff = h.LaptopOffset()
 		}
-		return Pending{}, clockSkewError{gap}
+		skewErr := newClockSkewError(gap, laptopOff)
+		if _, err := s.send("send refusal", revealMsg{Refused: refusedClockSkew}, exchangeTimeout); err != nil {
+			return Pending{}, fmt.Errorf("%w (%v)", skewErr, err)
+		}
+		return Pending{}, skewErr
 	}
 
 	var runnerRevs []trust.Revocation
