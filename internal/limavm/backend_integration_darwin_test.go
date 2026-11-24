@@ -140,3 +140,62 @@ exit 3`
 		t.Errorf("VM %s, %v after StopIfRunning; want stopped", state, err)
 	}
 }
+
+// TestVMCrashLeavesNoRun force-stops the VM under a running job, as a crash
+// would. The runner's Stop then finds the VM down and does nothing, so the
+// warden clears what the run left when the VM next starts: its pod, which
+// containerd still lists, and its workspace on the VM's disk.
+func TestVMCrashLeavesNoRun(t *testing.T) {
+	cfg := integrationConfig(t)
+	v := mustNew(t, cfg)
+	ctx := context.Background()
+	passes := func(context.Context) error { return nil }
+	b := NewBackend(v, warden.Client{Socket: v.WardenSocket()}, passes, time.Hour, cfg.ShareDir, GuestShare)
+
+	runID := job.NewRunID()
+	if err := os.MkdirAll(filepath.Join(cfg.ShareDir, "staging", runID), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := b.Create(ctx, warden.CreateRequest{RunID: runID, Job: job.Job{
+		Image:   "docker.io/library/alpine:3.20",
+		Command: []string{"sleep", "600"},
+		Limits:  job.Limits{MemoryBytes: 256 << 20, CPUMillis: 500, Pids: 64},
+	}})
+	if err != nil {
+		t.Fatalf("Create: %v (detail %q)", err, resp.Detail)
+	}
+	if left, err := v.run(ctx, "shell", instanceName, "sudo", "ls", "-A", vmWorkspaceRoot); err != nil || !strings.Contains(string(left), runID) {
+		t.Fatalf("the run's workspace is not on the VM's disk while it runs: %q, %v", left, err)
+	}
+
+	if _, err := v.run(ctx, "stop", "-f", instanceName); err != nil {
+		t.Fatalf("force stop: %v", err)
+	}
+	if err := b.Stop(ctx, runID); err != nil {
+		t.Fatalf("Stop with the VM down: %v", err)
+	}
+	if err := v.Start(ctx); err != nil {
+		t.Fatalf("Start after the crash: %v", err)
+	}
+	left, err := v.run(ctx, "shell", instanceName, "sudo", "ls", "-A", vmWorkspaceRoot)
+	if err != nil {
+		t.Fatalf("list the VM's workspaces: %v", err)
+	}
+	if len(left) != 0 {
+		t.Errorf("left in the VM's %s after the crash and a start: %s", vmWorkspaceRoot, left)
+	}
+	st, err := warden.Client{Socket: v.WardenSocket()}.Status(ctx, runID)
+	if err != nil || st.State != warden.StateUnknown {
+		t.Errorf("Status of the crashed run = %+v, %v; want unknown (no pod)", st, err)
+	}
+	journal, _ := v.run(ctx, "shell", instanceName, "sudo", "journalctl", "-u", "allmyram-warden", "--no-pager", "-o", "cat")
+	for _, want := range []string{"removed a pod from before this boot", "removed a workspace with no pod"} {
+		if !strings.Contains(string(journal), want+" run_id="+runID) {
+			t.Errorf("warden journal lacks %q for %s:\n%s", want, runID, journal)
+		}
+	}
+
+	if err := b.StopIfRunning(ctx); err != nil {
+		t.Fatalf("StopIfRunning: %v", err)
+	}
+}

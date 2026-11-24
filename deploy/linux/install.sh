@@ -84,7 +84,7 @@
 # /usr/local/bin/{allmyram,allmyram-warden,runsc,containerd-shim-runsc-v1,gvisor-bin/};
 # /etc/allmyram; /var/lib/allmyram; four units in /etc/systemd/system (--vm:
 # allmyram-warden, allmyram-egress and allmyram-proxy, plus allmyram.slice and
-# a drop-in for the warden's unit).
+# a drop-in for the warden's unit, and /etc/tmpfiles.d/allmyram-cni.conf).
 # /var/lib/allmyram/staging and /var/lib/allmyram/warden/workspaces must stay
 # on one mount, on the host and in the warden's namespace: the warden renames
 # workspaces between them (not with --vm, where it copies).
@@ -526,6 +526,18 @@ CapabilityBoundingSet=CAP_CHOWN CAP_FOWNER CAP_DAC_OVERRIDE
 AmbientCapabilities=CAP_CHOWN CAP_FOWNER CAP_DAC_OVERRIDE
 EOF
   chmod 0644 /etc/systemd/system/allmyram-warden.service.d/vm.conf
+  # A VM stopped under a run can leave CNI's cached result for the run's pod
+  # empty (written, never flushed). containerd's CNI DEL then fails on it, so
+  # the warden can never remove that pod, nor sweep its workspace. After a
+  # boot no pod's network survives, so allmyram's cached results are all
+  # stale: systemd-tmpfiles-setup removes them at boot, before containerd
+  # starts. Other CNI users' results are left alone.
+  cat > /etc/tmpfiles.d/allmyram-cni.conf <<'EOF'
+# allmyram (install.sh --vm): drop the egress network's cached CNI results at
+# boot; a crashed VM can leave them empty, which makes its pods unremovable.
+r! /var/lib/cni/results/allmyram-egress-*
+EOF
+  chmod 0644 /etc/tmpfiles.d/allmyram-cni.conf
   sed "s|@SHARE@|$share|" "$here/allmyram-proxy.service" > "$tmp/allmyram-proxy.service"
   install -o root -g root -m 0644 "$tmp/allmyram-proxy.service" /etc/systemd/system/
   units+=(allmyram-proxy)
