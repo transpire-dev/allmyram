@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- The Mac runner's LaunchAgent. install.sh fills in the @...@ values and
+     writes the result to ~/Library/LaunchAgents/name.allmyram.runner.plist. -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>name.allmyram.runner</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>@BINARY@</string>
+		<string>runner</string>
+		<string>--config</string>
+		<string>@CONFIG@</string>
+	</array>
+	<key>WorkingDirectory</key>
+	<string>@STATE_DIR@</string>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<!-- On SIGTERM the runner stops its runs and then the VM, which it bounds
+	     at 2 minutes (vmStopTimeout in cmd/allmyram/runner.go). launchd's own
+	     default would SIGKILL it first and leave the VM running. -->
+	<key>ExitTimeOut</key>
+	<integer>150</integer>
+	<key>StandardOutPath</key>
+	<string>@LOG_DIR@/runner.log</string>
+	<key>StandardErrorPath</key>
+	<string>@LOG_DIR@/runner.log</string>
+</dict>
+</plist>

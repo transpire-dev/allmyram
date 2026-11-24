@@ -187,7 +187,9 @@ what the Linux install does, minus the runner: packages, gVisor, containerd,
 the egress bridge and nft table, and three units: `allmyram-warden`,
 `allmyram-egress` and `allmyram-proxy`. It exits 0 when the three are
 `active`. It refuses the runner's flags (`--name`, `--ca-pub`, `--host-cert`,
-`--host-key`, `--allowed`, `--tailnet-peer`, `--registries`).
+`--host-key`, `--allowed`, `--tailnet-peer`, `--registries`). A file named
+`registries` beside `install.sh` is the owner's registry allowlist, as if
+given to `--registries`; `deploy/macos/install.sh` puts one there.
 
 What differs from a Linux runner:
 

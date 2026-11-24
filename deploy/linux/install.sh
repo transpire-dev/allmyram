@@ -41,6 +41,9 @@
 #   --allowed-uid UID     with --vm: the only uid that may call the warden
 #                         (Lima's guest agent, whose forwarded socket the
 #                         Mac runner uses)
+#                         With --vm, a file named registries beside this
+#                         script is the owner's registry allowlist, as if
+#                         given to --registries.
 #
 # Without --ca-pub, --host-cert, --allowed and --tailnet-peer (given now or on
 # an earlier run) everything but the runner is installed, and the script prints
@@ -148,6 +151,11 @@ if [[ $vm == yes ]]; then
   [[ $allowed_uid =~ ^[0-9]+$ ]] || die "--allowed-uid $allowed_uid is not a uid"
   [[ -z $name$ca_pub$cert_in$key_in$peer$registries_in && ${#allowed[@]} -eq 0 ]] ||
     die "--vm installs no runner: drop --name, --ca-pub, --host-cert, --host-key, --allowed, --tailnet-peer and --registries"
+  # The Mac owner's registry allowlist reaches the VM as a file beside this
+  # script (deploy/macos/install.sh puts it there), since no flag can.
+  if [[ -f $here/registries ]]; then
+    registries_in=$here/registries
+  fi
 else
   [[ -z $share && -z $allowed_uid ]] || die "--share and --allowed-uid belong to --vm"
 fi

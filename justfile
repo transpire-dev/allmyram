@@ -10,6 +10,10 @@ vet:
 build-linux:
     GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o dist/linux-amd64/ ./cmd/allmyram ./cmd/allmyram-warden
 
+# Build allmyram for macOS (arm64) into dist/darwin-arm64/. Use to get the binary the Mac runner's LaunchAgent runs.
+build-darwin:
+    GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -o dist/darwin-arm64/ ./cmd/allmyram
+
 # Build both binaries for linux/arm64 into dist/linux-arm64/. Use to get binaries to run in the Mac runner's Lima VM.
 build-linux-arm64:
     GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o dist/linux-arm64/ ./cmd/allmyram ./cmd/allmyram-warden
