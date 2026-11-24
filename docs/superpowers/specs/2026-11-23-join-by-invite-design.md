@@ -416,21 +416,19 @@ second way to mint certificates is a guardrail to get wrong.
    the owner to approve.
 5. On approval, the laptop signs the host certificate with the day key
    (making one first, with Touch ID, if none is valid). If the runner holds
-   a pinned set under the same owner key with a version at least the
-   laptop's, and that set does not include the laptop's client key, the
-   laptop asks a **separate, explicit question** before anything is signed:
+   a pinned set under the same owner key that **differs in any way** from
+   the laptop's, the join reconciles by the rule under "Removing and
+   revoking" (a Touch ID prompt) before finishing, even when the runner
+   already pins the laptop's key. If that set does not include the
+   laptop's client key, the laptop first asks a **separate, explicit
+   question** before anything is signed:
    "smaug does not trust this laptop's client key <fingerprint>; pin it?",
    saying plainly if that key appears in the runner's record of keys it has
    had unpinned (runners keep that record and send it in step 3, so
    restoring an old laptop backup cannot quietly bring back a revoked key).
-   Only on a yes does it sign a new set (a Touch ID prompt), under the
-   pinned-set lock, containing only the keys that **both** the runner's
-   verified set and the laptop's own set pin, plus this one key, at a
-   version higher than either. So a revocation held on either side stays in
-   force, and a key either side had unpinned (by its record of unpinned
-   keys) is never added back except as the one key the owner just approved
-   by fingerprint. This keeps rejoining after a fresh `init` with the same owner key
-   from leaving the laptop locked out.
+   Only on a yes is that key the reconciliation's one explicit addition.
+   This keeps rejoining after a fresh `init` with the same owner key from
+   leaving the laptop locked out, without bringing back any revoked key.
    **The finish is serialized with pin changes.** From here until the
    runner acknowledges, the laptop holds the pinned-set lock: it rereads the
    latest signed set under the lock and sends that (so a `revoke` made while
@@ -561,6 +559,23 @@ text. Not built until such a device exists.
   release. So two changes made at once (a `pin` racing a `revoke`) each
   build on the other's result, and a later version can never quietly
   restore a key an earlier one removed.
+- **One reconciliation rule, because the laptop's counter can go
+  backwards.** Restoring an old laptop backup brings back an old pinned
+  set and version, so the laptop never trusts its own copy alone. Every
+  operation that signs a set (`pin`, `revoke`, `rotate-client-key`, and a
+  join's re-pin) first collects the verified current set of every runner it
+  can reach (and, for a join, the joining runner's), then, under the
+  pinned-set lock, signs a set at a version above **every** version it has
+  seen, containing only keys pinned on **all** of those sets and the
+  laptop's own, minus any key in any runner's record of unpinned keys, plus
+  only the key(s) the owner is explicitly adding in this operation. A
+  revocation held anywhere therefore survives; an addition needs the
+  owner's explicit say-so. The operation succeeds only once each runner it
+  reports as done has acknowledged that set; the rest are listed as not
+  reached. A normal background connection never signs: if a runner holds a
+  set with a higher version than the laptop's, the client adopts it after
+  verifying it (only if it still pins the laptop's active key; otherwise it
+  tells the owner to run `allmyram pin` to reconcile).
 - **No lockout by mistake.** An empty pinned set is refused by both the
   laptop and the runner. `revoke` refuses to unpin the laptop's own active
   client key. Replacing that key is one operation, `rotate-client-key`,
