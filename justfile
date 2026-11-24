@@ -18,6 +18,15 @@ test-smaug PKG:
     scp dist/test/{{replace(trim_start_match(PKG, "./"), "/", "_")}}.test smaug:allmyram-test/
     ssh smaug "bash -c 'cd allmyram-test && ./{{replace(trim_start_match(PKG, "./"), "/", "_")}}.test -test.v'"
 
+# The desktop is set up by spike/install_bazzite_cri.sh and spike/install_bazzite_gpu.sh; containerd's socket is root's there.
+# Run the warden's GPU integration tests on HOST (the Bazzite desktop) after changing how the warden runs GPU jobs. Asks for sudo there.
+test-gpu HOST:
+    mkdir -p dist/test
+    GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -c -tags 'integration gpu' -o dist/test/warden-gpu.test ./internal/warden
+    ssh {{HOST}} "mkdir -p allmyram-test"
+    scp dist/test/warden-gpu.test {{HOST}}:allmyram-test/
+    ssh -t {{HOST}} "sudo ./allmyram-test/warden-gpu.test -test.run GPU -test.v"
+
 # The docs build runs zensical in its own tool environment through uvx, so the
 # repo needs no Python project. zensical publishes no free-threaded wheels, so
 # it asks for a GIL-enabled Python rather than whichever 3.14 uv finds first.

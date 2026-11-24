@@ -78,7 +78,7 @@ Decided in the 2026-11-22 brainstorm:
 | Host | OS | Arch | GPU | Sandbox |
 |---|---|---|---|---|
 | smaug | Debian | x86 | none | gVisor |
-| gaming desktop | Bazzite | x86 | RTX 3080 | gVisor (+ nvproxy, unverified) |
+| gaming desktop | Bazzite | x86 | RTX 3080 | gVisor (+ nvproxy with a pinned driver ABI, #19) |
 | Mac mini / laptops | macOS | Arm | Apple | `apple/container` |
 
 This round runs on smaug only. macOS and Bazzite get their own round.
@@ -102,6 +102,9 @@ This round runs on smaug only. macOS and Bazzite get their own round.
 | 13 | Forced egress (Linux) | Can a gVisor CRI pod be given a network whose only reachable outside address is a proxy on the host? | A pod whose `curl` to the internet fails directly and succeeds through a host proxy; LAN and tailnet unreachable either way. |
 | 14 | Forced egress (macOS) | Can an `apple/container` VM be given a network whose only reachable outside address is a proxy on the Mac? | The same three checks from a VM. |
 | 15 | Limits (Bazzite) | Does #7's setup (containerd CRI, gVisor, a per-job cgroup) enforce a memory limit on Bazzite with SELinux enforcing? | #7's test, unchanged, on the desktop. |
+| 19 | GPU jobs (Bazzite) | Can a gVisor CRI pod use the desktop's GPU on a driver nvproxy doesn't list, with only runsc's flags (`--nvproxy-allow-unsupported-driver`, `--nvproxy-driver-version`)? (Goal written after the run.) | `nvidia-smi` and a CUDA vectorAdd, GPU attached by CDI, under `runc` and under each flag. |
+| 20 | GPU inference (Bazzite) | Does a real CUDA workload (LLM inference: cuBLAS, large allocations, long kernels) run under #19's pinned handler, and what does gVisor cost in model load time and tokens/s against `runc`? | Ollama serving a 3B and an 8B model in one pod; a fixed prompt, seed and length, 5 requests per model, under `runc` and `runsc-gpu-pinned`. |
+| 21 | Driver ABI diff | Did any ioctl or its parameter struct that nvproxy handles change between NVIDIA 620.51.03 and 620.70.06? If not, #19's pin is safe for every workload, not just the ones tested. | Diff NVIDIA's open-gpu-kernel-modules at the two tags, restricted to the headers nvproxy mirrors. No GPU. |
 
 Deliberately left out: `schema-control-test-spanner-emulator` only combines
 #4–#6 (a final check, not an experiment), and `scripts-test-emulator` adds
@@ -1199,3 +1202,149 @@ tailnet or other jobs. macOS passes the forced-egress gate for v1, with the
 anchor and `pf` enabled as part of the one-time root install. The runner
 must keep the anchor's job-network list in step with the networks it
 creates (or reserve one address range for them).
+||||||| parent of 21a7cee (docs: record experiment 19, GPU jobs under gVisor on Bazzite)
+
+## 19. GPU jobs (Bazzite)
+
+**Result: works with the driver ABI pinned.** gVisor release-20261116.0
+doesn't know the desktop's NVIDIA driver (620.70.06), but with
+`--nvproxy-driver-version=620.51.03`, a CRI pod under gVisor runs
+`nvidia-smi` and a CUDA vectorAdd on the RTX 3080, as `runc` does.
+`--nvproxy-allow-unsupported-driver` alone doesn't help: the sandbox dies at
+boot, and the pod is left stuck.
+
+### Setup (2026-11-23)
+
+- The desktop as in #15 (Bazzite 45.20261117, containerd 2.4.2, gVisor
+  release-20261116.0), plus what `bazzite-dx-nvidia` already ships:
+  nvidia-container-toolkit 1.20.2 and its CDI spec, `/etc/cdi/nvidia.yaml`.
+  containerd 2.x's CRI reads CDI specs without configuration.
+- In gVisor's source, nvproxy looks the driver version up in its ABI table
+  and refuses one that isn't there. `--nvproxy-allow-unsupported-driver`
+  only admits versions that are in the table and marked unsupported
+  (`pkg/sentry/devices/nvproxy/nvproxy.go`). `--nvproxy-driver-version`
+  replaces the autodetected version, and runsc doesn't compare it with the
+  installed driver (`runsc/sandbox/sandbox.go`). gVisor's master on
+  2026-11-23 still ends at 620.51.03.
+- Gavin ran `spike/install_bazzite_gpu.sh` once with `sudo`. It adds two CRI
+  handlers beside `runc` and `runsc`, each with its own runsc config file:
+  `runsc-gpu-auto` (`nvproxy`, `nvproxy-allow-unsupported-driver`) and
+  `runsc-gpu-pinned` (`nvproxy`, `nvproxy-driver-version = "620.51.03"`).
+- `spike/cri_gpu.py --runs 3`: for each handler, one pod per job with the
+  GPU attached as the CDI device `nvidia.com/gpu=all`, running
+  `nvidia-smi` and then the vectorAdd sample from gVisor's GPU guide
+  (`nvcr.io/nvidia/k8s/cuda-sample:vectoradd-cuda11.7.1-ubi8`).
+
+### Raw results
+
+| Handler | `nvidia-smi` | vectorAdd |
+|---|---|---|
+| runc | exit 0, 0.65–0.74 s | `Test PASSED`, 0.88–0.91 s |
+| runsc-gpu-pinned | exit 0, 0.72–0.74 s | `Test PASSED`, 0.94–1.17 s |
+| runsc-gpu-auto | `runp` fails after 60 s | same |
+
+Same in all three runs. For `runsc-gpu-auto`, containerd logs `setting up
+network: ... urpc method "containerManager.SetNetworkArgs" failed:
+connection reset by peer: the sandbox exited before the container started`,
+then times out tearing the pod down. Each failed pod stays `NotReady` with
+its `containerd-shim-runsc-v1` running and no sandbox; `crictl rmp -f`
+times out on all six.
+
+### What we learned
+
+- **A GPU job runs under gVisor on a driver nvproxy doesn't list**, if the
+  driver's ioctls haven't changed from the pinned ABI where the job uses
+  them. Two small programs say nothing about the rest: a bigger CUDA job,
+  or a later driver, could hit a layout that changed.
+- **gVisor's overhead on these jobs is small:** 0.05–0.3 s per job over
+  `runc`, mostly the sandbox start.
+- **A runsc GPU sandbox that dies at boot is expensive to fail on:** 60 s
+  before the error, and a shim and pod record left behind that `crictl`
+  can't remove.
+- **Not checked:** the sandbox's own error for `runsc-gpu-auto` (expected,
+  from the source: `unsupported Nvidia driver version: 620.70.06`; needs
+  runsc debug logs), why the shims stop answering, and SELinux denials.
+
+### What it changes
+
+- GPU jobs on the desktop are possible in v1 if the runner pins nvproxy's
+  driver ABI to the newest one gVisor knows, which needs a job-level
+  sanity check, since a mismatch may only show up inside a job.
+- The runner must decide the GPU handler's flags before starting a pod:
+  compare the host driver with `runsc nvproxy list-supported-drivers`, and
+  never let a sandbox discover the mismatch at boot.
+- Cleanup: the six stuck shims need `sudo kill` and `crictl rmp`, or a
+  reboot.
+
+## 20. GPU inference (Bazzite)
+
+**Result: works, at 14–29% fewer tokens/s.** Ollama under #19's pinned
+handler runs both models entirely in VRAM and returns the same text as
+under `runc`. Generation is slower, and more so for the smaller model.
+
+### Setup (2026-11-23)
+
+- The desktop as in #19, with the two GPU handlers. The desktop was in use
+  during the run (KDE, Chrome and Battle.net held about 2 GiB of VRAM and
+  34% GPU utilization), so absolute numbers are noisy; both handlers ran
+  under the same load.
+- `spike/cri_ollama.py --pull`, then `--runs 2 --requests 5`: one pod per
+  handler per run, alternating which handler goes first, running
+  `ollama/ollama:0.40.6` (the version gVisor's GPU tests use) with the GPU
+  attached by CDI and the model store bind-mounted from
+  `/var/tmp/allmyram-ollama`. For each model, every model is unloaded, then
+  five requests with a fixed prompt, seed 42, temperature 0 and 256 output
+  tokens. Timings are Ollama's own; `size_vram` comes from `/api/ps`, since
+  Ollama falls back to the CPU when CUDA fails.
+- The pod needed DNS servers set explicitly: containerd copies the host's
+  `/etc/resolv.conf`, which on Bazzite names systemd-resolved's stub
+  (127.0.0.53), unreachable from the pod. The script passes the host's
+  upstream IPv4 resolvers, without Tailscale's.
+
+### Raw results
+
+Medians of requests 2–5 over both runs; cold load is request 1 of each run.
+
+| Model | Handler | Generate tok/s (range) | Prompt tok/s | Cold load | In VRAM |
+|---|---|---|---|---|---|
+| llama3.2:3b | runc | 225.9 (219.3–233.0) | 8882 | 22.4, 22.4 s | 2442 MiB |
+| llama3.2:3b | runsc-gpu-pinned | 161.0 (150.4–169.7) | 8116 | 24.6, 25.1 s | 2442 MiB |
+| llama3.1:8b | runc | 121.5 (112.9–123.5) | 3963 | 2.6, 2.6 s | 5035 MiB |
+| llama3.1:8b | runsc-gpu-pinned | 104.6 (95.4–110.9) | 3742 | 3.2, 3.2 s | 5035 MiB |
+
+- Ollama ready: 3.3 s under `runc`, 4.9–5.0 s under gVisor.
+- Ollama's log reports the same device under both: CUDA, compute 8.6,
+  RTX 3080, `cuda_v13` libraries.
+- Every response was identical for a given model, across both handlers.
+- The first request in each pod took 38–42 s wall time under either
+  handler, 22–25 s of it reported as load, though the 3B model loads
+  later in 2.6 s. Something in a fresh pod's first CUDA use costs about
+  20 s; the cause wasn't checked.
+
+### What we learned
+
+- **A real CUDA workload works under the pinned ABI**: cuBLAS, about
+  5 GiB of allocations, thousands of kernel launches per request.
+- **gVisor costs per token, not per byte:** −29% generation on the 3B model
+  and −14% on the 8B, −5 to −9% on prompt processing. The smaller model
+  launches more kernels per second, so a fixed cost per launch would hurt
+  it more; that fits, but wasn't measured.
+- **Cold start is about 20 s under both runtimes**, and gVisor adds only
+  2–3 s to it. For short GPU jobs that first-use cost matters more than
+  gVisor's.
+
+### What it changes
+
+- GPU inference jobs are practical on the desktop under gVisor, at a
+  throughput cost worth stating to the job's owner.
+- A pod's DNS on a systemd-resolved host must be set by the runner; the
+  host's `resolv.conf` doesn't work inside the pod.
+- Worth finding out before GPU jobs ship: what the first-use 20 s is, and
+  whether a cache kept between jobs removes it.
+
+## 21. Driver ABI diff
+
+**Result: not run.** NVIDIA's open-gpu-kernel-modules has no 620.51.03
+tag (its 620 tags on 2026-11-23: 620.70.06, 620.70.10, 620.73.04), so the
+version nvproxy's newest ABI describes has no public source to diff
+against. Where gVisor's 620.51.03 entry came from wasn't checked.

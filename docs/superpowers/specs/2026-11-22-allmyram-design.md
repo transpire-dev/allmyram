@@ -115,10 +115,20 @@ These would make allmyram a failure even if it worked:
   wasn't tested there, and it runs `firewalld`, which smaug doesn't. Gavin:
   "we know it roughly works", so it isn't a spike gate; the runner's own
   egress self-check, below, is what stops it running jobs if it doesn't); Mac
-  minis and laptops (Apple Silicon). GPU jobs are out of v1: the desktop's
-  NVIDIA driver (620.70.06) is newer than any gVisor GPU support
-  (620.51.03), and Bazzite's driver updates will keep outrunning gVisor. Architectures are mixed, so jobs
+  minis and laptops (Apple Silicon). Architectures are mixed, so jobs
   carry their image's platform and runners advertise theirs.
+- **GPU jobs are beta in v1**, on the desktop's RTX 3080 only. Its NVIDIA
+  driver (620.70.06) is newer than any gVisor supports (620.51.03), and
+  Bazzite's driver updates will keep outrunning gVisor. Pinning nvproxy to
+  the newest ABI it knows (`--nvproxy-driver-version`) runs `nvidia-smi`,
+  a CUDA sample and Ollama inference correctly (#19, #20), at 14–29% fewer
+  tokens/s than `runc`. That pin is unsupported by gVisor and can't be
+  checked against NVIDIA's source (#21), so it is beta (Gavin: "beta
+  support"). The Linux install step manages the pin and the self-test
+  (Install, below). A job asks with `allmyram run --gpu` and is told GPU
+  support is beta; the warden runs it on the GPU handler only while the
+  loaded driver is the one the install step checked, and refuses it
+  otherwise, before pulling anything.
 - **Single owner, single root key.**
 
 ## Approaches considered
@@ -517,6 +527,20 @@ preempted; nothing needs protecting between them beyond clear reporting.
   to the warden's user, and two systemd units: `allmyram-warden` and
   `allmyram-runner`, each as its own unprivileged user. Nothing allmyram
   ships runs as root after this step.
+- **GPU (Linux, beta):** when the host has an NVIDIA GPU and
+  nvidia-container-toolkit's CDI spec, the install step also checks the
+  driver against `runsc nvproxy list-supported-drivers`. A listed driver is
+  used as is; a newer one within the same major version is pinned to the
+  last listed entry (`--nvproxy-driver-version`); anything else gets no GPU.
+  It adds a `runsc-gpu` CRI handler with those flags in its own runsc config
+  file, runs a GPU self-test (a CUDA sample in a `runsc-gpu` pod, the GPU
+  attached by CDI), and records the driver it checked in the warden's
+  config. The warden never starts a GPU pod on a different driver (#19:
+  one that dies at boot leaves a stuck shim); after a driver update it
+  refuses GPU jobs until the owner reruns the install step. On Bazzite
+  every image update can change the driver. This half waits for the
+  single-binary installer (kata 0d5n); until then the warden's `gpu`
+  section is written by hand (`deploy/linux/README.md`).
 - **macOS runner:** `apple/container` (Apple's signed installer, needs admin
   once), then the runner as a user launchd agent.
 - **Client:** the binary and a certificate.
@@ -557,9 +581,12 @@ coverage) in v1; agents need output and the exit code.
   job-network list must track the networks the runner creates.
 - **SELinux denials on Bazzite** that don't break anything weren't checked
   (#15: the audit log needs root).
-- **GPU jobs**: need gVisor to support the installed NVIDIA driver; a
-  runner should check `runsc nvproxy list-supported-drivers` before
-  advertising a GPU.
+- **GPU jobs (beta)**: the pin is only as safe as the workloads tested
+  (#19, #20); a driver change that alters an ioctl nvproxy uses could fail
+  or corrupt a job without the self-test noticing. About 20 s of first CUDA
+  use in a fresh pod, under either runtime, is unexplained (#20). A GPU
+  sandbox that dies at boot takes 60 s to fail and leaves a shim `crictl`
+  can't remove (#19), so the runner must not start one it hasn't checked.
 - **Relayed and off-LAN tailcat paths:** only same-LAN direct paths were
   measured. New connections start over DERP until a direct path is found,
   and stay relayed when NAT traversal fails, so a submit from a hostile

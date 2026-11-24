@@ -49,7 +49,7 @@ func workspaceDirs(t *testing.T) (root, workspace string) {
 func build(t *testing.T, j job.Job) (PodSpec, string, string) {
 	t.Helper()
 	root, ws := workspaceDirs(t)
-	spec, err := BuildPodSpec(testRun, j, "allmyram.slice/run-"+testRun, root, "/var/log/allmyram/"+testRun, testUID, testGID)
+	spec, err := BuildPodSpec(testRun, j, "allmyram.slice/run-"+testRun, root, "/var/log/allmyram/"+testRun, "", testUID, testGID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -209,7 +209,7 @@ func removeDir(t *testing.T, dir string) {
 
 func TestPodSpecRefusesUnsafeWorkspace(t *testing.T) {
 	build := func(root, runID string) error {
-		_, err := BuildPodSpec(runID, testJob(), "cg", root, "/logs", testUID, testGID)
+		_, err := BuildPodSpec(runID, testJob(), "cg", root, "/logs", "", testUID, testGID)
 		return err
 	}
 	wantErr := func(t *testing.T, err error, substr string) {
@@ -266,7 +266,7 @@ func TestPodSpecMountsWorkspaceUnderSymlinkedRoot(t *testing.T) {
 	if err := os.Symlink(root, link); err != nil {
 		t.Fatal(err)
 	}
-	spec, err := BuildPodSpec(testRun, testJob(), "cg", link, "/logs", testUID, testGID)
+	spec, err := BuildPodSpec(testRun, testJob(), "cg", link, "/logs", "", testUID, testGID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -283,7 +283,7 @@ func TestPodSpecRefusesInvalidJob(t *testing.T) {
 	if want == nil {
 		t.Fatal("test job should be invalid")
 	}
-	_, err := BuildPodSpec(testRun, j, "cg", root, "/logs", testUID, testGID)
+	_, err := BuildPodSpec(testRun, j, "cg", root, "/logs", "", testUID, testGID)
 	if err == nil || err.Error() != want.Error() {
 		t.Errorf("err = %v, want %v", err, want)
 	}
@@ -333,5 +333,43 @@ func TestPodSpecMainHome(t *testing.T) {
 				t.Errorf("%s: service %s got a HOME", name, svc.Metadata.Name)
 			}
 		}
+	}
+}
+
+func TestPodSpecAttachesGPUToMainOnly(t *testing.T) {
+	root, _ := workspaceDirs(t)
+	j := testJob()
+	j.GPU = true
+	spec, err := BuildPodSpec(testRun, j, "cg", root, "/logs", "nvidia.com/gpu=all", testUID, testGID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := spec.Main.CDIDevices; len(got) != 1 || got[0].Name != "nvidia.com/gpu=all" {
+		t.Errorf("main CDI devices = %v, want exactly nvidia.com/gpu=all", got)
+	}
+	for _, svc := range spec.Services {
+		if len(svc.CDIDevices) != 0 {
+			t.Errorf("service %s got CDI devices %v; only main may have the GPU", svc.Metadata.Name, svc.CDIDevices)
+		}
+	}
+}
+
+func TestPodSpecNoGPUWithoutAsking(t *testing.T) {
+	root, _ := workspaceDirs(t)
+	spec, err := BuildPodSpec(testRun, testJob(), "cg", root, "/logs", "nvidia.com/gpu=all", testUID, testGID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(spec.Main.CDIDevices) != 0 {
+		t.Errorf("a job that did not ask for a GPU got CDI devices %v", spec.Main.CDIDevices)
+	}
+}
+
+func TestPodSpecRefusesGPUWithoutDevice(t *testing.T) {
+	root, _ := workspaceDirs(t)
+	j := testJob()
+	j.GPU = true
+	if _, err := BuildPodSpec(testRun, j, "cg", root, "/logs", "", testUID, testGID); err == nil || !strings.Contains(err.Error(), "asks for a GPU") {
+		t.Errorf("err = %v, want a refusal saying the job asks for a GPU", err)
 	}
 }
