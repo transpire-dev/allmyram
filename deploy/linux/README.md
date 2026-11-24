@@ -198,16 +198,21 @@ What differs from a Linux runner:
   run. The share enforces no permissions in the VM (every entry reads
   `0:0`; experiment 18), so there is no `allmyram-stage` group and no setgid
   staging. `/var/lib/allmyram`, above the mount point, is `0750
-  root:allmyram-warden`: that keeps other VM processes off the share.
+  root:allmyram-share`, a group of just the warden and the proxy: that keeps
+  other VM processes off the share.
 - **The proxy.** `allmyram-proxy.service` runs `allmyram proxy --listen
-  10.78.0.1:3128 --pods <share>/pods` as `allmyram-proxy`, which is in group
-  `allmyram-warden` to reach the share. That group is also containerd's
-  socket group, so the unit hides `/run/containerd`.
+  10.78.0.1:3128 --pods <share>/pods` as `allmyram-proxy`, which reaches the
+  share through `allmyram-share`. It is not in `allmyram-warden`,
+  containerd's socket group (root-equivalent), and its unit also hides
+  `/run/containerd`.
 - **The warden.** `allowed_uid` is `--allowed-uid`: in the VM Lima's guest
   agent, as root, forwards the warden's socket to the Mac, so it is the one
-  caller. A drop-in, `allmyram-warden.service.d/vm.conf`, clears the
-  unit's `SupplementaryGroups=` and `InaccessiblePaths=` (the group and the
-  `runner/` directory do not exist here).
+  caller, and `warden.json` says `"in_runner_vm": true`, the only setting
+  under which the warden accepts `allowed_uid` 0. A drop-in,
+  `allmyram-warden.service.d/vm.conf`, replaces the unit's
+  `SupplementaryGroups=` with `allmyram-share` and clears
+  `InaccessiblePaths=` (the stage group and the `runner/` directory do not
+  exist here).
 - **Jobs run as `allmyram-job`**, an unprivileged system user (the warden's
   `runner_uid` and `runner_gid`). The share ignores ownership, so the uid
   does not decide whether a job can write its workspace; gVisor confines it.

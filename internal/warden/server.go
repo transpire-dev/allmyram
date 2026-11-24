@@ -39,6 +39,11 @@ type ServerConfig struct {
 	AllowedUID    uint32 `json:"allowed_uid"`    // the only uid that may connect (the runner's)
 	RunnerUID     int64  `json:"runner_uid"`     // the job's main container runs as this uid...
 	RunnerGID     int64  `json:"runner_gid"`     // ...and gid, so its files belong to the runner
+	// InRunnerVM says the warden runs inside a Mac runner's Lima VM. There
+	// the only caller is Lima's guest agent, which runs as root and forwards
+	// the socket the runner reaches on the Mac, where the socket is the Mac
+	// user's alone. It is the only case in which AllowedUID may be 0.
+	InRunnerVM bool `json:"in_runner_vm,omitempty"`
 	// SelfCgroup, if set, is a leaf cgroup the warden moves itself into at
 	// start, so the cgroup above it may hand controllers to CgroupRoot
 	// (cgroup v2 allows no processes in a cgroup whose children have
@@ -204,6 +209,9 @@ func validateConfig(cfg ServerConfig) error {
 	}{
 		{"allowed_uid", int64(cfg.AllowedUID)}, {"runner_uid", cfg.RunnerUID}, {"runner_gid", cfg.RunnerGID},
 	} {
+		if f.name == "allowed_uid" && cfg.InRunnerVM && f.v == 0 {
+			continue
+		}
 		if f.v <= 0 {
 			return fmt.Errorf("warden: %s must be set to a non-root id, got %d", f.name, f.v)
 		}

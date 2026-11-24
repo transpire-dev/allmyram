@@ -14,11 +14,11 @@ After=allmyram-egress.service
 [Service]
 User=allmyram-proxy
 Group=allmyram-proxy
-# Group allmyram-warden owns the way down to the share, which enforces no
-# permissions itself: /var/lib/allmyram is 0750 root:allmyram-warden.
-# That group is also containerd's socket group, root-equivalent, so the
-# proxy cannot see containerd's directory.
-SupplementaryGroups=allmyram-warden
+# Group allmyram-share owns the way down to the share, which enforces no
+# permissions itself: /var/lib/allmyram is 0750 root:allmyram-share. The proxy
+# is not in allmyram-warden, containerd's socket group (root-equivalent), and
+# it cannot see containerd's directory either.
+SupplementaryGroups=allmyram-share
 InaccessiblePaths=/run/containerd
 ExecStart=/usr/local/bin/allmyram proxy --listen 10.78.0.1:3128 --pods @SHARE@/pods
 Restart=on-failure

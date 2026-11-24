@@ -51,8 +51,8 @@
 # allmyram-proxy and allmyram-job, and the units allmyram-warden,
 # allmyram-egress and allmyram-proxy. The share enforces no permissions in the
 # VM, so there is no allmyram-stage group or setgid staging: /var/lib/allmyram
-# is 0750 root:allmyram-warden (the proxy's user is in the group) and keeps
-# other VM processes off the share. Jobs run as allmyram-job, an unprivileged
+# is 0750 root:allmyram-share, a group of just the warden and the proxy, and
+# keeps other VM processes off the share. Jobs run as allmyram-job, an unprivileged
 # user, inside gVisor. There is no runner, CA, tailcat or self-check; the Mac
 # runner's self-check proves egress from the Mac. Exit status 0 when the three
 # units are active, 1 otherwise.
@@ -261,14 +261,20 @@ getent passwd allmyram-warden >/dev/null ||
   useradd --system -g allmyram-warden --home-dir "$lib/warden" --no-create-home --shell /usr/sbin/nologin allmyram-warden
 warden_gid=$(getent group allmyram-warden | cut -d: -f3)
 if [[ $vm == yes ]]; then
-  # The proxy reads <share>/pods through allmyram-warden, the group that owns
-  # /var/lib/allmyram. Jobs run as allmyram-job: the share enforces no
+  # The warden and the proxy reach the share through allmyram-share, the group
+  # that owns /var/lib/allmyram. The proxy is not in allmyram-warden:
+  # containerd's socket group is root-equivalent. Jobs run as allmyram-job: the share enforces no
   # permissions, so the job's uid does not matter for writing its workspace,
   # and gVisor confines it, but the warden wants an unprivileged id.
   getent group allmyram-proxy >/dev/null || groupadd --system allmyram-proxy
   getent passwd allmyram-proxy >/dev/null ||
     useradd --system -g allmyram-proxy --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin allmyram-proxy
-  usermod -aG allmyram-warden allmyram-proxy
+  getent group allmyram-share >/dev/null || groupadd --system allmyram-share
+  usermod -aG allmyram-share allmyram-warden
+  usermod -aG allmyram-share allmyram-proxy
+  if [[ " $(id -nG allmyram-proxy) " == *" allmyram-warden "* ]]; then
+    gpasswd -d allmyram-proxy allmyram-warden
+  fi
   getent group allmyram-job >/dev/null || groupadd --system allmyram-job
   getent passwd allmyram-job >/dev/null ||
     useradd --system -g allmyram-job --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin allmyram-job
@@ -303,7 +309,7 @@ if [[ $vm == yes ]]; then
   # workspaces and logs stay on the share's one mount: the warden renames
   # between the first two. The Mac runner owns what is in the share.
   install -d -o root -g root -m 0755 "$etc"
-  install -d -o root -g allmyram-warden -m 0750 "$lib"
+  install -d -o root -g allmyram-share -m 0750 "$lib"
   install -d "$share/staging" "$share/workspaces" "$share/logs" "$share/pods"
 else
   install -d -o root -g root -m 0755 "$lib" "$etc"
@@ -392,8 +398,11 @@ fi
 # and nothing in it may come from the runner.
 if [[ $vm == yes ]]; then
   staging_root=$share/staging workspace_root=$share/workspaces log_root=$share/logs warden_allowed_uid=$allowed_uid
+  vm_line=",
+  \"in_runner_vm\": true"
 else
   staging_root=$lib/staging workspace_root=$lib/warden/workspaces log_root=$lib/warden/logs warden_allowed_uid=$runner_uid
+  vm_line=""
 fi
 cat > "$etc/warden.json.new" <<EOF
 {
@@ -406,7 +415,7 @@ cat > "$etc/warden.json.new" <<EOF
   "log_root": "$log_root",
   "allowed_uid": $warden_allowed_uid,
   "runner_uid": $runner_uid,
-  "runner_gid": $runner_gid$registries_line
+  "runner_gid": $runner_gid$registries_line$vm_line
 }
 EOF
 chmod 0644 "$etc/warden.json.new"
@@ -481,13 +490,15 @@ install -o root -g root -m 0644 "$here/allmyram.slice" "$here/allmyram-egress.se
   "$here/allmyram-warden.service" /etc/systemd/system/
 units=(allmyram-egress allmyram-warden)
 if [[ $vm == yes ]]; then
-  # The share has no allmyram-stage group and no runner/ directory: left in
-  # the warden's unit, SupplementaryGroups=allmyram-stage fails the start
-  # and a missing InaccessiblePaths= entry fails its mount namespace.
+  # The VM has no allmyram-stage group and no runner/ directory: left in the
+  # warden's unit, SupplementaryGroups=allmyram-stage fails the start and a
+  # missing InaccessiblePaths= entry fails its mount namespace. The warden
+  # reaches the share through allmyram-share instead.
   install -d -o root -g root -m 0755 /etc/systemd/system/allmyram-warden.service.d
   cat > /etc/systemd/system/allmyram-warden.service.d/vm.conf <<EOF
 [Service]
 SupplementaryGroups=
+SupplementaryGroups=allmyram-share
 InaccessiblePaths=
 EOF
   chmod 0644 /etc/systemd/system/allmyram-warden.service.d/vm.conf

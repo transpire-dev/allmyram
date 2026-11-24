@@ -408,6 +408,20 @@ func TestValidateConfig(t *testing.T) {
 	if err := validateConfig(sib); err != nil {
 		t.Errorf("sibling self cgroup refused: %v", err)
 	}
+	// Inside the runner's VM the one caller is Lima's guest agent, root.
+	vm := base
+	vm.InRunnerVM, vm.AllowedUID = true, 0
+	if err := validateConfig(vm); err != nil {
+		t.Errorf("allowed_uid 0 refused in the runner's VM: %v", err)
+	}
+	vm.RunnerUID = 0
+	if err := validateConfig(vm); err == nil || !strings.Contains(err.Error(), "runner_uid") {
+		t.Errorf("runner_uid 0 in the runner's VM: err = %v", err)
+	}
+	vm.RunnerUID, vm.RunnerGID = base.RunnerUID, 0
+	if err := validateConfig(vm); err == nil || !strings.Contains(err.Error(), "runner_gid") {
+		t.Errorf("runner_gid 0 in the runner's VM: err = %v", err)
+	}
 	// Serve refuses before listening.
 	bad := base
 	bad.RunnerUID = 0
