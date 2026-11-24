@@ -3,6 +3,7 @@ package owner
 import (
 	"crypto/rand"
 	"crypto/rsa"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -223,5 +224,71 @@ func TestInitDropsRunnersOfAnOldSetup(t *testing.T) {
 	must(t, err)
 	if len(cfg.Runners) != 0 {
 		t.Errorf("runners = %v", cfg.Runners)
+	}
+}
+
+// laptopFiles reads every file in dir.
+func laptopFiles(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	must(t, err)
+	files := map[string]string{}
+	for _, e := range entries {
+		data, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		must(t, err)
+		files[e.Name()] = string(data)
+	}
+	return files
+}
+
+// A refused approval or day key leaves the laptop as it was: no owner on a
+// new laptop, and an old setup untouched by --new-owner.
+func TestInitRefusedLeavesLaptopUnchanged(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		served int // signatures the agent makes before refusing
+	}{
+		{"approval refused", 0},
+		{"day key refused", 1},
+	} {
+		t.Run(tc.name+"/new laptop", func(t *testing.T) {
+			opts, agent, _ := initFixture(t)
+			agent.RefuseAfter(tc.served)
+			if _, err := Init(ctx, opts); err == nil {
+				t.Fatal("Init succeeded with the agent refusing")
+			}
+			dir := filepath.Dir(opts.ConfigPath)
+			for _, name := range []string{laptopdir.OwnerPubFile, laptopdir.ClientKeyFile, laptopdir.ApprovalFile, laptopdir.DayKeyFile, laptopdir.ClientCertFile, "client.json"} {
+				if _, err := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(err) {
+					t.Errorf("%s exists after a refused Init: %v", name, err)
+				}
+			}
+		})
+		t.Run(tc.name+"/new owner", func(t *testing.T) {
+			opts, _, _ := initFixture(t)
+			_, err := Init(ctx, opts)
+			must(t, err)
+			l, err := Open(opts.ConfigPath)
+			must(t, err)
+			must(t, l.Dir.UpdateConfig(func(c *laptopdir.Config) error {
+				c.Runners = map[string]laptopdir.RunnerEntry{"smaug": {Address: "x"}}
+				return nil
+			}))
+			must(t, os.WriteFile(l.Dir.File(laptopdir.RevocationsFile), nil, 0o600))
+			dir := filepath.Dir(opts.ConfigPath)
+			before := laptopFiles(t, dir)
+
+			agent2 := trusttest.StartAgent(t)
+			newPub := agent2.AddEd25519Owner(t)
+			agent2.RefuseAfter(tc.served)
+			opts.AgentSocket, opts.OwnerFingerprint, opts.NewOwner = agent2.Socket, ssh.FingerprintSHA256(newPub), true
+			if _, err := Init(ctx, opts); err == nil {
+				t.Fatal("Init succeeded with the agent refusing")
+			}
+			wantSigns(t, agent2, tc.served+1)
+			if after := laptopFiles(t, dir); !maps.Equal(after, before) {
+				t.Errorf("a refused Init changed the laptop:\nbefore %v\nafter  %v", slices.Sorted(maps.Keys(before)), slices.Sorted(maps.Keys(after)))
+			}
+		})
 	}
 }
