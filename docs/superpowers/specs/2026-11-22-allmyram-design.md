@@ -335,7 +335,11 @@ and reports it as timed out.
 - **The VM is disposable.** The runner builds it from a template it carries
   (versioned with the runner), keeps nothing in it that it can't rebuild,
   and rebuilds it whenever it wants: after a runner upgrade, after a
-  failed egress self-check, when the VM misbehaves, or on a schedule. A
+  failed egress self-check, after any stop that wasn't a clean shutdown of
+  the guest (a crash, the Mac losing power, a forced stop, or a guest that
+  didn't power off in time and was killed: any of these can leave
+  containerd trusting files its filesystem never wrote), when the VM
+  misbehaves, or on a schedule. A
   rebuild costs about 70 s and the image cache (#17). Stopping the VM ends
   every sandbox in it, so after a stop nothing outlives the runner's
   knowledge of it.

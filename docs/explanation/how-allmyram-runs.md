@@ -78,7 +78,8 @@ carries everything the VM is built from except gVisor (pinned by hash and
 downloaded once). It warms the VM when it starts, starts it for a job when it
 is stopped, and stops it after five minutes with no runs, which gives all its
 memory back. An upgrade is a new binary: the VM's contents changed, so the
-runner rebuilds it. The runner uses its own Lima home, apart from any other
+runner rebuilds it. It rebuilds it too after any stop that wasn't a clean
+shutdown, since a crash can leave a just-pulled image's files empty. The runner uses its own Lima home, apart from any other
 Lima on the Mac, and needs no root and no change to the Mac's firewall. One
 directory of the Mac's is shared into the VM and carries staged workspaces and
 logs, and the warden's socket is forwarded out to the runner. A running job's
