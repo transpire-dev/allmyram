@@ -1,0 +1,91 @@
+# Lima VM for experiment 18: #17's VM (spike/lima_allmyram.yaml) plus what
+# crosses between the Mac and the VM in Plan 2: one writable virtiofs mount
+# (the share, at /var/lib/allmyram/share) and one Unix socket forwarded from
+# the VM to the Mac. Spike setup, in a scratch LIMA_HOME, never ~/.lima:
+#
+#   LIMA_HOME=/tmp/claude-501/l18 limactl create --name x18 \
+#     --set '.mounts[0].location="/tmp/claude-501/l18share"' \
+#     --set '.portForwards[0].hostSocket="/tmp/claude-501/l18/helper.sock"' \
+#     spike/lima_crossings.yaml
+#
+minimumLimaVersion: 2.0.0
+base:
+- template:_images/debian-13
+vmType: vz
+cpus: 4
+memory: 8GiB
+disk: 30GiB
+# Plain mode drops mounts and socket forwards (#18), so it is off, and
+# what plain would have turned off is turned off here one by one.
+plain: false
+containerd:
+  system: false
+  user: false
+ssh:
+  forwardAgent: false
+mountType: virtiofs
+mounts:
+- location: /tmp/allmyram-share-placeholder
+  mountPoint: /var/lib/allmyram/share
+  writable: true
+portForwards:
+- guestSocket: /run/allmyram-x18/helper.sock
+  hostSocket: /tmp/allmyram-socket-placeholder
+# Lima forwards every TCP port the VM listens on to the Mac's localhost by
+# default; nothing of the VM's is to be reachable from the Mac but the socket.
+- guestPortRange: [1, 65535]
+  guestIP: 0.0.0.0
+  ignore: true
+provision:
+- mode: system
+  script: |
+    #!/bin/bash
+    set -eux -o pipefail
+    [[ -x /usr/local/bin/runsc && -x /usr/local/bin/crictl ]] && exit 0
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update
+    apt-get install -y --no-install-recommends containerd containernetworking-plugins zstd curl ca-certificates
+    tmp=$(mktemp -d)
+    cd "$tmp"
+
+    # gVisor: runsc and its shim, with gvisor-bin/ beside them.
+    curl -fsSLO https://storage.googleapis.com/gvisor/releases/release/20261116.0/aarch64/gvisor.tar.zstd
+    echo "4f95f25e09e856dd868e05a1ea5ee394bbe0ad0843ece141d161ac592385ee61eb654575c3b71fc6eab974eaa51028ed1a736f4821b4d462c3470b1e6616d5f3  gvisor.tar.zstd" | sha512sum -c -
+    mkdir gvisor && tar --zstd -xf gvisor.tar.zstd -C gvisor
+    install -o root -g root -m 0755 gvisor/runsc gvisor/containerd-shim-runsc-v1 /usr/local/bin/
+    rm -rf /usr/local/bin/gvisor-bin && cp -r gvisor/gvisor-bin /usr/local/bin/gvisor-bin
+
+    # crictl
+    curl -fsSLO https://github.com/kubernetes-sigs/cri-tools/releases/download/v1.37.0/crictl-v1.37.0-linux-arm64.tar.gz
+    curl -fsSL https://github.com/kubernetes-sigs/cri-tools/releases/download/v1.37.0/crictl-v1.37.0-linux-arm64.tar.gz.sha256 | awk '{print $1"  crictl-v1.37.0-linux-arm64.tar.gz"}' | sha256sum -c -
+    tar -xzf crictl-v1.37.0-linux-arm64.tar.gz -C /usr/local/bin crictl
+    printf 'runtime-endpoint: unix:///run/containerd/containerd.sock\nimage-endpoint: unix:///run/containerd/containerd.sock\ntimeout: 30\n' > /etc/crictl.yaml
+
+    # CRI runtime handlers: listing any replaces the built-in list, so runc too.
+    mkdir -p /etc/containerd
+    cat > /etc/containerd/config.toml <<'EOF'
+    version = 2
+    [plugins."io.containerd.grpc.v1.cri".containerd.runtimes.runc]
+      runtime_type = "io.containerd.runc.v2"
+    [plugins."io.containerd.grpc.v1.cri".containerd.runtimes.runsc]
+      runtime_type = "io.containerd.runsc.v1"
+    EOF
+
+    mkdir -p /etc/cni/net.d
+    cat > /etc/cni/net.d/10-allmyram.conflist <<'EOF'
+    {
+      "cniVersion": "1.0.0",
+      "name": "allmyram",
+      "plugins": [
+        {
+          "type": "bridge", "bridge": "allmyram0", "isGateway": true, "ipMasq": true, "hairpinMode": true,
+          "ipam": { "type": "host-local", "ranges": [[{ "subnet": "10.77.0.0/24" }]], "routes": [{ "dst": "0.0.0.0/0" }] }
+        },
+        { "type": "portmap", "capabilities": { "portMappings": true } }
+      ]
+    }
+    EOF
+    systemctl enable containerd
+    systemctl restart containerd
+    crictl info | grep -q '"runsc"'
+    cd / && rm -rf "$tmp"
