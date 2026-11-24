@@ -119,3 +119,36 @@ func TestJSONRoundTripWithDurationString(t *testing.T) {
 		t.Error("bad duration accepted")
 	}
 }
+
+func TestGPURoundTrip(t *testing.T) {
+	j := Job{Image: "docker.io/library/alpine:3.20", Command: []string{"true"},
+		Limits: Limits{MemoryBytes: 1 << 20, CPUMillis: 100, Pids: 10}, GPU: true}
+	b, err := json.Marshal(j)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `"gpu":true`) {
+		t.Fatalf("wire form %s lacks gpu", b)
+	}
+	var back Job
+	if err := json.Unmarshal(b, &back); err != nil || !back.GPU {
+		t.Fatalf("round trip: err %v, GPU %v", err, back.GPU)
+	}
+}
+
+func TestNoGPUOmittedFromWireAndHash(t *testing.T) {
+	j := Job{Image: "docker.io/library/alpine:3.20", Command: []string{"true"},
+		Limits: Limits{MemoryBytes: 1 << 20, CPUMillis: 100, Pids: 10}}
+	b, err := json.Marshal(j)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), "gpu") {
+		t.Fatalf("a job without a GPU mentions gpu on the wire: %s", b)
+	}
+	g := j
+	g.GPU = true
+	if j.ContentHash("abc") == g.ContentHash("abc") {
+		t.Fatal("asking for a GPU does not change the content hash")
+	}
+}
