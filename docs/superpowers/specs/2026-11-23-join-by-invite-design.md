@@ -169,6 +169,25 @@ fit host renewals into one prompt:
 
 ## Design
 
+### Operations are a library; the CLI is one front end
+
+Every operation this design names as a command (`init`, `invite` and
+approving a join, `join`, making and renewing a day key, `pin`, `revoke`,
+`remove`, `renew`) is a function in a Go package, with the CLI as a thin
+layer that parses flags, prints, and asks for confirmation (Gavin: "most
+of the things we're saying are cli commands should really be library
+commands that happen to have cli interfaces"). The library takes its
+interactions as parameters rather than reading a terminal: approving a
+join is a callback that receives the pending join (name, fingerprint) and
+returns approve or refuse; progress and "these runners were not reached"
+come back as values, not printed text. The tracker UI or a native app then
+calls the same functions. Whether the caller is at a terminal (for early
+day-key renewal) is an input to the library, decided by the front end.
+
+*My call, left to the builder to refine:* one package for the owner's side
+(laptop: day key, invite, pin, revoke, renew) and one for the runner's side
+of the join, beside the existing `internal/client` and `internal/runner`.
+
 ### Members, roles and the owner key
 
 Every machine in the hoard is a member with a key pair and a certificate.
