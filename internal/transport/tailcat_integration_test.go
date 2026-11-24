@@ -6,8 +6,6 @@ package transport
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
 	"fmt"
 	"io"
 	"log"
@@ -22,44 +20,69 @@ import (
 	"golang.org/x/crypto/ssh"
 	"tailscale.com/types/key"
 
-	"allmyram/internal/ca"
 	"allmyram/internal/sshsrv"
+	"allmyram/internal/trust"
+	"allmyram/internal/trust/trusttest"
 )
 
-func sshServer(t *testing.T) (*sshsrv.Server, ssh.Signer) {
+// testRunner is an sshsrv server whose trust chain the test can sign for.
+type testRunner struct {
+	srv     *sshsrv.Server
+	owner   ssh.Signer
+	day     trust.DayKey
+	hostKey ssh.PublicKey
+}
+
+func sshServer(t *testing.T) testRunner {
 	t.Helper()
-	caSigner, _, err := ca.NewCA()
+	agent := trusttest.StartAgent(t)
+	o, err := trust.ConnectOwner(agent.Socket, agent.AddEd25519Owner(t))
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, hostPriv, _ := ed25519.GenerateKey(rand.Reader)
-	hostKey, err := ssh.NewSignerFromKey(hostPriv)
+	t.Cleanup(func() { o.Close() })
+	day, _, err := trust.NewDayKey(o.Signer(), time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
-	hostCert, err := ca.SignHost(caSigner, hostKey.PublicKey(), "runner-1", time.Now())
+	hostKey := trusttest.Ed25519Signer(t)
+	hostCert, err := day.SignHost(hostKey.PublicKey(), "runner-1", time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
-	hostSigner, err := ssh.NewCertSigner(hostCert, hostKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv := sshsrv.NewServer(caSigner.PublicKey(), hostSigner, map[string]sshsrv.Handler{
-		"echo-args": func(ctx context.Context, s sshsrv.Session) error {
-			_, err := io.WriteString(s.Stdout(), strings.Join(s.Args(), " "))
-			return err
+	srv, err := sshsrv.NewServer(sshsrv.Config{
+		Name:        "runner-1",
+		Owner:       o.Pub,
+		HostKey:     hostKey,
+		HostCert:    hostCert,
+		Revocations: trust.NewRevocations(o.Pub),
+		Store:       discardStore{},
+		Commands: map[string]sshsrv.Handler{
+			"echo-args": func(ctx context.Context, s sshsrv.Session) error {
+				_, err := io.WriteString(s.Stdout(), strings.Join(s.Args(), " "))
+				return err
+			},
 		},
 	})
-	return srv, caSigner
+	if err != nil {
+		t.Fatal(err)
+	}
+	return testRunner{srv: srv, owner: o.Signer(), day: day, hostKey: hostKey.PublicKey()}
 }
+
+// discardStore is an sshsrv.Store that keeps nothing.
+type discardStore struct{}
+
+func (discardStore) SaveRevocations(*trust.Revocations) error { return nil }
+func (discardStore) SaveHostCert(*ssh.Certificate) error      { return nil }
 
 func TestSSHOverTailcat(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	dir := t.TempDir()
 
-	srv, caSigner := sshServer(t)
+	tr := sshServer(t)
+	srv := tr.srv
 	clientKeyFile := filepath.Join(dir, "client.key")
 	clientPub, err := ClientPublicKey(clientKeyFile)
 	if err != nil {
@@ -77,9 +100,12 @@ func TestSSHOverTailcat(t *testing.T) {
 		t.Fatal(err)
 	}
 	sshKey := func() ssh.Signer {
-		_, priv, _ := ed25519.GenerateKey(rand.Reader)
-		s, _ := ssh.NewSignerFromKey(priv)
-		cert, err := ca.SignClient(caSigner, s.PublicKey(), "test", time.Now())
+		s := trusttest.Ed25519Signer(t)
+		approval, err := trust.SignApproval(tr.owner, s.PublicKey())
+		if err != nil {
+			t.Fatal(err)
+		}
+		cert, err := tr.day.SignClient(s.PublicKey(), approval, time.Now())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -89,13 +115,17 @@ func TestSSHOverTailcat(t *testing.T) {
 		}
 		return cs
 	}()
-	checker := &ssh.CertChecker{IsHostAuthority: func(a ssh.PublicKey, _ string) bool {
-		return bytes.Equal(a.Marshal(), caSigner.PublicKey().Marshal())
-	}}
+	checkHost := func(_ string, _ net.Addr, key ssh.PublicKey) error {
+		cert, ok := key.(*ssh.Certificate)
+		if !ok {
+			return fmt.Errorf("host presented a plain key")
+		}
+		return trust.CheckHostCert(tr.owner.PublicKey(), cert, time.Now(), trust.HostCheck{Name: "runner-1", HostKey: tr.hostKey})
+	}
 	cc, chans, reqs, err := ssh.NewClientConn(conn, "runner-1:22", &ssh.ClientConfig{
 		User:            "client",
 		Auth:            []ssh.AuthMethod{ssh.PublicKeys(sshKey)},
-		HostKeyCallback: checker.CheckHostKey,
+		HostKeyCallback: checkHost,
 	})
 	if err != nil {
 		t.Fatal(err)
