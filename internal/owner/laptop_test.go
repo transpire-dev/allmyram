@@ -256,3 +256,66 @@ func TestUnreachableAgentFailsAtOnce(t *testing.T) {
 }
 
 func contains(s, sub string) bool { return strings.Contains(s, sub) }
+
+func TestRenewDayKeyReplacesBrokenPair(t *testing.T) {
+	for name, damage := range map[string]func(*Laptop){
+		"certificate of another key": func(l *Laptop) {
+			other, _ := newLaptop(t, time.Hour)
+			text, err := os.ReadFile(other.Dir.File(laptopdir.DayCertFile))
+			must(t, err)
+			must(t, os.WriteFile(l.Dir.File(laptopdir.DayCertFile), text, 0o600))
+		},
+		"corrupt certificate": func(l *Laptop) {
+			must(t, os.WriteFile(l.Dir.File(laptopdir.DayCertFile), []byte("junk\n"), 0o600))
+		},
+		"missing certificate": func(l *Laptop) { must(t, os.Remove(l.Dir.File(laptopdir.DayCertFile))) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			l, agent := newLaptop(t, 20*time.Hour)
+			damage(l)
+			err := l.EnsureClientCert(ctx, false)
+			if err == nil || !strings.Contains(err.Error(), "renew-day-key") {
+				t.Fatalf("EnsureClientCert error %v, want one naming renew-day-key", err)
+			}
+			wantSigns(t, agent, 0)
+			must(t, l.RenewDayKey(ctx))
+			wantSigns(t, agent, 1)
+			if _, err := l.CurrentDayKey(); err != nil {
+				t.Fatalf("day key after repair: %v", err)
+			}
+		})
+	}
+}
+
+func TestRenewDayKeyStillRefusesLoosePermissions(t *testing.T) {
+	l, agent := newLaptop(t, 20*time.Hour)
+	must(t, os.Chmod(l.Dir.File(laptopdir.DayKeyFile), 0o644))
+	if err := l.RenewDayKey(ctx); err == nil || !strings.Contains(err.Error(), laptopdir.DayKeyFile) {
+		t.Fatalf("got %v, want a refusal naming the day-key file", err)
+	}
+	wantSigns(t, agent, 0)
+}
+
+func TestCurrentDayKeyNeverSeesHalfWrittenPair(t *testing.T) {
+	l, _ := newLaptop(t, 20*time.Hour)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 30 {
+			if err := l.RenewDayKey(ctx); err != nil {
+				t.Error(err)
+				return
+			}
+		}
+	}()
+	for {
+		select {
+		case <-done:
+			return
+		default:
+		}
+		if _, err := l.CurrentDayKey(); err != nil {
+			t.Fatalf("CurrentDayKey during renewal: %v", err)
+		}
+	}
+}

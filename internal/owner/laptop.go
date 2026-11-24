@@ -66,10 +66,13 @@ func (l *Laptop) ensure(ctx context.Context, atTerminal, force bool) error {
 	}
 	now := l.Now()
 	day, err := l.loadDayKey(ownerPub, now)
+	var broken brokenDayKeyError
 	renew := force
 	switch {
 	case errors.Is(err, errNoDayKey), errors.Is(err, errDayKeyExpired):
 		renew = true
+	case errors.As(err, &broken) && force:
+		renew = true // renewing is the repair
 	case err != nil:
 		return err
 	case atTerminal && time.Unix(int64(day.Cert.ValidBefore), 0).Sub(now) < EarlyRenewal:
@@ -89,6 +92,14 @@ func (l *Laptop) ensure(ctx context.Context, atTerminal, force bool) error {
 // CurrentDayKey returns the day key without asking the owner for anything. It
 // is an error if there is none or it has expired.
 func (l *Laptop) CurrentDayKey() (trust.DayKey, error) {
+	// Under the lock, so a renewal's two file writes are never seen half done.
+	// This can wait behind another process's Touch ID prompt, but never
+	// prompts itself.
+	unlock, err := filelock.Lock(l.Dir.File(laptopdir.DayKeyLock))
+	if err != nil {
+		return trust.DayKey{}, err
+	}
+	defer unlock()
 	ownerPub, err := l.Dir.OwnerPub()
 	if err != nil {
 		return trust.DayKey{}, err

@@ -20,9 +20,20 @@ var errNoDayKey = errors.New("no day key")
 // errDayKeyExpired means the day key's certificate has ended.
 var errDayKeyExpired = errors.New("the day key has expired")
 
+// brokenDayKeyError is a day key whose files cannot be used as they are: the
+// certificate is missing or unparseable, belongs to another key, or fails its
+// check. Renewing replaces them; nothing else can.
+type brokenDayKeyError struct{ err error }
+
+func (e brokenDayKeyError) Error() string {
+	return e.err.Error() + "; run `allmyram renew-day-key` to replace the day key"
+}
+func (e brokenDayKeyError) Unwrap() error { return e.err }
+
 // loadDayKey reads the saved day key and checks its certificate at now. It
 // returns errNoDayKey if there is none and errDayKeyExpired if it has ended.
-// Any other error means the files are wrong, which renewing would hide.
+// A brokenDayKeyError means the files are wrong; other errors (permissions,
+// unreadable files) are for the owner to look at.
 func (l *Laptop) loadDayKey(ownerPub ssh.PublicKey, now time.Time) (trust.DayKey, error) {
 	keyPath := l.Dir.File(laptopdir.DayKeyFile)
 	if err := laptopdir.CheckPrivate(keyPath, "the day key's private key"); errors.Is(err, fs.ErrNotExist) {
@@ -36,18 +47,20 @@ func (l *Laptop) loadDayKey(ownerPub ssh.PublicKey, now time.Time) (trust.DayKey
 	}
 	certPath := l.Dir.File(laptopdir.DayCertFile)
 	certText, err := os.ReadFile(certPath)
-	if err != nil {
+	if errors.Is(err, fs.ErrNotExist) {
+		return trust.DayKey{}, brokenDayKeyError{fmt.Errorf("%s is missing", certPath)}
+	} else if err != nil {
 		return trust.DayKey{}, err
 	}
 	day, err := trust.LoadDayKey(keyPEM, certText)
 	if err != nil {
-		return trust.DayKey{}, fmt.Errorf("%s, %s: %w", keyPath, certPath, err)
+		return trust.DayKey{}, brokenDayKeyError{fmt.Errorf("%s, %s: %w", keyPath, certPath, err)}
 	}
 	if !now.Before(time.Unix(int64(day.Cert.ValidBefore), 0)) {
 		return trust.DayKey{}, errDayKeyExpired
 	}
 	if err := trust.CheckDayCert(ownerPub, day.Cert, now); err != nil {
-		return trust.DayKey{}, fmt.Errorf("%s: %w", certPath, err)
+		return trust.DayKey{}, brokenDayKeyError{fmt.Errorf("%s: %w", certPath, err)}
 	}
 	return day, nil
 }
