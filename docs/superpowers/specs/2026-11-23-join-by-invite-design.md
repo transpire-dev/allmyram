@@ -339,10 +339,14 @@ What a stolen laptop yields:
 **The owner key's unlock mode sets the guarantee.** Secretive's
 `SecureEnclaveStore.swift` creates an authenticated key with one of two
 flag sets: "presence required" is `[.userPresence, .privateKeyUsage]` and
-"current biometry" is `[.biometryCurrentSet, .privateKeyUsage]`. Per Apple's
-documentation as remembered, and as Gemini's review also states (neither has been checked against Apple's pages; check before building),
-`.userPresence` accepts the login password when Touch ID is unavailable and
-`.biometryCurrentSet` does not.
+"current biometry" is `[.biometryCurrentSet, .privateKeyUsage]`. Apple's
+documentation for [`SecAccessControlCreateFlags.userPresence`](https://developer.apple.com/documentation/security/secaccesscontrolcreateflags/userpresence)
+says it is a "constraint to access an item with either biometry or passcode",
+and for [`.biometryCurrentSet`](https://developer.apple.com/documentation/security/secaccesscontrolcreateflags/biometrycurrentset)
+a "constraint to access an item with Touch ID for currently enrolled fingers,
+or from Face ID with the currently enrolled user". So `.userPresence` accepts
+the device passcode (the login password on a Mac) and `.biometryCurrentSet`
+does not.
 
 - *Presence required:* a thief who knows the password can make new day
   keys, so the guarantee weakens to "until revoked".
