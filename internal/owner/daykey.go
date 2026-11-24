@@ -7,7 +7,6 @@ import (
 	"os"
 	"time"
 
-	"github.com/google/renameio/v2"
 	"golang.org/x/crypto/ssh"
 
 	"allmyram/internal/laptopdir"
@@ -93,8 +92,8 @@ func newDayKey(socket string, ownerPub ssh.PublicKey, now time.Time) (trust.DayK
 func (l *Laptop) saveDayKey(day trust.DayKey, keyPEM []byte) error {
 	// A crash between the two writes leaves a certificate for another key,
 	// which loadDayKey reports.
-	if err := renameio.WriteFile(l.Dir.File(laptopdir.DayCertFile), ssh.MarshalAuthorizedKey(day.Cert), 0o600); err != nil {
+	if err := laptopdir.WriteSecret(l.Dir.File(laptopdir.DayCertFile), ssh.MarshalAuthorizedKey(day.Cert)); err != nil {
 		return err
 	}
-	return renameio.WriteFile(l.Dir.File(laptopdir.DayKeyFile), keyPEM, 0o600)
+	return laptopdir.WriteSecret(l.Dir.File(laptopdir.DayKeyFile), keyPEM)
 }

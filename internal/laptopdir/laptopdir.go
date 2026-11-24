@@ -74,6 +74,21 @@ func DefaultConfigPath() (string, error) {
 	return filepath.Join(home, ".config", "allmyram", "client.json"), nil
 }
 
+// WriteSecret replaces the file at path with data, atomically, mode 0600
+// whatever the mode of the file it replaces. (renameio.WriteFile keeps an
+// existing file's mode, even with WithStaticPermissions.)
+func WriteSecret(path string, data []byte) error {
+	f, err := renameio.NewPendingFile(path, renameio.WithTempDir(filepath.Dir(path)), renameio.WithStaticPermissions(0o600))
+	if err != nil {
+		return err
+	}
+	defer f.Cleanup()
+	if _, err := f.Write(data); err != nil {
+		return err
+	}
+	return f.CloseAtomicallyReplace()
+}
+
 // CheckPrivate refuses a secret file that others may read.
 func CheckPrivate(path, what string) error {
 	info, err := os.Stat(path)
@@ -161,7 +176,7 @@ func (d Dir) UpdateConfig(f func(*Config) error) error {
 	if err != nil {
 		return err
 	}
-	return renameio.WriteFile(d.ConfigPath, append(data, '\n'), 0o600)
+	return WriteSecret(d.ConfigPath, append(data, '\n'))
 }
 
 // OwnerPub reads the owner's public key (owner_public_key, default owner.pub).
@@ -291,7 +306,7 @@ func (h *RevocationsHandle) Write(revs *trust.Revocations) error {
 	if !bytes.Equal(revs.Owner().Marshal(), h.owner.Marshal()) {
 		return errors.New("laptopdir: the revocations are under another owner key than owner.pub")
 	}
-	return renameio.WriteFile(h.d.File(RevocationsFile), revs.Marshal(), 0o600)
+	return WriteSecret(h.d.File(RevocationsFile), revs.Marshal())
 }
 
 // Unlock releases the lock.
@@ -333,7 +348,7 @@ func (d Dir) RecordHostExpiry(name string, validBefore time.Time) error {
 	if err != nil {
 		return err
 	}
-	return renameio.WriteFile(d.File(HostExpiryFile), append(data, '\n'), 0o600)
+	return WriteSecret(d.File(HostExpiryFile), append(data, '\n'))
 }
 
 // HostExpiries is host-expiry.json: when each runner's host certificate ends,

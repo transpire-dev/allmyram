@@ -13,7 +13,6 @@ import (
 	"os"
 	"time"
 
-	"github.com/google/renameio/v2"
 	"golang.org/x/crypto/ssh"
 
 	"allmyram/internal/filelock"
@@ -150,7 +149,7 @@ func (l *Laptop) signClientCert(ownerPub ssh.PublicKey, day trust.DayKey, now ti
 	if err != nil {
 		return err
 	}
-	return renameio.WriteFile(certPath, ssh.MarshalAuthorizedKey(cert), 0o600)
+	return laptopdir.WriteSecret(certPath, ssh.MarshalAuthorizedKey(cert))
 }
 
 // clientKey loads the laptop's client key named in cfg.

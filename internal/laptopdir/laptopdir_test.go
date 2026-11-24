@@ -392,3 +392,67 @@ func TestResetRevocationsWithoutOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestWriteSecretTightensMode(t *testing.T) {
+	d, _ := newDir(t)
+	path := d.File("secret")
+	if err := os.WriteFile(path, []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteSecret(path, []byte("new")); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Errorf("mode %04o, want 0600", info.Mode().Perm())
+	}
+	if got, _ := os.ReadFile(path); string(got) != "new" {
+		t.Errorf("content %q, want %q", got, "new")
+	}
+}
+
+// Every file laptopdir writes is 0600, even over a looser one.
+func TestWritesArePrivate(t *testing.T) {
+	d, owner := newDir(t)
+	revoke := func() {
+		r, err := trust.SignRevocation(owner, trusttest.Ed25519Signer(t).PublicKey())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := d.UpdateRevocations(func(s *trust.Revocations) error {
+			_, err := s.Merge([]trust.Revocation{r})
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	revoke()
+	if err := d.RecordHostExpiry("smaug", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	// client.json is never loose here: reading it refuses that.
+	for _, name := range []string{RevocationsFile, HostExpiryFile} {
+		if err := os.Chmod(d.File(name), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := d.UpdateConfig(func(*Config) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	revoke()
+	if err := d.RecordHostExpiry("smaug", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"client.json", RevocationsFile, HostExpiryFile} {
+		info, err := os.Stat(d.File(name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() != 0o600 {
+			t.Errorf("%s mode %04o, want 0600", name, info.Mode().Perm())
+		}
+	}
+}

@@ -217,6 +217,20 @@ func TestRenewDayKeyForces(t *testing.T) {
 	}
 }
 
+// A renewal writes its files 0600 even over ones left looser.
+func TestRenewDayKeyWritesPrivateFiles(t *testing.T) {
+	l, _ := newLaptop(t, 20*time.Hour)
+	for _, name := range []string{laptopdir.DayCertFile, laptopdir.ClientCertFile} {
+		must(t, os.Chmod(l.Dir.File(name), 0o644))
+	}
+	must(t, l.RenewDayKey(ctx))
+	for _, name := range []string{laptopdir.DayCertFile, laptopdir.DayKeyFile, laptopdir.ClientCertFile} {
+		if got := mode(t, l.Dir.File(name)); got != 0o600 {
+			t.Errorf("%s mode %04o after renewal, want 0600", name, got)
+		}
+	}
+}
+
 func TestCurrentDayKeyNeverPrompts(t *testing.T) {
 	l, agent := newLaptop(t, -time.Hour)
 	if _, err := l.CurrentDayKey(); err == nil {

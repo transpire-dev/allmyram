@@ -9,7 +9,6 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/google/renameio/v2"
 	"golang.org/x/crypto/ssh"
 
 	"allmyram/internal/client"
@@ -242,13 +241,13 @@ func (l *Laptop) switchClientKey(newPub ssh.PublicKey, newPEM []byte, approval t
 		return err
 	}
 	path := laptopdir.DefaultsBeside(l.Dir.ConfigPath)
-	if err := renameio.WriteFile(path(cfg.ClientKey, laptopdir.ClientKeyFile), newPEM, 0o600); err != nil {
+	if err := laptopdir.WriteSecret(path(cfg.ClientKey, laptopdir.ClientKeyFile), newPEM); err != nil {
 		return err
 	}
-	if err := renameio.WriteFile(path(cfg.ClientCert, laptopdir.ClientCertFile), ssh.MarshalAuthorizedKey(cert), 0o600); err != nil {
+	if err := laptopdir.WriteSecret(path(cfg.ClientCert, laptopdir.ClientCertFile), ssh.MarshalAuthorizedKey(cert)); err != nil {
 		return err
 	}
-	return renameio.WriteFile(l.Dir.File(laptopdir.ApprovalFile), approval.Marshal(), 0o600)
+	return laptopdir.WriteSecret(l.Dir.File(laptopdir.ApprovalFile), approval.Marshal())
 }
 
 // Renew sends runner a new host certificate from the day key, even if its

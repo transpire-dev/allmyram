@@ -14,7 +14,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/google/renameio/v2"
 	"golang.org/x/crypto/ssh"
 
 	"allmyram/internal/filelock"
@@ -129,19 +128,19 @@ func Init(ctx context.Context, opts InitOptions) (InitResult, error) {
 	}
 
 	// Both signatures are in hand; now change the laptop.
-	if err := renameio.WriteFile(ownerPubPath, ssh.MarshalAuthorizedKey(ownerPub), 0o600); err != nil {
+	if err := laptopdir.WriteSecret(ownerPubPath, ssh.MarshalAuthorizedKey(ownerPub)); err != nil {
 		return InitResult{}, err
 	}
-	if err := renameio.WriteFile(dir.File(laptopdir.ClientKeyFile), clientPEM, 0o600); err != nil {
+	if err := laptopdir.WriteSecret(dir.File(laptopdir.ClientKeyFile), clientPEM); err != nil {
 		return InitResult{}, err
 	}
-	if err := renameio.WriteFile(dir.File(laptopdir.ApprovalFile), approval.Marshal(), 0o600); err != nil {
+	if err := laptopdir.WriteSecret(dir.File(laptopdir.ApprovalFile), approval.Marshal()); err != nil {
 		return InitResult{}, err
 	}
 	if err := l.saveDayKey(day, dayPEM); err != nil {
 		return InitResult{}, err
 	}
-	if err := renameio.WriteFile(dir.File(laptopdir.ClientCertFile), ssh.MarshalAuthorizedKey(clientCert), 0o600); err != nil {
+	if err := laptopdir.WriteSecret(dir.File(laptopdir.ClientCertFile), ssh.MarshalAuthorizedKey(clientCert)); err != nil {
 		return InitResult{}, err
 	}
 
