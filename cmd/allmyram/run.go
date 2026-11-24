@@ -61,8 +61,9 @@ func loadClient(configPath, runner string, verbose, atTerminal bool, stderr io.W
 
 // clientOptions makes sure the laptop at configPath has a valid client
 // certificate (see owner.Laptop.EnsureClientCert) and returns the client
-// options that sign renewed host certificates with its day key and warn on
-// stderr. A command decides atTerminal once, when it starts.
+// options that renew it the same way when a run outlives it, sign renewed
+// host certificates with its day key, and warn on stderr. A command decides
+// atTerminal once, when it starts.
 func clientOptions(configPath string, atTerminal bool, stderr io.Writer) (client.Options, error) {
 	laptop, err := owner.Open(configPath)
 	if err != nil {
@@ -78,7 +79,8 @@ func clientOptions(configPath string, atTerminal bool, stderr io.Writer) (client
 		}
 		return day.SignHost(hostKey, name, laptop.Now())
 	}
-	return client.Options{SignHost: signHost, Warn: stderr, Dial: laptop.Dial}, nil
+	refresh := func(ctx context.Context) error { return laptop.EnsureClientCert(ctx, atTerminal) }
+	return client.Options{SignHost: signHost, Warn: stderr, Dial: laptop.Dial, Refresh: refresh}, nil
 }
 
 func runClientKey(args []string, stdout, stderr io.Writer) int {

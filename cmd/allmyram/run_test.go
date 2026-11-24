@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -83,23 +85,10 @@ func laptopWithDayKey(t *testing.T, madeAgo time.Duration) (string, *trusttest.A
 	if err != nil {
 		t.Fatal(err)
 	}
-	o, err := trust.ConnectOwner(agent.Socket, ownerPub)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer o.Close()
-	day, keyPEM, err := trust.NewDayKey(o.Signer(), time.Now().Add(-madeAgo))
-	if err != nil {
-		t.Fatal(err)
-	}
+	setDayKey(t, configPath, agent, madeAgo)
 	dir, err := laptopdir.Open(configPath)
 	if err != nil {
 		t.Fatal(err)
-	}
-	for name, data := range map[string][]byte{laptopdir.DayKeyFile: keyPEM, laptopdir.DayCertFile: ssh.MarshalAuthorizedKey(day.Cert)} {
-		if err := os.WriteFile(dir.File(name), data, 0o600); err != nil {
-			t.Fatal(err)
-		}
 	}
 	hostKey := trusttest.Ed25519Signer(t).PublicKey()
 	err = dir.UpdateConfig(func(c *laptopdir.Config) error {
@@ -113,6 +102,67 @@ func laptopWithDayKey(t *testing.T, madeAgo time.Duration) (string, *trusttest.A
 		t.Fatal(err)
 	}
 	return configPath, agent
+}
+
+// setDayKey replaces the laptop's day key with one the agent's owner key
+// certified madeAgo.
+func setDayKey(t *testing.T, configPath string, agent *trusttest.Agent, madeAgo time.Duration) {
+	t.Helper()
+	dir, err := laptopdir.Open(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownerPub, err := dir.OwnerPub()
+	if err != nil {
+		t.Fatal(err)
+	}
+	o, err := trust.ConnectOwner(agent.Socket, ownerPub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer o.Close()
+	day, keyPEM, err := trust.NewDayKey(o.Signer(), time.Now().Add(-madeAgo))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, data := range map[string][]byte{laptopdir.DayKeyFile: keyPEM, laptopdir.DayCertFile: ssh.MarshalAuthorizedKey(day.Cert)} {
+		if err := os.WriteFile(dir.File(name), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// A run or attach that outlives its day key renews it through the client's
+// Refresh, early only when the command started at a terminal.
+func TestClientOptionsRefreshRenews(t *testing.T) {
+	for _, atTerminal := range []bool{false, true} {
+		t.Run(fmt.Sprintf("atTerminal=%v", atTerminal), func(t *testing.T) {
+			configPath, agent := laptopWithDayKey(t, time.Hour)
+			opts, err := clientOptions(configPath, atTerminal, io.Discard)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if opts.Refresh == nil {
+				t.Fatal("clientOptions sets no Refresh")
+			}
+			for _, step := range []struct {
+				madeAgo time.Duration
+				signs   int
+			}{
+				{17 * time.Hour, map[bool]int{false: 0, true: 1}[atTerminal]}, // 7h left
+				{25 * time.Hour, 1}, // expired
+			} {
+				setDayKey(t, configPath, agent, step.madeAgo)
+				before := agent.Signs()
+				if err := opts.Refresh(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+				if got := agent.Signs() - before; got != step.signs {
+					t.Errorf("refresh with a day key made %v ago asked for %d signatures, want %d", step.madeAgo, got, step.signs)
+				}
+			}
+		})
+	}
 }
 
 // claimTerminal makes commands believe they run at a terminal until the test

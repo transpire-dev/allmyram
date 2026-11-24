@@ -90,6 +90,11 @@ type Options struct {
 	// Dial opens the raw stream to a runner's SSH port. nil means tailcat
 	// (transport.Dial); tests reach in-process runners through it.
 	Dial func(ctx context.Context, addr, tailcatKey string, logOut io.Writer) (net.Conn, error)
+	// Refresh renews the client certificate on disk. The client calls it
+	// before connecting once the certificate it loaded has expired, as it does
+	// when a long run or attach outlives its day key. nil means the client
+	// only picks up a certificate something else renewed.
+	Refresh func(ctx context.Context) error
 }
 
 // Client talks to one runner.
@@ -100,13 +105,22 @@ type Client struct {
 	configPath string
 	owner      ssh.PublicKey // owner.pub, which every certificate chains to
 	hostKey    ssh.PublicKey // the runner's host key pinned in client.json
-	clientKey  ssh.PublicKey
-	auth       ssh.Signer
 	tailcatKey string
-	signHost   func(hostKey ssh.PublicKey, name string) (*ssh.Certificate, error)
-	relax      bool
-	warn       io.Writer
-	dial       func(ctx context.Context, addr, tailcatKey string, logOut io.Writer) (net.Conn, error)
+	// The client certificate and its key's files, and refresh, which renews
+	// the certificate on disk (see Options.Refresh).
+	keyPath, certPath string
+	refresh           func(ctx context.Context) error
+
+	// idMu guards the identity loaded from keyPath and certPath: auth
+	// presents cert, which certifies clientKey.
+	idMu      sync.Mutex
+	clientKey ssh.PublicKey
+	cert      *ssh.Certificate
+	auth      ssh.Signer
+	signHost  func(hostKey ssh.PublicKey, name string) (*ssh.Certificate, error)
+	relax     bool
+	warn      io.Writer
+	dial      func(ctx context.Context, addr, tailcatKey string, logOut io.Writer) (net.Conn, error)
 	// tailcatLog receives tailcat's connection log lines; nil discards them.
 	tailcatLog io.Writer
 
@@ -161,7 +175,8 @@ func Load(path, name string, opts Options) (*Client, error) {
 		return nil, err
 	}
 	orDefault := laptopdir.DefaultsBeside(path)
-	auth, err := loadClientIdentity(orDefault(cfg.ClientKey, laptopdir.ClientKeyFile), orDefault(cfg.ClientCert, laptopdir.ClientCertFile), owner, revoked, time.Now())
+	keyPath, certPath := orDefault(cfg.ClientKey, laptopdir.ClientKeyFile), orDefault(cfg.ClientCert, laptopdir.ClientCertFile)
+	auth, err := loadClientIdentity(keyPath, certPath, owner, revoked, time.Now())
 	if err != nil {
 		return nil, err
 	}
@@ -178,9 +193,10 @@ func Load(path, name string, opts Options) (*Client, error) {
 	}
 	return &Client{
 		name: name, runner: entry, dir: dir, configPath: path,
-		owner: owner, hostKey: hostKey, clientKey: auth.PublicKey().(*ssh.Certificate).Key, auth: auth,
-		tailcatKey: tailcatKey,
-		signHost:   opts.SignHost, relax: opts.RelaxHostExpiry, warn: warn, dial: dial,
+		owner: owner, hostKey: hostKey,
+		clientKey: auth.PublicKey().(*ssh.Certificate).Key, cert: auth.PublicKey().(*ssh.Certificate), auth: auth,
+		tailcatKey: tailcatKey, keyPath: keyPath, certPath: certPath, refresh: opts.Refresh,
+		signHost: opts.SignHost, relax: opts.RelaxHostExpiry, warn: warn, dial: dial,
 		retryMin: time.Second, retryMax: 30 * time.Second, giveUp: 10 * time.Minute,
 		keepaliveEvery: 15 * time.Second, keepaliveTimeout: 15 * time.Second, trustTimeout: trustExchangeTimeout,
 		abort: context.Background(), cancelTimeout: defaultCancelTimeout,
@@ -370,6 +386,63 @@ func loadClientIdentity(keyPath, certPath string, owner ssh.PublicKey, revoked *
 	return signer, nil
 }
 
+// identity returns the signer to present in the next handshake. Once the
+// certificate it holds has expired, as it does when a run outlives its day
+// key, it has refresh renew it. It takes up the certificate on disk whenever
+// that is no longer the one it holds, whoever renewed it, unless that one
+// fails to load or ends sooner while the one held is still valid.
+func (c *Client) identity(ctx context.Context) (ssh.Signer, error) {
+	c.idMu.Lock()
+	defer c.idMu.Unlock()
+	ends := time.Unix(int64(c.cert.ValidBefore), 0)
+	expired := !time.Now().Before(ends)
+	if expired && c.refresh != nil {
+		if err := c.refresh(ctx); err != nil {
+			return nil, renewError{fmt.Errorf("renew the client certificate, which expired at %s: %w", ends.Format(time.DateTime), err)}
+		}
+	}
+	if !expired {
+		if onDisk, err := readPublicKey(c.certPath); err == nil && bytes.Equal(onDisk.Marshal(), c.cert.Marshal()) {
+			return c.auth, nil
+		}
+	}
+	revoked, err := c.dir.Revocations()
+	var auth ssh.Signer
+	if err == nil {
+		auth, err = loadClientIdentity(c.keyPath, c.certPath, c.owner, revoked, time.Now())
+	}
+	switch {
+	case err == nil && (expired || auth.PublicKey().(*ssh.Certificate).ValidBefore >= c.cert.ValidBefore):
+		c.cert = auth.PublicKey().(*ssh.Certificate)
+		c.clientKey, c.auth = c.cert.Key, auth
+		return auth, nil
+	case !expired:
+		return c.auth, nil
+	}
+	return nil, renewError{err}
+}
+
+// ownKey is the client key the laptop presents now.
+func (c *Client) ownKey() ssh.PublicKey {
+	c.idMu.Lock()
+	defer c.idMu.Unlock()
+	return c.clientKey
+}
+
+// certExpiry is when the certificate the client presents now expires.
+func (c *Client) certExpiry() time.Time {
+	c.idMu.Lock()
+	defer c.idMu.Unlock()
+	return time.Unix(int64(c.cert.ValidBefore), 0)
+}
+
+// renewError is a client certificate that expired and could not be renewed
+// or reloaded; connecting would only be refused.
+type renewError struct{ err error }
+
+func (e renewError) Error() string { return e.err.Error() }
+func (e renewError) Unwrap() error { return e.err }
+
 // permanentError is a failure that retrying cannot fix: the runner refused
 // the request, or the runner is not who it should be.
 type permanentError struct{ err error }
@@ -432,6 +505,10 @@ func (c *Client) handshake(ctx context.Context, onReply func()) (*ssh.Client, *s
 	if err := checkTailcatKey(c.tailcatKey, c.configPath); err != nil {
 		return nil, nil, permanent(err)
 	}
+	auth, err := c.identity(ctx)
+	if err != nil {
+		return nil, nil, permanent(err)
+	}
 	conn, err := c.dial(ctx, c.runner.Address, c.tailcatKey, c.tailcatLog)
 	if errors.Is(err, fs.ErrNotExist) { // the identity went after the check
 		return nil, nil, permanent(missingTailcatKey(c.tailcatKey, c.configPath))
@@ -443,7 +520,7 @@ func (c *Client) handshake(ctx context.Context, onReply func()) (*ssh.Client, *s
 	var presented *ssh.Certificate
 	cfg := &ssh.ClientConfig{
 		User: trust.ClientPrincipal,
-		Auth: []ssh.AuthMethod{ssh.PublicKeys(c.auth)},
+		Auth: []ssh.AuthMethod{ssh.PublicKeys(auth)},
 		HostKeyCallback: func(_ string, _ net.Addr, key ssh.PublicKey) error {
 			cert, ok := key.(*ssh.Certificate)
 			if !ok {
@@ -473,6 +550,12 @@ func (c *Client) handshake(ctx context.Context, onReply func()) (*ssh.Client, *s
 		}
 		if networkError(err) {
 			return nil, nil, fmt.Errorf("lost the connection to runner %q during the handshake: %w", c.name, err)
+		}
+		if expires := c.certExpiry(); time.Until(expires) < trust.Skew {
+			// The runner's clock may be ahead of the laptop's and already
+			// past the certificate's end; it is renewed on a later attempt,
+			// once it has expired here too.
+			return nil, nil, fmt.Errorf("runner %q refused the client certificate, which expires at %s: %w", c.name, expires.Format(time.DateTime), err)
 		}
 		return nil, nil, permanent(fmt.Errorf("runner %q refused the connection: %w; run `allmyram info` to check the client certificate, and if its key is revoked, `allmyram rotate-client-key` to replace it", c.name, err))
 	}
@@ -888,6 +971,10 @@ func (f *follower) failed(err error) int {
 				f.c.name, f.c.giveUp, heard, gave.err, f.runID, f.c.name, f.runID)
 		}
 		return ExitRunnerLost
+	case errors.As(err, new(renewError)) && f.runID != "":
+		fmt.Fprintf(f.stderr, "allmyram: %v; run %s may still be running on runner %q. Once the certificate is renewed, reattach with: allmyram attach --runner %s %s\n",
+			err, f.runID, f.c.name, f.c.name, f.runID)
+		return ExitFailed
 	default:
 		fmt.Fprintf(f.stderr, "allmyram: %v\n", err)
 		return ExitFailed

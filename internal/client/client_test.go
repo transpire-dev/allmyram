@@ -138,7 +138,8 @@ type rig struct {
 	// saves.
 	srvRevocations []trust.Revocation
 	store          *recordingStore
-	clientKey      ssh.PublicKey // the laptop's client key
+	srvNow         func() time.Time // the runner's clock; nil is time.Now
+	clientKey      ssh.PublicKey    // the laptop's client key
 	// plainHostKey, if set, makes start serve SSH presenting this plain
 	// key instead of a runner.
 	plainHostKey ssh.Signer
@@ -279,6 +280,7 @@ func (g *rig) start(r *runner.Runner) {
 		Revocations: revs,
 		Store:       g.store,
 		Commands:    commands,
+		Now:         g.srvNow,
 	})
 	if err != nil {
 		g.t.Fatal(err)
