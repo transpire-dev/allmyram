@@ -4,8 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
+	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -28,6 +31,12 @@ type Checker func(ctx context.Context) error
 // checkFailedDetail is the client's Detail for a run refused because the VM
 // failed its egress self-check twice.
 const checkFailedDetail = "the runner's VM failed its egress self-check (details in the runner's log)"
+
+// idleStopTimeout bounds one idle stop of the VM.
+const idleStopTimeout = 2 * time.Minute
+
+// runIDPattern is the runner's run ID form.
+var runIDPattern = regexp.MustCompile(`^r-[0-9a-f]{16}$`)
 
 // Backend is the Mac runner's sandbox backend: the warden inside the VM,
 // reached through its forwarded socket. It starts the VM for work, admits
@@ -134,6 +143,10 @@ func (b *Backend) ready(ctx context.Context) error {
 // there is nothing to stop. Once the sandbox is gone the run stops being
 // counted; a failed Stop leaves it counted, since its sandbox may still exist.
 func (b *Backend) Stop(ctx context.Context, runID string) error {
+	// The run ID names a directory Stop may remove.
+	if !runIDPattern.MatchString(runID) {
+		return fmt.Errorf("limavm: refusing to stop %q: not a run ID", runID)
+	}
 	state, err := b.m.State(ctx)
 	if err != nil {
 		return err
@@ -142,12 +155,79 @@ func (b *Backend) Stop(ctx context.Context, runID string) error {
 		if err := b.h.Stop(ctx, runID); err != nil {
 			return err
 		}
+	} else if err := b.removeWorkspace(runID); err != nil {
+		return err
 	}
 	b.runsMu.Lock()
+	_, counted := b.runs[runID]
 	delete(b.runs, runID)
 	b.runsMu.Unlock()
-	b.armIdleIfUnused()
+	if counted {
+		b.armIdleIfUnused()
+	}
 	return nil
+}
+
+// removeWorkspace removes <share>/workspaces/<runID> on the Mac. The warden's
+// Stop would have moved it back to staging, where the runner removes it, but
+// a VM that went down under the run (a crash, a rebuild, the runner's start)
+// left it in workspaces/, and no warden will move it now. Nothing reads a
+// workspace after Stop, and the runner owns everything in the share.
+func (b *Backend) removeWorkspace(runID string) error {
+	dir := filepath.Join(b.h.shareMac, "workspaces", runID)
+	if err := makeRemovable(dir); err != nil {
+		return fmt.Errorf("limavm: make %s removable: %w", dir, err)
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		return fmt.Errorf("limavm: remove %s: %w", dir, err)
+	}
+	return nil
+}
+
+// makeRemovable gives dir and every directory beneath it u+rwx, so RemoveAll
+// can list and empty them: a job can take those permissions away from its
+// workspace. Symlinks are never followed. A missing dir is not an error.
+func makeRemovable(dir string) error {
+	fi, err := os.Lstat(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !fi.IsDir() {
+		return nil
+	}
+	if err := os.Chmod(dir, fi.Mode().Perm()|0o700); err != nil {
+		return err
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	var errs []error
+	// WalkDir calls fn for a directory before reading it, so the chmod comes
+	// in time for the read.
+	_ = fs.WalkDir(root.FS(), ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			errs = append(errs, err)
+			return nil
+		}
+		if p == "." || !d.IsDir() {
+			return nil
+		}
+		info, err := d.Info()
+		if err == nil {
+			err = root.Chmod(p, info.Mode().Perm()|0o700)
+		}
+		if err != nil {
+			errs = append(errs, err)
+			return fs.SkipDir
+		}
+		return nil
+	})
+	return errors.Join(errs...)
 }
 
 // Status reports a run's state, with LogPath as the Mac sees it. A VM that
@@ -276,7 +356,11 @@ func (b *Backend) stopIdle(gen uint64) {
 	}
 	b.checked = false
 	slog.Info("limavm: no runs for a while; stopping the VM", "idle", b.idleStop)
-	if err := b.m.Stop(context.Background()); err != nil {
-		slog.Error("limavm: stop the idle VM", "err", err)
+	// Bounded: every Create waits on b.mu while this runs.
+	ctx, cancel := context.WithTimeout(context.Background(), idleStopTimeout)
+	defer cancel()
+	if err := b.m.Stop(ctx); err != nil {
+		slog.Error("limavm: stop the idle VM; trying again after the idle time", "err", err)
+		b.armIdleIfUnused()
 	}
 }

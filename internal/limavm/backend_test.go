@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"net"
 	"os"
@@ -61,6 +62,10 @@ type machine struct {
 	// when Stop begins waiting on it.
 	stopGate    chan struct{}
 	stopEntered chan struct{}
+	// stopFailures is how many Stops fail before one works.
+	stopFailures int
+	// unboundedStops counts Stops whose ctx had no deadline.
+	unboundedStops int
 }
 
 func (m *machine) State(context.Context) (State, error) {
@@ -77,7 +82,7 @@ func (m *machine) Start(context.Context) error {
 	return nil
 }
 
-func (m *machine) Stop(context.Context) error {
+func (m *machine) Stop(ctx context.Context) error {
 	m.mu.Lock()
 	gate, entered := m.stopGate, m.stopEntered
 	m.mu.Unlock()
@@ -87,6 +92,14 @@ func (m *machine) Stop(context.Context) error {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if _, ok := ctx.Deadline(); !ok {
+		m.unboundedStops++
+	}
+	if m.stopFailures > 0 {
+		m.stopFailures--
+		m.ev.add("Stop failed")
+		return errors.New("limactl stop: exit status 1")
+	}
 	m.ev.add("Stop")
 	if m.st == Running {
 		m.st = Stopped
@@ -195,7 +208,10 @@ type fixture struct {
 	b             *Backend
 	checkMu       sync.Mutex
 	checkFailures int
-	logs          *logBuffer
+	// checkGate, if set, holds the next check until it is closed;
+	// checkEntered is closed when that check begins waiting.
+	checkGate, checkEntered chan struct{}
+	logs                    *logBuffer
 }
 
 // logBuffer collects the backend's log lines; idle timers write to it from
@@ -240,6 +256,14 @@ func newFixture(t *testing.T, start State, idleStop time.Duration) *fixture {
 	f.m = &machine{ev: f.ev, st: start}
 	f.h = startWardenServer(t, f.ev, f.m)
 	check := func(context.Context) error {
+		f.checkMu.Lock()
+		gate, entered := f.checkGate, f.checkEntered
+		f.checkGate, f.checkEntered = nil, nil
+		f.checkMu.Unlock()
+		if gate != nil {
+			close(entered)
+			<-gate
+		}
 		f.checkMu.Lock()
 		defer f.checkMu.Unlock()
 		f.ev.add(fmt.Sprintf("check (VM %s)", f.m.state()))
@@ -437,6 +461,135 @@ func TestStopWhenVMStopped(t *testing.T) {
 		}
 		assertEvents(t, f.ev.take())
 	}
+}
+
+// A run's workspace is in the share's workspaces/ while its sandbox exists.
+// When the VM went down under it, no warden will move it back to staging, so
+// Stop removes it from the Mac, whatever the job did to its permissions.
+func TestStopWhenVMStoppedRemovesWorkspace(t *testing.T) {
+	for _, st := range []State{Stopped, Absent, Broken} {
+		f := newFixture(t, st, time.Hour)
+		share := t.TempDir()
+		b := NewBackend(f.m, warden.Client{Socket: f.h.socket}, nil, time.Hour, share, testShareVM)
+		ws := filepath.Join(share, "workspaces", run1)
+		locked := filepath.Join(ws, "locked")
+		if err := os.MkdirAll(locked, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(locked, "f.txt"), []byte("x"), 0o400); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(locked, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		other := filepath.Join(share, "workspaces", run2)
+		if err := os.MkdirAll(other, 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := b.Stop(context.Background(), run1); err != nil {
+			t.Fatalf("Stop with the VM %s: %v", st, err)
+		}
+		if _, err := os.Lstat(ws); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("VM %s: workspace still there after Stop: %v", st, err)
+		}
+		if _, err := os.Lstat(other); err != nil {
+			t.Errorf("VM %s: another run's workspace went too: %v", st, err)
+		}
+		// Gone already: nothing to do.
+		if err := b.Stop(context.Background(), run1); err != nil {
+			t.Errorf("second Stop with the VM %s: %v", st, err)
+		}
+		assertEvents(t, f.ev.take())
+	}
+}
+
+func TestStopRefusesBadRunID(t *testing.T) {
+	f := newFixture(t, Stopped, time.Hour)
+	share := t.TempDir()
+	b := NewBackend(f.m, warden.Client{Socket: f.h.socket}, nil, time.Hour, share, testShareVM)
+	victim := filepath.Join(share, "workspaces", "keep")
+	if err := os.MkdirAll(victim, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"", "..", "../workspaces/keep", "keep", "r-000000000000000", "r-000000000000000G", run1 + "/x"} {
+		if err := b.Stop(context.Background(), id); err == nil {
+			t.Errorf("Stop(%q) = nil, want a refusal", id)
+		}
+	}
+	if _, err := os.Lstat(victim); err != nil {
+		t.Errorf("a refused Stop removed something: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(share, "workspaces")); err != nil {
+		t.Errorf("a refused Stop removed workspaces/: %v", err)
+	}
+	assertEvents(t, f.ev.take())
+}
+
+// A Stop of a run that was never counted (Reconcile's, say) arms no idle
+// stop: there was nothing to wait for.
+func TestStopOfUncountedRunArmsNoIdleStop(t *testing.T) {
+	f := newFixture(t, Stopped, 10*time.Millisecond)
+	f.stop(t, run1)
+	time.Sleep(100 * time.Millisecond)
+	assertEvents(t, f.ev.take())
+	f.assertLogs(t)
+}
+
+// A failed idle stop tries again after another idleStop, and each attempt is
+// bounded so a hung limactl can't hold the transition lock for ever.
+func TestFailedIdleStopRetries(t *testing.T) {
+	f := newFixture(t, Stopped, 20*time.Millisecond)
+	f.create(t, run1)
+	f.ev.take()
+	f.m.mu.Lock()
+	f.m.stopFailures = 1
+	f.m.mu.Unlock()
+	f.stop(t, run1)
+	waitForState(t, f.m, Stopped, time.Second)
+	assertEvents(t, f.ev.take(), "warden.Stop "+run1+" (VM running)", "Stop failed", "Stop")
+	f.m.mu.Lock()
+	unbounded := f.m.unboundedStops
+	f.m.mu.Unlock()
+	if unbounded != 0 {
+		t.Errorf("%d idle stops had no deadline", unbounded)
+	}
+	f.assertLogs(t, "stopping the VM", "stop the idle VM", "stopping the VM")
+}
+
+// An idle timer armed while a Create is readying the VM (another run ended
+// meanwhile) fires into the Create's lock, then finds the new run counted and
+// leaves the VM up.
+func TestIdleTimerArmedDuringCreate(t *testing.T) {
+	f := newFixture(t, Stopped, 10*time.Millisecond)
+	f.create(t, run1)
+	if err := f.b.StopIfRunning(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	f.ev.take()
+	gate, entered := make(chan struct{}), make(chan struct{})
+	f.checkMu.Lock()
+	f.checkGate, f.checkEntered = gate, entered
+	f.checkMu.Unlock()
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := f.b.Create(context.Background(), warden.CreateRequest{RunID: run2, Job: testJob()})
+		done <- err
+	}()
+	<-entered
+	f.stop(t, run1) // the VM is running again, and run1 was the only run counted
+	time.Sleep(50 * time.Millisecond)
+	close(gate)
+	if err := <-done; err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if s := f.m.state(); s != Running {
+		t.Fatalf("VM %s with run2 counted, want running", s)
+	}
+	assertEvents(t, f.ev.take(), "Start", "warden.Stop "+run1+" (VM running)", "check (VM running)",
+		"warden.Create "+run2+" (VM running)")
 }
 
 func TestStopWhenVMRunning(t *testing.T) {
