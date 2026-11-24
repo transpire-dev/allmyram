@@ -151,6 +151,7 @@ type criAPI interface {
 	PodsLabelled(ctx context.Context, labels map[string]string) ([]string, error)
 	RemovePod(ctx context.Context, podID string) error
 	ContainerStatus(ctx context.Context, podID, name string) (*runtimeapi.ContainerStatus, error)
+	RuntimeType(ctx context.Context, handler string) (string, error)
 }
 
 type server struct {
@@ -242,6 +243,9 @@ func validateConfig(cfg ServerConfig) error {
 		}
 		if g.RuntimeHandler == "runc" {
 			return errors.New("warden: gpu.runtime_handler must be a gVisor handler, not runc")
+		}
+		if g.Driver != strings.TrimSpace(g.Driver) {
+			return fmt.Errorf("warden: gpu.driver %q has spaces around it", g.Driver)
 		}
 	}
 	if cfg.CreateTimeout < 0 {
@@ -499,7 +503,7 @@ func (s *server) doCreate(ctx context.Context, r CreateRequest) (ip string, err 
 		return "", refuse(err.Error(), err)
 	}
 	// Before any pull: a GPU job this runner can't run is refused at once.
-	handler, cdiDevice, err := s.runtimeFor(r.Job)
+	handler, cdiDevice, err := s.runtimeFor(ctx, r.Job)
 	if err != nil {
 		return "", err
 	}
@@ -593,11 +597,17 @@ func (s *server) doCreate(ctx context.Context, r CreateRequest) (ip string, err 
 // DriverVersionFile holds the loaded NVIDIA kernel module's version.
 const DriverVersionFile = "/sys/module/nvidia/version"
 
+// gvisorRuntimeType is containerd's runtime type for gVisor's shim.
+const gvisorRuntimeType = "io.containerd.runsc.v1"
+
 // runtimeFor picks the CRI handler for j and, for a GPU job, the CDI device to
 // attach. A GPU job runs only on the driver the GPU setup was checked against:
 // on another, nvproxy may misread the driver's ioctls, and a GPU sandbox that
-// fails at boot is slow to fail and leaves a shim behind (experiment 19).
-func (s *server) runtimeFor(j job.Job) (handler, cdiDevice string, err error) {
+// fails at boot is slow to fail and leaves a shim behind (experiment 19). The
+// handler is written by hand for now, so containerd is asked that it really
+// runs gVisor: NVIDIA's own containerd setup adds an "nvidia" handler that
+// is runc.
+func (s *server) runtimeFor(ctx context.Context, j job.Job) (handler, cdiDevice string, err error) {
 	if !j.GPU {
 		return RuntimeHandler, "", nil
 	}
@@ -610,8 +620,18 @@ func (s *server) runtimeFor(j job.Job) (handler, cdiDevice string, err error) {
 		return "", "", refuse("this runner's GPU driver is not loaded", fmt.Errorf("warden: NVIDIA driver version: %w", err))
 	}
 	if live := strings.TrimSpace(string(b)); live != g.Driver {
-		detail := fmt.Sprintf("this runner's GPU driver is %s, but its GPU setup was checked against %s; the runner's owner must rerun the install step", live, g.Driver)
+		detail := fmt.Sprintf("this runner's GPU driver is %s, but its GPU setup was checked against %s; the runner's owner must check the GPU setup again", live, g.Driver)
 		return "", "", refuse(detail, errors.New("warden: "+detail))
+	}
+	rt, err := s.cri.RuntimeType(ctx, g.RuntimeHandler)
+	if err == nil && rt != gvisorRuntimeType {
+		err = fmt.Errorf("warden: gpu.runtime_handler %q is runtime type %q, not %s", g.RuntimeHandler, rt, gvisorRuntimeType)
+	}
+	if err != nil {
+		if ctx.Err() != nil {
+			return "", "", err
+		}
+		return "", "", refuse("this runner's GPU handler does not run gVisor; the runner's owner must check the GPU setup again", err)
 	}
 	return g.RuntimeHandler, g.CDIDevice, nil
 }

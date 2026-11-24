@@ -191,7 +191,10 @@ single-binary installer (kata 0d5n). A GPU host's `warden.json` gets a
 - `runtime_handler`: a containerd CRI handler running `runsc` with
   `nvproxy = "true"` and, when the driver is newer than
   `runsc nvproxy list-supported-drivers` ends at,
-  `nvproxy-driver-version` set to that last entry. Never `runc`.
+  `nvproxy-driver-version` set to that last entry. The warden asks
+  containerd for the handler's runtime type before each GPU job and refuses
+  the job unless it is gVisor's (`io.containerd.runsc.v1`); NVIDIA's own
+  `nvidia` handler is runc.
 - `cdi_device`: the GPU's name in nvidia-container-toolkit's CDI spec
   (`/etc/cdi/nvidia.yaml`).
 - `driver`: the NVIDIA driver the handler was checked against, as
