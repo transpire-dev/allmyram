@@ -32,8 +32,9 @@ screens, and an approval, with security kept as it is today or better.
 - The CA key can live in the Secure Enclave behind Touch ID.
 - **At most one Touch ID prompt a day in the background**, however many
   runners there are (Gavin: "ONCE a day", "not once a day per computer").
-  Actions the owner starts (join, pin, revoke) may prompt as they happen,
-  and use the day's prompt if it has already been given.
+  A join uses the day key, so it prompts only if the day's prompt has not
+  been given yet. Pin and revoke are signed by the owner key itself and
+  always prompt, as actions the owner starts.
 - **A stolen laptop loses access on its own within a day**, without the
   owner noticing or doing anything, because renewing its access needs
   Touch ID (Gavin: "having to do touch ID at least once a day on the laptop
@@ -202,7 +203,14 @@ allmyram's client and runner around `CertChecker`:
 - **A client certificate** (checked by runners) is valid if it is valid
   now, its day key's certificate is valid **now**, and the key it certifies
   is pinned on that runner. So a client certificate dies with its day key:
-  at most 24 hours.
+  at most 24 hours. **The limit also holds for connections already open.**
+  An SSH connection authenticates once and can then open new sessions, so
+  the runner closes each authenticated connection when the earlier of the
+  client certificate's and its day key's expiry arrives, and when the
+  certified key is unpinned. A legitimate client renews and reconnects.
+  Running jobs are not affected (they belong to the runner, not the
+  connection); an attach or a service lease held on that connection drops
+  and must be re-established, which the client does after renewing.
 - **A host certificate** (checked by the client) is valid if it is valid
   now, names the runner, certifies the host key pinned in `client.json`,
   and its day key's certificate was valid **when the host certificate was
@@ -240,10 +248,17 @@ this design makes a few minutes' work: "Oh no, I have to spend a few minutes
 reconnecting the computers". allmyram still works with a presence-required
 key or a key file, and the docs say plainly what each gives.
 
+Recovering from a lost owner key, in order: create a new current-biometry
+key in Secretive, run `allmyram init` naming it, then rejoin each runner.
+`init` and every command that needs the owner key report clearly when the
+configured agent key is missing or no longer usable, and say these steps.
+
 When the client needs a signature and the day key has expired or has less
 than an hour left, it makes a new one, prompting for Touch ID. If the prompt
 is refused or the agent is unreachable, the command fails with a message
-saying so rather than waiting.
+saying so rather than waiting. Making a day key holds a lock file beside it;
+a process that waited on the lock rereads the day key and uses it if
+another process just made one, so concurrent commands never prompt twice.
 
 Consequence, accepted: a long stretch of unattended agent work that crosses
 the day key's expiry stops at the first command after it, until the owner
@@ -254,8 +269,10 @@ is back to touch the sensor.
 One command that does what `ca init`, `keygen` and `ca sign-client` do today:
 uses the owner key from the agent (or creates a key file if told to),
 creates the laptop's client key and tailcat key, makes the first day key,
-and signs the first client certificate. `ca init`, `keygen` and `sign-*`
-remain for manual use.
+and signs the first client certificate. *My call:* `ca init`, `keygen`,
+`ca sign-client` and `ca sign-host` are removed: their certificates carry no
+day key, so runners on the new scheme would reject them, and keeping a
+second way to mint certificates is a guardrail to get wrong.
 
 ### Joining a runner
 
@@ -337,9 +354,7 @@ text. Not built until such a device exists.
 - *My call:* the host certificate has one home, the runner's state
   directory, for joins and renewals alike, because `/etc/allmyram` is not
   writable by the runner. One location means no rule is needed for which of
-  two copies wins. On an existing runner, rerunning `install.sh` moves the
-  certificate from `/etc/allmyram/runner-host-key-cert.pub` into the state
-  directory and points `runner.json` at it.
+  two copies wins.
 
 ### Removing and revoking
 
@@ -352,19 +367,33 @@ text. Not built until such a device exists.
   well.
 - Revoking a client means unpinning its key. Runners admit a client only
   if its certificate's key is pinned, so `sshsrv` refuses an unpinned key
-  on its next connection. Changes to a runner's pinned set (pin a new client
-  key, unpin an old one) are signed by the owner key itself, not the day
-  key, and checked against `owner.pub`, so neither a stolen client key nor a
-  stolen day key can pin anything. Each is a Touch ID prompt the owner
-  started. `allmyram revoke <key>` and `allmyram pin <key>` record the
-  change on the laptop and push it to every runner in `client.json` over
-  SSH, reporting which ones they could not reach. After that, every
-  connection the laptop makes to a runner first sends any changes that
-  runner hasn't acknowledged, so a runner that was offline gets them the
-  next time the laptop reaches it. Until then that runner still admits the
-  old key, and `revoke` says so by name.
+  on its next connection and closes any connection it already has.
+- **The pinned set is signed whole, with a version.** The owner key signs
+  the complete list of pinned client keys plus a version number that only
+  goes up (kept on the laptop). A runner stores the latest set it accepted
+  and accepts a new one only if its version is higher; the same version
+  with the same content is acknowledged again, so retries are safe, and an
+  older signed set can never be replayed to bring a revoked key back. The
+  set is checked against `owner.pub` and signed by the owner key itself,
+  not the day key, so neither a stolen client key nor a stolen day key can
+  change it. Each change is a Touch ID prompt the owner started. A join
+  sends the current signed set; a rejoin under a new owner key starts the
+  runner's version afresh, since the root who ran it vouches for the new
+  `owner.pub`.
+- `allmyram revoke <key>` and `allmyram pin <key>` sign a new set and push
+  it to every runner in `client.json` over SSH, reporting which ones they
+  could not reach. After that, every connection the laptop makes to a
+  runner first sends the latest set if that runner has an older one, so a
+  runner that was offline gets it the next time the laptop reaches it.
+  Until then that runner still admits the old key, and `revoke` says so by
+  name.
 - With one client, the case this serves is a client key copied away: make a
-  new client key, pin it, then revoke the old one. A stolen laptop needs no
+  new client key, pin it, then revoke the old one. The laptop keeps the old
+  key and can still renew its certificate until every runner has
+  acknowledged the set that pins the new key; only then is the old key
+  revoked and deleted, so an offline runner never ends up trusting a key
+  the laptop no longer has. If the old key is gone first, that runner is
+  rejoined. A stolen laptop needs no
   action, since its access lapses with its day key; revoking from another
   machine would need the owner key, which is on the laptop. A lost owner
   key (including one invalidated by a fingerprint change) means a new
@@ -375,13 +404,15 @@ text. Not built until such a device exists.
 
 ### Existing runners
 
-Runners installed the old way (today smaug, plus the macOS runner once it
-merges) keep working until they are rejoined, which they must be to trust
-the owner key and pin the client key. Rejoining replaces `ca.pub`, the host
-certificate and the allowed list. *My call:* the client keeps accepting the
-old `ca.pub` for runners not yet rejoined, and that support goes once both
-are rejoined, since there are only two. The manual flags (`--ca-pub`,
-`--host-cert`, `--allowed`) are replaced by `--join`.
+*My call:* no mixed old-and-new state. There are only two runners (smaug,
+and the macOS runner once it merges), so the cutover is: run `allmyram
+init`, then rejoin each runner with `--join`. A runner not yet rejoined
+simply stops working with the new client until it is. Rejoining replaces
+`ca.pub` with `owner.pub` and replaces the host certificate and allowed
+list. The manual flags (`--ca-pub`, `--host-cert`, `--allowed`) are
+removed in favour of `--join`. This keeps one set of checks in the code
+instead of two, and means `renew` only ever deals with joined runners,
+which all have a pinned host key.
 
 ## Left open
 
