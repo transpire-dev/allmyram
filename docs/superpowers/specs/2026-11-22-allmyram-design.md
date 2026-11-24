@@ -123,14 +123,11 @@ These would make allmyram a failure even if it worked:
   the newest ABI it knows (`--nvproxy-driver-version`) runs `nvidia-smi`,
   a CUDA sample and Ollama inference correctly (#19, #20), at 14–29% fewer
   tokens/s than `runc`. That pin is unsupported by gVisor and can't be
-  checked against NVIDIA's source (#21), so the runner advertises a GPU only
-  when (Gavin: "beta support"):
-  - the host driver is in `runsc nvproxy list-supported-drivers`, or newer
-    than its last entry within the same major version, in which case the
-    runner pins that entry;
-  - a GPU self-test (a CUDA sample in a pinned gVisor pod, the GPU attached
-    by CDI) passes on runner start and after the driver changes;
-  and a job asking for a GPU is told it is running on beta support.
+  checked against NVIDIA's source (#21), so it is beta (Gavin: "beta
+  support"). The Linux install step manages the pin and the self-test
+  (Install, below); the runner advertises a GPU only while the host driver
+  is the one the install step checked, and a job asking for a GPU is told
+  it is running on beta support.
 - **Single owner, single root key.**
 
 ## Approaches considered
@@ -529,6 +526,18 @@ preempted; nothing needs protecting between them beyond clear reporting.
   to the warden's user, and two systemd units: `allmyram-warden` and
   `allmyram-runner`, each as its own unprivileged user. Nothing allmyram
   ships runs as root after this step.
+- **GPU (Linux, beta):** when the host has an NVIDIA GPU and
+  nvidia-container-toolkit's CDI spec, the install step also checks the
+  driver against `runsc nvproxy list-supported-drivers`. A listed driver is
+  used as is; a newer one within the same major version is pinned to the
+  last listed entry (`--nvproxy-driver-version`); anything else gets no GPU.
+  It adds a `runsc-gpu` CRI handler with those flags in its own runsc config
+  file, runs a GPU self-test (a CUDA sample in a `runsc-gpu` pod, the GPU
+  attached by CDI), and records the driver it checked. The runner never
+  starts a GPU pod on a different driver (#19: one that dies at boot leaves
+  a stuck shim); after a driver update it stops advertising the GPU until
+  the owner reruns the install step. On Bazzite every image update can
+  change the driver.
 - **macOS runner:** `apple/container` (Apple's signed installer, needs admin
   once), then the runner as a user launchd agent.
 - **Client:** the binary and a certificate.
