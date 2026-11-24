@@ -424,6 +424,11 @@ text. Not built until such a device exists.
   sends the current signed set; a rejoin under a new owner key starts the
   runner's version afresh, since the root who ran it vouches for the new
   `owner.pub`.
+- Changing the pinned set is one exclusive step on the laptop: take a lock
+  file, reread the stored set and version, apply the change, sign, save,
+  release. So two changes made at once (a `pin` racing a `revoke`) each
+  build on the other's result, and a later version can never quietly
+  restore a key an earlier one removed.
 - `allmyram revoke <key>` and `allmyram pin <key>` sign a new set and push
   it to every runner in `client.json` over SSH, reporting which ones they
   could not reach. After that, every connection the laptop makes to a
