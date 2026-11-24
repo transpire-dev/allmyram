@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/google/renameio/v2"
 	"golang.org/x/crypto/ssh"
@@ -34,6 +35,7 @@ const (
 	DayKeyLock      = "day-key.lock"
 	RevocationsLock = "revocations.lock"
 	ConfigLock      = "client.json.lock"
+	HostExpiryLock  = "host-expiry.json.lock"
 )
 
 // RunnerEntry is one runner in client.json.
@@ -41,12 +43,14 @@ type RunnerEntry struct {
 	// Address (address) is the runner's tailcat address. It is a secret.
 	// The runner's host certificate must name the runner as it is named here.
 	Address string `json:"address"`
+	// HostKey (host_key) is the runner's host key as an authorized-key
+	// line. Its host certificate must certify this key.
+	HostKey string `json:"host_key"`
 }
 
 // Config is client.json. Paths left empty default to files beside it.
 type Config struct {
 	Runners          map[string]RunnerEntry `json:"runners"`
-	CAPublicKey      string                 `json:"ca_public_key,omitempty"`      // default ca.pub
 	OwnerPublicKey   string                 `json:"owner_public_key,omitempty"`   // default owner.pub
 	OwnerAgentSocket string                 `json:"owner_agent_socket,omitempty"` // default $SSH_AUTH_SOCK
 	ClientKey        string                 `json:"client_key,omitempty"`         // default client
@@ -231,4 +235,31 @@ func (d Dir) AgentSocket() (string, error) {
 		return s, nil
 	}
 	return "", fmt.Errorf("no ssh-agent for the owner key: set owner_agent_socket in %s, or SSH_AUTH_SOCK", d.ConfigPath)
+}
+
+// RecordHostExpiry notes when runner name's host certificate ends, as last
+// seen on connecting, in host-expiry.json (a map of runner name to unix
+// seconds). It is a cache kept apart from client.json, so that connecting
+// never rewrites the file holding the runners' addresses; an unreadable cache
+// is started afresh.
+func (d Dir) RecordHostExpiry(name string, validBefore time.Time) error {
+	unlock, err := filelock.Lock(d.File(HostExpiryLock))
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	expiries := map[string]int64{}
+	if b, err := os.ReadFile(d.File(HostExpiryFile)); err == nil {
+		if json.Unmarshal(b, &expiries) != nil || expiries == nil {
+			expiries = map[string]int64{}
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	expiries[name] = validBefore.Unix()
+	data, err := json.MarshalIndent(expiries, "", "  ")
+	if err != nil {
+		return err
+	}
+	return renameio.WriteFile(d.File(HostExpiryFile), append(data, '\n'), 0o600)
 }

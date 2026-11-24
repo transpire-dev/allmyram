@@ -4,11 +4,13 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 
@@ -190,5 +192,44 @@ func TestAgentSocket(t *testing.T) {
 	}
 	if got, err := d.AgentSocket(); err != nil || got != "/cfg" {
 		t.Fatalf("got %q, %v", got, err)
+	}
+}
+
+func TestRecordHostExpiry(t *testing.T) {
+	d, _ := newDir(t)
+	read := func() map[string]int64 {
+		t.Helper()
+		b, err := os.ReadFile(d.File(HostExpiryFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var m map[string]int64
+		if err := json.Unmarshal(b, &m); err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	a, b := time.Unix(1000, 0), time.Unix(2000, 0)
+	if err := d.RecordHostExpiry("a", a); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.RecordHostExpiry("b", b); err != nil {
+		t.Fatal(err)
+	}
+	if m := read(); len(m) != 2 || m["a"] != 1000 || m["b"] != 2000 {
+		t.Errorf("cache = %v, want both runners", m)
+	}
+	if info, err := os.Stat(d.File(HostExpiryFile)); err != nil || info.Mode().Perm() != 0o600 {
+		t.Errorf("cache file: %v %v, want mode 0600", info, err)
+	}
+	// A cache that cannot be read is started afresh.
+	if err := os.WriteFile(d.File(HostExpiryFile), []byte("{nope"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.RecordHostExpiry("a", b); err != nil {
+		t.Fatal(err)
+	}
+	if m := read(); len(m) != 1 || m["a"] != 2000 {
+		t.Errorf("cache after a corrupt one = %v", m)
 	}
 }

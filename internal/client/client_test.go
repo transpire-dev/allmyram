@@ -50,7 +50,7 @@ func TestMain(m *testing.M) {
 	dialRunner = tcpDial
 	// git runs the test binary as its ssh: "<self> git-ssh HOST CMD".
 	if len(os.Args) > 1 && os.Args[1] == "git-ssh" {
-		os.Exit(GitSSH(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
+		os.Exit(GitSSH(os.Args[2:], os.Stdin, os.Stdout, os.Stderr, nil))
 	}
 	slog.SetDefault(slog.New(slog.NewTextHandler(runnerLogs, nil)))
 	os.Exit(m.Run())
@@ -127,13 +127,18 @@ type rig struct {
 	t         *testing.T
 	runnerCfg runner.Config
 	backend   *fakeBackend
-	// The runner trusts owner; the client, which still checks host
-	// certificates against one authority (ca.pub), trusts the day key.
+	// owner (owner.pub on the laptop) certified day, which signed the
+	// laptop's client certificate and the runner's host certificate.
 	owner    ssh.Signer
 	day      trust.DayKey
 	srvOwner ssh.PublicKey // the owner the runner checks against
-	hostKey  ssh.Signer
+	hostKey  ssh.Signer    // pinned in client.json
 	hostCert *ssh.Certificate
+	// srvRevocations is the set the runner starts with; store sees what it
+	// saves.
+	srvRevocations []trust.Revocation
+	store          *recordingStore
+	clientKey      ssh.PublicKey // the laptop's client key
 	// plainHostKey, if set, makes start serve SSH presenting this plain
 	// key instead of a runner.
 	plainHostKey ssh.Signer
@@ -178,6 +183,7 @@ func newRig(t *testing.T) *rig {
 		},
 		backend: &fakeBackend{},
 		logPath: filepath.Join(dir, "main.log"),
+		store:   &recordingStore{},
 	}
 	if err := os.Mkdir(g.runnerCfg.StagingRoot, 0o770); err != nil {
 		t.Fatal(err)
@@ -222,28 +228,29 @@ func newRig(t *testing.T) *rig {
 	})
 
 	g.configPath = g.writeClientConfig(dir, nil)
-	prev := dialRunner
-	dialRunner = func(ctx context.Context, addr, keyFile string, tailcatLog io.Writer) (net.Conn, error) {
-		g.connMu.Lock()
-		g.tailcatLog = tailcatLog
-		g.connMu.Unlock()
-		g.dials.Add(1)
-		if g.failDials.Load() > 0 {
-			g.failDials.Add(-1)
-			return nil, fmt.Errorf("test: dial refused")
-		}
-		c, err := tcpDial(ctx, addr, keyFile, tailcatLog)
-		if err != nil {
-			return nil, err
-		}
-		tc := newTestConn(c)
-		g.connMu.Lock()
-		g.conns = append(g.conns, tc)
-		g.connMu.Unlock()
-		return tc, nil
-	}
-	t.Cleanup(func() { dialRunner = prev })
 	return g
+}
+
+// dial is the rig's Options.Dial: loopback TCP, counted, and failing the
+// first failDials attempts.
+func (g *rig) dial(ctx context.Context, addr, keyFile string, tailcatLog io.Writer) (net.Conn, error) {
+	g.connMu.Lock()
+	g.tailcatLog = tailcatLog
+	g.connMu.Unlock()
+	g.dials.Add(1)
+	if g.failDials.Load() > 0 {
+		g.failDials.Add(-1)
+		return nil, fmt.Errorf("test: dial refused")
+	}
+	c, err := tcpDial(ctx, addr, keyFile, tailcatLog)
+	if err != nil {
+		return nil, err
+	}
+	tc := newTestConn(c)
+	g.connMu.Lock()
+	g.conns = append(g.conns, tc)
+	g.connMu.Unlock()
+	return tc, nil
 }
 
 // start serves r's commands; connections made from now on reach it.
@@ -260,13 +267,17 @@ func (g *rig) start(r *runner.Runner) {
 		g.r, g.srv, g.srvContext, g.srvCancel = r, plainHostKeyServer{g.plainHostKey}, ctx, cancel
 		return
 	}
+	revs := trust.NewRevocations(g.srvOwner)
+	if _, err := revs.Merge(g.srvRevocations); err != nil {
+		g.t.Fatal(err)
+	}
 	srv, err := sshsrv.NewServer(sshsrv.Config{
 		Name:        runnerName,
 		Owner:       g.srvOwner,
 		HostKey:     g.hostKey,
 		HostCert:    g.hostCert,
-		Revocations: trust.NewRevocations(g.srvOwner),
-		Store:       discardStore{},
+		Revocations: revs,
+		Store:       g.store,
 		Commands:    commands,
 	})
 	if err != nil {
@@ -275,11 +286,54 @@ func (g *rig) start(r *runner.Runner) {
 	g.r, g.srv, g.srvContext, g.srvCancel = r, srv, ctx, cancel
 }
 
-// discardStore is an sshsrv.Store that keeps nothing.
-type discardStore struct{}
+// recordingStore is an sshsrv.Store that keeps what the runner saved in
+// memory, for tests to look at.
+type recordingStore struct {
+	mu          sync.Mutex
+	revocations *trust.Revocations // a copy of the last set saved
+	hostCerts   []*ssh.Certificate
+}
 
-func (discardStore) SaveRevocations(*trust.Revocations) error { return nil }
-func (discardStore) SaveHostCert(*ssh.Certificate) error      { return nil }
+func (s *recordingStore) SaveRevocations(r *trust.Revocations) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cp, err := trust.ParseRevocations(r.Owner(), r.Marshal())
+	if err != nil {
+		return err
+	}
+	s.revocations = cp
+	return nil
+}
+
+func (s *recordingStore) SaveHostCert(c *ssh.Certificate) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.hostCerts = append(s.hostCerts, c)
+	return nil
+}
+
+func (s *recordingStore) savedHostCerts() []*ssh.Certificate {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]*ssh.Certificate(nil), s.hostCerts...)
+}
+
+// savedRevocations is the set the runner last saved, or nil.
+func (s *recordingStore) savedRevocations() *trust.Revocations {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.revocations
+}
+
+// restartSSH serves the same runner again after change has altered the rig's
+// SSH settings (host certificate, owner, revocations).
+func (g *rig) restartSSH(change func()) {
+	g.mu.Lock()
+	change()
+	r := g.r
+	g.mu.Unlock()
+	g.start(r)
+}
 
 // plainHostKeyServer completes SSH handshakes presenting a plain host key,
 // which the client must refuse before authenticating.
@@ -372,7 +426,12 @@ func (g *rig) freeze() {
 // newHostCert makes a host key and a certificate for it from day.
 func newHostCert(t *testing.T, day trust.DayKey, principal string) (ssh.Signer, *ssh.Certificate) {
 	t.Helper()
-	hostKey := newSigner(t)
+	return newHostCertFor(t, day, newSigner(t), principal)
+}
+
+// newHostCertFor certifies hostKey under principal with day, now.
+func newHostCertFor(t *testing.T, day trust.DayKey, hostKey ssh.Signer, principal string) (ssh.Signer, *ssh.Certificate) {
+	t.Helper()
 	cert, err := day.SignHost(hostKey.PublicKey(), principal, time.Now())
 	if err != nil {
 		t.Fatal(err)
@@ -381,8 +440,9 @@ func newHostCert(t *testing.T, day trust.DayKey, principal string) (ssh.Signer, 
 }
 
 // writeClientConfig writes a client key, its approval and certificate from
-// the rig's owner and day key, the day key's public key as ca.pub and a
-// client.json naming the rig's runner, and returns the config's path.
+// the rig's owner and day key, owner.pub, and a client.json naming the rig's
+// runner (and extraRunners, whose host_key defaults to the rig's), and
+// returns the config's path.
 func (g *rig) writeClientConfig(dir string, extraRunners map[string]map[string]string) string {
 	g.t.Helper()
 	_, priv, err := ed25519.GenerateKey(rand.Reader)
@@ -416,13 +476,18 @@ func (g *rig) writeClientConfig(dir string, extraRunners map[string]map[string]s
 	}
 	write("client", pem.EncodeToMemory(block), 0o600)
 	write("client-cert.pub", ssh.MarshalAuthorizedKey(cert), 0o644)
-	write("ca.pub", ssh.MarshalAuthorizedKey(g.day.Signer.PublicKey()), 0o644)
+	write("owner.pub", ssh.MarshalAuthorizedKey(g.owner.PublicKey()), 0o644)
+	g.clientKey = signer.PublicKey()
 	// A real client tailcat identity (created 0600), though tests dial TCP.
 	if _, err := transport.ClientPublicKey(filepath.Join(cfgDir, "tailcat.json")); err != nil {
 		g.t.Fatal(err)
 	}
-	runners := map[string]map[string]string{runnerName: {"address": g.ln.Addr().String()}}
+	hostKey := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(g.hostKey.PublicKey())))
+	runners := map[string]map[string]string{runnerName: {"address": g.ln.Addr().String(), "host_key": hostKey}}
 	for k, v := range extraRunners {
+		if _, ok := v["host_key"]; !ok {
+			v["host_key"] = hostKey
+		}
 		runners[k] = v
 	}
 	cfg, err := json.Marshal(map[string]any{"runners": runners})
@@ -435,7 +500,17 @@ func (g *rig) writeClientConfig(dir string, extraRunners map[string]map[string]s
 
 func (g *rig) client(name string) *Client {
 	g.t.Helper()
-	c, err := Load(g.configPath, name)
+	return g.clientWith(name, Options{})
+}
+
+// clientWith loads a client with opts, dialling through the rig unless
+// opts.Dial is set.
+func (g *rig) clientWith(name string, opts Options) *Client {
+	g.t.Helper()
+	if opts.Dial == nil {
+		opts.Dial = g.dial
+	}
+	c, err := Load(g.configPath, name, opts)
 	if err != nil {
 		g.t.Fatal(err)
 	}
@@ -1037,12 +1112,10 @@ func TestRefusesUncertifiedRunner(t *testing.T) {
 	t.Run("other CA", func(t *testing.T) {
 		g := newRig(t)
 		other, otherDay := newOwnerAndDayKey(t)
-		g.mu.Lock()
-		g.srvOwner = other.PublicKey()
-		g.hostKey, g.hostCert = newHostCert(t, otherDay, runnerName)
-		r := g.r
-		g.mu.Unlock()
-		g.start(r)
+		g.restartSSH(func() {
+			g.srvOwner = other.PublicKey()
+			_, g.hostCert = newHostCertFor(t, otherDay, g.hostKey, runnerName)
+		})
 		err := g.client(runnerName).Status(context.Background(), "r-0123456789abcdef", io.Discard)
 		if err == nil || !strings.Contains(err.Error(), "host") {
 			t.Errorf("status against a runner certified by another CA: %v", err)
@@ -1180,13 +1253,13 @@ func TestPrintSkipsWhatWasPrinted(t *testing.T) {
 
 func TestLoad(t *testing.T) {
 	g := newRig(t)
-	if _, err := Load(g.configPath, "nope"); err == nil || !strings.Contains(err.Error(), `"nope"`) {
+	if _, err := Load(g.configPath, "nope", Options{}); err == nil || !strings.Contains(err.Error(), `"nope"`) {
 		t.Errorf("unknown runner: %v", err)
 	}
 	if err := os.Chmod(g.configPath, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Load(g.configPath, runnerName); err == nil || !strings.Contains(err.Error(), "0600") {
+	if _, err := Load(g.configPath, runnerName, Options{}); err == nil || !strings.Contains(err.Error(), "0600") {
 		t.Errorf("world-readable config: %v", err)
 	}
 	if err := os.Chmod(g.configPath, 0o600); err != nil {
@@ -1195,7 +1268,7 @@ func TestLoad(t *testing.T) {
 	if err := os.WriteFile(g.configPath, []byte(`{"runners":{},"surprise":1}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Load(g.configPath, runnerName); err == nil || !strings.Contains(err.Error(), "surprise") {
+	if _, err := Load(g.configPath, runnerName, Options{}); err == nil || !strings.Contains(err.Error(), "surprise") {
 		t.Errorf("unknown field: %v", err)
 	}
 }
@@ -1217,7 +1290,7 @@ func TestLoadRefusesExposedOrMissingSecrets(t *testing.T) {
 		if err := tc.spoil(); err != nil {
 			t.Fatal(err)
 		}
-		_, err := Load(g.configPath, runnerName)
+		_, err := Load(g.configPath, runnerName, Options{})
 		for _, w := range tc.want {
 			if err == nil || !strings.Contains(err.Error(), w) {
 				t.Errorf("%s: Load = %v, want an error mentioning %q", tc.name, err, w)
@@ -1232,7 +1305,7 @@ func TestLoadRefusesExposedOrMissingSecrets(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := Load(g.configPath, runnerName); err != nil {
+	if _, err := Load(g.configPath, runnerName, Options{}); err != nil {
 		t.Errorf("after fixing: %v", err)
 	}
 }
@@ -1314,7 +1387,7 @@ func TestLoadRefusesExpiredCertificate(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(cfgDir, "client-cert.pub"), ssh.MarshalAuthorizedKey(cert), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Load(g.configPath, runnerName); err == nil || !strings.Contains(err.Error(), "expired") {
+	if _, err := Load(g.configPath, runnerName, Options{}); err == nil || !strings.Contains(err.Error(), "expired") {
 		t.Errorf("expired client certificate: %v", err)
 	}
 }

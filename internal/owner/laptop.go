@@ -8,6 +8,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"os"
 	"time"
 
@@ -29,6 +31,9 @@ type Laptop struct {
 	Dir laptopdir.Dir
 	// Now is the clock; tests set it.
 	Now func() time.Time
+	// Dial is passed to the clients the laptop makes as client.Options.Dial:
+	// nil means tailcat; tests reach in-process runners through it.
+	Dial func(ctx context.Context, addr, tailcatKey string, logOut io.Writer) (net.Conn, error)
 }
 
 // Open opens the laptop directory that holds the config at configPath.

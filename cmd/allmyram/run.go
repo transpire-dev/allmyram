@@ -10,9 +10,13 @@ import (
 	"strconv"
 	"strings"
 
+	"golang.org/x/crypto/ssh"
+	"golang.org/x/term"
+
 	"allmyram/internal/client"
 	"allmyram/internal/job"
 	"allmyram/internal/laptopdir"
+	"allmyram/internal/owner"
 )
 
 // configFlag adds --config, the client config, to fs.
@@ -30,20 +34,51 @@ func verboseFlag(fs *flag.FlagSet) *bool {
 	return fs.Bool("verbose", false, "also print tailcat's connection log lines to stderr (hidden by default)")
 }
 
-// loadClient loads the client for the named runner from configPath, or from
-// the default config when configPath is empty.
-func loadClient(configPath, runner string, verbose bool, stderr io.Writer) (*client.Client, error) {
+// stdinIsTerminal reports whether the command was run at a terminal, where
+// the owner is present to approve an early day-key renewal. Tests replace it.
+var stdinIsTerminal = func() bool { return term.IsTerminal(int(os.Stdin.Fd())) }
+
+// loadClient makes sure of the client certificate, renewing the day key early
+// when atTerminal, and loads the client for the named runner from configPath,
+// or from the default config when configPath is empty.
+func loadClient(configPath, runner string, verbose, atTerminal bool, stderr io.Writer) (*client.Client, error) {
 	if configPath == "" {
 		var err error
 		if configPath, err = laptopdir.DefaultConfigPath(); err != nil {
 			return nil, err
 		}
 	}
-	c, err := client.Load(configPath, runner)
+	opts, err := clientOptions(configPath, atTerminal, stderr)
+	if err != nil {
+		return nil, err
+	}
+	c, err := client.Load(configPath, runner, opts)
 	if err == nil && verbose {
 		c.LogTailcat(stderr)
 	}
 	return c, err
+}
+
+// clientOptions makes sure the laptop at configPath has a valid client
+// certificate (see owner.Laptop.EnsureClientCert) and returns the client
+// options that sign renewed host certificates with its day key and warn on
+// stderr. A command decides atTerminal once, when it starts.
+func clientOptions(configPath string, atTerminal bool, stderr io.Writer) (client.Options, error) {
+	laptop, err := owner.Open(configPath)
+	if err != nil {
+		return client.Options{}, err
+	}
+	if err := laptop.EnsureClientCert(context.Background(), atTerminal); err != nil {
+		return client.Options{}, err
+	}
+	signHost := func(hostKey ssh.PublicKey, name string) (*ssh.Certificate, error) {
+		day, err := laptop.CurrentDayKey()
+		if err != nil {
+			return nil, err
+		}
+		return day.SignHost(hostKey, name, laptop.Now())
+	}
+	return client.Options{SignHost: signHost, Warn: stderr}, nil
 }
 
 func runClientKey(args []string, stdout, stderr io.Writer) int {
@@ -204,7 +239,7 @@ func runRun(args []string, stdout, stderr io.Writer) int {
 	if !ok {
 		return code
 	}
-	c, err := loadClient(opts.config, opts.runner, opts.verbose, stderr)
+	c, err := loadClient(opts.config, opts.runner, opts.verbose, stdinIsTerminal(), stderr)
 	if err != nil {
 		fmt.Fprintf(stderr, "allmyram run: %v\n", err)
 		return client.ExitFailed
@@ -265,7 +300,7 @@ func runAttach(args []string, stdout, stderr io.Writer) int {
 	if !ok {
 		return code
 	}
-	c, err := loadClient(config, runner, verbose, stderr)
+	c, err := loadClient(config, runner, verbose, stdinIsTerminal(), stderr)
 	if err != nil {
 		fmt.Fprintf(stderr, "allmyram attach: %v\n", err)
 		return client.ExitFailed
@@ -283,7 +318,7 @@ func runStatus(args []string, stdout, stderr io.Writer) int {
 	if !ok {
 		return code
 	}
-	c, err := loadClient(config, runner, verbose, stderr)
+	c, err := loadClient(config, runner, verbose, stdinIsTerminal(), stderr)
 	if err == nil {
 		err = c.Status(context.Background(), runID, stdout)
 	}
@@ -301,7 +336,7 @@ func runCancel(args []string, stdout, stderr io.Writer) int {
 	if !ok {
 		return code
 	}
-	c, err := loadClient(config, runner, verbose, stderr)
+	c, err := loadClient(config, runner, verbose, stdinIsTerminal(), stderr)
 	if err == nil {
 		err = c.Cancel(context.Background(), runID)
 	}

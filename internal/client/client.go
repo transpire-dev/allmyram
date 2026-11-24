@@ -20,7 +20,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -30,13 +29,13 @@ import (
 	"github.com/tailscale/tailcat"
 	"golang.org/x/crypto/ssh"
 
-	"allmyram/internal/ca"
 	"allmyram/internal/crilog"
 	"allmyram/internal/job"
 	"allmyram/internal/laptopdir"
 	"allmyram/internal/runner"
 	"allmyram/internal/snapshot"
 	"allmyram/internal/transport"
+	"allmyram/internal/trust"
 )
 
 // Exit statuses of run and attach that are not the job's own.
@@ -66,21 +65,48 @@ const (
 // gitHost is the host part of the scp-like remote URL allmyram:<repo key>.
 const gitHost = "allmyram"
 
-// dialRunner opens the raw stream to a runner's SSH port. tailcatLog is where
-// tailcat's own log lines go (nil discards them). Tests swap it for loopback
-// TCP.
+// dialRunner is the dialer a client uses when Options.Dial is nil: it opens
+// the raw stream to a runner's SSH port through tailcat. tailcatLog is where
+// tailcat's own log lines go (nil discards them). This package's tests swap it
+// for loopback TCP, which reaches the git-ssh child processes they start.
 var dialRunner = func(ctx context.Context, addr, tailcatKey string, tailcatLog io.Writer) (net.Conn, error) {
 	return transport.Dial(ctx, tailcat.Addr(addr), tailcatKey, tailcatLog)
+}
+
+// Options are the choices a caller makes for a Client.
+type Options struct {
+	// SignHost certifies a runner's host key under its name for
+	// HostLifetime. When set, a connection that finds under HostRenewBefore
+	// left on the runner's host certificate sends it a new one.
+	SignHost func(hostKey ssh.PublicKey, name string) (*ssh.Certificate, error)
+	// RelaxHostExpiry accepts an expired host certificate (and one from an
+	// expired day key), every other check still applying, so a runner can be
+	// reached to renew it. Only `allmyram renew` sets it.
+	RelaxHostExpiry bool
+	// Warn receives one line for each thing that went wrong without failing
+	// the call: a revocation sync, a host certificate renewal, the expiry
+	// cache. nil discards them.
+	Warn io.Writer
+	// Dial opens the raw stream to a runner's SSH port. nil means tailcat
+	// (transport.Dial); tests reach in-process runners through it.
+	Dial func(ctx context.Context, addr, tailcatKey string, logOut io.Writer) (net.Conn, error)
 }
 
 // Client talks to one runner.
 type Client struct {
 	name       string
 	runner     laptopdir.RunnerEntry
+	dir        laptopdir.Dir
 	configPath string
-	caKey      ssh.PublicKey
+	owner      ssh.PublicKey // owner.pub, which every certificate chains to
+	hostKey    ssh.PublicKey // the runner's host key pinned in client.json
+	clientKey  ssh.PublicKey
 	auth       ssh.Signer
 	tailcatKey string
+	signHost   func(hostKey ssh.PublicKey, name string) (*ssh.Certificate, error)
+	relax      bool
+	warn       io.Writer
+	dial       func(ctx context.Context, addr, tailcatKey string, logOut io.Writer) (net.Conn, error)
 	// tailcatLog receives tailcat's connection log lines; nil discards them.
 	tailcatLog io.Writer
 
@@ -99,9 +125,15 @@ type Client struct {
 }
 
 // Load reads the client config at path and prepares a client for the runner
-// it calls name.
-func Load(path, name string) (*Client, error) {
-	cfg, err := laptopdir.ReadConfig(path)
+// it calls name. It checks the client certificate against owner.pub and the
+// laptop's revocations, so a credential the runner would refuse fails here,
+// before dialling.
+func Load(path, name string, opts Options) (*Client, error) {
+	dir, err := laptopdir.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	cfg, err := dir.ReadConfig()
 	if err != nil {
 		return nil, err
 	}
@@ -112,23 +144,40 @@ func Load(path, name string) (*Client, error) {
 	if entry.Address == "" {
 		return nil, fmt.Errorf("%s: runner %q has no address", path, name)
 	}
+	hostKey, err := parseHostKey(entry.HostKey)
+	if err != nil {
+		return nil, fmt.Errorf("%s: runner %q: host_key: %w", path, name, err)
+	}
+	owner, err := dir.OwnerPub()
+	if err != nil {
+		return nil, err
+	}
+	revoked, err := dir.Revocations()
+	if err != nil {
+		return nil, err
+	}
 	orDefault := laptopdir.DefaultsBeside(path)
-	caKey, err := readPublicKey(orDefault(cfg.CAPublicKey, "ca.pub"))
+	auth, err := loadClientIdentity(orDefault(cfg.ClientKey, laptopdir.ClientKeyFile), orDefault(cfg.ClientCert, laptopdir.ClientCertFile), owner, revoked, time.Now())
 	if err != nil {
 		return nil, err
 	}
-	auth, err := loadClientIdentity(orDefault(cfg.ClientKey, "client"), orDefault(cfg.ClientCert, "client-cert.pub"), time.Now())
-	if err != nil {
-		return nil, err
-	}
-	tailcatKey := orDefault(cfg.TailcatKey, "tailcat.json")
+	tailcatKey := orDefault(cfg.TailcatKey, laptopdir.TailcatKeyFile)
 	if err := checkTailcatKey(tailcatKey, path); err != nil {
 		return nil, err
 	}
+	warn, dial := opts.Warn, opts.Dial
+	if warn == nil {
+		warn = io.Discard
+	}
+	if dial == nil {
+		dial = dialRunner
+	}
 	return &Client{
-		name: name, runner: entry, configPath: path, caKey: caKey, auth: auth,
+		name: name, runner: entry, dir: dir, configPath: path,
+		owner: owner, hostKey: hostKey, clientKey: auth.PublicKey().(*ssh.Certificate).Key, auth: auth,
 		tailcatKey: tailcatKey,
-		retryMin:   time.Second, retryMax: 30 * time.Second, giveUp: 10 * time.Minute,
+		signHost:   opts.SignHost, relax: opts.RelaxHostExpiry, warn: warn, dial: dial,
+		retryMin: time.Second, retryMax: 30 * time.Second, giveUp: 10 * time.Minute,
 		keepaliveEvery: 15 * time.Second, keepaliveTimeout: 15 * time.Second,
 		abort: context.Background(), cancelTimeout: defaultCancelTimeout,
 	}, nil
@@ -259,10 +308,26 @@ func readPublicKey(path string) (ssh.PublicKey, error) {
 	return k, nil
 }
 
+// parseHostKey parses a pinned host key: one plain key as an authorized-key
+// line.
+func parseHostKey(line string) (ssh.PublicKey, error) {
+	if strings.TrimSpace(line) == "" {
+		return nil, errors.New("missing; rejoin the runner to pin its host key")
+	}
+	k, _, _, _, err := ssh.ParseAuthorizedKey([]byte(line))
+	if err != nil {
+		return nil, err
+	}
+	if _, ok := k.(*ssh.Certificate); ok {
+		return nil, errors.New("is a certificate; it must be the runner's plain host key")
+	}
+	return k, nil
+}
+
 // loadClientIdentity returns a signer that presents the client certificate,
-// refusing one that is not valid at now: the runner would refuse it with no
-// reason given.
-func loadClientIdentity(keyPath, certPath string, now time.Time) (ssh.Signer, error) {
+// refusing one the runner would refuse with no reason given: not valid at
+// now, not chaining to owner, or for a key the laptop holds a revocation of.
+func loadClientIdentity(keyPath, certPath string, owner ssh.PublicKey, revoked *trust.Revocations, now time.Time) (ssh.Signer, error) {
 	if err := laptopdir.CheckPrivate(keyPath, "the client's SSH private key"); err != nil {
 		return nil, err
 	}
@@ -283,10 +348,16 @@ func loadClientIdentity(keyPath, certPath string, now time.Time) (ssh.Signer, er
 		return nil, fmt.Errorf("%s is not an SSH client certificate", certPath)
 	}
 	if before := time.Unix(int64(cert.ValidBefore), 0); !now.Before(before) {
-		return nil, fmt.Errorf("client certificate %s expired at %s; ask the owner to renew it with `allmyram ca sign-client`", certPath, before.Format(time.DateTime))
+		return nil, fmt.Errorf("client certificate %s expired at %s; run an allmyram command at a terminal, or `allmyram renew-day-key`, to renew it", certPath, before.Format(time.DateTime))
 	}
 	if after := time.Unix(int64(cert.ValidAfter), 0); now.Before(after) {
 		return nil, fmt.Errorf("client certificate %s is not valid until %s", certPath, after.Format(time.DateTime))
+	}
+	if revoked.Has(cert.Key) {
+		return nil, fmt.Errorf("the laptop holds a revocation of its own client key %s; run `allmyram rotate-client-key` to replace it", ssh.FingerprintSHA256(cert.Key))
+	}
+	if _, err := trust.CheckClientCert(owner, cert, now, nil); err != nil {
+		return nil, fmt.Errorf("client certificate %s: %w; run `allmyram info` to see what is wrong", certPath, err)
 	}
 	signer, err := ssh.NewCertSigner(cert, key)
 	if err != nil {
@@ -328,45 +399,60 @@ const handshakeTimeout = 30 * time.Second
 // git's connection, so a short timeout only turns a hang into a failure.
 const gitKeepaliveTimeout = 5 * time.Minute
 
-// connect dials the runner and completes the SSH handshake. The runner must
-// present a host certificate from the owner's CA naming it as the config
-// does. onReply is called for each answered keepalive.
+// connect dials the runner, completes the SSH handshake and exchanges trust
+// state with it (see exchangeTrust), warning about any step of that which
+// fails. onReply is called for each answered keepalive.
 func (c *Client) connect(ctx context.Context, onReply func()) (*ssh.Client, error) {
+	client, hostCert, err := c.handshake(ctx, onReply)
+	if err != nil {
+		return nil, err
+	}
+	syncErr, renewErr := c.exchangeTrust(ctx, client, hostCert, false)
+	if err := ctx.Err(); err != nil {
+		// The exchange was cut short by the caller, not by the runner.
+		client.Close()
+		return nil, err
+	}
+	c.warnIf(syncErr)
+	c.warnIf(renewErr)
+	return client, nil
+}
+
+// handshake dials the runner and completes the SSH handshake. The runner
+// must present a host certificate that chains to owner.pub, names it as the
+// config does and certifies the host key pinned for it. It returns the
+// certificate it presented.
+func (c *Client) handshake(ctx context.Context, onReply func()) (*ssh.Client, *ssh.Certificate, error) {
 	// Checked on every connect, not only at Load: Dial would quietly make a
 	// new identity if the file had gone, and that fails like a dead runner.
 	if err := checkTailcatKey(c.tailcatKey, c.configPath); err != nil {
-		return nil, permanent(err)
+		return nil, nil, permanent(err)
 	}
-	conn, err := dialRunner(ctx, c.runner.Address, c.tailcatKey, c.tailcatLog)
+	conn, err := c.dial(ctx, c.runner.Address, c.tailcatKey, c.tailcatLog)
 	if errors.Is(err, fs.ErrNotExist) { // the identity went after the check
-		return nil, permanent(missingTailcatKey(c.tailcatKey, c.configPath))
+		return nil, nil, permanent(missingTailcatKey(c.tailcatKey, c.configPath))
 	}
 	if err != nil {
-		return nil, fmt.Errorf("could not reach runner %q: %w", c.name, err)
-	}
-	checker := &ssh.CertChecker{
-		IsHostAuthority: func(auth ssh.PublicKey, _ string) bool {
-			return bytes.Equal(auth.Marshal(), c.caKey.Marshal())
-		},
+		return nil, nil, fmt.Errorf("could not reach runner %q: %w", c.name, err)
 	}
 	var hostErr error
+	var presented *ssh.Certificate
 	cfg := &ssh.ClientConfig{
-		User: ca.ClientPrincipal,
+		User: trust.ClientPrincipal,
 		Auth: []ssh.AuthMethod{ssh.PublicKeys(c.auth)},
-		HostKeyCallback: func(addr string, remote net.Addr, key ssh.PublicKey) error {
-			hostErr = checker.CheckHostKey(addr, remote, key)
-			// Older x/crypto releases took a certificate with no principals
-			// as valid for every host; require this runner's name explicitly
-			// so the check doesn't depend on the library version.
-			if cert, ok := key.(*ssh.Certificate); hostErr == nil && (!ok || !slices.Contains(cert.ValidPrincipals, c.name)) {
-				hostErr = fmt.Errorf("host certificate does not name %q", c.name)
+		HostKeyCallback: func(_ string, _ net.Addr, key ssh.PublicKey) error {
+			cert, ok := key.(*ssh.Certificate)
+			if !ok {
+				hostErr = errors.New("it presented a plain host key, not a host certificate")
+				return hostErr
 			}
+			presented = cert
+			hostErr = trust.CheckHostCert(c.owner, cert, time.Now(), trust.HostCheck{Name: c.name, HostKey: c.hostKey, IgnoreExpiry: c.relax})
 			return hostErr
 		},
 	}
 	conn.SetDeadline(time.Now().Add(handshakeTimeout))
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
-	// CheckHostKey takes the principal from the host part of this address.
 	sc, chans, reqs, err := ssh.NewClientConn(conn, net.JoinHostPort(c.name, "22"), cfg)
 	stop()
 	if err == nil && ctx.Err() != nil {
@@ -376,20 +462,29 @@ func (c *Client) connect(ctx context.Context, onReply func()) (*ssh.Client, erro
 	if err != nil {
 		conn.Close()
 		if hostErr != nil {
-			return nil, permanent(fmt.Errorf("runner %q failed its host check (its certificate must come from the owner's CA and name %q): %w", c.name, c.name, hostErr))
+			return nil, nil, permanent(c.hostCheckError(hostErr, presented))
 		}
 		if ctx.Err() != nil {
-			return nil, ctx.Err()
+			return nil, nil, ctx.Err()
 		}
 		if networkError(err) {
-			return nil, fmt.Errorf("lost the connection to runner %q during the handshake: %w", c.name, err)
+			return nil, nil, fmt.Errorf("lost the connection to runner %q during the handshake: %w", c.name, err)
 		}
-		return nil, permanent(fmt.Errorf("runner %q refused the connection: %w", c.name, err))
+		return nil, nil, permanent(fmt.Errorf("runner %q refused the connection: %w; run `allmyram info` to check the client certificate, and if its key is revoked, `allmyram rotate-client-key` to replace it", c.name, err))
 	}
 	conn.SetDeadline(time.Time{})
 	client := ssh.NewClient(sc, chans, reqs)
 	go c.keepalive(client, onReply)
-	return client, nil
+	return client, presented, nil
+}
+
+// hostCheckError explains a runner failing its host check.
+func (c *Client) hostCheckError(err error, presented *ssh.Certificate) error {
+	err = fmt.Errorf("runner %q failed its host check (its certificate must chain to owner.pub, name %q and certify the host key pinned in client.json): %w", c.name, c.name, err)
+	if presented != nil && !c.relax && !time.Now().Before(time.Unix(int64(presented.ValidBefore), 0)) {
+		err = fmt.Errorf("%w; renew it with `allmyram renew %s`", err, c.name)
+	}
+	return err
 }
 
 // keepalive closes client if the runner stops answering.
@@ -1003,8 +1098,9 @@ func (f *follower) conclude(final finalLine) int {
 // "allmyram git-ssh allmyram <command>", and it runs the command on the
 // runner named by ALLMYRAM_RUNNER (from the config in ALLMYRAM_CONFIG, or the
 // default), piping stdin and stdout. It returns the command's exit status,
-// or 255 when it could not run it, as ssh does.
-func GitSSH(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+// or 255 when it could not run it, as ssh does. setup, when not nil, is called
+// with the config's path before the client is loaded, and returns its Options.
+func GitSSH(args []string, stdin io.Reader, stdout, stderr io.Writer, setup func(configPath string) (Options, error)) int {
 	fail := func(err error) int {
 		fmt.Fprintf(stderr, "allmyram git-ssh: %v\n", err)
 		return 255
@@ -1026,7 +1122,14 @@ func GitSSH(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			return fail(err)
 		}
 	}
-	c, err := Load(path, name)
+	var opts Options
+	if setup != nil {
+		var err error
+		if opts, err = setup(path); err != nil {
+			return fail(err)
+		}
+	}
+	c, err := Load(path, name, opts)
 	if err != nil {
 		return fail(err)
 	}
