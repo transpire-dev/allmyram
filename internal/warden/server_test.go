@@ -453,8 +453,14 @@ type fakeCRI struct {
 	pullErr    error // what EnsureImage returns when it doesn't block
 	// pods is what PodsLabelled finds, and mainStatus what ContainerStatus
 	// reports for each.
-	pods        []string
-	mainStatus  *runtimeapi.ContainerStatus
+	pods       []string
+	mainStatus *runtimeapi.ContainerStatus
+	// podsByRun, if set, is what PodsLabelled finds per run ID instead of
+	// pods; listErr, if set, is what it fails with.
+	podsByRun map[string][]string
+	listErr   error
+	// onRunPod, if set, runs when RunPod is called.
+	onRunPod    func()
 	runPods     atomic.Int32 // RunPod calls
 	pullStarted chan struct{}
 	pullEnded   chan error
@@ -484,7 +490,13 @@ func (f *fakeCRI) StartContainer(context.Context, string, *runtimeapi.ContainerC
 	return "", errFake
 }
 func (f *fakeCRI) PodIP(context.Context, string) (string, error) { return "", errFake }
-func (f *fakeCRI) PodsLabelled(context.Context, map[string]string) ([]string, error) {
+func (f *fakeCRI) PodsLabelled(_ context.Context, labels map[string]string) ([]string, error) {
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
+	if f.podsByRun != nil {
+		return f.podsByRun[labels[LabelRunID]], nil
+	}
 	return f.pods, nil
 }
 func (f *fakeCRI) RemovePod(context.Context, string) error { return nil }

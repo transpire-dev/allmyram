@@ -6,7 +6,7 @@ base:
 vmType: vz
 cpus: {{.CPUs}}
 memory: {{q .Memory}}
-disk: 30GiB
+disk: 100GiB
 # Plain mode drops mounts and socket forwards, so it is off, and what plain
 # would have turned off is turned off here one by one.
 plain: false

@@ -662,7 +662,8 @@ func (r *Runner) stopOnce(runID string) error {
 // directory is reached without following symlinks (the entry is in the
 // warden's root, which the runner and jobs can't change), and without
 // needing read permission on it, which a job can take away too. It reports
-// whether it changed anything.
+// whether it changed anything. A Mac runner has no WorkspaceRoot: its
+// warden removes the VM's copy of a workspace at Stop, and nothing comes back.
 func (r *Runner) restoreWorkspaceAccess(runID string) (bool, error) {
 	if r.cfg.WorkspaceRoot == "" {
 		return false, nil

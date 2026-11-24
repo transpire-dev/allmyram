@@ -48,8 +48,8 @@ var runIDPattern = regexp.MustCompile(`^r-[0-9a-f]{16}$`)
 // sandbox's logDir.
 //
 // The workspace check assumes workspaceRoot is owned by the warden's user and
-// not writable by the runner (the warden moves the runner's staged directory
-// into it). Nobody else can then swap the entry for a symlink between this check
+// not writable by the runner (the warden moves or copies the runner's staged
+// directory into it). Nobody else can then swap the entry for a symlink between this check
 // and containerd's mount.
 func BuildPodSpec(runID string, j job.Job, cgroupParent, workspaceRoot, logDir string, runAsUID, runAsGID int64) (PodSpec, error) {
 	if !runIDPattern.MatchString(runID) {

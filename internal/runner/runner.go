@@ -60,7 +60,8 @@ type Config struct {
 	StagingRoot string
 	// WorkspaceRoot (workspace_root) is the warden's workspace_root, where a
 	// run's workspace lives while its sandbox exists. With BackendLima it is
-	// derived, <ShareDir>/workspaces, and may not be set.
+	// empty and may not be set: the warden copies a running workspace onto
+	// the VM's own disk, where the runner never reaches it.
 	WorkspaceRoot string
 	// WardenSocket (warden_socket) is the warden's unix socket. With
 	// BackendLima it is derived, <LimaHome>/warden.sock (the VM's warden
@@ -233,6 +234,9 @@ func LoadConfig(path string) (Config, error) {
 		{"staging_root", cfg.StagingRoot}, {"workspace_root", cfg.WorkspaceRoot}, {"warden_socket", cfg.WardenSocket},
 		{"ca_public_key", cfg.CAPublicKey}, {"host_key", cfg.HostKey}, {"host_cert", cfg.HostCert},
 	} {
+		if req.name == "workspace_root" && cfg.Backend == BackendLima {
+			continue
+		}
 		if req.value == "" {
 			return Config{}, fmt.Errorf("%s: %s is required", path, req.name)
 		}
@@ -346,7 +350,6 @@ func (c *Config) applyLima(f configFile) error {
 		c.VMIdleStop = d
 	}
 	c.StagingRoot = filepath.Join(c.ShareDir(), "staging")
-	c.WorkspaceRoot = filepath.Join(c.ShareDir(), "workspaces")
 	c.PodMapDir = filepath.Join(c.ShareDir(), "pods")
 	c.WardenSocket = filepath.Join(c.LimaHome(), "warden.sock")
 	return nil

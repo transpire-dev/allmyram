@@ -137,11 +137,12 @@ func listenForClients(ctx context.Context, cfg runner.Config, r *runner.Runner, 
 // prepareShareDirs makes the share and its directories, mode 0700, and
 // tightens any that already exist with another mode. The runner stages a
 // run's workspace before the Create that starts the VM, so they must exist
-// before the VM ever has. They hold job workspaces, logs and the pod map, and
-// the VM enforces no permission bits on the share (docs/experiments.md, #18),
-// so wider bits would only open them to the Mac's other users.
+// before the VM ever has. They hold staged workspaces, logs and the pod map,
+// and the VM enforces no permission bits on the share (docs/experiments.md,
+// #18), so wider bits would only open them to the Mac's other users. A
+// running workspace is on the VM's own disk, not in the share.
 func prepareShareDirs(cfg runner.Config) error {
-	for _, dir := range []string{cfg.ShareDir(), cfg.StagingRoot, cfg.WorkspaceRoot, filepath.Join(cfg.ShareDir(), "logs"), cfg.PodMapDir} {
+	for _, dir := range []string{cfg.ShareDir(), cfg.StagingRoot, filepath.Join(cfg.ShareDir(), "logs"), cfg.PodMapDir} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return fmt.Errorf("prepare the VM's share: %w", err)
 		}

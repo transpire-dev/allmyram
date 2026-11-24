@@ -1,0 +1,391 @@
+//go:build linux
+
+package warden
+
+import (
+	"context"
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
+)
+
+// copyOwner returns the uid and gid the copy tests give the workspace: the
+// test's own uid, and a group it is in other than its primary one when it
+// has one, so the gid check means something without privilege.
+func copyOwner(t *testing.T) (int, int) {
+	t.Helper()
+	gid := os.Getgid()
+	groups, err := os.Getgroups()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, g := range groups {
+		if g != gid {
+			gid = g
+			break
+		}
+	}
+	return os.Getuid(), gid
+}
+
+func mustMkdir(t *testing.T, path string, mode os.FileMode) {
+	t.Helper()
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func mustWrite(t *testing.T, path, content string, mode os.FileMode) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func mustSymlink(t *testing.T, target, path string) {
+	t.Helper()
+	if err := os.Symlink(target, path); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// stageTree stages a run the way the runner does: a 2770 top directory
+// holding files, directories and symlinks.
+func stageTree(t *testing.T, cfg ServerConfig) string {
+	t.Helper()
+	run := stageRun(t, cfg)
+	staged := filepath.Join(cfg.StagingRoot, run)
+	if err := os.Chmod(staged, 0o2770); err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	mustWrite(t, filepath.Join(outside, "secret"), "not the job's", 0o600)
+
+	mustWrite(t, filepath.Join(staged, "f.txt"), "hello\n", 0o644)
+	mustWrite(t, filepath.Join(staged, "run.sh"), "#!/bin/sh\n", 0o755)
+	mustMkdir(t, filepath.Join(staged, "sub"), 0o755)
+	mustWrite(t, filepath.Join(staged, "sub", "g.txt"), "nested\n", 0o600)
+	mustWrite(t, filepath.Join(staged, "sub", "h.txt"), "read only\n", 0o444)
+	mustSymlink(t, "/etc", filepath.Join(staged, "etc"))
+	mustSymlink(t, outside, filepath.Join(staged, "outside"))
+	mustSymlink(t, "f.txt", filepath.Join(staged, "rel"))
+	return run
+}
+
+func TestCopyInWorkspace(t *testing.T) {
+	cfg, _ := testConfig(t)
+	run := stageTree(t, cfg)
+	uid, gid := copyOwner(t)
+
+	if err := copyInWorkspace(context.Background(), cfg.StagingRoot, cfg.WorkspaceRoot, run, uid, gid); err != nil {
+		t.Fatal(err)
+	}
+	ws := filepath.Join(cfg.WorkspaceRoot, run)
+	wantModes := map[string]os.FileMode{
+		".":         fs.ModeDir | 0o770, // setgid dropped
+		"f.txt":     0o644,
+		"run.sh":    0o755,
+		"sub":       fs.ModeDir | 0o755,
+		"sub/g.txt": 0o600,
+		"sub/h.txt": 0o444,
+		"etc":       fs.ModeSymlink | 0o777,
+		"outside":   fs.ModeSymlink | 0o777,
+		"rel":       fs.ModeSymlink | 0o777,
+	}
+	seen := 0
+	err := filepath.WalkDir(ws, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(ws, p)
+		fi, err := os.Lstat(p)
+		if err != nil {
+			return err
+		}
+		want, ok := wantModes[rel]
+		if !ok {
+			t.Errorf("%s was copied but not staged", rel)
+			return nil
+		}
+		seen++
+		if fi.Mode() != want {
+			t.Errorf("%s: mode %v, want %v", rel, fi.Mode(), want)
+		}
+		st := fi.Sys().(*syscall.Stat_t)
+		if int(st.Uid) != uid || int(st.Gid) != gid {
+			t.Errorf("%s: owner %d:%d, want %d:%d", rel, st.Uid, st.Gid, uid, gid)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if seen != len(wantModes) {
+		t.Errorf("copied %d entries, want %d", seen, len(wantModes))
+	}
+	for name, want := range map[string]string{"f.txt": "hello\n", "sub/g.txt": "nested\n", "sub/h.txt": "read only\n"} {
+		if b, err := os.ReadFile(filepath.Join(ws, name)); err != nil || string(b) != want {
+			t.Errorf("%s = %q, %v; want %q", name, b, err, want)
+		}
+	}
+	for name, want := range map[string]string{"etc": "/etc", "rel": "f.txt"} {
+		if got, err := os.Readlink(filepath.Join(ws, name)); err != nil || got != want {
+			t.Errorf("%s -> %q, %v; want -> %q", name, got, err, want)
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(cfg.StagingRoot, run)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("staged copy still there after a copy: %v", err)
+	}
+}
+
+// A staged entry that is neither a directory, a file nor a symlink fails the
+// copy, which then leaves no workspace and the staged copy untouched.
+func TestCopyInWorkspaceRefusesFifo(t *testing.T) {
+	cfg, _ := testConfig(t)
+	run := stageTree(t, cfg)
+	staged := filepath.Join(cfg.StagingRoot, run)
+	if err := unix.Mkfifo(filepath.Join(staged, "sub", "pipe"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	uid, gid := copyOwner(t)
+
+	err := copyInWorkspace(context.Background(), cfg.StagingRoot, cfg.WorkspaceRoot, run, uid, gid)
+	if err == nil || !strings.Contains(err.Error(), "sub/pipe") {
+		t.Fatalf("copy of a staged fifo: err = %v, want a refusal naming it", err)
+	}
+	if _, err := os.Lstat(filepath.Join(cfg.WorkspaceRoot, run)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a failed copy left a workspace: %v", err)
+	}
+	if b, err := os.ReadFile(filepath.Join(staged, "f.txt")); err != nil || string(b) != "hello\n" {
+		t.Errorf("staged copy changed after a failed copy: %q, %v", b, err)
+	}
+}
+
+// A staged run that is a symlink is refused, wherever it points.
+func TestCopyInWorkspaceRefusesSymlinkedRun(t *testing.T) {
+	cfg, _ := testConfig(t)
+	target := t.TempDir()
+	mustWrite(t, filepath.Join(target, "secret"), "x", 0o644)
+	run := stageRun(t, cfg)
+	staged := filepath.Join(cfg.StagingRoot, run)
+	if err := os.Remove(staged); err != nil {
+		t.Fatal(err)
+	}
+	mustSymlink(t, target, staged)
+	uid, gid := copyOwner(t)
+
+	if err := copyInWorkspace(context.Background(), cfg.StagingRoot, cfg.WorkspaceRoot, run, uid, gid); err == nil {
+		t.Fatal("copy of a symlinked run succeeded")
+	}
+	if _, err := os.Lstat(filepath.Join(cfg.WorkspaceRoot, run)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a refused copy left a workspace: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(target, "secret")); err != nil {
+		t.Errorf("the symlink's target was touched: %v", err)
+	}
+}
+
+// A copy stops when its context ends and leaves no workspace.
+func TestCopyInWorkspaceCancelled(t *testing.T) {
+	cfg, _ := testConfig(t)
+	run := stageTree(t, cfg)
+	uid, gid := copyOwner(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	err := copyInWorkspace(ctx, cfg.StagingRoot, cfg.WorkspaceRoot, run, uid, gid)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled copy: err = %v, want context.Canceled", err)
+	}
+	if _, err := os.Lstat(filepath.Join(cfg.WorkspaceRoot, run)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a cancelled copy left a workspace: %v", err)
+	}
+}
+
+func vmConfig(t *testing.T) (ServerConfig, *logBuffer) {
+	t.Helper()
+	cfg, logs := testConfig(t)
+	cfg.InRunnerVM = true
+	return cfg, logs
+}
+
+// In the runner's VM, Create copies the staged workspace onto the warden's
+// root and removes the staged copy before it builds the pod, and a Create
+// that fails after that removes the copy.
+func TestCreateInRunnerVMCopiesWorkspace(t *testing.T) {
+	cfg, logs := vmConfig(t)
+	run := stageTree(t, cfg)
+	// A cgroup root that does not exist fails the Create at the step after
+	// the pod spec, whose check needs the workspace in place.
+	cfg.CgroupRoot = filepath.Join("/sys/fs/cgroup", "allmyram-test-absent", run)
+	client := startFakeServer(t, cfg, newFakeCRI(false), nil)
+
+	_, err := client.Create(context.Background(), CreateRequest{RunID: run, Job: simpleJob()})
+	if err == nil || !strings.Contains(err.Error(), "cgroup: ") || strings.Contains(err.Error(), "workspace") {
+		t.Fatalf("Create: err = %v, want the cgroup's failure and nothing about the workspace", err)
+	}
+	if _, err := os.Lstat(filepath.Join(cfg.WorkspaceRoot, run)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("failed Create left its workspace: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(cfg.StagingRoot, run)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("staged copy still there after the copy: %v", err)
+	}
+	if !strings.Contains(logs.String(), "create failed") {
+		t.Errorf("failure not logged:\n%s", logs)
+	}
+}
+
+// A workspace already in place is never replaced or removed by a Create.
+func TestCreateInRunnerVMRefusesStaleWorkspace(t *testing.T) {
+	cfg, _ := vmConfig(t)
+	client := startFakeServer(t, cfg, newFakeCRI(false), nil)
+	run := stageRun(t, cfg)
+	stale := filepath.Join(cfg.WorkspaceRoot, run)
+	if err := os.Mkdir(stale, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(stale, "left-by-an-earlier-run")
+	mustWrite(t, marker, "", 0o644)
+
+	_, err := client.Create(context.Background(), CreateRequest{RunID: run, Job: simpleJob()})
+	if err == nil || !strings.Contains(err.Error(), "file exists") {
+		t.Errorf("Create over a stale workspace: err = %v, want 'file exists'", err)
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Errorf("stale workspace was replaced: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(cfg.StagingRoot, run)); err != nil {
+		t.Errorf("staged workspace gone: %v", err)
+	}
+}
+
+// In the runner's VM, Stop removes the workspace rather than moving it back
+// to staging, including a directory the job closed to everyone.
+func TestStopInRunnerVMRemovesWorkspace(t *testing.T) {
+	cfg, logs := vmConfig(t)
+	client := startFakeServer(t, cfg, newFakeCRI(false), nil)
+	run, other := stageRun(t, cfg), stageRun(t, cfg)
+	for _, r := range []string{run, other} {
+		if err := os.Remove(filepath.Join(cfg.StagingRoot, r)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ws := filepath.Join(cfg.WorkspaceRoot, run)
+	mustMkdir(t, ws, 0o770)
+	mustWrite(t, filepath.Join(ws, "f.txt"), "x", 0o600)
+	mustMkdir(t, filepath.Join(ws, "sub"), 0o755)
+	mustWrite(t, filepath.Join(ws, "sub", "g.txt"), "y", 0o400)
+	mustMkdir(t, filepath.Join(ws, "sub", "closed"), 0o000)
+	mustSymlink(t, cfg.StagingRoot, filepath.Join(ws, "staging"))
+	keep := filepath.Join(cfg.WorkspaceRoot, other)
+	mustMkdir(t, keep, 0o770)
+
+	if err := client.Stop(context.Background(), run); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	if _, err := os.Lstat(ws); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("workspace still there after Stop: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(cfg.StagingRoot, run)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("Stop moved the workspace back to staging: %v", err)
+	}
+	if _, err := os.Stat(cfg.StagingRoot); err != nil {
+		t.Errorf("Stop followed the workspace's symlink to staging: %v", err)
+	}
+	if _, err := os.Lstat(keep); err != nil {
+		t.Errorf("another run's workspace went too: %v", err)
+	}
+	// Gone already: nothing to do.
+	if err := client.Stop(context.Background(), run); err != nil {
+		t.Errorf("second Stop: %v", err)
+	}
+	if !strings.Contains(logs.String(), "msg=stopped run_id="+run) {
+		t.Errorf("stop not logged:\n%s", logs)
+	}
+}
+
+// waitForLog waits until the server's log holds want.
+func waitForLog(t *testing.T, logs *logBuffer, want string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !strings.Contains(logs.String(), want) {
+		if time.Now().After(deadline) {
+			t.Fatalf("log never had %q:\n%s", want, logs)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// At start in the runner's VM, the warden removes every workspace whose run
+// has no pod: a VM stopped under a run leaves workspaces only it can remove.
+func TestStartSweepsWorkspacesInRunnerVM(t *testing.T) {
+	cfg, logs := vmConfig(t)
+	orphan, live := stageRun(t, cfg), stageRun(t, cfg)
+	for _, r := range []string{orphan, live} {
+		ws := filepath.Join(cfg.WorkspaceRoot, r)
+		mustMkdir(t, ws, 0o770)
+		mustMkdir(t, filepath.Join(ws, "closed"), 0o000)
+	}
+	mustWrite(t, filepath.Join(cfg.WorkspaceRoot, "not-a-run"), "", 0o644)
+	fake := newFakeCRI(false)
+	fake.podsByRun = map[string][]string{live: {"pod-live"}}
+
+	startFakeServer(t, cfg, fake, nil)
+	for _, gone := range []string{orphan, "not-a-run"} {
+		if _, err := os.Lstat(filepath.Join(cfg.WorkspaceRoot, gone)); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%s survived the start-up sweep: %v", gone, err)
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(cfg.WorkspaceRoot, live)); err != nil {
+		t.Errorf("the workspace of a run with a pod was swept: %v", err)
+	}
+	for _, r := range []string{orphan, live} {
+		if _, err := os.Lstat(filepath.Join(cfg.StagingRoot, r)); err != nil {
+			t.Errorf("the sweep touched staging: %v", err)
+		}
+	}
+	waitForLog(t, logs, `msg="removed a workspace with no pod" run_id=`+orphan)
+}
+
+// If the pods can't be listed, the sweep removes nothing and the warden
+// starts anyway.
+func TestStartSweepSkippedWhenPodsUnlisted(t *testing.T) {
+	cfg, logs := vmConfig(t)
+	run := stageRun(t, cfg)
+	ws := filepath.Join(cfg.WorkspaceRoot, run)
+	mustMkdir(t, ws, 0o770)
+	fake := newFakeCRI(false)
+	fake.listErr = errors.New("containerd is not up")
+
+	startFakeServer(t, cfg, fake, nil)
+	if _, err := os.Lstat(ws); err != nil {
+		t.Errorf("a workspace was swept although the pods could not be listed: %v", err)
+	}
+	waitForLog(t, logs, "containerd is not up")
+}
+
+// A Linux host's warden sweeps nothing: its workspaces go back to the runner.
+func TestStartSweepsNothingOutsideRunnerVM(t *testing.T) {
+	cfg, _ := testConfig(t)
+	run := stageRun(t, cfg)
+	ws := filepath.Join(cfg.WorkspaceRoot, run)
+	mustMkdir(t, ws, 0o770)
+
+	startFakeServer(t, cfg, newFakeCRI(false), nil)
+	if _, err := os.Lstat(ws); err != nil {
+		t.Errorf("a Linux host's workspace was swept: %v", err)
+	}
+}

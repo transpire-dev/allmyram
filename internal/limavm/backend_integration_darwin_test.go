@@ -7,7 +7,6 @@ import (
 	"errors"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -18,9 +17,15 @@ import (
 	"allmyram/internal/warden"
 )
 
+// vmWorkspaceRoot is the warden's workspace_root in the VM, on the VM's
+// own disk (deploy/linux/install.sh --vm).
+const vmWorkspaceRoot = "/var/lib/allmyram/warden/workspaces"
+
 // TestRunJobInVM runs a job through the Backend in a real VM: the VM starts
-// for the Create, the job reads its staged workspace, and its log is read
-// from the Mac through the translated LogPath.
+// for the Create, the job, an unprivileged user, uses its workspace as its
+// own, and its log is read from the Mac through the translated LogPath.
+// Stop removes the workspace from the VM's disk, even a directory the job
+// closed to everyone.
 func TestRunJobInVM(t *testing.T) {
 	cfg := integrationConfig(t)
 	v := mustNew(t, cfg)
@@ -28,9 +33,13 @@ func TestRunJobInVM(t *testing.T) {
 	passes := func(context.Context) error { return nil }
 	b := NewBackend(v, warden.Client{Socket: v.WardenSocket()}, passes, time.Hour, cfg.ShareDir, GuestShare)
 
+	// Staged as the runner's prepareWorkspace does: a 0770 top directory.
 	runID := job.NewRunID()
 	staged := filepath.Join(cfg.ShareDir, "staging", runID)
-	if err := os.MkdirAll(staged, 0o755); err != nil {
+	if err := os.MkdirAll(staged, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(staged, 0o770); err != nil {
 		t.Fatal(err)
 	}
 	const content = "hello from the Mac's share\n"
@@ -38,16 +47,32 @@ func TestRunJobInVM(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// The job writes a new directory and file, changes a staged file's mode,
+	// and leaves a directory with something in it that nobody may enter.
+	script := `set -e
+cat f.txt
+mkdir made
+echo written > made/new.txt
+cat made/new.txt
+chmod 0600 f.txt
+stat -c %a f.txt
+mkdir closed
+touch closed/inside
+chmod 0000 closed
+exit 3`
 	begin := time.Now()
 	resp, err := b.Create(ctx, warden.CreateRequest{RunID: runID, Job: job.Job{
 		Image:   "docker.io/library/alpine:3.20",
-		Command: []string{"sh", "-c", "cat /workspace/f.txt; exit 3"},
+		Command: []string{"sh", "-c", script},
 		Limits:  job.Limits{MemoryBytes: 256 << 20, CPUMillis: 500, Pids: 64},
 	}})
 	if err != nil {
 		t.Fatalf("Create: %v (detail %q)", err, resp.Detail)
 	}
 	t.Logf("Create (VM created and started) took %v; pod IP %s", time.Since(begin).Round(time.Second), resp.PodIP)
+	if _, err := os.Lstat(staged); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("staged copy still in the share after Create: %v", err)
+	}
 
 	var st warden.StatusResponse
 	deadline := time.Now().Add(3 * time.Minute)
@@ -64,49 +89,48 @@ func TestRunJobInVM(t *testing.T) {
 		}
 		time.Sleep(time.Second)
 	}
-	if st.ExitCode != 3 {
-		t.Errorf("exit code %d (%s), want 3", st.ExitCode, st.Reason)
-	}
 	if want := filepath.Join(cfg.ShareDir, "logs", runID, "main.log"); st.LogPath != want {
 		t.Errorf("LogPath = %q, want %q", st.LogPath, want)
 	}
-	var stdout strings.Builder
+	var stdout, stderr strings.Builder
 	err = crilog.ReadFrames(ctx, st.LogPath, nil, func() bool { return false }, func(f crilog.Frame) error {
-		if f.Stream == "stdout" {
+		switch f.Stream {
+		case "stdout":
 			stdout.Write(f.Data)
+		case "stderr":
+			stderr.Write(f.Data)
 		}
 		return nil
 	})
 	if err != nil {
 		t.Fatalf("ReadFrames: %v", err)
 	}
-	if stdout.String() != content {
-		t.Errorf("job's stdout = %q, want the staged file's %q", stdout.String(), content)
+	if st.ExitCode != 3 {
+		t.Errorf("exit code %d (%s), want 3; job's stderr:\n%s", st.ExitCode, st.Reason, stderr.String())
+	}
+	if want := content + "written\n600\n"; stdout.String() != want {
+		t.Errorf("job's stdout = %q, want %q", stdout.String(), want)
 	}
 
 	if err := b.Stop(ctx, runID); err != nil {
 		t.Fatalf("Stop: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(cfg.ShareDir, "workspaces", runID)); !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("workspace still in place after Stop: %v", err)
+	left, err := v.run(ctx, "shell", instanceName, "sudo", "ls", "-A", vmWorkspaceRoot)
+	if err != nil {
+		t.Fatalf("list the VM's workspaces: %v", err)
 	}
-	// The warden's Stop moves the workspace back to staging, where the runner
-	// removes it. Making it removable first is what the runner does too: a
-	// job can take away its directories' permissions.
-	if out, err := exec.Command("chmod", "-R", "u+rwX", staged).CombinedOutput(); err != nil {
-		t.Fatalf("chmod: %v\n%s", err, out)
+	if len(left) != 0 {
+		t.Errorf("left in the VM's %s after Stop: %s", vmWorkspaceRoot, left)
 	}
-	if err := os.RemoveAll(staged); err != nil {
+	entries, err := os.ReadDir(filepath.Join(cfg.ShareDir, "staging"))
+	if err != nil {
 		t.Fatal(err)
 	}
-	for _, dir := range []string{"staging", "workspaces"} {
-		entries, err := os.ReadDir(filepath.Join(cfg.ShareDir, dir))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(entries) != 0 {
-			t.Errorf("%s left in the share's %s/", entries[0].Name(), dir)
-		}
+	if len(entries) != 0 {
+		t.Errorf("%s left in the share's staging/", entries[0].Name())
+	}
+	if _, err := os.Lstat(filepath.Join(cfg.ShareDir, "workspaces")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the share has a workspaces/: %v", err)
 	}
 
 	if err := b.StopIfRunning(ctx); err != nil {

@@ -8,9 +8,10 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// restoreDirAccess is restore_linux.go's for Macs, where a runner keeps its
-// workspaces in the VM's share: no O_PATH there, so it works by path with
-// calls that don't follow a final symlink.
+// restoreDirAccess is restore_linux.go's for systems without O_PATH, such as
+// macOS: it works by path with calls that don't follow a final symlink. A Mac
+// runner has no workspace root (its running workspaces are on the VM's own
+// disk), so it never calls this; the runner's tests do, on a Mac.
 func restoreDirAccess(path string, gid uint32) (bool, error) {
 	var st unix.Stat_t
 	if err := unix.Lstat(path, &st); err != nil {

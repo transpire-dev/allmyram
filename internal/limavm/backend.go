@@ -4,9 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
 	"log/slog"
-	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -156,10 +154,11 @@ func (b *Backend) ready(ctx context.Context) error {
 }
 
 // Stop ends a run's sandbox. A VM that isn't running has no sandboxes, so
-// there is nothing to stop. Once the sandbox is gone the run stops being
+// there is nothing to stop; a workspace the run left on the VM's disk goes
+// when the warden next starts. Once the sandbox is gone the run stops being
 // counted; a failed Stop leaves it counted, since its sandbox may still exist.
 func (b *Backend) Stop(ctx context.Context, runID string) error {
-	// The run ID names a directory Stop may remove.
+	// Refused whatever the VM's state, as the warden would refuse it.
 	if !runIDPattern.MatchString(runID) {
 		return fmt.Errorf("limavm: refusing to stop %q: not a run ID", runID)
 	}
@@ -171,8 +170,6 @@ func (b *Backend) Stop(ctx context.Context, runID string) error {
 		if err := b.h.Stop(ctx, runID); err != nil {
 			return err
 		}
-	} else if err := b.removeWorkspace(runID); err != nil {
-		return err
 	}
 	b.runsMu.Lock()
 	_, counted := b.runs[runID]
@@ -182,68 +179,6 @@ func (b *Backend) Stop(ctx context.Context, runID string) error {
 		b.armIdleIfUnused()
 	}
 	return nil
-}
-
-// removeWorkspace removes <share>/workspaces/<runID> on the Mac. The warden's
-// Stop would have moved it back to staging, where the runner removes it, but
-// a VM that went down under the run (a crash, a rebuild, the runner's start)
-// left it in workspaces/, and no warden will move it now. Nothing reads a
-// workspace after Stop, and the runner owns everything in the share.
-func (b *Backend) removeWorkspace(runID string) error {
-	dir := filepath.Join(b.h.shareMac, "workspaces", runID)
-	if err := makeRemovable(dir); err != nil {
-		return fmt.Errorf("limavm: make %s removable: %w", dir, err)
-	}
-	if err := os.RemoveAll(dir); err != nil {
-		return fmt.Errorf("limavm: remove %s: %w", dir, err)
-	}
-	return nil
-}
-
-// makeRemovable gives dir and every directory beneath it u+rwx, so RemoveAll
-// can list and empty them: a job can take those permissions away from its
-// workspace. Symlinks are never followed. A missing dir is not an error.
-func makeRemovable(dir string) error {
-	fi, err := os.Lstat(dir)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if !fi.IsDir() {
-		return nil
-	}
-	if err := os.Chmod(dir, fi.Mode().Perm()|0o700); err != nil {
-		return err
-	}
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		return err
-	}
-	defer root.Close()
-	var errs []error
-	// WalkDir calls fn for a directory before reading it, so the chmod comes
-	// in time for the read.
-	_ = fs.WalkDir(root.FS(), ".", func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			errs = append(errs, err)
-			return nil
-		}
-		if p == "." || !d.IsDir() {
-			return nil
-		}
-		info, err := d.Info()
-		if err == nil {
-			err = root.Chmod(p, info.Mode().Perm()|0o700)
-		}
-		if err != nil {
-			errs = append(errs, err)
-			return fs.SkipDir
-		}
-		return nil
-	})
-	return errors.Join(errs...)
 }
 
 // Status reports a run's state, with LogPath as the Mac sees it. A VM that

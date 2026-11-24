@@ -34,7 +34,7 @@ type ServerConfig struct {
 	CRISocket     string `json:"cri_socket"`     // containerd's CRI socket
 	CgroupRoot    string `json:"cgroup_root"`    // delegated cgroup that holds one cgroup per job
 	StagingRoot   string `json:"staging_root"`   // the runner stages <StagingRoot>/<runID> here
-	WorkspaceRoot string `json:"workspace_root"` // warden-owned; a running job's workspace lives here
+	WorkspaceRoot string `json:"workspace_root"` // warden-owned; a running job's workspace lives here (in the runner's VM, a copy on the VM's own disk)
 	LogRoot       string `json:"log_root"`       // CRI logs go to <LogRoot>/<runID>/
 	AllowedUID    uint32 `json:"allowed_uid"`    // the only uid that may connect (the runner's)
 	RunnerUID     int64  `json:"runner_uid"`     // the job's main container runs as this uid...
@@ -42,7 +42,9 @@ type ServerConfig struct {
 	// InRunnerVM says the warden runs inside a Mac runner's Lima VM. There
 	// the only caller is Lima's guest agent, which runs as root and forwards
 	// the socket the runner reaches on the Mac, where the socket is the Mac
-	// user's alone. It is the only case in which AllowedUID may be 0.
+	// user's alone. It is the only case in which AllowedUID may be 0. There
+	// a run's workspace is copied from the share onto the VM's own disk and
+	// removed at Stop, rather than renamed back and forth (workspace_vm.go).
 	InRunnerVM bool `json:"in_runner_vm,omitempty"`
 	// SelfCgroup, if set, is a leaf cgroup the warden moves itself into at
 	// start, so the cgroup above it may hand controllers to CgroupRoot
@@ -261,6 +263,9 @@ func newServer(cfg ServerConfig, api criAPI) *server {
 }
 
 func (s *server) serve(ctx context.Context) error {
+	if s.cfg.InRunnerVM {
+		s.sweepWorkspaces(ctx)
+	}
 	// A socket left by an earlier warden would make Listen fail.
 	if fi, err := os.Lstat(s.cfg.Socket); err == nil && fi.Mode()&fs.ModeSocket != 0 {
 		_ = os.Remove(s.cfg.Socket)
@@ -517,10 +522,17 @@ func (s *server) doCreate(ctx context.Context, r CreateRequest) (ip string, err 
 
 	staging := filepath.Join(s.cfg.StagingRoot, r.RunID)
 	workspace := filepath.Join(s.cfg.WorkspaceRoot, r.RunID)
-	if err := renameNoReplace(staging, workspace); err != nil {
-		return "", fmt.Errorf("warden: move workspace into place: %w", err)
+	if s.cfg.InRunnerVM {
+		if err := copyInWorkspace(ctx, s.cfg.StagingRoot, s.cfg.WorkspaceRoot, r.RunID, int(s.cfg.RunnerUID), int(s.cfg.RunnerGID)); err != nil {
+			return "", fmt.Errorf("warden: copy workspace into place: %w", err)
+		}
+		undo = append(undo, func(context.Context) error { return removeWorkspace(s.cfg.WorkspaceRoot, r.RunID) })
+	} else {
+		if err := renameNoReplace(staging, workspace); err != nil {
+			return "", fmt.Errorf("warden: move workspace into place: %w", err)
+		}
+		undo = append(undo, func(context.Context) error { return renameNoReplace(workspace, staging) })
 	}
-	undo = append(undo, func(context.Context) error { return renameNoReplace(workspace, staging) })
 
 	cgPath := filepath.Join(s.cfg.CgroupRoot, r.RunID)
 	parent, err := cgroupParent(cgPath)
@@ -647,6 +659,13 @@ func (s *server) doStop(ctx context.Context, runID string) error {
 		if err := cgroup.Remove(cgPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
+	}
+	if s.cfg.InRunnerVM {
+		// Nothing reads a workspace after Stop, so the VM's copy goes.
+		if err := removeWorkspace(s.cfg.WorkspaceRoot, runID); err != nil {
+			return fmt.Errorf("warden: remove workspace: %w", err)
+		}
+		return nil
 	}
 	workspace := filepath.Join(s.cfg.WorkspaceRoot, runID)
 	if _, err := os.Lstat(workspace); errors.Is(err, fs.ErrNotExist) {

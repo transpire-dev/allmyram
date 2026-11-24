@@ -97,8 +97,10 @@ func TestServeLimaRunnerRefusesALongStateDir(t *testing.T) {
 	}
 }
 
-// The share holds job workspaces, logs and the pod map; the VM enforces no
-// permission bits on it, so on the Mac only the runner's user may enter it.
+// The share holds staged workspaces, logs and the pod map; the VM enforces
+// no permission bits on it, so on the Mac only the runner's user may enter
+// it. A running workspace is on the VM's own disk, so the share has no
+// workspaces/.
 func TestPrepareShareDirs(t *testing.T) {
 	stateDir := t.TempDir()
 	cfg, err := runner.LoadConfig(writeLimaConfig(t, stateDir))
@@ -115,7 +117,7 @@ func TestPrepareShareDirs(t *testing.T) {
 	if err := prepareShareDirs(cfg); err != nil {
 		t.Fatal(err)
 	}
-	for _, dir := range []string{cfg.ShareDir(), cfg.StagingRoot, cfg.WorkspaceRoot, filepath.Join(cfg.ShareDir(), "logs"), cfg.PodMapDir} {
+	for _, dir := range []string{cfg.ShareDir(), cfg.StagingRoot, filepath.Join(cfg.ShareDir(), "logs"), cfg.PodMapDir} {
 		fi, err := os.Stat(dir)
 		if err != nil {
 			t.Errorf("%s: %v", dir, err)
@@ -124,6 +126,9 @@ func TestPrepareShareDirs(t *testing.T) {
 		if !fi.IsDir() || fi.Mode().Perm() != 0o700 {
 			t.Errorf("%s: mode %v, want a directory with 0700", dir, fi.Mode())
 		}
+	}
+	if _, err := os.Lstat(filepath.Join(cfg.ShareDir(), "workspaces")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the share has a workspaces/: %v", err)
 	}
 }
 

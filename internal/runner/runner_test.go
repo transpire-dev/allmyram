@@ -1377,12 +1377,11 @@ func TestLoadConfigLima(t *testing.T) {
 	}
 	want := Config{
 		Name: "mac", Backend: BackendLima, StateDir: "/Users/me/allmyram", RepoDir: "/r",
-		StagingRoot:   "/Users/me/allmyram/vm-share/staging",
-		WorkspaceRoot: "/Users/me/allmyram/vm-share/workspaces",
-		WardenSocket:  "/Users/me/allmyram/lima/warden.sock",
-		PodMapDir:     "/Users/me/allmyram/vm-share/pods",
-		Limactl:       "/opt/homebrew/bin/limactl",
-		VMCPUs:        4, VMMemory: "8GiB", VMIdleStop: 5 * time.Minute,
+		StagingRoot:  "/Users/me/allmyram/vm-share/staging",
+		WardenSocket: "/Users/me/allmyram/lima/warden.sock",
+		PodMapDir:    "/Users/me/allmyram/vm-share/pods",
+		Limactl:      "/opt/homebrew/bin/limactl",
+		VMCPUs:       4, VMMemory: "8GiB", VMIdleStop: 5 * time.Minute,
 		DefaultTimeLimit:       2 * time.Hour,
 		EgressCheckTailnetPeer: "100.80.88.77",
 		Allowed:                []string{"nodekey:abc"}, CAPublicKey: "/ca.pub", HostKey: "/hk", HostCert: "/hk-cert.pub",

@@ -36,8 +36,8 @@
 #                         instead of a runner (see below); needs --share and
 #                         --allowed-uid, and refuses the runner's flags above
 #   --share DIR           with --vm: the virtiofs mount of the Mac runner's
-#                         share (/var/lib/allmyram/share); staging,
-#                         workspaces, logs and pods live in it
+#                         share (/var/lib/allmyram/share); staging, logs
+#                         and pods live in it
 #   --allowed-uid UID     with --vm: the only uid that may call the warden
 #                         (Lima's guest agent, whose forwarded socket the
 #                         Mac runner uses)
@@ -56,7 +56,13 @@
 # VM, so there is no allmyram-stage group or setgid staging: /var/lib/allmyram
 # is 0750 root:allmyram-share, a group of just the warden and the proxy, and
 # keeps other VM processes off the share. Jobs run as allmyram-job, an unprivileged
-# user, inside gVisor. There is no runner, CA, tailcat or self-check; the Mac
+# user, inside gVisor. The share's entries all read 0:0 in the VM and gVisor
+# checks mode bits itself, so a job could not use a workspace there: the warden
+# copies each run's staged workspace to /var/lib/allmyram/warden/workspaces on
+# the VM's own disk, owned by allmyram-job, and removes it at Stop. For that its
+# unit gains CAP_CHOWN, CAP_FOWNER and CAP_DAC_OVERRIDE in the VM only; it
+# already holds containerd's socket, which is root-equivalent, so they add no
+# power. There is no runner, CA, tailcat or self-check; the Mac
 # runner's self-check proves egress from the Mac. Exit status 0 when the three
 # units are active, 1 otherwise.
 #
@@ -81,7 +87,7 @@
 # a drop-in for the warden's unit).
 # /var/lib/allmyram/staging and /var/lib/allmyram/warden/workspaces must stay
 # on one mount, on the host and in the warden's namespace: the warden renames
-# workspaces between them.
+# workspaces between them (not with --vm, where it copies).
 #
 # Undo:
 #   systemctl disable --now allmyram-runner allmyram-warden allmyram-egress
@@ -271,9 +277,8 @@ warden_gid=$(getent group allmyram-warden | cut -d: -f3)
 if [[ $vm == yes ]]; then
   # The warden and the proxy reach the share through allmyram-share, the group
   # that owns /var/lib/allmyram. The proxy is not in allmyram-warden:
-  # containerd's socket group is root-equivalent. Jobs run as allmyram-job: the share enforces no
-  # permissions, so the job's uid does not matter for writing its workspace,
-  # and gVisor confines it, but the warden wants an unprivileged id.
+  # containerd's socket group is root-equivalent. Jobs run as allmyram-job, an
+  # unprivileged id that owns the copy of its workspace on the VM's disk.
   getent group allmyram-proxy >/dev/null || groupadd --system allmyram-proxy
   getent passwd allmyram-proxy >/dev/null ||
     useradd --system -g allmyram-proxy --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin allmyram-proxy
@@ -313,12 +318,17 @@ echo "== directories"
 # between them with rename(2), which fails with EXDEV across mounts.
 if [[ $vm == yes ]]; then
   # The share enforces no permissions in the VM, so what keeps other VM
-  # processes out of it is this directory above its mount point. staging,
-  # workspaces and logs stay on the share's one mount: the warden renames
-  # between the first two. The Mac runner owns what is in the share.
+  # processes out of it is this directory above its mount point. The Mac
+  # runner owns what is in the share. A running workspace is a copy on the
+  # VM's own disk, in warden/workspaces, never on the share: gVisor would
+  # refuse it to a job that isn't root.
   install -d -o root -g root -m 0755 "$etc"
   install -d -o root -g allmyram-share -m 0750 "$lib"
-  install -d "$share/staging" "$share/workspaces" "$share/logs" "$share/pods"
+  install -d "$share/staging" "$share/logs" "$share/pods"
+  install -d -o allmyram-warden -g allmyram-warden -m 0755 "$lib/warden"
+  # 0711: containerd reaches a run's directory by name, and nobody but the
+  # warden needs to list which runs exist.
+  install -d -o allmyram-warden -g allmyram-warden -m 0711 "$lib/warden/workspaces"
 else
   install -d -o root -g root -m 0755 "$lib" "$etc"
   install -d -o allmyram-runner -g allmyram-runner -m 0700 "$lib/runner" "$lib/runner/state" "$lib/runner/repos"
@@ -405,7 +415,7 @@ fi
 # The warden's config is root-owned: its registry list is the owner's policy,
 # and nothing in it may come from the runner.
 if [[ $vm == yes ]]; then
-  staging_root=$share/staging workspace_root=$share/workspaces log_root=$share/logs warden_allowed_uid=$allowed_uid
+  staging_root=$share/staging workspace_root=$lib/warden/workspaces log_root=$share/logs warden_allowed_uid=$allowed_uid
   vm_line=",
   \"in_runner_vm\": true"
 else
@@ -501,13 +511,19 @@ if [[ $vm == yes ]]; then
   # The VM has no allmyram-stage group and no runner/ directory: left in the
   # warden's unit, SupplementaryGroups=allmyram-stage fails the start and a
   # missing InaccessiblePaths= entry fails its mount namespace. The warden
-  # reaches the share through allmyram-share instead.
+  # reaches the share through allmyram-share instead. The capabilities let it
+  # copy a run's workspace from the share to allmyram-job's ownership and
+  # remove it whatever the job did to its modes. The base unit's empty
+  # CapabilityBoundingSet= comes first, so these three are the whole set;
+  # they are ambient because the warden runs as allmyram-warden.
   install -d -o root -g root -m 0755 /etc/systemd/system/allmyram-warden.service.d
   cat > /etc/systemd/system/allmyram-warden.service.d/vm.conf <<EOF
 [Service]
 SupplementaryGroups=
 SupplementaryGroups=allmyram-share
 InaccessiblePaths=
+CapabilityBoundingSet=CAP_CHOWN CAP_FOWNER CAP_DAC_OVERRIDE
+AmbientCapabilities=CAP_CHOWN CAP_FOWNER CAP_DAC_OVERRIDE
 EOF
   chmod 0644 /etc/systemd/system/allmyram-warden.service.d/vm.conf
   sed "s|@SHARE@|$share|" "$here/allmyram-proxy.service" > "$tmp/allmyram-proxy.service"

@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"log/slog"
 	"net"
 	"os"
@@ -463,65 +462,14 @@ func TestStopWhenVMStopped(t *testing.T) {
 	}
 }
 
-// A run's workspace is in the share's workspaces/ while its sandbox exists.
-// When the VM went down under it, no warden will move it back to staging, so
-// Stop removes it from the Mac, whatever the job did to its permissions.
-func TestStopWhenVMStoppedRemovesWorkspace(t *testing.T) {
-	for _, st := range []State{Stopped, Absent, Broken} {
-		f := newFixture(t, st, time.Hour)
-		share := t.TempDir()
-		b := NewBackend(f.m, warden.Client{Socket: f.h.socket}, nil, time.Hour, share, testShareVM)
-		ws := filepath.Join(share, "workspaces", run1)
-		locked := filepath.Join(ws, "locked")
-		if err := os.MkdirAll(locked, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(locked, "f.txt"), []byte("x"), 0o400); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Chmod(locked, 0o500); err != nil {
-			t.Fatal(err)
-		}
-		other := filepath.Join(share, "workspaces", run2)
-		if err := os.MkdirAll(other, 0o755); err != nil {
-			t.Fatal(err)
-		}
-
-		if err := b.Stop(context.Background(), run1); err != nil {
-			t.Fatalf("Stop with the VM %s: %v", st, err)
-		}
-		if _, err := os.Lstat(ws); !errors.Is(err, fs.ErrNotExist) {
-			t.Errorf("VM %s: workspace still there after Stop: %v", st, err)
-		}
-		if _, err := os.Lstat(other); err != nil {
-			t.Errorf("VM %s: another run's workspace went too: %v", st, err)
-		}
-		// Gone already: nothing to do.
-		if err := b.Stop(context.Background(), run1); err != nil {
-			t.Errorf("second Stop with the VM %s: %v", st, err)
-		}
-		assertEvents(t, f.ev.take())
-	}
-}
-
+// A run ID that isn't one is refused whatever the VM's state, as the
+// warden would refuse it.
 func TestStopRefusesBadRunID(t *testing.T) {
 	f := newFixture(t, Stopped, time.Hour)
-	share := t.TempDir()
-	b := NewBackend(f.m, warden.Client{Socket: f.h.socket}, nil, time.Hour, share, testShareVM)
-	victim := filepath.Join(share, "workspaces", "keep")
-	if err := os.MkdirAll(victim, 0o755); err != nil {
-		t.Fatal(err)
-	}
 	for _, id := range []string{"", "..", "../workspaces/keep", "keep", "r-000000000000000", "r-000000000000000G", run1 + "/x"} {
-		if err := b.Stop(context.Background(), id); err == nil {
+		if err := f.b.Stop(context.Background(), id); err == nil {
 			t.Errorf("Stop(%q) = nil, want a refusal", id)
 		}
-	}
-	if _, err := os.Lstat(victim); err != nil {
-		t.Errorf("a refused Stop removed something: %v", err)
-	}
-	if _, err := os.Lstat(filepath.Join(share, "workspaces")); err != nil {
-		t.Errorf("a refused Stop removed workspaces/: %v", err)
 	}
 	assertEvents(t, f.ev.take())
 }
