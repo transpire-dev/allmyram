@@ -139,6 +139,13 @@ under the runner's name, which must match its host certificate:
 { "runners": { "smaug": { "address": "<the address>" } } }
 ```
 
+The address includes the Tailscale relay (DERP) region the runner chose when
+it first started (the journal says which: `tailcat DERP region N (name)
+chosen`), and the runner keeps that region for good. If Tailscale retires the
+region, clients can no longer reach the runner. To get a new address, delete
+`/var/lib/allmyram/runner/state/tailcat-key.json` and its `.addr` file,
+restart `allmyram-runner`, and give clients the new address.
+
 Never set `TS_DEBUG_ADDR` on the runner or the client. tailcat then logs the
 full connection info, pre-shared key included, outside allmyram's log
 filter. The runner and the client refuse to start while it is set.
