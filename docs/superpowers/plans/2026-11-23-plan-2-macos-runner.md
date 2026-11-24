@@ -277,12 +277,31 @@ No product code. Builds happen in a throwaway build VM on this Mac with its own 
 - [ ] **Gate:** if 1 or 2 fails without a small fix, stop and bring it to Gavin; the fallback is a baked Debian raw image reset by recreating the instance (a clonefile, so cheap).
 - [ ] **Step 2: Commit** `docs: record experiment 22, an immutable VM OS under Lima`.
 
-### Tasks 11+: the VM as a pinned image (outline; written in full after experiment 22)
+### Task 10b: Experiment 23, the smallest VM image (gate)
+
+Decided 2026-11-24 (Gavin): experiment 22's image (standard `fedora-bootc:45`, 567 packages including sssd, NetworkManager, podman, rpm-ostree, dnf5) idles at 1314 MB against Debian's 700 MB, and that is far more than the VM needs. Build up from what the VM must hold instead of trimming a distribution. Alpine is out; the base keeps systemd and glibc so `deploy/linux`'s units carry over. Experiment 22 also showed an unclean stop can leave `/etc` broken on the root disk, so the reset recreates the whole instance from the cached image and the separate `/var` disk goes.
+
+No product code. Builds on top of experiment 22's `spike/vmimage` and its `build.sh`, same throwaway build VM rules (own `LIMA_HOME`, never the runner's, never `~/.lima`).
+
+**Files:** `spike/vmimage/` (changed or a sibling `spike/vmimage-min/`), `spike/` measurement scripts as needed, `docs/experiments.md` (`## 23.`, predictions first).
+
+- [ ] **Step 1: The must-have list**, written into `## 23.` before any build: each package or unit the VM holds and the reason it must (kernel and init; what Lima's boot needs: cidata handling, the user and SSH key, sshd, the guest agent, the share mount; containerd, runsc, the warden, the proxy, nftables). Anything not on the list has to justify itself. Find out from Lima 2.3.0's source and boot scripts what its boot actually requires (cloud-init or less), rather than assuming.
+- [ ] **Step 2: Predictions**, then run. Questions:
+  1. The floor: idle host footprint (from the Mac) of a VM at 8 GiB running only a kernel and systemd under vz, and of the stock Debian 13 and Fedora 45 Lima images, measured the same way as #18 and #22.
+  2. Where experiment 22's 1314 MB goes inside the guest: `/proc/meminfo`, each unit's memory, page cache, kernel.
+  3. The smallest Fedora bootc image (from Fedora's minimal base or built up from a minimal rootfs; find what Fedora's bootc tooling actually offers, don't assume) holding only the must-have list, with no separate `/var` disk: it passes #22's checks 1, 2 and 4 (boot with SELinux enforcing, a gVisor job with forced egress, a hard kill mid-job then recreating the instance from the cached raw and the next job works).
+  4. Its idle footprint, warm start, fresh-instance start to job, package count and image size, against the floor, #18 and #22.
+  5. The proxy unit with `After=containerd.service` (the race #22 found): no failed first start.
+- [ ] **Gate:** bring the numbers to Gavin before Tasks 11+ are written. If the smallest image sits well above the floor, say where the rest goes.
+- [ ] **Step 3: Commit** `docs: record experiment 23, the smallest VM image`.
+
+### Tasks 11+: the VM as a pinned image (outline; written in full after experiment 23)
 
 - The image build moves from `spike/vmimage` to `deploy/vmimage` with a `just` recipe; the result is published to Gavin's Forgejo (releases or its OCI registry, decided with the spike's sizes).
 - The runner downloads the image, verifies a sha512 pinned in the binary (as gVisor), decompresses once into its cache, and the template names only that file. Lima's bundled `_images/debian-13` (which falls back to unpinned `daily/latest`) goes.
 - `install.sh --vm`'s provisioning moves into the image; what remains at boot is per-VM config (`warden.json`, registries).
-- Task 9b's unclean-stop path discards and recreates the `/var` disk instead of the whole VM.
+- Task 9b's unclean-stop path recreates the instance from the cached image (experiment 22: `/etc` on the root disk can break on a kill, so a `/var`-only reset isn't enough).
+- The runner creates `staging/`, `logs/` and `pods/` in the share itself.
 - Acceptance (Task 9) reruns on the new VM: the suite, failures, disconnect, restart, crash, sleep, memory.
 
 ## Order and parallelism
