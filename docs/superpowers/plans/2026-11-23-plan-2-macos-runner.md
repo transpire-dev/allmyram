@@ -243,6 +243,22 @@ Found at Task 9 Step 1 (2026-11-23). The suite failed to start: `failed to find 
 - [ ] **Step 4: Docs** per Files; #18 gets a dated correction (gVisor enforces modes on the share; what was actually observed is unknown, so say the claim didn't hold under Task 9a's probes).
 - [ ] **Step 5: Commit** `warden: keep a Mac job's workspace on the VM's own disk` (docs may be a second commit, `docs: ...`).
 
+### Task 9b: Rebuild the VM after an unclean stop
+
+Found at Task 9 (2026-11-24) with Task 9a's crash test on the installed runner: after `limactl stop -f` under a job, the next job using the same image failed with `failed to load /usr/bin/echo: exec format error`. The image had been unpacked seconds before the forced stop; in containerd's committed overlayfs snapshot `usr/bin/echo` was 0 bytes (ext4 never flushed it). containerd still lists the image as present, so it is never pulled again and every job on that image fails until the VM is rebuilt. Any unclean VM stop can do this (VM process crash, Mac power loss or panic, a forced stop). Ruling (Gavin, 2026-11-24): after an unclean stop, rebuild the VM (it is disposable, Global Constraints); an immutable VM OS that makes this cheap is researched separately.
+
+**Files:** `internal/limavm/vm.go` (+ tests in `vm_test.go`/`lifecycle_test.go` with the fake limactl, and the darwin integration test), docs (`docs/explanation/how-allmyram-runs.md`, the spec's macOS runtime section, `docs/experiments.md` only if it states something this contradicts).
+
+**Decisions:**
+- Marker file `<LIMA_HOME>/allmyram.clean-stop` (beside `allmyram.template-sha256`). Written (fsynced, temp+rename like the hash file) only after a `limactl stop` of a running VM returns success — from `Stop`, from `Rebuild`'s stop, and from `startAndVerify`'s stop after a failed check. Removed (and the removal fsynced on the directory) immediately before every `limactl start`.
+- `Start`: if the instance exists, is `Stopped`, its hash matches, and there is no marker, log `limavm: the VM stopped without a clean shutdown; rebuilding it` and destroy/recreate as the out-of-date path does. `Running` is unchanged (the runner already stops a VM it finds running at start, which is a clean stop). A freshly created VM needs no marker.
+- Check before implementing whether `limactl stop` (without `-f`) can return success after falling back to a forced stop. If it can, that is not a clean stop: say what you found and how the code tells them apart (e.g. a `--timeout`, or the stop's exit/logs). Don't guess.
+- An upgrade from a build without the marker: a stopped VM with no marker rebuilds once. Acceptable (an upgrade with a new build hash rebuilds anyway).
+
+- [ ] **Step 1: Failing tests** with the fake limactl: Stopped + no marker → delete/create before start; Stopped + marker → plain start; Stop writes the marker; start removes it (a start that then fails leaves no marker); a failed `limactl stop` writes no marker. Darwin integration: after a forced stop (`limactl stop -f`) the next `Start` rebuilds (instance recreated, e.g. a file written in the VM before is gone), and after a plain `Stop` it doesn't.
+- [ ] **Step 2: Implement.** **Step 3: Run** `go test ./...`, both linux vets, `ALLMYRAM_TEST_GVISOR=… just test-mac ./internal/limavm/`.
+- [ ] **Step 4: Commit** `limavm: rebuild the VM after an unclean stop` (+ a `docs:` commit).
+
 ## Order and parallelism
 
 Task 1 first, alone (it gates everything). Then Tasks 2, 3 and 6 in parallel: they touch different files. Task 4 needs 3. Task 5 needs 2, 4 and 6. Task 7a and 7b in parallel, after 5; 7c after both. Then 8, then 9.
