@@ -25,9 +25,44 @@ func TestMain(m *testing.M) {
 	// `allmyram run` starts git with this executable, the test binary, as
 	// its ssh: "<self> git-ssh HOST CMD".
 	if len(os.Args) > 1 && os.Args[1] == "git-ssh" {
-		os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+		os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 	}
 	os.Exit(m.Run())
+}
+
+func runCmd(t *testing.T, args ...string) (int, string, string) {
+	t.Helper()
+	return runCmdIn(t, "", args...)
+}
+
+// runCmdIn runs allmyram with stdin as its standard input.
+func runCmdIn(t *testing.T, stdin string, args ...string) (int, string, string) {
+	t.Helper()
+	var out, errb bytes.Buffer
+	code := run(args, strings.NewReader(stdin), &out, &errb)
+	return code, out.String(), errb.String()
+}
+
+func mustRun(t *testing.T, args ...string) string {
+	t.Helper()
+	code, out, errs := runCmd(t, args...)
+	if code != 0 {
+		t.Fatalf("run %v = %d, stderr: %s", args, code, errs)
+	}
+	return out
+}
+
+func parsePub(t *testing.T, path string) ssh.PublicKey {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k, _, _, _, err := ssh.ParseAuthorizedKey(b)
+	if err != nil {
+		t.Fatalf("parse %s: %v", path, err)
+	}
+	return k
 }
 
 // unreachable is a runner address that fails to parse, so dialling it fails

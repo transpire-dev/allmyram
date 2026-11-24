@@ -1,0 +1,384 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/netip"
+	"os"
+	"os/signal"
+	"slices"
+	"strings"
+	"syscall"
+	"text/tabwriter"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+
+	"allmyram/internal/join"
+	"allmyram/internal/laptopdir"
+	"allmyram/internal/owner"
+)
+
+// openLaptop opens the laptop whose client config is configPath, or the
+// default config when configPath is empty.
+func openLaptop(configPath string) (*owner.Laptop, error) {
+	if configPath == "" {
+		var err error
+		if configPath, err = laptopdir.DefaultConfigPath(); err != nil {
+			return nil, err
+		}
+	}
+	return owner.Open(configPath)
+}
+
+func runInit(args []string, stdout, stderr io.Writer) int {
+	fs := newFlagSet("init", "once on the laptop, to set it up from the owner key held in an ssh-agent (such as a Secretive key), named by its SHA256 fingerprint. It makes the client key and the tailcat key, has the owner key approve the client key and make the first day key (two Touch ID prompts), and writes client.json last. To replace the owner key, after losing it, add --new-owner: every runner is dropped and must rejoin.", stderr)
+	configPath := configFlag(fs)
+	ownerKey := fs.String("owner-key", "", "the owner key's fingerprint, SHA256:... (ssh-add -l lists them)")
+	agentSocket := fs.String("agent-socket", "", "the ssh-agent socket holding the owner key, saved in client.json (default $SSH_AUTH_SOCK, read on each use)")
+	newOwner := fs.Bool("new-owner", false, "replace this laptop's owner key, dropping its runners and revocations")
+	if code, ok := parseFlags(fs, args); !ok {
+		return code
+	}
+	if !requireFlags(fs, stderr, requiredFlag{"owner-key", *ownerKey}) {
+		return 2
+	}
+	path := *configPath
+	if path == "" {
+		var err error
+		if path, err = laptopdir.DefaultConfigPath(); err != nil {
+			fmt.Fprintf(stderr, "allmyram init: %v\n", err)
+			return 1
+		}
+	}
+	res, err := owner.Init(context.Background(), owner.InitOptions{
+		ConfigPath: path, AgentSocket: *agentSocket, OwnerFingerprint: *ownerKey, NewOwner: *newOwner,
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "allmyram init: %v\n", err)
+		return 1
+	}
+	fmt.Fprintf(stdout, "owner key:  %s\nclient key: %s\n", res.OwnerFingerprint, res.ClientKeyFingerprint)
+	if len(res.DroppedRunners) > 0 {
+		fmt.Fprintf(stdout, "dropped runners trusted under the old setup; rejoin each with `allmyram invite` and `install.sh --join`: %s\n", strings.Join(res.DroppedRunners, ", "))
+	}
+	return 0
+}
+
+func runInvite(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	fs := newFlagSet("invite", "on the laptop to add a runner, or to rejoin one. It prints the tailnet IP the runner's egress self-check will prove a job cannot reach, and an invite: a secret to paste into `sudo bash install.sh --name NAME --join` on the runner within 15 minutes. When the runner connects, check that both screens show the same fingerprint, then approve. It needs a terminal, since nothing else can approve.", stderr)
+	configPath := configFlag(fs)
+	peerFlag := fs.String("tailnet-peer", "", "this laptop's tailnet IP (default: found from Tailscale)")
+	verbose := verboseFlag(fs)
+	if code, ok := parseFlags(fs, args); !ok {
+		return code
+	}
+	var peer netip.Addr
+	if *peerFlag != "" {
+		var err error
+		if peer, err = netip.ParseAddr(*peerFlag); err != nil {
+			fmt.Fprintf(stderr, "allmyram invite: --tailnet-peer: %v\n", err)
+			return 2
+		}
+	}
+	fail := func(err error) int {
+		fmt.Fprintf(stderr, "allmyram invite: %v\n", err)
+		return 1
+	}
+	if !stdinIsTerminal() {
+		return fail(errors.New("needs a terminal: the owner approves the join here, after comparing fingerprints"))
+	}
+	laptop, err := openLaptop(*configPath)
+	if err != nil {
+		return fail(err)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	opts := owner.InviteOptions{
+		TailnetPeer: peer,
+		Approve: func(ctx context.Context, p join.Pending) (bool, error) {
+			return askApprovalUntil(ctx, stdin, stderr, p)
+		},
+	}
+	if *verbose {
+		opts.Log = stderr
+	}
+	inviting, err := laptop.StartInvite(ctx, opts)
+	if err != nil {
+		return fail(err)
+	}
+	fmt.Fprintf(stdout, "tailnet IP for the runner's egress self-check: %s\n", inviting.TailnetPeer)
+	fmt.Fprintf(stdout, "invite (a secret until it is used; paste it into install.sh --join on the runner within %s):\n%s\n", owner.InviteWait, inviting.Invite)
+	fmt.Fprintln(stderr, "waiting for the runner to connect...")
+	p, err := inviting.Wait(ctx)
+	switch {
+	case err == nil:
+		fmt.Fprintf(stdout, "%s joined\n", p.Name)
+		return 0
+	case errors.Is(err, join.ErrAckLost):
+		fmt.Fprintf(stdout, "%s is recorded on this laptop\n", p.Name)
+		fmt.Fprintf(stderr, "allmyram invite: %v\nIf install.sh on %s did not finish, run `allmyram invite` and `install.sh --join` again.\n", err, p.Name)
+		return 0
+	default:
+		return fail(err)
+	}
+}
+
+// askApprovalUntil is askApproval, given up when ctx ends: a read from a
+// terminal cannot be interrupted, so it runs on its own.
+func askApprovalUntil(ctx context.Context, stdin io.Reader, stderr io.Writer, p join.Pending) (bool, error) {
+	type answer struct {
+		ok  bool
+		err error
+	}
+	ch := make(chan answer, 1)
+	go func() {
+		ok, err := askApproval(stdin, stderr, p.Name, p.Replacement, p.Fingerprint)
+		ch <- answer{ok, err}
+	}()
+	select {
+	case a := <-ch:
+		return a.ok, a.err
+	case <-ctx.Done():
+		fmt.Fprintln(stderr)
+		return false, ctx.Err()
+	}
+}
+
+// askApproval asks the owner to approve a runner and reads the answer, one
+// line. Only y or yes approves.
+func askApproval(stdin io.Reader, stderr io.Writer, name string, replacement bool, fingerprint string) (bool, error) {
+	kind := "new runner"
+	if replacement {
+		kind = "replacement for " + name
+	}
+	fmt.Fprintf(stderr, "Approve %s (%s), fingerprint %s? [y/N] ", name, kind, fingerprint)
+	line, err := bufio.NewReader(stdin).ReadString('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		return false, err
+	}
+	switch strings.ToLower(strings.TrimSpace(line)) {
+	case "y", "yes":
+		return true, nil
+	}
+	return false, nil
+}
+
+func runInfo(args []string, stdout, stderr io.Writer) int {
+	fs := newFlagSet("info", "to see the laptop's state: the owner key and whether the ssh-agent offers it, the client key and its approval, how long the day key and client certificate have left, each runner's host-certificate expiry as last seen, and how many revocations it holds. It never prompts.", stderr)
+	configPath := configFlag(fs)
+	if code, ok := parseFlags(fs, args); !ok {
+		return code
+	}
+	laptop, err := openLaptop(*configPath)
+	if err == nil {
+		var info owner.Info
+		if info, err = laptop.Info(context.Background()); err == nil {
+			printInfo(stdout, info, time.Now())
+			return 0
+		}
+	}
+	fmt.Fprintf(stderr, "allmyram info: %v\n", err)
+	return 1
+}
+
+// printInfo writes info as one line per item.
+func printInfo(w io.Writer, info owner.Info, now time.Time) {
+	tw := tabwriter.NewWriter(w, 0, 0, 1, ' ', 0)
+	fmt.Fprintf(tw, "owner key:\t%s\n", info.OwnerFingerprint)
+	switch {
+	case info.AgentErr != nil:
+		fmt.Fprintf(tw, "agent:\tcannot be reached: %v\n", info.AgentErr)
+	case info.OwnerInAgent:
+		fmt.Fprintf(tw, "agent:\toffers the owner key\n")
+	default:
+		fmt.Fprintf(tw, "agent:\tdoes not offer the owner key (is Secretive running? if the key is lost, run `allmyram init --new-owner`)\n")
+	}
+	approval := "approval valid"
+	if !info.ApprovalOK {
+		approval = "approval does not verify under owner.pub"
+	}
+	revoked := "not revoked"
+	if info.ClientKeyRevoked {
+		revoked = "REVOKED: run `allmyram rotate-client-key`"
+	}
+	fmt.Fprintf(tw, "client key:\t%s (%s, %s)\n", info.ClientKeyFingerprint, approval, revoked)
+	fmt.Fprintf(tw, "day key:\t%s\n", describeExpiry(info.DayKeyExpires, now))
+	fmt.Fprintf(tw, "client cert:\t%s\n", describeExpiry(info.ClientCertExpires, now))
+	for _, r := range info.Runners {
+		if r.HostCertExpires.IsZero() {
+			fmt.Fprintf(tw, "runner %s:\thost certificate not seen yet\n", r.Name)
+		} else {
+			fmt.Fprintf(tw, "runner %s:\thost certificate %s\n", r.Name, describeExpiry(r.HostCertExpires, now))
+		}
+	}
+	fmt.Fprintf(tw, "revocations:\t%d\n", info.Revocations)
+	tw.Flush()
+}
+
+// describeExpiry says when a certificate ends and how long it has left.
+func describeExpiry(end, now time.Time) string {
+	if end.IsZero() {
+		return "none"
+	}
+	when := end.Local().Format("2006-01-02 15:04 MST")
+	left := end.Sub(now)
+	switch {
+	case left <= 0:
+		return "ended " + when + " (expired)"
+	case left >= 48*time.Hour:
+		return fmt.Sprintf("ends %s (%dd%dh left)", when, int(left/(24*time.Hour)), int(left%(24*time.Hour)/time.Hour))
+	default:
+		return fmt.Sprintf("ends %s (%dh%dm left)", when, int(left/time.Hour), int(left%time.Hour/time.Minute))
+	}
+}
+
+func runRenewDayKey(args []string, stdout, stderr io.Writer) int {
+	fs := newFlagSet("renew-day-key", "to get a new day key from the owner key now (one Touch ID prompt), whatever is left of the current one, for instance before leaving agents running overnight.", stderr)
+	configPath := configFlag(fs)
+	if code, ok := parseFlags(fs, args); !ok {
+		return code
+	}
+	laptop, err := openLaptop(*configPath)
+	if err == nil {
+		err = laptop.RenewDayKey(context.Background())
+	}
+	if err == nil {
+		var info owner.Info
+		if info, err = laptop.Info(context.Background()); err == nil {
+			fmt.Fprintf(stdout, "day key: %s\n", describeExpiry(info.DayKeyExpires, time.Now()))
+			return 0
+		}
+	}
+	fmt.Fprintf(stderr, "allmyram renew-day-key: %v\n", err)
+	return 1
+}
+
+func runRenew(args []string, stdout, stderr io.Writer) int {
+	fs := newFlagSetWithArgs("renew", "RUNNER", "when a runner's host certificate has expired, after a long time unused: it connects anyway, checking everything but the expiry, and sends the runner a new 30-day certificate. A certificate with time left renews itself whenever the laptop connects.", stderr)
+	configPath := configFlag(fs)
+	operands, code, ok := parseFlagsWithArgs(fs, args, 1)
+	if !ok {
+		return code
+	}
+	name := operands[0]
+	laptop, err := openLaptop(*configPath)
+	if err == nil {
+		err = laptop.Renew(context.Background(), name)
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "allmyram renew: %s: %v\n", name, err)
+		return 1
+	}
+	fmt.Fprintf(stdout, "sent %s a new host certificate\n", name)
+	return 0
+}
+
+func runRevoke(args []string, stdout, stderr io.Writer) int {
+	fs := newFlagSetWithArgs("revoke", "KEY", "to revoke a client key for good: the owner key signs the revocation (one Touch ID prompt) and it goes to every runner. KEY is a .pub file or an authorized-key line (quote it). Runners not reached get it on the laptop's next connection; run revoke again to retry them now. To replace this laptop's own key, use rotate-client-key.", stderr)
+	configPath := configFlag(fs)
+	operands, code, ok := parseFlagsWithArgs(fs, args, 1)
+	if !ok {
+		return code
+	}
+	fail := func(err error) int {
+		fmt.Fprintf(stderr, "allmyram revoke: %v\n", err)
+		return 1
+	}
+	key, err := parseRevokeKey(operands[0])
+	if err != nil {
+		return fail(err)
+	}
+	laptop, err := openLaptop(*configPath)
+	if err != nil {
+		return fail(err)
+	}
+	rep, err := laptop.Revoke(context.Background(), key)
+	if err != nil {
+		return fail(err)
+	}
+	fmt.Fprintf(stdout, "revoked %s\n", ssh.FingerprintSHA256(key))
+	printPushReport(stdout, stderr, "revoke", rep)
+	return 0
+}
+
+// parseRevokeKey reads the key to revoke from arg: an authorized-key line, or
+// else a file holding one.
+func parseRevokeKey(arg string) (ssh.PublicKey, error) {
+	if k, _, _, _, err := ssh.ParseAuthorizedKey([]byte(arg)); err == nil {
+		return k, nil
+	}
+	b, err := os.ReadFile(arg)
+	if err != nil {
+		return nil, fmt.Errorf("%q is neither a public key line nor a readable .pub file: %w", arg, err)
+	}
+	k, _, _, _, err := ssh.ParseAuthorizedKey(b)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", arg, err)
+	}
+	return k, nil
+}
+
+// printPushReport says which runners a revocation reached and, on stderr,
+// which it did not and why.
+func printPushReport(stdout, stderr io.Writer, cmd string, rep owner.PushReport) {
+	if len(rep.Reached) > 0 {
+		fmt.Fprintf(stdout, "reached: %s\n", strings.Join(rep.Reached, ", "))
+	}
+	if len(rep.NotReached) == 0 {
+		return
+	}
+	names := make([]string, 0, len(rep.NotReached))
+	for name := range rep.NotReached {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	for _, name := range names {
+		fmt.Fprintf(stderr, "allmyram %s: not reached: %s: %v\n", cmd, name, rep.NotReached[name])
+	}
+	fmt.Fprintf(stderr, "allmyram %s: runners not reached still admit the revoked key while its certificate lasts; they get the revocation on the next connection\n", cmd)
+}
+
+func runRotateClientKey(args []string, stdout, stderr io.Writer) int {
+	fs := newFlagSet("rotate-client-key", "when this laptop's client key may have been copied, or the laptop finds it revoked: it makes a new key, has the owner key approve it, switches to it, then has the owner key revoke the old key and sends the revocation to every runner (two Touch ID prompts, three if the day key is renewed too). The new key works at once on every runner.", stderr)
+	configPath := configFlag(fs)
+	if code, ok := parseFlags(fs, args); !ok {
+		return code
+	}
+	laptop, err := openLaptop(*configPath)
+	if err != nil {
+		fmt.Fprintf(stderr, "allmyram rotate-client-key: %v\n", err)
+		return 1
+	}
+	rep, err := laptop.RotateClientKey(context.Background())
+	if err != nil {
+		// A *owner.RotateRevokeError says how to revoke the old key later.
+		fmt.Fprintf(stderr, "allmyram rotate-client-key: %v\n", err)
+		return 1
+	}
+	fmt.Fprintln(stdout, "replaced the client key and revoked the old one")
+	printPushReport(stdout, stderr, "rotate-client-key", rep)
+	return 0
+}
+
+func runRemove(args []string, stdout, stderr io.Writer) int {
+	fs := newFlagSetWithArgs("remove", "RUNNER", "to stop trusting and using a runner: it is dropped from client.json. Nothing changes on the runner, which keeps admitting this laptop's key; to retire the machine, uninstall allmyram there too.", stderr)
+	configPath := configFlag(fs)
+	operands, code, ok := parseFlagsWithArgs(fs, args, 1)
+	if !ok {
+		return code
+	}
+	laptop, err := openLaptop(*configPath)
+	if err == nil {
+		err = laptop.Remove(operands[0])
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "allmyram remove: %v\n", err)
+		return 1
+	}
+	fmt.Fprintf(stdout, "removed %s\n", operands[0])
+	return 0
+}

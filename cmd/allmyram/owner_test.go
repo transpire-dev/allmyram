@@ -1,0 +1,369 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+
+	"allmyram/internal/laptopdir"
+	"allmyram/internal/trust/trusttest"
+)
+
+func TestUsageListsNewCommands(t *testing.T) {
+	_, _, errs := runCmd(t)
+	for _, cmd := range []string{"init", "invite", "join", "revoke", "rotate-client-key", "renew", "remove", "renew-day-key", "info"} {
+		if !regexp.MustCompile(`(?m)^  ` + regexp.QuoteMeta(cmd) + ` `).MatchString(errs) {
+			t.Errorf("usage does not list %s:\n%s", cmd, errs)
+		}
+	}
+	for _, gone := range []string{"ca", "keygen"} {
+		if regexp.MustCompile(`(?m)^  ` + gone + ` `).MatchString(errs) {
+			t.Errorf("usage still lists %s:\n%s", gone, errs)
+		}
+	}
+}
+
+func TestRemovedCommandsFail(t *testing.T) {
+	for _, args := range [][]string{{"ca", "init", "--dir", t.TempDir()}, {"keygen", "--out", filepath.Join(t.TempDir(), "k")}} {
+		code, _, errs := runCmd(t, args...)
+		if code != 2 || !strings.Contains(errs, "unknown command") {
+			t.Errorf("%v: code=%d stderr=%q, want 2 with unknown command", args, code, errs)
+		}
+	}
+}
+
+func TestOwnerCommandsHelp(t *testing.T) {
+	for _, tc := range []struct {
+		args  []string
+		flags []string
+	}{
+		{[]string{"init", "-h"}, []string{"-owner-key", "-agent-socket", "-new-owner", "-config"}},
+		{[]string{"invite", "-h"}, []string{"-tailnet-peer", "-config"}},
+		{[]string{"revoke", "-h"}, []string{"-config"}},
+		{[]string{"rotate-client-key", "-h"}, []string{"-config"}},
+		{[]string{"renew", "-h"}, []string{"-config"}},
+		{[]string{"remove", "-h"}, []string{"-config"}},
+		{[]string{"renew-day-key", "-h"}, []string{"-config"}},
+		{[]string{"info", "-h"}, []string{"-config"}},
+	} {
+		code, out, errs := runCmd(t, tc.args...)
+		if code != 0 || out != "" {
+			t.Errorf("%v: code=%d stdout=%q", tc.args, code, out)
+		}
+		for _, want := range append([]string{"usage: allmyram " + tc.args[0], "Use ", "flags:"}, tc.flags...) {
+			if !strings.Contains(errs, want) {
+				t.Errorf("%v: stderr lacks %q: %q", tc.args, want, errs)
+			}
+		}
+	}
+}
+
+func TestOwnerCommandsUsageErrors(t *testing.T) {
+	for _, args := range [][]string{
+		{"init"},
+		{"revoke"},
+		{"revoke", "a", "b"},
+		{"renew"},
+		{"remove"},
+		{"rotate-client-key", "stray"},
+		{"info", "stray"},
+		{"invite", "--tailnet-peer", "nope"},
+	} {
+		code, _, errs := runCmd(t, args...)
+		if code != 2 {
+			t.Errorf("%v: code=%d stderr=%q, want 2", args, code, errs)
+		}
+	}
+}
+
+func TestInitCommand(t *testing.T) {
+	agent := trusttest.StartAgent(t)
+	ownerPub := agent.AddEd25519Owner(t)
+	configPath := filepath.Join(t.TempDir(), "allmyram", "client.json")
+	code, out, errs := runCmd(t, "init", "--config", configPath, "--agent-socket", agent.Socket, "--owner-key", ssh.FingerprintSHA256(ownerPub))
+	if code != 0 {
+		t.Fatalf("init: code=%d stderr=%q", code, errs)
+	}
+	if !strings.Contains(out, ssh.FingerprintSHA256(ownerPub)) || !strings.Contains(out, "client key") {
+		t.Errorf("init output %q should name the owner key and the client key", out)
+	}
+	if _, err := os.Stat(configPath); err != nil {
+		t.Errorf("init wrote no client.json: %v", err)
+	}
+	if agent.Signs() != 2 {
+		t.Errorf("init asked for %d signatures, want 2", agent.Signs())
+	}
+
+	other := agent.AddEd25519Owner(t)
+	code, _, errs = runCmd(t, "init", "--config", configPath, "--agent-socket", agent.Socket, "--owner-key", ssh.FingerprintSHA256(other))
+	if code != 1 || !strings.Contains(errs, "--new-owner") {
+		t.Errorf("init over another owner without --new-owner: code=%d stderr=%q, want 1 naming --new-owner", code, errs)
+	}
+}
+
+func TestInitReportsDroppedRunners(t *testing.T) {
+	configPath, agent := laptopWithDayKey(t, time.Hour)
+	other := agent.AddEd25519Owner(t)
+	code, out, errs := runCmd(t, "init", "--config", configPath, "--agent-socket", agent.Socket, "--owner-key", ssh.FingerprintSHA256(other), "--new-owner")
+	if code != 0 {
+		t.Fatalf("init --new-owner: code=%d stderr=%q", code, errs)
+	}
+	if !strings.Contains(out, "smaug") || !strings.Contains(out, "rejoin") {
+		t.Errorf("init --new-owner output %q should say smaug must rejoin", out)
+	}
+}
+
+// infoLine returns the line of info's output that starts with label.
+func infoLine(t *testing.T, out, label string) string {
+	t.Helper()
+	for _, line := range strings.Split(out, "\n") {
+		if strings.HasPrefix(line, label) {
+			return line
+		}
+	}
+	t.Errorf("info output has no %q line:\n%s", label, out)
+	return ""
+}
+
+func TestInfoOutput(t *testing.T) {
+	configPath, agent := laptopWithDayKey(t, time.Hour)
+	dir, err := laptopdir.Open(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownerPub, err := dir.OwnerPub()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := dir.RecordHostExpiry("smaug", time.Now().Add(29*24*time.Hour+time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	err = dir.UpdateConfig(func(c *laptopdir.Config) error {
+		c.Runners["balrog"] = laptopdir.RunnerEntry{Address: unreachable, HostKey: authorizedLine(trusttest.Ed25519Signer(t).PublicKey())}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := agent.Signs()
+	code, out, errs := runCmd(t, "info", "--config", configPath)
+	if code != 0 {
+		t.Fatalf("info: code=%d stderr=%q", code, errs)
+	}
+	if agent.Signs() != before {
+		t.Error("info asked the agent to sign")
+	}
+	if lines := strings.Split(strings.TrimSuffix(out, "\n"), "\n"); len(lines) != 8 {
+		t.Errorf("info printed %d lines, want 8 (owner, agent, client key, day key, client cert, 2 runners, revocations):\n%s", len(lines), out)
+	}
+	checks := []struct{ label, want string }{
+		{"owner key:", ssh.FingerprintSHA256(ownerPub)},
+		{"agent:", "offers the owner key"},
+		{"client key:", "approval valid, not revoked"},
+		{"day key:", "left"},
+		{"client cert:", "left"},
+		{"runner balrog:", "not seen yet"},
+		{"runner smaug:", "29d"},
+		{"revocations:", "0"},
+	}
+	for _, c := range checks {
+		if line := infoLine(t, out, c.label); !strings.Contains(line, c.want) {
+			t.Errorf("info %q line %q lacks %q", c.label, line, c.want)
+		}
+	}
+	if strings.Index(out, "runner balrog:") > strings.Index(out, "runner smaug:") {
+		t.Errorf("runners are not sorted by name:\n%s", out)
+	}
+
+	// An agent that no longer offers the owner key, or cannot be reached.
+	if err := agent.RemoveAll(); err != nil {
+		t.Fatal(err)
+	}
+	_, out, _ = runCmd(t, "info", "--config", configPath)
+	if line := infoLine(t, out, "agent:"); !strings.Contains(line, "does not offer the owner key") {
+		t.Errorf("agent line %q, want it to say the owner key is missing", line)
+	}
+	err = dir.UpdateConfig(func(c *laptopdir.Config) error {
+		c.OwnerAgentSocket = filepath.Join(t.TempDir(), "gone.sock")
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, out, _ = runCmd(t, "info", "--config", configPath)
+	if line := infoLine(t, out, "agent:"); code != 0 || !strings.Contains(line, "cannot be reached") {
+		t.Errorf("info with no agent: code=%d agent line %q, want 0 and cannot be reached", code, line)
+	}
+}
+
+func TestDescribeExpiry(t *testing.T) {
+	now := time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		end  time.Time
+		want string
+	}{
+		{time.Time{}, "none"},
+		{now.Add(-time.Minute), "expired"},
+		{now.Add(23*time.Hour + 59*time.Minute), "23h59m left"},
+		{now.Add(29*24*time.Hour + 3*time.Hour), "29d3h left"},
+	} {
+		if got := describeExpiry(tc.end, now); !strings.Contains(got, tc.want) {
+			t.Errorf("describeExpiry(%v) = %q, want it to contain %q", tc.end, got, tc.want)
+		}
+	}
+}
+
+func TestRevokeParsesKeyFileAndLine(t *testing.T) {
+	spare := trusttest.Ed25519Signer(t).PublicKey()
+	file := filepath.Join(t.TempDir(), "spare.pub")
+	if err := os.WriteFile(file, append(ssh.MarshalAuthorizedKey(spare)[:len(ssh.MarshalAuthorizedKey(spare))-1], []byte(" spare@laptop\n")...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, arg := range []string{file, authorizedLine(spare), " " + authorizedLine(spare) + " comment\n"} {
+		k, err := parseRevokeKey(arg)
+		if err != nil || !keysEqual(k, spare) {
+			t.Errorf("parseRevokeKey(%q) = %v, %v; want the spare key", arg, k, err)
+		}
+	}
+	for _, arg := range []string{filepath.Join(t.TempDir(), "missing.pub"), "ssh-ed25519 AAAAnotbase64"} {
+		if _, err := parseRevokeKey(arg); err == nil {
+			t.Errorf("parseRevokeKey(%q) succeeded", arg)
+		}
+	}
+	if _, err := parseRevokeKey(file + "x"); err == nil || !strings.Contains(err.Error(), file+"x") {
+		t.Errorf("a missing file's error %v should name it", err)
+	}
+}
+
+func TestRevokeCommand(t *testing.T) {
+	configPath, agent := laptopWithDayKey(t, time.Hour)
+	spare := trusttest.Ed25519Signer(t).PublicKey()
+	file := filepath.Join(t.TempDir(), "spare.pub")
+	if err := os.WriteFile(file, ssh.MarshalAuthorizedKey(spare), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before := agent.Signs()
+	code, out, errs := runCmd(t, "revoke", "--config", configPath, file)
+	if code != 0 {
+		t.Fatalf("revoke: code=%d stderr=%q", code, errs)
+	}
+	if agent.Signs()-before != 1 {
+		t.Errorf("revoke asked for %d signatures, want 1", agent.Signs()-before)
+	}
+	if !strings.Contains(out+errs, "smaug") || !strings.Contains(errs, "not reached") {
+		t.Errorf("revoke should name smaug as not reached: stdout=%q stderr=%q", out, errs)
+	}
+	// The same key again, as a line, is pushed without a prompt.
+	code, _, errs = runCmd(t, "revoke", "--config", configPath, authorizedLine(spare))
+	if code != 0 || agent.Signs()-before != 1 {
+		t.Errorf("revoke again: code=%d stderr=%q signs=%d", code, errs, agent.Signs()-before)
+	}
+	_, out, _ = runCmd(t, "info", "--config", configPath)
+	if line := infoLine(t, out, "revocations:"); !strings.Contains(line, "1") {
+		t.Errorf("after revoke, info says %q", line)
+	}
+
+	code, _, errs = runCmd(t, "revoke", "--config", configPath, "not a key")
+	if code != 1 || !strings.Contains(errs, "not a key") {
+		t.Errorf("revoke of garbage: code=%d stderr=%q", code, errs)
+	}
+}
+
+func TestRotateClientKeyCommand(t *testing.T) {
+	configPath, agent := laptopWithDayKey(t, time.Hour)
+	_, out, _ := runCmd(t, "info", "--config", configPath)
+	oldLine := infoLine(t, out, "client key:")
+	code, out, errs := runCmd(t, "rotate-client-key", "--config", configPath)
+	if code != 0 {
+		t.Fatalf("rotate-client-key: code=%d stderr=%q", code, errs)
+	}
+	if !strings.Contains(errs, "smaug") {
+		t.Errorf("rotate-client-key should name smaug as not reached: stdout=%q stderr=%q", out, errs)
+	}
+	_, info, _ := runCmd(t, "info", "--config", configPath)
+	if infoLine(t, info, "client key:") == oldLine {
+		t.Error("the client key did not change")
+	}
+
+	// The owner refuses the old key's revocation: the paste-able revoke
+	// line is printed and the command fails.
+	agent.RefuseAfter(1)
+	code, _, errs = runCmd(t, "rotate-client-key", "--config", configPath)
+	if code != 1 || !strings.Contains(errs, "allmyram revoke 'ssh-ed25519 ") {
+		t.Errorf("rotate with the revocation refused: code=%d stderr=%q, want 1 with the revoke line", code, errs)
+	}
+}
+
+func TestRemoveCommand(t *testing.T) {
+	configPath, _ := laptopWithDayKey(t, time.Hour)
+	mustRun(t, "remove", "--config", configPath, "smaug")
+	_, out, _ := runCmd(t, "info", "--config", configPath)
+	if strings.Contains(out, "runner smaug") {
+		t.Errorf("smaug is still listed after remove:\n%s", out)
+	}
+	if code, _, errs := runCmd(t, "remove", "--config", configPath, "smaug"); code != 1 || !strings.Contains(errs, "smaug") {
+		t.Errorf("removing an unknown runner: code=%d stderr=%q", code, errs)
+	}
+}
+
+func TestRenewCommandReportsUnreachableRunner(t *testing.T) {
+	configPath, _ := laptopWithDayKey(t, time.Hour)
+	code, _, errs := runCmd(t, "renew", "--config", configPath, "smaug")
+	if code != 1 || !strings.Contains(errs, "smaug") {
+		t.Errorf("renew of an unreachable runner: code=%d stderr=%q", code, errs)
+	}
+}
+
+func TestRenewDayKeyCommand(t *testing.T) {
+	configPath, agent := laptopWithDayKey(t, 2*time.Hour)
+	before := agent.Signs()
+	code, out, errs := runCmd(t, "renew-day-key", "--config", configPath)
+	if code != 0 || !strings.Contains(out, "23h") {
+		t.Errorf("renew-day-key: code=%d stdout=%q stderr=%q, want 0 with about 24h left", code, out, errs)
+	}
+	if agent.Signs()-before != 1 {
+		t.Errorf("renew-day-key asked for %d signatures, want 1", agent.Signs()-before)
+	}
+}
+
+func TestInviteNeedsTerminal(t *testing.T) {
+	configPath, agent := laptopWithDayKey(t, time.Hour)
+	before := agent.Signs()
+	start := time.Now()
+	code, out, errs := runCmd(t, "invite", "--config", configPath, "--tailnet-peer", "100.64.1.2")
+	if code != 1 || out != "" || !strings.Contains(errs, "terminal") {
+		t.Errorf("invite without a terminal: code=%d stdout=%q stderr=%q, want 1 saying it needs a terminal", code, out, errs)
+	}
+	if time.Since(start) > 2*time.Second || agent.Signs() != before {
+		t.Error("invite did work before refusing")
+	}
+}
+
+func TestApprovePrompt(t *testing.T) {
+	for _, tc := range []struct {
+		answer      string
+		replacement bool
+		want        bool
+		prompt      string
+	}{
+		{"y\n", false, true, "Approve smaug (new runner), fingerprint ABCD-EFGH? [y/N] "},
+		{"YES\n", true, true, "Approve smaug (replacement for smaug), fingerprint ABCD-EFGH? [y/N] "},
+		{"\n", false, false, ""},
+		{"n\n", false, false, ""},
+		{"", false, false, ""},
+	} {
+		var stderr strings.Builder
+		got, err := askApproval(strings.NewReader(tc.answer), &stderr, "smaug", tc.replacement, "ABCD-EFGH")
+		if err != nil || got != tc.want {
+			t.Errorf("answer %q: askApproval = %v, %v; want %v", tc.answer, got, err, tc.want)
+		}
+		if tc.prompt != "" && stderr.String() != tc.prompt {
+			t.Errorf("prompt = %q, want %q", stderr.String(), tc.prompt)
+		}
+	}
+}

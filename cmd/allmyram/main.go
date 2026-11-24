@@ -11,21 +11,31 @@ import (
 const usage = `usage: allmyram <command> [flags]
 
 commands:
-  run         run a command on a runner against a snapshot of this working tree
-  attach      follow a run's output until it ends
-  status      print a run's state
-  cancel      stop a run
-  client-key  print this client's tailcat node key, creating it the first time
-  ca          create the root CA and sign client and runner host certificates
-  keygen      generate an ed25519 SSH key pair
-  runner      run the runner service on a host that lends its idle time
-  git-ssh     git's ssh during run (not for direct use)
+  run                run a command on a runner against a snapshot of this working tree
+  attach             follow a run's output until it ends
+  status             print a run's state
+  cancel             stop a run
+  client-key         print this client's tailcat node key, creating it the first time
+
+  init               set up this laptop from the owner key in an ssh-agent
+  invite             invite a runner to join, and approve it
+  info               print the laptop's keys, certificates, runners and revocations
+  renew-day-key      get a new day key now, before leaving agents running
+  renew              send a runner a new host certificate after it expired
+  revoke             revoke a client key on every runner
+  rotate-client-key  replace this laptop's client key and revoke the old one
+  remove             stop trusting and using a runner
+
+  join               join this runner to the owner's laptop (install.sh runs it)
+  runner             run the runner service on a host that lends its idle time
+  git-ssh            git's ssh during run (not for direct use)
+  install-step       steps of install.sh (not for direct use)
 
 Run "allmyram <command> -h" for details.
 `
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 }
 
 // run dispatches one allmyram invocation and returns its exit status:
@@ -33,7 +43,7 @@ func main() {
 // with the job's status, or one of client's Exit statuses (124, 125, 126,
 // 130); git-ssh exits with the remote command's status, or
 // 255, as ssh does.
-func run(args []string, stdout, stderr io.Writer) int {
+func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
 		fmt.Fprint(stderr, usage)
 		return 2
@@ -50,11 +60,27 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "client-key":
 		return runClientKey(args[1:], stdout, stderr)
 	case "git-ssh":
-		return runGitSSH(args[1:], os.Stdin, stdout, stderr)
-	case "ca":
-		return runCA(args[1:], stdout, stderr)
-	case "keygen":
-		return runKeygen(args[1:], stdout, stderr)
+		return runGitSSH(args[1:], stdin, stdout, stderr)
+	case "init":
+		return runInit(args[1:], stdout, stderr)
+	case "invite":
+		return runInvite(args[1:], stdin, stdout, stderr)
+	case "info":
+		return runInfo(args[1:], stdout, stderr)
+	case "renew-day-key":
+		return runRenewDayKey(args[1:], stdout, stderr)
+	case "renew":
+		return runRenew(args[1:], stdout, stderr)
+	case "revoke":
+		return runRevoke(args[1:], stdout, stderr)
+	case "rotate-client-key":
+		return runRotateClientKey(args[1:], stdout, stderr)
+	case "remove":
+		return runRemove(args[1:], stdout, stderr)
+	case "join":
+		return runJoin(args[1:], stdin, stdout, stderr)
+	case "install-step":
+		return runInstallStep(args[1:], stdin, stdout, stderr)
 	case "runner":
 		return runRunner(args[1:], stdout, stderr)
 	default:
@@ -65,13 +91,39 @@ func run(args []string, stdout, stderr io.Writer) int {
 
 // newFlagSet makes a flag set whose -h text is "Use <when>" followed by the flags.
 func newFlagSet(name, when string, stderr io.Writer) *flag.FlagSet {
+	return newFlagSetWithArgs(name, "", when, stderr)
+}
+
+// newFlagSetWithArgs is newFlagSet for a command that also takes positional
+// arguments, named in operands (such as "RUNNER") on the usage line.
+func newFlagSetWithArgs(name, operands, when string, stderr io.Writer) *flag.FlagSet {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	if operands != "" {
+		operands = " " + operands
+	}
 	fs.Usage = func() {
-		fmt.Fprintf(stderr, "usage: allmyram %s [flags]\n\nUse %s\n\nflags:\n", name, when)
+		fmt.Fprintf(stderr, "usage: allmyram %s [flags]%s\n\nUse %s\n\nflags:\n", name, operands, when)
 		fs.PrintDefaults()
 	}
 	return fs
+}
+
+// parseFlagsWithArgs parses args, which must leave exactly n positional
+// arguments, and returns them; ok is false when the caller should return code.
+func parseFlagsWithArgs(fs *flag.FlagSet, args []string, n int) (operands []string, code int, ok bool) {
+	if err := fs.Parse(args); err != nil {
+		if err == flag.ErrHelp {
+			return nil, 0, false
+		}
+		return nil, 2, false
+	}
+	if fs.NArg() != n {
+		fmt.Fprintf(fs.Output(), "allmyram %s: want %d argument(s), got %q\n", fs.Name(), n, fs.Args())
+		fs.Usage()
+		return nil, 2, false
+	}
+	return fs.Args(), 0, true
 }
 
 // parseFlags parses args; ok is false when the caller should return code.

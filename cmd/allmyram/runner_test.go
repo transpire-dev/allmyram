@@ -20,7 +20,7 @@ import (
 func TestLoadHostKey(t *testing.T) {
 	dir := t.TempDir()
 	hostKey := filepath.Join(dir, "host")
-	mustRun(t, "keygen", "--out", hostKey)
+	mustRun(t, "install-step", "host-key", "--out", hostKey)
 	signer, err := loadHostKey(hostKey)
 	if err != nil {
 		t.Fatal(err)
@@ -41,7 +41,7 @@ func TestLoadHostKey(t *testing.T) {
 func TestServeRunnerNotJoined(t *testing.T) {
 	dir := t.TempDir()
 	hostKey := filepath.Join(dir, "host")
-	mustRun(t, "keygen", "--out", hostKey)
+	mustRun(t, "install-step", "host-key", "--out", hostKey)
 	_, owner, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
