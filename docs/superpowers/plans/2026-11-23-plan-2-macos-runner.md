@@ -259,6 +259,32 @@ Found at Task 9 (2026-11-24) with Task 9a's crash test on the installed runner: 
 - [ ] **Step 2: Implement.** **Step 3: Run** `go test ./...`, both linux vets, `ALLMYRAM_TEST_GVISOR=… just test-mac ./internal/limavm/`.
 - [ ] **Step 4: Commit** `limavm: rebuild the VM after an unclean stop` (+ a `docs:` commit).
 
+### Task 10: Experiment 22, an immutable VM OS under Lima (gate)
+
+Decided 2026-11-24 (Gavin): the VM becomes an image we build, a digest-pinned Fedora bootc base plus our small bits, read-only root, with `/var` on its own disk the runner can discard after an unclean stop (Task 9b's trigger). Research (ledger, 2026-11-24): stock Fedora CoreOS doesn't fit (Lima speaks only cloud-init; Ignition on vz needs a vsock config server Lima doesn't run); a bootc image with cloud-init added has booted under Lima vz arm64 (github.com/vrothberg/lima-fedora-bootc). The stack inside is already proven on a Fedora atomic host with SELinux enforcing and a composefs root (#15 on Bazzite: containerd, gVisor, per-job cgroups), so this spike is about Lima's side.
+
+No product code. Builds happen in a throwaway build VM on this Mac with its own `LIMA_HOME` (never the runner's, never `~/.lima`), driven by one project script so the same build runs on the Mac mini later.
+
+**Files:** `spike/vmimage/Containerfile`, `spike/vmimage/build.sh` (`--help`; build VM up, `podman build`, disk image, copy out, build VM down), `spike/lima_bootc.yaml`, `docs/experiments.md` (`## 22.`, predictions first).
+
+- [ ] **Step 1: Predictions**, then run. The image: `FROM quay.io/fedora/fedora-bootc@sha256:<pinned>` + cloud-init, openssh-server, containerd and runsc installed as #15 did on Bazzite, nftables, `deploy/linux`'s units and egress files, tmpfiles.d for every `/var` path they need; fstab mounts the extra disk on `/var` (formatting it when blank). Disk via osbuild `image-builder` (bootc-image-builder is deprecated) as raw. Lima: `images:` the local raw only (no fallbacks), `guestInstallPrefix` under `/var` if `/usr/local` is read-only, `additionalDisks: [{name: <ours>, format: false, mount: false}]`, the share and socket forward exactly as `internal/limavm/template.yaml`. Questions:
+  1. It boots under Lima 2.3.0 vz arm64: guest agent up, warden socket forwarded, virtiofs share mounted and writable with SELinux enforcing (or the exact denial and the smallest fix).
+  2. A gVisor job runs with forced egress (`spike/lima_egress_check.py`'s probe passes).
+  3. With a blank `/var` disk: services come up; first-boot time.
+  4. Hard-kill the VM process mid-job; delete and recreate the `/var` disk (`limactl disk unlock/delete/create`, all as the Mac user, our `LIMA_HOME` only); boot: root intact, next job works.
+  5. Times: warm start to job, blank-`/var` start, fresh-instance start, against #17's 6–7 s. Idle footprint against #18's 700 MB at 8 GiB. Image size (raw, zstd).
+  6. Build: time, and whether it is reproducible from the pinned base.
+- [ ] **Gate:** if 1 or 2 fails without a small fix, stop and bring it to Gavin; the fallback is a baked Debian raw image reset by recreating the instance (a clonefile, so cheap).
+- [ ] **Step 2: Commit** `docs: record experiment 22, an immutable VM OS under Lima`.
+
+### Tasks 11+: the VM as a pinned image (outline; written in full after experiment 22)
+
+- The image build moves from `spike/vmimage` to `deploy/vmimage` with a `just` recipe; the result is published to Gavin's Forgejo (releases or its OCI registry, decided with the spike's sizes).
+- The runner downloads the image, verifies a sha512 pinned in the binary (as gVisor), decompresses once into its cache, and the template names only that file. Lima's bundled `_images/debian-13` (which falls back to unpinned `daily/latest`) goes.
+- `install.sh --vm`'s provisioning moves into the image; what remains at boot is per-VM config (`warden.json`, registries).
+- Task 9b's unclean-stop path discards and recreates the `/var` disk instead of the whole VM.
+- Acceptance (Task 9) reruns on the new VM: the suite, failures, disconnect, restart, crash, sleep, memory.
+
 ## Order and parallelism
 
 Task 1 first, alone (it gates everything). Then Tasks 2, 3 and 6 in parallel: they touch different files. Task 4 needs 3. Task 5 needs 2, 4 and 6. Task 7a and 7b in parallel, after 5; 7c after both. Then 8, then 9.
