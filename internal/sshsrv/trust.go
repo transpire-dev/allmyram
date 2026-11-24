@@ -1,0 +1,230 @@
+package sshsrv
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+
+	"allmyram/internal/trust"
+)
+
+// expiryCheckEvery is how often open connections are checked against the wall
+// clock for an expired client certificate.
+const expiryCheckEvery = 30 * time.Second
+
+// maxMessage caps what trust-sync and renew-host-cert read from a client.
+const maxMessage = 64 << 10
+
+// liveConn is an authenticated connection the server may have to close.
+type liveConn struct {
+	key     ssh.PublicKey
+	expires time.Time
+	cancel  context.CancelFunc
+	closing bool
+}
+
+const (
+	reasonRevoked = "the client key is revoked"
+	reasonExpired = "the client certificate has expired"
+)
+
+func (s *Server) isRevoked(k ssh.PublicKey) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.revoked.Has(k)
+}
+
+// register records an authenticated connection, after rechecking under the
+// lock that records revocations: a revocation that landed during the
+// handshake is not missed. cancel closes the connection.
+func (s *Server) register(key ssh.PublicKey, expires time.Time, cancel context.CancelFunc) (*liveConn, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.revoked.Has(key) {
+		return nil, errors.New(reasonRevoked)
+	}
+	if !s.now().Before(expires) {
+		return nil, errors.New(reasonExpired)
+	}
+	lc := &liveConn{key: key, expires: expires, cancel: cancel}
+	s.conns[lc] = struct{}{}
+	if s.stopExpiryCheck == nil {
+		s.stopExpiryCheck = make(chan struct{})
+		go s.checkExpiry(s.expiryCheckEvery, s.stopExpiryCheck)
+	}
+	return lc, nil
+}
+
+// deregister forgets a connection that has ended, stopping the expiry check
+// when none is left.
+func (s *Server) deregister(lc *liveConn) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.conns, lc)
+	if len(s.conns) == 0 && s.stopExpiryCheck != nil {
+		close(s.stopExpiryCheck)
+		s.stopExpiryCheck = nil
+	}
+}
+
+// closeReason says why lc must close, or "" if it may stay open.
+func (s *Server) closeReason(lc *liveConn) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.closeReasonLocked(lc)
+}
+
+func (s *Server) closeReasonLocked(lc *liveConn) string {
+	if s.revoked.Has(lc.key) {
+		return reasonRevoked
+	}
+	if !s.now().Before(lc.expires) {
+		return reasonExpired
+	}
+	return ""
+}
+
+// closeLocked closes lc once, logging why. s.mu is held.
+func (s *Server) closeLocked(lc *liveConn, reason string) {
+	if lc.closing {
+		return
+	}
+	lc.closing = true
+	s.log.Info("closing a connection", "client_key", ssh.FingerprintSHA256(lc.key), "reason", reason)
+	lc.cancel()
+}
+
+// checkExpiry closes connections whose certificate has expired, every
+// interval until stop is closed.
+func (s *Server) checkExpiry(every time.Duration, stop <-chan struct{}) {
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		select {
+		case <-stop:
+			return
+		case <-t.C:
+		}
+		s.mu.Lock()
+		for lc := range s.conns {
+			if reason := s.closeReasonLocked(lc); reason != "" {
+				s.closeLocked(lc, reason)
+			}
+		}
+		s.mu.Unlock()
+	}
+}
+
+// AddRevocations merges owner-signed revocations into the runner's set, saves
+// the set if it grew, and closes open connections of the keys it adds. Either
+// every revocation verifies under the owner key or nothing changes.
+func (s *Server) AddRevocations(rs []trust.Revocation) (added int, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	fresh, err := s.revoked.Merge(rs)
+	if err != nil {
+		return 0, err
+	}
+	if len(fresh) == 0 {
+		return 0, nil
+	}
+	// Close before saving: the revocation holds in memory even if the save
+	// fails.
+	keys := map[string]bool{}
+	for _, rev := range fresh {
+		keys[string(rev.Key.Marshal())] = true
+	}
+	for lc := range s.conns {
+		if keys[string(lc.key.Marshal())] {
+			s.closeLocked(lc, reasonRevoked)
+		}
+	}
+	if err := s.store.SaveRevocations(s.revoked); err != nil {
+		return len(fresh), fmt.Errorf("sshsrv: save revocations: %w", err)
+	}
+	return len(fresh), nil
+}
+
+// RenewHostCert replaces the host certificate presented to new connections.
+// The new one must pass every check a client makes, come from a day key
+// valid now, certify the same host key and end later than the current one,
+// so a stolen day key cannot swap in one that expires at once.
+func (s *Server) RenewHostCert(cert *ssh.Certificate) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.now()
+	if err := trust.CheckHostCert(s.owner, cert, now, trust.HostCheck{Name: s.name, HostKey: s.hostKey.PublicKey()}); err != nil {
+		return err
+	}
+	day, err := trust.DayCertOf(cert)
+	if err != nil {
+		return err
+	}
+	if err := trust.CheckDayCert(s.owner, day, now); err != nil {
+		return fmt.Errorf("sshsrv: a renewed host certificate needs a day key valid now: %w", err)
+	}
+	if cert.ValidBefore <= s.hostCert.ValidBefore {
+		return errors.New("sshsrv: the new host certificate does not end later than the current one")
+	}
+	if err := s.store.SaveHostCert(cert); err != nil {
+		return fmt.Errorf("sshsrv: save the host certificate: %w", err)
+	}
+	s.hostCert = cert
+	return nil
+}
+
+// cmdTrustSync reads the client's revocation set, adds what the runner lacks,
+// and replies with the runner's whole set, so the client can add what it
+// lacks.
+func (s *Server) cmdTrustSync(ctx context.Context, sess Session) error {
+	b, err := readMessage(sess.Stdin())
+	if err != nil {
+		return err
+	}
+	theirs, err := trust.ParseRevocations(s.owner, b)
+	if err != nil {
+		return err
+	}
+	if _, err := s.AddRevocations(theirs.List()); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	reply := s.revoked.Marshal()
+	s.mu.Unlock()
+	_, err = sess.Stdout().Write(reply)
+	return err
+}
+
+// cmdRenewHostCert reads a host certificate as one authorized-key line and
+// renews with it.
+func (s *Server) cmdRenewHostCert(ctx context.Context, sess Session) error {
+	b, err := readMessage(sess.Stdin())
+	if err != nil {
+		return err
+	}
+	pub, _, _, _, err := ssh.ParseAuthorizedKey(b)
+	if err != nil {
+		return fmt.Errorf("parse the host certificate: %w", err)
+	}
+	cert, ok := pub.(*ssh.Certificate)
+	if !ok {
+		return errors.New("expected a host certificate, got a plain key")
+	}
+	return s.RenewHostCert(cert)
+}
+
+// readMessage reads all of r, refusing more than maxMessage bytes.
+func readMessage(r io.Reader) ([]byte, error) {
+	b, err := io.ReadAll(io.LimitReader(r, maxMessage+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(b) > maxMessage {
+		return nil, fmt.Errorf("message is larger than %d bytes", maxMessage)
+	}
+	return b, nil
+}

@@ -27,30 +27,30 @@ func TestLoadSSHKeys(t *testing.T) {
 		HostKey:     hostKey,
 		HostCert:    hostKey + "-cert.pub",
 	}
-	caKey, signer, err := loadSSHKeys(cfg)
+	caKey, hostSigner, hostCert, err := loadSSHKeys(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got, want := caKey.Marshal(), parsePub(t, cfg.CAPublicKey).Marshal(); string(got) != string(want) {
 		t.Error("CA key differs from ca.pub")
 	}
-	if signer.PublicKey().Type() != "ssh-ed25519-cert-v01@openssh.com" {
-		t.Errorf("host signer presents %s, want the certificate", signer.PublicKey().Type())
+	if string(hostCert.Key.Marshal()) != string(hostSigner.PublicKey().Marshal()) {
+		t.Error("host certificate does not certify the host key")
 	}
 
 	wrongName := cfg
 	wrongName.Name = "other"
-	if _, _, err := loadSSHKeys(wrongName); err == nil || !strings.Contains(err.Error(), "other") {
+	if _, _, _, err := loadSSHKeys(wrongName); err == nil || !strings.Contains(err.Error(), "other") {
 		t.Errorf("certificate for another runner: err %v", err)
 	}
 	clientCert := cfg
 	clientCert.HostCert = clientKey + "-cert.pub"
-	if _, _, err := loadSSHKeys(clientCert); err == nil || !strings.Contains(err.Error(), "not an SSH host certificate") {
+	if _, _, _, err := loadSSHKeys(clientCert); err == nil || !strings.Contains(err.Error(), "not an SSH host certificate") {
 		t.Errorf("client certificate as host certificate: err %v", err)
 	}
 	otherKey := cfg
 	otherKey.HostKey = clientKey
-	if _, _, err := loadSSHKeys(otherKey); err == nil {
+	if _, _, _, err := loadSSHKeys(otherKey); err == nil {
 		t.Error("host certificate accepted for a different key")
 	}
 }

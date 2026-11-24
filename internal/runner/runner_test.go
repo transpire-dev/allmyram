@@ -27,10 +27,11 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"allmyram/internal/ca"
 	"allmyram/internal/crilog"
 	"allmyram/internal/job"
 	"allmyram/internal/sshsrv"
+	"allmyram/internal/trust"
+	"allmyram/internal/trust/trusttest"
 	"allmyram/internal/warden"
 )
 
@@ -81,7 +82,7 @@ func sshBridge(addr string) int {
 		return fail(err)
 	}
 	c, err := ssh.Dial("tcp", addr, &ssh.ClientConfig{
-		User:            ca.ClientPrincipal,
+		User:            trust.ClientPrincipal,
 		Auth:            []ssh.AuthMethod{ssh.PublicKeys(signer)},
 		HostKeyCallback: ssh.InsecureIgnoreHostKey(), // the bridge only ever talks to the test's own server
 		Timeout:         5 * time.Second,
@@ -779,20 +780,33 @@ type sshRig struct {
 func newSSHRig(t *testing.T) *sshRig {
 	t.Helper()
 	g := newTestRig(t)
-	caSigner, _, err := ca.NewCA()
+	agent := trusttest.StartAgent(t)
+	owner, err := trust.ConnectOwner(agent.Socket, agent.AddEd25519Owner(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { owner.Close() })
+	day, _, err := trust.NewDayKey(owner.Signer(), time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
 	hostSigner := newSigner(t)
-	hostCert, err := ca.SignHost(caSigner, hostSigner.PublicKey(), "runner-1", time.Now())
+	hostCert, err := day.SignHost(hostSigner.PublicKey(), "runner-1", time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
-	hostCertSigner, err := ssh.NewCertSigner(hostCert, hostSigner)
+	srv, err := sshsrv.NewServer(sshsrv.Config{
+		Name:        "runner-1",
+		Owner:       owner.Pub,
+		HostKey:     hostSigner,
+		HostCert:    hostCert,
+		Revocations: trust.NewRevocations(owner.Pub),
+		Store:       discardStore{},
+		Commands:    g.r.Commands(),
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := sshsrv.NewServer(caSigner.PublicKey(), hostCertSigner, g.r.Commands())
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -823,7 +837,11 @@ func newSSHRig(t *testing.T) *sshRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cert, err := ca.SignClient(caSigner, clientKey.PublicKey(), "test-client", time.Now())
+	approval, err := trust.SignApproval(owner.Signer(), clientKey.PublicKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := day.SignClient(clientKey.PublicKey(), approval, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -844,7 +862,7 @@ func newSSHRig(t *testing.T) *sshRig {
 		t.Fatal(err)
 	}
 	client, err := ssh.Dial("tcp", ln.Addr().String(), &ssh.ClientConfig{
-		User:            ca.ClientPrincipal,
+		User:            trust.ClientPrincipal,
 		Auth:            []ssh.AuthMethod{ssh.PublicKeys(certSigner)},
 		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
 		Timeout:         5 * time.Second,
@@ -855,6 +873,12 @@ func newSSHRig(t *testing.T) *sshRig {
 	t.Cleanup(func() { client.Close() })
 	return &sshRig{testRig: g, addr: ln.Addr().String(), client: client, keyPath: keyPath, certPath: certPath}
 }
+
+// discardStore is an sshsrv.Store that keeps nothing.
+type discardStore struct{}
+
+func (discardStore) SaveRevocations(*trust.Revocations) error { return nil }
+func (discardStore) SaveHostCert(*ssh.Certificate) error      { return nil }
 
 func newSigner(t *testing.T) ssh.Signer {
 	t.Helper()

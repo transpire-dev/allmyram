@@ -21,6 +21,7 @@ import (
 	"allmyram/internal/selfcheck"
 	"allmyram/internal/sshsrv"
 	"allmyram/internal/transport"
+	"allmyram/internal/trust"
 	"allmyram/internal/warden"
 )
 
@@ -46,7 +47,7 @@ func serveRunner(ctx context.Context, configPath string, proxyLog io.Writer) err
 	if err != nil {
 		return err
 	}
-	caKey, hostSigner, err := loadSSHKeys(cfg)
+	owner, hostKey, hostCert, err := loadSSHKeys(cfg)
 	if err != nil {
 		return err
 	}
@@ -98,7 +99,19 @@ func serveRunner(ctx context.Context, configPath string, proxyLog io.Writer) err
 		}, egressCheckInterval, egressRetryInterval)
 	}()
 
-	srv := sshsrv.NewServer(caKey, hostSigner, r.Commands())
+	srv, err := sshsrv.NewServer(sshsrv.Config{
+		Name:        cfg.Name,
+		Owner:       owner,
+		HostKey:     hostKey,
+		HostCert:    hostCert,
+		Revocations: trust.NewRevocations(owner),
+		Store:       discardStore{},
+		Commands:    r.Commands(),
+		Log:         slog.Default(),
+	})
+	if err != nil {
+		return err
+	}
 	if _, err := transport.Listen(ctx, cfg.TailcatKeyFile(), allowed, func(c net.Conn) { srv.ServeConn(ctx, c) }); err != nil {
 		return err
 	}
@@ -123,45 +136,52 @@ func lanGateway() (netip.Addr, error) {
 	return selfcheck.DefaultGateway(f)
 }
 
-// loadSSHKeys reads the CA's public key and the runner's host key and
-// certificate, and checks that the certificate names this runner.
-func loadSSHKeys(cfg runner.Config) (ssh.PublicKey, ssh.Signer, error) {
+// discardStore saves nothing: until the runner keeps trust state, received
+// revocations and host certificates last only until it restarts.
+type discardStore struct{}
+
+func (discardStore) SaveRevocations(*trust.Revocations) error { return nil }
+func (discardStore) SaveHostCert(*ssh.Certificate) error      { return nil }
+
+// loadSSHKeys reads the owner's public key (from the ca_public_key file),
+// the runner's host key and its certificate, and checks that the
+// certificate names this runner and certifies the host key.
+func loadSSHKeys(cfg runner.Config) (ssh.PublicKey, ssh.Signer, *ssh.Certificate, error) {
 	caText, err := os.ReadFile(cfg.CAPublicKey)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	caKey, _, _, _, err := ssh.ParseAuthorizedKey(caText)
 	if err != nil {
-		return nil, nil, fmt.Errorf("%s: %w", cfg.CAPublicKey, err)
+		return nil, nil, nil, fmt.Errorf("%s: %w", cfg.CAPublicKey, err)
 	}
 	keyPEM, err := os.ReadFile(cfg.HostKey)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	hostKey, err := ssh.ParsePrivateKey(keyPEM)
 	if err != nil {
-		return nil, nil, fmt.Errorf("%s: %w", cfg.HostKey, err)
+		return nil, nil, nil, fmt.Errorf("%s: %w", cfg.HostKey, err)
 	}
 	certText, err := os.ReadFile(cfg.HostCert)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	pub, _, _, _, err := ssh.ParseAuthorizedKey(certText)
 	if err != nil {
-		return nil, nil, fmt.Errorf("%s: %w", cfg.HostCert, err)
+		return nil, nil, nil, fmt.Errorf("%s: %w", cfg.HostCert, err)
 	}
 	cert, ok := pub.(*ssh.Certificate)
 	if !ok || cert.CertType != ssh.HostCert {
-		return nil, nil, fmt.Errorf("%s is not an SSH host certificate", cfg.HostCert)
+		return nil, nil, nil, fmt.Errorf("%s is not an SSH host certificate", cfg.HostCert)
 	}
 	if !slices.Contains(cert.ValidPrincipals, cfg.Name) {
-		return nil, nil, fmt.Errorf("%s certifies %v, not this runner's name %q", cfg.HostCert, cert.ValidPrincipals, cfg.Name)
+		return nil, nil, nil, fmt.Errorf("%s certifies %v, not this runner's name %q", cfg.HostCert, cert.ValidPrincipals, cfg.Name)
 	}
-	signer, err := ssh.NewCertSigner(cert, hostKey)
-	if err != nil {
-		return nil, nil, fmt.Errorf("%s does not certify %s: %w", cfg.HostCert, cfg.HostKey, err)
+	if _, err := ssh.NewCertSigner(cert, hostKey); err != nil {
+		return nil, nil, nil, fmt.Errorf("%s does not certify %s: %w", cfg.HostCert, cfg.HostKey, err)
 	}
-	return caKey, signer, nil
+	return caKey, hostKey, cert, nil
 }
 
 // parseNodeKeys parses "nodekey:<hex>" client keys.
