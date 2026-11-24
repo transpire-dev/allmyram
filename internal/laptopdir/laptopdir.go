@@ -217,6 +217,20 @@ func (d Dir) UpdateRevocations(f func(*trust.Revocations) error) error {
 	return h.Write(revs)
 }
 
+// RemoveRevocations deletes the saved revocations under their lock. A new
+// owner key needs this: it could not verify the old owner's revocations.
+func (d Dir) RemoveRevocations() error {
+	unlock, err := filelock.Lock(d.File(RevocationsLock))
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if err := os.Remove(d.File(RevocationsFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
 // RevocationsHandle holds the revocations lock, for a change that must keep
 // it across steps UpdateRevocations cannot wrap (a join holds it from Finish
 // until client.json names the runner).

@@ -8,6 +8,7 @@ import (
 	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
+	"errors"
 	"net"
 	"os"
 	"sync/atomic"
@@ -25,6 +26,9 @@ type Agent struct {
 
 	keyring agent.ExtendedAgent
 	signs   atomic.Int64
+	// refuseFrom, when positive, numbers the first signing request (counting
+	// from 1) that the agent refuses, along with every later one.
+	refuseFrom atomic.Int64
 }
 
 // StartAgent serves a new empty agent until the test ends.
@@ -121,13 +125,31 @@ func (a *Agent) Extension(t string, c []byte) ([]byte, error) {
 	return a.keyring.Extension(t, c)
 }
 
+// RefuseAfter lets the agent serve n more signing requests and refuses every
+// later one, as when the owner cancels Touch ID. Refused requests still count
+// in Signs.
+func (a *Agent) RefuseAfter(n int) { a.refuseFrom.Store(a.signs.Load() + int64(n) + 1) }
+
+// countSign counts a signing request and reports whether it is refused.
+func (a *Agent) countSign() error {
+	n := a.signs.Add(1)
+	if from := a.refuseFrom.Load(); from > 0 && n >= from {
+		return errors.New("trusttest: signing refused")
+	}
+	return nil
+}
+
 func (a *Agent) Sign(k ssh.PublicKey, data []byte) (*ssh.Signature, error) {
-	a.signs.Add(1)
+	if err := a.countSign(); err != nil {
+		return nil, err
+	}
 	return a.keyring.Sign(k, data)
 }
 
 func (a *Agent) SignWithFlags(k ssh.PublicKey, data []byte, f agent.SignatureFlags) (*ssh.Signature, error) {
-	a.signs.Add(1)
+	if err := a.countSign(); err != nil {
+		return nil, err
+	}
 	return a.keyring.SignWithFlags(k, data, f)
 }
 

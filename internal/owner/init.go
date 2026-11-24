@@ -149,7 +149,8 @@ func Init(ctx context.Context, opts InitOptions) (InitResult, error) {
 	}
 	slices.Sort(res.DroppedRunners)
 	if opts.NewOwner {
-		if err := removeRevocations(dir); err != nil {
+		// The old owner's revocations cannot be verified under the new one.
+		if err := dir.RemoveRevocations(); err != nil {
 			return InitResult{}, err
 		}
 	}
@@ -216,18 +217,4 @@ func newClientKey() (ssh.PublicKey, []byte, error) {
 		return nil, nil, err
 	}
 	return signer.PublicKey(), pem.EncodeToMemory(block), nil
-}
-
-// removeRevocations deletes the old owner's revocations, which the new owner
-// could not verify.
-func removeRevocations(dir laptopdir.Dir) error {
-	unlock, err := filelock.Lock(dir.File(laptopdir.RevocationsLock))
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	if err := os.Remove(dir.File(laptopdir.RevocationsFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	return nil
 }

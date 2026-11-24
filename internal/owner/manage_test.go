@@ -544,3 +544,38 @@ func TestRemove(t *testing.T) {
 		t.Errorf("removing a again = %v, want an error naming it", err)
 	}
 }
+
+func TestRotateKeepsOldKeyWhenRevocationRefused(t *testing.T) {
+	l, agent := newLaptop(t, 20*time.Hour)
+	old := activeKey(t, l)
+	agent.RefuseAfter(1) // the approval is signed; the revocation is refused
+	_, err := l.RotateClientKey(ctx)
+	var rerr *RotateRevokeError
+	if !errors.As(err, &rerr) {
+		t.Fatalf("RotateClientKey = %v, want a *RotateRevokeError", err)
+	}
+	if !bytes.Equal(rerr.OldKey.Marshal(), old.Marshal()) {
+		t.Error("the error does not carry the old key")
+	}
+	line := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(old)))
+	if !strings.Contains(err.Error(), "allmyram revoke '"+line+"'") || !strings.Contains(err.Error(), "the new key is in place") {
+		t.Errorf("error %q should say the new key is in place and give the revoke command with the old key's line", err)
+	}
+	if bytes.Equal(activeKey(t, l).Marshal(), old.Marshal()) {
+		t.Error("the old key is still active; the new one should be in place")
+	}
+	if laptopRevocations(t, l).Len() != 0 {
+		t.Error("a revocation was saved")
+	}
+
+	// The owner pastes the line into revoke.
+	agent.RefuseAfter(1 << 20)
+	pasted, _, _, _, err := ssh.ParseAuthorizedKey([]byte(line))
+	must(t, err)
+	if _, err := l.Revoke(ctx, pasted); err != nil {
+		t.Fatalf("Revoke(old key) = %v", err)
+	}
+	if !laptopRevocations(t, l).Has(old) {
+		t.Error("the old key is not revoked")
+	}
+}

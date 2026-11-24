@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/google/renameio/v2"
@@ -193,10 +194,25 @@ func (l *Laptop) RotateClientKey(ctx context.Context) (PushReport, error) {
 	}
 
 	if err := l.addRevocation(ctx, oldPub); err != nil {
-		return PushReport{}, fmt.Errorf("the laptop now uses the new client key %s, but the old key %s is not revoked: %w; revoke it with `allmyram revoke`", ssh.FingerprintSHA256(newPub), ssh.FingerprintSHA256(oldPub), err)
+		return PushReport{}, &RotateRevokeError{OldKey: oldPub, Err: err}
 	}
 	return l.push(ctx)
 }
+
+// RotateRevokeError is RotateClientKey failing to revoke the old key after
+// the laptop switched to the new one. The old key's file is gone, so the error
+// carries the key for a later Revoke.
+type RotateRevokeError struct {
+	OldKey ssh.PublicKey
+	Err    error
+}
+
+func (e *RotateRevokeError) Error() string {
+	line := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(e.OldKey)))
+	return fmt.Sprintf("could not revoke the old client key: %v; the new key is in place; revoke the old one with: allmyram revoke '%s'", e.Err, line)
+}
+
+func (e *RotateRevokeError) Unwrap() error { return e.Err }
 
 // switchClientKey certifies newPub with the current day key and replaces the
 // client key, its certificate and its approval, in that order. It holds the

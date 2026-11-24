@@ -314,3 +314,38 @@ func TestHostExpiries(t *testing.T) {
 		t.Fatalf("corrupt cache: HostExpiries = %v, %v; want an empty map", got, err)
 	}
 }
+
+func TestRemoveRevocations(t *testing.T) {
+	d, owner := newDir(t)
+	if err := d.RemoveRevocations(); err != nil {
+		t.Fatalf("with no file: %v", err)
+	}
+	r, err := trust.SignRevocation(owner, trusttest.Ed25519Signer(t).PublicKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.UpdateRevocations(func(s *trust.Revocations) error {
+		_, err := s.Merge([]trust.Revocation{r})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h, err := d.LockRevocations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	removed := make(chan error, 1)
+	go func() { removed <- d.RemoveRevocations() }()
+	select {
+	case err := <-removed:
+		t.Fatalf("RemoveRevocations finished (%v) while the lock was held", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	h.Unlock()
+	if err := <-removed; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(d.File(RevocationsFile)); !os.IsNotExist(err) {
+		t.Errorf("revocations file: %v; want it gone", err)
+	}
+}
