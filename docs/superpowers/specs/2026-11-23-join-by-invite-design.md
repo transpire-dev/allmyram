@@ -417,9 +417,16 @@ second way to mint certificates is a guardrail to get wrong.
    (making one first, with Touch ID, if none is valid). If the runner holds
    a pinned set under the same owner key with a version at least the
    laptop's, and that set does not include the laptop's client key, the
-   laptop re-signs a set with its key added at a higher version than the
-   runner's (a Touch ID prompt), so rejoining after a fresh `init` with the
-   same owner key does not leave the laptop locked out. It sends the
+   laptop asks a **separate, explicit question** before anything is signed:
+   "smaug does not trust this laptop's client key <fingerprint>; pin it?",
+   saying plainly if that key appears in the runner's record of keys it has
+   had unpinned (runners keep that record and send it in step 3, so
+   restoring an old laptop backup cannot quietly bring back a revoked key).
+   Only on a yes does it sign a new set (a Touch ID prompt) built from the
+   **runner's** verified current set plus this one key, at a higher version
+   than the runner's, so every other revocation the runner holds stays in
+   force. This keeps rejoining after a fresh `init` with the same owner key
+   from leaving the laptop locked out. It sends the
    certificate and the set. The runner's side validates every value it was
    sent (parses each key, rejects certificates where a plain key belongs,
    parses the tailnet IP), writes `owner.pub`, the pinned set (following
