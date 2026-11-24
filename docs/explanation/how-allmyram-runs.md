@@ -33,7 +33,7 @@ client can resume from after a disconnect.
 sequenceDiagram
     participant C as client
     participant R as runner
-    participant H as helper
+    participant H as warden
     participant K as containerd
     participant P as gVisor pod
     Note over C: snapshot, LFS check
@@ -48,7 +48,7 @@ sequenceDiagram
     R-->>C: attach: frames + offsets
 ```
 
-**The helper never takes a pod spec from the runner.** It receives a
+**The warden never takes a pod spec from the runner.** It receives a
 constrained job description and builds the spec itself: the `runsc` handler,
 the job's own cgroup, the egress network, no added capabilities, and one host
 mount. If the laptop sleeps, the client reattaches with its offsets, so nothing

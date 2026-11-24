@@ -1,14 +1,14 @@
 # containerd 1.7 (Debian) config for an allmyram runner host. Installed by
 # deploy/linux/install.sh as /etc/containerd/config.toml, with
-# @ALLMYRAM_HELPER_GID@ replaced by the allmyram-helper group's gid.
+# @ALLMYRAM_WARDEN_GID@ replaced by the allmyram-warden group's gid.
 version = 2
 
-# The allmyram-helper group may use containerd's socket. That is
-# root-equivalent, which is why only the helper's user is in it (and, on a
+# The allmyram-warden group may use containerd's socket. That is
+# root-equivalent, which is why only the warden's user is in it (and, on a
 # development host, the developer). The runner shares staging with the
-# helper through a different group, allmyram-stage.
+# warden through a different group, allmyram-stage.
 [grpc]
-  gid = @ALLMYRAM_HELPER_GID@
+  gid = @ALLMYRAM_WARDEN_GID@
 
 [plugins]
   [plugins."io.containerd.grpc.v1.cri"]

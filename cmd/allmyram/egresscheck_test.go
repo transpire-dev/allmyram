@@ -12,19 +12,19 @@ import (
 	"testing"
 	"time"
 
-	"allmyram/internal/helper"
 	"allmyram/internal/runner"
 	"allmyram/internal/selfcheck"
+	"allmyram/internal/warden"
 )
 
 type noBackend struct{}
 
-func (noBackend) Create(context.Context, helper.CreateRequest) (helper.CreateResponse, error) {
-	return helper.CreateResponse{}, errors.New("unused")
+func (noBackend) Create(context.Context, warden.CreateRequest) (warden.CreateResponse, error) {
+	return warden.CreateResponse{}, errors.New("unused")
 }
 func (noBackend) Stop(context.Context, string) error { return nil }
-func (noBackend) Status(context.Context, string) (helper.StatusResponse, error) {
-	return helper.StatusResponse{}, errors.New("unused")
+func (noBackend) Status(context.Context, string) (warden.StatusResponse, error) {
+	return warden.StatusResponse{}, errors.New("unused")
 }
 
 func TestRunnerRefusesSubmitUntilPassed(t *testing.T) {
@@ -70,7 +70,7 @@ func TestWatchEgressTracksEachCheck(t *testing.T) {
 	})
 	results := []func() (selfcheck.Report, error){
 		func() (selfcheck.Report, error) { return selfcheck.Report{Passed: true}, nil },
-		func() (selfcheck.Report, error) { return selfcheck.Report{}, errors.New("helper down") },
+		func() (selfcheck.Report, error) { return selfcheck.Report{}, errors.New("warden down") },
 		func() (selfcheck.Report, error) { return selfcheck.Report{Passed: false}, nil },
 		func() (selfcheck.Report, error) { return selfcheck.Report{Passed: true}, nil },
 	}
@@ -106,19 +106,19 @@ func TestWatchEgressTracksEachCheck(t *testing.T) {
 	}
 }
 
-// helperDownErr is the error a self-check returns when the helper's socket
+// wardenDownErr is the error a self-check returns when the warden's socket
 // is not there yet: a real dial failure, wrapped as selfcheck.Run wraps it.
-func helperDownErr(t *testing.T) error {
+func wardenDownErr(t *testing.T) error {
 	t.Helper()
-	_, err := helper.Client{Socket: filepath.Join(t.TempDir(), "absent.sock")}.Status(context.Background(), "r-0000000000000000")
+	_, err := warden.Client{Socket: filepath.Join(t.TempDir(), "absent.sock")}.Status(context.Background(), "r-0000000000000000")
 	if err == nil {
 		t.Fatal("status through a missing socket succeeded")
 	}
 	return fmt.Errorf("start the probe job: %w", err)
 }
 
-func TestRetryWhileHelperDownWaitsForTheHelper(t *testing.T) {
-	down := helperDownErr(t)
+func TestRetryWhileWardenDownWaitsForTheWarden(t *testing.T) {
+	down := wardenDownErr(t)
 	calls := 0
 	check := func(context.Context) (selfcheck.Report, error) {
 		calls++
@@ -127,42 +127,42 @@ func TestRetryWhileHelperDownWaitsForTheHelper(t *testing.T) {
 		}
 		return selfcheck.Report{Passed: true}, nil
 	}
-	rep, err := retryWhileHelperDown(context.Background(), check, time.Millisecond, time.Minute)
+	rep, err := retryWhileWardenDown(context.Background(), check, time.Millisecond, time.Minute)
 	if err != nil || !rep.Passed || calls != 3 {
 		t.Fatalf("got %+v, %v after %d calls; want a pass after 3", rep, err, calls)
 	}
 }
 
-func TestRetryWhileHelperDownGivesUpAfterTheLimit(t *testing.T) {
-	down := helperDownErr(t)
+func TestRetryWhileWardenDownGivesUpAfterTheLimit(t *testing.T) {
+	down := wardenDownErr(t)
 	calls := 0
 	check := func(context.Context) (selfcheck.Report, error) {
 		calls++
 		return selfcheck.Report{}, down
 	}
-	_, err := retryWhileHelperDown(context.Background(), check, time.Millisecond, 20*time.Millisecond)
+	_, err := retryWhileWardenDown(context.Background(), check, time.Millisecond, 20*time.Millisecond)
 	if !errors.Is(err, down) {
-		t.Fatalf("err %v, want the helper's dial error", err)
+		t.Fatalf("err %v, want the warden's dial error", err)
 	}
 	if calls < 2 {
 		t.Fatalf("%d calls; want retries before giving up", calls)
 	}
 }
 
-func TestRetryWhileHelperDownReturnsOtherErrorsAtOnce(t *testing.T) {
+func TestRetryWhileWardenDownReturnsOtherErrorsAtOnce(t *testing.T) {
 	other := errors.New("the probe job exited with code 1")
 	calls := 0
 	check := func(context.Context) (selfcheck.Report, error) {
 		calls++
 		return selfcheck.Report{}, other
 	}
-	if _, err := retryWhileHelperDown(context.Background(), check, time.Millisecond, time.Minute); !errors.Is(err, other) || calls != 1 {
+	if _, err := retryWhileWardenDown(context.Background(), check, time.Millisecond, time.Minute); !errors.Is(err, other) || calls != 1 {
 		t.Fatalf("err %v after %d calls; want the error after 1", err, calls)
 	}
 }
 
-func TestRetryWhileHelperDownStopsWithTheContext(t *testing.T) {
-	down := helperDownErr(t)
+func TestRetryWhileWardenDownStopsWithTheContext(t *testing.T) {
+	down := wardenDownErr(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	check := func(context.Context) (selfcheck.Report, error) {
 		cancel()
@@ -171,14 +171,14 @@ func TestRetryWhileHelperDownStopsWithTheContext(t *testing.T) {
 	done := make(chan error, 1)
 	// The limit leaves room for a second attempt an hour on, so only the
 	// context can end the wait in time.
-	go func() { _, err := retryWhileHelperDown(ctx, check, time.Hour, 2*time.Hour); done <- err }()
+	go func() { _, err := retryWhileWardenDown(ctx, check, time.Hour, 2*time.Hour); done <- err }()
 	select {
 	case err := <-done:
 		if !errors.Is(err, down) {
-			t.Fatalf("err %v, want the helper's dial error", err)
+			t.Fatalf("err %v, want the warden's dial error", err)
 		}
 	case <-time.After(5 * time.Second):
-		t.Fatal("retryWhileHelperDown kept waiting after its context ended")
+		t.Fatal("retryWhileWardenDown kept waiting after its context ended")
 	}
 }
 

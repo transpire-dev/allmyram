@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # Prepare a development host (smaug) so the invoking user can run the
-# helper's integration tests against the real containerd CRI. One-time; run
+# warden's integration tests against the real containerd CRI. One-time; run
 # as root:
 #
 #   sudo bash /home/gavin/allmyram-test/dev-host.sh
 #
 # Safe to run again. It does three things:
-#   1. creates group allmyram-helper and adds the invoking user to it;
+#   1. creates group allmyram-warden and adds the invoking user to it;
 #   2. sets containerd's [grpc] gid to that group, so the group can use
-#      containerd's socket (root-equivalent, as the helper's user is in
+#      containerd's socket (root-equivalent, as the warden's user is in
 #      production), and restarts containerd. The original config is kept as
 #      /etc/containerd/config.toml.before-allmyram-dev and the edit is always
 #      made from that copy. The edited config is checked with
@@ -20,13 +20,13 @@
 #
 # The new group applies to the user's next login (each new ssh session).
 # Undo: restore the .before-allmyram-dev config and restart containerd,
-# `gpasswd -d <user> allmyram-helper`, `groupdel allmyram-helper`,
+# `gpasswd -d <user> allmyram-warden`, `groupdel allmyram-warden`,
 # `rm -rf /var/lib/allmyram-dev`.
 set -euo pipefail
 
 [[ $EUID -eq 0 ]] || { echo "run with sudo" >&2; exit 1; }
 user="${SUDO_USER:?run via sudo}"
-group=allmyram-helper
+group=allmyram-warden
 config=/etc/containerd/config.toml
 root=/var/lib/allmyram-dev
 
@@ -51,7 +51,7 @@ awk -v gid="$gid" '
   { print }
   END {
     if (in_grpc && !done) { print "  gid = " gid; done = 1 }
-    if (!done) { print ""; print "# allmyram dev host: the allmyram-helper group may use the socket"; print "[grpc]"; print "  gid = " gid }
+    if (!done) { print ""; print "# allmyram dev host: the allmyram-warden group may use the socket"; print "[grpc]"; print "  gid = " gid }
   }
 ' "$config.before-allmyram-dev" > "$config.new"
 # containerd parses the new config before it replaces the running one.

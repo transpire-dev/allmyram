@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Install an allmyram runner on a Debian 13 host. This is the one step that
 # runs as root; afterwards nothing allmyram ships runs as root: the runner runs
-# as allmyram-runner and the helper (the only part that reaches containerd) as
-# allmyram-helper. See deploy/linux/README.md for the owner's steps around it.
+# as allmyram-runner and the warden (the only part that reaches containerd) as
+# allmyram-warden. See deploy/linux/README.md for the owner's steps around it.
 #
 #   sudo bash install.sh [flags]
 #
 # Run it from a directory holding this script's siblings from deploy/linux/,
-# the binaries from `just build-linux` (allmyram, allmyram-helper) and gVisor's
+# the binaries from `just build-linux` (allmyram, allmyram-warden) and gVisor's
 # release tarball (gvisor.tar.zstd, checked against the sha512 pinned below).
 # --bin-dir points elsewhere for the binaries and tarball.
 #
@@ -27,10 +27,10 @@
 #                         egress self-check proves jobs cannot reach it
 #   --registries FILE     the owner's registry allowlist, one host[:port] per
 #                         line (# comments allowed), kept as
-#                         /etc/allmyram/registries; without one the helper's
+#                         /etc/allmyram/registries; without one the warden's
 #                         defaults apply (delete that file and rerun to return
 #                         to them)
-#   --bin-dir DIR         where allmyram, allmyram-helper and gvisor.tar.zstd
+#   --bin-dir DIR         where allmyram, allmyram-warden and gvisor.tar.zstd
 #                         are (default: this script's directory)
 #
 # Without --ca-pub, --host-cert, --allowed and --tailnet-peer (given now or on
@@ -47,20 +47,20 @@
 # and reconciles them on start).
 #
 # What it changes: apt packages (containerd, containernetworking-plugins,
-# nftables, acl, zstd, git); users allmyram-helper and allmyram-runner, and
-# group allmyram-stage, which the two share (allmyram-helper, the helper's
+# nftables, acl, zstd, git); users allmyram-warden and allmyram-runner, and
+# group allmyram-stage, which the two share (allmyram-warden, the warden's
 # own group, is containerd's socket group and root-equivalent);
 # /etc/containerd/config.toml (first original kept as
 # config.toml.before-allmyram-install); /etc/cni/net.d/05-allmyram-egress.conflist;
-# /usr/local/bin/{allmyram,allmyram-helper,runsc,containerd-shim-runsc-v1,gvisor-bin/};
+# /usr/local/bin/{allmyram,allmyram-warden,runsc,containerd-shim-runsc-v1,gvisor-bin/};
 # /etc/allmyram; /var/lib/allmyram; four units in /etc/systemd/system.
-# /var/lib/allmyram/staging and /var/lib/allmyram/helper/workspaces must stay
-# on one mount, on the host and in the helper's namespace: the helper renames
+# /var/lib/allmyram/staging and /var/lib/allmyram/warden/workspaces must stay
+# on one mount, on the host and in the warden's namespace: the warden renames
 # workspaces between them.
 #
 # Undo:
-#   systemctl disable --now allmyram-runner allmyram-helper allmyram-egress
-#   rm /etc/systemd/system/allmyram{.slice,-runner.service,-helper.service,-egress.service}
+#   systemctl disable --now allmyram-runner allmyram-warden allmyram-egress
+#   rm /etc/systemd/system/allmyram{.slice,-runner.service,-warden.service,-egress.service}
 #   systemctl daemon-reload
 #   nft delete table inet allmyram_egress; nft delete table bridge allmyram_isolate
 #   ip link del allmyram-e0
@@ -68,8 +68,8 @@
 #   cp /etc/containerd/config.toml.before-allmyram-install /etc/containerd/config.toml
 #   systemctl restart containerd
 #   rm -r /etc/allmyram /var/lib/allmyram
-#   rm -r /usr/local/bin/{allmyram,allmyram-helper,runsc,containerd-shim-runsc-v1,gvisor-bin}
-#   userdel allmyram-runner; userdel allmyram-helper   (keep the group if a
+#   rm -r /usr/local/bin/{allmyram,allmyram-warden,runsc,containerd-shim-runsc-v1,gvisor-bin}
+#   userdel allmyram-runner; userdel allmyram-warden   (keep the group if a
 #   developer still uses it: deploy/linux/dev-host.sh); groupdel allmyram-stage
 set -euo pipefail
 
@@ -83,8 +83,8 @@ gvisor_sha512=a34261504066142b6c1cc4d1813bb2d092761675416e350edc98c4cc66469b63b6
 
 etc=/etc/allmyram
 lib=/var/lib/allmyram
-helper_socket=/run/allmyram-helper/helper.sock
-service_cgroup=/sys/fs/cgroup/allmyram.slice/allmyram-helper.service
+warden_socket=/run/allmyram-warden/warden.sock
+service_cgroup=/sys/fs/cgroup/allmyram.slice/allmyram-warden.service
 host_key=$etc/runner-host-key
 host_cert=$etc/runner-host-key-cert.pub
 
@@ -108,10 +108,10 @@ done
 [[ $EUID -eq 0 && -n ${SUDO_USER:-} ]] || die "run with sudo: sudo bash $0 [flags]"
 
 # Check every input before changing anything.
-for f in allmyram allmyram-helper gvisor.tar.zstd; do
+for f in allmyram allmyram-warden gvisor.tar.zstd; do
   [[ -f $bin_dir/$f ]] || die "$bin_dir/$f is missing (see --bin-dir)"
 done
-for f in allmyram.slice allmyram-egress.service allmyram-helper.service allmyram-runner.service \
+for f in allmyram.slice allmyram-egress.service allmyram-warden.service allmyram-runner.service \
          egress.nft 05-allmyram-egress.conflist containerd-cri-1.7.toml; do
   [[ -f $here/$f ]] || die "$here/$f is missing; copy all of deploy/linux/ beside this script"
 done
@@ -179,56 +179,75 @@ if [[ $(systemctl is-enabled nftables.service 2>/dev/null || true) == enabled ]]
   echo "warning: Debian's nftables.service is enabled; at boot it flushes every ruleset, allmyram's included" >&2
 fi
 
+# Hosts installed while the warden was called the helper. Stopping the runner
+# stops its jobs. usermod -l and groupmod -n keep the uid and gid, so file
+# owners, the log ACL and containerd's socket gid stay valid. Run records
+# keep their old log paths, so logs of runs that ended before this can no
+# longer be read.
+if getent passwd allmyram-helper >/dev/null; then
+  echo "== renaming allmyram-helper to allmyram-warden"
+  systemctl disable --quiet --now allmyram-runner allmyram-helper 2>/dev/null || true
+  usermod -l allmyram-warden -d "$lib/warden" allmyram-helper
+  if getent group allmyram-helper >/dev/null; then
+    groupmod -n allmyram-warden allmyram-helper
+  fi
+  if [[ -d $lib/helper ]]; then
+    mv "$lib/helper" "$lib/warden"
+  fi
+  rm -f /etc/systemd/system/allmyram-helper.service /usr/local/bin/allmyram-helper "$etc/helper.json"
+  systemctl daemon-reload
+fi
+
 echo "== users"
-getent group allmyram-helper >/dev/null || groupadd --system allmyram-helper
-getent passwd allmyram-helper >/dev/null ||
-  useradd --system -g allmyram-helper --home-dir "$lib/helper" --no-create-home --shell /usr/sbin/nologin allmyram-helper
+getent group allmyram-warden >/dev/null || groupadd --system allmyram-warden
+getent passwd allmyram-warden >/dev/null ||
+  useradd --system -g allmyram-warden --home-dir "$lib/warden" --no-create-home --shell /usr/sbin/nologin allmyram-warden
 getent group allmyram-runner >/dev/null || groupadd --system allmyram-runner
 getent passwd allmyram-runner >/dev/null ||
   useradd --system -g allmyram-runner --home-dir "$lib/runner" --no-create-home --shell /usr/sbin/nologin allmyram-runner
-# The runner and the helper share staging through allmyram-stage; each unit
-# adds it with SupplementaryGroups=. allmyram-helper is containerd's socket
+# The runner and the warden share staging through allmyram-stage; each unit
+# adds it with SupplementaryGroups=. allmyram-warden is containerd's socket
 # group, root-equivalent, so the runner must never be in it; an earlier
 # install's unit put it there, and this takes it out of the group file too.
 getent group allmyram-stage >/dev/null || groupadd --system allmyram-stage
-if [[ " $(id -nG allmyram-runner) " == *" allmyram-helper "* ]]; then
-  gpasswd -d allmyram-runner allmyram-helper
+if [[ " $(id -nG allmyram-runner) " == *" allmyram-warden "* ]]; then
+  gpasswd -d allmyram-runner allmyram-warden
 fi
-helper_gid=$(getent group allmyram-helper | cut -d: -f3)
+warden_gid=$(getent group allmyram-warden | cut -d: -f3)
 runner_uid=$(id -u allmyram-runner)
 runner_gid=$(id -g allmyram-runner)
-id allmyram-helper allmyram-runner
+id allmyram-warden allmyram-runner
 
 echo "== directories"
-# One directory per owner. staging and helper/workspaces must stay on one
-# mount, both on the host and inside the helper's namespace (hence its single
-# ReadWritePaths=/var/lib/allmyram): the helper moves a run's workspace
+# One directory per owner. staging and warden/workspaces must stay on one
+# mount, both on the host and inside the warden's namespace (hence its single
+# ReadWritePaths=/var/lib/allmyram): the warden moves a run's workspace
 # between them with rename(2), which fails with EXDEV across mounts.
 install -d -o root -g root -m 0755 "$lib" "$etc"
 install -d -o allmyram-runner -g allmyram-runner -m 0700 "$lib/runner" "$lib/runner/state" "$lib/runner/repos"
 install -d -o allmyram-runner -g allmyram-stage -m 2770 "$lib/staging"
-install -d -o allmyram-helper -g allmyram-helper -m 0755 "$lib/helper"
+install -d -o allmyram-warden -g allmyram-warden -m 0755 "$lib/warden"
 # 0711: the runner and containerd reach a run's directory by name, and nobody
-# but the helper needs to list which runs exist.
-install -d -o allmyram-helper -g allmyram-helper -m 0711 "$lib/helper/workspaces" "$lib/helper/logs"
+# but the warden needs to list which runs exist.
+install -d -o allmyram-warden -g allmyram-warden -m 0711 "$lib/warden/workspaces" "$lib/warden/logs"
 # An earlier install gave staging and the run workspaces the group
-# allmyram-helper. install -d resets staging itself; a run's directory in
-# staging or in helper/workspaces moves to allmyram-stage here (find -type d
+# allmyram-warden. install -d resets staging itself; a run's directory in
+# staging or in warden/workspaces moves to allmyram-stage here (find -type d
 # never matches a symlink, so nothing is followed).
 chgrp allmyram-stage "$lib/staging"
 chmod 2770 "$lib/staging"
-find "$lib/staging" "$lib/helper/workspaces" -mindepth 1 -maxdepth 1 -type d -group allmyram-helper \
+find "$lib/staging" "$lib/warden/workspaces" -mindepth 1 -maxdepth 1 -type d -group allmyram-warden \
   -exec chgrp allmyram-stage {} + -exec chmod g+s {} +
 # containerd writes the CRI logs as root; the default ACL keeps them readable
-# by the helper and the runner. On the root itself the runner only needs to
-# pass through: it opens a run's log by the path the helper reports and never
+# by the warden and the runner. On the root itself the runner only needs to
+# pass through: it opens a run's log by the path the warden reports and never
 # lists the root, so its entry there is x and the mask, recomputed by setfacl,
 # stays --x, matching the 0711 above.
 setfacl -m u:allmyram-runner:x \
-  -m d:u:allmyram-helper:rX -m d:u:allmyram-runner:rX "$lib/helper/logs"
+  -m d:u:allmyram-warden:rX -m d:u:allmyram-runner:rX "$lib/warden/logs"
 
 echo "== binaries"
-install -o root -g root -m 0755 "$bin_dir/allmyram" "$bin_dir/allmyram-helper" /usr/local/bin/
+install -o root -g root -m 0755 "$bin_dir/allmyram" "$bin_dir/allmyram-warden" /usr/local/bin/
 # Copied first, so the file checked is the file unpacked.
 cp "$bin_dir/gvisor.tar.zstd" "$tmp/gvisor.tar.zstd"
 echo "$gvisor_sha512  $tmp/gvisor.tar.zstd" | sha512sum -c --quiet - || die "gvisor.tar.zstd does not match the pinned sha512"
@@ -246,7 +265,7 @@ mv /usr/local/bin/gvisor-bin.new /usr/local/bin/gvisor-bin
 
 echo "== containerd"
 config=/etc/containerd/config.toml
-sed "s/@ALLMYRAM_HELPER_GID@/$helper_gid/" "$here/containerd-cri-1.7.toml" > "$config.new"
+sed "s/@ALLMYRAM_WARDEN_GID@/$warden_gid/" "$here/containerd-cri-1.7.toml" > "$config.new"
 containerd -c "$config.new" config dump >/dev/null || { rm -f "$config.new"; die "the rendered containerd config does not parse; $config is unchanged"; }
 if [[ -f $config ]] && cmp -s "$config" "$config.new"; then
   rm -f "$config.new"
@@ -285,24 +304,24 @@ if [[ -f $etc/registries ]]; then
   registries_line=",
   \"registries\": $(registries_list "$etc/registries")"
 fi
-# The helper's config is root-owned: its registry list is the owner's policy,
+# The warden's config is root-owned: its registry list is the owner's policy,
 # and nothing in it may come from the runner.
-cat > "$etc/helper.json.new" <<EOF
+cat > "$etc/warden.json.new" <<EOF
 {
-  "socket": "$helper_socket",
+  "socket": "$warden_socket",
   "cri_socket": "/run/containerd/containerd.sock",
   "cgroup_root": "$service_cgroup/jobs",
-  "self_cgroup": "$service_cgroup/helper",
+  "self_cgroup": "$service_cgroup/warden",
   "staging_root": "$lib/staging",
-  "workspace_root": "$lib/helper/workspaces",
-  "log_root": "$lib/helper/logs",
+  "workspace_root": "$lib/warden/workspaces",
+  "log_root": "$lib/warden/logs",
   "allowed_uid": $runner_uid,
   "runner_uid": $runner_uid,
   "runner_gid": $runner_gid$registries_line
 }
 EOF
-chmod 0644 "$etc/helper.json.new"
-mv -f "$etc/helper.json.new" "$etc/helper.json"
+chmod 0644 "$etc/warden.json.new"
+mv -f "$etc/warden.json.new" "$etc/warden.json"
 
 # Runner identity. The host key is readable only by allmyram-runner.
 if [[ -n $key_in ]]; then
@@ -345,8 +364,8 @@ if [[ $runner_ready == yes ]]; then
   "state_dir": "$lib/runner/state",
   "repo_dir": "$lib/runner/repos",
   "staging_root": "$lib/staging",
-  "workspace_root": "$lib/helper/workspaces",
-  "helper_socket": "$helper_socket",
+  "workspace_root": "$lib/warden/workspaces",
+  "warden_socket": "$warden_socket",
   "egress_check_tailnet_peer": "$(cat "$etc/tailnet-peer")",
   "allowed": [$allowed_json],
   "ca_public_key": "$etc/ca.pub",
@@ -361,9 +380,9 @@ fi
 
 echo "== services"
 install -o root -g root -m 0644 "$here/allmyram.slice" "$here/allmyram-egress.service" \
-  "$here/allmyram-helper.service" "$here/allmyram-runner.service" /etc/systemd/system/
+  "$here/allmyram-warden.service" "$here/allmyram-runner.service" /etc/systemd/system/
 systemctl daemon-reload
-units=(allmyram-egress allmyram-helper)
+units=(allmyram-egress allmyram-warden)
 if [[ $runner_ready == yes ]]; then
   units+=(allmyram-runner)
 else
@@ -371,7 +390,7 @@ else
 fi
 systemctl enable --quiet "${units[@]}"
 # One transaction, so each unit restarts once, in dependency order: egress,
-# then the helper (Type=notify: started once its socket takes connections),
+# then the warden (Type=notify: started once its socket takes connections),
 # then the runner.
 if ! systemctl restart "${units[@]}"; then
   for u in "${units[@]}"; do
@@ -429,23 +448,23 @@ fi
 
 echo
 echo "== status"
-for u in allmyram-egress allmyram-helper allmyram-runner; do
+for u in allmyram-egress allmyram-warden allmyram-runner; do
   printf '%-16s %s\n' "$u" "$(systemctl is-active "$u" || true)"
 done
-# The runner in allmyram-helper (containerd's socket group) would hold root
+# The runner in allmyram-warden (containerd's socket group) would hold root
 # through containerd. Checked in the group file and in the running process.
 runner_pid=$(systemctl show -p MainPID --value allmyram-runner)
-in_helper_group() {
-  [[ " $(id -nG allmyram-runner) " == *" allmyram-helper "* ]] && return 0
+in_warden_group() {
+  [[ " $(id -nG allmyram-runner) " == *" allmyram-warden "* ]] && return 0
   [[ $runner_pid =~ ^[1-9][0-9]*$ ]] &&
-    awk -v g="$helper_gid" '/^Groups:/ { for (i = 2; i <= NF; i++) if ($i == g) found = 1 } END { exit !found }' "/proc/$runner_pid/status"
+    awk -v g="$warden_gid" '/^Groups:/ { for (i = 2; i <= NF; i++) if ($i == g) found = 1 } END { exit !found }' "/proc/$runner_pid/status"
 }
-if in_helper_group; then
-  die "allmyram-runner is in group allmyram-helper, containerd's socket group, which is root-equivalent; remove it (gpasswd -d allmyram-runner allmyram-helper, and any SupplementaryGroups= naming it) and rerun"
+if in_warden_group; then
+  die "allmyram-runner is in group allmyram-warden, containerd's socket group, which is root-equivalent; remove it (gpasswd -d allmyram-runner allmyram-warden, and any SupplementaryGroups= naming it) and rerun"
 fi
-other_members=$(getent group allmyram-helper | cut -d: -f4)
+other_members=$(getent group allmyram-warden | cut -d: -f4)
 if [[ -n $other_members ]]; then
-  echo "note: group allmyram-helper (containerd's socket, root-equivalent) also has: $other_members" >&2
+  echo "note: group allmyram-warden (containerd's socket, root-equivalent) also has: $other_members" >&2
 fi
 ps -eo user:20,comm | grep allmyram || true
 echo "egress self-check: $self_check"

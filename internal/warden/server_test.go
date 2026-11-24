@@ -1,6 +1,6 @@
 //go:build linux
 
-package helper
+package warden
 
 import (
 	"bytes"
@@ -85,7 +85,7 @@ func testConfig(t *testing.T) (ServerConfig, *logBuffer) {
 	dir := t.TempDir()
 	logs := &logBuffer{}
 	cfg := ServerConfig{
-		Socket:        filepath.Join(dir, "helper.sock"),
+		Socket:        filepath.Join(dir, "warden.sock"),
 		CRISocket:     filepath.Join(dir, "no-such-containerd.sock"),
 		CgroupRoot:    filepath.Join(dir, "cgroup"),
 		StagingRoot:   filepath.Join(dir, "staging"),
@@ -131,7 +131,7 @@ func runServer(t *testing.T, cfg ServerConfig, serve func(context.Context) error
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("helper socket never appeared")
+			t.Fatal("warden socket never appeared")
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
@@ -305,7 +305,7 @@ func TestRegistryAllowlist(t *testing.T) {
 
 func TestEnterLeafCgroup(t *testing.T) {
 	service := t.TempDir()
-	self := filepath.Join(service, "helper")
+	self := filepath.Join(service, "warden")
 	jobs := filepath.Join(service, "jobs")
 	if err := enterLeafCgroup(self, jobs, 4242); err != nil {
 		t.Fatal(err)
@@ -385,7 +385,7 @@ func TestValidateConfig(t *testing.T) {
 		{"registry with a path", func(c *ServerConfig) { c.Registries = []string{"ghcr.io/owner"} }, "registries entry"},
 		{"self cgroup not a sibling", func(c *ServerConfig) {
 			c.CgroupRoot = "/sys/fs/cgroup/a/jobs"
-			c.SelfCgroup = "/sys/fs/cgroup/b/helper"
+			c.SelfCgroup = "/sys/fs/cgroup/b/warden"
 		}, "siblings"},
 		{"self cgroup is the root", func(c *ServerConfig) {
 			c.CgroupRoot = "/sys/fs/cgroup/a/jobs"
@@ -393,7 +393,7 @@ func TestValidateConfig(t *testing.T) {
 		}, "siblings"},
 		{"self cgroup inside the root", func(c *ServerConfig) {
 			c.CgroupRoot = "/sys/fs/cgroup/a/jobs"
-			c.SelfCgroup = "/sys/fs/cgroup/a/jobs/helper"
+			c.SelfCgroup = "/sys/fs/cgroup/a/jobs/warden"
 		}, "siblings"},
 	}
 	for _, c := range cases {
@@ -404,7 +404,7 @@ func TestValidateConfig(t *testing.T) {
 		}
 	}
 	sib := base
-	sib.CgroupRoot, sib.SelfCgroup = "/sys/fs/cgroup/a/jobs", "/sys/fs/cgroup/a/helper"
+	sib.CgroupRoot, sib.SelfCgroup = "/sys/fs/cgroup/a/jobs", "/sys/fs/cgroup/a/warden"
 	if err := validateConfig(sib); err != nil {
 		t.Errorf("sibling self cgroup refused: %v", err)
 	}
@@ -798,7 +798,7 @@ func TestStatusWithoutMemoryPeak(t *testing.T) {
 	}
 }
 
-// A Create the helper refuses for a reason the client can act on carries
+// A Create the warden refuses for a reason the client can act on carries
 // that reason in Detail, with host paths taken out; one that fails for the
 // host's own reasons carries none.
 func TestCreateFailureDetail(t *testing.T) {
@@ -858,7 +858,7 @@ func TestPullFailureDetail(t *testing.T) {
 
 func TestStartFailureDetail(t *testing.T) {
 	for _, raw := range []string{
-		"rpc error: code = Unknown desc = failed to create containerd task: OCI runtime create failed: chdir /var/lib/allmyram/helper/workspaces/r-1/src: no such file or directory",
+		"rpc error: code = Unknown desc = failed to create containerd task: OCI runtime create failed: chdir /var/lib/allmyram/warden/workspaces/r-1/src: no such file or directory",
 		"failed to setup network for sandbox: plugin type=\"bridge\" failed (add): [/run/netns/cni-1 x]",
 		"runsc: open {/proc/self/fd/7 y}: permission denied",
 	} {

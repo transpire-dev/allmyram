@@ -14,10 +14,10 @@ import (
 	"testing"
 	"time"
 
-	"allmyram/internal/helper"
+	"allmyram/internal/warden"
 )
 
-var errHelperDown = errors.New("helper: dial unix /run/allmyram/helper.sock: connection refused")
+var errWardenDown = errors.New("warden: dial unix /run/allmyram/warden.sock: connection refused")
 
 // skipIfRoot skips tests that cause a failure by removing permissions: root
 // ignores them.
@@ -58,7 +58,7 @@ func TestFailedStartIsRecordedWhileItsStopIsRetried(t *testing.T) {
 	g.r.stopWait = 100 * time.Millisecond
 	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
 	g.backend.createErr = errors.New("boom")
-	g.backend.stopErr = errHelperDown
+	g.backend.stopErr = errWardenDown
 	id, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
 	if err == nil || !strings.HasPrefix(err.Error(), "failed to start") {
 		t.Fatalf("err %v", err)
@@ -107,7 +107,7 @@ func TestCancelDuringCreate(t *testing.T) {
 	if rec := g.record(id); rec.State != Stopped || rec.Reason != "Cancelled" {
 		t.Errorf("record %+v, want Stopped/Cancelled", rec)
 	}
-	// The helper needs the Create call abandoned before it is told to Stop.
+	// The warden needs the Create call abandoned before it is told to Stop.
 	events := g.backend.eventLog()
 	created, stopped := slices.Index(events, "create-returned"), slices.Index(events, "stop")
 	if created < 0 || stopped < 0 || created > stopped {
@@ -124,7 +124,7 @@ func TestCancelWhoseStopFails(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	g.backend.setStopErr(errHelperDown)
+	g.backend.setStopErr(errWardenDown)
 	err = g.r.Cancel(context.Background(), id)
 	if err == nil || !strings.Contains(err.Error(), "not stopped yet") || strings.Contains(err.Error(), "/run/") {
 		t.Fatalf("Cancel err %v, want a short not-stopped-yet message", err)
@@ -144,7 +144,7 @@ func TestRecordFailureAfterCreateStillStops(t *testing.T) {
 	g.r.stopWait = 100 * time.Millisecond
 	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
 	runs := filepath.Join(g.cfg.StateDir, "runs")
-	g.backend.onCreate = func(helper.CreateRequest) {
+	g.backend.onCreate = func(warden.CreateRequest) {
 		if err := os.Chmod(runs, 0o555); err != nil { // record writes now fail
 			t.Error(err)
 		}
@@ -201,7 +201,7 @@ func TestCloseDuringCreateStillStops(t *testing.T) {
 
 func tornDown(rec Record) bool { return finished(rec) && !rec.TeardownPending }
 
-// useWorkspaceRoot makes the rig's helper move workspaces into a workspace
+// useWorkspaceRoot makes the rig's warden move workspaces into a workspace
 // root of its own, as the real one does.
 func (g *testRig) useWorkspaceRoot() string {
 	g.t.Helper()
@@ -231,7 +231,7 @@ func otherGroup(t *testing.T, gid uint32) int {
 }
 
 // A job runs as the runner's user, so it owns its /workspace and can take
-// away the group write the helper needs to move it back to staging. Its
+// away the group write the warden needs to move it back to staging. Its
 // exit must still reach the client, and the run must still be torn down.
 func TestJobThatChangesItsWorkspaceStillEnds(t *testing.T) {
 	for name, spoil := range map[string]func(t *testing.T, ws string){
@@ -267,7 +267,7 @@ func TestJobThatChangesItsWorkspaceStillEnds(t *testing.T) {
 				t.Fatal(err)
 			}
 			spoil(t, filepath.Join(wsRoot, id))
-			s.backend.setStatus(id, helper.StatusResponse{State: helper.StateExited, ExitCode: 3, Reason: "Error"})
+			s.backend.setStatus(id, warden.StatusResponse{State: warden.StateExited, ExitCode: 3, Reason: "Error"})
 			if rec := s.waitFor(id, tornDown); rec.State != Exited || rec.ExitCode != 3 {
 				t.Errorf("record %+v, want Exited 3", rec)
 			}
@@ -314,7 +314,7 @@ func TestReadOnlyWorkspaceIsRemoved(t *testing.T) {
 		t.Fatal(err)
 	}
 	readOnlyTree(t, filepath.Join(wsRoot, id))
-	g.backend.setStatus(id, helper.StatusResponse{State: helper.StateExited, ExitCode: 0, Reason: "Completed"})
+	g.backend.setStatus(id, warden.StatusResponse{State: warden.StateExited, ExitCode: 0, Reason: "Completed"})
 	if rec := g.waitFor(id, tornDown); rec.State != Exited || rec.ExitCode != 0 {
 		t.Errorf("record %+v", rec)
 	}
@@ -335,7 +335,7 @@ func TestReconcileEndsRunsWhoseJobsChangedTheirWorkspace(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// The running run's workspace is in the helper's root, chmodded by its
+	// The running run's workspace is in the warden's root, chmodded by its
 	// job; the ended run left a read-only tree in staging.
 	ws := filepath.Join(wsRoot, running.RunID)
 	if err := os.Mkdir(ws, 0o755); err != nil {
@@ -359,7 +359,7 @@ func TestReconcileEndsRunsWhoseJobsChangedTheirWorkspace(t *testing.T) {
 }
 
 // The client is told how a run ended as soon as the runner knows, even
-// while the helper keeps refusing to tear the sandbox down; the runner
+// while the warden keeps refusing to tear the sandbox down; the runner
 // keeps trying and keeps saying so.
 func TestExitIsRecordedWhileTeardownFails(t *testing.T) {
 	g := newTestRig(t)
@@ -369,8 +369,8 @@ func TestExitIsRecordedWhileTeardownFails(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	g.backend.setStopErr(errHelperDown)
-	g.backend.setStatus(id, helper.StatusResponse{State: helper.StateExited, ExitCode: 3, Reason: "Error"})
+	g.backend.setStopErr(errWardenDown)
+	g.backend.setStatus(id, warden.StatusResponse{State: warden.StateExited, ExitCode: 3, Reason: "Error"})
 	rec := g.waitFor(id, finished)
 	if rec.State != Exited || rec.ExitCode != 3 || !rec.TeardownPending {
 		t.Fatalf("record %+v, want Exited 3 with its teardown pending", rec)
@@ -403,7 +403,7 @@ func TestReconcileCarriesOnWhenStopFails(t *testing.T) {
 	if err := g.r.store.Put(rec); err != nil {
 		t.Fatal(err)
 	}
-	g.backend.setStopErr(errHelperDown)
+	g.backend.setStopErr(errWardenDown)
 	if err := g.r.Reconcile(context.Background()); err != nil {
 		t.Fatalf("Reconcile refused to start over a run it could not stop: %v", err)
 	}
@@ -495,7 +495,7 @@ func TestCloseWhenStopFails(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	g.backend.setStopErr(errHelperDown)
+	g.backend.setStopErr(errWardenDown)
 	done := make(chan struct{})
 	go func() { g.r.Close(); close(done) }()
 	select {
@@ -522,7 +522,7 @@ func TestReconcileStopsLeftoverProbe(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(g.cfg.StagingRoot, probe), 0o770); err != nil {
 		t.Fatal(err)
 	}
-	g.backend.setStopErr(errHelperDown)
+	g.backend.setStopErr(errWardenDown)
 	if err := g.r.Reconcile(context.Background()); err != nil {
 		t.Fatalf("Reconcile: %v", err)
 	}
@@ -571,7 +571,7 @@ func TestProbeTracking(t *testing.T) {
 	}
 }
 
-// A helper that never answers Stop must not hold up the runner's start, and
+// A warden that never answers Stop must not hold up the runner's start, and
 // the log must say what happened.
 func TestReconcileStopHasADeadline(t *testing.T) {
 	g := newTestRig(t)
@@ -613,7 +613,7 @@ func TestExitIsRecordedBeforeTheStop(t *testing.T) {
 	g.backend.mu.Lock()
 	g.backend.hangStop = true
 	g.backend.mu.Unlock()
-	g.backend.setStatus(id, helper.StatusResponse{State: helper.StateExited, ExitCode: 4, Reason: "Error"})
+	g.backend.setStatus(id, warden.StatusResponse{State: warden.StateExited, ExitCode: 4, Reason: "Error"})
 	rec := g.waitFor(id, finished) // within 2s, while Stop hangs for a minute
 	if rec.ExitCode != 4 || !rec.TeardownPending {
 		t.Errorf("record %+v, want exit 4 with the teardown pending", rec)
@@ -651,7 +651,7 @@ func TestShutdownMakesOneStopAttempt(t *testing.T) {
 		}
 	}
 	g.backend.mu.Lock()
-	g.backend.stopErr = errHelperDown
+	g.backend.stopErr = errWardenDown
 	g.backend.stopDelay = 20 * time.Millisecond // the poll ticker is ready when it fails
 	g.backend.mu.Unlock()
 	g.r.Close()
@@ -790,7 +790,7 @@ func TestAttachReadsOutputWrittenAfterTheOutcome(t *testing.T) {
 	if err := os.WriteFile(logPath, []byte(criLine("stdout", "F", "early")), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	s.backend.setStatus(id, helper.StatusResponse{State: helper.StateRunning, LogPath: logPath})
+	s.backend.setStatus(id, warden.StatusResponse{State: warden.StateRunning, LogPath: logPath})
 	s.backend.mu.Lock()
 	s.backend.stopDelay = 800 * time.Millisecond
 	s.backend.mu.Unlock()
@@ -828,8 +828,8 @@ func TestAttachSaysOutputMayBeIncompleteWhileTeardownFails(t *testing.T) {
 	if err := os.WriteFile(logPath, []byte(criLine("stdout", "F", "early")), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	s.backend.setStatus(id, helper.StatusResponse{State: helper.StateRunning, LogPath: logPath})
-	s.backend.setStopErr(errHelperDown)
+	s.backend.setStatus(id, warden.StatusResponse{State: warden.StateRunning, LogPath: logPath})
+	s.backend.setStopErr(errWardenDown)
 	select {
 	case got := <-s.attachInBackground(id):
 		if !strings.Contains(got, `"output_may_be_incomplete":true`) || !strings.Contains(got, b64("early\n")) {
@@ -854,8 +854,8 @@ func TestAttachOfAnExitedRunDoesNotWaitOnTeardown(t *testing.T) {
 	if err := os.WriteFile(logPath, []byte(criLine("stdout", "F", "done")), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	s.backend.setStopErr(errHelperDown)
-	s.backend.setStatus(id, helper.StatusResponse{State: helper.StateExited, ExitCode: 0, Reason: "Completed", LogPath: logPath})
+	s.backend.setStopErr(errWardenDown)
+	s.backend.setStatus(id, warden.StatusResponse{State: warden.StateExited, ExitCode: 0, Reason: "Completed", LogPath: logPath})
 	select {
 	case got := <-s.attachInBackground(id):
 		if !strings.Contains(got, b64("done\n")) || strings.Contains(got, "output_may_be_incomplete") {
@@ -880,10 +880,10 @@ func TestShutdownMakesNoAttemptAfterOneInFlight(t *testing.T) {
 		t.Fatal(err)
 	}
 	g.backend.mu.Lock()
-	g.backend.stopErr = errHelperDown
+	g.backend.stopErr = errWardenDown
 	g.backend.stopDelay = 300 * time.Millisecond
 	g.backend.mu.Unlock()
-	g.backend.setStatus(id, helper.StatusResponse{State: helper.StateExited, ExitCode: 0, Reason: "Completed"})
+	g.backend.setStatus(id, warden.StatusResponse{State: warden.StateExited, ExitCode: 0, Reason: "Completed"})
 	g.waitStops(2) // retrying; the second attempt is under way for 300ms
 	before := len(g.backend.stopped())
 	g.r.Close()

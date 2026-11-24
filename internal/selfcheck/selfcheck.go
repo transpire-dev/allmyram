@@ -22,21 +22,21 @@ import (
 	"time"
 
 	"allmyram/internal/crilog"
-	"allmyram/internal/helper"
 	"allmyram/internal/job"
+	"allmyram/internal/warden"
 )
 
-// Backend is what the check needs of the helper; runner.Backend is the same
+// Backend is what the check needs of the warden; runner.Backend is the same
 // interface.
 type Backend interface {
-	Create(ctx context.Context, r helper.CreateRequest) (helper.CreateResponse, error)
+	Create(ctx context.Context, r warden.CreateRequest) (warden.CreateResponse, error)
 	Stop(ctx context.Context, runID string) error
-	Status(ctx context.Context, runID string) (helper.StatusResponse, error)
+	Status(ctx context.Context, runID string) (warden.StatusResponse, error)
 }
 
 // ProbeTracker remembers probe jobs whose sandbox may exist, so that a
 // runner killed mid-check stops them at its next start; runner.Runner is
-// one. The helper has no way to list sandboxes, so a probe it was never
+// one. The warden has no way to list sandboxes, so a probe it was never
 // told to stop would run on.
 type ProbeTracker interface {
 	// TrackProbe is called before the probe's Create.
@@ -107,7 +107,7 @@ func run(ctx context.Context, pollInterval time.Duration, b Backend, probes Prob
 
 	runID := job.NewRunID()
 	staged := filepath.Join(stagingRoot, runID)
-	// The same modes the runner gives a real run's workspace: the helper, in
+	// The same modes the runner gives a real run's workspace: the warden, in
 	// this directory's group, renames it into its workspace root.
 	if err := os.Mkdir(staged, 0o770); err != nil {
 		return Report{}, fmt.Errorf("stage the probe's workspace: %w", err)
@@ -133,9 +133,9 @@ func run(ctx context.Context, pollInterval time.Duration, b Backend, probes Prob
 	if err := probes.TrackProbe(runID); err != nil {
 		return Report{}, fmt.Errorf("record the probe job before starting it: %w", err)
 	}
-	// createUnreachable is set when Create could not reach the helper at
+	// createUnreachable is set when Create could not reach the warden at
 	// all; createAbandoned when the check gave up on a Create in flight,
-	// which the helper may still carry out after the Stop below.
+	// which the warden may still carry out after the Stop below.
 	var createUnreachable, createAbandoned bool
 	// Stop must work even when ctx has ended, so it gets its own context.
 	defer func() {
@@ -144,10 +144,10 @@ func run(ctx context.Context, pollInterval time.Duration, b Backend, probes Prob
 		// A probe left running is a sandbox the runner doesn't track, so a
 		// failed Stop fails the check as well as being logged.
 		serr := b.Stop(sctx, runID)
-		// Create never reached the helper, so there is no probe to stop,
+		// Create never reached the warden, so there is no probe to stop,
 		// and the Create failure already says why. If Create did reach it,
-		// an unreachable helper may have left the probe running.
-		if serr != nil && !(createUnreachable && helper.Unreachable(serr)) {
+		// an unreachable warden may have left the probe running.
+		if serr != nil && !(createUnreachable && warden.Unreachable(serr)) {
 			// It stays tracked, for the runner's next start to stop.
 			slog.Error("stop the probe job", "run_id", runID, "err", serr)
 			err = errors.Join(err, fmt.Errorf("stop the probe job %s: %w", runID, serr))
@@ -161,9 +161,9 @@ func run(ctx context.Context, pollInterval time.Duration, b Backend, probes Prob
 			slog.Error("forget the stopped probe job", "run_id", runID, "err", uerr)
 		}
 	}()
-	created, err := b.Create(ctx, helper.CreateRequest{RunID: runID, Job: j})
+	created, err := b.Create(ctx, warden.CreateRequest{RunID: runID, Job: j})
 	if err != nil {
-		createUnreachable = helper.Unreachable(err)
+		createUnreachable = warden.Unreachable(err)
 		createAbandoned = !createUnreachable && ctx.Err() != nil
 		return Report{}, fmt.Errorf("start the probe job: %w", err)
 	}
@@ -172,7 +172,7 @@ func run(ctx context.Context, pollInterval time.Duration, b Backend, probes Prob
 		return Report{}, err
 	}
 	if st.LogPath == "" {
-		return Report{}, errors.New("the helper reported no log for the probe job")
+		return Report{}, errors.New("the warden reported no log for the probe job")
 	}
 	var stdout, stderr bytes.Buffer
 	err = crilog.ReadFrames(ctx, st.LogPath, nil, func() bool { return false }, func(f crilog.Frame) error {
@@ -194,16 +194,16 @@ func run(ctx context.Context, pollInterval time.Duration, b Backend, probes Prob
 	return rep, nil
 }
 
-func waitForExit(ctx context.Context, b Backend, runID string, pollInterval time.Duration) (helper.StatusResponse, error) {
+func waitForExit(ctx context.Context, b Backend, runID string, pollInterval time.Duration) (warden.StatusResponse, error) {
 	for {
 		st, err := b.Status(ctx, runID)
 		if err != nil {
 			return st, fmt.Errorf("probe job status: %w", err)
 		}
 		switch st.State {
-		case helper.StateExited:
+		case warden.StateExited:
 			return st, nil
-		case helper.StateRunning:
+		case warden.StateRunning:
 		default:
 			return st, fmt.Errorf("the probe job is %s, not running", st.State)
 		}

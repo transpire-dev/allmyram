@@ -27,11 +27,11 @@ import (
 
 	"allmyram/internal/ca"
 	"allmyram/internal/crilog"
-	"allmyram/internal/helper"
 	"allmyram/internal/job"
 	"allmyram/internal/runner"
 	"allmyram/internal/sshsrv"
 	"allmyram/internal/transport"
+	"allmyram/internal/warden"
 )
 
 // runnerLogs collects the in-process runners' log lines, keeping them out of
@@ -72,26 +72,26 @@ func (b *lockedBuffer) String() string {
 	return b.buf.String()
 }
 
-// fakeBackend stands in for the helper. Every run reports the same status,
+// fakeBackend stands in for the warden. Every run reports the same status,
 // which the test sets; nothing is created for real.
 type fakeBackend struct {
 	mu        sync.Mutex
-	status    helper.StatusResponse
+	status    warden.StatusResponse
 	creates   []string
 	createErr error
-	// createDetail is the client-safe reason the helper gives with createErr.
+	// createDetail is the client-safe reason the warden gives with createErr.
 	createDetail string
 	stopErr      error
 }
 
-func (f *fakeBackend) Create(ctx context.Context, r helper.CreateRequest) (helper.CreateResponse, error) {
+func (f *fakeBackend) Create(ctx context.Context, r warden.CreateRequest) (warden.CreateResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.creates = append(f.creates, r.RunID)
 	if f.createErr != nil {
-		return helper.CreateResponse{Error: f.createErr.Error(), Detail: f.createDetail}, f.createErr
+		return warden.CreateResponse{Error: f.createErr.Error(), Detail: f.createDetail}, f.createErr
 	}
-	return helper.CreateResponse{PodIP: "10.78.0.10"}, nil
+	return warden.CreateResponse{PodIP: "10.78.0.10"}, nil
 }
 
 func (f *fakeBackend) Stop(ctx context.Context, runID string) error {
@@ -100,13 +100,13 @@ func (f *fakeBackend) Stop(ctx context.Context, runID string) error {
 	return f.stopErr
 }
 
-func (f *fakeBackend) Status(ctx context.Context, runID string) (helper.StatusResponse, error) {
+func (f *fakeBackend) Status(ctx context.Context, runID string) (warden.StatusResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.status, nil
 }
 
-func (f *fakeBackend) setStatus(st helper.StatusResponse) {
+func (f *fakeBackend) setStatus(st warden.StatusResponse) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.status = st
@@ -399,7 +399,7 @@ func (g *rig) appendLog(lines ...string) {
 }
 
 func (g *rig) running() {
-	g.backend.setStatus(helper.StatusResponse{State: helper.StateRunning, LogPath: g.logPath})
+	g.backend.setStatus(warden.StatusResponse{State: warden.StateRunning, LogPath: g.logPath})
 }
 
 func (g *rig) exited(code int) {
@@ -407,7 +407,7 @@ func (g *rig) exited(code int) {
 	if code != 0 {
 		reason = "Error"
 	}
-	g.backend.setStatus(helper.StatusResponse{State: helper.StateExited, ExitCode: code, Reason: reason, LogPath: g.logPath})
+	g.backend.setStatus(warden.StatusResponse{State: warden.StateExited, ExitCode: code, Reason: reason, LogPath: g.logPath})
 }
 
 // waitDials waits until the client has dialled n times.
@@ -1308,12 +1308,12 @@ func TestEndingsWithoutAJobStatus(t *testing.T) {
 		setup func(g *rig)
 		want  string
 	}{
-		"start failed": {func(g *rig) { g.backend.createErr = fmt.Errorf("boom") }, "failed to start on runner \"smaug\": the helper could not create the sandbox"},
+		"start failed": {func(g *rig) { g.backend.createErr = fmt.Errorf("boom") }, "failed to start on runner \"smaug\": the warden could not create the sandbox"},
 		"sandbox lost": {func(g *rig) {
-			g.backend.setStatus(helper.StatusResponse{State: helper.StateUnknown, LogPath: g.logPath})
+			g.backend.setStatus(warden.StatusResponse{State: warden.StateUnknown, LogPath: g.logPath})
 		}, "without an exit status"},
 		"status out of range": {func(g *rig) {
-			g.backend.setStatus(helper.StatusResponse{State: helper.StateExited, ExitCode: 300, Reason: "Error", LogPath: g.logPath})
+			g.backend.setStatus(warden.StatusResponse{State: warden.StateExited, ExitCode: 300, Reason: "Error", LogPath: g.logPath})
 		}, "out of range"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -1338,9 +1338,9 @@ func TestStartFailureReasonReachesTheClient(t *testing.T) {
 		want  string
 	}{
 		"registry refusal": {func(g *rig, j *job.Job) {
-			g.backend.createErr = errors.New(`helper: image "ghcr.io/o/x:1": registry "ghcr.io" is not in this helper's registries list`)
-			g.backend.createDetail = `image "ghcr.io/o/x:1": registry "ghcr.io" is not in this helper's registries list`
-		}, `registry "ghcr.io" is not in this helper's registries list`},
+			g.backend.createErr = errors.New(`warden: image "ghcr.io/o/x:1": registry "ghcr.io" is not in this warden's registries list`)
+			g.backend.createDetail = `image "ghcr.io/o/x:1": registry "ghcr.io" is not in this warden's registries list`
+		}, `registry "ghcr.io" is not in this warden's registries list`},
 		"pull failure": {func(g *rig, j *job.Job) {
 			g.backend.createErr = errors.New("failed to pull: not found")
 			g.backend.createDetail = `could not pull image "docker.io/library/nope:1": not found`
@@ -1604,7 +1604,7 @@ func TestSecondInterruptDuringSubmit(t *testing.T) {
 func TestCancelOfAnEndedRunWhoseTeardownIsPending(t *testing.T) {
 	g := newRig(t)
 	g.backend.mu.Lock()
-	g.backend.stopErr = errors.New("helper: dial unix: connection refused")
+	g.backend.stopErr = errors.New("warden: dial unix: connection refused")
 	g.backend.mu.Unlock()
 	dir := workRepo(t, map[string]string{"a.txt": "a\n"})
 	g.writeLog(criLine("stdout", "F", "done"))

@@ -51,7 +51,7 @@ on your hoard."
 
 - **Spend the runner's memory on jobs** (Gavin: "we're trying to use the
   memory for useful things"). allmyram's own processes on a runner (runner,
-  helper, proxy, shipper, tailcat endpoints) keep a small, measured
+  warden, proxy, shipper, tailcat endpoints) keep a small, measured
   footprint; every MiB they hold is a MiB a job can't use.
 
 ## Non-goals (v1)
@@ -149,13 +149,13 @@ effectively root. The question is which of our processes holds it.
 
 1. **Split runner, two systemd services, neither root (chosen by Gavin).**
    The network-facing runner holds tailcat, SSH certificates, leases and job
-   state, and cannot reach containerd. A small helper, running as its own
+   state, and cannot reach containerd. A small warden, running as its own
    system user that owns containerd's socket (through containerd's
    `[grpc] gid`) and the delegated job slice, does only job cgroups and CRI
    pods, over a local socket. Root is used once, at install.
 2. **Runner as root.** Simplest, but every bug in the network-facing code is
    a root bug on someone's machine. Rejected.
-3. **Helper as root.** Same split as option 1, but bugs in the helper's
+3. **Warden as root.** Same split as option 1, but bugs in the warden's
    non-containerd code (parsing, files) would run as root. Rejected: no
    advantage over option 1.
 4. **One unprivileged runner holding containerd's socket.** One process, but
@@ -183,8 +183,8 @@ effectively root. The question is which of our processes holds it.
 - **`allmyram` binary**: client and runner in one binary (Gavin's call).
   - Client mode: snapshot, submit, attach/stream, cancel, list.
   - Runner mode: the unprivileged runner service.
-- **`allmyram-helper`**: the job helper, Linux only, running as the
-  `allmyram-helper` system user. A separate small binary so its code can be
+- **`allmyram-warden`**: the job warden, Linux only, running as the
+  `allmyram-warden` system user. A separate small binary so its code can be
   read in one sitting. It is effectively root through containerd, so it
   stays tiny.
 - **Tracker**: optional, and two programs: a sink that writes what runners
@@ -261,8 +261,8 @@ and reports it as timed out.
 
 ### Running a job on Linux
 
-- The runner asks the helper to create a job: the helper makes a cgroup
-  under a systemd slice with `Delegate=yes` delegated to the helper's user
+- The runner asks the warden to create a job: the warden makes a cgroup
+  under a systemd slice with `Delegate=yes` delegated to the warden's user
   (no root needed per job; #7 created and limited job cgroups unprivileged
   in a delegated tree), sets `memory.max`,
   `memory.swap.max`, `cpu.max` and `pids.max`, and starts a CRI pod with the
@@ -275,9 +275,9 @@ and reports it as timed out.
   their readiness checks, run from inside the pod; everything shares
   localhost (#8: emulator usable ~1.5 s after the pod starts; ~20 MiB of
   gVisor overhead per pod).
-- The helper's interface is three operations: create-job → id; stop-job;
+- The warden's interface is three operations: create-job → id; stop-job;
   and job status/exit. Nothing else.
-- **The helper builds the pod spec itself and trusts nothing from the
+- **The warden builds the pod spec itself and trusts nothing from the
   runner beyond a constrained job description:** image references,
   commands, environment, limits and service list. It always sets the
   `runsc` handler, the job's own cgroup, the forced-egress network, no
@@ -318,7 +318,7 @@ and reports it as timed out.
   checks that its network is in the pool and the proxy is listening on its
   host address; if not, the job fails without starting. No root is needed
   per job (#14 showed the anchor closes the gap for two fixed subnets).
-- No helper is needed; `apple/container`'s services run as the user. Root
+- No warden is needed; `apple/container`'s services run as the user. Root
   is used once: Apple's installer and allmyram's `pf` anchor.
 
 ### Runtime backend interface
@@ -353,15 +353,15 @@ the two backends separate and leaves room for native gVisor on macOS later.
 - **Image pulls are limited to allowed registries** (Gavin). containerd
   pulls as root on the host network, outside the proxy, and by default
   follows registry redirects anywhere (checked in containerd 1.7.24's
-  source). The helper refuses any image whose registry isn't on the
+  source). The warden refuses any image whose registry isn't on the
   owner's allowlist; redirects from allowed registries are followed as
   containerd does by default. The list is the owner's policy (Gavin): kept
-  with the owner's CA configuration and installed into each helper's
+  with the owner's CA configuration and installed into each warden's
   root-owned config when a runner is installed or updated, never taken
-  from a request, since the helper doesn't trust the runner that relays
+  from a request, since the warden doesn't trust the runner that relays
   requests. A job can name registries only within it. Lists differ by
   project, not by job (Gavin): the owner keeps named policies keyed by
-  repo (the repo key, its root commit) plus a default, every helper gets
+  repo (the repo key, its root commit) plus a default, every warden gets
   the whole set, and a create request names its repo. The repo comes via
   the untrusted runner, so a compromised runner gets at most the union of
   the owner's approved registries; per-project lists keep projects tidy
@@ -512,9 +512,9 @@ preempted; nothing needs protecting between them beyond clear reporting.
 - **Linux runner:** the owner runs one root install step: containerd, gVisor
   (`runsc` and its shim, root-owned), containerd's CRI runtime entries for
   `runc` and `runsc` (both must be listed, #7), containerd's socket group
-  set to an `allmyram-helper` group (`[grpc] gid`, present in containerd
+  set to an `allmyram-warden` group (`[grpc] gid`, present in containerd
   1.7.24's config), two system users, the allmyram slice with `Delegate=yes`
-  to the helper's user, and two systemd units: `allmyram-helper` and
+  to the warden's user, and two systemd units: `allmyram-warden` and
   `allmyram-runner`, each as its own unprivileged user. Nothing allmyram
   ships runs as root after this step.
 - **macOS runner:** `apple/container` (Apple's signed installer, needs admin
@@ -532,7 +532,7 @@ coverage) in v1; agents need output and the exit code.
 - **Language: Go** (Gavin: "this is very network centric, gVisor and
   Tailcat are both Go"). containerd's CRI client and `golang.org/x/crypto/ssh`
   are Go too, and Go gives single static binaries for Linux and macOS.
-- The helper's local socket protocol and its authentication (peer
+- The warden's local socket protocol and its authentication (peer
   credentials: only the runner's user may connect).
 - Image caching and pre-pulling on runners; the runner keeps per-repo clones
   between jobs.

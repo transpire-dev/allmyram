@@ -41,7 +41,7 @@ type Record struct {
 	// "Cancelled", "RunnerRestarted" or "StartFailed".
 	Reason string
 	PodIP  string
-	// LogPath is the main container's CRI log, as the helper reports it.
+	// LogPath is the main container's CRI log, as the warden reports it.
 	LogPath string
 	// FailureDetail says why a StartFailed run did not start, in the words
 	// the client was given at submit: no host paths, no tailcat addresses.

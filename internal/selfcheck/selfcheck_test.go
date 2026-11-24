@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"allmyram/internal/helper"
+	"allmyram/internal/warden"
 )
 
 const goodOutput = `{"check": "direct TCP to 1.1.1.1:443", "outcome": "blocked", "detail": "timed out"}
@@ -107,7 +107,7 @@ func (f *fakeTracker) UntrackProbe(id string) error {
 	return nil
 }
 
-// fakeBackend plays the helper: a probe job that has already exited, whose
+// fakeBackend plays the warden: a probe job that has already exited, whose
 // log is at logPath.
 type fakeBackend struct {
 	logPath  string
@@ -115,19 +115,19 @@ type fakeBackend struct {
 	// state is what Status reports; empty means the probe has exited.
 	state     string
 	createErr error
-	created   helper.CreateRequest
+	created   warden.CreateRequest
 	stopped   []string
 	// tracker, if set, is checked at Create for the probe's run ID.
 	tracker         *fakeTracker
 	trackedAtCreate bool
 }
 
-func (f *fakeBackend) Create(_ context.Context, r helper.CreateRequest) (helper.CreateResponse, error) {
+func (f *fakeBackend) Create(_ context.Context, r warden.CreateRequest) (warden.CreateResponse, error) {
 	f.created = r
 	if f.tracker != nil {
 		f.trackedAtCreate = len(f.tracker.tracked) == 1 && f.tracker.tracked[0] == r.RunID
 	}
-	return helper.CreateResponse{PodIP: "10.78.0.10"}, f.createErr
+	return warden.CreateResponse{PodIP: "10.78.0.10"}, f.createErr
 }
 
 func (f *fakeBackend) Stop(_ context.Context, id string) error {
@@ -135,12 +135,12 @@ func (f *fakeBackend) Stop(_ context.Context, id string) error {
 	return nil
 }
 
-func (f *fakeBackend) Status(context.Context, string) (helper.StatusResponse, error) {
+func (f *fakeBackend) Status(context.Context, string) (warden.StatusResponse, error) {
 	state := f.state
 	if state == "" {
-		state = helper.StateExited
+		state = warden.StateExited
 	}
-	return helper.StatusResponse{State: state, ExitCode: f.exitCode, LogPath: f.logPath}, nil
+	return warden.StatusResponse{State: state, ExitCode: f.exitCode, LogPath: f.logPath}, nil
 }
 
 func criLog(t *testing.T, stdout string) string {
@@ -189,7 +189,7 @@ func TestRunReadsTheProbesOutput(t *testing.T) {
 // stopFails is a backend whose Stop fails.
 type stopFails struct{ fakeBackend }
 
-func (s *stopFails) Stop(context.Context, string) error { return errors.New("helper unreachable") }
+func (s *stopFails) Stop(context.Context, string) error { return errors.New("warden unreachable") }
 
 func TestRunFailsWhenTheProbeCannotBeStopped(t *testing.T) {
 	var logs bytes.Buffer
@@ -200,7 +200,7 @@ func TestRunFailsWhenTheProbeCannotBeStopped(t *testing.T) {
 	b := &stopFails{fakeBackend{logPath: criLog(t, goodOutput)}}
 	tracker := &fakeTracker{}
 	rep, err := run(context.Background(), time.Millisecond, b, tracker, t.TempDir(), "192.168.1.1", "100.80.88.77")
-	if err == nil || !strings.Contains(err.Error(), "helper unreachable") {
+	if err == nil || !strings.Contains(err.Error(), "warden unreachable") {
 		t.Fatalf("want the stop failure, got %v (report %+v)", err, rep)
 	}
 	if len(tracker.tracked) != 1 || len(tracker.untracked) != 0 {
@@ -211,20 +211,20 @@ func TestRunFailsWhenTheProbeCannotBeStopped(t *testing.T) {
 	}
 }
 
-// While the helper is down, Create and Stop both fail to dial it. There is no
+// While the warden is down, Create and Stop both fail to dial it. There is no
 // probe to stop, so Run returns the Create failure alone and logs nothing:
 // the runner retries such checks and logs one line if they keep failing.
-func TestRunWithTheHelperDownLogsNoStopFailure(t *testing.T) {
+func TestRunWithTheWardenDownLogsNoStopFailure(t *testing.T) {
 	var logs bytes.Buffer
 	prev := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
 	t.Cleanup(func() { slog.SetDefault(prev) })
 
-	b := helper.Client{Socket: filepath.Join(t.TempDir(), "absent.sock")}
+	b := warden.Client{Socket: filepath.Join(t.TempDir(), "absent.sock")}
 	tracker := &fakeTracker{}
 	_, err := run(context.Background(), time.Millisecond, b, tracker, t.TempDir(), "192.168.1.1", "100.80.88.77")
-	if err == nil || !helper.Unreachable(err) {
-		t.Fatalf("err %v, want the helper's dial failure", err)
+	if err == nil || !warden.Unreachable(err) {
+		t.Fatalf("err %v, want the warden's dial failure", err)
 	}
 	if len(tracker.untracked) != 1 {
 		t.Errorf("untracked %v: no probe was made, so none is left to stop", tracker.untracked)
@@ -237,24 +237,24 @@ func TestRunWithTheHelperDownLogsNoStopFailure(t *testing.T) {
 	}
 }
 
-// helperGoneAfterCreate is a helper that starts the probe and then goes away:
+// wardenGoneAfterCreate is a warden that starts the probe and then goes away:
 // Create succeeds, and Status and Stop dial a socket that no longer exists.
-type helperGoneAfterCreate struct{ helper.Client }
+type wardenGoneAfterCreate struct{ warden.Client }
 
-func (helperGoneAfterCreate) Create(context.Context, helper.CreateRequest) (helper.CreateResponse, error) {
-	return helper.CreateResponse{PodIP: "10.78.0.10"}, nil
+func (wardenGoneAfterCreate) Create(context.Context, warden.CreateRequest) (warden.CreateResponse, error) {
+	return warden.CreateResponse{PodIP: "10.78.0.10"}, nil
 }
 
-// Once Create has succeeded the probe may still be running, and the helper
-// keeps sandboxes across its restarts, so a Stop that cannot reach the helper
+// Once Create has succeeded the probe may still be running, and the warden
+// keeps sandboxes across its restarts, so a Stop that cannot reach the warden
 // is logged and fails the check even though the run failed the same way.
-func TestRunReportsAProbeLeftRunningWhenTheHelperGoesAway(t *testing.T) {
+func TestRunReportsAProbeLeftRunningWhenTheWardenGoesAway(t *testing.T) {
 	var logs bytes.Buffer
 	prev := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
 	t.Cleanup(func() { slog.SetDefault(prev) })
 
-	b := helperGoneAfterCreate{helper.Client{Socket: filepath.Join(t.TempDir(), "gone.sock")}}
+	b := wardenGoneAfterCreate{warden.Client{Socket: filepath.Join(t.TempDir(), "gone.sock")}}
 	_, err := run(context.Background(), time.Millisecond, b, &fakeTracker{}, t.TempDir(), "192.168.1.1", "100.80.88.77")
 	if err == nil || !strings.Contains(err.Error(), "probe job status") {
 		t.Fatalf("err %v, want the status failure", err)
@@ -337,8 +337,8 @@ func TestRunErrors(t *testing.T) {
 		"create fails":                   {b: &fakeBackend{createErr: errors.New("no such image")}, want: "no such image"},
 		"probe crashed":                  {b: &fakeBackend{logPath: criLog(t, "Traceback"), exitCode: 1}, want: "exited with code 1"},
 		"probe died after a partial log": {b: &fakeBackend{logPath: criLog(t, partialOutput()), exitCode: 137}, want: "exited with code 137"},
-		"probe never finishes":           {b: &fakeBackend{state: helper.StateRunning}, timeout: 20 * time.Millisecond, want: "did not finish"},
-		"probe is not running":           {b: &fakeBackend{state: helper.StateUnknown}, want: "unknown, not running"},
+		"probe never finishes":           {b: &fakeBackend{state: warden.StateRunning}, timeout: 20 * time.Millisecond, want: "did not finish"},
+		"probe is not running":           {b: &fakeBackend{state: warden.StateUnknown}, want: "unknown, not running"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
@@ -400,21 +400,21 @@ func TestRunRefusesAnUntrackedProbe(t *testing.T) {
 	}
 }
 
-// abandonedCreate is a helper whose Create is still in flight when the
+// abandonedCreate is a warden whose Create is still in flight when the
 // check is cancelled.
 type abandonedCreate struct {
 	fakeBackend
 	entered chan struct{}
 }
 
-func (a *abandonedCreate) Create(ctx context.Context, r helper.CreateRequest) (helper.CreateResponse, error) {
+func (a *abandonedCreate) Create(ctx context.Context, r warden.CreateRequest) (warden.CreateResponse, error) {
 	a.created = r
 	close(a.entered)
 	<-ctx.Done()
-	return helper.CreateResponse{}, ctx.Err()
+	return warden.CreateResponse{}, ctx.Err()
 }
 
-// A Create abandoned mid-flight may still land in the helper after the
+// A Create abandoned mid-flight may still land in the warden after the
 // Stop that follows it, so the probe stays tracked for Reconcile.
 func TestAbandonedCreateKeepsTheProbeTracked(t *testing.T) {
 	var logs bytes.Buffer

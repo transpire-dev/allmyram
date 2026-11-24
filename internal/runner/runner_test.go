@@ -29,9 +29,9 @@ import (
 
 	"allmyram/internal/ca"
 	"allmyram/internal/crilog"
-	"allmyram/internal/helper"
 	"allmyram/internal/job"
 	"allmyram/internal/sshsrv"
+	"allmyram/internal/warden"
 )
 
 // Environment variables that turn the test binary into an SSH client for git:
@@ -105,38 +105,38 @@ func sshBridge(addr string) int {
 	return 0
 }
 
-// fakeBackend stands in for the helper. It records calls; tests choose what
+// fakeBackend stands in for the warden. It records calls; tests choose what
 // Status reports.
 type fakeBackend struct {
 	mu        sync.Mutex
-	creates   []helper.CreateRequest
+	creates   []warden.CreateRequest
 	stops     []string
-	status    map[string]helper.StatusResponse // default: running
+	status    map[string]warden.StatusResponse // default: running
 	createErr error
 	// createDetail is the client-safe reason sent with createErr.
 	createDetail string
 	stopErr      error
 	podIP        string
-	onCreate     func(helper.CreateRequest)
+	onCreate     func(warden.CreateRequest)
 	// blockCreate, if set, holds Create until it is closed or Create's
 	// context is cancelled; createEntered is signalled when Create starts.
 	blockCreate   chan struct{}
 	createEntered chan struct{}
 	events        []string // "create-returned", "stop" in call order
 	// stagingRoot and workspaceRoot, if set, make Create and Stop move the
-	// workspace between them as the helper does. The helper is neither the
+	// workspace between them as the warden does. The warden is neither the
 	// workspace's owner nor root: it can move the directory to a new parent
 	// only through group write, and only while the directory is in the
-	// staging root's group, so Stop fails as the helper's does when a job
+	// staging root's group, so Stop fails as the warden's does when a job
 	// has taken either away.
 	stagingRoot, workspaceRoot string
-	// hangStop makes Stop wait until its context ends, as a stuck helper would.
+	// hangStop makes Stop wait until its context ends, as a stuck warden would.
 	hangStop bool
 	// stopDelay makes each Stop take this long first.
 	stopDelay time.Duration
 }
 
-func (f *fakeBackend) Create(ctx context.Context, r helper.CreateRequest) (helper.CreateResponse, error) {
+func (f *fakeBackend) Create(ctx context.Context, r warden.CreateRequest) (warden.CreateResponse, error) {
 	if f.onCreate != nil {
 		f.onCreate(r)
 	}
@@ -149,7 +149,7 @@ func (f *fakeBackend) Create(ctx context.Context, r helper.CreateRequest) (helpe
 			defer f.mu.Unlock()
 			f.creates = append(f.creates, r)
 			f.events = append(f.events, "create-returned")
-			return helper.CreateResponse{}, ctx.Err()
+			return warden.CreateResponse{}, ctx.Err()
 		}
 	}
 	f.mu.Lock()
@@ -158,13 +158,13 @@ func (f *fakeBackend) Create(ctx context.Context, r helper.CreateRequest) (helpe
 	f.events = append(f.events, "create-returned")
 	if f.workspaceRoot != "" && f.createErr == nil {
 		if err := os.Rename(filepath.Join(f.stagingRoot, r.RunID), filepath.Join(f.workspaceRoot, r.RunID)); err != nil {
-			return helper.CreateResponse{Error: err.Error()}, err
+			return warden.CreateResponse{Error: err.Error()}, err
 		}
 	}
 	if f.createErr != nil {
-		return helper.CreateResponse{Error: f.createErr.Error(), Detail: f.createDetail}, f.createErr
+		return warden.CreateResponse{Error: f.createErr.Error(), Detail: f.createDetail}, f.createErr
 	}
-	return helper.CreateResponse{PodIP: f.podIP}, nil
+	return warden.CreateResponse{PodIP: f.podIP}, nil
 }
 
 func (f *fakeBackend) Stop(ctx context.Context, runID string) error {
@@ -194,8 +194,8 @@ func (f *fakeBackend) Stop(ctx context.Context, runID string) error {
 	return nil
 }
 
-// moveBack moves the run's workspace back to staging, as the helper's Stop
-// does, refusing as rename(2) would refuse the helper.
+// moveBack moves the run's workspace back to staging, as the warden's Stop
+// does, refusing as rename(2) would refuse the warden.
 func (f *fakeBackend) moveBack(runID string) error {
 	ws := filepath.Join(f.workspaceRoot, runID)
 	fi, err := os.Lstat(ws)
@@ -210,7 +210,7 @@ func (f *fakeBackend) moveBack(runID string) error {
 		return err
 	}
 	if fi.Mode().Perm()&0o020 == 0 || fi.Sys().(*syscall.Stat_t).Gid != staging.Sys().(*syscall.Stat_t).Gid {
-		return fmt.Errorf("helper: move workspace back: rename %s: permission denied", ws)
+		return fmt.Errorf("warden: move workspace back: rename %s: permission denied", ws)
 	}
 	return os.Rename(ws, filepath.Join(f.stagingRoot, runID))
 }
@@ -227,20 +227,20 @@ func (f *fakeBackend) eventLog() []string {
 	return append([]string(nil), f.events...)
 }
 
-func (f *fakeBackend) Status(ctx context.Context, runID string) (helper.StatusResponse, error) {
+func (f *fakeBackend) Status(ctx context.Context, runID string) (warden.StatusResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if st, ok := f.status[runID]; ok {
 		return st, nil
 	}
-	return helper.StatusResponse{State: helper.StateRunning}, nil
+	return warden.StatusResponse{State: warden.StateRunning}, nil
 }
 
-func (f *fakeBackend) setStatus(runID string, st helper.StatusResponse) {
+func (f *fakeBackend) setStatus(runID string, st warden.StatusResponse) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.status == nil {
-		f.status = map[string]helper.StatusResponse{}
+		f.status = map[string]warden.StatusResponse{}
 	}
 	f.status[runID] = st
 }
@@ -413,7 +413,7 @@ func TestSubmitPersistsBeforeCreate(t *testing.T) {
 	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
 	var stateAtCreate State
 	var workspaceAtCreate error
-	g.backend.onCreate = func(r helper.CreateRequest) {
+	g.backend.onCreate = func(r warden.CreateRequest) {
 		rec, err := g.r.store.Get(r.RunID)
 		if err != nil {
 			t.Errorf("no record when Create was called: %v", err)
@@ -524,7 +524,7 @@ func TestExitIsRecorded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	g.backend.setStatus(id, helper.StatusResponse{State: helper.StateExited, ExitCode: 3, Reason: "Error", LogPath: "/logs/main.log"})
+	g.backend.setStatus(id, warden.StatusResponse{State: warden.StateExited, ExitCode: 3, Reason: "Error", LogPath: "/logs/main.log"})
 	rec := g.waitFor(id, tornDown)
 	if rec.State != Exited || rec.ExitCode != 3 || rec.Reason != "Error" || rec.LogPath != "/logs/main.log" || rec.Finished.IsZero() {
 		t.Errorf("record %+v", rec)
@@ -539,13 +539,13 @@ func TestExitIsRecorded(t *testing.T) {
 
 func TestReasonFromExitCode(t *testing.T) {
 	for _, tc := range []struct {
-		st   helper.StatusResponse
+		st   warden.StatusResponse
 		want string
 	}{
-		{helper.StatusResponse{ExitCode: 0, Reason: "Completed"}, "Completed"},
-		{helper.StatusResponse{ExitCode: 137, Reason: "OOMKilled"}, "OOMKilled"},
-		{helper.StatusResponse{ExitCode: 0, Reason: ""}, "Completed"},
-		{helper.StatusResponse{ExitCode: 2, Reason: "SomethingElse"}, "Error"},
+		{warden.StatusResponse{ExitCode: 0, Reason: "Completed"}, "Completed"},
+		{warden.StatusResponse{ExitCode: 137, Reason: "OOMKilled"}, "OOMKilled"},
+		{warden.StatusResponse{ExitCode: 0, Reason: ""}, "Completed"},
+		{warden.StatusResponse{ExitCode: 2, Reason: "SomethingElse"}, "Error"},
 	} {
 		if got := exitReason(tc.st); got != tc.want {
 			t.Errorf("exitReason(%+v) = %q, want %q", tc.st, got, tc.want)
@@ -560,7 +560,7 @@ func TestLostRunIsStopped(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	g.backend.setStatus(id, helper.StatusResponse{State: helper.StateUnknown})
+	g.backend.setStatus(id, warden.StatusResponse{State: warden.StateUnknown})
 	rec := g.waitFor(id, finished)
 	if rec.State != Stopped || rec.Reason != "Error" {
 		t.Errorf("record %+v, want Stopped/Error", rec)
@@ -573,7 +573,7 @@ func TestLostRunIsStopped(t *testing.T) {
 func TestCreateFailureIsStartFailed(t *testing.T) {
 	g := newTestRig(t)
 	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
-	g.backend.createErr = errors.New("helper: move workspace into place: /var/lib/allmyram/secret-path")
+	g.backend.createErr = errors.New("warden: move workspace into place: /var/lib/allmyram/secret-path")
 	id, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
 	if err == nil {
 		t.Fatal("Submit succeeded")
@@ -582,7 +582,7 @@ func TestCreateFailureIsStartFailed(t *testing.T) {
 		t.Errorf("error %q: want a short message without host detail", err)
 	}
 	if logs := g.logs.String(); !strings.Contains(logs, "create sandbox") || !strings.Contains(logs, "/var/lib/allmyram/secret-path") {
-		t.Errorf("the full helper error is not in the runner's log: %q", logs)
+		t.Errorf("the full warden error is not in the runner's log: %q", logs)
 	}
 	rec := g.record(id)
 	if rec.State != Stopped || rec.Reason != "StartFailed" {
@@ -1096,7 +1096,7 @@ func TestSubmitAndStatusCommands(t *testing.T) {
 	}
 
 	// A run that failed to start says why in its status.
-	s.backend.createErr = errors.New("helper: boom")
+	s.backend.createErr = errors.New("warden: boom")
 	s.backend.createDetail = "could not pull image \"x\": not found"
 	failBody, _ := json.Marshal(SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap, IdempotencyKey: "k2"})
 	if _, _, status := s.run("submit", string(failBody)); status == 0 {
@@ -1161,7 +1161,7 @@ func TestAttach(t *testing.T) {
 	if err := os.WriteFile(logPath, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	s.backend.setStatus(id, helper.StatusResponse{State: helper.StateRunning, LogPath: logPath})
+	s.backend.setStatus(id, warden.StatusResponse{State: warden.StateRunning, LogPath: logPath})
 
 	// Attach while running, then let the run exit with a line cut mid-write.
 	sess, err := s.client.NewSession()
@@ -1194,7 +1194,7 @@ func TestAttach(t *testing.T) {
 	}
 	io.WriteString(f, criLine("stdout", "F", "late")+"2026-11-22T10:00:00.000000000Z stdout F cut")
 	f.Close()
-	s.backend.setStatus(id, helper.StatusResponse{State: helper.StateExited, ExitCode: 1, Reason: "Error", LogPath: logPath})
+	s.backend.setStatus(id, warden.StatusResponse{State: warden.StateExited, ExitCode: 1, Reason: "Error", LogPath: logPath})
 
 	var rest []string
 	for lines.Scan() {
@@ -1245,7 +1245,7 @@ func TestAttachToRunThatNeverStarted(t *testing.T) {
 	if status != 0 {
 		t.Fatalf("attach: %d %q", status, stderr)
 	}
-	if strings.TrimSpace(out) != `{"state":"Stopped","exit_code":-1,"reason":"StartFailed","detail":"the helper could not create the sandbox (details in the runner's log)","output_truncated":false}` {
+	if strings.TrimSpace(out) != `{"state":"Stopped","exit_code":-1,"reason":"StartFailed","detail":"the warden could not create the sandbox (details in the runner's log)","output_truncated":false}` {
 		t.Errorf("attach output %q", out)
 	}
 }
@@ -1259,7 +1259,7 @@ func TestLoadConfig(t *testing.T) {
 		}
 		return p
 	}
-	noPeer := `{"name":"smaug","state_dir":"/s","repo_dir":"/r","staging_root":"/st","workspace_root":"/ws","helper_socket":"/h.sock",
+	noPeer := `{"name":"smaug","state_dir":"/s","repo_dir":"/r","staging_root":"/st","workspace_root":"/ws","warden_socket":"/h.sock",
 		"allowed":["nodekey:abc"],"ca_public_key":"/ca.pub","host_key":"/hk","host_cert":"/hk-cert.pub"`
 	full := noPeer + `,"egress_check_tailnet_peer":"100.80.88.77"`
 	cfg, err := LoadConfig(write(full + `}`))
@@ -1308,9 +1308,9 @@ func TestStartFailureDetailIsRecorded(t *testing.T) {
 		setup func(g *testRig, j *job.Job)
 		want  string
 	}{
-		"helper refusal": {func(g *testRig, j *job.Job) {
-			g.backend.createErr = errors.New(`helper: image "ghcr.io/o/x:1": registry "ghcr.io" is not in this helper's registries list`)
-			g.backend.createDetail = `image "ghcr.io/o/x:1": registry "ghcr.io" is not in this helper's registries list`
+		"warden refusal": {func(g *testRig, j *job.Job) {
+			g.backend.createErr = errors.New(`warden: image "ghcr.io/o/x:1": registry "ghcr.io" is not in this warden's registries list`)
+			g.backend.createDetail = `image "ghcr.io/o/x:1": registry "ghcr.io" is not in this warden's registries list`
 		}, `registry "ghcr.io" is not in`},
 		"oversize snapshot": {func(g *testRig, j *job.Job) { g.r.cfg.MaxWorkspaceBytes = 1 }, "snapshot is larger than 1 bytes"},
 		"missing workdir":   {func(g *testRig, j *job.Job) { j.WorkingDir = "no/such/dir" }, `working directory "no/such/dir" is not a directory in the snapshot`},
@@ -1337,7 +1337,7 @@ func TestStartFailureDetailIsRecorded(t *testing.T) {
 	}
 }
 
-func TestMissingWorkdirNeverReachesTheHelper(t *testing.T) {
+func TestMissingWorkdirNeverReachesTheWarden(t *testing.T) {
 	g := newTestRig(t)
 	repo, snap := g.seed(map[string]string{"src/a.txt": "a\n"})
 	j := testJob()

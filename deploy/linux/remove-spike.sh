@@ -20,11 +20,11 @@
 #   - the cgroup /sys/fs/cgroup/allmyram (refused if a process is in it);
 #   - nerdctl and the /opt/cni/bin symlink it needed.
 # crictl and /etc/crictl.yaml stay: acceptance checks use `crictl pods`
-# (members of group allmyram-helper can use containerd's socket without sudo).
+# (members of group allmyram-warden can use containerd's socket without sudo).
 # It leaves the spike's nft tables (install.sh's egress.nft replaces both
 # whole; they carry the same names) and /etc/containerd/config.toml (install.sh
 # replaces it) alone, and
-# keeps deploy/linux/dev-host.sh's setup (group allmyram-helper,
+# keeps deploy/linux/dev-host.sh's setup (group allmyram-warden,
 # /var/lib/allmyram-dev).
 #
 # Undo: rerun the spike's install scripts in spike/.

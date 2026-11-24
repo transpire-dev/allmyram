@@ -1,6 +1,6 @@
 // Package runner is the network-facing, unprivileged half of an allmyram
 // runner. It keeps each run's record on disk, stages workspaces from the
-// snapshots clients push, asks the helper to start and stop sandboxes,
+// snapshots clients push, asks the warden to start and stop sandboxes,
 // enforces time limits, and stops what it no longer tracks after a restart.
 package runner
 
@@ -18,8 +18,8 @@ import (
 	"strings"
 	"time"
 
-	"allmyram/internal/helper"
 	"allmyram/internal/job"
+	"allmyram/internal/warden"
 )
 
 var (
@@ -29,14 +29,14 @@ var (
 	shaPattern = regexp.MustCompile(`^[0-9a-f]{40}([0-9a-f]{24})?$`)
 )
 
-// Backend starts, inspects and stops sandboxes. helper.Client is the real one.
+// Backend starts, inspects and stops sandboxes. warden.Client is the real one.
 type Backend interface {
-	Create(ctx context.Context, r helper.CreateRequest) (helper.CreateResponse, error)
+	Create(ctx context.Context, r warden.CreateRequest) (warden.CreateResponse, error)
 	Stop(ctx context.Context, runID string) error
-	Status(ctx context.Context, runID string) (helper.StatusResponse, error)
+	Status(ctx context.Context, runID string) (warden.StatusResponse, error)
 }
 
-var _ Backend = helper.Client{}
+var _ Backend = warden.Client{}
 
 // Config is the runner's configuration, read by LoadConfig from a JSON file
 // (by default /etc/allmyram/runner.json). JSON names are in parentheses.
@@ -49,14 +49,14 @@ type Config struct {
 	// RepoDir (repo_dir) holds one bare repo per client repo, <RepoDir>/<repo key>.git.
 	RepoDir string
 	// StagingRoot (staging_root) is where the runner prepares each run's
-	// workspace, <StagingRoot>/<runID>, for the helper to move into place. It
-	// must be the helper's staging_root.
+	// workspace, <StagingRoot>/<runID>, for the warden to move into place. It
+	// must be the warden's staging_root.
 	StagingRoot string
-	// WorkspaceRoot (workspace_root) is the helper's workspace_root, where a
+	// WorkspaceRoot (workspace_root) is the warden's workspace_root, where a
 	// run's workspace lives while its sandbox exists.
 	WorkspaceRoot string
-	// HelperSocket (helper_socket) is the helper's unix socket.
-	HelperSocket string
+	// WardenSocket (warden_socket) is the warden's unix socket.
+	WardenSocket string
 	// DefaultTimeLimit (default_time_limit, a Go duration such as "2h") bounds
 	// jobs that set no time limit of their own. Default 2h.
 	DefaultTimeLimit time.Duration
@@ -104,7 +104,7 @@ type configFile struct {
 	RepoDir                string   `json:"repo_dir"`
 	StagingRoot            string   `json:"staging_root"`
 	WorkspaceRoot          string   `json:"workspace_root"`
-	HelperSocket           string   `json:"helper_socket"`
+	WardenSocket           string   `json:"warden_socket"`
 	DefaultTimeLimit       string   `json:"default_time_limit"`
 	ProxyListen            string   `json:"proxy_listen"`
 	EgressCheckTailnetPeer string   `json:"egress_check_tailnet_peer"`
@@ -132,7 +132,7 @@ func LoadConfig(path string) (Config, error) {
 	}
 	cfg := Config{
 		Name: f.Name, StateDir: f.StateDir, RepoDir: f.RepoDir, StagingRoot: f.StagingRoot, WorkspaceRoot: f.WorkspaceRoot,
-		HelperSocket: f.HelperSocket, ProxyListen: f.ProxyListen, Allowed: f.Allowed,
+		WardenSocket: f.WardenSocket, ProxyListen: f.ProxyListen, Allowed: f.Allowed,
 		CAPublicKey: f.CAPublicKey, HostKey: f.HostKey, HostCert: f.HostCert,
 		EgressCheckTailnetPeer: f.EgressCheckTailnetPeer,
 		DefaultTimeLimit:       defaultTimeLimit,
@@ -163,7 +163,7 @@ func LoadConfig(path string) (Config, error) {
 	}
 	for _, req := range []struct{ name, value string }{
 		{"name", cfg.Name}, {"state_dir", cfg.StateDir}, {"repo_dir", cfg.RepoDir},
-		{"staging_root", cfg.StagingRoot}, {"workspace_root", cfg.WorkspaceRoot}, {"helper_socket", cfg.HelperSocket},
+		{"staging_root", cfg.StagingRoot}, {"workspace_root", cfg.WorkspaceRoot}, {"warden_socket", cfg.WardenSocket},
 		{"ca_public_key", cfg.CAPublicKey}, {"host_key", cfg.HostKey}, {"host_cert", cfg.HostCert},
 	} {
 		if req.value == "" {

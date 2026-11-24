@@ -17,11 +17,11 @@ import (
 	"tailscale.com/types/key"
 
 	"allmyram/internal/egress"
-	"allmyram/internal/helper"
 	"allmyram/internal/runner"
 	"allmyram/internal/selfcheck"
 	"allmyram/internal/sshsrv"
 	"allmyram/internal/transport"
+	"allmyram/internal/warden"
 )
 
 func runRunner(args []string, stdout, stderr io.Writer) int {
@@ -59,7 +59,7 @@ func serveRunner(ctx context.Context, configPath string, proxyLog io.Writer) err
 		return fmt.Errorf("proxy_listen: %w", err)
 	}
 
-	backend := helper.Client{Socket: cfg.HelperSocket}
+	backend := warden.Client{Socket: cfg.WardenSocket}
 	r := runner.New(cfg, backend)
 	defer r.Close()
 	if err := r.Reconcile(ctx); err != nil {
@@ -94,7 +94,7 @@ func serveRunner(ctx context.Context, configPath string, proxyLog io.Writer) err
 			return selfcheck.Run(ctx, backend, r, cfg.StagingRoot, gw.String(), cfg.EgressCheckTailnetPeer)
 		}
 		watchEgress(ctx, r, slog.Default(), func(ctx context.Context) (selfcheck.Report, error) {
-			return retryWhileHelperDown(ctx, check, helperDownInterval, helperDownLimit)
+			return retryWhileWardenDown(ctx, check, wardenDownInterval, wardenDownLimit)
 		}, egressCheckInterval, egressRetryInterval)
 	}()
 

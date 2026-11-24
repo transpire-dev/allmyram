@@ -19,8 +19,8 @@
   <text class="t-muted" x="106" y="138" text-anchor="middle">user allmyram-runner</text>
   <text class="t-mono" x="106" y="154" text-anchor="middle">proxy 10.78.0.1:3128</text>
   <rect class="box" x="26" y="196" width="160" height="48" rx="8"/>
-  <text class="t-strong" x="106" y="216" text-anchor="middle">helper</text>
-  <text class="t-muted" x="106" y="232" text-anchor="middle">user allmyram-helper</text>
+  <text class="t-strong" x="106" y="216" text-anchor="middle">warden</text>
+  <text class="t-muted" x="106" y="232" text-anchor="middle">user allmyram-warden</text>
   <line class="wire" x1="186" y1="220" x2="238" y2="220" marker-end="url(#b-a)"/>
   <text class="t-mono" x="213" y="212" text-anchor="middle">creates</text>
 

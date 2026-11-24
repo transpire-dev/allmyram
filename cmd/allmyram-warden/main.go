@@ -1,12 +1,12 @@
 //go:build linux
 
-// Command allmyram-helper is the only part of allmyram that can reach
+// Command allmyram-warden is the only part of allmyram that can reach
 // containerd. It runs as its own unprivileged user, listens on a unix socket
 // for the runner, and starts, inspects and stops confined job pods.
 //
-//	allmyram-helper [-config /etc/allmyram/helper.json]
+//	allmyram-warden [-config /etc/allmyram/warden.json]
 //
-// The config file is a JSON object with the fields of helper.ServerConfig.
+// The config file is a JSON object with the fields of warden.ServerConfig.
 package main
 
 import (
@@ -18,15 +18,15 @@ import (
 	"os/signal"
 	"syscall"
 
-	"allmyram/internal/helper"
 	"allmyram/internal/sdnotify"
+	"allmyram/internal/warden"
 )
 
 func main() {
-	configPath := flag.String("config", "/etc/allmyram/helper.json", "path to the helper's JSON config")
+	configPath := flag.String("config", "/etc/allmyram/warden.json", "path to the warden's JSON config")
 	flag.Parse()
 	if err := run(*configPath); err != nil {
-		fmt.Fprintln(os.Stderr, "allmyram-helper:", err)
+		fmt.Fprintln(os.Stderr, "allmyram-warden:", err)
 		os.Exit(1)
 	}
 }
@@ -36,19 +36,19 @@ func run(configPath string) error {
 	if err != nil {
 		return err
 	}
-	cfg, err := helper.ParseConfig(b)
+	cfg, err := warden.ParseConfig(b)
 	if err != nil {
 		return fmt.Errorf("%s: %w", configPath, err)
 	}
-	// allmyram-helper.service is Type=notify, so the runner starts only once
-	// the helper's socket takes connections. If the notification fails,
+	// allmyram-warden.service is Type=notify, so the runner starts only once
+	// the warden's socket takes connections. If the notification fails,
 	// systemd fails the start when its timeout passes; this says why.
 	cfg.Ready = func() {
 		if err := sdnotify.Ready(); err != nil {
-			slog.Error("tell systemd the helper is ready", "err", err)
+			slog.Error("tell systemd the warden is ready", "err", err)
 		}
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	return helper.Serve(ctx, cfg)
+	return warden.Serve(ctx, cfg)
 }

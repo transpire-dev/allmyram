@@ -1,6 +1,6 @@
-// Package helper holds the privileged half of allmyram: the code that talks to
+// Package warden holds the privileged half of allmyram: the code that talks to
 // containerd on behalf of a runner.
-package helper
+package warden
 
 import (
 	"fmt"
@@ -39,16 +39,16 @@ type PodSpec struct {
 
 var runIDPattern = regexp.MustCompile(`^r-[0-9a-f]{16}$`)
 
-// BuildPodSpec builds the confined pod for a run. The helper holds containerd's
+// BuildPodSpec builds the confined pod for a run. The warden holds containerd's
 // socket, so it never accepts a pod spec from the runner: every field here comes
-// from the validated job or from the helper's own arguments. Only Main mounts the
+// from the validated job or from the warden's own arguments. Only Main mounts the
 // workspace, <workspaceRoot>/<runID>, which must be a real directory. Main runs
 // as runAsUID:runAsGID with no capabilities and no new privileges, so the files
 // it writes belong to the runner. Container log paths are relative to the
 // sandbox's logDir.
 //
-// The workspace check assumes workspaceRoot is owned by the helper's user and
-// not writable by the runner (the helper moves the runner's staged directory
+// The workspace check assumes workspaceRoot is owned by the warden's user and
+// not writable by the runner (the warden moves the runner's staged directory
 // into it). Nobody else can then swap the entry for a symlink between this check
 // and containerd's mount.
 func BuildPodSpec(runID string, j job.Job, cgroupParent, workspaceRoot, logDir string, runAsUID, runAsGID int64) (PodSpec, error) {

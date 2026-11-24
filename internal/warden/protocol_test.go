@@ -1,4 +1,4 @@
-package helper
+package warden
 
 import (
 	"context"
@@ -16,7 +16,7 @@ func TestUnreachable(t *testing.T) {
 	if !Unreachable(err) || !Unreachable(fmt.Errorf("start the probe job: %w", err)) {
 		t.Errorf("a failed dial (%v) is not Unreachable", err)
 	}
-	if Unreachable(errors.New("helper: image refused")) || Unreachable(nil) {
-		t.Error("an answer from the helper counts as Unreachable")
+	if Unreachable(errors.New("warden: image refused")) || Unreachable(nil) {
+		t.Error("an answer from the warden counts as Unreachable")
 	}
 }

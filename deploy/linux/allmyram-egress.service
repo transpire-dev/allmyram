@@ -12,7 +12,7 @@
 # every ruleset at boot, Podman's and these included.
 [Unit]
 Description=allmyram egress network: the jobs' bridge and its nftables rules
-Before=allmyram-helper.service allmyram-runner.service
+Before=allmyram-warden.service allmyram-runner.service
 
 [Service]
 Type=oneshot

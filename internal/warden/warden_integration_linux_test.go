@@ -1,6 +1,6 @@
 //go:build integration
 
-package helper
+package warden
 
 import (
 	"context"
@@ -31,10 +31,10 @@ const (
 // egressSubnet is the allmyram-egress CNI network every pod must land on.
 var egressSubnet = netip.MustParsePrefix("10.78.0.0/24")
 
-func startDevHelper(t *testing.T) (Client, ServerConfig) {
+func startDevWarden(t *testing.T) (Client, ServerConfig) {
 	t.Helper()
 	cfg := ServerConfig{
-		Socket:        filepath.Join(t.TempDir(), "helper.sock"),
+		Socket:        filepath.Join(t.TempDir(), "warden.sock"),
 		CRISocket:     devCRISocket,
 		CgroupRoot:    devCgroupRoot,
 		StagingRoot:   filepath.Join(devRoot, "staging"),
@@ -58,7 +58,7 @@ func startDevHelper(t *testing.T) (Client, ServerConfig) {
 	return Client{Socket: cfg.Socket}, cfg
 }
 
-// testLogWriter sends the helper's log lines to the test log, shown only
+// testLogWriter sends the warden's log lines to the test log, shown only
 // for failing tests or with -test.v.
 type testLogWriter struct{ t *testing.T }
 
@@ -135,7 +135,7 @@ func runToExit(t *testing.T, client Client, cfg ServerConfig, j job.Job) (Status
 }
 
 func TestCreateRunsInGVisor(t *testing.T) {
-	client, cfg := startDevHelper(t)
+	client, cfg := startDevWarden(t)
 	st, log := runToExit(t, client, cfg, job.Job{
 		Image: "docker.io/library/alpine:3.20", Command: []string{"dmesg"}, Limits: limits(256),
 	})
@@ -148,7 +148,7 @@ func TestCreateRunsInGVisor(t *testing.T) {
 }
 
 func TestLimitEnforced(t *testing.T) {
-	client, cfg := startDevHelper(t)
+	client, cfg := startDevWarden(t)
 	allocate := func(mib int) job.Job {
 		code := fmt.Sprintf("b = b'x' * (%d * 2**20); print('allocated', len(b) >> 20, 'MiB', flush=True)", mib)
 		return job.Job{
@@ -169,7 +169,7 @@ func TestLimitEnforced(t *testing.T) {
 }
 
 func TestStopRemovesSandboxAndCgroup(t *testing.T) {
-	client, cfg := startDevHelper(t)
+	client, cfg := startDevWarden(t)
 	runID := stage(t, client, cfg)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
@@ -197,7 +197,7 @@ func TestStopRemovesSandboxAndCgroup(t *testing.T) {
 }
 
 func TestCreateUndoesOnFailure(t *testing.T) {
-	client, cfg := startDevHelper(t)
+	client, cfg := startDevWarden(t)
 	runID := stage(t, client, cfg)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
@@ -238,7 +238,7 @@ func assertRunGone(t *testing.T, cfg ServerConfig, runID string) {
 }
 
 func TestCreateRefusesUnsafeStagedWorkspace(t *testing.T) {
-	client, cfg := startDevHelper(t)
+	client, cfg := startDevWarden(t)
 	target := t.TempDir()
 	cases := map[string]func(path string) error{
 		"symlink to a directory": func(path string) error { return os.Symlink(target, path) },

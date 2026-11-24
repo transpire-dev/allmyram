@@ -1,6 +1,6 @@
 //go:build linux
 
-package helper
+package warden
 
 import (
 	"bytes"
@@ -26,20 +26,20 @@ import (
 	"allmyram/internal/cri"
 )
 
-// ServerConfig is the helper's own configuration. Nothing in it ever comes
-// from a request: the helper holds containerd's socket, so the runner may only
+// ServerConfig is the warden's own configuration. Nothing in it ever comes
+// from a request: the warden holds containerd's socket, so the runner may only
 // name a run and describe a job.
 type ServerConfig struct {
 	Socket        string `json:"socket"`         // where the runner connects
 	CRISocket     string `json:"cri_socket"`     // containerd's CRI socket
 	CgroupRoot    string `json:"cgroup_root"`    // delegated cgroup that holds one cgroup per job
 	StagingRoot   string `json:"staging_root"`   // the runner stages <StagingRoot>/<runID> here
-	WorkspaceRoot string `json:"workspace_root"` // helper-owned; a running job's workspace lives here
+	WorkspaceRoot string `json:"workspace_root"` // warden-owned; a running job's workspace lives here
 	LogRoot       string `json:"log_root"`       // CRI logs go to <LogRoot>/<runID>/
 	AllowedUID    uint32 `json:"allowed_uid"`    // the only uid that may connect (the runner's)
 	RunnerUID     int64  `json:"runner_uid"`     // the job's main container runs as this uid...
 	RunnerGID     int64  `json:"runner_gid"`     // ...and gid, so its files belong to the runner
-	// SelfCgroup, if set, is a leaf cgroup the helper moves itself into at
+	// SelfCgroup, if set, is a leaf cgroup the warden moves itself into at
 	// start, so the cgroup above it may hand controllers to CgroupRoot
 	// (cgroup v2 allows no processes in a cgroup whose children have
 	// controllers enabled). It must be CgroupRoot's sibling.
@@ -55,11 +55,11 @@ type ServerConfig struct {
 	// Logger receives a line per request outcome; nil means slog.Default().
 	Logger *slog.Logger `json:"-"`
 	// Ready, if set, is called once, as soon as the socket accepts
-	// connections (allmyram-helper tells systemd then).
+	// connections (allmyram-warden tells systemd then).
 	Ready func() `json:"-"`
 }
 
-// ParseConfig reads the helper's JSON config. Unknown fields are refused, and
+// ParseConfig reads the warden's JSON config. Unknown fields are refused, and
 // so is "registries": null: encoding/json reads null as absent, which would
 // quietly give an owner who meant to restrict registries the default list.
 func ParseConfig(b []byte) (ServerConfig, error) {
@@ -76,7 +76,7 @@ func ParseConfig(b []byte) (ServerConfig, error) {
 	// Keys are compared as encoding/json matches them: case-insensitively.
 	for k, v := range raw {
 		if strings.EqualFold(k, "registries") && string(v) == "null" {
-			return ServerConfig{}, errors.New(`helper: "registries" is null; omit it for the default list or use [] to allow none`)
+			return ServerConfig{}, errors.New(`warden: "registries" is null; omit it for the default list or use [] to allow none`)
 		}
 	}
 	return cfg, nil
@@ -195,7 +195,7 @@ func validateConfig(cfg ServerConfig) error {
 		{"staging_root", cfg.StagingRoot}, {"workspace_root", cfg.WorkspaceRoot}, {"log_root", cfg.LogRoot},
 	} {
 		if f.v == "" {
-			return fmt.Errorf("helper: %s is not configured", f.name)
+			return fmt.Errorf("warden: %s is not configured", f.name)
 		}
 	}
 	for _, f := range []struct {
@@ -205,21 +205,21 @@ func validateConfig(cfg ServerConfig) error {
 		{"allowed_uid", int64(cfg.AllowedUID)}, {"runner_uid", cfg.RunnerUID}, {"runner_gid", cfg.RunnerGID},
 	} {
 		if f.v <= 0 {
-			return fmt.Errorf("helper: %s must be set to a non-root id, got %d", f.name, f.v)
+			return fmt.Errorf("warden: %s must be set to a non-root id, got %d", f.name, f.v)
 		}
 	}
 	for _, r := range cfg.Registries {
 		if r == "" || strings.ContainsAny(r, "/ ") {
-			return fmt.Errorf("helper: registries entry %q is not a registry host[:port]", r)
+			return fmt.Errorf("warden: registries entry %q is not a registry host[:port]", r)
 		}
 	}
 	if cfg.CreateTimeout < 0 {
-		return fmt.Errorf("helper: create_timeout %v is negative", time.Duration(cfg.CreateTimeout))
+		return fmt.Errorf("warden: create_timeout %v is negative", time.Duration(cfg.CreateTimeout))
 	}
 	if cfg.SelfCgroup != "" {
 		self, root := filepath.Clean(cfg.SelfCgroup), filepath.Clean(cfg.CgroupRoot)
 		if self == root || filepath.Dir(self) != filepath.Dir(root) {
-			return fmt.Errorf("helper: self_cgroup %s and cgroup_root %s must be siblings under one parent", self, root)
+			return fmt.Errorf("warden: self_cgroup %s and cgroup_root %s must be siblings under one parent", self, root)
 		}
 	}
 	return nil
@@ -253,18 +253,18 @@ func newServer(cfg ServerConfig, api criAPI) *server {
 }
 
 func (s *server) serve(ctx context.Context) error {
-	// A socket left by an earlier helper would make Listen fail.
+	// A socket left by an earlier warden would make Listen fail.
 	if fi, err := os.Lstat(s.cfg.Socket); err == nil && fi.Mode()&fs.ModeSocket != 0 {
 		_ = os.Remove(s.cfg.Socket)
 	}
 	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: s.cfg.Socket, Net: "unix"})
 	if err != nil {
-		return fmt.Errorf("helper: listen: %w", err)
+		return fmt.Errorf("warden: listen: %w", err)
 	}
 	// Anyone may connect; checkPeer then refuses every uid but AllowedUID.
 	if err := os.Chmod(s.cfg.Socket, 0o666); err != nil {
 		ln.Close()
-		return fmt.Errorf("helper: %w", err)
+		return fmt.Errorf("warden: %w", err)
 	}
 	stop := context.AfterFunc(ctx, func() { ln.Close() })
 	defer stop()
@@ -292,7 +292,7 @@ func (s *server) acceptLoop(ctx context.Context, ln acceptor) error {
 				return nil
 			}
 			// Running out of file descriptors, say: wait and try again
-			// rather than leave the runner with no helper.
+			// rather than leave the runner with no warden.
 			s.log.Warn("accept failed; retrying", "err", err, "after", backoff)
 			select {
 			case <-time.After(backoff):
@@ -416,20 +416,20 @@ func (s *server) cancelCreates(runID string) {
 func checkPeer(conn *net.UnixConn, allowedUID uint32) error {
 	raw, err := conn.SyscallConn()
 	if err != nil {
-		return fmt.Errorf("helper: peer: %w", err)
+		return fmt.Errorf("warden: peer: %w", err)
 	}
 	var cred *unix.Ucred
 	var credErr error
 	if err := raw.Control(func(fd uintptr) {
 		cred, credErr = unix.GetsockoptUcred(int(fd), unix.SOL_SOCKET, unix.SO_PEERCRED)
 	}); err != nil {
-		return fmt.Errorf("helper: peer: %w", err)
+		return fmt.Errorf("warden: peer: %w", err)
 	}
 	if credErr != nil {
-		return fmt.Errorf("helper: peer credentials: %w", credErr)
+		return fmt.Errorf("warden: peer credentials: %w", credErr)
 	}
 	if cred.Uid != allowedUID {
-		return fmt.Errorf("helper: peer uid %d is not allowed (pid %d)", cred.Uid, cred.Pid)
+		return fmt.Errorf("warden: peer uid %d is not allowed (pid %d)", cred.Uid, cred.Pid)
 	}
 	return nil
 }
@@ -451,7 +451,7 @@ func (s *server) create(ctx context.Context, r CreateRequest) CreateResponse {
 
 func (s *server) doCreate(ctx context.Context, r CreateRequest) (ip string, err error) {
 	if !runIDPattern.MatchString(r.RunID) {
-		return "", fmt.Errorf("helper: run id %q is not of the form r-<16 hex digits>", r.RunID)
+		return "", fmt.Errorf("warden: run id %q is not of the form r-<16 hex digits>", r.RunID)
 	}
 	// Registered first, so a Stop arriving at any later point cancels this
 	// Create.
@@ -488,7 +488,7 @@ func (s *server) doCreate(ctx context.Context, r CreateRequest) (ip string, err 
 
 	defer s.lockRun(r.RunID)()
 	if err := ctx.Err(); err != nil {
-		return "", fmt.Errorf("helper: create cancelled: %w", err)
+		return "", fmt.Errorf("warden: create cancelled: %w", err)
 	}
 
 	// undo holds the steps that reverse what has been done so far, run in
@@ -510,7 +510,7 @@ func (s *server) doCreate(ctx context.Context, r CreateRequest) (ip string, err 
 	staging := filepath.Join(s.cfg.StagingRoot, r.RunID)
 	workspace := filepath.Join(s.cfg.WorkspaceRoot, r.RunID)
 	if err := renameNoReplace(staging, workspace); err != nil {
-		return "", fmt.Errorf("helper: move workspace into place: %w", err)
+		return "", fmt.Errorf("warden: move workspace into place: %w", err)
 	}
 	undo = append(undo, func(context.Context) error { return renameNoReplace(workspace, staging) })
 
@@ -521,7 +521,7 @@ func (s *server) doCreate(ctx context.Context, r CreateRequest) (ip string, err 
 	}
 	logDir := filepath.Join(s.cfg.LogRoot, r.RunID)
 	if err := os.MkdirAll(logDir, 0o755); err != nil {
-		return "", fmt.Errorf("helper: log dir: %w", err)
+		return "", fmt.Errorf("warden: log dir: %w", err)
 	}
 	spec, err := BuildPodSpec(r.RunID, r.Job, parent, s.cfg.WorkspaceRoot, logDir, s.cfg.RunnerUID, s.cfg.RunnerGID)
 	if err != nil {
@@ -624,7 +624,7 @@ func (s *server) stop(ctx context.Context, runID string) StopResponse {
 // whatever is left of the run; parts already gone are skipped.
 func (s *server) doStop(ctx context.Context, runID string) error {
 	if !runIDPattern.MatchString(runID) {
-		return fmt.Errorf("helper: run id %q is not of the form r-<16 hex digits>", runID)
+		return fmt.Errorf("warden: run id %q is not of the form r-<16 hex digits>", runID)
 	}
 	s.cancelCreates(runID)
 	defer s.lockRun(runID)()
@@ -645,7 +645,7 @@ func (s *server) doStop(ctx context.Context, runID string) error {
 		return nil
 	}
 	if err := renameNoReplace(workspace, filepath.Join(s.cfg.StagingRoot, runID)); err != nil {
-		return fmt.Errorf("helper: move workspace back: %w", err)
+		return fmt.Errorf("warden: move workspace back: %w", err)
 	}
 	return nil
 }
@@ -677,7 +677,7 @@ func (s *server) status(ctx context.Context, runID string) StatusResponse {
 // neither a Create nor a pod.
 func (s *server) doStatus(ctx context.Context, runID string) (StatusResponse, error) {
 	if !runIDPattern.MatchString(runID) {
-		return StatusResponse{}, fmt.Errorf("helper: run id %q is not of the form r-<16 hex digits>", runID)
+		return StatusResponse{}, fmt.Errorf("warden: run id %q is not of the form r-<16 hex digits>", runID)
 	}
 	logPath := filepath.Join(s.cfg.LogRoot, runID, mainName+".log")
 	if s.isCreating(runID) {
@@ -692,7 +692,7 @@ func (s *server) doStatus(ctx context.Context, runID string) (StatusResponse, er
 		return StatusResponse{State: StateUnknown}, nil
 	case 1:
 	default:
-		return StatusResponse{}, fmt.Errorf("helper: %d pod sandboxes carry run id %s", len(ids), runID)
+		return StatusResponse{}, fmt.Errorf("warden: %d pod sandboxes carry run id %s", len(ids), runID)
 	}
 	st, err := s.cri.ContainerStatus(ctx, ids[0], mainName)
 	if err != nil {
@@ -731,7 +731,7 @@ func (s *server) doStatus(ctx context.Context, runID string) (StatusResponse, er
 func cgroupParent(path string) (string, error) {
 	rel, err := filepath.Rel(cgroupMount, path)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, "../") {
-		return "", fmt.Errorf("helper: cgroup %s is not under %s", path, cgroupMount)
+		return "", fmt.Errorf("warden: cgroup %s is not under %s", path, cgroupMount)
 	}
 	return "/" + rel, nil
 }
@@ -742,23 +742,23 @@ func cgroupParent(path string) (string, error) {
 // still holds processes.
 func enterLeafCgroup(self, jobsRoot string, pid int) error {
 	if err := os.MkdirAll(self, 0o755); err != nil {
-		return fmt.Errorf("helper: own cgroup: %w", err)
+		return fmt.Errorf("warden: own cgroup: %w", err)
 	}
 	if err := os.WriteFile(filepath.Join(self, "cgroup.procs"), []byte(strconv.Itoa(pid)), 0o644); err != nil {
-		return fmt.Errorf("helper: move into own cgroup: %w", err)
+		return fmt.Errorf("warden: move into own cgroup: %w", err)
 	}
 	if err := enableControllers(filepath.Dir(self)); err != nil {
 		return err
 	}
 	if err := os.MkdirAll(jobsRoot, 0o755); err != nil {
-		return fmt.Errorf("helper: job cgroup root: %w", err)
+		return fmt.Errorf("warden: job cgroup root: %w", err)
 	}
 	return enableControllers(jobsRoot)
 }
 
 func enableControllers(dir string) error {
 	if err := os.WriteFile(filepath.Join(dir, "cgroup.subtree_control"), []byte(jobControllers), 0o644); err != nil {
-		return fmt.Errorf("helper: enable controllers in %s: %w", dir, err)
+		return fmt.Errorf("warden: enable controllers in %s: %w", dir, err)
 	}
 	return nil
 }
@@ -781,7 +781,7 @@ func defaultRegistries() []string {
 // whichever registry it came from.
 func checkRegistry(ref string, allowed map[string]bool) error {
 	if reg := imageRegistry(ref); !allowed[reg] {
-		return fmt.Errorf("helper: image %q: registry %q is not in this helper's registries list", ref, reg)
+		return fmt.Errorf("warden: image %q: registry %q is not in this warden's registries list", ref, reg)
 	}
 	return nil
 }

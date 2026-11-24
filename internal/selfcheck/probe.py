@@ -1,7 +1,7 @@
 """Runs inside a job's sandbox and prints one JSON line per egress check.
 
 argv: <lan gateway> <tailnet peer>. The proxy address comes from HTTPS_PROXY,
-which the helper sets on every job. Outcomes are "blocked", "reached" or "connected"
+which the warden sets on every job. Outcomes are "blocked", "reached" or "connected"
 for direct connections, and an HTTP status code for anything that goes through the
 proxy; the Go side holds the expectations.
 """

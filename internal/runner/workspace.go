@@ -36,7 +36,7 @@ func (r *Runner) prepareWorkspace(ctx context.Context, repoPath, sha, runID stri
 	if err := os.Mkdir(dir, 0o770); err != nil {
 		return "", err
 	}
-	// The helper, in this directory's group, renames it into its workspace
+	// The warden, in this directory's group, renames it into its workspace
 	// root, and moving a directory to a new parent needs write permission on
 	// the directory itself. Mkdir's mode can't carry setgid, so set it here.
 	if err := os.Chmod(dir, os.ModeSetgid|0o770); err != nil {

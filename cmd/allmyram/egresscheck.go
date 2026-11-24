@@ -5,8 +5,8 @@ import (
 	"log/slog"
 	"time"
 
-	"allmyram/internal/helper"
 	"allmyram/internal/selfcheck"
+	"allmyram/internal/warden"
 )
 
 const (
@@ -15,23 +15,23 @@ const (
 	// egressRetryInterval is how soon a runner whose check failed or could not
 	// run tries again; until it passes the runner accepts no jobs.
 	egressRetryInterval = time.Minute
-	// While the helper's socket cannot be dialled (the helper is still
+	// While the warden's socket cannot be dialled (the warden is still
 	// starting, say), a check is retried this often, for up to
-	// helperDownLimit, before it counts as unable to run.
-	helperDownInterval = 2 * time.Second
-	helperDownLimit    = 30 * time.Second
+	// wardenDownLimit, before it counts as unable to run.
+	wardenDownInterval = 2 * time.Second
+	wardenDownLimit    = 30 * time.Second
 )
 
-// retryWhileHelperDown runs check, and runs it again every interval while it
-// fails only because the helper's socket could not be dialled, until limit
+// retryWhileWardenDown runs check, and runs it again every interval while it
+// fails only because the warden's socket could not be dialled, until limit
 // has passed or ctx ends. Any other outcome returns at once.
-func retryWhileHelperDown(ctx context.Context, check func(context.Context) (selfcheck.Report, error), interval, limit time.Duration) (selfcheck.Report, error) {
+func retryWhileWardenDown(ctx context.Context, check func(context.Context) (selfcheck.Report, error), interval, limit time.Duration) (selfcheck.Report, error) {
 	deadline := time.Now().Add(limit)
 	for {
 		rep, err := check(ctx)
-		// The self-check dials nothing but the helper; its probe runs inside
+		// The self-check dials nothing but the warden; its probe runs inside
 		// the job.
-		if err == nil || !helper.Unreachable(err) || time.Now().Add(interval).After(deadline) {
+		if err == nil || !warden.Unreachable(err) || time.Now().Add(interval).After(deadline) {
 			return rep, err
 		}
 		select {

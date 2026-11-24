@@ -8,7 +8,7 @@ vet:
 
 # Build both binaries for linux/amd64 into dist/linux-amd64/. Use to get binaries to run on a Linux host.
 build-linux:
-    GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o dist/linux-amd64/ ./cmd/allmyram ./cmd/allmyram-helper
+    GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o dist/linux-amd64/ ./cmd/allmyram ./cmd/allmyram-warden
 
 # Run PKG's integration tests on smaug (cross-compiled here, copied over, run there). Use for tests that need Linux and gVisor.
 test-smaug PKG:

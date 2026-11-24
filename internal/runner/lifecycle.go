@@ -15,9 +15,9 @@ import (
 	"syscall"
 	"time"
 
-	"allmyram/internal/helper"
 	"allmyram/internal/job"
 	"allmyram/internal/snapshot"
+	"allmyram/internal/warden"
 )
 
 // Runner runs jobs through a Backend and remembers them in a Store.
@@ -88,7 +88,7 @@ type runCtl struct {
 }
 
 // requestCancel asks the run's owner to stop it, abandoning a Create in
-// flight. The helper requires the Create call to be cancelled before Stop.
+// flight. The warden requires the Create call to be cancelled before Stop.
 func (c *runCtl) requestCancel() {
 	c.cancelOnce.Do(func() {
 		close(c.cancelReq)
@@ -163,7 +163,7 @@ func (r *Runner) RunIDFor(ip netip.Addr) string {
 func (r *Runner) registerPod(podIP, runID string) {
 	ip, err := netip.ParseAddr(podIP)
 	if err != nil {
-		r.log.Warn("helper reported an unparseable pod IP", "run_id", runID, "pod_ip", podIP)
+		r.log.Warn("warden reported an unparseable pod IP", "run_id", runID, "pod_ip", podIP)
 		return
 	}
 	r.podMu.Lock()
@@ -422,7 +422,7 @@ func (r *Runner) start(rec Record, ctl *runCtl) error {
 		r.endUnstarted(ctl, id, outcomeCancelled)
 		return nil
 	}
-	resp, err := r.backend.Create(ctl.createCtx, helper.CreateRequest{RunID: id, Job: rec.Job})
+	resp, err := r.backend.Create(ctl.createCtx, warden.CreateRequest{RunID: id, Job: rec.Job})
 	// From here a sandbox may exist, so every way out goes through a Stop.
 	// The Create call has returned, so no Stop below can be overtaken by it.
 	if ctl.cancelRequested() {
@@ -439,7 +439,7 @@ func (r *Runner) start(rec Record, ctl *runCtl) error {
 		r.log.Error("create sandbox", "run_id", id, "err", err)
 		detail := resp.Detail
 		if detail == "" {
-			detail = "the helper could not create the sandbox (details in the runner's log)"
+			detail = "the warden could not create the sandbox (details in the runner's log)"
 		}
 		o, err := startFailed(detail)
 		r.stopAndWait(ctl, id, "", o)
@@ -519,7 +519,7 @@ func (r *Runner) stopCtx() (context.Context, context.CancelFunc) {
 type ending struct {
 	runID, podIP string
 	o            outcome
-	stopped      bool // the helper's Stop has succeeded
+	stopped      bool // the warden's Stop has succeeded
 	// probe marks an egress self-check probe: it has a marker (see
 	// TrackProbe) instead of a run record.
 	probe bool
@@ -561,7 +561,7 @@ func (r *Runner) endStep(e *ending) error {
 	return errors.Join(errs...)
 }
 
-// stopSandbox asks the helper to stop the run's sandbox. The helper's Stop
+// stopSandbox asks the warden to stop the run's sandbox. The warden's Stop
 // ends by moving the workspace back to staging, which a job can prevent by
 // changing its /workspace's mode or group (see restoreWorkspaceAccess): when
 // the runner had to restore them, it asks once more.
@@ -587,21 +587,21 @@ func (r *Runner) stopOnce(runID string) error {
 	defer cancel()
 	err := r.backend.Stop(ctx, runID)
 	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return fmt.Errorf("the helper did not finish stopping the run within %v: %w", r.stopTimeout, err)
+		return fmt.Errorf("the warden did not finish stopping the run within %v: %w", r.stopTimeout, err)
 	}
 	return err
 }
 
-// restoreWorkspaceAccess gives the helper back what it needs to move the
+// restoreWorkspaceAccess gives the warden back what it needs to move the
 // run's workspace, <WorkspaceRoot>/<runID>, back to staging. A job runs as
 // the runner's user, so it owns that directory as its /workspace and can
 // chmod or chgrp it. Moving a directory to a new parent needs write
-// permission on the directory itself, and the helper has that only through
+// permission on the directory itself, and the warden has that only through
 // the staging root's group (allmyram-stage on an installed host, which only
-// the runner and the helper are in). The helper can't restore it: it is neither the
+// the runner and the warden are in). The warden can't restore it: it is neither the
 // directory's owner nor privileged. The runner is the owner. The
 // directory is reached without following symlinks (the entry is in the
-// helper's root, which the runner and jobs can't change), and without
+// warden's root, which the runner and jobs can't change), and without
 // needing read permission on it, which a job can take away too. It reports
 // whether it changed anything.
 func (r *Runner) restoreWorkspaceAccess(runID string) (bool, error) {
@@ -620,7 +620,7 @@ func (r *Runner) restoreWorkspaceAccess(runID string) (bool, error) {
 }
 
 // workspaceDirMode is what a workspace's top directory must have for the
-// helper to move it: group write, and setgid so entries keep the group.
+// warden to move it: group write, and setgid so entries keep the group.
 const workspaceDirMode = 0o2770
 
 // cleanup removes an ended run's staged workspace and forgets its pod.
@@ -739,8 +739,8 @@ func (r *Runner) watch(ctl *runCtl, runID string, limit time.Duration) *outcome 
 			r.recordLogPath(runID, st.LogPath)
 		}
 		switch st.State {
-		case helper.StateRunning:
-		case helper.StateExited:
+		case warden.StateRunning:
+		case warden.StateExited:
 			return &outcome{state: Exited, reason: exitReason(st), exitCode: st.ExitCode, logPath: st.LogPath}
 		default:
 			r.log.Error("run's sandbox is gone", "run_id", runID, "state", st.State)
@@ -799,7 +799,7 @@ func (r *Runner) recordLogPath(runID, logPath string) {
 }
 
 // exitReason names how a job that exited on its own ended.
-func exitReason(st helper.StatusResponse) string {
+func exitReason(st warden.StatusResponse) string {
 	switch st.Reason {
 	case "Completed", "Error", "OOMKilled":
 		return st.Reason
@@ -829,7 +829,7 @@ func (r *Runner) Cancel(ctx context.Context, runID string) error {
 		// Nothing in this process owns the run (it outlived a Close).
 		if err := r.endStep(&ending{runID: runID, podIP: rec.PodIP, o: outcomeCancelled}); err != nil {
 			r.log.Error("cancel run", "run_id", runID, "err", err)
-			return fmt.Errorf("failed to cancel run %s: the helper could not stop it (details in the runner's log)", runID)
+			return fmt.Errorf("failed to cancel run %s: the warden could not stop it (details in the runner's log)", runID)
 		}
 		return nil
 	}
@@ -844,7 +844,7 @@ func (r *Runner) Cancel(ctx context.Context, runID string) error {
 		return err
 	}
 	if active(rec.State) || rec.TeardownPending {
-		return fmt.Errorf("run %s is not stopped yet: the helper could not stop it, and the runner keeps trying (details in the runner's log)", runID)
+		return fmt.Errorf("run %s is not stopped yet: the warden could not stop it, and the runner keeps trying (details in the runner's log)", runID)
 	}
 	return nil
 }
@@ -959,7 +959,7 @@ func (r *Runner) probeDir() string { return filepath.Join(r.cfg.StateDir, "probe
 
 // TrackProbe records an egress self-check probe before its Create, so that
 // Reconcile stops it if the runner dies before the probe's own Stop. The
-// helper can't list sandboxes, so nothing else would find it.
+// warden can't list sandboxes, so nothing else would find it.
 func (r *Runner) TrackProbe(runID string) error {
 	if !runIDPattern.MatchString(runID) {
 		return fmt.Errorf("%q is not a run ID", runID)

@@ -53,14 +53,14 @@ machine. The owner runs one root step to install; after that, nothing
 allmyram ships runs as root.
 
 - On Linux the network-facing runner can't reach containerd. A separate small
-  helper can, and it builds every pod spec itself from a constrained job
+  warden can, and it builds every pod spec itself from a constrained job
   description: gVisor, the job's own cgroup, the egress network, no added
   capabilities, one workspace mount. A compromised runner can ask for jobs,
   never for a privileged pod.
-- The helper stays small enough to read in one sitting, because through
+- The warden stays small enough to read in one sitting, because through
   containerd it is effectively root.
 - Image pulls are limited to registries on the owner's allowlist, which the
-  helper reads from root-owned config, never from a request.
+  warden reads from root-owned config, never from a request.
 
 ## Closed unless deliberately opened
 

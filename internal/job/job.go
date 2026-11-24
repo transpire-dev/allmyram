@@ -110,7 +110,7 @@ func (j Job) Validate() error {
 	return nil
 }
 
-// checkEnv rejects the proxy variables, which the helper sets itself.
+// checkEnv rejects the proxy variables, which the warden sets itself.
 func checkEnv(owner string, env map[string]string) error {
 	for k := range env {
 		if k == "" || strings.Contains(k, "=") {
@@ -118,7 +118,7 @@ func checkEnv(owner string, env map[string]string) error {
 		}
 		switch strings.ToUpper(k) {
 		case "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY":
-			return fmt.Errorf("%s: env %q is set by the helper and cannot be overridden", owner, k)
+			return fmt.Errorf("%s: env %q is set by the warden and cannot be overridden", owner, k)
 		}
 	}
 	return nil

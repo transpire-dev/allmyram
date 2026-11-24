@@ -1,4 +1,4 @@
-package helper
+package warden
 
 import (
 	"context"
@@ -10,11 +10,11 @@ import (
 	"allmyram/internal/job"
 )
 
-// The runner talks to the helper with JSON over a unix socket, one request
+// The runner talks to the warden with JSON over a unix socket, one request
 // and one response per connection.
 
-// CreateRequest asks the helper to start a run. The workspace is not named
-// here: the helper takes <StagingRoot>/<RunID> from its own configuration.
+// CreateRequest asks the warden to start a run. The workspace is not named
+// here: the warden takes <StagingRoot>/<RunID> from its own configuration.
 type CreateRequest struct {
 	RunID string
 	Job   job.Job
@@ -30,7 +30,7 @@ type CreateResponse struct {
 	Detail string `json:",omitempty"`
 }
 
-// StopRequest asks the helper to tear a run down.
+// StopRequest asks the warden to tear a run down.
 type StopRequest struct {
 	RunID string
 }
@@ -69,20 +69,20 @@ type request struct {
 	Status *StatusRequest `json:",omitempty"`
 }
 
-// maxRequestBytes bounds what the helper reads from one connection.
+// maxRequestBytes bounds what the warden reads from one connection.
 const maxRequestBytes = 1 << 20
 
-// Client calls the helper over its socket.
+// Client calls the warden over its socket.
 type Client struct {
 	Socket string
 }
 
-// Create starts a run. A refusal from the helper is returned as the error.
+// Create starts a run. A refusal from the warden is returned as the error.
 //
-// Cancelling ctx closes the connection, and the helper then cancels the
+// Cancelling ctx closes the connection, and the warden then cancels the
 // Create. A runner abandoning a Create must cancel the Create call before it
-// calls Stop for that run: Stop cancels every Create the helper has begun,
-// but a Create still in flight to the helper when Stop returns would go on
+// calls Stop for that run: Stop cancels every Create the warden has begun,
+// but a Create still in flight to the warden when Stop returns would go on
 // to start the run.
 func (c Client) Create(ctx context.Context, r CreateRequest) (CreateResponse, error) {
 	var resp CreateResponse
@@ -96,7 +96,7 @@ func (c Client) Create(ctx context.Context, r CreateRequest) (CreateResponse, er
 }
 
 // Stop tears a run down, first cancelling any Create of it in progress.
-// Stopping a run the helper doesn't know is not an error.
+// Stopping a run the warden doesn't know is not an error.
 func (c Client) Stop(ctx context.Context, runID string) error {
 	var resp StopResponse
 	if err := c.call(ctx, request{Stop: &StopRequest{RunID: runID}}, &resp); err != nil {
@@ -124,7 +124,7 @@ func (c Client) call(ctx context.Context, req request, resp any) error {
 	var d net.Dialer
 	conn, err := d.DialContext(ctx, "unix", c.Socket)
 	if err != nil {
-		return fmt.Errorf("helper: %w", err)
+		return fmt.Errorf("warden: %w", err)
 	}
 	defer conn.Close()
 	if deadline, ok := ctx.Deadline(); ok {
@@ -134,19 +134,19 @@ func (c Client) call(ctx context.Context, req request, resp any) error {
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
 	if err := json.NewEncoder(conn).Encode(req); err != nil {
-		return fmt.Errorf("helper: send request: %w", err)
+		return fmt.Errorf("warden: send request: %w", err)
 	}
 	if err := json.NewDecoder(conn).Decode(resp); err != nil {
 		if ctx.Err() != nil {
-			return fmt.Errorf("helper: %w", ctx.Err())
+			return fmt.Errorf("warden: %w", ctx.Err())
 		}
-		return fmt.Errorf("helper: read response: %w", err)
+		return fmt.Errorf("warden: read response: %w", err)
 	}
 	return nil
 }
 
-// Unreachable reports whether err is a failure to dial the helper's socket
-// (the helper is not running, or still starting) rather than an answer from
+// Unreachable reports whether err is a failure to dial the warden's socket
+// (the warden is not running, or still starting) rather than an answer from
 // it.
 func Unreachable(err error) bool {
 	var op *net.OpError
