@@ -218,11 +218,24 @@ What a stolen laptop yields:
 | Off or locked, FileVault on | Nothing | Nothing |
 | Unlocked, or password known | Every runner, for good: the thief can sign anything | Every runner until the current day key expires, at most 24 hours, unless the owner revokes first. A new day key needs the owner key, which cannot leave the Secure Enclave and needs Touch ID |
 
-**To verify before building:** whether Secretive (or whichever agent is
-used) lets a Secure Enclave key be unlocked with the login password when
-Touch ID is unavailable. If it does, a thief who knows the password can
-make new day keys, and the guarantee above weakens to "until revoked". The
-doc must not claim more than the agent gives.
+**The owner key's unlock mode sets the guarantee.** Secretive's
+`SecureEnclaveStore.swift` creates an authenticated key with one of two
+flag sets: "presence required" is `[.userPresence, .privateKeyUsage]` and
+"current biometry" is `[.biometryCurrentSet, .privateKeyUsage]`. Per Apple's
+documentation as remembered (not yet re-read; check before building),
+`.userPresence` accepts the login password when Touch ID is unavailable and
+`.biometryCurrentSet` does not.
+
+- *Presence required:* a thief who knows the password can make new day
+  keys, so the guarantee weakens to "until revoked".
+- *Current biometry:* the table above holds. But changing the enrolled
+  fingerprints invalidates the key, which means a new CA and rejoining
+  every runner, and with no Touch ID sensor at hand (a closed laptop on an
+  external keyboard without one) no day key can be made.
+
+Which mode to use is the owner's choice at `allmyram init`; allmyram works
+with either and the docs say plainly what each gives. The doc must not
+claim more than the chosen mode gives.
 
 When the client needs a signature and the day key has expired or has less
 than an hour left, it makes a new one, prompting for Touch ID. If the prompt
