@@ -149,6 +149,9 @@ func TestInitUnknownFingerprint(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), ssh.FingerprintSHA256(ownerPub)) {
 		t.Fatalf("err = %v, want it to list %s", err, ssh.FingerprintSHA256(ownerPub))
 	}
+	if !strings.Contains(err.Error(), "--agent-socket") {
+		t.Errorf("err = %v, want a hint that --agent-socket picks another agent", err)
+	}
 	wantSigns(t, agent, 0)
 	if _, err := os.Stat(filepath.Join(filepath.Dir(opts.ConfigPath), laptopdir.OwnerPubFile)); !os.IsNotExist(err) {
 		t.Errorf("owner.pub written after a refusal: %v", err)

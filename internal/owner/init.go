@@ -185,10 +185,13 @@ func findAgentKey(socket, fingerprint string) (ssh.PublicKey, error) {
 		}
 		offered = append(offered, fmt.Sprintf("%s (%s)", fp, k.Type()))
 	}
+	// The owner key is often in another agent than $SSH_AUTH_SOCK's, such
+	// as Secretive's.
+	const hint = "if the owner key is in another ssh-agent, such as Secretive's, pass that agent's socket with --agent-socket"
 	if len(offered) == 0 {
-		return nil, fmt.Errorf("the ssh-agent at %s holds no keys", socket)
+		return nil, fmt.Errorf("the ssh-agent at %s holds no keys; %s", socket, hint)
 	}
-	return nil, fmt.Errorf("the ssh-agent at %s has no key %s; it offers:\n  %s", socket, fingerprint, strings.Join(offered, "\n  "))
+	return nil, fmt.Errorf("the ssh-agent at %s has no key %s; %s. It offers:\n  %s", socket, fingerprint, hint, strings.Join(offered, "\n  "))
 }
 
 // ensureDir opens the laptop directory for configPath, creating it 0700.

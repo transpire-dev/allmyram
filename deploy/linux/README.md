@@ -76,10 +76,30 @@ for the owner on every use, such as a Secretive key with current biometry
 (Touch ID). The key never leaves the agent.
 
 ```sh
-just build-linux                      # dist/linux-amd64/{allmyram,allmyram-warden}
-ssh-add -l                            # find the owner key's SHA256:... fingerprint
-allmyram init --owner-key SHA256:...  # two Touch ID prompts
+just build-linux        # dist/linux-amd64/{allmyram,allmyram-warden}
+SECRETIVE=~/Library/Containers/com.maxgoedjen.Secretive.SecretAgent/Data/socket.ssh
+SSH_AUTH_SOCK=$SECRETIVE ssh-add -l   # find the owner key's SHA256:... fingerprint
+allmyram init --agent-socket $SECRETIVE --owner-key SHA256:...   # two Touch ID prompts
 ```
+
+`--agent-socket` names the ssh-agent that holds the owner key; `init` saves
+it in `client.json`, and every later command asks that agent. Without it,
+allmyram uses `$SSH_AUTH_SOCK` each time, which is usually the system agent,
+not Secretive's.
+
+A laptop set up before joins existed (with `ca.pub` and `client.pub` in
+`~/.config/allmyram`) moves over with the same `init`:
+
+- `allmyram` refuses a laptop directory others can read: run
+  `chmod 700 ~/.config/allmyram` if `ls -ld ~/.config/allmyram` shows it
+  looser.
+- If `client.json` has a `ca_public_key` line, delete it first: `init`
+  refuses a config with fields it does not know.
+- `init` drops every runner from `client.json` and lists them; each must
+  rejoin with `allmyram invite` and `install.sh --join`, as below.
+- Nothing reads `ca.pub` or `client.pub` any more: delete them. The old CA
+  directory (`~/.config/allmyram-ca`) is unused too once every runner has
+  rejoined.
 
 Copy `deploy/linux/`, the two binaries and gVisor's tarball to the host:
 
@@ -107,7 +127,8 @@ sudo bash ~/allmyram-install/install.sh --name smaug --join
 The script checks the invite's form first, so a bad paste fails before
 anything is installed. It then installs everything, and the join prints a
 fingerprint on the host. Check that the laptop shows the same fingerprint
-and the right runner name, then approve on the laptop (Touch ID). The laptop
+and the right runner name, then approve on the laptop (with Touch ID only
+when the day key needs renewing). The laptop
 signs the runner's 30-day host certificate and records the runner in
 `client.json`; the host saves its trust settings and starts the runner.
 
