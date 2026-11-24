@@ -14,9 +14,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 	"time"
+
+	"golang.org/x/crypto/ssh"
 
 	"allmyram/internal/job"
 	"allmyram/internal/warden"
@@ -62,22 +63,24 @@ type Config struct {
 	DefaultTimeLimit time.Duration
 	// ProxyListen (proxy_listen) is the egress proxy's address. Default 10.78.0.1:3128.
 	ProxyListen string
-	// EgressCheckTailnetPeer (egress_check_tailnet_peer) is the tailnet address
-	// of another machine, such as the laptop. The egress self-check proves a
-	// job can reach neither it nor anything else but through the proxy. It
-	// should be a machine that is up: a down host drops packets whether or not
-	// egress is blocked, which weakens the check. Required.
+	// TrustFile (trust_file) is the root-owned trust.json holding the owner
+	// key, the allowed client node keys and the egress check's tailnet peer.
+	// Required.
+	TrustFile string
+	// Owner is the owner's public key, from the trust file.
+	Owner ssh.PublicKey
+	// EgressCheckTailnetPeer is the tailnet address of another machine, such
+	// as the laptop. The egress self-check proves a job can reach neither it
+	// nor anything else but through the proxy. It should be a machine that is
+	// up: a down host drops packets whether or not egress is blocked, which
+	// weakens the check. From the trust file.
 	EgressCheckTailnetPeer string
-	// Allowed (allowed) lists the tailcat node keys ("nodekey:...") of the
-	// clients that may connect. It must not be empty.
+	// Allowed lists the tailcat node keys ("nodekey:...") of the clients that
+	// may connect. From the trust file.
 	Allowed []string
-	// CAPublicKey (ca_public_key) is the CA's public key file (ca.pub);
-	// clients must hold a certificate it signed.
-	CAPublicKey string
-	// HostKey (host_key) is the runner's SSH host private key file, and
-	// HostCert (host_cert) its certificate from `allmyram ca sign-host`.
-	HostKey  string
-	HostCert string
+	// HostKey (host_key) is the runner's SSH host private key file. Its
+	// certificate is <StateDir>/host-cert.pub.
+	HostKey string
 	// MaxPushBytes (max_push_bytes) caps one push, as each repo's
 	// receive.maxInputSize. Default 2 GiB.
 	MaxPushBytes int64
@@ -99,22 +102,19 @@ const (
 
 // configFile is Config's JSON form.
 type configFile struct {
-	Name                   string   `json:"name"`
-	StateDir               string   `json:"state_dir"`
-	RepoDir                string   `json:"repo_dir"`
-	StagingRoot            string   `json:"staging_root"`
-	WorkspaceRoot          string   `json:"workspace_root"`
-	WardenSocket           string   `json:"warden_socket"`
-	DefaultTimeLimit       string   `json:"default_time_limit"`
-	ProxyListen            string   `json:"proxy_listen"`
-	EgressCheckTailnetPeer string   `json:"egress_check_tailnet_peer"`
-	Allowed                []string `json:"allowed"`
-	CAPublicKey            string   `json:"ca_public_key"`
-	HostKey                string   `json:"host_key"`
-	HostCert               string   `json:"host_cert"`
-	MaxPushBytes           int64    `json:"max_push_bytes"`
-	MaxWorkspaceBytes      int64    `json:"max_workspace_bytes"`
-	MaxWorkspaceEntries    int      `json:"max_workspace_entries"`
+	Name                string `json:"name"`
+	StateDir            string `json:"state_dir"`
+	RepoDir             string `json:"repo_dir"`
+	StagingRoot         string `json:"staging_root"`
+	WorkspaceRoot       string `json:"workspace_root"`
+	WardenSocket        string `json:"warden_socket"`
+	DefaultTimeLimit    string `json:"default_time_limit"`
+	ProxyListen         string `json:"proxy_listen"`
+	TrustFile           string `json:"trust_file"`
+	HostKey             string `json:"host_key"`
+	MaxPushBytes        int64  `json:"max_push_bytes"`
+	MaxWorkspaceBytes   int64  `json:"max_workspace_bytes"`
+	MaxWorkspaceEntries int    `json:"max_workspace_entries"`
 }
 
 // LoadConfig reads the runner's JSON config, fills in defaults and refuses
@@ -128,15 +128,17 @@ func LoadConfig(path string) (Config, error) {
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&f); err != nil {
+		if hasOldTrustFields(b) {
+			return Config{}, fmt.Errorf("%s holds trust settings (allowed, egress_check_tailnet_peer, ca_public_key or host_cert) from before runners joined by invite: rejoin with install.sh --join", path)
+		}
 		return Config{}, fmt.Errorf("%s: %w", path, err)
 	}
 	cfg := Config{
 		Name: f.Name, StateDir: f.StateDir, RepoDir: f.RepoDir, StagingRoot: f.StagingRoot, WorkspaceRoot: f.WorkspaceRoot,
-		WardenSocket: f.WardenSocket, ProxyListen: f.ProxyListen, Allowed: f.Allowed,
-		CAPublicKey: f.CAPublicKey, HostKey: f.HostKey, HostCert: f.HostCert,
-		EgressCheckTailnetPeer: f.EgressCheckTailnetPeer,
-		DefaultTimeLimit:       defaultTimeLimit,
-		MaxPushBytes:           f.MaxPushBytes, MaxWorkspaceBytes: f.MaxWorkspaceBytes, MaxWorkspaceEntries: f.MaxWorkspaceEntries,
+		WardenSocket: f.WardenSocket, ProxyListen: f.ProxyListen,
+		TrustFile: f.TrustFile, HostKey: f.HostKey,
+		DefaultTimeLimit: defaultTimeLimit,
+		MaxPushBytes:     f.MaxPushBytes, MaxWorkspaceBytes: f.MaxWorkspaceBytes, MaxWorkspaceEntries: f.MaxWorkspaceEntries,
 	}
 	if f.MaxPushBytes < 0 || f.MaxWorkspaceBytes < 0 || f.MaxWorkspaceEntries < 0 {
 		return Config{}, fmt.Errorf("%s: max_push_bytes, max_workspace_bytes and max_workspace_entries must be positive", path)
@@ -155,25 +157,46 @@ func LoadConfig(path string) (Config, error) {
 	if _, err := netip.ParseAddrPort(cfg.ProxyListen); err != nil {
 		return Config{}, fmt.Errorf("%s: proxy_listen: %w", path, err)
 	}
-	if cfg.EgressCheckTailnetPeer == "" {
-		return Config{}, fmt.Errorf("%s: egress_check_tailnet_peer is required: the egress self-check needs a tailnet address a job must not reach", path)
-	}
-	if _, err := netip.ParseAddr(cfg.EgressCheckTailnetPeer); err != nil {
-		return Config{}, fmt.Errorf("%s: egress_check_tailnet_peer: %w", path, err)
-	}
 	for _, req := range []struct{ name, value string }{
 		{"name", cfg.Name}, {"state_dir", cfg.StateDir}, {"repo_dir", cfg.RepoDir},
 		{"staging_root", cfg.StagingRoot}, {"workspace_root", cfg.WorkspaceRoot}, {"warden_socket", cfg.WardenSocket},
-		{"ca_public_key", cfg.CAPublicKey}, {"host_key", cfg.HostKey}, {"host_cert", cfg.HostCert},
+		{"trust_file", cfg.TrustFile}, {"host_key", cfg.HostKey},
 	} {
 		if req.value == "" {
 			return Config{}, fmt.Errorf("%s: %s is required", path, req.name)
 		}
 	}
-	if len(cfg.Allowed) == 0 || slices.Contains(cfg.Allowed, "") {
-		return Config{}, fmt.Errorf("%s: allowed must list at least one client node key, and no empty ones", path)
+	tb, err := os.ReadFile(cfg.TrustFile)
+	if err != nil {
+		return Config{}, err
 	}
+	var tf TrustFile
+	dec = json.NewDecoder(bytes.NewReader(tb))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&tf); err != nil {
+		return Config{}, fmt.Errorf("%s: %w", cfg.TrustFile, err)
+	}
+	if err := tf.Validate(); err != nil {
+		return Config{}, fmt.Errorf("%s: %w", cfg.TrustFile, err)
+	}
+	cfg.Owner, _ = tf.owner()
+	cfg.Allowed, cfg.EgressCheckTailnetPeer = tf.Allowed, tf.EgressCheckTailnetPeer
 	return cfg, nil
+}
+
+// hasOldTrustFields reports whether a runner.json still holds the trust
+// settings that now live in trust.json.
+func hasOldTrustFields(b []byte) bool {
+	var m map[string]json.RawMessage
+	if json.Unmarshal(b, &m) != nil {
+		return false
+	}
+	for _, k := range []string{"allowed", "egress_check_tailnet_peer", "ca_public_key", "host_cert"} {
+		if _, ok := m[k]; ok {
+			return true
+		}
+	}
+	return false
 }
 
 // applyLimitDefaults fills in the size limits left at zero.
