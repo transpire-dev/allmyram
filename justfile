@@ -18,9 +18,8 @@ test-smaug PKG:
     scp dist/test/{{replace(trim_start_match(PKG, "./"), "/", "_")}}.test smaug:allmyram-test/
     ssh smaug "bash -c 'cd allmyram-test && ./{{replace(trim_start_match(PKG, "./"), "/", "_")}}.test -test.v'"
 
-# Run the warden's GPU integration tests on HOST (the Bazzite desktop, set up by spike/install_bazzite_cri.sh and
-# spike/install_bazzite_gpu.sh). Use after changing how the warden runs GPU jobs. Asks for sudo there: containerd's
-# socket is root's on that host.
+# The desktop is set up by spike/install_bazzite_cri.sh and spike/install_bazzite_gpu.sh; containerd's socket is root's there.
+# Run the warden's GPU integration tests on HOST (the Bazzite desktop) after changing how the warden runs GPU jobs. Asks for sudo there.
 test-gpu HOST:
     mkdir -p dist/test
     GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -c -tags 'integration gpu' -o dist/test/warden-gpu.test ./internal/warden
