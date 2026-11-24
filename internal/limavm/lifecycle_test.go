@@ -28,6 +28,7 @@ create) cat > /dev/null; echo Stopped > "` + statusFile + `" ;;
 start) echo Running > "` + statusFile + `" ;;
 stop) echo Stopped > "` + statusFile + `" ;;
 delete) rm -f "` + statusFile + `" ;;
+shell) [ -z "$STUB_SHELL_FAIL" ] || exit 1 ;;
 esac
 `
 	limactl = filepath.Join(dir, "limactl")
@@ -80,6 +81,7 @@ func setStatus(t *testing.T, statusFile, status string) {
 var (
 	createCall = "create --tty=false --name allmyram -"
 	startCall  = "start --tty=false allmyram"
+	verifyCall = "shell allmyram systemctl is-active --quiet allmyram-warden allmyram-egress allmyram-proxy"
 )
 
 func TestStartRecreatesStaleOrBrokenVM(t *testing.T) {
@@ -93,7 +95,7 @@ func TestStartRecreatesStaleOrBrokenVM(t *testing.T) {
 	if err := v.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := callsSince(t, argvLog), []string{createCall, startCall}; !slices.Equal(got, want) {
+	if got, want := callsSince(t, argvLog), []string{createCall, startCall, verifyCall}; !slices.Equal(got, want) {
 		t.Errorf("first Start ran %q, want %q", got, want)
 	}
 	if v.storedHash() == "" {
@@ -115,7 +117,7 @@ func TestStartRecreatesStaleOrBrokenVM(t *testing.T) {
 	if err := v.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"stop allmyram", "delete --force allmyram", createCall, startCall}
+	want := []string{"stop allmyram", "delete --force allmyram", createCall, startCall, verifyCall}
 	if got := callsSince(t, argvLog); !slices.Equal(got, want) {
 		t.Errorf("Start of a stale VM ran %q, want %q", got, want)
 	}
@@ -128,7 +130,7 @@ func TestStartRecreatesStaleOrBrokenVM(t *testing.T) {
 	if err := v.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
-	want = []string{"delete --force allmyram", createCall, startCall}
+	want = []string{"delete --force allmyram", createCall, startCall, verifyCall}
 	if got := callsSince(t, argvLog); !slices.Equal(got, want) {
 		t.Errorf("Start of a broken VM ran %q, want %q", got, want)
 	}
@@ -144,7 +146,7 @@ func TestRebuildRecoversBrokenVM(t *testing.T) {
 	if err := v.Rebuild(ctx); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"delete --force allmyram", createCall, startCall}
+	want := []string{"delete --force allmyram", createCall, startCall, verifyCall}
 	if got := callsSince(t, argvLog); !slices.Equal(got, want) {
 		t.Errorf("Rebuild of a broken VM ran %q, want %q", got, want)
 	}
@@ -179,10 +181,10 @@ func TestConcurrentLifecycleCallsDoNotInterleave(t *testing.T) {
 		if i < len(calls) && calls[i] == "delete --force allmyram" {
 			i++
 		}
-		if i+1 >= len(calls) || calls[i] != createCall || calls[i+1] != startCall {
+		if i+2 >= len(calls) || calls[i] != createCall || calls[i+1] != startCall || calls[i+2] != verifyCall {
 			t.Fatalf("calls interleaved at %d: %q", i, calls)
 		}
-		i += 2
+		i += 3
 	}
 }
 
@@ -219,5 +221,14 @@ func TestBuildHashCoversBinDir(t *testing.T) {
 	}
 	if renamed == after {
 		t.Error("renaming a BinDir file kept the hash")
+	}
+}
+
+func TestStartFailsWhenProvisioningLeftServicesInactive(t *testing.T) {
+	t.Setenv("STUB_SHELL_FAIL", "1")
+	v, _, _, _ := stubbedVM(t)
+	err := v.Start(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "services are not active") {
+		t.Errorf("err = %v, want a services-not-active error", err)
 	}
 }

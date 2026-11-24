@@ -16,7 +16,11 @@ func testConfig(t *testing.T) Config {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { os.RemoveAll(root) })
+	t.Cleanup(func() {
+		if os.Getenv("KEEPVM") == "" {
+			os.RemoveAll(root)
+		}
+	})
 	return Config{
 		Limactl:    "/opt/homebrew/bin/limactl",
 		Home:       filepath.Join(root, "lima"),

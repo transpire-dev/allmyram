@@ -22,7 +22,8 @@ import (
 // allmyram-warden plus install.sh and its siblings. The test builds the
 // binaries and copies deploy/linux. If ALLMYRAM_TEST_GVISOR names a
 // gvisor.tar.zstd, that is copied in too. ALLMYRAM_TEST_LIMACTL overrides the
-// limactl path (default /opt/homebrew/bin/limactl).
+// limactl path (default /opt/homebrew/bin/limactl). Setting KEEPVM leaves the
+// VM and its Lima home in place for debugging; delete them by hand.
 
 func limactlPath() string {
 	if p := os.Getenv("ALLMYRAM_TEST_LIMACTL"); p != "" {
@@ -139,6 +140,10 @@ func TestStartStopRebuild(t *testing.T) {
 	v := mustNew(t, cfg)
 	ctx := context.Background()
 	t.Cleanup(func() {
+		if os.Getenv("KEEPVM") != "" {
+			t.Logf("KEEP home %s", cfg.Home)
+			return
+		}
 		state, err := v.State(ctx)
 		if err != nil {
 			t.Logf("cleanup: %v", err)
@@ -170,7 +175,8 @@ func TestStartStopRebuild(t *testing.T) {
 	// The warden answers through the forwarded socket.
 	status, err := warden.Client{Socket: v.WardenSocket()}.Status(ctx, "r-0000000000000000")
 	if err != nil {
-		t.Fatalf("warden Status: %v", err)
+		journal, _ := v.run(ctx, "shell", instanceName, "sudo", "journalctl", "-u", "allmyram-warden", "-n", "30", "--no-pager")
+		t.Fatalf("warden Status: %v\nwarden journal:\n%s", err, journal)
 	}
 	if status.State != warden.StateUnknown {
 		t.Errorf("Status of an unknown run = %q, want %q", status.State, warden.StateUnknown)

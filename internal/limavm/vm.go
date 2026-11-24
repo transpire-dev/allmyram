@@ -247,8 +247,21 @@ func (v *VM) Start(ctx context.Context) error {
 	if state == Running {
 		return nil
 	}
+	return v.startAndVerify(ctx)
+}
+
+// startAndVerify starts the VM and checks that provisioning left allmyram's
+// three services active. Lima treats a failed provision script as a warning
+// and reports the VM running, so without this a VM with no warden would look
+// healthy.
+func (v *VM) startAndVerify(ctx context.Context) error {
 	if _, err := v.run(ctx, "start", "--tty=false", instanceName); err != nil {
 		return err
+	}
+	if _, err := v.run(ctx, "shell", instanceName, "systemctl", "is-active", "--quiet",
+		"allmyram-warden", "allmyram-egress", "allmyram-proxy"); err != nil {
+		return fmt.Errorf("limavm: VM started but its allmyram services are not active (see the provision output in %s): %w",
+			filepath.Join(v.cfg.Home, instanceName, "ha.stderr.log"), err)
 	}
 	return nil
 }
@@ -283,8 +296,7 @@ func (v *VM) Rebuild(ctx context.Context) error {
 	if err := v.create(ctx); err != nil {
 		return err
 	}
-	_, err = v.run(ctx, "start", "--tty=false", instanceName)
-	return err
+	return v.startAndVerify(ctx)
 }
 
 // Gateway is the VM's default IPv4 route: where the Mac sits as seen from the VM.

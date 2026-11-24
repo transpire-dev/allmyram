@@ -34,4 +34,10 @@ provision:
   script: |
     #!/bin/bash
     set -eux -o pipefail
-    bash /var/lib/allmyram/share/bin/install.sh --vm --share /var/lib/allmyram/share --allowed-uid {{.AllowedUID}}
+    # Lima reruns this on every boot, and install.sh --vm is safe to rerun.
+    # apt-get needs its lists, which a fresh VM may lack.
+    if [[ -z "$(find /var/lib/apt/lists -type f ! -name lock -print -quit)" ]]; then
+      apt-get update
+    fi
+    # install.sh insists on sudo; Lima runs this as plain root.
+    sudo bash /var/lib/allmyram/share/bin/install.sh --vm --share /var/lib/allmyram/share --allowed-uid {{.AllowedUID}}
