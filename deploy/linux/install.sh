@@ -115,6 +115,13 @@ for f in allmyram.slice allmyram-egress.service allmyram-warden.service allmyram
          egress.nft 05-allmyram-egress.conflist containerd-cri-1.7.toml; do
   [[ -f $here/$f ]] || die "$here/$f is missing; copy all of deploy/linux/ beside this script"
 done
+# The rename from allmyram-helper (below) needs the new names free.
+for db in passwd group; do
+  if getent "$db" allmyram-helper >/dev/null && getent "$db" allmyram-warden >/dev/null; then
+    die "$db has both allmyram-helper and allmyram-warden; remove allmyram-warden (dev-host.sh may have made it) and rerun"
+  fi
+done
+[[ -d $lib/helper && -e $lib/warden ]] && die "$lib/helper and $lib/warden both exist; remove $lib/warden and rerun"
 [[ -e /usr/local/bin/runsc.real ]] && die "/usr/local/bin/runsc.real exists: the spike's runsc debug wrapper is still installed; run remove-spike.sh first"
 if [[ -z $name && ! -f $etc/runner-name ]]; then
   name=$(hostname -s)
@@ -183,16 +190,11 @@ fi
 # stops its jobs. usermod -l and groupmod -n keep the uid and gid, so file
 # owners, the log ACL and containerd's socket gid stay valid. Run records
 # keep their old log paths, so logs of runs that ended before this can no
-# longer be read.
-# Each step checks for itself, so a rerun finishes an interrupted rename.
+# longer be read. Name clashes were refused above, before any change. Each
+# step checks for itself, so a rerun finishes an interrupted rename; the old
+# files are removed on every run, and the services step reloads systemd.
 if getent passwd allmyram-helper >/dev/null || [[ -d $lib/helper ]]; then
   echo "== renaming allmyram-helper to allmyram-warden"
-  for db in passwd group; do
-    if getent "$db" allmyram-helper >/dev/null && getent "$db" allmyram-warden >/dev/null; then
-      die "$db has both allmyram-helper and allmyram-warden; remove allmyram-warden (dev-host.sh may have made it) and rerun"
-    fi
-  done
-  [[ -d $lib/helper && -e $lib/warden ]] && die "$lib/helper and $lib/warden both exist; remove $lib/warden and rerun"
   systemctl disable --quiet --now allmyram-runner allmyram-helper 2>/dev/null || true
   if getent passwd allmyram-helper >/dev/null; then
     usermod -l allmyram-warden -d "$lib/warden" allmyram-helper
@@ -203,9 +205,8 @@ if getent passwd allmyram-helper >/dev/null || [[ -d $lib/helper ]]; then
   if [[ -d $lib/helper ]]; then
     mv "$lib/helper" "$lib/warden"
   fi
-  rm -f /etc/systemd/system/allmyram-helper.service /usr/local/bin/allmyram-helper "$etc/helper.json"
-  systemctl daemon-reload
 fi
+rm -f /etc/systemd/system/allmyram-helper.service /usr/local/bin/allmyram-helper "$etc/helper.json"
 
 echo "== users"
 getent group allmyram-warden >/dev/null || groupadd --system allmyram-warden
