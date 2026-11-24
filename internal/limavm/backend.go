@@ -89,6 +89,22 @@ func (b *Backend) Create(ctx context.Context, r warden.CreateRequest) (warden.Cr
 	return b.h.Create(ctx, r)
 }
 
+// Warm starts the VM and runs the egress self-check with no run waiting,
+// rebuilding the VM once if the check fails, as a Create would. Every runner
+// runs the check when it starts, before it takes work; on a Mac the VM's
+// first build takes over a minute, which Warm also spends before the first
+// job instead of during it. It then arms the idle timer, so a VM no run comes
+// for stops after idleStop, even when the check failed. A Create that
+// arrives meanwhile waits and is admitted on Warm's check.
+func (b *Backend) Warm(ctx context.Context) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.disarmIdle()
+	err := b.ready(ctx)
+	b.armIdleIfUnused()
+	return err
+}
+
 var errCheckFailed = errors.New("limavm: the VM failed its egress self-check after a rebuild")
 
 // admit readies the VM for a run and counts the run. The run is counted

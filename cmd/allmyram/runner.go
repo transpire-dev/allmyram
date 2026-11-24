@@ -234,11 +234,46 @@ func serveLimaRunner(ctx context.Context, configPath string, cfg runner.Config, 
 	// refuse the very run whose Create starts the VM and checks it.
 	r.SetEgressReady(true)
 
+	// Every runner runs the egress self-check when it starts. Clients are
+	// served meanwhile: their runs wait in the backend for the check. On the
+	// way out the warm-up is cancelled and waited for before r.Close and the
+	// VM's stop above.
+	warmCtx, cancelWarm := context.WithCancel(ctx)
+	waitWarm := warmInBackground(warmCtx, backend, slog.Default())
+	defer func() { cancelWarm(); waitWarm() }()
+
 	if err := listenForClients(ctx, cfg, r, caKey, hostSigner, allowed); err != nil {
 		return err
 	}
 	<-ctx.Done()
 	return nil
+}
+
+// warmer readies a backend before any run asks for it; *limavm.Backend is one.
+type warmer interface {
+	Warm(ctx context.Context) error
+}
+
+// warmInBackground runs w.Warm(ctx) in its own goroutine and logs a failure;
+// one cut short by ctx ending is the runner stopping, and is not. The
+// function it returns waits for Warm to return.
+func warmInBackground(ctx context.Context, w warmer, log *slog.Logger) (wait func()) {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		err := w.Warm(ctx)
+		switch {
+		case err == nil:
+		case ctx.Err() != nil:
+			log.Info("start-up egress self-check of the VM cut short: the runner is stopping", "err", err)
+		default:
+			// The macOS install waits for this message. Warm returns only
+			// after the backend's rebuild and second check, so it is the
+			// final outcome; each run will start and check the VM again.
+			log.Error("start-up egress self-check failed", "err", err)
+		}
+	}()
+	return func() { <-done }
 }
 
 // loadSSHKeys reads the CA's public key and the runner's host key and

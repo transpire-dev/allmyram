@@ -1,13 +1,16 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"tailscale.com/types/key"
 
@@ -132,4 +135,49 @@ func writeLimaConfig(t *testing.T, stateDir string) string {
 		t.Fatal(err)
 	}
 	return p
+}
+
+// warmFunc is a warm-up that the test controls.
+type warmFunc func(context.Context) error
+
+func (f warmFunc) Warm(ctx context.Context) error { return f(ctx) }
+
+// The start-up warm-up runs without holding up the caller, its failure is
+// logged, and the wait it returns lasts until it has finished.
+func TestWarmInBackground(t *testing.T) {
+	var logs bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&logs, nil))
+	release := make(chan struct{})
+	finished := make(chan struct{})
+	wait := warmInBackground(context.Background(), warmFunc(func(context.Context) error {
+		<-release
+		close(finished)
+		return errors.New("egress self-check failed: proxy to localhost: expected 403, got 200")
+	}), log)
+	waited := make(chan struct{})
+	go func() { wait(); close(waited) }()
+	select {
+	case <-waited:
+		t.Fatal("wait returned before the warm-up finished")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(release)
+	<-waited
+	<-finished
+	if !strings.Contains(logs.String(), `level=ERROR msg="start-up egress self-check failed"`) || !strings.Contains(logs.String(), "proxy to localhost") {
+		t.Errorf("the failure is not logged as an error:\n%s", logs.String())
+	}
+
+	// Ending ctx aborts it; that is the runner stopping, not a failure.
+	logs.Reset()
+	ctx, cancel := context.WithCancel(context.Background())
+	wait = warmInBackground(ctx, warmFunc(func(ctx context.Context) error {
+		<-ctx.Done()
+		return ctx.Err()
+	}), log)
+	cancel()
+	wait()
+	if strings.Contains(logs.String(), "level=ERROR") {
+		t.Errorf("an aborted warm-up was logged as an error:\n%s", logs.String())
+	}
 }

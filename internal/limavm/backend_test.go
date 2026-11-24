@@ -703,3 +703,61 @@ func TestStopIfRunning(t *testing.T) {
 	f.create(t, run2)
 	assertEvents(t, f.ev.take(), "Stop", "Start", "check (VM running)", "warden.Create "+run2+" (VM running)")
 }
+
+// Warm starts and checks the VM with no run waiting, then lets it stop when
+// no run comes.
+func TestWarmStartsChecksAndIdles(t *testing.T) {
+	f := newFixture(t, Stopped, 100*time.Millisecond)
+	if err := f.b.Warm(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	assertEvents(t, f.ev.take(), "Start", "check (VM running)")
+	waitForState(t, f.m, Stopped, time.Second)
+	f.assertLogs(t, "no runs for a while; stopping the VM")
+}
+
+// A Create that arrives while Warm is checking waits for it and is admitted
+// on its check.
+func TestCreateDuringWarm(t *testing.T) {
+	f := newFixture(t, Stopped, time.Hour)
+	gate, entered := make(chan struct{}), make(chan struct{})
+	f.checkMu.Lock()
+	f.checkGate, f.checkEntered = gate, entered
+	f.checkMu.Unlock()
+	warmed := make(chan error, 1)
+	go func() { warmed <- f.b.Warm(context.Background()) }()
+	<-entered
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := f.b.Create(context.Background(), warden.CreateRequest{RunID: run1, Job: testJob()})
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		t.Fatalf("Create returned while Warm was checking: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(gate)
+	if err := <-warmed; err != nil {
+		t.Fatalf("Warm: %v", err)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	assertEvents(t, f.ev.take(), "Start", "check (VM running)", "warden.Create "+run1+" (VM running)")
+}
+
+// A Warm whose VM fails the check twice returns the check's error and leaves
+// the idle timer armed, so the VM it started does not stay up.
+func TestFailedWarmIdles(t *testing.T) {
+	f := newFixture(t, Stopped, 100*time.Millisecond)
+	f.checkFailures = 2
+	err := f.b.Warm(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "the job reached the LAN") {
+		t.Fatalf("Warm: err %v, want the check's", err)
+	}
+	assertEvents(t, f.ev.take(), "Start", "check (VM running)", "Rebuild", "check (VM running)")
+	waitForState(t, f.m, Stopped, time.Second)
+	f.assertLogs(t, "rebuilding it", "the rebuilt VM failed its egress self-check too", "no runs for a while; stopping the VM")
+}
