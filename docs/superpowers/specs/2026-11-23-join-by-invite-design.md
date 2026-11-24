@@ -572,10 +572,13 @@ text. Not built until such a device exists.
   revocation held anywhere therefore survives; an addition needs the
   owner's explicit say-so. The operation succeeds only once each runner it
   reports as done has acknowledged that set; the rest are listed as not
-  reached. A normal background connection never signs: if a runner holds a
-  set with a higher version than the laptop's, the client adopts it after
-  verifying it (only if it still pins the laptop's active key; otherwise it
-  tells the owner to run `allmyram pin` to reconcile).
+  reached. A normal background connection never signs and never adopts a
+  runner's set: it only offers the laptop's own set to a runner holding a
+  lower version (which the runner accepts by the version rule). If a runner
+  holds a higher version than the laptop, or a set that differs at the same
+  version, the client says so and tells the owner to run `allmyram pin` to
+  reconcile; nothing propagates from one runner to another except through
+  a reconciliation the owner signed.
 - **No lockout by mistake.** An empty pinned set is refused by both the
   laptop and the runner. `revoke` refuses to unpin the laptop's own active
   client key. Replacing that key is one operation, `rotate-client-key`,
