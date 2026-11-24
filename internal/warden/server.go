@@ -550,7 +550,7 @@ func (s *server) doCreate(ctx context.Context, r CreateRequest) (ip string, err 
 	if err := os.MkdirAll(logDir, 0o755); err != nil {
 		return "", fmt.Errorf("warden: log dir: %w", err)
 	}
-	spec, err := BuildPodSpec(r.RunID, r.Job, parent, s.cfg.WorkspaceRoot, logDir, s.cfg.RunnerUID, s.cfg.RunnerGID)
+	spec, err := BuildPodSpec(r.RunID, r.Job, parent, s.cfg.WorkspaceRoot, logDir, "", s.cfg.RunnerUID, s.cfg.RunnerGID)
 	if err != nil {
 		return "", err
 	}
