@@ -1,0 +1,73 @@
+# Lima VM for experiment 17: containerd's CRI with gVisor inside a Lima VM on
+# a Mac, as the Linux runner has it on smaug (#7, #8), to measure how fast
+# the VM starts and stops and what it holds in memory. Spike setup:
+#
+#   limactl create --name allmyram spike/lima_allmyram.yaml
+#   limactl start allmyram
+#
+# Plain mode: no host mounts, no port forwarding, no Lima-managed
+# containerd. The provisioning installs Debian's containerd, gVisor
+# release-20261116.0 (aarch64, sha512-checked) and crictl v1.37.0
+# (sha256-checked), registers runc and runsc as CRI runtime handlers, and
+# adds the spike's CNI bridge (allmyram0, 10.77.0.0/24).
+minimumLimaVersion: 2.0.0
+base:
+- template:_images/debian-13
+vmType: vz
+cpus: 4
+memory: 8GiB
+disk: 30GiB
+plain: true
+provision:
+- mode: system
+  script: |
+    #!/bin/bash
+    set -eux -o pipefail
+    [[ -x /usr/local/bin/runsc && -x /usr/local/bin/crictl ]] && exit 0
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update
+    apt-get install -y --no-install-recommends containerd containernetworking-plugins zstd curl ca-certificates
+    tmp=$(mktemp -d)
+    cd "$tmp"
+
+    # gVisor: runsc and its shim, with gvisor-bin/ beside them.
+    curl -fsSLO https://storage.googleapis.com/gvisor/releases/release/20261116.0/aarch64/gvisor.tar.zstd
+    echo "4f95f25e09e856dd868e05a1ea5ee394bbe0ad0843ece141d161ac592385ee61eb654575c3b71fc6eab974eaa51028ed1a736f4821b4d462c3470b1e6616d5f3  gvisor.tar.zstd" | sha512sum -c -
+    mkdir gvisor && tar --zstd -xf gvisor.tar.zstd -C gvisor
+    install -o root -g root -m 0755 gvisor/runsc gvisor/containerd-shim-runsc-v1 /usr/local/bin/
+    rm -rf /usr/local/bin/gvisor-bin && cp -r gvisor/gvisor-bin /usr/local/bin/gvisor-bin
+
+    # crictl
+    curl -fsSLO https://github.com/kubernetes-sigs/cri-tools/releases/download/v1.37.0/crictl-v1.37.0-linux-arm64.tar.gz
+    curl -fsSL https://github.com/kubernetes-sigs/cri-tools/releases/download/v1.37.0/crictl-v1.37.0-linux-arm64.tar.gz.sha256 | awk '{print $1"  crictl-v1.37.0-linux-arm64.tar.gz"}' | sha256sum -c -
+    tar -xzf crictl-v1.37.0-linux-arm64.tar.gz -C /usr/local/bin crictl
+    printf 'runtime-endpoint: unix:///run/containerd/containerd.sock\nimage-endpoint: unix:///run/containerd/containerd.sock\ntimeout: 30\n' > /etc/crictl.yaml
+
+    # CRI runtime handlers: listing any replaces the built-in list, so runc too.
+    mkdir -p /etc/containerd
+    cat > /etc/containerd/config.toml <<'EOF'
+    version = 2
+    [plugins."io.containerd.grpc.v1.cri".containerd.runtimes.runc]
+      runtime_type = "io.containerd.runc.v2"
+    [plugins."io.containerd.grpc.v1.cri".containerd.runtimes.runsc]
+      runtime_type = "io.containerd.runsc.v1"
+    EOF
+
+    mkdir -p /etc/cni/net.d
+    cat > /etc/cni/net.d/10-allmyram.conflist <<'EOF'
+    {
+      "cniVersion": "1.0.0",
+      "name": "allmyram",
+      "plugins": [
+        {
+          "type": "bridge", "bridge": "allmyram0", "isGateway": true, "ipMasq": true, "hairpinMode": true,
+          "ipam": { "type": "host-local", "ranges": [[{ "subnet": "10.77.0.0/24" }]], "routes": [{ "dst": "0.0.0.0/0" }] }
+        },
+        { "type": "portmap", "capabilities": { "portMappings": true } }
+      ]
+    }
+    EOF
+    systemctl enable containerd
+    systemctl restart containerd
+    crictl info | grep -q '"runsc"'
+    cd / && rm -rf "$tmp"
