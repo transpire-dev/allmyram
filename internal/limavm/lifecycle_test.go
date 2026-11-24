@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // stubLimactl writes a small limactl stand-in that records its arguments and
@@ -28,7 +29,12 @@ create) cat > /dev/null; echo Stopped > "` + statusFile + `" ;;
 start) echo Running > "` + statusFile + `" ;;
 stop) echo Stopped > "` + statusFile + `" ;;
 delete) rm -f "` + statusFile + `" ;;
-shell) [ -z "$STUB_SHELL_FAIL" ] || exit 1 ;;
+shell)
+  [ -z "$STUB_SHELL_FAIL" ] || exit 1
+  if [ -n "$STUB_FAIL_COUNT_FILE" ]; then
+    n=$(cat "$STUB_FAIL_COUNT_FILE")
+    if [ "$n" -gt 0 ]; then echo $((n - 1)) > "$STUB_FAIL_COUNT_FILE"; exit 1; fi
+  fi ;;
 esac
 `
 	limactl = filepath.Join(dir, "limactl")
@@ -225,10 +231,60 @@ func TestBuildHashCoversBinDir(t *testing.T) {
 }
 
 func TestStartFailsWhenProvisioningLeftServicesInactive(t *testing.T) {
+	verifyAttempts, verifyInterval = 3, time.Millisecond
+	t.Cleanup(func() { verifyAttempts, verifyInterval = 5, 2*time.Second })
 	t.Setenv("STUB_SHELL_FAIL", "1")
-	v, _, _, _ := stubbedVM(t)
-	err := v.Start(context.Background())
+	ctx := context.Background()
+	v, _, argvLog, _ := stubbedVM(t)
+
+	err := v.Start(ctx)
 	if err == nil || !strings.Contains(err.Error(), "services are not active") {
 		t.Errorf("err = %v, want a services-not-active error", err)
+	}
+	// The check retried, then the VM was stopped.
+	want := []string{createCall, startCall, verifyCall, verifyCall, verifyCall, "stop allmyram"}
+	if got := callsSince(t, argvLog); !slices.Equal(got, want) {
+		t.Errorf("failed Start ran %q, want %q", got, want)
+	}
+	if state, err := v.State(ctx); err != nil || state != Stopped {
+		t.Errorf("state after failed Start = %q, %v; want stopped", state, err)
+	}
+
+	// The next Start boots and checks again, rather than trusting the VM.
+	err = v.Start(ctx)
+	if err == nil {
+		t.Error("second Start succeeded")
+	}
+	want = []string{startCall, verifyCall, verifyCall, verifyCall, "stop allmyram"}
+	if got := callsSince(t, argvLog); !slices.Equal(got, want) {
+		t.Errorf("second Start ran %q, want %q", got, want)
+	}
+
+	// Once the services are healthy, Start succeeds and leaves it running.
+	t.Setenv("STUB_SHELL_FAIL", "")
+	if err := v.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if state, _ := v.State(ctx); state != Running {
+		t.Errorf("state = %q, want running", state)
+	}
+}
+
+func TestVerifyToleratesServicesStillActivating(t *testing.T) {
+	verifyAttempts, verifyInterval = 5, time.Millisecond
+	t.Cleanup(func() { verifyAttempts, verifyInterval = 5, 2*time.Second })
+	ctx := context.Background()
+	v, cfg, argvLog, _ := stubbedVM(t)
+	// Fail the first two checks, then pass: the stub fails while the marker exists.
+	marker := filepath.Join(filepath.Dir(cfg.Limactl), "fail-count")
+	if err := os.WriteFile(marker, []byte("2"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("STUB_FAIL_COUNT_FILE", marker)
+	if err := v.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(strings.Join(callsSince(t, argvLog), "\n"), verifyCall); n != 3 {
+		t.Errorf("verify ran %d times, want 3", n)
 	}
 }

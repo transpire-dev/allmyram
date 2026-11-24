@@ -26,6 +26,7 @@ import (
 	"strings"
 	"sync"
 	"text/template"
+	"time"
 )
 
 const (
@@ -253,17 +254,54 @@ func (v *VM) Start(ctx context.Context) error {
 // startAndVerify starts the VM and checks that provisioning left allmyram's
 // three services active. Lima treats a failed provision script as a warning
 // and reports the VM running, so without this a VM with no warden would look
-// healthy.
+// healthy. A VM that fails the check is stopped, so it holds no RAM and the
+// next Start boots and checks it again.
 func (v *VM) startAndVerify(ctx context.Context) error {
 	if _, err := v.run(ctx, "start", "--tty=false", instanceName); err != nil {
 		return err
 	}
-	if _, err := v.run(ctx, "shell", instanceName, "systemctl", "is-active", "--quiet",
-		"allmyram-warden", "allmyram-egress", "allmyram-proxy"); err != nil {
-		return fmt.Errorf("limavm: VM started but its allmyram services are not active (see the provision output in %s): %w",
-			filepath.Join(v.cfg.Home, instanceName, "ha.stderr.log"), err)
+	verifyErr := v.verifyServices(ctx)
+	if verifyErr == nil {
+		return nil
 	}
-	return nil
+	err := fmt.Errorf("limavm: VM started but its allmyram services are not active (see the provision output in %s): %w",
+		filepath.Join(v.cfg.Home, instanceName, "ha.stderr.log"), verifyErr)
+	// The caller's ctx may be what ran out, and the VM must stop regardless.
+	stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+	defer cancel()
+	if _, stopErr := v.run(stopCtx, "stop", instanceName); stopErr != nil {
+		err = fmt.Errorf("%w; stopping it also failed: %v", err, stopErr)
+	}
+	return err
+}
+
+// The service check retries because a unit can still be activating just
+// after boot. They are variables so tests needn't wait.
+var (
+	verifyAttempts = 5
+	verifyInterval = 2 * time.Second
+	verifyTimeout  = 2 * time.Minute
+)
+
+func (v *VM) verifyServices(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, verifyTimeout)
+	defer cancel()
+	var err error
+	for i := 0; i < verifyAttempts; i++ {
+		if i > 0 {
+			select {
+			case <-time.After(verifyInterval):
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		_, err = v.run(ctx, "shell", instanceName, "systemctl", "is-active", "--quiet",
+			"allmyram-warden", "allmyram-egress", "allmyram-proxy")
+		if err == nil {
+			return nil
+		}
+	}
+	return err
 }
 
 // Stop stops the VM. Stopping one that isn't running is not an error.
