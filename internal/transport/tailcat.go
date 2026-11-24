@@ -133,24 +133,9 @@ func Listen(ctx context.Context, keyFile string, allowed []key.NodePublic, onCon
 	if len(allowed) == 0 {
 		return "", errors.New("refusing to listen with an empty allow list: tailcat would admit every client")
 	}
-	saved, err := loadServerKey(keyFile)
+	saved, err := loadOrCreateServerKey(ctx, keyFile)
 	if err != nil {
 		return "", err
-	}
-	isNew := saved == nil
-	if isNew {
-		region, err := pickRegion(ctx)
-		if err != nil {
-			return "", err
-		}
-		// tailcat falls back to a random region when its latency check finds none
-		// usable, and does not say so; log the choice so a far-away relay shows.
-		log.Printf("tailcat DERP region %d (%s) chosen for the new address", region.RegionID, region.RegionName)
-		saved = &serverKeyFile{
-			Private:      key.NewNode(),
-			PresharedKey: tailcat.NewPresharedKey(),
-			Region:       region,
-		}
 	}
 
 	var secret atomic.Value
@@ -179,12 +164,6 @@ func Listen(ctx context.Context, keyFile string, allowed []key.NodePublic, onCon
 
 	addr := srv.TailcatAddr()
 	secret.Store(string(addr))
-	if isNew {
-		if err := writeJSON(keyFile, saved); err != nil {
-			srv.Close()
-			return "", err
-		}
-	}
 	if err := writeFileAtomic(keyFile+".addr", []byte(addr+"\n")); err != nil {
 		srv.Close()
 		return "", err
@@ -263,6 +242,31 @@ func pickRegion(ctx context.Context) (*tailcfg.DERPRegion, error) {
 		return nil, fmt.Errorf("pick DERP region: got %d regions, want 1", len(ci.Region))
 	}
 	return ci.Region[0], nil
+}
+
+// loadOrCreateServerKey returns the server identity in keyFile, creating and
+// saving it (with a freshly chosen DERP region) if the file does not exist.
+func loadOrCreateServerKey(ctx context.Context, keyFile string) (*serverKeyFile, error) {
+	saved, err := loadServerKey(keyFile)
+	if err != nil || saved != nil {
+		return saved, err
+	}
+	region, err := pickRegion(ctx)
+	if err != nil {
+		return nil, err
+	}
+	// tailcat falls back to a random region when its latency check finds none
+	// usable, and does not say so; log the choice so a far-away relay shows.
+	log.Printf("tailcat DERP region %d (%s) chosen for the new address", region.RegionID, region.RegionName)
+	saved = &serverKeyFile{
+		Private:      key.NewNode(),
+		PresharedKey: tailcat.NewPresharedKey(),
+		Region:       region,
+	}
+	if err := writeJSON(keyFile, saved); err != nil {
+		return nil, err
+	}
+	return saved, nil
 }
 
 func loadServerKey(path string) (*serverKeyFile, error) {
