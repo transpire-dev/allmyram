@@ -21,7 +21,6 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/google/renameio/v2"
 	"github.com/tailscale/tailcat"
 	"tailscale.com/tailcfg"
 	"tailscale.com/types/key"
@@ -118,8 +117,9 @@ func clientLogf(addr tailcat.Addr, w io.Writer) func(format string, args ...any)
 
 // Listen starts a tailcat server whose identity lives in keyFile (created if
 // absent), accepting only the allowed client keys, and hands each connection
-// to port 22 to onConn. It returns the server's address, also written to
-// keyFile+".addr" (mode 0600), and serves until ctx is cancelled.
+// to port 22 to onConn. It returns the server's address and serves until ctx
+// is cancelled. The address is a secret: it is kept nowhere, and a
+// keyFile+".addr" an older version saved is removed.
 //
 // allowed must not be empty: tailcat treats an empty list as "everyone".
 //
@@ -132,6 +132,9 @@ func Listen(ctx context.Context, keyFile string, allowed []key.NodePublic, onCon
 	}
 	if len(allowed) == 0 {
 		return "", errors.New("refusing to listen with an empty allow list: tailcat would admit every client")
+	}
+	if err := os.Remove(keyFile + ".addr"); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return "", err
 	}
 	saved, err := loadOrCreateServerKey(ctx, keyFile)
 	if err != nil {
@@ -164,11 +167,7 @@ func Listen(ctx context.Context, keyFile string, allowed []key.NodePublic, onCon
 
 	addr := srv.TailcatAddr()
 	secret.Store(string(addr))
-	if err := writeFileAtomic(keyFile+".addr", []byte(addr+"\n")); err != nil {
-		srv.Close()
-		return "", err
-	}
-	log.Printf("tailcat listening; address %s… saved to %s.addr", addr[:logPrefixLen], keyFile)
+	log.Printf("tailcat listening; address %s…", addr[:logPrefixLen])
 	return addr, nil
 }
 
@@ -354,26 +353,6 @@ func writeJSON(path string, v any) error {
 	}
 	if err := os.Link(tmp.Name(), path); err != nil {
 		return fmt.Errorf("create %s: %w", path, err)
-	}
-	return nil
-}
-
-// writeFileAtomic writes data to path with mode 0600 by creating a temporary
-// file beside it and renaming it into place, so it never writes through an
-// existing file or link at path.
-func writeFileAtomic(path string, data []byte) error {
-	// Not renameio.WriteFile: it always copies an existing file's mode, which
-	// overrides WithStaticPermissions, and this file must end up 0600.
-	f, err := renameio.NewPendingFile(path, renameio.WithTempDir(filepath.Dir(path)), renameio.WithStaticPermissions(0o600))
-	if err != nil {
-		return fmt.Errorf("write %s: %w", path, err)
-	}
-	defer f.Cleanup()
-	if _, err := f.Write(data); err != nil {
-		return fmt.Errorf("write %s: %w", path, err)
-	}
-	if err := f.CloseAtomicallyReplace(); err != nil {
-		return fmt.Errorf("write %s: %w", path, err)
 	}
 	return nil
 }

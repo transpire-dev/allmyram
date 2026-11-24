@@ -6,8 +6,10 @@ package transport
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
 	"net"
 	"net/netip"
@@ -180,24 +182,17 @@ func TestAddressNeverLoggedInFull(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	keyFile := filepath.Join(t.TempDir(), "server.key")
+	// An older version saved the address beside the key; nothing reads it
+	// now, and it is a secret, so Listen removes it and writes none.
+	if err := os.WriteFile(keyFile+".addr", []byte("stale\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	addr, err := Listen(ctx, keyFile, []key.NodePublic{key.NewNode().Public()}, func(net.Conn) {})
 	if err != nil {
 		t.Fatal(err)
 	}
-
-	saved, err := os.ReadFile(keyFile + ".addr")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.TrimSpace(string(saved)) != string(addr) {
-		t.Error(".addr file does not hold the full address")
-	}
-	info, err := os.Stat(keyFile + ".addr")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.Mode().Perm() != 0o600 {
-		t.Errorf(".addr mode = %v, want 0600", info.Mode().Perm())
+	if _, err := os.Stat(keyFile + ".addr"); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("%s.addr: %v; want no address file", keyFile, err)
 	}
 	if len(addr) <= 13 {
 		t.Fatalf("address implausibly short: %d", len(addr))

@@ -16,31 +16,6 @@ import (
 
 func someone() []key.NodePublic { return []key.NodePublic{key.NewNode().Public()} }
 
-// The .addr file holds a secret, so it ends up 0600 even when it replaces a
-// file that was readable by others.
-func TestWriteFileAtomicTightensAnExistingFile(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "k.addr")
-	if err := os.WriteFile(path, []byte("old\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(path, 0o644); err != nil { // past the umask
-		t.Fatal(err)
-	}
-	if err := writeFileAtomic(path, []byte("new\n")); err != nil {
-		t.Fatal(err)
-	}
-	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.Mode().Perm() != 0o600 {
-		t.Errorf("mode %04o, want 0600", info.Mode().Perm())
-	}
-	if b, _ := os.ReadFile(path); string(b) != "new\n" {
-		t.Errorf("content %q", b)
-	}
-}
-
 func TestListenRefusesEmptyAllowList(t *testing.T) {
 	_, err := Listen(context.Background(), filepath.Join(t.TempDir(), "k"), nil, func(net.Conn) {})
 	if err == nil || !strings.Contains(err.Error(), "empty allow list") {
