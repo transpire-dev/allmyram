@@ -27,6 +27,8 @@ import (
 	"sync"
 	"text/template"
 	"time"
+
+	"github.com/google/renameio/v2"
 )
 
 const (
@@ -36,6 +38,12 @@ const (
 	GuestShare = "/var/lib/allmyram/share"
 	// hashFile, in Home, holds the sha256 of the template the VM was created from.
 	hashFile = "allmyram.template-sha256"
+	// cleanStopFile, in Home, exists only while the VM is stopped and its
+	// last stop was a clean shutdown of the guest. A stopped VM without it
+	// may have lost writes the guest's filesystems had not flushed (a
+	// just-unpacked image's files left empty, which containerd still trusts),
+	// so it is rebuilt.
+	cleanStopFile = "allmyram.clean-stop"
 	// maxUnixPath is sun_path on macOS, NUL included.
 	maxUnixPath = 104
 	// sshMuxSuffix is what OpenSSH appends to a ControlPath while it sets up
@@ -220,7 +228,8 @@ func parseState(out []byte) (State, error) {
 }
 
 // Start makes the VM Running. It creates the VM if there is none, or deletes
-// and creates it again if it was made from a different template.
+// and creates it again if it was made from a different template or its last
+// stop was not a clean shutdown.
 func (v *VM) Start(ctx context.Context) error {
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -232,8 +241,17 @@ func (v *VM) Start(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if state != Absent && (state == Broken || v.storedHash() != hash) {
+	recreate := false
+	switch {
+	case state == Absent:
+	case state == Broken || v.storedHash() != hash:
 		slog.Info("limavm: VM is broken or out of date, recreating it")
+		recreate = true
+	case state == Stopped && !v.stoppedCleanly():
+		slog.Info("limavm: the VM stopped without a clean shutdown; rebuilding it")
+		recreate = true
+	}
+	if recreate {
 		if err := v.destroy(ctx, state); err != nil {
 			return err
 		}
@@ -257,6 +275,9 @@ func (v *VM) Start(ctx context.Context) error {
 // healthy. A VM that fails the check is stopped, so it holds no RAM and the
 // next Start boots and checks it again.
 func (v *VM) startAndVerify(ctx context.Context) error {
+	if err := v.forgetCleanStop(); err != nil {
+		return err
+	}
 	if _, err := v.run(ctx, "start", "--tty=false", instanceName); err != nil {
 		return err
 	}
@@ -269,7 +290,7 @@ func (v *VM) startAndVerify(ctx context.Context) error {
 	// The caller's ctx may be what ran out, and the VM must stop regardless.
 	stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
 	defer cancel()
-	if _, stopErr := v.run(stopCtx, "stop", instanceName); stopErr != nil {
+	if stopErr := v.stop(stopCtx); stopErr != nil {
 		err = fmt.Errorf("%w; stopping it also failed: %v", err, stopErr)
 	}
 	return err
@@ -315,8 +336,79 @@ func (v *VM) Stop(ctx context.Context) error {
 	if state != Running {
 		return nil
 	}
-	_, err = v.run(ctx, "stop", instanceName)
-	return err
+	return v.stop(ctx)
+}
+
+// vzPoweredOff is what Lima's vz driver logs in the host agent's
+// ha.stderr.log when the guest has powered off. limactl stop asks the guest
+// to power off and waits 30 seconds for it. If the guest hasn't by then, the
+// host agent exits anyway, which kills the VM, and limactl stop still exits 0
+// (Lima 2.3.0, pkg/driver/vz). This line is what tells the two apart. Lima
+// starts each host agent with a new log, so it can only be from the last stop.
+const vzPoweredOff = "[VZ] - vm state change: stopped"
+
+// stop stops the running VM and, if the guest powered off by itself, records
+// that the stop was clean.
+func (v *VM) stop(ctx context.Context) error {
+	if _, err := v.run(ctx, "stop", instanceName); err != nil {
+		return err
+	}
+	if !v.guestPoweredOff() {
+		slog.Warn("limavm: the VM did not power off by itself, so Lima killed it; it will be rebuilt at its next start",
+			"log", v.hostAgentLog())
+		return nil
+	}
+	if err := renameio.WriteFile(v.cleanStopPath(), nil, 0o600, renameio.WithTempDir(v.cfg.Home)); err != nil {
+		return fmt.Errorf("limavm: record a clean stop: %w", err)
+	}
+	return nil
+}
+
+func (v *VM) hostAgentLog() string {
+	return filepath.Join(v.cfg.Home, instanceName, "ha.stderr.log")
+}
+
+// guestPoweredOff reports whether the host agent's log, which is JSON lines,
+// says the guest powered off. A log that can't be read says it didn't.
+func (v *VM) guestPoweredOff() bool {
+	b, err := os.ReadFile(v.hostAgentLog())
+	if err != nil {
+		return false
+	}
+	for line := range bytes.Lines(b) {
+		var entry struct{ Msg string }
+		if json.Unmarshal(line, &entry) == nil && entry.Msg == vzPoweredOff {
+			return true
+		}
+	}
+	return false
+}
+
+// stoppedCleanly reports whether the VM's last stop was a clean one.
+func (v *VM) stoppedCleanly() bool {
+	_, err := os.Stat(v.cleanStopPath())
+	return err == nil
+}
+
+// forgetCleanStop removes the clean-stop marker before the VM boots, and
+// makes the removal durable, so a VM that then stops uncleanly never has one.
+func (v *VM) forgetCleanStop() error {
+	err := os.Remove(v.cleanStopPath())
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("limavm: forget the clean stop: %w", err)
+	}
+	dir, err := os.Open(v.cfg.Home)
+	if err != nil {
+		return fmt.Errorf("limavm: forget the clean stop: %w", err)
+	}
+	defer dir.Close()
+	if err := dir.Sync(); err != nil {
+		return fmt.Errorf("limavm: forget the clean stop: sync %s: %w", v.cfg.Home, err)
+	}
+	return nil
 }
 
 // Rebuild stops and deletes the VM, creates it from the current template and
@@ -506,6 +598,8 @@ func (v *VM) buildHash() (string, error) {
 }
 
 func (v *VM) hashPath() string { return filepath.Join(v.cfg.Home, hashFile) }
+
+func (v *VM) cleanStopPath() string { return filepath.Join(v.cfg.Home, cleanStopFile) }
 
 // storedHash is the hash of the template the VM was created from, or "" if
 // none is recorded.

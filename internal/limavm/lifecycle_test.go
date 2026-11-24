@@ -26,8 +26,20 @@ echo "$*" >> "` + argvLog + `"
 case "$1" in
 list) [ -f "` + statusFile + `" ] && printf '{"name":"allmyram","status":"%s"}\n' "$(cat "` + statusFile + `")" ; exit 0 ;;
 create) cat > /dev/null; echo Stopped > "` + statusFile + `" ;;
-start) echo Running > "` + statusFile + `" ;;
-stop) echo Stopped > "` + statusFile + `" ;;
+start)
+  # Lima starts each host agent with a fresh log.
+  rm -f "$LIMA_HOME/allmyram/ha.stderr.log"
+  [ -z "$STUB_START_FAIL" ] || exit 1
+  echo Running > "` + statusFile + `" ;;
+stop)
+  [ -z "$STUB_STOP_FAIL" ] || exit 1
+  # A guest that powers off is logged by Lima's vz driver; one that doesn't
+  # within Lima's timeout is killed, and limactl stop still exits 0.
+  if [ -z "$STUB_STOP_UNCLEAN" ]; then
+    mkdir -p "$LIMA_HOME/allmyram"
+    echo '{"level":"info","msg":"[VZ] - vm state change: stopped","time":"2026-11-24T14:11:19-08:00"}' >> "$LIMA_HOME/allmyram/ha.stderr.log"
+  fi
+  echo Stopped > "` + statusFile + `" ;;
 delete) rm -f "` + statusFile + `" ;;
 shell)
   [ -z "$STUB_SHELL_FAIL" ] || exit 1
@@ -249,6 +261,10 @@ func TestStartFailsWhenProvisioningLeftServicesInactive(t *testing.T) {
 	if state, err := v.State(ctx); err != nil || state != Stopped {
 		t.Errorf("state after failed Start = %q, %v; want stopped", state, err)
 	}
+	// That stop was clean, so the next Start boots the same VM.
+	if !cleanStopMarked(t, v) {
+		t.Error("stopping the VM after a failed check left no clean-stop marker")
+	}
 
 	// The next Start boots and checks again, rather than trusting the VM.
 	err = v.Start(ctx)
@@ -286,5 +302,119 @@ func TestVerifyToleratesServicesStillActivating(t *testing.T) {
 	}
 	if n := strings.Count(strings.Join(callsSince(t, argvLog), "\n"), verifyCall); n != 3 {
 		t.Errorf("verify ran %d times, want 3", n)
+	}
+}
+
+// cleanStopMarked reports whether the VM's clean-stop marker is present.
+func cleanStopMarked(t *testing.T, v *VM) bool {
+	t.Helper()
+	_, err := os.Stat(v.cleanStopPath())
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	return err == nil
+}
+
+func TestStartRebuildsVMAfterUncleanStop(t *testing.T) {
+	ctx := context.Background()
+	v, _, argvLog, statusFile := stubbedVM(t)
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	defer slog.SetDefault(prev)
+	rebuild := []string{"delete --force allmyram", createCall, startCall, verifyCall}
+
+	if err := v.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if cleanStopMarked(t, v) {
+		t.Error("a freshly created and started VM has a clean-stop marker")
+	}
+	callsSince(t, argvLog)
+
+	// A clean Stop leaves the marker, and the next Start boots the same VM
+	// and removes it.
+	if err := v.Stop(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !cleanStopMarked(t, v) {
+		t.Error("Stop left no clean-stop marker")
+	}
+	callsSince(t, argvLog)
+	if err := v.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := callsSince(t, argvLog), []string{startCall, verifyCall}; !slices.Equal(got, want) {
+		t.Errorf("Start after a clean stop ran %q, want %q", got, want)
+	}
+	if cleanStopMarked(t, v) {
+		t.Error("the clean-stop marker survived a start")
+	}
+
+	// The VM stops without the runner stopping it: its process died, or the
+	// Mac lost power, or someone ran limactl stop -f.
+	setStatus(t, statusFile, "Stopped")
+	if err := v.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := callsSince(t, argvLog); !slices.Equal(got, rebuild) {
+		t.Errorf("Start after an unclean stop ran %q, want %q", got, rebuild)
+	}
+	if n := strings.Count(logs.String(), "the VM stopped without a clean shutdown; rebuilding it"); n != 1 {
+		t.Errorf("logged the unclean-stop rebuild %d times, want 1: %s", n, logs.String())
+	}
+
+	// limactl stop succeeds, but the guest didn't power off in time and Lima
+	// killed it.
+	t.Setenv("STUB_STOP_UNCLEAN", "1")
+	if err := v.Stop(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if cleanStopMarked(t, v) {
+		t.Error("a stop in which the guest never powered off left a clean-stop marker")
+	}
+	if !strings.Contains(logs.String(), "the VM did not power off by itself") {
+		t.Errorf("an unclean limactl stop was not logged: %s", logs.String())
+	}
+	t.Setenv("STUB_STOP_UNCLEAN", "")
+	callsSince(t, argvLog)
+	if err := v.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := callsSince(t, argvLog); !slices.Equal(got, rebuild) {
+		t.Errorf("Start after a stop that killed the guest ran %q, want %q", got, rebuild)
+	}
+}
+
+func TestFailedStopLeavesNoCleanStopMarker(t *testing.T) {
+	ctx := context.Background()
+	v, _, _, _ := stubbedVM(t)
+	if err := v.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("STUB_STOP_FAIL", "1")
+	if err := v.Stop(ctx); err == nil {
+		t.Fatal("Stop succeeded though limactl stop failed")
+	}
+	if cleanStopMarked(t, v) {
+		t.Error("a failed stop left a clean-stop marker")
+	}
+}
+
+func TestFailedStartLeavesNoCleanStopMarker(t *testing.T) {
+	ctx := context.Background()
+	v, _, _, _ := stubbedVM(t)
+	if err := v.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.Stop(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("STUB_START_FAIL", "1")
+	if err := v.Start(ctx); err == nil {
+		t.Fatal("Start succeeded though limactl start failed")
+	}
+	if cleanStopMarked(t, v) {
+		t.Error("the clean-stop marker survived a failed start")
 	}
 }

@@ -3,8 +3,10 @@
 package limavm
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -196,6 +198,25 @@ func TestStartStopRebuild(t *testing.T) {
 		t.Errorf("Gateway = %v, %v", gw, err)
 	}
 
+	// A file on the VM's own disk shows whether a later Start booted this
+	// VM or rebuilt it.
+	const canary = "/var/lib/allmyram-test-canary"
+	writeCanary := func() {
+		t.Helper()
+		if _, err := v.run(ctx, "shell", instanceName, "sudo", "touch", canary); err != nil {
+			t.Fatal(err)
+		}
+	}
+	canaryPresent := func() bool {
+		t.Helper()
+		out, err := v.run(ctx, "shell", instanceName, "sh", "-c", "if test -e "+canary+"; then echo yes; else echo no; fi")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSpace(string(out)) == "yes"
+	}
+	writeCanary()
+
 	if err := v.Stop(ctx); err != nil {
 		t.Fatalf("Stop: %v", err)
 	}
@@ -212,6 +233,52 @@ func TestStartStopRebuild(t *testing.T) {
 		t.Errorf("Start of a stopped VM took %v, want under 15s", d)
 	}
 	assertState(Running)
+	if !canaryPresent() {
+		t.Error("Start after a clean Stop rebuilt the VM")
+	}
+
+	// After a forced stop, Start rebuilds the VM.
+	if _, err := v.run(ctx, "stop", "-f", instanceName); err != nil {
+		t.Fatal(err)
+	}
+	assertState(Stopped)
+	if err := v.Start(ctx); err != nil {
+		t.Fatalf("Start after a forced stop: %v", err)
+	}
+	assertState(Running)
+	if canaryPresent() {
+		t.Error("Start after a forced stop booted the old VM")
+	}
+
+	// A guest that ignores the request to power off is killed by limactl
+	// stop, which still exits 0. Start rebuilds that VM too.
+	writeCanary()
+	if _, err := v.run(ctx, "shell", instanceName, "sudo", "sh", "-c",
+		"mkdir -p /etc/systemd/logind.conf.d && printf '[Login]\\nHandlePowerKey=ignore\\n' > /etc/systemd/logind.conf.d/ignore-power-key.conf && systemctl restart systemd-logind"); err != nil {
+		t.Fatal(err)
+	}
+	var logs bytes.Buffer
+	prevLog := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	err = v.Stop(ctx)
+	slog.SetDefault(prevLog)
+	if err != nil {
+		t.Fatalf("Stop of a guest that won't power off: %v", err)
+	}
+	if !strings.Contains(logs.String(), "the VM did not power off by itself") {
+		t.Errorf("Stop did not log that Lima killed the guest: %s", logs.String())
+	}
+	assertState(Stopped)
+	if v.stoppedCleanly() {
+		t.Error("a stop that killed the guest was recorded as clean")
+	}
+	if err := v.Start(ctx); err != nil {
+		t.Fatalf("Start after the guest was killed: %v", err)
+	}
+	assertState(Running)
+	if canaryPresent() {
+		t.Error("Start after the guest was killed booted the old VM")
+	}
 
 	// A changed template recreates the VM.
 	hashBefore := v.storedHash()
