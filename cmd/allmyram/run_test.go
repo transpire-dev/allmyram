@@ -393,8 +393,8 @@ func TestClientKeyCommand(t *testing.T) {
 	if code, _, errs := runCmd(t, "client-key", "extra"); code != 2 || !strings.Contains(errs, "usage") {
 		t.Errorf("extra argument: code=%d stderr=%q", code, errs)
 	}
-	if code, _, errs := runCmd(t, "client-key", "-h"); code != 0 || !strings.Contains(errs, "Use ") {
-		t.Errorf("-h: code=%d stderr=%q", code, errs)
+	if code, _, errs := runCmd(t, "client-key", "-h"); code != 0 || !strings.Contains(errs, "Use ") || !strings.Contains(errs, "tailcat node key") || strings.Contains(errs, "allowed list") {
+		t.Errorf("-h: code=%d stderr=%q, want help naming the tailcat node key and no allowed lists", code, errs)
 	}
 }
 

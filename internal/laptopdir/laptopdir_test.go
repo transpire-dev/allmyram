@@ -5,9 +5,12 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -174,6 +177,17 @@ func TestOwnerPubRejectsUnsupportedKeyType(t *testing.T) {
 	}
 	if _, err := d.OwnerPub(); err == nil {
 		t.Fatal("garbage owner.pub accepted")
+	}
+}
+
+func TestOwnerPubMissingSaysToInit(t *testing.T) {
+	d, _ := newDir(t)
+	if err := os.Remove(d.File(OwnerPubFile)); err != nil {
+		t.Fatal(err)
+	}
+	_, err := d.OwnerPub()
+	if !errors.Is(err, fs.ErrNotExist) || !strings.Contains(err.Error(), "allmyram init --owner-key") {
+		t.Errorf("OwnerPub with no owner.pub = %v, want a not-exist error saying to run allmyram init --owner-key", err)
 	}
 }
 

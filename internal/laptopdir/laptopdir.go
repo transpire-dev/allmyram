@@ -165,6 +165,9 @@ func (d Dir) OwnerPub() (ssh.PublicKey, error) {
 	}
 	path := DefaultsBeside(d.ConfigPath)(cfg.OwnerPublicKey, OwnerPubFile)
 	text, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("the laptop has no owner key (%w); run `allmyram init --owner-key SHA256:...` to set it up", err)
+	}
 	if err != nil {
 		return nil, err
 	}

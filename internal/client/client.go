@@ -262,8 +262,8 @@ func (i *Interrupts) Stop() { i.stop() }
 // regardless.
 func (c *Client) LogTailcat(w io.Writer) { c.tailcatLog = w }
 
-// ClientKey returns the client's tailcat node key ("nodekey:<hex>"), for the
-// runners' allow lists, creating the identity (0600) if it doesn't exist yet.
+// ClientKey returns the client's tailcat node key ("nodekey:<hex>"),
+// creating the identity (0600) if it doesn't exist yet.
 // It lives where the config at configPath says (tailcat_key), or in
 // tailcat.json beside it, including when the config doesn't exist yet.
 func ClientKey(configPath string) (string, error) {
@@ -283,9 +283,9 @@ func ClientKey(configPath string) (string, error) {
 }
 
 // checkTailcatKey requires the client's tailcat identity at path, named by
-// the config at configPath, to exist and load. Only `allmyram client-key`
-// makes one: a new identity is in no runner's allow list, and every
-// connection would fail as if the runner were down.
+// the config at configPath, to exist and load. A runner accepts the identity
+// it met when it joined, so a new one would fail every connection as if the
+// runner were down; rejoining the runners is the way to replace it.
 func checkTailcatKey(path, configPath string) error {
 	if err := laptopdir.CheckPrivate(path, "the client's tailcat private key"); errors.Is(err, fs.ErrNotExist) {
 		return missingTailcatKey(path, configPath)
@@ -302,7 +302,7 @@ func checkTailcatKey(path, configPath string) error {
 }
 
 func missingTailcatKey(path, configPath string) error {
-	return fmt.Errorf("the client's tailcat identity %s does not exist; run `allmyram client-key --config %s` to create it, and add the node key it prints to each runner's allowed list", path, shellWord(configPath))
+	return fmt.Errorf("the client's tailcat identity %s does not exist; rejoin each runner: run `allmyram invite --config %s` here, which creates the identity, and `sudo bash install.sh --name NAME --join` on the runner", path, shellWord(configPath))
 }
 
 var shellSafe = regexp.MustCompile(`^[A-Za-z0-9_@%+=:,./-]+$`)

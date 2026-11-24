@@ -84,7 +84,7 @@ func clientOptions(configPath string, atTerminal bool, stderr io.Writer) (client
 }
 
 func runClientKey(args []string, stdout, stderr io.Writer) int {
-	fs := newFlagSet("client-key", "to print this client's tailcat node key (nodekey:...) for runners' allowed lists. The first time, it creates the client's tailcat identity (0600, beside the client config unless its tailcat_key says otherwise); this is the way to create it.", stderr)
+	fs := newFlagSet("client-key", "to print this laptop's tailcat node key (nodekey:...), the identity runners meet it by. If there is none yet it creates one (0600, beside the client config unless its tailcat_key says otherwise); `allmyram init` and `allmyram invite` also create it.", stderr)
 	configPath := configFlag(fs)
 	if code, ok := parseFlags(fs, args); !ok {
 		return code

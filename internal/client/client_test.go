@@ -1287,7 +1287,7 @@ func TestLoadRefusesExposedOrMissingSecrets(t *testing.T) {
 	}{
 		{"readable SSH key", func() error { return os.Chmod(key, 0o644) }, func() error { return os.Chmod(key, 0o600) }, []string{key, "0600"}},
 		{"readable tailcat key", func() error { return os.Chmod(tailcatKey, 0o640) }, func() error { return os.Chmod(tailcatKey, 0o600) }, []string{tailcatKey, "0600"}},
-		{"missing tailcat key", func() error { return os.Rename(tailcatKey, tailcatKey+".away") }, func() error { return os.Rename(tailcatKey+".away", tailcatKey) }, []string{tailcatKey, "allmyram client-key --config " + g.configPath}},
+		{"missing tailcat key", func() error { return os.Rename(tailcatKey, tailcatKey+".away") }, func() error { return os.Rename(tailcatKey+".away", tailcatKey) }, []string{tailcatKey, "allmyram invite --config " + g.configPath}},
 	} {
 		if err := tc.spoil(); err != nil {
 			t.Fatal(err)
@@ -1321,8 +1321,11 @@ func TestMissingTailcatKeyFailsAtOnce(t *testing.T) {
 	}
 	var stdout, stderr bytes.Buffer
 	code := c.Attach(context.Background(), "r-0123456789abcdef", &stdout, &stderr)
-	if code != 125 || !strings.Contains(stderr.String(), "allmyram client-key") {
-		t.Errorf("exit %d, stderr %q; want 125 and how to create the identity", code, stderr.String())
+	if code != 125 || !strings.Contains(stderr.String(), "allmyram invite") || !strings.Contains(stderr.String(), "--join") {
+		t.Errorf("exit %d, stderr %q; want 125 and how to rejoin, which creates the identity", code, stderr.String())
+	}
+	if strings.Contains(stderr.String(), "allowed list") || strings.Contains(stderr.String(), "client-key") {
+		t.Errorf("stderr %q points at runners' allowed lists, which no longer exist", stderr.String())
 	}
 	if g.dials.Load() != 0 {
 		t.Errorf("dialled %d times with no client identity", g.dials.Load())
