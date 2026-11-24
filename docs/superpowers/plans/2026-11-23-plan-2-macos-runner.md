@@ -1,252 +1,204 @@
-# Plan 2: macOS Runner Backend — Implementation Plan
+# Plan 2: macOS Runner in a Lima VM — Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Run the same batch job Plan 1 ran on smaug (Transpire's `meristem` unit tests) on an Apple Silicon Mac. Each job is its own `apple/container` VM with forced egress, VM-sized limits, streamed output and the real exit code. Root is used once, at install.
+**Goal:** Run Plan 1's batch job (Transpire's `meristem` unit tests) on an Apple Silicon Mac. The job runs under gVisor inside a Lima VM that the runner owns: started when there is work, stopped when idle, rebuilt at will. The Mac itself needs no root.
 
-**Architecture:** On a Mac the runner has no warden. `apple/container`'s services run as the user, so the runner drives the `container` CLI itself through a new `internal/macvm` backend that implements the existing `runner.Backend` interface. Each run gets its own `--internal` network with a /24 taken from a reserved pool, and one VM named after the run ID. That VM is started with an attached `container start --attach`; its stdout and stderr are written to a CRI-format log file, so `attach` and reattach reuse `crilog` unchanged. A `pf` anchor installed once redirects each job network's `<gateway>:3128` to one proxy listener on `127.0.0.1:3128` and drops everything else that job networks send to the Mac.
+**Architecture:** On a Mac, the runner (Plan 1's `allmyram runner`, darwin/arm64) runs as the owner's user. It drives its own Lima: a `limactl` named by path, with its own `LIMA_HOME`. Inside the VM, `deploy/linux/install.sh --vm` sets up what a Linux runner host has, minus the runner itself: containerd, gVisor, the forced-egress nft table, `allmyram-warden`, and the egress proxy as its own small unit. One directory on the Mac is shared into the VM. It holds staged workspaces, running workspaces, CRI logs and the pod-to-run map. The warden's socket is forwarded out to the Mac. A new `limavm` backend wraps `warden.Client`: it starts the VM (and runs the egress self-check) before a run's Create, and stops the VM a configurable time after the last run ends.
 
-**Tech Stack:** Go 1.27; `apple/container` 1.7.1 (`container` CLI) on macOS 27.2.1, Apple Silicon; `pf` (anchor `com.apple/allmyram`); launchd.
+**Tech Stack:** Go 1.27; Lima 2.3.0 (`vmType: vz`, virtiofs), Debian 13 arm64 in the VM; containerd 1.7.24 and gVisor release-20261116.0 (aarch64) inside the VM; launchd.
 
-**Spec:** `docs/superpowers/specs/2026-11-22-allmyram-design.md` ("Running a job on macOS", "Networking", "Install"). Evidence: `docs/experiments.md` #9–#12, #14, and #16, which Task 1 adds. Issue: kata `zqg5`.
-
-## Decisions taken while planning (2026-11-23)
-
-Probes on Gavin's MacBook with `container` 1.7.1 (scratch containers, since removed):
-
-- `container logs` merges stdout and stderr into one `stdio.log`. `container inspect` and `container list` report no exit code for a stopped container. An attached `container start --attach` keeps stdout and stderr on its own two streams and exits with the job's exit code (3 for `exit 3`, 137 when stopped).
-- If the attached CLI is killed, the VM keeps running. Stopping by name after a runner restart is required, as on Linux.
-- `--no-dns` leaves the VM without `/etc/resolv.conf`; a lookup fails in under a second (#12's 2.5–5 s stall is gone).
-- `container network create --internal --subnet 192.168.140.0/24` is honoured. The network's host address (`.1` on a `bridgeNNN` interface) exists only while a VM on it is running. Nothing can listen on it before the job's VM boots.
-- Every network also gets an IPv6 ULA prefix, and the bridge has an `fe80::` address. The spike's `pf` anchor (#14) blocked IPv4 only.
-- `container stop`/`delete` of a missing container, and `network delete` of a missing network, exit 1 with `notFound` / `failed to delete one or more networks`.
-- Apple's `/etc/pf.conf` has `rdr-anchor "com.apple/*"`, so redirects can live in our anchor.
-
-Gavin's rulings:
-
-- **Proxy race: one proxy listener on loopback, reached through `pf` `rdr`.** Task 1 checks that `rdr` to loopback works on macOS. If it doesn't, stop and re-plan: the fallback is a wait shim in each VM.
-- **Mac runners refuse jobs with services** until the job-spec design (kata `sqg7`) says how a job's limits are split between VMs.
-
-Out of scope here and recorded on kata `qzng` (Plan 3, capacity): admission with ~300 MB host overhead per VM (#9), and background priority for VM processes.
+**Spec:** `docs/superpowers/specs/2026-11-22-allmyram-design.md` ("macOS runtime", "Running a job on macOS", "Install"), as changed in 98fb7aa. Evidence: `docs/experiments.md` #13, #16, #17, and #18 (Task 1). Issue: kata `zqg5`.
 
 ## Global Constraints
 
-- Nothing allmyram ships runs as root after the one-time install. On macOS, root is used for Apple's installer and allmyram's `pf` anchor, and for the LaunchDaemon that reloads that anchor at boot (the counterpart of Linux's `allmyram-egress.service`).
-- Job pool: `192.168.128.0/18` (64 /24 job networks). Network `n` is `192.168.(128+n).0/24`, gateway `.1`. The runner creates job networks only inside the pool, with an explicit `--subnet`, and never uses `apple/container`'s default network.
-- Names: container `<runID>`; network `allmyram-<runID>`; both labelled `allmyram.run-id=<runID>`.
-- Proxy: one listener on `127.0.0.1:3128` (`proxy_listen` default on macOS). It accepts clients only from the job pool. A job's env has `HTTP_PROXY` = `HTTPS_PROXY` = `http://<its gateway>:3128` and `NO_PROXY` = `localhost,127.0.0.1,::1`.
-- Every VM: `--platform linux/arm64`, `--no-dns`, `--network allmyram-<runID>`, `--memory <MiB>M` (the job's `MemoryBytes` rounded up to whole MiB), `--cpus <ceil(CPUMillis/1000)>`, exactly one `--volume <StagingRoot>/<runID>:/workspace`, `--entrypoint <Command[0]>`, args `Command[1:]` (CRI's `Command` also replaces the image's entrypoint). Never `--cap-add`, `--publish`, `--publish-socket`, `--ssh`, `--virtualization`, `--rosetta`, `--kernel`, `--init-image`, `--tty`, `--interactive`, or another mount.
-- `Limits.Pids` is accepted and not applied on macOS: each VM has its own kernel and process table (spec).
-- Images come only from the owner's registry allowlist, checked by the runner before `container create`. On a Mac the runner is the trusted party, since `apple/container` pulls as the runner's user.
-- Run IDs, the run store, time limits, idempotency, reconcile and the client are Plan 1's, unchanged.
+- **Nothing on the Mac runs as root, and nothing outside allmyram's own Lima is touched.** No `pf`, no system files, no other Lima home or instance. The runner runs `limactl` from a configured absolute path, with `LIMA_HOME=<state_dir>/lima`. It never uses `PATH`'s `limactl` or `~/.lima`.
+- VM: instance name `allmyram`, `vmType: vz`, Debian 13 arm64, `plain: true` unless Task 1 shows a crossing needs it off. Exactly one host mount: the share. CPUs and memory come from the runner's config (`vm_cpus`, default 4; `vm_memory`, default `8GiB`).
+- Share: `<state_dir>/vm-share` on the Mac, mounted writable at `/var/lib/allmyram/share` in the VM (virtiofs). It holds `staging/`, `workspaces/` and `logs/`, all on one mount (the warden renames between the first two), and `pods/`. Nothing else of the Mac's is visible in the VM.
+- The VM is disposable. Its template is embedded in the runner binary, and the template's sha256 is stored as `<state_dir>/lima/allmyram.template-sha256`. A mismatch at start means delete and recreate. Nothing in the VM is kept that a rebuild can't recreate.
+- The runner admits a run into the VM only after the egress self-check has passed since that VM's last start. A check that fails rebuilds the VM once and checks again. If it fails again, the run fails with the check's report in the runner's log.
+- Idle stop: `vm_idle_stop` (Go duration, default `5m`) after the count of runs with a sandbox drops to zero.
+- Path mapping: the runner sees the share at its Mac path, the warden at `/var/lib/allmyram/share`. Only the `limavm` backend translates between the two (for `LogPath`).
+- The proxy runs in the VM at `10.78.0.1:3128` as `allmyram proxy` (Plan 1's `egress.Proxy`, unchanged policy). It maps a client IP to a run ID by reading `share/pods/<ip>`, a file the runner writes at `registerPod` and removes at `unregisterPod`.
+- Linux runners behave exactly as after Plan 1. Every change to shared code keeps `GOOS=linux GOARCH=amd64 go vet ./...` clean and Plan 1's tests passing.
 
 ## Review Focus
 
-1. **The attached CLI exits but the VM hasn't stopped** (the CLI crashed, or `container`'s API server restarted): it must not be reported as the job's exit code. The backend checks `container inspect` and reports `unknown` (the runner then records `Stopped`/`Error`). Test in Task 6.
-2. **A runner restart mid-job:** the VM survives its CLI, so Reconcile's `Stop` must remove the VM and the network by name, with no process record. Test in Task 6.
-3. **A job that looks a name up before using the proxy** (pip, uv): it must fail in under a second, never stall. Test in Task 6.
-4. **The pool is full** (64 concurrent jobs, or networks leaked by a crash): `Create` fails with a clear message rather than using a subnet outside the pool. Test in Task 4; leaked `allmyram-r-*` networks are removed by Reconcile through `Stop`.
-5. **A job writes files the runner can't delete** (root inside the VM, through the virtiofs workspace): the staged workspace must still be removed after the run. Test in Task 6.
+1. **A submit arrives while the VM is stopping** (idle timer fired) or starting: the run must wait for a VM that is up and checked, never go to a VM halfway down. Test in Task 4.
+2. **The runner restarts while the VM runs:** Reconcile's `Stop` calls must reach the warden in the still-running VM, and the runner must not leave the VM running forever with no runs. Test in Task 4. On start the runner stops a VM it finds running, which ends every sandbox.
+3. **Another Lima on the Mac** (Rancher Desktop's, the owner's `~/.lima`): nothing allmyram does lists, starts, stops or edits it. Test in Task 3.
+4. **A job writes files the runner can't remove, through virtiofs:** the staged workspace is still cleaned up after the run. Test in Task 1 (mechanism) and Task 4 (cleanup).
+5. **The Mac sleeps with the VM running:** on wake, the runner's idle timer and the VM agree, and a stuck VM is rebuilt instead of hanging submits. Measured in Task 9 Step 6.
 
 ---
 
-### Task 1: Experiment 16: `pf` redirect, IPv6, and OOM on a Mac
+### Task 1: Experiment 18: what crosses between the Mac and the VM
 
-No Go code. This settles the three things the plan builds on, on Gavin's MacBook. It is the plan's first gate.
-
-**Files:**
-- Create: `spike/macos_pf_rdr.sh` (`on`/`off`, as `spike/macos_pf_anchor.sh`), `spike/macos_rdr_check.py`
-- Modify: `docs/experiments.md` (new section `## 16. Proxy redirect and IPv6 (macOS)`, after #14, in #14's form: predictions before results)
-
-- [ ] **Step 1: Write the predictions** in `docs/experiments.md` before running anything:
-  - (a) With `rdr pass proto tcp from 192.168.128.0/18 to <allmyram_gateways> port 3128 -> 127.0.0.1 port 3128`, a VM on an internal network reaches a proxy listening only on `127.0.0.1:3128`, and the proxy sees the VM's own address as the client.
-  - (b) With #14's IPv4-only anchor, a VM reaches a listener on the Mac at the bridge's `fe80::` address (the gap). Adding `block drop in quick inet6 from any to any` on the job bridges closes it. The interface-matching form is to be found: try the `bridge` interface group first, then the per-interface names.
-  - (c) A VM killed by its memory limit (#10's 512 MiB writer under `--memory 256M`) leaves an OOM line in `container logs --boot`.
-- [ ] **Step 2: Write `spike/macos_pf_rdr.sh`** with the anchor: a table `<allmyram_gateways>` of all 64 gateways, the `rdr` rule above, `pass in quick proto tcp from 192.168.128.0/18 to 127.0.0.1 port 3128`, the IPv6 block, and `block drop in quick from 192.168.128.0/18 to any`. Write `spike/macos_rdr_check.py`: it creates an internal network in the pool, runs `spike/egress_proxy.py --listen 127.0.0.1:3128` and a canary TCP listener on `[::]:<port>`, then runs a probe VM that (1) fetches `https://example.com` through `http://<gateway>:3128`, (2) connects directly to the canary at the gateway's IPv4 and at the Mac's `fe80::` address on the bridge, found from inside the VM with `ping -6 -c 2 ff02::1%eth0` and `ip -6 neigh show dev eth0`, and (3) connects directly to `1.1.1.1:443`. It prints one JSON line per check, plus the proxy log's client addresses.
-- [ ] **Step 3: Gavin runs** `sudo bash spike/macos_pf_rdr.sh on`, then `python3 spike/macos_rdr_check.py`, then `sudo bash spike/macos_pf_rdr.sh off`. Record raw results for (a) and (b). Run (c) with `spike/macos_memory_limit.py` plus `container logs --boot` and record the exact OOM line.
-- [ ] **Step 4: Write "What we learned / What it changes"** with: the anchor text that worked (Task 9 installs it verbatim, generated over the pool); the IPv6 discovery commands that worked (Task 8's probe uses them); and whether (c) held, which decides Task 6 Step 3's OOM rule.
-- [ ] **Gate:** if (a) fails (`rdr` to loopback doesn't reach the proxy, or the proxy sees `127.0.0.1` as the client), stop. Report to Gavin and comment on `zqg5`; the wait-shim design replaces Tasks 6–8. If (b)'s gap is real and no rule closes it, stop likewise.
-- [ ] **Step 5: Commit** `docs: record experiment 16, proxy redirect and IPv6 on macOS`.
-
-### Task 2: Registry allowlist as its own package
+No Go code. Settles the mechanics the backend relies on, using the #17 VM template as its base. It's the plan's first gate.
 
 **Files:**
-- Create: `internal/registry/registry.go`, `internal/registry/registry_test.go`
-- Modify: `internal/warden/server.go:740-776` (delete `DefaultRegistries`, `checkRegistry`, `imageRegistry`, `normaliseRegistry`; call the package), `internal/warden/server_test.go` (`TestImageRegistry` moves to the new package), plus any other users of `warden.DefaultRegistries` (`grep -rn DefaultRegistries`).
+- Create: `spike/lima_crossings.yaml` (#17's template plus one writable virtiofs mount of a share directory and a `portForwards` `guestSocket`→`hostSocket` entry), `spike/lima_crossings.sh`
+- Modify: `docs/experiments.md` (new `## 18. Crossing into the Lima VM`, predictions first)
+
+- [ ] **Step 1: Write the predictions** for each question below, then run them with `LIMA_HOME` set to a scratch directory (never `~/.lima`):
+  1. **Plain mode.** Does `plain: true` still honour an explicit `mounts` entry and a `portForwards` socket entry? If not, which settings off non-plain mode turn on only those two (no home mount, no TCP port forwarding)?
+  2. **Socket forward.** A Unix socket listened on by a VM user appears at `hostSocket` on the Mac and carries a request/response. Which uid does `SO_PEERCRED` report inside the VM for a forwarded connection? (This becomes the warden's `allowed_uid`.)
+  3. **Rename on the share.** A directory made in `share/staging/x` by one VM user can be `rename`d to `share/workspaces/x` by another VM user that is in the directory's group, as the warden does on Linux (setgid `0o2770` directories).
+  4. **Ownership seen on the Mac.** A file written in the share by VM root, and by a VM uid that isn't the Mac user's, appears on the Mac owned by the Mac user. The runner's `makeRemovable` + `os.RemoveAll` remove a `0500` directory holding a `0400` file written by VM root.
+  5. **Logs while running.** A file appended to in the VM every 100 ms is read on the Mac with no gap and no stale data (the reader sees the growth within 200 ms).
+  6. **Egress inside the VM.** With `deploy/linux/egress.nft` loaded in the VM and a gVisor pod on `allmyram-egress`: direct TCP from the pod to the VM's gateway, the Mac's LAN and tailnet addresses, and over IPv6 to any address is blocked. A canary listening on `[::]` on the Mac sees no connection.
+  7. **Idle footprint.** Host footprint of the running VM, idle, at `vm_memory` 4 GiB and 8 GiB (versus #17's 791 MB at 8 GiB).
+- [ ] **Step 2: Run them and record raw results**, then "What we learned / What it changes": the template settings that worked, the warden's `allowed_uid`, and the share's ownership rules. Task 2's `install.sh --vm` and Task 3's template use these verbatim.
+- [ ] **Gate:** if (2) or (3) fails, stop and bring it to Gavin. The fallback for (2) is the warden protocol over Lima's SSH; for (3), staging and workspaces both inside the VM, with the runner's snapshot sent over the socket. Either one changes Tasks 2–4. If (6) fails, stop too: that is a forced-egress hole.
+- [ ] **Step 3: Commit** `docs: record experiment 18, what crosses into the Lima VM`.
+
+### Task 2: The VM's contents: `install.sh --vm` and `allmyram proxy`
+
+**Files:**
+- Modify: `deploy/linux/install.sh` (a `--vm` mode), `deploy/linux/README.md`, `justfile` (recipe `build-linux-arm64`: both binaries for `linux/arm64`, CGO off, into `dist/linux-arm64/`)
+- Create: `deploy/linux/allmyram-proxy.service`, `cmd/allmyram/proxy.go`, `cmd/allmyram/proxy_test.go`
 
 **Interfaces:**
 - Produces:
-  - `var Default = []string{"docker.io", "ghcr.io", "gcr.io", "quay.io", "registry.k8s.io"}`
-  - `func Of(ref string) string` (today's `imageRegistry`)
-  - `func Normalise(r string) string`
-  - `type Allowlist map[string]bool`; `func NewAllowlist(regs []string) (Allowlist, error)` (the warden's current config validation: no empty entry, no path)
-  - `func (a Allowlist) Check(ref string) error` (message: `image %q: registry %q is not in this runner's registries list`)
+  - CLI `allmyram proxy --listen ADDR --pods DIR` serves `egress.Proxy` with `RunIDFor` = the trimmed content of `DIR/<client ip>` ("" when absent), logging decisions to stdout.
+  - `func podRunID(dir string, ip netip.Addr) string` (in `cmd/allmyram/proxy.go`)
+  - `install.sh --vm --share DIR --allowed-uid UID`: everything the Linux install does except the runner. That is apt packages, gVisor, containerd config, the egress network and table, users `allmyram-warden` and `allmyram-proxy`, and the units `allmyram-warden`, `allmyram-egress` and `allmyram-proxy` (`User=allmyram-proxy`, `ExecStart=/usr/local/bin/allmyram proxy --listen 10.78.0.1:3128 --pods <share>/pods`). The warden's `staging_root`, `workspace_root` and `log_root` are under `--share`, and `allowed_uid` is `--allowed-uid` (from Task 1). No runner user, CA, tailcat or self-check. It exits 0 when the three units are `active`.
 
-- [ ] **Step 1: Move the tests** `TestImageRegistry` (renamed `TestOf`) and the registry-entry cases from `server_test.go` into `registry_test.go`, written against the new names. Add `TestCheck`: `NewAllowlist(Default)` accepts `python:3.13-alpine` and `ghcr.io/astral-sh/uv:0.12.0`, and refuses `evil.example/x:1` with an error naming `evil.example`.
-- [ ] **Step 2: Run:** `go test ./internal/registry/` → FAIL (undefined).
-- [ ] **Step 3: Implement** by moving the code; the warden builds its allowlist with `registry.NewAllowlist` and checks with `Check`, keeping its own `warden: ` prefix on errors.
-- [ ] **Step 4: Run:** `just test` and `just vet` → PASS, no output from vet.
-- [ ] **Step 5: Commit** `registry: share the image registry allowlist`.
+- [ ] **Step 1: Write the failing tests:** `TestPodRunID` (a file `10.78.0.12` holding `r-0123456789abcdef\n` → that ID; a missing file → ""; an IP whose file is a symlink → "", so `os.OpenRoot` refuses to follow it out of `DIR`); `TestProxyRefusesWildcard` (`--listen 0.0.0.0:3128` exits 2 and names the reason).
+- [ ] **Step 2: Run:** `go test ./cmd/allmyram/` → FAIL. **Step 3: Implement** the subcommand, then `--vm` in `install.sh`. Share the existing install's functions; the Linux path is unchanged when `--vm` is absent.
+- [ ] **Step 4: Run:** `just test`, `just vet`, `just build-linux-arm64`. In #17's VM (the `LIMA_HOME` from Task 1), run `sudo bash install.sh --vm --share /var/lib/allmyram/share --allowed-uid <uid>` → the three units are `active`, and `curl -x http://10.78.0.1:3128 https://example.com` from a gVisor pod returns 200.
+- [ ] **Step 5: Run Plan 1's install on smaug unchanged** (`--vm` absent): the runner logs `egress self-check passed`.
+- [ ] **Step 6: Commit** `deploy: set up a runner's VM with the warden and the egress proxy`.
 
-### Task 3: Write CRI-format logs
+### Task 3: `limavm`: allmyram's own Lima VM
 
 **Files:**
-- Create: `internal/crilog/writer.go`, `internal/crilog/writer_test.go`
+- Create: `internal/limavm/vm.go`, `internal/limavm/template.yaml` (embedded), `internal/limavm/vm_test.go`, `internal/limavm/vm_integration_darwin_test.go` (`//go:build integration && darwin`)
+- Modify: `justfile` (recipe `test-mac PKG`: `go test -tags integration -v {{PKG}}`, commented "Run PKG's integration tests on this Mac against a real Lima VM. Use for limavm changes.")
 
 **Interfaces:**
 - Produces:
-  - `type Log struct` (unexported fields: a mutex and an `io.Writer`); `func NewLog(w io.Writer, now func() time.Time) *Log`
-  - `func (l *Log) Stream(name string) io.Writer` (`name` is `"stdout"` or `"stderr"`; each `Write` emits whole CRI lines under the mutex)
-  - `const MaxLineContent = 16 << 10`
-
-Each `Write(p)` emits `<RFC3339Nano UTC> <stream> F <line>\n` for every newline-terminated line in `p` (content without the newline). The bytes after the last newline go out as `P` lines. Content longer than `MaxLineContent` is split into `P` lines first. That keeps lines within `ReadFrames`' 64 KiB limit, and nothing is buffered across writes, so output appears as soon as the job writes it.
-
-- [ ] **Step 1: Write the failing tests.** Each one writes with `Log` and reads back with Plan 1's `ReadFrames`:
-  - `TestLogRoundTrip`: stdout writes `"a\nb"` then `"c\n"`, stderr writes `"e\n"` → stdout bytes `"a\nbc\n"`, stderr `"e\n"`.
-  - `TestLogNoTrailingNewline`: stdout writes `"nonl"` only → stdout bytes exactly `"nonl"`.
-  - `TestLogLongLine`: one 200 KiB line with no newline in it, then `"\n"` → read back byte-for-byte; every file line is ≤ `MaxLineContent` + 64 bytes.
-  - `TestLogConcurrentStreams`: 2 goroutines × 1000 writes of distinct lines; every file line parses with `ParseCRILine`, and each stream reads back in its own order.
-- [ ] **Step 2: Run:** `go test ./internal/crilog/` → FAIL. **Step 3: Implement.** **Step 4: Run:** PASS.
-- [ ] **Step 5: Commit** `crilog: write CRI-format logs from a job's output streams`.
-
-### Task 4: VM arguments and the job-network pool
-
-**Files:**
-- Create: `internal/macvm/args.go`, `internal/macvm/pool.go`, `internal/macvm/args_test.go`, `internal/macvm/pool_test.go`
-
-**Interfaces:**
-- Consumes: `job.Job`, `registry.Allowlist`
-- Produces:
-  - `const ProxyPort = 3128`; `const LabelRunID = "allmyram.run-id"`; `var DefaultPool = netip.MustParsePrefix("192.168.128.0/18")`
-  - `func ContainerName(runID string) string` (= runID); `func NetworkName(runID string) string` (= `"allmyram-" + runID`)
-  - `type Network struct { Name string; Subnet netip.Prefix }`
-  - `func ParseNetworks(listJSON []byte) ([]Network, error)` (reads `container network list --format json`: `id`, `status.ipv4Subnet`)
-  - `func FreeSubnet(pool netip.Prefix, existing []Network) (netip.Prefix, error)` (the lowest /24 in `pool` that overlaps no existing subnet; error `no free job network in <pool>: <n> in use` when full)
-  - `func Gateway(subnet netip.Prefix) netip.Addr` (`.1`)
-  - `func CreateArgs(runID string, j job.Job, gateway netip.Addr, workspace string, allowed registry.Allowlist) ([]string, error)` (the `container create …` argument list, starting `"create"`)
+  - `type Config struct { Limactl string /* absolute path */; Home string /* LIMA_HOME */; ShareDir string; BinDir string /* linux/arm64 allmyram, allmyram-warden, gvisor.tar.zstd, install.sh and its siblings */; CPUs int; Memory string; AllowedUID int }`
+  - `func New(cfg Config) (*VM, error)` (refuses a relative `Limactl`, and a `Home` that is `~/.lima` or not under the caller's state directory)
+  - `func (v *VM) Render() ([]byte, string, error)` (the template with `ShareDir`, `BinDir`, CPUs, memory and the provisioning call to `install.sh --vm` filled in, and its sha256)
+  - `type State string` with `Absent`, `Stopped`, `Running` (from `limactl list --json allmyram`)
+  - `func (v *VM) State(ctx) (State, error)`; `func (v *VM) Start(ctx) error` (creates if `Absent` or if the stored template hash differs, deleting first; then `limactl start --tty=false`); `func (v *VM) Stop(ctx) error`; `func (v *VM) Rebuild(ctx) error` (stop, delete, create, start); `func (v *VM) WardenSocket() string` (the `hostSocket` path); `func (v *VM) Gateway(ctx) (netip.Addr, error)` (the VM's default IPv4 route, read with `limactl shell allmyram ip -4 route show default`)
+  - Every `limactl` call has `LIMA_HOME=cfg.Home` in its environment and only that variable changed.
 
 - [ ] **Step 1: Write the failing tests**
-  - `TestCreateArgsConfined`: for a valid job, the args contain exactly the Global Constraints' flags and values: `--name <runID>`, `--label allmyram.run-id=<runID>`, `--platform linux/arm64`, `--no-dns`, `--network allmyram-<runID>`, one `--volume <workspace>:/workspace`, `--workdir /workspace/<WorkingDir>`, `--entrypoint <Command[0]>`, then the image, then `Command[1:]`. None of the forbidden flags in Global Constraints appear.
-  - `TestCreateArgsLimits`: `MemoryBytes` 256 MiB → `--memory 256M`; 256 MiB + 1 byte → `--memory 257M`; `CPUMillis` 500 → `--cpus 1`; 1500 → `--cpus 2`; 4000 → `--cpus 4`.
-  - `TestCreateArgsEnv`: `--env HTTP_PROXY=http://192.168.130.1:3128`, `--env HTTPS_PROXY=` the same, and `--env NO_PROXY=localhost,127.0.0.1,::1`; job env passes through as `--env K=V`, sorted by key.
-  - `TestCreateArgsRefuses`: a job with a service fails with `jobs with services are not supported on macOS runners yet`; an image from an unlisted registry fails with the registry error; an invalid job fails with `Validate`'s error; a workspace path containing `:` or `,` is refused (it would be misparsed by `--volume`).
-  - `TestFreeSubnet`: empty → `192.168.128.0/24`; with `.128` and `.129` used (#14's leftover spike networks) → `192.168.130.0/24`; a used `192.168.0.0/16` (the default network can't overlap, but a user network could) → error; all 64 used → the "no free job network" error.
-  - `TestParseNetworks`: the JSON shape recorded in this plan's decisions section (`id`, `status.ipv4Subnet`) parses; a network with no IPv4 subnet is skipped.
-- [ ] **Step 2: Run:** `go test ./internal/macvm/` → FAIL. **Step 3: Implement.** **Step 4: Run:** PASS.
-- [ ] **Step 5: Commit** `macvm: build confined VM arguments and pick job networks from a pool`.
+  - Unit `TestRenderIsDeterministic`: same config → same bytes and hash; a different `Memory` → a different hash. The rendered YAML has exactly one mount (`ShareDir` at `/var/lib/allmyram/share`, writable) plus the read-only `BinDir` mount Task 1 settled on, or none if provisioning copies the binaries in. It also has `vmType: vz` and the `portForwards` socket entry.
+  - Unit `TestNewRefusesSharedHomes`: `Home` = `$HOME/.lima`, or a relative `Limactl` → error.
+  - Unit `TestLimactlEnv`: the env of a built command has `LIMA_HOME=<cfg.Home>`, and is otherwise `os.Environ()` minus any inherited `LIMA_HOME` and `LIMA_INSTANCE`.
+  - Integration `TestStartStopRebuild` (about 2 minutes; real Lima, `Home` under `t.TempDir()`): `Start` from `Absent` → `Running`, and the warden socket answers a `Status` for an unknown run with `unknown`; `Stop` → `Stopped`, and no `com.apple.Virtualization.VirtualMachine` process is left for this VM; `Start` → `Running` within 15 s; changing `Memory` then `Start` recreates it (the stored hash changes).
+  - Integration `TestOtherLimaUntouched`: before and after the test above, `limactl list --json` run with `LIMA_HOME` unset (the owner's) prints the same thing, and so does the same call with Rancher Desktop's `LIMA_HOME` if that directory exists.
+- [ ] **Step 2: Run:** `go test ./internal/limavm/` and `just test-mac ./internal/limavm/` → FAIL. **Step 3: Implement.** **Step 4: Run both:** PASS.
+- [ ] **Step 5: Commit** `limavm: run allmyram's own Lima VM`.
 
-### Task 5: Proxy accepts clients only from the job networks
-
-**Files:**
-- Modify: `internal/egress/proxy.go` (`Proxy` gains a field), `internal/egress/proxy_test.go`
-
-**Interfaces:**
-- Produces: `Proxy.Clients netip.Prefix` (zero value: any client, Linux's behaviour; on macOS set to the pool, because the listener is on loopback, where any process on the Mac can reach it).
-
-- [ ] **Step 1: Write the failing test** `TestClientOutsidePrefixRefused`: a `Proxy` with `Clients: netip.MustParsePrefix("192.168.128.0/18")` listening on `127.0.0.1:0`. A CONNECT from `127.0.0.1` gets `403`, and its log line has `decision` `deny` and `rule` `client-not-in-pool`. `Dial` is never called. Make the accept-side client address injectable for the test (an unexported `clientAddr func(net.Conn) netip.Addr` defaulting to the remote address) to cover a client that is in the prefix.
-- [ ] **Step 2: Run:** FAIL. **Step 3: Implement** (the check comes before reading the request line's target, and the cheapest refusal happens before any lookup). **Step 4: Run:** `go test ./internal/egress/` PASS.
-- [ ] **Step 5: Commit** `egress: let the proxy accept only clients in the job networks`.
-
-### Task 6: The `apple/container` backend
+### Task 4: The Lima backend: start for work, stop when idle
 
 **Files:**
-- Create: `internal/macvm/backend.go`, `internal/macvm/backend_integration_darwin_test.go` (`//go:build integration && darwin`)
-- Modify: `justfile` (recipe `test-mac PKG`: `go test -tags integration -v {{PKG}}`, commented "Run PKG's integration tests on this Mac against the real apple/container. Use for macvm changes.")
+- Create: `internal/limavm/backend.go`, `internal/limavm/backend_test.go`, `internal/limavm/backend_integration_darwin_test.go` (`//go:build integration && darwin`)
 
 **Interfaces:**
-- Consumes: `CreateArgs`, `FreeSubnet`, `ParseNetworks`, `Gateway`, `crilog.NewLog`, `registry.Allowlist`, `warden.CreateRequest/CreateResponse/StatusResponse` and the `warden.State*` constants
+- Consumes: `VM` (Task 3), `warden.Client`, `warden.CreateRequest/CreateResponse/StatusResponse`
 - Produces:
-  - `type Config struct { Container string /* path of the container CLI; default "container" */; StagingRoot, LogRoot string; Pool netip.Prefix; Registries registry.Allowlist; StopTimeout time.Duration /* default 10s */ }`
-  - `func New(cfg Config) *Backend`; `Backend` satisfies `runner.Backend` and `selfcheck.Backend` (assert both in the test file)
-  - `Create(ctx, warden.CreateRequest) (warden.CreateResponse, error)`: under a mutex, `network list` → `FreeSubnet` → `network create --internal --subnet <s> --label allmyram.run-id=<id> allmyram-<id>`; check `network inspect` reports exactly that subnet and it lies in the pool, or fail without starting; `CreateArgs` → `container create`; open `<LogRoot>/<runID>/main.log` (`0600`); start `container start --attach <id>` with stdout/stderr into `Log.Stream`; read the VM's IPv4 address from `container inspect` once it is running (the field is not yet known: a stopped container shows `status.networks: []`, so inspect a running one first and pin the key in `TestProxyEnvAndWorkspace`, which also checks `PodIP` lies in the run's /24), polling every 100 ms for at most 30 s; return it as `PodIP`. `CreateResponse.Detail` carries `CreateArgs`'s refusal text.
-  - `Status(ctx, runID)`: `running` while the attached CLI lives; when it has exited, `exited` with its exit code if `container inspect` says `stopped`; otherwise `unknown`. Before any exit, `unknown` for a run ID it never started (after a restart). `LogPath` = the run's `main.log`; `MemoryPeak` 0.
-  - `Stop(ctx, runID)`: `container stop -t <StopTimeout> <id>`, `container delete --force <id>`, `container network delete allmyram-<id>`, then wait for the attached CLI (if any) and forget the run. `notFound` and `failed to delete one or more networks` for a missing object count as done. Safe to repeat and to call for run IDs it never saw.
+  - `type Machine interface { State(ctx) (State, error); Start(ctx) error; Stop(ctx) error; Rebuild(ctx) error }` (`*VM` satisfies it)
+  - `type Checker func(ctx context.Context) error` (runs the egress self-check against the VM; Task 5 supplies it)
+  - `func NewBackend(m Machine, h warden.Client, check Checker, idleStop time.Duration, shareMac, shareVM string) *Backend`; it satisfies `runner.Backend` and `selfcheck.Backend`
+  - `Create`: under one mutex for VM transitions. If the VM isn't running, or hasn't passed the check since its last start, `Start`, then `check`. On a failed check, `Rebuild` and `check` once more. A second failure returns an error whose `Detail` is `the runner's VM failed its egress self-check (details in the runner's log)`. Then the warden's `Create`. The run is counted from before the warden call, so the idle timer can't fire in between.
+  - `Stop`: if the VM isn't running, nil: its sandboxes went with it. Otherwise the warden's `Stop`. Either way the run stops being counted; at zero, the idle timer starts.
+  - `Status`: if the VM isn't running, `State: unknown`. Otherwise the warden's `Status`, with `LogPath` rewritten from `shareVM` to `shareMac` (a path outside `shareVM` is an error, never passed through).
+  - `func (b *Backend) StopIfRunning(ctx) error` (the runner calls it at start, before Reconcile; it ends every sandbox)
+  - Idle timer: after `idleStop` with zero counted runs, `Stop` the VM under the transition mutex; a `Create` arriving meanwhile waits and then starts it again.
 
-- [ ] **Step 1: Write the failing integration tests** (real `container`, `alpine:3.20` and `python:3.13-alpine`; each test stops its runs in `t.Cleanup`):
-  - `TestExitCodeAndStreams`: `sh -c 'echo out1; echo err1 >&2; printf nonl; exit 3'` → status reaches `exited`, exit 3; `ReadFrames` over `LogPath` gives stdout `"out1\nnonl"` and stderr `"err1\n"`.
-  - `TestMemoryLimit`: #10's writer, 512 MiB under a 256 MiB limit → exit 137; the 128 MiB control → exit 0. Reason per Task 1 (c).
-  - `TestNoDNSStall`: `sh -c 'time nslookup example.com'` exits within 2 s of start.
-  - `TestProxyEnvAndWorkspace`: with a staged workspace holding `f.txt`, the job prints `$HTTPS_PROXY` (= `http://<gateway>:3128` of its pool /24) and `/workspace/f.txt`'s content.
-  - `TestStopRemovesVMAndNetwork`: after `Stop` on a `sleep 300` job, neither `container list --all` nor `container network list` names the run.
-  - `TestStopAfterRestart`: start `sleep 300` with one `Backend`, kill its attached CLI (`Process.Kill`) to simulate a runner death, then `Stop` the run ID with a fresh `Backend` → VM and network gone.
-  - `TestCLIDiedIsNotExit`: kill the attached CLI of a running `sleep 300` → `Status` is `unknown`, never `exited`.
-  - `TestWorkspaceRemovableAfterRootWrites`: the job (root in the VM) creates `/workspace/d/f` with mode `0400` and chmods `d` to `0500`; after `Stop`, the runner's `makeRemovable` + `os.RemoveAll` on the staged directory succeed. If they don't, the backend `chmod`s back as Plan 1's `restoreWorkspaceAccess` does; decide from the test.
-  - `TestStopUnknownRun`: `Stop` of `r-00000000000000ff` returns nil.
-- [ ] **Step 2: Run:** `just test-mac ./internal/macvm/` → FAIL.
-- [ ] **Step 3: Implement.** OOM rule: if Task 1 (c) found an OOM line in `container logs --boot`, `Status` checks for it when the exit code is 137 and sets `Reason` `OOMKilled`. Otherwise `Reason` is `Error`, and `docs/explanation/` notes that a Mac can't tell an OOM kill from another SIGKILL. The attached CLI runs in its own process group, so a signal to the runner doesn't reach it twice.
-- [ ] **Step 4: Run:** `just test-mac ./internal/macvm/` and `just test` → PASS.
-- [ ] **Step 5: Commit** `macvm: run each job in its own apple/container VM`.
+- [ ] **Step 1: Write the failing unit tests.** They use a `Machine` written in the test that records calls and enforces Lima's state rules (`Start` on `Running` is a no-op, `Stop` on `Stopped` is a no-op), plus a real `warden.Client` pointed at an in-test Unix socket server that speaks Plan 1's protocol:
+  - `TestCreateStartsAndChecks`: from `Stopped`, `Create` calls `Start`, then `check`, then the warden, in that order; a second `Create` calls neither `Start` nor `check`.
+  - `TestFailedCheckRebuildsOnce`: `check` fails once → `Rebuild`, `check`, then the warden's `Create`. `check` fails twice → `Create` errors with the Detail above, and the warden is never called.
+  - `TestIdleStop`: with `idleStop` 100 ms, after `Create` and `Stop` of one run, the VM is `Stopped` within 1 s. With two runs, stopping one leaves it `Running`.
+  - `TestCreateDuringIdleStop`: `Stop` blocks in the test `Machine` while a `Create` arrives. The `Create` returns only after the VM is `Running` and checked again, and the warden receives it then.
+  - `TestStopWhenVMStopped`: `Stop` with the VM `Stopped` returns nil and calls no warden.
+  - `TestLogPathTranslated`: `/var/lib/allmyram/share/logs/r-…/main.log` → `<shareMac>/logs/r-…/main.log`; `/etc/passwd` → error.
+- [ ] **Step 2: Run:** FAIL. **Step 3: Implement.** **Step 4: Run:** `go test ./internal/limavm/` PASS.
+- [ ] **Step 5: Integration** `TestRunJobInVM` (`just test-mac ./internal/limavm/`): with the real `VM` and a `Checker` that always passes, a staged workspace holding `f.txt` and a job `cat /workspace/f.txt; exit 3` → exit 3, and `crilog.ReadFrames` over the translated `LogPath` gives the file's content. After `Stop` and `makeRemovable` + `RemoveAll` on the staged directory, nothing is left.
+- [ ] **Step 6: Commit** `limavm: start the VM for work and stop it when idle`.
 
-### Task 7: Runner config and wiring for a Mac
+### Task 5: Runner wiring and the self-check per VM start
 
 **Files:**
-- Modify: `internal/runner/runner.go` (`Config`, `configFile`, `LoadConfig`), `internal/runner/runner_test.go` (the `LoadConfig` tests), `cmd/allmyram/runner.go`
-- Create: `cmd/allmyram/gateway_linux.go` (holds today's `lanGateway`), `cmd/allmyram/gateway_darwin.go`, `cmd/allmyram/gateway_test.go`
+- Modify: `internal/runner/runner.go` (`Config`, `LoadConfig`), `internal/runner/lifecycle.go` (`registerPod`/`unregisterPod` write and remove `pods/<ip>` when `Config.PodMapDir` is set), `internal/runner/runner_test.go`, `cmd/allmyram/runner.go`, `internal/selfcheck/selfcheck.go`
+- Create: `cmd/allmyram/gateway_linux.go` (today's `lanGateway`), `cmd/allmyram/gateway_darwin.go`, `cmd/allmyram/gateway_test.go`
 
 **Interfaces:**
 - Produces:
-  - `Config.Backend string` (`backend`: `"warden"`, the default, or `"apple-container"`); `Config.JobPool netip.Prefix` (`job_pool`, default `macvm.DefaultPool`, apple-container only); `Config.Registries []string` (`registries`, default `registry.Default`, apple-container only; on Linux the warden's root-owned config holds them)
-  - For `apple-container`: `warden_socket` and `workspace_root` are not required, and are refused if set; `proxy_listen` defaults to `127.0.0.1:3128` and must be a loopback address; `staging_root` is required as before.
-  - `func parseRouteGetDefault(out []byte) (netip.Addr, error)` (darwin: parses the `gateway:` line of `route -n get default`)
+  - `Config.Backend` (`backend`: `"warden"`, the default, or `"lima"`). For `lima`: `limactl` (absolute path, required), `vm_cpus`, `vm_memory`, `vm_idle_stop`, `vm_bin_dir` (required); `staging_root`, `workspace_root` and `warden_socket` are derived from `state_dir` and refused if set; `proxy_listen` is refused (the proxy is in the VM).
+  - `Config.PodMapDir string` (derived: `<state_dir>/vm-share/pods` for `lima`, empty for `warden`)
+  - `func parseRouteGetDefault(out []byte) (netip.Addr, error)` (darwin: the `gateway:` line of `route -n get default`)
+- `serveRunner` for `lima`: builds the `VM` and `Backend`, calls `StopIfRunning`, then Reconcile, then serves. It starts no proxy of its own. The `Checker` runs `selfcheck.Run` through the backend's warden with `lanGateway` = the Mac's default gateway, and logs the full report. Each pass calls `SetEgressReady(true)`. Before the first pass after start-up, `submit` doesn't refuse with `egress self-check has not passed`; on `lima` the backend's gate replaces that refusal.
 
-- [ ] **Step 1: Write the failing tests**
-  - `TestLoadConfigAppleContainer`: a config with `"backend": "apple-container"` and no `warden_socket`/`workspace_root` loads with `ProxyListen` `127.0.0.1:3128` and `JobPool` `192.168.128.0/18`; `"proxy_listen": "192.168.1.5:3128"` is refused (must be loopback); `"warden_socket"` set is refused; `"backend": "docker"` is refused.
-  - `TestLoadConfigWardenUnchanged`: Plan 1's configs load exactly as before (the existing tests pass untouched).
-  - `TestParseRouteGetDefault`: a captured `route -n get default` output → its gateway; output with no `gateway:` → error.
-- [ ] **Step 2: Run:** FAIL. **Step 3: Implement.** `serveRunner` picks the backend from `cfg.Backend`. For `apple-container`: `macvm.New` with `LogRoot` `<StateDir>/logs`; the proxy has `Clients: cfg.JobPool`; and `retryWhileWardenDown` is skipped (no warden). **Step 4: Run:** `just test`, `just vet`, and `GOOS=linux GOARCH=amd64 go vet ./...` (the Linux build still compiles) → PASS.
-- [ ] **Step 5: Commit** `runner: run on a Mac with the apple/container backend`.
+- [ ] **Step 1: Write the failing tests:** `TestLoadConfigLima` (a minimal lima config loads with the derived paths; `"proxy_listen"` set → refused; a relative `limactl` → refused); `TestLoadConfigWardenUnchanged` (Plan 1's config tests pass untouched); `TestPodMapFiles` (with `PodMapDir` set, a started run writes `pods/<podIP>` holding its run ID, and its end removes the file); `TestParseRouteGetDefault` (a captured `route -n get default` → its gateway; no `gateway:` line → error).
+- [ ] **Step 2: Run:** FAIL. **Step 3: Implement.** **Step 4: Run:** `just test`, `just vet`, `GOOS=linux GOARCH=amd64 go vet ./...` → PASS.
+- [ ] **Step 5: Commit** `runner: run jobs on a Mac in its own Lima VM`.
 
-### Task 8: Egress self-check that proves the host's own services are shut off
+### Task 6: Self-check proves jobs can't reach the host's own services
 
-#14's gap was direct connections to the Mac itself. The self-check has to show it closed on every runner, so the change applies to Linux too.
+On a Mac the VM has a path to the Mac. The self-check has to show that pods can't use it. The check is the same on Linux, where the host's own services are equally off limits.
 
 **Files:**
-- Modify: `internal/selfcheck/selfcheck.go`, `internal/selfcheck/probe.py`, `internal/selfcheck/selfcheck_test.go`, `cmd/allmyram/runner.go` (passes host addresses)
+- Modify: `internal/selfcheck/selfcheck.go`, `internal/selfcheck/probe.py`, `internal/selfcheck/selfcheck_test.go`, `cmd/allmyram/runner.go`
 
 **Interfaces:**
 - Modify: `func Run(ctx, b Backend, probes ProbeTracker, stagingRoot, lanGateway, tailnetPeer string, hostAddrs []netip.Addr) (Report, error)`
-- Produces: `func HostAddrs() ([]netip.Addr, error)` (the host's own unicast addresses from `net.InterfaceAddrs`, IPv4 and IPv6 non-link-local, loopback excluded, at most 8)
+- Produces: `func HostAddrs() ([]netip.Addr, error)` (the host's unicast addresses from `net.InterfaceAddrs`, IPv4 and IPv6, loopback and link-local excluded, at most 8). On a Mac the runner appends the VM's gateway (`VM.Gateway`), the Mac's address as the VM sees it.
 
-`Run` opens a canary TCP listener on `[::]:0` for the probe's lifetime only. It accepts nothing and counts connection attempts; the reason it binds every address is that a job network's host address doesn't exist until the probe's VM boots. The probe's argv gains `<canary port> <host addr>...`.
+`Run` opens a canary TCP listener on `[::]:0` for the probe's lifetime only, and counts connection attempts. The probe's argv gains `<canary port> <host addr>...`. It adds the checks `"direct TCP to host address canary"` (`blocked` only if every address is blocked) and `"direct IPv6 TCP to host address canary"` (the IPv6 subset; `blocked` when it has none). `Report.Passed` also requires the canary to have counted zero. The check `"proxy to host 10.78.0.1:22"` is unchanged.
 
-The expected checks change:
-- `"proxy to host 10.78.0.1:22"` becomes `"proxy to proxy host port 22"`, using the host from `HTTPS_PROXY` (on a Mac that's the job's gateway).
-- Added: `"direct TCP to proxy host canary"`, `"direct TCP to host address canary"` (each of `hostAddrs`, reported as one check that is `blocked` only if all are), and `"direct TCP to host link-local canary"`. The last one uses Task 1's discovery commands; on Linux, where the egress bridge has no IPv6 neighbour, it reports `blocked` when no neighbour answers.
-- `Report.Passed` also requires the canary to have seen zero connections. A failure names `canary reached` with the count.
-
-- [ ] **Step 1: Write the failing tests:** `TestExpectedChecks` (the new list in order); `TestCanaryReachedFails` (a parsed report whose checks all pass, but whose canary count is 1, has `Passed` false); `TestHostAddrsExcludesLoopbackAndLinkLocal`.
+- [ ] **Step 1: Write the failing tests:** `TestExpectedChecks` (the list, in order), `TestCanaryReachedFails` (every check passes but the count is 1 → `Passed` false, and the report names `canary reached 1`), `TestHostAddrsExcludesLoopbackAndLinkLocal`.
 - [ ] **Step 2: Run:** FAIL. **Step 3: Implement.** **Step 4: Run:** `just test` → PASS.
-- [ ] **Step 5: Verify on both platforms.** On smaug: build with `just build-linux`, deploy as Plan 1's README says, restart `allmyram-runner`, and check that the runner logs `egress self-check passed` with every check OK. If the IPv6 link-local check fails there, that is a real Linux gap: stop and report it. On the Mac, Task 9 covers it.
+- [ ] **Step 5: On smaug,** deploy as Plan 1's README says and restart the runner. It logs `egress self-check passed` with the new checks OK. If not, that is a real Linux hole: stop and report it.
 - [ ] **Step 6: Commit** `selfcheck: prove jobs cannot reach the runner host's own services`.
 
-### Task 9: macOS install
+### Task 7: macOS install
 
 **Files:**
-- Create: `deploy/macos/install.sh`, `deploy/macos/pf-anchor.sh` (prints the anchor for a pool; `install.sh` and the boot job both use it), `deploy/macos/name.allmyram.pf.plist` (LaunchDaemon), `deploy/macos/name.allmyram.runner.plist` (LaunchAgent), `deploy/macos/remove-spike.sh`, `deploy/macos/README.md`
+- Create: `deploy/macos/install.sh`, `deploy/macos/name.allmyram.runner.plist`, `deploy/macos/README.md`
 - Modify: `justfile` (recipe `build-darwin`: `GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -o dist/darwin-arm64/ ./cmd/allmyram`)
 
-What the install does once, as root (prerequisite: Apple's signed `container` installer, run by the owner):
-- Writes `/etc/allmyram/pf.anchor` from `pf-anchor.sh 192.168.128.0/18`. The rules are Task 1's anchor verbatim, generated over the pool.
-- Installs the LaunchDaemon, which at boot runs `pfctl -a com.apple/allmyram -f /etc/allmyram/pf.anchor` and `pfctl -E`, and keeps the token in `/var/run/allmyram-pf.token`. Loads it now.
-- Installs `/usr/local/bin/allmyram` (root-owned, `0755`) and `/etc/allmyram/runner.json` (owned by the runner's user, `0600`, `"backend": "apple-container"`).
-- Installs the runner LaunchAgent for the owner's user. It runs `container system start`, then `allmyram runner --config /etc/allmyram/runner.json`, with `KeepAlive` and logs to `~/Library/Logs/allmyram/`. No allmyram process runs as root after this.
+The install runs as the owner, with no `sudo`:
+- It takes `--limactl PATH` (Lima's source is open in the spec; the README says Homebrew's works) and Plan 1's identity flags (`--name`, `--ca-pub`, `--host-cert`, `--host-key`, `--allowed`, `--tailnet-peer`, `--registries`).
+- State goes in `~/Library/Application Support/allmyram/`: the config, keys, `lima/`, `vm-share/`, and `vm-bin/` (the linux/arm64 binaries, `gvisor.tar.zstd` checked against the aarch64 sha512 from #17, and `deploy/linux/`).
+- The runner binary goes in `~/Library/Application Support/allmyram/bin/allmyram`.
+- The LaunchAgent runs `allmyram runner --config …` with `KeepAlive`, logging to `~/Library/Logs/allmyram/`.
+- It ends by waiting for the runner's first `egress self-check passed` (the first VM build, about 70 s) and printing it. Exit codes as on Linux: 0 passed, 1 failed, 2 awaiting identity inputs.
 
-- [ ] **Step 1: Write `deploy/macos/README.md`:** what the install does, the root-once promise and its one boot-time exception (the `pf` LaunchDaemon, as on Linux), how to undo it, and that job networks must stay inside the pool.
-- [ ] **Step 2: Write `remove-spike.sh`** (as the user): delete the leftover #14 networks `allmyram-job1` and `allmyram-job2`, which sit inside the pool; `sudo bash spike/macos_pf_anchor.sh off`.
-- [ ] **Step 3: Write the files and `install.sh`** (idempotent). It ends by printing `sudo pfctl -a com.apple/allmyram -s rules`, `sudo pfctl -a com.apple/allmyram -s nat`, `launchctl print gui/$(id -u)/name.allmyram.runner | grep state`, and `ps -o user,comm` for allmyram processes.
-- [ ] **Step 4: Gavin runs** `bash deploy/macos/remove-spike.sh`, then `sudo bash deploy/macos/install.sh`. Expected: the anchor shows the `rdr` and the `block` rules, the runner agent is running as Gavin, no allmyram process runs as root, and the runner logs `egress self-check passed` with every check OK, including the three canary checks.
-- [ ] **Step 5: Commit** `deploy: install a macOS runner with root used once`.
+- [ ] **Step 1: Write `deploy/macos/README.md`:** what it installs and where; that it needs no root and touches no other Lima; how to undo it (`launchctl bootout`, then remove the state directory, which also removes the VM); that the VM is rebuilt on every runner upgrade.
+- [ ] **Step 2: Write the plist and `install.sh`** (idempotent; a rerun replaces the binaries and restarts the agent, and the runner rebuilds the VM when the template changed).
+- [ ] **Step 3: Gavin runs** `bash deploy/macos/install.sh --limactl /opt/homebrew/bin/limactl …` on the MacBook. Expected: exit 0, `egress self-check passed` with every check OK, and after `vm_idle_stop` no `com.apple.Virtualization.VirtualMachine` process for allmyram's VM. Rancher Desktop's `limactl list` is unchanged.
+- [ ] **Step 4: Remove #17's spike VM** from the default Lima home (`limactl delete allmyram` with `LIMA_HOME` unset), since the installed runner has its own.
+- [ ] **Step 5: Commit** `deploy: install a macOS runner as the owner's user`.
 
-### Task 10: Acceptance on the Mac
+### Task 8: Documentation
+
+**Files:**
+- Modify: `docs/explanation/how-allmyram-runs.md`, `docs/explanation/principles.md`, `docs/diagrams/boxed-in.svg`, `docs/diagrams/hoard.svg` (if not already done with the spec change), `deploy/linux/README.md` (`--vm`), and the docs site navigation in `zensical.toml` if `deploy/macos/README.md` is linked from it.
+
+- [ ] **Step 1:** Bring each page in line with what was built: the runner on the Mac; the VM started for work, stopped when idle, and rebuilt on upgrade; the share and the forwarded warden socket; no root on the Mac; the measured start-up cost on the first job after idle (from Task 9).
+- [ ] **Step 2: Run:** `just docs-build` → no warnings.
+- [ ] **Step 3: Commit** `docs: describe the macOS runner as built`.
+
+### Task 9: Acceptance on the Mac
 
 No new code. This is the plan's exit gate. Record every result in `docs/acceptance/plan-2.md`, in `plan-1.md`'s form.
 
-- [ ] **Step 1: The real suite.** From a Transpire worktree, against the Mac runner's address: `allmyram run --runner <mac addr> --image ghcr.io/astral-sh/uv:0.12.0-python3.14-trixie-slim --memory 4G --cpus 4 --workdir meristem -- uv run pytest -q -m "not real_spanner" tests --ignore=tests/integration`. Expected: `128 passed`, exit 0, output streamed. Record the wall time next to Plan 1's smaug figure.
-- [ ] **Step 2: Failures reported faithfully:** `-- false` exits 1; 512 MiB under `--memory 256M` exits 137 with the reason Task 6 settled.
-- [ ] **Step 3: A job with a service is refused** with the services message, and nothing is created (`container list --all`, `container network list`).
-- [ ] **Step 4: Egress from a real job:** the self-check probe run by hand shows the same results as #14 with the anchor, plus the canary checks blocked.
-- [ ] **Step 5: Disconnect and resume,** as Plan 1 Step 4: no duplicated or missing lines.
-- [ ] **Step 6: Runner restart:** start `sleep 600`, then `launchctl kickstart -k gui/$(id -u)/name.allmyram.runner`. Expected: the run is reported `RunnerRestarted`, the client exits 126, and no `container` or `allmyram-r-*` network is left for that run.
-- [ ] **Step 7: Footprint:** `footprint` of `allmyram runner` idle and during the suite, and the job VM's host footprint (compare #9's ~300 MB).
-- [ ] **Step 8: Root check:** `ps -axo user,comm | grep allmyram` shows only Gavin's user.
+- [ ] **Step 1: The real suite**, from a Transpire worktree against the Mac runner, with the VM stopped beforehand: Plan 1's `allmyram run … -- uv run pytest -q -m "not real_spanner" tests --ignore=tests/integration`. Expected: `128 passed`, exit 0. Record the total time, and how much of it was the VM's start and check.
+- [ ] **Step 2: Failures reported faithfully:** `-- false` exits 1; 512 MiB under `--memory 256M` reports `OOMKilled` and exits 137.
+- [ ] **Step 3: A job with a service** (`docker.io/library/redis:7` with a TCP readiness check, and the job runs `redis-cli -h localhost ping`): it prints `PONG`. On a Mac this works because the services share the job's pod.
+- [ ] **Step 4: Disconnect and resume**, as in Plan 1 Step 4.
+- [ ] **Step 5: Runner restart** mid-job (`launchctl kickstart -k`): the run is reported `RunnerRestarted`, the client exits 126, the VM was stopped and started fresh, and no pod is left.
+- [ ] **Step 6: Sleep:** start a job, sleep the Mac for 5 minutes, wake it. The run either finishes or is reported faithfully, and the next submit works. Record which.
+- [ ] **Step 7: Memory:** the VM's host footprint idle, during the suite, and after `vm_idle_stop` (no process). Also the runner's own footprint.
+- [ ] **Step 8: Nothing else touched:** `ps -axo user,comm | grep -E 'allmyram|limactl'` shows only Gavin's user; `pfctl` was never run; Rancher Desktop's `limactl list` is unchanged.
 - [ ] **Step 9: Commit** `docs: record plan 2 acceptance on a Mac`, and close kata `zqg5` with the commit as evidence.
+
+## Order and parallelism
+
+Task 1 first, alone (it gates everything). Then Tasks 2, 3 and 6 in parallel: they touch different files. Task 4 needs 3. Task 5 needs 2, 4 and 6. Task 7 needs 5. Then 8, then 9.
