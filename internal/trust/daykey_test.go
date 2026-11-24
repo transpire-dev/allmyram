@@ -1,6 +1,7 @@
-package trust
+package trust_test
 
 import (
+	"allmyram/internal/trust"
 	"bytes"
 	"testing"
 	"time"
@@ -12,14 +13,14 @@ import (
 
 // ownerAndDayKey makes a P-256 owner in an agent and a day key it certified
 // at t0.
-func ownerAndDayKey(t *testing.T) (ssh.PublicKey, ssh.Signer, DayKey, []byte) {
+func ownerAndDayKey(t *testing.T) (ssh.PublicKey, ssh.Signer, trust.DayKey, []byte) {
 	t.Helper()
 	ag := trusttest.StartAgent(t)
 	pub := ag.AddP256Owner(t)
-	o, err := ConnectOwner(ag.Socket, pub)
+	o, err := trust.ConnectOwner(ag.Socket, pub)
 	must(t, err)
 	t.Cleanup(func() { o.Close() })
-	day, pem, err := NewDayKey(o.Signer(), t0)
+	day, pem, err := trust.NewDayKey(o.Signer(), t0)
 	must(t, err)
 	return pub, o.Signer(), day, pem
 }
@@ -45,11 +46,11 @@ func TestDayKeySignsPassingCerts(t *testing.T) {
 	owner, ownerSigner, day, _ := ownerAndDayKey(t)
 
 	client := trusttest.Ed25519Signer(t).PublicKey()
-	approval, err := SignApproval(ownerSigner, client)
+	approval, err := trust.SignApproval(ownerSigner, client)
 	must(t, err)
 	cert, err := day.SignClient(client, approval, t0)
 	must(t, err)
-	expires, err := CheckClientCert(owner, cert, t0, nil)
+	expires, err := trust.CheckClientCert(owner, cert, t0, nil)
 	must(t, err)
 	if !expires.Equal(time.Unix(int64(day.Cert.ValidBefore), 0)) {
 		t.Errorf("client cert expires %v, want the day key's end", expires)
@@ -58,7 +59,7 @@ func TestDayKeySignsPassingCerts(t *testing.T) {
 	host := trusttest.Ed25519Signer(t).PublicKey()
 	hc, err := day.SignHost(host, "runner-1", t0)
 	must(t, err)
-	must(t, CheckHostCert(owner, hc, t0, HostCheck{Name: "runner-1", HostKey: host}))
+	must(t, trust.CheckHostCert(owner, hc, t0, trust.HostCheck{Name: "runner-1", HostKey: host}))
 	if got, want := time.Duration(hc.ValidBefore-hc.ValidAfter)*time.Second, 30*24*time.Hour+5*time.Minute; got != want {
 		t.Errorf("host span = %v, want %v", got, want)
 	}
@@ -70,7 +71,7 @@ func TestDayKeySignsPassingCerts(t *testing.T) {
 func TestClientCertKeyID(t *testing.T) {
 	_, ownerSigner, day, _ := ownerAndDayKey(t)
 	client := trusttest.Ed25519Signer(t).PublicKey()
-	approval, err := SignApproval(ownerSigner, client)
+	approval, err := trust.SignApproval(ownerSigner, client)
 	must(t, err)
 	cert, err := day.SignClient(client, approval, t0)
 	must(t, err)
@@ -82,28 +83,39 @@ func TestClientCertKeyID(t *testing.T) {
 func TestLoadDayKeyRoundTrip(t *testing.T) {
 	owner, _, day, pem := ownerAndDayKey(t)
 	text := ssh.MarshalAuthorizedKey(day.Cert)
-	loaded, err := LoadDayKey(pem, text)
+	loaded, err := trust.LoadDayKey(pem, text)
 	must(t, err)
 	if !bytes.Equal(loaded.Cert.Marshal(), day.Cert.Marshal()) {
 		t.Error("certificate changed in the round trip")
 	}
-	must(t, CheckDayCert(owner, loaded.Cert, t0))
+	must(t, trust.CheckDayCert(owner, loaded.Cert, t0))
 	host := trusttest.Ed25519Signer(t).PublicKey()
 	hc, err := loaded.SignHost(host, "r", t0)
 	must(t, err)
-	must(t, CheckHostCert(owner, hc, t0, HostCheck{Name: "r", HostKey: host}))
+	must(t, trust.CheckHostCert(owner, hc, t0, trust.HostCheck{Name: "r", HostKey: host}))
 }
 
 func TestLoadDayKeyRejectsMismatch(t *testing.T) {
 	_, _, day, pem := ownerAndDayKey(t)
 	_, _, other, _ := ownerAndDayKey(t)
-	if _, err := LoadDayKey(pem, ssh.MarshalAuthorizedKey(other.Cert)); err == nil {
+	if _, err := trust.LoadDayKey(pem, ssh.MarshalAuthorizedKey(other.Cert)); err == nil {
 		t.Error("accepted a certificate for another key")
 	}
-	if _, err := LoadDayKey(pem, ssh.MarshalAuthorizedKey(day.Cert.Key)); err == nil {
+	if _, err := trust.LoadDayKey(pem, ssh.MarshalAuthorizedKey(day.Cert.Key)); err == nil {
 		t.Error("accepted a plain key as certificate")
 	}
-	if _, err := LoadDayKey([]byte("junk"), ssh.MarshalAuthorizedKey(day.Cert)); err == nil {
+	if _, err := trust.LoadDayKey([]byte("junk"), ssh.MarshalAuthorizedKey(day.Cert)); err == nil {
 		t.Error("accepted junk key PEM")
 	}
 }
+
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+var t0 = time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)
+
+func unix(t time.Time) uint64 { return uint64(t.Unix()) }

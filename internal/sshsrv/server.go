@@ -3,6 +3,7 @@
 package sshsrv
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -108,6 +109,9 @@ const (
 func NewServer(cfg Config) (*Server, error) {
 	if cfg.Owner == nil || cfg.HostKey == nil || cfg.HostCert == nil || cfg.Revocations == nil || cfg.Store == nil {
 		return nil, errors.New("sshsrv: Config needs Owner, HostKey, HostCert, Revocations and Store")
+	}
+	if !bytes.Equal(cfg.Revocations.Owner().Marshal(), cfg.Owner.Marshal()) {
+		return nil, errors.New("sshsrv: the revocation set belongs to a different owner key than Config.Owner")
 	}
 	s := &Server{
 		name:             cfg.Name,
@@ -249,11 +253,11 @@ func (s *Server) ServeConn(ctx context.Context, c net.Conn) {
 		if err != nil {
 			continue
 		}
-		go s.serveSession(ctx, ch, chReqs, ext[keyIDExtension])
+		go s.serveSession(ctx, ch, chReqs, lc, ext[keyIDExtension])
 	}
 }
 
-func (s *Server) serveSession(ctx context.Context, ch ssh.Channel, reqs <-chan *ssh.Request, keyID string) {
+func (s *Server) serveSession(ctx context.Context, ch ssh.Channel, reqs <-chan *ssh.Request, lc *liveConn, keyID string) {
 	defer ch.Close()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -266,6 +270,13 @@ func (s *Server) serveSession(ctx context.Context, ch ssh.Channel, reqs <-chan *
 		if err := ssh.Unmarshal(req.Payload, &payload); err != nil {
 			req.Reply(false, nil)
 			continue
+		}
+		// A channel opened before expiry or revocation must not run a
+		// command after it.
+		if reason := s.closeReason(lc); reason != "" {
+			s.log.Info("refusing a command", "key_id", keyID, "reason", reason)
+			req.Reply(false, nil)
+			return
 		}
 		req.Reply(true, nil)
 		// Keep draining requests while the command runs, or the mux stalls the

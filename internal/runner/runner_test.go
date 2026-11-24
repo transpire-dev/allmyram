@@ -801,7 +801,7 @@ func newSSHRig(t *testing.T) *sshRig {
 		HostKey:     hostSigner,
 		HostCert:    hostCert,
 		Revocations: trust.NewRevocations(owner.Pub),
-		Store:       discardStore{},
+		Store:       trusttest.DiscardStore{},
 		Commands:    g.r.Commands(),
 	})
 	if err != nil {
@@ -873,12 +873,6 @@ func newSSHRig(t *testing.T) *sshRig {
 	t.Cleanup(func() { client.Close() })
 	return &sshRig{testRig: g, addr: ln.Addr().String(), client: client, keyPath: keyPath, certPath: certPath}
 }
-
-// discardStore is an sshsrv.Store that keeps nothing.
-type discardStore struct{}
-
-func (discardStore) SaveRevocations(*trust.Revocations) error { return nil }
-func (discardStore) SaveHostCert(*ssh.Certificate) error      { return nil }
 
 func newSigner(t *testing.T) ssh.Signer {
 	t.Helper()
@@ -1283,9 +1277,9 @@ func TestLoadConfig(t *testing.T) {
 		}
 		return p
 	}
-	noPeer := `{"name":"smaug","state_dir":"/s","repo_dir":"/r","staging_root":"/st","workspace_root":"/ws","warden_socket":"/h.sock",
-		"allowed":["nodekey:abc"],"ca_public_key":"/ca.pub","host_key":"/hk","host_cert":"/hk-cert.pub"`
-	full := noPeer + `,"egress_check_tailnet_peer":"100.80.88.77"`
+	trustPath := writeTrustFile(t, dir, validTrustFile(t))
+	full := `{"name":"smaug","state_dir":"/s","repo_dir":"/r","staging_root":"/st","workspace_root":"/ws","warden_socket":"/h.sock",
+		"trust_file":"` + trustPath + `","host_key":"/hk"`
 	cfg, err := LoadConfig(write(full + `}`))
 	if err != nil {
 		t.Fatal(err)
@@ -1297,7 +1291,7 @@ func TestLoadConfig(t *testing.T) {
 		cfg.MaxPushBytes != 2<<30 || cfg.MaxWorkspaceBytes != 8<<30 || cfg.MaxWorkspaceEntries != 500000 {
 		t.Errorf("defaults: %+v", cfg)
 	}
-	if cfg.Name != "smaug" || cfg.StagingRoot != "/st" || cfg.WorkspaceRoot != "/ws" || cfg.HostCert != "/hk-cert.pub" || len(cfg.Allowed) != 1 {
+	if cfg.Name != "smaug" || cfg.StagingRoot != "/st" || cfg.WorkspaceRoot != "/ws" || cfg.HostKey != "/hk" || len(cfg.Allowed) != 1 {
 		t.Errorf("config %+v", cfg)
 	}
 	cfg, err = LoadConfig(write(full + `,"default_time_limit":"30m","proxy_listen":"10.78.0.1:9999",
@@ -1311,12 +1305,11 @@ func TestLoadConfig(t *testing.T) {
 		"missing workspace root": strings.Replace(full, `"workspace_root":"/ws",`, "", 1) + `}`,
 		"bad duration":           full + `,"default_time_limit":"soon"}`,
 		"negative":               full + `,"default_time_limit":"-1h"}`,
-		"bad tailnet peer":       strings.Replace(full, `"100.80.88.77"`, `"laptop"`, 1) + `}`,
-		"missing tailnet peer":   noPeer + `}`,
+		"missing trust file":     strings.Replace(full, `"trust_file":"`+trustPath+`",`, "", 1) + `}`,
+		"trust file not found":   strings.Replace(full, trustPath, trustPath+".gone", 1) + `}`,
 		"bad proxy addr":         full + `,"proxy_listen":"nowhere"}`,
 		"negative limit":         full + `,"max_workspace_entries":-1}`,
 		"missing name":           strings.Replace(full, `"name":"smaug",`, "", 1) + `}`,
-		"empty allowed":          strings.Replace(full, `"nodekey:abc"`, "", 1) + `}`,
 	} {
 		if _, err := LoadConfig(write(body)); err == nil {
 			t.Errorf("%s: accepted", name)
