@@ -72,11 +72,16 @@ machine of its own and runs the Linux setup inside it.
 **One mechanism, two hosts.** A job gets three layers: no route out, a
 firewall that admits only the proxy port, and no pod-to-pod switching; the
 firewall held even when a job added its own route. On a Mac the runner owns
-one Lima VM and the same layers sit inside it. The runner starts the VM when
-there is work and stops it when there is none, which gives all its memory
-back, and it can rebuild the VM from a template whenever it wants. It uses its
-own copy of Lima, apart from any other on the Mac, and needs no root and no
-change to the Mac's firewall. A job's containers share a pod, so services
+one Lima VM and the same layers sit inside it. The runner runs as the Mac's
+owner, installed by `allmyram install` from the downloaded binary, which
+carries everything the VM is built from except gVisor (pinned by hash and
+downloaded once). It warms the VM when it starts, starts it for a job when it
+is stopped, and stops it after five minutes with no runs, which gives all its
+memory back. An upgrade is a new binary: the VM's contents changed, so the
+runner rebuilds it. The runner uses its own Lima home, apart from any other
+Lima on the Mac, and needs no root and no change to the Mac's firewall. One
+directory of the Mac's is shared into the VM and carries workspaces and logs,
+and the warden's socket is forwarded out to the runner. A job's containers share a pod, so services
 reach each other on `localhost` on both platforms. The proxy decides on the
 resolved address and logs every decision. Every runner checks all of this when
 it starts (on a Mac, each time its VM starts) and takes no jobs until it

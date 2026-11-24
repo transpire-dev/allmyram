@@ -50,7 +50,8 @@ its inputs.
 
 Every bug in code that runs as root is a root bug on someone's personal
 machine. The owner runs one root step to install; after that, nothing
-allmyram ships runs as root.
+allmyram ships runs as root. A Mac runner needs no root step at all: it
+installs as the owner's user, and the only root is inside its VM.
 
 - On Linux the network-facing runner can't reach containerd. A separate small
   warden can, and it builds every pod spec itself from a constrained job

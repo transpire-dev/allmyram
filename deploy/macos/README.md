@@ -12,7 +12,7 @@ The runner runs as a LaunchAgent (`name.allmyram.runner`). Its jobs run in
 gVisor inside a Lima VM (Debian 13 arm64, `vz`) that it builds, starts, stops
 after `vm_idle_stop` (5 minutes) with no runs, and rebuilds when needed. The
 binary carries what the VM is built from; the runner downloads gVisor itself
-and checks it against the sha512 pinned in `deploy/linux/install.sh`. The VM
+and checks it against a sha512 pinned in the binary. The VM
 sees one directory of the Mac's, the share. The Linux side of this is in
 [`deploy/linux/README.md`](../linux/README.md), "Inside the Mac runner's VM".
 

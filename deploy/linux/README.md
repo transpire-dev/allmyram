@@ -186,7 +186,8 @@ and gVisor's aarch64 `gvisor.tar.zstd`. The Mac runner assembles that
 directory, `<state_dir>/vm-bin`, each time it starts: the binaries, and those
 of this directory's files that `install.sh --vm` reads, come from inside its
 own binary (`just build-darwin` embeds them), and gVisor is downloaded once into `<state_dir>/cache` and checked
-against the sha512 pinned here. It installs
+against the sha512 the binary pins (the same hash `install.sh` pins for
+aarch64). It installs
 what the Linux install does, minus the runner: packages, gVisor, containerd,
 the egress bridge and nft table, and three units: `allmyram-warden`,
 `allmyram-egress` and `allmyram-proxy`. It exits 0 when the three are
