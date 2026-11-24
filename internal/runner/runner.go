@@ -43,25 +43,56 @@ var _ Backend = warden.Client{}
 type Config struct {
 	// Name (name) is the runner's name: the principal on its SSH host certificate.
 	Name string
+	// Backend (backend) is where the sandboxes run: BackendWarden (the
+	// default) or BackendLima.
+	Backend string
 	// StateDir (state_dir) holds the run records, in <StateDir>/runs, and the
-	// tailcat identity, in <StateDir>/tailcat-key.json.
+	// tailcat identity, in <StateDir>/tailcat-key.json. With BackendLima it
+	// also holds the VM's Lima home (LimaHome) and the share (ShareDir), and
+	// must be absolute.
 	StateDir string
 	// RepoDir (repo_dir) holds one bare repo per client repo, <RepoDir>/<repo key>.git.
 	RepoDir string
 	// StagingRoot (staging_root) is where the runner prepares each run's
 	// workspace, <StagingRoot>/<runID>, for the warden to move into place. It
-	// must be the warden's staging_root.
+	// must be the warden's staging_root. With BackendLima it is derived,
+	// <ShareDir>/staging, and may not be set.
 	StagingRoot string
 	// WorkspaceRoot (workspace_root) is the warden's workspace_root, where a
-	// run's workspace lives while its sandbox exists.
+	// run's workspace lives while its sandbox exists. With BackendLima it is
+	// derived, <ShareDir>/workspaces, and may not be set.
 	WorkspaceRoot string
-	// WardenSocket (warden_socket) is the warden's unix socket.
+	// WardenSocket (warden_socket) is the warden's unix socket. With
+	// BackendLima it is derived, <LimaHome>/warden.sock (the VM's warden
+	// socket, forwarded), and may not be set.
 	WardenSocket string
 	// DefaultTimeLimit (default_time_limit, a Go duration such as "2h") bounds
 	// jobs that set no time limit of their own. Default 2h.
 	DefaultTimeLimit time.Duration
-	// ProxyListen (proxy_listen) is the egress proxy's address. Default 10.78.0.1:3128.
+	// ProxyListen (proxy_listen) is the egress proxy's address. Default
+	// 10.78.0.1:3128. With BackendLima the proxy runs in the VM, so it may
+	// not be set and is empty.
 	ProxyListen string
+	// PodMapDir is derived: <ShareDir>/pods with BackendLima, where the
+	// runner keeps a file per pod IP holding its run's ID for the VM's proxy
+	// to read; empty otherwise, where the runner's own proxy asks RunIDFor.
+	PodMapDir string
+
+	// The VM's settings, for BackendLima only.
+	//
+	// Limactl (limactl) is the absolute path of limactl. Required.
+	Limactl string
+	// VMBinDir (vm_bin_dir) is the absolute path of the directory holding the
+	// linux/arm64 binaries and install.sh the VM is provisioned from. Required.
+	VMBinDir string
+	// VMCPUs (vm_cpus) is the VM's CPU count. Default 4.
+	VMCPUs int
+	// VMMemory (vm_memory) is the VM's memory, a Lima size. Default "8GiB".
+	VMMemory string
+	// VMIdleStop (vm_idle_stop, a Go duration) is how long the VM stays up
+	// once no run has a sandbox. Default 5m.
+	VMIdleStop time.Duration
+
 	// EgressCheckTailnetPeer (egress_check_tailnet_peer) is the tailnet address
 	// of another machine, such as the laptop. The egress self-check proves a
 	// job can reach neither it nor anything else but through the proxy. It
@@ -89,6 +120,20 @@ type Config struct {
 	MaxWorkspaceEntries int
 }
 
+// The backends Config.Backend names.
+const (
+	// BackendWarden is the warden on the runner's own Linux host.
+	BackendWarden = "warden"
+	// BackendLima is the warden in a Lima VM the runner owns, on a Mac.
+	BackendLima = "lima"
+)
+
+const (
+	defaultVMCPUs     = 4
+	defaultVMMemory   = "8GiB"
+	defaultVMIdleStop = 5 * time.Minute
+)
+
 const (
 	defaultTimeLimit           = 2 * time.Hour
 	defaultProxyListen         = "10.78.0.1:3128"
@@ -115,6 +160,12 @@ type configFile struct {
 	MaxPushBytes           int64    `json:"max_push_bytes"`
 	MaxWorkspaceBytes      int64    `json:"max_workspace_bytes"`
 	MaxWorkspaceEntries    int      `json:"max_workspace_entries"`
+	Backend                string   `json:"backend"`
+	Limactl                string   `json:"limactl"`
+	VMBinDir               string   `json:"vm_bin_dir"`
+	VMCPUs                 int      `json:"vm_cpus"`
+	VMMemory               string   `json:"vm_memory"`
+	VMIdleStop             string   `json:"vm_idle_stop"`
 }
 
 // LoadConfig reads the runner's JSON config, fills in defaults and refuses
@@ -131,7 +182,7 @@ func LoadConfig(path string) (Config, error) {
 		return Config{}, fmt.Errorf("%s: %w", path, err)
 	}
 	cfg := Config{
-		Name: f.Name, StateDir: f.StateDir, RepoDir: f.RepoDir, StagingRoot: f.StagingRoot, WorkspaceRoot: f.WorkspaceRoot,
+		Name: f.Name, Backend: f.Backend, StateDir: f.StateDir, RepoDir: f.RepoDir, StagingRoot: f.StagingRoot, WorkspaceRoot: f.WorkspaceRoot,
 		WardenSocket: f.WardenSocket, ProxyListen: f.ProxyListen, Allowed: f.Allowed,
 		CAPublicKey: f.CAPublicKey, HostKey: f.HostKey, HostCert: f.HostCert,
 		EgressCheckTailnetPeer: f.EgressCheckTailnetPeer,
@@ -149,11 +200,26 @@ func LoadConfig(path string) (Config, error) {
 		}
 		cfg.DefaultTimeLimit = d
 	}
-	if cfg.ProxyListen == "" {
-		cfg.ProxyListen = defaultProxyListen
+	if cfg.Backend == "" {
+		cfg.Backend = BackendWarden
 	}
-	if _, err := netip.ParseAddrPort(cfg.ProxyListen); err != nil {
-		return Config{}, fmt.Errorf("%s: proxy_listen: %w", path, err)
+	switch cfg.Backend {
+	case BackendWarden:
+		if err := refuseLimaFields(f); err != nil {
+			return Config{}, fmt.Errorf("%s: %w", path, err)
+		}
+		if cfg.ProxyListen == "" {
+			cfg.ProxyListen = defaultProxyListen
+		}
+		if _, err := netip.ParseAddrPort(cfg.ProxyListen); err != nil {
+			return Config{}, fmt.Errorf("%s: proxy_listen: %w", path, err)
+		}
+	case BackendLima:
+		if err := cfg.applyLima(f); err != nil {
+			return Config{}, fmt.Errorf("%s: %w", path, err)
+		}
+	default:
+		return Config{}, fmt.Errorf("%s: backend %q is neither %q nor %q", path, cfg.Backend, BackendWarden, BackendLima)
 	}
 	if cfg.EgressCheckTailnetPeer == "" {
 		return Config{}, fmt.Errorf("%s: egress_check_tailnet_peer is required: the egress self-check needs a tailnet address a job must not reach", path)
@@ -175,6 +241,80 @@ func LoadConfig(path string) (Config, error) {
 	}
 	return cfg, nil
 }
+
+// refuseLimaFields refuses the VM's settings in a warden backend's config,
+// where nothing would read them.
+func refuseLimaFields(f configFile) error {
+	for _, set := range []struct {
+		name string
+		set  bool
+	}{
+		{"limactl", f.Limactl != ""}, {"vm_bin_dir", f.VMBinDir != ""}, {"vm_cpus", f.VMCPUs != 0},
+		{"vm_memory", f.VMMemory != ""}, {"vm_idle_stop", f.VMIdleStop != ""},
+	} {
+		if set.set {
+			return fmt.Errorf("%s is only for the backend %q", set.name, BackendLima)
+		}
+	}
+	return nil
+}
+
+// applyLima checks a lima backend's settings, fills in their defaults and
+// derives the paths that must agree with the VM's.
+func (c *Config) applyLima(f configFile) error {
+	for _, derived := range []struct{ name, value string }{
+		{"staging_root", f.StagingRoot}, {"workspace_root", f.WorkspaceRoot}, {"warden_socket", f.WardenSocket},
+	} {
+		if derived.value != "" {
+			return fmt.Errorf("%s is derived from state_dir with the backend %q; remove it", derived.name, BackendLima)
+		}
+	}
+	if f.ProxyListen != "" {
+		return fmt.Errorf("proxy_listen: with the backend %q the egress proxy runs in the VM; remove it", BackendLima)
+	}
+	// limavm refuses relative paths too; saying so here names the field.
+	for _, abs := range []struct{ name, value string }{
+		{"state_dir", c.StateDir}, {"limactl", f.Limactl}, {"vm_bin_dir", f.VMBinDir},
+	} {
+		if abs.value == "" {
+			return fmt.Errorf("%s is required with the backend %q", abs.name, BackendLima)
+		}
+		if !filepath.IsAbs(abs.value) {
+			return fmt.Errorf("%s %q must be an absolute path with the backend %q", abs.name, abs.value, BackendLima)
+		}
+	}
+	c.Limactl, c.VMBinDir, c.VMMemory = f.Limactl, f.VMBinDir, f.VMMemory
+	if f.VMCPUs < 0 {
+		return fmt.Errorf("vm_cpus %d must be positive", f.VMCPUs)
+	}
+	c.VMCPUs = f.VMCPUs
+	if c.VMCPUs == 0 {
+		c.VMCPUs = defaultVMCPUs
+	}
+	if c.VMMemory == "" {
+		c.VMMemory = defaultVMMemory
+	}
+	c.VMIdleStop = defaultVMIdleStop
+	if f.VMIdleStop != "" {
+		d, err := time.ParseDuration(f.VMIdleStop)
+		if err != nil || d <= 0 {
+			return fmt.Errorf("vm_idle_stop %q must be a positive duration such as \"5m\"", f.VMIdleStop)
+		}
+		c.VMIdleStop = d
+	}
+	c.StagingRoot = filepath.Join(c.ShareDir(), "staging")
+	c.WorkspaceRoot = filepath.Join(c.ShareDir(), "workspaces")
+	c.PodMapDir = filepath.Join(c.ShareDir(), "pods")
+	c.WardenSocket = filepath.Join(c.LimaHome(), "warden.sock")
+	return nil
+}
+
+// LimaHome is the VM's LIMA_HOME, <StateDir>/lima.
+func (c Config) LimaHome() string { return filepath.Join(c.StateDir, "lima") }
+
+// ShareDir is the Mac side of the directory shared with the VM,
+// <StateDir>/vm-share.
+func (c Config) ShareDir() string { return filepath.Join(c.StateDir, "vm-share") }
 
 // applyLimitDefaults fills in the size limits left at zero.
 func (c *Config) applyLimitDefaults() {

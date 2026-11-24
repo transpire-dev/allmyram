@@ -31,9 +31,9 @@ import (
 
 const (
 	instanceName = "allmyram"
-	// guestShare is where the VM sees the share, and where install.sh and the
+	// GuestShare is where the VM sees the share, and where install.sh and the
 	// warden expect it.
-	guestShare = "/var/lib/allmyram/share"
+	GuestShare = "/var/lib/allmyram/share"
 	// hashFile, in Home, holds the sha256 of the template the VM was created from.
 	hashFile = "allmyram.template-sha256"
 	// maxUnixPath is sun_path on macOS, NUL included.

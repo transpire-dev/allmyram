@@ -169,6 +169,14 @@ func (r *Runner) registerPod(podIP, runID string) {
 	r.podMu.Lock()
 	defer r.podMu.Unlock()
 	r.pods[ip] = runID
+	if r.cfg.PodMapDir == "" {
+		return
+	}
+	// The file only names the run in the proxy's log; the proxy's policy
+	// doesn't depend on it, so a run goes ahead without it.
+	if err := writePodFile(r.cfg.PodMapDir, ip, runID); err != nil {
+		r.log.Error("record the pod's run for the VM's proxy", "run_id", runID, "pod_ip", podIP, "err", err)
+	}
 }
 
 func (r *Runner) unregisterPod(podIP, runID string) {
@@ -178,8 +186,59 @@ func (r *Runner) unregisterPod(podIP, runID string) {
 	}
 	r.podMu.Lock()
 	defer r.podMu.Unlock()
-	if r.pods[ip] == runID {
-		delete(r.pods, ip)
+	if r.pods[ip] != runID {
+		return
+	}
+	delete(r.pods, ip)
+	if r.cfg.PodMapDir == "" {
+		return
+	}
+	if err := os.Remove(podFile(r.cfg.PodMapDir, ip)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		r.log.Error("remove the pod's file for the VM's proxy", "run_id", runID, "pod_ip", podIP, "err", err)
+	}
+}
+
+// podFile is where the VM's proxy looks up the run of the pod at ip.
+func podFile(dir string, ip netip.Addr) string { return filepath.Join(dir, ip.Unmap().String()) }
+
+// writePodFile writes runID to ip's pod file. The proxy reads the file at
+// any time, so it is written whole under another name and renamed into place.
+func writePodFile(dir string, ip netip.Addr, runID string) error {
+	f, err := os.CreateTemp(dir, ".pod-*")
+	if err != nil {
+		return err
+	}
+	_, werr := f.WriteString(runID)
+	// The proxy reads it as another user.
+	cherr := f.Chmod(0o644)
+	if err := errors.Join(werr, cherr, f.Close()); err != nil {
+		os.Remove(f.Name())
+		return err
+	}
+	if err := os.Rename(f.Name(), podFile(dir, ip)); err != nil {
+		os.Remove(f.Name())
+		return err
+	}
+	return nil
+}
+
+// clearPodMap removes every pod file. It runs before any run of this
+// process has a pod, so each file is one a previous process left; its pod
+// is gone, and a new pod given the same address would be logged under the
+// old run.
+func (r *Runner) clearPodMap() {
+	if r.cfg.PodMapDir == "" {
+		return
+	}
+	entries, err := os.ReadDir(r.cfg.PodMapDir)
+	if err != nil {
+		r.log.Error("clear the VM's pod map", "err", err)
+		return
+	}
+	for _, e := range entries {
+		if err := os.Remove(filepath.Join(r.cfg.PodMapDir, e.Name())); err != nil {
+			r.log.Error("clear the VM's pod map", "err", err)
+		}
 	}
 }
 
@@ -869,11 +928,13 @@ func (r *Runner) getRun(runID string) (Record, error) {
 // or running have nobody watching them any more, so it stops them and records
 // them Stopped/RunnerRestarted; runs whose teardown was still pending get
 // another Stop, as do egress probes still tracked (see TrackProbe); and it
-// removes staged workspaces of runs that have ended and repos left
-// half-made. A run it cannot stop is recorded all the same, logged, and retried in the
+// removes staged workspaces of runs that have ended, repos left half-made,
+// and any pod files (see Config.PodMapDir) left from before. A run it cannot
+// stop is recorded all the same, logged, and retried in the
 // background, and a leftover file is logged: neither keeps the runner from
 // starting. Only a store it cannot list is an error.
 func (r *Runner) Reconcile(ctx context.Context) error {
+	r.clearPodMap()
 	recs, unreadable, err := r.store.ListAll()
 	if err != nil {
 		return err

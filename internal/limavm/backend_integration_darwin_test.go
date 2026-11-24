@@ -26,7 +26,7 @@ func TestRunJobInVM(t *testing.T) {
 	v := mustNew(t, cfg)
 	ctx := context.Background()
 	passes := func(context.Context) error { return nil }
-	b := NewBackend(v, warden.Client{Socket: v.WardenSocket()}, passes, time.Hour, cfg.ShareDir, guestShare)
+	b := NewBackend(v, warden.Client{Socket: v.WardenSocket()}, passes, time.Hour, cfg.ShareDir, GuestShare)
 
 	runID := job.NewRunID()
 	staged := filepath.Join(cfg.ShareDir, "staging", runID)

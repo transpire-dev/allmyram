@@ -10,13 +10,16 @@ import (
 	"net/netip"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"slices"
 	"syscall"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 	"tailscale.com/types/key"
 
 	"allmyram/internal/egress"
+	"allmyram/internal/limavm"
 	"allmyram/internal/runner"
 	"allmyram/internal/selfcheck"
 	"allmyram/internal/sshsrv"
@@ -53,6 +56,9 @@ func serveRunner(ctx context.Context, configPath string, proxyLog io.Writer) err
 	allowed, err := parseNodeKeys(cfg.Allowed)
 	if err != nil {
 		return err
+	}
+	if cfg.Backend == runner.BackendLima {
+		return serveLimaRunner(ctx, configPath, cfg, caKey, hostSigner, allowed)
 	}
 	proxyAddr, err := netip.ParseAddrPort(cfg.ProxyListen)
 	if err != nil {
@@ -102,8 +108,7 @@ func serveRunner(ctx context.Context, configPath string, proxyLog io.Writer) err
 		}, egressCheckInterval, egressRetryInterval)
 	}()
 
-	srv := sshsrv.NewServer(caKey, hostSigner, r.Commands())
-	if _, err := transport.Listen(ctx, cfg.TailcatKeyFile(), allowed, func(c net.Conn) { srv.ServeConn(ctx, c) }); err != nil {
+	if err := listenForClients(ctx, cfg, r, caKey, hostSigner, allowed); err != nil {
 		return err
 	}
 	select {
@@ -117,14 +122,103 @@ func serveRunner(ctx context.Context, configPath string, proxyLog io.Writer) err
 	}
 }
 
-// lanGateway is the host's IPv4 default gateway, read from the route table.
-func lanGateway() (netip.Addr, error) {
-	f, err := os.Open("/proc/net/route")
+// listenForClients serves r's commands to the allowed clients over tailcat
+// until ctx is done.
+func listenForClients(ctx context.Context, cfg runner.Config, r *runner.Runner, caKey ssh.PublicKey, hostSigner ssh.Signer, allowed []key.NodePublic) error {
+	srv := sshsrv.NewServer(caKey, hostSigner, r.Commands())
+	_, err := transport.Listen(ctx, cfg.TailcatKeyFile(), allowed, func(c net.Conn) { srv.ServeConn(ctx, c) })
+	return err
+}
+
+// vmStopTimeout bounds stopping the VM when the runner exits.
+const vmStopTimeout = 2 * time.Minute
+
+// serveLimaRunner runs a Mac runner, whose sandboxes are in a Lima VM it
+// owns, until ctx is done. It starts no egress proxy (the VM runs it) and no
+// periodic self-check: the backend checks the VM on each start, before
+// admitting a run into it.
+func serveLimaRunner(ctx context.Context, configPath string, cfg runner.Config, caKey ssh.PublicKey, hostSigner ssh.Signer, allowed []key.NodePublic) error {
+	vm, err := limavm.New(limavm.Config{
+		Limactl: cfg.Limactl, Home: cfg.LimaHome(), ShareDir: cfg.ShareDir(), BinDir: cfg.VMBinDir,
+		CPUs: cfg.VMCPUs, Memory: cfg.VMMemory,
+		// The warden's socket is forwarded by Lima's guest agent, root in the
+		// VM, so root is its only caller (docs/experiments.md, #18).
+		AllowedUID: 0,
+	})
 	if err != nil {
-		return netip.Addr{}, fmt.Errorf("find the LAN gateway: %w", err)
+		return fmt.Errorf("%s: %w", configPath, err)
 	}
-	defer f.Close()
-	return selfcheck.DefaultGateway(f)
+	// The runner stages a run's workspace before the Create that starts the
+	// VM, so the share's directories must exist before the VM ever has.
+	for _, dir := range []string{cfg.StagingRoot, cfg.WorkspaceRoot, filepath.Join(cfg.ShareDir(), "logs"), cfg.PodMapDir} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return fmt.Errorf("prepare the VM's share: %w", err)
+		}
+	}
+
+	shareMac := cfg.ShareDir()
+	vmWarden := warden.Client{Socket: vm.WardenSocket()}
+	// The probe goes straight to the VM's warden: the backend runs this check
+	// from its Create, holding its lock, so a probe through the backend would
+	// wait on itself.
+	probeBackend := limavm.NewWardenView(vmWarden, shareMac, limavm.GuestShare)
+	// The check needs the runner, to track its probe and open its gate, and
+	// the runner needs the backend, which needs the check. The backend runs
+	// the check only from a Create, so r is set by then.
+	var r *runner.Runner
+	runCheck := func(ctx context.Context) (selfcheck.Report, error) {
+		gw, err := lanGateway()
+		if err != nil {
+			return selfcheck.Report{}, err
+		}
+		hostAddrs, err := selfcheck.HostAddrs()
+		if err != nil {
+			return selfcheck.Report{}, err
+		}
+		// The Mac as the VM sees it: a job must not reach it there either.
+		vmGateway, err := vm.Gateway(ctx)
+		if err != nil {
+			return selfcheck.Report{}, err
+		}
+		hostAddrs = append(hostAddrs, vmGateway)
+		return retryWhileWardenDown(ctx, func(ctx context.Context) (selfcheck.Report, error) {
+			return selfcheck.Run(ctx, probeBackend, r, cfg.StagingRoot, gw.String(), cfg.EgressCheckTailnetPeer, hostAddrs)
+		}, wardenDownInterval, wardenDownLimit)
+	}
+	backend := limavm.NewBackend(vm, vmWarden, func(ctx context.Context) error {
+		return vmEgressChecker(runCheck, r, slog.Default())(ctx)
+	}, cfg.VMIdleStop, shareMac, limavm.GuestShare)
+
+	// No sandbox from before may outlive the restart, and stopping the VM
+	// stops them all.
+	if err := backend.StopIfRunning(ctx); err != nil {
+		return fmt.Errorf("stop the VM left from before the restart: %w", err)
+	}
+	// Runs after r.Close, which stops the runs: a VM with nothing to do
+	// should not hold the Mac's memory until the runner's next start.
+	defer func() {
+		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), vmStopTimeout)
+		defer cancel()
+		if err := backend.StopIfRunning(sctx); err != nil {
+			slog.Error("stop the VM", "err", err)
+		}
+	}()
+	r = runner.New(cfg, backend)
+	defer r.Close()
+	if err := r.Reconcile(ctx); err != nil {
+		return fmt.Errorf("reconcile runs left from before the restart: %w", err)
+	}
+	// The gate is open from the start: the backend admits a run only into a
+	// VM that has passed the egress self-check since it last started, which
+	// replaces the gate's refusal. A gate closed until the first check would
+	// refuse the very run whose Create starts the VM and checks it.
+	r.SetEgressReady(true)
+
+	if err := listenForClients(ctx, cfg, r, caKey, hostSigner, allowed); err != nil {
+		return err
+	}
+	<-ctx.Done()
+	return nil
 }
 
 // loadSSHKeys reads the CA's public key and the runner's host key and

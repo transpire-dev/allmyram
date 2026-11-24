@@ -1,6 +1,10 @@
 package main
 
 import (
+	"context"
+	"errors"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -67,5 +71,22 @@ func TestParseNodeKeys(t *testing.T) {
 	}
 	if _, err := parseNodeKeys([]string{"nodekey:zz"}); err == nil {
 		t.Error("garbage accepted")
+	}
+}
+
+// A state_dir too long for Lima's sockets is refused before anything is
+// made or started, naming the config file.
+func TestServeLimaRunnerRefusesALongStateDir(t *testing.T) {
+	stateDir := filepath.Join(t.TempDir(), strings.Repeat("d", 100))
+	cfg := runner.Config{
+		Backend: runner.BackendLima, StateDir: stateDir,
+		Limactl: "/opt/homebrew/bin/limactl", VMBinDir: "/nonexistent/bin", VMCPUs: 4, VMMemory: "8GiB",
+	}
+	err := serveLimaRunner(context.Background(), "/etc/runner.json", cfg, nil, nil, nil)
+	if err == nil || !strings.Contains(err.Error(), "/etc/runner.json") || !strings.Contains(err.Error(), "too long") {
+		t.Errorf("err %v, want a refusal naming the config and the long home", err)
+	}
+	if _, err := os.Stat(stateDir); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("state_dir was made: %v", err)
 	}
 }

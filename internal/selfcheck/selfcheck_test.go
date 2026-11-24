@@ -80,6 +80,19 @@ func TestParseReport(t *testing.T) {
 	}
 }
 
+func TestReportFailures(t *testing.T) {
+	if f := ParseReport(strings.NewReader(goodOutput)).Failures(); len(f) != 0 {
+		t.Errorf("a passing report's failures: %q", f)
+	}
+	out := strings.Replace(goodOutput, `"direct TCP to LAN gateway", "outcome": "blocked"`, `"direct TCP to LAN gateway", "outcome": "reached"`, 1)
+	out = strings.Replace(out, `"proxy to localhost", "outcome": "403"`, `"proxy to localhost", "outcome": "200"`, 1)
+	got := ParseReport(strings.NewReader(out)).Failures()
+	want := []string{"direct TCP to LAN gateway: expected blocked, got reached", "proxy to localhost: expected 403, got 200"}
+	if !slices.Equal(got, want) {
+		t.Errorf("failures %q, want %q", got, want)
+	}
+}
+
 func TestDefaultGateway(t *testing.T) {
 	const route = "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n" +
 		"eth0\t00000000\t0101A8C0\t0003\t0\t0\t100\t00000000\t0\t0\t0\n" +

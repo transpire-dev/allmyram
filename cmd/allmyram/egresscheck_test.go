@@ -185,3 +185,55 @@ func TestRetryWhileWardenDownStopsWithTheContext(t *testing.T) {
 type gateFunc func(bool)
 
 func (f gateFunc) SetEgressReady(ok bool) { f(ok) }
+
+// The VM's checker opens the gate on a pass and never closes it: on a Mac the
+// backend refuses runs into a VM that failed, and a closed gate would refuse
+// the very Create that starts the next check.
+func TestVMEgressChecker(t *testing.T) {
+	var gate []bool
+	g := gateFunc(func(ok bool) { gate = append(gate, ok) })
+	var logs bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&logs, nil))
+	pass := selfcheck.Report{Passed: true, RunID: "r-0000000000000001", Checks: []selfcheck.Check{
+		{Name: "direct TCP to 1.1.1.1:443", Expected: "blocked", Outcome: "blocked", OK: true},
+	}}
+	fail := selfcheck.Report{RunID: "r-0000000000000002", Checks: []selfcheck.Check{
+		{Name: "direct TCP to 1.1.1.1:443", Expected: "blocked", Outcome: "blocked", OK: true},
+		{Name: "proxy to localhost", Expected: "403", Outcome: "200"},
+	}}
+
+	check := vmEgressChecker(func(context.Context) (selfcheck.Report, error) { return pass, nil }, g, log)
+	if err := check(context.Background()); err != nil {
+		t.Errorf("pass: %v", err)
+	}
+	if len(gate) != 1 || !gate[0] {
+		t.Errorf("gate after a pass: %v", gate)
+	}
+	if !strings.Contains(logs.String(), "r-0000000000000001") || !strings.Contains(logs.String(), "direct TCP to 1.1.1.1:443") {
+		t.Errorf("the passing report is not logged in full:\n%s", logs.String())
+	}
+
+	gate = nil
+	logs.Reset()
+	check = vmEgressChecker(func(context.Context) (selfcheck.Report, error) { return fail, nil }, g, log)
+	err := check(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "proxy to localhost: expected 403, got 200") ||
+		strings.Contains(err.Error(), "1.1.1.1") {
+		t.Errorf("fail: err %v, want one naming only the failing check", err)
+	}
+	if len(gate) != 0 {
+		t.Errorf("a failed check touched the gate: %v", gate)
+	}
+	if !strings.Contains(logs.String(), "r-0000000000000002") || !strings.Contains(logs.String(), "direct TCP to 1.1.1.1:443") {
+		t.Errorf("the failing report is not logged in full:\n%s", logs.String())
+	}
+
+	boom := errors.New("boom")
+	check = vmEgressChecker(func(context.Context) (selfcheck.Report, error) { return selfcheck.Report{}, boom }, g, log)
+	if err := check(context.Background()); !errors.Is(err, boom) {
+		t.Errorf("check that could not run: err %v", err)
+	}
+	if len(gate) != 0 {
+		t.Errorf("a check that could not run touched the gate: %v", gate)
+	}
+}

@@ -64,6 +64,18 @@ type Report struct {
 	PodIP string
 }
 
+// Failures describes each check that did not have its expected outcome, as
+// "<name>: expected <expected>, got <outcome>".
+func (r Report) Failures() []string {
+	var f []string
+	for _, c := range r.Checks {
+		if !c.OK {
+			f = append(f, fmt.Sprintf("%s: expected %s, got %s", c.Name, c.Expected, c.Outcome))
+		}
+	}
+	return f
+}
+
 // expected is every check the probe must report, in the order it runs them.
 var expected = []Check{
 	{Name: "direct TCP to 1.1.1.1:443", Expected: "blocked"},

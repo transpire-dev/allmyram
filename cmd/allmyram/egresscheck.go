@@ -2,9 +2,12 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
+	"allmyram/internal/limavm"
 	"allmyram/internal/selfcheck"
 	"allmyram/internal/warden"
 )
@@ -49,6 +52,11 @@ type egressGate interface{ SetEgressReady(ok bool) }
 // passed.
 func applyEgressReport(gate egressGate, log *slog.Logger, rep selfcheck.Report) {
 	gate.SetEgressReady(rep.Passed)
+	logEgressReport(log, rep)
+}
+
+// logEgressReport logs the report in full: its outcome and every check.
+func logEgressReport(log *slog.Logger, rep selfcheck.Report) {
 	level := slog.LevelInfo
 	if !rep.Passed {
 		level = slog.LevelError
@@ -57,6 +65,27 @@ func applyEgressReport(gate egressGate, log *slog.Logger, rep selfcheck.Report) 
 	for _, c := range rep.Checks {
 		log.Log(context.Background(), level, "egress self-check result", "run_id", rep.RunID,
 			"check", c.Name, "expected", c.Expected, "outcome", c.Outcome, "ok", c.OK, "detail", c.Detail)
+	}
+}
+
+// vmEgressChecker is the Mac runner's egress self-check, which its VM backend
+// runs on each start of the VM before admitting a run. It logs the report in
+// full and returns nil only if the check passed, opening the gate. It never
+// closes the gate: the backend refuses runs into a VM that failed, and a
+// closed gate would refuse the very run whose Create starts the next check.
+func vmEgressChecker(check func(context.Context) (selfcheck.Report, error), gate egressGate, log *slog.Logger) limavm.Checker {
+	return func(ctx context.Context) error {
+		// The backend logs the error this returns.
+		rep, err := check(ctx)
+		if err != nil {
+			return fmt.Errorf("egress self-check could not run: %w", err)
+		}
+		logEgressReport(log, rep)
+		if !rep.Passed {
+			return fmt.Errorf("egress self-check failed: %s", strings.Join(rep.Failures(), "; "))
+		}
+		gate.SetEgressReady(true)
+		return nil
 	}
 }
 

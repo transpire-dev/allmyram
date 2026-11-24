@@ -1353,3 +1353,157 @@ func TestMissingWorkdirNeverReachesTheWarden(t *testing.T) {
 		t.Errorf("Create called %d times, want once (for the good workdir)", n)
 	}
 }
+
+// limaConfigBase is a minimal lima runner config, without its closing brace.
+const limaConfigBase = `{"name":"mac","backend":"lima","state_dir":"/Users/me/allmyram","repo_dir":"/r",
+	"limactl":"/opt/homebrew/bin/limactl","vm_bin_dir":"/Users/me/allmyram-bin",
+	"allowed":["nodekey:abc"],"ca_public_key":"/ca.pub","host_key":"/hk","host_cert":"/hk-cert.pub",
+	"egress_check_tailnet_peer":"100.80.88.77"`
+
+func writeConfig(t *testing.T, body string) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "runner.json")
+	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestLoadConfigLima(t *testing.T) {
+	cfg, err := LoadConfig(writeConfig(t, limaConfigBase+`}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Config{
+		Name: "mac", Backend: BackendLima, StateDir: "/Users/me/allmyram", RepoDir: "/r",
+		StagingRoot:   "/Users/me/allmyram/vm-share/staging",
+		WorkspaceRoot: "/Users/me/allmyram/vm-share/workspaces",
+		WardenSocket:  "/Users/me/allmyram/lima/warden.sock",
+		PodMapDir:     "/Users/me/allmyram/vm-share/pods",
+		Limactl:       "/opt/homebrew/bin/limactl", VMBinDir: "/Users/me/allmyram-bin",
+		VMCPUs: 4, VMMemory: "8GiB", VMIdleStop: 5 * time.Minute,
+		DefaultTimeLimit:       2 * time.Hour,
+		EgressCheckTailnetPeer: "100.80.88.77",
+		Allowed:                []string{"nodekey:abc"}, CAPublicKey: "/ca.pub", HostKey: "/hk", HostCert: "/hk-cert.pub",
+		MaxPushBytes: 2 << 30, MaxWorkspaceBytes: 8 << 30, MaxWorkspaceEntries: 500000,
+	}
+	if fmt.Sprintf("%+v", cfg) != fmt.Sprintf("%+v", want) {
+		t.Errorf("config\n got %+v\nwant %+v", cfg, want)
+	}
+	if cfg.LimaHome() != "/Users/me/allmyram/lima" || cfg.ShareDir() != "/Users/me/allmyram/vm-share" {
+		t.Errorf("lima home %q, share %q", cfg.LimaHome(), cfg.ShareDir())
+	}
+
+	cfg, err = LoadConfig(writeConfig(t, limaConfigBase+`,"vm_cpus":2,"vm_memory":"4GiB","vm_idle_stop":"90s"}`))
+	if err != nil || cfg.VMCPUs != 2 || cfg.VMMemory != "4GiB" || cfg.VMIdleStop != 90*time.Second {
+		t.Errorf("overrides: %+v %v", cfg, err)
+	}
+
+	for name, tc := range map[string]struct{ body, want string }{
+		"proxy_listen":        {limaConfigBase + `,"proxy_listen":"10.78.0.1:3128"}`, "proxy_listen"},
+		"staging_root":        {limaConfigBase + `,"staging_root":"/st"}`, "staging_root"},
+		"workspace_root":      {limaConfigBase + `,"workspace_root":"/ws"}`, "workspace_root"},
+		"warden_socket":       {limaConfigBase + `,"warden_socket":"/h.sock"}`, "warden_socket"},
+		"relative limactl":    {strings.Replace(limaConfigBase, `"/opt/homebrew/bin/limactl"`, `"limactl"`, 1) + `}`, "limactl"},
+		"missing limactl":     {strings.Replace(limaConfigBase, `"limactl":"/opt/homebrew/bin/limactl",`, "", 1) + `}`, "limactl"},
+		"missing vm_bin_dir":  {strings.Replace(limaConfigBase, `"vm_bin_dir":"/Users/me/allmyram-bin",`, "", 1) + `}`, "vm_bin_dir"},
+		"relative vm_bin_dir": {strings.Replace(limaConfigBase, `"/Users/me/allmyram-bin"`, `"bin"`, 1) + `}`, "vm_bin_dir"},
+		"relative state_dir":  {strings.Replace(limaConfigBase, `"/Users/me/allmyram"`, `"allmyram"`, 1) + `}`, "state_dir"},
+		"negative vm_cpus":    {limaConfigBase + `,"vm_cpus":-1}`, "vm_cpus"},
+		"bad vm_idle_stop":    {limaConfigBase + `,"vm_idle_stop":"soon"}`, "vm_idle_stop"},
+		"zero vm_idle_stop":   {limaConfigBase + `,"vm_idle_stop":"0s"}`, "vm_idle_stop"},
+		"unknown backend":     {strings.Replace(limaConfigBase, `"lima"`, `"docker"`, 1) + `}`, "backend"},
+	} {
+		_, err := LoadConfig(writeConfig(t, tc.body))
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: err %v, want one naming %s", name, err, tc.want)
+		}
+	}
+}
+
+// The warden backend, the default, reads Plan 1's configs as before
+// (TestLoadConfig), maps no pods to files, and refuses the lima backend's
+// fields.
+func TestLoadConfigWardenUnchanged(t *testing.T) {
+	full := `{"name":"smaug","state_dir":"/s","repo_dir":"/r","staging_root":"/st","workspace_root":"/ws","warden_socket":"/h.sock",
+		"allowed":["nodekey:abc"],"ca_public_key":"/ca.pub","host_key":"/hk","host_cert":"/hk-cert.pub",
+		"egress_check_tailnet_peer":"100.80.88.77"`
+	for _, body := range []string{full + `}`, full + `,"backend":"warden"}`} {
+		cfg, err := LoadConfig(writeConfig(t, body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.Backend != BackendWarden || cfg.PodMapDir != "" || cfg.StagingRoot != "/st" || cfg.WorkspaceRoot != "/ws" ||
+			cfg.WardenSocket != "/h.sock" || cfg.ProxyListen != "10.78.0.1:3128" {
+			t.Errorf("config %+v", cfg)
+		}
+	}
+	for _, field := range []string{`"limactl":"/l"`, `"vm_bin_dir":"/b"`, `"vm_cpus":2`, `"vm_memory":"4GiB"`, `"vm_idle_stop":"1m"`} {
+		_, err := LoadConfig(writeConfig(t, full+","+field+`}`))
+		if err == nil || !strings.Contains(err.Error(), "lima") {
+			t.Errorf("%s: err %v, want a refusal naming the lima backend", field, err)
+		}
+	}
+}
+
+// waitForFile waits until whether path exists is want.
+func waitForFile(t *testing.T, path string, want bool) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		_, err := os.Stat(path)
+		if (err == nil) == want {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s exists: %v, want %v", path, err == nil, want)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestPodMapFiles(t *testing.T) {
+	g := newTestRig(t)
+	g.r.cfg.PodMapDir = filepath.Join(t.TempDir(), "pods")
+	if err := os.Mkdir(g.r.cfg.PodMapDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
+	id, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
+	if err != nil {
+		t.Fatal(err)
+	}
+	podFile := filepath.Join(g.r.cfg.PodMapDir, "10.78.0.10")
+	waitForFile(t, podFile, true)
+	b, err := os.ReadFile(podFile)
+	if err != nil || string(b) != id {
+		t.Errorf("pod file holds %q (%v), want %q", b, err, id)
+	}
+	if entries, _ := os.ReadDir(g.r.cfg.PodMapDir); len(entries) != 1 {
+		t.Errorf("pod map dir holds %d entries, want only the pod's file", len(entries))
+	}
+	if err := g.r.Cancel(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	waitForFile(t, podFile, false)
+}
+
+// A pod file left from before a restart names a run whose pod is gone; a new
+// pod given the same address would be logged under the old run.
+func TestReconcileClearsPodMap(t *testing.T) {
+	g := newTestRig(t)
+	g.r.cfg.PodMapDir = filepath.Join(t.TempDir(), "pods")
+	if err := os.Mkdir(g.r.cfg.PodMapDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stale := filepath.Join(g.r.cfg.PodMapDir, "10.78.0.10")
+	if err := os.WriteFile(stale, []byte("r-0123456789abcdef"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.r.Reconcile(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(stale); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("stale pod file still there: %v", err)
+	}
+}
