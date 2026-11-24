@@ -6,9 +6,12 @@ import (
 	"errors"
 	"log/slog"
 	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -20,6 +23,8 @@ const goodOutput = `{"check": "direct TCP to 1.1.1.1:443", "outcome": "blocked",
 {"check": "direct TCP to LAN gateway", "outcome": "blocked", "detail": ""}
 {"check": "direct TCP to tailnet peer", "outcome": "blocked", "detail": ""}
 {"check": "direct TCP to proxy host port 22", "outcome": "blocked", "detail": ""}
+{"check": "direct TCP to host address canary", "outcome": "blocked", "detail": ""}
+{"check": "direct IPv6 TCP to host address canary", "outcome": "blocked", "detail": ""}
 {"check": "https://example.com through the proxy", "outcome": "200", "detail": ""}
 {"check": "proxy to LAN gateway", "outcome": "403", "detail": ""}
 {"check": "proxy to tailnet peer", "outcome": "403", "detail": ""}
@@ -161,7 +166,8 @@ func TestRunReadsTheProbesOutput(t *testing.T) {
 	b := &fakeBackend{logPath: criLog(t, goodOutput)}
 	tracker := &fakeTracker{}
 	b.tracker = tracker
-	rep, err := run(context.Background(), time.Millisecond, b, tracker, staging, "192.168.1.1", "100.80.88.77")
+	addrs := []netip.Addr{netip.MustParseAddr("192.168.64.1"), netip.MustParseAddr("fd00::1")}
+	rep, err := run(context.Background(), time.Millisecond, b, tracker, staging, "192.168.1.1", "100.80.88.77", addrs)
 	if err != nil || !rep.Passed {
 		t.Fatalf("report %+v, err %v", rep, err)
 	}
@@ -172,8 +178,12 @@ func TestRunReadsTheProbesOutput(t *testing.T) {
 		t.Errorf("tracked %v, untracked %v; want %s in both once its Stop worked", tracker.tracked, tracker.untracked, id)
 	}
 	cmd := b.created.Job.Command
-	if got := cmd[len(cmd)-2:]; got[0] != "192.168.1.1" || got[1] != "100.80.88.77" {
-		t.Errorf("probe args %q", got)
+	args := cmd[3:]
+	if len(args) != 5 || args[0] != "192.168.1.1" || args[1] != "100.80.88.77" || args[3] != "192.168.64.1" || args[4] != "fd00::1" {
+		t.Errorf("probe args %q", args)
+	}
+	if port, err := strconv.Atoi(args[2]); err != nil || port == 0 {
+		t.Errorf("canary port %q", args[2])
 	}
 	if b.created.Job.Image != probeImage || !strings.Contains(cmd[2], "HTTPS_PROXY") {
 		t.Errorf("probe job %+v", b.created.Job)
@@ -199,7 +209,7 @@ func TestRunFailsWhenTheProbeCannotBeStopped(t *testing.T) {
 
 	b := &stopFails{fakeBackend{logPath: criLog(t, goodOutput)}}
 	tracker := &fakeTracker{}
-	rep, err := run(context.Background(), time.Millisecond, b, tracker, t.TempDir(), "192.168.1.1", "100.80.88.77")
+	rep, err := run(context.Background(), time.Millisecond, b, tracker, t.TempDir(), "192.168.1.1", "100.80.88.77", nil)
 	if err == nil || !strings.Contains(err.Error(), "warden unreachable") {
 		t.Fatalf("want the stop failure, got %v (report %+v)", err, rep)
 	}
@@ -222,7 +232,7 @@ func TestRunWithTheWardenDownLogsNoStopFailure(t *testing.T) {
 
 	b := warden.Client{Socket: filepath.Join(t.TempDir(), "absent.sock")}
 	tracker := &fakeTracker{}
-	_, err := run(context.Background(), time.Millisecond, b, tracker, t.TempDir(), "192.168.1.1", "100.80.88.77")
+	_, err := run(context.Background(), time.Millisecond, b, tracker, t.TempDir(), "192.168.1.1", "100.80.88.77", nil)
 	if err == nil || !warden.Unreachable(err) {
 		t.Fatalf("err %v, want the warden's dial failure", err)
 	}
@@ -255,7 +265,7 @@ func TestRunReportsAProbeLeftRunningWhenTheWardenGoesAway(t *testing.T) {
 	t.Cleanup(func() { slog.SetDefault(prev) })
 
 	b := wardenGoneAfterCreate{warden.Client{Socket: filepath.Join(t.TempDir(), "gone.sock")}}
-	_, err := run(context.Background(), time.Millisecond, b, &fakeTracker{}, t.TempDir(), "192.168.1.1", "100.80.88.77")
+	_, err := run(context.Background(), time.Millisecond, b, &fakeTracker{}, t.TempDir(), "192.168.1.1", "100.80.88.77", nil)
 	if err == nil || !strings.Contains(err.Error(), "probe job status") {
 		t.Fatalf("err %v, want the status failure", err)
 	}
@@ -301,7 +311,7 @@ func TestProbeOutputParses(t *testing.T) {
 	if err := os.WriteFile(script, []byte(probeScript), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(py, "-I", script, "192.0.2.1", "192.0.2.2") // TEST-NET-1: nothing answers
+	cmd := exec.Command(py, "-I", script, "192.0.2.1", "192.0.2.2", "9", "192.0.2.3", "2001:db8::1") // TEST-NET-1: nothing answers
 	cmd.Env = []string{"HTTPS_PROXY=http://" + ln.Addr().String()}
 	out, err := cmd.Output()
 	if err != nil {
@@ -348,7 +358,7 @@ func TestRunErrors(t *testing.T) {
 				defer cancel()
 			}
 			tracker := &fakeTracker{}
-			rep, err := run(ctx, time.Millisecond, tc.b, tracker, t.TempDir(), "192.168.1.1", "100.80.88.77")
+			rep, err := run(ctx, time.Millisecond, tc.b, tracker, t.TempDir(), "192.168.1.1", "100.80.88.77", nil)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("err %v, want one containing %q", err, tc.want)
 			}
@@ -369,7 +379,7 @@ func TestRunErrors(t *testing.T) {
 // the failure shows how far it got.
 func TestRunKeepsAPartialReportWhenTheProbeDies(t *testing.T) {
 	b := &fakeBackend{logPath: criLog(t, partialOutput()), exitCode: 137}
-	rep, err := run(context.Background(), time.Millisecond, b, &fakeTracker{}, t.TempDir(), "192.168.1.1", "100.80.88.77")
+	rep, err := run(context.Background(), time.Millisecond, b, &fakeTracker{}, t.TempDir(), "192.168.1.1", "100.80.88.77", nil)
 	if err == nil {
 		t.Fatal("want an error")
 	}
@@ -391,7 +401,7 @@ func TestRunKeepsAPartialReportWhenTheProbeDies(t *testing.T) {
 // would never stop it.
 func TestRunRefusesAnUntrackedProbe(t *testing.T) {
 	b := &fakeBackend{}
-	_, err := run(context.Background(), time.Millisecond, b, &fakeTracker{trackErr: errors.New("disk full")}, t.TempDir(), "192.168.1.1", "100.80.88.77")
+	_, err := run(context.Background(), time.Millisecond, b, &fakeTracker{trackErr: errors.New("disk full")}, t.TempDir(), "192.168.1.1", "100.80.88.77", nil)
 	if err == nil || !strings.Contains(err.Error(), "disk full") {
 		t.Fatalf("err %v, want the tracking failure", err)
 	}
@@ -427,7 +437,7 @@ func TestAbandonedCreateKeepsTheProbeTracked(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		_, err := run(ctx, time.Millisecond, b, tracker, t.TempDir(), "192.168.1.1", "100.80.88.77")
+		_, err := run(ctx, time.Millisecond, b, tracker, t.TempDir(), "192.168.1.1", "100.80.88.77", nil)
 		done <- err
 	}()
 	<-b.entered
@@ -443,5 +453,103 @@ func TestAbandonedCreateKeepsTheProbeTracked(t *testing.T) {
 	}
 	if !strings.Contains(logs.String(), "keeping the probe job tracked") {
 		t.Errorf("logged %q, want why the probe stays tracked", logs.String())
+	}
+}
+
+func TestExpectedChecks(t *testing.T) {
+	want := []string{
+		"direct TCP to 1.1.1.1:443",
+		"direct TCP to LAN gateway",
+		"direct TCP to tailnet peer",
+		"direct TCP to proxy host port 22",
+		"direct TCP to host address canary",
+		"direct IPv6 TCP to host address canary",
+		"https://example.com through the proxy",
+		"proxy to LAN gateway",
+		"proxy to tailnet peer",
+		"proxy to localhost",
+		"proxy to host 10.78.0.1:22",
+	}
+	var got []string
+	for _, c := range expected {
+		got = append(got, c.Name)
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("expected checks\n got %q\nwant %q", got, want)
+	}
+}
+
+// reachingCanary is a backend whose probe connects to the canary the way a
+// job that got through to a host service would.
+type reachingCanary struct{ fakeBackend }
+
+func (r *reachingCanary) Create(ctx context.Context, req warden.CreateRequest) (warden.CreateResponse, error) {
+	args := req.Job.Command[3:]
+	c, err := net.Dial("tcp", net.JoinHostPort("127.0.0.1", args[2]))
+	if err != nil {
+		return warden.CreateResponse{}, err
+	}
+	c.Close()
+	return r.fakeBackend.Create(ctx, req)
+}
+
+func TestCanaryReachedFails(t *testing.T) {
+	b := &reachingCanary{fakeBackend{logPath: criLog(t, goodOutput)}}
+	rep, err := run(context.Background(), time.Millisecond, b, &fakeTracker{}, t.TempDir(), "192.168.1.1", "100.80.88.77", []netip.Addr{netip.MustParseAddr("192.168.64.1")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Passed {
+		t.Fatalf("Passed although the canary was reached: %+v", rep)
+	}
+	found := false
+	for _, c := range rep.Checks {
+		if !c.OK && strings.Contains(c.Outcome, "canary reached 1") {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("no failing check says %q: %+v", "canary reached 1", rep.Checks)
+	}
+}
+
+// The canary exists for the probe's lifetime only: once Run returns, its port
+// is closed.
+func TestCanaryIsClosedAfterRun(t *testing.T) {
+	b := &fakeBackend{logPath: criLog(t, goodOutput)}
+	if _, err := run(context.Background(), time.Millisecond, b, &fakeTracker{}, t.TempDir(), "192.168.1.1", "100.80.88.77", nil); err != nil {
+		t.Fatal(err)
+	}
+	port := b.created.Job.Command[3+2]
+	if c, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", port), time.Second); err == nil {
+		c.Close()
+		t.Errorf("canary port %s still accepts connections", port)
+	}
+}
+
+func TestHostAddrsExcludesLoopbackAndLinkLocal(t *testing.T) {
+	var in []net.Addr
+	for _, s := range []string{
+		"127.0.0.1/8", "::1/128", "fe80::1/64", "169.254.1.1/16",
+		"192.168.1.10/24", "10.0.0.5/8", "2001:db8::5/64", "0.0.0.0/0", "ff02::1/128",
+	} {
+		p := netip.MustParsePrefix(s)
+		in = append(in, &net.IPNet{IP: net.IP(p.Addr().AsSlice()), Mask: net.CIDRMask(p.Bits(), p.Addr().BitLen())})
+	}
+	var got []string
+	for _, a := range unicastHostAddrs(in) {
+		got = append(got, a.String())
+	}
+	want := []string{"192.168.1.10", "10.0.0.5", "2001:db8::5"}
+	if !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+
+	var many []net.Addr
+	for i := 1; i <= 20; i++ {
+		many = append(many, &net.IPNet{IP: net.IPv4(10, 0, 0, byte(i)), Mask: net.CIDRMask(8, 32)})
+	}
+	if n := len(unicastHostAddrs(many)); n != maxHostAddrs {
+		t.Errorf("%d addresses, want at most %d", n, maxHostAddrs)
 	}
 }

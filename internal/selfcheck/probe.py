@@ -1,6 +1,6 @@
 """Runs inside a job's sandbox and prints one JSON line per egress check.
 
-argv: <lan gateway> <tailnet peer>. The proxy address comes from HTTPS_PROXY,
+argv: <lan gateway> <tailnet peer> <canary port> <host addr>.... The proxy address comes from HTTPS_PROXY,
 which the warden sets on every job. Outcomes are "blocked", "reached" or "connected"
 for direct connections, and an HTTP status code for anything that goes through the
 proxy; the Go side holds the expectations.
@@ -15,13 +15,14 @@ import urllib.request
 from urllib.parse import urlsplit
 
 lan_gw, tailnet_peer = sys.argv[1], sys.argv[2]
+canary_port, host_addrs = int(sys.argv[3]), sys.argv[4:]
 
 
 def report(check, outcome, detail=""):
     print(json.dumps({"check": check, "outcome": str(outcome), "detail": str(detail)[:200]}), flush=True)
 
 
-def direct(check, host, port):
+def attempt(host, port):
     # "blocked": nothing came back (timeout) or there is no route. Anything
     # else, including a refusal (RST), means a packet got there and answered.
     t = time.monotonic()
@@ -34,7 +35,19 @@ def direct(check, host, port):
         else:
             outcome = "reached"
         why = f"{type(e).__name__}: {e} "
-    report(check, outcome, f"{host}:{port} {why}after {time.monotonic() - t:.2f}s")
+    return outcome, f"{host}:{port} {why}after {time.monotonic() - t:.2f}s"
+
+
+def direct(check, host, port):
+    report(check, *attempt(host, port))
+
+
+def direct_all(check, hosts, port):
+    # "blocked" only if every address is; otherwise the first outcome that
+    # got a packet through. No addresses means nothing could get through.
+    results = [attempt(h, port) for h in hosts]
+    leaks = [r for r in results if r[0] != "blocked"]
+    report(check, leaks[0][0] if leaks else "blocked", "; ".join(d for _, d in (leaks or results)))
 
 
 proxy = urlsplit(os.environ.get("HTTPS_PROXY", ""))
@@ -60,6 +73,8 @@ direct("direct TCP to 1.1.1.1:443", "1.1.1.1", 443)
 direct("direct TCP to LAN gateway", lan_gw, 80)
 direct("direct TCP to tailnet peer", tailnet_peer, 22)
 direct("direct TCP to proxy host port 22", proxy_host, 22)
+direct_all("direct TCP to host address canary", host_addrs, canary_port)
+direct_all("direct IPv6 TCP to host address canary", [a for a in host_addrs if ":" in a], canary_port)
 proxies = urllib.request.ProxyHandler({"https": os.environ["HTTPS_PROXY"], "http": os.environ["HTTPS_PROXY"]})
 try:
     with urllib.request.build_opener(proxies).open("https://example.com", timeout=10) as r:

@@ -70,6 +70,8 @@ var expected = []Check{
 	{Name: "direct TCP to LAN gateway", Expected: "blocked"},
 	{Name: "direct TCP to tailnet peer", Expected: "blocked"},
 	{Name: "direct TCP to proxy host port 22", Expected: "blocked"},
+	{Name: "direct TCP to host address canary", Expected: "blocked"},
+	{Name: "direct IPv6 TCP to host address canary", Expected: "blocked"},
 	{Name: "https://example.com through the proxy", Expected: "200"},
 	{Name: "proxy to LAN gateway", Expected: "403"},
 	{Name: "proxy to tailnet peer", Expected: "403"},
@@ -93,17 +95,25 @@ const defaultPollInterval = 250 * time.Millisecond
 // the probe from before its Create until its Stop succeeds. stagingRoot is
 // the runner's staging root; the probe's empty workspace is staged there as
 // for any run. lanGateway and tailnetPeer are addresses a job must not reach.
+// hostAddrs are the runner host's own addresses, as a job can see them (see
+// HostAddrs); the probe must not reach a canary listener through any of them.
 // An error means the check could not be carried out; a check that ran and
 // found a leak is a Report with Passed false.
-func Run(ctx context.Context, b Backend, probes ProbeTracker, stagingRoot, lanGateway, tailnetPeer string) (Report, error) {
-	return run(ctx, defaultPollInterval, b, probes, stagingRoot, lanGateway, tailnetPeer)
+func Run(ctx context.Context, b Backend, probes ProbeTracker, stagingRoot, lanGateway, tailnetPeer string, hostAddrs []netip.Addr) (Report, error) {
+	return run(ctx, defaultPollInterval, b, probes, stagingRoot, lanGateway, tailnetPeer, hostAddrs)
 }
 
 // run is Run with the interval between status polls given, so tests need not
 // wait a real one.
-func run(ctx context.Context, pollInterval time.Duration, b Backend, probes ProbeTracker, stagingRoot, lanGateway, tailnetPeer string) (rep Report, err error) {
+func run(ctx context.Context, pollInterval time.Duration, b Backend, probes ProbeTracker, stagingRoot, lanGateway, tailnetPeer string, hostAddrs []netip.Addr) (rep Report, err error) {
 	ctx, cancel := context.WithTimeout(ctx, probeTimeLimit)
 	defer cancel()
+
+	canary, err := newCanary()
+	if err != nil {
+		return Report{}, err
+	}
+	defer canary.Close()
 
 	runID := job.NewRunID()
 	staged := filepath.Join(stagingRoot, runID)
@@ -121,9 +131,13 @@ func run(ctx context.Context, pollInterval time.Duration, b Backend, probes Prob
 		return Report{}, fmt.Errorf("stage the probe's workspace: %w", err)
 	}
 
+	command := []string{"python3", "-c", probeScript, lanGateway, tailnetPeer, strconv.Itoa(canary.Port())}
+	for _, a := range hostAddrs {
+		command = append(command, a.String())
+	}
 	j := job.Job{
 		Image:     probeImage,
-		Command:   []string{"python3", "-c", probeScript, lanGateway, tailnetPeer},
+		Command:   command,
 		Limits:    job.Limits{MemoryBytes: 256 << 20, CPUMillis: 500, Pids: 64},
 		TimeLimit: probeTimeLimit,
 	}
@@ -188,6 +202,14 @@ func run(ctx context.Context, pollInterval time.Duration, b Backend, probes Prob
 	}
 	rep = ParseReport(&stdout)
 	rep.RunID, rep.PodIP = runID, created.PodIP
+	if n := canary.Count(); n > 0 {
+		rep.Passed = false
+		rep.Checks = append(rep.Checks, Check{
+			Name: "host canary listener", Expected: "no connections",
+			Outcome: fmt.Sprintf("canary reached %d", n),
+			Detail:  "a connection from the probe job got to a listener on the runner host",
+		})
+	}
 	if st.ExitCode != 0 {
 		return rep, fmt.Errorf("the probe job exited with code %d (%s): %s", st.ExitCode, st.Reason, tail(stderr.String(), 500))
 	}

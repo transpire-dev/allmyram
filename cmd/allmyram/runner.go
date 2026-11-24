@@ -91,7 +91,11 @@ func serveRunner(ctx context.Context, configPath string, proxyLog io.Writer) err
 			if err != nil {
 				return selfcheck.Report{}, err
 			}
-			return selfcheck.Run(ctx, backend, r, cfg.StagingRoot, gw.String(), cfg.EgressCheckTailnetPeer)
+			hostAddrs, err := selfcheck.HostAddrs()
+			if err != nil {
+				return selfcheck.Report{}, err
+			}
+			return selfcheck.Run(ctx, backend, r, cfg.StagingRoot, gw.String(), cfg.EgressCheckTailnetPeer, hostAddrs)
 		}
 		watchEgress(ctx, r, slog.Default(), func(ctx context.Context) (selfcheck.Report, error) {
 			return retryWhileWardenDown(ctx, check, wardenDownInterval, wardenDownLimit)
