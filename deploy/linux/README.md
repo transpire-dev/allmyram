@@ -172,6 +172,37 @@ name, `install.sh` stops the runner (and so its jobs), renames the
 and carries on as usual. The logs of runs that ended before the rename can
 no longer be read.
 
+## GPU (beta)
+
+`install.sh` sets up no GPU: the only GPU host is Bazzite, which it can't
+install on, and the GPU half of the install step belongs to the
+single-binary installer (kata 0d5n). A GPU host's `warden.json` gets a
+`gpu` section by hand, after the setup it describes has been checked
+(experiments 19 and 20 in `docs/experiments.md`):
+
+```json
+"gpu": {
+  "runtime_handler": "runsc-gpu-pinned",
+  "cdi_device": "nvidia.com/gpu=all",
+  "driver": "620.70.06"
+}
+```
+
+- `runtime_handler`: a containerd CRI handler running `runsc` with
+  `nvproxy = "true"` and, when the driver is newer than
+  `runsc nvproxy list-supported-drivers` ends at,
+  `nvproxy-driver-version` set to that last entry. Never `runc`.
+- `cdi_device`: the GPU's name in nvidia-container-toolkit's CDI spec
+  (`/etc/cdi/nvidia.yaml`).
+- `driver`: the NVIDIA driver the handler was checked against, as
+  `/sys/module/nvidia/version` gives it. The warden refuses GPU jobs while
+  the loaded driver is another one; after a driver update, check the
+  handler again and change `driver`.
+
+Jobs ask for the GPU with `allmyram run --gpu`; only the job's own
+container gets it. Rerunning `install.sh` rewrites `warden.json` without
+the section.
+
 ## Undo
 
 The header of `install.sh` lists every command. In short: disable and remove

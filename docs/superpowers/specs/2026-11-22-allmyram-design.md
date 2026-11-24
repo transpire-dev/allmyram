@@ -125,9 +125,10 @@ These would make allmyram a failure even if it worked:
   tokens/s than `runc`. That pin is unsupported by gVisor and can't be
   checked against NVIDIA's source (#21), so it is beta (Gavin: "beta
   support"). The Linux install step manages the pin and the self-test
-  (Install, below); the runner advertises a GPU only while the host driver
-  is the one the install step checked, and a job asking for a GPU is told
-  it is running on beta support.
+  (Install, below). A job asks with `allmyram run --gpu` and is told GPU
+  support is beta; the warden runs it on the GPU handler only while the
+  loaded driver is the one the install step checked, and refuses it
+  otherwise, before pulling anything.
 - **Single owner, single root key.**
 
 ## Approaches considered
@@ -533,11 +534,13 @@ preempted; nothing needs protecting between them beyond clear reporting.
   last listed entry (`--nvproxy-driver-version`); anything else gets no GPU.
   It adds a `runsc-gpu` CRI handler with those flags in its own runsc config
   file, runs a GPU self-test (a CUDA sample in a `runsc-gpu` pod, the GPU
-  attached by CDI), and records the driver it checked. The runner never
-  starts a GPU pod on a different driver (#19: one that dies at boot leaves
-  a stuck shim); after a driver update it stops advertising the GPU until
-  the owner reruns the install step. On Bazzite every image update can
-  change the driver.
+  attached by CDI), and records the driver it checked in the warden's
+  config. The warden never starts a GPU pod on a different driver (#19:
+  one that dies at boot leaves a stuck shim); after a driver update it
+  refuses GPU jobs until the owner reruns the install step. On Bazzite
+  every image update can change the driver. This half waits for the
+  single-binary installer (kata 0d5n); until then the warden's `gpu`
+  section is written by hand (`deploy/linux/README.md`).
 - **macOS runner:** `apple/container` (Apple's signed installer, needs admin
   once), then the runner as a user launchd agent.
 - **Client:** the binary and a certificate.
