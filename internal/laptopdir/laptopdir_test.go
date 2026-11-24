@@ -291,3 +291,26 @@ func TestLockRevocationsRefusesAnotherOwnersSet(t *testing.T) {
 		t.Errorf("revocations file: %v; want none written", err)
 	}
 }
+
+func TestHostExpiries(t *testing.T) {
+	d, _ := newDir(t)
+	got, err := d.HostExpiries()
+	if err != nil || len(got) != 0 {
+		t.Fatalf("no cache: HostExpiries = %v, %v; want an empty map", got, err)
+	}
+	if err := d.RecordHostExpiry("a", time.Unix(1000, 0)); err != nil {
+		t.Fatal(err)
+	}
+	got, err = d.HostExpiries()
+	if err != nil || len(got) != 1 || !got["a"].Equal(time.Unix(1000, 0)) {
+		t.Fatalf("HostExpiries = %v, %v; want a at 1000", got, err)
+	}
+	// The cache is started afresh when unreadable, so reading one is no error.
+	if err := os.WriteFile(d.File(HostExpiryFile), []byte("{nope"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err = d.HostExpiries()
+	if err != nil || len(got) != 0 {
+		t.Fatalf("corrupt cache: HostExpiries = %v, %v; want an empty map", got, err)
+	}
+}

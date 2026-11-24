@@ -1,0 +1,144 @@
+package owner
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"slices"
+	"strings"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+
+	"allmyram/internal/laptopdir"
+	"allmyram/internal/trust"
+)
+
+// RunnerInfo is one runner in client.json.
+type RunnerInfo struct {
+	Name string
+	// HostCertExpires is when its host certificate ends, as last seen on
+	// connecting; zero when never seen.
+	HostCertExpires time.Time
+}
+
+// Info is the laptop's state, as Laptop.Info reads it.
+type Info struct {
+	// OwnerFingerprint is owner.pub's; OwnerInAgent says whether the agent
+	// offers that key, and AgentErr why the agent could not be asked.
+	OwnerFingerprint string
+	OwnerInAgent     bool
+	AgentErr         error
+	// ClientKeyFingerprint is the active client key's. ApprovalOK says its
+	// saved approval is of this key and verifies under owner.pub;
+	// ClientKeyRevoked that the laptop holds a revocation of it.
+	ClientKeyFingerprint string
+	ApprovalOK           bool
+	ClientKeyRevoked     bool
+	// DayKeyExpires and ClientCertExpires are when the certificates end;
+	// zero when there is none.
+	DayKeyExpires     time.Time
+	ClientCertExpires time.Time
+	// Runners are the runners in client.json, sorted by name.
+	Runners []RunnerInfo
+	// Revocations is how many revocations the laptop holds.
+	Revocations int
+}
+
+// Info reports the laptop's state. It reads files and asks the agent only
+// which keys it holds, so it never prompts. An unreachable agent is reported
+// in AgentErr, not as an error.
+func (l *Laptop) Info(ctx context.Context) (Info, error) {
+	if err := ctx.Err(); err != nil {
+		return Info{}, err
+	}
+	cfg, err := l.Dir.ReadConfig()
+	if err != nil {
+		return Info{}, err
+	}
+	ownerPub, err := l.Dir.OwnerPub()
+	if err != nil {
+		return Info{}, err
+	}
+	info := Info{OwnerFingerprint: ssh.FingerprintSHA256(ownerPub)}
+	if socket, err := l.Dir.AgentSocket(); err != nil {
+		info.AgentErr = err
+	} else {
+		info.OwnerInAgent, info.AgentErr = trust.AgentHasKey(socket, ownerPub)
+	}
+
+	active, err := l.clientKey(cfg)
+	if err != nil {
+		return Info{}, err
+	}
+	clientPub := active.PublicKey()
+	info.ClientKeyFingerprint = ssh.FingerprintSHA256(clientPub)
+	if info.ApprovalOK, err = l.approvalOK(ownerPub, clientPub); err != nil {
+		return Info{}, err
+	}
+	revs, err := l.Dir.Revocations()
+	if err != nil {
+		return Info{}, err
+	}
+	info.ClientKeyRevoked = revs.Has(clientPub)
+	info.Revocations = revs.Len()
+
+	if info.DayKeyExpires, err = certExpiry(l.Dir.File(laptopdir.DayCertFile)); err != nil {
+		return Info{}, err
+	}
+	certPath := laptopdir.DefaultsBeside(l.Dir.ConfigPath)(cfg.ClientCert, laptopdir.ClientCertFile)
+	if info.ClientCertExpires, err = certExpiry(certPath); err != nil {
+		return Info{}, err
+	}
+
+	expiries, err := l.Dir.HostExpiries()
+	if err != nil {
+		return Info{}, err
+	}
+	for name := range cfg.Runners {
+		info.Runners = append(info.Runners, RunnerInfo{Name: name, HostCertExpires: expiries[name]})
+	}
+	slices.SortFunc(info.Runners, func(a, b RunnerInfo) int { return strings.Compare(a.Name, b.Name) })
+	return info, nil
+}
+
+// approvalOK reports whether the saved approval is of clientPub and verifies
+// under ownerPub. A missing or unparseable approval is not OK.
+func (l *Laptop) approvalOK(ownerPub, clientPub ssh.PublicKey) (bool, error) {
+	b, err := os.ReadFile(l.Dir.File(laptopdir.ApprovalFile))
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	a, err := trust.ParseApproval(b)
+	if err != nil {
+		return false, nil
+	}
+	return bytes.Equal(a.Key.Marshal(), clientPub.Marshal()) && a.Verify(ownerPub) == nil, nil
+}
+
+// certExpiry is when the certificate saved at path ends; zero if there is
+// none.
+func certExpiry(path string) (time.Time, error) {
+	text, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return time.Time{}, nil
+	}
+	if err != nil {
+		return time.Time{}, err
+	}
+	pub, _, _, _, err := ssh.ParseAuthorizedKey(text)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("%s: %w", path, err)
+	}
+	cert, ok := pub.(*ssh.Certificate)
+	if !ok {
+		return time.Time{}, fmt.Errorf("%s holds a plain key, not a certificate", path)
+	}
+	return time.Unix(int64(cert.ValidBefore), 0), nil
+}

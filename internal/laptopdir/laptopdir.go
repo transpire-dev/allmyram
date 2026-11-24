@@ -284,12 +284,8 @@ func (d Dir) RecordHostExpiry(name string, validBefore time.Time) error {
 		return err
 	}
 	defer unlock()
-	expiries := map[string]int64{}
-	if b, err := os.ReadFile(d.File(HostExpiryFile)); err == nil {
-		if json.Unmarshal(b, &expiries) != nil || expiries == nil {
-			expiries = map[string]int64{}
-		}
-	} else if !errors.Is(err, fs.ErrNotExist) {
+	expiries, err := d.readHostExpiries()
+	if err != nil {
 		return err
 	}
 	expiries[name] = validBefore.Unix()
@@ -298,4 +294,36 @@ func (d Dir) RecordHostExpiry(name string, validBefore time.Time) error {
 		return err
 	}
 	return renameio.WriteFile(d.File(HostExpiryFile), append(data, '\n'), 0o600)
+}
+
+// HostExpiries is host-expiry.json: when each runner's host certificate ends,
+// as last seen on connecting. A runner never connected to is missing, and an
+// unreadable cache reads as empty.
+func (d Dir) HostExpiries() (map[string]time.Time, error) {
+	expiries, err := d.readHostExpiries()
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]time.Time, len(expiries))
+	for name, secs := range expiries {
+		out[name] = time.Unix(secs, 0)
+	}
+	return out, nil
+}
+
+// readHostExpiries reads host-expiry.json as unix seconds. A missing or
+// unreadable cache is empty.
+func (d Dir) readHostExpiries() (map[string]int64, error) {
+	expiries := map[string]int64{}
+	b, err := os.ReadFile(d.File(HostExpiryFile))
+	if errors.Is(err, fs.ErrNotExist) {
+		return expiries, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if json.Unmarshal(b, &expiries) != nil || expiries == nil {
+		return map[string]int64{}, nil
+	}
+	return expiries, nil
 }
