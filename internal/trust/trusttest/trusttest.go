@@ -1,0 +1,131 @@
+// Package trusttest gives tests an in-process ssh-agent on a unix socket and
+// small key helpers. Only tests import it.
+package trusttest
+
+import (
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
+	"crypto/rand"
+	"net"
+	"os"
+	"sync/atomic"
+	"testing"
+
+	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/agent"
+)
+
+// Agent is a real ssh-agent (agent.NewKeyring) served on a unix socket that
+// counts the signing requests it receives.
+type Agent struct {
+	// Socket is the unix socket path to give to code under test.
+	Socket string
+
+	keyring agent.ExtendedAgent
+	signs   atomic.Int64
+}
+
+// StartAgent serves a new empty agent until the test ends.
+func StartAgent(tb testing.TB) *Agent {
+	tb.Helper()
+	// macOS limits unix socket paths to about 104 bytes, which t.TempDir
+	// often exceeds, so use a short directory.
+	dir, err := os.MkdirTemp("", "agent")
+	if err != nil {
+		tb.Fatal(err)
+	}
+	tb.Cleanup(func() { os.RemoveAll(dir) })
+	a := &Agent{Socket: dir + "/s", keyring: agent.NewKeyring().(agent.ExtendedAgent)}
+	l, err := net.Listen("unix", a.Socket)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	tb.Cleanup(func() { l.Close() })
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer c.Close()
+				agent.ServeAgent(a, c)
+			}()
+		}
+	}()
+	return a
+}
+
+// Signs reports how many Sign and SignWithFlags requests the agent has served.
+func (a *Agent) Signs() int { return int(a.signs.Load()) }
+
+// AddKey adds a private key (such as *ecdsa.PrivateKey or ed25519.PrivateKey)
+// to the agent and returns its public key.
+func (a *Agent) AddKey(tb testing.TB, priv any) ssh.PublicKey {
+	tb.Helper()
+	if err := a.keyring.Add(agent.AddedKey{PrivateKey: priv}); err != nil {
+		tb.Fatal(err)
+	}
+	s, err := ssh.NewSignerFromKey(priv)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	return s.PublicKey()
+}
+
+// AddP256Owner adds a fresh P-256 key to the agent and returns its public key.
+func (a *Agent) AddP256Owner(tb testing.TB) ssh.PublicKey {
+	tb.Helper()
+	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	return a.AddKey(tb, k)
+}
+
+// AddEd25519Owner adds a fresh ed25519 key to the agent and returns its
+// public key.
+func (a *Agent) AddEd25519Owner(tb testing.TB) ssh.PublicKey {
+	tb.Helper()
+	_, k, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	return a.AddKey(tb, k)
+}
+
+// Ed25519Signer returns a fresh ed25519 key's signer.
+func Ed25519Signer(tb testing.TB) ssh.Signer {
+	tb.Helper()
+	_, k, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	s, err := ssh.NewSignerFromKey(k)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	return s
+}
+
+func (a *Agent) List() ([]*agent.Key, error)    { return a.keyring.List() }
+func (a *Agent) Add(k agent.AddedKey) error     { return a.keyring.Add(k) }
+func (a *Agent) Remove(k ssh.PublicKey) error   { return a.keyring.Remove(k) }
+func (a *Agent) RemoveAll() error               { return a.keyring.RemoveAll() }
+func (a *Agent) Lock(p []byte) error            { return a.keyring.Lock(p) }
+func (a *Agent) Unlock(p []byte) error          { return a.keyring.Unlock(p) }
+func (a *Agent) Signers() ([]ssh.Signer, error) { return a.keyring.Signers() }
+func (a *Agent) Extension(t string, c []byte) ([]byte, error) {
+	return a.keyring.Extension(t, c)
+}
+
+func (a *Agent) Sign(k ssh.PublicKey, data []byte) (*ssh.Signature, error) {
+	a.signs.Add(1)
+	return a.keyring.Sign(k, data)
+}
+
+func (a *Agent) SignWithFlags(k ssh.PublicKey, data []byte, f agent.SignatureFlags) (*ssh.Signature, error) {
+	a.signs.Add(1)
+	return a.keyring.SignWithFlags(k, data, f)
+}
