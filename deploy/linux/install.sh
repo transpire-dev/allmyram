@@ -4,27 +4,38 @@
 # as allmyram-runner and the warden (the only part that reaches containerd) as
 # allmyram-warden. See deploy/linux/README.md for the owner's steps around it.
 #
-#   sudo bash install.sh [flags]
+#   sudo bash install.sh [--name NAME --join] [flags]
 #
 # Run it from a directory holding this script's siblings from deploy/linux/,
 # the binaries from `just build-linux` (allmyram, allmyram-warden) and gVisor's
 # release tarball (gvisor.tar.zstd, checked against the sha512 pinned below).
 # --bin-dir points elsewhere for the binaries and tarball.
 #
-# Flags (each stored under /etc/allmyram, so a rerun without them keeps them):
+# Flags (each but --join is stored, so a rerun without them keeps them):
+#   --join                join the owner's hoard by invite. On the laptop run
+#                         `allmyram invite`; this script asks for the invite
+#                         (on the terminal, or one line of stdin), checks its
+#                         form before changing anything, and later runs
+#                         `allmyram join` as allmyram-runner: compare the
+#                         fingerprint it shows with the laptop's, and approve
+#                         on the laptop. Root then verifies the trust bundle
+#                         the join produced and writes /etc/allmyram/trust.json
+#                         (owner key, allowed client node keys, tailnet peer)
+#                         through `allmyram install-step write-trust`. Not
+#                         stored: pass it on every join and every rejoin (a
+#                         new owner key, say). The invite is never an argument,
+#                         so `ps` and shell history cannot show it.
 #   --name NAME           runner name, the host certificate's principal
 #                         (default: the short hostname)
-#   --ca-pub FILE         the owner's CA public key (ca.pub)
-#   --host-cert FILE      this runner's host certificate from
-#                         `allmyram ca sign-host`; rerun with a new one to renew
 #   --host-key FILE       use this host private key (and its public half,
 #                         FILE.pub) instead of generating one; a new host key
-#                         needs a new host certificate, so the stored one is
-#                         dropped unless --host-cert comes with it
-#   --allowed NODEKEY     a client's tailcat node key (nodekey:...); repeat for
-#                         each client; replaces the stored list
-#   --tailnet-peer ADDR   another tailnet machine that is up (the laptop); the
-#                         egress self-check proves jobs cannot reach it
+#                         needs a new join, so the stored host certificate is
+#                         dropped
+#   --tailnet-peer ADDR   another tailnet machine that is up, for the egress
+#                         self-check to prove jobs cannot reach, instead of
+#                         the laptop the invite names; with --join it goes
+#                         into the new trust.json, without it into the
+#                         existing one
 #   --registries FILE     the owner's registry allowlist, one host[:port] per
 #                         line (# comments allowed), kept as
 #                         /etc/allmyram/registries; without one the warden's
@@ -33,14 +44,16 @@
 #   --bin-dir DIR         where allmyram, allmyram-warden and gvisor.tar.zstd
 #                         are (default: this script's directory)
 #
-# Without --ca-pub, --host-cert, --allowed and --tailnet-peer (given now or on
-# an earlier run) everything but the runner is installed, and the script prints
-# the host public key to sign and the next command.
+# Removed: --ca-pub, --host-cert and --allowed. Join with --join instead. A
+# host installed before --join existed keeps its old runner.json, which the
+# runner refuses, and the runner stays stopped until the host joins.
+#
+# Without a join (given now or on an earlier run) everything but the runner is
+# installed, and the script says what to do next.
 #
 # Exit status: 0 when the runner's egress self-check passed; 1 on any failure,
 # including a self-check that failed, could not run or did not report within
-# 5 minutes; 2 when everything but the runner is installed (it awaits its
-# certificate and the inputs above).
+# 5 minutes; 2 when everything but the runner is installed (it awaits a join).
 #
 # It is idempotent: each run rewrites the configs from their inputs, replaces
 # the binaries and restarts the three units (the runner stops its running jobs
@@ -53,7 +66,10 @@
 # /etc/containerd/config.toml (first original kept as
 # config.toml.before-allmyram-install); /etc/cni/net.d/05-allmyram-egress.conflist;
 # /usr/local/bin/{allmyram,allmyram-warden,runsc,containerd-shim-runsc-v1,gvisor-bin/};
-# /etc/allmyram; /var/lib/allmyram; four units in /etc/systemd/system.
+# /etc/allmyram (trust.json is root-owned and written only by `allmyram
+# install-step`); /var/lib/allmyram (a join saves the host certificate and
+# revocations in runner/state, as allmyram-runner); four units in
+# /etc/systemd/system.
 # /var/lib/allmyram/staging and /var/lib/allmyram/warden/workspaces must stay
 # on one mount, on the host and in the warden's namespace: the warden renames
 # workspaces between them.
@@ -86,17 +102,15 @@ lib=/var/lib/allmyram
 warden_socket=/run/allmyram-warden/warden.sock
 service_cgroup=/sys/fs/cgroup/allmyram.slice/allmyram-warden.service
 host_key=$etc/runner-host-key
-host_cert=$etc/runner-host-key-cert.pub
+state_cert=$lib/runner/state/host-cert.pub
 
-name="" ca_pub="" cert_in="" key_in="" peer="" registries_in="" bin_dir="$here"
-allowed=()
+name="" key_in="" peer="" registries_in="" bin_dir="$here" join=no
 while [[ $# -gt 0 ]]; do
   case $1 in
     --name) name=${2:?--name needs a value}; shift 2 ;;
-    --ca-pub) ca_pub=${2:?--ca-pub needs a file}; shift 2 ;;
-    --host-cert) cert_in=${2:?--host-cert needs a file}; shift 2 ;;
+    --join) join=yes; shift ;;
+    --ca-pub|--host-cert|--allowed) die "$1 removed: join with --join instead (see README)" ;;
     --host-key) key_in=${2:?--host-key needs a file}; shift 2 ;;
-    --allowed) allowed+=("${2:?--allowed needs a node key}"); shift 2 ;;
     --tailnet-peer) peer=${2:?--tailnet-peer needs an address}; shift 2 ;;
     --registries) registries_in=${2:?--registries needs a file}; shift 2 ;;
     --bin-dir) bin_dir=${2:?--bin-dir needs a directory}; shift 2 ;;
@@ -106,6 +120,16 @@ while [[ $# -gt 0 ]]; do
 done
 
 [[ $EUID -eq 0 && -n ${SUDO_USER:-} ]] || die "run with sudo: sudo bash $0 [flags]"
+
+# The invite comes before anything else, so a bad paste fails before packages
+# are installed. It is read, never taken as an argument, and only ever passed
+# on through pipes, never written to a file.
+invite=""
+if [[ $join == yes ]]; then
+  [[ -f $bin_dir/allmyram ]] || die "$bin_dir/allmyram is missing (see --bin-dir)"
+  if [[ -t 0 ]]; then read -r -p "Invite: " invite </dev/tty; else read -r invite || true; fi
+  printf '%s\n' "$invite" | "$bin_dir/allmyram" install-step check-invite || die "that is not a valid invite; run allmyram invite on the laptop for a new one"
+fi
 
 # Check every input before changing anything.
 for f in allmyram allmyram-warden gvisor.tar.zstd; do
@@ -129,15 +153,15 @@ fi
 if [[ -n $name ]] && ! [[ $name =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]]; then
   die "runner name $name must be a DNS label (lowercase letters, digits, hyphens); pass --name"
 fi
-for k in "${allowed[@]}"; do
-  [[ $k =~ ^nodekey:[0-9a-f]{64}$ ]] || die "--allowed $k is not a node key (nodekey: and 64 hex digits)"
-done
 if [[ -n $peer ]]; then
   command -v python3 >/dev/null || die "python3 is needed to check --tailnet-peer"
   python3 -I -c 'import ipaddress, sys; ipaddress.ip_address(sys.argv[1])' "$peer" 2>/dev/null ||
     die "--tailnet-peer $peer is not an IP address"
 fi
-for f in "$ca_pub" "$cert_in" "$key_in" "$registries_in"; do
+if [[ -n $peer && $join == no && ! -f $etc/trust.json ]]; then
+  die "--tailnet-peer changes the trust settings of a joined runner; this one has not joined: add --join"
+fi
+for f in "$key_in" "$registries_in"; do
   [[ -z $f || -f $f ]] || die "$f does not exist"
 done
 [[ -z $key_in || -f $key_in.pub ]] || die "--host-key $key_in needs its public half beside it, $key_in.pub"
@@ -335,39 +359,57 @@ mv -f "$etc/warden.json.new" "$etc/warden.json"
 
 # Runner identity. The host key is readable only by allmyram-runner.
 if [[ -n $key_in ]]; then
-  # A certificate names one key; a different key makes the stored one
+  # A host certificate names one key; a different key makes the stored one
   # useless. The same key with a new comment or layout keeps it.
-  if [[ -f $host_key && -z $cert_in && -f $host_cert ]]; then
+  if [[ -f $host_key && -f $state_cert ]]; then
     if ! old_id=$(key_identity "$host_key"); then
-      rm -f "$host_cert"
-      echo "could not read the old host key to compare: removed the old host certificate; sign the new key"
+      rm -f "$state_cert"
+      echo "could not read the old host key to compare: removed the old host certificate; the runner must rejoin (--join)"
     elif [[ $old_id != "$key_in_id" ]]; then
-      rm -f "$host_cert"
-      echo "the host key changed: removed the old host certificate; sign the new key"
+      rm -f "$state_cert"
+      echo "the host key changed: removed the old host certificate; the runner must rejoin (--join)"
     fi
   fi
   install -o root -g allmyram-runner -m 0640 "$tmp/host-key-in" "$host_key"
   install -o root -g root -m 0644 "$tmp/host-key-in.pub" "$host_key.pub"
 elif [[ ! -f $host_key ]]; then
-  /usr/local/bin/allmyram keygen --out "$host_key" >/dev/null
+  /usr/local/bin/allmyram install-step host-key --out "$host_key" >/dev/null
 fi
 chown root:allmyram-runner "$host_key"
 chmod 0640 "$host_key"
 chmod 0644 "$host_key.pub"
 [[ -n $name ]] && echo "$name" > "$etc/runner-name"
 name=$(cat "$etc/runner-name")
-[[ -n $ca_pub ]] && install -o root -g root -m 0644 "$ca_pub" "$etc/ca.pub"
-[[ -n $cert_in ]] && install -o root -g root -m 0644 "$cert_in" "$host_cert"
-[[ -n $peer ]] && echo "$peer" > "$etc/tailnet-peer"
-if [[ ${#allowed[@]} -gt 0 ]]; then
-  printf '%s\n' "${allowed[@]}" > "$etc/allowed-clients"
+
+if [[ $join == yes ]]; then
+  echo "== join"
+  # Nothing may serve while the trust settings change.
+  systemctl stop allmyram-runner 2>/dev/null || true
+  # The join runs as allmyram-runner, so no network-facing code runs as root.
+  # The invite goes in by pipe, never a here-string, which bash writes to a
+  # temp file. The fingerprint and progress go to the terminal; the signed
+  # trust bundle goes to a file only root can read.
+  printf '%s\n' "$invite" |
+    runuser -u allmyram-runner -- /usr/local/bin/allmyram join --name "$name" --host-key "$host_key" \
+      --state-dir "$lib/runner/state" >"$tmp/bundle" ||
+    die "the join failed. Run allmyram invite on the laptop for a new invite and rerun with --join"
+  # Root checks the bundle against the invite and writes trust.json itself.
+  printf '%s\n' "$invite" |
+    /usr/local/bin/allmyram install-step write-trust --etc "$etc" --name "$name" --host-key "$host_key.pub" \
+      --bundle "$tmp/bundle" ${peer:+--tailnet-peer "$peer"} ||
+    die "the trust bundle was refused; $etc/trust.json is unchanged. Rerun with --join and a new invite"
+  chown root:allmyram-runner "$etc/trust.json"
+  # What a join replaces. A runner installed before --join existed has these.
+  rm -f "$etc/ca.pub" "$etc/runner-host-key-cert.pub" "$etc/allowed-clients" "$etc/tailnet-peer"
+elif [[ -n $peer ]]; then
+  /usr/local/bin/allmyram install-step set-tailnet-peer --etc "$etc" "$peer"
+  chown root:allmyram-runner "$etc/trust.json"
 fi
-runner_ready=yes
-for f in ca.pub runner-host-key-cert.pub tailnet-peer allowed-clients; do
-  [[ -s $etc/$f ]] || runner_ready=no
-done
-if [[ $runner_ready == yes ]]; then
-  allowed_json=$(sed 's/.*/"&"/' "$etc/allowed-clients" | paste -sd, -)
+invite=""
+
+runner_ready=no
+if [[ -f $etc/trust.json && -f $state_cert ]]; then
+  runner_ready=yes
   cat > "$etc/runner.json.new" <<EOF
 {
   "name": "$name",
@@ -376,11 +418,8 @@ if [[ $runner_ready == yes ]]; then
   "staging_root": "$lib/staging",
   "workspace_root": "$lib/warden/workspaces",
   "warden_socket": "$warden_socket",
-  "egress_check_tailnet_peer": "$(cat "$etc/tailnet-peer")",
-  "allowed": [$allowed_json],
-  "ca_public_key": "$etc/ca.pub",
-  "host_key": "$host_key",
-  "host_cert": "$host_cert"
+  "trust_file": "$etc/trust.json",
+  "host_key": "$host_key"
 }
 EOF
   chown root:allmyram-runner "$etc/runner.json.new"
@@ -446,14 +485,10 @@ if [[ $runner_ready == yes ]]; then
 else
   self_check="not run: the runner is not configured"
   echo
-  echo "The runner is not configured yet. Its host public key, to sign on the owner's laptop:"
-  echo
-  cat "$host_key.pub"
-  echo
-  echo "Save that line as $name-host.pub on the laptop, then there:"
-  echo "  allmyram ca sign-host --ca <CA dir> --key $name-host.pub --name $name"
-  echo "Copy $name-host-cert.pub and the CA's ca.pub here and rerun:"
-  echo "  sudo bash $0 --ca-pub ca.pub --host-cert $name-host-cert.pub --allowed <allmyram client-key output> --tailnet-peer <laptop tailnet IP>"
+  echo "The runner has not joined the owner's hoard yet. On the laptop run:"
+  echo "  allmyram invite"
+  echo "then here, pasting the invite when asked:"
+  echo "  sudo bash $0 --name $name --join"
 fi
 
 echo
@@ -482,7 +517,5 @@ if [[ $runner_ready != yes ]]; then
   exit 2
 fi
 echo
-echo "The runner's tailcat address (a secret; give it to the client once):"
-echo "  sudo cat $lib/runner/state/tailcat-key.json.addr"
 echo "Its log: sudo journalctl -u allmyram-runner"
 [[ $self_check == passed ]] || exit 1
