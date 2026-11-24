@@ -107,6 +107,60 @@ func TestNewChannelAfterExpiryRefused(t *testing.T) {
 	}
 }
 
+func TestExecAfterExpiryRefused(t *testing.T) {
+	r := newRig(t) // the ticker, every 30 s, does not fire during the test
+	auth, _ := r.client()
+	c := r.mustConnect(auth)
+	sess, err := c.NewSession() // opened while the certificate is valid
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+	var out bytes.Buffer
+	sess.Stdout = &out
+	r.clock.Set(r.pastDayKey())
+	if err := sess.Run("echo-args ran"); err == nil {
+		t.Error("a command ran on a channel opened before the certificate expired")
+	}
+	if out.Len() != 0 {
+		t.Errorf("the command produced output %q", out.String())
+	}
+}
+
+func TestExecAfterRevocationRefused(t *testing.T) {
+	r := newRig(t)
+	auth, key := r.client()
+	c := r.mustConnect(auth)
+	sess, err := c.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+	if _, err := r.srv.AddRevocations([]trust.Revocation{r.revocation(key)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := sess.Run("echo-args ran"); err == nil {
+		t.Error("a command ran on a channel opened before the key was revoked")
+	}
+}
+
+func TestNewServerRefusesOtherOwnersRevocations(t *testing.T) {
+	owner := newOwner(t)
+	day := newDayKey(t, owner, time.Now())
+	hostKey := trusttest.Ed25519Signer(t)
+	hostCert, err := day.SignHost(hostKey.PublicKey(), runnerName, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = NewServer(Config{
+		Name: runnerName, Owner: owner.PublicKey(), HostKey: hostKey, HostCert: hostCert,
+		Revocations: trust.NewRevocations(newOwner(t).PublicKey()), Store: &memStore{},
+	})
+	if err == nil || !strings.Contains(err.Error(), "owner") {
+		t.Errorf("NewServer with another owner's revocations: %v", err)
+	}
+}
+
 func TestRegisterRechecksRevocation(t *testing.T) {
 	r := newRig(t)
 	_, key := r.client()

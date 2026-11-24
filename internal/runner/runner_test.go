@@ -801,7 +801,7 @@ func newSSHRig(t *testing.T) *sshRig {
 		HostKey:     hostSigner,
 		HostCert:    hostCert,
 		Revocations: trust.NewRevocations(owner.Pub),
-		Store:       discardStore{},
+		Store:       trusttest.DiscardStore{},
 		Commands:    g.r.Commands(),
 	})
 	if err != nil {
@@ -873,12 +873,6 @@ func newSSHRig(t *testing.T) *sshRig {
 	t.Cleanup(func() { client.Close() })
 	return &sshRig{testRig: g, addr: ln.Addr().String(), client: client, keyPath: keyPath, certPath: certPath}
 }
-
-// discardStore is an sshsrv.Store that keeps nothing.
-type discardStore struct{}
-
-func (discardStore) SaveRevocations(*trust.Revocations) error { return nil }
-func (discardStore) SaveHostCert(*ssh.Certificate) error      { return nil }
 
 func newSigner(t *testing.T) ssh.Signer {
 	t.Helper()

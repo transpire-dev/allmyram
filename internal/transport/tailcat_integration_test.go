@@ -56,7 +56,7 @@ func sshServer(t *testing.T) testRunner {
 		HostKey:     hostKey,
 		HostCert:    hostCert,
 		Revocations: trust.NewRevocations(o.Pub),
-		Store:       discardStore{},
+		Store:       trusttest.DiscardStore{},
 		Commands: map[string]sshsrv.Handler{
 			"echo-args": func(ctx context.Context, s sshsrv.Session) error {
 				_, err := io.WriteString(s.Stdout(), strings.Join(s.Args(), " "))
@@ -69,12 +69,6 @@ func sshServer(t *testing.T) testRunner {
 	}
 	return testRunner{srv: srv, owner: o.Signer(), day: day, hostKey: hostKey.PublicKey()}
 }
-
-// discardStore is an sshsrv.Store that keeps nothing.
-type discardStore struct{}
-
-func (discardStore) SaveRevocations(*trust.Revocations) error { return nil }
-func (discardStore) SaveHostCert(*ssh.Certificate) error      { return nil }
 
 func TestSSHOverTailcat(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)

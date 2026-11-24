@@ -3,6 +3,7 @@
 package trusttest
 
 import (
+	"allmyram/internal/trust"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
@@ -129,3 +130,10 @@ func (a *Agent) SignWithFlags(k ssh.PublicKey, data []byte, f agent.SignatureFla
 	a.signs.Add(1)
 	return a.keyring.SignWithFlags(k, data, f)
 }
+
+// DiscardStore keeps nothing: it satisfies sshsrv.Store for tests that do not
+// look at what a server saves.
+type DiscardStore struct{}
+
+func (DiscardStore) SaveRevocations(*trust.Revocations) error { return nil }
+func (DiscardStore) SaveHostCert(*ssh.Certificate) error      { return nil }
