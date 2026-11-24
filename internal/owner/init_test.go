@@ -187,3 +187,38 @@ func TestInitKeepsTailcatIdentity(t *testing.T) {
 		t.Error("tailcat.json was replaced")
 	}
 }
+
+func TestInitUsesEnvAgentWithoutStoringIt(t *testing.T) {
+	opts, agent, _ := initFixture(t)
+	t.Setenv("SSH_AUTH_SOCK", agent.Socket)
+	opts.AgentSocket = ""
+	_, err := Init(ctx, opts)
+	must(t, err)
+	wantSigns(t, agent, 2)
+	l, err := Open(opts.ConfigPath)
+	must(t, err)
+	cfg, err := l.Dir.ReadConfig()
+	must(t, err)
+	if cfg.OwnerAgentSocket != "" {
+		t.Errorf("owner_agent_socket = %q, want it unset", cfg.OwnerAgentSocket)
+	}
+}
+
+func TestInitDropsRunnersOfAnOldSetup(t *testing.T) {
+	opts, _, _ := initFixture(t)
+	dir := filepath.Dir(opts.ConfigPath)
+	must(t, os.Mkdir(dir, 0o700))
+	must(t, os.WriteFile(opts.ConfigPath, []byte(`{"runners": {"old": {"address": "x"}}}`), 0o600))
+	res, err := Init(ctx, opts)
+	must(t, err)
+	if !slices.Equal(res.DroppedRunners, []string{"old"}) {
+		t.Errorf("DroppedRunners = %v", res.DroppedRunners)
+	}
+	l, err := Open(opts.ConfigPath)
+	must(t, err)
+	cfg, err := l.Dir.ReadConfig()
+	must(t, err)
+	if len(cfg.Runners) != 0 {
+		t.Errorf("runners = %v", cfg.Runners)
+	}
+}

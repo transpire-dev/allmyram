@@ -41,7 +41,8 @@ type InitOptions struct {
 type InitResult struct {
 	OwnerFingerprint     string
 	ClientKeyFingerprint string
-	// DroppedRunners are the runners removed from client.json by NewOwner.
+	// DroppedRunners are the runners removed from client.json: they were
+	// trusted under an earlier setup and must rejoin.
 	DroppedRunners []string
 }
 
@@ -50,7 +51,7 @@ type InitResult struct {
 // first day key, and both are made before any file is changed, so a refused
 // prompt leaves the laptop as it was. client.json is written last.
 func Init(ctx context.Context, opts InitOptions) (InitResult, error) {
-	socket := opts.AgentSocket
+	socket := opts.AgentSocket // stored as given; the fallback is not
 	if socket == "" {
 		socket = os.Getenv("SSH_AUTH_SOCK")
 	}
@@ -84,6 +85,11 @@ func Init(ctx context.Context, opts InitOptions) (InitResult, error) {
 	}
 	old, err := dir.ReadConfig()
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return InitResult{}, err
+	}
+
+	tailcatPath := laptopdir.DefaultsBeside(opts.ConfigPath)(old.TailcatKey, laptopdir.TailcatKeyFile)
+	if _, err := transport.ClientPublicKey(tailcatPath); err != nil {
 		return InitResult{}, err
 	}
 
@@ -129,10 +135,6 @@ func Init(ctx context.Context, opts InitOptions) (InitResult, error) {
 	if err := l.saveDayKey(day, dayPEM); err != nil {
 		return InitResult{}, err
 	}
-	tailcatPath := laptopdir.DefaultsBeside(opts.ConfigPath)(old.TailcatKey, laptopdir.TailcatKeyFile)
-	if _, err := transport.ClientPublicKey(tailcatPath); err != nil {
-		return InitResult{}, err
-	}
 	if err := renameio.WriteFile(dir.File(laptopdir.ClientCertFile), ssh.MarshalAuthorizedKey(clientCert), 0o600); err != nil {
 		return InitResult{}, err
 	}
@@ -141,11 +143,12 @@ func Init(ctx context.Context, opts InitOptions) (InitResult, error) {
 		OwnerFingerprint:     ssh.FingerprintSHA256(ownerPub),
 		ClientKeyFingerprint: ssh.FingerprintSHA256(clientPub),
 	}
+	// Runners trusted under an earlier setup must rejoin under this owner.
+	for name := range old.Runners {
+		res.DroppedRunners = append(res.DroppedRunners, name)
+	}
+	slices.Sort(res.DroppedRunners)
 	if opts.NewOwner {
-		for name := range old.Runners {
-			res.DroppedRunners = append(res.DroppedRunners, name)
-		}
-		slices.Sort(res.DroppedRunners)
 		if err := removeRevocations(dir); err != nil {
 			return InitResult{}, err
 		}
@@ -155,7 +158,7 @@ func Init(ctx context.Context, opts InitOptions) (InitResult, error) {
 		// path, which Init did not move.
 		*c = laptopdir.Config{
 			Runners:          map[string]laptopdir.RunnerEntry{},
-			OwnerAgentSocket: socket,
+			OwnerAgentSocket: opts.AgentSocket,
 			TailcatKey:       old.TailcatKey,
 		}
 		return nil
