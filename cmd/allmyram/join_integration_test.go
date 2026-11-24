@@ -18,40 +18,53 @@ import (
 	"allmyram/internal/laptopdir"
 )
 
-// `allmyram invite` and `allmyram join` over real tailcat: the runner saves
-// its state and prints a bundle that install-step write-trust accepts, and
-// the laptop records the runner.
-func TestInviteAndJoinOverTailcat(t *testing.T) {
-	configPath, _ := laptopWithDayKey(t, time.Hour)
-	claimTerminal(t)
+// cliInvite is `allmyram invite` running in the background.
+type cliInvite struct {
+	invite string
+	code   chan int
+	stderr *bytes.Buffer // read only after code
+	rest   chan []string // stdout after the invite, once it ends
+}
 
+// startCLIInvite runs `allmyram invite` at a claimed terminal, answering the
+// approval prompt with answer, and waits for it to print the invite.
+func startCLIInvite(t *testing.T, configPath, answer string) *cliInvite {
+	t.Helper()
+	claimTerminal(t)
 	pr, pw := io.Pipe()
-	var inviteErr bytes.Buffer
-	inviteCode := make(chan int, 1)
+	c := &cliInvite{code: make(chan int, 1), stderr: &bytes.Buffer{}, rest: make(chan []string, 1)}
 	go func() {
 		defer pw.Close()
-		inviteCode <- run([]string{"invite", "--config", configPath, "--tailnet-peer", "100.64.1.2"}, strings.NewReader("y\n"), pw, &inviteErr)
+		c.code <- run([]string{"invite", "--config", configPath, "--tailnet-peer", "100.64.1.2"}, strings.NewReader(answer), pw, c.stderr)
 	}()
-	var inviteOut []string
-	var invite string
+	var out []string
 	sc := bufio.NewScanner(pr)
-	for invite == "" && sc.Scan() {
-		inviteOut = append(inviteOut, sc.Text())
+	for c.invite == "" && sc.Scan() {
+		out = append(out, sc.Text())
 		if strings.HasPrefix(sc.Text(), "allmyram-invite-v1:") {
-			invite = sc.Text()
+			c.invite = sc.Text()
 		}
 	}
-	if invite == "" {
-		t.Fatalf("invite printed no invite: stdout %q stderr %q", inviteOut, inviteErr.String())
+	if c.invite == "" {
+		t.Fatalf("invite printed no invite: stdout %q, exit %d, stderr %q", out, <-c.code, c.stderr.String())
 	}
-	rest := make(chan []string, 1)
 	go func() {
 		var lines []string
 		for sc.Scan() {
 			lines = append(lines, sc.Text())
 		}
-		rest <- lines
+		c.rest <- lines
 	}()
+	return c
+}
+
+// `allmyram invite` and `allmyram join` over real tailcat: the runner saves
+// its state and prints a bundle that install-step write-trust accepts, and
+// the laptop records the runner.
+func TestInviteAndJoinOverTailcat(t *testing.T) {
+	configPath, _ := laptopWithDayKey(t, time.Hour)
+	inv := startCLIInvite(t, configPath, "y\n")
+	invite := inv.invite
 
 	dir := t.TempDir()
 	stateDir := filepath.Join(dir, "state")
@@ -72,18 +85,18 @@ func TestInviteAndJoinOverTailcat(t *testing.T) {
 	if !strings.Contains(logged.String(), "chosen for the new address") {
 		t.Errorf("join did not make a tailcat identity: log %q", logged.String())
 	}
-	if c := <-inviteCode; c != 0 {
-		t.Fatalf("invite: code=%d stderr=%q", c, inviteErr.String())
+	if c := <-inv.code; c != 0 {
+		t.Fatalf("invite: code=%d stderr=%q", c, inv.stderr.String())
 	}
-	if out := strings.Join(<-rest, "\n"); !strings.Contains(out, "smaug joined") {
+	if out := strings.Join(<-inv.rest, "\n"); !strings.Contains(out, "smaug joined") {
 		t.Errorf("invite's output %q does not say smaug joined", out)
 	}
 	m := regexp.MustCompile(`fingerprint: (\S+)`).FindStringSubmatch(errs)
 	if m == nil {
 		t.Fatalf("join showed no fingerprint: %q", errs)
 	}
-	if fp := m[1]; !strings.Contains(inviteErr.String(), "fingerprint "+fp+"?") {
-		t.Errorf("the screens differ: join showed %q, invite asked %q", fp, inviteErr.String())
+	if fp := m[1]; !strings.Contains(inv.stderr.String(), "fingerprint "+fp+"?") {
+		t.Errorf("the screens differ: join showed %q, invite asked %q", fp, inv.stderr.String())
 	}
 	for _, f := range []string{"host-cert.pub", "revocations", "tailcat-key.json"} {
 		assertMode(t, filepath.Join(stateDir, f), 0o600)
@@ -109,5 +122,50 @@ func TestInviteAndJoinOverTailcat(t *testing.T) {
 	entry, ok := cfg.Runners["smaug"]
 	if !ok || entry.HostKey != authorizedLine(parsePub(t, host+".pub")) {
 		t.Errorf("client.json smaug = %+v, want the runner's host key", entry)
+	}
+}
+
+// The owner answers no: invite and join both fail saying so, the runner's
+// state directory gets nothing but its tailcat key, and the laptop does not
+// record the runner.
+func TestInviteRefusedOverTailcat(t *testing.T) {
+	configPath, _ := laptopWithDayKey(t, time.Hour)
+	inv := startCLIInvite(t, configPath, "n\n")
+	dir := t.TempDir()
+	stateDir := filepath.Join(dir, "state")
+	if err := os.Mkdir(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	host := newHostKey(t, dir)
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	defer log.SetOutput(os.Stderr)
+	code, bundle, errs := runCmdIn(t, inv.invite+"\n", "join", "--name", "balrog", "--host-key", host,
+		"--state-dir", stateDir, "--trust-file", filepath.Join(dir, "no-trust.json"))
+	if !strings.Contains(logged.String(), "chosen for the new address") {
+		t.Errorf("join did not make a tailcat identity: log %q", logged.String())
+	}
+	if code != 1 || bundle != "" || !strings.Contains(errs, "refused") {
+		t.Errorf("join refused: code=%d stdout=%q stderr=%q, want 1 saying refused", code, bundle, errs)
+	}
+	if c := <-inv.code; c != 1 || !strings.Contains(inv.stderr.String(), "refused") {
+		t.Errorf("invite refused: code=%d stderr=%q, want 1 saying refused", c, inv.stderr.String())
+	}
+	if out := strings.Join(<-inv.rest, "\n"); out != "" {
+		t.Errorf("invite printed %q after the invite, want nothing", out)
+	}
+	entries, err := os.ReadDir(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "tailcat-key.json" {
+		t.Errorf("the state directory holds %v, want only tailcat-key.json", entries)
+	}
+	cfg, err := laptopdir.ReadConfig(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := cfg.Runners["balrog"]; ok {
+		t.Error("client.json names balrog after a refusal")
 	}
 }

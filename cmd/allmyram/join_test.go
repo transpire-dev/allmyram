@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/netip"
 	"os"
@@ -319,8 +320,10 @@ type laptopSide struct {
 	owner      ssh.Signer
 	revs       *trust.Revocations
 	runnerRevs []trust.Revocation
-	pending    join.Pending
-	err        error
+	// onCommit, when set, runs as the laptop records the runner.
+	onCommit func()
+	pending  join.Pending
+	err      error
 }
 
 func (l *laptopSide) run(t *testing.T, ctx context.Context, conn net.Conn, runnerNode key.NodePublic) {
@@ -351,7 +354,12 @@ func (l *laptopSide) run(t *testing.T, ctx context.Context, conn net.Conn, runne
 			}
 			return cert, revs, nil
 		},
-		Commit: func(join.Pending) error { return nil },
+		Commit: func(join.Pending) error {
+			if l.onCommit != nil {
+				l.onCommit()
+			}
+			return nil
+		},
 	})
 }
 
@@ -486,8 +494,72 @@ func TestPreviousTrust(t *testing.T) {
 	if err := os.WriteFile(cfg.RevocationsFile(), []byte("garbage"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := previousTrust(trustPath, stateDir); err == nil || !strings.Contains(err.Error(), cfg.RevocationsFile()) {
-		t.Errorf("corrupt revocations: previousTrust error = %v, want one naming %s", err, cfg.RevocationsFile())
+	_, _, err = previousTrust(trustPath, stateDir)
+	if err == nil || !strings.Contains(err.Error(), cfg.RevocationsFile()) || !strings.Contains(err.Error(), "move it aside and rerun `sudo bash install.sh --join`") {
+		t.Errorf("corrupt revocations: previousTrust error = %v, want one naming %s and the way forward", err, cfg.RevocationsFile())
+	}
+
+	// trust.json is read as strictly as set-tailnet-peer reads it.
+	var fields map[string]any
+	if err := json.Unmarshal(tf, &fields); err != nil {
+		t.Fatal(err)
+	}
+	fields["ca_public_key"] = "left over"
+	extra, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(trustPath, extra, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = previousTrust(trustPath, stateDir)
+	if err == nil || !strings.Contains(err.Error(), trustPath) || !strings.Contains(err.Error(), "move it aside and rerun `sudo bash install.sh --join`") {
+		t.Errorf("trust.json with an unknown field: previousTrust error = %v, want one naming %s and the way forward", err, trustPath)
+	}
+}
+
+// When the laptop's acknowledgement never comes, join keeps what it saved
+// but fails, saying the laptop did not confirm and how to finish, and
+// writes no bundle; the laptop reports the lost acknowledgement.
+func TestJoinUnconfirmed(t *testing.T) {
+	dir := t.TempDir()
+	host := newHostKey(t, dir)
+	hostKey, err := loadHostKey(host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv, priv := newInvite(t)
+	owner := trusttest.Ed25519Signer(t)
+	laptop := &laptopSide{inv: inv, priv: priv, owner: owner, revs: trust.NewRevocations(owner.PublicKey())}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	laptopConn, runnerConn := net.Pipe()
+	laptop.onCommit = func() { laptopConn.Close() }
+	runnerNode := key.NewNode().Public()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		laptop.run(t, ctx, laptopConn, runnerNode)
+	}()
+	bundle, err := joinOver(ctx, runnerConn, inv, join.RunnerParams{
+		Name: "smaug", HostKey: hostKey, Address: testAddr(t), NodeKey: runnerNode,
+	}, dir, &strings.Builder{})
+	runnerConn.Close()
+	<-done
+	if !errors.Is(laptop.err, join.ErrAckLost) || laptop.pending.Name != "smaug" {
+		t.Errorf("laptop: %q, %v; want smaug with join.ErrAckLost", laptop.pending.Name, laptop.err)
+	}
+	if err == nil || bundle != nil {
+		t.Fatalf("joinOver = %d bytes, %v; want no bundle and an error", len(bundle), err)
+	}
+	for _, want := range []string{"saved the host certificate", "laptop did not confirm", "run `allmyram invite` and `install.sh --join` again"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("joinOver error %q lacks %q", err, want)
+		}
+	}
+	cfg := runner.Config{StateDir: dir, Owner: owner.PublicKey()}
+	if _, _, err := runner.LoadTrustState(cfg); err != nil {
+		t.Errorf("the saved state does not load: %v", err)
 	}
 }
 

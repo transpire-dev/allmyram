@@ -138,15 +138,17 @@ func previousTrust(trustFile, stateDir string) (ssh.PublicKey, *trust.Revocation
 		return nil, nil, err
 	}
 	var tf runner.TrustFile
-	if err := json.Unmarshal(b, &tf); err != nil {
-		return nil, nil, fmt.Errorf("%s: %w", trustFile, err)
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&tf); err != nil {
+		return nil, nil, unusableTrustFile(trustFile, err)
 	}
 	if err := tf.Validate(); err != nil {
-		return nil, nil, fmt.Errorf("%s: %w", trustFile, err)
+		return nil, nil, unusableTrustFile(trustFile, err)
 	}
 	owner, _, _, _, err := ssh.ParseAuthorizedKey([]byte(tf.OwnerPublicKey))
 	if err != nil {
-		return nil, nil, fmt.Errorf("%s: %w", trustFile, err)
+		return nil, nil, unusableTrustFile(trustFile, err)
 	}
 	revsFile := runner.Config{StateDir: stateDir}.RevocationsFile()
 	rb, err := os.ReadFile(revsFile)
@@ -158,9 +160,15 @@ func previousTrust(trustFile, stateDir string) (ssh.PublicKey, *trust.Revocation
 	}
 	revs, err := trust.ParseRevocations(owner, rb)
 	if err != nil {
-		return nil, nil, fmt.Errorf("%s: %w", revsFile, err)
+		return nil, nil, unusableTrustFile(revsFile, err)
 	}
 	return owner, revs, nil
+}
+
+// unusableTrustFile is the error for an earlier join's file that cannot be
+// read, with the way forward: a join without it.
+func unusableTrustFile(path string, err error) error {
+	return fmt.Errorf("%s: %w; move it aside and rerun `sudo bash install.sh --join`", path, err)
 }
 
 // readInvite reads the invite from the first line of r.

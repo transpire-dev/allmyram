@@ -1,6 +1,8 @@
 package main
 
 import (
+	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -10,6 +12,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"allmyram/internal/join"
 	"allmyram/internal/laptopdir"
 	"allmyram/internal/trust/trusttest"
 )
@@ -293,7 +296,14 @@ func TestRotateClientKeyCommand(t *testing.T) {
 	// The owner refuses the old key's revocation: the paste-able revoke
 	// line is printed and the command fails.
 	agent.RefuseAfter(1)
+	// The agent server logs the refused request.
+	var logged strings.Builder
+	log.SetOutput(&logged)
+	defer log.SetOutput(os.Stderr)
 	code, _, errs = runCmd(t, "rotate-client-key", "--config", configPath)
+	if !strings.Contains(logged.String(), "trusttest: signing refused") {
+		t.Errorf("the agent did not log the refusal: %q", logged.String())
+	}
 	if code != 1 || !strings.Contains(errs, "allmyram revoke 'ssh-ed25519 ") {
 		t.Errorf("rotate with the revocation refused: code=%d stderr=%q, want 1 with the revoke line", code, errs)
 	}
@@ -332,6 +342,9 @@ func TestRenewDayKeyCommand(t *testing.T) {
 }
 
 func TestInviteNeedsTerminal(t *testing.T) {
+	prev := stdinIsTerminal
+	stdinIsTerminal = func() bool { return false }
+	t.Cleanup(func() { stdinIsTerminal = prev })
 	configPath, agent := laptopWithDayKey(t, time.Hour)
 	before := agent.Signs()
 	start := time.Now()
@@ -365,5 +378,37 @@ func TestApprovePrompt(t *testing.T) {
 		if tc.prompt != "" && stderr.String() != tc.prompt {
 			t.Errorf("prompt = %q, want %q", stderr.String(), tc.prompt)
 		}
+	}
+}
+
+// How an invite ended, as Wait reports it: joined, recorded with the
+// acknowledgement lost (still 0, said once), or refused (1).
+func TestReportInvite(t *testing.T) {
+	smaug := join.Pending{Name: "smaug"}
+	var out, errb strings.Builder
+	if code := reportInvite(smaug, nil, &out, &errb); code != 0 || out.String() != "smaug joined\n" || errb.String() != "" {
+		t.Errorf("joined: code=%d stdout=%q stderr=%q", code, out.String(), errb.String())
+	}
+
+	out.Reset()
+	errb.Reset()
+	ackLost := fmt.Errorf("runner %q is recorded on the laptop; the runner may not have heard back, so check that its join finished: %w", "smaug", join.ErrAckLost)
+	code := reportInvite(smaug, ackLost, &out, &errb)
+	if code != 0 {
+		t.Errorf("ack lost: code=%d, want 0", code)
+	}
+	if out.String() != "" {
+		t.Errorf("ack lost: stdout %q, want nothing: stderr already says the runner is recorded", out.String())
+	}
+	for _, want := range []string{"recorded on the laptop", "may not have heard back", "If install.sh on smaug did not finish, run `allmyram invite` and `install.sh --join` again."} {
+		if !strings.Contains(errb.String(), want) {
+			t.Errorf("ack lost: stderr %q lacks %q", errb.String(), want)
+		}
+	}
+
+	out.Reset()
+	errb.Reset()
+	if code := reportInvite(join.Pending{}, join.ErrRefused, &out, &errb); code != 1 || out.String() != "" || !strings.Contains(errb.String(), "refused") {
+		t.Errorf("refused: code=%d stdout=%q stderr=%q, want 1 saying refused", code, out.String(), errb.String())
 	}
 }

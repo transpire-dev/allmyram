@@ -114,16 +114,23 @@ func runInvite(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "invite (a secret until it is used; paste it into install.sh --join on the runner within %s):\n%s\n", owner.InviteWait, inviting.Invite)
 	fmt.Fprintln(stderr, "waiting for the runner to connect...")
 	p, err := inviting.Wait(ctx)
+	return reportInvite(p, err, stdout, stderr)
+}
+
+// reportInvite says how an invite ended and returns invite's exit status. A
+// lost acknowledgement still exits 0: the runner is recorded on the laptop,
+// and Wait's error says so and that the runner may not have heard back.
+func reportInvite(p join.Pending, err error, stdout, stderr io.Writer) int {
 	switch {
 	case err == nil:
 		fmt.Fprintf(stdout, "%s joined\n", p.Name)
 		return 0
 	case errors.Is(err, join.ErrAckLost):
-		fmt.Fprintf(stdout, "%s is recorded on this laptop\n", p.Name)
 		fmt.Fprintf(stderr, "allmyram invite: %v\nIf install.sh on %s did not finish, run `allmyram invite` and `install.sh --join` again.\n", err, p.Name)
 		return 0
 	default:
-		return fail(err)
+		fmt.Fprintf(stderr, "allmyram invite: %v\n", err)
+		return 1
 	}
 }
 
