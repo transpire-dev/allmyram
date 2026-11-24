@@ -1,0 +1,234 @@
+// Package laptopdir is the layout of the laptop's files: client.json and the
+// keys, certificates and trust state kept beside it, and the locks that keep
+// two allmyram processes from overwriting each other's changes.
+package laptopdir
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+
+	"github.com/google/renameio/v2"
+	"golang.org/x/crypto/ssh"
+
+	"allmyram/internal/filelock"
+	"allmyram/internal/trust"
+)
+
+// File names beside client.json.
+const (
+	OwnerPubFile    = "owner.pub"
+	ClientKeyFile   = "client"
+	ClientCertFile  = "client-cert.pub"
+	ApprovalFile    = "client-approval"
+	DayKeyFile      = "day-key"
+	DayCertFile     = "day-key-cert.pub"
+	RevocationsFile = "revocations"
+	HostExpiryFile  = "host-expiry.json"
+	TailcatKeyFile  = "tailcat.json"
+
+	DayKeyLock      = "day-key.lock"
+	RevocationsLock = "revocations.lock"
+	ConfigLock      = "client.json.lock"
+)
+
+// RunnerEntry is one runner in client.json.
+type RunnerEntry struct {
+	// Address (address) is the runner's tailcat address. It is a secret.
+	// The runner's host certificate must name the runner as it is named here.
+	Address string `json:"address"`
+}
+
+// Config is client.json. Paths left empty default to files beside it.
+type Config struct {
+	Runners          map[string]RunnerEntry `json:"runners"`
+	CAPublicKey      string                 `json:"ca_public_key,omitempty"`      // default ca.pub
+	OwnerPublicKey   string                 `json:"owner_public_key,omitempty"`   // default owner.pub
+	OwnerAgentSocket string                 `json:"owner_agent_socket,omitempty"` // default $SSH_AUTH_SOCK
+	ClientKey        string                 `json:"client_key,omitempty"`         // default client
+	ClientCert       string                 `json:"client_cert,omitempty"`        // default client-cert.pub
+	TailcatKey       string                 `json:"tailcat_key,omitempty"`        // default tailcat.json
+}
+
+// DefaultConfigPath is ~/.config/allmyram/client.json.
+func DefaultConfigPath() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".config", "allmyram", "client.json"), nil
+}
+
+// CheckPrivate refuses a secret file that others may read.
+func CheckPrivate(path, what string) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if info.Mode().Perm()&0o077 != 0 {
+		return fmt.Errorf("%s has mode %04o; it holds %s, so it must be 0600 (chmod 600 it)", path, info.Mode().Perm(), what)
+	}
+	return nil
+}
+
+// DefaultsBeside returns a function that resolves a configured path, or the
+// default name in the config file's directory when it is empty.
+func DefaultsBeside(configPath string) func(p, def string) string {
+	return func(p, def string) string {
+		if p == "" {
+			return filepath.Join(filepath.Dir(configPath), def)
+		}
+		return p
+	}
+}
+
+// ReadConfig reads client.json, refusing unknown fields and a file others
+// may read.
+func ReadConfig(path string) (Config, error) {
+	if err := CheckPrivate(path, "runner addresses, which are secrets"); err != nil {
+		return Config{}, err
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return Config{}, err
+	}
+	var cfg Config
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&cfg); err != nil {
+		return Config{}, fmt.Errorf("%s: %w", path, err)
+	}
+	return cfg, nil
+}
+
+// Dir is the directory holding client.json and the laptop's other files.
+type Dir struct {
+	ConfigPath string // client.json
+	Path       string // its directory
+}
+
+// Open returns the laptop directory that holds the config at configPath,
+// refusing one that others may enter.
+func Open(configPath string) (Dir, error) {
+	d := Dir{ConfigPath: configPath, Path: filepath.Dir(configPath)}
+	info, err := os.Stat(d.Path)
+	if err != nil {
+		return Dir{}, err
+	}
+	if info.Mode().Perm()&0o077 != 0 {
+		return Dir{}, fmt.Errorf("%s has mode %04o; it holds the laptop's keys, so it must be 0700 (chmod 700 it)", d.Path, info.Mode().Perm())
+	}
+	return d, nil
+}
+
+// File is the path of the named file in the directory.
+func (d Dir) File(name string) string { return filepath.Join(d.Path, name) }
+
+// ReadConfig reads client.json.
+func (d Dir) ReadConfig() (Config, error) { return ReadConfig(d.ConfigPath) }
+
+// UpdateConfig rereads client.json under its lock (a missing file is an empty
+// config), applies f, and writes the result 0600, replacing the file whole.
+func (d Dir) UpdateConfig(f func(*Config) error) error {
+	unlock, err := filelock.Lock(d.File(ConfigLock))
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	cfg, err := d.ReadConfig()
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if err := f(&cfg); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return err
+	}
+	return renameio.WriteFile(d.ConfigPath, append(data, '\n'), 0o600)
+}
+
+// OwnerPub reads the owner's public key (owner_public_key, default owner.pub).
+func (d Dir) OwnerPub() (ssh.PublicKey, error) {
+	cfg, err := d.ReadConfig()
+	if err != nil {
+		return nil, err
+	}
+	path := DefaultsBeside(d.ConfigPath)(cfg.OwnerPublicKey, OwnerPubFile)
+	text, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	k, _, _, _, err := ssh.ParseAuthorizedKey(text)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	if err := trust.CheckOwnerKeyType(k); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return k, nil
+}
+
+// Revocations reads the saved revocations, verifying each under the owner
+// key. A missing file is an empty set.
+func (d Dir) Revocations() (*trust.Revocations, error) {
+	owner, err := d.OwnerPub()
+	if err != nil {
+		return nil, err
+	}
+	return d.revocations(owner)
+}
+
+func (d Dir) revocations(owner ssh.PublicKey) (*trust.Revocations, error) {
+	b, err := os.ReadFile(d.File(RevocationsFile))
+	if errors.Is(err, fs.ErrNotExist) {
+		return trust.NewRevocations(owner), nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return trust.ParseRevocations(owner, b)
+}
+
+// UpdateRevocations rereads the revocations under their lock, applies f, and
+// saves the result 0600.
+func (d Dir) UpdateRevocations(f func(*trust.Revocations) error) error {
+	owner, err := d.OwnerPub()
+	if err != nil {
+		return err
+	}
+	unlock, err := filelock.Lock(d.File(RevocationsLock))
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	revs, err := d.revocations(owner)
+	if err != nil {
+		return err
+	}
+	if err := f(revs); err != nil {
+		return err
+	}
+	return renameio.WriteFile(d.File(RevocationsFile), revs.Marshal(), 0o600)
+}
+
+// AgentSocket is the ssh-agent socket that holds the owner key:
+// owner_agent_socket in client.json, else $SSH_AUTH_SOCK.
+func (d Dir) AgentSocket() (string, error) {
+	cfg, err := d.ReadConfig()
+	if err != nil {
+		return "", err
+	}
+	if cfg.OwnerAgentSocket != "" {
+		return cfg.OwnerAgentSocket, nil
+	}
+	if s := os.Getenv("SSH_AUTH_SOCK"); s != "" {
+		return s, nil
+	}
+	return "", fmt.Errorf("no ssh-agent for the owner key: set owner_agent_socket in %s, or SSH_AUTH_SOCK", d.ConfigPath)
+}

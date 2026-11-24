@@ -1,0 +1,171 @@
+// Package owner is what the laptop does with the owner key: keep a day key
+// certified by it, and sign the laptop's client certificate with that day key.
+// The owner key stays in an ssh-agent; it is asked for a signature once a day.
+package owner
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"time"
+
+	"github.com/google/renameio/v2"
+	"golang.org/x/crypto/ssh"
+
+	"allmyram/internal/filelock"
+	"allmyram/internal/laptopdir"
+	"allmyram/internal/trust"
+)
+
+// EarlyRenewal is how little of a day key's life must be left for a command
+// run at a terminal to renew it ahead of time, while the owner is there to
+// touch the sensor. Commands without a terminal wait until it expires.
+const EarlyRenewal = 8 * time.Hour
+
+// Laptop is the laptop's keys and certificates.
+type Laptop struct {
+	Dir laptopdir.Dir
+	// Now is the clock; tests set it.
+	Now func() time.Time
+}
+
+// Open opens the laptop directory that holds the config at configPath.
+func Open(configPath string) (*Laptop, error) {
+	d, err := laptopdir.Open(configPath)
+	if err != nil {
+		return nil, err
+	}
+	return &Laptop{Dir: d, Now: time.Now}, nil
+}
+
+// EnsureClientCert makes sure the client certificate is valid and follows the
+// current day key, asking the owner key for a new day key when the old one has
+// expired, or, when atTerminal, has under EarlyRenewal left. Concurrent callers
+// share one renewal. A refused or unreachable agent is an error at once.
+func (l *Laptop) EnsureClientCert(ctx context.Context, atTerminal bool) error {
+	return l.ensure(ctx, atTerminal, false)
+}
+
+// RenewDayKey gets a new day key from the owner key now, whatever is left of
+// the old one, and re-signs the client certificate.
+func (l *Laptop) RenewDayKey(ctx context.Context) error {
+	return l.ensure(ctx, false, true)
+}
+
+func (l *Laptop) ensure(ctx context.Context, atTerminal, force bool) error {
+	unlock, err := filelock.Lock(l.Dir.File(laptopdir.DayKeyLock))
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	ownerPub, err := l.Dir.OwnerPub()
+	if err != nil {
+		return err
+	}
+	now := l.Now()
+	day, err := l.loadDayKey(ownerPub, now)
+	renew := force
+	switch {
+	case errors.Is(err, errNoDayKey), errors.Is(err, errDayKeyExpired):
+		renew = true
+	case err != nil:
+		return err
+	case atTerminal && time.Unix(int64(day.Cert.ValidBefore), 0).Sub(now) < EarlyRenewal:
+		renew = true
+	}
+	if renew {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if day, err = l.makeDayKey(ownerPub, now); err != nil {
+			return err
+		}
+	}
+	return l.signClientCert(ownerPub, day, now)
+}
+
+// CurrentDayKey returns the day key without asking the owner for anything. It
+// is an error if there is none or it has expired.
+func (l *Laptop) CurrentDayKey() (trust.DayKey, error) {
+	ownerPub, err := l.Dir.OwnerPub()
+	if err != nil {
+		return trust.DayKey{}, err
+	}
+	day, err := l.loadDayKey(ownerPub, l.Now())
+	switch {
+	case errors.Is(err, errNoDayKey):
+		return trust.DayKey{}, fmt.Errorf("the laptop has no day key yet; run an allmyram command at a terminal to make one")
+	case errors.Is(err, errDayKeyExpired):
+		return trust.DayKey{}, fmt.Errorf("the day key has expired; run an allmyram command at a terminal to renew it")
+	}
+	return day, err
+}
+
+// signClientCert signs the client key with day unless the saved certificate
+// already comes from this day key and lasts as long.
+func (l *Laptop) signClientCert(ownerPub ssh.PublicKey, day trust.DayKey, now time.Time) error {
+	cfg, err := l.Dir.ReadConfig()
+	if err != nil {
+		return err
+	}
+	orDefault := laptopdir.DefaultsBeside(l.Dir.ConfigPath)
+	keyPath := orDefault(cfg.ClientKey, laptopdir.ClientKeyFile)
+	certPath := orDefault(cfg.ClientCert, laptopdir.ClientCertFile)
+
+	if err := laptopdir.CheckPrivate(keyPath, "the client's SSH private key"); err != nil {
+		return err
+	}
+	keyPEM, err := os.ReadFile(keyPath)
+	if err != nil {
+		return err
+	}
+	client, err := ssh.ParsePrivateKey(keyPEM)
+	if err != nil {
+		return fmt.Errorf("%s: %w", keyPath, err)
+	}
+	if current(certPath, client.PublicKey(), day) {
+		return nil
+	}
+	approvalPath := l.Dir.File(laptopdir.ApprovalFile)
+	approvalBytes, err := os.ReadFile(approvalPath)
+	if err != nil {
+		return err
+	}
+	approval, err := trust.ParseApproval(approvalBytes)
+	if err != nil {
+		return fmt.Errorf("%s: %w", approvalPath, err)
+	}
+	if err := approval.Verify(ownerPub); err != nil {
+		return fmt.Errorf("%s: %w", approvalPath, err)
+	}
+	cert, err := day.SignClient(client.PublicKey(), approval, now)
+	if err != nil {
+		return err
+	}
+	return renameio.WriteFile(certPath, ssh.MarshalAuthorizedKey(cert), 0o600)
+}
+
+// current reports whether the certificate saved at path is for client, carries
+// day's certificate, and lasts as long as day does. Anything unreadable is not
+// current: the file is derived, and gets replaced.
+func current(path string, client ssh.PublicKey, day trust.DayKey) bool {
+	text, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	pub, _, _, _, err := ssh.ParseAuthorizedKey(text)
+	if err != nil {
+		return false
+	}
+	cert, ok := pub.(*ssh.Certificate)
+	if !ok || !bytes.Equal(cert.Key.Marshal(), client.Marshal()) {
+		return false
+	}
+	embedded, err := trust.DayCertOf(cert)
+	if err != nil || !bytes.Equal(embedded.Marshal(), day.Cert.Marshal()) {
+		return false
+	}
+	return cert.ValidBefore >= day.Cert.ValidBefore
+}

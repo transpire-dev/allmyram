@@ -1,0 +1,80 @@
+package owner
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"time"
+
+	"github.com/google/renameio/v2"
+	"golang.org/x/crypto/ssh"
+
+	"allmyram/internal/laptopdir"
+	"allmyram/internal/trust"
+)
+
+// errNoDayKey means the laptop has no day key yet.
+var errNoDayKey = errors.New("no day key")
+
+// errDayKeyExpired means the day key's certificate has ended.
+var errDayKeyExpired = errors.New("the day key has expired")
+
+// loadDayKey reads the saved day key and checks its certificate at now. It
+// returns errNoDayKey if there is none and errDayKeyExpired if it has ended.
+// Any other error means the files are wrong, which renewing would hide.
+func (l *Laptop) loadDayKey(ownerPub ssh.PublicKey, now time.Time) (trust.DayKey, error) {
+	keyPath := l.Dir.File(laptopdir.DayKeyFile)
+	if err := laptopdir.CheckPrivate(keyPath, "the day key's private key"); errors.Is(err, fs.ErrNotExist) {
+		return trust.DayKey{}, errNoDayKey
+	} else if err != nil {
+		return trust.DayKey{}, err
+	}
+	keyPEM, err := os.ReadFile(keyPath)
+	if err != nil {
+		return trust.DayKey{}, err
+	}
+	certPath := l.Dir.File(laptopdir.DayCertFile)
+	certText, err := os.ReadFile(certPath)
+	if err != nil {
+		return trust.DayKey{}, err
+	}
+	day, err := trust.LoadDayKey(keyPEM, certText)
+	if err != nil {
+		return trust.DayKey{}, fmt.Errorf("%s, %s: %w", keyPath, certPath, err)
+	}
+	if !now.Before(time.Unix(int64(day.Cert.ValidBefore), 0)) {
+		return trust.DayKey{}, errDayKeyExpired
+	}
+	if err := trust.CheckDayCert(ownerPub, day.Cert, now); err != nil {
+		return trust.DayKey{}, fmt.Errorf("%s: %w", certPath, err)
+	}
+	return day, nil
+}
+
+// makeDayKey has the owner key, in the ssh-agent, certify a new day key and
+// saves it. The agent may ask the owner for Touch ID.
+func (l *Laptop) makeDayKey(ownerPub ssh.PublicKey, now time.Time) (trust.DayKey, error) {
+	socket, err := l.Dir.AgentSocket()
+	if err != nil {
+		return trust.DayKey{}, err
+	}
+	o, err := trust.ConnectOwner(socket, ownerPub)
+	if err != nil {
+		return trust.DayKey{}, err
+	}
+	defer o.Close()
+	day, keyPEM, err := trust.NewDayKey(o.Signer(), now)
+	if err != nil {
+		return trust.DayKey{}, err
+	}
+	// A crash between the two writes leaves a certificate for another key,
+	// which loadDayKey reports.
+	if err := renameio.WriteFile(l.Dir.File(laptopdir.DayCertFile), ssh.MarshalAuthorizedKey(day.Cert), 0o600); err != nil {
+		return trust.DayKey{}, err
+	}
+	if err := renameio.WriteFile(l.Dir.File(laptopdir.DayKeyFile), keyPEM, 0o600); err != nil {
+		return trust.DayKey{}, err
+	}
+	return day, nil
+}

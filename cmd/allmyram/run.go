@@ -12,6 +12,7 @@ import (
 
 	"allmyram/internal/client"
 	"allmyram/internal/job"
+	"allmyram/internal/laptopdir"
 )
 
 // configFlag adds --config, the client config, to fs.
@@ -34,7 +35,7 @@ func verboseFlag(fs *flag.FlagSet) *bool {
 func loadClient(configPath, runner string, verbose bool, stderr io.Writer) (*client.Client, error) {
 	if configPath == "" {
 		var err error
-		if configPath, err = client.DefaultConfigPath(); err != nil {
+		if configPath, err = laptopdir.DefaultConfigPath(); err != nil {
 			return nil, err
 		}
 	}
@@ -54,7 +55,7 @@ func runClientKey(args []string, stdout, stderr io.Writer) int {
 	path := *configPath
 	if path == "" {
 		var err error
-		if path, err = client.DefaultConfigPath(); err != nil {
+		if path, err = laptopdir.DefaultConfigPath(); err != nil {
 			fmt.Fprintf(stderr, "allmyram client-key: %v\n", err)
 			return 1
 		}

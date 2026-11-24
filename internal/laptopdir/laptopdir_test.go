@@ -1,0 +1,194 @@
+package laptopdir
+
+import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sync"
+	"testing"
+
+	"golang.org/x/crypto/ssh"
+
+	"allmyram/internal/trust"
+	"allmyram/internal/trust/trusttest"
+)
+
+// newDir makes a 0700 laptop directory with a config and an owner.pub for a
+// fresh owner key, returning the owner's signer.
+func newDir(t *testing.T) (Dir, ssh.Signer) {
+	t.Helper()
+	root := t.TempDir()
+	dir := filepath.Join(root, "allmyram")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, err := ssh.NewSignerFromKey(k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, OwnerPubFile), ssh.MarshalAuthorizedKey(owner.PublicKey()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := filepath.Join(dir, "client.json")
+	if err := os.WriteFile(cfg, []byte(`{"runners":{}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d, err := Open(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d, owner
+}
+
+func TestOpenRefusesLooseDirectory(t *testing.T) {
+	d, _ := newDir(t)
+	if err := os.Chmod(d.Path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(d.ConfigPath); err == nil {
+		t.Fatal("Open accepted a 0755 directory")
+	}
+}
+
+func TestUpdateConfigSerialized(t *testing.T) {
+	d, _ := newDir(t)
+	var wg sync.WaitGroup
+	const n = 8
+	for i := range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			err := d.UpdateConfig(func(c *Config) error {
+				if c.Runners == nil {
+					c.Runners = map[string]RunnerEntry{}
+				}
+				c.Runners[fmt.Sprintf("r%d", i)] = RunnerEntry{Address: "a"}
+				return nil
+			})
+			if err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
+	cfg, err := d.ReadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Runners) != n {
+		t.Fatalf("%d runners saved, want %d", len(cfg.Runners), n)
+	}
+	info, err := os.Stat(d.ConfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("client.json mode %v, want 0600", info.Mode().Perm())
+	}
+}
+
+func TestUpdateConfigCreatesMissingFile(t *testing.T) {
+	d, _ := newDir(t)
+	os.Remove(d.ConfigPath)
+	err := d.UpdateConfig(func(c *Config) error { c.OwnerAgentSocket = "/s"; return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := d.ReadConfig()
+	if err != nil || cfg.OwnerAgentSocket != "/s" {
+		t.Fatalf("got %+v, %v", cfg, err)
+	}
+}
+
+func TestUpdateRevocationsSerialized(t *testing.T) {
+	d, owner := newDir(t)
+	revs := make([]trust.Revocation, 2)
+	for i := range revs {
+		r, err := trust.SignRevocation(owner, trusttest.Ed25519Signer(t).PublicKey())
+		if err != nil {
+			t.Fatal(err)
+		}
+		revs[i] = r
+	}
+	var wg sync.WaitGroup
+	for _, r := range revs {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			err := d.UpdateRevocations(func(s *trust.Revocations) error {
+				_, err := s.Merge([]trust.Revocation{r})
+				return err
+			})
+			if err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
+	got, err := d.Revocations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range revs {
+		if !got.Has(r.Key) {
+			t.Errorf("revocation of %s missing", ssh.FingerprintSHA256(r.Key))
+		}
+	}
+	info, err := os.Stat(d.File(RevocationsFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("revocations mode %v, want 0600", info.Mode().Perm())
+	}
+}
+
+func TestRevocationsMissingFileIsEmpty(t *testing.T) {
+	d, _ := newDir(t)
+	got, err := d.Revocations()
+	if err != nil || got.Len() != 0 {
+		t.Fatalf("got %v, %v", got, err)
+	}
+}
+
+func TestOwnerPubRejectsUnsupportedKeyType(t *testing.T) {
+	d, _ := newDir(t)
+	rsaLike := trusttest.Ed25519Signer(t) // ed25519 is allowed
+	if err := os.WriteFile(d.File(OwnerPubFile), ssh.MarshalAuthorizedKey(rsaLike.PublicKey()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.OwnerPub(); err != nil {
+		t.Fatalf("ed25519 owner key refused: %v", err)
+	}
+	if err := os.WriteFile(d.File(OwnerPubFile), []byte("not a key\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.OwnerPub(); err == nil {
+		t.Fatal("garbage owner.pub accepted")
+	}
+}
+
+func TestAgentSocket(t *testing.T) {
+	d, _ := newDir(t)
+	t.Setenv("SSH_AUTH_SOCK", "")
+	if _, err := d.AgentSocket(); err == nil {
+		t.Fatal("no socket anywhere should be an error")
+	}
+	t.Setenv("SSH_AUTH_SOCK", "/env")
+	if got, err := d.AgentSocket(); err != nil || got != "/env" {
+		t.Fatalf("got %q, %v", got, err)
+	}
+	if err := d.UpdateConfig(func(c *Config) error { c.OwnerAgentSocket = "/cfg"; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := d.AgentSocket(); err != nil || got != "/cfg" {
+		t.Fatalf("got %q, %v", got, err)
+	}
+}

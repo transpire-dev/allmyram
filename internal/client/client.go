@@ -33,6 +33,7 @@ import (
 	"allmyram/internal/ca"
 	"allmyram/internal/crilog"
 	"allmyram/internal/job"
+	"allmyram/internal/laptopdir"
 	"allmyram/internal/runner"
 	"allmyram/internal/snapshot"
 	"allmyram/internal/transport"
@@ -72,35 +73,10 @@ var dialRunner = func(ctx context.Context, addr, tailcatKey string, tailcatLog i
 	return transport.Dial(ctx, tailcat.Addr(addr), tailcatKey, tailcatLog)
 }
 
-// RunnerEntry is one runner in client.json.
-type RunnerEntry struct {
-	// Address (address) is the runner's tailcat address. It is a secret.
-	// The runner's host certificate must name the runner as it is named here.
-	Address string `json:"address"`
-}
-
-// Config is client.json. Paths left empty default to files beside it.
-type Config struct {
-	Runners     map[string]RunnerEntry `json:"runners"`
-	CAPublicKey string                 `json:"ca_public_key,omitempty"` // default ca.pub
-	ClientKey   string                 `json:"client_key,omitempty"`    // default client
-	ClientCert  string                 `json:"client_cert,omitempty"`   // default client-cert.pub
-	TailcatKey  string                 `json:"tailcat_key,omitempty"`   // default tailcat.json
-}
-
-// DefaultConfigPath is ~/.config/allmyram/client.json.
-func DefaultConfigPath() (string, error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(home, ".config", "allmyram", "client.json"), nil
-}
-
 // Client talks to one runner.
 type Client struct {
 	name       string
-	runner     RunnerEntry
+	runner     laptopdir.RunnerEntry
 	configPath string
 	caKey      ssh.PublicKey
 	auth       ssh.Signer
@@ -125,7 +101,7 @@ type Client struct {
 // Load reads the client config at path and prepares a client for the runner
 // it calls name.
 func Load(path, name string) (*Client, error) {
-	cfg, err := readConfig(path)
+	cfg, err := laptopdir.ReadConfig(path)
 	if err != nil {
 		return nil, err
 	}
@@ -136,7 +112,7 @@ func Load(path, name string) (*Client, error) {
 	if entry.Address == "" {
 		return nil, fmt.Errorf("%s: runner %q has no address", path, name)
 	}
-	orDefault := defaultsBeside(path)
+	orDefault := laptopdir.DefaultsBeside(path)
 	caKey, err := readPublicKey(orDefault(cfg.CAPublicKey, "ca.pub"))
 	if err != nil {
 		return nil, err
@@ -217,46 +193,16 @@ func (i *Interrupts) Stop() { i.stop() }
 // regardless.
 func (c *Client) LogTailcat(w io.Writer) { c.tailcatLog = w }
 
-// readConfig reads client.json, refusing unknown fields and a file others
-// may read.
-func readConfig(path string) (Config, error) {
-	if err := checkPrivate(path, "runner addresses, which are secrets"); err != nil {
-		return Config{}, err
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return Config{}, err
-	}
-	var cfg Config
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&cfg); err != nil {
-		return Config{}, fmt.Errorf("%s: %w", path, err)
-	}
-	return cfg, nil
-}
-
-// defaultsBeside returns a function that resolves a configured path, or the
-// default name in the config file's directory when it is empty.
-func defaultsBeside(configPath string) func(p, def string) string {
-	return func(p, def string) string {
-		if p == "" {
-			return filepath.Join(filepath.Dir(configPath), def)
-		}
-		return p
-	}
-}
-
 // ClientKey returns the client's tailcat node key ("nodekey:<hex>"), for the
 // runners' allow lists, creating the identity (0600) if it doesn't exist yet.
 // It lives where the config at configPath says (tailcat_key), or in
 // tailcat.json beside it, including when the config doesn't exist yet.
 func ClientKey(configPath string) (string, error) {
-	cfg, err := readConfig(configPath)
+	cfg, err := laptopdir.ReadConfig(configPath)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return "", err
 	}
-	path := defaultsBeside(configPath)(cfg.TailcatKey, "tailcat.json")
+	path := laptopdir.DefaultsBeside(configPath)(cfg.TailcatKey, "tailcat.json")
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return "", err
 	}
@@ -267,24 +213,12 @@ func ClientKey(configPath string) (string, error) {
 	return k.String(), nil
 }
 
-// checkPrivate refuses a secret file that others may read.
-func checkPrivate(path, what string) error {
-	info, err := os.Stat(path)
-	if err != nil {
-		return err
-	}
-	if info.Mode().Perm()&0o077 != 0 {
-		return fmt.Errorf("%s has mode %04o; it holds %s, so it must be 0600 (chmod 600 it)", path, info.Mode().Perm(), what)
-	}
-	return nil
-}
-
 // checkTailcatKey requires the client's tailcat identity at path, named by
 // the config at configPath, to exist and load. Only `allmyram client-key`
 // makes one: a new identity is in no runner's allow list, and every
 // connection would fail as if the runner were down.
 func checkTailcatKey(path, configPath string) error {
-	if err := checkPrivate(path, "the client's tailcat private key"); errors.Is(err, fs.ErrNotExist) {
+	if err := laptopdir.CheckPrivate(path, "the client's tailcat private key"); errors.Is(err, fs.ErrNotExist) {
 		return missingTailcatKey(path, configPath)
 	} else if err != nil {
 		return err
@@ -329,7 +263,7 @@ func readPublicKey(path string) (ssh.PublicKey, error) {
 // refusing one that is not valid at now: the runner would refuse it with no
 // reason given.
 func loadClientIdentity(keyPath, certPath string, now time.Time) (ssh.Signer, error) {
-	if err := checkPrivate(keyPath, "the client's SSH private key"); err != nil {
+	if err := laptopdir.CheckPrivate(keyPath, "the client's SSH private key"); err != nil {
 		return nil, err
 	}
 	keyPEM, err := os.ReadFile(keyPath)
@@ -1088,7 +1022,7 @@ func GitSSH(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	path := os.Getenv(ConfigEnv)
 	if path == "" {
 		var err error
-		if path, err = DefaultConfigPath(); err != nil {
+		if path, err = laptopdir.DefaultConfigPath(); err != nil {
 			return fail(err)
 		}
 	}
