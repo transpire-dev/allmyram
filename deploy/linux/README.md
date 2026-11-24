@@ -172,6 +172,46 @@ name, `install.sh` stops the runner (and so its jobs), renames the
 and carries on as usual. The logs of runs that ended before the rename can
 no longer be read.
 
+## Inside the Mac runner's VM (`--vm`)
+
+A Mac runner keeps its sandboxes in a Lima VM (Debian 13 arm64) and runs the
+runner itself on the Mac. The VM's provisioning runs
+
+```sh
+sudo bash install.sh --vm --share /var/lib/allmyram/share --allowed-uid UID
+```
+
+from a directory holding the `linux/arm64` binaries (`just build-linux-arm64`),
+this directory's files and gVisor's aarch64 `gvisor.tar.zstd`. It installs
+what the Linux install does, minus the runner: packages, gVisor, containerd,
+the egress bridge and nft table, and three units: `allmyram-warden`,
+`allmyram-egress` and `allmyram-proxy`. It exits 0 when the three are
+`active`. It refuses the runner's flags (`--name`, `--ca-pub`, `--host-cert`,
+`--host-key`, `--allowed`, `--tailnet-peer`, `--registries`).
+
+What differs from a Linux runner:
+
+- **The share.** `--share` is the Mac's `vm-share` directory, mounted by
+  virtiofs. The warden's staging, workspaces and logs are `staging/`,
+  `workspaces/` and `logs/` under it (one mount, so the warden's rename
+  works), and the Mac runner writes `pods/<pod ip>` files naming each pod's
+  run. The share enforces no permissions in the VM (every entry reads
+  `0:0`; experiment 18), so there is no `allmyram-stage` group and no setgid
+  staging. `/var/lib/allmyram`, above the mount point, is `0750
+  root:allmyram-warden`: that keeps other VM processes off the share.
+- **The proxy.** `allmyram-proxy.service` runs `allmyram proxy --listen
+  10.78.0.1:3128 --pods <share>/pods` as `allmyram-proxy`, which is in group
+  `allmyram-warden` to reach the share. That group is also containerd's
+  socket group, so the unit hides `/run/containerd`.
+- **The warden.** `allowed_uid` is `--allowed-uid`: in the VM Lima's guest
+  agent, as root, forwards the warden's socket to the Mac, so it is the one
+  caller. A drop-in, `allmyram-warden.service.d/vm.conf`, clears the
+  unit's `SupplementaryGroups=` and `InaccessiblePaths=` (the group and the
+  `runner/` directory do not exist here).
+- **Jobs run as `allmyram-job`**, an unprivileged system user (the warden's
+  `runner_uid` and `runner_gid`). The share ignores ownership, so the uid
+  does not decide whether a job can write its workspace; gVisor confines it.
+
 ## Undo
 
 The header of `install.sh` lists every command. In short: disable and remove

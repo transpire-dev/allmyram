@@ -1,0 +1,34 @@
+# The egress proxy on its own, for the Mac runner's VM, where the runner
+# itself stays on the Mac. Installed by deploy/linux/install.sh --vm as
+# /etc/systemd/system/allmyram-proxy.service. It maps a pod's address to its
+# run through <share>/pods/<ip>, files the Mac runner writes.
+#
+# The unit file is rendered by install.sh: @SHARE@ is its --share.
+[Unit]
+Description=allmyram egress proxy: the jobs' only way out of the VM
+# The bridge holds 10.78.0.1, so the proxy cannot listen before it exists.
+# Restarting allmyram-egress restarts the proxy too (Requires=).
+Requires=allmyram-egress.service
+After=allmyram-egress.service
+
+[Service]
+User=allmyram-proxy
+Group=allmyram-proxy
+# Group allmyram-warden owns the way down to the share, which enforces no
+# permissions itself: /var/lib/allmyram is 0750 root:allmyram-warden.
+# That group is also containerd's socket group, root-equivalent, so the
+# proxy cannot see containerd's directory.
+SupplementaryGroups=allmyram-warden
+InaccessiblePaths=/run/containerd
+ExecStart=/usr/local/bin/allmyram proxy --listen 10.78.0.1:3128 --pods @SHARE@/pods
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+
+[Install]
+WantedBy=multi-user.target

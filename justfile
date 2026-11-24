@@ -10,6 +10,10 @@ vet:
 build-linux:
     GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o dist/linux-amd64/ ./cmd/allmyram ./cmd/allmyram-warden
 
+# Build both binaries for linux/arm64 into dist/linux-arm64/. Use to get binaries to run in the Mac runner's Lima VM.
+build-linux-arm64:
+    GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o dist/linux-arm64/ ./cmd/allmyram ./cmd/allmyram-warden
+
 # Run PKG's integration tests on smaug (cross-compiled here, copied over, run there). Use for tests that need Linux and gVisor.
 test-smaug PKG:
     mkdir -p dist/test

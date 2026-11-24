@@ -19,6 +19,7 @@ commands:
   ca          create the root CA and sign client and runner host certificates
   keygen      generate an ed25519 SSH key pair
   runner      run the runner service on a host that lends its idle time
+  proxy       serve the egress proxy alone, inside the Mac runner's VM
   git-ssh     git's ssh during run (not for direct use)
 
 Run "allmyram <command> -h" for details.
@@ -57,6 +58,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runKeygen(args[1:], stdout, stderr)
 	case "runner":
 		return runRunner(args[1:], stdout, stderr)
+	case "proxy":
+		return runProxy(args[1:], stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "allmyram: unknown command %q\n%s", args[0], usage)
 		return 2
