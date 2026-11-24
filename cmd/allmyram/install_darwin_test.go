@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -118,29 +117,8 @@ func installConfigured(t *testing.T, e installEnv, extra ...string) string {
 }
 
 // loadWrittenConfig loads the runner.json install wrote, as the runner does.
-//
-// MERGE WITH TASK 7a: 7a removes Config.VMBinDir and makes LoadConfig refuse
-// vm_bin_dir. Until it is merged LoadConfig still requires vm_bin_dir with
-// the lima backend, which install no longer writes, so while the field
-// exists this loads a copy with vm_bin_dir added. Once 7a is merged, delete
-// this shim and load path itself.
 func loadWrittenConfig(t *testing.T, path string) runner.Config {
 	t.Helper()
-	if _, ok := reflect.TypeOf(runner.Config{}).FieldByName("VMBinDir"); ok {
-		var fields map[string]any
-		if err := json.Unmarshal([]byte(readFile(t, path)), &fields); err != nil {
-			t.Fatal(err)
-		}
-		fields["vm_bin_dir"] = "/until-7a-merges"
-		b, err := json.Marshal(fields)
-		if err != nil {
-			t.Fatal(err)
-		}
-		path = filepath.Join(t.TempDir(), "runner.json")
-		if err := os.WriteFile(path, b, 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
 	cfg, err := runner.LoadConfig(path)
 	if err != nil {
 		t.Fatalf("runner.LoadConfig refuses the config install wrote: %v", err)

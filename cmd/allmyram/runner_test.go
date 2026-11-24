@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"io/fs"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -83,7 +86,7 @@ func TestServeLimaRunnerRefusesALongStateDir(t *testing.T) {
 	stateDir := filepath.Join(t.TempDir(), strings.Repeat("d", 100))
 	cfg := runner.Config{
 		Backend: runner.BackendLima, StateDir: stateDir,
-		Limactl: "/opt/homebrew/bin/limactl", VMBinDir: "/nonexistent/bin", VMCPUs: 4, VMMemory: "8GiB",
+		Limactl: "/opt/homebrew/bin/limactl", VMCPUs: 4, VMMemory: "8GiB",
 	}
 	err := serveLimaRunner(context.Background(), "/etc/runner.json", cfg, nil, nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "/etc/runner.json") || !strings.Contains(err.Error(), "too long") {
@@ -128,7 +131,7 @@ func writeLimaConfig(t *testing.T, stateDir string) string {
 	t.Helper()
 	p := filepath.Join(t.TempDir(), "runner.json")
 	body := `{"name":"mac","backend":"lima","state_dir":"` + stateDir + `","repo_dir":"/r",
-		"limactl":"/opt/homebrew/bin/limactl","vm_bin_dir":"/b",
+		"limactl":"/opt/homebrew/bin/limactl",
 		"allowed":["nodekey:abc"],"ca_public_key":"/ca.pub","host_key":"/hk","host_cert":"/hk-cert.pub",
 		"egress_check_tailnet_peer":"100.80.88.77"}`
 	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
@@ -179,5 +182,43 @@ func TestWarmInBackground(t *testing.T) {
 	wait()
 	if strings.Contains(logs.String(), "level=ERROR") {
 		t.Errorf("an aborted warm-up was logged as an error:\n%s", logs.String())
+	}
+}
+
+// httpFetch hands back a 200's body and refuses any other status.
+func TestHTTPFetch(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/gvisor.tar.zstd" {
+			http.NotFound(w, r)
+			return
+		}
+		io.WriteString(w, "tarball")
+	}))
+	defer srv.Close()
+	body, err := httpFetch(context.Background(), srv.URL+"/gvisor.tar.zstd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := io.ReadAll(body)
+	body.Close()
+	if err != nil || string(b) != "tarball" {
+		t.Errorf("body %q, %v", b, err)
+	}
+	if _, err := httpFetch(context.Background(), srv.URL+"/missing"); err == nil || !strings.Contains(err.Error(), "404") {
+		t.Errorf("err %v, want one naming the 404", err)
+	}
+}
+
+// The owner's registry allowlist, if the state dir has one, goes into the VM.
+func TestOwnerRegistries(t *testing.T) {
+	stateDir := t.TempDir()
+	if b, err := ownerRegistries(stateDir); b != nil || err != nil {
+		t.Errorf("no file: %q, %v; want nil, nil", b, err)
+	}
+	if err := os.WriteFile(filepath.Join(stateDir, "registries"), []byte("ghcr.io\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := ownerRegistries(stateDir); string(b) != "ghcr.io\n" || err != nil {
+		t.Errorf("file: %q, %v", b, err)
 	}
 }

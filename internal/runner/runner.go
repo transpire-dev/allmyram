@@ -82,9 +82,6 @@ type Config struct {
 	//
 	// Limactl (limactl) is the absolute path of limactl. Required.
 	Limactl string
-	// VMBinDir (vm_bin_dir) is the absolute path of the directory holding the
-	// linux/arm64 binaries and install.sh the VM is provisioned from. Required.
-	VMBinDir string
 	// VMCPUs (vm_cpus) is the VM's CPU count. Default 4.
 	VMCPUs int
 	// VMMemory (vm_memory) is the VM's memory, a Lima size. Default "8GiB".
@@ -162,10 +159,11 @@ type configFile struct {
 	MaxWorkspaceEntries    int      `json:"max_workspace_entries,omitempty"`
 	Backend                string   `json:"backend,omitempty"`
 	Limactl                string   `json:"limactl,omitempty"`
-	VMBinDir               string   `json:"vm_bin_dir,omitempty"`
-	VMCPUs                 int      `json:"vm_cpus,omitempty"`
-	VMMemory               string   `json:"vm_memory,omitempty"`
-	VMIdleStop             string   `json:"vm_idle_stop,omitempty"`
+	// VMBinDir is read only to refuse it: the binary carries the VM's contents.
+	VMBinDir   string `json:"vm_bin_dir,omitempty"`
+	VMCPUs     int    `json:"vm_cpus,omitempty"`
+	VMMemory   string `json:"vm_memory,omitempty"`
+	VMIdleStop string `json:"vm_idle_stop,omitempty"`
 }
 
 // LoadConfig reads the runner's JSON config, fills in defaults and refuses
@@ -191,6 +189,9 @@ func LoadConfig(path string) (Config, error) {
 	}
 	if f.MaxPushBytes < 0 || f.MaxWorkspaceBytes < 0 || f.MaxWorkspaceEntries < 0 {
 		return Config{}, fmt.Errorf("%s: max_push_bytes, max_workspace_bytes and max_workspace_entries must be positive", path)
+	}
+	if f.VMBinDir != "" {
+		return Config{}, fmt.Errorf("%s: vm_bin_dir: the runner binary carries the VM's contents, so there is no directory to name; remove it", path)
 	}
 	cfg.applyLimitDefaults()
 	if f.DefaultTimeLimit != "" {
@@ -254,7 +255,7 @@ func WriteConfig(path string, c Config) error {
 		ProxyListen: c.ProxyListen, EgressCheckTailnetPeer: c.EgressCheckTailnetPeer, Allowed: c.Allowed,
 		CAPublicKey: c.CAPublicKey, HostKey: c.HostKey, HostCert: c.HostCert,
 		MaxPushBytes: c.MaxPushBytes, MaxWorkspaceBytes: c.MaxWorkspaceBytes, MaxWorkspaceEntries: c.MaxWorkspaceEntries,
-		Limactl: c.Limactl, VMBinDir: c.VMBinDir, VMCPUs: c.VMCPUs, VMMemory: c.VMMemory,
+		Limactl: c.Limactl, VMCPUs: c.VMCPUs, VMMemory: c.VMMemory,
 	}
 	if c.DefaultTimeLimit != 0 {
 		f.DefaultTimeLimit = c.DefaultTimeLimit.String()
@@ -291,7 +292,7 @@ func refuseLimaFields(f configFile) error {
 		name string
 		set  bool
 	}{
-		{"limactl", f.Limactl != ""}, {"vm_bin_dir", f.VMBinDir != ""}, {"vm_cpus", f.VMCPUs != 0},
+		{"limactl", f.Limactl != ""}, {"vm_cpus", f.VMCPUs != 0},
 		{"vm_memory", f.VMMemory != ""}, {"vm_idle_stop", f.VMIdleStop != ""},
 	} {
 		if set.set {
@@ -316,7 +317,7 @@ func (c *Config) applyLima(f configFile) error {
 	}
 	// limavm refuses relative paths too; saying so here names the field.
 	for _, abs := range []struct{ name, value string }{
-		{"state_dir", c.StateDir}, {"limactl", f.Limactl}, {"vm_bin_dir", f.VMBinDir},
+		{"state_dir", c.StateDir}, {"limactl", f.Limactl},
 	} {
 		if abs.value == "" {
 			return fmt.Errorf("%s is required with the backend %q", abs.name, BackendLima)
@@ -325,7 +326,7 @@ func (c *Config) applyLima(f configFile) error {
 			return fmt.Errorf("%s %q must be an absolute path with the backend %q", abs.name, abs.value, BackendLima)
 		}
 	}
-	c.Limactl, c.VMBinDir, c.VMMemory = f.Limactl, f.VMBinDir, f.VMMemory
+	c.Limactl, c.VMMemory = f.Limactl, f.VMMemory
 	if f.VMCPUs < 0 {
 		return fmt.Errorf("vm_cpus %d must be positive", f.VMCPUs)
 	}
@@ -357,6 +358,11 @@ func (c Config) LimaHome() string { return filepath.Join(c.StateDir, "lima") }
 // ShareDir is the Mac side of the directory shared with the VM,
 // <StateDir>/vm-share.
 func (c Config) ShareDir() string { return filepath.Join(c.StateDir, "vm-share") }
+
+// VMBinDir is what the VM is provisioned from, <StateDir>/vm-bin. The runner
+// assembles it at each start from what its binary carries (package
+// vmpayload).
+func (c Config) VMBinDir() string { return filepath.Join(c.StateDir, "vm-bin") }
 
 // applyLimitDefaults fills in the size limits left at zero.
 func (c *Config) applyLimitDefaults() {

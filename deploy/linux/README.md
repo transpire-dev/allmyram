@@ -181,15 +181,20 @@ runner itself on the Mac. The VM's provisioning runs
 sudo bash install.sh --vm --share /var/lib/allmyram/share --allowed-uid UID
 ```
 
-from a directory holding the `linux/arm64` binaries (`just build-linux-arm64`),
-this directory's files and gVisor's aarch64 `gvisor.tar.zstd`. It installs
+from a directory holding the `linux/arm64` binaries, this directory's files
+and gVisor's aarch64 `gvisor.tar.zstd`. The Mac runner assembles that
+directory, `<state_dir>/vm-bin`, each time it starts: the binaries and this
+directory's files come from inside its own binary (`just build-darwin` embeds
+them), and gVisor is downloaded once into `<state_dir>/cache` and checked
+against the sha512 pinned here. It installs
 what the Linux install does, minus the runner: packages, gVisor, containerd,
 the egress bridge and nft table, and three units: `allmyram-warden`,
 `allmyram-egress` and `allmyram-proxy`. It exits 0 when the three are
 `active`. It refuses the runner's flags (`--name`, `--ca-pub`, `--host-cert`,
 `--host-key`, `--allowed`, `--tailnet-peer`, `--registries`). A file named
 `registries` beside `install.sh` is the owner's registry allowlist, as if
-given to `--registries`; `deploy/macos/install.sh` puts one there.
+given to `--registries`; the Mac runner puts one there from
+`allmyram install --registries`.
 
 What differs from a Linux runner:
 

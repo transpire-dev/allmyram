@@ -1357,7 +1357,7 @@ func TestMissingWorkdirNeverReachesTheWarden(t *testing.T) {
 
 // limaConfigBase is a minimal lima runner config, without its closing brace.
 const limaConfigBase = `{"name":"mac","backend":"lima","state_dir":"/Users/me/allmyram","repo_dir":"/r",
-	"limactl":"/opt/homebrew/bin/limactl","vm_bin_dir":"/Users/me/allmyram-bin",
+	"limactl":"/opt/homebrew/bin/limactl",
 	"allowed":["nodekey:abc"],"ca_public_key":"/ca.pub","host_key":"/hk","host_cert":"/hk-cert.pub",
 	"egress_check_tailnet_peer":"100.80.88.77"`
 
@@ -1381,8 +1381,8 @@ func TestLoadConfigLima(t *testing.T) {
 		WorkspaceRoot: "/Users/me/allmyram/vm-share/workspaces",
 		WardenSocket:  "/Users/me/allmyram/lima/warden.sock",
 		PodMapDir:     "/Users/me/allmyram/vm-share/pods",
-		Limactl:       "/opt/homebrew/bin/limactl", VMBinDir: "/Users/me/allmyram-bin",
-		VMCPUs: 4, VMMemory: "8GiB", VMIdleStop: 5 * time.Minute,
+		Limactl:       "/opt/homebrew/bin/limactl",
+		VMCPUs:        4, VMMemory: "8GiB", VMIdleStop: 5 * time.Minute,
 		DefaultTimeLimit:       2 * time.Hour,
 		EgressCheckTailnetPeer: "100.80.88.77",
 		Allowed:                []string{"nodekey:abc"}, CAPublicKey: "/ca.pub", HostKey: "/hk", HostCert: "/hk-cert.pub",
@@ -1391,8 +1391,9 @@ func TestLoadConfigLima(t *testing.T) {
 	if fmt.Sprintf("%+v", cfg) != fmt.Sprintf("%+v", want) {
 		t.Errorf("config\n got %+v\nwant %+v", cfg, want)
 	}
-	if cfg.LimaHome() != "/Users/me/allmyram/lima" || cfg.ShareDir() != "/Users/me/allmyram/vm-share" {
-		t.Errorf("lima home %q, share %q", cfg.LimaHome(), cfg.ShareDir())
+	if cfg.LimaHome() != "/Users/me/allmyram/lima" || cfg.ShareDir() != "/Users/me/allmyram/vm-share" ||
+		cfg.VMBinDir() != "/Users/me/allmyram/vm-bin" {
+		t.Errorf("lima home %q, share %q, vm bin %q", cfg.LimaHome(), cfg.ShareDir(), cfg.VMBinDir())
 	}
 
 	cfg, err = LoadConfig(writeConfig(t, limaConfigBase+`,"vm_cpus":2,"vm_memory":"4GiB","vm_idle_stop":"90s"}`))
@@ -1401,19 +1402,18 @@ func TestLoadConfigLima(t *testing.T) {
 	}
 
 	for name, tc := range map[string]struct{ body, want string }{
-		"proxy_listen":        {limaConfigBase + `,"proxy_listen":"10.78.0.1:3128"}`, "proxy_listen"},
-		"staging_root":        {limaConfigBase + `,"staging_root":"/st"}`, "staging_root"},
-		"workspace_root":      {limaConfigBase + `,"workspace_root":"/ws"}`, "workspace_root"},
-		"warden_socket":       {limaConfigBase + `,"warden_socket":"/h.sock"}`, "warden_socket"},
-		"relative limactl":    {strings.Replace(limaConfigBase, `"/opt/homebrew/bin/limactl"`, `"limactl"`, 1) + `}`, "limactl"},
-		"missing limactl":     {strings.Replace(limaConfigBase, `"limactl":"/opt/homebrew/bin/limactl",`, "", 1) + `}`, "limactl"},
-		"missing vm_bin_dir":  {strings.Replace(limaConfigBase, `"vm_bin_dir":"/Users/me/allmyram-bin",`, "", 1) + `}`, "vm_bin_dir"},
-		"relative vm_bin_dir": {strings.Replace(limaConfigBase, `"/Users/me/allmyram-bin"`, `"bin"`, 1) + `}`, "vm_bin_dir"},
-		"relative state_dir":  {strings.Replace(limaConfigBase, `"/Users/me/allmyram"`, `"allmyram"`, 1) + `}`, "state_dir"},
-		"negative vm_cpus":    {limaConfigBase + `,"vm_cpus":-1}`, "vm_cpus"},
-		"bad vm_idle_stop":    {limaConfigBase + `,"vm_idle_stop":"soon"}`, "vm_idle_stop"},
-		"zero vm_idle_stop":   {limaConfigBase + `,"vm_idle_stop":"0s"}`, "vm_idle_stop"},
-		"unknown backend":     {strings.Replace(limaConfigBase, `"lima"`, `"docker"`, 1) + `}`, "backend"},
+		"proxy_listen":       {limaConfigBase + `,"proxy_listen":"10.78.0.1:3128"}`, "proxy_listen"},
+		"staging_root":       {limaConfigBase + `,"staging_root":"/st"}`, "staging_root"},
+		"workspace_root":     {limaConfigBase + `,"workspace_root":"/ws"}`, "workspace_root"},
+		"warden_socket":      {limaConfigBase + `,"warden_socket":"/h.sock"}`, "warden_socket"},
+		"relative limactl":   {strings.Replace(limaConfigBase, `"/opt/homebrew/bin/limactl"`, `"limactl"`, 1) + `}`, "limactl"},
+		"missing limactl":    {strings.Replace(limaConfigBase, `"limactl":"/opt/homebrew/bin/limactl",`, "", 1) + `}`, "limactl"},
+		"vm_bin_dir":         {limaConfigBase + `,"vm_bin_dir":"/b"}`, "the runner binary carries the VM's contents"},
+		"relative state_dir": {strings.Replace(limaConfigBase, `"/Users/me/allmyram"`, `"allmyram"`, 1) + `}`, "state_dir"},
+		"negative vm_cpus":   {limaConfigBase + `,"vm_cpus":-1}`, "vm_cpus"},
+		"bad vm_idle_stop":   {limaConfigBase + `,"vm_idle_stop":"soon"}`, "vm_idle_stop"},
+		"zero vm_idle_stop":  {limaConfigBase + `,"vm_idle_stop":"0s"}`, "vm_idle_stop"},
+		"unknown backend":    {strings.Replace(limaConfigBase, `"lima"`, `"docker"`, 1) + `}`, "backend"},
 	} {
 		_, err := LoadConfig(writeConfig(t, tc.body))
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
@@ -1439,11 +1439,14 @@ func TestLoadConfigWardenUnchanged(t *testing.T) {
 			t.Errorf("config %+v", cfg)
 		}
 	}
-	for _, field := range []string{`"limactl":"/l"`, `"vm_bin_dir":"/b"`, `"vm_cpus":2`, `"vm_memory":"4GiB"`, `"vm_idle_stop":"1m"`} {
+	for _, field := range []string{`"limactl":"/l"`, `"vm_cpus":2`, `"vm_memory":"4GiB"`, `"vm_idle_stop":"1m"`} {
 		_, err := LoadConfig(writeConfig(t, full+","+field+`}`))
 		if err == nil || !strings.Contains(err.Error(), "lima") {
 			t.Errorf("%s: err %v, want a refusal naming the lima backend", field, err)
 		}
+	}
+	if _, err := LoadConfig(writeConfig(t, full+`,"vm_bin_dir":"/b"}`)); err == nil || !strings.Contains(err.Error(), "the runner binary carries the VM's contents") {
+		t.Errorf("vm_bin_dir: err %v, want a refusal saying the binary carries the VM's contents", err)
 	}
 }
 
@@ -1484,7 +1487,7 @@ func TestWriteConfig(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "runner.json")
 	min := Config{
 		Name: "mac", Backend: BackendLima, StateDir: "/Users/me/allmyram", RepoDir: "/r",
-		Limactl: "/opt/homebrew/bin/limactl", VMBinDir: "/Users/me/allmyram-bin",
+		Limactl: "/opt/homebrew/bin/limactl",
 		Allowed: []string{"nodekey:abc"}, CAPublicKey: "/ca.pub", HostKey: "/hk", HostCert: "/hk-cert.pub",
 	}
 	if err := WriteConfig(p, min); err != nil {
@@ -1503,7 +1506,7 @@ func TestWriteConfig(t *testing.T) {
 		keys = append(keys, k)
 	}
 	slices.Sort(keys)
-	want := []string{"allowed", "backend", "ca_public_key", "host_cert", "host_key", "limactl", "name", "repo_dir", "state_dir", "vm_bin_dir"}
+	want := []string{"allowed", "backend", "ca_public_key", "host_cert", "host_key", "limactl", "name", "repo_dir", "state_dir"}
 	if !slices.Equal(keys, want) {
 		t.Errorf("written keys %v, want %v", keys, want)
 	}

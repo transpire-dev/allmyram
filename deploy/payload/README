@@ -1,0 +1,6 @@
+`just build-darwin` fills this directory with linux-arm64/allmyram.gz and
+linux-arm64/allmyram-warden.gz, the gzipped linux/arm64 builds that the Mac
+runner's VM runs, before it builds the darwin binary that embeds them
+(package allmyram/deploy). They are build output and are not committed. This
+README keeps the directory, and so `go build ./...`, working without them; a
+binary built without them refuses to start a Mac runner.

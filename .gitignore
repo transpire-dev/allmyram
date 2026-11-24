@@ -6,3 +6,4 @@ dist/
 .kata.local.toml
 site/
 .claude/worktrees/
+deploy/payload/linux-arm64/

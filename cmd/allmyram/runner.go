@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net"
+	"net/http"
 	"net/netip"
 	"os"
 	"os/signal"
@@ -24,6 +26,7 @@ import (
 	"allmyram/internal/selfcheck"
 	"allmyram/internal/sshsrv"
 	"allmyram/internal/transport"
+	"allmyram/internal/vmpayload"
 	"allmyram/internal/warden"
 )
 
@@ -154,6 +157,41 @@ func prepareShareDirs(cfg runner.Config) error {
 	return nil
 }
 
+// ownerRegistries reads the owner's registry allowlist, <stateDir>/registries,
+// which the VM's install.sh applies. It is nil when there is none, and the
+// warden's defaults apply.
+func ownerRegistries(stateDir string) ([]byte, error) {
+	b, err := os.ReadFile(filepath.Join(stateDir, "registries"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the registry allowlist: %w", err)
+	}
+	return b, nil
+}
+
+// downloadTimeout bounds one download, such as gVisor's 65 MB tarball.
+const downloadTimeout = 10 * time.Minute
+
+// httpFetch GETs url and returns the body of a 200; any other status is an
+// error.
+func httpFetch(ctx context.Context, url string) (io.ReadCloser, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := (&http.Client{Timeout: downloadTimeout}).Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		resp.Body.Close()
+		return nil, fmt.Errorf("GET %s: %s", url, resp.Status)
+	}
+	return resp.Body, nil
+}
+
 // vmStopTimeout bounds stopping the VM when the runner exits.
 const vmStopTimeout = 2 * time.Minute
 
@@ -163,7 +201,7 @@ const vmStopTimeout = 2 * time.Minute
 // admitting a run into it.
 func serveLimaRunner(ctx context.Context, configPath string, cfg runner.Config, caKey ssh.PublicKey, hostSigner ssh.Signer, allowed []key.NodePublic) error {
 	vm, err := limavm.New(limavm.Config{
-		Limactl: cfg.Limactl, Home: cfg.LimaHome(), ShareDir: cfg.ShareDir(), BinDir: cfg.VMBinDir,
+		Limactl: cfg.Limactl, Home: cfg.LimaHome(), ShareDir: cfg.ShareDir(), BinDir: cfg.VMBinDir(),
 		CPUs: cfg.VMCPUs, Memory: cfg.VMMemory,
 		// The warden's socket is forwarded by Lima's guest agent, root in the
 		// VM, so root is its only caller (docs/experiments.md, #18).
@@ -171,6 +209,21 @@ func serveLimaRunner(ctx context.Context, configPath string, cfg runner.Config, 
 	})
 	if err != nil {
 		return fmt.Errorf("%s: %w", configPath, err)
+	}
+	// New only checks the config; the VM is built from vm-bin later, on its
+	// first start. Assembling it on every start keeps it matching this
+	// binary, and an upgrade's new contents change the VM's build hash,
+	// which rebuilds the VM.
+	registries, err := ownerRegistries(cfg.StateDir)
+	if err != nil {
+		return err
+	}
+	fetch := func(ctx context.Context, url string) (io.ReadCloser, error) {
+		slog.Info("downloading gVisor for the VM", "url", url)
+		return httpFetch(ctx, url)
+	}
+	if err := vmpayload.Assemble(ctx, cfg.VMBinDir(), filepath.Join(cfg.StateDir, "cache"), registries, fetch); err != nil {
+		return err
 	}
 	if err := prepareShareDirs(cfg); err != nil {
 		return err
