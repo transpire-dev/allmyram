@@ -106,8 +106,12 @@ These would make allmyram a failure even if it worked:
   containerd (and Kubernetes through it); it does not support Podman or
   rootless operation. On this containerd (Debian 13, 1.7.24), `nerdctl` and
   `ctr` both lose a gVisor job's exit code and output; CRI does not (#7).
-- **macOS sandbox is `apple/container`**, one VM per container (1.7.1
-  tested, macOS 27.2.1, Apple Silicon).
+- **macOS sandbox is gVisor inside one Lima VM that the runner owns**
+  (Lima 2.3.0, `vmType: vz`, Debian 13 arm64; macOS 27.2.1, Apple
+  Silicon): the Linux sandbox, in a VM the runner starts when there is work,
+  stops when there isn't, and rebuilds whenever it wants (#17). One
+  `apple/container` VM per container was the first choice and is ruled out
+  (#16).
 - **Runner hosts** in v1: smaug (Debian 13, x86-64, no GPU, 12 cores,
   27 GiB, ZFS); the gaming desktop as a CPU runner (Bazzite 45, x86-64,
   32 threads, 62 GiB, SELinux enforcing, containerd 2.4; limits passed in
@@ -163,11 +167,28 @@ effectively root. The question is which of our processes holds it.
 
 ### macOS runtime
 
-1. **One `apple/container` VM per container (chosen).** Clean every time;
-   sub-second warm start; limits enforced by the VM's size (#9, #10).
-2. **One shared Lima VM running containerd and gVisor.** One stack on every
-   host, but a long-lived VM accumulates state until someone wipes it, as
-   Rancher Desktop's reset shows. Rejected.
+1. **One Lima VM running containerd and gVisor, owned by the runner
+   (chosen, after #16 and #17).** One stack on every host: the Linux
+   backend, warden and forced egress run unchanged inside the VM, and a job's
+   containers share a pod network, which Compose jobs need. This was first
+   rejected because a long-lived VM accumulates state until someone wipes it
+   (as Rancher Desktop's reset shows) and holds memory while idle. Both are
+   answered by the runner owning the VM: it builds the VM from a template it
+   carries, rebuilds it whenever it wants, keeps nothing in it that it can't
+   rebuild, and stops it when there is no work, which returns all of its
+   memory to the Mac (#17: a running VM never hands memory back; a stopped
+   one holds none).
+2. **One `apple/container` VM per container.** Clean every time;
+   sub-second warm start; limits enforced by the VM's size (#9, #10). Ruled
+   out by #16: VMs on a shared network can reach the Mac's own services over
+   IPv6 link-local, and the only host rule that closes it covers every
+   `apple/container` VM on the Mac, not just allmyram's (Gavin: allmyram
+   must not affect anything else running on the machine). Guest-side
+   settings are enforced by a kernel the job is root in. A VM with no
+   network is isolated, but then every connection between a job's
+   containers would be a port forward over sockets, and allmyram is to
+   support Compose jobs more or less in full (Gavin). It also costs ~300 MB
+   per container (#9).
 
 ### Snapshot
 
@@ -183,8 +204,9 @@ effectively root. The question is which of our processes holds it.
 - **`allmyram` binary**: client and runner in one binary (Gavin's call).
   - Client mode: snapshot, submit, attach/stream, cancel, list.
   - Runner mode: the unprivileged runner service.
-- **`allmyram-warden`**: the job warden, Linux only, running as the
-  `allmyram-warden` system user. A separate small binary so its code can be
+- **`allmyram-warden`**: the job warden, a Linux binary, running as the
+  `allmyram-warden` system user on a Linux runner and inside a Mac runner's
+  VM. A separate small binary so its code can be
   read in one sitting. It is effectively root through containerd, so it
   stays tiny.
 - **Tracker**: optional, and two programs: a sink that writes what runners
@@ -291,41 +313,62 @@ and reports it as timed out.
 
 ### Running a job on macOS
 
-- Each container is its own `apple/container` VM with `--memory` and
-  `--cpus`; the VM's kernel enforces them (#10). A job's memory and CPU
-  limits are a total across its job and service VMs: the job spec divides
-  them between containers (the follow-up job-spec design says how), and the
-  runner refuses a split that exceeds the total.
-- The process limit protects the host on Linux (`pids.max`). On macOS each
-  VM has its own kernel and process table, so a fork bomb exhausts only its
-  own VM; no host process limit is needed or set.
-- Budget ~300 MB of host memory per VM on top of its limit (#9: an idle VM
-  costs 270–313 MB regardless of size). A job with one service is two VMs.
-- Services are separate VMs; the runner passes their addresses to the job
-  (environment variables or a hosts entry). Jobs should not need to know
-  which platform they're on beyond that.
-- Jobs reach the internet only through the proxy, which resolves names
-  itself, so a job VM needs no general DNS. Its DNS should fail fast (or
-  resolve only its services' names): `apple/container`'s forwarder ignores
-  a new VM for ~2.5 s (#12), and on a host-only network a lookup stalls
-  5 s before failing (#14).
-- **Job networks come from a reserved pool.** The one-time install reserves
-  an address range for job networks (for example 192.168.128.0/18) and
-  loads the `pf` anchor for the whole range: from it, only TCP to the
-  proxy port on each network's host address is admitted. The runner creates
-  each job's `--internal` network with an explicit `--subnet` inside the
-  pool, never takes `apple/container`'s default, and before starting a job
-  checks that its network is in the pool and the proxy is listening on its
-  host address; if not, the job fails without starting. No root is needed
-  per job (#14 showed the anchor closes the gap for two fixed subnets).
-- No warden is needed; `apple/container`'s services run as the user. Root
-  is used once: Apple's installer and allmyram's `pf` anchor.
+- **The runner runs on the Mac, as the owner's user, and owns one Lima VM.**
+  Inside the VM is what a Linux runner's root install sets up: containerd,
+  gVisor, the forced-egress network and nft table, and `allmyram-warden`.
+  Jobs run there exactly as on Linux: one CRI pod per job, limits on the
+  job's cgroup, services in the same pod. Jobs don't need to know which
+  platform they're on.
+- **The VM runs only while there is work.** The runner starts it when a job
+  is submitted and it is stopped, and stops it a short while after the
+  last run ends. A stopped VM holds no memory on the Mac; a running one
+  keeps its peak until it stops (#17). A first job after a quiet spell
+  waits for the start: about 6–7 s from stopped to a finished gVisor pod,
+  image cached (#17). How long to wait before stopping is the runner's
+  config.
+- **It is allmyram's own Lima,** separate from any other on the Mac (the
+  owner's `~/.lima`, Rancher Desktop's bundled one): the runner runs a
+  `limactl` it names by path, never whichever is on `PATH`, with its own
+  `LIMA_HOME` under the runner's state directory, so it sees and touches
+  only its own VM and Lima's own config, and other Lima installs never see
+  it.
+- **The VM is disposable.** The runner builds it from a template it carries
+  (versioned with the runner), keeps nothing in it that it can't rebuild,
+  and rebuilds it whenever it wants: after a runner upgrade, after a
+  failed egress self-check, when the VM misbehaves, or on a schedule. A
+  rebuild costs about 70 s and the image cache (#17). Stopping the VM ends
+  every sandbox in it, so after a stop nothing outlives the runner's
+  knowledge of it.
+- **The egress self-check runs on every VM start**, not on a timer, so an
+  idle runner isn't woken just to check; the runner admits no job into a
+  VM that hasn't passed it. Pods are confined by the nft table inside the
+  VM (the `inet` family, so IPv6 too), which keeps them from the VM's own
+  path to the Mac; nothing on the Mac's own firewall is touched.
+- What crosses between the runner and the VM (my calls, to settle in the
+  plan):
+  - **Warden calls:** the warden's socket, forwarded out of the VM. The
+    warden's peer check then sees the forwarder, not the runner, so who may
+    call it inside the VM is restated for this case.
+  - **Workspaces:** one virtiofs mount of the runner's staging root into
+    the VM, and no other mount of the Mac's files.
+  - **Job output:** the VM's CRI log directory, mounted read-only on the
+    Mac, so attach reads it as on Linux.
+  - **The proxy:** in the VM, next to the warden, so it judges addresses
+    from where jobs actually are; its decision log reaches the runner with
+    the job output.
+- Capacity: the VM's size bounds what it can admit. Its own overhead while
+  running (791 MB idle in #17, likely reducible) counts against the Mac's
+  memory, as gVisor's ~20 MiB per pod does.
+- No root on the Mac at all: Lima and the runner as a user
+  launchd agent. Root inside the VM is the VM's own.
 
 ### Runtime backend interface
 
-Both platforms sit behind one narrow interface: run this pod (containers,
-limits, services), report state and exit, stream logs, stop it. This keeps
-the two backends separate and leaves room for native gVisor on macOS later.
+The runner reaches sandboxes through one narrow interface: run this pod
+(containers, limits, services), report state and exit, stream logs, stop it.
+On both platforms the warden serves it; on a Mac the warden is inside the
+runner's VM. Native gVisor on macOS, if it comes, would let a Mac drop the
+VM behind the same interface.
 
 ### Networking
 
@@ -344,9 +387,9 @@ the two backends separate and leaves room for native gVisor on macOS later.
   immediately and visibly. Jobs get `HTTP_PROXY` and `HTTPS_PROXY` set to
   the proxy, and `NO_PROXY` listing only loopback and the job's own
   service names and addresses.
-- **The proxy** is an HTTP CONNECT proxy in the unprivileged runner. It
-  resolves names itself (so jobs need no DNS beyond their services' names,
-  which also avoids `apple/container`'s DNS stall, #12) and decides on the
+- **The proxy** is an HTTP CONNECT proxy in the unprivileged runner (on a
+  Mac, inside the runner's VM). It
+  resolves names itself (so jobs need no DNS beyond their services' names) and decides on the
   resolved address, never the name. v1 policy is deliberately crude: allow
   the public internet; refuse private ranges, link-local, 100.64.0.0/10, and
   the owner's tailnet addresses.
@@ -375,11 +418,12 @@ the two backends separate and leaves room for native gVisor on macOS later.
   allow/deny with the rule that decided; and the test suite shows a job
   being refused for each blocked range, a hostname resolving to a private
   address being refused, and a direct (non-proxy) connection failing.
-- Each platform's sandbox-with-only-the-proxy-as-exit is shown in #13
-  (Linux, smaug) and #14 (macOS, with the `pf` anchor). **Every runner runs
-  the same behavioural egress check (direct connections fail; the proxy
-  allows public and refuses private targets) when it starts, and doesn't
-  advertise capacity unless it passes.** That covers hosts the spike didn't
+- The sandbox-with-only-the-proxy-as-exit is shown in #13 (Linux, smaug);
+  a Mac runs the same mechanism inside its VM. #14 and #16 show why a Mac's
+  own firewall isn't used for it. **Every runner runs the same behavioural
+  egress check (direct connections fail; the proxy allows public and
+  refuses private targets) when it starts (on a Mac, whenever its VM
+  starts), and doesn't advertise capacity unless it passes.** That covers hosts the spike didn't
   test, like the `firewalld`-managed desktop.
 
 ### Service jobs and leases
@@ -419,13 +463,14 @@ preempted; nothing needs protecting between them beyond clear reporting.
 
 - **CPU:** jobs may use every free core, at idle priority. On Linux each job
   cgroup gets `cpu.idle`, so the owner's processes always win immediately.
-  On macOS each job's VM process runs at background priority (how far that
-  holds a VM back is unverified).
+  On a Mac jobs get `cpu.idle` inside the VM, and the VM's process runs at
+  background priority (how far that holds a VM back is unverified).
 - **Memory admission:** admission reserves capacity atomically (concurrent
   submissions can't all pass the same check) and releases it when the job
   ends or fails to start. A runner admits a job when the memory available now
-  covers the job's limit, its sandbox overhead (~20 MiB gVisor, ~300 MB per
-  macOS VM) and a reserve for the owner. On smaug, ZFS's cache counts as
+  covers the job's limit, its sandbox overhead (~20 MiB gVisor; on a Mac,
+  also the VM's own overhead while it runs, #17) and a reserve for the
+  owner. On smaug, ZFS's cache counts as
   available, since it shrinks under pressure, even though it shows as used.
 - **Preemption:** under memory pressure (PSI on Linux, memory-pressure
   notifications on macOS) the runner stops admitting; if pressure rises
@@ -517,8 +562,9 @@ preempted; nothing needs protecting between them beyond clear reporting.
   to the warden's user, and two systemd units: `allmyram-warden` and
   `allmyram-runner`, each as its own unprivileged user. Nothing allmyram
   ships runs as root after this step.
-- **macOS runner:** `apple/container` (Apple's signed installer, needs admin
-  once), then the runner as a user launchd agent.
+- **macOS runner:** Lima and the runner as a user launchd agent; no root.
+  Whether allmyram ships its own Lima or takes it from Homebrew is open
+  (#17 used Homebrew's 2.3.0). The runner builds its own VM on first start.
 - **Client:** the binary and a certificate.
 
 ### Output
@@ -544,17 +590,16 @@ coverage) in v1; agents need output and the exit code.
 - The exact invite flow and certificate lifetimes.
 - Packaging the forced-egress mechanisms from #13 and #14 for install:
   the nft table loaded by allmyram's own systemd unit (never Debian's
-  `nftables.service`), and the `pf` anchor loaded at boot on macOS.
+  `nftables.service`), inside a Mac runner's VM as on a Linux host.
 
 ## Open and unverified
 
 - **Forced egress** is shown to work on both platforms (#13, #14). Linux:
   a CNI network with no route out, an nft table admitting only the proxy
   port, no pod-to-pod bridging; the firewall holds even if a job adds a
-  route. macOS: one `--internal` network per job plus a `pf` anchor
-  (`com.apple/allmyram`) admitting only the proxy port; without the anchor a
-  job reaches every service the Mac listens on. Still to do: the anchor's
-  job-network list must track the networks the runner creates.
+  route. On a Mac the same mechanism runs inside the runner's VM; that it
+  holds there, IPv6 included, and keeps pods from the VM's own path to the
+  Mac, is still to show (the self-check covers it on every VM start).
 - **SELinux denials on Bazzite** that don't break anything weren't checked
   (#15: the audit log needs root).
 - **GPU jobs**: need gVisor to support the installed NVIDIA driver; a
