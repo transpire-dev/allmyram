@@ -209,11 +209,23 @@ day-key renewal) is an input to the library, decided by the front end.
 **A read-only status operation** (Gavin: wanted "for debugging sanity"),
 `allmyram info` on the CLI (*my call* for the name: `status` already
 prints a run's state). It never asks the agent to sign, so it never
-prompts. It reports whether the owner key is offered by the agent, how
-long the day key and client certificate have left (or that they have
-expired), the runners in `client.json` with each one's host-certificate
-expiry as last seen on connecting, and how many revocations the laptop
-holds.
+prompts. It reports:
+
+- the fingerprint of `owner.pub` and whether the agent offers that key, so
+  it is obvious which Secretive key the laptop points at;
+- the active client key's fingerprint, whether its approval verifies
+  under `owner.pub`, and whether the laptop holds a revocation of it;
+- how long the day key and client certificate have left, or that they
+  have expired;
+- the runners in `client.json`, each with its host-certificate expiry as
+  last seen on connecting;
+- how many revocations the laptop holds.
+
+The last-seen expiries live in a separate 0600 cache file beside
+`client.json`, never in `client.json` itself: every connection (including
+`git-ssh` during `run`) updates them, and the file holding the runners'
+addresses, which are bearer secrets, should not be rewritten on every
+connection.
 
 *My call, left to the builder to refine:* one package for the owner's side
 (laptop: day key, invite, revoke, rotate-client-key, renew) and one for the runner's side
