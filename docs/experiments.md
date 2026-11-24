@@ -78,7 +78,7 @@ Decided in the 2026-11-22 brainstorm:
 | Host | OS | Arch | GPU | Sandbox |
 |---|---|---|---|---|
 | smaug | Debian | x86 | none | gVisor |
-| gaming desktop | Bazzite | x86 | RTX 3080 | gVisor (+ nvproxy, unverified) |
+| gaming desktop | Bazzite | x86 | RTX 3080 | gVisor (+ nvproxy with a pinned driver ABI, #19) |
 | Mac mini / laptops | macOS | Arm | Apple | `apple/container` |
 
 This round runs on smaug only. macOS and Bazzite get their own round.
@@ -1199,3 +1199,355 @@ tailnet or other jobs. macOS passes the forced-egress gate for v1, with the
 anchor and `pf` enabled as part of the one-time root install. The runner
 must keep the anchor's job-network list in step with the networks it
 creates (or reserve one address range for them).
+||||||| parent of 21a7cee (docs: record experiment 19, GPU jobs under gVisor on Bazzite)
+
+## 16. Proxy redirect and IPv6 (macOS)
+
+Added while planning Plan 2, after probes with `container` 1.7.1 showed that
+a job network's host address (the `.1` on its `bridgeNNN` interface) exists
+only while a VM on that network runs. The proxy can't listen there before
+the job's VM boots, so the job's first connection could race it. Gavin
+chose to have `pf` redirect each job network's `<gateway>:3128` to one
+proxy listening on loopback. The same probes showed that every job network
+also gets IPv6 (a ULA prefix, and an `fe80::` address on the Mac's bridge),
+which #14's anchor didn't cover.
+
+### Predictions
+
+Written before running.
+
+| Check | No anchor | Anchor, IPv4 rules only | Anchor with IPv6 block |
+|---|---|---|---|
+| `https://example.com` through `<gateway>:3128`, proxy on `127.0.0.1:3128` only | fails (nothing listens on the gateway) | 200; the proxy logs the VM's own address as the client | 200 |
+| Direct TCP to a canary on `[::]` at the gateway, the Mac's LAN and tailnet addresses | connects (#14's gap) | blocked | blocked |
+| Direct TCP to the canary at the Mac's `fe80::` address on the bridge | connects | **connects** (the IPv6 gap) | blocked |
+| Direct TCP 1.1.1.1:443 | blocked | blocked | blocked |
+| A VM killed by its memory limit (#10's writer) | `container logs --boot` holds an OOM line | | |
+
+### Setup (2026-11-23)
+
+- The MacBook as in #9–#14, `container` 1.7.1.
+- `spike/macos_pf_rdr.sh v4|full|off`: anchor `com.apple/allmyram` over the
+  pool 192.168.128.0/18 with a table of its 64 gateways; `rdr pass` of TCP
+  from the pool to a gateway port 3128 to `127.0.0.1:3128`; `full` adds
+  `block drop in quick on bridge inet6 all` (the `bridge` interface group).
+- `spike/macos_rdr_check.py`: network `allmyram-rdr-check`
+  (192.168.150.0/24, `--internal`), `spike/egress_proxy.py` on
+  `127.0.0.1:3128`, a dual-stack canary listener on `[::]`, and a probe VM
+  (`--no-dns`) that finds the Mac's link-local address by pinging
+  `ff02::1%eth0` and reading `ip -6 neigh`.
+
+### Raw results
+
+`spike/macos_rdr_check.py`, three host addresses (two LAN, one tailnet),
+canary on `[::]`:
+
+| Check | No anchor | Anchor `v4` | Anchor `full` (`on bridge`) |
+|---|---|---|---|
+| `https://example.com` through `<gateway>:3128` | connection refused | **200** | 200 |
+| Proxy's logged client | — | `192.168.150.2` (the VM) | `192.168.150.2` |
+| Direct TCP 1.1.1.1:443 | timed out | timed out | timed out |
+| Canary at gateway, 2 LAN addresses, tailnet address | connected (all 4) | **timed out (all 4)** | timed out |
+| Canary at the Mac's `fe80::5c9b:a6ff:fe77:b864%eth0` | connected | **connected** | **connected** |
+
+- The probe found the Mac's link-local address with `ping -6 -c 2 -W 1
+  ff02::1%eth0` and `ip -6 neigh show dev eth0`. The canary logged the VM's
+  link-local address as the source: VM and Mac talk link-local to
+  link-local, so a VM's IPv6 subnet (`--subnet-v6`) never appears in this
+  traffic.
+- `on bridge` parses but matches nothing: macOS puts vmnet bridges
+  (`bridge100`, …) in no interface group. Naming `bridge100`–`bridge199`
+  would match, but would also cut IPv6 between the Mac and every other
+  apple/container VM on it, which Gavin ruled out: allmyram must not affect
+  anything else running on the machine. Not loaded.
+- apple/container 1.7.1 can't make a network without IPv6. `network create
+  --option` is parsed and then ignored by the vmnet plugin, which sets only
+  the IPv4 subnet and the IPv6 prefix
+  (`Sources/Plugins/NetworkVmnet/ReservedVmnetNetwork.swift`). vmnet has
+  `vmnet_network_configuration_disable_nat66` and
+  `…_disable_router_advertisement`, which apple/container doesn't call, and
+  nothing that removes the host's `fe80::` address.
+- `--kernel-arg ipv6.disable=1` turns IPv6 off in the job's VM, and root in
+  the VM can't turn it back on. The guest kernel (6.18.56) has
+  `CONFIG_IPV6=y`, `CONFIG_MODULES` unset and no kexec. There are no
+  `net.ipv6` sysctls, and `socket(AF_INET6)` fails with `EAFNOSUPPORT`.
+  `localhost` resolves to `127.0.0.1` only, and binding it works.
+- OOM: #10's writer (512 MiB under `--memory 256M`) exits 137, and `container
+  logs --boot` holds `Memory cgroup out of memory: Killed process 127
+  (python3)`.
+
+- With `ipv6.disable=1`, a root job still has raw sockets: an `AF_PACKET`
+  socket on `eth0` receives the Mac's IPv6 traffic from
+  `fe80::5c9b:a6ff:fe77:b864`, continuous UDP that looks like mDNS
+  announcements, port not checked. A hand-built ICMPv6 echo to `ff02::1`
+  got no reply, but the probe was crude (no proof the frame was well
+  formed), so this doesn't show the path closed: a user-space IPv6 stack
+  over `AF_PACKET` needs nothing from the guest kernel's IPv6.
+  `--cap-drop CAP_NET_RAW` makes the raw socket fail with `EPERM`.
+- `--network none` boots a VM with only `lo` (`127.0.0.1` and `::1`) and no
+  path anywhere. `--publish-socket <mac path>:<vm path>` works into such a
+  VM: a process on the Mac connected to a Unix socket a process in the VM
+  listened on (the Mac-side path must fit a Unix socket's ~104 bytes).
+
+### What we learned
+
+- **One proxy on loopback, reached through `rdr`, works**, and the proxy
+  sees each VM's own address, so run IDs map as on Linux.
+- **The IPv4 anchor scoped to the job pool closes #14's gap for IPv4**
+  without touching anything else on the Mac.
+- **IPv6 is a second path to the Mac's own services, and apple/container
+  gives no way to close it for our VMs alone from the host.** The only host
+  rule that works covers every apple/container VM on the Mac, which Gavin
+  ruled out: allmyram must not affect anything else running on the machine.
+  Guest-side settings (`ipv6.disable=1`, dropping `CAP_NET_RAW`) are
+  enforced by the job's own kernel, against a job that is root in it.
+- **A VM with no network is isolated by construction**, but reaching the
+  proxy, services and other containers would then mean forwarding each port
+  over sockets. Gavin: allmyram is to support Docker Compose jobs more or
+  less in full, so a job's containers need a real network between them.
+- A Mac runner can report `OOMKilled` from the boot log.
+
+### What it changes
+
+- One `apple/container` VM per container is not a workable macOS backend:
+  it can't give a job's containers a shared network without also giving
+  them a path to the Mac's own services. The next candidate is the one the
+  spec rejected, Lima running containerd and gVisor, which reuses the
+  Linux backend; the spec rejected it for a long-lived VM building up
+  state and its standing memory. Gavin: the way to keep the memory goal is
+  to start and stop the Lima VM quickly, so it holds memory only while there
+  is work. Experiment 17 measures that.
+
+## 17. Lima start and stop
+
+After #16, per-container VMs are out on macOS, and the candidate is one
+Lima VM running containerd and gVisor, the Linux backend unchanged. The
+spec rejected that partly because a VM that is always running holds memory.
+Gavin: memory is the point of allmyram, so the VM must hold memory only
+while there is work. It has to start and stop quickly.
+
+### Predictions
+
+Written before running. Lima 2.3.0 (Homebrew), `vmType: vz`, Debian 13
+arm64, 4 CPUs, 8 GiB, plain mode.
+
+| Measure | Expected |
+|---|---|
+| First create and provision | minutes (image download, apt) |
+| `limactl start` of a stopped VM, until it returns | under 10 s |
+| …until a gVisor pod (`runsc`, `alpine true`) has run, image cached | under 15 s |
+| `limactl stop` | under 5 s |
+| Host memory once stopped | none: the VM's process is gone |
+| Host footprint, running and idle | 300–600 MB (guest kernel, systemd, containerd) |
+| Host footprint during a 2 GiB job, and 60 s after it ends | grows by ~2 GiB, and **doesn't** shrink back while the VM runs |
+| A job's image pulled fresh vs cached | pull dominates the first job |
+
+### Setup (2026-11-23)
+
+- Gavin's MacBook as in #9–#16. Lima 2.3.0 from Homebrew. (Rancher
+  Desktop on the same Mac bundles a Lima `2.3.0-beta.1-176-g25ca6205`
+  with its own VM, left alone.)
+- `spike/lima_allmyram.yaml`: Debian 13, containerd from Debian, gVisor
+  release-20261116.0 aarch64 (`gvisor.tar.zstd`, sha512 checked), crictl
+  v1.37.0, the CRI handlers and CNI bridge of `spike/install_cri.sh`.
+- `spike/lima_start_stop.py --cycles 5`: stop, start, then a gVisor pod
+  (`alpine true`, image cached) through `crictl run --runtime runsc`; then
+  the VM process's `footprint` idle, during a 2 GiB job and after it; then a
+  fresh and a cached pull of the uv image Plan 1's acceptance used.
+
+### Raw results
+
+- First `limactl create`: 24 s (Debian cloud image download). First
+  `limactl start` including provisioning: 46 s.
+
+| Cycle | `limactl stop` (s) | `limactl start` (s) | start → gVisor pod exited (s) |
+|---|---|---|---|
+| 0 | 3.57 | 6.77 | 9.87 |
+| 1 | 2.56 | 5.63 | 6.83 |
+| 2 | 2.06 | 5.97 | 7.07 |
+| 3 | 2.05 | 5.66 | 6.75 |
+| 4 | 1.56 | 4.58 | 5.76 |
+
+After every stop, no `com.apple.Virtualization.VirtualMachine` process was
+left: a stopped VM holds no memory on the Mac.
+
+| VM running | Host footprint |
+|---|---|
+| Idle after start | 791 MB |
+| During a job holding 2 GiB | 2865 MB |
+| Job ended, pod removed | 2865 MB |
+| 60 s after the job | 2865 MB |
+
+| Pull of `ghcr.io/astral-sh/uv:0.12.0-python3.14-trixie-slim` | Seconds |
+|---|---|
+| Fresh | 3.79 |
+| Cached | 0.45 |
+
+## 18. Crossing into the Lima VM
+
+Plan 2's Mac runner runs on the Mac and keeps its sandboxes in a Lima VM
+(#17). Four things cross between them: the helper's socket, staged and
+running workspaces, CRI logs, and the pod-to-run map. This checks how each
+behaves, and that pods stay boxed in inside the VM.
+
+### Predictions
+
+Written before running. #17's template plus one writable virtiofs mount
+(the share) and one `portForwards` socket entry, in a scratch `LIMA_HOME`.
+
+| Question | Expected |
+|---|---|
+| `plain: true` honours an explicit mount and socket forward | no: plain mode drops both, and non-plain needs its defaults turned off one by one |
+| A socket listened on in the VM appears at `hostSocket` and carries a request and reply | yes |
+| `SO_PEERCRED` in the VM for a forwarded connection | the Lima user's uid (the forwarder is its SSH session) |
+| One VM user renames another's setgid directory between two directories on the share | yes, as on Linux, if virtiofs honours group permissions |
+| Files written in the share by VM root or another VM uid, seen on the Mac | owned by the Mac user |
+| `makeRemovable` + `RemoveAll` on the Mac clear a `0500` directory holding a `0400` file written by VM root | yes |
+| A file appended in the VM every 100 ms, read on the Mac | growth visible within 200 ms |
+| A gVisor pod on `allmyram-egress` with `egress.nft` loaded, direct TCP to the VM's gateway, the Mac's LAN and tailnet addresses, and IPv6 | all blocked; a canary on the Mac sees nothing |
+| Running VM's idle footprint at 4 GiB and 8 GiB | under #17's 791 MB at 4 GiB |
+
+### Setup (2026-11-23)
+
+- The MacBook and Lima 2.3.0 as in #17. `LIMA_HOME=/tmp/claude-501/l18`
+  (never `~/.lima`); instance `x18` from `spike/lima_crossings.yaml`: #17's
+  template plus a writable virtiofs mount of `/tmp/claude-501/l18share` at
+  `/var/lib/allmyram/share` and a `portForwards` entry from
+  `/run/allmyram-x18/helper.sock` to `/tmp/claude-501/l18/helper.sock`.
+- `spike/lima_egress_check.py`: Plan 1's `deploy/linux` egress bridge, nft
+  table and CNI config in the VM, `spike/egress_proxy.py` on
+  `10.78.0.1:3128`, a gVisor probe pod, and a canary on the Mac on `[::]`.
+
+### Raw results
+
+- **Plain mode** ignores both: Lima logs "Running in plain mode. Mounts,
+  dynamic port forwarding, containerd, etc. will be ignored. Guest agent
+  will not be running", and neither the mount nor the socket appeared.
+  With `plain: false`, `containerd: {system: false, user: false}`,
+  `ssh.forwardAgent: false`, no other mounts, and a final `portForwards`
+  rule `guestPortRange: [1, 65535], guestIP: 0.0.0.0, ignore: true`, the
+  share is the VM's only virtiofs mount and Lima logs "Not forwarding" for
+  every TCP and UDP port the VM listens on, `[::]` and loopback included.
+- **Socket forward:** works. The Mac side is `srw-------` owned by the Mac
+  user. In the VM, `SO_PEERCRED` reports uid 0, process `lima-guestagent`.
+- **Ownership on the share:** inside the VM every entry shows `0:0`,
+  whoever made it. `chgrp` is ignored and the setgid bit is dropped (`chmod
+  2770` reads back `0770`). On the Mac everything is owned by the Mac user
+  (501). A VM user that is neither the owner nor in the group renamed a
+  `0770` directory from `staging/` to `workspaces/`: the share doesn't
+  enforce permissions. A gVisor job running as uid 1000 wrote files and
+  made directories in a bind-mounted workspace the VM shows as `0:0`
+  `0770`.
+- **Cleanup:** on the Mac, `chmod -R u+rwx` then `rm -rf` removed a `0500`
+  directory holding a `0400` file written by VM root.
+- **Log growth:** a line appended in the VM every 100 ms was seen on the
+  Mac after 1 / 8 / 13 / 27 ms (min / median / p95 / max of 100 lines).
+- **Egress in the VM:**
+
+| Probe from a gVisor pod | Outcome |
+|---|---|
+| `https://example.com` through `10.78.0.1:3128` | 200 |
+| Direct TCP 1.1.1.1:443, `[2606:4700:4700::1111]:443` | network unreachable |
+| Direct TCP to the canary at the VM's gateway (192.168.5.2, the Mac), the VM (192.168.5.15), the Mac's two LAN and its tailnet addresses | network unreachable |
+| Direct TCP `10.78.0.1:22` and `:53` (the VM's `sshd` listens on all addresses; routed, on the pod's own bridge) | timed out; nft's `iifname "allmyram-e0" drop` counted 15 packets |
+| Canary connections on the Mac | none |
+
+- **Idle footprint** (running VM, 30 s and 60 s after start): 699 / 701 MB
+  at 8 GiB, 617 / 617 MB at 4 GiB.
+
+### What we learned
+
+- **Every crossing Plan 2 needs works, but only outside plain mode**, with
+  plain's other effects turned off by hand.
+- **The helper's caller in the VM is Lima's guest agent, as root.** Who may
+  call the helper is then decided on the Mac: the forwarded socket is the
+  Mac user's alone.
+- **The share enforces no permissions in the VM,** in either direction.
+  Plan 1's staging group, setgid directories and the runner uid for jobs
+  don't protect anything here. Keeping other VM processes out of the share
+  has to be done on the VM's own disk, on the directory above the mount
+  point. Jobs can write their workspace whatever uid they run as.
+- **Forced egress holds in the VM**, both layers. The pod's only route is
+  its bridge, and nft drops what the route allows. The Mac saw nothing.
+- **About 600–700 MB idle, mostly fixed.** Halving the VM's memory saved
+  only 84 MB.
+
+### What it changes
+
+- Plan 2's VM template: `plain: false` with the settings above.
+- The helper in the VM: `allowed_uid` 0. Its staging and workspace roots
+  are on the share, with no staging group. `/var/lib/allmyram` is `0750`
+  `root:allmyram-helper`, so only root, the helper and members of its group
+  reach the share.
+
+## 19. GPU jobs (Bazzite)
+
+**Result: works with the driver ABI pinned.** gVisor release-20261116.0
+doesn't know the desktop's NVIDIA driver (620.70.06), but with
+`--nvproxy-driver-version=620.51.03`, a CRI pod under gVisor runs
+`nvidia-smi` and a CUDA vectorAdd on the RTX 3080, as `runc` does.
+`--nvproxy-allow-unsupported-driver` alone doesn't help: the sandbox dies at
+boot, and the pod is left stuck.
+
+### Setup (2026-11-23)
+
+- The desktop as in #15 (Bazzite 45.20261117, containerd 2.4.2, gVisor
+  release-20261116.0), plus what `bazzite-dx-nvidia` already ships:
+  nvidia-container-toolkit 1.20.2 and its CDI spec, `/etc/cdi/nvidia.yaml`.
+  containerd 2.x's CRI reads CDI specs without configuration.
+- In gVisor's source, nvproxy looks the driver version up in its ABI table
+  and refuses one that isn't there. `--nvproxy-allow-unsupported-driver`
+  only admits versions that are in the table and marked unsupported
+  (`pkg/sentry/devices/nvproxy/nvproxy.go`). `--nvproxy-driver-version`
+  replaces the autodetected version, and runsc doesn't compare it with the
+  installed driver (`runsc/sandbox/sandbox.go`). gVisor's master on
+  2026-11-23 still ends at 620.51.03.
+- Gavin ran `spike/install_bazzite_gpu.sh` once with `sudo`. It adds two CRI
+  handlers beside `runc` and `runsc`, each with its own runsc config file:
+  `runsc-gpu-auto` (`nvproxy`, `nvproxy-allow-unsupported-driver`) and
+  `runsc-gpu-pinned` (`nvproxy`, `nvproxy-driver-version = "620.51.03"`).
+- `spike/cri_gpu.py --runs 3`: for each handler, one pod per job with the
+  GPU attached as the CDI device `nvidia.com/gpu=all`, running
+  `nvidia-smi` and then the vectorAdd sample from gVisor's GPU guide
+  (`nvcr.io/nvidia/k8s/cuda-sample:vectoradd-cuda11.7.1-ubi8`).
+
+### Raw results
+
+| Handler | `nvidia-smi` | vectorAdd |
+|---|---|---|
+| runc | exit 0, 0.65–0.74 s | `Test PASSED`, 0.88–0.91 s |
+| runsc-gpu-pinned | exit 0, 0.72–0.74 s | `Test PASSED`, 0.94–1.17 s |
+| runsc-gpu-auto | `runp` fails after 60 s | same |
+
+Same in all three runs. For `runsc-gpu-auto`, containerd logs `setting up
+network: ... urpc method "containerManager.SetNetworkArgs" failed:
+connection reset by peer: the sandbox exited before the container started`,
+then times out tearing the pod down. Each failed pod stays `NotReady` with
+its `containerd-shim-runsc-v1` running and no sandbox; `crictl rmp -f`
+times out on all six.
+
+### What we learned
+
+- **A GPU job runs under gVisor on a driver nvproxy doesn't list**, if the
+  driver's ioctls haven't changed from the pinned ABI where the job uses
+  them. Two small programs say nothing about the rest: a bigger CUDA job,
+  or a later driver, could hit a layout that changed.
+- **gVisor's overhead on these jobs is small:** 0.05–0.3 s per job over
+  `runc`, mostly the sandbox start.
+- **A runsc GPU sandbox that dies at boot is expensive to fail on:** 60 s
+  before the error, and a shim and pod record left behind that `crictl`
+  can't remove.
+- **Not checked:** the sandbox's own error for `runsc-gpu-auto` (expected,
+  from the source: `unsupported Nvidia driver version: 620.70.06`; needs
+  runsc debug logs), why the shims stop answering, and SELinux denials.
+
+### What it changes
+
+- GPU jobs on the desktop are possible in v1 if the runner pins nvproxy's
+  driver ABI to the newest one gVisor knows, which needs a job-level
+  sanity check, since a mismatch may only show up inside a job.
+- The runner must decide the GPU handler's flags before starting a pod:
+  compare the host driver with `runsc nvproxy list-supported-drivers`, and
+  never let a sandbox discover the mismatch at boot.
+- Cleanup: the six stuck shims need `sudo kill` and `crictl rmp`, or a
+  reboot.

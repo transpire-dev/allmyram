@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Add GPU runtime handlers to the Bazzite desktop's containerd, for experiment
-# 16 (GPU jobs under gVisor on a driver nvproxy doesn't list). Run once as
+# 19 (GPU jobs under gVisor on a driver nvproxy doesn't list). Run once as
 # root, after install_bazzite_cri.sh:
 #
 #   sudo bash /var/home/gavin/allmyram-spike/install_bazzite_gpu.sh
@@ -36,7 +36,7 @@ EOF
 if ! grep -q 'runtimes.runsc-gpu-auto' "$config"; then
   cat >> "$config" <<'EOF'
 
-# allmyram spike (experiment 16): GPU handlers, see install_bazzite_gpu.sh.
+# allmyram spike (experiment 19): GPU handlers, see install_bazzite_gpu.sh.
 [plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.runsc-gpu-auto]
   runtime_type = 'io.containerd.runsc.v1'
 [plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.runsc-gpu-auto.options]

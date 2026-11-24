@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check whether a CRI pod under gVisor can use the desktop's NVIDIA GPU.
 
-Spike code for experiment 16. For each runtime handler (runc as the control,
+Spike code for experiment 19. For each runtime handler (runc as the control,
 then the GPU handlers from install_bazzite_gpu.sh), starts a CRI pod with the
 GPU attached through CDI and runs two jobs in a CUDA sample image:
 `nvidia-smi`, then the image's own vectorAdd. Prints one JSON line per job
@@ -41,12 +41,12 @@ def write_json(directory: pathlib.Path, name: str, data: dict) -> str:
 
 def one_job(handler: str, job: str) -> dict:
     result = {"handler": handler, "job": job}
-    with tempfile.TemporaryDirectory(prefix="allmyram-exp16-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="allmyram-exp19-") as tmp:
         d = pathlib.Path(tmp)
-        uid = f"exp16-{handler}-{job}-{time.monotonic_ns()}"
+        uid = f"exp19-{handler}-{job}-{time.monotonic_ns()}"
         pod_json = write_json(d, "pod.json", {
             "metadata": {"name": uid, "namespace": "allmyram", "uid": uid, "attempt": 1},
-            "log_directory": f"/tmp/allmyram-exp16/{uid}",
+            "log_directory": f"/tmp/allmyram-exp19/{uid}",
             "linux": {},
         })
         ctr_cfg = {
