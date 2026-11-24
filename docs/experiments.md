@@ -1436,7 +1436,7 @@ Written before running. #17's template plus one writable virtiofs mount
   `0770` directory from `staging/` to `workspaces/`: the share doesn't
   enforce permissions. A gVisor job running as uid 1000 wrote files and
   made directories in a bind-mounted workspace the VM shows as `0:0`
-  `0770`.
+  `0770` (this did not hold later; see the correction below).
 - **Cleanup:** on the Mac, `chmod -R u+rwx` then `rm -rf` removed a `0500`
   directory holding a `0400` file written by VM root.
 - **Log growth:** a line appended in the VM every 100 ms was seen on the
@@ -1465,7 +1465,8 @@ Written before running. #17's template plus one writable virtiofs mount
   Plan 1's staging group, setgid directories and the runner uid for jobs
   don't protect anything here. Keeping other VM processes out of the share
   has to be done on the VM's own disk, on the directory above the mount
-  point. Jobs can write their workspace whatever uid they run as.
+  point. Jobs can write their workspace whatever uid they run as (wrong for
+  gVisor; see the correction below).
 - **Forced egress holds in the VM**, both layers. The pod's only route is
   its bridge, and nft drops what the route allows. The Mac saw nothing.
 - **About 600–700 MB idle, mostly fixed.** Halving the VM's memory saved
@@ -1478,3 +1479,23 @@ Written before running. #17's template plus one writable virtiofs mount
   are on the share, with no staging group. `/var/lib/allmyram` is `0750`
   `root:allmyram-helper`, so only root, the helper and members of its group
   reach the share.
+
+### Correction (2026-11-24)
+
+The claim above that a gVisor job running as uid 1000 wrote into a `0:0`
+`0770` workspace on the share did not hold under Task 9a's probes, and what
+was actually observed then is unknown. On a real Mac runner a job running
+as `allmyram-job` (uid 994) failed to start: `failed to find initial working
+directory "/workspace/meristem": permission denied`. The VM's kernel
+enforces no permissions on the share, but gVisor checks mode bits itself
+against the `0:0` it is shown, so a job that isn't uid 0 is refused a
+`0770` directory there. Opening the modes doesn't help: with `/workspace`
+at `0777`, a directory the job makes reads back `0:0` `0755` and the job
+can't write into it.
+
+So a running workspace can't live on the share. The warden in the VM copies
+a run's staged workspace onto the VM's own disk
+(`/var/lib/allmyram/warden/workspaces`), owned by the job's uid, and removes
+it at Stop. Its unit gains `CAP_CHOWN`, `CAP_FOWNER` and `CAP_DAC_OVERRIDE`
+in the VM only. The share keeps `staging/`, `logs/` and `pods/`; it has no
+`workspaces/`.

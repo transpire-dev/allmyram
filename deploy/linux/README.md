@@ -200,9 +200,8 @@ given to `--registries`; the Mac runner puts one there from
 What differs from a Linux runner:
 
 - **The share.** `--share` is the Mac's `vm-share` directory, mounted by
-  virtiofs. The warden's staging, workspaces and logs are `staging/`,
-  `workspaces/` and `logs/` under it (one mount, so the warden's rename
-  works), and the Mac runner writes `pods/<pod ip>` files naming each pod's
+  virtiofs. The warden's staging and logs are `staging/` and `logs/` under
+  it, and the Mac runner writes `pods/<pod ip>` files naming each pod's
   run. The share enforces no permissions in the VM (every entry reads
   `0:0`; experiment 18), so there is no `allmyram-stage` group and no setgid
   staging. `/var/lib/allmyram`, above the mount point, is `0750
@@ -220,10 +219,22 @@ What differs from a Linux runner:
   `allmyram-warden.service.d/vm.conf`, replaces the unit's
   `SupplementaryGroups=` with `allmyram-share` and clears
   `InaccessiblePaths=` (the stage group and the `runner/` directory do not
-  exist here).
+  exist here). It also gives the warden `CAP_CHOWN`, `CAP_FOWNER` and
+  `CAP_DAC_OVERRIDE` (`CapabilityBoundingSet=` and `AmbientCapabilities=`),
+  which it needs for the workspaces below. In the VM the warden already
+  holds containerd's socket, which is root-equivalent, so they add no power.
+- **The workspaces.** gVisor checks mode bits itself, so a job that isn't
+  root is refused a workspace on the share, where everything reads `0:0`.
+  The warden's `workspace_root` is `/var/lib/allmyram/warden/workspaces` on
+  the VM's own disk (`0711 allmyram-warden`). Create copies a run's staged
+  workspace there, never following a symlink, gives every entry to the
+  job's uid and gid with its permission bits, and removes the staged copy;
+  Stop removes the workspace. When the warden starts, it removes every
+  workspace whose run has no pod: a VM stopped under a run leaves workspaces
+  only the VM can delete.
 - **Jobs run as `allmyram-job`**, an unprivileged system user (the warden's
-  `runner_uid` and `runner_gid`). The share ignores ownership, so the uid
-  does not decide whether a job can write its workspace; gVisor confines it.
+  `runner_uid` and `runner_gid`), which owns its workspace's copy on the
+  VM's disk; gVisor confines it.
 
 ## Undo
 

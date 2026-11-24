@@ -80,8 +80,10 @@ is stopped, and stops it after five minutes with no runs, which gives all its
 memory back. An upgrade is a new binary: the VM's contents changed, so the
 runner rebuilds it. The runner uses its own Lima home, apart from any other
 Lima on the Mac, and needs no root and no change to the Mac's firewall. One
-directory of the Mac's is shared into the VM and carries workspaces and logs,
-and the warden's socket is forwarded out to the runner. A job's containers share a pod, so services
+directory of the Mac's is shared into the VM and carries staged workspaces and
+logs, and the warden's socket is forwarded out to the runner. A running job's
+workspace is a copy on the VM's own disk, owned by the job's user: gVisor
+refuses a job that isn't root a directory on the share. A job's containers share a pod, so services
 reach each other on `localhost` on both platforms. The proxy decides on the
 resolved address and logs every decision. Every runner checks all of this when
 it starts (on a Mac, each time its VM starts) and takes no jobs until it

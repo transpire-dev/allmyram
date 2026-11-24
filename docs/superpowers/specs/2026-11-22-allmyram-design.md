@@ -350,7 +350,11 @@ and reports it as timed out.
     warden's peer check then sees the forwarder, not the runner, so who may
     call it inside the VM is restated for this case.
   - **Workspaces:** one virtiofs mount of the runner's staging root into
-    the VM, and no other mount of the Mac's files.
+    the VM, and no other mount of the Mac's files. A running workspace is
+    not on that mount: gVisor checks mode bits itself and everything on the
+    share reads `0:0`, so a job that isn't root would be refused it. The
+    warden copies each run's staged workspace onto the VM's own disk, owned
+    by the job's uid, and removes it at Stop (Plan 2, Task 9a).
   - **Job output:** the VM's CRI log directory, mounted read-only on the
     Mac, so attach reads it as on Linux.
   - **The proxy:** in the VM, next to the warden, so it judges addresses
