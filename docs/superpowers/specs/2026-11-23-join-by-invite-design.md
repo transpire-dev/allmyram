@@ -84,12 +84,18 @@ screens, and an approval, with security kept as it is today.
   macOS installer gains `--join` in whichever branch merges second.
 - The CA directory must stay 0700 and the CA key 0600. Today `prepareCADir`
   checks the directory only when the CA is created, and `loadCA` checks only
-  the key file. Every new path that reads the CA (`init`, `invite`, renewal,
-  `revoke`) checks both.
+  the key file. Every new path that reads a CA key file (`init`, `invite`,
+  renewal) checks both.
+- OpenSSH certificates cannot chain: there is no intermediate CA. A
+  verifier can trust several CA keys, each for its own purpose.
+- The Secure Enclave holds only P-256 keys, so an owner key kept there is
+  `ecdsa-sha2-nistp256`, which `x/crypto/ssh` and OpenSSH both support.
+  Signing through an ssh-agent (`x/crypto/ssh/agent`) works for any key type
+  the agent holds.
 
 ## Approaches
 
-Two decisions shaped the design.
+Three decisions shaped the design.
 
 **Whether SSH certificates stay.**
 
@@ -116,23 +122,66 @@ unclear how we'd revoke addresses easily".
 - *C. LAN discovery (mDNS) and fingerprint only.* No paste at all, but LAN
   only, and the fingerprint becomes the only authentication. Rejected.
 
+**Where the CA key lives.** Gavin asked to keep it in the macOS keychain.
+
+- *A generic-password keychain item holding the key file.* Encrypted at
+  rest, but allmyram still loads the whole private key to sign. Small gain.
+- *A Secure Enclave key, used directly.* Never leaves the hardware, Touch ID
+  per signature, but needs cgo and (probably) a signed binary with keychain
+  entitlements.
+- *Sign through an ssh-agent (chosen).* The agent decides where the key
+  lives: Secretive (Secure Enclave, Touch ID), 1Password, a YubiKey. No cgo
+  or entitlements in allmyram; a key file still works.
+
+Touch ID on every signature would prompt daily for the laptop's 24-hour
+client certificate. Gavin asked to split the keys, which led to the two
+keys below. He accepted a Touch ID prompt for each automatic host renewal
+(about every 20 days per runner): "20 days is fine, we can configure if that
+ends up feeling wrong".
+
 ## Design
 
-### Members and roles
+### Members, roles and the two CA keys
 
-Every machine in the hoard is a member with a key pair and a certificate
-from the CA. A runner's certificate is a host certificate whose principal is
-its name; a client's is a user certificate with principal `client`, as
-today. The CA directory is separate from any member's files, as it is
-today (`~/.config/allmyram-ca` and `~/.config/allmyram`).
+Every machine in the hoard is a member with a key pair and a certificate.
+A runner's certificate is a host certificate whose principal is its name; a
+client's is a user certificate with principal `client`, as today.
+
+The CA is split into two keys:
+
+- **The owner key** signs host certificates, at join and at renewal. It is
+  reached through an ssh-agent (`SSH_AUTH_SOCK`, or a socket named in the
+  config), so it can live in the Secure Enclave behind Touch ID; a key file
+  in the CA directory is the fallback. Clients trust host certificates only
+  from this key.
+- **The renewal key** signs only client certificates. It is a key file in
+  the CA directory (`~/.config/allmyram-ca`) and signs without a prompt.
+  Runners accept a client certificate only if this key signed it *and* the
+  certified public key is one they pinned at join. It can renew a known
+  client but never create one.
+
+What each theft yields:
+
+| Stolen | Today (one CA file) | With the split |
+|---|---|---|
+| The CA, or the renewal key alone | Any client or runner, including impersonating a runner to the laptop | Nothing usable: it can only certify pinned keys, whose private halves the thief lacks |
+| Renewal key and client key | As above | That one client, until it is revoked |
+| Owner key | n/a | Cannot be copied out of the Secure Enclave; each signature needs Touch ID |
+
+Keeping the laptop's client key in the Secure Enclave too would make the
+renewal key worthless on its own; that is allowed (the client already signs
+through `ssh.Signer`) but not required.
+
+Runners hold `owner.pub` (to check that a pushed host certificate is the
+owner's) and `renewal.pub` plus the pinned client keys (to admit clients).
+These replace today's single `ca.pub`. The CA directory keeps its 0700 rule.
 
 ### Setting up the laptop: `allmyram init`
 
 One command that does what `ca init`, `keygen` and `ca sign-client` do today:
-creates the CA directory, creates the laptop's client key and tailcat key,
-and signs the client certificate. The laptop's client identity goes through
-the same code that approves any other member; since it runs on the CA's own
-machine there is no network step and no fingerprint. `ca init`, `keygen` and
+creates the renewal key, uses the owner key from the agent (or creates a
+key file if told to), creates the laptop's client key and tailcat key, and
+signs the client certificate with the renewal key. `ca init`, `keygen` and
 `sign-*` remain for manual use.
 
 ### Joining a runner
@@ -148,23 +197,26 @@ machine there is no network step and no fingerprint. `ca init`, `keygen` and
    first start, so it knows its address) if they do not exist, and dials the
    invite.
 3. Inside the session, the runner sends its name, its SSH host public key,
-   and its tailcat address. The laptop sends the CA public key, its own
-   client node key, and its tailnet IP for the egress self-check (what
+   and its tailcat address. The laptop sends the owner and renewal public
+   keys, its own SSH client public key (to pin) and tailcat node key, and
+   its tailnet IP for the egress self-check (what
    `--tailnet-peer` gives today). *My call:* `invite` finds that IP on its
    own (the laptop's address in Tailscale's 100.64.0.0/10 range) and takes
    `--tailnet-peer` to override it; a `--tailnet-peer` given to the installer
    still wins on the runner.
 4. Both sides print the same fingerprint: a hash of the invite's server key,
    the node key the runner dialed with, and every message exchanged in
-   step 3 (so it covers the runner's name, host key and address, the CA
-   public key and the laptop's client node key: everything either side will
+   step 3 (so it covers the runner's name, host key and address, both CA
+   public keys and the laptop's client keys: everything either side will
    trust afterwards). Any difference changes it. The laptop shows the
    runner's name and asks the owner to approve. *My call:* hash the whole
    transcript rather than a fixed list of keys, so a later message added to
    the protocol is covered without anyone remembering to add it.
-5. On approval, the laptop signs the host certificate (30 days, principal =
-   the runner's name) and sends it. The runner's side writes `ca.pub`, the
-   host certificate, the allowed list and the tailnet peer, then tells the
+5. On approval, the laptop signs the host certificate with the owner key
+   (30 days, principal = the runner's name; this is the join's Touch ID
+   prompt) and sends it. The runner's side writes `owner.pub`,
+   `renewal.pub`, the pinned client key, the host certificate, the allowed
+   list and the tailnet peer, then tells the
    laptop it is done. Only then does the laptop write the runner's name,
    address and SSH host public key into `client.json`. `install.sh` carries
    on to start the runner.
@@ -201,8 +253,14 @@ text. Not built until such a device exists.
 
 - **Host certificates.** Whenever the laptop's client connects to a runner
   and sees fewer than 10 days left on its host certificate, it signs a new
-  one and sends it over the same SSH session (a new SSH exec command). The
-  runner checks it certifies its own key and name, saves it, and uses it
+  one with the owner key (a Touch ID prompt, about every 20 days per runner;
+  several runners due at once share one prompt where the agent allows it)
+  and sends it over the same SSH session (a new SSH exec command). If the
+  prompt is dismissed, the command carries on and renewal is tried on the
+  next connection. The lifetime and the 10-day threshold are constants for
+  now; Gavin may want them configurable later. The runner checks the
+  certificate is signed by `owner.pub` and certifies its own key and name,
+  saves it, and uses it
   for new connections without restarting. *My call:* the host certificate
   has one home, the runner's state directory, for joins, renewals and the
   manual `--host-cert` flag alike, because `/etc/allmyram` is not writable by
@@ -217,13 +275,12 @@ text. Not built until such a device exists.
   command keeps refusing one. *My call:* this beats making a rejoin the
   only way back for a runner that sat unused for a month.
 - **The laptop's client certificate.** When the client finds its
-  certificate expired or close to it and can read the CA directory, it signs
-  a new one silently instead of failing with "ask the owner to renew it".
-  *My call:* this keeps security the same. The 24-hour lifetime protects
-  against a client key copied away without the CA directory, and a thief
-  holding only the client key still cannot renew. Anyone who can read the CA
-  directory could already sign certificates by hand today. `client.json`
-  gains a `ca_dir` field (default `~/.config/allmyram-ca`).
+  certificate expired or close to it and can read the renewal key, it signs
+  a new one silently with that key instead of failing with "ask the owner to
+  renew it". The 24-hour lifetime still protects against a client key copied
+  away without the renewal key, and the renewal key alone certifies nothing
+  a runner would accept for a key the thief holds. `client.json` gains a
+  `ca_dir` field (default `~/.config/allmyram-ca`).
 
 ### Removing and revoking
 
@@ -233,27 +290,37 @@ text. Not built until such a device exists.
   uninstalled, and it gets no later revocations. That costs nothing while
   the laptop is the only client: what the runner trusts is the laptop's own
   key. To retire a machine, uninstall allmyram on it as well.
-- Runners keep a revoked list (certificate key fingerprints). `sshsrv` checks
-  it through `CertChecker.IsRevoked`, so a revoked certificate is refused on
-  its next connection to a runner that has the entry. `allmyram revoke
-  <certificate or key>` adds the entry to a revoked list on the laptop and
-  pushes it to every runner in `client.json` over SSH, reporting which ones
-  it could not reach. After that, every connection the laptop makes to a
-  runner first sends any entries that runner hasn't acknowledged, the same
-  way renewal piggybacks on connections, so a runner that was offline gets
-  them the next time the laptop reaches it. Until then that runner still
-  accepts the revoked certificate, and `revoke` says so by name. With one client, the case this serves is a client key
-  copied away without the CA directory: make a new client key, then revoke
-  the old one. If the CA directory itself is lost, revocation cannot help;
-  the hoard needs a new CA, which is out of scope here. A runner cannot
-  remove the old node key from tailcat without restarting; the SSH layer
-  refusing is what makes revocation take effect.
+- Revoking a client means unpinning its key. Runners admit a client only
+  if its certificate's key is pinned, so `sshsrv` refuses an unpinned key
+  on its next connection; no separate revoked list or `IsRevoked` hook is
+  needed. Changes to a runner's pinned set (pin a new client key, unpin an
+  old one) are signed by the owner key and checked against `owner.pub`, so
+  a stolen client key cannot pin anything. `allmyram revoke <key>` and
+  `allmyram pin <key>` record the change on the laptop and push it to every
+  runner in `client.json` over SSH, reporting which ones they could not
+  reach. After that, every connection the laptop makes to a runner first
+  sends any changes that runner hasn't acknowledged, the same way renewal
+  piggybacks on connections, so a runner that was offline gets them the
+  next time the laptop reaches it. Until then that runner still admits the
+  old key, and `revoke` says so by name.
+- With one client, the case this serves is a client key copied away: make
+  a new client key, pin it, then revoke the old one. A lost renewal key
+  alone needs no action, but it should be replaced (a new renewal key
+  pushed with the owner key's signature, by the same mechanism). A lost
+  owner key means a new CA and rejoining every runner, which is out of
+  scope here. A runner cannot remove the old node key from tailcat without
+  restarting; the SSH layer refusing is what makes revocation take effect.
 
 ### Existing runners
 
-Runners installed the old way keep working unchanged. Rejoining one with
-`--join` replaces its `ca.pub`, host certificate and allowed list. The old
-manual flags (`--ca-pub`, `--host-cert`, `--allowed`) stay for now.
+Runners installed the old way (today smaug, plus the macOS runner once it
+merges) keep working until they are rejoined, which they must be to trust
+the split keys: rejoining replaces `ca.pub` with `owner.pub`,
+`renewal.pub` and the pinned key, and replaces the host certificate and
+allowed list. *My call:* the client keeps accepting the old `ca.pub` for
+runners not yet rejoined, and that support goes once both are rejoined,
+since there are only two. The manual flags (`--ca-pub`, `--host-cert`,
+`--allowed`) are replaced by `--join`.
 
 ## Left open
 
@@ -262,8 +329,8 @@ manual flags (`--ca-pub`, `--host-cert`, `--allowed`) stay for now.
   it joined on, which needs the laptop to be reachable. Decide when there is
   a second client.
 - **Adding a second client's node key to existing runners.** The same
-  SSH push as revocation would do it, with `AddAllowedClient`. Not needed
-  while the laptop is the only client.
+  owner-signed push as pinning would do it, with `AddAllowedClient`. Not
+  needed while the laptop is the only client.
 
 ## Left to the builder
 
@@ -275,5 +342,6 @@ manual flags (`--ca-pub`, `--host-cert`, `--allowed`) stay for now.
 - Names and flags of the new commands, beyond those used above.
 - How `install.sh` and the macOS `allmyram install` hand the invite to
   `allmyram join` and pick up what it wrote.
-- Where exactly the revoked list and the renewed host certificate live
+- Where exactly the pinned keys and the renewed host certificate live
   under the runner's state directory, and how the runner reloads them.
+- The format of an owner-signed pin change.
