@@ -11,7 +11,9 @@
 # release tarball (gvisor.tar.zstd, checked against the sha512 pinned below).
 # --bin-dir points elsewhere for the binaries and tarball.
 #
-# Flags (each but --join is stored, so a rerun without them keeps them):
+# Flags (--name, --host-key and --registries are stored, so a rerun without
+# them keeps them; --join and --tailnet-peer are not repeated by a rerun, see
+# each):
 #   --join                join the owner's hoard by invite. On the laptop run
 #                         `allmyram invite`; this script asks for the invite
 #                         (on the terminal, or one line of stdin), checks its
@@ -23,7 +25,11 @@
 #                         (owner key, allowed client node keys, tailnet peer)
 #                         through `allmyram install-step write-trust`. Not
 #                         stored: pass it on every join and every rejoin (a
-#                         new owner key, say). The invite is never an argument,
+#                         new owner key, say). A rejoin replaces trust.json, so
+#                         the tailnet peer goes back to the laptop's IP unless
+#                         --tailnet-peer comes again. If a rejoin fails before
+#                         it changes anything, the runner is started again with
+#                         its previous trust. The invite is never an argument,
 #                         so `ps` and shell history cannot show it.
 #   --name NAME           runner name, the host certificate's principal
 #                         (default: the short hostname)
@@ -35,7 +41,8 @@
 #                         self-check to prove jobs cannot reach, instead of
 #                         the laptop the invite names; with --join it goes
 #                         into the new trust.json, without it into the
-#                         existing one
+#                         existing one. It lives in trust.json, so it is kept
+#                         by reruns without --join but not by a rejoin
 #   --registries FILE     the owner's registry allowlist, one host[:port] per
 #                         line (# comments allowed), kept as
 #                         /etc/allmyram/registries; without one the warden's
@@ -127,7 +134,8 @@ done
 invite=""
 if [[ $join == yes ]]; then
   [[ -f $bin_dir/allmyram ]] || die "$bin_dir/allmyram is missing (see --bin-dir)"
-  if [[ -t 0 ]]; then read -r -p "Invite: " invite </dev/tty; else read -r invite || true; fi
+  if [[ -t 0 ]]; then read -r -p "Invite: " invite </dev/tty || die "no invite read from the terminal"; else read -r invite || true; fi
+  [[ -n $invite ]] || die "no invite given; run allmyram invite on the laptop and paste it"
   printf '%s\n' "$invite" | "$bin_dir/allmyram" install-step check-invite || die "that is not a valid invite; run allmyram invite on the laptop for a new one"
 fi
 
@@ -383,21 +391,37 @@ name=$(cat "$etc/runner-name")
 
 if [[ $join == yes ]]; then
   echo "== join"
-  # Nothing may serve while the trust settings change.
+  # Nothing may serve while the trust settings change. A runner that was
+  # configured before this run is started again if the join fails before it
+  # changed anything (the host certificate is the first thing a join saves).
+  was_ready=no
+  [[ -f $etc/trust.json && -f $state_cert ]] && was_ready=yes
+  cert_before=$(cksum < "$state_cert" 2>/dev/null || true)
   systemctl stop allmyram-runner 2>/dev/null || true
+  join_failed() {
+    local cert_now
+    cert_now=$(cksum < "$state_cert" 2>/dev/null || true)
+    if [[ $was_ready == yes && $cert_now == "$cert_before" ]]; then
+      systemctl start allmyram-runner || true
+      die "$1; nothing changed, so the runner was started again with its previous trust. Run allmyram invite on the laptop for a new invite and rerun with --join"
+    elif [[ $was_ready == yes ]]; then
+      die "$1; the join already replaced the host certificate, so the runner stays stopped. Run allmyram invite on the laptop for a new invite and rerun with --join"
+    fi
+    die "$1; the runner was not configured and is not running. Run allmyram invite on the laptop for a new invite and rerun with --join"
+  }
   # The join runs as allmyram-runner, so no network-facing code runs as root.
   # The invite goes in by pipe, never a here-string, which bash writes to a
   # temp file. The fingerprint and progress go to the terminal; the signed
   # trust bundle goes to a file only root can read.
   printf '%s\n' "$invite" |
     runuser -u allmyram-runner -- /usr/local/bin/allmyram join --name "$name" --host-key "$host_key" \
-      --state-dir "$lib/runner/state" >"$tmp/bundle" ||
-    die "the join failed. Run allmyram invite on the laptop for a new invite and rerun with --join"
+      --state-dir "$lib/runner/state" --trust-file "$etc/trust.json" >"$tmp/bundle" ||
+    join_failed "the join failed"
   # Root checks the bundle against the invite and writes trust.json itself.
   printf '%s\n' "$invite" |
     /usr/local/bin/allmyram install-step write-trust --etc "$etc" --name "$name" --host-key "$host_key.pub" \
       --bundle "$tmp/bundle" ${peer:+--tailnet-peer "$peer"} ||
-    die "the trust bundle was refused; $etc/trust.json is unchanged. Rerun with --join and a new invite"
+    join_failed "the trust bundle was refused (trust.json is unchanged)"
   chown root:allmyram-runner "$etc/trust.json"
   # What a join replaces. A runner installed before --join existed has these.
   rm -f "$etc/ca.pub" "$etc/runner-host-key-cert.pub" "$etc/allowed-clients" "$etc/tailnet-peer"
