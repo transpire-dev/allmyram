@@ -115,10 +115,22 @@ These would make allmyram a failure even if it worked:
   wasn't tested there, and it runs `firewalld`, which smaug doesn't. Gavin:
   "we know it roughly works", so it isn't a spike gate; the runner's own
   egress self-check, below, is what stops it running jobs if it doesn't); Mac
-  minis and laptops (Apple Silicon). GPU jobs are out of v1: the desktop's
-  NVIDIA driver (620.70.06) is newer than any gVisor GPU support
-  (620.51.03), and Bazzite's driver updates will keep outrunning gVisor. Architectures are mixed, so jobs
+  minis and laptops (Apple Silicon). Architectures are mixed, so jobs
   carry their image's platform and runners advertise theirs.
+- **GPU jobs are beta in v1**, on the desktop's RTX 3080 only. Its NVIDIA
+  driver (620.70.06) is newer than any gVisor supports (620.51.03), and
+  Bazzite's driver updates will keep outrunning gVisor. Pinning nvproxy to
+  the newest ABI it knows (`--nvproxy-driver-version`) runs `nvidia-smi`,
+  a CUDA sample and Ollama inference correctly (#19, #20), at 14–29% fewer
+  tokens/s than `runc`. That pin is unsupported by gVisor and can't be
+  checked against NVIDIA's source (#21), so the runner advertises a GPU only
+  when (Gavin: "beta support"):
+  - the host driver is in `runsc nvproxy list-supported-drivers`, or newer
+    than its last entry within the same major version, in which case the
+    runner pins that entry;
+  - a GPU self-test (a CUDA sample in a pinned gVisor pod, the GPU attached
+    by CDI) passes on runner start and after the driver changes;
+  and a job asking for a GPU is told it is running on beta support.
 - **Single owner, single root key.**
 
 ## Approaches considered
@@ -557,9 +569,12 @@ coverage) in v1; agents need output and the exit code.
   job-network list must track the networks the runner creates.
 - **SELinux denials on Bazzite** that don't break anything weren't checked
   (#15: the audit log needs root).
-- **GPU jobs**: need gVisor to support the installed NVIDIA driver; a
-  runner should check `runsc nvproxy list-supported-drivers` before
-  advertising a GPU.
+- **GPU jobs (beta)**: the pin is only as safe as the workloads tested
+  (#19, #20); a driver change that alters an ioctl nvproxy uses could fail
+  or corrupt a job without the self-test noticing. About 20 s of first CUDA
+  use in a fresh pod, under either runtime, is unexplained (#20). A GPU
+  sandbox that dies at boot takes 60 s to fail and leaves a shim `crictl`
+  can't remove (#19), so the runner must not start one it hasn't checked.
 - **Relayed and off-LAN tailcat paths:** only same-LAN direct paths were
   measured. New connections start over DERP until a direct path is found,
   and stay relayed when NAT traversal fails, so a submit from a hostile
