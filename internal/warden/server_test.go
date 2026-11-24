@@ -12,6 +12,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -22,6 +23,7 @@ import (
 	"golang.org/x/sys/unix"
 	runtimeapi "k8s.io/cri-api/pkg/apis/runtime/v1"
 
+	"allmyram/internal/cri"
 	"allmyram/internal/job"
 )
 
@@ -455,12 +457,13 @@ type fakeCRI struct {
 	// reports for each.
 	pods       []string
 	mainStatus *runtimeapi.ContainerStatus
-	// podsByRun, if set, is what PodsLabelled finds per run ID instead of
-	// pods; listErr, if set, is what it fails with.
-	podsByRun map[string][]string
-	listErr   error
-	// onRunPod, if set, runs when RunPod is called.
-	onRunPod    func()
+	// sandboxes, if set, are the pod sandboxes Pods lists, PodsLabelled
+	// finds by label instead of pods, and RemovePod removes; removed records
+	// what RemovePod removed. listErr, if set, fails Pods and PodsLabelled.
+	sandboxMu   sync.Mutex
+	sandboxes   []cri.Pod
+	removed     []string
+	listErr     error
 	runPods     atomic.Int32 // RunPod calls
 	pullStarted chan struct{}
 	pullEnded   chan error
@@ -494,12 +497,43 @@ func (f *fakeCRI) PodsLabelled(_ context.Context, labels map[string]string) ([]s
 	if f.listErr != nil {
 		return nil, f.listErr
 	}
-	if f.podsByRun != nil {
-		return f.podsByRun[labels[LabelRunID]], nil
+	f.sandboxMu.Lock()
+	defer f.sandboxMu.Unlock()
+	if f.sandboxes == nil {
+		return f.pods, nil
 	}
-	return f.pods, nil
+	var ids []string
+	for _, p := range f.sandboxes {
+		match := true
+		for k, v := range labels {
+			match = match && p.Labels[k] == v
+		}
+		if match {
+			ids = append(ids, p.ID)
+		}
+	}
+	return ids, nil
 }
-func (f *fakeCRI) RemovePod(context.Context, string) error { return nil }
+func (f *fakeCRI) Pods(context.Context) ([]cri.Pod, error) {
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
+	f.sandboxMu.Lock()
+	defer f.sandboxMu.Unlock()
+	return slices.Clone(f.sandboxes), nil
+}
+func (f *fakeCRI) RemovePod(_ context.Context, id string) error {
+	f.sandboxMu.Lock()
+	defer f.sandboxMu.Unlock()
+	f.sandboxes = slices.DeleteFunc(f.sandboxes, func(p cri.Pod) bool { return p.ID == id })
+	f.removed = append(f.removed, id)
+	return nil
+}
+func (f *fakeCRI) removedPods() []string {
+	f.sandboxMu.Lock()
+	defer f.sandboxMu.Unlock()
+	return slices.Clone(f.removed)
+}
 func (f *fakeCRI) ContainerStatus(context.Context, string, string) (*runtimeapi.ContainerStatus, error) {
 	return f.mainStatus, nil
 }

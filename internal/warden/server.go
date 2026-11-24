@@ -140,6 +140,7 @@ type criAPI interface {
 	StartContainer(ctx context.Context, podID string, cfg *runtimeapi.ContainerConfig, podCfg *runtimeapi.PodSandboxConfig) (string, error)
 	PodIP(ctx context.Context, podID string) (string, error)
 	PodsLabelled(ctx context.Context, labels map[string]string) ([]string, error)
+	Pods(ctx context.Context) ([]cri.Pod, error)
 	RemovePod(ctx context.Context, podID string) error
 	ContainerStatus(ctx context.Context, podID, name string) (*runtimeapi.ContainerStatus, error)
 }
@@ -168,6 +169,8 @@ type server struct {
 	// testHookCreateRegistered, if set, runs once a Create has registered
 	// itself as in progress. Tests use it to land a Stop at that point.
 	testHookCreateRegistered func(runID string)
+	// bootTime reports when the host booted; tests replace it.
+	bootTime func() (time.Time, error)
 }
 
 type runLock struct {
@@ -248,6 +251,7 @@ func newServer(cfg ServerConfig, api criAPI) *server {
 	if s.log == nil {
 		s.log = slog.Default()
 	}
+	s.bootTime = readBootTime
 	if s.createTimeout == 0 {
 		s.createTimeout = DefaultCreateTimeout
 	}
@@ -264,6 +268,7 @@ func newServer(cfg ServerConfig, api criAPI) *server {
 
 func (s *server) serve(ctx context.Context) error {
 	if s.cfg.InRunnerVM {
+		s.removePodsFromBeforeBoot(ctx)
 		s.sweepWorkspaces(ctx)
 	}
 	// A socket left by an earlier warden would make Listen fail.

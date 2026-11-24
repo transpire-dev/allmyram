@@ -4,12 +4,16 @@ package warden
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"syscall"
+	"time"
 )
 
 // In a Mac runner's VM the staging root is on the share, where every entry
@@ -189,6 +193,64 @@ func removeWorkspace(workspaceRoot, runID string) error {
 	}
 	defer root.Close()
 	return root.RemoveAll(runID)
+}
+
+// removePodsFromBeforeBoot removes every allmyram pod sandbox created before
+// the host's current boot. It runs at start in the runner's VM, before
+// sweepWorkspaces. A VM stopped under a run (a crash, a forced stop) keeps
+// containerd's records of its pods, but none of them can be alive, and its
+// logs are on the share; the runner's Stop for such a run came while the VM
+// was down and did nothing. A pod created since boot is kept, ready or not:
+// one that is not may hold an exit status the runner hasn't collected yet.
+// A failure is logged and removes nothing more.
+func (s *server) removePodsFromBeforeBoot(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, cleanupTimeout)
+	defer cancel()
+	boot, err := s.bootTime()
+	if err != nil {
+		s.log.Warn("pods from before this boot kept: no boot time", "err", err)
+		return
+	}
+	pods, err := s.cri.Pods(ctx)
+	if err != nil {
+		s.log.Warn("pods from before this boot kept: cannot list pods", "err", err)
+		return
+	}
+	for _, p := range pods {
+		runID, ok := p.Labels[LabelRunID]
+		if !ok || !p.Created.Before(boot) {
+			continue
+		}
+		if err := s.cri.RemovePod(ctx, p.ID); err != nil {
+			s.log.Warn("could not remove a pod from before this boot", "run_id", runID, "pod_id", p.ID, "err", err)
+			continue
+		}
+		s.log.Info("removed a pod from before this boot", "run_id", runID, "pod_id", p.ID, "created", p.Created, "ready", p.Ready)
+	}
+}
+
+// readBootTime reads the host's boot time from /proc/stat.
+func readBootTime() (time.Time, error) {
+	b, err := os.ReadFile("/proc/stat")
+	if err != nil {
+		return time.Time{}, err
+	}
+	return parseBootTime(b)
+}
+
+// parseBootTime finds the "btime <seconds since the epoch>" line of
+// /proc/stat.
+func parseBootTime(stat []byte) (time.Time, error) {
+	for _, line := range strings.Split(string(stat), "\n") {
+		if v, ok := strings.CutPrefix(line, "btime "); ok {
+			secs, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64)
+			if err != nil {
+				return time.Time{}, fmt.Errorf("warden: /proc/stat btime %q: %w", v, err)
+			}
+			return time.Unix(secs, 0), nil
+		}
+	}
+	return time.Time{}, errors.New("warden: /proc/stat has no btime line")
 }
 
 // sweepWorkspaces removes every entry in the workspace root that no pod

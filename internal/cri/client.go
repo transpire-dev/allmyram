@@ -5,6 +5,7 @@ package cri
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
@@ -97,6 +98,30 @@ func (c *Client) PodsLabelled(ctx context.Context, labels map[string]string) ([]
 		ids = append(ids, p.Id)
 	}
 	return ids, nil
+}
+
+// Pod is a pod sandbox as CRI lists it.
+type Pod struct {
+	ID      string
+	Labels  map[string]string
+	Created time.Time
+	Ready   bool
+}
+
+// Pods lists every pod sandbox containerd knows of, whoever made it.
+func (c *Client) Pods(ctx context.Context) ([]Pod, error) {
+	r, err := c.runtime.ListPodSandbox(ctx, &runtimeapi.ListPodSandboxRequest{})
+	if err != nil {
+		return nil, fmt.Errorf("cri: list pod sandboxes: %w", err)
+	}
+	pods := make([]Pod, 0, len(r.Items))
+	for _, p := range r.Items {
+		pods = append(pods, Pod{
+			ID: p.Id, Labels: p.Labels, Created: time.Unix(0, p.CreatedAt),
+			Ready: p.State == runtimeapi.PodSandboxState_SANDBOX_READY,
+		})
+	}
+	return pods, nil
 }
 
 // RemovePod stops a pod sandbox, killing its containers, and removes it.

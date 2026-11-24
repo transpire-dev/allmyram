@@ -8,12 +8,16 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"allmyram/internal/cri"
+	"allmyram/internal/job"
 )
 
 // copyOwner returns the uid and gid the copy tests give the workspace: the
@@ -341,7 +345,7 @@ func TestStartSweepsWorkspacesInRunnerVM(t *testing.T) {
 	}
 	mustWrite(t, filepath.Join(cfg.WorkspaceRoot, "not-a-run"), "", 0o644)
 	fake := newFakeCRI(false)
-	fake.podsByRun = map[string][]string{live: {"pod-live"}}
+	fake.sandboxes = []cri.Pod{runPod("pod-live", live, time.Now(), true)}
 
 	startFakeServer(t, cfg, fake, nil)
 	for _, gone := range []string{orphan, "not-a-run"} {
@@ -377,15 +381,106 @@ func TestStartSweepSkippedWhenPodsUnlisted(t *testing.T) {
 	waitForLog(t, logs, "containerd is not up")
 }
 
-// A Linux host's warden sweeps nothing: its workspaces go back to the runner.
+// A Linux host's warden sweeps nothing and removes no pod at start: its
+// workspaces go back to the runner, and the runner stops its own runs.
 func TestStartSweepsNothingOutsideRunnerVM(t *testing.T) {
 	cfg, _ := testConfig(t)
 	run := stageRun(t, cfg)
 	ws := filepath.Join(cfg.WorkspaceRoot, run)
 	mustMkdir(t, ws, 0o770)
+	boot := time.Now().Add(-time.Hour)
+	fake := newFakeCRI(false)
+	fake.sandboxes = []cri.Pod{runPod("pod-old", job.NewRunID(), boot.Add(-time.Hour), false)}
 
-	startFakeServer(t, cfg, newFakeCRI(false), nil)
+	startFakeServer(t, cfg, fake, func(s *server) { s.bootTime = fixedBoot(boot) })
 	if _, err := os.Lstat(ws); err != nil {
 		t.Errorf("a Linux host's workspace was swept: %v", err)
+	}
+	if got := fake.removedPods(); len(got) != 0 {
+		t.Errorf("a Linux host's warden removed pods at start: %v", got)
+	}
+}
+
+// runPod is an allmyram pod sandbox of run, created at created.
+func runPod(id, run string, created time.Time, ready bool) cri.Pod {
+	return cri.Pod{ID: id, Labels: map[string]string{LabelRunID: run}, Created: created, Ready: ready}
+}
+
+func fixedBoot(t time.Time) func() (time.Time, error) {
+	return func() (time.Time, error) { return t, nil }
+}
+
+// At start in the runner's VM, the warden removes every allmyram pod created
+// before the VM's current boot (containerd keeps their records across a
+// crash, but none can be alive), and then the workspaces of those runs. A
+// pod created since boot is kept, ready or not: one that is not may hold an
+// exit status the runner hasn't collected yet. Pods that aren't allmyram's
+// are left alone.
+func TestStartClearsPodsFromBeforeBoot(t *testing.T) {
+	cfg, logs := vmConfig(t)
+	boot := time.Now().Add(-time.Hour)
+	crashed, running, exited := job.NewRunID(), job.NewRunID(), job.NewRunID()
+	for _, r := range []string{crashed, running, exited} {
+		mustMkdir(t, filepath.Join(cfg.WorkspaceRoot, r), 0o770)
+	}
+	fake := newFakeCRI(false)
+	fake.sandboxes = []cri.Pod{
+		runPod("pod-crashed", crashed, boot.Add(-10*time.Minute), true),
+		runPod("pod-running", running, boot.Add(10*time.Minute), true),
+		runPod("pod-exited", exited, boot.Add(20*time.Minute), false),
+		{ID: "pod-not-ours", Labels: map[string]string{"app": "x"}, Created: boot.Add(-time.Hour)},
+	}
+
+	startFakeServer(t, cfg, fake, func(s *server) { s.bootTime = fixedBoot(boot) })
+	if got := fake.removedPods(); !slices.Equal(got, []string{"pod-crashed"}) {
+		t.Errorf("removed pods %v, want just pod-crashed", got)
+	}
+	if _, err := os.Lstat(filepath.Join(cfg.WorkspaceRoot, crashed)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the crashed run's workspace survived: %v", err)
+	}
+	for _, r := range []string{running, exited} {
+		if _, err := os.Lstat(filepath.Join(cfg.WorkspaceRoot, r)); err != nil {
+			t.Errorf("the workspace of a run with a pod since boot was swept: %v", err)
+		}
+	}
+	waitForLog(t, logs, `msg="removed a pod from before this boot" run_id=`+crashed+" pod_id=pod-crashed")
+	waitForLog(t, logs, `msg="removed a workspace with no pod" run_id=`+crashed)
+}
+
+// Without the boot time the warden removes no pod, and so no workspace that
+// still has one, and starts anyway.
+func TestStartKeepsPodsWithoutBootTime(t *testing.T) {
+	cfg, logs := vmConfig(t)
+	run := job.NewRunID()
+	ws := filepath.Join(cfg.WorkspaceRoot, run)
+	mustMkdir(t, ws, 0o770)
+	fake := newFakeCRI(false)
+	fake.sandboxes = []cri.Pod{runPod("pod-old", run, time.Now().Add(-24*time.Hour), true)}
+
+	startFakeServer(t, cfg, fake, func(s *server) {
+		s.bootTime = func() (time.Time, error) { return time.Time{}, errors.New("no btime here") }
+	})
+	if got := fake.removedPods(); len(got) != 0 {
+		t.Errorf("removed pods %v without knowing the boot time", got)
+	}
+	if _, err := os.Lstat(ws); err != nil {
+		t.Errorf("the workspace of a run with a pod was swept: %v", err)
+	}
+	waitForLog(t, logs, "no btime here")
+}
+
+func TestReadBootTime(t *testing.T) {
+	boot, err := readBootTime()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if now := time.Now(); !boot.Before(now) || boot.Before(now.AddDate(-10, 0, 0)) {
+		t.Errorf("boot time %v is not in the ten years before %v", boot, now)
+	}
+	if _, err := parseBootTime([]byte("cpu  1 2 3\nctxt 5\n")); err == nil {
+		t.Error("a /proc/stat without btime parsed")
+	}
+	if got, err := parseBootTime([]byte("cpu  1 2 3\nbtime 1700000000\nprocesses 9\n")); err != nil || !got.Equal(time.Unix(1700000000, 0)) {
+		t.Errorf("parseBootTime = %v, %v; want %v", got, err, time.Unix(1700000000, 0))
 	}
 }
