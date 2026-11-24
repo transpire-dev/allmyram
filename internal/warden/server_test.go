@@ -80,6 +80,11 @@ func (b *logBuffer) String() string {
 
 // testConfig returns a config over fresh temp dirs, with CRISocket pointing
 // at a path that does not exist, and the buffer its log goes to.
+// testGPU is a complete gpu section for a runner on driver 620.70.06.
+func testGPU() *GPUConfig {
+	return &GPUConfig{RuntimeHandler: "runsc-gpu", CDIDevice: "nvidia.com/gpu=all", Driver: "620.70.06"}
+}
+
 func testConfig(t *testing.T) (ServerConfig, *logBuffer) {
 	t.Helper()
 	dir := t.TempDir()
@@ -362,6 +367,11 @@ func TestParseConfig(t *testing.T) {
 	if _, err = ParseConfig([]byte(`{` + base + `, "nope": 1}`)); err == nil {
 		t.Error("an unknown field was accepted")
 	}
+	cfg, err = ParseConfig([]byte(`{` + base + `, "gpu": {"runtime_handler": "runsc-gpu", "cdi_device": "nvidia.com/gpu=all", "driver": "620.70.06"}}`))
+	want := GPUConfig{RuntimeHandler: "runsc-gpu", CDIDevice: "nvidia.com/gpu=all", Driver: "620.70.06"}
+	if err != nil || cfg.GPU == nil || *cfg.GPU != want {
+		t.Errorf("gpu section: cfg.GPU = %+v, err = %v; want %+v", cfg.GPU, err, want)
+	}
 }
 
 func TestValidateConfig(t *testing.T) {
@@ -395,6 +405,10 @@ func TestValidateConfig(t *testing.T) {
 			c.CgroupRoot = "/sys/fs/cgroup/a/jobs"
 			c.SelfCgroup = "/sys/fs/cgroup/a/jobs/warden"
 		}, "siblings"},
+		{"gpu without a handler", func(c *ServerConfig) { c.GPU = testGPU(); c.GPU.RuntimeHandler = "" }, "gpu.runtime_handler"},
+		{"gpu without a CDI device", func(c *ServerConfig) { c.GPU = testGPU(); c.GPU.CDIDevice = "" }, "gpu.cdi_device"},
+		{"gpu without a driver", func(c *ServerConfig) { c.GPU = testGPU(); c.GPU.Driver = "" }, "gpu.driver"},
+		{"gpu on runc", func(c *ServerConfig) { c.GPU = testGPU(); c.GPU.RuntimeHandler = "runc" }, "not runc"},
 	}
 	for _, c := range cases {
 		cfg := base
@@ -402,6 +416,11 @@ func TestValidateConfig(t *testing.T) {
 		if err := validateConfig(cfg); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: err = %v, want one containing %q", c.name, err, c.want)
 		}
+	}
+	withGPU := base
+	withGPU.GPU = testGPU()
+	if err := validateConfig(withGPU); err != nil {
+		t.Errorf("complete gpu section refused: %v", err)
 	}
 	sib := base
 	sib.CgroupRoot, sib.SelfCgroup = "/sys/fs/cgroup/a/jobs", "/sys/fs/cgroup/a/warden"
