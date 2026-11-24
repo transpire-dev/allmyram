@@ -421,9 +421,12 @@ text. Not built until such a device exists.
   set is checked against `owner.pub` and signed by the owner key itself,
   not the day key, so neither a stolen client key nor a stolen day key can
   change it. Each change is a Touch ID prompt the owner started. A join
-  sends the current signed set; a rejoin under a new owner key starts the
-  runner's version afresh, since the root who ran it vouches for the new
-  `owner.pub`.
+  reads the current signed set under the same lock as pin changes and
+  sends it. On a rejoin under the **same** owner key, the runner keeps
+  whichever set has the higher version, its own or the join's, so a rejoin
+  can never undo a revocation the runner already has. Only a rejoin under a
+  **new** owner key replaces the set outright and starts the version afresh,
+  since the root who ran it vouches for the new `owner.pub`.
 - Changing the pinned set is one exclusive step on the laptop: take a lock
   file, reread the stored set and version, apply the change, sign, save,
   release. So two changes made at once (a `pin` racing a `revoke`) each
