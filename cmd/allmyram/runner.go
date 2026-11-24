@@ -145,6 +145,7 @@ func newRunnerClock(cfg runner.Config) *skew.RunnerClock {
 		Query:        skew.QueryNTP,
 		KernelSynced: skew.KernelSynced,
 		Now:          time.Now,
+		Log:          slog.Default(),
 	}
 }
 

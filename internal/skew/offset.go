@@ -2,6 +2,7 @@ package skew
 
 import (
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -80,7 +81,9 @@ func parseBannerField(f string) (Offset, bool) {
 		return Offset{}, false
 	}
 	n, err := strconv.ParseInt(ms, 10, 64)
-	if err != nil {
+	// A duration holds about 292 years; a larger offset is no measurement.
+	const maxMS = math.MaxInt64 / int64(time.Millisecond)
+	if err != nil || n > maxMS || n < -maxMS {
 		return Offset{}, false
 	}
 	return Offset{Kind: Measured, Fast: time.Duration(n) * time.Millisecond}, true
@@ -94,7 +97,10 @@ func parseBannerField(f string) (Offset, bool) {
 func Explain(peer string, gap time.Duration, peerOff, ownOff Offset) (what, fixOn string) {
 	what = Describe(peer, gap)
 	verdict := func(o Offset) string {
-		if o.correct() {
+		switch {
+		case o.Kind == OSSynced:
+			return "kept by its OS"
+		case o.correct():
 			return "correct"
 		}
 		return fastOrSlow(o.Fast)
@@ -104,17 +110,17 @@ func Explain(peer string, gap time.Duration, peerOff, ownOff Offset) (what, fixO
 	case peerOff.wrong() && ownOff.wrong():
 		return fmt.Sprintf("%s; %s's clock is %s and this laptop's is %s", what, peer, verdict(peerOff), verdict(ownOff)), "both machines"
 	case peerOff.wrong() && known(ownOff):
-		return fmt.Sprintf("%s; %s's clock is %s and this laptop's is correct", what, peer, verdict(peerOff)), peer
+		return fmt.Sprintf("%s; %s's clock is %s and this laptop's is %s", what, peer, verdict(peerOff), verdict(ownOff)), peer
 	case ownOff.wrong() && known(peerOff):
-		return fmt.Sprintf("%s; this laptop's clock is %s and %s's is correct", what, verdict(ownOff), peer), "this laptop"
+		return fmt.Sprintf("%s; this laptop's clock is %s and %s's is %s", what, verdict(ownOff), peer, verdict(peerOff)), "this laptop"
 	case peerOff.wrong():
 		return fmt.Sprintf("%s; %s's clock is %s", what, peer, verdict(peerOff)), peer
 	case ownOff.wrong():
 		return fmt.Sprintf("%s; this laptop's clock is %s", what, verdict(ownOff)), "this laptop"
 	case peerOff.correct() && !known(ownOff):
-		return fmt.Sprintf("%s; %s's clock is correct", what, peer), "this laptop"
+		return fmt.Sprintf("%s; %s's clock is %s", what, peer, verdict(peerOff)), "this laptop"
 	case ownOff.correct() && !known(peerOff):
-		return fmt.Sprintf("%s; this laptop's clock is correct", what), peer
+		return fmt.Sprintf("%s; this laptop's clock is %s", what, verdict(ownOff)), peer
 	}
 	return what, "whichever machine is wrong"
 }

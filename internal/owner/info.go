@@ -52,6 +52,9 @@ type Info struct {
 	// NTPOff says client.json turns the measurement off.
 	LaptopClock skew.Offset
 	NTPOff      bool
+	// LaptopClockFailedAt is when the laptop's last check of its clock
+	// failed; zero when it did not.
+	LaptopClockFailedAt time.Time
 }
 
 // Info reports the laptop's state. It reads files and asks the agent only
@@ -109,7 +112,12 @@ func (l *Laptop) Info(ctx context.Context) (Info, error) {
 	}
 	slices.SortFunc(info.Runners, func(a, b RunnerInfo) int { return strings.Compare(a.Name, b.Name) })
 	info.NTPOff = skew.NTPServer(cfg.NTPServer) == ""
-	info.LaptopClock, _ = skew.ReadLaptopOffset(l.Dir.File(laptopdir.ClockOffsetFile))
+	if off, at, ok := skew.ReadLaptopOffset(l.Dir.File(laptopdir.ClockOffsetFile)); ok {
+		info.LaptopClock = off
+		if off.Kind == skew.Unknown {
+			info.LaptopClockFailedAt = at
+		}
+	}
 	return info, nil
 }
 

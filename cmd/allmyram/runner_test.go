@@ -112,8 +112,8 @@ func TestNewRunnerClock(t *testing.T) {
 		if c.Server != want {
 			t.Errorf("ntp_server %q: Server = %q, want %q", setting, c.Server, want)
 		}
-		if c.Query == nil || c.Now == nil {
-			t.Errorf("ntp_server %q: Query or Now unset", setting)
+		if c.Query == nil || c.Now == nil || c.Log == nil {
+			t.Errorf("ntp_server %q: Query, Now or Log unset", setting)
 		}
 		if (c.KernelSynced == nil) != (skew.KernelSynced == nil) {
 			t.Errorf("ntp_server %q: kernel check not passed on", setting)

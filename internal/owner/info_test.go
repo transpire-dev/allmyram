@@ -1,6 +1,7 @@
 package owner
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -191,5 +192,19 @@ func TestClockOffsetSetting(t *testing.T) {
 	must(t, err)
 	if !info.NTPOff {
 		t.Error("Info does not say NTP is off")
+	}
+}
+
+// Info says when the laptop's last check of its clock failed.
+func TestClockOffsetFailureShown(t *testing.T) {
+	l, _ := newLaptop(t, 10*time.Hour)
+	l.NTPQuery = func(string) (time.Duration, error) { return 0, errors.New("timeout") }
+	if got := l.ClockOffset(); got.Kind != skew.Unknown {
+		t.Errorf("ClockOffset = %+v, want unknown", got)
+	}
+	info, err := l.Info(ctx)
+	must(t, err)
+	if info.LaptopClock.Kind != skew.Unknown || !info.LaptopClockFailedAt.Equal(time.Unix(now.Unix(), 0)) {
+		t.Errorf("LaptopClock %+v, LaptopClockFailedAt %v; want a failed check at %v", info.LaptopClock, info.LaptopClockFailedAt, now)
 	}
 }

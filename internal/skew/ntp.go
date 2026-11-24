@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"math/rand/v2"
 	"os"
 	"sync"
@@ -79,12 +80,17 @@ type RunnerClock struct {
 	// schedule.
 	KernelSynced func() (bool, error)
 	Now          func() time.Time
+	// Log gets a line each time what the runner knows of its clock changes:
+	// kept by the OS, a measured offset, a failed query, a kiss of death.
+	// nil logs nothing.
+	Log *slog.Logger
 
 	mu       sync.Mutex
 	offset   Offset
 	queries  []time.Time // queries sent in the last hour
 	kissed   bool        // the server sent a kiss of death since the last scheduled check
 	querying bool
+	state    string // the last state logged
 }
 
 // Offset is the runner's latest knowledge of its clock.
@@ -133,13 +139,13 @@ func (c *RunnerClock) Disagreed() { go c.check(true) }
 func (c *RunnerClock) check(forced bool) {
 	if !forced && c.KernelSynced != nil {
 		if synced, err := c.KernelSynced(); err == nil && synced {
-			c.set(Offset{Kind: OSSynced, At: c.Now()})
+			c.set(Offset{Kind: OSSynced, At: c.Now()}, "os", "the clock is kept in sync by the OS")
 			return
 		}
 	}
 	if c.Server == "" {
 		if !forced {
-			c.set(Offset{})
+			c.set(Offset{}, "off", "the clock's offset is unknown: the OS does not keep it in sync and ntp_server is off")
 		}
 		return
 	}
@@ -163,22 +169,33 @@ func (c *RunnerClock) check(forced bool) {
 	fast, err := c.Query(c.Server)
 
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	c.querying = false
-	if errors.Is(err, ntp.ErrKissOfDeath) {
-		c.kissed = true
+	kissed := errors.Is(err, ntp.ErrKissOfDeath)
+	c.kissed = c.kissed || kissed
+	c.mu.Unlock()
+	switch {
+	case kissed:
+		c.set(Offset{}, "kiss", "the NTP server sent a kiss of death; no more queries until the next scheduled check",
+			"server", c.Server)
+	case err != nil:
+		c.set(Offset{}, "failed", "the NTP query failed; the clock's offset is unknown", "server", c.Server, "err", err)
+	default:
+		off := Offset{Kind: Measured, Fast: fast, At: now}
+		c.set(off, "measured "+fastOrSlow(fast), "measured the clock's offset over NTP", "offset", fastOrSlow(fast), "server", c.Server)
 	}
-	if err != nil {
-		c.offset = Offset{}
-		return
-	}
-	c.offset = Offset{Kind: Measured, Fast: fast, At: now}
 }
 
-func (c *RunnerClock) set(o Offset) {
+// set records o, logging msg with attrs when state differs from the last
+// one logged: what the runner knows of its clock changed.
+func (c *RunnerClock) set(o Offset, state, msg string, attrs ...any) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	c.offset = o
+	changed := state != c.state
+	c.state = state
+	c.mu.Unlock()
+	if changed && c.Log != nil {
+		c.Log.Info(msg, attrs...)
+	}
 }
 
 // LaptopCacheFor is how long the laptop keeps a measurement (or a failure)
@@ -220,11 +237,11 @@ func LaptopOffset(path, server string, query QueryFunc, now time.Time) Offset {
 	return off
 }
 
-// ReadLaptopOffset returns the last measurement LaptopOffset recorded at
-// path, without asking; false when there is none, or the last query failed.
-func ReadLaptopOffset(path string) (Offset, bool) {
-	o, _, ok := readLaptopRecord(path)
-	return o, ok && o.Kind == Measured
+// ReadLaptopOffset returns the last check LaptopOffset recorded at path,
+// without asking, and when it was made: a Measured offset, or Unknown when
+// that check failed. ok is false when there is no record.
+func ReadLaptopOffset(path string) (off Offset, at time.Time, ok bool) {
+	return readLaptopRecord(path)
 }
 
 // readLaptopRecord reads the record at path: the offset it holds (Unknown

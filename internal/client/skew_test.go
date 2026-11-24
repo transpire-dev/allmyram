@@ -128,7 +128,7 @@ func TestRefusalFromClockSkewNamesTheCulprit(t *testing.T) {
 	if err == nil {
 		t.Fatal("SyncTrust succeeded")
 	}
-	for _, want := range []string{`runner "smaug"'s clock is 7m`, `slow and this laptop's is correct`, `set the clock right on runner "smaug"`} {
+	for _, want := range []string{`runner "smaug"'s clock is 7m`, `slow and this laptop's is kept by its OS`, `set the clock right on runner "smaug"`} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error %q does not contain %q", err, want)
 		}
@@ -150,7 +150,7 @@ func TestSmallClockSkewWarningNamesTheCulprit(t *testing.T) {
 	if err := c.SyncTrust(context.Background()); err != nil {
 		t.Fatalf("SyncTrust = %v", err)
 	}
-	for _, want := range []string{"this laptop's clock is 2m30s slow and runner \"smaug\"'s is correct", "set the clock right on this laptop"} {
+	for _, want := range []string{"this laptop's clock is 2m30s slow and runner \"smaug\"'s is kept by its OS", "set the clock right on this laptop"} {
 		if !strings.Contains(warn.String(), want) {
 			t.Errorf("warning %q does not contain %q", warn.String(), want)
 		}

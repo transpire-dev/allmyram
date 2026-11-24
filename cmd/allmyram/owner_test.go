@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -430,6 +431,16 @@ func TestInfoShowsLaptopClock(t *testing.T) {
 	line := infoLine(t, out, "laptop clock:")
 	if !strings.Contains(line, "7m0s slow by NTP") || !strings.Contains(line, taken.Local().Format("2006-01-02 15:04")) {
 		t.Errorf("laptop clock line %q, want the measurement and when it was taken", line)
+	}
+	failed := taken.Add(-2 * time.Hour)
+	if err := os.Remove(dir.File(laptopdir.ClockOffsetFile)); err != nil {
+		t.Fatal(err)
+	}
+	skew.LaptopOffset(dir.File(laptopdir.ClockOffsetFile), "time.example.org",
+		func(string) (time.Duration, error) { return 0, errors.New("timeout") }, failed)
+	_, out, _ = runCmd(t, "info", "--config", configPath)
+	if line := infoLine(t, out, "laptop clock:"); !strings.Contains(line, "last check failed at "+failed.Local().Format("2006-01-02 15:04")) {
+		t.Errorf("laptop clock line %q, want the failed check and its time", line)
 	}
 	err = dir.UpdateConfig(func(c *laptopdir.Config) error { c.NTPServer = "off"; return nil })
 	if err != nil {

@@ -42,6 +42,9 @@ func TestParseBannerRefusesOthers(t *testing.T) {
 		"allmyram-time 1764000000 offset fast\n",
 		"allmyram-time 1764000000 offset 12\n",
 		"allmyram-time 1764000000 offset unknown extra\n",
+		// Past what a time.Duration holds in milliseconds.
+		"allmyram-time 1764000000 offset 9223372036854775807ms\n",
+		"allmyram-time 1764000000 offset -9223372036854775808ms\n",
 	} {
 		if _, _, ok := ParseBanner(b); ok {
 			t.Errorf("ParseBanner(%q) accepted", b)

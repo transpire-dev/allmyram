@@ -229,6 +229,8 @@ func printInfo(w io.Writer, info owner.Info, now time.Time) {
 	switch {
 	case info.NTPOff:
 		fmt.Fprintf(tw, "laptop clock:\tnot measured (client.json's ntp_server is off)\n")
+	case !info.LaptopClockFailedAt.IsZero():
+		fmt.Fprintf(tw, "laptop clock:\tlast check failed at %s (no NTP answer)\n", info.LaptopClockFailedAt.Local().Format("2006-01-02 15:04 MST"))
 	case info.LaptopClock.Kind == skew.Unknown:
 		fmt.Fprintf(tw, "laptop clock:\tnot measured (no disagreement seen)\n")
 	default:

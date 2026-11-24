@@ -1,10 +1,13 @@
 package skew
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -202,7 +205,7 @@ func TestLaptopOffsetCachedForAnHour(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "clock-offset.json")
 	f := &fakeNTP{fast: -7 * time.Minute}
 	now := time.Unix(1764000000, 0)
-	if _, ok := ReadLaptopOffset(path); ok {
+	if _, _, ok := ReadLaptopOffset(path); ok {
 		t.Fatal("read an offset before any was measured")
 	}
 	got := LaptopOffset(path, "time.example.org", f.query, now)
@@ -213,9 +216,9 @@ func TestLaptopOffsetCachedForAnHour(t *testing.T) {
 	if got := LaptopOffset(path, "time.example.org", f.query, now.Add(59*time.Minute)); got.Fast != -7*time.Minute || f.count() != 1 {
 		t.Errorf("within the hour: offset %+v after %d queries, want the cached one after 1", got, f.count())
 	}
-	cached, ok := ReadLaptopOffset(path)
-	if !ok || cached.Fast != -7*time.Minute || !cached.At.Equal(now) {
-		t.Errorf("ReadLaptopOffset = %+v, %v", cached, ok)
+	cached, at, ok := ReadLaptopOffset(path)
+	if !ok || cached.Kind != Measured || cached.Fast != -7*time.Minute || !cached.At.Equal(now) || !at.Equal(now) {
+		t.Errorf("ReadLaptopOffset = %+v, %v, %v", cached, at, ok)
 	}
 	if got := LaptopOffset(path, "time.example.org", f.query, now.Add(time.Hour)); got.Fast != time.Second || f.count() != 2 {
 		t.Errorf("after the hour: offset %+v after %d queries", got, f.count())
@@ -235,6 +238,10 @@ func TestLaptopOffsetFailureCached(t *testing.T) {
 	if f.count() != 1 {
 		t.Errorf("queried %d times within the hour, want 1", f.count())
 	}
+	// A failed check is read back as that, with its time.
+	if off, at, ok := ReadLaptopOffset(path); !ok || off.Kind != Unknown || !at.Equal(now) {
+		t.Errorf("ReadLaptopOffset = %+v, %v, %v; want a failed check at %v", off, at, ok, now)
+	}
 }
 
 func TestLaptopOffsetOff(t *testing.T) {
@@ -243,7 +250,53 @@ func TestLaptopOffsetOff(t *testing.T) {
 	if got := LaptopOffset(path, "", f.query, time.Now()); got.Kind != Unknown || f.count() != 0 {
 		t.Errorf("with NTP off: offset %+v after %d queries", got, f.count())
 	}
-	if _, ok := ReadLaptopOffset(path); ok {
+	if _, _, ok := ReadLaptopOffset(path); ok {
 		t.Error("recorded an offset with NTP off")
+	}
+}
+
+// The runner logs a line each time what it knows of its clock changes, and
+// stays quiet while it does not.
+func TestRunnerClockLogsStateChanges(t *testing.T) {
+	f, k := &fakeNTP{fast: 90 * time.Second}, &fakeKernel{synced: true}
+	c, now := runnerClock(f, k)
+	var log bytes.Buffer
+	c.Log = slog.New(slog.NewTextHandler(&log, nil))
+	lines := func() []string { return strings.Split(strings.TrimSpace(log.String()), "\n") }
+
+	steps := []struct {
+		do   func()
+		want string // the new line's text, or "" for none
+	}{
+		{c.Scheduled, "kept in sync by the OS"},
+		{c.Scheduled, ""},
+		{func() { k.synced = false; c.Scheduled() }, "measured"},
+		{c.Scheduled, ""},
+		{func() { f.err = errors.New("no route to host"); c.Scheduled() }, "query failed"},
+		{c.Scheduled, ""},
+		// An hour on, so the hourly limit allows the next queries.
+		{func() { *now = now.Add(time.Hour); f.err = fmt.Errorf("q: %w", ntp.ErrKissOfDeath); c.Scheduled() }, "kiss of death"},
+		{func() { f.err = nil; c.Scheduled() }, "measured"},
+	}
+	n := 0
+	for i, s := range steps {
+		s.do()
+		got := lines()
+		if log.Len() == 0 {
+			got = nil
+		}
+		if s.want == "" {
+			if len(got) != n {
+				t.Fatalf("step %d logged %q, want nothing new", i, got[n:])
+			}
+			continue
+		}
+		if len(got) != n+1 || !strings.Contains(got[n], s.want) {
+			t.Fatalf("step %d: log %q, want one new line about %q", i, got, s.want)
+		}
+		n++
+	}
+	if !strings.Contains(log.String(), "1m30s fast") || !strings.Contains(log.String(), "no route to host") {
+		t.Errorf("log lacks the offset or the failure's reason:\n%s", log.String())
 	}
 }
