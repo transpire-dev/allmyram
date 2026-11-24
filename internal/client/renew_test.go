@@ -104,7 +104,9 @@ func TestAttachSpansDayKeyRenewal(t *testing.T) {
 				})
 			}
 			runID, ran := g.startRun()
-			expires := g.shortLivedClientCert(3 * time.Second)
+			// Long enough for the attach to connect and print its first
+			// line under a loaded test run, before the certificate expires.
+			expires := g.shortLivedClientCert(6 * time.Second)
 
 			var refreshes atomic.Int32
 			opts := Options{}
@@ -156,7 +158,7 @@ func TestAttachSpansDayKeyRenewal(t *testing.T) {
 func TestAttachReportsFailedRenewal(t *testing.T) {
 	g := newRig(t)
 	runID, _ := g.startRun()
-	expires := g.shortLivedClientCert(time.Second)
+	expires := g.shortLivedClientCert(4 * time.Second)
 	c := g.clientWith(runnerName, Options{Refresh: func(context.Context) error {
 		return errors.New("the agent refused")
 	}})
