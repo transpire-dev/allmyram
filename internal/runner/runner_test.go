@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -1443,6 +1444,68 @@ func TestLoadConfigWardenUnchanged(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "lima") {
 			t.Errorf("%s: err %v, want a refusal naming the lima backend", field, err)
 		}
+	}
+}
+
+// WriteConfig writes the JSON LoadConfig reads: only the fields set, nothing
+// LoadConfig derives, and a loaded config written again loads the same.
+func TestWriteConfig(t *testing.T) {
+	limaIn, err := LoadConfig(writeConfig(t, limaConfigBase+`}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wardenIn, err := LoadConfig(writeConfig(t, `{"name":"smaug","state_dir":"/s","repo_dir":"/r","staging_root":"/st",
+		"workspace_root":"/ws","warden_socket":"/h.sock","proxy_listen":"10.78.0.1:9999",
+		"allowed":["nodekey:abc"],"ca_public_key":"/ca.pub","host_key":"/hk","host_cert":"/hk-cert.pub",
+		"egress_check_tailnet_peer":"100.80.88.77"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, in := range map[string]Config{"lima": limaIn, "warden": wardenIn} {
+		p := filepath.Join(t.TempDir(), "runner.json")
+		if err := WriteConfig(p, in); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		fi, err := os.Stat(p)
+		if err != nil || fi.Mode().Perm() != 0o600 {
+			t.Errorf("%s: mode %v (%v), want 0600", name, fi.Mode(), err)
+		}
+		out, err := LoadConfig(p)
+		if err != nil {
+			t.Fatalf("%s: the written config does not load: %v", name, err)
+		}
+		if fmt.Sprintf("%+v", out) != fmt.Sprintf("%+v", in) {
+			t.Errorf("%s: round trip\n got %+v\nwant %+v", name, out, in)
+		}
+	}
+
+	// Only what is set is written: no empty strings, zeros or nulls standing
+	// in for defaults.
+	p := filepath.Join(t.TempDir(), "runner.json")
+	min := Config{
+		Name: "mac", Backend: BackendLima, StateDir: "/Users/me/allmyram", RepoDir: "/r",
+		Limactl: "/opt/homebrew/bin/limactl", VMBinDir: "/Users/me/allmyram-bin",
+		Allowed: []string{"nodekey:abc"}, CAPublicKey: "/ca.pub", HostKey: "/hk", HostCert: "/hk-cert.pub",
+	}
+	if err := WriteConfig(p, min); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]any
+	if err := json.Unmarshal(b, &fields); err != nil {
+		t.Fatalf("%s: %v", b, err)
+	}
+	var keys []string
+	for k := range fields {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	want := []string{"allowed", "backend", "ca_public_key", "host_cert", "host_key", "limactl", "name", "repo_dir", "state_dir", "vm_bin_dir"}
+	if !slices.Equal(keys, want) {
+		t.Errorf("written keys %v, want %v", keys, want)
 	}
 }
 

@@ -144,28 +144,28 @@ const (
 
 // configFile is Config's JSON form.
 type configFile struct {
-	Name                   string   `json:"name"`
-	StateDir               string   `json:"state_dir"`
-	RepoDir                string   `json:"repo_dir"`
-	StagingRoot            string   `json:"staging_root"`
-	WorkspaceRoot          string   `json:"workspace_root"`
-	WardenSocket           string   `json:"warden_socket"`
-	DefaultTimeLimit       string   `json:"default_time_limit"`
-	ProxyListen            string   `json:"proxy_listen"`
-	EgressCheckTailnetPeer string   `json:"egress_check_tailnet_peer"`
-	Allowed                []string `json:"allowed"`
-	CAPublicKey            string   `json:"ca_public_key"`
-	HostKey                string   `json:"host_key"`
-	HostCert               string   `json:"host_cert"`
-	MaxPushBytes           int64    `json:"max_push_bytes"`
-	MaxWorkspaceBytes      int64    `json:"max_workspace_bytes"`
-	MaxWorkspaceEntries    int      `json:"max_workspace_entries"`
-	Backend                string   `json:"backend"`
-	Limactl                string   `json:"limactl"`
-	VMBinDir               string   `json:"vm_bin_dir"`
-	VMCPUs                 int      `json:"vm_cpus"`
-	VMMemory               string   `json:"vm_memory"`
-	VMIdleStop             string   `json:"vm_idle_stop"`
+	Name                   string   `json:"name,omitempty"`
+	StateDir               string   `json:"state_dir,omitempty"`
+	RepoDir                string   `json:"repo_dir,omitempty"`
+	StagingRoot            string   `json:"staging_root,omitempty"`
+	WorkspaceRoot          string   `json:"workspace_root,omitempty"`
+	WardenSocket           string   `json:"warden_socket,omitempty"`
+	DefaultTimeLimit       string   `json:"default_time_limit,omitempty"`
+	ProxyListen            string   `json:"proxy_listen,omitempty"`
+	EgressCheckTailnetPeer string   `json:"egress_check_tailnet_peer,omitempty"`
+	Allowed                []string `json:"allowed,omitempty"`
+	CAPublicKey            string   `json:"ca_public_key,omitempty"`
+	HostKey                string   `json:"host_key,omitempty"`
+	HostCert               string   `json:"host_cert,omitempty"`
+	MaxPushBytes           int64    `json:"max_push_bytes,omitempty"`
+	MaxWorkspaceBytes      int64    `json:"max_workspace_bytes,omitempty"`
+	MaxWorkspaceEntries    int      `json:"max_workspace_entries,omitempty"`
+	Backend                string   `json:"backend,omitempty"`
+	Limactl                string   `json:"limactl,omitempty"`
+	VMBinDir               string   `json:"vm_bin_dir,omitempty"`
+	VMCPUs                 int      `json:"vm_cpus,omitempty"`
+	VMMemory               string   `json:"vm_memory,omitempty"`
+	VMIdleStop             string   `json:"vm_idle_stop,omitempty"`
 }
 
 // LoadConfig reads the runner's JSON config, fills in defaults and refuses
@@ -240,6 +240,48 @@ func LoadConfig(path string) (Config, error) {
 		return Config{}, fmt.Errorf("%s: allowed must list at least one client node key, and no empty ones", path)
 	}
 	return cfg, nil
+}
+
+// WriteConfig writes c to path (mode 0600, replacing it atomically) as the
+// JSON LoadConfig reads. Fields at their zero value are left out, so
+// LoadConfig fills in their defaults. With BackendLima the fields LoadConfig
+// derives from state_dir, and proxy_listen, are left out too: LoadConfig
+// refuses them there, and a config it returned must load again.
+func WriteConfig(path string, c Config) error {
+	f := configFile{
+		Name: c.Name, Backend: c.Backend, StateDir: c.StateDir, RepoDir: c.RepoDir,
+		StagingRoot: c.StagingRoot, WorkspaceRoot: c.WorkspaceRoot, WardenSocket: c.WardenSocket,
+		ProxyListen: c.ProxyListen, EgressCheckTailnetPeer: c.EgressCheckTailnetPeer, Allowed: c.Allowed,
+		CAPublicKey: c.CAPublicKey, HostKey: c.HostKey, HostCert: c.HostCert,
+		MaxPushBytes: c.MaxPushBytes, MaxWorkspaceBytes: c.MaxWorkspaceBytes, MaxWorkspaceEntries: c.MaxWorkspaceEntries,
+		Limactl: c.Limactl, VMBinDir: c.VMBinDir, VMCPUs: c.VMCPUs, VMMemory: c.VMMemory,
+	}
+	if c.DefaultTimeLimit != 0 {
+		f.DefaultTimeLimit = c.DefaultTimeLimit.String()
+	}
+	if c.VMIdleStop != 0 {
+		f.VMIdleStop = c.VMIdleStop.String()
+	}
+	if c.Backend == BackendLima {
+		f.StagingRoot, f.WorkspaceRoot, f.WardenSocket, f.ProxyListen = "", "", "", ""
+	}
+	b, err := json.MarshalIndent(f, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".runner-json-*") // created 0600
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name()) // a no-op after the rename
+	if _, err := tmp.Write(append(b, '\n')); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
 }
 
 // refuseLimaFields refuses the VM's settings in a warden backend's config,

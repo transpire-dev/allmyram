@@ -1,0 +1,15 @@
+//go:build !darwin
+
+package main
+
+import (
+	"fmt"
+	"io"
+)
+
+// runInstall exists only on macOS; a Linux runner is installed by
+// deploy/linux/install.sh.
+func runInstall(args []string, stdout, stderr io.Writer) int {
+	fmt.Fprintln(stderr, "allmyram install: installs a runner on an Apple-silicon Mac only; on Linux use deploy/linux/install.sh")
+	return 1
+}

@@ -270,7 +270,7 @@ func warmInBackground(ctx context.Context, w warmer, log *slog.Logger) (wait fun
 			// The macOS install waits for this message. Warm returns only
 			// after the backend's rebuild and second check, so it is the
 			// final outcome; each run will start and check the VM again.
-			log.Error("start-up egress self-check failed", "err", err)
+			log.Error(startupCheckFailedMsg, "err", err)
 		}
 	}()
 	return func() { <-done }
@@ -299,22 +299,32 @@ func loadSSHKeys(cfg runner.Config) (ssh.PublicKey, ssh.Signer, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	pub, _, _, _, err := ssh.ParseAuthorizedKey(certText)
+	cert, err := parseHostCert(certText, cfg.HostCert, cfg.Name)
 	if err != nil {
-		return nil, nil, fmt.Errorf("%s: %w", cfg.HostCert, err)
-	}
-	cert, ok := pub.(*ssh.Certificate)
-	if !ok || cert.CertType != ssh.HostCert {
-		return nil, nil, fmt.Errorf("%s is not an SSH host certificate", cfg.HostCert)
-	}
-	if !slices.Contains(cert.ValidPrincipals, cfg.Name) {
-		return nil, nil, fmt.Errorf("%s certifies %v, not this runner's name %q", cfg.HostCert, cert.ValidPrincipals, cfg.Name)
+		return nil, nil, err
 	}
 	signer, err := ssh.NewCertSigner(cert, hostKey)
 	if err != nil {
 		return nil, nil, fmt.Errorf("%s does not certify %s: %w", cfg.HostCert, cfg.HostKey, err)
 	}
 	return caKey, signer, nil
+}
+
+// parseHostCert parses text, read from path, as an SSH host certificate that
+// names the runner name among its principals.
+func parseHostCert(text []byte, path, name string) (*ssh.Certificate, error) {
+	pub, _, _, _, err := ssh.ParseAuthorizedKey(text)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	cert, ok := pub.(*ssh.Certificate)
+	if !ok || cert.CertType != ssh.HostCert {
+		return nil, fmt.Errorf("%s is not an SSH host certificate", path)
+	}
+	if !slices.Contains(cert.ValidPrincipals, name) {
+		return nil, fmt.Errorf("%s certifies %v, not this runner's name %q", path, cert.ValidPrincipals, name)
+	}
+	return cert, nil
 }
 
 // parseNodeKeys parses "nodekey:<hex>" client keys.

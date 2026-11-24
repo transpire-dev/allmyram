@@ -1,20 +1,19 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- The Mac runner's LaunchAgent. install.sh fills in the @...@ values and
-     writes the result to ~/Library/LaunchAgents/name.allmyram.runner.plist. -->
+<!-- The Mac runner's LaunchAgent, written by `allmyram install`. -->
 <plist version="1.0">
 <dict>
 	<key>Label</key>
-	<string>name.allmyram.runner</string>
+	<string>{{xml .Label}}</string>
 	<key>ProgramArguments</key>
 	<array>
-		<string>@BINARY@</string>
+		<string>{{xml .Binary}}</string>
 		<string>runner</string>
 		<string>--config</string>
-		<string>@CONFIG@</string>
+		<string>{{xml .Config}}</string>
 	</array>
 	<key>WorkingDirectory</key>
-	<string>@STATE_DIR@</string>
+	<string>{{xml .StateDir}}</string>
 	<key>RunAtLoad</key>
 	<true/>
 	<key>KeepAlive</key>
@@ -25,8 +24,8 @@
 	<key>ExitTimeOut</key>
 	<integer>150</integer>
 	<key>StandardOutPath</key>
-	<string>@LOG_DIR@/runner.log</string>
+	<string>{{xml .Log}}</string>
 	<key>StandardErrorPath</key>
-	<string>@LOG_DIR@/runner.log</string>
+	<string>{{xml .Log}}</string>
 </dict>
 </plist>

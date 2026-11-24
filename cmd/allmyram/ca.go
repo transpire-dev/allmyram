@@ -240,27 +240,30 @@ func runKeygen(args []string, stdout, stderr io.Writer) int {
 	if !requireFlags(flagSet, stderr, requiredFlag{"out", *out}) {
 		return 2
 	}
-	fail := func(err error) int {
+	if err := generateKeyPair(*out); err != nil {
 		fmt.Fprintf(stderr, "allmyram keygen: %v\n", err)
 		return 1
 	}
+	fmt.Fprintf(stdout, "wrote %s and %s.pub\n", *out, *out)
+	return 0
+}
+
+// generateKeyPair writes a new ed25519 SSH private key to out (0600) and its
+// public key to out.pub (0644), refusing to overwrite either.
+func generateKeyPair(out string) error {
 	pubKey, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
-		return fail(err)
+		return err
 	}
 	block, err := ssh.MarshalPrivateKey(priv, "allmyram")
 	if err != nil {
-		return fail(err)
+		return err
 	}
 	pub, err := ssh.NewPublicKey(pubKey)
 	if err != nil {
-		return fail(err)
+		return err
 	}
-	if err := createPair(*out+".pub", ssh.MarshalAuthorizedKey(pub), *out, pem.EncodeToMemory(block)); err != nil {
-		return fail(err)
-	}
-	fmt.Fprintf(stdout, "wrote %s and %s.pub\n", *out, *out)
-	return 0
+	return createPair(out+".pub", ssh.MarshalAuthorizedKey(pub), out, pem.EncodeToMemory(block))
 }
 
 // createPair writes a public file (0644) and then a private file (0600), each
