@@ -35,6 +35,12 @@ var (
 // agent.Signs() counts only what the code under test asks of the agent.
 func newLaptop(t *testing.T, dayLeft time.Duration) (*Laptop, *trusttest.Agent) {
 	t.Helper()
+	return newLaptopAt(t, now, dayLeft)
+}
+
+// newLaptopAt is newLaptop with its clock fixed at now.
+func newLaptopAt(t *testing.T, now time.Time, dayLeft time.Duration) (*Laptop, *trusttest.Agent) {
+	t.Helper()
 	agent := trusttest.StartAgent(t)
 	ownerPriv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {

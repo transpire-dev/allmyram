@@ -126,20 +126,10 @@ func (l *Laptop) signClientCert(ownerPub ssh.PublicKey, day trust.DayKey, now ti
 	if err != nil {
 		return err
 	}
-	orDefault := laptopdir.DefaultsBeside(l.Dir.ConfigPath)
-	keyPath := orDefault(cfg.ClientKey, laptopdir.ClientKeyFile)
-	certPath := orDefault(cfg.ClientCert, laptopdir.ClientCertFile)
-
-	if err := laptopdir.CheckPrivate(keyPath, "the client's SSH private key"); err != nil {
-		return err
-	}
-	keyPEM, err := os.ReadFile(keyPath)
+	certPath := laptopdir.DefaultsBeside(l.Dir.ConfigPath)(cfg.ClientCert, laptopdir.ClientCertFile)
+	client, err := l.clientKey(cfg)
 	if err != nil {
 		return err
-	}
-	client, err := ssh.ParsePrivateKey(keyPEM)
-	if err != nil {
-		return fmt.Errorf("%s: %w", keyPath, err)
 	}
 	if current(certPath, client.PublicKey(), day) {
 		return nil
@@ -161,6 +151,23 @@ func (l *Laptop) signClientCert(ownerPub ssh.PublicKey, day trust.DayKey, now ti
 		return err
 	}
 	return renameio.WriteFile(certPath, ssh.MarshalAuthorizedKey(cert), 0o600)
+}
+
+// clientKey loads the laptop's client key named in cfg.
+func (l *Laptop) clientKey(cfg laptopdir.Config) (ssh.Signer, error) {
+	keyPath := laptopdir.DefaultsBeside(l.Dir.ConfigPath)(cfg.ClientKey, laptopdir.ClientKeyFile)
+	if err := laptopdir.CheckPrivate(keyPath, "the client's SSH private key"); err != nil {
+		return nil, err
+	}
+	keyPEM, err := os.ReadFile(keyPath)
+	if err != nil {
+		return nil, err
+	}
+	client, err := ssh.ParsePrivateKey(keyPEM)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", keyPath, err)
+	}
+	return client, nil
 }
 
 // current reports whether the certificate saved at path is for client, carries
