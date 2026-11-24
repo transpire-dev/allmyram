@@ -55,37 +55,45 @@ and hadn't yet had confirmed. That is accepted, not defended against.
 
 ### Hoardable
 
-**Hoardable memory** is the memory a runner could lend right now: memory the
-machine isn't using, minus the owner's reserve. Memory the owner's own
-programs and services use never counts.
+**Hoardable memory** is the memory the owner isn't using: what is free now,
+plus what our jobs are using, minus the owner's reserve. Memory the owner's
+own programs and services use never counts.
 
 - **Linux:** `MemAvailable` from `/proc/meminfo`, plus 50% of the ZFS cache
-  (`size` in `/proc/spl/kstat/zfs/arcstats`) where there is one, minus the
-  owner's reserve. The 50% is runner config. Gavin: giving away the whole
-  cache costs the owner disk speed; 50% is a starting point to adjust once
-  smaug's numbers show how it behaves.
+  (`size` in `/proc/spl/kstat/zfs/arcstats`) where there is one, plus our
+  job cgroups' `memory.current`, minus the owner's reserve. The 50% is
+  runner config. Gavin: giving away the whole cache costs the owner disk
+  speed; 50% is a starting point to adjust once smaug's numbers show how it
+  behaves.
 - **Mac:** to be defined together with admission on a Mac (see "Left open").
-  The parts are available as sysctls (below).
-- **Admission uses the same rule.** This replaces the design's "On smaug,
-  ZFS's cache counts as available": with two definitions, the headline
-  would claim memory that admission would never lend, or the reverse.
+  The memory parts are available as sysctls (below).
+- **Admission starts from the same number.** A runner admits a job when
+  hoardable memory, minus the limits of the jobs it is already running,
+  covers the new job. This replaces the design's "On smaug, ZFS's cache
+  counts as available": with two definitions, the headline would claim
+  memory that admission would never lend, or the reverse.
 
-**Idle CPU** is the cores not in use by anyone, ours included.
+**Idle CPU** is likewise the cores the owner isn't using: cores idle now
+plus the cores our jobs are using.
 
 ### The heartbeat
 
-The runner sends one heartbeat every 30 seconds (*my call*, runner config).
-Each carries:
+The runner sends one heartbeat every 30 seconds (*my call*, runner config):
+one OTLP metrics message whose gauges share a timestamp, so the design's
+"heartbeats as just another metric" holds. Each carries:
 
 - runner version, uptime and platform;
 - host memory pressure, hoardable memory, and host CPU use;
 - **hoardable GiB-minutes and idle core-minutes** since the last heartbeat:
   each sample times the time since the previous one, summed;
-- the runner's and warden's own memory (Go's `runtime/metrics`);
+- the runner's and warden's own memory (Go's `runtime/metrics`). The
+  shipper runs inside the runner process, so the runner's figure includes
+  it;
 - the shipper's state: bytes buffered in RAM, bytes spilled to disk, and the
   age of the oldest unconfirmed record;
 - on a Mac: the VM's host footprint, and whether the VM is running;
-- the runs in progress.
+- the runs in progress: each run's current memory and CPU time, as gauges
+  labeled with its run ID.
 
 The heartbeat is also how the tracker knows the runner is alive. Only time
 the runner is up and awake counts toward hoardable GiB-minutes: a sleeping
@@ -174,8 +182,9 @@ macOS build is `CGO_ENABLED=0`.
 - **The VM's host footprint:** `ri_phys_footprint` from `proc_pid_rusage`
   for the VM's `com.apple.Virtualization.VirtualMachine` process: the number
   experiment #17 read with the `footprint` command (791 MB idle, 2865 MB
-  after a 2 GiB job, never shrinking while the VM runs). It is the most
-  direct measure of what allmyram costs a Mac.
+  during a 2 GiB job and still 2865 MB 60 s after it). That the two report
+  the same number is likely but untested; check it when building. It is
+  the most direct measure of what allmyram costs a Mac.
 
 `host_statistics` and `proc_pid_rusage` are not in `x/sys/unix`. We call
 them through `github.com/ebitengine/purego`, which loads libSystem functions
@@ -195,13 +204,15 @@ up, and touch disk only when it falls behind.
 
 - **Job output** is already on disk: containerd writes each job's CRI log
   file whether we ship it or not. The shipper keeps a read position in that
-  file and advances it as the sink confirms. On a good network it stays just
+  file and advances it as the sink confirms, saving it in the run's record
+  so a restarted runner resumes there. On a good network it stays just
   behind the newest line, which is still in the page cache.
 - **Metrics and the runner's own logs** share one bounded RAM buffer.
   - *RAM mode:* records append to the buffer and go to the sink in batches;
     a record leaves the buffer when the sink confirms it.
   - *Spill:* when the buffer passes a threshold (*my call:* 1 MiB, or a
-    record unconfirmed for 30 seconds), the buffer is written to a file, and
+    record unconfirmed 30 seconds after it was first sent, which on a LAN
+    means the link is badly behind), the buffer is written to a file, and
     every new record goes to that file too, so records stay in order.
   - *Drain:* the shipper sends from the file in bounded batches. When the
     file is fully confirmed it is deleted and the shipper returns to RAM
@@ -232,11 +243,14 @@ for after that work. The sink needs:
    its name, as a runner does, marked as a sink. A sink never runs jobs and
    a runner never accepts telemetry.
 2. **An owner-signed "where the sink is" record** (the sink's tailcat address
-   and host key), pushed from the laptop to each runner the way revocations
-   are: through the trust sync in `internal/sshsrv/trust.go`, with its own
-   domain tag in `internal/trust/signed.go`, stored in the runner's state
-   directory. The state directory accepts only owner-signed items, which
-   this is. Root-owned `/etc/allmyram/trust.json` is untouched.
+   and host key), pushed from the laptop to each runner over SSH and stored
+   in the runner's state directory, beside the host certificate and
+   revocations, whose trust files are all owner-signed. Root-owned
+   `/etc/allmyram/trust.json` is untouched. The trust sync in
+   `internal/sshsrv/trust.go` carries only revocations today, so this needs
+   a new signed statement with its own domain tag in
+   `internal/trust/signed.go`, a command or message to deliver it, and a
+   file and loader for it on the runner.
 3. **The sink learns which runners to accept:** their tailcat node keys and
    host keys, which the laptop already holds for every runner it joined (a
    runner's address embeds its permanent node key). The sink checks a
@@ -255,6 +269,8 @@ for after that work. The sink needs:
   ones listed here; the sink is its own role. Memory admission: "ZFS's
   cache counts as available" becomes the hoardable rule above. These edits
   wait for Plan 2's changes to the same file to merge, to avoid a conflict.
+- **Plan 2's to fix:** the design's admission overhead of "~300 MB per
+  macOS VM" predates the Lima VM; #17 measured 791 MB idle.
 
 ## Left open
 
