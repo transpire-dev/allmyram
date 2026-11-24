@@ -13,8 +13,9 @@
 ## Global Constraints
 
 - **Nothing on the Mac runs as root, and nothing outside allmyram's own Lima is touched.** No `pf`, no system files, no other Lima home or instance. The runner runs `limactl` from a configured absolute path, with `LIMA_HOME=<state_dir>/lima`. It never uses `PATH`'s `limactl` or `~/.lima`.
-- VM: instance name `allmyram`, `vmType: vz`, Debian 13 arm64, `plain: true` unless Task 1 shows a crossing needs it off. Exactly one host mount: the share. CPUs and memory come from the runner's config (`vm_cpus`, default 4; `vm_memory`, default `8GiB`).
-- Share: `<state_dir>/vm-share` on the Mac, mounted writable at `/var/lib/allmyram/share` in the VM (virtiofs). It holds `staging/`, `workspaces/` and `logs/`, all on one mount (the warden renames between the first two), and `pods/`. Nothing else of the Mac's is visible in the VM.
+- VM: instance name `allmyram`, `vmType: vz`, Debian 13 arm64. `plain: false` (plain mode drops mounts and socket forwards, #18) with `containerd: {system: false, user: false}`, `ssh.forwardAgent: false`, and a final `portForwards` rule `{guestPortRange: [1, 65535], guestIP: 0.0.0.0, ignore: true}` after the warden socket's entry, as in `spike/lima_crossings.yaml`. Exactly one host mount: the share (`mountType: virtiofs`, writable). CPUs and memory come from the runner's config (`vm_cpus`, default 4; `vm_memory`, default `8GiB`).
+- Share: `<state_dir>/vm-share` on the Mac, mounted writable at `/var/lib/allmyram/share` in the VM (virtiofs). It holds `staging/`, `workspaces/` and `logs/`, all on one mount (the warden renames between the first two), and `pods/`. Nothing else of the Mac's is visible in the VM. The share enforces no permissions in the VM (every entry reads `0:0`, setgid and `chgrp` are ignored, #18). So the VM's `/var/lib/allmyram` is `0750 root:allmyram-warden`, the proxy's user is in that group, and on the Mac the runner owns everything in the share. There is no staging group, and the job's uid in the VM doesn't matter for writing its workspace.
+- Warden socket: guest `/run/allmyram-warden/warden.sock`, forwarded to `<state_dir>/lima/warden.sock` (mode `0600`, the Mac user's). In the VM the forwarder is Lima's guest agent as root, so the warden's `allowed_uid` is `0` (#18).
 - The VM is disposable. Its template is embedded in the runner binary, and the template's sha256 is stored as `<state_dir>/lima/allmyram.template-sha256`. A mismatch at start means delete and recreate. Nothing in the VM is kept that a rebuild can't recreate.
 - The runner admits a run into the VM only after the egress self-check has passed since that VM's last start. A check that fails rebuilds the VM once and checks again. If it fails again, the run fails with the check's report in the runner's log.
 - Idle stop: `vm_idle_stop` (Go duration, default `5m`) after the count of runs with a sandbox drops to zero.
@@ -34,13 +35,13 @@
 
 ### Task 1: Experiment 18: what crosses between the Mac and the VM
 
-No Go code. Settles the mechanics the backend relies on, using the #17 VM template as its base. It's the plan's first gate.
+No Go code. Settles the mechanics the backend relies on, using the #17 VM template as its base. It's the plan's first gate. **Done 2026-11-23 (ea56fb1): every crossing works outside plain mode; see #18 and the Global Constraints above.**
 
 **Files:**
 - Create: `spike/lima_crossings.yaml` (#17's template plus one writable virtiofs mount of a share directory and a `portForwards` `guestSocket`→`hostSocket` entry), `spike/lima_crossings.sh`
 - Modify: `docs/experiments.md` (new `## 18. Crossing into the Lima VM`, predictions first)
 
-- [ ] **Step 1: Write the predictions** for each question below, then run them with `LIMA_HOME` set to a scratch directory (never `~/.lima`):
+- [x] **Step 1: Write the predictions** for each question below, then run them with `LIMA_HOME` set to a scratch directory (never `~/.lima`):
   1. **Plain mode.** Does `plain: true` still honour an explicit `mounts` entry and a `portForwards` socket entry? If not, which settings off non-plain mode turn on only those two (no home mount, no TCP port forwarding)?
   2. **Socket forward.** A Unix socket listened on by a VM user appears at `hostSocket` on the Mac and carries a request/response. Which uid does `SO_PEERCRED` report inside the VM for a forwarded connection? (This becomes the warden's `allowed_uid`.)
   3. **Rename on the share.** A directory made in `share/staging/x` by one VM user can be `rename`d to `share/workspaces/x` by another VM user that is in the directory's group, as the warden does on Linux (setgid `0o2770` directories).
@@ -48,9 +49,9 @@ No Go code. Settles the mechanics the backend relies on, using the #17 VM templa
   5. **Logs while running.** A file appended to in the VM every 100 ms is read on the Mac with no gap and no stale data (the reader sees the growth within 200 ms).
   6. **Egress inside the VM.** With `deploy/linux/egress.nft` loaded in the VM and a gVisor pod on `allmyram-egress`: direct TCP from the pod to the VM's gateway, the Mac's LAN and tailnet addresses, and over IPv6 to any address is blocked. A canary listening on `[::]` on the Mac sees no connection.
   7. **Idle footprint.** Host footprint of the running VM, idle, at `vm_memory` 4 GiB and 8 GiB (versus #17's 791 MB at 8 GiB).
-- [ ] **Step 2: Run them and record raw results**, then "What we learned / What it changes": the template settings that worked, the warden's `allowed_uid`, and the share's ownership rules. Task 2's `install.sh --vm` and Task 3's template use these verbatim.
-- [ ] **Gate:** if (2) or (3) fails, stop and bring it to Gavin. The fallback for (2) is the warden protocol over Lima's SSH; for (3), staging and workspaces both inside the VM, with the runner's snapshot sent over the socket. Either one changes Tasks 2–4. If (6) fails, stop too: that is a forced-egress hole.
-- [ ] **Step 3: Commit** `docs: record experiment 18, what crosses into the Lima VM`.
+- [x] **Step 2: Run them and record raw results**, then "What we learned / What it changes": the template settings that worked, the warden's `allowed_uid`, and the share's ownership rules. Task 2's `install.sh --vm` and Task 3's template use these verbatim.
+- [x] **Gate:** if (2) or (3) fails, stop and bring it to Gavin. The fallback for (2) is the warden protocol over Lima's SSH; for (3), staging and workspaces both inside the VM, with the runner's snapshot sent over the socket. Either one changes Tasks 2–4. If (6) fails, stop too: that is a forced-egress hole.
+- [x] **Step 3: Commit** `docs: record experiment 18, what crosses into the Lima VM`.
 
 ### Task 2: The VM's contents: `install.sh --vm` and `allmyram proxy`
 
@@ -62,11 +63,11 @@ No Go code. Settles the mechanics the backend relies on, using the #17 VM templa
 - Produces:
   - CLI `allmyram proxy --listen ADDR --pods DIR` serves `egress.Proxy` with `RunIDFor` = the trimmed content of `DIR/<client ip>` ("" when absent), logging decisions to stdout.
   - `func podRunID(dir string, ip netip.Addr) string` (in `cmd/allmyram/proxy.go`)
-  - `install.sh --vm --share DIR --allowed-uid UID`: everything the Linux install does except the runner. That is apt packages, gVisor, containerd config, the egress network and table, users `allmyram-warden` and `allmyram-proxy`, and the units `allmyram-warden`, `allmyram-egress` and `allmyram-proxy` (`User=allmyram-proxy`, `ExecStart=/usr/local/bin/allmyram proxy --listen 10.78.0.1:3128 --pods <share>/pods`). The warden's `staging_root`, `workspace_root` and `log_root` are under `--share`, and `allowed_uid` is `--allowed-uid` (from Task 1). No runner user, CA, tailcat or self-check. It exits 0 when the three units are `active`.
+  - `install.sh --vm --share DIR --allowed-uid UID`: everything the Linux install does except the runner, and without the `allmyram-stage` group and setgid staging directories, which mean nothing on the share (#18). That is apt packages, gVisor, containerd config, the egress network and table, users `allmyram-warden` and `allmyram-proxy`, and the units `allmyram-warden`, `allmyram-egress` and `allmyram-proxy` (`User=allmyram-proxy`, `ExecStart=/usr/local/bin/allmyram proxy --listen 10.78.0.1:3128 --pods <share>/pods`). The warden's `staging_root`, `workspace_root` and `log_root` are under `--share`, and `allowed_uid` is `--allowed-uid` (from Task 1). No runner user, CA, tailcat or self-check. It exits 0 when the three units are `active`.
 
 - [ ] **Step 1: Write the failing tests:** `TestPodRunID` (a file `10.78.0.12` holding `r-0123456789abcdef\n` → that ID; a missing file → ""; an IP whose file is a symlink → "", so `os.OpenRoot` refuses to follow it out of `DIR`); `TestProxyRefusesWildcard` (`--listen 0.0.0.0:3128` exits 2 and names the reason).
 - [ ] **Step 2: Run:** `go test ./cmd/allmyram/` → FAIL. **Step 3: Implement** the subcommand, then `--vm` in `install.sh`. Share the existing install's functions; the Linux path is unchanged when `--vm` is absent.
-- [ ] **Step 4: Run:** `just test`, `just vet`, `just build-linux-arm64`. In #17's VM (the `LIMA_HOME` from Task 1), run `sudo bash install.sh --vm --share /var/lib/allmyram/share --allowed-uid <uid>` → the three units are `active`, and `curl -x http://10.78.0.1:3128 https://example.com` from a gVisor pod returns 200.
+- [ ] **Step 4: Run:** `just test`, `just vet`, `just build-linux-arm64`. In #18's VM (`LIMA_HOME=/tmp/claude-501/l18`, instance `x18`, share at `/tmp/claude-501/l18share`; start it with `limactl start x18` and stop it afterwards; its spike CNI and proxy setup from `spike/lima_egress_check.py` must be undone or the VM recreated from `spike/lima_crossings.yaml` first), run `sudo bash install.sh --vm --share /var/lib/allmyram/share --allowed-uid <uid>` → the three units are `active`, and `curl -x http://10.78.0.1:3128 https://example.com` from a gVisor pod returns 200.
 - [ ] **Step 5: Run Plan 1's install on smaug unchanged** (`--vm` absent): the runner logs `egress self-check passed`.
 - [ ] **Step 6: Commit** `deploy: set up a runner's VM with the warden and the egress proxy`.
 
