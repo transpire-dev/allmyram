@@ -34,7 +34,8 @@ screens, and an approval, with security kept as it is today or better.
   runners there are (Gavin: "ONCE a day", "not once a day per computer").
   A join uses the day key, so it prompts only if the day's prompt has not
   been given yet. Pin and revoke are signed by the owner key itself and
-  always prompt, as actions the owner starts.
+  always prompt, as actions the owner starts. Early day-key renewals happen
+  only at a terminal, while the owner is there.
 - **A stolen laptop loses access on its own within a day**, without the
   owner noticing or doing anything, because renewing its access needs
   Touch ID (Gavin: "having to do touch ID at least once a day on the laptop
@@ -263,8 +264,22 @@ key in Secretive, run `allmyram init` naming it, then rejoin each runner.
 configured agent key is missing or no longer usable, and say these steps.
 
 When the client needs a signature and the day key has expired, it makes a
-new one, prompting for Touch ID. It does not renew early, so prompts are at
-least 24 hours apart. If the prompt
+new one, prompting for Touch ID. New day keys may also be issued early
+(Gavin), so unattended work does not stall at an awkward hour:
+
+- A command run from a terminal (stdin is a TTY), meaning the owner is
+  there to touch the sensor, renews the day key when it has fewer than 8
+  hours left.
+- `allmyram renew-day-key` renews it on demand, for instance before leaving
+  agents running overnight.
+- Commands without a terminal (agents, scripts) never renew early; they
+  prompt only once the day key has expired.
+
+So a prompt the owner did not expect comes at most once a day; an early
+renewal is one they were present for. *My call:* 8 hours, a constant like
+the other lifetimes. A renewed client certificate is used for new
+connections; open ones keep running until the old certificate's expiry
+closes them. If the prompt
 is refused or the agent is unreachable, the command fails with a message
 saying so rather than waiting. Making a day key holds a lock file beside it;
 a process that waited on the lock rereads the day key and uses it if
