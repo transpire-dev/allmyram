@@ -130,6 +130,30 @@ func listenForClients(ctx context.Context, cfg runner.Config, r *runner.Runner, 
 	return err
 }
 
+// prepareShareDirs makes the share and its directories, mode 0700, and
+// tightens any that already exist with another mode. The runner stages a
+// run's workspace before the Create that starts the VM, so they must exist
+// before the VM ever has. They hold job workspaces, logs and the pod map, and
+// the VM enforces no permission bits on the share (docs/experiments.md, #18),
+// so wider bits would only open them to the Mac's other users.
+func prepareShareDirs(cfg runner.Config) error {
+	for _, dir := range []string{cfg.ShareDir(), cfg.StagingRoot, cfg.WorkspaceRoot, filepath.Join(cfg.ShareDir(), "logs"), cfg.PodMapDir} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return fmt.Errorf("prepare the VM's share: %w", err)
+		}
+		fi, err := os.Stat(dir)
+		if err != nil {
+			return fmt.Errorf("prepare the VM's share: %w", err)
+		}
+		if fi.Mode().Perm() != 0o700 {
+			if err := os.Chmod(dir, 0o700); err != nil {
+				return fmt.Errorf("prepare the VM's share: %w", err)
+			}
+		}
+	}
+	return nil
+}
+
 // vmStopTimeout bounds stopping the VM when the runner exits.
 const vmStopTimeout = 2 * time.Minute
 
@@ -148,12 +172,8 @@ func serveLimaRunner(ctx context.Context, configPath string, cfg runner.Config, 
 	if err != nil {
 		return fmt.Errorf("%s: %w", configPath, err)
 	}
-	// The runner stages a run's workspace before the Create that starts the
-	// VM, so the share's directories must exist before the VM ever has.
-	for _, dir := range []string{cfg.StagingRoot, cfg.WorkspaceRoot, filepath.Join(cfg.ShareDir(), "logs"), cfg.PodMapDir} {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return fmt.Errorf("prepare the VM's share: %w", err)
-		}
+	if err := prepareShareDirs(cfg); err != nil {
+		return err
 	}
 
 	shareMac := cfg.ShareDir()

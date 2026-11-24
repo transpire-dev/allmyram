@@ -90,3 +90,46 @@ func TestServeLimaRunnerRefusesALongStateDir(t *testing.T) {
 		t.Errorf("state_dir was made: %v", err)
 	}
 }
+
+// The share holds job workspaces, logs and the pod map; the VM enforces no
+// permission bits on it, so on the Mac only the runner's user may enter it.
+func TestPrepareShareDirs(t *testing.T) {
+	stateDir := t.TempDir()
+	cfg, err := runner.LoadConfig(writeLimaConfig(t, stateDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// One directory already exists, looser than it should be.
+	if err := os.MkdirAll(cfg.PodMapDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(cfg.PodMapDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := prepareShareDirs(cfg); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{cfg.ShareDir(), cfg.StagingRoot, cfg.WorkspaceRoot, filepath.Join(cfg.ShareDir(), "logs"), cfg.PodMapDir} {
+		fi, err := os.Stat(dir)
+		if err != nil {
+			t.Errorf("%s: %v", dir, err)
+			continue
+		}
+		if !fi.IsDir() || fi.Mode().Perm() != 0o700 {
+			t.Errorf("%s: mode %v, want a directory with 0700", dir, fi.Mode())
+		}
+	}
+}
+
+func writeLimaConfig(t *testing.T, stateDir string) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "runner.json")
+	body := `{"name":"mac","backend":"lima","state_dir":"` + stateDir + `","repo_dir":"/r",
+		"limactl":"/opt/homebrew/bin/limactl","vm_bin_dir":"/b",
+		"allowed":["nodekey:abc"],"ca_public_key":"/ca.pub","host_key":"/hk","host_cert":"/hk-cert.pub",
+		"egress_check_tailnet_peer":"100.80.88.77"}`
+	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
