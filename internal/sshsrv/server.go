@@ -228,7 +228,7 @@ const skewedExpiry = 10 * time.Minute
 
 // logIfSkewed logs a refusal of cert at now that looks like the laptop's and
 // the runner's clocks disagree: the certificate or its day key not valid yet,
-// or expired within skewedExpiry. The client says so too, from the banner;
+// or expired within skewedExpiry, while it passes at the start of its window. The client says so too, from the banner;
 // this puts it in the runner's own log.
 func (s *Server) logIfSkewed(cert *ssh.Certificate, now time.Time, refusal error) {
 	validAfter, validBefore := cert.ValidAfter, cert.ValidBefore
@@ -239,6 +239,15 @@ func (s *Server) logIfSkewed(cert *ssh.Certificate, now time.Time, refusal error
 	notYet := now.Before(after)
 	justExpired := !now.Before(before) && now.Sub(before) < skewedExpiry
 	if !notYet && !justExpired {
+		return
+	}
+	// Only time is to blame if the certificate passes every other check
+	// inside its window: a revoked key or another owner's certificate is
+	// refused at any time.
+	if !after.Before(before) {
+		return
+	}
+	if _, err := trust.CheckClientCert(s.owner, cert, after, s.isRevoked); err != nil {
 		return
 	}
 	s.log.Warn("refused a client certificate that looks like the laptop's clock and this runner's disagree; check both clocks",

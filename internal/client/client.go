@@ -587,7 +587,11 @@ func (c *Client) handshake(ctx context.Context, onReply func()) (*ssh.Client, *s
 		if networkError(err) {
 			return nil, nil, fmt.Errorf("lost the connection to runner %q during the handshake: %w", c.name, err)
 		}
-		if heardTime && skew.Beyond(gap, trust.Skew) {
+		// Blame the clocks only when, by the runner's clock, the certificate
+		// presented or its day key is outside its validity: a runner whose
+		// clock is off can still refuse for another reason, such as a
+		// revoked key.
+		if heardTime && skew.Beyond(gap, trust.Skew) && outsideValidityAt(auth.PublicKey().(*ssh.Certificate), c.now().Add(gap)) {
 			what, fixOn := c.explainGap(gap, runnerOff)
 			return nil, nil, permanent(fmt.Errorf("runner %q refused the client certificate, and %s, more than the %v certificates allow; set the clock right on %s: %w",
 				c.name, what, trust.Skew, fixOn, err))
@@ -603,13 +607,28 @@ func (c *Client) handshake(ctx context.Context, onReply func()) (*ssh.Client, *s
 		}
 		return nil, nil, permanent(fmt.Errorf("runner %q refused the connection: %w; run `allmyram info` to check the client certificate, and if its key is revoked, `allmyram rotate-client-key` to replace it", c.name, err))
 	}
+	conn.SetDeadline(time.Time{})
 	if heardTime {
 		c.warnSkew(gap, runnerOff)
 	}
-	conn.SetDeadline(time.Time{})
 	client := ssh.NewClient(sc, chans, reqs)
 	go c.keepalive(client, onReply)
 	return client, presented, nil
+}
+
+// outsideValidityAt reports whether cert or the day-key certificate it
+// carries is not valid at at.
+func outsideValidityAt(cert *ssh.Certificate, at time.Time) bool {
+	certs := []*ssh.Certificate{cert}
+	if day, err := trust.DayCertOf(cert); err == nil {
+		certs = append(certs, day)
+	}
+	for _, c := range certs {
+		if at.Before(time.Unix(int64(c.ValidAfter), 0)) || !at.Before(time.Unix(int64(c.ValidBefore), 0)) {
+			return true
+		}
+	}
+	return false
 }
 
 // explainGap says how far the runner's clock is from the laptop's and, from

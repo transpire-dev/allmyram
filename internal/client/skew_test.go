@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"allmyram/internal/skew"
+	"allmyram/internal/trust"
 )
 
 // runnerClockOff serves the rig's runner with its clock off by d from the
@@ -167,5 +168,24 @@ func TestLaptopOffsetAskedOnlyOnDisagreement(t *testing.T) {
 	}
 	if asked.Load() != 0 {
 		t.Errorf("asked the laptop's offset %d times with clocks 30s apart", asked.Load())
+	}
+}
+
+// A runner whose clock is off but that refuses for another reason, here a
+// revoked key, is reported with that reason; the gap is only a warning.
+func TestRefusalForAnotherReasonIsNotBlamedOnTheClock(t *testing.T) {
+	g := newRig(t)
+	g.srvRevocations = []trust.Revocation{g.revoke(g.clientKey)}
+	g.runnerClockOff(7*time.Minute + 30*time.Second)
+	var warn bytes.Buffer
+	err := g.clientWith(runnerName, Options{Warn: &warn}).SyncTrust(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "rotate-client-key") {
+		t.Fatalf("SyncTrust = %v, want the revocation hint", err)
+	}
+	if strings.Contains(err.Error(), "set the clock") {
+		t.Errorf("error %q blames the clock", err)
+	}
+	if !strings.Contains(warn.String(), `runner "smaug"'s clock is 7m`) {
+		t.Errorf("warnings %q, want one naming the gap", warn.String())
 	}
 }

@@ -11,6 +11,7 @@ import (
 
 	"allmyram/internal/skew"
 	"allmyram/internal/trust"
+	"allmyram/internal/trust/trusttest"
 )
 
 // dialForBanner connects with auth and returns the banner the runner sent
@@ -74,19 +75,45 @@ func TestBannerStatesTheRunnersOffset(t *testing.T) {
 // times; other refusals are not called clock trouble.
 func TestSkewLookingRefusalLogged(t *testing.T) {
 	now := time.Now()
+	fresh := func(r *rig) ssh.Signer { s, _ := r.clientCert(r.day, now, nil, nil); return s }
+	revoked := func(r *rig) ssh.Signer {
+		s, key := r.clientCert(r.day, now, nil, nil)
+		if _, err := r.srv.AddRevocations([]trust.Revocation{r.revocation(key)}); err != nil {
+			r.t.Fatal(err)
+		}
+		return s
+	}
+	otherOwner := func(r *rig) ssh.Signer {
+		other := newOwner(r.t)
+		key := trusttest.Ed25519Signer(r.t)
+		approval, err := trust.SignApproval(other, key.PublicKey())
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		cert, err := newDayKey(r.t, other, now).SignClient(key.PublicKey(), approval, now)
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		return certSigner(r.t, key, cert)
+	}
 	for _, tc := range []struct {
 		name   string
+		auth   func(*rig) ssh.Signer
 		runner time.Time // the runner's clock
 		skewed bool
 	}{
-		{"certificate not valid yet", now.Add(-7 * time.Minute), true},
-		{"day key expired moments ago", now.Add(trust.DayKeyLifetime + 2*time.Minute), true},
-		{"day key expired long ago", now.Add(trust.DayKeyLifetime + 3*time.Hour), false},
+		{"certificate not valid yet", fresh, now.Add(-7 * time.Minute), true},
+		{"day key expired moments ago", fresh, now.Add(trust.DayKeyLifetime + 2*time.Minute), true},
+		{"day key expired long ago", fresh, now.Add(trust.DayKeyLifetime + 3*time.Hour), false},
+		// Refused whatever the time: the clocks are not to blame.
+		{"revoked key, not valid yet", revoked, now.Add(-7 * time.Minute), false},
+		{"another owner's, not valid yet", otherOwner, now.Add(-7 * time.Minute), false},
+		{"another owner's, expired moments ago", otherOwner, now.Add(trust.DayKeyLifetime + 2*time.Minute), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var disagreements atomic.Int32
 			r := newRigConfig(t, func(c *Config) { c.OnSkewedRefusal = func() { disagreements.Add(1) } }, nil)
-			auth, _ := r.clientCert(r.day, now, nil, nil)
+			auth := tc.auth(r)
 			r.clock.Set(tc.runner)
 			if _, err := r.dialForBanner(auth); err == nil {
 				t.Fatal("connection accepted")
