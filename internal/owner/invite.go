@@ -233,6 +233,7 @@ func (l *Laptop) joinHooks(approve func(context.Context, join.Pending) (bool, er
 		}
 	}
 	hooks = join.LaptopHooks{
+		Now: l.Now,
 		IsReplacement: func(name string, hostKey ssh.PublicKey, addr tailcat.Addr) bool {
 			cfg, err := l.Dir.ReadConfig()
 			if err != nil {

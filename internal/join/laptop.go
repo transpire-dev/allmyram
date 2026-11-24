@@ -9,8 +9,10 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"time"
 
 	"allmyram/internal/runner"
+	"allmyram/internal/skew"
 	"allmyram/internal/transport"
 	"allmyram/internal/trust"
 
@@ -42,6 +44,9 @@ type LaptopHello struct {
 
 // LaptopHooks are the laptop's decisions and writes, called in this order.
 type LaptopHooks struct {
+	// Now is the laptop's clock, against which the runner's is judged; nil
+	// means time.Now.
+	Now func() time.Time
 	// IsReplacement reports whether the laptop already knows a runner by
 	// this name with another host key or address.
 	IsReplacement func(name string, hostKey ssh.PublicKey, addr tailcat.Addr) bool
@@ -65,6 +70,7 @@ type runnerHello struct {
 	nodeKey     key.NodePublic
 	owner       ssh.PublicKey // nil on a first join
 	revocations []byte
+	time        time.Time // the runner's clock when it sent the hello
 }
 
 // RunLaptop runs the laptop's side of a join over conn, which the invite
@@ -107,6 +113,18 @@ func RunLaptop(ctx context.Context, conn net.Conn, peer netip.Addr, inv Invite, 
 	rh, err := checkRunnerHello(msg, peer)
 	if err != nil {
 		return Pending{}, err
+	}
+	// Every certificate the join makes is judged by both clocks, so clocks
+	// too far apart are refused before the owner is asked.
+	now := h.Now
+	if now == nil {
+		now = time.Now
+	}
+	if gap := skew.Gap(rh.time, now()); skew.Beyond(gap, trust.Skew) {
+		if _, err := s.send("send refusal", revealMsg{Refused: refusedClockSkew}, exchangeTimeout); err != nil {
+			return Pending{}, fmt.Errorf("%w (%v)", clockSkewError{gap}, err)
+		}
+		return Pending{}, clockSkewError{gap}
 	}
 
 	var runnerRevs []trust.Revocation
@@ -250,7 +268,10 @@ func checkRunnerHello(msg runnerHelloMsg, peer netip.Addr) (runnerHello, error) 
 	if err != nil {
 		return runnerHello{}, fmt.Errorf("join: the runner's hello: %w", err)
 	}
-	rh := runnerHello{nonce: n, name: b.Name, hostKey: hostKey, address: tailcat.Addr(b.Address), nodeKey: nodeKey}
+	if b.Time <= 0 {
+		return runnerHello{}, errors.New("join: the runner's hello does not state its time")
+	}
+	rh := runnerHello{nonce: n, name: b.Name, hostKey: hostKey, address: tailcat.Addr(b.Address), nodeKey: nodeKey, time: time.Unix(b.Time, 0)}
 	if b.Owner != "" {
 		if rh.owner, err = parsePlainKey(b.Owner); err != nil {
 			return runnerHello{}, fmt.Errorf("join: the runner's owner key: %w", err)

@@ -33,6 +33,7 @@ import (
 	"allmyram/internal/job"
 	"allmyram/internal/laptopdir"
 	"allmyram/internal/runner"
+	"allmyram/internal/skew"
 	"allmyram/internal/snapshot"
 	"allmyram/internal/transport"
 	"allmyram/internal/trust"
@@ -116,6 +117,9 @@ type Client struct {
 	// now is the laptop's clock (see Options.Now). Only certificate
 	// validity goes by it; timeouts and waits use real time.
 	now func() time.Time
+	// skewWarned is set once the client has warned that the runner's clock
+	// is off, so a long attach warns only once.
+	skewWarned atomic.Bool
 
 	// idMu guards the identity loaded from keyPath and certPath: auth
 	// presents cert, which certifies clientKey.
@@ -528,6 +532,10 @@ func (c *Client) handshake(ctx context.Context, onReply func()) (*ssh.Client, *s
 	}
 	var hostErr error
 	var presented *ssh.Certificate
+	// The runner's banner states its time, before it judges the client
+	// certificate by that time.
+	var gap time.Duration
+	var heardTime bool
 	cfg := &ssh.ClientConfig{
 		User: trust.ClientPrincipal,
 		Auth: []ssh.AuthMethod{ssh.PublicKeys(auth)},
@@ -540,6 +548,12 @@ func (c *Client) handshake(ctx context.Context, onReply func()) (*ssh.Client, *s
 			presented = cert
 			hostErr = trust.CheckHostCert(c.owner, cert, c.now(), trust.HostCheck{Name: c.name, HostKey: c.hostKey, Role: trust.RoleRunner, IgnoreExpiry: c.relax})
 			return hostErr
+		},
+		BannerCallback: func(msg string) error {
+			if at, ok := skew.ParseBanner(msg); ok {
+				gap, heardTime = skew.Gap(at, c.now()), true
+			}
+			return nil
 		},
 	}
 	conn.SetDeadline(time.Now().Add(handshakeTimeout))
@@ -561,6 +575,13 @@ func (c *Client) handshake(ctx context.Context, onReply func()) (*ssh.Client, *s
 		if networkError(err) {
 			return nil, nil, fmt.Errorf("lost the connection to runner %q during the handshake: %w", c.name, err)
 		}
+		if heardTime && skew.Beyond(gap, trust.Skew) {
+			return nil, nil, permanent(fmt.Errorf("runner %q refused the client certificate, and %s, more than the %v certificates allow; set the clock right on whichever machine is wrong: %w",
+				c.name, c.describeGap(gap), trust.Skew, err))
+		}
+		if heardTime {
+			c.warnSkew(gap)
+		}
 		if expires := c.certExpiry(); expires.Sub(c.now()) < trust.Skew {
 			// The runner's clock may be ahead of the laptop's and already
 			// past the certificate's end; it is renewed on a later attempt,
@@ -569,10 +590,28 @@ func (c *Client) handshake(ctx context.Context, onReply func()) (*ssh.Client, *s
 		}
 		return nil, nil, permanent(fmt.Errorf("runner %q refused the connection: %w; run `allmyram info` to check the client certificate, and if its key is revoked, `allmyram rotate-client-key` to replace it", c.name, err))
 	}
+	if heardTime {
+		c.warnSkew(gap)
+	}
 	conn.SetDeadline(time.Time{})
 	client := ssh.NewClient(sc, chans, reqs)
 	go c.keepalive(client, onReply)
 	return client, presented, nil
+}
+
+// describeGap says how far the runner's clock is from the laptop's.
+func (c *Client) describeGap(gap time.Duration) string {
+	return skew.Describe(fmt.Sprintf("runner %q", c.name), gap)
+}
+
+// warnSkew warns, once for this client, when the runner's clock is more than
+// skew.WarnBeyond from the laptop's.
+func (c *Client) warnSkew(gap time.Duration) {
+	if !skew.Beyond(gap, skew.WarnBeyond) || c.skewWarned.Swap(true) {
+		return
+	}
+	fmt.Fprintf(c.warn, "allmyram: warning: %s; certificates fail once the gap passes %v, so set the clock right on whichever machine is wrong\n",
+		c.describeGap(gap), trust.Skew)
 }
 
 // hostCheckError explains a runner failing its host check.

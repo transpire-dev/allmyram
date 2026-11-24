@@ -49,6 +49,8 @@ type rig struct {
 	onCommit     func()
 	// runnerConn is the runner's end of the connection during run.
 	runnerConn net.Conn
+	// laptopNow is LaptopHooks.Now; nil leaves it unset.
+	laptopNow func() time.Time
 
 	mu               sync.Mutex
 	replacementAsked []Pending
@@ -119,6 +121,7 @@ func (r *rig) useOwner(t *testing.T, priv any) {
 
 func (r *rig) hooks() LaptopHooks {
 	return LaptopHooks{
+		Now: r.laptopNow,
 		IsReplacement: func(name string, hostKey ssh.PublicKey, addr tailcat.Addr) bool {
 			r.mu.Lock()
 			defer r.mu.Unlock()

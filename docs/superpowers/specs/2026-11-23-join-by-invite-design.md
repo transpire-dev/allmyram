@@ -331,6 +331,20 @@ today:
 The verification lives in one shared function used by runner and client,
 with tests for each rule.
 
+**Clocks that disagree are named as the cause.** Every certificate is
+stamped by the laptop's clock and judged by the runner's, so a runner whose
+clock is more than the skew allowance from the laptop's refuses good
+certificates. The runner states its time in the SSH banner it sends before
+authentication (`allmyram-time <unix seconds>`) and in its join hello
+(covered by the fingerprint like the rest of the hello). The client warns
+once when the gap passes a minute; when a refused handshake comes with a gap
+past the skew allowance, the error names the gap and says to set the clock
+right, instead of pointing at a revoked key, and is not retried. The laptop
+refuses a join whose gap is past the skew allowance before asking the owner,
+and tells the runner why. The runner logs a refusal that looks like skew (a
+certificate or its day key not valid yet, or expired within ten minutes)
+with its own time and the certificate's.
+
 What a stolen laptop yields:
 
 | State when stolen | Today (CA file on the laptop) | This design |

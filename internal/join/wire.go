@@ -17,6 +17,9 @@ import (
 
 	"golang.org/x/crypto/ssh"
 	"tailscale.com/types/key"
+
+	"allmyram/internal/skew"
+	"allmyram/internal/trust"
 )
 
 // MaxMessage is the largest join message either side reads. Every frame is a
@@ -59,6 +62,13 @@ var (
 	// (the runner saved before the laptop recorded it), though the runner may
 	// report that it did not hear back. RunLaptop still returns the Pending.
 	ErrAckLost = errors.New("join: the runner is recorded, but the final acknowledgement did not reach it")
+	// ErrClockSkew is the laptop's error when the runner's clock is further
+	// from the laptop's than certificates allow. The error RunLaptop returns
+	// matches it and says by how much. Nothing was written.
+	ErrClockSkew = fmt.Errorf("join: the runner's clock and this laptop's are more than %v apart; nothing was written", trust.Skew)
+	// ErrLaptopRefusedClock is the runner's error for the same case.
+	ErrLaptopRefusedClock = fmt.Errorf("join: the laptop refused because this runner's clock and the laptop's are more than %v apart "+
+		"(the laptop says by how much); set the clock right on whichever machine is wrong, then join again; nothing was written", trust.Skew)
 )
 
 // Reasons a laptop gives in a refusal message, so the runner can say why the
@@ -67,6 +77,7 @@ const (
 	refusedByOwner          = "owner"
 	refusedClientKeyRevoked = "client-key-revoked"
 	refusedLaptopFailed     = "laptop-failed"
+	refusedClockSkew        = "clock-skew"
 )
 
 // refusal is the runner's error for a refusal reason. An unknown reason
@@ -77,6 +88,8 @@ func refusal(reason string) error {
 		return ErrLaptopKeyRevoked
 	case refusedLaptopFailed:
 		return ErrLaptopFailed
+	case refusedClockSkew:
+		return ErrLaptopRefusedClock
 	default:
 		return ErrRefused
 	}
@@ -109,7 +122,21 @@ type runnerHelloBody struct {
 	NodeKey     string `json:"node_key"`
 	Owner       string `json:"owner,omitempty"`
 	Revocations []byte `json:"revocations,omitempty"`
+	// Time is the runner's clock in Unix seconds, for the laptop to compare
+	// with its own before any certificate is signed.
+	Time int64 `json:"time"`
 }
+
+// clockSkewError is ErrClockSkew with the gap: the runner's time minus the
+// laptop's.
+type clockSkewError struct{ gap time.Duration }
+
+func (e clockSkewError) Error() string {
+	return fmt.Sprintf("join: %s, more than the %v certificates allow; set the clock right on whichever machine is wrong, then join again; nothing was written",
+		skew.Describe("the runner", e.gap), trust.Skew)
+}
+
+func (e clockSkewError) Is(target error) bool { return target == ErrClockSkew }
 
 // Step 3, laptop to runner: the reveal, or a refusal reason alone.
 type revealMsg struct {

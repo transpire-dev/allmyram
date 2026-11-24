@@ -19,6 +19,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"allmyram/internal/skew"
 	"allmyram/internal/trust"
 )
 
@@ -167,7 +168,12 @@ func (s *Server) serverConfig() (*ssh.ServerConfig, error) {
 	if err != nil {
 		return nil, err
 	}
-	cfg := &ssh.ServerConfig{PublicKeyCallback: s.authenticate}
+	cfg := &ssh.ServerConfig{
+		PublicKeyCallback: s.authenticate,
+		// Sent before authentication, so a client this runner refuses for
+		// a certificate its clock judges invalid can say whose clock is off.
+		BannerCallback: func(ssh.ConnMetadata) string { return skew.Banner(s.now()) },
+	}
 	cfg.AddHostKey(hostSigner)
 	return cfg, nil
 }
@@ -185,8 +191,10 @@ func (s *Server) authenticate(conn ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Pe
 	// CheckClientCert refuses critical options (source-address,
 	// force-command): this server returns its own Permissions and would
 	// silently drop them.
-	expires, err := trust.CheckClientCert(s.owner, cert, s.now(), s.isRevoked)
+	now := s.now()
+	expires, err := trust.CheckClientCert(s.owner, cert, now, s.isRevoked)
 	if err != nil {
+		s.logIfSkewed(cert, now, err)
 		return nil, err
 	}
 	return &ssh.Permissions{Extensions: map[string]string{
@@ -194,6 +202,30 @@ func (s *Server) authenticate(conn ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Pe
 		clientKeyExtension: string(cert.Key.Marshal()),
 		expiresExtension:   strconv.FormatInt(expires.Unix(), 10),
 	}}, nil
+}
+
+// skewedExpiry is how recently a refused certificate may have expired for
+// the refusal to look like the runner's clock running ahead of the laptop's.
+const skewedExpiry = 10 * time.Minute
+
+// logIfSkewed logs a refusal of cert at now that looks like the laptop's and
+// the runner's clocks disagree: the certificate or its day key not valid yet,
+// or expired within skewedExpiry. The client says so too, from the banner;
+// this puts it in the runner's own log.
+func (s *Server) logIfSkewed(cert *ssh.Certificate, now time.Time, refusal error) {
+	validAfter, validBefore := cert.ValidAfter, cert.ValidBefore
+	if day, err := trust.DayCertOf(cert); err == nil {
+		validAfter, validBefore = max(validAfter, day.ValidAfter), min(validBefore, day.ValidBefore)
+	}
+	after, before := time.Unix(int64(validAfter), 0), time.Unix(int64(validBefore), 0)
+	notYet := now.Before(after)
+	justExpired := !now.Before(before) && now.Sub(before) < skewedExpiry
+	if !notYet && !justExpired {
+		return
+	}
+	s.log.Warn("refused a client certificate that looks like the laptop's clock and this runner's disagree; check both clocks",
+		"runner_time", now.UTC().Format(time.RFC3339), "valid_after", after.UTC().Format(time.RFC3339),
+		"valid_before", before.UTC().Format(time.RFC3339), "key_id", cert.KeyId, "reason", refusal)
 }
 
 // ServeConn runs the SSH protocol on c until it closes, ctx is cancelled, or

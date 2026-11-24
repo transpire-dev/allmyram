@@ -234,6 +234,20 @@ func TestRefusedJoinWritesNothing(t *testing.T) {
 	wantSigns(t, agent, 0) // no day key is made for a refused join
 }
 
+// The join judges the runner's clock against the laptop's own clock.
+func TestJoinComparesClocksByTheLaptopsClock(t *testing.T) {
+	l, agent := newJoinLaptop(t, -time.Hour)
+	l.Now = func() time.Time { return time.Now().Add(-7 * time.Minute) }
+	run := runJoin(t, l, newRunner(t, "smaug"), joinOpts{})
+	if !errors.Is(run.laptopErr, join.ErrClockSkew) || !errors.Is(run.runnerErr, join.ErrLaptopRefusedClock) {
+		t.Fatalf("join: laptop %v, runner %v; want both to stop on the clocks", run.laptopErr, run.runnerErr)
+	}
+	if rs := runners(t, l); len(rs) != 0 {
+		t.Errorf("runners = %+v after a refusal", rs)
+	}
+	wantSigns(t, agent, 0)
+}
+
 func TestRevokeDuringApprovalIncluded(t *testing.T) {
 	l, _ := newJoinLaptop(t, 20*time.Hour)
 	owner := ownerSigner(t, l)

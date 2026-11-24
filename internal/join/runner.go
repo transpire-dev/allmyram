@@ -35,6 +35,8 @@ type RunnerParams struct {
 	// ShowFingerprint shows the code for the owner to compare. It is called
 	// only after the laptop's reveal checks out.
 	ShowFingerprint func(string)
+	// Now is the runner's clock, stated in its hello; nil means time.Now.
+	Now func() time.Time
 }
 
 // RunnerResult is what the runner saves: the owner-signed items for its state
@@ -82,7 +84,12 @@ func RunRunner(ctx context.Context, conn net.Conn, inv Invite, p RunnerParams, s
 	if _, err := rand.Read(nonce[:]); err != nil {
 		return RunnerResult{}, err
 	}
+	now := p.Now
+	if now == nil {
+		now = time.Now
+	}
 	hb := runnerHelloBody{
+		Time:    now().Unix(),
 		Nonce:   nonce[:],
 		Name:    p.Name,
 		HostKey: authorizedLine(p.HostKey.PublicKey()),
@@ -137,7 +144,7 @@ func RunRunner(ctx context.Context, conn net.Conn, inv Invite, p RunnerParams, s
 	if fin.Refused != "" {
 		return RunnerResult{}, refusal(fin.Refused)
 	}
-	res, err := checkFinish(inv, p, lh, fin, time.Now())
+	res, err := checkFinish(inv, p, lh, fin, now())
 	if err != nil {
 		return RunnerResult{}, err
 	}
