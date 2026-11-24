@@ -239,14 +239,14 @@ func TestParseRevocationsRejectsBadInput(t *testing.T) {
 	must(t, err)
 	good := r.Marshal()
 
-	if _, err := ParseRevocations(p256Signer(t).PublicKey(), good); err == nil {
-		t.Error("set parsed under another owner")
+	if _, err := ParseRevocations(p256Signer(t).PublicKey(), good); !errors.Is(err, ErrBadSignature) {
+		t.Errorf("set parsed under another owner: %v, want ErrBadSignature", err)
 	}
-	if _, err := ParseRevocations(owner.PublicKey(), append(append([]byte{}, good...), 0)); err == nil {
-		t.Error("trailing bytes accepted")
+	if _, err := ParseRevocations(owner.PublicKey(), append(append([]byte{}, good...), 0)); err == nil || errors.Is(err, ErrBadSignature) {
+		t.Errorf("trailing bytes: %v, want a parse error", err)
 	}
-	if _, err := ParseRevocations(owner.PublicKey(), good[:len(good)-3]); err == nil {
-		t.Error("truncated set accepted")
+	if _, err := ParseRevocations(owner.PublicKey(), good[:len(good)-3]); err == nil || errors.Is(err, ErrBadSignature) {
+		t.Errorf("truncated set: %v, want a parse error", err)
 	}
 	if _, err := ParseApproval([]byte("junk")); err == nil {
 		t.Error("junk approval parsed")

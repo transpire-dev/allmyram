@@ -58,7 +58,7 @@ func runJoin(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(err)
 	}
-	prevOwner, prevRevs, err := previousTrust(*trustFile, *stateDir)
+	prevOwner, prevRevs, err := previousTrust(*trustFile, *stateDir, stderr)
 	if err != nil {
 		return fail(err)
 	}
@@ -129,7 +129,13 @@ func joinOver(ctx context.Context, conn net.Conn, inv join.Invite, p join.Runner
 // previousTrust returns the owner key an earlier join left in trustFile and
 // the revocations held under it in stateDir, or nil for both when trustFile
 // does not exist (a first join).
-func previousTrust(trustFile, stateDir string) (ssh.PublicKey, *trust.Revocations, error) {
+//
+// A join saves the new owner's revocations in stateDir before trust.json is
+// rewritten, so a join that failed after saving leaves revocations signed by
+// another owner key than trustFile names. Those cannot apply to trustFile's
+// owner, and the laptop sends its own set during the join, so they are set
+// aside with a note on stderr rather than stopping every later join.
+func previousTrust(trustFile, stateDir string, stderr io.Writer) (ssh.PublicKey, *trust.Revocations, error) {
 	b, err := os.ReadFile(trustFile)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil, nil
@@ -159,6 +165,10 @@ func previousTrust(trustFile, stateDir string) (ssh.PublicKey, *trust.Revocation
 		return nil, nil, err
 	}
 	revs, err := trust.ParseRevocations(owner, rb)
+	if errors.Is(err, trust.ErrBadSignature) {
+		fmt.Fprintf(stderr, "allmyram join: set aside the revocations in %s: they belong to another owner key than %s names\n", revsFile, trustFile)
+		return owner, trust.NewRevocations(owner), nil
+	}
 	if err != nil {
 		return nil, nil, unusableTrustFile(revsFile, err)
 	}

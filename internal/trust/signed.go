@@ -24,6 +24,10 @@ const MaxRevocations = 256
 
 var ErrTooManyRevocations = errors.New("trust: revocation set would exceed the limit of 256")
 
+// ErrBadSignature is a well-formed signed item whose signature does not
+// verify under the owner key, as when it was made by another owner.
+var ErrBadSignature = errors.New("trust: signature does not verify under the owner key")
+
 // CheckOwnerKeyType accepts the owner key types allmyram supports: P-256 ECDSA
 // and ed25519. Their short signatures keep a full revocation set under 64 KiB.
 func CheckOwnerKeyType(k ssh.PublicKey) error {
@@ -61,7 +65,7 @@ func verify(tag string, owner, key ssh.PublicKey, sig *ssh.Signature) error {
 		return errors.New("trust: missing signature")
 	}
 	if err := owner.Verify(signedMessage(tag, owner, key), sig); err != nil {
-		return fmt.Errorf("trust: signature does not verify under the owner key: %w", err)
+		return fmt.Errorf("%w: %w", ErrBadSignature, err)
 	}
 	return nil
 }

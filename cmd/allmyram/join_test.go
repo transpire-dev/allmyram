@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/netip"
 	"os"
@@ -454,7 +455,7 @@ func TestPreviousTrust(t *testing.T) {
 	if err := os.Mkdir(stateDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	owner, revs, err := previousTrust(trustPath, stateDir)
+	owner, revs, err := previousTrust(trustPath, stateDir, io.Discard)
 	if owner != nil || revs != nil || err != nil {
 		t.Fatalf("first join: previousTrust = %v, %v, %v; want nothing", owner, revs, err)
 	}
@@ -469,7 +470,7 @@ func TestPreviousTrust(t *testing.T) {
 	if err := os.WriteFile(trustPath, tf, 0o640); err != nil {
 		t.Fatal(err)
 	}
-	owner, revs, err = previousTrust(trustPath, stateDir)
+	owner, revs, err = previousTrust(trustPath, stateDir, io.Discard)
 	if err != nil || !keysEqual(owner, ownerKey.PublicKey()) || revs == nil || revs.Len() != 0 {
 		t.Fatalf("trust.json without revocations: previousTrust = %v, %v, %v; want the owner and an empty set", owner, revs, err)
 	}
@@ -486,7 +487,7 @@ func TestPreviousTrust(t *testing.T) {
 	if err := (runner.FileStore{Config: cfg}).SaveRevocations(held); err != nil {
 		t.Fatal(err)
 	}
-	owner, revs, err = previousTrust(trustPath, stateDir)
+	owner, revs, err = previousTrust(trustPath, stateDir, io.Discard)
 	if err != nil || !keysEqual(owner, ownerKey.PublicKey()) || revs.Len() != 1 {
 		t.Fatalf("rejoin: previousTrust = %v, %v, %v; want the owner and 1 revocation", owner, revs, err)
 	}
@@ -494,7 +495,7 @@ func TestPreviousTrust(t *testing.T) {
 	if err := os.WriteFile(cfg.RevocationsFile(), []byte("garbage"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, _, err = previousTrust(trustPath, stateDir)
+	_, _, err = previousTrust(trustPath, stateDir, io.Discard)
 	if err == nil || !strings.Contains(err.Error(), cfg.RevocationsFile()) || !strings.Contains(err.Error(), "move it aside and rerun `sudo bash install.sh --join`") {
 		t.Errorf("corrupt revocations: previousTrust error = %v, want one naming %s and the way forward", err, cfg.RevocationsFile())
 	}
@@ -512,7 +513,7 @@ func TestPreviousTrust(t *testing.T) {
 	if err := os.WriteFile(trustPath, extra, 0o640); err != nil {
 		t.Fatal(err)
 	}
-	_, _, err = previousTrust(trustPath, stateDir)
+	_, _, err = previousTrust(trustPath, stateDir, io.Discard)
 	if err == nil || !strings.Contains(err.Error(), trustPath) || !strings.Contains(err.Error(), "move it aside and rerun `sudo bash install.sh --join`") {
 		t.Errorf("trust.json with an unknown field: previousTrust error = %v, want one naming %s and the way forward", err, trustPath)
 	}
@@ -625,4 +626,110 @@ func TestJoinUsage(t *testing.T) {
 		t.Errorf("join with a bad invite: code=%d stderr=%q, want 1 about the invite", code, errs)
 	}
 	assertMissing(t, filepath.Join(dir, "tailcat-key.json"))
+}
+
+// writeOwnerState leaves dir as a join under owner A followed by a failed
+// rejoin under owner B: trust.json names A, state/revocations holds B's
+// revocation of one key. It returns the trust file and state directory.
+func writeOwnerState(t *testing.T, dir string, a, b ssh.Signer) (string, string) {
+	t.Helper()
+	trustPath, stateDir := filepath.Join(dir, "trust.json"), filepath.Join(dir, "state")
+	if err := os.Mkdir(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	tf, err := json.Marshal(runner.TrustFile{
+		OwnerPublicKey: authorizedLine(a.PublicKey()), Allowed: []string{nodeKeyText(t)}, EgressCheckTailnetPeer: "100.64.1.2",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(trustPath, tf, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	revs := trust.NewRevocations(b.PublicKey())
+	rev, err := trust.SignRevocation(b, trusttest.Ed25519Signer(t).PublicKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := revs.Merge([]trust.Revocation{rev}); err != nil {
+		t.Fatal(err)
+	}
+	if err := (runner.FileStore{Config: runner.Config{StateDir: stateDir}}).SaveRevocations(revs); err != nil {
+		t.Fatal(err)
+	}
+	return trustPath, stateDir
+}
+
+// Revocations signed by another owner than trust.json names are set aside
+// with a note, not an error.
+func TestPreviousTrustSetsAsideAnotherOwnersRevocations(t *testing.T) {
+	a, b := trusttest.Ed25519Signer(t), trusttest.Ed25519Signer(t)
+	trustPath, stateDir := writeOwnerState(t, t.TempDir(), a, b)
+	var stderr strings.Builder
+	owner, revs, err := previousTrust(trustPath, stateDir, &stderr)
+	if err != nil || !keysEqual(owner, a.PublicKey()) || revs == nil || revs.Len() != 0 || !keysEqual(revs.Owner(), a.PublicKey()) {
+		t.Fatalf("previousTrust = %v, %v, %v; want owner A and an empty set under A", owner, revs, err)
+	}
+	revsFile := runner.Config{StateDir: stateDir}.RevocationsFile()
+	if want := "set aside the revocations in " + revsFile + ": they belong to another owner key"; !strings.Contains(stderr.String(), want) {
+		t.Errorf("stderr %q lacks %q", stderr.String(), want)
+	}
+	if n := strings.Count(stderr.String(), "\n"); n != 1 {
+		t.Errorf("stderr has %d lines, want 1: %q", n, stderr.String())
+	}
+}
+
+// After a rejoin under owner B failed past saving, the next rejoin under B
+// succeeds and leaves B's revocations in the state directory.
+func TestRejoinAfterFailedJoinUnderNewOwner(t *testing.T) {
+	dir := t.TempDir()
+	a, b := trusttest.Ed25519Signer(t), trusttest.Ed25519Signer(t)
+	trustPath, stateDir := writeOwnerState(t, dir, a, b)
+	host := newHostKey(t, dir)
+	hostKey, err := loadHostKey(host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prevOwner, prevRevs, err := previousTrust(trustPath, stateDir, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	laptopRevs, err := trust.ParseRevocations(b.PublicKey(), mustReadFile(t, runner.Config{StateDir: stateDir}.RevocationsFile()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv, priv := newInvite(t)
+	laptop := &laptopSide{inv: inv, priv: priv, owner: b, revs: laptopRevs}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	laptopConn, runnerConn := net.Pipe()
+	runnerNode := key.NewNode().Public()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer laptopConn.Close()
+		laptop.run(t, ctx, laptopConn, runnerNode)
+	}()
+	bundle, err := joinOver(ctx, runnerConn, inv, join.RunnerParams{
+		Name: "smaug", HostKey: hostKey, Address: testAddr(t), NodeKey: runnerNode,
+		Owner: prevOwner, Revocations: prevRevs,
+	}, stateDir, &strings.Builder{})
+	runnerConn.Close()
+	<-done
+	if err != nil || laptop.err != nil || len(bundle) == 0 {
+		t.Fatalf("rejoin: runner %v, laptop %v, bundle %d bytes", err, laptop.err, len(bundle))
+	}
+	_, revs, err := runner.LoadTrustState(runner.Config{StateDir: stateDir, Owner: b.PublicKey()})
+	if err != nil || revs.Len() != 1 {
+		t.Errorf("state after the rejoin: %v revocations under B, err %v; want 1", revs, err)
+	}
+}
+
+func mustReadFile(t *testing.T, path string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
 }
