@@ -17,6 +17,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"allmyram/deploy"
 )
@@ -34,6 +35,10 @@ var (
 	linuxFiles   = mustSub(deploy.Linux, "linux")
 	payloadFiles = mustSub(deploy.Payload, "payload/linux-arm64")
 	gvisorSHA512 = GVisorSHA512
+	// maxGVisorBytes bounds the download, and so the disk it can fill. The
+	// sha512 pins the exact bytes, 60,514,565 of them; anything bigger can't
+	// match, so 64 MiB stops a runaway download not long after that.
+	maxGVisorBytes int64 = 64 << 20
 )
 
 func mustSub(fsys fs.FS, dir string) fs.FS {
@@ -72,33 +77,36 @@ func Assemble(ctx context.Context, dir, cacheDir string, registries []byte, fetc
 			return fmt.Errorf("vmpayload: %w", err)
 		}
 	}
-	gvisor, err := cachedGVisor(ctx, cacheDir, fetch)
-	if err != nil {
-		return err
-	}
-
 	parent, base := filepath.Split(filepath.Clean(dir))
 	if err := os.MkdirAll(parent, 0o700); err != nil {
 		return fmt.Errorf("vmpayload: %w", err)
 	}
-	// Remove what an Assemble interrupted between its renames left behind.
-	leftovers, err := filepath.Glob(filepath.Join(parent, "."+base+".tmp-*"))
+	// Remove what an Assemble interrupted between its renames left behind:
+	// .<base>.tmp-X and .<base>.tmp-X.old. They are matched by name, as a
+	// glob would read any *, ? or [ in parent as a pattern.
+	tmpPrefix := "." + base + ".tmp-"
+	entries, err := os.ReadDir(parent)
 	if err != nil {
 		return fmt.Errorf("vmpayload: %w", err)
 	}
-	for _, l := range leftovers {
-		if err := os.RemoveAll(l); err != nil {
-			return fmt.Errorf("vmpayload: %w", err)
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), tmpPrefix) {
+			if err := os.RemoveAll(filepath.Join(parent, e.Name())); err != nil {
+				return fmt.Errorf("vmpayload: %w", err)
+			}
 		}
 	}
-	tmp, err := os.MkdirTemp(parent, "."+base+".tmp-*")
+	tmp, err := os.MkdirTemp(parent, tmpPrefix+"*")
 	if err != nil {
 		return fmt.Errorf("vmpayload: %w", err)
 	}
 	defer os.RemoveAll(tmp)
 
-	if err := writeTree(tmp, gvisor, registries); err != nil {
+	if err := writeTree(tmp, registries); err != nil {
 		return fmt.Errorf("vmpayload: assemble %s: %w", dir, err)
+	}
+	if err := placeGVisor(ctx, filepath.Join(tmp, gvisorFile), cacheDir, fetch); err != nil {
+		return err
 	}
 	// A directory can't be renamed over another, so the old one steps aside.
 	old := tmp + ".old"
@@ -114,8 +122,9 @@ func Assemble(ctx context.Context, dir, cacheDir string, registries []byte, fetc
 	return nil
 }
 
-// writeTree writes vm-bin's contents into the empty directory dir.
-func writeTree(dir, gvisor string, registries []byte) error {
+// writeTree writes vm-bin's contents, but for gVisor, into the empty
+// directory dir.
+func writeTree(dir string, registries []byte) error {
 	err := fs.WalkDir(linuxFiles, ".", func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -140,14 +149,6 @@ func writeTree(dir, gvisor string, registries []byte) error {
 		if err := gunzip(name+".gz", filepath.Join(dir, name)); err != nil {
 			return err
 		}
-	}
-	in, err := os.Open(gvisor)
-	if err != nil {
-		return err
-	}
-	defer in.Close()
-	if err := writeFile(filepath.Join(dir, gvisorFile), in, 0o644); err != nil {
-		return err
 	}
 	if registries != nil {
 		if err := os.WriteFile(filepath.Join(dir, "registries"), registries, 0o644); err != nil {
@@ -190,23 +191,61 @@ func writeFile(path string, r io.Reader, mode fs.FileMode) error {
 	return out.Close()
 }
 
-// cachedGVisor returns the path of a copy of gVisor's tarball in cacheDir
-// that matches gvisorSHA512, downloading it first if the cache has none.
-func cachedGVisor(ctx context.Context, cacheDir string, fetch Fetch) (string, error) {
-	path := filepath.Join(cacheDir, gvisorFile)
-	sum, err := fileSHA512(path)
-	if err == nil && sum == gvisorSHA512 {
-		return path, nil
+// placeGVisor writes gVisor's tarball to dst from the cache in cacheDir,
+// first downloading it into the cache if the cache has no copy that matches
+// gvisorSHA512. The bytes are hashed as they are copied, so what lands in
+// dst is what was checked.
+func placeGVisor(ctx context.Context, dst, cacheDir string, fetch Fetch) error {
+	cached := filepath.Join(cacheDir, gvisorFile)
+	ok, err := copyIfMatches(cached, dst)
+	if err != nil || ok {
+		return err
 	}
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return "", fmt.Errorf("vmpayload: %w", err)
+	if err := downloadGVisor(ctx, cacheDir, fetch); err != nil {
+		return err
 	}
+	ok, err = copyIfMatches(cached, dst)
+	if err == nil && !ok {
+		err = fmt.Errorf("vmpayload: %s no longer matches the sha512 it was downloaded with", cached)
+	}
+	return err
+}
+
+// copyIfMatches copies src to dst (mode 0644) and reports whether its sha512
+// is gvisorSHA512. A src that is missing or does not match leaves no dst.
+func copyIfMatches(src, dst string) (bool, error) {
+	in, err := os.Open(src)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("vmpayload: %w", err)
+	}
+	defer in.Close()
+	h := sha512.New()
+	if err := writeFile(dst, io.TeeReader(in, h), 0o644); err != nil {
+		os.Remove(dst)
+		return false, fmt.Errorf("vmpayload: copy %s: %w", src, err)
+	}
+	if hex.EncodeToString(h.Sum(nil)) != gvisorSHA512 {
+		if err := os.Remove(dst); err != nil {
+			return false, fmt.Errorf("vmpayload: %w", err)
+		}
+		return false, nil
+	}
+	return true, nil
+}
+
+// downloadGVisor downloads GVisorURL into cacheDir's gvisor.tar.zstd. The
+// download goes to a temporary file first and replaces the cached copy only
+// once its sha512 is gvisorSHA512.
+func downloadGVisor(ctx context.Context, cacheDir string, fetch Fetch) error {
 	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
-		return "", fmt.Errorf("vmpayload: %w", err)
+		return fmt.Errorf("vmpayload: %w", err)
 	}
 	tmp, err := os.CreateTemp(cacheDir, "."+gvisorFile+".tmp-*")
 	if err != nil {
-		return "", fmt.Errorf("vmpayload: %w", err)
+		return fmt.Errorf("vmpayload: %w", err)
 	}
 	defer os.Remove(tmp.Name())
 	got, err := download(ctx, fetch, tmp)
@@ -214,18 +253,19 @@ func cachedGVisor(ctx context.Context, cacheDir string, fetch Fetch) (string, er
 		err = cerr
 	}
 	if err != nil {
-		return "", fmt.Errorf("vmpayload: download gVisor from %s: %w", GVisorURL, err)
+		return fmt.Errorf("vmpayload: download gVisor from %s: %w", GVisorURL, err)
 	}
 	if got != gvisorSHA512 {
-		return "", fmt.Errorf("vmpayload: gVisor from %s has sha512 %s, want %s", GVisorURL, got, gvisorSHA512)
+		return fmt.Errorf("vmpayload: gVisor from %s has sha512 %s, want %s", GVisorURL, got, gvisorSHA512)
 	}
-	if err := os.Rename(tmp.Name(), path); err != nil {
-		return "", fmt.Errorf("vmpayload: %w", err)
+	if err := os.Rename(tmp.Name(), filepath.Join(cacheDir, gvisorFile)); err != nil {
+		return fmt.Errorf("vmpayload: %w", err)
 	}
-	return path, nil
+	return nil
 }
 
-// download copies GVisorURL's contents into w and returns their sha512.
+// download copies GVisorURL's contents, at most maxGVisorBytes of them, into
+// w and returns their sha512.
 func download(ctx context.Context, fetch Fetch, w io.Writer) (string, error) {
 	body, err := fetch(ctx, GVisorURL)
 	if err != nil {
@@ -233,21 +273,13 @@ func download(ctx context.Context, fetch Fetch, w io.Writer) (string, error) {
 	}
 	defer body.Close()
 	h := sha512.New()
-	if _, err := io.Copy(io.MultiWriter(w, h), body); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
-}
-
-func fileSHA512(path string) (string, error) {
-	f, err := os.Open(path)
+	// One byte past the limit tells a body of exactly the limit from a longer one.
+	n, err := io.Copy(io.MultiWriter(w, h), io.LimitReader(body, maxGVisorBytes+1))
 	if err != nil {
 		return "", err
 	}
-	defer f.Close()
-	h := sha512.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return "", err
+	if n > maxGVisorBytes {
+		return "", fmt.Errorf("over %d bytes, more than gVisor's release can be", maxGVisorBytes)
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
 }

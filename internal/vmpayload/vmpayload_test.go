@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -42,8 +43,9 @@ func sha512Hex(b []byte) string {
 // small test ones until the test ends.
 func useTestPayload(t *testing.T, payload fs.FS) {
 	t.Helper()
-	oldLinux, oldPayload, oldHash := linuxFiles, payloadFiles, gvisorSHA512
-	t.Cleanup(func() { linuxFiles, payloadFiles, gvisorSHA512 = oldLinux, oldPayload, oldHash })
+	oldLinux, oldPayload, oldHash, oldMax := linuxFiles, payloadFiles, gvisorSHA512, maxGVisorBytes
+	t.Cleanup(func() { linuxFiles, payloadFiles, gvisorSHA512, maxGVisorBytes = oldLinux, oldPayload, oldHash, oldMax })
+	maxGVisorBytes = int64(len(testGVisor))
 	linuxFiles = fstest.MapFS{
 		"install.sh": {Data: []byte("#!/usr/bin/env bash\necho install\n"), Mode: 0o644},
 		"egress.nft": {Data: []byte("table inet allmyram {}\n"), Mode: 0o644},
@@ -231,6 +233,132 @@ func TestAssembleDownloadsAndVerifiesGVisor(t *testing.T) {
 	}
 	if err := Assemble(ctx, dir, filepath.Join(state, "cache3"), nil, failing); err == nil || !strings.Contains(err.Error(), "404 Not Found") {
 		t.Errorf("failed fetch: err %v, want the fetch's error", err)
+	}
+
+	// A download bigger than the tarball can be is cut off and refused.
+	bigCache := filepath.Join(state, "cache4")
+	f = &fetcher{body: append(bytes.Clone(testGVisor), 'x')}
+	err = Assemble(ctx, dir, bigCache, nil, f.fetch)
+	if err == nil || !strings.Contains(err.Error(), "bytes") {
+		t.Errorf("oversized download: err %v, want one naming the size limit", err)
+	}
+	if entries, err := os.ReadDir(bigCache); err != nil || len(entries) != 0 {
+		t.Errorf("oversized download: cache holds %v, %v; want it empty", entries, err)
+	}
+}
+
+// Leftovers are found by name, not by pattern: a state dir whose name holds
+// glob characters must not reach a sibling the pattern would match.
+func TestAssembleCleansOnlyItsOwnLeftovers(t *testing.T) {
+	useTestPayload(t, fullTestPayload(t))
+	root := t.TempDir()
+	// As a glob, root/a[b]/.vm-bin.tmp-* matches root/ab/.vm-bin.tmp-*.
+	state := filepath.Join(root, "a[b]")
+	other := filepath.Join(root, "ab", ".vm-bin.tmp-other")
+	for _, d := range []string{state, other} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f := &fetcher{body: testGVisor}
+	if err := Assemble(context.Background(), filepath.Join(state, "vm-bin"), filepath.Join(state, "cache"), nil, f.fetch); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(other); err != nil {
+		t.Errorf("a directory outside the state dir was removed: %v", err)
+	}
+}
+
+// An Assemble interrupted between its two renames leaves vm-bin missing, the
+// new contents in .vm-bin.tmp-X and the old in .vm-bin.tmp-X.old. The next
+// one builds vm-bin afresh and removes both.
+func TestAssembleRecoversFromAnInterruptedSwap(t *testing.T) {
+	useTestPayload(t, fullTestPayload(t))
+	state := t.TempDir()
+	for _, d := range []string{".vm-bin.tmp-123", ".vm-bin.tmp-123.old"} {
+		if err := os.MkdirAll(filepath.Join(state, d), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(state, d, "install.sh"), []byte("partial"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f := &fetcher{body: testGVisor}
+	if err := Assemble(context.Background(), filepath.Join(state, "vm-bin"), filepath.Join(state, "cache"), nil, f.fetch); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	if strings.Join(names, " ") != "cache vm-bin" {
+		t.Errorf("state dir holds %v, want cache and vm-bin", names)
+	}
+	if got := readTree(t, filepath.Join(state, "vm-bin"))["install.sh"].data; got != "#!/usr/bin/env bash\necho install\n" {
+		t.Errorf("vm-bin's install.sh is %q", got)
+	}
+}
+
+// The embedded deploy/linux is exactly what install.sh --vm reads from beside
+// itself: nothing it needs is missing, and nothing else (a README, the
+// runner's unit) is there to change the VM's build hash.
+func TestEmbeddedLinuxFilesAreWhatInstallVMReads(t *testing.T) {
+	b, err := fs.ReadFile(linuxFiles, "install.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := string(b)
+	// The two unit_files arrays: --vm's first, the Linux runner's second.
+	arrays := regexp.MustCompile(`unit_files=\(([^)]*)\)`).FindAllStringSubmatch(script, -1)
+	if len(arrays) != 2 {
+		t.Fatalf("install.sh has %d unit_files lists, want 2 (--vm's, then the runner's)", len(arrays))
+	}
+	vmUnits, runnerUnits := strings.Fields(arrays[0][1]), strings.Fields(arrays[1][1])
+	checked := regexp.MustCompile(`for f in "\$\{unit_files\[@\]\}" ([^;]*); do`).FindStringSubmatch(script)
+	if checked == nil {
+		t.Fatal("install.sh no longer checks its sibling files in one loop")
+	}
+	want := map[string]bool{"install.sh": true}
+	for _, name := range append(vmUnits, strings.Fields(checked[1])...) {
+		want[name] = true
+	}
+	// Every $here/NAME it reads must be in want, or be one --vm never reads:
+	// the runner's own units, or registries, which Assemble writes itself.
+	notVM := map[string]bool{"registries": true}
+	for _, u := range runnerUnits {
+		if !slices.Contains(vmUnits, u) {
+			notVM[u] = true
+		}
+	}
+	for _, m := range regexp.MustCompile(`\$here/([A-Za-z0-9._-]+)`).FindAllStringSubmatch(script, -1) {
+		if !want[m[1]] && !notVM[m[1]] {
+			t.Errorf("install.sh reads %s, which is neither embedded nor runner-only", m[1])
+		}
+	}
+
+	got := map[string]bool{}
+	err = fs.WalkDir(linuxFiles, ".", func(path string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			got[path] = true
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name := range want {
+		if !got[name] {
+			t.Errorf("install.sh --vm needs %s, which is not embedded", name)
+		}
+	}
+	for name := range got {
+		if !want[name] {
+			t.Errorf("%s is embedded, but install.sh --vm does not read it", name)
+		}
 	}
 }
 

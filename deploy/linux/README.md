@@ -183,9 +183,9 @@ sudo bash install.sh --vm --share /var/lib/allmyram/share --allowed-uid UID
 
 from a directory holding the `linux/arm64` binaries, this directory's files
 and gVisor's aarch64 `gvisor.tar.zstd`. The Mac runner assembles that
-directory, `<state_dir>/vm-bin`, each time it starts: the binaries and this
-directory's files come from inside its own binary (`just build-darwin` embeds
-them), and gVisor is downloaded once into `<state_dir>/cache` and checked
+directory, `<state_dir>/vm-bin`, each time it starts: the binaries, and those
+of this directory's files that `install.sh --vm` reads, come from inside its
+own binary (`just build-darwin` embeds them), and gVisor is downloaded once into `<state_dir>/cache` and checked
 against the sha512 pinned here. It installs
 what the Linux install does, minus the runner: packages, gVisor, containerd,
 the egress bridge and nft table, and three units: `allmyram-warden`,

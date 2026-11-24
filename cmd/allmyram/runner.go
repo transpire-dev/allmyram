@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -174,20 +175,25 @@ func ownerRegistries(stateDir string) ([]byte, error) {
 // downloadTimeout bounds one download, such as gVisor's 65 MB tarball.
 const downloadTimeout = 10 * time.Minute
 
-// httpFetch GETs url and returns the body of a 200; any other status is an
-// error.
-func httpFetch(ctx context.Context, url string) (io.ReadCloser, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+// httpFetch GETs rawURL and returns the body of a 200; any other status is
+// an error. Its errors leave out rawURL, which the caller names.
+func httpFetch(ctx context.Context, rawURL string) (io.ReadCloser, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return nil, err
 	}
 	resp, err := (&http.Client{Timeout: downloadTimeout}).Do(req)
 	if err != nil {
+		// The client's *url.Error repeats the method and URL.
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			return nil, ue.Err
+		}
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
 		resp.Body.Close()
-		return nil, fmt.Errorf("GET %s: %s", url, resp.Status)
+		return nil, fmt.Errorf("status %s", resp.Status)
 	}
 	return resp.Body, nil
 }

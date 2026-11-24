@@ -204,8 +204,13 @@ func TestHTTPFetch(t *testing.T) {
 	if err != nil || string(b) != "tarball" {
 		t.Errorf("body %q, %v", b, err)
 	}
-	if _, err := httpFetch(context.Background(), srv.URL+"/missing"); err == nil || !strings.Contains(err.Error(), "404") {
-		t.Errorf("err %v, want one naming the 404", err)
+	// Errors leave the URL to the caller, which names it.
+	if _, err := httpFetch(context.Background(), srv.URL+"/missing"); err == nil || !strings.Contains(err.Error(), "404") || strings.Contains(err.Error(), srv.URL) {
+		t.Errorf("err %v, want one naming the 404 and not the URL", err)
+	}
+	srv.Close()
+	if _, err := httpFetch(context.Background(), srv.URL+"/gvisor.tar.zstd"); err == nil || strings.Contains(err.Error(), srv.URL) {
+		t.Errorf("err %v, want a refused connection without the URL", err)
 	}
 }
 
