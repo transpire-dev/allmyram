@@ -202,7 +202,8 @@ The owner key signs only two things: **day-key certificates** (below) and
 (SSH wire format) that starts with a fixed domain tag,
 `"allmyram-pinned-clients-v1\x00"`, which no OpenSSH certificate can begin
 with, followed by `owner.pub`, the version (`uint64`, at least 1), and the
-pinned keys sorted and deduplicated. Every signature the agent returns is
+pinned keys sorted and deduplicated, and the sorted list of keys marked
+re-pinned. Every signature the agent returns is
 verified against `owner.pub` on the laptop before anything is saved, so a
 wrong or hijacked agent socket fails at once rather than later on a
 runner.
@@ -369,8 +370,9 @@ second way to mint certificates is a guardrail to get wrong.
 1. On the laptop, `allmyram invite` starts a tailcat server on a fresh,
    throwaway key with no allowed-client list (the invite's pre-shared key is
    what gates it), serving only the join port (`ServedTCPPorts`), and
-   writing no key or address file to disk. It prints its address: that is
-   the invite. It waits for one connection, for at most 15 minutes, then
+   writing no key or address file to disk. It also makes a fresh, throwaway
+   ed25519 **invite signing key**. It prints the tailcat address together
+   with that signing key's public half: that is the invite. It waits for one connection, for at most 15 minutes, then
    closes the listener whether or not anyone joined. It never accepts a
    second connection. Once a connection arrives, the exchange in step 3
    must finish within 30 seconds (separate from the time the owner takes to
@@ -440,9 +442,15 @@ second way to mint certificates is a guardrail to get wrong.
    IP). It writes the owner-signed items, the pinned set (following the
    version rule under "Removing and revoking") and the host certificate,
    into its state directory. It does **not** write the trust settings
-   (`owner.pub`, the allowed node keys, the tailnet peer): it prints them,
-   validated, on stdout to `install.sh`, which as root checks them again
-   and writes them into root-owned `/etc/allmyram`, as today. It then tells
+   (`owner.pub`, the allowed node keys, the tailnet peer). The laptop sends
+   them as a **trust bundle signed with the invite signing key**, bound to
+   this runner's name and host key; `join` passes the bundle unchanged on
+   stdout to `install.sh`. `install.sh`, as root, verifies the signature
+   against the invite it read on stdin itself (never trusting anything the
+   runner process says about which key to use), then validates every value
+   and writes them into root-owned `/etc/allmyram`. A process running as
+   `allmyram-runner` cannot forge the bundle, because it never sees the
+   invite signing key's private half. It then tells
    the laptop it is done and waits for the laptop's acknowledgement before
    exiting (calling tailcat's `Client.DrainTCP` with a short timeout, so the
    last bytes are not lost when the process ends). Only then does the
@@ -559,6 +567,15 @@ text. Not built until such a device exists.
   release. So two changes made at once (a `pin` racing a `revoke`) each
   build on the other's result, and a later version can never quietly
   restore a key an earlier one removed.
+- **Revocation is enforced by each runner, whatever the laptop's state.**
+  A runner keeps a record of every key it has ever seen unpinned (stored
+  with the pinned set, sent in the join exchange). When it accepts a newer
+  set, it still refuses any key in that record unless the set explicitly
+  marks that key as **re-pinned** (a field in the owner-signed set, set
+  only when the owner approved that key by fingerprint). So a revocation a
+  runner has seen stays in force even if the laptop was restored from an
+  old backup, signs from stale state, or never reached that runner while
+  reconciling.
 - **One reconciliation rule, because the laptop's counter can go
   backwards.** Restoring an old laptop backup brings back an old pinned
   set and version, so the laptop never trusts its own copy alone. Every
@@ -568,7 +585,8 @@ text. Not built until such a device exists.
   pinned-set lock, signs a set at a version above **every** version it has
   seen, containing only keys pinned on **all** of those sets and the
   laptop's own, minus any key in any runner's record of unpinned keys, plus
-  only the key(s) the owner is explicitly adding in this operation. A
+  only the key(s) the owner is explicitly adding in this operation (marked
+  re-pinned if any runner had unpinned them). A
   revocation held anywhere therefore survives; an addition needs the
   owner's explicit say-so. The operation succeeds only once each runner it
   reports as done has acknowledged that set; the rest are listed as not
