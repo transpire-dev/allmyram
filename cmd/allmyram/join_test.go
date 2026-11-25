@@ -736,3 +736,76 @@ func mustReadFile(t *testing.T, path string) []byte {
 	}
 	return b
 }
+
+// rejoinWithSinkState joins a runner whose state directory holds a sink
+// record signed by prev and a telemetry backlog, under the laptop owner
+// next, and returns the state directory.
+func rejoinWithSinkState(t *testing.T, prev, next ssh.Signer) string {
+	t.Helper()
+	dir := t.TempDir()
+	stateDir := filepath.Join(dir, "state")
+	if err := os.Mkdir(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := runner.Config{StateDir: stateDir}
+	rec, err := trust.SignSinkRecord(prev, time.Now(), key.NewNode().Public())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := (runner.FileStore{Config: cfg}).SaveSinkRecord(rec); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(stateDir, "telemetry"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stateDir, "telemetry", "spill.0"), []byte("backlog"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	host := newHostKey(t, dir)
+	hostKey, err := loadHostKey(host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv, priv := newInvite(t)
+	laptop := &laptopSide{inv: inv, priv: priv, owner: next, revs: trust.NewRevocations(next.PublicKey())}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	laptopConn, runnerConn := net.Pipe()
+	runnerNode := key.NewNode().Public()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer laptopConn.Close()
+		laptop.run(t, ctx, laptopConn, runnerNode)
+	}()
+	_, err = joinOver(ctx, runnerConn, inv, join.RunnerParams{
+		Name: "smaug", HostKey: hostKey, Address: testAddr(t), NodeKey: runnerNode,
+		Owner: prev.PublicKey(), Revocations: trust.NewRevocations(prev.PublicKey()),
+	}, stateDir, &strings.Builder{})
+	runnerConn.Close()
+	<-done
+	if err != nil || laptop.err != nil {
+		t.Fatalf("rejoin: runner %v, laptop %v", err, laptop.err)
+	}
+	return stateDir
+}
+
+// A runner rejoined under a new owner drops the old owner's sink record,
+// which would not verify under the new one, and the telemetry kept for the
+// old owner's sink, which must never reach the new owner's.
+func TestRejoinUnderNewOwnerDropsSinkRecordAndTelemetry(t *testing.T) {
+	stateDir := rejoinWithSinkState(t, trusttest.Ed25519Signer(t), trusttest.Ed25519Signer(t))
+	assertMissing(t, runner.Config{StateDir: stateDir}.SinkRecordFile())
+	assertMissing(t, filepath.Join(stateDir, "telemetry"))
+}
+
+// A rejoin under the same owner keeps the sink record and the telemetry.
+func TestRejoinUnderSameOwnerKeepsSinkRecordAndTelemetry(t *testing.T) {
+	owner := trusttest.Ed25519Signer(t)
+	stateDir := rejoinWithSinkState(t, owner, owner)
+	for _, f := range []string{runner.Config{StateDir: stateDir}.SinkRecordFile(), filepath.Join(stateDir, "telemetry", "spill.0")} {
+		if _, err := os.Stat(f); err != nil {
+			t.Errorf("after a rejoin under the same owner: %v", err)
+		}
+	}
+}

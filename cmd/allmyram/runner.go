@@ -64,10 +64,7 @@ func serveRunner(ctx context.Context, configPath string, proxyLog io.Writer) err
 	if err != nil {
 		return fmt.Errorf("proxy_listen: %w", err)
 	}
-	sinkRecord, err := runner.LoadSinkRecord(cfg)
-	if err != nil {
-		return err
-	}
+	sinkRecord := runner.LoadSinkRecord(cfg, slog.Default())
 
 	backend := warden.Client{Socket: cfg.WardenSocket}
 	r := runner.New(cfg, backend)

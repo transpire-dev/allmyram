@@ -291,6 +291,10 @@ func (c *Config) applyLimitDefaults() {
 // TailcatKeyFile is where the runner's tailcat identity lives.
 func (c Config) TailcatKeyFile() string { return filepath.Join(c.StateDir, "tailcat-key.json") }
 
+// TelemetryDir holds the telemetry kept for the sink: the spill files and
+// the job output read positions.
+func (c Config) TelemetryDir() string { return filepath.Join(c.StateDir, "telemetry") }
+
 // SubmitRequest asks for one run of Job against a snapshot already pushed to
 // the runner. Submits that share a non-empty IdempotencyKey are one run.
 type SubmitRequest struct {

@@ -77,7 +77,7 @@ func startTelemetry(ctx context.Context, cfg runner.Config, r *runner.Runner, re
 // newTelemetry sets up the runner's telemetry without starting it. Its own
 // lines go to log.
 func newTelemetry(ctx context.Context, cfg runner.Config, r *runner.Runner, rec *trust.SinkRecord, version string, log *slog.Logger) (*runnerTelemetry, error) {
-	dir := filepath.Join(cfg.StateDir, "telemetry")
+	dir := cfg.TelemetryDir()
 	buf, err := shipper.OpenBuffer(shipper.BufferOptions{Dir: dir, SpillCap: cfg.TelemetrySpillCap})
 	if err != nil {
 		return nil, err
