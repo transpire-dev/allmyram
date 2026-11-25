@@ -917,3 +917,23 @@ func TestProbeEndingRetriesOnlyTheMarker(t *testing.T) {
 		t.Errorf("endStep once the marker can go: %v", err)
 	}
 }
+
+// A run cancelled before the monitor's first poll still has its log, so
+// attach shows what it wrote.
+func TestRunEndedBeforeTheFirstPollKeepsItsLog(t *testing.T) {
+	g := newTestRig(t)
+	g.r.poll = time.Hour // the monitor never polls
+	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
+	id, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
+	if err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(t.TempDir(), "main.log")
+	g.backend.setStatus(id, warden.StatusResponse{State: warden.StateRunning, LogPath: logPath})
+	if err := g.r.Cancel(context.Background(), id); err != nil {
+		t.Fatalf("Cancel: %v", err)
+	}
+	if rec := g.record(id); rec.Reason != "Cancelled" || rec.LogPath != logPath {
+		t.Errorf("record %+v, want Cancelled with log %s", rec, logPath)
+	}
+}

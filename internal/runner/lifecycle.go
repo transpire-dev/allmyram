@@ -548,6 +548,13 @@ func (r *Runner) endStep(e *ending) error {
 	}
 	var errs []error
 	if !e.stopped {
+		if e.o.logPath == "" {
+			// A run that ends before the monitor's first poll has no log
+			// path recorded yet; the warden knows it until the Stop.
+			if st, err := r.backend.Status(r.ctx, e.runID); err == nil {
+				e.o.logPath = st.LogPath
+			}
+		}
 		if err := r.recordEnd(e.runID, e.o, true); err != nil {
 			errs = append(errs, fmt.Errorf("record run end: %w", err))
 		}
