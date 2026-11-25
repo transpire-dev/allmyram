@@ -31,6 +31,9 @@ const (
 	RevocationsFile = "revocations"
 	HostExpiryFile  = "host-expiry.json"
 	TailcatKeyFile  = "tailcat.json"
+	// SinkRecordFile is the newest owner-signed sink record the laptop has
+	// signed or seen.
+	SinkRecordFile = "sink-record"
 	// ClockOffsetFile caches the laptop's last NTP measurement of its own
 	// clock (see skew.LaptopOffset).
 	ClockOffsetFile = "clock-offset.json"
@@ -39,6 +42,7 @@ const (
 	RevocationsLock = "revocations.lock"
 	ConfigLock      = "client.json.lock"
 	HostExpiryLock  = "host-expiry.json.lock"
+	SinkRecordLock  = "sink-record.lock"
 )
 
 // A process that holds more than one of the locks at once takes them in this
@@ -46,7 +50,8 @@ const (
 // RevocationsLock, then DayKeyLock, then ConfigLock. A join holds the
 // revocations lock while it renews the day key and names the runner in
 // client.json; init holds the first two while it sets the laptop up and
-// writes client.json. HostExpiryLock is never held with another.
+// writes client.json. HostExpiryLock and SinkRecordLock are never held with
+// another.
 
 // RunnerEntry is one runner in client.json.
 type RunnerEntry struct {
@@ -318,6 +323,59 @@ func (h *RevocationsHandle) Write(revs *trust.Revocations) error {
 
 // Unlock releases the lock.
 func (h *RevocationsHandle) Unlock() { h.unlock() }
+
+// ReadSinkRecord reads the saved sink record and verifies it under owner. A
+// missing file means the laptop holds none: nil, nil.
+func (d Dir) ReadSinkRecord(owner ssh.PublicKey) (*trust.SinkRecord, error) {
+	path := d.File(SinkRecordFile)
+	b, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	rec, err := trust.ParseSinkRecord(b)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	if err := rec.Verify(owner); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return &rec, nil
+}
+
+// WriteSinkRecord saves rec 0600 under the sink record's lock, replacing the
+// file whole.
+func (d Dir) WriteSinkRecord(rec trust.SinkRecord) error {
+	unlock, err := filelock.Lock(d.File(SinkRecordLock))
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return WriteSecret(d.File(SinkRecordFile), rec.Marshal())
+}
+
+// UpdateSinkRecord rereads the sink record under its lock and passes it to
+// f: nil when there is none, and also when the file cannot be read or does
+// not verify under owner, so that a damaged file is replaced rather than
+// kept. The record f returns, unless nil, is saved 0600.
+func (d Dir) UpdateSinkRecord(owner ssh.PublicKey, f func(held *trust.SinkRecord) (*trust.SinkRecord, error)) error {
+	unlock, err := filelock.Lock(d.File(SinkRecordLock))
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	held, err := d.ReadSinkRecord(owner)
+	if err != nil {
+		held = nil
+	}
+	rec, err := f(held)
+	if err != nil || rec == nil {
+		return err
+	}
+	return WriteSecret(d.File(SinkRecordFile), rec.Marshal())
+}
 
 // AgentSocket is the ssh-agent socket that holds the owner key:
 // owner_agent_socket in client.json, else $SSH_AUTH_SOCK.

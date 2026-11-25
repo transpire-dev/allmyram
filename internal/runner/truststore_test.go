@@ -266,3 +266,55 @@ func TestNotJoinedExplained(t *testing.T) {
 		t.Errorf("err = %v", err)
 	}
 }
+
+func TestLoadSinkRecordMissing(t *testing.T) {
+	g := newStateRig(t)
+	rec, err := LoadSinkRecord(g.cfg)
+	if rec != nil || err != nil {
+		t.Errorf("LoadSinkRecord = %v, %v; want nil, nil", rec, err)
+	}
+}
+
+func TestSinkRecordRoundTrip(t *testing.T) {
+	g := newStateRig(t)
+	rec, err := trust.SignSinkRecord(g.owner, time.Now(), key.NewNode().Public())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := (FileStore{Config: g.cfg}).SaveSinkRecord(rec); err != nil {
+		t.Fatal(err)
+	}
+	if g.cfg.SinkRecordFile() != filepath.Join(g.cfg.StateDir, "sink-record") {
+		t.Errorf("SinkRecordFile = %s", g.cfg.SinkRecordFile())
+	}
+	fi, err := os.Stat(g.cfg.SinkRecordFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Perm() != 0o600 {
+		t.Errorf("%s is %v, want 0600", g.cfg.SinkRecordFile(), fi.Mode().Perm())
+	}
+	got, err := LoadSinkRecord(g.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got == nil || string(got.Marshal()) != string(rec.Marshal()) {
+		t.Error("the sink record changed in the round trip")
+	}
+}
+
+func TestLoadSinkRecordRefusesBadFiles(t *testing.T) {
+	g := newStateRig(t)
+	foreign, err := trust.SignSinkRecord(trusttest.Ed25519Signer(t), time.Now(), key.NewNode().Public())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string][]byte{"another owner's record": foreign.Marshal(), "garbage": []byte("garbage")} {
+		if err := os.WriteFile(g.cfg.SinkRecordFile(), content, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := LoadSinkRecord(g.cfg); err == nil || !strings.Contains(err.Error(), g.cfg.SinkRecordFile()) {
+			t.Errorf("%s: LoadSinkRecord = %v, want an error naming the file", name, err)
+		}
+	}
+}

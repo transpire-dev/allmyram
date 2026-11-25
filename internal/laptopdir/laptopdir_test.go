@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
+	"tailscale.com/types/key"
 
 	"allmyram/internal/trust"
 	"allmyram/internal/trust/trusttest"
@@ -454,5 +455,124 @@ func TestWritesArePrivate(t *testing.T) {
 		if info.Mode().Perm() != 0o600 {
 			t.Errorf("%s mode %04o, want 0600", name, info.Mode().Perm())
 		}
+	}
+}
+
+func TestSinkRecord(t *testing.T) {
+	d, owner := newDir(t)
+	if rec, err := d.ReadSinkRecord(owner.PublicKey()); rec != nil || err != nil {
+		t.Fatalf("with no file: %v, %v; want nil, nil", rec, err)
+	}
+	rec, err := trust.SignSinkRecord(owner, time.Now(), key.NewNode().Public())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.WriteSinkRecord(rec); err != nil {
+		t.Fatal(err)
+	}
+	got, err := d.ReadSinkRecord(owner.PublicKey())
+	if err != nil || got == nil || string(got.Marshal()) != string(rec.Marshal()) {
+		t.Errorf("read back %v, %v; want the record written", got, err)
+	}
+	info, err := os.Stat(d.File(SinkRecordFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Errorf("mode %04o, want 0600", info.Mode().Perm())
+	}
+	other := trusttest.Ed25519Signer(t)
+	if _, err := d.ReadSinkRecord(other.PublicKey()); err == nil || !strings.Contains(err.Error(), SinkRecordFile) {
+		t.Errorf("read under another owner: %v, want an error naming the file", err)
+	}
+}
+
+func TestUpdateSinkRecord(t *testing.T) {
+	d, owner := newDir(t)
+	sign := func(at time.Time) trust.SinkRecord {
+		rec, err := trust.SignSinkRecord(owner, at, key.NewNode().Public())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rec
+	}
+	held := func() *trust.SinkRecord {
+		rec, err := d.ReadSinkRecord(owner.PublicKey())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rec
+	}
+	first := sign(time.Now())
+
+	// A damaged file reads as none, so the update replaces it.
+	if err := os.WriteFile(d.File(SinkRecordFile), []byte("garbage"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := d.UpdateSinkRecord(owner.PublicKey(), func(h *trust.SinkRecord) (*trust.SinkRecord, error) {
+		if h != nil {
+			t.Errorf("a damaged file read as %v", h)
+		}
+		return &first, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := held(); got == nil || string(got.Marshal()) != string(first.Marshal()) {
+		t.Error("the damaged file was not replaced")
+	}
+
+	// f sees the held record; returning nil keeps it.
+	err = d.UpdateSinkRecord(owner.PublicKey(), func(h *trust.SinkRecord) (*trust.SinkRecord, error) {
+		if h == nil || string(h.Marshal()) != string(first.Marshal()) {
+			t.Error("f did not see the held record")
+		}
+		return nil, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := held(); got == nil || string(got.Marshal()) != string(first.Marshal()) {
+		t.Error("returning nil changed the record")
+	}
+
+	// An error from f is returned and changes nothing.
+	boom := errors.New("boom")
+	later := sign(time.Now().Add(time.Hour))
+	if err := d.UpdateSinkRecord(owner.PublicKey(), func(*trust.SinkRecord) (*trust.SinkRecord, error) { return &later, boom }); !errors.Is(err, boom) {
+		t.Errorf("UpdateSinkRecord = %v, want f's error", err)
+	}
+	if got := held(); got == nil || string(got.Marshal()) != string(first.Marshal()) {
+		t.Error("a failed update changed the record")
+	}
+}
+
+func TestUpdateSinkRecordHoldsTheLock(t *testing.T) {
+	d, owner := newDir(t)
+	entered, release := make(chan struct{}), make(chan struct{})
+	first := make(chan error, 1)
+	go func() {
+		first <- d.UpdateSinkRecord(owner.PublicKey(), func(*trust.SinkRecord) (*trust.SinkRecord, error) {
+			close(entered)
+			<-release
+			return nil, nil
+		})
+	}()
+	<-entered
+	second := make(chan error, 1)
+	go func() {
+		second <- d.UpdateSinkRecord(owner.PublicKey(), func(*trust.SinkRecord) (*trust.SinkRecord, error) { return nil, nil })
+	}()
+	select {
+	case err := <-second:
+		t.Fatalf("a second update finished (%v) while the first held the lock", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+	if err := <-first; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-second; err != nil {
+		t.Fatal(err)
 	}
 }

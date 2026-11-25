@@ -44,6 +44,7 @@ type Session interface {
 type Store interface {
 	SaveRevocations(*trust.Revocations) error
 	SaveHostCert(*ssh.Certificate) error
+	SaveSinkRecord(trust.SinkRecord) error
 }
 
 // Config is what a Server needs.
@@ -58,8 +59,15 @@ type Config struct {
 	// Revocations is the set the runner holds. The server owns it from now on.
 	Revocations *trust.Revocations
 	Store       Store
+	// SinkRecord is the owner-signed sink record the runner holds; nil if
+	// none.
+	SinkRecord *trust.SinkRecord
+	// OnSinkRecord is called, holding the server's lock, with each newer
+	// sink record a client delivers, once it is saved. It must not block.
+	// The built-in sink-record is offered only when it is set.
+	OnSinkRecord func(trust.SinkRecord)
 	// Commands are the commands clients may run, besides the built-in
-	// trust-sync and renew-host-cert.
+	// trust-sync, renew-host-cert and sink-record.
 	Commands map[string]Handler
 	// Now is the clock; nil means time.Now.
 	Now func() time.Time
@@ -91,21 +99,24 @@ type Server struct {
 	// expired certificate. Tests shorten it before serving.
 	expiryCheckEvery time.Duration
 
-	// mu guards the revocation set, the live connections, the expiry check
-	// and the host certificate. A connection is registered and a revocation
-	// recorded under it, so neither can miss the other.
+	// mu guards the revocation set, the live connections, the expiry check,
+	// the host certificate and the sink record. A connection is registered
+	// and a revocation recorded under it, so neither can miss the other.
 	mu              sync.Mutex
 	revoked         *trust.Revocations
 	conns           map[*liveConn]struct{}
 	stopExpiryCheck chan struct{} // nil while no connection is open
 	hostKey         ssh.Signer
 	hostCert        *ssh.Certificate
+	sinkRecord      *trust.SinkRecord
+	onSinkRecord    func(trust.SinkRecord)
 }
 
 // Built-in command names.
 const (
 	cmdTrustSync     = "trust-sync"
 	cmdRenewHostCert = "renew-host-cert"
+	cmdSinkRecord    = "sink-record"
 )
 
 // Keys of the Permissions.Extensions the authentication step hands to ServeConn.
@@ -137,6 +148,8 @@ func NewServer(cfg Config) (*Server, error) {
 		conns:            map[*liveConn]struct{}{},
 		hostKey:          cfg.HostKey,
 		hostCert:         cfg.HostCert,
+		sinkRecord:       cfg.SinkRecord,
+		onSinkRecord:     cfg.OnSinkRecord,
 	}
 	if s.now == nil {
 		s.now = time.Now
@@ -154,7 +167,11 @@ func NewServer(cfg Config) (*Server, error) {
 	if s.commands == nil {
 		s.commands = map[string]Handler{}
 	}
-	for name, h := range map[string]Handler{cmdTrustSync: s.cmdTrustSync, cmdRenewHostCert: s.cmdRenewHostCert} {
+	builtins := map[string]Handler{cmdTrustSync: s.cmdTrustSync, cmdRenewHostCert: s.cmdRenewHostCert}
+	if s.onSinkRecord != nil {
+		builtins[cmdSinkRecord] = s.cmdSinkRecord
+	}
+	for name, h := range builtins {
 		if _, ok := s.commands[name]; ok {
 			return nil, fmt.Errorf("sshsrv: %q is a built-in command", name)
 		}

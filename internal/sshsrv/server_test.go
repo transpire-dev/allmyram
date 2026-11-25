@@ -72,9 +72,10 @@ func (c *clock) Set(t time.Time) {
 
 // memStore records what the server saves.
 type memStore struct {
-	mu        sync.Mutex
-	revs      [][]byte // each saved set, marshalled
-	hostCerts []*ssh.Certificate
+	mu          sync.Mutex
+	revs        [][]byte // each saved set, marshalled
+	hostCerts   []*ssh.Certificate
+	sinkRecords []trust.SinkRecord
 }
 
 func (m *memStore) SaveRevocations(r *trust.Revocations) error {
@@ -89,6 +90,19 @@ func (m *memStore) SaveHostCert(c *ssh.Certificate) error {
 	defer m.mu.Unlock()
 	m.hostCerts = append(m.hostCerts, c)
 	return nil
+}
+
+func (m *memStore) SaveSinkRecord(r trust.SinkRecord) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.sinkRecords = append(m.sinkRecords, r)
+	return nil
+}
+
+func (m *memStore) savedSinkRecords() []trust.SinkRecord {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]trust.SinkRecord(nil), m.sinkRecords...)
 }
 
 func (m *memStore) saved() (revs [][]byte, hostCerts []*ssh.Certificate) {
@@ -141,9 +155,9 @@ func newRigWith(t *testing.T, adjust func(*Server)) *rig {
 	return newRigConfig(t, nil, adjust)
 }
 
-// newRigConfig is newRigWith, calling configure on the server's Config
+// newRigConfig is newRigWith, calling configure on the rig and the server's Config
 // before making it.
-func newRigConfig(t *testing.T, configure func(*Config), adjust func(*Server)) *rig {
+func newRigConfig(t *testing.T, configure func(*rig, *Config), adjust func(*Server)) *rig {
 	t.Helper()
 	now := time.Now()
 	r := &rig{
@@ -194,7 +208,7 @@ func newRigConfig(t *testing.T, configure func(*Config), adjust func(*Server)) *
 		Log:         slog.New(slog.NewTextHandler(r.log, nil)),
 	}
 	if configure != nil {
-		configure(&cfg)
+		configure(r, &cfg)
 	}
 	r.srv, err = NewServer(cfg)
 	if err != nil {
