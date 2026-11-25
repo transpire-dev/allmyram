@@ -271,6 +271,19 @@ Telemetry lands in `/var/lib/allmyram-sink/data` as hourly
 the directory passes 10 GiB (`--max-bytes`), and anything older than 30 days
 (`--retention`). Its log is `sudo journalctl -u allmyram-sink`.
 
+To read the telemetry, use the DuckDB CLI on the sink with `sink.sql` from
+this directory. It defines views over the files and reads them in place:
+
+```sh
+sudo duckdb -init sink.sql
+```
+
+Then, for example, `from runners;` shows each runner's last heartbeat,
+`from jobs(24);` the jobs that ended in the last 24 hours by outcome, and
+`from usage(24);` how much of the idle memory and CPU jobs used. The other
+views are `run_ends`, `job_output`, `runner_logs` and `metric_points`; the
+file's header lists more examples.
+
 The sink's host certificate lasts 30 days, like a runner's, and renews
 itself whenever the laptop connects with under 10 days left: on a runner
 join or removal, on `allmyram revoke` and `allmyram rotate-client-key`
