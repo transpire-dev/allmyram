@@ -96,6 +96,14 @@ type Config struct {
 	// skew.DefaultNTPServer (pool.ntp.org, from the NTP Pool project), "off"
 	// to never ask.
 	NTPServer string
+	// PadsRoot (pads_root) holds the scratch pads. It must be on the same
+	// filesystem as StagingRoot: a run's pads are moved, not copied, from
+	// staging into it. Empty: the runner refuses jobs that ask for pads.
+	PadsRoot string
+	// PadsFreeFloorBytes (pads_free_floor_bytes) is the free space pads
+	// must leave on their filesystem. Zero: the smaller of 10% of the
+	// filesystem and 40 GiB.
+	PadsFreeFloorBytes int64
 }
 
 const (
@@ -122,6 +130,8 @@ type configFile struct {
 	MaxWorkspaceBytes   int64  `json:"max_workspace_bytes"`
 	MaxWorkspaceEntries int    `json:"max_workspace_entries"`
 	NTPServer           string `json:"ntp_server"`
+	PadsRoot            string `json:"pads_root"`
+	PadsFreeFloorBytes  int64  `json:"pads_free_floor_bytes"`
 }
 
 // LoadConfig reads the runner's JSON config, fills in defaults and refuses
@@ -146,9 +156,13 @@ func LoadConfig(path string) (Config, error) {
 		TrustFile: f.TrustFile, HostKey: f.HostKey, NTPServer: f.NTPServer,
 		DefaultTimeLimit: defaultTimeLimit,
 		MaxPushBytes:     f.MaxPushBytes, MaxWorkspaceBytes: f.MaxWorkspaceBytes, MaxWorkspaceEntries: f.MaxWorkspaceEntries,
+		PadsRoot: f.PadsRoot, PadsFreeFloorBytes: f.PadsFreeFloorBytes,
 	}
 	if f.MaxPushBytes < 0 || f.MaxWorkspaceBytes < 0 || f.MaxWorkspaceEntries < 0 {
 		return Config{}, fmt.Errorf("%s: max_push_bytes, max_workspace_bytes and max_workspace_entries must be positive", path)
+	}
+	if f.PadsFreeFloorBytes < 0 {
+		return Config{}, fmt.Errorf("%s: pads_free_floor_bytes must not be negative", path)
 	}
 	cfg.applyLimitDefaults()
 	if f.DefaultTimeLimit != "" {

@@ -2,6 +2,7 @@ package runner
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 
 	"golang.org/x/sys/unix"
@@ -44,3 +45,35 @@ func syncfs(dir string) error {
 	}
 	return nil
 }
+
+// fsTypeName names the type of the filesystem holding dir, for the log.
+func fsTypeName(dir string) string {
+	var st unix.Statfs_t
+	if err := unix.Statfs(dir, &st); err != nil {
+		return "unknown"
+	}
+	switch uint32(st.Type) {
+	case unix.EXT4_SUPER_MAGIC:
+		return "ext4"
+	case unix.XFS_SUPER_MAGIC:
+		return "xfs"
+	case unix.BTRFS_SUPER_MAGIC:
+		return "btrfs"
+	case zfsSuperMagic:
+		return "zfs"
+	case unix.TMPFS_MAGIC:
+		return "tmpfs"
+	case unix.OVERLAYFS_SUPER_MAGIC:
+		return "overlayfs"
+	case unix.NFS_SUPER_MAGIC:
+		return "nfs"
+	case unix.FUSE_SUPER_MAGIC:
+		return "fuse"
+	case unix.V9FS_MAGIC:
+		return "9p"
+	}
+	return fmt.Sprintf("type 0x%x", uint32(st.Type))
+}
+
+// zfsSuperMagic is OpenZFS's statfs type, which x/sys/unix doesn't name.
+const zfsSuperMagic = 0x2fc12fc1
