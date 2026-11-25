@@ -79,6 +79,9 @@ type Runner struct {
 
 	// testHookStaging, if set, runs as a start begins staging the run.
 	testHookStaging func(runID string)
+	// testHookCreated, if set, runs once a start's sandbox is created,
+	// before the run is recorded Running.
+	testHookCreated func(runID string)
 }
 
 // runCtl is this process's handle on a run it owns, from Submit until the run
@@ -477,6 +480,9 @@ func (r *Runner) start(rec Record, ctl *runCtl) error {
 		r.stopAndWait(ctl, id, "", o)
 		return err
 	}
+	if r.testHookCreated != nil {
+		r.testHookCreated(id)
+	}
 	// Registered first, so the proxy's log names the run from the pod's first connection.
 	r.registerPod(resp.PodIP, id)
 	running, err := r.update(id, func(cur *Record) bool {
@@ -486,6 +492,11 @@ func (r *Runner) start(rec Record, ctl *runCtl) error {
 		cur.State, cur.PodIP = Running, resp.PodIP
 		return true
 	})
+	if err == nil && !running && ctl.cancelRequested() {
+		// Cancel recorded the run's end after the check above.
+		r.stopAndWait(ctl, id, resp.PodIP, outcomeCancelled)
+		return nil
+	}
 	if err != nil || !running {
 		r.log.Error("record running run", "run_id", id, "err", err, "recorded", running)
 		o, err := startFailed("could not record the run (details in the runner's log)")
@@ -894,6 +905,12 @@ func (r *Runner) Cancel(ctx context.Context, runID string) error {
 		return nil
 	}
 	ctl.requestCancel()
+	// Recorded here rather than left to the owner, so a client that asks
+	// right after Cancel answers sees Cancelled even if the wait below runs
+	// out first. The owner's own write of its outcome then changes nothing.
+	if err := r.recordEnd(runID, outcomeCancelled); err != nil {
+		r.log.Error("record run end", "run_id", runID, "err", err)
+	}
 	select {
 	case <-ctl.done:
 	case <-ctx.Done():
