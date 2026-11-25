@@ -113,7 +113,8 @@ type Config struct {
 	// how often the runner sends a heartbeat. Default 30s.
 	HeartbeatInterval time.Duration
 	// TelemetrySpillCap (telemetry_spill_cap, bytes) caps the telemetry
-	// spilled to disk while the sink is unreachable. Default 64 MiB.
+	// spilled to disk while the sink is unreachable. Default 64 MiB, least
+	// 2 MiB.
 	TelemetrySpillCap int64
 }
 
@@ -127,6 +128,9 @@ const (
 	defaultZFSCacheShare       = 0.5
 	defaultHeartbeatInterval   = 30 * time.Second
 	defaultTelemetrySpillCap   = 64 << 20
+	// minTelemetrySpillCap is the least spill cap the shipper accepts: twice
+	// its 1 MiB RAM buffer.
+	minTelemetrySpillCap = 2 << 20
 )
 
 // configFile is Config's JSON form.
@@ -256,6 +260,9 @@ func (f configFile) applyTelemetry(cfg *Config) error {
 	cfg.TelemetrySpillCap = f.TelemetrySpillCap
 	if cfg.TelemetrySpillCap == 0 {
 		cfg.TelemetrySpillCap = defaultTelemetrySpillCap
+	}
+	if cfg.TelemetrySpillCap < minTelemetrySpillCap {
+		return fmt.Errorf("telemetry_spill_cap must be at least %d (2 MiB): each of the two spill files holds half of it, and must fit the 1 MiB RAM buffer", minTelemetrySpillCap)
 	}
 	return nil
 }

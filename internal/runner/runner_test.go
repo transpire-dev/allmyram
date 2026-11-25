@@ -1320,10 +1320,10 @@ func TestLoadConfig(t *testing.T) {
 		t.Errorf("overrides: %+v %v", cfg, err)
 	}
 	cfg, err = LoadConfig(write(full + `,"owner_reserve":0,"zfs_cache_share":0,"jobs_cgroup":"/sys/fs/cgroup/allmyram.slice",
-		"warden_cgroup":"/sys/fs/cgroup/system.slice/allmyram-warden.service","heartbeat_interval":"10s","telemetry_spill_cap":1000}`))
+		"warden_cgroup":"/sys/fs/cgroup/system.slice/allmyram-warden.service","heartbeat_interval":"10s","telemetry_spill_cap":2097152}`))
 	if err != nil || cfg.OwnerReserve != 0 || cfg.ZFSCacheShare != 0 || cfg.JobsCgroup != "/sys/fs/cgroup/allmyram.slice" ||
 		cfg.WardenCgroup != "/sys/fs/cgroup/system.slice/allmyram-warden.service" ||
-		cfg.HeartbeatInterval != 10*time.Second || cfg.TelemetrySpillCap != 1000 {
+		cfg.HeartbeatInterval != 10*time.Second || cfg.TelemetrySpillCap != 2<<20 {
 		t.Errorf("telemetry overrides: %+v %v", cfg, err)
 	}
 	for name, body := range map[string]string{
@@ -1342,10 +1342,15 @@ func TestLoadConfig(t *testing.T) {
 		"bad heartbeat interval":  full + `,"heartbeat_interval":"often"}`,
 		"zero heartbeat interval": full + `,"heartbeat_interval":"0s"}`,
 		"negative spill cap":      full + `,"telemetry_spill_cap":-1}`,
+		"spill cap under 2 MiB":   full + `,"telemetry_spill_cap":2097151}`,
 	} {
 		if _, err := LoadConfig(write(body)); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+	_, err = LoadConfig(write(full + `,"telemetry_spill_cap":1000}`))
+	if err == nil || !strings.Contains(err.Error(), "telemetry_spill_cap must be at least 2097152") {
+		t.Errorf("a 1000-byte spill cap: %v, want an error giving the least it may be", err)
 	}
 }
 

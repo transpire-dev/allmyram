@@ -72,10 +72,7 @@ func serveRunner(ctx context.Context, configPath string, proxyLog io.Writer) err
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	tel, err := startTelemetry(ctx, cfg, r, sinkRecord, buildVersion())
-	if err != nil {
-		return fmt.Errorf("telemetry: %w", err)
-	}
+	tel := startTelemetry(ctx, cfg, r, sinkRecord, buildVersion())
 	defer func() { cancel(); tel.Wait() }()
 	// The runner's own lines also go to the sink. The default logger is
 	// left alone: install.sh reads the egress self-check verdict from the
