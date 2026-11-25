@@ -58,7 +58,8 @@ func TestParseRunnersRefusals(t *testing.T) {
 	for _, tc := range []struct{ name, json, want string }{
 		{"bad address", `[{"name":"a","address":"not-an-address"}]`, `runner "a": address`},
 		{"empty name", `[{"name":"","address":"` + addr + `"}]`, "has no name"},
-		{"duplicate name", `[{"name":"a","address":"` + addr + `"},{"name":"a","address":"` + addr + `"}]`, `"a" is listed twice`},
+		{"duplicate name", `[{"name":"a","address":"` + addr + `"},{"name":"a","address":"` + testAddr(t) + `"}]`, `"a" is listed twice`},
+		{"duplicate address", `[{"name":"a","address":"` + addr + `"},{"name":"b","address":"` + addr + `"}]`, `runners "a" and "b" have the same address`},
 		{"unknown field", `[{"name":"a","address":"` + addr + `","port":1}]`, "unknown field"},
 		{"not a list", `{"name":"a"}`, "cannot unmarshal"},
 		{"trailing data", `[] []`, "after the list"},
@@ -128,6 +129,27 @@ func (r *fakeRunner) send() error {
 	return r.exporter.Send(ctx, "metrics", nil)
 }
 
+// waitDisconnected waits until r's exporter has no sink connection. The
+// sink closed it, but r's HTTP/2 client may first fail a request as a reset
+// stream (a *RetryError) before it notices the connection is gone, so r
+// keeps sending until Send says it is not connected.
+func (r *fakeRunner) waitDisconnected(t *testing.T) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		err := r.send()
+		if errors.Is(err, otlplink.ErrNotConnected) {
+			return
+		}
+		if _, retry := errors.AsType[*otlplink.RetryError](err); !retry {
+			t.Fatalf("a batch after the sink dropped the runner: %v, want ErrNotConnected or a *RetryError", err)
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("still connected 5s after the sink dropped the runner: %v", err)
+		}
+	}
+}
+
 // handled records which runners' batches the sink stored.
 type handled struct {
 	mu      sync.Mutex
@@ -179,9 +201,7 @@ func TestPoolSetStartsAndStops(t *testing.T) {
 	}
 
 	pool.Set(ctx, []RunnerEntry{{Name: "alpha", Address: a.ln.Addr().String()}})
-	if err := b.send(); !errors.Is(err, otlplink.ErrNotConnected) {
-		t.Errorf("beta's batch after it left the list: %v, want ErrNotConnected", err)
-	}
+	b.waitDisconnected(t)
 	if err := a.send(); err != nil {
 		t.Errorf("alpha's batch after beta left: %v", err)
 	}

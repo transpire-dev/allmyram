@@ -1,9 +1,7 @@
 package main
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -93,18 +91,12 @@ func loadSinkState(stateDir string) (sinkState, error) {
 	if err != nil {
 		return sinkState{}, err
 	}
-	var tf runner.TrustFile
-	dec := json.NewDecoder(bytes.NewReader(b))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&tf); err != nil {
-		return sinkState{}, fmt.Errorf("%s: %w", trustPath, err)
-	}
-	if err := tf.ValidateSink(); err != nil {
-		return sinkState{}, fmt.Errorf("%s: %w", trustPath, err)
-	}
 	var st sinkState
-	// ValidateSink has checked the owner key parses.
-	st.owner, _, _, _, _ = ssh.ParseAuthorizedKey([]byte(tf.OwnerPublicKey))
+	tf, owner, err := parseMemberTrust(b, trust.RoleSink)
+	if err != nil {
+		return sinkState{}, fmt.Errorf("%s: %w", trustPath, err)
+	}
+	st.owner = owner
 	if st.allowed, err = parseNodeKeys(tf.Allowed); err != nil {
 		return sinkState{}, err
 	}

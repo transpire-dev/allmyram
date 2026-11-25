@@ -39,6 +39,8 @@ func ParseRunners(b []byte) ([]RunnerEntry, error) {
 		return nil, errors.New("runner list: unexpected data after the list")
 	}
 	seen := make(map[string]bool, len(rs))
+	// atAddress maps each address to the runner listed there.
+	atAddress := make(map[string]string, len(rs))
 	for i, r := range rs {
 		if r.Name == "" {
 			return nil, fmt.Errorf("runner list: entry %d has no name", i)
@@ -50,6 +52,10 @@ func ParseRunners(b []byte) ([]RunnerEntry, error) {
 		if _, err := tailcat.ParseAddr(tailcat.Addr(r.Address)); err != nil {
 			return nil, fmt.Errorf("runner list: runner %q: address: %w", r.Name, err)
 		}
+		if other, ok := atAddress[r.Address]; ok {
+			return nil, fmt.Errorf("runner list: runners %q and %q have the same address", other, r.Name)
+		}
+		atAddress[r.Address] = r.Name
 	}
 	return rs, nil
 }
@@ -107,8 +113,12 @@ type pooledCollector struct {
 // Set makes the pool collect from exactly the runners in rs. A runner that
 // stays at the same address keeps its connection; a runner gone from rs, or
 // moved to another address, has its collector stopped and its connection
-// closed before Set returns. New collectors run until ctx is done or a
-// later Set stops them.
+// closed before Set returns. A batch from it that was already being stored
+// is not waited for, so it may still land after Set returns.
+//
+// New collectors run until ctx is done or a later Set stops them, and a
+// collector Set keeps goes on running under the ctx it started with, so
+// callers pass the same long-lived ctx (the sink's own) to every Set.
 func (p *Pool) Set(ctx context.Context, rs []RunnerEntry) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
