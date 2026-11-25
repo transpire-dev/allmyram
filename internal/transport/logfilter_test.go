@@ -3,7 +3,6 @@ package transport
 import (
 	"bytes"
 	"context"
-	"net"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -99,10 +98,10 @@ func TestFilterTailcatLog(t *testing.T) {
 func TestListenAndDialRefuseDebugAddr(t *testing.T) {
 	t.Setenv("TS_DEBUG_ADDR", "1")
 	dir := t.TempDir()
-	if _, err := Listen(context.Background(), filepath.Join(dir, "k"), someone(), func(net.Conn) {}); err == nil || !strings.Contains(err.Error(), "TS_DEBUG_ADDR") {
+	if _, err := Listen(context.Background(), filepath.Join(dir, "k"), someone(), nil); err == nil || !strings.Contains(err.Error(), "TS_DEBUG_ADDR") {
 		t.Errorf("Listen err = %v", err)
 	}
-	if _, err := Dial(context.Background(), "tcomFwWC", filepath.Join(dir, "c"), nil); err == nil || !strings.Contains(err.Error(), "TS_DEBUG_ADDR") {
+	if _, err := DialPort(context.Background(), "tcomFwWC", SSHPort, filepath.Join(dir, "c"), nil); err == nil || !strings.Contains(err.Error(), "TS_DEBUG_ADDR") {
 		t.Errorf("Dial err = %v", err)
 	}
 }
