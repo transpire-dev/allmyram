@@ -67,7 +67,14 @@ direct("direct TCP 10.78.0.1:53 (VM resolver via the bridge)", "10.78.0.1", 53)
 """
 
 
+# A directory in the VM put ahead on PATH (--tools-dir), for an image
+# without crictl.
+TOOLS_DIR = ""
+
+
 def vm(instance: str, script: str) -> subprocess.CompletedProcess:
+    if TOOLS_DIR:
+        script = f'export PATH="{TOOLS_DIR}:$PATH"\n' + script
     return subprocess.run(["limactl", "shell", instance, "sudo", "bash", "-c", script],
                           capture_output=True, text=True)
 
@@ -78,7 +85,11 @@ def main() -> None:
     ap.add_argument("--share-mac", required=True)
     ap.add_argument("--host-addrs", nargs="+", required=True, help="the Mac's own LAN and tailnet addresses")
     ap.add_argument("--image", action="store_true", help="the VM is spike/vmimage's image: set nothing up")
+    ap.add_argument("--tools-dir", default="",
+                    help="a VM directory holding crictl, for an image without it (experiment 23: the share's tools/)")
     args = ap.parse_args()
+    global TOOLS_DIR
+    TOOLS_DIR = args.tools_dir
 
     share = pathlib.Path(args.share_mac)
     if args.image:

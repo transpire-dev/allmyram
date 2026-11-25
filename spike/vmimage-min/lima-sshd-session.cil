@@ -1,0 +1,10 @@
+; Lima 2.3.0's SELinux module, as its boot script
+; boot.Linux/01-selinux-sshd-session.sh writes it, installed in the image
+; for experiment 23. On a fresh instance that script installs it with
+; `semodule -i`, which rebuilds the whole policy, ~4 s at every first boot.
+; With the rule already in the policy the script finds the access allowed
+; and does nothing.
+(allow sshd_session_t var_run_t (sock_file (write)))
+(allow sshd_session_t unconfined_service_t (unix_stream_socket (connectto)))
+(optional lima_sshd_session_container
+	(allow sshd_session_t container_runtime_t (unix_stream_socket (connectto))))

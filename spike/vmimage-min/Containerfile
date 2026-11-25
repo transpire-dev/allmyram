@@ -66,6 +66,22 @@ RUN systemctl enable systemd-networkd
 # org.opencontainers.image.created or .version label.
 RUN systemctl disable bootloader-update.service
 
+# Nothing waits for the network to be online (cloud-init reads Lima's cidata
+# disk, the warden needs only the bridge), and waiting cost 1.7 s per boot.
+RUN systemctl disable systemd-networkd-wait-online.service
+
+# Lima's SELinux module, so its boot script doesn't rebuild the policy at
+# every fresh instance (see the file).
+COPY lima-sshd-session.cil /tmp/lima-sshd-session.cil
+RUN semodule -i /tmp/lima-sshd-session.cil && rm /tmp/lima-sshd-session.cil
+
+# A small initramfs for this VM only (see the file), regenerated in place of
+# the kernel's generic one.
+COPY dracut-lima.conf /usr/lib/dracut/dracut.conf.d/90-allmyram-lima.conf
+RUN kver=$(cd /usr/lib/modules && echo *) && \
+    dracut --force /usr/lib/modules/$kver/initramfs.img $kver && \
+    ls -l /usr/lib/modules/$kver/initramfs.img
+
 # Users with fixed ids, so warden.json and containerd's config can name them
 # at build time.
 COPY sysusers.conf /usr/lib/sysusers.d/allmyram.conf
