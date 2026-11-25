@@ -79,6 +79,31 @@ no jobs until it passes. The evidence is in the
 </figcaption>
 </figure>
 
+## Scratch pads
+
+A scratch pad is a named cache directory that a runner keeps between jobs: a
+Rust `target/`, uv's package cache, Go's module cache. A job names the pads it
+wants, and where each appears in its main container, with `--pad NAME:PATH`
+and `--global-pad NAME:PATH`. A repo pad (the default) belongs to one repo, and
+keeps its latest version per branch, so a branch starts from its own last
+build. A global pad is shared by every repo on that runner, for caches that
+are the same across projects. Options after the path are `ro`, `fresh` (start
+empty) and `max=SIZE` (a soft maximum).
+
+Each job gets its own clone of the pad's latest version, so any number of jobs
+can use a pad at once and none sees another's changes. When the job ends, the
+runner publishes it as the pad's new latest version,
+except for a cancelled run, a run that failed to start, or one cut off by a
+runner restart. With two global-pad jobs finishing in turn, the later one
+wins. A pad that can't be prepared fails the run to start, with the reason,
+and never runs the job cold.
+
+Cloning is cheap only on a copy-on-write filesystem: ZFS, btrfs or XFS with
+reflinks. Elsewhere the runner copies each pad in full and warns. A runner
+keeps pads while the free space on their filesystem stays above a floor
+(`pads_free_floor_bytes` in `runner.json`) and deletes old versions to stay
+there.
+
 ## How a run ends
 
 Every run ends in a state that says what happened. A vanished runner or a

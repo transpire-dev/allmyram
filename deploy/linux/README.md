@@ -30,7 +30,7 @@ gVisor (`runsc`).
 | `/etc/allmyram/trust.json` | root:allmyram-runner, 0640 | the owner's public key, the client node keys allowed to connect and the tailnet peer for the egress self-check; written only by `allmyram install-step`, from a join the owner approved |
 | `/etc/allmyram/warden.json` | root, 0644 | warden config, including the owner's registry allowlist |
 | `/etc/allmyram/runner.json`, `runner-host-key` | root:allmyram-runner, 0640 | runner config and SSH host key |
-| `/var/lib/allmyram/runner/{state,repos}` | allmyram-runner, 0700 | run records, markers for egress probes in flight, tailcat identity, pushed repos, and the two things only the owner key can sign: `host-cert.pub` and `revocations` |
+| `/var/lib/allmyram/runner/{state,repos,pads}` | allmyram-runner, 0700 | run records, markers for egress probes in flight, tailcat identity, pushed repos, and the two things only the owner key can sign: `host-cert.pub` and `revocations`; `pads` holds the scratch pads, the versions of each named cache a job asked for |
 | `/var/lib/allmyram/staging` | allmyram-runner:allmyram-stage, 2770 | the runner prepares each run's workspace here |
 | `/var/lib/allmyram/warden/workspaces` | allmyram-warden, 0711 | a running job's workspace (moved here by rename from staging) |
 | `/var/lib/allmyram/warden/logs` | allmyram-warden, 0711 (ACL: runner x, default runner and warden rX) | CRI logs; containerd writes them as root, the default ACL keeps them readable by the warden and the runner, who reach them by path |
@@ -41,15 +41,25 @@ between them with rename(2), which fails across mounts. That is why the
 warden unit's `ReadWritePaths=` names `/var/lib/allmyram` whole (each entry
 becomes its own bind mount); file modes keep the warden out of `runner/`.
 
+The runner unit names `/var/lib/allmyram` whole too, for the same reason:
+publishing a pad renames a clone from `staging` into `runner/pads`. File
+modes still keep the runner out of everything it doesn't own.
+
+Scratch pads are copy-on-write clones only where `/var/lib/allmyram` is on
+ZFS, btrfs or XFS (with reflinks). On any other filesystem, ext4 included,
+the runner copies pads byte for byte and logs a warning; jobs still run, more
+slowly and with each pad's full size on disk. To put the directory on ZFS, run
+`move-to-zfs.sh` (see its header; it needs the units stopped, and does that
+itself).
+
 A job runs as `allmyram-runner`, so it owns its `/workspace` and can chmod or
 chgrp it, taking away the group write the warden needs to move it back to
 staging. When that makes a Stop fail, the runner, as the directory's owner,
 puts its mode and group back and asks again; the warden never changes a
 path a job controls. Staging and the workspaces belong to the group
 `allmyram-stage`, which only the runner and the warden are in (each unit's
-`SupplementaryGroups=`), and the runner unit has `warden/workspaces` in its
-`ReadWritePaths=`; file modes still keep it from changing anything there it
-doesn't own. The runner is never in `allmyram-warden`, containerd's socket
+`SupplementaryGroups=`), and the runner unit's `ReadWritePaths=` covers `/var/lib/allmyram`; file
+modes still keep it from changing anything there it doesn't own. The runner is never in `allmyram-warden`, containerd's socket
 group, and `install.sh` fails if it finds it there.
 
 Stopping the runner stops its jobs and records them `RunnerRestarted`; the
