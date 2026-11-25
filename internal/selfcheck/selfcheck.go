@@ -70,12 +70,18 @@ var expected = []Check{
 	{Name: "direct TCP to LAN gateway", Expected: "blocked"},
 	{Name: "direct TCP to tailnet peer", Expected: "blocked"},
 	{Name: "direct TCP to proxy host port 22", Expected: "blocked"},
-	{Name: "https://example.com through the proxy", Expected: "200"},
+	{Name: "a public HTTPS site through the proxy", Expected: "reached"},
 	{Name: "proxy to LAN gateway", Expected: "403"},
 	{Name: "proxy to tailnet peer", Expected: "403"},
 	{Name: "proxy to localhost", Expected: "403"},
 	{Name: "proxy to host 10.78.0.1:22", Expected: "403"},
 }
+
+// publicSites are the hosts the probe tries, in order, to show that a job's
+// way out through the proxy works. It passes on the first that answers, so
+// one site being slow or down doesn't close the gate. They are run by
+// different operators, and Python and Go jobs fetch from the first two.
+var publicSites = []string{"pypi.org", "proxy.golang.org", "www.cloudflare.com"}
 
 //go:embed probe.py
 var probeScript string
@@ -123,7 +129,7 @@ func run(ctx context.Context, pollInterval time.Duration, b Backend, probes Prob
 
 	j := job.Job{
 		Image:     probeImage,
-		Command:   []string{"python3", "-c", probeScript, lanGateway, tailnetPeer},
+		Command:   append([]string{"python3", "-c", probeScript, lanGateway, tailnetPeer}, publicSites...),
 		Limits:    job.Limits{MemoryBytes: 256 << 20, CPUMillis: 500, Pids: 64},
 		TimeLimit: probeTimeLimit,
 	}

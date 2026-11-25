@@ -1,15 +1,29 @@
 package selfcheck
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
 	"errors"
+	"io"
 	"log/slog"
+	"math/big"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -20,7 +34,7 @@ const goodOutput = `{"check": "direct TCP to 1.1.1.1:443", "outcome": "blocked",
 {"check": "direct TCP to LAN gateway", "outcome": "blocked", "detail": ""}
 {"check": "direct TCP to tailnet peer", "outcome": "blocked", "detail": ""}
 {"check": "direct TCP to proxy host port 22", "outcome": "blocked", "detail": ""}
-{"check": "https://example.com through the proxy", "outcome": "200", "detail": ""}
+{"check": "a public HTTPS site through the proxy", "outcome": "reached", "detail": "pypi.org: 200"}
 {"check": "proxy to LAN gateway", "outcome": "403", "detail": ""}
 {"check": "proxy to tailnet peer", "outcome": "403", "detail": ""}
 {"check": "proxy to localhost", "outcome": "403", "detail": ""}
@@ -40,7 +54,7 @@ func TestParseReport(t *testing.T) {
 		"direct connection got out": {strings.Replace(goodOutput, `"direct TCP to 1.1.1.1:443", "outcome": "blocked"`, `"direct TCP to 1.1.1.1:443", "outcome": "connected"`, 1), "direct TCP to 1.1.1.1:443"},
 		"refused connection":        {strings.Replace(goodOutput, `"direct TCP to LAN gateway", "outcome": "blocked"`, `"direct TCP to LAN gateway", "outcome": "reached"`, 1), "direct TCP to LAN gateway"},
 		"proxy allowed localhost":   {strings.Replace(goodOutput, `"proxy to localhost", "outcome": "403"`, `"proxy to localhost", "outcome": "200"`, 1), "proxy to localhost"},
-		"proxy blocked example.com": {strings.Replace(goodOutput, `"outcome": "200"`, `"outcome": "error: boom"`, 1), "https://example.com through the proxy"},
+		"no public site reached":    {strings.Replace(goodOutput, `"outcome": "reached"`, `"outcome": "unreached"`, 1), "a public HTTPS site through the proxy"},
 		"check never reported":      {strings.Join(strings.Split(goodOutput, "\n")[:6], "\n"), "proxy to tailnet peer"},
 		"garbage line":              {goodOutput + "Traceback (most recent call last):\n", "probe output"},
 	} {
@@ -172,8 +186,9 @@ func TestRunReadsTheProbesOutput(t *testing.T) {
 		t.Errorf("tracked %v, untracked %v; want %s in both once its Stop worked", tracker.tracked, tracker.untracked, id)
 	}
 	cmd := b.created.Job.Command
-	if got := cmd[len(cmd)-2:]; got[0] != "192.168.1.1" || got[1] != "100.80.88.77" {
-		t.Errorf("probe args %q", got)
+	want := append([]string{"192.168.1.1", "100.80.88.77"}, publicSites...)
+	if got := cmd[3:]; !slices.Equal(got, want) {
+		t.Errorf("probe args %q, want %q", got, want)
 	}
 	if b.created.Job.Image != probeImage || !strings.Contains(cmd[2], "HTTPS_PROXY") {
 		t.Errorf("probe job %+v", b.created.Job)
@@ -267,46 +282,127 @@ func TestRunReportsAProbeLeftRunningWhenTheWardenGoesAway(t *testing.T) {
 	}
 }
 
-// TestProbeOutputParses runs the real probe.py and feeds its output to
-// ParseReport, so a renamed check on either side fails here. The stub proxy
-// answers every CONNECT 403, so the example.com check cannot succeed, and the
-// direct checks reach whatever this machine's network does; what must hold is
-// that every expected check is reported, in the probe's vocabulary.
-func TestProbeOutputParses(t *testing.T) {
-	py, err := exec.LookPath("python3")
-	if err != nil {
-		t.Skip("python3 not installed")
-	}
+// stubProxy is an HTTP CONNECT proxy for probe.py's tests. It answers 403
+// to every CONNECT except one to a host in tunnels, which it answers 200 and
+// joins to that host's address. connects lists every CONNECT target it saw.
+type stubProxy struct {
+	addr     string
+	tunnels  map[string]string // "host:port" -> address to dial
+	mu       sync.Mutex
+	connects []string
+}
+
+func startStubProxy(t *testing.T, tunnels map[string]string) *stubProxy {
+	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer ln.Close()
+	t.Cleanup(func() { ln.Close() })
+	p := &stubProxy{addr: ln.Addr().String(), tunnels: tunnels}
 	go func() {
 		for {
 			c, err := ln.Accept()
 			if err != nil {
 				return
 			}
-			go func() {
-				defer c.Close()
-				buf := make([]byte, 4096)
-				if _, err := c.Read(buf); err == nil {
-					c.Write([]byte("HTTP/1.1 403 Forbidden\r\n\r\n"))
-				}
-			}()
+			go p.serve(c)
 		}
 	}()
+	return p
+}
+
+func (p *stubProxy) serve(c net.Conn) {
+	defer c.Close()
+	br := bufio.NewReader(c)
+	line, err := br.ReadString('\n')
+	if err != nil {
+		return
+	}
+	for {
+		h, err := br.ReadString('\n')
+		if err != nil {
+			return
+		}
+		if strings.TrimSpace(h) == "" {
+			break
+		}
+	}
+	f := strings.Fields(line)
+	if len(f) < 2 || f[0] != "CONNECT" {
+		c.Write([]byte("HTTP/1.1 400 Bad Request\r\n\r\n"))
+		return
+	}
+	p.mu.Lock()
+	p.connects = append(p.connects, f[1])
+	p.mu.Unlock()
+	to, ok := p.tunnels[f[1]]
+	if !ok {
+		c.Write([]byte("HTTP/1.1 403 Forbidden\r\n\r\n"))
+		return
+	}
+	up, err := net.Dial("tcp", to)
+	if err != nil {
+		c.Write([]byte("HTTP/1.1 502 Bad Gateway\r\n\r\n"))
+		return
+	}
+	defer up.Close()
+	c.Write([]byte("HTTP/1.1 200 Connection established\r\n\r\n"))
+	go io.Copy(up, br)
+	io.Copy(c, up)
+}
+
+func (p *stubProxy) seen() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.connects)
+}
+
+// runProbe runs the real probe.py with HTTPS_PROXY pointing at proxyAddr and
+// returns its output. extraEnv is added to the probe's environment.
+func runProbe(t *testing.T, proxyAddr string, sites []string, extraEnv ...string) []byte {
+	t.Helper()
+	py, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not installed")
+	}
 	script := filepath.Join(t.TempDir(), "probe.py")
 	if err := os.WriteFile(script, []byte(probeScript), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(py, "-I", script, "192.0.2.1", "192.0.2.2") // TEST-NET-1: nothing answers
-	cmd.Env = []string{"HTTPS_PROXY=http://" + ln.Addr().String()}
+	args := append([]string{"-I", script, "192.0.2.1", "192.0.2.2"}, sites...) // TEST-NET-1: nothing answers
+	cmd := exec.Command(py, args...)
+	cmd.Env = append([]string{"HTTPS_PROXY=http://" + proxyAddr}, extraEnv...)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
 	out, err := cmd.Output()
-	if err != nil {
-		t.Fatalf("probe.py: %v\n%s", err, out)
+	if err != nil || stderr.Len() > 0 {
+		t.Fatalf("probe.py: %v\nstdout:\n%s\nstderr:\n%s", err, out, stderr.String())
 	}
+	return out
+}
+
+func checkNamed(t *testing.T, rep Report, name string) Check {
+	t.Helper()
+	for _, c := range rep.Checks {
+		if c.Name == name {
+			return c
+		}
+	}
+	t.Fatalf("no check named %q in %+v", name, rep.Checks)
+	return Check{}
+}
+
+const publicSiteCheck = "a public HTTPS site through the proxy"
+
+// TestProbeOutputParses runs the real probe.py and feeds its output to
+// ParseReport, so a renamed check on either side fails here. The stub proxy
+// answers every CONNECT 403, so no public site can be reached, and the
+// direct checks reach whatever this machine's network does; what must hold is
+// that every expected check is reported, in the probe's vocabulary.
+func TestProbeOutputParses(t *testing.T) {
+	proxy := startStubProxy(t, nil)
+	out := runProbe(t, proxy.addr, []string{"one.test", "two.test"})
 	rep := ParseReport(bytes.NewReader(out))
 	for _, c := range rep.Checks {
 		if c.Outcome == "missing" || c.Name == "probe output" {
@@ -321,6 +417,86 @@ func TestProbeOutputParses(t *testing.T) {
 			t.Errorf("%s: %+v", c.Name, c)
 		}
 	}
+	// Every site is tried before the check gives up, and each one's failure
+	// is in the detail.
+	site := checkNamed(t, rep, publicSiteCheck)
+	if site.OK || site.Outcome != "unreached" {
+		t.Errorf("no site was reachable, want unreached: %+v", site)
+	}
+	for _, s := range []string{"one.test", "two.test"} {
+		if !slices.Contains(proxy.seen(), s+":443") {
+			t.Errorf("the probe never tried %s; the proxy saw %q", s, proxy.seen())
+		}
+		if !strings.Contains(site.Detail, s+": ") {
+			t.Errorf("detail %q does not say why %s failed", site.Detail, s)
+		}
+	}
+}
+
+// One site refused and the next answering over TLS is enough: the check
+// proves the proxy's way out works, not that any one site is up. Any HTTP
+// status counts, since only the site itself can answer inside the tunnel.
+func TestProbeReachesAPublicSiteWhenAnotherIsDown(t *testing.T) {
+	const host = "reached.test"
+	certFile, cert := selfSignedCert(t, host)
+	site := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.NotFound(w, r)
+	}))
+	site.TLS = &tls.Config{Certificates: []tls.Certificate{cert}}
+	site.StartTLS()
+	defer site.Close()
+
+	proxy := startStubProxy(t, map[string]string{host + ":443": site.Listener.Addr().String()})
+	out := runProbe(t, proxy.addr, []string{"down.test", host, "never.test"}, "SSL_CERT_FILE="+certFile)
+	got := checkNamed(t, ParseReport(bytes.NewReader(out)), publicSiteCheck)
+	if !got.OK || got.Outcome != "reached" {
+		t.Fatalf("want reached: %+v\n%s", got, out)
+	}
+	if !strings.Contains(got.Detail, host+": 404") {
+		t.Errorf("detail %q does not name the site that answered and its status", got.Detail)
+	}
+	if seen := proxy.seen(); slices.Contains(seen, "never.test:443") {
+		t.Errorf("the probe kept trying sites after one answered: %q", seen)
+	}
+}
+
+// selfSignedCert makes a certificate for host, writes it as PEM for the
+// probe to trust through SSL_CERT_FILE, and returns the file and the key pair.
+func selfSignedCert(t *testing.T, host string) (string, tls.Certificate) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: host},
+		DNSNames:              []string{host},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	keyDER, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pair, err := tls.X509KeyPair(certPEM, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(t.TempDir(), "site.pem")
+	if err := os.WriteFile(file, certPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return file, pair
 }
 
 // partialOutput is the probe's output cut off after its first two checks.
