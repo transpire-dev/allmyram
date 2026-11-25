@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -33,12 +34,15 @@ import (
 //
 //	versions/<id>/       a published version; ids sort by age
 //	versions/<id>.over   present when that version was over its soft max
+//	versions/<id>.bytes  that version's apparent size, in decimal
 //	pointers/<key>       the version id a branch (or the global pad) uses
 //	tmp/                 pointer writes and versions being deleted
 //
-// A version is deleted by first removing every pointer naming it and
-// moving it into tmp/, both under mu, and then removing it from tmp/
-// without the lock; a crash part way leaves only what sweepUnfinished
+// A version appears in versions/ only under mu, in the same step as the
+// pointer naming it, so clean-up never sees a version still being
+// published. A version is deleted by first removing every pointer naming
+// it and moving it into tmp/, both under mu, and then removing it from
+// tmp/ without the lock; a crash part way leaves only what sweepUnfinished
 // removes.
 type padStore struct {
 	root      string
@@ -231,25 +235,31 @@ func isVersionDir(dir, id string) bool {
 }
 
 // pickSourceLocked returns the version dir a clone of ref starts from, or
-// "" for an empty one: the pointer for ref's branch (or the global pad's),
-// else, for a repo pad, the version of the most recently written
-// named-branch pointer. Pointers naming missing versions are skipped. The
-// caller holds mu.
+// "" for an empty one. A global pad uses its pointer. A named branch uses
+// its own pointer, else the version of the repo's most recently written
+// named-branch pointer; the detached slot never seeds a named branch. A
+// detached HEAD uses the most recently written of all the repo's
+// pointers, its own slot included. Pointers naming missing versions are
+// skipped. The caller holds mu.
 func pickSourceLocked(dir string, ref padRef) (string, error) {
 	ptrs, err := readPointers(dir)
 	if err != nil {
 		return "", err
 	}
 	own := pointerName(ref)
+	detached := ref.Scope == job.PadRepo && ref.Branch == ""
 	var best *padPointer
 	for i, ptr := range ptrs {
 		if !isVersionDir(dir, ptr.version) {
 			continue
 		}
-		if ptr.name == own {
+		if ptr.name == own && !detached {
 			return filepath.Join(dir, "versions", ptr.version), nil
 		}
-		if ref.Scope != job.PadRepo || !strings.HasPrefix(ptr.name, "branch-") {
+		if ref.Scope != job.PadRepo {
+			continue
+		}
+		if !strings.HasPrefix(ptr.name, "branch-") && !(detached && ptr.name == "detached") {
 			continue
 		}
 		// Ties on mtime go to the newer version id.
@@ -354,7 +364,7 @@ func retireLocked(version string) (string, error) {
 			return "", err
 		}
 	}
-	if err := os.Remove(version + ".over"); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if err := removeMarkers(version); err != nil {
 		return "", err
 	}
 	if err := os.MkdirAll(filepath.Join(dir, "tmp"), 0o700); err != nil {
@@ -365,6 +375,19 @@ func retireLocked(version string) (string, error) {
 		return "", err
 	}
 	return retired, nil
+}
+
+// versionMarkers are the files beside a version dir that describe it.
+var versionMarkers = []string{".over", ".bytes"}
+
+// removeMarkers removes the marker files beside version.
+func removeMarkers(version string) error {
+	for _, m := range versionMarkers {
+		if err := os.Remove(version + m); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
 }
 
 // removeRetired deletes a tree retireLocked moved aside; "" is a no-op.
@@ -433,21 +456,31 @@ func (p *padStore) publish(ref padRef, clone string, softMax int64) (version str
 		return "", 0, err
 	}
 	version = filepath.Join(dir, "versions", id)
-	if err := os.Rename(clone, version); err != nil {
-		return "", 0, err
+	// The markers go first: without their version dir, clean-up ignores
+	// them (and sweepUnfinished removes them after a crash).
+	err = os.WriteFile(version+".bytes", []byte(strconv.FormatInt(bytes, 10)+"\n"), 0o600)
+	if err == nil && softMax > 0 && bytes > softMax {
+		err = os.WriteFile(version+".over", nil, 0o600)
 	}
-	now := time.Now()
-	if err := os.Chtimes(version, now, now); err != nil {
-		return "", 0, err
+	if err == nil {
+		now := time.Now()
+		err = os.Chtimes(clone, now, now)
 	}
-	if softMax > 0 && bytes > softMax {
-		if err := os.WriteFile(version+".over", nil, 0o600); err != nil {
-			return "", 0, err
-		}
+	if err != nil {
+		removeMarkers(version)
+		return "", 0, err
 	}
 
 	name := pointerName(ref)
 	p.mu.Lock()
+	// The rename happens under mu with the pointer switch, so another
+	// publish's enforceFloor can't see (and delete) the new version
+	// before its pointer exists.
+	if err := os.Rename(clone, version); err != nil {
+		p.mu.Unlock()
+		removeMarkers(version)
+		return "", 0, err
+	}
 	var replaced string
 	// If the pointers can't be read, the replaced version is left for
 	// sweepUnfinished or enforceFloor.
@@ -587,6 +620,7 @@ type padVersion struct {
 	path  string
 	mtime time.Time // when it was last cloned from or published
 	over  bool      // over its pad's soft max
+	bytes uint64    // apparent size recorded at publish; 0 if unknown
 }
 
 // listVersions returns every published version in the store.
@@ -617,78 +651,91 @@ func (p *padStore) listVersions() ([]padVersion, error) {
 			}
 			path := filepath.Join(dir, "versions", e.Name())
 			_, err = os.Lstat(path + ".over")
-			versions = append(versions, padVersion{path: path, mtime: info.ModTime(), over: err == nil})
+			v := padVersion{path: path, mtime: info.ModTime(), over: err == nil}
+			if body, err := os.ReadFile(path + ".bytes"); err == nil {
+				v.bytes, _ = strconv.ParseUint(strings.TrimSpace(string(body)), 10, 64)
+			}
+			versions = append(versions, v)
 		}
 	}
 	return versions, nil
 }
 
-// enforceFloor deletes versions while the pads filesystem has less free
-// space than the floor: those over their soft max first, then the least
-// recently used. It never deletes keep (the version the caller just
-// published) or a version being cloned from. If nothing it may delete is
-// left, it logs that pads are over their floor.
+// enforceFloor deletes versions when the pads filesystem has less free
+// space than the floor. It reads free space once and deletes versions,
+// those over their soft max first, then the least recently used, until
+// the sizes recorded at publish add up to the shortfall. It never re-reads
+// free space: ZFS shows space freed by a deletion only seconds later, so
+// re-reading would delete version after version. It never deletes keep
+// (the version the caller just published) or a version being cloned from.
+// If what it may delete can't cover the shortfall, it logs that pads are
+// over their floor.
 func (p *padStore) enforceFloor(keep string) {
-	for {
-		free, err := p.freeBytes()
-		if err != nil {
-			p.log.Error("pads free space", "err", err)
-			return
+	free, err := p.freeBytes()
+	if err != nil {
+		p.log.Error("pads free space", "err", err)
+		return
+	}
+	floor, err := p.floor()
+	if err != nil {
+		p.log.Error("pads free-space floor", "err", err)
+		return
+	}
+	if free >= floor {
+		return
+	}
+	deficit := floor - free
+	versions, err := p.listVersions()
+	if err != nil {
+		p.log.Error("list pad versions", "err", err)
+		return
+	}
+	sort.Slice(versions, func(i, j int) bool {
+		a, b := versions[i], versions[j]
+		if a.over != b.over {
+			return a.over
 		}
-		floor, err := p.floor()
-		if err != nil {
-			p.log.Error("pads free-space floor", "err", err)
-			return
+		if !a.mtime.Equal(b.mtime) {
+			return a.mtime.Before(b.mtime)
 		}
-		if free >= floor {
-			return
-		}
-		versions, err := p.listVersions()
-		if err != nil {
-			p.log.Error("list pad versions", "err", err)
-			return
-		}
-		sort.Slice(versions, func(i, j int) bool {
-			a, b := versions[i], versions[j]
-			if a.over != b.over {
-				return a.over
-			}
-			if !a.mtime.Equal(b.mtime) {
-				return a.mtime.Before(b.mtime)
-			}
-			return a.path < b.path
-		})
+		return a.path < b.path
+	})
 
-		p.mu.Lock()
-		var victim padVersion
-		var retired string
-		for _, v := range versions {
-			if v.path == keep || p.inUse[v.path] > 0 {
-				continue
-			}
-			r, err := retireLocked(v.path)
-			if err != nil {
-				// Gone already, or stuck: either way, try the next.
-				p.log.Error("delete pad version", "version", v.path, "err", err)
-				continue
-			}
-			victim, retired = v, r
+	var freed uint64
+	var retired []string
+	p.mu.Lock()
+	for _, v := range versions {
+		if freed >= deficit {
 			break
 		}
-		p.mu.Unlock()
-
-		if retired == "" {
-			p.log.Warn("pads are over their free-space floor", "free_bytes", free, "floor_bytes", floor)
-			return
+		if v.path == keep || p.inUse[v.path] > 0 {
+			continue
 		}
-		p.log.Info("deleted pad version for free space", "version", victim.path, "over_soft_max", victim.over)
-		p.removeRetired(retired)
+		r, err := retireLocked(v.path)
+		if err != nil {
+			// Gone already, or stuck: either way, try the next.
+			p.log.Error("delete pad version", "version", v.path, "err", err)
+			continue
+		}
+		p.log.Info("deleting pad version for free space", "version", v.path, "bytes", v.bytes, "over_soft_max", v.over)
+		retired = append(retired, r)
+		freed += v.bytes
+	}
+	p.mu.Unlock()
+
+	for _, r := range retired {
+		p.removeRetired(r)
+	}
+	if freed < deficit {
+		p.log.Warn("pads are over their free-space floor", "free_bytes", free, "floor_bytes", floor, "freed_bytes", freed)
 	}
 }
 
 // sweepUnfinished removes what a runner that stopped part way left in the
 // store: everything in each pad's tmp/, every version no pointer names
-// (and not being cloned from), and markers whose version is gone.
+// (and not being cloned from), and markers whose version is gone. It is
+// called only at startup (Reconcile), never while publishes run: a
+// publish's markers exist briefly before its version does.
 func (p *padStore) sweepUnfinished() error {
 	dirs, err := p.padDirs()
 	if err != nil {
@@ -712,15 +759,12 @@ func (p *padStore) sweepUnfinished() error {
 		}
 		for _, e := range entries {
 			path := filepath.Join(dir, "versions", e.Name())
-			if id, ok := strings.CutSuffix(e.Name(), ".over"); ok && !e.IsDir() {
-				if !isVersionDir(dir, id) {
+			if !e.IsDir() {
+				if id, ok := markerOf(e.Name()); ok && !isVersionDir(dir, id) {
 					if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 						errs = append(errs, err)
 					}
 				}
-				continue
-			}
-			if !e.IsDir() {
 				continue
 			}
 			p.mu.Lock()
@@ -737,4 +781,14 @@ func (p *padStore) sweepUnfinished() error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// markerOf returns the version id a marker file's name belongs to.
+func markerOf(name string) (string, bool) {
+	for _, m := range versionMarkers {
+		if id, ok := strings.CutSuffix(name, m); ok {
+			return id, true
+		}
+	}
+	return "", false
 }

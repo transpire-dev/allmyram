@@ -145,7 +145,7 @@ func TestCloneOutPicksTheSource(t *testing.T) {
 		{"the branch's own version", repoPad("main"), false, "main"},
 		{"another branch's newest version", repoPad("new"), false, "feat"},
 		{"a missing version falls through", repoPad("gone"), false, "feat"},
-		{"the detached slot", repoPad(""), false, "detached"},
+		{"a detached HEAD, its slot newest", repoPad(""), false, "detached"},
 		{"fresh", repoPad("main"), true, ""},
 		{"another repo", padRef{Scope: job.PadRepo, Repo: strings.Repeat("f", 40), Name: "target", Branch: "main"}, false, ""},
 		{"a global pad with no versions", padRef{Scope: job.PadGlobal, Name: "target"}, false, ""},
@@ -153,6 +153,13 @@ func TestCloneOutPicksTheSource(t *testing.T) {
 		if got := cloneWho(t, p, c.ref, c.fresh); got != c.want {
 			t.Errorf("%s: cloned %q, want %q", c.name, got, c.want)
 		}
+	}
+
+	// A detached HEAD starts from the repo's newest version on any
+	// pointer, not its own slot first.
+	setMtime(t, pointerPath(t, p, repoPad("feat")), base.Add(4*time.Minute))
+	if got := cloneWho(t, p, repoPad(""), false); got != "feat" {
+		t.Errorf("a detached HEAD, a branch newest: cloned %q, want feat", got)
 	}
 
 	publishFiles(t, p, padRef{Scope: job.PadGlobal, Name: "target", Branch: "ignored"}, map[string]string{"who": "global"})
@@ -356,6 +363,46 @@ func TestPublishSanitizes(t *testing.T) {
 	}
 }
 
+// TestPublishHidesVersionsUntilPointed checks that clean-up can never see a
+// version a publish is still making: while the store's lock is held (as
+// another job's enforceFloor would hold it to retire versions), a publish
+// must not have put its version where listVersions finds it.
+func TestPublishHidesVersionsUntilPointed(t *testing.T) {
+	p, _ := newTestPadStore(t)
+	publishFiles(t, p, repoPad("main"), map[string]string{"who": "one"})
+	clone := stageClone(t, p, map[string]string{"who": "two"})
+
+	p.mu.Lock()
+	done := make(chan error)
+	var version string
+	go func() {
+		var err error
+		version, _, err = p.publish(repoPad("main"), clone, 1)
+		done <- err
+	}()
+	// The publish's sanitizing walk and flush run without the lock; give
+	// them time to reach it.
+	deadline := time.Now().Add(300 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if n := countVersions(t, p); n != 1 {
+			p.mu.Unlock()
+			<-done
+			t.Fatalf("clean-up could see %d versions before the new one's pointer existed", n)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	p.mu.Unlock()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if !exists(t, version) {
+		t.Fatal("the published version is missing")
+	}
+	if got := cloneWho(t, p, repoPad("main"), false); got != "two" {
+		t.Errorf("cloned %q, want two", got)
+	}
+}
+
 func TestPublishCountsHardLinksOnce(t *testing.T) {
 	p, _ := newTestPadStore(t)
 	clone := stageClone(t, p, map[string]string{"a": strings.Repeat("x", 1000), "dir/c": "0123456789"})
@@ -387,6 +434,11 @@ func TestPublishMarksVersionsOverSoftMax(t *testing.T) {
 	if exists(t, under+".over") {
 		t.Error("a version at its soft max has a marker")
 	}
+	for _, v := range []string{over, under} {
+		if body, err := os.ReadFile(v + ".bytes"); err != nil || string(body) != "5\n" {
+			t.Errorf("%s.bytes holds %q, %v; want the size, 5", filepath.Base(v), body, err)
+		}
+	}
 }
 
 // countVersions counts the published versions in a store.
@@ -401,27 +453,32 @@ func countVersions(t *testing.T, p *padStore) int {
 
 func TestEnforceFloor(t *testing.T) {
 	p, logs := newTestPadStore(t)
+	// Free space is read once per call and not again: on ZFS, space freed
+	// by a deletion shows up seconds later, so re-reading it would delete
+	// version after version.
 	const floor = 1 << 30
-	target := 0
+	var deficit uint64
+	reads := 0
 	p.floor = func() (uint64, error) { return floor, nil }
 	p.freeBytes = func() (uint64, error) {
-		if countVersions(t, p) <= target {
-			return floor, nil
-		}
-		return floor - 1, nil
+		reads++
+		return floor - deficit, nil
 	}
 	base := time.Now().Add(-time.Hour)
+	hundred := func(who string) map[string]string {
+		return map[string]string{"who": who, "pad": strings.Repeat("x", 100-len(who))}
+	}
 
 	inUseRef := repoPad("busy")
-	inUse := publishFiles(t, p, inUseRef, map[string]string{"who": "busy"})
-	oldest := publishFiles(t, p, repoPad("old"), map[string]string{"who": "old"})
+	inUse := publishFiles(t, p, inUseRef, hundred("busy"))
+	oldest := publishFiles(t, p, repoPad("old"), hundred("old"))
 	globalRef := padRef{Scope: job.PadGlobal, Name: "uv"}
-	middle := publishFiles(t, p, globalRef, map[string]string{"who": "global"})
-	over, _, err := p.publish(repoPad("big"), stageClone(t, p, map[string]string{"who": "big"}), 1)
+	middle := publishFiles(t, p, globalRef, hundred("global"))
+	over, _, err := p.publish(repoPad("big"), stageClone(t, p, hundred("big")), 1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	keep := publishFiles(t, p, repoPad("main"), map[string]string{"who": "keep"})
+	keep := publishFiles(t, p, repoPad("main"), hundred("keep"))
 
 	started, release := make(chan struct{}), make(chan struct{})
 	p.clone = func(src, dst string) error {
@@ -447,29 +504,29 @@ func TestEnforceFloor(t *testing.T) {
 	setMtime(t, middle, base.Add(2*time.Minute))
 	setMtime(t, over, base.Add(3*time.Minute))
 
-	target = 4
+	deficit = 50
 	p.enforceFloor(keep)
-	if exists(t, over) || exists(t, over+".over") || !exists(t, oldest) || !exists(t, middle) {
-		t.Fatalf("first deletion: over %v, oldest %v, middle %v; want only the version over its soft max gone",
+	if exists(t, over) || exists(t, over+".over") || exists(t, over+".bytes") || !exists(t, oldest) || !exists(t, middle) {
+		t.Fatalf("deficit 50: over %v, oldest %v, middle %v; want only the version over its soft max gone",
 			exists(t, over), exists(t, oldest), exists(t, middle))
 	}
 	if exists(t, pointerPath(t, p, repoPad("big"))) {
 		t.Error("the deleted version's pointer is still there")
 	}
 
-	target = 3
+	deficit = 100
 	p.enforceFloor(keep)
 	if exists(t, oldest) || !exists(t, middle) {
-		t.Fatalf("second deletion: oldest %v, middle %v; want the least recently used gone", exists(t, oldest), exists(t, middle))
+		t.Fatalf("deficit 100: oldest %v, middle %v; want only the least recently used gone", exists(t, oldest), exists(t, middle))
 	}
 	if exists(t, pointerPath(t, p, repoPad("old"))) {
 		t.Error("the deleted version's pointer is still there")
 	}
 	if strings.Contains(logs.String(), "over their free-space floor") {
-		t.Errorf("logged being over the floor while versions could still go:\n%s", logs)
+		t.Errorf("logged being over the floor while the deletions covered the deficit:\n%s", logs)
 	}
 
-	target = 0
+	deficit = 1 << 20
 	p.enforceFloor(keep)
 	if exists(t, middle) || exists(t, pointerPath(t, p, globalRef)) {
 		t.Error("the global version or its pointer survived")
@@ -482,6 +539,12 @@ func TestEnforceFloor(t *testing.T) {
 	}
 	if n := strings.Count(logs.String(), "pads are over their free-space floor"); n != 1 {
 		t.Errorf("logged being over the floor %d times, want 1:\n%s", n, logs)
+	}
+
+	deficit = 0
+	p.enforceFloor(keep)
+	if reads != 4 {
+		t.Errorf("read free space %d times in 4 calls, want 4", reads)
 	}
 }
 
@@ -503,8 +566,11 @@ func TestSweepUnfinished(t *testing.T) {
 	if err := os.MkdirAll(unpointed, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(unpointed+".over", nil, 0o600); err != nil {
-		t.Fatal(err)
+	orphan := filepath.Join(dir, "versions", "0000000000000000002-abcd")
+	for _, marker := range []string{unpointed + ".over", unpointed + ".bytes", orphan + ".bytes"} {
+		if err := os.WriteFile(marker, []byte("5\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	if err := p.sweepUnfinished(); err != nil {
@@ -513,10 +579,13 @@ func TestSweepUnfinished(t *testing.T) {
 	if exists(t, leftover) {
 		t.Error("tmp/x survived")
 	}
-	if exists(t, unpointed) || exists(t, unpointed+".over") {
+	if exists(t, unpointed) || exists(t, unpointed+".over") || exists(t, unpointed+".bytes") {
 		t.Error("an unpointed version survived")
 	}
-	if !exists(t, pointed) {
+	if exists(t, orphan+".bytes") {
+		t.Error("a marker whose version is gone survived")
+	}
+	if !exists(t, pointed) || !exists(t, pointed+".bytes") {
 		t.Error("a pointed version was swept")
 	}
 }
