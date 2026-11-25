@@ -1768,3 +1768,132 @@ same 567 packages (`rpms.txt` identical), different image IDs
   The plan's fallback (a baked Debian raw, reset by recreating the
   instance) should keep #17's numbers (not measured here), and this
   experiment's recreate-the-instance answer fits it equally.
+
+## 23. The smallest VM image
+
+#22's image (`fedora-bootc:45` standard, 567 packages with sssd,
+NetworkManager, podman, rpm-ostree and dnf5) idles at 1314 MB against
+Debian's 700 MB. Gavin (2026-11-24): build up from what the VM must hold
+instead of trimming a distribution. The base keeps systemd and glibc, so
+`deploy/linux`'s units carry over (Alpine is out). After #22, an unclean
+stop recreates the whole instance from the cached raw, so the separate
+`/var` disk goes.
+
+### What Fedora's bootc tooling offers
+
+Read from the pinned base itself
+(`quay.io/fedora/fedora-bootc@sha256:d440aea8…`) and from
+`bootc-base-imagectl`'s source and documentation
+(gitlab.com/fedora/bootc/base-images, `bootc-base-imagectl.md`):
+
+- The standard image carries `/usr/libexec/bootc-base-imagectl`, whose
+  `build-rootfs --manifest=NAME [--install PKG]... [--exclude PKG]...
+  [--no-docs] SOURCE_ROOT TARGET` composes a root filesystem with
+  rpm-ostree from the manifests in
+  `/usr/share/doc/bootc-base-imagectl/manifests`. Its documented use is a
+  builder stage, then `FROM scratch` and `COPY --from=builder
+  /target-rootfs/ /`, plus `LABEL containers.bootc 1` and `CMD
+  ["/sbin/init"]`.
+- `bootc-base-imagectl list` in this base: `minimal` ("Effectively just
+  bootc, systemd, kernel, and dnf as a starting point"), `standard` (#22's
+  base), `iot`, `fedora-eln`, and a hidden `minimal-plus` (minimal plus
+  podman, NetworkManager, openssh, sudo, rpm-ostree, linux-firmware, fwupd
+  and others).
+- `minimal` is: kernel, systemd, systemd-pam, dbus, bootc, ostree,
+  nss-altfiles, bootupd with grub2-efi-aa64, shim and efibootmgr,
+  xfsprogs, e2fsprogs, dosfstools, coreutils, dnf, selinux-policy-targeted,
+  container-selinux, tpm2-tools, and from Fedora's own include
+  fedora-repos-archive, systemd-resolved and kmscon; weak dependencies off;
+  composefs root, read-only sysroot; a generic initramfs (`hostonly=no`).
+
+### What Lima 2.3.0's boot requires
+
+Read from Lima's v2.3.0 source (`pkg/cidata/cidata.TEMPLATE.d/`,
+`pkg/hostagent/requirements.go`, `pkg/driver/vz/vz_driver_darwin.go`):
+
+- **The host waits for three things over SSH**, as the instance's user with
+  Lima's key: an SSH connection, `/run/lima-ssh-ready` holding this boot's
+  instance ID, and `/run/lima-boot-done` holding it. The first is sshd; the
+  other two are written by Lima's boot scripts (`07-etc-environment.sh` and
+  `boot.sh`). The host pins whatever host key the guest shows on its first
+  boot.
+- **Something must read the cidata disk.** It is an ISO labelled `cidata`
+  holding cloud-init NoCloud data: `user-data` (the user with its uid,
+  home, shell, `NOPASSWD:ALL` sudo, locked password and SSH keys; an fstab
+  line per virtiofs mount; a per-boot script at
+  `/var/lib/cloud/scripts/per-boot/00-lima.boot.sh` that mounts the disk
+  and runs its `boot.sh`; a `ssh_deletekeys: false` drop-in),
+  `network-config` (DHCP on the NIC matched by MAC, DNS 192.168.5.3 under
+  vz), `meta-data` (instance ID, hostname). Lima ships no other reader for
+  Linux guests (its `noCloudInit` path is WSL2's). cloud-init is the reader
+  Lima is written for; a few lines of shell reading the same files would
+  also do, at the price of tracking Lima's `user-data` by hand.
+- **`boot.sh` runs every script in `boot.Linux/`.** For this template
+  (`vz`, virtiofs, no containerd, no additional disks, no provisioning,
+  passwordless sudo) they need: `modprobe` (kmod), `sed`, `grep`, `awk`,
+  `find`, `mount`, `sha256sum`, `install`, `sysctl` (procps-ng),
+  `systemctl` and `loginctl` with `systemd-logind` running (it enables
+  linger for the Lima user), `usermod` (shadow-utils) when the user's uid
+  is under 1000, `semodule` only under SELinux when present, and `sudo` (the
+  guest agent is installed with `sudo lima-guestagent install-systemd`).
+  `30-install-packages.sh` installs rsync and tar through dnf when they are
+  missing, and does nothing when no package manager it knows is present.
+  `09-host-dns-setup.sh` needs iptables only when the host resolver has a
+  local port, which vz never sets (DNS is the gateway's 192.168.5.3).
+- **The guest agent** (Lima's `lima-guestagent`, installed from cidata
+  under `guestInstallPrefix` at every boot, run by systemd as root) carries
+  the warden socket's forward to the Mac.
+- **`limactl stop`** asks the VM to stop through Virtualization.framework
+  and waits; it falls back to `shutdown -h now` over SSH only when the
+  request cannot be made. The guest must act on that request
+  (systemd-logind's power key handling).
+
+### The must-have list
+
+Each package or unit, and why the VM holds it. Anything else must justify
+itself; dependencies come with what needs them.
+
+| Package or unit | Why |
+|---|---|
+| kernel, systemd (with udev, journald, logind), dbus, glibc, bash, coreutils | kernel and init; logind for Lima's linger and the stop request; dbus for systemctl and logind |
+| bootc, ostree, bootupd, grub2-efi-aa64, shim, nss-altfiles | the bootc image itself: `image-builder` installs it with `bootc install`, the boot loader and the composefs root come from these |
+| selinux-policy-targeted, container-selinux | SELinux enforcing, #15's and #22's stance; container-selinux labels containerd's and the pods' files |
+| cloud-init | reads Lima's cidata: the user and its SSH key, the share's fstab line, the per-boot hook that runs Lima's `boot.sh` |
+| systemd-networkd, systemd-resolved | DHCP on Lima's NIC and DNS (in place of NetworkManager); cloud-init renders `network-config` to networkd |
+| openssh-server | Lima's only way in |
+| sudo | Lima's boot script installs the guest agent through `sudo`; cloud-init writes the user's `NOPASSWD` rule; `limactl shell <vm> sudo` |
+| shadow-utils, procps-ng, util-linux, kmod, sed, grep, gawk, findutils | what cloud-init and Lima's boot scripts call (above) |
+| containerd, containernetworking-plugins (`bridge`, `host-local`, `loopback`) | the CRI runtime and the jobs' network (`05-allmyram-egress.conflist`) |
+| runsc, containerd-shim-runsc-v1 (gVisor, from the pinned tarball) | every job runs in gVisor |
+| `allmyram-warden`, `allmyram` (proxy) | the warden and the egress proxy |
+| nftables, iproute | `allmyram-egress.service`: the bridge (`ip`) and `egress.nft` |
+| `allmyram.slice`, `allmyram-egress`, `allmyram-warden`, `allmyram-proxy` units, `warden-vm.conf`, `warden.json`, sysusers and tmpfiles | `deploy/linux` as #22 baked it, with the proxy ordered after containerd |
+| ca-certificates | containerd pulls images over TLS |
+| Lima's guest agent (from cidata, under `/var/usrlocal`) | the warden socket's forward |
+
+Off the list, compared with #22: NetworkManager, sssd, podman, skopeo,
+crun, criu, rpm-ostree, dnf5, cri-tools, rsync, linux-firmware, fwupd,
+polkit, lvm2, cryptsetup, zram-generator, `var.mount` and its formatter,
+the guest agent drop-in, and the second disk. `minimal` keeps dnf,
+tpm2-tools and kmscon; whether `--exclude` can drop them is part of the
+build.
+
+### Predictions
+
+Written before running. Lima 2.3.0, `vmType: vz`, arm64, 4 CPUs, 8 GiB,
+footprint from `footprint <pid>` of the instance's
+`Virtualization.framework` process, as #17, #18 and #22.
+
+| Question | Expected |
+|---|---|
+| 1a. Floor: `minimal` as Fedora ships it, no Lima reader (the VM boots, Lima never gets SSH), idle | 250–350 MB (8 GiB's page structures ~128 MB, the kernel, a generic initramfs unpacked then freed, systemd) |
+| 1b. Stock Debian 13 Lima image, idle | 450–550 MB |
+| 1c. Stock Fedora 45 Lima image, idle (#22: 1053 MB) | 1000–1100 MB |
+| 2. Where #22's 1314 MB goes | the guest's own count (#22: 464 MiB used, 383 MiB cache) leaves ~450 MB the guest touched and freed (boot, initramfs, dnf and cloud-init's Python) plus the page structures; of the units, containerd, NetworkManager, sssd and the guest agent are the largest at 20–60 MB each |
+| 3. Smallest image: checks 1, 2 and 4 of #22 (boot with SELinux enforcing, a gVisor job with forced egress, hard kill mid-job then recreate the instance from the cached raw and the next job works) | passes after one to three small fixes (cloud-init's network rendering without NetworkManager; a tool Lima's boot scripts call that `minimal` lacks) |
+| 4a. Its idle footprint | 450–600 MB |
+| 4b. Warm start (`limactl start`), and start → warden job exited (#22: 8.4–9.9 s, 8.6–10.1 s) | 6–8 s, 6.5–8.5 s |
+| 4c. Fresh instance (create, start) → warden job exited (#22: 16.5–16.9 s) | 12–15 s |
+| 4d. Packages (#22: 567) | 230–290 |
+| 4e. Image: raw allocated, zstd -10 (#22: 2.8 GiB in the build VM, 1.26 GB) | 1.5–2 GiB, 550–750 MB |
+| 5. Proxy with `After=containerd.service` | no failed first start at any boot |
