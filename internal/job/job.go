@@ -59,6 +59,15 @@ const (
 // MaxPads is the most pads one job may ask for.
 const MaxPads = 8
 
+const (
+	// PadsStagingSuffix ends the name of a run's staged pads directory,
+	// <stagingRoot>/<runID>.pads, which holds one directory per pad.
+	PadsStagingSuffix = ".pads"
+	// PadEntrySeparator joins a run id to a pad name in the name of the pad's
+	// directory in the workspace root: <workspaceRoot>/<runID>.pad-<name>.
+	PadEntrySeparator = ".pad-"
+)
+
 // Pad is a persistent cache a job asks to have cloned in at Path.
 type Pad struct {
 	Name         string   `json:"name"`
@@ -66,7 +75,7 @@ type Pad struct {
 	Path         string   `json:"path"`
 	ReadOnly     bool     `json:"read_only,omitempty"`
 	Fresh        bool     `json:"fresh,omitempty"`
-	SoftMaxBytes int64    `json:"soft_max_bytes,omitempty"` // 0: the runner's default
+	SoftMaxBytes int64    `json:"soft_max_bytes,omitempty"` // 0: no soft maximum
 }
 
 // minCPUMillis is the smallest CPU limit the kernel accepts: cpu.max's quota
