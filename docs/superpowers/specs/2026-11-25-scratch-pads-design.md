@@ -125,7 +125,7 @@ repeatable. Options:
   (a half-written file after an OOM kill, a `target/` built by another
   image) without access to the runner.
 - `max=SIZE`: the soft maximum (sizes as `--memory` takes them); without
-  it the runner's default applies.
+  it the pad has no soft maximum.
 
 Pointing tools at the path (`UV_CACHE_DIR`, `CARGO_TARGET_DIR`,
 `GOMODCACHE`, `CARGO_HOME`) is the job's business; allmyram sets no
