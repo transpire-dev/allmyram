@@ -197,6 +197,7 @@ func newRigConfig(t *testing.T, configure func(*rig, *Config), adjust func(*Serv
 		},
 	}
 	cfg := Config{
+		Role:        trust.RoleRunner,
 		Name:        runnerName,
 		Owner:       r.owner.PublicKey(),
 		HostKey:     r.hostKey,

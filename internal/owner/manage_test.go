@@ -96,6 +96,7 @@ func (n *runnerNet) addWithCert(name string, hostKey ssh.Signer, cert *ssh.Certi
 	must(t, err)
 	r := &testRunner{name: name, hostKey: hostKey, store: &savedTrust{}, logs: &lockedLog{}}
 	r.srv, err = sshsrv.NewServer(sshsrv.Config{
+		Role:        trust.RoleRunner,
 		Name:        name,
 		Owner:       ownerPub,
 		HostKey:     hostKey,

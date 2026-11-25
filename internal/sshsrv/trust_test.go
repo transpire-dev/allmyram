@@ -155,7 +155,7 @@ func TestNewServerRefusesOtherOwnersRevocations(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = NewServer(Config{
-		Name: runnerName, Owner: owner.PublicKey(), HostKey: hostKey, HostCert: hostCert,
+		Role: trust.RoleRunner, Name: runnerName, Owner: owner.PublicKey(), HostKey: hostKey, HostCert: hostCert,
 		Revocations: trust.NewRevocations(newOwner(t).PublicKey()), Store: &memStore{},
 	})
 	if err == nil || !strings.Contains(err.Error(), "owner") {
@@ -339,7 +339,7 @@ func TestBuiltinCommandNamesReserved(t *testing.T) {
 	}
 	for _, name := range []string{"trust-sync", "renew-host-cert", "sink-record"} {
 		_, err := NewServer(Config{
-			Name: runnerName, Owner: owner.PublicKey(), HostKey: hostKey, HostCert: hostCert,
+			Role: trust.RoleRunner, Name: runnerName, Owner: owner.PublicKey(), HostKey: hostKey, HostCert: hostCert,
 			Revocations: trust.NewRevocations(owner.PublicKey()), Store: &memStore{},
 			OnSinkRecord: func(trust.SinkRecord) {},
 			Commands:     map[string]Handler{name: func(context.Context, Session) error { return nil }},
@@ -355,7 +355,7 @@ func TestNewServerHostCert(t *testing.T) {
 	hostKey := trusttest.Ed25519Signer(t)
 	config := func(cert *ssh.Certificate, log *syncBuffer) Config {
 		return Config{
-			Name: runnerName, Owner: owner.PublicKey(), HostKey: hostKey, HostCert: cert,
+			Role: trust.RoleRunner, Name: runnerName, Owner: owner.PublicKey(), HostKey: hostKey, HostCert: cert,
 			Revocations: trust.NewRevocations(owner.PublicKey()), Store: &memStore{},
 			Log: slog.New(slog.NewTextHandler(log, nil)),
 		}
@@ -390,6 +390,45 @@ func TestNewServerHostCert(t *testing.T) {
 		if _, err := NewServer(config(cert, &syncBuffer{})); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+}
+
+// The server checks its host certificate, and every renewal, against the
+// role it is given, which is required.
+func TestNewServerHostCertRole(t *testing.T) {
+	owner := newOwner(t)
+	day := newDayKey(t, owner, time.Now())
+	hostKey := trusttest.Ed25519Signer(t)
+	sign := func(role trust.Role, at time.Time) *ssh.Certificate {
+		t.Helper()
+		cert, err := day.SignHost(hostKey.PublicKey(), "collector", role, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cert
+	}
+	config := func(role trust.Role, cert *ssh.Certificate) Config {
+		return Config{
+			Role: role, Name: "collector", Owner: owner.PublicKey(), HostKey: hostKey, HostCert: cert,
+			Revocations: trust.NewRevocations(owner.PublicKey()), Store: &memStore{},
+		}
+	}
+	sinkCert := sign(trust.RoleSink, time.Now())
+	if _, err := NewServer(config("", sinkCert)); err == nil || !strings.Contains(err.Error(), "Role") {
+		t.Errorf("NewServer without a role: %v, want an error naming Role", err)
+	}
+	if _, err := NewServer(config(trust.RoleRunner, sinkCert)); err == nil {
+		t.Error("a runner server accepted a sink's host certificate")
+	}
+	srv, err := NewServer(config(trust.RoleSink, sinkCert))
+	if err != nil {
+		t.Fatalf("a sink server with a sink's host certificate: %v", err)
+	}
+	if err := srv.RenewHostCert(sign(trust.RoleRunner, time.Now().Add(time.Minute))); err == nil {
+		t.Error("a sink server took a runner's host certificate as a renewal")
+	}
+	if err := srv.RenewHostCert(sign(trust.RoleSink, time.Now().Add(time.Minute))); err != nil {
+		t.Errorf("a sink server refused a sink's renewal: %v", err)
 	}
 }
 

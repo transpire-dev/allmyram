@@ -216,7 +216,7 @@ func (c *Client) syncSinkRecord(ctx context.Context, client *ssh.Client) error {
 // renewHostCert signs a new certificate for the host key current certifies
 // and sends it to the runner.
 func (c *Client) renewHostCert(ctx context.Context, client *ssh.Client, current *ssh.Certificate) error {
-	cert, err := c.signHost(current.Key, c.name)
+	cert, err := c.signHost(current.Key, c.name, c.role)
 	if err != nil {
 		return err
 	}

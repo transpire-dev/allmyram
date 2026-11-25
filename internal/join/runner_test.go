@@ -292,6 +292,7 @@ func dayKeyAt(t *testing.T, owner ssh.Signer, now time.Time) trust.DayKey {
 func (r *rig) bundle(t *testing.T, change func(*TrustBundle)) []byte {
 	t.Helper()
 	b := TrustBundle{
+		Role:    trust.RoleRunner,
 		Name:    r.params.Name,
 		HostKey: authorizedLine(r.params.HostKey.PublicKey()),
 		Trust: runner.TrustFile{

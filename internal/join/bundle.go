@@ -7,15 +7,18 @@ import (
 	"fmt"
 
 	"allmyram/internal/runner"
+	"allmyram/internal/trust"
 
 	"golang.org/x/crypto/ssh"
 )
 
 const bundleTag = "allmyram-trust-bundle-v1\x00"
 
-// TrustBundle is what the runner's root-owned trust.json is written from,
-// bound to the runner's name and host key (as an authorized-key line).
+// TrustBundle is what a member's trust.json is written from (a runner's
+// root-owned one, or the one a sink writes itself), bound to the member's
+// role, name and host key (as an authorized-key line).
 type TrustBundle struct {
+	Role    trust.Role       `json:"role"`
 	Name    string           `json:"name"`
 	HostKey string           `json:"host_key"`
 	Trust   runner.TrustFile `json:"trust"`
@@ -44,8 +47,9 @@ func SignBundle(priv ed25519.PrivateKey, b TrustBundle) ([]byte, error) {
 }
 
 // VerifyBundle checks that data was signed by inv's signing key, names this
-// runner and its host key, and holds valid trust settings, and returns them.
-func VerifyBundle(inv Invite, data []byte, name string, hostKey ssh.PublicKey) (runner.TrustFile, error) {
+// member's role, name and host key, and holds valid trust settings for that
+// role, and returns them.
+func VerifyBundle(inv Invite, data []byte, name string, hostKey ssh.PublicKey, role trust.Role) (runner.TrustFile, error) {
 	if len(inv.SignKey) != ed25519.PublicKeySize {
 		return runner.TrustFile{}, errors.New("join: the invite has no valid signing key")
 	}
@@ -63,8 +67,11 @@ func VerifyBundle(inv Invite, data []byte, name string, hostKey ssh.PublicKey) (
 	if err := checkBundle(b); err != nil {
 		return runner.TrustFile{}, err
 	}
+	if b.Role != role {
+		return runner.TrustFile{}, fmt.Errorf("join: the trust bundle is for a %s, not a %s", b.Role, role)
+	}
 	if b.Name != name {
-		return runner.TrustFile{}, fmt.Errorf("join: the trust bundle is for runner %q, not %q", b.Name, name)
+		return runner.TrustFile{}, fmt.Errorf("join: the trust bundle is for %s %q, not %q", b.Role, b.Name, name)
 	}
 	hk, _ := parsePlainKey(b.HostKey) // checkBundle parsed it
 	if !keysEqual(hk, hostKey) {
@@ -80,7 +87,16 @@ func checkBundle(b TrustBundle) error {
 	if _, err := parsePlainKey(b.HostKey); err != nil {
 		return fmt.Errorf("join: trust bundle: host key: %w", err)
 	}
-	if err := b.Trust.Validate(); err != nil {
+	var err error
+	switch b.Role {
+	case trust.RoleRunner:
+		err = b.Trust.Validate()
+	case trust.RoleSink:
+		err = b.Trust.ValidateSink()
+	default:
+		err = fmt.Errorf("role %q is not a runner's or a sink's", b.Role)
+	}
+	if err != nil {
 		return fmt.Errorf("join: trust bundle: %w", err)
 	}
 	return nil

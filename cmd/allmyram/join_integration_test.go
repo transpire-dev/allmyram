@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"allmyram/internal/laptopdir"
+	"allmyram/internal/transport"
 )
 
 // cliInvite is `allmyram invite` running in the background.
@@ -30,12 +31,18 @@ type cliInvite struct {
 // approval prompt with answer, and waits for it to print the invite.
 func startCLIInvite(t *testing.T, configPath, answer string) *cliInvite {
 	t.Helper()
+	return startCLIInviteArgs(t, answer, "invite", "--config", configPath, "--tailnet-peer", "100.64.1.2")
+}
+
+// startCLIInviteArgs is startCLIInvite running the command line args.
+func startCLIInviteArgs(t *testing.T, answer string, args ...string) *cliInvite {
+	t.Helper()
 	claimTerminal(t)
 	pr, pw := io.Pipe()
 	c := &cliInvite{code: make(chan int, 1), stderr: &bytes.Buffer{}, rest: make(chan []string, 1)}
 	go func() {
 		defer pw.Close()
-		c.code <- run([]string{"invite", "--config", configPath, "--tailnet-peer", "100.64.1.2"}, strings.NewReader(answer), pw, c.stderr)
+		c.code <- run(args, strings.NewReader(answer), pw, c.stderr)
 	}()
 	var out []string
 	sc := bufio.NewScanner(pr)
@@ -167,5 +174,69 @@ func TestInviteRefusedOverTailcat(t *testing.T) {
 	}
 	if _, ok := cfg.Runners["balrog"]; ok {
 		t.Error("client.json names balrog after a refusal")
+	}
+}
+
+// `allmyram invite --sink` and `allmyram join --sink` over real tailcat: the
+// sink makes its three key files and writes its own trust.json, all 0600,
+// prints no bundle, and the laptop records it under sinks and signs a sink
+// record naming its lasting client key.
+func TestInviteAndJoinSinkOverTailcat(t *testing.T) {
+	configPath, agent := laptopWithDayKey(t, time.Hour)
+	inv := startCLIInviteArgs(t, "y\n", "invite", "--sink", "--config", configPath)
+	stateDir := filepath.Join(t.TempDir(), "sink")
+	if err := os.Mkdir(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	defer log.SetOutput(os.Stderr)
+	signsBefore := agent.Signs()
+	code, out, errs := runCmdIn(t, inv.invite+"\n", "join", "--sink", "--name", "collector", "--state-dir", stateDir)
+	if code != 0 || out != "" {
+		t.Fatalf("join --sink: code=%d stdout=%q stderr=%q", code, out, errs)
+	}
+	if c := <-inv.code; c != 0 {
+		t.Fatalf("invite --sink: code=%d stderr=%q", c, inv.stderr.String())
+	}
+	if out := strings.Join(<-inv.rest, "\n"); !strings.Contains(out, "sink collector joined") {
+		t.Errorf("invite's output %q does not say the sink joined", out)
+	}
+	if !strings.Contains(inv.stderr.String(), "(new sink)") {
+		t.Errorf("invite's prompt %q does not say a new sink", inv.stderr.String())
+	}
+	for _, f := range []string{"host_key", "host_key.pub", "tailcat-key.json", "tailcat-client.json", "trust.json", "host-cert.pub", "revocations"} {
+		assertMode(t, filepath.Join(stateDir, f), 0o600)
+	}
+
+	clientKey, err := transport.LoadClientPublicKey(filepath.Join(stateDir, "tailcat-client.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := laptopdir.ReadConfig(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry, ok := cfg.Sinks["collector"]
+	if !ok || entry.HostKey != authorizedLine(parsePub(t, filepath.Join(stateDir, "host_key.pub"))) || entry.ClientNodeKey != clientKey.String() {
+		t.Errorf("client.json collector = %+v, want the sink's host key and client key %s", entry, clientKey)
+	}
+	if _, ok := cfg.Runners["collector"]; ok {
+		t.Error("client.json lists the sink as a runner")
+	}
+	dir, err := laptopdir.Open(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownerPub, err := dir.OwnerPub()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, err := dir.ReadSinkRecord(ownerPub)
+	if err != nil || rec == nil || rec.NodeKey != clientKey {
+		t.Errorf("the laptop's sink record = %v, %v; want one naming %s", rec, err, clientKey)
+	}
+	if n := agent.Signs() - signsBefore; n != 1 {
+		t.Errorf("the owner key signed %d times, want 1 (the sink record)", n)
 	}
 }

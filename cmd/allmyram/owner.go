@@ -22,6 +22,7 @@ import (
 	"allmyram/internal/laptopdir"
 	"allmyram/internal/owner"
 	"allmyram/internal/skew"
+	"allmyram/internal/trust"
 )
 
 // openLaptop opens the laptop whose client config is configPath, or the
@@ -71,12 +72,21 @@ func runInit(args []string, stdout, stderr io.Writer) int {
 }
 
 func runInvite(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	fs := newFlagSet("invite", "on the laptop to add a runner, or to rejoin one. It prints the tailnet IP the runner's egress self-check will prove a job cannot reach, and an invite: a secret to paste into `sudo bash install.sh --name NAME --join` on the runner within 15 minutes. When the runner connects, check that both screens show the same fingerprint, then approve. It needs a terminal, since nothing else can approve.", stderr)
+	fs := newFlagSet("invite", "on the laptop to add a runner, or to rejoin one. It prints the tailnet IP the runner's egress self-check will prove a job cannot reach, and an invite: a secret to paste into `sudo bash install.sh --name NAME --join` on the runner within 15 minutes. When the runner connects, check that both screens show the same fingerprint, then approve. With --sink it invites the sink instead, which collects the runners' telemetry: paste the invite into `allmyram join --sink --name NAME --state-dir DIR` there, and once it joins the owner key signs a record making it the runners' sink (one Touch ID prompt), which goes to every runner. It needs a terminal, since nothing else can approve.", stderr)
 	configPath := configFlag(fs)
-	peerFlag := fs.String("tailnet-peer", "", "this laptop's tailnet IP (default: found from Tailscale)")
+	sink := fs.Bool("sink", false, "invite the sink rather than a runner")
+	peerFlag := fs.String("tailnet-peer", "", "this laptop's tailnet IP (default: found from Tailscale); not for a sink")
 	verbose := verboseFlag(fs)
 	if code, ok := parseFlags(fs, args); !ok {
 		return code
+	}
+	role := trust.RoleRunner
+	if *sink {
+		role = trust.RoleSink
+		if *peerFlag != "" {
+			fmt.Fprintln(stderr, "allmyram invite: --tailnet-peer is for a runner's egress self-check; a sink has none")
+			return 2
+		}
 	}
 	var peer netip.Addr
 	if *peerFlag != "" {
@@ -101,6 +111,7 @@ func runInvite(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	opts := owner.InviteOptions{
+		Role:        role,
 		TailnetPeer: peer,
 		Approve: func(ctx context.Context, p join.Pending) (bool, error) {
 			return askApprovalUntil(ctx, stdin, stderr, p)
@@ -114,20 +125,35 @@ func runInvite(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(err)
 	}
-	fmt.Fprintf(stdout, "tailnet IP for the runner's egress self-check: %s\n", inviting.TailnetPeer)
-	fmt.Fprintf(stdout, "invite (a secret until it is used; paste it into install.sh --join on the runner within %s):\n%s\n", owner.InviteWait, inviting.Invite)
-	fmt.Fprintln(stderr, "waiting for the runner to connect...")
+	if *sink {
+		fmt.Fprintf(stdout, "invite (a secret until it is used; paste it into `allmyram join --sink` on the sink within %s):\n%s\n", owner.InviteWait, inviting.Invite)
+	} else {
+		fmt.Fprintf(stdout, "tailnet IP for the runner's egress self-check: %s\n", inviting.TailnetPeer)
+		fmt.Fprintf(stdout, "invite (a secret until it is used; paste it into install.sh --join on the runner within %s):\n%s\n", owner.InviteWait, inviting.Invite)
+	}
+	fmt.Fprintf(stderr, "waiting for the %s to connect...\n", role)
 	p, err := inviting.Wait(ctx)
-	return reportInvite(p, err, stdout, stderr)
+	code := reportInvite(p, err, stdout, stderr)
+	if *sink && code == 0 {
+		printSinkPush(stdout, stderr, inviting.SinkPush)
+	}
+	return code
 }
 
 // reportInvite says how an invite ended and returns invite's exit status. A
-// lost acknowledgement still exits 0: the runner is recorded on the laptop,
-// and Wait's error says so and that the runner may not have heard back.
+// lost acknowledgement still exits 0: the member is recorded on the laptop,
+// and Wait's error says so and that the member may not have heard back.
 func reportInvite(p join.Pending, err error, stdout, stderr io.Writer) int {
+	sink := p.Role == trust.RoleSink
 	switch {
+	case err == nil && sink:
+		fmt.Fprintf(stdout, "sink %s joined\n", p.Name)
+		return 0
 	case err == nil:
 		fmt.Fprintf(stdout, "%s joined\n", p.Name)
+		return 0
+	case errors.Is(err, join.ErrAckLost) && sink:
+		fmt.Fprintf(stderr, "allmyram invite: %v\nIf `allmyram join --sink` on %s did not finish, run `allmyram invite --sink` and `allmyram join --sink` again.\n", err, p.Name)
 		return 0
 	case errors.Is(err, join.ErrAckLost):
 		fmt.Fprintf(stderr, "allmyram invite: %v\nIf install.sh on %s did not finish, run `allmyram invite` and `install.sh --join` again.\n", err, p.Name)
@@ -147,7 +173,7 @@ func askApprovalUntil(ctx context.Context, stdin io.Reader, stderr io.Writer, p 
 	}
 	ch := make(chan answer, 1)
 	go func() {
-		ok, err := askApproval(stdin, stderr, p.Name, p.Replacement, p.Fingerprint)
+		ok, err := askApproval(stdin, stderr, p.Role, p.Name, p.Replacement, p.Fingerprint)
 		ch <- answer{ok, err}
 	}()
 	select {
@@ -159,10 +185,10 @@ func askApprovalUntil(ctx context.Context, stdin io.Reader, stderr io.Writer, p 
 	}
 }
 
-// askApproval asks the owner to approve a runner and reads the answer, one
-// line. Only y or yes approves.
-func askApproval(stdin io.Reader, stderr io.Writer, name string, replacement bool, fingerprint string) (bool, error) {
-	kind := "new runner"
+// askApproval asks the owner to approve a member in role and reads the
+// answer, one line. Only y or yes approves.
+func askApproval(stdin io.Reader, stderr io.Writer, role trust.Role, name string, replacement bool, fingerprint string) (bool, error) {
+	kind := "new " + string(role)
 	if replacement {
 		kind = "replacement for " + name
 	}
@@ -347,19 +373,33 @@ func parseRevokeKey(arg string) (ssh.PublicKey, error) {
 // which it did not and why, and which reached runners did not take the sink
 // record.
 func printPushReport(stdout, stderr io.Writer, cmd string, rep owner.PushReport) {
+	if printReached(stdout, stderr, cmd, rep) {
+		fmt.Fprintf(stderr, "allmyram %s: runners not reached still admit the revoked key while its certificate lasts; they get the revocation on the next connection\n", cmd)
+	}
+}
+
+// printSinkPush says which runners the record naming a newly joined sink
+// reached and, on stderr, which it did not and why.
+func printSinkPush(stdout, stderr io.Writer, rep owner.PushReport) {
+	if printReached(stdout, stderr, "invite", rep) {
+		fmt.Fprintln(stderr, "allmyram invite: runners not reached keep their old sink until the laptop next connects to them")
+	}
+}
+
+// printReached is what printPushReport and printSinkPush share: the runners
+// reached, those that did not take the sink record, and those not reached.
+// It reports whether any were not reached.
+func printReached(stdout, stderr io.Writer, cmd string, rep owner.PushReport) bool {
 	if len(rep.Reached) > 0 {
 		fmt.Fprintf(stdout, "reached: %s\n", strings.Join(rep.Reached, ", "))
 	}
 	for _, name := range slices.Sorted(maps.Keys(rep.SinkRecordFailed)) {
 		fmt.Fprintf(stderr, "allmyram %s: warning: %s did not take the sink record, and gets it on the next connection: %v\n", cmd, name, rep.SinkRecordFailed[name])
 	}
-	if len(rep.NotReached) == 0 {
-		return
-	}
 	for _, name := range slices.Sorted(maps.Keys(rep.NotReached)) {
 		fmt.Fprintf(stderr, "allmyram %s: not reached: %s: %v\n", cmd, name, rep.NotReached[name])
 	}
-	fmt.Fprintf(stderr, "allmyram %s: runners not reached still admit the revoked key while its certificate lasts; they get the revocation on the next connection\n", cmd)
+	return len(rep.NotReached) > 0
 }
 
 func runRotateClientKey(args []string, stdout, stderr io.Writer) int {

@@ -22,6 +22,7 @@ import (
 	"allmyram/internal/skew"
 	"allmyram/internal/sshsrv"
 	"allmyram/internal/transport"
+	"allmyram/internal/trust"
 	"allmyram/internal/warden"
 )
 
@@ -107,6 +108,7 @@ func serveRunner(ctx context.Context, configPath string, proxyLog io.Writer) err
 	go clock.Run(ctx)
 
 	srv, err := sshsrv.NewServer(sshsrv.Config{
+		Role:        trust.RoleRunner,
 		Name:        cfg.Name,
 		Owner:       cfg.Owner,
 		HostKey:     hostKey,

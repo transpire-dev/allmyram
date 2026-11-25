@@ -30,11 +30,14 @@ const InviteWait = 15 * time.Minute
 // runner before the invite listener closes.
 const inviteDrainTimeout = 5 * time.Second
 
-// InviteOptions say how to invite a runner.
+// InviteOptions say how to invite a runner or a sink.
 type InviteOptions struct {
-	// TailnetPeer is the laptop's tailnet IP, which the runner's egress
+	// Role is the role of the member invited: RoleRunner (the default when
+	// empty) or RoleSink.
+	Role trust.Role
+	// TailnetPeer is the laptop's tailnet IP, which a runner's egress
 	// self-check proves a job cannot reach. The zero value means
-	// DetectTailnetIP.
+	// DetectTailnetIP. A sink invite has none.
 	TailnetPeer netip.Addr
 	// Approve shows the owner the pending runner, with the fingerprint both
 	// screens show, and returns the owner's decision. Required.
@@ -56,14 +59,19 @@ type inviteListener interface {
 	Close() error
 }
 
-// Inviting is an open invite, waiting for one runner.
+// Inviting is an open invite, waiting for one runner or sink.
 type Inviting struct {
-	// Invite is what the owner gives the runner. It is a secret until the
+	// Invite is what the owner gives the member. It is a secret until the
 	// invite closes.
 	Invite join.Invite
-	// TailnetPeer is the tailnet IP the runner will be given, detected or as
-	// passed.
+	// Role is the role of the member invited.
+	Role trust.Role
+	// TailnetPeer is the tailnet IP a runner will be given, detected or as
+	// passed; zero for a sink.
 	TailnetPeer netip.Addr
+	// SinkPush says which runners the new sink record reached, once Wait
+	// has joined a sink.
+	SinkPush PushReport
 
 	laptop     *Laptop
 	approve    func(context.Context, join.Pending) (bool, error)
@@ -95,11 +103,23 @@ func (l *Laptop) prepareInvite(ctx context.Context, opts InviteOptions) (*Inviti
 	if opts.Approve == nil {
 		return nil, errors.New("owner: an invite needs an Approve callback")
 	}
-	peer := opts.TailnetPeer
-	if !peer.IsValid() {
-		var err error
-		if peer, err = DetectTailnetIP(ctx); err != nil {
-			return nil, err
+	role := opts.Role
+	switch role {
+	case "":
+		role = trust.RoleRunner
+	case trust.RoleRunner, trust.RoleSink:
+	default:
+		return nil, fmt.Errorf("owner: cannot invite a member in role %q", role)
+	}
+	// Only a runner runs the egress self-check the tailnet peer is for.
+	var peer netip.Addr
+	if role == trust.RoleRunner {
+		peer = opts.TailnetPeer
+		if !peer.IsValid() {
+			var err error
+			if peer, err = DetectTailnetIP(ctx); err != nil {
+				return nil, err
+			}
 		}
 	}
 	// What the join's hello needs, checked now.
@@ -116,6 +136,7 @@ func (l *Laptop) prepareInvite(ctx context.Context, opts InviteOptions) (*Inviti
 	}
 	return &Inviting{
 		Invite:      join.Invite{SignKey: pub},
+		Role:        role,
 		TailnetPeer: peer,
 		laptop:      l,
 		approve:     opts.Approve,
@@ -130,14 +151,16 @@ func (i *Inviting) listen(ln inviteListener, addr tailcat.Addr) {
 	i.Invite.Addr = addr
 }
 
-// Wait waits for the runner to connect, for at most InviteOptions.Wait, and
-// runs the join with it, asking InviteOptions.Approve. It returns the runner
-// once the runner has saved everything and client.json names it, or
-// join.ErrRefused if the owner refused. If the runner's final acknowledgement
-// is lost after client.json names it, Wait returns the runner together with an
-// error wrapping join.ErrAckLost: the runner is recorded on the laptop, but
-// may not have heard back, so the caller can tell the owner both. Wait closes
-// the invite, whatever happens; call it once.
+// Wait waits for the member to connect, for at most InviteOptions.Wait, and
+// runs the join with it, asking InviteOptions.Approve. It returns the member
+// once it has saved everything and client.json names it, or join.ErrRefused
+// if the owner refused. If the member's final acknowledgement is lost after
+// client.json names it, Wait returns the member together with an error
+// wrapping join.ErrAckLost: the member is recorded on the laptop, but may not
+// have heard back, so the caller can tell the owner both. A sink, once
+// recorded, becomes the sink: the owner key signs a sink record naming its
+// client key (a prompt), which is pushed to every runner (see SetSink and
+// SinkPush). Wait closes the invite, whatever happens; call it once.
 func (i *Inviting) Wait(ctx context.Context) (join.Pending, error) {
 	defer i.ln.Close()
 	acceptCtx, cancel := context.WithTimeout(ctx, i.wait)
@@ -148,7 +171,7 @@ func (i *Inviting) Wait(ctx context.Context) (join.Pending, error) {
 			return join.Pending{}, ctx.Err()
 		}
 		if errors.Is(err, context.DeadlineExceeded) {
-			return join.Pending{}, fmt.Errorf("no runner joined within %s; the invite is closed, so run invite again for a new one", i.wait)
+			return join.Pending{}, fmt.Errorf("no %s joined within %s; the invite is closed, so run invite again for a new one", i.Role, i.wait)
 		}
 		return join.Pending{}, err
 	}
@@ -158,8 +181,19 @@ func (i *Inviting) Wait(ctx context.Context) (join.Pending, error) {
 	drainCtx, cancel := context.WithTimeout(context.Background(), inviteDrainTimeout)
 	i.ln.Drain(drainCtx) // best effort: the outcome is already settled
 	cancel()
+	recorded := err == nil || errors.Is(err, join.ErrAckLost)
 	if errors.Is(err, join.ErrAckLost) {
-		return p, fmt.Errorf("runner %q is recorded on the laptop; the runner may not have heard back, so check that its join finished: %w", p.Name, err)
+		err = fmt.Errorf("%s %q is recorded on the laptop; the %s may not have heard back, so check that its join finished: %w", p.Role, p.Name, p.Role, err)
+	}
+	// SetSink pushes to the runners, which needs the revocations lock the
+	// join held until it returned.
+	if recorded && p.Role == trust.RoleSink {
+		rep, sinkErr := i.laptop.SetSink(ctx, p.ClientNodeKey)
+		i.SinkPush = rep
+		if sinkErr != nil {
+			err = errors.Join(err, fmt.Errorf("sink %q is recorded on the laptop, but making it the runners' sink failed: %w; "+
+				"to try again, run `allmyram invite --sink` and join it again", p.Name, sinkErr))
+		}
 	}
 	return p, err
 }
@@ -173,6 +207,7 @@ func (i *Inviting) join(ctx context.Context, conn net.Conn) (join.Pending, error
 	if err != nil {
 		return join.Pending{}, err
 	}
+	hello.Role = i.Role
 	hooks, release := i.laptop.joinHooks(i.approve, i.atTerminal)
 	defer release()
 	return join.RunLaptop(ctx, conn, ap.Addr().Unmap(), i.Invite, i.signKey, hello, hooks)
@@ -242,11 +277,27 @@ func (l *Laptop) joinHooks(approve func(context.Context, join.Pending) (bool, er
 				// owner look closer rather than less.
 				return true
 			}
-			e, ok := cfg.Runners[name]
-			return ok && (e.HostKey != authorizedLine(hostKey) || e.Address != string(addr))
+			// A name is a runner's or a sink's, never both; a member
+			// taking the other kind's name is refused in Finish.
+			if e, ok := cfg.Runners[name]; ok {
+				return e.HostKey != authorizedLine(hostKey) || e.Address != string(addr)
+			}
+			if e, ok := cfg.Sinks[name]; ok {
+				return e.HostKey != authorizedLine(hostKey) || e.Address != string(addr)
+			}
+			return false
 		},
 		Approve: approve,
 		Finish: func(ctx context.Context, p join.Pending, runnerRevs []trust.Revocation) (*ssh.Certificate, *trust.Revocations, error) {
+			// Refuse a name the other kind of member has before the member
+			// saves anything; Commit checks again under the config lock.
+			cfg, err := l.Dir.ReadConfig()
+			if err != nil {
+				return nil, nil, err
+			}
+			if err := addMember(&cfg, p); err != nil {
+				return nil, nil, err
+			}
 			h, err := l.Dir.LockRevocations()
 			if err != nil {
 				return nil, nil, err
@@ -279,23 +330,31 @@ func (l *Laptop) joinHooks(approve func(context.Context, join.Pending) (bool, er
 			if err != nil {
 				return nil, nil, err
 			}
-			cert, err := day.SignHost(p.HostKey, p.Name, trust.RoleRunner, l.Now())
+			cert, err := day.SignHost(p.HostKey, p.Name, p.Role, l.Now())
 			if err != nil {
 				return nil, nil, err
 			}
 			return cert, revs, nil
 		},
 		Commit: func(p join.Pending) error {
-			return l.Dir.UpdateConfig(func(cfg *laptopdir.Config) error {
-				if cfg.Runners == nil {
-					cfg.Runners = map[string]laptopdir.RunnerEntry{}
-				}
-				cfg.Runners[p.Name] = laptopdir.RunnerEntry{Address: string(p.Address), HostKey: authorizedLine(p.HostKey)}
-				return nil
-			})
+			return l.Dir.UpdateConfig(func(cfg *laptopdir.Config) error { return addMember(cfg, p) })
 		},
 	}
 	return hooks, release
+}
+
+// addMember records p in cfg as a runner or a sink, by its role.
+func addMember(cfg *laptopdir.Config, p join.Pending) error {
+	switch p.Role {
+	case trust.RoleRunner:
+		return cfg.AddRunner(p.Name, laptopdir.RunnerEntry{Address: string(p.Address), HostKey: authorizedLine(p.HostKey)})
+	case trust.RoleSink:
+		return cfg.AddSink(p.Name, laptopdir.SinkEntry{
+			Address: string(p.Address), HostKey: authorizedLine(p.HostKey), ClientNodeKey: p.ClientNodeKey.String(),
+		})
+	default:
+		return fmt.Errorf("owner: cannot record a member in role %q", p.Role)
+	}
 }
 
 func authorizedLine(k ssh.PublicKey) string {
