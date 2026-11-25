@@ -409,7 +409,7 @@ Decided 2026-11-25 (Gavin): job data gets its own disk. Scratch pads (kata jyck,
 
 **Interfaces:**
 - Consumes: Task 12's template and `Config.Image`.
-- Produces: a Lima disk named `allmyram-data` in the VM's `LIMA_HOME`, created by `limavm` when missing (`limactl disk create allmyram-data --size <Config.DataDisk> --format raw`), attached with `additionalDisks: [{name: allmyram-data, format: false}]`. It's never deleted by `destroy` or `Rebuild`. In the VM it's XFS, mounted at `/var/lib/allmyram/warden` before the warden starts.
+- Produces: a Lima disk named `allmyram-data` in the VM's `LIMA_HOME`, created by `limavm` when missing (`limactl disk create allmyram-data --size <Config.DataDisk> --format raw`), attached with `additionalDisks: [{name: allmyram-data, format: false}]`. `Config.DataDisk` defaults to `100GiB` (raw files are sparse on APFS), and the root `disk:` goes back to `20GiB`, the size experiment 24 used, since workspaces leave it. The disk is never deleted by `destroy` or `Rebuild`. In the VM it's XFS, mounted at `/var/lib/allmyram/warden` before the warden starts.
 
 - [ ] **Step 1: Find out**, from Lima 2.3.0's source and a scratch VM:
   - whether `additionalDisks` with `format: true` can make XFS (`fsType`) and where Lima mounts it;
