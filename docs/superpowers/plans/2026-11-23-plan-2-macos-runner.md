@@ -399,6 +399,34 @@ No product code. Same rules as experiments 22 and 23 (own `LIMA_HOME`, nothing a
 - [ ] **Step 6:** Run the darwin integration tests (`just test-mac ./internal/limavm/`) with `ALLMYRAM_TEST_VMIMAGE` naming a local `.raw.zst`. That's the same pattern as `ALLMYRAM_TEST_GVISOR`, which goes away. Run them red first: before Step 4 the old template can't find the image.
 - [ ] **Step 7: Commit** `limavm: boot the runner's VM from the pinned Garden Linux image`.
 
+### Task 11b: The job data disk
+
+Decided 2026-11-25 (Gavin): job data gets its own disk. Scratch pads (kata jyck, `wip/scratch-pads`) need reflink clones, and Gavin ruled "zfs is fine, btrfs is fine, xfs is fine. ext4 is NOT fine". Pads and workspaces must share one filesystem, because pads are cloned and renamed beside the workspaces. A Lima disk lives apart from the instance, so it survives a recreate (new image or binaries, unclean stop), and pads are kept as a cache.
+
+**Files:**
+- Modify: `internal/limavm/template.yaml`, `vm.go` and their tests; `deploy/vmimage/feature/allmyram/` (mount unit and makefs oneshot), `deploy/vmimage/check.sh`
+- Modify: `docs/how-allmyram-runs.md`, the spec's Mac section
+
+**Interfaces:**
+- Consumes: Task 12's template and `Config.Image`.
+- Produces: a Lima disk named `allmyram-data` in the VM's `LIMA_HOME`, created by `limavm` when missing (`limactl disk create allmyram-data --size <Config.DataDisk> --format raw`), attached with `additionalDisks: [{name: allmyram-data, format: false}]`. It's never deleted by `destroy` or `Rebuild`. In the VM it's XFS, mounted at `/var/lib/allmyram/warden` before the warden starts.
+
+- [ ] **Step 1: Find out**, from Lima 2.3.0's source and a scratch VM:
+  - whether `additionalDisks` with `format: true` can make XFS (`fsType`) and where Lima mounts it;
+  - otherwise, use experiment 22's method: `format: false, mount: false`, our own `var-lib-allmyram-warden.mount` on the disk's stable device path, after a oneshot running `systemd-makefs xfs`, which formats only a blank disk.
+
+  Also check:
+  - that `limactl delete --force` leaves the disk, and what lock it holds (`limactl disk unlock`);
+  - the device name under vz.
+
+  Write the answer into the plan's ledger, not a new experiment.
+- [ ] **Step 2: Failing tests:**
+  - in `internal/limavm` (fake limactl stub): `Start` on an absent VM creates the disk before `create`, and an existing disk is reused. `Rebuild` and the unclean-stop recreate never run `disk delete`. The rendered template attaches `allmyram-data`.
+  - in `check.sh`: `/var/lib/allmyram/warden` is XFS on the data disk; a file written there survives deleting and recreating the instance; `cp --reflink=always` works there as the warden's user.
+- [ ] **Step 3: Implement** until they pass. Bump `IMAGE_REVISION` and rebuild the image, then repin `vmimage.SHA512`.
+- [ ] **Step 4:** `just test-mac ./internal/limavm/` with the new image. `TestVMStopUnderRunLeavesNoRun` still passes: a recreate keeps the disk, and the warden's start-up sweep removes the dead run's workspace from it.
+- [ ] **Step 5: Commit** `limavm: keep job data on its own XFS disk`.
+
 ### Task 13: Retire `install.sh --vm`
 
 **Files:**
@@ -435,4 +463,4 @@ Task 9's steps, rerun on Gavin's Mac with the runner reinstalled from this branc
 
 ## Order and parallelism
 
-Task 1 first, alone (it gates everything). Then Tasks 2, 3 and 6 in parallel: they touch different files. Task 4 needs 3. Task 5 needs 2, 4 and 6. Task 7a and 7b in parallel, after 5; 7c after both. Then 8, then 9. Then 9a, 9b. Experiments 22–24 (10, 10b, 10c, 10d) chose the VM's OS. Then 11, 12, 13 in order (each needs the one before), then 14.
+Task 1 first, alone (it gates everything). Then Tasks 2, 3 and 6 in parallel: they touch different files. Task 4 needs 3. Task 5 needs 2, 4 and 6. Task 7a and 7b in parallel, after 5; 7c after both. Then 8, then 9. Then 9a, 9b. Experiments 22–24 (10, 10b, 10c, 10d) chose the VM's OS. Then 11, 12, 11b, 13 in order (each needs the one before), then 14.
