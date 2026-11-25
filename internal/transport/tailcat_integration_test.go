@@ -411,9 +411,14 @@ func TestTelemetryPortServed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	type peerCheck struct{ isDialer, isOther bool }
+	peers := make(chan peerCheck, 4)
 	l, err := Listen(ctx, filepath.Join(dir, "server.key"), []key.NodePublic{firstPub}, map[uint16]func(net.Conn){
-		SSHPort:       greeter("ssh hello"),
-		TelemetryPort: greeter("telemetry hello"),
+		SSHPort: greeter("ssh hello"),
+		TelemetryPort: func(c net.Conn) {
+			peers <- peerCheck{isDialer: PeerIs(c, firstPub), isOther: PeerIs(c, key.NewNode().Public())}
+			greeter("telemetry hello")(c)
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -424,6 +429,9 @@ func TestTelemetryPortServed(t *testing.T) {
 	}
 	if got := readGreeting(t, ctx, l.Addr, TelemetryPort, firstKey); got != "telemetry hello" {
 		t.Errorf("telemetry port greeting = %q", got)
+	}
+	if pc := <-peers; !pc.isDialer || pc.isOther {
+		t.Errorf("PeerIs on a real connection: dialer = %v (want true), other key = %v (want false)", pc.isDialer, pc.isOther)
 	}
 
 	// A key not on the list at start is refused until AllowClient adds it.

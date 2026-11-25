@@ -134,9 +134,9 @@ func (l *Listener) AllowClient(k key.NodePublic) {
 }
 
 // Listen starts a tailcat server whose identity lives in keyFile (created if
-// absent), accepting only the allowed client keys, and hands each connection
-// to a port in handlers to that port's handler, on its own goroutine;
-// connections to other ports are refused. It serves until ctx is cancelled.
+// absent), accepting only the allowed client keys, and dispatches each connection to
+// the handler registered for its port, on its own goroutine; connections to
+// other ports are refused. It serves until ctx is cancelled.
 // The address is a secret: it is kept nowhere, and a keyFile+".addr" an older
 // version saved is removed.
 //
