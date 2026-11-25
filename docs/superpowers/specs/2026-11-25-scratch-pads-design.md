@@ -1,6 +1,7 @@
 # Scratch pads: warm caches that carry over between jobs
 
-Kata issue jyck. Brainstormed with Gavin on 2026-11-25. Evidence:
+Kata issue jyck. Brainstormed with Gavin on 2026-11-25; approved by him the
+same day. Evidence:
 experiments 25 and 26 in `docs/experiments.md`. Reviewed by a fresh builder
 and by Carbon; their findings are folded in.
 
@@ -251,9 +252,9 @@ run never sees another's changes until it publishes and a later run clones.
   the runner's floor, the runner deletes versions, those over their soft
   maximum first, then least recently used (cloned or published). The floor
   is the data directory's free-space floor (kata xtb5): the smaller of 10%
-  of the filesystem and 40 GB, overridable in the runner config. (My
-  proposal, pending Gavin's confirmation: it replaces a budget in bytes
-  with "pads may use the disk down to the floor".)
+  of the filesystem and 40 GB, overridable in the runner config. (Gavin
+  confirmed, 2026-11-25: this replaces a budget in bytes with "pads may use
+  the disk down to the floor".)
 - **What clean-up never deletes:** a version being cloned from right now,
   and the version the current publish just made (so a publish can't wipe
   both the old version and the new one). If the versions that can't be
