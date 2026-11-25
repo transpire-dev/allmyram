@@ -47,11 +47,14 @@ func Hoardable(s Sample, reserve int64, arcShare float64) int64 {
 // IdleCores is the average number of idle cores between two samples, counting
 // the cores our own jobs were using as idle.
 func IdleCores(prev, cur Sample, elapsed time.Duration) float64 {
-	dTotal := cur.CPUTotal - prev.CPUTotal
-	if dTotal == 0 {
-		return 0
+	// A counter that went backwards was reset (reboot, cgroup recreated), so
+	// its term is dropped rather than computed from a wrapped difference.
+	var idle, ours float64
+	if cur.CPUTotal > prev.CPUTotal && cur.CPUIdle >= prev.CPUIdle {
+		idle = float64(cur.Cores) * float64(cur.CPUIdle-prev.CPUIdle) / float64(cur.CPUTotal-prev.CPUTotal)
 	}
-	idle := float64(cur.Cores) * float64(cur.CPUIdle-prev.CPUIdle) / float64(dTotal)
-	ours := float64(cur.JobsCPUUsec-prev.JobsCPUUsec) / 1e6 / elapsed.Seconds()
+	if elapsed > 0 && cur.JobsCPUUsec >= prev.JobsCPUUsec {
+		ours = float64(cur.JobsCPUUsec-prev.JobsCPUUsec) / 1e6 / elapsed.Seconds()
+	}
 	return idle + ours
 }

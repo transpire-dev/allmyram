@@ -58,3 +58,30 @@ func TestIdleCoresZeroWhenNoJiffiesElapsed(t *testing.T) {
 		t.Fatalf("IdleCores = %v, want 0", got)
 	}
 }
+
+func TestIdleCoresNonPositiveElapsedIgnoresJobs(t *testing.T) {
+	prev := Sample{CPUIdle: 1000, CPUTotal: 2000, Cores: 8}
+	cur := Sample{CPUIdle: 1500, CPUTotal: 3000, Cores: 8, JobsCPUUsec: 20_000_000}
+	for _, elapsed := range []time.Duration{0, -time.Second} {
+		if got := IdleCores(prev, cur, elapsed); math.Abs(got-4) > 1e-9 {
+			t.Fatalf("elapsed %v: IdleCores = %v, want 4 (idle only)", elapsed, got)
+		}
+	}
+}
+
+func TestIdleCoresCounterResets(t *testing.T) {
+	prev := Sample{CPUIdle: 1000, CPUTotal: 2000, Cores: 8, JobsCPUUsec: 50_000_000}
+	cases := map[string]Sample{
+		"idle reset":  {CPUIdle: 10, CPUTotal: 3000, Cores: 8, JobsCPUUsec: 70_000_000},
+		"total reset": {CPUIdle: 1500, CPUTotal: 10, Cores: 8, JobsCPUUsec: 70_000_000},
+	}
+	for name, cur := range cases {
+		if got := IdleCores(prev, cur, 10*time.Second); math.Abs(got-2) > 1e-9 {
+			t.Fatalf("%s: IdleCores = %v, want 2 (jobs only)", name, got)
+		}
+	}
+	cur := Sample{CPUIdle: 1500, CPUTotal: 3000, Cores: 8, JobsCPUUsec: 10}
+	if got := IdleCores(prev, cur, 10*time.Second); math.Abs(got-4) > 1e-9 {
+		t.Fatalf("jobs reset: IdleCores = %v, want 4 (idle only)", got)
+	}
+}
