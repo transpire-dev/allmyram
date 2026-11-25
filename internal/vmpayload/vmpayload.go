@@ -1,16 +1,20 @@
-// Package vmpayload assembles the directory a Mac runner's Lima VM is
-// provisioned from (limavm.Config.BinDir) out of what the running binary
-// carries: deploy/linux's files and the linux/arm64 allmyram and
-// allmyram-warden, embedded by `just build-darwin`. gVisor's release tarball
-// is too big to carry, so the binary pins it by URL and sha512 and downloads
-// it once into a cache.
+// Package vmpayload assembles the directory the Mac runner hands its Lima VM
+// through the share (limavm.Config.BinDir): the linux/arm64 allmyram and
+// allmyram-warden that `just build-darwin` embeds in the binary, the VM's
+// warden.json and a SHA256SUMS of the three. The VM image's
+// allmyram-binaries.service copies them onto the VM's disk at every boot and
+// checks them against SHA256SUMS before the warden and the proxy start
+// (deploy/vmimage/README.md). Everything else the VM runs is in its image
+// (internal/vmimage).
 package vmpayload
 
 import (
+	"bytes"
 	"compress/gzip"
 	"context"
-	"crypto/sha512"
+	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -20,26 +24,12 @@ import (
 	"strings"
 
 	"allmyram/deploy"
+	"allmyram/internal/warden"
 )
 
-// gVisor's aarch64 release, the one deploy/linux/install.sh pins for the VM.
-const (
-	GVisorRelease = "20261116.0"
-	GVisorURL     = "https://storage.googleapis.com/gvisor/releases/release/" + GVisorRelease + "/aarch64/gvisor.tar.zstd"
-	GVisorSHA512  = "4f95f25e09e856dd868e05a1ea5ee394bbe0ad0843ece141d161ac592385ee61eb654575c3b71fc6eab974eaa51028ed1a736f4821b4d462c3470b1e6616d5f3"
-)
-
-// The embedded payload and gVisor's expected hash, variables so tests can
-// use small stand-ins.
-var (
-	linuxFiles   = mustSub(deploy.Linux, "linux")
-	payloadFiles = mustSub(deploy.Payload, "payload/linux-arm64")
-	gvisorSHA512 = GVisorSHA512
-	// maxGVisorBytes bounds the download, and so the disk it can fill. The
-	// sha512 pins the exact bytes, 60,514,565 of them; anything bigger can't
-	// match, so 64 MiB stops a runaway download not long after that.
-	maxGVisorBytes int64 = 64 << 20
-)
+// payloadFiles is the embedded payload, a variable so tests can use a small
+// stand-in.
+var payloadFiles = mustSub(deploy.Payload, "payload/linux-arm64")
 
 func mustSub(fsys fs.FS, dir string) fs.FS {
 	sub, err := fs.Sub(fsys, dir)
@@ -52,23 +42,49 @@ func mustSub(fsys fs.FS, dir string) fs.FS {
 // binaries are the linux/arm64 builds the payload carries, each as <name>.gz.
 var binaries = []string{"allmyram", "allmyram-warden"}
 
-const gvisorFile = "gvisor.tar.zstd"
+const (
+	wardenConfigFile = "warden.json"
+	sumsFile         = "SHA256SUMS"
+)
 
 var errNoPayload = errors.New("this allmyram was built without the Mac runner's VM payload; build it with just build-darwin")
 
 // Fetch opens url's contents.
 type Fetch func(ctx context.Context, url string) (io.ReadCloser, error)
 
-// Assemble makes dir hold exactly what the VM is provisioned from: the
-// embedded deploy/linux files, the two linux/arm64 binaries (mode 0755),
-// gvisor.tar.zstd and, when registries is not nil, a registries file with
-// those contents (install.sh --vm reads it as the owner's allowlist). It
-// builds the new contents in a temporary sibling of dir and renames it into
-// place, so dir never holds a mix of old and new.
-//
-// gvisor.tar.zstd comes from cacheDir. A cached copy that is missing or fails
-// GVisorSHA512 is downloaded with fetch, and kept only once it matches.
-func Assemble(ctx context.Context, dir, cacheDir string, registries []byte, fetch Fetch) error {
+// WardenConfig is the VM's warden config, as deploy/linux/install.sh --vm
+// writes it, with the owner's registries: nil for the warden's defaults, an
+// empty list to allow none. The ids are the image's fixed ones
+// (deploy/vmimage's sysusers): jobs run as allmyram-job, 882. The warden's
+// only caller is Lima's guest agent, which is root (#18).
+func WardenConfig(registries []string) warden.ServerConfig {
+	const (
+		lib    = "/var/lib/allmyram"
+		share  = lib + "/share"
+		cgroup = "/sys/fs/cgroup/allmyram.slice/allmyram-warden.service"
+		jobID  = 882
+	)
+	return warden.ServerConfig{
+		Socket:        "/run/allmyram-warden/warden.sock",
+		CRISocket:     "/run/containerd/containerd.sock",
+		CgroupRoot:    cgroup + "/jobs",
+		SelfCgroup:    cgroup + "/warden",
+		StagingRoot:   share + "/staging",
+		WorkspaceRoot: lib + "/warden/workspaces",
+		LogRoot:       share + "/logs",
+		AllowedUID:    0,
+		RunnerUID:     jobID,
+		RunnerGID:     jobID,
+		InRunnerVM:    true,
+		Registries:    registries,
+	}
+}
+
+// Assemble makes dir hold exactly the two linux/arm64 binaries (mode 0755),
+// warden.json with w (0644) and their SHA256SUMS (0644). It builds the new
+// contents in a temporary sibling of dir and renames it into place, so dir
+// never holds a mix of old and new.
+func Assemble(ctx context.Context, dir string, w warden.ServerConfig) error {
 	for _, name := range binaries {
 		if _, err := fs.Stat(payloadFiles, name+".gz"); err != nil {
 			if errors.Is(err, fs.ErrNotExist) {
@@ -102,10 +118,12 @@ func Assemble(ctx context.Context, dir, cacheDir string, registries []byte, fetc
 	}
 	defer os.RemoveAll(tmp)
 
-	if err := writeTree(tmp, registries); err != nil {
-		return fmt.Errorf("vmpayload: assemble %s: %w", dir, err)
+	for _, name := range binaries {
+		if err := gunzip(name+".gz", filepath.Join(tmp, name)); err != nil {
+			return fmt.Errorf("vmpayload: assemble %s: %w", dir, err)
+		}
 	}
-	if err := placeGVisor(ctx, filepath.Join(tmp, gvisorFile), cacheDir, fetch); err != nil {
+	if err := AddWardenConfig(tmp, w); err != nil {
 		return err
 	}
 	// A directory can't be renamed over another, so the old one steps aside.
@@ -122,40 +140,68 @@ func Assemble(ctx context.Context, dir, cacheDir string, registries []byte, fetc
 	return nil
 }
 
-// writeTree writes vm-bin's contents, but for gVisor, into the empty
-// directory dir.
-func writeTree(dir string, registries []byte) error {
-	err := fs.WalkDir(linuxFiles, ".", func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		target := filepath.Join(dir, filepath.FromSlash(path))
-		if d.IsDir() {
-			return os.MkdirAll(target, 0o755)
-		}
-		in, err := linuxFiles.Open(path)
-		if err != nil {
-			return err
-		}
-		defer in.Close()
-		// install.sh runs as `bash install.sh`, so nothing here needs to be
-		// executable.
-		return writeFile(target, in, 0o644)
-	})
+// AddWardenConfig writes warden.json with w into dir, which already holds
+// allmyram and allmyram-warden, and then a SHA256SUMS of the three in
+// sha256sum's format, the one the image's copy-binaries reads.
+func AddWardenConfig(dir string, w warden.ServerConfig) error {
+	config, err := marshalWardenConfig(w)
 	if err != nil {
-		return err
+		return fmt.Errorf("vmpayload: %w", err)
 	}
-	for _, name := range binaries {
-		if err := gunzip(name+".gz", filepath.Join(dir, name)); err != nil {
-			return err
-		}
+	if err := writeFile(filepath.Join(dir, wardenConfigFile), bytes.NewReader(config), 0o644); err != nil {
+		return fmt.Errorf("vmpayload: %w", err)
 	}
-	if registries != nil {
-		if err := os.WriteFile(filepath.Join(dir, "registries"), registries, 0o644); err != nil {
-			return err
+	var sums bytes.Buffer
+	for _, name := range append(binaries, wardenConfigFile) {
+		sum, err := sha256File(filepath.Join(dir, name))
+		if err != nil {
+			return fmt.Errorf("vmpayload: %w", err)
 		}
+		fmt.Fprintf(&sums, "%s  %s\n", sum, name)
+	}
+	if err := writeFile(filepath.Join(dir, sumsFile), &sums, 0o644); err != nil {
+		return fmt.Errorf("vmpayload: %w", err)
 	}
 	return nil
+}
+
+// marshalWardenConfig writes w as JSON. ServerConfig leaves Registries out
+// when it is empty, which the warden reads as its default list, so an empty
+// list that is not nil, the owner allowing no registry, is written as [].
+func marshalWardenConfig(w warden.ServerConfig) ([]byte, error) {
+	b, err := json.Marshal(w)
+	if err != nil {
+		return nil, err
+	}
+	if w.Registries != nil && len(w.Registries) == 0 {
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(b, &fields); err != nil {
+			return nil, err
+		}
+		fields["registries"] = json.RawMessage("[]")
+		if b, err = json.Marshal(fields); err != nil {
+			return nil, err
+		}
+	}
+	var out bytes.Buffer
+	if err := json.Indent(&out, b, "", "  "); err != nil {
+		return nil, err
+	}
+	out.WriteByte('\n')
+	return out.Bytes(), nil
+}
+
+func sha256File(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 func gunzip(name, target string) error {
@@ -189,97 +235,4 @@ func writeFile(path string, r io.Reader, mode fs.FileMode) error {
 		return err
 	}
 	return out.Close()
-}
-
-// placeGVisor writes gVisor's tarball to dst from the cache in cacheDir,
-// first downloading it into the cache if the cache has no copy that matches
-// gvisorSHA512. The bytes are hashed as they are copied, so what lands in
-// dst is what was checked.
-func placeGVisor(ctx context.Context, dst, cacheDir string, fetch Fetch) error {
-	cached := filepath.Join(cacheDir, gvisorFile)
-	ok, err := copyIfMatches(cached, dst)
-	if err != nil || ok {
-		return err
-	}
-	if err := downloadGVisor(ctx, cacheDir, fetch); err != nil {
-		return err
-	}
-	ok, err = copyIfMatches(cached, dst)
-	if err == nil && !ok {
-		err = fmt.Errorf("vmpayload: %s no longer matches the sha512 it was downloaded with", cached)
-	}
-	return err
-}
-
-// copyIfMatches copies src to dst (mode 0644) and reports whether its sha512
-// is gvisorSHA512. A src that is missing or does not match leaves no dst.
-func copyIfMatches(src, dst string) (bool, error) {
-	in, err := os.Open(src)
-	if errors.Is(err, fs.ErrNotExist) {
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("vmpayload: %w", err)
-	}
-	defer in.Close()
-	h := sha512.New()
-	if err := writeFile(dst, io.TeeReader(in, h), 0o644); err != nil {
-		os.Remove(dst)
-		return false, fmt.Errorf("vmpayload: copy %s: %w", src, err)
-	}
-	if hex.EncodeToString(h.Sum(nil)) != gvisorSHA512 {
-		if err := os.Remove(dst); err != nil {
-			return false, fmt.Errorf("vmpayload: %w", err)
-		}
-		return false, nil
-	}
-	return true, nil
-}
-
-// downloadGVisor downloads GVisorURL into cacheDir's gvisor.tar.zstd. The
-// download goes to a temporary file first and replaces the cached copy only
-// once its sha512 is gvisorSHA512.
-func downloadGVisor(ctx context.Context, cacheDir string, fetch Fetch) error {
-	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
-		return fmt.Errorf("vmpayload: %w", err)
-	}
-	tmp, err := os.CreateTemp(cacheDir, "."+gvisorFile+".tmp-*")
-	if err != nil {
-		return fmt.Errorf("vmpayload: %w", err)
-	}
-	defer os.Remove(tmp.Name())
-	got, err := download(ctx, fetch, tmp)
-	if cerr := tmp.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
-		return fmt.Errorf("vmpayload: download gVisor from %s: %w", GVisorURL, err)
-	}
-	if got != gvisorSHA512 {
-		return fmt.Errorf("vmpayload: gVisor from %s has sha512 %s, want %s", GVisorURL, got, gvisorSHA512)
-	}
-	if err := os.Rename(tmp.Name(), filepath.Join(cacheDir, gvisorFile)); err != nil {
-		return fmt.Errorf("vmpayload: %w", err)
-	}
-	return nil
-}
-
-// download copies GVisorURL's contents, at most maxGVisorBytes of them, into
-// w and returns their sha512.
-func download(ctx context.Context, fetch Fetch, w io.Writer) (string, error) {
-	body, err := fetch(ctx, GVisorURL)
-	if err != nil {
-		return "", err
-	}
-	defer body.Close()
-	h := sha512.New()
-	// One byte past the limit tells a body of exactly the limit from a longer one.
-	n, err := io.Copy(io.MultiWriter(w, h), io.LimitReader(body, maxGVisorBytes+1))
-	if err != nil {
-		return "", err
-	}
-	if n > maxGVisorBytes {
-		return "", fmt.Errorf("over %d bytes, more than gVisor's release can be", maxGVisorBytes)
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
 }

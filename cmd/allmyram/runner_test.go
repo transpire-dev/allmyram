@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -193,20 +194,20 @@ func TestWarmInBackground(t *testing.T) {
 // httpFetch hands back a 200's body and refuses any other status.
 func TestHTTPFetch(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/gvisor.tar.zstd" {
+		if r.URL.Path != "/allmyram-vm.raw.zst" {
 			http.NotFound(w, r)
 			return
 		}
-		io.WriteString(w, "tarball")
+		io.WriteString(w, "image")
 	}))
 	defer srv.Close()
-	body, err := httpFetch(context.Background(), srv.URL+"/gvisor.tar.zstd")
+	body, err := httpFetch(context.Background(), srv.URL+"/allmyram-vm.raw.zst")
 	if err != nil {
 		t.Fatal(err)
 	}
 	b, err := io.ReadAll(body)
 	body.Close()
-	if err != nil || string(b) != "tarball" {
+	if err != nil || string(b) != "image" {
 		t.Errorf("body %q, %v", b, err)
 	}
 	// Errors leave the URL to the caller, which names it.
@@ -214,21 +215,37 @@ func TestHTTPFetch(t *testing.T) {
 		t.Errorf("err %v, want one naming the 404 and not the URL", err)
 	}
 	srv.Close()
-	if _, err := httpFetch(context.Background(), srv.URL+"/gvisor.tar.zstd"); err == nil || strings.Contains(err.Error(), srv.URL) {
+	if _, err := httpFetch(context.Background(), srv.URL+"/allmyram-vm.raw.zst"); err == nil || strings.Contains(err.Error(), srv.URL) {
 		t.Errorf("err %v, want a refused connection without the URL", err)
 	}
 }
 
-// The owner's registry allowlist, if the state dir has one, goes into the VM.
+// The owner's registry allowlist, if the state dir has one, goes into the
+// VM's warden.json, read as install.sh reads one: a host[:port] per line, #
+// comments and spaces dropped. No file means the warden's defaults; a file
+// with no registry in it allows none.
 func TestOwnerRegistries(t *testing.T) {
 	stateDir := t.TempDir()
-	if b, err := ownerRegistries(stateDir); b != nil || err != nil {
-		t.Errorf("no file: %q, %v; want nil, nil", b, err)
+	if got, err := ownerRegistries(stateDir); got != nil || err != nil {
+		t.Errorf("no file: %#v, %v; want nil, nil", got, err)
 	}
-	if err := os.WriteFile(filepath.Join(stateDir, "registries"), []byte("ghcr.io\n"), 0o644); err != nil {
+	for text, want := range map[string][]string{
+		"ghcr.io\n": {"ghcr.io"},
+		"# the owner's\n ghcr.io # images\n\nregistry.example:5000": {"ghcr.io", "registry.example:5000"},
+		"":                {},
+		"# none at all\n": {},
+	} {
+		if err := os.WriteFile(filepath.Join(stateDir, "registries"), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := ownerRegistries(stateDir); !reflect.DeepEqual(got, want) || err != nil {
+			t.Errorf("file %q: %#v, %v; want %#v", text, got, err, want)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(stateDir, "registries"), []byte("ghcr.io\nhttps://evil/\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if b, err := ownerRegistries(stateDir); string(b) != "ghcr.io\n" || err != nil {
-		t.Errorf("file: %q, %v", b, err)
+	if _, err := ownerRegistries(stateDir); err == nil || !strings.Contains(err.Error(), "https://evil/ is not a registry host[:port]") {
+		t.Errorf("bad line: err %v, want one naming it", err)
 	}
 }

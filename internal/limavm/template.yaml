@@ -1,12 +1,21 @@
 # allmyram's Lima VM. Rendered by internal/limavm; the rendering's sha256 is
 # how the runner knows the VM is out of date and rebuilds it.
 minimumLimaVersion: 2.0.0
-base:
-- template:_images/debian-13
+# The pinned Garden Linux image (deploy/vmimage), unpacked in the runner's
+# cache: no base template, nothing for Lima to download, and nothing to
+# provision. The image's allmyram-binaries.service installs the runner's
+# binaries and warden.json from the share at every boot.
+images:
+- location: {{q .Image}}
+  arch: aarch64
 vmType: vz
 cpus: {{.CPUs}}
 memory: {{q .Memory}}
+# The workspaces live on the VM's own disk.
 disk: 100GiB
+# Lima's boot script installs its guest agent under this prefix at every
+# boot; /usr/local is part of the image's read-only /usr.
+guestInstallPrefix: /var/usrlocal
 # Plain mode drops mounts and socket forwards, so it is off, and what plain
 # would have turned off is turned off here one by one.
 plain: false
@@ -29,15 +38,3 @@ portForwards:
 - guestPortRange: [1, 65535]
   guestIP: 0.0.0.0
   ignore: true
-provision:
-- mode: system
-  script: |
-    #!/bin/bash
-    set -eux -o pipefail
-    # Lima reruns this on every boot, and install.sh --vm is safe to rerun.
-    # apt-get needs its lists, which a fresh VM may lack.
-    if [[ -z "$(find /var/lib/apt/lists -type f ! -name lock -print -quit)" ]]; then
-      apt-get update
-    fi
-    # install.sh insists on sudo; Lima runs this as plain root.
-    sudo bash /var/lib/allmyram/share/bin/install.sh --vm --share /var/lib/allmyram/share --allowed-uid {{.AllowedUID}}

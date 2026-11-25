@@ -174,28 +174,29 @@ no longer be read.
 
 ## Inside the Mac runner's VM (`--vm`)
 
-A Mac runner keeps its sandboxes in a Lima VM (Debian 13 arm64) and runs the
-runner itself on the Mac. The VM's provisioning runs
+A Mac runner keeps its sandboxes in a Lima VM and runs the runner itself on
+the Mac. The runner no longer provisions that VM with `install.sh --vm`: it
+boots a pinned Garden Linux image (`deploy/vmimage`) that is built with this
+directory's units, egress rules and CNI network, and it hands the VM its
+`linux/arm64` binaries and `warden.json` through the share at every boot
+(`deploy/vmimage/README.md`). That `warden.json` is the one `install.sh --vm`
+writes. The section below describes `install.sh --vm`, which installs the
+same things on a Debian 13 arm64 VM:
 
 ```sh
 sudo bash install.sh --vm --share /var/lib/allmyram/share --allowed-uid UID
 ```
 
-from a directory holding the `linux/arm64` binaries, this directory's files
-and gVisor's aarch64 `gvisor.tar.zstd`. The Mac runner assembles that
-directory, `<state_dir>/vm-bin`, each time it starts: the binaries, and those
-of this directory's files that `install.sh --vm` reads, come from inside its
-own binary (`just build-darwin` embeds them), and gVisor is downloaded once into `<state_dir>/cache` and checked
-against the sha512 the binary pins (the same hash `install.sh` pins for
-aarch64). It installs
+run from a directory holding the `linux/arm64` binaries, this directory's
+files and gVisor's aarch64 `gvisor.tar.zstd`. It installs
 what the Linux install does, minus the runner: packages, gVisor, containerd,
 the egress bridge and nft table, and three units: `allmyram-warden`,
 `allmyram-egress` and `allmyram-proxy`. It exits 0 when the three are
 `active`. It refuses the runner's flags (`--name`, `--ca-pub`, `--host-cert`,
 `--host-key`, `--allowed`, `--tailnet-peer`, `--registries`). A file named
 `registries` beside `install.sh` is the owner's registry allowlist, as if
-given to `--registries`; the Mac runner puts one there from
-`allmyram install --registries`.
+given to `--registries`. The Mac runner instead writes the allowlist from
+`allmyram install --registries` into the `warden.json` it hands the VM.
 
 What differs from a Linux runner:
 

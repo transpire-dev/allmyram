@@ -33,7 +33,7 @@ import (
 
 const (
 	instanceName = "allmyram"
-	// GuestShare is where the VM sees the share, and where install.sh and the
+	// GuestShare is where the VM sees the share, and where the image and the
 	// warden expect it.
 	GuestShare = "/var/lib/allmyram/share"
 	// hashFile, in Home, holds the sha256 of the template the VM was created from.
@@ -73,15 +73,17 @@ type Config struct {
 	Home string
 	// ShareDir is the Mac directory mounted writable at /var/lib/allmyram/share.
 	ShareDir string
-	// BinDir holds the linux/arm64 allmyram, allmyram-warden, gvisor.tar.zstd,
-	// install.sh and its siblings. They are copied into <ShareDir>/bin when
-	// the VM is created, and install.sh runs from there.
+	// BinDir holds the linux/arm64 allmyram and allmyram-warden, the VM's
+	// warden.json and their SHA256SUMS (internal/vmpayload). They are copied
+	// into <ShareDir>/bin when the VM is created, and the image's
+	// allmyram-binaries.service installs them from there at every boot.
 	BinDir string
+	// Image is the absolute path of the raw disk image the VM is created
+	// from (internal/vmimage). Lima copies it into the instance.
+	Image string
 	// CPUs and Memory (a Lima size such as "8GiB") size the VM.
 	CPUs   int
 	Memory string
-	// AllowedUID is the uid in the VM allowed to call the warden.
-	AllowedUID int
 }
 
 // State is the VM's lifecycle state.
@@ -119,6 +121,9 @@ func New(cfg Config) (*VM, error) {
 	if !filepath.IsAbs(cfg.BinDir) {
 		return nil, fmt.Errorf("limavm: bin dir %q is not absolute", cfg.BinDir)
 	}
+	if !filepath.IsAbs(cfg.Image) {
+		return nil, fmt.Errorf("limavm: image %q is not absolute", cfg.Image)
+	}
 	if userHome, err := os.UserHomeDir(); err == nil {
 		owners := filepath.Join(userHome, ".lima")
 		if rel, err := filepath.Rel(owners, filepath.Clean(cfg.Home)); err == nil && rel != ".." && !strings.HasPrefix(rel, "../") {
@@ -130,9 +135,6 @@ func New(cfg Config) (*VM, error) {
 	}
 	if cfg.Memory == "" {
 		return nil, errors.New("limavm: memory is empty")
-	}
-	if cfg.AllowedUID < 0 {
-		return nil, fmt.Errorf("limavm: allowed uid %d is negative", cfg.AllowedUID)
 	}
 	// Lima puts unix sockets under Home, and a path longer than sun_path
 	// can't be bound. Say so now rather than as a failed start.
@@ -157,7 +159,7 @@ func (v *VM) Render() ([]byte, string, error) {
 		"Memory":       v.cfg.Memory,
 		"ShareDir":     v.cfg.ShareDir,
 		"WardenSocket": v.WardenSocket(),
-		"AllowedUID":   v.cfg.AllowedUID,
+		"Image":        v.cfg.Image,
 	})
 	if err != nil {
 		return nil, "", fmt.Errorf("limavm: render template: %w", err)
@@ -269,11 +271,13 @@ func (v *VM) Start(ctx context.Context) error {
 	return v.startAndVerify(ctx)
 }
 
-// startAndVerify starts the VM and checks that provisioning left allmyram's
-// three services active. Lima treats a failed provision script as a warning
-// and reports the VM running, so without this a VM with no warden would look
-// healthy. A VM that fails the check is stopped, so it holds no RAM and the
-// next Start boots and checks it again.
+// startAndVerify starts the VM and checks that allmyram's units are active:
+// allmyram-binaries, which installed the runner's binaries and warden.json
+// from the share, and the three services. Lima reports a VM running once it
+// boots, whatever its units did, so without this a VM with no warden (a
+// share whose binaries failed their check, say) would look healthy. A VM
+// that fails the check is stopped, so it holds no RAM and the next Start
+// boots and checks it again.
 func (v *VM) startAndVerify(ctx context.Context) error {
 	if err := v.forgetCleanStop(); err != nil {
 		return err
@@ -285,7 +289,7 @@ func (v *VM) startAndVerify(ctx context.Context) error {
 	if verifyErr == nil {
 		return nil
 	}
-	err := fmt.Errorf("limavm: VM started but its allmyram services are not active (see the provision output in %s): %w",
+	err := fmt.Errorf("limavm: VM started but its allmyram services are not active (see their journals in the VM, and the boot in %s): %w",
 		filepath.Join(v.cfg.Home, instanceName, "ha.stderr.log"), verifyErr)
 	// The caller's ctx may be what ran out, and the VM must stop regardless.
 	stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
@@ -317,7 +321,7 @@ func (v *VM) verifyServices(ctx context.Context) error {
 			}
 		}
 		_, err = v.run(ctx, "shell", instanceName, "systemctl", "is-active", "--quiet",
-			"allmyram-warden", "allmyram-egress", "allmyram-proxy")
+			"allmyram-binaries", "allmyram-warden", "allmyram-egress", "allmyram-proxy")
 		if err == nil {
 			return nil
 		}
@@ -502,8 +506,8 @@ func (v *VM) create(ctx context.Context) error {
 	return nil
 }
 
-// prepareShare puts a fresh copy of BinDir at <ShareDir>/bin, where the VM's
-// provisioning finds install.sh and what it installs.
+// prepareShare puts a fresh copy of BinDir at <ShareDir>/bin, where the image's
+// allmyram-binaries.service installs the binaries and warden.json from.
 func (v *VM) prepareShare() error {
 	dst := filepath.Join(v.cfg.ShareDir, "bin")
 	if err := os.RemoveAll(dst); err != nil {
