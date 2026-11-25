@@ -1,0 +1,57 @@
+// Package hostmetrics reads Linux host memory, pressure and CPU, and works out
+// how much memory the host could lend to jobs.
+package hostmetrics
+
+import "time"
+
+// Paths says where to read from. An empty cgroup path leaves its readings 0.
+type Paths struct {
+	Proc         string // defaults to /proc
+	JobsCgroup   string // cgroup directory holding every job
+	WardenCgroup string // cgroup directory of the warden
+}
+
+// Pressure is a pressure-stall-information line pair, as percentages over 10 s.
+type Pressure struct {
+	SomeAvg10, FullAvg10 float64
+}
+
+// Sample is one reading of the host. Memory is in bytes. CPUIdle and CPUTotal
+// are cumulative jiffies; JobsCPUUsec is cumulative microseconds.
+type Sample struct {
+	MemTotal, MemAvailable int64
+	ARCSize, ARCMin        int64
+	// JobsUnreclaimable is job memory that cannot be reclaimed under pressure:
+	// anon + shmem + kernel + sock.
+	JobsUnreclaimable int64
+	JobsCPUUsec       int64
+	WardenMemory      int64
+	SelfRSS           int64
+	MemPressure       Pressure
+	CPUPressure       Pressure
+	CPUIdle, CPUTotal uint64
+	Cores             int
+}
+
+// Hoardable is the memory the runner can lend to jobs: what the kernel can
+// free (MemAvailable, which already counts clean page cache), plus arcShare of
+// the ZFS cache above its floor, plus memory jobs hold that cannot be
+// reclaimed, less the owner's reserve. It never exceeds MemTotal-reserve and
+// is never negative.
+func Hoardable(s Sample, reserve int64, arcShare float64) int64 {
+	arc := int64(arcShare * float64(max(0, s.ARCSize-s.ARCMin)))
+	h := min(s.MemAvailable+arc+s.JobsUnreclaimable-reserve, s.MemTotal-reserve)
+	return max(0, h)
+}
+
+// IdleCores is the average number of idle cores between two samples, counting
+// the cores our own jobs were using as idle.
+func IdleCores(prev, cur Sample, elapsed time.Duration) float64 {
+	dTotal := cur.CPUTotal - prev.CPUTotal
+	if dTotal == 0 {
+		return 0
+	}
+	idle := float64(cur.Cores) * float64(cur.CPUIdle-prev.CPUIdle) / float64(dTotal)
+	ours := float64(cur.JobsCPUUsec-prev.JobsCPUUsec) / 1e6 / elapsed.Seconds()
+	return idle + ours
+}
