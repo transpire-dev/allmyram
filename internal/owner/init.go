@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -40,9 +41,11 @@ type InitOptions struct {
 type InitResult struct {
 	OwnerFingerprint     string
 	ClientKeyFingerprint string
-	// DroppedRunners are the runners removed from client.json: they were
-	// trusted under an earlier setup and must rejoin.
+	// DroppedRunners and DroppedSinks are the runners and sinks removed
+	// from client.json: they were trusted under an earlier setup and must
+	// rejoin.
 	DroppedRunners []string
+	DroppedSinks   []string
 }
 
 // Init sets the laptop up from an owner key held in an ssh-agent. The agent is
@@ -148,11 +151,15 @@ func Init(ctx context.Context, opts InitOptions) (InitResult, error) {
 		OwnerFingerprint:     ssh.FingerprintSHA256(ownerPub),
 		ClientKeyFingerprint: ssh.FingerprintSHA256(clientPub),
 	}
-	// Runners trusted under an earlier setup must rejoin under this owner.
-	for name := range old.Runners {
-		res.DroppedRunners = append(res.DroppedRunners, name)
+	// Runners and sinks trusted under an earlier setup must rejoin under
+	// this owner.
+	res.DroppedRunners = slices.Sorted(maps.Keys(old.Runners))
+	res.DroppedSinks = slices.Sorted(maps.Keys(old.Sinks))
+	// A sink record from an earlier setup would not verify under this owner;
+	// a sink that rejoins gets a new one.
+	if err := os.Remove(dir.File(laptopdir.SinkRecordFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return InitResult{}, err
 	}
-	slices.Sort(res.DroppedRunners)
 	if opts.NewOwner {
 		// The old owner's revocations cannot be verified under the new one.
 		if err := revs.Remove(); err != nil {

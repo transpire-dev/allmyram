@@ -346,14 +346,62 @@ func (l *Laptop) signHost(hostKey ssh.PublicKey, name string, role trust.Role) (
 	return day.SignHost(hostKey, name, role, l.Now())
 }
 
-// Remove drops runner from client.json, so the laptop stops trusting and
-// using it. Nothing is sent to the runner.
-func (l *Laptop) Remove(runner string) error {
-	return l.Dir.UpdateConfig(func(cfg *laptopdir.Config) error {
-		if _, ok := cfg.Runners[runner]; !ok {
-			return fmt.Errorf("%s names no runner %q", l.Dir.ConfigPath, runner)
+// Remove drops the runner or sink called name from client.json, so the
+// laptop stops trusting and using it. Nothing is sent to a removed runner;
+// the sink is sent the runners left (see SyncSink), and a failure to is
+// only warned about. Removing the sink the laptop's sink record names first
+// has the owner key sign a record naming no sink (a prompt) and pushes it
+// to every runner, which then stop keeping telemetry; that push's report is
+// returned, and nil when no record was signed. If that record cannot be
+// signed or pushed, the sink stays in client.json.
+func (l *Laptop) Remove(ctx context.Context, name string) (*PushReport, error) {
+	cfg, err := l.Dir.ReadConfig()
+	if err != nil {
+		return nil, err
+	}
+	if sink, ok := cfg.Sinks[name]; ok {
+		return l.removeSink(ctx, name, sink)
+	}
+	err = l.Dir.UpdateConfig(func(cfg *laptopdir.Config) error {
+		if _, ok := cfg.Runners[name]; !ok {
+			return fmt.Errorf("%s names no runner or sink %q", l.Dir.ConfigPath, name)
 		}
-		delete(cfg.Runners, runner)
+		delete(cfg.Runners, name)
 		return nil
 	})
+	if err != nil {
+		return nil, err
+	}
+	l.syncSinkOrWarn(ctx)
+	return nil, nil
+}
+
+// removeSink retires sink if the laptop's sink record names it, then drops
+// it from client.json.
+func (l *Laptop) removeSink(ctx context.Context, name string, sink laptopdir.SinkEntry) (*PushReport, error) {
+	ownerPub, err := l.Dir.OwnerPub()
+	if err != nil {
+		return nil, err
+	}
+	held, err := l.Dir.ReadSinkRecord(ownerPub)
+	if err != nil {
+		return nil, err
+	}
+	var rep *PushReport
+	// Another sink the record names stays the runners' sink.
+	if held != nil && held.NodeKey.String() == sink.ClientNodeKey {
+		r, err := l.SetSink(ctx, key.NodePublic{})
+		if err != nil {
+			return &r, fmt.Errorf("could not tell the runners there is no sink, so sink %q stays in client.json; run remove again: %w", name, err)
+		}
+		rep = &r
+	}
+	err = l.Dir.UpdateConfig(func(cfg *laptopdir.Config) error {
+		if _, ok := cfg.Sinks[name]; !ok {
+			return fmt.Errorf("%s names no runner or sink %q", l.Dir.ConfigPath, name)
+		}
+		delete(cfg.Sinks, name)
+		return nil
+	})
+	return rep, err
 }

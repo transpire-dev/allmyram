@@ -164,8 +164,10 @@ func (i *Inviting) listen(ln inviteListener, addr tailcat.Addr) {
 // recorded, becomes the sink: the owner key signs a sink record naming its
 // client key (a prompt), which is pushed to every runner (see SetSink,
 // SinkPush and SinkErr); that step's failure is SinkErr, never Wait's error,
-// which is only the join's. Wait closes the invite, whatever happens; call
-// it once.
+// which is only the join's. The sink's service starts only after its join,
+// so Wait does not send it the runner list: see SyncNewSink. A runner, once
+// recorded, is sent to the sink (see SyncSink), and a failure to is only
+// warned about. Wait closes the invite, whatever happens; call it once.
 func (i *Inviting) Wait(ctx context.Context) (join.Pending, error) {
 	defer i.ln.Close()
 	acceptCtx, cancel := context.WithTimeout(ctx, i.wait)
@@ -199,6 +201,9 @@ func (i *Inviting) Wait(ctx context.Context) (join.Pending, error) {
 			i.SinkErr = fmt.Errorf("sink %q is recorded on the laptop, but making it the runners' sink failed: %w; "+
 				"to try again, run `allmyram invite --sink` and join it again", p.Name, sinkErr)
 		}
+	}
+	if recorded && p.Role == trust.RoleRunner {
+		i.laptop.syncSinkOrWarn(ctx)
 	}
 	return p, err
 }

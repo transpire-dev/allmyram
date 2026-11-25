@@ -68,11 +68,14 @@ func runInit(args []string, stdout, stderr io.Writer) int {
 	if len(res.DroppedRunners) > 0 {
 		fmt.Fprintf(stdout, "dropped runners trusted under the old setup; rejoin each with `allmyram invite` and `install.sh --join`: %s\n", strings.Join(res.DroppedRunners, ", "))
 	}
+	if len(res.DroppedSinks) > 0 {
+		fmt.Fprintf(stdout, "dropped sinks trusted under the old setup; rejoin each with `allmyram invite --sink` and `allmyram join --sink`: %s\n", strings.Join(res.DroppedSinks, ", "))
+	}
 	return 0
 }
 
 func runInvite(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	fs := newFlagSet("invite", "on the laptop to add a runner, or to rejoin one. It prints the tailnet IP the runner's egress self-check will prove a job cannot reach, and an invite: a secret to paste into `sudo bash install.sh --name NAME --join` on the runner within 15 minutes. When the runner connects, check that both screens show the same fingerprint, then approve. With --sink it invites the sink instead, which collects the runners' telemetry: paste the invite into `allmyram join --sink --name NAME --state-dir DIR` there, and once it joins the owner key signs a record making it the runners' sink (one Touch ID prompt), which goes to every runner. It needs a terminal, since nothing else can approve.", stderr)
+	fs := newFlagSet("invite", "on the laptop to add a runner, or to rejoin one. It prints the tailnet IP the runner's egress self-check will prove a job cannot reach, and an invite: a secret to paste into `sudo bash install.sh --name NAME --join` on the runner within 15 minutes. When the runner connects, check that both screens show the same fingerprint, then approve. With --sink it invites the sink instead, which collects the runners' telemetry: paste the invite into `allmyram join --sink --name NAME --state-dir DIR` there, and once it joins the owner key signs a record making it the runners' sink (one Touch ID prompt), which goes to every runner, and the laptop sends the sink the runner list once its service answers. It needs a terminal, since nothing else can approve.", stderr)
 	configPath := configFlag(fs)
 	sink := fs.Bool("sink", false, "invite the sink rather than a runner")
 	peerFlag := fs.String("tailnet-peer", "", "this laptop's tailnet IP (default: found from Tailscale); not for a sink")
@@ -108,6 +111,7 @@ func runInvite(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(err)
 	}
+	laptop.Warn = stderr
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	opts := owner.InviteOptions{
@@ -136,6 +140,11 @@ func runInvite(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	code := reportInvite(p, err, stdout, stderr)
 	if *sink && code == 0 {
 		code = reportSinkSet(inviting.SinkPush, inviting.SinkErr, stdout, stderr)
+		fmt.Fprintln(stderr, "waiting for the sink's service to take the runner list...")
+		if err := laptop.SyncNewSink(ctx); err != nil {
+			return fail(err)
+		}
+		fmt.Fprintln(stdout, "sent the sink the runner list")
 	}
 	return code
 }
@@ -148,7 +157,7 @@ func reportSinkSet(rep owner.PushReport, sinkErr error, stdout, stderr io.Writer
 		fmt.Fprintf(stderr, "allmyram invite: %v\n", sinkErr)
 		return 1
 	}
-	printSinkPush(stdout, stderr, rep)
+	printSinkPush(stdout, stderr, "invite", rep)
 	return 0
 }
 
@@ -217,7 +226,7 @@ func askApproval(stdin io.Reader, stderr io.Writer, role trust.Role, name string
 }
 
 func runInfo(args []string, stdout, stderr io.Writer) int {
-	fs := newFlagSet("info", "to see the laptop's state: the owner key and whether the ssh-agent offers it, the client key and its approval, how long the day key and client certificate have left, each runner's host-certificate expiry as last seen, and how many revocations it holds. It never prompts.", stderr)
+	fs := newFlagSet("info", "to see the laptop's state: the owner key and whether the ssh-agent offers it, the client key and its approval, how long the day key and client certificate have left, each runner's and sink's host-certificate expiry as last seen, and how many revocations it holds. It never prompts.", stderr)
 	configPath := configFlag(fs)
 	if code, ok := parseFlags(fs, args); !ok {
 		return code
@@ -257,13 +266,17 @@ func printInfo(w io.Writer, info owner.Info, now time.Time) {
 	fmt.Fprintf(tw, "client key:\t%s (%s, %s)\n", info.ClientKeyFingerprint, approval, revoked)
 	fmt.Fprintf(tw, "day key:\t%s\n", describeExpiry(info.DayKeyExpires, now))
 	fmt.Fprintf(tw, "client cert:\t%s\n", describeExpiry(info.ClientCertExpires, now))
-	for _, r := range info.Runners {
-		if r.HostCertExpires.IsZero() {
-			fmt.Fprintf(tw, "runner %s:\thost certificate not seen yet\n", r.Name)
-		} else {
-			fmt.Fprintf(tw, "runner %s:\thost certificate %s\n", r.Name, describeExpiry(r.HostCertExpires, now))
+	printMembers := func(kind string, members []owner.MemberInfo) {
+		for _, m := range members {
+			if m.HostCertExpires.IsZero() {
+				fmt.Fprintf(tw, "%s %s:\thost certificate not seen yet\n", kind, m.Name)
+			} else {
+				fmt.Fprintf(tw, "%s %s:\thost certificate %s\n", kind, m.Name, describeExpiry(m.HostCertExpires, now))
+			}
 		}
 	}
+	printMembers("runner", info.Runners)
+	printMembers("sink", info.Sinks)
 	fmt.Fprintf(tw, "revocations:\t%d\n", info.Revocations)
 	switch {
 	case info.NTPOff:
@@ -317,7 +330,7 @@ func runRenewDayKey(args []string, stdout, stderr io.Writer) int {
 }
 
 func runRenew(args []string, stdout, stderr io.Writer) int {
-	fs := newFlagSetWithArgs("renew", "RUNNER", "when a runner's host certificate has expired, after a long time unused: it connects anyway, checking everything but the expiry, and sends the runner a new 30-day certificate. A certificate with time left renews itself whenever the laptop connects.", stderr)
+	fs := newFlagSetWithArgs("renew", "NAME", "when a runner's or the sink's host certificate has expired, after a long time unused: it connects anyway, checking everything but the expiry, and sends it a new 30-day certificate. A certificate with time left renews itself whenever the laptop connects.", stderr)
 	configPath := configFlag(fs)
 	operands, code, ok := parseFlagsWithArgs(fs, args, 1)
 	if !ok {
@@ -390,11 +403,11 @@ func printPushReport(stdout, stderr io.Writer, cmd string, rep owner.PushReport)
 	}
 }
 
-// printSinkPush says which runners the record naming a newly joined sink
-// reached and, on stderr, which it did not and why.
-func printSinkPush(stdout, stderr io.Writer, rep owner.PushReport) {
-	if printReached(stdout, stderr, "invite", rep) {
-		fmt.Fprintln(stderr, "allmyram invite: runners not reached keep their old sink until the laptop next connects to them")
+// printSinkPush says which runners a new sink record (from cmd) reached
+// and, on stderr, which it did not and why.
+func printSinkPush(stdout, stderr io.Writer, cmd string, rep owner.PushReport) {
+	if printReached(stdout, stderr, cmd, rep) {
+		fmt.Fprintf(stderr, "allmyram %s: runners not reached keep their old sink until the laptop next connects to them\n", cmd)
 	}
 }
 
@@ -437,20 +450,69 @@ func runRotateClientKey(args []string, stdout, stderr io.Writer) int {
 }
 
 func runRemove(args []string, stdout, stderr io.Writer) int {
-	fs := newFlagSetWithArgs("remove", "RUNNER", "to stop trusting and using a runner: it is dropped from client.json. Nothing changes on the runner, which keeps admitting this laptop's key; to retire the machine, uninstall allmyram there too.", stderr)
+	fs := newFlagSetWithArgs("remove", "NAME", "to stop trusting and using a runner or a sink: it is dropped from client.json. Nothing changes on a runner, which keeps admitting this laptop's key; to retire the machine, uninstall allmyram there too. The sink is sent the runners left. Removing the runners' sink first has the owner key sign a record saying there is no sink (one Touch ID prompt), which goes to every runner, so they stop keeping telemetry.", stderr)
 	configPath := configFlag(fs)
 	operands, code, ok := parseFlagsWithArgs(fs, args, 1)
 	if !ok {
 		return code
 	}
+	name := operands[0]
 	laptop, err := openLaptop(*configPath)
-	if err == nil {
-		err = laptop.Remove(operands[0])
-	}
 	if err != nil {
 		fmt.Fprintf(stderr, "allmyram remove: %v\n", err)
 		return 1
 	}
-	fmt.Fprintf(stdout, "removed %s\n", operands[0])
+	laptop.Warn = stderr
+	cfg, err := laptop.Dir.ReadConfig()
+	if err != nil {
+		fmt.Fprintf(stderr, "allmyram remove: %v\n", err)
+		return 1
+	}
+	_, isSink := cfg.Sinks[name]
+	rep, err := laptop.Remove(context.Background(), name)
+	if err != nil {
+		if rep != nil {
+			printSinkPush(stdout, stderr, "remove", *rep)
+		}
+		fmt.Fprintf(stderr, "allmyram remove: %v\n", err)
+		return 1
+	}
+	switch {
+	case rep != nil:
+		fmt.Fprintf(stdout, "removed sink %s; the runners now have no sink\n", name)
+		printSinkPush(stdout, stderr, "remove", *rep)
+	case isSink:
+		fmt.Fprintf(stdout, "removed sink %s\n", name)
+	default:
+		fmt.Fprintf(stdout, "removed %s\n", name)
+	}
+	return 0
+}
+
+func runSyncSink(args []string, stdout, stderr io.Writer) int {
+	fs := newFlagSet("sync-sink", "to send the sink the list of runners it collects telemetry from, when a join or remove could not reach it. Every runner join and removal sends it by itself.", stderr)
+	configPath := configFlag(fs)
+	if code, ok := parseFlags(fs, args); !ok {
+		return code
+	}
+	laptop, err := openLaptop(*configPath)
+	if err != nil {
+		fmt.Fprintf(stderr, "allmyram sync-sink: %v\n", err)
+		return 1
+	}
+	laptop.Warn = stderr
+	cfg, err := laptop.Dir.ReadConfig()
+	if err == nil && len(cfg.Sinks) == 0 {
+		fmt.Fprintln(stdout, "no sink to send the runner list to")
+		return 0
+	}
+	if err == nil {
+		err = laptop.SyncSink(context.Background())
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "allmyram sync-sink: %v\n", err)
+		return 1
+	}
+	fmt.Fprintln(stdout, "sent the sink the runner list")
 	return 0
 }

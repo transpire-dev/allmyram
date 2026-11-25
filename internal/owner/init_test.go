@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
+	"tailscale.com/types/key"
 
 	"allmyram/internal/filelock"
 	"allmyram/internal/laptopdir"
@@ -111,10 +112,16 @@ func TestInitNewOwnerResets(t *testing.T) {
 	must(t, err)
 	must(t, l.Dir.UpdateConfig(func(c *laptopdir.Config) error {
 		c.Runners = map[string]laptopdir.RunnerEntry{"b": {Address: "x"}, "a": {Address: "y"}}
+		c.Sinks = map[string]laptopdir.SinkEntry{"collector": {Address: "z"}}
 		return nil
 	}))
 	revPath := l.Dir.File(laptopdir.RevocationsFile)
 	must(t, os.WriteFile(revPath, nil, 0o600))
+	// A sink record signed by the old owner, which no runner of the new
+	// one would take.
+	_, err = l.SetSink(ctx, key.NewNode().Public())
+	must(t, err)
+	recordPath := l.Dir.File(laptopdir.SinkRecordFile)
 
 	agent2 := trusttest.StartAgent(t)
 	newPub := agent2.AddEd25519Owner(t)
@@ -128,6 +135,12 @@ func TestInitNewOwnerResets(t *testing.T) {
 	if !slices.Equal(second.DroppedRunners, []string{"a", "b"}) {
 		t.Errorf("DroppedRunners = %v", second.DroppedRunners)
 	}
+	if !slices.Equal(second.DroppedSinks, []string{"collector"}) {
+		t.Errorf("DroppedSinks = %v", second.DroppedSinks)
+	}
+	if _, err := os.Stat(recordPath); !os.IsNotExist(err) {
+		t.Errorf("the old owner's sink record remains: %v", err)
+	}
 	if second.ClientKeyFingerprint == first.ClientKeyFingerprint {
 		t.Error("client key was kept")
 	}
@@ -136,7 +149,7 @@ func TestInitNewOwnerResets(t *testing.T) {
 	}
 	cfg, err := l.Dir.ReadConfig()
 	must(t, err)
-	if len(cfg.Runners) != 0 || cfg.OwnerAgentSocket != agent2.Socket {
+	if len(cfg.Runners) != 0 || len(cfg.Sinks) != 0 || cfg.OwnerAgentSocket != agent2.Socket {
 		t.Errorf("config = %+v", cfg)
 	}
 	if _, err := trust.CheckClientCert(newPub, clientCert(t, l), time.Now(), nil); err != nil {
