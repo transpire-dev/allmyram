@@ -16,6 +16,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"allmyram/internal/cgroup"
 	"allmyram/internal/cri"
 	"allmyram/internal/job"
 )
@@ -277,8 +278,11 @@ func TestCreateInRunnerVMRefusesStaleWorkspace(t *testing.T) {
 }
 
 // In the runner's VM, Stop removes the workspace rather than moving it back
-// to staging, including a directory the job closed to everyone.
+// to staging, including a directory the job closed to everyone, and returns
+// the job cgroup's final usage, as on Linux.
 func TestStopInRunnerVMRemovesWorkspace(t *testing.T) {
+	cgroup.AllowPlainDirForTests = true
+	t.Cleanup(func() { cgroup.AllowPlainDirForTests = false })
 	cfg, logs := vmConfig(t)
 	client := startFakeServer(t, cfg, newFakeCRI(false), nil)
 	run, other := stageRun(t, cfg), stageRun(t, cfg)
@@ -296,9 +300,14 @@ func TestStopInRunnerVMRemovesWorkspace(t *testing.T) {
 	mustSymlink(t, cfg.StagingRoot, filepath.Join(ws, "staging"))
 	keep := filepath.Join(cfg.WorkspaceRoot, other)
 	mustMkdir(t, keep, 0o770)
+	cgDir := writeUsageFiles(t, cfg, run, "1000\n", "500\n", "usage_usec 1234\nuser_usec 1000\n")
 
-	if _, err := client.Stop(context.Background(), run); err != nil {
-		t.Fatalf("Stop: %v", err)
+	u, err := client.Stop(context.Background(), run)
+	if want := (Usage{MemoryPeak: 1000, MemoryCurrent: 500, CPUUsec: 1234}); err != nil || u != want {
+		t.Fatalf("Stop = %+v, %v; want %+v", u, err, want)
+	}
+	if _, err := os.Stat(cgDir); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("cgroup directory still present after Stop: %v", err)
 	}
 	if _, err := os.Lstat(ws); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("workspace still there after Stop: %v", err)
@@ -312,9 +321,9 @@ func TestStopInRunnerVMRemovesWorkspace(t *testing.T) {
 	if _, err := os.Lstat(keep); err != nil {
 		t.Errorf("another run's workspace went too: %v", err)
 	}
-	// Gone already: nothing to do.
-	if _, err := client.Stop(context.Background(), run); err != nil {
-		t.Errorf("second Stop: %v", err)
+	// Gone already: nothing to do, and nothing left to read.
+	if u, err := client.Stop(context.Background(), run); err != nil || u != (Usage{}) {
+		t.Errorf("second Stop = %+v, %v; want no usage and no error", u, err)
 	}
 	if !strings.Contains(logs.String(), "msg=stopped run_id="+run) {
 		t.Errorf("stop not logged:\n%s", logs)
