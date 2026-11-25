@@ -171,10 +171,6 @@ func checkWorkspace(workspaceRoot, runID string) (string, error) {
 	return workspace, nil
 }
 
-// padSeparator joins a run id to a pad name in the name of the pad's directory
-// in the workspace root: <workspaceRoot>/<runID>.pad-<name>.
-const padSeparator = ".pad-"
-
 // checkPads returns the host path of each pad, in pad order, from
 // <workspaceRoot>/<runID>.pad-<name>, after checking that each is a real
 // directory, not a symlink. Every pad is an entry directly in the
@@ -190,7 +186,7 @@ func checkPads(workspaceRoot, runID string, pads []job.Pad) ([]string, error) {
 	}
 	hosts := make([]string, 0, len(pads))
 	for _, p := range pads {
-		host := filepath.Join(root, runID+padSeparator+p.Name)
+		host := filepath.Join(root, runID+job.PadEntrySeparator+p.Name)
 		fi, err := os.Lstat(host)
 		if err != nil {
 			return nil, fmt.Errorf("podspec: pad: %w", err)

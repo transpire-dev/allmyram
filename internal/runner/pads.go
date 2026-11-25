@@ -44,12 +44,15 @@ import (
 // it and moving it into tmp/, both under mu, and then removing it from
 // tmp/ without the lock; a crash part way leaves only what sweepUnfinished
 // removes.
+//
+// <root>/tmp/ holds only the startup check that runs' clones can be moved
+// into the store (checkRenameFrom).
 type padStore struct {
 	root      string
 	log       *slog.Logger
-	floor     func() (uint64, error)      // bytes that must stay free
-	freeBytes func() (uint64, error)      // bytes free on the pads filesystem
-	clone     func(src, dst string) error // cloneTree; tests may block it
+	floor     func() (uint64, error)                           // bytes that must stay free
+	freeBytes func() (uint64, error)                           // bytes free on the pads filesystem
+	clone     func(ctx context.Context, src, dst string) error // cloneTree; tests may block it
 
 	// mu guards inUse and every pointer change: reading pointers to pick a
 	// source together with holding it, switching a pointer, and removing
@@ -99,6 +102,35 @@ func newPadStore(root string, log *slog.Logger, floorOverride uint64) (*padStore
 	}, nil
 }
 
+// renameCheckName names the directory checkRenameFrom moves, in dir and in
+// the store's tmp/; a fixed name lets each check clear what a crashed one
+// left.
+const renameCheckName = ".pads-rename-check"
+
+// checkRenameFrom checks that a directory in dir can be renamed into the
+// store, as publish renames a run's clone from the staging root. It fails
+// when they are on different filesystems or in different mounts of one
+// (EXDEV), and leaves nothing behind either way.
+func (p *padStore) checkRenameFrom(dir string) error {
+	src := filepath.Join(dir, renameCheckName)
+	dst := filepath.Join(p.root, "tmp", renameCheckName)
+	for _, d := range []string{src, dst} {
+		if err := os.RemoveAll(d); err != nil {
+			return err
+		}
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+		return err
+	}
+	if err := os.Mkdir(src, 0o700); err != nil {
+		return err
+	}
+	if err := os.Rename(src, dst); err != nil {
+		return errors.Join(err, os.Remove(src))
+	}
+	return os.Remove(dst)
+}
+
 // statfsTotal returns the size in bytes of the filesystem holding path. It
 // is a variable so tests can stand in for a large disk.
 var statfsTotal = func(path string) (uint64, error) {
@@ -135,8 +167,16 @@ func floorFor(path string, override uint64) (uint64, error) {
 // filesystems that clone blocks through copy_file_range (ZFS 2.2+, XFS,
 // btrfs) the copy shares blocks with src; elsewhere it copies bytes.
 // Modes and modification times are kept, and symlinks copied as links.
-func cloneTree(src, dst string) error {
-	return copy.Copy(src, dst, copy.Options{NumOfWorkers: 16, PreserveTimes: true})
+// Cancelling ctx stops the clone part way with ctx's error, leaving dst for
+// the caller to remove.
+func cloneTree(ctx context.Context, src, dst string) error {
+	return copy.Copy(src, dst, copy.Options{
+		NumOfWorkers:  16,
+		PreserveTimes: true,
+		// Skip is asked about every entry below src before it is copied;
+		// its error ends the copy.
+		Skip: func(os.FileInfo, string, string) (bool, error) { return false, ctx.Err() },
+	})
 }
 
 // isPathComponent reports whether s names one directory entry.
@@ -307,7 +347,7 @@ func (p *padStore) cloneOut(ctx context.Context, ref padRef, fresh bool, dst str
 	if err := os.Chtimes(src, now, now); err != nil {
 		return err
 	}
-	return p.clone(src, dst)
+	return p.clone(ctx, src, dst)
 }
 
 // release drops one clone's hold on version, deleting it if that was the
