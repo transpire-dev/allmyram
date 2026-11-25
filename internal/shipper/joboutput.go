@@ -16,6 +16,33 @@ import (
 	"github.com/google/renameio/v2"
 )
 
+// A run's job output goes to the sink in batches of up to
+// maxJobOutputBatchRecords records and maxJobOutputBatchBytes bytes, and a
+// batch goes as soon as the read reaches the end of the log.
+const (
+	maxJobOutputBatchRecords = 1000
+	maxJobOutputBatchBytes   = 1 << 20
+)
+
+// jobOutputBatch is job output records waiting to go to the sink as one
+// request. Marshalled LogsData messages concatenate into one LogsData
+// holding all their records, so body is the request as it stands.
+type jobOutputBatch struct {
+	body    []byte
+	records int
+	// ends is, per stream, the job output offset just past the batch.
+	ends map[string]int64
+}
+
+func (b *jobOutputBatch) add(record []byte, f crilog.Frame) {
+	b.body = append(b.body, record...)
+	b.records++
+	if b.ends == nil {
+		b.ends = map[string]int64{}
+	}
+	b.ends[f.Stream] = f.Offset + int64(len(f.Data))
+}
+
 // position is how far a run's job output has been confirmed by the sink:
 // From counts the job output bytes of each stream already sent, as
 // crilog.ReadFrames skips them.
@@ -25,13 +52,14 @@ type position struct {
 }
 
 // FollowRun ships the job output in the run's CRI log at logPath, from the
-// saved position if there is one, on its own goroutine. Each frame is sent
-// as it is read, one at a time, so a run's output stays in order; the CRI
-// log itself is the buffer. It keeps following the file while active
+// saved position if there is one, on its own goroutine. Frames go out in
+// batches, one batch at a time, so a run's output stays in order; the CRI
+// log itself is the buffer, and the run's position moves past a batch once
+// the sink is done with it. It keeps following the file while active
 // reports true, and stops once active is false and the end of the file is
-// read, or ctx is done. Before returning, it writes the positions file on
-// the caller's goroutine, so the run is resumed even if the runner dies
-// before the first checkpoint.
+// read, or ctx is done. Before returning, it saves the positions file on
+// the caller's goroutine if the file does not hold this run's log yet, so
+// the run is resumed even if the runner dies before the first checkpoint.
 func (s *Shipper) FollowRun(ctx context.Context, runID, logPath string, active func() bool) {
 	s.load()
 	s.mu.Lock()
@@ -141,9 +169,14 @@ func (s *Shipper) follow(ctx context.Context, generation uint64, runID, logPath 
 		}
 	}()
 
-	err := crilog.ReadFrames(ctx, logPath, from, active, func(f crilog.Frame) error {
-		body := telemetry.JobOutputLog(s.Resource, runID, f, time.Now())
-		if err := s.deliver(ctx, body, "run_id", runID); err != nil {
+	var batch jobOutputBatch
+	// send delivers the batch and, once the sink is done with it, moves the
+	// run's position past it.
+	send := func() error {
+		if batch.records == 0 {
+			return nil
+		}
+		if err := s.deliver(ctx, batch.body, "run_id", runID); err != nil {
 			return err
 		}
 		s.mu.Lock()
@@ -151,10 +184,30 @@ func (s *Shipper) follow(ctx context.Context, generation uint64, runID, logPath 
 		if s.generation != generation {
 			return errReset
 		}
-		s.positions[runID].From[f.Stream] = f.Offset + int64(len(f.Data))
+		maps.Copy(s.positions[runID].From, batch.ends)
 		s.dirty = true
+		batch = jobOutputBatch{}
 		return nil
-	})
+	}
+	err := crilog.ReadFramesFlushing(ctx, logPath, from, active, func(f crilog.Frame) error {
+		record := telemetry.JobOutputLog(s.Resource, runID, f, time.Now())
+		if batch.records > 0 && len(batch.body)+len(record) > maxJobOutputBatchBytes {
+			if err := send(); err != nil {
+				return err
+			}
+		}
+		batch.add(record, f)
+		if batch.records >= maxJobOutputBatchRecords {
+			return send()
+		}
+		return nil
+	}, send)
+	if err != nil && ctx.Err() == nil && !errors.Is(err, errReset) {
+		// The read failed part way; what it read before still goes out.
+		if sendErr := send(); sendErr != nil {
+			err = sendErr
+		}
+	}
 	close(stopCheckpoints)
 	<-checkpointsDone
 
