@@ -3,6 +3,7 @@ package otlplink
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"mime"
@@ -141,7 +142,12 @@ func (c *Collector) handler() http.Handler {
 			http.Error(w, "reading body: "+err.Error(), http.StatusBadRequest)
 			return
 		}
-		if err := c.Handle(c.Runner, kind, body); err != nil {
+		if err := c.handle(kind, body); err != nil {
+			if _, ok := errors.AsType[*handlePanic](err); ok {
+				c.logger().Error("otlplink: storing a batch panicked", "runner", c.Runner, "kind", kind, "panic", err)
+				http.Error(w, "sink failed on this batch", http.StatusInternalServerError)
+				return
+			}
 			if errors.Is(err, ErrMalformed) {
 				http.Error(w, err.Error(), http.StatusBadRequest)
 				return
@@ -152,6 +158,28 @@ func (c *Collector) handler() http.Handler {
 		}
 		w.WriteHeader(http.StatusOK)
 	})
+}
+
+// handle calls Handle, turning a panic into a *handlePanic. Left alone, a
+// panic would make net/http reset the stream, which the exporter takes as
+// "retry"; a batch that panics every time would then be retried forever,
+// blocking the runner's ordered queue. Answering 500 makes the runner
+// drop it instead.
+func (c *Collector) handle(kind string, body []byte) (err error) {
+	defer func() {
+		if v := recover(); v != nil {
+			err = &handlePanic{value: v}
+		}
+	}()
+	return c.Handle(c.Runner, kind, body)
+}
+
+type handlePanic struct {
+	value any
+}
+
+func (p *handlePanic) Error() string {
+	return fmt.Sprint(p.value)
 }
 
 // oneConnListener yields one connection, then blocks until it is closed.

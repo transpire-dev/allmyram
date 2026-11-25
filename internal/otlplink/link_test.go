@@ -264,25 +264,48 @@ func TestSendTimesOut(t *testing.T) {
 	}
 }
 
-func TestStreamFailureKeepsConnection(t *testing.T) {
+func TestHandlePanicRejected(t *testing.T) {
 	env := newLink(t, func(_, _ string, body []byte) error {
-		if string(body) == "abort" {
-			panic(http.ErrAbortHandler) // the server resets this stream only
+		if string(body) == "poison" {
+			panic("decoder bug")
 		}
 		return nil
 	})
-	err := env.exp.Send(t.Context(), "logs", []byte("abort"))
+	err := env.exp.Send(t.Context(), "logs", []byte("poison"))
+	var rej *RejectedError
+	if !errors.As(err, &rej) || rej.Status != http.StatusInternalServerError {
+		t.Fatalf("Send of a batch Handle panics on = %v, want RejectedError 500", err)
+	}
+	logs := env.logs.take()
+	if strings.Count(logs, "level=ERROR") != 1 || !strings.Contains(logs, "decoder bug") || !strings.Contains(logs, "runner=smaug") {
+		t.Fatalf("collector logs = %q, want one error with the panic and runner", logs)
+	}
+	if err := env.exp.Send(t.Context(), "logs", []byte("x")); err != nil {
+		t.Fatalf("Send after a panicking batch: %v", err)
+	}
+	select {
+	case <-env.attached:
+		t.Fatal("the collector redialed; a panicking batch must keep the connection")
+	default:
+	}
+}
+
+// TestStreamResetKeepsConnection uses a bare h2c server, since the
+// Collector's handler never resets a stream on its own.
+func TestStreamResetKeepsConnection(t *testing.T) {
+	exp := rawSink(t, func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if string(body) == "abort" {
+			panic(http.ErrAbortHandler) // the server resets this stream only
+		}
+	})
+	err := exp.Send(t.Context(), "logs", []byte("abort"))
 	var retry *RetryError
 	if !errors.As(err, &retry) || retry.After != time.Second {
 		t.Fatalf("Send on a reset stream = %v, want RetryError after 1s", err)
 	}
-	if err := env.exp.Send(t.Context(), "logs", []byte("x")); err != nil {
+	if err := exp.Send(t.Context(), "logs", []byte("x")); err != nil {
 		t.Fatalf("Send after a reset stream: %v", err)
-	}
-	select {
-	case <-env.attached:
-		t.Fatal("the collector redialed; a reset stream must keep the connection")
-	default:
 	}
 }
 
@@ -296,6 +319,14 @@ func TestConcurrentStreamsCapped(t *testing.T) {
 		}
 		return nil
 	})
+	// The server's SETTINGS frame, which carries the limit, comes before
+	// any response on the connection, so once one Send has finished the
+	// client knows the limit and waits instead of having the server
+	// refuse the fifth stream.
+	if err := exp.Send(t.Context(), "logs", []byte("settings")); err != nil {
+		t.Fatal(err)
+	}
+	<-entered
 	held := make(chan error, maxStreams)
 	for range maxStreams {
 		go func() { held <- exp.Send(t.Context(), "logs", []byte("hold")) }()
@@ -518,32 +549,42 @@ func TestRetryAfter(t *testing.T) {
 	}
 }
 
-func TestRetryStatuses(t *testing.T) {
-	for _, status := range []int{429, 502, 503, 504} {
-		// The sink's side must be serving before Attach, because a pipe
-		// has no buffer for the client's HTTP/2 preface.
-		srvConn, cliConn := net.Pipe()
-		var p http.Protocols
-		p.SetUnencryptedHTTP2(true)
-		srv := &http.Server{Protocols: &p, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			io.Copy(io.Discard, r.Body)
-			w.Header().Set("Retry-After", "5")
-			w.WriteHeader(status)
-		})}
-		served := make(chan struct{})
-		go func() {
-			defer close(served)
-			srv.Serve(&oneConnListener{conn: srvConn, closed: make(chan struct{})})
-		}()
-		exp := NewExporter()
-		exp.Attach(cliConn)
-		err := exp.Send(t.Context(), "logs", []byte("x"))
-		var retry *RetryError
-		if !errors.As(err, &retry) || retry.After != 5*time.Second {
-			t.Errorf("status %d: Send = %v, want RetryError after 5s", status, err)
-		}
+// rawSink returns an Exporter attached to a bare h2c server running
+// handler, for answers the Collector never gives.
+func rawSink(t *testing.T, handler http.HandlerFunc) *Exporter {
+	t.Helper()
+	// The server must be serving before Attach, because a pipe has no
+	// buffer for the client's HTTP/2 preface.
+	srvConn, cliConn := net.Pipe()
+	srv := &http.Server{Protocols: h2cOnly(), Handler: handler}
+	served := make(chan struct{})
+	go func() {
+		defer close(served)
+		srv.Serve(&oneConnListener{conn: srvConn, closed: make(chan struct{})})
+	}()
+	exp := NewExporter()
+	exp.Attach(cliConn)
+	t.Cleanup(func() {
 		exp.Detach()
 		srv.Close()
 		<-served
+	})
+	return exp
+}
+
+func TestRetryStatuses(t *testing.T) {
+	for _, status := range []int{429, 502, 503, 504} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			exp := rawSink(t, func(w http.ResponseWriter, r *http.Request) {
+				io.Copy(io.Discard, r.Body)
+				w.Header().Set("Retry-After", "5")
+				w.WriteHeader(status)
+			})
+			err := exp.Send(t.Context(), "logs", []byte("x"))
+			var retry *RetryError
+			if !errors.As(err, &retry) || retry.After != 5*time.Second {
+				t.Errorf("Send = %v, want RetryError after 5s", err)
+			}
+		})
 	}
 }
