@@ -217,6 +217,51 @@ name, `install.sh` stops the runner (and so its jobs), renames the
 and carries on as usual. The logs of runs that ended before the rename can
 no longer be read.
 
+## Running a sink
+
+The sink collects the runners' logs and metrics on an always-on machine,
+which can be a runner or any other Linux host. It needs no root once it is
+set up. These steps assume the `allmyram` binary is already at
+`/usr/local/bin/allmyram` on that machine.
+
+1. Create the user and its directory (the unit's `StateDirectory` keeps it
+   after this):
+
+   ```sh
+   sudo useradd --system --home-dir /var/lib/allmyram-sink --no-create-home \
+     --shell /usr/sbin/nologin allmyram-sink
+   sudo install -d -o allmyram-sink -g allmyram-sink -m 0700 /var/lib/allmyram-sink
+   ```
+
+2. On the laptop, run `allmyram invite --sink`. It prints an invite and
+   waits for the sink, which has 15 minutes.
+
+3. On the sink, run `join` as `allmyram-sink` and paste the invite on stdin.
+   `NAME` is a DNS label and must match `--name` in the unit, which uses the
+   hostname (`%H`); edit the unit if the sink joins under another name.
+
+   ```sh
+   sudo -u allmyram-sink /usr/local/bin/allmyram join --sink --name NAME \
+     --state-dir /var/lib/allmyram-sink/state
+   ```
+
+   Compare the fingerprint with the laptop's and approve there. The laptop
+   then signs a record naming the sink (one Touch ID prompt) and sends it to
+   every runner; the invite reports the runner list synced.
+
+4. Install and start the unit:
+
+   ```sh
+   sudo install -m 0644 allmyram-sink.service /etc/systemd/system/
+   sudo systemctl daemon-reload
+   sudo systemctl enable --now allmyram-sink
+   ```
+
+Telemetry lands in `/var/lib/allmyram-sink/data` as hourly
+`logs-*.jsonl` and `metrics-*.jsonl` files. The sink deletes the oldest once
+the directory passes 10 GiB (`--max-bytes`), and anything older than 30 days
+(`--retention`). Its log is `sudo journalctl -u allmyram-sink`.
+
 ## GPU (beta)
 
 `install.sh` sets up no GPU: the only GPU host is Bazzite, which it can't
