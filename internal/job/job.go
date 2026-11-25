@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // Limits bounds the resources a job's sandbox may use.
@@ -43,6 +44,29 @@ type Job struct {
 	// GPU asks for the runner's GPU (beta); the warden refuses the job if it
 	// has none.
 	GPU bool `json:"gpu,omitempty"`
+	// Pads are the persistent caches cloned into the job's sandbox.
+	Pads []Pad `json:"pads,omitempty"`
+}
+
+// PadScope says who shares a scratch pad: jobs on one repo, or every job.
+type PadScope string
+
+const (
+	PadRepo   PadScope = "repo"
+	PadGlobal PadScope = "global"
+)
+
+// MaxPads is the most pads one job may ask for.
+const MaxPads = 8
+
+// Pad is a persistent cache a job asks to have cloned in at Path.
+type Pad struct {
+	Name         string   `json:"name"`
+	Scope        PadScope `json:"scope"`
+	Path         string   `json:"path"`
+	ReadOnly     bool     `json:"read_only,omitempty"`
+	Fresh        bool     `json:"fresh,omitempty"`
+	SoftMaxBytes int64    `json:"soft_max_bytes,omitempty"` // 0: the runner's default
 }
 
 // minCPUMillis is the smallest CPU limit the kernel accepts: cpu.max's quota
@@ -110,6 +134,74 @@ func (j Job) Validate() error {
 			return err
 		}
 	}
+	return validatePads(j.Pads)
+}
+
+// padReservedPaths cannot hold a pad, nor can anything beneath them.
+var padReservedPaths = []string{"/workspace", "/proc", "/sys", "/dev"}
+
+// underOrEqual reports whether p is dir or lies beneath it.
+func underOrEqual(p, dir string) bool {
+	return p == dir || strings.HasPrefix(p, dir+"/")
+}
+
+// validatePads reports the first reason the pad list cannot be mounted.
+func validatePads(pads []Pad) error {
+	if len(pads) > MaxPads {
+		return fmt.Errorf("job: %d pads exceeds the limit of %d", len(pads), MaxPads)
+	}
+	names := map[string]bool{}
+	for i, p := range pads {
+		if !serviceName.MatchString(p.Name) {
+			return fmt.Errorf("job: pad name %q is not a DNS label", p.Name)
+		}
+		if names[p.Name] {
+			return fmt.Errorf("job: duplicate pad %q", p.Name)
+		}
+		names[p.Name] = true
+		if p.Scope != PadRepo && p.Scope != PadGlobal {
+			return fmt.Errorf("job: pad %q has unknown scope %q", p.Name, p.Scope)
+		}
+		if !path.IsAbs(p.Path) || path.Clean(p.Path) != p.Path {
+			return fmt.Errorf("job: pad %q path %q must be absolute and clean", p.Name, p.Path)
+		}
+		if p.Path == "/" || p.Path == "/tmp" {
+			return fmt.Errorf("job: pad %q path %q is reserved", p.Name, p.Path)
+		}
+		for _, r := range padReservedPaths {
+			if underOrEqual(p.Path, r) {
+				return fmt.Errorf("job: pad %q path %q is reserved", p.Name, p.Path)
+			}
+		}
+		for _, q := range pads[:i] {
+			if underOrEqual(p.Path, q.Path) || underOrEqual(q.Path, p.Path) {
+				return fmt.Errorf("job: pad %q path %q overlaps pad %q at %q", p.Name, p.Path, q.Name, q.Path)
+			}
+		}
+		if p.Fresh && p.ReadOnly {
+			return fmt.Errorf("job: pad %q is fresh and read-only, so nothing would be published", p.Name)
+		}
+		if p.SoftMaxBytes < 0 {
+			return fmt.Errorf("job: pad %q soft_max_bytes %d is negative", p.Name, p.SoftMaxBytes)
+		}
+	}
+	return nil
+}
+
+// maxBranchBytes is the longest branch name accepted.
+const maxBranchBytes = 255
+
+// ValidBranch reports whether branch can name a checkout. Empty means a
+// detached HEAD.
+func ValidBranch(branch string) error {
+	if len(branch) > maxBranchBytes {
+		return fmt.Errorf("job: branch is %d bytes, over the limit of %d", len(branch), maxBranchBytes)
+	}
+	for _, r := range branch {
+		if unicode.IsControl(r) {
+			return fmt.Errorf("job: branch %q contains a control character", branch)
+		}
+	}
 	return nil
 }
 
@@ -137,12 +229,13 @@ type jobWire struct {
 	TimeLimit  string            `json:"time_limit,omitempty"`
 	Services   []Service         `json:"services,omitempty"`
 	GPU        bool              `json:"gpu,omitempty"`
+	Pads       []Pad             `json:"pads,omitempty"`
 }
 
 // MarshalJSON writes TimeLimit as a duration string so it reads well on the wire.
 func (j Job) MarshalJSON() ([]byte, error) {
 	w := jobWire{Image: j.Image, Command: j.Command, Env: j.Env, WorkingDir: j.WorkingDir,
-		Limits: j.Limits, Services: j.Services, GPU: j.GPU}
+		Limits: j.Limits, Services: j.Services, GPU: j.GPU, Pads: j.Pads}
 	if j.TimeLimit != 0 {
 		w.TimeLimit = j.TimeLimit.String()
 	}
@@ -163,7 +256,7 @@ func (j *Job) UnmarshalJSON(b []byte) error {
 		}
 	}
 	*j = Job{Image: w.Image, Command: w.Command, Env: w.Env, WorkingDir: w.WorkingDir,
-		Limits: w.Limits, TimeLimit: d, Services: w.Services, GPU: w.GPU}
+		Limits: w.Limits, TimeLimit: d, Services: w.Services, GPU: w.GPU, Pads: w.Pads}
 	return nil
 }
 
