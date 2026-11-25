@@ -59,6 +59,7 @@ copy-on-write clone.
 - Pads on filesystems without copy-on-write. **ext4 is not supported**
   (Gavin: "zfs is fine, btrfs is fine, xfs is fine. ext4 is NOT fine").
 - Pads for service containers. Only the job's main container mounts pads.
+- Pads on macOS runners, for now (see "Where it touches the code").
 - Moving pads between runners, or backing them up. A pad is a cache: losing
   one costs a cold start, nothing more.
 - A job spec file format (kata sqg7). Pads are `allmyram run` flags until
@@ -240,9 +241,18 @@ directory.
 - `deploy/linux`: no root step beyond what exists; the data directory must
   be on ZFS, btrfs or XFS for pads to work (on smaug, a minipool dataset;
   creating it is Gavin's call).
-- macOS (Plan 2, on its branch): the runner's VM keeps workspaces on its
-  own disk, which is ext4 today. Pads stay refused on a Mac runner until
-  that disk is XFS or btrfs; a note for Plan 2, not part of this work.
+- macOS (Plan 2, on its branch) is not part of this work; Mac runners
+  refuse pads until a follow-up. What that follow-up starts from (the
+  Plan 2 session, 2026-11-25): the VM is Garden Linux; staging is on the
+  virtiofs share (APFS underneath, which FICLONE can't reach), and the
+  warden copies the staged workspace onto the VM's own disk at Create
+  (with `CAP_CHOWN`, `CAP_FOWNER` and `CAP_DAC_OVERRIDE` inside the VM).
+  So on a Mac, pads must live on the VM's disk beside the warden's
+  workspace root, and the warden in the VM makes the clones, not the
+  runner. Plan 2 is making that disk XFS. Pads there are lost whenever the
+  runner recreates the instance (a new image or binaries, or after an
+  unclean stop); that costs a cold start, which pads accept, but a
+  separate Lima disk that survives a recreate would keep them.
 
 ## Approaches
 
