@@ -206,6 +206,30 @@ func sinkHostKey(stateDir string) (ssh.Signer, error) {
 	return loadHostKey(path)
 }
 
+// parseMemberTrust decodes a member's trust.json, refusing unknown fields,
+// checks it as role's (a sink's has no egress-check peer), and returns it
+// with its owner key.
+func parseMemberTrust(b []byte, role trust.Role) (runner.TrustFile, ssh.PublicKey, error) {
+	var tf runner.TrustFile
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&tf); err != nil {
+		return runner.TrustFile{}, nil, err
+	}
+	validate := tf.Validate
+	if role == trust.RoleSink {
+		validate = tf.ValidateSink
+	}
+	if err := validate(); err != nil {
+		return runner.TrustFile{}, nil, err
+	}
+	owner, _, _, _, err := ssh.ParseAuthorizedKey([]byte(tf.OwnerPublicKey))
+	if err != nil {
+		return runner.TrustFile{}, nil, err
+	}
+	return tf, owner, nil
+}
+
 // previousTrust returns the owner key an earlier join of a member in role
 // left in trustFile and the revocations held under it in stateDir, or nil
 // for both when trustFile does not exist (a first join).
@@ -232,20 +256,7 @@ func previousTrust(trustFile, stateDir string, role trust.Role, stderr io.Writer
 	if err != nil {
 		return nil, nil, err
 	}
-	var tf runner.TrustFile
-	dec := json.NewDecoder(bytes.NewReader(b))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&tf); err != nil {
-		return nil, nil, unusable(trustFile, err)
-	}
-	validate := tf.Validate
-	if role == trust.RoleSink {
-		validate = tf.ValidateSink
-	}
-	if err := validate(); err != nil {
-		return nil, nil, unusable(trustFile, err)
-	}
-	owner, _, _, _, err := ssh.ParseAuthorizedKey([]byte(tf.OwnerPublicKey))
+	_, owner, err := parseMemberTrust(b, role)
 	if err != nil {
 		return nil, nil, unusable(trustFile, err)
 	}

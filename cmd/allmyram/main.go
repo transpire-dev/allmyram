@@ -28,6 +28,7 @@ commands:
 
   join               join this runner to the owner's laptop (install.sh runs it)
   runner             run the runner service on a host that lends its idle time
+  sink               run the sink, which collects the runners' telemetry
   git-ssh            git's ssh during run (not for direct use)
   install-step       steps of install.sh (not for direct use)
 
@@ -83,6 +84,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return runInstallStep(args[1:], stdin, stdout, stderr)
 	case "runner":
 		return runRunner(args[1:], stdout, stderr)
+	case "sink":
+		return runSink(args[1:], stderr)
 	default:
 		fmt.Fprintf(stderr, "allmyram: unknown command %q\n%s", args[0], usage)
 		return 2
