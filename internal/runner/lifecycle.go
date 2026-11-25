@@ -289,8 +289,11 @@ func (r *Runner) recordFinalEnd(runID string, o outcome) error {
 }
 
 // applyEnd sets an active run's outcome and the record's TeardownPending,
-// and reports whether it changed anything.
+// and reports whether it changed anything. A run that has ended with its
+// teardown done stays that way: marking it pending again would let a later
+// final write report its end a second time.
 func applyEnd(rec *Record, o outcome, teardownPending bool) bool {
+	teardownPending = teardownPending && (active(rec.State) || rec.TeardownPending)
 	changed := false
 	if active(rec.State) {
 		rec.State, rec.Reason, rec.ExitCode, rec.FailureDetail = o.state, o.reason, o.exitCode, o.detail

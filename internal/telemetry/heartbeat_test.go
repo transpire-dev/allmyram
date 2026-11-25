@@ -5,7 +5,6 @@ import (
 	"slices"
 	"testing"
 	"time"
-	"unsafe"
 
 	"allmyram/internal/hostmetrics"
 )
@@ -24,6 +23,15 @@ func samples(ss ...hostmetrics.Sample) func() (hostmetrics.Sample, error) {
 		s := ss[0]
 		ss = ss[1:]
 		return s, nil
+	}
+}
+
+// monotonicReadings returns a monotonic clock that reads rs in turn.
+func monotonicReadings(rs ...time.Duration) func() time.Duration {
+	return func() time.Duration {
+		r := rs[0]
+		rs = rs[1:]
+		return r
 	}
 }
 
@@ -46,6 +54,8 @@ func TestHeartbeatIntegratesPreviousSample(t *testing.T) {
 		Reserve:  4 * gib,
 		ARCShare: 0.5,
 		Started:  started,
+
+		monotonic: monotonicReadings(time.Minute, 90*time.Second),
 	}
 	t1 := started.Add(time.Minute)
 	if _, err := h.Next(t1); err != nil {
@@ -81,7 +91,7 @@ func TestFirstHeartbeatHasNoMinutes(t *testing.T) {
 	s := hostWithHoardable(10 * gib)
 	s.Cores, s.CPUIdle, s.CPUTotal = 4, 1000, 4000
 	started := time.Now()
-	h := &HeartbeatSource{Read: samples(s), Reserve: 4 * gib, Started: started}
+	h := &HeartbeatSource{Read: samples(s), Reserve: 4 * gib, Started: started, monotonic: monotonicReadings(time.Minute)}
 	hb, err := h.Next(started.Add(time.Minute))
 	if err != nil {
 		t.Fatal(err)
@@ -108,7 +118,7 @@ func TestHeartbeatReadFailure(t *testing.T) {
 		r := reads[0]
 		reads = reads[1:]
 		return r()
-	}}
+	}, monotonic: monotonicReadings(0, time.Minute)} // the failed read reads no clock
 	if _, err := h.Next(started); err != nil {
 		t.Fatal(err)
 	}
@@ -124,18 +134,16 @@ func TestHeartbeatReadFailure(t *testing.T) {
 	}
 }
 
+// A wall clock that jumps an hour between two heartbeats 30 s apart on the
+// monotonic clock counts 30 s.
 func TestHeartbeatUsesMonotonicElapsed(t *testing.T) {
 	started := time.Now()
-	h := &HeartbeatSource{Read: samples(hostWithHoardable(10*gib), hostWithHoardable(10*gib)), Reserve: 4 * gib, Started: started}
-	t1 := started
-	t2 := withWallJump(t1.Add(30*time.Second), time.Hour-30*time.Second)
-	if t2.Sub(t1) != 30*time.Second || t2.Round(0).Sub(t1.Round(0)) != time.Hour {
-		t.Fatalf("test clock: monotonic %v, wall %v; want 30s and 1h", t2.Sub(t1), t2.Round(0).Sub(t1.Round(0)))
-	}
-	if _, err := h.Next(t1); err != nil {
+	h := &HeartbeatSource{Read: samples(hostWithHoardable(10*gib), hostWithHoardable(10*gib)), Reserve: 4 * gib, Started: started,
+		monotonic: monotonicReadings(0, 30*time.Second)}
+	if _, err := h.Next(started); err != nil {
 		t.Fatal(err)
 	}
-	hb, err := h.Next(t2)
+	hb, err := h.Next(started.Add(time.Hour))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,21 +152,20 @@ func TestHeartbeatUsesMonotonicElapsed(t *testing.T) {
 	}
 }
 
-// withWallJump moves t's wall clock reading by d and leaves its monotonic
-// reading alone, as a clock step does to time.Now. The time package offers no
-// way to build such a Time, so this edits its wall field directly: for a Time
-// with a monotonic reading, the field holds seconds since 1885 in bits 30–62.
-// The caller checks the result, so a change to that layout fails the test
-// rather than passing it.
-func withWallJump(t time.Time, d time.Duration) time.Time {
-	if d%time.Second != 0 {
-		panic("withWallJump: whole seconds only")
+// The default clock is the process's monotonic clock.
+func TestHeartbeatDefaultClock(t *testing.T) {
+	h := &HeartbeatSource{Read: samples(hostWithHoardable(10*gib), hostWithHoardable(10*gib)), Reserve: 4 * gib, Started: time.Now()}
+	if _, err := h.Next(time.Now()); err != nil {
+		t.Fatal(err)
 	}
-	w := (*struct {
-		wall uint64
-		ext  int64
-		loc  *time.Location
-	})(unsafe.Pointer(&t))
-	w.wall += uint64(d/time.Second) << 30
-	return t
+	time.Sleep(60 * time.Millisecond)
+	// The wall clock passed in jumps a day; only the real 60-odd ms count.
+	hb, err := h.Next(time.Now().Add(24 * time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lo, hi := 10*(60*time.Millisecond).Minutes(), 10*(5*time.Second).Minutes()
+	if hb.HoardableGiBMinutes < lo || hb.HoardableGiBMinutes > hi {
+		t.Errorf("hoardable GiB-minutes %v, want between %v and %v", hb.HoardableGiBMinutes, lo, hi)
+	}
 }

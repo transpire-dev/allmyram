@@ -18,23 +18,37 @@ type HeartbeatSource struct {
 	ARCShare float64             // the share of the ZFS cache counted as hoardable
 	Started  time.Time           // when the runner started
 
-	prev   hostmetrics.Sample
-	prevAt time.Time // zero until the first heartbeat
+	// monotonic reads a clock that only moves forward, and on Linux not
+	// while suspended; nil means the process's monotonic clock. Tests set it.
+	monotonic func() time.Duration
+
+	prev     hostmetrics.Sample
+	prevAt   time.Time // zero until the first heartbeat
+	prevMono time.Duration
 }
+
+// processStart anchors monotonicNow: time.Since uses the monotonic clock.
+var processStart = time.Now()
+
+func monotonicNow() time.Duration { return time.Since(processStart) }
 
 // Next reads the host and returns the heartbeat for now. The hoardable
 // GiB-minutes integrate the previous sample's hoardable memory over the time
 // since it, and the idle core-minutes the average idle cores over that time;
 // the first heartbeat has neither, nor an IdleCores reading. Elapsed time is
-// taken from now's monotonic clock reading when it and the previous one have
-// one, so a wall clock step doesn't count, and on Linux neither does time
-// spent suspended. A failed read returns its error and leaves the previous
-// sample in place.
+// read from the monotonic clock, never from now, so a wall clock step doesn't
+// count, and on Linux neither does time spent suspended. A failed read
+// returns its error and leaves the previous sample in place.
 func (h *HeartbeatSource) Next(now time.Time) (Heartbeat, error) {
 	s, err := h.Read()
 	if err != nil {
 		return Heartbeat{}, err
 	}
+	clock := h.monotonic
+	if clock == nil {
+		clock = monotonicNow
+	}
+	mono := clock()
 	hb := Heartbeat{
 		At:              now,
 		PrevAt:          h.prevAt,
@@ -47,7 +61,7 @@ func (h *HeartbeatSource) Next(now time.Time) (Heartbeat, error) {
 		WardenMemory:    s.WardenMemory,
 	}
 	if !h.prevAt.IsZero() {
-		elapsed := now.Sub(h.prevAt)
+		elapsed := mono - h.prevMono
 		hb.IdleCores = hostmetrics.IdleCores(h.prev, s, elapsed)
 		if elapsed > 0 {
 			prevHoardable := hostmetrics.Hoardable(h.prev, h.Reserve, h.ARCShare)
@@ -61,6 +75,6 @@ func (h *HeartbeatSource) Next(now time.Time) (Heartbeat, error) {
 	if h.Shipper != nil {
 		hb.Shipper = h.Shipper()
 	}
-	h.prev, h.prevAt = s, now
+	h.prev, h.prevAt, h.prevMono = s, now, mono
 	return hb, nil
 }

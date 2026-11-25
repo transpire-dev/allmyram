@@ -1138,3 +1138,25 @@ func TestRunGauges(t *testing.T) {
 		t.Errorf("run gauges after the run ended %+v, want none", got)
 	}
 }
+
+// Ending a run again once its end and teardown are recorded, as a second
+// ender racing the first would, changes nothing and reports nothing.
+func TestEndingAnEndedRunReportsNothing(t *testing.T) {
+	g := newTestRig(t)
+	ends := g.collectRunEnds()
+	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
+	id, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.backend.setStatus(id, warden.StatusResponse{State: warden.StateExited, Reason: "Completed"})
+	nextRunEnd(t, ends)
+	before := g.waitFor(id, tornDown)
+	if err := g.r.endStep(&ending{runID: id, o: outcomeCancelled}); err != nil {
+		t.Fatal(err)
+	}
+	assertNoRunEnd(t, ends)
+	if after := g.record(id); after.Reason != "Completed" || after.TeardownPending || !after.Finished.Equal(before.Finished) {
+		t.Errorf("record %+v after ending it again, want it unchanged from %+v", after, before)
+	}
+}
