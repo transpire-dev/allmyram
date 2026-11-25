@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -14,7 +16,9 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strings"
 	"syscall"
 	"time"
 
@@ -27,6 +31,7 @@ import (
 	"allmyram/internal/selfcheck"
 	"allmyram/internal/sshsrv"
 	"allmyram/internal/transport"
+	"allmyram/internal/vmimage"
 	"allmyram/internal/vmpayload"
 	"allmyram/internal/warden"
 )
@@ -160,21 +165,49 @@ func prepareShareDirs(cfg runner.Config) error {
 }
 
 // ownerRegistries reads the owner's registry allowlist, <stateDir>/registries,
-// which the VM's install.sh applies. It is nil when there is none, and the
-// warden's defaults apply.
-func ownerRegistries(stateDir string) ([]byte, error) {
-	b, err := os.ReadFile(filepath.Join(stateDir, "registries"))
+// which goes into the VM's warden.json. It is nil when there is none, and the
+// warden's defaults apply; a file that names no registry allows none.
+func ownerRegistries(stateDir string) ([]string, error) {
+	path := filepath.Join(stateDir, "registries")
+	b, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("read the registry allowlist: %w", err)
 	}
-	return b, nil
+	registries, err := parseRegistries(b)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return registries, nil
 }
 
-// downloadTimeout bounds one download, such as gVisor's 65 MB tarball.
-const downloadTimeout = 10 * time.Minute
+var registryRE = regexp.MustCompile(`^[A-Za-z0-9.-]+(:[0-9]+)?$`)
+
+// parseRegistries reads a registry allowlist as deploy/linux/install.sh
+// does: one host[:port] per line, after its # comment and spaces are gone.
+// The list is never nil.
+func parseRegistries(text []byte) ([]string, error) {
+	registries := []string{}
+	sc := bufio.NewScanner(bytes.NewReader(text))
+	for sc.Scan() {
+		line, _, _ := strings.Cut(sc.Text(), "#")
+		line = strings.Join(strings.Fields(line), "")
+		if line == "" {
+			continue
+		}
+		if !registryRE.MatchString(line) {
+			return nil, fmt.Errorf("%s is not a registry host[:port]", line)
+		}
+		registries = append(registries, line)
+	}
+	return registries, sc.Err()
+}
+
+// downloadTimeout bounds one download, such as the VM image's 272 MB:
+// 30 minutes allows down to about 1.2 Mbit/s.
+const downloadTimeout = 30 * time.Minute
 
 // httpFetch GETs rawURL and returns the body of a 200; any other status is
 // an error. Its errors leave out rawURL, which the caller names.
@@ -207,29 +240,31 @@ const vmStopTimeout = 2 * time.Minute
 // periodic self-check: the backend checks the VM on each start, before
 // admitting a run into it.
 func serveLimaRunner(ctx context.Context, configPath string, cfg runner.Config, caKey ssh.PublicKey, hostSigner ssh.Signer, allowed []key.NodePublic) error {
+	cacheDir := filepath.Join(cfg.StateDir, "cache")
 	vm, err := limavm.New(limavm.Config{
 		Limactl: cfg.Limactl, Home: cfg.LimaHome(), ShareDir: cfg.ShareDir(), BinDir: cfg.VMBinDir(),
-		CPUs: cfg.VMCPUs, Memory: cfg.VMMemory,
-		// The warden's socket is forwarded by Lima's guest agent, root in the
-		// VM, so root is its only caller (docs/experiments.md, #18).
-		AllowedUID: 0,
+		Image: vmimage.Raw(cacheDir), CPUs: cfg.VMCPUs, Memory: cfg.VMMemory,
 	})
 	if err != nil {
 		return fmt.Errorf("%s: %w", configPath, err)
 	}
-	// New only checks the config; the VM is built from vm-bin later, on its
-	// first start. Assembling it on every start keeps it matching this
-	// binary, and an upgrade's new contents change the VM's build hash,
-	// which rebuilds the VM.
 	registries, err := ownerRegistries(cfg.StateDir)
 	if err != nil {
 		return err
 	}
+	// New only checks the config; the VM is created later, on its first
+	// start, from the pinned image and vm-bin. The image comes from the
+	// cache once it is there. Assembling vm-bin on every start keeps it
+	// matching this binary, and an upgrade's new contents change the VM's
+	// build hash, which recreates the VM.
 	fetch := func(ctx context.Context, url string) (io.ReadCloser, error) {
-		slog.Info("downloading gVisor for the VM", "url", url)
+		slog.Info("downloading the VM image", "url", url)
 		return httpFetch(ctx, url)
 	}
-	if err := vmpayload.Assemble(ctx, cfg.VMBinDir(), filepath.Join(cfg.StateDir, "cache"), registries, fetch); err != nil {
+	if _, err := vmimage.Ensure(ctx, cacheDir, fetch); err != nil {
+		return err
+	}
+	if err := vmpayload.Assemble(ctx, cfg.VMBinDir(), vmpayload.WardenConfig(registries)); err != nil {
 		return err
 	}
 	if err := prepareShareDirs(cfg); err != nil {

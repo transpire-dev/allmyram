@@ -48,6 +48,12 @@ var (
 // rawFile is the unpacked image's name.
 var rawFile = strings.TrimSuffix(File, ".zst")
 
+// Raw is where Ensure puts the raw disk image in cacheDir. It is known before
+// Ensure runs, so a VM config naming it can be checked first.
+func Raw(cacheDir string) string {
+	return filepath.Join(cacheDir, rawFile)
+}
+
 // holeBlock is the unit in which zeros are skipped rather than written:
 // APFS's and ext4's block size.
 const holeBlock = 4096
@@ -67,7 +73,7 @@ func Ensure(ctx context.Context, cacheDir string, fetch vmpayload.Fetch) (string
 	if err := removeLeftovers(cacheDir); err != nil {
 		return "", err
 	}
-	zst, raw := filepath.Join(cacheDir, File), filepath.Join(cacheDir, rawFile)
+	zst, raw := filepath.Join(cacheDir, File), Raw(cacheDir)
 	ok, err := matches(zst)
 	if err != nil {
 		return "", err

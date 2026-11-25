@@ -20,7 +20,7 @@ import (
 )
 
 // vmWorkspaceRoot is the warden's workspace_root in the VM, on the VM's
-// own disk (deploy/linux/install.sh --vm).
+// own disk (vmpayload.WardenConfig).
 const vmWorkspaceRoot = "/var/lib/allmyram/warden/workspaces"
 
 // TestRunJobInVM runs a job through the Backend in a real VM: the VM starts

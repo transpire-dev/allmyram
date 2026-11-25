@@ -562,20 +562,13 @@ func readIfExists(path string) ([]byte, error) {
 	return b, err
 }
 
-var registryRE = regexp.MustCompile(`^[A-Za-z0-9.-]+(:[0-9]+)?$`)
-
-// checkRegistries refuses a registry allowlist, read from path, with a line
-// that is not a registry host[:port] after its # comment and spaces are gone.
+// checkRegistries refuses a registry allowlist, read from path, that the
+// runner could not read (parseRegistries).
 func checkRegistries(path string, text []byte) error {
-	sc := bufio.NewScanner(bytes.NewReader(text))
-	for sc.Scan() {
-		line, _, _ := strings.Cut(sc.Text(), "#")
-		line = strings.Join(strings.Fields(line), "")
-		if line != "" && !registryRE.MatchString(line) {
-			return fmt.Errorf("%s: %s is not a registry host[:port]", path, line)
-		}
+	if _, err := parseRegistries(text); err != nil {
+		return fmt.Errorf("%s: %w", path, err)
 	}
-	return sc.Err()
+	return nil
 }
 
 //go:embed launchagent.plist.tmpl

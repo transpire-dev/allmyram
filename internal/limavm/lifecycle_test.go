@@ -83,7 +83,7 @@ func stubbedVM(t *testing.T) (v *VM, cfg Config, argvLog, statusFile string) {
 	if err := os.MkdirAll(cfg.BinDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(cfg.BinDir, "install.sh"), []byte("v1"), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(cfg.BinDir, "allmyram"), []byte("v1"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	return mustNew(t, cfg), cfg, argvLog, statusFile
@@ -99,7 +99,7 @@ func setStatus(t *testing.T, statusFile, status string) {
 var (
 	createCall = "create --tty=false --name allmyram -"
 	startCall  = "start --tty=false allmyram"
-	verifyCall = "shell allmyram systemctl is-active --quiet allmyram-warden allmyram-egress allmyram-proxy"
+	verifyCall = "shell allmyram systemctl is-active --quiet allmyram-binaries allmyram-warden allmyram-egress allmyram-proxy"
 )
 
 func TestStartRecreatesStaleOrBrokenVM(t *testing.T) {
@@ -129,7 +129,7 @@ func TestStartRecreatesStaleOrBrokenVM(t *testing.T) {
 
 	// A new binary in BinDir makes the VM stale.
 	oldHash := v.storedHash()
-	if err := os.WriteFile(filepath.Join(cfg.BinDir, "install.sh"), []byte("v2"), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(cfg.BinDir, "allmyram"), []byte("v2"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := v.Start(ctx); err != nil {
@@ -219,7 +219,7 @@ func TestBuildHashCoversBinDir(t *testing.T) {
 	if before != again {
 		t.Error("buildHash is not deterministic")
 	}
-	if err := os.WriteFile(filepath.Join(cfg.BinDir, "install.sh"), []byte("changed"), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(cfg.BinDir, "allmyram"), []byte("changed"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	after, err := v.buildHash()
@@ -230,7 +230,7 @@ func TestBuildHashCoversBinDir(t *testing.T) {
 		t.Error("changing a BinDir file kept the hash")
 	}
 	// Renaming a file, content unchanged, changes it too.
-	if err := os.Rename(filepath.Join(cfg.BinDir, "install.sh"), filepath.Join(cfg.BinDir, "other.sh")); err != nil {
+	if err := os.Rename(filepath.Join(cfg.BinDir, "allmyram"), filepath.Join(cfg.BinDir, "other")); err != nil {
 		t.Fatal(err)
 	}
 	renamed, err := v.buildHash()

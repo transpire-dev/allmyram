@@ -4,22 +4,19 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
-	"crypto/sha512"
+	"crypto/sha256"
 	"encoding/hex"
-	"errors"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
-	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
-)
 
-// testGVisor stands in for gVisor's 65 MB release tarball.
-var testGVisor = []byte("a gvisor tarball for tests\n")
+	"allmyram/internal/warden"
+)
 
 func gz(t *testing.T, b []byte) []byte {
 	t.Helper()
@@ -34,24 +31,13 @@ func gz(t *testing.T, b []byte) []byte {
 	return buf.Bytes()
 }
 
-func sha512Hex(b []byte) string {
-	sum := sha512.Sum512(b)
-	return hex.EncodeToString(sum[:])
-}
-
-// useTestPayload swaps the embedded payload and gVisor's pinned hash for
-// small test ones until the test ends.
+// useTestPayload swaps the embedded payload for a small test one until the
+// test ends.
 func useTestPayload(t *testing.T, payload fs.FS) {
 	t.Helper()
-	oldLinux, oldPayload, oldHash, oldMax := linuxFiles, payloadFiles, gvisorSHA512, maxGVisorBytes
-	t.Cleanup(func() { linuxFiles, payloadFiles, gvisorSHA512, maxGVisorBytes = oldLinux, oldPayload, oldHash, oldMax })
-	maxGVisorBytes = int64(len(testGVisor))
-	linuxFiles = fstest.MapFS{
-		"install.sh": {Data: []byte("#!/usr/bin/env bash\necho install\n"), Mode: 0o644},
-		"egress.nft": {Data: []byte("table inet allmyram {}\n"), Mode: 0o644},
-	}
+	old := payloadFiles
+	t.Cleanup(func() { payloadFiles = old })
 	payloadFiles = payload
-	gvisorSHA512 = sha512Hex(testGVisor)
 }
 
 func fullTestPayload(t *testing.T) fstest.MapFS {
@@ -59,20 +45,6 @@ func fullTestPayload(t *testing.T) fstest.MapFS {
 		"allmyram.gz":        {Data: gz(t, []byte("allmyram linux/arm64\n"))},
 		"allmyram-warden.gz": {Data: gz(t, []byte("allmyram-warden linux/arm64\n"))},
 	}
-}
-
-// fetcher serves body for GVisorURL and counts its calls.
-type fetcher struct {
-	body  []byte
-	calls int
-}
-
-func (f *fetcher) fetch(ctx context.Context, url string) (io.ReadCloser, error) {
-	f.calls++
-	if url != GVisorURL {
-		return nil, errors.New("unexpected url " + url)
-	}
-	return io.NopCloser(bytes.NewReader(f.body)), nil
 }
 
 type fileState struct {
@@ -106,144 +78,130 @@ func readTree(t *testing.T, dir string) map[string]fileState {
 	return got
 }
 
+func sha256Hex(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:])
+}
+
+// checkSums checks that SHA256SUMS lists exactly the three files the image's
+// copy-binaries checks, each with its sum, in sha256sum's format.
+func checkSums(t *testing.T, tree map[string]fileState) {
+	t.Helper()
+	var want strings.Builder
+	for _, name := range []string{"allmyram", "allmyram-warden", "warden.json"} {
+		want.WriteString(sha256Hex(tree[name].data) + "  " + name + "\n")
+	}
+	if got := tree["SHA256SUMS"].data; got != want.String() {
+		t.Errorf("SHA256SUMS is\n%s\nwant\n%s", got, want.String())
+	}
+}
+
 func TestAssembleWritesPayload(t *testing.T) {
 	useTestPayload(t, fullTestPayload(t))
 	state := t.TempDir()
-	dir, cache := filepath.Join(state, "vm-bin"), filepath.Join(state, "cache")
+	dir := filepath.Join(state, "vm-bin")
 	// What an older binary left behind goes.
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "stale"), []byte("old"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "install.sh"), []byte("old"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	f := &fetcher{body: testGVisor}
-	registries := []byte("ghcr.io\n")
-	if err := Assemble(context.Background(), dir, cache, registries, f.fetch); err != nil {
+	w := WardenConfig([]string{"ghcr.io", "registry.example:5000"})
+	if err := Assemble(context.Background(), dir, w); err != nil {
 		t.Fatal(err)
-	}
-	want := map[string]fileState{
-		"install.sh":      {"#!/usr/bin/env bash\necho install\n", 0o644},
-		"egress.nft":      {"table inet allmyram {}\n", 0o644},
-		"allmyram":        {"allmyram linux/arm64\n", 0o755},
-		"allmyram-warden": {"allmyram-warden linux/arm64\n", 0o755},
-		"gvisor.tar.zstd": {string(testGVisor), 0o644},
-		"registries":      {"ghcr.io\n", 0o644},
 	}
 	first := readTree(t, dir)
-	if len(first) != len(want) {
-		t.Errorf("files %v, want %v", first, want)
+	wantFiles := map[string]fileState{
+		"allmyram":        {"allmyram linux/arm64\n", 0o755},
+		"allmyram-warden": {"allmyram-warden linux/arm64\n", 0o755},
 	}
-	for name, w := range want {
-		if first[name] != w {
-			t.Errorf("%s: got %q mode %v, want %q mode %v", name, first[name].data, first[name].mode, w.data, w.mode)
+	for name, want := range wantFiles {
+		if first[name] != want {
+			t.Errorf("%s: got %q mode %v, want %q mode %v", name, first[name].data, first[name].mode, want.data, want.mode)
 		}
 	}
+	if len(first) != 4 {
+		t.Errorf("vm-bin holds %d files, want allmyram, allmyram-warden, warden.json and SHA256SUMS: %v", len(first), first)
+	}
+	for _, name := range []string{"warden.json", "SHA256SUMS"} {
+		if m := first[name].mode; m != 0o644 {
+			t.Errorf("%s mode %v, want 0644", name, m)
+		}
+	}
+	got, err := warden.ParseConfig([]byte(first["warden.json"].data))
+	if err != nil {
+		t.Fatalf("warden.json: %v\n%s", err, first["warden.json"].data)
+	}
+	if !reflect.DeepEqual(got, w) {
+		t.Errorf("warden.json parses to %+v, want %+v", got, w)
+	}
+	checkSums(t, first)
 
-	if err := Assemble(context.Background(), dir, cache, registries, f.fetch); err != nil {
+	if err := Assemble(context.Background(), dir, w); err != nil {
 		t.Fatal(err)
 	}
-	second := readTree(t, dir)
-	if len(second) != len(first) {
-		t.Errorf("rerun: files %v, want %v", second, first)
+	if second := readTree(t, dir); !reflect.DeepEqual(second, first) {
+		t.Errorf("a rerun changed vm-bin: %v, then %v", first, second)
 	}
-	for name, s := range first {
-		if second[name] != s {
-			t.Errorf("rerun changed %s", name)
-		}
-	}
-	// Nothing but vm-bin and the cache is left beside it.
+	// Nothing but vm-bin is left beside it.
 	entries, err := os.ReadDir(state)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) != 2 {
-		t.Errorf("state dir holds %v, want vm-bin and cache only", entries)
-	}
-
-	// Without registries there is no registries file.
-	if err := Assemble(context.Background(), dir, cache, nil, f.fetch); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(filepath.Join(dir, "registries")); !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("registries without registries: %v", err)
+	if len(entries) != 1 {
+		t.Errorf("state dir holds %v, want vm-bin only", entries)
 	}
 }
 
-func TestAssembleDownloadsAndVerifiesGVisor(t *testing.T) {
+// The owner's registries reach the warden exactly: no list means the
+// warden's defaults, and an empty one allows no registry, which a JSON field
+// that is left out when empty would turn into the defaults.
+func TestAssembleKeepsRegistries(t *testing.T) {
 	useTestPayload(t, fullTestPayload(t))
-	state := t.TempDir()
-	dir, cache := filepath.Join(state, "vm-bin"), filepath.Join(state, "cache")
-	ctx := context.Background()
+	for name, registries := range map[string][]string{
+		"defaults": nil,
+		"none":     {},
+		"some":     {"ghcr.io"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "vm-bin")
+			if err := Assemble(context.Background(), dir, WardenConfig(registries)); err != nil {
+				t.Fatal(err)
+			}
+			b, err := os.ReadFile(filepath.Join(dir, "warden.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := warden.ParseConfig(b)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(got.Registries, registries) {
+				t.Errorf("registries %#v in\n%s\nwant %#v", got.Registries, b, registries)
+			}
+			checkSums(t, readTree(t, dir))
+		})
+	}
+}
 
-	// An empty cache: one download, kept in the cache.
-	f := &fetcher{body: testGVisor}
-	if err := Assemble(ctx, dir, cache, nil, f.fetch); err != nil {
+// The runner's warden.json is the one check.sh boots the image with, which
+// is the shape install.sh --vm writes.
+func TestWardenConfigMatchesImageCheck(t *testing.T) {
+	b, err := os.ReadFile("../../deploy/vmimage/check.sh")
+	if err != nil {
 		t.Fatal(err)
 	}
-	if f.calls != 1 {
-		t.Errorf("empty cache: %d fetches, want 1", f.calls)
+	m := regexp.MustCompile(`(?s)warden\.json" <<'EOF'\n(.*?\n)EOF\n`).FindSubmatch(b)
+	if m == nil {
+		t.Fatal("check.sh writes no warden.json from a heredoc")
 	}
-	if b, err := os.ReadFile(filepath.Join(cache, "gvisor.tar.zstd")); err != nil || !bytes.Equal(b, testGVisor) {
-		t.Errorf("cache holds %q, %v", b, err)
+	want, err := warden.ParseConfig(m[1])
+	if err != nil {
+		t.Fatalf("check.sh's warden.json: %v", err)
 	}
-
-	// A cache hit: none.
-	f = &fetcher{body: testGVisor}
-	if err := Assemble(ctx, dir, cache, nil, f.fetch); err != nil {
-		t.Fatal(err)
-	}
-	if f.calls != 0 {
-		t.Errorf("cache hit: %d fetches, want 0", f.calls)
-	}
-
-	// A corrupt cached copy is downloaded again.
-	if err := os.WriteFile(filepath.Join(cache, "gvisor.tar.zstd"), []byte("corrupt"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	f = &fetcher{body: testGVisor}
-	if err := Assemble(ctx, dir, cache, nil, f.fetch); err != nil {
-		t.Fatal(err)
-	}
-	if f.calls != 1 {
-		t.Errorf("corrupt cache: %d fetches, want 1", f.calls)
-	}
-	if b, err := os.ReadFile(filepath.Join(dir, "gvisor.tar.zstd")); err != nil || !bytes.Equal(b, testGVisor) {
-		t.Errorf("vm-bin's gvisor.tar.zstd is %q, %v", b, err)
-	}
-
-	// A download that fails the sha512: an error naming it, nothing cached,
-	// and vm-bin as it was.
-	emptyCache := filepath.Join(state, "cache2")
-	f = &fetcher{body: []byte("tampered")}
-	err := Assemble(ctx, dir, emptyCache, nil, f.fetch)
-	if err == nil || !strings.Contains(err.Error(), "sha512") {
-		t.Errorf("tampered download: err %v, want one naming the sha512", err)
-	}
-	if entries, err := os.ReadDir(emptyCache); err != nil || len(entries) != 0 {
-		t.Errorf("tampered download: cache holds %v, %v; want it empty", entries, err)
-	}
-	if b, err := os.ReadFile(filepath.Join(dir, "gvisor.tar.zstd")); err != nil || !bytes.Equal(b, testGVisor) {
-		t.Errorf("tampered download changed vm-bin: %q, %v", b, err)
-	}
-
-	// A fetch that fails is reported.
-	failing := func(ctx context.Context, url string) (io.ReadCloser, error) {
-		return nil, errors.New("404 Not Found")
-	}
-	if err := Assemble(ctx, dir, filepath.Join(state, "cache3"), nil, failing); err == nil || !strings.Contains(err.Error(), "404 Not Found") {
-		t.Errorf("failed fetch: err %v, want the fetch's error", err)
-	}
-
-	// A download bigger than the tarball can be is cut off and refused.
-	bigCache := filepath.Join(state, "cache4")
-	f = &fetcher{body: append(bytes.Clone(testGVisor), 'x')}
-	err = Assemble(ctx, dir, bigCache, nil, f.fetch)
-	if err == nil || !strings.Contains(err.Error(), "bytes") {
-		t.Errorf("oversized download: err %v, want one naming the size limit", err)
-	}
-	if entries, err := os.ReadDir(bigCache); err != nil || len(entries) != 0 {
-		t.Errorf("oversized download: cache holds %v, %v; want it empty", entries, err)
+	if got := WardenConfig(nil); !reflect.DeepEqual(got, want) {
+		t.Errorf("WardenConfig(nil) = %+v\ncheck.sh's = %+v", got, want)
 	}
 }
 
@@ -260,8 +218,7 @@ func TestAssembleCleansOnlyItsOwnLeftovers(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	f := &fetcher{body: testGVisor}
-	if err := Assemble(context.Background(), filepath.Join(state, "vm-bin"), filepath.Join(state, "cache"), nil, f.fetch); err != nil {
+	if err := Assemble(context.Background(), filepath.Join(state, "vm-bin"), WardenConfig(nil)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(other); err != nil {
@@ -279,12 +236,11 @@ func TestAssembleRecoversFromAnInterruptedSwap(t *testing.T) {
 		if err := os.MkdirAll(filepath.Join(state, d), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(state, d, "install.sh"), []byte("partial"), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(state, d, "allmyram"), []byte("partial"), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
-	f := &fetcher{body: testGVisor}
-	if err := Assemble(context.Background(), filepath.Join(state, "vm-bin"), filepath.Join(state, "cache"), nil, f.fetch); err != nil {
+	if err := Assemble(context.Background(), filepath.Join(state, "vm-bin"), WardenConfig(nil)); err != nil {
 		t.Fatal(err)
 	}
 	entries, err := os.ReadDir(state)
@@ -295,70 +251,11 @@ func TestAssembleRecoversFromAnInterruptedSwap(t *testing.T) {
 	for _, e := range entries {
 		names = append(names, e.Name())
 	}
-	if strings.Join(names, " ") != "cache vm-bin" {
-		t.Errorf("state dir holds %v, want cache and vm-bin", names)
+	if strings.Join(names, " ") != "vm-bin" {
+		t.Errorf("state dir holds %v, want vm-bin", names)
 	}
-	if got := readTree(t, filepath.Join(state, "vm-bin"))["install.sh"].data; got != "#!/usr/bin/env bash\necho install\n" {
-		t.Errorf("vm-bin's install.sh is %q", got)
-	}
-}
-
-// The embedded deploy/linux is exactly what install.sh --vm reads from beside
-// itself: nothing it needs is missing, and nothing else (a README, the
-// runner's unit) is there to change the VM's build hash.
-func TestEmbeddedLinuxFilesAreWhatInstallVMReads(t *testing.T) {
-	b, err := fs.ReadFile(linuxFiles, "install.sh")
-	if err != nil {
-		t.Fatal(err)
-	}
-	script := string(b)
-	// The two unit_files arrays: --vm's first, the Linux runner's second.
-	arrays := regexp.MustCompile(`unit_files=\(([^)]*)\)`).FindAllStringSubmatch(script, -1)
-	if len(arrays) != 2 {
-		t.Fatalf("install.sh has %d unit_files lists, want 2 (--vm's, then the runner's)", len(arrays))
-	}
-	vmUnits, runnerUnits := strings.Fields(arrays[0][1]), strings.Fields(arrays[1][1])
-	checked := regexp.MustCompile(`for f in "\$\{unit_files\[@\]\}" ([^;]*); do`).FindStringSubmatch(script)
-	if checked == nil {
-		t.Fatal("install.sh no longer checks its sibling files in one loop")
-	}
-	want := map[string]bool{"install.sh": true}
-	for _, name := range append(vmUnits, strings.Fields(checked[1])...) {
-		want[name] = true
-	}
-	// Every $here/NAME it reads must be in want, or be one --vm never reads:
-	// the runner's own units, or registries, which Assemble writes itself.
-	notVM := map[string]bool{"registries": true}
-	for _, u := range runnerUnits {
-		if !slices.Contains(vmUnits, u) {
-			notVM[u] = true
-		}
-	}
-	for _, m := range regexp.MustCompile(`\$here/([A-Za-z0-9._-]+)`).FindAllStringSubmatch(script, -1) {
-		if !want[m[1]] && !notVM[m[1]] {
-			t.Errorf("install.sh reads %s, which is neither embedded nor runner-only", m[1])
-		}
-	}
-
-	got := map[string]bool{}
-	err = fs.WalkDir(linuxFiles, ".", func(path string, d fs.DirEntry, err error) error {
-		if err == nil && !d.IsDir() {
-			got[path] = true
-		}
-		return err
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for name := range want {
-		if !got[name] {
-			t.Errorf("install.sh --vm needs %s, which is not embedded", name)
-		}
-	}
-	for name := range got {
-		if !want[name] {
-			t.Errorf("%s is embedded, but install.sh --vm does not read it", name)
-		}
+	if got := readTree(t, filepath.Join(state, "vm-bin"))["allmyram"].data; got != "allmyram linux/arm64\n" {
+		t.Errorf("vm-bin's allmyram is %q", got)
 	}
 }
 
@@ -371,37 +268,37 @@ func TestAssembleRefusesMissingPayload(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			useTestPayload(t, payload)
 			state := t.TempDir()
-			f := &fetcher{body: testGVisor}
-			err := Assemble(context.Background(), filepath.Join(state, "vm-bin"), filepath.Join(state, "cache"), nil, f.fetch)
+			err := Assemble(context.Background(), filepath.Join(state, "vm-bin"), WardenConfig(nil))
 			want := "this allmyram was built without the Mac runner's VM payload; build it with just build-darwin"
 			if err == nil || !strings.Contains(err.Error(), want) {
 				t.Errorf("err %v, want %q", err, want)
 			}
-			if f.calls != 0 {
-				t.Errorf("%d fetches before refusing, want 0", f.calls)
+			if entries, err := os.ReadDir(state); err != nil || len(entries) != 0 {
+				t.Errorf("state dir holds %v, %v; want nothing", entries, err)
 			}
 		})
 	}
 }
 
-// The runner's VM installs gVisor with deploy/linux/install.sh, which checks
-// the tarball against its own pin; the two must agree.
-func TestGVisorPinMatchesLinuxInstall(t *testing.T) {
-	b, err := fs.ReadFile(linuxFiles, "install.sh")
-	if err != nil {
+// AddWardenConfig is how a directory of freshly built binaries (the darwin
+// integration tests') gets the same warden.json and SHA256SUMS.
+func TestAddWardenConfig(t *testing.T) {
+	dir := t.TempDir()
+	for name, data := range map[string]string{"allmyram": "a\n", "allmyram-warden": "w\n"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := AddWardenConfig(dir, WardenConfig(nil)); err != nil {
 		t.Fatal(err)
 	}
-	m := regexp.MustCompile(`(?m)^\s*aarch64\) gvisor_sha512=([0-9a-f]+) ;;$`).FindSubmatch(b)
-	if m == nil {
-		t.Fatal("install.sh pins no aarch64 gvisor_sha512")
+	tree := readTree(t, dir)
+	if len(tree) != 4 {
+		t.Errorf("dir holds %v, want the two binaries, warden.json and SHA256SUMS", tree)
 	}
-	if string(m[1]) != GVisorSHA512 {
-		t.Errorf("GVisorSHA512 %s, install.sh pins %s", GVisorSHA512, m[1])
-	}
-	if !bytes.Contains(b, []byte(GVisorURL)) {
-		t.Errorf("install.sh does not name %s", GVisorURL)
-	}
-	if !strings.Contains(GVisorURL, "/"+GVisorRelease+"/aarch64/") {
-		t.Errorf("GVisorURL %s is not release %s's aarch64 build", GVisorURL, GVisorRelease)
+	checkSums(t, tree)
+	// The binaries must be there to be summed.
+	if err := AddWardenConfig(t.TempDir(), WardenConfig(nil)); err == nil {
+		t.Error("AddWardenConfig summed binaries that are not there")
 	}
 }

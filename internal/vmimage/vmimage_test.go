@@ -110,6 +110,9 @@ func TestEnsureUsesCache(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertRaw(t, raw, cache, testRaw)
+	if Raw(cache) != raw {
+		t.Errorf("Raw is %s, Ensure unpacked to %s", Raw(cache), raw)
+	}
 	if got := strings.Join(cacheNames(t, cache), " "); got != filepath.Base(rawName(cache))+" "+File {
 		t.Errorf("cache holds %s, want the .zst and the raw only", got)
 	}

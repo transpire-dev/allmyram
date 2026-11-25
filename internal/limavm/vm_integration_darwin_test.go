@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -14,18 +15,24 @@ import (
 	"testing"
 	"time"
 
+	"allmyram/internal/vmimage"
+	"allmyram/internal/vmpayload"
 	"allmyram/internal/warden"
 )
 
 // These tests start a real Lima VM and take a few minutes. Run them with
 // `just test-mac ./internal/limavm/`.
 //
-// The VM's provisioning needs linux/arm64 builds of allmyram and
-// allmyram-warden plus install.sh and its siblings. The test builds the
-// binaries and copies deploy/linux. If ALLMYRAM_TEST_GVISOR names a
-// gvisor.tar.zstd, that is copied in too. ALLMYRAM_TEST_LIMACTL overrides the
-// limactl path (default /opt/homebrew/bin/limactl). Setting KEEPVM leaves the
-// VM and its Lima home in place for debugging; delete them by hand.
+// ALLMYRAM_TEST_VMIMAGE must name the VM image's .raw.zst (`just vm-image`
+// writes one into dist/vmimage/). It must be the image internal/vmimage pins:
+// the tests take it through vmimage.Ensure, as the runner does, into a
+// scratch cache, so its sha512 is checked against the pin. The VM's BinDir
+// gets linux/arm64 builds of allmyram and allmyram-warden, made here, with
+// the runner's warden.json and SHA256SUMS. ALLMYRAM_TEST_LIMACTL overrides
+// the limactl path (default /opt/homebrew/bin/limactl), and
+// ALLMYRAM_TEST_TMPDIR the directory the Lima homes and scratch files go in
+// (default /tmp). Setting KEEPVM leaves the VM and its Lima home in place for
+// debugging; delete them by hand.
 
 func limactlPath() string {
 	if p := os.Getenv("ALLMYRAM_TEST_LIMACTL"); p != "" {
@@ -72,13 +79,47 @@ func listOthers() (map[string]string, error) {
 
 var othersBefore map[string]string
 
+// imageCache is the scratch cache the tests' VM image is unpacked into,
+// once for all of them.
+var imageCache string
+
 func TestMain(m *testing.M) {
 	var err error
 	if othersBefore, err = listOthers(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	os.Exit(m.Run())
+	code := m.Run()
+	if imageCache != "" {
+		os.RemoveAll(imageCache)
+	}
+	os.Exit(code)
+}
+
+// testImage returns the raw VM image, unpacked from ALLMYRAM_TEST_VMIMAGE by
+// vmimage.Ensure on first use.
+func testImage(t *testing.T) string {
+	t.Helper()
+	zst := os.Getenv("ALLMYRAM_TEST_VMIMAGE")
+	if zst == "" {
+		t.Fatal("set ALLMYRAM_TEST_VMIMAGE to the VM image's .raw.zst (just vm-image)")
+	}
+	if imageCache == "" {
+		dir, err := os.MkdirTemp(testTmp(), "limavmimage")
+		if err != nil {
+			t.Fatal(err)
+		}
+		imageCache = dir
+	}
+	// The "download" reads the local file; Ensure checks it against the pin.
+	fromFile := func(ctx context.Context, url string) (io.ReadCloser, error) {
+		return os.Open(zst)
+	}
+	raw, err := vmimage.Ensure(context.Background(), imageCache, fromFile)
+	if err != nil {
+		t.Fatalf("ALLMYRAM_TEST_VMIMAGE=%s: %v", zst, err)
+	}
+	return raw
 }
 
 // virtualizationProcesses counts the macOS processes that run VMs.
@@ -91,11 +132,11 @@ func virtualizationProcesses(t *testing.T) int {
 	return strings.Count(string(b), "com.apple.Virtualization.VirtualMachine")
 }
 
-// buildBinDir makes a BinDir: linux/arm64 builds, deploy/linux's files and,
-// if given, a gvisor tarball.
+// buildBinDir makes a BinDir as the runner's vmpayload.Assemble does, from
+// linux/arm64 builds made here.
 func buildBinDir(t *testing.T) string {
 	t.Helper()
-	dir, err := os.MkdirTemp("/tmp", "limavmbin")
+	dir, err := os.MkdirTemp(testTmp(), "limavmbin")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,27 +148,8 @@ func buildBinDir(t *testing.T) string {
 			t.Fatalf("build %s: %v\n%s", cmdName, err, out)
 		}
 	}
-	entries, err := os.ReadDir("../../deploy/linux")
-	if err != nil {
+	if err := vmpayload.AddWardenConfig(dir, vmpayload.WardenConfig(nil)); err != nil {
 		t.Fatal(err)
-	}
-	for _, e := range entries {
-		if e.IsDir() {
-			continue
-		}
-		src := filepath.Join("../../deploy/linux", e.Name())
-		info, err := e.Info()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := copyFile(src, filepath.Join(dir, e.Name()), info.Mode().Perm()); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if g := os.Getenv("ALLMYRAM_TEST_GVISOR"); g != "" {
-		if err := copyFile(g, filepath.Join(dir, "gvisor.tar.zstd"), 0o644); err != nil {
-			t.Fatal(err)
-		}
 	}
 	return dir
 }
@@ -140,6 +162,7 @@ func integrationConfig(t *testing.T) Config {
 	cfg := testConfig(t)
 	cfg.Limactl = limactlPath()
 	cfg.BinDir = buildBinDir(t)
+	cfg.Image = testImage(t)
 	if err := os.MkdirAll(cfg.ShareDir, 0o755); err != nil {
 		t.Fatal(err)
 	}

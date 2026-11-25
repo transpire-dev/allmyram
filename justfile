@@ -85,3 +85,26 @@ vm-image-check IMAGE="":
       image=${raws[0]}
     fi
     deploy/vmimage/check.sh --image "$image"
+
+# The copy goes in under the dot-name an interrupted download would have, which the runner removes, and is renamed
+# into place, so the runner never sees half a copy. A raw unpacked beside an older .zst of the same name goes: the
+# runner reuses any raw beside a .zst that matches its pin.
+[group('vm image')]
+[doc("Copy dist/vmimage's .raw.zst into the installed runner's cache (STATE: its state dir) and print the sha512 to paste into vmimage.SHA512. For use until the image is published as a release asset.")]
+vm-image-cache STATE=(home_directory() / "Library/Application Support/allmyram"):
+    #!/usr/bin/env bash
+    set -euo pipefail
+    shopt -s nullglob
+    zsts=(dist/vmimage/allmyram-vm-*.raw.zst)
+    [[ ${#zsts[@]} -eq 1 ]] || { echo "vm-image-cache: want one dist/vmimage/allmyram-vm-*.raw.zst, found ${#zsts[@]}; run just vm-image" >&2; exit 1; }
+    state={{quote(STATE)}}
+    [[ -d $state ]] || { echo "vm-image-cache: no runner state dir at $state; install the runner first, or give STATE" >&2; exit 1; }
+    name=$(basename "${zsts[0]}")
+    cache=$state/cache
+    mkdir -p "$cache"
+    cp "${zsts[0]}" "$cache/.$name.tmp-vm-image-cache"
+    rm -f "$cache/${name%.zst}"
+    mv "$cache/.$name.tmp-vm-image-cache" "$cache/$name"
+    echo "vm-image-cache: copied $name into $cache"
+    echo "The runner boots it once internal/vmimage pins File = \"$name\" and SHA512 ="
+    shasum -a 512 "$cache/$name" | cut -d' ' -f1

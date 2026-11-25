@@ -9,10 +9,20 @@ import (
 	"testing"
 )
 
+// testTmp is where tests make their Lima homes and other scratch
+// directories: $ALLMYRAM_TEST_TMPDIR, or /tmp. t.TempDir is too long under
+// macOS's /var/folders for Lima's sockets, and so is a long
+// ALLMYRAM_TEST_TMPDIR (New says so).
+func testTmp() string {
+	if d := os.Getenv("ALLMYRAM_TEST_TMPDIR"); d != "" {
+		return d
+	}
+	return "/tmp"
+}
+
 func testConfig(t *testing.T) Config {
 	t.Helper()
-	// t.TempDir is too long under macOS's /var/folders for Lima's sockets.
-	root, err := os.MkdirTemp("/tmp", "limavm")
+	root, err := os.MkdirTemp(testTmp(), "limavm")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -22,13 +32,13 @@ func testConfig(t *testing.T) Config {
 		}
 	})
 	return Config{
-		Limactl:    "/opt/homebrew/bin/limactl",
-		Home:       filepath.Join(root, "lima"),
-		ShareDir:   filepath.Join(root, "vm-share"),
-		BinDir:     filepath.Join(root, "bin"),
-		CPUs:       4,
-		Memory:     "8GiB",
-		AllowedUID: 0,
+		Limactl:  "/opt/homebrew/bin/limactl",
+		Home:     filepath.Join(root, "lima"),
+		ShareDir: filepath.Join(root, "vm-share"),
+		BinDir:   filepath.Join(root, "bin"),
+		Image:    filepath.Join(root, "allmyram-vm.raw"),
+		CPUs:     4,
+		Memory:   "8GiB",
 	}
 }
 
@@ -55,13 +65,19 @@ func TestRenderIsDeterministic(t *testing.T) {
 		t.Error("same config rendered differently")
 	}
 
-	cfg.Memory = "4GiB"
-	_, hashC, err := mustNew(t, cfg).Render()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if hashC == hashA {
-		t.Error("a different Memory kept the same hash")
+	for name, change := range map[string]func(*Config){
+		"Memory": func(c *Config) { c.Memory = "4GiB" },
+		"Image":  func(c *Config) { c.Image = filepath.Join(filepath.Dir(c.Image), "allmyram-vm-2.raw") },
+	} {
+		changed := cfg
+		change(&changed)
+		_, hashC, err := mustNew(t, changed).Render()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if hashC == hashA {
+			t.Errorf("a different %s kept the same hash", name)
+		}
 	}
 
 	text := string(a)
@@ -78,7 +94,10 @@ func TestRenderIsDeterministic(t *testing.T) {
 		"writable: true",
 		"guestSocket: /run/allmyram-warden/warden.sock",
 		"ignore: true",
-		"--vm --share /var/lib/allmyram/share --allowed-uid 0",
+		// The pinned image only: nothing for Lima to download.
+		"images:\n- location: \"" + cfg.Image + "\"\n  arch: aarch64\n",
+		// The image's /usr is read-only, /usr/local with it.
+		"guestInstallPrefix: /var/usrlocal\n",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("rendered template lacks %q", want)
@@ -89,6 +108,13 @@ func TestRenderIsDeterministic(t *testing.T) {
 	}
 	if !strings.Contains(text, filepath.Join(cfg.Home, "warden.sock")) {
 		t.Error("rendered template lacks the warden socket's host path")
+	}
+	// The image is the whole OS: no base template to merge, nothing to
+	// provision at boot.
+	for _, key := range []string{"base:", "provision:"} {
+		if strings.Contains(text, key) {
+			t.Errorf("rendered template has %q", key)
+		}
 	}
 	if strings.Contains(text, cfg.BinDir) {
 		t.Error("BinDir is copied into the share, not mounted")
@@ -113,7 +139,8 @@ func TestNewRefusesSharedHomes(t *testing.T) {
 		"relative share":   func(c *Config) { c.ShareDir = "share" },
 		"no cpus":          func(c *Config) { c.CPUs = 0 },
 		"no memory":        func(c *Config) { c.Memory = "" },
-		"negative uid":     func(c *Config) { c.AllowedUID = -1 },
+		"relative image":   func(c *Config) { c.Image = "allmyram-vm.raw" },
+		"no image":         func(c *Config) { c.Image = "" },
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -226,7 +253,7 @@ func TestPrepareShareCopiesBinDirFresh(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write(filepath.Join(cfg.BinDir, "install.sh"), "#!/bin/bash\n", 0o755)
+	write(filepath.Join(cfg.BinDir, "allmyram"), "#!/bin/bash\n", 0o755)
 	write(filepath.Join(cfg.BinDir, "sub", "x.conf"), "x", 0o644)
 	// A leftover from an earlier create must not survive.
 	if err := os.MkdirAll(filepath.Join(cfg.ShareDir, "bin"), 0o755); err != nil {
@@ -240,12 +267,12 @@ func TestPrepareShareCopiesBinDirFresh(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(cfg.ShareDir, "bin", "stale")); !os.IsNotExist(err) {
 		t.Errorf("stale file survived: %v", err)
 	}
-	fi, err := os.Stat(filepath.Join(cfg.ShareDir, "bin", "install.sh"))
+	fi, err := os.Stat(filepath.Join(cfg.ShareDir, "bin", "allmyram"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if fi.Mode().Perm() != 0o755 {
-		t.Errorf("install.sh mode = %v, want 0755", fi.Mode().Perm())
+		t.Errorf("allmyram mode = %v, want 0755", fi.Mode().Perm())
 	}
 	if b, err := os.ReadFile(filepath.Join(cfg.ShareDir, "bin", "sub", "x.conf")); err != nil || string(b) != "x" {
 		t.Errorf("sub/x.conf = %q, %v", b, err)
