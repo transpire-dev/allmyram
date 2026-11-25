@@ -152,8 +152,11 @@ client the owner admits may use any of that owner's pads.
 6. **Publish.** The runner makes the clone the pad's new latest version
    (for the branch, for a repo pad), replacing the previous one atomically
    (publish a new version directory, then switch a pointer to it with an
-   atomic rename). The replaced version is deleted once no clone is being
-   made from it.
+   atomic rename). Before switching the pointer, the runner flushes the
+   new version to disk with one `syncfs()` on the pads filesystem, so a
+   crash just after publishing can't leave the latest version half
+   written (my call: one call per publish, not an fsync per file). The
+   replaced version is deleted once no clone is being made from it.
 
 **When a run publishes** (Gavin: "always, yes, except cancelled"):
 
@@ -249,10 +252,11 @@ directory.
   (with `CAP_CHOWN`, `CAP_FOWNER` and `CAP_DAC_OVERRIDE` inside the VM).
   So on a Mac, pads must live on the VM's disk beside the warden's
   workspace root, and the warden in the VM makes the clones, not the
-  runner. Plan 2 is making that disk XFS. Pads there are lost whenever the
-  runner recreates the instance (a new image or binaries, or after an
-  unclean stop); that costs a cold start, which pads accept, but a
-  separate Lima disk that survives a recreate would keep them.
+  runner. Gavin's ruling for Plan 2 (its Task 11b): the VM's job data gets
+  its own Lima disk, XFS, created once in allmyram's Lima home and mounted
+  at `/var/lib/allmyram/warden`. It survives the instance being recreated
+  (a new image or binaries, or after an unclean stop), so pads on a Mac
+  persist too.
 
 ## Approaches
 
