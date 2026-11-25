@@ -29,7 +29,9 @@ type position struct {
 // as it is read, one at a time, so a run's output stays in order; the CRI
 // log itself is the buffer. It keeps following the file while active
 // reports true, and stops once active is false and the end of the file is
-// read, or ctx is done.
+// read, or ctx is done. Before returning, it writes the positions file on
+// the caller's goroutine, so the run is resumed even if the runner dies
+// before the first checkpoint.
 func (s *Shipper) FollowRun(ctx context.Context, runID, logPath string, active func() bool) {
 	s.load()
 	s.mu.Lock()

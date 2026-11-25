@@ -444,10 +444,12 @@ func TestJobOutputFollowsActiveRun(t *testing.T) {
 		return readPositions(t, s.PositionsFile)["run-1"].From["stdout"] == 8
 	})
 
+	// The container writes its last line and exits before the run stops
+	// being active.
+	writeCRI(t, logPath, "2026-11-25T12:00:02Z stdout F three")
 	mu.Lock()
 	running = false
 	mu.Unlock()
-	writeCRI(t, logPath, "2026-11-25T12:00:02Z stdout F three")
 	s.followers.Wait()
 	if got := streamOutput(t, sinkOutput(t, env.storeDir), "run-1")["stdout"]; got != "one\ntwo\nthree\n" {
 		t.Fatalf("stdout = %q, want all three lines", got)
