@@ -2102,3 +2102,194 @@ next start was fine.
   containerd (which `deploy/linux/allmyram-proxy.service` should get too).
 - The build needs extra podman privileges and a separate build root for
   image-builder; both are in `spike/vmimage-min/*.args`.
+
+### Why Fedora holds more than Debian (2026-11-25)
+
+Gavin (2026-11-25): why does a Fedora VM hold almost twice the memory of a
+Debian VM on the Mac? The above broke image C down but measured Debian as
+a total only. This gives stock Debian 13 and the floor image the same
+breakdown, then changes one thing at a time.
+
+#### Setup
+
+- Same Mac, Lima 2.3.0, vz, 4 CPUs, 8 GiB, scratch `LIMA_HOME`
+  `/private/tmp/claude-501/v23c`, one VM running at a time while measuring.
+- **Images**: stock Debian 13 (`debian-13-genericcloud-arm64-20261103-2651`)
+  and stock Fedora 45 (`Fedora-Cloud-Base-Generic-45-1.4`), copied from
+  Lima's download cache and booted by path through
+  `spike/lima_image_file.yaml` (`lima_stock.yaml`'s settings, a local image
+  file; the cache was unchanged afterwards). The floor from
+  `/private/tmp/claude-501/v23out/floor` with `disk: 20GiB` as before.
+- **Footprint through boot**: `lima_footprint.py idle --from-process
+  --every 0.5 --until 90` (the floor: `--no-ready ... --until 120`), the
+  `footprint` of the VM process every 0.5 s from its appearance. The
+  figure below is the one at 90 s.
+- **Inside**: `lima_footprint.py inside` over SSH for Debian and Fedora,
+  just after the 90 s sample: `/proc/meminfo`, the kernel's boot memory
+  lines, the LSMs and SELinux state, each cgroup's `memory.current` (anon,
+  file, kernel) and `memory.peak`. The floor has no sshd, so
+  `spike/floor_probe.sh install-probe` put the same script
+  (`lima_footprint.py probe`) in the deployment's `/etc`, run by
+  `amr-probe.service`, which sleeps 95 s and writes to `/dev/hvc0`;
+  `lima_footprint.py serial` reads it from `serialv.log`, which Lima
+  truncates at each start. The probe unit itself holds 2–4 MiB.
+- **Kernel and initramfs**: `lima_footprint.py describe` (in the VM, or on
+  the floor's root mounted in a helper VM): the kernel package, its config
+  file, and the initramfs unpacked in `/var/tmp`.
+- **Changes**: `spike/floor_probe.sh` attaches the stopped floor's disk on a
+  loop device in a helper VM (stock Fedora 45 with the Lima home mounted)
+  and edits the boot entry's options or swaps the initramfs. Debian's
+  generic kernel came from `apt-get install linux-image-arm64`, which also
+  brought the cloud kernel to the same version (6.12.118), measured first;
+  `GRUB_DEFAULT` then picked the generic one.
+- Stock images and the floor: a fresh instance's first boot (not
+  counted), then three boots, each after a stop (for the floor, which Lima
+  never reaches, `limactl stop --force`). The floor's changes: three boots
+  each, starting right after the change. Debian's kernels: one boot after
+  the change not counted, then three.
+  "Unseen" is the footprint less the guest's used memory (MemTotal −
+  MemFree) and the memory outside MemTotal (8192 MiB − MemTotal): pages the
+  guest touched and has since freed, plus the VZ process's own.
+- Raw output: `/private/tmp/claude-501/v23c-out/` (`<case>-boot<N>.jsonl`,
+  `<case>-inside<N>.jsonl`, `*-describe.jsonl`, kernel configs,
+  `summary.md`).
+
+#### Raw results
+
+**Side by side** (three boots each, range; MiB unless said):
+
+| | Debian 13 stock | Fedora floor | Fedora 45 stock |
+|---|---|---|---|
+| Footprint at 90 s (MB) | 666–680 (mean 673) | 831–870 (853) | 1081–1112 (1094) |
+| First boot (MB) | 1146 | 920 | 1233 |
+| Outside MemTotal | 252 | 287 | 286 |
+| Guest used (MemTotal − MemFree) | 286–303 | 285–293 | 578–589 |
+| page cache (Cached) | 130–131 | 124 | 312 |
+| Buffers | 12 | 3 | 2 |
+| anonymous (AnonPages) | 53–63 | 43–46 | 94–99 |
+| slab | 42 | 61–62 | 85–87 |
+| of which unreclaimable | 30–31 | 47–48 | 64–66 |
+| VmallocUsed | 8 | 10 | 39 |
+| KernelStack, PageTables, Percpu, Shmem | 1, 1, 1, 0 | 1–2, 1, 1, 0 | 2, 2, 1, 0 |
+| Unseen (MB) | 88–116 | 223–270 | 163–206 |
+
+**Kernel and initramfs:**
+
+| | Debian 13 stock | Fedora floor | Fedora 45 stock |
+|---|---|---|---|
+| Kernel package | linux-image-6.12.115+deb13.1-cloud-arm64 | kernel-core-7.3.4-300.fc45 | kernel-core-7.2.11-300.fc45 |
+| Config `=y` / `=m` | 1900 / 1085 | 3582 / 5712 | 3552 / 5646 |
+| Modules on disk | 1083 | 5648 | 2912 |
+| Image: code + rwdata + rodata + init + bss (`Memory:` line) | 30.2 MiB | 76.1 MiB | 74.8 MiB |
+| Reserved at boot (`Memory:` line) | 270 MiB | 360 MiB | 348 MiB |
+| Per-CPU area | 34 pages/CPU | 59 pages/CPU | 58 pages/CPU |
+| Initramfs (zstd) | 18.0 MB | 60.9 MB | 49.8 MB |
+| Unpacked: bytes, files, modules | 46.6 MB, 416, 280 | 109.4 MB, 3370, 1894 | 101.4 MB, 3047, 1551 |
+| Modules loaded at idle | 68 | 19 | 45 |
+| LSMs | lockdown, capability, landlock, yama, apparmor, tomoyo, bpf, ipe, ima, evm | lockdown, capability, yama, selinux, bpf, landlock, ipe, ima, evm | as the floor |
+| SELinux | absent | enforcing | enforcing |
+| `mem auto-init` | heap alloc on, free off | the same | the same |
+
+Debian's initramfs-tools already uses `MODULES=most`; its cloud kernel has
+few modules to include. Config lines that differ and touch memory (none
+tested): `NR_CPUS` 512 / 4096, `NODES_SHIFT` 4 / 9, `HZ` 250 / 1000,
+transparent huge pages `always` / `madvise`, `DEFERRED_STRUCT_PAGE_INIT` y
+/ n, `PAGE_OWNER` n / y (off unless `page_owner=on`), `ZSWAP` n / y. Both
+have `INIT_ON_ALLOC_DEFAULT_ON`, `SHUFFLE_PAGE_ALLOCATOR`, 4K pages and a
+64 MiB CMA area and 64 MB swiotlb buffer.
+
+**Cgroups** (current / peak, MiB, three boots):
+
+| | Debian 13 stock | Fedora floor | Fedora 45 stock |
+|---|---|---|---|
+| `init.scope` (PID 1 and generators) | 3.7–3.8 / 13.7–15.4 | 96.8–98 / 100–102 (anon 17–18, file 73.5) | 66.8–67.7 / 86–88 (anon 18–19, file 42.7) |
+| `system.slice` | 158–170 / 189 | 88–93 / 176–216 | 234–238 / 411–433 |
+| `systemd-udevd` | 6.1 / 17–18 | 25–26 / 100–139 | 23 / 120–139 |
+| `systemd-journald` | 4.4–5.4 / 12–13 | 17–19 / 26–28 | 10–12 / 18–20 |
+| Lima's guest agent | 37–47 | – | 28.5–29.4 |
+| NetworkManager, kmscon, chronyd | – | –, 10–11, – | 25, 15.5–19, 9.4–9.7 |
+
+On the floor, page cache by place (one more boot with `probe --diag`,
+`fincore`): composefs's
+backing objects 92 MB (the largest a fully cached 15.9 MB object, the size
+of `/usr/bin/bootc`; the floor runs `bootc-systemd-generator` at every
+boot), `/etc` 18 MB (`/etc/udev/hwdb.bin` 13.9 MB, written by the first
+boot because `/usr` is read-only; the SELinux policy 3.9 MB), `/var` 17 MB
+(the journal). Through the composefs mount `fincore` sees nothing.
+
+**Through boot.** Every boot shows the same shape in the 0.5 s samples:
+~145 MB in the firmware and GRUB, a jump as the kernel starts (page
+structures for 8 GiB, the kernel, the initramfs) to a level held for
+0.5–1.5 s, then growth as the real root's userspace starts, then flat
+from 5–7 s on. Per case, three boots (MB):
+
+| Case | Held after the kernel starts | Settled | Userspace added |
+|---|---|---|---|
+| Debian 13 stock (cloud kernel 6.12.115) | 552–569 | 664–680 | ~110 |
+| Debian, cloud kernel 6.12.118 | 549–574 | 663–680 | ~105 |
+| Debian, generic kernel 6.12.118 | 696–700 | 796–801 | ~100 |
+| Fedora floor | 563–597 | 831–870 | ~270 |
+| Floor, `selinux=0` | 583–602 | 700–733 | ~120 |
+| Floor, image C's initramfs | 476–488 | 787–789 | ~300 |
+| Floor, both | 464–488 | 620–656 | ~155 |
+| Fedora 45 stock (no clear level: it keeps rising) | ~550–600 | 1081–1112 | ~500 |
+
+**One change at a time** (footprint at 90 s, three boots each):
+
+| Change | Footprint (MB) | vs its base | Guest used (MiB) | Unseen (MB) |
+|---|---|---|---|---|
+| Floor as built | 831–870 (853) | | 285–293 | 223–270 |
+| Floor, `selinux=0` | 700–733 (717) | −136 | 260–266 | 126–158 |
+| Floor, image C's initramfs (18.6 MB, 49 MB unpacked, 68 modules) | 787–789 (788) | −65 | 277–286 | 186–198 |
+| Floor, both | 622–658 (642) | −211 | 261–266 | 42–80 |
+| Debian, cloud kernel 6.12.118 | 663–680 (670) | | 284–304 | 92–101 |
+| Debian, generic kernel 6.12.118 (37.7 MB initramfs, 68 MB unpacked, 1330 modules) | 796–801 (798) | +128 | 312–317 | 197–200 |
+
+With SELinux off: `systemd-udevd`'s peak 100–139 → 37–41 MiB,
+`system.slice`'s peak 176–216 → 98–104, PID 1's anonymous memory 17–18 →
+5, slab 61–62 → 49–50, `init.scope` file pages 73.5 → 69; the level held
+after the kernel starts is unchanged, the userspace phase adds ~150 MB
+less. The small initramfs changed none of the cgroups (they start after
+it); it lowered the level held after the kernel starts by ~90–110 MB, and
+userspace then added ~30 MB more than before, so ~65 MB stayed saved (the
+guest reuses pages it freed before touching new ones, so a lower early
+level is partly refilled later). Debian's generic kernel left the cgroups
+as they were (`udevd` peak 18 → 22, 68 → 85 modules loaded); all of its
+128 MB is in the level held after the kernel starts, 5 MiB of it outside
+MemTotal.
+
+#### What we learned
+
+- **The floor holds what Debian holds; it touched more getting there.**
+  Inside, both use ~290 MiB at idle, with similar page cache. The floor's
+  extra ~180 MB is boot work the guest freed and the Mac kept (unseen
+  223–270 MB against 88–116), plus 35 MiB more outside MemTotal.
+- **SELinux is the largest single part: ~136 MB.** Enforcing at boot,
+  udevd's cgroup peaks 60–100 MiB higher, PID 1 keeps 13 MiB more
+  anonymous memory, and the kernel 12 MiB more slab. Which code in udevd
+  allocates that peak was not traced.
+- **The generic initramfs costs ~65 MB on Fedora,** and the reverse holds:
+  Debian with its generic kernel and a 38 MB initramfs costs 128 MB more.
+  Both land as the kernel starts, before any unit runs. On Fedora the
+  early saving is ~100 MB, of which userspace later refills ~30.
+- **The floor's gap to Debian opens in userspace.** The level held after the kernel starts is only ~10–30 MB above
+  Debian's; userspace then adds ~270 MB on the floor against ~110 on
+  Debian, and ~120 on the floor without SELinux.
+- **Fedora's kernel is larger:** 76 MiB of image against 30, 59 per-CPU
+  pages against 34, 35 MiB more outside MemTotal. Not changed here (it
+  would mean building a kernel).
+- **Without SELinux and with a small initramfs the floor idles at
+  622–658 MB**, under stock Debian's 666–680 (which also runs cloud-init,
+  sshd and Lima's guest agent).
+- **Stock Fedora's "almost twice" (1094 against 673) is mostly its
+  userspace:** ~300 MB more held in the guest (page cache +180 MiB, anon
+  +40, slab +44, vmalloc +31; units Debian doesn't run, such as
+  NetworkManager 25, kmscon 16–19 and chronyd 9, and `system.slice` and
+  `init.scope` holding ~140 MiB more between them), ~85 MB more unseen, 34
+  MiB more outside MemTotal. Its userspace phase adds ~500 MB against
+  Debian's ~110. Image C already dropped most of that userspace; what C still carries
+  over Debian's base is SELinux, the larger kernel, and our own services.
+- First boots cost more on every image (Debian 1146, Fedora 1233, floor
+  920 MB). Debian's first probe found 404 MiB of page cache in
+  `system.slice`, against ~103 on later boots; the floor's first boot
+  writes `/etc/udev/hwdb.bin`.
