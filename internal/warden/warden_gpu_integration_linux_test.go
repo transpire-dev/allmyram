@@ -28,6 +28,10 @@ const (
 	gpuImage     = "nvcr.io/nvidia/k8s/cuda-sample:vectoradd-cuda11.7.1-ubi8"
 )
 
+// desktopCgroupRoot is the job cgroup spike/install_bazzite_cri.sh delegates
+// on the desktop, which has no allmyram install for dev-host.sh to build on.
+const desktopCgroupRoot = "/sys/fs/cgroup/allmyram"
+
 // gpuDevServer returns a warden server for the desktop, with GPU set to the
 // given driver ("" for the one loaded now), and the CRI client it uses.
 func gpuDevServer(t *testing.T, driver string) (*server, *cri.Client) {
@@ -51,7 +55,7 @@ func gpuDevServer(t *testing.T, driver string) (*server, *cri.Client) {
 	cfg := ServerConfig{
 		Socket:        filepath.Join(root, "warden.sock"),
 		CRISocket:     devCRISocket,
-		CgroupRoot:    devCgroupRoot,
+		CgroupRoot:    desktopCgroupRoot,
 		StagingRoot:   filepath.Join(root, "staging"),
 		WorkspaceRoot: filepath.Join(root, "workspaces"),
 		LogRoot:       filepath.Join(root, "logs"),

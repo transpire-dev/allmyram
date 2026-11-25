@@ -12,11 +12,11 @@ import (
 	"syscall"
 	"testing"
 
+	"allmyram/internal/devhost"
 	"allmyram/internal/job"
 )
 
-// delegatedRoot is created by spike/install_cgroup_parent.sh.
-const delegatedRoot = "/sys/fs/cgroup/allmyram"
+const delegatedRoot = devhost.CgroupRoot
 
 // newRunID returns a fresh run ID so tests never collide with each other or
 // with a cgroup leaked by an earlier run.
@@ -99,7 +99,7 @@ func TestRemoveBusyCgroup(t *testing.T) {
 func requireDelegatedRoot(t *testing.T) {
 	t.Helper()
 	if _, err := os.Stat(delegatedRoot); err != nil {
-		t.Fatalf("%v: create it on the test host with sudo bash spike/install_cgroup_parent.sh (it does not survive a reboot)", err)
+		t.Fatalf("%v: run %s", err, devhost.Setup)
 	}
 }
 
