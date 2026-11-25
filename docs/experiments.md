@@ -1348,3 +1348,36 @@ Medians of requests 2–5 over both runs; cold load is request 1 of each run.
 tag (its 620 tags on 2026-11-23: 620.70.06, 620.70.10, 620.73.04), so the
 version nvproxy's newest ABI describes has no public source to diff
 against. Where gVisor's 620.51.03 entry came from wasn't checked.
+
+## 25. Two sandboxes sharing one directory (scratch pads)
+
+**Learning goal:** whether jobs in separate gVisor sandboxes can share a
+host directory the way processes on one machine share a disk, which is what
+named scratch pads need (Gavin, 2026-11-25: pads shared between concurrent
+jobs are the job creator's choice, "the same thing that happens on a normal
+system"). Two things decide it: whether one sandbox sees another's writes
+promptly, and whether file locks taken in one sandbox block the other.
+cargo (its registry and `target/`) and uv (its cache) rely on `flock()` to
+stay consistent under concurrent use; if locks don't cross sandboxes, two
+jobs on one pad can corrupt it even though both tools are written to cope.
+
+**Method:** `spike/cri_shared_mount.py` on smaug (gVisor
+release-20261116.0, runsc with no `runsc.toml`, so its defaults), as the
+developer set up by `deploy/linux/dev-host.sh`. Two CRI pods, each its own
+sandbox, mount one fresh host directory at `/pad` and run as the
+developer's uid. A takes an exclusive `flock()` and `lockf()`; B tries both
+without blocking, and also a `flock()` the host holds; A then rewrites a
+file B has already read, and B times how long until it reads the new
+content; finally B takes the `flock()` blocking while A still holds it.
+runc is the baseline, where everything is one kernel.
+
+**Predictions:**
+
+| Question | runsc | runc |
+|---|---|---|
+| A new file from one sandbox seen by the other | within 0.1 s | at once |
+| A rewritten file's new content seen by the other | within 1 s (bind mounts are revalidated against the host by default, unconfirmed) | at once |
+| B's `flock()` while A holds it | **acquired**: locks live in each sandbox's kernel, not the host's (unconfirmed) | blocked |
+| B's `lockf()` while A holds it | acquired, as `flock()` | blocked |
+| B's `flock()` while the host holds it | acquired | blocked |
+| B's blocking `flock()` | returns at once | waits ~8 s for A's release |
