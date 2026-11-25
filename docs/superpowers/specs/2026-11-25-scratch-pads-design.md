@@ -165,20 +165,25 @@ any client the owner admits may use any of that owner's pads.
    Read-only pads are cloned too (about 0.1 s for a large pad): mounting a
    version in place would make the warden mount a path the runner controls,
    which it must not trust.
-3. **Mount.** The warden moves `<run ID>.pads` into its workspace root
-   beside the workspace (`<workspace root>/<run ID>.pads`), undoing in
-   reverse if a later step of Create fails, as it does for the workspace.
-   It checks with `Lstat` that `<run ID>.pads` and every
-   `<run ID>.pads/<name>` are real directories, not symlinks, then
-   bind-mounts each at its path in the main container, read-only for `ro`.
-   The `.pads` directory itself is never mounted, so a job can't change
-   its mode or group to block the move back.
+3. **Mount.** The warden moves each staged pad directory separately to
+   `<workspace root>/<run ID>.pad-<name>`, an entry directly in its own
+   root beside the workspace, undoing in reverse if a later step of Create
+   fails, as it does for the workspace. It checks with `Lstat` that each is
+   a real directory, not a symlink, then bind-mounts it at its path in the
+   main container, read-only for `ro`. Each mount source must be an entry
+   in the warden's own root: the runner owns the directories it staged and
+   can reach them by path, so a pad left inside a runner-owned `.pads`
+   directory could be swapped for a symlink between the warden's check and
+   containerd's mount (found in Task 4's review, 2026-11-25).
 4. **Run.** The job reads and writes its clone. No other job can see it.
-5. **Hand back.** At Stop the warden moves `<run ID>.pads` back to staging
-   as it does the workspace, each of the two moved independently if
-   present, so a retried Stop never strands one. If it can't, the run's
-   teardown is pending as for a workspace today, and nothing is published
-   until it succeeds.
+5. **Hand back.** At Stop the warden moves the workspace and each
+   `<run ID>.pad-<name>` it finds in its root back to staging, each
+   independently and only if present, so a retried Stop never strands one.
+   A job can change its pad directory's mode or group and block the move,
+   as it can its `/workspace`; the runner, which owns them, restores both
+   and asks again, as it already does for the workspace. If that fails, the
+   run's teardown is pending as for a workspace today, and nothing is
+   published until it succeeds.
 6. **Publish** (writable pads only, per the table below). The runner walks
    the clone once, in a staging area on the pads filesystem:
    - drops sockets, FIFOs and device files (they carry nothing across
