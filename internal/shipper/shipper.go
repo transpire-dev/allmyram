@@ -47,20 +47,20 @@ type Shipper struct {
 
 	mu        sync.Mutex
 	positions map[string]position
-	following map[string]bool // runs with a follower
-	dirty     bool            // positions changed since they were last saved
-	saveMu    sync.Mutex      // keeps saves in the order their snapshots were taken
-	followers sync.WaitGroup
+	following map[string]bool               // runs with a follower
+	cancels   map[string]context.CancelFunc // stops each run's follower
+	// generation counts Resets. A follower started before the latest one
+	// leaves the positions alone.
+	generation uint64
+	dirty      bool       // positions changed since they were last saved
+	saveMu     sync.Mutex // keeps saves in the order their snapshots were taken
+	followers  sync.WaitGroup
 }
 
 // Run sends the buffer's records in order until ctx is done. It first
 // resumes job output for every run in the positions file.
 func (s *Shipper) Run(ctx context.Context) {
-	// The runner stops every run left from before a restart, so these runs
-	// are over: their logs are read to the end and not followed.
-	for runID, logPath := range s.load() {
-		s.FollowRun(ctx, runID, logPath, func() bool { return false })
-	}
+	s.resume(ctx)
 
 	for {
 		batch, ok := s.Buffer.Next(maxBatch)

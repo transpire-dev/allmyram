@@ -223,6 +223,32 @@ func TestHeartbeatWithoutRunsOmitsRunMetrics(t *testing.T) {
 	}
 }
 
+// A heartbeat taken without a host reading carries the runner's uptime and
+// runs and the shipper's state, and no host or process memory figures, which
+// would otherwise read as zeros.
+func TestHeartbeatWithoutHostOmitsHostMetrics(t *testing.T) {
+	h := testHeartbeat()
+	h.NoHost = true
+	ms := metricsByName(t, HeartbeatMetrics(res, h))
+	for _, name := range []string{
+		"allmyram.runner.uptime", "allmyram.run.memory", "allmyram.run.cpu_time",
+		"allmyram.shipper.ram", "allmyram.shipper.spill", "allmyram.shipper.oldest_age", "allmyram.shipper.dropped",
+	} {
+		if ms[name] == nil {
+			t.Errorf("metric %s missing", name)
+		}
+	}
+	for _, name := range []string{
+		"allmyram.host.memory.pressure", "allmyram.host.cpu.pressure", "allmyram.host.memory.hoardable",
+		"allmyram.host.cpu.idle_cores", "allmyram.host.memory.hoardable_gib_minutes", "allmyram.host.cpu.idle_core_minutes",
+		"allmyram.runner.memory", "allmyram.warden.memory",
+	} {
+		if ms[name] != nil {
+			t.Errorf("metric %s present without a host reading", name)
+		}
+	}
+}
+
 func TestHeartbeatRunGauges(t *testing.T) {
 	ms := metricsByName(t, HeartbeatMetrics(res, testHeartbeat()))
 	mem := map[string]int64{}

@@ -57,6 +57,10 @@ type Heartbeat struct {
 	RunnerMemory, WardenMemory int64
 	Shipper                    ShipperStats
 	Runs                       []RunGauge
+
+	// NoHost marks a heartbeat taken without a host reading: the host and
+	// process memory metrics are left out rather than sent as zeros.
+	NoHost bool
 }
 
 // RunEnd describes a finished run. Used GiB-minutes come from the status
@@ -103,21 +107,23 @@ func HeartbeatMetrics(r Resource, h Heartbeat) []byte {
 	}
 	window := func(w string) *commonpb.KeyValue { return strAttr("window", w) }
 
-	metrics := []*metricspb.Metric{
-		gauge("allmyram.runner.uptime", "s", d(h.Uptime.Seconds())),
-		gauge("allmyram.host.memory.pressure", "%", d(h.MemPressureSome, window("some")), d(h.MemPressureFull, window("full"))),
-		gauge("allmyram.host.cpu.pressure", "%", d(h.CPUPressureSome, window("some"))),
-		gauge("allmyram.host.memory.hoardable", "By", i(h.Hoardable)),
-		gauge("allmyram.host.cpu.idle_cores", "{core}", d(h.IdleCores)),
-		sum("allmyram.host.memory.hoardable_gib_minutes", "GiBy.min", d(h.HoardableGiBMinutes)),
-		sum("allmyram.host.cpu.idle_core_minutes", "{core}.min", d(h.IdleCoreMinutes)),
-		gauge("allmyram.runner.memory", "By", i(h.RunnerMemory)),
-		gauge("allmyram.warden.memory", "By", i(h.WardenMemory)),
+	metrics := []*metricspb.Metric{gauge("allmyram.runner.uptime", "s", d(h.Uptime.Seconds()))}
+	if !h.NoHost {
+		metrics = append(metrics,
+			gauge("allmyram.host.memory.pressure", "%", d(h.MemPressureSome, window("some")), d(h.MemPressureFull, window("full"))),
+			gauge("allmyram.host.cpu.pressure", "%", d(h.CPUPressureSome, window("some"))),
+			gauge("allmyram.host.memory.hoardable", "By", i(h.Hoardable)),
+			gauge("allmyram.host.cpu.idle_cores", "{core}", d(h.IdleCores)),
+			sum("allmyram.host.memory.hoardable_gib_minutes", "GiBy.min", d(h.HoardableGiBMinutes)),
+			sum("allmyram.host.cpu.idle_core_minutes", "{core}.min", d(h.IdleCoreMinutes)),
+			gauge("allmyram.runner.memory", "By", i(h.RunnerMemory)),
+			gauge("allmyram.warden.memory", "By", i(h.WardenMemory)))
+	}
+	metrics = append(metrics,
 		gauge("allmyram.shipper.ram", "By", i(h.Shipper.RAMBytes)),
 		gauge("allmyram.shipper.spill", "By", i(h.Shipper.SpillBytes)),
 		gauge("allmyram.shipper.oldest_age", "s", d(h.Shipper.OldestAge.Seconds())),
-		sum("allmyram.shipper.dropped", "{record}", i(h.Shipper.Dropped)),
-	}
+		sum("allmyram.shipper.dropped", "{record}", i(h.Shipper.Dropped)))
 	if len(h.Runs) > 0 {
 		var mem, cpu []*metricspb.NumberDataPoint
 		for _, run := range h.Runs {

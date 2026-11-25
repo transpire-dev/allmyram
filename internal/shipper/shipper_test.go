@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"net"
 	"os"
@@ -679,4 +680,134 @@ func TestUnreadablePositionsFile(t *testing.T) {
 	if got := logs.take(); strings.Count(got, "\n") != 1 || !strings.Contains(got, "cannot read the job output positions") {
 		t.Fatalf("shipper logs = %q, want one warning about the positions file", got)
 	}
+}
+
+// waitFollowers waits for every job output follower of s to return.
+func waitFollowers(t *testing.T, s *Shipper) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		s.followers.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("job output followers still running")
+	}
+}
+
+func assertNoPositionsFile(t *testing.T, path string) {
+	t.Helper()
+	if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("positions file still there: %v", err)
+	}
+}
+
+// savePositionOf leaves dir's positions file holding runID part way through
+// logPath, as a runner stopped while following an active run does.
+func savePositionOf(t *testing.T, dir, runID, logPath string, env *sinkEnv) {
+	t.Helper()
+	log, _ := testLogger(t, "earlier shipper")
+	s := newShipper(t, dir, env.exp, log)
+	ctx, stop := start(t, s)
+	s.FollowRun(ctx, runID, logPath, func() bool { return true })
+	waitFor(t, "the earlier shipper to send the first line", func() bool { return len(sinkOutput(t, env.storeDir)) == 1 })
+	stop()
+	if _, ok := readPositions(t, s.PositionsFile)[runID]; !ok {
+		t.Fatalf("no position saved for %s", runID)
+	}
+}
+
+// Reset stops an active run's follower and deletes the positions file;
+// output written after it is not sent.
+func TestResetStopsFollowersAndForgetsPositions(t *testing.T) {
+	env := newSink(t, 0)
+	env.connect()
+	dir := filepath.Join(t.TempDir(), "telemetry")
+	log, _ := testLogger(t, "shipper")
+	s := newShipper(t, dir, env.exp, log)
+	ctx, _ := start(t, s)
+
+	logPath := filepath.Join(t.TempDir(), "0.log")
+	writeCRI(t, logPath, "2026-11-25T12:00:00Z stdout F one")
+	s.FollowRun(ctx, "run-1", logPath, func() bool { return true })
+	waitFor(t, "the first line", func() bool { return len(sinkOutput(t, env.storeDir)) == 1 })
+	waitFor(t, "a checkpoint", func() bool { _, err := os.Stat(s.PositionsFile); return err == nil })
+
+	if err := s.Reset(); err != nil {
+		t.Fatal(err)
+	}
+	waitFollowers(t, s)
+	assertNoPositionsFile(t, s.PositionsFile)
+	writeCRI(t, logPath, "2026-11-25T12:00:01Z stdout F two")
+	time.Sleep(100 * time.Millisecond) // several checkpoint intervals
+	if got := streamOutput(t, sinkOutput(t, env.storeDir), "run-1")["stdout"]; got != "one\n" {
+		t.Fatalf("stdout = %q after Reset, want only the line before it", got)
+	}
+	assertNoPositionsFile(t, s.PositionsFile)
+}
+
+// Reset also stops the followers Run resumed from the positions file, while
+// they wait for a sink, and a later sink gets none of their output.
+func TestResetStopsResumedFollowers(t *testing.T) {
+	env := newSink(t, 0)
+	env.connect()
+	dir := filepath.Join(t.TempDir(), "telemetry")
+	logPath := filepath.Join(t.TempDir(), "0.log")
+	writeCRI(t, logPath, "2026-11-25T12:00:00Z stdout F one")
+	savePositionOf(t, dir, "run-1", logPath, env)
+	writeCRI(t, logPath, "2026-11-25T12:00:01Z stdout F two")
+
+	// No sink is attached: the resumed follower waits to send "two".
+	idle := otlplink.NewExporter()
+	log, _ := testLogger(t, "shipper")
+	s := newShipper(t, dir, idle, log)
+	start(t, s)
+	s.load() // so the check below reads maps Run's load has finished writing
+	waitFor(t, "the resumed follower", func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.following["run-1"]
+	})
+	if err := s.Reset(); err != nil {
+		t.Fatal(err)
+	}
+	waitFollowers(t, s)
+	assertNoPositionsFile(t, s.PositionsFile)
+
+	// A shipper started afterwards on the same directory resumes nothing.
+	log2, _ := testLogger(t, "next shipper")
+	s2 := newShipper(t, dir, env.exp, log2)
+	start(t, s2)
+	time.Sleep(100 * time.Millisecond)
+	waitFollowers(t, s2)
+	if got := streamOutput(t, sinkOutput(t, env.storeDir), "run-1")["stdout"]; got != "one\n" {
+		t.Fatalf("stdout = %q, want only what was sent before Reset", got)
+	}
+}
+
+// A Reset before Run means Run resumes nothing.
+func TestResetBeforeRunResumesNothing(t *testing.T) {
+	env := newSink(t, 0)
+	env.connect()
+	dir := filepath.Join(t.TempDir(), "telemetry")
+	logPath := filepath.Join(t.TempDir(), "0.log")
+	writeCRI(t, logPath, "2026-11-25T12:00:00Z stdout F one")
+	savePositionOf(t, dir, "run-1", logPath, env)
+	writeCRI(t, logPath, "2026-11-25T12:00:01Z stdout F two")
+
+	log, _ := testLogger(t, "shipper")
+	s := newShipper(t, dir, env.exp, log)
+	if err := s.Reset(); err != nil {
+		t.Fatal(err)
+	}
+	assertNoPositionsFile(t, s.PositionsFile)
+	start(t, s)
+	time.Sleep(100 * time.Millisecond)
+	waitFollowers(t, s)
+	if got := streamOutput(t, sinkOutput(t, env.storeDir), "run-1")["stdout"]; got != "one\n" {
+		t.Fatalf("stdout = %q, want only what was sent before Reset", got)
+	}
+	assertNoPositionsFile(t, s.PositionsFile)
 }
