@@ -1491,3 +1491,41 @@ would), flushed with `sync -f`, and deleted.
 | Walk | 0.1–0.3 s |
 | `sync -f` after a clone | under 1 s |
 | Delete | about the clone's time |
+
+**Results (2026-11-25, `minipool/allmyram-dev`, medians of three runs):**
+
+| Pad | Entries | Apparent size | Clone | Walk | `sync -f` | Delete |
+|---|---|---|---|---|---|---|
+| Transpire's webhooks `target/` (`cargo test --no-run`, 26 dependencies; cold build 37 s) | 3,867 | 1.88 GB | 0.375 s | 0.020 s | 0.011 s | 0.157 s |
+| The made-up cargo project's `target/` (cold build 20 s) | 1,942 | 777 MB | 0.179 s | 0.011 s | 0.009 s | 0.079 s |
+| Go's build cache | 7,344 | 942 MB | 0.658 s | 0.032 s | 0.023 s | 0.289 s |
+| pip's cache | 886 | 297 MB | 0.093 s | 0.012 s | 0.005 s | 0.043 s |
+
+Clones share blocks: after a ZFS commit, cloning the 777 MB `target/`
+took 1.1 MB of pool space and raised the pool's `bclonesaved` by 334 MB
+(its compressed size); a `--reflink=never` copy took 277 MB. The
+script's `bcloneused` counter showed 0 because its "version" was itself
+made by `cp -a` on the same filesystem, which reflinks by default
+(coreutils 9.7), so the blocks were already shared. A dataset's own `used`
+charges cloned blocks in full: the reflink and plain copies each raised
+it by 336 MB.
+
+### What we learned
+
+- **An eager clone costs a fraction of a second.** Cloning cost grows with
+  entries and blocks, about 0.1 ms per entry plus the blocks; a real Rust
+  service's 1.9 GB `target/` clones in 0.38 s, against a 37 s cold build.
+- **A job that never touches its pad wastes about half a second** for that
+  `target/` (clone 0.38 s, deleting the replaced version 0.16 s, flush
+  0.01 s), about 1% of what the pad saves.
+- **Copy on first write without root isn't possible through a host-side
+  overlay** (part A), and in-sandbox overlays copy bytes.
+- **ZFS quotas count clones in full**, since a dataset's `used` does.
+
+### What it changes
+
+- The eager reflink clone stands. Its waste on an untouched pad is too
+  small to justify an overlay even if one were possible.
+- A ZFS quota on the runner's data dataset would fill at the apparent
+  size of all its clones, not their real disk use; worth saying in the
+  deployment guide (kata m6tj).
