@@ -117,7 +117,9 @@ failed() {
   local rc=$?
   echo "build.sh: failed (exit $rc); last lines of $log:" >&2
   tail -n 25 "$log" >&2
-  echo "build.sh: the build VM, if it started, is left for inspection: LIMA_HOME=$LIMA_HOME limactl shell $instance" >&2
+  echo "build.sh: the build VM, if it started, is left running in $LIMA_HOME for inspection:" >&2
+  echo "  LIMA_HOME=$LIMA_HOME limactl shell $instance" >&2
+  echo "  LIMA_HOME=$LIMA_HOME limactl delete --force $instance   # when done" >&2
 }
 trap failed ERR
 # run CMD... appends CMD's output to the log.
@@ -213,6 +215,8 @@ find "$work" -mindepth 1 -delete
 if [[ $keep_vm == no ]]; then
   step "delete build VM"
   run limactl delete --force "$instance"
+else
+  echo "build.sh: the build VM is left running (--keep-vm): LIMA_HOME=$LIMA_HOME limactl delete --force $instance removes it"
 fi
 
 step "done"

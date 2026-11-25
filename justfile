@@ -52,16 +52,25 @@ docs-serve *ARGS:
 test-mac PKG:
     go test -tags integration -v {{PKG}}
 
-# ARGS go to deploy/vmimage/build.sh (see its --help). Its build VM lives in a scratch Lima home under the temp dir,
-# removed afterwards.
+# ARGS go to deploy/vmimage/build.sh (see its --help). Its build VM lives in a scratch Lima home under the temp dir.
+# The home is removed afterwards unless it still holds the VM (a failed build, or --keep-vm), which build.sh leaves
+# running: deleting the home under a running VM would leave a VM limactl can no longer reach.
 [group('vm image')]
 [doc("Build the Mac runner's VM image into dist/vmimage/. Use after changing deploy/vmimage or the deploy/linux files it stages, with IMAGE_REVISION in build.sh bumped.")]
 vm-image *ARGS:
     #!/usr/bin/env bash
-    set -euo pipefail
-    lima_home=$(mktemp -d "${TMPDIR:-/tmp}/vmi.XXXXXX")
-    trap 'rm -rf "$lima_home"' EXIT
+    set -uo pipefail
+    lima_home=$(mktemp -d "${TMPDIR:-/tmp}/vmi.XXXXXX") || exit 1
     deploy/vmimage/build.sh --lima-home "$lima_home" {{ARGS}}
+    rc=$?
+    # Kept too when limactl can't say what the home holds.
+    if ! vms=$(LIMA_HOME=$lima_home limactl list --quiet 2>/dev/null) || [[ -n $vms ]]; then
+      echo "vm-image: kept $lima_home, which holds the build VM; when done:" >&2
+      echo "  LIMA_HOME=$lima_home limactl delete --force build && rm -rf $lima_home" >&2
+    else
+      rm -rf "$lima_home"
+    fi
+    exit $rc
 
 [group('vm image')]
 [doc("Boot the VM image in a scratch Lima VM and check it (deploy/vmimage/check.sh). Use after `just vm-image`; IMAGE defaults to the one .raw in dist/vmimage/.")]
