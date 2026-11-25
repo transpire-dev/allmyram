@@ -990,3 +990,51 @@ func TestJobOutputRejectedBatchSkipped(t *testing.T) {
 		t.Fatalf("shipper logs = %q, want one warning naming the run and the 413", out)
 	}
 }
+
+// countingSender passes sends to an Exporter, counting them.
+type countingSender struct {
+	*otlplink.Exporter
+	mu    sync.Mutex
+	sends int
+}
+
+func (c *countingSender) Send(ctx context.Context, kind string, body []byte) error {
+	c.mu.Lock()
+	c.sends++
+	c.mu.Unlock()
+	return c.Exporter.Send(ctx, kind, body)
+}
+
+func (c *countingSender) count() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.sends
+}
+
+// With no sink connected, the shipper and the job output followers wait for
+// one instead of trying again every second, and send as soon as it comes.
+func TestNotConnectedWaitsForSink(t *testing.T) {
+	env := newSink(t, 0)
+	sender := &countingSender{Exporter: env.exp}
+	log, _ := testLogger(t, "shipper")
+	s := newShipper(t, filepath.Join(t.TempDir(), "telemetry"), env.exp, log)
+	s.Sender = sender
+	ctx, _ := start(t, s)
+
+	s.Buffer.Add(Metrics, heartbeat(1))
+	logPath := filepath.Join(t.TempDir(), "0.log")
+	writeCRI(t, logPath, "2026-11-25T12:00:00Z stdout F hello")
+	s.FollowRun(ctx, "run-1", logPath, func() bool { return false })
+	waitFor(t, "a send from each", func() bool { return sender.count() == 2 })
+	time.Sleep(1500 * time.Millisecond) // past the 1 s the shipper waits after other failures
+	if n := sender.count(); n != 2 {
+		t.Fatalf("%d sends while no sink was connected, want 2: one from Run, one from the follower", n)
+	}
+
+	env.connect()
+	waitFor(t, "the heartbeat", func() bool { return len(sinkUptimes(t, env.storeDir)) == 1 })
+	waitFollowers(t, s)
+	if got := streamOutput(t, sinkOutput(t, env.storeDir), "run-1")["stdout"]; got != "hello\n" {
+		t.Fatalf("stdout = %q", got)
+	}
+}

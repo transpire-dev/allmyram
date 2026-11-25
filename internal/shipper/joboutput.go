@@ -243,7 +243,7 @@ func (s *Shipper) follow(ctx context.Context, generation uint64, runID, logPath 
 	s.save()
 }
 
-// deliver sends one job output record until the sink confirms or rejects
+// deliver sends one batch of job output until the sink confirms or rejects
 // it, waiting as Run does between tries. It fails only when ctx is done.
 func (s *Shipper) deliver(ctx context.Context, body []byte, attrs ...any) error {
 	kind := Logs.Path()
@@ -256,10 +256,8 @@ func (s *Shipper) deliver(ctx context.Context, body []byte, attrs ...any) error 
 		if settled {
 			return nil
 		}
-		select {
-		case <-ctx.Done():
+		if !s.wait(ctx, err, wait) {
 			return ctx.Err()
-		case <-time.After(wait):
 		}
 	}
 }

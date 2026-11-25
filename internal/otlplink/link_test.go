@@ -680,3 +680,49 @@ func TestCollectorBacksOffFromConnectionsClosedAtOnce(t *testing.T) {
 		t.Errorf("collector logs = %q, want the warning twice for smaug: once at first, once after the served connection", out)
 	}
 }
+
+func closed(c <-chan struct{}) bool {
+	select {
+	case <-c:
+		return true
+	default:
+		return false
+	}
+}
+
+// Attached fires when a connection is attached, and at once while one is.
+func TestAttached(t *testing.T) {
+	ln, conns := runnerListener(t)
+	exp := NewExporter()
+	t.Cleanup(exp.Detach)
+	waiting := exp.Attached()
+	if closed(waiting) {
+		t.Fatal("Attached fired with no connection")
+	}
+	startCollector(t, ln.Addr().String(), "smaug", accept)
+	exp.Attach(waitAttached(t, conns))
+	select {
+	case <-waiting:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Attached did not fire on Attach")
+	}
+	if !closed(exp.Attached()) {
+		t.Error("Attached does not fire at once while a connection is attached")
+	}
+	if err := exp.Send(t.Context(), "logs", []byte("x")); err != nil {
+		t.Fatal(err)
+	}
+
+	exp.Detach()
+	waiting = exp.Attached()
+	if closed(waiting) {
+		t.Fatal("Attached fired after Detach")
+	}
+	// The collector sees its connection close and redials.
+	exp.Attach(waitAttached(t, conns))
+	select {
+	case <-waiting:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Attached did not fire on the second Attach")
+	}
+}

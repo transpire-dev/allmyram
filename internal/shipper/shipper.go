@@ -14,9 +14,10 @@ import (
 const (
 	// maxBatch is the sink's request limit; it answers 413 above it.
 	maxBatch = 4 << 20
-	// notConnectedWait is how long to wait before trying again when no sink
-	// is connected, or after any failure the sink gave no wait for.
-	notConnectedWait = time.Second
+	// retryWait is how long to wait before trying again after a failure
+	// that names no wait. With no sink connected the shipper waits for one
+	// instead.
+	retryWait = time.Second
 	// defaultCheckpointEvery is how often job output read positions are saved.
 	defaultCheckpointEvery = 5 * time.Second
 )
@@ -25,6 +26,9 @@ const (
 // *otlplink.Exporter is one.
 type Sender interface {
 	Send(ctx context.Context, kind string, body []byte) error
+	// Attached returns a channel closed once a sink connection is
+	// attached: Send's otlplink.ErrNotConnected is waited out on it.
+	Attached() <-chan struct{}
 }
 
 // Shipper sends the runner's telemetry to the sink: the records in Buffer,
@@ -82,18 +86,34 @@ func (s *Shipper) Run(ctx context.Context) {
 			s.Buffer.Confirm(batch)
 			continue
 		}
-		// Next is asked again after the wait, both to take records added
-		// meanwhile and to let the buffer spill records left waiting.
-		var added <-chan struct{}
-		if errors.Is(err, otlplink.ErrNotConnected) {
-			added = s.Buffer.Ready()
+		// Next is asked again after the wait, to take records added
+		// meanwhile. With no sink connected that waits for one: Add spills
+		// records left waiting meanwhile, and asking Next again would
+		// reread the spill for nothing.
+		if !s.wait(ctx, err, wait) {
+			return
 		}
+	}
+}
+
+// wait waits after a Send that failed with err: for a sink connection if
+// none was connected, otherwise for d. It reports false if ctx ended first.
+func (s *Shipper) wait(ctx context.Context, err error, d time.Duration) bool {
+	if errors.Is(err, otlplink.ErrNotConnected) {
 		select {
 		case <-ctx.Done():
-			return
-		case <-added:
-		case <-time.After(wait):
+			return false
+		case <-s.Sender.Attached():
+			return true
 		}
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
 	}
 }
 
@@ -112,8 +132,9 @@ func (s *Shipper) outcome(err error, kind string, size int, attrs ...any) (wait 
 	if retry, ok := errors.AsType[*otlplink.RetryError](err); ok {
 		return retry.After, false
 	}
-	// ErrNotConnected, and any failure that names no wait.
-	return notConnectedWait, false
+	// Any failure that names no wait. (ErrNotConnected is waited out
+	// until a sink connects; see wait.)
+	return retryWait, false
 }
 
 func (s *Shipper) logger() *slog.Logger {
