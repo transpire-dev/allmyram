@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Check and time experiment 23's VM, and reset it by recreating the instance.
 
-Spike code for experiment 23. Works on the Lima instance from
-spike/lima_vmimage_min.yaml (default x23, LIMA_HOME from the environment,
+Spike code for experiments 23 and 24. Works on the Lima instance from
+spike/lima_vmimage_min.yaml, or --template (experiment 24:
+spike/gardenlinux/lima.yaml) (default x23, LIMA_HOME from the environment,
 never ~/.lima), whose /var is on its root disk. An unclean stop is answered
 by deleting the instance and creating it again from the cached raw image.
 Subcommands, each printing JSON lines:
@@ -46,13 +47,18 @@ class VM(v22.VM):
             "--set", f'.images[0].location="{self.image}"',
             "--set", f'.mounts[0].location="{self.share}"',
             "--set", f'.portForwards[0].hostSocket="{self.socket}"',
-            str(v22.HERE / "lima_vmimage_min.yaml"))
+            self.template)
 
     def recreate(self) -> None:
         run("limactl", "delete", "--force", self.name, check=False)
         self.create()
 
     def booted_digest(self) -> str:
+        """bootc's image digest; on an image without bootc (Garden Linux),
+        the image's own name and commit from /etc/os-release."""
+        r = self.shell("command -v bootc >/dev/null || grep -E '^(GARDENLINUX_CNAME|GARDENLINUX_COMMIT_ID)=' /etc/os-release | tr '\\n' ' '", check=False)
+        if r.stdout.strip():
+            return r.stdout.strip()
         r = self.shell("bootc status --format json", check=False)
         try:
             return json.loads(r.stdout)["status"]["booted"]["image"]["imageDigest"]
@@ -128,6 +134,8 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("what", choices=["check", "warm", "fresh", "kill"])
     ap.add_argument("--instance", default="x23")
+    ap.add_argument("--template", default=str(v22.HERE / "lima_vmimage_min.yaml"),
+                    help="the Lima template to create the instance from")
     ap.add_argument("--image", required=True, help="the raw image from spike/vmimage/build.sh")
     ap.add_argument("--share", required=True, help="the share's Mac directory")
     ap.add_argument("--repeat", type=int, default=1)
@@ -138,6 +146,7 @@ def main() -> None:
         sys.exit("set LIMA_HOME to a scratch directory")
     args.disk_size = "0"
     vm = VM(args)
+    vm.template = args.template
     fn = {"check": check, "warm": warm, "fresh": fresh, "kill": kill}[args.what]
     for _ in range(args.repeat):
         fn(vm)

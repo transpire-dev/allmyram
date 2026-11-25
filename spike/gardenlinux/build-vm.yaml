@@ -1,0 +1,39 @@
+# Lima template for the throwaway VM that spike/gardenlinux/build.sh runs
+# Garden Linux's builder in: Debian 13 (the cloud image Lima 2.3.0's
+# _images/debian-13 pins, which build.sh downloads into its own directory,
+# never Lima's cache) with rootful podman (its netavark network backend
+# needs nft), git and qemu-utils. build.sh creates it in its own LIMA_HOME,
+# mounts its work directory at /mnt/work and deletes it at the end unless
+# --keep-vm.
+minimumLimaVersion: 2.0.0
+images:
+- location: /nonexistent-set-by-build-sh/debian-13-genericcloud-arm64-20261103-2651.qcow2
+  arch: aarch64
+  digest: "sha512:5d3ecec46fd29605db4084388a1e2eb82fd19a80202898f962840ea73793261de721e505e3877c829ae86c37fdd2f6c205b0b3b1337a89d0d4b98d9081adc0c2"
+vmType: vz
+cpus: 4
+memory: 8GiB
+disk: 60GiB
+containerd:
+  system: false
+  user: false
+ssh:
+  forwardAgent: false
+mountType: virtiofs
+mounts:
+- location: /nonexistent-set-by-build-sh
+  mountPoint: /mnt/work
+  writable: true
+portForwards:
+- guestPortRange: [1, 65535]
+  guestIP: 0.0.0.0
+  ignore: true
+provision:
+- mode: system
+  script: |
+    #!/bin/bash
+    set -eux -o pipefail
+    command -v podman >/dev/null && command -v nft >/dev/null && command -v qemu-img >/dev/null && exit 0
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update -q
+    apt-get install -y -q --no-install-recommends podman crun nftables git qemu-utils zstd ca-certificates

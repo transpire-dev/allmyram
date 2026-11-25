@@ -1,0 +1,2 @@
+description: "the Mac runner's Lima VM: containerd, gVisor, the warden, the egress proxy and nftables (experiment 24)"
+type: element
