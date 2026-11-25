@@ -231,11 +231,12 @@ connection is up, the roles turn around: the runner speaks HTTP as the
 client on that connection and sends to the sink as an ordinary OTLP
 exporter would. Gavin chose the direction: there are fewer sinks than
 runners, and in tailcat the side that dials is a separate client node with
-its own key and its own WireGuard engine. With the sink dialing, only the
-few sinks need a client key, and runners stay tailcat servers with the one
-key and engine they already have. With runners dialing, every runner would
-run a second engine and hold a second key that the laptop would have to
-collect and hand to the sink.
+its own WireGuard engine. With the sink dialing, only the few sinks run
+client engines, and runners stay tailcat servers with the one key and
+engine they already have. With runners dialing, every runner would run a
+second engine, and the sink would need every runner's key. One client key
+shared by all of a sink's connections is safe (Gavin), as the laptop
+already does with its one key.
 
 The design's shipper reads the runner's log files in small batches. This
 changes it for telemetry: records go straight from RAM while the sink keeps
@@ -389,8 +390,9 @@ conflicts with what's built. The sink needs:
    stop keeping telemetry and delete the spill files. The laptop learns the
    key when the sink joins, signs the record once when the sink joins,
    moves or is retired (one Touch ID prompt), keeps it, and hands it to
-   each runner when it connects and at the runner's join, with no further
-   prompts. A runner keeps only a record signed later than the one it has,
+   each runner every time it connects, with no further prompts. A newly
+   joined runner gets it on the laptop's first connection, so the join
+   exchange is unchanged for runners. A runner keeps only a record signed later than the one it has,
    in its state directory beside the host certificate and revocations. The
    signing time orders records, not a counter kept on the laptop: restoring
    `~/.config/allmyram` from a backup moves a counter backwards, after which
