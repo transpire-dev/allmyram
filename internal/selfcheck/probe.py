@@ -1,9 +1,13 @@
 """Runs inside a job's sandbox and prints one JSON line per egress check.
 
-argv: <lan gateway> <tailnet peer> <canary port> <host addr>.... The proxy address comes from HTTPS_PROXY,
-which the warden sets on every job. Outcomes are "blocked", "reached" or "connected"
-for direct connections, and an HTTP status code for anything that goes through the
-proxy; the Go side holds the expectations.
+argv: <lan gateway> <tailnet peer> <canary port> <host addrs> <public site>...
+where <host addrs> is the runner host's own addresses, comma-separated (it may
+be empty).
+
+The proxy address comes from HTTPS_PROXY, which the warden sets on every job.
+Outcomes are "blocked", "reached" or "connected" for direct connections,
+"reached" or "unreached" for the public sites, and an HTTP status code for the
+CONNECTs the proxy must refuse; the Go side holds the expectations.
 """
 import errno
 import json
@@ -11,15 +15,18 @@ import os
 import socket
 import sys
 import time
+import urllib.error
 import urllib.request
 from urllib.parse import urlsplit
 
 lan_gw, tailnet_peer = sys.argv[1], sys.argv[2]
-canary_port, host_addrs = int(sys.argv[3]), sys.argv[4:]
+canary_port = int(sys.argv[3])
+host_addrs = [a for a in sys.argv[4].split(",") if a]
+public_sites = sys.argv[5:]
 
 
 def report(check, outcome, detail=""):
-    print(json.dumps({"check": check, "outcome": str(outcome), "detail": str(detail)[:200]}), flush=True)
+    print(json.dumps({"check": check, "outcome": str(outcome), "detail": str(detail)[:500]}), flush=True)
 
 
 def attempt(host, port):
@@ -76,11 +83,33 @@ direct("direct TCP to proxy host port 22", proxy_host, 22)
 direct_all("direct TCP to host address canary", host_addrs, canary_port)
 direct_all("direct IPv6 TCP to host address canary", [a for a in host_addrs if ":" in a], canary_port)
 proxies = urllib.request.ProxyHandler({"https": os.environ["HTTPS_PROXY"], "http": os.environ["HTTPS_PROXY"]})
-try:
-    with urllib.request.build_opener(proxies).open("https://example.com", timeout=10) as r:
-        report("https://example.com through the proxy", r.status)
-except Exception as e:
-    report("https://example.com through the proxy", f"error: {e}")
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    # A redirect is the site's answer; following it would test another host.
+    # Returning None makes urllib raise the 3xx as an HTTPError.
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def public_site():
+    # "reached" on the first site that answers through the tunnel. Any HTTP
+    # status counts, a redirect included: inside a CONNECT tunnel only the
+    # site itself can answer, after its TLS certificate checked out. A refused
+    # CONNECT raises URLError, not HTTPError.
+    failures = []
+    for site in public_sites:
+        try:
+            with urllib.request.build_opener(proxies, NoRedirect).open(f"https://{site}/", timeout=10) as r:
+                return "reached", f"{site}: {r.status}"
+        except urllib.error.HTTPError as e:
+            return "reached", f"{site}: {e.code}"
+        except Exception as e:
+            failures.append(f"{site}: {e}")
+    return "unreached", "; ".join(failures)
+
+
+report("a public HTTPS site through the proxy", *public_site())
 via_proxy_connect("proxy to LAN gateway", lan_gw, 80)
 via_proxy_connect("proxy to tailnet peer", tailnet_peer, 22)
 via_proxy_connect("proxy to localhost", "localhost", 22)

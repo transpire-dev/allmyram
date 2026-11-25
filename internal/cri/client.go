@@ -4,6 +4,7 @@ package cri
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"time"
 
@@ -50,6 +51,40 @@ func (c *Client) EnsureImage(ctx context.Context, ref string) error {
 		return fmt.Errorf("cri: pull %s: %w", ref, err)
 	}
 	return nil
+}
+
+// RuntimeType reports the containerd runtime type (such as
+// "io.containerd.runsc.v1") behind a CRI runtime handler.
+func (c *Client) RuntimeType(ctx context.Context, handler string) (string, error) {
+	st, err := c.runtime.Status(ctx, &runtimeapi.StatusRequest{Verbose: true})
+	if err != nil {
+		return "", fmt.Errorf("cri: status: %w", err)
+	}
+	return runtimeTypeFromInfo(st.GetInfo(), handler)
+}
+
+// runtimeTypeFromInfo reads a handler's runtime type from a verbose Status's
+// info["config"], containerd's CRI config as JSON.
+func runtimeTypeFromInfo(info map[string]string, handler string) (string, error) {
+	raw, ok := info["config"]
+	if !ok {
+		return "", fmt.Errorf("cri: status has no config")
+	}
+	var cfg struct {
+		Containerd struct {
+			Runtimes map[string]struct {
+				RuntimeType string `json:"runtimeType"`
+			} `json:"runtimes"`
+		} `json:"containerd"`
+	}
+	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+		return "", fmt.Errorf("cri: status config: %w", err)
+	}
+	rt, ok := cfg.Containerd.Runtimes[handler]
+	if !ok {
+		return "", fmt.Errorf("cri: no runtime handler %q", handler)
+	}
+	return rt.RuntimeType, nil
 }
 
 // RunPod starts a pod sandbox under the given runtime handler and returns its ID.

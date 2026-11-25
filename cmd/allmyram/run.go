@@ -10,8 +10,14 @@ import (
 	"strconv"
 	"strings"
 
+	"golang.org/x/crypto/ssh"
+	"golang.org/x/term"
+
 	"allmyram/internal/client"
 	"allmyram/internal/job"
+	"allmyram/internal/laptopdir"
+	"allmyram/internal/owner"
+	"allmyram/internal/trust"
 )
 
 // configFlag adds --config, the client config, to fs.
@@ -29,24 +35,57 @@ func verboseFlag(fs *flag.FlagSet) *bool {
 	return fs.Bool("verbose", false, "also print tailcat's connection log lines to stderr (hidden by default)")
 }
 
-// loadClient loads the client for the named runner from configPath, or from
-// the default config when configPath is empty.
-func loadClient(configPath, runner string, verbose bool, stderr io.Writer) (*client.Client, error) {
+// stdinIsTerminal reports whether the command was run at a terminal, where
+// the owner is present to approve an early day-key renewal. Tests replace it.
+var stdinIsTerminal = func() bool { return term.IsTerminal(int(os.Stdin.Fd())) }
+
+// loadClient makes sure of the client certificate, renewing the day key early
+// when atTerminal, and loads the client for the named runner from configPath,
+// or from the default config when configPath is empty.
+func loadClient(configPath, runner string, verbose, atTerminal bool, stderr io.Writer) (*client.Client, error) {
 	if configPath == "" {
 		var err error
-		if configPath, err = client.DefaultConfigPath(); err != nil {
+		if configPath, err = laptopdir.DefaultConfigPath(); err != nil {
 			return nil, err
 		}
 	}
-	c, err := client.Load(configPath, runner)
+	opts, err := clientOptions(configPath, atTerminal, stderr)
+	if err != nil {
+		return nil, err
+	}
+	c, err := client.Load(configPath, runner, opts)
 	if err == nil && verbose {
 		c.LogTailcat(stderr)
 	}
 	return c, err
 }
 
+// clientOptions makes sure the laptop at configPath has a valid client
+// certificate (see owner.Laptop.EnsureClientCert) and returns the client
+// options that renew it the same way when a run outlives it, sign renewed
+// host certificates with its day key, and warn on stderr. A command decides
+// atTerminal once, when it starts.
+func clientOptions(configPath string, atTerminal bool, stderr io.Writer) (client.Options, error) {
+	laptop, err := owner.Open(configPath)
+	if err != nil {
+		return client.Options{}, err
+	}
+	if err := laptop.EnsureClientCert(context.Background(), atTerminal); err != nil {
+		return client.Options{}, err
+	}
+	signHost := func(hostKey ssh.PublicKey, name string) (*ssh.Certificate, error) {
+		day, err := laptop.CurrentDayKey()
+		if err != nil {
+			return nil, err
+		}
+		return day.SignHost(hostKey, name, trust.RoleRunner, laptop.Now())
+	}
+	refresh := func(ctx context.Context) error { return laptop.EnsureClientCert(ctx, atTerminal) }
+	return client.Options{SignHost: signHost, Warn: stderr, Dial: laptop.Dial, Refresh: refresh, LaptopOffset: laptop.ClockOffset}, nil
+}
+
 func runClientKey(args []string, stdout, stderr io.Writer) int {
-	fs := newFlagSet("client-key", "to print this client's tailcat node key (nodekey:...) for runners' allowed lists. The first time, it creates the client's tailcat identity (0600, beside the client config unless its tailcat_key says otherwise); this is the way to create it.", stderr)
+	fs := newFlagSet("client-key", "to print this laptop's tailcat node key (nodekey:...), the identity runners meet it by. If there is none yet it creates one (0600, beside the client config unless its tailcat_key says otherwise); `allmyram init` and `allmyram invite` also create it.", stderr)
 	configPath := configFlag(fs)
 	if code, ok := parseFlags(fs, args); !ok {
 		return code
@@ -54,7 +93,7 @@ func runClientKey(args []string, stdout, stderr io.Writer) int {
 	path := *configPath
 	if path == "" {
 		var err error
-		if path, err = client.DefaultConfigPath(); err != nil {
+		if path, err = laptopdir.DefaultConfigPath(); err != nil {
 			fmt.Fprintf(stderr, "allmyram client-key: %v\n", err)
 			return 1
 		}
@@ -152,6 +191,7 @@ flags:
 	pids := fs.Int64("pids", 4096, "limit on the job's processes and threads")
 	timeLimit := fs.Duration("time-limit", 0, "stop the job after this long, such as 2h (default: the runner's, normally 2h)")
 	workdir := fs.String("workdir", "", "directory to run COMMAND in, relative to the repo's top level")
+	gpu := fs.Bool("gpu", false, "ask for the runner's GPU (beta)")
 	env := envFlag{}
 	fs.Var(env, "env", "`K=V` to set in the job's environment; repeatable")
 
@@ -188,6 +228,7 @@ flags:
 		WorkingDir: *workdir,
 		Limits:     job.Limits{MemoryBytes: mem, CPUMillis: millis, Pids: *pids},
 		TimeLimit:  *timeLimit,
+		GPU:        *gpu,
 	}
 	if len(env) > 0 {
 		j.Env = env
@@ -203,7 +244,8 @@ func runRun(args []string, stdout, stderr io.Writer) int {
 	if !ok {
 		return code
 	}
-	c, err := loadClient(opts.config, opts.runner, opts.verbose, stderr)
+	printNotices(opts.job, stderr)
+	c, err := loadClient(opts.config, opts.runner, opts.verbose, stdinIsTerminal(), stderr)
 	if err != nil {
 		fmt.Fprintf(stderr, "allmyram run: %v\n", err)
 		return client.ExitFailed
@@ -224,6 +266,13 @@ func runRun(args []string, stdout, stderr io.Writer) int {
 	defer intr.Stop()
 	c.AbortWaitOn(intr.Abort)
 	return c.Run(intr.Cancel, client.RunRequest{Dir: dir, Job: opts.job, Self: self}, stdout, stderr)
+}
+
+// printNotices tells the user what to know about the job before it runs.
+func printNotices(j job.Job, stderr io.Writer) {
+	if j.GPU {
+		fmt.Fprintln(stderr, "allmyram run: GPU support is beta: it is tested only with nvidia-smi, a CUDA sample and Ollama, and the runner may pin gVisor's GPU proxy to an older NVIDIA driver interface than the host's")
+	}
 }
 
 // runCommandFlags parses the flags of attach, status and cancel, which all
@@ -264,7 +313,7 @@ func runAttach(args []string, stdout, stderr io.Writer) int {
 	if !ok {
 		return code
 	}
-	c, err := loadClient(config, runner, verbose, stderr)
+	c, err := loadClient(config, runner, verbose, stdinIsTerminal(), stderr)
 	if err != nil {
 		fmt.Fprintf(stderr, "allmyram attach: %v\n", err)
 		return client.ExitFailed
@@ -282,7 +331,7 @@ func runStatus(args []string, stdout, stderr io.Writer) int {
 	if !ok {
 		return code
 	}
-	c, err := loadClient(config, runner, verbose, stderr)
+	c, err := loadClient(config, runner, verbose, stdinIsTerminal(), stderr)
 	if err == nil {
 		err = c.Status(context.Background(), runID, stdout)
 	}
@@ -295,12 +344,12 @@ func runStatus(args []string, stdout, stderr io.Writer) int {
 
 func runCancel(args []string, stdout, stderr io.Writer) int {
 	config, runner, runID, verbose, code, ok := runCommandFlags("cancel",
-		"to stop a run. Cancelling a run that has already ended does nothing.",
+		"to stop a run. Cancelling a run that has already ended does nothing, unless the\nrunner is still stopping its sandbox: then it says so and exits 1.",
 		args, stderr, 2)
 	if !ok {
 		return code
 	}
-	c, err := loadClient(config, runner, verbose, stderr)
+	c, err := loadClient(config, runner, verbose, stdinIsTerminal(), stderr)
 	if err == nil {
 		err = c.Cancel(context.Background(), runID)
 	}

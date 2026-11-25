@@ -1,0 +1,210 @@
+package owner
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+
+	"allmyram/internal/laptopdir"
+	"allmyram/internal/skew"
+	"allmyram/internal/trust"
+	"allmyram/internal/trust/trusttest"
+)
+
+func TestInfoNeverSigns(t *testing.T) {
+	l, agent := newLaptop(t, -time.Hour)
+	var info Info
+	var err error
+	n := signsDuring(agent, func() { info, err = l.Info(ctx) })
+	must(t, err)
+	if n != 0 {
+		t.Errorf("Info asked for %d signatures with an expired day key, want 0", n)
+	}
+	if !info.DayKeyExpires.Before(now) {
+		t.Errorf("DayKeyExpires = %s, want before %s", info.DayKeyExpires, now)
+	}
+}
+
+func TestInfoReports(t *testing.T) {
+	l, _ := newLaptop(t, 10*time.Hour)
+	ownerPub, err := l.Dir.OwnerPub()
+	must(t, err)
+	owner := ownerSigner(t, l)
+	for range 2 {
+		r, err := trust.SignRevocation(owner, trusttest.Ed25519Signer(t).PublicKey())
+		must(t, err)
+		must(t, l.Dir.UpdateRevocations(func(revs *trust.Revocations) error {
+			_, err := revs.Merge([]trust.Revocation{r})
+			return err
+		}))
+	}
+	setRunner(t, l, "smaug", laptopdir.RunnerEntry{Address: "a", HostKey: "k"})
+	setRunner(t, l, "balrog", laptopdir.RunnerEntry{Address: "b", HostKey: "k"})
+	seen := time.Unix(now.Add(20*24*time.Hour).Unix(), 0)
+	must(t, l.Dir.RecordHostExpiry("smaug", seen))
+	must(t, l.Dir.RecordHostExpiry("gone", seen)) // no longer in client.json
+
+	info, err := l.Info(ctx)
+	must(t, err)
+	if info.OwnerFingerprint != ssh.FingerprintSHA256(ownerPub) {
+		t.Errorf("OwnerFingerprint = %q, want %q", info.OwnerFingerprint, ssh.FingerprintSHA256(ownerPub))
+	}
+	if !info.OwnerInAgent || info.AgentErr != nil {
+		t.Errorf("OwnerInAgent = %v, AgentErr = %v; the agent holds the owner key", info.OwnerInAgent, info.AgentErr)
+	}
+	if want := ssh.FingerprintSHA256(activeKey(t, l)); info.ClientKeyFingerprint != want {
+		t.Errorf("ClientKeyFingerprint = %q, want %q", info.ClientKeyFingerprint, want)
+	}
+	if !info.ApprovalOK || info.ClientKeyRevoked {
+		t.Errorf("ApprovalOK = %v, ClientKeyRevoked = %v; want an approved, unrevoked key", info.ApprovalOK, info.ClientKeyRevoked)
+	}
+	wantEnds := time.Unix(now.Add(10*time.Hour).Unix(), 0)
+	if !info.DayKeyExpires.Equal(wantEnds) || !info.ClientCertExpires.Equal(wantEnds) {
+		t.Errorf("day key ends %s, client certificate %s; want both %s", info.DayKeyExpires, info.ClientCertExpires, wantEnds)
+	}
+	want := []RunnerInfo{{Name: "balrog"}, {Name: "smaug", HostCertExpires: seen}}
+	if !slices.EqualFunc(info.Runners, want, func(a, b RunnerInfo) bool {
+		return a.Name == b.Name && a.HostCertExpires.Equal(b.HostCertExpires)
+	}) {
+		t.Errorf("Runners = %v, want %v", info.Runners, want)
+	}
+	if info.Revocations != 2 {
+		t.Errorf("Revocations = %d, want 2", info.Revocations)
+	}
+}
+
+func TestInfoApprovalOfAnotherKey(t *testing.T) {
+	l, _ := newLaptop(t, 10*time.Hour)
+	other, err := trust.SignApproval(ownerSigner(t, l), trusttest.Ed25519Signer(t).PublicKey())
+	must(t, err)
+	must(t, os.WriteFile(l.Dir.File(laptopdir.ApprovalFile), other.Marshal(), 0o600))
+	info, err := l.Info(ctx)
+	must(t, err)
+	if info.ApprovalOK {
+		t.Error("ApprovalOK with an approval of another key")
+	}
+}
+
+func TestInfoWithoutFiles(t *testing.T) {
+	// Missing derived files read as not there, not as a failure.
+	l, _ := newLaptop(t, 10*time.Hour)
+	for _, f := range []string{laptopdir.ApprovalFile, laptopdir.DayCertFile, laptopdir.ClientCertFile} {
+		must(t, os.Remove(l.Dir.File(f)))
+	}
+	info, err := l.Info(ctx)
+	must(t, err)
+	if info.ApprovalOK || !info.DayKeyExpires.IsZero() || !info.ClientCertExpires.IsZero() {
+		t.Errorf("Info = %+v; want no approval and zero expiries", info)
+	}
+}
+
+func TestInfoShowsRevokedActiveKey(t *testing.T) {
+	l, _ := newLaptop(t, 10*time.Hour)
+	r, err := trust.SignRevocation(ownerSigner(t, l), activeKey(t, l))
+	must(t, err)
+	must(t, l.Dir.UpdateRevocations(func(revs *trust.Revocations) error {
+		_, err := revs.Merge([]trust.Revocation{r})
+		return err
+	}))
+	info, err := l.Info(ctx)
+	must(t, err)
+	if !info.ClientKeyRevoked {
+		t.Error("ClientKeyRevoked is false, but the laptop holds a revocation of its own key")
+	}
+}
+
+func TestInfoWithoutAgent(t *testing.T) {
+	l, _ := newLaptop(t, 10*time.Hour)
+	must(t, l.Dir.UpdateConfig(func(c *laptopdir.Config) error {
+		c.OwnerAgentSocket = filepath.Join(t.TempDir(), "no-agent")
+		return nil
+	}))
+	info, err := l.Info(ctx)
+	must(t, err)
+	if info.OwnerInAgent || info.AgentErr == nil {
+		t.Errorf("OwnerInAgent = %v, AgentErr = %v; want false and the reason", info.OwnerInAgent, info.AgentErr)
+	}
+	if info.OwnerFingerprint == "" || info.ClientKeyFingerprint == "" || !info.ApprovalOK || info.DayKeyExpires.IsZero() {
+		t.Errorf("Info = %+v; the rest should be filled without the agent", info)
+	}
+}
+
+// countingNTP is a Laptop.NTPQuery answering fast, counting the queries.
+func countingNTP(fast time.Duration, n *int) skew.QueryFunc {
+	return func(string) (time.Duration, error) { *n++; return fast, nil }
+}
+
+// The laptop measures its clock at most once an hour, and Info shows the
+// last measurement without measuring.
+func TestClockOffsetCachedAndShown(t *testing.T) {
+	l, _ := newLaptop(t, 10*time.Hour)
+	queries := 0
+	l.NTPQuery = countingNTP(-7*time.Minute, &queries)
+	info, err := l.Info(ctx)
+	must(t, err)
+	if info.LaptopClock.Kind != skew.Unknown || info.NTPOff || queries != 0 {
+		t.Errorf("before any disagreement: LaptopClock %+v, NTPOff %v, %d queries", info.LaptopClock, info.NTPOff, queries)
+	}
+	for range 2 {
+		if got := l.ClockOffset(); got.Kind != skew.Measured || got.Fast != -7*time.Minute {
+			t.Errorf("ClockOffset = %+v, want measured 7m slow", got)
+		}
+	}
+	if queries != 1 {
+		t.Errorf("%d queries within the hour, want 1", queries)
+	}
+	info, err = l.Info(ctx)
+	must(t, err)
+	if info.LaptopClock.Kind != skew.Measured || info.LaptopClock.Fast != -7*time.Minute || !info.LaptopClock.At.Equal(time.Unix(now.Unix(), 0)) || queries != 1 {
+		t.Errorf("after a measurement: LaptopClock %+v after %d queries", info.LaptopClock, queries)
+	}
+	at := l.Now()
+	l.Now = func() time.Time { return at.Add(time.Hour) }
+	l.ClockOffset()
+	if queries != 2 {
+		t.Errorf("%d queries an hour later, want 2", queries)
+	}
+}
+
+// client.json's ntp_server picks the server, and "off" stops the queries.
+func TestClockOffsetSetting(t *testing.T) {
+	l, _ := newLaptop(t, 10*time.Hour)
+	var asked []string
+	l.NTPQuery = func(server string) (time.Duration, error) { asked = append(asked, server); return 0, nil }
+	l.ClockOffset()
+	must(t, l.Dir.UpdateConfig(func(c *laptopdir.Config) error { c.NTPServer = "time.example.org"; return nil }))
+	l.Now = func() time.Time { return now.Add(time.Hour) }
+	l.ClockOffset()
+	if !slices.Equal(asked, []string{skew.DefaultNTPServer, "time.example.org"}) {
+		t.Errorf("asked %q", asked)
+	}
+	must(t, l.Dir.UpdateConfig(func(c *laptopdir.Config) error { c.NTPServer = "off"; return nil }))
+	l.Now = func() time.Time { return now.Add(2 * time.Hour) }
+	if got := l.ClockOffset(); got.Kind != skew.Unknown || len(asked) != 2 {
+		t.Errorf("with NTP off: %+v, asked %q", got, asked)
+	}
+	info, err := l.Info(ctx)
+	must(t, err)
+	if !info.NTPOff {
+		t.Error("Info does not say NTP is off")
+	}
+}
+
+// Info says when the laptop's last check of its clock failed.
+func TestClockOffsetFailureShown(t *testing.T) {
+	l, _ := newLaptop(t, 10*time.Hour)
+	l.NTPQuery = func(string) (time.Duration, error) { return 0, errors.New("timeout") }
+	if got := l.ClockOffset(); got.Kind != skew.Unknown {
+		t.Errorf("ClockOffset = %+v, want unknown", got)
+	}
+	info, err := l.Info(ctx)
+	must(t, err)
+	if info.LaptopClock.Kind != skew.Unknown || !info.LaptopClockFailedAt.Equal(time.Unix(now.Unix(), 0)) {
+		t.Errorf("LaptopClock %+v, LaptopClockFailedAt %v; want a failed check at %v", info.LaptopClock, info.LaptopClockFailedAt, now)
+	}
+}

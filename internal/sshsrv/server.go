@@ -1,5 +1,5 @@
-// Package sshsrv is the SSH server a runner exposes: certificate-authenticated
-// clients run named commands, never a shell.
+// Package sshsrv is the SSH server a runner exposes: clients holding a
+// certificate that chains to the owner key run named commands, never a shell.
 package sshsrv
 
 import (
@@ -8,13 +8,19 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
+	"maps"
 	"net"
+	"strconv"
 	"strings"
+	"sync"
+	"time"
 	"unicode/utf8"
 
 	"golang.org/x/crypto/ssh"
 
-	"allmyram/internal/ca"
+	"allmyram/internal/skew"
+	"allmyram/internal/trust"
 )
 
 // Handler runs one command. A non-nil error ends the session with exit status 1
@@ -32,48 +38,227 @@ type Session interface {
 	KeyID() string
 }
 
+// Store keeps what the owner signed and the runner received, so it survives
+// a restart. The server calls it holding its lock, so it must not call back
+// into the server.
+type Store interface {
+	SaveRevocations(*trust.Revocations) error
+	SaveHostCert(*ssh.Certificate) error
+}
+
+// Config is what a Server needs.
+type Config struct {
+	// Name is the runner's name, which its host certificate must carry.
+	Name string
+	// Owner is the owner key every client and host certificate chains to.
+	Owner ssh.PublicKey
+	// HostKey is the runner's plain host key; HostCert certifies it.
+	HostKey  ssh.Signer
+	HostCert *ssh.Certificate
+	// Revocations is the set the runner holds. The server owns it from now on.
+	Revocations *trust.Revocations
+	Store       Store
+	// Commands are the commands clients may run, besides the built-in
+	// trust-sync and renew-host-cert.
+	Commands map[string]Handler
+	// Now is the clock; nil means time.Now.
+	Now func() time.Time
+	// Log receives warnings and connection closings; nil means slog.Default().
+	Log *slog.Logger
+	// ClockOffset is what the runner knows of its own clock, stated in the
+	// banner; nil states it as unknown.
+	ClockOffset func() skew.Offset
+	// OnSkewedRefusal is called when a client certificate is refused in a
+	// way that looks like the runner's and the laptop's clocks disagree, so
+	// the runner can check its own; nil does nothing. It must not block.
+	OnSkewedRefusal func()
+}
+
 // Server serves SSH connections, routing exec requests to commands by name.
 type Server struct {
-	config   *ssh.ServerConfig
+	name     string
+	owner    ssh.PublicKey
+	store    Store
 	commands map[string]Handler
+	now      func() time.Time
+	log      *slog.Logger
+	// clockOffset and onSkewed are Config.ClockOffset and
+	// Config.OnSkewedRefusal, never nil.
+	clockOffset func() skew.Offset
+	onSkewed    func()
+
+	// expiryCheckEvery is how often open connections are checked for an
+	// expired certificate. Tests shorten it before serving.
+	expiryCheckEvery time.Duration
+
+	// mu guards the revocation set, the live connections, the expiry check
+	// and the host certificate. A connection is registered and a revocation
+	// recorded under it, so neither can miss the other.
+	mu              sync.Mutex
+	revoked         *trust.Revocations
+	conns           map[*liveConn]struct{}
+	stopExpiryCheck chan struct{} // nil while no connection is open
+	hostKey         ssh.Signer
+	hostCert        *ssh.Certificate
 }
 
-const keyIDExtension = "allmyram-key-id"
+// Built-in command names.
+const (
+	cmdTrustSync     = "trust-sync"
+	cmdRenewHostCert = "renew-host-cert"
+)
 
-// NewServer accepts clients holding a certificate signed by ca with principal
-// "client", presents host (a certificate signer), and routes exec requests by
-// the first word of the command line.
-func NewServer(caKey ssh.PublicKey, host ssh.Signer, commands map[string]Handler) *Server {
-	checker := &ssh.CertChecker{
-		IsUserAuthority: func(auth ssh.PublicKey) bool {
-			return bytes.Equal(auth.Marshal(), caKey.Marshal())
-		},
+// Keys of the Permissions.Extensions the authentication step hands to ServeConn.
+const (
+	keyIDExtension     = "allmyram-key-id"
+	clientKeyExtension = "allmyram-client-key"
+	expiresExtension   = "allmyram-expires"
+)
+
+// NewServer checks cfg's host certificate and returns a server for it. An
+// expired host certificate is accepted with a warning, so that `allmyram
+// renew` can still reach the runner to replace it.
+func NewServer(cfg Config) (*Server, error) {
+	if cfg.Owner == nil || cfg.HostKey == nil || cfg.HostCert == nil || cfg.Revocations == nil || cfg.Store == nil {
+		return nil, errors.New("sshsrv: Config needs Owner, HostKey, HostCert, Revocations and Store")
+	}
+	if !bytes.Equal(cfg.Revocations.Owner().Marshal(), cfg.Owner.Marshal()) {
+		return nil, errors.New("sshsrv: the revocation set belongs to a different owner key than Config.Owner")
+	}
+	s := &Server{
+		name:             cfg.Name,
+		owner:            cfg.Owner,
+		store:            cfg.Store,
+		commands:         maps.Clone(cfg.Commands),
+		now:              cfg.Now,
+		log:              cfg.Log,
+		expiryCheckEvery: expiryCheckEvery,
+		revoked:          cfg.Revocations,
+		conns:            map[*liveConn]struct{}{},
+		hostKey:          cfg.HostKey,
+		hostCert:         cfg.HostCert,
+	}
+	if s.now == nil {
+		s.now = time.Now
+	}
+	s.clockOffset, s.onSkewed = cfg.ClockOffset, cfg.OnSkewedRefusal
+	if s.clockOffset == nil {
+		s.clockOffset = func() skew.Offset { return skew.Offset{} }
+	}
+	if s.onSkewed == nil {
+		s.onSkewed = func() {}
+	}
+	if s.log == nil {
+		s.log = slog.Default()
+	}
+	if s.commands == nil {
+		s.commands = map[string]Handler{}
+	}
+	for name, h := range map[string]Handler{cmdTrustSync: s.cmdTrustSync, cmdRenewHostCert: s.cmdRenewHostCert} {
+		if _, ok := s.commands[name]; ok {
+			return nil, fmt.Errorf("sshsrv: %q is a built-in command", name)
+		}
+		s.commands[name] = h
+	}
+
+	check := trust.HostCheck{Name: cfg.Name, HostKey: cfg.HostKey.PublicKey(), Role: trust.RoleRunner}
+	now := s.now()
+	if err := trust.CheckHostCert(cfg.Owner, cfg.HostCert, now, check); err != nil {
+		check.IgnoreExpiry = true
+		if err := trust.CheckHostCert(cfg.Owner, cfg.HostCert, now, check); err != nil {
+			return nil, fmt.Errorf("sshsrv: host certificate: %w", err)
+		}
+		s.log.Warn("the host certificate has expired; clients will refuse this runner until `allmyram renew` replaces it",
+			"valid_before", time.Unix(int64(cfg.HostCert.ValidBefore), 0))
+	}
+	if _, err := ssh.NewCertSigner(cfg.HostCert, cfg.HostKey); err != nil {
+		return nil, fmt.Errorf("sshsrv: host certificate: %w", err)
+	}
+	return s, nil
+}
+
+// serverConfig builds the SSH configuration for one connection from the
+// current host certificate, so a renewal applies to new connections.
+func (s *Server) serverConfig() (*ssh.ServerConfig, error) {
+	s.mu.Lock()
+	hostSigner, err := ssh.NewCertSigner(s.hostCert, s.hostKey)
+	s.mu.Unlock()
+	if err != nil {
+		return nil, err
 	}
 	cfg := &ssh.ServerConfig{
-		PublicKeyCallback: func(conn ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
-			// Authenticate requires a certificate from the CA, valid now, whose
-			// principals include the login name.
-			if conn.User() != ca.ClientPrincipal {
-				return nil, fmt.Errorf("user must be %q", ca.ClientPrincipal)
-			}
-			if _, err := checker.Authenticate(conn, key); err != nil {
-				return nil, err
-			}
-			cert := key.(*ssh.Certificate) // Authenticate rejects plain keys
-			// Critical options (source-address, force-command) restrict a
-			// certificate, but this server returns its own Permissions and
-			// would silently drop them. SignClient never sets any, so refuse.
-			if len(cert.CriticalOptions) > 0 {
-				return nil, errors.New("certificates with critical options are not accepted")
-			}
-			return &ssh.Permissions{Extensions: map[string]string{keyIDExtension: cert.KeyId}}, nil
-		},
+		PublicKeyCallback: s.authenticate,
+		// Sent before authentication, so a client this runner refuses for
+		// a certificate its clock judges invalid can say whose clock is off.
+		BannerCallback: func(ssh.ConnMetadata) string { return skew.Banner(s.now(), s.clockOffset()) },
 	}
-	cfg.AddHostKey(host)
-	return &Server{config: cfg, commands: commands}
+	cfg.AddHostKey(hostSigner)
+	return cfg, nil
 }
 
-// ServeConn runs the SSH protocol on c until it closes or ctx is cancelled.
+// authenticate admits a client certificate that chains to the owner key, is
+// valid now, carries an approval of its key and whose key is not revoked.
+func (s *Server) authenticate(conn ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
+	if conn.User() != trust.ClientPrincipal {
+		return nil, fmt.Errorf("user must be %q", trust.ClientPrincipal)
+	}
+	cert, ok := key.(*ssh.Certificate)
+	if !ok {
+		return nil, errors.New("a client certificate is required")
+	}
+	// CheckClientCert refuses critical options (source-address,
+	// force-command): this server returns its own Permissions and would
+	// silently drop them.
+	now := s.now()
+	expires, err := trust.CheckClientCert(s.owner, cert, now, s.isRevoked)
+	if err != nil {
+		s.logIfSkewed(cert, now, err)
+		return nil, err
+	}
+	return &ssh.Permissions{Extensions: map[string]string{
+		keyIDExtension:     cert.KeyId,
+		clientKeyExtension: string(cert.Key.Marshal()),
+		expiresExtension:   strconv.FormatInt(expires.Unix(), 10),
+	}}, nil
+}
+
+// skewedExpiry is how recently a refused certificate may have expired for
+// the refusal to look like the runner's clock running ahead of the laptop's.
+const skewedExpiry = 10 * time.Minute
+
+// logIfSkewed logs a refusal of cert at now that looks like the laptop's and
+// the runner's clocks disagree: the certificate or its day key not valid yet,
+// or expired within skewedExpiry, while it passes at the start of its window. The client says so too, from the banner;
+// this puts it in the runner's own log.
+func (s *Server) logIfSkewed(cert *ssh.Certificate, now time.Time, refusal error) {
+	validAfter, validBefore := cert.ValidAfter, cert.ValidBefore
+	if day, err := trust.DayCertOf(cert); err == nil {
+		validAfter, validBefore = max(validAfter, day.ValidAfter), min(validBefore, day.ValidBefore)
+	}
+	after, before := time.Unix(int64(validAfter), 0), time.Unix(int64(validBefore), 0)
+	notYet := now.Before(after)
+	justExpired := !now.Before(before) && now.Sub(before) < skewedExpiry
+	if !notYet && !justExpired {
+		return
+	}
+	// Only time is to blame if the certificate passes every other check
+	// inside its window: a revoked key or another owner's certificate is
+	// refused at any time.
+	if !after.Before(before) {
+		return
+	}
+	if _, err := trust.CheckClientCert(s.owner, cert, after, s.isRevoked); err != nil {
+		return
+	}
+	s.log.Warn("refused a client certificate that looks like the laptop's clock and this runner's disagree; check both clocks",
+		"runner_time", now.UTC().Format(time.RFC3339), "valid_after", after.UTC().Format(time.RFC3339),
+		"valid_before", before.UTC().Format(time.RFC3339), "key_id", cert.KeyId, "reason", refusal,
+		"runner_clock", s.clockOffset().String())
+	s.onSkewed()
+}
+
+// ServeConn runs the SSH protocol on c until it closes, ctx is cancelled, or
+// the client's certificate expires or its key is revoked.
 func (s *Server) ServeConn(ctx context.Context, c net.Conn) {
 	defer c.Close()
 	ctx, cancel := context.WithCancel(ctx)
@@ -83,14 +268,44 @@ func (s *Server) ServeConn(ctx context.Context, c net.Conn) {
 		c.Close()
 	}()
 
-	sc, chans, reqs, err := ssh.NewServerConn(c, s.config)
+	cfg, err := s.serverConfig()
+	if err != nil {
+		s.log.Error("build the SSH server configuration", "err", err)
+		return
+	}
+	sc, chans, reqs, err := ssh.NewServerConn(c, cfg)
 	if err != nil {
 		return
 	}
 	defer sc.Close()
 	go ssh.DiscardRequests(reqs)
 
+	ext := sc.Permissions.Extensions
+	clientKey, err := ssh.ParsePublicKey([]byte(ext[clientKeyExtension]))
+	if err != nil {
+		s.log.Error("read the authenticated client key", "err", err)
+		return
+	}
+	expiresUnix, err := strconv.ParseInt(ext[expiresExtension], 10, 64)
+	if err != nil {
+		s.log.Error("read the client certificate's expiry", "err", err)
+		return
+	}
+	lc, err := s.register(clientKey, time.Unix(expiresUnix, 0), cancel)
+	if err != nil {
+		s.log.Info("closing a connection at registration", "key_id", ext[keyIDExtension], "reason", err)
+		return
+	}
+	defer s.deregister(lc)
+
 	for nc := range chans {
+		// The wall clock is checked here too, not only by the ticker:
+		// monotonic timers can stall while a Mac sleeps.
+		if reason := s.closeReason(lc); reason != "" {
+			nc.Reject(ssh.Prohibited, reason)
+			s.log.Info("closing a connection", "key_id", ext[keyIDExtension], "reason", reason)
+			return
+		}
 		if nc.ChannelType() != "session" {
 			nc.Reject(ssh.UnknownChannelType, "only session channels are supported")
 			continue
@@ -99,11 +314,11 @@ func (s *Server) ServeConn(ctx context.Context, c net.Conn) {
 		if err != nil {
 			continue
 		}
-		go s.serveSession(ctx, ch, chReqs, sc.Permissions.Extensions[keyIDExtension])
+		go s.serveSession(ctx, ch, chReqs, lc, ext[keyIDExtension])
 	}
 }
 
-func (s *Server) serveSession(ctx context.Context, ch ssh.Channel, reqs <-chan *ssh.Request, keyID string) {
+func (s *Server) serveSession(ctx context.Context, ch ssh.Channel, reqs <-chan *ssh.Request, lc *liveConn, keyID string) {
 	defer ch.Close()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -116,6 +331,13 @@ func (s *Server) serveSession(ctx context.Context, ch ssh.Channel, reqs <-chan *
 		if err := ssh.Unmarshal(req.Payload, &payload); err != nil {
 			req.Reply(false, nil)
 			continue
+		}
+		// A channel opened before expiry or revocation must not run a
+		// command after it.
+		if reason := s.closeReason(lc); reason != "" {
+			s.log.Info("refusing a command", "key_id", keyID, "reason", reason)
+			req.Reply(false, nil)
+			return
 		}
 		req.Reply(true, nil)
 		// Keep draining requests while the command runs, or the mux stalls the

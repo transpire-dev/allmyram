@@ -45,18 +45,22 @@ var runIDPattern = regexp.MustCompile(`^r-[0-9a-f]{16}$`)
 // workspace, <workspaceRoot>/<runID>, which must be a real directory. Main runs
 // as runAsUID:runAsGID with no capabilities and no new privileges, so the files
 // it writes belong to the runner. Container log paths are relative to the
-// sandbox's logDir.
+// sandbox's logDir. A job that asks for a GPU gets cdiDevice attached to Main
+// only; cdiDevice is "" when the warden has no GPU.
 //
 // The workspace check assumes workspaceRoot is owned by the warden's user and
 // not writable by the runner (the warden moves or copies the runner's staged
 // directory into it). Nobody else can then swap the entry for a symlink between this check
 // and containerd's mount.
-func BuildPodSpec(runID string, j job.Job, cgroupParent, workspaceRoot, logDir string, runAsUID, runAsGID int64) (PodSpec, error) {
+func BuildPodSpec(runID string, j job.Job, cgroupParent, workspaceRoot, logDir, cdiDevice string, runAsUID, runAsGID int64) (PodSpec, error) {
 	if !runIDPattern.MatchString(runID) {
 		return PodSpec{}, fmt.Errorf("podspec: run id %q is not of the form r-<16 hex digits>", runID)
 	}
 	if err := j.Validate(); err != nil {
 		return PodSpec{}, err
+	}
+	if j.GPU && cdiDevice == "" {
+		return PodSpec{}, fmt.Errorf("podspec: job asks for a GPU but none is configured")
 	}
 	hostWorkspace, err := checkWorkspace(workspaceRoot, runID)
 	if err != nil {
@@ -131,6 +135,9 @@ func BuildPodSpec(runID string, j job.Job, cgroupParent, workspaceRoot, logDir s
 		LogPath:    mainName + ".log",
 		Labels:     map[string]string{LabelRunID: runID},
 		Linux:      &runtimeapi.LinuxContainerConfig{SecurityContext: mainSecurity},
+	}
+	if j.GPU {
+		spec.Main.CDIDevices = []*runtimeapi.CDIDevice{{Name: cdiDevice}}
 	}
 	return spec, nil
 }

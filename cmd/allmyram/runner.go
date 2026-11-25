@@ -29,8 +29,10 @@ import (
 	"allmyram/internal/limavm"
 	"allmyram/internal/runner"
 	"allmyram/internal/selfcheck"
+	"allmyram/internal/skew"
 	"allmyram/internal/sshsrv"
 	"allmyram/internal/transport"
+	"allmyram/internal/trust"
 	"allmyram/internal/vmimage"
 	"allmyram/internal/vmpayload"
 	"allmyram/internal/warden"
@@ -58,16 +60,12 @@ func serveRunner(ctx context.Context, configPath string, proxyLog io.Writer) err
 	if err != nil {
 		return err
 	}
-	caKey, hostSigner, err := loadSSHKeys(cfg)
-	if err != nil {
-		return err
-	}
-	allowed, err := parseNodeKeys(cfg.Allowed)
+	id, err := loadRunnerIdentity(cfg)
 	if err != nil {
 		return err
 	}
 	if cfg.Backend == runner.BackendLima {
-		return serveLimaRunner(ctx, configPath, cfg, caKey, hostSigner, allowed)
+		return serveLimaRunner(ctx, configPath, cfg, id)
 	}
 	proxyAddr, err := netip.ParseAddrPort(cfg.ProxyListen)
 	if err != nil {
@@ -117,7 +115,7 @@ func serveRunner(ctx context.Context, configPath string, proxyLog io.Writer) err
 		}, egressCheckInterval, egressRetryInterval)
 	}()
 
-	if err := listenForClients(ctx, cfg, r, caKey, hostSigner, allowed); err != nil {
+	if err := listenForClients(ctx, cfg, r, id); err != nil {
 		return err
 	}
 	select {
@@ -131,12 +129,70 @@ func serveRunner(ctx context.Context, configPath string, proxyLog io.Writer) err
 	}
 }
 
+// runnerIdentity is what the runner proves itself and admits clients with:
+// its host key and the owner-signed certificate and revocations it holds,
+// and the node keys of the clients allowed to connect.
+type runnerIdentity struct {
+	hostKey  ssh.Signer
+	hostCert *ssh.Certificate
+	revs     *trust.Revocations
+	allowed  []key.NodePublic
+}
+
+// loadRunnerIdentity reads the runner's identity from cfg and its state
+// directory.
+func loadRunnerIdentity(cfg runner.Config) (runnerIdentity, error) {
+	var id runnerIdentity
+	var err error
+	if id.hostKey, err = loadHostKey(cfg.HostKey); err != nil {
+		return id, err
+	}
+	if id.hostCert, id.revs, err = runner.LoadTrustState(cfg); err != nil {
+		return id, err
+	}
+	if id.allowed, err = parseNodeKeys(cfg.Allowed); err != nil {
+		return id, err
+	}
+	return id, nil
+}
+
 // listenForClients serves r's commands to the allowed clients over tailcat
-// until ctx is done.
-func listenForClients(ctx context.Context, cfg runner.Config, r *runner.Runner, caKey ssh.PublicKey, hostSigner ssh.Signer, allowed []key.NodePublic) error {
-	srv := sshsrv.NewServer(caKey, hostSigner, r.Commands())
-	_, err := transport.Listen(ctx, cfg.TailcatKeyFile(), allowed, func(c net.Conn) { srv.ServeConn(ctx, c) })
+// until ctx is done. It also starts the runner's check of its own clock.
+func listenForClients(ctx context.Context, cfg runner.Config, r *runner.Runner, id runnerIdentity) error {
+	clock := newRunnerClock(cfg)
+	go clock.Run(ctx)
+
+	srv, err := sshsrv.NewServer(sshsrv.Config{
+		Name:        cfg.Name,
+		Owner:       cfg.Owner,
+		HostKey:     id.hostKey,
+		HostCert:    id.hostCert,
+		Revocations: id.revs,
+		Store:       runner.FileStore{Config: cfg},
+		Commands:    r.Commands(),
+		Log:         slog.Default(),
+		// Clients learn from the banner how far this runner's clock is
+		// off, and a refusal that looks like clock trouble has it checked.
+		ClockOffset:     clock.Offset,
+		OnSkewedRefusal: clock.Disagreed,
+	})
+	if err != nil {
+		return err
+	}
+	_, err = transport.Listen(ctx, cfg.TailcatKeyFile(), id.allowed, func(c net.Conn) { srv.ServeConn(ctx, c) })
 	return err
+}
+
+// newRunnerClock makes the runner's check of its own clock from runner.json's
+// ntp_server.
+func newRunnerClock(cfg runner.Config) *skew.RunnerClock {
+	return &skew.RunnerClock{
+		Server:       skew.NTPServer(cfg.NTPServer),
+		Query:        skew.QueryNTP,
+		KernelSynced: skew.KernelSynced,
+		Now:          time.Now,
+		Log:          slog.Default(),
+	}
 }
 
 // prepareShareDirs makes the share and its directories, mode 0700, and
@@ -239,7 +295,7 @@ const vmStopTimeout = 2 * time.Minute
 // owns, until ctx is done. It starts no egress proxy (the VM runs it) and no
 // periodic self-check: the backend checks the VM on each start, before
 // admitting a run into it.
-func serveLimaRunner(ctx context.Context, configPath string, cfg runner.Config, caKey ssh.PublicKey, hostSigner ssh.Signer, allowed []key.NodePublic) error {
+func serveLimaRunner(ctx context.Context, configPath string, cfg runner.Config, id runnerIdentity) error {
 	cacheDir := filepath.Join(cfg.StateDir, "cache")
 	vm, err := limavm.New(limavm.Config{
 		Limactl: cfg.Limactl, Home: cfg.LimaHome(), ShareDir: cfg.ShareDir(), BinDir: cfg.VMBinDir(),
@@ -337,7 +393,7 @@ func serveLimaRunner(ctx context.Context, configPath string, cfg runner.Config, 
 	waitWarm := warmInBackground(warmCtx, backend, slog.Default())
 	defer func() { cancelWarm(); waitWarm() }()
 
-	if err := listenForClients(ctx, cfg, r, caKey, hostSigner, allowed); err != nil {
+	if err := listenForClients(ctx, cfg, r, id); err != nil {
 		return err
 	}
 	<-ctx.Done()
@@ -371,38 +427,18 @@ func warmInBackground(ctx context.Context, w warmer, log *slog.Logger) (wait fun
 	return func() { <-done }
 }
 
-// loadSSHKeys reads the CA's public key and the runner's host key and
-// certificate, and checks that the certificate names this runner.
-func loadSSHKeys(cfg runner.Config) (ssh.PublicKey, ssh.Signer, error) {
-	caText, err := os.ReadFile(cfg.CAPublicKey)
+// loadHostKey reads the runner's SSH host private key. Its certificate is
+// checked by sshsrv.NewServer.
+func loadHostKey(path string) (ssh.Signer, error) {
+	keyPEM, err := os.ReadFile(path)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	caKey, _, _, _, err := ssh.ParseAuthorizedKey(caText)
+	key, err := ssh.ParsePrivateKey(keyPEM)
 	if err != nil {
-		return nil, nil, fmt.Errorf("%s: %w", cfg.CAPublicKey, err)
+		return nil, fmt.Errorf("%s: %w", path, err)
 	}
-	keyPEM, err := os.ReadFile(cfg.HostKey)
-	if err != nil {
-		return nil, nil, err
-	}
-	hostKey, err := ssh.ParsePrivateKey(keyPEM)
-	if err != nil {
-		return nil, nil, fmt.Errorf("%s: %w", cfg.HostKey, err)
-	}
-	certText, err := os.ReadFile(cfg.HostCert)
-	if err != nil {
-		return nil, nil, err
-	}
-	cert, err := parseHostCert(certText, cfg.HostCert, cfg.Name)
-	if err != nil {
-		return nil, nil, err
-	}
-	signer, err := ssh.NewCertSigner(cert, hostKey)
-	if err != nil {
-		return nil, nil, fmt.Errorf("%s does not certify %s: %w", cfg.HostCert, cfg.HostKey, err)
-	}
-	return caKey, signer, nil
+	return key, nil
 }
 
 // parseHostCert parses text, read from path, as an SSH host certificate that

@@ -1,0 +1,341 @@
+package owner
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
+	"crypto/rand"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+
+	"allmyram/internal/laptopdir"
+	"allmyram/internal/trust"
+	"allmyram/internal/trust/trusttest"
+)
+
+var (
+	ctx = context.Background()
+	now = time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)
+)
+
+// newLaptop sets up a laptop the way init will: owner.pub, an approval of the
+// client key, a client key, and a day key that has dayLeft remaining at now
+// (negative: already expired), with a client certificate from it. The owner
+// key is in the returned agent; setup signs with a local copy of it, so
+// agent.Signs() counts only what the code under test asks of the agent.
+func newLaptop(t *testing.T, dayLeft time.Duration) (*Laptop, *trusttest.Agent) {
+	t.Helper()
+	return newLaptopAt(t, now, dayLeft)
+}
+
+// newLaptopAt is newLaptop with its clock fixed at now.
+func newLaptopAt(t *testing.T, now time.Time, dayLeft time.Duration) (*Laptop, *trusttest.Agent) {
+	t.Helper()
+	agent := trusttest.StartAgent(t)
+	ownerPriv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent.AddKey(t, ownerPriv)
+	ownerSigner, err := ssh.NewSignerFromKey(ownerPriv)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dir := filepath.Join(t.TempDir(), "allmyram")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(name string, data []byte) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(laptopdir.OwnerPubFile, ssh.MarshalAuthorizedKey(ownerSigner.PublicKey()))
+
+	_, clientPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientSigner, err := ssh.NewSignerFromKey(clientPriv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, err := ssh.MarshalPrivateKey(clientPriv, "client")
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(laptopdir.ClientKeyFile, pem.EncodeToMemory(block))
+	approval, err := trust.SignApproval(ownerSigner, clientSigner.PublicKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(laptopdir.ApprovalFile, approval.Marshal())
+
+	// A day key made (24h - dayLeft) ago has dayLeft remaining.
+	made := now.Add(-trust.DayKeyLifetime + dayLeft)
+	day, dayPEM, err := trust.NewDayKey(ownerSigner, made)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(laptopdir.DayKeyFile, dayPEM)
+	write(laptopdir.DayCertFile, ssh.MarshalAuthorizedKey(day.Cert))
+	cc, err := day.SignClient(clientSigner.PublicKey(), approval, made)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(laptopdir.ClientCertFile, ssh.MarshalAuthorizedKey(cc))
+
+	cfg, _ := json.Marshal(laptopdir.Config{OwnerAgentSocket: agent.Socket})
+	write("client.json", cfg)
+
+	l, err := Open(filepath.Join(dir, "client.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.Now = func() time.Time { return now }
+	return l, agent
+}
+
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func wantSigns(t *testing.T, a *trusttest.Agent, want int) {
+	t.Helper()
+	if got := a.Signs(); got != want {
+		t.Fatalf("agent signed %d times, want %d", got, want)
+	}
+}
+
+func clientCert(t *testing.T, l *Laptop) *ssh.Certificate {
+	t.Helper()
+	text, err := os.ReadFile(l.Dir.File(laptopdir.ClientCertFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	k, _, _, _, err := ssh.ParseAuthorizedKey(text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return k.(*ssh.Certificate)
+}
+
+func TestConcurrentEnsureSignsOnce(t *testing.T) {
+	l, agent := newLaptop(t, -time.Hour)
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := l.EnsureClientCert(ctx, false); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
+	wantSigns(t, agent, 1)
+}
+
+func TestEarlyRenewalOnlyAtTerminal(t *testing.T) {
+	l, agent := newLaptop(t, 7*time.Hour)
+	must(t, l.EnsureClientCert(ctx, false))
+	wantSigns(t, agent, 0)
+	must(t, l.EnsureClientCert(ctx, true))
+	wantSigns(t, agent, 1)
+}
+
+func TestNoRenewalWithPlentyLeft(t *testing.T) {
+	l, agent := newLaptop(t, 9*time.Hour)
+	must(t, l.EnsureClientCert(ctx, true))
+	wantSigns(t, agent, 0)
+}
+
+func TestExpiredRenewsWithoutTerminal(t *testing.T) {
+	l, agent := newLaptop(t, -time.Minute)
+	must(t, l.EnsureClientCert(ctx, false))
+	wantSigns(t, agent, 1)
+	if _, err := l.CurrentDayKey(); err != nil {
+		t.Fatalf("day key after renewal: %v", err)
+	}
+}
+
+func TestClientCertFollowsDayKey(t *testing.T) {
+	l, _ := newLaptop(t, -time.Hour)
+	must(t, l.EnsureClientCert(ctx, false))
+	day, err := l.CurrentDayKey()
+	must(t, err)
+	cc := clientCert(t, l)
+	if cc.ValidBefore != day.Cert.ValidBefore {
+		t.Fatalf("client cert ends %d, day key ends %d", cc.ValidBefore, day.Cert.ValidBefore)
+	}
+	if want := uint64(now.Add(trust.DayKeyLifetime).Unix()); day.Cert.ValidBefore != want {
+		t.Fatalf("day key ends %d, want %d", day.Cert.ValidBefore, want)
+	}
+	owner, err := l.Dir.OwnerPub()
+	must(t, err)
+	if _, err := trust.CheckClientCert(owner, cc, now, nil); err != nil {
+		t.Fatalf("client cert does not verify: %v", err)
+	}
+}
+
+func TestMissingClientCertIsSignedWithoutAgent(t *testing.T) {
+	l, agent := newLaptop(t, 20*time.Hour)
+	must(t, os.Remove(l.Dir.File(laptopdir.ClientCertFile)))
+	must(t, l.EnsureClientCert(ctx, true))
+	wantSigns(t, agent, 0)
+	if cc := clientCert(t, l); cc.ValidBefore == 0 {
+		t.Fatal("no client cert written")
+	}
+}
+
+func TestRenewDayKeyForces(t *testing.T) {
+	l, agent := newLaptop(t, 20*time.Hour)
+	must(t, l.RenewDayKey(ctx))
+	wantSigns(t, agent, 1)
+	day, err := l.CurrentDayKey()
+	must(t, err)
+	if want := uint64(now.Add(trust.DayKeyLifetime).Unix()); day.Cert.ValidBefore != want {
+		t.Fatalf("day key ends %d, want %d", day.Cert.ValidBefore, want)
+	}
+	if cc := clientCert(t, l); cc.ValidBefore != day.Cert.ValidBefore {
+		t.Fatal("client cert did not follow the renewed day key")
+	}
+}
+
+// A renewal writes its files 0600 even over ones left looser.
+func TestRenewDayKeyWritesPrivateFiles(t *testing.T) {
+	l, _ := newLaptop(t, 20*time.Hour)
+	for _, name := range []string{laptopdir.DayCertFile, laptopdir.ClientCertFile} {
+		must(t, os.Chmod(l.Dir.File(name), 0o644))
+	}
+	must(t, l.RenewDayKey(ctx))
+	for _, name := range []string{laptopdir.DayCertFile, laptopdir.DayKeyFile, laptopdir.ClientCertFile} {
+		if got := mode(t, l.Dir.File(name)); got != 0o600 {
+			t.Errorf("%s mode %04o after renewal, want 0600", name, got)
+		}
+	}
+}
+
+func TestCurrentDayKeyNeverPrompts(t *testing.T) {
+	l, agent := newLaptop(t, -time.Hour)
+	if _, err := l.CurrentDayKey(); err == nil {
+		t.Fatal("expired day key accepted")
+	}
+	wantSigns(t, agent, 0)
+}
+
+func TestLoosePermissionsRefused(t *testing.T) {
+	l, _ := newLaptop(t, time.Hour)
+	must(t, os.Chmod(l.Dir.File(laptopdir.DayKeyFile), 0o644))
+	err := l.EnsureClientCert(ctx, false)
+	if err == nil || !contains(err.Error(), laptopdir.DayKeyFile) {
+		t.Fatalf("got %v, want an error naming the day-key file", err)
+	}
+
+	l, _ = newLaptop(t, time.Hour)
+	must(t, os.Chmod(l.Dir.Path, 0o755))
+	if _, err := Open(l.Dir.ConfigPath); err == nil {
+		t.Fatal("Open accepted a 0755 directory")
+	}
+}
+
+func TestMissingOwnerKeyExplained(t *testing.T) {
+	l, _ := newLaptop(t, -time.Hour)
+	empty := trusttest.StartAgent(t)
+	must(t, l.Dir.UpdateConfig(func(c *laptopdir.Config) error { c.OwnerAgentSocket = empty.Socket; return nil }))
+	err := l.EnsureClientCert(ctx, false)
+	if !errors.Is(err, trust.ErrOwnerKeyMissing) {
+		t.Fatalf("got %v, want ErrOwnerKeyMissing", err)
+	}
+}
+
+func TestUnreachableAgentFailsAtOnce(t *testing.T) {
+	l, _ := newLaptop(t, -time.Hour)
+	must(t, l.Dir.UpdateConfig(func(c *laptopdir.Config) error {
+		c.OwnerAgentSocket = filepath.Join(t.TempDir(), "nope")
+		return nil
+	}))
+	if err := l.EnsureClientCert(ctx, false); err == nil {
+		t.Fatal("want an error")
+	}
+}
+
+func contains(s, sub string) bool { return strings.Contains(s, sub) }
+
+func TestRenewDayKeyReplacesBrokenPair(t *testing.T) {
+	for name, damage := range map[string]func(*Laptop){
+		"certificate of another key": func(l *Laptop) {
+			other, _ := newLaptop(t, time.Hour)
+			text, err := os.ReadFile(other.Dir.File(laptopdir.DayCertFile))
+			must(t, err)
+			must(t, os.WriteFile(l.Dir.File(laptopdir.DayCertFile), text, 0o600))
+		},
+		"corrupt certificate": func(l *Laptop) {
+			must(t, os.WriteFile(l.Dir.File(laptopdir.DayCertFile), []byte("junk\n"), 0o600))
+		},
+		"missing certificate": func(l *Laptop) { must(t, os.Remove(l.Dir.File(laptopdir.DayCertFile))) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			l, agent := newLaptop(t, 20*time.Hour)
+			damage(l)
+			err := l.EnsureClientCert(ctx, false)
+			if err == nil || !strings.Contains(err.Error(), "renew-day-key") {
+				t.Fatalf("EnsureClientCert error %v, want one naming renew-day-key", err)
+			}
+			wantSigns(t, agent, 0)
+			must(t, l.RenewDayKey(ctx))
+			wantSigns(t, agent, 1)
+			if _, err := l.CurrentDayKey(); err != nil {
+				t.Fatalf("day key after repair: %v", err)
+			}
+		})
+	}
+}
+
+func TestRenewDayKeyStillRefusesLoosePermissions(t *testing.T) {
+	l, agent := newLaptop(t, 20*time.Hour)
+	must(t, os.Chmod(l.Dir.File(laptopdir.DayKeyFile), 0o644))
+	if err := l.RenewDayKey(ctx); err == nil || !strings.Contains(err.Error(), laptopdir.DayKeyFile) {
+		t.Fatalf("got %v, want a refusal naming the day-key file", err)
+	}
+	wantSigns(t, agent, 0)
+}
+
+func TestCurrentDayKeyNeverSeesHalfWrittenPair(t *testing.T) {
+	l, _ := newLaptop(t, 20*time.Hour)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 30 {
+			if err := l.RenewDayKey(ctx); err != nil {
+				t.Error(err)
+				return
+			}
+		}
+	}()
+	for {
+		select {
+		case <-done:
+			return
+		default:
+		}
+		if _, err := l.CurrentDayKey(); err != nil {
+			t.Fatalf("CurrentDayKey during renewal: %v", err)
+		}
+	}
+}

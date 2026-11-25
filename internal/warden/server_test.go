@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"log/slog"
 	"net"
@@ -82,6 +83,11 @@ func (b *logBuffer) String() string {
 
 // testConfig returns a config over fresh temp dirs, with CRISocket pointing
 // at a path that does not exist, and the buffer its log goes to.
+// testGPU is a complete gpu section for a runner on driver 620.70.06.
+func testGPU() *GPUConfig {
+	return &GPUConfig{RuntimeHandler: "runsc-gpu", CDIDevice: "nvidia.com/gpu=all", Driver: "620.70.06"}
+}
+
 func testConfig(t *testing.T) (ServerConfig, *logBuffer) {
 	t.Helper()
 	dir := t.TempDir()
@@ -364,6 +370,11 @@ func TestParseConfig(t *testing.T) {
 	if _, err = ParseConfig([]byte(`{` + base + `, "nope": 1}`)); err == nil {
 		t.Error("an unknown field was accepted")
 	}
+	cfg, err = ParseConfig([]byte(`{` + base + `, "gpu": {"runtime_handler": "runsc-gpu", "cdi_device": "nvidia.com/gpu=all", "driver": "620.70.06"}}`))
+	want := GPUConfig{RuntimeHandler: "runsc-gpu", CDIDevice: "nvidia.com/gpu=all", Driver: "620.70.06"}
+	if err != nil || cfg.GPU == nil || *cfg.GPU != want {
+		t.Errorf("gpu section: cfg.GPU = %+v, err = %v; want %+v", cfg.GPU, err, want)
+	}
 }
 
 func TestValidateConfig(t *testing.T) {
@@ -397,6 +408,11 @@ func TestValidateConfig(t *testing.T) {
 			c.CgroupRoot = "/sys/fs/cgroup/a/jobs"
 			c.SelfCgroup = "/sys/fs/cgroup/a/jobs/warden"
 		}, "siblings"},
+		{"gpu without a handler", func(c *ServerConfig) { c.GPU = testGPU(); c.GPU.RuntimeHandler = "" }, "gpu.runtime_handler"},
+		{"gpu without a CDI device", func(c *ServerConfig) { c.GPU = testGPU(); c.GPU.CDIDevice = "" }, "gpu.cdi_device"},
+		{"gpu without a driver", func(c *ServerConfig) { c.GPU = testGPU(); c.GPU.Driver = "" }, "gpu.driver"},
+		{"gpu on runc", func(c *ServerConfig) { c.GPU = testGPU(); c.GPU.RuntimeHandler = "runc" }, "not runc"},
+		{"gpu driver with spaces", func(c *ServerConfig) { c.GPU = testGPU(); c.GPU.Driver = "620.70.06 " }, "gpu.driver"},
 	}
 	for _, c := range cases {
 		cfg := base
@@ -404,6 +420,11 @@ func TestValidateConfig(t *testing.T) {
 		if err := validateConfig(cfg); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: err = %v, want one containing %q", c.name, err, c.want)
 		}
+	}
+	withGPU := base
+	withGPU.GPU = testGPU()
+	if err := validateConfig(withGPU); err != nil {
+		t.Errorf("complete gpu section refused: %v", err)
 	}
 	sib := base
 	sib.CgroupRoot, sib.SelfCgroup = "/sys/fs/cgroup/a/jobs", "/sys/fs/cgroup/a/warden"
@@ -467,6 +488,9 @@ type fakeCRI struct {
 	runPods     atomic.Int32 // RunPod calls
 	pullStarted chan struct{}
 	pullEnded   chan error
+	// runtimeTypes is what RuntimeType reports per handler; absent ones
+	// are unknown to the fake containerd.
+	runtimeTypes map[string]string
 }
 
 func newFakeCRI(block bool) *fakeCRI {
@@ -533,6 +557,12 @@ func (f *fakeCRI) removedPods() []string {
 	f.sandboxMu.Lock()
 	defer f.sandboxMu.Unlock()
 	return slices.Clone(f.removed)
+}
+func (f *fakeCRI) RuntimeType(_ context.Context, handler string) (string, error) {
+	if t, ok := f.runtimeTypes[handler]; ok {
+		return t, nil
+	}
+	return "", fmt.Errorf("fake cri: no runtime handler %q", handler)
 }
 func (f *fakeCRI) ContainerStatus(context.Context, string, string) (*runtimeapi.ContainerStatus, error) {
 	return f.mainStatus, nil
@@ -929,5 +959,106 @@ func TestStartFailureDetail(t *testing.T) {
 		if r.Error() != raw {
 			t.Errorf("the raw error, for the runner's log, became %q", r.Error())
 		}
+	}
+}
+
+// gpuServer serves cfg with its NVIDIA driver version file reading version
+// ("" for no file: the driver isn't loaded). fake.pullErr is set, so a
+// refusal that came after the pull would show as a pull failure instead.
+func gpuServer(t *testing.T, cfg ServerConfig, version string) (Client, *fakeCRI) {
+	t.Helper()
+	versionFile := filepath.Join(t.TempDir(), "version")
+	if version != "" {
+		if err := os.WriteFile(versionFile, []byte(version), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fake := newFakeCRI(false)
+	fake.pullErr = errors.New("pulled before checking the GPU")
+	fake.runtimeTypes = map[string]string{"runsc-gpu": gvisorRuntimeType}
+	return startFakeServer(t, cfg, fake, func(s *server) { s.driverVersionFile = versionFile }), fake
+}
+
+func gpuJob() job.Job {
+	j := simpleJob()
+	j.GPU = true
+	return j
+}
+
+func TestGPUJobRefusedWithoutGPU(t *testing.T) {
+	cfg, _ := testConfig(t)
+	client, fake := gpuServer(t, cfg, "620.70.06\n")
+	resp, err := client.Create(context.Background(), CreateRequest{RunID: stageRun(t, cfg), Job: gpuJob()})
+	if err == nil || resp.Detail != "this runner has no GPU" {
+		t.Errorf("detail %q, err %v", resp.Detail, err)
+	}
+	if n := fake.runPods.Load(); n != 0 {
+		t.Errorf("RunPod called %d times", n)
+	}
+}
+
+func TestGPUJobRefusedOnDriverChange(t *testing.T) {
+	cfg, _ := testConfig(t)
+	cfg.GPU = testGPU()
+	client, fake := gpuServer(t, cfg, "620.80.01\n")
+	resp, err := client.Create(context.Background(), CreateRequest{RunID: stageRun(t, cfg), Job: gpuJob()})
+	want := "this runner's GPU driver is 620.80.01, but its GPU setup was checked against 620.70.06; the runner's owner must check the GPU setup again"
+	if err == nil || resp.Detail != want {
+		t.Errorf("detail %q, err %v; want %q", resp.Detail, err, want)
+	}
+	if n := fake.runPods.Load(); n != 0 {
+		t.Errorf("RunPod called %d times", n)
+	}
+}
+
+func TestGPUJobRefusedWhenDriverNotLoaded(t *testing.T) {
+	cfg, _ := testConfig(t)
+	cfg.GPU = testGPU()
+	client, fake := gpuServer(t, cfg, "")
+	resp, err := client.Create(context.Background(), CreateRequest{RunID: stageRun(t, cfg), Job: gpuJob()})
+	if err == nil || resp.Detail != "this runner's GPU driver is not loaded" {
+		t.Errorf("detail %q, err %v", resp.Detail, err)
+	}
+	if n := fake.runPods.Load(); n != 0 {
+		t.Errorf("RunPod called %d times", n)
+	}
+}
+
+func TestGPUJobRefusedOnNonGVisorHandler(t *testing.T) {
+	for _, types := range []map[string]string{
+		{"runsc-gpu": "io.containerd.runc.v2"}, // NVIDIA's own "nvidia" runtime is runc's
+		{},                                     // a handler containerd doesn't have
+	} {
+		cfg, _ := testConfig(t)
+		cfg.GPU = testGPU()
+		client, fake := gpuServer(t, cfg, "620.70.06\n")
+		fake.runtimeTypes = types
+		resp, err := client.Create(context.Background(), CreateRequest{RunID: stageRun(t, cfg), Job: gpuJob()})
+		if err == nil || resp.Detail != "this runner's GPU handler does not run gVisor; the runner's owner must check the GPU setup again" {
+			t.Errorf("types %v: detail %q, err %v", types, resp.Detail, err)
+		}
+		if n := fake.runPods.Load(); n != 0 {
+			t.Errorf("types %v: RunPod called %d times", types, n)
+		}
+	}
+}
+
+func TestRuntimeFor(t *testing.T) {
+	cfg, _ := testConfig(t)
+	cfg.GPU = testGPU()
+	fake := newFakeCRI(false)
+	fake.runtimeTypes = map[string]string{"runsc-gpu": gvisorRuntimeType}
+	s := newServer(cfg, fake)
+	s.driverVersionFile = filepath.Join(t.TempDir(), "version")
+	if err := os.WriteFile(s.driverVersionFile, []byte("620.70.06\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	handler, device, err := s.runtimeFor(context.Background(), gpuJob())
+	if err != nil || handler != "runsc-gpu" || device != "nvidia.com/gpu=all" {
+		t.Errorf("GPU job: %q, %q, %v; want runsc-gpu, nvidia.com/gpu=all", handler, device, err)
+	}
+	handler, device, err = s.runtimeFor(context.Background(), simpleJob())
+	if err != nil || handler != RuntimeHandler || device != "" {
+		t.Errorf("non-GPU job on a GPU runner: %q, %q, %v; want %q and no device", handler, device, err, RuntimeHandler)
 	}
 }

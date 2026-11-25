@@ -44,11 +44,26 @@ type ServerConfig struct {
 	// the default list (docker.io, ghcr.io, gcr.io, quay.io, registry.k8s.io);
 	// an empty list allows none.
 	Registries []string `json:"registries,omitempty"`
+	// GPU is the host's GPU as the install step checked it; nil means the
+	// runner has none and refuses GPU jobs.
+	GPU *GPUConfig `json:"gpu,omitempty"`
 	// Logger receives a line per request outcome; nil means slog.Default().
 	Logger *slog.Logger `json:"-"`
 	// Ready, if set, is called once, as soon as the socket accepts
 	// connections (allmyram-warden tells systemd then).
 	Ready func() `json:"-"`
+}
+
+// GPUConfig is the host's GPU as the install step checked it (beta).
+type GPUConfig struct {
+	// RuntimeHandler is the CRI handler that runs runsc with nvproxy, and
+	// the driver pin when the host's driver is newer than gVisor knows.
+	RuntimeHandler string `json:"runtime_handler"`
+	// CDIDevice is the CDI name the GPU is attached by, e.g. "nvidia.com/gpu=all".
+	CDIDevice string `json:"cdi_device"`
+	// Driver is the NVIDIA driver version the setup was checked against,
+	// e.g. "620.70.06". GPU jobs are refused while the host runs another.
+	Driver string `json:"driver"`
 }
 
 // ParseConfig reads the warden's JSON config. Unknown fields are refused, and

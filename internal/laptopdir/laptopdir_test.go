@@ -1,0 +1,458 @@
+package laptopdir
+
+import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+
+	"allmyram/internal/trust"
+	"allmyram/internal/trust/trusttest"
+)
+
+// newDir makes a 0700 laptop directory with a config and an owner.pub for a
+// fresh owner key, returning the owner's signer.
+func newDir(t *testing.T) (Dir, ssh.Signer) {
+	t.Helper()
+	root := t.TempDir()
+	dir := filepath.Join(root, "allmyram")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, err := ssh.NewSignerFromKey(k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, OwnerPubFile), ssh.MarshalAuthorizedKey(owner.PublicKey()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := filepath.Join(dir, "client.json")
+	if err := os.WriteFile(cfg, []byte(`{"runners":{}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d, err := Open(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d, owner
+}
+
+func TestOpenRefusesLooseDirectory(t *testing.T) {
+	d, _ := newDir(t)
+	if err := os.Chmod(d.Path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(d.ConfigPath); err == nil {
+		t.Fatal("Open accepted a 0755 directory")
+	}
+}
+
+func TestUpdateConfigSerialized(t *testing.T) {
+	d, _ := newDir(t)
+	var wg sync.WaitGroup
+	const n = 8
+	for i := range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			err := d.UpdateConfig(func(c *Config) error {
+				if c.Runners == nil {
+					c.Runners = map[string]RunnerEntry{}
+				}
+				c.Runners[fmt.Sprintf("r%d", i)] = RunnerEntry{Address: "a"}
+				return nil
+			})
+			if err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
+	cfg, err := d.ReadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Runners) != n {
+		t.Fatalf("%d runners saved, want %d", len(cfg.Runners), n)
+	}
+	info, err := os.Stat(d.ConfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("client.json mode %v, want 0600", info.Mode().Perm())
+	}
+}
+
+func TestUpdateConfigCreatesMissingFile(t *testing.T) {
+	d, _ := newDir(t)
+	os.Remove(d.ConfigPath)
+	err := d.UpdateConfig(func(c *Config) error { c.OwnerAgentSocket = "/s"; return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := d.ReadConfig()
+	if err != nil || cfg.OwnerAgentSocket != "/s" {
+		t.Fatalf("got %+v, %v", cfg, err)
+	}
+}
+
+func TestUpdateRevocationsSerialized(t *testing.T) {
+	d, owner := newDir(t)
+	revs := make([]trust.Revocation, 2)
+	for i := range revs {
+		r, err := trust.SignRevocation(owner, trusttest.Ed25519Signer(t).PublicKey())
+		if err != nil {
+			t.Fatal(err)
+		}
+		revs[i] = r
+	}
+	var wg sync.WaitGroup
+	for _, r := range revs {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			err := d.UpdateRevocations(func(s *trust.Revocations) error {
+				_, err := s.Merge([]trust.Revocation{r})
+				return err
+			})
+			if err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
+	got, err := d.Revocations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range revs {
+		if !got.Has(r.Key) {
+			t.Errorf("revocation of %s missing", ssh.FingerprintSHA256(r.Key))
+		}
+	}
+	info, err := os.Stat(d.File(RevocationsFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("revocations mode %v, want 0600", info.Mode().Perm())
+	}
+}
+
+func TestRevocationsMissingFileIsEmpty(t *testing.T) {
+	d, _ := newDir(t)
+	got, err := d.Revocations()
+	if err != nil || got.Len() != 0 {
+		t.Fatalf("got %v, %v", got, err)
+	}
+}
+
+func TestOwnerPubRejectsUnsupportedKeyType(t *testing.T) {
+	d, _ := newDir(t)
+	rsaLike := trusttest.Ed25519Signer(t) // ed25519 is allowed
+	if err := os.WriteFile(d.File(OwnerPubFile), ssh.MarshalAuthorizedKey(rsaLike.PublicKey()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.OwnerPub(); err != nil {
+		t.Fatalf("ed25519 owner key refused: %v", err)
+	}
+	if err := os.WriteFile(d.File(OwnerPubFile), []byte("not a key\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.OwnerPub(); err == nil {
+		t.Fatal("garbage owner.pub accepted")
+	}
+}
+
+func TestOwnerPubMissingSaysToInit(t *testing.T) {
+	d, _ := newDir(t)
+	if err := os.Remove(d.File(OwnerPubFile)); err != nil {
+		t.Fatal(err)
+	}
+	_, err := d.OwnerPub()
+	if !errors.Is(err, fs.ErrNotExist) || !strings.Contains(err.Error(), "allmyram init --owner-key") {
+		t.Errorf("OwnerPub with no owner.pub = %v, want a not-exist error saying to run allmyram init --owner-key", err)
+	}
+}
+
+func TestAgentSocket(t *testing.T) {
+	d, _ := newDir(t)
+	t.Setenv("SSH_AUTH_SOCK", "")
+	if _, err := d.AgentSocket(); err == nil {
+		t.Fatal("no socket anywhere should be an error")
+	}
+	t.Setenv("SSH_AUTH_SOCK", "/env")
+	if got, err := d.AgentSocket(); err != nil || got != "/env" {
+		t.Fatalf("got %q, %v", got, err)
+	}
+	if err := d.UpdateConfig(func(c *Config) error { c.OwnerAgentSocket = "/cfg"; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := d.AgentSocket(); err != nil || got != "/cfg" {
+		t.Fatalf("got %q, %v", got, err)
+	}
+}
+
+func TestRecordHostExpiry(t *testing.T) {
+	d, _ := newDir(t)
+	read := func() map[string]int64 {
+		t.Helper()
+		b, err := os.ReadFile(d.File(HostExpiryFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var m map[string]int64
+		if err := json.Unmarshal(b, &m); err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	a, b := time.Unix(1000, 0), time.Unix(2000, 0)
+	if err := d.RecordHostExpiry("a", a); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.RecordHostExpiry("b", b); err != nil {
+		t.Fatal(err)
+	}
+	if m := read(); len(m) != 2 || m["a"] != 1000 || m["b"] != 2000 {
+		t.Errorf("cache = %v, want both runners", m)
+	}
+	if info, err := os.Stat(d.File(HostExpiryFile)); err != nil || info.Mode().Perm() != 0o600 {
+		t.Errorf("cache file: %v %v, want mode 0600", info, err)
+	}
+	// A cache that cannot be read is started afresh.
+	if err := os.WriteFile(d.File(HostExpiryFile), []byte("{nope"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.RecordHostExpiry("a", b); err != nil {
+		t.Fatal(err)
+	}
+	if m := read(); len(m) != 1 || m["a"] != 2000 {
+		t.Errorf("cache after a corrupt one = %v", m)
+	}
+}
+
+func TestLockRevocationsHoldsTheLock(t *testing.T) {
+	d, owner := newDir(t)
+	r, err := trust.SignRevocation(owner, trusttest.Ed25519Signer(t).PublicKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := d.LockRevocations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated := make(chan error, 1)
+	go func() {
+		updated <- d.UpdateRevocations(func(*trust.Revocations) error { return nil })
+	}()
+	revs, err := h.Read()
+	if err != nil || revs.Len() != 0 {
+		t.Fatalf("Read = %v, %v; want an empty set", revs, err)
+	}
+	if _, err := revs.Merge([]trust.Revocation{r}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Write(revs); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-updated:
+		t.Fatalf("UpdateRevocations finished (%v) while the handle held the lock", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	h.Unlock()
+	if err := <-updated; err != nil {
+		t.Fatal(err)
+	}
+	got, err := d.Revocations()
+	if err != nil || !got.Has(r.Key) {
+		t.Fatalf("saved set %v, %v; want the written revocation", got, err)
+	}
+	if info, err := os.Stat(d.File(RevocationsFile)); err != nil || info.Mode().Perm() != 0o600 {
+		t.Errorf("revocations file: %v %v, want mode 0600", info, err)
+	}
+}
+
+func TestLockRevocationsRefusesAnotherOwnersSet(t *testing.T) {
+	d, _ := newDir(t)
+	h, err := d.LockRevocations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Unlock()
+	other := trust.NewRevocations(trusttest.Ed25519Signer(t).PublicKey())
+	if err := h.Write(other); err == nil {
+		t.Fatal("Write saved a set under another owner, which owner.pub cannot verify")
+	}
+	if _, err := os.Stat(d.File(RevocationsFile)); !os.IsNotExist(err) {
+		t.Errorf("revocations file: %v; want none written", err)
+	}
+}
+
+func TestHostExpiries(t *testing.T) {
+	d, _ := newDir(t)
+	got, err := d.HostExpiries()
+	if err != nil || len(got) != 0 {
+		t.Fatalf("no cache: HostExpiries = %v, %v; want an empty map", got, err)
+	}
+	if err := d.RecordHostExpiry("a", time.Unix(1000, 0)); err != nil {
+		t.Fatal(err)
+	}
+	got, err = d.HostExpiries()
+	if err != nil || len(got) != 1 || !got["a"].Equal(time.Unix(1000, 0)) {
+		t.Fatalf("HostExpiries = %v, %v; want a at 1000", got, err)
+	}
+	// The cache is started afresh when unreadable, so reading one is no error.
+	if err := os.WriteFile(d.File(HostExpiryFile), []byte("{nope"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err = d.HostExpiries()
+	if err != nil || len(got) != 0 {
+		t.Fatalf("corrupt cache: HostExpiries = %v, %v; want an empty map", got, err)
+	}
+}
+
+func TestResetRevocations(t *testing.T) {
+	d, owner := newDir(t)
+	reset, err := d.LockRevocationsForReset()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := reset.Remove(); err != nil {
+		t.Fatalf("with no file: %v", err)
+	}
+	reset.Unlock()
+	r, err := trust.SignRevocation(owner, trusttest.Ed25519Signer(t).PublicKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.UpdateRevocations(func(s *trust.Revocations) error {
+		_, err := s.Merge([]trust.Revocation{r})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h, err := d.LockRevocations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	locked := make(chan *RevocationsReset, 1)
+	go func() {
+		reset, err := d.LockRevocationsForReset()
+		if err != nil {
+			t.Error(err)
+		}
+		locked <- reset
+	}()
+	select {
+	case <-locked:
+		t.Fatal("LockRevocationsForReset returned while the lock was held")
+	case <-time.After(100 * time.Millisecond):
+	}
+	h.Unlock()
+	reset = <-locked
+	if err := reset.Remove(); err != nil {
+		t.Fatal(err)
+	}
+	reset.Unlock()
+	if _, err := os.Stat(d.File(RevocationsFile)); !os.IsNotExist(err) {
+		t.Errorf("revocations file: %v; want it gone", err)
+	}
+}
+
+// Init takes the reset lock before owner.pub exists.
+func TestResetRevocationsWithoutOwner(t *testing.T) {
+	d, _ := newDir(t)
+	if err := os.Remove(d.File(OwnerPubFile)); err != nil {
+		t.Fatal(err)
+	}
+	reset, err := d.LockRevocationsForReset()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reset.Unlock()
+	if err := reset.Remove(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestWriteSecretTightensMode(t *testing.T) {
+	d, _ := newDir(t)
+	path := d.File("secret")
+	if err := os.WriteFile(path, []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteSecret(path, []byte("new")); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Errorf("mode %04o, want 0600", info.Mode().Perm())
+	}
+	if got, _ := os.ReadFile(path); string(got) != "new" {
+		t.Errorf("content %q, want %q", got, "new")
+	}
+}
+
+// Every file laptopdir writes is 0600, even over a looser one.
+func TestWritesArePrivate(t *testing.T) {
+	d, owner := newDir(t)
+	revoke := func() {
+		r, err := trust.SignRevocation(owner, trusttest.Ed25519Signer(t).PublicKey())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := d.UpdateRevocations(func(s *trust.Revocations) error {
+			_, err := s.Merge([]trust.Revocation{r})
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	revoke()
+	if err := d.RecordHostExpiry("smaug", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	// client.json is never loose here: reading it refuses that.
+	for _, name := range []string{RevocationsFile, HostExpiryFile} {
+		if err := os.Chmod(d.File(name), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := d.UpdateConfig(func(*Config) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	revoke()
+	if err := d.RecordHostExpiry("smaug", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"client.json", RevocationsFile, HostExpiryFile} {
+		info, err := os.Stat(d.File(name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() != 0o600 {
+			t.Errorf("%s mode %04o, want 0600", name, info.Mode().Perm())
+		}
+	}
+}

@@ -29,6 +29,9 @@ nav = [
         { "Plan 1: one job on smaug" = "superpowers/plans/2026-11-22-plan-1-one-job-on-smaug.md" },
         { "Docs site plan" = "superpowers/plans/2026-11-23-docs-site.md" },
         { "Plan 1 acceptance" = "acceptance/plan-1.md" },
+        { "Join by invite: design" = "superpowers/specs/2026-11-23-join-by-invite-design.md" },
+        { "Join by invite: plan" = "superpowers/plans/2026-11-24-join-by-invite.md" },
+        { "Join by invite acceptance" = "acceptance/join-by-invite.md" },
         { "Spike experiments" = "experiments.md" },
     ] },
 ]

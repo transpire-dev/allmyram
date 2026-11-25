@@ -1,0 +1,391 @@
+// Package laptopdir is the layout of the laptop's files: client.json and the
+// keys, certificates and trust state kept beside it, and the locks that keep
+// two allmyram processes from overwriting each other's changes.
+package laptopdir
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/google/renameio/v2"
+	"golang.org/x/crypto/ssh"
+
+	"allmyram/internal/filelock"
+	"allmyram/internal/trust"
+)
+
+// File names beside client.json.
+const (
+	OwnerPubFile    = "owner.pub"
+	ClientKeyFile   = "client"
+	ClientCertFile  = "client-cert.pub"
+	ApprovalFile    = "client-approval"
+	DayKeyFile      = "day-key"
+	DayCertFile     = "day-key-cert.pub"
+	RevocationsFile = "revocations"
+	HostExpiryFile  = "host-expiry.json"
+	TailcatKeyFile  = "tailcat.json"
+	// ClockOffsetFile caches the laptop's last NTP measurement of its own
+	// clock (see skew.LaptopOffset).
+	ClockOffsetFile = "clock-offset.json"
+
+	DayKeyLock      = "day-key.lock"
+	RevocationsLock = "revocations.lock"
+	ConfigLock      = "client.json.lock"
+	HostExpiryLock  = "host-expiry.json.lock"
+)
+
+// A process that holds more than one of the locks at once takes them in this
+// order, so two processes never each hold one the other waits for:
+// RevocationsLock, then DayKeyLock, then ConfigLock. A join holds the
+// revocations lock while it renews the day key and names the runner in
+// client.json; init holds the first two while it sets the laptop up and
+// writes client.json. HostExpiryLock is never held with another.
+
+// RunnerEntry is one runner in client.json.
+type RunnerEntry struct {
+	// Address (address) is the runner's tailcat address. It is a secret.
+	// The runner's host certificate must name the runner as it is named here.
+	Address string `json:"address"`
+	// HostKey (host_key) is the runner's host key as an authorized-key
+	// line. Its host certificate must certify this key.
+	HostKey string `json:"host_key"`
+}
+
+// Config is client.json. Paths left empty default to files beside it.
+type Config struct {
+	Runners          map[string]RunnerEntry `json:"runners"`
+	OwnerPublicKey   string                 `json:"owner_public_key,omitempty"`   // default owner.pub
+	OwnerAgentSocket string                 `json:"owner_agent_socket,omitempty"` // default $SSH_AUTH_SOCK
+	ClientKey        string                 `json:"client_key,omitempty"`         // default client
+	ClientCert       string                 `json:"client_cert,omitempty"`        // default client-cert.pub
+	TailcatKey       string                 `json:"tailcat_key,omitempty"`        // default tailcat.json
+	// NTPServer (ntp_server) is the NTP server the laptop asks about its own
+	// clock when it disagrees with a runner's: "" for skew.DefaultNTPServer
+	// (pool.ntp.org, from the NTP Pool project), "off" to never ask.
+	NTPServer string `json:"ntp_server,omitempty"`
+}
+
+// DefaultConfigPath is ~/.config/allmyram/client.json.
+func DefaultConfigPath() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".config", "allmyram", "client.json"), nil
+}
+
+// WriteSecret replaces the file at path with data, atomically, mode 0600
+// whatever the mode of the file it replaces. (renameio.WriteFile keeps an
+// existing file's mode, even with WithStaticPermissions.)
+func WriteSecret(path string, data []byte) error {
+	f, err := renameio.NewPendingFile(path, renameio.WithTempDir(filepath.Dir(path)), renameio.WithStaticPermissions(0o600))
+	if err != nil {
+		return err
+	}
+	defer f.Cleanup()
+	if _, err := f.Write(data); err != nil {
+		return err
+	}
+	return f.CloseAtomicallyReplace()
+}
+
+// CheckPrivate refuses a secret file that others may read.
+func CheckPrivate(path, what string) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if info.Mode().Perm()&0o077 != 0 {
+		return fmt.Errorf("%s has mode %04o; it holds %s, so it must be 0600 (chmod 600 it)", path, info.Mode().Perm(), what)
+	}
+	return nil
+}
+
+// DefaultsBeside returns a function that resolves a configured path, or the
+// default name in the config file's directory when it is empty.
+func DefaultsBeside(configPath string) func(p, def string) string {
+	return func(p, def string) string {
+		if p == "" {
+			return filepath.Join(filepath.Dir(configPath), def)
+		}
+		return p
+	}
+}
+
+// ReadConfig reads client.json, refusing unknown fields and a file others
+// may read.
+func ReadConfig(path string) (Config, error) {
+	if err := CheckPrivate(path, "runner addresses, which are secrets"); err != nil {
+		return Config{}, err
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return Config{}, err
+	}
+	var cfg Config
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&cfg); err != nil {
+		return Config{}, fmt.Errorf("%s: %w", path, err)
+	}
+	return cfg, nil
+}
+
+// Dir is the directory holding client.json and the laptop's other files.
+type Dir struct {
+	ConfigPath string // client.json
+	Path       string // its directory
+}
+
+// Open returns the laptop directory that holds the config at configPath,
+// refusing one that others may enter.
+func Open(configPath string) (Dir, error) {
+	d := Dir{ConfigPath: configPath, Path: filepath.Dir(configPath)}
+	info, err := os.Stat(d.Path)
+	if err != nil {
+		return Dir{}, err
+	}
+	if info.Mode().Perm()&0o077 != 0 {
+		return Dir{}, fmt.Errorf("%s has mode %04o; it holds the laptop's keys, so it must be 0700 (chmod 700 it)", d.Path, info.Mode().Perm())
+	}
+	return d, nil
+}
+
+// File is the path of the named file in the directory.
+func (d Dir) File(name string) string { return filepath.Join(d.Path, name) }
+
+// ReadConfig reads client.json.
+func (d Dir) ReadConfig() (Config, error) { return ReadConfig(d.ConfigPath) }
+
+// UpdateConfig rereads client.json under its lock (a missing file is an empty
+// config), applies f, and writes the result 0600, replacing the file whole.
+func (d Dir) UpdateConfig(f func(*Config) error) error {
+	unlock, err := filelock.Lock(d.File(ConfigLock))
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	cfg, err := d.ReadConfig()
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if err := f(&cfg); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return err
+	}
+	return WriteSecret(d.ConfigPath, append(data, '\n'))
+}
+
+// OwnerPub reads the owner's public key (owner_public_key, default owner.pub).
+func (d Dir) OwnerPub() (ssh.PublicKey, error) {
+	cfg, err := d.ReadConfig()
+	if err != nil {
+		return nil, err
+	}
+	path := DefaultsBeside(d.ConfigPath)(cfg.OwnerPublicKey, OwnerPubFile)
+	text, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("the laptop has no owner key (%w); run `allmyram init --owner-key SHA256:...` to set it up", err)
+	}
+	if err != nil {
+		return nil, err
+	}
+	k, _, _, _, err := ssh.ParseAuthorizedKey(text)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	if err := trust.CheckOwnerKeyType(k); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return k, nil
+}
+
+// Revocations reads the saved revocations, verifying each under the owner
+// key. A missing file is an empty set.
+func (d Dir) Revocations() (*trust.Revocations, error) {
+	owner, err := d.OwnerPub()
+	if err != nil {
+		return nil, err
+	}
+	return d.revocations(owner)
+}
+
+func (d Dir) revocations(owner ssh.PublicKey) (*trust.Revocations, error) {
+	b, err := os.ReadFile(d.File(RevocationsFile))
+	if errors.Is(err, fs.ErrNotExist) {
+		return trust.NewRevocations(owner), nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return trust.ParseRevocations(owner, b)
+}
+
+// UpdateRevocations rereads the revocations under their lock, applies f, and
+// saves the result 0600.
+func (d Dir) UpdateRevocations(f func(*trust.Revocations) error) error {
+	h, err := d.LockRevocations()
+	if err != nil {
+		return err
+	}
+	defer h.Unlock()
+	revs, err := h.Read()
+	if err != nil {
+		return err
+	}
+	if err := f(revs); err != nil {
+		return err
+	}
+	return h.Write(revs)
+}
+
+// RevocationsReset holds the revocations lock for init, which runs before
+// owner.pub exists or while it is being replaced, and so cannot read the
+// revocations as a RevocationsHandle does.
+type RevocationsReset struct {
+	d      Dir
+	unlock func()
+}
+
+// LockRevocationsForReset takes the revocations lock without reading
+// owner.pub. Call Unlock when done.
+func (d Dir) LockRevocationsForReset() (*RevocationsReset, error) {
+	unlock, err := filelock.Lock(d.File(RevocationsLock))
+	if err != nil {
+		return nil, err
+	}
+	return &RevocationsReset{d: d, unlock: unlock}, nil
+}
+
+// Remove deletes the saved revocations. A new owner key needs this: it could
+// not verify the old owner's revocations.
+func (r *RevocationsReset) Remove() error {
+	if err := os.Remove(r.d.File(RevocationsFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// Unlock releases the lock.
+func (r *RevocationsReset) Unlock() { r.unlock() }
+
+// RevocationsHandle holds the revocations lock, for a change that must keep
+// it across steps UpdateRevocations cannot wrap (a join holds it from Finish
+// until client.json names the runner).
+type RevocationsHandle struct {
+	d      Dir
+	owner  ssh.PublicKey
+	unlock func()
+}
+
+// LockRevocations takes the revocations lock. Call Unlock when done.
+func (d Dir) LockRevocations() (*RevocationsHandle, error) {
+	owner, err := d.OwnerPub()
+	if err != nil {
+		return nil, err
+	}
+	unlock, err := filelock.Lock(d.File(RevocationsLock))
+	if err != nil {
+		return nil, err
+	}
+	return &RevocationsHandle{d: d, owner: owner, unlock: unlock}, nil
+}
+
+// Read reads the saved revocations, verifying each under the owner key. A
+// missing file is an empty set.
+func (h *RevocationsHandle) Read() (*trust.Revocations, error) {
+	return h.d.revocations(h.owner)
+}
+
+// Write saves revs 0600, replacing the file whole. revs must be under the
+// owner key the handle was opened with, or owner.pub could not read it back.
+func (h *RevocationsHandle) Write(revs *trust.Revocations) error {
+	if !bytes.Equal(revs.Owner().Marshal(), h.owner.Marshal()) {
+		return errors.New("laptopdir: the revocations are under another owner key than owner.pub")
+	}
+	return WriteSecret(h.d.File(RevocationsFile), revs.Marshal())
+}
+
+// Unlock releases the lock.
+func (h *RevocationsHandle) Unlock() { h.unlock() }
+
+// AgentSocket is the ssh-agent socket that holds the owner key:
+// owner_agent_socket in client.json, else $SSH_AUTH_SOCK.
+func (d Dir) AgentSocket() (string, error) {
+	cfg, err := d.ReadConfig()
+	if err != nil {
+		return "", err
+	}
+	if cfg.OwnerAgentSocket != "" {
+		return cfg.OwnerAgentSocket, nil
+	}
+	if s := os.Getenv("SSH_AUTH_SOCK"); s != "" {
+		return s, nil
+	}
+	return "", fmt.Errorf("no ssh-agent for the owner key: set owner_agent_socket in %s, or SSH_AUTH_SOCK", d.ConfigPath)
+}
+
+// RecordHostExpiry notes when runner name's host certificate ends, as last
+// seen on connecting, in host-expiry.json (a map of runner name to unix
+// seconds). It is a cache kept apart from client.json, so that connecting
+// never rewrites the file holding the runners' addresses; an unreadable cache
+// is started afresh.
+func (d Dir) RecordHostExpiry(name string, validBefore time.Time) error {
+	unlock, err := filelock.Lock(d.File(HostExpiryLock))
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	expiries, err := d.readHostExpiries()
+	if err != nil {
+		return err
+	}
+	expiries[name] = validBefore.Unix()
+	data, err := json.MarshalIndent(expiries, "", "  ")
+	if err != nil {
+		return err
+	}
+	return WriteSecret(d.File(HostExpiryFile), append(data, '\n'))
+}
+
+// HostExpiries is host-expiry.json: when each runner's host certificate ends,
+// as last seen on connecting. A runner never connected to is missing, and an
+// unreadable cache reads as empty.
+func (d Dir) HostExpiries() (map[string]time.Time, error) {
+	expiries, err := d.readHostExpiries()
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]time.Time, len(expiries))
+	for name, secs := range expiries {
+		out[name] = time.Unix(secs, 0)
+	}
+	return out, nil
+}
+
+// readHostExpiries reads host-expiry.json as unix seconds. A missing or
+// unreadable cache is empty.
+func (d Dir) readHostExpiries() (map[string]int64, error) {
+	expiries := map[string]int64{}
+	b, err := os.ReadFile(d.File(HostExpiryFile))
+	if errors.Is(err, fs.ErrNotExist) {
+		return expiries, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if json.Unmarshal(b, &expiries) != nil || expiries == nil {
+		return map[string]int64{}, nil
+	}
+	return expiries, nil
+}

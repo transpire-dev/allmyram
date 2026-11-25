@@ -3,6 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"io"
 	"io/fs"
@@ -16,53 +19,58 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/crypto/ssh"
 	"tailscale.com/types/key"
 
 	"allmyram/internal/runner"
+	"allmyram/internal/skew"
 )
 
-func TestLoadSSHKeys(t *testing.T) {
+func TestLoadHostKey(t *testing.T) {
 	dir := t.TempDir()
-	caDir := filepath.Join(dir, "ca-dir")
-	mustRun(t, "ca", "init", "--dir", caDir)
 	hostKey := filepath.Join(dir, "host")
-	mustRun(t, "keygen", "--out", hostKey)
-	mustRun(t, "ca", "sign-host", "--ca", caDir, "--key", hostKey+".pub", "--name", "smaug")
-	clientKey := filepath.Join(dir, "client")
-	mustRun(t, "keygen", "--out", clientKey)
-	mustRun(t, "ca", "sign-client", "--ca", caDir, "--key", clientKey+".pub", "--id", "me")
-
-	cfg := runner.Config{
-		Name:        "smaug",
-		CAPublicKey: filepath.Join(caDir, "ca.pub"),
-		HostKey:     hostKey,
-		HostCert:    hostKey + "-cert.pub",
-	}
-	caKey, signer, err := loadSSHKeys(cfg)
+	mustRun(t, "install-step", "host-key", "--out", hostKey)
+	signer, err := loadHostKey(hostKey)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := caKey.Marshal(), parsePub(t, cfg.CAPublicKey).Marshal(); string(got) != string(want) {
-		t.Error("CA key differs from ca.pub")
+	if string(signer.PublicKey().Marshal()) != string(parsePub(t, hostKey+".pub").Marshal()) {
+		t.Error("loaded a different key than the one written")
 	}
-	if signer.PublicKey().Type() != "ssh-ed25519-cert-v01@openssh.com" {
-		t.Errorf("host signer presents %s, want the certificate", signer.PublicKey().Type())
+	if _, err := loadHostKey(filepath.Join(dir, "missing")); err == nil {
+		t.Error("a missing host key was accepted")
 	}
+	if _, err := loadHostKey(hostKey + ".pub"); err == nil {
+		t.Error("a public key was accepted as the host private key")
+	}
+}
 
-	wrongName := cfg
-	wrongName.Name = "other"
-	if _, _, err := loadSSHKeys(wrongName); err == nil || !strings.Contains(err.Error(), "other") {
-		t.Errorf("certificate for another runner: err %v", err)
+// A runner whose state directory has no host certificate has not joined, and
+// says how to join before it touches the warden or the network.
+func TestServeRunnerNotJoined(t *testing.T) {
+	dir := t.TempDir()
+	hostKey := filepath.Join(dir, "host")
+	mustRun(t, "install-step", "host-key", "--out", hostKey)
+	trustPath := writeTestTrustFile(t, dir)
+	stateDir := filepath.Join(dir, "state")
+	if err := os.Mkdir(stateDir, 0o700); err != nil {
+		t.Fatal(err)
 	}
-	clientCert := cfg
-	clientCert.HostCert = clientKey + "-cert.pub"
-	if _, _, err := loadSSHKeys(clientCert); err == nil || !strings.Contains(err.Error(), "not an SSH host certificate") {
-		t.Errorf("client certificate as host certificate: err %v", err)
+	runnerJSON, err := json.Marshal(map[string]string{
+		"name": "smaug", "state_dir": stateDir, "repo_dir": filepath.Join(dir, "repos"),
+		"staging_root": filepath.Join(dir, "stage"), "workspace_root": filepath.Join(dir, "ws"),
+		"warden_socket": filepath.Join(dir, "warden.sock"), "trust_file": trustPath, "host_key": hostKey,
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
-	otherKey := cfg
-	otherKey.HostKey = clientKey
-	if _, _, err := loadSSHKeys(otherKey); err == nil {
-		t.Error("host certificate accepted for a different key")
+	configPath := filepath.Join(dir, "runner.json")
+	if err := os.WriteFile(configPath, runnerJSON, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err = serveRunner(context.Background(), configPath, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "install.sh --join") {
+		t.Errorf("serveRunner = %v, want an error saying to run install.sh --join", err)
 	}
 }
 
@@ -89,7 +97,7 @@ func TestServeLimaRunnerRefusesALongStateDir(t *testing.T) {
 		Backend: runner.BackendLima, StateDir: stateDir,
 		Limactl: "/opt/homebrew/bin/limactl", VMCPUs: 4, VMMemory: "8GiB",
 	}
-	err := serveLimaRunner(context.Background(), "/etc/runner.json", cfg, nil, nil, nil)
+	err := serveLimaRunner(context.Background(), "/etc/runner.json", cfg, runnerIdentity{})
 	if err == nil || !strings.Contains(err.Error(), "/etc/runner.json") || !strings.Contains(err.Error(), "too long") {
 		t.Errorf("err %v, want a refusal naming the config and the long home", err)
 	}
@@ -138,8 +146,7 @@ func writeLimaConfig(t *testing.T, stateDir string) string {
 	p := filepath.Join(t.TempDir(), "runner.json")
 	body := `{"name":"mac","backend":"lima","state_dir":"` + stateDir + `","repo_dir":"/r",
 		"limactl":"/opt/homebrew/bin/limactl",
-		"allowed":["nodekey:abc"],"ca_public_key":"/ca.pub","host_key":"/hk","host_cert":"/hk-cert.pub",
-		"egress_check_tailnet_peer":"100.80.88.77"}`
+		"trust_file":"` + writeTestTrustFile(t, t.TempDir()) + `","host_key":"/hk"}`
 	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -248,4 +255,52 @@ func TestOwnerRegistries(t *testing.T) {
 	if _, err := ownerRegistries(stateDir); err == nil || !strings.Contains(err.Error(), "https://evil/ is not a registry host[:port]") {
 		t.Errorf("bad line: err %v, want one naming it", err)
 	}
+}
+
+// The runner's clock check asks the server runner.json names, or none when
+// it says "off", and reads the kernel where it can.
+func TestNewRunnerClock(t *testing.T) {
+	for setting, want := range map[string]string{"": skew.DefaultNTPServer, "off": "", "time.example.org": "time.example.org"} {
+		c := newRunnerClock(runner.Config{NTPServer: setting})
+		if c.Server != want {
+			t.Errorf("ntp_server %q: Server = %q, want %q", setting, c.Server, want)
+		}
+		if c.Query == nil || c.Now == nil || c.Log == nil {
+			t.Errorf("ntp_server %q: Query, Now or Log unset", setting)
+		}
+		if (c.KernelSynced == nil) != (skew.KernelSynced == nil) {
+			t.Errorf("ntp_server %q: kernel check not passed on", setting)
+		}
+	}
+}
+
+// writeTestTrustFile writes a valid trust.json in dir, with a new owner key
+// and one allowed client, and returns its path.
+func writeTestTrustFile(t *testing.T, dir string) string {
+	t.Helper()
+	_, owner, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownerSigner, err := ssh.NewSignerFromKey(owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nodeKey, err := key.NewNode().Public().MarshalText()
+	if err != nil {
+		t.Fatal(err)
+	}
+	trustJSON, err := json.Marshal(runner.TrustFile{
+		OwnerPublicKey:         string(ssh.MarshalAuthorizedKey(ownerSigner.PublicKey())),
+		Allowed:                []string{string(nodeKey)},
+		EgressCheckTailnetPeer: "100.80.88.77",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	trustPath := filepath.Join(dir, "trust.json")
+	if err := os.WriteFile(trustPath, trustJSON, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	return trustPath
 }

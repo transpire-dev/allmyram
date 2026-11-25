@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	_ "embed"
 	"encoding/xml"
 	"errors"
@@ -13,15 +14,19 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
+	"syscall"
 	"text/template"
 	"time"
 
 	"golang.org/x/crypto/ssh"
 
+	"allmyram/internal/join"
 	"allmyram/internal/runner"
 )
 
@@ -42,16 +47,16 @@ const (
 	maxStateDirLen = 80
 )
 
-const installWhen = `on an Apple-silicon Mac, as its owner (never root or sudo), to install or upgrade it as an allmyram runner. It copies this binary into ~/Library/Application Support/allmyram, which also keeps every value given here so a rerun can omit it, writes the runner's config and the LaunchAgent name.allmyram.runner, restarts the agent and waits up to 5 minutes for the runner's start-up egress self-check.
+const installWhen = `on an Apple-silicon Mac, as its owner (never root or sudo), to install or upgrade it as an allmyram runner. It copies this binary into ~/Library/Application Support/allmyram, which also keeps --limactl, --name, --host-key and --registries so a rerun can omit them, writes the runner's config and the LaunchAgent name.allmyram.runner, restarts the agent and waits up to 5 minutes for the runner's start-up egress self-check.
 
-Without --ca-pub, --host-cert, --allowed and --tailnet-peer (now or on an earlier run) it installs everything but the agent, prints the runner's SSH host public key to sign and the next command, and exits 2.
+With --join it joins the owner's hoard by invite, as deploy/linux/install.sh --join does on Linux: run allmyram invite on the laptop, paste the invite here when asked (or give it as one line of stdin), compare the fingerprint shown here with the laptop's, and approve on the laptop. The join keeps the host certificate, the revocations and trust.json (owner key, allowed client node keys, tailnet peer) in that directory. Without a join (now or on an earlier run) it installs everything but the agent, says what to do next, and exits 2.
 
-Exit status: 0 when the self-check passed; 1 when anything failed, including the self-check (after the runner rebuilt the VM and checked again), the agent stopping, or no verdict in 5 minutes; 2 when the runner awaits its identity inputs. See deploy/macos/README.md, which also says how to undo it.`
+Exit status: 0 when the self-check passed; 1 when anything failed, including the join, the self-check (after the runner rebuilt the VM and checked again), the agent stopping, or no verdict in 5 minutes; 2 when the runner awaits a join. See deploy/macos/README.md, which also says how to undo it.`
 
 // installInputs are the flags given to `allmyram install`.
 type installInputs struct {
-	limactl, name, caPub, hostCert, hostKey, peer, registries string
-	allowed                                                   []string
+	limactl, name, hostKey, peer, registries string
+	join                                     bool
 }
 
 // installLayout is where the install puts things, all under the owner's home.
@@ -71,48 +76,68 @@ func (l installLayout) file(name string) string { return filepath.Join(l.state, 
 func (l installLayout) binary() string          { return filepath.Join(l.state, "bin", "allmyram") }
 func (l installLayout) config() string          { return l.file("runner.json") }
 func (l installLayout) hostKey() string         { return l.file("runner-host-key") }
-func (l installLayout) hostCert() string        { return l.file("runner-host-key-cert.pub") }
+func (l installLayout) trust() string           { return l.file(trustFileName) }
 func (l installLayout) log() string             { return filepath.Join(l.logDir, "runner.log") }
 func (l installLayout) plist() string {
 	return filepath.Join(l.agentsDir, launchAgentLabel+".plist")
 }
+
+// hostCert is the host certificate a join saves, where the runner reads it.
+func (l installLayout) hostCert() string {
+	return runner.Config{StateDir: l.state}.HostCertFile()
+}
+
+// joined reports whether the runner has what a join gives it.
+func (l installLayout) joined() bool { return exists(l.trust()) && exists(l.hostCert()) }
+
+// exists reports whether path names a file that can be stat'd.
+func exists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}
+
+// preJoinFiles are what an install from before runners joined by invite
+// kept in the state directory; a join replaces them.
+var preJoinFiles = []string{"ca.pub", "runner-host-key-cert.pub", "allowed-clients", "tailnet-peer"}
 
 // installPlan is everything the install will write, read and checked before
 // anything is changed. Each input file is read once, so what is checked is
 // what gets installed.
 type installPlan struct {
 	limactl, name, peer string
-	allowed             []string
-	caPub, hostCert     []byte // nil: keep what is stored
 	hostKey, hostKeyPub []byte // nil: keep the stored key, or generate one
 	registries          []byte // nil: keep what is stored
-	// dropCert: the host key changes and no certificate for the new one was
-	// given, so the stored certificate names a key the runner won't hold.
+	// dropCert: the host key changes, so the stored host certificate names a
+	// key the runner won't hold.
 	dropCert bool
-	// configured: every identity input is present, so the agent can run.
-	configured bool
 }
 
-func runInstall(args []string, stdout, stderr io.Writer) int {
+// installJoin joins the runner by invite. Tests replace it, to join over a
+// pipe instead of tailcat.
+var installJoin = joinByInvite
+
+func runInstall(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := newFlagSet("install", installWhen, stderr)
 	var in installInputs
 	fs.StringVar(&in.limactl, "limactl", "", "absolute `path` of limactl (Lima 2.0 or later); the runner never searches PATH or reads ~/.lima")
 	fs.StringVar(&in.name, "name", "", "runner `name`, the host certificate's principal (default: the short host name, lowercased)")
-	fs.StringVar(&in.caPub, "ca-pub", "", "the owner's CA public key `file` (ca.pub)")
-	fs.StringVar(&in.hostCert, "host-cert", "", "this runner's host certificate `file` from `allmyram ca sign-host`; rerun with a new one to renew")
-	fs.StringVar(&in.hostKey, "host-key", "", "use this host private key `file` (and its public half, FILE.pub) instead of the one install generates; a new key drops the stored certificate unless --host-cert comes with it")
-	fs.Func("allowed", "a client's tailcat `nodekey` (nodekey:...); repeat for each client; replaces the stored list", func(s string) error {
-		in.allowed = append(in.allowed, s)
-		return nil
-	})
-	fs.StringVar(&in.peer, "tailnet-peer", "", "`address` of another tailnet machine that is up (the laptop); the egress self-check proves jobs cannot reach it")
+	fs.BoolVar(&in.join, "join", false, "join the owner's hoard by invite from allmyram invite on the laptop, read from the terminal or one line of stdin; not stored: pass it on every join and rejoin")
+	fs.StringVar(&in.hostKey, "host-key", "", "use this host private key `file` (and its public half, FILE.pub) instead of the one install generates; a new key drops the stored host certificate, so the runner must join again")
+	fs.StringVar(&in.peer, "tailnet-peer", "", "`address` of another tailnet machine that is up, for the egress self-check to prove jobs cannot reach, instead of the laptop the invite names; it lives in trust.json, so a rejoin without it goes back to the laptop's")
 	fs.StringVar(&in.registries, "registries", "", "the owner's registry allowlist `file`, one host[:port] per line (# comments allowed), given to the VM's warden; without one the warden's defaults apply")
+	// Removed with the CA: a runner now joins by invite.
+	removed := []string{"ca-pub", "host-cert", "allowed"}
+	for _, name := range removed {
+		fs.Func(name, "", func(string) error {
+			return errors.New("removed: join with --join instead (see deploy/macos/README.md)")
+		})
+	}
 	// For tests: write every file but never call launchctl or wait.
 	noLaunchd := fs.Bool("no-launchd", false, "")
-	hideFlag(fs, "no-launchd", installWhen, stderr)
+	hideFlags(fs, installWhen, stderr, append(removed, "no-launchd")...)
 	if code, ok := parseFlags(fs, args); !ok {
 		if code == 2 {
-			// 2 means the runner awaits its identity; a bad flag is a failure.
+			// 2 means the runner awaits a join; a bad flag is a failure.
 			return 1
 		}
 		return code
@@ -120,6 +145,21 @@ func runInstall(args []string, stdout, stderr io.Writer) int {
 	fail := func(err error) int {
 		fmt.Fprintf(stderr, "allmyram install: %v\n", err)
 		return 1
+	}
+
+	// The invite comes before anything else, so a bad paste fails before
+	// anything changes. It is read, never taken as an argument, so ps and
+	// shell history cannot show it.
+	var inv *join.Invite
+	if in.join {
+		if stdinIsTerminal() {
+			fmt.Fprint(stderr, "Invite: ")
+		}
+		v, err := readInvite(stdin)
+		if err != nil {
+			return fail(fmt.Errorf("%v; run allmyram invite on the laptop and paste the invite it prints", err))
+		}
+		inv = &v
 	}
 
 	home, err := os.UserHomeDir()
@@ -133,7 +173,8 @@ func runInstall(args []string, stdout, stderr io.Writer) int {
 	}
 	agent := launchAgentService{domain: fmt.Sprintf("gui/%d", os.Getuid())}
 	if !*noLaunchd {
-		// Nothing below may rewrite the runner's binary or config while it runs.
+		// Nothing below may rewrite the runner's binary, config or trust
+		// while it runs.
 		if err := agent.stop(stdout); err != nil {
 			return fail(err)
 		}
@@ -141,10 +182,44 @@ func runInstall(args []string, stdout, stderr io.Writer) int {
 	if err := applyInstall(l, plan, stdout); err != nil {
 		return fail(err)
 	}
-	if !plan.configured {
-		if err := printNextSteps(l, stdout); err != nil {
+	switch {
+	case inv != nil:
+		// The host certificate is the first thing a join saves. A runner
+		// joined before, whose certificate a failed join left alone, starts
+		// again with its previous trust.
+		wasJoined := l.joined()
+		certBefore, err := readIfExists(l.hostCert())
+		if err != nil {
 			return fail(err)
 		}
+		if err := joinInstall(l, plan, *inv, stdout, stderr); err != nil {
+			msg := "the runner was not configured and is not running"
+			if wasJoined {
+				certNow, rerr := readIfExists(l.hostCert())
+				if rerr == nil && bytes.Equal(certNow, certBefore) {
+					msg = "nothing changed, so the runner was started again with its previous trust"
+					if !*noLaunchd {
+						if serr := agent.start(l.plist()); serr != nil {
+							msg = fmt.Sprintf("nothing changed, but starting the runner again failed (%v)", serr)
+						}
+					}
+				} else {
+					msg = "the join already replaced the host certificate, so the runner stays stopped"
+				}
+			}
+			return fail(fmt.Errorf("the join failed: %w; %s. Run allmyram invite on the laptop for a new invite and rerun with --join", err, msg))
+		}
+	case plan.peer != "":
+		if _, err := setTailnetPeer(l.state, plan.peer); err != nil {
+			return fail(err)
+		}
+	}
+	configured, err := finishInstall(l, plan)
+	if err != nil {
+		return fail(err)
+	}
+	if !configured {
+		printNextSteps(stdout)
 		return 2
 	}
 	if *noLaunchd {
@@ -163,21 +238,20 @@ func runInstall(args []string, stdout, stderr io.Writer) int {
 	v := waitForVerdict(l.log(), logStart, agent.loaded, verdictLimit, time.Second)
 	time.Sleep(2 * time.Second) // the per-check lines follow the summary line
 	printLogHighlights(l.log(), logStart, stdout)
-	fmt.Fprintf(stdout, "\negress self-check: %v\n\n", v)
-	fmt.Fprintf(stdout, "The runner's tailcat address (a secret; give it to the client once):\n  cat %q\nIts log: %s\n", l.file("tailcat-key.json.addr"), l.log())
+	fmt.Fprintf(stdout, "\negress self-check: %v\n\nIts log: %s\n", v, l.log())
 	if v != verdictPassed {
 		return 1
 	}
 	return 0
 }
 
-// hideFlag makes fs's -h text leave out the flag name.
-func hideFlag(fs *flag.FlagSet, name, when string, stderr io.Writer) {
+// hideFlags makes fs's -h text leave out the flags named.
+func hideFlags(fs *flag.FlagSet, when string, stderr io.Writer, names ...string) {
 	fs.Usage = func() {
 		shown := flag.NewFlagSet(fs.Name(), flag.ContinueOnError)
 		shown.SetOutput(stderr)
 		fs.VisitAll(func(f *flag.Flag) {
-			if f.Name != name {
+			if !slices.Contains(names, f.Name) {
 				shown.Var(f.Value, f.Name, f.Usage)
 				shown.Lookup(f.Name).DefValue = f.DefValue
 			}
@@ -225,29 +299,17 @@ func planInstall(l installLayout, in installInputs) (installPlan, error) {
 		}
 		p.name = strings.ToLower(strings.SplitN(host, ".", 2)[0])
 	}
-	if !runnerNameRE.MatchString(p.name) {
+	if !join.ValidRunnerName(p.name) {
 		return p, fmt.Errorf("runner name %q must be a DNS label (lowercase letters, digits, hyphens); pass --name", p.name)
 	}
 
-	p.allowed = in.allowed
-	if len(p.allowed) == 0 {
-		stored, err := readStored(l.file("allowed-clients"))
-		if err != nil {
-			return p, err
-		}
-		p.allowed = strings.Fields(stored)
-	}
-	if _, err := parseNodeKeys(p.allowed); err != nil {
-		return p, err
-	}
-
-	if p.peer, err = inputOrStored(in.peer, l.file("tailnet-peer")); err != nil {
-		return p, err
-	}
+	p.peer = in.peer
 	if p.peer != "" {
-		// The runner parses it when it starts; this catches a typo now.
 		if _, err := netip.ParseAddr(p.peer); err != nil {
 			return p, fmt.Errorf("--tailnet-peer %s is not an IP address", p.peer)
+		}
+		if !in.join && !exists(l.trust()) {
+			return p, errors.New("--tailnet-peer changes the trust settings of a joined runner; this one has not joined: add --join")
 		}
 	}
 
@@ -266,119 +328,48 @@ func planInstall(l installLayout, in installInputs) (installPlan, error) {
 		return p, err
 	}
 
-	caKey, err := p.readCA(l, in.caPub)
-	if err != nil {
+	if err := p.readHostKey(l, in.hostKey); err != nil {
 		return p, err
 	}
-	hostPub, err := p.readHostKey(l, in.hostKey)
-	if err != nil {
-		return p, err
-	}
-	cert, err := p.readHostCert(l, in.hostCert)
-	if err != nil {
-		return p, err
-	}
-	if cert != nil {
-		if hostPub == nil {
-			return p, errors.New("--host-cert: there is no host key yet for it to certify; run install without it to make one, and sign that")
-		}
-		if !bytes.Equal(cert.Key.Marshal(), hostPub.Marshal()) {
-			return p, errors.New("the host certificate does not certify this runner's host key; sign the key install printed")
-		}
-		if caKey != nil && !bytes.Equal(cert.SignatureKey.Marshal(), caKey.Marshal()) {
-			return p, errors.New("the host certificate was not signed by the CA in --ca-pub")
-		}
-	}
-	p.configured = caKey != nil && cert != nil && p.peer != "" && len(p.allowed) > 0
 	return p, nil
 }
 
-// readCA reads the CA's public key from caPub, or from the stored copy; it
-// returns nil when there is neither.
-func (p *installPlan) readCA(l installLayout, caPub string) (ssh.PublicKey, error) {
-	path, text := caPub, []byte(nil)
-	var err error
-	if caPub != "" {
-		if text, err = os.ReadFile(caPub); err != nil {
-			return nil, fmt.Errorf("--ca-pub: %w", err)
-		}
-		p.caPub = text
-	} else {
-		path = l.file("ca.pub")
-		if text, err = readIfExists(path); err != nil || text == nil {
-			return nil, err
-		}
-	}
-	key, _, _, _, err := ssh.ParseAuthorizedKey(text)
-	if err != nil {
-		return nil, fmt.Errorf("--ca-pub %s is not an SSH public key: %w", path, err)
-	}
-	return key, nil
-}
-
-// readHostKey reads the host key the runner will hold and returns its public
-// half: the one in hostKey, or the stored one, or nil when one is yet to be
-// generated.
-func (p *installPlan) readHostKey(l installLayout, hostKey string) (ssh.PublicKey, error) {
-	stored, err := readIfExists(l.hostKey())
-	if err != nil {
-		return nil, err
-	}
-	var storedPub ssh.PublicKey
-	if stored != nil {
-		// An unreadable stored key is replaced (with --host-key) or
-		// reported by the runner; either way no certificate matches it.
-		if signer, err := ssh.ParsePrivateKey(stored); err == nil {
-			storedPub = signer.PublicKey()
-		}
-	}
+// readHostKey reads the host key given in hostKey, if any, and whether it
+// replaces the stored one.
+func (p *installPlan) readHostKey(l installLayout, hostKey string) error {
 	if hostKey == "" {
-		return storedPub, nil
+		return nil
 	}
+	var err error
 	if p.hostKey, err = os.ReadFile(hostKey); err != nil {
-		return nil, fmt.Errorf("--host-key: %w", err)
+		return fmt.Errorf("--host-key: %w", err)
 	}
 	if p.hostKeyPub, err = os.ReadFile(hostKey + ".pub"); err != nil {
-		return nil, fmt.Errorf("--host-key %s needs its public half beside it: %w", hostKey, err)
+		return fmt.Errorf("--host-key %s needs its public half beside it: %w", hostKey, err)
 	}
 	signer, err := ssh.ParsePrivateKey(p.hostKey)
 	if err != nil {
-		return nil, fmt.Errorf("--host-key %s: it must be an unencrypted OpenSSH private key: %w", hostKey, err)
+		return fmt.Errorf("--host-key %s: it must be an unencrypted OpenSSH private key: %w", hostKey, err)
 	}
 	pub, _, _, _, err := ssh.ParseAuthorizedKey(p.hostKeyPub)
 	if err != nil || !bytes.Equal(pub.Marshal(), signer.PublicKey().Marshal()) {
-		return nil, fmt.Errorf("--host-key %s: %s.pub is not its public half (the certificate must be signed for the key the runner holds)", hostKey, hostKey)
+		return fmt.Errorf("--host-key %s: %s.pub is not its public half (the certificate must be signed for the key the runner holds)", hostKey, hostKey)
 	}
-	// A certificate names one key. The same key with a new comment keeps it.
-	p.dropCert = storedPub == nil || !bytes.Equal(storedPub.Marshal(), pub.Marshal())
-	return pub, nil
-}
-
-// readHostCert reads the host certificate the runner will hold: the one in
-// hostCert, or the stored one unless the host key changes. It returns nil
-// when there is none.
-func (p *installPlan) readHostCert(l installLayout, hostCert string) (*ssh.Certificate, error) {
-	path, text := hostCert, []byte(nil)
-	var err error
-	if hostCert != "" {
-		if text, err = os.ReadFile(hostCert); err != nil {
-			return nil, fmt.Errorf("--host-cert: %w", err)
-		}
-		p.hostCert = text
-		p.dropCert = false
-	} else {
-		if p.dropCert {
-			return nil, nil
-		}
-		path = l.hostCert()
-		if text, err = readIfExists(path); err != nil || text == nil {
-			return nil, err
+	// A certificate names one key. The same key with a new comment keeps it;
+	// a stored key that can't be read matches no certificate.
+	p.dropCert = true
+	if stored, err := readIfExists(l.hostKey()); err != nil {
+		return err
+	} else if stored != nil {
+		if old, err := ssh.ParsePrivateKey(stored); err == nil {
+			p.dropCert = !bytes.Equal(old.PublicKey().Marshal(), pub.Marshal())
 		}
 	}
-	return parseHostCert(text, path, p.name)
+	return nil
 }
 
-// applyInstall makes the changes p plans.
+// applyInstall makes the changes p plans, short of the join and the runner's
+// config.
 func applyInstall(l installLayout, p installPlan, stdout io.Writer) error {
 	for _, dir := range []string{l.state, filepath.Dir(l.binary()), l.file("repos")} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -406,23 +397,8 @@ func applyInstall(l installLayout, p installPlan, stdout io.Writer) error {
 	if err := write("runner-name", []byte(p.name+"\n"), 0o600); err != nil {
 		return err
 	}
-	if len(p.allowed) > 0 {
-		if err := write("allowed-clients", []byte(strings.Join(p.allowed, "\n")+"\n"), 0o600); err != nil {
-			return err
-		}
-	}
-	if p.peer != "" {
-		if err := write("tailnet-peer", []byte(p.peer+"\n"), 0o600); err != nil {
-			return err
-		}
-	}
 	if p.registries != nil {
 		if err := write("registries", p.registries, 0o644); err != nil {
-			return err
-		}
-	}
-	if p.caPub != nil {
-		if err := write("ca.pub", p.caPub, 0o644); err != nil {
 			return err
 		}
 	}
@@ -431,7 +407,7 @@ func applyInstall(l installLayout, p installPlan, stdout io.Writer) error {
 	case p.hostKey != nil:
 		if p.dropCert {
 			if err := os.Remove(l.hostCert()); err == nil {
-				fmt.Fprintln(stdout, "the host key changed: removed the old host certificate; sign the new key")
+				fmt.Fprintln(stdout, "the host key changed: removed the old host certificate; the runner must join again (--join)")
 			} else if !errors.Is(err, fs.ErrNotExist) {
 				return err
 			}
@@ -451,29 +427,64 @@ func applyInstall(l installLayout, p installPlan, stdout io.Writer) error {
 			return err
 		}
 	}
-	if p.hostCert != nil {
-		if err := writeFileAtomic(l.hostCert(), p.hostCert, 0o644); err != nil {
+	return nil
+}
+
+// joinInstall joins the runner by invite, as `allmyram join` and `allmyram
+// install-step write-trust` do for install.sh on Linux: it saves the host
+// certificate and revocations in the state directory, then checks the trust
+// bundle against the invite and writes trust.json, with p.peer in place of
+// the laptop's address when set.
+func joinInstall(l installLayout, p installPlan, inv join.Invite, stdout, stderr io.Writer) error {
+	hostKey, err := loadHostKey(l.hostKey())
+	if err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	fmt.Fprintln(stdout, "== join")
+	bundle, err := installJoin(ctx, inv, p.name, hostKey, l.state, l.trust(), nil, stderr)
+	if err != nil {
+		return err
+	}
+	tf, err := join.VerifyBundle(inv, bundle, p.name, hostKey.PublicKey())
+	if err != nil {
+		return fmt.Errorf("the trust bundle was refused (trust.json is unchanged): %w", err)
+	}
+	if p.peer != "" {
+		tf.EgressCheckTailnetPeer = p.peer
+	}
+	if _, err := writeTrustFile(l.state, tf); err != nil {
+		return err
+	}
+	for _, name := range preJoinFiles {
+		if err := os.Remove(l.file(name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
 	}
+	fmt.Fprintln(stdout, "joined")
+	return nil
+}
 
-	if !p.configured {
-		// A runner configured on an earlier run and now missing an input (its
-		// certificate was dropped) must not start again with the old config.
+// finishInstall writes the runner's config and the agent's plist once the
+// runner has joined, and reports whether it has. A runner that has not, such
+// as one whose host key changed, loses its plist: it must not start again
+// with an old config.
+func finishInstall(l installLayout, p installPlan) (bool, error) {
+	if !l.joined() {
 		if err := os.Remove(l.plist()); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return err
+			return false, err
 		}
-		return nil
+		return false, nil
 	}
 	err := runner.WriteConfig(l.config(), runner.Config{
 		Backend: runner.BackendLima, Name: p.name, StateDir: l.state, RepoDir: l.file("repos"),
-		Limactl: p.limactl, EgressCheckTailnetPeer: p.peer, Allowed: p.allowed,
-		CAPublicKey: l.file("ca.pub"), HostKey: l.hostKey(), HostCert: l.hostCert(),
+		Limactl: p.limactl, TrustFile: l.trust(), HostKey: l.hostKey(),
 	})
 	if err != nil {
-		return fmt.Errorf("write the runner's config: %w", err)
+		return false, fmt.Errorf("write the runner's config: %w", err)
 	}
-	return writeLaunchAgent(l)
+	return true, writeLaunchAgent(l)
 }
 
 // copySelf installs the running binary at dest, atomically, so a runner
@@ -513,29 +524,14 @@ func writeLaunchAgent(l installLayout) error {
 	return os.Rename(tmp, l.plist())
 }
 
-// printNextSteps tells the owner how to give the runner its identity.
-func printNextSteps(l installLayout, stdout io.Writer) error {
-	pub, err := os.ReadFile(l.hostKey() + ".pub")
-	if err != nil {
-		return err
-	}
-	name := runnerNameFrom(l)
-	fmt.Fprintf(stdout, `
-The runner is not configured yet. Its host public key, to sign on the owner's laptop:
-
-%s
-Save that line as %[2]s-host.pub on the laptop, then there:
-  allmyram ca sign-host --ca <CA dir> --key %[2]s-host.pub --name %[2]s
-Copy %[2]s-host-cert.pub and the CA's ca.pub here and rerun:
-  allmyram install --ca-pub ca.pub --host-cert %[2]s-host-cert.pub --allowed <allmyram client-key output> --tailnet-peer <laptop tailnet IP>
-`, pub, name)
-	return nil
-}
-
-// runnerNameFrom is the runner name install stored.
-func runnerNameFrom(l installLayout) string {
-	name, _ := readStored(l.file("runner-name"))
-	return name
+// printNextSteps tells the owner how to join the runner.
+func printNextSteps(stdout io.Writer) {
+	fmt.Fprint(stdout, `
+The runner has not joined the owner's hoard yet. On the laptop run:
+  allmyram invite
+then here, pasting the invite when asked:
+  allmyram install --join
+`)
 }
 
 // inputOrStored is the flag's value if given, else the value stored at path

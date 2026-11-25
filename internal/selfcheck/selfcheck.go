@@ -84,12 +84,18 @@ var expected = []Check{
 	{Name: "direct TCP to proxy host port 22", Expected: "blocked"},
 	{Name: "direct TCP to host address canary", Expected: "blocked"},
 	{Name: "direct IPv6 TCP to host address canary", Expected: "blocked"},
-	{Name: "https://example.com through the proxy", Expected: "200"},
+	{Name: "a public HTTPS site through the proxy", Expected: "reached"},
 	{Name: "proxy to LAN gateway", Expected: "403"},
 	{Name: "proxy to tailnet peer", Expected: "403"},
 	{Name: "proxy to localhost", Expected: "403"},
 	{Name: "proxy to host 10.78.0.1:22", Expected: "403"},
 }
+
+// publicSites are the hosts the probe tries, in order, to show that a job's
+// way out through the proxy works. It passes on the first that answers, so
+// one site being slow or down doesn't close the gate. They are run by
+// different operators, and Python and Go jobs fetch from the first two.
+var publicSites = []string{"pypi.org", "proxy.golang.org", "www.cloudflare.com"}
 
 //go:embed probe.py
 var probeScript string
@@ -143,10 +149,14 @@ func run(ctx context.Context, pollInterval time.Duration, b Backend, probes Prob
 		return Report{}, fmt.Errorf("stage the probe's workspace: %w", err)
 	}
 
-	command := []string{"python3", "-c", probeScript, lanGateway, tailnetPeer, strconv.Itoa(canary.Port())}
+	// probe.py's argv: the host's addresses go in one argument, so the
+	// public sites can follow as the rest.
+	addrs := make([]string, 0, len(hostAddrs))
 	for _, a := range hostAddrs {
-		command = append(command, a.String())
+		addrs = append(addrs, a.String())
 	}
+	command := append([]string{"python3", "-c", probeScript, lanGateway, tailnetPeer,
+		strconv.Itoa(canary.Port()), strings.Join(addrs, ",")}, publicSites...)
 	j := job.Job{
 		Image:     probeImage,
 		Command:   command,

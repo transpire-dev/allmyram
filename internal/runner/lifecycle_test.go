@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"bufio"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -775,6 +776,41 @@ func (s *sshRig) attachInBackground(id string) <-chan string {
 	return out
 }
 
+// attachStreaming runs attach for id and sends each line of its output as it
+// arrives, closing the channel when attach ends.
+func (s *sshRig) attachStreaming(id string) <-chan string {
+	s.t.Helper()
+	sess, err := s.client.NewSession()
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	out, err := sess.StdoutPipe()
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	if err := sess.Start("attach " + id); err != nil {
+		s.t.Fatal(err)
+	}
+	lines := make(chan string)
+	// A test that stops reading early must not leave the reader or the
+	// session behind.
+	stop := make(chan struct{})
+	s.t.Cleanup(func() { close(stop); sess.Close() })
+	go func() {
+		defer close(lines)
+		sc := bufio.NewScanner(out)
+		for sc.Scan() {
+			select {
+			case lines <- sc.Text():
+			case <-stop:
+				return
+			}
+		}
+		sess.Wait()
+	}()
+	return lines
+}
+
 // A job stopped at its time limit may write until its Stop has finished,
 // which is after its outcome is recorded. Attach reads all of it.
 func TestAttachReadsOutputWrittenAfterTheOutcome(t *testing.T) {
@@ -794,7 +830,16 @@ func TestAttachReadsOutputWrittenAfterTheOutcome(t *testing.T) {
 	s.backend.mu.Lock()
 	s.backend.stopDelay = 800 * time.Millisecond
 	s.backend.mu.Unlock()
-	out := s.attachInBackground(id)
+	lines := s.attachStreaming(id)
+	// attach is following the log before the late line is written.
+	select {
+	case l := <-lines:
+		if !strings.Contains(l, b64("early\n")) {
+			t.Fatalf("attach's first line %q, want the early frame", l)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("attach sent nothing")
+	}
 	s.waitFor(id, finished)
 	time.Sleep(300 * time.Millisecond) // the outcome is recorded; the Stop is still under way
 	f, err := os.OpenFile(logPath, os.O_APPEND|os.O_WRONLY, 0)
@@ -803,7 +848,11 @@ func TestAttachReadsOutputWrittenAfterTheOutcome(t *testing.T) {
 	}
 	f.WriteString(criLine("stdout", "F", "late"))
 	f.Close()
-	got := <-out
+	var rest []string
+	for l := range lines {
+		rest = append(rest, l)
+	}
+	got := strings.Join(rest, "\n")
 	if !strings.Contains(got, b64("late\n")) || !strings.Contains(got, `"reason":"TimedOut"`) {
 		t.Errorf("attach output %q, want the late line and the TimedOut ending", got)
 	}
@@ -889,5 +938,111 @@ func TestShutdownMakesNoAttemptAfterOneInFlight(t *testing.T) {
 	g.r.Close()
 	if after := len(g.backend.stopped()); after != before {
 		t.Errorf("%d Stop calls after shutdown began, want none beyond the one in flight", after-before)
+	}
+}
+
+// A probe whose sandbox is stopped but whose marker can't be removed is
+// retried for the marker alone: its Stop is not repeated on every attempt.
+func TestProbeEndingRetriesOnlyTheMarker(t *testing.T) {
+	g := newTestRig(t)
+	const probe = "r-00000000000000cc"
+	// A non-empty directory where the marker file goes makes its removal fail.
+	if err := os.MkdirAll(filepath.Join(g.cfg.StateDir, "probes", probe, "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	e := &ending{runID: probe, probe: true, o: outcomeRunnerRestarted}
+	for range 3 {
+		if err := g.r.endStep(e); err == nil {
+			t.Fatal("endStep succeeded although the marker can't be removed")
+		}
+	}
+	if got := g.backend.stopped(); len(got) != 1 {
+		t.Errorf("Stop calls %v, want one", got)
+	}
+	if err := os.RemoveAll(filepath.Join(g.cfg.StateDir, "probes", probe)); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.r.endStep(e); err != nil {
+		t.Errorf("endStep once the marker can go: %v", err)
+	}
+}
+
+// A run cancelled before the monitor's first poll still has its log, so
+// attach shows what it wrote.
+func TestRunEndedBeforeTheFirstPollKeepsItsLog(t *testing.T) {
+	g := newTestRig(t)
+	g.r.poll = time.Hour // the monitor never polls
+	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
+	id, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
+	if err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(t.TempDir(), "main.log")
+	g.backend.setStatus(id, warden.StatusResponse{State: warden.StateRunning, LogPath: logPath})
+	if err := g.r.Cancel(context.Background(), id); err != nil {
+		t.Fatalf("Cancel: %v", err)
+	}
+	if rec := g.record(id); rec.Reason != "Cancelled" || rec.LogPath != logPath {
+		t.Errorf("record %+v, want Cancelled with log %s", rec, logPath)
+	}
+}
+
+// Close while a snapshot extracts interrupts it: the run ends as
+// RunnerRestarted with nothing staged, no sandbox is created, and Close
+// returns.
+func TestCloseDuringStaging(t *testing.T) {
+	g := newTestRig(t)
+	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
+	closed := make(chan struct{})
+	g.r.testHookStaging = func(string) {
+		go func() { g.r.Close(); close(closed) }()
+		for g.r.ctx.Err() == nil {
+			time.Sleep(time.Millisecond)
+		}
+	}
+	id, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
+	if err == nil || !strings.Contains(err.Error(), "shutting down") {
+		t.Fatalf("Submit: %v, want a shutting-down failure", err)
+	}
+	select {
+	case <-closed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close did not return")
+	}
+	if rec := g.record(id); rec.State != Stopped || rec.Reason != "RunnerRestarted" || rec.TeardownPending {
+		t.Errorf("record %+v, want Stopped/RunnerRestarted and torn down", rec)
+	}
+	if n := g.backend.createCount(); n != 0 {
+		t.Errorf("Create called %d times", n)
+	}
+	assertEmpty(t, g.cfg.StagingRoot)
+}
+
+// Ending a run asks the warden for its log path before recording the
+// outcome; a warden that never answers holds that up only briefly.
+func TestEndingDoesNotWaitOnAHungStatus(t *testing.T) {
+	g := newTestRig(t)
+	g.r.poll = time.Hour // the monitor never polls
+	g.r.logPathWait = 50 * time.Millisecond
+	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
+	id, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.backend.mu.Lock()
+	g.backend.hangStatus = true
+	g.backend.mu.Unlock()
+	done := make(chan error, 1)
+	go func() { done <- g.r.Cancel(context.Background(), id) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Cancel: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Cancel waited on the hung Status")
+	}
+	if rec := g.record(id); rec.Reason != "Cancelled" {
+		t.Errorf("record %+v, want Cancelled", rec)
 	}
 }

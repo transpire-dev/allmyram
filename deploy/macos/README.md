@@ -26,8 +26,10 @@ sees one directory of the Mac's, the share. The Linux side of this is in
 |---|---|
 | `~/Library/Application Support/allmyram/bin/allmyram` | the runner: a copy of the binary you ran `install` from |
 | `.../allmyram/runner.json` | runner config, mode 0600 |
-| `.../allmyram/runner-host-key`, `.pub`, `-cert.pub`, `ca.pub` | the runner's SSH identity and the owner's CA key |
-| `.../allmyram/{runner-name,tailnet-peer,allowed-clients,limactl,registries}` | the flags you gave, kept so a rerun can omit them |
+| `.../allmyram/runner-host-key`, `.pub` | the runner's SSH host key |
+| `.../allmyram/host-cert.pub`, `revocations` | what the join saves: the host certificate and the revocations, both signed by the owner key |
+| `.../allmyram/trust.json` | what the join saves: the owner key, the allowed client node keys and the egress check's tailnet peer, mode 0640 |
+| `.../allmyram/{runner-name,limactl,registries}` | the flags you gave, kept so a rerun can omit them |
 | `.../allmyram/repos/` | pushed repos |
 | `~/Library/LaunchAgents/name.allmyram.runner.plist` | the agent: `KeepAlive`, and `ExitTimeOut` 150 s so the runner can stop its jobs and the VM (up to 2 minutes) on the way down |
 | `~/Library/Logs/allmyram/runner.log` | the runner's stdout and stderr |
@@ -40,59 +42,67 @@ its tailcat identity, the VM (its own `LIMA_HOME` in `lima/`), the share
 
 You need Lima 2.0 or later (`brew install lima`) and the darwin/arm64
 `allmyram` binary. From a checkout, `just build-darwin` builds it into
-`dist/darwin-arm64/allmyram`. The laptop's CA, client key and
-`allmyram client-key` are as for a Linux runner (see its README). If this Mac
-is also the laptop, they are already there.
+`dist/darwin-arm64/allmyram`. A Mac runner joins the owner's hoard by
+invite, as a Linux runner does: the laptop is set up once with
+`allmyram init` (see the Linux README's owner steps). If this Mac is also
+the laptop, it already is.
 
-First run (installs everything but the agent, prints the runner's SSH host
-public key and the next command, and exits 2):
-
-```sh
-./allmyram install --limactl /opt/homebrew/bin/limactl --name macbook
-```
-
-Save the printed key line as `macbook-host.pub` on the laptop and sign it
-there:
+To add the runner, on the laptop:
 
 ```sh
-allmyram ca sign-host --ca ~/.config/allmyram-ca --key macbook-host.pub --name macbook
+allmyram invite
 ```
 
-Bring `macbook-host-cert.pub` and the CA's `ca.pub` back and run it again
-with the rest of the identity (`--allowed` once per client, `--tailnet-peer`
-a tailnet machine that is up, optionally `--registries FILE`, as for Linux):
+It prints an invite, a secret good for 15 minutes and one connection, and
+waits. On the Mac, run the install with `--join` and paste the invite when it
+asks (it reads the invite from the terminal, or one line of stdin, never from
+an argument, so `ps` and shell history never hold it):
 
 ```sh
-./allmyram install --ca-pub ca.pub --host-cert macbook-host-cert.pub \
-  --allowed <allmyram client-key output> \
-  --tailnet-peer <tailnet IP of a machine that is up>
+./allmyram install --limactl /opt/homebrew/bin/limactl --name macbook --join
 ```
 
-It checks every input before it changes anything (a host certificate must
-name this runner, certify its host key and be signed by `--ca-pub`), then
-loads the agent. The runner creates and starts its VM at once and checks its
-egress; `install` waits up to 5 minutes for the verdict and prints the check
-lines. A first `passed=false` report is not final: the runner recreates the VM
-and checks again. The verdict is `egress self-check passed=true` or
-`start-up egress self-check failed`. Exit status: 0 when it passed; 1 on the
-failure line, a stopped agent, no verdict in 5 minutes or any other failure;
-2 when the runner still awaits its identity inputs. It ends with where the
-runner's tailcat address is, which goes into the client's `client.json` as on
-Linux:
-
-```sh
-cat ~/Library/Application\ Support/allmyram/tailcat-key.json.addr
-```
+It checks the invite's form and every other input before it changes
+anything. It then installs everything, and the join prints a fingerprint.
+Check that the laptop shows the same fingerprint and the right runner name,
+then approve on the laptop. The laptop signs the runner's host certificate
+and records the runner in `client.json`; the Mac saves its trust settings
+and loads the agent. The runner creates and starts its VM at once and
+checks its egress; `install` waits up to 5 minutes for the verdict and
+prints the check lines. A first `passed=false` report is not final: the
+runner recreates the VM and checks again. The verdict is `egress self-check
+passed=true` or `start-up egress self-check failed`. Exit status: 0 when it
+passed; 1 on the failure line, a failed join, a stopped agent, no verdict in
+5 minutes or any other failure; 2 when it ran without `--join` and the
+runner has not joined.
 
 The agent needs your logged-in graphical session: `launchctl bootstrap gui/<uid>`
 fails over plain ssh.
 
+`--join` is never remembered: pass it for every join and every rejoin (to
+move the runner to a new owner key, say). A failed rejoin that changed
+nothing starts the runner again with its previous trust. A Mac installed
+before joins existed keeps its old `runner.json`, which the runner refuses,
+and no agent, until it joins; the join removes the old `ca.pub`,
+`runner-host-key-cert.pub`, `allowed-clients` and `tailnet-peer`. `install`
+no longer takes `--ca-pub`, `--host-cert` or `--allowed`.
+
+`--tailnet-peer ADDR` overrides the machine the egress self-check proves jobs
+cannot reach; without it the laptop's own tailnet IP is used. It is written
+into `trust.json`: with `--join` for the new one, and without it into the
+existing one. `--registries FILE` sets the owner's registry allowlist, as
+for Linux; to go back to the warden's default registries, delete
+`registries` from the state directory and rerun.
+
 `--host-key FILE` installs a host key you made (with `FILE.pub` beside it)
 instead of the one `install` generates. A different key drops the stored
-certificate unless `--host-cert` comes with it. To renew the certificate,
-sign the same `runner-host-key.pub` again and rerun with `--host-cert`. To go
-back to the warden's default registries, delete `registries` from the state
-directory and rerun.
+host certificate and the agent: rerun with `--join` to join again. The host
+certificate renews itself as on Linux (`allmyram renew macbook` on the
+laptop after a long absence).
+
+On a Mac the runner runs as you, so `trust.json` belongs to you, as the rest
+of the state directory does. On Linux it is root's, out of the runner's
+reach; a Mac has no other user to keep it from.
 
 ## Upgrading
 

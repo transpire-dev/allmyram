@@ -42,7 +42,7 @@ func TestPodRunID(t *testing.T) {
 
 func TestProxyRefusesWildcard(t *testing.T) {
 	var stdout, stderr bytes.Buffer
-	code := run([]string{"proxy", "--listen", "0.0.0.0:3128", "--pods", t.TempDir()}, &stdout, &stderr)
+	code := run([]string{"proxy", "--listen", "0.0.0.0:3128", "--pods", t.TempDir()}, strings.NewReader(""), &stdout, &stderr)
 	if code != 2 {
 		t.Fatalf("exit %d, want 2; stderr: %s", code, stderr.String())
 	}
@@ -53,7 +53,7 @@ func TestProxyRefusesWildcard(t *testing.T) {
 
 func TestProxyRequiresPodsDir(t *testing.T) {
 	var stdout, stderr bytes.Buffer
-	if code := run([]string{"proxy", "--listen", "10.78.0.1:3128"}, &stdout, &stderr); code != 2 {
+	if code := run([]string{"proxy", "--listen", "10.78.0.1:3128"}, strings.NewReader(""), &stdout, &stderr); code != 2 {
 		t.Fatalf("exit %d, want 2; stderr: %s", code, stderr.String())
 	}
 	if !strings.Contains(stderr.String(), "--pods is required") {

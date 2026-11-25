@@ -2,11 +2,14 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"errors"
+	"io"
 	"io/fs"
 	"log"
 	"log/slog"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,10 +17,14 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/crypto/ssh"
 	"tailscale.com/types/key"
 
+	"allmyram/internal/join"
 	"allmyram/internal/runner"
 	"allmyram/internal/selfcheck"
+	"allmyram/internal/trust"
+	"allmyram/internal/trust/trusttest"
 )
 
 // installEnv is a scratch HOME for `allmyram install --no-launchd`, with a
@@ -52,10 +59,17 @@ func (e installEnv) plist() string {
 	return filepath.Join(e.home, "Library", "LaunchAgents", "name.allmyram.runner.plist")
 }
 
-// install runs `allmyram install --no-launchd args...`.
+// install runs `allmyram install --no-launchd args...` with nothing on stdin.
 func (e installEnv) install(t *testing.T, args ...string) (int, string, string) {
 	t.Helper()
 	return runCmd(t, append([]string{"install", "--no-launchd"}, args...)...)
+}
+
+// join runs `allmyram install --no-launchd --join args...` with the invite
+// on stdin.
+func (e installEnv) join(t *testing.T, inv join.Invite, args ...string) (int, string, string) {
+	t.Helper()
+	return runCmdIn(t, inv.String()+"\n", append([]string{"install", "--no-launchd", "--join"}, args...)...)
 }
 
 func readFile(t *testing.T, path string) string {
@@ -67,53 +81,68 @@ func readFile(t *testing.T, path string) string {
 	return string(b)
 }
 
-func exists(path string) bool {
-	_, err := os.Stat(path)
-	return err == nil
+// hoard is the owner's side of a join: the laptop's invite, signing key and
+// owner key.
+type hoard struct {
+	inv   join.Invite
+	priv  ed25519.PrivateKey
+	owner ssh.Signer
 }
 
-func newNodeKey(t *testing.T) string {
+func newHoard(t *testing.T) hoard {
 	t.Helper()
-	b, err := key.NewNode().Public().MarshalText()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(b)
+	inv, priv := newInvite(t)
+	return hoard{inv: inv, priv: priv, owner: trusttest.Ed25519Signer(t)}
 }
 
-// identity is what the owner brings back from the laptop: the CA's public
-// key and the runner's host certificate.
-type identity struct{ caDir, caPub, cert string }
-
-// signHostKey makes a CA and signs a copy of pubPath for name, as the owner
-// does on the laptop with `allmyram ca`.
-func signHostKey(t *testing.T, pubPath, name string) identity {
+// joinOverPipe makes install join through a pipe to h's laptop, which
+// approves, in place of tailcat, for the rest of the test. Everything else
+// is the join install.sh's `allmyram join` runs.
+func joinOverPipe(t *testing.T, h hoard) {
 	t.Helper()
-	dir := t.TempDir()
-	caDir := filepath.Join(dir, "ca")
-	mustRun(t, "ca", "init", "--dir", caDir)
-	copyPub := filepath.Join(dir, name+"-host.pub")
-	if err := os.WriteFile(copyPub, []byte(readFile(t, pubPath)), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	mustRun(t, "ca", "sign-host", "--ca", caDir, "--key", copyPub, "--name", name)
-	return identity{caDir: caDir, caPub: filepath.Join(caDir, "ca.pub"), cert: filepath.Join(dir, name+"-host-cert.pub")}
+	setInstallJoin(t, func(ctx context.Context, inv join.Invite, name string, hostKey ssh.Signer, stateDir, trustFile string, _, stderr io.Writer) ([]byte, error) {
+		prevOwner, prevRevs, err := previousTrust(trustFile, stateDir, stderr)
+		if err != nil {
+			return nil, err
+		}
+		laptop := &laptopSide{inv: h.inv, priv: h.priv, owner: h.owner, revs: trust.NewRevocations(h.owner.PublicKey())}
+		laptopConn, runnerConn := net.Pipe()
+		runnerNode := key.NewNode().Public()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			defer laptopConn.Close()
+			laptop.run(t, ctx, laptopConn, runnerNode)
+		}()
+		bundle, err := joinOver(ctx, runnerConn, inv, join.RunnerParams{
+			Name: name, HostKey: hostKey, Address: testAddr(t), NodeKey: runnerNode,
+			Owner: prevOwner, Revocations: prevRevs,
+		}, stateDir, stderr)
+		runnerConn.Close()
+		<-done
+		if err == nil && laptop.err != nil {
+			err = laptop.err
+		}
+		return bundle, err
+	})
 }
 
-// installConfigured installs a runner named mac with every identity input,
-// and returns the client node key it allows.
-func installConfigured(t *testing.T, e installEnv, extra ...string) string {
+// setInstallJoin replaces the install's join with f for the rest of the test.
+func setInstallJoin(t *testing.T, f func(context.Context, join.Invite, string, ssh.Signer, string, string, io.Writer, io.Writer) ([]byte, error)) {
 	t.Helper()
-	if code, _, errs := e.install(t, "--limactl", e.limactl, "--name", "mac"); code != 2 {
-		t.Fatalf("first install = %d, want 2; stderr: %s", code, errs)
+	prev := installJoin
+	installJoin = f
+	t.Cleanup(func() { installJoin = prev })
+}
+
+// installJoined installs a runner named mac and joins it to h.
+func installJoined(t *testing.T, e installEnv, h hoard, extra ...string) {
+	t.Helper()
+	joinOverPipe(t, h)
+	args := append([]string{"--limactl", e.limactl, "--name", "mac"}, extra...)
+	if code, out, errs := e.join(t, h.inv, args...); code != 0 {
+		t.Fatalf("install --join = %d, want 0\nstdout: %s\nstderr: %s", code, out, errs)
 	}
-	id := signHostKey(t, e.path("runner-host-key.pub"), "mac")
-	nk := newNodeKey(t)
-	args := append([]string{"--ca-pub", id.caPub, "--host-cert", id.cert, "--allowed", nk, "--tailnet-peer", "100.64.0.2"}, extra...)
-	if code, out, errs := e.install(t, args...); code != 0 {
-		t.Fatalf("install with identity = %d, want 0\nstdout: %s\nstderr: %s", code, out, errs)
-	}
-	return nk
 }
 
 // loadWrittenConfig loads the runner.json install wrote, as the runner does.
@@ -126,25 +155,21 @@ func loadWrittenConfig(t *testing.T, path string) runner.Config {
 	return cfg
 }
 
-// Without the identity inputs, install sets up everything but the agent,
-// prints the host key to sign and the next command, and exits 2.
-func TestInstallFirstRunAwaitsIdentity(t *testing.T) {
+// Without a join, install sets up everything but the agent, says how to
+// join, and exits 2.
+func TestInstallFirstRunAwaitsJoin(t *testing.T) {
 	e := newInstallEnv(t)
 	code, out, errs := e.install(t, "--limactl", e.limactl, "--name", "mac")
 	if code != 2 {
 		t.Fatalf("exit %d, want 2; stderr: %s", code, errs)
 	}
-	pub := strings.TrimSpace(readFile(t, e.path("runner-host-key.pub")))
-	if !strings.Contains(out, pub) {
-		t.Errorf("the host public key is not printed:\n%s", out)
-	}
-	for _, want := range []string{"allmyram ca sign-host", "--name mac", "allmyram install --ca-pub"} {
+	for _, want := range []string{"allmyram invite", "allmyram install --join"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output lacks %q:\n%s", want, out)
 		}
 	}
-	if exists(e.plist()) || exists(e.path("runner.json")) {
-		t.Error("the agent's plist or the runner's config was written before the runner has its identity")
+	if exists(e.plist()) || exists(e.path("runner.json")) || exists(e.path("trust.json")) {
+		t.Error("the agent's plist, the runner's config or trust.json was written before the runner joined")
 	}
 	for path, mode := range map[string]os.FileMode{
 		e.path(): 0o700, e.path("bin", "allmyram"): 0o755, e.path("runner-host-key"): 0o600, e.path("runner-host-key.pub"): 0o644,
@@ -169,15 +194,25 @@ func TestInstallFirstRunAwaitsIdentity(t *testing.T) {
 	}
 }
 
-// With the identity inputs install writes a config the runner loads, whose
-// keys and certificate the runner accepts, and the agent's plist.
-func TestInstallWritesConfigThatLoads(t *testing.T) {
+// A join writes a config the runner loads, whose identity and trust the
+// runner accepts, and the agent's plist; it replaces what an install from
+// before joins kept.
+func TestInstallJoinWritesConfigThatLoads(t *testing.T) {
 	e := newInstallEnv(t)
+	h := newHoard(t)
 	regs := filepath.Join(t.TempDir(), "registries")
 	if err := os.WriteFile(regs, []byte("# ours\nghcr.io\nregistry.example.com:5000  # with a port\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	nk := installConfigured(t, e, "--registries", regs)
+	if code, _, errs := e.install(t, "--limactl", e.limactl, "--name", "mac"); code != 2 {
+		t.Fatalf("first install = %d, want 2; stderr: %s", code, errs)
+	}
+	for _, name := range preJoinFiles {
+		if err := os.WriteFile(e.path(name), []byte("from before joins\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	installJoined(t, e, h, "--registries", regs)
 
 	b := []byte(readFile(t, e.path("runner.json")))
 	var fields map[string]any
@@ -192,13 +227,17 @@ func TestInstallWritesConfigThatLoads(t *testing.T) {
 	}
 	cfg := loadWrittenConfig(t, e.path("runner.json"))
 	if cfg.Backend != runner.BackendLima || cfg.Name != "mac" || cfg.StateDir != e.state || cfg.RepoDir != e.path("repos") ||
-		cfg.Limactl != e.limactl || cfg.EgressCheckTailnetPeer != "100.64.0.2" ||
-		len(cfg.Allowed) != 1 || cfg.Allowed[0] != nk ||
-		cfg.CAPublicKey != e.path("ca.pub") || cfg.HostKey != e.path("runner-host-key") || cfg.HostCert != e.path("runner-host-key-cert.pub") {
+		cfg.Limactl != e.limactl || cfg.TrustFile != e.path("trust.json") || cfg.HostKey != e.path("runner-host-key") ||
+		cfg.EgressCheckTailnetPeer != "100.64.1.2" || len(cfg.Allowed) != 1 || !keysEqual(cfg.Owner, h.owner.PublicKey()) {
 		t.Errorf("config %+v", cfg)
 	}
-	if _, _, err := loadSSHKeys(cfg); err != nil {
+	if _, err := loadRunnerIdentity(cfg); err != nil {
 		t.Errorf("the runner would refuse its identity: %v", err)
+	}
+	for _, name := range preJoinFiles {
+		if exists(e.path(name)) {
+			t.Errorf("%s from before joins was kept", name)
+		}
 	}
 	if got := readFile(t, e.path("registries")); got != readFile(t, regs) {
 		t.Errorf("stored registries %q", got)
@@ -211,13 +250,30 @@ func TestInstallWritesConfigThatLoads(t *testing.T) {
 	}
 }
 
-// A rerun without flags keeps what earlier runs were given. A new host key
-// without a certificate for it drops the old certificate, and with it the
-// agent.
+// --tailnet-peer with a join puts that address in trust.json in place of the
+// laptop's; without a join it changes a joined runner's trust.json.
+func TestInstallTailnetPeer(t *testing.T) {
+	e := newInstallEnv(t)
+	h := newHoard(t)
+	installJoined(t, e, h, "--tailnet-peer", "100.64.0.9")
+	if got := loadWrittenConfig(t, e.path("runner.json")).EgressCheckTailnetPeer; got != "100.64.0.9" {
+		t.Errorf("tailnet peer %s after a join with --tailnet-peer, want 100.64.0.9", got)
+	}
+	if code, out, errs := e.install(t, "--tailnet-peer", "100.64.0.10"); code != 0 {
+		t.Fatalf("rerun with --tailnet-peer = %d, want 0\nstdout: %s\nstderr: %s", code, out, errs)
+	}
+	if got := loadWrittenConfig(t, e.path("runner.json")).EgressCheckTailnetPeer; got != "100.64.0.10" {
+		t.Errorf("tailnet peer %s after a rerun with --tailnet-peer, want 100.64.0.10", got)
+	}
+}
+
+// A rerun without flags keeps what earlier runs were given and the join. A
+// new host key drops the host certificate, and with it the agent, until the
+// runner joins again.
 func TestInstallRerunKeepsValues(t *testing.T) {
 	e := newInstallEnv(t)
-	installConfigured(t, e)
-	config, hostKey := readFile(t, e.path("runner.json")), readFile(t, e.path("runner-host-key"))
+	installJoined(t, e, newHoard(t))
+	config, hostKey, trustJSON := readFile(t, e.path("runner.json")), readFile(t, e.path("runner-host-key")), readFile(t, e.path("trust.json"))
 
 	if code, out, errs := e.install(t); code != 0 {
 		t.Fatalf("rerun = %d, want 0\nstdout: %s\nstderr: %s", code, out, errs)
@@ -225,12 +281,12 @@ func TestInstallRerunKeepsValues(t *testing.T) {
 	if got := readFile(t, e.path("runner.json")); got != config {
 		t.Errorf("rerun changed the config:\n%s\nwas\n%s", got, config)
 	}
-	if readFile(t, e.path("runner-host-key")) != hostKey {
-		t.Error("rerun replaced the host key")
+	if readFile(t, e.path("runner-host-key")) != hostKey || readFile(t, e.path("trust.json")) != trustJSON {
+		t.Error("rerun replaced the host key or trust.json")
 	}
 
 	newKey := filepath.Join(t.TempDir(), "new-host-key")
-	mustRun(t, "keygen", "--out", newKey)
+	mustRun(t, "install-step", "host-key", "--out", newKey)
 	code, out, errs := e.install(t, "--host-key", newKey)
 	if code != 2 {
 		t.Fatalf("install with a new host key = %d, want 2\nstdout: %s\nstderr: %s", code, out, errs)
@@ -238,54 +294,142 @@ func TestInstallRerunKeepsValues(t *testing.T) {
 	if readFile(t, e.path("runner-host-key")) != readFile(t, newKey) {
 		t.Error("the given host key was not installed")
 	}
-	if exists(e.path("runner-host-key-cert.pub")) {
+	if exists(e.path("host-cert.pub")) {
 		t.Error("the old key's certificate was kept")
 	}
 	if exists(e.plist()) {
 		t.Error("the agent's plist was kept for a runner without a certificate")
 	}
-	if !strings.Contains(out, strings.TrimSpace(readFile(t, newKey+".pub"))) {
-		t.Errorf("the new host key is not printed:\n%s", out)
+	if !strings.Contains(out, "join again") {
+		t.Errorf("the output does not say the runner must join again:\n%s", out)
+	}
+
+	// The same key again, with another comment, keeps a new join's
+	// certificate.
+	h := newHoard(t)
+	installJoined(t, e, h)
+	sameKey := filepath.Join(t.TempDir(), "same-host-key")
+	if err := os.WriteFile(sameKey, []byte(readFile(t, newKey)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pub := strings.Fields(readFile(t, newKey+".pub"))
+	if err := os.WriteFile(sameKey+".pub", []byte(pub[0]+" "+pub[1]+" another comment\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code, out, errs := e.install(t, "--host-key", sameKey); code != 0 {
+		t.Fatalf("install with the same key = %d, want 0\nstdout: %s\nstderr: %s", code, out, errs)
+	}
+	if !exists(e.path("host-cert.pub")) || !exists(e.plist()) {
+		t.Error("the same host key dropped the host certificate or the agent")
 	}
 }
 
-// Every input is checked before anything is changed: a refusal leaves no
-// state directory behind.
+// A rejoin sends the laptop the owner key the runner trusts, and a new
+// owner's join replaces it.
+func TestInstallRejoin(t *testing.T) {
+	e := newInstallEnv(t)
+	installJoined(t, e, newHoard(t))
+	h := newHoard(t)
+	installJoined(t, e, h)
+	if got := loadWrittenConfig(t, e.path("runner.json")).Owner; !keysEqual(got, h.owner.PublicKey()) {
+		t.Errorf("owner after the rejoin is %s, want the new owner's", authorizedLine(got))
+	}
+}
+
+// A join that fails keeps a joined runner's trust and says it starts again
+// with it; a bundle the invite did not sign is refused.
+func TestInstallJoinFailures(t *testing.T) {
+	e := newInstallEnv(t)
+	h := newHoard(t)
+
+	setInstallJoin(t, func(context.Context, join.Invite, string, ssh.Signer, string, string, io.Writer, io.Writer) ([]byte, error) {
+		return nil, join.ErrRefused
+	})
+	code, _, errs := e.join(t, h.inv, "--limactl", e.limactl, "--name", "mac")
+	if code != 1 || !strings.Contains(errs, "refused") || !strings.Contains(errs, "not configured") {
+		t.Errorf("a refused first join: exit %d, stderr %q; want 1, the refusal, and that the runner is not configured", code, errs)
+	}
+	if exists(e.path("trust.json")) || exists(e.plist()) {
+		t.Error("a refused join left trust.json or the agent's plist")
+	}
+
+	installJoined(t, e, h)
+	trustJSON, config := readFile(t, e.path("trust.json")), readFile(t, e.path("runner.json"))
+	setInstallJoin(t, func(context.Context, join.Invite, string, ssh.Signer, string, string, io.Writer, io.Writer) ([]byte, error) {
+		return nil, join.ErrRefused
+	})
+	code, _, errs = e.join(t, h.inv)
+	if code != 1 || !strings.Contains(errs, "nothing changed") {
+		t.Errorf("a refused rejoin: exit %d, stderr %q; want 1 saying nothing changed", code, errs)
+	}
+	if readFile(t, e.path("trust.json")) != trustJSON || readFile(t, e.path("runner.json")) != config || !exists(e.plist()) {
+		t.Error("a refused rejoin changed the runner's trust, config or agent")
+	}
+
+	other := newHoard(t)
+	setInstallJoin(t, func(_ context.Context, _ join.Invite, name string, hostKey ssh.Signer, _, _ string, _, _ io.Writer) ([]byte, error) {
+		return join.SignBundle(other.priv, join.TrustBundle{Name: name, HostKey: authorizedLine(hostKey.PublicKey()), Trust: runner.TrustFile{
+			OwnerPublicKey:         authorizedLine(other.owner.PublicKey()),
+			Allowed:                []string{nodeKeyText(t)},
+			EgressCheckTailnetPeer: "100.64.1.2",
+		}})
+	})
+	code, _, errs = e.join(t, h.inv)
+	if code != 1 || !strings.Contains(errs, "trust bundle was refused") {
+		t.Errorf("a bundle another invite signed: exit %d, stderr %q; want 1 saying the bundle was refused", code, errs)
+	}
+	if readFile(t, e.path("trust.json")) != trustJSON {
+		t.Error("a refused bundle changed trust.json")
+	}
+}
+
+// Every input, the invite included, is checked before anything is changed:
+// a refusal leaves no state directory behind.
 func TestInstallRefusesBadInputs(t *testing.T) {
-	nk := newNodeKey(t)
 	for name, tc := range map[string]struct {
-		args func(e installEnv) []string
-		want string
+		args  func(e installEnv) []string
+		stdin string
+		want  string
 	}{
-		"no limactl":       {func(e installEnv) []string { return nil }, "--limactl"},
-		"relative limactl": {func(e installEnv) []string { return []string{"--limactl", "bin/limactl"} }, "absolute"},
-		"missing limactl":  {func(e installEnv) []string { return []string{"--limactl", "/nonexistent/limactl"} }, "/nonexistent/limactl"},
-		"bad node key":     {func(e installEnv) []string { return []string{"--limactl", e.limactl, "--allowed", "nodekey:zz"} }, "nodekey:zz"},
-		"bad peer":         {func(e installEnv) []string { return []string{"--limactl", e.limactl, "--tailnet-peer", "laptop"} }, "laptop"},
-		"bad name":         {func(e installEnv) []string { return []string{"--limactl", e.limactl, "--name", "Mac_Book"} }, "Mac_Book"},
-		"missing CA": {func(e installEnv) []string {
-			return []string{"--limactl", e.limactl, "--ca-pub", "/nonexistent/ca.pub"}
-		}, "/nonexistent/ca.pub"},
-		"CA not a key": {func(e installEnv) []string { return []string{"--limactl", e.limactl, "--ca-pub", e.limactl} }, "ca-pub"},
-		"missing host cert": {func(e installEnv) []string {
-			return []string{"--limactl", e.limactl, "--host-cert", "/nonexistent/c.pub"}
-		}, "/nonexistent/c.pub"},
-		"missing host key":   {func(e installEnv) []string { return []string{"--limactl", e.limactl, "--host-key", "/nonexistent/k"} }, "/nonexistent/k"},
-		"missing registries": {func(e installEnv) []string { return []string{"--limactl", e.limactl, "--registries", "/nonexistent/r"} }, "/nonexistent/r"},
-		"bad registry": {func(e installEnv) []string {
+		"no limactl":       {args: func(e installEnv) []string { return nil }, want: "--limactl"},
+		"relative limactl": {args: func(e installEnv) []string { return []string{"--limactl", "bin/limactl"} }, want: "absolute"},
+		"missing limactl":  {args: func(e installEnv) []string { return []string{"--limactl", "/nonexistent/limactl"} }, want: "/nonexistent/limactl"},
+		"bad peer": {args: func(e installEnv) []string {
+			return []string{"--limactl", e.limactl, "--join", "--tailnet-peer", "laptop"}
+		}, stdin: newHoard(t).inv.String() + "\n", want: "laptop"},
+		"peer without a join": {args: func(e installEnv) []string {
+			return []string{"--limactl", e.limactl, "--tailnet-peer", "100.64.0.9"}
+		}, want: "--join"},
+		"bad name":         {args: func(e installEnv) []string { return []string{"--limactl", e.limactl, "--name", "Mac_Book"} }, want: "Mac_Book"},
+		"missing host key": {args: func(e installEnv) []string { return []string{"--limactl", e.limactl, "--host-key", "/nonexistent/k"} }, want: "/nonexistent/k"},
+		"missing registries": {args: func(e installEnv) []string {
+			return []string{"--limactl", e.limactl, "--registries", "/nonexistent/r"}
+		}, want: "/nonexistent/r"},
+		"bad registry": {args: func(e installEnv) []string {
 			p := filepath.Join(e.home, "regs")
 			if err := os.WriteFile(p, []byte("ghcr.io/owner\n"), 0o644); err != nil {
 				panic(err)
 			}
 			return []string{"--limactl", e.limactl, "--registries", p}
-		}, "ghcr.io/owner"},
-		"--dist, which is gone": {func(e installEnv) []string {
-			return []string{"--limactl", e.limactl, "--allowed", nk, "--dist", "dist"}
-		}, "dist"},
+		}, want: "ghcr.io/owner"},
+		"--join without an invite": {args: func(e installEnv) []string { return []string{"--limactl", e.limactl, "--join"} }, want: "no invite"},
+		"--join with a bad invite": {args: func(e installEnv) []string { return []string{"--limactl", e.limactl, "--join"} }, stdin: "not an invite\n", want: "allmyram invite"},
+		"--ca-pub, which is gone": {args: func(e installEnv) []string {
+			return []string{"--limactl", e.limactl, "--ca-pub", "ca.pub"}
+		}, want: "join with --join"},
+		"--host-cert, which is gone": {args: func(e installEnv) []string {
+			return []string{"--limactl", e.limactl, "--host-cert", "c.pub"}
+		}, want: "join with --join"},
+		"--allowed, which is gone": {args: func(e installEnv) []string {
+			return []string{"--limactl", e.limactl, "--allowed", "nodekey:00"}
+		}, want: "join with --join"},
+		"--dist, which is gone": {args: func(e installEnv) []string {
+			return []string{"--limactl", e.limactl, "--dist", "dist"}
+		}, want: "dist"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newInstallEnv(t)
-			code, _, errs := e.install(t, tc.args(e)...)
+			code, _, errs := runCmdIn(t, tc.stdin, append([]string{"install", "--no-launchd"}, tc.args(e)...)...)
 			if code != 1 || !strings.Contains(errs, tc.want) {
 				t.Errorf("exit %d, stderr %q; want 1 and a message naming %q", code, errs, tc.want)
 			}
@@ -296,31 +440,17 @@ func TestInstallRefusesBadInputs(t *testing.T) {
 	}
 }
 
-// A host certificate that does not certify this runner is refused before
-// anything changes: the runner would refuse it at start.
-func TestInstallRefusesAHostCertForAnotherRunner(t *testing.T) {
-	e := newInstallEnv(t)
-	if code, _, errs := e.install(t, "--limactl", e.limactl, "--name", "mac"); code != 2 {
-		t.Fatalf("first install = %d; stderr: %s", code, errs)
-	}
-	id := signHostKey(t, e.path("runner-host-key.pub"), "other")
-	code, _, errs := e.install(t, "--ca-pub", id.caPub, "--host-cert", id.cert, "--allowed", newNodeKey(t), "--tailnet-peer", "100.64.0.2")
-	if code != 1 || !strings.Contains(errs, "mac") {
-		t.Errorf("exit %d, stderr %q; want 1 and a refusal naming the runner", code, errs)
-	}
-	if exists(e.path("ca.pub")) || exists(e.path("runner-host-key-cert.pub")) || exists(e.path("runner.json")) {
-		t.Error("a refused install changed the state directory")
-	}
-}
-
-// --no-launchd is for tests; -h does not offer it.
-func TestInstallHelpHidesTestFlag(t *testing.T) {
+// --no-launchd is for tests, and the flags the join replaced are gone; -h
+// offers neither.
+func TestInstallHelpHidesTestAndRemovedFlags(t *testing.T) {
 	code, _, errs := runCmd(t, "install", "-h")
-	if code != 0 || !strings.Contains(errs, "-limactl") {
+	if code != 0 || !strings.Contains(errs, "-limactl") || !strings.Contains(errs, "-join") {
 		t.Errorf("exit %d, help:\n%s", code, errs)
 	}
-	if strings.Contains(errs, "no-launchd") {
-		t.Errorf("help offers the test-only flag:\n%s", errs)
+	for _, hidden := range []string{"no-launchd", "ca-pub", "host-cert", "-allowed"} {
+		if strings.Contains(errs, hidden) {
+			t.Errorf("help offers %s:\n%s", hidden, errs)
+		}
 	}
 }
 

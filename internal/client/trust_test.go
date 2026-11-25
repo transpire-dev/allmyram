@@ -1,0 +1,624 @@
+package client
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+
+	"allmyram/internal/laptopdir"
+	"allmyram/internal/trust"
+)
+
+// laptop is the rig's laptop directory.
+func (g *rig) laptop() laptopdir.Dir {
+	g.t.Helper()
+	d, err := laptopdir.Open(g.configPath)
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	return d
+}
+
+// revoke has the rig's owner revoke key.
+func (g *rig) revoke(key ssh.PublicKey) trust.Revocation {
+	g.t.Helper()
+	r, err := trust.SignRevocation(g.owner, key)
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	return r
+}
+
+// laptopRevokes adds rs to the laptop's revocations.
+func (g *rig) laptopRevokes(rs ...trust.Revocation) {
+	g.t.Helper()
+	err := g.laptop().UpdateRevocations(func(revs *trust.Revocations) error {
+		_, err := revs.Merge(rs)
+		return err
+	})
+	if err != nil {
+		g.t.Fatal(err)
+	}
+}
+
+func (g *rig) laptopRevocations() *trust.Revocations {
+	g.t.Helper()
+	revs, err := g.laptop().Revocations()
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	return revs
+}
+
+// serveHostCertAged serves the runner with a host certificate for its pinned
+// host key, signed age ago by a day key made then.
+func (g *rig) serveHostCertAged(age time.Duration) *ssh.Certificate {
+	g.t.Helper()
+	then := time.Now().Add(-age)
+	oldDay, _, err := trust.NewDayKey(g.owner, then)
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	cert, err := oldDay.SignHost(g.hostKey.PublicKey(), runnerName, trust.RoleRunner, then)
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	g.restartSSH(func() { g.hostCert = cert })
+	return cert
+}
+
+// signHost is an Options.SignHost that signs with the rig's current day key.
+func (g *rig) signHost(k ssh.PublicKey, name string) (*ssh.Certificate, error) {
+	return g.day.SignHost(k, name, trust.RoleRunner, time.Now())
+}
+
+// addScriptedRunner serves, under name, an SSH server with a valid host
+// certificate that admits any client and answers trust-sync with reply (or,
+// when reply is nil, never answers it) and every other command with nothing. It stands for a runner that sends what a
+// real one would not, or that still admits a key whose revocation it holds.
+func (g *rig) addScriptedRunner(name string, reply []byte) {
+	g.t.Helper()
+	g.addSSHServer(name, func(c net.Conn, cfg *ssh.ServerConfig) { serveScripted(c, cfg, reply) })
+}
+
+// addDeafRunner serves, under name, an SSH server with a valid host
+// certificate that admits any client and never answers a request to open a
+// session.
+func (g *rig) addDeafRunner(name string) {
+	g.t.Helper()
+	g.addSSHServer(name, func(c net.Conn, cfg *ssh.ServerConfig) {
+		defer c.Close()
+		sc, _, reqs, err := ssh.NewServerConn(c, cfg)
+		if err != nil {
+			return
+		}
+		go ssh.DiscardRequests(reqs)
+		sc.Wait()
+	})
+}
+
+// addSSHServer names, in client.json, a runner called name served by serve on
+// loopback with a valid host certificate.
+func (g *rig) addSSHServer(name string, serve func(net.Conn, *ssh.ServerConfig)) {
+	g.t.Helper()
+	g.addSSHServerCertified(name, func(k ssh.PublicKey) *ssh.Certificate {
+		cert, err := g.day.SignHost(k, name, trust.RoleRunner, time.Now())
+		if err != nil {
+			g.t.Fatal(err)
+		}
+		return cert
+	}, serve)
+}
+
+// addSSHServerCertified is addSSHServer presenting the host certificate
+// certify makes for its new host key.
+func (g *rig) addSSHServerCertified(name string, certify func(hostKey ssh.PublicKey) *ssh.Certificate, serve func(net.Conn, *ssh.ServerConfig)) {
+	t := g.t
+	t.Helper()
+	hostKey := newSigner(t)
+	cert := certify(hostKey.PublicKey())
+	signer, err := ssh.NewCertSigner(cert, hostKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := &ssh.ServerConfig{PublicKeyCallback: func(ssh.ConnMetadata, ssh.PublicKey) (*ssh.Permissions, error) {
+		return &ssh.Permissions{}, nil
+	}}
+	cfg.AddHostKey(signer)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go serve(c, cfg)
+		}
+	}()
+	err = g.laptop().UpdateConfig(func(c *laptopdir.Config) error {
+		c.Runners[name] = laptopdir.RunnerEntry{
+			Address: ln.Addr().String(),
+			HostKey: strings.TrimSpace(string(ssh.MarshalAuthorizedKey(hostKey.PublicKey()))),
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func serveScripted(c net.Conn, cfg *ssh.ServerConfig, reply []byte) {
+	defer c.Close()
+	sc, chans, reqs, err := ssh.NewServerConn(c, cfg)
+	if err != nil {
+		return
+	}
+	defer sc.Close()
+	go ssh.DiscardRequests(reqs)
+	for nc := range chans {
+		ch, chReqs, err := nc.Accept()
+		if err != nil {
+			continue
+		}
+		go func() {
+			defer ch.Close()
+			for req := range chReqs {
+				if req.Type != "exec" {
+					req.Reply(false, nil)
+					continue
+				}
+				var p struct{ Command string }
+				if err := ssh.Unmarshal(req.Payload, &p); err != nil {
+					req.Reply(false, nil)
+					return
+				}
+				req.Reply(true, nil)
+				if p.Command == "trust-sync" {
+					io.Copy(io.Discard, ch)
+					if reply == nil {
+						sc.Wait()
+						return
+					}
+					ch.Write(reply)
+				}
+				ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{0}))
+				return
+			}
+		}()
+	}
+}
+
+func lines(s string) int { return strings.Count(s, "\n") }
+
+func TestHostKeyMismatchRefused(t *testing.T) {
+	g := newRig(t)
+	// A valid certificate from the owner's day key, but for a host key other
+	// than the one client.json pins.
+	g.restartSSH(func() { g.hostKey, g.hostCert = newHostCert(t, g.day, runnerName) })
+	err := g.client(runnerName).SyncTrust(context.Background())
+	if err == nil || !strings.Contains(err.Error(), `"smaug"`) || !strings.Contains(err.Error(), "pinned") {
+		t.Errorf("SyncTrust = %v, want a refusal naming the runner and the pinned key", err)
+	}
+	if !isPermanent(err) {
+		t.Errorf("error %v is not permanent", err)
+	}
+	if g.dials.Load() != 1 {
+		t.Errorf("dialled %d times; a host key mismatch must not be retried", g.dials.Load())
+	}
+}
+
+// A host certificate that states another role, or none, fails the host
+// check: a sink's certificate never passes as a runner's.
+func TestHostCertOfAnotherRoleRefused(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		certify func(g *rig, hostKey ssh.PublicKey) *ssh.Certificate
+	}{
+		{"role sink", func(g *rig, k ssh.PublicKey) *ssh.Certificate {
+			cert, err := g.day.SignHost(k, "other", "sink", time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			return cert
+		}},
+		{"no role", func(g *rig, k ssh.PublicKey) *ssh.Certificate {
+			cert, err := g.day.SignHost(k, "other", trust.RoleRunner, time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			delete(cert.Extensions, trust.ExtRole)
+			if err := cert.SignCert(rand.Reader, g.day.Signer); err != nil {
+				t.Fatal(err)
+			}
+			return cert
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newRig(t)
+			g.addSSHServerCertified("other", func(k ssh.PublicKey) *ssh.Certificate { return tc.certify(g, k) },
+				func(c net.Conn, cfg *ssh.ServerConfig) { serveScripted(c, cfg, nil) })
+			err := g.client("other").SyncTrust(context.Background())
+			if err == nil || !strings.Contains(err.Error(), "host check") || !strings.Contains(err.Error(), "role") {
+				t.Errorf("SyncTrust = %v, want a failed host check about the role", err)
+			}
+			if !isPermanent(err) {
+				t.Errorf("error %v is not permanent", err)
+			}
+			if g.dials.Load() != 1 {
+				t.Errorf("dialled %d times; a host certificate of another role must not be retried", g.dials.Load())
+			}
+		})
+	}
+}
+
+func TestHostCertFromOldDayKeyAccepted(t *testing.T) {
+	g := newRig(t)
+	// Its day key was made 6 days ago, so it expired 5 days ago.
+	g.serveHostCertAged(6 * 24 * time.Hour)
+	if err := g.client(runnerName).SyncTrust(context.Background()); err != nil {
+		t.Errorf("SyncTrust = %v", err)
+	}
+}
+
+func TestSyncTrustOnConnect(t *testing.T) {
+	g := newRig(t)
+	r1, r2, r3 := g.revoke(newSigner(t).PublicKey()), g.revoke(newSigner(t).PublicKey()), g.revoke(newSigner(t).PublicKey())
+	g.restartSSH(func() { g.srvRevocations = []trust.Revocation{r1} })
+	g.laptopRevokes(r2)
+
+	if err := g.client(runnerName).SyncTrust(context.Background()); err != nil {
+		t.Fatalf("SyncTrust = %v", err)
+	}
+	laptop, runner := g.laptopRevocations(), g.store.savedRevocations()
+	for _, r := range []trust.Revocation{r1, r2} {
+		if !laptop.Has(r.Key) {
+			t.Errorf("the laptop lacks %s", ssh.FingerprintSHA256(r.Key))
+		}
+		if runner == nil || !runner.Has(r.Key) {
+			t.Errorf("the runner lacks %s", ssh.FingerprintSHA256(r.Key))
+		}
+	}
+
+	// Any command's connection syncs, not only SyncTrust.
+	g.laptopRevokes(r3)
+	g.client(runnerName).Status(context.Background(), "r-0123456789abcdef", io.Discard)
+	if runner := g.store.savedRevocations(); runner == nil || !runner.Has(r3.Key) || runner.Len() != 3 {
+		t.Errorf("after status the runner holds %v, want 3 revocations with r3", runner)
+	}
+}
+
+func TestSyncFailureOnlyWarns(t *testing.T) {
+	g := newRig(t)
+	other, _ := newOwnerAndDayKey(t)
+	forged, err := trust.SignRevocation(other, g.clientKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	set := trust.NewRevocations(other.PublicKey())
+	if _, err := set.Merge([]trust.Revocation{forged}); err != nil {
+		t.Fatal(err)
+	}
+	g.addScriptedRunner("forger", set.Marshal())
+	g.laptopRevokes(g.revoke(newSigner(t).PublicKey()))
+	revPath := g.laptop().File(laptopdir.RevocationsFile)
+	before, err := os.ReadFile(revPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var warn lockedBuffer
+	var out bytes.Buffer
+	if err := g.clientWith("forger", Options{Warn: &warn}).Status(context.Background(), "r-0123456789abcdef", &out); err != nil {
+		t.Errorf("status = %v; a failed sync must not fail the call", err)
+	}
+	if lines(warn.String()) != 1 || !strings.Contains(warn.String(), `"forger"`) {
+		t.Errorf("warnings %q, want one line naming the runner", warn.String())
+	}
+	after, err := os.ReadFile(revPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Error("a forged set changed the laptop's revocations")
+	}
+}
+
+func TestSyncLearnsOwnKeyRevoked(t *testing.T) {
+	g := newRig(t)
+	set := trust.NewRevocations(g.owner.PublicKey())
+	if _, err := set.Merge([]trust.Revocation{g.revoke(g.clientKey)}); err != nil {
+		t.Fatal(err)
+	}
+	g.addScriptedRunner("lenient", set.Marshal())
+
+	var warn lockedBuffer
+	if err := g.clientWith("lenient", Options{Warn: &warn}).SyncTrust(context.Background()); err != nil {
+		t.Errorf("SyncTrust = %v", err)
+	}
+	if lines(warn.String()) != 1 || !strings.Contains(warn.String(), "allmyram rotate-client-key") {
+		t.Errorf("warnings %q, want one line pointing to rotate-client-key", warn.String())
+	}
+	if !g.laptopRevocations().Has(g.clientKey) {
+		t.Error("the laptop did not keep the revocation of its own key")
+	}
+	// From now on the laptop refuses its own credential before dialling.
+	dials := g.dials.Load()
+	_, err := Load(g.configPath, runnerName, Options{Dial: g.dial})
+	if err == nil || !strings.Contains(err.Error(), "allmyram rotate-client-key") {
+		t.Errorf("Load with a revoked client key = %v, want a pointer to rotate-client-key", err)
+	}
+	if g.dials.Load() != dials {
+		t.Error("Load dialled")
+	}
+}
+
+func TestAutoRenewUnder10Days(t *testing.T) {
+	for _, tc := range []struct {
+		left  time.Duration
+		renew bool
+	}{{9 * 24 * time.Hour, true}, {11 * 24 * time.Hour, false}} {
+		t.Run(tc.left.String(), func(t *testing.T) {
+			g := newRig(t)
+			old := g.serveHostCertAged(trust.HostLifetime - tc.left)
+			var warn lockedBuffer
+			c := g.clientWith(runnerName, Options{SignHost: g.signHost, Warn: &warn})
+			if err := c.SyncTrust(context.Background()); err != nil {
+				t.Fatalf("SyncTrust = %v", err)
+			}
+			saved := g.store.savedHostCerts()
+			if !tc.renew {
+				if len(saved) != 0 {
+					t.Errorf("renewed with %v left", tc.left)
+				}
+				return
+			}
+			if len(saved) != 1 || saved[0].ValidBefore <= old.ValidBefore {
+				t.Fatalf("runner saved %d host certificates, want one ending later than the old", len(saved))
+			}
+			if warn.String() != "" {
+				t.Errorf("warnings: %q", warn.String())
+			}
+			// The next connection sees the new certificate and renews nothing.
+			if err := c.SyncTrust(context.Background()); err != nil {
+				t.Fatalf("second SyncTrust = %v", err)
+			}
+			if n := len(g.store.savedHostCerts()); n != 1 {
+				t.Errorf("runner saved %d host certificates after a second connection, want 1", n)
+			}
+			if got := readHostExpiry(t, g)[runnerName]; got != int64(saved[0].ValidBefore) {
+				t.Errorf("host-expiry.json has %d, want the new certificate's %d", got, saved[0].ValidBefore)
+			}
+		})
+	}
+}
+
+func TestRenewFailureOnlyWarns(t *testing.T) {
+	g := newRig(t)
+	g.serveHostCertAged(trust.HostLifetime - 9*24*time.Hour)
+	var warn lockedBuffer
+	c := g.clientWith(runnerName, Options{
+		SignHost: func(ssh.PublicKey, string) (*ssh.Certificate, error) { return nil, errors.New("no day key") },
+		Warn:     &warn,
+	})
+	if err := c.SyncTrust(context.Background()); err != nil {
+		t.Errorf("SyncTrust = %v; a failed renewal must not fail the call", err)
+	}
+	if lines(warn.String()) != 1 || !strings.Contains(warn.String(), "no day key") {
+		t.Errorf("warnings %q, want one line with the reason", warn.String())
+	}
+	if n := len(g.store.savedHostCerts()); n != 0 {
+		t.Errorf("runner saved %d host certificates", n)
+	}
+}
+
+func readHostExpiry(t *testing.T, g *rig) map[string]int64 {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(filepath.Dir(g.configPath), laptopdir.HostExpiryFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]int64
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatalf("host-expiry.json: %v", err)
+	}
+	return m
+}
+
+func TestExpiryCacheBesideConfig(t *testing.T) {
+	g := newRig(t)
+	before, err := os.ReadFile(g.configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := g.client(runnerName).SyncTrust(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(filepath.Dir(g.configPath), laptopdir.HostExpiryFile)
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Errorf("%s mode %04o, want 0600", path, info.Mode().Perm())
+	}
+	if got := readHostExpiry(t, g)[runnerName]; got != int64(g.hostCert.ValidBefore) {
+		t.Errorf("host-expiry.json has %d for %s, want %d", got, runnerName, g.hostCert.ValidBefore)
+	}
+	after, err := os.ReadFile(g.configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Error("connecting rewrote client.json")
+	}
+}
+
+func TestRefusedCertExplained(t *testing.T) {
+	g := newRig(t)
+	// The runner holds a revocation of the laptop's key; the laptop does not.
+	g.restartSSH(func() { g.srvRevocations = []trust.Revocation{g.revoke(g.clientKey)} })
+	err := g.client(runnerName).Status(context.Background(), "r-0123456789abcdef", io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "allmyram info") || !strings.Contains(err.Error(), "allmyram rotate-client-key") {
+		t.Errorf("status with a revoked client key = %v, want pointers to info and rotate-client-key", err)
+	}
+	if g.dials.Load() != 1 {
+		t.Errorf("dialled %d times; a refused certificate must not be retried", g.dials.Load())
+	}
+}
+
+func TestRelaxHostExpiry(t *testing.T) {
+	g := newRig(t)
+	g.serveHostCertAged(trust.HostLifetime + 24*time.Hour) // expired a day ago
+	err := g.client(runnerName).SyncTrust(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "expired") || !strings.Contains(err.Error(), "allmyram renew") {
+		t.Errorf("SyncTrust against an expired host certificate = %v, want a refusal saying to renew", err)
+	}
+	if err := g.clientWith(runnerName, Options{RelaxHostExpiry: true}).SyncTrust(context.Background()); err != nil {
+		t.Errorf("SyncTrust with RelaxHostExpiry = %v", err)
+	}
+}
+
+func TestRenewHostCert(t *testing.T) {
+	g := newRig(t)
+	g.serveHostCertAged(trust.HostLifetime + 24*time.Hour) // expired a day ago
+	if err := g.clientWith(runnerName, Options{RelaxHostExpiry: true}).RenewHostCert(context.Background()); err == nil {
+		t.Error("RenewHostCert without SignHost succeeded")
+	}
+	c := g.clientWith(runnerName, Options{RelaxHostExpiry: true, SignHost: g.signHost})
+	if err := c.RenewHostCert(context.Background()); err != nil {
+		t.Fatalf("RenewHostCert = %v", err)
+	}
+	if n := len(g.store.savedHostCerts()); n != 1 {
+		t.Errorf("runner saved %d host certificates, want exactly 1", n)
+	}
+	if err := g.client(runnerName).SyncTrust(context.Background()); err != nil {
+		t.Errorf("after renewal, a normal connection = %v", err)
+	}
+}
+
+func TestRenewHostCertWithTimeLeft(t *testing.T) {
+	g := newRig(t)
+	g.serveHostCertAged(10 * 24 * time.Hour) // 20 days left
+	if err := g.clientWith(runnerName, Options{SignHost: g.signHost}).RenewHostCert(context.Background()); err != nil {
+		t.Fatalf("RenewHostCert = %v", err)
+	}
+	if n := len(g.store.savedHostCerts()); n != 1 {
+		t.Errorf("runner saved %d host certificates, want 1: asked to renew, it renews however long is left", n)
+	}
+}
+
+func TestDialDefaultsToTransport(t *testing.T) {
+	g := newRig(t)
+	c, err := Load(g.configPath, runnerName, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// TestMain points the default at loopback TCP, as git-ssh's child needs.
+	if err := c.SyncTrust(context.Background()); err != nil {
+		t.Errorf("SyncTrust through the default dialer = %v", err)
+	}
+	if g.dials.Load() != 0 {
+		t.Error("a client without Options.Dial used the rig's dialer")
+	}
+}
+
+func TestLoadRequiresPinnedHostKey(t *testing.T) {
+	g := newRig(t)
+	for name, hostKey := range map[string]string{
+		"missing":     "",
+		"unparseable": "ssh-ed25519 nope",
+		"certificate": strings.TrimSpace(string(ssh.MarshalAuthorizedKey(g.hostCert))),
+	} {
+		err := g.laptop().UpdateConfig(func(c *laptopdir.Config) error {
+			e := c.Runners[runnerName]
+			e.HostKey = hostKey
+			c.Runners[runnerName] = e
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Load(g.configPath, runnerName, Options{}); err == nil || !strings.Contains(err.Error(), "host_key") {
+			t.Errorf("%s host_key: Load = %v, want an error naming host_key", name, err)
+		}
+	}
+}
+
+func TestCancelDuringSyncWarnsNothing(t *testing.T) {
+	g := newRig(t)
+	g.addScriptedRunner("mute", nil)
+	var warn lockedBuffer
+	c := g.clientWith("mute", Options{Warn: &warn})
+	for name, call := range map[string]func(context.Context) error{
+		"SyncTrust": c.SyncTrust,
+		"Status":    func(ctx context.Context) error { return c.Status(ctx, "r-0123456789abcdef", io.Discard) },
+	} {
+		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		err := call(ctx)
+		cancel()
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("%s cut short during the sync = %v, want the context's error", name, err)
+		}
+	}
+	if warn.String() != "" {
+		t.Errorf("warnings %q; a sync cut short by the caller is not the runner's fault", warn.String())
+	}
+}
+
+func TestMuteRunnerExchangeTimesOut(t *testing.T) {
+	g := newRig(t)
+	g.addScriptedRunner("mute", nil)
+	var warn lockedBuffer
+	c := g.clientWith("mute", Options{Warn: &warn})
+	c.trustTimeout = 100 * time.Millisecond
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := c.Status(ctx, "r-0123456789abcdef", io.Discard); err != nil {
+		t.Errorf("status = %v; a runner that never answers the trust exchange must not stop the call", err)
+	}
+	if lines(warn.String()) != 1 || !strings.Contains(warn.String(), `"mute"`) || !strings.Contains(warn.String(), "did not answer") {
+		t.Errorf("warnings %q, want one line saying the runner did not answer", warn.String())
+	}
+
+	// SyncTrust reports the timeout instead of warning.
+	var warn2 lockedBuffer
+	c2 := g.clientWith("mute", Options{Warn: &warn2})
+	c2.trustTimeout = 100 * time.Millisecond
+	if err := c2.SyncTrust(ctx); err == nil || !strings.Contains(err.Error(), "did not answer") {
+		t.Errorf("SyncTrust = %v, want the exchange's timeout", err)
+	}
+	if warn2.String() != "" {
+		t.Errorf("SyncTrust warned %q", warn2.String())
+	}
+}
+
+func TestDeafRunnerExchangeTimesOut(t *testing.T) {
+	g := newRig(t)
+	g.addDeafRunner("deaf")
+	c := g.clientWith("deaf", Options{})
+	c.trustTimeout = 100 * time.Millisecond
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	err := c.SyncTrust(ctx)
+	if ctx.Err() != nil {
+		t.Fatalf("SyncTrust waited for the caller's context: %v; opening the session must fall within the exchange's deadline", err)
+	}
+	if err == nil || !strings.Contains(err.Error(), "did not answer") {
+		t.Errorf("SyncTrust = %v, want the exchange's timeout", err)
+	}
+}

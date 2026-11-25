@@ -1,0 +1,391 @@
+package sshsrv
+
+import (
+	"bytes"
+	"context"
+	"log/slog"
+	"strings"
+	"testing"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+
+	"allmyram/internal/trust"
+	"allmyram/internal/trust/trusttest"
+)
+
+// pastDayKey is a moment after the rig's day key, and so every client
+// certificate it signed, has expired.
+func (r *rig) pastDayKey() time.Time {
+	return time.Unix(int64(r.day.Cert.ValidBefore), 0).Add(time.Second)
+}
+
+// revocationsHeld returns the server's revocation set, marshalled.
+func (r *rig) revocationsHeld() []byte {
+	r.srv.mu.Lock()
+	defer r.srv.mu.Unlock()
+	return r.srv.revoked.Marshal()
+}
+
+func TestRevocationClosesOpenConnection(t *testing.T) {
+	r := newRig(t)
+	auth, key := r.client()
+	c := r.mustConnect(auth)
+	r.startBlock(c)
+
+	added, err := r.srv.AddRevocations([]trust.Revocation{r.revocation(key)})
+	if err != nil || added != 1 {
+		t.Fatalf("AddRevocations = %d, %v", added, err)
+	}
+	r.waitCancelled(time.Second, "the key was revoked")
+
+	if c, err := r.connect(trust.ClientPrincipal, auth); err == nil {
+		c.Close()
+		t.Error("a new connection with the revoked key was accepted")
+	}
+	revs, _ := r.store.saved()
+	if len(revs) != 1 || !bytes.Equal(revs[0], r.revocationsHeld()) {
+		t.Errorf("store saw %d sets, want the one holding the revocation", len(revs))
+	}
+
+	// Adding it again changes nothing and saves nothing.
+	if added, err := r.srv.AddRevocations([]trust.Revocation{r.revocation(key)}); err != nil || added != 0 {
+		t.Errorf("re-adding: %d, %v", added, err)
+	}
+	if revs, _ := r.store.saved(); len(revs) != 1 {
+		t.Errorf("store saved %d times, want 1", len(revs))
+	}
+	if !strings.Contains(r.log.String(), "revoked") {
+		t.Errorf("closing was not logged:\n%s", r.log)
+	}
+}
+
+func TestRevocationLeavesOtherConnections(t *testing.T) {
+	r := newRig(t)
+	auth, _ := r.client()
+	c := r.mustConnect(auth)
+	_, other := r.client()
+	if _, err := r.srv.AddRevocations([]trust.Revocation{r.revocation(other)}); err != nil {
+		t.Fatal(err)
+	}
+	if out, _, status := run(t, c, "echo-args still here"); out != "still here" || status != 0 {
+		t.Errorf("after revoking another key: out=%q status=%d", out, status)
+	}
+}
+
+func TestExpiryClosesOpenConnection(t *testing.T) {
+	r := newRigWith(t, func(s *Server) { s.expiryCheckEvery = 10 * time.Millisecond })
+	auth, _ := r.client()
+	c := r.mustConnect(auth)
+	r.startBlock(c)
+
+	r.clock.Set(r.pastDayKey())
+	r.waitCancelled(5*time.Second, "the certificate expired")
+	closed := make(chan error, 1)
+	go func() { closed <- c.Wait() }()
+	select {
+	case <-closed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the connection stayed open")
+	}
+	if !strings.Contains(r.log.String(), "expired") {
+		t.Errorf("closing was not logged:\n%s", r.log)
+	}
+}
+
+func TestNewChannelAfterExpiryRefused(t *testing.T) {
+	r := newRig(t) // the ticker, every 30 s, does not fire during the test
+	auth, _ := r.client()
+	c := r.mustConnect(auth)
+	if _, _, status := run(t, c, "echo-args ok"); status != 0 {
+		t.Fatalf("status %d before expiry", status)
+	}
+	r.clock.Set(r.pastDayKey())
+	if sess, err := c.NewSession(); err == nil {
+		sess.Close()
+		t.Error("a new session was opened after the certificate expired")
+	}
+}
+
+func TestExecAfterExpiryRefused(t *testing.T) {
+	r := newRig(t) // the ticker, every 30 s, does not fire during the test
+	auth, _ := r.client()
+	c := r.mustConnect(auth)
+	sess, err := c.NewSession() // opened while the certificate is valid
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+	var out bytes.Buffer
+	sess.Stdout = &out
+	r.clock.Set(r.pastDayKey())
+	if err := sess.Run("echo-args ran"); err == nil {
+		t.Error("a command ran on a channel opened before the certificate expired")
+	}
+	if out.Len() != 0 {
+		t.Errorf("the command produced output %q", out.String())
+	}
+}
+
+func TestExecAfterRevocationRefused(t *testing.T) {
+	r := newRig(t)
+	auth, key := r.client()
+	c := r.mustConnect(auth)
+	sess, err := c.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+	if _, err := r.srv.AddRevocations([]trust.Revocation{r.revocation(key)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := sess.Run("echo-args ran"); err == nil {
+		t.Error("a command ran on a channel opened before the key was revoked")
+	}
+}
+
+func TestNewServerRefusesOtherOwnersRevocations(t *testing.T) {
+	owner := newOwner(t)
+	day := newDayKey(t, owner, time.Now())
+	hostKey := trusttest.Ed25519Signer(t)
+	hostCert, err := day.SignHost(hostKey.PublicKey(), runnerName, trust.RoleRunner, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = NewServer(Config{
+		Name: runnerName, Owner: owner.PublicKey(), HostKey: hostKey, HostCert: hostCert,
+		Revocations: trust.NewRevocations(newOwner(t).PublicKey()), Store: &memStore{},
+	})
+	if err == nil || !strings.Contains(err.Error(), "owner") {
+		t.Errorf("NewServer with another owner's revocations: %v", err)
+	}
+}
+
+func TestRegisterRechecksRevocation(t *testing.T) {
+	r := newRig(t)
+	_, key := r.client()
+	expires := time.Now().Add(time.Hour)
+	_, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	// The key passed authentication, then was revoked before registering.
+	if _, err := r.srv.AddRevocations([]trust.Revocation{r.revocation(key)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.srv.register(key, expires, cancel); err == nil {
+		t.Error("register accepted a revoked key")
+	}
+
+	_, fresh := r.client()
+	if _, err := r.srv.register(fresh, time.Now().Add(-time.Second), cancel); err == nil {
+		t.Error("register accepted an expired certificate")
+	}
+	lc, err := r.srv.register(fresh, expires, cancel)
+	if err != nil {
+		t.Fatalf("register refused a good key: %v", err)
+	}
+	r.srv.deregister(lc)
+	r.srv.mu.Lock()
+	n, ticking := len(r.srv.conns), r.srv.stopExpiryCheck != nil
+	r.srv.mu.Unlock()
+	if n != 0 || ticking {
+		t.Errorf("after deregister: %d connections, expiry check running %v", n, ticking)
+	}
+}
+
+func TestTrustSyncUnion(t *testing.T) {
+	r := newRig(t)
+	_, a := r.client()
+	_, b := r.client()
+	if _, err := r.srv.AddRevocations([]trust.Revocation{r.revocation(a)}); err != nil {
+		t.Fatal(err)
+	}
+	mine := trust.NewRevocations(r.owner.PublicKey())
+	if _, err := mine.Merge([]trust.Revocation{r.revocation(b)}); err != nil {
+		t.Fatal(err)
+	}
+
+	auth, _ := r.client()
+	c := r.mustConnect(auth)
+	out, stderr, status := runIn(t, c, "trust-sync", mine.Marshal())
+	if status != 0 {
+		t.Fatalf("status %d: %s", status, stderr)
+	}
+	got, err := trust.ParseRevocations(r.owner.PublicKey(), []byte(out))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Len() != 2 || !got.Has(a) || !got.Has(b) {
+		t.Errorf("reply holds %d revocations, want {A, B}", got.Len())
+	}
+	revs, _ := r.store.saved()
+	if len(revs) != 2 || !bytes.Equal(revs[1], got.Marshal()) {
+		t.Errorf("store did not last save {A, B} (%d saves)", len(revs))
+	}
+}
+
+func TestTrustSyncRejectsForged(t *testing.T) {
+	r := newRig(t)
+	_, a := r.client()
+	impostor := trusttest.Ed25519Signer(t)
+	forged := trust.NewRevocations(impostor.PublicKey())
+	rev, err := trust.SignRevocation(impostor, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := forged.Merge([]trust.Revocation{rev}); err != nil {
+		t.Fatal(err)
+	}
+	before := r.revocationsHeld()
+
+	auth, _ := r.client()
+	c := r.mustConnect(auth)
+	if _, _, status := runIn(t, c, "trust-sync", forged.Marshal()); status != 1 {
+		t.Errorf("status %d, want 1", status)
+	}
+	if revs, _ := r.store.saved(); len(revs) != 0 {
+		t.Errorf("store saved %d times", len(revs))
+	}
+	if !bytes.Equal(r.revocationsHeld(), before) {
+		t.Error("the revocation set changed")
+	}
+}
+
+func TestTrustSyncTooLarge(t *testing.T) {
+	r := newRig(t)
+	auth, _ := r.client()
+	c := r.mustConnect(auth)
+	_, stderr, status := runIn(t, c, "trust-sync", make([]byte, maxMessage+1))
+	if status != 1 || !strings.Contains(stderr, "larger than") {
+		t.Errorf("status=%d stderr=%q", status, stderr)
+	}
+}
+
+// currentHostCert returns the certificate the server presents.
+func (r *rig) currentHostCert() *ssh.Certificate {
+	r.srv.mu.Lock()
+	defer r.srv.mu.Unlock()
+	return r.srv.hostCert
+}
+
+func TestRenewHostCert(t *testing.T) {
+	r := newRig(t)
+	now := time.Now()
+	original := r.currentHostCert()
+
+	refused := map[string]*ssh.Certificate{}
+	sign := func(day trust.DayKey, key ssh.PublicKey, at time.Time) *ssh.Certificate {
+		cert, err := day.SignHost(key, runnerName, trust.RoleRunner, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cert
+	}
+	refused["earlier end"] = sign(r.day, r.hostKey.PublicKey(), now.Add(-3*time.Hour))
+	// Valid by every host-certificate rule, ending later than the current
+	// one, but its day key has expired.
+	oldDay := newDayKey(t, r.owner, now.Add(-25*time.Hour))
+	refused["expired day key"] = sign(oldDay, r.hostKey.PublicKey(), now.Add(-61*time.Minute))
+	refused["another host key"] = sign(r.day, trusttest.Ed25519Signer(t).PublicKey(), now)
+	for name, cert := range refused {
+		if err := r.srv.RenewHostCert(cert); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	if _, saved := r.store.saved(); len(saved) != 0 {
+		t.Errorf("store saved %d refused certificates", len(saved))
+	}
+	if !bytes.Equal(r.currentHostCert().Marshal(), original.Marshal()) {
+		t.Error("a refused certificate replaced the current one")
+	}
+
+	// The renew-host-cert command refuses the same way.
+	auth, _ := r.client()
+	c := r.mustConnect(auth)
+	if _, _, status := runIn(t, c, "renew-host-cert", ssh.MarshalAuthorizedKey(refused["earlier end"])); status != 1 {
+		t.Errorf("renew-host-cert with an earlier end: status %d, want 1", status)
+	}
+	if _, _, status := runIn(t, c, "renew-host-cert", []byte("not a key\n")); status != 1 {
+		t.Errorf("renew-host-cert with garbage: status %d, want 1", status)
+	}
+
+	later := sign(r.day, r.hostKey.PublicKey(), now)
+	if _, stderr, status := runIn(t, c, "renew-host-cert", ssh.MarshalAuthorizedKey(later)); status != 0 {
+		t.Fatalf("renew-host-cert: status %d: %s", status, stderr)
+	}
+	if _, saved := r.store.saved(); len(saved) != 1 || !bytes.Equal(saved[0].Marshal(), later.Marshal()) {
+		t.Errorf("store did not save the new certificate")
+	}
+	var seen *ssh.Certificate
+	c2, err := r.dial(runnerName, trust.ClientPrincipal, auth, &seen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c2.Close()
+	if seen == nil || !bytes.Equal(seen.Marshal(), later.Marshal()) {
+		t.Error("the next connection did not present the new certificate")
+	}
+}
+
+func TestBuiltinCommandNamesReserved(t *testing.T) {
+	owner := newOwner(t)
+	day := newDayKey(t, owner, time.Now())
+	hostKey := trusttest.Ed25519Signer(t)
+	hostCert, err := day.SignHost(hostKey.PublicKey(), runnerName, trust.RoleRunner, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"trust-sync", "renew-host-cert"} {
+		_, err := NewServer(Config{
+			Name: runnerName, Owner: owner.PublicKey(), HostKey: hostKey, HostCert: hostCert,
+			Revocations: trust.NewRevocations(owner.PublicKey()), Store: &memStore{},
+			Commands: map[string]Handler{name: func(context.Context, Session) error { return nil }},
+		})
+		if err == nil {
+			t.Errorf("a command named %q was accepted", name)
+		}
+	}
+}
+
+func TestNewServerHostCert(t *testing.T) {
+	owner := newOwner(t)
+	hostKey := trusttest.Ed25519Signer(t)
+	config := func(cert *ssh.Certificate, log *syncBuffer) Config {
+		return Config{
+			Name: runnerName, Owner: owner.PublicKey(), HostKey: hostKey, HostCert: cert,
+			Revocations: trust.NewRevocations(owner.PublicKey()), Store: &memStore{},
+			Log: slog.New(slog.NewTextHandler(log, nil)),
+		}
+	}
+
+	// An expired certificate is kept, so `renew` can reach the runner, with
+	// a warning.
+	long := time.Now().Add(-40 * 24 * time.Hour)
+	oldDay := newDayKey(t, owner, long)
+	expired, err := oldDay.SignHost(hostKey.PublicKey(), runnerName, trust.RoleRunner, long)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var log syncBuffer
+	if _, err := NewServer(config(expired, &log)); err != nil {
+		t.Errorf("expired certificate refused: %v", err)
+	}
+	if !strings.Contains(log.String(), "level=WARN") || !strings.Contains(log.String(), "expired") {
+		t.Errorf("no warning about the expired certificate:\n%s", log.String())
+	}
+
+	day := newDayKey(t, owner, time.Now())
+	otherKey, err := day.SignHost(trusttest.Ed25519Signer(t).PublicKey(), runnerName, trust.RoleRunner, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherName, err := day.SignHost(hostKey.PublicKey(), "runner-2", trust.RoleRunner, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, cert := range map[string]*ssh.Certificate{"another host key": otherKey, "another name": otherName} {
+		if _, err := NewServer(config(cert, &syncBuffer{})); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}

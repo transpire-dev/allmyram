@@ -14,9 +14,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 	"time"
+
+	"golang.org/x/crypto/ssh"
 
 	"allmyram/internal/job"
 	"allmyram/internal/warden"
@@ -91,22 +92,25 @@ type Config struct {
 	// once no run has a sandbox. Default 5m.
 	VMIdleStop time.Duration
 
-	// EgressCheckTailnetPeer (egress_check_tailnet_peer) is the tailnet address
-	// of another machine, such as the laptop. The egress self-check proves a
-	// job can reach neither it nor anything else but through the proxy. It
-	// should be a machine that is up: a down host drops packets whether or not
-	// egress is blocked, which weakens the check. Required.
+	// TrustFile (trust_file) is the trust.json holding the owner key, the
+	// allowed client node keys and the egress check's tailnet peer. Required.
+	// On Linux it is root-owned, out of the runner's reach; a Mac runner runs
+	// as the Mac's owner, who owns it.
+	TrustFile string
+	// Owner is the owner's public key, from the trust file.
+	Owner ssh.PublicKey
+	// EgressCheckTailnetPeer is the tailnet address of another machine, such
+	// as the laptop. The egress self-check proves a job can reach neither it
+	// nor anything else but through the proxy. It should be a machine that is
+	// up: a down host drops packets whether or not egress is blocked, which
+	// weakens the check. From the trust file.
 	EgressCheckTailnetPeer string
-	// Allowed (allowed) lists the tailcat node keys ("nodekey:...") of the
-	// clients that may connect. It must not be empty.
+	// Allowed lists the tailcat node keys ("nodekey:...") of the clients that
+	// may connect. From the trust file.
 	Allowed []string
-	// CAPublicKey (ca_public_key) is the CA's public key file (ca.pub);
-	// clients must hold a certificate it signed.
-	CAPublicKey string
-	// HostKey (host_key) is the runner's SSH host private key file, and
-	// HostCert (host_cert) its certificate from `allmyram ca sign-host`.
-	HostKey  string
-	HostCert string
+	// HostKey (host_key) is the runner's SSH host private key file. Its
+	// certificate is <StateDir>/host-cert.pub.
+	HostKey string
 	// MaxPushBytes (max_push_bytes) caps one push, as each repo's
 	// receive.maxInputSize. Default 2 GiB.
 	MaxPushBytes int64
@@ -116,6 +120,12 @@ type Config struct {
 	// MaxWorkspaceEntries (max_workspace_entries) caps a snapshot's files,
 	// directories and symlinks. Default 500000.
 	MaxWorkspaceEntries int
+	// NTPServer (ntp_server) is the NTP server the runner asks about its own
+	// clock when the kernel does not keep it in sync, or a client's
+	// certificate is refused in a way that looks like clock trouble: "" for
+	// skew.DefaultNTPServer (pool.ntp.org, from the NTP Pool project), "off"
+	// to never ask.
+	NTPServer string
 }
 
 // The backends Config.Backend names.
@@ -142,24 +152,22 @@ const (
 
 // configFile is Config's JSON form.
 type configFile struct {
-	Name                   string   `json:"name,omitempty"`
-	StateDir               string   `json:"state_dir,omitempty"`
-	RepoDir                string   `json:"repo_dir,omitempty"`
-	StagingRoot            string   `json:"staging_root,omitempty"`
-	WorkspaceRoot          string   `json:"workspace_root,omitempty"`
-	WardenSocket           string   `json:"warden_socket,omitempty"`
-	DefaultTimeLimit       string   `json:"default_time_limit,omitempty"`
-	ProxyListen            string   `json:"proxy_listen,omitempty"`
-	EgressCheckTailnetPeer string   `json:"egress_check_tailnet_peer,omitempty"`
-	Allowed                []string `json:"allowed,omitempty"`
-	CAPublicKey            string   `json:"ca_public_key,omitempty"`
-	HostKey                string   `json:"host_key,omitempty"`
-	HostCert               string   `json:"host_cert,omitempty"`
-	MaxPushBytes           int64    `json:"max_push_bytes,omitempty"`
-	MaxWorkspaceBytes      int64    `json:"max_workspace_bytes,omitempty"`
-	MaxWorkspaceEntries    int      `json:"max_workspace_entries,omitempty"`
-	Backend                string   `json:"backend,omitempty"`
-	Limactl                string   `json:"limactl,omitempty"`
+	Name                string `json:"name,omitempty"`
+	StateDir            string `json:"state_dir,omitempty"`
+	RepoDir             string `json:"repo_dir,omitempty"`
+	StagingRoot         string `json:"staging_root,omitempty"`
+	WorkspaceRoot       string `json:"workspace_root,omitempty"`
+	WardenSocket        string `json:"warden_socket,omitempty"`
+	DefaultTimeLimit    string `json:"default_time_limit,omitempty"`
+	ProxyListen         string `json:"proxy_listen,omitempty"`
+	TrustFile           string `json:"trust_file,omitempty"`
+	HostKey             string `json:"host_key,omitempty"`
+	MaxPushBytes        int64  `json:"max_push_bytes,omitempty"`
+	MaxWorkspaceBytes   int64  `json:"max_workspace_bytes,omitempty"`
+	MaxWorkspaceEntries int    `json:"max_workspace_entries,omitempty"`
+	NTPServer           string `json:"ntp_server,omitempty"`
+	Backend             string `json:"backend,omitempty"`
+	Limactl             string `json:"limactl,omitempty"`
 	// VMBinDir is read only to refuse it: the binary carries the VM's contents.
 	VMBinDir   string `json:"vm_bin_dir,omitempty"`
 	VMCPUs     int    `json:"vm_cpus,omitempty"`
@@ -178,15 +186,17 @@ func LoadConfig(path string) (Config, error) {
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&f); err != nil {
+		if hasOldTrustFields(b) {
+			return Config{}, fmt.Errorf("%s holds trust settings (allowed, egress_check_tailnet_peer, ca_public_key or host_cert) from before runners joined by invite: rejoin with install.sh --join (allmyram install --join on a Mac)", path)
+		}
 		return Config{}, fmt.Errorf("%s: %w", path, err)
 	}
 	cfg := Config{
 		Name: f.Name, Backend: f.Backend, StateDir: f.StateDir, RepoDir: f.RepoDir, StagingRoot: f.StagingRoot, WorkspaceRoot: f.WorkspaceRoot,
-		WardenSocket: f.WardenSocket, ProxyListen: f.ProxyListen, Allowed: f.Allowed,
-		CAPublicKey: f.CAPublicKey, HostKey: f.HostKey, HostCert: f.HostCert,
-		EgressCheckTailnetPeer: f.EgressCheckTailnetPeer,
-		DefaultTimeLimit:       defaultTimeLimit,
-		MaxPushBytes:           f.MaxPushBytes, MaxWorkspaceBytes: f.MaxWorkspaceBytes, MaxWorkspaceEntries: f.MaxWorkspaceEntries,
+		WardenSocket: f.WardenSocket, ProxyListen: f.ProxyListen,
+		TrustFile: f.TrustFile, HostKey: f.HostKey, NTPServer: f.NTPServer,
+		DefaultTimeLimit: defaultTimeLimit,
+		MaxPushBytes:     f.MaxPushBytes, MaxWorkspaceBytes: f.MaxWorkspaceBytes, MaxWorkspaceEntries: f.MaxWorkspaceEntries,
 	}
 	if f.MaxPushBytes < 0 || f.MaxWorkspaceBytes < 0 || f.MaxWorkspaceEntries < 0 {
 		return Config{}, fmt.Errorf("%s: max_push_bytes, max_workspace_bytes and max_workspace_entries must be positive", path)
@@ -223,16 +233,10 @@ func LoadConfig(path string) (Config, error) {
 	default:
 		return Config{}, fmt.Errorf("%s: backend %q is neither %q nor %q", path, cfg.Backend, BackendWarden, BackendLima)
 	}
-	if cfg.EgressCheckTailnetPeer == "" {
-		return Config{}, fmt.Errorf("%s: egress_check_tailnet_peer is required: the egress self-check needs a tailnet address a job must not reach", path)
-	}
-	if _, err := netip.ParseAddr(cfg.EgressCheckTailnetPeer); err != nil {
-		return Config{}, fmt.Errorf("%s: egress_check_tailnet_peer: %w", path, err)
-	}
 	for _, req := range []struct{ name, value string }{
 		{"name", cfg.Name}, {"state_dir", cfg.StateDir}, {"repo_dir", cfg.RepoDir},
 		{"staging_root", cfg.StagingRoot}, {"workspace_root", cfg.WorkspaceRoot}, {"warden_socket", cfg.WardenSocket},
-		{"ca_public_key", cfg.CAPublicKey}, {"host_key", cfg.HostKey}, {"host_cert", cfg.HostCert},
+		{"trust_file", cfg.TrustFile}, {"host_key", cfg.HostKey},
 	} {
 		if req.name == "workspace_root" && cfg.Backend == BackendLima {
 			continue
@@ -241,9 +245,21 @@ func LoadConfig(path string) (Config, error) {
 			return Config{}, fmt.Errorf("%s: %s is required", path, req.name)
 		}
 	}
-	if len(cfg.Allowed) == 0 || slices.Contains(cfg.Allowed, "") {
-		return Config{}, fmt.Errorf("%s: allowed must list at least one client node key, and no empty ones", path)
+	tb, err := os.ReadFile(cfg.TrustFile)
+	if err != nil {
+		return Config{}, err
 	}
+	var tf TrustFile
+	dec = json.NewDecoder(bytes.NewReader(tb))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&tf); err != nil {
+		return Config{}, fmt.Errorf("%s: %w", cfg.TrustFile, err)
+	}
+	if err := tf.Validate(); err != nil {
+		return Config{}, fmt.Errorf("%s: %w", cfg.TrustFile, err)
+	}
+	cfg.Owner, _ = tf.owner()
+	cfg.Allowed, cfg.EgressCheckTailnetPeer = tf.Allowed, tf.EgressCheckTailnetPeer
 	return cfg, nil
 }
 
@@ -251,13 +267,14 @@ func LoadConfig(path string) (Config, error) {
 // JSON LoadConfig reads. Fields at their zero value are left out, so
 // LoadConfig fills in their defaults. With BackendLima the fields LoadConfig
 // derives from state_dir, and proxy_listen, are left out too: LoadConfig
-// refuses them there, and a config it returned must load again.
+// refuses them there, and a config it returned must load again. Owner,
+// Allowed and EgressCheckTailnetPeer come from the trust file and are not
+// written.
 func WriteConfig(path string, c Config) error {
 	f := configFile{
 		Name: c.Name, Backend: c.Backend, StateDir: c.StateDir, RepoDir: c.RepoDir,
 		StagingRoot: c.StagingRoot, WorkspaceRoot: c.WorkspaceRoot, WardenSocket: c.WardenSocket,
-		ProxyListen: c.ProxyListen, EgressCheckTailnetPeer: c.EgressCheckTailnetPeer, Allowed: c.Allowed,
-		CAPublicKey: c.CAPublicKey, HostKey: c.HostKey, HostCert: c.HostCert,
+		ProxyListen: c.ProxyListen, TrustFile: c.TrustFile, HostKey: c.HostKey, NTPServer: c.NTPServer,
 		MaxPushBytes: c.MaxPushBytes, MaxWorkspaceBytes: c.MaxWorkspaceBytes, MaxWorkspaceEntries: c.MaxWorkspaceEntries,
 		Limactl: c.Limactl, VMCPUs: c.VMCPUs, VMMemory: c.VMMemory,
 	}
@@ -366,6 +383,21 @@ func (c Config) ShareDir() string { return filepath.Join(c.StateDir, "vm-share")
 // hands the VM through the share, <StateDir>/vm-bin. It assembles it at each
 // start from what its binary carries (package vmpayload).
 func (c Config) VMBinDir() string { return filepath.Join(c.StateDir, "vm-bin") }
+
+// hasOldTrustFields reports whether a runner.json still holds the trust
+// settings that now live in trust.json.
+func hasOldTrustFields(b []byte) bool {
+	var m map[string]json.RawMessage
+	if json.Unmarshal(b, &m) != nil {
+		return false
+	}
+	for _, k := range []string{"allowed", "egress_check_tailnet_peer", "ca_public_key", "host_cert"} {
+		if _, ok := m[k]; ok {
+			return true
+		}
+	}
+	return false
+}
 
 // applyLimitDefaults fills in the size limits left at zero.
 func (c *Config) applyLimitDefaults() {
