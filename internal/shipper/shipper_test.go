@@ -1038,3 +1038,71 @@ func TestNotConnectedWaitsForSink(t *testing.T) {
 		t.Fatalf("stdout = %q", got)
 	}
 }
+
+// A sink rejecting batch after batch gets one warning, and another only
+// after a batch went through.
+func TestRejectedBatchesLoggedOnceUntilSuccess(t *testing.T) {
+	env := newSink(t, 1<<10)
+	env.connect()
+	log, logs := testLogger(t, "shipper")
+	s := newShipper(t, filepath.Join(t.TempDir(), "telemetry"), env.exp, log)
+	start(t, s)
+
+	big := bytes.Repeat([]byte("x"), 2<<10)
+	// Kinds alternate so each big record is a batch of its own.
+	s.Buffer.Add(Logs, big)
+	s.Buffer.Add(Metrics, big)
+	s.Buffer.Add(Logs, big)
+	waitFor(t, "the buffer to empty", func() bool { return s.Buffer.Stats().RAMBytes == 0 })
+	if got := logs.take(); strings.Count(got, "level=WARN") != 1 || !strings.Contains(got, "413") {
+		t.Fatalf("shipper logs after three rejected batches = %q, want one warning", got)
+	}
+
+	s.Buffer.Add(Metrics, heartbeat(7))
+	waitFor(t, "the heartbeat", func() bool { return len(sinkUptimes(t, env.storeDir)) == 1 })
+	s.Buffer.Add(Logs, big)
+	waitFor(t, "the warning after the success", func() bool { return strings.Contains(logs.String(), "level=WARN") })
+	waitFor(t, "the buffer to empty", func() bool { return s.Buffer.Stats().RAMBytes == 0 })
+	if got := logs.take(); strings.Count(got, "level=WARN") != 1 {
+		t.Fatalf("shipper logs after a success and another rejection = %q, want one warning", got)
+	}
+}
+
+// A run whose job output the sink rejects batch after batch gets one
+// warning; another run gets its own.
+func TestJobOutputRejectionsLoggedOncePerRun(t *testing.T) {
+	env := newSink(t, 1<<10)
+	env.connect()
+	sender := &countingSender{Exporter: env.exp}
+	log, logs := testLogger(t, "shipper")
+	s := newShipper(t, filepath.Join(t.TempDir(), "telemetry"), env.exp, log)
+	s.Sender = sender
+	ctx, _ := start(t, s)
+
+	bigLine := "2026-11-25T12:00:00Z stdout F " + strings.Repeat("x", 2<<10)
+	logPath := filepath.Join(t.TempDir(), "0.log")
+	writeCRI(t, logPath, bigLine)
+	var mu sync.Mutex
+	running := true
+	s.FollowRun(ctx, "run-1", logPath, func() bool { mu.Lock(); defer mu.Unlock(); return running })
+	waitFor(t, "the first rejected batch", func() bool { return sender.count() == 1 })
+	writeCRI(t, logPath, bigLine)
+	waitFor(t, "the second rejected batch", func() bool { return sender.count() == 2 })
+	writeCRI(t, logPath, "2026-11-25T12:00:01Z stdout F small")
+	waitFor(t, "the small line", func() bool { return len(sinkOutput(t, env.storeDir)) == 1 })
+	mu.Lock()
+	running = false
+	mu.Unlock()
+	waitFollowers(t, s)
+	if got := logs.take(); strings.Count(got, "level=WARN") != 1 || !strings.Contains(got, "run_id=run-1") {
+		t.Fatalf("shipper logs for run-1 = %q, want one warning naming it", got)
+	}
+
+	other := filepath.Join(t.TempDir(), "0.log")
+	writeCRI(t, other, bigLine)
+	s.FollowRun(ctx, "run-2", other, func() bool { return false })
+	waitFollowers(t, s)
+	if got := logs.take(); strings.Count(got, "level=WARN") != 1 || !strings.Contains(got, "run_id=run-2") {
+		t.Fatalf("shipper logs for run-2 = %q, want one warning naming it", got)
+	}
+}

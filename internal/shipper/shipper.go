@@ -66,6 +66,8 @@ type Shipper struct {
 func (s *Shipper) Run(ctx context.Context) {
 	s.resume(ctx)
 
+	// warned is set once a rejected batch is logged, until one goes through.
+	warned := false
 	for {
 		batch, ok := s.Buffer.Next(maxBatch)
 		if !ok {
@@ -81,8 +83,15 @@ func (s *Shipper) Run(ctx context.Context) {
 		if err != nil && ctx.Err() != nil {
 			return
 		}
-		wait, settled := s.outcome(err, kind, len(batch.Body))
+		wait, settled, rejected := outcome(err)
 		if settled {
+			switch {
+			case rejected == nil:
+				warned = false
+			case !warned:
+				s.warnRejected(rejected, kind, len(batch.Body), "until one goes through")
+				warned = true
+			}
 			s.Buffer.Confirm(batch)
 			continue
 		}
@@ -118,23 +127,30 @@ func (s *Shipper) wait(ctx context.Context, err error, d time.Duration) bool {
 }
 
 // outcome reads a Send result. settled means the sink is done with the
-// request: it confirmed it, or rejected it for good, which is logged once.
-// Otherwise the request should be sent again after wait.
-func (s *Shipper) outcome(err error, kind string, size int, attrs ...any) (wait time.Duration, settled bool) {
+// request: it confirmed it, or rejected it for good, in which case rejected
+// is the sink's answer. Otherwise the request should be sent again after
+// wait.
+func outcome(err error) (wait time.Duration, settled bool, rejected *otlplink.RejectedError) {
 	if err == nil {
-		return 0, true
+		return 0, true, nil
 	}
 	if rejected, ok := errors.AsType[*otlplink.RejectedError](err); ok {
-		s.logger().Warn("shipper: the sink rejected a batch; dropping it",
-			append([]any{"kind", kind, "bytes", size, "status", rejected.Status}, attrs...)...)
-		return 0, true
+		return 0, true, rejected
 	}
 	if retry, ok := errors.AsType[*otlplink.RetryError](err); ok {
-		return retry.After, false
+		return retry.After, false, nil
 	}
 	// Any failure that names no wait. (ErrNotConnected is waited out
 	// until a sink connects; see wait.)
-	return retryWait, false
+	return retryWait, false, nil
+}
+
+// warnRejected logs a batch the sink rejected. Callers log only the first of
+// a series, so a sink rejecting everything doesn't flood the journal; what
+// ends the series is in the message.
+func (s *Shipper) warnRejected(rejected *otlplink.RejectedError, kind string, size int, until string, attrs ...any) {
+	s.logger().Warn("shipper: the sink rejected a batch; dropping it (further rejections go unlogged "+until+")",
+		append([]any{"kind", kind, "bytes", size, "status", rejected.Status}, attrs...)...)
 }
 
 func (s *Shipper) logger() *slog.Logger {

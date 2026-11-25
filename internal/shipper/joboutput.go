@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"allmyram/internal/crilog"
+	"allmyram/internal/otlplink"
 	"allmyram/internal/telemetry"
 
 	"github.com/google/renameio/v2"
@@ -170,14 +171,21 @@ func (s *Shipper) follow(ctx context.Context, generation uint64, runID, logPath 
 	}()
 
 	var batch jobOutputBatch
+	// warned is set once a rejected batch of this run is logged.
+	warned := false
 	// send delivers the batch and, once the sink is done with it, moves the
 	// run's position past it.
 	send := func() error {
 		if batch.records == 0 {
 			return nil
 		}
-		if err := s.deliver(ctx, batch.body, "run_id", runID); err != nil {
+		rejected, err := s.deliver(ctx, batch.body)
+		if err != nil {
 			return err
+		}
+		if rejected != nil && !warned {
+			s.warnRejected(rejected, Logs.Path(), len(batch.body), "for this run", "run_id", runID)
+			warned = true
 		}
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -244,20 +252,20 @@ func (s *Shipper) follow(ctx context.Context, generation uint64, runID, logPath 
 }
 
 // deliver sends one batch of job output until the sink confirms or rejects
-// it, waiting as Run does between tries. It fails only when ctx is done.
-func (s *Shipper) deliver(ctx context.Context, body []byte, attrs ...any) error {
-	kind := Logs.Path()
+// it, waiting as Run does between tries, and returns the sink's answer if it
+// rejected the batch. It fails only when ctx is done.
+func (s *Shipper) deliver(ctx context.Context, body []byte) (*otlplink.RejectedError, error) {
 	for {
-		err := s.Sender.Send(ctx, kind, body)
+		err := s.Sender.Send(ctx, Logs.Path(), body)
 		if err != nil && ctx.Err() != nil {
-			return ctx.Err()
+			return nil, ctx.Err()
 		}
-		wait, settled := s.outcome(err, kind, len(body), attrs...)
+		wait, settled, rejected := outcome(err)
 		if settled {
-			return nil
+			return rejected, nil
 		}
 		if !s.wait(ctx, err, wait) {
-			return ctx.Err()
+			return nil, ctx.Err()
 		}
 	}
 }
