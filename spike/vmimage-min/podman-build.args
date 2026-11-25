@@ -1,0 +1,7 @@
+# Extra `podman build` flags for this Containerfile, one per line (read by
+# spike/vmimage/build.sh). bootc-base-imagectl build-rootfs runs rpm-ostree
+# compose, which runs package scripts under bubblewrap; without these, bwrap
+# fails with "Creating new namespace failed: Operation not permitted".
+--cap-add=all
+--security-opt=label=type:container_runtime_t
+--device=/dev/fuse

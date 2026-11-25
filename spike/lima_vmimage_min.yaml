@@ -1,0 +1,47 @@
+# Lima VM for experiment 23: the runner's VM booted from the image
+# spike/vmimage/build.sh --image-dir spike/vmimage-min makes (Fedora bootc
+# built up from `minimal`, read-only root), /var on the root disk. The share,
+# the warden socket's forward and the ports rule are
+# internal/limavm/template.yaml's. Spike setup, in a scratch LIMA_HOME, never
+# ~/.lima or the runner's:
+#
+#   export LIMA_HOME=/private/tmp/claude-501/v23
+#   limactl create --tty=false --name x23 \
+#     --set '.images[0].location="/private/tmp/claude-501/v23out/allmyram-vm.raw"' \
+#     --set '.mounts[0].location="/private/tmp/claude-501/v23share"' \
+#     --set '.portForwards[0].hostSocket="/private/tmp/claude-501/v23/warden.sock"' \
+#     spike/lima_vmimage_min.yaml
+#
+# spike/lima_vm_reset.py does this and more.
+minimumLimaVersion: 2.0.0
+# The local image only: no base template, no fallback download.
+images:
+- location: /nonexistent-set-on-create/allmyram-vm.raw
+  arch: aarch64
+vmType: vz
+cpus: 4
+memory: 8GiB
+disk: 20GiB
+# Lima's boot script installs its guest agent under this prefix at every
+# boot; /usr/local is part of the read-only /usr here.
+guestInstallPrefix: /var/usrlocal
+plain: false
+containerd:
+  system: false
+  user: false
+ssh:
+  forwardAgent: false
+mountType: virtiofs
+# The share is the only thing of the Mac's the VM sees.
+mounts:
+- location: /nonexistent-set-on-create
+  mountPoint: /var/lib/allmyram/share
+  writable: true
+portForwards:
+- guestSocket: /run/allmyram-warden/warden.sock
+  hostSocket: /nonexistent-set-on-create/warden.sock
+# Lima forwards every TCP port the VM listens on to the Mac's localhost by
+# default; nothing of the VM's is to be reachable from the Mac but the socket.
+- guestPortRange: [1, 65535]
+  guestIP: 0.0.0.0
+  ignore: true

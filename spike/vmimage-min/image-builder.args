@@ -1,0 +1,10 @@
+# Extra `image-builder build` flags for this Containerfile (read by
+# spike/vmimage/build.sh). image-builder runs osbuild's stages inside the
+# bootc image itself unless told otherwise, and osbuild's runners are Python:
+# with no python3 in this image they fail ("bwrap: execvp
+# /run/osbuild/runner/org.osbuild.linux: No such file or directory"). The
+# pinned standard base (the Containerfile's builder stage, which build.sh
+# tags) is the build root instead. It is named by that tag: image-builder
+# looks the base's digest up as its arm64 manifest's, which local storage
+# does not hold under that name.
+--bootc-build-ref localhost/allmyram-vm-builder:latest

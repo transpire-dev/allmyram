@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# Build the Mac runner's VM image for experiment 22: spike/vmimage/Containerfile
+# Build the Mac runner's VM image for experiments 22 and 23: a Containerfile
 # (Fedora bootc, digest-pinned, plus allmyram's VM bits) as a raw disk image
 # for Lima. Run on an Apple-silicon Mac as the user, never as root:
 #
 #   spike/vmimage/build.sh --lima-home /private/tmp/claude-501/v22b
+#   spike/vmimage/build.sh --lima-home /private/tmp/claude-501/v23b \
+#       --image-dir spike/vmimage-min --out /private/tmp/claude-501/v23out
 #
 # It builds allmyram and allmyram-warden for linux/arm64, stages the build
 # context (this directory, deploy/linux/, gVisor's tarball checked against
@@ -25,6 +27,14 @@
 #                     a runner's state). Its path must be short: Lima's
 #                     sockets live under it.
 #   --out DIR         where the results go (default: <repo>/dist/vmimage)
+#   --image-dir DIR   the directory holding the Containerfile and the files it
+#                     copies (default: spike/vmimage, experiment 22's image);
+#                     every file in it but build.sh and build-vm.yaml goes into
+#                     the build context; its podman-build.args, when there is
+#                     one, holds extra `podman build` flags, one per line, and
+#                     its image-builder.args extra `image-builder build` flags
+#   --target STAGE    build this stage of the Containerfile (podman build
+#                     --target), such as spike/vmimage-min's floor image
 #   --gvisor FILE     gVisor's aarch64 gvisor.tar.zstd (default:
 #                     <repo>/spike/.cache/gvisor.tar.zstd, downloaded there
 #                     when missing); checked against install.sh's sha512
@@ -44,10 +54,13 @@ gvisor_url=https://storage.googleapis.com/gvisor/releases/release/20261116.0/aar
 die() { echo "build.sh: $*" >&2; exit 1; }
 
 lima_home="" out="$repo/dist/vmimage" gvisor="$repo/spike/.cache/gvisor.tar.zstd" no_cache="" keep_vm=no
+image_dir=$here target=()
 while [[ $# -gt 0 ]]; do
   case $1 in
     --lima-home) lima_home=${2:?--lima-home needs a directory}; shift 2 ;;
     --out) out=${2:?--out needs a directory}; shift 2 ;;
+    --image-dir) image_dir=${2:?--image-dir needs a directory}; shift 2 ;;
+    --target) target=(--target "${2:?--target needs a stage}"); shift 2 ;;
     --gvisor) gvisor=${2:?--gvisor needs a file}; shift 2 ;;
     --no-cache) no_cache=--no-cache; shift ;;
     --keep-vm) keep_vm=yes; shift ;;
@@ -58,6 +71,8 @@ done
 
 [[ $EUID -ne 0 ]] || die "run as the Mac user, not root"
 [[ $(uname -s) == Darwin && $(uname -m) == arm64 ]] || die "needs an Apple-silicon Mac (image-builder builds for its own arch: arm64)"
+[[ -f $image_dir/Containerfile ]] || die "no Containerfile in $image_dir"
+image_dir=$(cd "$image_dir" && pwd)
 [[ -n $lima_home ]] || die "--lima-home is required (see --help)"
 [[ $lima_home == /* ]] || die "--lima-home $lima_home must be absolute"
 case $lima_home in
@@ -103,7 +118,7 @@ ctx=$work/context
 mkdir -p "$work"
 find "$work" -mindepth 1 -delete
 mkdir -p "$ctx/deploy-linux"
-cp "$here"/{Containerfile,sysusers.conf,containerd.toml,warden-vm.conf,warden.json,tmpfiles.conf,var.mount,allmyram-var-makefs.service,lima-guestagent.conf} "$ctx/"
+find "$image_dir" -maxdepth 1 -type f ! -name build.sh ! -name build-vm.yaml -exec cp {} "$ctx/" \;
 cp "$repo"/deploy/linux/{05-allmyram-egress.conflist,egress.nft,allmyram.slice,allmyram-egress.service,allmyram-warden.service,allmyram-proxy.service} "$ctx/deploy-linux/"
 cp "$gvisor" "$ctx/gvisor.tar.zstd"
 (cd "$repo" && GOOS=linux GOARCH=arm64 CGO_ENABLED=0 run go build -trimpath -ldflags='-s -w' -o "$ctx/" ./cmd/allmyram ./cmd/allmyram-warden)
@@ -121,19 +136,38 @@ run limactl shell "$instance" -- test -f /mnt/work/context/Containerfile ||
   die "the build VM in $LIMA_HOME mounts another directory; delete it (limactl delete -f $instance) and rerun"
 
 step "podman build"
-run limactl shell "$instance" -- sudo podman build $no_cache -t localhost/allmyram-vm:latest /mnt/work/context
+build_args=()
+if [[ -f $image_dir/podman-build.args ]]; then
+  while IFS= read -r line; do
+    [[ -z $line || $line == \#* ]] || build_args+=("$line")
+  done < "$image_dir/podman-build.args"
+fi
+run limactl shell "$instance" -- sudo podman build $no_cache ${target[@]+"${target[@]}"} ${build_args[@]+"${build_args[@]}"} -t localhost/allmyram-vm:latest /mnt/work/context
+# A Containerfile with a stage named builder gets it tagged too, so that
+# image-builder.args can name it (--bootc-build-ref) by a tag in local storage.
+if grep -qi '^FROM .* AS builder$' "$image_dir/Containerfile"; then
+  run limactl shell "$instance" -- sudo podman build --target builder ${build_args[@]+"${build_args[@]}"} -t localhost/allmyram-vm-builder:latest /mnt/work/context
+fi
 run limactl shell "$instance" -- sudo bash -c '
   set -euo pipefail
-  base=$(sed -n "s/^FROM //p" /mnt/work/context/Containerfile)
+  base=$(sed -n "s/^FROM \([^ ]*\).*/\1/p" /mnt/work/context/Containerfile | grep / | sort -u)
   echo "image $(podman image inspect --format "{{.Id}}" localhost/allmyram-vm:latest)" > /mnt/work/image-id.txt
   echo "base $base" >> /mnt/work/image-id.txt
-  podman run --rm localhost/allmyram-vm:latest rpm -qa | sort > /mnt/work/rpms.txt'
+  # From the image'"'"'s own rpm database, read by the build VM'"'"'s rpm: a
+  # small image need not hold rpm itself.
+  mnt=$(podman image mount localhost/allmyram-vm:latest)
+  rpm -qa --root "$mnt" | sort > /mnt/work/rpms.txt
+  podman image unmount localhost/allmyram-vm:latest >/dev/null'
 
 step "image-builder"
+ib_args=""
+if [[ -f $image_dir/image-builder.args ]]; then
+  ib_args=$(grep -v '^#' "$image_dir/image-builder.args" | tr '\n' ' ')
+fi
 run limactl shell "$instance" -- sudo bash -c '
   set -euo pipefail
   rm -rf /var/tmp/allmyram-vm
-  image-builder build raw --bootc-ref localhost/allmyram-vm:latest --bootc-default-fs xfs --output-dir /var/tmp/allmyram-vm
+  image-builder build raw --bootc-ref localhost/allmyram-vm:latest --bootc-default-fs xfs '"$ib_args"' --output-dir /var/tmp/allmyram-vm
   raw=$(find /var/tmp/allmyram-vm -name "*.raw" -type f)
   [[ $(wc -l <<<"$raw") -eq 1 && -n $raw ]] || { echo "expected one .raw under /var/tmp/allmyram-vm, found: $raw"; exit 1; }
   ls -ls "$raw"
