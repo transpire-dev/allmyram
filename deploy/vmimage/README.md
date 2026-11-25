@@ -92,3 +92,9 @@ at 771–789 MB; that is the bar a change to the image must not raise.
 | Binaries copied from the share with `install` | 814, 819, 805, 822, 822 |
 | Copied with `dd` `nocache` (kept) | 788, 776, 793 |
 | Trim: `systemd-networkd-wait-online.service` masked (kept; userspace boot 2.4 s against 4.4 s) | 785, 775, 765, 784 |
+| Trim: auditd, sysstat, systemd-cron and rng-tools5 in `pkg.exclude` (left out: higher; 288 packages against 298) | 812, 836, 823, 826 |
+| Revision 1 as built by `just vm-image` (`just vm-image-check`) | 783 |
+
+The package trim raised the footprint by about 45 MB; why was not looked
+into. Footprints vary by about 20 MB between boots of the same image, so a
+change needs several boots to show.
