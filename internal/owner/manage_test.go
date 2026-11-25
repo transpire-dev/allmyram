@@ -157,7 +157,9 @@ func writeSinkRecord(t *testing.T, l *Laptop, node key.NodePublic) {
 	t.Helper()
 	rec, err := trust.SignSinkRecord(ownerSigner(t, l), time.Now(), node)
 	must(t, err)
-	must(t, l.Dir.WriteSinkRecord(rec))
+	ownerPub, err := l.Dir.OwnerPub()
+	must(t, err)
+	must(t, l.Dir.UpdateSinkRecord(ownerPub, func(*trust.SinkRecord) (*trust.SinkRecord, error) { return &rec, nil }))
 }
 
 // captureAgentLog keeps the log line the in-process agent writes for each

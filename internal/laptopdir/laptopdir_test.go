@@ -522,7 +522,7 @@ func TestSinkRecord(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := d.WriteSinkRecord(rec); err != nil {
+	if err := d.UpdateSinkRecord(owner.PublicKey(), func(*trust.SinkRecord) (*trust.SinkRecord, error) { return &rec, nil }); err != nil {
 		t.Fatal(err)
 	}
 	got, err := d.ReadSinkRecord(owner.PublicKey())
@@ -643,7 +643,7 @@ func TestRemoveSinkRecord(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := d.WriteSinkRecord(rec); err != nil {
+	if err := d.UpdateSinkRecord(owner.PublicKey(), func(*trust.SinkRecord) (*trust.SinkRecord, error) { return &rec, nil }); err != nil {
 		t.Fatal(err)
 	}
 	unlock, err := filelock.Lock(d.File(SinkRecordLock))

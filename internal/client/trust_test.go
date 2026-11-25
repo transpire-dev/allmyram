@@ -661,7 +661,7 @@ func (g *rig) laptopSinkRecord() *trust.SinkRecord {
 
 func (g *rig) laptopHoldsSinkRecord(rec trust.SinkRecord) {
 	g.t.Helper()
-	if err := g.laptop().WriteSinkRecord(rec); err != nil {
+	if err := g.laptop().UpdateSinkRecord(g.owner.PublicKey(), func(*trust.SinkRecord) (*trust.SinkRecord, error) { return &rec, nil }); err != nil {
 		g.t.Fatal(err)
 	}
 }
