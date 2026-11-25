@@ -7,8 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"time"
 
+	"go4.org/mem"
 	"golang.org/x/crypto/ssh"
+	"tailscale.com/types/key"
 )
 
 // Domain tags prefix every signed message so a signature made for one purpose
@@ -16,6 +19,7 @@ import (
 const (
 	ApprovalTag   = "allmyram-client-key-v1\x00"
 	RevocationTag = "allmyram-revoke-v1\x00"
+	SinkRecordTag = "allmyram-sink-record-v1\x00"
 )
 
 // MaxRevocations caps a revocation set so it always fits in one 64 KiB sync
@@ -248,3 +252,90 @@ func ParseRevocations(owner ssh.PublicKey, b []byte) (*Revocations, error) {
 	}
 	return r, nil
 }
+
+// SinkRecord is the owner's signed statement of which tailcat node is the
+// sink as of Signed. A zero NodeKey says there is no sink. The signing time
+// orders records: the newest wins.
+type SinkRecord struct {
+	Signed  time.Time // whole-second precision
+	NodeKey key.NodePublic
+	Sig     *ssh.Signature
+}
+
+// nodeKeyBytes is the 32 raw key bytes, or none for the zero key.
+func nodeKeyBytes(k key.NodePublic) []byte {
+	if k.IsZero() {
+		return nil
+	}
+	raw := k.Raw32()
+	return raw[:]
+}
+
+func sinkRecordMessage(owner ssh.PublicKey, signed time.Time, nodeKey key.NodePublic) []byte {
+	body := ssh.Marshal(struct {
+		Owner   []byte
+		Signed  uint64
+		NodeKey []byte
+	}{owner.Marshal(), uint64(signed.Unix()), nodeKeyBytes(nodeKey)})
+	return append([]byte(SinkRecordTag), body...)
+}
+
+func SignSinkRecord(owner ssh.Signer, signed time.Time, nodeKey key.NodePublic) (SinkRecord, error) {
+	if err := CheckOwnerKeyType(owner.PublicKey()); err != nil {
+		return SinkRecord{}, err
+	}
+	msg := sinkRecordMessage(owner.PublicKey(), signed, nodeKey)
+	sig, err := owner.Sign(rand.Reader, msg)
+	if err != nil {
+		return SinkRecord{}, fmt.Errorf("trust: sign: %w", err)
+	}
+	if err := owner.PublicKey().Verify(msg, sig); err != nil {
+		return SinkRecord{}, errors.New("trust: the agent returned a signature that does not verify under owner.pub")
+	}
+	return SinkRecord{Signed: time.Unix(signed.Unix(), 0), NodeKey: nodeKey, Sig: sig}, nil
+}
+
+func (r SinkRecord) Verify(owner ssh.PublicKey) error {
+	if r.Sig == nil {
+		return errors.New("trust: missing signature")
+	}
+	if err := owner.Verify(sinkRecordMessage(owner, r.Signed, r.NodeKey), r.Sig); err != nil {
+		return fmt.Errorf("%w: %w", ErrBadSignature, err)
+	}
+	return nil
+}
+
+func (r SinkRecord) Marshal() []byte {
+	return ssh.Marshal(struct {
+		Signed  uint64
+		NodeKey []byte
+		Sig     []byte
+	}{uint64(r.Signed.Unix()), nodeKeyBytes(r.NodeKey), ssh.Marshal(*r.Sig)})
+}
+
+func ParseSinkRecord(b []byte) (SinkRecord, error) {
+	var w struct {
+		Signed  uint64
+		NodeKey []byte
+		Sig     []byte
+	}
+	if err := ssh.Unmarshal(b, &w); err != nil {
+		return SinkRecord{}, fmt.Errorf("trust: parse sink record: %w", err)
+	}
+	var nodeKey key.NodePublic
+	switch len(w.NodeKey) {
+	case 0:
+	case 32:
+		nodeKey = key.NodePublicFromRaw32(mem.B(w.NodeKey))
+	default:
+		return SinkRecord{}, fmt.Errorf("trust: parse sink record: node key is %d bytes, not 32", len(w.NodeKey))
+	}
+	sig := new(ssh.Signature)
+	if err := ssh.Unmarshal(w.Sig, sig); err != nil {
+		return SinkRecord{}, fmt.Errorf("trust: parse sink record signature: %w", err)
+	}
+	return SinkRecord{Signed: time.Unix(int64(w.Signed), 0), NodeKey: nodeKey, Sig: sig}, nil
+}
+
+// NewerThan reports whether r was signed strictly after o.
+func (r SinkRecord) NewerThan(o SinkRecord) bool { return r.Signed.After(o.Signed) }
