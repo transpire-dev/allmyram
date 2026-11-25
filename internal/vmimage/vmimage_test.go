@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -31,9 +32,10 @@ func sha512Hex(b []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// testRaw stands in for the 2 GiB disk image: some data, a hole and a tail
-// of zeros, which a sparse raw must still be as long as.
-var testRaw = append(append([]byte("a disk image for tests\n"), make([]byte, 3*4096)...), []byte("more data\n")...)
+// testRaw stands in for the 2 GiB disk image: some data, a hole, more data
+// and a tail of zeros, which writeSparse only seeks over and a sparse raw
+// must still be as long as. The tail ends partway through a block.
+var testRaw = slices.Concat([]byte("a disk image for tests\n"), make([]byte, 3*4096), []byte("more data\n"), make([]byte, 2*4096+100))
 
 // useTestImage pins the package to zst until the test ends.
 func useTestImage(t *testing.T, zst []byte) {
@@ -273,5 +275,53 @@ func TestPinIsConsistent(t *testing.T) {
 	}
 	if len(SHA512) != 128 {
 		t.Errorf("SHA512 has %d hex digits, want 128", len(SHA512))
+	}
+}
+
+// truncatedReader yields data, then fails with err.
+type truncatedReader struct {
+	data []byte
+	err  error
+}
+
+func (r *truncatedReader) Read(p []byte) (int, error) {
+	if len(r.data) == 0 {
+		return 0, r.err
+	}
+	n := copy(p, r.data)
+	r.data = r.data[n:]
+	return n, nil
+}
+
+// Only io.EOF ends the image. zstd's decoder can report a truncated stream
+// as io.ErrUnexpectedEOF, which must fail the unpack, not end it early.
+func TestWriteSparseFailsOnUnexpectedEOF(t *testing.T) {
+	for _, n := range []int{0, 100, 4096, 1 << 20, 1<<20 + 7} {
+		f, err := os.CreateTemp(t.TempDir(), "raw")
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := &truncatedReader{data: bytes.Repeat([]byte{1}, n), err: io.ErrUnexpectedEOF}
+		if err := writeSparse(f, r); !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Errorf("after %d bytes: writeSparse = %v, want io.ErrUnexpectedEOF", n, err)
+		}
+		f.Close()
+	}
+}
+
+// An unpack of a truncated image fails, and leaves no raw behind.
+func TestUnpackFailsOnTruncatedImage(t *testing.T) {
+	zst := zstdBytes(t, slices.Concat(bytes.Repeat([]byte("data"), 1<<18), testRaw))
+	dir := t.TempDir()
+	short := filepath.Join(dir, File)
+	if err := os.WriteFile(short, zst[:len(zst)-8], 0o644); err != nil {
+		t.Fatal(err)
+	}
+	raw := rawName(dir)
+	if err := unpack(short, raw); err == nil {
+		t.Error("unpack of a truncated image succeeded")
+	}
+	if got := strings.Join(cacheNames(t, dir), " "); got != File {
+		t.Errorf("dir holds %s after a failed unpack, want %s only", got, File)
 	}
 }

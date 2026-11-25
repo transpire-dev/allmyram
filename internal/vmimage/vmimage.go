@@ -220,7 +220,7 @@ func writeSparse(f *os.File, r io.Reader) error {
 	zero := make([]byte, holeBlock)
 	var size int64
 	for {
-		n, rerr := io.ReadFull(r, buf)
+		n, rerr := fill(r, buf)
 		chunk := buf[:n]
 		for off := 0; off < len(chunk); {
 			end := min(off+holeBlock, len(chunk))
@@ -245,7 +245,7 @@ func writeSparse(f *os.File, r io.Reader) error {
 			off = end
 		}
 		size += int64(n)
-		if rerr == io.EOF || rerr == io.ErrUnexpectedEOF {
+		if rerr == io.EOF {
 			break
 		}
 		if rerr != nil {
@@ -255,4 +255,21 @@ func writeSparse(f *os.File, r io.Reader) error {
 	// A trailing run of zeros was only seeked over; this gives the file its
 	// full length.
 	return f.Truncate(size)
+}
+
+// fill reads from r until buf is full or r returns an error, and returns how
+// much it read with that error. writeSparse ends cleanly on io.EOF alone:
+// zstd's decoder reports a truncated stream as io.ErrUnexpectedEOF, which
+// io.ReadFull also returns for a short last read, so with io.ReadFull the
+// two could not be told apart.
+func fill(r io.Reader, buf []byte) (int, error) {
+	n := 0
+	for n < len(buf) {
+		m, err := r.Read(buf[n:])
+		n += m
+		if err != nil {
+			return n, err
+		}
+	}
+	return n, nil
 }
