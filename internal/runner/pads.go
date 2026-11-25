@@ -47,9 +47,9 @@ import (
 type padStore struct {
 	root      string
 	log       *slog.Logger
-	floor     func() (uint64, error)      // bytes that must stay free
-	freeBytes func() (uint64, error)      // bytes free on the pads filesystem
-	clone     func(src, dst string) error // cloneTree; tests may block it
+	floor     func() (uint64, error)                           // bytes that must stay free
+	freeBytes func() (uint64, error)                           // bytes free on the pads filesystem
+	clone     func(ctx context.Context, src, dst string) error // cloneTree; tests may block it
 
 	// mu guards inUse and every pointer change: reading pointers to pick a
 	// source together with holding it, switching a pointer, and removing
@@ -135,8 +135,16 @@ func floorFor(path string, override uint64) (uint64, error) {
 // filesystems that clone blocks through copy_file_range (ZFS 2.2+, XFS,
 // btrfs) the copy shares blocks with src; elsewhere it copies bytes.
 // Modes and modification times are kept, and symlinks copied as links.
-func cloneTree(src, dst string) error {
-	return copy.Copy(src, dst, copy.Options{NumOfWorkers: 16, PreserveTimes: true})
+// Cancelling ctx stops the clone part way with ctx's error, leaving dst for
+// the caller to remove.
+func cloneTree(ctx context.Context, src, dst string) error {
+	return copy.Copy(src, dst, copy.Options{
+		NumOfWorkers:  16,
+		PreserveTimes: true,
+		// Skip is asked about every entry below src before it is copied;
+		// its error ends the copy.
+		Skip: func(os.FileInfo, string, string) (bool, error) { return false, ctx.Err() },
+	})
 }
 
 // isPathComponent reports whether s names one directory entry.
@@ -307,7 +315,7 @@ func (p *padStore) cloneOut(ctx context.Context, ref padRef, fresh bool, dst str
 	if err := os.Chtimes(src, now, now); err != nil {
 		return err
 	}
-	return p.clone(src, dst)
+	return p.clone(ctx, src, dst)
 }
 
 // release drops one clone's hold on version, deleting it if that was the

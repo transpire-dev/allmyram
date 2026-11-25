@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"log/slog"
 	"net"
@@ -220,6 +221,39 @@ func TestCloneOutRefusesACancelledContext(t *testing.T) {
 	}
 }
 
+// Cancelling a clone's context stops it part way with the context's error.
+func TestCloneTreeStopsWhenCancelled(t *testing.T) {
+	src := filepath.Join(t.TempDir(), "src")
+	for i := range 50 {
+		f := filepath.Join(src, fmt.Sprintf("d%d", i%5), fmt.Sprintf("f%d", i))
+		if err := os.MkdirAll(filepath.Dir(f), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(f, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	dst := filepath.Join(t.TempDir(), "dst")
+	if err := cloneTree(ctx, src, dst); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cloneTree with a cancelled context: %v, want context.Canceled", err)
+	}
+	var copied int
+	err := filepath.WalkDir(dst, func(_ string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			copied++
+		}
+		return err
+	})
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		t.Fatal(err)
+	}
+	if copied != 0 {
+		t.Errorf("a cancelled clone copied %d files", copied)
+	}
+}
+
 func TestPadRefMustNameOneDirectory(t *testing.T) {
 	p, _ := newTestPadStore(t)
 	for _, ref := range []padRef{
@@ -265,10 +299,10 @@ func TestPublishWaitsForClonesInFlight(t *testing.T) {
 	v1 := publishFiles(t, p, repoPad("main"), map[string]string{"who": "one"})
 
 	started, release := make(chan struct{}), make(chan struct{})
-	p.clone = func(src, dst string) error {
+	p.clone = func(ctx context.Context, src, dst string) error {
 		close(started)
 		<-release
-		return cloneTree(src, dst)
+		return cloneTree(ctx, src, dst)
 	}
 	dst := filepath.Join(t.TempDir(), "clone")
 	done := make(chan error)
@@ -481,10 +515,10 @@ func TestEnforceFloor(t *testing.T) {
 	keep := publishFiles(t, p, repoPad("main"), hundred("keep"))
 
 	started, release := make(chan struct{}), make(chan struct{})
-	p.clone = func(src, dst string) error {
+	p.clone = func(ctx context.Context, src, dst string) error {
 		close(started)
 		<-release
-		return cloneTree(src, dst)
+		return cloneTree(ctx, src, dst)
 	}
 	done := make(chan error)
 	go func() {
