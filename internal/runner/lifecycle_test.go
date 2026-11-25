@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"log/slog"
@@ -1401,5 +1402,89 @@ func TestNewOpensPads(t *testing.T) {
 	_, err := r.Submit(context.Background(), SubmitRequest{Job: padJob(targetPad), Repo: repo, Snapshot: snap})
 	if err == nil || err.Error() != "this runner's scratch pads are unavailable (details in the runner's log)" {
 		t.Errorf("Submit err %v", err)
+	}
+}
+
+// padRunWithLog submits a run with the given pads, whose job has exited with
+// Completed and left one line of output.
+func (s *sshRig) padRunWithLog(pads ...job.Pad) string {
+	s.t.Helper()
+	repo, snap := s.seed(map[string]string{"a.txt": "a\n"})
+	id, err := s.r.Submit(context.Background(), SubmitRequest{Job: padJob(pads...), Repo: repo, Snapshot: snap, Branch: "main"})
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	logPath := filepath.Join(s.t.TempDir(), "main.log")
+	if err := os.WriteFile(logPath, []byte(criLine("stdout", "F", "done")), 0o644); err != nil {
+		s.t.Fatal(err)
+	}
+	s.backend.setStatus(id, warden.StatusResponse{State: warden.StateExited, ExitCode: 0, Reason: "Completed", LogPath: logPath})
+	return id
+}
+
+// A run's pads are published after its Stop; attach waits for that and sends
+// what became of them.
+func TestAttachCarriesPadResults(t *testing.T) {
+	s := newSSHRig(t)
+	s.r.poll = 10 * time.Millisecond
+	root := s.usePads()
+	s.writeInPad("target", "f", "hello")
+	s.backend.mu.Lock()
+	s.backend.stopDelay = 400 * time.Millisecond
+	s.backend.mu.Unlock()
+	id := s.padRunWithLog(targetPad)
+	var final finalLine
+	select {
+	case got := <-s.attachInBackground(id):
+		lines := strings.Split(strings.TrimSpace(got), "\n")
+		if err := json.Unmarshal([]byte(lines[len(lines)-1]), &final); err != nil {
+			t.Fatalf("attach output %q: %v", got, err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("attach did not end")
+	}
+	want := []PadResult{{Name: "target", Scope: job.PadRepo, Published: true, Bytes: 5, Copied: !canReflink(root)}}
+	if !slices.Equal(final.Pads, want) || final.PadsPending {
+		t.Errorf("final line %+v, want pads %+v", final, want)
+	}
+}
+
+// If the pads are not published within padResultWait, attach says so.
+func TestAttachSaysPadsPending(t *testing.T) {
+	s := newSSHRig(t)
+	s.r.poll = 10 * time.Millisecond
+	s.r.padResultWait = 100 * time.Millisecond
+	s.usePads()
+	s.backend.mu.Lock()
+	s.backend.stopDelay = 3 * time.Second
+	s.backend.mu.Unlock()
+	id := s.padRunWithLog(targetPad)
+	select {
+	case got := <-s.attachInBackground(id):
+		if !strings.Contains(got, `"pads_pending":true`) || strings.Contains(got, `"pads":`) {
+			t.Errorf("attach output %q, want pads_pending and no pads", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("attach waited past padResultWait")
+	}
+}
+
+// A run with nothing to publish has nothing to wait for.
+func TestAttachDoesNotWaitWithoutWritablePads(t *testing.T) {
+	s := newSSHRig(t)
+	s.r.poll = 10 * time.Millisecond
+	s.usePads()
+	s.backend.mu.Lock()
+	s.backend.stopDelay = 3 * time.Second
+	s.backend.mu.Unlock()
+	deps := job.Pad{Name: "deps", Scope: job.PadGlobal, Path: "/deps", ReadOnly: true}
+	id := s.padRunWithLog(deps)
+	select {
+	case got := <-s.attachInBackground(id):
+		if strings.Contains(got, "pads") {
+			t.Errorf("attach output %q, want no pad information yet", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("attach waited for the Stop of a run with no writable pads")
 	}
 }

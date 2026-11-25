@@ -43,6 +43,9 @@ type Runner struct {
 	// outputWait bounds how long attach keeps reading a stopped run's output
 	// while its sandbox, which may still be writing it, is not torn down.
 	outputWait time.Duration
+	// padResultWait bounds how long attach waits, after a run's output, for
+	// the results of publishing its pads.
+	padResultWait time.Duration
 	// logPathWait bounds the Status call that ending a run makes for a log
 	// path the monitor never saw.
 	logPathWait time.Duration
@@ -138,6 +141,7 @@ func New(cfg Config, b Backend) *Runner {
 		stopWait:         defaultStopWait,
 		teardownReminder: defaultTeardownReminder,
 		outputWait:       defaultStopWait,
+		padResultWait:    defaultPadResultWait,
 		logPathWait:      defaultLogPathWait,
 		pods:             map[netip.Addr]string{},
 		ctls:             map[string]*runCtl{},
