@@ -232,6 +232,8 @@ func TestInstallJoinWritesConfigThatLoads(t *testing.T) {
 	if _, err := loadRunnerIdentity(cfg); err != nil {
 		t.Errorf("the runner would refuse its identity: %v", err)
 	}
+	// The runner owns it on a Mac; a group bit would let others read it.
+	assertMode(t, e.path("trust.json"), 0o600)
 	for _, name := range preJoinFiles {
 		if exists(e.path(name)) {
 			t.Errorf("%s from before joins was kept", name)
@@ -263,6 +265,7 @@ func TestInstallTailnetPeer(t *testing.T) {
 	if got := loadWrittenConfig(t, e.path("runner.json")).EgressCheckTailnetPeer; got != "100.64.0.10" {
 		t.Errorf("tailnet peer %s after a rerun with --tailnet-peer, want 100.64.0.10", got)
 	}
+	assertMode(t, e.path("trust.json"), 0o600)
 }
 
 // A rerun without flags keeps what earlier runs were given and the join. A

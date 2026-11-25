@@ -211,7 +211,7 @@ func runInstall(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			return fail(fmt.Errorf("the join failed: %w; %s. Run allmyram invite on the laptop for a new invite and rerun with --join", err, msg))
 		}
 	case plan.peer != "":
-		if _, err := setTailnetPeer(l.state, plan.peer); err != nil {
+		if _, err := setTailnetPeer(l.state, plan.peer, macTrustMode); err != nil {
 			return fail(err)
 		}
 	}
@@ -457,7 +457,7 @@ func joinInstall(l installLayout, p installPlan, inv join.Invite, stdout, stderr
 	if p.peer != "" {
 		tf.EgressCheckTailnetPeer = p.peer
 	}
-	if _, err := writeTrustFile(l.state, tf); err != nil {
+	if _, err := writeTrustFile(l.state, tf, macTrustMode); err != nil {
 		return err
 	}
 	for _, name := range preJoinFiles {

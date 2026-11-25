@@ -28,7 +28,7 @@ sees one directory of the Mac's, the share. The Linux side of this is in
 | `.../allmyram/runner.json` | runner config, mode 0600 |
 | `.../allmyram/runner-host-key`, `.pub` | the runner's SSH host key |
 | `.../allmyram/host-cert.pub`, `revocations` | what the join saves: the host certificate and the revocations, both signed by the owner key |
-| `.../allmyram/trust.json` | what the join saves: the owner key, the allowed client node keys and the egress check's tailnet peer, mode 0640 |
+| `.../allmyram/trust.json` | what the join saves: the owner key, the allowed client node keys and the egress check's tailnet peer, mode 0600 |
 | `.../allmyram/{runner-name,limactl,registries}` | the flags you gave, kept so a rerun can omit them |
 | `.../allmyram/repos/` | pushed repos |
 | `~/Library/LaunchAgents/name.allmyram.runner.plist` | the agent: `KeepAlive`, and `ExitTimeOut` 150 s so the runner can stop its jobs and the VM (up to 2 minutes) on the way down |

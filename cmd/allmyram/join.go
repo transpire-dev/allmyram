@@ -480,7 +480,7 @@ func runWriteTrust(args []string, stdin io.Reader, stdout, stderr io.Writer) int
 	if peer.IsValid() {
 		tf.EgressCheckTailnetPeer = peer.String()
 	}
-	path, err := writeTrustFile(*etc, tf)
+	path, err := writeTrustFile(*etc, tf, linuxTrustMode)
 	if err != nil {
 		return fail(err)
 	}
@@ -503,7 +503,7 @@ func runSetTailnetPeer(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "allmyram install-step set-tailnet-peer: %v\n", err)
 		return 2
 	}
-	path, err := setTailnetPeer(*etc, peer.String())
+	path, err := setTailnetPeer(*etc, peer.String(), linuxTrustMode)
 	if err != nil {
 		fmt.Fprintf(stderr, "allmyram install-step set-tailnet-peer: %v\n", err)
 		return 1
@@ -513,8 +513,8 @@ func runSetTailnetPeer(args []string, stdout, stderr io.Writer) int {
 }
 
 // setTailnetPeer sets the egress self-check's tailnet peer in dir/trust.json,
-// keeping the rest, and returns the file's path.
-func setTailnetPeer(dir, peer string) (string, error) {
+// keeping the rest, writes it with mode, and returns the file's path.
+func setTailnetPeer(dir, peer string, mode os.FileMode) (string, error) {
 	path := filepath.Join(dir, trustFileName)
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -527,14 +527,23 @@ func setTailnetPeer(dir, peer string) (string, error) {
 		return "", fmt.Errorf("%s: %w", path, err)
 	}
 	tf.EgressCheckTailnetPeer = peer
-	return writeTrustFile(dir, tf)
+	return writeTrustFile(dir, tf, mode)
 }
 
 const trustFileName = "trust.json"
 
-// writeTrustFile validates tf and writes it to dir/trust.json, 0640, for
-// install.sh to give to root:allmyram-runner.
-func writeTrustFile(dir string, tf runner.TrustFile) (string, error) {
+// The modes of trust.json. On Linux root owns it and the runner's group
+// reads it; on a Mac the runner runs as the file's owner, so a group bit
+// would only let others read it.
+const (
+	linuxTrustMode os.FileMode = 0o640
+	macTrustMode   os.FileMode = 0o600
+)
+
+// writeTrustFile validates tf and writes it to dir/trust.json with mode:
+// linuxTrustMode for install.sh to give to root:allmyram-runner, or
+// macTrustMode on a Mac, where the runner is the file's owner.
+func writeTrustFile(dir string, tf runner.TrustFile, mode os.FileMode) (string, error) {
 	if err := tf.Validate(); err != nil {
 		return "", err
 	}
@@ -543,7 +552,7 @@ func writeTrustFile(dir string, tf runner.TrustFile) (string, error) {
 		return "", err
 	}
 	path := filepath.Join(dir, trustFileName)
-	return path, writeFileAtomic(path, append(b, '\n'), 0o640)
+	return path, writeFileAtomic(path, append(b, '\n'), mode)
 }
 
 // createPair writes a public file (pubMode) and then a private file (0600),
