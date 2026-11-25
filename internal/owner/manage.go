@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"golang.org/x/crypto/ssh"
+	"tailscale.com/types/key"
 
 	"allmyram/internal/client"
 	"allmyram/internal/filelock"
@@ -90,9 +91,40 @@ func (l *Laptop) addRevocation(ctx context.Context, key ssh.PublicKey) error {
 	})
 }
 
-// push swaps revocations with every runner in client.json at once. It must
-// not be called holding the revocations lock: each swap merges the runner's
-// reply under it.
+// SetSink has the owner key sign a sink record naming nodeKey as the sink,
+// as of now (a prompt), saves it, and pushes it to every runner in
+// client.json. A zero nodeKey says there is no sink. A runner not reached
+// gets the record on the laptop's next connection to it.
+func (l *Laptop) SetSink(ctx context.Context, nodeKey key.NodePublic) (PushReport, error) {
+	ownerPub, err := l.Dir.OwnerPub()
+	if err != nil {
+		return PushReport{}, err
+	}
+	socket, err := l.Dir.AgentSocket()
+	if err != nil {
+		return PushReport{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return PushReport{}, err
+	}
+	o, err := trust.ConnectOwner(socket, ownerPub)
+	if err != nil {
+		return PushReport{}, err
+	}
+	rec, err := trust.SignSinkRecord(o.Signer(), l.Now(), nodeKey)
+	o.Close()
+	if err != nil {
+		return PushReport{}, err
+	}
+	if err := l.Dir.WriteSinkRecord(rec); err != nil {
+		return PushReport{}, err
+	}
+	return l.push(ctx)
+}
+
+// push swaps revocations and sink records with every runner in client.json
+// at once. It must not be called holding the revocations lock: each swap
+// merges the runner's reply under it.
 func (l *Laptop) push(ctx context.Context) (PushReport, error) {
 	rep := PushReport{NotReached: map[string]error{}}
 	cfg, err := l.Dir.ReadConfig()

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
+	"tailscale.com/types/key"
 
 	"allmyram/internal/trust"
 	"allmyram/internal/trust/trusttest"
@@ -454,5 +455,34 @@ func TestWritesArePrivate(t *testing.T) {
 		if info.Mode().Perm() != 0o600 {
 			t.Errorf("%s mode %04o, want 0600", name, info.Mode().Perm())
 		}
+	}
+}
+
+func TestSinkRecord(t *testing.T) {
+	d, owner := newDir(t)
+	if rec, err := d.ReadSinkRecord(owner.PublicKey()); rec != nil || err != nil {
+		t.Fatalf("with no file: %v, %v; want nil, nil", rec, err)
+	}
+	rec, err := trust.SignSinkRecord(owner, time.Now(), key.NewNode().Public())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.WriteSinkRecord(rec); err != nil {
+		t.Fatal(err)
+	}
+	got, err := d.ReadSinkRecord(owner.PublicKey())
+	if err != nil || got == nil || string(got.Marshal()) != string(rec.Marshal()) {
+		t.Errorf("read back %v, %v; want the record written", got, err)
+	}
+	info, err := os.Stat(d.File(SinkRecordFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Errorf("mode %04o, want 0600", info.Mode().Perm())
+	}
+	other := trusttest.Ed25519Signer(t)
+	if _, err := d.ReadSinkRecord(other.PublicKey()); err == nil || !strings.Contains(err.Error(), SinkRecordFile) {
+		t.Errorf("read under another owner: %v, want an error naming the file", err)
 	}
 }

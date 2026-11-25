@@ -725,7 +725,10 @@ func (c *Client) call(ctx context.Context, command string, stdin io.Reader) ([]b
 // refusalError is the runner ending a command with a non-zero exit. It
 // usually means no, but a runner shutting down also ends commands that way,
 // so retry treats a refusal as final only when a fresh connection repeats it.
-type refusalError struct{ err error }
+type refusalError struct {
+	err    error
+	status int // the command's exit status
+}
 
 func (e refusalError) Error() string { return e.err.Error() }
 func (e refusalError) Unwrap() error { return e.err }
@@ -739,7 +742,7 @@ func sessionError(runnerName string, err error, stderr string) error {
 		if msg == "" {
 			msg = fmt.Sprintf("exit status %d", exit.ExitStatus())
 		}
-		return refusalError{fmt.Errorf("runner %q: %s", runnerName, msg)}
+		return refusalError{fmt.Errorf("runner %q: %s", runnerName, msg), exit.ExitStatus()}
 	}
 	return fmt.Errorf("lost the connection to runner %q: %w", runnerName, err)
 }

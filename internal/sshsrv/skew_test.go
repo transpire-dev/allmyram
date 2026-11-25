@@ -61,7 +61,7 @@ func TestBannerStatesTheRunnersTime(t *testing.T) {
 
 // The banner carries what the runner knows of its own clock.
 func TestBannerStatesTheRunnersOffset(t *testing.T) {
-	r := newRigConfig(t, func(c *Config) {
+	r := newRigConfig(t, func(_ *rig, c *Config) {
 		c.ClockOffset = func() skew.Offset { return skew.Offset{Kind: skew.Measured, Fast: 7 * time.Minute} }
 	}, nil)
 	auth, _ := r.client()
@@ -112,7 +112,7 @@ func TestSkewLookingRefusalLogged(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var disagreements atomic.Int32
-			r := newRigConfig(t, func(c *Config) { c.OnSkewedRefusal = func() { disagreements.Add(1) } }, nil)
+			r := newRigConfig(t, func(_ *rig, c *Config) { c.OnSkewedRefusal = func() { disagreements.Add(1) } }, nil)
 			auth := tc.auth(r)
 			r.clock.Set(tc.runner)
 			if _, err := r.dialForBanner(auth); err == nil {

@@ -69,6 +69,9 @@ func (c Config) HostCertFile() string { return c.StateDir + "/host-cert.pub" }
 // RevocationsFile is the owner-signed revocation set the runner holds.
 func (c Config) RevocationsFile() string { return c.StateDir + "/revocations" }
 
+// SinkRecordFile is the owner-signed sink record the runner holds.
+func (c Config) SinkRecordFile() string { return c.StateDir + "/sink-record" }
+
 // FileStore keeps what the owner signed and the runner received in the state
 // directory. Each write is atomic and the files are 0600.
 type FileStore struct{ Config Config }
@@ -81,6 +84,30 @@ func (s FileStore) SaveRevocations(r *trust.Revocations) error {
 
 func (s FileStore) SaveHostCert(cert *ssh.Certificate) error {
 	return renameio.WriteFile(s.Config.HostCertFile(), ssh.MarshalAuthorizedKey(cert), 0o600)
+}
+
+func (s FileStore) SaveSinkRecord(r trust.SinkRecord) error {
+	return renameio.WriteFile(s.Config.SinkRecordFile(), r.Marshal(), 0o600)
+}
+
+// LoadSinkRecord reads the sink record from the state directory and verifies
+// it under cfg.Owner. A missing file means the runner holds none: nil, nil.
+func LoadSinkRecord(cfg Config) (*trust.SinkRecord, error) {
+	b, err := os.ReadFile(cfg.SinkRecordFile())
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	rec, err := trust.ParseSinkRecord(b)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", cfg.SinkRecordFile(), err)
+	}
+	if err := rec.Verify(cfg.Owner); err != nil {
+		return nil, fmt.Errorf("%s: %w", cfg.SinkRecordFile(), err)
+	}
+	return &rec, nil
 }
 
 // LoadTrustState reads the host certificate and the revocation set from the

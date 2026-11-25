@@ -21,8 +21,15 @@ const HostRenewBefore = 10 * 24 * time.Hour
 // trust.MaxRevocations always fits.
 const maxSyncReply = 64 << 10
 
-// trustExchangeTimeout bounds the trust exchange (trust-sync, then
-// renew-host-cert) that follows each handshake.
+// maxSinkRecordReply caps the sink record read from a runner. A marshalled
+// record is under 200 bytes.
+const maxSinkRecordReply = 1 << 10
+
+// unknownCommand is the exit status of a command the member does not offer.
+const unknownCommand = 127
+
+// trustExchangeTimeout bounds the trust exchange (trust-sync, sink-record,
+// then renew-host-cert) that follows each handshake.
 const trustExchangeTimeout = 30 * time.Second
 
 // SyncTrust connects to the runner and swaps revocations with it, as every
@@ -64,10 +71,11 @@ func (c *Client) RenewHostCert(ctx context.Context) error {
 
 // exchangeTrust does what every connection does after the handshake, in
 // order: note when the runner's host certificate ends in the expiry cache,
-// swap revocations with the runner, and send the runner a new host
-// certificate when SignHost is set and under HostRenewBefore is left (or
-// always, with forceRenew). A failure to note the expiry is warned about
-// here; the other two are returned. The swap and the renewal together get
+// swap revocations with the runner, swap sink records with it, and send the
+// runner a new host certificate when SignHost is set and under
+// HostRenewBefore is left (or always, with forceRenew). A failure to note
+// the expiry is warned about here; a failed swap of either kind is syncErr
+// and a failed renewal renewErr. The swaps and the renewal together get
 // trustTimeout; when it runs out, the one step it cut short fails and the
 // rest is skipped, so the caller has at most one thing to warn about.
 func (c *Client) exchangeTrust(ctx context.Context, client *ssh.Client, hostCert *ssh.Certificate, forceRenew bool) (syncErr, renewErr error) {
@@ -81,6 +89,12 @@ func (c *Client) exchangeTrust(ctx context.Context, client *ssh.Client, hostCert
 	}
 	if err := c.syncRevocations(exCtx, client); err != nil {
 		syncErr = fmt.Errorf("could not swap revocations: %w", err)
+	}
+	if exCtx.Err() != nil {
+		return syncErr, nil
+	}
+	if err := c.syncSinkRecord(exCtx, client); err != nil {
+		syncErr = errors.Join(syncErr, fmt.Errorf("could not swap the sink record: %w", err))
 	}
 	if exCtx.Err() != nil {
 		return syncErr, nil
@@ -133,6 +147,43 @@ func (c *Client) syncRevocations(ctx context.Context, client *ssh.Client) error 
 		c.warnIf(fmt.Errorf("the laptop's client key %s is revoked; run `allmyram rotate-client-key` to replace it", ssh.FingerprintSHA256(c.ownKey())))
 	}
 	return nil
+}
+
+// syncSinkRecord sends the runner the laptop's sink record (nothing, if it
+// holds none) and keeps the runner's reply if it is newer. A reply that does
+// not verify under owner.pub changes nothing. A member that does not offer
+// sink-record, such as a sink, is skipped.
+func (c *Client) syncSinkRecord(ctx context.Context, client *ssh.Client) error {
+	ours, err := c.dir.ReadSinkRecord(c.owner)
+	if err != nil {
+		return err
+	}
+	var send []byte
+	if ours != nil {
+		send = ours.Marshal()
+	}
+	reply, err := c.runCommand(ctx, client, "sink-record", send, maxSinkRecordReply)
+	var refused refusalError
+	if errors.As(err, &refused) && refused.status == unknownCommand {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if len(reply) == 0 {
+		return nil
+	}
+	theirs, err := trust.ParseSinkRecord(reply)
+	if err != nil {
+		return err
+	}
+	if err := theirs.Verify(c.owner); err != nil {
+		return err
+	}
+	if ours != nil && !theirs.NewerThan(*ours) {
+		return nil
+	}
+	return c.dir.WriteSinkRecord(theirs)
 }
 
 // renewHostCert signs a new certificate for the host key current certifies

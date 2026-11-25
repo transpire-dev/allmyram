@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
+	"tailscale.com/types/key"
 
 	"allmyram/internal/laptopdir"
 	"allmyram/internal/trust"
@@ -92,6 +93,14 @@ func (g *rig) addScriptedRunner(name string, reply []byte) {
 	g.addSSHServer(name, func(c net.Conn, cfg *ssh.ServerConfig) { serveScripted(c, cfg, reply) })
 }
 
+// addScriptedRunnerReplies is addScriptedRunner answering each command in
+// replies with its reply (never, when it is nil) and every other command
+// with nothing.
+func (g *rig) addScriptedRunnerReplies(name string, replies map[string][]byte) {
+	g.t.Helper()
+	g.addSSHServer(name, func(c net.Conn, cfg *ssh.ServerConfig) { serveScriptedReplies(c, cfg, replies) })
+}
+
 // addDeafRunner serves, under name, an SSH server with a valid host
 // certificate that admits any client and never answers a request to open a
 // session.
@@ -163,6 +172,10 @@ func (g *rig) addSSHServerCertified(name string, certify func(hostKey ssh.Public
 }
 
 func serveScripted(c net.Conn, cfg *ssh.ServerConfig, reply []byte) {
+	serveScriptedReplies(c, cfg, map[string][]byte{"trust-sync": reply})
+}
+
+func serveScriptedReplies(c net.Conn, cfg *ssh.ServerConfig, replies map[string][]byte) {
 	defer c.Close()
 	sc, chans, reqs, err := ssh.NewServerConn(c, cfg)
 	if err != nil {
@@ -188,7 +201,7 @@ func serveScripted(c net.Conn, cfg *ssh.ServerConfig, reply []byte) {
 					return
 				}
 				req.Reply(true, nil)
-				if p.Command == "trust-sync" {
+				if reply, ok := replies[p.Command]; ok {
 					io.Copy(io.Discard, ch)
 					if reply == nil {
 						sc.Wait()
@@ -620,5 +633,163 @@ func TestDeafRunnerExchangeTimesOut(t *testing.T) {
 	}
 	if err == nil || !strings.Contains(err.Error(), "did not answer") {
 		t.Errorf("SyncTrust = %v, want the exchange's timeout", err)
+	}
+}
+
+// sinkRecord has the rig's owner sign a record naming a fresh node key at
+// signed.
+func (g *rig) sinkRecord(signed time.Time) trust.SinkRecord {
+	g.t.Helper()
+	rec, err := trust.SignSinkRecord(g.owner, signed, key.NewNode().Public())
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	return rec
+}
+
+// laptopSinkRecord is the sink record the laptop holds, or nil.
+func (g *rig) laptopSinkRecord() *trust.SinkRecord {
+	g.t.Helper()
+	rec, err := g.laptop().ReadSinkRecord(g.owner.PublicKey())
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	return rec
+}
+
+func (g *rig) laptopHoldsSinkRecord(rec trust.SinkRecord) {
+	g.t.Helper()
+	if err := g.laptop().WriteSinkRecord(rec); err != nil {
+		g.t.Fatal(err)
+	}
+}
+
+func sameRecord(a, b *trust.SinkRecord) bool {
+	return a != nil && b != nil && bytes.Equal(a.Marshal(), b.Marshal())
+}
+
+func TestExchangeDeliversSinkRecord(t *testing.T) {
+	g := newRig(t)
+	rec := g.sinkRecord(time.Now())
+	g.laptopHoldsSinkRecord(rec)
+	var warn lockedBuffer
+	if err := g.clientWith(runnerName, Options{Warn: &warn}).SyncTrust(context.Background()); err != nil {
+		t.Fatalf("SyncTrust = %v", err)
+	}
+	saved := g.store.savedSinkRecords()
+	if len(saved) != 1 || !sameRecord(&saved[0], &rec) {
+		t.Errorf("the runner saved %d records, want the laptop's", len(saved))
+	}
+	if !sameRecord(g.laptopSinkRecord(), &rec) {
+		t.Error("the laptop's record changed")
+	}
+	if warn.String() != "" {
+		t.Errorf("warnings: %q", warn.String())
+	}
+}
+
+func TestLaptopAdoptsNewerSinkRecord(t *testing.T) {
+	g := newRig(t)
+	at := time.Now()
+	older, newer := g.sinkRecord(at.Add(-time.Hour)), g.sinkRecord(at)
+	g.laptopHoldsSinkRecord(older)
+	g.restartSSH(func() { g.srvSinkRecord = &newer })
+	if err := g.client(runnerName).SyncTrust(context.Background()); err != nil {
+		t.Fatalf("SyncTrust = %v", err)
+	}
+	if !sameRecord(g.laptopSinkRecord(), &newer) {
+		t.Error("the laptop did not adopt the runner's newer record")
+	}
+	if saved := g.store.savedSinkRecords(); len(saved) != 0 {
+		t.Errorf("the runner saved %d records; it should keep its own", len(saved))
+	}
+	fi, err := os.Stat(g.laptop().File(laptopdir.SinkRecordFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Perm() != 0o600 {
+		t.Errorf("the laptop's sink record is %v, want 0600", fi.Mode().Perm())
+	}
+}
+
+func TestLaptopWithoutSinkRecordAdoptsRunners(t *testing.T) {
+	g := newRig(t)
+	rec := g.sinkRecord(time.Now())
+	g.restartSSH(func() { g.srvSinkRecord = &rec })
+	if err := g.client(runnerName).SyncTrust(context.Background()); err != nil {
+		t.Fatalf("SyncTrust = %v", err)
+	}
+	if !sameRecord(g.laptopSinkRecord(), &rec) {
+		t.Error("the laptop did not adopt the runner's record")
+	}
+}
+
+func TestNoSinkRecordAnywhere(t *testing.T) {
+	g := newRig(t)
+	if err := g.client(runnerName).SyncTrust(context.Background()); err != nil {
+		t.Fatalf("SyncTrust = %v", err)
+	}
+	if g.laptopSinkRecord() != nil {
+		t.Error("the laptop holds a sink record")
+	}
+	if _, err := os.Stat(g.laptop().File(laptopdir.SinkRecordFile)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the laptop wrote a sink record file: %v", err)
+	}
+}
+
+// A member without the sink-record command, such as a sink, is skipped
+// without a warning.
+func TestSinkRecordSkippedWhereUnknown(t *testing.T) {
+	g := newRig(t)
+	rec := g.sinkRecord(time.Now())
+	g.laptopHoldsSinkRecord(rec)
+	g.restartSSH(func() { g.srvNoSinkRecord = true })
+	var warn lockedBuffer
+	c := g.clientWith(runnerName, Options{Warn: &warn})
+	if err := c.SyncTrust(context.Background()); err != nil {
+		t.Errorf("SyncTrust = %v", err)
+	}
+	var out bytes.Buffer
+	c.Status(context.Background(), "r-0123456789abcdef", &out)
+	if warn.String() != "" {
+		t.Errorf("warnings: %q", warn.String())
+	}
+	if !sameRecord(g.laptopSinkRecord(), &rec) {
+		t.Error("the laptop's record changed")
+	}
+}
+
+func TestForgedSinkRecordRefused(t *testing.T) {
+	g := newRig(t)
+	other, _ := newOwnerAndDayKey(t)
+	forged, err := trust.SignSinkRecord(other, time.Now(), key.NewNode().Public())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ours := g.sinkRecord(time.Now().Add(-time.Hour))
+	g.laptopHoldsSinkRecord(ours)
+	g.addScriptedRunnerReplies("forger", map[string][]byte{
+		"trust-sync":  trust.NewRevocations(g.owner.PublicKey()).Marshal(),
+		"sink-record": forged.Marshal(),
+	})
+	var warn lockedBuffer
+	err = g.clientWith("forger", Options{Warn: &warn}).SyncTrust(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "sink record") {
+		t.Errorf("SyncTrust = %v, want a failed sink record exchange", err)
+	}
+	if !sameRecord(g.laptopSinkRecord(), &ours) {
+		t.Error("a forged record replaced the laptop's")
+	}
+	if warn.String() != "" {
+		t.Errorf("warnings: %q", warn.String())
+	}
+
+	// On any other command's connection it is one warning, not a failure.
+	var out bytes.Buffer
+	if err := g.clientWith("forger", Options{Warn: &warn}).Status(context.Background(), "r-0123456789abcdef", &out); err != nil {
+		t.Errorf("status = %v; a failed sink record exchange must not fail the call", err)
+	}
+	if lines(warn.String()) != 1 || !strings.Contains(warn.String(), `"forger"`) || !strings.Contains(warn.String(), "sink record") {
+		t.Errorf("warnings %q, want one line naming the runner and the sink record", warn.String())
 	}
 }

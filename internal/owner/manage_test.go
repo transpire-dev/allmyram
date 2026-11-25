@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
+	"tailscale.com/types/key"
 
 	"allmyram/internal/client"
 	"allmyram/internal/laptopdir"
@@ -102,6 +103,8 @@ func (n *runnerNet) addWithCert(name string, hostKey ssh.Signer, cert *ssh.Certi
 		Revocations: trust.NewRevocations(ownerPub),
 		Store:       r.store,
 		Log:         slog.New(slog.NewTextHandler(r.logs, nil)),
+		// Saving is the store's job; nothing here acts on a new record.
+		OnSinkRecord: func(trust.SinkRecord) {},
 	})
 	must(t, err)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -171,6 +174,7 @@ func (r *testRunner) holds(key ssh.PublicKey) bool {
 type savedTrust struct {
 	mu   sync.Mutex
 	revs *trust.Revocations
+	sink *trust.SinkRecord
 }
 
 func (s *savedTrust) SaveRevocations(r *trust.Revocations) error {
@@ -185,6 +189,20 @@ func (s *savedTrust) SaveRevocations(r *trust.Revocations) error {
 }
 
 func (s *savedTrust) SaveHostCert(*ssh.Certificate) error { return nil }
+
+func (s *savedTrust) SaveSinkRecord(r trust.SinkRecord) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.sink = &r
+	return nil
+}
+
+// sinkRecord is the sink record the runner last saved, or nil.
+func (s *savedTrust) sinkRecord() *trust.SinkRecord {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.sink
+}
 
 func (s *savedTrust) revocations() *trust.Revocations {
 	s.mu.Lock()
@@ -587,5 +605,38 @@ func TestRotateKeepsOldKeyWhenRevocationRefused(t *testing.T) {
 	}
 	if !laptopRevocations(t, l).Has(old) {
 		t.Error("the old key is not revoked")
+	}
+}
+
+func TestSetSinkPushes(t *testing.T) {
+	l, agent := newJoinLaptop(t, 20*time.Hour)
+	rn := newRunnerNet(t, l)
+	runners := []*testRunner{rn.add("a"), rn.add("b")}
+	ownerPub, err := l.Dir.OwnerPub()
+	must(t, err)
+
+	for _, sink := range []key.NodePublic{key.NewNode().Public(), {}} {
+		var rep PushReport
+		n := signsDuring(agent, func() { rep, err = l.SetSink(ctx, sink) })
+		must(t, err)
+		if n != 1 {
+			t.Errorf("%d signatures asked for, want 1 (the record)", n)
+		}
+		if !slices.Equal(rep.Reached, []string{"a", "b"}) || len(rep.NotReached) != 0 {
+			t.Errorf("Reached = %v, NotReached = %v; want both reached", rep.Reached, rep.NotReached)
+		}
+		held, err := l.Dir.ReadSinkRecord(ownerPub)
+		must(t, err)
+		if held == nil || held.NodeKey != sink {
+			t.Fatalf("the laptop holds %v, want a record naming %v", held, sink)
+		}
+		for _, r := range runners {
+			if got := r.store.sinkRecord(); got == nil || !bytes.Equal(got.Marshal(), held.Marshal()) {
+				t.Errorf("runner %s did not save the laptop's record", r.name)
+			}
+		}
+		// Records order by whole seconds: sign the next a minute later.
+		later := l.Now().Add(time.Minute)
+		l.Now = func() time.Time { return later }
 	}
 }

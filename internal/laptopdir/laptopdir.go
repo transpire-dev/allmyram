@@ -31,6 +31,9 @@ const (
 	RevocationsFile = "revocations"
 	HostExpiryFile  = "host-expiry.json"
 	TailcatKeyFile  = "tailcat.json"
+	// SinkRecordFile is the newest owner-signed sink record the laptop has
+	// signed or seen.
+	SinkRecordFile = "sink-record"
 	// ClockOffsetFile caches the laptop's last NTP measurement of its own
 	// clock (see skew.LaptopOffset).
 	ClockOffsetFile = "clock-offset.json"
@@ -318,6 +321,32 @@ func (h *RevocationsHandle) Write(revs *trust.Revocations) error {
 
 // Unlock releases the lock.
 func (h *RevocationsHandle) Unlock() { h.unlock() }
+
+// ReadSinkRecord reads the saved sink record and verifies it under owner. A
+// missing file means the laptop holds none: nil, nil.
+func (d Dir) ReadSinkRecord(owner ssh.PublicKey) (*trust.SinkRecord, error) {
+	path := d.File(SinkRecordFile)
+	b, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	rec, err := trust.ParseSinkRecord(b)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	if err := rec.Verify(owner); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return &rec, nil
+}
+
+// WriteSinkRecord saves rec 0600, replacing the file whole.
+func (d Dir) WriteSinkRecord(rec trust.SinkRecord) error {
+	return WriteSecret(d.File(SinkRecordFile), rec.Marshal())
+}
 
 // AgentSocket is the ssh-agent socket that holds the owner key:
 // owner_agent_socket in client.json, else $SSH_AUTH_SOCK.
