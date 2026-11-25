@@ -89,4 +89,5 @@ at 771–789 MB; that is the bar a change to the image must not raise.
 | Image | Warm boots, MB at 90 s |
 |---|---|
 | Experiment 24's image (`check.sh`'s red run) | 777 |
-| Revision 1: binaries copied from the share with `install` | 814, 819, 805 |
+| Binaries copied from the share with `install` | 814, 819, 805, 822, 822 |
+| Copied with `dd` `nocache` (kept) | 788, 776, 793 |

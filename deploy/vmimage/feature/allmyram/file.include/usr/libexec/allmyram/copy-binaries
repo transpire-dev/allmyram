@@ -26,7 +26,12 @@ for f in allmyram allmyram-warden warden.json; do
   [[ -f $src/$f ]] || fail "$src/$f is missing"
   mode=0755
   [[ $f != *.json ]] || mode=0644
-  install -o root -g root -m "$mode" "$src/$f" "$dst/$f"
+  # Under vz the Mac keeps every page the guest has touched. A plain copy
+  # leaves the share's ~40 MB of binaries in the page cache beside the copy,
+  # and the VM idles that much higher; nocache drops each block once it has
+  # been copied, so the copy reuses those pages.
+  dd if="$src/$f" of="$dst/$f" bs=1M iflag=nocache oflag=nocache conv=fsync status=none
+  chmod "$mode" "$dst/$f"
   want=$(awk -v f="$f" '$2 == f || $2 == "*" f { print $1 }' "$src/SHA256SUMS")
   [[ $want =~ ^[0-9a-f]{64}$ ]] || fail "$src/SHA256SUMS has no single sum for $f"
   got=$(sha256sum "$dst/$f" | cut -d' ' -f1)
