@@ -226,9 +226,21 @@ running `com.apple.Virtualization.VirtualMachine` processes have parent PID
 
 ## Shipping
 
+The sink dials the runners; runners never dial it. Once the tailcat
+connection is up, the roles turn around: the runner speaks HTTP as the
+client on that connection and sends to the sink as an ordinary OTLP
+exporter would. Gavin chose the direction: there are fewer sinks than
+runners, and in tailcat the side that dials is a separate client node with
+its own key and its own WireGuard engine. With the sink dialing, only the
+few sinks need a client key, and runners stay tailcat servers with the one
+key and engine they already have. With runners dialing, every runner would
+run a second engine and hold a second key that the laptop would have to
+collect and hand to the sink.
+
 The design's shipper reads the runner's log files in small batches. This
 changes it for telemetry: records go straight from RAM while the sink keeps
-up, and touch disk only when it falls behind.
+up, and touch disk only when it falls behind. A runner with no sink (no sink
+record, see "Joining the hoard") keeps no telemetry at all.
 
 - **Job output** is already on disk: containerd writes each job's CRI log
   file whether we ship it or not. The shipper keeps a read position in that
@@ -244,9 +256,10 @@ up, and touch disk only when it falls behind.
   - *RAM mode:* records append to the buffer and go to the sink in batches;
     a record leaves the buffer when the sink confirms it.
   - *Spill:* when the buffer passes a threshold (*my call:* 1 MiB, or a
-    record unconfirmed 30 seconds after it was first sent, which on a LAN
-    means the link is badly behind), the buffer is written to a spill file,
-    and every new record goes to the spill too, so records stay in order.
+    record still unconfirmed 30 seconds after it was added, which on a LAN
+    means the sink is badly behind or not connected), the buffer is written
+    to a spill file, and every new record goes to the spill too, so records
+    stay in order.
   - *Two spill files:* new records go to one while the shipper drains the
     other. When the draining file is fully confirmed it is deleted and the
     two swap. With one file, a steady trickle of heartbeats onto its end
@@ -259,7 +272,7 @@ up, and touch disk only when it falls behind.
     owner 64 MiB of disk, never more. Job output needs no cap: it is
     containerd's file, kept as long as the run's logs are.
 - The sink's confirmations drive the spill: a growing buffer is the signal
-  that the link can't keep up. They are not there to prevent loss; a crash
+  that the sink can't keep up. They are not there to prevent loss; a crash
   loses what is in RAM (see the principle above).
 - Records are OTLP, built from `go.opentelemetry.io/proto/otlp`'s generated
   types, not the OpenTelemetry SDK: a few gauges sampled every 30 seconds
@@ -269,8 +282,20 @@ up, and touch disk only when it falls behind.
 ### On the wire
 
 OTLP over HTTP, as the [OTLP specification](https://opentelemetry.io/docs/specs/otlp/)
-(1.11.1) defines it, over tailcat:
+(1.11.1) defines it, on a tailcat connection the sink opened:
 
+- **The sink dials, the runner sends.** The runner serves a telemetry port
+  (*my call:* 4318, OTLP/HTTP's port) on its existing tailcat server,
+  beside SSH. `transport.Listen` serves only `SSHPort` today; it gains the
+  second port and returns the server, so the runner can allow the sink's
+  key and read peer keys. When the sink's connection arrives, the runner
+  makes it the one connection its HTTP client uses: an `http.Transport`
+  whose `DialContext` hands back that connection. The sink, having dialed,
+  serves HTTP on it: `http.Server.Serve` over a listener that yields that
+  one connection. Both are the standard library; `x/net/http2`'s
+  `NewClientConn`, its direct API for this, is deprecated. A newer
+  connection from the sink replaces an older one. While no sink is
+  connected, records wait in the buffer and then the spill, as above.
 - **h2c:** HTTP/2 without TLS, since tailcat already encrypts. The OTLP
   specification allows HTTP/2. Go's standard library has it
   (`Protocols.SetUnencryptedHTTP2`, Go 1.24 and later), and every Go binary
@@ -285,9 +310,9 @@ OTLP over HTTP, as the [OTLP specification](https://opentelemetry.io/docs/specs/
   repeated field names and escapes control characters (a terminal colour
   code becomes six bytes). Protobuf keeps the wire small whatever a job
   prints.
-- **One endpoint per kind,** as OTLP defines them: `/v1/logs` and
-  `/v1/metrics`. An OTLP request carries one kind only. Job output is logs,
-  with the run ID as an attribute. The shipper's buffer holds tagged
+- **One endpoint per kind,** as OTLP defines them: `POST /v1/logs` and
+  `POST /v1/metrics`. An OTLP request carries one kind only. Job output is
+  logs, with the run ID as an attribute. The shipper's buffer holds tagged
   records and each batch takes one kind; order between logs and metrics
   doesn't matter, since every record carries its own timestamp.
 - **Confirmation is the `200`.** The sink replies only after it has
@@ -295,28 +320,38 @@ OTLP over HTTP, as the [OTLP specification](https://opentelemetry.io/docs/specs/
   `Retry-After`); any other error means the batch is malformed or too big,
   and the shipper logs it and drops it.
 - **Authentication is tailcat's, not SSH's.** Shipping bounded telemetry is
-  nowhere near running code, and tailcat (the pre-shared key in the sink's
-  address, the server's key, the client's node key) is already mutual
-  WireGuard authentication, so there is no TLS and no SSH certificate on
-  this path. Runners reach only the sink address in their owner-signed
-  record. The sink accepts a request only when its peer's node key
-  (`Server.PeerEnv`'s `TAILCAT_PEER_KEY`) is in its current runner list.
-  That check is in the handler, not only in tailcat, for two reasons:
-  tailcat can add an allowed key at run time but not remove one, so
-  dropping a runner would otherwise need a restart; and a tailcat server
-  with no allowed keys yet admits every client, so a sink with an empty
-  runner list must refuse everyone itself.
+  nowhere near running code, and tailcat (the pre-shared key in the
+  runner's address, the runner's key, the sink's node key) is already
+  mutual WireGuard authentication, so there is no TLS and no SSH
+  certificate on this path. Each side knows who the other is from the dial
+  itself:
+  - *The sink* dialed a runner's address from its runner list, so the
+    runner's own server key proves which runner is on the other end. The
+    sink labels everything arriving on that connection with that runner's
+    name.
+  - *The runner* adds the sink's node key from its owner-signed sink record
+    to its tailcat server's allowed clients, and the telemetry port accepts
+    a connection only from a peer whose node key (`Server.PeerEnv`'s
+    `TAILCAT_PEER_KEY`) is that key. The check is in the runner's code, not
+    only in tailcat, because tailcat can add an allowed key at run time but
+    not remove one: a sink moved or retired would otherwise stay allowed
+    until the runner restarts. Allowing the sink's key also lets the sink
+    open the runner's SSH port, where it gets nowhere: SSH requires an
+    owner-signed client certificate, and the sink has none.
 
 ## The sink
 
-`allmyram sink --dir <path>` is a mode of the same binary. It accepts what
-runners ship, converts each batch from protobuf to OTLP's JSON encoding, and
-appends it as lines to time-rotated files in that directory: logs and
-metrics in separate files (`logs-*.jsonl`, `metrics-*.jsonl`), since they
-have different shapes and DuckDB queries one shape more simply than a mix.
-Batches are small and bounded, so the conversion costs the sink CPU, not
-memory. It does nothing else. It is always on, on a machine such as smaug.
+`allmyram sink --dir <path>` is a mode of the same binary. It dials every
+runner in its runner list, accepts what they send, converts each batch from
+protobuf to OTLP's JSON encoding, and appends it as lines to time-rotated
+files in that directory: logs and metrics in separate files
+(`logs-*.jsonl`, `metrics-*.jsonl`), since they have different shapes and
+DuckDB queries one shape more simply than a mix. Batches are small and
+bounded, so the conversion costs the sink CPU, not memory. It does nothing
+else. It is always on, on a machine such as smaug.
 
+- **One connection per runner.** A runner that can't be reached is retried
+  with backoff; its records wait on the runner, in RAM and then spill.
 - **Bounded requests:** the sink reads at most a fixed size per batch
   (*my call:* 4 MiB) and answers larger ones with `413`, as OTLP
   specifies.
@@ -330,52 +365,49 @@ memory. It does nothing else. It is always on, on a machine such as smaug.
 
 ### Joining the hoard
 
-The sink is **its own role** (Gavin), joining through join by invite
-(`wip/bootstrap-design`) like a runner does. The session building that
-branch confirmed none of this conflicts with what's built, and has it noted
-for after that work. The sink needs:
+The sink is **its own role** (Gavin), joining through join by invite like a
+runner does. The session that built join by invite confirmed none of this
+conflicts with what's built. The sink needs:
 
 1. **A sink kind in `invite` and `join`.** It gets a host certificate with
-   its name, as a runner does, and its role. Join by invite already carries
-   roles (`wip/bootstrap-design`, `f75ece1`): every host certificate has a
+   its name, as a runner does, and its role. Every host certificate has a
    `role@allmyram` extension, and `CheckHostCert` refuses one whose role is
    missing or differs from the one it expects, so a sink's certificate
    never passes as a runner's or the reverse. `RoleRunner` is the only role
    so far; the sink adds `RoleSink` in `internal/trust/daykey.go`.
-2. **The sink runs `sshsrv` for the laptop,** like a runner, and nobody
+2. **Two tailcat keys on the sink:** a server key, so the laptop can reach
+   the sink's `sshsrv`, and a client key, for dialing runners. The sink
+   creates both at join. This is the one place a member needs two, and
+   there are only ever a few sinks.
+3. **The sink runs `sshsrv` for the laptop,** like a runner, and nobody
    else uses it. Over it the laptop renews the sink's 30-day host
    certificate (automatically, as for runners, or with `allmyram renew`),
    syncs revocations, and pushes the runner list (below). Without renewal
    the sink's certificate would lapse on day 30.
-3. **An owner-signed "where the sink is" record:** the time it was signed
-   (unix seconds) and the sink's tailcat address, or no address to mean "no
-   sink": stop shipping
-   and delete the spill files. Runners need nothing else, since tailcat
-   authenticates the sink. The laptop signs it once when the sink joins,
-   moves or is retired (one Touch ID prompt), keeps it, and hands it to each
-   runner when it connects and at the runner's join, with no further
+4. **An owner-signed sink record:** the time it was signed (unix seconds)
+   and the sink's tailcat client node key, or no key to mean "no sink":
+   stop keeping telemetry and delete the spill files. The laptop learns the
+   key when the sink joins, signs the record once when the sink joins,
+   moves or is retired (one Touch ID prompt), keeps it, and hands it to
+   each runner when it connects and at the runner's join, with no further
    prompts. A runner keeps only a record signed later than the one it has,
    in its state directory beside the host certificate and revocations. The
    signing time orders records, not a counter kept on the laptop: restoring
    `~/.config/allmyram` from a backup moves a counter backwards, after which
    the laptop either signs records runners refuse or reuses a number for a
-   different address. The clock doesn't go back on a restore. (Join by
-   invite hit the same problem with revocations.)
-   Root-owned `/etc/allmyram/trust.json` is untouched. The trust sync in
+   different key. The clock doesn't go back on a restore. (Join by invite
+   hit the same problem with revocations.) Root-owned
+   `/etc/allmyram/trust.json` is untouched. The trust sync in
    `internal/sshsrv/trust.go` carries only revocations today, so this needs
    a new signed statement with its own domain tag in
    `internal/trust/signed.go`, a way to deliver it, and a file and loader
-   for it on the runner.
-4. **The runner list on the sink:** each runner's name and tailcat node key,
-   which the laptop already holds for every runner it joined (a runner's
-   address embeds its permanent node key). The laptop pushes the whole list
-   over the sink's `sshsrv` whenever it changes: a runner joins or is
-   removed. The sink applies it at once: new keys go to
-   `AddAllowedClient`, and removed ones fail the handler's check on their
-   next request.
-5. **Runners dial out to the sink.** It is the first connection a runner
-   makes to another member. It doesn't widen the runner's inbound allow
-   list, which only a join can change.
+   for it on the runner. This record is the one thing besides a join that
+   adds a key to a runner's inbound allow list, and it is owner-signed.
+5. **The runner list on the sink:** each runner's name and tailcat address,
+   which the laptop already holds for every runner it joined. The laptop
+   pushes the whole list over the sink's `sshsrv` whenever it changes: a
+   runner joins or is removed. The sink applies it at once, dialing new
+   runners and closing its connections to removed ones.
 
 ## Changes to other documents
 
