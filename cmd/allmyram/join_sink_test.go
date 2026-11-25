@@ -125,3 +125,31 @@ func TestJoinSinkUsage(t *testing.T) {
 		t.Errorf("a bad invite left %v in the state directory", entries)
 	}
 }
+
+func TestPrepareSinkStateDir(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state", "deeper")
+	if err := prepareSinkStateDir(dir); err != nil {
+		t.Fatalf("missing directory: %v", err)
+	}
+	info, err := os.Stat(dir)
+	if err != nil || info.Mode().Perm() != 0o700 {
+		t.Fatalf("created %v, %v; want a 0700 directory", info, err)
+	}
+	if err := prepareSinkStateDir(dir); err != nil {
+		t.Errorf("existing 0700 directory: %v", err)
+	}
+	open := t.TempDir()
+	if err := os.Chmod(open, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := prepareSinkStateDir(open); err == nil || !strings.Contains(err.Error(), "0700") {
+		t.Errorf("0755 directory: err = %v, want a refusal naming 0700", err)
+	}
+	file := filepath.Join(t.TempDir(), "f")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := prepareSinkStateDir(file); err == nil {
+		t.Error("a file as the state directory was accepted")
+	}
+}

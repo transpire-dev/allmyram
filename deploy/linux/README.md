@@ -237,6 +237,7 @@ set up. These steps assume the `allmyram` binary is already at
    waits for the sink, which has 15 minutes.
 
 3. On the sink, run `join` as `allmyram-sink` and paste the invite on stdin.
+   It makes the `state` directory itself.
    `NAME` is a DNS label and must match `--name` in the unit, which uses the
    hostname (`%H`); edit the unit if the sink joins under another name.
 
@@ -247,7 +248,10 @@ set up. These steps assume the `allmyram` binary is already at
 
    Compare the fingerprint with the laptop's and approve there. The laptop
    then signs a record naming the sink (one Touch ID prompt) and sends it to
-   every runner; the invite reports the runner list synced.
+   every runner. `allmyram invite --sink` prints `sink NAME joined`, then
+   `reached: ` and the runners that took the record; with no runners it
+   stops after `joined`, and a runner it could not reach is reported on
+   stderr.
 
 4. Install and start the unit:
 
