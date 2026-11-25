@@ -422,3 +422,19 @@ func TestTakeRemovesTempDirOnError(t *testing.T) {
 		t.Errorf("Take left %d entries in the temp dir", len(entries))
 	}
 }
+
+func TestCurrentBranch(t *testing.T) {
+	repo := newRepo(t)
+	ctx := context.Background()
+	runGit(t, repo, "checkout", "-q", "-B", "feature/x")
+	if got, err := CurrentBranch(ctx, repo); err != nil || got != "feature/x" {
+		t.Errorf("on a branch: got %q, %v; want feature/x", got, err)
+	}
+	runGit(t, repo, "checkout", "-q", "--detach")
+	if got, err := CurrentBranch(ctx, repo); err != nil || got != "" {
+		t.Errorf("detached: got %q, %v; want empty and no error", got, err)
+	}
+	if _, err := CurrentBranch(ctx, t.TempDir()); err == nil {
+		t.Error("outside a repo: want an error")
+	}
+}

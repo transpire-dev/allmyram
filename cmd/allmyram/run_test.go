@@ -457,3 +457,77 @@ func TestPrintNotices(t *testing.T) {
 		t.Errorf("non-GPU job printed %q", stderr.String())
 	}
 }
+
+func TestParsePad(t *testing.T) {
+	for name, tc := range map[string]struct {
+		scope job.PadScope
+		in    string
+		want  job.Pad
+	}{
+		"plain":       {job.PadRepo, "cargo:/root/.cargo", job.Pad{Name: "cargo", Scope: job.PadRepo, Path: "/root/.cargo"}},
+		"global":      {job.PadGlobal, "uv:/cache", job.Pad{Name: "uv", Scope: job.PadGlobal, Path: "/cache"}},
+		"ro":          {job.PadRepo, "a:/a:ro", job.Pad{Name: "a", Scope: job.PadRepo, Path: "/a", ReadOnly: true}},
+		"fresh":       {job.PadRepo, "a:/a:fresh", job.Pad{Name: "a", Scope: job.PadRepo, Path: "/a", Fresh: true}},
+		"max":         {job.PadRepo, "a:/a:max=2G", job.Pad{Name: "a", Scope: job.PadRepo, Path: "/a", SoftMaxBytes: 2 << 30}},
+		"all options": {job.PadGlobal, "a:/a:fresh:max=512M", job.Pad{Name: "a", Scope: job.PadGlobal, Path: "/a", Fresh: true, SoftMaxBytes: 512 << 20}},
+	} {
+		got, err := parsePad(tc.scope, tc.in)
+		if err != nil || got != tc.want {
+			t.Errorf("%s: parsePad(%q) = %+v, %v; want %+v", name, tc.in, got, err, tc.want)
+		}
+	}
+	for name, tc := range map[string]struct{ in, want string }{
+		"unknown option": {"a:/a:rw", `"rw"`},
+		"missing path":   {"a", "NAME:PATH"},
+		"empty path":     {"a:", "NAME:PATH"},
+		"empty name":     {":/a", "NAME:PATH"},
+		"bad size":       {"a:/a:max=lots", "max"},
+		"empty option":   {"a:/a:", `""`},
+	} {
+		if _, err := parsePad(job.PadRepo, tc.in); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: parsePad(%q) error = %v, want one mentioning %q", name, tc.in, err, tc.want)
+		}
+	}
+}
+
+func TestParseRunFlagsPads(t *testing.T) {
+	var stderr bytes.Buffer
+	opts, code, ok := parseRunFlags([]string{
+		"--runner", "smaug", "--image", "alpine",
+		"--pad", "cargo:/root/.cargo", "--global-pad", "uv:/cache:ro", "--pad", "target:/work/target:fresh", "--", "true",
+	}, &stderr)
+	if !ok {
+		t.Fatalf("parse failed (%d): %s", code, stderr.String())
+	}
+	want := []job.Pad{
+		{Name: "cargo", Scope: job.PadRepo, Path: "/root/.cargo"},
+		{Name: "uv", Scope: job.PadGlobal, Path: "/cache", ReadOnly: true},
+		{Name: "target", Scope: job.PadRepo, Path: "/work/target", Fresh: true},
+	}
+	if !reflect.DeepEqual(opts.job.Pads, want) {
+		t.Errorf("pads = %+v, want %+v", opts.job.Pads, want)
+	}
+}
+
+func TestParseRunFlagsPadRefusals(t *testing.T) {
+	base := []string{"--runner", "smaug", "--image", "alpine"}
+	for name, tc := range map[string]struct {
+		pads []string
+		want string
+	}{
+		"fresh and ro":   {[]string{"--pad", "a:/a:fresh:ro"}, "fresh"},
+		"duplicate name": {[]string{"--pad", "a:/a", "--global-pad", "a:/b"}, "duplicate"},
+		"bad name":       {[]string{"--pad", "A_B:/a"}, "DNS label"},
+		"relative path":  {[]string{"--pad", "a:rel"}, "absolute"},
+		"bad option":     {[]string{"--pad", "a:/a:nope"}, "nope"},
+		"nine pads": {[]string{"--pad", "a:/a", "--pad", "b:/b", "--pad", "c:/c", "--pad", "d:/d", "--pad", "e:/e",
+			"--pad", "f:/f", "--pad", "g:/g", "--pad", "h:/h", "--pad", "i:/i"}, "limit"},
+	} {
+		var stderr bytes.Buffer
+		args := append(append(append([]string{}, base...), tc.pads...), "true")
+		_, code, ok := parseRunFlags(args, &stderr)
+		if ok || code != 125 || !strings.Contains(stderr.String(), tc.want) {
+			t.Errorf("%s: ok=%v code=%d stderr=%q, want 125 mentioning %q", name, ok, code, stderr.String(), tc.want)
+		}
+	}
+}

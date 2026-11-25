@@ -229,6 +229,7 @@ type SubmitRequest struct {
 	Repo           string  `json:"repo"`     // the repo key: the repo's root commit SHA
 	Snapshot       string  `json:"snapshot"` // the snapshot commit's SHA
 	IdempotencyKey string  `json:"idempotency_key,omitempty"`
+	Branch         string  `json:"branch,omitempty"` // the client's current branch; "" for a detached HEAD
 }
 
 // runGit runs git and returns its stdout; the error carries its stderr.

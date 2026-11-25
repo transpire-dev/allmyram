@@ -816,7 +816,11 @@ func (c *Client) Run(ctx context.Context, req RunRequest, stdout, stderr io.Writ
 		return fail(err)
 	}
 
-	submit, err := json.Marshal(runner.SubmitRequest{Job: req.Job, Repo: repo, Snapshot: sha, IdempotencyKey: newIdempotencyKey()})
+	branch, err := snapshot.CurrentBranch(ctx, req.Dir)
+	if err != nil {
+		return fail(fmt.Errorf("find the current branch: %w", err))
+	}
+	submit, err := json.Marshal(runner.SubmitRequest{Job: req.Job, Repo: repo, Snapshot: sha, IdempotencyKey: newIdempotencyKey(), Branch: branch})
 	if err != nil {
 		return fail(err)
 	}
@@ -1081,6 +1085,10 @@ type finalLine struct {
 	// OutputMayBeIncomplete: the runner could not stop the run's sandbox in
 	// time to be sure it had sent all of the output.
 	OutputMayBeIncomplete bool `json:"output_may_be_incomplete"`
+	// Pads is what became of each of the job's pads; PadsPending says the
+	// runner was still publishing them when it sent this line.
+	Pads        []runner.PadResult `json:"pads,omitempty"`
+	PadsPending bool               `json:"pads_pending,omitempty"`
 }
 
 // follow attaches to the run, reattaching after disconnects, until the run
@@ -1257,6 +1265,7 @@ func (f *follower) conclude(final finalLine) int {
 	if final.OutputMayBeIncomplete {
 		fmt.Fprintf(f.stderr, "allmyram: warning: runner %q could not stop run %s's sandbox, so its output may be incomplete; the runner keeps trying to stop it\n", f.c.name, f.runID)
 	}
+	f.warnOfPads(final)
 	ownExit := final.State == runner.Exited && (final.Reason == "Completed" || final.Reason == "Error" || final.Reason == "OOMKilled")
 	switch {
 	case ownExit && final.ExitCode >= 0 && final.ExitCode <= 255:
@@ -1289,6 +1298,44 @@ func (f *follower) conclude(final finalLine) int {
 		fmt.Fprintf(f.stderr, "allmyram: run %s ended %s (%s) without an exit status of its own\n", f.runID, final.State, final.Reason)
 	}
 	return ExitFailed
+}
+
+// warnOfPads prints a warning for each pad that needs one. The runner does
+// not report the soft maximum a pad was measured against, so the over-size
+// warning gives the size alone.
+func (f *follower) warnOfPads(final finalLine) {
+	warnedCopy := false
+	for _, p := range final.Pads {
+		if p.OverSoftMax {
+			fmt.Fprintf(f.stderr, "allmyram: warning: pad %q is %s, over its soft maximum; it is first in line for clean-up\n", p.Name, formatBytes(p.Bytes))
+		}
+		if p.Copied && !warnedCopy {
+			warnedCopy = true
+			fmt.Fprintf(f.stderr, "allmyram: warning: pad %q was a plain copy: this runner's filesystem can't clone, so pads are slower and use full disk\n", p.Name)
+		}
+		if p.Error != "" {
+			fmt.Fprintf(f.stderr, "allmyram: warning: pad %q was not published: %s\n", p.Name, p.Error)
+		}
+	}
+	if final.PadsPending {
+		fmt.Fprintf(f.stderr, "allmyram: pads are still being published on runner %q; see allmyram status --runner %s %s\n", f.c.name, f.c.name, f.runID)
+	}
+}
+
+// formatBytes writes n with a binary unit, such as 3.0 GiB.
+func formatBytes(n int64) string {
+	const unit = 1024
+	if n < unit {
+		return fmt.Sprintf("%d B", n)
+	}
+	v, suffix := float64(n), ""
+	for _, suffix = range []string{"KiB", "MiB", "GiB", "TiB"} {
+		v /= unit
+		if v < unit {
+			break
+		}
+	}
+	return fmt.Sprintf("%.1f %s", v, suffix)
 }
 
 // GitSSH is git's ssh for `allmyram run`: git runs it as
