@@ -175,9 +175,9 @@ type server struct {
 	// driverVersionFile holds the loaded NVIDIA driver's version;
 	// DriverVersionFile outside tests.
 	driverVersionFile string
-	// peakWarned holds the runs whose unreadable usage has been logged,
+	// usageWarned holds the runs whose unreadable usage has been logged,
 	// so a run polled every second logs it once. Guarded by mu.
-	peakWarned map[string]bool
+	usageWarned map[string]bool
 	// testHookCreateRegistered, if set, runs once a Create has registered
 	// itself as in progress. Tests use it to land a Stop at that point.
 	testHookCreateRegistered func(runID string)
@@ -268,7 +268,7 @@ func newServer(cfg ServerConfig, api criAPI) *server {
 		writeTimeout:  responseWriteTimeout,
 		runs:          map[string]*runLock{},
 		creating:      map[string]map[*int]context.CancelFunc{},
-		peakWarned:    map[string]bool{},
+		usageWarned:   map[string]bool{},
 
 		driverVersionFile: DriverVersionFile,
 	}
@@ -699,7 +699,9 @@ func (s *server) stop(ctx context.Context, runID string) StopResponse {
 	usage, err := s.doStop(ctx, runID)
 	if err != nil {
 		s.log.Warn("stop failed", "run_id", runID, "err", err)
-		return StopResponse{Error: err.Error()}
+		// usage is whatever was read before the failure: a retried Stop finds
+		// the cgroup gone and could not report it.
+		return StopResponse{Usage: usage, Error: err.Error()}
 	}
 	s.log.Info("stopped", "run_id", runID)
 	return StopResponse{Usage: usage}
@@ -716,7 +718,7 @@ func (s *server) doStop(ctx context.Context, runID string) (Usage, error) {
 	s.cancelCreates(runID)
 	defer s.lockRun(runID)()
 	s.mu.Lock()
-	delete(s.peakWarned, runID)
+	delete(s.usageWarned, runID)
 	s.mu.Unlock()
 	if err := s.removePods(ctx, runID); err != nil {
 		return Usage{}, err
@@ -732,7 +734,7 @@ func (s *server) doStop(ctx context.Context, runID string) (Usage, error) {
 			s.log.Warn("final usage unavailable; reporting none", "run_id", runID, "err", err)
 		}
 		if err := cgroup.Remove(cgPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return Usage{}, err
+			return usage, err
 		}
 	}
 	workspace := filepath.Join(s.cfg.WorkspaceRoot, runID)
@@ -740,7 +742,7 @@ func (s *server) doStop(ctx context.Context, runID string) (Usage, error) {
 		return usage, nil
 	}
 	if err := renameNoReplace(workspace, filepath.Join(s.cfg.StagingRoot, runID)); err != nil {
-		return Usage{}, fmt.Errorf("warden: move workspace back: %w", err)
+		return usage, fmt.Errorf("warden: move workspace back: %w", err)
 	}
 	return usage, nil
 }
@@ -811,8 +813,8 @@ func (s *server) doStatus(ctx context.Context, runID string) (StatusResponse, er
 		resp.Usage = Usage(u)
 	} else {
 		s.mu.Lock()
-		first := !s.peakWarned[runID]
-		s.peakWarned[runID] = true
+		first := !s.usageWarned[runID]
+		s.usageWarned[runID] = true
 		s.mu.Unlock()
 		if first {
 			s.log.Warn("usage unavailable; reporting none", "run_id", runID, "err", err)

@@ -897,6 +897,30 @@ func TestStopReturnsFinalUsage(t *testing.T) {
 	}
 }
 
+// A Stop that fails after reading the usage still returns it: a retried Stop
+// finds no cgroup.
+func TestStopFailureKeepsUsage(t *testing.T) {
+	cgroup.AllowPlainDirForTests = true
+	t.Cleanup(func() { cgroup.AllowPlainDirForTests = false })
+	cfg, _ := testConfig(t)
+	client := startFakeServer(t, cfg, newFakeCRI(false), nil)
+	run := job.NewRunID()
+	writeUsageFiles(t, cfg, run, "1000\n", "500\n", "usage_usec 1234\n")
+	// The workspace cannot move back while staging already holds the run.
+	for _, root := range []string{cfg.WorkspaceRoot, cfg.StagingRoot} {
+		if err := os.Mkdir(filepath.Join(root, run), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	u, err := client.Stop(context.Background(), run)
+	if err == nil || !strings.Contains(err.Error(), "move workspace back") {
+		t.Fatalf("Stop err = %v, want the move-back failure", err)
+	}
+	if want := (Usage{MemoryPeak: 1000, MemoryCurrent: 500, CPUUsec: 1234}); u != want {
+		t.Errorf("Stop usage = %+v, want %+v", u, want)
+	}
+}
+
 func TestStopWithoutCgroup(t *testing.T) {
 	cfg, _ := testConfig(t)
 	client := startFakeServer(t, cfg, newFakeCRI(false), nil)

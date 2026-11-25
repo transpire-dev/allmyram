@@ -24,9 +24,9 @@ const cpuPeriodMicros = 100000
 var runIDPattern = regexp.MustCompile(`^r-[0-9a-f]{16}$`)
 
 // AllowPlainDirForTests lets Create and Remove work on an ordinary directory
-// standing in for the delegated cgroup root. Only tests set it (in this and
-// the warden package): a
-// "cgroup" on a plain directory carries no limits.
+// standing in for the delegated cgroup root. It must never be set outside
+// tests (this package's and the warden's): a "cgroup" on a plain directory
+// carries no limits.
 var AllowPlainDirForTests bool
 
 // requireCgroup2 reports whether dir is on cgroup v2, and errors if it is
