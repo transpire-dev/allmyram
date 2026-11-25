@@ -891,3 +891,29 @@ func TestShutdownMakesNoAttemptAfterOneInFlight(t *testing.T) {
 		t.Errorf("%d Stop calls after shutdown began, want none beyond the one in flight", after-before)
 	}
 }
+
+// A probe whose sandbox is stopped but whose marker can't be removed is
+// retried for the marker alone: its Stop is not repeated on every attempt.
+func TestProbeEndingRetriesOnlyTheMarker(t *testing.T) {
+	g := newTestRig(t)
+	const probe = "r-00000000000000cc"
+	// A non-empty directory where the marker file goes makes its removal fail.
+	if err := os.MkdirAll(filepath.Join(g.cfg.StateDir, "probes", probe, "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	e := &ending{runID: probe, probe: true, o: outcomeRunnerRestarted}
+	for range 3 {
+		if err := g.r.endStep(e); err == nil {
+			t.Fatal("endStep succeeded although the marker can't be removed")
+		}
+	}
+	if got := g.backend.stopped(); len(got) != 1 {
+		t.Errorf("Stop calls %v, want one", got)
+	}
+	if err := os.RemoveAll(filepath.Join(g.cfg.StateDir, "probes", probe)); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.r.endStep(e); err != nil {
+		t.Errorf("endStep once the marker can go: %v", err)
+	}
+}

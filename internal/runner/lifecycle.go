@@ -534,11 +534,13 @@ type ending struct {
 // told the teardown is done.
 func (r *Runner) endStep(e *ending) error {
 	if e.probe || e.damaged {
-		if err := r.stopSandbox(e.runID); err != nil {
-			return fmt.Errorf("stop sandbox: %w", err)
+		if !e.stopped {
+			if err := r.stopSandbox(e.runID); err != nil {
+				return fmt.Errorf("stop sandbox: %w", err)
+			}
+			e.stopped = true
+			r.cleanup(e.runID, e.podIP)
 		}
-		e.stopped = true
-		r.cleanup(e.runID, e.podIP)
 		if e.probe {
 			return r.UntrackProbe(e.runID)
 		}
