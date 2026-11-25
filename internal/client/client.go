@@ -180,7 +180,7 @@ func Load(path, name string, opts Options) (*Client, error) {
 	role := trust.RoleRunner
 	switch {
 	case name == "" || !isRunner && !isSink:
-		return nil, fmt.Errorf("%s names no runner %q", path, name)
+		return nil, fmt.Errorf("%s names no runner or sink %q", path, name)
 	case isRunner && isSink:
 		return nil, fmt.Errorf("%s names %q both a runner and a sink; remove one", path, name)
 	case isSink:
@@ -188,11 +188,11 @@ func Load(path, name string, opts Options) (*Client, error) {
 		entry = laptopdir.RunnerEntry{Address: sink.Address, HostKey: sink.HostKey}
 	}
 	if entry.Address == "" {
-		return nil, fmt.Errorf("%s: runner %q has no address", path, name)
+		return nil, fmt.Errorf("%s: %s %q has no address", path, role, name)
 	}
 	hostKey, err := parseHostKey(entry.HostKey)
 	if err != nil {
-		return nil, fmt.Errorf("%s: runner %q: host_key: %w", path, name, err)
+		return nil, fmt.Errorf("%s: %s %q: host_key: %w", path, role, name, err)
 	}
 	owner, err := dir.OwnerPub()
 	if err != nil {
@@ -247,6 +247,10 @@ const defaultCancelTimeout = 90 * time.Second
 // AbortWaitOn makes Run and Attach stop waiting for a cancel to be
 // confirmed once abort is done (a second Ctrl-C; see NotifyInterrupts).
 func (c *Client) AbortWaitOn(abort context.Context) { c.abort = abort }
+
+// member names the member for messages, by its kind and name: runner
+// "smaug", or sink "collector".
+func (c *Client) member() string { return fmt.Sprintf("%s %q", c.role, c.name) }
 
 // Interrupts turns SIGINT and SIGTERM into the two steps of stopping `run`
 // or `attach`. The first ends Cancel: pass it as Run's or Attach's context,
@@ -551,7 +555,7 @@ func (c *Client) handshake(ctx context.Context, onReply func()) (*ssh.Client, *s
 		return nil, nil, permanent(missingTailcatKey(c.tailcatKey, c.configPath))
 	}
 	if err != nil {
-		return nil, nil, fmt.Errorf("could not reach runner %q: %w", c.name, err)
+		return nil, nil, fmt.Errorf("could not reach %s: %w", c.member(), err)
 	}
 	var hostErr error
 	var presented *ssh.Certificate
@@ -597,7 +601,7 @@ func (c *Client) handshake(ctx context.Context, onReply func()) (*ssh.Client, *s
 			return nil, nil, ctx.Err()
 		}
 		if networkError(err) {
-			return nil, nil, fmt.Errorf("lost the connection to runner %q during the handshake: %w", c.name, err)
+			return nil, nil, fmt.Errorf("lost the connection to %s during the handshake: %w", c.member(), err)
 		}
 		// Blame the clocks only when, by the runner's clock, the certificate
 		// presented or its day key is outside its validity: a runner whose
@@ -605,8 +609,8 @@ func (c *Client) handshake(ctx context.Context, onReply func()) (*ssh.Client, *s
 		// revoked key.
 		if heardTime && skew.Beyond(gap, trust.Skew) && outsideValidityAt(auth.PublicKey().(*ssh.Certificate), c.now().Add(gap)) {
 			what, fixOn := c.explainGap(gap, runnerOff)
-			return nil, nil, permanent(fmt.Errorf("runner %q refused the client certificate, and %s, more than the %v certificates allow; set the clock right on %s: %w",
-				c.name, what, trust.Skew, fixOn, err))
+			return nil, nil, permanent(fmt.Errorf("%s refused the client certificate, and %s, more than the %v certificates allow; set the clock right on %s: %w",
+				c.member(), what, trust.Skew, fixOn, err))
 		}
 		if heardTime {
 			c.warnSkew(gap, runnerOff)
@@ -615,9 +619,9 @@ func (c *Client) handshake(ctx context.Context, onReply func()) (*ssh.Client, *s
 			// The runner's clock may be ahead of the laptop's and already
 			// past the certificate's end; it is renewed on a later attempt,
 			// once it has expired here too.
-			return nil, nil, fmt.Errorf("runner %q refused the client certificate, which expires at %s: %w", c.name, expires.Format(time.DateTime), err)
+			return nil, nil, fmt.Errorf("%s refused the client certificate, which expires at %s: %w", c.member(), expires.Format(time.DateTime), err)
 		}
-		return nil, nil, permanent(fmt.Errorf("runner %q refused the connection: %w; run `allmyram info` to check the client certificate, and if its key is revoked, `allmyram rotate-client-key` to replace it", c.name, err))
+		return nil, nil, permanent(fmt.Errorf("%s refused the connection: %w; run `allmyram info` to check the client certificate, and if its key is revoked, `allmyram rotate-client-key` to replace it", c.member(), err))
 	}
 	conn.SetDeadline(time.Time{})
 	if heardTime {
@@ -647,7 +651,7 @@ func outsideValidityAt(cert *ssh.Certificate, at time.Time) bool {
 // the runner's offset and the laptop's own (measured now, if need be), which
 // machine's clock to set right.
 func (c *Client) explainGap(gap time.Duration, runnerOff skew.Offset) (what, fixOn string) {
-	return skew.Explain(fmt.Sprintf("runner %q", c.name), gap, runnerOff, c.laptopOffset())
+	return skew.Explain(c.member(), gap, runnerOff, c.laptopOffset())
 }
 
 // warnSkew warns, once for this client, when the runner's clock is more than
@@ -663,7 +667,7 @@ func (c *Client) warnSkew(gap time.Duration, runnerOff skew.Offset) {
 
 // hostCheckError explains a runner failing its host check.
 func (c *Client) hostCheckError(err error, presented *ssh.Certificate) error {
-	err = fmt.Errorf("runner %q failed its host check (its certificate must chain to owner.pub, name %q and certify the host key pinned in client.json): %w", c.name, c.name, err)
+	err = fmt.Errorf("%s failed its host check (its certificate must chain to owner.pub, name %q and certify the host key pinned in client.json): %w", c.member(), c.name, err)
 	if presented != nil && !c.relax && !c.now().Before(time.Unix(int64(presented.ValidBefore), 0)) {
 		err = fmt.Errorf("%w; renew it with `allmyram renew %s`", err, c.name)
 	}
@@ -723,13 +727,13 @@ func (c *Client) call(ctx context.Context, command string, stdin io.Reader) ([]b
 	defer stop()
 	sess, err := client.NewSession()
 	if err != nil {
-		return nil, fmt.Errorf("lost the connection to runner %q: %w", c.name, err)
+		return nil, fmt.Errorf("lost the connection to %s: %w", c.member(), err)
 	}
 	defer sess.Close()
 	var stdout, stderr bytes.Buffer
 	sess.Stdin, sess.Stdout, sess.Stderr = stdin, &stdout, &limitedBuffer{buf: &stderr, max: 64 << 10}
 	if err := sess.Run(command); err != nil {
-		return nil, sessionError(c.name, err, stderr.String())
+		return nil, sessionError(c.member(), err, stderr.String())
 	}
 	return stdout.Bytes(), nil
 }
@@ -745,18 +749,18 @@ type refusalError struct {
 func (e refusalError) Error() string { return e.err.Error() }
 func (e refusalError) Unwrap() error { return e.err }
 
-// sessionError turns a failed command into a refusal when the runner
+// sessionError turns a failed command on member into a refusal when it
 // answered, and into a retryable error when the connection broke.
-func sessionError(runnerName string, err error, stderr string) error {
+func sessionError(member string, err error, stderr string) error {
 	var exit *ssh.ExitError
 	if errors.As(err, &exit) {
 		msg := strings.TrimSpace(stderr)
 		if msg == "" {
 			msg = fmt.Sprintf("exit status %d", exit.ExitStatus())
 		}
-		return refusalError{fmt.Errorf("runner %q: %s", runnerName, msg), exit.ExitStatus()}
+		return refusalError{fmt.Errorf("%s: %s", member, msg), exit.ExitStatus()}
 	}
-	return fmt.Errorf("lost the connection to runner %q: %w", runnerName, err)
+	return fmt.Errorf("lost the connection to %s: %w", member, err)
 }
 
 // limitedBuffer keeps the first max bytes written to it and drops the rest.
@@ -1193,7 +1197,7 @@ func (f *follower) attachOnce(ctx context.Context) (finalLine, error) {
 				if werr == nil {
 					return finalLine{}, permanent(fmt.Errorf("runner %q ended attach without the run's final status", f.c.name))
 				}
-				return finalLine{}, sessionError(f.c.name, werr, stderr.String())
+				return finalLine{}, sessionError(f.c.member(), werr, stderr.String())
 			}
 			return finalLine{}, permanent(fmt.Errorf("runner %q sent unreadable output: %w", f.c.name, err))
 		}

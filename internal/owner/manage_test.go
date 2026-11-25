@@ -83,7 +83,15 @@ func (n *runnerNet) dial(ctx context.Context, addr, _ string, _ io.Writer) (net.
 		return nil, fmt.Errorf("test: runner %s is not up yet", r.name)
 	}
 	var d net.Dialer
-	return d.DialContext(ctx, "tcp", addr)
+	return d.DialContext(ctx, "tcp", r.addr)
+}
+
+// reachAt makes dials to addr, such as a joined runner's tailcat address,
+// reach r.
+func (n *runnerNet) reachAt(addr string, r *testRunner) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.byAddr[addr] = r
 }
 
 // add starts a runner called name with a host certificate from the laptop's
@@ -149,7 +157,9 @@ func writeSinkRecord(t *testing.T, l *Laptop, node key.NodePublic) {
 	t.Helper()
 	rec, err := trust.SignSinkRecord(ownerSigner(t, l), time.Now(), node)
 	must(t, err)
-	must(t, l.Dir.WriteSinkRecord(rec))
+	ownerPub, err := l.Dir.OwnerPub()
+	must(t, err)
+	must(t, l.Dir.UpdateSinkRecord(ownerPub, func(*trust.SinkRecord) (*trust.SinkRecord, error) { return &rec, nil }))
 }
 
 // captureAgentLog keeps the log line the in-process agent writes for each

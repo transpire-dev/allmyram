@@ -374,6 +374,22 @@ func TestRemoveRunnerWarnsOfUnreachableSink(t *testing.T) {
 	}
 }
 
+// A revocation the sink cannot be reached for still succeeds, with a
+// warning saying how to send it later; so does rotating the client key.
+func TestRevocationsWarnOfUnreachableSink(t *testing.T) {
+	configPath, _ := laptopWithDayKey(t, time.Hour)
+	setSink(t, configPath, addSink(t, configPath, "collector"))
+	for _, args := range [][]string{
+		{"revoke", "--config", configPath, authorizedLine(trusttest.Ed25519Signer(t).PublicKey())},
+		{"rotate-client-key", "--config", configPath},
+	} {
+		code, _, errs := runCmd(t, args...)
+		if code != 0 || !strings.Contains(errs, `warning: the sink has not got the revocations`) || !strings.Contains(errs, "allmyram sync-sink") {
+			t.Errorf("%s: code=%d stderr=%q, want 0 with a warning naming sync-sink", args[0], code, errs)
+		}
+	}
+}
+
 // Removing a sink the runners' record does not name drops it without a
 // prompt; removing the one it names signs a record naming no sink (one
 // prompt) and says which runners it reached.
@@ -642,6 +658,22 @@ func TestReportSinkSync(t *testing.T) {
 	errb.Reset()
 	if code := reportSinkSync(nil, &out, &errb); code != 0 || out.String() != "sent the sink the runner list\n" || errb.String() != "" {
 		t.Errorf("sent: code=%d stdout=%q stderr=%q", code, out.String(), errb.String())
+	}
+}
+
+// A newly joined runner that never takes the sink record is a warning, and
+// invite still exits 0: the runner joined.
+func TestReportRunnerSinkRecord(t *testing.T) {
+	var out, errb strings.Builder
+	err := errors.New(`runner "smaug" does not hold the sink record yet, so the sink can't collect from it: context canceled; it gets the record the next time the laptop connects to it`)
+	if code := reportRunnerSinkRecord(err, &out, &errb); code != 0 || out.String() != "" ||
+		errb.String() != "allmyram invite: warning: "+err.Error()+"\n" {
+		t.Errorf("failed: code=%d stdout=%q stderr=%q, want 0 with the warning", code, out.String(), errb.String())
+	}
+	out.Reset()
+	errb.Reset()
+	if code := reportRunnerSinkRecord(nil, &out, &errb); code != 0 || out.String() != "gave the runner the sink record\n" || errb.String() != "" {
+		t.Errorf("given: code=%d stdout=%q stderr=%q", code, out.String(), errb.String())
 	}
 }
 

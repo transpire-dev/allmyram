@@ -144,7 +144,8 @@ func runJoin(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 // joinOver runs the member's side of a join over conn, saving the
 // owner-signed results in stateDir, and returns the trust bundle. A sink,
 // which has no root step, also saves the bundle's trust settings as
-// stateDir/trust.json. The fingerprint and progress go to stderr.
+// stateDir/trust.json. A runner joining another owner than p.Owner drops
+// its sink record and telemetry. The fingerprint and progress go to stderr.
 func joinOver(ctx context.Context, conn net.Conn, inv join.Invite, p join.RunnerParams, stateDir string, stderr io.Writer) ([]byte, error) {
 	p.ShowFingerprint = func(fp string) {
 		fmt.Fprintf(stderr, "fingerprint: %s\ncheck that the laptop shows the same fingerprint, and approve there\n", fp)
@@ -153,6 +154,10 @@ func joinOver(ctx context.Context, conn net.Conn, inv join.Invite, p join.Runner
 	save := func(res join.RunnerResult) error {
 		if p.Role == trust.RoleSink {
 			if err := writeSinkTrust(stateDir, inv, p, res.Bundle); err != nil {
+				return err
+			}
+		} else if p.Owner == nil || !bytes.Equal(p.Owner.Marshal(), res.Owner.Marshal()) {
+			if err := dropSinkState(store.Config); err != nil {
 				return err
 			}
 		}
@@ -176,6 +181,17 @@ func joinOver(ctx context.Context, conn net.Conn, inv join.Invite, p join.Runner
 		return nil, err
 	}
 	return res.Bundle, nil
+}
+
+// dropSinkState deletes a runner's sink record and the telemetry kept for
+// that sink. A runner joining a new owner does this: the old owner's record
+// would not verify under the new owner, and the backlog kept for the old
+// owner's sink must never reach the new owner's.
+func dropSinkState(cfg runner.Config) error {
+	if err := os.Remove(cfg.SinkRecordFile()); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return os.RemoveAll(cfg.TelemetryDir())
 }
 
 // writeSinkTrust verifies a sink's trust bundle against the invite and the

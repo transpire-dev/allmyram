@@ -328,3 +328,71 @@ func TestFramesLineLimit(t *testing.T) {
 		}
 	})
 }
+
+// ReadFramesFlushing calls flush each time the read reaches the end of what
+// the file holds, before it polls for more and before it returns.
+func TestFramesFlushAtEnd(t *testing.T) {
+	p := writeLog(t, ts+" stdout F one", ts+" stdout F two", ts+" stderr F three")
+	var events []string
+	polls := 0
+	err := ReadFramesFlushing(context.Background(), p, nil, func() bool {
+		polls++
+		if polls == 1 {
+			f, err := os.OpenFile(p, os.O_APPEND|os.O_WRONLY, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer f.Close()
+			if _, err := f.WriteString(ts + " stdout F four\n" + ts + " stdout F fi"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if polls == 2 {
+			f, err := os.OpenFile(p, os.O_APPEND|os.O_WRONLY, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer f.Close()
+			if _, err := f.WriteString("ve\n"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return polls < 3
+	}, func(f Frame) error {
+		events = append(events, strings.TrimSuffix(string(f.Data), "\n"))
+		return nil
+	}, func() error {
+		events = append(events, "flush")
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The torn line "fi" waits for its newline; the last flush comes from
+	// the final read after follow said stop.
+	want := "one two three flush four flush five flush flush"
+	if got := strings.Join(events, " "); got != want {
+		t.Fatalf("events = %q, want %q", got, want)
+	}
+}
+
+// A flush that fails ends the read with its error, and output that ends in
+// an unfinished line is flushed before the read reports it.
+func TestFramesFlushErrors(t *testing.T) {
+	p := writeLog(t, ts+" stdout F one")
+	boom := errors.New("boom")
+	err := ReadFramesFlushing(context.Background(), p, nil, noFollow, func(Frame) error { return nil }, func() error { return boom })
+	if !errors.Is(err, boom) {
+		t.Fatalf("err = %v, want the flush's", err)
+	}
+
+	p = filepath.Join(t.TempDir(), "0.log")
+	if err := os.WriteFile(p, []byte(ts+" stdout F one\n"+ts+" stdout F cut"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	flushes := 0
+	err = ReadFramesFlushing(context.Background(), p, nil, noFollow, func(Frame) error { return nil }, func() error { flushes++; return nil })
+	if !errors.Is(err, ErrTruncatedFinalLine) || flushes == 0 {
+		t.Fatalf("err = %v after %d flushes, want ErrTruncatedFinalLine after a flush", err, flushes)
+	}
+}

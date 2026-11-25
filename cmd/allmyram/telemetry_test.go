@@ -44,6 +44,15 @@ func (b *syncBuffer) String() string {
 	return b.buf.String()
 }
 
+// take returns what was written so far and clears it.
+func (b *syncBuffer) take() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	s := b.buf.String()
+	b.buf.Reset()
+	return s
+}
+
 // hostUnsupportedLine is what the heartbeat logs, once, on a system
 // hostmetrics can't read.
 const hostUnsupportedLine = "telemetry: cannot read the host; heartbeats go without host metrics"
@@ -80,11 +89,7 @@ func newTelemetryRigIn(t *testing.T, stateDir string, rec *trust.SinkRecord, sin
 
 	ctx, cancel := context.WithCancel(context.Background())
 	logs := &syncBuffer{}
-	tel, err := newTelemetry(ctx, cfg, r, rec, "test", slog.New(slog.NewTextHandler(logs, nil)))
-	if err != nil {
-		cancel()
-		t.Fatal(err)
-	}
+	tel := newTelemetry(ctx, cfg, r, rec, "test", slog.New(slog.NewTextHandler(logs, nil)))
 	g := &telemetryRig{t: t, cfg: cfg, tel: tel, logs: logs, ports: map[key.NodePublic]string{}}
 
 	var listeners []net.Listener
@@ -323,10 +328,7 @@ func TestNoSinkRecordDeletesLeftoverSpill(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	tel, err := newTelemetry(ctx, cfg, r, nil, "test", slog.New(slog.NewTextHandler(io.Discard, nil)))
-	if err != nil {
-		t.Fatal(err)
-	}
+	tel := newTelemetry(ctx, cfg, r, nil, "test", slog.New(slog.NewTextHandler(io.Discard, nil)))
 	tel.start()
 	cancel()
 	tel.Wait()
@@ -441,6 +443,15 @@ func TestNewSinkRecordSwitchesSink(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("the old sink did not redial")
+	}
+	// The old sink says why it is turned away.
+	const refused = "runner closed the telemetry connection at once; its sink record does not name this sink"
+	deadline := time.Now().Add(10 * time.Second)
+	for !strings.Contains(oldSink.logs.String(), refused) && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := oldSink.logs.take(); strings.Count(got, refused) != 1 || strings.Count(got, "\n") != 1 {
+		t.Errorf("old sink logs = %q, want one warning that the runner refused it", got)
 	}
 }
 
@@ -649,5 +660,43 @@ func TestSinkKeyAllowedOnListener(t *testing.T) {
 	g.tel.Apply(*sinkRecord(key.NodePublic{}, signed.Add(3*time.Minute)))
 	if got := allowed.got(); !slices.Equal(got, []key.NodePublic{second, third}) {
 		t.Fatalf("allowed %v, want %v", got, []key.NodePublic{second, third})
+	}
+}
+
+// A runner whose telemetry buffer can't open runs without telemetry, with
+// an error in its log: telemetry never stops the runner taking jobs.
+func TestTelemetryOffWhenBufferCannotOpen(t *testing.T) {
+	stateDir := t.TempDir()
+	// A file where the telemetry directory belongs.
+	if err := os.WriteFile(filepath.Join(stateDir, "telemetry"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := runner.Config{Name: "smaug", StateDir: stateDir, HeartbeatInterval: 10 * time.Millisecond, TelemetrySpillCap: 64 << 20}
+	r := runner.New(cfg, nil)
+	t.Cleanup(r.Close)
+	k := newNodeKey()
+	logs := &syncBuffer{}
+	ctx, cancel := context.WithCancel(context.Background())
+	tel := newTelemetry(ctx, cfg, r, sinkRecord(k, time.Now()), "test", slog.New(slog.NewTextHandler(logs, nil)))
+	tel.start()
+	allowed := &allowedClients{}
+	tel.setListener(allowed)
+	tel.Apply(*sinkRecord(newNodeKey(), time.Now().Add(time.Minute)))
+	slog.New(tel.Handler(slog.NewTextHandler(io.Discard, nil))).Info("a line with nowhere to go")
+	time.Sleep(5 * cfg.HeartbeatInterval)
+	runnerEnd, sinkEnd := net.Pipe()
+	defer sinkEnd.Close()
+	tel.Accept(runnerEnd)
+	if _, err := sinkEnd.Read(make([]byte, 1)); err == nil {
+		t.Error("the telemetry port served a connection with telemetry off")
+	}
+	cancel()
+	tel.Wait()
+	if got := allowed.got(); len(got) != 0 {
+		t.Errorf("sink keys allowed with telemetry off: %v", got)
+	}
+	out := logs.String()
+	if strings.Count(out, "level=ERROR") != 1 || strings.Count(out, "\n") != 1 || !strings.Contains(out, "running without telemetry") || !strings.Contains(out, filepath.Join(stateDir, "telemetry")) {
+		t.Errorf("telemetry logs = %q, want one error naming the directory", out)
 	}
 }

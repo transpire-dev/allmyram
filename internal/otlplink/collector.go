@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -45,37 +46,79 @@ type Collector struct {
 	MaxBody int64
 	// Log is slog.Default() if nil.
 	Log *slog.Logger
+
+	// pause waits d or until ctx is done, reporting whether ctx is still
+	// live; nil is a timer. Tests replace it to see the backoff.
+	pause func(ctx context.Context, d time.Duration) bool
 }
 
 // Run dials the runner, serves h2c on the connection until it breaks, and
-// redials with backoff from 1 s doubling to 60 s, until ctx is done.
+// redials until ctx is done. A failed dial, and a connection that closes
+// before serving any request, back off from 1 s doubling to 60 s; a
+// connection that served a request redials after 1 s.
+//
+// A runner closes the connection at once when its sink record names
+// another sink: tailcat can't take back a key the runner once allowed, so
+// the dial itself succeeds. The collector warns about that once, and again
+// only after a connection has served a request.
 func (c *Collector) Run(ctx context.Context) {
 	log := c.logger()
+	pause := c.pause
+	if pause == nil {
+		pause = sleep
+	}
 	wait := firstRedial
+	warnedClosed := false
 	for {
 		conn, err := c.Dial(ctx)
-		if err == nil {
-			wait = firstRedial
-			c.serve(ctx, conn)
-		} else if ctx.Err() == nil {
+		failed := err != nil
+		switch {
+		case err == nil:
+			if c.serve(ctx, conn) {
+				wait = firstRedial
+				warnedClosed = false
+				break
+			}
+			failed = true
+			if ctx.Err() == nil && !warnedClosed {
+				log.Warn("otlplink: runner closed the telemetry connection at once; its sink record does not name this sink", "runner", c.Runner, "retry", wait)
+				warnedClosed = true
+			}
+		case ctx.Err() == nil:
 			log.Warn("otlplink: dial runner failed", "runner", c.Runner, "err", err, "retry", wait)
 		}
-		select {
-		case <-ctx.Done():
+		if !pause(ctx, wait) {
 			return
-		case <-time.After(wait):
 		}
-		if err != nil {
+		if failed {
 			wait = min(2*wait, maxRedial)
 		}
 	}
 }
 
-// serve answers requests on conn until conn breaks or ctx is done.
-func (c *Collector) serve(ctx context.Context, conn net.Conn) {
+// sleep waits d or until ctx is done, reporting whether ctx is still live.
+func sleep(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
+}
+
+// serve answers requests on conn until conn breaks or ctx is done, and
+// reports whether any request reached the handler.
+func (c *Collector) serve(ctx context.Context, conn net.Conn) (served bool) {
+	var requests atomic.Bool
+	handler := c.handler()
 	ln := &oneConnListener{conn: conn, closed: make(chan struct{})}
 	srv := &http.Server{
-		Handler:   c.handler(),
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			requests.Store(true)
+			handler.ServeHTTP(w, r)
+		}),
 		Protocols: h2cOnly(),
 		HTTP2: &http.HTTP2Config{
 			MaxConcurrentStreams:          maxStreams,
@@ -103,6 +146,7 @@ func (c *Collector) serve(ctx context.Context, conn net.Conn) {
 	if c := ln.take(); c != nil {
 		c.Close()
 	}
+	return requests.Load()
 }
 
 func (c *Collector) logger() *slog.Logger {

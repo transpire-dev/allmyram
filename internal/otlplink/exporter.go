@@ -67,10 +67,27 @@ func h2cOnly() *http.Protocols {
 type Exporter struct {
 	mu sync.Mutex
 	cc *http.ClientConn
+	// attached is closed by the next Attach that leaves a connection
+	// attached.
+	attached chan struct{}
 }
 
 func NewExporter() *Exporter {
-	return &Exporter{}
+	return &Exporter{attached: make(chan struct{})}
+}
+
+// Attached returns a channel that is closed once a connection is attached:
+// at once if one is now, otherwise at the next Attach. A sender that got
+// ErrNotConnected waits on it instead of trying again on a timer.
+func (e *Exporter) Attached() <-chan struct{} {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.cc != nil {
+		now := make(chan struct{})
+		close(now)
+		return now
+	}
+	return e.attached
 }
 
 // Attach makes c the one connection the exporter sends on, closing the
@@ -86,6 +103,10 @@ func (e *Exporter) Attach(c net.Conn) {
 	e.mu.Lock()
 	old := e.cc
 	e.cc = cc
+	if cc != nil {
+		close(e.attached)
+		e.attached = make(chan struct{})
+	}
 	e.mu.Unlock()
 	if old != nil {
 		old.Close()

@@ -388,17 +388,6 @@ func (d Dir) ReadSinkRecord(owner ssh.PublicKey) (*trust.SinkRecord, error) {
 	return &rec, nil
 }
 
-// WriteSinkRecord saves rec 0600 under the sink record's lock, replacing the
-// file whole.
-func (d Dir) WriteSinkRecord(rec trust.SinkRecord) error {
-	unlock, err := filelock.Lock(d.File(SinkRecordLock))
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	return WriteSecret(d.File(SinkRecordFile), rec.Marshal())
-}
-
 // UpdateSinkRecord rereads the sink record under its lock and passes it to
 // f: nil when there is none, and also when the file cannot be read or does
 // not verify under owner, so that a damaged file is replaced rather than

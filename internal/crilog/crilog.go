@@ -89,6 +89,15 @@ func ParseCRILine(line []byte) (stream string, partial bool, content []byte, err
 // asked; otherwise it polls for more. A final line with no newline is
 // reported as ErrTruncatedFinalLine, never silently dropped. It reads a bounded amount at a time.
 func ReadFrames(ctx context.Context, criLog string, from map[string]int64, follow func() bool, emit func(Frame) error) error {
+	return ReadFramesFlushing(ctx, criLog, from, follow, emit, func() error { return nil })
+}
+
+// ReadFramesFlushing is ReadFrames that also calls flush each time the read
+// reaches the end of what the file holds: before it polls for more, and
+// before it returns. A caller gathering frames into batches sends its batch
+// there, so no frame waits on a file that has stopped growing. An error
+// from flush ends the read with that error.
+func ReadFramesFlushing(ctx context.Context, criLog string, from map[string]int64, follow func() bool, emit func(Frame) error, flush func() error) error {
 	f, err := os.Open(criLog)
 	if err != nil {
 		return err
@@ -122,6 +131,9 @@ func ReadFrames(ctx context.Context, criLog string, from map[string]int64, follo
 			continue
 		}
 		if !errors.Is(err, io.EOF) {
+			return err
+		}
+		if err := flush(); err != nil {
 			return err
 		}
 		if lastPass {

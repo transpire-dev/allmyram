@@ -649,3 +649,28 @@ func TestOpenRejectsRAMPastHalfTheCap(t *testing.T) {
 		t.Fatalf("OpenBuffer with RAMBytes at SpillCap/2: %v", err)
 	}
 }
+
+// Reading a batch from a spill file allocates per batch, not per record.
+func TestNextFromSpillAllocatesPerBatch(t *testing.T) {
+	c := newClock()
+	b := open(t, BufferOptions{Now: c.now})
+	const records = 1000
+	for i := range records {
+		b.Add(Logs, rec(i))
+	}
+	// Every record waited too long, so all spill into one file.
+	c.advance(time.Minute)
+	b.Next(1 << 20)
+	if b.Stats().SpillBytes == 0 {
+		t.Fatal("nothing spilled")
+	}
+	all := want(0, records)
+	allocs := testing.AllocsPerRun(5, func() {
+		if batch, ok := b.Next(1 << 20); !ok || string(batch.Body) != all {
+			t.Fatalf("Next = %d bytes, %v; want every record", len(batch.Body), ok)
+		}
+	})
+	if allocs > 50 {
+		t.Errorf("Next of %d spilled records made %.0f allocations, want a few per batch", records, allocs)
+	}
+}

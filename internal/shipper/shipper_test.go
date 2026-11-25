@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -79,6 +80,16 @@ type sinkEnv struct {
 	storeDir string
 	connect  func()
 	logs     *logBuffer // the collector's
+
+	mu       sync.Mutex
+	requests []int // the body size of each request the collector got, in order
+}
+
+// requestSizes returns the body size of each request the collector got.
+func (e *sinkEnv) requestSizes() []int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return slices.Clone(e.requests)
 }
 
 func newSink(t *testing.T, maxBody int64) *sinkEnv {
@@ -111,6 +122,7 @@ func newSink(t *testing.T, maxBody int64) *sinkEnv {
 		t.Fatal(err)
 	}
 	log, logs := testLogger(t, "collector")
+	env := &sinkEnv{exp: exp, storeDir: storeDir, logs: logs}
 	c := &otlplink.Collector{
 		Runner: "smaug",
 		Dial: func(ctx context.Context) (net.Conn, error) {
@@ -118,6 +130,11 @@ func newSink(t *testing.T, maxBody int64) *sinkEnv {
 			return d.DialContext(ctx, "tcp", ln.Addr().String())
 		},
 		Handle: func(runner, kind string, body []byte) error {
+			if kind == "logs" {
+				env.mu.Lock()
+				env.requests = append(env.requests, len(body))
+				env.mu.Unlock()
+			}
 			err := store.Append(runner, kind, body)
 			if errors.Is(err, sink.ErrMalformed) {
 				return errors.Join(err, otlplink.ErrMalformed)
@@ -139,7 +156,8 @@ func newSink(t *testing.T, maxBody int64) *sinkEnv {
 			<-done
 		})
 	}
-	return &sinkEnv{exp: exp, storeDir: storeDir, connect: connect, logs: logs}
+	env.connect = connect
+	return env
 }
 
 // sinkLines returns the lines of the sink's files for kind, oldest first.
@@ -810,4 +828,281 @@ func TestResetBeforeRunResumesNothing(t *testing.T) {
 		t.Fatalf("stdout = %q, want only what was sent before Reset", got)
 	}
 	assertNoPositionsFile(t, s.PositionsFile)
+}
+
+// recordsPerRequest returns how many job output records each logs request
+// the sink stored held, in order: the sink stores each request as a line.
+func recordsPerRequest(t *testing.T, dir string) []int {
+	t.Helper()
+	var counts []int
+	for _, line := range sinkLines(t, dir, "logs") {
+		var d logspb.LogsData
+		if err := protojson.Unmarshal(line, &d); err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		for _, rl := range d.ResourceLogs {
+			for _, sl := range rl.ScopeLogs {
+				n += len(sl.LogRecords)
+			}
+		}
+		counts = append(counts, n)
+	}
+	return counts
+}
+
+// Job output goes out in batches of up to 1000 records, in order.
+func TestJobOutputBatchedByCount(t *testing.T) {
+	env := newSink(t, 0)
+	env.connect()
+	log, _ := testLogger(t, "shipper")
+	s := newShipper(t, filepath.Join(t.TempDir(), "telemetry"), env.exp, log)
+	ctx, _ := start(t, s)
+
+	logPath := filepath.Join(t.TempDir(), "0.log")
+	var lines []string
+	want := map[string]string{}
+	for i := range 2500 {
+		stream := []string{"stdout", "stderr"}[i%2]
+		lines = append(lines, fmt.Sprintf("2026-11-25T12:00:00Z %s F line %d", stream, i))
+		want[stream] += fmt.Sprintf("line %d\n", i)
+	}
+	writeCRI(t, logPath, lines...)
+	s.FollowRun(ctx, "run-1", logPath, func() bool { return false })
+	waitFollowers(t, s)
+
+	if got := recordsPerRequest(t, env.storeDir); !slices.Equal(got, []int{1000, 1000, 500}) {
+		t.Errorf("%d requests holding %v... records, want 3 holding [1000 1000 500]", len(got), got[:min(len(got), 5)])
+	}
+	// streamOutput fails on a record out of order, missing or sent twice.
+	if got := streamOutput(t, sinkOutput(t, env.storeDir), "run-1"); !reflect.DeepEqual(got, want) {
+		t.Errorf("job output differs from what the run wrote")
+	}
+}
+
+// A batch holds at most 1 MiB of records.
+func TestJobOutputBatchedBySize(t *testing.T) {
+	env := newSink(t, 0)
+	env.connect()
+	log, _ := testLogger(t, "shipper")
+	s := newShipper(t, filepath.Join(t.TempDir(), "telemetry"), env.exp, log)
+	ctx, _ := start(t, s)
+
+	logPath := filepath.Join(t.TempDir(), "0.log")
+	var lines []string
+	want := ""
+	for i := range 40 {
+		content := fmt.Sprintf("%02d", i) + strings.Repeat("x", 60<<10)
+		lines = append(lines, "2026-11-25T12:00:00Z stdout F "+content)
+		want += content + "\n"
+	}
+	writeCRI(t, logPath, lines...)
+	s.FollowRun(ctx, "run-1", logPath, func() bool { return false })
+	waitFollowers(t, s)
+
+	sizes := env.requestSizes()
+	if len(sizes) < 3 {
+		t.Fatalf("request sizes = %v, want 2.4 MiB of output in batches of at most 1 MiB", sizes)
+	}
+	for i, n := range sizes {
+		if n > 1<<20 {
+			t.Errorf("request %d is %d bytes, over 1 MiB", i, n)
+		}
+	}
+	// One more record would not have fit in the first batch.
+	if sizes[0] < 1<<20-62<<10 {
+		t.Errorf("the first request is %d bytes; it had room for another record", sizes[0])
+	}
+	if got := streamOutput(t, sinkOutput(t, env.storeDir), "run-1")["stdout"]; got != want {
+		t.Errorf("stdout is %d bytes, want the %d the run wrote", len(got), len(want))
+	}
+}
+
+// A run's read position moves only when the sink confirms a batch.
+func TestJobOutputPositionAdvancesOnConfirm(t *testing.T) {
+	env := newSink(t, 0)
+	env.connect()
+	log, _ := testLogger(t, "shipper")
+	s := newShipper(t, filepath.Join(t.TempDir(), "telemetry"), env.exp, log)
+	ctx, _ := start(t, s)
+
+	// A store that can't create its files answers 503.
+	if err := os.Chmod(env.storeDir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(t.TempDir(), "0.log")
+	writeCRI(t, logPath, "2026-11-25T12:00:00Z stdout F one", "2026-11-25T12:00:00Z stdout F two")
+	var mu sync.Mutex
+	running := true
+	s.FollowRun(ctx, "run-1", logPath, func() bool { mu.Lock(); defer mu.Unlock(); return running })
+	waitFor(t, "the sink to refuse the batch", func() bool { return strings.Contains(env.logs.String(), "storing a batch failed") })
+	time.Sleep(5 * s.checkpointEvery)
+	if p := readPositions(t, s.PositionsFile)["run-1"]; p.From["stdout"] != 0 {
+		t.Fatalf("position while the sink refuses = %+v, want the start", p)
+	}
+
+	if err := os.Chmod(env.storeDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "a checkpoint after the sink took the batch", func() bool {
+		return readPositions(t, s.PositionsFile)["run-1"].From["stdout"] == int64(len("one\ntwo\n"))
+	})
+	mu.Lock()
+	running = false
+	mu.Unlock()
+	waitFollowers(t, s)
+	if got := streamOutput(t, sinkOutput(t, env.storeDir), "run-1")["stdout"]; got != "one\ntwo\n" {
+		t.Fatalf("stdout = %q", got)
+	}
+	if got := env.logs.take(); !strings.Contains(got, "permission denied") {
+		t.Fatalf("collector logs = %q, want the store's write failures", got)
+	}
+}
+
+// A batch the sink rejects is dropped and logged, and the run's position
+// moves past it.
+func TestJobOutputRejectedBatchSkipped(t *testing.T) {
+	env := newSink(t, 1<<10)
+	env.connect()
+	log, logs := testLogger(t, "shipper")
+	s := newShipper(t, filepath.Join(t.TempDir(), "telemetry"), env.exp, log)
+	ctx, _ := start(t, s)
+
+	logPath := filepath.Join(t.TempDir(), "0.log")
+	big := strings.Repeat("x", 2<<10)
+	writeCRI(t, logPath, "2026-11-25T12:00:00Z stdout F "+big)
+	var mu sync.Mutex
+	running := true
+	s.FollowRun(ctx, "run-1", logPath, func() bool { mu.Lock(); defer mu.Unlock(); return running })
+	waitFor(t, "the rejection", func() bool { return strings.Contains(logs.String(), "rejected") })
+	writeCRI(t, logPath, "2026-11-25T12:00:01Z stdout F small")
+	waitFor(t, "the line after the rejected batch", func() bool { return len(sinkOutput(t, env.storeDir)) == 1 })
+	mu.Lock()
+	running = false
+	mu.Unlock()
+	waitFollowers(t, s)
+
+	got := sinkOutput(t, env.storeDir)
+	if len(got) != 1 || string(got[0].data) != "small\n" || got[0].offset != int64(len(big)+1) {
+		t.Fatalf("sink job output = %+v, want only the small line, at the offset past the big one", got)
+	}
+	if out := logs.take(); strings.Count(out, "level=WARN") != 1 || !strings.Contains(out, "413") || !strings.Contains(out, "run_id=run-1") {
+		t.Fatalf("shipper logs = %q, want one warning naming the run and the 413", out)
+	}
+}
+
+// countingSender passes sends to an Exporter, counting them.
+type countingSender struct {
+	*otlplink.Exporter
+	mu    sync.Mutex
+	sends int
+}
+
+func (c *countingSender) Send(ctx context.Context, kind string, body []byte) error {
+	c.mu.Lock()
+	c.sends++
+	c.mu.Unlock()
+	return c.Exporter.Send(ctx, kind, body)
+}
+
+func (c *countingSender) count() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.sends
+}
+
+// With no sink connected, the shipper and the job output followers wait for
+// one instead of trying again every second, and send as soon as it comes.
+func TestNotConnectedWaitsForSink(t *testing.T) {
+	env := newSink(t, 0)
+	sender := &countingSender{Exporter: env.exp}
+	log, _ := testLogger(t, "shipper")
+	s := newShipper(t, filepath.Join(t.TempDir(), "telemetry"), env.exp, log)
+	s.Sender = sender
+	ctx, _ := start(t, s)
+
+	s.Buffer.Add(Metrics, heartbeat(1))
+	logPath := filepath.Join(t.TempDir(), "0.log")
+	writeCRI(t, logPath, "2026-11-25T12:00:00Z stdout F hello")
+	s.FollowRun(ctx, "run-1", logPath, func() bool { return false })
+	waitFor(t, "a send from each", func() bool { return sender.count() == 2 })
+	time.Sleep(1500 * time.Millisecond) // past the 1 s the shipper waits after other failures
+	if n := sender.count(); n != 2 {
+		t.Fatalf("%d sends while no sink was connected, want 2: one from Run, one from the follower", n)
+	}
+
+	env.connect()
+	waitFor(t, "the heartbeat", func() bool { return len(sinkUptimes(t, env.storeDir)) == 1 })
+	waitFollowers(t, s)
+	if got := streamOutput(t, sinkOutput(t, env.storeDir), "run-1")["stdout"]; got != "hello\n" {
+		t.Fatalf("stdout = %q", got)
+	}
+}
+
+// A sink rejecting batch after batch gets one warning, and another only
+// after a batch went through.
+func TestRejectedBatchesLoggedOnceUntilSuccess(t *testing.T) {
+	env := newSink(t, 1<<10)
+	env.connect()
+	log, logs := testLogger(t, "shipper")
+	s := newShipper(t, filepath.Join(t.TempDir(), "telemetry"), env.exp, log)
+	start(t, s)
+
+	big := bytes.Repeat([]byte("x"), 2<<10)
+	// Kinds alternate so each big record is a batch of its own.
+	s.Buffer.Add(Logs, big)
+	s.Buffer.Add(Metrics, big)
+	s.Buffer.Add(Logs, big)
+	waitFor(t, "the buffer to empty", func() bool { return s.Buffer.Stats().RAMBytes == 0 })
+	if got := logs.take(); strings.Count(got, "level=WARN") != 1 || !strings.Contains(got, "413") {
+		t.Fatalf("shipper logs after three rejected batches = %q, want one warning", got)
+	}
+
+	s.Buffer.Add(Metrics, heartbeat(7))
+	waitFor(t, "the heartbeat", func() bool { return len(sinkUptimes(t, env.storeDir)) == 1 })
+	s.Buffer.Add(Logs, big)
+	waitFor(t, "the warning after the success", func() bool { return strings.Contains(logs.String(), "level=WARN") })
+	waitFor(t, "the buffer to empty", func() bool { return s.Buffer.Stats().RAMBytes == 0 })
+	if got := logs.take(); strings.Count(got, "level=WARN") != 1 {
+		t.Fatalf("shipper logs after a success and another rejection = %q, want one warning", got)
+	}
+}
+
+// A run whose job output the sink rejects batch after batch gets one
+// warning; another run gets its own.
+func TestJobOutputRejectionsLoggedOncePerRun(t *testing.T) {
+	env := newSink(t, 1<<10)
+	env.connect()
+	sender := &countingSender{Exporter: env.exp}
+	log, logs := testLogger(t, "shipper")
+	s := newShipper(t, filepath.Join(t.TempDir(), "telemetry"), env.exp, log)
+	s.Sender = sender
+	ctx, _ := start(t, s)
+
+	bigLine := "2026-11-25T12:00:00Z stdout F " + strings.Repeat("x", 2<<10)
+	logPath := filepath.Join(t.TempDir(), "0.log")
+	writeCRI(t, logPath, bigLine)
+	var mu sync.Mutex
+	running := true
+	s.FollowRun(ctx, "run-1", logPath, func() bool { mu.Lock(); defer mu.Unlock(); return running })
+	waitFor(t, "the first rejected batch", func() bool { return sender.count() == 1 })
+	writeCRI(t, logPath, bigLine)
+	waitFor(t, "the second rejected batch", func() bool { return sender.count() == 2 })
+	writeCRI(t, logPath, "2026-11-25T12:00:01Z stdout F small")
+	waitFor(t, "the small line", func() bool { return len(sinkOutput(t, env.storeDir)) == 1 })
+	mu.Lock()
+	running = false
+	mu.Unlock()
+	waitFollowers(t, s)
+	if got := logs.take(); strings.Count(got, "level=WARN") != 1 || !strings.Contains(got, "run_id=run-1") {
+		t.Fatalf("shipper logs for run-1 = %q, want one warning naming it", got)
+	}
+
+	other := filepath.Join(t.TempDir(), "0.log")
+	writeCRI(t, other, bigLine)
+	s.FollowRun(ctx, "run-2", other, func() bool { return false })
+	waitFollowers(t, s)
+	if got := logs.take(); strings.Count(got, "level=WARN") != 1 || !strings.Contains(got, "run_id=run-2") {
+		t.Fatalf("shipper logs for run-2 = %q, want one warning naming it", got)
+	}
 }

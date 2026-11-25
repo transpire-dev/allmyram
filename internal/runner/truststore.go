@@ -3,6 +3,7 @@ package runner
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/netip"
 	"os"
 	"regexp"
@@ -112,23 +113,31 @@ func (s FileStore) SaveSinkRecord(r trust.SinkRecord) error {
 }
 
 // LoadSinkRecord reads the sink record from the state directory and verifies
-// it under cfg.Owner. A missing file means the runner holds none: nil, nil.
-func LoadSinkRecord(cfg Config) (*trust.SinkRecord, error) {
-	b, err := os.ReadFile(cfg.SinkRecordFile())
+// it under cfg.Owner. It returns nil when the runner holds none, and also,
+// with a warning to log, for a record it can't read, parse or verify: a
+// runner never refuses to start over telemetry, and the laptop sends a good
+// record the next time it connects.
+func LoadSinkRecord(cfg Config, log *slog.Logger) *trust.SinkRecord {
+	path := cfg.SinkRecordFile()
+	setAside := func(err error) *trust.SinkRecord {
+		log.Warn("telemetry: set aside the sink record; running without a sink until the laptop sends one", "file", path, "err", err)
+		return nil
+	}
+	b, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
+		return nil
 	}
 	if err != nil {
-		return nil, err
+		return setAside(err)
 	}
 	rec, err := trust.ParseSinkRecord(b)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", cfg.SinkRecordFile(), err)
+		return setAside(err)
 	}
 	if err := rec.Verify(cfg.Owner); err != nil {
-		return nil, fmt.Errorf("%s: %w", cfg.SinkRecordFile(), err)
+		return setAside(err)
 	}
-	return &rec, nil
+	return &rec
 }
 
 // LoadTrustState reads the host certificate and the revocation set from the

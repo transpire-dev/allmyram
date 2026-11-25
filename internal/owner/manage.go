@@ -39,9 +39,10 @@ func fullSetError() error {
 }
 
 // Revoke has the owner key sign a permanent revocation of key (a prompt),
-// saves it, and pushes it to every runner in client.json. A key already
-// revoked is pushed without asking again. It refuses the laptop's active
-// client key (see RotateClientKey) and a full set, before any prompt.
+// saves it, and pushes it to every runner in client.json and to the sink
+// (see pushRevocations). A key already revoked is pushed without asking
+// again. It refuses the laptop's active client key (see RotateClientKey)
+// and a full set, before any prompt.
 func (l *Laptop) Revoke(ctx context.Context, key ssh.PublicKey) (PushReport, error) {
 	if key.Type() != ssh.KeyAlgoED25519 {
 		return PushReport{}, fmt.Errorf("only ssh-ed25519 client keys can be revoked, not %s", key.Type())
@@ -60,7 +61,7 @@ func (l *Laptop) Revoke(ctx context.Context, key ssh.PublicKey) (PushReport, err
 	if err := l.addRevocation(ctx, key); err != nil {
 		return PushReport{}, err
 	}
-	return l.push(ctx)
+	return l.pushRevocations(ctx)
 }
 
 // addRevocation saves a revocation of key, having the owner key sign one
@@ -151,6 +152,18 @@ func (l *Laptop) SetSink(ctx context.Context, nodeKey key.NodePublic) (PushRepor
 			held.Signed.UTC().Format(time.RFC3339), rec.Signed.UTC().Format(time.RFC3339))
 	}
 	return rep, nil
+}
+
+// pushRevocations is push after the laptop's revocations changed, which
+// then also sends them to the sink (see syncSinkTrustOrWarn). SetSink uses
+// push alone: a sink it names has just joined and is not up yet (SyncNewSink
+// reaches it), and with no sink named there is none to reach.
+func (l *Laptop) pushRevocations(ctx context.Context) (PushReport, error) {
+	rep, err := l.push(ctx)
+	if err == nil {
+		l.syncSinkTrustOrWarn(ctx)
+	}
+	return rep, err
 }
 
 // push swaps revocations and sink records with every runner in client.json
@@ -264,7 +277,7 @@ func (l *Laptop) RotateClientKey(ctx context.Context, atTerminal bool) (PushRepo
 	if err := l.addRevocation(ctx, oldPub); err != nil {
 		return PushReport{}, &RotateRevokeError{OldKey: oldPub, Err: err}
 	}
-	return l.push(ctx)
+	return l.pushRevocations(ctx)
 }
 
 // RotateRevokeError is RotateClientKey failing to revoke the old key after

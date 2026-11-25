@@ -167,7 +167,8 @@ func (i *Inviting) listen(ln inviteListener, addr tailcat.Addr) {
 // which is only the join's. The sink's service starts only after its join,
 // so Wait does not send it the runner list: see SyncNewSink. A runner, once
 // recorded, is sent to the sink (see SyncSink), and a failure to is only
-// warned about. Wait closes the invite, whatever happens; call it once.
+// warned about; likewise its service starts only after its join, so Wait
+// does not give it the sink record: see GiveNewRunnerSinkRecord. Wait closes the invite, whatever happens; call it once.
 func (i *Inviting) Wait(ctx context.Context) (join.Pending, error) {
 	defer i.ln.Close()
 	acceptCtx, cancel := context.WithTimeout(ctx, i.wait)
