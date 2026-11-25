@@ -30,7 +30,7 @@ import (
 // interface.
 type Backend interface {
 	Create(ctx context.Context, r warden.CreateRequest) (warden.CreateResponse, error)
-	Stop(ctx context.Context, runID string) error
+	Stop(ctx context.Context, runID string) (warden.Usage, error)
 	Status(ctx context.Context, runID string) (warden.StatusResponse, error)
 }
 
@@ -143,7 +143,7 @@ func run(ctx context.Context, pollInterval time.Duration, b Backend, probes Prob
 		defer scancel()
 		// A probe left running is a sandbox the runner doesn't track, so a
 		// failed Stop fails the check as well as being logged.
-		serr := b.Stop(sctx, runID)
+		_, serr := b.Stop(sctx, runID)
 		// Create never reached the warden, so there is no probe to stop,
 		// and the Create failure already says why. If Create did reach it,
 		// an unreachable warden may have left the probe running.

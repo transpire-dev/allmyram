@@ -175,9 +175,9 @@ type server struct {
 	// driverVersionFile holds the loaded NVIDIA driver's version;
 	// DriverVersionFile outside tests.
 	driverVersionFile string
-	// peakWarned holds the runs whose missing memory.peak has been logged,
+	// usageWarned holds the runs whose unreadable usage has been logged,
 	// so a run polled every second logs it once. Guarded by mu.
-	peakWarned map[string]bool
+	usageWarned map[string]bool
 	// testHookCreateRegistered, if set, runs once a Create has registered
 	// itself as in progress. Tests use it to land a Stop at that point.
 	testHookCreateRegistered func(runID string)
@@ -268,7 +268,7 @@ func newServer(cfg ServerConfig, api criAPI) *server {
 		writeTimeout:  responseWriteTimeout,
 		runs:          map[string]*runLock{},
 		creating:      map[string]map[*int]context.CancelFunc{},
-		peakWarned:    map[string]bool{},
+		usageWarned:   map[string]bool{},
 
 		driverVersionFile: DriverVersionFile,
 	}
@@ -696,42 +696,55 @@ func renameNoReplace(from, to string) error {
 }
 
 func (s *server) stop(ctx context.Context, runID string) StopResponse {
-	if err := s.doStop(ctx, runID); err != nil {
+	usage, err := s.doStop(ctx, runID)
+	if err != nil {
 		s.log.Warn("stop failed", "run_id", runID, "err", err)
-		return StopResponse{Error: err.Error()}
+		// usage is whatever was read before the failure: a retried Stop finds
+		// the cgroup gone and could not report it.
+		return StopResponse{Usage: usage, Error: err.Error()}
 	}
 	s.log.Info("stopped", "run_id", runID)
-	return StopResponse{}
+	return StopResponse{Usage: usage}
 }
 
 // doStop cancels any Create of the run still in progress, then removes
-// whatever is left of the run; parts already gone are skipped.
-func (s *server) doStop(ctx context.Context, runID string) error {
+// whatever is left of the run; parts already gone are skipped. It returns
+// the job cgroup's usage, read after the pods are gone and before the
+// cgroup is.
+func (s *server) doStop(ctx context.Context, runID string) (Usage, error) {
 	if !runIDPattern.MatchString(runID) {
-		return fmt.Errorf("warden: run id %q is not of the form r-<16 hex digits>", runID)
+		return Usage{}, fmt.Errorf("warden: run id %q is not of the form r-<16 hex digits>", runID)
 	}
 	s.cancelCreates(runID)
 	defer s.lockRun(runID)()
 	s.mu.Lock()
-	delete(s.peakWarned, runID)
+	delete(s.usageWarned, runID)
 	s.mu.Unlock()
 	if err := s.removePods(ctx, runID); err != nil {
-		return err
+		return Usage{}, err
 	}
+	var usage Usage
 	cgPath := filepath.Join(s.cfg.CgroupRoot, runID)
 	if _, err := os.Lstat(cgPath); err == nil {
+		// Usage is a report: failing to read it must not keep the run from
+		// being torn down.
+		if u, err := cgroup.ReadUsage(cgPath); err == nil {
+			usage = Usage(u)
+		} else {
+			s.log.Warn("final usage unavailable; reporting none", "run_id", runID, "err", err)
+		}
 		if err := cgroup.Remove(cgPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return err
+			return usage, err
 		}
 	}
 	workspace := filepath.Join(s.cfg.WorkspaceRoot, runID)
 	if _, err := os.Lstat(workspace); errors.Is(err, fs.ErrNotExist) {
-		return nil
+		return usage, nil
 	}
 	if err := renameNoReplace(workspace, filepath.Join(s.cfg.StagingRoot, runID)); err != nil {
-		return fmt.Errorf("warden: move workspace back: %w", err)
+		return usage, fmt.Errorf("warden: move workspace back: %w", err)
 	}
-	return nil
+	return usage, nil
 }
 
 // removePods stops and removes every pod sandbox labelled with runID.
@@ -794,17 +807,17 @@ func (s *server) doStatus(ctx context.Context, runID string) (StatusResponse, er
 			resp.State = StateUnknown
 		}
 	}
-	// The peak is a report, not the run's state: a kernel without
-	// memory.peak (before 5.19) must not hide a job's exit.
-	if peak, err := cgroup.Peak(filepath.Join(s.cfg.CgroupRoot, runID)); err == nil {
-		resp.MemoryPeak = peak
+	// Usage is a report, not the run's state: an unreadable file must not
+	// hide a job's exit.
+	if u, err := cgroup.ReadUsage(filepath.Join(s.cfg.CgroupRoot, runID)); err == nil {
+		resp.Usage = Usage(u)
 	} else {
 		s.mu.Lock()
-		first := !s.peakWarned[runID]
-		s.peakWarned[runID] = true
+		first := !s.usageWarned[runID]
+		s.usageWarned[runID] = true
 		s.mu.Unlock()
 		if first {
-			s.log.Warn("memory peak unavailable; reporting none", "run_id", runID, "err", err)
+			s.log.Warn("usage unavailable; reporting none", "run_id", runID, "err", err)
 		}
 	}
 	return resp, nil

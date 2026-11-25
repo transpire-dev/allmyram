@@ -566,7 +566,7 @@ func (r *Runner) endStep(e *ending) error {
 // changing its /workspace's mode or group (see restoreWorkspaceAccess): when
 // the runner had to restore them, it asks once more.
 func (r *Runner) stopSandbox(runID string) error {
-	err := r.stopOnce(runID)
+	_, err := r.stopOnce(runID)
 	if err == nil {
 		return nil
 	}
@@ -578,18 +578,20 @@ func (r *Runner) stopSandbox(runID string) error {
 		return err
 	}
 	r.log.Warn("the job changed its workspace's permissions; restored them and stopping again", "run_id", runID, "err", err)
-	return r.stopOnce(runID)
+	_, err = r.stopOnce(runID)
+	return err
 }
 
-// stopOnce makes one Stop call, bounded by stopTimeout.
-func (r *Runner) stopOnce(runID string) error {
+// stopOnce makes one Stop call, bounded by stopTimeout, and returns the
+// job's final usage.
+func (r *Runner) stopOnce(runID string) (warden.Usage, error) {
 	ctx, cancel := r.stopCtx()
 	defer cancel()
-	err := r.backend.Stop(ctx, runID)
+	usage, err := r.backend.Stop(ctx, runID)
 	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return fmt.Errorf("the warden did not finish stopping the run within %v: %w", r.stopTimeout, err)
+		return warden.Usage{}, fmt.Errorf("the warden did not finish stopping the run within %v: %w", r.stopTimeout, err)
 	}
-	return err
+	return usage, err
 }
 
 // restoreWorkspaceAccess gives the warden back what it needs to move the

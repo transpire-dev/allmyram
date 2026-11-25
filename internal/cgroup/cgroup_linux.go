@@ -6,6 +6,7 @@ package cgroup
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -22,10 +23,11 @@ const cpuPeriodMicros = 100000
 
 var runIDPattern = regexp.MustCompile(`^r-[0-9a-f]{16}$`)
 
-// allowPlainDirForTests lets Create and Remove work on an ordinary directory
-// standing in for the delegated cgroup root. Only _test.go files set it: a
-// "cgroup" on a plain directory carries no limits.
-var allowPlainDirForTests bool
+// AllowPlainDirForTests lets Create and Remove work on an ordinary directory
+// standing in for the delegated cgroup root. It must never be set outside
+// tests (this package's and the warden's): a "cgroup" on a plain directory
+// carries no limits.
+var AllowPlainDirForTests bool
 
 // requireCgroup2 reports whether dir is on cgroup v2, and errors if it is
 // not and the test-only escape hatch is off.
@@ -34,7 +36,7 @@ func requireCgroup2(dir string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if !onCgroupfs && !allowPlainDirForTests {
+	if !onCgroupfs && !AllowPlainDirForTests {
 		return false, fmt.Errorf("cgroup: %s is not on a cgroup v2 filesystem", dir)
 	}
 	return onCgroupfs, nil
@@ -105,20 +107,56 @@ func Remove(path string) error {
 		// rmdir is the only way to remove a cgroup; its control files go with it.
 		return os.Remove(path)
 	}
-	return os.RemoveAll(path) // test-only: reached only with allowPlainDirForTests
+	return os.RemoveAll(path) // test-only: reached only with AllowPlainDirForTests
 }
 
-// Peak returns the cgroup's high-water memory use in bytes (memory.peak).
-func Peak(path string) (int64, error) {
-	b, err := os.ReadFile(filepath.Join(path, "memory.peak"))
-	if err != nil {
-		return 0, fmt.Errorf("cgroup: read memory.peak: %w", err)
+// Usage is what a job cgroup has used.
+type Usage struct {
+	MemoryPeak    int64 // memory.peak, bytes
+	MemoryCurrent int64 // memory.current, bytes
+	CPUUsec       int64 // usage_usec in cpu.stat: CPU time, microseconds
+}
+
+// ReadUsage reads the cgroup's usage. A file the kernel does not provide
+// (memory.peak before Linux 5.19) or that is already gone leaves its field 0;
+// a file that is there but unparseable is an error.
+func ReadUsage(path string) (Usage, error) {
+	var u Usage
+	for _, f := range []struct {
+		name string
+		dst  *int64
+	}{{"memory.peak", &u.MemoryPeak}, {"memory.current", &u.MemoryCurrent}} {
+		b, err := os.ReadFile(filepath.Join(path, f.name))
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return Usage{}, fmt.Errorf("cgroup: read %s: %w", f.name, err)
+		}
+		n, err := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64)
+		if err != nil {
+			return Usage{}, fmt.Errorf("cgroup: parse %s: %w", f.name, err)
+		}
+		*f.dst = n
 	}
-	n, err := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64)
-	if err != nil {
-		return 0, fmt.Errorf("cgroup: parse memory.peak: %w", err)
+	b, err := os.ReadFile(filepath.Join(path, "cpu.stat"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return u, nil
 	}
-	return n, nil
+	if err != nil {
+		return Usage{}, fmt.Errorf("cgroup: read cpu.stat: %w", err)
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		value, ok := strings.CutPrefix(line, "usage_usec ")
+		if !ok {
+			continue
+		}
+		u.CPUUsec, err = strconv.ParseInt(strings.TrimSpace(value), 10, 64)
+		if err != nil {
+			return Usage{}, fmt.Errorf("cgroup: parse cpu.stat: %w", err)
+		}
+	}
+	return u, nil
 }
 
 func isCgroupfs(dir string) (bool, error) {

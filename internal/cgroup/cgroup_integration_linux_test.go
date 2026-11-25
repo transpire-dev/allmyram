@@ -49,8 +49,8 @@ func TestCreateOnCgroupfs(t *testing.T) {
 			t.Errorf("%s = %q, want %q", file, got, v)
 		}
 	}
-	if _, err := Peak(path); err != nil {
-		t.Errorf("Peak: %v", err)
+	if _, err := ReadUsage(path); err != nil {
+		t.Errorf("ReadUsage: %v", err)
 	}
 	if err := Remove(path); err != nil {
 		t.Fatal(err)

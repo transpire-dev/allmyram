@@ -23,6 +23,7 @@ import (
 	"golang.org/x/sys/unix"
 	runtimeapi "k8s.io/cri-api/pkg/apis/runtime/v1"
 
+	"allmyram/internal/cgroup"
 	"allmyram/internal/job"
 )
 
@@ -216,7 +217,7 @@ func TestRequestValidation(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(cfg.StagingRoot, run)); err != nil {
 		t.Errorf("a refused request moved the staged workspace: %v", err)
 	}
-	if err := client.Stop(ctx, "r-../../etc"); err == nil || !strings.Contains(err.Error(), "not of the form") {
+	if _, err := client.Stop(ctx, "r-../../etc"); err == nil || !strings.Contains(err.Error(), "not of the form") {
 		t.Errorf("Stop with a bad run id: err = %v", err)
 	}
 	if _, err := client.Status(ctx, "r-../../etc"); err == nil || !strings.Contains(err.Error(), "not of the form") {
@@ -564,7 +565,7 @@ func TestSlowPullBlocksNeitherStopNorStatus(t *testing.T) {
 	if st, err := client.Status(quick, slow); err != nil || st.State != StateRunning {
 		t.Errorf("Status during the pull = %+v, %v; want running", st, err)
 	}
-	if err := client.Stop(quick, other); err != nil {
+	if _, err := client.Stop(quick, other); err != nil {
 		t.Errorf("Stop of another run while a pull is stalled: %v", err)
 	}
 
@@ -598,7 +599,7 @@ func TestStopCancelsCreateOfSameRun(t *testing.T) {
 		created <- err
 	}()
 	waitSignal(t, fake.pullStarted, "the pull to start")
-	if err := client.Stop(context.Background(), run); err != nil {
+	if _, err := client.Stop(context.Background(), run); err != nil {
 		t.Fatal(err)
 	}
 	if err := waitSignal(t, created, "Create to return"); err == nil || !strings.Contains(err.Error(), "context canceled") {
@@ -749,7 +750,7 @@ func TestStopCancelsCreateBeforeItsChecks(t *testing.T) {
 	waitSignal(t, registered, "Create to register")
 	quick, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	if err := client.Stop(quick, run); err != nil {
+	if _, err := client.Stop(quick, run); err != nil {
 		t.Fatal(err)
 	}
 	close(release)
@@ -808,23 +809,124 @@ func TestAcceptRetriesWithBackoff(t *testing.T) {
 	}
 }
 
-// memory.peak is missing on kernels before 5.19 and for a job cgroup that is
-// already gone; the job's exit must still be reported.
-func TestStatusWithoutMemoryPeak(t *testing.T) {
+// A job cgroup without usage files (memory.peak is missing on kernels before
+// 5.19, and the cgroup may be gone) must not hide the job's exit, and is not
+// worth a warning.
+func TestStatusWithoutUsageFiles(t *testing.T) {
 	cfg, logs := testConfig(t)
 	fake := newFakeCRI(false)
 	fake.pods = []string{"pod-1"}
 	fake.mainStatus = &runtimeapi.ContainerStatus{State: runtimeapi.ContainerState_CONTAINER_EXITED, ExitCode: 3, Reason: "Error"}
 	client := startFakeServer(t, cfg, fake, nil)
 	run := job.NewRunID()
+	st, err := client.Status(context.Background(), run)
+	if err != nil || st.State != StateExited || st.ExitCode != 3 || st.Usage != (Usage{}) {
+		t.Fatalf("Status = %+v, %v; want exited 3 with no usage", st, err)
+	}
+	if strings.Contains(logs.String(), "usage unavailable") {
+		t.Errorf("warned about missing usage files:\n%s", logs)
+	}
+}
+
+// A usage file the kernel wrote but the warden cannot parse is worth one
+// warning per run, and still must not hide the job's exit.
+func TestStatusWithUnreadableUsage(t *testing.T) {
+	cfg, logs := testConfig(t)
+	fake := newFakeCRI(false)
+	fake.pods = []string{"pod-1"}
+	fake.mainStatus = &runtimeapi.ContainerStatus{State: runtimeapi.ContainerState_CONTAINER_EXITED, ExitCode: 3, Reason: "Error"}
+	client := startFakeServer(t, cfg, fake, nil)
+	run := job.NewRunID()
+	writeUsageFiles(t, cfg, run, "lots\n", "500\n", "usage_usec 1\n")
 	for range 2 {
 		st, err := client.Status(context.Background(), run)
-		if err != nil || st.State != StateExited || st.ExitCode != 3 || st.MemoryPeak != 0 {
-			t.Fatalf("Status = %+v, %v; want exited 3 with no memory peak", st, err)
+		if err != nil || st.State != StateExited || st.ExitCode != 3 || st.Usage != (Usage{}) {
+			t.Fatalf("Status = %+v, %v; want exited 3 with no usage", st, err)
 		}
 	}
-	if n := strings.Count(logs.String(), "memory peak unavailable"); n != 1 {
-		t.Errorf("logged the missing memory peak %d times, want once per run:\n%s", n, logs)
+	if n := strings.Count(logs.String(), "usage unavailable"); n != 1 {
+		t.Errorf("logged the unreadable usage %d times, want once per run:\n%s", n, logs)
+	}
+}
+
+func TestStatusReportsUsage(t *testing.T) {
+	cfg, _ := testConfig(t)
+	fake := newFakeCRI(false)
+	fake.pods = []string{"pod-1"}
+	fake.mainStatus = &runtimeapi.ContainerStatus{State: runtimeapi.ContainerState_CONTAINER_RUNNING}
+	client := startFakeServer(t, cfg, fake, nil)
+	run := job.NewRunID()
+	writeUsageFiles(t, cfg, run, "1000\n", "500\n", "usage_usec 1234\nuser_usec 1000\n")
+	st, err := client.Status(context.Background(), run)
+	if want := (Usage{MemoryPeak: 1000, MemoryCurrent: 500, CPUUsec: 1234}); err != nil || st.Usage != want {
+		t.Fatalf("Status = %+v, %v; want usage %+v", st, err, want)
+	}
+}
+
+// writeUsageFiles makes <CgroupRoot>/<runID> hold the given memory.peak,
+// memory.current and cpu.stat contents.
+func writeUsageFiles(t *testing.T, cfg ServerConfig, runID, peak, current, cpuStat string) string {
+	t.Helper()
+	dir := filepath.Join(cfg.CgroupRoot, runID)
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string]string{"memory.peak": peak, "memory.current": current, "cpu.stat": cpuStat} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+// Stop reads the cgroup's usage before removing it, so the runner gets the
+// final figures of a job it can no longer ask about.
+func TestStopReturnsFinalUsage(t *testing.T) {
+	cgroup.AllowPlainDirForTests = true
+	t.Cleanup(func() { cgroup.AllowPlainDirForTests = false })
+	cfg, _ := testConfig(t)
+	client := startFakeServer(t, cfg, newFakeCRI(false), nil)
+	run := job.NewRunID()
+	dir := writeUsageFiles(t, cfg, run, "1000\n", "500\n", "usage_usec 1234\nuser_usec 1000\n")
+	u, err := client.Stop(context.Background(), run)
+	if want := (Usage{MemoryPeak: 1000, MemoryCurrent: 500, CPUUsec: 1234}); err != nil || u != want {
+		t.Fatalf("Stop = %+v, %v; want %+v", u, err, want)
+	}
+	if _, err := os.Stat(dir); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("cgroup directory still present after Stop: %v", err)
+	}
+}
+
+// A Stop that fails after reading the usage still returns it: a retried Stop
+// finds no cgroup.
+func TestStopFailureKeepsUsage(t *testing.T) {
+	cgroup.AllowPlainDirForTests = true
+	t.Cleanup(func() { cgroup.AllowPlainDirForTests = false })
+	cfg, _ := testConfig(t)
+	client := startFakeServer(t, cfg, newFakeCRI(false), nil)
+	run := job.NewRunID()
+	writeUsageFiles(t, cfg, run, "1000\n", "500\n", "usage_usec 1234\n")
+	// The workspace cannot move back while staging already holds the run.
+	for _, root := range []string{cfg.WorkspaceRoot, cfg.StagingRoot} {
+		if err := os.Mkdir(filepath.Join(root, run), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	u, err := client.Stop(context.Background(), run)
+	if err == nil || !strings.Contains(err.Error(), "move workspace back") {
+		t.Fatalf("Stop err = %v, want the move-back failure", err)
+	}
+	if want := (Usage{MemoryPeak: 1000, MemoryCurrent: 500, CPUUsec: 1234}); u != want {
+		t.Errorf("Stop usage = %+v, want %+v", u, want)
+	}
+}
+
+func TestStopWithoutCgroup(t *testing.T) {
+	cfg, _ := testConfig(t)
+	client := startFakeServer(t, cfg, newFakeCRI(false), nil)
+	u, err := client.Stop(context.Background(), job.NewRunID())
+	if err != nil || u != (Usage{}) {
+		t.Fatalf("Stop = %+v, %v; want zero usage and no error", u, err)
 	}
 }
 
