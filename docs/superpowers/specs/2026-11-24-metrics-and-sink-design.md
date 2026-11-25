@@ -245,8 +245,12 @@ record, see "Joining the hoard") keeps no telemetry at all.
 
 - **Job output** is already on disk: containerd writes each job's CRI log
   file whether we ship it or not. The shipper keeps a read position in that
-  file and advances it as the sink confirms. On a good network it stays
-  just behind the newest line, which is still in the page cache. The
+  file and sends the output in batches of up to 1000 records or 1 MiB, or
+  as much as it has read when it reaches the end of the file, one batch at
+  a time per run, so the output stays in order. The position moves past a
+  batch once the sink confirms it, or rejects it for good. On a good
+  network it stays just behind the newest line, which is still in the page
+  cache. The
   shipper keeps the positions in its own state file, written every few
   seconds and when a run ends, not in the run's record, which the runner
   fsyncs on every change under the run's lock. A restarted runner resumes
@@ -268,10 +272,12 @@ record, see "Joining the hoard") keeps no telemetry at all.
   - *Drain:* when both spill files are empty, the shipper returns to RAM
     mode.
   - *Cap:* the spill files together hold at most 64 MiB (*my call*, runner
-    config). Past that the oldest records are dropped and counted, and the
-    count goes in the next heartbeat. A sink that is gone for days costs the
-    owner 64 MiB of disk, never more. Job output needs no cap: it is
-    containerd's file, kept as long as the run's logs are.
+    config, at least 2 MiB). Past that the oldest records are dropped and
+    counted, and the count goes in the next heartbeat. A sink that is gone
+    for days costs the owner 64 MiB of disk, never more. Job output needs
+    no cap: it is containerd's file, kept as long as the run's logs are.
+    A buffer that can't be opened at start turns telemetry off, with an
+    error in the log; the runner still takes jobs.
 - The sink's confirmations drive the spill: a growing buffer is the signal
   that the sink can't keep up. They are not there to prevent loss; a crash
   loses what is in RAM (see the principle above).
@@ -296,7 +302,9 @@ OTLP over HTTP, as the [OTLP specification](https://opentelemetry.io/docs/specs/
   one connection. Both are the standard library; `x/net/http2`'s
   `NewClientConn`, its direct API for this, is deprecated. A newer
   connection from the sink replaces an older one. While no sink is
-  connected, records wait in the buffer and then the spill, as above.
+  connected, records wait in the buffer and then the spill, as above, and
+  the shipper waits for the sink's connection rather than retrying on a
+  timer.
 - **h2c:** HTTP/2 without TLS, since tailcat already encrypts. The OTLP
   specification allows HTTP/2. Go's standard library has it
   (`Protocols.SetUnencryptedHTTP2`, Go 1.24 and later), and every Go binary
@@ -319,7 +327,9 @@ OTLP over HTTP, as the [OTLP specification](https://opentelemetry.io/docs/specs/
 - **Confirmation is the `200`.** The sink replies only after it has
   appended the batch. 429, 502, 503 and 504 mean "later" (honouring
   `Retry-After`); any other error means the batch is malformed or too big,
-  and the shipper logs it and drops it.
+  and the shipper drops it. It logs the first of a run of such rejections,
+  not each one, so a sink rejecting everything doesn't flood the
+  runner's journal.
 - **Authentication is tailcat's, not SSH's.** Shipping bounded telemetry is
   nowhere near running code, and tailcat (the pre-shared key in the
   runner's address, the runner's key, the sink's node key) is already
@@ -352,7 +362,10 @@ bounded, so the conversion costs the sink CPU, not memory. It does nothing
 else. It is always on, on a machine such as smaug.
 
 - **One connection per runner.** A runner that can't be reached is retried
-  with backoff; its records wait on the runner, in RAM and then spill.
+  with backoff; its records wait on the runner, in RAM and then spill. So
+  is a runner that closes the connection before any request, as one whose
+  sink record names another sink does; the sink warns about that once per
+  runner. A sink that has been removed keeps dialing until it is stopped.
 - **Bounded requests:** the sink reads at most a fixed size per batch
   (*my call:* 4 MiB) and answers larger ones with `413`, as OTLP
   specifies.
@@ -382,18 +395,29 @@ conflicts with what's built. The sink needs:
    there are only ever a few sinks.
 3. **The sink runs `sshsrv` for the laptop,** like a runner, and nobody
    else uses it. Over it the laptop renews the sink's 30-day host
-   certificate (automatically, as for runners, or with `allmyram renew`),
-   syncs revocations, and pushes the runner list (below). Without renewal
-   the sink's certificate would lapse on day 30.
+   certificate, syncs revocations, and pushes the runner list (below). The
+   laptop connects to the sink when a runner joins or is removed, when it
+   pushes revocations (`allmyram revoke`, `allmyram rotate-client-key`),
+   and on `allmyram sync-sink`; each connection renews the certificate when
+   it has under 10 days left, as for runners, and `allmyram renew` renews
+   one that has expired. Without renewal the sink's certificate would
+   lapse on day 30.
 4. **An owner-signed sink record:** the time it was signed (unix seconds)
    and the sink's tailcat client node key, or no key to mean "no sink":
    stop keeping telemetry and delete the spill files. The laptop learns the
    key when the sink joins, signs the record once when the sink joins,
    moves or is retired (one Touch ID prompt), keeps it, and hands it to
-   each runner every time it connects, with no further prompts. A newly
-   joined runner gets it on the laptop's first connection, so the join
-   exchange is unchanged for runners. A runner keeps only a record signed later than the one it has,
-   in its state directory beside the host certificate and revocations. The
+   each runner every time it connects, with no further prompts. The join
+   exchange is unchanged for runners: once a runner has joined, `invite`
+   waits for its service to answer (up to 2 minutes) and hands it the
+   record, so the sink can collect from it at once; a runner that doesn't
+   answer in time gets it on the laptop's next connection. A runner keeps
+   only a record signed later than the one it has, in its state directory
+   beside the host certificate and revocations. A runner that rejoins under
+   another owner deletes its record and the telemetry it kept, which must
+   never reach the new owner's sink. A record that doesn't verify is set
+   aside with a warning: the runner starts without a sink rather than not
+   at all. The
    signing time orders records, not a counter kept on the laptop: restoring
    `~/.config/allmyram` from a backup moves a counter backwards, after which
    the laptop either signs records runners refuse or reuses a number for a
@@ -408,8 +432,12 @@ conflicts with what's built. The sink needs:
 5. **The runner list on the sink:** each runner's name and tailcat address,
    which the laptop already holds for every runner it joined. The laptop
    pushes the whole list over the sink's `sshsrv` whenever it changes: a
-   runner joins or is removed. The sink applies it at once, dialing new
-   runners and closing its connections to removed ones.
+   runner joins or is removed. Only the sink the laptop's sink record names
+   gets it. The sink applies it at once, dialing new runners and closing
+   its connections to removed ones. A newly joined sink's service starts
+   after its join, so `invite --sink` waits for it (up to 2 minutes) to
+   push the list; if the sink doesn't answer in time, invite warns, saying
+   to run `allmyram sync-sink`, and still exits 0, since the sink joined.
 
 ## Changes to other documents
 
