@@ -1,43 +1,54 @@
 # Scratch pads: warm caches that carry over between jobs
 
-Kata issue jyck. Brainstormed with Gavin on 2026-11-25. Evidence: experiment
-25 in `docs/experiments.md`.
+Kata issue jyck. Brainstormed with Gavin on 2026-11-25. Evidence:
+experiments 25 and 26 in `docs/experiments.md`. Reviewed by a fresh builder
+and by Carbon; their findings are folded in.
 
 ## Why
 
 Every job starts with empty caches. Running allmyram's own unit tests as a
 job took 114 s, almost all of it downloading Go modules and compiling
 dependencies cold (kata h94t); meristem's suite spent ~10 s of 16 s
-downloading the same 55 packages through the egress proxy (jyck). Rust
-compile jobs will be worse. Until a job on the hoard can start warm, many
-suites are slower there than on the laptop, which defeats the point of
-moving them.
+downloading the same 55 packages through the egress proxy (jyck); a cold
+build of Transpire's webhooks service with its tests takes 34–37 s. Until
+a job on the hoard can start warm, many suites are slower there than on
+the laptop, which defeats the point of moving them.
 
 The fundamentals spec already settled the shape (Gavin): **named scratch
 pads**. A job may use named pad X, with a soft maximum size; pads persist on
 a runner between jobs; the job's creator says which pads a job uses and
 whether it may write them; a soft limit means a warning and a clean-up
-candidate, never a failed job; each runner has a hard limit on the disk all
-its pads use.
+candidate, never a failed job; each runner limits the disk its pads use.
 
 What this document adds: how concurrent jobs share a pad safely, how pads
 are scoped, and how they are stored.
 
-## The problem experiment 25 found
+## What the experiments found
 
-Two gVisor sandboxes that mount the same host directory see each other's
-writes within milliseconds, but **file locks do not cross sandboxes**:
-`flock()` and POSIX locks live in each sandbox's own kernel, so two jobs
-each get an exclusive lock on the same file at once, with no error. cargo,
-uv and git all protect their caches and build directories with locks. Two
-jobs writing one shared directory could corrupt it silently, which is
-worse than two processes on one machine.
+- **File locks don't cross gVisor sandboxes** (experiment 25). Two jobs
+  mounting one host directory see each other's writes within
+  milliseconds, but `flock()` and POSIX locks live in each sandbox's own
+  kernel: two jobs each get an exclusive lock on the same file at once,
+  with no error. cargo, uv and git protect their caches with locks, so two
+  jobs writing one directory could corrupt it silently.
+- **Copy on first write isn't possible without root** (experiment 26, part
+  A, and gVisor's source). A rootless kernel overlay mounts fine on ZFS,
+  but the kernel won't bind-mount it into containerd's namespace (runc:
+  `EINVAL`; runsc fails in its gofer); an overlay inside the sandbox
+  copies up byte by byte, and gVisor answers `FICLONE` with `EOPNOTSUPP`.
+- **An eager copy-on-write clone is cheap** (experiment 26, parts B and C).
+  With 16 workers, a real 1.9 GB cargo `target/` (3,868 entries) clones in
+  0.10–0.14 s and Go's 942 MB build cache in 0.16–0.18 s; every block is
+  shared; cargo recompiles nothing from a clone. A job that never touches
+  its pad wastes well under half a second.
 
-Gavin's position is that sharing is the job creator's choice ("the same
-thing that happens on a normal system"). Since gVisor takes away the
-protection a normal system gives, the design removes the need for it: **no
-two jobs ever write the same directory.** Each job gets its own
-copy-on-write clone.
+So: **no two jobs ever write the same directory.** Each job gets its own
+copy-on-write clone of each pad, and the clone becomes the pad's next
+version when the job ends. Gavin's position, that sharing is the job
+creator's choice "the same thing that happens on a normal system", holds
+for what a job does with its own clone; gVisor takes away the locking a
+normal system would give two jobs on one directory, so the design doesn't
+put two jobs on one directory.
 
 ## Goals
 
@@ -48,34 +59,31 @@ copy-on-write clone.
 - A branch gets back its own last version of a repo pad (a branch's cargo
   `target/`), and a new branch starts from the repo's most recent version
   (Gavin: "a branch can likely safely share a pile of files").
-- Pads are cheap to start: cloning is copy-on-write, not a byte copy.
-- Disk use stays bounded: a hard limit per runner, clean-up of the least
-  recently used versions.
+- Starting a pad is cheap: a copy-on-write clone, not a byte copy, where
+  the filesystem can clone.
+- **Pads work wherever the runner runs** (Gavin: "if cloning isn't working
+  we should still you know WORK"). On a filesystem that can't clone (ext4),
+  pads are plain copies: slower and full-size, and said so.
+- Disk use stays bounded.
 
 ## Non-goals
 
 - Coordinating concurrent writers or merging their changes. Each job's
   changes are its own; the last to finish wins.
-- Pads on filesystems without copy-on-write. **ext4 is not supported**
-  (Gavin: "zfs is fine, btrfs is fine, xfs is fine. ext4 is NOT fine").
 - Pads for service containers. Only the job's main container mounts pads.
-- Pads on macOS runners, for now (see "Where it touches the code").
+- Pads on macOS runners, for now (see "macOS").
 - Moving pads between runners, or backing them up. A pad is a cache: losing
   one costs a cold start, nothing more.
 - A job spec file format (kata sqg7). Pads are `allmyram run` flags until
-  that exists, and the submit request carries them as data the format can
-  later fill.
+  that exists; the job carries them as data the format can later fill.
 
 ## Anti-goals
 
 - **A corrupt cache passed on silently** by two jobs writing one directory.
-  This is why every writing job gets its own clone.
-- **A pad filling the runner's disk.** The hard limit and clean-up hold
-  pads to a budget the owner sets.
+- **A pad filling the runner's disk.**
 - **A job that silently runs cold because its pad failed.** If a requested
-  pad can't be cloned, the run fails to start and says why.
-- **Root.** Nothing about pads may need root at run time. This rules out
-  ZFS clones (see Approaches).
+  pad can't be prepared, the run fails to start and says why.
+- **Root.** Nothing about pads may need root at run time.
 
 ## Concepts
 
@@ -88,15 +96,16 @@ copy-on-write clone.
     `target` in repo B are different pads.
   - **global pad**: shared by every repo on that runner, requested
     explicitly. For content-keyed caches that are the same across projects:
-    uv's cache, cargo's registry, Go's module cache.
+    uv's cache, cargo's registry, Go's module cache. With many concurrent
+    jobs, a global pad's latest version is whichever job finished last, so
+    a job's additions can be lost to another's publish; a repo pad (or a
+    global pad warmed once, then used read-only) avoids that.
 - **Version:** one complete state of a pad, as some job left it. A repo pad
   keeps a latest version per branch; a global pad keeps one latest version.
 - **Branch:** the client's current branch name when it submits (from
   `git symbolic-ref --short HEAD`); empty for a detached HEAD.
 
 ## How a job uses pads
-
-On the command line:
 
 ```sh
 allmyram run --runner smaug --image ... \
@@ -106,56 +115,82 @@ allmyram run --runner smaug --image ... \
   --env CARGO_TARGET_DIR=/work/target --env UV_CACHE_DIR=/cache/uv -- cargo test
 ```
 
-`--pad NAME:PATH[:ro][:max=SIZE]` and `--global-pad` (same form) are
-repeatable. PATH is the absolute path in the main container; it must not be
-`/workspace`, inside it, or overlap another pad's path. `ro` mounts the pad
-read-only. `max=SIZE` sets the soft maximum (sizes as `--memory` takes
-them); without it the runner's default applies. Pointing tools at the path
-(`UV_CACHE_DIR`, `CARGO_TARGET_DIR`, `GOMODCACHE`, `CARGO_HOME`) is the
-job's business; allmyram sets no environment for pads.
+`--pad NAME:PATH[:OPTION...]` and `--global-pad` (same form) are
+repeatable. Options:
 
-The pad list (name, scope, path, read-only, soft max) is part of
-`job.Job`, so it reaches the warden as the rest of the job does; the warden
-validates names and paths itself, as it validates everything it receives
-from the runner. The submit request also carries the branch. The runner
-validates names, paths and the count (a small fixed maximum, such as 8).
+- `ro`: mounted read-only; nothing is published.
+- `fresh`: start from an empty pad instead of the latest version, and
+  publish as usual. This is how a job resets a pad that has gone bad
+  (a half-written file after an OOM kill, a `target/` built by another
+  image) without access to the runner.
+- `max=SIZE`: the soft maximum (sizes as `--memory` takes them); without
+  it the runner's default applies.
 
-The repo key and the branch come from the client and are trusted: a runner
-has one owner (multiple owners are a non-goal of the fundamentals), so any
-client the owner admits may use any of that owner's pads.
+Pointing tools at the path (`UV_CACHE_DIR`, `CARGO_TARGET_DIR`,
+`GOMODCACHE`, `CARGO_HOME`) is the job's business; allmyram sets no
+environment for pads.
 
-## Lifecycle of a writable pad in one run
+**Validation** (by the client for good messages, by the runner, and by the
+warden for paths, since it trusts nothing from the runner):
 
-1. **Pick the source.** For a repo pad: the latest version for this branch;
-   if none, the repo's most recently published version on any branch; if
-   none, empty. For a global pad: its latest version, or empty.
-2. **Clone.** The runner makes a copy-on-write clone of the source into the
-   run's staging area, in a directory beside the workspace
-   (`<staging>/<run ID>.pads/<name>`, so the pads never appear inside
-   `/workspace`), before the warden's Create. While it clones, the runner
-   holds the source version in memory so clean-up won't delete it; nothing
-   about an in-flight clone needs to survive a restart, because Reconcile
-   already removes a dead run's staged directories.
-   Cloning happens on the runner's side of the staging boundary, as
-   snapshot extraction does today, so a Cancel or Close during cloning
-   interrupts it the same way.
-3. **Mount.** The warden moves the run's pads directory into its own area
-   with the workspace (two renames, undone in reverse if a later step of
-   Create fails, as the workspace's is today) and bind-mounts each pad at
-   its path in the main container, under the same checks it applies to the
-   workspace (a real directory, not a symlink, inside the warden's root).
+- At most a small fixed number of pads per job (such as 8).
+- A name appears once per job, across both scopes.
+- PATH is absolute and clean; it is not `/`, `/tmp` (the job's default
+  `HOME`), `/workspace` or anything under it or above it, and not under
+  `/proc`, `/sys` or `/dev`; no two pads' paths are equal or nested.
+- The branch is at most 255 bytes with no NUL or control characters.
+
+The pad list is part of `job.Job`, so it reaches the warden with the rest
+of the job. The submit request also carries the branch. The repo key and
+the branch come from the client and are trusted: a runner has one owner, so
+any client the owner admits may use any of that owner's pads.
+
+## Lifecycle of a pad in one run
+
+1. **Pick the source.** With `fresh`: empty. For a repo pad: the latest
+   version for this branch; if none, the repo's most recently published
+   version on any named branch; if none, empty. A detached HEAD (empty
+   branch) starts from the repo's most recent version and publishes to its
+   own detached slot, which never seeds a named branch. For a global pad:
+   its latest version, or empty.
+2. **Clone.** The runner clones the source into the run's staging area, in
+   a directory beside the workspace (`<staging>/<run ID>.pads/<name>`, so
+   pads never appear inside `/workspace`), before the warden's Create.
+   While it clones, the runner holds the source version in memory so
+   clean-up won't delete it; nothing about an in-flight clone needs to
+   survive a restart, because Reconcile removes a dead run's staged
+   directories (`<run ID>` and `<run ID>.pads` alike). A Cancel or Close
+   during cloning interrupts it, as snapshot extraction is today.
+   Read-only pads are cloned too (about 0.1 s for a large pad): mounting a
+   version in place would make the warden mount a path the runner controls,
+   which it must not trust.
+3. **Mount.** The warden moves `<run ID>.pads` into its workspace root
+   beside the workspace (`<workspace root>/<run ID>.pads`), undoing in
+   reverse if a later step of Create fails, as it does for the workspace.
+   It checks with `Lstat` that `<run ID>.pads` and every
+   `<run ID>.pads/<name>` are real directories, not symlinks, then
+   bind-mounts each at its path in the main container, read-only for `ro`.
+   The `.pads` directory itself is never mounted, so a job can't change
+   its mode or group to block the move back.
 4. **Run.** The job reads and writes its clone. No other job can see it.
-5. **Hand back.** At Stop the warden moves the pads directory back to
-   staging, as it does the workspace (including restoring access a job may
-   have taken away). If it can't, the run's teardown is pending as it is
-   for a workspace today, and nothing is published until it succeeds.
-6. **Publish.** The runner makes the clone the pad's new latest version
-   (for the branch, for a repo pad), replacing the previous one atomically
-   (publish a new version directory, then switch a pointer to it with an
-   atomic rename). Before switching the pointer, the runner flushes the
-   new version to disk with one `syncfs()` on the pads filesystem, so a
-   crash just after publishing can't leave the latest version half
-   written (my call: one call per publish, not an fsync per file). The
+5. **Hand back.** At Stop the warden moves `<run ID>.pads` back to staging
+   as it does the workspace, each of the two moved independently if
+   present, so a retried Stop never strands one. If it can't, the run's
+   teardown is pending as for a workspace today, and nothing is published
+   until it succeeds.
+6. **Publish** (writable pads only, per the table below). The runner walks
+   the clone once, in a staging area on the pads filesystem:
+   - drops sockets, FIFOs and device files (they carry nothing across
+     sandboxes and would trip the next clone);
+   - gives the owner read access to every file and read and search access
+     to every directory (a job can leave `0000` entries), keeping other
+     mode bits, read-only ones included;
+   - measures the apparent size, counting each inode once.
+
+   Then it flushes the filesystem with one `syncfs()` (measured at 0.01 s;
+   so a crash just after publishing can't leave the latest version half
+   written), moves the clone into the pad's versions, and switches the
+   branch's (or the global pad's) pointer to it with an atomic rename. The
    replaced version is deleted once no clone is being made from it.
 
 **When a run publishes** (Gavin: "always, yes, except cancelled"):
@@ -171,153 +206,166 @@ client the owner admits may use any of that owner's pads.
 Two runs that finish in turn both publish; the later one is the latest. A
 run never sees another's changes until it publishes and a later run clones.
 
-**A read-only pad** is cloned like any other (a reflink clone is cheap) and
-mounted read-only; nothing is published. My call: mounting a version in
-place would make the warden trust paths outside its root and would pin
-versions for a whole run, for little saving. An empty pad mounts an empty
-directory.
+## Cloning
 
-## Storage
+- The runner clones with **`github.com/otiai10/copy`** (MIT, widely used),
+  16 workers, keeping modes and modification times (cargo decides what to
+  rebuild by mtimes). Its file copy is Go's `io.Copy` into an `*os.File`,
+  which on Linux is `copy_file_range`; ZFS (2.2+ with block cloning), XFS
+  and btrfs turn that into a clone, and other filesystems copy bytes.
+  Symlinks are copied as links, never followed; directories made
+  read-only (Go's module cache) are filled before their mode is set; hard
+  links become separate files that share blocks.
+- **The cloning check:** at start the runner clones a small flushed file
+  between two directories in its pads area with `FICLONE`, which fails
+  rather than copying. If it works, the runner logs that pads are cloned;
+  if not, it logs once, with the filesystem's type, that pads will be
+  plain copies (slower, full size), and each run that uses a pad gets a
+  warning line saying so. Either way pads work.
+- **Same mount:** publishing renames a clone from staging into the pads
+  area, and rename fails across mounts. systemd's `ReadWritePaths=` makes
+  each listed path its own bind mount, so `allmyram-runner.service` lists
+  `/var/lib/allmyram` once (as the warden's unit already does) instead of
+  `runner`, `staging` and `warden/workspaces` separately; file permissions
+  keep confining the runner as they do today. Pads live under
+  `/var/lib/allmyram/runner/pads`.
 
-- Pads live under the runner's data directory, on the same filesystem as
-  staging and the warden's workspaces (clone and rename don't cross
-  filesystems). Layout is the builder's, along the lines of
-  `pads/repo/<repo key>/<name>/versions/<id>` plus a per-branch pointer,
-  and `pads/global/<name>/...`. Branch names are encoded so any name is a
-  safe single path component.
-- **Cloning is a reflink copy, file by file** (`FICLONE`, as
-  `cp --reflink=always` does), on ZFS (2.2+ with block cloning), btrfs and
-  XFS. Directories, regular files and symlinks only; symlinks are copied as
-  links, never followed; anything else fails the clone. Modes are kept.
-- **The filesystem check:** at start the runner tries one reflink clone
-  from its pads directory into its staging directory, the pair real clones
-  use, so a layout that splits them across filesystems (two ZFS datasets,
-  say) fails here rather than at run time. If it fails, pads are off on that runner: it logs why
-  once, and a submit that asks for a pad is refused with a reason naming
-  the data directory's filesystem. Jobs without pads are unaffected.
-- **Sizes** are apparent sizes (the sum of file sizes), measured when a
-  version is published. Clones share blocks, so real disk use is at most
-  this: the budget is conservative.
+## Storage and limits
+
+- Layout is the builder's, along the lines of
+  `pads/repo/<repo key>/<name>/versions/<id>` plus a pointer per branch
+  (branch names encoded into one safe path component) and one for the
+  detached slot, and `pads/global/<name>/...`. A publish in progress lives
+  in a temporary directory that Reconcile removes if the runner died
+  mid-publish.
 - **Soft maximum:** a published version over its pad's soft maximum is
-  kept, logged, reported to the client at the end of the run (a warning
-  line on stderr naming the pad, its size and its maximum), and cleaned up
-  before any version under its maximum.
-- **How the client hears about pads:** the runner records each pad's
-  publish result (published or not, size, over its soft maximum, or why
-  publishing failed) in the run record before it marks the teardown done.
-  Attach already waits for the teardown, so its final line carries these
-  results and the client prints the warnings; `status` shows them too, for
-  a client that wasn't attached at the end.
-- **Hard limit:** the runner config sets the total budget for all pad
-  versions (default: the builder's, stated in the plan; it must leave room
-  for the data directory's free-space floor, kata xtb5). After each
-  publish, while the total is over the budget, the runner deletes versions:
-  those over their soft maximum first, then least recently used (cloned or
-  published). A version being cloned from right now is never deleted. The
-  budget counts published versions only, not clones in flight. If the
-  versions that can't be deleted keep the total over budget, the publish
-  goes ahead and the runner logs that pads are over budget; only a single
-  new version larger than the whole budget is refused, and the client is
-  told.
+  kept, logged, reported to the client, and cleaned up before versions
+  under their maximum.
+- **The disk limit** (Gavin's earlier ruling: "a hard limit on the total
+  disk all its pads may use"). With copy-on-write, versions share most of
+  their blocks, and how much disk one version alone holds can't be read
+  cheaply; summing apparent sizes counts shared blocks once per version
+  (ten branches of one 8 GB `target/` would count as 80 GB while using
+  about 9). So the limit is on the filesystem's real free space: after
+  each publish, while the pads filesystem's free space (`statfs`) is below
+  the runner's floor, the runner deletes versions, those over their soft
+  maximum first, then least recently used (cloned or published). The floor
+  is the data directory's free-space floor (kata xtb5): the smaller of 10%
+  of the filesystem and 40 GB, overridable in the runner config. (My
+  proposal, pending Gavin's confirmation: it replaces a budget in bytes
+  with "pads may use the disk down to the floor".)
+- **What clean-up never deletes:** a version being cloned from right now,
+  and the version the current publish just made (so a publish can't wipe
+  both the old version and the new one). If the versions that can't be
+  deleted keep free space under the floor, the runner logs that pads are
+  over budget.
+- **Deleting a version** removes every pointer to it in the same step, so
+  the next run falls back as in step 1 instead of failing on a missing
+  version. Deletion first makes read-only directories writable (Go's
+  module cache), as the runner already does for workspaces.
+- On a filesystem shared with other things (a desktop's `/var` on btrfs),
+  `syncfs()` flushes everything on it; the deployment guide (kata m6tj)
+  recommends a dataset or subvolume of allmyram's own. A ZFS quota on that
+  dataset counts every clone at full size (experiment 26), so the floor,
+  not a quota, should bound pads.
+
+## How the client hears about pads
+
+The runner records each pad's result in the run record: published or not,
+its apparent size, over its soft maximum, copied rather than cloned, or why
+publishing failed. For a run with writable pads, `attach` waits after the
+output for those results (a run's own exit doesn't wait for teardown
+today, so this is new), bounded to about 30 s; its final line carries them
+and the client prints a warning line for anything worth saying. If the wait
+runs out, the final line says publishing is still under way. `status`
+shows the results too, for a client that wasn't attached at the end. The
+wait covers the Stop, the publish walk and the flush, measured at well
+under a second for a 1.9 GB `target/`.
 
 ## Failure reporting
 
-- A pad the runner can't clone (out of space, an entry it won't copy, a
-  read error) fails the run to start, with a reason naming the pad. A job
-  never silently runs without a pad it asked for.
-- A publish that fails is logged and reported to the client as a warning;
-  the run's own outcome is unchanged.
-- Pads are refused, with a reason, on a runner whose data directory can't
-  clone.
+- A pad the runner can't prepare (out of space, a read error) fails the
+  run to start, with a reason naming the pad.
+- A publish that fails is logged and reported as a warning; the run's own
+  outcome is unchanged.
+- Plain copies instead of clones are warned about, once per runner start
+  in the log and once per run to the client.
 
 ## Where it touches the code
 
-- `job`: the pad list on the submit request (or the job), with validation.
-- `client` and `cmd/allmyram`: `--pad` and `--global-pad`; the branch in the
-  submit request; printing pad warnings at the end of a run.
-- `runner`: the filesystem check; choosing sources; cloning into staging;
-  publishing; versions, pointers and clean-up; the run record keeps which
-  pads it used, so Reconcile can clean up a dead run's clones.
-- `warden`: moving clones in and out with the workspace; mounting them at
-  the requested paths; the same symlink and ownership checks as the
-  workspace.
-- `deploy/linux`: no root step beyond what exists; the data directory must
-  be on ZFS, btrfs or XFS for pads to work (on smaug, a minipool dataset;
-  creating it is Gavin's call).
-- macOS (Plan 2, on its branch) is not part of this work; Mac runners
-  refuse pads until a follow-up. What that follow-up starts from (the
-  Plan 2 session, 2026-11-25): the VM is Garden Linux; staging is on the
-  virtiofs share (APFS underneath, which FICLONE can't reach), and the
-  warden copies the staged workspace onto the VM's own disk at Create
-  (with `CAP_CHOWN`, `CAP_FOWNER` and `CAP_DAC_OVERRIDE` inside the VM).
-  So on a Mac, pads must live on the VM's disk beside the warden's
-  workspace root, and the warden in the VM makes the clones, not the
-  runner. Gavin's ruling for Plan 2 (its Task 11b): the VM's job data gets
-  its own Lima disk, XFS, created once in allmyram's Lima home and mounted
-  at `/var/lib/allmyram/warden`. It survives the instance being recreated
-  (a new image or binaries, or after an unclean stop), so pads on a Mac
-  persist too.
+- `job`: the pad list, with validation.
+- `client` and `cmd/allmyram`: `--pad` and `--global-pad` with `ro`,
+  `fresh` and `max=`; the branch in the submit request; pad warnings at
+  the end of a run.
+- `runner`: the cloning check; choosing sources; cloning into staging;
+  publishing (sanitizing walk, flush, pointers); clean-up against the
+  free-space floor; Reconcile removing `<run ID>.pads` and unfinished
+  publishes; recording pad results; attach waiting for them.
+- `warden`: moving `<run ID>.pads` in and out with the workspace; the
+  `Lstat` checks; mounting each pad; validating names and paths.
+- `deploy/linux`: `allmyram-runner.service` with one `ReadWritePaths` entry
+  for `/var/lib/allmyram`. The data directory should be on ZFS, btrfs or
+  XFS for clones (on smaug, `minipool/allmyram`, done 2026-11-25 with
+  `deploy/linux/move-to-zfs.sh`).
+
+## macOS
+
+Not part of this work; Mac runners refuse pads until a follow-up. What it
+starts from (the Plan 2 session, 2026-11-25): the VM is Garden Linux;
+staging is on the virtiofs share (APFS underneath, which `FICLONE` can't
+reach), and the warden copies the staged workspace onto the VM's own disk
+at Create, holding `CAP_CHOWN`, `CAP_FOWNER` and `CAP_DAC_OVERRIDE` inside
+the VM. So on a Mac, pads live on the VM's disk beside the warden's
+workspace root, and the warden in the VM clones them. Gavin's ruling for
+Plan 2 (its Task 11b): the VM's job data gets its own Lima disk, XFS,
+created once and mounted at `/var/lib/allmyram/warden`; it survives the
+instance being recreated, so pads on a Mac persist too.
 
 ## Approaches
 
-The ways considered, for how concurrent jobs share a pad:
+How concurrent jobs share a pad:
 
 - **Plain sharing (rejected).** Jobs mount one directory and share writes.
-  Simplest, and Gavin's first instinct, but experiment 25 shows gVisor
-  silently disables the locking cargo, uv and git rely on, so concurrent
-  writers can corrupt a pad.
-- **One writer at a time (rejected).** The runner lets one job write a pad
-  and makes others wait. Safe, but a job holds its pad for its whole run,
-  so ten agents on one uv cache would run one after another.
-- **A pool of copies (superseded).** Several full copies per pad, one job
-  per copy, a new empty copy when all are busy. Safe and never waits, but
-  costs a full copy of disk per concurrent job and starts new copies cold.
+  Experiment 25: gVisor silently disables the locking cargo, uv and git
+  rely on, so concurrent writers can corrupt a pad.
+- **One writer at a time (rejected).** Safe, but a job holds its pad for
+  its whole run, so ten agents on one uv cache would run one after another.
+- **A pool of copies (superseded).** A full copy per concurrent job,
+  started cold when all are busy.
 - **Copy-on-write clone per job, published at the end (chosen).** Every
-  job starts warm from the latest version, no two jobs share a writable
-  directory, and clones share blocks. It needs a copy-on-write filesystem
-  (Gavin: "then we need the file system to be COW").
+  job starts warm, no two jobs share a writable directory, clones share
+  blocks (Gavin: "then we need the file system to be COW").
 
-And for how to make the clone:
+How to make the clone:
 
-- **Reflink copy, file by file (chosen; Gavin: "A is the safest").** One
-  implementation for ZFS, btrfs and XFS; no root. Its cost grows with the
-  number of files.
+- **A parallel copy that the filesystem turns into clones (chosen).**
+  otiai10/copy with 16 workers: 3–4 times faster than `cp`, full block
+  sharing, and plain copies where the filesystem can't clone. Gavin asked
+  for a small, well-used library over our own code; a hand-written
+  `FICLONE` walk measured slightly slower and was dropped.
 - **The filesystem's own snapshots (a note for later).** btrfs subvolume
   snapshots and ZFS clones copy any tree in constant time ("so so so fast
-  on ZFS"). But each filesystem needs its own code, XFS has none, mounting a
-  ZFS clone needs root ("the root requirement is very bad"), and deleting a
-  btrfs snapshot needs root unless the filesystem is mounted with
-  `user_subvol_rm_allowed`. Revisit only if reflink cloning measures too
-  slow for real pads.
-- **Copy on first write (what Gavin actually wants; a note for later).** An
-  overlay with the pad's version as the read-only lower layer and a
-  private upper layer per job copies a file up only when the job writes
-  it. Kernel overlayfs does this, cloning by reflink since Linux 4.10. But
-  mounting it where containerd can see it needs root ("it's the WITHOUT
-  root bit"). fuse-overlayfs needs no root, but whether its copy-up uses a
-  reflink is unconfirmed, every read would go through a FUSE daemon, and
-  containerd's root-run gVisor side would need `allow_other` in
-  `/etc/fuse.conf`. gVisor's own `--overlay2` discards its upper layer, so
-  nothing could be published. Any overlay also makes publishing a merge of
-  the upper layer, deletions included, onto a clone. Revisit if reflink
-  cloning measures too slow and a rootless overlay with reflink copy-up
-  turns up.
+  on ZFS"), but each filesystem needs its own code, XFS has none, mounting
+  a ZFS clone needs root ("the root requirement is very bad"), and
+  deleting a btrfs snapshot needs root unless the filesystem is mounted
+  with `user_subvol_rm_allowed`. Not needed at 0.1 s per large pad.
+- **Copy on first write (what Gavin actually wants; out without root).**
+  An overlay copies a file only when a job writes it, so an untouched pad
+  costs nothing. Experiment 26 part A: a rootless kernel overlay can't be
+  handed to containerd; an overlay inside gVisor copies bytes. With root,
+  it would take a mount helper and stacked layers (merging on every
+  publish would cost a full clone anyway), a layer graph like containerd's
+  snapshotter. Not worth it at 0.1 s per clone.
 
 ## Left to the builder
 
-- **First, measure** (an experiment, before the plan's code tasks): reflink
-  clone time on a minipool dataset for a real cargo `target/` (tens of
-  thousands of files) and a real uv cache, and publish time. If a large
-  pad's clone takes long enough to matter, bring the numbers to Gavin
-  before building.
 - The on-disk layout, the pointer format and how versions are named.
-- The default hard limit and default soft maximum.
-- The maximum number of pads per job.
-- How cloning is tested: reflink needs ZFS, btrfs or XFS, which the
-  laptop (APFS) and the default test temp directory don't have. Along the
-  lines of a small cloning function the runner's unit tests can replace
-  with a plain copy, so versioning, publishing and clean-up are tested
-  everywhere, with the real reflink clone and the filesystem check tested
-  in the Linux integration suite on smaug.
-- How clean-up and publishing are serialized within one runner.
-- Whether the branch name is sent raw or encoded.
+- The default soft maximum and the maximum number of pads per job.
+- How clean-up and publishing are serialized: a lock held only for
+  choosing sources, switching pointers and choosing what to delete, never
+  across cloning, walking, flushing or deleting.
+- How cloning is tested: clones need ZFS, btrfs or XFS, which the laptop's
+  test directories aren't, but the library copies bytes there, so
+  versioning, publishing and clean-up are testable everywhere; the cloning
+  check and real clones are tested in the Linux integration suite on
+  smaug.
