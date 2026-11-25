@@ -75,7 +75,7 @@ func runInit(args []string, stdout, stderr io.Writer) int {
 }
 
 func runInvite(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	fs := newFlagSet("invite", "on the laptop to add a runner, or to rejoin one. It prints the tailnet IP the runner's egress self-check will prove a job cannot reach, and an invite: a secret to paste into `sudo bash install.sh --name NAME --join` on the runner within 15 minutes. When the runner connects, check that both screens show the same fingerprint, then approve. With --sink it invites the sink instead, which collects the runners' telemetry: paste the invite into `allmyram join --sink --name NAME --state-dir DIR` there, and once it joins the owner key signs a record making it the runners' sink (one Touch ID prompt), which goes to every runner, and the laptop sends the sink the runner list once its service answers. It needs a terminal, since nothing else can approve.", stderr)
+	fs := newFlagSet("invite", "on the laptop to add a runner, or to rejoin one. It prints the tailnet IP the runner's egress self-check will prove a job cannot reach, and an invite: a secret to paste into `sudo bash install.sh --name NAME --join` on the runner within 15 minutes. When the runner connects, check that both screens show the same fingerprint, then approve; once it joins, the laptop gives it the sink record, if it holds one, as soon as its service answers. With --sink it invites the sink instead, which collects the runners' telemetry: paste the invite into `allmyram join --sink --name NAME --state-dir DIR` there, and once it joins the owner key signs a record making it the runners' sink (one Touch ID prompt), which goes to every runner, and the laptop sends the sink the runner list once its service answers. It needs a terminal, since nothing else can approve.", stderr)
 	configPath := configFlag(fs)
 	sink := fs.Bool("sink", false, "invite the sink rather than a runner")
 	peerFlag := fs.String("tailnet-peer", "", "this laptop's tailnet IP (default: found from Tailscale); not for a sink")
@@ -147,7 +147,31 @@ func runInvite(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			code = max(code, reportSinkSync(laptop.SyncNewSink(ctx), stdout, stderr))
 		}
 	}
+	// A runner is given the sink record once its service answers, so the
+	// sink can collect from it before the laptop next connects to it.
+	if !*sink && code == 0 {
+		held, err := laptop.HoldsSinkRecord()
+		if err != nil {
+			fmt.Fprintf(stderr, "allmyram invite: warning: reading the sink record: %v\n", err)
+		} else if held {
+			fmt.Fprintln(stderr, "waiting for the runner's service to take the sink record...")
+			code = max(code, reportRunnerSinkRecord(laptop.GiveNewRunnerSinkRecord(ctx, p.Name), stdout, stderr))
+		}
+	}
 	return code
+}
+
+// reportRunnerSinkRecord says whether a newly joined runner took the sink
+// record, and returns invite's exit status for that step: 0 either way,
+// since the runner has joined and gets the record the next time the laptop
+// connects to it, which err says.
+func reportRunnerSinkRecord(err error, stdout, stderr io.Writer) int {
+	if err != nil {
+		fmt.Fprintf(stderr, "allmyram invite: warning: %v\n", err)
+		return 0
+	}
+	fmt.Fprintln(stdout, "gave the runner the sink record")
+	return 0
 }
 
 // reportSinkSync says whether a newly joined sink took the runner list, and

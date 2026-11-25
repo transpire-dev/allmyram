@@ -11,11 +11,12 @@ import (
 	"allmyram/internal/client"
 )
 
-// How SyncNewSink waits for a newly joined sink: its service starts only
-// after its join returns. Tests shorten them.
+// How the laptop waits for a member that has just joined, such as a sink
+// for SyncNewSink: its service starts only after its join returns. Tests
+// shorten them.
 var (
-	sinkStartRetry = 5 * time.Second
-	sinkStartWait  = 2 * time.Minute
+	startRetry = 5 * time.Second
+	startWait  = 2 * time.Minute
 )
 
 // SyncSink sends the sink the full list of runners in client.json, by name
@@ -81,30 +82,66 @@ func (l *Laptop) CurrentSink() (string, error) {
 }
 
 // SyncNewSink is SyncSink for a sink that has just joined, tried every
-// sinkStartRetry until it works or sinkStartWait has passed. Its error says
+// startRetry until it works or startWait has passed. Its error says
 // to run `allmyram sync-sink` later, also when ctx ends the wait.
 func (l *Laptop) SyncNewSink(ctx context.Context) error {
-	failed := func(err error) error {
+	if err := retryWhileStarting(ctx, func() error { return l.SyncSink(ctx) }); err != nil {
 		return fmt.Errorf("could not send the sink the runner list: %w; once the sink's service runs, run `allmyram sync-sink`", err)
 	}
-	deadline := time.Now().Add(sinkStartWait)
+	return nil
+}
+
+// retryWhileStarting calls try every startRetry until it succeeds or
+// startWait has passed, for a member that has just joined and whose service
+// may not be up yet. It returns try's last error, or ctx's when ctx ends the
+// wait.
+func retryWhileStarting(ctx context.Context, try func() error) error {
+	deadline := time.Now().Add(startWait)
 	for {
-		err := l.SyncSink(ctx)
+		err := try()
 		if err == nil {
 			return nil
 		}
 		if ctx.Err() != nil {
-			return failed(ctx.Err())
+			return ctx.Err()
 		}
-		if time.Now().Add(sinkStartRetry).After(deadline) {
-			return failed(fmt.Errorf("gave up after %s: %w", sinkStartWait, err))
+		if time.Now().Add(startRetry).After(deadline) {
+			return fmt.Errorf("gave up after %s: %w", startWait, err)
 		}
 		select {
 		case <-ctx.Done():
-			return failed(ctx.Err())
-		case <-time.After(sinkStartRetry):
+			return ctx.Err()
+		case <-time.After(startRetry):
 		}
 	}
+}
+
+// HoldsSinkRecord reports whether the laptop holds a sink record, naming a
+// sink or none, for GiveNewRunnerSinkRecord to give.
+func (l *Laptop) HoldsSinkRecord() (bool, error) {
+	ownerPub, err := l.Dir.OwnerPub()
+	if err != nil {
+		return false, err
+	}
+	rec, err := l.Dir.ReadSinkRecord(ownerPub)
+	return rec != nil, err
+}
+
+// GiveNewRunnerSinkRecord swaps trust with the runner name, which has just
+// joined, so it holds the laptop's sink record, and lets the sink in, before
+// the sink dials it. The runner's service starts only after its join, so it
+// is tried every startRetry until it works or startWait has passed. Its
+// error says the runner gets the record the next time the laptop connects
+// to it.
+func (l *Laptop) GiveNewRunnerSinkRecord(ctx context.Context, name string) error {
+	err := l.EnsureClientCert(ctx, false)
+	if err == nil {
+		err = retryWhileStarting(ctx, func() error { return l.syncWith(ctx, name) })
+	}
+	if err != nil {
+		return fmt.Errorf("runner %q does not hold the sink record yet, so the sink can't collect from it: %w; it gets the record the next time the laptop connects to it", name, err)
+	}
+	return nil
 }
 
 // syncSinkOrWarn is SyncSink after the runners changed, which must not fail

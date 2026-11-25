@@ -131,6 +131,10 @@ and the right runner name, then approve on the laptop (with Touch ID only
 when the day key needs renewing). The laptop
 signs the runner's 30-day host certificate and records the runner in
 `client.json`; the host saves its trust settings and starts the runner.
+When the laptop has a sink, the invite then waits, up to 2 minutes, for the
+runner to answer, and gives it the sink record so the sink can collect from
+it at once; a runner that doesn't answer in time gets the record the next
+time the laptop connects to it.
 
 `--join` is never remembered: pass it for every join and every rejoin (to
 move a runner to a new owner key, or after `allmyram init --new-owner`). A

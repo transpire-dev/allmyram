@@ -15,6 +15,7 @@ import (
 	"allmyram/internal/client"
 	"allmyram/internal/join"
 	"allmyram/internal/laptopdir"
+	"allmyram/internal/sshsrv"
 	"allmyram/internal/trust"
 	"allmyram/internal/trust/trusttest"
 )
@@ -318,7 +319,7 @@ func TestSyncNewSinkRetries(t *testing.T) {
 	rn := newRunnerNet(t, l)
 	rn.add("a")
 	sink := rn.addSink("collector")
-	defer setSinkStartWait(10*time.Millisecond, 5*time.Second)()
+	defer setStartWait(10*time.Millisecond, 5*time.Second)()
 
 	sink.failDials.Store(3)
 	must(t, l.SyncNewSink(ctx))
@@ -326,7 +327,7 @@ func TestSyncNewSinkRetries(t *testing.T) {
 		t.Errorf("the sink was sent %d lists after %d dials, want 1 after 4", len(sink.lists.received()), sink.dials.Load())
 	}
 
-	defer setSinkStartWait(10*time.Millisecond, 50*time.Millisecond)()
+	defer setStartWait(10*time.Millisecond, 50*time.Millisecond)()
 	sink.down.Store(true)
 	before := sink.dials.Load()
 	err := l.SyncNewSink(ctx)
@@ -338,7 +339,7 @@ func TestSyncNewSinkRetries(t *testing.T) {
 	}
 
 	// The owner ending the wait gets the same advice.
-	defer setSinkStartWait(time.Hour, 2*time.Hour)()
+	defer setStartWait(time.Hour, 2*time.Hour)()
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
 	err = l.SyncNewSink(cancelled)
@@ -410,12 +411,13 @@ func TestSyncSinkRenewsHostCert(t *testing.T) {
 	}
 }
 
-// setSinkStartWait shortens how often and how long SyncNewSink retries, and
+// setStartWait shortens how often and how long the laptop retries a member
+// that has just joined, and
 // returns a func restoring them.
-func setSinkStartWait(every, within time.Duration) func() {
-	oldEvery, oldWithin := sinkStartRetry, sinkStartWait
-	sinkStartRetry, sinkStartWait = every, within
-	return func() { sinkStartRetry, sinkStartWait = oldEvery, oldWithin }
+func setStartWait(every, within time.Duration) func() {
+	oldEvery, oldWithin := startRetry, startWait
+	startRetry, startWait = every, within
+	return func() { startRetry, startWait = oldEvery, oldWithin }
 }
 
 // Removing the sink has the owner key sign a record naming no sink (one
@@ -535,5 +537,71 @@ func TestRenewSinkAfterExpiry(t *testing.T) {
 	must(t, err)
 	if err := trust.CheckHostCert(owner, certs[0], time.Now(), trust.HostCheck{Name: "collector", HostKey: hostKey.PublicKey(), Role: trust.RoleSink}); err != nil {
 		t.Errorf("the renewed certificate: %v", err)
+	}
+}
+
+// joinAndServeRunner joins p as a runner and serves it on rn under the host
+// certificate the join gave it, reachable at its tailcat address.
+func joinAndServeRunner(t *testing.T, l *Laptop, rn *runnerNet, p join.RunnerParams) *testRunner {
+	t.Helper()
+	run := runJoinRole(t, l, p, trust.RoleRunner, func() {})
+	if run.laptopErr != nil || run.runnerErr != nil {
+		t.Fatalf("join: laptop %v, runner %v", run.laptopErr, run.runnerErr)
+	}
+	r := rn.serve(p.Name, p.HostKey, run.result.HostCert, sshsrv.Config{Role: trust.RoleRunner, OnSinkRecord: func(trust.SinkRecord) {}})
+	rn.reachAt(string(p.Address), r)
+	return r
+}
+
+// A runner that has just joined is given the laptop's sink record once its
+// service answers, so the sink can collect from it at once.
+func TestGiveNewRunnerSinkRecord(t *testing.T) {
+	l, _ := newJoinLaptop(t, 20*time.Hour)
+	rn := newRunnerNet(t, l)
+	rn.addSink("collector")
+	r := joinAndServeRunner(t, l, rn, newRunner(t, "smaug"))
+	defer setStartWait(10*time.Millisecond, 5*time.Second)()
+
+	r.failDials.Store(3) // the service is still starting
+	must(t, l.GiveNewRunnerSinkRecord(ctx, "smaug"))
+	holdsSinkRecord(t, laptopSinkRecord(t, l), r)
+	if n := r.dials.Load(); n != 4 {
+		t.Errorf("the runner was dialled %d times, want 4", n)
+	}
+}
+
+// A runner whose service never answers is given up on after the wait, with
+// an error saying when it gets the record, and without its address.
+func TestGiveNewRunnerSinkRecordGivesUp(t *testing.T) {
+	l, _ := newJoinLaptop(t, 20*time.Hour)
+	rn := newRunnerNet(t, l)
+	rn.addSink("collector")
+	p := newRunner(t, "smaug")
+	r := joinAndServeRunner(t, l, rn, p)
+	defer setStartWait(10*time.Millisecond, 50*time.Millisecond)()
+
+	r.down.Store(true)
+	err := l.GiveNewRunnerSinkRecord(ctx, "smaug")
+	if err == nil || !strings.Contains(err.Error(), `runner "smaug" does not hold the sink record`) || !strings.Contains(err.Error(), "next time the laptop connects") {
+		t.Fatalf("GiveNewRunnerSinkRecord = %v, want an error saying smaug gets the record later", err)
+	}
+	if strings.Contains(err.Error(), string(p.Address)) {
+		t.Errorf("the error %q shows the runner's address", err)
+	}
+	if n := r.dials.Load(); n < 2 {
+		t.Errorf("the runner was dialled %d times, want several tries", n)
+	}
+}
+
+// HoldsSinkRecord says whether the laptop holds a record, one naming no sink
+// included.
+func TestHoldsSinkRecord(t *testing.T) {
+	l, _ := newJoinLaptop(t, 20*time.Hour)
+	if held, err := l.HoldsSinkRecord(); held || err != nil {
+		t.Errorf("HoldsSinkRecord with none = %v, %v; want false", held, err)
+	}
+	writeSinkRecord(t, l, key.NodePublic{})
+	if held, err := l.HoldsSinkRecord(); !held || err != nil {
+		t.Errorf("HoldsSinkRecord with a record naming no sink = %v, %v; want true", held, err)
 	}
 }

@@ -645,6 +645,22 @@ func TestReportSinkSync(t *testing.T) {
 	}
 }
 
+// A newly joined runner that never takes the sink record is a warning, and
+// invite still exits 0: the runner joined.
+func TestReportRunnerSinkRecord(t *testing.T) {
+	var out, errb strings.Builder
+	err := errors.New(`runner "smaug" does not hold the sink record yet, so the sink can't collect from it: context canceled; it gets the record the next time the laptop connects to it`)
+	if code := reportRunnerSinkRecord(err, &out, &errb); code != 0 || out.String() != "" ||
+		errb.String() != "allmyram invite: warning: "+err.Error()+"\n" {
+		t.Errorf("failed: code=%d stdout=%q stderr=%q, want 0 with the warning", code, out.String(), errb.String())
+	}
+	out.Reset()
+	errb.Reset()
+	if code := reportRunnerSinkRecord(nil, &out, &errb); code != 0 || out.String() != "gave the runner the sink record\n" || errb.String() != "" {
+		t.Errorf("given: code=%d stdout=%q stderr=%q", code, out.String(), errb.String())
+	}
+}
+
 func TestPushReportWarnsOfSinkRecordFailures(t *testing.T) {
 	var stdout, stderr strings.Builder
 	printPushReport(&stdout, &stderr, "revoke", owner.PushReport{
