@@ -330,7 +330,9 @@ func missingTailcatKey(path, configPath string) error {
 	return fmt.Errorf("the client's tailcat identity %s does not exist; rejoin each runner: run `allmyram invite --config %s` here, which creates the identity, and `sudo bash install.sh --name NAME --join` on the runner", path, shellWord(configPath))
 }
 
-var shellSafe = regexp.MustCompile(`^[A-Za-z0-9_@%+=:,./-]+$`)
+// shellSafe matches a word no shell changes. "=" may not lead: zsh expands
+// "=cmd" to cmd's path.
+var shellSafe = regexp.MustCompile(`^[A-Za-z0-9_@%+:,./-][A-Za-z0-9_@%+=:,./-]*$`)
 
 // shellWord is s as a shell word for a command the user is told to run:
 // bare when it needs no quoting, quoted otherwise.

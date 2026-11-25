@@ -1290,7 +1290,7 @@ func TestLoadRefusesExposedOrMissingSecrets(t *testing.T) {
 	}{
 		{"readable SSH key", func() error { return os.Chmod(key, 0o644) }, func() error { return os.Chmod(key, 0o600) }, []string{key, "0600"}},
 		{"readable tailcat key", func() error { return os.Chmod(tailcatKey, 0o640) }, func() error { return os.Chmod(tailcatKey, 0o600) }, []string{tailcatKey, "0600"}},
-		{"missing tailcat key", func() error { return os.Rename(tailcatKey, tailcatKey+".away") }, func() error { return os.Rename(tailcatKey+".away", tailcatKey) }, []string{tailcatKey, "allmyram invite --config " + g.configPath}},
+		{"missing tailcat key", func() error { return os.Rename(tailcatKey, tailcatKey+".away") }, func() error { return os.Rename(tailcatKey+".away", tailcatKey) }, []string{tailcatKey, "allmyram invite --config " + shellWord(g.configPath)}},
 	} {
 		if err := tc.spoil(); err != nil {
 			t.Fatal(err)
@@ -1820,5 +1820,21 @@ func TestInterruptedSubmitThatWasRefused(t *testing.T) {
 	got := waitCode(t, code, 4*time.Second)
 	if got != ExitFailed || !strings.Contains(stderr.String(), "refused") || !strings.Contains(stderr.String(), "egress self-check has not passed") || strings.Contains(stderr.String(), "may have started") {
 		t.Errorf("exit %d, stderr %q; want 125 and the runner's refusal", got, stderr.String())
+	}
+}
+
+func TestShellWord(t *testing.T) {
+	for in, want := range map[string]string{
+		"/home/g/.config/allmyram/client.json": "/home/g/.config/allmyram/client.json",
+		"a=b":                                  "a=b",
+		// zsh expands a leading = to a command's path.
+		"=ls":        "'=ls'",
+		"with space": "'with space'",
+		"it's":       `'it'\''s'`,
+		"":           "''",
+	} {
+		if got := shellWord(in); got != want {
+			t.Errorf("shellWord(%q) = %s, want %s", in, got, want)
+		}
 	}
 }
