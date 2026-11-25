@@ -240,7 +240,7 @@ func Load(path, name string, opts Options) (*Client, error) {
 }
 
 // defaultCancelTimeout bounds the wait for a runner to confirm a cancel. The
-// runner itself answers within its stop wait (65s), so this leaves room for
+// runner itself answers within its stop wait (70s), so this leaves room for
 // connecting.
 const defaultCancelTimeout = 90 * time.Second
 
