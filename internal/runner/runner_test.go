@@ -928,11 +928,17 @@ func (s *sshRig) run(command, stdin string) (stdout, stderr string, status int) 
 // push sends sha from dir to the runner with git send-pack over the SSH bridge,
 // addressing the repo as "allmyram:<key>".
 func (s *sshRig) push(dir, key, sha string) (string, error) {
+	// git runs the bridge from dir, so a relative os.Args[0] (as when the
+	// test binary is run as ./runner.test) would not be found.
+	self, err := os.Executable()
+	if err != nil {
+		s.t.Fatal(err)
+	}
 	cmd := exec.Command("git", "send-pack", "allmyram:"+key, sha+":refs/allmyram/snapshots/"+sha)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(),
 		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null",
-		"GIT_SSH_COMMAND="+os.Args[0], "GIT_SSH_VARIANT=simple",
+		"GIT_SSH_COMMAND="+self, "GIT_SSH_VARIANT=simple",
 		bridgeAddrEnv+"="+s.addr, bridgeKeyEnv+"="+s.keyPath, bridgeCertEnv+"="+s.certPath,
 	)
 	out, err := cmd.CombinedOutput()
