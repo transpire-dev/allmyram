@@ -344,7 +344,7 @@ func runStatus(args []string, stdout, stderr io.Writer) int {
 
 func runCancel(args []string, stdout, stderr io.Writer) int {
 	config, runner, runID, verbose, code, ok := runCommandFlags("cancel",
-		"to stop a run. Cancelling a run that has already ended does nothing.",
+		"to stop a run. Cancelling a run that has already ended does nothing, unless the\nrunner is still stopping its sandbox: then it says so and exits 1.",
 		args, stderr, 2)
 	if !ok {
 		return code

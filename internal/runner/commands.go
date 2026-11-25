@@ -68,6 +68,8 @@ type statusLine struct {
 	Detail   string    `json:"detail,omitempty"` // why a StartFailed run did not start
 	Created  time.Time `json:"created"`
 	Finished time.Time `json:"finished,omitzero"`
+	// TeardownPending: the run has ended, but its sandbox is not stopped yet.
+	TeardownPending bool `json:"teardown_pending,omitempty"`
 }
 
 func (r *Runner) cmdStatus(ctx context.Context, s sshsrv.Session) error {
@@ -81,6 +83,7 @@ func (r *Runner) cmdStatus(ctx context.Context, s sshsrv.Session) error {
 	return json.NewEncoder(s.Stdout()).Encode(statusLine{
 		RunID: rec.RunID, State: rec.State, ExitCode: rec.ExitCode, Reason: rec.Reason,
 		Detail: rec.FailureDetail, Created: rec.Created, Finished: rec.Finished,
+		TeardownPending: rec.TeardownPending,
 	})
 }
 

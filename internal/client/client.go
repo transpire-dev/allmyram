@@ -244,6 +244,10 @@ func Load(path, name string, opts Options) (*Client, error) {
 // connecting.
 const defaultCancelTimeout = 90 * time.Second
 
+// finalOutputTimeout bounds reading a cancelled run's last output and how it
+// ended, once the runner has confirmed the cancel.
+const finalOutputTimeout = 30 * time.Second
+
 // AbortWaitOn makes Run and Attach stop waiting for a cancel to be
 // confirmed once abort is done (a second Ctrl-C; see NotifyInterrupts).
 func (c *Client) AbortWaitOn(abort context.Context) { c.abort = abort }
@@ -345,7 +349,9 @@ func missingTailcatKey(path, configPath string) error {
 	return fmt.Errorf("the client's tailcat identity %s does not exist; rejoin each runner: run `allmyram invite --config %s` here, which creates the identity, and `sudo bash install.sh --name NAME --join` on the runner", path, shellWord(configPath))
 }
 
-var shellSafe = regexp.MustCompile(`^[A-Za-z0-9_@%+=:,./-]+$`)
+// shellSafe matches a word no shell changes. "=" may not lead: zsh expands
+// "=cmd" to cmd's path.
+var shellSafe = regexp.MustCompile(`^[A-Za-z0-9_@%+:,./-][A-Za-z0-9_@%+=:,./-]*$`)
 
 // shellWord is s as a shell word for a command the user is told to run:
 // bare when it needs no quoting, quoted otherwise.
@@ -1119,41 +1125,57 @@ func (f *follower) follow(ctx context.Context) int {
 
 // cancelRun cancels the run after an interrupt and waits, up to the
 // client's cancel timeout or a second interrupt, for the runner to confirm.
-// Confirmed, it reports how the run ended (130 when the cancel ended it);
-// otherwise it says the run may still be running, how to get back to it,
-// and returns ExitRunnerLost.
+// Confirmed, it prints what the job wrote while it was being stopped and
+// reports how the run ended (130 when the cancel ended it); otherwise it says
+// the run may still be running, how to get back to it, and returns
+// ExitRunnerLost.
 func (f *follower) cancelRun() int {
 	fmt.Fprintf(f.stderr, "allmyram: interrupted; cancelling run %s on runner %q (interrupt again to stop waiting)\n", f.runID, f.c.name)
 	ctx, cancel := context.WithTimeout(f.c.abort, f.c.cancelTimeout)
 	defer cancel()
-	err := f.c.Cancel(ctx, f.runID)
-	if err == nil {
-		// The run has ended: by this cancel, or on its own just before.
-		var final finalLine
-		if out, serr := f.c.call(ctx, "status "+f.runID, nil); serr == nil && json.Unmarshal(out, &final) == nil && final.Reason != "" {
-			return f.conclude(final)
+	if err := f.c.Cancel(ctx, f.runID); err != nil {
+		// A cancel fails while an ended run's sandbox is still being
+		// stopped. That teardown may have finished since.
+		var st struct {
+			State           runner.State `json:"state"`
+			Reason          string       `json:"reason"`
+			TeardownPending bool         `json:"teardown_pending"`
 		}
-		fmt.Fprintf(f.stderr, "allmyram: run %s was cancelled\n", f.runID)
-		return ExitCancelled
+		out, serr := f.c.call(ctx, "status "+f.runID, nil)
+		ended := serr == nil && json.Unmarshal(out, &st) == nil && (st.State == runner.Exited || st.State == runner.Stopped)
+		switch {
+		case ended && st.TeardownPending:
+			// Nothing of the job runs on, but the runner still has work to do.
+			fmt.Fprintf(f.stderr, "allmyram: run %s has already ended (%s), but runner %q could not stop its sandbox yet and keeps trying (%v)\n", f.runID, st.Reason, f.c.name, err)
+			return ExitRunnerLost
+		case !ended:
+			hint := fmt.Sprintf("it may still be running. Reattach with: allmyram attach --runner %s %s (or stop it with: allmyram cancel --runner %s %s)", f.c.name, f.runID, f.c.name, f.runID)
+			if f.c.abort.Err() != nil {
+				fmt.Fprintf(f.stderr, "allmyram: stopped waiting for runner %q to confirm that run %s is cancelled; %s\n", f.c.name, f.runID, hint)
+			} else {
+				fmt.Fprintf(f.stderr, "allmyram: could not confirm that run %s on runner %q was cancelled (%v); %s\n", f.runID, f.c.name, err, hint)
+			}
+			return ExitRunnerLost
+		}
 	}
-	// A run that has ended but whose sandbox the runner can't stop yet:
-	// nothing of the job runs on, but the runner still has work to do.
-	var st struct {
-		State  runner.State `json:"state"`
-		Reason string       `json:"reason"`
+	// The run has ended and its sandbox is stopped: by this cancel, or on
+	// its own just before. The rest of its output is all on the runner.
+	// The cancel may have used most of its timeout, so reading the rest
+	// gets its own; a second interrupt still ends it.
+	rctx, rcancel := context.WithTimeout(f.c.abort, finalOutputTimeout)
+	defer rcancel()
+	final, err := f.attachOnce(rctx)
+	if err == nil {
+		return f.conclude(final)
 	}
-	if out, serr := f.c.call(ctx, "status "+f.runID, nil); serr == nil && json.Unmarshal(out, &st) == nil &&
-		(st.State == runner.Exited || st.State == runner.Stopped) {
-		fmt.Fprintf(f.stderr, "allmyram: run %s has already ended (%s), but runner %q could not stop its sandbox yet and keeps trying (%v)\n", f.runID, st.Reason, f.c.name, err)
-		return ExitRunnerLost
+	if f.c.abort.Err() == nil {
+		fmt.Fprintf(f.stderr, "allmyram: warning: could not read what run %s wrote after the interrupt (%v)\n", f.runID, err)
 	}
-	hint := fmt.Sprintf("it may still be running. Reattach with: allmyram attach --runner %s %s (or stop it with allmyram cancel)", f.c.name, f.runID)
-	if f.c.abort.Err() != nil {
-		fmt.Fprintf(f.stderr, "allmyram: stopped waiting for runner %q to confirm that run %s is cancelled; %s\n", f.c.name, f.runID, hint)
-	} else {
-		fmt.Fprintf(f.stderr, "allmyram: could not confirm that run %s on runner %q was cancelled (%v); %s\n", f.runID, f.c.name, err, hint)
+	if out, serr := f.c.call(rctx, "status "+f.runID, nil); serr == nil && json.Unmarshal(out, &final) == nil && final.Reason != "" {
+		return f.conclude(final)
 	}
-	return ExitRunnerLost
+	fmt.Fprintf(f.stderr, "allmyram: run %s was cancelled\n", f.runID)
+	return ExitCancelled
 }
 
 // attachOnce attaches from the current offsets and prints frames until the

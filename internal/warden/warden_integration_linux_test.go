@@ -16,16 +16,15 @@ import (
 	"time"
 
 	"allmyram/internal/cri"
+	"allmyram/internal/devhost"
 	"allmyram/internal/job"
 )
 
-// The smaug dev host, as set up by deploy/linux/dev-host.sh (CRI socket
-// group, log ACL, the dev roots) and spike/install_cgroup_parent.sh (the
-// delegated cgroup).
+// The dev host's paths, as deploy/linux/dev-host.sh sets them up.
 const (
-	devCRISocket  = "/run/containerd/containerd.sock"
-	devCgroupRoot = "/sys/fs/cgroup/allmyram"
-	devRoot       = "/var/lib/allmyram-dev"
+	devCRISocket  = devhost.CRISocket
+	devCgroupRoot = devhost.CgroupRoot
+	devRoot       = devhost.Root
 )
 
 // egressSubnet is the allmyram-egress CNI network every pod must land on.

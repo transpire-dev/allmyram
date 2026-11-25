@@ -44,6 +44,9 @@ type Runner struct {
 	// outputWait bounds how long attach keeps reading a stopped run's output
 	// while its sandbox, which may still be writing it, is not torn down.
 	outputWait time.Duration
+	// logPathWait bounds the Status call that ending a run makes for a log
+	// path the monitor never saw.
+	logPathWait time.Duration
 
 	egressReady atomic.Bool
 
@@ -119,9 +122,11 @@ func (c *runCtl) cancelRequested() bool {
 
 const (
 	defaultStopTimeout = 30 * time.Second
-	// A Stop may be tried twice (see stopSandbox), so Cancel and a failed
-	// start wait for both.
-	defaultStopWait         = 2*defaultStopTimeout + 5*time.Second
+	defaultLogPathWait = 5 * time.Second
+	// A Stop may be tried twice (see stopSandbox), and may come after a
+	// Status call for the log path (see learnLogPath), so Cancel and a failed
+	// start wait for all three.
+	defaultStopWait         = defaultLogPathWait + 2*defaultStopTimeout + 5*time.Second
 	defaultTeardownReminder = 10 * time.Minute
 )
 
@@ -140,6 +145,7 @@ func New(cfg Config, b Backend) *Runner {
 		stopWait:         defaultStopWait,
 		teardownReminder: defaultTeardownReminder,
 		outputWait:       defaultStopWait,
+		logPathWait:      defaultLogPathWait,
 		pods:             map[netip.Addr]string{},
 		ctls:             map[string]*runCtl{},
 		ctx:              ctx,
@@ -598,11 +604,13 @@ type ending struct {
 // told the teardown is done.
 func (r *Runner) endStep(e *ending) error {
 	if e.probe || e.damaged {
-		if _, err := r.stopSandbox(e.runID); err != nil {
-			return fmt.Errorf("stop sandbox: %w", err)
+		if !e.stopped {
+			if _, err := r.stopSandbox(e.runID); err != nil {
+				return fmt.Errorf("stop sandbox: %w", err)
+			}
+			e.stopped = true
+			r.cleanup(e.runID, e.podIP)
 		}
-		e.stopped = true
-		r.cleanup(e.runID, e.podIP)
 		if e.probe {
 			return r.UntrackProbe(e.runID)
 		}
@@ -632,7 +640,9 @@ func (r *Runner) endStep(e *ending) error {
 // monitor never learned it (the run ended before a status poll worked), so
 // attach can still show its output. It asks the warden once, before the
 // Stop removes the sandbox. Attach waits for the path while the teardown is
-// pending.
+// pending. The Stop, and so Cancel's answer, waits on this call, so it is
+// bounded by logPathWait; like a Stop it is not cut short by shutting down,
+// so a run the runner stops on its way out keeps its log too.
 func (r *Runner) learnLogPath(e *ending) {
 	if e.logPathAsked || e.podIP == "" {
 		return
@@ -642,7 +652,7 @@ func (r *Runner) learnLogPath(e *ending) {
 	if err != nil || rec.LogPath != "" {
 		return
 	}
-	ctx, cancel := r.stopCtx()
+	ctx, cancel := context.WithTimeout(context.Background(), r.logPathWait)
 	defer cancel()
 	st, err := r.backend.Status(ctx, e.runID)
 	if err != nil {
