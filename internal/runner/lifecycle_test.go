@@ -58,7 +58,9 @@ func (g *testRig) waitStops(n int) {
 
 func TestFailedStartIsRecordedWhileItsStopIsRetried(t *testing.T) {
 	g := newTestRig(t)
-	g.r.stopWait = 100 * time.Millisecond
+	// Submit gives up waiting on the Stop at once: the outcome must be on
+	// the record however soon Submit answers.
+	g.r.stopWait = 0
 	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
 	g.backend.createErr = errors.New("boom")
 	g.backend.stopErr = errWardenDown
@@ -121,7 +123,10 @@ func TestCancelDuringCreate(t *testing.T) {
 
 func TestCancelWhoseStopFails(t *testing.T) {
 	g := newTestRig(t)
-	g.r.stopWait = 100 * time.Millisecond
+	// Cancel gives up waiting on the Stop at once: the outcome must be on
+	// the record however soon Cancel answers.
+	g.r.stopWait = 0
+	ends := g.collectRunEnds()
 	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
 	id, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
 	if err != nil {
@@ -138,6 +143,41 @@ func TestCancelWhoseStopFails(t *testing.T) {
 	g.backend.setStopErr(nil)
 	if rec := g.waitFor(id, tornDown); rec.State != Stopped || rec.Reason != "Cancelled" {
 		t.Errorf("record %+v, want Stopped/Cancelled once Stop works", rec)
+	}
+	if e := nextRunEnd(t, ends); e.RunID != id || e.Reason != "Cancelled" {
+		t.Errorf("run end %+v, want %s Cancelled", e, id)
+	}
+	assertNoRunEnd(t, ends)
+}
+
+// A cancel that lands after start's last check for one, while the run is
+// still recorded Starting, ends the run Cancelled and Submit still succeeds.
+func TestCancelJustAfterCreateReturns(t *testing.T) {
+	g := newTestRig(t)
+	g.r.stopWait = 0
+	ends := g.collectRunEnds()
+	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
+	g.r.testHookCreated = func(id string) {
+		if err := g.r.Cancel(context.Background(), id); err != nil && !strings.Contains(err.Error(), "not stopped yet") {
+			t.Errorf("Cancel: %v", err)
+		}
+	}
+	id, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	if rec := g.waitFor(id, tornDown); rec.State != Stopped || rec.Reason != "Cancelled" {
+		t.Errorf("record %+v, want Stopped/Cancelled", rec)
+	}
+	if got := g.backend.stopped(); len(got) == 0 || got[0] != id {
+		t.Errorf("Stop calls %v: the cancelled run's sandbox must be stopped", got)
+	}
+	if e := nextRunEnd(t, ends); e.RunID != id || e.Reason != "Cancelled" {
+		t.Errorf("run end %+v, want %s Cancelled", e, id)
+	}
+	assertNoRunEnd(t, ends)
+	if strings.Contains(g.logs.String(), "level=ERROR") {
+		t.Errorf("logged an error for a cancel:\n%s", g.logs)
 	}
 }
 
