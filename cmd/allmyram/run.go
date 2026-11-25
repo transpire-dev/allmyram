@@ -73,12 +73,12 @@ func clientOptions(configPath string, atTerminal bool, stderr io.Writer) (client
 	if err := laptop.EnsureClientCert(context.Background(), atTerminal); err != nil {
 		return client.Options{}, err
 	}
-	signHost := func(hostKey ssh.PublicKey, name string) (*ssh.Certificate, error) {
+	signHost := func(hostKey ssh.PublicKey, name string, role trust.Role) (*ssh.Certificate, error) {
 		day, err := laptop.CurrentDayKey()
 		if err != nil {
 			return nil, err
 		}
-		return day.SignHost(hostKey, name, trust.RoleRunner, laptop.Now())
+		return day.SignHost(hostKey, name, role, laptop.Now())
 	}
 	refresh := func(ctx context.Context) error { return laptop.EnsureClientCert(ctx, atTerminal) }
 	return client.Options{SignHost: signHost, Warn: stderr, Dial: laptop.Dial, Refresh: refresh, LaptopOffset: laptop.ClockOffset}, nil

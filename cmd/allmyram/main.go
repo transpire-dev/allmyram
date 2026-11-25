@@ -21,13 +21,15 @@ commands:
   invite             invite a runner to join, and approve it
   info               print the laptop's keys, certificates, runners and revocations
   renew-day-key      get a new day key now, before leaving agents running
-  renew              send a runner a new host certificate after it expired
+  renew              send a runner or the sink a new host certificate after it expired
   revoke             revoke a client key on every runner
   rotate-client-key  replace this laptop's client key and revoke the old one
-  remove             stop trusting and using a runner
+  remove             stop trusting and using a runner or a sink
+  sync-sink          send the sink the list of runners
 
   join               join this runner to the owner's laptop (install.sh runs it)
   runner             run the runner service on a host that lends its idle time
+  sink               run the sink, which collects the runners' telemetry
   install            install or upgrade this Mac as a runner (macOS only)
   proxy              serve the egress proxy alone, inside the Mac runner's VM
   git-ssh            git's ssh during run (not for direct use)
@@ -79,12 +81,16 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return runRotateClientKey(args[1:], stdout, stderr)
 	case "remove":
 		return runRemove(args[1:], stdout, stderr)
+	case "sync-sink":
+		return runSyncSink(args[1:], stdout, stderr)
 	case "join":
 		return runJoin(args[1:], stdin, stdout, stderr)
 	case "install-step":
 		return runInstallStep(args[1:], stdin, stdout, stderr)
 	case "runner":
 		return runRunner(args[1:], stdout, stderr)
+	case "sink":
+		return runSink(args[1:], stderr)
 	case "proxy":
 		return runProxy(args[1:], stdout, stderr)
 	case "install":

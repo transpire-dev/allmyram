@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"allmyram/internal/runner"
+	"allmyram/internal/trust"
 	"allmyram/internal/trust/trusttest"
 
 	"golang.org/x/crypto/ssh"
@@ -20,6 +21,7 @@ func testBundle(t *testing.T) (TrustBundle, ssh.PublicKey) {
 	host := trusttest.Ed25519Signer(t).PublicKey()
 	owner := trusttest.Ed25519Signer(t).PublicKey()
 	return TrustBundle{
+		Role:    trust.RoleRunner,
 		Name:    "smaug",
 		HostKey: authorizedLine(host),
 		Trust: runner.TrustFile{
@@ -37,7 +39,7 @@ func TestBundleRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := VerifyBundle(inv, data, "smaug", host)
+	got, err := VerifyBundle(inv, data, "smaug", host, trust.RoleRunner)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,21 +73,21 @@ func TestBundleTamper(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := VerifyBundle(inv, changed, "smaug", host); err == nil {
+	if _, err := VerifyBundle(inv, changed, "smaug", host, trust.RoleRunner); err == nil {
 		t.Error("accepted a changed allowed list")
 	}
 
-	if _, err := VerifyBundle(inv, data, "bilbo", host); err == nil {
+	if _, err := VerifyBundle(inv, data, "bilbo", host, trust.RoleRunner); err == nil {
 		t.Error("accepted another name")
 	}
-	if _, err := VerifyBundle(inv, data, "smaug", trusttest.Ed25519Signer(t).PublicKey()); err == nil {
+	if _, err := VerifyBundle(inv, data, "smaug", trusttest.Ed25519Signer(t).PublicKey(), trust.RoleRunner); err == nil {
 		t.Error("accepted another host key")
 	}
 	otherPub, _, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := VerifyBundle(Invite{Addr: inv.Addr, SignKey: otherPub}, data, "smaug", host); err == nil {
+	if _, err := VerifyBundle(Invite{Addr: inv.Addr, SignKey: otherPub}, data, "smaug", host, trust.RoleRunner); err == nil {
 		t.Error("accepted a bundle signed by another invite's key")
 	}
 }

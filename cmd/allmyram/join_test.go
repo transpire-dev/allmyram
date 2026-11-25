@@ -80,7 +80,7 @@ func signedBundle(t *testing.T, dir string, priv ed25519.PrivateKey, name, hostP
 		Allowed:                []string{nodeKeyText(t)},
 		EgressCheckTailnetPeer: "100.64.1.2",
 	}
-	b, err := join.SignBundle(priv, join.TrustBundle{Name: name, HostKey: authorizedLine(parsePub(t, hostPubPath)), Trust: tf})
+	b, err := join.SignBundle(priv, join.TrustBundle{Role: trust.RoleRunner, Name: name, HostKey: authorizedLine(parsePub(t, hostPubPath)), Trust: tf})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -316,6 +316,8 @@ func TestInstallStepUsage(t *testing.T) {
 // laptopSide runs the laptop's side of a join over conn, approving it, with
 // the owner key owner and laptop revocations revs.
 type laptopSide struct {
+	// role is the invite's role; empty is a runner's.
+	role       trust.Role
 	inv        join.Invite
 	priv       ed25519.PrivateKey
 	owner      ssh.Signer
@@ -334,6 +336,7 @@ func (l *laptopSide) run(t *testing.T, ctx context.Context, conn net.Conn, runne
 		return
 	}
 	hello := join.LaptopHello{
+		Role:        l.role,
 		Owner:       l.owner.PublicKey(),
 		ClientKey:   trusttest.Ed25519Signer(t).PublicKey(),
 		Revocations: l.revs,
@@ -345,7 +348,7 @@ func (l *laptopSide) run(t *testing.T, ctx context.Context, conn net.Conn, runne
 		Approve:       func(context.Context, join.Pending) (bool, error) { return true, nil },
 		Finish: func(_ context.Context, p join.Pending, runnerRevs []trust.Revocation) (*ssh.Certificate, *trust.Revocations, error) {
 			l.runnerRevs = runnerRevs
-			cert, err := day.SignHost(p.HostKey, p.Name, trust.RoleRunner, time.Now())
+			cert, err := day.SignHost(p.HostKey, p.Name, p.Role, time.Now())
 			if err != nil {
 				return nil, nil, err
 			}
@@ -455,7 +458,7 @@ func TestPreviousTrust(t *testing.T) {
 	if err := os.Mkdir(stateDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	owner, revs, err := previousTrust(trustPath, stateDir, io.Discard)
+	owner, revs, err := previousTrust(trustPath, stateDir, trust.RoleRunner, io.Discard)
 	if owner != nil || revs != nil || err != nil {
 		t.Fatalf("first join: previousTrust = %v, %v, %v; want nothing", owner, revs, err)
 	}
@@ -470,7 +473,7 @@ func TestPreviousTrust(t *testing.T) {
 	if err := os.WriteFile(trustPath, tf, 0o640); err != nil {
 		t.Fatal(err)
 	}
-	owner, revs, err = previousTrust(trustPath, stateDir, io.Discard)
+	owner, revs, err = previousTrust(trustPath, stateDir, trust.RoleRunner, io.Discard)
 	if err != nil || !keysEqual(owner, ownerKey.PublicKey()) || revs == nil || revs.Len() != 0 {
 		t.Fatalf("trust.json without revocations: previousTrust = %v, %v, %v; want the owner and an empty set", owner, revs, err)
 	}
@@ -487,7 +490,7 @@ func TestPreviousTrust(t *testing.T) {
 	if err := (runner.FileStore{Config: cfg}).SaveRevocations(held); err != nil {
 		t.Fatal(err)
 	}
-	owner, revs, err = previousTrust(trustPath, stateDir, io.Discard)
+	owner, revs, err = previousTrust(trustPath, stateDir, trust.RoleRunner, io.Discard)
 	if err != nil || !keysEqual(owner, ownerKey.PublicKey()) || revs.Len() != 1 {
 		t.Fatalf("rejoin: previousTrust = %v, %v, %v; want the owner and 1 revocation", owner, revs, err)
 	}
@@ -495,7 +498,7 @@ func TestPreviousTrust(t *testing.T) {
 	if err := os.WriteFile(cfg.RevocationsFile(), []byte("garbage"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, _, err = previousTrust(trustPath, stateDir, io.Discard)
+	_, _, err = previousTrust(trustPath, stateDir, trust.RoleRunner, io.Discard)
 	if err == nil || !strings.Contains(err.Error(), cfg.RevocationsFile()) || !strings.Contains(err.Error(), "move it aside and rerun `sudo bash install.sh --join`") {
 		t.Errorf("corrupt revocations: previousTrust error = %v, want one naming %s and the way forward", err, cfg.RevocationsFile())
 	}
@@ -513,7 +516,7 @@ func TestPreviousTrust(t *testing.T) {
 	if err := os.WriteFile(trustPath, extra, 0o640); err != nil {
 		t.Fatal(err)
 	}
-	_, _, err = previousTrust(trustPath, stateDir, io.Discard)
+	_, _, err = previousTrust(trustPath, stateDir, trust.RoleRunner, io.Discard)
 	if err == nil || !strings.Contains(err.Error(), trustPath) || !strings.Contains(err.Error(), "move it aside and rerun `sudo bash install.sh --join`") {
 		t.Errorf("trust.json with an unknown field: previousTrust error = %v, want one naming %s and the way forward", err, trustPath)
 	}
@@ -666,7 +669,7 @@ func TestPreviousTrustSetsAsideAnotherOwnersRevocations(t *testing.T) {
 	a, b := trusttest.Ed25519Signer(t), trusttest.Ed25519Signer(t)
 	trustPath, stateDir := writeOwnerState(t, t.TempDir(), a, b)
 	var stderr strings.Builder
-	owner, revs, err := previousTrust(trustPath, stateDir, &stderr)
+	owner, revs, err := previousTrust(trustPath, stateDir, trust.RoleRunner, &stderr)
 	if err != nil || !keysEqual(owner, a.PublicKey()) || revs == nil || revs.Len() != 0 || !keysEqual(revs.Owner(), a.PublicKey()) {
 		t.Fatalf("previousTrust = %v, %v, %v; want owner A and an empty set under A", owner, revs, err)
 	}
@@ -690,7 +693,7 @@ func TestRejoinAfterFailedJoinUnderNewOwner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	prevOwner, prevRevs, err := previousTrust(trustPath, stateDir, io.Discard)
+	prevOwner, prevRevs, err := previousTrust(trustPath, stateDir, trust.RoleRunner, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -732,4 +735,77 @@ func mustReadFile(t *testing.T, path string) []byte {
 		t.Fatal(err)
 	}
 	return b
+}
+
+// rejoinWithSinkState joins a runner whose state directory holds a sink
+// record signed by prev and a telemetry backlog, under the laptop owner
+// next, and returns the state directory.
+func rejoinWithSinkState(t *testing.T, prev, next ssh.Signer) string {
+	t.Helper()
+	dir := t.TempDir()
+	stateDir := filepath.Join(dir, "state")
+	if err := os.Mkdir(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := runner.Config{StateDir: stateDir}
+	rec, err := trust.SignSinkRecord(prev, time.Now(), key.NewNode().Public())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := (runner.FileStore{Config: cfg}).SaveSinkRecord(rec); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(stateDir, "telemetry"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stateDir, "telemetry", "spill.0"), []byte("backlog"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	host := newHostKey(t, dir)
+	hostKey, err := loadHostKey(host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv, priv := newInvite(t)
+	laptop := &laptopSide{inv: inv, priv: priv, owner: next, revs: trust.NewRevocations(next.PublicKey())}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	laptopConn, runnerConn := net.Pipe()
+	runnerNode := key.NewNode().Public()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer laptopConn.Close()
+		laptop.run(t, ctx, laptopConn, runnerNode)
+	}()
+	_, err = joinOver(ctx, runnerConn, inv, join.RunnerParams{
+		Name: "smaug", HostKey: hostKey, Address: testAddr(t), NodeKey: runnerNode,
+		Owner: prev.PublicKey(), Revocations: trust.NewRevocations(prev.PublicKey()),
+	}, stateDir, &strings.Builder{})
+	runnerConn.Close()
+	<-done
+	if err != nil || laptop.err != nil {
+		t.Fatalf("rejoin: runner %v, laptop %v", err, laptop.err)
+	}
+	return stateDir
+}
+
+// A runner rejoined under a new owner drops the old owner's sink record,
+// which would not verify under the new one, and the telemetry kept for the
+// old owner's sink, which must never reach the new owner's.
+func TestRejoinUnderNewOwnerDropsSinkRecordAndTelemetry(t *testing.T) {
+	stateDir := rejoinWithSinkState(t, trusttest.Ed25519Signer(t), trusttest.Ed25519Signer(t))
+	assertMissing(t, runner.Config{StateDir: stateDir}.SinkRecordFile())
+	assertMissing(t, filepath.Join(stateDir, "telemetry"))
+}
+
+// A rejoin under the same owner keeps the sink record and the telemetry.
+func TestRejoinUnderSameOwnerKeepsSinkRecordAndTelemetry(t *testing.T) {
+	owner := trusttest.Ed25519Signer(t)
+	stateDir := rejoinWithSinkState(t, owner, owner)
+	for _, f := range []string{runner.Config{StateDir: stateDir}.SinkRecordFile(), filepath.Join(stateDir, "telemetry", "spill.0")} {
+		if _, err := os.Stat(f); err != nil {
+			t.Errorf("after a rejoin under the same owner: %v", err)
+		}
+	}
 }

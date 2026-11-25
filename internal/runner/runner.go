@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/netip"
 	"os"
@@ -33,7 +34,7 @@ var (
 // Backend starts, inspects and stops sandboxes. warden.Client is the real one.
 type Backend interface {
 	Create(ctx context.Context, r warden.CreateRequest) (warden.CreateResponse, error)
-	Stop(ctx context.Context, runID string) error
+	Stop(ctx context.Context, runID string) (warden.Usage, error)
 	Status(ctx context.Context, runID string) (warden.StatusResponse, error)
 }
 
@@ -126,6 +127,25 @@ type Config struct {
 	// skew.DefaultNTPServer (pool.ntp.org, from the NTP Pool project), "off"
 	// to never ask.
 	NTPServer string
+	// OwnerReserve (owner_reserve, bytes) is memory left for the owner and
+	// never counted as hoardable. Default 4 GiB; 0 reserves nothing.
+	OwnerReserve int64
+	// ZFSCacheShare (zfs_cache_share) is the share, from 0 to 1, of the ZFS
+	// cache above its floor counted as hoardable. Default 0.5.
+	ZFSCacheShare float64
+	// JobsCgroup (jobs_cgroup) is the cgroup directory holding every job,
+	// read for the memory and CPU the jobs use. "" leaves those readings 0.
+	JobsCgroup string
+	// WardenCgroup (warden_cgroup) is the warden service's cgroup directory,
+	// read for the warden's memory. "" leaves it 0.
+	WardenCgroup string
+	// HeartbeatInterval (heartbeat_interval, a Go duration such as "30s") is
+	// how often the runner sends a heartbeat. Default 30s.
+	HeartbeatInterval time.Duration
+	// TelemetrySpillCap (telemetry_spill_cap, bytes) caps the telemetry
+	// spilled to disk while the sink is unreachable. Default 64 MiB, least
+	// 2 MiB.
+	TelemetrySpillCap int64
 }
 
 // The backends Config.Backend names.
@@ -148,6 +168,13 @@ const (
 	defaultMaxPushBytes        = 2 << 30
 	defaultMaxWorkspaceBytes   = 8 << 30
 	defaultMaxWorkspaceEntries = 500000
+	defaultOwnerReserve        = 4 << 30
+	defaultZFSCacheShare       = 0.5
+	defaultHeartbeatInterval   = 30 * time.Second
+	defaultTelemetrySpillCap   = 64 << 20
+	// minTelemetrySpillCap is the least spill cap the shipper accepts: twice
+	// its 1 MiB RAM buffer.
+	minTelemetrySpillCap = 2 << 20
 )
 
 // configFile is Config's JSON form.
@@ -173,6 +200,13 @@ type configFile struct {
 	VMCPUs     int    `json:"vm_cpus,omitempty"`
 	VMMemory   string `json:"vm_memory,omitempty"`
 	VMIdleStop string `json:"vm_idle_stop,omitempty"`
+	// OwnerReserve and ZFSCacheShare are pointers because 0 is a setting.
+	OwnerReserve      *int64   `json:"owner_reserve,omitempty"`
+	ZFSCacheShare     *float64 `json:"zfs_cache_share,omitempty"`
+	JobsCgroup        string   `json:"jobs_cgroup,omitempty"`
+	WardenCgroup      string   `json:"warden_cgroup,omitempty"`
+	HeartbeatInterval string   `json:"heartbeat_interval,omitempty"`
+	TelemetrySpillCap int64    `json:"telemetry_spill_cap,omitempty"`
 }
 
 // LoadConfig reads the runner's JSON config, fills in defaults and refuses
@@ -211,6 +245,9 @@ func LoadConfig(path string) (Config, error) {
 			return Config{}, fmt.Errorf("%s: default_time_limit %q must be a positive duration such as \"2h\"", path, f.DefaultTimeLimit)
 		}
 		cfg.DefaultTimeLimit = d
+	}
+	if err := f.applyTelemetry(&cfg); err != nil {
+		return Config{}, fmt.Errorf("%s: %w", path, err)
 	}
 	if cfg.Backend == "" {
 		cfg.Backend = BackendWarden
@@ -269,7 +306,8 @@ func LoadConfig(path string) (Config, error) {
 // derives from state_dir, and proxy_listen, are left out too: LoadConfig
 // refuses them there, and a config it returned must load again. Owner,
 // Allowed and EgressCheckTailnetPeer come from the trust file and are not
-// written.
+// written. A zero OwnerReserve or ZFSCacheShare is left out too, so here it
+// means the default, not none.
 func WriteConfig(path string, c Config) error {
 	f := configFile{
 		Name: c.Name, Backend: c.Backend, StateDir: c.StateDir, RepoDir: c.RepoDir,
@@ -283,6 +321,16 @@ func WriteConfig(path string, c Config) error {
 	}
 	if c.VMIdleStop != 0 {
 		f.VMIdleStop = c.VMIdleStop.String()
+	}
+	f.JobsCgroup, f.WardenCgroup, f.TelemetrySpillCap = c.JobsCgroup, c.WardenCgroup, c.TelemetrySpillCap
+	if c.OwnerReserve != 0 {
+		f.OwnerReserve = &c.OwnerReserve
+	}
+	if c.ZFSCacheShare != 0 {
+		f.ZFSCacheShare = &c.ZFSCacheShare
+	}
+	if c.HeartbeatInterval != 0 {
+		f.HeartbeatInterval = c.HeartbeatInterval.String()
 	}
 	if c.Backend == BackendLima {
 		f.StagingRoot, f.WorkspaceRoot, f.WardenSocket, f.ProxyListen = "", "", "", ""
@@ -336,6 +384,15 @@ func (c *Config) applyLima(f configFile) error {
 	if f.ProxyListen != "" {
 		return fmt.Errorf("proxy_listen: with the backend %q the egress proxy runs in the VM; remove it", BackendLima)
 	}
+	// The jobs' and the warden's cgroups are in the VM, where the runner on
+	// the Mac can't read them.
+	for _, vm := range []struct{ name, value string }{
+		{"jobs_cgroup", f.JobsCgroup}, {"warden_cgroup", f.WardenCgroup},
+	} {
+		if vm.value != "" {
+			return fmt.Errorf("%s: with the backend %q the cgroups are in the VM, where the runner can't read them; remove it", vm.name, BackendLima)
+		}
+	}
 	// limavm refuses relative paths too; saying so here names the field.
 	for _, abs := range []struct{ name, value string }{
 		{"state_dir", c.StateDir}, {"limactl", f.Limactl},
@@ -384,6 +441,45 @@ func (c Config) ShareDir() string { return filepath.Join(c.StateDir, "vm-share")
 // start from what its binary carries (package vmpayload).
 func (c Config) VMBinDir() string { return filepath.Join(c.StateDir, "vm-bin") }
 
+// applyTelemetry checks the telemetry settings and fills them, or their
+// defaults, into cfg.
+func (f configFile) applyTelemetry(cfg *Config) error {
+	cfg.JobsCgroup, cfg.WardenCgroup = f.JobsCgroup, f.WardenCgroup
+	cfg.OwnerReserve = defaultOwnerReserve
+	if f.OwnerReserve != nil {
+		if *f.OwnerReserve < 0 {
+			return errors.New("owner_reserve must not be negative")
+		}
+		cfg.OwnerReserve = *f.OwnerReserve
+	}
+	cfg.ZFSCacheShare = defaultZFSCacheShare
+	if f.ZFSCacheShare != nil {
+		if *f.ZFSCacheShare < 0 || *f.ZFSCacheShare > 1 {
+			return errors.New("zfs_cache_share must be from 0 to 1")
+		}
+		cfg.ZFSCacheShare = *f.ZFSCacheShare
+	}
+	cfg.HeartbeatInterval = defaultHeartbeatInterval
+	if f.HeartbeatInterval != "" {
+		d, err := time.ParseDuration(f.HeartbeatInterval)
+		if err != nil || d <= 0 {
+			return fmt.Errorf("heartbeat_interval %q must be a positive duration such as \"30s\"", f.HeartbeatInterval)
+		}
+		cfg.HeartbeatInterval = d
+	}
+	if f.TelemetrySpillCap < 0 {
+		return errors.New("telemetry_spill_cap must not be negative")
+	}
+	cfg.TelemetrySpillCap = f.TelemetrySpillCap
+	if cfg.TelemetrySpillCap == 0 {
+		cfg.TelemetrySpillCap = defaultTelemetrySpillCap
+	}
+	if cfg.TelemetrySpillCap < minTelemetrySpillCap {
+		return fmt.Errorf("telemetry_spill_cap must be at least %d (2 MiB): each of the two spill files holds half of it, and must fit the 1 MiB RAM buffer", minTelemetrySpillCap)
+	}
+	return nil
+}
+
 // hasOldTrustFields reports whether a runner.json still holds the trust
 // settings that now live in trust.json.
 func hasOldTrustFields(b []byte) bool {
@@ -414,6 +510,10 @@ func (c *Config) applyLimitDefaults() {
 
 // TailcatKeyFile is where the runner's tailcat identity lives.
 func (c Config) TailcatKeyFile() string { return filepath.Join(c.StateDir, "tailcat-key.json") }
+
+// TelemetryDir holds the telemetry kept for the sink: the spill files and
+// the job output read positions.
+func (c Config) TelemetryDir() string { return filepath.Join(c.StateDir, "telemetry") }
 
 // SubmitRequest asks for one run of Job against a snapshot already pushed to
 // the runner. Submits that share a non-empty IdempotencyKey are one run.

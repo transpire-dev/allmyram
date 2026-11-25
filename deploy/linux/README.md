@@ -131,6 +131,10 @@ and the right runner name, then approve on the laptop (with Touch ID only
 when the day key needs renewing). The laptop
 signs the runner's 30-day host certificate and records the runner in
 `client.json`; the host saves its trust settings and starts the runner.
+When the laptop has a sink, the invite then waits, up to 2 minutes, for the
+runner to answer, and gives it the sink record so the sink can collect from
+it at once; a runner that doesn't answer in time gets the record the next
+time the laptop connects to it.
 
 `--join` is never remembered: pass it for every join and every rejoin (to
 move a runner to a new owner key, or after `allmyram init --new-owner`). A
@@ -173,7 +177,8 @@ it ran without `--join` and the runner has not joined.
 - A lost owner key (or one a fingerprint change invalidated): run
   `allmyram init --new-owner` with a new key and rejoin every runner with
   `allmyram invite` and `install.sh --join`. A join under a new owner key
-  replaces the old key and drops the revocations made under it.
+  replaces the old key and drops the revocations made under it, and the
+  sink record and the telemetry kept for the old owner's sink.
 
 The runner's tailcat address is made when it joins, and goes to the laptop in
 the join; nothing is copied by hand. It includes the Tailscale relay (DERP)
@@ -264,6 +269,74 @@ What differs from a Linux runner:
 - **Jobs run as `allmyram-job`**, an unprivileged system user (the warden's
   `runner_uid` and `runner_gid`), which owns its workspace's copy on the
   VM's disk; gVisor confines it.
+
+## Running a sink
+
+The sink collects the runners' logs and metrics on an always-on machine,
+which can be a runner or any other Linux host. It needs no root once it is
+set up. These steps assume the `allmyram` binary is already at
+`/usr/local/bin/allmyram` on that machine.
+
+1. Create the user and its directory (the unit's `StateDirectory` keeps it
+   after this):
+
+   ```sh
+   sudo useradd --system --home-dir /var/lib/allmyram-sink --no-create-home \
+     --shell /usr/sbin/nologin allmyram-sink
+   sudo install -d -o allmyram-sink -g allmyram-sink -m 0700 /var/lib/allmyram-sink
+   ```
+
+2. On the laptop, run `allmyram invite --sink`. It prints an invite and
+   waits for the sink, which has 15 minutes.
+
+3. On the sink, run `join` as `allmyram-sink` and paste the invite on stdin.
+   It makes the `state` directory itself.
+   `NAME` is a DNS label and must match `--name` in the unit, which uses the
+   hostname (`%H`); edit the unit if the sink joins under another name.
+
+   ```sh
+   sudo -u allmyram-sink /usr/local/bin/allmyram join --sink --name NAME \
+     --state-dir /var/lib/allmyram-sink/state
+   ```
+
+   Compare the fingerprint with the laptop's and approve there. The laptop
+   then signs a record naming the sink (one Touch ID prompt) and sends it to
+   every runner. `allmyram invite --sink` prints `sink NAME joined`, then
+   `reached: ` and the runners that took the record; with no runners it
+   stops after `joined`, and a runner it could not reach is reported on
+   stderr.
+
+4. Install and start the unit:
+
+   ```sh
+   sudo install -m 0644 allmyram-sink.service /etc/systemd/system/
+   sudo systemctl daemon-reload
+   sudo systemctl enable --now allmyram-sink
+   ```
+
+Telemetry lands in `/var/lib/allmyram-sink/data` as hourly
+`logs-*.jsonl` and `metrics-*.jsonl` files. The sink deletes the oldest once
+the directory passes 10 GiB (`--max-bytes`), and anything older than 30 days
+(`--retention`). Its log is `sudo journalctl -u allmyram-sink`.
+
+The sink's host certificate lasts 30 days, like a runner's, and renews
+itself whenever the laptop connects with under 10 days left: on a runner
+join or removal, on `allmyram revoke` and `allmyram rotate-client-key`
+(which also send it the revocations), and on `allmyram sync-sink`. If none
+of those happened for a while, run `allmyram sync-sink` to renew it; after
+it has expired, `allmyram renew NAME`.
+
+To retire a sink, or before moving the sink to another machine, run
+`allmyram remove NAME` on the laptop, then stop and disable the unit on the
+old sink:
+
+```sh
+sudo systemctl disable --now allmyram-sink
+```
+
+A sink left running after it is removed keeps dialing the runners, which
+turn it away; its log warns once per runner that the runner's sink record
+does not name it.
 
 ## GPU (beta)
 

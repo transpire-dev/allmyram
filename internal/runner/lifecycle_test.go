@@ -6,15 +6,19 @@ import (
 	"encoding/base64"
 	"errors"
 	"io/fs"
+	"log/slog"
 	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
 
+	"allmyram/internal/job"
+	"allmyram/internal/telemetry"
 	"allmyram/internal/warden"
 )
 
@@ -56,7 +60,9 @@ func (g *testRig) waitStops(n int) {
 
 func TestFailedStartIsRecordedWhileItsStopIsRetried(t *testing.T) {
 	g := newTestRig(t)
-	g.r.stopWait = 100 * time.Millisecond
+	// Submit gives up waiting on the Stop at once: the outcome must be on
+	// the record however soon Submit answers.
+	g.r.stopWait = 0
 	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
 	g.backend.createErr = errors.New("boom")
 	g.backend.stopErr = errWardenDown
@@ -119,7 +125,10 @@ func TestCancelDuringCreate(t *testing.T) {
 
 func TestCancelWhoseStopFails(t *testing.T) {
 	g := newTestRig(t)
-	g.r.stopWait = 100 * time.Millisecond
+	// Cancel gives up waiting on the Stop at once: the outcome must be on
+	// the record however soon Cancel answers.
+	g.r.stopWait = 0
+	ends := g.collectRunEnds()
 	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
 	id, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
 	if err != nil {
@@ -136,6 +145,41 @@ func TestCancelWhoseStopFails(t *testing.T) {
 	g.backend.setStopErr(nil)
 	if rec := g.waitFor(id, tornDown); rec.State != Stopped || rec.Reason != "Cancelled" {
 		t.Errorf("record %+v, want Stopped/Cancelled once Stop works", rec)
+	}
+	if e := nextRunEnd(t, ends); e.RunID != id || e.Reason != "Cancelled" {
+		t.Errorf("run end %+v, want %s Cancelled", e, id)
+	}
+	assertNoRunEnd(t, ends)
+}
+
+// A cancel that lands after start's last check for one, while the run is
+// still recorded Starting, ends the run Cancelled and Submit still succeeds.
+func TestCancelJustAfterCreateReturns(t *testing.T) {
+	g := newTestRig(t)
+	g.r.stopWait = 0
+	ends := g.collectRunEnds()
+	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
+	g.r.testHookCreated = func(id string) {
+		if err := g.r.Cancel(context.Background(), id); err != nil && !strings.Contains(err.Error(), "not stopped yet") {
+			t.Errorf("Cancel: %v", err)
+		}
+	}
+	id, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	if rec := g.waitFor(id, tornDown); rec.State != Stopped || rec.Reason != "Cancelled" {
+		t.Errorf("record %+v, want Stopped/Cancelled", rec)
+	}
+	if got := g.backend.stopped(); len(got) == 0 || got[0] != id {
+		t.Errorf("Stop calls %v: the cancelled run's sandbox must be stopped", got)
+	}
+	if e := nextRunEnd(t, ends); e.RunID != id || e.Reason != "Cancelled" {
+		t.Errorf("run end %+v, want %s Cancelled", e, id)
+	}
+	assertNoRunEnd(t, ends)
+	if strings.Contains(g.logs.String(), "level=ERROR") {
+		t.Errorf("logged an error for a cancel:\n%s", g.logs)
 	}
 }
 
@@ -811,14 +855,14 @@ func (s *sshRig) attachStreaming(id string) <-chan string {
 	return lines
 }
 
-// A job stopped at its time limit may write until its Stop has finished,
-// which is after its outcome is recorded. Attach reads all of it.
+// A job the runner stops (here by a cancel) may write until its Stop has
+// finished, which is after its outcome is recorded. Attach follows the log
+// from the start and reads all of it.
 func TestAttachReadsOutputWrittenAfterTheOutcome(t *testing.T) {
 	s := newSSHRig(t)
+	s.r.stopWait = 0 // Cancel answers while the Stop is held below
 	repo, snap := s.seed(map[string]string{"a.txt": "a\n"})
-	j := testJob()
-	j.TimeLimit = 200 * time.Millisecond
-	id, err := s.r.Submit(context.Background(), SubmitRequest{Job: j, Repo: repo, Snapshot: snap})
+	id, err := s.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -827,11 +871,27 @@ func TestAttachReadsOutputWrittenAfterTheOutcome(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.backend.setStatus(id, warden.StatusResponse{State: warden.StateRunning, LogPath: logPath})
+	s.waitFor(id, func(rec Record) bool { return rec.LogPath != "" })
+	stopping, finishStop := make(chan struct{}), make(chan struct{})
+	releaseStop := sync.OnceFunc(func() { close(finishStop) })
+	t.Cleanup(releaseStop) // a failed test must not leave the runner's Close waiting on the Stop
 	s.backend.mu.Lock()
-	s.backend.stopDelay = 800 * time.Millisecond
+	s.backend.onStop = func(string) {
+		close(stopping)
+		<-finishStop
+	}
 	s.backend.mu.Unlock()
+	// The late line is written only once attach has seen the run ended.
+	sawEnd := make(chan struct{})
+	var sawEndOnce sync.Once
+	s.r.testHookAttachFollow = func(rec Record) {
+		if !active(rec.State) {
+			sawEndOnce.Do(func() { close(sawEnd) })
+		}
+	}
 	lines := s.attachStreaming(id)
-	// attach is following the log before the late line is written.
+	// attach is following the log before the run ends and the late line is
+	// written.
 	select {
 	case l := <-lines:
 		if !strings.Contains(l, b64("early\n")) {
@@ -840,36 +900,41 @@ func TestAttachReadsOutputWrittenAfterTheOutcome(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("attach sent nothing")
 	}
-	s.waitFor(id, finished)
-	time.Sleep(300 * time.Millisecond) // the outcome is recorded; the Stop is still under way
+	if err := s.r.Cancel(context.Background(), id); err == nil || !strings.Contains(err.Error(), "not stopped yet") {
+		t.Fatalf("Cancel err %v, want not stopped yet while the Stop is held", err)
+	}
+	<-stopping
+	if rec := s.record(id); rec.Reason != "Cancelled" || !rec.TeardownPending {
+		t.Fatalf("record %+v, want the outcome recorded and the teardown under way", rec)
+	}
+	<-sawEnd
 	f, err := os.OpenFile(logPath, os.O_APPEND|os.O_WRONLY, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	f.WriteString(criLine("stdout", "F", "late"))
 	f.Close()
+	releaseStop()
 	var rest []string
 	for l := range lines {
 		rest = append(rest, l)
 	}
 	got := strings.Join(rest, "\n")
-	if !strings.Contains(got, b64("late\n")) || !strings.Contains(got, `"reason":"TimedOut"`) {
-		t.Errorf("attach output %q, want the late line and the TimedOut ending", got)
+	if !strings.Contains(got, b64("late\n")) || !strings.Contains(got, `"reason":"Cancelled"`) {
+		t.Errorf("attach output %q, want the late line and the Cancelled ending", got)
 	}
 	if strings.Contains(got, "output_may_be_incomplete") {
 		t.Errorf("attach output %q says output may be incomplete, though the teardown finished", got)
 	}
 }
 
-// If the sandbox can't be stopped, attach doesn't wait forever: it says the
-// output may be incomplete and ends.
-func TestAttachSaysOutputMayBeIncompleteWhileTeardownFails(t *testing.T) {
+// A run that ends before the monitor's first status poll still shows its
+// output: its ending asks the warden for the log path before the Stop.
+func TestAttachShowsOutputOfARunEndedBeforeItsFirstPoll(t *testing.T) {
 	s := newSSHRig(t)
-	s.r.outputWait = 300 * time.Millisecond
+	s.r.poll = time.Hour // the monitor never polls
 	repo, snap := s.seed(map[string]string{"a.txt": "a\n"})
-	j := testJob()
-	j.TimeLimit = 100 * time.Millisecond
-	id, err := s.r.Submit(context.Background(), SubmitRequest{Job: j, Repo: repo, Snapshot: snap})
+	id, err := s.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -878,7 +943,99 @@ func TestAttachSaysOutputMayBeIncompleteWhileTeardownFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.backend.setStatus(id, warden.StatusResponse{State: warden.StateRunning, LogPath: logPath})
+	if err := s.r.Cancel(context.Background(), id); err != nil {
+		t.Fatalf("Cancel: %v", err)
+	}
+	if rec := s.record(id); !tornDown(rec) || rec.LogPath != logPath {
+		t.Fatalf("record %+v, want it torn down with its log path", rec)
+	}
+	got := <-s.attachInBackground(id)
+	if !strings.Contains(got, b64("early\n")) || !strings.Contains(got, `"reason":"Cancelled"`) {
+		t.Errorf("attach output %q, want the run's output and the Cancelled ending", got)
+	}
+}
+
+// Attach that comes while a cancelled run's ending is still learning its log
+// path waits for the path and shows the output.
+func TestAttachWaitsForTheLogPathOfARunBeingEnded(t *testing.T) {
+	s := newSSHRig(t)
+	s.r.stopWait = 0 // Cancel answers at once
+	repo, snap := s.seed(map[string]string{"a.txt": "a\n"})
+	// The monitor's first poll is held until the run is cancelled and
+	// finds no log path; the ending's own Status call is held until attach
+	// has seen the run ended with no log path.
+	firstPoll, finishFirstPoll := make(chan struct{}), make(chan struct{})
+	endingAsks, finishEndingAsk := make(chan struct{}), make(chan struct{})
+	releaseFirst := sync.OnceFunc(func() { close(finishFirstPoll) })
+	releaseEnding := sync.OnceFunc(func() { close(finishEndingAsk) })
+	t.Cleanup(releaseFirst)
+	t.Cleanup(releaseEnding)
+	calls := 0
+	s.backend.mu.Lock()
+	s.backend.onStatus = func(string) {
+		calls++ // Status calls for one run come from one goroutine at a time
+		switch calls {
+		case 1:
+			close(firstPoll)
+			<-finishFirstPoll
+		case 2:
+			close(endingAsks)
+			<-finishEndingAsk
+		}
+	}
+	s.backend.mu.Unlock()
+	id, err := s.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
+	if err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(t.TempDir(), "main.log")
+	if err := os.WriteFile(logPath, []byte(criLine("stdout", "F", "early")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	<-firstPoll
+	if err := s.r.Cancel(context.Background(), id); err == nil || !strings.Contains(err.Error(), "not stopped yet") {
+		t.Fatalf("Cancel err %v, want not stopped yet while the ending is held", err)
+	}
+	releaseFirst()
+	<-endingAsks
+	sawEndWithoutPath := make(chan struct{})
+	var sawOnce sync.Once
+	s.r.testHookAttachFollow = func(rec Record) {
+		if !active(rec.State) && rec.LogPath == "" {
+			sawOnce.Do(func() { close(sawEndWithoutPath) })
+		}
+	}
+	out := s.attachInBackground(id)
+	<-sawEndWithoutPath
+	s.backend.setStatus(id, warden.StatusResponse{State: warden.StateRunning, LogPath: logPath})
+	releaseEnding()
+	got := <-out
+	if !strings.Contains(got, b64("early\n")) || !strings.Contains(got, `"reason":"Cancelled"`) || strings.Contains(got, "output_may_be_incomplete") {
+		t.Errorf("attach output %q, want the run's output and the Cancelled ending", got)
+	}
+}
+
+// If the sandbox can't be stopped, attach doesn't wait forever: it says the
+// output may be incomplete and ends.
+func TestAttachSaysOutputMayBeIncompleteWhileTeardownFails(t *testing.T) {
+	s := newSSHRig(t)
+	s.r.outputWait = 300 * time.Millisecond
+	s.r.stopWait = 0 // Cancel answers at once
+	repo, snap := s.seed(map[string]string{"a.txt": "a\n"})
+	id, err := s.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
+	if err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(t.TempDir(), "main.log")
+	if err := os.WriteFile(logPath, []byte(criLine("stdout", "F", "early")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s.backend.setStatus(id, warden.StatusResponse{State: warden.StateRunning, LogPath: logPath})
+	s.waitFor(id, func(rec Record) bool { return rec.LogPath != "" })
 	s.backend.setStopErr(errWardenDown)
+	if err := s.r.Cancel(context.Background(), id); err == nil || !strings.Contains(err.Error(), "not stopped yet") {
+		t.Fatalf("Cancel err %v, want not stopped yet while Stop fails", err)
+	}
 	select {
 	case got := <-s.attachInBackground(id):
 		if !strings.Contains(got, `"output_may_be_incomplete":true`) || !strings.Contains(got, b64("early\n")) {
@@ -939,6 +1096,314 @@ func TestShutdownMakesNoAttemptAfterOneInFlight(t *testing.T) {
 	if after := len(g.backend.stopped()); after != before {
 		t.Errorf("%d Stop calls after shutdown began, want none beyond the one in flight", after-before)
 	}
+}
+
+// collectRunEnds gathers the runner's run-end reports.
+func (g *testRig) collectRunEnds() <-chan telemetry.RunEnd {
+	ends := make(chan telemetry.RunEnd, 16)
+	g.r.OnRunEnd(func(e telemetry.RunEnd) { ends <- e })
+	return ends
+}
+
+// nextRunEnd waits up to 2 s for a run-end report.
+func nextRunEnd(t *testing.T, ends <-chan telemetry.RunEnd) telemetry.RunEnd {
+	t.Helper()
+	select {
+	case e := <-ends:
+		return e
+	case <-time.After(2 * time.Second):
+		t.Fatal("no run-end report within 2s")
+		return telemetry.RunEnd{}
+	}
+}
+
+// assertNoRunEnd checks that no further run-end report arrives.
+func assertNoRunEnd(t *testing.T, ends <-chan telemetry.RunEnd) {
+	t.Helper()
+	select {
+	case e := <-ends:
+		t.Errorf("unexpected run-end report %+v", e)
+	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+func TestUsedGiBMinutesFromPolls(t *testing.T) {
+	g := newTestRig(t)
+	g.r.poll = 50 * time.Millisecond
+	ends := g.collectRunEnds()
+	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
+	id, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
+	if err != nil {
+		t.Fatal(err)
+	}
+	usage := warden.Usage{MemoryCurrent: gibibyte, MemoryPeak: gibibyte, CPUUsec: 5e6}
+	g.backend.setStatus(id, warden.StatusResponse{State: warden.StateRunning, Usage: usage})
+	start := time.Now()
+	before := g.backend.statusCount(id)
+	for g.backend.statusCount(id) < before+3 {
+		time.Sleep(5 * time.Millisecond)
+	}
+	exited := time.Now()
+	g.backend.setStatus(id, warden.StatusResponse{State: warden.StateExited, Reason: "Completed", Usage: usage})
+	e := nextRunEnd(t, ends)
+	end := time.Now()
+	// Memory is counted from the first 1 GiB poll, at most one poll after
+	// start, until the poll that saw the exit, which came before end.
+	lo, hi := (exited.Sub(start) - g.r.poll).Minutes(), end.Sub(start).Minutes()
+	if e.UsedGiBMinutes < lo || e.UsedGiBMinutes > hi {
+		t.Errorf("used GiB-minutes %v, want between %v and %v", e.UsedGiBMinutes, lo, hi)
+	}
+	if e.RunID != id || e.Reason != "Completed" || e.MemoryPeak != gibibyte || e.CoreMinutes != 5e6/60e6 {
+		t.Errorf("run end %+v", e)
+	}
+	assertNoRunEnd(t, ends)
+}
+
+func TestRunEndUsesStopUsage(t *testing.T) {
+	g := newTestRig(t)
+	ends := g.collectRunEnds()
+	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
+	g.backend.stopUsage = warden.Usage{MemoryPeak: 3 * gibibyte, CPUUsec: 120e6}
+	id, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := g.r.Cancel(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	e := nextRunEnd(t, ends)
+	if e.RunID != id || e.Reason != "Cancelled" || e.ExitCode != -1 || e.MemoryPeak != 3*gibibyte || e.CoreMinutes != 2 {
+		t.Errorf("run end %+v, want Cancelled with the Stop's peak of 3 GiB and 2 core-minutes", e)
+	}
+	if e.MemoryLimit != testJob().Limits.MemoryBytes {
+		t.Errorf("memory limit %d, want the job's %d", e.MemoryLimit, testJob().Limits.MemoryBytes)
+	}
+	assertNoRunEnd(t, ends)
+}
+
+// The warden's Stop can fail after it has read the job's cgroup; that usage
+// still counts, even though a later Stop reports none.
+func TestRunEndKeepsUsageFromAFailedStop(t *testing.T) {
+	g := newTestRig(t)
+	ends := g.collectRunEnds()
+	g.r.stopWait = 100 * time.Millisecond
+	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
+	id, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.backend.mu.Lock()
+	g.backend.stopErr = errWardenDown
+	g.backend.stopUsage = warden.Usage{MemoryPeak: 3 * gibibyte, CPUUsec: 120e6}
+	g.backend.mu.Unlock()
+	if err := g.r.Cancel(context.Background(), id); err == nil {
+		t.Fatal("Cancel succeeded while Stop fails")
+	}
+	g.backend.mu.Lock()
+	g.backend.stopErr = nil
+	g.backend.stopUsage = warden.Usage{}
+	g.backend.mu.Unlock()
+	e := nextRunEnd(t, ends)
+	if e.MemoryPeak != 3*gibibyte || e.CoreMinutes != 2 {
+		t.Errorf("run end %+v, want the failed Stop's peak of 3 GiB and 2 core-minutes", e)
+	}
+	g.waitLog("ended run after retrying")
+	assertNoRunEnd(t, ends)
+}
+
+func TestRunEndReserved(t *testing.T) {
+	g := newTestRig(t)
+	ends := g.collectRunEnds()
+	j := testJob()
+	j.Limits.MemoryBytes = 2 * gibibyte
+	created := time.Now().UTC().Add(-time.Hour)
+	rec := Record{RunID: "r-0000000000000001", State: Exited, Reason: "Completed", Job: j,
+		Created: created, Finished: created.Add(30 * time.Second), TeardownPending: true}
+	if err := g.r.store.Put(rec); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.r.Reconcile(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	e := nextRunEnd(t, ends)
+	if e.ReservedGiBMinutes != 1 || e.MemoryLimit != 2*gibibyte {
+		t.Errorf("run end %+v, want 1 reserved GiB-minute", e)
+	}
+	if !e.Created.Equal(rec.Created) || !e.Finished.Equal(rec.Finished) || e.Reason != "Completed" {
+		t.Errorf("run end %+v, want the record's times and reason", e)
+	}
+	assertNoRunEnd(t, ends)
+}
+
+// Egress probes and runs whose record can't be read are stopped by
+// Reconcile, but they are not runs anyone asked for, so they report no end.
+func TestNoRunEndForProbe(t *testing.T) {
+	g := newTestRig(t)
+	ends := g.collectRunEnds()
+	if err := g.r.TrackProbe("r-00000000000000aa"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(g.cfg.StateDir, "runs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(g.cfg.StateDir, "runs", "r-00000000000000bd.json"), []byte("{half"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.r.Reconcile(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"r-00000000000000aa", "r-00000000000000bd"} {
+		if !slices.Contains(g.backend.stopped(), id) {
+			t.Errorf("Stop calls %v, want %s", g.backend.stopped(), id)
+		}
+	}
+	assertNoRunEnd(t, ends)
+	if got := g.r.RunGauges(); len(got) != 0 {
+		t.Errorf("run gauges %+v, want none", got)
+	}
+}
+
+func TestRunEndForStartFailed(t *testing.T) {
+	for name, setup := range map[string]func(g *testRig, j *job.Job){
+		"create fails":    func(g *testRig, j *job.Job) { g.backend.createErr = errors.New("boom") },
+		"missing workdir": func(g *testRig, j *job.Job) { j.WorkingDir = "nope" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newTestRig(t)
+			ends := g.collectRunEnds()
+			repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
+			j := testJob()
+			setup(g, &j)
+			id, err := g.r.Submit(context.Background(), SubmitRequest{Job: j, Repo: repo, Snapshot: snap})
+			if err == nil {
+				t.Fatal("Submit succeeded")
+			}
+			e := nextRunEnd(t, ends)
+			rec := g.record(id)
+			if e.RunID != id || e.Reason != "StartFailed" || e.ExitCode != -1 || e.MemoryLimit != j.Limits.MemoryBytes ||
+				!e.Created.Equal(rec.Created) || !e.Finished.Equal(rec.Finished) {
+				t.Errorf("run end %+v, want StartFailed with the record's times %+v", e, rec)
+			}
+			if e.MemoryPeak != 0 || e.UsedGiBMinutes != 0 || e.CoreMinutes != 0 {
+				t.Errorf("run end %+v, want no usage", e)
+			}
+			assertNoRunEnd(t, ends)
+		})
+	}
+}
+
+func TestOnLogPathOnce(t *testing.T) {
+	g := newTestRig(t)
+	paths := make(chan [2]string, 16)
+	g.r.OnLogPath(func(runID, logPath string) { paths <- [2]string{runID, logPath} })
+	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
+	id, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.backend.setStatus(id, warden.StatusResponse{State: warden.StateRunning, LogPath: "/logs/main.log"})
+	before := g.backend.statusCount(id)
+	for g.backend.statusCount(id) < before+3 {
+		time.Sleep(5 * time.Millisecond)
+	}
+	g.backend.setStatus(id, warden.StatusResponse{State: warden.StateExited, LogPath: "/logs/main.log"})
+	g.waitFor(id, tornDown)
+	close(paths)
+	var got [][2]string
+	for p := range paths {
+		got = append(got, p)
+	}
+	if want := [][2]string{{id, "/logs/main.log"}}; !slices.Equal(got, want) {
+		t.Errorf("log paths reported %v, want %v", got, want)
+	}
+}
+
+func TestRunGauges(t *testing.T) {
+	g := newTestRig(t)
+	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
+	id, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.backend.setStatus(id, warden.StatusResponse{State: warden.StateRunning,
+		Usage: warden.Usage{MemoryCurrent: 512 << 20, MemoryPeak: gibibyte, CPUUsec: 1500000}})
+	want := []telemetry.RunGauge{{RunID: id, Memory: 512 << 20, CPU: 1500 * time.Millisecond}}
+	deadline := time.Now().Add(2 * time.Second)
+	for !slices.Equal(g.r.RunGauges(), want) {
+		if time.Now().After(deadline) {
+			t.Fatalf("run gauges %+v, want %+v", g.r.RunGauges(), want)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := g.r.Cancel(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if got := g.r.RunGauges(); len(got) != 0 {
+		t.Errorf("run gauges after the run ended %+v, want none", got)
+	}
+}
+
+// Ending a run again once its end and teardown are recorded, as a second
+// ender racing the first would, changes nothing and reports nothing.
+func TestEndingAnEndedRunReportsNothing(t *testing.T) {
+	g := newTestRig(t)
+	ends := g.collectRunEnds()
+	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
+	id, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.backend.setStatus(id, warden.StatusResponse{State: warden.StateExited, Reason: "Completed"})
+	nextRunEnd(t, ends)
+	before := g.waitFor(id, tornDown)
+	if err := g.r.endStep(&ending{runID: id, o: outcomeCancelled}); err != nil {
+		t.Fatal(err)
+	}
+	assertNoRunEnd(t, ends)
+	if after := g.record(id); after.Reason != "Completed" || after.TeardownPending || !after.Finished.Equal(before.Finished) {
+		t.Errorf("record %+v after ending it again, want it unchanged from %+v", after, before)
+	}
+}
+
+// Active reports whether a run's record is Starting or Running.
+func TestActive(t *testing.T) {
+	g := newTestRig(t)
+	for _, st := range []State{Starting, Running, Exited, Stopped} {
+		rec := Record{RunID: "r-active-" + strings.ToLower(string(st)), State: st, Job: testJob(), Created: time.Now().UTC()}
+		if err := g.r.store.Put(rec); err != nil {
+			t.Fatal(err)
+		}
+		want := st == Starting || st == Running
+		if got := g.r.Active(rec.RunID); got != want {
+			t.Errorf("Active for a %s run = %v, want %v", st, got, want)
+		}
+	}
+	if g.r.Active("r-0000000000000099") {
+		t.Error("Active for a run with no record = true")
+	}
+}
+
+// SetLog replaces the logger the runner was made with.
+func TestSetLog(t *testing.T) {
+	g := newTestRig(t)
+	rec := Record{RunID: "r-0000000000000001", State: Running, Job: testJob(), Created: time.Now().UTC()}
+	if err := g.r.store.Put(rec); err != nil {
+		t.Fatal(err)
+	}
+	logs := &logBuffer{}
+	g.r.SetLog(slog.New(slog.NewTextHandler(logs, nil)))
+	g.backend.setStopErr(errWardenDown)
+	if err := g.r.Reconcile(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(logs.String(), "could not stop run left from before the restart") {
+		t.Errorf("the new logger got:\n%s", logs)
+	}
+	if g.logs.String() != "" {
+		t.Errorf("the old logger still got:\n%s", g.logs)
+	}
+	g.backend.setStopErr(nil)
+	g.waitFor(rec.RunID, tornDown)
 }
 
 // A probe whose sandbox is stopped but whose marker can't be removed is
@@ -1018,8 +1483,9 @@ func TestCloseDuringStaging(t *testing.T) {
 	assertEmpty(t, g.cfg.StagingRoot)
 }
 
-// Ending a run asks the warden for its log path before recording the
-// outcome; a warden that never answers holds that up only briefly.
+// Ending a run asks the warden for a log path the monitor never saw before
+// stopping the sandbox; a warden that never answers holds up the Stop, and
+// so Cancel, only briefly, and the run goes on to end without the path.
 func TestEndingDoesNotWaitOnAHungStatus(t *testing.T) {
 	g := newTestRig(t)
 	g.r.poll = time.Hour // the monitor never polls
@@ -1042,7 +1508,10 @@ func TestEndingDoesNotWaitOnAHungStatus(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("Cancel waited on the hung Status")
 	}
-	if rec := g.record(id); rec.Reason != "Cancelled" {
-		t.Errorf("record %+v, want Cancelled", rec)
+	if rec := g.record(id); rec.Reason != "Cancelled" || rec.TeardownPending || rec.LogPath != "" {
+		t.Errorf("record %+v, want Cancelled, torn down, with no log path", rec)
+	}
+	if !strings.Contains(g.logs.String(), "could not learn the log path of a run being ended") {
+		t.Errorf("runner log %q, want the failed log-path lookup", g.logs)
 	}
 }

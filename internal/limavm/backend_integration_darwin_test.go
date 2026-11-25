@@ -114,7 +114,7 @@ exit 3`
 		t.Errorf("job's stdout = %q, want %q", stdout.String(), want)
 	}
 
-	if err := b.Stop(ctx, runID); err != nil {
+	if _, err := b.Stop(ctx, runID); err != nil {
 		t.Fatalf("Stop: %v", err)
 	}
 	left, err := v.run(ctx, "shell", instanceName, "sudo", "ls", "-A", vmWorkspaceRoot)
@@ -197,7 +197,7 @@ func TestVMStopUnderRunLeavesNoRun(t *testing.T) {
 	if err := v.Stop(ctx); err != nil {
 		t.Fatalf("Stop the VM: %v", err)
 	}
-	if err := b.Stop(ctx, runID); err != nil {
+	if _, err := b.Stop(ctx, runID); err != nil {
 		t.Fatalf("Stop with the VM down: %v", err)
 	}
 	if err := v.Start(ctx); err != nil {
@@ -221,7 +221,7 @@ func TestVMStopUnderRunLeavesNoRun(t *testing.T) {
 	if _, err := v.run(ctx, "stop", "-f", instanceName); err != nil {
 		t.Fatalf("force stop: %v", err)
 	}
-	if err := b.Stop(ctx, runID); err != nil {
+	if _, err := b.Stop(ctx, runID); err != nil {
 		t.Fatalf("Stop with the VM down: %v", err)
 	}
 	var logs bytes.Buffer

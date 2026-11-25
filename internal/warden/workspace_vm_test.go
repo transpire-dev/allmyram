@@ -297,7 +297,7 @@ func TestStopInRunnerVMRemovesWorkspace(t *testing.T) {
 	keep := filepath.Join(cfg.WorkspaceRoot, other)
 	mustMkdir(t, keep, 0o770)
 
-	if err := client.Stop(context.Background(), run); err != nil {
+	if _, err := client.Stop(context.Background(), run); err != nil {
 		t.Fatalf("Stop: %v", err)
 	}
 	if _, err := os.Lstat(ws); !errors.Is(err, fs.ErrNotExist) {
@@ -313,7 +313,7 @@ func TestStopInRunnerVMRemovesWorkspace(t *testing.T) {
 		t.Errorf("another run's workspace went too: %v", err)
 	}
 	// Gone already: nothing to do.
-	if err := client.Stop(context.Background(), run); err != nil {
+	if _, err := client.Stop(context.Background(), run); err != nil {
 		t.Errorf("second Stop: %v", err)
 	}
 	if !strings.Contains(logs.String(), "msg=stopped run_id="+run) {

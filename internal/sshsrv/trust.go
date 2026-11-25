@@ -16,7 +16,8 @@ import (
 // clock for an expired client certificate.
 const expiryCheckEvery = 30 * time.Second
 
-// maxMessage caps what trust-sync and renew-host-cert read from a client.
+// maxMessage caps what trust-sync, renew-host-cert and sink-record read from
+// a client.
 const maxMessage = 64 << 10
 
 // liveConn is an authenticated connection the server may have to close.
@@ -157,7 +158,7 @@ func (s *Server) RenewHostCert(cert *ssh.Certificate) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()
-	if err := trust.CheckHostCert(s.owner, cert, now, trust.HostCheck{Name: s.name, HostKey: s.hostKey.PublicKey(), Role: trust.RoleRunner}); err != nil {
+	if err := trust.CheckHostCert(s.owner, cert, now, trust.HostCheck{Name: s.name, HostKey: s.hostKey.PublicKey(), Role: s.role}); err != nil {
 		return err
 	}
 	day, err := trust.DayCertOf(cert)
@@ -215,6 +216,55 @@ func (s *Server) cmdRenewHostCert(ctx context.Context, sess Session) error {
 		return errors.New("expected a host certificate, got a plain key")
 	}
 	return s.RenewHostCert(cert)
+}
+
+// acceptSinkRecord saves and holds rec if it verifies under the owner key and
+// is newer than the record held, and passes it to OnSinkRecord. An older or
+// equal record changes nothing.
+func (s *Server) acceptSinkRecord(rec trust.SinkRecord) error {
+	if err := rec.Verify(s.owner); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.sinkRecord != nil && !rec.NewerThan(*s.sinkRecord) {
+		return nil
+	}
+	if err := s.store.SaveSinkRecord(rec); err != nil {
+		return fmt.Errorf("sshsrv: save the sink record: %w", err)
+	}
+	s.sinkRecord = &rec
+	s.onSinkRecord(rec)
+	return nil
+}
+
+// cmdSinkRecord reads the client's sink record, if it sent one, keeps it if
+// it is newer than the runner's, and replies with the record the runner
+// holds (nothing if none), so the client can keep that if it is newer than
+// its own. The sink record has a command of its own because trust-sync's
+// message admits nothing after the revocation set.
+func (s *Server) cmdSinkRecord(ctx context.Context, sess Session) error {
+	b, err := readMessage(sess.Stdin())
+	if err != nil {
+		return err
+	}
+	if len(b) > 0 {
+		rec, err := trust.ParseSinkRecord(b)
+		if err != nil {
+			return err
+		}
+		if err := s.acceptSinkRecord(rec); err != nil {
+			return err
+		}
+	}
+	s.mu.Lock()
+	held := s.sinkRecord
+	s.mu.Unlock()
+	if held == nil {
+		return nil
+	}
+	_, err = sess.Stdout().Write(held.Marshal())
+	return err
 }
 
 // readMessage reads all of r, refusing more than maxMessage bytes.

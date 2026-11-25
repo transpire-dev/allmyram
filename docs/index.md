@@ -34,6 +34,8 @@ one job from your laptop to a sandbox and back, in four drawings.
   privilege.
 - [Plan 1: one job on smaug](superpowers/plans/2026-11-22-plan-1-one-job-on-smaug.md)
   and its [acceptance record](acceptance/plan-1.md).
+- [Metrics and the sink](superpowers/specs/2026-11-24-metrics-and-sink-design.md):
+  what runners measure, how it reaches the tracker, and how the sink joins.
 - [Spike experiments](experiments.md): the measurements the design rests on.
 - [Docs site design](superpowers/specs/2026-11-23-docs-site-design.md) and
   [plan](superpowers/plans/2026-11-23-docs-site.md).

@@ -73,6 +73,13 @@ var (
 	// ErrLaptopRefusedClock is the runner's error for the same case.
 	ErrLaptopRefusedClock = fmt.Errorf("join: the laptop refused because this runner's clock and the laptop's are more than %v apart "+
 		"(the laptop says by how much); set the clock right on whichever machine is wrong, then join again; nothing was written", trust.Skew)
+	// ErrRoleMismatch is the laptop's error when the member that answered
+	// the invite is of another role than the invite is for. The error
+	// RunLaptop returns matches it and names both roles. Nothing was written.
+	ErrRoleMismatch = errors.New("join: the member that answered is of another role than the invite is for; nothing was written")
+	// ErrLaptopRefusedRole is the member's error for the same case.
+	ErrLaptopRefusedRole = errors.New("join: the laptop refused because the invite is for another role: a runner joins with an invite from " +
+		"`allmyram invite`, a sink with one from `allmyram invite --sink`; nothing was written")
 )
 
 // Reasons a laptop gives in a refusal message, so the runner can say why the
@@ -82,6 +89,7 @@ const (
 	refusedClientKeyRevoked = "client-key-revoked"
 	refusedLaptopFailed     = "laptop-failed"
 	refusedClockSkew        = "clock-skew"
+	refusedRole             = "role"
 )
 
 // refusal is the runner's error for a refusal reason. An unknown reason
@@ -94,6 +102,8 @@ func refusal(reason string) error {
 		return ErrLaptopFailed
 	case refusedClockSkew:
 		return ErrLaptopRefusedClock
+	case refusedRole:
+		return ErrLaptopRefusedRole
 	default:
 		return ErrRefused
 	}
@@ -116,16 +126,20 @@ type runnerHelloMsg struct {
 	Sig  []byte          `json:"sig"`
 }
 
-// runnerHelloBody holds keys as authorized-key text. Owner and Revocations
-// are present when the runner already trusts an owner.
+// runnerHelloBody is the joining member's hello, a runner's or a sink's. It
+// holds keys as authorized-key text. Owner and Revocations are present when
+// the member already trusts an owner. ClientNodeKey is a sink's lasting
+// tailcat client key, which runners will admit; a runner has none.
 type runnerHelloBody struct {
-	Nonce       []byte `json:"nonce"`
-	Name        string `json:"name"`
-	HostKey     string `json:"host_key"`
-	Address     string `json:"address"`
-	NodeKey     string `json:"node_key"`
-	Owner       string `json:"owner,omitempty"`
-	Revocations []byte `json:"revocations,omitempty"`
+	Nonce         []byte `json:"nonce"`
+	Role          string `json:"role"`
+	Name          string `json:"name"`
+	HostKey       string `json:"host_key"`
+	Address       string `json:"address"`
+	NodeKey       string `json:"node_key"`
+	ClientNodeKey string `json:"client_node_key,omitempty"`
+	Owner         string `json:"owner,omitempty"`
+	Revocations   []byte `json:"revocations,omitempty"`
 	// Time is the runner's clock in Unix seconds, for the laptop to compare
 	// with its own before any certificate is signed.
 	Time int64 `json:"time"`
@@ -146,6 +160,28 @@ func (e clockSkewError) Error() string {
 }
 
 func (e clockSkewError) Is(target error) bool { return target == ErrClockSkew }
+
+// roleMismatchError is ErrRoleMismatch naming the roles.
+type roleMismatchError struct{ answered, invited trust.Role }
+
+func (e roleMismatchError) Error() string {
+	return fmt.Sprintf("join: a %s answered an invite for a %s; nothing was written", e.answered, e.invited)
+}
+
+func (e roleMismatchError) Is(target error) bool { return target == ErrRoleMismatch }
+
+// memberRole is role, or RoleRunner when it is empty, after checking it is
+// a role that joins by invite.
+func memberRole(role trust.Role) (trust.Role, error) {
+	switch role {
+	case "":
+		return trust.RoleRunner, nil
+	case trust.RoleRunner, trust.RoleSink:
+		return role, nil
+	default:
+		return "", fmt.Errorf("join: %q is not a role that joins by invite", role)
+	}
+}
 
 // Step 3, laptop to runner: the reveal, or a refusal reason alone.
 type revealMsg struct {

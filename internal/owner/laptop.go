@@ -37,6 +37,18 @@ type Laptop struct {
 	// NTPQuery measures the laptop's clock; nil means skew.QueryNTP. Tests
 	// set it.
 	NTPQuery skew.QueryFunc
+	// Warn receives one line for each thing that went wrong without failing
+	// what was asked, such as the sink's runner list left out of date by a
+	// runner joining or being removed. nil discards them.
+	Warn io.Writer
+}
+
+// warn is Warn, or io.Discard.
+func (l *Laptop) warn() io.Writer {
+	if l.Warn == nil {
+		return io.Discard
+	}
+	return l.Warn
 }
 
 // ClockOffset is how far the laptop's clock is from true time, measured over

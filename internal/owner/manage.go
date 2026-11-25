@@ -8,8 +8,10 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"golang.org/x/crypto/ssh"
+	"tailscale.com/types/key"
 
 	"allmyram/internal/client"
 	"allmyram/internal/filelock"
@@ -17,12 +19,15 @@ import (
 	"allmyram/internal/trust"
 )
 
-// PushReport says which runners a revocation reached. A runner not reached
-// still admits the revoked key, for as long as it holds a valid certificate,
-// and gets the revocation on the laptop's next connection to it.
+// PushReport says which runners the laptop's revocations reached. A runner
+// not reached still admits a revoked key, for as long as it holds a valid
+// certificate, and gets the revocation on the laptop's next connection to it.
 type PushReport struct {
 	Reached    []string
 	NotReached map[string]error
+	// SinkRecordFailed holds the runners reached whose swap of sink records
+	// failed, and why. Each gets the laptop's record on the next connection.
+	SinkRecordFailed map[string]error
 }
 
 // ErrActiveKey is Revoke refusing the laptop's own active client key.
@@ -34,9 +39,10 @@ func fullSetError() error {
 }
 
 // Revoke has the owner key sign a permanent revocation of key (a prompt),
-// saves it, and pushes it to every runner in client.json. A key already
-// revoked is pushed without asking again. It refuses the laptop's active
-// client key (see RotateClientKey) and a full set, before any prompt.
+// saves it, and pushes it to every runner in client.json and to the sink
+// (see pushRevocations). A key already revoked is pushed without asking
+// again. It refuses the laptop's active client key (see RotateClientKey)
+// and a full set, before any prompt.
 func (l *Laptop) Revoke(ctx context.Context, key ssh.PublicKey) (PushReport, error) {
 	if key.Type() != ssh.KeyAlgoED25519 {
 		return PushReport{}, fmt.Errorf("only ssh-ed25519 client keys can be revoked, not %s", key.Type())
@@ -55,7 +61,7 @@ func (l *Laptop) Revoke(ctx context.Context, key ssh.PublicKey) (PushReport, err
 	if err := l.addRevocation(ctx, key); err != nil {
 		return PushReport{}, err
 	}
-	return l.push(ctx)
+	return l.pushRevocations(ctx)
 }
 
 // addRevocation saves a revocation of key, having the owner key sign one
@@ -90,11 +96,81 @@ func (l *Laptop) addRevocation(ctx context.Context, key ssh.PublicKey) error {
 	})
 }
 
-// push swaps revocations with every runner in client.json at once. It must
-// not be called holding the revocations lock: each swap merges the runner's
-// reply under it.
+// SetSink has the owner key sign a sink record naming nodeKey as the sink
+// (a prompt), saves it, and pushes it to every runner in client.json. A zero
+// nodeKey says there is no sink. The record is signed now, or a second after
+// the laptop's current record if that is not earlier, since runners keep
+// only a record newer than theirs. A runner not reached gets the record on
+// the laptop's next connection to it. If a runner holds a record signed
+// later still, the laptop adopts it during the push and SetSink fails: run
+// it again, and it signs after that one.
+func (l *Laptop) SetSink(ctx context.Context, nodeKey key.NodePublic) (PushReport, error) {
+	ownerPub, err := l.Dir.OwnerPub()
+	if err != nil {
+		return PushReport{}, err
+	}
+	socket, err := l.Dir.AgentSocket()
+	if err != nil {
+		return PushReport{}, err
+	}
+	var rec trust.SinkRecord
+	err = l.Dir.UpdateSinkRecord(ownerPub, func(held *trust.SinkRecord) (*trust.SinkRecord, error) {
+		at := l.Now()
+		if held != nil && at.Unix() <= held.Signed.Unix() {
+			at = held.Signed.Add(time.Second)
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		o, err := trust.ConnectOwner(socket, ownerPub)
+		if err != nil {
+			return nil, err
+		}
+		defer o.Close()
+		rec, err = trust.SignSinkRecord(o.Signer(), at, nodeKey)
+		if err != nil {
+			return nil, err
+		}
+		return &rec, nil
+	})
+	if err != nil {
+		return PushReport{}, err
+	}
+	rep, err := l.push(ctx)
+	if err != nil {
+		return rep, err
+	}
+	held, err := l.Dir.ReadSinkRecord(ownerPub)
+	if err != nil {
+		return rep, err
+	}
+	if held == nil {
+		return rep, fmt.Errorf("the laptop's sink record went missing during the push; set the sink again")
+	}
+	if !bytes.Equal(held.Marshal(), rec.Marshal()) {
+		return rep, fmt.Errorf("a runner holds a sink record signed later (%s) than the one just signed (%s), and runners keep the newest; check the laptop's clock and set the sink again",
+			held.Signed.UTC().Format(time.RFC3339), rec.Signed.UTC().Format(time.RFC3339))
+	}
+	return rep, nil
+}
+
+// pushRevocations is push after the laptop's revocations changed, which
+// then also sends them to the sink (see syncSinkTrustOrWarn). SetSink uses
+// push alone: a sink it names has just joined and is not up yet (SyncNewSink
+// reaches it), and with no sink named there is none to reach.
+func (l *Laptop) pushRevocations(ctx context.Context) (PushReport, error) {
+	rep, err := l.push(ctx)
+	if err == nil {
+		l.syncSinkTrustOrWarn(ctx)
+	}
+	return rep, err
+}
+
+// push swaps revocations and sink records with every runner in client.json
+// at once. It must not be called holding the revocations lock: each swap
+// merges the runner's reply under it.
 func (l *Laptop) push(ctx context.Context) (PushReport, error) {
-	rep := PushReport{NotReached: map[string]error{}}
+	rep := PushReport{NotReached: map[string]error{}, SinkRecordFailed: map[string]error{}}
 	cfg, err := l.Dir.ReadConfig()
 	if err != nil {
 		return rep, err
@@ -117,9 +193,14 @@ func (l *Laptop) push(ctx context.Context) (PushReport, error) {
 			}
 			mu.Lock()
 			defer mu.Unlock()
-			if err != nil {
+			var sinkErr *client.SinkRecordError
+			switch {
+			case errors.As(err, &sinkErr):
+				rep.Reached = append(rep.Reached, name)
+				rep.SinkRecordFailed[name] = sinkErr.Err
+			case err != nil:
 				rep.NotReached[name] = err
-			} else {
+			default:
 				rep.Reached = append(rep.Reached, name)
 			}
 		}()
@@ -196,7 +277,7 @@ func (l *Laptop) RotateClientKey(ctx context.Context, atTerminal bool) (PushRepo
 	if err := l.addRevocation(ctx, oldPub); err != nil {
 		return PushReport{}, &RotateRevokeError{OldKey: oldPub, Err: err}
 	}
-	return l.push(ctx)
+	return l.pushRevocations(ctx)
 }
 
 // RotateRevokeError is RotateClientKey failing to revoke the old key after
@@ -268,23 +349,72 @@ func (l *Laptop) Renew(ctx context.Context, runner string) error {
 	return c.RenewHostCert(ctx)
 }
 
-// signHost certifies a runner's host key with the current day key.
-func (l *Laptop) signHost(hostKey ssh.PublicKey, name string) (*ssh.Certificate, error) {
+// signHost certifies a member's host key, in its role, with the current day
+// key.
+func (l *Laptop) signHost(hostKey ssh.PublicKey, name string, role trust.Role) (*ssh.Certificate, error) {
 	day, err := l.CurrentDayKey()
 	if err != nil {
 		return nil, err
 	}
-	return day.SignHost(hostKey, name, trust.RoleRunner, l.Now())
+	return day.SignHost(hostKey, name, role, l.Now())
 }
 
-// Remove drops runner from client.json, so the laptop stops trusting and
-// using it. Nothing is sent to the runner.
-func (l *Laptop) Remove(runner string) error {
-	return l.Dir.UpdateConfig(func(cfg *laptopdir.Config) error {
-		if _, ok := cfg.Runners[runner]; !ok {
-			return fmt.Errorf("%s names no runner %q", l.Dir.ConfigPath, runner)
+// Remove drops the runner or sink called name from client.json, so the
+// laptop stops trusting and using it. Nothing is sent to a removed runner;
+// the sink is sent the runners left (see SyncSink), and a failure to is
+// only warned about. Removing the sink the laptop's sink record names first
+// has the owner key sign a record naming no sink (a prompt) and pushes it
+// to every runner, which then stop keeping telemetry; that push's report is
+// returned, and nil when no record was signed. If that record cannot be
+// signed or pushed, the sink stays in client.json.
+func (l *Laptop) Remove(ctx context.Context, name string) (*PushReport, error) {
+	cfg, err := l.Dir.ReadConfig()
+	if err != nil {
+		return nil, err
+	}
+	if sink, ok := cfg.Sinks[name]; ok {
+		return l.removeSink(ctx, name, sink)
+	}
+	err = l.Dir.UpdateConfig(func(cfg *laptopdir.Config) error {
+		if _, ok := cfg.Runners[name]; !ok {
+			return fmt.Errorf("%s names no runner or sink %q", l.Dir.ConfigPath, name)
 		}
-		delete(cfg.Runners, runner)
+		delete(cfg.Runners, name)
 		return nil
 	})
+	if err != nil {
+		return nil, err
+	}
+	l.syncSinkOrWarn(ctx)
+	return nil, nil
+}
+
+// removeSink retires sink if the laptop's sink record names it, then drops
+// it from client.json.
+func (l *Laptop) removeSink(ctx context.Context, name string, sink laptopdir.SinkEntry) (*PushReport, error) {
+	ownerPub, err := l.Dir.OwnerPub()
+	if err != nil {
+		return nil, err
+	}
+	held, err := l.Dir.ReadSinkRecord(ownerPub)
+	if err != nil {
+		return nil, err
+	}
+	var rep *PushReport
+	// Another sink the record names stays the runners' sink.
+	if held != nil && held.NodeKey.String() == sink.ClientNodeKey {
+		r, err := l.SetSink(ctx, key.NodePublic{})
+		if err != nil {
+			return &r, fmt.Errorf("could not tell the runners there is no sink, so sink %q stays in client.json; run remove again: %w", name, err)
+		}
+		rep = &r
+	}
+	err = l.Dir.UpdateConfig(func(cfg *laptopdir.Config) error {
+		if _, ok := cfg.Sinks[name]; !ok {
+			return fmt.Errorf("%s names no runner or sink %q", l.Dir.ConfigPath, name)
+		}
+		delete(cfg.Sinks, name)
+		return nil
+	})
+	return rep, err
 }

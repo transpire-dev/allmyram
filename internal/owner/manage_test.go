@@ -3,9 +3,11 @@ package owner
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"log/slog"
 	"net"
 	"os"
@@ -17,6 +19,7 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
+	"tailscale.com/types/key"
 
 	"allmyram/internal/client"
 	"allmyram/internal/laptopdir"
@@ -45,6 +48,10 @@ type testRunner struct {
 	logs    *lockedLog
 	down    atomic.Bool // dials fail while set
 	dials   atomic.Int32
+	// failDials is how many more dials fail before the member answers.
+	failDials atomic.Int32
+	// lists is what a sink was sent by runner-list; nil for a runner.
+	lists *runnerLists
 }
 
 // newRunnerNet makes l dial the runners it will hold. l must be on the real
@@ -71,8 +78,20 @@ func (n *runnerNet) dial(ctx context.Context, addr, _ string, _ io.Writer) (net.
 	if r.down.Load() {
 		return nil, fmt.Errorf("test: runner %s is offline", r.name)
 	}
+	if r.failDials.Load() > 0 {
+		r.failDials.Add(-1)
+		return nil, fmt.Errorf("test: runner %s is not up yet", r.name)
+	}
 	var d net.Dialer
-	return d.DialContext(ctx, "tcp", addr)
+	return d.DialContext(ctx, "tcp", r.addr)
+}
+
+// reachAt makes dials to addr, such as a joined runner's tailcat address,
+// reach r.
+func (n *runnerNet) reachAt(addr string, r *testRunner) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.byAddr[addr] = r
 }
 
 // add starts a runner called name with a host certificate from the laptop's
@@ -89,20 +108,92 @@ func (n *runnerNet) add(name string) *testRunner {
 
 // addWithCert is add with a host certificate the test made.
 func (n *runnerNet) addWithCert(name string, hostKey ssh.Signer, cert *ssh.Certificate) *testRunner {
+	n.t.Helper()
+	r := n.serve(name, hostKey, cert, sshsrv.Config{
+		Role: trust.RoleRunner,
+		// Saving is the store's job; nothing here acts on a new record.
+		OnSinkRecord: func(trust.SinkRecord) {},
+	})
+	setRunner(n.t, n.l, name, laptopdir.RunnerEntry{Address: r.addr, HostKey: authorizedLine(hostKey.PublicKey())})
+	return r
+}
+
+// addSink starts a sink called name with a host certificate from the
+// laptop's day key, offering runner-list as the sink does, and names it
+// under sinks in client.json.
+func (n *runnerNet) addSink(name string) *testRunner {
+	n.t.Helper()
+	day, err := n.l.CurrentDayKey()
+	must(n.t, err)
+	hostKey := trusttest.Ed25519Signer(n.t)
+	cert, err := day.SignHost(hostKey.PublicKey(), name, trust.RoleSink, time.Now())
+	must(n.t, err)
+	return n.addSinkWithCert(name, hostKey, cert)
+}
+
+// addSinkWithCert is addSink with a host certificate the test made.
+func (n *runnerNet) addSinkWithCert(name string, hostKey ssh.Signer, cert *ssh.Certificate) *testRunner {
+	t := n.t
+	t.Helper()
+	lists := &runnerLists{}
+	r := n.serve(name, hostKey, cert, sshsrv.Config{
+		Role:     trust.RoleSink,
+		Commands: map[string]sshsrv.Handler{"runner-list": lists.handle},
+	})
+	r.lists = lists
+	node := key.NewNode().Public()
+	must(t, n.l.Dir.UpdateConfig(func(c *laptopdir.Config) error {
+		return c.AddSink(name, laptopdir.SinkEntry{
+			Address: r.addr, HostKey: authorizedLine(hostKey.PublicKey()), ClientNodeKey: node.String(),
+		})
+	}))
+	writeSinkRecord(t, n.l, node)
+	return r
+}
+
+// writeSinkRecord saves on the laptop a record naming node as the sink,
+// signed now, as SetSink would but without pushing it.
+func writeSinkRecord(t *testing.T, l *Laptop, node key.NodePublic) {
+	t.Helper()
+	rec, err := trust.SignSinkRecord(ownerSigner(t, l), time.Now(), node)
+	must(t, err)
+	ownerPub, err := l.Dir.OwnerPub()
+	must(t, err)
+	must(t, l.Dir.UpdateSinkRecord(ownerPub, func(*trust.SinkRecord) (*trust.SinkRecord, error) { return &rec, nil }))
+}
+
+// captureAgentLog keeps the log line the in-process agent writes for each
+// refused signature out of the test output, and returns a func failing the
+// test unless one was written.
+func captureAgentLog(t *testing.T) (wantRefusalLogged func()) {
+	t.Helper()
+	var logged lockedLog
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	return func() {
+		t.Helper()
+		if !strings.Contains(logged.String(), "trusttest: signing refused") {
+			t.Errorf("the agent did not log the refusal: %q", logged.String())
+		}
+	}
+}
+
+// serve serves a member called name over sshsrv on loopback, with cfg's
+// role, commands and sink-record handling.
+func (n *runnerNet) serve(name string, hostKey ssh.Signer, cert *ssh.Certificate, cfg sshsrv.Config) *testRunner {
 	t := n.t
 	t.Helper()
 	ownerPub, err := n.l.Dir.OwnerPub()
 	must(t, err)
 	r := &testRunner{name: name, hostKey: hostKey, store: &savedTrust{}, logs: &lockedLog{}}
-	r.srv, err = sshsrv.NewServer(sshsrv.Config{
-		Name:        name,
-		Owner:       ownerPub,
-		HostKey:     hostKey,
-		HostCert:    cert,
-		Revocations: trust.NewRevocations(ownerPub),
-		Store:       r.store,
-		Log:         slog.New(slog.NewTextHandler(r.logs, nil)),
-	})
+	cfg.Name = name
+	cfg.Owner = ownerPub
+	cfg.HostKey = hostKey
+	cfg.HostCert = cert
+	cfg.Revocations = trust.NewRevocations(ownerPub)
+	cfg.Store = r.store
+	cfg.Log = slog.New(slog.NewTextHandler(r.logs, nil))
+	r.srv, err = sshsrv.NewServer(cfg)
 	must(t, err)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	must(t, err)
@@ -135,8 +226,59 @@ func (n *runnerNet) addWithCert(name string, hostKey ssh.Signer, cert *ssh.Certi
 	n.mu.Lock()
 	n.byAddr[r.addr] = r
 	n.mu.Unlock()
-	setRunner(t, n.l, name, laptopdir.RunnerEntry{Address: r.addr, HostKey: authorizedLine(hostKey.PublicKey())})
 	return r
+}
+
+// runnerLists is a sink's runner-list command, keeping each list it is
+// sent. Like the sink's, it takes a JSON array of every runner's name and
+// address and prints nothing.
+type runnerLists struct {
+	mu  sync.Mutex
+	raw [][]byte
+}
+
+// listedRunner is one runner in a runner list.
+type listedRunner struct {
+	Name    string `json:"name"`
+	Address string `json:"address"`
+}
+
+func (l *runnerLists) handle(_ context.Context, s sshsrv.Session) error {
+	b, err := io.ReadAll(io.LimitReader(s.Stdin(), 64<<10+1))
+	if err != nil {
+		return err
+	}
+	if len(b) > 64<<10 {
+		return errors.New("the runner list is over 64 KiB")
+	}
+	var list []listedRunner
+	if err := json.Unmarshal(b, &list); err != nil {
+		return err
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.raw = append(l.raw, b)
+	return nil
+}
+
+// received is every list the sink was sent, as sent.
+func (l *runnerLists) received() [][]byte {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.raw)
+}
+
+// last is the last list the sink was sent, decoded; it fails the test if
+// none was.
+func (l *runnerLists) last(t *testing.T) []listedRunner {
+	t.Helper()
+	got := l.received()
+	if len(got) == 0 {
+		t.Fatal("the sink was sent no runner list")
+	}
+	var list []listedRunner
+	must(t, json.Unmarshal(got[len(got)-1], &list))
+	return list
 }
 
 // connectAs makes an SSH connection to r with a client certificate for key
@@ -171,6 +313,11 @@ func (r *testRunner) holds(key ssh.PublicKey) bool {
 type savedTrust struct {
 	mu   sync.Mutex
 	revs *trust.Revocations
+	sink *trust.SinkRecord
+	// certs are the host certificates saved, in order.
+	certs []*ssh.Certificate
+	// sinkFails, if set, is what saving a sink record returns.
+	sinkFails error
 }
 
 func (s *savedTrust) SaveRevocations(r *trust.Revocations) error {
@@ -184,7 +331,36 @@ func (s *savedTrust) SaveRevocations(r *trust.Revocations) error {
 	return nil
 }
 
-func (s *savedTrust) SaveHostCert(*ssh.Certificate) error { return nil }
+func (s *savedTrust) SaveHostCert(c *ssh.Certificate) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.certs = append(s.certs, c)
+	return nil
+}
+
+// hostCerts are the host certificates the member saved, in order.
+func (s *savedTrust) hostCerts() []*ssh.Certificate {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.certs)
+}
+
+func (s *savedTrust) SaveSinkRecord(r trust.SinkRecord) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.sinkFails != nil {
+		return s.sinkFails
+	}
+	s.sink = &r
+	return nil
+}
+
+// sinkRecord is the sink record the runner last saved, or nil.
+func (s *savedTrust) sinkRecord() *trust.SinkRecord {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.sink
+}
 
 func (s *savedTrust) revocations() *trust.Revocations {
 	s.mu.Lock()
@@ -539,7 +715,8 @@ func TestRemove(t *testing.T) {
 	rn := newRunnerNet(t, l)
 	a := rn.add("a")
 	rn.add("b")
-	must(t, l.Remove("a"))
+	_, err := l.Remove(ctx, "a")
+	must(t, err)
 	rs := runners(t, l)
 	if _, ok := rs["a"]; ok {
 		t.Error("a is still in client.json")
@@ -550,7 +727,7 @@ func TestRemove(t *testing.T) {
 	if a.dials.Load() != 0 {
 		t.Errorf("Remove dialled the runner %d times; it changes nothing there", a.dials.Load())
 	}
-	if err := l.Remove("a"); err == nil || !strings.Contains(err.Error(), `"a"`) {
+	if _, err := l.Remove(ctx, "a"); err == nil || !strings.Contains(err.Error(), `"a"`) {
 		t.Errorf("removing a again = %v, want an error naming it", err)
 	}
 }
@@ -559,7 +736,9 @@ func TestRotateKeepsOldKeyWhenRevocationRefused(t *testing.T) {
 	l, agent := newLaptop(t, 20*time.Hour)
 	old := activeKey(t, l)
 	agent.RefuseAfter(1) // the approval is signed; the revocation is refused
+	wantRefusalLogged := captureAgentLog(t)
 	_, err := l.RotateClientKey(ctx, true)
+	wantRefusalLogged()
 	var rerr *RotateRevokeError
 	if !errors.As(err, &rerr) {
 		t.Fatalf("RotateClientKey = %v, want a *RotateRevokeError", err)
@@ -588,4 +767,104 @@ func TestRotateKeepsOldKeyWhenRevocationRefused(t *testing.T) {
 	if !laptopRevocations(t, l).Has(old) {
 		t.Error("the old key is not revoked")
 	}
+}
+
+// laptopSinkRecord is the sink record the laptop holds, or nil.
+func laptopSinkRecord(t *testing.T, l *Laptop) *trust.SinkRecord {
+	t.Helper()
+	ownerPub, err := l.Dir.OwnerPub()
+	must(t, err)
+	rec, err := l.Dir.ReadSinkRecord(ownerPub)
+	must(t, err)
+	return rec
+}
+
+// holdsSinkRecord reports whether every runner saved rec.
+func holdsSinkRecord(t *testing.T, rec *trust.SinkRecord, runners ...*testRunner) {
+	t.Helper()
+	for _, r := range runners {
+		if got := r.store.sinkRecord(); got == nil || rec == nil || !bytes.Equal(got.Marshal(), rec.Marshal()) {
+			t.Errorf("runner %s does not hold the laptop's record", r.name)
+		}
+	}
+}
+
+func TestSetSinkPushes(t *testing.T) {
+	l, agent := newJoinLaptop(t, 20*time.Hour)
+	rn := newRunnerNet(t, l)
+	runners := []*testRunner{rn.add("a"), rn.add("b")}
+	// Every record is signed within one second of the laptop's clock: each
+	// must still replace the one before.
+	stopped := time.Now()
+	l.Now = func() time.Time { return stopped }
+
+	for _, sink := range []key.NodePublic{key.NewNode().Public(), key.NewNode().Public(), {}} {
+		var rep PushReport
+		var err error
+		n := signsDuring(agent, func() { rep, err = l.SetSink(ctx, sink) })
+		must(t, err)
+		if n != 1 {
+			t.Errorf("%d signatures asked for, want 1 (the record)", n)
+		}
+		if !slices.Equal(rep.Reached, []string{"a", "b"}) || len(rep.NotReached) != 0 || len(rep.SinkRecordFailed) != 0 {
+			t.Errorf("report %+v; want both reached", rep)
+		}
+		held := laptopSinkRecord(t, l)
+		if held == nil || held.NodeKey != sink {
+			t.Fatalf("the laptop holds %v, want a record naming %v", held, sink)
+		}
+		holdsSinkRecord(t, held, runners...)
+	}
+}
+
+// A runner holding a record signed after the laptop's clock keeps it: the
+// laptop adopts it and SetSink says so; set again, it signs after it.
+func TestSetSinkBehindARunnersRecord(t *testing.T) {
+	l, _ := newJoinLaptop(t, 20*time.Hour)
+	rn := newRunnerNet(t, l)
+	a := rn.add("a")
+	now := time.Now()
+	l.Now = func() time.Time { return now.Add(time.Hour) }
+	_, err := l.SetSink(ctx, key.NewNode().Public())
+	must(t, err)
+	ahead := laptopSinkRecord(t, l)
+	// Another laptop, or this one with its record lost, with the right clock.
+	must(t, os.Remove(l.Dir.File(laptopdir.SinkRecordFile)))
+	l.Now = func() time.Time { return now }
+
+	sink := key.NewNode().Public()
+	_, err = l.SetSink(ctx, sink)
+	if err == nil || !strings.Contains(err.Error(), "signed later") {
+		t.Fatalf("SetSink = %v, want a failure naming the later record", err)
+	}
+	if got := laptopSinkRecord(t, l); got == nil || !bytes.Equal(got.Marshal(), ahead.Marshal()) {
+		t.Error("the laptop did not adopt the runner's later record")
+	}
+	holdsSinkRecord(t, ahead, a)
+
+	_, err = l.SetSink(ctx, sink)
+	must(t, err)
+	held := laptopSinkRecord(t, l)
+	if held == nil || held.NodeKey != sink || !held.Signed.After(ahead.Signed) {
+		t.Errorf("the laptop holds %v, want a record naming the sink, signed after %v", held, ahead.Signed)
+	}
+	holdsSinkRecord(t, held, a)
+}
+
+// A runner that is reached but cannot take the sink record is reported
+// apart from the runners revocations did not reach.
+func TestSetSinkReportsSinkRecordFailure(t *testing.T) {
+	l, _ := newJoinLaptop(t, 20*time.Hour)
+	rn := newRunnerNet(t, l)
+	a, b := rn.add("a"), rn.add("b")
+	b.store.sinkFails = errors.New("disk full")
+	rep, err := l.SetSink(ctx, key.NewNode().Public())
+	must(t, err)
+	if !slices.Equal(rep.Reached, []string{"a", "b"}) || len(rep.NotReached) != 0 {
+		t.Errorf("Reached = %v, NotReached = %v; want both reached", rep.Reached, rep.NotReached)
+	}
+	if len(rep.SinkRecordFailed) != 1 || rep.SinkRecordFailed["b"] == nil || !strings.Contains(rep.SinkRecordFailed["b"].Error(), "disk full") {
+		t.Errorf("SinkRecordFailed = %v, want b's failure", rep.SinkRecordFailed)
+	}
+	holdsSinkRecord(t, laptopSinkRecord(t, l), a)
 }

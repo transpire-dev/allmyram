@@ -159,3 +159,4 @@ type DiscardStore struct{}
 
 func (DiscardStore) SaveRevocations(*trust.Revocations) error { return nil }
 func (DiscardStore) SaveHostCert(*ssh.Certificate) error      { return nil }
+func (DiscardStore) SaveSinkRecord(trust.SinkRecord) error    { return nil }

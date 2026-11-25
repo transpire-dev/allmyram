@@ -157,18 +157,21 @@ func (b *Backend) ready(ctx context.Context) error {
 // there is nothing to stop; a workspace the run left on the VM's disk goes
 // when the warden next starts. Once the sandbox is gone the run stops being
 // counted; a failed Stop leaves it counted, since its sandbox may still exist.
-func (b *Backend) Stop(ctx context.Context, runID string) error {
+// The usage is the VM warden's for the job's cgroup in the VM, as on Linux;
+// with the VM down it is zero, since nothing is left to read.
+func (b *Backend) Stop(ctx context.Context, runID string) (warden.Usage, error) {
 	// Refused whatever the VM's state, as the warden would refuse it.
 	if !runIDPattern.MatchString(runID) {
-		return fmt.Errorf("limavm: refusing to stop %q: not a run ID", runID)
+		return warden.Usage{}, fmt.Errorf("limavm: refusing to stop %q: not a run ID", runID)
 	}
 	state, err := b.m.State(ctx)
 	if err != nil {
-		return err
+		return warden.Usage{}, err
 	}
+	var use warden.Usage
 	if state == Running {
-		if err := b.h.Stop(ctx, runID); err != nil {
-			return err
+		if use, err = b.h.Stop(ctx, runID); err != nil {
+			return use, err
 		}
 	}
 	b.runsMu.Lock()
@@ -178,7 +181,7 @@ func (b *Backend) Stop(ctx context.Context, runID string) error {
 	if counted {
 		b.armIdleIfUnused()
 	}
-	return nil
+	return use, nil
 }
 
 // Status reports a run's state, with LogPath as the Mac sees it. A VM that
@@ -218,8 +221,8 @@ func (v WardenView) Create(ctx context.Context, r warden.CreateRequest) (warden.
 	return v.h.Create(ctx, r)
 }
 
-// Stop asks the warden to stop a run.
-func (v WardenView) Stop(ctx context.Context, runID string) error {
+// Stop asks the warden to stop a run, and returns the job's final usage.
+func (v WardenView) Stop(ctx context.Context, runID string) (warden.Usage, error) {
 	return v.h.Stop(ctx, runID)
 }
 

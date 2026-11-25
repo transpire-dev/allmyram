@@ -11,8 +11,10 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/crypto/ssh"
+	"tailscale.com/types/key"
 )
 
 func must(t *testing.T, err error) {
@@ -250,5 +252,90 @@ func TestParseRevocationsRejectsBadInput(t *testing.T) {
 	}
 	if _, err := ParseApproval([]byte("junk")); err == nil {
 		t.Error("junk approval parsed")
+	}
+}
+
+func TestSinkRecordRoundTrip(t *testing.T) {
+	owner := p256Signer(t)
+	k := key.NewNode().Public()
+	r, err := SignSinkRecord(owner, time.Unix(1764000000, 0), k)
+	must(t, err)
+	p, err := ParseSinkRecord(r.Marshal())
+	must(t, err)
+	must(t, p.Verify(owner.PublicKey()))
+	if p.NodeKey != k || !p.Signed.Equal(time.Unix(1764000000, 0)) {
+		t.Fatalf("round trip changed the record: %+v", p)
+	}
+}
+
+func TestNoSinkRecordRoundTrip(t *testing.T) {
+	owner := p256Signer(t)
+	r, err := SignSinkRecord(owner, time.Unix(1764000000, 0), key.NodePublic{})
+	must(t, err)
+	p, err := ParseSinkRecord(r.Marshal())
+	must(t, err)
+	must(t, p.Verify(owner.PublicKey()))
+	if !p.NodeKey.IsZero() {
+		t.Fatalf("no-sink record gained a key: %v", p.NodeKey)
+	}
+}
+
+func TestSinkRecordWrongOwner(t *testing.T) {
+	r, err := SignSinkRecord(p256Signer(t), time.Unix(1764000000, 0), key.NewNode().Public())
+	must(t, err)
+	if err := r.Verify(p256Signer(t).PublicKey()); !errors.Is(err, ErrBadSignature) {
+		t.Fatalf("err = %v, want ErrBadSignature", err)
+	}
+}
+
+func TestSinkRecordTamperedTime(t *testing.T) {
+	owner := p256Signer(t)
+	r, err := SignSinkRecord(owner, time.Unix(1764000000, 0), key.NewNode().Public())
+	must(t, err)
+	r.Signed = r.Signed.Add(time.Second)
+	if err := r.Verify(owner.PublicKey()); !errors.Is(err, ErrBadSignature) {
+		t.Fatalf("err = %v, want ErrBadSignature", err)
+	}
+}
+
+func TestSinkRecordTamperedKey(t *testing.T) {
+	owner := p256Signer(t)
+	r, err := SignSinkRecord(owner, time.Unix(1764000000, 0), key.NewNode().Public())
+	must(t, err)
+	r.NodeKey = key.NewNode().Public()
+	if err := r.Verify(owner.PublicKey()); !errors.Is(err, ErrBadSignature) {
+		t.Fatalf("err = %v, want ErrBadSignature", err)
+	}
+	r.NodeKey = key.NodePublic{}
+	if err := r.Verify(owner.PublicKey()); !errors.Is(err, ErrBadSignature) {
+		t.Fatalf("clearing the key: err = %v, want ErrBadSignature", err)
+	}
+}
+
+func TestSinkRecordNewerThan(t *testing.T) {
+	owner := p256Signer(t)
+	older, err := SignSinkRecord(owner, time.Unix(1764000000, 0), key.NewNode().Public())
+	must(t, err)
+	newer, err := SignSinkRecord(owner, time.Unix(1764000001, 0), key.NodePublic{})
+	must(t, err)
+	if !newer.NewerThan(older) || older.NewerThan(newer) || older.NewerThan(older) {
+		t.Fatal("NewerThan must be strict and follow the signing time")
+	}
+}
+
+func TestSinkRecordRejectsBadInput(t *testing.T) {
+	owner := p256Signer(t)
+	r, err := SignSinkRecord(owner, time.Unix(1764000000, 0), key.NewNode().Public())
+	must(t, err)
+	if _, err := ParseSinkRecord(r.Marshal()[:10]); err == nil {
+		t.Error("truncated record parsed")
+	}
+	short := ssh.Marshal(struct {
+		Signed  uint64
+		NodeKey []byte
+		Sig     []byte
+	}{1, make([]byte, 5), ssh.Marshal(*r.Sig)})
+	if _, err := ParseSinkRecord(short); err == nil {
+		t.Error("5-byte node key parsed")
 	}
 }

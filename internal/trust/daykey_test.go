@@ -129,3 +129,24 @@ func must(t *testing.T, err error) {
 var t0 = time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)
 
 func unix(t time.Time) uint64 { return uint64(t.Unix()) }
+
+func TestSinkCertNotARunner(t *testing.T) {
+	owner, _, day, _ := ownerAndDayKey(t)
+	host := trusttest.Ed25519Signer(t).PublicKey()
+	check := func(role trust.Role) trust.HostCheck {
+		return trust.HostCheck{Name: "m", HostKey: host, Role: role}
+	}
+
+	sinkCert, err := day.SignHost(host, "m", trust.RoleSink, t0)
+	must(t, err)
+	must(t, trust.CheckHostCert(owner, sinkCert, t0, check(trust.RoleSink)))
+	if err := trust.CheckHostCert(owner, sinkCert, t0, check(trust.RoleRunner)); err == nil {
+		t.Error("a sink certificate passed as a runner")
+	}
+
+	runnerCert, err := day.SignHost(host, "m", trust.RoleRunner, t0)
+	must(t, err)
+	if err := trust.CheckHostCert(owner, runnerCert, t0, check(trust.RoleSink)); err == nil {
+		t.Error("a runner certificate passed as a sink")
+	}
+}

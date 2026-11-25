@@ -100,9 +100,9 @@ func newHoard(t *testing.T) hoard {
 // is the join install.sh's `allmyram join` runs.
 func joinOverPipe(t *testing.T, h hoard) {
 	t.Helper()
-	setInstallJoin(t, func(ctx context.Context, inv join.Invite, name string, hostKey ssh.Signer, stateDir, trustFile string, _, stderr io.Writer) ([]byte, error) {
-		prevOwner, prevRevs, err := previousTrust(trustFile, stateDir, stderr)
-		if err != nil {
+	setInstallJoin(t, func(ctx context.Context, inv join.Invite, p join.RunnerParams, stateDir, trustFile string, _, stderr io.Writer) ([]byte, error) {
+		var err error
+		if p.Owner, p.Revocations, err = previousTrust(trustFile, stateDir, p.Role, stderr); err != nil {
 			return nil, err
 		}
 		laptop := &laptopSide{inv: h.inv, priv: h.priv, owner: h.owner, revs: trust.NewRevocations(h.owner.PublicKey())}
@@ -114,10 +114,8 @@ func joinOverPipe(t *testing.T, h hoard) {
 			defer laptopConn.Close()
 			laptop.run(t, ctx, laptopConn, runnerNode)
 		}()
-		bundle, err := joinOver(ctx, runnerConn, inv, join.RunnerParams{
-			Name: name, HostKey: hostKey, Address: testAddr(t), NodeKey: runnerNode,
-			Owner: prevOwner, Revocations: prevRevs,
-		}, stateDir, stderr)
+		p.Address, p.NodeKey = testAddr(t), runnerNode
+		bundle, err := joinOver(ctx, runnerConn, inv, p, stateDir, stderr)
 		runnerConn.Close()
 		<-done
 		if err == nil && laptop.err != nil {
@@ -128,7 +126,7 @@ func joinOverPipe(t *testing.T, h hoard) {
 }
 
 // setInstallJoin replaces the install's join with f for the rest of the test.
-func setInstallJoin(t *testing.T, f func(context.Context, join.Invite, string, ssh.Signer, string, string, io.Writer, io.Writer) ([]byte, error)) {
+func setInstallJoin(t *testing.T, f func(context.Context, join.Invite, join.RunnerParams, string, string, io.Writer, io.Writer) ([]byte, error)) {
 	t.Helper()
 	prev := installJoin
 	installJoin = f
@@ -342,7 +340,7 @@ func TestInstallJoinFailures(t *testing.T) {
 	e := newInstallEnv(t)
 	h := newHoard(t)
 
-	setInstallJoin(t, func(context.Context, join.Invite, string, ssh.Signer, string, string, io.Writer, io.Writer) ([]byte, error) {
+	setInstallJoin(t, func(context.Context, join.Invite, join.RunnerParams, string, string, io.Writer, io.Writer) ([]byte, error) {
 		return nil, join.ErrRefused
 	})
 	code, _, errs := e.join(t, h.inv, "--limactl", e.limactl, "--name", "mac")
@@ -355,7 +353,7 @@ func TestInstallJoinFailures(t *testing.T) {
 
 	installJoined(t, e, h)
 	trustJSON, config := readFile(t, e.path("trust.json")), readFile(t, e.path("runner.json"))
-	setInstallJoin(t, func(context.Context, join.Invite, string, ssh.Signer, string, string, io.Writer, io.Writer) ([]byte, error) {
+	setInstallJoin(t, func(context.Context, join.Invite, join.RunnerParams, string, string, io.Writer, io.Writer) ([]byte, error) {
 		return nil, join.ErrRefused
 	})
 	code, _, errs = e.join(t, h.inv)
@@ -367,8 +365,8 @@ func TestInstallJoinFailures(t *testing.T) {
 	}
 
 	other := newHoard(t)
-	setInstallJoin(t, func(_ context.Context, _ join.Invite, name string, hostKey ssh.Signer, _, _ string, _, _ io.Writer) ([]byte, error) {
-		return join.SignBundle(other.priv, join.TrustBundle{Name: name, HostKey: authorizedLine(hostKey.PublicKey()), Trust: runner.TrustFile{
+	setInstallJoin(t, func(_ context.Context, _ join.Invite, p join.RunnerParams, _, _ string, _, _ io.Writer) ([]byte, error) {
+		return join.SignBundle(other.priv, join.TrustBundle{Role: trust.RoleRunner, Name: p.Name, HostKey: authorizedLine(p.HostKey.PublicKey()), Trust: runner.TrustFile{
 			OwnerPublicKey:         authorizedLine(other.owner.PublicKey()),
 			Allowed:                []string{nodeKeyText(t)},
 			EgressCheckTailnetPeer: "100.64.1.2",

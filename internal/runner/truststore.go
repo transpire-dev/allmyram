@@ -3,6 +3,7 @@ package runner
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/netip"
 	"os"
 	"regexp"
@@ -25,12 +26,36 @@ type TrustFile struct {
 	// clients that may connect.
 	Allowed []string `json:"allowed"`
 	// EgressCheckTailnetPeer is a tailnet address the egress self-check
-	// proves a job cannot reach.
-	EgressCheckTailnetPeer string `json:"egress_check_tailnet_peer"`
+	// proves a job cannot reach. A sink, which runs no jobs, has none.
+	EgressCheckTailnetPeer string `json:"egress_check_tailnet_peer,omitempty"`
 }
 
-// Validate checks every field, so a bad trust file stops the runner at start.
+// Validate checks every field of a runner's trust file, so a bad one stops
+// the runner at start.
 func (t TrustFile) Validate() error {
+	if err := t.validateMember(); err != nil {
+		return err
+	}
+	if _, err := netip.ParseAddr(t.EgressCheckTailnetPeer); err != nil {
+		return fmt.Errorf("egress_check_tailnet_peer: %w", err)
+	}
+	return nil
+}
+
+// ValidateSink checks every field of a sink's trust file. A sink runs no
+// jobs, so it has no egress self-check and no tailnet peer for one.
+func (t TrustFile) ValidateSink() error {
+	if err := t.validateMember(); err != nil {
+		return err
+	}
+	if t.EgressCheckTailnetPeer != "" {
+		return errors.New("egress_check_tailnet_peer must be empty for a sink, which runs no jobs")
+	}
+	return nil
+}
+
+// validateMember checks the fields every member's trust file has.
+func (t TrustFile) validateMember() error {
 	if _, err := t.owner(); err != nil {
 		return err
 	}
@@ -41,9 +66,6 @@ func (t TrustFile) Validate() error {
 		if !nodeKeyPattern.MatchString(k) {
 			return fmt.Errorf("allowed: %q is not a node key (nodekey: and 64 hex digits)", k)
 		}
-	}
-	if _, err := netip.ParseAddr(t.EgressCheckTailnetPeer); err != nil {
-		return fmt.Errorf("egress_check_tailnet_peer: %w", err)
 	}
 	return nil
 }
@@ -69,6 +91,9 @@ func (c Config) HostCertFile() string { return c.StateDir + "/host-cert.pub" }
 // RevocationsFile is the owner-signed revocation set the runner holds.
 func (c Config) RevocationsFile() string { return c.StateDir + "/revocations" }
 
+// SinkRecordFile is the owner-signed sink record the runner holds.
+func (c Config) SinkRecordFile() string { return c.StateDir + "/sink-record" }
+
 // FileStore keeps what the owner signed and the runner received in the state
 // directory. Each write is atomic and the files are 0600.
 type FileStore struct{ Config Config }
@@ -81,6 +106,38 @@ func (s FileStore) SaveRevocations(r *trust.Revocations) error {
 
 func (s FileStore) SaveHostCert(cert *ssh.Certificate) error {
 	return renameio.WriteFile(s.Config.HostCertFile(), ssh.MarshalAuthorizedKey(cert), 0o600)
+}
+
+func (s FileStore) SaveSinkRecord(r trust.SinkRecord) error {
+	return renameio.WriteFile(s.Config.SinkRecordFile(), r.Marshal(), 0o600)
+}
+
+// LoadSinkRecord reads the sink record from the state directory and verifies
+// it under cfg.Owner. It returns nil when the runner holds none, and also,
+// with a warning to log, for a record it can't read, parse or verify: a
+// runner never refuses to start over telemetry, and the laptop sends a good
+// record the next time it connects.
+func LoadSinkRecord(cfg Config, log *slog.Logger) *trust.SinkRecord {
+	path := cfg.SinkRecordFile()
+	setAside := func(err error) *trust.SinkRecord {
+		log.Warn("telemetry: set aside the sink record; running without a sink until the laptop sends one", "file", path, "err", err)
+		return nil
+	}
+	b, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return setAside(err)
+	}
+	rec, err := trust.ParseSinkRecord(b)
+	if err != nil {
+		return setAside(err)
+	}
+	if err := rec.Verify(cfg.Owner); err != nil {
+		return setAside(err)
+	}
+	return &rec
 }
 
 // LoadTrustState reads the host certificate and the revocation set from the

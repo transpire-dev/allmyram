@@ -76,17 +76,17 @@ var dialRunner = func(ctx context.Context, addr, tailcatKey string, tailcatLog i
 
 // Options are the choices a caller makes for a Client.
 type Options struct {
-	// SignHost certifies a runner's host key under its name for
-	// HostLifetime. When set, a connection that finds under HostRenewBefore
+	// SignHost certifies a member's host key under its name, in its role
+	// (a runner's or a sink's), for HostLifetime. When set, a connection that finds under HostRenewBefore
 	// left on the runner's host certificate sends it a new one.
-	SignHost func(hostKey ssh.PublicKey, name string) (*ssh.Certificate, error)
+	SignHost func(hostKey ssh.PublicKey, name string, role trust.Role) (*ssh.Certificate, error)
 	// RelaxHostExpiry accepts an expired host certificate (and one from an
 	// expired day key), every other check still applying, so a runner can be
 	// reached to renew it. Only `allmyram renew` sets it.
 	RelaxHostExpiry bool
 	// Warn receives one line for each thing that went wrong without failing
-	// the call: a revocation sync, a host certificate renewal, the expiry
-	// cache. nil discards them.
+	// the call: a revocation sync, a sink record swap, a host certificate
+	// renewal, the expiry cache. nil discards them.
 	Warn io.Writer
 	// Dial opens the raw stream to a runner's SSH port. nil means tailcat
 	// (transport.Dial); tests reach in-process runners through it.
@@ -106,9 +106,12 @@ type Options struct {
 	LaptopOffset func() skew.Offset
 }
 
-// Client talks to one runner.
+// Client talks to one runner, or to a sink.
 type Client struct {
-	name       string
+	name string
+	// role is the member's role: a runner's, or a sink's when client.json
+	// lists name under sinks. Its host certificate must state it.
+	role       trust.Role
 	runner     laptopdir.RunnerEntry
 	dir        laptopdir.Dir
 	configPath string
@@ -134,7 +137,7 @@ type Client struct {
 	clientKey ssh.PublicKey
 	cert      *ssh.Certificate
 	auth      ssh.Signer
-	signHost  func(hostKey ssh.PublicKey, name string) (*ssh.Certificate, error)
+	signHost  func(hostKey ssh.PublicKey, name string, role trust.Role) (*ssh.Certificate, error)
 	relax     bool
 	warn      io.Writer
 	dial      func(ctx context.Context, addr, tailcatKey string, logOut io.Writer) (net.Conn, error)
@@ -159,10 +162,10 @@ type Client struct {
 	cancelTimeout time.Duration
 }
 
-// Load reads the client config at path and prepares a client for the runner
-// it calls name. It checks the client certificate against owner.pub and the
-// laptop's revocations, so a credential the runner would refuse fails here,
-// before dialling.
+// Load reads the client config at path and prepares a client for the runner,
+// or the sink, it calls name. It checks the client certificate against
+// owner.pub and the laptop's revocations, so a credential the member would
+// refuse fails here, before dialling.
 func Load(path, name string, opts Options) (*Client, error) {
 	dir, err := laptopdir.Open(path)
 	if err != nil {
@@ -172,16 +175,24 @@ func Load(path, name string, opts Options) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	entry, ok := cfg.Runners[name]
-	if !ok || name == "" {
-		return nil, fmt.Errorf("%s names no runner %q", path, name)
+	entry, isRunner := cfg.Runners[name]
+	sink, isSink := cfg.Sinks[name]
+	role := trust.RoleRunner
+	switch {
+	case name == "" || !isRunner && !isSink:
+		return nil, fmt.Errorf("%s names no runner or sink %q", path, name)
+	case isRunner && isSink:
+		return nil, fmt.Errorf("%s names %q both a runner and a sink; remove one", path, name)
+	case isSink:
+		role = trust.RoleSink
+		entry = laptopdir.RunnerEntry{Address: sink.Address, HostKey: sink.HostKey}
 	}
 	if entry.Address == "" {
-		return nil, fmt.Errorf("%s: runner %q has no address", path, name)
+		return nil, fmt.Errorf("%s: %s %q has no address", path, role, name)
 	}
 	hostKey, err := parseHostKey(entry.HostKey)
 	if err != nil {
-		return nil, fmt.Errorf("%s: runner %q: host_key: %w", path, name, err)
+		return nil, fmt.Errorf("%s: %s %q: host_key: %w", path, role, name, err)
 	}
 	owner, err := dir.OwnerPub()
 	if err != nil {
@@ -217,7 +228,7 @@ func Load(path, name string, opts Options) (*Client, error) {
 		dial = dialRunner
 	}
 	return &Client{
-		name: name, runner: entry, dir: dir, configPath: path,
+		name: name, role: role, runner: entry, dir: dir, configPath: path,
 		owner: owner, hostKey: hostKey,
 		clientKey: auth.PublicKey().(*ssh.Certificate).Key, cert: auth.PublicKey().(*ssh.Certificate), auth: auth,
 		tailcatKey: tailcatKey, keyPath: keyPath, certPath: certPath, refresh: opts.Refresh, now: now, laptopOffset: laptopOffset,
@@ -229,7 +240,7 @@ func Load(path, name string, opts Options) (*Client, error) {
 }
 
 // defaultCancelTimeout bounds the wait for a runner to confirm a cancel. The
-// runner itself answers within its stop wait (65s), so this leaves room for
+// runner itself answers within its stop wait (70s), so this leaves room for
 // connecting.
 const defaultCancelTimeout = 90 * time.Second
 
@@ -240,6 +251,10 @@ const finalOutputTimeout = 30 * time.Second
 // AbortWaitOn makes Run and Attach stop waiting for a cancel to be
 // confirmed once abort is done (a second Ctrl-C; see NotifyInterrupts).
 func (c *Client) AbortWaitOn(abort context.Context) { c.abort = abort }
+
+// member names the member for messages, by its kind and name: runner
+// "smaug", or sink "collector".
+func (c *Client) member() string { return fmt.Sprintf("%s %q", c.role, c.name) }
 
 // Interrupts turns SIGINT and SIGTERM into the two steps of stopping `run`
 // or `attach`. The first ends Cancel: pass it as Run's or Attach's context,
@@ -515,13 +530,14 @@ func (c *Client) connect(ctx context.Context, onReply func()) (*ssh.Client, erro
 	if err != nil {
 		return nil, err
 	}
-	syncErr, renewErr := c.exchangeTrust(ctx, client, hostCert, false)
+	syncErr, sinkErr, renewErr := c.exchangeTrust(ctx, client, hostCert, false)
 	if err := ctx.Err(); err != nil {
 		// The exchange was cut short by the caller, not by the runner.
 		client.Close()
 		return nil, err
 	}
 	c.warnIf(syncErr)
+	c.warnIf(sinkErr)
 	c.warnIf(renewErr)
 	return client, nil
 }
@@ -545,7 +561,7 @@ func (c *Client) handshake(ctx context.Context, onReply func()) (*ssh.Client, *s
 		return nil, nil, permanent(missingTailcatKey(c.tailcatKey, c.configPath))
 	}
 	if err != nil {
-		return nil, nil, fmt.Errorf("could not reach runner %q: %w", c.name, err)
+		return nil, nil, fmt.Errorf("could not reach %s: %w", c.member(), err)
 	}
 	var hostErr error
 	var presented *ssh.Certificate
@@ -564,7 +580,7 @@ func (c *Client) handshake(ctx context.Context, onReply func()) (*ssh.Client, *s
 				return hostErr
 			}
 			presented = cert
-			hostErr = trust.CheckHostCert(c.owner, cert, c.now(), trust.HostCheck{Name: c.name, HostKey: c.hostKey, Role: trust.RoleRunner, IgnoreExpiry: c.relax})
+			hostErr = trust.CheckHostCert(c.owner, cert, c.now(), trust.HostCheck{Name: c.name, HostKey: c.hostKey, Role: c.role, IgnoreExpiry: c.relax})
 			return hostErr
 		},
 		BannerCallback: func(msg string) error {
@@ -591,7 +607,7 @@ func (c *Client) handshake(ctx context.Context, onReply func()) (*ssh.Client, *s
 			return nil, nil, ctx.Err()
 		}
 		if networkError(err) {
-			return nil, nil, fmt.Errorf("lost the connection to runner %q during the handshake: %w", c.name, err)
+			return nil, nil, fmt.Errorf("lost the connection to %s during the handshake: %w", c.member(), err)
 		}
 		// Blame the clocks only when, by the runner's clock, the certificate
 		// presented or its day key is outside its validity: a runner whose
@@ -599,8 +615,8 @@ func (c *Client) handshake(ctx context.Context, onReply func()) (*ssh.Client, *s
 		// revoked key.
 		if heardTime && skew.Beyond(gap, trust.Skew) && outsideValidityAt(auth.PublicKey().(*ssh.Certificate), c.now().Add(gap)) {
 			what, fixOn := c.explainGap(gap, runnerOff)
-			return nil, nil, permanent(fmt.Errorf("runner %q refused the client certificate, and %s, more than the %v certificates allow; set the clock right on %s: %w",
-				c.name, what, trust.Skew, fixOn, err))
+			return nil, nil, permanent(fmt.Errorf("%s refused the client certificate, and %s, more than the %v certificates allow; set the clock right on %s: %w",
+				c.member(), what, trust.Skew, fixOn, err))
 		}
 		if heardTime {
 			c.warnSkew(gap, runnerOff)
@@ -609,9 +625,9 @@ func (c *Client) handshake(ctx context.Context, onReply func()) (*ssh.Client, *s
 			// The runner's clock may be ahead of the laptop's and already
 			// past the certificate's end; it is renewed on a later attempt,
 			// once it has expired here too.
-			return nil, nil, fmt.Errorf("runner %q refused the client certificate, which expires at %s: %w", c.name, expires.Format(time.DateTime), err)
+			return nil, nil, fmt.Errorf("%s refused the client certificate, which expires at %s: %w", c.member(), expires.Format(time.DateTime), err)
 		}
-		return nil, nil, permanent(fmt.Errorf("runner %q refused the connection: %w; run `allmyram info` to check the client certificate, and if its key is revoked, `allmyram rotate-client-key` to replace it", c.name, err))
+		return nil, nil, permanent(fmt.Errorf("%s refused the connection: %w; run `allmyram info` to check the client certificate, and if its key is revoked, `allmyram rotate-client-key` to replace it", c.member(), err))
 	}
 	conn.SetDeadline(time.Time{})
 	if heardTime {
@@ -641,7 +657,7 @@ func outsideValidityAt(cert *ssh.Certificate, at time.Time) bool {
 // the runner's offset and the laptop's own (measured now, if need be), which
 // machine's clock to set right.
 func (c *Client) explainGap(gap time.Duration, runnerOff skew.Offset) (what, fixOn string) {
-	return skew.Explain(fmt.Sprintf("runner %q", c.name), gap, runnerOff, c.laptopOffset())
+	return skew.Explain(c.member(), gap, runnerOff, c.laptopOffset())
 }
 
 // warnSkew warns, once for this client, when the runner's clock is more than
@@ -657,7 +673,7 @@ func (c *Client) warnSkew(gap time.Duration, runnerOff skew.Offset) {
 
 // hostCheckError explains a runner failing its host check.
 func (c *Client) hostCheckError(err error, presented *ssh.Certificate) error {
-	err = fmt.Errorf("runner %q failed its host check (its certificate must chain to owner.pub, name %q and certify the host key pinned in client.json): %w", c.name, c.name, err)
+	err = fmt.Errorf("%s failed its host check (its certificate must chain to owner.pub, name %q and certify the host key pinned in client.json): %w", c.member(), c.name, err)
 	if presented != nil && !c.relax && !c.now().Before(time.Unix(int64(presented.ValidBefore), 0)) {
 		err = fmt.Errorf("%w; renew it with `allmyram renew %s`", err, c.name)
 	}
@@ -717,13 +733,13 @@ func (c *Client) call(ctx context.Context, command string, stdin io.Reader) ([]b
 	defer stop()
 	sess, err := client.NewSession()
 	if err != nil {
-		return nil, fmt.Errorf("lost the connection to runner %q: %w", c.name, err)
+		return nil, fmt.Errorf("lost the connection to %s: %w", c.member(), err)
 	}
 	defer sess.Close()
 	var stdout, stderr bytes.Buffer
 	sess.Stdin, sess.Stdout, sess.Stderr = stdin, &stdout, &limitedBuffer{buf: &stderr, max: 64 << 10}
 	if err := sess.Run(command); err != nil {
-		return nil, sessionError(c.name, err, stderr.String())
+		return nil, sessionError(c.member(), err, stderr.String())
 	}
 	return stdout.Bytes(), nil
 }
@@ -731,23 +747,26 @@ func (c *Client) call(ctx context.Context, command string, stdin io.Reader) ([]b
 // refusalError is the runner ending a command with a non-zero exit. It
 // usually means no, but a runner shutting down also ends commands that way,
 // so retry treats a refusal as final only when a fresh connection repeats it.
-type refusalError struct{ err error }
+type refusalError struct {
+	err    error
+	status int // the command's exit status
+}
 
 func (e refusalError) Error() string { return e.err.Error() }
 func (e refusalError) Unwrap() error { return e.err }
 
-// sessionError turns a failed command into a refusal when the runner
+// sessionError turns a failed command on member into a refusal when it
 // answered, and into a retryable error when the connection broke.
-func sessionError(runnerName string, err error, stderr string) error {
+func sessionError(member string, err error, stderr string) error {
 	var exit *ssh.ExitError
 	if errors.As(err, &exit) {
 		msg := strings.TrimSpace(stderr)
 		if msg == "" {
 			msg = fmt.Sprintf("exit status %d", exit.ExitStatus())
 		}
-		return refusalError{fmt.Errorf("runner %q: %s", runnerName, msg)}
+		return refusalError{fmt.Errorf("%s: %s", member, msg), exit.ExitStatus()}
 	}
-	return fmt.Errorf("lost the connection to runner %q: %w", runnerName, err)
+	return fmt.Errorf("lost the connection to %s: %w", member, err)
 }
 
 // limitedBuffer keeps the first max bytes written to it and drops the rest.
@@ -1200,7 +1219,7 @@ func (f *follower) attachOnce(ctx context.Context) (finalLine, error) {
 				if werr == nil {
 					return finalLine{}, permanent(fmt.Errorf("runner %q ended attach without the run's final status", f.c.name))
 				}
-				return finalLine{}, sessionError(f.c.name, werr, stderr.String())
+				return finalLine{}, sessionError(f.c.member(), werr, stderr.String())
 			}
 			return finalLine{}, permanent(fmt.Errorf("runner %q sent unreadable output: %w", f.c.name, err))
 		}

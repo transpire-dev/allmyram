@@ -28,6 +28,7 @@ import (
 
 	"allmyram/internal/join"
 	"allmyram/internal/runner"
+	"allmyram/internal/trust"
 )
 
 // launchAgentLabel is the runner's LaunchAgent: its launchd label and the
@@ -443,11 +444,13 @@ func joinInstall(l installLayout, p installPlan, inv join.Invite, stdout, stderr
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	fmt.Fprintln(stdout, "== join")
-	bundle, err := installJoin(ctx, inv, p.name, hostKey, l.state, l.trust(), nil, stderr)
+	bundle, err := installJoin(ctx, inv, join.RunnerParams{
+		Role: trust.RoleRunner, Name: p.name, HostKey: hostKey,
+	}, l.state, l.trust(), nil, stderr)
 	if err != nil {
 		return err
 	}
-	tf, err := join.VerifyBundle(inv, bundle, p.name, hostKey.PublicKey())
+	tf, err := join.VerifyBundle(inv, bundle, p.name, hostKey.PublicKey(), trust.RoleRunner)
 	if err != nil {
 		return fmt.Errorf("the trust bundle was refused (trust.json is unchanged): %w", err)
 	}

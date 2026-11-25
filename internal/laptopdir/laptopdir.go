@@ -31,6 +31,9 @@ const (
 	RevocationsFile = "revocations"
 	HostExpiryFile  = "host-expiry.json"
 	TailcatKeyFile  = "tailcat.json"
+	// SinkRecordFile is the newest owner-signed sink record the laptop has
+	// signed or seen.
+	SinkRecordFile = "sink-record"
 	// ClockOffsetFile caches the laptop's last NTP measurement of its own
 	// clock (see skew.LaptopOffset).
 	ClockOffsetFile = "clock-offset.json"
@@ -39,14 +42,17 @@ const (
 	RevocationsLock = "revocations.lock"
 	ConfigLock      = "client.json.lock"
 	HostExpiryLock  = "host-expiry.json.lock"
+	SinkRecordLock  = "sink-record.lock"
 )
 
 // A process that holds more than one of the locks at once takes them in this
 // order, so two processes never each hold one the other waits for:
-// RevocationsLock, then DayKeyLock, then ConfigLock. A join holds the
-// revocations lock while it renews the day key and names the runner in
-// client.json; init holds the first two while it sets the laptop up and
-// writes client.json. HostExpiryLock is never held with another.
+// RevocationsLock, then DayKeyLock, then ConfigLock, then SinkRecordLock. A
+// join holds the revocations lock while it renews the day key and names the
+// runner in client.json; init holds the first two while it sets the laptop
+// up, removes the sink record and writes client.json. Nothing holds
+// SinkRecordLock while taking another lock. HostExpiryLock is never held
+// with another.
 
 // RunnerEntry is one runner in client.json.
 type RunnerEntry struct {
@@ -58,9 +64,25 @@ type RunnerEntry struct {
 	HostKey string `json:"host_key"`
 }
 
-// Config is client.json. Paths left empty default to files beside it.
+// SinkEntry is one sink in client.json.
+type SinkEntry struct {
+	// Address (address) is the sink's tailcat address. It is a secret.
+	// The sink's host certificate must name the sink as it is named here.
+	Address string `json:"address"`
+	// HostKey (host_key) is the sink's host key as an authorized-key line.
+	// Its host certificate must certify this key.
+	HostKey string `json:"host_key"`
+	// ClientNodeKey (client_node_key) is the sink's lasting tailcat client
+	// key ("nodekey:..."), which it dials runners with.
+	ClientNodeKey string `json:"client_node_key"`
+}
+
+// Config is client.json. Paths left empty default to files beside it. A
+// name is a runner's or a sink's, never both; AddRunner and AddSink keep it
+// so.
 type Config struct {
 	Runners          map[string]RunnerEntry `json:"runners"`
+	Sinks            map[string]SinkEntry   `json:"sinks,omitempty"`
 	OwnerPublicKey   string                 `json:"owner_public_key,omitempty"`   // default owner.pub
 	OwnerAgentSocket string                 `json:"owner_agent_socket,omitempty"` // default $SSH_AUTH_SOCK
 	ClientKey        string                 `json:"client_key,omitempty"`         // default client
@@ -70,6 +92,32 @@ type Config struct {
 	// clock when it disagrees with a runner's: "" for skew.DefaultNTPServer
 	// (pool.ntp.org, from the NTP Pool project), "off" to never ask.
 	NTPServer string `json:"ntp_server,omitempty"`
+}
+
+// AddRunner records runner name, replacing a runner of that name. It refuses
+// a name a sink has.
+func (c *Config) AddRunner(name string, e RunnerEntry) error {
+	if _, ok := c.Sinks[name]; ok {
+		return fmt.Errorf("%q is a sink; a runner needs another name", name)
+	}
+	if c.Runners == nil {
+		c.Runners = map[string]RunnerEntry{}
+	}
+	c.Runners[name] = e
+	return nil
+}
+
+// AddSink records sink name, replacing a sink of that name. It refuses a
+// name a runner has.
+func (c *Config) AddSink(name string, e SinkEntry) error {
+	if _, ok := c.Runners[name]; ok {
+		return fmt.Errorf("%q is a runner; a sink needs another name", name)
+	}
+	if c.Sinks == nil {
+		c.Sinks = map[string]SinkEntry{}
+	}
+	c.Sinks[name] = e
+	return nil
 }
 
 // DefaultConfigPath is ~/.config/allmyram/client.json.
@@ -318,6 +366,62 @@ func (h *RevocationsHandle) Write(revs *trust.Revocations) error {
 
 // Unlock releases the lock.
 func (h *RevocationsHandle) Unlock() { h.unlock() }
+
+// ReadSinkRecord reads the saved sink record and verifies it under owner. A
+// missing file means the laptop holds none: nil, nil.
+func (d Dir) ReadSinkRecord(owner ssh.PublicKey) (*trust.SinkRecord, error) {
+	path := d.File(SinkRecordFile)
+	b, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	rec, err := trust.ParseSinkRecord(b)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	if err := rec.Verify(owner); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return &rec, nil
+}
+
+// UpdateSinkRecord rereads the sink record under its lock and passes it to
+// f: nil when there is none, and also when the file cannot be read or does
+// not verify under owner, so that a damaged file is replaced rather than
+// kept. The record f returns, unless nil, is saved 0600.
+func (d Dir) UpdateSinkRecord(owner ssh.PublicKey, f func(held *trust.SinkRecord) (*trust.SinkRecord, error)) error {
+	unlock, err := filelock.Lock(d.File(SinkRecordLock))
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	held, err := d.ReadSinkRecord(owner)
+	if err != nil {
+		held = nil
+	}
+	rec, err := f(held)
+	if err != nil || rec == nil {
+		return err
+	}
+	return WriteSecret(d.File(SinkRecordFile), rec.Marshal())
+}
+
+// RemoveSinkRecord deletes the saved sink record, under its lock. A missing
+// file is no error.
+func (d Dir) RemoveSinkRecord() error {
+	unlock, err := filelock.Lock(d.File(SinkRecordLock))
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if err := os.Remove(d.File(SinkRecordFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
+}
 
 // AgentSocket is the ssh-agent socket that holds the owner key:
 // owner_agent_socket in client.json, else $SSH_AUTH_SOCK.

@@ -71,16 +71,25 @@ func serveRunner(ctx context.Context, configPath string, proxyLog io.Writer) err
 	if err != nil {
 		return fmt.Errorf("proxy_listen: %w", err)
 	}
+	sinkRecord := runner.LoadSinkRecord(cfg, slog.Default())
 
 	backend := warden.Client{Socket: cfg.WardenSocket}
 	r := runner.New(cfg, backend)
 	defer r.Close()
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	tel := startTelemetry(ctx, cfg, r, sinkRecord, buildVersion())
+	defer func() { cancel(); tel.Wait() }()
+	// The runner's own lines also go to the sink. The default logger is
+	// left alone: install.sh reads the egress self-check verdict from the
+	// journal in its format, and the log package's output (tailcat's) is
+	// not the runner's.
+	r.SetLog(slog.New(tel.Handler(slog.Default().Handler())))
 	if err := r.Reconcile(ctx); err != nil {
 		return fmt.Errorf("reconcile runs left from before the restart: %w", err)
 	}
 
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
 	proxy := &egress.Proxy{
 		Listen:   proxyAddr,
 		Resolver: net.DefaultResolver,
@@ -115,7 +124,7 @@ func serveRunner(ctx context.Context, configPath string, proxyLog io.Writer) err
 		}, egressCheckInterval, egressRetryInterval)
 	}()
 
-	if err := listenForClients(ctx, cfg, r, id); err != nil {
+	if err := listenForClients(ctx, cfg, r, id, tel, sinkRecord); err != nil {
 		return err
 	}
 	select {
@@ -156,13 +165,16 @@ func loadRunnerIdentity(cfg runner.Config) (runnerIdentity, error) {
 	return id, nil
 }
 
-// listenForClients serves r's commands to the allowed clients over tailcat
-// until ctx is done. It also starts the runner's check of its own clock.
-func listenForClients(ctx context.Context, cfg runner.Config, r *runner.Runner, id runnerIdentity) error {
+// listenForClients serves r's commands to the allowed clients over tailcat,
+// and the runner's telemetry tel to its sink, until ctx is done. sinkRecord
+// is the sink record the runner holds, or nil. It also starts the runner's
+// check of its own clock.
+func listenForClients(ctx context.Context, cfg runner.Config, r *runner.Runner, id runnerIdentity, tel *runnerTelemetry, sinkRecord *trust.SinkRecord) error {
 	clock := newRunnerClock(cfg)
 	go clock.Run(ctx)
 
 	srv, err := sshsrv.NewServer(sshsrv.Config{
+		Role:        trust.RoleRunner,
 		Name:        cfg.Name,
 		Owner:       cfg.Owner,
 		HostKey:     id.hostKey,
@@ -175,12 +187,21 @@ func listenForClients(ctx context.Context, cfg runner.Config, r *runner.Runner, 
 		// off, and a refusal that looks like clock trouble has it checked.
 		ClockOffset:     clock.Offset,
 		OnSkewedRefusal: clock.Disagreed,
+		SinkRecord:      sinkRecord,
+		OnSinkRecord:    tel.Apply,
 	})
 	if err != nil {
 		return err
 	}
-	_, err = transport.Listen(ctx, cfg.TailcatKeyFile(), id.allowed, func(c net.Conn) { srv.ServeConn(ctx, c) })
-	return err
+	ln, err := transport.Listen(ctx, cfg.TailcatKeyFile(), id.allowed, map[uint16]func(net.Conn){
+		transport.SSHPort:       func(c net.Conn) { srv.ServeConn(ctx, c) },
+		transport.TelemetryPort: tel.Accept,
+	})
+	if err != nil {
+		return err
+	}
+	tel.SetListener(ln)
+	return nil
 }
 
 // newRunnerClock makes the runner's check of its own clock from runner.json's
@@ -374,8 +395,20 @@ func serveLimaRunner(ctx context.Context, configPath string, cfg runner.Config, 
 			slog.Error("stop the VM", "err", err)
 		}
 	}()
+	sinkRecord := runner.LoadSinkRecord(cfg, slog.Default())
 	r = runner.New(cfg, backend)
 	defer r.Close()
+	// Telemetry as on Linux; it sets r's hooks, so it starts before
+	// Reconcile. Host readings are Linux-only (hostmetrics), so a Mac's
+	// heartbeats carry none.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	tel := startTelemetry(ctx, cfg, r, sinkRecord, buildVersion())
+	defer func() { cancel(); tel.Wait() }()
+	// The runner's own lines also go to the sink. The default logger is
+	// left alone: `allmyram install` reads the start-up verdict from the log
+	// in its format.
+	r.SetLog(slog.New(tel.Handler(slog.Default().Handler())))
 	if err := r.Reconcile(ctx); err != nil {
 		return fmt.Errorf("reconcile runs left from before the restart: %w", err)
 	}
@@ -393,7 +426,7 @@ func serveLimaRunner(ctx context.Context, configPath string, cfg runner.Config, 
 	waitWarm := warmInBackground(warmCtx, backend, slog.Default())
 	defer func() { cancelWarm(); waitWarm() }()
 
-	if err := listenForClients(ctx, cfg, r, id); err != nil {
+	if err := listenForClients(ctx, cfg, r, id, tel, sinkRecord); err != nil {
 		return err
 	}
 	<-ctx.Done()

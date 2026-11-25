@@ -179,7 +179,7 @@ func (s *wardenServer) serve(conn net.Conn) {
 		resp = warden.CreateResponse{PodIP: "10.78.0.2"}
 	case req.Stop != nil:
 		s.ev.add(fmt.Sprintf("warden.Stop %s (VM %s)", req.Stop.RunID, s.m.state()))
-		resp = warden.StopResponse{}
+		resp = warden.StopResponse{Usage: testStopUsage}
 	case req.Status != nil:
 		s.ev.add(fmt.Sprintf("warden.Status %s (VM %s)", req.Status.RunID, s.m.state()))
 		s.mu.Lock()
@@ -192,6 +192,9 @@ func (s *wardenServer) serve(conn net.Conn) {
 	}
 	_ = json.NewEncoder(conn).Encode(resp)
 }
+
+// testStopUsage is the final usage the fake warden reports on every Stop.
+var testStopUsage = warden.Usage{MemoryPeak: 3 << 20, MemoryCurrent: 1 << 20, CPUUsec: 4200}
 
 const (
 	testShareVM  = "/var/lib/allmyram/share"
@@ -294,7 +297,7 @@ func (f *fixture) create(t *testing.T, runID string) {
 
 func (f *fixture) stop(t *testing.T, runID string) {
 	t.Helper()
-	if err := f.b.Stop(context.Background(), runID); err != nil {
+	if _, err := f.b.Stop(context.Background(), runID); err != nil {
 		t.Fatalf("Stop %s: %v", runID, err)
 	}
 }
@@ -455,10 +458,20 @@ func TestCreateDuringIdleStop(t *testing.T) {
 func TestStopWhenVMStopped(t *testing.T) {
 	for _, st := range []State{Stopped, Absent, Broken} {
 		f := newFixture(t, st, time.Hour)
-		if err := f.b.Stop(context.Background(), run1); err != nil {
-			t.Errorf("Stop with the VM %s: %v", st, err)
+		if use, err := f.b.Stop(context.Background(), run1); err != nil || use != (warden.Usage{}) {
+			t.Errorf("Stop with the VM %s: usage %+v, %v; want none, since nothing is left to read", st, use, err)
 		}
 		assertEvents(t, f.ev.take())
+	}
+}
+
+// Stop of a run in a running VM hands back the VM warden's final usage for
+// the job's cgroup, as the warden does on Linux.
+func TestStopPassesTheWardensUsage(t *testing.T) {
+	f := newFixture(t, Running, time.Hour)
+	f.create(t, run1)
+	if use, err := f.b.Stop(context.Background(), run1); err != nil || use != testStopUsage {
+		t.Errorf("Stop = %+v, %v; want the warden's usage %+v", use, err, testStopUsage)
 	}
 }
 
@@ -467,7 +480,7 @@ func TestStopWhenVMStopped(t *testing.T) {
 func TestStopRefusesBadRunID(t *testing.T) {
 	f := newFixture(t, Stopped, time.Hour)
 	for _, id := range []string{"", "..", "../workspaces/keep", "keep", "r-000000000000000", "r-000000000000000G", run1 + "/x"} {
-		if err := f.b.Stop(context.Background(), id); err == nil {
+		if _, err := f.b.Stop(context.Background(), id); err == nil {
 			t.Errorf("Stop(%q) = nil, want a refusal", id)
 		}
 	}
@@ -626,8 +639,8 @@ func TestWardenViewOnlyCallsWarden(t *testing.T) {
 	if st, err := v.Status(ctx, run1); err != nil || st.State != warden.StateUnknown {
 		t.Fatalf("Status = %+v, %v", st, err)
 	}
-	if err := v.Stop(ctx, run1); err != nil {
-		t.Fatalf("Stop: %v", err)
+	if use, err := v.Stop(ctx, run1); err != nil || use != testStopUsage {
+		t.Fatalf("Stop = %+v, %v; want the warden's usage %+v", use, err, testStopUsage)
 	}
 	time.Sleep(50 * time.Millisecond)
 	assertEvents(t, f.ev.take(), "warden.Create "+run1+" (VM running)",
