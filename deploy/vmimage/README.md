@@ -54,8 +54,10 @@ CNI conflist, gVisor): the runner pins the `.raw.zst` by name and sha512.
   the last with the boot-only rule that drops the egress network's cached
   CNI results.
 - The warden's `vm.conf` drop-in as `install.sh --vm` writes it.
+- The job data disk (below): `xfsprogs`, `allmyram-data-makefs.service`,
+  `var-lib-allmyram-warden.mount` and the warden's `data-disk.conf` drop-in.
 - `exec.config`: runs sysusers, checks containerd's config and runsc, enables
-  containerd and the three allmyram units, and masks `nftables.service`
+  containerd, the three allmyram units and the data disk's mount, and masks `nftables.service`
   (its `/etc/nftables.conf` flushes every ruleset), `cni-dhcp.socket` and
   `cni-dhcp.service`. Masked, not disabled: a fresh instance's first boot
   runs systemd's preset-all.
@@ -79,6 +81,36 @@ On a later boot it is an fstab mount unit, which the unit requires
 stage writes and mounts it, so the unit also runs after
 `cloud-init-network.service`.
 
+## The job data disk
+
+The warden keeps running workspaces, and later scratch pads, under
+`/var/lib/allmyram/warden`. In the VM that is a disk of its own, apart from
+the 20 GiB root disk: a Lima disk named `allmyram-data` that the runner makes
+blank in its Lima home (`limactl disk create allmyram-data --size 100GiB
+--format raw`, sparse on APFS) and attaches with `additionalDisks:
+[{name: allmyram-data, format: false, mount: false}]`. Lima keeps a disk
+apart from the instance and `limactl delete` leaves it, so the data survives
+the runner recreating the VM for a new image, new binaries or an unclean
+stop.
+
+vz attaches it as the second virtio disk, `vdb` at PCI slot 7, with no
+serial, so the image names it `/dev/disk/by-path/pci-0000:00:07.0`. At every
+boot `allmyram-data-makefs.service` runs `systemd-makefs xfs` on it, which
+formats only a disk with no filesystem or other signature, and
+`var-lib-allmyram-warden.mount` mounts it before `local-fs.target`. So the
+tmpfiles rules that give `/var/lib/allmyram/warden` (0755) and its
+`workspaces/` (0711, allmyram-warden) their owners and modes apply to the
+mounted disk, and every service, the warden and `allmyram-binaries` among
+them, starts after it. The warden also requires it (`RequiresMountsFor=`):
+with no data disk it does not start, rather than write workspaces to the root
+disk. XFS gives reflink clones (`cp --reflink=always`), which scratch pads
+need; ext4 has none.
+
+Lima could format the disk itself (`format: true` with `fsType: xfs`), but
+its boot script does that, and mounts it, from cloud-init's per-boot stage
+(`cloud-final.service`, after `multi-user.target`): by then the warden has
+started on the empty mount point.
+
 ## Idle footprint
 
 Measured as experiment 24 did: `footprint` of the VM's Virtualization.framework
@@ -95,6 +127,8 @@ at 771–789 MB; that is the bar a change to the image must not raise.
 | Trim: `systemd-networkd-wait-online.service` masked (kept; userspace boot 2.4 s against 4.4 s) | 785, 775, 765, 784 |
 | Trim: auditd, sysstat, systemd-cron and rng-tools5 in `pkg.exclude` (left out: higher; 288 packages against 298) | 812, 836, 823, 826 |
 | Revision 1 as built by `just vm-image`, with `/usr/local/bin` linked to the copies (`just vm-image-check`) | 783 before the links, 781 after |
+| Revision 1 with a blank data disk attached and not mounted (Task 11b's red `check.sh` run) | 785 |
+| Revision 2: the job data disk, XFS, mounted (`just vm-image-check`) | 792 |
 
 The package trim raised the footprint by about 45 MB; why was not looked
 into. Footprints vary by about 20 MB between boots of the same image, so a

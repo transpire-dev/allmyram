@@ -1,0 +1,19 @@
+# The job data disk is a Lima disk the runner makes blank (limactl disk
+# create) and attaches as the VM's second virtio disk, at PCI slot 7. It has
+# no serial, so its by-path name is the stable one. This makes it XFS, for
+# reflink clones, the first time it boots blank. systemd-makefs does nothing
+# to a device that already holds a filesystem or any other signature
+# (systemd-makefs@.service(8)), so later boots, and a VM recreated around a
+# kept disk, find their data as it was.
+[Unit]
+Description=allmyram: make the blank job data disk XFS
+DefaultDependencies=no
+BindsTo=dev-disk-by\x2dpath-pci\x2d0000:00:07.0.device
+After=dev-disk-by\x2dpath-pci\x2d0000:00:07.0.device
+Before=var-lib-allmyram-warden.mount shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/systemd/systemd-makefs xfs /dev/disk/by-path/pci-0000:00:07.0

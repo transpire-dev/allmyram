@@ -102,6 +102,11 @@ func TestRenderIsDeterministic(t *testing.T) {
 		"images:\n- location: \"" + cfg.Image + "\"\n  arch: aarch64\n",
 		// The image's /usr is read-only, /usr/local with it.
 		"guestInstallPrefix: /var/usrlocal\n",
+		// Job data is on its own disk, so the root disk is the OS's.
+		"\ndisk: 20GiB\n",
+		// The image formats and mounts the data disk itself, before the
+		// warden starts; Lima's own boot script would mount it only after.
+		"additionalDisks:\n- name: allmyram-data\n  format: false\n  mount: false\n",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("rendered template lacks %q", want)
@@ -250,6 +255,35 @@ func TestParseGateway(t *testing.T) {
 		if _, err := parseGateway([]byte(bad)); err == nil {
 			t.Errorf("parseGateway(%q) succeeded", bad)
 		}
+	}
+}
+
+func TestParseDiskList(t *testing.T) {
+	// The output of `limactl disk list --json` (Lima 2.3.0).
+	ours := `{"name":"allmyram-data","size":107374182400,"format":"raw","dir":"/x/_disks/allmyram-data","instance":"","instanceDir":"","mountPoint":"/mnt/lima-allmyram-data"}` + "\n"
+	other := `{"name":"other","size":1,"format":"raw"}` + "\n"
+	cases := []struct {
+		name    string
+		out     string
+		want    bool
+		wantErr bool
+	}{
+		{"none", "", false, false},
+		{"ours", ours, true, false},
+		{"other only", other, false, false},
+		{"among others", other + ours, true, false},
+		{"garbage", "not json\n", false, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got, err := parseDiskList([]byte(c.out))
+			if (err != nil) != c.wantErr {
+				t.Fatalf("err = %v, wantErr %v", err, c.wantErr)
+			}
+			if got != c.want {
+				t.Errorf("exists = %v, want %v", got, c.want)
+			}
+		})
 	}
 }
 

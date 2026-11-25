@@ -83,8 +83,10 @@ shutdown, since a crash can leave a just-pulled image's files empty. The runner 
 Lima on the Mac, and needs no root and no change to the Mac's firewall. One
 directory of the Mac's is shared into the VM and carries staged workspaces and
 logs, and the warden's socket is forwarded out to the runner. A running job's
-workspace is a copy on the VM's own disk, owned by the job's user: gVisor
-refuses a job that isn't root a directory on the share. A job's containers share a pod, so services
+workspace is a copy on the VM's job data disk, owned by the job's user: gVisor
+refuses a job that isn't root a directory on the share. That disk is XFS, for
+reflink clones, and Lima keeps it apart from the VM, so a rebuild keeps it and
+the warden clears what a dead run left on it when it starts. A job's containers share a pod, so services
 reach each other on `localhost` on both platforms. The proxy decides on the
 resolved address and logs every decision. Every runner checks all of this when
 it starts (on a Mac, each time its VM starts) and takes no jobs until it

@@ -241,6 +241,25 @@ func TestStartStopRebuild(t *testing.T) {
 	}
 	writeCanary()
 
+	// Job data is on the data disk, which every recreate keeps. Synced: the
+	// forced stop below kills the guest. Read as root: /var/lib/allmyram is
+	// 0750 root:allmyram-share.
+	const dataCanary = "/var/lib/allmyram/warden/test-canary"
+	if out, err := v.run(ctx, "shell", instanceName, "findmnt", "-n", "-o", "FSTYPE", "/var/lib/allmyram/warden"); err != nil || strings.TrimSpace(string(out)) != "xfs" {
+		t.Errorf("/var/lib/allmyram/warden is %q, %v; want the XFS data disk", out, err)
+	}
+	if _, err := v.run(ctx, "shell", instanceName, "sudo", "sh", "-c", "touch "+dataCanary+" && sync"); err != nil {
+		t.Fatal(err)
+	}
+	dataCanaryPresent := func() bool {
+		t.Helper()
+		out, err := v.run(ctx, "shell", instanceName, "sudo", "sh", "-c", "if test -e "+dataCanary+"; then echo yes; else echo no; fi")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSpace(string(out)) == "yes"
+	}
+
 	if err := v.Stop(ctx); err != nil {
 		t.Fatalf("Stop: %v", err)
 	}
@@ -272,6 +291,9 @@ func TestStartStopRebuild(t *testing.T) {
 	assertState(Running)
 	if canaryPresent() {
 		t.Error("Start after a forced stop booted the old VM")
+	}
+	if !dataCanaryPresent() {
+		t.Error("the VM recreated after a forced stop lost the data disk's contents")
 	}
 
 	// A guest that ignores the request to power off is killed by limactl
@@ -320,6 +342,9 @@ func TestStartStopRebuild(t *testing.T) {
 		t.Fatalf("Rebuild: %v", err)
 	}
 	assertState(Running)
+	if !dataCanaryPresent() {
+		t.Error("the data disk's contents did not survive the recreates and Rebuild")
+	}
 }
 
 // TestOtherLimaUntouched runs last: the owner's Lima VMs are as they were

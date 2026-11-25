@@ -19,8 +19,8 @@ import (
 	"allmyram/internal/warden"
 )
 
-// vmWorkspaceRoot is the warden's workspace_root in the VM, on the VM's
-// own disk (vmpayload.WardenConfig).
+// vmWorkspaceRoot is the warden's workspace_root in the VM, on the job data
+// disk (vmpayload.WardenConfig).
 const vmWorkspaceRoot = "/var/lib/allmyram/warden/workspaces"
 
 // TestRunJobInVM runs a job through the Backend in a real VM: the VM starts
@@ -147,8 +147,10 @@ exit 3`
 // First cleanly, as a runner that restarts stops a VM it finds running: the
 // runner's Stop then finds the VM down and does nothing, so the warden clears
 // what the run left when the VM next starts: its pod, which containerd still
-// lists, and its workspace on the VM's disk. Then by force, as a crash would:
-// the next Start rebuilds the VM, so nothing of the run is left either.
+// lists, and its workspace on the job data disk. Then by force, as a crash
+// would: the next Start rebuilds the VM around the same data disk, and the
+// warden sweeps the dead run's workspace from it, so nothing of the run is
+// left either.
 func TestVMStopUnderRunLeavesNoRun(t *testing.T) {
 	cfg := integrationConfig(t)
 	v := mustNew(t, cfg)
@@ -209,8 +211,13 @@ func TestVMStopUnderRunLeavesNoRun(t *testing.T) {
 		}
 	}
 
-	// A forced stop rebuilds the VM.
+	// A forced stop rebuilds the VM. The guest's writes are synced first:
+	// killed, XFS keeps only what its log had written, and the workspace,
+	// made seconds ago, might not be on the disk for the sweep to find.
 	runID = startRun()
+	if _, err := v.run(ctx, "shell", instanceName, "sudo", "sync"); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := v.run(ctx, "stop", "-f", instanceName); err != nil {
 		t.Fatalf("force stop: %v", err)
 	}
@@ -229,6 +236,12 @@ func TestVMStopUnderRunLeavesNoRun(t *testing.T) {
 		t.Errorf("Start after a forced stop did not rebuild the VM: %s", logs.String())
 	}
 	assertRunGone(runID)
+	// The new instance kept the data disk, and with it the dead run's
+	// workspace, which the warden's start-up sweep removed.
+	journal, _ = v.run(ctx, "shell", instanceName, "sudo", "journalctl", "-u", "allmyram-warden", "--no-pager", "-o", "cat")
+	if want := "removed a workspace with no pod run_id=" + runID; !strings.Contains(string(journal), want) {
+		t.Errorf("warden journal lacks %q after the rebuild:\n%s", want, journal)
+	}
 
 	if err := b.StopIfRunning(ctx); err != nil {
 		t.Fatalf("StopIfRunning: %v", err)

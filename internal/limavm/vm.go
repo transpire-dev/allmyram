@@ -53,6 +53,16 @@ const (
 	// longestSocket is the longest socket path Lima makes under Home: the
 	// instance's SSH control socket (ha.sock is shorter).
 	longestSocket = "/" + instanceName + "/ssh.sock"
+	// dataDiskName is the Lima disk that holds job data: the workspaces, on
+	// XFS, which the image makes and mounts at /var/lib/allmyram/warden
+	// before the warden starts. Lima keeps a disk in Home's _disks, apart
+	// from the instance, and `limactl delete` leaves it (Lima 2.3.0,
+	// pkg/instance/delete.go), so a recreated VM finds its data again.
+	// Nothing here deletes it.
+	dataDiskName = "allmyram-data"
+	// DefaultDataDisk is the data disk's size when Config.DataDisk is empty.
+	// A raw disk is sparse on APFS, so it takes only what is written.
+	DefaultDataDisk = "100GiB"
 )
 
 var sha512Pattern = regexp.MustCompile(`^[0-9a-f]{128}$`)
@@ -92,6 +102,10 @@ type Config struct {
 	// CPUs and Memory (a Lima size such as "8GiB") size the VM.
 	CPUs   int
 	Memory string
+	// DataDisk is the size of the job data disk (a Lima size; empty means
+	// DefaultDataDisk). It is used only when the disk is made: an existing
+	// disk keeps its size.
+	DataDisk string
 }
 
 // State is the VM's lifecycle state.
@@ -147,6 +161,9 @@ func New(cfg Config) (*VM, error) {
 	if cfg.Memory == "" {
 		return nil, errors.New("limavm: memory is empty")
 	}
+	if cfg.DataDisk == "" {
+		cfg.DataDisk = DefaultDataDisk
+	}
 	// Lima puts unix sockets under Home, and a path longer than sun_path
 	// can't be bound. Say so now rather than as a failed start.
 	if n := len(filepath.Clean(cfg.Home)) + len(longestSocket) + sshMuxSuffix; n >= maxUnixPath {
@@ -172,6 +189,7 @@ func (v *VM) Render() ([]byte, string, error) {
 		"WardenSocket": v.WardenSocket(),
 		"Image":        v.cfg.Image,
 		"ImageSHA512":  v.cfg.ImageSHA512,
+		"DataDisk":     dataDiskName,
 	})
 	if err != nil {
 		return nil, "", fmt.Errorf("limavm: render template: %w", err)
@@ -501,6 +519,9 @@ func (v *VM) create(ctx context.Context) error {
 	if err := os.MkdirAll(v.cfg.Home, 0o700); err != nil {
 		return fmt.Errorf("limavm: %w", err)
 	}
+	if err := v.ensureDataDisk(ctx); err != nil {
+		return err
+	}
 	cmd := v.command(ctx, "create", "--tty=false", "--name", instanceName, "-")
 	cmd.Stdin = bytes.NewReader(text)
 	var stderr bytes.Buffer
@@ -516,6 +537,43 @@ func (v *VM) create(ctx context.Context) error {
 		return fmt.Errorf("limavm: record template hash: %w", err)
 	}
 	return nil
+}
+
+// ensureDataDisk makes the data disk if Home has none. A blank disk is
+// formatted by the image at boot. The disk is raw, which vz attaches as it
+// is.
+func (v *VM) ensureDataDisk(ctx context.Context) error {
+	// Listing a disk that doesn't exist prints nothing and exits 0.
+	out, err := v.run(ctx, "disk", "list", "--json", dataDiskName)
+	if err != nil {
+		return err
+	}
+	exists, err := parseDiskList(out)
+	if err != nil {
+		return err
+	}
+	if exists {
+		return nil
+	}
+	_, err = v.run(ctx, "disk", "create", dataDiskName, "--size", v.cfg.DataDisk, "--format", "raw")
+	return err
+}
+
+// parseDiskList reads `limactl disk list --json` output, one JSON object per
+// line, and reports whether it lists the data disk.
+func parseDiskList(out []byte) (bool, error) {
+	dec := json.NewDecoder(bytes.NewReader(out))
+	for {
+		var disk struct{ Name string }
+		if err := dec.Decode(&disk); err == io.EOF {
+			return false, nil
+		} else if err != nil {
+			return false, fmt.Errorf("limavm: read limactl disk list: %w", err)
+		}
+		if disk.Name == dataDiskName {
+			return true, nil
+		}
+	}
 }
 
 // prepareShare puts a fresh copy of BinDir at <ShareDir>/bin, where the image's

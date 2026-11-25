@@ -3,3 +3,4 @@ runc
 containernetworking-plugins
 nftables
 rsync
+xfsprogs

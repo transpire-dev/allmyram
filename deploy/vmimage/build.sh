@@ -62,7 +62,7 @@ instance=build
 cname=lima-allmyram-arm64
 # Bump by hand with every change to feature/allmyram or to what build.sh
 # stages into it: the runner pins the image by name and sha512.
-IMAGE_REVISION=1
+IMAGE_REVISION=2
 # Garden Linux 2150.15.0 (released 2026-11-12) and the builder image its
 # `build` script names.
 gl_tag=2150.15.0

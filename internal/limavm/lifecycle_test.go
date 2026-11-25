@@ -14,17 +14,30 @@ import (
 )
 
 // stubLimactl writes a small limactl stand-in that records its arguments and
-// keeps the VM's status in a file. It returns the stub's path, the argument
-// log and the status file.
+// keeps the VM's status in a file, and whether the data disk exists in
+// another (dataDiskFile). It returns the stub's path, the argument log and
+// the status file.
 func stubLimactl(t *testing.T) (limactl, argvLog, statusFile string) {
 	t.Helper()
 	dir := t.TempDir()
 	argvLog = filepath.Join(dir, "argv")
 	statusFile = filepath.Join(dir, "status")
+	diskFile := filepath.Join(dir, "disk")
 	script := `#!/bin/sh
 echo "$*" >> "` + argvLog + `"
 case "$1" in
 list) [ -f "` + statusFile + `" ] && printf '{"name":"allmyram","status":"%s"}\n' "$(cat "` + statusFile + `")" ; exit 0 ;;
+disk)
+  # As Lima 2.3.0: listing a disk that doesn't exist prints nothing on
+  # stdout and exits 0; creating one that exists fails.
+  case "$2" in
+  list) [ -f "` + diskFile + `" ] && printf '{"name":"allmyram-data","size":107374182400,"format":"raw","dir":"%s","instance":"","instanceDir":"","mountPoint":"/mnt/lima-allmyram-data"}\n' "$LIMA_HOME/_disks/allmyram-data" ; exit 0 ;;
+  create)
+    [ -z "$STUB_DISK_CREATE_FAIL" ] || exit 1
+    [ ! -f "` + diskFile + `" ] || exit 1
+    touch "` + diskFile + `" ;;
+  delete) rm -f "` + diskFile + `" ;;
+  esac ;;
 create) cat > /dev/null; echo Stopped > "` + statusFile + `" ;;
 start)
   # Lima starts each host agent with a fresh log.
@@ -89,6 +102,12 @@ func stubbedVM(t *testing.T) (v *VM, cfg Config, argvLog, statusFile string) {
 	return mustNew(t, cfg), cfg, argvLog, statusFile
 }
 
+// dataDiskFile is where the stub limactl of cfg records that the data disk
+// exists.
+func dataDiskFile(cfg Config) string {
+	return filepath.Join(filepath.Dir(cfg.Limactl), "disk")
+}
+
 func setStatus(t *testing.T, statusFile, status string) {
 	t.Helper()
 	if err := os.WriteFile(statusFile, []byte(status+"\n"), 0o644); err != nil {
@@ -97,9 +116,11 @@ func setStatus(t *testing.T, statusFile, status string) {
 }
 
 var (
-	createCall = "create --tty=false --name allmyram -"
-	startCall  = "start --tty=false allmyram"
-	verifyCall = "shell allmyram systemctl is-active --quiet allmyram-binaries allmyram-warden allmyram-egress allmyram-proxy"
+	diskListCall   = "disk list --json allmyram-data"
+	diskCreateCall = "disk create allmyram-data --size 100GiB --format raw"
+	createCall     = "create --tty=false --name allmyram -"
+	startCall      = "start --tty=false allmyram"
+	verifyCall     = "shell allmyram systemctl is-active --quiet allmyram-binaries allmyram-warden allmyram-egress allmyram-proxy"
 )
 
 func TestStartRecreatesStaleOrBrokenVM(t *testing.T) {
@@ -113,7 +134,7 @@ func TestStartRecreatesStaleOrBrokenVM(t *testing.T) {
 	if err := v.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := callsSince(t, argvLog), []string{createCall, startCall, verifyCall}; !slices.Equal(got, want) {
+	if got, want := callsSince(t, argvLog), []string{diskListCall, diskCreateCall, createCall, startCall, verifyCall}; !slices.Equal(got, want) {
 		t.Errorf("first Start ran %q, want %q", got, want)
 	}
 	if v.storedHash() == "" {
@@ -135,7 +156,7 @@ func TestStartRecreatesStaleOrBrokenVM(t *testing.T) {
 	if err := v.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"stop allmyram", "delete --force allmyram", createCall, startCall, verifyCall}
+	want := []string{"stop allmyram", "delete --force allmyram", diskListCall, createCall, startCall, verifyCall}
 	if got := callsSince(t, argvLog); !slices.Equal(got, want) {
 		t.Errorf("Start of a stale VM ran %q, want %q", got, want)
 	}
@@ -148,7 +169,7 @@ func TestStartRecreatesStaleOrBrokenVM(t *testing.T) {
 	if err := v.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
-	want = []string{"delete --force allmyram", createCall, startCall, verifyCall}
+	want = []string{"delete --force allmyram", diskListCall, createCall, startCall, verifyCall}
 	if got := callsSince(t, argvLog); !slices.Equal(got, want) {
 		t.Errorf("Start of a broken VM ran %q, want %q", got, want)
 	}
@@ -164,7 +185,7 @@ func TestRebuildRecoversBrokenVM(t *testing.T) {
 	if err := v.Rebuild(ctx); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"delete --force allmyram", createCall, startCall, verifyCall}
+	want := []string{"delete --force allmyram", diskListCall, diskCreateCall, createCall, startCall, verifyCall}
 	if got := callsSince(t, argvLog); !slices.Equal(got, want) {
 		t.Errorf("Rebuild of a broken VM ran %q, want %q", got, want)
 	}
@@ -190,7 +211,8 @@ func TestConcurrentLifecycleCallsDoNotInterleave(t *testing.T) {
 		}()
 	}
 	wg.Wait()
-	// Serialized, each Rebuild is [stop], [delete], create, start; an interleaving would break the pattern.
+	// Serialized, each Rebuild is [stop], [delete], disk list, [disk create],
+	// create, start, verify; an interleaving would break the pattern.
 	calls := callsSince(t, argvLog)
 	for i := 0; i < len(calls); {
 		if calls[i] == "stop allmyram" {
@@ -199,10 +221,130 @@ func TestConcurrentLifecycleCallsDoNotInterleave(t *testing.T) {
 		if i < len(calls) && calls[i] == "delete --force allmyram" {
 			i++
 		}
+		if i >= len(calls) || calls[i] != diskListCall {
+			t.Fatalf("calls interleaved at %d: %q", i, calls)
+		}
+		i++
+		if i < len(calls) && calls[i] == diskCreateCall {
+			i++
+		}
 		if i+2 >= len(calls) || calls[i] != createCall || calls[i+1] != startCall || calls[i+2] != verifyCall {
 			t.Fatalf("calls interleaved at %d: %q", i, calls)
 		}
 		i += 3
+	}
+}
+
+// The data disk is made once, before the first create, and every later
+// create reuses it: no rebuild deletes it.
+func TestDataDiskOutlivesTheInstance(t *testing.T) {
+	ctx := context.Background()
+	v, cfg, argvLog, statusFile := stubbedVM(t)
+
+	if err := v.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := callsSince(t, argvLog), []string{diskListCall, diskCreateCall, createCall, startCall, verifyCall}; !slices.Equal(got, want) {
+		t.Errorf("Start of an absent VM ran %q, want %q", got, want)
+	}
+
+	var all []string
+	// Rebuild.
+	if err := v.Rebuild(ctx); err != nil {
+		t.Fatal(err)
+	}
+	all = append(all, callsSince(t, argvLog)...)
+	// An unclean stop, then Start recreates the instance.
+	setStatus(t, statusFile, "Stopped")
+	if err := v.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	all = append(all, callsSince(t, argvLog)...)
+	// A stale VM.
+	if err := os.WriteFile(filepath.Join(cfg.BinDir, "allmyram"), []byte("v2"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	all = append(all, callsSince(t, argvLog)...)
+	// A broken VM.
+	setStatus(t, statusFile, "Broken")
+	if err := v.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	all = append(all, callsSince(t, argvLog)...)
+
+	if n := strings.Count(strings.Join(all, "\n"), "delete --force allmyram"); n != 4 {
+		t.Errorf("the instance was deleted %d times, want 4: %q", n, all)
+	}
+	for _, c := range all {
+		if strings.HasPrefix(c, "disk ") && c != diskListCall {
+			t.Errorf("a recreate ran %q; the data disk is only ever listed once it exists", c)
+		}
+	}
+	if _, err := os.Stat(dataDiskFile(cfg)); err != nil {
+		t.Errorf("the data disk is gone: %v", err)
+	}
+	// destroy, which the tests' clean-up uses too, leaves the disk.
+	if err := v.destroy(ctx, Running); err != nil {
+		t.Fatal(err)
+	}
+	if got := callsSince(t, argvLog); slices.ContainsFunc(got, func(c string) bool { return strings.HasPrefix(c, "disk ") }) {
+		t.Errorf("destroy ran %q", got)
+	}
+}
+
+// A data disk that is already there, from an instance deleted earlier, is
+// attached as it is.
+func TestStartReusesExistingDataDisk(t *testing.T) {
+	ctx := context.Background()
+	v, cfg, argvLog, _ := stubbedVM(t)
+	if err := os.WriteFile(dataDiskFile(cfg), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := callsSince(t, argvLog), []string{diskListCall, createCall, startCall, verifyCall}; !slices.Equal(got, want) {
+		t.Errorf("Start with the data disk present ran %q, want %q", got, want)
+	}
+}
+
+// Config.DataDisk sizes a new data disk.
+func TestDataDiskSize(t *testing.T) {
+	ctx := context.Background()
+	cfg := testConfig(t)
+	var argvLog string
+	cfg.Limactl, argvLog, _ = stubLimactl(t)
+	if err := os.MkdirAll(cfg.BinDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg.DataDisk = "50GiB"
+	if err := mustNew(t, cfg).Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	want := "disk create allmyram-data --size 50GiB --format raw"
+	if got := callsSince(t, argvLog); !slices.Contains(got, want) {
+		t.Errorf("Start ran %q, want %q among them", got, want)
+	}
+}
+
+// A data disk that can't be made fails the Start before the instance is
+// created: a VM without it would keep job data on its root disk.
+func TestStartFailsWithoutDataDisk(t *testing.T) {
+	ctx := context.Background()
+	v, _, argvLog, _ := stubbedVM(t)
+	t.Setenv("STUB_DISK_CREATE_FAIL", "1")
+	err := v.Start(ctx)
+	if err == nil || !strings.Contains(err.Error(), "disk create allmyram-data") {
+		t.Errorf("err = %v, want the failed disk create", err)
+	}
+	if got, want := callsSince(t, argvLog), []string{diskListCall, diskCreateCall}; !slices.Equal(got, want) {
+		t.Errorf("Start ran %q, want %q", got, want)
+	}
+	if state, err := v.State(ctx); err != nil || state != Absent {
+		t.Errorf("state = %q, %v; want absent", state, err)
 	}
 }
 
@@ -254,7 +396,7 @@ func TestStartFailsWhenProvisioningLeftServicesInactive(t *testing.T) {
 		t.Errorf("err = %v, want a services-not-active error", err)
 	}
 	// The check retried, then the VM was stopped.
-	want := []string{createCall, startCall, verifyCall, verifyCall, verifyCall, "stop allmyram"}
+	want := []string{diskListCall, diskCreateCall, createCall, startCall, verifyCall, verifyCall, verifyCall, "stop allmyram"}
 	if got := callsSince(t, argvLog); !slices.Equal(got, want) {
 		t.Errorf("failed Start ran %q, want %q", got, want)
 	}
@@ -322,7 +464,7 @@ func TestStartRebuildsVMAfterUncleanStop(t *testing.T) {
 	prev := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
 	defer slog.SetDefault(prev)
-	rebuild := []string{"delete --force allmyram", createCall, startCall, verifyCall}
+	rebuild := []string{"delete --force allmyram", diskListCall, createCall, startCall, verifyCall}
 
 	if err := v.Start(ctx); err != nil {
 		t.Fatal(err)

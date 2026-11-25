@@ -333,8 +333,9 @@ and reports it as timed out.
   only its own VM and Lima's own config, and other Lima installs never see
   it.
 - **The VM is disposable.** The runner builds it from a template it carries
-  (versioned with the runner), keeps nothing in it that it can't rebuild,
-  and rebuilds it whenever it wants: after a runner upgrade, after a
+  (versioned with the runner), keeps nothing in it that it can't rebuild
+  (the job data disk, which a rebuild keeps, holds only running workspaces
+  and caches), and rebuilds it whenever it wants: after a runner upgrade, after a
   failed egress self-check, after any stop that wasn't a clean shutdown of
   the guest (a crash, the Mac losing power, a forced stop, or a guest that
   didn't power off in time and was killed: any of these can leave
@@ -358,7 +359,12 @@ and reports it as timed out.
     not on that mount: gVisor checks mode bits itself and everything on the
     share reads `0:0`, so a job that isn't root would be refused it. The
     warden copies each run's staged workspace onto the VM's own disk, owned
-    by the job's uid, and removes it at Stop (Plan 2, Task 9a).
+    by the job's uid, and removes it at Stop (Plan 2, Task 9a). That disk
+    is the VM's job data disk (Plan 2, Task 11b): a Lima disk of its own,
+    XFS so scratch pads can be reflink clones beside the workspaces, made
+    when the runner first creates the VM and kept when it rebuilds it. The
+    warden's start-up sweep removes what a dead run left there; anything
+    else on it is a cache.
   - **Job output:** the VM's CRI log directory, mounted read-only on the
     Mac, so attach reads it as on Linux.
   - **The proxy:** in the VM, next to the warden, so it judges addresses

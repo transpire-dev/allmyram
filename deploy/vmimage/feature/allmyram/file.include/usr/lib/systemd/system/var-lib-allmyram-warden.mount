@@ -1,0 +1,20 @@
+# The job data disk (allmyram-data-makefs.service) at the warden's directory,
+# where it keeps the running workspaces. Mounted before local-fs.target, so
+# before systemd-tmpfiles-setup.service gives the mounted root and its
+# workspaces/ their owners and modes (tmpfiles.d/allmyram.conf), and before
+# every service; the warden also requires it (data-disk.conf). A unit here
+# rather than an fstab line: the builder lays out the image's partitions from
+# its fstab.
+[Unit]
+Description=allmyram: the job data disk
+Requires=allmyram-data-makefs.service
+After=allmyram-data-makefs.service
+Before=local-fs.target
+
+[Mount]
+What=/dev/disk/by-path/pci-0000:00:07.0
+Where=/var/lib/allmyram/warden
+Type=xfs
+
+[Install]
+WantedBy=local-fs.target

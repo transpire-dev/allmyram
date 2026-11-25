@@ -23,16 +23,16 @@ import (
 	"allmyram/internal/vmpayload"
 )
 
-// The image: Garden Linux 2150.15.0, revision 1 of deploy/vmimage
+// The image: Garden Linux 2150.15.0, revision 2 of deploy/vmimage
 // (IMAGE_REVISION in build.sh), as `just vm-image` writes it.
 //
 // URL is the release asset's download link on the forge. Forgejo serves a
 // release's attachment at /{owner}/{repo}/releases/download/{tag}/{file}
 // (routers/web/web.go, handled by repo.RedirectDownload).
 const (
-	File   = "allmyram-vm-2150.15.0-1.raw.zst"
-	URL    = "https://git.beagle-stork.ts.net/gavin/allmyram/releases/download/vmimage-2150.15.0-1/" + File
-	SHA512 = "663a8d2eeede0c0f5b6ef96e08c85b1ceefc54386b8e1bf440a92c3ce1e55bcb0012191ab37e0685e23493a09ebc6e6d83572bf921bc613d629290854e7b68dd"
+	File   = "allmyram-vm-2150.15.0-2.raw.zst"
+	URL    = "https://git.beagle-stork.ts.net/gavin/allmyram/releases/download/vmimage-2150.15.0-2/" + File
+	SHA512 = "b76cd8027a57591a5f539a0493e1926f1e685edfedd60038ff037e9331e4bf8ee180b5d0c5b9eba553b5a881314df8879a362593d7472ff75fb724b43af84708"
 )
 
 // The pin, variables so tests can use small stand-ins.
@@ -40,7 +40,7 @@ var (
 	url        = URL
 	sha512Want = SHA512
 	// maxBytes bounds the download, and so the disk it can fill. The sha512
-	// pins the exact bytes, 271,869,856 of them; anything bigger can't
+	// pins the exact bytes, 286,864,194 of them; anything bigger can't
 	// match, so 288 MiB stops a runaway download not long after that.
 	maxBytes int64 = 288 << 20
 )

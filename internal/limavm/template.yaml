@@ -14,8 +14,20 @@ images:
 vmType: vz
 cpus: {{.CPUs}}
 memory: {{q .Memory}}
-# The workspaces live on the VM's own disk.
-disk: 100GiB
+# The OS's disk. Job data is on the data disk below.
+disk: 20GiB
+# The job data disk, made by the runner with `limactl disk create` and kept
+# when the instance is deleted and created again. vz attaches it as the
+# second virtio disk (vdb, PCI slot 7). The image's own units make it XFS
+# when it is blank and mount it at /var/lib/allmyram/warden before the
+# warden starts, so Lima leaves it alone: with format or mount true, Lima's
+# boot script (boot.Linux/05-lima-disks.sh) would partition it, format a
+# blank one ext4 and mount it, all late in the boot (cloud-final, after
+# multi-user.target), when the warden is already running.
+additionalDisks:
+- name: {{.DataDisk}}
+  format: false
+  mount: false
 # Lima's boot script installs its guest agent under this prefix at every
 # boot; /usr/local is part of the image's read-only /usr.
 guestInstallPrefix: /var/usrlocal

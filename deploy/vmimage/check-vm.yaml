@@ -13,6 +13,12 @@ vmType: vz
 cpus: 4
 memory: 8GiB
 disk: 20GiB
+# The job data disk, as the runner's template attaches it; check.sh makes it
+# with `limactl disk create` in its scratch LIMA_HOME first.
+additionalDisks:
+- name: allmyram-data
+  format: false
+  mount: false
 # Lima's boot script installs its guest agent under this prefix at every
 # boot; /usr/local is part of the read-only /usr here.
 guestInstallPrefix: /var/usrlocal
