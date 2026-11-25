@@ -1,0 +1,32 @@
+# Lima template for the throwaway VM that spike/vmimage/build.sh builds the
+# runner's VM image in: Fedora 45 (the same release as the image's base) with
+# rootful podman and osbuild's image-builder. build.sh creates it in its own
+# LIMA_HOME, mounts its work directory at /mnt/work, and deletes it at the end.
+minimumLimaVersion: 2.0.0
+base:
+- template:_images/fedora-45
+vmType: vz
+cpus: 4
+memory: 8GiB
+disk: 60GiB
+containerd:
+  system: false
+  user: false
+ssh:
+  forwardAgent: false
+mountType: virtiofs
+mounts:
+- location: /nonexistent-set-by-build-sh
+  mountPoint: /mnt/work
+  writable: true
+portForwards:
+- guestPortRange: [1, 65535]
+  guestIP: 0.0.0.0
+  ignore: true
+provision:
+- mode: system
+  script: |
+    #!/bin/bash
+    set -eux -o pipefail
+    command -v image-builder >/dev/null && command -v podman >/dev/null && exit 0
+    dnf -y install podman image-builder zstd

@@ -18,6 +18,10 @@ One JSON line per check, then the canary's count. The share must hold a
 copy of the repo's deploy/linux and spike/egress_proxy.py; --share-mac is
 where the Mac sees it.
 
+With --image (experiment 22) the VM is spike/vmimage's image, which already
+runs the egress bridge, the nft rules, the CNI network and the real
+`allmyram proxy` on 10.78.0.1:3128; only the probe image is pulled.
+
     LIMA_HOME=/tmp/claude-501/l18 python3 spike/lima_egress_check.py \\
         --instance x18 --share-mac /tmp/claude-501/l18share \\
         --host-addrs 192.168.1.154 192.168.1.189 100.80.88.77
@@ -63,7 +67,14 @@ direct("direct TCP 10.78.0.1:53 (VM resolver via the bridge)", "10.78.0.1", 53)
 """
 
 
+# A directory in the VM put ahead on PATH (--tools-dir), for an image
+# without crictl.
+TOOLS_DIR = ""
+
+
 def vm(instance: str, script: str) -> subprocess.CompletedProcess:
+    if TOOLS_DIR:
+        script = f'export PATH="{TOOLS_DIR}:$PATH"\n' + script
     return subprocess.run(["limactl", "shell", instance, "sudo", "bash", "-c", script],
                           capture_output=True, text=True)
 
@@ -73,13 +84,34 @@ def main() -> None:
     ap.add_argument("--instance", required=True)
     ap.add_argument("--share-mac", required=True)
     ap.add_argument("--host-addrs", nargs="+", required=True, help="the Mac's own LAN and tailnet addresses")
+    ap.add_argument("--image", action="store_true", help="the VM is spike/vmimage's image: set nothing up")
+    ap.add_argument("--tools-dir", default="",
+                    help="a VM directory holding crictl, for an image without it (experiment 23: the share's tools/)")
     args = ap.parse_args()
+    global TOOLS_DIR
+    TOOLS_DIR = args.tools_dir
 
     share = pathlib.Path(args.share_mac)
+    if args.image:
+        setup = vm(args.instance, """set -ex
+crictl pull docker.io/library/python:3.13-alpine >/dev/null
+dev=$(ip -4 route show default | awk '{print $5; exit}')
+ip -4 -o addr show "$dev" | awk '{print $4}' | cut -d/ -f1
+ip -4 route show default | awk '{print $3; exit}'
+""")
+    else:
+        setup = setup_debian(args.instance, share)
+    if setup.returncode != 0:
+        raise SystemExit(f"VM setup failed (rc={setup.returncode}): {setup.stderr[-1500:]}")
+    vm_addr, gateway = setup.stdout.split()[-2:]
+    probe(args, share, vm_addr, gateway)
+
+
+def setup_debian(instance: str, share: pathlib.Path) -> subprocess.CompletedProcess:
+    """Install #18's egress setup and the spike's proxy in a Debian VM."""
     shutil.copytree(HERE.parent / "deploy" / "linux", share / "deploy-linux", dirs_exist_ok=True)
     shutil.copy(HERE / "egress_proxy.py", share / "egress_proxy.py")
-
-    setup = vm(args.instance, f"""set -ex
+    return vm(instance, f"""set -ex
 DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends nftables >/dev/null 2>&1
 install -d /etc/allmyram && cp {SHARE_VM}/deploy-linux/egress.nft /etc/allmyram/egress.nft
 ip link add allmyram-e0 type bridge 2>/dev/null || true
@@ -96,10 +128,10 @@ crictl pull docker.io/library/python:3.13-alpine >/dev/null
 ip -4 -o addr show eth0 | awk '{{print $4}}' | cut -d/ -f1
 ip -4 route show default | awk '{{print $3}}'
 """)
-    if setup.returncode != 0:
-        raise SystemExit(f"VM setup failed (rc={setup.returncode}): {setup.stderr[-1500:]}")
-    vm_addr, gateway = setup.stdout.split()[-2:]
 
+
+def probe(args: argparse.Namespace, share: pathlib.Path, vm_addr: str, gateway: str) -> None:
+    """Run the probe pod and report what it and the canary saw."""
     sock = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
     sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
     sock.bind(("::", 0))

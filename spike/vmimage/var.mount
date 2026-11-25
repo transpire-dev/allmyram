@@ -1,0 +1,28 @@
+# /var on Lima's first additional disk, /dev/vdb (Lima names the device in
+# its cidata: LIMA_CIDATA_DISK_0_DEVICE). The whole disk, no partition table:
+# Lima's boot script runs growpart and fsck on <disk>1 of every additional
+# disk and so finds nothing to touch.
+#
+# This replaces the var.mount that ostree-system-generator writes (a bind
+# mount of the deployment's var on the root disk); a unit in /etc outranks
+# the generator's. An fstab line can't do it: the image's /etc/fstab is
+# replaced by the one bootc writes at install (it holds /boot).
+#
+# A fresh filesystem's root carries no SELinux label; rootcontext gives it
+# var_t, as /var has on a stock install.
+[Unit]
+Description=/var on the disposable disk
+Documentation=man:bootc-filesystem(7)
+DefaultDependencies=no
+Requires=allmyram-var-makefs.service
+After=allmyram-var-makefs.service local-fs-pre.target
+Before=local-fs.target
+
+[Mount]
+What=/dev/vdb
+Where=/var
+Type=xfs
+Options=rootcontext=system_u:object_r:var_t:s0
+
+[Install]
+RequiredBy=local-fs.target

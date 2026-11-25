@@ -11,12 +11,16 @@ One JSON line per measurement.
 
     python3 spike/lima_start_stop.py --cycles 5
 
-Run on the Mac, as the user. Assumes the Lima VM is the only
-Virtualization.framework VM running (no apple/container containers).
+--instance names another instance (experiment 22's x22), in the LIMA_HOME
+taken from the environment.
+
+Run on the Mac, as the user. With other Virtualization.framework VMs
+running, the instance's own is the first one started after its host agent.
 """
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import time
@@ -38,11 +42,36 @@ def vm(script: str, check: bool = True) -> subprocess.CompletedProcess:
     return run("limactl", "shell", INSTANCE, "sudo", "bash", "-c", script, check=check)
 
 
-def footprint_mb() -> float | None:
+def started(pid: str) -> float:
+    out = run("ps", "-o", "lstart=", "-p", pid, check=False).stdout.strip()
+    return time.mktime(time.strptime(out, "%a %b %d %H:%M:%S %Y")) if out else 0.0
+
+
+def instance_vm_pid() -> str | None:
+    """The instance's Virtualization.framework process.
+
+    launchd starts it, not Lima's host agent, so it is the first VM process
+    that started no earlier than the instance's host agent (vz.pid). None
+    when the instance is not running.
+    """
     pids = run("pgrep", "-f", VM_PROCESS, check=False).stdout.split()
-    if len(pids) != 1:
+    home = os.environ.get("LIMA_HOME", os.path.expanduser("~/.lima"))
+    try:
+        agent = open(os.path.join(home, INSTANCE, "vz.pid")).read().strip()
+    except OSError:
         return None
-    m = re.search(r"Footprint: ([\d.]+) (KB|MB|GB)", run("footprint", pids[0], check=False).stdout)
+    t0 = started(agent)
+    if not t0:
+        return None
+    after = sorted((started(p) - t0, p) for p in pids if started(p) >= t0)
+    return after[0][1] if after else None
+
+
+def footprint_mb() -> float | None:
+    pid = instance_vm_pid()
+    if pid is None:
+        return None
+    m = re.search(r"Footprint: ([\d.]+) (KB|MB|GB)", run("footprint", pid, check=False).stdout)
     if not m:
         return None
     return float(m.group(1)) * {"KB": 1 / 1024, "MB": 1, "GB": 1024}[m.group(2)]
@@ -103,9 +132,12 @@ def pulls() -> list[dict]:
 
 
 def main() -> None:
+    global INSTANCE
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--cycles", type=int, default=5)
+    parser.add_argument("--instance", default=INSTANCE)
     args = parser.parse_args()
+    INSTANCE = args.instance
     vm(f"crictl pull {SMALL} >/dev/null && crictl pull docker.io/library/python:3.13-alpine >/dev/null")
     for i in range(args.cycles):
         print(json.dumps(cycle(i)), flush=True)

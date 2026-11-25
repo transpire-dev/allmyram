@@ -1,0 +1,31 @@
+# Lima VM for experiment 23's breakdown: lima_stock.yaml's settings (the
+# runner's VM size, Lima's containerd and every port forward off, nothing
+# mounted) booting a local image file instead of a template's download, so
+# nothing new lands in Lima's download cache. Set the file on create. In a
+# scratch LIMA_HOME, never ~/.lima:
+#
+#   export LIMA_HOME=/private/tmp/claude-501/v23c
+#   limactl create --tty=false --name debian \
+#     --set '.images[0].location="/private/tmp/claude-501/v23c-img/debian-13-genericcloud-arm64-20261103-2651.qcow2"' \
+#     spike/lima_image_file.yaml
+#
+# The images are copies of the ones Lima's debian-13 and fedora-45
+# templates fetched for experiment 23.
+minimumLimaVersion: 2.0.0
+images:
+- location: /nonexistent-set-on-create
+  arch: aarch64
+vmType: vz
+cpus: 4
+memory: 8GiB
+plain: false
+containerd:
+  system: false
+  user: false
+ssh:
+  forwardAgent: false
+mounts: []
+portForwards:
+- guestPortRange: [1, 65535]
+  guestIP: 0.0.0.0
+  ignore: true

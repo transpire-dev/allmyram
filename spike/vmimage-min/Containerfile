@@ -1,0 +1,118 @@
+# The Mac runner's Lima VM as the smallest Fedora bootc image that holds
+# experiment 23's must-have list (docs/experiments.md, ## 23). Built up from
+# Fedora's `minimal` manifest with bootc-base-imagectl, instead of trimming
+# the standard image as #22 did. /var stays on the root disk: an unclean stop
+# recreates the whole instance from the cached raw. Built by
+# spike/vmimage/build.sh --image-dir spike/vmimage-min, which stages this
+# directory, deploy/linux/, gVisor's tarball and the linux/arm64 binaries
+# into the build context.
+#
+# Two images: `--target floor` is `minimal` exactly as Fedora composes it
+# (kernel, systemd, bootc; no Lima reader, no sshd), the floor to measure
+# against; the last stage is the runner's VM.
+
+# Fedora 45, quay.io/fedora/fedora-bootc:45 as of 2026-11-24 (the manifest
+# list; its linux/arm64 manifest is
+# sha256:44a2bbcd559f277e7580e25c2b056b5406d3ed6d9f265d5044b30b9286d38251).
+# Used only for its bootc-base-imagectl and its dnf repositories.
+FROM quay.io/fedora/fedora-bootc@sha256:d440aea898005f376bbf0bbe06c216abdba68dcdb6dfa5cb0fa246cd03fa8d8a AS builder
+
+FROM builder AS floor-rootfs
+RUN /usr/libexec/bootc-base-imagectl build-rootfs --manifest=minimal / /target-rootfs
+
+FROM scratch AS floor
+COPY --from=floor-rootfs /target-rootfs/ /
+LABEL containers.bootc=1
+ENV container=oci
+STOPSIGNAL SIGRTMIN+3
+CMD ["/sbin/init"]
+
+# The must-have list on top of minimal less dnf and kmscon
+# (allmyram-manifest.yaml says why), composed in one go so that weak
+# dependencies stay out (minimal's `recommends: false`). `--exclude dnf5`
+# can't do it: minimal names /usr/bin/dnf itself.
+FROM builder AS vm-rootfs
+COPY allmyram-manifest.yaml /usr/share/doc/bootc-base-imagectl/manifests/allmyram.yaml
+RUN /usr/libexec/bootc-base-imagectl build-rootfs --manifest=allmyram --no-docs \
+      --install cloud-init \
+      --install systemd-networkd \
+      --install openssh-server \
+      --install sudo \
+      --install shadow-utils --install procps-ng --install util-linux --install kmod \
+      --install containerd --install containernetworking-plugins \
+      --install nftables --install iproute \
+      / /target-rootfs
+
+FROM builder AS gvisor
+COPY gvisor.tar.zstd /tmp/gvisor.tar.zstd
+RUN mkdir /tmp/gvisor /gvisor && tar --zstd -xf /tmp/gvisor.tar.zstd -C /tmp/gvisor && \
+    install -m 0755 /tmp/gvisor/runsc /tmp/gvisor/containerd-shim-runsc-v1 /gvisor/ && \
+    cp -r /tmp/gvisor/gvisor-bin /gvisor/gvisor-bin && chmod -R go-w /gvisor/gvisor-bin
+
+FROM scratch
+COPY --from=vm-rootfs /target-rootfs/ /
+LABEL containers.bootc=1
+ENV container=oci
+STOPSIGNAL SIGRTMIN+3
+CMD ["/sbin/init"]
+
+# cloud-init renders Lima's network-config for networkd (NetworkManager is
+# not here), but Fedora's presets leave networkd disabled: no DHCP, no SSH.
+RUN systemctl enable systemd-networkd
+
+# minimal enables bootupd's bootloader update at every boot. This VM is
+# never updated in place (a new image means a new instance), and bootupd
+# fails on the aleph bootc writes for an image with no
+# org.opencontainers.image.created or .version label.
+RUN systemctl disable bootloader-update.service
+
+# Nothing waits for the network to be online (cloud-init reads Lima's cidata
+# disk, the warden needs only the bridge), and waiting cost 1.7 s per boot.
+RUN systemctl disable systemd-networkd-wait-online.service
+
+# Lima's SELinux module, so its boot script doesn't rebuild the policy at
+# every fresh instance (see the file).
+COPY lima-sshd-session.cil /tmp/lima-sshd-session.cil
+RUN semodule -i /tmp/lima-sshd-session.cil && rm /tmp/lima-sshd-session.cil
+
+# A small initramfs for this VM only (see the file), regenerated in place of
+# the kernel's generic one.
+COPY dracut-lima.conf /usr/lib/dracut/dracut.conf.d/90-allmyram-lima.conf
+RUN kver=$(cd /usr/lib/modules && echo *) && \
+    dracut --force /usr/lib/modules/$kver/initramfs.img $kver && \
+    ls -l /usr/lib/modules/$kver/initramfs.img
+
+# Users with fixed ids, so warden.json and containerd's config can name them
+# at build time.
+COPY sysusers.conf /usr/lib/sysusers.d/allmyram.conf
+RUN systemd-sysusers
+
+# gVisor, checked against install.sh's pinned sha512 by build.sh, where
+# install.sh puts it. /usr/local is part of the read-only /usr (minimal's
+# `opt-usrlocal: root`). runsc finds gvisor-bin/ next to itself. Unpacked
+# in the builder: this image has no tar.
+COPY --from=gvisor /gvisor/ /usr/local/bin/
+RUN /usr/local/bin/runsc --version | head -1
+
+COPY allmyram allmyram-warden /usr/local/bin/
+
+COPY containerd.toml /etc/containerd/config.toml
+RUN containerd -c /etc/containerd/config.toml config dump >/dev/null
+
+# deploy/linux's units, egress rules and CNI network, with install.sh --vm's
+# changes (the warden's VM drop-in, the proxy's @SHARE@) and the proxy
+# ordered after containerd.
+COPY deploy-linux/05-allmyram-egress.conflist /etc/cni/net.d/
+COPY deploy-linux/egress.nft /etc/allmyram/egress.nft
+COPY deploy-linux/allmyram.slice deploy-linux/allmyram-egress.service \
+     deploy-linux/allmyram-warden.service deploy-linux/allmyram-proxy.service \
+     /usr/lib/systemd/system/
+COPY warden-vm.conf /usr/lib/systemd/system/allmyram-warden.service.d/vm.conf
+COPY proxy-after-containerd.conf /usr/lib/systemd/system/allmyram-proxy.service.d/after-containerd.conf
+COPY warden.json /etc/allmyram/warden.json
+RUN sed -i 's|@SHARE@|/var/lib/allmyram/share|' /usr/lib/systemd/system/allmyram-proxy.service && \
+    systemctl enable containerd allmyram-egress allmyram-warden allmyram-proxy
+
+COPY tmpfiles.conf /usr/lib/tmpfiles.d/allmyram.conf
+
+RUN bootc container lint

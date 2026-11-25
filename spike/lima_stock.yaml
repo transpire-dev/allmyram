@@ -1,0 +1,26 @@
+# Lima VM for experiment 23's comparison: one of Lima's own stock images at
+# the runner's VM size, with Lima's containerd and every port forward off and
+# nothing mounted. Debian 13 as it stands; another image by editing `base`
+# (`--set .base` fails validation). In a scratch LIMA_HOME, never ~/.lima:
+#
+#   export LIMA_HOME=/private/tmp/claude-501/v23
+#   limactl create --tty=false --name debian spike/lima_stock.yaml
+#   sed s/debian-13/fedora-45/ spike/lima_stock.yaml > $LIMA_HOME/fedora.yaml
+#   limactl create --tty=false --name fedora $LIMA_HOME/fedora.yaml
+minimumLimaVersion: 2.0.0
+base:
+- template:_images/debian-13
+vmType: vz
+cpus: 4
+memory: 8GiB
+plain: false
+containerd:
+  system: false
+  user: false
+ssh:
+  forwardAgent: false
+mounts: []
+portForwards:
+- guestPortRange: [1, 65535]
+  guestIP: 0.0.0.0
+  ignore: true

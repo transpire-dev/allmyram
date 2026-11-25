@@ -1,0 +1,52 @@
+# rpm-ostree manifest for experiment 23's VM: bootc-base-imagectl's `minimal`
+# (minimal.yaml with fedora-includes/generic.yaml and minimal/manifest.yaml,
+# in the pinned fedora-bootc:45 base) less what the VM has no use for. The
+# Containerfile puts it beside minimal.yaml in the builder, so the includes
+# below are minimal's own pieces, unchanged.
+#
+# Left out of minimal, each for a reason (tpm2-tools stays, though the VM
+# has no TPM: minimal/initramfs.yaml adds dracut's tpm2-tss module, which
+# fails the compose without it):
+# - dnf (`/usr/bin/dnf`) and fedora-repos-archive: nothing is installed in
+#   the running VM, and with dnf present Lima's boot script runs `dnf install
+#   tar rsync`, which fails on the read-only root and fails the boot script.
+# - kmscon: a console on the VM's virtual terminals; Lima's VM has no display.
+metadata:
+  summary: minimal without dnf and kmscon, for allmyram's Lima VM.
+
+edition: "2024"
+
+variables:
+  passwd_mode: full
+  distro: "fedora"
+
+recommends: false
+
+container-cmd:
+  - /sbin/init
+
+remove-from-packages:
+  - [systemd, /usr/lib/systemd/system/sysinit.target.wants/systemd-firstboot.service]
+
+include:
+  - minimal/kernel.yaml
+  - minimal/postprocess-conf.yaml
+  - minimal/tmpfiles.yaml
+  - minimal/bootc.yaml
+  - minimal/bootupd.yaml
+  - minimal/ostree.yaml
+  - minimal/initramfs.yaml
+  - minimal/basic-fixes.yaml
+  - minimal/kernel-install.yaml
+  - minimal/systemd-presets.yaml
+  - minimal/ca-trust.yaml
+
+packages:
+  - coreutils
+  # rpm-ostree's compose runs `rpm` inside the target (for systemd-sysusers'
+  # step); minimal gets it through dnf.
+  - rpm
+  - selinux-policy-targeted
+  - container-selinux
+  - tpm2-tools
+  - systemd-resolved
