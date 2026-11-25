@@ -177,7 +177,8 @@ it ran without `--join` and the runner has not joined.
 - A lost owner key (or one a fingerprint change invalidated): run
   `allmyram init --new-owner` with a new key and rejoin every runner with
   `allmyram invite` and `install.sh --join`. A join under a new owner key
-  replaces the old key and drops the revocations made under it.
+  replaces the old key and drops the revocations made under it, and the
+  sink record and the telemetry kept for the old owner's sink.
 
 The runner's tailcat address is made when it joins, and goes to the laptop in
 the join; nothing is copied by hand. It includes the Tailscale relay (DERP)
