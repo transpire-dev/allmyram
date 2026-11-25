@@ -1638,6 +1638,9 @@ func TestInterruptWithTheRunnerGone(t *testing.T) {
 	if got != ExitRunnerLost || !strings.Contains(stderr.String(), "could not confirm") || !strings.Contains(stderr.String(), "allmyram attach --runner "+runnerName) {
 		t.Errorf("exit %d, stderr %q; want 126, the failure and the attach hint", got, stderr.String())
 	}
+	if ids := g.backend.runIDs(); len(ids) != 1 || !strings.Contains(stderr.String(), "allmyram cancel --runner "+runnerName+" "+ids[0]) {
+		t.Errorf("stderr %q; want a cancel hint naming the runner and run %v", stderr.String(), ids)
+	}
 }
 
 // A second interrupt while the cancel waits on the runner exits at once.

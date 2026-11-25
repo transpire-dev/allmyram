@@ -1128,7 +1128,7 @@ func (f *follower) cancelRun() int {
 		fmt.Fprintf(f.stderr, "allmyram: run %s has already ended (%s), but runner %q could not stop its sandbox yet and keeps trying (%v)\n", f.runID, st.Reason, f.c.name, err)
 		return ExitRunnerLost
 	}
-	hint := fmt.Sprintf("it may still be running. Reattach with: allmyram attach --runner %s %s (or stop it with allmyram cancel)", f.c.name, f.runID)
+	hint := fmt.Sprintf("it may still be running. Reattach with: allmyram attach --runner %s %s (or stop it with: allmyram cancel --runner %s %s)", f.c.name, f.runID, f.c.name, f.runID)
 	if f.c.abort.Err() != nil {
 		fmt.Fprintf(f.stderr, "allmyram: stopped waiting for runner %q to confirm that run %s is cancelled; %s\n", f.c.name, f.runID, hint)
 	} else {
