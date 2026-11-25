@@ -17,7 +17,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -472,23 +471,6 @@ func loadHostKey(path string) (ssh.Signer, error) {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	return key, nil
-}
-
-// parseHostCert parses text, read from path, as an SSH host certificate that
-// names the runner name among its principals.
-func parseHostCert(text []byte, path, name string) (*ssh.Certificate, error) {
-	pub, _, _, _, err := ssh.ParseAuthorizedKey(text)
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
-	}
-	cert, ok := pub.(*ssh.Certificate)
-	if !ok || cert.CertType != ssh.HostCert {
-		return nil, fmt.Errorf("%s is not an SSH host certificate", path)
-	}
-	if !slices.Contains(cert.ValidPrincipals, name) {
-		return nil, fmt.Errorf("%s certifies %v, not this runner's name %q", path, cert.ValidPrincipals, name)
-	}
-	return cert, nil
 }
 
 // parseNodeKeys parses "nodekey:<hex>" client keys.
