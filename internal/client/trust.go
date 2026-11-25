@@ -244,7 +244,7 @@ func (c *Client) runCommand(ctx context.Context, client *ssh.Client, command str
 	go func() {
 		sess, err := client.NewSession()
 		if err != nil {
-			done <- fmt.Errorf("lost the connection to runner %q: %w", c.name, err)
+			done <- fmt.Errorf("lost the connection to %s: %w", c.member(), err)
 			return
 		}
 		stop := context.AfterFunc(sessCtx, func() { sess.Close() })
@@ -254,7 +254,7 @@ func (c *Client) runCommand(ctx context.Context, client *ssh.Client, command str
 		sess.Stdout = &limitedBuffer{buf: &stdout, max: max + 1}
 		sess.Stderr = &limitedBuffer{buf: &stderr, max: 64 << 10}
 		if err := sess.Run(command); err != nil {
-			done <- sessionError(c.name, err, stderr.String())
+			done <- sessionError(c.member(), err, stderr.String())
 			return
 		}
 		done <- nil
@@ -265,10 +265,10 @@ func (c *Client) runCommand(ctx context.Context, client *ssh.Client, command str
 			return nil, err
 		}
 	case <-ctx.Done():
-		return nil, fmt.Errorf("the runner did not answer %s within %s: %w", command, c.trustTimeout, ctx.Err())
+		return nil, fmt.Errorf("%s did not answer %s within %s: %w", c.member(), command, c.trustTimeout, ctx.Err())
 	}
 	if stdout.Len() > max {
-		return nil, fmt.Errorf("runner %q sent more than %d bytes", c.name, max)
+		return nil, fmt.Errorf("%s sent more than %d bytes", c.member(), max)
 	}
 	return stdout.Bytes(), nil
 }
@@ -279,5 +279,5 @@ func (c *Client) warnIf(err error) {
 		return
 	}
 	msg := strings.Join(strings.Fields(err.Error()), " ")
-	fmt.Fprintf(c.warn, "allmyram: warning: runner %q: %s\n", c.name, msg)
+	fmt.Fprintf(c.warn, "allmyram: warning: %s: %s\n", c.member(), msg)
 }

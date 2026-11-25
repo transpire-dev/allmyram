@@ -155,3 +155,41 @@ func TestSendRunnerListRefusals(t *testing.T) {
 		t.Errorf("dialled %d times, want none", n)
 	}
 }
+
+// Errors about a sink call it a sink.
+func TestSinkErrorsNameASink(t *testing.T) {
+	g := newRig(t)
+	addr, _, _ := g.serveSink("collector")
+	otherKey := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(newSigner(t).PublicKey())))
+	for name, entry := range map[string]laptopdir.SinkEntry{
+		// A port nothing listens on, held by a listener closed at once.
+		`could not reach sink "collector"`: {Address: closedAddr(t), HostKey: otherKey},
+		// The sink's certificate does not certify the pinned host key.
+		`sink "collector" failed its host check`: {Address: addr, HostKey: otherKey},
+	} {
+		err := g.laptop().UpdateConfig(func(c *laptopdir.Config) error {
+			delete(c.Sinks, "collector")
+			entry.ClientNodeKey = key.NewNode().Public().String()
+			return c.AddSink("collector", entry)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = g.clientWith("collector", Options{}).SyncTrust(context.Background())
+		if err == nil || !strings.Contains(err.Error(), name) || strings.Contains(err.Error(), "runner") {
+			t.Errorf("SyncTrust = %v, want an error saying %s and never runner", err, name)
+		}
+	}
+}
+
+// closedAddr returns a loopback address nothing listens on.
+func closedAddr(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	ln.Close()
+	return addr
+}
