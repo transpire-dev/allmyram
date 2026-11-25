@@ -1897,3 +1897,208 @@ footprint from `footprint <pid>` of the instance's
 | 4d. Packages (#22: 567) | 230–290 |
 | 4e. Image: raw allocated, zstd -10 (#22: 2.8 GiB in the build VM, 1.26 GB) | 1.5–2 GiB, 550–750 MB |
 | 5. Proxy with `After=containerd.service` | no failed first start at any boot |
+
+### Setup (2026-11-24)
+
+- The MacBook (32 GB) and Lima 2.3.0 as in #22. VMs in scratch
+  `LIMA_HOME`s (`/private/tmp/claude-501/v23b` for the build VM,
+  `/private/tmp/claude-501/v23` for the rest); one VM running at a time
+  while measuring.
+- **Images**, all from `spike/vmimage-min/Containerfile` on the same
+  pinned base as #22, built by `spike/vmimage/build.sh --image-dir
+  spike/vmimage-min` (which gained `--image-dir`, `--target`, and per-image
+  `podman-build.args` and `image-builder.args`):
+  - **floor**: `--target floor`, `bootc-base-imagectl build-rootfs
+    --manifest=minimal` exactly as Fedora composes it. No sshd and no
+    cidata reader, so Lima never reaches it; it boots and idles.
+  - **B**: `allmyram-manifest.yaml` (minimal less dnf and kmscon, plus rpm,
+    which the compose needs) with the must-have list added by
+    `--install`, then #22's users, gVisor, binaries, config and units, the
+    proxy ordered after containerd, networkd enabled, bootupd's
+    `bootloader-update.service` disabled.
+  - **C** (the result): B plus an initramfs for this VM only
+    (`dracut-lima.conf`), Lima's SELinux module installed at build
+    (`lima-sshd-session.cil`), and `systemd-networkd-wait-online` disabled.
+- **Lima**: `spike/lima_vmimage_min.yaml`, #22's template without the
+  second disk: 4 CPUs, 8 GiB, `disk: 20GiB`, `guestInstallPrefix:
+  /var/usrlocal`, the share, the socket forward, the ports rule. Stock
+  images: `spike/lima_stock.yaml` (`template:_images/debian-13` or
+  `fedora-45`, Lima's containerd off, no mounts). #22's image rerun from
+  its raw in `/private/tmp/claude-501/v22out` with `spike/lima_bootc.yaml`.
+- **Scripts:** `spike/lima_footprint.py idle` reads `footprint` of the
+  instance's `Virtualization.framework` process 30, 60 and 90 s after
+  `limactl start` returns (for the floor, after the VM process appears),
+  after a stop and start unless said otherwise; `inside` lists
+  `/proc/meminfo` and each cgroup's memory. `spike/lima_vm_reset.py`
+  (`check`, `warm`, `fresh`, `kill`) is `lima_bootc_var.py` without the
+  `/var` disk: an unclean stop is answered by `limactl delete` and
+  `limactl create` from the cached raw. `spike/lima_egress_check.py
+  --image --tools-dir` runs #18's probe with crictl 1.29.0 (cri-tools'
+  release tarball, sha256 checked) from the share, since the image has
+  no crictl.
+
+### Raw results
+
+**What it took** (each now in the Containerfile or the build files):
+
+| Problem | Evidence | Fix |
+|---|---|---|
+| `build-rootfs` can't run in a plain `podman build` | `bwrap: Creating new namespace failed: Operation not permitted` | `--cap-add=all --security-opt=label=type:container_runtime_t --device=/dev/fuse` |
+| image-builder runs osbuild inside the image, which has no Python | `bwrap: execvp /run/osbuild/runner/org.osbuild.linux: No such file or directory` | `--bootc-build-ref` the pinned base (by a local tag: given the digest, image-builder looks for the arm64 manifest's digest and doesn't find it) |
+| no `tar` in the image | `tar: command not found` | gVisor unpacked in a builder stage |
+| no network, so no SSH | Lima waited on `192.168.5.15:22`; Fedora's presets leave `systemd-networkd` disabled | enable it |
+| dnf in the image | Lima's `30-install-packages.sh` runs `dnf install tar rsync` whenever dnf exists; it fails on the read-only root, and Lima's boot script and `cloud-init-main` fail with it | a manifest without dnf (`--exclude dnf5` fails: minimal names `/usr/bin/dnf`) |
+| `bootloader-update.service` fails at every boot | `bootupctl: Parsing "/sysroot/.bootc-aleph.json": invalid type: null`: bootc writes a null timestamp for an image with no `org.opencontainers.image.created` label | disabled; the VM is never updated in place |
+
+**Packages** (`rpm -qa` from the image's database): floor 239; C 271 (#22:
+567). C over the floor: cloud-init and 26 Python packages, openssh-server,
+sudo, systemd-networkd, containerd, runc, containernetworking-plugins,
+nftables, iproute, shadow-utils and their libraries; the floor's dnf5 and
+its 9 libraries, fedora-repos-archive, kmscon and its 3 libraries are gone.
+
+**1. Boot, share, socket, SELinux** (image C, `lima_vm_reset.py check`,
+fresh instance): SELinux enforcing; `/` composefs read-only, `touch
+/usr/bin/x` refused; `/var` is the deployment's `var` on the root disk;
+the share mounted `context=nfs_t`, written by VM root and read on the Mac;
+the socket `0600` on the Mac; a warden job exit 0, `Completed`, uid 882 in
+gVisor, its CRI log read on the Mac; containerd, egress, warden, proxy,
+cloud-final and the guest agent active; no failed units; AVC denials 0.
+Lima reached SSH through vsock (systemd's `sshd-vsock.socket`, from
+systemd-ssh-generator): "Detected SSH server is listening on the vsock
+port".
+
+**2. Forced egress** (`lima_egress_check.py --image`): as #18 and #22.
+`https://example.com` through the proxy 200 (the real proxy logged
+`"decision":"allow","rule":"public"`); 1.1.1.1:443 and IPv6 network
+unreachable; the canary at the gateway, the VM and the Mac's three
+addresses, and the VM's sshd network unreachable; `10.78.0.1:22` and `:53`
+timed out (`iifname "allmyram-e0" drop` counted 25 packets); the canary saw
+nothing.
+
+**4. Hard kill, recreate the instance** (`lima_vm_reset.py kill`: a warden
+job `sleep 600` running, `kill -9` of the VM's process, `limactl delete
+--force`, `limactl create` from the cached raw, `limactl start`). Twice:
+once ~70 s into the VM's life, once 15 s after a start (where #22's
+`/etc` broke). Both: recreate 0.30–0.31 s, warden reachable 7.8–8.8 s
+after `limactl start`, same image digest, a new machine-id, the next job
+exit 0, the killed run `unknown` to the warden.
+
+**5. The proxy after containerd.** No failed start in any boot of C (a
+fresh boot and two warm boots checked in the journal): the proxy's main
+process started ~1 ms after containerd became active.
+
+**Times** (image C):
+
+| Case | `limactl start` (s) | start → warden job exited (s) |
+|---|---|---|
+| Warm (4) | 7.73–7.79 | 7.98–8.06 |
+| Fresh instance (4; `limactl create` 0.26–0.34 s; alpine pulled each time) | 7.82–9.92 | 11.78–14.13 |
+
+In the guest (`systemd-analyze`, warm): kernel 0.09–0.12 s, initrd
+1.36–1.56 s, userspace 3.3–3.9 s. Image B's fresh start took 14.3 s with
+9.7 s of userspace: Lima's boot script rebuilt the SELinux policy to add
+its module (~4 s) and `systemd-networkd-wait-online` took 1.7 s.
+
+**Idle footprint at 8 GiB** (MB, `footprint`; warm boots unless said):
+
+| VM | 30 / 60 / 90 s |
+|---|---|
+| Floor: `minimal` as Fedora ships it, first boot | 927 / 927 / 927 |
+| Floor, warm (two boots) | 806 / 806, and 831 (plateau of a sampled boot) |
+| Stock Debian 13 (Lima's image, no containerd) | 664 / 666 / 665 |
+| Stock Fedora 45 (Lima's image, no containerd) | 1097 / 1097 / 1097 |
+| #22's image, this method (two boots) | 1364 / 1364 / 1364, 1350 / 1350 |
+| B (two boots) | 1150 / 1150 / 1150, 1170 / 1170 / 1170 |
+| C (three boots) | 1102 / 1101 / 1101, 1095 / 1095 / 1095, 1067 / 1067 / 1067 |
+| C, a fresh instance's first boot | 1198 / 1198 / 1198 |
+
+**Where the memory goes** (`lima_footprint.py inside`, warm, idle, no job
+yet; MiB unless said):
+
+| | Debian 13 stock | #22 | C |
+|---|---|---|---|
+| Outside the guest's MemTotal (kernel, page structures, reserved) | 252 | 287 | 287 |
+| Guest used (MemTotal − MemFree) | 311 | 686 | 573 |
+| of which page cache | 133 | 355 | 312 |
+| of which anonymous | 49 | 167 | 115 |
+| of which slab | 42 | 90 | 82 |
+| Host footprint (MB) | 665 | 1350–1364 | 1067–1102 |
+| Footprint the guest can't see (≈ footprint − the two above) | ~100 | ~380 | ~225 |
+| Initramfs (compressed, as freed at boot) | 17.6 MB | 95.5 MB | 18.2 MB |
+
+C's cgroups: containerd 100 (71 of it file pages: its 37 MB binary and its
+data), systemd itself 110 (75 file), the proxy 31 (28: its 30 MB binary),
+the guest agent 30, udevd 23, the user session 16, the warden 14, journald
+12, logind 9, sshd 10; the rest of `system.slice`'s 220 file pages (~70)
+belongs to units that have exited: cloud-init's Python and Lima's boot
+scripts. `cloud-init-main` (which runs every stage in cloud-init 26) peaks
+at 143–170 MB per boot; on a fresh instance of B, where Lima's boot script
+rebuilt the SELinux policy inside it, at 390 MB. #22 has the same core plus
+NetworkManager 16, udisks2 23, polkit 10, chronyd 9, kmscon 8, irqbalance,
+gssproxy and avahi.
+
+**The host keeps what the guest touched.** vz's balloon (Lima attaches
+`VZVirtioTraditionalMemoryBalloonDevice`) offers feature bits 0 and 2 only
+(`/sys/bus/virtio/devices/virtio7/features`), no free page reporting. In C,
+`echo 3 > drop_caches` freed ~360 MiB in the guest and the footprint stayed
+at 1124 MB. So boot-time work counts in full: the footprint of a floor
+boot, sampled every 0.5 s, was 144 MB before the kernel (firmware, GRUB),
+572 MB half a second into the kernel (page structures for 8 GiB, the 61 MB
+generic initramfs unpacked to 110 MB with 1894 modules), then 831 MB once
+userspace settled. Freed pages count until the guest reuses them.
+
+**Image** (C): raw 10 GiB apparent, 1.63 GiB allocated in the build VM,
+zstd -10 614,875,471 bytes (B 637,110,025; floor 469,750,846; #22
+1,258,592,401). `zstd -d --sparse` on the Mac left 4.46 GiB allocated.
+Partitions as #22. Build with the base and layers cached: 230 s
+(`podman build` 73 s, image-builder 115 s, unpack 31 s); no cold build
+was timed.
+
+**Other findings.** gVisor (the pinned release-20261116.0 and master)
+supports host pages of 4K and 64K only (`hostarch.IsSupportedPageSize`), so
+Fedora's 16K-page kernel, which would match the Mac's 16K pages, can't run
+the jobs. Regenerating the initramfs in the Containerfile logs
+`dracut-install: ERROR: installing '/root'` (in this base `/root` links to
+`/var/roothome`); the image boots regardless. One start of the build VM
+hung after SSH was found on vsock and needed `limactl stop --force`; the
+next start was fine.
+
+### What we learned
+
+- **The smallest image passes the gate's checks**: boot with SELinux
+  enforcing, forced egress unchanged, a hard kill answered by recreating the
+  instance. Six small fixes, all in the build or one unit each.
+- **Fedora's floor is above Debian's whole VM.** `minimal`, kernel and
+  systemd only, idles at 806–927 MB; stock Debian 13 idles at 665 and #18's
+  Debian with containerd and gVisor at 700. Fedora's boot (a generic 110 MB
+  initramfs, 35 MiB more outside MemTotal than Debian's cloud kernel) costs
+  ~150–250 MB before anything of ours runs.
+- **C idles at 1067–1102 MB**, 250–300 MB under #22 (1350–1364 by this
+  method) and ~150–300 MB over the floor. Above the floor: containerd 100,
+  the proxy 31, the guest agent 30, the warden 14, sshd and the session 25,
+  and cloud-init (a 143–170 MB peak each boot, ~70 MB of Python left in the
+  cache). C's changes over B (mostly the VM's own initramfs, 61 → 18 MB
+  compressed) saved 50–100 MB warm; baking Lima's SELinux module cut a
+  fresh instance's start by ~4 s and cloud-init's peak from 390 to 170 MB.
+- **What the guest touches at boot stays on the Mac.** No free page
+  reporting under vz, so transient work (initramfs, cloud-init, a policy
+  rebuild) is paid for as long as the VM runs. Smaller means touching
+  less, not only holding less.
+- **C starts faster than #22:** warm 7.7–7.8 s (#22 8.4–9.9 s, #17's
+  Debian 4.6–6.8 s), fresh instance to a finished job 11.8–14.1 s (#22
+  16.5–16.9 s). 271 packages, 615 MB compressed.
+
+### What it changes
+
+- For Gavin before Tasks 11+: a Fedora bootc VM can be cut to ~1.1 GB idle,
+  not to Debian's 0.7 GB; the floor alone is 0.8–0.9 GB. Choices: take C
+  (~400 MB more than Debian per running VM, for a pinned read-only OS); try
+  replacing cloud-init with a small cidata reader (an estimated 100–150 MB,
+  not built here, at the cost of tracking Lima's `user-data` by hand); or
+  the plan's fallback, a baked Debian raw reset by recreating the instance.
+- If C goes forward, Tasks 11+ build from `spike/vmimage-min`: its own
+  manifest, the must-have list, the VM's own initramfs, Lima's SELinux
+  module baked in, networkd, no dnf, no second disk, the proxy after
+  containerd (which `deploy/linux/allmyram-proxy.service` should get too).
+- The build needs extra podman privileges and a separate build root for
+  image-builder; both are in `spike/vmimage-min/*.args`.
