@@ -255,7 +255,7 @@ func (r *Runner) stagingDir(runID string) string { return filepath.Join(r.cfg.St
 // padsDir is where a run's pads are staged, one directory per pad, beside
 // its workspace so pads never appear inside /workspace.
 func (r *Runner) padsDir(runID string) string {
-	return filepath.Join(r.cfg.StagingRoot, runID+".pads")
+	return filepath.Join(r.cfg.StagingRoot, runID+job.PadsStagingSuffix)
 }
 
 func (r *Runner) repoPath(key string) string { return filepath.Join(r.cfg.RepoDir, key+".git") }
@@ -607,9 +607,22 @@ func (r *Runner) publishPads(e *ending) []PadResult {
 	// before Reconcile ends it again as RunnerRestarted keeps its old
 	// outcome, and is not published.
 	publish := r.pads != nil && rec.Reason == e.o.reason && publishingReasons[e.o.reason]
+	// Why a writable pad of a run whose outcome publishes was not published.
+	// A run whose outcome doesn't publish (Cancelled, say) needs no reason.
+	var unpublished string
+	switch {
+	case publish || !publishingReasons[rec.Reason]:
+	case r.pads == nil:
+		unpublished = "this runner's scratch pads are unavailable"
+	case e.o.reason == outcomeRunnerRestarted.reason:
+		unpublished = "the runner restarted before publishing"
+	}
 	results := make([]PadResult, 0, len(rec.Job.Pads))
 	for _, p := range rec.Job.Pads {
 		res := PadResult{Name: p.Name, Scope: p.Scope, SoftMaxBytes: p.SoftMaxBytes, Copied: r.padsCopied}
+		if !publish && !p.ReadOnly {
+			res.Error = unpublished
+		}
 		if publish && !p.ReadOnly {
 			version, n, err := r.pads.publish(padRefFor(rec, p), filepath.Join(r.padsDir(e.runID), p.Name), p.SoftMaxBytes)
 			if err != nil {
@@ -802,7 +815,7 @@ func (r *Runner) restoreWorkspaceAccess(runID string) (bool, error) {
 	switch {
 	case err == nil:
 		for _, p := range rec.Job.Pads {
-			dirs = append(dirs, filepath.Join(r.cfg.WorkspaceRoot, runID+".pad-"+p.Name))
+			dirs = append(dirs, filepath.Join(r.cfg.WorkspaceRoot, runID+job.PadEntrySeparator+p.Name))
 		}
 	case !errors.Is(err, fs.ErrNotExist): // a probe has no record, and no pads
 		r.log.Error("read run record to restore its pads' permissions", "run_id", runID, "err", err)

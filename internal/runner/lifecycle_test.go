@@ -1299,6 +1299,92 @@ func TestPadCloneFailureFailsTheStart(t *testing.T) {
 	assertEmpty(t, g.cfg.StagingRoot)
 }
 
+// A cancel that arrives while a pad clones stops the clone, and the run's
+// staged pads are removed as for any other clone failure.
+func TestCancelDuringPadClone(t *testing.T) {
+	g := newTestRig(t)
+	root := g.usePads()
+	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
+	clone := filepath.Join(filepath.Dir(root), "clone")
+	for _, f := range []string{"a/1", "a/2", "b/3", "c"} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(clone, f)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(clone, f), []byte(f), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, err := g.r.pads.publish(padRef{Scope: job.PadRepo, Repo: repo, Name: "target", Branch: "main"}, clone, 0); err != nil {
+		t.Fatal(err)
+	}
+	var cloneErr error
+	g.r.pads.clone = func(ctx context.Context, src, dst string) error {
+		g.r.ctl(strings.TrimSuffix(filepath.Base(filepath.Dir(dst)), ".pads")).requestCancel()
+		cloneErr = cloneTree(ctx, src, dst)
+		return cloneErr
+	}
+	id, err := g.r.Submit(context.Background(), SubmitRequest{Job: padJob(targetPad), Repo: repo, Snapshot: snap, Branch: "main"})
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	if !errors.Is(cloneErr, context.Canceled) {
+		t.Errorf("the clone returned %v, want context.Canceled", cloneErr)
+	}
+	if rec := g.record(id); rec.State != Stopped || rec.Reason != "Cancelled" {
+		t.Errorf("record %+v, want Stopped/Cancelled", rec)
+	}
+	if n := g.backend.createCount(); n != 0 {
+		t.Errorf("Create called %d times", n)
+	}
+	assertEmpty(t, g.cfg.StagingRoot)
+}
+
+// A run that ended Completed but whose sandbox was still up across a
+// restart is ended again by Reconcile as RunnerRestarted; its writable pad
+// is not published, and its result says why. A read-only pad needs no
+// reason.
+func TestUnpublishedPadSaysWhy(t *testing.T) {
+	for _, tc := range []struct {
+		name, want string
+		pads       bool
+	}{
+		{"runner restarted", "the runner restarted before publishing", true},
+		{"pads unavailable", "this runner's scratch pads are unavailable", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newTestRig(t)
+			if tc.pads {
+				g.usePads()
+			}
+			deps := job.Pad{Name: "deps", Scope: job.PadGlobal, Path: "/deps", ReadOnly: true}
+			now := time.Now().UTC()
+			rec := Record{RunID: "r-0000000000000003", State: Exited, Reason: "Completed", Job: padJob(targetPad, deps),
+				Created: now, Finished: now, TeardownPending: true}
+			if err := g.r.store.Put(rec); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(filepath.Join(g.cfg.StagingRoot, rec.RunID+".pads", "target"), 0o770); err != nil {
+				t.Fatal(err)
+			}
+			if err := g.r.Reconcile(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			got := g.record(rec.RunID)
+			want := []PadResult{
+				{Name: "target", Scope: job.PadRepo, Error: tc.want, Copied: g.r.padsCopied},
+				{Name: "deps", Scope: job.PadGlobal, Copied: g.r.padsCopied},
+			}
+			if got.Reason != "Completed" || !slices.Equal(got.PadResults, want) {
+				t.Errorf("record %+v, want Completed with pad results %+v", got, want)
+			}
+			if tc.pads && g.versions() != 0 {
+				t.Errorf("%d pad versions, want none", g.versions())
+			}
+			assertEmpty(t, g.cfg.StagingRoot)
+		})
+	}
+}
+
 func TestReconcileSweepsPads(t *testing.T) {
 	g := newTestRig(t)
 	root := g.usePads()
