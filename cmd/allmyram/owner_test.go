@@ -374,6 +374,22 @@ func TestRemoveRunnerWarnsOfUnreachableSink(t *testing.T) {
 	}
 }
 
+// A revocation the sink cannot be reached for still succeeds, with a
+// warning saying how to send it later; so does rotating the client key.
+func TestRevocationsWarnOfUnreachableSink(t *testing.T) {
+	configPath, _ := laptopWithDayKey(t, time.Hour)
+	setSink(t, configPath, addSink(t, configPath, "collector"))
+	for _, args := range [][]string{
+		{"revoke", "--config", configPath, authorizedLine(trusttest.Ed25519Signer(t).PublicKey())},
+		{"rotate-client-key", "--config", configPath},
+	} {
+		code, _, errs := runCmd(t, args...)
+		if code != 0 || !strings.Contains(errs, `warning: the sink has not got the revocations`) || !strings.Contains(errs, "allmyram sync-sink") {
+			t.Errorf("%s: code=%d stderr=%q, want 0 with a warning naming sync-sink", args[0], code, errs)
+		}
+	}
+}
+
 // Removing a sink the runners' record does not name drops it without a
 // prompt; removing the one it names signs a record naming no sink (one
 // prompt) and says which runners it reached.

@@ -388,7 +388,7 @@ func runRenew(args []string, stdout, stderr io.Writer) int {
 }
 
 func runRevoke(args []string, stdout, stderr io.Writer) int {
-	fs := newFlagSetWithArgs("revoke", "KEY", "to revoke a client key for good: the owner key signs the revocation (one Touch ID prompt) and it goes to every runner. KEY is a .pub file or an authorized-key line (quote it). Runners not reached get it on the laptop's next connection; run revoke again to retry them now. To replace this laptop's own key, use rotate-client-key.", stderr)
+	fs := newFlagSetWithArgs("revoke", "KEY", "to revoke a client key for good: the owner key signs the revocation (one Touch ID prompt) and it goes to every runner and the sink. KEY is a .pub file or an authorized-key line (quote it). Runners not reached get it on the laptop's next connection; run revoke again to retry them now. To replace this laptop's own key, use rotate-client-key.", stderr)
 	configPath := configFlag(fs)
 	operands, code, ok := parseFlagsWithArgs(fs, args, 1)
 	if !ok {
@@ -406,6 +406,7 @@ func runRevoke(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(err)
 	}
+	laptop.Warn = stderr
 	rep, err := laptop.Revoke(context.Background(), key)
 	if err != nil {
 		return fail(err)
@@ -476,6 +477,7 @@ func runRotateClientKey(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "allmyram rotate-client-key: %v\n", err)
 		return 1
 	}
+	laptop.Warn = stderr
 	rep, err := laptop.RotateClientKey(context.Background(), stdinIsTerminal())
 	if err != nil {
 		// A *owner.RotateRevokeError says how to revoke the old key later.
@@ -528,7 +530,7 @@ func runRemove(args []string, stdout, stderr io.Writer) int {
 }
 
 func runSyncSink(args []string, stdout, stderr io.Writer) int {
-	fs := newFlagSet("sync-sink", "to send the runners' sink (the one the laptop's sink record names) the list of runners it collects telemetry from, when a join or remove could not reach it. Every runner join and removal sends it by itself.", stderr)
+	fs := newFlagSet("sync-sink", "to send the runners' sink (the one the laptop's sink record names) the list of runners it collects telemetry from, when a join or remove could not reach it, and the laptop's revocations, when a revoke could not; it also renews the sink's host certificate when it has under 10 days left. Every runner join and removal sends the list by itself, and every revoke the revocations.", stderr)
 	configPath := configFlag(fs)
 	if code, ok := parseFlags(fs, args); !ok {
 		return code

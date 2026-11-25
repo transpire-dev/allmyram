@@ -270,6 +270,13 @@ Telemetry lands in `/var/lib/allmyram-sink/data` as hourly
 the directory passes 10 GiB (`--max-bytes`), and anything older than 30 days
 (`--retention`). Its log is `sudo journalctl -u allmyram-sink`.
 
+The sink's host certificate lasts 30 days, like a runner's, and renews
+itself whenever the laptop connects with under 10 days left: on a runner
+join or removal, on `allmyram revoke` and `allmyram rotate-client-key`
+(which also send it the revocations), and on `allmyram sync-sink`. If none
+of those happened for a while, run `allmyram sync-sink` to renew it; after
+it has expired, `allmyram renew NAME`.
+
 To retire a sink, or before moving the sink to another machine, run
 `allmyram remove NAME` on the laptop, then stop and disable the unit on the
 old sink:

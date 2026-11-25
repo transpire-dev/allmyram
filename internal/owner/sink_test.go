@@ -605,3 +605,106 @@ func TestHoldsSinkRecord(t *testing.T) {
 		t.Errorf("HoldsSinkRecord with a record naming no sink = %v, %v; want true", held, err)
 	}
 }
+
+// shortSink adds a sink called collector whose host certificate has under
+// client.HostRenewBefore left.
+func shortSink(t *testing.T, l *Laptop, rn *runnerNet) *testRunner {
+	t.Helper()
+	day, err := l.CurrentDayKey()
+	must(t, err)
+	hostKey := trusttest.Ed25519Signer(t)
+	// Signed as if 21 days ago, it has 9 days left.
+	short, err := day.SignHost(hostKey.PublicKey(), "collector", trust.RoleSink, time.Now().Add(-21*24*time.Hour))
+	must(t, err)
+	return rn.addSinkWithCert("collector", hostKey, short)
+}
+
+// A revocation pushed to the runners also reaches the sink, whose host
+// certificate is renewed on that connection.
+func TestRevokeReachesSink(t *testing.T) {
+	l, _ := newJoinLaptop(t, 20*time.Hour)
+	rn := newRunnerNet(t, l)
+	a := rn.add("a")
+	sink := shortSink(t, l, rn)
+	var warn lockedLog
+	l.Warn = &warn
+
+	victim := trusttest.Ed25519Signer(t).PublicKey()
+	_, err := l.Revoke(ctx, victim)
+	must(t, err)
+	if !a.holds(victim) || !sink.holds(victim) {
+		t.Errorf("revocation held by runner %v, sink %v; want both", a.holds(victim), sink.holds(victim))
+	}
+	if n := len(sink.store.hostCerts()); n != 1 {
+		t.Errorf("the sink saved %d host certificates, want the renewal", n)
+	}
+	if warn.String() != "" {
+		t.Errorf("warnings: %q", warn.String())
+	}
+}
+
+// An unreachable sink does not fail a revocation: the laptop warns once,
+// saying how to try again, without the sink's address.
+func TestRevokeWarnsOfUnreachableSink(t *testing.T) {
+	l, _ := newJoinLaptop(t, 20*time.Hour)
+	rn := newRunnerNet(t, l)
+	rn.add("a")
+	sink := rn.addSink("collector")
+	sink.down.Store(true)
+	var warn lockedLog
+	l.Warn = &warn
+
+	rep, err := l.Revoke(ctx, trusttest.Ed25519Signer(t).PublicKey())
+	must(t, err)
+	if !slices.Equal(rep.Reached, []string{"a"}) {
+		t.Errorf("Reached = %v, want [a]", rep.Reached)
+	}
+	lines := strings.Split(strings.TrimSuffix(warn.String(), "\n"), "\n")
+	if len(lines) != 1 || !strings.Contains(lines[0], `sink "collector"`) || !strings.Contains(lines[0], "allmyram sync-sink") {
+		t.Errorf("warnings %q, want one line naming the sink and sync-sink", warn.String())
+	}
+	if strings.Contains(warn.String(), sink.addr) {
+		t.Errorf("the warning %q shows the sink's address", warn.String())
+	}
+}
+
+// Rotating the client key revokes the old one on the sink too.
+func TestRotateClientKeyReachesSink(t *testing.T) {
+	l, _ := newJoinLaptop(t, 20*time.Hour)
+	rn := newRunnerNet(t, l)
+	sink := rn.addSink("collector")
+	cfg, err := l.Dir.ReadConfig()
+	must(t, err)
+	old, err := l.clientKey(cfg)
+	must(t, err)
+
+	_, err = l.RotateClientKey(ctx, false)
+	must(t, err)
+	if !sink.holds(old.PublicKey()) {
+		t.Error("the sink does not hold the old client key's revocation")
+	}
+}
+
+// Setting the sink pushes only to the runners: a sink just joined is not up
+// yet, and SyncNewSink reaches it.
+func TestSetSinkLeavesSinkAlone(t *testing.T) {
+	l, _ := newJoinLaptop(t, 20*time.Hour)
+	rn := newRunnerNet(t, l)
+	rn.add("a")
+	sink := rn.addSink("collector")
+	cfg, err := l.Dir.ReadConfig()
+	must(t, err)
+	var node key.NodePublic
+	must(t, node.UnmarshalText([]byte(cfg.Sinks["collector"].ClientNodeKey)))
+	var warn lockedLog
+	l.Warn = &warn
+
+	_, err = l.SetSink(ctx, node)
+	must(t, err)
+	if n := sink.dials.Load(); n != 0 {
+		t.Errorf("SetSink dialled the sink %d times, want none", n)
+	}
+	if warn.String() != "" {
+		t.Errorf("warnings: %q", warn.String())
+	}
+}

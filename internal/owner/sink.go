@@ -144,6 +144,34 @@ func (l *Laptop) GiveNewRunnerSinkRecord(ctx context.Context, name string) error
 	return nil
 }
 
+// syncSinkTrustOrWarn swaps trust with the sink the laptop's sink record
+// names (see CurrentSink), after revocations went to the runners: the sink
+// gets them too, and its host certificate is renewed when it has under
+// client.HostRenewBefore left. Without such a sink it does nothing. It must
+// not fail what pushed: a failure is one line on Warn.
+func (l *Laptop) syncSinkTrustOrWarn(ctx context.Context) {
+	name, err := l.CurrentSink()
+	if err == nil && name == "" {
+		return
+	}
+	if err == nil {
+		err = l.EnsureClientCert(ctx, false)
+	}
+	if err == nil {
+		var c *client.Client
+		c, err = client.Load(l.Dir.ConfigPath, name, client.Options{
+			SignHost: l.signHost, Warn: l.warn(), Dial: l.Dial, LaptopOffset: l.ClockOffset,
+		})
+		if err == nil {
+			err = c.SyncTrust(ctx)
+		}
+	}
+	if err != nil {
+		msg := strings.Join(strings.Fields(err.Error()), " ")
+		fmt.Fprintf(l.warn(), "allmyram: warning: the sink has not got the revocations: %s; run `allmyram sync-sink` to send them again\n", msg)
+	}
+}
+
 // syncSinkOrWarn is SyncSink after the runners changed, which must not fail
 // the change: a failure is one line on Warn.
 func (l *Laptop) syncSinkOrWarn(ctx context.Context) {
