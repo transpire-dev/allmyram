@@ -76,10 +76,10 @@ var dialRunner = func(ctx context.Context, addr, tailcatKey string, tailcatLog i
 
 // Options are the choices a caller makes for a Client.
 type Options struct {
-	// SignHost certifies a runner's host key under its name for
-	// HostLifetime. When set, a connection that finds under HostRenewBefore
+	// SignHost certifies a member's host key under its name, in its role
+	// (a runner's or a sink's), for HostLifetime. When set, a connection that finds under HostRenewBefore
 	// left on the runner's host certificate sends it a new one.
-	SignHost func(hostKey ssh.PublicKey, name string) (*ssh.Certificate, error)
+	SignHost func(hostKey ssh.PublicKey, name string, role trust.Role) (*ssh.Certificate, error)
 	// RelaxHostExpiry accepts an expired host certificate (and one from an
 	// expired day key), every other check still applying, so a runner can be
 	// reached to renew it. Only `allmyram renew` sets it.
@@ -106,9 +106,12 @@ type Options struct {
 	LaptopOffset func() skew.Offset
 }
 
-// Client talks to one runner.
+// Client talks to one runner, or to a sink.
 type Client struct {
-	name       string
+	name string
+	// role is the member's role: a runner's, or a sink's when client.json
+	// lists name under sinks. Its host certificate must state it.
+	role       trust.Role
 	runner     laptopdir.RunnerEntry
 	dir        laptopdir.Dir
 	configPath string
@@ -134,7 +137,7 @@ type Client struct {
 	clientKey ssh.PublicKey
 	cert      *ssh.Certificate
 	auth      ssh.Signer
-	signHost  func(hostKey ssh.PublicKey, name string) (*ssh.Certificate, error)
+	signHost  func(hostKey ssh.PublicKey, name string, role trust.Role) (*ssh.Certificate, error)
 	relax     bool
 	warn      io.Writer
 	dial      func(ctx context.Context, addr, tailcatKey string, logOut io.Writer) (net.Conn, error)
@@ -159,10 +162,10 @@ type Client struct {
 	cancelTimeout time.Duration
 }
 
-// Load reads the client config at path and prepares a client for the runner
-// it calls name. It checks the client certificate against owner.pub and the
-// laptop's revocations, so a credential the runner would refuse fails here,
-// before dialling.
+// Load reads the client config at path and prepares a client for the runner,
+// or the sink, it calls name. It checks the client certificate against
+// owner.pub and the laptop's revocations, so a credential the member would
+// refuse fails here, before dialling.
 func Load(path, name string, opts Options) (*Client, error) {
 	dir, err := laptopdir.Open(path)
 	if err != nil {
@@ -172,9 +175,17 @@ func Load(path, name string, opts Options) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	entry, ok := cfg.Runners[name]
-	if !ok || name == "" {
+	entry, isRunner := cfg.Runners[name]
+	sink, isSink := cfg.Sinks[name]
+	role := trust.RoleRunner
+	switch {
+	case name == "" || !isRunner && !isSink:
 		return nil, fmt.Errorf("%s names no runner %q", path, name)
+	case isRunner && isSink:
+		return nil, fmt.Errorf("%s names %q both a runner and a sink; remove one", path, name)
+	case isSink:
+		role = trust.RoleSink
+		entry = laptopdir.RunnerEntry{Address: sink.Address, HostKey: sink.HostKey}
 	}
 	if entry.Address == "" {
 		return nil, fmt.Errorf("%s: runner %q has no address", path, name)
@@ -217,7 +228,7 @@ func Load(path, name string, opts Options) (*Client, error) {
 		dial = dialRunner
 	}
 	return &Client{
-		name: name, runner: entry, dir: dir, configPath: path,
+		name: name, role: role, runner: entry, dir: dir, configPath: path,
 		owner: owner, hostKey: hostKey,
 		clientKey: auth.PublicKey().(*ssh.Certificate).Key, cert: auth.PublicKey().(*ssh.Certificate), auth: auth,
 		tailcatKey: tailcatKey, keyPath: keyPath, certPath: certPath, refresh: opts.Refresh, now: now, laptopOffset: laptopOffset,
@@ -559,7 +570,7 @@ func (c *Client) handshake(ctx context.Context, onReply func()) (*ssh.Client, *s
 				return hostErr
 			}
 			presented = cert
-			hostErr = trust.CheckHostCert(c.owner, cert, c.now(), trust.HostCheck{Name: c.name, HostKey: c.hostKey, Role: trust.RoleRunner, IgnoreExpiry: c.relax})
+			hostErr = trust.CheckHostCert(c.owner, cert, c.now(), trust.HostCheck{Name: c.name, HostKey: c.hostKey, Role: c.role, IgnoreExpiry: c.relax})
 			return hostErr
 		},
 		BannerCallback: func(msg string) error {

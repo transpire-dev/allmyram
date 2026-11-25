@@ -54,6 +54,7 @@ func sshServer(t *testing.T) testRunner {
 		t.Fatal(err)
 	}
 	srv, err := sshsrv.NewServer(sshsrv.Config{
+		Role:        trust.RoleRunner,
 		Name:        "runner-1",
 		Owner:       o.Pub,
 		HostKey:     hostKey,

@@ -21,25 +21,38 @@ import (
 	"tailscale.com/types/key"
 )
 
-// Pending is a runner waiting for the owner's decision.
+// Pending is a member, a runner or a sink, waiting for the owner's decision.
 type Pending struct {
+	// Role is the member's role, which is the invite's.
+	Role    trust.Role
 	Name    string
 	HostKey ssh.PublicKey
 	Address tailcat.Addr
+	// ClientNodeKey is a sink's lasting tailcat client key, which runners
+	// will admit (the key it dialed the invite with was a throwaway); zero
+	// for a runner.
+	ClientNodeKey key.NodePublic
 	// Fingerprint is the code the runner's screen should also show.
 	Fingerprint string
-	// Replacement means the laptop already knows a runner by this name with
+	// Replacement means the laptop already knows a member by this name with
 	// another host key or address.
 	Replacement bool
 }
 
-// LaptopHello is what the laptop tells the runner about itself.
+// LaptopHello is what the laptop tells the joining member about itself, and
+// the role its invite is for.
 type LaptopHello struct {
+	// Role is the role the invite is for, RoleRunner or RoleSink; empty
+	// means RoleRunner. A member of another role is refused. It is not sent:
+	// the member states its own role in its hello.
+	Role        trust.Role
 	Owner       ssh.PublicKey
 	ClientKey   ssh.PublicKey // the laptop's active client key
 	Revocations *trust.Revocations
-	NodeKey     key.NodePublic // the laptop's tailcat client key, which the runner will admit
-	TailnetPeer netip.Addr     // for the runner's egress self-check
+	NodeKey     key.NodePublic // the laptop's tailcat client key, which the member will admit
+	// TailnetPeer is for a runner's egress self-check. A sink invite has
+	// none.
+	TailnetPeer netip.Addr
 }
 
 // LaptopHooks are the laptop's decisions and writes, called in this order.
@@ -67,14 +80,16 @@ type LaptopHooks struct {
 
 // runnerHello is a checked step-2 message.
 type runnerHello struct {
-	nonce       [32]byte
-	name        string
-	hostKey     ssh.PublicKey
-	address     tailcat.Addr
-	nodeKey     key.NodePublic
-	owner       ssh.PublicKey // nil on a first join
-	revocations []byte
-	time        time.Time // the runner's clock when it sent the hello
+	nonce         [32]byte
+	role          trust.Role
+	name          string
+	hostKey       ssh.PublicKey
+	address       tailcat.Addr
+	nodeKey       key.NodePublic
+	clientNodeKey key.NodePublic // a sink's; zero for a runner
+	owner         ssh.PublicKey  // nil on a first join
+	revocations   []byte
+	time          time.Time // the runner's clock when it sent the hello
 }
 
 // RunLaptop runs the laptop's side of a join over conn, which the invite
@@ -85,15 +100,24 @@ type runnerHello struct {
 // runner is recorded but the final acknowledgement cannot be sent, it returns
 // the Pending with ErrAckLost. If ctx ends, conn is closed.
 func RunLaptop(ctx context.Context, conn net.Conn, peer netip.Addr, inv Invite, signKey ed25519.PrivateKey, hello LaptopHello, h LaptopHooks) (Pending, error) {
+	role, err := memberRole(hello.Role)
+	if err != nil {
+		return Pending{}, err
+	}
+	hello.Role = role
 	if err := checkLaptopArgs(inv, signKey, hello, h); err != nil {
 		return Pending{}, err
+	}
+	var tailnetPeer string
+	if hello.TailnetPeer.IsValid() {
+		tailnetPeer = hello.TailnetPeer.String()
 	}
 	body, err := json.Marshal(laptopHelloBody{
 		Owner:         authorizedLine(hello.Owner),
 		ClientKey:     authorizedLine(hello.ClientKey),
 		Revocations:   hello.Revocations.Marshal(),
 		NodeKey:       hello.NodeKey.String(),
-		TailnetPeer:   hello.TailnetPeer.String(),
+		TailnetPeer:   tailnetPeer,
 		InviteSignKey: inv.SignKey,
 	})
 	if err != nil {
@@ -117,6 +141,15 @@ func RunLaptop(ctx context.Context, conn net.Conn, peer netip.Addr, inv Invite, 
 	rh, err := checkRunnerHello(msg, peer)
 	if err != nil {
 		return Pending{}, err
+	}
+	// Each role's host certificate and trust settings differ, so a member
+	// answering an invite for another role is refused before anything else.
+	if rh.role != hello.Role {
+		mismatch := roleMismatchError{answered: rh.role, invited: hello.Role}
+		if _, err := s.send("send refusal", revealMsg{Refused: refusedRole}, exchangeTimeout); err != nil {
+			return Pending{}, fmt.Errorf("%w (%v)", mismatch, err)
+		}
+		return Pending{}, mismatch
 	}
 	// Every certificate the join makes is judged by both clocks, so clocks
 	// too far apart are refused before the owner is asked.
@@ -156,11 +189,13 @@ func RunLaptop(ctx context.Context, conn net.Conn, peer netip.Addr, inv Invite, 
 	}
 
 	p := Pending{
-		Name:        rh.name,
-		HostKey:     rh.hostKey,
-		Address:     rh.address,
-		Fingerprint: Fingerprint(inv, rh.nodeKey, nonce, rh.nonce, msg.Body, body),
-		Replacement: h.IsReplacement(rh.name, rh.hostKey, rh.address),
+		Role:          rh.role,
+		Name:          rh.name,
+		HostKey:       rh.hostKey,
+		Address:       rh.address,
+		ClientNodeKey: rh.clientNodeKey,
+		Fingerprint:   Fingerprint(inv, rh.nodeKey, nonce, rh.nonce, msg.Body, body),
+		Replacement:   h.IsReplacement(rh.name, rh.hostKey, rh.address),
 	}
 	// fail tells the runner the laptop stopped, so it does not wait on a
 	// connection that will only close. A failure to send changes nothing:
@@ -187,15 +222,19 @@ func RunLaptop(ctx context.Context, conn net.Conn, peer netip.Addr, inv Invite, 
 	if cert == nil || revs == nil || !keysEqual(revs.Owner(), hello.Owner) {
 		return fail(errors.New("join: Finish returned no certificate or revocations under another owner"))
 	}
-	bundle, err := SignBundle(signKey, TrustBundle{
+	tb := TrustBundle{
+		Role:    rh.role,
 		Name:    rh.name,
 		HostKey: authorizedLine(rh.hostKey),
 		Trust: runner.TrustFile{
-			OwnerPublicKey:         authorizedLine(hello.Owner),
-			Allowed:                []string{hello.NodeKey.String()},
-			EgressCheckTailnetPeer: hello.TailnetPeer.String(),
+			OwnerPublicKey: authorizedLine(hello.Owner),
+			Allowed:        []string{hello.NodeKey.String()},
 		},
-	})
+	}
+	if rh.role == trust.RoleRunner {
+		tb.Trust.EgressCheckTailnetPeer = hello.TailnetPeer.String()
+	}
+	bundle, err := SignBundle(signKey, tb)
 	if err != nil {
 		return fail(err)
 	}
@@ -235,8 +274,11 @@ func checkLaptopArgs(inv Invite, signKey ed25519.PrivateKey, hello LaptopHello, 
 	if !keysEqual(hello.Revocations.Owner(), hello.Owner) {
 		return errors.New("join: the laptop's revocations are under another owner key")
 	}
-	if hello.NodeKey.IsZero() || !hello.TailnetPeer.IsValid() {
-		return errors.New("join: the laptop hello needs a node key and a tailnet peer")
+	if hello.NodeKey.IsZero() {
+		return errors.New("join: the laptop hello needs a node key")
+	}
+	if hello.Role == trust.RoleRunner && !hello.TailnetPeer.IsValid() {
+		return errors.New("join: the laptop hello for a runner needs a tailnet peer")
 	}
 	return nil
 }
@@ -281,6 +323,19 @@ func checkRunnerHello(msg runnerHelloMsg, peer netip.Addr) (runnerHello, error) 
 		return runnerHello{}, errors.New("join: the runner's hello does not state its time")
 	}
 	rh := runnerHello{nonce: n, name: b.Name, hostKey: hostKey, address: tailcat.Addr(b.Address), nodeKey: nodeKey, time: time.Unix(b.Time, 0)}
+	switch trust.Role(b.Role) {
+	case trust.RoleRunner:
+		if b.ClientNodeKey != "" {
+			return runnerHello{}, errors.New("join: the runner's hello has a client node key, which only a sink has")
+		}
+	case trust.RoleSink:
+		if rh.clientNodeKey, err = parseNodeKey(b.ClientNodeKey); err != nil {
+			return runnerHello{}, fmt.Errorf("join: the sink's client node key: %w", err)
+		}
+	default:
+		return runnerHello{}, fmt.Errorf("join: the hello states role %q, not a runner's or a sink's", b.Role)
+	}
+	rh.role = trust.Role(b.Role)
 	if b.Owner != "" {
 		if rh.owner, err = parsePlainKey(b.Owner); err != nil {
 			return runnerHello{}, fmt.Errorf("join: the runner's owner key: %w", err)

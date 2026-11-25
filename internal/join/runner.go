@@ -19,15 +19,23 @@ import (
 	"tailscale.com/types/key"
 )
 
-// RunnerParams is what the runner says about itself.
+// RunnerParams is what the joining member, a runner or a sink, says about
+// itself.
 type RunnerParams struct {
+	// Role is the member's role, RoleRunner or RoleSink; empty means
+	// RoleRunner. The laptop refuses a member whose role is not the
+	// invite's.
+	Role    trust.Role
 	Name    string
 	HostKey ssh.Signer
-	// Address is the runner's own tailcat address, where the laptop will
+	// Address is the member's own tailcat address, where the laptop will
 	// reach it after the join.
 	Address tailcat.Addr
-	// NodeKey is the throwaway key the runner dialed the invite with.
+	// NodeKey is the throwaway key the member dialed the invite with.
 	NodeKey key.NodePublic
+	// ClientNodeKey is a sink's lasting tailcat client key, which it dials
+	// runners with; zero for a runner.
+	ClientNodeKey key.NodePublic
 	// Owner and Revocations are what the runner trusts already; both nil on
 	// a first join.
 	Owner       ssh.PublicKey
@@ -66,6 +74,11 @@ type laptopHello struct {
 // ErrRefused if the owner refused, ErrLaptopKeyRevoked or ErrLaptopFailed if
 // the laptop stopped the join. If ctx ends, conn is closed.
 func RunRunner(ctx context.Context, conn net.Conn, inv Invite, p RunnerParams, save func(RunnerResult) error) (RunnerResult, error) {
+	role, err := memberRole(p.Role)
+	if err != nil {
+		return RunnerResult{}, err
+	}
+	p.Role = role
 	if err := checkRunnerArgs(inv, p, save); err != nil {
 		return RunnerResult{}, err
 	}
@@ -91,10 +104,14 @@ func RunRunner(ctx context.Context, conn net.Conn, inv Invite, p RunnerParams, s
 	hb := runnerHelloBody{
 		Time:    now().Unix(),
 		Nonce:   nonce[:],
+		Role:    string(p.Role),
 		Name:    p.Name,
 		HostKey: authorizedLine(p.HostKey.PublicKey()),
 		Address: string(p.Address),
 		NodeKey: p.NodeKey.String(),
+	}
+	if p.Role == trust.RoleSink {
+		hb.ClientNodeKey = p.ClientNodeKey.String()
 	}
 	if p.Owner != nil {
 		hb.Owner = authorizedLine(p.Owner)
@@ -135,6 +152,9 @@ func RunRunner(ctx context.Context, conn net.Conn, inv Invite, p RunnerParams, s
 		return RunnerResult{}, errors.New("join: the laptop's signing key is not the invite's; " +
 			"the invite was changed in transit")
 	}
+	if p.Role == trust.RoleRunner && !lh.peer.IsValid() {
+		return RunnerResult{}, errors.New("join: the laptop's hello has no tailnet address for the egress self-check")
+	}
 	p.ShowFingerprint(Fingerprint(inv, p.NodeKey, laptopNonce, nonce, body, rev.Body))
 
 	var fin finishMsg
@@ -174,6 +194,9 @@ func checkRunnerArgs(inv Invite, p RunnerParams, save func(RunnerResult) error) 
 	if p.HostKey == nil || p.NodeKey.IsZero() || p.Address == "" || p.ShowFingerprint == nil || save == nil {
 		return errors.New("join: the runner needs a host key, node key, address, ShowFingerprint and save")
 	}
+	if (p.Role == trust.RoleSink) == p.ClientNodeKey.IsZero() {
+		return errors.New("join: a sink needs a client node key, and a runner has none")
+	}
 	if (p.Owner == nil) != (p.Revocations == nil) {
 		return errors.New("join: the runner's owner and revocations go together")
 	}
@@ -206,8 +229,11 @@ func checkLaptopHello(body []byte) (laptopHello, error) {
 	if lh.nodeKey, err = parseNodeKey(b.NodeKey); err != nil {
 		return laptopHello{}, fmt.Errorf("join: the laptop's node key: %w", err)
 	}
-	if lh.peer, err = netip.ParseAddr(b.TailnetPeer); err != nil {
-		return laptopHello{}, fmt.Errorf("join: the laptop's tailnet address: %w", err)
+	// A sink invite sends none: a sink runs no egress self-check.
+	if b.TailnetPeer != "" {
+		if lh.peer, err = netip.ParseAddr(b.TailnetPeer); err != nil {
+			return laptopHello{}, fmt.Errorf("join: the laptop's tailnet address: %w", err)
+		}
 	}
 	if len(b.InviteSignKey) != ed25519.PublicKeySize {
 		return laptopHello{}, errors.New("join: the laptop's signing key is malformed")
@@ -232,7 +258,7 @@ func checkFinish(inv Invite, p RunnerParams, lh laptopHello, fin finishMsg, now 
 	if !ok {
 		return RunnerResult{}, errors.New("join: the laptop sent a plain key where the host certificate belongs")
 	}
-	if err := trust.CheckHostCert(owner, cert, now, trust.HostCheck{Name: p.Name, HostKey: hostKey, Role: trust.RoleRunner}); err != nil {
+	if err := trust.CheckHostCert(owner, cert, now, trust.HostCheck{Name: p.Name, HostKey: hostKey, Role: p.Role}); err != nil {
 		return RunnerResult{}, fmt.Errorf("join: the host certificate: %w", err)
 	}
 	day, err := trust.DayCertOf(cert)
@@ -246,7 +272,7 @@ func checkFinish(inv Invite, p RunnerParams, lh laptopHello, fin finishMsg, now 
 	if err != nil {
 		return RunnerResult{}, fmt.Errorf("join: the laptop's revocations: %w", err)
 	}
-	tf, err := VerifyBundle(inv, fin.Bundle, p.Name, hostKey)
+	tf, err := VerifyBundle(inv, fin.Bundle, p.Name, hostKey, p.Role)
 	if err != nil {
 		return RunnerResult{}, err
 	}
@@ -260,8 +286,11 @@ func checkFinish(inv Invite, p RunnerParams, lh laptopHello, fin finishMsg, now 
 	if len(tf.Allowed) != 1 || tf.Allowed[0] != lh.nodeKey.String() {
 		return RunnerResult{}, errors.New("join: the trust bundle's allowed list is not the laptop's node key")
 	}
-	if peer, err := netip.ParseAddr(tf.EgressCheckTailnetPeer); err != nil || peer != lh.peer {
-		return RunnerResult{}, errors.New("join: the trust bundle's tailnet peer is not the laptop's")
+	// A sink's bundle has no tailnet peer; VerifyBundle checked that.
+	if p.Role == trust.RoleRunner {
+		if peer, err := netip.ParseAddr(tf.EgressCheckTailnetPeer); err != nil || peer != lh.peer {
+			return RunnerResult{}, errors.New("join: the trust bundle's tailnet peer is not the laptop's")
+		}
 	}
 	if p.Owner != nil && keysEqual(p.Owner, owner) {
 		if _, err := revs.Merge(p.Revocations.List()); err != nil {

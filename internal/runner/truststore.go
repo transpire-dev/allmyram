@@ -25,12 +25,36 @@ type TrustFile struct {
 	// clients that may connect.
 	Allowed []string `json:"allowed"`
 	// EgressCheckTailnetPeer is a tailnet address the egress self-check
-	// proves a job cannot reach.
-	EgressCheckTailnetPeer string `json:"egress_check_tailnet_peer"`
+	// proves a job cannot reach. A sink, which runs no jobs, has none.
+	EgressCheckTailnetPeer string `json:"egress_check_tailnet_peer,omitempty"`
 }
 
-// Validate checks every field, so a bad trust file stops the runner at start.
+// Validate checks every field of a runner's trust file, so a bad one stops
+// the runner at start.
 func (t TrustFile) Validate() error {
+	if err := t.validateMember(); err != nil {
+		return err
+	}
+	if _, err := netip.ParseAddr(t.EgressCheckTailnetPeer); err != nil {
+		return fmt.Errorf("egress_check_tailnet_peer: %w", err)
+	}
+	return nil
+}
+
+// ValidateSink checks every field of a sink's trust file. A sink runs no
+// jobs, so it has no egress self-check and no tailnet peer for one.
+func (t TrustFile) ValidateSink() error {
+	if err := t.validateMember(); err != nil {
+		return err
+	}
+	if t.EgressCheckTailnetPeer != "" {
+		return errors.New("egress_check_tailnet_peer must be empty for a sink, which runs no jobs")
+	}
+	return nil
+}
+
+// validateMember checks the fields every member's trust file has.
+func (t TrustFile) validateMember() error {
 	if _, err := t.owner(); err != nil {
 		return err
 	}
@@ -41,9 +65,6 @@ func (t TrustFile) Validate() error {
 		if !nodeKeyPattern.MatchString(k) {
 			return fmt.Errorf("allowed: %q is not a node key (nodekey: and 64 hex digits)", k)
 		}
-	}
-	if _, err := netip.ParseAddr(t.EgressCheckTailnetPeer); err != nil {
-		return fmt.Errorf("egress_check_tailnet_peer: %w", err)
 	}
 	return nil
 }

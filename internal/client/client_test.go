@@ -279,6 +279,7 @@ func (g *rig) start(r *runner.Runner) {
 		g.t.Fatal(err)
 	}
 	cfg := sshsrv.Config{
+		Role:        trust.RoleRunner,
 		Name:        runnerName,
 		Owner:       g.srvOwner,
 		HostKey:     g.hostKey,

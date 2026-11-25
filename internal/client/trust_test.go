@@ -80,8 +80,8 @@ func (g *rig) serveHostCertAged(age time.Duration) *ssh.Certificate {
 }
 
 // signHost is an Options.SignHost that signs with the rig's current day key.
-func (g *rig) signHost(k ssh.PublicKey, name string) (*ssh.Certificate, error) {
-	return g.day.SignHost(k, name, trust.RoleRunner, time.Now())
+func (g *rig) signHost(k ssh.PublicKey, name string, role trust.Role) (*ssh.Certificate, error) {
+	return g.day.SignHost(k, name, role, time.Now())
 }
 
 // addScriptedRunner serves, under name, an SSH server with a valid host
@@ -425,8 +425,10 @@ func TestRenewFailureOnlyWarns(t *testing.T) {
 	g.serveHostCertAged(trust.HostLifetime - 9*24*time.Hour)
 	var warn lockedBuffer
 	c := g.clientWith(runnerName, Options{
-		SignHost: func(ssh.PublicKey, string) (*ssh.Certificate, error) { return nil, errors.New("no day key") },
-		Warn:     &warn,
+		SignHost: func(ssh.PublicKey, string, trust.Role) (*ssh.Certificate, error) {
+			return nil, errors.New("no day key")
+		},
+		Warn: &warn,
 	})
 	if err := c.SyncTrust(context.Background()); err != nil {
 		t.Errorf("SyncTrust = %v; a failed renewal must not fail the call", err)

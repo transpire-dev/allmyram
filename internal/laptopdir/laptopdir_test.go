@@ -100,6 +100,60 @@ func TestUpdateConfigSerialized(t *testing.T) {
 	}
 }
 
+// A name is a runner's or a sink's, never both: adding one under the other
+// kind's name is refused and changes nothing, and a member of the same kind
+// is replaced.
+func TestNameIsRunnerOrSink(t *testing.T) {
+	d, _ := newDir(t)
+	sinkKey := key.NewNode().Public().String()
+	err := d.UpdateConfig(func(c *Config) error {
+		if err := c.AddRunner("smaug", RunnerEntry{Address: "a1", HostKey: "h1"}); err != nil {
+			return err
+		}
+		return c.AddSink("collector", SinkEntry{Address: "a2", HostKey: "h2", ClientNodeKey: sinkKey})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = d.UpdateConfig(func(c *Config) error {
+		return c.AddSink("smaug", SinkEntry{Address: "a3", HostKey: "h3", ClientNodeKey: sinkKey})
+	})
+	if err == nil || !strings.Contains(err.Error(), `"smaug" is a runner`) {
+		t.Fatalf("a sink named like a runner: %v, want a refusal", err)
+	}
+	err = d.UpdateConfig(func(c *Config) error {
+		return c.AddRunner("collector", RunnerEntry{Address: "a4", HostKey: "h4"})
+	})
+	if err == nil || !strings.Contains(err.Error(), `"collector" is a sink`) {
+		t.Fatalf("a runner named like a sink: %v, want a refusal", err)
+	}
+	if err := d.UpdateConfig(func(c *Config) error {
+		return c.AddSink("collector", SinkEntry{Address: "a5", HostKey: "h5", ClientNodeKey: sinkKey})
+	}); err != nil {
+		t.Fatalf("replacing a sink: %v", err)
+	}
+
+	cfg, err := d.ReadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Runners) != 1 || cfg.Runners["smaug"] != (RunnerEntry{Address: "a1", HostKey: "h1"}) {
+		t.Errorf("runners %+v", cfg.Runners)
+	}
+	if len(cfg.Sinks) != 1 || cfg.Sinks["collector"] != (SinkEntry{Address: "a5", HostKey: "h5", ClientNodeKey: sinkKey}) {
+		t.Errorf("sinks %+v", cfg.Sinks)
+	}
+	b, err := os.ReadFile(d.ConfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{`"sinks"`, `"client_node_key"`} {
+		if !strings.Contains(string(b), field) {
+			t.Errorf("client.json lacks %s:\n%s", field, b)
+		}
+	}
+}
+
 func TestUpdateConfigCreatesMissingFile(t *testing.T) {
 	d, _ := newDir(t)
 	os.Remove(d.ConfigPath)

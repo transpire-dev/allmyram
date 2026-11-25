@@ -810,6 +810,7 @@ func newSSHRig(t *testing.T) *sshRig {
 		t.Fatal(err)
 	}
 	srv, err := sshsrv.NewServer(sshsrv.Config{
+		Role:        trust.RoleRunner,
 		Name:        "runner-1",
 		Owner:       owner.Pub,
 		HostKey:     hostSigner,

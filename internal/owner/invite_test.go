@@ -473,7 +473,7 @@ func TestWaitJoinsAndClosesListener(t *testing.T) {
 	if _, ok := runners(t, l)["smaug"]; !ok {
 		t.Error("smaug is not in client.json")
 	}
-	trustFile, err := join.VerifyBundle(i.Invite, res.Bundle, "smaug", p.HostKey.PublicKey())
+	trustFile, err := join.VerifyBundle(i.Invite, res.Bundle, "smaug", p.HostKey.PublicKey(), trust.RoleRunner)
 	must(t, err)
 	if trustFile.EgressCheckTailnetPeer != testTailnetPeer.String() {
 		t.Errorf("the runner's tailnet peer is %q, want %s", trustFile.EgressCheckTailnetPeer, testTailnetPeer)

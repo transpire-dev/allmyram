@@ -124,6 +124,40 @@ func TestLoadConfigRejectsBadTrust(t *testing.T) {
 	}
 }
 
+// A sink's trust file has no tailnet peer, and every other field is checked
+// as a runner's is.
+func TestValidateSink(t *testing.T) {
+	tf := validTrustFile(t)
+	tf.EgressCheckTailnetPeer = ""
+	if err := tf.ValidateSink(); err != nil {
+		t.Fatalf("a sink trust file without a tailnet peer: %v", err)
+	}
+	b, err := json.Marshal(tf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), "egress_check_tailnet_peer") {
+		t.Errorf("a sink trust file is written with an empty tailnet peer: %s", b)
+	}
+	for name, tc := range map[string]struct {
+		edit func(*TrustFile)
+		want string
+	}{
+		"a peer":        {func(tf *TrustFile) { tf.EgressCheckTailnetPeer = "100.80.88.77" }, "egress_check_tailnet_peer"},
+		"no owner":      {func(tf *TrustFile) { tf.OwnerPublicKey = "" }, "owner_public_key"},
+		"empty allowed": {func(tf *TrustFile) { tf.Allowed = nil }, "allowed"},
+		"bad node key":  {func(tf *TrustFile) { tf.Allowed = []string{"nodekey:abc"} }, "allowed"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			bad := tf
+			tc.edit(&bad)
+			if err := bad.ValidateSink(); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("err = %v, want one mentioning %q", err, tc.want)
+			}
+		})
+	}
+}
+
 func TestOldRunnerJSONExplained(t *testing.T) {
 	dir := t.TempDir()
 	trustPath := writeTrustFile(t, dir, validTrustFile(t))

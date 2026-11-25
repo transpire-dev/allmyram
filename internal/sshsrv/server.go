@@ -49,7 +49,10 @@ type Store interface {
 
 // Config is what a Server needs.
 type Config struct {
-	// Name is the runner's name, which its host certificate must carry.
+	// Role is the member's role (a runner's or a sink's), which its host
+	// certificate must carry. Required.
+	Role trust.Role
+	// Name is the member's name, which its host certificate must carry.
 	Name string
 	// Owner is the owner key every client and host certificate chains to.
 	Owner ssh.PublicKey
@@ -84,6 +87,7 @@ type Config struct {
 
 // Server serves SSH connections, routing exec requests to commands by name.
 type Server struct {
+	role     trust.Role
 	name     string
 	owner    ssh.PublicKey
 	store    Store
@@ -130,13 +134,14 @@ const (
 // expired host certificate is accepted with a warning, so that `allmyram
 // renew` can still reach the runner to replace it.
 func NewServer(cfg Config) (*Server, error) {
-	if cfg.Owner == nil || cfg.HostKey == nil || cfg.HostCert == nil || cfg.Revocations == nil || cfg.Store == nil {
-		return nil, errors.New("sshsrv: Config needs Owner, HostKey, HostCert, Revocations and Store")
+	if cfg.Role == "" || cfg.Owner == nil || cfg.HostKey == nil || cfg.HostCert == nil || cfg.Revocations == nil || cfg.Store == nil {
+		return nil, errors.New("sshsrv: Config needs Role, Owner, HostKey, HostCert, Revocations and Store")
 	}
 	if !bytes.Equal(cfg.Revocations.Owner().Marshal(), cfg.Owner.Marshal()) {
 		return nil, errors.New("sshsrv: the revocation set belongs to a different owner key than Config.Owner")
 	}
 	s := &Server{
+		role:             cfg.Role,
 		name:             cfg.Name,
 		owner:            cfg.Owner,
 		store:            cfg.Store,
@@ -178,7 +183,7 @@ func NewServer(cfg Config) (*Server, error) {
 		s.commands[name] = h
 	}
 
-	check := trust.HostCheck{Name: cfg.Name, HostKey: cfg.HostKey.PublicKey(), Role: trust.RoleRunner}
+	check := trust.HostCheck{Name: cfg.Name, HostKey: cfg.HostKey.PublicKey(), Role: cfg.Role}
 	now := s.now()
 	if err := trust.CheckHostCert(cfg.Owner, cfg.HostCert, now, check); err != nil {
 		check.IgnoreExpiry = true

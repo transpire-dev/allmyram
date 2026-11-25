@@ -336,13 +336,14 @@ func (l *Laptop) Renew(ctx context.Context, runner string) error {
 	return c.RenewHostCert(ctx)
 }
 
-// signHost certifies a runner's host key with the current day key.
-func (l *Laptop) signHost(hostKey ssh.PublicKey, name string) (*ssh.Certificate, error) {
+// signHost certifies a member's host key, in its role, with the current day
+// key.
+func (l *Laptop) signHost(hostKey ssh.PublicKey, name string, role trust.Role) (*ssh.Certificate, error) {
 	day, err := l.CurrentDayKey()
 	if err != nil {
 		return nil, err
 	}
-	return day.SignHost(hostKey, name, trust.RoleRunner, l.Now())
+	return day.SignHost(hostKey, name, role, l.Now())
 }
 
 // Remove drops runner from client.json, so the laptop stops trusting and

@@ -17,6 +17,7 @@ import (
 	"allmyram/internal/laptopdir"
 	"allmyram/internal/owner"
 	"allmyram/internal/skew"
+	"allmyram/internal/trust"
 	"allmyram/internal/trust/trusttest"
 )
 
@@ -375,7 +376,7 @@ func TestApprovePrompt(t *testing.T) {
 		{"", false, false, ""},
 	} {
 		var stderr strings.Builder
-		got, err := askApproval(strings.NewReader(tc.answer), &stderr, "smaug", tc.replacement, "ABCD-EFGH")
+		got, err := askApproval(strings.NewReader(tc.answer), &stderr, trust.RoleRunner, "smaug", tc.replacement, "ABCD-EFGH")
 		if err != nil || got != tc.want {
 			t.Errorf("answer %q: askApproval = %v, %v; want %v", tc.answer, got, err, tc.want)
 		}
@@ -450,6 +451,68 @@ func TestInfoShowsLaptopClock(t *testing.T) {
 	_, out, _ = runCmd(t, "info", "--config", configPath)
 	if line := infoLine(t, out, "laptop clock:"); !strings.Contains(line, "ntp_server is off") {
 		t.Errorf("laptop clock line %q, want it to say NTP is off", line)
+	}
+}
+
+// The laptop's output says "sink" for a sink: the approval prompt, how the
+// invite ended, and which runners the new sink record reached.
+func TestInviteOutputNamesSink(t *testing.T) {
+	var stderr strings.Builder
+	if _, err := askApproval(strings.NewReader("y\n"), &stderr, trust.RoleSink, "collector", false, "ABCD-EFGH"); err != nil {
+		t.Fatal(err)
+	}
+	if want := "Approve collector (new sink), fingerprint ABCD-EFGH? [y/N] "; stderr.String() != want {
+		t.Errorf("prompt = %q, want %q", stderr.String(), want)
+	}
+
+	collector := join.Pending{Role: trust.RoleSink, Name: "collector"}
+	var out, errb strings.Builder
+	if code := reportInvite(collector, nil, &out, &errb); code != 0 || out.String() != "sink collector joined\n" || errb.String() != "" {
+		t.Errorf("joined: code=%d stdout=%q stderr=%q", code, out.String(), errb.String())
+	}
+	out.Reset()
+	errb.Reset()
+	if code := reportInvite(collector, fmt.Errorf("lost: %w", join.ErrAckLost), &out, &errb); code != 0 ||
+		!strings.Contains(errb.String(), "If `allmyram join --sink` on collector did not finish, run `allmyram invite --sink` and `allmyram join --sink` again.") {
+		t.Errorf("ack lost: code=%d stderr=%q", code, errb.String())
+	}
+
+	out.Reset()
+	errb.Reset()
+	printSinkPush(&out, &errb, owner.PushReport{
+		Reached:    []string{"a"},
+		NotReached: map[string]error{"b": errors.New("asleep")},
+	})
+	if out.String() != "reached: a\n" {
+		t.Errorf("stdout %q", out.String())
+	}
+	for _, want := range []string{"allmyram invite: not reached: b: asleep", "runners not reached keep their old sink until the laptop next connects to them"} {
+		if !strings.Contains(errb.String(), want) {
+			t.Errorf("stderr %q lacks %q", errb.String(), want)
+		}
+	}
+	if strings.Contains(errb.String(), "revoked") {
+		t.Errorf("stderr %q speaks of revocations", errb.String())
+	}
+
+	// A failure to make the sink the runners' sink exits 1, even after a
+	// lost acknowledgement, which alone exits 0.
+	out.Reset()
+	errb.Reset()
+	sinkErr := errors.New(`sink "collector" is recorded on the laptop, but making it the runners' sink failed: no agent`)
+	if code := reportSinkSet(owner.PushReport{}, sinkErr, &out, &errb); code != 1 || out.String() != "" ||
+		errb.String() != "allmyram invite: "+sinkErr.Error()+"\n" {
+		t.Errorf("sink not set: code=%d stdout=%q stderr=%q, want 1 with the error", code, out.String(), errb.String())
+	}
+	out.Reset()
+	errb.Reset()
+	if code := reportSinkSet(owner.PushReport{Reached: []string{"a"}}, nil, &out, &errb); code != 0 || out.String() != "reached: a\n" {
+		t.Errorf("sink set: code=%d stdout=%q stderr=%q", code, out.String(), errb.String())
+	}
+
+	code, _, errs := runCmd(t, "invite", "--sink", "--tailnet-peer", "100.64.1.2")
+	if code != 2 || !strings.Contains(errs, "--tailnet-peer") {
+		t.Errorf("invite --sink --tailnet-peer: code=%d stderr=%q, want 2 naming the flag", code, errs)
 	}
 }
 
