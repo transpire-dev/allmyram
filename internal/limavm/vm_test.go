@@ -39,6 +39,8 @@ func testConfig(t *testing.T) Config {
 		Image:    filepath.Join(root, "allmyram-vm.raw"),
 		CPUs:     4,
 		Memory:   "8GiB",
+		// Stands in for vmimage.SHA512.
+		ImageSHA512: strings.Repeat("5a", 64),
 	}
 }
 
@@ -68,6 +70,8 @@ func TestRenderIsDeterministic(t *testing.T) {
 	for name, change := range map[string]func(*Config){
 		"Memory": func(c *Config) { c.Memory = "4GiB" },
 		"Image":  func(c *Config) { c.Image = filepath.Join(filepath.Dir(c.Image), "allmyram-vm-2.raw") },
+		// A new pin, even one whose raw has the same name.
+		"ImageSHA512": func(c *Config) { c.ImageSHA512 = strings.Repeat("a5", 64) },
 	} {
 		changed := cfg
 		change(&changed)
@@ -103,6 +107,9 @@ func TestRenderIsDeterministic(t *testing.T) {
 			t.Errorf("rendered template lacks %q", want)
 		}
 	}
+	if !strings.Contains(text, "\n# sha512 of the pinned image's .raw.zst: "+cfg.ImageSHA512+"\n") {
+		t.Errorf("rendered template lacks the image's sha512 %s", cfg.ImageSHA512)
+	}
 	if !strings.Contains(text, cfg.ShareDir) {
 		t.Errorf("rendered template lacks the share's host path %q", cfg.ShareDir)
 	}
@@ -131,16 +138,20 @@ func TestNewRefusesSharedHomes(t *testing.T) {
 		t.Fatal(err)
 	}
 	cases := map[string]func(*Config){
-		"relative limactl": func(c *Config) { c.Limactl = "limactl" },
-		"owner's .lima":    func(c *Config) { c.Home = filepath.Join(home, ".lima") },
-		"inside .lima":     func(c *Config) { c.Home = filepath.Join(home, ".lima", "x") },
-		"relative home":    func(c *Config) { c.Home = "lima" },
-		"empty home":       func(c *Config) { c.Home = "" },
-		"relative share":   func(c *Config) { c.ShareDir = "share" },
-		"no cpus":          func(c *Config) { c.CPUs = 0 },
-		"no memory":        func(c *Config) { c.Memory = "" },
-		"relative image":   func(c *Config) { c.Image = "allmyram-vm.raw" },
-		"no image":         func(c *Config) { c.Image = "" },
+		"relative limactl":  func(c *Config) { c.Limactl = "limactl" },
+		"owner's .lima":     func(c *Config) { c.Home = filepath.Join(home, ".lima") },
+		"inside .lima":      func(c *Config) { c.Home = filepath.Join(home, ".lima", "x") },
+		"relative home":     func(c *Config) { c.Home = "lima" },
+		"empty home":        func(c *Config) { c.Home = "" },
+		"relative share":    func(c *Config) { c.ShareDir = "share" },
+		"no cpus":           func(c *Config) { c.CPUs = 0 },
+		"no memory":         func(c *Config) { c.Memory = "" },
+		"relative image":    func(c *Config) { c.Image = "allmyram-vm.raw" },
+		"no image":          func(c *Config) { c.Image = "" },
+		"no image sha512":   func(c *Config) { c.ImageSHA512 = "" },
+		"short sha512":      func(c *Config) { c.ImageSHA512 = strings.Repeat("5a", 32) },
+		"non-hex sha512":    func(c *Config) { c.ImageSHA512 = strings.Repeat("5z", 64) },
+		"upper-case sha512": func(c *Config) { c.ImageSHA512 = strings.Repeat("5A", 64) },
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {

@@ -243,7 +243,7 @@ func serveLimaRunner(ctx context.Context, configPath string, cfg runner.Config, 
 	cacheDir := filepath.Join(cfg.StateDir, "cache")
 	vm, err := limavm.New(limavm.Config{
 		Limactl: cfg.Limactl, Home: cfg.LimaHome(), ShareDir: cfg.ShareDir(), BinDir: cfg.VMBinDir(),
-		Image: vmimage.Raw(cacheDir), CPUs: cfg.VMCPUs, Memory: cfg.VMMemory,
+		Image: vmimage.Raw(cacheDir), ImageSHA512: vmimage.SHA512, CPUs: cfg.VMCPUs, Memory: cfg.VMMemory,
 	})
 	if err != nil {
 		return fmt.Errorf("%s: %w", configPath, err)

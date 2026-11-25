@@ -23,6 +23,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"text/template"
@@ -54,6 +55,8 @@ const (
 	longestSocket = "/" + instanceName + "/ssh.sock"
 )
 
+var sha512Pattern = regexp.MustCompile(`^[0-9a-f]{128}$`)
+
 //go:embed template.yaml
 var templateText string
 
@@ -81,6 +84,11 @@ type Config struct {
 	// Image is the absolute path of the raw disk image the VM is created
 	// from (internal/vmimage). Lima copies it into the instance.
 	Image string
+	// ImageSHA512 is the pinned sha512 (lower-case hex) of the .raw.zst that
+	// Image was unpacked from (vmimage.SHA512). It is part of the rendered
+	// template, so a new pin recreates the VM even if the raw's name stays
+	// the same.
+	ImageSHA512 string
 	// CPUs and Memory (a Lima size such as "8GiB") size the VM.
 	CPUs   int
 	Memory string
@@ -124,6 +132,9 @@ func New(cfg Config) (*VM, error) {
 	if !filepath.IsAbs(cfg.Image) {
 		return nil, fmt.Errorf("limavm: image %q is not absolute", cfg.Image)
 	}
+	if !sha512Pattern.MatchString(cfg.ImageSHA512) {
+		return nil, fmt.Errorf("limavm: image sha512 %q is not 128 lower-case hex digits", cfg.ImageSHA512)
+	}
 	if userHome, err := os.UserHomeDir(); err == nil {
 		owners := filepath.Join(userHome, ".lima")
 		if rel, err := filepath.Rel(owners, filepath.Clean(cfg.Home)); err == nil && rel != ".." && !strings.HasPrefix(rel, "../") {
@@ -160,6 +171,7 @@ func (v *VM) Render() ([]byte, string, error) {
 		"ShareDir":     v.cfg.ShareDir,
 		"WardenSocket": v.WardenSocket(),
 		"Image":        v.cfg.Image,
+		"ImageSHA512":  v.cfg.ImageSHA512,
 	})
 	if err != nil {
 		return nil, "", fmt.Errorf("limavm: render template: %w", err)

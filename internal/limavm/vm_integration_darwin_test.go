@@ -163,6 +163,7 @@ func integrationConfig(t *testing.T) Config {
 	cfg.Limactl = limactlPath()
 	cfg.BinDir = buildBinDir(t)
 	cfg.Image = testImage(t)
+	cfg.ImageSHA512 = vmimage.SHA512
 	if err := os.MkdirAll(cfg.ShareDir, 0o755); err != nil {
 		t.Fatal(err)
 	}

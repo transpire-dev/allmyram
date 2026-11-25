@@ -5,6 +5,9 @@ minimumLimaVersion: 2.0.0
 # cache: no base template, nothing for Lima to download, and nothing to
 # provision. The image's allmyram-binaries.service installs the runner's
 # binaries and warden.json from the share at every boot.
+# The pin is here so that a new image recreates the VM, whatever its raw is
+# named; Lima ignores comments.
+# sha512 of the pinned image's .raw.zst: {{.ImageSHA512}}
 images:
 - location: {{q .Image}}
   arch: aarch64
