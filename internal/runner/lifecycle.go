@@ -157,7 +157,8 @@ func New(cfg Config, b Backend) *Runner {
 }
 
 // openPads opens the pads store at cfg.PadsRoot and checks, once, whether
-// its filesystem clones files or pads are plain copies.
+// its filesystem clones files or pads are plain copies, and whether runs'
+// clones can be moved into it to publish them.
 func (r *Runner) openPads() error {
 	p, err := newPadStore(r.cfg.PadsRoot, r.log, uint64(r.cfg.PadsFreeFloorBytes))
 	if err != nil {
@@ -168,6 +169,13 @@ func (r *Runner) openPads() error {
 		r.log.Warn("pads are plain copies on this filesystem ("+fsTypeName(p.root)+"): slower and full-size", "pads_root", p.root)
 	} else {
 		r.log.Info("pads are cloned", "pads_root", p.root)
+	}
+	// Pads still clone and mount when this fails; each publish then fails
+	// with its own per-run warning.
+	if err := p.checkRenameFrom(r.cfg.StagingRoot); err != nil {
+		r.log.Error("scratch pads can't be published: a directory can't be moved from the staging root into the pads root; "+
+			"they must be on one filesystem and, under systemd, in one bind mount",
+			"staging_root", r.cfg.StagingRoot, "pads_root", p.root, "err", err)
 	}
 	return nil
 }

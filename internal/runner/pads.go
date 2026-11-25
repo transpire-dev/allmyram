@@ -44,6 +44,9 @@ import (
 // it and moving it into tmp/, both under mu, and then removing it from
 // tmp/ without the lock; a crash part way leaves only what sweepUnfinished
 // removes.
+//
+// <root>/tmp/ holds only the startup check that runs' clones can be moved
+// into the store (checkRenameFrom).
 type padStore struct {
 	root      string
 	log       *slog.Logger
@@ -97,6 +100,35 @@ func newPadStore(root string, log *slog.Logger, floorOverride uint64) (*padStore
 		clone:     cloneTree,
 		inUse:     map[string]int{},
 	}, nil
+}
+
+// renameCheckName names the directory checkRenameFrom moves, in dir and in
+// the store's tmp/; a fixed name lets each check clear what a crashed one
+// left.
+const renameCheckName = ".pads-rename-check"
+
+// checkRenameFrom checks that a directory in dir can be renamed into the
+// store, as publish renames a run's clone from the staging root. It fails
+// when they are on different filesystems or in different mounts of one
+// (EXDEV), and leaves nothing behind either way.
+func (p *padStore) checkRenameFrom(dir string) error {
+	src := filepath.Join(dir, renameCheckName)
+	dst := filepath.Join(p.root, "tmp", renameCheckName)
+	for _, d := range []string{src, dst} {
+		if err := os.RemoveAll(d); err != nil {
+			return err
+		}
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+		return err
+	}
+	if err := os.Mkdir(src, 0o700); err != nil {
+		return err
+	}
+	if err := os.Rename(src, dst); err != nil {
+		return errors.Join(err, os.Remove(src))
+	}
+	return os.Remove(dst)
 }
 
 // statfsTotal returns the size in bytes of the filesystem holding path. It

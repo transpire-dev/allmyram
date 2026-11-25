@@ -1491,6 +1491,48 @@ func TestNewOpensPads(t *testing.T) {
 	}
 }
 
+// Opening the pads checks that a directory moves from the staging root into
+// the pads root, as publishing needs, and leaves nothing behind.
+func TestOpenPadsChecksPublishRename(t *testing.T) {
+	g := newTestRig(t)
+	root := g.usePads()
+	if strings.Contains(g.logs.String(), "can't be published") {
+		t.Errorf("log:\n%s", g.logs)
+	}
+	assertEmpty(t, g.cfg.StagingRoot)
+	assertEmpty(t, filepath.Join(root, "tmp"))
+}
+
+// A pads root that a staged directory can't be renamed into (in production,
+// a separate filesystem or bind mount: EXDEV) is logged with both
+// directories, and pads stay available.
+func TestOpenPadsLogsAFailedPublishRename(t *testing.T) {
+	skipIfRoot(t)
+	g := newTestRig(t)
+	root := g.usePads()
+	tmp := filepath.Join(root, "tmp")
+	if err := os.Chmod(tmp, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.r.openPads(); err != nil {
+		t.Fatal(err)
+	}
+	g.waitLog("scratch pads can't be published")
+	for _, want := range []string{"staging_root=" + g.cfg.StagingRoot, "pads_root=" + root, "permission denied"} {
+		if !strings.Contains(g.logs.String(), want) {
+			t.Errorf("log lacks %q:\n%s", want, g.logs)
+		}
+	}
+	assertEmpty(t, g.cfg.StagingRoot)
+	if err := os.Chmod(tmp, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
+	if _, err := g.r.Submit(context.Background(), SubmitRequest{Job: padJob(targetPad), Repo: repo, Snapshot: snap}); err != nil {
+		t.Errorf("Submit of a pad job: %v", err)
+	}
+}
+
 // padRunWithLog submits a run with the given pads, whose job has exited with
 // Completed and left one line of output.
 func (s *sshRig) padRunWithLog(pads ...job.Pad) string {
