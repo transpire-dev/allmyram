@@ -1,0 +1,35 @@
+# Lima VM for experiment 24's stock images: a local disk image (Garden
+# Linux's published lima-arm64 qcow2, or the Debian 13 cloud image Lima's
+# _images/debian-13 pins) at the runner's VM size, with Lima's containerd and
+# every port forward off and one writable virtiofs share. Images are local
+# files only, so nothing lands in Lima's download cache. In a scratch
+# LIMA_HOME, never ~/.lima:
+#
+#   export LIMA_HOME=/private/tmp/claude-501/v24
+#   limactl create --tty=false --name gl \
+#     --set '.images[0].location="/private/tmp/claude-501/v24out/stock/lima-arm64-2150.15.0-fb5e4ef5.qcow2"' \
+#     --set '.mounts[0].location="/private/tmp/claude-501/v24share"' \
+#     spike/gardenlinux/lima-stock.yaml
+minimumLimaVersion: 2.0.0
+images:
+- location: /nonexistent-set-on-create.qcow2
+  arch: aarch64
+vmType: vz
+cpus: 4
+memory: 8GiB
+disk: 20GiB
+plain: false
+containerd:
+  system: false
+  user: false
+ssh:
+  forwardAgent: false
+mountType: virtiofs
+mounts:
+- location: /nonexistent-set-on-create
+  mountPoint: /mnt/share
+  writable: true
+portForwards:
+- guestPortRange: [1, 65535]
+  guestIP: 0.0.0.0
+  ignore: true

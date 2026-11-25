@@ -1,0 +1,47 @@
+# Lima VM for experiment 24: the runner's VM booted from the image
+# spike/gardenlinux/build.sh makes (Garden Linux 2150.15.0's lima platform
+# plus the allmyram feature, /usr read-only). The share, the warden socket's
+# forward and the ports rule are internal/limavm/template.yaml's. Spike setup,
+# in a scratch LIMA_HOME, never ~/.lima or the runner's:
+#
+#   export LIMA_HOME=/private/tmp/claude-501/v24
+#   limactl create --tty=false --name x24 \
+#     --set '.images[0].location="/private/tmp/claude-501/v24out/allmyram-vm.raw"' \
+#     --set '.mounts[0].location="/private/tmp/claude-501/v24share"' \
+#     --set '.portForwards[0].hostSocket="/private/tmp/claude-501/v24/warden.sock"' \
+#     spike/gardenlinux/lima.yaml
+#
+# spike/lima_vm_reset.py --template spike/gardenlinux/lima.yaml does this and
+# more.
+minimumLimaVersion: 2.0.0
+# The local image only: no base template, no fallback download.
+images:
+- location: /nonexistent-set-on-create/allmyram-vm.raw
+  arch: aarch64
+vmType: vz
+cpus: 4
+memory: 8GiB
+disk: 20GiB
+# Lima's boot script installs its guest agent under this prefix at every
+# boot; /usr/local is part of the read-only /usr here.
+guestInstallPrefix: /var/usrlocal
+plain: false
+containerd:
+  system: false
+  user: false
+ssh:
+  forwardAgent: false
+mountType: virtiofs
+# The share is the only thing of the Mac's the VM sees.
+mounts:
+- location: /nonexistent-set-on-create
+  mountPoint: /var/lib/allmyram/share
+  writable: true
+portForwards:
+- guestSocket: /run/allmyram-warden/warden.sock
+  hostSocket: /nonexistent-set-on-create/warden.sock
+# Lima forwards every TCP port the VM listens on to the Mac's localhost by
+# default; nothing of the VM's is to be reachable from the Mac but the socket.
+- guestPortRange: [1, 65535]
+  guestIP: 0.0.0.0
+  ignore: true

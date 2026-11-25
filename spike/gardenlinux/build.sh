@@ -1,0 +1,215 @@
+#!/usr/bin/env bash
+# Build the Mac runner's VM image for experiment 24: Garden Linux's `lima`
+# platform plus this directory's `allmyram` feature, with Garden Linux's own
+# builder, as a disk image for Lima. Run on an Apple-silicon Mac as the user,
+# never as root:
+#
+#   spike/gardenlinux/build.sh --lima-home /private/tmp/claude-501/v24b \
+#       --out /private/tmp/claude-501/v24out/allmyram
+#
+# It builds allmyram and allmyram-warden for linux/arm64, stages the feature
+# (feature/allmyram plus deploy/linux's units, egress rules and CNI network,
+# gVisor's binaries from the tarball pinned by sha512 in
+# deploy/linux/install.sh, and the binaries) into a work directory, starts a
+# throwaway Debian 13 VM (build-vm.yaml) in its own LIMA_HOME, and there
+# clones github.com/gardenlinux/gardenlinux at the pinned release tag,
+# checks the tag's commit and the builder image its `build` script pins,
+# copies the feature in and runs `./build lima-allmyram-arm64` with rootful
+# podman (the VM's root, not the Mac's). The results are copied out over
+# virtiofs, and the raw disk is unpacked sparse on the Mac.
+#
+# Output in --out (default: <repo>/dist/gardenlinux):
+#   allmyram-vm.raw       the disk image, sparse; Lima's images[].location
+#   allmyram-vm.raw.zst   the same, zstd -10
+#   allmyram-vm.qcow2     the builder's qcow2 (the lima feature's convert.qcow2)
+#   SHA256SUMS            of the three
+#   manifest.txt          every package in the image with its version (the
+#                         builder's .manifest)
+#   release.txt           the image's /etc/os-release (the builder's .release)
+#   lima.yaml             the .lima.yaml the lima feature writes
+#   build.log             everything the steps printed
+#
+# Flags:
+#   --lima-home DIR   LIMA_HOME for the build VM (required; never ~/.lima or a
+#                     runner's state). Its path must be short: Lima's sockets
+#                     live under it.
+#   --out DIR         where the results go (default: <repo>/dist/gardenlinux)
+#   --cname CNAME     the builder's target (default: lima-allmyram-arm64);
+#                     lima-arm64 builds stock Garden Linux
+#   --debian-image F  the Debian 13 arm64 cloud qcow2 for the build VM
+#                     (default: <repo>/spike/.cache/debian-13-genericcloud-
+#                     arm64-20261103-2651.qcow2, downloaded there when
+#                     missing); build-vm.yaml pins its sha512
+#   --gvisor FILE     gVisor's aarch64 gvisor.tar.zstd (default:
+#                     <repo>/spike/.cache/gvisor.tar.zstd, downloaded there
+#                     when missing); checked against install.sh's sha512
+#   --keep-vm         leave the build VM running, to build again sooner (the
+#                     clone and the builder image stay cached in it)
+#   -h, --help        this text
+#
+# Exit status 0 when the image was built, 1 otherwise; the last lines of
+# build.log are printed on failure.
+set -euo pipefail
+
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+repo=$(cd "$here/../.." && pwd)
+instance=build
+# Garden Linux 2150.15.0 (released 2026-11-12) and the builder image its
+# `build` script names.
+gl_tag=2150.15.0
+gl_commit=fb5e4ef57273e647d3b9ae358aba80d97dc52150
+gl_builder=ghcr.io/gardenlinux/builder:0196add0ce875ac0b7721c19b2ee3ac37cf84387
+gvisor_url=https://storage.googleapis.com/gvisor/releases/release/20261116.0/aarch64/gvisor.tar.zstd
+debian_name=debian-13-genericcloud-arm64-20261103-2651.qcow2
+debian_url=https://cloud.debian.org/images/cloud/trixie/20261103-2651/$debian_name
+
+die() { echo "build.sh: $*" >&2; exit 1; }
+
+lima_home="" out="$repo/dist/gardenlinux" cname=lima-allmyram-arm64 keep_vm=no
+gvisor="$repo/spike/.cache/gvisor.tar.zstd" debian="$repo/spike/.cache/$debian_name"
+while [[ $# -gt 0 ]]; do
+  case $1 in
+    --lima-home) lima_home=${2:?--lima-home needs a directory}; shift 2 ;;
+    --out) out=${2:?--out needs a directory}; shift 2 ;;
+    --cname) cname=${2:?--cname needs a builder target}; shift 2 ;;
+    --debian-image) debian=${2:?--debian-image needs a file}; shift 2 ;;
+    --gvisor) gvisor=${2:?--gvisor needs a file}; shift 2 ;;
+    --keep-vm) keep_vm=yes; shift ;;
+    -h|--help) sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
+    *) die "unknown argument $1 (see --help)" ;;
+  esac
+done
+
+[[ $EUID -ne 0 ]] || die "run as the Mac user, not root"
+[[ $(uname -s) == Darwin && $(uname -m) == arm64 ]] || die "needs an Apple-silicon Mac (the build VM is arm64)"
+[[ -n $lima_home ]] || die "--lima-home is required (see --help)"
+[[ $lima_home == /* ]] || die "--lima-home $lima_home must be absolute"
+case $lima_home in
+  "$HOME/.lima"|"$HOME/.lima/"*|*"/Library/Application Support/allmyram"*) die "--lima-home $lima_home is not a scratch directory" ;;
+esac
+for tool in limactl go zstd shasum tar; do
+  command -v "$tool" >/dev/null || die "$tool is not on PATH"
+done
+gvisor_sha512=$(awk -F= '/^  aarch64\) gvisor_sha512=/ {sub(/ .*/, "", $2); print $2}' "$repo/deploy/linux/install.sh")
+[[ $gvisor_sha512 =~ ^[0-9a-f]{128}$ ]] || die "could not read the aarch64 gVisor sha512 from deploy/linux/install.sh"
+debian_sha512=$(sed -n 's/^  digest: "sha512:\([0-9a-f]*\)"$/\1/p' "$here/build-vm.yaml")
+[[ $debian_sha512 =~ ^[0-9a-f]{128}$ ]] || die "could not read the Debian image's sha512 from build-vm.yaml"
+
+mkdir -p "$out"
+out=$(cd "$out" && pwd)
+log=$out/build.log
+: > "$log"
+export LIMA_HOME=$lima_home
+mkdir -p "$LIMA_HOME"
+
+started=$SECONDS
+step() { printf '== %s (%ds)\n' "$1" $((SECONDS - started)) | tee -a "$log"; }
+failed() {
+  local rc=$?
+  echo "build.sh: failed (exit $rc); last lines of $log:" >&2
+  tail -n 25 "$log" >&2
+  echo "build.sh: the build VM, if it started, is left for inspection: LIMA_HOME=$LIMA_HOME limactl shell $instance" >&2
+}
+trap failed ERR
+# run CMD... appends CMD's output to the log.
+run() { "$@" >>"$log" 2>&1; }
+# fetch URL FILE SHA512: download once, check every time.
+fetch() {
+  if [[ ! -f $2 ]]; then
+    mkdir -p "$(dirname "$2")"
+    run curl -fsSL -o "$2.part" "$1"
+    mv "$2.part" "$2"
+  fi
+  echo "$3  $2" | run shasum -a 512 -c - || die "$2 does not match its pinned sha512"
+}
+
+step "downloads"
+fetch "$gvisor_url" "$gvisor" "$gvisor_sha512"
+fetch "$debian_url" "$debian" "$debian_sha512"
+
+step "feature"
+work=$out/work
+feat=$work/feature/allmyram
+inc=$feat/file.include
+# The build VM mounts $work, so it stays; only what is in it goes.
+mkdir -p "$work"
+find "$work" -mindepth 1 -delete
+mkdir -p "$work/feature"
+cp -R "$here/feature/allmyram" "$feat"
+mkdir -p "$inc/usr/local/bin" "$inc/usr/lib/systemd/system" "$inc/etc/cni/net.d" "$inc/etc/allmyram"
+cp "$repo"/deploy/linux/{allmyram.slice,allmyram-egress.service,allmyram-warden.service,allmyram-proxy.service} "$inc/usr/lib/systemd/system/"
+# install.sh --vm's substitution: the proxy's share path. Done here: a sed -i
+# in the builder's exec.config leaves the unit mode 0600.
+sed -i '' 's|@SHARE@|/var/lib/allmyram/share|' "$inc/usr/lib/systemd/system/allmyram-proxy.service"
+cp "$repo/deploy/linux/05-allmyram-egress.conflist" "$inc/etc/cni/net.d/"
+cp "$repo/deploy/linux/egress.nft" "$inc/etc/allmyram/"
+# gVisor as install.sh puts it: runsc finds gvisor-bin/ next to itself.
+gv=$work/gvisor
+mkdir -p "$gv"
+zstd -q -dc "$gvisor" | tar -xf - -C "$gv"
+install -m 0755 "$gv/runsc" "$gv/containerd-shim-runsc-v1" "$inc/usr/local/bin/"
+cp -R "$gv/gvisor-bin" "$inc/usr/local/bin/gvisor-bin"
+rm -rf "$gv"
+(cd "$repo" && GOOS=linux GOARCH=arm64 CGO_ENABLED=0 run go build -trimpath -ldflags='-s -w' -o "$inc/usr/local/bin/" ./cmd/allmyram ./cmd/allmyram-warden)
+
+step "build VM"
+if limactl list --format '{{.Name}}' 2>/dev/null | grep -qx "$instance"; then
+  run limactl start --tty=false "$instance" || true
+else
+  run limactl create --tty=false --name "$instance" \
+    --set ".images[0].location=\"$debian\"" \
+    --set ".mounts[0].location=\"$work\"" "$here/build-vm.yaml"
+  run limactl start --tty=false "$instance"
+fi
+# An existing VM may have been made for another --out.
+run limactl shell "$instance" -- test -d /mnt/work/feature/allmyram ||
+  die "the build VM in $LIMA_HOME mounts another directory; delete it (limactl delete -f $instance) and rerun"
+
+step "clone gardenlinux $gl_tag"
+run limactl shell "$instance" -- sudo bash -c '
+  set -euo pipefail
+  gl=/var/tmp/gardenlinux
+  [[ -d $gl/.git ]] || git clone -q --depth 1 --branch '"$gl_tag"' https://github.com/gardenlinux/gardenlinux.git $gl
+  cd $gl
+  [[ $(git rev-parse HEAD) == '"$gl_commit"' ]] || { echo "tag '"$gl_tag"' is $(git rev-parse HEAD), not '"$gl_commit"'"; exit 1; }
+  grep -qx "container_image='"$gl_builder"'" build || { echo "build pins another builder: $(grep ^container_image= build)"; exit 1; }
+  rm -rf features/allmyram .build
+  cp -R /mnt/work/feature/allmyram features/allmyram
+  chmod +x features/allmyram/exec.config features/allmyram/fstab.mod'
+
+step "builder ($cname)"
+run limactl shell "$instance" -- sudo bash -c "cd /var/tmp/gardenlinux && ./build $cname"
+
+step "copy out"
+run limactl shell "$instance" -- sudo bash -c '
+  set -euo pipefail
+  cd /var/tmp/gardenlinux/.build
+  ls -ls
+  base=$(ls *.qcow2 | sed "s/\.qcow2$//")
+  [[ $(wc -w <<<"$base") -eq 1 ]] || { echo "expected one qcow2 in .build, found: $base"; exit 1; }
+  if [[ -f $base.raw ]]; then raw=$base.raw; else qemu-img convert -f qcow2 -O raw $base.qcow2 /var/tmp/allmyram-vm.raw; raw=/var/tmp/allmyram-vm.raw; fi
+  ls -ls $raw
+  zstd -q -f -T0 -10 $raw -o /mnt/work/allmyram-vm.raw.zst
+  rm -f /var/tmp/allmyram-vm.raw
+  cp $base.qcow2 /mnt/work/allmyram-vm.qcow2
+  cp $base.manifest /mnt/work/manifest.txt
+  cp $base.release /mnt/work/release.txt
+  cp $base.lima.yaml /mnt/work/lima.yaml 2>/dev/null || echo "no $base.lima.yaml"'
+
+step "unpack"
+mv "$work"/allmyram-vm.raw.zst "$work"/allmyram-vm.qcow2 "$work"/manifest.txt "$work"/release.txt "$out/"
+[[ ! -f $work/lima.yaml ]] || mv "$work/lima.yaml" "$out/"
+rm -f "$out/allmyram-vm.raw"
+# zstd writes the zeros back as holes.
+run zstd -q -d --sparse "$out/allmyram-vm.raw.zst" -o "$out/allmyram-vm.raw"
+(cd "$out" && shasum -a 256 allmyram-vm.raw allmyram-vm.raw.zst allmyram-vm.qcow2 > SHA256SUMS)
+find "$work" -mindepth 1 -delete
+
+if [[ $keep_vm == no ]]; then
+  step "delete build VM"
+  run limactl delete --force "$instance"
+fi
+
+step "done"
+ls -lsh "$out"/allmyram-vm.*
+wc -l < "$out/manifest.txt" | sed 's/^ */packages: /'
