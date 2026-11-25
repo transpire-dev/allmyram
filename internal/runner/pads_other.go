@@ -8,3 +8,6 @@ func canReflink(dir string) bool { return false }
 
 // syncfs is a no-op off Linux, where runners don't run.
 func syncfs(dir string) error { return nil }
+
+// fsTypeName names the type of the filesystem holding dir, for the log.
+func fsTypeName(dir string) string { return "not Linux" }

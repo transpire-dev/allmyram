@@ -68,13 +68,14 @@ type padRef struct {
 
 // PadResult is what became of one pad when its run ended.
 type PadResult struct {
-	Name        string       `json:"name"`
-	Scope       job.PadScope `json:"scope"`
-	Published   bool         `json:"published"`
-	Bytes       int64        `json:"bytes,omitempty"`
-	OverSoftMax bool         `json:"over_soft_max,omitempty"`
-	Copied      bool         `json:"copied,omitempty"` // the filesystem can't clone
-	Error       string       `json:"error,omitempty"`  // why it wasn't published; no host paths
+	Name         string       `json:"name"`
+	Scope        job.PadScope `json:"scope"`
+	Published    bool         `json:"published"`
+	Bytes        int64        `json:"bytes,omitempty"`
+	OverSoftMax  bool         `json:"over_soft_max,omitempty"`
+	SoftMaxBytes int64        `json:"soft_max_bytes,omitempty"` // the soft maximum that applied; 0 for none
+	Copied       bool         `json:"copied,omitempty"`         // the filesystem can't clone
+	Error        string       `json:"error,omitempty"`          // why it wasn't published; no host paths
 }
 
 // padFloorMax caps the default free-space floor.
