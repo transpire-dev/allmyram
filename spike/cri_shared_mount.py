@@ -112,7 +112,7 @@ def start_pod(handler: str, role: str, pad: pathlib.Path, tmp: pathlib.Path) -> 
     (cg / "memory.max").write_text(str(256 * 2**20))
     pod_cfg = {
         "metadata": {"name": uid, "namespace": "allmyram-exp25", "uid": uid, "attempt": 1},
-        "log_directory": str(PAD_ROOT / "logs" / uid),
+        "log_directory": f"/var/lib/allmyram-dev/logs/{uid}",  # its ACL lets crictl logs read them
         "linux": {"cgroup_parent": "/" + str(cg.relative_to("/sys/fs/cgroup"))},
     }
     ctr_cfg = {
