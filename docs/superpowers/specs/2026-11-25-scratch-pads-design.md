@@ -289,6 +289,19 @@ And for how to make the clone:
   btrfs snapshot needs root unless the filesystem is mounted with
   `user_subvol_rm_allowed`. Revisit only if reflink cloning measures too
   slow for real pads.
+- **Copy on first write (what Gavin actually wants; a note for later).** An
+  overlay with the pad's version as the read-only lower layer and a
+  private upper layer per job copies a file up only when the job writes
+  it. Kernel overlayfs does this, cloning by reflink since Linux 4.10. But
+  mounting it where containerd can see it needs root ("it's the WITHOUT
+  root bit"). fuse-overlayfs needs no root, but whether its copy-up uses a
+  reflink is unconfirmed, every read would go through a FUSE daemon, and
+  containerd's root-run gVisor side would need `allow_other` in
+  `/etc/fuse.conf`. gVisor's own `--overlay2` discards its upper layer, so
+  nothing could be published. Any overlay also makes publishing a merge of
+  the upper layer, deletions included, onto a clone. Revisit if reflink
+  cloning measures too slow and a rootless overlay with reflink copy-up
+  turns up.
 
 ## Left to the builder
 
