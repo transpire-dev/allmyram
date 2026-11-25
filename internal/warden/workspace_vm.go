@@ -21,7 +21,7 @@ import (
 // isn't root its own workspace. So there the warden copies a run's staged
 // workspace onto the VM's own disk, owned by the job's uid, and removes it
 // at Stop. It runs with CAP_CHOWN, CAP_FOWNER and CAP_DAC_OVERRIDE for that
-// (deploy/linux/install.sh's vm.conf); on a Linux host it renames instead and
+// (deploy/vmimage/feature/allmyram's warden.service.d/vm.conf); on a Linux host it renames instead and
 // holds no capabilities.
 
 // copyInWorkspace copies the staged workspace <stagingRoot>/<runID> to

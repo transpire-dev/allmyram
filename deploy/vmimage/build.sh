@@ -149,7 +149,7 @@ mkdir -p "$work/feature"
 cp -R "$here/feature/allmyram" "$feat"
 mkdir -p "$inc/usr/local/bin" "$inc/usr/lib/systemd/system" "$inc/etc/cni/net.d" "$inc/etc/allmyram"
 cp "$repo"/deploy/linux/{allmyram.slice,allmyram-egress.service,allmyram-warden.service,allmyram-proxy.service} "$inc/usr/lib/systemd/system/"
-# install.sh --vm's substitution: the proxy's share path. Done here: a sed -i
+# The proxy's share path. Done here: a sed -i
 # in the builder's exec.config leaves the unit mode 0600.
 sed -i '' 's|@SHARE@|/var/lib/allmyram/share|' "$inc/usr/lib/systemd/system/allmyram-proxy.service"
 cp "$repo/deploy/linux/05-allmyram-egress.conflist" "$inc/etc/cni/net.d/"

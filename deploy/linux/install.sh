@@ -32,39 +32,10 @@
 #                         to them)
 #   --bin-dir DIR         where allmyram, allmyram-warden and gvisor.tar.zstd
 #                         are (default: this script's directory)
-#   --vm                  install the inside of the Mac runner's Lima VM
-#                         instead of a runner (see below); needs --share and
-#                         --allowed-uid, and refuses the runner's flags above
-#   --share DIR           with --vm: the virtiofs mount of the Mac runner's
-#                         share (/var/lib/allmyram/share); staging, logs
-#                         and pods live in it
-#   --allowed-uid UID     with --vm: the only uid that may call the warden
-#                         (Lima's guest agent, whose forwarded socket the
-#                         Mac runner uses)
-#                         With --vm, a file named registries beside this
-#                         script is the owner's registry allowlist, as if
-#                         given to --registries.
 #
 # Without --ca-pub, --host-cert, --allowed and --tailnet-peer (given now or on
 # an earlier run) everything but the runner is installed, and the script prints
 # the host public key to sign and the next command.
-#
-# With --vm the runner stays on the Mac and this installs what the VM holds:
-# the packages, gVisor, containerd, the egress network, users allmyram-warden,
-# allmyram-proxy and allmyram-job, and the units allmyram-warden,
-# allmyram-egress and allmyram-proxy. The share enforces no permissions in the
-# VM, so there is no allmyram-stage group or setgid staging: /var/lib/allmyram
-# is 0750 root:allmyram-share, a group of just the warden and the proxy, and
-# keeps other VM processes off the share. Jobs run as allmyram-job, an unprivileged
-# user, inside gVisor. The share's entries all read 0:0 in the VM and gVisor
-# checks mode bits itself, so a job could not use a workspace there: the warden
-# copies each run's staged workspace to /var/lib/allmyram/warden/workspaces on
-# the VM's own disk, owned by allmyram-job, and removes it at Stop. For that its
-# unit gains CAP_CHOWN, CAP_FOWNER and CAP_DAC_OVERRIDE in the VM only; it
-# already holds containerd's socket, which is root-equivalent, so they add no
-# power. There is no runner, CA, tailcat or self-check; the Mac
-# runner's self-check proves egress from the Mac. Exit status 0 when the three
-# units are active, 1 otherwise.
 #
 # Exit status: 0 when the runner's egress self-check passed; 1 on any failure,
 # including a self-check that failed, could not run or did not report within
@@ -82,12 +53,10 @@
 # /etc/containerd/config.toml (first original kept as
 # config.toml.before-allmyram-install); /etc/cni/net.d/05-allmyram-egress.conflist;
 # /usr/local/bin/{allmyram,allmyram-warden,runsc,containerd-shim-runsc-v1,gvisor-bin/};
-# /etc/allmyram; /var/lib/allmyram; four units in /etc/systemd/system (--vm:
-# allmyram-warden, allmyram-egress and allmyram-proxy, plus allmyram.slice and
-# a drop-in for the warden's unit, and /etc/tmpfiles.d/allmyram-cni.conf).
+# /etc/allmyram; /var/lib/allmyram; four units in /etc/systemd/system.
 # /var/lib/allmyram/staging and /var/lib/allmyram/warden/workspaces must stay
 # on one mount, on the host and in the warden's namespace: the warden renames
-# workspaces between them (not with --vm, where it copies).
+# workspaces between them.
 #
 # Undo:
 #   systemctl disable --now allmyram-runner allmyram-warden allmyram-egress
@@ -110,7 +79,7 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 # gVisor release-20261116.0, the release the experiments used:
 # https://storage.googleapis.com/gvisor/releases/release/20261116.0/x86_64/gvisor.tar.zstd
-# and the aarch64 build, which the Mac runner's VM runs:
+# and the aarch64 build:
 # https://storage.googleapis.com/gvisor/releases/release/20261116.0/aarch64/gvisor.tar.zstd
 case $(uname -m) in
   x86_64) gvisor_sha512=a34261504066142b6c1cc4d1813bb2d092761675416e350edc98c4cc66469b63b6f41acdeed09681b6c717c00e80e437f5f2f9c8d37705b8a9260632867c2b7d ;;
@@ -126,7 +95,6 @@ host_key=$etc/runner-host-key
 host_cert=$etc/runner-host-key-cert.pub
 
 name="" ca_pub="" cert_in="" key_in="" peer="" registries_in="" bin_dir="$here"
-vm=no share="" allowed_uid=""
 allowed=()
 while [[ $# -gt 0 ]]; do
   case $1 in
@@ -138,9 +106,7 @@ while [[ $# -gt 0 ]]; do
     --tailnet-peer) peer=${2:?--tailnet-peer needs an address}; shift 2 ;;
     --registries) registries_in=${2:?--registries needs a file}; shift 2 ;;
     --bin-dir) bin_dir=${2:?--bin-dir needs a directory}; shift 2 ;;
-    --vm) vm=yes; shift ;;
-    --share) share=${2:?--share needs a directory}; shift 2 ;;
-    --allowed-uid) allowed_uid=${2:?--allowed-uid needs a uid}; shift 2 ;;
+    --vm) die "the Mac runner's VM is an image now (deploy/vmimage)" ;;
     -h|--help) sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
     *) die "unknown argument $1 (see --help)" ;;
   esac
@@ -150,29 +116,10 @@ done
 
 # Check every input before changing anything.
 [[ -n $gvisor_sha512 ]] || die "no pinned gVisor sha512 for $(uname -m); only x86_64 and aarch64 are supported"
-if [[ $vm == yes ]]; then
-  [[ -n $share && -n $allowed_uid ]] || die "--vm needs --share and --allowed-uid"
-  [[ $share == /* && $share != *[[:space:]\"\\]* ]] || die "--share $share must be an absolute path without spaces, quotes or backslashes"
-  [[ -d $share ]] || die "--share $share is not a directory (the share is not mounted?)"
-  [[ $allowed_uid =~ ^[0-9]+$ ]] || die "--allowed-uid $allowed_uid is not a uid"
-  [[ -z $name$ca_pub$cert_in$key_in$peer$registries_in && ${#allowed[@]} -eq 0 ]] ||
-    die "--vm installs no runner: drop --name, --ca-pub, --host-cert, --host-key, --allowed, --tailnet-peer and --registries"
-  # The Mac owner's registry allowlist reaches the VM as a file beside this
-  # script (deploy/macos/install.sh puts it there), since no flag can.
-  if [[ -f $here/registries ]]; then
-    registries_in=$here/registries
-  fi
-else
-  [[ -z $share && -z $allowed_uid ]] || die "--share and --allowed-uid belong to --vm"
-fi
 for f in allmyram allmyram-warden gvisor.tar.zstd; do
   [[ -f $bin_dir/$f ]] || die "$bin_dir/$f is missing (see --bin-dir)"
 done
-if [[ $vm == yes ]]; then
-  unit_files=(allmyram.slice allmyram-egress.service allmyram-warden.service allmyram-proxy.service)
-else
-  unit_files=(allmyram.slice allmyram-egress.service allmyram-warden.service allmyram-runner.service)
-fi
+unit_files=(allmyram.slice allmyram-egress.service allmyram-warden.service allmyram-runner.service)
 for f in "${unit_files[@]}" egress.nft 05-allmyram-egress.conflist containerd-cri-1.7.toml; do
   [[ -f $here/$f ]] || die "$here/$f is missing; copy all of deploy/linux/ beside this script"
 done
@@ -184,7 +131,7 @@ for db in passwd group; do
 done
 [[ -d $lib/helper && -e $lib/warden ]] && die "$lib/helper and $lib/warden both exist; remove $lib/warden and rerun"
 [[ -e /usr/local/bin/runsc.real ]] && die "/usr/local/bin/runsc.real exists: the spike's runsc debug wrapper is still installed; run remove-spike.sh first"
-if [[ $vm == no && -z $name && ! -f $etc/runner-name ]]; then
+if [[ -z $name && ! -f $etc/runner-name ]]; then
   name=$(hostname -s)
 fi
 if [[ -n $name ]] && ! [[ $name =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]]; then
@@ -274,85 +221,48 @@ getent group allmyram-warden >/dev/null || groupadd --system allmyram-warden
 getent passwd allmyram-warden >/dev/null ||
   useradd --system -g allmyram-warden --home-dir "$lib/warden" --no-create-home --shell /usr/sbin/nologin allmyram-warden
 warden_gid=$(getent group allmyram-warden | cut -d: -f3)
-if [[ $vm == yes ]]; then
-  # The warden and the proxy reach the share through allmyram-share, the group
-  # that owns /var/lib/allmyram. The proxy is not in allmyram-warden:
-  # containerd's socket group is root-equivalent. Jobs run as allmyram-job, an
-  # unprivileged id that owns the copy of its workspace on the VM's disk.
-  getent group allmyram-proxy >/dev/null || groupadd --system allmyram-proxy
-  getent passwd allmyram-proxy >/dev/null ||
-    useradd --system -g allmyram-proxy --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin allmyram-proxy
-  getent group allmyram-share >/dev/null || groupadd --system allmyram-share
-  usermod -aG allmyram-share allmyram-warden
-  usermod -aG allmyram-share allmyram-proxy
-  if [[ " $(id -nG allmyram-proxy) " == *" allmyram-warden "* ]]; then
-    gpasswd -d allmyram-proxy allmyram-warden
-  fi
-  getent group allmyram-job >/dev/null || groupadd --system allmyram-job
-  getent passwd allmyram-job >/dev/null ||
-    useradd --system -g allmyram-job --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin allmyram-job
-  runner_uid=$(id -u allmyram-job)
-  runner_gid=$(id -g allmyram-job)
-  id allmyram-warden allmyram-proxy allmyram-job
-else
-  getent group allmyram-runner >/dev/null || groupadd --system allmyram-runner
-  getent passwd allmyram-runner >/dev/null ||
-    useradd --system -g allmyram-runner --home-dir "$lib/runner" --no-create-home --shell /usr/sbin/nologin allmyram-runner
-  # The runner and the warden share staging through allmyram-stage; each unit
-  # adds it with SupplementaryGroups=. allmyram-warden is containerd's socket
-  # group, root-equivalent, so the runner must never be in it; an earlier
-  # install's unit put it there, and this takes it out of the group file too.
-  getent group allmyram-stage >/dev/null || groupadd --system allmyram-stage
-  if [[ " $(id -nG allmyram-runner) " == *" allmyram-warden "* ]]; then
-    gpasswd -d allmyram-runner allmyram-warden
-  fi
-  runner_uid=$(id -u allmyram-runner)
-  runner_gid=$(id -g allmyram-runner)
-  id allmyram-warden allmyram-runner
+getent group allmyram-runner >/dev/null || groupadd --system allmyram-runner
+getent passwd allmyram-runner >/dev/null ||
+  useradd --system -g allmyram-runner --home-dir "$lib/runner" --no-create-home --shell /usr/sbin/nologin allmyram-runner
+# The runner and the warden share staging through allmyram-stage; each unit
+# adds it with SupplementaryGroups=. allmyram-warden is containerd's socket
+# group, root-equivalent, so the runner must never be in it; an earlier
+# install's unit put it there, and this takes it out of the group file too.
+getent group allmyram-stage >/dev/null || groupadd --system allmyram-stage
+if [[ " $(id -nG allmyram-runner) " == *" allmyram-warden "* ]]; then
+  gpasswd -d allmyram-runner allmyram-warden
 fi
+runner_uid=$(id -u allmyram-runner)
+runner_gid=$(id -g allmyram-runner)
+id allmyram-warden allmyram-runner
 
 echo "== directories"
 # One directory per owner. staging and warden/workspaces must stay on one
 # mount, both on the host and inside the warden's namespace (hence its single
 # ReadWritePaths=/var/lib/allmyram): the warden moves a run's workspace
 # between them with rename(2), which fails with EXDEV across mounts.
-if [[ $vm == yes ]]; then
-  # The share enforces no permissions in the VM, so what keeps other VM
-  # processes out of it is this directory above its mount point. The Mac
-  # runner owns what is in the share. A running workspace is a copy on the
-  # VM's own disk, in warden/workspaces, never on the share: gVisor would
-  # refuse it to a job that isn't root.
-  install -d -o root -g root -m 0755 "$etc"
-  install -d -o root -g allmyram-share -m 0750 "$lib"
-  install -d "$share/staging" "$share/logs" "$share/pods"
-  install -d -o allmyram-warden -g allmyram-warden -m 0755 "$lib/warden"
-  # 0711: containerd reaches a run's directory by name, and nobody but the
-  # warden needs to list which runs exist.
-  install -d -o allmyram-warden -g allmyram-warden -m 0711 "$lib/warden/workspaces"
-else
-  install -d -o root -g root -m 0755 "$lib" "$etc"
-  install -d -o allmyram-runner -g allmyram-runner -m 0700 "$lib/runner" "$lib/runner/state" "$lib/runner/repos"
-  install -d -o allmyram-runner -g allmyram-stage -m 2770 "$lib/staging"
-  install -d -o allmyram-warden -g allmyram-warden -m 0755 "$lib/warden"
-  # 0711: the runner and containerd reach a run's directory by name, and nobody
-  # but the warden needs to list which runs exist.
-  install -d -o allmyram-warden -g allmyram-warden -m 0711 "$lib/warden/workspaces" "$lib/warden/logs"
-  # An earlier install gave staging and the run workspaces the group
-  # allmyram-warden. install -d resets staging itself; a run's directory in
-  # staging or in warden/workspaces moves to allmyram-stage here (find -type d
-  # never matches a symlink, so nothing is followed).
-  chgrp allmyram-stage "$lib/staging"
-  chmod 2770 "$lib/staging"
-  find "$lib/staging" "$lib/warden/workspaces" -mindepth 1 -maxdepth 1 -type d -group allmyram-warden \
-    -exec chgrp allmyram-stage {} + -exec chmod g+s {} +
-  # containerd writes the CRI logs as root; the default ACL keeps them readable
-  # by the warden and the runner. On the root itself the runner only needs to
-  # pass through: it opens a run's log by the path the warden reports and never
-  # lists the root, so its entry there is x and the mask, recomputed by setfacl,
-  # stays --x, matching the 0711 above.
-  setfacl -m u:allmyram-runner:x \
-    -m d:u:allmyram-warden:rX -m d:u:allmyram-runner:rX "$lib/warden/logs"
-fi
+install -d -o root -g root -m 0755 "$lib" "$etc"
+install -d -o allmyram-runner -g allmyram-runner -m 0700 "$lib/runner" "$lib/runner/state" "$lib/runner/repos"
+install -d -o allmyram-runner -g allmyram-stage -m 2770 "$lib/staging"
+install -d -o allmyram-warden -g allmyram-warden -m 0755 "$lib/warden"
+# 0711: the runner and containerd reach a run's directory by name, and nobody
+# but the warden needs to list which runs exist.
+install -d -o allmyram-warden -g allmyram-warden -m 0711 "$lib/warden/workspaces" "$lib/warden/logs"
+# An earlier install gave staging and the run workspaces the group
+# allmyram-warden. install -d resets staging itself; a run's directory in
+# staging or in warden/workspaces moves to allmyram-stage here (find -type d
+# never matches a symlink, so nothing is followed).
+chgrp allmyram-stage "$lib/staging"
+chmod 2770 "$lib/staging"
+find "$lib/staging" "$lib/warden/workspaces" -mindepth 1 -maxdepth 1 -type d -group allmyram-warden \
+  -exec chgrp allmyram-stage {} + -exec chmod g+s {} +
+# containerd writes the CRI logs as root; the default ACL keeps them readable
+# by the warden and the runner. On the root itself the runner only needs to
+# pass through: it opens a run's log by the path the warden reports and never
+# lists the root, so its entry there is x and the mask, recomputed by setfacl,
+# stays --x, matching the 0711 above.
+setfacl -m u:allmyram-runner:x \
+  -m d:u:allmyram-warden:rX -m d:u:allmyram-runner:rX "$lib/warden/logs"
 
 echo "== binaries"
 install -o root -g root -m 0755 "$bin_dir/allmyram" "$bin_dir/allmyram-warden" /usr/local/bin/
@@ -414,33 +324,25 @@ if [[ -f $etc/registries ]]; then
 fi
 # The warden's config is root-owned: its registry list is the owner's policy,
 # and nothing in it may come from the runner.
-if [[ $vm == yes ]]; then
-  staging_root=$share/staging workspace_root=$lib/warden/workspaces log_root=$share/logs warden_allowed_uid=$allowed_uid
-  vm_line=",
-  \"in_runner_vm\": true"
-else
-  staging_root=$lib/staging workspace_root=$lib/warden/workspaces log_root=$lib/warden/logs warden_allowed_uid=$runner_uid
-  vm_line=""
-fi
 cat > "$etc/warden.json.new" <<EOF
 {
   "socket": "$warden_socket",
   "cri_socket": "/run/containerd/containerd.sock",
   "cgroup_root": "$service_cgroup/jobs",
   "self_cgroup": "$service_cgroup/warden",
-  "staging_root": "$staging_root",
-  "workspace_root": "$workspace_root",
-  "log_root": "$log_root",
-  "allowed_uid": $warden_allowed_uid,
+  "staging_root": "$lib/staging",
+  "workspace_root": "$lib/warden/workspaces",
+  "log_root": "$lib/warden/logs",
+  "allowed_uid": $runner_uid,
   "runner_uid": $runner_uid,
-  "runner_gid": $runner_gid$registries_line$vm_line
+  "runner_gid": $runner_gid$registries_line
 }
 EOF
 chmod 0644 "$etc/warden.json.new"
 mv -f "$etc/warden.json.new" "$etc/warden.json"
 
 # configure_runner sets up the runner's identity and config, and sets
-# runner_ready. --vm has no runner and does not call it.
+# runner_ready.
 runner_ready=no
 configure_runner() {
 # Runner identity. The host key is readable only by allmyram-runner.
@@ -498,56 +400,15 @@ EOF
   mv -f "$etc/runner.json.new" "$etc/runner.json"
 fi
 }
-# An if, not ||: set -e is ignored in a function called from an || list.
-if [[ $vm == no ]]; then
-  configure_runner
-fi
+configure_runner
 
 echo "== services"
 install -o root -g root -m 0644 "$here/allmyram.slice" "$here/allmyram-egress.service" \
   "$here/allmyram-warden.service" /etc/systemd/system/
 units=(allmyram-egress allmyram-warden)
-if [[ $vm == yes ]]; then
-  # The VM has no allmyram-stage group and no runner/ directory: left in the
-  # warden's unit, SupplementaryGroups=allmyram-stage fails the start and a
-  # missing InaccessiblePaths= entry fails its mount namespace. The warden
-  # reaches the share through allmyram-share instead. The capabilities let it
-  # copy a run's workspace from the share to allmyram-job's ownership and
-  # remove it whatever the job did to its modes. The base unit's empty
-  # CapabilityBoundingSet= comes first, so these three are the whole set;
-  # they are ambient because the warden runs as allmyram-warden.
-  install -d -o root -g root -m 0755 /etc/systemd/system/allmyram-warden.service.d
-  cat > /etc/systemd/system/allmyram-warden.service.d/vm.conf <<EOF
-[Service]
-SupplementaryGroups=
-SupplementaryGroups=allmyram-share
-InaccessiblePaths=
-CapabilityBoundingSet=CAP_CHOWN CAP_FOWNER CAP_DAC_OVERRIDE
-AmbientCapabilities=CAP_CHOWN CAP_FOWNER CAP_DAC_OVERRIDE
-EOF
-  chmod 0644 /etc/systemd/system/allmyram-warden.service.d/vm.conf
-  # A VM stopped under a run can leave CNI's cached result for the run's pod
-  # empty (written, never flushed). containerd's CNI DEL then fails on it, so
-  # the warden can never remove that pod, nor sweep its workspace. After a
-  # boot no pod's network survives, so allmyram's cached results are all
-  # stale: systemd-tmpfiles-setup removes them at boot, before containerd
-  # starts. Other CNI users' results are left alone.
-  cat > /etc/tmpfiles.d/allmyram-cni.conf <<'EOF'
-# allmyram (install.sh --vm): drop the egress network's cached CNI results at
-# boot; a crashed VM can leave them empty, which makes its pods unremovable.
-r! /var/lib/cni/results/allmyram-egress-*
-EOF
-  chmod 0644 /etc/tmpfiles.d/allmyram-cni.conf
-  sed "s|@SHARE@|$share|" "$here/allmyram-proxy.service" > "$tmp/allmyram-proxy.service"
-  install -o root -g root -m 0644 "$tmp/allmyram-proxy.service" /etc/systemd/system/
-  units+=(allmyram-proxy)
-else
-  install -o root -g root -m 0644 "$here/allmyram-runner.service" /etc/systemd/system/
-fi
+install -o root -g root -m 0644 "$here/allmyram-runner.service" /etc/systemd/system/
 systemctl daemon-reload
-if [[ $vm == yes ]]; then
-  : # no runner here to start or stop
-elif [[ $runner_ready == yes ]]; then
+if [[ $runner_ready == yes ]]; then
   units+=(allmyram-runner)
 else
   systemctl disable --quiet --now allmyram-runner 2>/dev/null || true
@@ -561,22 +422,6 @@ if ! systemctl restart "${units[@]}"; then
     journalctl -u "$u" -n 10 --no-pager >&2 || true
   done
   die "restarting ${units[*]} failed"
-fi
-
-if [[ $vm == yes ]]; then
-  echo
-  echo "== status"
-  vm_ok=yes
-  for u in "${units[@]}"; do
-    state=$(systemctl is-active "$u" || true)
-    printf '%-16s %s\n' "$u" "$state"
-    [[ $state == active ]] || vm_ok=no
-  done
-  [[ $vm_ok == yes ]] && exit 0
-  for u in "${units[@]}"; do
-    journalctl -u "$u" -n 10 --no-pager >&2 || true
-  done
-  exit 1
 fi
 
 if [[ $runner_ready == yes ]]; then

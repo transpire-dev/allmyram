@@ -52,8 +52,7 @@ var errNoPayload = errors.New("this allmyram was built without the Mac runner's 
 // Fetch opens url's contents.
 type Fetch func(ctx context.Context, url string) (io.ReadCloser, error)
 
-// WardenConfig is the VM's warden config, as deploy/linux/install.sh --vm
-// writes it, with the owner's registries: nil for the warden's defaults, an
+// WardenConfig is the VM's warden config, with the owner's registries: nil for the warden's defaults, an
 // empty list to allow none. The ids are the image's fixed ones
 // (deploy/vmimage's sysusers): jobs run as allmyram-job, 882. The warden's
 // only caller is Lima's guest agent, which is root (#18).

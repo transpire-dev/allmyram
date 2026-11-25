@@ -172,40 +172,24 @@ name, `install.sh` stops the runner (and so its jobs), renames the
 and carries on as usual. The logs of runs that ended before the rename can
 no longer be read.
 
-## Inside the Mac runner's VM (`--vm`)
+## Inside the Mac runner's VM
 
 A Mac runner keeps its sandboxes in a Lima VM and runs the runner itself on
-the Mac. The runner no longer provisions that VM with `install.sh --vm`: it
-boots a pinned Garden Linux image (`deploy/vmimage`) that is built with this
-directory's units, egress rules and CNI network, and it hands the VM its
-`linux/arm64` binaries and `warden.json` through the share at every boot
-(`deploy/vmimage/README.md`). That `warden.json` is the one `install.sh --vm`
-writes. The section below describes `install.sh --vm`, which installs the
-same things on a Debian 13 arm64 VM:
-
-```sh
-sudo bash install.sh --vm --share /var/lib/allmyram/share --allowed-uid UID
-```
-
-run from a directory holding the `linux/arm64` binaries, this directory's
-files and gVisor's aarch64 `gvisor.tar.zstd`. It installs
-what the Linux install does, minus the runner: packages, gVisor, containerd,
-the egress bridge and nft table, and three units: `allmyram-warden`,
-`allmyram-egress` and `allmyram-proxy`. It exits 0 when the three are
-`active`. It refuses the runner's flags (`--name`, `--ca-pub`, `--host-cert`,
-`--host-key`, `--allowed`, `--tailnet-peer`, `--registries`). A file named
-`registries` beside `install.sh` is the owner's registry allowlist, as if
-given to `--registries`. The Mac runner instead writes the allowlist from
-`allmyram install --registries` into the `warden.json` it hands the VM.
+the Mac. `install.sh` does not set that VM up. The VM boots a pinned Garden
+Linux image (`deploy/vmimage`) that is built with this directory's units,
+egress rules and CNI network, and the runner hands it its `linux/arm64`
+binaries and `warden.json` through the share at every boot
+(`deploy/vmimage/README.md` has the build, the pins and the boot sequence).
+`install.sh --vm` refuses to run and says so.
 
 What differs from a Linux runner:
 
-- **The share.** `--share` is the Mac's `vm-share` directory, mounted by
-  virtiofs. The warden's staging and logs are `staging/` and `logs/` under
-  it, and the Mac runner writes `pods/<pod ip>` files naming each pod's
-  run. The share enforces no permissions in the VM (every entry reads
-  `0:0`; experiment 18), so there is no `allmyram-stage` group and no setgid
-  staging. `/var/lib/allmyram`, above the mount point, is `0750
+- **The share.** The Mac's `vm-share` directory, mounted by virtiofs at
+  `/var/lib/allmyram/share`. The warden's staging and logs are `staging/` and
+  `logs/` under it, and the Mac runner writes `pods/<pod ip>` files naming
+  each pod's run. The share enforces no permissions in the VM (every entry
+  reads `0:0`; experiment 18), so there is no `allmyram-stage` group and no
+  setgid staging. `/var/lib/allmyram`, above the mount point, is `0750
   root:allmyram-share`, a group of just the warden and the proxy: that keeps
   other VM processes off the share.
 - **The proxy.** `allmyram-proxy.service` runs `allmyram proxy --listen
@@ -213,12 +197,11 @@ What differs from a Linux runner:
   share through `allmyram-share`. It is not in `allmyram-warden`,
   containerd's socket group (root-equivalent), and its unit also hides
   `/run/containerd`.
-- **The warden.** `allowed_uid` is `--allowed-uid`: in the VM Lima's guest
-  agent, as root, forwards the warden's socket to the Mac, so it is the one
-  caller, and `warden.json` says `"in_runner_vm": true`, the only setting
-  under which the warden accepts `allowed_uid` 0. A drop-in,
-  `allmyram-warden.service.d/vm.conf`, replaces the unit's
-  `SupplementaryGroups=` with `allmyram-share` and clears
+- **The warden.** Its `allowed_uid` is `0`: in the VM Lima's guest agent, as
+  root, forwards the warden's socket to the Mac, so it is the one caller, and
+  `warden.json` says `"in_runner_vm": true`, the only setting under which the
+  warden accepts `allowed_uid` 0. A drop-in, `allmyram-warden.service.d/vm.conf`,
+  replaces the unit's `SupplementaryGroups=` with `allmyram-share` and clears
   `InaccessiblePaths=` (the stage group and the `runner/` directory do not
   exist here). It also gives the warden `CAP_CHOWN`, `CAP_FOWNER` and
   `CAP_DAC_OVERRIDE` (`CapabilityBoundingSet=` and `AmbientCapabilities=`),
@@ -227,8 +210,8 @@ What differs from a Linux runner:
 - **The workspaces.** gVisor checks mode bits itself, so a job that isn't
   root is refused a workspace on the share, where everything reads `0:0`.
   The warden's `workspace_root` is `/var/lib/allmyram/warden/workspaces` on
-  the VM's own disk (`0711 allmyram-warden`). Create copies a run's staged
-  workspace there, never following a symlink, gives every entry to the
+  the VM's job data disk (`0711 allmyram-warden`). Create copies a run's
+  staged workspace there, never following a symlink, gives every entry to the
   job's uid and gid with its permission bits, and removes the staged copy;
   Stop removes the workspace. When the warden starts, it removes every
   workspace whose run has no pod: a VM stopped under a run leaves workspaces

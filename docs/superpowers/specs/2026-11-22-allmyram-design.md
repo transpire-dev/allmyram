@@ -107,7 +107,7 @@ These would make allmyram a failure even if it worked:
   rootless operation. On this containerd (Debian 13, 1.7.24), `nerdctl` and
   `ctr` both lose a gVisor job's exit code and output; CRI does not (#7).
 - **macOS sandbox is gVisor inside one Lima VM that the runner owns**
-  (Lima 2.3.0, `vmType: vz`, Debian 13 arm64; macOS 27.2.1, Apple
+  (Lima 2.3.0, `vmType: vz`, Garden Linux arm64; macOS 27.2.1, Apple
   Silicon): the Linux sandbox, in a VM the runner starts when there is work,
   stops when there isn't, and rebuilds whenever it wants (#17). One
   `apple/container` VM per container was the first choice and is ruled out
@@ -173,8 +173,8 @@ effectively root. The question is which of our processes holds it.
    containers share a pod network, which Compose jobs need. This was first
    rejected because a long-lived VM accumulates state until someone wipes it
    (as Rancher Desktop's reset shows) and holds memory while idle. Both are
-   answered by the runner owning the VM: it builds the VM from a template it
-   carries, rebuilds it whenever it wants, keeps nothing in it that it can't
+   answered by the runner owning the VM: it creates the VM from a pinned image
+   it keeps in its cache, recreates it whenever it wants, keeps nothing in it that it can't
    rebuild, and stops it when there is no work, which returns all of its
    memory to the Mac (#17: a running VM never hands memory back; a stopped
    one holds none).
@@ -332,16 +332,26 @@ and reports it as timed out.
   `LIMA_HOME` under the runner's state directory, so it sees and touches
   only its own VM and Lima's own config, and other Lima installs never see
   it.
-- **The VM is disposable.** The runner builds it from a template it carries
-  (versioned with the runner), keeps nothing in it that it can't rebuild
-  (the job data disk, which a rebuild keeps, holds only running workspaces
-  and caches), and rebuilds it whenever it wants: after a runner upgrade, after a
+- **The VM is Garden Linux, from a pinned image.** The image
+  (`deploy/vmimage`) is Garden Linux's `lima` platform plus allmyram's own
+  feature: containerd, runc, the CNI plugins, nftables, gVisor, `deploy/linux`'s
+  units, the egress rules and the CNI network, and users with fixed ids. The
+  runner pins it by URL and sha512, downloads it once and keeps it in
+  `<state dir>/cache`, looking there first. The image changes when those
+  pieces are bumped, not with allmyram. The `allmyram` and `allmyram-warden`
+  binaries and the warden's config come from the runner through the share
+  (`<share>/bin`): a oneshot unit copies them onto the VM's disk and checks
+  them before the warden and the proxy start.
+- **The VM is disposable.** The runner creates it from the cached image and a
+  template it carries, keeps nothing in it that it can't recreate
+  (the job data disk, which a recreate keeps, holds only running workspaces
+  and caches), and recreates it whenever it wants: after a runner upgrade, after a
   failed egress self-check, after any stop that wasn't a clean shutdown of
   the guest (a crash, the Mac losing power, a forced stop, or a guest that
   didn't power off in time and was killed: any of these can leave
   containerd trusting files its filesystem never wrote), when the VM
   misbehaves, or on a schedule. A
-  rebuild costs about 70 s and the image cache (#17). Stopping the VM ends
+  recreate uses the cached image and downloads nothing. Stopping the VM ends
   every sandbox in it, so after a stop nothing outlives the runner's
   knowledge of it.
 - **The egress self-check runs on every VM start**, not on a timer, so an
@@ -362,7 +372,7 @@ and reports it as timed out.
     by the job's uid, and removes it at Stop (Plan 2, Task 9a). That disk
     is the VM's job data disk (Plan 2, Task 11b): a Lima disk of its own,
     XFS so scratch pads can be reflink clones beside the workspaces, made
-    when the runner first creates the VM and kept when it rebuilds it. The
+    when the runner first creates the VM and kept when it recreates it. The
     warden's start-up sweep removes what a dead run left there; anything
     else on it is a cache.
   - **Job output:** the VM's CRI log directory, mounted read-only on the
@@ -579,13 +589,13 @@ preempted; nothing needs protecting between them beyond clear reporting.
 - **macOS runner:** one command as the owner, `allmyram install`, run from
   the downloaded binary; no root. The binary is what gets signed, so as much
   as possible lives inside it (Gavin): the install itself, the LaunchAgent,
-  and the VM's contents (the linux/arm64 warden and proxy binaries and the
-  VM's setup files). gVisor and Lima are not embedded: the binary pins
-  gVisor's release by URL and sha512 and the runner downloads and checks
-  it; whether allmyram ships its own Lima or takes it from Homebrew is open
-  (#17 used Homebrew's 2.3.0). The runner builds its own VM on first start,
-  and an upgrade is a new binary: the VM's contents change with it, so the
-  VM is rebuilt.
+  and the linux/arm64 `allmyram` and `allmyram-warden` binaries the VM runs.
+  The VM's operating system is not embedded: the binary pins the Garden Linux
+  image by URL and sha512 and the runner downloads and checks it; whether
+  allmyram ships its own Lima or takes it from Homebrew is open (#17 used Homebrew's 2.3.0). The runner creates its
+  own VM from the image on first start, and an upgrade is a new binary: the
+  VM's build hash changes with it, so the VM is recreated from the cached
+  image.
 - **Client:** the binary and a certificate.
 
 ### Output

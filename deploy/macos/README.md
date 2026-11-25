@@ -1,7 +1,8 @@
 # Installing a Mac runner
 
 `allmyram install` turns an Apple-silicon Mac into an allmyram runner. The
-runner binary installs itself: there is nothing else to download but Lima. It
+runner binary installs itself: the only other downloads are Lima and the
+VM's disk image (below). It
 runs as you, with no `sudo` and no root process anywhere. It touches only
 files under your `~/Library`, and no other Lima: the runner's VM lives in its
 own Lima home, and the runner calls `limactl` by the absolute path you give
@@ -9,10 +10,13 @@ it, never through `PATH` or `~/.lima`. Rancher Desktop's (or any other)
 `limactl list` is unchanged.
 
 The runner runs as a LaunchAgent (`name.allmyram.runner`). Its jobs run in
-gVisor inside a Lima VM (Debian 13 arm64, `vz`) that it builds, starts, stops
-after `vm_idle_stop` (5 minutes) with no runs, and rebuilds when needed. The
-binary carries what the VM is built from; the runner downloads gVisor itself
-and checks it against a sha512 pinned in the binary. The VM
+gVisor inside a Lima VM (Garden Linux arm64, `vz`) that it creates, starts,
+stops after `vm_idle_stop` (5 minutes) with no runs, and recreates when
+needed. The VM boots a disk image (`deploy/vmimage`) that the binary pins by
+URL and sha512. The runner downloads it the first time, checks it, and keeps
+it in `cache/` under its state directory, looking there first. The runner's
+own `allmyram` and `allmyram-warden` binaries and the warden's config reach
+the VM through the share at each boot. The VM
 sees one directory of the Mac's, the share. The Linux side of this is in
 [`deploy/linux/README.md`](../linux/README.md), "Inside the Mac runner's VM".
 
@@ -66,9 +70,9 @@ a tailnet machine that is up, optionally `--registries FILE`, as for Linux):
 
 It checks every input before it changes anything (a host certificate must
 name this runner, certify its host key and be signed by `--ca-pub`), then
-loads the agent. The runner builds and starts its VM at once and checks its
+loads the agent. The runner creates and starts its VM at once and checks its
 egress; `install` waits up to 5 minutes for the verdict and prints the check
-lines. A first `passed=false` report is not final: the runner rebuilds the VM
+lines. A first `passed=false` report is not final: the runner recreates the VM
 and checks again. The verdict is `egress self-check passed=true` or
 `start-up egress self-check failed`. Exit status: 0 when it passed; 1 on the
 failure line, a stopped agent, no verdict in 5 minutes or any other failure;
@@ -94,9 +98,10 @@ directory and rerun.
 
 Get the new binary and run `./allmyram install` with no flags: they are kept.
 It stops the agent, which stops the VM, copies the new binary into place and
-starts the agent again. A new binary carries new VM contents, so the runner
-rebuilds the VM (the first start afterwards takes a minute or more). Nothing
-in the VM is kept that a rebuild can't recreate.
+starts the agent again. A new binary changes what the runner hands the VM, so the runner
+recreates the VM from the cached image, which downloads nothing. Nothing in
+the VM is kept that a recreate can't bring back, except the job data disk,
+which Lima keeps apart from the VM.
 
 ## Undo
 

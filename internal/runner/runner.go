@@ -362,9 +362,9 @@ func (c Config) LimaHome() string { return filepath.Join(c.StateDir, "lima") }
 // <StateDir>/vm-share.
 func (c Config) ShareDir() string { return filepath.Join(c.StateDir, "vm-share") }
 
-// VMBinDir is what the VM is provisioned from, <StateDir>/vm-bin. The runner
-// assembles it at each start from what its binary carries (package
-// vmpayload).
+// VMBinDir is where the runner assembles the binaries and warden config it
+// hands the VM through the share, <StateDir>/vm-bin. It assembles it at each
+// start from what its binary carries (package vmpayload).
 func (c Config) VMBinDir() string { return filepath.Join(c.StateDir, "vm-bin") }
 
 // applyLimitDefaults fills in the size limits left at zero.

@@ -73,20 +73,26 @@ machine of its own and runs the Linux setup inside it.
 firewall that admits only the proxy port, and no pod-to-pod switching; the
 firewall held even when a job added its own route. On a Mac the runner owns
 one Lima VM and the same layers sit inside it. The runner runs as the Mac's
-owner, installed by `allmyram install` from the downloaded binary, which
-carries everything the VM is built from except gVisor (pinned by hash and
-downloaded once). It warms the VM when it starts, starts it for a job when it
-is stopped, and stops it after five minutes with no runs, which gives all its
-memory back. An upgrade is a new binary: the VM's contents changed, so the
-runner rebuilds it. It rebuilds it too after any stop that wasn't a clean
-shutdown, since a crash can leave a just-pulled image's files empty. The runner uses its own Lima home, apart from any other
+owner, installed by `allmyram install` from the downloaded binary. The VM
+runs Garden Linux, from a disk image pinned by URL and sha512 in the binary.
+The runner downloads it once, keeps it in its cache (`<state dir>/cache`) and
+looks there first. The image holds the operating system layer: containerd,
+gVisor, the egress rules and the units. The runner's own `allmyram` and
+`allmyram-warden` binaries and the warden's config reach the VM through the
+shared directory at each boot, where the VM checks them before the warden and
+the proxy start. The runner warms the VM when it starts, starts it for a job
+when it is stopped, and stops it after five minutes with no runs, which gives
+all its memory back. An upgrade is a new binary, so the runner recreates the
+VM from the cached image. It does the same after any stop that wasn't a clean
+shutdown, since a crash can leave a just-pulled image's files empty. The
+runner uses its own Lima home, apart from any other
 Lima on the Mac, and needs no root and no change to the Mac's firewall. One
 directory of the Mac's is shared into the VM and carries staged workspaces and
 logs, and the warden's socket is forwarded out to the runner. A running job's
 workspace is a copy on the VM's job data disk, owned by the job's user: gVisor
 refuses a job that isn't root a directory on the share. That disk is XFS, for
-reflink clones, and Lima keeps it apart from the VM, so a rebuild keeps it and
-the warden clears what a dead run left on it when it starts. A job's containers share a pod, so services
+reflink clones, and Lima keeps it apart from the VM, so recreating the VM keeps
+it and the warden clears what a dead run left on it when it starts. A job's containers share a pod, so services
 reach each other on `localhost` on both platforms. The proxy decides on the
 resolved address and logs every decision. Every runner checks all of this when
 it starts (on a Mac, each time its VM starts) and takes no jobs until it

@@ -384,7 +384,7 @@ func TestBuildHashCoversBinDir(t *testing.T) {
 	}
 }
 
-func TestStartFailsWhenProvisioningLeftServicesInactive(t *testing.T) {
+func TestStartFailsWhenImageServicesAreInactive(t *testing.T) {
 	verifyAttempts, verifyInterval = 3, time.Millisecond
 	t.Cleanup(func() { verifyAttempts, verifyInterval = 5, 2*time.Second })
 	t.Setenv("STUB_SHELL_FAIL", "1")

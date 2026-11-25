@@ -115,7 +115,7 @@ expect() {
 
 echo "== share: linux/arm64 allmyram and allmyram-warden, warden.json, SHA256SUMS"
 (cd "$repo" && GOOS=linux GOARCH=arm64 CGO_ENABLED=0 run go build -trimpath -ldflags='-s -w' -o "$share/bin/" ./cmd/allmyram ./cmd/allmyram-warden)
-# The shape deploy/linux/install.sh --vm writes, without registries: the
+# The shape of the warden.json the runner writes, without registries: the
 # guest agent (root) is the warden's only caller, jobs run as allmyram-job.
 cat > "$share/bin/warden.json" <<'EOF'
 {

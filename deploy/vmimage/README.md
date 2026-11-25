@@ -53,7 +53,9 @@ CNI conflist, gVisor): the runner pins the `.raw.zst` by name and sha512.
   allmyram-proxy 881, allmyram-job 882, allmyram-share 883) and tmpfiles,
   the last with the boot-only rule that drops the egress network's cached
   CNI results.
-- The warden's `vm.conf` drop-in as `install.sh --vm` writes it.
+- The warden's `vm.conf` drop-in: no stage group or `runner/` directory in
+  the VM, the share reached through `allmyram-share`, and the capabilities
+  the warden needs to copy workspaces.
 - The job data disk (below): `xfsprogs`, `allmyram-data-makefs.service`,
   `var-lib-allmyram-warden.mount` and the warden's `data-disk.conf` drop-in.
 - `exec.config`: runs sysusers, checks containerd's config and runsc, enables
