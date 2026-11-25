@@ -33,7 +33,7 @@ var (
 // Backend starts, inspects and stops sandboxes. warden.Client is the real one.
 type Backend interface {
 	Create(ctx context.Context, r warden.CreateRequest) (warden.CreateResponse, error)
-	Stop(ctx context.Context, runID string) error
+	Stop(ctx context.Context, runID string) (warden.Usage, error)
 	Status(ctx context.Context, runID string) (warden.StatusResponse, error)
 }
 

@@ -168,7 +168,7 @@ func (f *fakeBackend) Create(ctx context.Context, r warden.CreateRequest) (warde
 	return warden.CreateResponse{PodIP: f.podIP}, nil
 }
 
-func (f *fakeBackend) Stop(ctx context.Context, runID string) error {
+func (f *fakeBackend) Stop(ctx context.Context, runID string) (warden.Usage, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.stops = append(f.stops, runID)
@@ -184,15 +184,15 @@ func (f *fakeBackend) Stop(ctx context.Context, runID string) error {
 		f.mu.Lock()
 	}
 	if ctx.Err() != nil {
-		return ctx.Err() // as the real client fails on a cancelled context
+		return warden.Usage{}, ctx.Err() // as the real client fails on a cancelled context
 	}
 	if f.stopErr != nil {
-		return f.stopErr
+		return warden.Usage{}, f.stopErr
 	}
 	if f.workspaceRoot != "" {
-		return f.moveBack(runID)
+		return warden.Usage{}, f.moveBack(runID)
 	}
-	return nil
+	return warden.Usage{}, nil
 }
 
 // moveBack moves the run's workspace back to staging, as the warden's Stop
