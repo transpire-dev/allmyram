@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io/fs"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,10 +15,29 @@ import (
 	"tailscale.com/types/key"
 )
 
+// stubConn is a net.Conn that only knows its remote address.
+type stubConn struct {
+	net.Conn
+	remote net.Addr
+}
+
+func (c stubConn) RemoteAddr() net.Addr { return c.remote }
+
+func TestPeerIs(t *testing.T) {
+	k1, k2 := key.NewNode().Public(), key.NewNode().Public()
+	c := stubConn{remote: net.TCPAddrFromAddrPort(netip.AddrPortFrom(NodeAddr(k1), 40000))}
+	if !PeerIs(c, k1) {
+		t.Error("PeerIs(conn from k1, k1) = false")
+	}
+	if PeerIs(c, k2) {
+		t.Error("PeerIs(conn from k1, k2) = true")
+	}
+}
+
 func someone() []key.NodePublic { return []key.NodePublic{key.NewNode().Public()} }
 
 func TestListenRefusesEmptyAllowList(t *testing.T) {
-	_, err := Listen(context.Background(), filepath.Join(t.TempDir(), "k"), nil, func(net.Conn) {})
+	_, err := Listen(context.Background(), filepath.Join(t.TempDir(), "k"), nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "empty allow list") {
 		t.Errorf("err = %v", err)
 	}
@@ -28,11 +48,11 @@ func TestListenRefusesKeyFileWiderThan0600(t *testing.T) {
 	if err := os.WriteFile(path, []byte(`{}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	_, err := Listen(context.Background(), path, someone(), func(net.Conn) {})
+	_, err := Listen(context.Background(), path, someone(), nil)
 	if err == nil || !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), "0644") {
 		t.Errorf("err = %v", err)
 	}
-	if _, err := Dial(context.Background(), "tcx", path, nil); err == nil || !strings.Contains(err.Error(), "0644") {
+	if _, err := DialPort(context.Background(), "tcx", SSHPort, path, nil); err == nil || !strings.Contains(err.Error(), "0644") {
 		t.Errorf("Dial err = %v", err)
 	}
 }
@@ -45,7 +65,7 @@ func TestListenRefusesKeyFileWithoutPresharedKey(t *testing.T) {
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, err := Listen(context.Background(), path, someone(), func(net.Conn) {})
+	_, err := Listen(context.Background(), path, someone(), nil)
 	if err == nil || !strings.Contains(err.Error(), "incomplete") {
 		t.Errorf("err = %v", err)
 	}
@@ -55,7 +75,7 @@ func TestListenRefusesKeyFileWithoutPresharedKey(t *testing.T) {
 // and every connection would then fail as if the runner were down.
 func TestDialNeverCreatesClientIdentity(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "tailcat.json")
-	if _, err := Dial(context.Background(), "tcx", path, nil); !errors.Is(err, fs.ErrNotExist) {
+	if _, err := DialPort(context.Background(), "tcx", SSHPort, path, nil); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("Dial err = %v, want one that says the identity does not exist", err)
 	}
 	if _, err := LoadClientPublicKey(path); !errors.Is(err, fs.ErrNotExist) {

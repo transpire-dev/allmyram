@@ -123,7 +123,9 @@ func serveRunner(ctx context.Context, configPath string, proxyLog io.Writer) err
 	if err != nil {
 		return err
 	}
-	if _, err := transport.Listen(ctx, cfg.TailcatKeyFile(), allowed, func(c net.Conn) { srv.ServeConn(ctx, c) }); err != nil {
+	if _, err := transport.Listen(ctx, cfg.TailcatKeyFile(), allowed, map[uint16]func(net.Conn){
+		transport.SSHPort: func(c net.Conn) { srv.ServeConn(ctx, c) },
+	}); err != nil {
 		return err
 	}
 	select {

@@ -14,9 +14,11 @@ import (
 	"io/fs"
 	"log"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -28,6 +30,10 @@ import (
 
 // SSHPort is the port runners serve SSH on, inside the tailcat tunnel.
 const SSHPort = 22
+
+// TelemetryPort is the port runners serve OTLP telemetry on, inside the
+// tailcat tunnel.
+const TelemetryPort uint16 = 4318
 
 // logPrefixLen is how much of an address may appear in a log line.
 const logPrefixLen = 12
@@ -115,30 +121,43 @@ func clientLogf(addr tailcat.Addr, w io.Writer) func(format string, args ...any)
 	}
 }
 
+// Listener is a running tailcat server.
+type Listener struct {
+	// Addr is the server's address, a secret: never log it in full.
+	Addr tailcat.Addr
+	srv  *tailcat.Server
+}
+
+// AllowClient admits the client key k, in addition to those given to Listen.
+func (l *Listener) AllowClient(k key.NodePublic) {
+	l.srv.AddAllowedClient(k)
+}
+
 // Listen starts a tailcat server whose identity lives in keyFile (created if
-// absent), accepting only the allowed client keys, and hands each connection
-// to port 22 to onConn. It returns the server's address and serves until ctx
-// is cancelled. The address is a secret: it is kept nowhere, and a
-// keyFile+".addr" an older version saved is removed.
+// absent), accepting only the allowed client keys, and dispatches each connection to
+// the handler registered for its port, on its own goroutine; connections to
+// other ports are refused. It serves until ctx is cancelled.
+// The address is a secret: it is kept nowhere, and a keyFile+".addr" an older
+// version saved is removed.
 //
 // allowed must not be empty: tailcat treats an empty list as "everyone".
 //
 // The DERP region (with its relay nodes) is chosen once, when the key is
 // created, and saved with it, so the address is identical on every later start
 // and no start after the first fetches the DERP map.
-func Listen(ctx context.Context, keyFile string, allowed []key.NodePublic, onConn func(net.Conn)) (tailcat.Addr, error) {
+func Listen(ctx context.Context, keyFile string, allowed []key.NodePublic, handlers map[uint16]func(net.Conn)) (*Listener, error) {
 	if err := refuseDebugAddr(); err != nil {
-		return "", err
+		return nil, err
 	}
 	if len(allowed) == 0 {
-		return "", errors.New("refusing to listen with an empty allow list: tailcat would admit every client")
+		return nil, errors.New("refusing to listen with an empty allow list: tailcat would admit every client")
 	}
 	if err := os.Remove(keyFile + ".addr"); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return "", err
+		return nil, err
 	}
 	saved, err := loadOrCreateServerKey(ctx, keyFile)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 
 	var secret atomic.Value
@@ -146,19 +165,20 @@ func Listen(ctx context.Context, keyFile string, allowed []key.NodePublic, onCon
 		Key:            saved.Private,
 		PresharedKey:   saved.PresharedKey,
 		Region:         saved.Region,
-		AllowedClients: allowed,
+		AllowedClients: slices.Clone(allowed),
 		Logf:           redactingLogf(&secret),
 		OnTCP: func(port uint16) func(net.Conn) {
-			if port != SSHPort {
+			h := handlers[port]
+			if h == nil {
 				return nil
 			}
-			return func(c net.Conn) { go onConn(c) }
+			return func(c net.Conn) { go h(c) }
 		},
 	}
 	// Region is set, so Start has no DERP map fetch or region pick for ctx to
 	// bound; ctx ends the server through Close below.
 	if err := srv.Start(); err != nil {
-		return "", fmt.Errorf("start tailcat server: %w", err)
+		return nil, fmt.Errorf("start tailcat server: %w", err)
 	}
 	go func() {
 		<-ctx.Done()
@@ -168,7 +188,14 @@ func Listen(ctx context.Context, keyFile string, allowed []key.NodePublic, onCon
 	addr := srv.TailcatAddr()
 	secret.Store(string(addr))
 	log.Printf("tailcat listening; address %s…", addr[:logPrefixLen])
-	return addr, nil
+	return &Listener{Addr: addr, srv: srv}, nil
+}
+
+// PeerIs reports whether c comes from the client with node key k: tailcat
+// gives each client the address NodeAddr(k) inside the tunnel.
+func PeerIs(c net.Conn, k key.NodePublic) bool {
+	ap, err := netip.ParseAddrPort(c.RemoteAddr().String())
+	return err == nil && ap.Addr() == NodeAddr(k)
 }
 
 // ClientPublicKey returns the node public key of the client identity in
@@ -192,14 +219,19 @@ func LoadClientPublicKey(clientKeyPath string) (key.NodePublic, error) {
 	return k.Public(), nil
 }
 
-// Dial connects to the runner at addr as the client identity in clientKeyFile
-// (which must exist; ClientPublicKey creates it) and returns the raw stream
-// to its SSH port. Closing the connection also shuts down the tunnel.
+// Dial connects to the runner's SSH port; see DialPort.
+func Dial(ctx context.Context, addr tailcat.Addr, clientKeyPath string, logOut io.Writer) (net.Conn, error) {
+	return DialPort(ctx, addr, SSHPort, clientKeyPath, logOut)
+}
+
+// DialPort connects to the runner at addr as the client identity in
+// clientKeyPath (which must exist; ClientPublicKey creates it) and returns the
+// raw stream to the given port. Closing the connection also shuts down the tunnel.
 //
 // tailcat's own log lines are discarded when logOut is nil; otherwise the ones
 // filterTailcatLog keeps are written to it. A failed dial is always reported
 // through the returned error.
-func Dial(ctx context.Context, addr tailcat.Addr, clientKeyPath string, logOut io.Writer) (net.Conn, error) {
+func DialPort(ctx context.Context, addr tailcat.Addr, port uint16, clientKeyPath string, logOut io.Writer) (net.Conn, error) {
 	if err := refuseDebugAddr(); err != nil {
 		return nil, err
 	}
@@ -210,7 +242,7 @@ func Dial(ctx context.Context, addr tailcat.Addr, clientKeyPath string, logOut i
 	client := tailcat.NewClient(addr)
 	client.Key = k
 	client.Logf = clientLogf(addr, logOut)
-	conn, err := client.DialTCPPort(ctx, SSHPort)
+	conn, err := client.DialTCPPort(ctx, port)
 	if err != nil {
 		client.Close()
 		return nil, fmt.Errorf("dial runner: %w", err)

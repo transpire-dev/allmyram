@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tailscale/tailcat"
 	"golang.org/x/crypto/ssh"
 	"tailscale.com/types/key"
 
@@ -84,14 +85,15 @@ func TestSSHOverTailcat(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	addr, err := Listen(ctx, filepath.Join(dir, "server.key"), []key.NodePublic{clientPub},
-		func(c net.Conn) { srv.ServeConn(ctx, c) })
+	l, err := Listen(ctx, filepath.Join(dir, "server.key"), []key.NodePublic{clientPub},
+		map[uint16]func(net.Conn){SSHPort: func(c net.Conn) { srv.ServeConn(ctx, c) }})
 	if err != nil {
 		t.Fatal(err)
 	}
+	addr := l.Addr
 
 	// The allowed client reaches the runner and runs a command.
-	conn, err := Dial(ctx, addr, clientKeyFile, nil)
+	conn, err := DialPort(ctx, addr, SSHPort, clientKeyFile, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,7 +145,7 @@ func TestSSHOverTailcat(t *testing.T) {
 	// A client whose key is not allowed gets nowhere.
 	shortCtx, shortCancel := context.WithTimeout(ctx, 10*time.Second)
 	defer shortCancel()
-	if c, err := Dial(shortCtx, addr, filepath.Join(dir, "stranger.key"), nil); err == nil {
+	if c, err := DialPort(shortCtx, addr, SSHPort, filepath.Join(dir, "stranger.key"), nil); err == nil {
 		c.Close()
 		t.Error("a client outside the allow list connected")
 	}
@@ -152,23 +154,24 @@ func TestSSHOverTailcat(t *testing.T) {
 func TestListenAddressStableAcrossRestarts(t *testing.T) {
 	dir := t.TempDir()
 	keyFile := filepath.Join(dir, "server.key")
-	noop := func(net.Conn) {}
 	allowed := []key.NodePublic{key.NewNode().Public()}
 
 	ctx1, cancel1 := context.WithTimeout(context.Background(), 60*time.Second)
-	first, err := Listen(ctx1, keyFile, allowed, noop)
+	l1, err := Listen(ctx1, keyFile, allowed, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
+	first := l1.Addr
 	cancel1()
 	time.Sleep(time.Second) // let the first server release its resources
 
 	ctx2, cancel2 := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel2()
-	second, err := Listen(ctx2, keyFile, allowed, noop)
+	l2, err := Listen(ctx2, keyFile, allowed, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
+	second := l2.Addr
 	if first != second {
 		t.Errorf("address changed across restarts:\n first  %.12s…\n second %.12s…", first, second)
 	}
@@ -187,10 +190,11 @@ func TestAddressNeverLoggedInFull(t *testing.T) {
 	if err := os.WriteFile(keyFile+".addr", []byte("stale\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	addr, err := Listen(ctx, keyFile, []key.NodePublic{key.NewNode().Public()}, func(net.Conn) {})
+	l, err := Listen(ctx, keyFile, []key.NodePublic{key.NewNode().Public()}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
+	addr := l.Addr
 	if _, err := os.Stat(keyFile + ".addr"); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("%s.addr: %v; want no address file", keyFile, err)
 	}
@@ -332,10 +336,11 @@ func TestServerAddressMatchesListen(t *testing.T) {
 		t.Fatal(err)
 	}
 	time.Sleep(time.Second) // let the throwaway server release its resources
-	got, err := Listen(ctx, keyFile, []key.NodePublic{key.NewNode().Public()}, func(net.Conn) {})
+	l, err := Listen(ctx, keyFile, []key.NodePublic{key.NewNode().Public()}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
+	got := l.Addr
 	if before != got {
 		t.Errorf("ServerAddress and Listen differ:\n before %.12s…\n listen %.12s…", before, got)
 	}
@@ -370,5 +375,79 @@ func TestInviteDrainDeliversLastBytes(t *testing.T) {
 	}
 	if !bytes.Equal(got, want) {
 		t.Errorf("laptop read %d bytes, want %d", len(got), len(want))
+	}
+}
+
+// greeter answers every connection with greeting and closes it.
+func greeter(greeting string) func(net.Conn) {
+	return func(c net.Conn) {
+		defer c.Close()
+		io.WriteString(c, greeting)
+	}
+}
+
+func readGreeting(t *testing.T, ctx context.Context, addr tailcat.Addr, port uint16, clientKey string) string {
+	t.Helper()
+	c, err := DialPort(ctx, addr, port, clientKey, nil)
+	if err != nil {
+		t.Fatalf("dial port %d: %v", port, err)
+	}
+	defer c.Close()
+	b, err := io.ReadAll(c)
+	if err != nil {
+		t.Fatalf("read port %d: %v", port, err)
+	}
+	return string(b)
+}
+
+func TestTelemetryPortServed(t *testing.T) {
+	log.SetOutput(io.Discard) // Listen logs tailcat startup
+	defer log.SetOutput(os.Stderr)
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	dir := t.TempDir()
+	firstKey := filepath.Join(dir, "first.key")
+	firstPub, err := ClientPublicKey(firstKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type peerCheck struct{ isDialer, isOther bool }
+	peers := make(chan peerCheck, 4)
+	l, err := Listen(ctx, filepath.Join(dir, "server.key"), []key.NodePublic{firstPub}, map[uint16]func(net.Conn){
+		SSHPort: greeter("ssh hello"),
+		TelemetryPort: func(c net.Conn) {
+			peers <- peerCheck{isDialer: PeerIs(c, firstPub), isOther: PeerIs(c, key.NewNode().Public())}
+			greeter("telemetry hello")(c)
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := readGreeting(t, ctx, l.Addr, SSHPort, firstKey); got != "ssh hello" {
+		t.Errorf("ssh port greeting = %q", got)
+	}
+	if got := readGreeting(t, ctx, l.Addr, TelemetryPort, firstKey); got != "telemetry hello" {
+		t.Errorf("telemetry port greeting = %q", got)
+	}
+	if pc := <-peers; !pc.isDialer || pc.isOther {
+		t.Errorf("PeerIs on a real connection: dialer = %v (want true), other key = %v (want false)", pc.isDialer, pc.isOther)
+	}
+
+	// A key not on the list at start is refused until AllowClient adds it.
+	lateKey := filepath.Join(dir, "late.key")
+	latePub, err := ClientPublicKey(lateKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shortCtx, shortCancel := context.WithTimeout(ctx, 10*time.Second)
+	defer shortCancel()
+	if c, err := DialPort(shortCtx, l.Addr, TelemetryPort, lateKey, nil); err == nil {
+		c.Close()
+		t.Fatal("a client outside the allow list connected")
+	}
+	l.AllowClient(latePub)
+	if got := readGreeting(t, ctx, l.Addr, TelemetryPort, lateKey); got != "telemetry hello" {
+		t.Errorf("late client greeting = %q", got)
 	}
 }
