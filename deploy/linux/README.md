@@ -235,7 +235,8 @@ set up. These steps assume the `allmyram` binary is already at
    ```sh
    sudo useradd --system --home-dir /var/lib/allmyram-sink --no-create-home \
      --shell /usr/sbin/nologin allmyram-sink
-   sudo install -d -o allmyram-sink -g allmyram-sink -m 0700 /var/lib/allmyram-sink
+   sudo install -d -o allmyram-sink -g allmyram-sink -m 0750 /var/lib/allmyram-sink
+   sudo usermod -aG allmyram-sink "$USER"   # to read the telemetry; log in again
    ```
 
 2. On the laptop, run `allmyram invite --sink`. It prints an invite and
@@ -272,10 +273,12 @@ the directory passes 10 GiB (`--max-bytes`), and anything older than 30 days
 (`--retention`). Its log is `sudo journalctl -u allmyram-sink`.
 
 To read the telemetry, use the DuckDB CLI on the sink with `sink.sql` from
-this directory. It defines views over the files and reads them in place:
+this directory, as a member of the `allmyram-sink` group (step 1). The data
+directory and its files are group-readable; `state/` is not. `sink.sql`
+defines views over the files and reads them in place:
 
 ```sh
-sudo duckdb -init sink.sql
+duckdb -init sink.sql
 ```
 
 Then, for example, `from runners;` shows each runner's last heartbeat,

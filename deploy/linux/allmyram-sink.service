@@ -21,6 +21,8 @@ RestartSec=5
 # Creates /var/lib/allmyram-sink for the user; the state and the telemetry
 # both live under it, so it is all the sink may write.
 StateDirectory=allmyram-sink
+# The group may enter it to read the telemetry in data/; state/ stays 0700.
+StateDirectoryMode=0750
 NoNewPrivileges=yes
 CapabilityBoundingSet=
 ProtectSystem=strict

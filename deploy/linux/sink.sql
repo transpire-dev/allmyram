@@ -1,8 +1,9 @@
 -- Views and queries over the sink's telemetry, for the DuckDB CLI.
 --
--- On the sink, as root (the data directory belongs to allmyram-sink):
+-- On the sink, as a member of the allmyram-sink group, which may read the
+-- data directory:
 --
---   sudo duckdb -init sink.sql
+--   duckdb -init sink.sql
 --
 -- then, for example:
 --

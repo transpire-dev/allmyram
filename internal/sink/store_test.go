@@ -299,3 +299,49 @@ func TestLogBytesBodyIsBase64(t *testing.T) {
 		t.Errorf("line lacks %s: %s", want, line)
 	}
 }
+
+func mode(t *testing.T, path string) os.FileMode {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return info.Mode().Perm()
+}
+
+// The owner reads the telemetry as a member of the sink's group, so the
+// directory and its files are group-readable and closed to everyone else.
+func TestStoreIsGroupReadable(t *testing.T) {
+	s := open(t)
+	must(t, s.Append("smaug", "logs", logsBody(t, nil, stringBody("hi"))))
+	if m := mode(t, s.dir); m != 0o750 {
+		t.Errorf("directory mode = %o, want 750", m)
+	}
+	if m := mode(t, filepath.Join(s.dir, "logs-20261125T10.jsonl")); m != 0o640 {
+		t.Errorf("file mode = %o, want 640", m)
+	}
+}
+
+// A sink from before the store was group-readable left a 0700 directory and
+// 0600 files; opening it opens them up to the group, and leaves other files
+// alone.
+func TestOpenStoreOpensOlderDataToTheGroup(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "data")
+	must(t, os.Mkdir(dir, 0o700))
+	old := filepath.Join(dir, "metrics-20261125T09.jsonl")
+	other := filepath.Join(dir, "notes.txt")
+	must(t, os.WriteFile(old, []byte("{}\n"), 0o600))
+	must(t, os.WriteFile(other, nil, 0o600))
+	if _, err := OpenStore(StoreOptions{Dir: dir}); err != nil {
+		t.Fatal(err)
+	}
+	if m := mode(t, dir); m != 0o750 {
+		t.Errorf("directory mode = %o, want 750", m)
+	}
+	if m := mode(t, old); m != 0o640 {
+		t.Errorf("old file mode = %o, want 640", m)
+	}
+	if m := mode(t, other); m != 0o600 {
+		t.Errorf("unrelated file mode = %o, want it left at 600", m)
+	}
+}
