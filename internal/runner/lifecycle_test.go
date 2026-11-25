@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"allmyram/internal/job"
+	"allmyram/internal/telemetry"
 	"allmyram/internal/warden"
 )
 
@@ -889,5 +891,272 @@ func TestShutdownMakesNoAttemptAfterOneInFlight(t *testing.T) {
 	g.r.Close()
 	if after := len(g.backend.stopped()); after != before {
 		t.Errorf("%d Stop calls after shutdown began, want none beyond the one in flight", after-before)
+	}
+}
+
+// collectRunEnds gathers the runner's run-end reports.
+func (g *testRig) collectRunEnds() <-chan telemetry.RunEnd {
+	ends := make(chan telemetry.RunEnd, 16)
+	g.r.OnRunEnd(func(e telemetry.RunEnd) { ends <- e })
+	return ends
+}
+
+// nextRunEnd waits up to 2 s for a run-end report.
+func nextRunEnd(t *testing.T, ends <-chan telemetry.RunEnd) telemetry.RunEnd {
+	t.Helper()
+	select {
+	case e := <-ends:
+		return e
+	case <-time.After(2 * time.Second):
+		t.Fatal("no run-end report within 2s")
+		return telemetry.RunEnd{}
+	}
+}
+
+// assertNoRunEnd checks that no further run-end report arrives.
+func assertNoRunEnd(t *testing.T, ends <-chan telemetry.RunEnd) {
+	t.Helper()
+	select {
+	case e := <-ends:
+		t.Errorf("unexpected run-end report %+v", e)
+	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+func TestUsedGiBMinutesFromPolls(t *testing.T) {
+	g := newTestRig(t)
+	g.r.poll = 50 * time.Millisecond
+	ends := g.collectRunEnds()
+	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
+	id, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
+	if err != nil {
+		t.Fatal(err)
+	}
+	usage := warden.Usage{MemoryCurrent: gibibyte, MemoryPeak: gibibyte, CPUUsec: 5e6}
+	g.backend.setStatus(id, warden.StatusResponse{State: warden.StateRunning, Usage: usage})
+	start := time.Now()
+	before := g.backend.statusCount(id)
+	for g.backend.statusCount(id) < before+3 {
+		time.Sleep(5 * time.Millisecond)
+	}
+	exited := time.Now()
+	g.backend.setStatus(id, warden.StatusResponse{State: warden.StateExited, Reason: "Completed", Usage: usage})
+	e := nextRunEnd(t, ends)
+	end := time.Now()
+	// Memory is counted from the first 1 GiB poll, at most one poll after
+	// start, until the poll that saw the exit, which came before end.
+	lo, hi := (exited.Sub(start) - g.r.poll).Minutes(), end.Sub(start).Minutes()
+	if e.UsedGiBMinutes < lo || e.UsedGiBMinutes > hi {
+		t.Errorf("used GiB-minutes %v, want between %v and %v", e.UsedGiBMinutes, lo, hi)
+	}
+	if e.RunID != id || e.Reason != "Completed" || e.MemoryPeak != gibibyte || e.CoreMinutes != 5e6/60e6 {
+		t.Errorf("run end %+v", e)
+	}
+	assertNoRunEnd(t, ends)
+}
+
+func TestRunEndUsesStopUsage(t *testing.T) {
+	g := newTestRig(t)
+	ends := g.collectRunEnds()
+	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
+	g.backend.stopUsage = warden.Usage{MemoryPeak: 3 * gibibyte, CPUUsec: 120e6}
+	id, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := g.r.Cancel(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	e := nextRunEnd(t, ends)
+	if e.RunID != id || e.Reason != "Cancelled" || e.ExitCode != -1 || e.MemoryPeak != 3*gibibyte || e.CoreMinutes != 2 {
+		t.Errorf("run end %+v, want Cancelled with the Stop's peak of 3 GiB and 2 core-minutes", e)
+	}
+	if e.MemoryLimit != testJob().Limits.MemoryBytes {
+		t.Errorf("memory limit %d, want the job's %d", e.MemoryLimit, testJob().Limits.MemoryBytes)
+	}
+	assertNoRunEnd(t, ends)
+}
+
+// The warden's Stop can fail after it has read the job's cgroup; that usage
+// still counts, even though a later Stop reports none.
+func TestRunEndKeepsUsageFromAFailedStop(t *testing.T) {
+	g := newTestRig(t)
+	ends := g.collectRunEnds()
+	g.r.stopWait = 100 * time.Millisecond
+	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
+	id, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.backend.mu.Lock()
+	g.backend.stopErr = errWardenDown
+	g.backend.stopUsage = warden.Usage{MemoryPeak: 3 * gibibyte, CPUUsec: 120e6}
+	g.backend.mu.Unlock()
+	if err := g.r.Cancel(context.Background(), id); err == nil {
+		t.Fatal("Cancel succeeded while Stop fails")
+	}
+	g.backend.mu.Lock()
+	g.backend.stopErr = nil
+	g.backend.stopUsage = warden.Usage{}
+	g.backend.mu.Unlock()
+	e := nextRunEnd(t, ends)
+	if e.MemoryPeak != 3*gibibyte || e.CoreMinutes != 2 {
+		t.Errorf("run end %+v, want the failed Stop's peak of 3 GiB and 2 core-minutes", e)
+	}
+	g.waitLog("ended run after retrying")
+	assertNoRunEnd(t, ends)
+}
+
+func TestRunEndReserved(t *testing.T) {
+	g := newTestRig(t)
+	ends := g.collectRunEnds()
+	j := testJob()
+	j.Limits.MemoryBytes = 2 * gibibyte
+	created := time.Now().UTC().Add(-time.Hour)
+	rec := Record{RunID: "r-0000000000000001", State: Exited, Reason: "Completed", Job: j,
+		Created: created, Finished: created.Add(30 * time.Second), TeardownPending: true}
+	if err := g.r.store.Put(rec); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.r.Reconcile(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	e := nextRunEnd(t, ends)
+	if e.ReservedGiBMinutes != 1 || e.MemoryLimit != 2*gibibyte {
+		t.Errorf("run end %+v, want 1 reserved GiB-minute", e)
+	}
+	if !e.Created.Equal(rec.Created) || !e.Finished.Equal(rec.Finished) || e.Reason != "Completed" {
+		t.Errorf("run end %+v, want the record's times and reason", e)
+	}
+	assertNoRunEnd(t, ends)
+}
+
+// Egress probes and runs whose record can't be read are stopped by
+// Reconcile, but they are not runs anyone asked for, so they report no end.
+func TestNoRunEndForProbe(t *testing.T) {
+	g := newTestRig(t)
+	ends := g.collectRunEnds()
+	if err := g.r.TrackProbe("r-00000000000000aa"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(g.cfg.StateDir, "runs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(g.cfg.StateDir, "runs", "r-00000000000000bd.json"), []byte("{half"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.r.Reconcile(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"r-00000000000000aa", "r-00000000000000bd"} {
+		if !slices.Contains(g.backend.stopped(), id) {
+			t.Errorf("Stop calls %v, want %s", g.backend.stopped(), id)
+		}
+	}
+	assertNoRunEnd(t, ends)
+	if got := g.r.RunGauges(); len(got) != 0 {
+		t.Errorf("run gauges %+v, want none", got)
+	}
+}
+
+func TestRunEndForStartFailed(t *testing.T) {
+	for name, setup := range map[string]func(g *testRig, j *job.Job){
+		"create fails":    func(g *testRig, j *job.Job) { g.backend.createErr = errors.New("boom") },
+		"missing workdir": func(g *testRig, j *job.Job) { j.WorkingDir = "nope" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newTestRig(t)
+			ends := g.collectRunEnds()
+			repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
+			j := testJob()
+			setup(g, &j)
+			id, err := g.r.Submit(context.Background(), SubmitRequest{Job: j, Repo: repo, Snapshot: snap})
+			if err == nil {
+				t.Fatal("Submit succeeded")
+			}
+			e := nextRunEnd(t, ends)
+			rec := g.record(id)
+			if e.RunID != id || e.Reason != "StartFailed" || e.ExitCode != -1 || e.MemoryLimit != j.Limits.MemoryBytes ||
+				!e.Created.Equal(rec.Created) || !e.Finished.Equal(rec.Finished) {
+				t.Errorf("run end %+v, want StartFailed with the record's times %+v", e, rec)
+			}
+			if e.MemoryPeak != 0 || e.UsedGiBMinutes != 0 || e.CoreMinutes != 0 {
+				t.Errorf("run end %+v, want no usage", e)
+			}
+			assertNoRunEnd(t, ends)
+		})
+	}
+}
+
+func TestOnLogPathOnce(t *testing.T) {
+	g := newTestRig(t)
+	paths := make(chan [2]string, 16)
+	g.r.OnLogPath(func(runID, logPath string) { paths <- [2]string{runID, logPath} })
+	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
+	id, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.backend.setStatus(id, warden.StatusResponse{State: warden.StateRunning, LogPath: "/logs/main.log"})
+	before := g.backend.statusCount(id)
+	for g.backend.statusCount(id) < before+3 {
+		time.Sleep(5 * time.Millisecond)
+	}
+	g.backend.setStatus(id, warden.StatusResponse{State: warden.StateExited, LogPath: "/logs/main.log"})
+	g.waitFor(id, tornDown)
+	close(paths)
+	var got [][2]string
+	for p := range paths {
+		got = append(got, p)
+	}
+	if want := [][2]string{{id, "/logs/main.log"}}; !slices.Equal(got, want) {
+		t.Errorf("log paths reported %v, want %v", got, want)
+	}
+}
+
+func TestRunGauges(t *testing.T) {
+	g := newTestRig(t)
+	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
+	id, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.backend.setStatus(id, warden.StatusResponse{State: warden.StateRunning,
+		Usage: warden.Usage{MemoryCurrent: 512 << 20, MemoryPeak: gibibyte, CPUUsec: 1500000}})
+	want := []telemetry.RunGauge{{RunID: id, Memory: 512 << 20, CPU: 1500 * time.Millisecond}}
+	deadline := time.Now().Add(2 * time.Second)
+	for !slices.Equal(g.r.RunGauges(), want) {
+		if time.Now().After(deadline) {
+			t.Fatalf("run gauges %+v, want %+v", g.r.RunGauges(), want)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := g.r.Cancel(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if got := g.r.RunGauges(); len(got) != 0 {
+		t.Errorf("run gauges after the run ended %+v, want none", got)
+	}
+}
+
+// Ending a run again once its end and teardown are recorded, as a second
+// ender racing the first would, changes nothing and reports nothing.
+func TestEndingAnEndedRunReportsNothing(t *testing.T) {
+	g := newTestRig(t)
+	ends := g.collectRunEnds()
+	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
+	id, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.backend.setStatus(id, warden.StatusResponse{State: warden.StateExited, Reason: "Completed"})
+	nextRunEnd(t, ends)
+	before := g.waitFor(id, tornDown)
+	if err := g.r.endStep(&ending{runID: id, o: outcomeCancelled}); err != nil {
+		t.Fatal(err)
+	}
+	assertNoRunEnd(t, ends)
+	if after := g.record(id); after.Reason != "Completed" || after.TeardownPending || !after.Finished.Equal(before.Finished) {
+		t.Errorf("record %+v after ending it again, want it unchanged from %+v", after, before)
 	}
 }

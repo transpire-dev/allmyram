@@ -59,7 +59,10 @@ type Heartbeat struct {
 	Runs                       []RunGauge
 }
 
-// RunEnd describes a finished run.
+// RunEnd describes a finished run. Used GiB-minutes come from the status
+// polls of the runner process that watched the run and are kept only in its
+// memory: a run finished by Reconcile after a runner restart has
+// UsedGiBMinutes 0, which means unknown, not that it used nothing.
 type RunEnd struct {
 	RunID, Reason                                   string
 	ExitCode                                        int

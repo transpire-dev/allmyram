@@ -17,6 +17,7 @@ import (
 
 	"allmyram/internal/job"
 	"allmyram/internal/snapshot"
+	"allmyram/internal/telemetry"
 	"allmyram/internal/warden"
 )
 
@@ -59,6 +60,10 @@ type Runner struct {
 
 	ctlMu sync.Mutex
 	ctls  map[string]*runCtl // runs this process owns
+
+	usage     usageBook
+	onRunEnd  func(telemetry.RunEnd)
+	onLogPath func(runID, logPath string)
 
 	// ctx outlives any one request: Create, Status and monitors use it. Stop
 	// calls do not, so that shutting down cannot abandon a sandbox half
@@ -257,25 +262,52 @@ var (
 )
 
 // recordEnd records how an active run ended (a run that has already ended
-// keeps its outcome) and whether its sandbox may still exist.
-func (r *Runner) recordEnd(runID string, o outcome, teardownPending bool) error {
-	_, err := r.update(runID, func(rec *Record) bool {
-		changed := false
-		if active(rec.State) {
-			rec.State, rec.Reason, rec.ExitCode, rec.FailureDetail = o.state, o.reason, o.exitCode, o.detail
-			if o.logPath != "" {
-				rec.LogPath = o.logPath
-			}
-			rec.Finished = time.Now().UTC()
-			changed = true
-		}
-		if rec.TeardownPending != teardownPending {
-			rec.TeardownPending = teardownPending
-			changed = true
-		}
+// keeps its outcome) and that its sandbox may still exist.
+func (r *Runner) recordEnd(runID string, o outcome) error {
+	_, err := r.update(runID, func(rec *Record) bool { return applyEnd(rec, o, true) })
+	return err
+}
+
+// recordFinalEnd records how an active run ended and that its sandbox is
+// gone. The write that first records both reports the run's end, so a run
+// is reported once however many times its ending is retried.
+func (r *Runner) recordFinalEnd(runID string, o outcome) error {
+	var rec Record
+	wrote, err := r.update(runID, func(cur *Record) bool {
+		changed := applyEnd(cur, o, false)
+		rec = *cur
 		return changed
 	})
-	return err
+	if err != nil || !wrote {
+		return err
+	}
+	u := r.usage.take(runID)
+	if r.onRunEnd != nil {
+		r.onRunEnd(runEnd(rec, u))
+	}
+	return nil
+}
+
+// applyEnd sets an active run's outcome and the record's TeardownPending,
+// and reports whether it changed anything. A run that has ended with its
+// teardown done stays that way: marking it pending again would let a later
+// final write report its end a second time.
+func applyEnd(rec *Record, o outcome, teardownPending bool) bool {
+	teardownPending = teardownPending && (active(rec.State) || rec.TeardownPending)
+	changed := false
+	if active(rec.State) {
+		rec.State, rec.Reason, rec.ExitCode, rec.FailureDetail = o.state, o.reason, o.exitCode, o.detail
+		if o.logPath != "" {
+			rec.LogPath = o.logPath
+		}
+		rec.Finished = time.Now().UTC()
+		changed = true
+	}
+	if rec.TeardownPending != teardownPending {
+		rec.TeardownPending = teardownPending
+		changed = true
+	}
+	return changed
 }
 
 // Submit starts a run, or returns the existing run for a repeated idempotency
@@ -468,7 +500,7 @@ func (r *Runner) start(rec Record, ctl *runCtl) error {
 // staged workspace. If the record can't be written it stays Starting, and
 // Reconcile finishes it after a restart.
 func (r *Runner) endUnstarted(ctl *runCtl, runID string, o outcome) {
-	if err := r.recordEnd(runID, o, false); err != nil {
+	if err := r.recordFinalEnd(runID, o); err != nil {
 		r.log.Error("record run that did not start", "run_id", runID, "err", err)
 	}
 	r.cleanup(runID, "")
@@ -534,7 +566,7 @@ type ending struct {
 // told the teardown is done.
 func (r *Runner) endStep(e *ending) error {
 	if e.probe || e.damaged {
-		if err := r.stopSandbox(e.runID); err != nil {
+		if _, err := r.stopSandbox(e.runID); err != nil {
 			return fmt.Errorf("stop sandbox: %w", err)
 		}
 		e.stopped = true
@@ -546,40 +578,53 @@ func (r *Runner) endStep(e *ending) error {
 	}
 	var errs []error
 	if !e.stopped {
-		if err := r.recordEnd(e.runID, e.o, true); err != nil {
+		if err := r.recordEnd(e.runID, e.o); err != nil {
 			errs = append(errs, fmt.Errorf("record run end: %w", err))
 		}
-		if err := r.stopSandbox(e.runID); err != nil {
+		use, err := r.stopSandbox(e.runID)
+		r.usage.stopped(e.runID, use) // a failed Stop may still have read the usage
+		if err != nil {
 			return errors.Join(append(errs, fmt.Errorf("stop sandbox: %w", err))...)
 		}
 		e.stopped = true
 		r.cleanup(e.runID, e.podIP)
 	}
-	if err := r.recordEnd(e.runID, e.o, false); err != nil {
+	if err := r.recordFinalEnd(e.runID, e.o); err != nil {
 		errs = append(errs, fmt.Errorf("record run end: %w", err))
 	}
 	return errors.Join(errs...)
 }
 
-// stopSandbox asks the warden to stop the run's sandbox. The warden's Stop
-// ends by moving the workspace back to staging, which a job can prevent by
-// changing its /workspace's mode or group (see restoreWorkspaceAccess): when
-// the runner had to restore them, it asks once more.
-func (r *Runner) stopSandbox(runID string) error {
-	_, err := r.stopOnce(runID)
+// stopSandbox asks the warden to stop the run's sandbox and returns the
+// job's final usage, which a failed Stop may still have read. The warden's
+// Stop ends by moving the workspace back to staging, which a job can prevent
+// by changing its /workspace's mode or group (see restoreWorkspaceAccess):
+// when the runner had to restore them, it asks once more.
+func (r *Runner) stopSandbox(runID string) (warden.Usage, error) {
+	use, err := r.stopOnce(runID)
 	if err == nil {
-		return nil
+		return use, nil
 	}
 	restored, rerr := r.restoreWorkspaceAccess(runID)
 	if rerr != nil {
-		return errors.Join(err, fmt.Errorf("restore the workspace's permissions: %w", rerr))
+		return use, errors.Join(err, fmt.Errorf("restore the workspace's permissions: %w", rerr))
 	}
 	if !restored {
-		return err
+		return use, err
 	}
 	r.log.Warn("the job changed its workspace's permissions; restored them and stopping again", "run_id", runID, "err", err)
-	_, err = r.stopOnce(runID)
-	return err
+	again, err := r.stopOnce(runID)
+	return maxUsage(use, again), err
+}
+
+// maxUsage keeps the larger of each figure: a Stop that failed part way may
+// have read less than another.
+func maxUsage(a, b warden.Usage) warden.Usage {
+	return warden.Usage{
+		MemoryPeak:    max(a.MemoryPeak, b.MemoryPeak),
+		MemoryCurrent: max(a.MemoryCurrent, b.MemoryCurrent),
+		CPUUsec:       max(a.CPUUsec, b.CPUUsec),
+	}
 }
 
 // stopOnce makes one Stop call, bounded by stopTimeout, and returns the
@@ -737,6 +782,7 @@ func (r *Runner) watch(ctl *runCtl, runID string, limit time.Duration) *outcome 
 			continue
 		}
 		statusFailing = false
+		r.usage.polled(runID, st.Usage, time.Now())
 		if st.LogPath != "" && rec.LogPath == "" {
 			r.recordLogPath(runID, st.LogPath)
 		}
@@ -788,15 +834,22 @@ func (r *Runner) retryEnd(e *ending) {
 	}
 }
 
+// recordLogPath records the run's log path, unless it has one, and the
+// first time reports it.
 func (r *Runner) recordLogPath(runID, logPath string) {
-	if _, err := r.update(runID, func(cur *Record) bool {
+	wrote, err := r.update(runID, func(cur *Record) bool {
 		if cur.LogPath != "" {
 			return false
 		}
 		cur.LogPath = logPath
 		return true
-	}); err != nil {
+	})
+	if err != nil {
 		r.log.Error("record log path", "run_id", runID, "err", err)
+		return
+	}
+	if wrote && r.onLogPath != nil {
+		r.onLogPath(runID, logPath)
 	}
 }
 
