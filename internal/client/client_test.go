@@ -84,6 +84,9 @@ type fakeBackend struct {
 	// createDetail is the client-safe reason the warden gives with createErr.
 	createDetail string
 	stopErr      error
+	// onStop, if set, runs at the start of each Stop, as a job that writes
+	// while it is being stopped.
+	onStop func()
 }
 
 func (f *fakeBackend) Create(ctx context.Context, r warden.CreateRequest) (warden.CreateResponse, error) {
@@ -97,6 +100,12 @@ func (f *fakeBackend) Create(ctx context.Context, r warden.CreateRequest) (warde
 }
 
 func (f *fakeBackend) Stop(ctx context.Context, runID string) error {
+	f.mu.Lock()
+	onStop := f.onStop
+	f.mu.Unlock()
+	if onStop != nil {
+		onStop()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.stopErr
@@ -1836,5 +1845,69 @@ func TestShellWord(t *testing.T) {
 		if got := shellWord(in); got != want {
 			t.Errorf("shellWord(%q) = %s, want %s", in, got, want)
 		}
+	}
+}
+
+// What a job writes while it is being stopped after Ctrl-C reaches the user
+// before the client exits.
+func TestInterruptShowsOutputWrittenDuringTheStop(t *testing.T) {
+	g := newRig(t)
+	g.backend.mu.Lock()
+	g.backend.onStop = func() { g.appendLog(criLine("stdout", "F", "cleaning up")) }
+	g.backend.mu.Unlock()
+	dir := workRepo(t, map[string]string{"a.txt": "a\n"})
+	g.writeLog(criLine("stdout", "F", "working"))
+	g.running()
+	intr := NotifyInterrupts()
+	t.Cleanup(intr.Stop)
+	c := g.client(runnerName)
+	c.AbortWaitOn(intr.Abort)
+	var stdout, stderr lockedBuffer
+	code := make(chan int, 1)
+	go func() {
+		code <- c.Run(intr.Cancel, RunRequest{Dir: dir, Job: testJob(), Self: os.Args[0]}, &stdout, &stderr)
+	}()
+	deadline := time.Now().Add(10 * time.Second)
+	for !strings.Contains(stdout.String(), "working") {
+		if time.Now().After(deadline) {
+			t.Fatalf("the run never started; stderr %q", stderr.String())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	signalSelf(t, syscall.SIGINT)
+	if c := waitCode(t, code, 10*time.Second); c != ExitCancelled {
+		t.Errorf("exit %d, stderr %q; want 130", c, stderr.String())
+	}
+	if got := stdout.String(); got != "working\ncleaning up\n" {
+		t.Errorf("stdout %q, want the output written during the stop too", got)
+	}
+}
+
+// A cancel can fail while the runner is still stopping an ended run's
+// sandbox, and the teardown can finish before the client asks for the
+// status. The client then reports how the run ended, not a teardown that is
+// over.
+func TestCancelFailedButTheTeardownFinished(t *testing.T) {
+	g := newRig(t)
+	g.wrapCommands = func(cmds map[string]sshsrv.Handler) {
+		cmds["cancel"] = func(context.Context, sshsrv.Session) error {
+			return errors.New("run is not stopped yet")
+		}
+	}
+	g.mu.Lock()
+	r := g.r
+	g.mu.Unlock()
+	g.start(r)
+	dir := workRepo(t, map[string]string{"a.txt": "a\n"})
+	g.writeLog(criLine("stdout", "F", "done"))
+	g.exited(3)
+	c := g.client(runnerName)
+	if code := c.Run(context.Background(), RunRequest{Dir: dir, Job: testJob(), Self: os.Args[0]}, io.Discard, io.Discard); code != 3 {
+		t.Fatalf("run exited %d", code)
+	}
+	var stdout, stderr bytes.Buffer
+	f := &follower{c: c, runID: g.backend.runIDs()[0], stdout: &stdout, stderr: &stderr, offsets: map[string]int64{}}
+	if code := f.cancelRun(); code != 3 || strings.Contains(stderr.String(), "could not stop its sandbox") {
+		t.Errorf("exit %d, stderr %q; want the run's own exit 3 and no teardown complaint", code, stderr.String())
 	}
 }
