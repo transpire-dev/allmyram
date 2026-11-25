@@ -264,6 +264,68 @@ func TestSendTimesOut(t *testing.T) {
 	}
 }
 
+func TestStreamFailureKeepsConnection(t *testing.T) {
+	env := newLink(t, func(_, _ string, body []byte) error {
+		if string(body) == "abort" {
+			panic(http.ErrAbortHandler) // the server resets this stream only
+		}
+		return nil
+	})
+	err := env.exp.Send(t.Context(), "logs", []byte("abort"))
+	var retry *RetryError
+	if !errors.As(err, &retry) || retry.After != time.Second {
+		t.Fatalf("Send on a reset stream = %v, want RetryError after 1s", err)
+	}
+	if err := env.exp.Send(t.Context(), "logs", []byte("x")); err != nil {
+		t.Fatalf("Send after a reset stream: %v", err)
+	}
+	select {
+	case <-env.attached:
+		t.Fatal("the collector redialed; a reset stream must keep the connection")
+	default:
+	}
+}
+
+func TestConcurrentStreamsCapped(t *testing.T) {
+	entered := make(chan struct{}, maxStreams+1)
+	release := make(chan struct{})
+	exp := link(t, func(_, _ string, body []byte) error {
+		entered <- struct{}{}
+		if string(body) == "hold" {
+			<-release
+		}
+		return nil
+	})
+	held := make(chan error, maxStreams)
+	for range maxStreams {
+		go func() { held <- exp.Send(t.Context(), "logs", []byte("hold")) }()
+	}
+	for range maxStreams {
+		<-entered
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	defer cancel()
+	if err := exp.Send(ctx, "logs", []byte("fifth")); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("fifth concurrent Send = %v, want it to wait until its deadline", err)
+	}
+	select {
+	case <-entered:
+		t.Fatal("the collector read a fifth concurrent request")
+	default:
+	}
+
+	close(release)
+	for range maxStreams {
+		if err := <-held; err != nil {
+			t.Fatalf("held Send: %v", err)
+		}
+	}
+	if err := exp.Send(t.Context(), "logs", []byte("x")); err != nil {
+		t.Fatalf("Send once streams are free: %v", err)
+	}
+}
+
 func TestReconnectAfterBreak(t *testing.T) {
 	got := make(chan string, 1)
 	env := newLink(t, func(runner, kind string, body []byte) error { got <- string(body); return nil })

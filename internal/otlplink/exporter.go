@@ -100,7 +100,13 @@ func newClientConn(c net.Conn) (*http.ClientConn, error) {
 	var once sync.Once
 	t := &http.Transport{
 		Protocols: h2cOnly(),
-		HTTP2:     &http.HTTP2Config{SendPingTimeout: pingTimeout, PingTimeout: pingTimeout},
+		// WriteByteTimeout also bounds the preface NewClientConn writes,
+		// so Attach cannot hang on a peer that never reads.
+		HTTP2: &http.HTTP2Config{
+			SendPingTimeout:  pingTimeout,
+			PingTimeout:      pingTimeout,
+			WriteByteTimeout: pingTimeout,
+		},
 		DialContext: func(context.Context, string, string) (net.Conn, error) {
 			conn := net.Conn(nil)
 			once.Do(func() { conn = c })
@@ -138,8 +144,10 @@ func (e *Exporter) detachIf(cc *http.ClientConn) {
 }
 
 // Send POSTs body to /v1/<kind> and returns nil once the sink answers 200.
-// A transport failure detaches the connection and returns ErrNotConnected;
-// the sink answers otherwise with a *RetryError or a *RejectedError.
+// When the connection itself has failed, Send detaches it and returns
+// ErrNotConnected. A request that failed on its own while the connection
+// lives on (its stream was reset) gives a *RetryError. Other answers from
+// the sink give a *RetryError or a *RejectedError.
 func (e *Exporter) Send(ctx context.Context, kind string, body []byte) error {
 	e.mu.Lock()
 	cc := e.cc
@@ -158,8 +166,14 @@ func (e *Exporter) Send(ctx context.Context, kind string, body []byte) error {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return ctxErr
 		}
-		e.detachIf(cc)
-		return fmt.Errorf("%w: %v", ErrNotConnected, err)
+		// The HTTP/2 client marks the connection closed before it fails
+		// the streams on it, so Err already tells a dead connection from
+		// a reset stream.
+		if cc.Err() != nil {
+			e.detachIf(cc)
+			return fmt.Errorf("%w: %v", ErrNotConnected, err)
+		}
+		return &RetryError{After: defaultRetryAfter}
 	}
 	defer resp.Body.Close()
 	// The sink's answers have empty bodies; draining one lets the stream

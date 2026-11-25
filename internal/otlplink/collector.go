@@ -16,6 +16,13 @@ const (
 	defaultMaxBody = 4 << 20
 	firstRedial    = time.Second
 	maxRedial      = 60 * time.Second
+	// maxStreams caps concurrent requests per runner connection. MaxBody
+	// bounds one request; this bounds how many bodies one runner can have
+	// the sink holding at once.
+	maxStreams = 4
+	// receiveWindow is the connection's flow-control window. net/http
+	// documents a valid value as less than 4 MiB.
+	receiveWindow = 4<<20 - 1
 )
 
 // Collector is the sink's side of one runner's link: it dials the runner
@@ -29,7 +36,9 @@ type Collector struct {
 	// Handle stores one batch of kind "logs" or "metrics". The sink
 	// confirms the batch only once Handle returns nil. An error that is
 	// ErrMalformed rejects the batch for good; any other asks the runner
-	// to retry.
+	// to retry. Handle is called once per request, and requests on the
+	// connection run concurrently (up to maxStreams at once), so it must be
+	// safe for concurrent use.
 	Handle func(runner, kind string, body []byte) error
 	// MaxBody is the largest request body accepted, 4 MiB if zero.
 	MaxBody int64
@@ -68,7 +77,8 @@ func (c *Collector) serve(ctx context.Context, conn net.Conn) {
 		Handler:   c.handler(),
 		Protocols: h2cOnly(),
 		HTTP2: &http.HTTP2Config{
-			MaxReceiveBufferPerConnection: defaultMaxBody,
+			MaxConcurrentStreams:          maxStreams,
+			MaxReceiveBufferPerConnection: receiveWindow,
 			SendPingTimeout:               pingTimeout,
 			PingTimeout:                   pingTimeout,
 		},
