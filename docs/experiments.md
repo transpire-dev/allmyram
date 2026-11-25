@@ -1529,3 +1529,56 @@ it by 336 MB.
 - A ZFS quota on the runner's data dataset would fill at the apparent
   size of all its clones, not their real disk use; worth saying in the
   deployment guide (kata m6tj).
+
+### C. A parallel clone, with a library
+
+Gavin, after part B: try a parallel clone, and first look for a small,
+well-used library. `github.com/otiai10/copy` (MIT, ~1,300 importing
+modules) copies a tree with a pool of workers (`NumOfWorkers`) and keeps
+modes and times (`PreserveTimes`). It has no reflink option, but with
+default options it copies each file through Go's `io.Copy` into an
+`*os.File`, which on Linux is `copy_file_range`, which ZFS (2.2+ with block
+cloning), XFS and btrfs turn into a clone. (opencoff/go-fio's `clone.Tree`
+calls `FICLONE` directly, but it has one importer and a GPL-2.0 licence.)
+
+**Method:** `spike/padclone` (otiai10/copy) and
+`spike/pad_clone_parallel.sh` on `minipool/allmyram-dev`, three runs each,
+against `cp -a --reflink=always`. For comparison only, a hand-written
+version (a walk plus `FICLONE` per file across 16 workers, keeping hard
+links) ran alongside; it was then removed from the spike. Block sharing
+is read from the pool's `bclonesaved` after a ZFS commit.
+
+**Results (2026-11-25):**
+
+| | webhooks `target/` (3,868 entries, 1.9 GB; cold build 34 s) | Go build cache (7,345 entries, 942 MB) |
+|---|---|---|
+| `cp -a --reflink=always` | 0.39–0.40 s (2.7 s on the first, cold run) | 0.65–0.66 s |
+| otiai10/copy, 1 worker | 0.44–0.46 s | 0.72–0.73 s |
+| otiai10/copy, 4 workers | 0.15 s | 0.24–0.27 s |
+| otiai10/copy, 16 workers | **0.10–0.14 s** | **0.16–0.18 s** |
+| hand-written `FICLONE`, 16 workers | 0.13 s | 0.22–0.26 s |
+
+- **The library's copies are full clones.** 2,000 files of 20 KB each:
+  the library and `FICLONE` each shared 40.96 MB of blocks
+  (`bclonesaved`). One 300 MiB file with a partial last block: each shared
+  314.6 MB. Identical to the byte.
+- **Cargo treats a library-cloned `target/` as up to date:** put in the
+  original's place, `cargo test --no-run` recompiled 0 crates.
+- **A misreading, corrected:** the first check of the `target/` read the
+  pool's free space, which fell 103 MB against 951 MB shared, and looked
+  like 10% copied. minipool holds other busy datasets, so its free space
+  moves on its own: in the small-file and big-file test it came out
+  negative. Only `bclonesaved` is a reliable measure on a shared pool.
+
+### What part C changes
+
+- Pads clone with otiai10/copy at 16 workers: a 1.9 GB `target/` in about
+  0.1 s, 3–4 times faster than `cp`.
+- Its differences from a direct `FICLONE`: hard links become separate files
+  (sharing blocks, so free on disk, but counted twice in apparent sizes);
+  extended attributes aren't copied; and where cloning is impossible,
+  `copy_file_range` quietly copies bytes instead of failing, so the
+  runner's startup check, not the copy, is what proves cloning works. In
+  return, `copy_file_range` works across two mounts of one filesystem,
+  where `FICLONE` returns `EXDEV`, which matters under systemd's per-path
+  bind mounts.
