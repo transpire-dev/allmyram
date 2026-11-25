@@ -4,11 +4,14 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log"
 	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -58,9 +61,15 @@ type telemetryRig struct {
 
 func newTelemetryRig(t *testing.T, rec *trust.SinkRecord, sinkKeys ...key.NodePublic) *telemetryRig {
 	t.Helper()
+	return newTelemetryRigIn(t, t.TempDir(), rec, sinkKeys...)
+}
+
+// newTelemetryRigIn is newTelemetryRig over an existing state directory.
+func newTelemetryRigIn(t *testing.T, stateDir string, rec *trust.SinkRecord, sinkKeys ...key.NodePublic) *telemetryRig {
+	t.Helper()
 	cfg := runner.Config{
 		Name:              "smaug",
-		StateDir:          t.TempDir(),
+		StateDir:          stateDir,
 		OwnerReserve:      4 << 30,
 		ZFSCacheShare:     0.5,
 		HeartbeatInterval: 50 * time.Millisecond,
@@ -464,4 +473,181 @@ func TestNoSinkRecordClearsTelemetry(t *testing.T) {
 		t.Errorf("spill files after the sink was removed: %v", files)
 	}
 	assertClosedUnused(t, g.dialRaw(k))
+}
+
+func (g *telemetryRig) positionsFile() string {
+	return filepath.Join(g.cfg.StateDir, "telemetry", "positions.json")
+}
+
+func (g *telemetryRig) assertNoPositionsFile() {
+	g.t.Helper()
+	if _, err := os.Stat(g.positionsFile()); !errors.Is(err, os.ErrNotExist) {
+		g.t.Errorf("job output positions kept: %v", err)
+	}
+}
+
+// startRun records runID as running and writes its CRI log, returning the
+// log's path.
+func (g *telemetryRig) startRun(runID string, lines ...string) string {
+	g.t.Helper()
+	store := runner.Store{Dir: filepath.Join(g.cfg.StateDir, "runs")}
+	if err := store.Put(runner.Record{RunID: runID, State: runner.Running, Created: time.Now()}); err != nil {
+		g.t.Fatal(err)
+	}
+	logPath := filepath.Join(g.t.TempDir(), "0.log")
+	appendCRI(g.t, logPath, lines...)
+	return logPath
+}
+
+func appendCRI(t *testing.T, path string, lines ...string) {
+	t.Helper()
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	for _, l := range lines {
+		if _, err := f.WriteString(l + "\n"); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// The runner's teed logger writes to the journal exactly as Go's default
+// logger does, which install.sh reads the egress self-check verdict from.
+func TestRunnerLoggerKeepsJournalFormat(t *testing.T) {
+	k := newNodeKey()
+	g := newTelemetryRig(t, sinkRecord(k, time.Now()), k)
+	s := g.startSink(k)
+	journal := &syncBuffer{}
+	prevOut, prevFlags := log.Writer(), log.Flags()
+	log.SetOutput(journal)
+	t.Cleanup(func() { log.SetOutput(prevOut); log.SetFlags(prevFlags) })
+
+	// As serveRunner makes the runner's logger.
+	runnerLog := slog.New(g.tel.Handler(slog.Default().Handler()))
+	runnerLog.Info("egress self-check", "passed", true, "run_id", "r-00000000000000cc", "pod_ip", "10.78.0.10")
+	slog.Default().Info("egress self-check", "passed", true, "run_id", "r-00000000000000cc", "pod_ip", "10.78.0.10")
+
+	// install.sh's line_start, followed by its verdict match.
+	verdict := regexp.MustCompile(`^[0-9]{4}/[0-9]{2}/[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} (INFO|ERROR) egress self-check passed=true( |$)`)
+	lines := strings.Split(strings.TrimSuffix(journal.String(), "\n"), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("journal = %q, want two lines", journal)
+	}
+	for _, line := range lines {
+		if !verdict.MatchString(line) {
+			t.Errorf("journal line %q does not match install.sh's verdict pattern", line)
+		}
+	}
+	// The same but for the timestamp, which may have ticked between them.
+	if lines[0][20:] != lines[1][20:] {
+		t.Errorf("runner logger wrote %q, the default logger %q", lines[0], lines[1])
+	}
+	s.waitForLine(t, `"egress self-check"`, `"r-00000000000000cc"`)
+}
+
+// With no sink, a run's job output is not followed: no read position is
+// kept.
+func TestJobOutputNotFollowedWithoutSink(t *testing.T) {
+	g := newTelemetryRig(t, nil)
+	logPath := g.startRun("r-00000000000000dd", "2026-11-25T12:00:00Z stdout F one")
+	g.tel.followRun("r-00000000000000dd", logPath)
+	time.Sleep(6 * g.cfg.HeartbeatInterval)
+	g.assertNoPositionsFile()
+}
+
+// Removing the sink stops the job output followers and forgets their read
+// positions: a later sink gets none of the run's output.
+func TestNoSinkRecordStopsJobOutput(t *testing.T) {
+	oldKey, newKey := newNodeKey(), newNodeKey()
+	signed := time.Now()
+	g := newTelemetryRig(t, sinkRecord(oldKey, signed), oldKey, newKey)
+	oldSink := g.startSink(oldKey)
+	runID := "r-00000000000000ee"
+	logPath := g.startRun(runID, "2026-11-25T12:00:00Z stdout F one")
+	g.tel.followRun(runID, logPath)
+	oldSink.waitForLine(t, `"one\n"`, runID)
+
+	g.tel.Apply(*sinkRecord(key.NodePublic{}, signed.Add(time.Minute)))
+	g.assertNoPositionsFile()
+	g.tel.Apply(*sinkRecord(newKey, signed.Add(2*time.Minute)))
+	newSink := g.startSink(newKey)
+	appendCRI(t, logPath, "2026-11-25T12:00:01Z stdout F two")
+	newSink.waitForLine(t, `"allmyram.runner.uptime"`)
+	time.Sleep(6 * g.cfg.HeartbeatInterval)
+	for _, line := range newSink.lines(t) {
+		if strings.Contains(line, runID) {
+			t.Errorf("the new sink got the old run's output: %s", line)
+		}
+	}
+	g.assertNoPositionsFile()
+}
+
+// A runner that starts without a sink forgets the read positions an earlier
+// sink left, so a later sink doesn't get that old output.
+func TestSinklessStartForgetsPositions(t *testing.T) {
+	stateDir := t.TempDir()
+	runID := "r-00000000000000ff"
+	logPath := filepath.Join(t.TempDir(), "0.log")
+	appendCRI(t, logPath, "2026-11-25T12:00:00Z stdout F old output")
+	if err := os.MkdirAll(filepath.Join(stateDir, "telemetry"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	positions := `{"` + runID + `":{"LogPath":"` + logPath + `","From":{"stdout":0}}}`
+	if err := os.WriteFile(filepath.Join(stateDir, "telemetry", "positions.json"), []byte(positions), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	k := newNodeKey()
+	g := newTelemetryRigIn(t, stateDir, nil, k)
+	g.assertNoPositionsFile()
+	g.tel.Apply(*sinkRecord(k, time.Now()))
+	s := g.startSink(k)
+	s.waitForLine(t, `"allmyram.runner.uptime"`)
+	time.Sleep(6 * g.cfg.HeartbeatInterval)
+	for _, line := range s.lines(t) {
+		if strings.Contains(line, runID) {
+			t.Errorf("the sink got output from before the runner lost its sink: %s", line)
+		}
+	}
+}
+
+// allowedClients records the keys a listener was told to allow.
+type allowedClients struct {
+	mu   sync.Mutex
+	keys []key.NodePublic
+}
+
+func (a *allowedClients) AllowClient(k key.NodePublic) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.keys = append(a.keys, k)
+}
+
+func (a *allowedClients) got() []key.NodePublic {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return append([]key.NodePublic(nil), a.keys...)
+}
+
+// A sink record taken up before the listener exists is allowed once the
+// listener is set; later ones are allowed as they come, and no key allows
+// nothing.
+func TestSinkKeyAllowedOnListener(t *testing.T) {
+	first, second, third := newNodeKey(), newNodeKey(), newNodeKey()
+	signed := time.Now()
+	g := newTelemetryRig(t, sinkRecord(first, signed))
+	g.tel.Apply(*sinkRecord(second, signed.Add(time.Minute)))
+
+	allowed := &allowedClients{}
+	g.tel.setListener(allowed)
+	if got := allowed.got(); !slices.Equal(got, []key.NodePublic{second}) {
+		t.Fatalf("allowed %v once the listener was set, want only the held sink %v", got, second)
+	}
+	g.tel.Apply(*sinkRecord(third, signed.Add(2*time.Minute)))
+	g.tel.Apply(*sinkRecord(key.NodePublic{}, signed.Add(3*time.Minute)))
+	if got := allowed.got(); !slices.Equal(got, []key.NodePublic{second, third}) {
+		t.Fatalf("allowed %v, want %v", got, []key.NodePublic{second, third})
+	}
 }

@@ -79,10 +79,11 @@ func serveRunner(ctx context.Context, configPath string, proxyLog io.Writer) err
 		return fmt.Errorf("telemetry: %w", err)
 	}
 	defer func() { cancel(); tel.Wait() }()
-	// Every logger from here on, the runner's included, sends its lines to
-	// the sink too.
-	slog.SetDefault(slog.New(tel.Handler(runnerLogHandler())))
-	r.SetLog(slog.Default())
+	// The runner's own lines also go to the sink. The default logger is
+	// left alone: install.sh reads the egress self-check verdict from the
+	// journal in its format, and the log package's output (tailcat's) is
+	// not the runner's.
+	r.SetLog(slog.New(tel.Handler(slog.Default().Handler())))
 	if err := r.Reconcile(ctx); err != nil {
 		return fmt.Errorf("reconcile runs left from before the restart: %w", err)
 	}

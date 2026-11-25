@@ -4,7 +4,6 @@ import (
 	"context"
 	"log/slog"
 	"net"
-	"os"
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
@@ -35,9 +34,9 @@ type runnerTelemetry struct {
 	buffer   *shipper.Buffer
 	exporter *otlplink.Exporter
 	shipper  *shipper.Shipper
-	// log gets telemetry's own lines and the shipper's. It must not lead
-	// back into the buffer: a sink rejecting every batch would otherwise
-	// make each rejection's warning the next rejected batch.
+	// log gets telemetry's own lines and the shipper's. It must not be the
+	// teed logger: a sink rejecting every batch would otherwise make each
+	// rejection's warning the next rejected batch.
 	log *slog.Logger
 	// peerIs reports whether c comes from node k; transport.PeerIs, which
 	// tests replace.
@@ -51,20 +50,23 @@ type runnerTelemetry struct {
 
 	// mu guards what follows. Records are added holding it for reading, so
 	// none slips in after Apply has cleared the buffer.
-	mu       sync.RWMutex
-	sink     key.NodePublic // zero: no sink, nothing is kept
-	listener *transport.Listener
-	// followCtx bounds the job output followers started while this sink is
-	// set; stopFollowing ends them when the sink is removed.
-	followCtx     context.Context
-	stopFollowing context.CancelFunc
+	mu   sync.RWMutex
+	sink key.NodePublic // zero: no sink, nothing is kept
+	// listener is the tailcat listener a new sink's key is allowed on; nil
+	// until SetListener.
+	listener clientAllower
+}
+
+// clientAllower is the part of *transport.Listener telemetry uses.
+type clientAllower interface {
+	AllowClient(k key.NodePublic)
 }
 
 // startTelemetry starts the runner's telemetry under the sink record rec
 // (nil for none) until ctx is done. It sets r's run-end and log-path hooks,
 // so it must be called before r.Reconcile.
 func startTelemetry(ctx context.Context, cfg runner.Config, r *runner.Runner, rec *trust.SinkRecord, version string) (*runnerTelemetry, error) {
-	t, err := newTelemetry(ctx, cfg, r, rec, version, slog.New(runnerLogHandler()))
+	t, err := newTelemetry(ctx, cfg, r, rec, version, slog.Default())
 	if err != nil {
 		return nil, err
 	}
@@ -113,10 +115,8 @@ func newTelemetry(ctx context.Context, cfg runner.Config, r *runner.Runner, rec 
 func (t *runnerTelemetry) start() {
 	t.mu.Lock()
 	if t.sink.IsZero() {
-		// Spill files left from when this runner had a sink.
-		if err := t.buffer.Clear(); err != nil {
-			t.log.Warn("telemetry: cannot delete the spill files", "err", err)
-		}
+		// What is left from when this runner had a sink.
+		t.forget()
 	} else {
 		t.beginCollecting()
 	}
@@ -128,10 +128,22 @@ func (t *runnerTelemetry) start() {
 
 // beginCollecting starts shipping to a newly set sink. t.mu must be held.
 func (t *runnerTelemetry) beginCollecting() {
-	t.followCtx, t.stopFollowing = context.WithCancel(t.ctx)
 	t.startShipper.Do(func() {
 		t.running.Go(func() { t.shipper.Run(t.ctx) })
 	})
+}
+
+// forget drops everything kept for a sink: the buffered records and their
+// spill files, the job output followers and their read positions. t.mu must
+// be held. Its failures go to t.log, which is never the teed logger, so
+// logging here does not come back to t.mu.
+func (t *runnerTelemetry) forget() {
+	if err := t.buffer.Clear(); err != nil {
+		t.log.Warn("telemetry: cannot delete the spill files", "err", err)
+	}
+	if err := t.shipper.Reset(); err != nil {
+		t.log.Warn("telemetry: cannot delete the job output positions", "err", err)
+	}
 }
 
 // Wait waits for the heartbeats and the shipper to stop after ctx is done.
@@ -139,7 +151,9 @@ func (t *runnerTelemetry) Wait() { t.running.Wait() }
 
 // SetListener gives Apply the listener whose allowed clients a new sink's
 // key joins, and allows the sink held now.
-func (t *runnerTelemetry) SetListener(l *transport.Listener) {
+func (t *runnerTelemetry) SetListener(l *transport.Listener) { t.setListener(l) }
+
+func (t *runnerTelemetry) setListener(l clientAllower) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.listener = l
@@ -183,11 +197,9 @@ func (t *runnerTelemetry) Apply(rec trust.SinkRecord) {
 	if !old.IsZero() {
 		t.exporter.Detach()
 	}
-	var clearErr error
 	switch {
 	case rec.NodeKey.IsZero():
-		t.stopFollowing()
-		clearErr = t.buffer.Clear()
+		t.forget()
 	case old.IsZero():
 		t.beginCollecting()
 	}
@@ -195,10 +207,6 @@ func (t *runnerTelemetry) Apply(rec trust.SinkRecord) {
 		t.listener.AllowClient(rec.NodeKey)
 	}
 	t.mu.Unlock()
-	// Logged after unlocking: the line may come back through Handler.
-	if clearErr != nil {
-		t.log.Warn("telemetry: cannot delete the spill files", "err", clearErr)
-	}
 }
 
 // add keeps the record build makes, if a sink is set. Records are built only
@@ -215,16 +223,14 @@ func (t *runnerTelemetry) runEnded(e telemetry.RunEnd) {
 	t.add(shipper.Logs, func() []byte { return telemetry.RunEndLog(t.resource, e) })
 }
 
-// followRun ships a run's job output while a sink is set.
+// followRun ships a run's job output while a sink is set. The follower
+// starts holding t.mu, so a sink removed meanwhile resets it.
 func (t *runnerTelemetry) followRun(runID, logPath string) {
 	t.mu.RLock()
-	ctx := t.followCtx
-	collecting := !t.sink.IsZero()
-	t.mu.RUnlock()
-	if !collecting {
-		return
+	defer t.mu.RUnlock()
+	if !t.sink.IsZero() {
+		t.shipper.FollowRun(t.ctx, runID, logPath, func() bool { return t.r.Active(runID) })
 	}
-	t.shipper.FollowRun(ctx, runID, logPath, func() bool { return t.r.Active(runID) })
 }
 
 func (t *runnerTelemetry) shipperStats() telemetry.ShipperStats {
@@ -353,14 +359,6 @@ func nest(groups []string, as []slog.Attr) []slog.Attr {
 		as = []slog.Attr{{Key: groups[i], Value: slog.GroupValue(as...)}}
 	}
 	return as
-}
-
-// runnerLogHandler is where the runner's log lines are written: stderr,
-// which systemd keeps in the journal. The slog default handler can't be
-// wrapped for this: it writes through the log package, which
-// slog.SetDefault points back at the new default handler.
-func runnerLogHandler() slog.Handler {
-	return slog.NewTextHandler(os.Stderr, nil)
 }
 
 // buildVersion is the version this binary was built as: its VCS revision

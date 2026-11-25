@@ -35,12 +35,41 @@ type position struct {
 func (s *Shipper) FollowRun(ctx context.Context, runID, logPath string, active func() bool) {
 	s.load()
 	s.mu.Lock()
+	s.startFollower(ctx, runID, logPath, active)
+}
+
+// resume follows the job output of every run in the positions file, unless
+// a Reset has forgotten them. The runner stops every run left from before a
+// restart, so these runs are over: their logs are read to the end and not
+// followed.
+func (s *Shipper) resume(ctx context.Context) {
+	s.load()
+	s.mu.Lock()
+	generation := s.generation
+	saved := maps.Clone(s.saved)
+	s.mu.Unlock()
+	for runID, logPath := range saved {
+		s.mu.Lock()
+		if s.generation != generation {
+			s.mu.Unlock()
+			return
+		}
+		s.startFollower(ctx, runID, logPath, func() bool { return false })
+	}
+}
+
+// startFollower is FollowRun once the positions are loaded. s.mu must be
+// held; it is released.
+func (s *Shipper) startFollower(ctx context.Context, runID, logPath string, active func() bool) {
 	if s.following[runID] {
 		// Two followers would send the run's output twice.
 		s.mu.Unlock()
 		return
 	}
 	s.following[runID] = true
+	ctx, cancel := context.WithCancel(ctx)
+	s.cancels[runID] = cancel
+	generation := s.generation
 	p, ok := s.positions[runID]
 	if !ok || p.LogPath != logPath || p.From == nil {
 		p = position{LogPath: logPath, From: map[string]int64{}}
@@ -56,11 +85,40 @@ func (s *Shipper) FollowRun(ctx context.Context, runID, logPath string, active f
 	s.followers.Add(1)
 	go func() {
 		defer s.followers.Done()
-		s.follow(ctx, runID, logPath, from, active)
+		defer cancel()
+		s.follow(ctx, generation, runID, logPath, from, active)
 	}()
 }
 
-func (s *Shipper) follow(ctx context.Context, runID, logPath string, from map[string]int64, active func() bool) {
+// errReset stops a follower whose run a Reset has forgotten.
+var errReset = errors.New("shipper: read positions reset")
+
+// Reset stops following every run, those resumed by Run included, forgets
+// every read position and deletes the positions file, so no job output from
+// before reaches a later sink. It does not wait for the followers to return.
+func (s *Shipper) Reset() error {
+	s.load()
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
+	s.mu.Lock()
+	s.generation++
+	for _, cancel := range s.cancels {
+		cancel()
+	}
+	s.cancels = map[string]context.CancelFunc{}
+	s.positions = map[string]position{}
+	s.following = map[string]bool{}
+	s.saved = map[string]string{}
+	s.dirty = false
+	s.mu.Unlock()
+	err := os.Remove(s.PositionsFile)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
+func (s *Shipper) follow(ctx context.Context, generation uint64, runID, logPath string, from map[string]int64, active func() bool) {
 	log := s.logger().With("run_id", runID, "log", logPath)
 
 	stopCheckpoints := make(chan struct{})
@@ -89,14 +147,26 @@ func (s *Shipper) follow(ctx context.Context, runID, logPath string, from map[st
 			return err
 		}
 		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.generation != generation {
+			return errReset
+		}
 		s.positions[runID].From[f.Stream] = f.Offset + int64(len(f.Data))
 		s.dirty = true
-		s.mu.Unlock()
 		return nil
 	})
 	close(stopCheckpoints)
 	<-checkpointsDone
 
+	s.mu.Lock()
+	forgotten := s.generation != generation
+	if !forgotten {
+		delete(s.cancels, runID)
+	}
+	s.mu.Unlock()
+	if forgotten {
+		return
+	}
 	switch {
 	case err != nil && ctx.Err() != nil:
 		// The runner is stopping; the next start resumes from here.
@@ -147,6 +217,7 @@ func (s *Shipper) deliver(ctx context.Context, body []byte, attrs ...any) error 
 func (s *Shipper) load() map[string]string {
 	s.loadOnce.Do(func() {
 		s.following = map[string]bool{}
+		s.cancels = map[string]context.CancelFunc{}
 		data, err := os.ReadFile(s.PositionsFile)
 		if err == nil {
 			err = json.Unmarshal(data, &s.positions)
