@@ -877,15 +877,13 @@ func TestAttachReadsOutputWrittenAfterTheOutcome(t *testing.T) {
 	}
 }
 
-// If the sandbox can't be stopped, attach doesn't wait forever: it says the
-// output may be incomplete and ends.
-func TestAttachSaysOutputMayBeIncompleteWhileTeardownFails(t *testing.T) {
+// A run that ends before the monitor's first status poll still shows its
+// output: its ending asks the warden for the log path before the Stop.
+func TestAttachShowsOutputOfARunEndedBeforeItsFirstPoll(t *testing.T) {
 	s := newSSHRig(t)
-	s.r.outputWait = 300 * time.Millisecond
+	s.r.poll = time.Hour // the monitor never polls
 	repo, snap := s.seed(map[string]string{"a.txt": "a\n"})
-	j := testJob()
-	j.TimeLimit = 100 * time.Millisecond
-	id, err := s.r.Submit(context.Background(), SubmitRequest{Job: j, Repo: repo, Snapshot: snap})
+	id, err := s.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -894,7 +892,99 @@ func TestAttachSaysOutputMayBeIncompleteWhileTeardownFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.backend.setStatus(id, warden.StatusResponse{State: warden.StateRunning, LogPath: logPath})
+	if err := s.r.Cancel(context.Background(), id); err != nil {
+		t.Fatalf("Cancel: %v", err)
+	}
+	if rec := s.record(id); !tornDown(rec) || rec.LogPath != logPath {
+		t.Fatalf("record %+v, want it torn down with its log path", rec)
+	}
+	got := <-s.attachInBackground(id)
+	if !strings.Contains(got, b64("early\n")) || !strings.Contains(got, `"reason":"Cancelled"`) {
+		t.Errorf("attach output %q, want the run's output and the Cancelled ending", got)
+	}
+}
+
+// Attach that comes while a cancelled run's ending is still learning its log
+// path waits for the path and shows the output.
+func TestAttachWaitsForTheLogPathOfARunBeingEnded(t *testing.T) {
+	s := newSSHRig(t)
+	s.r.stopWait = 0 // Cancel answers at once
+	repo, snap := s.seed(map[string]string{"a.txt": "a\n"})
+	// The monitor's first poll is held until the run is cancelled and
+	// finds no log path; the ending's own Status call is held until attach
+	// has seen the run ended with no log path.
+	firstPoll, finishFirstPoll := make(chan struct{}), make(chan struct{})
+	endingAsks, finishEndingAsk := make(chan struct{}), make(chan struct{})
+	releaseFirst := sync.OnceFunc(func() { close(finishFirstPoll) })
+	releaseEnding := sync.OnceFunc(func() { close(finishEndingAsk) })
+	t.Cleanup(releaseFirst)
+	t.Cleanup(releaseEnding)
+	calls := 0
+	s.backend.mu.Lock()
+	s.backend.onStatus = func(string) {
+		calls++ // Status calls for one run come from one goroutine at a time
+		switch calls {
+		case 1:
+			close(firstPoll)
+			<-finishFirstPoll
+		case 2:
+			close(endingAsks)
+			<-finishEndingAsk
+		}
+	}
+	s.backend.mu.Unlock()
+	id, err := s.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
+	if err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(t.TempDir(), "main.log")
+	if err := os.WriteFile(logPath, []byte(criLine("stdout", "F", "early")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	<-firstPoll
+	if err := s.r.Cancel(context.Background(), id); err == nil || !strings.Contains(err.Error(), "not stopped yet") {
+		t.Fatalf("Cancel err %v, want not stopped yet while the ending is held", err)
+	}
+	releaseFirst()
+	<-endingAsks
+	sawEndWithoutPath := make(chan struct{})
+	var sawOnce sync.Once
+	s.r.testHookAttachFollow = func(rec Record) {
+		if !active(rec.State) && rec.LogPath == "" {
+			sawOnce.Do(func() { close(sawEndWithoutPath) })
+		}
+	}
+	out := s.attachInBackground(id)
+	<-sawEndWithoutPath
+	s.backend.setStatus(id, warden.StatusResponse{State: warden.StateRunning, LogPath: logPath})
+	releaseEnding()
+	got := <-out
+	if !strings.Contains(got, b64("early\n")) || !strings.Contains(got, `"reason":"Cancelled"`) || strings.Contains(got, "output_may_be_incomplete") {
+		t.Errorf("attach output %q, want the run's output and the Cancelled ending", got)
+	}
+}
+
+// If the sandbox can't be stopped, attach doesn't wait forever: it says the
+// output may be incomplete and ends.
+func TestAttachSaysOutputMayBeIncompleteWhileTeardownFails(t *testing.T) {
+	s := newSSHRig(t)
+	s.r.outputWait = 300 * time.Millisecond
+	s.r.stopWait = 0 // Cancel answers at once
+	repo, snap := s.seed(map[string]string{"a.txt": "a\n"})
+	id, err := s.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
+	if err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(t.TempDir(), "main.log")
+	if err := os.WriteFile(logPath, []byte(criLine("stdout", "F", "early")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s.backend.setStatus(id, warden.StatusResponse{State: warden.StateRunning, LogPath: logPath})
+	s.waitFor(id, func(rec Record) bool { return rec.LogPath != "" })
 	s.backend.setStopErr(errWardenDown)
+	if err := s.r.Cancel(context.Background(), id); err == nil || !strings.Contains(err.Error(), "not stopped yet") {
+		t.Fatalf("Cancel err %v, want not stopped yet while Stop fails", err)
+	}
 	select {
 	case got := <-s.attachInBackground(id):
 		if !strings.Contains(got, `"output_may_be_incomplete":true`) || !strings.Contains(got, b64("early\n")) {

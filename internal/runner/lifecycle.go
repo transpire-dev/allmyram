@@ -83,7 +83,8 @@ type Runner struct {
 	// before the run is recorded Running.
 	testHookCreated func(runID string)
 	// testHookAttachFollow, if set, runs each time attach checks whether a
-	// run's output may still grow, with the record it checked.
+	// run's output (or its log path) may still come, with the record it
+	// checked.
 	testHookAttachFollow func(rec Record)
 }
 
@@ -582,6 +583,7 @@ type ending struct {
 	runID, podIP string
 	o            outcome
 	stopped      bool // the warden's Stop has succeeded
+	logPathAsked bool // learnLogPath has run
 	// probe marks an egress self-check probe: it has a marker (see
 	// TrackProbe) instead of a run record.
 	probe bool
@@ -611,6 +613,7 @@ func (r *Runner) endStep(e *ending) error {
 		if err := r.recordEnd(e.runID, e.o); err != nil {
 			errs = append(errs, fmt.Errorf("record run end: %w", err))
 		}
+		r.learnLogPath(e)
 		use, err := r.stopSandbox(e.runID)
 		r.usage.stopped(e.runID, use) // a failed Stop may still have read the usage
 		if err != nil {
@@ -623,6 +626,32 @@ func (r *Runner) endStep(e *ending) error {
 		errs = append(errs, fmt.Errorf("record run end: %w", err))
 	}
 	return errors.Join(errs...)
+}
+
+// learnLogPath records the log path of a run that had a sandbox but whose
+// monitor never learned it (the run ended before a status poll worked), so
+// attach can still show its output. It asks the warden once, before the
+// Stop removes the sandbox. Attach waits for the path while the teardown is
+// pending.
+func (r *Runner) learnLogPath(e *ending) {
+	if e.logPathAsked || e.podIP == "" {
+		return
+	}
+	e.logPathAsked = true
+	rec, err := r.store.Get(e.runID)
+	if err != nil || rec.LogPath != "" {
+		return
+	}
+	ctx, cancel := r.stopCtx()
+	defer cancel()
+	st, err := r.backend.Status(ctx, e.runID)
+	if err != nil {
+		r.log.Warn("could not learn the log path of a run being ended", "run_id", e.runID, "err", err)
+		return
+	}
+	if st.LogPath != "" {
+		r.recordLogPath(e.runID, st.LogPath)
+	}
 }
 
 // stopSandbox asks the warden to stop the run's sandbox and returns the

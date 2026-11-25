@@ -140,6 +140,9 @@ type fakeBackend struct {
 	// onStop, if set, runs as each Stop begins; a test can hold the Stop
 	// under way by blocking in it.
 	onStop func(runID string)
+	// onStatus, if set, runs as each Status call begins; a test can hold
+	// the call by blocking in it.
+	onStatus func(runID string)
 	// stopDelay makes each Stop take this long first.
 	stopDelay time.Duration
 }
@@ -242,6 +245,12 @@ func (f *fakeBackend) eventLog() []string {
 }
 
 func (f *fakeBackend) Status(ctx context.Context, runID string) (warden.StatusResponse, error) {
+	f.mu.Lock()
+	onStatus := f.onStatus
+	f.mu.Unlock()
+	if onStatus != nil {
+		onStatus(runID)
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.statusCalls == nil {
