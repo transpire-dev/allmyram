@@ -25,13 +25,17 @@ build-darwin:
 build-linux-arm64:
     GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o dist/linux-arm64/ ./cmd/allmyram ./cmd/allmyram-warden
 
+# The test binary runs by absolute path: some tests re-exec it (as git's ssh,
+# say) from another directory, where a relative argv[0] finds nothing. \$PWD
+# is smaug's, expanded there after the cd.
+
 # Run PKG's integration tests on smaug (cross-compiled here, copied over, run there). Use for tests that need Linux and gVisor.
 test-smaug PKG:
     mkdir -p dist/test
     GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -c -tags integration -o dist/test/{{replace(trim_start_match(PKG, "./"), "/", "_")}}.test {{PKG}}
     ssh smaug "mkdir -p allmyram-test"
     scp dist/test/{{replace(trim_start_match(PKG, "./"), "/", "_")}}.test smaug:allmyram-test/
-    ssh smaug "bash -c 'cd allmyram-test && ./{{replace(trim_start_match(PKG, "./"), "/", "_")}}.test -test.v'"
+    ssh smaug "bash -c 'cd allmyram-test && \$PWD/{{replace(trim_start_match(PKG, "./"), "/", "_")}}.test -test.v'"
 
 # The desktop is set up by spike/install_bazzite_cri.sh and spike/install_bazzite_gpu.sh; containerd's socket is root's there.
 # Run the warden's GPU integration tests on HOST (the Bazzite desktop) after changing how the warden runs GPU jobs. Asks for sudo there.
