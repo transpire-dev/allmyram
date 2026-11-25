@@ -435,12 +435,13 @@ func TestProbeOutputParses(t *testing.T) {
 
 // One site refused and the next answering over TLS is enough: the check
 // proves the proxy's way out works, not that any one site is up. Any HTTP
-// status counts, since only the site itself can answer inside the tunnel.
+// status counts, since only the site itself can answer inside the tunnel, and
+// a redirect is not followed: where it points says nothing about the proxy.
 func TestProbeReachesAPublicSiteWhenAnotherIsDown(t *testing.T) {
 	const host = "reached.test"
 	certFile, cert := selfSignedCert(t, host)
 	site := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.NotFound(w, r)
+		http.Redirect(w, r, "https://elsewhere.test/", http.StatusFound)
 	}))
 	site.TLS = &tls.Config{Certificates: []tls.Certificate{cert}}
 	site.StartTLS()
@@ -452,11 +453,11 @@ func TestProbeReachesAPublicSiteWhenAnotherIsDown(t *testing.T) {
 	if !got.OK || got.Outcome != "reached" {
 		t.Fatalf("want reached: %+v\n%s", got, out)
 	}
-	if !strings.Contains(got.Detail, host+": 404") {
+	if !strings.Contains(got.Detail, host+": 302") {
 		t.Errorf("detail %q does not name the site that answered and its status", got.Detail)
 	}
-	if seen := proxy.seen(); slices.Contains(seen, "never.test:443") {
-		t.Errorf("the probe kept trying sites after one answered: %q", seen)
+	if seen := proxy.seen(); slices.Contains(seen, "never.test:443") || slices.Contains(seen, "elsewhere.test:443") {
+		t.Errorf("the probe kept going after a site answered: %q", seen)
 	}
 }
 

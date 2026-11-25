@@ -1,10 +1,11 @@
 """Runs inside a job's sandbox and prints one JSON line per egress check.
 
-argv: <lan gateway> <tailnet peer> <public site>... The proxy address comes from HTTPS_PROXY,
-which the warden sets on every job. Outcomes are "blocked", "reached" or "connected"
-for direct connections, "reached" or "unreached" for the public sites, and an HTTP
-status code for the CONNECTs the proxy must refuse; the Go side holds the
-expectations.
+argv: <lan gateway> <tailnet peer> <public site>...
+
+The proxy address comes from HTTPS_PROXY, which the warden sets on every job.
+Outcomes are "blocked", "reached" or "connected" for direct connections,
+"reached" or "unreached" for the public sites, and an HTTP status code for the
+CONNECTs the proxy must refuse; the Go side holds the expectations.
 """
 import errno
 import json
@@ -65,15 +66,22 @@ direct("direct TCP to proxy host port 22", proxy_host, 22)
 proxies = urllib.request.ProxyHandler({"https": os.environ["HTTPS_PROXY"], "http": os.environ["HTTPS_PROXY"]})
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    # A redirect is the site's answer; following it would test another host.
+    # Returning None makes urllib raise the 3xx as an HTTPError.
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 def public_site():
     # "reached" on the first site that answers through the tunnel. Any HTTP
-    # status counts: inside a CONNECT tunnel only the site itself can answer,
-    # after its TLS certificate checked out. A refused CONNECT raises URLError,
-    # not HTTPError.
+    # status counts, a redirect included: inside a CONNECT tunnel only the
+    # site itself can answer, after its TLS certificate checked out. A refused
+    # CONNECT raises URLError, not HTTPError.
     failures = []
     for site in public_sites:
         try:
-            with urllib.request.build_opener(proxies).open(f"https://{site}/", timeout=10) as r:
+            with urllib.request.build_opener(proxies, NoRedirect).open(f"https://{site}/", timeout=10) as r:
                 return "reached", f"{site}: {r.status}"
         except urllib.error.HTTPError as e:
             return "reached", f"{site}: {e.code}"
