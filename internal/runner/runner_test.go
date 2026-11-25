@@ -117,8 +117,12 @@ type fakeBackend struct {
 	// createDetail is the client-safe reason sent with createErr.
 	createDetail string
 	stopErr      error
-	podIP        string
-	onCreate     func(warden.CreateRequest)
+	// stopUsage is the usage Stop reports, alongside stopErr if that is set,
+	// as the warden's Stop does when it fails after reading the cgroup.
+	stopUsage   warden.Usage
+	statusCalls map[string]int
+	podIP       string
+	onCreate    func(warden.CreateRequest)
 	// blockCreate, if set, holds Create until it is closed or Create's
 	// context is cancelled; createEntered is signalled when Create starts.
 	blockCreate   chan struct{}
@@ -187,12 +191,12 @@ func (f *fakeBackend) Stop(ctx context.Context, runID string) (warden.Usage, err
 		return warden.Usage{}, ctx.Err() // as the real client fails on a cancelled context
 	}
 	if f.stopErr != nil {
-		return warden.Usage{}, f.stopErr
+		return f.stopUsage, f.stopErr
 	}
 	if f.workspaceRoot != "" {
-		return warden.Usage{}, f.moveBack(runID)
+		return f.stopUsage, f.moveBack(runID)
 	}
-	return warden.Usage{}, nil
+	return f.stopUsage, nil
 }
 
 // moveBack moves the run's workspace back to staging, as the warden's Stop
@@ -231,6 +235,10 @@ func (f *fakeBackend) eventLog() []string {
 func (f *fakeBackend) Status(ctx context.Context, runID string) (warden.StatusResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.statusCalls == nil {
+		f.statusCalls = map[string]int{}
+	}
+	f.statusCalls[runID]++
 	if st, ok := f.status[runID]; ok {
 		return st, nil
 	}
@@ -244,6 +252,12 @@ func (f *fakeBackend) setStatus(runID string, st warden.StatusResponse) {
 		f.status = map[string]warden.StatusResponse{}
 	}
 	f.status[runID] = st
+}
+
+func (f *fakeBackend) statusCount(runID string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.statusCalls[runID]
 }
 
 func (f *fakeBackend) createCount() int {
@@ -1291,6 +1305,10 @@ func TestLoadConfig(t *testing.T) {
 		cfg.MaxPushBytes != 2<<30 || cfg.MaxWorkspaceBytes != 8<<30 || cfg.MaxWorkspaceEntries != 500000 {
 		t.Errorf("defaults: %+v", cfg)
 	}
+	if cfg.OwnerReserve != 4<<30 || cfg.ZFSCacheShare != 0.5 || cfg.HeartbeatInterval != 30*time.Second ||
+		cfg.TelemetrySpillCap != 64<<20 || cfg.JobsCgroup != "" || cfg.WardenCgroup != "" {
+		t.Errorf("telemetry defaults: %+v", cfg)
+	}
 	if cfg.Name != "smaug" || cfg.StagingRoot != "/st" || cfg.WorkspaceRoot != "/ws" || cfg.HostKey != "/hk" || len(cfg.Allowed) != 1 {
 		t.Errorf("config %+v", cfg)
 	}
@@ -1300,16 +1318,29 @@ func TestLoadConfig(t *testing.T) {
 		cfg.MaxPushBytes != 100 || cfg.MaxWorkspaceBytes != 200 || cfg.MaxWorkspaceEntries != 300 || cfg.NTPServer != "off" {
 		t.Errorf("overrides: %+v %v", cfg, err)
 	}
+	cfg, err = LoadConfig(write(full + `,"owner_reserve":0,"zfs_cache_share":0,"jobs_cgroup":"/sys/fs/cgroup/allmyram.slice",
+		"warden_cgroup":"/sys/fs/cgroup/system.slice/allmyram-warden.service","heartbeat_interval":"10s","telemetry_spill_cap":1000}`))
+	if err != nil || cfg.OwnerReserve != 0 || cfg.ZFSCacheShare != 0 || cfg.JobsCgroup != "/sys/fs/cgroup/allmyram.slice" ||
+		cfg.WardenCgroup != "/sys/fs/cgroup/system.slice/allmyram-warden.service" ||
+		cfg.HeartbeatInterval != 10*time.Second || cfg.TelemetrySpillCap != 1000 {
+		t.Errorf("telemetry overrides: %+v %v", cfg, err)
+	}
 	for name, body := range map[string]string{
-		"unknown field":          full + `,"log_root":"/l"}`,
-		"missing workspace root": strings.Replace(full, `"workspace_root":"/ws",`, "", 1) + `}`,
-		"bad duration":           full + `,"default_time_limit":"soon"}`,
-		"negative":               full + `,"default_time_limit":"-1h"}`,
-		"missing trust file":     strings.Replace(full, `"trust_file":"`+trustPath+`",`, "", 1) + `}`,
-		"trust file not found":   strings.Replace(full, trustPath, trustPath+".gone", 1) + `}`,
-		"bad proxy addr":         full + `,"proxy_listen":"nowhere"}`,
-		"negative limit":         full + `,"max_workspace_entries":-1}`,
-		"missing name":           strings.Replace(full, `"name":"smaug",`, "", 1) + `}`,
+		"unknown field":           full + `,"log_root":"/l"}`,
+		"missing workspace root":  strings.Replace(full, `"workspace_root":"/ws",`, "", 1) + `}`,
+		"bad duration":            full + `,"default_time_limit":"soon"}`,
+		"negative":                full + `,"default_time_limit":"-1h"}`,
+		"missing trust file":      strings.Replace(full, `"trust_file":"`+trustPath+`",`, "", 1) + `}`,
+		"trust file not found":    strings.Replace(full, trustPath, trustPath+".gone", 1) + `}`,
+		"bad proxy addr":          full + `,"proxy_listen":"nowhere"}`,
+		"negative limit":          full + `,"max_workspace_entries":-1}`,
+		"missing name":            strings.Replace(full, `"name":"smaug",`, "", 1) + `}`,
+		"negative owner reserve":  full + `,"owner_reserve":-1}`,
+		"zfs share above 1":       full + `,"zfs_cache_share":1.5}`,
+		"negative zfs share":      full + `,"zfs_cache_share":-0.1}`,
+		"bad heartbeat interval":  full + `,"heartbeat_interval":"often"}`,
+		"zero heartbeat interval": full + `,"heartbeat_interval":"0s"}`,
+		"negative spill cap":      full + `,"telemetry_spill_cap":-1}`,
 	} {
 		if _, err := LoadConfig(write(body)); err == nil {
 			t.Errorf("%s: accepted", name)

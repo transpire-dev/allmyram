@@ -1,0 +1,164 @@
+package telemetry
+
+import (
+	"errors"
+	"slices"
+	"testing"
+	"time"
+	"unsafe"
+
+	"allmyram/internal/hostmetrics"
+)
+
+const gib = 1 << 30
+
+// hostWithHoardable is a host sample with h bytes hoardable under a 4 GiB
+// reserve and no ZFS.
+func hostWithHoardable(h int64) hostmetrics.Sample {
+	return hostmetrics.Sample{MemTotal: 64 * gib, MemAvailable: h + 4*gib}
+}
+
+// samples returns a Read that hands out ss in turn.
+func samples(ss ...hostmetrics.Sample) func() (hostmetrics.Sample, error) {
+	return func() (hostmetrics.Sample, error) {
+		s := ss[0]
+		ss = ss[1:]
+		return s, nil
+	}
+}
+
+func TestHeartbeatIntegratesPreviousSample(t *testing.T) {
+	first := hostWithHoardable(10 * gib)
+	first.Cores, first.CPUIdle, first.CPUTotal = 4, 1000, 4000
+	second := hostWithHoardable(2 * gib) // only the previous sample's 10 GiB counts
+	second.Cores, second.CPUIdle, second.CPUTotal = 4, 1600, 4800
+	second.JobsCPUUsec = 30e6 // one core's worth of our jobs over 30 s
+	second.SelfRSS, second.WardenMemory = 50<<20, 20<<20
+	second.MemPressure = hostmetrics.Pressure{SomeAvg10: 1.5, FullAvg10: 0.5}
+	second.CPUPressure = hostmetrics.Pressure{SomeAvg10: 2.5}
+	runs := []RunGauge{{RunID: "r-0000000000000001", Memory: gib, CPU: time.Second}}
+	shipper := ShipperStats{RAMBytes: 100, Dropped: 2}
+	started := time.Now()
+	h := &HeartbeatSource{
+		Read:     samples(first, second),
+		Runs:     func() []RunGauge { return runs },
+		Shipper:  func() ShipperStats { return shipper },
+		Reserve:  4 * gib,
+		ARCShare: 0.5,
+		Started:  started,
+	}
+	t1 := started.Add(time.Minute)
+	if _, err := h.Next(t1); err != nil {
+		t.Fatal(err)
+	}
+	t2 := t1.Add(30 * time.Second)
+	hb, err := h.Next(t2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hb.HoardableGiBMinutes != 5 {
+		t.Errorf("hoardable GiB-minutes %v, want 5 (10 GiB for half a minute)", hb.HoardableGiBMinutes)
+	}
+	// 600 idle jiffies of 800 on 4 cores is 3 idle cores, plus the one our jobs used.
+	if hb.IdleCores != 4 || hb.IdleCoreMinutes != 2 {
+		t.Errorf("idle cores %v, idle core-minutes %v, want 4 and 2", hb.IdleCores, hb.IdleCoreMinutes)
+	}
+	if !hb.At.Equal(t2) || !hb.PrevAt.Equal(t1) || hb.Uptime != 90*time.Second {
+		t.Errorf("at %v, prev %v, uptime %v", hb.At, hb.PrevAt, hb.Uptime)
+	}
+	if hb.Hoardable != 2*gib || hb.RunnerMemory != 50<<20 || hb.WardenMemory != 20<<20 {
+		t.Errorf("heartbeat %+v", hb)
+	}
+	if hb.MemPressureSome != 1.5 || hb.MemPressureFull != 0.5 || hb.CPUPressureSome != 2.5 {
+		t.Errorf("pressure %v %v %v", hb.MemPressureSome, hb.MemPressureFull, hb.CPUPressureSome)
+	}
+	if hb.Shipper != shipper || !slices.Equal(hb.Runs, runs) {
+		t.Errorf("shipper %+v, runs %+v", hb.Shipper, hb.Runs)
+	}
+}
+
+func TestFirstHeartbeatHasNoMinutes(t *testing.T) {
+	s := hostWithHoardable(10 * gib)
+	s.Cores, s.CPUIdle, s.CPUTotal = 4, 1000, 4000
+	started := time.Now()
+	h := &HeartbeatSource{Read: samples(s), Reserve: 4 * gib, Started: started}
+	hb, err := h.Next(started.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hb.HoardableGiBMinutes != 0 || hb.IdleCoreMinutes != 0 || !hb.PrevAt.IsZero() {
+		t.Errorf("first heartbeat %+v, want no minutes and no previous heartbeat", hb)
+	}
+	if hb.Hoardable != 10*gib {
+		t.Errorf("hoardable %d, want 10 GiB", hb.Hoardable)
+	}
+}
+
+// A heartbeat whose host reading fails returns the error and leaves the
+// previous sample in place, so the next one integrates over the whole gap.
+func TestHeartbeatReadFailure(t *testing.T) {
+	readErr := errors.New("read /proc/meminfo: permission denied")
+	reads := []func() (hostmetrics.Sample, error){
+		func() (hostmetrics.Sample, error) { return hostWithHoardable(10 * gib), nil },
+		func() (hostmetrics.Sample, error) { return hostmetrics.Sample{}, readErr },
+		func() (hostmetrics.Sample, error) { return hostWithHoardable(10 * gib), nil },
+	}
+	started := time.Now()
+	h := &HeartbeatSource{Reserve: 4 * gib, Started: started, Read: func() (hostmetrics.Sample, error) {
+		r := reads[0]
+		reads = reads[1:]
+		return r()
+	}}
+	if _, err := h.Next(started); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.Next(started.Add(30 * time.Second)); !errors.Is(err, readErr) {
+		t.Fatalf("Next = %v, want the read error", err)
+	}
+	hb, err := h.Next(started.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hb.HoardableGiBMinutes != 10 || !hb.PrevAt.Equal(started) {
+		t.Errorf("hoardable GiB-minutes %v since %v, want 10 since the last good heartbeat", hb.HoardableGiBMinutes, hb.PrevAt)
+	}
+}
+
+func TestHeartbeatUsesMonotonicElapsed(t *testing.T) {
+	started := time.Now()
+	h := &HeartbeatSource{Read: samples(hostWithHoardable(10*gib), hostWithHoardable(10*gib)), Reserve: 4 * gib, Started: started}
+	t1 := started
+	t2 := withWallJump(t1.Add(30*time.Second), time.Hour-30*time.Second)
+	if t2.Sub(t1) != 30*time.Second || t2.Round(0).Sub(t1.Round(0)) != time.Hour {
+		t.Fatalf("test clock: monotonic %v, wall %v; want 30s and 1h", t2.Sub(t1), t2.Round(0).Sub(t1.Round(0)))
+	}
+	if _, err := h.Next(t1); err != nil {
+		t.Fatal(err)
+	}
+	hb, err := h.Next(t2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hb.HoardableGiBMinutes != 5 {
+		t.Errorf("hoardable GiB-minutes %v, want 5: 30 s counted, not the hour the wall clock jumped", hb.HoardableGiBMinutes)
+	}
+}
+
+// withWallJump moves t's wall clock reading by d and leaves its monotonic
+// reading alone, as a clock step does to time.Now. The time package offers no
+// way to build such a Time, so this edits its wall field directly: for a Time
+// with a monotonic reading, the field holds seconds since 1885 in bits 30–62.
+// The caller checks the result, so a change to that layout fails the test
+// rather than passing it.
+func withWallJump(t time.Time, d time.Duration) time.Time {
+	if d%time.Second != 0 {
+		panic("withWallJump: whole seconds only")
+	}
+	w := (*struct {
+		wall uint64
+		ext  int64
+		loc  *time.Location
+	})(unsafe.Pointer(&t))
+	w.wall += uint64(d/time.Second) << 30
+	return t
+}

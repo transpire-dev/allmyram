@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/netip"
 	"os"
@@ -96,6 +97,24 @@ type Config struct {
 	// skew.DefaultNTPServer (pool.ntp.org, from the NTP Pool project), "off"
 	// to never ask.
 	NTPServer string
+	// OwnerReserve (owner_reserve, bytes) is memory left for the owner and
+	// never counted as hoardable. Default 4 GiB; 0 reserves nothing.
+	OwnerReserve int64
+	// ZFSCacheShare (zfs_cache_share) is the share, from 0 to 1, of the ZFS
+	// cache above its floor counted as hoardable. Default 0.5.
+	ZFSCacheShare float64
+	// JobsCgroup (jobs_cgroup) is the cgroup directory holding every job,
+	// read for the memory and CPU the jobs use. "" leaves those readings 0.
+	JobsCgroup string
+	// WardenCgroup (warden_cgroup) is the warden service's cgroup directory,
+	// read for the warden's memory. "" leaves it 0.
+	WardenCgroup string
+	// HeartbeatInterval (heartbeat_interval, a Go duration such as "30s") is
+	// how often the runner sends a heartbeat. Default 30s.
+	HeartbeatInterval time.Duration
+	// TelemetrySpillCap (telemetry_spill_cap, bytes) caps the telemetry
+	// spilled to disk while the sink is unreachable. Default 64 MiB.
+	TelemetrySpillCap int64
 }
 
 const (
@@ -104,6 +123,10 @@ const (
 	defaultMaxPushBytes        = 2 << 30
 	defaultMaxWorkspaceBytes   = 8 << 30
 	defaultMaxWorkspaceEntries = 500000
+	defaultOwnerReserve        = 4 << 30
+	defaultZFSCacheShare       = 0.5
+	defaultHeartbeatInterval   = 30 * time.Second
+	defaultTelemetrySpillCap   = 64 << 20
 )
 
 // configFile is Config's JSON form.
@@ -122,6 +145,13 @@ type configFile struct {
 	MaxWorkspaceBytes   int64  `json:"max_workspace_bytes"`
 	MaxWorkspaceEntries int    `json:"max_workspace_entries"`
 	NTPServer           string `json:"ntp_server"`
+	// OwnerReserve and ZFSCacheShare are pointers because 0 is a setting.
+	OwnerReserve      *int64   `json:"owner_reserve"`
+	ZFSCacheShare     *float64 `json:"zfs_cache_share"`
+	JobsCgroup        string   `json:"jobs_cgroup"`
+	WardenCgroup      string   `json:"warden_cgroup"`
+	HeartbeatInterval string   `json:"heartbeat_interval"`
+	TelemetrySpillCap int64    `json:"telemetry_spill_cap"`
 }
 
 // LoadConfig reads the runner's JSON config, fills in defaults and refuses
@@ -158,6 +188,9 @@ func LoadConfig(path string) (Config, error) {
 		}
 		cfg.DefaultTimeLimit = d
 	}
+	if err := f.applyTelemetry(&cfg); err != nil {
+		return Config{}, fmt.Errorf("%s: %w", path, err)
+	}
 	if cfg.ProxyListen == "" {
 		cfg.ProxyListen = defaultProxyListen
 	}
@@ -189,6 +222,42 @@ func LoadConfig(path string) (Config, error) {
 	cfg.Owner, _ = tf.owner()
 	cfg.Allowed, cfg.EgressCheckTailnetPeer = tf.Allowed, tf.EgressCheckTailnetPeer
 	return cfg, nil
+}
+
+// applyTelemetry checks the telemetry settings and fills them, or their
+// defaults, into cfg.
+func (f configFile) applyTelemetry(cfg *Config) error {
+	cfg.JobsCgroup, cfg.WardenCgroup = f.JobsCgroup, f.WardenCgroup
+	cfg.OwnerReserve = defaultOwnerReserve
+	if f.OwnerReserve != nil {
+		if *f.OwnerReserve < 0 {
+			return errors.New("owner_reserve must not be negative")
+		}
+		cfg.OwnerReserve = *f.OwnerReserve
+	}
+	cfg.ZFSCacheShare = defaultZFSCacheShare
+	if f.ZFSCacheShare != nil {
+		if *f.ZFSCacheShare < 0 || *f.ZFSCacheShare > 1 {
+			return errors.New("zfs_cache_share must be from 0 to 1")
+		}
+		cfg.ZFSCacheShare = *f.ZFSCacheShare
+	}
+	cfg.HeartbeatInterval = defaultHeartbeatInterval
+	if f.HeartbeatInterval != "" {
+		d, err := time.ParseDuration(f.HeartbeatInterval)
+		if err != nil || d <= 0 {
+			return fmt.Errorf("heartbeat_interval %q must be a positive duration such as \"30s\"", f.HeartbeatInterval)
+		}
+		cfg.HeartbeatInterval = d
+	}
+	if f.TelemetrySpillCap < 0 {
+		return errors.New("telemetry_spill_cap must not be negative")
+	}
+	cfg.TelemetrySpillCap = f.TelemetrySpillCap
+	if cfg.TelemetrySpillCap == 0 {
+		cfg.TelemetrySpillCap = defaultTelemetrySpillCap
+	}
+	return nil
 }
 
 // hasOldTrustFields reports whether a runner.json still holds the trust
