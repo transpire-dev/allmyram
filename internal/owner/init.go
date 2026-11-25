@@ -157,7 +157,7 @@ func Init(ctx context.Context, opts InitOptions) (InitResult, error) {
 	res.DroppedSinks = slices.Sorted(maps.Keys(old.Sinks))
 	// A sink record from an earlier setup would not verify under this owner;
 	// a sink that rejoins gets a new one.
-	if err := os.Remove(dir.File(laptopdir.SinkRecordFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if err := dir.RemoveSinkRecord(); err != nil {
 		return InitResult{}, err
 	}
 	if opts.NewOwner {

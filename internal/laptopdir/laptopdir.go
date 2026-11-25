@@ -47,11 +47,12 @@ const (
 
 // A process that holds more than one of the locks at once takes them in this
 // order, so two processes never each hold one the other waits for:
-// RevocationsLock, then DayKeyLock, then ConfigLock. A join holds the
-// revocations lock while it renews the day key and names the runner in
-// client.json; init holds the first two while it sets the laptop up and
-// writes client.json. HostExpiryLock and SinkRecordLock are never held with
-// another.
+// RevocationsLock, then DayKeyLock, then ConfigLock, then SinkRecordLock. A
+// join holds the revocations lock while it renews the day key and names the
+// runner in client.json; init holds the first two while it sets the laptop
+// up, removes the sink record and writes client.json. Nothing holds
+// SinkRecordLock while taking another lock. HostExpiryLock is never held
+// with another.
 
 // RunnerEntry is one runner in client.json.
 type RunnerEntry struct {
@@ -417,6 +418,20 @@ func (d Dir) UpdateSinkRecord(owner ssh.PublicKey, f func(held *trust.SinkRecord
 		return err
 	}
 	return WriteSecret(d.File(SinkRecordFile), rec.Marshal())
+}
+
+// RemoveSinkRecord deletes the saved sink record, under its lock. A missing
+// file is no error.
+func (d Dir) RemoveSinkRecord() error {
+	unlock, err := filelock.Lock(d.File(SinkRecordLock))
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if err := os.Remove(d.File(SinkRecordFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 // AgentSocket is the ssh-agent socket that holds the owner key:

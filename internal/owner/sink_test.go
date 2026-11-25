@@ -2,9 +2,8 @@ package owner
 
 import (
 	"bytes"
+	"context"
 	"errors"
-	"log"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -13,6 +12,7 @@ import (
 
 	"tailscale.com/types/key"
 
+	"allmyram/internal/client"
 	"allmyram/internal/join"
 	"allmyram/internal/laptopdir"
 	"allmyram/internal/trust"
@@ -239,12 +239,14 @@ func TestSyncSinkRefusesRunnerCertificate(t *testing.T) {
 	l, _ := newJoinLaptop(t, 20*time.Hour)
 	rn := newRunnerNet(t, l)
 	r := rn.add("collector")
+	node := key.NewNode().Public()
 	must(t, l.Dir.UpdateConfig(func(c *laptopdir.Config) error {
 		delete(c.Runners, "collector")
 		return c.AddSink("collector", laptopdir.SinkEntry{
-			Address: r.addr, HostKey: authorizedLine(r.hostKey.PublicKey()), ClientNodeKey: key.NewNode().Public().String(),
+			Address: r.addr, HostKey: authorizedLine(r.hostKey.PublicKey()), ClientNodeKey: node.String(),
 		})
 	}))
+	writeSinkRecord(t, l, node)
 	if err := l.SyncSink(ctx); err == nil || !strings.Contains(err.Error(), "host check") || !strings.Contains(err.Error(), `role is "runner"`) {
 		t.Fatalf("SyncSink = %v, want a failed host check naming the role", err)
 	}
@@ -318,16 +320,10 @@ func TestSyncNewSinkRetries(t *testing.T) {
 	sink := rn.addSink("collector")
 	defer setSinkStartWait(10*time.Millisecond, 5*time.Second)()
 
-	sink.down.Store(true)
-	go func() {
-		for sink.dials.Load() < 3 {
-			time.Sleep(time.Millisecond)
-		}
-		sink.down.Store(false)
-	}()
+	sink.failDials.Store(3)
 	must(t, l.SyncNewSink(ctx))
-	if len(sink.lists.received()) != 1 {
-		t.Errorf("the sink was sent %d lists, want 1", len(sink.lists.received()))
+	if len(sink.lists.received()) != 1 || sink.dials.Load() != 4 {
+		t.Errorf("the sink was sent %d lists after %d dials, want 1 after 4", len(sink.lists.received()), sink.dials.Load())
 	}
 
 	defer setSinkStartWait(10*time.Millisecond, 50*time.Millisecond)()
@@ -339,6 +335,78 @@ func TestSyncNewSinkRetries(t *testing.T) {
 	}
 	if n := sink.dials.Load() - before; n < 2 {
 		t.Errorf("SyncNewSink tried %d times, want several", n)
+	}
+
+	// The owner ending the wait gets the same advice.
+	defer setSinkStartWait(time.Hour, 2*time.Hour)()
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	err = l.SyncNewSink(cancelled)
+	if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "allmyram sync-sink") {
+		t.Errorf("SyncNewSink cancelled = %v, want context.Canceled saying to run sync-sink", err)
+	}
+}
+
+// Only the sink the laptop's sink record names is sent the runner list;
+// with a record naming no sink, none is.
+func TestSyncSinkOnlyToRecordedSink(t *testing.T) {
+	l, _ := newJoinLaptop(t, 20*time.Hour)
+	rn := newRunnerNet(t, l)
+	rn.add("a")
+	old := rn.addSink("old")
+	current := rn.addSink("new") // its record replaces old's
+
+	if name, err := l.CurrentSink(); err != nil || name != "new" {
+		t.Errorf("CurrentSink = %q, %v; want new", name, err)
+	}
+	must(t, l.SyncSink(ctx))
+	if len(current.lists.received()) != 1 || len(old.lists.received()) != 0 || old.dials.Load() != 0 {
+		t.Errorf("new was sent %d lists, old %d (dialled %d times); want 1 and none", len(current.lists.received()), len(old.lists.received()), old.dials.Load())
+	}
+
+	writeSinkRecord(t, l, key.NodePublic{})
+	if name, err := l.CurrentSink(); err != nil || name != "" {
+		t.Errorf("CurrentSink = %q, %v; want none", name, err)
+	}
+	must(t, l.SyncSink(ctx))
+	if len(current.lists.received()) != 1 || old.dials.Load() != 0 {
+		t.Error("a sink was sent a list though the record names none")
+	}
+}
+
+// A sink's host certificate with under client.HostRenewBefore left is
+// renewed, in the sink's role, when SyncSink connects.
+func TestSyncSinkRenewsHostCert(t *testing.T) {
+	l, _ := newJoinLaptop(t, 20*time.Hour)
+	rn := newRunnerNet(t, l)
+	day, err := l.CurrentDayKey()
+	must(t, err)
+	hostKey := trusttest.Ed25519Signer(t)
+	// Signed as if 21 days ago, it has 9 days left.
+	short, err := day.SignHost(hostKey.PublicKey(), "collector", trust.RoleSink, time.Now().Add(-21*24*time.Hour))
+	must(t, err)
+	if left := time.Until(time.Unix(int64(short.ValidBefore), 0)); left >= client.HostRenewBefore {
+		t.Fatalf("the certificate has %s left, want under %s", left, client.HostRenewBefore)
+	}
+	sink := rn.addSinkWithCert("collector", hostKey, short)
+	var warn lockedLog
+	l.Warn = &warn
+
+	must(t, l.SyncSink(ctx))
+	certs := sink.store.hostCerts()
+	if len(certs) != 1 {
+		t.Fatalf("the sink saved %d host certificates, want 1", len(certs))
+	}
+	owner, err := l.Dir.OwnerPub()
+	must(t, err)
+	if err := trust.CheckHostCert(owner, certs[0], time.Now(), trust.HostCheck{Name: "collector", HostKey: hostKey.PublicKey(), Role: trust.RoleSink}); err != nil {
+		t.Errorf("the renewed certificate: %v", err)
+	}
+	if left := time.Until(time.Unix(int64(certs[0].ValidBefore), 0)); left < client.HostRenewBefore {
+		t.Errorf("the renewed certificate has %s left", left)
+	}
+	if warn.String() != "" {
+		t.Errorf("warnings: %q", warn.String())
 	}
 }
 
@@ -429,17 +497,12 @@ func TestRemoveSinkRefusedKeepsEntry(t *testing.T) {
 		t.Fatalf("join: Wait %v, sink %v", err, sinkErr)
 	}
 	agent.RefuseAfter(0)
-	// The agent server logs the refused request.
-	var logged strings.Builder
-	log.SetOutput(&logged)
-	defer log.SetOutput(os.Stderr)
+	wantRefusalLogged := captureAgentLog(t)
 	_, err := l.Remove(ctx, "collector")
 	if err == nil || !strings.Contains(err.Error(), "run remove again") {
 		t.Fatalf("Remove = %v, want a failure saying to remove again", err)
 	}
-	if !strings.Contains(logged.String(), "trusttest: signing refused") {
-		t.Errorf("the agent did not log the refusal: %q", logged.String())
-	}
+	wantRefusalLogged()
 	cfg, err := l.Dir.ReadConfig()
 	must(t, err)
 	if _, ok := cfg.Sinks["collector"]; !ok {

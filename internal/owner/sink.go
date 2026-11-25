@@ -2,7 +2,6 @@ package owner
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -19,19 +18,21 @@ var (
 	sinkStartWait  = 2 * time.Minute
 )
 
-// SyncSink sends every sink in client.json (there is normally one) the
-// full list of runners in client.json, by name and address, so it dials
-// exactly those. Connecting renews the sink's host certificate when it has
-// under client.HostRenewBefore left and swaps revocations, as connecting to
-// a runner does; that exchange's failures go to Warn. With no sink it does
-// nothing.
+// SyncSink sends the sink the full list of runners in client.json, by name
+// and address, so it dials exactly those. The sink is the one the laptop's
+// sink record names (see CurrentSink); other sinks in client.json are left
+// alone, and with no such sink SyncSink does nothing. Connecting renews the
+// sink's host certificate when it has under client.HostRenewBefore left and
+// swaps revocations, as connecting to a runner does; that exchange's
+// failures go to Warn.
 func (l *Laptop) SyncSink(ctx context.Context) error {
+	name, err := l.CurrentSink()
+	if err != nil || name == "" {
+		return err
+	}
 	cfg, err := l.Dir.ReadConfig()
 	if err != nil {
 		return err
-	}
-	if len(cfg.Sinks) == 0 {
-		return nil
 	}
 	// Connecting needs a valid client certificate; an expired day key is
 	// renewed here, with its prompt.
@@ -39,27 +40,53 @@ func (l *Laptop) SyncSink(ctx context.Context) error {
 		return err
 	}
 	list := make([]client.ListedRunner, 0, len(cfg.Runners))
-	for _, name := range slices.Sorted(maps.Keys(cfg.Runners)) {
-		list = append(list, client.ListedRunner{Name: name, Address: cfg.Runners[name].Address})
+	for _, runner := range slices.Sorted(maps.Keys(cfg.Runners)) {
+		list = append(list, client.ListedRunner{Name: runner, Address: cfg.Runners[runner].Address})
 	}
-	var errs []error
-	for _, name := range slices.Sorted(maps.Keys(cfg.Sinks)) {
-		c, err := client.Load(l.Dir.ConfigPath, name, client.Options{
-			SignHost: l.signHost, Warn: l.warn(), Dial: l.Dial, LaptopOffset: l.ClockOffset,
-		})
-		if err == nil {
-			err = c.SendRunnerList(ctx, list)
-		}
-		if err != nil {
-			errs = append(errs, fmt.Errorf("sink %q: %w", name, err))
+	c, err := client.Load(l.Dir.ConfigPath, name, client.Options{
+		SignHost: l.signHost, Warn: l.warn(), Dial: l.Dial, LaptopOffset: l.ClockOffset,
+	})
+	if err == nil {
+		err = c.SendRunnerList(ctx, list)
+	}
+	if err != nil {
+		return fmt.Errorf("sink %q: %w", name, err)
+	}
+	return nil
+}
+
+// CurrentSink is the name of the sink in client.json whose client key the
+// laptop's sink record names: the runners' sink. It is "" when the laptop
+// holds no record, the record names no sink, or no sink in client.json has
+// that key.
+func (l *Laptop) CurrentSink() (string, error) {
+	ownerPub, err := l.Dir.OwnerPub()
+	if err != nil {
+		return "", err
+	}
+	rec, err := l.Dir.ReadSinkRecord(ownerPub)
+	if err != nil || rec == nil || rec.NodeKey.IsZero() {
+		return "", err
+	}
+	cfg, err := l.Dir.ReadConfig()
+	if err != nil {
+		return "", err
+	}
+	for name, sink := range cfg.Sinks {
+		if sink.ClientNodeKey == rec.NodeKey.String() {
+			return name, nil
 		}
 	}
-	return errors.Join(errs...)
+	return "", nil
 }
 
 // SyncNewSink is SyncSink for a sink that has just joined, tried every
-// sinkStartRetry until it works or sinkStartWait has passed.
+// sinkStartRetry until it works or sinkStartWait has passed. Its error says
+// to run `allmyram sync-sink` later, also when ctx ends the wait.
 func (l *Laptop) SyncNewSink(ctx context.Context) error {
+	failed := func(err error) error {
+		return fmt.Errorf("could not send the sink the runner list: %w; once the sink's service runs, run `allmyram sync-sink`", err)
+	}
 	deadline := time.Now().Add(sinkStartWait)
 	for {
 		err := l.SyncSink(ctx)
@@ -67,14 +94,14 @@ func (l *Laptop) SyncNewSink(ctx context.Context) error {
 			return nil
 		}
 		if ctx.Err() != nil {
-			return ctx.Err()
+			return failed(ctx.Err())
 		}
 		if time.Now().Add(sinkStartRetry).After(deadline) {
-			return fmt.Errorf("could not send the sink the runner list within %s: %w; once the sink's service runs, run `allmyram sync-sink`", sinkStartWait, err)
+			return failed(fmt.Errorf("gave up after %s: %w", sinkStartWait, err))
 		}
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return failed(ctx.Err())
 		case <-time.After(sinkStartRetry):
 		}
 	}

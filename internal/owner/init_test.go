@@ -268,9 +268,11 @@ func TestInitRefusedLeavesLaptopUnchanged(t *testing.T) {
 		t.Run(tc.name+"/new laptop", func(t *testing.T) {
 			opts, agent, _ := initFixture(t)
 			agent.RefuseAfter(tc.served)
+			wantRefusalLogged := captureAgentLog(t)
 			if _, err := Init(ctx, opts); err == nil {
 				t.Fatal("Init succeeded with the agent refusing")
 			}
+			wantRefusalLogged()
 			dir := filepath.Dir(opts.ConfigPath)
 			for _, name := range []string{laptopdir.OwnerPubFile, laptopdir.ClientKeyFile, laptopdir.ApprovalFile, laptopdir.DayKeyFile, laptopdir.ClientCertFile, "client.json"} {
 				if _, err := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(err) {
@@ -296,9 +298,11 @@ func TestInitRefusedLeavesLaptopUnchanged(t *testing.T) {
 			newPub := agent2.AddEd25519Owner(t)
 			agent2.RefuseAfter(tc.served)
 			opts.AgentSocket, opts.OwnerFingerprint, opts.NewOwner = agent2.Socket, ssh.FingerprintSHA256(newPub), true
+			wantRefusalLogged := captureAgentLog(t)
 			if _, err := Init(ctx, opts); err == nil {
 				t.Fatal("Init succeeded with the agent refusing")
 			}
+			wantRefusalLogged()
 			wantSigns(t, agent2, tc.served+1)
 			if after := laptopFiles(t, dir); !maps.Equal(after, before) {
 				t.Errorf("a refused Init changed the laptop:\nbefore %v\nafter  %v", slices.Sorted(maps.Keys(before)), slices.Sorted(maps.Keys(after)))

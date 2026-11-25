@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"log/slog"
 	"net"
 	"os"
@@ -47,6 +48,8 @@ type testRunner struct {
 	logs    *lockedLog
 	down    atomic.Bool // dials fail while set
 	dials   atomic.Int32
+	// failDials is how many more dials fail before the member answers.
+	failDials atomic.Int32
 	// lists is what a sink was sent by runner-list; nil for a runner.
 	lists *runnerLists
 }
@@ -74,6 +77,10 @@ func (n *runnerNet) dial(ctx context.Context, addr, _ string, _ io.Writer) (net.
 	r.dials.Add(1)
 	if r.down.Load() {
 		return nil, fmt.Errorf("test: runner %s is offline", r.name)
+	}
+	if r.failDials.Load() > 0 {
+		r.failDials.Add(-1)
+		return nil, fmt.Errorf("test: runner %s is not up yet", r.name)
 	}
 	var d net.Dialer
 	return d.DialContext(ctx, "tcp", addr)
@@ -126,12 +133,39 @@ func (n *runnerNet) addSinkWithCert(name string, hostKey ssh.Signer, cert *ssh.C
 		Commands: map[string]sshsrv.Handler{"runner-list": lists.handle},
 	})
 	r.lists = lists
+	node := key.NewNode().Public()
 	must(t, n.l.Dir.UpdateConfig(func(c *laptopdir.Config) error {
 		return c.AddSink(name, laptopdir.SinkEntry{
-			Address: r.addr, HostKey: authorizedLine(hostKey.PublicKey()), ClientNodeKey: key.NewNode().Public().String(),
+			Address: r.addr, HostKey: authorizedLine(hostKey.PublicKey()), ClientNodeKey: node.String(),
 		})
 	}))
+	writeSinkRecord(t, n.l, node)
 	return r
+}
+
+// writeSinkRecord saves on the laptop a record naming node as the sink,
+// signed now, as SetSink would but without pushing it.
+func writeSinkRecord(t *testing.T, l *Laptop, node key.NodePublic) {
+	t.Helper()
+	rec, err := trust.SignSinkRecord(ownerSigner(t, l), time.Now(), node)
+	must(t, err)
+	must(t, l.Dir.WriteSinkRecord(rec))
+}
+
+// captureAgentLog keeps the log line the in-process agent writes for each
+// refused signature out of the test output, and returns a func failing the
+// test unless one was written.
+func captureAgentLog(t *testing.T) (wantRefusalLogged func()) {
+	t.Helper()
+	var logged lockedLog
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	return func() {
+		t.Helper()
+		if !strings.Contains(logged.String(), "trusttest: signing refused") {
+			t.Errorf("the agent did not log the refusal: %q", logged.String())
+		}
+	}
 }
 
 // serve serves a member called name over sshsrv on loopback, with cfg's
@@ -692,7 +726,9 @@ func TestRotateKeepsOldKeyWhenRevocationRefused(t *testing.T) {
 	l, agent := newLaptop(t, 20*time.Hour)
 	old := activeKey(t, l)
 	agent.RefuseAfter(1) // the approval is signed; the revocation is refused
+	wantRefusalLogged := captureAgentLog(t)
 	_, err := l.RotateClientKey(ctx, true)
+	wantRefusalLogged()
 	var rerr *RotateRevokeError
 	if !errors.As(err, &rerr) {
 		t.Fatalf("RotateClientKey = %v, want a *RotateRevokeError", err)

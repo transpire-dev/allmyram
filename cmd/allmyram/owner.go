@@ -140,13 +140,27 @@ func runInvite(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	code := reportInvite(p, err, stdout, stderr)
 	if *sink && code == 0 {
 		code = reportSinkSet(inviting.SinkPush, inviting.SinkErr, stdout, stderr)
-		fmt.Fprintln(stderr, "waiting for the sink's service to take the runner list...")
-		if err := laptop.SyncNewSink(ctx); err != nil {
-			return fail(err)
+		// Only the runners' sink is sent the runner list, which this one is
+		// only if setting it worked.
+		if inviting.SinkErr == nil {
+			fmt.Fprintln(stderr, "waiting for the sink's service to take the runner list...")
+			code = max(code, reportSinkSync(laptop.SyncNewSink(ctx), stdout, stderr))
 		}
-		fmt.Fprintln(stdout, "sent the sink the runner list")
 	}
 	return code
+}
+
+// reportSinkSync says whether a newly joined sink took the runner list, and
+// returns invite's exit status for that step: 0 either way, since the sink
+// has joined and is the runners' sink, and `allmyram sync-sink`, which err
+// names, sends the list later.
+func reportSinkSync(err error, stdout, stderr io.Writer) int {
+	if err != nil {
+		fmt.Fprintf(stderr, "allmyram invite: warning: %v\n", err)
+		return 0
+	}
+	fmt.Fprintln(stdout, "sent the sink the runner list")
+	return 0
 }
 
 // reportSinkSet says how making a newly recorded sink the runners' sink
@@ -450,7 +464,7 @@ func runRotateClientKey(args []string, stdout, stderr io.Writer) int {
 }
 
 func runRemove(args []string, stdout, stderr io.Writer) int {
-	fs := newFlagSetWithArgs("remove", "NAME", "to stop trusting and using a runner or a sink: it is dropped from client.json. Nothing changes on a runner, which keeps admitting this laptop's key; to retire the machine, uninstall allmyram there too. The sink is sent the runners left. Removing the runners' sink first has the owner key sign a record saying there is no sink (one Touch ID prompt), which goes to every runner, so they stop keeping telemetry.", stderr)
+	fs := newFlagSetWithArgs("remove", "NAME", "to stop trusting and using a runner or a sink: it is dropped from client.json. Nothing changes on a runner, which keeps admitting this laptop's key; to retire the machine, uninstall allmyram there too. The sink is sent the runners left, which may ask for Touch ID to renew the day key. Removing the runners' sink first has the owner key sign a record saying there is no sink (one Touch ID prompt), which goes to every runner, so they stop keeping telemetry.", stderr)
 	configPath := configFlag(fs)
 	operands, code, ok := parseFlagsWithArgs(fs, args, 1)
 	if !ok {
@@ -490,7 +504,7 @@ func runRemove(args []string, stdout, stderr io.Writer) int {
 }
 
 func runSyncSink(args []string, stdout, stderr io.Writer) int {
-	fs := newFlagSet("sync-sink", "to send the sink the list of runners it collects telemetry from, when a join or remove could not reach it. Every runner join and removal sends it by itself.", stderr)
+	fs := newFlagSet("sync-sink", "to send the runners' sink (the one the laptop's sink record names) the list of runners it collects telemetry from, when a join or remove could not reach it. Every runner join and removal sends it by itself.", stderr)
 	configPath := configFlag(fs)
 	if code, ok := parseFlags(fs, args); !ok {
 		return code
@@ -501,9 +515,9 @@ func runSyncSink(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	laptop.Warn = stderr
-	cfg, err := laptop.Dir.ReadConfig()
-	if err == nil && len(cfg.Sinks) == 0 {
-		fmt.Fprintln(stdout, "no sink to send the runner list to")
+	name, err := laptop.CurrentSink()
+	if err == nil && name == "" {
+		fmt.Fprintln(stdout, "no sink to send the runner list to: the laptop's sink record names none in client.json")
 		return 0
 	}
 	if err == nil {

@@ -363,7 +363,7 @@ func TestRemoveCommand(t *testing.T) {
 // one warning saying how to send the sink its runner list later.
 func TestRemoveRunnerWarnsOfUnreachableSink(t *testing.T) {
 	configPath, _ := laptopWithDayKey(t, time.Hour)
-	addSink(t, configPath, "collector")
+	setSink(t, configPath, addSink(t, configPath, "collector"))
 	code, out, errs := runCmd(t, "remove", "--config", configPath, "smaug")
 	if code != 0 || out != "removed smaug\n" {
 		t.Errorf("remove smaug: code=%d stdout=%q stderr=%q, want 0", code, out, errs)
@@ -386,14 +386,7 @@ func TestRemoveSinkCommand(t *testing.T) {
 		t.Errorf("remove old: code=%d stdout=%q stderr=%q signs=%d", code, out, errs, agent.Signs()-before)
 	}
 
-	node := addSink(t, configPath, "collector")
-	laptop, err := owner.Open(configPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := laptop.SetSink(context.Background(), node); err != nil {
-		t.Fatal(err)
-	}
+	setSink(t, configPath, addSink(t, configPath, "collector"))
 	before = agent.Signs()
 	code, out, errs = runCmd(t, "remove", "--config", configPath, "collector")
 	if code != 0 || agent.Signs()-before != 1 {
@@ -413,13 +406,33 @@ func TestRemoveSinkCommand(t *testing.T) {
 	}
 }
 
+// setSink makes the sink with client key node the runners' sink, as a sink
+// join does (one prompt; the push reaches no runner).
+func setSink(t *testing.T, configPath string, node key.NodePublic) {
+	t.Helper()
+	laptop, err := owner.Open(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := laptop.SetSink(context.Background(), node); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestSyncSinkCommand(t *testing.T) {
 	configPath, _ := laptopWithDayKey(t, time.Hour)
+	const none = "no sink to send the runner list to: the laptop's sink record names none in client.json\n"
 	code, out, errs := runCmd(t, "sync-sink", "--config", configPath)
-	if code != 0 || out != "no sink to send the runner list to\n" || errs != "" {
+	if code != 0 || out != none || errs != "" {
 		t.Errorf("sync-sink without a sink: code=%d stdout=%q stderr=%q", code, out, errs)
 	}
-	addSink(t, configPath, "collector")
+	// A sink the record does not name is not the runners' sink.
+	node := addSink(t, configPath, "collector")
+	code, out, errs = runCmd(t, "sync-sink", "--config", configPath)
+	if code != 0 || out != none || errs != "" {
+		t.Errorf("sync-sink with a sink not in use: code=%d stdout=%q stderr=%q", code, out, errs)
+	}
+	setSink(t, configPath, node)
 	code, out, errs = runCmd(t, "sync-sink", "--config", configPath)
 	if code != 1 || out != "" || !strings.HasPrefix(errs, "allmyram sync-sink: ") || !strings.Contains(errs, `sink "collector"`) {
 		t.Errorf("sync-sink with the sink unreachable: code=%d stdout=%q stderr=%q, want 1 naming it", code, out, errs)
@@ -613,6 +626,22 @@ func TestInviteOutputNamesSink(t *testing.T) {
 	code, _, errs := runCmd(t, "invite", "--sink", "--tailnet-peer", "100.64.1.2")
 	if code != 2 || !strings.Contains(errs, "--tailnet-peer") {
 		t.Errorf("invite --sink --tailnet-peer: code=%d stderr=%q, want 2 naming the flag", code, errs)
+	}
+}
+
+// A newly joined sink that never takes the runner list is a warning naming
+// sync-sink, and invite still exits 0: the sink joined and is set.
+func TestReportSinkSync(t *testing.T) {
+	var out, errb strings.Builder
+	err := errors.New("could not send the sink the runner list: context canceled; once the sink's service runs, run `allmyram sync-sink`")
+	if code := reportSinkSync(err, &out, &errb); code != 0 || out.String() != "" ||
+		errb.String() != "allmyram invite: warning: "+err.Error()+"\n" {
+		t.Errorf("failed: code=%d stdout=%q stderr=%q, want 0 with the warning", code, out.String(), errb.String())
+	}
+	out.Reset()
+	errb.Reset()
+	if code := reportSinkSync(nil, &out, &errb); code != 0 || out.String() != "sent the sink the runner list\n" || errb.String() != "" {
+		t.Errorf("sent: code=%d stdout=%q stderr=%q", code, out.String(), errb.String())
 	}
 }
 
