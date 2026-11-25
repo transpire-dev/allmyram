@@ -57,7 +57,9 @@ func (g *testRig) waitStops(n int) {
 
 func TestFailedStartIsRecordedWhileItsStopIsRetried(t *testing.T) {
 	g := newTestRig(t)
-	g.r.stopWait = 100 * time.Millisecond
+	// Submit gives up waiting on the Stop at once: the outcome must be on
+	// the record however soon Submit answers.
+	g.r.stopWait = 0
 	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
 	g.backend.createErr = errors.New("boom")
 	g.backend.stopErr = errWardenDown

@@ -507,9 +507,14 @@ func (r *Runner) endUnstarted(ctl *runCtl, runID string, o outcome) {
 	r.releaseCtl(ctl, runID)
 }
 
-// stopAndWait hands the run to a monitor that stops it and records o, and
-// waits up to stopWait for that to happen.
+// stopAndWait records o, hands the run to a monitor that stops it, and waits
+// up to stopWait for that to happen. The outcome is recorded here rather than
+// left to the monitor so it is on the record when the caller answers, even if
+// the wait runs out first; the monitor's own write of it then changes nothing.
 func (r *Runner) stopAndWait(ctl *runCtl, runID, podIP string, o outcome) {
+	if err := r.recordEnd(runID, o); err != nil {
+		r.log.Error("record run end", "run_id", runID, "err", err)
+	}
 	r.launch(ctl, runID, podIP, 0, &o)
 	select {
 	case <-ctl.done:
