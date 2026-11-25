@@ -1418,3 +1418,76 @@ mounts other than the root), which fits the prompt reads.
   `index.lock`) can be corrupted by concurrent writers, with no error.
 - So if the runner should give pads the safety a normal machine gives, it
   has to coordinate writers itself; the sandboxes can't.
+
+## 26. What a pad costs: copy on first write without root, and eager clones
+
+**Learning goal:** whether a job's pad can be copy-on-first-write (Gavin:
+"a userspace file system that only makes the copy of the file via a
+reflink if something from gvisor actually tries to write to the file"),
+without root; and if not, what the eager design (a reflink clone of the
+whole pad per job) costs on real caches. A job that never writes its pad
+pays for the clone anyway (Gavin: "if the job does NOTHING with that
+directory that an insane amount of waste").
+
+What was ruled out before running, from gVisor's source: an overlay
+mounted inside the sandbox copies up with a 32 KiB read/write loop
+(`vfs.CopyRegularFileData`), and gVisor answers `FICLONE` with
+`EOPNOTSUPP`, so in-sandbox copy-up is a byte copy. Kernel overlayfs copies
+up by reflink (since Linux 4.10) but needs root to mount where containerd
+can see it.
+
+### A. A rootless kernel overlay, reached through /proc/PID/root
+
+**Method:** on smaug (Linux 6.12, ZFS 2.4.4), as the developer, mount
+kernel overlayfs in a new user and mount namespace (`unshare -Urm`,
+`-o userxattr`) with lower, upper and work directories on
+`minipool/allmyram-dev`, and keep a process alive inside it. Then start a
+runc pod and a runsc pod with a bind mount whose host path is
+`/proc/<that process>/root/<merged dir>`, the way root could reach a
+mount in another namespace.
+
+No predictions were written down before this part ran; the risks named
+beforehand were whether containerd and runsc accept a `/proc/<pid>/root`
+mount source, and whether a rootless overlay works on ZFS.
+
+**Results (2026-11-25):**
+
+- The rootless overlay mounts on ZFS and behaves as overlayfs should: reads
+  come from the lower layer, a new file lands in the upper layer, and a
+  deleted lower file becomes a whiteout (a 0,0 character device) in the
+  upper layer, all owned by the developer outside the namespace.
+- runc refuses the mount: `error mounting
+  "/proc/4059208/root/var/lib/allmyram-dev/ovl26/merged" to rootfs at
+  "/pad" ... flags: 0x5000: invalid argument`. The kernel won't bind-mount
+  a mount that belongs to another mount namespace.
+- runsc fails the same step in its gofer: the container start reads an
+  empty mounts file (`reading mounts file: error unmarshaling mounts:
+  unexpected end of JSON input`). Its task then wouldn't delete until
+  `ctr task delete -f`.
+
+**What we learned:** a mount made in a user namespace can't be handed to
+containerd: the bind mount fails with `EINVAL` across mount namespaces,
+and moving a mount into the host's namespace (`open_tree`, `move_mount`)
+needs `CAP_SYS_ADMIN` there, which is root. Copy on first write without
+root is out by this route.
+
+### B. Eager reflink clones of real caches
+
+**Method:** `spike/pad_clone_cost.py` on `minipool/allmyram-dev`: a real
+cargo `target/` (a debug build of a project depending on tokio, serde,
+reqwest, clap, regex and sqlx), Go's build cache and pip's cache from the
+developer's home directory. Each is copied once into the dataset as a
+"published version"; then, three times, it is cloned with `cp -a
+--reflink=always`, walked (stat of every entry, as measuring a pad's size
+would), flushed with `sync -f`, and deleted.
+
+**Predictions:**
+
+| Question | Prediction |
+|---|---|
+| cargo `target/` size | 1–3 GB, 5,000–20,000 entries |
+| Clone time | grows with files and blocks: ~1–3 s for the cargo `target/`, under 1 s for pip's cache |
+| Clone shares blocks | yes: `bcloneused` rises by about the tree's size, and free space barely moves |
+| Walk | 0.1–0.3 s |
+| `sync -f` after a clone | under 1 s |
+| Delete | about the clone's time |
