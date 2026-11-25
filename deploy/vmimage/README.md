@@ -91,3 +91,4 @@ at 771–789 MB; that is the bar a change to the image must not raise.
 | Experiment 24's image (`check.sh`'s red run) | 777 |
 | Binaries copied from the share with `install` | 814, 819, 805, 822, 822 |
 | Copied with `dd` `nocache` (kept) | 788, 776, 793 |
+| Trim: `systemd-networkd-wait-online.service` masked (kept; userspace boot 2.4 s against 4.4 s) | 785, 775, 765, 784 |
