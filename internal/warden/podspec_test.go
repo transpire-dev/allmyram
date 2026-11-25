@@ -461,19 +461,12 @@ func TestPodSpecRefusesUnsafePads(t *testing.T) {
 	})
 }
 
-// The runner keeps owning the pad directories it staged and can rewrite
-// anything inside them, and the pads' path components above them, while a pod
-// is being built. Each pad mount source must therefore be an entry directly in
-// the warden-owned workspace root, as the workspace is, so that no component
-// of it can be swapped for a symlink by the runner. The mount sources are the
-// same whether or not the runner has tampered with a staged pads directory.
+// Each pad mount source is an entry directly in the warden-owned workspace
+// root, as the workspace is, so no component of it is a directory the runner
+// owns and could swap for a symlink.
 func TestPodSpecPadMountsAreDirectlyInWorkspaceRoot(t *testing.T) {
 	root, _ := workspaceDirs(t)
 	padDirs(t, root, "go", "apt")
-	staged := filepath.Join(t.TempDir(), testRun+".pads")
-	if err := os.Symlink("/", staged); err != nil { // the runner's rewrite
-		t.Fatal(err)
-	}
 	spec, err := BuildPodSpec(testRun, padJob(), "cg", root, "/logs", "", testUID, testGID)
 	if err != nil {
 		t.Fatal(err)

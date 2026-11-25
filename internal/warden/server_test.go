@@ -1058,8 +1058,8 @@ func TestCreateRefusesJobWithPadsNotStaged(t *testing.T) {
 	client := startFakeServer(t, cfg, newFakeCRI(false), nil)
 	run := stageRun(t, cfg)
 	_, err := client.Create(context.Background(), CreateRequest{RunID: run, Job: padsJob()})
-	if err == nil || !strings.Contains(err.Error(), `move pad "go" into place`) {
-		t.Errorf("Create without staged pads: err = %v, want a move-pad error", err)
+	if err == nil || !strings.Contains(err.Error(), "staged pads directory") {
+		t.Errorf("Create without staged pads: err = %v, want a staged pads directory error", err)
 	}
 	if _, err := os.Stat(filepath.Join(cfg.StagingRoot, run)); err != nil {
 		t.Errorf("workspace not back in staging: %v", err)
@@ -1139,5 +1139,88 @@ func TestStopLeavesOtherEntriesInRoot(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(cfg.WorkspaceRoot, k)); err != nil {
 			t.Errorf("%s was moved: %v", k, err)
 		}
+	}
+}
+
+// symlinkStagedPads makes run's staged pads directory a symlink, as a
+// compromised runner could, to a directory outside staging, and returns it.
+func symlinkStagedPads(t *testing.T, cfg ServerConfig, run string) string {
+	t.Helper()
+	target := filepath.Join(t.TempDir(), "victim")
+	if err := os.Mkdir(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(cfg.StagingRoot, run+job.PadsStagingSuffix)); err != nil {
+		t.Fatal(err)
+	}
+	return target
+}
+
+// A staged pads directory that is a symlink is refused, so the warden never
+// moves a directory the runner chose by pointing it elsewhere.
+func TestCreateRefusesSymlinkedStagedPads(t *testing.T) {
+	cfg, _ := testConfig(t)
+	fake := newFakeCRI(false)
+	client := startFakeServer(t, cfg, fake, nil)
+	run := stageRun(t, cfg)
+	target := symlinkStagedPads(t, cfg, run)
+	victim := filepath.Join(target, "go")
+	if err := os.MkdirAll(victim, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(victim, "precious"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fake.onRunPod = func() {
+		if _, err := os.Stat(filepath.Join(victim, "precious")); err != nil {
+			t.Errorf("target directory moved when the pod starts: %v", err)
+		}
+	}
+	// The fake Create fails at the cgroup, after the pads have moved, so the
+	// error shows whether it stopped at the pads directory instead.
+	_, err := client.Create(context.Background(), CreateRequest{RunID: run, Job: padsJob()})
+	if err == nil || !strings.Contains(err.Error(), "staged pads directory") {
+		t.Errorf("Create: err = %v, want a refusal of the staged pads directory", err)
+	}
+	if n := fake.runPods.Load(); n != 0 {
+		t.Errorf("RunPod called %d times with a symlinked pads directory", n)
+	}
+	if _, err := os.Stat(filepath.Join(victim, "precious")); err != nil {
+		t.Errorf("target directory not untouched: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(cfg.WorkspaceRoot, run+job.PadEntrySeparator+"go")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("pad entry in the workspace root (lstat err %v)", err)
+	}
+	if _, err := os.Stat(filepath.Join(cfg.StagingRoot, run)); err != nil {
+		t.Errorf("workspace not back in staging: %v", err)
+	}
+}
+
+// Stop does not move a pad back through a staged pads directory that is a
+// symlink: the pad stays in the workspace root and the target is untouched.
+func TestStopRefusesSymlinkedStagedPads(t *testing.T) {
+	cfg, _ := testConfig(t)
+	client := startFakeServer(t, cfg, newFakeCRI(false), nil)
+	run := job.NewRunID()
+	target := symlinkStagedPads(t, cfg, run)
+	if err := os.WriteFile(filepath.Join(target, "precious"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	pad := filepath.Join(cfg.WorkspaceRoot, run+job.PadEntrySeparator+"go")
+	if err := os.Mkdir(pad, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Stop(context.Background(), run); err == nil {
+		t.Error("Stop succeeded with a symlinked pads directory")
+	}
+	if fi, err := os.Lstat(pad); err != nil || !fi.IsDir() {
+		t.Errorf("pad not left in the workspace root: %v", err)
+	}
+	entries, err := os.ReadDir(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "precious" {
+		t.Errorf("target directory changed: %v", entries)
 	}
 }
