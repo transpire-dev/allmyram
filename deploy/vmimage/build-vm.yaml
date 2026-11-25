@@ -1,4 +1,4 @@
-# Lima template for the throwaway VM that spike/gardenlinux/build.sh runs
+# Lima template for the throwaway VM that deploy/vmimage/build.sh runs
 # Garden Linux's builder in: Debian 13 (the cloud image Lima 2.3.0's
 # _images/debian-13 pins, which build.sh downloads into its own directory,
 # never Lima's cache) with rootful podman (its netavark network backend

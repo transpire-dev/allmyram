@@ -3,7 +3,7 @@
 
 Spike code for experiments 23 and 24. Works on the Lima instance from
 spike/lima_vmimage_min.yaml, or --template (experiment 24:
-spike/gardenlinux/lima.yaml) (default x23, LIMA_HOME from the environment,
+spike/gardenlinux/lima.yaml, now deploy/vmimage/check-vm.yaml) (default x23, LIMA_HOME from the environment,
 never ~/.lima), whose /var is on its root disk. An unclean stop is answered
 by deleting the instance and creating it again from the cached raw image.
 Subcommands, each printing JSON lines:

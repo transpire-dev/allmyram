@@ -51,3 +51,28 @@ docs-serve *ARGS:
 # Run PKG's integration tests on this Mac against a real Lima VM. Use for limavm changes.
 test-mac PKG:
     go test -tags integration -v {{PKG}}
+
+# ARGS go to deploy/vmimage/build.sh (see its --help). Its build VM lives in a scratch Lima home under the temp dir,
+# removed afterwards.
+[group('vm image')]
+[doc("Build the Mac runner's VM image into dist/vmimage/. Use after changing deploy/vmimage or the deploy/linux files it stages, with IMAGE_REVISION in build.sh bumped.")]
+vm-image *ARGS:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    lima_home=$(mktemp -d "${TMPDIR:-/tmp}/vmi.XXXXXX")
+    trap 'rm -rf "$lima_home"' EXIT
+    deploy/vmimage/build.sh --lima-home "$lima_home" {{ARGS}}
+
+[group('vm image')]
+[doc("Boot the VM image in a scratch Lima VM and check it (deploy/vmimage/check.sh). Use after `just vm-image`; IMAGE defaults to the one .raw in dist/vmimage/.")]
+vm-image-check IMAGE="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    image={{quote(IMAGE)}}
+    if [[ -z $image ]]; then
+      shopt -s nullglob
+      raws=(dist/vmimage/allmyram-vm-*.raw)
+      [[ ${#raws[@]} -eq 1 ]] || { echo "vm-image-check: want one dist/vmimage/allmyram-vm-*.raw, found ${#raws[@]}; give IMAGE" >&2; exit 1; }
+      image=${raws[0]}
+    fi
+    deploy/vmimage/check.sh --image "$image"

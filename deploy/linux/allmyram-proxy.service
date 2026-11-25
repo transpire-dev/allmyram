@@ -9,7 +9,11 @@ Description=allmyram egress proxy: the jobs' only way out of the VM
 # The bridge holds 10.78.0.1, so the proxy cannot listen before it exists.
 # Restarting allmyram-egress restarts the proxy too (Requires=).
 Requires=allmyram-egress.service
-After=allmyram-egress.service
+# InaccessiblePaths=/run/containerd fails the start when containerd has not
+# made that directory yet (#22: a failed first start at every boot, then
+# Restart= 5 s later). containerd is Type=notify, so once it has started the
+# directory exists.
+After=allmyram-egress.service containerd.service
 
 [Service]
 User=allmyram-proxy

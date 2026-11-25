@@ -1,20 +1,11 @@
-# Lima VM for experiment 24: the runner's VM booted from the image
-# spike/gardenlinux/build.sh makes (Garden Linux 2150.15.0's lima platform
-# plus the allmyram feature, /usr read-only). The share, the warden socket's
-# forward and the ports rule are internal/limavm/template.yaml's. Spike setup,
-# in a scratch LIMA_HOME, never ~/.lima or the runner's:
-#
-#   export LIMA_HOME=/private/tmp/claude-501/v24
-#   limactl create --tty=false --name x24 \
-#     --set '.images[0].location="/private/tmp/claude-501/v24out/allmyram-vm.raw"' \
-#     --set '.mounts[0].location="/private/tmp/claude-501/v24share"' \
-#     --set '.portForwards[0].hostSocket="/private/tmp/claude-501/v24/warden.sock"' \
-#     spike/gardenlinux/lima.yaml
-#
-# spike/lima_vm_reset.py --template spike/gardenlinux/lima.yaml does this and
-# more.
+# Lima template check.sh boots the VM image with: the runner's VM
+# (internal/limavm/template.yaml's share, warden socket forward and ports
+# rule) on a local raw image instead of a provisioned Debian. check.sh sets
+# the image, the share and the socket with --set at create, in its own
+# scratch LIMA_HOME.
 minimumLimaVersion: 2.0.0
-# The local image only: no base template, no fallback download.
+# The local image only: no base template, no fallback download, nothing in
+# Lima's download cache.
 images:
 - location: /nonexistent-set-on-create/allmyram-vm.raw
   arch: aarch64

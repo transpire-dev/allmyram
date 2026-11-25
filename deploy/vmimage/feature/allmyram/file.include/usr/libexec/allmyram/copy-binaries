@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Copy the runner's allmyram, allmyram-warden and warden.json from the share
+# onto the VM's disk and check each copy against the share's SHA256SUMS. Run
+# by allmyram-binaries.service at every boot, before the warden and the proxy.
+#
+# The copies are checked, not the share's files, so what was checked is what
+# runs. On any missing file, missing sum or mismatch nothing is left in
+# /var/lib/allmyram/bin or at /etc/allmyram/warden.json, and the script fails.
+set -euo pipefail
+
+src=/var/lib/allmyram/share/bin
+dst=/var/lib/allmyram/bin
+config=/etc/allmyram/warden.json
+
+fail() {
+  echo "copy-binaries: $*" >&2
+  rm -rf "$dst" "$config"
+  exit 1
+}
+trap 'fail "exit $? at line $LINENO"' ERR
+
+rm -rf "$dst" "$config"
+install -d -o root -g root -m 0755 "$dst"
+[[ -f $src/SHA256SUMS ]] || fail "$src/SHA256SUMS is missing"
+for f in allmyram allmyram-warden warden.json; do
+  [[ -f $src/$f ]] || fail "$src/$f is missing"
+  mode=0755
+  [[ $f != *.json ]] || mode=0644
+  install -o root -g root -m "$mode" "$src/$f" "$dst/$f"
+  want=$(awk -v f="$f" '$2 == f || $2 == "*" f { print $1 }' "$src/SHA256SUMS")
+  [[ $want =~ ^[0-9a-f]{64}$ ]] || fail "$src/SHA256SUMS has no single sum for $f"
+  got=$(sha256sum "$dst/$f" | cut -d' ' -f1)
+  [[ $got == "$want" ]] || fail "$f: sha256 $got, SHA256SUMS says $want"
+done
+mv "$dst/warden.json" "$config"
+echo "copy-binaries: allmyram, allmyram-warden and warden.json copied and checked"
