@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -589,27 +590,37 @@ func TestClearDeletesSpill(t *testing.T) {
 	}
 }
 
-// One sender drains while many producers add, as the shipper uses it.
+// One sender drains while many producers add, as the shipper uses it. Each
+// producer's records must come out in the order it added them.
 func TestConcurrentAddsWhileDraining(t *testing.T) {
 	b := open(t, BufferOptions{RAMBytes: 1 << 10, SpillCap: 1 << 20})
-	const producers, each = 8, 500
+	const producers, each, size = 8, 500, 8
 	var wg sync.WaitGroup
 	for p := 0; p < producers; p++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for i := 0; i < each; i++ {
-				b.Add(Logs, rec(i))
+				b.Add(Logs, []byte(fmt.Sprintf("%02d%06d", p, i)))
 			}
 		}()
 	}
 	done := make(chan struct{})
 	go func() { wg.Wait(); close(done) }()
-	var got int
+	next := make([]int, producers) // the index each producer's next record must have
 	for finished := false; ; {
 		batch, ok := b.Next(64)
 		if ok {
-			got += len(batch.Body) / len(rec(0))
+			for body := batch.Body; len(body) > 0; body = body[size:] {
+				var p, i int
+				if _, err := fmt.Sscanf(string(body[:size]), "%02d%06d", &p, &i); err != nil {
+					t.Fatalf("record %q: %v", body[:size], err)
+				}
+				if i != next[p] {
+					t.Fatalf("producer %d: got record %d, want %d", p, i, next[p])
+				}
+				next[p]++
+			}
 			b.Confirm(batch)
 			continue
 		}
@@ -622,7 +633,19 @@ func TestConcurrentAddsWhileDraining(t *testing.T) {
 		case <-b.Ready():
 		}
 	}
-	if got != producers*each {
-		t.Fatalf("drained %d records, added %d", got, producers*each)
+	for p, n := range next {
+		if n != each {
+			t.Fatalf("producer %d: drained %d records, added %d", p, n, each)
+		}
+	}
+}
+
+func TestOpenRejectsRAMPastHalfTheCap(t *testing.T) {
+	_, err := OpenBuffer(BufferOptions{Dir: t.TempDir(), RAMBytes: 5 << 10, SpillCap: 8 << 10})
+	if err == nil || !strings.Contains(err.Error(), "more than half") {
+		t.Fatalf("OpenBuffer with RAMBytes past SpillCap/2: %v", err)
+	}
+	if _, err := OpenBuffer(BufferOptions{Dir: t.TempDir(), RAMBytes: 4 << 10, SpillCap: 8 << 10}); err != nil {
+		t.Fatalf("OpenBuffer with RAMBytes at SpillCap/2: %v", err)
 	}
 }

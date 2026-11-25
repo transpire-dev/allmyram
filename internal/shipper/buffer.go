@@ -5,6 +5,7 @@ import (
 	"bufio"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -43,10 +44,17 @@ type BufferOptions struct {
 
 // Stats describes what the buffer holds.
 type Stats struct {
-	RAMBytes   int64
+	RAMBytes int64
+	// SpillBytes is the disk the spill files use, including confirmed bytes
+	// of a file not yet deleted.
 	SpillBytes int64
-	OldestAge  time.Duration // how long the oldest unconfirmed record has waited
-	Dropped    int64         // records dropped at the cap since the last TakeDropped
+	// OldestAge is how long the oldest unconfirmed record has waited. With
+	// records on disk it is approximate: it counts from the first record
+	// written to the draining file, so it is overstated once part of that
+	// file is confirmed, and for a file left by a previous process it comes
+	// from the file's mtime, so it can be understated.
+	OldestAge time.Duration
+	Dropped   int64 // records dropped at the cap since the last TakeDropped
 }
 
 // Batch is the oldest run of same-kind records, concatenated.
@@ -114,7 +122,8 @@ type sentBatch struct {
 }
 
 // OpenBuffer creates o.Dir and loads any spill files a previous process
-// left there, oldest first, as records to send.
+// left there, oldest first, as records to send. RAMBytes may not pass
+// SpillCap/2, so the first spill fits in its file's share of the cap.
 func OpenBuffer(o BufferOptions) (*Buffer, error) {
 	if o.RAMBytes == 0 {
 		o.RAMBytes = 1 << 20
@@ -127,6 +136,9 @@ func OpenBuffer(o BufferOptions) (*Buffer, error) {
 	}
 	if o.Now == nil {
 		o.Now = time.Now
+	}
+	if o.RAMBytes > o.SpillCap/2 {
+		return nil, fmt.Errorf("shipper: RAM buffer of %d bytes is more than half the %d byte spill cap", o.RAMBytes, o.SpillCap)
 	}
 	if err := os.MkdirAll(o.Dir, 0o700); err != nil {
 		return nil, err
@@ -230,7 +242,8 @@ func uvarintLen(n uint64) int {
 }
 
 // Add appends a record. It never blocks on the sink; past the spill cap the
-// oldest records are dropped and counted.
+// oldest records are dropped and counted. The buffer keeps rec itself, so
+// the caller must not modify it afterwards.
 func (b *Buffer) Add(k Kind, rec []byte) {
 	b.mu.Lock()
 	now := b.now()
@@ -449,9 +462,7 @@ func (b *Buffer) Confirm(batch Batch) {
 	b.settle()
 }
 
-// Stats reports what the buffer holds. In spill mode OldestAge is measured
-// from the first record written to the draining file, so it can overstate
-// the age once part of that file is confirmed.
+// Stats reports what the buffer holds.
 func (b *Buffer) Stats() Stats {
 	b.mu.Lock()
 	defer b.mu.Unlock()
