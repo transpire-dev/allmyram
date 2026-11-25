@@ -66,6 +66,10 @@ func BuildPodSpec(runID string, j job.Job, cgroupParent, workspaceRoot, logDir, 
 	if err != nil {
 		return PodSpec{}, err
 	}
+	hostPads, err := checkPads(workspaceRoot, runID, j.Pads)
+	if err != nil {
+		return PodSpec{}, err
+	}
 
 	podNamespaces := &runtimeapi.NamespaceOption{
 		Network: runtimeapi.NamespaceMode_POD,
@@ -125,13 +129,17 @@ func BuildPodSpec(runID string, j job.Job, cgroupParent, workspaceRoot, logDir, 
 	mainSecurity.RunAsGroup = &runtimeapi.Int64Value{Value: runAsGID}
 	mainSecurity.NoNewPrivs = true
 	mainSecurity.Capabilities = &runtimeapi.Capability{DropCapabilities: []string{"ALL"}}
+	mounts := []*runtimeapi.Mount{{ContainerPath: workspaceMount, HostPath: hostWorkspace}}
+	for i, p := range j.Pads {
+		mounts = append(mounts, &runtimeapi.Mount{ContainerPath: p.Path, HostPath: hostPads[i], Readonly: p.ReadOnly})
+	}
 	spec.Main = &runtimeapi.ContainerConfig{
 		Metadata:   &runtimeapi.ContainerMetadata{Name: mainName},
 		Image:      &runtimeapi.ImageSpec{Image: j.Image},
 		Command:    j.Command,
 		WorkingDir: path.Join(workspaceMount, j.WorkingDir),
 		Envs:       envList(mainEnv),
-		Mounts:     []*runtimeapi.Mount{{ContainerPath: workspaceMount, HostPath: hostWorkspace}},
+		Mounts:     mounts,
 		LogPath:    mainName + ".log",
 		Labels:     map[string]string{LabelRunID: runID},
 		Linux:      &runtimeapi.LinuxContainerConfig{SecurityContext: mainSecurity},
@@ -161,6 +169,45 @@ func checkWorkspace(workspaceRoot, runID string) (string, error) {
 		return "", fmt.Errorf("podspec: workspace %q is not a real directory (mode %v)", workspace, fi.Mode().Type())
 	}
 	return workspace, nil
+}
+
+// checkPads returns the host path of each pad, in pad order, from
+// <workspaceRoot>/<runID>.pads/<name>, after checking that the pads directory
+// and every pad in it is a real directory, not a symlink. A job without pads
+// needs no pads directory and gets none checked.
+func checkPads(workspaceRoot, runID string, pads []job.Pad) ([]string, error) {
+	if len(pads) == 0 {
+		return nil, nil
+	}
+	root, err := filepath.EvalSymlinks(workspaceRoot)
+	if err != nil {
+		return nil, fmt.Errorf("podspec: workspace root: %w", err)
+	}
+	dir := filepath.Join(root, runID+".pads")
+	if err := checkRealDir(dir); err != nil {
+		return nil, fmt.Errorf("podspec: pads: %w", err)
+	}
+	hosts := make([]string, 0, len(pads))
+	for _, p := range pads {
+		host := filepath.Join(dir, p.Name)
+		if err := checkRealDir(host); err != nil {
+			return nil, fmt.Errorf("podspec: pad %q: %w", p.Name, err)
+		}
+		hosts = append(hosts, host)
+	}
+	return hosts, nil
+}
+
+// checkRealDir fails unless path is a directory itself, not a symlink to one.
+func checkRealDir(path string) error {
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !fi.IsDir() {
+		return fmt.Errorf("%q is not a real directory (mode %v)", path, fi.Mode().Type())
+	}
+	return nil
 }
 
 // envList turns a map into CRI env entries in a stable order.

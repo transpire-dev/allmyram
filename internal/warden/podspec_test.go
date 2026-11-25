@@ -373,3 +373,102 @@ func TestPodSpecRefusesGPUWithoutDevice(t *testing.T) {
 		t.Errorf("err = %v, want a refusal saying the job asks for a GPU", err)
 	}
 }
+
+// padsDirs makes <root>/<testRun>.pads holding a directory per pad name.
+func padsDirs(t *testing.T, root string, names ...string) string {
+	t.Helper()
+	pads := filepath.Join(root, testRun+".pads")
+	if err := os.Mkdir(pads, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range names {
+		if err := os.Mkdir(filepath.Join(pads, n), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return pads
+}
+
+func padJob() job.Job {
+	j := testJob()
+	j.Pads = []job.Pad{
+		{Name: "go", Scope: job.PadRepo, Path: "/root/go"},
+		{Name: "apt", Scope: job.PadGlobal, Path: "/var/cache/apt", ReadOnly: true},
+	}
+	return j
+}
+
+func TestPodSpecMountsPads(t *testing.T) {
+	root, ws := workspaceDirs(t)
+	pads := padsDirs(t, root, "go", "apt")
+	spec, err := BuildPodSpec(testRun, padJob(), "cg", root, "/logs", "", testUID, testGID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type mount struct {
+		container, host string
+		readonly        bool
+	}
+	var got []mount
+	for _, m := range spec.Main.Mounts {
+		got = append(got, mount{m.ContainerPath, m.HostPath, m.Readonly})
+	}
+	want := []mount{
+		{workspaceMount, ws, false},
+		{"/root/go", filepath.Join(pads, "go"), false},
+		{"/var/cache/apt", filepath.Join(pads, "apt"), true},
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("mounts = %+v, want %+v", got, want)
+	}
+	for _, s := range spec.Services {
+		if len(s.Mounts) != 0 {
+			t.Errorf("service %s has mounts %v", s.Metadata.Name, s.Mounts)
+		}
+	}
+}
+
+func TestPodSpecRefusesUnsafePads(t *testing.T) {
+	build := func(root string) error {
+		_, err := BuildPodSpec(testRun, padJob(), "cg", root, "/logs", "", testUID, testGID)
+		return err
+	}
+	wantErr := func(t *testing.T, err error, substr string) {
+		t.Helper()
+		if err == nil || !strings.Contains(err.Error(), substr) {
+			t.Errorf("err = %v, want it to contain %q", err, substr)
+		}
+	}
+	t.Run("missing pads directory", func(t *testing.T) {
+		root, _ := workspaceDirs(t)
+		wantErr(t, build(root), "podspec: pads:")
+	})
+	t.Run("symlink at the pads directory", func(t *testing.T) {
+		root, _ := workspaceDirs(t)
+		if err := os.Symlink(t.TempDir(), filepath.Join(root, testRun+".pads")); err != nil {
+			t.Fatal(err)
+		}
+		wantErr(t, build(root), "is not a real directory")
+	})
+	t.Run("missing pad", func(t *testing.T) {
+		root, _ := workspaceDirs(t)
+		padsDirs(t, root, "go")
+		wantErr(t, build(root), "podspec: pad \"apt\":")
+	})
+	t.Run("symlink at a pad", func(t *testing.T) {
+		root, _ := workspaceDirs(t)
+		pads := padsDirs(t, root, "go")
+		if err := os.Symlink("/", filepath.Join(pads, "apt")); err != nil {
+			t.Fatal(err)
+		}
+		wantErr(t, build(root), "is not a real directory")
+	})
+	t.Run("file at a pad", func(t *testing.T) {
+		root, _ := workspaceDirs(t)
+		pads := padsDirs(t, root, "go")
+		if err := os.WriteFile(filepath.Join(pads, "apt"), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		wantErr(t, build(root), "is not a real directory")
+	})
+}

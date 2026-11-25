@@ -555,6 +555,14 @@ func (s *server) doCreate(ctx context.Context, r CreateRequest) (ip string, err 
 		return "", fmt.Errorf("warden: move workspace into place: %w", err)
 	}
 	undo = append(undo, func(context.Context) error { return renameNoReplace(workspace, staging) })
+	if len(r.Job.Pads) > 0 {
+		stagedPads := staging + ".pads"
+		pads := workspace + ".pads"
+		if err := renameNoReplace(stagedPads, pads); err != nil {
+			return "", fmt.Errorf("warden: move pads into place: %w", err)
+		}
+		undo = append(undo, func(context.Context) error { return renameNoReplace(pads, stagedPads) })
+	}
 
 	cgPath := filepath.Join(s.cfg.CgroupRoot, r.RunID)
 	parent, err := cgroupParent(cgPath)
@@ -724,12 +732,23 @@ func (s *server) doStop(ctx context.Context, runID string) error {
 			return err
 		}
 	}
+	// The workspace and the pads directory go back independently: one
+	// already being back must not strand the other.
 	workspace := filepath.Join(s.cfg.WorkspaceRoot, runID)
-	if _, err := os.Lstat(workspace); errors.Is(err, fs.ErrNotExist) {
+	staging := filepath.Join(s.cfg.StagingRoot, runID)
+	return errors.Join(
+		moveBackIfPresent(workspace, staging, "workspace"),
+		moveBackIfPresent(workspace+".pads", staging+".pads", "pads"),
+	)
+}
+
+// moveBackIfPresent moves from back to staging unless it is already gone.
+func moveBackIfPresent(from, to, what string) error {
+	if _, err := os.Lstat(from); errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
-	if err := renameNoReplace(workspace, filepath.Join(s.cfg.StagingRoot, runID)); err != nil {
-		return fmt.Errorf("warden: move workspace back: %w", err)
+	if err := renameNoReplace(from, to); err != nil {
+		return fmt.Errorf("warden: move %s back: %w", what, err)
 	}
 	return nil
 }
