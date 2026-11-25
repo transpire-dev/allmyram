@@ -374,19 +374,18 @@ func TestPodSpecRefusesGPUWithoutDevice(t *testing.T) {
 	}
 }
 
-// padsDirs makes <root>/<testRun>.pads holding a directory per pad name.
-func padsDirs(t *testing.T, root string, names ...string) string {
+// padDirs makes <root>/<testRun>.pad-<name> for each name and returns their paths.
+func padDirs(t *testing.T, root string, names ...string) []string {
 	t.Helper()
-	pads := filepath.Join(root, testRun+".pads")
-	if err := os.Mkdir(pads, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	var out []string
 	for _, n := range names {
-		if err := os.Mkdir(filepath.Join(pads, n), 0o755); err != nil {
+		d := filepath.Join(root, testRun+".pad-"+n)
+		if err := os.Mkdir(d, 0o755); err != nil {
 			t.Fatal(err)
 		}
+		out = append(out, d)
 	}
-	return pads
+	return out
 }
 
 func padJob() job.Job {
@@ -400,7 +399,7 @@ func padJob() job.Job {
 
 func TestPodSpecMountsPads(t *testing.T) {
 	root, ws := workspaceDirs(t)
-	pads := padsDirs(t, root, "go", "apt")
+	pads := padDirs(t, root, "go", "apt")
 	spec, err := BuildPodSpec(testRun, padJob(), "cg", root, "/logs", "", testUID, testGID)
 	if err != nil {
 		t.Fatal(err)
@@ -415,8 +414,8 @@ func TestPodSpecMountsPads(t *testing.T) {
 	}
 	want := []mount{
 		{workspaceMount, ws, false},
-		{"/root/go", filepath.Join(pads, "go"), false},
-		{"/var/cache/apt", filepath.Join(pads, "apt"), true},
+		{"/root/go", pads[0], false},
+		{"/var/cache/apt", pads[1], true},
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("mounts = %+v, want %+v", got, want)
@@ -439,36 +438,52 @@ func TestPodSpecRefusesUnsafePads(t *testing.T) {
 			t.Errorf("err = %v, want it to contain %q", err, substr)
 		}
 	}
-	t.Run("missing pads directory", func(t *testing.T) {
-		root, _ := workspaceDirs(t)
-		wantErr(t, build(root), "podspec: pads:")
-	})
-	t.Run("symlink at the pads directory", func(t *testing.T) {
-		root, _ := workspaceDirs(t)
-		if err := os.Symlink(t.TempDir(), filepath.Join(root, testRun+".pads")); err != nil {
-			t.Fatal(err)
-		}
-		wantErr(t, build(root), "is not a real directory")
-	})
 	t.Run("missing pad", func(t *testing.T) {
 		root, _ := workspaceDirs(t)
-		padsDirs(t, root, "go")
-		wantErr(t, build(root), "podspec: pad \"apt\":")
+		padDirs(t, root, "go")
+		wantErr(t, build(root), "podspec: pad:")
 	})
 	t.Run("symlink at a pad", func(t *testing.T) {
 		root, _ := workspaceDirs(t)
-		pads := padsDirs(t, root, "go")
-		if err := os.Symlink("/", filepath.Join(pads, "apt")); err != nil {
+		padDirs(t, root, "go")
+		if err := os.Symlink("/", filepath.Join(root, testRun+".pad-apt")); err != nil {
 			t.Fatal(err)
 		}
 		wantErr(t, build(root), "is not a real directory")
 	})
 	t.Run("file at a pad", func(t *testing.T) {
 		root, _ := workspaceDirs(t)
-		pads := padsDirs(t, root, "go")
-		if err := os.WriteFile(filepath.Join(pads, "apt"), nil, 0o644); err != nil {
+		padDirs(t, root, "go")
+		if err := os.WriteFile(filepath.Join(root, testRun+".pad-apt"), nil, 0o644); err != nil {
 			t.Fatal(err)
 		}
 		wantErr(t, build(root), "is not a real directory")
 	})
+}
+
+// The runner keeps owning the pad directories it staged and can rewrite
+// anything inside them, and the pads' path components above them, while a pod
+// is being built. Each pad mount source must therefore be an entry directly in
+// the warden-owned workspace root, as the workspace is, so that no component
+// of it can be swapped for a symlink by the runner. The mount sources are the
+// same whether or not the runner has tampered with a staged pads directory.
+func TestPodSpecPadMountsAreDirectlyInWorkspaceRoot(t *testing.T) {
+	root, _ := workspaceDirs(t)
+	padDirs(t, root, "go", "apt")
+	staged := filepath.Join(t.TempDir(), testRun+".pads")
+	if err := os.Symlink("/", staged); err != nil { // the runner's rewrite
+		t.Fatal(err)
+	}
+	spec, err := BuildPodSpec(testRun, padJob(), "cg", root, "/logs", "", testUID, testGID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(spec.Main.Mounts) != 3 {
+		t.Fatalf("mounts = %v, want the workspace and two pads", spec.Main.Mounts)
+	}
+	for _, m := range spec.Main.Mounts {
+		if filepath.Dir(m.HostPath) != root {
+			t.Errorf("mount %s comes from %q, not directly from the workspace root %q", m.ContainerPath, m.HostPath, root)
+		}
+	}
 }

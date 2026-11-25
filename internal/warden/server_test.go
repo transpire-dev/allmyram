@@ -468,7 +468,7 @@ type fakeCRI struct {
 	// runtimeTypes is what RuntimeType reports per handler; absent ones
 	// are unknown to the fake containerd.
 	runtimeTypes map[string]string
-	onRunPod     func() // called by RunPod before it fails
+	onRunPod     func() // called by RunPod first
 }
 
 func newFakeCRI(block bool) *fakeCRI {
@@ -1023,29 +1023,30 @@ func stagePads(t *testing.T, cfg ServerConfig, run string) string {
 	return pads
 }
 
-// A failed Create puts the pads directory back in staging beside the workspace.
+// A failed Create puts each pad back in the staged pads directory.
 func TestCreateMovesPadsAndUndoes(t *testing.T) {
 	cfg, _ := testConfig(t)
 	fake := newFakeCRI(false) // RunPod fails
 	client := startFakeServer(t, cfg, fake, nil)
 	run := stageRun(t, cfg)
 	staged := stagePads(t, cfg, run)
-	fake.onRunPod = func() {
-		if fi, err := os.Lstat(filepath.Join(cfg.WorkspaceRoot, run+".pads", "go")); err != nil || !fi.IsDir() {
-			t.Errorf("pads not beside the workspace when the pod starts: %v", err)
-		}
-	}
 	if err := os.WriteFile(filepath.Join(staged, "go", "cached"), nil, 0o644); err != nil {
 		t.Fatal(err)
+	}
+	movedPad := filepath.Join(cfg.WorkspaceRoot, run+".pad-go")
+	fake.onRunPod = func() {
+		if fi, err := os.Lstat(movedPad); err != nil || !fi.IsDir() {
+			t.Errorf("pad not in the workspace root when the pod starts: %v", err)
+		}
 	}
 	if _, err := client.Create(context.Background(), CreateRequest{RunID: run, Job: padsJob()}); err == nil {
 		t.Fatal("Create succeeded against a fake CRI that cannot run pods")
 	}
 	if _, err := os.Stat(filepath.Join(staged, "go", "cached")); err != nil {
-		t.Errorf("pads not back in staging: %v", err)
+		t.Errorf("pad not back in staging: %v", err)
 	}
-	if _, err := os.Lstat(filepath.Join(cfg.WorkspaceRoot, run+".pads")); !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("pads left in the workspace root (lstat err %v)", err)
+	if _, err := os.Lstat(movedPad); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("pad left in the workspace root (lstat err %v)", err)
 	}
 	if _, err := os.Stat(filepath.Join(cfg.StagingRoot, run)); err != nil {
 		t.Errorf("workspace not back in staging: %v", err)
@@ -1057,16 +1058,16 @@ func TestCreateRefusesJobWithPadsNotStaged(t *testing.T) {
 	client := startFakeServer(t, cfg, newFakeCRI(false), nil)
 	run := stageRun(t, cfg)
 	_, err := client.Create(context.Background(), CreateRequest{RunID: run, Job: padsJob()})
-	if err == nil || !strings.Contains(err.Error(), "pads") {
-		t.Errorf("Create without staged pads: err = %v, want a pads error", err)
+	if err == nil || !strings.Contains(err.Error(), `move pad "go" into place`) {
+		t.Errorf("Create without staged pads: err = %v, want a move-pad error", err)
 	}
 	if _, err := os.Stat(filepath.Join(cfg.StagingRoot, run)); err != nil {
 		t.Errorf("workspace not back in staging: %v", err)
 	}
 }
 
-// Stop moves the workspace and the pads directory back each on its own, so
-// one already being back does not strand the other.
+// Stop moves the workspace and each pad back, each on its own, so one
+// already being back does not strand the others.
 func TestStopMovesPadsBackIndependently(t *testing.T) {
 	for _, tc := range []struct{ name, inPlace string }{
 		{"workspace already back", "pads"},
@@ -1078,10 +1079,14 @@ func TestStopMovesPadsBackIndependently(t *testing.T) {
 			client := startFakeServer(t, cfg, newFakeCRI(false), nil)
 			run := job.NewRunID()
 			wsDir := filepath.Join(cfg.WorkspaceRoot, run)
-			padsDir := filepath.Join(cfg.WorkspaceRoot, run+".pads")
+			padDir := filepath.Join(cfg.WorkspaceRoot, run+".pad-go")
 			stagedWS := filepath.Join(cfg.StagingRoot, run)
 			stagedPads := filepath.Join(cfg.StagingRoot, run+".pads")
-			for _, d := range []string{wsDir, padsDir} {
+			if err := os.Mkdir(stagedPads, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			stagedPad := filepath.Join(stagedPads, "go")
+			for _, d := range []string{wsDir, padDir} {
 				if err := os.Mkdir(d, 0o755); err != nil {
 					t.Fatal(err)
 				}
@@ -1091,24 +1096,48 @@ func TestStopMovesPadsBackIndependently(t *testing.T) {
 				if err := os.Rename(wsDir, stagedWS); err != nil {
 					t.Fatal(err)
 				}
-			case "workspace": // pads already back
-				if err := os.Rename(padsDir, stagedPads); err != nil {
+			case "workspace": // pad already back
+				if err := os.Rename(padDir, stagedPad); err != nil {
 					t.Fatal(err)
 				}
 			}
 			if err := client.Stop(context.Background(), run); err != nil {
 				t.Fatal(err)
 			}
-			for _, d := range []string{stagedWS, stagedPads} {
+			for _, d := range []string{stagedWS, stagedPad} {
 				if _, err := os.Stat(d); err != nil {
 					t.Errorf("%s not in staging: %v", filepath.Base(d), err)
 				}
 			}
-			for _, d := range []string{wsDir, padsDir} {
+			for _, d := range []string{wsDir, padDir} {
 				if _, err := os.Lstat(d); !errors.Is(err, fs.ErrNotExist) {
 					t.Errorf("%s left in the workspace root (lstat err %v)", filepath.Base(d), err)
 				}
 			}
 		})
+	}
+}
+
+// Stop moves back only entries that are this run's pads under a valid pad name.
+func TestStopLeavesOtherEntriesInRoot(t *testing.T) {
+	cfg, _ := testConfig(t)
+	client := startFakeServer(t, cfg, newFakeCRI(false), nil)
+	run, other := job.NewRunID(), job.NewRunID()
+	if err := os.Mkdir(filepath.Join(cfg.StagingRoot, run+".pads"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	keep := []string{run + ".pad-Bad_Name", run + ".pad-", other + ".pad-go", run + "x.pad-go"}
+	for _, k := range keep {
+		if err := os.Mkdir(filepath.Join(cfg.WorkspaceRoot, k), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := client.Stop(context.Background(), run); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range keep {
+		if _, err := os.Stat(filepath.Join(cfg.WorkspaceRoot, k)); err != nil {
+			t.Errorf("%s was moved: %v", k, err)
+		}
 	}
 }

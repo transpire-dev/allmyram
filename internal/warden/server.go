@@ -555,13 +555,15 @@ func (s *server) doCreate(ctx context.Context, r CreateRequest) (ip string, err 
 		return "", fmt.Errorf("warden: move workspace into place: %w", err)
 	}
 	undo = append(undo, func(context.Context) error { return renameNoReplace(workspace, staging) })
-	if len(r.Job.Pads) > 0 {
-		stagedPads := staging + ".pads"
-		pads := workspace + ".pads"
-		if err := renameNoReplace(stagedPads, pads); err != nil {
-			return "", fmt.Errorf("warden: move pads into place: %w", err)
+	// Each pad moves into the root on its own, so the mount source is an
+	// entry directly in the warden-owned root that the runner cannot replace.
+	for _, p := range r.Job.Pads {
+		from := filepath.Join(staging+".pads", p.Name)
+		to := filepath.Join(s.cfg.WorkspaceRoot, r.RunID+padSeparator+p.Name)
+		if err := renameNoReplace(from, to); err != nil {
+			return "", fmt.Errorf("warden: move pad %q into place: %w", p.Name, err)
 		}
-		undo = append(undo, func(context.Context) error { return renameNoReplace(pads, stagedPads) })
+		undo = append(undo, func(context.Context) error { return renameNoReplace(to, from) })
 	}
 
 	cgPath := filepath.Join(s.cfg.CgroupRoot, r.RunID)
@@ -732,14 +734,24 @@ func (s *server) doStop(ctx context.Context, runID string) error {
 			return err
 		}
 	}
-	// The workspace and the pads directory go back independently: one
-	// already being back must not strand the other.
+	// The workspace and each pad go back independently: one already being
+	// back must not strand the others.
 	workspace := filepath.Join(s.cfg.WorkspaceRoot, runID)
 	staging := filepath.Join(s.cfg.StagingRoot, runID)
-	return errors.Join(
-		moveBackIfPresent(workspace, staging, "workspace"),
-		moveBackIfPresent(workspace+".pads", staging+".pads", "pads"),
-	)
+	errs := []error{moveBackIfPresent(workspace, staging, "workspace")}
+	entries, err := os.ReadDir(s.cfg.WorkspaceRoot)
+	if err != nil {
+		return errors.Join(append(errs, fmt.Errorf("warden: list workspace root: %w", err))...)
+	}
+	for _, e := range entries {
+		name, ok := strings.CutPrefix(e.Name(), runID+padSeparator)
+		if !ok || !job.ValidPadName(name) {
+			continue
+		}
+		errs = append(errs, moveBackIfPresent(filepath.Join(s.cfg.WorkspaceRoot, e.Name()),
+			filepath.Join(staging+".pads", name), "pad "+name))
+	}
+	return errors.Join(errs...)
 }
 
 // moveBackIfPresent moves from back to staging unless it is already gone.

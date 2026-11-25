@@ -171,10 +171,15 @@ func checkWorkspace(workspaceRoot, runID string) (string, error) {
 	return workspace, nil
 }
 
+// padSeparator joins a run id to a pad name in the name of the pad's directory
+// in the workspace root: <workspaceRoot>/<runID>.pad-<name>.
+const padSeparator = ".pad-"
+
 // checkPads returns the host path of each pad, in pad order, from
-// <workspaceRoot>/<runID>.pads/<name>, after checking that the pads directory
-// and every pad in it is a real directory, not a symlink. A job without pads
-// needs no pads directory and gets none checked.
+// <workspaceRoot>/<runID>.pad-<name>, after checking that each is a real
+// directory, not a symlink. Every pad is an entry directly in the
+// warden-owned root, like the workspace, so the runner cannot swap it for a
+// symlink after this check.
 func checkPads(workspaceRoot, runID string, pads []job.Pad) ([]string, error) {
 	if len(pads) == 0 {
 		return nil, nil
@@ -183,31 +188,19 @@ func checkPads(workspaceRoot, runID string, pads []job.Pad) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("podspec: workspace root: %w", err)
 	}
-	dir := filepath.Join(root, runID+".pads")
-	if err := checkRealDir(dir); err != nil {
-		return nil, fmt.Errorf("podspec: pads: %w", err)
-	}
 	hosts := make([]string, 0, len(pads))
 	for _, p := range pads {
-		host := filepath.Join(dir, p.Name)
-		if err := checkRealDir(host); err != nil {
-			return nil, fmt.Errorf("podspec: pad %q: %w", p.Name, err)
+		host := filepath.Join(root, runID+padSeparator+p.Name)
+		fi, err := os.Lstat(host)
+		if err != nil {
+			return nil, fmt.Errorf("podspec: pad: %w", err)
+		}
+		if !fi.IsDir() {
+			return nil, fmt.Errorf("podspec: pad %q is not a real directory (mode %v)", host, fi.Mode().Type())
 		}
 		hosts = append(hosts, host)
 	}
 	return hosts, nil
-}
-
-// checkRealDir fails unless path is a directory itself, not a symlink to one.
-func checkRealDir(path string) error {
-	fi, err := os.Lstat(path)
-	if err != nil {
-		return err
-	}
-	if !fi.IsDir() {
-		return fmt.Errorf("%q is not a real directory (mode %v)", path, fi.Mode().Type())
-	}
-	return nil
 }
 
 // envList turns a map into CRI env entries in a stable order.

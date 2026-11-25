@@ -285,8 +285,10 @@ func TestPadMountedInGVisor(t *testing.T) {
 	runID := stage(t, client, cfg)
 	pads := filepath.Join(cfg.StagingRoot, runID+".pads")
 	t.Cleanup(func() { _ = os.RemoveAll(pads) })
-	if err := os.MkdirAll(filepath.Join(pads, "p"), 0o755); err != nil {
-		t.Fatal(err)
+	for _, name := range []string{"p", "ro"} {
+		if err := os.MkdirAll(filepath.Join(pads, name), 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := os.WriteFile(filepath.Join(pads, "p", "in"), []byte("from the host\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -295,9 +297,12 @@ func TestPadMountedInGVisor(t *testing.T) {
 	defer cancel()
 	if _, err := client.Create(ctx, CreateRequest{RunID: runID, Job: job.Job{
 		Image:   "docker.io/library/alpine:3.20",
-		Command: []string{"sh", "-c", "cat /pad/in && echo out > /pad/out"},
-		Pads:    []job.Pad{{Name: "p", Scope: job.PadRepo, Path: "/pad"}},
-		Limits:  limits(256),
+		Command: []string{"sh", "-c", "cat /pad/in && echo out > /pad/out && { echo x > /ro/f && echo WROTE-READ-ONLY; true; }"},
+		Pads: []job.Pad{
+			{Name: "p", Scope: job.PadRepo, Path: "/pad"},
+			{Name: "ro", Scope: job.PadGlobal, Path: "/ro", ReadOnly: true},
+		},
+		Limits: limits(256),
 	}}); err != nil {
 		t.Fatal(err)
 	}
@@ -313,6 +318,9 @@ func TestPadMountedInGVisor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if strings.Contains(string(log), "WROTE-READ-ONLY") {
+		t.Errorf("a write to the read-only pad succeeded; log:\n%s", log)
+	}
 	if st.ExitCode != 0 || !strings.Contains(string(log), "from the host") {
 		t.Errorf("exit %d (%s); log:\n%s", st.ExitCode, st.Reason, log)
 	}
@@ -323,7 +331,12 @@ func TestPadMountedInGVisor(t *testing.T) {
 	if err != nil || string(out) != "out\n" {
 		t.Errorf("pad file after Stop = %q, %v; want %q", out, err, "out\n")
 	}
-	if _, err := os.Lstat(filepath.Join(cfg.WorkspaceRoot, runID+".pads")); !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("pads left in the workspace root (lstat err %v)", err)
+	if _, err := os.Stat(filepath.Join(pads, "ro", "f")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("read-only pad gained a file (stat err %v)", err)
+	}
+	for _, name := range []string{"p", "ro"} {
+		if _, err := os.Lstat(filepath.Join(cfg.WorkspaceRoot, runID+".pad-"+name)); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("pad %s left in the workspace root (lstat err %v)", name, err)
+		}
 	}
 }

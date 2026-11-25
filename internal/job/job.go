@@ -145,6 +145,9 @@ func underOrEqual(p, dir string) bool {
 	return p == dir || strings.HasPrefix(p, dir+"/")
 }
 
+// ValidPadName reports whether name is acceptable as a pad's name.
+func ValidPadName(name string) bool { return serviceName.MatchString(name) }
+
 // validatePads reports the first reason the pad list cannot be mounted.
 func validatePads(pads []Pad) error {
 	if len(pads) > MaxPads {
@@ -152,7 +155,7 @@ func validatePads(pads []Pad) error {
 	}
 	names := map[string]bool{}
 	for i, p := range pads {
-		if !serviceName.MatchString(p.Name) {
+		if !ValidPadName(p.Name) {
 			return fmt.Errorf("job: pad name %q is not a DNS label", p.Name)
 		}
 		if names[p.Name] {
