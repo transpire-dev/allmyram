@@ -10,9 +10,10 @@
 #     allmyram-runner allmyram-warden allmyram-egress
 #   sudo bash move-to-zfs.sh minipool/allmyram-dev /var/lib/allmyram-dev
 #
-# DATASET must not exist yet. The UNITs are stopped before the copy and
-# started again after it, in the order given reversed for stopping. Running
-# jobs end as RunnerRestarted when the runner stops.
+# DATASET must not exist yet. The UNITs that are running are stopped in one
+# systemctl call (systemd orders it) before the copy, and all of them are
+# started again after it. Running jobs end as RunnerRestarted when the
+# runner stops.
 #
 # Steps: create DATASET (acltype=posix and xattr=sa, which allmyram's ACLs
 # need; atime=off) mounted at a temporary path; stop the units; copy DIR
@@ -52,14 +53,16 @@ restart() {
 }
 trap 'echo "move-to-zfs: failed at the step above; $dataset is mounted at $staging, and $dir is untouched unless it was already moved to $aside" >&2; restart' ERR
 
-if [[ ${#units[@]} -gt 0 ]]; then
-  echo "== stop ${units[*]}"
-  for ((i = ${#units[@]} - 1; i >= 0; i--)); do
-    if systemctl is-active --quiet "${units[i]}"; then
-      systemctl stop "${units[i]}"
-      stopped=("${units[i]}" "${stopped[@]}")
-    fi
-  done
+# Which units are running is read before any is stopped: stopping one can
+# stop others that require it.
+for u in "${units[@]}"; do
+  if systemctl is-active --quiet "$u"; then
+    stopped+=("$u")
+  fi
+done
+if [[ ${#stopped[@]} -gt 0 ]]; then
+  echo "== stop ${stopped[*]}"
+  systemctl stop "${stopped[@]}"
 fi
 
 echo "== copy $dir"
