@@ -311,15 +311,128 @@ No product code. Same rules as experiments 22 and 23 (own `LIMA_HOME`, nothing a
 - [ ] **Gate:** bring the numbers to Gavin before Tasks 11+ are written.
 - [ ] **Step 2: Commit** `docs: record experiment 24, Garden Linux under Lima`.
 
-### Tasks 11+: the VM as a pinned image (outline; written in full after experiment 24)
+### Decisions behind Tasks 11–14 (Gavin, 2026-11-25)
 
-- The image build moves from `spike/vmimage` to `deploy/vmimage` with a `just` recipe; the result is published to Gavin's Forgejo (releases or its OCI registry, decided with the spike's sizes).
-- The runner downloads the image, verifies a sha512 pinned in the binary (as gVisor), decompresses once into its cache, and the template names only that file. Lima's bundled `_images/debian-13` (which falls back to unpinned `daily/latest`) goes.
-- `install.sh --vm`'s provisioning moves into the image; what remains at boot is per-VM config (`warden.json`, registries).
-- Task 9b's unclean-stop path recreates the instance from the cached image (experiment 22: `/etc` on the root disk can break on a kill, so a `/var`-only reset isn't enough).
-- The runner creates `staging/`, `logs/` and `pods/` in the share itself.
-- Acceptance (Task 9) reruns on the new VM: the suite, failures, disconnect, restart, crash, sleep, memory.
+- The VM is Garden Linux (experiment 24): its `lima` platform plus our `allmyram` feature, built with Garden Linux's builder at a pinned release tag and builder image. SELinux stays off (the `lima` feature excludes `_selinux`; adding it back later is one line in our flavor, ~136 MB per VM on Fedora's numbers). `init_on_free=0` is on the kernel command line: with Garden Linux's default the VM holds all of its RAM on the Mac.
+- The image is the OS layer only: Garden Linux, containerd, runc, the CNI plugins, nftables, rsync, gVisor's `runsc` and shim, `deploy/linux`'s units, the egress rules and the CNI network, users with fixed ids. It changes when those are bumped, not with allmyram.
+- The `allmyram` and `allmyram-warden` binaries and the per-VM `warden.json` (registries included) keep coming from the runner through `<share>/bin`. A oneshot unit in the image copies them onto the VM's disk and checks them before the warden and proxy start. A new runner version changes the VM's build hash, which recreates the instance from the cached image (~0.3 s, no download).
+- After an unclean stop the runner recreates the whole instance (Task 9b already does this). There is no separate `/var` disk.
+- The image is published as a release asset of this repo on Forgejo. The runner pins its URL and sha512 and keeps it in its cache, looking there first. Until the repo is public, `just vm-image-cache` puts a locally built image straight into the runner's cache.
+
+### Task 11: The VM image (`deploy/vmimage`)
+
+**Files:**
+- Create: `deploy/vmimage/` from `spike/gardenlinux/` (`build.sh`, `build-vm.yaml`, `feature/allmyram/…`), `deploy/vmimage/README.md`
+- Create: `deploy/vmimage/feature/allmyram/file.include/usr/lib/systemd/system/allmyram-binaries.service` and drop-ins for `allmyram-warden.service` and `allmyram-proxy.service`
+- Modify: `deploy/linux/allmyram-proxy.service` (`After=containerd.service`, for Linux hosts too), `justfile` (`vm-image`)
+- Test: `deploy/vmimage/check.sh` (boots the built image in a scratch `LIMA_HOME` and runs the checks below)
+
+**Interfaces:**
+- Produces: `dist/vmimage/allmyram-vm-<gl_tag>-<n>.raw.zst`, its `SHA512SUMS`, `manifest.txt` and `release.txt`. `<n>` is `IMAGE_REVISION` in `build.sh`, bumped by hand with every change to the feature. Task 12 pins the `.raw.zst`'s sha512.
+- Produces (in the image): `allmyram-binaries.service`, a oneshot, `Before=allmyram-warden.service allmyram-proxy.service`. It copies `allmyram`, `allmyram-warden` and `warden.json` from `/var/lib/allmyram/share/bin` into `/var/lib/allmyram/bin` (`warden.json` into `/etc/allmyram/warden.json`, mode 0644). It checks each copy against `<share>/bin/SHA256SUMS` and fails on any mismatch or missing file. The warden's and proxy's drop-ins `Requires=` and `After=` it, and point `ExecStart=` at `/var/lib/allmyram/bin/…`.
+
+- [ ] **Step 1:** Move `spike/gardenlinux` to `deploy/vmimage` with `git mv`, keeping its pins (Garden Linux 2150.15.0 at fb5e4ef5, the builder image the tag's `build` names, gVisor from `install.sh`'s sha512).
+  - Drop the baked `warden.json` and the binaries' staging from `build.sh`.
+  - `build.sh` emits `.raw.zst` (zstd -10) and `SHA512SUMS`.
+  - Output defaults to `dist/vmimage`.
+  - The `--help` text says it runs on an Apple-silicon Mac as the user and needs a scratch `--lima-home`.
+- [ ] **Step 2:** Add `allmyram-binaries.service` and the two drop-ins with the contract in Interfaces. Keep experiment 24's `exec.config`: sysusers, `containerd config dump`, enable the units, and mask `nftables.service`, `cni-dhcp.socket` and `cni-dhcp.service`. Add the boot-only CNI-cache tmpfiles rule (`r! /var/lib/cni/results/allmyram-egress-*`) that `install.sh --vm` writes today.
+- [ ] **Step 3:** Trim, one change at a time, keeping each only if `check.sh` still passes:
+  - disable `systemd-networkd-wait-online.service`;
+  - exclude auditd, sysstat, systemd-cron and rng-tools5.
+
+  Record each change's idle footprint in `deploy/vmimage/README.md`, measured as experiment 24 did. The 771–789 MB baseline is the bar: a trim that doesn't lower it is left out.
+- [ ] **Step 4:** `check.sh` (`--help`; `--image FILE.raw`; a scratch `LIMA_HOME` it creates and deletes; nothing in `~/Library/Caches/lima`) asserts:
+  - `/usr` is mounted read-only;
+  - `systemctl is-enabled nftables.service` prints `masked`;
+  - no failed units, and none of the proxy's starts failed;
+  - with a `<share>/bin` holding linux/arm64 builds, a `SHA256SUMS` and a `warden.json`, the warden and proxy run from `/var/lib/allmyram/bin`;
+  - with one byte of `allmyram-warden` changed after `SHA256SUMS` was written, `allmyram-binaries.service` fails and the warden doesn't start;
+  - the idle footprint 90 s after start is printed.
+
+  Run it red against the spike's image (which has no `allmyram-binaries.service`), then green.
+- [ ] **Step 5:** Add a `just vm-image` recipe that runs `build.sh` with a scratch Lima home under the system temp dir. Add `just vm-image-check`. `just --list` describes both.
+- [ ] **Step 6: Commit** `vmimage: build the Mac runner's VM image from Garden Linux`.
+
+### Task 12: The runner boots the pinned image
+
+**Files:**
+- Create: `internal/vmimage/vmimage.go` and its test
+- Modify:
+  - `internal/limavm/template.yaml` and `vm.go` (`Config.Image`);
+  - `internal/vmpayload/vmpayload.go` (no gVisor, no `deploy/linux` tree, writes `warden.json` and `SHA256SUMS`) and its test;
+  - `cmd/allmyram/runner.go`;
+  - `deploy/deploy.go` (the `Linux` embed goes);
+  - `justfile` (`vm-image-cache`);
+  - the darwin integration tests in `internal/limavm`.
+
+**Interfaces:**
+- Consumes: Task 11's `.raw.zst` and its sha512.
+- Produces: `vmimage.Ensure(ctx context.Context, cacheDir string, fetch vmpayload.Fetch) (raw string, err error)`. It returns the path of the decompressed raw image in `cacheDir`.
+  - The `.raw.zst` (`vmimage.File`) is looked up in `cacheDir` first and downloaded from `vmimage.URL` only when it's missing or fails `vmimage.SHA512`. The download is bounded like gVisor's.
+  - It's decompressed once, sparse (zero blocks seeked over), into a temporary sibling, then renamed to `vmimage.File` without `.zst`.
+  - A raw that already exists beside a matching `.zst` is reused.
+  - Use `github.com/klauspost/compress/zstd` (already in go.mod, indirect).
+- Produces: `vmpayload.Assemble(ctx, dir string, w warden.ServerConfig) error`. `dir` holds exactly `allmyram`, `allmyram-warden`, `warden.json` and `SHA256SUMS`. The `ServerConfig` is the one `install.sh --vm` writes today, with the runner's registries.
+- `URL` is `https://git.beagle-stork.ts.net/gavin/allmyram/releases/download/vmimage-<gl_tag>-<n>/<File>`. Check Forgejo's release-asset URL form against its docs before writing it down.
+
+- [ ] **Step 1: Failing tests** in `internal/vmimage`:
+  - `TestEnsureUsesCache`: a cached `.zst` with the right sha512, and `fetch` that fails the test if called. Returns a raw whose bytes are the decompressed input.
+  - `TestEnsureDownloadsOnMismatch`: a cached file with the wrong hash is replaced by the fetched one.
+  - `TestEnsureRefusesWrongDownload`: the fetched bytes' sha512 differs. It errors naming both hashes, and nothing is left in `cacheDir` under `File` or its raw name.
+  - `TestEnsureRefusesOversize`.
+  - `TestEnsureWritesSparse`: a raw with a 64 MiB zero run takes less disk (`Stat_t.Blocks`) than its size.
+
+  Tests set `URL`, `SHA512` and the size bound through package variables, as vmpayload does.
+- [ ] **Step 2:** Implement `Ensure` until they pass.
+- [ ] **Step 3:** Failing tests in `internal/limavm` and `internal/vmpayload`:
+  - the rendered template has `images: [{location: <Config.Image>, arch: aarch64}]`, `guestInstallPrefix: /var/usrlocal`, no `base:` and no `provision:`;
+  - a different `Config.Image` changes the build hash;
+  - `Assemble` writes the four files, `SHA256SUMS` matches them, and `warden.json` parses with `warden.ParseConfig` to the given config.
+- [ ] **Step 4:** Implement:
+  - template, `Config.Image`;
+  - `Assemble`'s new shape;
+  - `cmd/allmyram/runner.go` calls `vmimage.Ensure` before `limavm.New`, passing the raw path;
+  - `verifyServices` also checks `allmyram-binaries`;
+  - remove `deploy.Linux` and gVisor's download from vmpayload. gVisor's pin moves to `deploy/vmimage/build.sh` only. The constant stays in `install.sh` for Linux hosts.
+- [ ] **Step 5:** Add `just vm-image-cache`, which copies `dist/vmimage/*.raw.zst` into the installed runner's cache directory, then prints the sha512 to paste into `vmimage.SHA512`. Its help line says it's for use until the image is published.
+- [ ] **Step 6:** Run the darwin integration tests (`just test-mac ./internal/limavm/`) with `ALLMYRAM_TEST_VMIMAGE` naming a local `.raw.zst`. That's the same pattern as `ALLMYRAM_TEST_GVISOR`, which goes away. Run them red first: before Step 4 the old template can't find the image.
+- [ ] **Step 7: Commit** `limavm: boot the runner's VM from the pinned Garden Linux image`.
+
+### Task 13: Retire `install.sh --vm`
+
+**Files:**
+- Modify: `deploy/linux/install.sh` (`--vm`, `--share` and `--allowed-uid` go, along with the code only they reach), `deploy/linux/README.md`
+- Modify: `docs/how-allmyram-runs.md`, the spec's "The VM is disposable" and Mac sections
+- Test: the existing install.sh checks (`bash -n`, the vmpayload test that matched the embed list goes with the embed)
+
+- [ ] **Step 1:** Remove the `--vm` path and its flags. `install.sh --vm` now dies with "the Mac runner's VM is an image now (deploy/vmimage)". Linux installs are unchanged: run `just test-smaug ./internal/warden/` or ask Gavin for the smaug run if it isn't reachable.
+- [ ] **Step 2:** Docs say what the VM is, where it comes from, and how it's reset:
+  - Garden Linux;
+  - the pinned image and where it's cached;
+  - what comes from the share at boot;
+  - an unclean stop recreates the instance.
+
+  Delete text about provisioning at boot. `just docs-build` must be clean.
+- [ ] **Step 3: Commit** `install: drop the Mac VM's provisioning, which the image now carries`.
+
+### Task 14: Acceptance on the new VM
+
+Task 9's steps, rerun on Gavin's Mac with the runner reinstalled from this branch. Record everything in `docs/acceptance/plan-2.md`.
+
+- [ ] **Step 1:** `just vm-image`, then `just vm-image-cache`. Reinstall the runner and check that the first start uses the cached image without downloading anything.
+- [ ] **Step 2:** Task 9's steps 1, 2, 4, 5, 7 and 8:
+  - the Transpire suite;
+  - failures and the OOM exit;
+  - disconnect and attach;
+  - restart;
+  - memory: idle VM footprint against experiment 24's 771–789 MB, and nothing left after the idle stop;
+  - nothing outside allmyram's Lima touched.
+
+  Add the forced-stop case: the client exits 125, and the next start recreates the instance with no pod or workspace left.
+- [ ] **Step 3:** Step 6 (sleep and wake) with Gavin at the Mac.
+- [ ] **Step 4: Commit** `docs: record Plan 2's acceptance on the Garden Linux VM`.
 
 ## Order and parallelism
 
-Task 1 first, alone (it gates everything). Then Tasks 2, 3 and 6 in parallel: they touch different files. Task 4 needs 3. Task 5 needs 2, 4 and 6. Task 7a and 7b in parallel, after 5; 7c after both. Then 8, then 9.
+Task 1 first, alone (it gates everything). Then Tasks 2, 3 and 6 in parallel: they touch different files. Task 4 needs 3. Task 5 needs 2, 4 and 6. Task 7a and 7b in parallel, after 5; 7c after both. Then 8, then 9. Then 9a, 9b. Experiments 22–24 (10, 10b, 10c, 10d) chose the VM's OS. Then 11, 12, 13 in order (each needs the one before), then 14.
