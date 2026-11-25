@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -186,10 +187,15 @@ func TestDetach(t *testing.T) {
 	if err := env.exp.Send(t.Context(), "logs", []byte("x")); !errors.Is(err, ErrNotConnected) {
 		t.Fatalf("Send after Detach = %v, want ErrNotConnected", err)
 	}
-	// The collector sees its connection close and redials.
+	// The collector sees its connection close and redials. The connection
+	// closed before serving a request, so the collector warns as it would
+	// about a runner that turned it away.
 	waitAttached(t, env.attached)
 	if err := env.exp.Send(t.Context(), "logs", []byte("x")); err != nil {
 		t.Fatalf("Send after redial: %v", err)
+	}
+	if got := env.logs.take(); !strings.Contains(got, "closed the telemetry connection at once") || strings.Count(got, "\n") != 1 {
+		t.Errorf("collector logs = %q, want one warning about the connection closed at once", got)
 	}
 }
 
@@ -586,5 +592,91 @@ func TestRetryStatuses(t *testing.T) {
 				t.Errorf("Send = %v, want RetryError after 5s", err)
 			}
 		})
+	}
+}
+
+// A runner whose sink record names another sink accepts the collector's
+// connection and closes it at once. The collector backs off from 1 s
+// doubling to 60 s on such connections and warns once, until a connection
+// serves a request, which resets both.
+func TestCollectorBacksOffFromConnectionsClosedAtOnce(t *testing.T) {
+	ln, conns := runnerListener(t)
+	const closeAtOnce, serveOne = false, true
+	script := []bool{
+		closeAtOnce, closeAtOnce, closeAtOnce, closeAtOnce, closeAtOnce, closeAtOnce, closeAtOnce, closeAtOnce,
+		serveOne, closeAtOnce, closeAtOnce,
+	}
+	go func() {
+		for _, serve := range script {
+			c, ok := <-conns
+			if !ok {
+				return
+			}
+			if !serve {
+				c.Close()
+				continue
+			}
+			exp := NewExporter()
+			exp.Attach(c)
+			if err := exp.Send(context.Background(), "logs", []byte("x")); err != nil {
+				t.Errorf("Send on the served connection: %v", err)
+			}
+			exp.Detach()
+		}
+	}()
+	logs := &lockedBuffer{}
+	var mu sync.Mutex
+	var waits []time.Duration
+	dials := 0
+	scriptDone := make(chan struct{})
+	c := &Collector{
+		Runner: "smaug",
+		Dial: func(ctx context.Context) (net.Conn, error) {
+			mu.Lock()
+			dials++
+			n := dials
+			mu.Unlock()
+			if n > len(script) {
+				close(scriptDone)
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+			var d net.Dialer
+			return d.DialContext(ctx, "tcp", ln.Addr().String())
+		},
+		Handle: accept,
+		Log:    slog.New(slog.NewTextHandler(logs, nil)),
+		pause: func(ctx context.Context, d time.Duration) bool {
+			mu.Lock()
+			waits = append(waits, d)
+			mu.Unlock()
+			return ctx.Err() == nil
+		},
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		c.Run(ctx)
+	}()
+	select {
+	case <-scriptDone:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the collector did not dial through the script")
+	}
+	cancel()
+	<-done
+	s := time.Second
+	want := []time.Duration{1 * s, 2 * s, 4 * s, 8 * s, 16 * s, 32 * s, 60 * s, 60 * s, 1 * s, 1 * s, 2 * s}
+	mu.Lock()
+	got := waits[:min(len(waits), len(want))]
+	mu.Unlock()
+	if !slices.Equal(got, want) {
+		t.Errorf("waits between dials = %v, want %v", got, want)
+	}
+	out := logs.take()
+	const warning = "runner closed the telemetry connection at once; its sink record does not name this sink"
+	if n := strings.Count(out, warning); n != 2 || strings.Count(out, "\n") != 2 || !strings.Contains(out, "runner=smaug") {
+		t.Errorf("collector logs = %q, want the warning twice for smaug: once at first, once after the served connection", out)
 	}
 }

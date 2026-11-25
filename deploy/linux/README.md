@@ -266,6 +266,18 @@ Telemetry lands in `/var/lib/allmyram-sink/data` as hourly
 the directory passes 10 GiB (`--max-bytes`), and anything older than 30 days
 (`--retention`). Its log is `sudo journalctl -u allmyram-sink`.
 
+To retire a sink, or before moving the sink to another machine, run
+`allmyram remove NAME` on the laptop, then stop and disable the unit on the
+old sink:
+
+```sh
+sudo systemctl disable --now allmyram-sink
+```
+
+A sink left running after it is removed keeps dialing the runners, which
+turn it away; its log warns once per runner that the runner's sink record
+does not name it.
+
 ## GPU (beta)
 
 `install.sh` sets up no GPU: the only GPU host is Bazzite, which it can't

@@ -44,6 +44,15 @@ func (b *syncBuffer) String() string {
 	return b.buf.String()
 }
 
+// take returns what was written so far and clears it.
+func (b *syncBuffer) take() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	s := b.buf.String()
+	b.buf.Reset()
+	return s
+}
+
 // hostUnsupportedLine is what the heartbeat logs, once, on a system
 // hostmetrics can't read.
 const hostUnsupportedLine = "telemetry: cannot read the host; heartbeats go without host metrics"
@@ -441,6 +450,15 @@ func TestNewSinkRecordSwitchesSink(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("the old sink did not redial")
+	}
+	// The old sink says why it is turned away.
+	const refused = "runner closed the telemetry connection at once; its sink record does not name this sink"
+	deadline := time.Now().Add(10 * time.Second)
+	for !strings.Contains(oldSink.logs.String(), refused) && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := oldSink.logs.take(); strings.Count(got, refused) != 1 || strings.Count(got, "\n") != 1 {
+		t.Errorf("old sink logs = %q, want one warning that the runner refused it", got)
 	}
 }
 
