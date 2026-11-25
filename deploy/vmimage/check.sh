@@ -11,8 +11,9 @@
 #
 #   first boot   /usr is mounted read-only; nftables.service is masked; no
 #                unit failed and no start of allmyram-proxy failed;
-#                allmyram-binaries.service ran, and the warden and the proxy
-#                run from /var/lib/allmyram/bin
+#                allmyram-binaries.service ran; the warden's and the proxy's
+#                ExecStart= are deploy/linux's units' own; and they run
+#                /usr/local/bin's links to the copies in /var/lib/allmyram/bin
 #   warm boot    the VM is stopped and started; its idle footprint 90 s after
 #                `limactl start` returned is printed (`footprint` of its
 #                Virtualization.framework process, as experiment 24 measured
@@ -140,10 +141,23 @@ boot_checks() {
   expect "no failed start of allmyram-proxy this boot" 0 \
     "$(vm journalctl -b -u allmyram-proxy --no-pager -q | grep -c 'Failed with result' || true)"
   expect "allmyram-binaries.service ran" active "$(vm systemctl is-active allmyram-binaries.service || true)"
-  expect "the warden runs from $bin_vm" "$bin_vm/allmyram-warden" \
+  expect "the warden's ExecStart= is deploy/linux's" "$(unit_exec_start allmyram-warden)" "$(vm_exec_start allmyram-warden)"
+  expect "the proxy's ExecStart= is deploy/linux's" "$(unit_exec_start allmyram-proxy)" "$(vm_exec_start allmyram-proxy)"
+  expect "the warden runs $bin_vm's copy" "$bin_vm/allmyram-warden" \
     "$(vm sudo sh -c 'readlink /proc/$(systemctl show -P MainPID allmyram-warden)/exe' || true)"
-  expect "the proxy runs from $bin_vm" "$bin_vm/allmyram" \
+  expect "the proxy runs $bin_vm's copy" "$bin_vm/allmyram" \
     "$(vm sudo sh -c 'readlink /proc/$(systemctl show -P MainPID allmyram-proxy)/exe' || true)"
+}
+
+# unit_exec_start UNIT prints deploy/linux's UNIT.service's ExecStart= command
+# line as build.sh stages it (the proxy's @SHARE@ substituted).
+unit_exec_start() {
+  sed -n 's/^ExecStart=//p' "$repo/deploy/linux/$1.service" | sed "s|@SHARE@|$share_vm|"
+}
+# vm_exec_start UNIT prints each command line systemd runs for UNIT's
+# ExecStart= in the VM, drop-ins included, one per line.
+vm_exec_start() {
+  vm systemctl show -P ExecStart "$1.service" | sed -n 's/.*argv\[\]=\([^;]*\) ;.*/\1/p'
 }
 
 echo "== first boot"

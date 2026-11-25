@@ -2,7 +2,8 @@
 # image: the Mac runner writes allmyram, allmyram-warden, warden.json and
 # their SHA256SUMS to <share>/bin before it starts the VM. This copies them
 # onto the VM's disk and checks the copies, at every boot. The warden's and
-# the proxy's drop-ins (binaries.conf) require it and run what it copied.
+# the proxy's drop-ins (binaries.conf) require it; their units run
+# /usr/local/bin's links to what it copied.
 [Unit]
 Description=allmyram: copy the runner's binaries and warden config from the share
 Before=allmyram-warden.service allmyram-proxy.service

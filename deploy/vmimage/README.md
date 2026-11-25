@@ -69,8 +69,9 @@ runs `/usr/libexec/allmyram/copy-binaries`, which copies the binaries into
 `/var/lib/allmyram/bin` and `warden.json` to `/etc/allmyram/warden.json`, and
 checks each copy against `SHA256SUMS`. A missing file, a missing sum or a
 mismatch fails the unit and leaves no copy behind. The warden's and the
-proxy's `binaries.conf` drop-ins require the unit and run the copies, so
-neither starts without a checked set.
+proxy's `binaries.conf` drop-ins require the unit, so neither starts without
+a checked set. Their units are `deploy/linux`'s, unchanged: the image links
+`/usr/local/bin/allmyram` and `/usr/local/bin/allmyram-warden` to the copies.
 
 The share is mounted by cloud-init's `mounts` module from Lima's user-data.
 On a later boot it is an fstab mount unit, which the unit requires
@@ -93,7 +94,7 @@ at 771–789 MB; that is the bar a change to the image must not raise.
 | Copied with `dd` `nocache` (kept) | 788, 776, 793 |
 | Trim: `systemd-networkd-wait-online.service` masked (kept; userspace boot 2.4 s against 4.4 s) | 785, 775, 765, 784 |
 | Trim: auditd, sysstat, systemd-cron and rng-tools5 in `pkg.exclude` (left out: higher; 288 packages against 298) | 812, 836, 823, 826 |
-| Revision 1 as built by `just vm-image` (`just vm-image-check`) | 783 |
+| Revision 1 as built by `just vm-image`, with `/usr/local/bin` linked to the copies (`just vm-image-check`) | 783 before the links, 781 after |
 
 The package trim raised the footprint by about 45 MB; why was not looked
 into. Footprints vary by about 20 MB between boots of the same image, so a
