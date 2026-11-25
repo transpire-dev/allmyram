@@ -253,9 +253,15 @@ run never sees another's changes until it publishes and a later run clones.
   cheaply; summing apparent sizes counts shared blocks once per version
   (ten branches of one 8 GB `target/` would count as 80 GB while using
   about 9). So the limit is on the filesystem's real free space: after
-  each publish, while the pads filesystem's free space (`statfs`) is below
+  each publish, if the pads filesystem's free space (`statfs`) is below
   the runner's floor, the runner deletes versions, those over their soft
-  maximum first, then least recently used (cloned or published). The floor
+  maximum first, then least recently used (cloned or published), until
+  their apparent sizes add up to the shortfall. It reads free space once
+  per check: ZFS shows freed space only seconds after a delete (measured
+  on smaug, 2026-11-25: not even after `syncfs`, ~6 s later), so
+  re-reading after each delete would delete everything. Apparent sizes
+  overstate what a version alone holds, so a check may free less than the
+  shortfall; the next publish's check catches up. The floor
   is the data directory's free-space floor (kata xtb5): the smaller of 10%
   of the filesystem and 40 GB, overridable in the runner config. (Gavin
   confirmed, 2026-11-25: this replaces a budget in bytes with "pads may use
