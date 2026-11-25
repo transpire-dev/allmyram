@@ -84,6 +84,9 @@ func runJoin(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	var hostKey ssh.Signer
 	var clientKey key.NodePublic
 	if *sink {
+		if err = prepareSinkStateDir(*stateDir); err != nil {
+			return fail(err)
+		}
 		if hostKey, err = sinkHostKey(*stateDir); err != nil {
 			return fail(err)
 		}
@@ -188,6 +191,29 @@ func writeSinkTrust(stateDir string, inv join.Invite, p join.RunnerParams, bundl
 		return err
 	}
 	return writeFileAtomic(filepath.Join(stateDir, trustFileName), append(b, '\n'), 0o600)
+}
+
+// prepareSinkStateDir makes the sink's state directory if it is missing and
+// refuses one that others can enter or that another user owns, since it
+// holds the sink's private keys.
+func prepareSinkStateDir(dir string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	info, err := os.Stat(dir)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("%s is not a directory", dir)
+	}
+	if info.Mode().Perm() != 0o700 {
+		return fmt.Errorf("%s has mode %04o; it holds the sink's private keys, so it must be 0700 (chmod 700 it)", dir, info.Mode().Perm())
+	}
+	if st, ok := info.Sys().(*syscall.Stat_t); ok && int(st.Uid) != os.Getuid() {
+		return fmt.Errorf("%s is owned by uid %d, not the user running join (uid %d)", dir, st.Uid, os.Getuid())
+	}
+	return nil
 }
 
 // sinkHostKey reads the sink's SSH host key from stateDir/host_key, making
