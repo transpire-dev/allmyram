@@ -153,6 +153,9 @@ func (r *Runner) cmdAttach(ctx context.Context, s sshsrv.Session) error {
 			}
 			more, incomplete := r.outputMayGrow(cur)
 			mayBeIncomplete = incomplete
+			if r.testHookAttachFollow != nil {
+				r.testHookAttachFollow(cur)
+			}
 			return more
 		}
 		err := crilog.ReadFrames(ctx, rec.LogPath, from, follow, func(f crilog.Frame) error { return enc.Encode(f) })

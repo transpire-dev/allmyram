@@ -82,6 +82,9 @@ type Runner struct {
 	// testHookCreated, if set, runs once a start's sandbox is created,
 	// before the run is recorded Running.
 	testHookCreated func(runID string)
+	// testHookAttachFollow, if set, runs each time attach checks whether a
+	// run's output may still grow, with the record it checked.
+	testHookAttachFollow func(rec Record)
 }
 
 // runCtl is this process's handle on a run it owns, from Submit until the run
