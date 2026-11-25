@@ -191,6 +191,7 @@ flags:
 	pids := fs.Int64("pids", 4096, "limit on the job's processes and threads")
 	timeLimit := fs.Duration("time-limit", 0, "stop the job after this long, such as 2h (default: the runner's, normally 2h)")
 	workdir := fs.String("workdir", "", "directory to run COMMAND in, relative to the repo's top level")
+	gpu := fs.Bool("gpu", false, "ask for the runner's GPU (beta)")
 	env := envFlag{}
 	fs.Var(env, "env", "`K=V` to set in the job's environment; repeatable")
 
@@ -227,6 +228,7 @@ flags:
 		WorkingDir: *workdir,
 		Limits:     job.Limits{MemoryBytes: mem, CPUMillis: millis, Pids: *pids},
 		TimeLimit:  *timeLimit,
+		GPU:        *gpu,
 	}
 	if len(env) > 0 {
 		j.Env = env
@@ -242,6 +244,7 @@ func runRun(args []string, stdout, stderr io.Writer) int {
 	if !ok {
 		return code
 	}
+	printNotices(opts.job, stderr)
 	c, err := loadClient(opts.config, opts.runner, opts.verbose, stdinIsTerminal(), stderr)
 	if err != nil {
 		fmt.Fprintf(stderr, "allmyram run: %v\n", err)
@@ -263,6 +266,13 @@ func runRun(args []string, stdout, stderr io.Writer) int {
 	defer intr.Stop()
 	c.AbortWaitOn(intr.Abort)
 	return c.Run(intr.Cancel, client.RunRequest{Dir: dir, Job: opts.job, Self: self}, stdout, stderr)
+}
+
+// printNotices tells the user what to know about the job before it runs.
+func printNotices(j job.Job, stderr io.Writer) {
+	if j.GPU {
+		fmt.Fprintln(stderr, "allmyram run: GPU support is beta: it is tested only with nvidia-smi, a CUDA sample and Ollama, and the runner may pin gVisor's GPU proxy to an older NVIDIA driver interface than the host's")
+	}
 }
 
 // runCommandFlags parses the flags of attach, status and cancel, which all

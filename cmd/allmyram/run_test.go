@@ -270,7 +270,7 @@ func TestParseRunFlags(t *testing.T) {
 	opts, code, ok := parseRunFlags([]string{
 		"--runner", "smaug", "--image", "ghcr.io/x/y:1", "--memory", "2G", "--cpus", "0.5",
 		"--pids", "10", "--time-limit", "90m", "--workdir", "meristem",
-		"--env", "A=1", "--env", "B=x=y", "--", "uv", "run", "--flag",
+		"--env", "A=1", "--env", "B=x=y", "--gpu", "--", "uv", "run", "--flag",
 	}, &stderr)
 	if !ok {
 		t.Fatalf("parse failed (%d): %s", code, stderr.String())
@@ -282,6 +282,7 @@ func TestParseRunFlags(t *testing.T) {
 		WorkingDir: "meristem",
 		Limits:     job.Limits{MemoryBytes: 2 << 30, CPUMillis: 500, Pids: 10},
 		TimeLimit:  90 * time.Minute,
+		GPU:        true,
 	}
 	if opts.runner != "smaug" || !reflect.DeepEqual(opts.job, want) {
 		t.Errorf("got runner %q job %+v, want smaug %+v", opts.runner, opts.job, want)
@@ -295,7 +296,7 @@ func TestParseRunFlagsDefaults(t *testing.T) {
 		t.Fatalf("parse failed: %s", stderr.String())
 	}
 	want := job.Limits{MemoryBytes: 4 << 30, CPUMillis: 4000, Pids: 4096}
-	if opts.job.Limits != want || opts.job.TimeLimit != 0 || !reflect.DeepEqual(opts.job.Command, []string{"true"}) {
+	if opts.job.Limits != want || opts.job.TimeLimit != 0 || opts.job.GPU || !reflect.DeepEqual(opts.job.Command, []string{"true"}) {
 		t.Errorf("defaults: %+v", opts.job)
 	}
 }
@@ -440,5 +441,19 @@ func TestVerboseFlag(t *testing.T) {
 		if !ok || verbose {
 			t.Errorf("%s default: ok=%v verbose=%v", name, ok, verbose)
 		}
+	}
+}
+
+func TestPrintNotices(t *testing.T) {
+	var stderr bytes.Buffer
+	printNotices(job.Job{GPU: true}, &stderr)
+	want := "allmyram run: GPU support is beta: it is tested only with nvidia-smi, a CUDA sample and Ollama, and the runner may pin gVisor's GPU proxy to an older NVIDIA driver interface than the host's\n"
+	if stderr.String() != want {
+		t.Errorf("GPU job notice %q, want %q", stderr.String(), want)
+	}
+	stderr.Reset()
+	printNotices(job.Job{}, &stderr)
+	if stderr.Len() != 0 {
+		t.Errorf("non-GPU job printed %q", stderr.String())
 	}
 }

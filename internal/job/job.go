@@ -40,6 +40,9 @@ type Job struct {
 	Limits     Limits            `json:"limits"`
 	TimeLimit  time.Duration     `json:"time_limit,omitempty"` // wire form: see MarshalJSON
 	Services   []Service         `json:"services,omitempty"`
+	// GPU asks for the runner's GPU (beta); the warden refuses the job if it
+	// has none.
+	GPU bool `json:"gpu,omitempty"`
 }
 
 // minCPUMillis is the smallest CPU limit the kernel accepts: cpu.max's quota
@@ -133,11 +136,13 @@ type jobWire struct {
 	Limits     Limits            `json:"limits"`
 	TimeLimit  string            `json:"time_limit,omitempty"`
 	Services   []Service         `json:"services,omitempty"`
+	GPU        bool              `json:"gpu,omitempty"`
 }
 
 // MarshalJSON writes TimeLimit as a duration string so it reads well on the wire.
 func (j Job) MarshalJSON() ([]byte, error) {
-	w := jobWire{j.Image, j.Command, j.Env, j.WorkingDir, j.Limits, "", j.Services}
+	w := jobWire{Image: j.Image, Command: j.Command, Env: j.Env, WorkingDir: j.WorkingDir,
+		Limits: j.Limits, Services: j.Services, GPU: j.GPU}
 	if j.TimeLimit != 0 {
 		w.TimeLimit = j.TimeLimit.String()
 	}
@@ -157,7 +162,8 @@ func (j *Job) UnmarshalJSON(b []byte) error {
 			return fmt.Errorf("job: time_limit: %w", err)
 		}
 	}
-	*j = Job{w.Image, w.Command, w.Env, w.WorkingDir, w.Limits, d, w.Services}
+	*j = Job{Image: w.Image, Command: w.Command, Env: w.Env, WorkingDir: w.WorkingDir,
+		Limits: w.Limits, TimeLimit: d, Services: w.Services, GPU: w.GPU}
 	return nil
 }
 
