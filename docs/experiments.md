@@ -2102,3 +2102,86 @@ next start was fine.
   containerd (which `deploy/linux/allmyram-proxy.service` should get too).
 - The build needs extra podman privileges and a separate build root for
   image-builder; both are in `spike/vmimage-min/*.args`.
+
+## 24. Garden Linux under Lima
+
+#23 put Fedora's floor (806–927 MB idle, kernel and systemd only) above
+Debian with our whole stack (~700 MB, #18). Gavin (2026-11-25): try Garden
+Linux, which is built from Debian, publishes pinned release images, has a
+`lima` platform feature, and takes custom features through its builder.
+
+### What Garden Linux offers
+
+Read from github.com/gardenlinux/gardenlinux at tag `2150.15.0` (commit
+`fb5e4ef5`, released 2026-11-12), github.com/gardenlinux/builder at the
+commit that tag's `build` script pins (`0196add0`), and docs.gardenlinux.org:
+
+- **Releases** carry `lima-arm64-2150.15.0-fb5e4ef5.tar.xz` (GitHub release
+  asset, sha256 `7e185d67…`): a qcow2, the package manifest, and a
+  `.requirements` file saying `arch=arm64`, `uefi=false`,
+  `secureboot=false`. No `.lima.yaml` is in the release; `bin/generate-lima-yaml.py`
+  writes one from `glrd`, the release database. Its features
+  (`.release`): `lima`, `cloud`, `cloudInit`, `server`, `base`, `ssh`,
+  `log`, `_legacy`, `_fwcfg`, `_slim`; 298 packages: Debian-derived
+  packages from Garden Linux's own apt suite `2150.15.0`, kernel
+  `linux-image-6.18.63-cloud-arm64`, systemd 259.11, cloud-init 26.1,
+  openssh-server, sudo, auditd, qemu-guest-agent.
+- **`features/lima`** (`info.yaml`) includes `cloud` and `cloudInit`, and
+  excludes `sap`, `firewall` and `_selinux`. `pkg.include` adds
+  openssh-server, qemu-guest-agent, sshfs, efibootmgr and friends;
+  `convert.qcow2` turns the raw disk into qcow2; `exec.config` writes a
+  `.lima.yaml` beside the build (`containerd` off, `mounts: ["~"]`
+  read-only, `mountTypesUnsupported: [9p]`, no `vmType`). The docs'
+  how-to and the feature reference name no VM type; the sample manifests
+  name none either, so Lima's default (vz on this Mac) applies.
+- **Boot** (`_legacy`'s `exec.late`): dracut `--no-hostonly` with
+  `kernel-modules` and `kernel-modules-extra`, xz-compressed, then
+  `kernel-install` and `bootctl install` into the ESP: systemd-boot on EFI
+  (syslinux only on amd64). The kernel command line comes from
+  `/etc/kernel/cmdline.d` (`console=ttyS0`, `cgroup_enable=memory
+  swapaccount=1`, `TIMEOUT=1`).
+- **Disk** (`base/fstab`): an ESP labelled `EFI` and an ext4 `ROOT`, `rw`;
+  the builder's `makepart` lays out partitions deepest first, adds
+  `x-systemd.growfs` to `/`, and `cloud`'s `repart.d/root.conf` lets
+  systemd-repart grow it.
+- **Read-only:** the `_readonly` flag was deleted in September 2024
+  (commit `b1291007`, "deprecate _secureboot, _readonly, _trustedboot");
+  `_prod`'s README still names it, and `_nopkg` is only a README and an
+  `info.yaml`. What remains is the `gardener` feature's `fstab.mod`: `/usr`
+  on its own ext4 partition labelled `USR`, mounted `ro`.
+- **The builder** runs in a container (`ghcr.io/gardenlinux/builder`,
+  pinned by commit in `build`); docs.gardenlinux.org's building-images page
+  asks for rootless or rootful Podman or rootless Docker and 8 GiB. A build
+  is `./build <platform>-<features>-<arch>`; `mmdebstrap` bootstraps from
+  `packages.gardenlinux.io/gardenlinux` with the suite named by `VERSION`
+  (`2150.15.0`), so the version fixes the package set. A feature is a
+  directory: `info.yaml`, `pkg.include`/`pkg.exclude`, `file.include` (copied
+  to `/`, root-owned, the exec bit kept), `file.include.stat`, then
+  `exec.config` and `exec.late` in the root, `file.exclude`, `fstab.mod`
+  (the docs' features reference and `builder/configure.chroot`).
+- **Packages for the must-have list** in the `2150.15.0` suite (arm64):
+  containerd 2.3.7, runc 1.4.3, containernetworking-plugins 1.1.1 (Debian's,
+  as in #18), nftables 1.1.6, rsync 3.3.0.
+
+Lima 2.3.0's `30-install-packages.sh` runs `apt-get update` and `apt-get
+install rsync` at boot whenever rsync is missing; the release image has no
+rsync.
+
+### Predictions
+
+Written before running. Lima 2.3.0, `vmType: vz`, arm64, 4 CPUs, 8 GiB,
+footprint as #23 (`spike/lima_footprint.py`).
+
+| Question | Expected |
+|---|---|
+| 1. The published `lima-arm64-2150.15.0` image under vz: guest agent up, share mounted and writable | yes, unchanged; the first boot spends 10–20 s on Lima's `apt-get install rsync` |
+| 2a. Stock Garden Linux idle | 600–750 MB: Debian's cloud kernel, but a generic xz initramfs with every module (Debian's cloud image: 17.6 MB) and auditd |
+| 2b. Stock Debian 13 idle, same day (#23: 664–666) | 640–700 MB |
+| 2c. Breakdown | outside MemTotal within 20 MiB of Debian's 252; guest used 280–380 MiB; the initramfs is the largest difference |
+| 3. Our flavor (`lima` + `allmyram`, `/usr` read-only as `gardener` does it) passes #22's checks 1, 2 and 4 | yes after one to three fixes (the guest agent's prefix on a read-only `/usr`; CNI's plugin directory; something in `cloud`'s sysctls or modprobe blocklist) |
+| 4a. Its idle footprint | 700–850 MB |
+| 4b. Warm start; start to warden job exited (#17 Debian 4.6–6.8 s; #23 C 7.7–8.1 s) | 5–7 s; 5.5–7.5 s |
+| 4c. Fresh instance to job exited (#23 C 11.8–14.1 s) | 9–13 s |
+| 4d. Packages (#23 C 271, stock 298) | 300–330 |
+| 4e. Image: qcow2 and zstd -10 of the raw (#23 C: 615 MB zstd) | qcow2 550–700 MB; zstd 350–450 MB |
+| 4f. Build time | first 10–20 min (builder image, bootstrap), cached 5–10 min |
