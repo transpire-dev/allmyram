@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"io/fs"
+	"log/slog"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -1159,4 +1160,45 @@ func TestEndingAnEndedRunReportsNothing(t *testing.T) {
 	if after := g.record(id); after.Reason != "Completed" || after.TeardownPending || !after.Finished.Equal(before.Finished) {
 		t.Errorf("record %+v after ending it again, want it unchanged from %+v", after, before)
 	}
+}
+
+// Active reports whether a run's record is Starting or Running.
+func TestActive(t *testing.T) {
+	g := newTestRig(t)
+	for _, st := range []State{Starting, Running, Exited, Stopped} {
+		rec := Record{RunID: "r-active-" + strings.ToLower(string(st)), State: st, Job: testJob(), Created: time.Now().UTC()}
+		if err := g.r.store.Put(rec); err != nil {
+			t.Fatal(err)
+		}
+		want := st == Starting || st == Running
+		if got := g.r.Active(rec.RunID); got != want {
+			t.Errorf("Active for a %s run = %v, want %v", st, got, want)
+		}
+	}
+	if g.r.Active("r-0000000000000099") {
+		t.Error("Active for a run with no record = true")
+	}
+}
+
+// SetLog replaces the logger the runner was made with.
+func TestSetLog(t *testing.T) {
+	g := newTestRig(t)
+	rec := Record{RunID: "r-0000000000000001", State: Running, Job: testJob(), Created: time.Now().UTC()}
+	if err := g.r.store.Put(rec); err != nil {
+		t.Fatal(err)
+	}
+	logs := &logBuffer{}
+	g.r.SetLog(slog.New(slog.NewTextHandler(logs, nil)))
+	g.backend.setStopErr(errWardenDown)
+	if err := g.r.Reconcile(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(logs.String(), "could not stop run left from before the restart") {
+		t.Errorf("the new logger got:\n%s", logs)
+	}
+	if g.logs.String() != "" {
+		t.Errorf("the old logger still got:\n%s", g.logs)
+	}
+	g.backend.setStopErr(nil)
+	g.waitFor(rec.RunID, tornDown)
 }

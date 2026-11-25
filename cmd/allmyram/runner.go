@@ -63,16 +63,30 @@ func serveRunner(ctx context.Context, configPath string, proxyLog io.Writer) err
 	if err != nil {
 		return fmt.Errorf("proxy_listen: %w", err)
 	}
+	sinkRecord, err := runner.LoadSinkRecord(cfg)
+	if err != nil {
+		return err
+	}
 
 	backend := warden.Client{Socket: cfg.WardenSocket}
 	r := runner.New(cfg, backend)
 	defer r.Close()
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	tel, err := startTelemetry(ctx, cfg, r, sinkRecord, buildVersion())
+	if err != nil {
+		return fmt.Errorf("telemetry: %w", err)
+	}
+	defer func() { cancel(); tel.Wait() }()
+	// Every logger from here on, the runner's included, sends its lines to
+	// the sink too.
+	slog.SetDefault(slog.New(tel.Handler(runnerLogHandler())))
+	r.SetLog(slog.Default())
 	if err := r.Reconcile(ctx); err != nil {
 		return fmt.Errorf("reconcile runs left from before the restart: %w", err)
 	}
 
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
 	proxy := &egress.Proxy{
 		Listen:   proxyAddr,
 		Resolver: net.DefaultResolver,
@@ -119,15 +133,20 @@ func serveRunner(ctx context.Context, configPath string, proxyLog io.Writer) err
 		// off, and a refusal that looks like clock trouble has it checked.
 		ClockOffset:     clock.Offset,
 		OnSkewedRefusal: clock.Disagreed,
+		SinkRecord:      sinkRecord,
+		OnSinkRecord:    tel.Apply,
 	})
 	if err != nil {
 		return err
 	}
-	if _, err := transport.Listen(ctx, cfg.TailcatKeyFile(), allowed, map[uint16]func(net.Conn){
-		transport.SSHPort: func(c net.Conn) { srv.ServeConn(ctx, c) },
-	}); err != nil {
+	ln, err := transport.Listen(ctx, cfg.TailcatKeyFile(), allowed, map[uint16]func(net.Conn){
+		transport.SSHPort:       func(c net.Conn) { srv.ServeConn(ctx, c) },
+		transport.TelemetryPort: tel.Accept,
+	})
+	if err != nil {
 		return err
 	}
+	tel.SetListener(ln)
 	select {
 	case <-ctx.Done():
 		return nil

@@ -154,6 +154,17 @@ func (r *Runner) Close() {
 	r.monitors.Wait()
 }
 
+// SetLog makes l the runner's logger in place of the slog.Default() New
+// took. Set it before Reconcile.
+func (r *Runner) SetLog(l *slog.Logger) { r.log = l }
+
+// Active reports whether the run's record says it is starting or running.
+// A run without a readable record is not active.
+func (r *Runner) Active(runID string) bool {
+	rec, err := r.store.Get(runID)
+	return err == nil && active(rec.State)
+}
+
 // SetEgressReady opens or closes the egress gate. Submit refuses while it is
 // closed, so no job runs before the egress self-check has passed.
 func (r *Runner) SetEgressReady(ok bool) { r.egressReady.Store(ok) }
