@@ -1300,14 +1300,18 @@ func (f *follower) conclude(final finalLine) int {
 	return ExitFailed
 }
 
-// warnOfPads prints a warning for each pad that needs one. The runner does
-// not report the soft maximum a pad was measured against, so the over-size
-// warning gives the size alone.
+// warnOfPads prints a warning for each pad that needs one. The over-size
+// warning names the soft maximum the runner measured the pad against; when
+// the runner reports none, it gives the size alone.
 func (f *follower) warnOfPads(final finalLine) {
 	warnedCopy := false
 	for _, p := range final.Pads {
 		if p.OverSoftMax {
-			fmt.Fprintf(f.stderr, "allmyram: warning: pad %q is %s, over its soft maximum; it is first in line for clean-up\n", p.Name, formatBytes(p.Bytes))
+			of := ""
+			if p.SoftMaxBytes > 0 {
+				of = " of " + formatBytes(p.SoftMaxBytes)
+			}
+			fmt.Fprintf(f.stderr, "allmyram: warning: pad %q is %s, over its soft maximum%s; it is first in line for clean-up\n", p.Name, formatBytes(p.Bytes), of)
 		}
 		if p.Copied && !warnedCopy {
 			warnedCopy = true

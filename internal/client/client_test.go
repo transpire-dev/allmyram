@@ -192,6 +192,7 @@ func newRig(t *testing.T) *rig {
 			StateDir:         filepath.Join(dir, "state"),
 			RepoDir:          filepath.Join(dir, "repos"),
 			StagingRoot:      filepath.Join(dir, "staging"),
+			PadsRoot:         filepath.Join(dir, "pads"), // beside staging: the same filesystem
 			DefaultTimeLimit: 2 * time.Hour,
 		},
 		backend: &fakeBackend{},
@@ -199,6 +200,9 @@ func newRig(t *testing.T) *rig {
 		store:   &recordingStore{},
 	}
 	if err := os.Mkdir(g.runnerCfg.StagingRoot, 0o770); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(g.runnerCfg.PadsRoot, 0o770); err != nil {
 		t.Fatal(err)
 	}
 	logStart := len(runnerLogs.String())
@@ -2002,6 +2006,10 @@ func TestPadWarnings(t *testing.T) {
 	}{
 		"clean": {pads: []runner.PadResult{{Name: "a", Scope: job.PadRepo, Published: true, Bytes: 5}}},
 		"over soft max": {
+			pads: []runner.PadResult{{Name: "cargo", Scope: job.PadRepo, Published: true, Bytes: 3 << 30, OverSoftMax: true, SoftMaxBytes: 2 << 30}},
+			want: []string{`allmyram: warning: pad "cargo" is 3.0 GiB, over its soft maximum of 2.0 GiB; it is first in line for clean-up`},
+		},
+		"over soft max, maximum unknown": {
 			pads: []runner.PadResult{{Name: "cargo", Scope: job.PadRepo, Published: true, Bytes: 3 << 30, OverSoftMax: true}},
 			want: []string{`allmyram: warning: pad "cargo" is 3.0 GiB, over its soft maximum; it is first in line for clean-up`},
 		},
