@@ -233,6 +233,10 @@ func Load(path, name string, opts Options) (*Client, error) {
 // connecting.
 const defaultCancelTimeout = 90 * time.Second
 
+// finalOutputTimeout bounds reading a cancelled run's last output and how it
+// ended, once the runner has confirmed the cancel.
+const finalOutputTimeout = 30 * time.Second
+
 // AbortWaitOn makes Run and Attach stop waiting for a cancel to be
 // confirmed once abort is done (a second Ctrl-C; see NotifyInterrupts).
 func (c *Client) AbortWaitOn(abort context.Context) { c.abort = abort }
@@ -1137,12 +1141,18 @@ func (f *follower) cancelRun() int {
 	}
 	// The run has ended and its sandbox is stopped: by this cancel, or on
 	// its own just before. The rest of its output is all on the runner.
-	final, err := f.attachOnce(ctx)
+	// The cancel may have used most of its timeout, so reading the rest
+	// gets its own; a second interrupt still ends it.
+	rctx, rcancel := context.WithTimeout(f.c.abort, finalOutputTimeout)
+	defer rcancel()
+	final, err := f.attachOnce(rctx)
 	if err == nil {
 		return f.conclude(final)
 	}
-	fmt.Fprintf(f.stderr, "allmyram: warning: could not read what run %s wrote after the interrupt (%v)\n", f.runID, err)
-	if out, serr := f.c.call(ctx, "status "+f.runID, nil); serr == nil && json.Unmarshal(out, &final) == nil && final.Reason != "" {
+	if f.c.abort.Err() == nil {
+		fmt.Fprintf(f.stderr, "allmyram: warning: could not read what run %s wrote after the interrupt (%v)\n", f.runID, err)
+	}
+	if out, serr := f.c.call(rctx, "status "+f.runID, nil); serr == nil && json.Unmarshal(out, &final) == nil && final.Reason != "" {
 		return f.conclude(final)
 	}
 	fmt.Fprintf(f.stderr, "allmyram: run %s was cancelled\n", f.runID)

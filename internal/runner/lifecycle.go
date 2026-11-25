@@ -43,6 +43,9 @@ type Runner struct {
 	// outputWait bounds how long attach keeps reading a stopped run's output
 	// while its sandbox, which may still be writing it, is not torn down.
 	outputWait time.Duration
+	// logPathWait bounds the Status call that ending a run makes for a log
+	// path the monitor never saw.
+	logPathWait time.Duration
 
 	egressReady atomic.Bool
 
@@ -111,6 +114,7 @@ const (
 	// start wait for both.
 	defaultStopWait         = 2*defaultStopTimeout + 5*time.Second
 	defaultTeardownReminder = 10 * time.Minute
+	defaultLogPathWait      = 5 * time.Second
 )
 
 // New returns a runner. Its egress gate starts closed: Submit refuses until
@@ -128,6 +132,7 @@ func New(cfg Config, b Backend) *Runner {
 		stopWait:         defaultStopWait,
 		teardownReminder: defaultTeardownReminder,
 		outputWait:       defaultStopWait,
+		logPathWait:      defaultLogPathWait,
 		pods:             map[netip.Addr]string{},
 		ctls:             map[string]*runCtl{},
 		ctx:              ctx,
@@ -550,10 +555,13 @@ func (r *Runner) endStep(e *ending) error {
 	if !e.stopped {
 		if e.o.logPath == "" {
 			// A run that ends before the monitor's first poll has no log
-			// path recorded yet; the warden knows it until the Stop.
-			if st, err := r.backend.Status(r.ctx, e.runID); err == nil {
+			// path recorded yet; the warden knows it until the Stop. The
+			// outcome is recorded after this, so the wait is short.
+			ctx, cancel := context.WithTimeout(r.ctx, r.logPathWait)
+			if st, err := r.backend.Status(ctx, e.runID); err == nil {
 				e.o.logPath = st.LogPath
 			}
+			cancel()
 		}
 		if err := r.recordEnd(e.runID, e.o, true); err != nil {
 			errs = append(errs, fmt.Errorf("record run end: %w", err))

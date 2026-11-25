@@ -133,6 +133,8 @@ type fakeBackend struct {
 	stagingRoot, workspaceRoot string
 	// hangStop makes Stop wait until its context ends, as a stuck warden would.
 	hangStop bool
+	// hangStatus does the same for Status.
+	hangStatus bool
 	// stopDelay makes each Stop take this long first.
 	stopDelay time.Duration
 }
@@ -229,6 +231,13 @@ func (f *fakeBackend) eventLog() []string {
 }
 
 func (f *fakeBackend) Status(ctx context.Context, runID string) (warden.StatusResponse, error) {
+	f.mu.Lock()
+	hang := f.hangStatus
+	f.mu.Unlock()
+	if hang {
+		<-ctx.Done()
+		return warden.StatusResponse{}, ctx.Err()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if st, ok := f.status[runID]; ok {

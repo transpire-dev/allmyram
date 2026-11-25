@@ -792,12 +792,19 @@ func (s *sshRig) attachStreaming(id string) <-chan string {
 		s.t.Fatal(err)
 	}
 	lines := make(chan string)
+	// A test that stops reading early must not leave the reader or the
+	// session behind.
+	stop := make(chan struct{})
+	s.t.Cleanup(func() { close(stop); sess.Close() })
 	go func() {
 		defer close(lines)
-		defer sess.Close()
 		sc := bufio.NewScanner(out)
 		for sc.Scan() {
-			lines <- sc.Text()
+			select {
+			case lines <- sc.Text():
+			case <-stop:
+				return
+			}
 		}
 		sess.Wait()
 	}()
@@ -1009,4 +1016,33 @@ func TestCloseDuringStaging(t *testing.T) {
 		t.Errorf("Create called %d times", n)
 	}
 	assertEmpty(t, g.cfg.StagingRoot)
+}
+
+// Ending a run asks the warden for its log path before recording the
+// outcome; a warden that never answers holds that up only briefly.
+func TestEndingDoesNotWaitOnAHungStatus(t *testing.T) {
+	g := newTestRig(t)
+	g.r.poll = time.Hour // the monitor never polls
+	g.r.logPathWait = 50 * time.Millisecond
+	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
+	id, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.backend.mu.Lock()
+	g.backend.hangStatus = true
+	g.backend.mu.Unlock()
+	done := make(chan error, 1)
+	go func() { done <- g.r.Cancel(context.Background(), id) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Cancel: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Cancel waited on the hung Status")
+	}
+	if rec := g.record(id); rec.Reason != "Cancelled" {
+		t.Errorf("record %+v, want Cancelled", rec)
+	}
 }
