@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -1424,5 +1425,25 @@ func TestMissingWorkdirNeverReachesTheWarden(t *testing.T) {
 	}
 	if n := g.backend.createCount(); n != 1 {
 		t.Errorf("Create called %d times, want once (for the good workdir)", n)
+	}
+}
+
+func TestStatusShowsPadResults(t *testing.T) {
+	s := newSSHRig(t)
+	root := s.usePads()
+	s.writeInPad("target", "f", "hello")
+	id := s.padRunWithLog(targetPad)
+	s.waitFor(id, tornDown)
+	out, _, status := s.run("status "+id, "")
+	if status != 0 {
+		t.Fatalf("status: %d %q", status, out)
+	}
+	var st statusLine
+	if err := json.Unmarshal([]byte(out), &st); err != nil {
+		t.Fatal(err)
+	}
+	want := []PadResult{{Name: "target", Scope: job.PadRepo, Published: true, Bytes: 5, Copied: !canReflink(root)}}
+	if !slices.Equal(st.Pads, want) {
+		t.Errorf("status pads %+v, want %+v", st.Pads, want)
 	}
 }
