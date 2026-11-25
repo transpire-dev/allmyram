@@ -150,6 +150,34 @@ func parseCPUs(s string) (int64, error) {
 	return m, nil
 }
 
+// parsePad parses a --pad or --global-pad value, NAME:PATH[:OPTION...], where
+// an option is ro, fresh or max=SIZE. It checks only the syntax; job.Validate
+// checks the pad.
+func parsePad(scope job.PadScope, s string) (job.Pad, error) {
+	parts := strings.Split(s, ":")
+	if len(parts) < 2 || parts[0] == "" || parts[1] == "" {
+		return job.Pad{}, fmt.Errorf("%q is not NAME:PATH[:OPTION...]", s)
+	}
+	p := job.Pad{Name: parts[0], Scope: scope, Path: parts[1]}
+	for _, opt := range parts[2:] {
+		switch {
+		case opt == "ro":
+			p.ReadOnly = true
+		case opt == "fresh":
+			p.Fresh = true
+		case strings.HasPrefix(opt, "max="):
+			n, err := parseMemory(strings.TrimPrefix(opt, "max="))
+			if err != nil {
+				return job.Pad{}, fmt.Errorf("pad option max: %w", err)
+			}
+			p.SoftMaxBytes = n
+		default:
+			return job.Pad{}, fmt.Errorf("unknown pad option %q in %q (want ro, fresh or max=SIZE)", opt, s)
+		}
+	}
+	return p, nil
+}
+
 // runOptions is a parsed `allmyram run`.
 type runOptions struct {
 	config, runner string
@@ -195,6 +223,19 @@ flags:
 	env := envFlag{}
 	fs.Var(env, "env", "`K=V` to set in the job's environment; repeatable")
 
+	var pads []job.Pad
+	padFlag := func(scope job.PadScope) func(string) error {
+		return func(s string) error {
+			p, err := parsePad(scope, s)
+			if err == nil {
+				pads = append(pads, p)
+			}
+			return err
+		}
+	}
+	fs.Func("pad", "a scratch pad shared by jobs on this repo, `NAME:PATH[:OPTION...]`: PATH in the job starts as a clone of the pad and is published back when the job ends. Options: ro (never publish), fresh (start empty), max=SIZE (soft size limit, such as 2G). Repeatable; at most 8 pads", padFlag(job.PadRepo))
+	fs.Func("global-pad", "like --pad, but shared by every repo on the runner, `NAME:PATH[:OPTION...]`", padFlag(job.PadGlobal))
+
 	usage := func(format string, a ...any) (runOptions, int, bool) {
 		fmt.Fprintf(stderr, "allmyram run: "+format+"\n", a...)
 		return runOptions{}, client.ExitFailed, false
@@ -233,6 +274,7 @@ flags:
 	if len(env) > 0 {
 		j.Env = env
 	}
+	j.Pads = pads
 	if err := j.Validate(); err != nil {
 		return usage("%v", err)
 	}

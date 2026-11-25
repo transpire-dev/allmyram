@@ -51,6 +51,17 @@ func gitLine(ctx context.Context, repoDir string, extraEnv []string, args ...str
 	return strings.TrimSpace(string(out)), err
 }
 
+// CurrentBranch returns the branch HEAD is on in repoDir, or "" with no error
+// when HEAD is detached.
+func CurrentBranch(ctx context.Context, repoDir string) (string, error) {
+	branch, err := gitLine(ctx, repoDir, nil, "symbolic-ref", "--short", "-q", "HEAD")
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == 1 {
+		return "", nil // -q: exit 1 with no message means HEAD is not a symbolic ref
+	}
+	return branch, err
+}
+
 // Take commits the working tree of repoDir (tracked changes plus untracked
 // files that .gitignore does not exclude) as a child of HEAD and returns the
 // commit's SHA. It stages into a throwaway index, so the user's index, HEAD,

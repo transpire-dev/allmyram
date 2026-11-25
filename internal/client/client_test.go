@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 	"sync"
@@ -1909,5 +1910,130 @@ func TestCancelFailedButTheTeardownFinished(t *testing.T) {
 	f := &follower{c: c, runID: g.backend.runIDs()[0], stdout: &stdout, stderr: &stderr, offsets: map[string]int64{}}
 	if code := f.cancelRun(); code != 3 || strings.Contains(stderr.String(), "could not stop its sandbox") {
 		t.Errorf("exit %d, stderr %q; want the run's own exit 3 and no teardown complaint", code, stderr.String())
+	}
+}
+
+// submitSpy records what the rig's runner receives in each submit.
+func submitSpy(g *rig) func() []runner.SubmitRequest {
+	var mu sync.Mutex
+	var got []runner.SubmitRequest
+	g.wrapCommands = func(cmds map[string]sshsrv.Handler) {
+		submit := cmds["submit"]
+		cmds["submit"] = func(ctx context.Context, s sshsrv.Session) error {
+			body, err := io.ReadAll(s.Stdin())
+			if err != nil {
+				return err
+			}
+			var req runner.SubmitRequest
+			if err := json.Unmarshal(body, &req); err != nil {
+				return err
+			}
+			mu.Lock()
+			got = append(got, req)
+			mu.Unlock()
+			return submit(ctx, bytesStdinSession{s, bytes.NewReader(body)})
+		}
+	}
+	g.mu.Lock()
+	r := g.r
+	g.mu.Unlock()
+	g.start(r)
+	return func() []runner.SubmitRequest {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]runner.SubmitRequest(nil), got...)
+	}
+}
+
+// bytesStdinSession replaces a session's stdin.
+type bytesStdinSession struct {
+	sshsrv.Session
+	in io.Reader
+}
+
+func (b bytesStdinSession) Stdin() io.Reader { return b.in }
+
+func TestRunSendsPadsAndBranch(t *testing.T) {
+	for name, tc := range map[string]struct {
+		prepare func(t *testing.T, dir string)
+		branch  string
+	}{
+		"on a branch": {func(t *testing.T, dir string) { testGit(t, dir, "checkout", "-q", "-B", "main") }, "main"},
+		"detached":    {func(t *testing.T, dir string) { testGit(t, dir, "checkout", "-q", "--detach") }, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newRig(t)
+			seen := submitSpy(g)
+			dir := workRepo(t, map[string]string{"a.txt": "a\n"})
+			tc.prepare(t, dir)
+			g.writeLog(criLine("stdout", "F", "ok"))
+			g.exited(0)
+			j := testJob()
+			j.Pads = []job.Pad{
+				{Name: "cargo", Scope: job.PadRepo, Path: "/root/.cargo", SoftMaxBytes: 1 << 30},
+				{Name: "uv", Scope: job.PadGlobal, Path: "/cache", ReadOnly: true},
+			}
+			var stdout, stderr bytes.Buffer
+			code := g.client(runnerName).Run(context.Background(), RunRequest{Dir: dir, Job: j, Self: os.Args[0]}, &stdout, &stderr)
+			if code != 0 {
+				t.Fatalf("exit %d, stderr %q", code, stderr.String())
+			}
+			reqs := seen()
+			if len(reqs) != 1 {
+				t.Fatalf("runner saw %d submits, want 1", len(reqs))
+			}
+			if !reflect.DeepEqual(reqs[0].Job.Pads, j.Pads) {
+				t.Errorf("pads = %+v, want %+v", reqs[0].Job.Pads, j.Pads)
+			}
+			if reqs[0].Branch != tc.branch {
+				t.Errorf("branch = %q, want %q", reqs[0].Branch, tc.branch)
+			}
+		})
+	}
+}
+
+func TestPadWarnings(t *testing.T) {
+	const run = "r-0123456789abcdef"
+	exited := runner.Exited
+	for name, tc := range map[string]struct {
+		pads    []runner.PadResult
+		pending bool
+		want    []string // each line, in order
+	}{
+		"clean": {pads: []runner.PadResult{{Name: "a", Scope: job.PadRepo, Published: true, Bytes: 5}}},
+		"over soft max": {
+			pads: []runner.PadResult{{Name: "cargo", Scope: job.PadRepo, Published: true, Bytes: 3 << 30, OverSoftMax: true}},
+			want: []string{`allmyram: warning: pad "cargo" is 3.0 GiB, over its soft maximum; it is first in line for clean-up`},
+		},
+		"plain copy once": {
+			pads: []runner.PadResult{
+				{Name: "a", Scope: job.PadRepo, Published: true, Copied: true},
+				{Name: "b", Scope: job.PadGlobal, Published: true, Copied: true},
+			},
+			want: []string{`allmyram: warning: pad "a" was a plain copy: this runner's filesystem can't clone, so pads are slower and use full disk`},
+		},
+		"not published": {
+			pads: []runner.PadResult{{Name: "a", Scope: job.PadRepo, Error: "no space left"}},
+			want: []string{`allmyram: warning: pad "a" was not published: no space left`},
+		},
+		"pending": {
+			pads:    []runner.PadResult{{Name: "a", Scope: job.PadRepo}},
+			pending: true,
+			want:    []string{`allmyram: pads are still being published on runner "smaug"; see allmyram status --runner smaug ` + run},
+		},
+	} {
+		var stderr bytes.Buffer
+		f := &follower{c: &Client{name: runnerName}, runID: run, stderr: &stderr}
+		code := f.conclude(finalLine{State: exited, Reason: "Completed", Pads: tc.pads, PadsPending: tc.pending})
+		if code != 0 {
+			t.Errorf("%s: exit %d", name, code)
+		}
+		got := strings.Split(strings.TrimSuffix(stderr.String(), "\n"), "\n")
+		if stderr.Len() == 0 {
+			got = nil
+		}
+		if !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: stderr lines %q, want %q", name, got, tc.want)
+		}
 	}
 }
