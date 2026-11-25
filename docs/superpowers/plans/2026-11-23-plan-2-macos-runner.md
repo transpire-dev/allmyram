@@ -295,7 +295,23 @@ No product code. Builds on top of experiment 22's `spike/vmimage` and its `build
 - [ ] **Gate:** bring the numbers to Gavin before Tasks 11+ are written. If the smallest image sits well above the floor, say where the rest goes.
 - [ ] **Step 3: Commit** `docs: record experiment 23, the smallest VM image`.
 
-### Tasks 11+: the VM as a pinned image (outline; written in full after experiment 23)
+### Task 10d: Experiment 24, Garden Linux under Lima (gate)
+
+Decided 2026-11-25 (Gavin): experiment 23 showed Fedora's bare floor (806–927 MB) sits above Debian with our whole stack (~700 MB). Garden Linux is built from Debian, ships a `lima` platform feature (qcow2 plus a generated `.lima.yaml`, cloud-init through its `cloud` feature, SELinux excluded under Lima), publishes pinned release images (2150.x), and takes custom features through `gardenlinux/builder`. Sample manifests: `features/lima/samples/` in github.com/gardenlinux/gardenlinux, `gardenlinux-containerd.yaml` closest to us. Docs: docs.gardenlinux.org/how-to/installation/local/lima, /reference/features/lima.
+
+No product code. Same rules as experiments 22 and 23 (own `LIMA_HOME`, nothing added to `~/Library/Caches/lima`, footprint measured as #18/#22/#23).
+
+**Files:** `spike/gardenlinux/` (feature, build script with `--help`, Lima template), `docs/experiments.md` (`## 24.`, predictions first).
+
+- [ ] **Step 1: Predictions**, then run. Questions:
+  1. The published arm64 `lima` release image boots under Lima 2.3.0 with `vmType: vz` (the docs mention only QEMU): guest agent up, share mounted and writable.
+  2. Its idle footprint at 8 GiB, with #23's breakdown (footprint through boot, outside MemTotal, meminfo, per-unit), beside stock Debian 13.
+  3. Our flavor: `lima` plus an allmyram feature holding experiment 23's must-have list (containerd, runsc, warden, proxy, nftables, `deploy/linux`'s units, proxy `After=containerd.service`), `_readonly` if it works, built with `gardenlinux/builder` on this Mac. It passes #22's checks 1, 2 and 4 (boot, a gVisor job with forced egress, a hard kill mid-job then recreating the instance from the cached image and the next job works).
+  4. Its idle footprint, warm start, fresh-instance start to job, package count, image size, build time; against #18, #23's C and stock Debian.
+- [ ] **Gate:** bring the numbers to Gavin before Tasks 11+ are written.
+- [ ] **Step 2: Commit** `docs: record experiment 24, Garden Linux under Lima`.
+
+### Tasks 11+: the VM as a pinned image (outline; written in full after experiment 24)
 
 - The image build moves from `spike/vmimage` to `deploy/vmimage` with a `just` recipe; the result is published to Gavin's Forgejo (releases or its OCI registry, decided with the spike's sizes).
 - The runner downloads the image, verifies a sha512 pinned in the binary (as gVisor), decompresses once into its cache, and the template names only that file. Lima's bundled `_images/debian-13` (which falls back to unpinned `daily/latest`) goes.
