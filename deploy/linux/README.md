@@ -219,7 +219,9 @@ sudo journalctl -u allmyram-warden
 
 Every flag's value but `--join` is kept under `/etc/allmyram`, so rerunning
 `install.sh` without flags (to install new binaries, say) keeps the runner's
-identity, its trust settings and its configuration.
+identity, its trust settings and its configuration. Upgrade runners before
+clients: a runner refuses a request field it doesn't know, so a newer
+client's runs fail against an older runner.
 
 The warden used to be called the helper. On a host installed under that
 name, `install.sh` stops the runner (and so its jobs), renames the
