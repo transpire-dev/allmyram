@@ -2,6 +2,7 @@ package owner
 
 import (
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -143,4 +144,45 @@ func runJoinRole(t *testing.T, l *Laptop, p join.RunnerParams, role trust.Role, 
 	run.pending, run.laptopErr = i.Wait(ctx)
 	<-done
 	return run
+}
+
+// When the sink's acknowledgement is lost and setting it as the sink fails
+// too, Wait's error is the lost acknowledgement alone and the SetSink
+// failure is SinkErr, so neither hides the other.
+func TestWaitKeepsSetSinkErrorApart(t *testing.T) {
+	l, _ := newJoinLaptop(t, 20*time.Hour)
+	// No agent to sign the sink record with; the join itself needs none
+	// while the day key is valid.
+	must(t, l.Dir.UpdateConfig(func(c *laptopdir.Config) error {
+		c.OwnerAgentSocket = filepath.Join(t.TempDir(), "no-agent.sock")
+		return nil
+	}))
+	p := newSink(t, "collector")
+	// The laptop's fourth message is the acknowledgement.
+	i, _, rc := startPipeInvite(t, l, InviteOptions{Role: trust.RoleSink, Approve: approveAll}, p.NodeKey, 4)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer rc.Close()
+		join.RunRunner(ctx, rc, i.Invite, p, func(join.RunnerResult) error { return nil })
+	}()
+	pd, err := i.Wait(ctx)
+	<-done
+	if pd.Name != "collector" || !errors.Is(err, join.ErrAckLost) {
+		t.Fatalf("Wait = %q, %v; want the sink with join.ErrAckLost", pd.Name, err)
+	}
+	if strings.Contains(err.Error(), "runners' sink") {
+		t.Errorf("Wait's error %q carries the SetSink failure", err)
+	}
+	if i.SinkErr == nil || !strings.Contains(i.SinkErr.Error(), `sink "collector" is recorded on the laptop, but making it the runners' sink failed`) {
+		t.Errorf("SinkErr = %v, want the SetSink failure", i.SinkErr)
+	}
+	cfg, err := l.Dir.ReadConfig()
+	must(t, err)
+	if _, ok := cfg.Sinks["collector"]; !ok {
+		t.Error("the sink is not recorded")
+	}
+	if held := laptopSinkRecord(t, l); held != nil {
+		t.Errorf("a sink record was saved: %v", held)
+	}
 }

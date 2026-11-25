@@ -72,6 +72,9 @@ type Inviting struct {
 	// SinkPush says which runners the new sink record reached, once Wait
 	// has joined a sink.
 	SinkPush PushReport
+	// SinkErr is set when Wait recorded a sink but could not make it the
+	// runners' sink (SetSink failed). The sink stays recorded either way.
+	SinkErr error
 
 	laptop     *Laptop
 	approve    func(context.Context, join.Pending) (bool, error)
@@ -159,8 +162,10 @@ func (i *Inviting) listen(ln inviteListener, addr tailcat.Addr) {
 // wrapping join.ErrAckLost: the member is recorded on the laptop, but may not
 // have heard back, so the caller can tell the owner both. A sink, once
 // recorded, becomes the sink: the owner key signs a sink record naming its
-// client key (a prompt), which is pushed to every runner (see SetSink and
-// SinkPush). Wait closes the invite, whatever happens; call it once.
+// client key (a prompt), which is pushed to every runner (see SetSink,
+// SinkPush and SinkErr); that step's failure is SinkErr, never Wait's error,
+// which is only the join's. Wait closes the invite, whatever happens; call
+// it once.
 func (i *Inviting) Wait(ctx context.Context) (join.Pending, error) {
 	defer i.ln.Close()
 	acceptCtx, cancel := context.WithTimeout(ctx, i.wait)
@@ -191,8 +196,8 @@ func (i *Inviting) Wait(ctx context.Context) (join.Pending, error) {
 		rep, sinkErr := i.laptop.SetSink(ctx, p.ClientNodeKey)
 		i.SinkPush = rep
 		if sinkErr != nil {
-			err = errors.Join(err, fmt.Errorf("sink %q is recorded on the laptop, but making it the runners' sink failed: %w; "+
-				"to try again, run `allmyram invite --sink` and join it again", p.Name, sinkErr))
+			i.SinkErr = fmt.Errorf("sink %q is recorded on the laptop, but making it the runners' sink failed: %w; "+
+				"to try again, run `allmyram invite --sink` and join it again", p.Name, sinkErr)
 		}
 	}
 	return p, err

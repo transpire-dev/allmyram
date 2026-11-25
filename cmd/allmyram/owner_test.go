@@ -495,6 +495,21 @@ func TestInviteOutputNamesSink(t *testing.T) {
 		t.Errorf("stderr %q speaks of revocations", errb.String())
 	}
 
+	// A failure to make the sink the runners' sink exits 1, even after a
+	// lost acknowledgement, which alone exits 0.
+	out.Reset()
+	errb.Reset()
+	sinkErr := errors.New(`sink "collector" is recorded on the laptop, but making it the runners' sink failed: no agent`)
+	if code := reportSinkSet(owner.PushReport{}, sinkErr, &out, &errb); code != 1 || out.String() != "" ||
+		errb.String() != "allmyram invite: "+sinkErr.Error()+"\n" {
+		t.Errorf("sink not set: code=%d stdout=%q stderr=%q, want 1 with the error", code, out.String(), errb.String())
+	}
+	out.Reset()
+	errb.Reset()
+	if code := reportSinkSet(owner.PushReport{Reached: []string{"a"}}, nil, &out, &errb); code != 0 || out.String() != "reached: a\n" {
+		t.Errorf("sink set: code=%d stdout=%q stderr=%q", code, out.String(), errb.String())
+	}
+
 	code, _, errs := runCmd(t, "invite", "--sink", "--tailnet-peer", "100.64.1.2")
 	if code != 2 || !strings.Contains(errs, "--tailnet-peer") {
 		t.Errorf("invite --sink --tailnet-peer: code=%d stderr=%q, want 2 naming the flag", code, errs)

@@ -135,9 +135,21 @@ func runInvite(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	p, err := inviting.Wait(ctx)
 	code := reportInvite(p, err, stdout, stderr)
 	if *sink && code == 0 {
-		printSinkPush(stdout, stderr, inviting.SinkPush)
+		code = reportSinkSet(inviting.SinkPush, inviting.SinkErr, stdout, stderr)
 	}
 	return code
+}
+
+// reportSinkSet says how making a newly recorded sink the runners' sink
+// went, and returns invite's exit status: 1 if it failed, even when the join
+// itself ended well enough to exit 0.
+func reportSinkSet(rep owner.PushReport, sinkErr error, stdout, stderr io.Writer) int {
+	if sinkErr != nil {
+		fmt.Fprintf(stderr, "allmyram invite: %v\n", sinkErr)
+		return 1
+	}
+	printSinkPush(stdout, stderr, rep)
+	return 0
 }
 
 // reportInvite says how an invite ended and returns invite's exit status. A

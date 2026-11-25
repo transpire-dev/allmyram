@@ -1,8 +1,10 @@
 package join
 
 import (
+	"context"
 	"crypto/rand"
 	"errors"
+	"net"
 	"net/netip"
 	"strings"
 	"testing"
@@ -166,5 +168,23 @@ func TestRunnerBundleStillNeedsEgressPeer(t *testing.T) {
 	b.Trust.EgressCheckTailnetPeer = "100.64.1.2"
 	if _, err := SignBundle(priv, b); err == nil || !strings.Contains(err.Error(), "role") {
 		t.Fatalf("a bundle with no role: %v, want a refusal", err)
+	}
+}
+
+// A runner invite needs the laptop's tailnet peer for the runner's egress
+// self-check: RunLaptop refuses to start without one, before it sends
+// anything. A sink invite needs none (TestSinkJoin).
+func TestRunnerInviteNeedsTailnetPeer(t *testing.T) {
+	r := newRig(t)
+	r.hello.TailnetPeer = netip.Addr{}
+	laptopConn, runnerConn := net.Pipe()
+	defer runnerConn.Close()
+	defer laptopConn.Close()
+	_, err := RunLaptop(context.Background(), laptopConn, r.peer, r.inv, r.signPriv, r.hello, r.hooks())
+	if err == nil || !strings.Contains(err.Error(), "for a runner needs a tailnet peer") {
+		t.Fatalf("RunLaptop = %v, want a refusal of a runner invite without a tailnet peer", err)
+	}
+	if len(r.replacementAsked) != 0 || len(r.approved) != 0 {
+		t.Fatal("a hook was called")
 	}
 }
