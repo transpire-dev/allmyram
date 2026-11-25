@@ -127,3 +127,31 @@ func TestClientLoadRefusesNameInBothKinds(t *testing.T) {
 		t.Fatalf("Load = %v, want a refusal of a name that is both a runner and a sink", err)
 	}
 }
+
+// SendRunnerList is for a sink only, and refuses a list over what the sink
+// takes; neither dials.
+func TestSendRunnerListRefusals(t *testing.T) {
+	g := newRig(t)
+	addr, hostKey, _ := g.serveSink("collector")
+	err := g.laptop().UpdateConfig(func(c *laptopdir.Config) error {
+		return c.AddSink("collector", laptopdir.SinkEntry{
+			Address: addr, HostKey: strings.TrimSpace(string(ssh.MarshalAuthorizedKey(hostKey))), ClientNodeKey: key.NewNode().Public().String(),
+		})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = g.clientWith(runnerName, Options{}).SendRunnerList(context.Background(), nil)
+	if err == nil || !strings.Contains(err.Error(), "not a sink") {
+		t.Errorf("SendRunnerList to a runner = %v, want a refusal", err)
+	}
+	big := []ListedRunner{{Name: "a", Address: strings.Repeat("x", maxRunnerList)}}
+	err = g.clientWith("collector", Options{}).SendRunnerList(context.Background(), big)
+	if err == nil || !strings.Contains(err.Error(), "more than") {
+		t.Errorf("SendRunnerList of %d bytes = %v, want a refusal", maxRunnerList, err)
+	}
+	if n := g.dials.Load(); n != 0 {
+		t.Errorf("dialled %d times, want none", n)
+	}
+}

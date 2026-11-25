@@ -18,6 +18,7 @@ import (
 	"golang.org/x/crypto/ssh"
 	"tailscale.com/types/key"
 
+	"allmyram/internal/filelock"
 	"allmyram/internal/trust"
 	"allmyram/internal/trust/trusttest"
 )
@@ -628,5 +629,39 @@ func TestUpdateSinkRecordHoldsTheLock(t *testing.T) {
 	}
 	if err := <-second; err != nil {
 		t.Fatal(err)
+	}
+}
+
+// RemoveSinkRecord deletes the record under its lock; with none, it is no
+// error.
+func TestRemoveSinkRecord(t *testing.T) {
+	d, owner := newDir(t)
+	if err := d.RemoveSinkRecord(); err != nil {
+		t.Fatalf("with no file: %v", err)
+	}
+	rec, err := trust.SignSinkRecord(owner, time.Now(), key.NewNode().Public())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.WriteSinkRecord(rec); err != nil {
+		t.Fatal(err)
+	}
+	unlock, err := filelock.Lock(d.File(SinkRecordLock))
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- d.RemoveSinkRecord() }()
+	select {
+	case err := <-done:
+		t.Fatalf("RemoveSinkRecord finished (%v) while another held the lock", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	unlock()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(d.File(SinkRecordFile)); !os.IsNotExist(err) {
+		t.Errorf("the record remains: %v", err)
 	}
 }

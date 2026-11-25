@@ -67,14 +67,39 @@ func TestInfoReports(t *testing.T) {
 	if !info.DayKeyExpires.Equal(wantEnds) || !info.ClientCertExpires.Equal(wantEnds) {
 		t.Errorf("day key ends %s, client certificate %s; want both %s", info.DayKeyExpires, info.ClientCertExpires, wantEnds)
 	}
-	want := []RunnerInfo{{Name: "balrog"}, {Name: "smaug", HostCertExpires: seen}}
-	if !slices.EqualFunc(info.Runners, want, func(a, b RunnerInfo) bool {
+	want := []MemberInfo{{Name: "balrog"}, {Name: "smaug", HostCertExpires: seen}}
+	if !slices.EqualFunc(info.Runners, want, func(a, b MemberInfo) bool {
 		return a.Name == b.Name && a.HostCertExpires.Equal(b.HostCertExpires)
 	}) {
 		t.Errorf("Runners = %v, want %v", info.Runners, want)
 	}
 	if info.Revocations != 2 {
 		t.Errorf("Revocations = %d, want 2", info.Revocations)
+	}
+}
+
+// Info lists the sinks in client.json apart from the runners, each with its
+// host certificate's expiry as last seen.
+func TestInfoListsSinks(t *testing.T) {
+	l, _ := newLaptop(t, 10*time.Hour)
+	setRunner(t, l, "smaug", laptopdir.RunnerEntry{Address: "a", HostKey: "k"})
+	must(t, l.Dir.UpdateConfig(func(c *laptopdir.Config) error {
+		if err := c.AddSink("collector", laptopdir.SinkEntry{Address: "b", HostKey: "k", ClientNodeKey: "n"}); err != nil {
+			return err
+		}
+		return c.AddSink("archive", laptopdir.SinkEntry{Address: "c", HostKey: "k", ClientNodeKey: "n"})
+	}))
+	seen := time.Unix(now.Add(20*24*time.Hour).Unix(), 0)
+	must(t, l.Dir.RecordHostExpiry("collector", seen))
+
+	info, err := l.Info(ctx)
+	must(t, err)
+	same := func(a, b MemberInfo) bool { return a.Name == b.Name && a.HostCertExpires.Equal(b.HostCertExpires) }
+	if want := []MemberInfo{{Name: "archive"}, {Name: "collector", HostCertExpires: seen}}; !slices.EqualFunc(info.Sinks, want, same) {
+		t.Errorf("Sinks = %v, want %v", info.Sinks, want)
+	}
+	if want := []MemberInfo{{Name: "smaug"}}; !slices.EqualFunc(info.Runners, want, same) {
+		t.Errorf("Runners = %v, want %v", info.Runners, want)
 	}
 }
 

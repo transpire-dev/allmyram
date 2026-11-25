@@ -6,9 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"slices"
-	"strings"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -18,8 +18,8 @@ import (
 	"allmyram/internal/trust"
 )
 
-// RunnerInfo is one runner in client.json.
-type RunnerInfo struct {
+// MemberInfo is one runner or sink in client.json.
+type MemberInfo struct {
 	Name string
 	// HostCertExpires is when its host certificate ends, as last seen on
 	// connecting; zero when never seen.
@@ -43,8 +43,10 @@ type Info struct {
 	// zero when there is none.
 	DayKeyExpires     time.Time
 	ClientCertExpires time.Time
-	// Runners are the runners in client.json, sorted by name.
-	Runners []RunnerInfo
+	// Runners and Sinks are the runners and the sinks in client.json, each
+	// sorted by name.
+	Runners []MemberInfo
+	Sinks   []MemberInfo
 	// Revocations is how many revocations the laptop holds.
 	Revocations int
 	// LaptopClock is the laptop's last measurement of its own clock, taken
@@ -107,10 +109,12 @@ func (l *Laptop) Info(ctx context.Context) (Info, error) {
 	if err != nil {
 		return Info{}, err
 	}
-	for name := range cfg.Runners {
-		info.Runners = append(info.Runners, RunnerInfo{Name: name, HostCertExpires: expiries[name]})
+	for _, name := range slices.Sorted(maps.Keys(cfg.Runners)) {
+		info.Runners = append(info.Runners, MemberInfo{Name: name, HostCertExpires: expiries[name]})
 	}
-	slices.SortFunc(info.Runners, func(a, b RunnerInfo) int { return strings.Compare(a.Name, b.Name) })
+	for _, name := range slices.Sorted(maps.Keys(cfg.Sinks)) {
+		info.Sinks = append(info.Sinks, MemberInfo{Name: name, HostCertExpires: expiries[name]})
+	}
 	info.NTPOff = skew.NTPServer(cfg.NTPServer) == ""
 	if off, at, ok := skew.ReadLaptopOffset(l.Dir.File(laptopdir.ClockOffsetFile)); ok {
 		info.LaptopClock = off
