@@ -1,0 +1,591 @@
+package owner
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"os"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+
+	"allmyram/internal/client"
+	"allmyram/internal/laptopdir"
+	"allmyram/internal/sshsrv"
+	"allmyram/internal/transport"
+	"allmyram/internal/trust"
+	"allmyram/internal/trust/trusttest"
+)
+
+// runnerNet is a set of in-process runners the laptop reaches through
+// Laptop.Dial, each served by sshsrv on loopback and named in client.json.
+type runnerNet struct {
+	t      *testing.T
+	l      *Laptop
+	mu     sync.Mutex
+	byAddr map[string]*testRunner
+}
+
+// testRunner is one runner of a runnerNet.
+type testRunner struct {
+	name    string
+	addr    string
+	hostKey ssh.Signer
+	srv     *sshsrv.Server
+	store   *savedTrust
+	logs    *lockedLog
+	down    atomic.Bool // dials fail while set
+	dials   atomic.Int32
+}
+
+// newRunnerNet makes l dial the runners it will hold. l must be on the real
+// clock: runners check certificates against time.Now.
+func newRunnerNet(t *testing.T, l *Laptop) *runnerNet {
+	t.Helper()
+	// client.Load needs the laptop's tailcat identity, though nothing here
+	// dials through tailcat.
+	_, err := transport.ClientPublicKey(l.Dir.File(laptopdir.TailcatKeyFile))
+	must(t, err)
+	n := &runnerNet{t: t, l: l, byAddr: map[string]*testRunner{}}
+	l.Dial = n.dial
+	return n
+}
+
+func (n *runnerNet) dial(ctx context.Context, addr, _ string, _ io.Writer) (net.Conn, error) {
+	n.mu.Lock()
+	r := n.byAddr[addr]
+	n.mu.Unlock()
+	if r == nil {
+		return nil, fmt.Errorf("test: no runner at %s", addr)
+	}
+	r.dials.Add(1)
+	if r.down.Load() {
+		return nil, fmt.Errorf("test: runner %s is offline", r.name)
+	}
+	var d net.Dialer
+	return d.DialContext(ctx, "tcp", addr)
+}
+
+// add starts a runner called name with a host certificate from the laptop's
+// day key, and names it in client.json.
+func (n *runnerNet) add(name string) *testRunner {
+	n.t.Helper()
+	day, err := n.l.CurrentDayKey()
+	must(n.t, err)
+	hostKey := trusttest.Ed25519Signer(n.t)
+	cert, err := day.SignHost(hostKey.PublicKey(), name, trust.RoleRunner, time.Now())
+	must(n.t, err)
+	return n.addWithCert(name, hostKey, cert)
+}
+
+// addWithCert is add with a host certificate the test made.
+func (n *runnerNet) addWithCert(name string, hostKey ssh.Signer, cert *ssh.Certificate) *testRunner {
+	t := n.t
+	t.Helper()
+	ownerPub, err := n.l.Dir.OwnerPub()
+	must(t, err)
+	r := &testRunner{name: name, hostKey: hostKey, store: &savedTrust{}, logs: &lockedLog{}}
+	r.srv, err = sshsrv.NewServer(sshsrv.Config{
+		Name:        name,
+		Owner:       ownerPub,
+		HostKey:     hostKey,
+		HostCert:    cert,
+		Revocations: trust.NewRevocations(ownerPub),
+		Store:       r.store,
+		Log:         slog.New(slog.NewTextHandler(r.logs, nil)),
+	})
+	must(t, err)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	must(t, err)
+	r.addr = ln.Addr().String()
+	ctx, cancel := context.WithCancel(context.Background())
+	var served sync.WaitGroup
+	served.Add(1)
+	go func() {
+		defer served.Done()
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			served.Add(1)
+			go func() {
+				defer served.Done()
+				r.srv.ServeConn(ctx, c)
+			}()
+		}
+	}()
+	t.Cleanup(func() {
+		ln.Close()
+		cancel()
+		served.Wait()
+		if t.Failed() {
+			t.Logf("runner %s logs:\n%s", name, r.logs.String())
+		}
+	})
+	n.mu.Lock()
+	n.byAddr[r.addr] = r
+	n.mu.Unlock()
+	setRunner(t, n.l, name, laptopdir.RunnerEntry{Address: r.addr, HostKey: authorizedLine(hostKey.PublicKey())})
+	return r
+}
+
+// connectAs makes an SSH connection to r with a client certificate for key
+// signed by the laptop's day key, carrying approval.
+func (r *testRunner) connectAs(t *testing.T, l *Laptop, key ssh.Signer, approval trust.Approval) error {
+	t.Helper()
+	day, err := l.CurrentDayKey()
+	must(t, err)
+	cert, err := day.SignClient(key.PublicKey(), approval, time.Now())
+	must(t, err)
+	certSigner, err := ssh.NewCertSigner(cert, key)
+	must(t, err)
+	c, err := ssh.Dial("tcp", r.addr, &ssh.ClientConfig{
+		User:            trust.ClientPrincipal,
+		Auth:            []ssh.AuthMethod{ssh.PublicKeys(certSigner)},
+		HostKeyCallback: ssh.InsecureIgnoreHostKey(), // the test's own runner
+		Timeout:         5 * time.Second,
+	})
+	if err != nil {
+		return err
+	}
+	return c.Close()
+}
+
+// holds reports whether the runner has saved a revocation of key.
+func (r *testRunner) holds(key ssh.PublicKey) bool {
+	revs := r.store.revocations()
+	return revs != nil && revs.Has(key)
+}
+
+// savedTrust is an sshsrv.Store that keeps what the runner saved in memory.
+type savedTrust struct {
+	mu   sync.Mutex
+	revs *trust.Revocations
+}
+
+func (s *savedTrust) SaveRevocations(r *trust.Revocations) error {
+	cp, err := trust.ParseRevocations(r.Owner(), r.Marshal())
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.revs = cp
+	return nil
+}
+
+func (s *savedTrust) SaveHostCert(*ssh.Certificate) error { return nil }
+
+func (s *savedTrust) revocations() *trust.Revocations {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.revs
+}
+
+type lockedLog struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedLog) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedLog) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// activeKey is the laptop's client key.
+func activeKey(t *testing.T, l *Laptop) ssh.PublicKey {
+	t.Helper()
+	cfg, err := l.Dir.ReadConfig()
+	must(t, err)
+	k, err := l.clientKey(cfg)
+	must(t, err)
+	return k.PublicKey()
+}
+
+func laptopRevocations(t *testing.T, l *Laptop) *trust.Revocations {
+	t.Helper()
+	revs, err := l.Dir.Revocations()
+	must(t, err)
+	return revs
+}
+
+// signsDuring reports how many signatures f asked of the agent.
+func signsDuring(a *trusttest.Agent, f func()) int {
+	before := a.Signs()
+	f()
+	return a.Signs() - before
+}
+
+func TestRevokeRefusesActiveKey(t *testing.T) {
+	l, agent := newLaptop(t, 20*time.Hour)
+	var err error
+	n := signsDuring(agent, func() { _, err = l.Revoke(ctx, activeKey(t, l)) })
+	if !errors.Is(err, ErrActiveKey) {
+		t.Fatalf("Revoke(active key) = %v, want ErrActiveKey", err)
+	}
+	if !strings.Contains(err.Error(), "rotate-client-key") {
+		t.Errorf("error %q should point to rotate-client-key", err)
+	}
+	if n != 0 {
+		t.Errorf("%d signatures asked for; refusing must not prompt", n)
+	}
+	if laptopRevocations(t, l).Len() != 0 {
+		t.Error("a revocation was saved")
+	}
+}
+
+func TestRevokeRefusesNonEd25519Key(t *testing.T) {
+	l, agent := newLaptop(t, 20*time.Hour)
+	p256 := agent.AddP256Owner(t) // any P-256 key will do
+	var err error
+	n := signsDuring(agent, func() { _, err = l.Revoke(ctx, p256) })
+	if err == nil || !strings.Contains(err.Error(), "ssh-ed25519") {
+		t.Fatalf("Revoke(P-256 key) = %v, want a refusal naming ssh-ed25519", err)
+	}
+	if n != 0 {
+		t.Errorf("%d signatures asked for; refusing must not prompt", n)
+	}
+}
+
+func TestRevokePushesAndReports(t *testing.T) {
+	l, agent := newJoinLaptop(t, 20*time.Hour)
+	rn := newRunnerNet(t, l)
+	a := rn.add("a")
+	b := rn.add("b")
+	b.down.Store(true)
+
+	victim := trusttest.Ed25519Signer(t)
+	approval, err := trust.SignApproval(ownerSigner(t, l), victim.PublicKey())
+	must(t, err)
+	if err := a.connectAs(t, l, victim, approval); err != nil {
+		t.Fatalf("before the revocation, a refused the key: %v", err)
+	}
+
+	var rep PushReport
+	n := signsDuring(agent, func() { rep, err = l.Revoke(ctx, victim.PublicKey()) })
+	must(t, err)
+	if n != 1 {
+		t.Errorf("%d signatures asked for, want 1 (the revocation)", n)
+	}
+	if !slices.Equal(rep.Reached, []string{"a"}) {
+		t.Errorf("Reached = %v, want [a]", rep.Reached)
+	}
+	if len(rep.NotReached) != 1 || rep.NotReached["b"] == nil {
+		t.Errorf("NotReached = %v, want b with its error", rep.NotReached)
+	} else if !strings.Contains(rep.NotReached["b"].Error(), "offline") {
+		t.Errorf("b's error %q should be why it was not reached", rep.NotReached["b"])
+	}
+	if !laptopRevocations(t, l).Has(victim.PublicKey()) {
+		t.Error("the laptop did not keep the revocation")
+	}
+	if !a.holds(victim.PublicKey()) {
+		t.Error("a did not save the revocation")
+	}
+	if err := a.connectAs(t, l, victim, approval); err == nil {
+		t.Error("a still admits the revoked key")
+	}
+	if b.holds(victim.PublicKey()) {
+		t.Error("b holds the revocation, though it was offline")
+	}
+}
+
+func TestRevokeAgainDoesNotPrompt(t *testing.T) {
+	l, agent := newLaptop(t, 20*time.Hour)
+	victim := trusttest.Ed25519Signer(t).PublicKey()
+	_, err := l.Revoke(ctx, victim)
+	must(t, err)
+	n := signsDuring(agent, func() { _, err = l.Revoke(ctx, victim) })
+	must(t, err)
+	if n != 0 {
+		t.Errorf("revoking a revoked key asked for %d signatures, want 0", n)
+	}
+	if laptopRevocations(t, l).Len() != 1 {
+		t.Error("the set changed")
+	}
+}
+
+// fillRevocations gives the laptop trust.MaxRevocations revocations.
+func fillRevocations(t *testing.T, l *Laptop) {
+	t.Helper()
+	owner := ownerSigner(t, l)
+	var rs []trust.Revocation
+	for range trust.MaxRevocations {
+		r, err := trust.SignRevocation(owner, trusttest.Ed25519Signer(t).PublicKey())
+		must(t, err)
+		rs = append(rs, r)
+	}
+	must(t, l.Dir.UpdateRevocations(func(revs *trust.Revocations) error {
+		_, err := revs.Merge(rs)
+		return err
+	}))
+}
+
+// wantFullSetError checks err is the refusal of a full revocation set.
+func wantFullSetError(t *testing.T, err error) {
+	t.Helper()
+	if !errors.Is(err, trust.ErrTooManyRevocations) {
+		t.Fatalf("err = %v, want trust.ErrTooManyRevocations", err)
+	}
+	if !strings.Contains(err.Error(), "init") || !strings.Contains(err.Error(), "rejoin") {
+		t.Errorf("error %q should say to run init with a new owner key and rejoin", err)
+	}
+}
+
+func TestRevokeAtCap(t *testing.T) {
+	l, agent := newLaptop(t, 20*time.Hour)
+	fillRevocations(t, l)
+	var err error
+	n := signsDuring(agent, func() { _, err = l.Revoke(ctx, trusttest.Ed25519Signer(t).PublicKey()) })
+	wantFullSetError(t, err)
+	if n != 0 {
+		t.Errorf("%d signatures asked for at the cap, want 0", n)
+	}
+}
+
+func TestRotateReachesOfflineRunnerLater(t *testing.T) {
+	l, _ := newJoinLaptop(t, 20*time.Hour)
+	rn := newRunnerNet(t, l)
+	a := rn.add("a")
+	b := rn.add("b")
+	b.down.Store(true)
+	old := activeKey(t, l)
+
+	rep, err := l.RotateClientKey(ctx, true)
+	must(t, err)
+	if !slices.Equal(rep.Reached, []string{"a"}) || len(rep.NotReached) != 1 || rep.NotReached["b"] == nil {
+		t.Errorf("report = %+v, want a reached and b not", rep)
+	}
+	if bytes.Equal(activeKey(t, l).Marshal(), old.Marshal()) {
+		t.Fatal("the client key file still holds the old key")
+	}
+	if !a.holds(old) {
+		t.Error("a did not get the old key's revocation")
+	}
+
+	// b comes back: one connection as the new key gets in and hands b the
+	// old key's revocation.
+	b.down.Store(false)
+	c, err := client.Load(l.Dir.ConfigPath, "b", client.Options{Dial: l.Dial})
+	must(t, err)
+	if err := c.SyncTrust(ctx); err != nil {
+		t.Fatalf("b refused the new key: %v", err)
+	}
+	if !b.holds(old) {
+		t.Error("b does not hold the old key's revocation after one connection")
+	}
+}
+
+func TestRotatePrompts(t *testing.T) {
+	l, agent := newLaptop(t, 20*time.Hour)
+	ownerPub, err := l.Dir.OwnerPub()
+	must(t, err)
+	old := activeKey(t, l)
+	n := signsDuring(agent, func() { _, err = l.RotateClientKey(ctx, true) })
+	must(t, err)
+	if n != 2 {
+		t.Errorf("%d signatures asked for with a valid day key, want 2 (approval, revocation)", n)
+	}
+	now := activeKey(t, l)
+	cert := clientCert(t, l)
+	if !bytes.Equal(cert.Key.Marshal(), now.Marshal()) {
+		t.Error("the client certificate is not for the new key")
+	}
+	if _, err := trust.CheckClientCert(ownerPub, cert, l.Now(), laptopRevocations(t, l).Has); err != nil {
+		t.Errorf("the new client certificate does not check: %v", err)
+	}
+	approvalBytes, err := os.ReadFile(l.Dir.File(laptopdir.ApprovalFile))
+	must(t, err)
+	approval, err := trust.ParseApproval(approvalBytes)
+	must(t, err)
+	if !bytes.Equal(approval.Key.Marshal(), now.Marshal()) || approval.Verify(ownerPub) != nil {
+		t.Error("the saved approval is not the owner's approval of the new key")
+	}
+	if !laptopRevocations(t, l).Has(old) {
+		t.Error("the laptop holds no revocation of the old key")
+	}
+}
+
+func TestRotateRenewsShortDayKey(t *testing.T) {
+	l, agent := newLaptop(t, time.Hour)
+	var err error
+	n := signsDuring(agent, func() { _, err = l.RotateClientKey(ctx, true) })
+	must(t, err)
+	if n != 3 {
+		t.Errorf("%d signatures asked for with an hour left on the day key, want 3 (approval, day key, revocation)", n)
+	}
+}
+
+func TestRotateKeepsShortDayKeyWithoutTerminal(t *testing.T) {
+	l, agent := newLaptop(t, time.Hour)
+	var err error
+	n := signsDuring(agent, func() { _, err = l.RotateClientKey(ctx, false) })
+	must(t, err)
+	if n != 2 {
+		t.Errorf("%d signatures asked for with an hour left on the day key and no terminal, want 2 (approval, revocation)", n)
+	}
+}
+
+func TestRotateRefusedApprovalChangesNothing(t *testing.T) {
+	l, agent := newLaptop(t, 20*time.Hour)
+	keyBefore, err := os.ReadFile(l.Dir.File(laptopdir.ClientKeyFile))
+	must(t, err)
+	certBefore, err := os.ReadFile(l.Dir.File(laptopdir.ClientCertFile))
+	must(t, err)
+	must(t, agent.Lock([]byte("locked")))
+	if _, err := l.RotateClientKey(ctx, true); err == nil {
+		t.Fatal("RotateClientKey succeeded with the agent locked")
+	}
+	keyAfter, err := os.ReadFile(l.Dir.File(laptopdir.ClientKeyFile))
+	must(t, err)
+	certAfter, err := os.ReadFile(l.Dir.File(laptopdir.ClientCertFile))
+	must(t, err)
+	if !bytes.Equal(keyBefore, keyAfter) || !bytes.Equal(certBefore, certAfter) {
+		t.Error("the client key or certificate changed")
+	}
+}
+
+func TestRotateAtCap(t *testing.T) {
+	l, agent := newLaptop(t, 20*time.Hour)
+	fillRevocations(t, l)
+	old := activeKey(t, l)
+	var err error
+	n := signsDuring(agent, func() { _, err = l.RotateClientKey(ctx, true) })
+	wantFullSetError(t, err)
+	if n != 0 {
+		t.Errorf("%d signatures asked for at the cap, want 0", n)
+	}
+	if !bytes.Equal(activeKey(t, l).Marshal(), old.Marshal()) {
+		t.Error("the client key changed")
+	}
+}
+
+func TestRotateWithOwnKeyRevoked(t *testing.T) {
+	// A restored laptop learns its key is revoked; rotating replaces it
+	// without signing the revocation again.
+	l, agent := newLaptop(t, 20*time.Hour)
+	old := activeKey(t, l)
+	r, err := trust.SignRevocation(ownerSigner(t, l), old)
+	must(t, err)
+	must(t, l.Dir.UpdateRevocations(func(revs *trust.Revocations) error {
+		_, err := revs.Merge([]trust.Revocation{r})
+		return err
+	}))
+	n := signsDuring(agent, func() { _, err = l.RotateClientKey(ctx, true) })
+	must(t, err)
+	if n != 1 {
+		t.Errorf("%d signatures asked for, want 1 (the approval)", n)
+	}
+	if laptopRevocations(t, l).Has(activeKey(t, l)) {
+		t.Error("the new key is revoked")
+	}
+}
+
+func TestRenewAfterExpiry(t *testing.T) {
+	l, _ := newJoinLaptop(t, 20*time.Hour)
+	rn := newRunnerNet(t, l)
+	// A host certificate from a day key made 31 days ago has expired.
+	then := time.Now().Add(-31 * 24 * time.Hour)
+	oldDay, _, err := trust.NewDayKey(ownerSigner(t, l), then)
+	must(t, err)
+	hostKey := trusttest.Ed25519Signer(t)
+	expired, err := oldDay.SignHost(hostKey.PublicKey(), "a", trust.RoleRunner, then)
+	must(t, err)
+	a := rn.addWithCert("a", hostKey, expired)
+	if !strings.Contains(a.logs.String(), "the host certificate has expired") {
+		t.Errorf("runner logs %q, want its warning about the expired certificate", a.logs.String())
+	}
+
+	connect := func() error {
+		c, err := client.Load(l.Dir.ConfigPath, "a", client.Options{Dial: l.Dial})
+		must(t, err)
+		return c.SyncTrust(ctx)
+	}
+	if err := connect(); err == nil || !strings.Contains(err.Error(), "renew") {
+		t.Fatalf("connecting with an expired host certificate = %v, want a refusal pointing to renew", err)
+	}
+	must(t, l.Renew(ctx, "a"))
+	if err := connect(); err != nil {
+		t.Fatalf("after Renew, connecting = %v", err)
+	}
+}
+
+func TestRenewUnknownRunner(t *testing.T) {
+	l, _ := newJoinLaptop(t, 20*time.Hour)
+	newRunnerNet(t, l)
+	if err := l.Renew(ctx, "nobody"); err == nil || !strings.Contains(err.Error(), "nobody") {
+		t.Fatalf("Renew(unknown) = %v, want an error naming it", err)
+	}
+}
+
+func TestRemove(t *testing.T) {
+	l, _ := newJoinLaptop(t, 20*time.Hour)
+	rn := newRunnerNet(t, l)
+	a := rn.add("a")
+	rn.add("b")
+	must(t, l.Remove("a"))
+	rs := runners(t, l)
+	if _, ok := rs["a"]; ok {
+		t.Error("a is still in client.json")
+	}
+	if _, ok := rs["b"]; !ok {
+		t.Error("b was dropped too")
+	}
+	if a.dials.Load() != 0 {
+		t.Errorf("Remove dialled the runner %d times; it changes nothing there", a.dials.Load())
+	}
+	if err := l.Remove("a"); err == nil || !strings.Contains(err.Error(), `"a"`) {
+		t.Errorf("removing a again = %v, want an error naming it", err)
+	}
+}
+
+func TestRotateKeepsOldKeyWhenRevocationRefused(t *testing.T) {
+	l, agent := newLaptop(t, 20*time.Hour)
+	old := activeKey(t, l)
+	agent.RefuseAfter(1) // the approval is signed; the revocation is refused
+	_, err := l.RotateClientKey(ctx, true)
+	var rerr *RotateRevokeError
+	if !errors.As(err, &rerr) {
+		t.Fatalf("RotateClientKey = %v, want a *RotateRevokeError", err)
+	}
+	if !bytes.Equal(rerr.OldKey.Marshal(), old.Marshal()) {
+		t.Error("the error does not carry the old key")
+	}
+	line := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(old)))
+	if !strings.Contains(err.Error(), "allmyram revoke '"+line+"'") || !strings.Contains(err.Error(), "the new key is in place") {
+		t.Errorf("error %q should say the new key is in place and give the revoke command with the old key's line", err)
+	}
+	if bytes.Equal(activeKey(t, l).Marshal(), old.Marshal()) {
+		t.Error("the old key is still active; the new one should be in place")
+	}
+	if laptopRevocations(t, l).Len() != 0 {
+		t.Error("a revocation was saved")
+	}
+
+	// The owner pastes the line into revoke.
+	agent.RefuseAfter(1 << 20)
+	pasted, _, _, _, err := ssh.ParseAuthorizedKey([]byte(line))
+	must(t, err)
+	if _, err := l.Revoke(ctx, pasted); err != nil {
+		t.Fatalf("Revoke(old key) = %v", err)
+	}
+	if !laptopRevocations(t, l).Has(old) {
+		t.Error("the old key is not revoked")
+	}
+}

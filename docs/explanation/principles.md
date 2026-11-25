@@ -125,7 +125,9 @@ simplification that buys, without closing off what comes later.
   is the person whose job gets preempted.
 - Jobs get no secrets or registry credentials, and client and runner need no
   compatibility promise, because one owner upgrades both.
-- Short certificate lifetimes stand in for revocation.
+- Revocation is one owner-signed list that every runner holds and every
+  connection syncs, capped at 256 keys; a client certificate lasts only as
+  long as the day key that signed it, a day at most.
 - The proxy's v1 policy is deliberately crude, and correct.
 - Nothing rules out cloud workers or more owners later; provisioning stays
   separate for that reason.

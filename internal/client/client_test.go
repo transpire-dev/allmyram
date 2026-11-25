@@ -25,12 +25,14 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"allmyram/internal/ca"
 	"allmyram/internal/crilog"
 	"allmyram/internal/job"
 	"allmyram/internal/runner"
+	"allmyram/internal/skew"
 	"allmyram/internal/sshsrv"
 	"allmyram/internal/transport"
+	"allmyram/internal/trust"
+	"allmyram/internal/trust/trusttest"
 	"allmyram/internal/warden"
 )
 
@@ -49,7 +51,7 @@ func TestMain(m *testing.M) {
 	dialRunner = tcpDial
 	// git runs the test binary as its ssh: "<self> git-ssh HOST CMD".
 	if len(os.Args) > 1 && os.Args[1] == "git-ssh" {
-		os.Exit(GitSSH(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
+		os.Exit(GitSSH(os.Args[2:], os.Stdin, os.Stdout, os.Stderr, nil))
 	}
 	slog.SetDefault(slog.New(slog.NewTextHandler(runnerLogs, nil)))
 	os.Exit(m.Run())
@@ -123,18 +125,35 @@ const runnerName = "smaug"
 // rig is an in-process runner served over SSH on loopback, and a client
 // config that names it.
 type rig struct {
-	t          *testing.T
-	runnerCfg  runner.Config
-	backend    *fakeBackend
-	caSigner   ssh.Signer
-	hostSigner ssh.Signer
-	ln         net.Listener
-	configPath string
-	logPath    string // the job's CRI log
+	t         *testing.T
+	runnerCfg runner.Config
+	backend   *fakeBackend
+	// owner (owner.pub on the laptop) certified day, which signed the
+	// laptop's client certificate and the runner's host certificate.
+	owner    ssh.Signer
+	day      trust.DayKey
+	srvOwner ssh.PublicKey // the owner the runner checks against
+	hostKey  ssh.Signer    // pinned in client.json
+	hostCert *ssh.Certificate
+	// srvRevocations is the set the runner starts with; store sees what it
+	// saves.
+	srvRevocations []trust.Revocation
+	store          *recordingStore
+	srvNow         func() time.Time   // the runner's clock; nil is time.Now
+	srvOffset      func() skew.Offset // what the runner knows of its clock; nil is unknown
+	clientKey      ssh.PublicKey      // the laptop's client key
+	// plainHostKey, if set, makes start serve SSH presenting this plain
+	// key instead of a runner.
+	plainHostKey ssh.Signer
+	ln           net.Listener
+	configPath   string
+	logPath      string // the job's CRI log
 
 	mu  sync.Mutex
 	r   *runner.Runner
-	srv *sshsrv.Server
+	srv interface {
+		ServeConn(context.Context, net.Conn)
+	}
 	// wrapCommands, if set before start, may replace the runner's handlers.
 	wrapCommands func(map[string]sshsrv.Handler)
 	srvContext   context.Context
@@ -167,15 +186,15 @@ func newRig(t *testing.T) *rig {
 		},
 		backend: &fakeBackend{},
 		logPath: filepath.Join(dir, "main.log"),
+		store:   &recordingStore{},
 	}
 	if err := os.Mkdir(g.runnerCfg.StagingRoot, 0o770); err != nil {
 		t.Fatal(err)
 	}
 	logStart := len(runnerLogs.String())
-	if g.caSigner, _, err = ca.NewCA(); err != nil {
-		t.Fatal(err)
-	}
-	g.hostSigner = g.hostCertSigner(g.caSigner, runnerName)
+	g.owner, g.day = newOwnerAndDayKey(t)
+	g.srvOwner = g.owner.PublicKey()
+	g.hostKey, g.hostCert = newHostCert(t, g.day, runnerName)
 
 	g.ln, err = net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -211,29 +230,30 @@ func newRig(t *testing.T) *rig {
 		}
 	})
 
-	g.configPath = g.writeClientConfig(dir, g.caSigner, nil)
-	prev := dialRunner
-	dialRunner = func(ctx context.Context, addr, keyFile string, tailcatLog io.Writer) (net.Conn, error) {
-		g.connMu.Lock()
-		g.tailcatLog = tailcatLog
-		g.connMu.Unlock()
-		g.dials.Add(1)
-		if g.failDials.Load() > 0 {
-			g.failDials.Add(-1)
-			return nil, fmt.Errorf("test: dial refused")
-		}
-		c, err := tcpDial(ctx, addr, keyFile, tailcatLog)
-		if err != nil {
-			return nil, err
-		}
-		tc := newTestConn(c)
-		g.connMu.Lock()
-		g.conns = append(g.conns, tc)
-		g.connMu.Unlock()
-		return tc, nil
-	}
-	t.Cleanup(func() { dialRunner = prev })
+	g.configPath = g.writeClientConfig(dir, nil)
 	return g
+}
+
+// dial is the rig's Options.Dial: loopback TCP, counted, and failing the
+// first failDials attempts.
+func (g *rig) dial(ctx context.Context, addr, keyFile string, tailcatLog io.Writer) (net.Conn, error) {
+	g.connMu.Lock()
+	g.tailcatLog = tailcatLog
+	g.connMu.Unlock()
+	g.dials.Add(1)
+	if g.failDials.Load() > 0 {
+		g.failDials.Add(-1)
+		return nil, fmt.Errorf("test: dial refused")
+	}
+	c, err := tcpDial(ctx, addr, keyFile, tailcatLog)
+	if err != nil {
+		return nil, err
+	}
+	tc := newTestConn(c)
+	g.connMu.Lock()
+	g.conns = append(g.conns, tc)
+	g.connMu.Unlock()
+	return tc, nil
 }
 
 // start serves r's commands; connections made from now on reach it.
@@ -245,8 +265,111 @@ func (g *rig) start(r *runner.Runner) {
 		g.wrapCommands(commands)
 	}
 	g.mu.Lock()
-	g.r, g.srv, g.srvContext, g.srvCancel = r, sshsrv.NewServer(g.caSigner.PublicKey(), g.hostSigner, commands), ctx, cancel
+	defer g.mu.Unlock()
+	if g.plainHostKey != nil {
+		g.r, g.srv, g.srvContext, g.srvCancel = r, plainHostKeyServer{g.plainHostKey}, ctx, cancel
+		return
+	}
+	revs := trust.NewRevocations(g.srvOwner)
+	if _, err := revs.Merge(g.srvRevocations); err != nil {
+		g.t.Fatal(err)
+	}
+	srv, err := sshsrv.NewServer(sshsrv.Config{
+		Name:        runnerName,
+		Owner:       g.srvOwner,
+		HostKey:     g.hostKey,
+		HostCert:    g.hostCert,
+		Revocations: revs,
+		Store:       g.store,
+		Commands:    commands,
+		Now:         g.srvNow,
+		ClockOffset: g.srvOffset,
+	})
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	g.r, g.srv, g.srvContext, g.srvCancel = r, srv, ctx, cancel
+}
+
+// recordingStore is an sshsrv.Store that keeps what the runner saved in
+// memory, for tests to look at.
+type recordingStore struct {
+	mu          sync.Mutex
+	revocations *trust.Revocations // a copy of the last set saved
+	hostCerts   []*ssh.Certificate
+}
+
+func (s *recordingStore) SaveRevocations(r *trust.Revocations) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cp, err := trust.ParseRevocations(r.Owner(), r.Marshal())
+	if err != nil {
+		return err
+	}
+	s.revocations = cp
+	return nil
+}
+
+func (s *recordingStore) SaveHostCert(c *ssh.Certificate) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.hostCerts = append(s.hostCerts, c)
+	return nil
+}
+
+func (s *recordingStore) savedHostCerts() []*ssh.Certificate {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]*ssh.Certificate(nil), s.hostCerts...)
+}
+
+// savedRevocations is the set the runner last saved, or nil.
+func (s *recordingStore) savedRevocations() *trust.Revocations {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.revocations
+}
+
+// restartSSH serves the same runner again after change has altered the rig's
+// SSH settings (host certificate, owner, revocations).
+func (g *rig) restartSSH(change func()) {
+	g.mu.Lock()
+	change()
+	r := g.r
 	g.mu.Unlock()
+	g.start(r)
+}
+
+// plainHostKeyServer completes SSH handshakes presenting a plain host key,
+// which the client must refuse before authenticating.
+type plainHostKeyServer struct{ key ssh.Signer }
+
+func (p plainHostKeyServer) ServeConn(ctx context.Context, c net.Conn) {
+	defer c.Close()
+	stop := context.AfterFunc(ctx, func() { c.Close() })
+	defer stop()
+	cfg := &ssh.ServerConfig{NoClientAuth: true}
+	cfg.AddHostKey(p.key)
+	if sc, _, _, err := ssh.NewServerConn(c, cfg); err == nil {
+		sc.Close()
+	}
+}
+
+// newOwnerAndDayKey makes an owner key in an in-process agent and a day key
+// it certified.
+func newOwnerAndDayKey(t *testing.T) (ssh.Signer, trust.DayKey) {
+	t.Helper()
+	agent := trusttest.StartAgent(t)
+	owner, err := trust.ConnectOwner(agent.Socket, agent.AddEd25519Owner(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { owner.Close() })
+	day, _, err := trust.NewDayKey(owner.Signer(), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return owner.Signer(), day
 }
 
 // replyLostSession hides a command's output from the client.
@@ -272,7 +395,7 @@ func (g *rig) restart() {
 // restartWithHostKey serves the same runner presenting host as its host key.
 func (g *rig) restartWithHostKey(host ssh.Signer) {
 	g.mu.Lock()
-	g.hostSigner = host
+	g.plainHostKey = host
 	r := g.r
 	g.mu.Unlock()
 	g.start(r)
@@ -305,24 +428,27 @@ func (g *rig) freeze() {
 	}
 }
 
-func (g *rig) hostCertSigner(caSigner ssh.Signer, principal string) ssh.Signer {
-	g.t.Helper()
-	hostKey := newSigner(g.t)
-	cert, err := ca.SignHost(caSigner, hostKey.PublicKey(), principal, time.Now())
-	if err != nil {
-		g.t.Fatal(err)
-	}
-	s, err := ssh.NewCertSigner(cert, hostKey)
-	if err != nil {
-		g.t.Fatal(err)
-	}
-	return s
+// newHostCert makes a host key and a certificate for it from day.
+func newHostCert(t *testing.T, day trust.DayKey, principal string) (ssh.Signer, *ssh.Certificate) {
+	t.Helper()
+	return newHostCertFor(t, day, newSigner(t), principal)
 }
 
-// writeClientConfig writes a client key, its certificate from caSigner, the
-// CA's public key (trustedCA, or caSigner's if nil) and a client.json naming
-// the rig's runner, and returns the config's path.
-func (g *rig) writeClientConfig(dir string, caSigner ssh.Signer, extraRunners map[string]map[string]string) string {
+// newHostCertFor certifies hostKey under principal with day, now.
+func newHostCertFor(t *testing.T, day trust.DayKey, hostKey ssh.Signer, principal string) (ssh.Signer, *ssh.Certificate) {
+	t.Helper()
+	cert, err := day.SignHost(hostKey.PublicKey(), principal, trust.RoleRunner, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return hostKey, cert
+}
+
+// writeClientConfig writes a client key, its approval and certificate from
+// the rig's owner and day key, owner.pub, and a client.json naming the rig's
+// runner (and extraRunners, whose host_key defaults to the rig's), and
+// returns the config's path.
+func (g *rig) writeClientConfig(dir string, extraRunners map[string]map[string]string) string {
 	g.t.Helper()
 	_, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -332,7 +458,11 @@ func (g *rig) writeClientConfig(dir string, caSigner ssh.Signer, extraRunners ma
 	if err != nil {
 		g.t.Fatal(err)
 	}
-	cert, err := ca.SignClient(caSigner, signer.PublicKey(), "test-client", time.Now())
+	approval, err := trust.SignApproval(g.owner, signer.PublicKey())
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	cert, err := g.day.SignClient(signer.PublicKey(), approval, time.Now())
 	if err != nil {
 		g.t.Fatal(err)
 	}
@@ -351,13 +481,18 @@ func (g *rig) writeClientConfig(dir string, caSigner ssh.Signer, extraRunners ma
 	}
 	write("client", pem.EncodeToMemory(block), 0o600)
 	write("client-cert.pub", ssh.MarshalAuthorizedKey(cert), 0o644)
-	write("ca.pub", ssh.MarshalAuthorizedKey(g.caSigner.PublicKey()), 0o644)
+	write("owner.pub", ssh.MarshalAuthorizedKey(g.owner.PublicKey()), 0o644)
+	g.clientKey = signer.PublicKey()
 	// A real client tailcat identity (created 0600), though tests dial TCP.
 	if _, err := transport.ClientPublicKey(filepath.Join(cfgDir, "tailcat.json")); err != nil {
 		g.t.Fatal(err)
 	}
-	runners := map[string]map[string]string{runnerName: {"address": g.ln.Addr().String()}}
+	hostKey := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(g.hostKey.PublicKey())))
+	runners := map[string]map[string]string{runnerName: {"address": g.ln.Addr().String(), "host_key": hostKey}}
 	for k, v := range extraRunners {
+		if _, ok := v["host_key"]; !ok {
+			v["host_key"] = hostKey
+		}
 		runners[k] = v
 	}
 	cfg, err := json.Marshal(map[string]any{"runners": runners})
@@ -370,7 +505,17 @@ func (g *rig) writeClientConfig(dir string, caSigner ssh.Signer, extraRunners ma
 
 func (g *rig) client(name string) *Client {
 	g.t.Helper()
-	c, err := Load(g.configPath, name)
+	return g.clientWith(name, Options{})
+}
+
+// clientWith loads a client with opts, dialling through the rig unless
+// opts.Dial is set.
+func (g *rig) clientWith(name string, opts Options) *Client {
+	g.t.Helper()
+	if opts.Dial == nil {
+		opts.Dial = g.dial
+	}
+	c, err := Load(g.configPath, name, opts)
 	if err != nil {
 		g.t.Fatal(err)
 	}
@@ -958,7 +1103,7 @@ func TestRefusesUncertifiedRunner(t *testing.T) {
 	t.Run("wrong principal", func(t *testing.T) {
 		g := newRig(t)
 		// "impostor" is the same address, but the host certificate names smaug.
-		g.configPath = g.writeClientConfig(t.TempDir(), g.caSigner, map[string]map[string]string{
+		g.configPath = g.writeClientConfig(t.TempDir(), map[string]map[string]string{
 			"impostor": {"address": g.ln.Addr().String()},
 		})
 		err := g.client("impostor").Status(context.Background(), "r-0123456789abcdef", io.Discard)
@@ -971,16 +1116,12 @@ func TestRefusesUncertifiedRunner(t *testing.T) {
 	})
 	t.Run("other CA", func(t *testing.T) {
 		g := newRig(t)
-		other, _, err := ca.NewCA()
-		if err != nil {
-			t.Fatal(err)
-		}
-		g.mu.Lock()
-		g.hostSigner = g.hostCertSigner(other, runnerName)
-		r := g.r
-		g.mu.Unlock()
-		g.start(r)
-		err = g.client(runnerName).Status(context.Background(), "r-0123456789abcdef", io.Discard)
+		other, otherDay := newOwnerAndDayKey(t)
+		g.restartSSH(func() {
+			g.srvOwner = other.PublicKey()
+			_, g.hostCert = newHostCertFor(t, otherDay, g.hostKey, runnerName)
+		})
+		err := g.client(runnerName).Status(context.Background(), "r-0123456789abcdef", io.Discard)
 		if err == nil || !strings.Contains(err.Error(), "host") {
 			t.Errorf("status against a runner certified by another CA: %v", err)
 		}
@@ -1027,7 +1168,7 @@ func TestHandshakeHonoursCancel(t *testing.T) {
 			c.Close()
 		}
 	}()
-	g.configPath = g.writeClientConfig(t.TempDir(), g.caSigner, map[string]map[string]string{
+	g.configPath = g.writeClientConfig(t.TempDir(), map[string]map[string]string{
 		"silent": {"address": silent.Addr().String()},
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
@@ -1117,13 +1258,13 @@ func TestPrintSkipsWhatWasPrinted(t *testing.T) {
 
 func TestLoad(t *testing.T) {
 	g := newRig(t)
-	if _, err := Load(g.configPath, "nope"); err == nil || !strings.Contains(err.Error(), `"nope"`) {
+	if _, err := Load(g.configPath, "nope", Options{}); err == nil || !strings.Contains(err.Error(), `"nope"`) {
 		t.Errorf("unknown runner: %v", err)
 	}
 	if err := os.Chmod(g.configPath, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Load(g.configPath, runnerName); err == nil || !strings.Contains(err.Error(), "0600") {
+	if _, err := Load(g.configPath, runnerName, Options{}); err == nil || !strings.Contains(err.Error(), "0600") {
 		t.Errorf("world-readable config: %v", err)
 	}
 	if err := os.Chmod(g.configPath, 0o600); err != nil {
@@ -1132,7 +1273,7 @@ func TestLoad(t *testing.T) {
 	if err := os.WriteFile(g.configPath, []byte(`{"runners":{},"surprise":1}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Load(g.configPath, runnerName); err == nil || !strings.Contains(err.Error(), "surprise") {
+	if _, err := Load(g.configPath, runnerName, Options{}); err == nil || !strings.Contains(err.Error(), "surprise") {
 		t.Errorf("unknown field: %v", err)
 	}
 }
@@ -1149,12 +1290,12 @@ func TestLoadRefusesExposedOrMissingSecrets(t *testing.T) {
 	}{
 		{"readable SSH key", func() error { return os.Chmod(key, 0o644) }, func() error { return os.Chmod(key, 0o600) }, []string{key, "0600"}},
 		{"readable tailcat key", func() error { return os.Chmod(tailcatKey, 0o640) }, func() error { return os.Chmod(tailcatKey, 0o600) }, []string{tailcatKey, "0600"}},
-		{"missing tailcat key", func() error { return os.Rename(tailcatKey, tailcatKey+".away") }, func() error { return os.Rename(tailcatKey+".away", tailcatKey) }, []string{tailcatKey, "allmyram client-key --config " + g.configPath}},
+		{"missing tailcat key", func() error { return os.Rename(tailcatKey, tailcatKey+".away") }, func() error { return os.Rename(tailcatKey+".away", tailcatKey) }, []string{tailcatKey, "allmyram invite --config " + g.configPath}},
 	} {
 		if err := tc.spoil(); err != nil {
 			t.Fatal(err)
 		}
-		_, err := Load(g.configPath, runnerName)
+		_, err := Load(g.configPath, runnerName, Options{})
 		for _, w := range tc.want {
 			if err == nil || !strings.Contains(err.Error(), w) {
 				t.Errorf("%s: Load = %v, want an error mentioning %q", tc.name, err, w)
@@ -1169,7 +1310,7 @@ func TestLoadRefusesExposedOrMissingSecrets(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := Load(g.configPath, runnerName); err != nil {
+	if _, err := Load(g.configPath, runnerName, Options{}); err != nil {
 		t.Errorf("after fixing: %v", err)
 	}
 }
@@ -1183,8 +1324,11 @@ func TestMissingTailcatKeyFailsAtOnce(t *testing.T) {
 	}
 	var stdout, stderr bytes.Buffer
 	code := c.Attach(context.Background(), "r-0123456789abcdef", &stdout, &stderr)
-	if code != 125 || !strings.Contains(stderr.String(), "allmyram client-key") {
-		t.Errorf("exit %d, stderr %q; want 125 and how to create the identity", code, stderr.String())
+	if code != 125 || !strings.Contains(stderr.String(), "allmyram invite") || !strings.Contains(stderr.String(), "--join") {
+		t.Errorf("exit %d, stderr %q; want 125 and how to rejoin, which creates the identity", code, stderr.String())
+	}
+	if strings.Contains(stderr.String(), "allowed list") || strings.Contains(stderr.String(), "client-key") {
+		t.Errorf("stderr %q points at runners' allowed lists, which no longer exist", stderr.String())
 	}
 	if g.dials.Load() != 0 {
 		t.Errorf("dialled %d times with no client identity", g.dials.Load())
@@ -1236,14 +1380,22 @@ func TestLoadRefusesExpiredCertificate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cert, err := ca.SignClient(g.caSigner, key.PublicKey(), "old", time.Now().Add(-48*time.Hour))
+	approval, err := trust.SignApproval(g.owner, key.PublicKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldDay, _, err := trust.NewDayKey(g.owner, time.Now().Add(-48*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := oldDay.SignClient(key.PublicKey(), approval, time.Now().Add(-48*time.Hour))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(cfgDir, "client-cert.pub"), ssh.MarshalAuthorizedKey(cert), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Load(g.configPath, runnerName); err == nil || !strings.Contains(err.Error(), "expired") {
+	if _, err := Load(g.configPath, runnerName, Options{}); err == nil || !strings.Contains(err.Error(), "expired") {
 		t.Errorf("expired client certificate: %v", err)
 	}
 }

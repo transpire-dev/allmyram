@@ -1,0 +1,118 @@
+package runner
+
+import (
+	"errors"
+	"fmt"
+	"net/netip"
+	"os"
+	"regexp"
+
+	"github.com/google/renameio/v2"
+	"golang.org/x/crypto/ssh"
+
+	"allmyram/internal/sshsrv"
+	"allmyram/internal/trust"
+)
+
+var nodeKeyPattern = regexp.MustCompile(`^nodekey:[0-9a-f]{64}$`)
+
+// TrustFile is the runner's trust root, the root-owned /etc/allmyram/trust.json
+// that `allmyram install-step write-trust` writes. The runner cannot change it.
+type TrustFile struct {
+	// OwnerPublicKey is the owner key, as an authorized-key line.
+	OwnerPublicKey string `json:"owner_public_key"`
+	// Allowed lists the tailcat node keys ("nodekey:" and 64 hex digits) of the
+	// clients that may connect.
+	Allowed []string `json:"allowed"`
+	// EgressCheckTailnetPeer is a tailnet address the egress self-check
+	// proves a job cannot reach.
+	EgressCheckTailnetPeer string `json:"egress_check_tailnet_peer"`
+}
+
+// Validate checks every field, so a bad trust file stops the runner at start.
+func (t TrustFile) Validate() error {
+	if _, err := t.owner(); err != nil {
+		return err
+	}
+	if len(t.Allowed) == 0 {
+		return errors.New("allowed must list at least one client node key")
+	}
+	for _, k := range t.Allowed {
+		if !nodeKeyPattern.MatchString(k) {
+			return fmt.Errorf("allowed: %q is not a node key (nodekey: and 64 hex digits)", k)
+		}
+	}
+	if _, err := netip.ParseAddr(t.EgressCheckTailnetPeer); err != nil {
+		return fmt.Errorf("egress_check_tailnet_peer: %w", err)
+	}
+	return nil
+}
+
+// owner parses OwnerPublicKey and checks its type.
+func (t TrustFile) owner() (ssh.PublicKey, error) {
+	if t.OwnerPublicKey == "" {
+		return nil, errors.New("owner_public_key is required")
+	}
+	k, _, _, _, err := ssh.ParseAuthorizedKey([]byte(t.OwnerPublicKey))
+	if err != nil {
+		return nil, fmt.Errorf("owner_public_key: %w", err)
+	}
+	if err := trust.CheckOwnerKeyType(k); err != nil {
+		return nil, fmt.Errorf("owner_public_key: %w", err)
+	}
+	return k, nil
+}
+
+// HostCertFile is the runner's host certificate, which the owner signed.
+func (c Config) HostCertFile() string { return c.StateDir + "/host-cert.pub" }
+
+// RevocationsFile is the owner-signed revocation set the runner holds.
+func (c Config) RevocationsFile() string { return c.StateDir + "/revocations" }
+
+// FileStore keeps what the owner signed and the runner received in the state
+// directory. Each write is atomic and the files are 0600.
+type FileStore struct{ Config Config }
+
+var _ sshsrv.Store = FileStore{}
+
+func (s FileStore) SaveRevocations(r *trust.Revocations) error {
+	return renameio.WriteFile(s.Config.RevocationsFile(), r.Marshal(), 0o600)
+}
+
+func (s FileStore) SaveHostCert(cert *ssh.Certificate) error {
+	return renameio.WriteFile(s.Config.HostCertFile(), ssh.MarshalAuthorizedKey(cert), 0o600)
+}
+
+// LoadTrustState reads the host certificate and the revocation set from the
+// state directory. A missing revocations file is an empty set; a missing host
+// certificate means the runner never joined. cfg.Owner must be set: the
+// revocations are checked against it.
+func LoadTrustState(cfg Config) (hostCert *ssh.Certificate, revs *trust.Revocations, err error) {
+	certText, err := os.ReadFile(cfg.HostCertFile())
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil, fmt.Errorf("this runner has not joined: run install.sh --join (no %s)", cfg.HostCertFile())
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	pub, _, _, _, err := ssh.ParseAuthorizedKey(certText)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%s: %w", cfg.HostCertFile(), err)
+	}
+	hostCert, ok := pub.(*ssh.Certificate)
+	if !ok || hostCert.CertType != ssh.HostCert {
+		return nil, nil, fmt.Errorf("%s is not an SSH host certificate", cfg.HostCertFile())
+	}
+	b, err := os.ReadFile(cfg.RevocationsFile())
+	if errors.Is(err, os.ErrNotExist) {
+		return hostCert, trust.NewRevocations(cfg.Owner), nil
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	revs, err = trust.ParseRevocations(cfg.Owner, b)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%s: %w", cfg.RevocationsFile(), err)
+	}
+	return hostCert, revs, nil
+}

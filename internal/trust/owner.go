@@ -1,0 +1,126 @@
+package trust
+
+import (
+	"bytes"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+
+	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/agent"
+)
+
+// ErrOwnerKeyMissing means the ssh-agent does not hold the owner key. The
+// owner key never leaves the agent, so a lost key cannot be recovered; the
+// message gives the way forward.
+var ErrOwnerKeyMissing = errors.New("trust: the ssh-agent does not hold the owner key. " +
+	"If it is lost, make a new key with the \"current biometry\" unlock mode in Secretive, " +
+	"run `allmyram init --new-owner`, then rejoin each runner")
+
+// Owner is the owner key, reached through an ssh-agent. The private key stays
+// in the agent (in Secretive, in the Secure Enclave).
+type Owner struct {
+	Pub ssh.PublicKey
+
+	signer ssh.Signer
+	closer io.Closer
+}
+
+func newOwner(pub ssh.PublicKey, signer ssh.Signer, closer io.Closer) *Owner {
+	return &Owner{Pub: pub, signer: signer, closer: closer}
+}
+
+func dialAgent(socket string) (agent.ExtendedAgent, net.Conn, error) {
+	conn, err := net.Dial("unix", socket)
+	if err != nil {
+		return nil, nil, fmt.Errorf("trust: reach the ssh-agent: %w", err)
+	}
+	return agent.NewClient(conn), conn, nil
+}
+
+// ConnectOwner connects to the ssh-agent at socket and finds the key pub in
+// it, without signing. It returns ErrOwnerKeyMissing if the agent lacks it.
+// Close the Owner when done.
+func ConnectOwner(socket string, pub ssh.PublicKey) (*Owner, error) {
+	if err := CheckOwnerKeyType(pub); err != nil {
+		return nil, err
+	}
+	client, conn, err := dialAgent(socket)
+	if err != nil {
+		return nil, err
+	}
+	signers, err := client.Signers()
+	if err != nil {
+		conn.Close()
+		return nil, fmt.Errorf("trust: list the ssh-agent's keys: %w", err)
+	}
+	for _, s := range signers {
+		if bytes.Equal(s.PublicKey().Marshal(), pub.Marshal()) {
+			return newOwner(pub, s, conn), nil
+		}
+	}
+	conn.Close()
+	return nil, ErrOwnerKeyMissing
+}
+
+// Signer returns a signer that signs through the agent and checks every
+// signature against the owner's public key before returning it.
+func (o *Owner) Signer() ssh.Signer { return verifiedSigner{o} }
+
+// Close closes the connection to the agent.
+func (o *Owner) Close() error {
+	if o.closer == nil {
+		return nil
+	}
+	return o.closer.Close()
+}
+
+type verifiedSigner struct{ o *Owner }
+
+func (v verifiedSigner) PublicKey() ssh.PublicKey { return v.o.Pub }
+
+func (v verifiedSigner) Sign(_ io.Reader, data []byte) (*ssh.Signature, error) {
+	sig, err := v.o.signer.Sign(rand.Reader, data)
+	if err != nil {
+		return nil, fmt.Errorf("trust: the ssh-agent would not sign: %w", err)
+	}
+	if err := v.o.Pub.Verify(data, sig); err != nil {
+		return nil, errors.New("trust: the ssh-agent returned a signature that does not verify under the owner key")
+	}
+	return sig, nil
+}
+
+// AgentKeys lists the public keys in the ssh-agent at socket. It never signs.
+func AgentKeys(socket string) ([]ssh.PublicKey, error) {
+	client, conn, err := dialAgent(socket)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	keys, err := client.List()
+	if err != nil {
+		return nil, fmt.Errorf("trust: list the ssh-agent's keys: %w", err)
+	}
+	pubs := make([]ssh.PublicKey, 0, len(keys))
+	for _, k := range keys {
+		pubs = append(pubs, k)
+	}
+	return pubs, nil
+}
+
+// AgentHasKey reports whether the ssh-agent at socket holds pub. It lists
+// keys and never signs, so it does not prompt for Touch ID.
+func AgentHasKey(socket string, pub ssh.PublicKey) (bool, error) {
+	keys, err := AgentKeys(socket)
+	if err != nil {
+		return false, err
+	}
+	for _, k := range keys {
+		if bytes.Equal(k.Marshal(), pub.Marshal()) {
+			return true, nil
+		}
+	}
+	return false, nil
+}

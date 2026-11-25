@@ -10,8 +10,8 @@ import (
 	"net/netip"
 	"os"
 	"os/signal"
-	"slices"
 	"syscall"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 	"tailscale.com/types/key"
@@ -19,6 +19,7 @@ import (
 	"allmyram/internal/egress"
 	"allmyram/internal/runner"
 	"allmyram/internal/selfcheck"
+	"allmyram/internal/skew"
 	"allmyram/internal/sshsrv"
 	"allmyram/internal/transport"
 	"allmyram/internal/warden"
@@ -46,7 +47,11 @@ func serveRunner(ctx context.Context, configPath string, proxyLog io.Writer) err
 	if err != nil {
 		return err
 	}
-	caKey, hostSigner, err := loadSSHKeys(cfg)
+	hostKey, err := loadHostKey(cfg.HostKey)
+	if err != nil {
+		return err
+	}
+	hostCert, revs, err := runner.LoadTrustState(cfg)
 	if err != nil {
 		return err
 	}
@@ -98,7 +103,26 @@ func serveRunner(ctx context.Context, configPath string, proxyLog io.Writer) err
 		}, egressCheckInterval, egressRetryInterval)
 	}()
 
-	srv := sshsrv.NewServer(caKey, hostSigner, r.Commands())
+	clock := newRunnerClock(cfg)
+	go clock.Run(ctx)
+
+	srv, err := sshsrv.NewServer(sshsrv.Config{
+		Name:        cfg.Name,
+		Owner:       cfg.Owner,
+		HostKey:     hostKey,
+		HostCert:    hostCert,
+		Revocations: revs,
+		Store:       runner.FileStore{Config: cfg},
+		Commands:    r.Commands(),
+		Log:         slog.Default(),
+		// Clients learn from the banner how far this runner's clock is
+		// off, and a refusal that looks like clock trouble has it checked.
+		ClockOffset:     clock.Offset,
+		OnSkewedRefusal: clock.Disagreed,
+	})
+	if err != nil {
+		return err
+	}
 	if _, err := transport.Listen(ctx, cfg.TailcatKeyFile(), allowed, func(c net.Conn) { srv.ServeConn(ctx, c) }); err != nil {
 		return err
 	}
@@ -113,6 +137,18 @@ func serveRunner(ctx context.Context, configPath string, proxyLog io.Writer) err
 	}
 }
 
+// newRunnerClock makes the runner's check of its own clock from runner.json's
+// ntp_server.
+func newRunnerClock(cfg runner.Config) *skew.RunnerClock {
+	return &skew.RunnerClock{
+		Server:       skew.NTPServer(cfg.NTPServer),
+		Query:        skew.QueryNTP,
+		KernelSynced: skew.KernelSynced,
+		Now:          time.Now,
+		Log:          slog.Default(),
+	}
+}
+
 // lanGateway is the host's IPv4 default gateway, read from the route table.
 func lanGateway() (netip.Addr, error) {
 	f, err := os.Open("/proc/net/route")
@@ -123,45 +159,18 @@ func lanGateway() (netip.Addr, error) {
 	return selfcheck.DefaultGateway(f)
 }
 
-// loadSSHKeys reads the CA's public key and the runner's host key and
-// certificate, and checks that the certificate names this runner.
-func loadSSHKeys(cfg runner.Config) (ssh.PublicKey, ssh.Signer, error) {
-	caText, err := os.ReadFile(cfg.CAPublicKey)
+// loadHostKey reads the runner's SSH host private key. Its certificate is
+// checked by sshsrv.NewServer.
+func loadHostKey(path string) (ssh.Signer, error) {
+	keyPEM, err := os.ReadFile(path)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	caKey, _, _, _, err := ssh.ParseAuthorizedKey(caText)
+	key, err := ssh.ParsePrivateKey(keyPEM)
 	if err != nil {
-		return nil, nil, fmt.Errorf("%s: %w", cfg.CAPublicKey, err)
+		return nil, fmt.Errorf("%s: %w", path, err)
 	}
-	keyPEM, err := os.ReadFile(cfg.HostKey)
-	if err != nil {
-		return nil, nil, err
-	}
-	hostKey, err := ssh.ParsePrivateKey(keyPEM)
-	if err != nil {
-		return nil, nil, fmt.Errorf("%s: %w", cfg.HostKey, err)
-	}
-	certText, err := os.ReadFile(cfg.HostCert)
-	if err != nil {
-		return nil, nil, err
-	}
-	pub, _, _, _, err := ssh.ParseAuthorizedKey(certText)
-	if err != nil {
-		return nil, nil, fmt.Errorf("%s: %w", cfg.HostCert, err)
-	}
-	cert, ok := pub.(*ssh.Certificate)
-	if !ok || cert.CertType != ssh.HostCert {
-		return nil, nil, fmt.Errorf("%s is not an SSH host certificate", cfg.HostCert)
-	}
-	if !slices.Contains(cert.ValidPrincipals, cfg.Name) {
-		return nil, nil, fmt.Errorf("%s certifies %v, not this runner's name %q", cfg.HostCert, cert.ValidPrincipals, cfg.Name)
-	}
-	signer, err := ssh.NewCertSigner(cert, hostKey)
-	if err != nil {
-		return nil, nil, fmt.Errorf("%s does not certify %s: %w", cfg.HostCert, cfg.HostKey, err)
-	}
-	return caKey, signer, nil
+	return key, nil
 }
 
 // parseNodeKeys parses "nodekey:<hex>" client keys.

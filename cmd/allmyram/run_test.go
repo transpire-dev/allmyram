@@ -2,7 +2,11 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -10,8 +14,256 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/crypto/ssh"
+
 	"allmyram/internal/job"
+	"allmyram/internal/laptopdir"
+	"allmyram/internal/owner"
+	"allmyram/internal/skew"
+	"allmyram/internal/trust"
+	"allmyram/internal/trust/trusttest"
 )
+
+func TestMain(m *testing.M) {
+	// `allmyram run` starts git with this executable, the test binary, as
+	// its ssh: "<self> git-ssh HOST CMD".
+	if len(os.Args) > 1 && os.Args[1] == "git-ssh" {
+		os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
+	}
+	os.Exit(m.Run())
+}
+
+func runCmd(t *testing.T, args ...string) (int, string, string) {
+	t.Helper()
+	return runCmdIn(t, "", args...)
+}
+
+// runCmdIn runs allmyram with stdin as its standard input.
+func runCmdIn(t *testing.T, stdin string, args ...string) (int, string, string) {
+	t.Helper()
+	var out, errb bytes.Buffer
+	code := run(args, strings.NewReader(stdin), &out, &errb)
+	return code, out.String(), errb.String()
+}
+
+func mustRun(t *testing.T, args ...string) string {
+	t.Helper()
+	code, out, errs := runCmd(t, args...)
+	if code != 0 {
+		t.Fatalf("run %v = %d, stderr: %s", args, code, errs)
+	}
+	return out
+}
+
+func parsePub(t *testing.T, path string) ssh.PublicKey {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k, _, _, _, err := ssh.ParseAuthorizedKey(b)
+	if err != nil {
+		t.Fatalf("parse %s: %v", path, err)
+	}
+	return k
+}
+
+// unreachable is a runner address that fails to parse, so dialling it fails
+// at once without touching the network.
+const unreachable = "not-a-tailcat-address"
+
+// laptopWithDayKey sets up a laptop from an in-process agent's owner key,
+// replaces its day key with one made madeAgo, and names one runner, smaug,
+// at an unreachable address. It returns the config's path and the agent.
+func laptopWithDayKey(t *testing.T, madeAgo time.Duration) (string, *trusttest.Agent) {
+	t.Helper()
+	agent := trusttest.StartAgent(t)
+	ownerPub := agent.AddEd25519Owner(t)
+	configPath := filepath.Join(t.TempDir(), "allmyram", "client.json")
+	_, err := owner.Init(context.Background(), owner.InitOptions{
+		ConfigPath: configPath, AgentSocket: agent.Socket, OwnerFingerprint: ssh.FingerprintSHA256(ownerPub),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	setDayKey(t, configPath, agent, madeAgo)
+	dir, err := laptopdir.Open(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostKey := trusttest.Ed25519Signer(t).PublicKey()
+	err = dir.UpdateConfig(func(c *laptopdir.Config) error {
+		c.Runners["smaug"] = laptopdir.RunnerEntry{
+			Address: unreachable,
+			HostKey: strings.TrimSpace(string(ssh.MarshalAuthorizedKey(hostKey))),
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return configPath, agent
+}
+
+// setDayKey replaces the laptop's day key with one the agent's owner key
+// certified madeAgo.
+func setDayKey(t *testing.T, configPath string, agent *trusttest.Agent, madeAgo time.Duration) {
+	t.Helper()
+	dir, err := laptopdir.Open(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownerPub, err := dir.OwnerPub()
+	if err != nil {
+		t.Fatal(err)
+	}
+	o, err := trust.ConnectOwner(agent.Socket, ownerPub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer o.Close()
+	day, keyPEM, err := trust.NewDayKey(o.Signer(), time.Now().Add(-madeAgo))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, data := range map[string][]byte{laptopdir.DayKeyFile: keyPEM, laptopdir.DayCertFile: ssh.MarshalAuthorizedKey(day.Cert)} {
+		if err := os.WriteFile(dir.File(name), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// A run or attach that outlives its day key renews it through the client's
+// Refresh, early only when the command started at a terminal.
+func TestClientOptionsRefreshRenews(t *testing.T) {
+	for _, atTerminal := range []bool{false, true} {
+		t.Run(fmt.Sprintf("atTerminal=%v", atTerminal), func(t *testing.T) {
+			configPath, agent := laptopWithDayKey(t, time.Hour)
+			opts, err := clientOptions(configPath, atTerminal, io.Discard)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if opts.Refresh == nil {
+				t.Fatal("clientOptions sets no Refresh")
+			}
+			for _, step := range []struct {
+				madeAgo time.Duration
+				signs   int
+			}{
+				{17 * time.Hour, map[bool]int{false: 0, true: 1}[atTerminal]}, // 7h left
+				{25 * time.Hour, 1}, // expired
+			} {
+				setDayKey(t, configPath, agent, step.madeAgo)
+				before := agent.Signs()
+				if err := opts.Refresh(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+				if got := agent.Signs() - before; got != step.signs {
+					t.Errorf("refresh with a day key made %v ago asked for %d signatures, want %d", step.madeAgo, got, step.signs)
+				}
+			}
+		})
+	}
+}
+
+// The client options measure the laptop's clock through the laptop's own
+// hourly cache.
+func TestClientOptionsLaptopOffset(t *testing.T) {
+	configPath, _ := laptopWithDayKey(t, time.Hour)
+	dir, err := laptopdir.Open(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	skew.LaptopOffset(dir.File(laptopdir.ClockOffsetFile), skew.DefaultNTPServer,
+		func(string) (time.Duration, error) { return 3 * time.Minute, nil }, time.Now())
+	opts, err := clientOptions(configPath, false, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if opts.LaptopOffset == nil {
+		t.Fatal("clientOptions sets no LaptopOffset")
+	}
+	if got := opts.LaptopOffset(); got.Kind != skew.Measured || got.Fast != 3*time.Minute {
+		t.Errorf("LaptopOffset = %+v, want the cached 3m fast", got)
+	}
+}
+
+// claimTerminal makes commands believe they run at a terminal until the test
+// ends.
+func claimTerminal(t *testing.T) {
+	prev := stdinIsTerminal
+	stdinIsTerminal = func() bool { return true }
+	t.Cleanup(func() { stdinIsTerminal = prev })
+}
+
+func TestGitSSHNeverRenewsEarly(t *testing.T) {
+	t.Setenv("ALLMYRAM_RUNNER", "smaug")
+	t.Setenv("ALLMYRAM_VERBOSE", "")
+	claimTerminal(t)
+	for _, tc := range []struct {
+		name    string
+		madeAgo time.Duration
+		signs   int
+	}{
+		{"7h left", 17 * time.Hour, 0},
+		// git-ssh does make sure of the client certificate: an expired
+		// day key is renewed.
+		{"expired", 25 * time.Hour, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			configPath, agent := laptopWithDayKey(t, tc.madeAgo)
+			t.Setenv("ALLMYRAM_CONFIG", configPath)
+			before := agent.Signs()
+			code, _, errs := runCmd(t, "git-ssh", "allmyram", "git-upload-pack 'x'")
+			if code != 255 || !strings.Contains(errs, "could not reach runner") {
+				t.Errorf("git-ssh: code=%d stderr=%q, want 255 failing to reach the runner", code, errs)
+			}
+			if got := agent.Signs() - before; got != tc.signs {
+				t.Errorf("git-ssh asked the owner key for %d signatures, want %d", got, tc.signs)
+			}
+		})
+	}
+}
+
+func TestTerminalCommandRenewsEarly(t *testing.T) {
+	claimTerminal(t)
+	configPath, agent := laptopWithDayKey(t, 17*time.Hour) // 7h left
+	before := agent.Signs()
+	code, _, errs := runCmd(t, "status", "--config", configPath, "--runner", "smaug", "r-0123456789abcdef")
+	if code != 1 || !strings.Contains(errs, "could not reach runner") {
+		t.Errorf("status: code=%d stderr=%q, want 1 failing to reach the runner", code, errs)
+	}
+	if got := agent.Signs() - before; got != 1 {
+		t.Errorf("status at a terminal asked the owner key for %d signatures, want 1", got)
+	}
+}
+
+func TestRunRenewsAtStartOnly(t *testing.T) {
+	t.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+	t.Setenv("GIT_CONFIG_SYSTEM", "/dev/null")
+	configPath, agent := laptopWithDayKey(t, 25*time.Hour) // expired
+	repo := t.TempDir()
+	for _, args := range [][]string{
+		{"init", "-q"},
+		{"-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "first"},
+	} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repo
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	t.Chdir(repo)
+	before := agent.Signs()
+	code, _, errs := runCmd(t, "run", "--config", configPath, "--runner", "smaug", "--image", "alpine", "true")
+	// The push runs git-ssh, which fails to reach the runner.
+	if code != 125 || !strings.Contains(errs, "git-ssh") || !strings.Contains(errs, "could not reach runner") {
+		t.Errorf("run: code=%d stderr=%q, want 125 with git-ssh failing to reach the runner", code, errs)
+	}
+	if got := agent.Signs() - before; got != 1 {
+		t.Errorf("run, including its git-ssh, asked the owner key for %d signatures, want 1", got)
+	}
+}
 
 func TestParseRunFlags(t *testing.T) {
 	var stderr bytes.Buffer
@@ -115,7 +367,12 @@ func TestClientCommandUsage(t *testing.T) {
 }
 
 func TestClientCommandsReportMissingConfig(t *testing.T) {
-	missing := t.TempDir() + "/client.json"
+	// A laptop directory as allmyram makes one (0700), with no config in it.
+	dir := filepath.Join(t.TempDir(), "allmyram")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	missing := filepath.Join(dir, "client.json")
 	for _, tc := range []struct {
 		args []string
 		code int
@@ -160,8 +417,8 @@ func TestClientKeyCommand(t *testing.T) {
 	if code, _, errs := runCmd(t, "client-key", "extra"); code != 2 || !strings.Contains(errs, "usage") {
 		t.Errorf("extra argument: code=%d stderr=%q", code, errs)
 	}
-	if code, _, errs := runCmd(t, "client-key", "-h"); code != 0 || !strings.Contains(errs, "Use ") {
-		t.Errorf("-h: code=%d stderr=%q", code, errs)
+	if code, _, errs := runCmd(t, "client-key", "-h"); code != 0 || !strings.Contains(errs, "Use ") || !strings.Contains(errs, "tailcat node key") || strings.Contains(errs, "allowed list") {
+		t.Errorf("-h: code=%d stderr=%q, want help naming the tailcat node key and no allowed lists", code, errs)
 	}
 }
 
