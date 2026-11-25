@@ -1,0 +1,10 @@
+//go:build !linux
+
+package runner
+
+// canReflink is pads_linux.go's for the developers' Macs, where the
+// runner's tests run: pads there are always plain copies.
+func canReflink(dir string) bool { return false }
+
+// syncfs is a no-op off Linux, where runners don't run.
+func syncfs(dir string) error { return nil }
