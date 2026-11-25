@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/netip"
 	"os"
 	"os/signal"
@@ -343,20 +344,19 @@ func parseRevokeKey(arg string) (ssh.PublicKey, error) {
 }
 
 // printPushReport says which runners a revocation reached and, on stderr,
-// which it did not and why.
+// which it did not and why, and which reached runners did not take the sink
+// record.
 func printPushReport(stdout, stderr io.Writer, cmd string, rep owner.PushReport) {
 	if len(rep.Reached) > 0 {
 		fmt.Fprintf(stdout, "reached: %s\n", strings.Join(rep.Reached, ", "))
 	}
+	for _, name := range slices.Sorted(maps.Keys(rep.SinkRecordFailed)) {
+		fmt.Fprintf(stderr, "allmyram %s: warning: %s did not take the sink record, and gets it on the next connection: %v\n", cmd, name, rep.SinkRecordFailed[name])
+	}
 	if len(rep.NotReached) == 0 {
 		return
 	}
-	names := make([]string, 0, len(rep.NotReached))
-	for name := range rep.NotReached {
-		names = append(names, name)
-	}
-	slices.Sort(names)
-	for _, name := range names {
+	for _, name := range slices.Sorted(maps.Keys(rep.NotReached)) {
 		fmt.Fprintf(stderr, "allmyram %s: not reached: %s: %v\n", cmd, name, rep.NotReached[name])
 	}
 	fmt.Fprintf(stderr, "allmyram %s: runners not reached still admit the revoked key while its certificate lasts; they get the revocation on the next connection\n", cmd)

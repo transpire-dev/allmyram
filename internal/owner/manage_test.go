@@ -175,6 +175,8 @@ type savedTrust struct {
 	mu   sync.Mutex
 	revs *trust.Revocations
 	sink *trust.SinkRecord
+	// sinkFails, if set, is what saving a sink record returns.
+	sinkFails error
 }
 
 func (s *savedTrust) SaveRevocations(r *trust.Revocations) error {
@@ -193,6 +195,9 @@ func (s *savedTrust) SaveHostCert(*ssh.Certificate) error { return nil }
 func (s *savedTrust) SaveSinkRecord(r trust.SinkRecord) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.sinkFails != nil {
+		return s.sinkFails
+	}
 	s.sink = &r
 	return nil
 }
@@ -608,35 +613,102 @@ func TestRotateKeepsOldKeyWhenRevocationRefused(t *testing.T) {
 	}
 }
 
+// laptopSinkRecord is the sink record the laptop holds, or nil.
+func laptopSinkRecord(t *testing.T, l *Laptop) *trust.SinkRecord {
+	t.Helper()
+	ownerPub, err := l.Dir.OwnerPub()
+	must(t, err)
+	rec, err := l.Dir.ReadSinkRecord(ownerPub)
+	must(t, err)
+	return rec
+}
+
+// holdsSinkRecord reports whether every runner saved rec.
+func holdsSinkRecord(t *testing.T, rec *trust.SinkRecord, runners ...*testRunner) {
+	t.Helper()
+	for _, r := range runners {
+		if got := r.store.sinkRecord(); got == nil || rec == nil || !bytes.Equal(got.Marshal(), rec.Marshal()) {
+			t.Errorf("runner %s does not hold the laptop's record", r.name)
+		}
+	}
+}
+
 func TestSetSinkPushes(t *testing.T) {
 	l, agent := newJoinLaptop(t, 20*time.Hour)
 	rn := newRunnerNet(t, l)
 	runners := []*testRunner{rn.add("a"), rn.add("b")}
-	ownerPub, err := l.Dir.OwnerPub()
-	must(t, err)
+	// Every record is signed within one second of the laptop's clock: each
+	// must still replace the one before.
+	stopped := time.Now()
+	l.Now = func() time.Time { return stopped }
 
-	for _, sink := range []key.NodePublic{key.NewNode().Public(), {}} {
+	for _, sink := range []key.NodePublic{key.NewNode().Public(), key.NewNode().Public(), {}} {
 		var rep PushReport
+		var err error
 		n := signsDuring(agent, func() { rep, err = l.SetSink(ctx, sink) })
 		must(t, err)
 		if n != 1 {
 			t.Errorf("%d signatures asked for, want 1 (the record)", n)
 		}
-		if !slices.Equal(rep.Reached, []string{"a", "b"}) || len(rep.NotReached) != 0 {
-			t.Errorf("Reached = %v, NotReached = %v; want both reached", rep.Reached, rep.NotReached)
+		if !slices.Equal(rep.Reached, []string{"a", "b"}) || len(rep.NotReached) != 0 || len(rep.SinkRecordFailed) != 0 {
+			t.Errorf("report %+v; want both reached", rep)
 		}
-		held, err := l.Dir.ReadSinkRecord(ownerPub)
-		must(t, err)
+		held := laptopSinkRecord(t, l)
 		if held == nil || held.NodeKey != sink {
 			t.Fatalf("the laptop holds %v, want a record naming %v", held, sink)
 		}
-		for _, r := range runners {
-			if got := r.store.sinkRecord(); got == nil || !bytes.Equal(got.Marshal(), held.Marshal()) {
-				t.Errorf("runner %s did not save the laptop's record", r.name)
-			}
-		}
-		// Records order by whole seconds: sign the next a minute later.
-		later := l.Now().Add(time.Minute)
-		l.Now = func() time.Time { return later }
+		holdsSinkRecord(t, held, runners...)
 	}
+}
+
+// A runner holding a record signed after the laptop's clock keeps it: the
+// laptop adopts it and SetSink says so; set again, it signs after it.
+func TestSetSinkBehindARunnersRecord(t *testing.T) {
+	l, _ := newJoinLaptop(t, 20*time.Hour)
+	rn := newRunnerNet(t, l)
+	a := rn.add("a")
+	now := time.Now()
+	l.Now = func() time.Time { return now.Add(time.Hour) }
+	_, err := l.SetSink(ctx, key.NewNode().Public())
+	must(t, err)
+	ahead := laptopSinkRecord(t, l)
+	// Another laptop, or this one with its record lost, with the right clock.
+	must(t, os.Remove(l.Dir.File(laptopdir.SinkRecordFile)))
+	l.Now = func() time.Time { return now }
+
+	sink := key.NewNode().Public()
+	_, err = l.SetSink(ctx, sink)
+	if err == nil || !strings.Contains(err.Error(), "signed later") {
+		t.Fatalf("SetSink = %v, want a failure naming the later record", err)
+	}
+	if got := laptopSinkRecord(t, l); got == nil || !bytes.Equal(got.Marshal(), ahead.Marshal()) {
+		t.Error("the laptop did not adopt the runner's later record")
+	}
+	holdsSinkRecord(t, ahead, a)
+
+	_, err = l.SetSink(ctx, sink)
+	must(t, err)
+	held := laptopSinkRecord(t, l)
+	if held == nil || held.NodeKey != sink || !held.Signed.After(ahead.Signed) {
+		t.Errorf("the laptop holds %v, want a record naming the sink, signed after %v", held, ahead.Signed)
+	}
+	holdsSinkRecord(t, held, a)
+}
+
+// A runner that is reached but cannot take the sink record is reported
+// apart from the runners revocations did not reach.
+func TestSetSinkReportsSinkRecordFailure(t *testing.T) {
+	l, _ := newJoinLaptop(t, 20*time.Hour)
+	rn := newRunnerNet(t, l)
+	a, b := rn.add("a"), rn.add("b")
+	b.store.sinkFails = errors.New("disk full")
+	rep, err := l.SetSink(ctx, key.NewNode().Public())
+	must(t, err)
+	if !slices.Equal(rep.Reached, []string{"a", "b"}) || len(rep.NotReached) != 0 {
+		t.Errorf("Reached = %v, NotReached = %v; want both reached", rep.Reached, rep.NotReached)
+	}
+	if len(rep.SinkRecordFailed) != 1 || rep.SinkRecordFailed["b"] == nil || !strings.Contains(rep.SinkRecordFailed["b"].Error(), "disk full") {
+		t.Errorf("SinkRecordFailed = %v, want b's failure", rep.SinkRecordFailed)
+	}
+	holdsSinkRecord(t, laptopSinkRecord(t, l), a)
 }

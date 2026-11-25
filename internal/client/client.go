@@ -85,8 +85,8 @@ type Options struct {
 	// reached to renew it. Only `allmyram renew` sets it.
 	RelaxHostExpiry bool
 	// Warn receives one line for each thing that went wrong without failing
-	// the call: a revocation sync, a host certificate renewal, the expiry
-	// cache. nil discards them.
+	// the call: a revocation sync, a sink record swap, a host certificate
+	// renewal, the expiry cache. nil discards them.
 	Warn io.Writer
 	// Dial opens the raw stream to a runner's SSH port. nil means tailcat
 	// (transport.Dial); tests reach in-process runners through it.
@@ -509,13 +509,14 @@ func (c *Client) connect(ctx context.Context, onReply func()) (*ssh.Client, erro
 	if err != nil {
 		return nil, err
 	}
-	syncErr, renewErr := c.exchangeTrust(ctx, client, hostCert, false)
+	syncErr, sinkErr, renewErr := c.exchangeTrust(ctx, client, hostCert, false)
 	if err := ctx.Err(); err != nil {
 		// The exchange was cut short by the caller, not by the runner.
 		client.Close()
 		return nil, err
 	}
 	c.warnIf(syncErr)
+	c.warnIf(sinkErr)
 	c.warnIf(renewErr)
 	return client, nil
 }

@@ -750,7 +750,9 @@ func TestSinkRecordSkippedWhereUnknown(t *testing.T) {
 		t.Errorf("SyncTrust = %v", err)
 	}
 	var out bytes.Buffer
-	c.Status(context.Background(), "r-0123456789abcdef", &out)
+	if err := c.Status(context.Background(), "r-0123456789abcdef", &out); err == nil || !strings.Contains(err.Error(), "no run r-0123456789abcdef") {
+		t.Errorf("status of an unknown run: %v", err)
+	}
 	if warn.String() != "" {
 		t.Errorf("warnings: %q", warn.String())
 	}
@@ -774,8 +776,9 @@ func TestForgedSinkRecordRefused(t *testing.T) {
 	})
 	var warn lockedBuffer
 	err = g.clientWith("forger", Options{Warn: &warn}).SyncTrust(context.Background())
-	if err == nil || !strings.Contains(err.Error(), "sink record") {
-		t.Errorf("SyncTrust = %v, want a failed sink record exchange", err)
+	var sinkErr *SinkRecordError
+	if !errors.As(err, &sinkErr) || !strings.Contains(err.Error(), "sink record") {
+		t.Errorf("SyncTrust = %v, want a *SinkRecordError", err)
 	}
 	if !sameRecord(g.laptopSinkRecord(), &ours) {
 		t.Error("a forged record replaced the laptop's")
@@ -791,5 +794,53 @@ func TestForgedSinkRecordRefused(t *testing.T) {
 	}
 	if lines(warn.String()) != 1 || !strings.Contains(warn.String(), `"forger"`) || !strings.Contains(warn.String(), "sink record") {
 		t.Errorf("warnings %q, want one line naming the runner and the sink record", warn.String())
+	}
+}
+
+// A laptop sink record that cannot be read is warned about, not sent, and
+// replaced by the runner's.
+func TestUnreadableLaptopSinkRecordRepaired(t *testing.T) {
+	g := newRig(t)
+	rec := g.sinkRecord(time.Now())
+	g.restartSSH(func() { g.srvSinkRecord = &rec })
+	if err := os.WriteFile(g.laptop().File(laptopdir.SinkRecordFile), []byte("garbage"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var warn lockedBuffer
+	if err := g.clientWith(runnerName, Options{Warn: &warn}).SyncTrust(context.Background()); err != nil {
+		t.Fatalf("SyncTrust = %v", err)
+	}
+	if lines(warn.String()) != 1 || !strings.Contains(warn.String(), "could not read the laptop's sink record") {
+		t.Errorf("warnings %q, want one about the unreadable record", warn.String())
+	}
+	if !sameRecord(g.laptopSinkRecord(), &rec) {
+		t.Error("the laptop did not adopt the runner's record")
+	}
+	if saved := g.store.savedSinkRecords(); len(saved) != 0 {
+		t.Errorf("the runner saved %d records; nothing was sent", len(saved))
+	}
+}
+
+// A revocation swap that fails is returned as it is, with a failed sink
+// record swap on the same connection only warned about.
+func TestRevocationFailureOutranksSinkRecord(t *testing.T) {
+	g := newRig(t)
+	other, _ := newOwnerAndDayKey(t)
+	forgedRec, err := trust.SignSinkRecord(other, time.Now(), key.NewNode().Public())
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.addScriptedRunnerReplies("forger", map[string][]byte{
+		"trust-sync":  []byte("garbage"),
+		"sink-record": forgedRec.Marshal(),
+	})
+	var warn lockedBuffer
+	err = g.clientWith("forger", Options{Warn: &warn}).SyncTrust(context.Background())
+	var sinkErr *SinkRecordError
+	if err == nil || errors.As(err, &sinkErr) || !strings.Contains(err.Error(), "revocations") {
+		t.Errorf("SyncTrust = %v, want the failed revocation swap", err)
+	}
+	if lines(warn.String()) != 1 || !strings.Contains(warn.String(), "sink record") {
+		t.Errorf("warnings %q, want one about the sink record", warn.String())
 	}
 }

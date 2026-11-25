@@ -15,6 +15,7 @@ import (
 
 	"allmyram/internal/join"
 	"allmyram/internal/laptopdir"
+	"allmyram/internal/owner"
 	"allmyram/internal/skew"
 	"allmyram/internal/trust/trusttest"
 )
@@ -449,5 +450,20 @@ func TestInfoShowsLaptopClock(t *testing.T) {
 	_, out, _ = runCmd(t, "info", "--config", configPath)
 	if line := infoLine(t, out, "laptop clock:"); !strings.Contains(line, "ntp_server is off") {
 		t.Errorf("laptop clock line %q, want it to say NTP is off", line)
+	}
+}
+
+func TestPushReportWarnsOfSinkRecordFailures(t *testing.T) {
+	var stdout, stderr strings.Builder
+	printPushReport(&stdout, &stderr, "revoke", owner.PushReport{
+		Reached:          []string{"a", "b"},
+		SinkRecordFailed: map[string]error{"b": errors.New("disk full")},
+	})
+	if stdout.String() != "reached: a, b\n" {
+		t.Errorf("stdout %q", stdout.String())
+	}
+	want := "allmyram revoke: warning: b did not take the sink record, and gets it on the next connection: disk full\n"
+	if stderr.String() != want {
+		t.Errorf("stderr %q, want %q", stderr.String(), want)
 	}
 }

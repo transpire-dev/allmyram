@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 	"tailscale.com/types/key"
@@ -18,12 +19,15 @@ import (
 	"allmyram/internal/trust"
 )
 
-// PushReport says which runners a revocation reached. A runner not reached
-// still admits the revoked key, for as long as it holds a valid certificate,
-// and gets the revocation on the laptop's next connection to it.
+// PushReport says which runners the laptop's revocations reached. A runner
+// not reached still admits a revoked key, for as long as it holds a valid
+// certificate, and gets the revocation on the laptop's next connection to it.
 type PushReport struct {
 	Reached    []string
 	NotReached map[string]error
+	// SinkRecordFailed holds the runners reached whose swap of sink records
+	// failed, and why. Each gets the laptop's record on the next connection.
+	SinkRecordFailed map[string]error
 }
 
 // ErrActiveKey is Revoke refusing the laptop's own active client key.
@@ -91,10 +95,14 @@ func (l *Laptop) addRevocation(ctx context.Context, key ssh.PublicKey) error {
 	})
 }
 
-// SetSink has the owner key sign a sink record naming nodeKey as the sink,
-// as of now (a prompt), saves it, and pushes it to every runner in
-// client.json. A zero nodeKey says there is no sink. A runner not reached
-// gets the record on the laptop's next connection to it.
+// SetSink has the owner key sign a sink record naming nodeKey as the sink
+// (a prompt), saves it, and pushes it to every runner in client.json. A zero
+// nodeKey says there is no sink. The record is signed now, or a second after
+// the laptop's current record if that is not earlier, since runners keep
+// only a record newer than theirs. A runner not reached gets the record on
+// the laptop's next connection to it. If a runner holds a record signed
+// later still, the laptop adopts it during the push and SetSink fails: run
+// it again, and it signs after that one.
 func (l *Laptop) SetSink(ctx context.Context, nodeKey key.NodePublic) (PushReport, error) {
 	ownerPub, err := l.Dir.OwnerPub()
 	if err != nil {
@@ -104,29 +112,52 @@ func (l *Laptop) SetSink(ctx context.Context, nodeKey key.NodePublic) (PushRepor
 	if err != nil {
 		return PushReport{}, err
 	}
-	if err := ctx.Err(); err != nil {
-		return PushReport{}, err
-	}
-	o, err := trust.ConnectOwner(socket, ownerPub)
+	var rec trust.SinkRecord
+	err = l.Dir.UpdateSinkRecord(ownerPub, func(held *trust.SinkRecord) (*trust.SinkRecord, error) {
+		at := l.Now()
+		if held != nil && at.Unix() <= held.Signed.Unix() {
+			at = held.Signed.Add(time.Second)
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		o, err := trust.ConnectOwner(socket, ownerPub)
+		if err != nil {
+			return nil, err
+		}
+		defer o.Close()
+		rec, err = trust.SignSinkRecord(o.Signer(), at, nodeKey)
+		if err != nil {
+			return nil, err
+		}
+		return &rec, nil
+	})
 	if err != nil {
 		return PushReport{}, err
 	}
-	rec, err := trust.SignSinkRecord(o.Signer(), l.Now(), nodeKey)
-	o.Close()
+	rep, err := l.push(ctx)
 	if err != nil {
-		return PushReport{}, err
+		return rep, err
 	}
-	if err := l.Dir.WriteSinkRecord(rec); err != nil {
-		return PushReport{}, err
+	held, err := l.Dir.ReadSinkRecord(ownerPub)
+	if err != nil {
+		return rep, err
 	}
-	return l.push(ctx)
+	if held == nil {
+		return rep, fmt.Errorf("the laptop's sink record went missing during the push; set the sink again")
+	}
+	if !bytes.Equal(held.Marshal(), rec.Marshal()) {
+		return rep, fmt.Errorf("a runner holds a sink record signed later (%s) than the one just signed (%s), and runners keep the newest; check the laptop's clock and set the sink again",
+			held.Signed.UTC().Format(time.RFC3339), rec.Signed.UTC().Format(time.RFC3339))
+	}
+	return rep, nil
 }
 
 // push swaps revocations and sink records with every runner in client.json
 // at once. It must not be called holding the revocations lock: each swap
 // merges the runner's reply under it.
 func (l *Laptop) push(ctx context.Context) (PushReport, error) {
-	rep := PushReport{NotReached: map[string]error{}}
+	rep := PushReport{NotReached: map[string]error{}, SinkRecordFailed: map[string]error{}}
 	cfg, err := l.Dir.ReadConfig()
 	if err != nil {
 		return rep, err
@@ -149,9 +180,14 @@ func (l *Laptop) push(ctx context.Context) (PushReport, error) {
 			}
 			mu.Lock()
 			defer mu.Unlock()
-			if err != nil {
+			var sinkErr *client.SinkRecordError
+			switch {
+			case errors.As(err, &sinkErr):
+				rep.Reached = append(rep.Reached, name)
+				rep.SinkRecordFailed[name] = sinkErr.Err
+			case err != nil:
 				rep.NotReached[name] = err
-			} else {
+			default:
 				rep.Reached = append(rep.Reached, name)
 			}
 		}()
