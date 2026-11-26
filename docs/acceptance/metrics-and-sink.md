@@ -92,10 +92,26 @@ stopped from 15:46:33 to 15:50:45.
   `join --sink` again (its keys are reused), start it. The invite took the
   runner list once the service answered, and heartbeats resumed at 15:53:48.
 
+## Two runners
+
+Later the same afternoon the Plan 2 session joined `gavins-mac-mini` (a Mac
+runner from `wip/plan-2-macos-runner`), and the laptop sent the sink a list
+of two runners (16:17:35). The sink pulled from both over tailcat: at 16:26
+`from runners` showed heartbeats from each within the last 23 seconds. The
+Mac sends runner, shipper and run metrics only; its host readers are kata
+1ewf.
+
+In between, another session reinstalled smaug from a branch without the
+metrics code (`wip/scratch-pads` at 36c9042): the runner then had no sink
+record handling, refused the sink's key ("not in allowedClients"), and the
+sink backed off to a dial a minute. Reinstalled from a build containing main
+(0b48001), smaug's heartbeats resumed on the sink's next dial, with nothing
+done on the sink.
+
 ## Not measured
 
 - **The shipper's own memory.** The runner's RSS was 43–49 MB with telemetry
   on, and the sink's 43 MB. Without a reading from before telemetry existed,
   this run can't separate the shipper's share from tailcat's and the
   runner's, so the spec's ~10 MiB target is unchecked.
-- **Two runners** (kata 0d5n), and the Mac readers (kata 1ewf).
+- **The Mac readers** (kata 1ewf).
