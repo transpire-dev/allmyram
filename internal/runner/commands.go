@@ -141,14 +141,17 @@ func (r *Runner) waitForPadResults(ctx context.Context, rec Record) (Record, err
 	if active(rec.State) || !rec.TeardownPending || !publishesPads(rec) {
 		return rec, nil
 	}
-	deadline := time.After(r.padResultWait)
+	deadline := time.NewTimer(r.padResultWait)
+	defer deadline.Stop()
+	tick := time.NewTicker(r.poll)
+	defer tick.Stop()
 	for rec.TeardownPending {
 		select {
 		case <-ctx.Done():
 			return rec, ctx.Err()
-		case <-deadline:
+		case <-deadline.C:
 			return rec, nil
-		case <-time.After(r.poll):
+		case <-tick.C:
 		}
 		var err error
 		if rec, err = r.getRun(rec.RunID); err != nil {
