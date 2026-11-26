@@ -469,7 +469,6 @@ type fakeCRI struct {
 	// runtimeTypes is what RuntimeType reports per handler; absent ones
 	// are unknown to the fake containerd.
 	runtimeTypes map[string]string
-	onRunPod     func() // called by RunPod first
 }
 
 func newFakeCRI(block bool) *fakeCRI {
@@ -490,9 +489,6 @@ var errFake = errors.New("fake cri: not available")
 
 func (f *fakeCRI) RunPod(context.Context, *runtimeapi.PodSandboxConfig, string) (string, error) {
 	f.runPods.Add(1)
-	if f.onRunPod != nil {
-		f.onRunPod()
-	}
 	return "", errFake
 }
 func (f *fakeCRI) StartContainer(context.Context, string, *runtimeapi.ContainerConfig, *runtimeapi.PodSandboxConfig) (string, error) {
