@@ -1,0 +1,129 @@
+# Command line
+
+`allmyram` is one binary for the laptop, the runner and the sink.
+`allmyram <command> -h` prints each command's own help. The laptop's
+commands read `~/.config/allmyram/client.json` unless `--config` names
+another file.
+
+## Commands
+
+### On the laptop
+
+| Command | Does |
+|---|---|
+| `run` | runs a command on a runner against a snapshot of this working tree |
+| `attach RUN` | follows a run's output from its start until it ends |
+| `status RUN` | prints a run's state as JSON |
+| `cancel RUN` | stops a run |
+| `init` | sets up the laptop from the owner key in an ssh-agent |
+| `invite` | invites a runner, or with `--sink` the sink, and approves its join |
+| `info` | prints the keys, certificates, runners, sink and revocations; never prompts |
+| `renew-day-key` | gets a new day key now (one Touch ID prompt) |
+| `renew NAME` | sends a runner or the sink a new host certificate after it expired |
+| `revoke KEY` | revokes a client key on every runner and the sink |
+| `rotate-client-key` | replaces this laptop's client key and revokes the old one |
+| `remove NAME` | drops a runner or the sink from `client.json` |
+| `sync-sink` | sends the sink the runner list and revocations, and renews its certificate |
+| `client-key` | prints this laptop's tailcat node key |
+
+`run`, `attach`, `status` and `cancel` take `--runner NAME`, the runner's
+name in `client.json`, and `--verbose`, which also prints tailcat's
+connection log to stderr.
+
+### On a runner or the sink
+
+| Command | Does |
+|---|---|
+| `runner` | the runner service; reads `/etc/allmyram/runner.json` (`--config`) |
+| `join` | joins a runner from an invite (`install.sh --join` runs it), or with `--sink` the sink |
+| `sink` | the sink service |
+| `install-step` | steps of `install.sh`; not for direct use |
+| `git-ssh` | git's ssh during `run`; not for direct use |
+
+## `allmyram run`
+
+```
+allmyram run --runner NAME --image IMAGE [flags] -- COMMAND [ARG...]
+```
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--image` | required | container image to run COMMAND in |
+| `--runner` | required | the runner, by its name in `client.json` |
+| `--cpus` | `4` | CPU limit in CPUs; fractions allowed |
+| `--memory` | `4G` | memory limit: bytes, or a number with K, M, G or T (powers of 1024) |
+| `--pids` | `4096` | limit on the job's processes and threads |
+| `--time-limit` | the runner's, normally `2h` | stop the job after this long |
+| `--workdir` | the repo's top level | directory to run COMMAND in, relative to the top level |
+| `--env K=V` | | set in the job's environment; repeatable |
+| `--pad NAME:PATH[:OPTION...]` | | a scratch pad of this repo; repeatable |
+| `--global-pad NAME:PATH[:OPTION...]` | | a scratch pad shared by every repo on the runner; repeatable |
+| `--gpu` | | ask for the runner's GPU (beta) |
+
+A job takes at most 8 pads. Pad options:
+
+| Option | Meaning |
+|---|---|
+| `ro` | never publish the job's changes |
+| `fresh` | start the pad empty |
+| `max=SIZE` | soft size limit, such as `2G`; a pad over it is reported and cleaned up first |
+
+## Exit codes
+
+`run` and `attach` exit with the job's exit status, except:
+
+| Code | Meaning |
+|---|---|
+| 124 | the job hit its time limit |
+| 125 | allmyram itself failed, or the job never started or lost its sandbox |
+| 126 | the runner restarted under the job, stayed unreachable for 10 minutes, or could not confirm a cancel |
+| 130 | the run was cancelled |
+
+The other commands exit 0 on success, 1 when the operation failed, and 2 on
+a usage error. `cancel` exits 1 when the run has ended but its sandbox isn't
+stopped yet.
+
+## `allmyram status` output
+
+A JSON object:
+
+| Field | Meaning |
+|---|---|
+| `run_id` | the run |
+| `state` | `Starting`, `Running`, `Exited` or `Stopped` |
+| `exit_code` | the job's exit code |
+| `reason` | why the run ended: `Completed`, `Error`, `OOMKilled`, `TimedOut`, `StartFailed`, `Cancelled` or `RunnerRestarted` |
+| `detail` | why a run failed to start |
+| `created`, `finished` | times |
+| `teardown_pending` | the run ended but its sandbox isn't stopped yet |
+| `pads` | what became of each scratch pad |
+
+## `allmyram sink`
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--name` | | the sink's name, as it joined |
+| `--state-dir` | | the directory `join --sink` wrote |
+| `--dir` | | where the telemetry files go; created if missing |
+| `--retention` | `720h` | delete telemetry files older than this |
+| `--max-bytes` | `0` (no limit) | delete the oldest files once `--dir` holds more than this |
+
+The unit in `deploy/linux/allmyram-sink.service` sets `--max-bytes` to
+10 GiB.
+
+## `client.json`
+
+Paths left empty mean the file of that name beside `client.json`.
+
+| Field | Meaning |
+|---|---|
+| `runners` | each runner by name: `address` (its tailcat address, a secret) and `host_key` |
+| `sinks` | the sink by name: `address`, `host_key` and `client_node_key` |
+| `owner_public_key` | default `owner.pub` |
+| `owner_agent_socket` | the ssh-agent holding the owner key; default `$SSH_AUTH_SOCK` |
+| `client_key`, `client_cert`, `tailcat_key` | defaults `client`, `client-cert.pub`, `tailcat.json` |
+| `ntp_server` | NTP server for checking the laptop's clock; empty for `pool.ntp.org`, `off` to never ask |
+
+A name belongs to a runner or a sink, never both. `allmyram` refuses a
+config directory others can read, and a `client.json` with fields it
+doesn't know.

@@ -3,8 +3,8 @@
 These are the rules the [design](../superpowers/specs/2026-11-22-allmyram-design.md)
 keeps returning to. Each one decides several things below it; when a new
 question comes up, these are what to check the answer against. The examples
-come from the design, and some of them (preemption, the tracker) aren't built
-yet.
+come from the design, and some of them (preemption, the tracker's UI) aren't
+built yet.
 
 ## The machine's owner comes first
 

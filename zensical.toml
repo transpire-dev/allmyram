@@ -15,27 +15,31 @@ site_dir = "site"
 # Colors for the hand-drawn SVG figures in docs/diagrams/.
 extra_css = ["stylesheets/diagrams.css"]
 
-# Curated navigation. A page not listed here still builds and is reachable by
-# URL and search, but stays out of the sidebar; add every new page here.
+# Curated navigation, by Diátaxis form (see docs/contributing.md). A page not
+# listed here still builds and is reachable by URL and search, but stays out
+# of the sidebar; add every new living page here. Design records get no entry
+# of their own: the archive's index page lists them.
 nav = [
     { "Home" = "index.md" },
+    { "Contributing" = "contributing.md" },
+    { "How-to guides" = [
+        { "Set up the laptop" = "how-to/set-up-the-laptop.md" },
+        { "Add a Linux runner" = "how-to/add-a-linux-runner.md" },
+        { "Run a job" = "how-to/run-a-job.md" },
+        { "Collect telemetry with a sink" = "how-to/collect-telemetry-with-a-sink.md" },
+        { "Give a runner a GPU (beta)" = "how-to/give-a-runner-a-gpu.md" },
+        { "Look after keys and machines" = "how-to/look-after-keys-and-machines.md" },
+    ] },
+    { "Reference" = [
+        { "Command line" = "reference/cli.md" },
+        { "Linux runner" = "reference/linux-runner.md" },
+    ] },
     { "Explanation" = [
         { "Principles" = "explanation/principles.md" },
         { "How allmyram runs" = "explanation/how-allmyram-runs.md" },
     ] },
     { "Design records" = [
-        { "Design" = "superpowers/specs/2026-11-22-allmyram-design.md" },
-        { "Metrics and the sink" = "superpowers/specs/2026-11-24-metrics-and-sink-design.md" },
-        { "Metrics and the sink: plan" = "superpowers/plans/2026-11-25-metrics-and-sink.md" },
-        { "Metrics and the sink acceptance" = "acceptance/metrics-and-sink.md" },
-        { "Docs site design" = "superpowers/specs/2026-11-23-docs-site-design.md" },
-        { "Plan 1: one job on smaug" = "superpowers/plans/2026-11-22-plan-1-one-job-on-smaug.md" },
-        { "Docs site plan" = "superpowers/plans/2026-11-23-docs-site.md" },
-        { "Plan 1 acceptance" = "acceptance/plan-1.md" },
-        { "Plan 2 acceptance" = "acceptance/plan-2.md" },
-        { "Join by invite: design" = "superpowers/specs/2026-11-23-join-by-invite-design.md" },
-        { "Join by invite: plan" = "superpowers/plans/2026-11-24-join-by-invite.md" },
-        { "Join by invite acceptance" = "acceptance/join-by-invite.md" },
+        "superpowers/index.md",
         { "Spike experiments" = [
             "experiments/index.md",
             { "1. Transport" = "experiments/01-transport.md" },

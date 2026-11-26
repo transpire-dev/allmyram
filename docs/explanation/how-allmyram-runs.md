@@ -117,7 +117,7 @@ can use a pad at once and none sees another's changes. When the job ends, the
 runner publishes it as the pad's new latest version,
 except for a cancelled run, a run that failed to start, or one cut off by a
 runner restart. With two global-pad jobs finishing in turn, the later one
-wins. A pad that can't be prepared fails the run to start, with the reason,
+wins. A pad that can't be prepared fails the run before it starts, with the reason,
 and never runs the job cold.
 
 Cloning is cheap only on a copy-on-write filesystem: ZFS, btrfs or XFS with
@@ -125,6 +125,28 @@ reflinks. Elsewhere the runner copies each pad in full and warns. A runner
 keeps pads while the free space on their filesystem stays above a floor
 (`pads_free_floor_bytes` in `runner.json`) and deletes old versions to stay
 there.
+
+## What the sink sees
+
+The sink is the always-on half of the tracker. Each runner sends it a
+heartbeat every 30 seconds, every job's output, a record of how each run
+ended, and its own logs, proxy decisions included. A heartbeat says how much
+memory and CPU the owner left idle, how much of that jobs used, whether the
+host was under pressure, and what allmyram itself cost. Together they answer
+the questions lending a machine raises: is this hurting the owner, and is it
+worth it?
+
+The sink dials the runners, never the other way round. In tailcat the side
+that dials runs a client node with its own WireGuard engine, and there are
+far fewer sinks than runners, so this keeps that cost off every runner.
+
+A runner holds what it hasn't sent in a small RAM buffer and spills to disk
+only while the sink is away, so a sink outage loses nothing and never slows a
+job. The sink interprets nothing: it appends OTLP JSON lines to hourly files,
+which costs almost no memory. Interpreting them happens only while someone
+looks, with DuckDB reading the files in place. The tracker's UI isn't built
+yet; [How to collect telemetry with a sink](../how-to/collect-telemetry-with-a-sink.md)
+shows the DuckDB views that stand in for it.
 
 ## How a run ends
 

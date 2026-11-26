@@ -1,7 +1,7 @@
 # The sink: dials every runner the laptop listed, stores their telemetry as
 # OTLP JSON lines under /var/lib/allmyram-sink/data, and serves the laptop
 # over tailcat. Runs on an always-on machine, not necessarily a runner; see
-# "Running a sink" in deploy/linux/README.md for the user and the join this
+# docs/how-to/collect-telemetry-with-a-sink.md for the user and the join this
 # unit needs before it starts. Install as
 # /etc/systemd/system/allmyram-sink.service.
 [Unit]
