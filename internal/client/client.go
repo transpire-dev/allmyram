@@ -821,7 +821,7 @@ func (c *Client) Run(ctx context.Context, req RunRequest, stdout, stderr io.Writ
 		return fail(fmt.Errorf("find the current branch: %w", err))
 	}
 	if err := job.ValidBranch(branch); err != nil {
-		return fail(fmt.Errorf("the current branch name is unusable (%d bytes): %w", len(branch), err))
+		return fail(fmt.Errorf("the current branch name is unusable: %w", err))
 	}
 	sha, err := snapshot.Take(ctx, req.Dir, "allmyram run")
 	if err != nil {

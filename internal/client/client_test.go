@@ -2032,7 +2032,7 @@ func TestRunRefusesOverlongBranchBeforeSending(t *testing.T) {
 	if code != ExitFailed {
 		t.Errorf("exit code %d, want %d; stderr %q", code, ExitFailed, stderr.String())
 	}
-	if want := "allmyram run: the current branch name is unusable (261 bytes)"; !strings.HasPrefix(stderr.String(), want) {
+	if want := "allmyram run: the current branch name is unusable: job: branch is 261 bytes"; !strings.HasPrefix(stderr.String(), want) {
 		t.Errorf("stderr %q, want it to start %q", stderr.String(), want)
 	}
 	if ids := g.backend.runIDs(); len(ids) != 0 {
