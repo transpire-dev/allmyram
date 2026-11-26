@@ -27,6 +27,7 @@ In `dist/vmimage/`, named for the Garden Linux release `<tag>` and
 | `SHA512SUMS` | sums of the images |
 | `manifest.txt` | every package and version |
 | `release.txt` | the image's `/etc/os-release` |
+| `build.log` | everything the build steps printed |
 
 ## Pins
 
@@ -121,7 +122,7 @@ vary by about 20 MB between boots of the same image.
 | Binaries copied from the share with `install` | 814, 819, 805, 822, 822 |
 | Copied with `dd` `nocache` (kept) | 788, 776, 793 |
 | `systemd-networkd-wait-online.service` masked (kept; userspace boot 2.4 s against 4.4 s) | 785, 775, 765, 784 |
-| auditd, sysstat, systemd-cron and rng-tools5 in `pkg.exclude` (not kept: higher) | 812, 836, 823, 826 |
+| auditd, sysstat, systemd-cron and rng-tools5 in `pkg.exclude` (not kept: about 45 MB higher with 288 packages against 298; why wasn't looked into) | 812, 836, 823, 826 |
 | Revision 1, with `/usr/local/bin` linked to the copies | 783 before the links, 781 after |
 | Revision 1 with a blank data disk attached and not mounted | 785 |
 | Revision 2: the job data disk, XFS, mounted | 792 |

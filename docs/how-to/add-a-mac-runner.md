@@ -26,7 +26,8 @@ puts in place.
     ```
 
     Once the image is published, the runner downloads it on its first
-    start instead.
+    start instead. Until then, a runner without it in its cache says the
+    download got the forge's sign-in page.
 
 ## Steps
 
@@ -45,11 +46,13 @@ puts in place.
     ./allmyram install --limactl /opt/homebrew/bin/limactl --name macbook --join
     ```
 
-    It checks the invite's form and every other input before it changes
-    anything.
+    It reads the invite from the terminal, never from an argument, so `ps`
+    and shell history never hold it. It checks the invite's form and every
+    other input before it changes anything.
 
 3. The Mac prints a fingerprint. If the laptop shows the same fingerprint
-   and the right name, approve on the laptop.
+   and the right name, approve on the laptop. The laptop signs the
+   runner's host certificate and records the runner in `client.json`.
 
 4. Wait for the install to finish. The runner creates and starts its VM and
    checks its egress; the install prints the check lines and either
@@ -60,9 +63,10 @@ puts in place.
 ## Options
 
 - If you want the egress self-check to prove jobs can't reach a different
-  tailnet machine, add `--tailnet-peer ADDR`; pick one that is up.
+  tailnet machine, add `--tailnet-peer ADDR`; pick one that is up. On a
+  runner that has already joined it works without `--join`.
 - If you want to limit which registries jobs pull from, add
-  `--registries FILE`, one `host[:port]` per line. To return to the
+  `--registries FILE`, one `host[:port]` per line (`#` comments allowed). To return to the
   defaults, delete `registries` from the state directory and rerun.
 - If you want to use a host key you made, add `--host-key FILE`, with
   `FILE.pub` beside it. A different key needs a new join.
@@ -74,6 +78,9 @@ before are kept. It stops the agent, which stops the VM, copies the new
 binary into place and starts the agent again. The runner then recreates the
 VM from the cached image, which downloads nothing. The job data disk is
 kept.
+
+The host certificate renews itself as on Linux; after a long absence, run
+`allmyram renew macbook` on the laptop.
 
 ## Rejoin a Mac runner
 
@@ -114,3 +121,37 @@ runner refuses, and no agent, until it joins. The join removes the old
 
 Removing the state directory while the VM still runs leaves a VM process
 with nothing to stop it. Nothing else on the Mac was changed.
+
+## The job data disk won't mount
+
+Every VM start fails its service check, and `runner.log` says the VM's
+allmyram services are not active. The data disk outlives every recreate of
+the VM, so a damaged filesystem on it stays damaged. It holds only running
+workspaces and caches, so delete it and let the runner make a blank one.
+
+1. Stop the runner and wait until it has stopped the VM, as in
+   [Remove a Mac runner](#remove-a-mac-runner): `launchctl print` fails and
+   `pgrep` prints nothing.
+
+    ```sh
+    launchctl bootout gui/$(id -u)/name.allmyram.runner
+    launchctl print gui/$(id -u)/name.allmyram.runner
+    pgrep -f "Application Support/allmyram/lima"
+    ```
+
+2. Delete the VM and the disk. The VM's config names the disk, so both go.
+   Use the `limactl` you gave `--limactl`.
+
+    ```sh
+    export LIMA_HOME=~/Library/Application\ Support/allmyram/lima
+    limactl delete --force allmyram
+    limactl disk delete allmyram-data
+    unset LIMA_HOME
+    ```
+
+3. Start the runner again. It creates the VM and a blank disk, which the VM
+   formats at its first boot.
+
+    ```sh
+    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/name.allmyram.runner.plist
+    ```

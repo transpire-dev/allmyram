@@ -30,6 +30,7 @@ The state directory is `~/Library/Application Support/allmyram`.
 | `runner-name`, `limactl`, `registries` | the flags given to `install`, kept so a rerun can omit them |
 | `repos/` | pushed repos |
 | `cache/` | the VM image, downloaded once and checked against its pin |
+| `vm-bin/` | what the runner hands the VM: its linux/arm64 binaries and `warden.json`, assembled at each start from what the runner binary carries |
 | `lima/` | the VM's `LIMA_HOME`, including the job data disk |
 | `vm-share/` | the share: the one Mac directory the VM sees |
 | `~/Library/LaunchAgents/name.allmyram.runner.plist` | the agent: `KeepAlive`, and `ExitTimeOut` 150 s so the runner can stop its jobs and the VM on the way down |
@@ -49,8 +50,10 @@ runs.
   them before the warden and the proxy start.
 - **Lifecycle.** The runner starts the VM when it starts and for a job when
   it is stopped, and stops it after `vm_idle_stop` (5 minutes) with no
-  runs. It recreates the VM from the cached image after an upgrade and after
-  any stop that wasn't a clean shutdown.
+  runs. It recreates the VM from the cached image when the VM is broken,
+  when its template changed (a new binary or image pin, so every upgrade),
+  after any stop that wasn't a clean shutdown, and after a failed start-up
+  egress self-check, which it then runs again.
 - **Size.** `vm_cpus` (default 4) and `vm_memory` (default `8GiB`) in
   `runner.json`.
 - **Job data disk.** A 100 GiB sparse Lima disk, `allmyram-data`, formatted
@@ -61,16 +64,19 @@ runs.
 
 ## Inside the VM
 
-The VM runs `deploy/linux`'s units, egress rules and CNI network unchanged,
-except:
+The VM runs `deploy/linux`'s units, egress rules and CNI network, built
+into its image; `install.sh` doesn't set the VM up, and `install.sh --vm`
+refuses and says so. What differs from a Linux runner:
 
 - **The share.** The Mac's `vm-share/`, mounted by virtiofs at
   `/var/lib/allmyram/share`. The warden's staging and logs are `staging/`
   and `logs/` under it, and the runner writes `pods/<pod ip>` files naming
   each pod's run. The share enforces no permissions in the VM (every entry
-  reads `0:0`), so there is no `allmyram-stage` group and no setgid
-  staging. `/var/lib/allmyram`, above the mount point, is
-  `0750 root:allmyram-share`, a group of just the warden and the proxy.
+  reads `0:0`; [experiment 18](../experiments/18-crossing-into-lima-vm.md)),
+  so there is no `allmyram-stage` group and no setgid staging.
+  `/var/lib/allmyram`, above the mount point, is `0750 root:allmyram-share`,
+  a group of just the warden and the proxy, which keeps other VM processes
+  off the share.
 - **The proxy.** `allmyram-proxy.service` runs
   `allmyram proxy --listen 10.78.0.1:3128 --pods <share>/pods` as
   `allmyram-proxy`, which reaches the share through `allmyram-share`. It
@@ -82,22 +88,25 @@ except:
   the warden accepts `allowed_uid` 0. The drop-in
   `allmyram-warden.service.d/vm.conf` replaces `SupplementaryGroups=` with
   `allmyram-share`, clears `InaccessiblePaths=`, and grants `CAP_CHOWN`,
-  `CAP_FOWNER` and `CAP_DAC_OVERRIDE`, which the warden needs to copy
+  `CAP_FOWNER` and `CAP_DAC_OVERRIDE` (`CapabilityBoundingSet=` and
+  `AmbientCapabilities=`), which the warden needs to copy
   workspaces; it already holds containerd's root-equivalent socket.
 - **The workspaces.** gVisor checks mode bits itself and refuses a job that
   isn't root a workspace on the share. The warden's `workspace_root` is
   `/var/lib/allmyram/warden/workspaces` on the job data disk
   (`0711 allmyram-warden`). Create copies a run's staged workspace there,
-  never following a symlink, gives every entry to the job's uid and gid,
-  and removes the staged copy; Stop removes the workspace. When the warden
-  starts, it removes every workspace whose run has no pod.
+  never following a symlink, gives every entry to the job's uid and gid with
+  its permission bits, and removes the staged copy; Stop removes the
+  workspace. When the warden starts, it removes every workspace whose run
+  has no pod: a VM stopped under a run leaves workspaces only the VM can
+  delete.
 - **The job's user.** Jobs run as `allmyram-job`, an unprivileged system
   user (the warden's `runner_uid` and `runner_gid`).
 
 ## Not yet on a Mac
 
-- Scratch pads: a Mac runner has no `pads_root`, so it refuses jobs that
-  ask for pads.
+- Scratch pads: a Mac runner refuses jobs that ask for pads, and a
+  `runner.json` that configures them.
 - Host readings in heartbeats: a Mac sends runner, shipper and run metrics
   only.
 
@@ -105,14 +114,14 @@ except:
 
 | Flag | Meaning |
 |---|---|
-| `--join` | join by invite, read from the terminal or one line of stdin; never kept |
+| `--join` | join by invite, read from the terminal or one line of stdin, never an argument, so `ps` and shell history never hold it; never kept |
 | `--limactl PATH` | absolute path of limactl, Lima 2.3 or later |
 | `--name NAME` | runner name; default the short host name, lowercased |
 | `--host-key FILE` | use this host key and `FILE.pub`; a new key needs a new join |
-| `--tailnet-peer ADDR` | a tailnet machine that is up, for the egress self-check to prove jobs can't reach; lives in `trust.json`, so a rejoin without it goes back to the laptop's |
-| `--registries FILE` | registry allowlist, one `host[:port]` per line, given to the VM's warden |
+| `--tailnet-peer ADDR` | a tailnet machine that is up, for the egress self-check to prove jobs can't reach; kept in `trust.json` until a rejoin without it, which goes back to the laptop's; without `--join`, only on a runner that has joined |
+| `--registries FILE` | registry allowlist, one `host[:port]` per line (`#` comments allowed), given to the VM's warden |
 
-All but `--join` and `--tailnet-peer` are kept for reruns. `install` waits up
+`--limactl`, `--name`, `--host-key` and `--registries` are kept for reruns. `install` waits up
 to 5 minutes for the runner's egress self-check. It exits 0 when the check
 passed; 1 on a failed join, a failed check (after the runner rebuilt the VM
 and checked again), a stopped agent, no verdict in 5 minutes, or any other
@@ -120,9 +129,19 @@ failure; and 2 when the runner hasn't joined.
 
 ## `runner.json` on a Mac
 
-`install` writes it with `"backend": "lima"`. The Linux fields that name the
-warden's paths (`staging_root`, `workspace_root`, `warden_socket`) and
-`proxy_listen` are derived and may not be set. The Mac adds:
+`install` writes it with `"backend": "lima"`. The runner refuses a Mac
+`runner.json` that sets any of these:
+
+| Field | Why |
+|---|---|
+| `staging_root`, `warden_socket` | derived from `state_dir` |
+| `workspace_root` | the warden keeps workspaces on the VM's disk, out of the runner's reach |
+| `proxy_listen` | the proxy runs in the VM |
+| `jobs_cgroup`, `warden_cgroup` | the cgroups are in the VM, where the runner can't read them |
+| `pads_root`, `pads_free_floor_bytes` | a Mac runner has no scratch pads yet |
+| `vm_bin_dir` | the runner binary carries the VM's binaries |
+
+`state_dir` and `limactl` must be absolute. The Mac adds:
 
 | Field | Default | Meaning |
 |---|---|---|
