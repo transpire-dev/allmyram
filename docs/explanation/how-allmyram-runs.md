@@ -92,17 +92,16 @@ empty) and `max=SIZE` (a soft maximum).
 
 Each job gets its own clone of the pad's latest version, so any number of jobs
 can use a pad at once and none sees another's changes. When the job ends, the
-runner publishes it as the pad's new latest version,
-except for a cancelled run, a run that failed to start, or one cut off by a
-runner restart. With two global-pad jobs finishing in turn, the later one
-wins. A pad that can't be prepared fails the run to start, with the reason,
-and never runs the job cold.
+runner publishes it as the pad's new latest version, except for a cancelled
+run, a run that failed to start, or one cut off by a runner restart. With two
+global-pad jobs finishing in turn, the later one wins. A pad that can't be
+prepared fails to start, with the reason, and never runs the job cold.
 
 Cloning is cheap only on a copy-on-write filesystem: ZFS, btrfs or XFS with
-reflinks. Elsewhere the runner copies each pad in full and warns. A runner
-keeps pads while the free space on their filesystem stays above a floor
-(`pads_free_floor_bytes` in `runner.json`) and deletes old versions to stay
-there.
+reflinks. Elsewhere the runner copies each pad in full and warns. Pads may use
+the disk down to the smaller of 10% of the filesystem and 40 GiB free (the
+runner config `pads_free_floor_bytes` overrides this). When free space falls
+below that, the runner deletes versions, the least recently used first.
 
 ## How a run ends
 
