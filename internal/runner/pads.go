@@ -715,6 +715,10 @@ func (p *padStore) listVersions() ([]padVersion, error) {
 			if err == nil {
 				v.bytes, err = strconv.ParseUint(strings.TrimSpace(string(body)), 10, 64)
 			}
+			if errors.Is(err, fs.ErrNotExist) && !isVersionDir(dir, e.Name()) {
+				// Retired while we listed: its marker goes before its directory.
+				continue
+			}
 			if err != nil {
 				p.log.Warn("pad version size unknown, counting it as 0", "pad", dir, "version", e.Name(), "err", err)
 			}

@@ -448,6 +448,9 @@ func TestPublishPointerWriteFailure(t *testing.T) {
 	if err == nil {
 		t.Fatal("publish succeeded though its pointer couldn't be written")
 	}
+	if n := countVersions(t, p); n != 1 {
+		t.Errorf("%d versions right after the failed publish, want 1: publish must retire its new version itself", n)
+	}
 	if err := os.Chmod(ptrDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -696,7 +699,11 @@ func TestListVersionsWarnsOfUnreadableSize(t *testing.T) {
 	p, logs := newTestPadStore(t)
 	good := publishFiles(t, p, repoPad("main"), map[string]string{"a": "x"})
 	bad := publishFiles(t, p, repoPad("feat"), map[string]string{"a": "x"})
+	missing := publishFiles(t, p, repoPad("other"), map[string]string{"a": "x"})
 	if err := os.WriteFile(bad+".bytes", []byte("not a number\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(missing + ".bytes"); err != nil {
 		t.Fatal(err)
 	}
 	logs.Reset()
@@ -704,13 +711,16 @@ func TestListVersionsWarnsOfUnreadableSize(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(versions) != 3 {
+		t.Fatalf("listed %d versions, want 3", len(versions))
+	}
 	for _, v := range versions {
-		if want := map[string]uint64{good: 1, bad: 0}[v.path]; v.bytes != want {
+		if want := map[string]uint64{good: 1, bad: 0, missing: 0}[v.path]; v.bytes != want {
 			t.Errorf("%s bytes = %d, want %d", filepath.Base(v.path), v.bytes, want)
 		}
 	}
 	out := logs.String()
-	if strings.Count(out, "level=WARN") != 1 || !strings.Contains(out, filepath.Base(bad)) {
-		t.Errorf("want one warning naming %s, got logs:\n%s", filepath.Base(bad), out)
+	if strings.Count(out, "level=WARN") != 2 || !strings.Contains(out, filepath.Base(bad)) || !strings.Contains(out, filepath.Base(missing)) {
+		t.Errorf("want two warnings naming %s and %s, got logs:\n%s", filepath.Base(bad), filepath.Base(missing), out)
 	}
 }
