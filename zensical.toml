@@ -36,7 +36,7 @@ nav = [
         { "Join by invite: design" = "superpowers/specs/2026-11-23-join-by-invite-design.md" },
         { "Join by invite: plan" = "superpowers/plans/2026-11-24-join-by-invite.md" },
         { "Join by invite acceptance" = "acceptance/join-by-invite.md" },
-        { "Spike experiments" = "experiments.md" },
+        { "Spike experiments" = "experiments/index.md" },
     ] },
 ]
 

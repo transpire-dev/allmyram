@@ -96,7 +96,7 @@ it and the warden clears what a dead run left on it when it starts. A job's cont
 reach each other on `localhost` on both platforms. The proxy decides on the
 resolved address and logs every decision. Every runner checks all of this when
 it starts (on a Mac, each time its VM starts) and takes no jobs until it
-passes. The evidence is in the [spike experiments](../experiments.md), numbers
+passes. The evidence is in the [spike experiments](../experiments/index.md), numbers
 13, 16 and 17.
 </figcaption>
 </figure>

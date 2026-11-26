@@ -97,7 +97,7 @@ Claims about isolation and limits are checked, on the machines in question,
 before anything depends on them.
 
 - Every measured claim in the design cites an experiment in
-  [the spike](../experiments.md).
+  [the spike](../experiments/index.md).
 - Every runner checks its own egress when it starts (direct connections fail;
   the proxy allows public and refuses private targets) and takes no jobs
   until it passes. That covers machines the spike never tested.

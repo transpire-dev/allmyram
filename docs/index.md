@@ -38,6 +38,6 @@ one job from your laptop to a sandbox and back, in four drawings.
   what runners measure, how it reaches the tracker, and how the sink joins;
   its [plan](superpowers/plans/2026-11-25-metrics-and-sink.md) and
   [acceptance record](acceptance/metrics-and-sink.md).
-- [Spike experiments](experiments.md): the measurements the design rests on.
+- [Spike experiments](experiments/index.md): the measurements the design rests on.
 - [Docs site design](superpowers/specs/2026-11-23-docs-site-design.md) and
   [plan](superpowers/plans/2026-11-23-docs-site.md).
