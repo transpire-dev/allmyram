@@ -71,35 +71,43 @@ machine of its own and runs the Linux setup inside it.
 <figcaption markdown>
 **One mechanism, two hosts.** A job gets three layers: no route out, a
 firewall that admits only the proxy port, and no pod-to-pod switching; the
-firewall held even when a job added its own route. On a Mac the runner owns
-one Lima VM and the same layers sit inside it. The runner runs as the Mac's
-owner, installed by `allmyram install` from the downloaded binary. The VM
-runs Garden Linux, from a disk image pinned by URL and sha512 in the binary.
-The runner downloads it once, keeps it in its cache (`<state dir>/cache`) and
-looks there first. The image holds the operating system layer: containerd,
-gVisor, the egress rules and the units. The runner's own `allmyram` and
-`allmyram-warden` binaries and the warden's config reach the VM through the
-shared directory at each boot, where the VM checks them before the warden and
-the proxy start. The runner warms the VM when it starts, starts it for a job
-when it is stopped, and stops it after five minutes with no runs, which gives
-all its memory back. An upgrade is a new binary, so the runner recreates the
-VM from the cached image. It does the same after any stop that wasn't a clean
-shutdown, since a crash can leave a just-pulled image's files empty. The
-runner uses its own Lima home, apart from any other
-Lima on the Mac, and needs no root and no change to the Mac's firewall. One
-directory of the Mac's is shared into the VM and carries staged workspaces and
-logs, and the warden's socket is forwarded out to the runner. A running job's
-workspace is a copy on the VM's job data disk, owned by the job's user: gVisor
-refuses a job that isn't root a directory on the share. That disk is XFS, for
-reflink clones, and Lima keeps it apart from the VM, so recreating the VM keeps
-it and the warden clears what a dead run left on it when it starts. A job's containers share a pod, so services
+firewall held even when a job added its own route. On a Mac the same layers
+sit inside the runner's VM. A job's containers share a pod, so services
 reach each other on `localhost` on both platforms. The proxy decides on the
-resolved address and logs every decision. Every runner checks all of this when
-it starts (on a Mac, each time its VM starts) and takes no jobs until it
-passes. The evidence is in the [spike experiments](../experiments/index.md), numbers
-13, 16 and 17.
+resolved address and logs every decision. Every runner checks all of this
+when it starts (on a Mac, each time its VM starts) and takes no jobs until
+it passes. The evidence is in the [spike experiments](../experiments/index.md),
+numbers 13, 16 and 17.
 </figcaption>
 </figure>
+
+## A Mac runner
+
+A Mac runner keeps one Linux VM of its own, under Lima, and runs the Linux
+setup inside it: the same warden, egress rules and gVisor sandboxes, and a
+pod network a job's containers share, which Compose jobs need. One VM per
+container (`apple/container`) was the first choice and was ruled out:
+those VMs could reach the Mac's own services over IPv6 link-local, and the
+only host rule that closed it would have affected every such VM on the Mac,
+not just allmyram's ([experiment 16](../experiments/16-proxy-redirect-ipv6-macos.md)).
+The runner itself stays on the Mac and runs as its owner, with no root and
+no change to the Mac's firewall, and its Lima is its own, apart from any
+other on the Mac.
+
+A long-lived VM gathers state and holds memory while idle, so the runner
+keeps this one cheap to throw away. It boots a pinned Garden Linux image that
+holds only the operating system layer; the runner's own binaries reach it
+through a shared directory at every boot, and the VM checks them before
+anything starts. So an upgrade, or any stop that wasn't a clean shutdown
+(a crash can leave a just-pulled image's files empty), just recreates the VM
+from the cached image. The VM stops after five minutes with no runs, which
+gives all its memory back to the owner.
+
+What a job writes lives on a separate XFS disk that Lima keeps apart from
+the VM, so recreating the VM keeps it. A running job's workspace is a copy
+on that disk, owned by the job's user, because gVisor refuses a job that
+isn't root a directory on the share. [Mac runner](../reference/mac-runner.md)
+has the details.
 
 ## Scratch pads
 

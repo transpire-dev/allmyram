@@ -34,9 +34,11 @@ also prints tailcat's connection log to stderr.
 
 | Command | Does |
 |---|---|
-| `runner` | the runner service; reads `/etc/allmyram/runner.json` (`--config`) |
-| `join` | joins a runner from an invite (`install.sh --join` runs it), or with `--sink` the sink |
+| `runner` | the runner service; reads `--config`, default `/etc/allmyram/runner.json`; a Mac's LaunchAgent points it at the state directory's |
+| `join` | joins a Linux runner from an invite (`install.sh --join` runs it), or with `--sink` the sink |
 | `sink` | the sink service |
+| `install` | installs, joins or upgrades a Mac runner, as the Mac's owner; macOS only (see [Mac runner](mac-runner.md#allmyram-install)) |
+| `proxy` | the egress proxy alone, inside the Mac runner's VM: `--listen ADDR` (no wildcard) and `--pods DIR`, a file per pod IP naming its run |
 | `install-step` | steps of `install.sh`; not for direct use |
 | `git-ssh` | git's ssh during `run`; not for direct use |
 

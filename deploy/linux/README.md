@@ -14,5 +14,9 @@ The documentation site (`just docs-serve`) covers them:
 - `docs/reference/linux-runner.md`: what the script sets up, its files,
   constraints and config.
 
+A Mac runner's VM runs these units, egress rules and CNI network too,
+built into its image (`deploy/vmimage`); `docs/reference/mac-runner.md` says
+what differs there.
+
 `move-to-zfs.sh`, `remove-spike.sh` and `dev-host.sh` explain themselves in
 their headers.

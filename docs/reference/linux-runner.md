@@ -13,6 +13,10 @@ between the parts, and the sink's files. To install one, see
 | `allmyram-egress.service` | root, oneshot | creates the jobs' bridge `allmyram-e0` (`10.78.0.1/24`) and loads `egress.nft`, at boot and on each install, then exits |
 | `allmyram-sink.service` | `allmyram-sink` | `allmyram sink --name %H`, on the machine that holds the sink; installed by hand |
 
+`deploy/linux/allmyram-proxy.service` is for the
+[Mac runner's VM](mac-runner.md#inside-the-vm), where the proxy runs apart
+from the runner; `install.sh` doesn't install it.
+
 containerd runs as root, as Debian ships it. Every job runs under gVisor
 (`runsc`). Debian's `nftables.service` is never enabled: it flushes every
 ruleset at boot.

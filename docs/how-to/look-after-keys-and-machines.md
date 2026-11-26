@@ -37,7 +37,8 @@ This includes a Secretive key that a change of fingerprints invalidated.
 
 1. Make a new owner key.
 2. Run `allmyram init --new-owner` with it. Every runner is dropped.
-3. [Rejoin each runner](add-a-linux-runner.md#rejoin-a-runner) with `--join`,
+3. Rejoin each [Linux](add-a-linux-runner.md#rejoin-a-runner) and
+   [Mac](add-a-mac-runner.md#rejoin-a-mac-runner) runner with `--join`,
    and [add the sink](collect-telemetry-with-a-sink.md) again. A join under
    a new owner key drops the revocations, the sink record and the telemetry
    kept under the old one.
@@ -49,24 +50,29 @@ allmyram remove smaug
 ```
 
 Nothing changes on the runner, which keeps admitting the laptop's key. To
-retire the machine, [uninstall it](add-a-linux-runner.md#remove-a-runner).
+retire the machine, uninstall it there ([Linux](add-a-linux-runner.md#remove-a-runner),
+[Mac](add-a-mac-runner.md#remove-a-mac-runner)).
 
 ## A certificate is refused because of the clocks
 
-1. Read the gap the client reports, and the runner's journal line with both
-   times.
+1. Read the gap the client reports, and the runner's log line with both
+   times (the journal on Linux, `runner.log` on a Mac).
 2. Find the wrong clock: `allmyram info` shows the laptop's last NTP check,
-   and the runner's journal shows its own.
+   and the runner's log shows its own.
 3. Fix that clock, for instance by enabling chrony or systemd-timesyncd on
    the runner.
 
 If you want another NTP server, or none, set `ntp_server` in `client.json`
-or `/etc/allmyram/runner.json`. [Certificates and
+or the runner's `runner.json`. [Certificates and
 clocks](../reference/cli.md#certificates-and-clocks) has the rules.
 
 ## Clients can't reach a runner after a relay region was retired
 
 A runner keeps the tailcat relay (DERP) region it chose when it joined. If
-Tailscale retires that region, delete
-`/var/lib/allmyram/runner/state/tailcat-key.json` on the runner and
-[rejoin it](add-a-linux-runner.md#rejoin-a-runner).
+Tailscale retires that region, delete the runner's `tailcat-key.json` and
+rejoin it:
+
+- on Linux, `/var/lib/allmyram/runner/state/tailcat-key.json`, then
+  [rejoin](add-a-linux-runner.md#rejoin-a-runner);
+- on a Mac, `~/Library/Application Support/allmyram/tailcat-key.json`, then
+  [rejoin](add-a-mac-runner.md#rejoin-a-mac-runner).

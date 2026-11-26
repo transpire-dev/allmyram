@@ -11,6 +11,12 @@ the alternatives weighed, the evidence. Records are grouped by the work they
 belong to, newest first. Implementation plans are deleted once their branch
 merges, so none are listed; git history keeps them.
 
+## The Mac runner
+
+- [Plan 2 acceptance: jobs on a Mac mini](../acceptance/plan-2.md) (2026-11-25)
+- The design is in [the fundamentals](specs/2026-11-22-allmyram-design.md),
+  "macOS runtime"; the measurements are experiments 16 to 18 and 22 to 24.
+
 ## Scratch pads
 
 - [Design](specs/2026-11-25-scratch-pads-design.md) (2026-11-25)

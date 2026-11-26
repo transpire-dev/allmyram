@@ -56,7 +56,8 @@ allmyram cancel --runner smaug r-0dc462353afcf868
 ## Keep caches between jobs
 
 If a job spends its time downloading dependencies or rebuilding, give it
-scratch pads. A pad is a directory the runner keeps between jobs.
+scratch pads. A pad is a directory the runner keeps between jobs. Linux
+runners have them; a Mac runner refuses jobs that ask for pads.
 
 ```sh
 allmyram run --runner smaug --image docker.io/library/rust:1.91.0-slim \
