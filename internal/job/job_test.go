@@ -200,7 +200,7 @@ func TestValidatePads(t *testing.T) {
 		"empty name":     {[]Pad{with(func(p *Pad) { p.Name = "" })}, `""`},
 		"uppercase name": {[]Pad{with(func(p *Pad) { p.Name = "Uv" })}, `"Uv"`},
 		"leading dash":   {[]Pad{with(func(p *Pad) { p.Name = "-x" })}, `"-x"`},
-		"64 char name":   {[]Pad{with(func(p *Pad) { p.Name = strings.Repeat("a", 64) })}, "aaaa"},
+		"64 char name":   {[]Pad{with(func(p *Pad) { p.Name = strings.Repeat("a", 64) })}, "is not a DNS label"},
 		"unknown scope":  {[]Pad{with(func(p *Pad) { p.Scope = "org" })}, `"cache"`},
 		"nine pads":      {nine, "9 pads"},
 		"duplicate name across scopes": {[]Pad{base,
@@ -270,16 +270,18 @@ func mustMarshal(t *testing.T, j Job) string {
 }
 
 func TestValidBranch(t *testing.T) {
-	for _, ok := range []string{"", "main", "feat/x", strings.Repeat("a", 255)} {
+	for _, ok := range []string{"", "main", "feat/x", strings.Repeat("a", 255), strings.Repeat("é", 127)} {
 		if err := ValidBranch(ok); err != nil {
 			t.Errorf("%q rejected: %v", ok, err)
 		}
 	}
 	for name, bad := range map[string]string{
-		"256 bytes": strings.Repeat("a", 256),
-		"NUL":       "a\x00b",
-		"newline":   "a\nb",
-		"DEL":       "a\x7fb",
+		"256 bytes":            strings.Repeat("a", 256),
+		"NUL":                  "a\x00b",
+		"newline":              "a\nb",
+		"DEL":                  "a\x7fb",
+		"C1 control":           "a\u0085b",
+		"256 bytes, 128 runes": strings.Repeat("é", 128),
 	} {
 		if ValidBranch(bad) == nil {
 			t.Errorf("%s: accepted", name)

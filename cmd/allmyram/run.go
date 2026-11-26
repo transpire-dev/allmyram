@@ -172,7 +172,7 @@ func parsePad(scope job.PadScope, s string) (job.Pad, error) {
 			}
 			p.SoftMaxBytes = n
 		default:
-			return job.Pad{}, fmt.Errorf("unknown pad option %q in %q (want ro, fresh or max=SIZE)", opt, s)
+			return job.Pad{}, fmt.Errorf("unknown pad option %q in %q (want ro, fresh or max=SIZE; pad paths can't contain ':')", opt, s)
 		}
 	}
 	return p, nil
@@ -224,17 +224,22 @@ flags:
 	fs.Var(env, "env", "`K=V` to set in the job's environment; repeatable")
 
 	var pads []job.Pad
-	padFlag := func(scope job.PadScope) func(string) error {
+	var padErr error // the first bad pad value, reported after parsing like the other run errors
+	padFlag := func(name string, scope job.PadScope) func(string) error {
 		return func(s string) error {
 			p, err := parsePad(scope, s)
-			if err == nil {
-				pads = append(pads, p)
+			if err != nil {
+				if padErr == nil {
+					padErr = fmt.Errorf("--%s %q: %w", name, s, err)
+				}
+				return nil
 			}
-			return err
+			pads = append(pads, p)
+			return nil
 		}
 	}
-	fs.Func("pad", "a scratch pad shared by jobs on this repo, `NAME:PATH[:OPTION...]`: PATH in the job starts as a clone of the pad and is published back when the job ends. Options: ro (never publish), fresh (start empty), max=SIZE (soft size limit, such as 2G). Repeatable; at most 8 pads", padFlag(job.PadRepo))
-	fs.Func("global-pad", "like --pad, but shared by every repo on the runner, `NAME:PATH[:OPTION...]`", padFlag(job.PadGlobal))
+	fs.Func("pad", "a scratch pad shared by jobs on this repo, `NAME:PATH[:OPTION...]`: PATH in the job starts as a clone of the pad and is published back when the job ends. PATH can't contain ':'. Options: ro (never publish), fresh (start empty), max=SIZE (soft size limit, such as 2G). Repeatable; at most 8 pads", padFlag("pad", job.PadRepo))
+	fs.Func("global-pad", "like --pad, but shared by every repo on the runner, `NAME:PATH[:OPTION...]`", padFlag("global-pad", job.PadGlobal))
 
 	usage := func(format string, a ...any) (runOptions, int, bool) {
 		fmt.Fprintf(stderr, "allmyram run: "+format+"\n", a...)
@@ -245,6 +250,9 @@ flags:
 			return runOptions{}, 0, false
 		}
 		return runOptions{}, client.ExitFailed, false
+	}
+	if padErr != nil {
+		return usage("%v", padErr)
 	}
 	if *runner == "" {
 		return usage("--runner is required")

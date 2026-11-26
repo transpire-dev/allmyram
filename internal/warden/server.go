@@ -89,6 +89,9 @@ type server struct {
 	testHookCreateRegistered func(runID string)
 	// bootTime reports when the host booted; tests replace it.
 	bootTime func() (time.Time, error)
+	// testHookPadsPlaced, if set, runs once a Create has moved the job's
+	// pads into the workspace root. Tests use it to inspect them there.
+	testHookPadsPlaced func()
 }
 
 type runLock struct {
@@ -501,6 +504,9 @@ func (s *server) doCreate(ctx context.Context, r CreateRequest) (ip string, err 
 			return "", fmt.Errorf("warden: move pad %q into place: %w", p.Name, err)
 		}
 		undo = append(undo, func(context.Context) error { return pads.out(p.Name) })
+	}
+	if s.testHookPadsPlaced != nil {
+		s.testHookPadsPlaced()
 	}
 
 	cgPath := filepath.Join(s.cfg.CgroupRoot, r.RunID)
