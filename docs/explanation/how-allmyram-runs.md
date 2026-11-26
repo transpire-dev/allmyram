@@ -177,7 +177,8 @@ anything, so the client gives up on it after a while without contact, says
 when it last heard from the runner, and says the run may still be running
 there, with the command to reattach.
 
-A service job holds a lease for as long as its requester's session is live:
+Service jobs are designed but not built yet. A service job will hold a lease
+for as long as its requester's session is live:
 
 ```mermaid
 stateDiagram-v2
@@ -194,5 +195,7 @@ stateDiagram-v2
 
 **Runners are opportunistic.** Jobs take every idle core at idle priority and
 admit against the memory that's free now; when you need the machine back, the
-newest jobs are preempted and reported as such. A restarted runner stops any
-sandbox it has no record of, so nothing runs on without supervision.
+newest jobs are preempted and reported as such. Memory admission and
+preemption aren't built yet: today a runner takes every job it's sent, each
+within its own limits. A restarted runner stops any sandbox it has no record
+of, so nothing runs on without supervision.
