@@ -181,6 +181,9 @@ type server struct {
 	// testHookCreateRegistered, if set, runs once a Create has registered
 	// itself as in progress. Tests use it to land a Stop at that point.
 	testHookCreateRegistered func(runID string)
+	// testHookPadsPlaced, if set, runs once a Create has moved the job's
+	// pads into the workspace root. Tests use it to inspect them there.
+	testHookPadsPlaced func()
 }
 
 type runLock struct {
@@ -573,6 +576,9 @@ func (s *server) doCreate(ctx context.Context, r CreateRequest) (ip string, err 
 			return "", fmt.Errorf("warden: move pad %q into place: %w", p.Name, err)
 		}
 		undo = append(undo, func(context.Context) error { return pads.out(p.Name) })
+	}
+	if s.testHookPadsPlaced != nil {
+		s.testHookPadsPlaced()
 	}
 
 	cgPath := filepath.Join(s.cfg.CgroupRoot, r.RunID)

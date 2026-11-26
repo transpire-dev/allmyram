@@ -1129,20 +1129,30 @@ func stagePads(t *testing.T, cfg ServerConfig, run string) string {
 func TestCreateMovesPadsAndUndoes(t *testing.T) {
 	cfg, _ := testConfig(t)
 	fake := newFakeCRI(false) // RunPod fails
-	client := startFakeServer(t, cfg, fake, nil)
+	movedPad := ""
+	placed := 0
+	client := startFakeServer(t, cfg, fake, func(s *server) {
+		s.testHookPadsPlaced = func() {
+			placed++
+			if fi, err := os.Lstat(movedPad); err != nil || !fi.IsDir() {
+				t.Errorf("pad not in the workspace root once pads are placed: %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(movedPad, "cached")); err != nil {
+				t.Errorf("pad contents not in the workspace root: %v", err)
+			}
+		}
+	})
 	run := stageRun(t, cfg)
 	staged := stagePads(t, cfg, run)
 	if err := os.WriteFile(filepath.Join(staged, "go", "cached"), nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	movedPad := filepath.Join(cfg.WorkspaceRoot, run+".pad-go")
-	fake.onRunPod = func() {
-		if fi, err := os.Lstat(movedPad); err != nil || !fi.IsDir() {
-			t.Errorf("pad not in the workspace root when the pod starts: %v", err)
-		}
-	}
+	movedPad = filepath.Join(cfg.WorkspaceRoot, run+".pad-go")
 	if _, err := client.Create(context.Background(), CreateRequest{RunID: run, Job: padsJob()}); err == nil {
 		t.Fatal("Create succeeded against a fake CRI that cannot run pods")
+	}
+	if placed != 1 {
+		t.Errorf("pads placed hook ran %d times, want 1", placed)
 	}
 	if _, err := os.Stat(filepath.Join(staged, "go", "cached")); err != nil {
 		t.Errorf("pad not back in staging: %v", err)
@@ -1273,19 +1283,9 @@ func TestCreateRefusesSymlinkedStagedPads(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(victim, "precious"), nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	fake.onRunPod = func() {
-		if _, err := os.Stat(filepath.Join(victim, "precious")); err != nil {
-			t.Errorf("target directory moved when the pod starts: %v", err)
-		}
-	}
-	// The fake Create fails at the cgroup, after the pads have moved, so the
-	// error shows whether it stopped at the pads directory instead.
 	_, err := client.Create(context.Background(), CreateRequest{RunID: run, Job: padsJob()})
 	if err == nil || !strings.Contains(err.Error(), "staged pads directory") {
 		t.Errorf("Create: err = %v, want a refusal of the staged pads directory", err)
-	}
-	if n := fake.runPods.Load(); n != 0 {
-		t.Errorf("RunPod called %d times with a symlinked pads directory", n)
 	}
 	if _, err := os.Stat(filepath.Join(victim, "precious")); err != nil {
 		t.Errorf("target directory not untouched: %v", err)
