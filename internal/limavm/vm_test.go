@@ -135,6 +135,38 @@ func TestRenderIsDeterministic(t *testing.T) {
 	if strings.Index(text, "guestSocket:") > strings.Index(text, "ignore: true") {
 		t.Error("the ignore-all rule precedes the warden socket forward")
 	}
+	// The image finds the data disk at its PCI slot, which is the first
+	// extra disk's: another disk could take that slot.
+	if disks := additionalDisks(text); !slices.Equal(disks, []string{"- name: allmyram-data"}) {
+		t.Errorf("additionalDisks entries %q, want allmyram-data alone", disks)
+	}
+	if strings.Contains(text, "blockDevices") {
+		t.Error("rendered template has blockDevices, which would add a disk")
+	}
+	// Only Lima 2.3.0 is verified: the data disk's slot, the vz stop line
+	// and the disk lock are its.
+	if !strings.Contains(text, "\nminimumLimaVersion: 2.3.0\n") {
+		t.Error("rendered template does not require Lima 2.3.0")
+	}
+}
+
+// additionalDisks returns the first line of each entry of the template's
+// top-level additionalDisks list.
+func additionalDisks(text string) []string {
+	var entries []string
+	in := false
+	for _, line := range strings.Split(text, "\n") {
+		switch {
+		case line == "additionalDisks:":
+			in = true
+		case !in, strings.HasPrefix(line, "#"), strings.HasPrefix(line, "  "):
+		case strings.HasPrefix(line, "- "):
+			entries = append(entries, line)
+		default:
+			in = false
+		}
+	}
+	return entries
 }
 
 func TestNewRefusesSharedHomes(t *testing.T) {
