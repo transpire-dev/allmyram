@@ -11,8 +11,8 @@ The documentation site (`just docs-serve`) covers them:
 - `docs/how-to/collect-telemetry-with-a-sink.md`: run the sink and read
   its data with `sink.sql`.
 - `docs/how-to/give-a-runner-a-gpu.md`: the warden's GPU section (beta).
-- `docs/reference/linux-runner.md`: what the script sets up, and why the
-  parts are arranged as they are.
+- `docs/reference/linux-runner.md`: what the script sets up, its files,
+  constraints and config.
 
 `move-to-zfs.sh`, `remove-spike.sh` and `dev-host.sh` explain themselves in
 their headers.

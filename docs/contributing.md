@@ -42,7 +42,7 @@ work, reference; cognition and study, explanation.
 - **The site is canonical.** READMEs in the repository orient and link
   here. More than a screenful of documentation in a README belongs in a
   site page.
-- **Design records are an archive.** Specs, plans, reviews and acceptance
+- **Design records are an archive.** Specs, reviews and acceptance
   records under `docs/superpowers/` and `docs/acceptance/` describe the
   system on their date. Never update one to match the code; write or fix a
   living page instead. List each new record in the

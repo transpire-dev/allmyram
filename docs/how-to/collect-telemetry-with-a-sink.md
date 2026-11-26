@@ -26,8 +26,9 @@ explains what it collects and why.
     ```
 
 3. On the sink machine, join and paste the invite on stdin. `NAME` is a DNS
-   label, different from every runner's name. The unit uses the hostname,
-   so if `NAME` is anything else, edit `--name` in the unit too.
+   label, different from every runner's name. The unit passes the hostname
+   (`--name %H`), so if `NAME` is anything else, edit the unit too. `join`
+   creates the state directory.
 
     ```sh
     sudo -u allmyram-sink /usr/local/bin/allmyram join --sink --name NAME \
@@ -37,8 +38,9 @@ explains what it collects and why.
 4. Compare the fingerprint with the laptop's and approve there. Touch ID
    asks once, to sign the record naming the sink, which the laptop sends to
    every runner. The laptop prints `sink NAME joined`, then `reached: ` and
-   the runners that took the record; with no runners it stops after
-   `joined`. A runner it couldn't reach is reported on stderr.
+   the runners that took the record; a runner it couldn't reach is reported
+   on stderr. It then waits up to 2 minutes for the sink's service to take
+   the runner list, so go straight on to the next step.
 
 5. Install and start the unit from `deploy/linux/`:
 
@@ -73,10 +75,10 @@ The other views are `run_ends`, `job_output`, `runner_logs` and
 
 ## Keep the sink's certificate current
 
-The host certificate lasts 30 days and renews whenever the laptop connects
-to the sink: on a runner join or removal, `revoke`, `rotate-client-key` and
-`sync-sink`. If none of those happened for a while, run
-`allmyram sync-sink`. After it has expired, run `allmyram renew NAME`.
+The host certificate lasts 30 days and renews when the laptop connects to
+the sink with under 10 days left: on a runner join or removal, `revoke`,
+`rotate-client-key` and `sync-sink`. If none of those happened for a while,
+run `allmyram sync-sink`. After it has expired, run `allmyram renew NAME`.
 
 ## Retire or move the sink
 

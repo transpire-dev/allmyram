@@ -3,7 +3,8 @@
 This turns a Debian 13 host into a runner in your hoard. `install.sh` is the
 only step that runs as root. You need a [set-up laptop](set-up-the-laptop.md)
 and `sudo` on the host. [Linux runner](../reference/linux-runner.md) lists
-everything the script installs.
+everything the script installs. If the host ran the spike, start with
+[If the host ran the spike](#if-the-host-ran-the-spike).
 
 ## Steps
 
@@ -22,13 +23,7 @@ everything the script installs.
       gvisor.tar.zstd smaug:allmyram-install/
     ```
 
-3. If the host was used for the spike, clear what the spike left with
-   `sudo bash ~/allmyram-install/remove-spike.sh`: its sudo rule, bridges,
-   CNI configs, cgroup, debug wrapper and nerdctl. crictl stays, and
-   `egress.nft` replaces the spike's nft tables. It refuses to run once
-   allmyram is installed.
-
-4. On the laptop, start the invite:
+3. On the laptop, start the invite:
 
     ```sh
     allmyram invite
@@ -38,7 +33,7 @@ everything the script installs.
     can't reach, and an invite that is good for 15 minutes and one
     connection. Leave it waiting.
 
-5. On the host, run the script and paste the invite when it asks:
+4. On the host, run the script and paste the invite when it asks:
 
     ```sh
     sudo bash ~/allmyram-install/install.sh --name smaug --join
@@ -48,11 +43,11 @@ everything the script installs.
     and shell history never hold it. A bad paste fails before anything is
     installed.
 
-6. The host prints a fingerprint. If the laptop shows the same fingerprint
+5. The host prints a fingerprint. If the laptop shows the same fingerprint
    and the right name, approve on the laptop. Touch ID asks only when the
    day key needs renewing.
 
-7. Wait for the script to finish. It prints the units' state, the allmyram
+6. Wait for the script to finish. It prints the units' state, the allmyram
    processes and their users (none may be root), and the egress self-check:
    `egress self-check passed=true` and one `ok=true` line per check. It exits
    0 only when the self-check passed.
@@ -66,13 +61,21 @@ connects to it.
 ## Options
 
 - If you want the egress self-check to prove jobs can't reach a different
-  tailnet machine, add `--tailnet-peer ADDR`. Pick one that is up.
+  tailnet machine, add `--tailnet-peer ADDR`; pick one that is up. On a
+  runner that has already joined it works without `--join`, changing the
+  existing trust settings.
 - If you want to limit which registries jobs pull from, add
   `--registries FILE`, one `host[:port]` per line. To return to the
   defaults, `sudo rm /etc/allmyram/registries` and rerun `install.sh`.
 - If you want scratch pads cloned rather than copied and the host has ZFS,
-  run `deploy/linux/move-to-zfs.sh` (see its header). It stops the units
-  itself.
+  move the data onto its own dataset, naming the units to stop and restart:
+
+    ```sh
+    sudo bash ~/allmyram-install/move-to-zfs.sh minipool/allmyram /var/lib/allmyram \
+      allmyram-runner allmyram-warden allmyram-egress
+    ```
+
+  Running jobs end as `RunnerRestarted`. The script's header has the undo.
 
 ## Upgrade a runner
 
@@ -108,3 +111,15 @@ again if you used it.
    `/etc/containerd/config.toml.before-allmyram-install`, remove
    `/etc/allmyram`, `/var/lib/allmyram` and the binaries, and delete the
    two users.
+
+## If the host ran the spike
+
+Before the first `install.sh`, clear what the spike's scripts left:
+
+```sh
+sudo bash ~/allmyram-install/remove-spike.sh
+```
+
+It removes the spike's sudo rule, bridges, CNI configs, cgroup, debug
+wrapper and nerdctl. crictl stays, and `egress.nft` replaces the spike's nft
+tables. It refuses to run once allmyram is installed.

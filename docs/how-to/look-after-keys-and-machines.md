@@ -42,7 +42,7 @@ This includes a Secretive key that a change of fingerprints invalidated.
    a new owner key drops the revocations, the sink record and the telemetry
    kept under the old one.
 
-## Stop using a runner
+## You no longer want a runner
 
 ```sh
 allmyram remove smaug
@@ -53,21 +53,16 @@ retire the machine, [uninstall it](add-a-linux-runner.md#remove-a-runner).
 
 ## A certificate is refused because of the clocks
 
-The laptop and a runner must agree on the time to within five minutes. When
-they don't, the client says by how much, and the runner logs the refusal
-with both times. To tell which clock is wrong, each side checks its own
-against `pool.ntp.org`, run by the volunteers of the
-[NTP Pool project](https://www.ntppool.org/):
+1. Read the gap the client reports, and the runner's journal line with both
+   times.
+2. Find the wrong clock: `allmyram info` shows the laptop's last NTP check,
+   and the runner's journal shows its own.
+3. Fix that clock, for instance by enabling chrony or systemd-timesyncd on
+   the runner.
 
-- the runner when its kernel doesn't keep the clock in sync (as chrony or
-  systemd-timesyncd do), every six hours or so, and whenever a refusal
-  looks like clock trouble;
-- the laptop only when it disagrees with a runner, at most once an hour.
-  `allmyram info` shows its last result.
-
-Fix the clock that is wrong. NTP only explains a refusal; the clocks' gap
-decides it. To ask another NTP server, or never ask, set `ntp_server` in
-`client.json` or `/etc/allmyram/runner.json`.
+If you want another NTP server, or none, set `ntp_server` in `client.json`
+or `/etc/allmyram/runner.json`. [Certificates and
+clocks](../reference/cli.md#certificates-and-clocks) has the rules.
 
 ## Clients can't reach a runner after a relay region was retired
 

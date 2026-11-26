@@ -21,14 +21,14 @@ another file.
 | `renew-day-key` | gets a new day key now (one Touch ID prompt) |
 | `renew NAME` | sends a runner or the sink a new host certificate after it expired |
 | `revoke KEY` | revokes a client key on every runner and the sink |
-| `rotate-client-key` | replaces this laptop's client key and revokes the old one |
+| `rotate-client-key` | replaces this laptop's client key and revokes the old one on every runner and the sink |
 | `remove NAME` | drops a runner or the sink from `client.json` |
-| `sync-sink` | sends the sink the runner list and revocations, and renews its certificate |
-| `client-key` | prints this laptop's tailcat node key |
+| `sync-sink` | sends the sink the runner list and revocations, and renews its certificate when under 10 days are left |
+| `client-key` | prints this laptop's tailcat node key, creating it (mode 0600) the first time |
 
 `run`, `attach`, `status` and `cancel` take `--runner NAME`, the runner's
-name in `client.json`, and `--verbose`, which also prints tailcat's
-connection log to stderr.
+name in `client.json`. They, `invite` and `join` take `--verbose`, which
+also prints tailcat's connection log to stderr.
 
 ### On a runner or the sink
 
@@ -64,8 +64,8 @@ A job takes at most 8 pads. Pad options:
 
 | Option | Meaning |
 |---|---|
-| `ro` | never publish the job's changes |
-| `fresh` | start the pad empty |
+| `ro` | mount the pad read-only and never publish it |
+| `fresh` | start the pad empty; not with `ro` |
 | `max=SIZE` | soft size limit, such as `2G`; a pad over it is reported and cleaned up first |
 
 ## Exit codes
@@ -75,12 +75,13 @@ A job takes at most 8 pads. Pad options:
 | Code | Meaning |
 |---|---|
 | 124 | the job hit its time limit |
-| 125 | allmyram itself failed, or the job never started or lost its sandbox |
+| 125 | allmyram itself failed (a usage error included), or the job never started or lost its sandbox |
 | 126 | the runner restarted under the job, stayed unreachable for 10 minutes, or could not confirm a cancel |
 | 130 | the run was cancelled |
 
-The other commands exit 0 on success, 1 when the operation failed, and 2 on
-a usage error. `cancel` exits 1 when the run has ended but its sandbox isn't
+`git-ssh` exits with the remote command's status, or 255, as ssh does. The
+other commands exit 0 on success, 1 when the operation failed, and 2 on a
+usage error. `cancel` exits 1 when the run has ended but its sandbox isn't
 stopped yet.
 
 ## `allmyram status` output
@@ -102,9 +103,9 @@ A JSON object:
 
 | Flag | Meaning |
 |---|---|
-| `--owner-key` | the owner key's fingerprint, `SHA256:...` |
+| `--owner-key` | required: the owner key's fingerprint, `SHA256:...` |
 | `--agent-socket` | the ssh-agent holding the owner key, saved in `client.json`; default `$SSH_AUTH_SOCK`, read on each use |
-| `--new-owner` | replace this laptop's owner key, dropping its runners and revocations |
+| `--new-owner` | replace this laptop's owner key, dropping its runners, sink, sink record and revocations |
 
 ## `allmyram invite`
 
@@ -120,10 +121,10 @@ terminal, since nothing else can approve.
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--name` | | this runner's or sink's name, a DNS label |
-| `--state-dir` | | the state directory |
+| `--name` | required | this runner's or sink's name, a DNS label |
+| `--state-dir` | required | the state directory; `--sink` creates it if missing |
 | `--sink` | | join as the sink; it makes its own host and tailcat keys in the state directory and writes `trust.json` there |
-| `--host-key` | | the runner's SSH host private key; not for a sink |
+| `--host-key` | required without `--sink` | the runner's SSH host private key; not for a sink |
 | `--trust-file` | `/etc/allmyram/trust.json` | the trust settings from an earlier join; a rejoin sends the laptop the owner key and revocations this runner holds; not for a sink |
 
 `join` reads the invite on stdin and prints the fingerprint on stderr.
@@ -132,14 +133,35 @@ terminal, since nothing else can approve.
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--name` | | the sink's name, as it joined |
-| `--state-dir` | | the directory `join --sink` wrote |
-| `--dir` | | where the telemetry files go; created if missing |
+| `--name` | required | the sink's name, as it joined |
+| `--state-dir` | required | the directory `join --sink` wrote |
+| `--dir` | required | where the telemetry files go; created if missing |
 | `--retention` | `720h` | delete telemetry files older than this |
-| `--max-bytes` | `0` (no limit) | delete the oldest files once `--dir` holds more than this |
+| `--max-bytes` | `0` (no limit) | delete the oldest files once `--dir` holds more than this many bytes |
 
 The unit in `deploy/linux/allmyram-sink.service` sets `--max-bytes` to
 10 GiB.
+
+## Certificates and clocks
+
+| Item | Lifetime | Renewal |
+|---|---|---|
+| day key and client certificate | 24 hours | from the owner key, one Touch ID prompt; a command at a terminal renews early once under 8 hours are left, others wait for expiry |
+| runner or sink host certificate | 30 days | whenever the laptop connects with under 10 days left; `renew NAME` after expiry |
+
+A certificate is stamped by the laptop's clock and judged by the runner's;
+the two must agree to within five minutes. On a refusal the client reports
+the gap and the runner logs both times. Each side checks its own clock
+against `ntp_server` (default `pool.ntp.org`, run by the
+[NTP Pool project](https://www.ntppool.org/)):
+
+- the runner, when its kernel doesn't keep the clock in sync (as chrony or
+  systemd-timesyncd do), about every six hours, and whenever a refusal
+  looks like clock trouble;
+- the laptop, only when it disagrees with a runner, at most once an hour;
+  `info` shows the last result.
+
+NTP only explains a refusal; the clocks' gap decides it.
 
 ## `client.json`
 
@@ -155,5 +177,6 @@ Paths left empty mean the file of that name beside `client.json`.
 | `ntp_server` | NTP server for checking the laptop's clock; empty for `pool.ntp.org`, `off` to never ask |
 
 A name belongs to a runner or a sink, never both. `allmyram` refuses a
-config directory others can read, and a `client.json` with fields it
-doesn't know.
+config directory, `client.json` or key file that others can read or write
+(anything looser than 0700 for the directory, 0600 for files), and a
+`client.json` with fields it doesn't know.

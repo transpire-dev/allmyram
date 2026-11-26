@@ -130,7 +130,8 @@ there.
 
 The sink is the always-on half of the tracker. Each runner sends it a
 heartbeat every 30 seconds, every job's output, a record of how each run
-ended, and its own logs, proxy decisions included. A heartbeat says how much
+ended, and the log lines from its handling of runs. Proxy decisions stay in
+the runner's journal. A heartbeat says how much
 memory and CPU the owner left idle, how much of that jobs used, whether the
 host was under pressure, and what allmyram itself cost. Together they answer
 the questions lending a machine raises: is this hurting the owner, and is it
@@ -140,10 +141,11 @@ The sink dials the runners, never the other way round. In tailcat the side
 that dials runs a client node with its own WireGuard engine, and there are
 far fewer sinks than runners, so this keeps that cost off every runner.
 
-A runner holds what it hasn't sent in a small RAM buffer and spills to disk
-only while the sink is away, so a short sink outage loses nothing, and no
-outage slows a job. A long one fills the spill file (64 MiB by default), and
-the runner then drops the oldest records and counts them. The sink interprets nothing: it appends OTLP JSON lines to hourly files,
+A runner holds what the sink hasn't confirmed in a small RAM buffer, and
+spills to disk when the sink is away or falling behind, so a short outage
+loses nothing and no outage slows a job. Spilled telemetry is capped (64 MiB
+by default); past the cap the runner drops the oldest and counts what it
+dropped. The sink interprets nothing: it appends OTLP JSON lines to hourly files,
 which costs almost no memory. Interpreting them happens only while someone
 looks, with DuckDB reading the files in place. The tracker's UI isn't built
 yet; [How to collect telemetry with a sink](../how-to/collect-telemetry-with-a-sink.md)

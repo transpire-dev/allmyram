@@ -1,9 +1,7 @@
 # How to give a runner a GPU (beta)
 
-GPU jobs are beta, and `install.sh` doesn't set them up: the only GPU host
-so far is the Bazzite desktop, which it can't install on, and the GPU half
-of the install step waits for the single-binary installer (kata 0d5n).
-Until then, the warden's GPU section is written by hand.
+`install.sh` doesn't set up GPUs, so you add the warden's GPU section by
+hand.
 
 ## Before you start
 
@@ -11,10 +9,11 @@ The host needs an NVIDIA GPU, nvidia-container-toolkit's CDI spec
 (`/etc/cdi/nvidia.yaml`), and a containerd CRI handler that runs `runsc`
 with `nvproxy = "true"`. If the loaded driver is newer than the last entry
 of `runsc nvproxy list-supported-drivers`, the handler's runsc config also
-sets `nvproxy-driver-version` to that last entry. NVIDIA's own `nvidia`
-handler won't do: it runs runc, and the warden refuses any GPU handler that
-isn't gVisor's. Experiments 19 and 20 in
-the [spike experiments](../experiments/index.md) show this setup working.
+sets `nvproxy-driver-version` to that last entry. Use this handler, not
+NVIDIA's own `nvidia` handler (see [`warden.json` GPU
+section](../reference/linux-runner.md#wardenjson-gpu-section)).
+Experiments [19](../experiments/19-gpu-jobs-bazzite.md) and
+[20](../experiments/20-gpu-inference-bazzite.md) show this setup working.
 
 ## Steps
 

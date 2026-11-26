@@ -39,8 +39,9 @@ Do this once, on the laptop that holds the owner key. Afterwards you can
     not revoked, and a day key and client certificate good for about a day.
 
 The day key and client certificate renew themselves, with one Touch ID
-prompt at most once a day. If you're about to leave agents running
-overnight, run `allmyram renew-day-key` first.
+prompt each time (see [Certificates and
+clocks](../reference/cli.md#certificates-and-clocks)). If you're about to
+leave agents running overnight, run `allmyram renew-day-key` first.
 
 ## If the laptop was set up before joins existed
 
