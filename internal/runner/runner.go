@@ -127,6 +127,14 @@ type Config struct {
 	// skew.DefaultNTPServer (pool.ntp.org, from the NTP Pool project), "off"
 	// to never ask.
 	NTPServer string
+	// PadsRoot (pads_root) holds the scratch pads. It must be on the same
+	// filesystem as StagingRoot: a run's pads are moved, not copied, from
+	// staging into it. Empty: the runner refuses jobs that ask for pads.
+	PadsRoot string
+	// PadsFreeFloorBytes (pads_free_floor_bytes) is the free space pads
+	// must leave on their filesystem. Zero: the smaller of 10% of the
+	// filesystem and 40 GiB.
+	PadsFreeFloorBytes int64
 	// OwnerReserve (owner_reserve, bytes) is memory left for the owner and
 	// never counted as hoardable. Default 4 GiB; 0 reserves nothing.
 	OwnerReserve int64
@@ -193,6 +201,8 @@ type configFile struct {
 	MaxWorkspaceBytes   int64  `json:"max_workspace_bytes,omitempty"`
 	MaxWorkspaceEntries int    `json:"max_workspace_entries,omitempty"`
 	NTPServer           string `json:"ntp_server,omitempty"`
+	PadsRoot            string `json:"pads_root,omitempty"`
+	PadsFreeFloorBytes  int64  `json:"pads_free_floor_bytes,omitempty"`
 	Backend             string `json:"backend,omitempty"`
 	Limactl             string `json:"limactl,omitempty"`
 	// VMBinDir is read only to refuse it: the binary carries the VM's contents.
@@ -231,9 +241,13 @@ func LoadConfig(path string) (Config, error) {
 		TrustFile: f.TrustFile, HostKey: f.HostKey, NTPServer: f.NTPServer,
 		DefaultTimeLimit: defaultTimeLimit,
 		MaxPushBytes:     f.MaxPushBytes, MaxWorkspaceBytes: f.MaxWorkspaceBytes, MaxWorkspaceEntries: f.MaxWorkspaceEntries,
+		PadsRoot: f.PadsRoot, PadsFreeFloorBytes: f.PadsFreeFloorBytes,
 	}
 	if f.MaxPushBytes < 0 || f.MaxWorkspaceBytes < 0 || f.MaxWorkspaceEntries < 0 {
 		return Config{}, fmt.Errorf("%s: max_push_bytes, max_workspace_bytes and max_workspace_entries must be positive", path)
+	}
+	if f.PadsFreeFloorBytes < 0 {
+		return Config{}, fmt.Errorf("%s: pads_free_floor_bytes must not be negative", path)
 	}
 	if f.VMBinDir != "" {
 		return Config{}, fmt.Errorf("%s: vm_bin_dir: the runner binary carries the VM's contents, so there is no directory to name; remove it", path)
@@ -313,6 +327,7 @@ func WriteConfig(path string, c Config) error {
 		Name: c.Name, Backend: c.Backend, StateDir: c.StateDir, RepoDir: c.RepoDir,
 		StagingRoot: c.StagingRoot, WorkspaceRoot: c.WorkspaceRoot, WardenSocket: c.WardenSocket,
 		ProxyListen: c.ProxyListen, TrustFile: c.TrustFile, HostKey: c.HostKey, NTPServer: c.NTPServer,
+		PadsRoot: c.PadsRoot, PadsFreeFloorBytes: c.PadsFreeFloorBytes,
 		MaxPushBytes: c.MaxPushBytes, MaxWorkspaceBytes: c.MaxWorkspaceBytes, MaxWorkspaceEntries: c.MaxWorkspaceEntries,
 		Limactl: c.Limactl, VMCPUs: c.VMCPUs, VMMemory: c.VMMemory,
 	}
@@ -392,6 +407,11 @@ func (c *Config) applyLima(f configFile) error {
 		if vm.value != "" {
 			return fmt.Errorf("%s: with the backend %q the cgroups are in the VM, where the runner can't read them; remove it", vm.name, BackendLima)
 		}
+	}
+	// Mac runners refuse pads until a follow-up (the scratch pads design,
+	// "macOS"): with no pads_root the runner refuses jobs that ask for them.
+	if f.PadsRoot != "" || f.PadsFreeFloorBytes != 0 {
+		return fmt.Errorf("pads_root, pads_free_floor_bytes: a runner with the backend %q has no scratch pads yet; remove them", BackendLima)
 	}
 	// limavm refuses relative paths too; saying so here names the field.
 	for _, abs := range []struct{ name, value string }{
@@ -522,6 +542,7 @@ type SubmitRequest struct {
 	Repo           string  `json:"repo"`     // the repo key: the repo's root commit SHA
 	Snapshot       string  `json:"snapshot"` // the snapshot commit's SHA
 	IdempotencyKey string  `json:"idempotency_key,omitempty"`
+	Branch         string  `json:"branch,omitempty"` // the client's current branch; "" for a detached HEAD
 }
 
 // runGit runs git and returns its stdout; the error carries its stderr.

@@ -373,3 +373,110 @@ func TestPodSpecRefusesGPUWithoutDevice(t *testing.T) {
 		t.Errorf("err = %v, want a refusal saying the job asks for a GPU", err)
 	}
 }
+
+// padDirs makes <root>/<testRun>.pad-<name> for each name and returns their paths.
+func padDirs(t *testing.T, root string, names ...string) []string {
+	t.Helper()
+	var out []string
+	for _, n := range names {
+		d := filepath.Join(root, testRun+".pad-"+n)
+		if err := os.Mkdir(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, d)
+	}
+	return out
+}
+
+func padJob() job.Job {
+	j := testJob()
+	j.Pads = []job.Pad{
+		{Name: "go", Scope: job.PadRepo, Path: "/root/go"},
+		{Name: "apt", Scope: job.PadGlobal, Path: "/var/cache/apt", ReadOnly: true},
+	}
+	return j
+}
+
+func TestPodSpecMountsPads(t *testing.T) {
+	root, ws := workspaceDirs(t)
+	pads := padDirs(t, root, "go", "apt")
+	spec, err := BuildPodSpec(testRun, padJob(), "cg", root, "/logs", "", testUID, testGID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type mount struct {
+		container, host string
+		readonly        bool
+	}
+	var got []mount
+	for _, m := range spec.Main.Mounts {
+		got = append(got, mount{m.ContainerPath, m.HostPath, m.Readonly})
+	}
+	want := []mount{
+		{workspaceMount, ws, false},
+		{"/root/go", pads[0], false},
+		{"/var/cache/apt", pads[1], true},
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("mounts = %+v, want %+v", got, want)
+	}
+	for _, s := range spec.Services {
+		if len(s.Mounts) != 0 {
+			t.Errorf("service %s has mounts %v", s.Metadata.Name, s.Mounts)
+		}
+	}
+}
+
+func TestPodSpecRefusesUnsafePads(t *testing.T) {
+	build := func(root string) error {
+		_, err := BuildPodSpec(testRun, padJob(), "cg", root, "/logs", "", testUID, testGID)
+		return err
+	}
+	wantErr := func(t *testing.T, err error, substr string) {
+		t.Helper()
+		if err == nil || !strings.Contains(err.Error(), substr) {
+			t.Errorf("err = %v, want it to contain %q", err, substr)
+		}
+	}
+	t.Run("missing pad", func(t *testing.T) {
+		root, _ := workspaceDirs(t)
+		padDirs(t, root, "go")
+		wantErr(t, build(root), "podspec: pad:")
+	})
+	t.Run("symlink at a pad", func(t *testing.T) {
+		root, _ := workspaceDirs(t)
+		padDirs(t, root, "go")
+		if err := os.Symlink("/", filepath.Join(root, testRun+".pad-apt")); err != nil {
+			t.Fatal(err)
+		}
+		wantErr(t, build(root), "is not a real directory")
+	})
+	t.Run("file at a pad", func(t *testing.T) {
+		root, _ := workspaceDirs(t)
+		padDirs(t, root, "go")
+		if err := os.WriteFile(filepath.Join(root, testRun+".pad-apt"), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		wantErr(t, build(root), "is not a real directory")
+	})
+}
+
+// Each pad mount source is an entry directly in the warden-owned workspace
+// root, as the workspace is, so no component of it is a directory the runner
+// owns and could swap for a symlink.
+func TestPodSpecPadMountsAreDirectlyInWorkspaceRoot(t *testing.T) {
+	root, _ := workspaceDirs(t)
+	padDirs(t, root, "go", "apt")
+	spec, err := BuildPodSpec(testRun, padJob(), "cg", root, "/logs", "", testUID, testGID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(spec.Main.Mounts) != 3 {
+		t.Fatalf("mounts = %v, want the workspace and two pads", spec.Main.Mounts)
+	}
+	for _, m := range spec.Main.Mounts {
+		if filepath.Dir(m.HostPath) != root {
+			t.Errorf("mount %s comes from %q, not directly from the workspace root %q", m.ContainerPath, m.HostPath, root)
+		}
+	}
+}

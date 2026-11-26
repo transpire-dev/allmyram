@@ -43,7 +43,12 @@ TimeoutStopSec=150
 NoNewPrivileges=yes
 CapabilityBoundingSet=
 ProtectSystem=strict
-ReadWritePaths=/var/lib/allmyram/runner /var/lib/allmyram/staging /var/lib/allmyram/warden/workspaces
+# /var/lib/allmyram is one ReadWritePaths entry, not runner, staging and
+# warden/workspaces separately: each entry becomes its own bind mount in the
+# runner's namespace, and publishing a pad renames a clone from staging into
+# runner/pads, which fails with EXDEV across mounts. File permissions still
+# keep the runner out of everything it doesn't own, such as warden/.
+ReadWritePaths=/var/lib/allmyram
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 ProtectHome=yes
 PrivateTmp=yes

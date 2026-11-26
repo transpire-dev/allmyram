@@ -30,7 +30,31 @@ const (
 	runnerAttribute  = "allmyram.runner"
 	hourLayout       = "20060102T15"
 	fileSuffix       = ".jsonl"
+	dirMode          = 0o750
+	fileMode         = 0o640
 )
+
+// openToGroup sets the store's directory to dirMode and its telemetry files
+// to fileMode, leaving any other file alone. MkdirAll's mode is subject to the
+// umask and doesn't touch an existing directory, hence the explicit chmods.
+func openToGroup(dir string) error {
+	if err := os.Chmod(dir, dirMode); err != nil {
+		return err
+	}
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, e := range ents {
+		if _, ok := fileHour(e.Name()); !ok || !e.Type().IsRegular() {
+			continue
+		}
+		if err := os.Chmod(filepath.Join(dir, e.Name()), fileMode); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 // StoreOptions configures OpenStore.
 type StoreOptions struct {
@@ -50,12 +74,18 @@ type Store struct {
 	mu sync.Mutex // serialises appends against pruning
 }
 
-// OpenStore creates the directory if needed and returns a Store over it.
+// OpenStore creates the directory if needed and returns a Store over it. The
+// directory is 0750 and its files 0640, so the owner can read the telemetry
+// as a member of the sink's group; it fixes up a directory and files a store
+// from before that left closed to the group.
 func OpenStore(o StoreOptions) (*Store, error) {
 	if o.Dir == "" {
 		return nil, errors.New("sink: store directory not set")
 	}
-	if err := os.MkdirAll(o.Dir, 0o700); err != nil {
+	if err := os.MkdirAll(o.Dir, dirMode); err != nil {
+		return nil, err
+	}
+	if err := openToGroup(o.Dir); err != nil {
 		return nil, err
 	}
 	s := &Store{dir: o.Dir, retention: o.Retention, maxBytes: o.MaxBytes, now: o.Now}
@@ -122,7 +152,7 @@ func (s *Store) Append(runner, kind string, body []byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	name := fmt.Sprintf("%s-%s%s", kind, s.now().UTC().Format(hourLayout), fileSuffix)
-	f, err := os.OpenFile(filepath.Join(s.dir, name), os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
+	f, err := os.OpenFile(filepath.Join(s.dir, name), os.O_WRONLY|os.O_APPEND|os.O_CREATE, fileMode)
 	if err != nil {
 		return err
 	}

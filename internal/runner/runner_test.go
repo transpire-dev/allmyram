@@ -174,6 +174,12 @@ func (f *fakeBackend) Create(ctx context.Context, r warden.CreateRequest) (warde
 		if err := os.Rename(filepath.Join(f.stagingRoot, r.RunID), filepath.Join(f.workspaceRoot, r.RunID)); err != nil {
 			return warden.CreateResponse{Error: err.Error()}, err
 		}
+		for _, p := range r.Job.Pads {
+			if err := os.Rename(filepath.Join(f.stagingRoot, r.RunID+".pads", p.Name),
+				filepath.Join(f.workspaceRoot, r.RunID+".pad-"+p.Name)); err != nil {
+				return warden.CreateResponse{Error: err.Error()}, err
+			}
+		}
 	}
 	if f.createErr != nil {
 		return warden.CreateResponse{Error: f.createErr.Error(), Detail: f.createDetail}, f.createErr
@@ -214,11 +220,27 @@ func (f *fakeBackend) Stop(ctx context.Context, runID string) (warden.Usage, err
 	return f.stopUsage, nil
 }
 
-// moveBack moves the run's workspace back to staging, as the warden's Stop
-// does, refusing as rename(2) would refuse the warden.
+// moveBack moves the run's workspace and pads back to staging, as the
+// warden's Stop does, refusing as rename(2) would refuse the warden.
 func (f *fakeBackend) moveBack(runID string) error {
-	ws := filepath.Join(f.workspaceRoot, runID)
-	fi, err := os.Lstat(ws)
+	if err := f.moveDirBack(filepath.Join(f.workspaceRoot, runID), filepath.Join(f.stagingRoot, runID)); err != nil {
+		return err
+	}
+	pads, err := filepath.Glob(filepath.Join(f.workspaceRoot, runID+".pad-*"))
+	if err != nil {
+		return err
+	}
+	for _, pad := range pads {
+		name := strings.TrimPrefix(filepath.Base(pad), runID+".pad-")
+		if err := f.moveDirBack(pad, filepath.Join(f.stagingRoot, runID+".pads", name)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (f *fakeBackend) moveDirBack(from, to string) error {
+	fi, err := os.Lstat(from)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
@@ -230,9 +252,9 @@ func (f *fakeBackend) moveBack(runID string) error {
 		return err
 	}
 	if fi.Mode().Perm()&0o020 == 0 || fi.Sys().(*syscall.Stat_t).Gid != staging.Sys().(*syscall.Stat_t).Gid {
-		return fmt.Errorf("warden: move workspace back: rename %s: permission denied", ws)
+		return fmt.Errorf("warden: move workspace back: rename %s: permission denied", from)
 	}
-	return os.Rename(ws, filepath.Join(f.stagingRoot, runID))
+	return os.Rename(from, to)
 }
 
 func (f *fakeBackend) setStopErr(err error) {
@@ -1385,6 +1407,31 @@ func TestLoadConfig(t *testing.T) {
 	}
 }
 
+func TestConfigPads(t *testing.T) {
+	dir := t.TempDir()
+	trustPath := writeTrustFile(t, dir, validTrustFile(t))
+	full := `{"name":"smaug","state_dir":"/s","repo_dir":"/r","staging_root":"/st","workspace_root":"/ws","warden_socket":"/h.sock",
+		"trust_file":"` + trustPath + `","host_key":"/hk"`
+	load := func(body string) (Config, error) {
+		p := filepath.Join(dir, "runner.json")
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return LoadConfig(p)
+	}
+	cfg, err := load(full + `}`)
+	if err != nil || cfg.PadsRoot != "" || cfg.PadsFreeFloorBytes != 0 {
+		t.Errorf("without pads: %+v %v", cfg, err)
+	}
+	cfg, err = load(full + `,"pads_root":"/var/lib/allmyram/runner/pads","pads_free_floor_bytes":1000}`)
+	if err != nil || cfg.PadsRoot != "/var/lib/allmyram/runner/pads" || cfg.PadsFreeFloorBytes != 1000 {
+		t.Errorf("with pads: %+v %v", cfg, err)
+	}
+	if _, err := load(full + `,"pads_root":"/p","pads_free_floor_bytes":-1}`); err == nil {
+		t.Error("a negative pads_free_floor_bytes was accepted")
+	}
+}
+
 // A run that failed to start keeps the reason the client was given, so a
 // client that resubmits with the same idempotency key, or attaches later,
 // learns it too.
@@ -1504,6 +1551,8 @@ func TestLoadConfigLima(t *testing.T) {
 		"vm_bin_dir":         {limaConfigBase + `,"vm_bin_dir":"/b"}`, "the runner binary carries the VM's contents"},
 		"jobs_cgroup":        {limaConfigBase + `,"jobs_cgroup":"/sys/fs/cgroup/x"}`, "jobs_cgroup"},
 		"warden_cgroup":      {limaConfigBase + `,"warden_cgroup":"/sys/fs/cgroup/y"}`, "warden_cgroup"},
+		"pads_root":          {limaConfigBase + `,"pads_root":"/p"}`, "no scratch pads"},
+		"pads_free_floor":    {limaConfigBase + `,"pads_free_floor_bytes":1}`, "no scratch pads"},
 		"relative state_dir": {strings.Replace(limaConfigBase, `"/Users/me/allmyram"`, `"allmyram"`, 1) + `}`, "state_dir"},
 		"negative vm_cpus":   {limaConfigBase + `,"vm_cpus":-1}`, "vm_cpus"},
 		"bad vm_idle_stop":   {limaConfigBase + `,"vm_idle_stop":"soon"}`, "vm_idle_stop"},
@@ -1668,5 +1717,25 @@ func TestReconcileClearsPodMap(t *testing.T) {
 	}
 	if _, err := os.Stat(stale); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("stale pod file still there: %v", err)
+	}
+}
+
+func TestStatusShowsPadResults(t *testing.T) {
+	s := newSSHRig(t)
+	root := s.usePads()
+	s.writeInPad("target", "f", "hello")
+	id := s.padRunWithLog(targetPad)
+	s.waitFor(id, tornDown)
+	out, _, status := s.run("status "+id, "")
+	if status != 0 {
+		t.Fatalf("status: %d %q", status, out)
+	}
+	var st statusLine
+	if err := json.Unmarshal([]byte(out), &st); err != nil {
+		t.Fatal(err)
+	}
+	want := []PadResult{{Name: "target", Scope: job.PadRepo, Published: true, Bytes: 5, Copied: !canReflink(root)}}
+	if !slices.Equal(st.Pads, want) {
+		t.Errorf("status pads %+v, want %+v", st.Pads, want)
 	}
 }

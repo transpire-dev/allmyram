@@ -272,9 +272,11 @@ echo "== directories"
 # One directory per owner. staging and warden/workspaces must stay on one
 # mount, both on the host and inside the warden's namespace (hence its single
 # ReadWritePaths=/var/lib/allmyram): the warden moves a run's workspace
-# between them with rename(2), which fails with EXDEV across mounts.
+# between them with rename(2), which fails with EXDEV across mounts. The
+# runner's unit has the same single entry: it renames a published pad from
+# staging into runner/pads.
 install -d -o root -g root -m 0755 "$lib" "$etc"
-install -d -o allmyram-runner -g allmyram-runner -m 0700 "$lib/runner" "$lib/runner/state" "$lib/runner/repos"
+install -d -o allmyram-runner -g allmyram-runner -m 0700 "$lib/runner" "$lib/runner/state" "$lib/runner/repos" "$lib/runner/pads"
 install -d -o allmyram-runner -g allmyram-stage -m 2770 "$lib/staging"
 install -d -o allmyram-warden -g allmyram-warden -m 0755 "$lib/warden"
 # 0711: the runner and containerd reach a run's directory by name, and nobody
@@ -451,6 +453,7 @@ if [[ -f $etc/trust.json && -f $state_cert ]]; then
   "name": "$name",
   "state_dir": "$lib/runner/state",
   "repo_dir": "$lib/runner/repos",
+  "pads_root": "$lib/runner/pads",
   "staging_root": "$lib/staging",
   "workspace_root": "$lib/warden/workspaces",
   "warden_socket": "$warden_socket",

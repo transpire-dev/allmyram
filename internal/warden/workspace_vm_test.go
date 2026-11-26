@@ -277,6 +277,25 @@ func TestCreateInRunnerVMRefusesStaleWorkspace(t *testing.T) {
 	}
 }
 
+// In the runner's VM, a job asking for scratch pads is refused before
+// anything is moved: Mac runners have no pads yet.
+func TestCreateInRunnerVMRefusesPads(t *testing.T) {
+	cfg, _ := vmConfig(t)
+	run := stageRun(t, cfg)
+	stagePads(t, cfg, run)
+	client := startFakeServer(t, cfg, newFakeCRI(false), nil)
+	_, err := client.Create(context.Background(), CreateRequest{RunID: run, Job: padsJob()})
+	if err == nil || !strings.Contains(err.Error(), "scratch pads are not supported in the runner's VM") {
+		t.Fatalf("Create = %v, want the refusal of pads", err)
+	}
+	if _, err := os.Lstat(filepath.Join(cfg.StagingRoot, run)); err != nil {
+		t.Errorf("the refused Create moved the staged workspace: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(cfg.WorkspaceRoot, run)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the refused Create left a workspace: %v", err)
+	}
+}
+
 // In the runner's VM, Stop removes the workspace (on Linux it goes back
 // to staging), including a directory the job closed to everyone, and returns
 // the job cgroup's final usage, as on Linux.

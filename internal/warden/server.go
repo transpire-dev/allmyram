@@ -449,6 +449,22 @@ func (s *server) doCreate(ctx context.Context, r CreateRequest) (ip string, err 
 		return "", fmt.Errorf("warden: create cancelled: %w", err)
 	}
 
+	// Opened before the undo steps are deferred, so it is closed after they
+	// have run.
+	var pads *padMover
+	if len(r.Job.Pads) > 0 && s.cfg.InRunnerVM {
+		// Mac runners have no pads yet (the scratch pads design, "macOS"),
+		// and their runner refuses jobs that ask for them before this.
+		return "", errors.New("warden: scratch pads are not supported in the runner's VM")
+	}
+	if len(r.Job.Pads) > 0 {
+		pads, err = openPadMover(s.cfg.StagingRoot, s.cfg.WorkspaceRoot, r.RunID)
+		if err != nil {
+			return "", err
+		}
+		defer pads.close()
+	}
+
 	// undo holds the steps that reverse what has been done so far, run in
 	// reverse order if a later step fails.
 	var undo []func(context.Context) error
@@ -477,6 +493,14 @@ func (s *server) doCreate(ctx context.Context, r CreateRequest) (ip string, err 
 			return "", fmt.Errorf("warden: move workspace into place: %w", err)
 		}
 		undo = append(undo, func(context.Context) error { return renameNoReplace(workspace, staging) })
+	}
+	// Each pad moves into the root on its own, so the mount source is an
+	// entry directly in the warden-owned root that the runner cannot replace.
+	for _, p := range r.Job.Pads {
+		if err := pads.in(p.Name); err != nil {
+			return "", fmt.Errorf("warden: move pad %q into place: %w", p.Name, err)
+		}
+		undo = append(undo, func(context.Context) error { return pads.out(p.Name) })
 	}
 
 	cgPath := filepath.Join(s.cfg.CgroupRoot, r.RunID)
@@ -667,14 +691,97 @@ func (s *server) doStop(ctx context.Context, runID string) (Usage, error) {
 		}
 		return usage, nil
 	}
+	// The workspace and each pad go back independently: one already being
+	// back must not strand the others.
 	workspace := filepath.Join(s.cfg.WorkspaceRoot, runID)
-	if _, err := os.Lstat(workspace); errors.Is(err, fs.ErrNotExist) {
-		return usage, nil
+	staging := filepath.Join(s.cfg.StagingRoot, runID)
+	errs := []error{moveBackIfPresent(workspace, staging, "workspace")}
+	entries, err := os.ReadDir(s.cfg.WorkspaceRoot)
+	if err != nil {
+		return usage, errors.Join(append(errs, fmt.Errorf("warden: list workspace root: %w", err))...)
 	}
-	if err := renameNoReplace(workspace, filepath.Join(s.cfg.StagingRoot, runID)); err != nil {
-		return usage, fmt.Errorf("warden: move workspace back: %w", err)
+	var names []string
+	for _, e := range entries {
+		name, ok := strings.CutPrefix(e.Name(), runID+job.PadEntrySeparator)
+		if ok && job.ValidPadName(name) {
+			names = append(names, name)
+		}
 	}
-	return usage, nil
+	if len(names) == 0 {
+		return usage, errors.Join(errs...)
+	}
+	pads, err := openPadMover(s.cfg.StagingRoot, s.cfg.WorkspaceRoot, runID)
+	if err != nil {
+		return usage, errors.Join(append(errs, err)...)
+	}
+	defer pads.close()
+	for _, name := range names {
+		if err := pads.out(name); err != nil {
+			errs = append(errs, fmt.Errorf("warden: move pad %s back: %w", name, err))
+		}
+	}
+	return usage, errors.Join(errs...)
+}
+
+// padMover moves a run's pads between its staged pads directory,
+// <stagingRoot>/<runID>.pads, and the workspace root. The runner owns the
+// staged pads directory and could replace it with a symlink to any directory
+// the warden can write, so it is opened once, refusing a symlink, and every
+// move is relative to that open directory: no path the runner controls is
+// resolved again.
+type padMover struct {
+	runID      string
+	pads, root int // O_PATH directory fds
+}
+
+func openPadMover(stagingRoot, workspaceRoot, runID string) (*padMover, error) {
+	pads, err := unix.Open(filepath.Join(stagingRoot, runID+job.PadsStagingSuffix),
+		unix.O_PATH|unix.O_NOFOLLOW|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		// A symlink fails with ENOTDIR: O_NOFOLLOW with O_PATH opens the
+		// link itself, which O_DIRECTORY then refuses.
+		return nil, fmt.Errorf("warden: open the run's staged pads directory (it must be a real directory): %w", err)
+	}
+	root, err := unix.Open(workspaceRoot, unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		unix.Close(pads)
+		return nil, fmt.Errorf("warden: open workspace root: %w", err)
+	}
+	return &padMover{runID: runID, pads: pads, root: root}, nil
+}
+
+// in moves pad name from the staged pads directory into the workspace root.
+func (m *padMover) in(name string) error {
+	return m.rename(m.pads, name, m.root, m.runID+job.PadEntrySeparator+name)
+}
+
+// out moves pad name from the workspace root back to the staged pads
+// directory.
+func (m *padMover) out(name string) error {
+	return m.rename(m.root, m.runID+job.PadEntrySeparator+name, m.pads, name)
+}
+
+func (m *padMover) rename(fromDir int, from string, toDir int, to string) error {
+	if err := unix.Renameat2(fromDir, from, toDir, to, unix.RENAME_NOREPLACE); err != nil {
+		return &os.LinkError{Op: "rename", Old: from, New: to, Err: err}
+	}
+	return nil
+}
+
+func (m *padMover) close() {
+	unix.Close(m.pads)
+	unix.Close(m.root)
+}
+
+// moveBackIfPresent moves from back to staging unless it is already gone.
+func moveBackIfPresent(from, to, what string) error {
+	if _, err := os.Lstat(from); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err := renameNoReplace(from, to); err != nil {
+		return fmt.Errorf("warden: move %s back: %w", what, err)
+	}
+	return nil
 }
 
 // removePods stops and removes every pod sandbox labelled with runID.
