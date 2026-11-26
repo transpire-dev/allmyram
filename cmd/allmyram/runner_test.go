@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -104,6 +105,61 @@ func TestServeLimaRunnerRefusesALongStateDir(t *testing.T) {
 	}
 	if _, err := os.Stat(stateDir); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("state_dir was made: %v", err)
+	}
+}
+
+// A VM left running from before a restart is stopped first, before the
+// runner fetches the image or assembles anything, so it stops even when the
+// download fails.
+func TestServeLimaRunnerStopsTheOldVMBeforeTheImage(t *testing.T) {
+	stateDir, err := os.MkdirTemp("/tmp", "amr-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(stateDir) })
+	// A file where the cache should be makes vmimage.Ensure fail.
+	if err := os.WriteFile(filepath.Join(stateDir, "cache"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stub := t.TempDir()
+	argvLog, status := filepath.Join(stub, "argv"), filepath.Join(stub, "status")
+	if err := os.WriteFile(status, []byte("Running\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// limactl as Lima 2.3.0 answers: list reports the VM's status, and a
+	// stop logs the guest's power-off in the host agent's log.
+	limactl := filepath.Join(stub, "limactl")
+	script := `#!/bin/sh
+echo "$1" >> "` + argvLog + `"
+case "$1" in
+list) printf '{"name":"allmyram","status":"%s"}\n' "$(cat "` + status + `")" ;;
+stop)
+  mkdir -p "$LIMA_HOME/allmyram"
+  echo '{"level":"info","msg":"[VZ] - vm state change: stopped"}' >> "$LIMA_HOME/allmyram/ha.stderr.log"
+  echo Stopped > "` + status + `" ;;
+*) exit 1 ;;
+esac
+`
+	if err := os.WriteFile(limactl, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := runner.Config{
+		Backend: runner.BackendLima, StateDir: stateDir,
+		Limactl: limactl, VMCPUs: 4, VMMemory: "8GiB",
+	}
+	err = serveLimaRunner(context.Background(), "/etc/runner.json", cfg, runnerIdentity{})
+	if err == nil || !strings.Contains(err.Error(), "vmimage") {
+		t.Fatalf("err %v, want vmimage's", err)
+	}
+	b, err := os.ReadFile(argvLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(strings.Fields(string(b)), "stop") {
+		t.Errorf("limactl calls %q, want a stop before the image's failure", strings.Fields(string(b)))
+	}
+	if _, err := os.Stat(cfg.VMBinDir()); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("vm-bin was assembled before the image was there: %v", err)
 	}
 }
 

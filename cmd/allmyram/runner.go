@@ -333,25 +333,6 @@ func serveLimaRunner(ctx context.Context, configPath string, cfg runner.Config, 
 	if err != nil {
 		return err
 	}
-	// New only checks the config; the VM is created later, on its first
-	// start, from the pinned image and vm-bin. The image comes from the
-	// cache once it is there. Assembling vm-bin on every start keeps it
-	// matching this binary, and an upgrade's new contents change the VM's
-	// build hash, which recreates the VM.
-	fetch := func(ctx context.Context, url string) (io.ReadCloser, error) {
-		slog.Info("downloading the VM image", "url", url)
-		return httpFetch(ctx, url)
-	}
-	if _, err := vmimage.Ensure(ctx, cacheDir, fetch); err != nil {
-		return err
-	}
-	if err := vmpayload.Assemble(ctx, cfg.VMBinDir(), vmpayload.WardenConfig(registries)); err != nil {
-		return err
-	}
-	if err := prepareShareDirs(cfg); err != nil {
-		return err
-	}
-
 	shareMac := cfg.ShareDir()
 	vmWarden := warden.Client{Socket: vm.WardenSocket()}
 	// The probe goes straight to the VM's warden: the backend runs this check
@@ -386,7 +367,8 @@ func serveLimaRunner(ctx context.Context, configPath string, cfg runner.Config, 
 	}, cfg.VMIdleStop, shareMac, limavm.GuestShare)
 
 	// No sandbox from before may outlive the restart, and stopping the VM
-	// stops them all.
+	// stops them all. This comes first, so that a failed download below
+	// still leaves no VM running.
 	if err := backend.StopIfRunning(ctx); err != nil {
 		return fmt.Errorf("stop the VM left from before the restart: %w", err)
 	}
@@ -399,6 +381,26 @@ func serveLimaRunner(ctx context.Context, configPath string, cfg runner.Config, 
 			slog.Error("stop the VM", "err", err)
 		}
 	}()
+
+	// New only checks the config; the VM is created later, on its first
+	// start, from the pinned image and vm-bin. The image comes from the
+	// cache once it is there. Assembling vm-bin on every start keeps it
+	// matching this binary, and an upgrade's new contents change the VM's
+	// build hash, which recreates the VM.
+	fetch := func(ctx context.Context, url string) (io.ReadCloser, error) {
+		slog.Info("downloading the VM image", "url", url)
+		return httpFetch(ctx, url)
+	}
+	if _, err := vmimage.Ensure(ctx, cacheDir, fetch); err != nil {
+		return err
+	}
+	if err := vmpayload.Assemble(ctx, cfg.VMBinDir(), vmpayload.WardenConfig(registries)); err != nil {
+		return err
+	}
+	if err := prepareShareDirs(cfg); err != nil {
+		return err
+	}
+
 	sinkRecord := runner.LoadSinkRecord(cfg, slog.Default())
 	r = runner.New(cfg, backend)
 	defer r.Close()
