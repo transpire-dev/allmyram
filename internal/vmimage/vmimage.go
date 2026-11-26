@@ -35,6 +35,36 @@ const (
 	SHA512 = "b76cd8027a57591a5f539a0493e1926f1e685edfedd60038ff037e9331e4bf8ee180b5d0c5b9eba553b5a881314df8879a362593d7472ff75fb724b43af84708"
 )
 
+// stagedSources is the sha256 of each file deploy/vmimage/build.sh copied
+// into the pinned image, as they were when it was built, keyed by path in
+// the repo. A test fails when one of them changes, since the image no
+// longer matches its sources until it is rebuilt and repinned.
+var stagedSources = map[string]string{
+	"deploy/linux/allmyram.slice":                                                                                  "47f84c46118bfbbd2547463ee5cc7b0b79871717dd95cb4b8b0a05efd356e72b",
+	"deploy/linux/allmyram-egress.service":                                                                         "3dca79504eac8fef65f4fae0e675636b6dfbcbe8b53d4866556e2b855212b44b",
+	"deploy/linux/allmyram-warden.service":                                                                         "0c12b5fb4ee3e54e51bb944e4981ac089e58f25bc5a1d484135eac5889448c6d",
+	"deploy/linux/allmyram-proxy.service":                                                                          "bf3ce6f3d922d7ff471656a393a217b446c9f3470fc9e34283c47a5ca1007a81",
+	"deploy/linux/05-allmyram-egress.conflist":                                                                     "418784a52298cdb659bddee9ae9480774cc39cf1da0d03a023e863206a329697",
+	"deploy/linux/egress.nft":                                                                                      "b6440fb761c68a9611addf92e3ed6ce71a14099759979c64d17057c023d9dadc",
+	"deploy/vmimage/feature/allmyram/exec.config":                                                                  "3519928a8d3106699619037e44773b691cd0339c7aef173c174c82926f96fba5",
+	"deploy/vmimage/feature/allmyram/file.include/etc/containerd/config.toml":                                      "0b026aa0e2d4b9adb8f6e5bba59c589565455a2b1bf98215ffa690be2b77b941",
+	"deploy/vmimage/feature/allmyram/file.include/etc/kernel/cmdline.d/50-allmyram-init-on-free.cfg":               "5b28a9d8ed66ae82258879014023b26c617e5e3fb6d51f5914185b154d022c11",
+	"deploy/vmimage/feature/allmyram/file.include/usr/lib/systemd/system/allmyram-binaries.service":                "2c548db762d155f660f1578c6c91002c97443828fd949e6d091335b75bc8dc70",
+	"deploy/vmimage/feature/allmyram/file.include/usr/lib/systemd/system/allmyram-data-makefs.service":             "ee3a5b8ec58a4b7abbfbd5e3ad862d9c70123246fb9bd7f1a27fe23de827dc4c",
+	"deploy/vmimage/feature/allmyram/file.include/usr/lib/systemd/system/allmyram-proxy.service.d/binaries.conf":   "13c82ca7955efdba9d8c3f6008c9fbf0c8b4f99e5430154915b0543e90f0ca01",
+	"deploy/vmimage/feature/allmyram/file.include/usr/lib/systemd/system/allmyram-warden.service.d/binaries.conf":  "283b54b0959f0c615d1d5ce4961990808b7d219462c5fa02df6c596d6ccda800",
+	"deploy/vmimage/feature/allmyram/file.include/usr/lib/systemd/system/allmyram-warden.service.d/data-disk.conf": "0fd833e8b47a5ccaeca4c15767f0519fa51c76dab4dc99b98bb2b93c768383e7",
+	"deploy/vmimage/feature/allmyram/file.include/usr/lib/systemd/system/allmyram-warden.service.d/vm.conf":        "62b618dc39f37934e148dd706d5916a504c7261532689ce9779c3f40a84b272f",
+	"deploy/vmimage/feature/allmyram/file.include/usr/lib/systemd/system/var-lib-allmyram-warden.mount":            "31f7b834ea97ff832a62c50416056ca988c72856d3b62ce612e405ade44d6287",
+	"deploy/vmimage/feature/allmyram/file.include/usr/lib/sysusers.d/allmyram.conf":                                "d3466181765837c28312ad91945bd76e972a269d8a33521a0f11ed0b0614d349",
+	"deploy/vmimage/feature/allmyram/file.include/usr/lib/tmpfiles.d/allmyram.conf":                                "6578ae9bddb09e8e454c376e574ae0c7e30cd831084662de05cf41d48e204496",
+	"deploy/vmimage/feature/allmyram/file.include/usr/libexec/allmyram/copy-binaries":                              "d06c76868cf5a93bd4d99f36207e6b18177e873f427bd93158895aec232c3075",
+	"deploy/vmimage/feature/allmyram/fstab.mod":                                                                    "76fb5ca69251446190a5311635a2c8eab7d8dd3b882d77dee6b11ad45aa6d086",
+	"deploy/vmimage/feature/allmyram/info.yaml":                                                                    "8d93bf8b3b369221b32d81367269dee9af30220b8d24fb7c82a6badc56445304",
+	"deploy/vmimage/feature/allmyram/pkg.exclude":                                                                  "341a62af5ad980f7d26af3e5064fbf9f97c659299948214f945d12f1610ef9dc",
+	"deploy/vmimage/feature/allmyram/pkg.include":                                                                  "41889de5c19a25e21832d62989f4ed783e655dcc7123a87d7c78acf01b8aecd4",
+}
+
 // The pin, variables so tests can use small stand-ins.
 var (
 	url        = URL

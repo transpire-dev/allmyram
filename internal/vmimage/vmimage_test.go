@@ -3,6 +3,7 @@ package vmimage
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/sha512"
 	"encoding/hex"
 	"errors"
@@ -276,6 +277,66 @@ func TestPinIsConsistent(t *testing.T) {
 	}
 	if len(SHA512) != 128 {
 		t.Errorf("SHA512 has %d hex digits, want 128", len(SHA512))
+	}
+}
+
+// stagedFiles lists, relative to the repo, every file deploy/vmimage/build.sh
+// copies into the image: deploy/linux's units, egress rules and CNI network,
+// which it names, and the whole of the allmyram feature.
+func stagedFiles(t *testing.T, repo string) []string {
+	t.Helper()
+	files := []string{
+		"deploy/linux/allmyram.slice",
+		"deploy/linux/allmyram-egress.service",
+		"deploy/linux/allmyram-warden.service",
+		"deploy/linux/allmyram-proxy.service",
+		"deploy/linux/05-allmyram-egress.conflist",
+		"deploy/linux/egress.nft",
+	}
+	feature := filepath.Join(repo, "deploy", "vmimage", "feature")
+	err := filepath.WalkDir(feature, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		rel, err := filepath.Rel(repo, path)
+		files = append(files, filepath.ToSlash(rel))
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return files
+}
+
+// The image holds these files' contents as they were when it was built. Any
+// change to one is a change to the image, which needs a new build and pin.
+func TestStagedSourcesArePinned(t *testing.T) {
+	repo, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const fix = "rebuild the image (just vm-image) and repin internal/vmimage"
+	files := stagedFiles(t, repo)
+	for _, f := range files {
+		b, err := os.ReadFile(filepath.Join(repo, f))
+		if err != nil {
+			t.Errorf("%v; %s", err, fix)
+			continue
+		}
+		sum := sha256.Sum256(b)
+		got := hex.EncodeToString(sum[:])
+		want, ok := stagedSources[f]
+		switch {
+		case !ok:
+			t.Errorf("%s is staged into the image but not pinned in stagedSources (sha256 %s); %s", f, got, fix)
+		case got != want:
+			t.Errorf("%s has sha256 %s, but the image was built from %s; %s", f, got, want, fix)
+		}
+	}
+	for f := range stagedSources {
+		if !slices.Contains(files, f) {
+			t.Errorf("stagedSources pins %s, which build.sh no longer stages; %s", f, fix)
+		}
 	}
 }
 

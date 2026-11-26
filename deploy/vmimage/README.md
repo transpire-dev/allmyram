@@ -27,6 +27,9 @@ unpacked sparse `.raw`, `manifest.txt` (every package and version) and
 `build.sh`. Bump `IMAGE_REVISION` by hand with every change to `feature/` or
 to what `build.sh` stages into it (`deploy/linux`'s units, `egress.nft`, the
 CNI conflist, gVisor): the runner pins the `.raw.zst` by name and sha512.
+`internal/vmimage` also pins each staged source file by sha256
+(`stagedSources`), and its tests fail when one changes, until the image is
+rebuilt and those pins, `File` and `SHA512` are updated.
 
 ## What is pinned
 
