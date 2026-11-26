@@ -123,7 +123,7 @@ func (b *Backend) admit(ctx context.Context, runID string) error {
 }
 
 // ready makes the VM running and checked since its last start, rebuilding it
-// once if the check fails. b.mu must be held.
+// once if the check fails while ctx is live. b.mu must be held.
 func (b *Backend) ready(ctx context.Context) error {
 	state, err := b.m.State(ctx)
 	if err != nil {
@@ -140,6 +140,11 @@ func (b *Backend) ready(ctx context.Context) error {
 	if err == nil {
 		b.checked = true
 		return nil
+	}
+	// A check cut short by ctx ending says nothing about the VM, and the
+	// caller has gone: the next ready checks it again.
+	if ctx.Err() != nil {
+		return err
 	}
 	slog.Error("limavm: the VM failed its egress self-check; rebuilding it", "err", err)
 	if err := b.m.Rebuild(ctx); err != nil {

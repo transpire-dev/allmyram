@@ -722,3 +722,28 @@ func TestFailedWarmIdles(t *testing.T) {
 	waitForState(t, f.m, Stopped, time.Second)
 	f.assertLogs(t, "rebuilding it", "the rebuilt VM failed its egress self-check too", "no runs for a while; stopping the VM")
 }
+
+// A check cut short by the caller's ctx ending says nothing about the VM:
+// ready returns without rebuilding it, and the next run checks it again.
+func TestCancelledCheckDoesNotRebuild(t *testing.T) {
+	f := newFixture(t, Stopped, time.Hour)
+	gate, entered := make(chan struct{}), make(chan struct{})
+	f.checkMu.Lock()
+	f.checkGate, f.checkEntered = gate, entered
+	f.checkFailures = 1
+	f.checkMu.Unlock()
+	ctx, cancel := context.WithCancel(context.Background())
+	warmed := make(chan error, 1)
+	go func() { warmed <- f.b.Warm(ctx) }()
+	<-entered
+	cancel()
+	close(gate)
+	if err := <-warmed; err == nil {
+		t.Fatal("Warm succeeded with its check failed and its ctx cancelled")
+	}
+	assertEvents(t, f.ev.take(), "Start", "check (VM running)")
+	f.assertLogs(t)
+
+	f.create(t, run1)
+	assertEvents(t, f.ev.take(), "Start", "check (VM running)", "warden.Create "+run1+" (VM running)")
+}
