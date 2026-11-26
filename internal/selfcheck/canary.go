@@ -32,6 +32,10 @@ type canary struct {
 // the machine on it is still delivered to a wildcard listener. On Linux and
 // macOS [::] also accepts IPv4.
 func newCanary() (*canary, error) {
+	// On a Mac this listens on every address of the Mac, its LAN address
+	// among them, for as long as the check runs. A LAN host that connects
+	// to the port meanwhile counts as a job reaching the host: the check
+	// fails, and the runner rebuilds the VM.
 	ln, err := net.ListenTCP("tcp", &net.TCPAddr{IP: net.IPv6unspecified})
 	if err != nil {
 		return nil, fmt.Errorf("open the canary listener: %w", err)
