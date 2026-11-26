@@ -120,7 +120,7 @@ var installJoin = joinByInvite
 func runInstall(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := newFlagSet("install", installWhen, stderr)
 	var in installInputs
-	fs.StringVar(&in.limactl, "limactl", "", "absolute `path` of limactl (Lima 2.0 or later); the runner never searches PATH or reads ~/.lima")
+	fs.StringVar(&in.limactl, "limactl", "", "absolute `path` of limactl (Lima 2.3 or later); the runner never searches PATH or reads ~/.lima")
 	fs.StringVar(&in.name, "name", "", "runner `name`, the host certificate's principal (default: the short host name, lowercased)")
 	fs.BoolVar(&in.join, "join", false, "join the owner's hoard by invite from allmyram invite on the laptop, read from the terminal or one line of stdin; not stored: pass it on every join and rejoin")
 	fs.StringVar(&in.hostKey, "host-key", "", "use this host private key `file` (and its public half, FILE.pub) instead of the one install generates; a new key drops the stored host certificate, so the runner must join again")

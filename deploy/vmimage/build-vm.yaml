@@ -5,7 +5,7 @@
 # needs nft), git and qemu-utils. build.sh creates it in its own LIMA_HOME,
 # mounts its work directory at /mnt/work and deletes it at the end unless
 # --keep-vm.
-minimumLimaVersion: 2.0.0
+minimumLimaVersion: 2.3.0
 images:
 - location: /nonexistent-set-by-build-sh/debian-13-genericcloud-arm64-20261103-2651.qcow2
   arch: aarch64

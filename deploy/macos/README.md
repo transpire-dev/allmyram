@@ -43,7 +43,7 @@ its tailcat identity, the VM (its own `LIMA_HOME` in `lima/`), the share
 
 ## Owner steps
 
-You need Lima 2.0 or later (`brew install lima`) and the darwin/arm64
+You need Lima 2.3 or later (`brew install lima`) and the darwin/arm64
 `allmyram` binary. From a checkout, `just build-darwin` builds it into
 `dist/darwin-arm64/allmyram`. A Mac runner joins the owner's hoard by
 invite, as a Linux runner does: the laptop is set up once with

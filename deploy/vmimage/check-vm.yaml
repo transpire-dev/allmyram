@@ -3,7 +3,7 @@
 # rule) on a local raw image instead of a provisioned Debian. check.sh sets
 # the image, the share and the socket with --set at create, in its own
 # scratch LIMA_HOME.
-minimumLimaVersion: 2.0.0
+minimumLimaVersion: 2.3.0
 # The local image only: no base template, no fallback download, nothing in
 # Lima's download cache.
 images:
