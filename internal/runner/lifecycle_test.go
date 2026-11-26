@@ -2083,3 +2083,206 @@ func TestAttachDoesNotWaitWithoutWritablePads(t *testing.T) {
 		t.Fatal("attach waited for the Stop of a run with no writable pads")
 	}
 }
+
+// A final write that only adds the pads of a run whose end was already
+// reported does not report the end again.
+func TestFinalWriteThatOnlyAddsPadsDoesNotReportTheEndAgain(t *testing.T) {
+	g := newTestRig(t)
+	ends := g.collectRunEnds()
+	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
+	id, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.backend.setStatus(id, warden.StatusResponse{State: warden.StateExited, Reason: "Completed"})
+	nextRunEnd(t, ends)
+	g.waitFor(id, tornDown)
+	pads := []PadResult{{Name: "target", Scope: job.PadRepo, Published: true}}
+	if err := g.r.recordFinalEnd(id, outcomeCancelled, pads); err != nil {
+		t.Fatal(err)
+	}
+	assertNoRunEnd(t, ends)
+	if rec := g.record(id); !slices.Equal(rec.PadResults, pads) || rec.Reason != "Completed" {
+		t.Errorf("record %+v, want the pads added to the Completed run", rec)
+	}
+}
+
+// padEnding submits a run with a writable pad and returns its ID and an
+// ending of it as Completed, for a test to step by hand.
+func (g *testRig) padEnding() (string, *ending) {
+	g.t.Helper()
+	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
+	g.writeInPad("target", "f", "hello")
+	id, err := g.r.Submit(context.Background(), SubmitRequest{Job: padJob(targetPad), Repo: repo, Snapshot: snap, Branch: "main"})
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	return id, &ending{runID: id, o: outcome{state: Exited, reason: "Completed"}}
+}
+
+// If the write that records the outcome fails but the Stop works, the record
+// is still active when the pads are published; they publish as the outcome
+// says, and the retry records the results.
+func TestPadsPublishWhenTheOutcomeCouldNotBeRecorded(t *testing.T) {
+	skipIfRoot(t)
+	g := newTestRig(t)
+	g.usePads()
+	id, e := g.padEnding()
+	runs := filepath.Join(g.cfg.StateDir, "runs")
+	if err := os.Chmod(runs, 0o555); err != nil { // record writes now fail
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(runs, 0o755) })
+	if err := g.r.endStep(e); err == nil {
+		t.Fatal("endStep succeeded though its records could not be written")
+	}
+	if len(e.pads) != 1 || !e.pads[0].Published || e.pads[0].Error != "" {
+		t.Fatalf("pad results %+v, want target published", e.pads)
+	}
+	if err := os.Chmod(runs, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.r.endStep(e); err != nil {
+		t.Fatal(err)
+	}
+	rec := g.record(id)
+	if rec.Reason != "Completed" || rec.TeardownPending || !slices.Equal(rec.PadResults, e.pads) {
+		t.Errorf("record %+v, want Completed with the pad results", rec)
+	}
+	if n := g.versions(); n != 1 {
+		t.Errorf("%d pad versions, want 1", n)
+	}
+}
+
+// A Stop that fails and then works publishes the pad once and records its
+// results once.
+func TestPadsPublishOnceWhenTheFirstStopFails(t *testing.T) {
+	g := newTestRig(t)
+	g.usePads()
+	ends := g.collectRunEnds()
+	id, e := g.padEnding()
+	g.backend.setStopErr(errWardenDown)
+	if err := g.r.endStep(e); err == nil {
+		t.Fatal("endStep succeeded though the Stop failed")
+	}
+	if n := g.versions(); n != 0 {
+		t.Fatalf("%d pad versions published before the Stop worked", n)
+	}
+	g.backend.setStopErr(nil)
+	if err := g.r.endStep(e); err != nil {
+		t.Fatal(err)
+	}
+	rec := g.record(id)
+	if len(rec.PadResults) != 1 || !rec.PadResults[0].Published || rec.TeardownPending {
+		t.Errorf("record %+v, want the pad published and the teardown done", rec)
+	}
+	if n := g.versions(); n != 1 {
+		t.Errorf("%d pad versions, want 1", n)
+	}
+	nextRunEnd(t, ends)
+	assertNoRunEnd(t, ends)
+}
+
+// If the final record write fails after the pads were published, the retry
+// records their results without publishing again.
+func TestPadsPublishOnceWhenTheFinalWriteFails(t *testing.T) {
+	skipIfRoot(t)
+	g := newTestRig(t)
+	g.usePads()
+	id, e := g.padEnding()
+	runs := filepath.Join(g.cfg.StateDir, "runs")
+	t.Cleanup(func() { os.Chmod(runs, 0o755) })
+	g.backend.mu.Lock()
+	g.backend.onStop = func(string) { // the outcome is recorded; the final write is not
+		if err := os.Chmod(runs, 0o555); err != nil {
+			t.Error(err)
+		}
+	}
+	g.backend.mu.Unlock()
+	if err := g.r.endStep(e); err == nil {
+		t.Fatal("endStep succeeded though the final write failed")
+	}
+	g.backend.mu.Lock()
+	g.backend.onStop = nil
+	g.backend.mu.Unlock()
+	if n := g.versions(); n != 1 {
+		t.Fatalf("%d pad versions after the first attempt, want 1", n)
+	}
+	if rec := g.record(id); rec.Reason != "Completed" || !rec.TeardownPending || rec.PadResults != nil {
+		t.Fatalf("record %+v, want the outcome recorded and the teardown pending", rec)
+	}
+	if err := os.Chmod(runs, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.r.endStep(e); err != nil {
+		t.Fatal(err)
+	}
+	rec := g.record(id)
+	if len(rec.PadResults) != 1 || !rec.PadResults[0].Published || rec.TeardownPending {
+		t.Errorf("record %+v, want the pad results and the teardown done", rec)
+	}
+	if n := g.versions(); n != 1 {
+		t.Errorf("%d pad versions after the retry, want 1", n)
+	}
+}
+
+// A client that goes away while attach waits for the pads ends the wait.
+func TestAttachPadWaitEndsWhenTheClientGoes(t *testing.T) {
+	g := newTestRig(t)
+	g.r.padResultWait = time.Minute
+	rec := Record{RunID: "r-0000000000000001", State: Exited, Reason: "Completed", TeardownPending: true,
+		Job: padJob(targetPad), Created: time.Now().UTC(), Finished: time.Now().UTC()}
+	if err := g.r.store.Put(rec); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		_, err := g.r.waitForPadResults(ctx, rec)
+		done <- err
+	}()
+	time.Sleep(3 * g.r.poll)
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("waitForPadResults err %v, want context.Canceled", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the pad wait outlived the client")
+	}
+}
+
+// A cancelled run publishes nothing, so attach does not wait for its Stop.
+func TestAttachDoesNotWaitForTheStopOfACancelledRun(t *testing.T) {
+	s := newSSHRig(t)
+	s.r.poll = 10 * time.Millisecond
+	s.r.stopWait = 0 // Cancel answers while the Stop runs
+	s.r.outputWait = 100 * time.Millisecond
+	s.usePads()
+	s.backend.mu.Lock()
+	s.backend.stopDelay = 3 * time.Second
+	s.backend.mu.Unlock()
+	repo, snap := s.seed(map[string]string{"a.txt": "a\n"})
+	id, err := s.r.Submit(context.Background(), SubmitRequest{Job: padJob(targetPad), Repo: repo, Snapshot: snap, Branch: "main"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(t.TempDir(), "main.log")
+	if err := os.WriteFile(logPath, []byte(criLine("stdout", "F", "early")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s.backend.setStatus(id, warden.StatusResponse{State: warden.StateRunning, LogPath: logPath})
+	s.waitFor(id, func(rec Record) bool { return rec.LogPath != "" })
+	if err := s.r.Cancel(context.Background(), id); err != nil && !strings.Contains(err.Error(), "not stopped yet") {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-s.attachInBackground(id):
+		if !strings.Contains(got, `"reason":"Cancelled"`) || strings.Contains(got, "pads") {
+			t.Errorf("attach output %q, want the Cancelled final line without pad information", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("attach waited for the Stop of a cancelled run")
+	}
+}

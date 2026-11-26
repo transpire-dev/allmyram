@@ -342,11 +342,14 @@ func (r *Runner) recordEnd(runID string, o outcome) error {
 // and, if pads is not nil, what became of its pads. The write that first
 // records both reports the run's end, so a run is reported once however
 // many times its ending is retried: the pads are written only when the
-// record has none yet, so a retry with the same pads changes nothing.
+// record has none yet, so a retry with the same pads changes nothing, and a
+// write that only adds pads does not report the end again.
 func (r *Runner) recordFinalEnd(runID string, o outcome, pads []PadResult) error {
 	var rec Record
+	var ended bool
 	wrote, err := r.update(runID, func(cur *Record) bool {
-		changed := applyEnd(cur, o, false)
+		ended = applyEnd(cur, o, false)
+		changed := ended
 		if pads != nil && cur.PadResults == nil {
 			cur.PadResults = pads
 			changed = true
@@ -354,7 +357,7 @@ func (r *Runner) recordFinalEnd(runID string, o outcome, pads []PadResult) error
 		rec = *cur
 		return changed
 	})
-	if err != nil || !wrote {
+	if err != nil || !wrote || !ended {
 		return err
 	}
 	u := r.usage.take(runID)
@@ -673,13 +676,18 @@ func (r *Runner) publishPads(e *ending) []PadResult {
 	}
 	// The record's outcome must be this ending's: a run that had ended
 	// before Reconcile ends it again as RunnerRestarted keeps its old
-	// outcome, and is not published.
-	publish := r.pads != nil && rec.Reason == e.o.reason && publishingReasons[e.o.reason]
+	// outcome, and is not published. A record still active is one whose
+	// first write failed; it will end with this ending's outcome.
+	reason := rec.Reason
+	if active(rec.State) {
+		reason = e.o.reason
+	}
+	publish := r.pads != nil && reason == e.o.reason && publishingReasons[e.o.reason]
 	// Why a writable pad of a run whose outcome publishes was not published.
 	// A run whose outcome doesn't publish (Cancelled, say) needs no reason.
 	var unpublished string
 	switch {
-	case publish || !publishingReasons[rec.Reason]:
+	case publish || !publishingReasons[reason]:
 	case r.pads == nil:
 		unpublished = "this runner's scratch pads are unavailable"
 	case e.o.reason == outcomeRunnerRestarted.reason:
@@ -1208,9 +1216,10 @@ func (r *Runner) getRun(runID string) (Record, error) {
 // them Stopped/RunnerRestarted; runs whose teardown was still pending get
 // another Stop, as do egress probes still tracked (see TrackProbe); and it
 // removes staged workspaces and pads of runs that have ended, repos left
-// half-made, and what unfinished pad publishes left. A run it cannot stop is recorded all the same, logged, and retried in the
-// background, and a leftover file is logged: neither keeps the runner from
-// starting. Only a store it cannot list is an error.
+// half-made, and what unfinished pad publishes left. A run it cannot stop is
+// recorded all the same, logged, and retried in the background, and a
+// leftover file is logged: neither keeps the runner from starting. Only a
+// store it cannot list is an error.
 func (r *Runner) Reconcile(ctx context.Context) error {
 	recs, unreadable, err := r.store.ListAll()
 	if err != nil {
