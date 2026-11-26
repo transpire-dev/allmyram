@@ -116,6 +116,32 @@ recreates the VM from the cached image, which downloads nothing. Nothing in
 the VM is kept that a recreate can't bring back, except the job data disk,
 which Lima keeps apart from the VM.
 
+## A data disk that won't mount
+
+The job data disk (`allmyram-data`, XFS) outlives every recreate of the VM,
+so a disk whose filesystem is damaged stays damaged: the VM's warden needs
+it mounted, every start fails its service check, and `runner.log` says the
+VM's allmyram services are not active. The disk holds only running
+workspaces and caches, so the fix is to delete it and let the runner make a
+blank one. Stop the runner first, and delete the VM with the disk, since the
+VM's config names it:
+
+```sh
+launchctl bootout gui/$(id -u)/name.allmyram.runner
+# Wait until the runner has stopped the VM, as under Undo below: the first
+# fails and the second prints nothing.
+launchctl print gui/$(id -u)/name.allmyram.runner
+pgrep -f "Application Support/allmyram/lima"
+export LIMA_HOME=~/Library/Application\ Support/allmyram/lima
+limactl delete --force allmyram
+limactl disk delete allmyram-data
+unset LIMA_HOME
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/name.allmyram.runner.plist
+```
+
+Use the `limactl` you gave `--limactl`. The runner creates the VM and a new
+blank disk at its next start, and the VM formats the disk at its first boot.
+
 ## Undo
 
 ```sh
