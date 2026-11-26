@@ -50,7 +50,7 @@ const installWhen = `on an Apple-silicon Mac, as its owner (never root or sudo),
 
 With --join it joins the owner's hoard by invite, as deploy/linux/install.sh --join does on Linux: run allmyram invite on the laptop, paste the invite here when asked (or give it as one line of stdin), compare the fingerprint shown here with the laptop's, and approve on the laptop. The join keeps the host certificate, the revocations and trust.json (owner key, allowed client node keys, tailnet peer) in that directory. Without a join (now or on an earlier run) it installs everything but the agent, says what to do next, and exits 2.
 
-Exit status: 0 when the self-check passed; 1 when anything failed, including the join, the self-check (after the runner rebuilt the VM and checked again), the agent stopping, or no verdict in 5 minutes; 2 when the runner awaits a join. See deploy/macos/README.md, which also says how to undo it.`
+Exit status: 0 when the self-check passed; 1 when anything failed, including the join, the self-check (after the runner rebuilt the VM and checked again), the agent stopping, or no verdict in 5 minutes; 2 when the runner awaits a join. See docs/how-to/add-a-mac-runner.md, which also says how to undo it.`
 
 // installInputs are the flags given to `allmyram install`.
 type installInputs struct {
@@ -128,7 +128,7 @@ func runInstall(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	removed := []string{"ca-pub", "host-cert", "allowed"}
 	for _, name := range removed {
 		fs.Func(name, "", func(string) error {
-			return errors.New("removed: join with --join instead (see deploy/macos/README.md)")
+			return errors.New("removed: join with --join instead (see docs/how-to/add-a-mac-runner.md)")
 		})
 	}
 	// For tests: write every file but never call launchctl or wait.

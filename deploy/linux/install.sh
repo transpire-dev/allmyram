@@ -2,7 +2,8 @@
 # Install an allmyram runner on a Debian 13 host. This is the one step that
 # runs as root; afterwards nothing allmyram ships runs as root: the runner runs
 # as allmyram-runner and the warden (the only part that reaches containerd) as
-# allmyram-warden. See deploy/linux/README.md for the owner's steps around it.
+# allmyram-warden. See docs/how-to/add-a-linux-runner.md for the owner's steps
+# around it.
 #
 #   sudo bash install.sh [--name NAME --join] [flags]
 #
@@ -122,7 +123,7 @@ while [[ $# -gt 0 ]]; do
   case $1 in
     --name) name=${2:?--name needs a value}; shift 2 ;;
     --join) join=yes; shift ;;
-    --ca-pub|--host-cert|--allowed) die "$1 removed: join with --join instead (see README)" ;;
+    --ca-pub|--host-cert|--allowed) die "$1 removed: join with --join instead (see docs/how-to/add-a-linux-runner.md)" ;;
     --host-key) key_in=${2:?--host-key needs a file}; shift 2 ;;
     --tailnet-peer) peer=${2:?--tailnet-peer needs an address}; shift 2 ;;
     --registries) registries_in=${2:?--registries needs a file}; shift 2 ;;
