@@ -50,8 +50,15 @@ type Record struct {
 	// sandbox: a Stop has not yet succeeded. The runner keeps retrying it,
 	// and after a restart Reconcile does.
 	TeardownPending bool
-	Created         time.Time
-	Finished        time.Time
+	// Branch is the client's branch at submit, "" for a detached HEAD: the
+	// branch whose pads the run starts from and publishes to.
+	Branch string
+	// PadResults says what became of each of the job's pads, in the job's
+	// order. It is set in the same write that clears TeardownPending, for
+	// runs that got as far as a Stop.
+	PadResults []PadResult
+	Created    time.Time
+	Finished   time.Time
 }
 
 // Store keeps one JSON file per run, <Dir>/<runID>.json.

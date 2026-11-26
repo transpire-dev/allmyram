@@ -70,6 +70,8 @@ type statusLine struct {
 	Finished time.Time `json:"finished,omitzero"`
 	// TeardownPending: the run has ended, but its sandbox is not stopped yet.
 	TeardownPending bool `json:"teardown_pending,omitempty"`
+	// Pads says what became of the run's pads, once it is stopped.
+	Pads []PadResult `json:"pads,omitempty"`
 }
 
 func (r *Runner) cmdStatus(ctx context.Context, s sshsrv.Session) error {
@@ -83,7 +85,7 @@ func (r *Runner) cmdStatus(ctx context.Context, s sshsrv.Session) error {
 	return json.NewEncoder(s.Stdout()).Encode(statusLine{
 		RunID: rec.RunID, State: rec.State, ExitCode: rec.ExitCode, Reason: rec.Reason,
 		Detail: rec.FailureDetail, Created: rec.Created, Finished: rec.Finished,
-		TeardownPending: rec.TeardownPending,
+		TeardownPending: rec.TeardownPending, Pads: rec.PadResults,
 	})
 }
 
@@ -110,6 +112,50 @@ type finalLine struct {
 	// OutputMayBeIncomplete reports that the run's sandbox could not be torn
 	// down within outputWait, so it may have written more than was sent.
 	OutputMayBeIncomplete bool `json:"output_may_be_incomplete,omitempty"`
+	// Pads says what became of the run's pads. PadsPending reports that
+	// they were not published within padResultWait, so Pads is missing.
+	Pads        []PadResult `json:"pads,omitempty"`
+	PadsPending bool        `json:"pads_pending,omitempty"`
+}
+
+// defaultPadResultWait is how long attach waits for a run's pads to be
+// published once its output is read.
+const defaultPadResultWait = 30 * time.Second
+
+// publishesPads reports whether the run's outcome publishes a pad of its job.
+func publishesPads(rec Record) bool {
+	if !publishingReasons[rec.Reason] {
+		return false
+	}
+	for _, p := range rec.Job.Pads {
+		if !p.ReadOnly {
+			return true
+		}
+	}
+	return false
+}
+
+// waitForPadResults returns the run's record once its pads are published, or
+// as it stands after padResultWait.
+func (r *Runner) waitForPadResults(ctx context.Context, rec Record) (Record, error) {
+	if active(rec.State) || !rec.TeardownPending || !publishesPads(rec) {
+		return rec, nil
+	}
+	deadline := time.After(r.padResultWait)
+	for rec.TeardownPending {
+		select {
+		case <-ctx.Done():
+			return rec, ctx.Err()
+		case <-deadline:
+			return rec, nil
+		case <-time.After(r.poll):
+		}
+		var err error
+		if rec, err = r.getRun(rec.RunID); err != nil {
+			return rec, err
+		}
+	}
+	return rec, nil
 }
 
 // cmdAttach streams a run's output from the given offsets, following it until
@@ -188,9 +234,13 @@ func (r *Runner) cmdAttach(ctx context.Context, s sshsrv.Session) error {
 	if rec, err = r.getRun(runID); err != nil {
 		return err
 	}
+	if rec, err = r.waitForPadResults(ctx, rec); err != nil {
+		return err
+	}
 	return json.NewEncoder(s.Stdout()).Encode(finalLine{
 		State: rec.State, ExitCode: rec.ExitCode, Reason: rec.Reason, Detail: rec.FailureDetail,
 		OutputTruncated: truncated, OutputMayBeIncomplete: mayBeIncomplete,
+		Pads: rec.PadResults, PadsPending: rec.TeardownPending && publishesPads(rec),
 	})
 }
 

@@ -44,6 +44,9 @@ type Runner struct {
 	// outputWait bounds how long attach keeps reading a stopped run's output
 	// while its sandbox, which may still be writing it, is not torn down.
 	outputWait time.Duration
+	// padResultWait bounds how long attach waits, after a run's output, for
+	// the results of publishing its pads.
+	padResultWait time.Duration
 	// logPathWait bounds the Status call that ending a run makes for a log
 	// path the monitor never saw.
 	logPathWait time.Duration
@@ -79,6 +82,12 @@ type Runner struct {
 	// starts counts Submits under way, so Close can wait for a start whose
 	// Create is in flight: its sandbox must not outlive the runner unseen.
 	starts sync.WaitGroup
+
+	// pads keeps the scratch pads; nil when the config names no pads_root
+	// or the store could not be opened. padsCopied is set when its
+	// filesystem can't clone files, so pads are plain copies.
+	pads       *padStore
+	padsCopied bool
 
 	// testHookStaging, if set, runs as a start begins staging the run.
 	testHookStaging func(runID string)
@@ -135,7 +144,7 @@ const (
 func New(cfg Config, b Backend) *Runner {
 	cfg.applyLimitDefaults()
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Runner{
+	r := &Runner{
 		cfg:              cfg,
 		backend:          b,
 		store:            &Store{Dir: filepath.Join(cfg.StateDir, "runs")},
@@ -145,12 +154,43 @@ func New(cfg Config, b Backend) *Runner {
 		stopWait:         defaultStopWait,
 		teardownReminder: defaultTeardownReminder,
 		outputWait:       defaultStopWait,
+		padResultWait:    defaultPadResultWait,
 		logPathWait:      defaultLogPathWait,
 		pods:             map[netip.Addr]string{},
 		ctls:             map[string]*runCtl{},
 		ctx:              ctx,
 		cancel:           cancel,
 	}
+	if cfg.PadsRoot != "" {
+		if err := r.openPads(); err != nil {
+			r.log.Error("scratch pads are unavailable; jobs that ask for them are refused", "pads_root", cfg.PadsRoot, "err", err)
+		}
+	}
+	return r
+}
+
+// openPads opens the pads store at cfg.PadsRoot and checks, once, whether
+// its filesystem clones files or pads are plain copies, and whether runs'
+// clones can be moved into it to publish them.
+func (r *Runner) openPads() error {
+	p, err := newPadStore(r.cfg.PadsRoot, r.log, uint64(r.cfg.PadsFreeFloorBytes))
+	if err != nil {
+		return err
+	}
+	r.pads, r.padsCopied = p, !canReflink(p.root)
+	if r.padsCopied {
+		r.log.Warn("pads are plain copies on this filesystem ("+fsTypeName(p.root)+"): slower and full-size", "pads_root", p.root)
+	} else {
+		r.log.Info("pads are cloned", "pads_root", p.root)
+	}
+	// Pads still clone and mount when this fails; each publish then fails
+	// with its own per-run warning.
+	if err := p.checkRenameFrom(r.cfg.StagingRoot); err != nil {
+		r.log.Error("scratch pads can't be published: a directory can't be moved from the staging root into the pads root; "+
+			"they must be on one filesystem and, under systemd, in one bind mount",
+			"staging_root", r.cfg.StagingRoot, "pads_root", p.root, "err", err)
+	}
+	return nil
 }
 
 // Close stops every active run, recording it as RunnerRestarted, and waits
@@ -244,6 +284,12 @@ func active(s State) bool { return s == Starting || s == Running }
 
 func (r *Runner) stagingDir(runID string) string { return filepath.Join(r.cfg.StagingRoot, runID) }
 
+// padsDir is where a run's pads are staged, one directory per pad, beside
+// its workspace so pads never appear inside /workspace.
+func (r *Runner) padsDir(runID string) string {
+	return filepath.Join(r.cfg.StagingRoot, runID+job.PadsStagingSuffix)
+}
+
 func (r *Runner) repoPath(key string) string { return filepath.Join(r.cfg.RepoDir, key+".git") }
 
 func (r *Runner) runLock(runID string) *sync.Mutex {
@@ -292,13 +338,19 @@ func (r *Runner) recordEnd(runID string, o outcome) error {
 	return err
 }
 
-// recordFinalEnd records how an active run ended and that its sandbox is
-// gone. The write that first records both reports the run's end, so a run
-// is reported once however many times its ending is retried.
-func (r *Runner) recordFinalEnd(runID string, o outcome) error {
+// recordFinalEnd records how an active run ended, that its sandbox is gone
+// and, if pads is not nil, what became of its pads. The write that first
+// records both reports the run's end, so a run is reported once however
+// many times its ending is retried: the pads are written only when the
+// record has none yet, so a retry with the same pads changes nothing.
+func (r *Runner) recordFinalEnd(runID string, o outcome, pads []PadResult) error {
 	var rec Record
 	wrote, err := r.update(runID, func(cur *Record) bool {
 		changed := applyEnd(cur, o, false)
+		if pads != nil && cur.PadResults == nil {
+			cur.PadResults = pads
+			changed = true
+		}
 		rec = *cur
 		return changed
 	})
@@ -352,6 +404,15 @@ func (r *Runner) Submit(ctx context.Context, req SubmitRequest) (string, error) 
 	if err := req.Job.Validate(); err != nil {
 		return "", err
 	}
+	if len(req.Job.Pads) > 0 && r.pads == nil {
+		if r.cfg.PadsRoot == "" {
+			return "", errors.New("this runner has no scratch pads (no pads_root in its config)")
+		}
+		return "", errors.New("this runner's scratch pads are unavailable (details in the runner's log)")
+	}
+	if err := job.ValidBranch(req.Branch); err != nil {
+		return "", err
+	}
 	if !shaPattern.MatchString(req.Repo) {
 		return "", fmt.Errorf("repo %q is not a repo key (a root commit SHA)", req.Repo)
 	}
@@ -373,6 +434,7 @@ func (r *Runner) Submit(ctx context.Context, req SubmitRequest) (string, error) 
 		Repo:           req.Repo,
 		Snapshot:       req.Snapshot,
 		Job:            j,
+		Branch:         req.Branch,
 		State:          Starting,
 		Created:        time.Now().UTC(),
 	}
@@ -474,6 +536,22 @@ func (r *Runner) start(rec Record, ctl *runCtl) error {
 		r.endUnstarted(ctl, id, o)
 		return err
 	}
+	// Under the run's context too, so Cancel or Close interrupts a clone as
+	// it does extraction.
+	if pad, err := r.stagePads(ctl.createCtx, rec); err != nil {
+		switch {
+		case ctl.cancelRequested():
+			r.endUnstarted(ctl, id, outcomeCancelled)
+			return nil
+		case r.ctx.Err() != nil:
+			r.endUnstarted(ctl, id, outcomeRunnerRestarted)
+			return fmt.Errorf("failed to start: the runner is shutting down (run %s)", id)
+		}
+		r.log.Error("prepare scratch pad", "run_id", id, "pad", pad, "err", err)
+		o, err := startFailed(fmt.Sprintf("could not prepare scratch pad %q", pad))
+		r.endUnstarted(ctl, id, o)
+		return err
+	}
 	if ctl.cancelRequested() {
 		r.endUnstarted(ctl, id, outcomeCancelled)
 		return nil
@@ -528,11 +606,116 @@ func (r *Runner) start(rec Record, ctl *runCtl) error {
 	return nil
 }
 
+// stagePads clones each of the run's pads into padsDir(runID)/<name>. The
+// top of each, and padsDir itself, get the staging root's group and
+// workspaceDirMode, as the workspace does, so the warden can move them. It
+// returns the name of the pad it failed on; endUnstarted removes what it
+// leaves.
+func (r *Runner) stagePads(ctx context.Context, rec Record) (string, error) {
+	pads := rec.Job.Pads
+	if len(pads) == 0 {
+		return "", nil
+	}
+	staging, err := os.Stat(r.cfg.StagingRoot)
+	if err != nil {
+		return pads[0].Name, err
+	}
+	gid := staging.Sys().(*syscall.Stat_t).Gid
+	dir := r.padsDir(rec.RunID)
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		return pads[0].Name, err
+	}
+	if _, err := restoreDirAccess(dir, gid); err != nil {
+		return pads[0].Name, err
+	}
+	for _, p := range pads {
+		dst := filepath.Join(dir, p.Name)
+		if err := r.pads.cloneOut(ctx, padRefFor(rec, p), p.Fresh, dst); err != nil {
+			return p.Name, err
+		}
+		if _, err := restoreDirAccess(dst, gid); err != nil {
+			return p.Name, err
+		}
+	}
+	return "", nil
+}
+
+// padRefFor names the pad p of the run rec: a repo pad on the run's repo
+// and branch, or a global pad.
+func padRefFor(rec Record, p job.Pad) padRef {
+	ref := padRef{Scope: p.Scope, Name: p.Name}
+	if p.Scope == job.PadRepo {
+		ref.Repo, ref.Branch = rec.Repo, rec.Branch
+	}
+	return ref
+}
+
+// publishingReasons are the outcomes whose writable pads are published: the
+// job ran, and what it wrote is likely worth keeping, even when it failed or
+// ran out of time. A Cancelled run's work was not wanted, a StartFailed one
+// did none, and a RunnerRestarted one is ended by Reconcile, which must not
+// publish (see sweepUnfinished).
+var publishingReasons = map[string]bool{"Completed": true, "Error": true, "OOMKilled": true, "TimedOut": true}
+
+// publishPads publishes the run's writable pads, if its outcome publishes,
+// and returns what became of each of its pads. It must run only after the
+// run's sandbox is stopped, when its pads are back in staging and no job
+// process can change them. A pad that fails to publish is logged and
+// reported; the run's outcome stands.
+func (r *Runner) publishPads(e *ending) []PadResult {
+	rec, err := r.store.Get(e.runID)
+	if err != nil {
+		r.log.Error("read run record to publish its pads", "run_id", e.runID, "err", err)
+		return nil
+	}
+	if len(rec.Job.Pads) == 0 {
+		return nil
+	}
+	// The record's outcome must be this ending's: a run that had ended
+	// before Reconcile ends it again as RunnerRestarted keeps its old
+	// outcome, and is not published.
+	publish := r.pads != nil && rec.Reason == e.o.reason && publishingReasons[e.o.reason]
+	// Why a writable pad of a run whose outcome publishes was not published.
+	// A run whose outcome doesn't publish (Cancelled, say) needs no reason.
+	var unpublished string
+	switch {
+	case publish || !publishingReasons[rec.Reason]:
+	case r.pads == nil:
+		unpublished = "this runner's scratch pads are unavailable"
+	case e.o.reason == outcomeRunnerRestarted.reason:
+		unpublished = "the runner restarted before publishing"
+	}
+	results := make([]PadResult, 0, len(rec.Job.Pads))
+	for _, p := range rec.Job.Pads {
+		res := PadResult{Name: p.Name, Scope: p.Scope, SoftMaxBytes: p.SoftMaxBytes, Copied: r.padsCopied}
+		if !publish && !p.ReadOnly {
+			res.Error = unpublished
+		}
+		if publish && !p.ReadOnly {
+			version, n, err := r.pads.publish(padRefFor(rec, p), filepath.Join(r.padsDir(e.runID), p.Name), p.SoftMaxBytes)
+			if err != nil {
+				r.log.Error("publish scratch pad", "run_id", e.runID, "pad", p.Name, "err", err)
+				res.Error = "could not publish the pad (details in the runner's log)"
+			} else {
+				res.Published, res.Bytes = true, n
+				res.OverSoftMax = p.SoftMaxBytes > 0 && n > p.SoftMaxBytes
+				if res.OverSoftMax {
+					r.log.Warn("published scratch pad is over its soft maximum; it is first in line for clean-up",
+						"run_id", e.runID, "pad", p.Name, "bytes", n, "soft_max_bytes", p.SoftMaxBytes)
+				}
+				r.pads.enforceFloor(version)
+			}
+		}
+		results = append(results, res)
+	}
+	return results
+}
+
 // endUnstarted records a run that never asked for a sandbox and removes its
 // staged workspace. If the record can't be written it stays Starting, and
 // Reconcile finishes it after a restart.
 func (r *Runner) endUnstarted(ctl *runCtl, runID string, o outcome) {
-	if err := r.recordFinalEnd(runID, o); err != nil {
+	if err := r.recordFinalEnd(runID, o, nil); err != nil {
 		r.log.Error("record run that did not start", "run_id", runID, "err", err)
 	}
 	r.cleanup(runID, "")
@@ -596,12 +779,15 @@ type ending struct {
 	// damaged marks a run whose record can't be read: its sandbox is
 	// stopped, and nothing is recorded.
 	damaged bool
+	// pads is what became of the run's pads, once its sandbox is stopped.
+	pads []PadResult
 }
 
 // endStep makes one attempt at what is left of ending the run. The outcome
 // is recorded first, so attach never waits on a slow teardown to learn it;
-// then the sandbox is stopped, the staged workspace removed, and the record
-// told the teardown is done.
+// then the sandbox is stopped, the run's pads published, the staged
+// workspace removed, and the record told the teardown is done, along with
+// what became of the pads.
 func (r *Runner) endStep(e *ending) error {
 	if e.probe || e.damaged {
 		if !e.stopped {
@@ -628,9 +814,10 @@ func (r *Runner) endStep(e *ending) error {
 			return errors.Join(append(errs, fmt.Errorf("stop sandbox: %w", err))...)
 		}
 		e.stopped = true
+		e.pads = r.publishPads(e)
 		r.cleanup(e.runID, e.podIP)
 	}
-	if err := r.recordFinalEnd(e.runID, e.o); err != nil {
+	if err := r.recordFinalEnd(e.runID, e.o, e.pads); err != nil {
 		errs = append(errs, fmt.Errorf("record run end: %w", err))
 	}
 	return errors.Join(errs...)
@@ -718,8 +905,10 @@ func (r *Runner) stopOnce(runID string) (warden.Usage, error) {
 // directory's owner nor privileged. The runner is the owner. The
 // directory is reached without following symlinks (the entry is in the
 // warden's root, which the runner and jobs can't change), and without
-// needing read permission on it, which a job can take away too. It reports
-// whether it changed anything.
+// needing read permission on it, which a job can take away too. The run's
+// pads, each at <WorkspaceRoot>/<runID>.pad-<name> while its sandbox
+// exists, are owned and moved the same way, so each is restored too. It
+// reports whether it changed anything.
 func (r *Runner) restoreWorkspaceAccess(runID string) (bool, error) {
 	if r.cfg.WorkspaceRoot == "" {
 		return false, nil
@@ -728,11 +917,29 @@ func (r *Runner) restoreWorkspaceAccess(runID string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	changed, err := restoreDirAccess(filepath.Join(r.cfg.WorkspaceRoot, runID), staging.Sys().(*syscall.Stat_t).Gid)
-	if errors.Is(err, fs.ErrNotExist) {
-		return false, nil // already moved back, or never moved
+	gid := staging.Sys().(*syscall.Stat_t).Gid
+	dirs := []string{filepath.Join(r.cfg.WorkspaceRoot, runID)}
+	rec, err := r.store.Get(runID)
+	switch {
+	case err == nil:
+		for _, p := range rec.Job.Pads {
+			dirs = append(dirs, filepath.Join(r.cfg.WorkspaceRoot, runID+job.PadEntrySeparator+p.Name))
+		}
+	case !errors.Is(err, fs.ErrNotExist): // a probe has no record, and no pads
+		r.log.Error("read run record to restore its pads' permissions", "run_id", runID, "err", err)
 	}
-	return changed, err
+	changed := false
+	for _, dir := range dirs {
+		c, err := restoreDirAccess(dir, gid)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue // already moved back, or never moved
+		}
+		if err != nil {
+			return changed, err
+		}
+		changed = changed || c
+	}
+	return changed, nil
 }
 
 // workspaceDirMode is what a workspace's top directory must have for the
@@ -745,16 +952,17 @@ func (r *Runner) cleanup(runID, podIP string) {
 	r.unregisterPod(podIP, runID)
 }
 
-// removeStaged removes the run's staged workspace. A job may have left
-// directories it can't be removed from, so each gets u+rwx first. A failure
-// is logged: it leaves only files behind.
+// removeStaged removes the run's staged workspace and pads (those not
+// published). A job may have left directories it can't be removed from, so
+// each gets u+rwx first. A failure is logged: it leaves only files behind.
 func (r *Runner) removeStaged(runID string) {
-	dir := r.stagingDir(runID)
-	if err := makeRemovable(dir); err != nil {
-		r.log.Error("remove staged workspace", "run_id", runID, "err", err)
-	}
-	if err := os.RemoveAll(dir); err != nil {
-		r.log.Error("remove staged workspace", "run_id", runID, "err", err)
+	for _, dir := range []string{r.stagingDir(runID), r.padsDir(runID)} {
+		if err := makeRemovable(dir); err != nil {
+			r.log.Error("remove staged workspace", "run_id", runID, "dir", dir, "err", err)
+		}
+		if err := os.RemoveAll(dir); err != nil {
+			r.log.Error("remove staged workspace", "run_id", runID, "dir", dir, "err", err)
+		}
 	}
 }
 
@@ -999,8 +1207,8 @@ func (r *Runner) getRun(runID string) (Record, error) {
 // or running have nobody watching them any more, so it stops them and records
 // them Stopped/RunnerRestarted; runs whose teardown was still pending get
 // another Stop, as do egress probes still tracked (see TrackProbe); and it
-// removes staged workspaces of runs that have ended and repos left
-// half-made. A run it cannot stop is recorded all the same, logged, and retried in the
+// removes staged workspaces and pads of runs that have ended, repos left
+// half-made, and what unfinished pad publishes left. A run it cannot stop is recorded all the same, logged, and retried in the
 // background, and a leftover file is logged: neither keeps the runner from
 // starting. Only a store it cannot list is an error.
 func (r *Runner) Reconcile(ctx context.Context) error {
@@ -1041,6 +1249,13 @@ func (r *Runner) Reconcile(ctx context.Context) error {
 	}
 	r.reconcileProbes()
 	r.removeUnfinishedRepos()
+	// Nothing publishes during Reconcile (it ends runs as RunnerRestarted)
+	// and no request has been served yet, so no publish is under way.
+	if r.pads != nil {
+		if err := r.pads.sweepUnfinished(); err != nil {
+			r.log.Error("remove what unfinished pad publishes left", "err", err)
+		}
+	}
 	return nil
 }
 

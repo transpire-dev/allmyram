@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"log/slog"
@@ -1513,5 +1514,572 @@ func TestEndingDoesNotWaitOnAHungStatus(t *testing.T) {
 	}
 	if !strings.Contains(g.logs.String(), "could not learn the log path of a run being ended") {
 		t.Errorf("runner log %q, want the failed log-path lookup", g.logs)
+	}
+}
+
+// usePads gives the rig's runner a pads store, as a pads_root in its
+// config would, and returns its root.
+func (g *testRig) usePads() string {
+	g.t.Helper()
+	root := filepath.Join(filepath.Dir(g.cfg.StagingRoot), "pads")
+	g.cfg.PadsRoot, g.r.cfg.PadsRoot = root, root
+	if err := g.r.openPads(); err != nil {
+		g.t.Fatal(err)
+	}
+	// Pads keep read-only directories, which t.TempDir's cleanup can't empty.
+	g.t.Cleanup(func() { makeRemovable(root) })
+	return root
+}
+
+// padJob is testJob asking for pads.
+func padJob(pads ...job.Pad) job.Job {
+	j := testJob()
+	j.Pads = pads
+	return j
+}
+
+var targetPad = job.Pad{Name: "target", Scope: job.PadRepo, Path: "/work/target"}
+
+// writeInPad makes the rig's warden write a file into the run's staged pad
+// at Create, as the job would through the pad's mount.
+func (g *testRig) writeInPad(pad, file, content string) {
+	g.backend.onCreate = func(req warden.CreateRequest) {
+		path := filepath.Join(g.cfg.StagingRoot, req.RunID+".pads", pad, file)
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			g.t.Error(err)
+		}
+	}
+}
+
+// versions returns how many pad versions the store holds.
+func (g *testRig) versions() int {
+	g.t.Helper()
+	vs, err := g.r.pads.listVersions()
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	return len(vs)
+}
+
+func TestPadsNeedAPadsRoot(t *testing.T) {
+	g := newTestRig(t)
+	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
+	_, err := g.r.Submit(context.Background(), SubmitRequest{Job: padJob(targetPad), Repo: repo, Snapshot: snap})
+	if err == nil || err.Error() != "this runner has no scratch pads (no pads_root in its config)" {
+		t.Errorf("Submit err %v", err)
+	}
+	if recs, _ := g.r.store.List(); len(recs) != 0 || g.backend.createCount() != 0 {
+		t.Errorf("records %v, %d Creates: a refused job must leave nothing", recs, g.backend.createCount())
+	}
+}
+
+func TestSubmitChecksTheBranch(t *testing.T) {
+	g := newTestRig(t)
+	g.usePads()
+	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
+	_, err := g.r.Submit(context.Background(), SubmitRequest{Job: padJob(targetPad), Repo: repo, Snapshot: snap, Branch: "a\nb"})
+	if err == nil || !strings.Contains(err.Error(), "control character") {
+		t.Errorf("Submit err %v, want the branch refused", err)
+	}
+}
+
+func TestRunPublishesItsPad(t *testing.T) {
+	g := newTestRig(t)
+	root := g.usePads()
+	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
+	g.writeInPad("target", "f", "hello")
+	small := targetPad
+	small.SoftMaxBytes = 3
+	req := SubmitRequest{Job: padJob(small), Repo: repo, Snapshot: snap, Branch: "main"}
+	id, err := g.r.Submit(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.backend.setStatus(id, warden.StatusResponse{State: warden.StateExited, ExitCode: 0, Reason: "Completed"})
+	rec := g.waitFor(id, tornDown)
+	want := []PadResult{{Name: "target", Scope: job.PadRepo, Published: true, Bytes: 5,
+		OverSoftMax: true, SoftMaxBytes: 3, Copied: !canReflink(root)}}
+	if !slices.Equal(rec.PadResults, want) || rec.Branch != "main" {
+		t.Errorf("record %+v, want branch main and pad results %+v", rec, want)
+	}
+	assertEmpty(t, g.cfg.StagingRoot)
+
+	// The next run on the branch starts from what the first left, staged
+	// where the warden can move it.
+	staging, err := os.Stat(g.cfg.StagingRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stagingGid := staging.Sys().(*syscall.Stat_t).Gid
+	var seen string
+	g.backend.onCreate = func(req warden.CreateRequest) {
+		pads := filepath.Join(g.cfg.StagingRoot, req.RunID+".pads")
+		for _, dir := range []string{pads, filepath.Join(pads, "target")} {
+			fi, err := os.Lstat(dir)
+			if err != nil {
+				t.Error(err)
+				continue
+			}
+			if fi.Mode() != fs.ModeDir|fs.ModeSetgid|0o770 || fi.Sys().(*syscall.Stat_t).Gid != stagingGid {
+				t.Errorf("%s has mode %v and group %d, want %v and the staging group %d",
+					dir, fi.Mode(), fi.Sys().(*syscall.Stat_t).Gid, fs.ModeDir|fs.ModeSetgid|0o770, stagingGid)
+			}
+		}
+		b, err := os.ReadFile(filepath.Join(pads, "target", "f"))
+		if err != nil {
+			t.Error(err)
+		}
+		seen = string(b)
+	}
+	if _, err := g.r.Submit(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	if seen != "hello" {
+		t.Errorf("second run's pad held %q, want the first run's hello", seen)
+	}
+}
+
+func TestPublishByOutcome(t *testing.T) {
+	exited := func(code int, reason string) func(g *testRig, id string) {
+		return func(g *testRig, id string) {
+			g.backend.setStatus(id, warden.StatusResponse{State: warden.StateExited, ExitCode: code, Reason: reason})
+		}
+	}
+	for _, tc := range []struct {
+		reason    string
+		limit     time.Duration
+		end       func(g *testRig, id string)
+		published bool
+	}{
+		{reason: "Completed", end: exited(0, "Completed"), published: true},
+		{reason: "Error", end: exited(1, "Error"), published: true},
+		{reason: "OOMKilled", end: exited(137, "OOMKilled"), published: true},
+		{reason: "TimedOut", limit: 50 * time.Millisecond, end: func(*testRig, string) {}, published: true},
+		{reason: "Cancelled", end: func(g *testRig, id string) {
+			if err := g.r.Cancel(context.Background(), id); err != nil {
+				g.t.Error(err)
+			}
+		}},
+		{reason: "RunnerRestarted", end: func(g *testRig, id string) { g.r.Close() }},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
+			g := newTestRig(t)
+			g.usePads()
+			repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
+			g.writeInPad("target", "f", "hello")
+			j := padJob(targetPad)
+			j.TimeLimit = tc.limit
+			id, err := g.r.Submit(context.Background(), SubmitRequest{Job: j, Repo: repo, Snapshot: snap, Branch: "main"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			tc.end(g, id)
+			rec := g.waitFor(id, tornDown)
+			if rec.Reason != tc.reason {
+				t.Fatalf("record %+v, want %s", rec, tc.reason)
+			}
+			if n := g.versions(); n != map[bool]int{true: 1, false: 0}[tc.published] {
+				t.Errorf("%d pad versions, want published=%v", n, tc.published)
+			}
+			if len(rec.PadResults) != 1 || rec.PadResults[0].Published != tc.published || rec.PadResults[0].Error != "" {
+				t.Errorf("pad results %+v, want one with published=%v", rec.PadResults, tc.published)
+			}
+			assertEmpty(t, g.cfg.StagingRoot)
+		})
+	}
+	t.Run("StartFailed", func(t *testing.T) {
+		g := newTestRig(t)
+		g.usePads()
+		repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
+		g.writeInPad("target", "f", "hello")
+		g.backend.createErr = errors.New("boom")
+		id, err := g.r.Submit(context.Background(), SubmitRequest{Job: padJob(targetPad), Repo: repo, Snapshot: snap})
+		if err == nil {
+			t.Fatal("Submit succeeded though Create failed")
+		}
+		if rec := g.waitFor(id, tornDown); rec.Reason != "StartFailed" {
+			t.Fatalf("record %+v", rec)
+		}
+		if n := g.versions(); n != 0 {
+			t.Errorf("%d pad versions after a failed start, want none", n)
+		}
+		assertEmpty(t, g.cfg.StagingRoot)
+	})
+}
+
+func TestReadOnlyPadIsNotPublished(t *testing.T) {
+	g := newTestRig(t)
+	root := g.usePads()
+	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
+	deps := job.Pad{Name: "deps", Scope: job.PadGlobal, Path: "/deps", ReadOnly: true}
+	g.writeInPad("target", "f", "hello")
+	id, err := g.r.Submit(context.Background(), SubmitRequest{Job: padJob(targetPad, deps), Repo: repo, Snapshot: snap})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.backend.setStatus(id, warden.StatusResponse{State: warden.StateExited, ExitCode: 0, Reason: "Completed"})
+	rec := g.waitFor(id, tornDown)
+	copied := !canReflink(root)
+	want := []PadResult{
+		{Name: "target", Scope: job.PadRepo, Published: true, Bytes: 5, Copied: copied},
+		{Name: "deps", Scope: job.PadGlobal, Copied: copied},
+	}
+	if !slices.Equal(rec.PadResults, want) {
+		t.Errorf("pad results %+v, want %+v", rec.PadResults, want)
+	}
+	if n := g.versions(); n != 1 {
+		t.Errorf("%d pad versions, want only target's", n)
+	}
+	assertEmpty(t, g.cfg.StagingRoot)
+}
+
+func TestPadCloneFailureFailsTheStart(t *testing.T) {
+	skipIfRoot(t)
+	g := newTestRig(t)
+	root := g.usePads()
+	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
+	// The branch's latest version can't be read.
+	clone := filepath.Join(filepath.Dir(root), "clone")
+	if err := os.MkdirAll(filepath.Join(clone, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	version, _, err := g.r.pads.publish(padRef{Scope: job.PadRepo, Repo: repo, Name: "target", Branch: "main"}, clone, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(version, "sub"), 0); err != nil {
+		t.Fatal(err)
+	}
+	id, err := g.r.Submit(context.Background(), SubmitRequest{Job: padJob(targetPad), Repo: repo, Snapshot: snap, Branch: "main"})
+	const detail = `could not prepare scratch pad "target"`
+	if err == nil || !strings.Contains(err.Error(), detail) {
+		t.Fatalf("Submit err %v, want %q", err, detail)
+	}
+	rec := g.record(id)
+	if rec.State != Stopped || rec.Reason != "StartFailed" || rec.FailureDetail != detail {
+		t.Errorf("record %+v", rec)
+	}
+	if g.backend.createCount() != 0 {
+		t.Error("Create was called for a run whose pad could not be prepared")
+	}
+	g.waitLog("prepare scratch pad")
+	assertEmpty(t, g.cfg.StagingRoot)
+}
+
+// A cancel that arrives while a pad clones stops the clone, and the run's
+// staged pads are removed as for any other clone failure.
+func TestCancelDuringPadClone(t *testing.T) {
+	g := newTestRig(t)
+	root := g.usePads()
+	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
+	clone := filepath.Join(filepath.Dir(root), "clone")
+	for _, f := range []string{"a/1", "a/2", "b/3", "c"} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(clone, f)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(clone, f), []byte(f), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, err := g.r.pads.publish(padRef{Scope: job.PadRepo, Repo: repo, Name: "target", Branch: "main"}, clone, 0); err != nil {
+		t.Fatal(err)
+	}
+	var cloneErr error
+	g.r.pads.clone = func(ctx context.Context, src, dst string) error {
+		g.r.ctl(strings.TrimSuffix(filepath.Base(filepath.Dir(dst)), ".pads")).requestCancel()
+		cloneErr = cloneTree(ctx, src, dst)
+		return cloneErr
+	}
+	id, err := g.r.Submit(context.Background(), SubmitRequest{Job: padJob(targetPad), Repo: repo, Snapshot: snap, Branch: "main"})
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	if !errors.Is(cloneErr, context.Canceled) {
+		t.Errorf("the clone returned %v, want context.Canceled", cloneErr)
+	}
+	if rec := g.record(id); rec.State != Stopped || rec.Reason != "Cancelled" {
+		t.Errorf("record %+v, want Stopped/Cancelled", rec)
+	}
+	if n := g.backend.createCount(); n != 0 {
+		t.Errorf("Create called %d times", n)
+	}
+	assertEmpty(t, g.cfg.StagingRoot)
+}
+
+// A run that ended Completed but whose sandbox was still up across a
+// restart is ended again by Reconcile as RunnerRestarted; its writable pad
+// is not published, and its result says why. A read-only pad needs no
+// reason.
+func TestUnpublishedPadSaysWhy(t *testing.T) {
+	for _, tc := range []struct {
+		name, want string
+		pads       bool
+	}{
+		{"runner restarted", "the runner restarted before publishing", true},
+		{"pads unavailable", "this runner's scratch pads are unavailable", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newTestRig(t)
+			if tc.pads {
+				g.usePads()
+			}
+			deps := job.Pad{Name: "deps", Scope: job.PadGlobal, Path: "/deps", ReadOnly: true}
+			now := time.Now().UTC()
+			rec := Record{RunID: "r-0000000000000003", State: Exited, Reason: "Completed", Job: padJob(targetPad, deps),
+				Created: now, Finished: now, TeardownPending: true}
+			if err := g.r.store.Put(rec); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(filepath.Join(g.cfg.StagingRoot, rec.RunID+".pads", "target"), 0o770); err != nil {
+				t.Fatal(err)
+			}
+			if err := g.r.Reconcile(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			got := g.record(rec.RunID)
+			want := []PadResult{
+				{Name: "target", Scope: job.PadRepo, Error: tc.want, Copied: g.r.padsCopied},
+				{Name: "deps", Scope: job.PadGlobal, Copied: g.r.padsCopied},
+			}
+			if got.Reason != "Completed" || !slices.Equal(got.PadResults, want) {
+				t.Errorf("record %+v, want Completed with pad results %+v", got, want)
+			}
+			if tc.pads && g.versions() != 0 {
+				t.Errorf("%d pad versions, want none", g.versions())
+			}
+			assertEmpty(t, g.cfg.StagingRoot)
+		})
+	}
+}
+
+func TestReconcileSweepsPads(t *testing.T) {
+	g := newTestRig(t)
+	root := g.usePads()
+	now := time.Now().UTC()
+	ended := Record{RunID: "r-0000000000000002", State: Exited, Reason: "Completed", Job: padJob(targetPad), Created: now, Finished: now}
+	if err := g.r.store.Put(ended); err != nil {
+		t.Fatal(err)
+	}
+	leftover := filepath.Join(g.cfg.StagingRoot, ended.RunID+".pads", "target")
+	if err := os.MkdirAll(leftover, 0o770); err != nil {
+		t.Fatal(err)
+	}
+	readOnlyTree(t, leftover)
+	unfinished := filepath.Join(root, "repo", strings.Repeat("a", 40), "target", "tmp", "x")
+	if err := os.MkdirAll(unfinished, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.r.Reconcile(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	assertEmpty(t, g.cfg.StagingRoot)
+	assertEmpty(t, filepath.Dir(unfinished))
+}
+
+// A job owns its pad directory as it does its /workspace, and can take away
+// what the warden needs to move it back; the runner restores it and stops
+// again, and the pad is still published.
+func TestJobThatChangesItsPadStillEnds(t *testing.T) {
+	for name, spoil := range map[string]func(t *testing.T, pad string){
+		"chmod 000": func(t *testing.T, pad string) {
+			skipIfRoot(t)
+			if err := os.Chmod(pad, 0); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"chgrp": func(t *testing.T, pad string) {
+			fi, err := os.Stat(pad)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chown(pad, -1, otherGroup(t, fi.Sys().(*syscall.Stat_t).Gid)); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newTestRig(t)
+			wsRoot := g.useWorkspaceRoot()
+			g.usePads()
+			repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
+			g.writeInPad("target", "f", "hello")
+			id, err := g.r.Submit(context.Background(), SubmitRequest{Job: padJob(targetPad), Repo: repo, Snapshot: snap})
+			if err != nil {
+				t.Fatal(err)
+			}
+			spoil(t, filepath.Join(wsRoot, id+".pad-target"))
+			g.backend.setStatus(id, warden.StatusResponse{State: warden.StateExited, ExitCode: 0, Reason: "Completed"})
+			rec := g.waitFor(id, tornDown)
+			if len(rec.PadResults) != 1 || !rec.PadResults[0].Published {
+				t.Errorf("pad results %+v, want target published", rec.PadResults)
+			}
+			if n := len(g.backend.stopped()); n != 2 {
+				t.Errorf("%d Stop calls, want a second after restoring the pad", n)
+			}
+			g.waitLog("restored them and stopping again")
+			assertEmpty(t, wsRoot)
+			assertEmpty(t, g.cfg.StagingRoot)
+		})
+	}
+}
+
+// New opens the pads store and says whether pads are cloned; a store it
+// can't open leaves the runner refusing jobs that ask for pads.
+func TestNewOpensPads(t *testing.T) {
+	logs := &logBuffer{}
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	g := newTestRig(t)
+	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
+
+	cfg := g.cfg
+	cfg.PadsRoot = filepath.Join(t.TempDir(), "pads")
+	r := New(cfg, g.backend)
+	t.Cleanup(r.Close)
+	if r.pads == nil || !strings.Contains(logs.String(), map[bool]string{true: "pads are plain copies", false: "pads are cloned"}[r.padsCopied]) {
+		t.Errorf("pads %v; log:\n%s", r.pads, logs)
+	}
+
+	notADir := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(notADir, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg.PadsRoot = filepath.Join(notADir, "pads")
+	r = New(cfg, g.backend)
+	t.Cleanup(r.Close)
+	r.SetEgressReady(true)
+	if !strings.Contains(logs.String(), "scratch pads are unavailable") {
+		t.Errorf("log:\n%s", logs)
+	}
+	_, err := r.Submit(context.Background(), SubmitRequest{Job: padJob(targetPad), Repo: repo, Snapshot: snap})
+	if err == nil || err.Error() != "this runner's scratch pads are unavailable (details in the runner's log)" {
+		t.Errorf("Submit err %v", err)
+	}
+}
+
+// Opening the pads checks that a directory moves from the staging root into
+// the pads root, as publishing needs, and leaves nothing behind.
+func TestOpenPadsChecksPublishRename(t *testing.T) {
+	g := newTestRig(t)
+	root := g.usePads()
+	if strings.Contains(g.logs.String(), "can't be published") {
+		t.Errorf("log:\n%s", g.logs)
+	}
+	assertEmpty(t, g.cfg.StagingRoot)
+	assertEmpty(t, filepath.Join(root, "tmp"))
+}
+
+// A pads root that a staged directory can't be renamed into (in production,
+// a separate filesystem or bind mount: EXDEV) is logged with both
+// directories, and pads stay available.
+func TestOpenPadsLogsAFailedPublishRename(t *testing.T) {
+	skipIfRoot(t)
+	g := newTestRig(t)
+	root := g.usePads()
+	tmp := filepath.Join(root, "tmp")
+	if err := os.Chmod(tmp, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.r.openPads(); err != nil {
+		t.Fatal(err)
+	}
+	g.waitLog("scratch pads can't be published")
+	for _, want := range []string{"staging_root=" + g.cfg.StagingRoot, "pads_root=" + root, "permission denied"} {
+		if !strings.Contains(g.logs.String(), want) {
+			t.Errorf("log lacks %q:\n%s", want, g.logs)
+		}
+	}
+	assertEmpty(t, g.cfg.StagingRoot)
+	if err := os.Chmod(tmp, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
+	if _, err := g.r.Submit(context.Background(), SubmitRequest{Job: padJob(targetPad), Repo: repo, Snapshot: snap}); err != nil {
+		t.Errorf("Submit of a pad job: %v", err)
+	}
+}
+
+// padRunWithLog submits a run with the given pads, whose job has exited with
+// Completed and left one line of output.
+func (s *sshRig) padRunWithLog(pads ...job.Pad) string {
+	s.t.Helper()
+	repo, snap := s.seed(map[string]string{"a.txt": "a\n"})
+	id, err := s.r.Submit(context.Background(), SubmitRequest{Job: padJob(pads...), Repo: repo, Snapshot: snap, Branch: "main"})
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	logPath := filepath.Join(s.t.TempDir(), "main.log")
+	if err := os.WriteFile(logPath, []byte(criLine("stdout", "F", "done")), 0o644); err != nil {
+		s.t.Fatal(err)
+	}
+	s.backend.setStatus(id, warden.StatusResponse{State: warden.StateExited, ExitCode: 0, Reason: "Completed", LogPath: logPath})
+	return id
+}
+
+// A run's pads are published after its Stop; attach waits for that and sends
+// what became of them.
+func TestAttachCarriesPadResults(t *testing.T) {
+	s := newSSHRig(t)
+	s.r.poll = 10 * time.Millisecond
+	root := s.usePads()
+	s.writeInPad("target", "f", "hello")
+	s.backend.mu.Lock()
+	s.backend.stopDelay = 400 * time.Millisecond
+	s.backend.mu.Unlock()
+	id := s.padRunWithLog(targetPad)
+	var final finalLine
+	select {
+	case got := <-s.attachInBackground(id):
+		lines := strings.Split(strings.TrimSpace(got), "\n")
+		if err := json.Unmarshal([]byte(lines[len(lines)-1]), &final); err != nil {
+			t.Fatalf("attach output %q: %v", got, err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("attach did not end")
+	}
+	want := []PadResult{{Name: "target", Scope: job.PadRepo, Published: true, Bytes: 5, Copied: !canReflink(root)}}
+	if !slices.Equal(final.Pads, want) || final.PadsPending {
+		t.Errorf("final line %+v, want pads %+v", final, want)
+	}
+}
+
+// If the pads are not published within padResultWait, attach says so.
+func TestAttachSaysPadsPending(t *testing.T) {
+	s := newSSHRig(t)
+	s.r.poll = 10 * time.Millisecond
+	s.r.padResultWait = 100 * time.Millisecond
+	s.usePads()
+	s.backend.mu.Lock()
+	s.backend.stopDelay = 3 * time.Second
+	s.backend.mu.Unlock()
+	id := s.padRunWithLog(targetPad)
+	select {
+	case got := <-s.attachInBackground(id):
+		if !strings.Contains(got, `"pads_pending":true`) || strings.Contains(got, `"pads":`) {
+			t.Errorf("attach output %q, want pads_pending and no pads", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("attach waited past padResultWait")
+	}
+}
+
+// A run with nothing to publish has nothing to wait for.
+func TestAttachDoesNotWaitWithoutWritablePads(t *testing.T) {
+	s := newSSHRig(t)
+	s.r.poll = 10 * time.Millisecond
+	s.usePads()
+	s.backend.mu.Lock()
+	s.backend.stopDelay = 3 * time.Second
+	s.backend.mu.Unlock()
+	deps := job.Pad{Name: "deps", Scope: job.PadGlobal, Path: "/deps", ReadOnly: true}
+	id := s.padRunWithLog(deps)
+	select {
+	case got := <-s.attachInBackground(id):
+		if strings.Contains(got, "pads") {
+			t.Errorf("attach output %q, want no pad information yet", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("attach waited for the Stop of a run with no writable pads")
 	}
 }

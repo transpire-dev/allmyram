@@ -152,3 +152,137 @@ func TestNoGPUOmittedFromWireAndHash(t *testing.T) {
 		t.Fatal("asking for a GPU does not change the content hash")
 	}
 }
+
+func padJob(pads ...Pad) Job {
+	return Job{Image: "docker.io/library/alpine:3.20", Command: []string{"true"},
+		Limits: Limits{MemoryBytes: 256 << 20, CPUMillis: 1000, Pids: 512}, Pads: pads}
+}
+
+func TestValidatePads(t *testing.T) {
+	base := Pad{Name: "cache", Scope: PadRepo, Path: "/root/.cache"}
+	with := func(mutate func(*Pad)) Pad {
+		p := base
+		mutate(&p)
+		return p
+	}
+	accepted := map[string][]Pad{
+		"repo pad":        {base},
+		"global pad":      {with(func(p *Pad) { p.Scope = PadGlobal })},
+		"read only":       {with(func(p *Pad) { p.ReadOnly = true })},
+		"fresh":           {with(func(p *Pad) { p.Fresh = true })},
+		"soft max":        {with(func(p *Pad) { p.SoftMaxBytes = 1 << 30 })},
+		"workspace-cache": {with(func(p *Pad) { p.Path = "/workspace-cache" })},
+		"tmpcache":        {with(func(p *Pad) { p.Path = "/tmpcache" })},
+		"under tmp":       {with(func(p *Pad) { p.Path = "/tmp/x" })},
+		"63 char name":    {with(func(p *Pad) { p.Name = strings.Repeat("a", 63) })},
+		"siblings":        {base, {Name: "other", Scope: PadGlobal, Path: "/root/.cache2"}},
+	}
+	for name, pads := range accepted {
+		if err := padJob(pads...).Validate(); err != nil {
+			t.Errorf("%s: rejected: %v", name, err)
+		}
+	}
+
+	nine := make([]Pad, 9)
+	for i := range nine {
+		nine[i] = Pad{Name: "p" + string(rune('a'+i)), Scope: PadRepo, Path: "/pad/" + string(rune('a'+i))}
+	}
+	eight := nine[:8]
+	if err := padJob(eight...).Validate(); err != nil {
+		t.Errorf("eight pads rejected: %v", err)
+	}
+
+	// Each refusal names the pad it is about.
+	refused := map[string]struct {
+		pads []Pad
+		want string
+	}{
+		"empty name":     {[]Pad{with(func(p *Pad) { p.Name = "" })}, `""`},
+		"uppercase name": {[]Pad{with(func(p *Pad) { p.Name = "Uv" })}, `"Uv"`},
+		"leading dash":   {[]Pad{with(func(p *Pad) { p.Name = "-x" })}, `"-x"`},
+		"64 char name":   {[]Pad{with(func(p *Pad) { p.Name = strings.Repeat("a", 64) })}, "aaaa"},
+		"unknown scope":  {[]Pad{with(func(p *Pad) { p.Scope = "org" })}, `"cache"`},
+		"nine pads":      {nine, "9 pads"},
+		"duplicate name across scopes": {[]Pad{base,
+			with(func(p *Pad) { p.Scope = PadGlobal; p.Path = "/other" })}, `"cache"`},
+		"relative path":   {[]Pad{with(func(p *Pad) { p.Path = "relative" })}, `"cache"`},
+		"unclean path":    {[]Pad{with(func(p *Pad) { p.Path = "/a/../b" })}, `"cache"`},
+		"root":            {[]Pad{with(func(p *Pad) { p.Path = "/" })}, `"cache"`},
+		"tmp":             {[]Pad{with(func(p *Pad) { p.Path = "/tmp" })}, `"cache"`},
+		"workspace":       {[]Pad{with(func(p *Pad) { p.Path = "/workspace" })}, `"cache"`},
+		"under workspace": {[]Pad{with(func(p *Pad) { p.Path = "/workspace/x" })}, `"cache"`},
+		"under proc":      {[]Pad{with(func(p *Pad) { p.Path = "/proc/x" })}, `"cache"`},
+		"sys":             {[]Pad{with(func(p *Pad) { p.Path = "/sys" })}, `"cache"`},
+		"under dev":       {[]Pad{with(func(p *Pad) { p.Path = "/dev/shm" })}, `"cache"`},
+		"nested pads": {[]Pad{with(func(p *Pad) { p.Name = "outer"; p.Path = "/a" }),
+			with(func(p *Pad) { p.Name = "inner"; p.Path = "/a/b" })}, `"inner"`},
+		"equal paths": {[]Pad{with(func(p *Pad) { p.Name = "one"; p.Path = "/a" }),
+			with(func(p *Pad) { p.Name = "two"; p.Path = "/a" })}, `"two"`},
+		"fresh and read only": {[]Pad{with(func(p *Pad) { p.Fresh = true; p.ReadOnly = true })}, `"cache"`},
+		"negative soft max":   {[]Pad{with(func(p *Pad) { p.SoftMaxBytes = -1 })}, `"cache"`},
+	}
+	for name, c := range refused {
+		err := padJob(c.pads...).Validate()
+		if err == nil {
+			t.Errorf("%s: accepted", name)
+			continue
+		}
+		if !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: error %q does not mention %s", name, err, c.want)
+		}
+	}
+}
+
+func TestPadsSurviveJSON(t *testing.T) {
+	j := padJob(
+		Pad{Name: "go-mod", Scope: PadGlobal, Path: "/root/go/pkg/mod", ReadOnly: true},
+		Pad{Name: "build", Scope: PadRepo, Path: "/root/.cache/go-build", Fresh: true, SoftMaxBytes: 1 << 30},
+	)
+	b, err := json.Marshal(j)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var back Job
+	if err := json.Unmarshal(b, &back); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(j, back) {
+		t.Errorf("round trip changed job: %+v vs %+v", j, back)
+	}
+	other := j
+	other.Pads = []Pad{j.Pads[0], j.Pads[1]}
+	other.Pads[1].Path = "/root/.cache/other"
+	if j.ContentHash("s") == other.ContentHash("s") {
+		t.Error("a differing pad does not change the content hash")
+	}
+	if strings.Contains(mustMarshal(t, padJob()), "pads") {
+		t.Error("a job without pads mentions pads on the wire")
+	}
+}
+
+func mustMarshal(t *testing.T, j Job) string {
+	t.Helper()
+	b, err := json.Marshal(j)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func TestValidBranch(t *testing.T) {
+	for _, ok := range []string{"", "main", "feat/x", strings.Repeat("a", 255)} {
+		if err := ValidBranch(ok); err != nil {
+			t.Errorf("%q rejected: %v", ok, err)
+		}
+	}
+	for name, bad := range map[string]string{
+		"256 bytes": strings.Repeat("a", 256),
+		"NUL":       "a\x00b",
+		"newline":   "a\nb",
+		"DEL":       "a\x7fb",
+	} {
+		if ValidBranch(bad) == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}

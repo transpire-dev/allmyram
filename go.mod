@@ -5,6 +5,7 @@ go 1.27.1
 require (
 	github.com/beevik/ntp v1.6.0
 	github.com/google/renameio/v2 v2.0.2
+	github.com/otiai10/copy v1.14.1
 	github.com/tailscale/tailcat v0.7.0
 	go.opentelemetry.io/proto/otlp v1.11.1
 	go4.org/mem v0.0.0-20240501181205-ae6ca9944745
@@ -39,6 +40,7 @@ require (
 	github.com/mdlayher/netlink v1.7.3-0.20250113171957-fbb4dce95f42 // indirect
 	github.com/mdlayher/socket v0.5.1 // indirect
 	github.com/mitchellh/go-ps v1.0.0 // indirect
+	github.com/otiai10/mint v1.6.3 // indirect
 	github.com/pires/go-proxyproto v0.8.1 // indirect
 	github.com/pkg/sftp v1.13.6 // indirect
 	github.com/safchain/ethtool v0.3.0 // indirect
