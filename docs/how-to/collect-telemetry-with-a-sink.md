@@ -18,7 +18,8 @@ explains what it collects and why.
     sudo usermod -aG allmyram-sink "$USER"
     ```
 
-2. On the laptop:
+2. On the laptop, start the invite. It waits for the sink, which has 15
+   minutes to join.
 
     ```sh
     allmyram invite --sink
@@ -36,7 +37,8 @@ explains what it collects and why.
 4. Compare the fingerprint with the laptop's and approve there. Touch ID
    asks once, to sign the record naming the sink, which the laptop sends to
    every runner. The laptop prints `sink NAME joined`, then `reached: ` and
-   the runners that took the record.
+   the runners that took the record; with no runners it stops after
+   `joined`. A runner it couldn't reach is reported on stderr.
 
 5. Install and start the unit from `deploy/linux/`:
 
@@ -81,5 +83,6 @@ to the sink: on a runner join or removal, `revoke`, `rotate-client-key` and
 1. On the laptop: `allmyram remove NAME`. Touch ID signs a record saying
    there is no sink, and every runner stops keeping telemetry.
 2. On the old sink: `sudo systemctl disable --now allmyram-sink`. A sink
-   left running keeps dialing runners, which turn it away.
+   left running keeps dialing runners, which turn it away; its log warns
+   once per runner that the runner's sink record does not name it.
 3. To move it, add the sink again on the new machine.

@@ -30,7 +30,7 @@ ruleset at boot.
 | `/etc/allmyram/warden.json` | root, 0644 | warden config, including the registry allowlist |
 | `/etc/allmyram/registries` | root | the owner's registry allowlist, when `--registries` gave one |
 | `/etc/allmyram/runner.json`, `runner-host-key` | root:allmyram-runner, 0640 | runner config and SSH host key |
-| `/var/lib/allmyram/runner/state` | allmyram-runner, 0700 | run records, markers for egress probes in flight, tailcat identity, `host-cert.pub` and `revocations` |
+| `/var/lib/allmyram/runner/state` | allmyram-runner, 0700 | run records, markers for egress probes in flight, tailcat identity, and the two things only the owner key can sign: `host-cert.pub` and `revocations` |
 | `/var/lib/allmyram/runner/repos` | allmyram-runner, 0700 | one bare repo per client repo |
 | `/var/lib/allmyram/runner/pads` | allmyram-runner, 0700 | scratch pads: the versions of each named cache |
 | `/var/lib/allmyram/staging` | allmyram-runner:allmyram-stage, 2770 | the runner prepares each run's workspace here |
@@ -47,7 +47,8 @@ ruleset at boot.
 - `runner/pads` is on the same filesystem as `staging`: publishing a pad
   renames a clone from staging into it.
 - Scratch pads are copy-on-write clones only on ZFS, btrfs or XFS with
-  reflinks. Elsewhere, ext4 included, the runner copies each pad in full and
+  reflinks. Elsewhere, ext4 included, the runner copies each pad in full,
+  each copy taking the pad's full size on disk, and
   logs a warning.
 - Staging and the workspaces belong to the group `allmyram-stage`, which
   only the runner and the warden are in. The runner is never in

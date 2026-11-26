@@ -54,10 +54,20 @@ retire the machine, [uninstall it](add-a-linux-runner.md#remove-a-runner).
 ## A certificate is refused because of the clocks
 
 The laptop and a runner must agree on the time to within five minutes. When
-they don't, the client says by how much, and each side checks its own clock
-against `pool.ntp.org`; `allmyram info` shows the laptop's last result. Fix
-the clock that is wrong. To ask another NTP server, or never ask, set
-`ntp_server` in `client.json` or `/etc/allmyram/runner.json`.
+they don't, the client says by how much, and the runner logs the refusal
+with both times. To tell which clock is wrong, each side checks its own
+against `pool.ntp.org`, run by the volunteers of the
+[NTP Pool project](https://www.ntppool.org/):
+
+- the runner when its kernel doesn't keep the clock in sync (as chrony or
+  systemd-timesyncd do), every six hours or so, and whenever a refusal
+  looks like clock trouble;
+- the laptop only when it disagrees with a runner, at most once an hour.
+  `allmyram info` shows its last result.
+
+Fix the clock that is wrong. NTP only explains a refusal; the clocks' gap
+decides it. To ask another NTP server, or never ask, set `ntp_server` in
+`client.json` or `/etc/allmyram/runner.json`.
 
 ## Clients can't reach a runner after a relay region was retired
 

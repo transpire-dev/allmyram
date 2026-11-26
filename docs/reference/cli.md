@@ -98,6 +98,36 @@ A JSON object:
 | `teardown_pending` | the run ended but its sandbox isn't stopped yet |
 | `pads` | what became of each scratch pad |
 
+## `allmyram init`
+
+| Flag | Meaning |
+|---|---|
+| `--owner-key` | the owner key's fingerprint, `SHA256:...` |
+| `--agent-socket` | the ssh-agent holding the owner key, saved in `client.json`; default `$SSH_AUTH_SOCK`, read on each use |
+| `--new-owner` | replace this laptop's owner key, dropping its runners and revocations |
+
+## `allmyram invite`
+
+| Flag | Meaning |
+|---|---|
+| `--sink` | invite the sink rather than a runner |
+| `--tailnet-peer` | this laptop's tailnet IP, which the runner's egress self-check proves jobs can't reach; default found from Tailscale; not for a sink |
+
+An invite is good for 15 minutes and one connection. `invite` needs a
+terminal, since nothing else can approve.
+
+## `allmyram join`
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--name` | | this runner's or sink's name, a DNS label |
+| `--state-dir` | | the state directory |
+| `--sink` | | join as the sink; it makes its own host and tailcat keys in the state directory and writes `trust.json` there |
+| `--host-key` | | the runner's SSH host private key; not for a sink |
+| `--trust-file` | `/etc/allmyram/trust.json` | the trust settings from an earlier join; a rejoin sends the laptop the owner key and revocations this runner holds; not for a sink |
+
+`join` reads the invite on stdin and prints the fingerprint on stderr.
+
 ## `allmyram sink`
 
 | Flag | Default | Meaning |

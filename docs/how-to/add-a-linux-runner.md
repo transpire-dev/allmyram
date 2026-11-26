@@ -23,7 +23,9 @@ everything the script installs.
     ```
 
 3. If the host was used for the spike, clear what the spike left with
-   `sudo bash ~/allmyram-install/remove-spike.sh`. It refuses to run once
+   `sudo bash ~/allmyram-install/remove-spike.sh`: its sudo rule, bridges,
+   CNI configs, cgroup, debug wrapper and nerdctl. crictl stays, and
+   `egress.nft` replaces the spike's nft tables. It refuses to run once
    allmyram is installed.
 
 4. On the laptop, start the invite:
@@ -56,8 +58,10 @@ everything the script installs.
    0 only when the self-check passed.
 
 The runner is now in `client.json` under its name. When the laptop has a
-sink, the invite also hands the runner the sink record, so the sink starts
-collecting from it.
+sink, the invite then waits up to 2 minutes for the runner to answer and
+hands it the sink record, so the sink starts collecting from it. A runner
+that doesn't answer in time gets the record the next time the laptop
+connects to it.
 
 ## Options
 
@@ -82,8 +86,10 @@ A host installed when the warden was called the helper is renamed in place:
 user, group, unit, binary and `/var/lib/allmyram/helper`, and carries on.
 Logs of runs that ended before the rename can no longer be read.
 
-A host installed before joins existed has no `trust.json`, so its runner
-stays stopped until it joins with `--join`.
+A host installed before joins existed has no `trust.json`, and the runner
+refuses its old `runner.json`, so it stays stopped until it joins with
+`--join`. `install.sh` no longer takes `--ca-pub`, `--host-cert` or
+`--allowed`.
 
 ## Rejoin a runner
 

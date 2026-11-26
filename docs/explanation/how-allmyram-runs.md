@@ -141,8 +141,9 @@ that dials runs a client node with its own WireGuard engine, and there are
 far fewer sinks than runners, so this keeps that cost off every runner.
 
 A runner holds what it hasn't sent in a small RAM buffer and spills to disk
-only while the sink is away, so a sink outage loses nothing and never slows a
-job. The sink interprets nothing: it appends OTLP JSON lines to hourly files,
+only while the sink is away, so a short sink outage loses nothing, and no
+outage slows a job. A long one fills the spill file (64 MiB by default), and
+the runner then drops the oldest records and counts them. The sink interprets nothing: it appends OTLP JSON lines to hourly files,
 which costs almost no memory. Interpreting them happens only while someone
 looks, with DuckDB reading the files in place. The tracker's UI isn't built
 yet; [How to collect telemetry with a sink](../how-to/collect-telemetry-with-a-sink.md)

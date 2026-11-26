@@ -12,8 +12,8 @@ From anywhere inside a git working tree:
 allmyram run --runner smaug --image docker.io/library/golang:1.27 -- go test ./...
 ```
 
-The job runs against your working tree as it is now, uncommitted and
-untracked files included. Output streams back to your terminal, and
+The job runs against your working tree as it is now: tracked changes, plus
+untracked files that `.gitignore` doesn't exclude. Output streams back to your terminal, and
 `allmyram run` exits with the job's exit status.
 
 - If the job needs more than 4 CPUs or 4 GiB, add `--cpus` and `--memory`.
@@ -66,15 +66,16 @@ allmyram run --runner smaug --image docker.io/library/rust:1.91.0-slim \
 ```
 
 - Use `--pad` for caches that belong to this repo, like a build directory.
-  Each branch starts from its own latest version.
+  A branch starts from its own latest version; a new branch starts from
+  the repo's most recently written branch.
 - Use `--global-pad` for caches every repo on the runner can share, like a
   package registry.
 - If a cache has gone bad, add `:fresh` to start it empty once.
 - If a job should read a cache without changing it, add `:ro`.
 - If you want a warning when a cache grows past a size, add `:max=SIZE`.
 
-`allmyram status` shows what became of each pad. A cancelled run publishes
-nothing. [How allmyram runs](../explanation/how-allmyram-runs.md#scratch-pads)
+`allmyram status` shows what became of each pad. A run that was cancelled,
+failed to start, or was cut off by a runner restart publishes nothing. [How allmyram runs](../explanation/how-allmyram-runs.md#scratch-pads)
 explains how pads are cloned and published.
 
 ## Use the GPU (beta)
