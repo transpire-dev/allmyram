@@ -385,11 +385,12 @@ and reports it as timed out.
     when the runner first creates the VM and kept when it recreates it. The
     warden's start-up sweep removes what a dead run left there; anything
     else on it is a cache.
-  - **Job output:** the VM's CRI log directory, mounted read-only on the
-    Mac, so attach reads it as on Linux.
+  - **Job output:** each run's CRI log is in `logs/` on the share, the
+    warden's log root in the VM. The backend translates its path to the
+    Mac's side of the share, so attach reads it as on Linux.
   - **The proxy:** in the VM, next to the warden, so it judges addresses
-    from where jobs actually are; its decision log reaches the runner with
-    the job output.
+    from where jobs actually are. Its decision log goes to the VM's
+    journal.
 - Capacity: the VM's size bounds what it can admit. Its own overhead while
   running (791 MB idle in #17, likely reducible) counts against the Mac's
   memory, as gVisor's ~20 MiB per pod does.
@@ -497,8 +498,9 @@ preempted; nothing needs protecting between them beyond clear reporting.
 
 - **CPU:** jobs may use every free core, at idle priority. On Linux each job
   cgroup gets `cpu.idle`, so the owner's processes always win immediately.
-  On a Mac jobs get `cpu.idle` inside the VM, and the VM's process runs at
-  background priority (how far that holds a VM back is unverified).
+  On a Mac jobs get `cpu.idle` inside the VM. Running the VM's process at
+  background priority is not done: nothing sets it, so the VM competes
+  with the owner's processes at normal priority.
 - **Memory admission:** admission reserves capacity atomically (concurrent
   submissions can't all pass the same check) and releases it when the job
   ends or fails to start. A runner admits a job when the memory available now
