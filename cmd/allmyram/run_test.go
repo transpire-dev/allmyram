@@ -478,6 +478,7 @@ func TestParsePad(t *testing.T) {
 	}
 	for name, tc := range map[string]struct{ in, want string }{
 		"unknown option": {"a:/a:rw", `"rw"`},
+		"colon in path":  {"a:/x:y", `(want ro, fresh or max=SIZE; pad paths can't contain ':')`},
 		"missing path":   {"a", "NAME:PATH"},
 		"empty path":     {"a:", "NAME:PATH"},
 		"empty name":     {":/a", "NAME:PATH"},
@@ -528,6 +529,24 @@ func TestParseRunFlagsPadRefusals(t *testing.T) {
 		_, code, ok := parseRunFlags(args, &stderr)
 		if ok || code != 125 || !strings.Contains(stderr.String(), tc.want) {
 			t.Errorf("%s: ok=%v code=%d stderr=%q, want 125 mentioning %q", name, ok, code, stderr.String(), tc.want)
+		}
+	}
+}
+
+func TestParseRunFlagsPadErrorsUseRunPrefix(t *testing.T) {
+	base := []string{"--runner", "smaug", "--image", "alpine"}
+	for name, tc := range map[string]struct {
+		args []string
+		want string
+	}{
+		"pad":        {[]string{"--pad", "a:/x:y"}, `allmyram run: --pad "a:/x:y": unknown pad option "y"`},
+		"global pad": {[]string{"--global-pad", "nocolon"}, `allmyram run: --global-pad "nocolon": "nocolon" is not NAME:PATH`},
+	} {
+		var stderr bytes.Buffer
+		args := append(append(append([]string{}, base...), tc.args...), "true")
+		_, code, ok := parseRunFlags(args, &stderr)
+		if ok || code != 125 || !strings.HasPrefix(stderr.String(), tc.want) || strings.Contains(stderr.String(), "invalid value") {
+			t.Errorf("%s: ok=%v code=%d stderr=%q, want 125 starting %q", name, ok, code, stderr.String(), tc.want)
 		}
 	}
 }

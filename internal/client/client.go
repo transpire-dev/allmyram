@@ -816,6 +816,13 @@ func (c *Client) Run(ctx context.Context, req RunRequest, stdout, stderr io.Writ
 	if err := req.Job.Validate(); err != nil {
 		return fail(err)
 	}
+	branch, err := snapshot.CurrentBranch(ctx, req.Dir)
+	if err != nil {
+		return fail(fmt.Errorf("find the current branch: %w", err))
+	}
+	if err := job.ValidBranch(branch); err != nil {
+		return fail(fmt.Errorf("the current branch name is unusable (%d bytes): %w", len(branch), err))
+	}
 	sha, err := snapshot.Take(ctx, req.Dir, "allmyram run")
 	if err != nil {
 		return fail(fmt.Errorf("snapshot the working tree: %w", err))
@@ -835,10 +842,6 @@ func (c *Client) Run(ctx context.Context, req RunRequest, stdout, stderr io.Writ
 		return fail(err)
 	}
 
-	branch, err := snapshot.CurrentBranch(ctx, req.Dir)
-	if err != nil {
-		return fail(fmt.Errorf("find the current branch: %w", err))
-	}
 	submit, err := json.Marshal(runner.SubmitRequest{Job: req.Job, Repo: repo, Snapshot: sha, IdempotencyKey: newIdempotencyKey(), Branch: branch})
 	if err != nil {
 		return fail(err)
