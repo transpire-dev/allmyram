@@ -552,7 +552,8 @@ func (v *VM) create(ctx context.Context) error {
 // formatted by the image at boot. The disk is raw, which vz attaches as it
 // is.
 func (v *VM) ensureDataDisk(ctx context.Context) error {
-	// Listing a disk that doesn't exist prints nothing and exits 0.
+	// Listing a disk that doesn't exist prints nothing on stdout, a warning
+	// on stderr, and exits 0 (Lima 2.3.0).
 	out, err := v.run(ctx, "disk", "list", "--json", dataDiskName)
 	if err != nil {
 		return err

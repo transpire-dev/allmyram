@@ -1,5 +1,6 @@
-# allmyram's Lima VM. Rendered by internal/limavm; the rendering's sha256 is
-# how the runner knows the VM is out of date and rebuilds it.
+# allmyram's Lima VM. Rendered by internal/limavm; a sha256 of the rendering
+# and of vm-bin's files is how the runner knows the VM is out of date and
+# rebuilds it.
 minimumLimaVersion: 2.3.0
 # The pinned Garden Linux image (deploy/vmimage), unpacked in the runner's
 # cache: no base template, nothing for Lima to download, and nothing to

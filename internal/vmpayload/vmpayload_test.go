@@ -185,8 +185,7 @@ func TestAssembleKeepsRegistries(t *testing.T) {
 	}
 }
 
-// The runner's warden.json is the one check.sh boots the image with, which
-// is the shape install.sh --vm writes.
+// The runner's warden.json is the one check.sh boots the image with.
 func TestWardenConfigMatchesImageCheck(t *testing.T) {
 	b, err := os.ReadFile("../../deploy/vmimage/check.sh")
 	if err != nil {

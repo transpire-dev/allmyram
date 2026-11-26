@@ -38,7 +38,7 @@ import (
 )
 
 func runRunner(args []string, stdout, stderr io.Writer) int {
-	fs := newFlagSet("runner", "to run the runner service on a host that lends its idle time (systemd starts it as allmyram-runner). It stops runs left from before a restart, then serves clients over tailcat and runs the egress proxy until SIGINT or SIGTERM.", stderr)
+	fs := newFlagSet("runner", "to run the runner service on a host that lends its idle time: on Linux systemd starts it as allmyram-runner, and on a Mac launchd starts it as the LaunchAgent name.allmyram.runner. It stops runs left from before a restart, then serves clients over tailcat until SIGINT or SIGTERM. On Linux it also runs the egress proxy; on a Mac its Lima VM runs the proxy.", stderr)
 	configPath := fs.String("config", "/etc/allmyram/runner.json", "runner config file (JSON; see runner.Config)")
 	if code, ok := parseFlags(fs, args); !ok {
 		return code
