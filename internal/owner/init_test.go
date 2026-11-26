@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
+	"tailscale.com/types/key"
 
 	"allmyram/internal/filelock"
 	"allmyram/internal/laptopdir"
@@ -111,10 +112,16 @@ func TestInitNewOwnerResets(t *testing.T) {
 	must(t, err)
 	must(t, l.Dir.UpdateConfig(func(c *laptopdir.Config) error {
 		c.Runners = map[string]laptopdir.RunnerEntry{"b": {Address: "x"}, "a": {Address: "y"}}
+		c.Sinks = map[string]laptopdir.SinkEntry{"collector": {Address: "z"}}
 		return nil
 	}))
 	revPath := l.Dir.File(laptopdir.RevocationsFile)
 	must(t, os.WriteFile(revPath, nil, 0o600))
+	// A sink record signed by the old owner, which no runner of the new
+	// one would take.
+	_, err = l.SetSink(ctx, key.NewNode().Public())
+	must(t, err)
+	recordPath := l.Dir.File(laptopdir.SinkRecordFile)
 
 	agent2 := trusttest.StartAgent(t)
 	newPub := agent2.AddEd25519Owner(t)
@@ -128,6 +135,12 @@ func TestInitNewOwnerResets(t *testing.T) {
 	if !slices.Equal(second.DroppedRunners, []string{"a", "b"}) {
 		t.Errorf("DroppedRunners = %v", second.DroppedRunners)
 	}
+	if !slices.Equal(second.DroppedSinks, []string{"collector"}) {
+		t.Errorf("DroppedSinks = %v", second.DroppedSinks)
+	}
+	if _, err := os.Stat(recordPath); !os.IsNotExist(err) {
+		t.Errorf("the old owner's sink record remains: %v", err)
+	}
 	if second.ClientKeyFingerprint == first.ClientKeyFingerprint {
 		t.Error("client key was kept")
 	}
@@ -136,7 +149,7 @@ func TestInitNewOwnerResets(t *testing.T) {
 	}
 	cfg, err := l.Dir.ReadConfig()
 	must(t, err)
-	if len(cfg.Runners) != 0 || cfg.OwnerAgentSocket != agent2.Socket {
+	if len(cfg.Runners) != 0 || len(cfg.Sinks) != 0 || cfg.OwnerAgentSocket != agent2.Socket {
 		t.Errorf("config = %+v", cfg)
 	}
 	if _, err := trust.CheckClientCert(newPub, clientCert(t, l), time.Now(), nil); err != nil {
@@ -255,9 +268,11 @@ func TestInitRefusedLeavesLaptopUnchanged(t *testing.T) {
 		t.Run(tc.name+"/new laptop", func(t *testing.T) {
 			opts, agent, _ := initFixture(t)
 			agent.RefuseAfter(tc.served)
+			wantRefusalLogged := captureAgentLog(t)
 			if _, err := Init(ctx, opts); err == nil {
 				t.Fatal("Init succeeded with the agent refusing")
 			}
+			wantRefusalLogged()
 			dir := filepath.Dir(opts.ConfigPath)
 			for _, name := range []string{laptopdir.OwnerPubFile, laptopdir.ClientKeyFile, laptopdir.ApprovalFile, laptopdir.DayKeyFile, laptopdir.ClientCertFile, "client.json"} {
 				if _, err := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(err) {
@@ -283,9 +298,11 @@ func TestInitRefusedLeavesLaptopUnchanged(t *testing.T) {
 			newPub := agent2.AddEd25519Owner(t)
 			agent2.RefuseAfter(tc.served)
 			opts.AgentSocket, opts.OwnerFingerprint, opts.NewOwner = agent2.Socket, ssh.FingerprintSHA256(newPub), true
+			wantRefusalLogged := captureAgentLog(t)
 			if _, err := Init(ctx, opts); err == nil {
 				t.Fatal("Init succeeded with the agent refusing")
 			}
+			wantRefusalLogged()
 			wantSigns(t, agent2, tc.served+1)
 			if after := laptopFiles(t, dir); !maps.Equal(after, before) {
 				t.Errorf("a refused Init changed the laptop:\nbefore %v\nafter  %v", slices.Sorted(maps.Keys(before)), slices.Sorted(maps.Keys(after)))

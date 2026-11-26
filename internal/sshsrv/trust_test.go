@@ -5,10 +5,12 @@ import (
 	"context"
 	"log/slog"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"golang.org/x/crypto/ssh"
+	"tailscale.com/types/key"
 
 	"allmyram/internal/trust"
 	"allmyram/internal/trust/trusttest"
@@ -153,7 +155,7 @@ func TestNewServerRefusesOtherOwnersRevocations(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = NewServer(Config{
-		Name: runnerName, Owner: owner.PublicKey(), HostKey: hostKey, HostCert: hostCert,
+		Role: trust.RoleRunner, Name: runnerName, Owner: owner.PublicKey(), HostKey: hostKey, HostCert: hostCert,
 		Revocations: trust.NewRevocations(newOwner(t).PublicKey()), Store: &memStore{},
 	})
 	if err == nil || !strings.Contains(err.Error(), "owner") {
@@ -335,11 +337,12 @@ func TestBuiltinCommandNamesReserved(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"trust-sync", "renew-host-cert"} {
+	for _, name := range []string{"trust-sync", "renew-host-cert", "sink-record"} {
 		_, err := NewServer(Config{
-			Name: runnerName, Owner: owner.PublicKey(), HostKey: hostKey, HostCert: hostCert,
+			Role: trust.RoleRunner, Name: runnerName, Owner: owner.PublicKey(), HostKey: hostKey, HostCert: hostCert,
 			Revocations: trust.NewRevocations(owner.PublicKey()), Store: &memStore{},
-			Commands: map[string]Handler{name: func(context.Context, Session) error { return nil }},
+			OnSinkRecord: func(trust.SinkRecord) {},
+			Commands:     map[string]Handler{name: func(context.Context, Session) error { return nil }},
 		})
 		if err == nil {
 			t.Errorf("a command named %q was accepted", name)
@@ -352,7 +355,7 @@ func TestNewServerHostCert(t *testing.T) {
 	hostKey := trusttest.Ed25519Signer(t)
 	config := func(cert *ssh.Certificate, log *syncBuffer) Config {
 		return Config{
-			Name: runnerName, Owner: owner.PublicKey(), HostKey: hostKey, HostCert: cert,
+			Role: trust.RoleRunner, Name: runnerName, Owner: owner.PublicKey(), HostKey: hostKey, HostCert: cert,
 			Revocations: trust.NewRevocations(owner.PublicKey()), Store: &memStore{},
 			Log: slog.New(slog.NewTextHandler(log, nil)),
 		}
@@ -387,5 +390,192 @@ func TestNewServerHostCert(t *testing.T) {
 		if _, err := NewServer(config(cert, &syncBuffer{})); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+}
+
+// The server checks its host certificate, and every renewal, against the
+// role it is given, which is required.
+func TestNewServerHostCertRole(t *testing.T) {
+	owner := newOwner(t)
+	day := newDayKey(t, owner, time.Now())
+	hostKey := trusttest.Ed25519Signer(t)
+	sign := func(role trust.Role, at time.Time) *ssh.Certificate {
+		t.Helper()
+		cert, err := day.SignHost(hostKey.PublicKey(), "collector", role, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cert
+	}
+	config := func(role trust.Role, cert *ssh.Certificate) Config {
+		return Config{
+			Role: role, Name: "collector", Owner: owner.PublicKey(), HostKey: hostKey, HostCert: cert,
+			Revocations: trust.NewRevocations(owner.PublicKey()), Store: &memStore{},
+		}
+	}
+	sinkCert := sign(trust.RoleSink, time.Now())
+	if _, err := NewServer(config("", sinkCert)); err == nil || !strings.Contains(err.Error(), "Role") {
+		t.Errorf("NewServer without a role: %v, want an error naming Role", err)
+	}
+	if _, err := NewServer(config(trust.RoleRunner, sinkCert)); err == nil {
+		t.Error("a runner server accepted a sink's host certificate")
+	}
+	srv, err := NewServer(config(trust.RoleSink, sinkCert))
+	if err != nil {
+		t.Fatalf("a sink server with a sink's host certificate: %v", err)
+	}
+	if err := srv.RenewHostCert(sign(trust.RoleRunner, time.Now().Add(time.Minute))); err == nil {
+		t.Error("a sink server took a runner's host certificate as a renewal")
+	}
+	if err := srv.RenewHostCert(sign(trust.RoleSink, time.Now().Add(time.Minute))); err != nil {
+		t.Errorf("a sink server refused a sink's renewal: %v", err)
+	}
+}
+
+// sinkRig is a rig whose server takes sink records, starting with the one
+// held makes from the rig's owner (nil: none), and records each one it passes
+// to OnSinkRecord.
+type sinkRig struct {
+	*rig
+	mu       sync.Mutex
+	accepted []trust.SinkRecord
+}
+
+func newSinkRig(t *testing.T, held func(owner ssh.Signer) *trust.SinkRecord) *sinkRig {
+	t.Helper()
+	g := &sinkRig{}
+	g.rig = newRigConfig(t, func(r *rig, c *Config) {
+		if held != nil {
+			c.SinkRecord = held(r.owner)
+		}
+		c.OnSinkRecord = func(rec trust.SinkRecord) {
+			g.mu.Lock()
+			defer g.mu.Unlock()
+			g.accepted = append(g.accepted, rec)
+		}
+	}, nil)
+	return g
+}
+
+func (g *sinkRig) passed() []trust.SinkRecord {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return append([]trust.SinkRecord(nil), g.accepted...)
+}
+
+// sinkRecord has signer sign a record naming a fresh node key at signed.
+func sinkRecord(t *testing.T, signer ssh.Signer, signed time.Time) trust.SinkRecord {
+	t.Helper()
+	rec, err := trust.SignSinkRecord(signer, signed, key.NewNode().Public())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rec
+}
+
+// sameRecords reports whether got and want hold the same records in order.
+func sameRecords(got, want []trust.SinkRecord) bool {
+	if len(got) != len(want) {
+		return false
+	}
+	for i := range got {
+		if !bytes.Equal(got[i].Marshal(), want[i].Marshal()) {
+			return false
+		}
+	}
+	return true
+}
+
+func TestSinkRecordKeepsNewer(t *testing.T) {
+	g := newSinkRig(t, nil)
+	auth, _ := g.client()
+	c := g.mustConnect(auth)
+	at := time.Now().Truncate(time.Second)
+	first := sinkRecord(t, g.owner, at)
+	later := sinkRecord(t, g.owner, at.Add(time.Hour))
+	sameTime := sinkRecord(t, g.owner, at.Add(time.Hour))
+
+	steps := []struct {
+		name  string
+		send  []byte
+		reply []byte // the held record, marshalled
+		saved []trust.SinkRecord
+	}{
+		{"nothing held, nothing sent", nil, nil, nil},
+		{"the first record", first.Marshal(), first.Marshal(), []trust.SinkRecord{first}},
+		{"a newer record", later.Marshal(), later.Marshal(), []trust.SinkRecord{first, later}},
+		{"an older record", first.Marshal(), later.Marshal(), []trust.SinkRecord{first, later}},
+		{"one signed at the same time", sameTime.Marshal(), later.Marshal(), []trust.SinkRecord{first, later}},
+		{"nothing sent", nil, later.Marshal(), []trust.SinkRecord{first, later}},
+	}
+	for _, step := range steps {
+		out, stderr, status := runIn(t, c, "sink-record", step.send)
+		if status != 0 {
+			t.Fatalf("%s: status %d: %s", step.name, status, stderr)
+		}
+		if out != string(step.reply) {
+			t.Errorf("%s: the reply is not the held record", step.name)
+		}
+		if !sameRecords(g.store.savedSinkRecords(), step.saved) {
+			t.Errorf("%s: saved %d records, want %d", step.name, len(g.store.savedSinkRecords()), len(step.saved))
+		}
+		if !sameRecords(g.passed(), step.saved) {
+			t.Errorf("%s: passed %d records to OnSinkRecord, want %d", step.name, len(g.passed()), len(step.saved))
+		}
+	}
+}
+
+func TestSinkRecordHeldAtStart(t *testing.T) {
+	at := time.Now().Truncate(time.Second)
+	var held trust.SinkRecord
+	g := newSinkRig(t, func(owner ssh.Signer) *trust.SinkRecord {
+		held = sinkRecord(t, owner, at)
+		return &held
+	})
+	auth, _ := g.client()
+	c := g.mustConnect(auth)
+	if out, stderr, status := run(t, c, "sink-record"); status != 0 || out != string(held.Marshal()) {
+		t.Errorf("status %d (%s); the reply is not the record held at start", status, stderr)
+	}
+	older := sinkRecord(t, g.owner, at.Add(-time.Hour))
+	if out, _, status := runIn(t, c, "sink-record", older.Marshal()); status != 0 || out != string(held.Marshal()) {
+		t.Errorf("after an older record: status %d, the reply is not the record held at start", status)
+	}
+	if n := len(g.store.savedSinkRecords()); n != 0 {
+		t.Errorf("saved %d records", n)
+	}
+}
+
+func TestSinkRecordOtherOwnerRefused(t *testing.T) {
+	g := newSinkRig(t, nil)
+	auth, _ := g.client()
+	c := g.mustConnect(auth)
+	forged := sinkRecord(t, newOwner(t), time.Now())
+	for name, send := range map[string][]byte{"another owner's record": forged.Marshal(), "garbage": []byte("not a record")} {
+		if _, _, status := runIn(t, c, "sink-record", send); status != 1 {
+			t.Errorf("%s: status %d, want 1", name, status)
+		}
+	}
+	if n := len(g.store.savedSinkRecords()); n != 0 {
+		t.Errorf("saved %d records", n)
+	}
+	if n := len(g.passed()); n != 0 {
+		t.Errorf("passed %d records to OnSinkRecord", n)
+	}
+	if out, _, _ := run(t, c, "sink-record"); out != "" {
+		t.Error("a refused record is held")
+	}
+}
+
+func TestSinkRecordNotOfferedWithoutCallback(t *testing.T) {
+	r := newRig(t)
+	auth, _ := r.client()
+	c := r.mustConnect(auth)
+	rec := sinkRecord(t, r.owner, time.Now())
+	if _, _, status := runIn(t, c, "sink-record", rec.Marshal()); status != 127 {
+		t.Errorf("status %d, want 127", status)
+	}
+	if n := len(r.store.savedSinkRecords()); n != 0 {
+		t.Errorf("saved %d records", n)
 	}
 }

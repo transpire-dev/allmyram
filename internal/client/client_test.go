@@ -100,7 +100,7 @@ func (f *fakeBackend) Create(ctx context.Context, r warden.CreateRequest) (warde
 	return warden.CreateResponse{PodIP: "10.78.0.10"}, nil
 }
 
-func (f *fakeBackend) Stop(ctx context.Context, runID string) error {
+func (f *fakeBackend) Stop(ctx context.Context, runID string) (warden.Usage, error) {
 	f.mu.Lock()
 	onStop := f.onStop
 	f.mu.Unlock()
@@ -109,7 +109,7 @@ func (f *fakeBackend) Stop(ctx context.Context, runID string) error {
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.stopErr
+	return warden.Usage{}, f.stopErr
 }
 
 func (f *fakeBackend) Status(ctx context.Context, runID string) (warden.StatusResponse, error) {
@@ -149,9 +149,13 @@ type rig struct {
 	// saves.
 	srvRevocations []trust.Revocation
 	store          *recordingStore
-	srvNow         func() time.Time   // the runner's clock; nil is time.Now
-	srvOffset      func() skew.Offset // what the runner knows of its clock; nil is unknown
-	clientKey      ssh.PublicKey      // the laptop's client key
+	// srvSinkRecord is the sink record the runner starts with; with
+	// srvNoSinkRecord set it does not take sink records at all.
+	srvSinkRecord   *trust.SinkRecord
+	srvNoSinkRecord bool
+	srvNow          func() time.Time   // the runner's clock; nil is time.Now
+	srvOffset       func() skew.Offset // what the runner knows of its clock; nil is unknown
+	clientKey       ssh.PublicKey      // the laptop's client key
 	// plainHostKey, if set, makes start serve SSH presenting this plain
 	// key instead of a runner.
 	plainHostKey ssh.Signer
@@ -288,7 +292,8 @@ func (g *rig) start(r *runner.Runner) {
 	if _, err := revs.Merge(g.srvRevocations); err != nil {
 		g.t.Fatal(err)
 	}
-	srv, err := sshsrv.NewServer(sshsrv.Config{
+	cfg := sshsrv.Config{
+		Role:        trust.RoleRunner,
 		Name:        runnerName,
 		Owner:       g.srvOwner,
 		HostKey:     g.hostKey,
@@ -298,7 +303,12 @@ func (g *rig) start(r *runner.Runner) {
 		Commands:    commands,
 		Now:         g.srvNow,
 		ClockOffset: g.srvOffset,
-	})
+	}
+	if !g.srvNoSinkRecord {
+		cfg.SinkRecord = g.srvSinkRecord
+		cfg.OnSinkRecord = func(trust.SinkRecord) {}
+	}
+	srv, err := sshsrv.NewServer(cfg)
 	if err != nil {
 		g.t.Fatal(err)
 	}
@@ -311,6 +321,7 @@ type recordingStore struct {
 	mu          sync.Mutex
 	revocations *trust.Revocations // a copy of the last set saved
 	hostCerts   []*ssh.Certificate
+	sinkRecords []trust.SinkRecord
 }
 
 func (s *recordingStore) SaveRevocations(r *trust.Revocations) error {
@@ -329,6 +340,19 @@ func (s *recordingStore) SaveHostCert(c *ssh.Certificate) error {
 	defer s.mu.Unlock()
 	s.hostCerts = append(s.hostCerts, c)
 	return nil
+}
+
+func (s *recordingStore) SaveSinkRecord(r trust.SinkRecord) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.sinkRecords = append(s.sinkRecords, r)
+	return nil
+}
+
+func (s *recordingStore) savedSinkRecords() []trust.SinkRecord {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]trust.SinkRecord(nil), s.sinkRecords...)
 }
 
 func (s *recordingStore) savedHostCerts() []*ssh.Certificate {

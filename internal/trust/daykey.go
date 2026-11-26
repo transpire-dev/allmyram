@@ -104,6 +104,9 @@ type Role string
 // RoleRunner is a member that runs jobs.
 const RoleRunner Role = "runner"
 
+// RoleSink is the member that receives the runners' metrics.
+const RoleSink Role = "sink"
+
 // SignHost certifies a member's host key under name, in role, for
 // HostLifetime.
 func (d DayKey) SignHost(pub ssh.PublicKey, name string, role Role, now time.Time) (*ssh.Certificate, error) {

@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/json"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -118,6 +119,40 @@ func TestLoadConfigRejectsBadTrust(t *testing.T) {
 			}
 			_, err := LoadConfig(writeRunnerJSON(t, dir, trustPath, ""))
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("err = %v, want one mentioning %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// A sink's trust file has no tailnet peer, and every other field is checked
+// as a runner's is.
+func TestValidateSink(t *testing.T) {
+	tf := validTrustFile(t)
+	tf.EgressCheckTailnetPeer = ""
+	if err := tf.ValidateSink(); err != nil {
+		t.Fatalf("a sink trust file without a tailnet peer: %v", err)
+	}
+	b, err := json.Marshal(tf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), "egress_check_tailnet_peer") {
+		t.Errorf("a sink trust file is written with an empty tailnet peer: %s", b)
+	}
+	for name, tc := range map[string]struct {
+		edit func(*TrustFile)
+		want string
+	}{
+		"a peer":        {func(tf *TrustFile) { tf.EgressCheckTailnetPeer = "100.80.88.77" }, "egress_check_tailnet_peer"},
+		"no owner":      {func(tf *TrustFile) { tf.OwnerPublicKey = "" }, "owner_public_key"},
+		"empty allowed": {func(tf *TrustFile) { tf.Allowed = nil }, "allowed"},
+		"bad node key":  {func(tf *TrustFile) { tf.Allowed = []string{"nodekey:abc"} }, "allowed"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			bad := tf
+			tc.edit(&bad)
+			if err := bad.ValidateSink(); err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("err = %v, want one mentioning %q", err, tc.want)
 			}
 		})
@@ -264,5 +299,81 @@ func TestNotJoinedExplained(t *testing.T) {
 	_, _, err := LoadTrustState(g.cfg)
 	if err == nil || !strings.Contains(err.Error(), "install.sh --join") {
 		t.Errorf("err = %v", err)
+	}
+}
+
+func TestLoadSinkRecordMissing(t *testing.T) {
+	g := newStateRig(t)
+	logs := &logBuffer{}
+	if rec := LoadSinkRecord(g.cfg, slog.New(slog.NewTextHandler(logs, nil))); rec != nil {
+		t.Errorf("LoadSinkRecord = %v, want nil", rec)
+	}
+	if logs.String() != "" {
+		t.Errorf("a missing record logged %q", logs.String())
+	}
+}
+
+func TestSinkRecordRoundTrip(t *testing.T) {
+	g := newStateRig(t)
+	rec, err := trust.SignSinkRecord(g.owner, time.Now(), key.NewNode().Public())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := (FileStore{Config: g.cfg}).SaveSinkRecord(rec); err != nil {
+		t.Fatal(err)
+	}
+	if g.cfg.SinkRecordFile() != filepath.Join(g.cfg.StateDir, "sink-record") {
+		t.Errorf("SinkRecordFile = %s", g.cfg.SinkRecordFile())
+	}
+	fi, err := os.Stat(g.cfg.SinkRecordFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Perm() != 0o600 {
+		t.Errorf("%s is %v, want 0600", g.cfg.SinkRecordFile(), fi.Mode().Perm())
+	}
+	logs := &logBuffer{}
+	got := LoadSinkRecord(g.cfg, slog.New(slog.NewTextHandler(logs, nil)))
+	if logs.String() != "" {
+		t.Errorf("a good record logged %q", logs.String())
+	}
+	if got == nil || string(got.Marshal()) != string(rec.Marshal()) {
+		t.Error("the sink record changed in the round trip")
+	}
+}
+
+// A record the runner can't use is set aside with a warning naming the
+// file: the runner starts without a sink rather than not at all.
+func TestLoadSinkRecordSetsAsideBadFiles(t *testing.T) {
+	g := newStateRig(t)
+	foreign, err := trust.SignSinkRecord(trusttest.Ed25519Signer(t), time.Now(), key.NewNode().Public())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string][]byte{"another owner's record": foreign.Marshal(), "garbage": []byte("garbage")} {
+		if err := os.WriteFile(g.cfg.SinkRecordFile(), content, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		logs := &logBuffer{}
+		if rec := LoadSinkRecord(g.cfg, slog.New(slog.NewTextHandler(logs, nil))); rec != nil {
+			t.Errorf("%s: LoadSinkRecord = %v, want nil", name, rec)
+		}
+		if out := logs.String(); !strings.Contains(out, "level=WARN") || !strings.Contains(out, g.cfg.SinkRecordFile()) || strings.Count(out, "\n") != 1 {
+			t.Errorf("%s: logged %q, want one warning naming the file", name, out)
+		}
+	}
+	// A record that can't be read: here a directory in its place.
+	if err := os.Remove(g.cfg.SinkRecordFile()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(g.cfg.SinkRecordFile(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	logs := &logBuffer{}
+	if rec := LoadSinkRecord(g.cfg, slog.New(slog.NewTextHandler(logs, nil))); rec != nil {
+		t.Errorf("unreadable: LoadSinkRecord = %v, want nil", rec)
+	}
+	if out := logs.String(); !strings.Contains(out, "level=WARN") || !strings.Contains(out, g.cfg.SinkRecordFile()) {
+		t.Errorf("unreadable: logged %q, want a warning naming the file", out)
 	}
 }

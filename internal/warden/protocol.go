@@ -35,8 +35,17 @@ type StopRequest struct {
 	RunID string
 }
 
-// StopResponse reports whether Stop worked.
+// Usage is what a job's cgroup has used. A figure the kernel does not
+// provide is 0.
+type Usage struct {
+	MemoryPeak    int64 // memory.peak, in bytes
+	MemoryCurrent int64 // memory.current, in bytes
+	CPUUsec       int64 // CPU time used, in microseconds
+}
+
+// StopResponse reports whether Stop worked, with the job's final usage.
 type StopResponse struct {
+	Usage
 	Error string
 }
 
@@ -54,12 +63,12 @@ const (
 
 // StatusResponse describes a run's main container.
 type StatusResponse struct {
-	State      string // StateRunning, StateExited or StateUnknown
-	ExitCode   int
-	Reason     string // CRI reason, e.g. "Completed", "Error", "OOMKilled"
-	MemoryPeak int64  // the job cgroup's memory.peak, in bytes; 0 when the kernel has none
-	LogPath    string // the main container's CRI log file
-	Error      string
+	State    string // StateRunning, StateExited or StateUnknown
+	ExitCode int
+	Reason   string // CRI reason, e.g. "Completed", "Error", "OOMKilled"
+	Usage           // the job cgroup's usage so far
+	LogPath  string // the main container's CRI log file
+	Error    string
 }
 
 // request is the envelope on the wire; exactly one field is set.
@@ -96,16 +105,18 @@ func (c Client) Create(ctx context.Context, r CreateRequest) (CreateResponse, er
 }
 
 // Stop tears a run down, first cancelling any Create of it in progress.
-// Stopping a run the warden doesn't know is not an error.
-func (c Client) Stop(ctx context.Context, runID string) error {
+// Stopping a run the warden doesn't know is not an error. It returns the
+// job's usage as of the stop, which is zero for a run with no cgroup. A
+// failed Stop still returns any usage the warden read before it failed.
+func (c Client) Stop(ctx context.Context, runID string) (Usage, error) {
 	var resp StopResponse
 	if err := c.call(ctx, request{Stop: &StopRequest{RunID: runID}}, &resp); err != nil {
-		return err
+		return Usage{}, err
 	}
 	if resp.Error != "" {
-		return errors.New(resp.Error)
+		return resp.Usage, errors.New(resp.Error)
 	}
-	return nil
+	return resp.Usage, nil
 }
 
 // Status reports a run's state.

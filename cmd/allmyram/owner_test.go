@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
@@ -12,16 +13,19 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
+	"tailscale.com/types/key"
 
 	"allmyram/internal/join"
 	"allmyram/internal/laptopdir"
+	"allmyram/internal/owner"
 	"allmyram/internal/skew"
+	"allmyram/internal/trust"
 	"allmyram/internal/trust/trusttest"
 )
 
 func TestUsageListsNewCommands(t *testing.T) {
 	_, _, errs := runCmd(t)
-	for _, cmd := range []string{"init", "invite", "join", "revoke", "rotate-client-key", "renew", "remove", "renew-day-key", "info"} {
+	for _, cmd := range []string{"init", "invite", "join", "revoke", "rotate-client-key", "renew", "remove", "renew-day-key", "info", "sync-sink"} {
 		if !regexp.MustCompile(`(?m)^  ` + regexp.QuoteMeta(cmd) + ` `).MatchString(errs) {
 			t.Errorf("usage does not list %s:\n%s", cmd, errs)
 		}
@@ -55,6 +59,7 @@ func TestOwnerCommandsHelp(t *testing.T) {
 		{[]string{"remove", "-h"}, []string{"-config"}},
 		{[]string{"renew-day-key", "-h"}, []string{"-config"}},
 		{[]string{"info", "-h"}, []string{"-config"}},
+		{[]string{"sync-sink", "-h"}, []string{"-config"}},
 	} {
 		code, out, errs := runCmd(t, tc.args...)
 		if code != 0 || out != "" {
@@ -77,6 +82,7 @@ func TestOwnerCommandsUsageErrors(t *testing.T) {
 		{"remove"},
 		{"rotate-client-key", "stray"},
 		{"info", "stray"},
+		{"sync-sink", "stray"},
 		{"invite", "--tailnet-peer", "nope"},
 	} {
 		code, _, errs := runCmd(t, args...)
@@ -113,6 +119,7 @@ func TestInitCommand(t *testing.T) {
 
 func TestInitReportsDroppedRunners(t *testing.T) {
 	configPath, agent := laptopWithDayKey(t, time.Hour)
+	addSink(t, configPath, "collector")
 	other := agent.AddEd25519Owner(t)
 	code, out, errs := runCmd(t, "init", "--config", configPath, "--agent-socket", agent.Socket, "--owner-key", ssh.FingerprintSHA256(other), "--new-owner")
 	if code != 0 {
@@ -121,6 +128,29 @@ func TestInitReportsDroppedRunners(t *testing.T) {
 	if !strings.Contains(out, "smaug") || !strings.Contains(out, "rejoin") {
 		t.Errorf("init --new-owner output %q should say smaug must rejoin", out)
 	}
+	if !strings.Contains(out, "dropped sinks") || !strings.Contains(out, "collector") || !strings.Contains(out, "invite --sink") {
+		t.Errorf("init --new-owner output %q should say the sink collector must rejoin", out)
+	}
+}
+
+// addSink names a sink called name in the laptop's client.json, at an
+// address nothing answers, and returns its client node key.
+func addSink(t *testing.T, configPath, name string) key.NodePublic {
+	t.Helper()
+	dir, err := laptopdir.Open(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	node := key.NewNode().Public()
+	err = dir.UpdateConfig(func(c *laptopdir.Config) error {
+		return c.AddSink(name, laptopdir.SinkEntry{
+			Address: unreachable, HostKey: authorizedLine(trusttest.Ed25519Signer(t).PublicKey()), ClientNodeKey: node.String(),
+		})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return node
 }
 
 // infoLine returns the line of info's output that starts with label.
@@ -155,6 +185,7 @@ func TestInfoOutput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	addSink(t, configPath, "collector")
 	before := agent.Signs()
 	code, out, errs := runCmd(t, "info", "--config", configPath)
 	if code != 0 {
@@ -163,8 +194,8 @@ func TestInfoOutput(t *testing.T) {
 	if agent.Signs() != before {
 		t.Error("info asked the agent to sign")
 	}
-	if lines := strings.Split(strings.TrimSuffix(out, "\n"), "\n"); len(lines) != 9 {
-		t.Errorf("info printed %d lines, want 9 (owner, agent, client key, day key, client cert, 2 runners, revocations, laptop clock):\n%s", len(lines), out)
+	if lines := strings.Split(strings.TrimSuffix(out, "\n"), "\n"); len(lines) != 10 {
+		t.Errorf("info printed %d lines, want 10 (owner, agent, client key, day key, client cert, 2 runners, a sink, revocations, laptop clock):\n%s", len(lines), out)
 	}
 	checks := []struct{ label, want string }{
 		{"owner key:", ssh.FingerprintSHA256(ownerPub)},
@@ -174,6 +205,7 @@ func TestInfoOutput(t *testing.T) {
 		{"client cert:", "left"},
 		{"runner balrog:", "not seen yet"},
 		{"runner smaug:", "29d"},
+		{"sink collector:", "host certificate not seen yet"},
 		{"revocations:", "0"},
 		{"laptop clock:", "not measured (no disagreement seen)"},
 	}
@@ -314,13 +346,112 @@ func TestRotateClientKeyCommand(t *testing.T) {
 
 func TestRemoveCommand(t *testing.T) {
 	configPath, _ := laptopWithDayKey(t, time.Hour)
-	mustRun(t, "remove", "--config", configPath, "smaug")
-	_, out, _ := runCmd(t, "info", "--config", configPath)
+	code, out, errs := runCmd(t, "remove", "--config", configPath, "smaug")
+	if code != 0 || out != "removed smaug\n" || errs != "" {
+		t.Errorf("remove smaug: code=%d stdout=%q stderr=%q", code, out, errs)
+	}
+	_, out, _ = runCmd(t, "info", "--config", configPath)
 	if strings.Contains(out, "runner smaug") {
 		t.Errorf("smaug is still listed after remove:\n%s", out)
 	}
 	if code, _, errs := runCmd(t, "remove", "--config", configPath, "smaug"); code != 1 || !strings.Contains(errs, "smaug") {
 		t.Errorf("removing an unknown runner: code=%d stderr=%q", code, errs)
+	}
+}
+
+// Removing a runner while the sink cannot be reached still removes it, with
+// one warning saying how to send the sink its runner list later.
+func TestRemoveRunnerWarnsOfUnreachableSink(t *testing.T) {
+	configPath, _ := laptopWithDayKey(t, time.Hour)
+	setSink(t, configPath, addSink(t, configPath, "collector"))
+	code, out, errs := runCmd(t, "remove", "--config", configPath, "smaug")
+	if code != 0 || out != "removed smaug\n" {
+		t.Errorf("remove smaug: code=%d stdout=%q stderr=%q, want 0", code, out, errs)
+	}
+	lines := strings.Split(strings.TrimSuffix(errs, "\n"), "\n")
+	if len(lines) != 1 || !strings.Contains(lines[0], "warning") || !strings.Contains(lines[0], "allmyram sync-sink") {
+		t.Errorf("stderr %q, want one warning naming sync-sink", errs)
+	}
+}
+
+// A revocation the sink cannot be reached for still succeeds, with a
+// warning saying how to send it later; so does rotating the client key.
+func TestRevocationsWarnOfUnreachableSink(t *testing.T) {
+	configPath, _ := laptopWithDayKey(t, time.Hour)
+	setSink(t, configPath, addSink(t, configPath, "collector"))
+	for _, args := range [][]string{
+		{"revoke", "--config", configPath, authorizedLine(trusttest.Ed25519Signer(t).PublicKey())},
+		{"rotate-client-key", "--config", configPath},
+	} {
+		code, _, errs := runCmd(t, args...)
+		if code != 0 || !strings.Contains(errs, `warning: the sink has not got the revocations`) || !strings.Contains(errs, "allmyram sync-sink") {
+			t.Errorf("%s: code=%d stderr=%q, want 0 with a warning naming sync-sink", args[0], code, errs)
+		}
+	}
+}
+
+// Removing a sink the runners' record does not name drops it without a
+// prompt; removing the one it names signs a record naming no sink (one
+// prompt) and says which runners it reached.
+func TestRemoveSinkCommand(t *testing.T) {
+	configPath, agent := laptopWithDayKey(t, time.Hour)
+	addSink(t, configPath, "old")
+	before := agent.Signs()
+	code, out, errs := runCmd(t, "remove", "--config", configPath, "old")
+	if code != 0 || out != "removed sink old\n" || errs != "" || agent.Signs() != before {
+		t.Errorf("remove old: code=%d stdout=%q stderr=%q signs=%d", code, out, errs, agent.Signs()-before)
+	}
+
+	setSink(t, configPath, addSink(t, configPath, "collector"))
+	before = agent.Signs()
+	code, out, errs = runCmd(t, "remove", "--config", configPath, "collector")
+	if code != 0 || agent.Signs()-before != 1 {
+		t.Fatalf("remove collector: code=%d signs=%d stderr=%q, want 0 with one prompt", code, agent.Signs()-before, errs)
+	}
+	if !strings.Contains(out, "removed sink collector; the runners now have no sink") {
+		t.Errorf("stdout %q", out)
+	}
+	for _, want := range []string{"allmyram remove: not reached: smaug", "runners not reached keep their old sink until the laptop next connects to them"} {
+		if !strings.Contains(errs, want) {
+			t.Errorf("stderr %q lacks %q", errs, want)
+		}
+	}
+	_, out, _ = runCmd(t, "info", "--config", configPath)
+	if strings.Contains(out, "sink collector") {
+		t.Errorf("collector is still listed after remove:\n%s", out)
+	}
+}
+
+// setSink makes the sink with client key node the runners' sink, as a sink
+// join does (one prompt; the push reaches no runner).
+func setSink(t *testing.T, configPath string, node key.NodePublic) {
+	t.Helper()
+	laptop, err := owner.Open(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := laptop.SetSink(context.Background(), node); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSyncSinkCommand(t *testing.T) {
+	configPath, _ := laptopWithDayKey(t, time.Hour)
+	const none = "no sink to send the runner list to: the laptop's sink record names none in client.json\n"
+	code, out, errs := runCmd(t, "sync-sink", "--config", configPath)
+	if code != 0 || out != none || errs != "" {
+		t.Errorf("sync-sink without a sink: code=%d stdout=%q stderr=%q", code, out, errs)
+	}
+	// A sink the record does not name is not the runners' sink.
+	node := addSink(t, configPath, "collector")
+	code, out, errs = runCmd(t, "sync-sink", "--config", configPath)
+	if code != 0 || out != none || errs != "" {
+		t.Errorf("sync-sink with a sink not in use: code=%d stdout=%q stderr=%q", code, out, errs)
+	}
+	setSink(t, configPath, node)
+	code, out, errs = runCmd(t, "sync-sink", "--config", configPath)
+	if code != 1 || out != "" || !strings.HasPrefix(errs, "allmyram sync-sink: ") || !strings.Contains(errs, `sink "collector"`) {
+		t.Errorf("sync-sink with the sink unreachable: code=%d stdout=%q stderr=%q, want 1 naming it", code, out, errs)
 	}
 }
 
@@ -374,7 +505,7 @@ func TestApprovePrompt(t *testing.T) {
 		{"", false, false, ""},
 	} {
 		var stderr strings.Builder
-		got, err := askApproval(strings.NewReader(tc.answer), &stderr, "smaug", tc.replacement, "ABCD-EFGH")
+		got, err := askApproval(strings.NewReader(tc.answer), &stderr, trust.RoleRunner, "smaug", tc.replacement, "ABCD-EFGH")
 		if err != nil || got != tc.want {
 			t.Errorf("answer %q: askApproval = %v, %v; want %v", tc.answer, got, err, tc.want)
 		}
@@ -449,5 +580,114 @@ func TestInfoShowsLaptopClock(t *testing.T) {
 	_, out, _ = runCmd(t, "info", "--config", configPath)
 	if line := infoLine(t, out, "laptop clock:"); !strings.Contains(line, "ntp_server is off") {
 		t.Errorf("laptop clock line %q, want it to say NTP is off", line)
+	}
+}
+
+// The laptop's output says "sink" for a sink: the approval prompt, how the
+// invite ended, and which runners the new sink record reached.
+func TestInviteOutputNamesSink(t *testing.T) {
+	var stderr strings.Builder
+	if _, err := askApproval(strings.NewReader("y\n"), &stderr, trust.RoleSink, "collector", false, "ABCD-EFGH"); err != nil {
+		t.Fatal(err)
+	}
+	if want := "Approve collector (new sink), fingerprint ABCD-EFGH? [y/N] "; stderr.String() != want {
+		t.Errorf("prompt = %q, want %q", stderr.String(), want)
+	}
+
+	collector := join.Pending{Role: trust.RoleSink, Name: "collector"}
+	var out, errb strings.Builder
+	if code := reportInvite(collector, nil, &out, &errb); code != 0 || out.String() != "sink collector joined\n" || errb.String() != "" {
+		t.Errorf("joined: code=%d stdout=%q stderr=%q", code, out.String(), errb.String())
+	}
+	out.Reset()
+	errb.Reset()
+	if code := reportInvite(collector, fmt.Errorf("lost: %w", join.ErrAckLost), &out, &errb); code != 0 ||
+		!strings.Contains(errb.String(), "If `allmyram join --sink` on collector did not finish, run `allmyram invite --sink` and `allmyram join --sink` again.") {
+		t.Errorf("ack lost: code=%d stderr=%q", code, errb.String())
+	}
+
+	out.Reset()
+	errb.Reset()
+	printSinkPush(&out, &errb, "invite", owner.PushReport{
+		Reached:    []string{"a"},
+		NotReached: map[string]error{"b": errors.New("asleep")},
+	})
+	if out.String() != "reached: a\n" {
+		t.Errorf("stdout %q", out.String())
+	}
+	for _, want := range []string{"allmyram invite: not reached: b: asleep", "runners not reached keep their old sink until the laptop next connects to them"} {
+		if !strings.Contains(errb.String(), want) {
+			t.Errorf("stderr %q lacks %q", errb.String(), want)
+		}
+	}
+	if strings.Contains(errb.String(), "revoked") {
+		t.Errorf("stderr %q speaks of revocations", errb.String())
+	}
+
+	// A failure to make the sink the runners' sink exits 1, even after a
+	// lost acknowledgement, which alone exits 0.
+	out.Reset()
+	errb.Reset()
+	sinkErr := errors.New(`sink "collector" is recorded on the laptop, but making it the runners' sink failed: no agent`)
+	if code := reportSinkSet(owner.PushReport{}, sinkErr, &out, &errb); code != 1 || out.String() != "" ||
+		errb.String() != "allmyram invite: "+sinkErr.Error()+"\n" {
+		t.Errorf("sink not set: code=%d stdout=%q stderr=%q, want 1 with the error", code, out.String(), errb.String())
+	}
+	out.Reset()
+	errb.Reset()
+	if code := reportSinkSet(owner.PushReport{Reached: []string{"a"}}, nil, &out, &errb); code != 0 || out.String() != "reached: a\n" {
+		t.Errorf("sink set: code=%d stdout=%q stderr=%q", code, out.String(), errb.String())
+	}
+
+	code, _, errs := runCmd(t, "invite", "--sink", "--tailnet-peer", "100.64.1.2")
+	if code != 2 || !strings.Contains(errs, "--tailnet-peer") {
+		t.Errorf("invite --sink --tailnet-peer: code=%d stderr=%q, want 2 naming the flag", code, errs)
+	}
+}
+
+// A newly joined sink that never takes the runner list is a warning naming
+// sync-sink, and invite still exits 0: the sink joined and is set.
+func TestReportSinkSync(t *testing.T) {
+	var out, errb strings.Builder
+	err := errors.New("could not send the sink the runner list: context canceled; once the sink's service runs, run `allmyram sync-sink`")
+	if code := reportSinkSync(err, &out, &errb); code != 0 || out.String() != "" ||
+		errb.String() != "allmyram invite: warning: "+err.Error()+"\n" {
+		t.Errorf("failed: code=%d stdout=%q stderr=%q, want 0 with the warning", code, out.String(), errb.String())
+	}
+	out.Reset()
+	errb.Reset()
+	if code := reportSinkSync(nil, &out, &errb); code != 0 || out.String() != "sent the sink the runner list\n" || errb.String() != "" {
+		t.Errorf("sent: code=%d stdout=%q stderr=%q", code, out.String(), errb.String())
+	}
+}
+
+// A newly joined runner that never takes the sink record is a warning, and
+// invite still exits 0: the runner joined.
+func TestReportRunnerSinkRecord(t *testing.T) {
+	var out, errb strings.Builder
+	err := errors.New(`runner "smaug" does not hold the sink record yet, so the sink can't collect from it: context canceled; it gets the record the next time the laptop connects to it`)
+	if code := reportRunnerSinkRecord(err, &out, &errb); code != 0 || out.String() != "" ||
+		errb.String() != "allmyram invite: warning: "+err.Error()+"\n" {
+		t.Errorf("failed: code=%d stdout=%q stderr=%q, want 0 with the warning", code, out.String(), errb.String())
+	}
+	out.Reset()
+	errb.Reset()
+	if code := reportRunnerSinkRecord(nil, &out, &errb); code != 0 || out.String() != "gave the runner the sink record\n" || errb.String() != "" {
+		t.Errorf("given: code=%d stdout=%q stderr=%q", code, out.String(), errb.String())
+	}
+}
+
+func TestPushReportWarnsOfSinkRecordFailures(t *testing.T) {
+	var stdout, stderr strings.Builder
+	printPushReport(&stdout, &stderr, "revoke", owner.PushReport{
+		Reached:          []string{"a", "b"},
+		SinkRecordFailed: map[string]error{"b": errors.New("disk full")},
+	})
+	if stdout.String() != "reached: a, b\n" {
+		t.Errorf("stdout %q", stdout.String())
+	}
+	want := "allmyram revoke: warning: b did not take the sink record, and gets it on the next connection: disk full\n"
+	if stderr.String() != want {
+		t.Errorf("stderr %q, want %q", stderr.String(), want)
 	}
 }

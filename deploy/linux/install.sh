@@ -446,7 +446,9 @@ if [[ -f $etc/trust.json && -f $state_cert ]]; then
   "workspace_root": "$lib/warden/workspaces",
   "warden_socket": "$warden_socket",
   "trust_file": "$etc/trust.json",
-  "host_key": "$host_key"
+  "host_key": "$host_key",
+  "jobs_cgroup": "$service_cgroup/jobs",
+  "warden_cgroup": "$service_cgroup/warden"
 }
 EOF
   chown root:allmyram-runner "$etc/runner.json.new"

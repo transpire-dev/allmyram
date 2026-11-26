@@ -44,11 +44,15 @@ type Session interface {
 type Store interface {
 	SaveRevocations(*trust.Revocations) error
 	SaveHostCert(*ssh.Certificate) error
+	SaveSinkRecord(trust.SinkRecord) error
 }
 
 // Config is what a Server needs.
 type Config struct {
-	// Name is the runner's name, which its host certificate must carry.
+	// Role is the member's role (a runner's or a sink's), which its host
+	// certificate must carry. Required.
+	Role trust.Role
+	// Name is the member's name, which its host certificate must carry.
 	Name string
 	// Owner is the owner key every client and host certificate chains to.
 	Owner ssh.PublicKey
@@ -58,8 +62,15 @@ type Config struct {
 	// Revocations is the set the runner holds. The server owns it from now on.
 	Revocations *trust.Revocations
 	Store       Store
+	// SinkRecord is the owner-signed sink record the runner holds; nil if
+	// none.
+	SinkRecord *trust.SinkRecord
+	// OnSinkRecord is called, holding the server's lock, with each newer
+	// sink record a client delivers, once it is saved. It must not block.
+	// The built-in sink-record is offered only when it is set.
+	OnSinkRecord func(trust.SinkRecord)
 	// Commands are the commands clients may run, besides the built-in
-	// trust-sync and renew-host-cert.
+	// trust-sync, renew-host-cert and sink-record.
 	Commands map[string]Handler
 	// Now is the clock; nil means time.Now.
 	Now func() time.Time
@@ -76,6 +87,7 @@ type Config struct {
 
 // Server serves SSH connections, routing exec requests to commands by name.
 type Server struct {
+	role     trust.Role
 	name     string
 	owner    ssh.PublicKey
 	store    Store
@@ -91,21 +103,24 @@ type Server struct {
 	// expired certificate. Tests shorten it before serving.
 	expiryCheckEvery time.Duration
 
-	// mu guards the revocation set, the live connections, the expiry check
-	// and the host certificate. A connection is registered and a revocation
-	// recorded under it, so neither can miss the other.
+	// mu guards the revocation set, the live connections, the expiry check,
+	// the host certificate and the sink record. A connection is registered
+	// and a revocation recorded under it, so neither can miss the other.
 	mu              sync.Mutex
 	revoked         *trust.Revocations
 	conns           map[*liveConn]struct{}
 	stopExpiryCheck chan struct{} // nil while no connection is open
 	hostKey         ssh.Signer
 	hostCert        *ssh.Certificate
+	sinkRecord      *trust.SinkRecord
+	onSinkRecord    func(trust.SinkRecord)
 }
 
 // Built-in command names.
 const (
 	cmdTrustSync     = "trust-sync"
 	cmdRenewHostCert = "renew-host-cert"
+	cmdSinkRecord    = "sink-record"
 )
 
 // Keys of the Permissions.Extensions the authentication step hands to ServeConn.
@@ -119,13 +134,14 @@ const (
 // expired host certificate is accepted with a warning, so that `allmyram
 // renew` can still reach the runner to replace it.
 func NewServer(cfg Config) (*Server, error) {
-	if cfg.Owner == nil || cfg.HostKey == nil || cfg.HostCert == nil || cfg.Revocations == nil || cfg.Store == nil {
-		return nil, errors.New("sshsrv: Config needs Owner, HostKey, HostCert, Revocations and Store")
+	if cfg.Role == "" || cfg.Owner == nil || cfg.HostKey == nil || cfg.HostCert == nil || cfg.Revocations == nil || cfg.Store == nil {
+		return nil, errors.New("sshsrv: Config needs Role, Owner, HostKey, HostCert, Revocations and Store")
 	}
 	if !bytes.Equal(cfg.Revocations.Owner().Marshal(), cfg.Owner.Marshal()) {
 		return nil, errors.New("sshsrv: the revocation set belongs to a different owner key than Config.Owner")
 	}
 	s := &Server{
+		role:             cfg.Role,
 		name:             cfg.Name,
 		owner:            cfg.Owner,
 		store:            cfg.Store,
@@ -137,6 +153,8 @@ func NewServer(cfg Config) (*Server, error) {
 		conns:            map[*liveConn]struct{}{},
 		hostKey:          cfg.HostKey,
 		hostCert:         cfg.HostCert,
+		sinkRecord:       cfg.SinkRecord,
+		onSinkRecord:     cfg.OnSinkRecord,
 	}
 	if s.now == nil {
 		s.now = time.Now
@@ -154,14 +172,18 @@ func NewServer(cfg Config) (*Server, error) {
 	if s.commands == nil {
 		s.commands = map[string]Handler{}
 	}
-	for name, h := range map[string]Handler{cmdTrustSync: s.cmdTrustSync, cmdRenewHostCert: s.cmdRenewHostCert} {
+	builtins := map[string]Handler{cmdTrustSync: s.cmdTrustSync, cmdRenewHostCert: s.cmdRenewHostCert}
+	if s.onSinkRecord != nil {
+		builtins[cmdSinkRecord] = s.cmdSinkRecord
+	}
+	for name, h := range builtins {
 		if _, ok := s.commands[name]; ok {
 			return nil, fmt.Errorf("sshsrv: %q is a built-in command", name)
 		}
 		s.commands[name] = h
 	}
 
-	check := trust.HostCheck{Name: cfg.Name, HostKey: cfg.HostKey.PublicKey(), Role: trust.RoleRunner}
+	check := trust.HostCheck{Name: cfg.Name, HostKey: cfg.HostKey.PublicKey(), Role: cfg.Role}
 	now := s.now()
 	if err := trust.CheckHostCert(cfg.Owner, cfg.HostCert, now, check); err != nil {
 		check.IgnoreExpiry = true

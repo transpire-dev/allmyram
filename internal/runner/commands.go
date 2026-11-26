@@ -180,8 +180,19 @@ func (r *Runner) cmdAttach(ctx context.Context, s sshsrv.Session) error {
 	if err != nil {
 		return err
 	}
-	// The log path is known once the monitor has seen the sandbox.
-	for rec.LogPath == "" && active(rec.State) {
+	// The log path is known once the monitor has seen the sandbox, or once
+	// the run's ending has asked the warden for it (see learnLogPath), which
+	// is before its teardown is done.
+	truncated, mayBeIncomplete := false, false
+	for rec.LogPath == "" {
+		more, incomplete := r.outputMayGrow(rec)
+		if r.testHookAttachFollow != nil {
+			r.testHookAttachFollow(rec)
+		}
+		if !more {
+			mayBeIncomplete = incomplete
+			break
+		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
@@ -192,7 +203,6 @@ func (r *Runner) cmdAttach(ctx context.Context, s sshsrv.Session) error {
 		}
 	}
 
-	truncated, mayBeIncomplete := false, false
 	if rec.LogPath != "" {
 		enc := json.NewEncoder(s.Stdout())
 		follow := func() bool {
@@ -202,6 +212,9 @@ func (r *Runner) cmdAttach(ctx context.Context, s sshsrv.Session) error {
 			}
 			more, incomplete := r.outputMayGrow(cur)
 			mayBeIncomplete = incomplete
+			if r.testHookAttachFollow != nil {
+				r.testHookAttachFollow(cur)
+			}
 			return more
 		}
 		err := crilog.ReadFrames(ctx, rec.LogPath, from, follow, func(f crilog.Frame) error { return enc.Encode(f) })

@@ -21,25 +21,48 @@ const HostRenewBefore = 10 * 24 * time.Hour
 // trust.MaxRevocations always fits.
 const maxSyncReply = 64 << 10
 
-// trustExchangeTimeout bounds the trust exchange (trust-sync, then
-// renew-host-cert) that follows each handshake.
+// maxSinkRecordReply caps the sink record read from a runner. A marshalled
+// record is under 200 bytes.
+const maxSinkRecordReply = 1 << 10
+
+// unknownCommand is the exit status of a command the member does not offer.
+const unknownCommand = 127
+
+// trustExchangeTimeout bounds the trust exchange (trust-sync, sink-record,
+// then renew-host-cert) that follows each handshake.
 const trustExchangeTimeout = 30 * time.Second
 
-// SyncTrust connects to the runner and swaps revocations with it, as every
-// connection does, returning what went wrong with the swap instead of only
-// warning.
+// SinkRecordError is SyncTrust swapping revocations with the runner but
+// failing to swap sink records with it.
+type SinkRecordError struct{ Err error }
+
+func (e *SinkRecordError) Error() string { return e.Err.Error() }
+func (e *SinkRecordError) Unwrap() error { return e.Err }
+
+// SyncTrust connects to the runner and swaps revocations and sink records
+// with it, as every connection does, returning what went wrong with the
+// swaps instead of only warning. A failed revocation swap is returned as it
+// is (and a failed sink record swap with it only warned about); a failed
+// sink record swap alone is a *SinkRecordError.
 func (c *Client) SyncTrust(ctx context.Context) error {
 	client, hostCert, err := c.handshake(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer client.Close()
-	syncErr, renewErr := c.exchangeTrust(ctx, client, hostCert, false)
+	syncErr, sinkErr, renewErr := c.exchangeTrust(ctx, client, hostCert, false)
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	c.warnIf(renewErr)
-	return syncErr
+	if syncErr != nil {
+		c.warnIf(sinkErr)
+		return syncErr
+	}
+	if sinkErr != nil {
+		return &SinkRecordError{sinkErr}
+	}
+	return nil
 }
 
 // RenewHostCert connects to the runner and sends it a new host certificate
@@ -54,23 +77,25 @@ func (c *Client) RenewHostCert(ctx context.Context) error {
 		return err
 	}
 	defer client.Close()
-	syncErr, renewErr := c.exchangeTrust(ctx, client, hostCert, true)
+	syncErr, sinkErr, renewErr := c.exchangeTrust(ctx, client, hostCert, true)
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	c.warnIf(syncErr)
+	c.warnIf(sinkErr)
 	return renewErr
 }
 
 // exchangeTrust does what every connection does after the handshake, in
 // order: note when the runner's host certificate ends in the expiry cache,
-// swap revocations with the runner, and send the runner a new host
-// certificate when SignHost is set and under HostRenewBefore is left (or
-// always, with forceRenew). A failure to note the expiry is warned about
-// here; the other two are returned. The swap and the renewal together get
+// swap revocations with the runner, swap sink records with it, and send the
+// runner a new host certificate when SignHost is set and under
+// HostRenewBefore is left (or always, with forceRenew). A failure to note
+// the expiry is warned about here; a failed revocation swap is syncErr, a
+// failed sink record swap sinkErr and a failed renewal renewErr. The swaps and the renewal together get
 // trustTimeout; when it runs out, the one step it cut short fails and the
 // rest is skipped, so the caller has at most one thing to warn about.
-func (c *Client) exchangeTrust(ctx context.Context, client *ssh.Client, hostCert *ssh.Certificate, forceRenew bool) (syncErr, renewErr error) {
+func (c *Client) exchangeTrust(ctx context.Context, client *ssh.Client, hostCert *ssh.Certificate, forceRenew bool) (syncErr, sinkErr, renewErr error) {
 	stop := context.AfterFunc(ctx, func() { client.Close() })
 	defer stop()
 	exCtx, cancel := context.WithTimeout(ctx, c.trustTimeout)
@@ -83,14 +108,20 @@ func (c *Client) exchangeTrust(ctx context.Context, client *ssh.Client, hostCert
 		syncErr = fmt.Errorf("could not swap revocations: %w", err)
 	}
 	if exCtx.Err() != nil {
-		return syncErr, nil
+		return syncErr, nil, nil
+	}
+	if err := c.syncSinkRecord(exCtx, client); err != nil {
+		sinkErr = fmt.Errorf("could not swap the sink record: %w", err)
+	}
+	if exCtx.Err() != nil {
+		return syncErr, sinkErr, nil
 	}
 	if forceRenew || (c.signHost != nil && ends.Sub(c.now()) < HostRenewBefore) {
 		if err := c.renewHostCert(exCtx, client, hostCert); err != nil {
 			renewErr = fmt.Errorf("could not renew the host certificate, which ends %s: %w", ends.Format(time.DateTime), err)
 		}
 	}
-	return syncErr, renewErr
+	return syncErr, sinkErr, renewErr
 }
 
 // syncRevocations sends the runner the laptop's revocations and adds the
@@ -135,10 +166,57 @@ func (c *Client) syncRevocations(ctx context.Context, client *ssh.Client) error 
 	return nil
 }
 
+// syncSinkRecord sends the runner the laptop's sink record (nothing, if it
+// holds none) and keeps the runner's reply if it is newer than the record
+// the laptop holds by then. A reply that does not verify under owner.pub
+// changes nothing. A laptop record that cannot be read is warned about and
+// not sent, and the runner's record replaces it. A member that does not
+// offer sink-record, such as a sink, is skipped.
+func (c *Client) syncSinkRecord(ctx context.Context, client *ssh.Client) error {
+	ours, err := c.dir.ReadSinkRecord(c.owner)
+	if err != nil {
+		c.warnIf(fmt.Errorf("could not read the laptop's sink record, so it was not sent: %w", err))
+		ours = nil
+	}
+	var send []byte
+	if ours != nil {
+		send = ours.Marshal()
+	}
+	reply, err := c.runCommand(ctx, client, "sink-record", send, maxSinkRecordReply)
+	var refused refusalError
+	if errors.As(err, &refused) && refused.status == unknownCommand {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if len(reply) == 0 {
+		return nil
+	}
+	theirs, err := trust.ParseSinkRecord(reply)
+	if err != nil {
+		return err
+	}
+	if err := theirs.Verify(c.owner); err != nil {
+		return err
+	}
+	if ours != nil && !theirs.NewerThan(*ours) {
+		return nil
+	}
+	// Other connections may have saved a record since ours was read: keep
+	// whichever is newest.
+	return c.dir.UpdateSinkRecord(c.owner, func(held *trust.SinkRecord) (*trust.SinkRecord, error) {
+		if held != nil && !theirs.NewerThan(*held) {
+			return nil, nil
+		}
+		return &theirs, nil
+	})
+}
+
 // renewHostCert signs a new certificate for the host key current certifies
 // and sends it to the runner.
 func (c *Client) renewHostCert(ctx context.Context, client *ssh.Client, current *ssh.Certificate) error {
-	cert, err := c.signHost(current.Key, c.name)
+	cert, err := c.signHost(current.Key, c.name, c.role)
 	if err != nil {
 		return err
 	}
@@ -166,7 +244,7 @@ func (c *Client) runCommand(ctx context.Context, client *ssh.Client, command str
 	go func() {
 		sess, err := client.NewSession()
 		if err != nil {
-			done <- fmt.Errorf("lost the connection to runner %q: %w", c.name, err)
+			done <- fmt.Errorf("lost the connection to %s: %w", c.member(), err)
 			return
 		}
 		stop := context.AfterFunc(sessCtx, func() { sess.Close() })
@@ -176,7 +254,7 @@ func (c *Client) runCommand(ctx context.Context, client *ssh.Client, command str
 		sess.Stdout = &limitedBuffer{buf: &stdout, max: max + 1}
 		sess.Stderr = &limitedBuffer{buf: &stderr, max: 64 << 10}
 		if err := sess.Run(command); err != nil {
-			done <- sessionError(c.name, err, stderr.String())
+			done <- sessionError(c.member(), err, stderr.String())
 			return
 		}
 		done <- nil
@@ -187,10 +265,10 @@ func (c *Client) runCommand(ctx context.Context, client *ssh.Client, command str
 			return nil, err
 		}
 	case <-ctx.Done():
-		return nil, fmt.Errorf("the runner did not answer %s within %s: %w", command, c.trustTimeout, ctx.Err())
+		return nil, fmt.Errorf("%s did not answer %s within %s: %w", c.member(), command, c.trustTimeout, ctx.Err())
 	}
 	if stdout.Len() > max {
-		return nil, fmt.Errorf("runner %q sent more than %d bytes", c.name, max)
+		return nil, fmt.Errorf("%s sent more than %d bytes", c.member(), max)
 	}
 	return stdout.Bytes(), nil
 }
@@ -201,5 +279,5 @@ func (c *Client) warnIf(err error) {
 		return
 	}
 	msg := strings.Join(strings.Fields(err.Error()), " ")
-	fmt.Fprintf(c.warn, "allmyram: warning: runner %q: %s\n", c.name, msg)
+	fmt.Fprintf(c.warn, "allmyram: warning: %s: %s\n", c.member(), msg)
 }

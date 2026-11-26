@@ -17,6 +17,7 @@ import (
 
 	"allmyram/internal/job"
 	"allmyram/internal/snapshot"
+	"allmyram/internal/telemetry"
 	"allmyram/internal/warden"
 )
 
@@ -66,6 +67,10 @@ type Runner struct {
 	ctlMu sync.Mutex
 	ctls  map[string]*runCtl // runs this process owns
 
+	usage     usageBook
+	onRunEnd  func(telemetry.RunEnd)
+	onLogPath func(runID, logPath string)
+
 	// ctx outlives any one request: Create, Status and monitors use it. Stop
 	// calls do not, so that shutting down cannot abandon a sandbox half
 	// stopped.
@@ -86,6 +91,13 @@ type Runner struct {
 
 	// testHookStaging, if set, runs as a start begins staging the run.
 	testHookStaging func(runID string)
+	// testHookCreated, if set, runs once a start's sandbox is created,
+	// before the run is recorded Running.
+	testHookCreated func(runID string)
+	// testHookAttachFollow, if set, runs each time attach checks whether a
+	// run's output (or its log path) may still come, with the record it
+	// checked.
+	testHookAttachFollow func(rec Record)
 }
 
 // runCtl is this process's handle on a run it owns, from Submit until the run
@@ -119,11 +131,12 @@ func (c *runCtl) cancelRequested() bool {
 
 const (
 	defaultStopTimeout = 30 * time.Second
-	// A Stop may be tried twice (see stopSandbox), so Cancel and a failed
-	// start wait for both.
-	defaultStopWait         = 2*defaultStopTimeout + 5*time.Second
+	defaultLogPathWait = 5 * time.Second
+	// A Stop may be tried twice (see stopSandbox), and may come after a
+	// Status call for the log path (see learnLogPath), so Cancel and a failed
+	// start wait for all three.
+	defaultStopWait         = defaultLogPathWait + 2*defaultStopTimeout + 5*time.Second
 	defaultTeardownReminder = 10 * time.Minute
-	defaultLogPathWait      = 5 * time.Second
 )
 
 // New returns a runner. Its egress gate starts closed: Submit refuses until
@@ -192,6 +205,17 @@ func (r *Runner) Close() {
 	r.closeMu.Unlock()
 	r.starts.Wait()
 	r.monitors.Wait()
+}
+
+// SetLog makes l the runner's logger in place of the slog.Default() New
+// took. Set it before Reconcile.
+func (r *Runner) SetLog(l *slog.Logger) { r.log = l }
+
+// Active reports whether the run's record says it is starting or running.
+// A run without a readable record is not active.
+func (r *Runner) Active(runID string) bool {
+	rec, err := r.store.Get(runID)
+	return err == nil && active(rec.State)
 }
 
 // SetEgressReady opens or closes the egress gate. Submit refuses while it is
@@ -308,30 +332,58 @@ var (
 )
 
 // recordEnd records how an active run ended (a run that has already ended
-// keeps its outcome), whether its sandbox may still exist, and, if pads is
-// not nil, what became of its pads.
-func (r *Runner) recordEnd(runID string, o outcome, teardownPending bool, pads []PadResult) error {
-	_, err := r.update(runID, func(rec *Record) bool {
-		changed := false
-		if pads != nil {
-			rec.PadResults = pads
+// keeps its outcome) and that its sandbox may still exist.
+func (r *Runner) recordEnd(runID string, o outcome) error {
+	_, err := r.update(runID, func(rec *Record) bool { return applyEnd(rec, o, true) })
+	return err
+}
+
+// recordFinalEnd records how an active run ended, that its sandbox is gone
+// and, if pads is not nil, what became of its pads. The write that first
+// records both reports the run's end, so a run is reported once however
+// many times its ending is retried: the pads are written only when the
+// record has none yet, so a retry with the same pads changes nothing.
+func (r *Runner) recordFinalEnd(runID string, o outcome, pads []PadResult) error {
+	var rec Record
+	wrote, err := r.update(runID, func(cur *Record) bool {
+		changed := applyEnd(cur, o, false)
+		if pads != nil && cur.PadResults == nil {
+			cur.PadResults = pads
 			changed = true
 		}
-		if active(rec.State) {
-			rec.State, rec.Reason, rec.ExitCode, rec.FailureDetail = o.state, o.reason, o.exitCode, o.detail
-			if o.logPath != "" {
-				rec.LogPath = o.logPath
-			}
-			rec.Finished = time.Now().UTC()
-			changed = true
-		}
-		if rec.TeardownPending != teardownPending {
-			rec.TeardownPending = teardownPending
-			changed = true
-		}
+		rec = *cur
 		return changed
 	})
-	return err
+	if err != nil || !wrote {
+		return err
+	}
+	u := r.usage.take(runID)
+	if r.onRunEnd != nil {
+		r.onRunEnd(runEnd(rec, u))
+	}
+	return nil
+}
+
+// applyEnd sets an active run's outcome and the record's TeardownPending,
+// and reports whether it changed anything. A run that has ended with its
+// teardown done stays that way: marking it pending again would let a later
+// final write report its end a second time.
+func applyEnd(rec *Record, o outcome, teardownPending bool) bool {
+	teardownPending = teardownPending && (active(rec.State) || rec.TeardownPending)
+	changed := false
+	if active(rec.State) {
+		rec.State, rec.Reason, rec.ExitCode, rec.FailureDetail = o.state, o.reason, o.exitCode, o.detail
+		if o.logPath != "" {
+			rec.LogPath = o.logPath
+		}
+		rec.Finished = time.Now().UTC()
+		changed = true
+	}
+	if rec.TeardownPending != teardownPending {
+		rec.TeardownPending = teardownPending
+		changed = true
+	}
+	return changed
 }
 
 // Submit starts a run, or returns the existing run for a repeated idempotency
@@ -527,6 +579,9 @@ func (r *Runner) start(rec Record, ctl *runCtl) error {
 		r.stopAndWait(ctl, id, "", o)
 		return err
 	}
+	if r.testHookCreated != nil {
+		r.testHookCreated(id)
+	}
 	// Registered first, so the proxy's log names the run from the pod's first connection.
 	r.registerPod(resp.PodIP, id)
 	running, err := r.update(id, func(cur *Record) bool {
@@ -536,6 +591,11 @@ func (r *Runner) start(rec Record, ctl *runCtl) error {
 		cur.State, cur.PodIP = Running, resp.PodIP
 		return true
 	})
+	if err == nil && !running && ctl.cancelRequested() {
+		// Cancel recorded the run's end after the check above.
+		r.stopAndWait(ctl, id, resp.PodIP, outcomeCancelled)
+		return nil
+	}
 	if err != nil || !running {
 		r.log.Error("record running run", "run_id", id, "err", err, "recorded", running)
 		o, err := startFailed("could not record the run (details in the runner's log)")
@@ -655,16 +715,21 @@ func (r *Runner) publishPads(e *ending) []PadResult {
 // staged workspace. If the record can't be written it stays Starting, and
 // Reconcile finishes it after a restart.
 func (r *Runner) endUnstarted(ctl *runCtl, runID string, o outcome) {
-	if err := r.recordEnd(runID, o, false, nil); err != nil {
+	if err := r.recordFinalEnd(runID, o, nil); err != nil {
 		r.log.Error("record run that did not start", "run_id", runID, "err", err)
 	}
 	r.cleanup(runID, "")
 	r.releaseCtl(ctl, runID)
 }
 
-// stopAndWait hands the run to a monitor that stops it and records o, and
-// waits up to stopWait for that to happen.
+// stopAndWait records o, hands the run to a monitor that stops it, and waits
+// up to stopWait for that to happen. The outcome is recorded here rather than
+// left to the monitor so it is on the record when the caller answers, even if
+// the wait runs out first; the monitor's own write of it then changes nothing.
 func (r *Runner) stopAndWait(ctl *runCtl, runID, podIP string, o outcome) {
+	if err := r.recordEnd(runID, o); err != nil {
+		r.log.Error("record run end", "run_id", runID, "err", err)
+	}
 	r.launch(ctl, runID, podIP, 0, &o)
 	select {
 	case <-ctl.done:
@@ -707,6 +772,7 @@ type ending struct {
 	runID, podIP string
 	o            outcome
 	stopped      bool // the warden's Stop has succeeded
+	logPathAsked bool // learnLogPath has run
 	// probe marks an egress self-check probe: it has a marker (see
 	// TrackProbe) instead of a run record.
 	probe bool
@@ -725,7 +791,7 @@ type ending struct {
 func (r *Runner) endStep(e *ending) error {
 	if e.probe || e.damaged {
 		if !e.stopped {
-			if err := r.stopSandbox(e.runID); err != nil {
+			if _, err := r.stopSandbox(e.runID); err != nil {
 				return fmt.Errorf("stop sandbox: %w", err)
 			}
 			e.stopped = true
@@ -738,61 +804,95 @@ func (r *Runner) endStep(e *ending) error {
 	}
 	var errs []error
 	if !e.stopped {
-		if e.o.logPath == "" {
-			// A run that ends before the monitor's first poll has no log
-			// path recorded yet; the warden knows it until the Stop. The
-			// outcome is recorded after this, so the wait is short.
-			ctx, cancel := context.WithTimeout(r.ctx, r.logPathWait)
-			if st, err := r.backend.Status(ctx, e.runID); err == nil {
-				e.o.logPath = st.LogPath
-			}
-			cancel()
-		}
-		if err := r.recordEnd(e.runID, e.o, true, nil); err != nil {
+		if err := r.recordEnd(e.runID, e.o); err != nil {
 			errs = append(errs, fmt.Errorf("record run end: %w", err))
 		}
-		if err := r.stopSandbox(e.runID); err != nil {
+		r.learnLogPath(e)
+		use, err := r.stopSandbox(e.runID)
+		r.usage.stopped(e.runID, use) // a failed Stop may still have read the usage
+		if err != nil {
 			return errors.Join(append(errs, fmt.Errorf("stop sandbox: %w", err))...)
 		}
 		e.stopped = true
 		e.pads = r.publishPads(e)
 		r.cleanup(e.runID, e.podIP)
 	}
-	if err := r.recordEnd(e.runID, e.o, false, e.pads); err != nil {
+	if err := r.recordFinalEnd(e.runID, e.o, e.pads); err != nil {
 		errs = append(errs, fmt.Errorf("record run end: %w", err))
 	}
 	return errors.Join(errs...)
 }
 
-// stopSandbox asks the warden to stop the run's sandbox. The warden's Stop
-// ends by moving the workspace back to staging, which a job can prevent by
-// changing its /workspace's mode or group (see restoreWorkspaceAccess): when
-// the runner had to restore them, it asks once more.
-func (r *Runner) stopSandbox(runID string) error {
-	err := r.stopOnce(runID)
+// learnLogPath records the log path of a run that had a sandbox but whose
+// monitor never learned it (the run ended before a status poll worked), so
+// attach can still show its output. It asks the warden once, before the
+// Stop removes the sandbox. Attach waits for the path while the teardown is
+// pending. The Stop, and so Cancel's answer, waits on this call, so it is
+// bounded by logPathWait; like a Stop it is not cut short by shutting down,
+// so a run the runner stops on its way out keeps its log too.
+func (r *Runner) learnLogPath(e *ending) {
+	if e.logPathAsked || e.podIP == "" {
+		return
+	}
+	e.logPathAsked = true
+	rec, err := r.store.Get(e.runID)
+	if err != nil || rec.LogPath != "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), r.logPathWait)
+	defer cancel()
+	st, err := r.backend.Status(ctx, e.runID)
+	if err != nil {
+		r.log.Warn("could not learn the log path of a run being ended", "run_id", e.runID, "err", err)
+		return
+	}
+	if st.LogPath != "" {
+		r.recordLogPath(e.runID, st.LogPath)
+	}
+}
+
+// stopSandbox asks the warden to stop the run's sandbox and returns the
+// job's final usage, which a failed Stop may still have read. The warden's
+// Stop ends by moving the workspace back to staging, which a job can prevent
+// by changing its /workspace's mode or group (see restoreWorkspaceAccess):
+// when the runner had to restore them, it asks once more.
+func (r *Runner) stopSandbox(runID string) (warden.Usage, error) {
+	use, err := r.stopOnce(runID)
 	if err == nil {
-		return nil
+		return use, nil
 	}
 	restored, rerr := r.restoreWorkspaceAccess(runID)
 	if rerr != nil {
-		return errors.Join(err, fmt.Errorf("restore the workspace's permissions: %w", rerr))
+		return use, errors.Join(err, fmt.Errorf("restore the workspace's permissions: %w", rerr))
 	}
 	if !restored {
-		return err
+		return use, err
 	}
 	r.log.Warn("the job changed its workspace's permissions; restored them and stopping again", "run_id", runID, "err", err)
-	return r.stopOnce(runID)
+	again, err := r.stopOnce(runID)
+	return maxUsage(use, again), err
 }
 
-// stopOnce makes one Stop call, bounded by stopTimeout.
-func (r *Runner) stopOnce(runID string) error {
+// maxUsage keeps the larger of each figure: a Stop that failed part way may
+// have read less than another.
+func maxUsage(a, b warden.Usage) warden.Usage {
+	return warden.Usage{
+		MemoryPeak:    max(a.MemoryPeak, b.MemoryPeak),
+		MemoryCurrent: max(a.MemoryCurrent, b.MemoryCurrent),
+		CPUUsec:       max(a.CPUUsec, b.CPUUsec),
+	}
+}
+
+// stopOnce makes one Stop call, bounded by stopTimeout, and returns the
+// job's final usage.
+func (r *Runner) stopOnce(runID string) (warden.Usage, error) {
 	ctx, cancel := r.stopCtx()
 	defer cancel()
-	err := r.backend.Stop(ctx, runID)
+	usage, err := r.backend.Stop(ctx, runID)
 	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return fmt.Errorf("the warden did not finish stopping the run within %v: %w", r.stopTimeout, err)
+		return warden.Usage{}, fmt.Errorf("the warden did not finish stopping the run within %v: %w", r.stopTimeout, err)
 	}
-	return err
+	return usage, err
 }
 
 // restoreWorkspaceAccess gives the warden back what it needs to move the
@@ -959,6 +1059,7 @@ func (r *Runner) watch(ctl *runCtl, runID string, limit time.Duration) *outcome 
 			continue
 		}
 		statusFailing = false
+		r.usage.polled(runID, st.Usage, time.Now())
 		if st.LogPath != "" && rec.LogPath == "" {
 			r.recordLogPath(runID, st.LogPath)
 		}
@@ -1010,15 +1111,22 @@ func (r *Runner) retryEnd(e *ending) {
 	}
 }
 
+// recordLogPath records the run's log path, unless it has one, and the
+// first time reports it.
 func (r *Runner) recordLogPath(runID, logPath string) {
-	if _, err := r.update(runID, func(cur *Record) bool {
+	wrote, err := r.update(runID, func(cur *Record) bool {
 		if cur.LogPath != "" {
 			return false
 		}
 		cur.LogPath = logPath
 		return true
-	}); err != nil {
+	})
+	if err != nil {
 		r.log.Error("record log path", "run_id", runID, "err", err)
+		return
+	}
+	if wrote && r.onLogPath != nil {
+		r.onLogPath(runID, logPath)
 	}
 }
 
@@ -1058,6 +1166,12 @@ func (r *Runner) Cancel(ctx context.Context, runID string) error {
 		return nil
 	}
 	ctl.requestCancel()
+	// Recorded here rather than left to the owner, so a client that asks
+	// right after Cancel answers sees Cancelled even if the wait below runs
+	// out first. The owner's own write of its outcome then changes nothing.
+	if err := r.recordEnd(runID, outcomeCancelled); err != nil {
+		r.log.Error("record run end", "run_id", runID, "err", err)
+	}
 	select {
 	case <-ctl.done:
 	case <-ctx.Done():

@@ -89,7 +89,7 @@ func stage(t *testing.T, client Client, cfg ServerConfig) string {
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
-		if err := client.Stop(ctx, runID); err != nil {
+		if _, err := client.Stop(ctx, runID); err != nil {
 			t.Errorf("cleanup Stop: %v", err)
 		}
 		_ = os.RemoveAll(staging)
@@ -180,14 +180,14 @@ func TestStopRemovesSandboxAndCgroup(t *testing.T) {
 	if st, err := client.Status(ctx, runID); err != nil || st.State != StateRunning {
 		t.Fatalf("Status before Stop = %+v, %v; want running", st, err)
 	}
-	if err := client.Stop(ctx, runID); err != nil {
+	if _, err := client.Stop(ctx, runID); err != nil {
 		t.Fatal(err)
 	}
 	assertRunGone(t, cfg, runID)
-	if err := client.Stop(ctx, runID); err != nil {
+	if _, err := client.Stop(ctx, runID); err != nil {
 		t.Errorf("second Stop: %v", err)
 	}
-	if err := client.Stop(ctx, job.NewRunID()); err != nil {
+	if _, err := client.Stop(ctx, job.NewRunID()); err != nil {
 		t.Errorf("Stop of an unknown run: %v", err)
 	}
 	if st, err := client.Status(ctx, runID); err != nil || st.State != StateUnknown {
@@ -324,7 +324,7 @@ func TestPadMountedInGVisor(t *testing.T) {
 	if st.ExitCode != 0 || !strings.Contains(string(log), "from the host") {
 		t.Errorf("exit %d (%s); log:\n%s", st.ExitCode, st.Reason, log)
 	}
-	if err := client.Stop(ctx, runID); err != nil {
+	if _, err := client.Stop(ctx, runID); err != nil {
 		t.Fatal(err)
 	}
 	out, err := os.ReadFile(filepath.Join(pads, "p", "out"))

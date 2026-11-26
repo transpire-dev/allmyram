@@ -25,8 +25,9 @@ amount of throughput makes up for it.
 The point is to put idle RAM to use, so allmyram's own share of a runner is a
 cost to keep small and to measure, never an afterthought.
 
-- The log shipper reads the runner's own log files in small batches instead
-  of holding a queue in memory, and aims to stay under about 10 MiB.
+- The shipper sends telemetry from a small RAM buffer while the tracker keeps
+  up, spills to disk only when it falls behind, and aims to stay under about
+  10 MiB.
 - The tracker's always-on half only appends to files. The half that
   interprets them runs only while someone is looking.
 - No heavy collector agent on runners. A collector is welcome if it can be
@@ -45,6 +46,20 @@ its inputs.
 - Preempted, timed-out, cancelled and runner-restarted runs are each reported
   as such. A runner that vanishes is reported as gone, with when it was last
   heard from.
+
+## Anything can be interrupted
+
+Every job can be preempted, timed out or orphaned by a runner going away, so
+nothing in allmyram promises durability or delivery. If you need production
+workloads, use another system.
+
+- A runner that crashes loses the telemetry it held in RAM. Nothing defends
+  against that.
+- No defenses against stacked failures, such as a failed fsync followed by a
+  restart followed by a power cut.
+- This leans on "Say what happened": we try hard to report every failure,
+  and when even that fails, the answer is "unknown" or "gone", never a false
+  "passed".
 
 ## Root once, at install
 

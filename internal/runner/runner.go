@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/netip"
 	"os"
@@ -33,7 +34,7 @@ var (
 // Backend starts, inspects and stops sandboxes. warden.Client is the real one.
 type Backend interface {
 	Create(ctx context.Context, r warden.CreateRequest) (warden.CreateResponse, error)
-	Stop(ctx context.Context, runID string) error
+	Stop(ctx context.Context, runID string) (warden.Usage, error)
 	Status(ctx context.Context, runID string) (warden.StatusResponse, error)
 }
 
@@ -104,6 +105,25 @@ type Config struct {
 	// must leave on their filesystem. Zero: the smaller of 10% of the
 	// filesystem and 40 GiB.
 	PadsFreeFloorBytes int64
+	// OwnerReserve (owner_reserve, bytes) is memory left for the owner and
+	// never counted as hoardable. Default 4 GiB; 0 reserves nothing.
+	OwnerReserve int64
+	// ZFSCacheShare (zfs_cache_share) is the share, from 0 to 1, of the ZFS
+	// cache above its floor counted as hoardable. Default 0.5.
+	ZFSCacheShare float64
+	// JobsCgroup (jobs_cgroup) is the cgroup directory holding every job,
+	// read for the memory and CPU the jobs use. "" leaves those readings 0.
+	JobsCgroup string
+	// WardenCgroup (warden_cgroup) is the warden service's cgroup directory,
+	// read for the warden's memory. "" leaves it 0.
+	WardenCgroup string
+	// HeartbeatInterval (heartbeat_interval, a Go duration such as "30s") is
+	// how often the runner sends a heartbeat. Default 30s.
+	HeartbeatInterval time.Duration
+	// TelemetrySpillCap (telemetry_spill_cap, bytes) caps the telemetry
+	// spilled to disk while the sink is unreachable. Default 64 MiB, least
+	// 2 MiB.
+	TelemetrySpillCap int64
 }
 
 const (
@@ -112,6 +132,13 @@ const (
 	defaultMaxPushBytes        = 2 << 30
 	defaultMaxWorkspaceBytes   = 8 << 30
 	defaultMaxWorkspaceEntries = 500000
+	defaultOwnerReserve        = 4 << 30
+	defaultZFSCacheShare       = 0.5
+	defaultHeartbeatInterval   = 30 * time.Second
+	defaultTelemetrySpillCap   = 64 << 20
+	// minTelemetrySpillCap is the least spill cap the shipper accepts: twice
+	// its 1 MiB RAM buffer.
+	minTelemetrySpillCap = 2 << 20
 )
 
 // configFile is Config's JSON form.
@@ -132,6 +159,13 @@ type configFile struct {
 	NTPServer           string `json:"ntp_server"`
 	PadsRoot            string `json:"pads_root"`
 	PadsFreeFloorBytes  int64  `json:"pads_free_floor_bytes"`
+	// OwnerReserve and ZFSCacheShare are pointers because 0 is a setting.
+	OwnerReserve      *int64   `json:"owner_reserve"`
+	ZFSCacheShare     *float64 `json:"zfs_cache_share"`
+	JobsCgroup        string   `json:"jobs_cgroup"`
+	WardenCgroup      string   `json:"warden_cgroup"`
+	HeartbeatInterval string   `json:"heartbeat_interval"`
+	TelemetrySpillCap int64    `json:"telemetry_spill_cap"`
 }
 
 // LoadConfig reads the runner's JSON config, fills in defaults and refuses
@@ -172,6 +206,9 @@ func LoadConfig(path string) (Config, error) {
 		}
 		cfg.DefaultTimeLimit = d
 	}
+	if err := f.applyTelemetry(&cfg); err != nil {
+		return Config{}, fmt.Errorf("%s: %w", path, err)
+	}
 	if cfg.ProxyListen == "" {
 		cfg.ProxyListen = defaultProxyListen
 	}
@@ -205,6 +242,45 @@ func LoadConfig(path string) (Config, error) {
 	return cfg, nil
 }
 
+// applyTelemetry checks the telemetry settings and fills them, or their
+// defaults, into cfg.
+func (f configFile) applyTelemetry(cfg *Config) error {
+	cfg.JobsCgroup, cfg.WardenCgroup = f.JobsCgroup, f.WardenCgroup
+	cfg.OwnerReserve = defaultOwnerReserve
+	if f.OwnerReserve != nil {
+		if *f.OwnerReserve < 0 {
+			return errors.New("owner_reserve must not be negative")
+		}
+		cfg.OwnerReserve = *f.OwnerReserve
+	}
+	cfg.ZFSCacheShare = defaultZFSCacheShare
+	if f.ZFSCacheShare != nil {
+		if *f.ZFSCacheShare < 0 || *f.ZFSCacheShare > 1 {
+			return errors.New("zfs_cache_share must be from 0 to 1")
+		}
+		cfg.ZFSCacheShare = *f.ZFSCacheShare
+	}
+	cfg.HeartbeatInterval = defaultHeartbeatInterval
+	if f.HeartbeatInterval != "" {
+		d, err := time.ParseDuration(f.HeartbeatInterval)
+		if err != nil || d <= 0 {
+			return fmt.Errorf("heartbeat_interval %q must be a positive duration such as \"30s\"", f.HeartbeatInterval)
+		}
+		cfg.HeartbeatInterval = d
+	}
+	if f.TelemetrySpillCap < 0 {
+		return errors.New("telemetry_spill_cap must not be negative")
+	}
+	cfg.TelemetrySpillCap = f.TelemetrySpillCap
+	if cfg.TelemetrySpillCap == 0 {
+		cfg.TelemetrySpillCap = defaultTelemetrySpillCap
+	}
+	if cfg.TelemetrySpillCap < minTelemetrySpillCap {
+		return fmt.Errorf("telemetry_spill_cap must be at least %d (2 MiB): each of the two spill files holds half of it, and must fit the 1 MiB RAM buffer", minTelemetrySpillCap)
+	}
+	return nil
+}
+
 // hasOldTrustFields reports whether a runner.json still holds the trust
 // settings that now live in trust.json.
 func hasOldTrustFields(b []byte) bool {
@@ -235,6 +311,10 @@ func (c *Config) applyLimitDefaults() {
 
 // TailcatKeyFile is where the runner's tailcat identity lives.
 func (c Config) TailcatKeyFile() string { return filepath.Join(c.StateDir, "tailcat-key.json") }
+
+// TelemetryDir holds the telemetry kept for the sink: the spill files and
+// the job output read positions.
+func (c Config) TelemetryDir() string { return filepath.Join(c.StateDir, "telemetry") }
 
 // SubmitRequest asks for one run of Job against a snapshot already pushed to
 // the runner. Submits that share a non-empty IdempotencyKey are one run.

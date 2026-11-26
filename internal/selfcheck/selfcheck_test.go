@@ -144,9 +144,9 @@ func (f *fakeBackend) Create(_ context.Context, r warden.CreateRequest) (warden.
 	return warden.CreateResponse{PodIP: "10.78.0.10"}, f.createErr
 }
 
-func (f *fakeBackend) Stop(_ context.Context, id string) error {
+func (f *fakeBackend) Stop(_ context.Context, id string) (warden.Usage, error) {
 	f.stopped = append(f.stopped, id)
-	return nil
+	return warden.Usage{}, nil
 }
 
 func (f *fakeBackend) Status(context.Context, string) (warden.StatusResponse, error) {
@@ -204,7 +204,9 @@ func TestRunReadsTheProbesOutput(t *testing.T) {
 // stopFails is a backend whose Stop fails.
 type stopFails struct{ fakeBackend }
 
-func (s *stopFails) Stop(context.Context, string) error { return errors.New("warden unreachable") }
+func (s *stopFails) Stop(context.Context, string) (warden.Usage, error) {
+	return warden.Usage{}, errors.New("warden unreachable")
+}
 
 func TestRunFailsWhenTheProbeCannotBeStopped(t *testing.T) {
 	var logs bytes.Buffer

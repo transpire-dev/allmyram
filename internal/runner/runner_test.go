@@ -118,8 +118,12 @@ type fakeBackend struct {
 	// createDetail is the client-safe reason sent with createErr.
 	createDetail string
 	stopErr      error
-	podIP        string
-	onCreate     func(warden.CreateRequest)
+	// stopUsage is the usage Stop reports, alongside stopErr if that is set,
+	// as the warden's Stop does when it fails after reading the cgroup.
+	stopUsage   warden.Usage
+	statusCalls map[string]int
+	podIP       string
+	onCreate    func(warden.CreateRequest)
 	// blockCreate, if set, holds Create until it is closed or Create's
 	// context is cancelled; createEntered is signalled when Create starts.
 	blockCreate   chan struct{}
@@ -136,6 +140,12 @@ type fakeBackend struct {
 	hangStop bool
 	// hangStatus does the same for Status.
 	hangStatus bool
+	// onStop, if set, runs as each Stop begins; a test can hold the Stop
+	// under way by blocking in it.
+	onStop func(runID string)
+	// onStatus, if set, runs as each Status call begins; a test can hold
+	// the call by blocking in it.
+	onStatus func(runID string)
 	// stopDelay makes each Stop take this long first.
 	stopDelay time.Duration
 }
@@ -177,7 +187,13 @@ func (f *fakeBackend) Create(ctx context.Context, r warden.CreateRequest) (warde
 	return warden.CreateResponse{PodIP: f.podIP}, nil
 }
 
-func (f *fakeBackend) Stop(ctx context.Context, runID string) error {
+func (f *fakeBackend) Stop(ctx context.Context, runID string) (warden.Usage, error) {
+	f.mu.Lock()
+	onStop := f.onStop
+	f.mu.Unlock()
+	if onStop != nil {
+		onStop(runID)
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.stops = append(f.stops, runID)
@@ -193,15 +209,15 @@ func (f *fakeBackend) Stop(ctx context.Context, runID string) error {
 		f.mu.Lock()
 	}
 	if ctx.Err() != nil {
-		return ctx.Err() // as the real client fails on a cancelled context
+		return warden.Usage{}, ctx.Err() // as the real client fails on a cancelled context
 	}
 	if f.stopErr != nil {
-		return f.stopErr
+		return f.stopUsage, f.stopErr
 	}
 	if f.workspaceRoot != "" {
-		return f.moveBack(runID)
+		return f.stopUsage, f.moveBack(runID)
 	}
-	return nil
+	return f.stopUsage, nil
 }
 
 // moveBack moves the run's workspace and pads back to staging, as the
@@ -255,14 +271,21 @@ func (f *fakeBackend) eventLog() []string {
 
 func (f *fakeBackend) Status(ctx context.Context, runID string) (warden.StatusResponse, error) {
 	f.mu.Lock()
-	hang := f.hangStatus
+	onStatus, hang := f.onStatus, f.hangStatus
 	f.mu.Unlock()
+	if onStatus != nil {
+		onStatus(runID)
+	}
 	if hang {
 		<-ctx.Done()
 		return warden.StatusResponse{}, ctx.Err()
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.statusCalls == nil {
+		f.statusCalls = map[string]int{}
+	}
+	f.statusCalls[runID]++
 	if st, ok := f.status[runID]; ok {
 		return st, nil
 	}
@@ -276,6 +299,12 @@ func (f *fakeBackend) setStatus(runID string, st warden.StatusResponse) {
 		f.status = map[string]warden.StatusResponse{}
 	}
 	f.status[runID] = st
+}
+
+func (f *fakeBackend) statusCount(runID string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.statusCalls[runID]
 }
 
 func (f *fakeBackend) createCount() int {
@@ -828,6 +857,7 @@ func newSSHRig(t *testing.T) *sshRig {
 		t.Fatal(err)
 	}
 	srv, err := sshsrv.NewServer(sshsrv.Config{
+		Role:        trust.RoleRunner,
 		Name:        "runner-1",
 		Owner:       owner.Pub,
 		HostKey:     hostSigner,
@@ -945,11 +975,17 @@ func (s *sshRig) run(command, stdin string) (stdout, stderr string, status int) 
 // push sends sha from dir to the runner with git send-pack over the SSH bridge,
 // addressing the repo as "allmyram:<key>".
 func (s *sshRig) push(dir, key, sha string) (string, error) {
+	// git runs the bridge from dir, so a relative os.Args[0] (as when the
+	// test binary is run as ./runner.test) would not be found.
+	self, err := os.Executable()
+	if err != nil {
+		s.t.Fatal(err)
+	}
 	cmd := exec.Command("git", "send-pack", "allmyram:"+key, sha+":refs/allmyram/snapshots/"+sha)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(),
 		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null",
-		"GIT_SSH_COMMAND="+os.Args[0], "GIT_SSH_VARIANT=simple",
+		"GIT_SSH_COMMAND="+self, "GIT_SSH_VARIANT=simple",
 		bridgeAddrEnv+"="+s.addr, bridgeKeyEnv+"="+s.keyPath, bridgeCertEnv+"="+s.certPath,
 	)
 	out, err := cmd.CombinedOutput()
@@ -1323,6 +1359,10 @@ func TestLoadConfig(t *testing.T) {
 		cfg.MaxPushBytes != 2<<30 || cfg.MaxWorkspaceBytes != 8<<30 || cfg.MaxWorkspaceEntries != 500000 {
 		t.Errorf("defaults: %+v", cfg)
 	}
+	if cfg.OwnerReserve != 4<<30 || cfg.ZFSCacheShare != 0.5 || cfg.HeartbeatInterval != 30*time.Second ||
+		cfg.TelemetrySpillCap != 64<<20 || cfg.JobsCgroup != "" || cfg.WardenCgroup != "" {
+		t.Errorf("telemetry defaults: %+v", cfg)
+	}
 	if cfg.Name != "smaug" || cfg.StagingRoot != "/st" || cfg.WorkspaceRoot != "/ws" || cfg.HostKey != "/hk" || len(cfg.Allowed) != 1 {
 		t.Errorf("config %+v", cfg)
 	}
@@ -1332,20 +1372,38 @@ func TestLoadConfig(t *testing.T) {
 		cfg.MaxPushBytes != 100 || cfg.MaxWorkspaceBytes != 200 || cfg.MaxWorkspaceEntries != 300 || cfg.NTPServer != "off" {
 		t.Errorf("overrides: %+v %v", cfg, err)
 	}
+	cfg, err = LoadConfig(write(full + `,"owner_reserve":0,"zfs_cache_share":0,"jobs_cgroup":"/sys/fs/cgroup/allmyram.slice",
+		"warden_cgroup":"/sys/fs/cgroup/system.slice/allmyram-warden.service","heartbeat_interval":"10s","telemetry_spill_cap":2097152}`))
+	if err != nil || cfg.OwnerReserve != 0 || cfg.ZFSCacheShare != 0 || cfg.JobsCgroup != "/sys/fs/cgroup/allmyram.slice" ||
+		cfg.WardenCgroup != "/sys/fs/cgroup/system.slice/allmyram-warden.service" ||
+		cfg.HeartbeatInterval != 10*time.Second || cfg.TelemetrySpillCap != 2<<20 {
+		t.Errorf("telemetry overrides: %+v %v", cfg, err)
+	}
 	for name, body := range map[string]string{
-		"unknown field":          full + `,"log_root":"/l"}`,
-		"missing workspace root": strings.Replace(full, `"workspace_root":"/ws",`, "", 1) + `}`,
-		"bad duration":           full + `,"default_time_limit":"soon"}`,
-		"negative":               full + `,"default_time_limit":"-1h"}`,
-		"missing trust file":     strings.Replace(full, `"trust_file":"`+trustPath+`",`, "", 1) + `}`,
-		"trust file not found":   strings.Replace(full, trustPath, trustPath+".gone", 1) + `}`,
-		"bad proxy addr":         full + `,"proxy_listen":"nowhere"}`,
-		"negative limit":         full + `,"max_workspace_entries":-1}`,
-		"missing name":           strings.Replace(full, `"name":"smaug",`, "", 1) + `}`,
+		"unknown field":           full + `,"log_root":"/l"}`,
+		"missing workspace root":  strings.Replace(full, `"workspace_root":"/ws",`, "", 1) + `}`,
+		"bad duration":            full + `,"default_time_limit":"soon"}`,
+		"negative":                full + `,"default_time_limit":"-1h"}`,
+		"missing trust file":      strings.Replace(full, `"trust_file":"`+trustPath+`",`, "", 1) + `}`,
+		"trust file not found":    strings.Replace(full, trustPath, trustPath+".gone", 1) + `}`,
+		"bad proxy addr":          full + `,"proxy_listen":"nowhere"}`,
+		"negative limit":          full + `,"max_workspace_entries":-1}`,
+		"missing name":            strings.Replace(full, `"name":"smaug",`, "", 1) + `}`,
+		"negative owner reserve":  full + `,"owner_reserve":-1}`,
+		"zfs share above 1":       full + `,"zfs_cache_share":1.5}`,
+		"negative zfs share":      full + `,"zfs_cache_share":-0.1}`,
+		"bad heartbeat interval":  full + `,"heartbeat_interval":"often"}`,
+		"zero heartbeat interval": full + `,"heartbeat_interval":"0s"}`,
+		"negative spill cap":      full + `,"telemetry_spill_cap":-1}`,
+		"spill cap under 2 MiB":   full + `,"telemetry_spill_cap":2097151}`,
 	} {
 		if _, err := LoadConfig(write(body)); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+	_, err = LoadConfig(write(full + `,"telemetry_spill_cap":1000}`))
+	if err == nil || !strings.Contains(err.Error(), "telemetry_spill_cap must be at least 2097152") {
+		t.Errorf("a 1000-byte spill cap: %v, want an error giving the least it may be", err)
 	}
 }
 
