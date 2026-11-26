@@ -45,6 +45,11 @@ var (
 	maxBytes int64 = 288 << 20
 )
 
+// ErrWebPage is what a Fetch returns when the server answered with a web
+// page (Content-Type text/html). Forgejo does that, with a 200 and its login
+// page, for an attachment of a release that is not published.
+var ErrWebPage = errors.New("the server returned a web page")
+
 // rawFile is the unpacked image's name.
 var rawFile = strings.TrimSuffix(File, ".zst")
 
@@ -148,6 +153,10 @@ func download(ctx context.Context, cacheDir string, fetch vmpayload.Fetch) error
 	if cerr := tmp.Close(); err == nil {
 		err = cerr
 	}
+	if errors.Is(err, ErrWebPage) {
+		return fmt.Errorf("vmimage: download the VM image from %s: %w; is the release published? Until it is, put the image at %s with `just vm-image-cache`",
+			url, err, filepath.Join(cacheDir, File))
+	}
 	if err != nil {
 		return fmt.Errorf("vmimage: download the VM image from %s: %w", url, err)
 	}
@@ -160,17 +169,29 @@ func download(ctx context.Context, cacheDir string, fetch vmpayload.Fetch) error
 	return nil
 }
 
+// zstdMagic starts every zstd frame, and so the image.
+var zstdMagic = []byte{0x28, 0xb5, 0x2f, 0xfd}
+
 // copyBounded copies url's contents, at most maxBytes of them, into w and
-// returns their sha512.
+// returns their sha512. Contents that don't start with zstdMagic are refused
+// with ErrWebPage.
 func copyBounded(ctx context.Context, fetch vmpayload.Fetch, w io.Writer) (string, error) {
 	body, err := fetch(ctx, url)
 	if err != nil {
 		return "", err
 	}
 	defer body.Close()
+	head := make([]byte, len(zstdMagic))
+	m, err := io.ReadFull(body, head)
+	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, io.EOF) {
+		return "", err
+	}
+	if !bytes.Equal(head[:m], zstdMagic) {
+		return "", fmt.Errorf("%w (it does not start with zstd's magic number)", ErrWebPage)
+	}
 	h := sha512.New()
 	// One byte past the limit tells a body of exactly the limit from a longer one.
-	n, err := io.Copy(io.MultiWriter(w, h), io.LimitReader(body, maxBytes+1))
+	n, err := io.Copy(io.MultiWriter(w, h), io.LimitReader(io.MultiReader(bytes.NewReader(head), body), maxBytes+1))
 	if err != nil {
 		return "", err
 	}

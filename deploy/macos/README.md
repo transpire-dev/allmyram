@@ -14,7 +14,10 @@ gVisor inside a Lima VM (Garden Linux arm64, `vz`) that it creates, starts,
 stops after `vm_idle_stop` (5 minutes) with no runs, and recreates when
 needed. The VM boots a disk image (`deploy/vmimage`) that the binary pins by
 URL and sha512. The runner downloads it the first time, checks it, and keeps
-it in `cache/` under its state directory, looking there first. The runner's
+it in `cache/` under its state directory, looking there first. Until the
+image's release on the forge is published, the download gets the forge's
+sign-in page, and the runner says so; seed the cache from a checkout with
+`just vm-image-cache` (after `just vm-image`) instead. The runner's
 own `allmyram` and `allmyram-warden` binaries and the warden's config reach
 the VM through the share at each boot. The VM
 sees one directory of the Mac's, the share. The Linux side of this is in

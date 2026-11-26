@@ -24,6 +24,7 @@ import (
 
 	"allmyram/internal/runner"
 	"allmyram/internal/skew"
+	"allmyram/internal/vmimage"
 )
 
 func TestLoadHostKey(t *testing.T) {
@@ -224,6 +225,23 @@ func TestHTTPFetch(t *testing.T) {
 	srv.Close()
 	if _, err := httpFetch(context.Background(), srv.URL+"/allmyram-vm.raw.zst"); err == nil || strings.Contains(err.Error(), srv.URL) {
 		t.Errorf("err %v, want a refused connection without the URL", err)
+	}
+}
+
+// A 200 with a web page, as Forgejo serves for an unpublished release's
+// attachment, is vmimage.ErrWebPage.
+func TestHTTPFetchRefusesWebPage(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		io.WriteString(w, "<!DOCTYPE html><html><title>Sign in</title></html>")
+	}))
+	defer srv.Close()
+	body, err := httpFetch(context.Background(), srv.URL+"/allmyram-vm.raw.zst")
+	if err == nil {
+		body.Close()
+	}
+	if !errors.Is(err, vmimage.ErrWebPage) || !strings.Contains(err.Error(), "text/html") {
+		t.Errorf("err %v, want vmimage.ErrWebPage naming the Content-Type", err)
 	}
 }
 

@@ -286,7 +286,8 @@ func parseRegistries(text []byte) ([]string, error) {
 const downloadTimeout = 30 * time.Minute
 
 // httpFetch GETs rawURL and returns the body of a 200; any other status is
-// an error. Its errors leave out rawURL, which the caller names.
+// an error, and a 200 with a web page (Content-Type text/html) is
+// vmimage.ErrWebPage. Its errors leave out rawURL, which the caller names.
 func httpFetch(ctx context.Context, rawURL string) (io.ReadCloser, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
@@ -304,6 +305,10 @@ func httpFetch(ctx context.Context, rawURL string) (io.ReadCloser, error) {
 	if resp.StatusCode != http.StatusOK {
 		resp.Body.Close()
 		return nil, fmt.Errorf("status %s", resp.Status)
+	}
+	if ct := resp.Header.Get("Content-Type"); strings.HasPrefix(strings.ToLower(ct), "text/html") {
+		resp.Body.Close()
+		return nil, fmt.Errorf("%w (Content-Type %s)", vmimage.ErrWebPage, ct)
 	}
 	return resp.Body, nil
 }

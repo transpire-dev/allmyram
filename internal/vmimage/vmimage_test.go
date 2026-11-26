@@ -6,6 +6,7 @@ import (
 	"crypto/sha512"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -324,4 +325,47 @@ func TestUnpackFailsOnTruncatedImage(t *testing.T) {
 	if got := strings.Join(cacheNames(t, dir), " "); got != File {
 		t.Errorf("dir holds %s after a failed unpack, want %s only", got, File)
 	}
+}
+
+// assertWebPageError checks that err tells the owner the server sent a web
+// page, asks whether the release is published and says how to seed the
+// cache, and that the cache is left empty.
+func assertWebPageError(t *testing.T, err error, cache string) {
+	t.Helper()
+	if err == nil {
+		t.Fatal("Ensure succeeded on a web page")
+	}
+	for _, want := range []string{"web page", "published", filepath.Join(cache, File), "just vm-image-cache"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("err %q does not mention %q", err, want)
+		}
+	}
+	if strings.Contains(err.Error(), "sha512") {
+		t.Errorf("err %q reports a sha512 mismatch for a web page", err)
+	}
+	if names := cacheNames(t, cache); len(names) != 0 {
+		t.Errorf("cache holds %v after a web page, want nothing", names)
+	}
+}
+
+// Forgejo answers an unpublished release's download link with its login
+// page and a 200.
+func TestEnsureReportsWebPage(t *testing.T) {
+	useTestImage(t, zstdBytes(t, testRaw))
+	cache := t.TempDir()
+	f := &fetcher{body: []byte("<!DOCTYPE html>\n<html><head><title>Sign in - Forgejo</title></head></html>\n")}
+	_, err := Ensure(context.Background(), cache, f.fetch)
+	assertWebPageError(t, err, cache)
+}
+
+// A fetch that saw the server's Content-Type say text/html returns
+// ErrWebPage, and Ensure explains it the same way.
+func TestEnsureReportsWebPageFromFetch(t *testing.T) {
+	useTestImage(t, zstdBytes(t, testRaw))
+	cache := t.TempDir()
+	html := func(context.Context, string) (io.ReadCloser, error) {
+		return nil, fmt.Errorf("%w (Content-Type text/html; charset=utf-8)", ErrWebPage)
+	}
+	_, err := Ensure(context.Background(), cache, html)
+	assertWebPageError(t, err, cache)
 }
