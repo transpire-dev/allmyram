@@ -54,6 +54,11 @@ type padStore struct {
 	freeBytes func() (uint64, error)                           // bytes free on the pads filesystem
 	clone     func(ctx context.Context, src, dst string) error // cloneTree; tests may block it
 
+	// beforePublishLock, if set, is called by publish just before it takes
+	// mu to move the new version in and switch the pointer. Tests use it to
+	// observe the store at that point; it is nil in production.
+	beforePublishLock func()
+
 	// mu guards inUse and every pointer change: reading pointers to pick a
 	// source together with holding it, switching a pointer, and removing
 	// a version's pointers. It is never held across cloning, walking,
@@ -380,6 +385,10 @@ func (p *padStore) retireIfUnpointedLocked(version string) string {
 			return ""
 		}
 	}
+	// Another caller may have retired it already; that is not a failure.
+	if !isVersionDir(dir, id) {
+		return ""
+	}
 	retired, err := retireLocked(version)
 	if err != nil {
 		p.log.Error("delete pad version", "version", version, "err", err)
@@ -513,6 +522,9 @@ func (p *padStore) publish(ref padRef, clone string, softMax int64) (version str
 	}
 
 	name := pointerName(ref)
+	if p.beforePublishLock != nil {
+		p.beforePublishLock()
+	}
 	p.mu.Lock()
 	// The rename happens under mu with the pointer switch, so another
 	// publish's enforceFloor can't see (and delete) the new version
@@ -541,6 +553,8 @@ func (p *padStore) publish(ref padRef, clone string, softMax int64) (version str
 		// Nothing names the new version; take it back out.
 		if r, rerr := retireLocked(version); rerr == nil {
 			retired = r
+		} else {
+			p.log.Error("delete pad version", "pad", dir, "version", version, "err", rerr)
 		}
 	} else if replaced != "" && p.inUse[replaced] == 0 {
 		retired = p.retireIfUnpointedLocked(replaced)
@@ -554,7 +568,11 @@ func (p *padStore) publish(ref padRef, clone string, softMax int64) (version str
 }
 
 // sanitizeClone readies a clone for publishing and returns its apparent
-// size, counting each inode once. Symlinks are never followed.
+// size, counting each inode once. The walk never follows symlinks, but the
+// chmods here (and removeSpecial's) resolve paths afresh, so a symlink
+// swapped in after the walk's lstat would be followed. That is safe only
+// because publish runs after the run's sandbox is stopped, when no job
+// process can change the tree.
 func sanitizeClone(root string) (int64, error) {
 	seen := map[[2]uint64]bool{}
 	var total int64
@@ -693,8 +711,12 @@ func (p *padStore) listVersions() ([]padVersion, error) {
 			path := filepath.Join(dir, "versions", e.Name())
 			_, err = os.Lstat(path + ".over")
 			v := padVersion{path: path, mtime: info.ModTime(), over: err == nil}
-			if body, err := os.ReadFile(path + ".bytes"); err == nil {
-				v.bytes, _ = strconv.ParseUint(strings.TrimSpace(string(body)), 10, 64)
+			body, err := os.ReadFile(path + ".bytes")
+			if err == nil {
+				v.bytes, err = strconv.ParseUint(strings.TrimSpace(string(body)), 10, 64)
+			}
+			if err != nil {
+				p.log.Warn("pad version size unknown, counting it as 0", "pad", dir, "version", e.Name(), "err", err)
 			}
 			versions = append(versions, v)
 		}
@@ -752,9 +774,14 @@ func (p *padStore) enforceFloor(keep string) {
 		if v.path == keep || p.inUse[v.path] > 0 {
 			continue
 		}
+		// Another enforceFloor or a clone's release may have retired it
+		// since listVersions; that is not a failure.
+		if !isVersionDir(filepath.Dir(filepath.Dir(v.path)), filepath.Base(v.path)) {
+			continue
+		}
 		r, err := retireLocked(v.path)
 		if err != nil {
-			// Gone already, or stuck: either way, try the next.
+			// Stuck: log it and try the next.
 			p.log.Error("delete pad version", "version", v.path, "err", err)
 			continue
 		}

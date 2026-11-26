@@ -398,42 +398,74 @@ func TestPublishSanitizes(t *testing.T) {
 }
 
 // TestPublishHidesVersionsUntilPointed checks that clean-up can never see a
-// version a publish is still making: while the store's lock is held (as
-// another job's enforceFloor would hold it to retire versions), a publish
-// must not have put its version where listVersions finds it.
+// version a publish is still making. At the point just before publish takes
+// the store's lock, where another job's enforceFloor could run, the new
+// version must not yet be where listVersions finds it.
 func TestPublishHidesVersionsUntilPointed(t *testing.T) {
 	p, _ := newTestPadStore(t)
 	publishFiles(t, p, repoPad("main"), map[string]string{"who": "one"})
 	clone := stageClone(t, p, map[string]string{"who": "two"})
 
-	p.mu.Lock()
-	done := make(chan error)
-	var version string
-	go func() {
-		var err error
-		version, _, err = p.publish(repoPad("main"), clone, 1)
-		done <- err
-	}()
-	// The publish's sanitizing walk and flush run without the lock; give
-	// them time to reach it.
-	deadline := time.Now().Add(300 * time.Millisecond)
-	for time.Now().Before(deadline) {
-		if n := countVersions(t, p); n != 1 {
-			p.mu.Unlock()
-			<-done
-			t.Fatalf("clean-up could see %d versions before the new one's pointer existed", n)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	p.mu.Unlock()
-	if err := <-done; err != nil {
+	seen := -1
+	p.beforePublishLock = func() { seen = countVersions(t, p) }
+	version, _, err := p.publish(repoPad("main"), clone, 1)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if seen != 1 {
+		t.Fatalf("clean-up could see %d versions before the new one's pointer existed, want 1", seen)
 	}
 	if !exists(t, version) {
 		t.Fatal("the published version is missing")
 	}
 	if got := cloneWho(t, p, repoPad("main"), false); got != "two" {
 		t.Errorf("cloned %q, want two", got)
+	}
+}
+
+// TestPublishPointerWriteFailure checks that a publish that can't write its
+// pointer returns the error, leaves the previous version and pointer as
+// they were, and leaves no version of its own behind.
+func TestPublishPointerWriteFailure(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	p, _ := newTestPadStore(t)
+	ref := repoPad("main")
+	old := publishFiles(t, p, ref, map[string]string{"who": "one"})
+	ptr := pointerPath(t, p, ref)
+	before, err := os.ReadFile(ptr)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ptrDir := filepath.Dir(ptr)
+	if err := os.Chmod(ptrDir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(ptrDir, 0o700) })
+	_, _, err = p.publish(ref, stageClone(t, p, map[string]string{"who": "two"}), 0)
+	if err == nil {
+		t.Fatal("publish succeeded though its pointer couldn't be written")
+	}
+	if err := os.Chmod(ptrDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := p.sweepUnfinished(); err != nil {
+		t.Fatal(err)
+	}
+	if n := countVersions(t, p); n != 1 {
+		t.Errorf("%d versions after the failed publish and a sweep, want 1", n)
+	}
+	if !exists(t, old) {
+		t.Error("the previous version is gone")
+	}
+	if after, err := os.ReadFile(ptr); err != nil || string(after) != string(before) {
+		t.Errorf("pointer holds %q, %v; want %q", after, err, before)
+	}
+	if got := cloneWho(t, p, ref, false); got != "one" {
+		t.Errorf("cloned %q, want one", got)
 	}
 }
 
@@ -657,5 +689,28 @@ func TestCanReflinkLeavesNothing(t *testing.T) {
 	}
 	if len(entries) != 0 {
 		t.Errorf("canReflink left %v", entries)
+	}
+}
+
+func TestListVersionsWarnsOfUnreadableSize(t *testing.T) {
+	p, logs := newTestPadStore(t)
+	good := publishFiles(t, p, repoPad("main"), map[string]string{"a": "x"})
+	bad := publishFiles(t, p, repoPad("feat"), map[string]string{"a": "x"})
+	if err := os.WriteFile(bad+".bytes", []byte("not a number\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	logs.Reset()
+	versions, err := p.listVersions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range versions {
+		if want := map[string]uint64{good: 1, bad: 0}[v.path]; v.bytes != want {
+			t.Errorf("%s bytes = %d, want %d", filepath.Base(v.path), v.bytes, want)
+		}
+	}
+	out := logs.String()
+	if strings.Count(out, "level=WARN") != 1 || !strings.Contains(out, filepath.Base(bad)) {
+		t.Errorf("want one warning naming %s, got logs:\n%s", filepath.Base(bad), out)
 	}
 }
