@@ -181,6 +181,19 @@ func TestNewRefusesLongHome(t *testing.T) {
 	}
 }
 
+// Lima's longest socket under Home, ssh.sock with OpenSSH's 17-byte suffix,
+// must fit macOS's 104-byte sun_path with its NUL: Home may be 68 bytes.
+func TestCheckHome(t *testing.T) {
+	for n, ok := range map[int]bool{60: true, 68: true, 69: false, 90: false} {
+		home := "/tmp/" + strings.Repeat("a", n-len("/tmp/"))
+		if err := CheckHome(home); (err == nil) != ok {
+			t.Errorf("CheckHome of a %d-byte home: %v, want ok %v", n, err, ok)
+		} else if err != nil && !strings.Contains(err.Error(), "too long") {
+			t.Errorf("CheckHome of a %d-byte home: %v, want a path-too-long error", n, err)
+		}
+	}
+}
+
 func TestLimactlEnv(t *testing.T) {
 	t.Setenv("LIMA_HOME", "/somewhere/else")
 	t.Setenv("LIMA_INSTANCE", "default")

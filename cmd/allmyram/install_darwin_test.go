@@ -441,6 +441,33 @@ func TestInstallRefusesBadInputs(t *testing.T) {
 	}
 }
 
+// The install refuses a state directory the runner's VM could not use: Lima's
+// sockets under <state>/lima must fit a unix socket path, so the state
+// directory may be 63 bytes and not 64.
+func TestInstallStateDirLength(t *testing.T) {
+	for n, ok := range map[int]bool{63: true, 64: false} {
+		e := newInstallEnv(t)
+		// Pad HOME so that its state directory is n bytes long.
+		pad := n - len(e.state) - 1
+		if pad < 1 {
+			t.Fatalf("scratch HOME %s is too long to pad to a %d-byte state directory", e.home, n)
+		}
+		home := filepath.Join(e.home, strings.Repeat("h", pad))
+		if err := os.Mkdir(home, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("HOME", home)
+		state := filepath.Join(home, "Library", "Application Support", "allmyram")
+		if len(state) != n {
+			t.Fatalf("state directory %s is %d bytes, want %d", state, len(state), n)
+		}
+		code, _, errs := e.install(t, "--limactl", e.limactl)
+		if refused := code == 1 && strings.Contains(errs, "too long"); refused == ok {
+			t.Errorf("%d-byte state directory: exit %d, stderr %q; want refused %v", n, code, errs, !ok)
+		}
+	}
+}
+
 // --no-launchd is for tests, and the flags the join replaced are gone; -h
 // offers neither.
 func TestInstallHelpHidesTestAndRemovedFlags(t *testing.T) {

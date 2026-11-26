@@ -27,6 +27,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"allmyram/internal/join"
+	"allmyram/internal/limavm"
 	"allmyram/internal/runner"
 	"allmyram/internal/trust"
 )
@@ -43,9 +44,6 @@ const (
 	// verdictLimit bounds the wait for the runner's start-up verdict; the
 	// first build of the VM takes a minute or more.
 	verdictLimit = 5 * time.Minute
-	// maxStateDirLen keeps the VM's sockets under the state directory, such
-	// as <state>/lima/warden.sock, within a unix socket path's 104 bytes.
-	maxStateDirLen = 80
 )
 
 const installWhen = `on an Apple-silicon Mac, as its owner (never root or sudo), to install or upgrade it as an allmyram runner. It copies this binary into ~/Library/Application Support/allmyram, which also keeps --limactl, --name, --host-key and --registries so a rerun can omit them, writes the runner's config and the LaunchAgent name.allmyram.runner, restarts the agent and waits up to 5 minutes for the runner's start-up egress self-check.
@@ -272,8 +270,10 @@ func planInstall(l installLayout, in installInputs) (installPlan, error) {
 	if runtime.GOARCH != "arm64" {
 		return p, errors.New("this installs on an Apple-silicon Mac; for Linux use deploy/linux/install.sh")
 	}
-	if len(l.state) > maxStateDirLen {
-		return p, fmt.Errorf("%s is too long: the VM's sockets under it would exceed a unix socket path (104 bytes)", l.state)
+	// The VM's sockets are under the runner's Lima home in the state
+	// directory, and must fit a unix socket path.
+	if err := limavm.CheckHome(runner.Config{StateDir: l.state}.LimaHome()); err != nil {
+		return p, fmt.Errorf("the state directory %s is too long: %w", l.state, err)
 	}
 
 	var err error

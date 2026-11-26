@@ -164,12 +164,21 @@ func New(cfg Config) (*VM, error) {
 	if cfg.DataDisk == "" {
 		cfg.DataDisk = DefaultDataDisk
 	}
-	// Lima puts unix sockets under Home, and a path longer than sun_path
-	// can't be bound. Say so now rather than as a failed start.
-	if n := len(filepath.Clean(cfg.Home)) + len(longestSocket) + sshMuxSuffix; n >= maxUnixPath {
-		return nil, fmt.Errorf("limavm: home %q is too long: Lima's sockets under it would be %d bytes, and macOS allows %d", cfg.Home, n, maxUnixPath-1)
+	if err := CheckHome(cfg.Home); err != nil {
+		return nil, err
 	}
 	return &VM{cfg: cfg}, nil
+}
+
+// CheckHome refuses a Lima home too long for the unix sockets Lima puts
+// under it: a path longer than sun_path can't be bound. New checks it, and
+// so does the install, which refuses a long path before the runner ever
+// starts.
+func CheckHome(home string) error {
+	if n := len(filepath.Clean(home)) + len(longestSocket) + sshMuxSuffix; n >= maxUnixPath {
+		return fmt.Errorf("limavm: home %q is too long: Lima's sockets under it would be %d bytes, and macOS allows %d", home, n, maxUnixPath-1)
+	}
+	return nil
 }
 
 // WardenSocket is the Mac path of the warden's unix socket, forwarded from
