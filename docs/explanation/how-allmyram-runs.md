@@ -102,8 +102,8 @@ Cloning is cheap only on a copy-on-write filesystem: ZFS, btrfs or XFS with
 reflinks. Elsewhere the runner copies each pad in full and warns. Pads may use
 the disk down to the smaller of 10% of the filesystem and 40 GiB free (the
 runner config `pads_free_floor_bytes` overrides this). When free space falls
-below that, the runner deletes versions, those over their soft maximum first, then the
-least recently used.
+below that, the runner deletes versions, those over their soft maximum
+first, then the least recently used.
 
 ## How a run ends
 
