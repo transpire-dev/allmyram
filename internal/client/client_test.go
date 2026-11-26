@@ -2020,6 +2020,26 @@ func TestRunSendsPadsAndBranch(t *testing.T) {
 	}
 }
 
+func TestRunRefusesOverlongBranchBeforeSending(t *testing.T) {
+	g := newRig(t)
+	dir := workRepo(t, map[string]string{"a.txt": "a\n"})
+	// Two components, each under the filesystem's 255-byte name limit.
+	branch := strings.Repeat("a", 130) + "/" + strings.Repeat("b", 130)
+	testGit(t, dir, "checkout", "-q", "-b", branch)
+
+	var stdout, stderr bytes.Buffer
+	code := g.client(runnerName).Run(context.Background(), RunRequest{Dir: dir, Job: testJob(), Self: os.Args[0]}, &stdout, &stderr)
+	if code != ExitFailed {
+		t.Errorf("exit code %d, want %d; stderr %q", code, ExitFailed, stderr.String())
+	}
+	if want := "allmyram run: the current branch name is unusable (261 bytes)"; !strings.HasPrefix(stderr.String(), want) {
+		t.Errorf("stderr %q, want it to start %q", stderr.String(), want)
+	}
+	if ids := g.backend.runIDs(); len(ids) != 0 {
+		t.Errorf("runner created %d runs, want none", len(ids))
+	}
+}
+
 func TestPadWarnings(t *testing.T) {
 	const run = "r-0123456789abcdef"
 	exited := runner.Exited
@@ -2043,6 +2063,19 @@ func TestPadWarnings(t *testing.T) {
 				{Name: "b", Scope: job.PadGlobal, Published: true, Copied: true},
 			},
 			want: []string{`allmyram: warning: pad "a" was a plain copy: this runner's filesystem can't clone, so pads are slower and use full disk`},
+		},
+		"several warnings": {
+			pads: []runner.PadResult{
+				{Name: "cargo", Scope: job.PadRepo, Published: true, Bytes: 3 << 30, OverSoftMax: true, SoftMaxBytes: 2 << 30},
+				{Name: "a", Scope: job.PadRepo, Published: true, Copied: true},
+				{Name: "b", Scope: job.PadGlobal, Published: true, Copied: true},
+				{Name: "bad", Scope: job.PadRepo, Error: "no space left"},
+			},
+			want: []string{
+				`allmyram: warning: pad "cargo" is 3.0 GiB, over its soft maximum of 2.0 GiB; it is first in line for clean-up`,
+				`allmyram: warning: pad "a" was a plain copy: this runner's filesystem can't clone, so pads are slower and use full disk`,
+				`allmyram: warning: pad "bad" was not published: no space left`,
+			},
 		},
 		"not published": {
 			pads: []runner.PadResult{{Name: "a", Scope: job.PadRepo, Error: "no space left"}},
