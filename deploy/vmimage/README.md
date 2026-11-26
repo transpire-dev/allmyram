@@ -3,7 +3,7 @@
 The Mac runner runs jobs in gVisor inside its own Lima VM (vz, arm64). This
 directory builds that VM's disk image: Garden Linux's `lima` platform plus the
 `allmyram` feature here, made with Garden Linux's own builder at a pinned
-release (experiment 24 in `docs/experiments.md`).
+release (experiment 24, `docs/experiments/24-garden-linux-lima.md`).
 
 The image is the OS layer only: Garden Linux, containerd, runc, the CNI
 plugins, nftables, rsync, gVisor's `runsc` and shim, `deploy/linux`'s units,

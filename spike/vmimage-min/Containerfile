@@ -1,5 +1,5 @@
 # The Mac runner's Lima VM as the smallest Fedora bootc image that holds
-# experiment 23's must-have list (docs/experiments.md, ## 23). Built up from
+# experiment 23's must-have list (docs/experiments/23-smallest-vm-image.md). Built up from
 # Fedora's `minimal` manifest with bootc-base-imagectl, instead of trimming
 # the standard image as #22 did. /var stays on the root disk: an unclean stop
 # recreates the whole instance from the cached raw. Built by

@@ -372,7 +372,8 @@ does not name it.
 install on, and the GPU half of the install step belongs to the
 single-binary installer (kata 0d5n). A GPU host's `warden.json` gets a
 `gpu` section by hand, after the setup it describes has been checked
-(experiments 19 and 20 in `docs/experiments.md`):
+(experiments 19 and 20, `docs/experiments/19-gpu-jobs-bazzite.md` and
+`20-gpu-inference-bazzite.md`):
 
 ```json
 "gpu": {

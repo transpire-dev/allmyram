@@ -2,7 +2,7 @@
 
 Kata issue jyck. Brainstormed with Gavin on 2026-11-25; approved by him the
 same day. Evidence:
-experiments 25 and 26 in `docs/experiments.md`. Reviewed by a fresh builder
+experiments 25 and 26 in `docs/experiments/`. Reviewed by a fresh builder
 and by Carbon; their findings are folded in.
 
 ## Why

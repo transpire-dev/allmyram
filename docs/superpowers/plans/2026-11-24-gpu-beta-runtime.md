@@ -8,7 +8,7 @@
 
 **Tech Stack:** Go 1.27, `k8s.io/cri-api` v0.37.2 (`ContainerConfig.CDIDevices`), containerd CRI with CDI, gVisor nvproxy.
 
-**Spec:** `docs/superpowers/specs/2026-11-22-allmyram-design.md` ("GPU jobs are beta in v1", Install > "GPU (Linux, beta)", Open questions > "GPU jobs (beta)"); evidence in `docs/experiments.md` #19, #20.
+**Spec:** `docs/superpowers/specs/2026-11-22-allmyram-design.md` ("GPU jobs are beta in v1", Install > "GPU (Linux, beta)", Open questions > "GPU jobs (beta)"); evidence in `docs/experiments/` #19, #20.
 
 ## Global Constraints
 

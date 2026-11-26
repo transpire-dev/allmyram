@@ -8,7 +8,7 @@
 
 **Tech Stack:** Go 1.27; `github.com/tailscale/tailcat` v0.7.0; `golang.org/x/crypto/ssh`; `k8s.io/cri-api` (CRI v1) over gRPC; containerd 1.7.24 + gVisor `release-20261116.0` on Debian 13; nftables; CNI bridge plugin.
 
-**Spec:** `docs/superpowers/specs/2026-11-22-allmyram-design.md` (approved). Evidence: `docs/experiments.md` (#n below).
+**Spec:** `docs/superpowers/specs/2026-11-22-allmyram-design.md` (approved). Evidence: `docs/experiments/` (#n below).
 
 ## Global Constraints
 

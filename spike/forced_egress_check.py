@@ -2,7 +2,7 @@
 """Check from inside a gVisor CRI job that the egress proxy is its only way out.
 
 Spike code for experiment 13. Starts a target pod listening on port 8000, then
-a probe pod whose container runs every check in docs/experiments.md #13's
+a probe pod whose container runs every check in docs/experiments/13-forced-egress-linux.md's
 prediction table and prints one JSON line per check. Also checks from the
 host that the target pod is listening. Prints the proxy log lines written
 during the run, so each proxy decision can be matched to its check.

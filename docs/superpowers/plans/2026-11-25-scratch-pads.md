@@ -8,7 +8,7 @@
 
 **Tech Stack:** Go; `github.com/otiai10/copy` v1.14.1 (already in go.mod) for cloning; `golang.org/x/sys/unix` for `FICLONE` and `statfs`; `github.com/google/renameio/v2` (already in go.mod) for pointer files.
 
-**Spec:** `docs/superpowers/specs/2026-11-25-scratch-pads-design.md`. Evidence: experiments 25 and 26 in `docs/experiments.md`.
+**Spec:** `docs/superpowers/specs/2026-11-25-scratch-pads-design.md`. Evidence: experiments 25 and 26 in `docs/experiments/`.
 
 ## Global Constraints
 

@@ -223,7 +223,7 @@ def fresh(vm: VM) -> None:
 def kill(vm: VM) -> None:
     if vm.after_boot:
         # A fresh boot, then wait: how long after boot the kill comes decides
-        # whether the root disk's /etc has been flushed (see experiments.md).
+        # whether the root disk's /etc has been flushed (see docs/experiments/22-immutable-vm-os-lima.md).
         vm.stop()
         vm.start()
         time.sleep(vm.after_boot)

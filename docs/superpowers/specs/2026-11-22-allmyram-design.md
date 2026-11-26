@@ -1,7 +1,7 @@
 # allmyram: fundamentals
 
 Status: approved by Gavin, 2026-11-22. Evidence for every measured
-claim below is in `docs/experiments.md` (experiments 1–15, on smaug, the
+claim below is in `docs/experiments/` (experiments 1–15, on smaug, the
 Bazzite desktop and Gavin's MacBook Pro), cited as "#n".
 
 This document covers the fundamentals of how anything runs at all: where

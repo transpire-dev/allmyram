@@ -8,7 +8,7 @@
 
 **Tech Stack:** Go 1.27; Lima 2.3.0 (`vmType: vz`, virtiofs), Debian 13 arm64 in the VM; containerd 1.7.24 and gVisor release-20261116.0 (aarch64) inside the VM; launchd.
 
-**Spec:** `docs/superpowers/specs/2026-11-22-allmyram-design.md` ("macOS runtime", "Running a job on macOS", "Install"), as changed in 98fb7aa. Evidence: `docs/experiments.md` #13, #16, #17, and #18 (Task 1). Issue: kata `zqg5`.
+**Spec:** `docs/superpowers/specs/2026-11-22-allmyram-design.md` ("macOS runtime", "Running a job on macOS", "Install"), as changed in 98fb7aa. Evidence: `docs/experiments/` #13, #16, #17, and #18 (Task 1). Issue: kata `zqg5`.
 
 ## Global Constraints
 
@@ -39,7 +39,7 @@ No Go code. Settles the mechanics the backend relies on, using the #17 VM templa
 
 **Files:**
 - Create: `spike/lima_crossings.yaml` (#17's template plus one writable virtiofs mount of a share directory and a `portForwards` `guestSocket`→`hostSocket` entry), `spike/lima_crossings.sh`
-- Modify: `docs/experiments.md` (new `## 18. Crossing into the Lima VM`, predictions first)
+- Modify: `docs/experiments/` (new `## 18. Crossing into the Lima VM`, predictions first)
 
 - [x] **Step 1: Write the predictions** for each question below, then run them with `LIMA_HOME` set to a scratch directory (never `~/.lima`):
   1. **Plain mode.** Does `plain: true` still honour an explicit `mounts` entry and a `portForwards` socket entry? If not, which settings off non-plain mode turn on only those two (no home mount, no TCP port forwarding)?
@@ -225,7 +225,7 @@ Found at Task 9 Step 1 (2026-11-23). The suite failed to start: `failed to find 
 
 **Files:**
 - Modify: `internal/warden/server.go` (Create, doStop, a start-up sweep), new `internal/warden/workspace_vm.go` (+ test), `deploy/linux/install.sh` (`--vm`: workspace root, `vm.conf`), `internal/limavm/template.yaml` (disk), `internal/limavm/backend.go` (drop `removeWorkspace`), `internal/runner/runner.go` and `cmd/allmyram/runner.go` (no Mac-side workspace root), `internal/limavm/backend_integration_darwin_test.go`
-- Docs: `docs/experiments.md` (#18 correction), `docs/explanation/how-allmyram-runs.md`, the spec's macOS sections, `deploy/linux/README.md`, `deploy/macos/README.md` where they mention `workspaces/` on the share
+- Docs: `docs/experiments/` (#18 correction), `docs/explanation/how-allmyram-runs.md`, the spec's macOS sections, `deploy/linux/README.md`, `deploy/macos/README.md` where they mention `workspaces/` on the share
 
 **Decisions:**
 - VM workspace root: `/var/lib/allmyram/warden/workspaces`, made by `install.sh --vm` as `allmyram-warden:allmyram-warden 0711` (as on Linux). `warden.json`'s `workspace_root` points there. `share/workspaces` is no longer made, in the VM or by `prepareShareDirs`.
@@ -247,7 +247,7 @@ Found at Task 9 Step 1 (2026-11-23). The suite failed to start: `failed to find 
 
 Found at Task 9 (2026-11-24) with Task 9a's crash test on the installed runner: after `limactl stop -f` under a job, the next job using the same image failed with `failed to load /usr/bin/echo: exec format error`. The image had been unpacked seconds before the forced stop; in containerd's committed overlayfs snapshot `usr/bin/echo` was 0 bytes (ext4 never flushed it). containerd still lists the image as present, so it is never pulled again and every job on that image fails until the VM is rebuilt. Any unclean VM stop can do this (VM process crash, Mac power loss or panic, a forced stop). Ruling (Gavin, 2026-11-24): after an unclean stop, rebuild the VM (it is disposable, Global Constraints); an immutable VM OS that makes this cheap is researched separately.
 
-**Files:** `internal/limavm/vm.go` (+ tests in `vm_test.go`/`lifecycle_test.go` with the fake limactl, and the darwin integration test), docs (`docs/explanation/how-allmyram-runs.md`, the spec's macOS runtime section, `docs/experiments.md` only if it states something this contradicts).
+**Files:** `internal/limavm/vm.go` (+ tests in `vm_test.go`/`lifecycle_test.go` with the fake limactl, and the darwin integration test), docs (`docs/explanation/how-allmyram-runs.md`, the spec's macOS runtime section, `docs/experiments/` only if it states something this contradicts).
 
 **Decisions:**
 - Marker file `<LIMA_HOME>/allmyram.clean-stop` (beside `allmyram.template-sha256`). Written (fsynced, temp+rename like the hash file) only after a `limactl stop` of a running VM returns success — from `Stop`, from `Rebuild`'s stop, and from `startAndVerify`'s stop after a failed check. Removed (and the removal fsynced on the directory) immediately before every `limactl start`.
@@ -265,7 +265,7 @@ Decided 2026-11-24 (Gavin): the VM becomes an image we build, a digest-pinned Fe
 
 No product code. Builds happen in a throwaway build VM on this Mac with its own `LIMA_HOME` (never the runner's, never `~/.lima`), driven by one project script so the same build runs on the Mac mini later.
 
-**Files:** `spike/vmimage/Containerfile`, `spike/vmimage/build.sh` (`--help`; build VM up, `podman build`, disk image, copy out, build VM down), `spike/lima_bootc.yaml`, `docs/experiments.md` (`## 22.`, predictions first).
+**Files:** `spike/vmimage/Containerfile`, `spike/vmimage/build.sh` (`--help`; build VM up, `podman build`, disk image, copy out, build VM down), `spike/lima_bootc.yaml`, `docs/experiments/` (`## 22.`, predictions first).
 
 - [ ] **Step 1: Predictions**, then run. The image: `FROM quay.io/fedora/fedora-bootc@sha256:<pinned>` + cloud-init, openssh-server, containerd and runsc installed as #15 did on Bazzite, nftables, `deploy/linux`'s units and egress files, tmpfiles.d for every `/var` path they need; fstab mounts the extra disk on `/var` (formatting it when blank). Disk via osbuild `image-builder` (bootc-image-builder is deprecated) as raw. Lima: `images:` the local raw only (no fallbacks), `guestInstallPrefix` under `/var` if `/usr/local` is read-only, `additionalDisks: [{name: <ours>, format: false, mount: false}]`, the share and socket forward exactly as `internal/limavm/template.yaml`. Questions:
   1. It boots under Lima 2.3.0 vz arm64: guest agent up, warden socket forwarded, virtiofs share mounted and writable with SELinux enforcing (or the exact denial and the smallest fix).
@@ -283,7 +283,7 @@ Decided 2026-11-24 (Gavin): experiment 22's image (standard `fedora-bootc:45`, 5
 
 No product code. Builds on top of experiment 22's `spike/vmimage` and its `build.sh`, same throwaway build VM rules (own `LIMA_HOME`, never the runner's, never `~/.lima`).
 
-**Files:** `spike/vmimage/` (changed or a sibling `spike/vmimage-min/`), `spike/` measurement scripts as needed, `docs/experiments.md` (`## 23.`, predictions first).
+**Files:** `spike/vmimage/` (changed or a sibling `spike/vmimage-min/`), `spike/` measurement scripts as needed, `docs/experiments/` (`## 23.`, predictions first).
 
 - [ ] **Step 1: The must-have list**, written into `## 23.` before any build: each package or unit the VM holds and the reason it must (kernel and init; what Lima's boot needs: cidata handling, the user and SSH key, sshd, the guest agent, the share mount; containerd, runsc, the warden, the proxy, nftables). Anything not on the list has to justify itself. Find out from Lima 2.3.0's source and boot scripts what its boot actually requires (cloud-init or less), rather than assuming.
 - [ ] **Step 2: Predictions**, then run. Questions:
@@ -301,7 +301,7 @@ Decided 2026-11-25 (Gavin): experiment 23 showed Fedora's bare floor (806–927 
 
 No product code. Same rules as experiments 22 and 23 (own `LIMA_HOME`, nothing added to `~/Library/Caches/lima`, footprint measured as #18/#22/#23).
 
-**Files:** `spike/gardenlinux/` (feature, build script with `--help`, Lima template), `docs/experiments.md` (`## 24.`, predictions first).
+**Files:** `spike/gardenlinux/` (feature, build script with `--help`, Lima template), `docs/experiments/` (`## 24.`, predictions first).
 
 - [ ] **Step 1: Predictions**, then run. Questions:
   1. The published arm64 `lima` release image boots under Lima 2.3.0 with `vmType: vz` (the docs mention only QEMU): guest agent up, share mounted and writable.
