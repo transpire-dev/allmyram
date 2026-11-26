@@ -528,6 +528,39 @@ func TestStartRebuildsVMAfterUncleanStop(t *testing.T) {
 	}
 }
 
+// A stop that worked is not failed by its marker: with Home unwritable the
+// marker can't be written, Stop logs a warning and succeeds, and the VM,
+// having no marker, is rebuilt at its next start.
+func TestUnwritableCleanStopMarkerIsAWarning(t *testing.T) {
+	ctx := context.Background()
+	v, cfg, _, _ := stubbedVM(t)
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	defer slog.SetDefault(prev)
+	if err := v.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// The instance's directory, where the stub logs the guest's power-off,
+	// stays writable.
+	if err := os.MkdirAll(filepath.Join(cfg.Home, instanceName), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(cfg.Home, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(cfg.Home, 0o700) })
+	if err := v.Stop(ctx); err != nil {
+		t.Fatalf("Stop failed on its marker: %v", err)
+	}
+	if cleanStopMarked(t, v) {
+		t.Error("a clean-stop marker exists in a Home that can't be written")
+	}
+	if !strings.Contains(logs.String(), "level=WARN") || !strings.Contains(logs.String(), "record a clean stop") {
+		t.Errorf("the failed marker write was not logged as a warning: %s", logs.String())
+	}
+}
+
 func TestFailedStopLeavesNoCleanStopMarker(t *testing.T) {
 	ctx := context.Background()
 	v, _, _, _ := stubbedVM(t)

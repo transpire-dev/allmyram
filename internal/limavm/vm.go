@@ -401,8 +401,10 @@ func (v *VM) stop(ctx context.Context) error {
 			"log", v.hostAgentLog())
 		return nil
 	}
+	// The VM did stop, so a marker that can't be written fails nothing: with
+	// no marker the next start rebuilds the VM, as after an unclean stop.
 	if err := renameio.WriteFile(v.cleanStopPath(), nil, 0o600, renameio.WithTempDir(v.cfg.Home)); err != nil {
-		return fmt.Errorf("limavm: record a clean stop: %w", err)
+		slog.Warn("limavm: could not record a clean stop; the VM will be rebuilt at its next start", "err", err)
 	}
 	return nil
 }
