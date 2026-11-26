@@ -204,8 +204,8 @@ func TestWardenConfigMatchesImageCheck(t *testing.T) {
 	}
 }
 
-// Leftovers are found by name, not by pattern: a state dir whose name holds
-// glob characters must not reach a sibling the pattern would match.
+// Leftovers are matched by name. With a glob, a state dir whose name holds
+// glob characters would reach a sibling the pattern matches.
 func TestAssembleCleansOnlyItsOwnLeftovers(t *testing.T) {
 	useTestPayload(t, fullTestPayload(t))
 	root := t.TempDir()

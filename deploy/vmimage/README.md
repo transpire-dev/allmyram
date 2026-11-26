@@ -8,7 +8,7 @@ release (experiment 24 in `docs/experiments.md`).
 The image is the OS layer only: Garden Linux, containerd, runc, the CNI
 plugins, nftables, rsync, gVisor's `runsc` and shim, `deploy/linux`'s units,
 the egress rules and the CNI network, and allmyram's users with fixed ids. It
-changes when those are bumped, not with allmyram. The `allmyram` and
+changes only when those are bumped. The `allmyram` and
 `allmyram-warden` binaries and the VM's `warden.json` come from the runner
 through the share at every boot (below).
 
@@ -64,8 +64,8 @@ rebuilt and those pins, `File` and `SHA512` are updated.
 - `exec.config`: runs sysusers, checks containerd's config and runsc, enables
   containerd, the three allmyram units and the data disk's mount, and masks `nftables.service`
   (its `/etc/nftables.conf` flushes every ruleset), `cni-dhcp.socket` and
-  `cni-dhcp.service`. Masked, not disabled: a fresh instance's first boot
-  runs systemd's preset-all.
+  `cni-dhcp.service`. A mask holds through a fresh instance's first boot,
+  which runs systemd's preset-all.
 
 ## The binaries
 
@@ -107,8 +107,8 @@ tmpfiles rules that give `/var/lib/allmyram/warden` (0755) and its
 `workspaces/` (0711, allmyram-warden) their owners and modes apply to the
 mounted disk, and every service, the warden and `allmyram-binaries` among
 them, starts after it. The warden also requires it (`RequiresMountsFor=`):
-with no data disk it does not start, rather than write workspaces to the root
-disk. XFS gives reflink clones (`cp --reflink=always`), which scratch pads
+with no data disk it does not start, so it never writes workspaces to the
+root disk. XFS gives reflink clones (`cp --reflink=always`), which scratch pads
 need; ext4 has none.
 
 Lima could format the disk itself (`format: true` with `fsType: xfs`), but

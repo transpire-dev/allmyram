@@ -221,7 +221,7 @@ func newRunnerClock(cfg runner.Config) *skew.RunnerClock {
 // before the VM ever has. They hold staged workspaces, logs and the pod map,
 // and the VM enforces no permission bits on the share (docs/experiments.md,
 // #18), so wider bits would only open them to the Mac's other users. A
-// running workspace is on the VM's own disk, not in the share.
+// running workspace is on the VM's own disk.
 func prepareShareDirs(cfg runner.Config) error {
 	for _, dir := range []string{cfg.ShareDir(), cfg.StagingRoot, filepath.Join(cfg.ShareDir(), "logs"), cfg.PodMapDir} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {

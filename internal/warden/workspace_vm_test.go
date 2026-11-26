@@ -277,8 +277,8 @@ func TestCreateInRunnerVMRefusesStaleWorkspace(t *testing.T) {
 	}
 }
 
-// In the runner's VM, Stop removes the workspace rather than moving it back
-// to staging, including a directory the job closed to everyone, and returns
+// In the runner's VM, Stop removes the workspace (on Linux it goes back
+// to staging), including a directory the job closed to everyone, and returns
 // the job cgroup's final usage, as on Linux.
 func TestStopInRunnerVMRemovesWorkspace(t *testing.T) {
 	cgroup.AllowPlainDirForTests = true

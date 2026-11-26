@@ -26,11 +26,11 @@ type canary struct {
 	done  chan struct{}
 }
 
-// newCanary listens on [::] rather than on each host address: an address a
-// job sees as "the host" (a Mac VM's gateway, say) need not be an interface
-// address of this machine that could be bound individually, but a connection
-// that reaches the machine on it is still delivered to a wildcard listener.
-// On Linux and macOS [::] also accepts IPv4.
+// newCanary listens on the wildcard address [::]. An address a job sees as
+// "the host" (a Mac VM's gateway, say) need not be an interface address of
+// this machine that could be bound by itself, and a connection that reaches
+// the machine on it is still delivered to a wildcard listener. On Linux and
+// macOS [::] also accepts IPv4.
 func newCanary() (*canary, error) {
 	ln, err := net.ListenTCP("tcp", &net.TCPAddr{IP: net.IPv6unspecified})
 	if err != nil {

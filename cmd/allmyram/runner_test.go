@@ -241,7 +241,7 @@ func TestWarmInBackground(t *testing.T) {
 		t.Errorf("the failure is not logged as an error:\n%s", logs.String())
 	}
 
-	// Ending ctx aborts it; that is the runner stopping, not a failure.
+	// Ending ctx aborts it: the runner is stopping, which is logged as info.
 	logs.Reset()
 	ctx, cancel := context.WithCancel(context.Background())
 	wait = warmInBackground(ctx, warmFunc(func(ctx context.Context) error {

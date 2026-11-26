@@ -356,7 +356,7 @@ func (r *truncatedReader) Read(p []byte) (int, error) {
 }
 
 // Only io.EOF ends the image. zstd's decoder can report a truncated stream
-// as io.ErrUnexpectedEOF, which must fail the unpack, not end it early.
+// as io.ErrUnexpectedEOF, which must fail the unpack.
 func TestWriteSparseFailsOnUnexpectedEOF(t *testing.T) {
 	for _, n := range []int{0, 100, 4096, 1 << 20, 1<<20 + 7} {
 		f, err := os.CreateTemp(t.TempDir(), "raw")

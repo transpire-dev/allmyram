@@ -235,8 +235,8 @@ func (v *VM) run(ctx context.Context, args ...string) ([]byte, error) {
 
 // State reports whether the VM exists and is running.
 func (v *VM) State(ctx context.Context) (State, error) {
-	// Listing everything in Home, not just allmyram: asking for an instance
-	// that doesn't exist is an error exit.
+	// This lists every instance in Home: asking for one instance that
+	// doesn't exist is an error exit.
 	out, err := v.run(ctx, "list", "--json")
 	if err != nil {
 		return "", err

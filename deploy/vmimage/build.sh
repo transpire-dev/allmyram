@@ -20,8 +20,8 @@
 # throwaway Debian 13 VM (build-vm.yaml) in --lima-home, and there clones
 # github.com/gardenlinux/gardenlinux at the pinned release tag, checks the
 # tag's commit and the builder image its `build` script pins, copies the
-# feature in and runs `./build lima-allmyram-arm64` with rootful podman (the
-# VM's root, not the Mac's). The results come out over virtiofs.
+# feature in and runs `./build lima-allmyram-arm64` with podman as the VM's
+# root. The results come out over virtiofs.
 #
 # Output in --out (default: <repo>/dist/vmimage), named for the Garden Linux
 # release and IMAGE_REVISION below:

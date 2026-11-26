@@ -29,7 +29,7 @@ type ServerConfig struct {
 	// the socket the runner reaches on the Mac, where the socket is the Mac
 	// user's alone. It is the only case in which AllowedUID may be 0. There
 	// a run's workspace is copied from the share onto the VM's own disk and
-	// removed at Stop, rather than renamed back and forth (workspace_vm.go).
+	// removed at Stop (workspace_vm.go); on Linux it is renamed in and back.
 	InRunnerVM bool `json:"in_runner_vm,omitempty"`
 	// SelfCgroup, if set, is a leaf cgroup the warden moves itself into at
 	// start, so the cgroup above it may hand controllers to CgroupRoot

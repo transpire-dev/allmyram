@@ -408,7 +408,7 @@ func TestStartFailsWhenImageServicesAreInactive(t *testing.T) {
 		t.Error("stopping the VM after a failed check left no clean-stop marker")
 	}
 
-	// The next Start boots and checks again, rather than trusting the VM.
+	// The next Start boots the VM and checks it again.
 	err = v.Start(ctx)
 	if err == nil {
 		t.Error("second Start succeeded")

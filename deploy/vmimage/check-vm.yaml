@@ -1,6 +1,6 @@
 # Lima template check.sh boots the VM image with: the runner's VM
 # (internal/limavm/template.yaml's share, warden socket forward and ports
-# rule) on a local raw image instead of a provisioned Debian. check.sh sets
+# rule) booted from a local raw image. check.sh sets
 # the image, the share and the socket with --set at create, in its own
 # scratch LIMA_HOME.
 minimumLimaVersion: 2.3.0

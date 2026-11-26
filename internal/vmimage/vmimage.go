@@ -89,8 +89,8 @@ func Raw(cacheDir string) string {
 	return filepath.Join(cacheDir, rawFile)
 }
 
-// holeBlock is the unit in which zeros are skipped rather than written:
-// APFS's and ext4's block size.
+// holeBlock is the unit in which writeSparse seeks over zeros: APFS's and
+// ext4's block size.
 const holeBlock = 4096
 
 // Ensure returns the path of the raw disk image in cacheDir, unpacking it
@@ -264,8 +264,8 @@ func unpack(zst, raw string) error {
 	return nil
 }
 
-// writeSparse copies r into the empty file f, seeking over each holeBlock of
-// zeros instead of writing it, so the file takes disk only for its data.
+// writeSparse copies r into the empty file f and seeks over each holeBlock of
+// zeros, so the file takes disk only for its data.
 func writeSparse(f *os.File, r io.Reader) error {
 	buf := make([]byte, 1<<20)
 	zero := make([]byte, holeBlock)
