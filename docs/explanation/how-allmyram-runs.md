@@ -95,13 +95,15 @@ can use a pad at once and none sees another's changes. When the job ends, the
 runner publishes it as the pad's new latest version, except for a cancelled
 run, a run that failed to start, or one cut off by a runner restart. With two
 global-pad jobs finishing in turn, the later one wins. A pad that can't be
-prepared fails to start, with the reason, and never runs the job cold.
+prepared makes the run fail to start, with the reason, and never runs the job
+cold.
 
 Cloning is cheap only on a copy-on-write filesystem: ZFS, btrfs or XFS with
 reflinks. Elsewhere the runner copies each pad in full and warns. Pads may use
 the disk down to the smaller of 10% of the filesystem and 40 GiB free (the
 runner config `pads_free_floor_bytes` overrides this). When free space falls
-below that, the runner deletes versions, the least recently used first.
+below that, the runner deletes versions, those over their soft maximum first, then the
+least recently used.
 
 ## How a run ends
 
