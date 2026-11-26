@@ -8,24 +8,19 @@ allmyram works today.
 
 Read a record for the reasoning behind a decision: the constraints in play,
 the alternatives weighed, the evidence. Records are grouped by the work they
-belong to, newest first.
+belong to, newest first. Implementation plans are deleted once their branch
+merges, so none are listed; git history keeps them.
 
 ## Scratch pads
 
 - [Design](specs/2026-11-25-scratch-pads-design.md) (2026-11-25)
-- [Plan](plans/2026-11-25-scratch-pads.md) (2026-11-25)
 - [Acceptance on smaug](../acceptance/scratch-pads.md) (2026-11-25)
 
 ## Metrics and the sink
 
 - [Design](specs/2026-11-24-metrics-and-sink-design.md) (2026-11-24)
 - [Design and security review](specs/2026-11-24-metrics-and-sink-design-review.md) (2026-11-24)
-- [Plan](plans/2026-11-25-metrics-and-sink.md) (2026-11-25)
 - [Acceptance on smaug](../acceptance/metrics-and-sink.md) (2026-11-25)
-
-## GPU jobs (beta)
-
-- [Plan: the runtime half](plans/2026-11-24-gpu-beta-runtime.md) (2026-11-24)
 
 ## Joining by invite
 
@@ -34,20 +29,17 @@ belong to, newest first.
 - [Follow-up recommendations](specs/2026-11-24-join-by-invite-recommendations.md) (2026-11-24)
 - [The client revocation problem](specs/2026-11-24-revocation-problem.md) (2026-11-24)
   and [a response](specs/2026-11-24-revocation-problem-response.md) (2026-11-24)
-- [Plan](plans/2026-11-24-join-by-invite.md) (2026-11-24)
 - [Acceptance on smaug](../acceptance/join-by-invite.md) (2026-11-24)
 
 ## Docs site
 
 - [Design](specs/2026-11-23-docs-site-design.md) (2026-11-23)
-- [Plan](plans/2026-11-23-docs-site.md) (2026-11-23)
 
-## Fundamentals and Plan 1
+## Fundamentals
 
 - [Design: the fundamentals](specs/2026-11-22-allmyram-design.md) (2026-11-22):
   where jobs run, how they're sandboxed and limited, what they can reach, and
   who holds privilege.
-- [Plan 1: one job on smaug](plans/2026-11-22-plan-1-one-job-on-smaug.md) (2026-11-22)
 - [Plan 1 acceptance](../acceptance/plan-1.md) (2026-11-22 and 23)
 
 ## Spike experiments

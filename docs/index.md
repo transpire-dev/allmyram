@@ -69,5 +69,5 @@ Runners today are Debian 13 hosts. The macOS runner is in progress on the
 ## Design records
 
 The [design records](superpowers/index.md) are a dated archive of how
-allmyram was decided: designs, plans, reviews, acceptance runs and the
+allmyram was decided: designs, reviews, acceptance runs and the
 spike experiments the design rests on.

@@ -48,6 +48,9 @@ work, reference; cognition and study, explanation.
   living page instead. List each new record in the
   [design records](superpowers/index.md) index; records get no nav entry
   of their own.
+- **Plans live only while their branch is open.** An implementation plan
+  under `docs/superpowers/plans/` is committed on its branch as the work
+  goes, and deleted once the branch merges; the archive doesn't list plans.
 - **New pages need a nav entry.** Add every living page to `nav` in
   `zensical.toml`, and run `just docs-build`, which fails on a broken link
   or a missing diagram.
