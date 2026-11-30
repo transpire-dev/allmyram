@@ -524,3 +524,35 @@ func TestNoServicesUnchanged(t *testing.T) {
 		})
 	}
 }
+
+// A waiting run whose sandbox has gone (its pod, or a Mac runner's whole VM)
+// ends at once, as a running run does when Status finds no sandbox.
+func TestSandboxGoneWhileWaiting(t *testing.T) {
+	gone := &warden.Error{Message: "limavm: the VM is not running (Stopped), so run r-1 has no sandbox", Detail: warden.SandboxGoneDetail}
+	for _, tc := range []struct {
+		name  string
+		setup func(*fakeBackend)
+	}{
+		{"healthcheck", func(f *fakeBackend) {
+			f.healthcheck = func(context.Context, string, int) (warden.HealthcheckResponse, error) {
+				return warden.HealthcheckResponse{}, gone
+			}
+		}},
+		{"start", func(f *fakeBackend) {
+			f.startErr = func(string) error { return gone }
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newTestRig(t)
+			tc.setup(g.backend)
+			id := g.mustSubmit(waitingJob(fastCheck())) // the default 2h time limit
+			rec := g.waitFor(id, tornDown)
+			if rec.State != Stopped || rec.Reason != "Error" || rec.ExitCode != -1 || rec.FailureDetail != "" {
+				t.Errorf("record %+v, want Stopped/Error/-1, as for a running run whose sandbox is gone", rec)
+			}
+			if logs := g.logs.String(); !strings.Contains(logs, "run's sandbox is gone") {
+				t.Errorf("logs %q, want the lost sandbox logged", logs)
+			}
+		})
+	}
+}

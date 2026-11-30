@@ -609,7 +609,7 @@ func (s *server) runPod(ctx context.Context, runID string) (string, error) {
 // sandboxGone refuses an operation on a run whose pod is not there: never
 // created, or already stopped.
 func sandboxGone(runID string) error {
-	return refuse("the run's sandbox is gone", fmt.Errorf("warden: run %s has no pod sandbox", runID))
+	return refuse(SandboxGoneDetail, fmt.Errorf("warden: run %s has no pod sandbox", runID))
 }
 
 func (s *server) start(ctx context.Context, r StartRequest) StartResponse {

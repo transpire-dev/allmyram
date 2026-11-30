@@ -221,14 +221,18 @@ func (b *Backend) Healthcheck(ctx context.Context, r warden.HealthcheckRequest) 
 }
 
 // needRunning refuses a call that needs the run's sandbox while the VM is not
-// running. It never starts the VM: a run's sandbox can't outlive it.
+// running. It never starts the VM: a run's sandbox can't outlive it, so the
+// refusal is the warden's own for a run whose sandbox is gone.
 func (b *Backend) needRunning(ctx context.Context, runID string) error {
 	state, err := b.m.State(ctx)
 	if err != nil {
 		return err
 	}
 	if state != Running {
-		return fmt.Errorf("limavm: the VM is not running (%s), so run %s has no sandbox", state, runID)
+		return &warden.Error{
+			Message: fmt.Sprintf("limavm: the VM is not running (%s), so run %s has no sandbox", state, runID),
+			Detail:  warden.SandboxGoneDetail,
+		}
 	}
 	return nil
 }

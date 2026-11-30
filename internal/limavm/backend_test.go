@@ -801,13 +801,18 @@ func TestLimaForwardsStartAndHealthcheck(t *testing.T) {
 
 	for _, st := range []State{Stopped, Absent, Broken} {
 		f := newFixture(t, st, time.Hour)
-		if err := f.b.Start(ctx, warden.StartRequest{RunID: run1, Job: testJob(), Container: job.MainContainer}); err == nil ||
-			!strings.Contains(err.Error(), "the VM is not running") {
-			t.Errorf("Start with the VM %s: %v, want an error saying the VM is not running", st, err)
+		// The run's sandbox went with the VM: the same refusal the warden
+		// gives for a run whose pod is gone.
+		sandboxGone := func(err error) bool {
+			var werr *warden.Error
+			return errors.As(err, &werr) && werr.Detail == warden.SandboxGoneDetail &&
+				strings.Contains(werr.Message, "the VM is not running")
 		}
-		if _, err := f.b.Healthcheck(ctx, warden.HealthcheckRequest{RunID: run1, Job: testJob(), Service: "db"}); err == nil ||
-			!strings.Contains(err.Error(), "the VM is not running") {
-			t.Errorf("Healthcheck with the VM %s: %v, want an error saying the VM is not running", st, err)
+		if err := f.b.Start(ctx, warden.StartRequest{RunID: run1, Job: testJob(), Container: job.MainContainer}); !sandboxGone(err) {
+			t.Errorf("Start with the VM %s: %v, want a refusal saying the sandbox is gone", st, err)
+		}
+		if _, err := f.b.Healthcheck(ctx, warden.HealthcheckRequest{RunID: run1, Job: testJob(), Service: "db"}); !sandboxGone(err) {
+			t.Errorf("Healthcheck with the VM %s: %v, want a refusal saying the sandbox is gone", st, err)
 		}
 		assertEvents(t, f.ev.take())
 		if s := f.m.state(); s != st {

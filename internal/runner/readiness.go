@@ -98,6 +98,11 @@ func (r *Runner) startWhenReady(ctx context.Context, ctl *runCtl, rec Record) *o
 			return &outcomeTimedOut
 		}
 	}
+	// sandboxGone ends the run as watch does when Status finds no sandbox.
+	sandboxGone := func(err error) *outcome {
+		r.log.Error("run's sandbox is gone", "run_id", id, "err", err)
+		return &outcome{state: Stopped, reason: "Error", exitCode: -1}
+	}
 	failed := func(detail string) *outcome {
 		r.log.Info("run's services did not become ready", "run_id", id, "detail", detail)
 		o := outcomeStartFailed
@@ -134,6 +139,9 @@ func (r *Runner) startWhenReady(ctx context.Context, ctl *runCtl, rec Record) *o
 				if err != nil && ctx.Err() != nil {
 					return interrupted()
 				}
+				if isSandboxGone(err) {
+					return sandboxGone(err)
+				}
 				if err != nil {
 					r.log.Error("start container", "run_id", id, "container", name, "err", err)
 					return failed(startRefusedDetail(name, err))
@@ -167,6 +175,8 @@ func (r *Runner) startWhenReady(ctx context.Context, ctl *runCtl, rec Record) *o
 		switch {
 		case err != nil && ctx.Err() != nil:
 			return interrupted()
+		case isSandboxGone(err):
+			return sandboxGone(err)
 		case errors.As(err, &refused):
 			r.log.Error("run a service's healthcheck", "run_id", id, "service", svc, "err", err)
 			detail := refused.Detail
@@ -273,6 +283,13 @@ func (r *Runner) recordWaitingFor(runID string, waitingFor []string) {
 	if err != nil {
 		r.log.Error("record the services a run waits for", "run_id", runID, "err", err)
 	}
+}
+
+// isSandboxGone reports whether err is the warden's refusal of a run whose
+// sandbox is not there, as when a Mac runner's VM has gone down.
+func isSandboxGone(err error) bool {
+	var refused *warden.Error
+	return errors.As(err, &refused) && refused.Detail == warden.SandboxGoneDetail
 }
 
 // startRefusedDetail says, in words fit for the client, why the warden did

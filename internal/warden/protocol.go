@@ -125,6 +125,11 @@ type Error struct {
 
 func (e *Error) Error() string { return e.Message }
 
+// SandboxGoneDetail is the Detail of a refusal of an operation on a run
+// whose sandbox is not there: never created, already stopped, or (on a Mac
+// runner) gone with the VM.
+const SandboxGoneDetail = "the run's sandbox is gone"
+
 // request is the envelope on the wire; exactly one field is set.
 type request struct {
 	Create      *CreateRequest      `json:",omitempty"`
