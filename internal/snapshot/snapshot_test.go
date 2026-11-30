@@ -438,3 +438,20 @@ func TestCurrentBranch(t *testing.T) {
 		t.Error("outside a repo: want an error")
 	}
 }
+
+func TestTopLevel(t *testing.T) {
+	repo := newRepo(t)
+	ctx := context.Background()
+	sub := filepath.Join(repo, "a", "b")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{repo, sub} {
+		if got, err := TopLevel(ctx, dir); err != nil || got != repo {
+			t.Errorf("TopLevel(%s) = %q, %v; want %q", dir, got, err, repo)
+		}
+	}
+	if _, err := TopLevel(ctx, t.TempDir()); err == nil {
+		t.Error("outside a repo: want an error")
+	}
+}

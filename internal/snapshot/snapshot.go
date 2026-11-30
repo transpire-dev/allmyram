@@ -111,6 +111,11 @@ func Take(ctx context.Context, repoDir, message string) (string, error) {
 	return gitLine(ctx, repoDir, identity, "commit-tree", tree, "-p", head, "-m", message)
 }
 
+// TopLevel returns the top level of the working tree that dir is in.
+func TopLevel(ctx context.Context, dir string) (string, error) {
+	return gitLine(ctx, dir, nil, "rev-parse", "--show-toplevel")
+}
+
 // LFSPaths returns the paths in treeish whose "filter" attribute is "lfs".
 func LFSPaths(ctx context.Context, repoDir, treeish string) ([]string, error) {
 	// Work from the top level so a subdirectory repoDir still sees every path:
@@ -123,7 +128,7 @@ func LFSPaths(ctx context.Context, repoDir, treeish string) ([]string, error) {
 		return nil, err
 	}
 	if bare != "true" {
-		workDir, err = gitLine(ctx, repoDir, nil, "rev-parse", "--show-toplevel")
+		workDir, err = TopLevel(ctx, repoDir)
 		if err != nil {
 			return nil, err
 		}
