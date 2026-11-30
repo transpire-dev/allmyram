@@ -26,7 +26,8 @@ jobs with services: a job's environment is described in Compose.
   something different, the repo redefines it in Compose, using Compose's own
   override rules.
 - Whatever an agent or a person knows about Compose holds: merging, profiles,
-  `${VAR}` interpolation and `.env` behave as `docker compose` does.
+  `${VAR}` interpolation and `.env` behave as `nerdctl compose` (and
+  `docker compose`) does.
 - A job's containers find each other by service name.
 - A job's command starts once the services it depends on are healthy.
 - The Go API describes a job, and builds one from Compose, in packages that
@@ -88,6 +89,36 @@ Gavin chose A.
   Docker is a surprise someone hits later.
 - **C. Shell out to `docker compose config --format json`.** Exact semantics
   for no code, but every machine that submits a job would need Docker.
+
+## The reference: nerdctl compose
+
+allmyram runs on containerd, so where Compose implementations differ, it
+matches nerdctl compose (containerd's Docker-compatible CLI), not Docker
+Compose (Gavin). Most of that comes free: nerdctl compose is built on the
+same library at the same version (`compose-spec/compose-go/v2` v2.17.0 in
+nerdctl's `go.mod`), so loading, override merging, profiles and
+interpolation are the same code. `nerdctl compose run SERVICE` also starts
+the service and its dependencies, as below. Where this document says
+"as `docker compose` does", nerdctl does the same.
+
+Known differences, from nerdctl's source (`pkg/composer`) on 2026-11-30:
+
+- **Waiting on health (allmyram differs, deliberately).** nerdctl honours
+  only `depends_on` with `service_started`. It logs `Ignoring: service X:
+  depends_on: Y: condition service_healthy` and starts the next container
+  at once. The cause is that nerdctl has no daemon: its healthchecks
+  (nerdctl ≥ 2.1.5) run from per-container systemd timers, and nothing
+  stays around to hold a container back. Its maintainers treat
+  `service_healthy` as unimplemented, not as unwanted
+  ([nerdctl #2386](https://github.com/containerd/nerdctl/issues/2386)).
+  allmyram's runner is already a long-running process that owns the run, so
+  it waits, as Docker does. A Compose file that works under nerdctl works
+  here too; the only difference is that the job waits.
+- **`CMD` healthchecks.** nerdctl turns the exec form into a shell command
+  (it stores every check as `CMD-SHELL`) and warns. allmyram runs the argv
+  as written, which is what Compose means and needs no shell in the image.
+- **Unsupported fields.** nerdctl ignores fields outside its supported list
+  with an `Ignoring: service X: [...]` warning. See 'Translating a service'.
 
 ## The model: `allmyram run` is `docker compose run`
 
@@ -227,12 +258,32 @@ Service names must pass `job.Validate` (lowercase DNS labels, `main`
 reserved). A Compose service name that doesn't is refused by name; Compose
 allows underscores and capitals, allmyram doesn't map them.
 
-The warden starts services in dependency order. A service whose dependents
-need it `service_healthy` must pass its healthcheck before they start; the
-warden runs the check with CRI `ExecSync` in that service's container,
-following Docker's rules: `CMD` runs the argv, `CMD-SHELL` runs it under
-`/bin/sh -c`, `NONE` disables the check, and Docker's defaults apply to
-unset timings. `service_started` waits only for the container to start.
+A service whose dependents need it `service_healthy` must pass its
+healthcheck before they start. The check runs inside that service's
+container, with its image's binaries (`pg_isready` is in Postgres's image,
+not the job's), and only something with containerd access can run a
+command in another container. So the warden does the one part only it can,
+and the runner does the rest; the warden stays small (see the principles):
+
+- The warden's Create starts the pod and the services, in dependency
+  order, and stops there. It gains two narrow operations: run a service's
+  healthcheck command in that service's container (CRI `ExecSync`, with a
+  timeout), and start the job's own container. The healthcheck command
+  comes from the job's description and runs inside gVisor, so the warden
+  grants nothing the job doesn't already have.
+- The runner is the waiter. It owns the timing and the rules, and asks the
+  warden to run each check: `CMD` runs the argv, `CMD-SHELL` runs it under
+  `/bin/sh -c`, `NONE` disables the check, interval, timeout, retries,
+  start period and start interval follow Compose, with Docker's defaults
+  for unset timings. When the job's own dependencies are satisfied, it asks
+  the warden to start the job's container. Nothing inside the sandbox can
+  start the job's container early.
+- `service_started` waits only for the container to start. Services that
+  depend on other services with `service_healthy` start once those pass,
+  through the same start operation.
+
+This is the one place allmyram deliberately differs from nerdctl compose
+(see 'The reference: nerdctl compose').
 
 The job's command starts when its own dependencies are satisfied.
 
@@ -401,9 +452,9 @@ to the pod instead of in the service's own.
 
 ## Left to the builder
 
-- How the warden's Create splits so the runner can answer once the pod
-  exists, and how the runner's records and Reconcile handle a run that was
-  waiting for services when the runner restarted, within the rules above.
+- The shape of the warden's two new operations on its socket, and how the
+  runner's records and Reconcile handle a run that was waiting for services
+  when the runner restarted, within the rules above.
 - The exact discovery calls in compose-go, and how its errors are reworded
   into allmyram's.
 - Whether service logs reach the client during a run; today each service
