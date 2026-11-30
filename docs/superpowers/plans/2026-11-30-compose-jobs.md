@@ -27,7 +27,7 @@
 - A runner restart while a run is `WaitingForServices`: after restart the run is stopped and recorded `RunnerRestarted`, never left active (Task 7).
 - Ctrl-C or `allmyram cancel` while a slow healthcheck is in flight: the run ends `Cancelled` within one poll, not after the check's timeout (Task 7).
 - A healthcheck that never returns: the warden's ExecSync honours the check's timeout and reports a failed check (Task 6).
-- A job service with no `image:` and no `--image`: refused before upload, naming the service (Task 10).
+- A job service with no `image:`: refused before upload, naming the service, as nerdctl does (Task 10).
 - A noisy failing service: the StartFailed detail stays under 9 KiB however much the check and the service print (Tasks 6 and 7).
 
 ---

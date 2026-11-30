@@ -454,9 +454,12 @@ files became, and the tests' main surface for the translation.
   Refusals are a typed error listing every problem found, so a caller sees
   all of them at once. `Load` distinguishes "no Compose files" (a sentinel
   error the CLI treats as `--no-compose`) from "no such service". It does
-  not validate the job: the CLI applies its flags first (a job service may
-  leave `image:` to `--image`, and limits come from flags), then calls
-  `Validate`.
+  not validate the job: the CLI applies its flags first (limits come from
+  flags, and `--image` may replace the job service's image), then calls
+  `Validate`. Every selected service, the job service included, must set
+  `image:`, as nerdctl compose and Docker Compose require; compose-go
+  refuses the file otherwise, and `Load` rewords that refusal to name the
+  service.
 - The CLI's `run` calls `compose.Load`, applies its flags to the result and
   submits it. Submitting and attaching from Go stay in `internal/client` for
   now.
