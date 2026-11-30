@@ -127,9 +127,11 @@ a pod set without `--allow-flag-override` for the `memory`, `self` and
 ### What it changes
 
 - Runners pin `overlay2 = "root:self"` in a runsc config
-  (`deploy/linux/runsc.toml`, installed as `/etc/containerd/runsc.toml`,
-  and its copy in the VM image), named by `ConfigPath` in containerd's
-  config. It is runsc's default, written down so that a gVisor upgrade
+  (`deploy/linux/allmyram-runsc.toml`, installed as
+  `/etc/containerd/allmyram-runsc.toml`, and its copy in the VM image),
+  named by `ConfigPath` in containerd's config. The name is allmyram's
+  own: `/etc/containerd/runsc.toml`, the path gVisor's guide uses, may
+  hold the owner's config. It is runsc's default, written down so that a gVisor upgrade
   can't change it unnoticed. `self` rather than `dir=`: it is what the
   design describes, it needs no directory set up, and it can still be
   capped per pod by annotation, which `dir=` can't.
@@ -138,7 +140,7 @@ a pod set without `--allow-flag-override` for the `memory`, `self` and
   disk), while kata xtb5's free-space floor watches allmyram's data
   directory. So the floor does not bound overlay writes, and a job can fill
   the host's root filesystem. The choices in view: a cap with `size=`
-  (global in `runsc.toml`, or per job through the annotation), or
+  (global in `allmyram-runsc.toml`, or per job through the annotation), or
   `root:dir=` on the data directory, where the floor sees it.
 - **For Gavin:** a job's `/tmp` and its default `HOME` are memory. Mounting
   something at `/tmp` turns gVisor's tmpfs off (`mountTmp`); whether the

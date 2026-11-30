@@ -1,7 +1,7 @@
 # gVisor's settings for every allmyram pod in the runner's VM, a copy of
-# deploy/linux/runsc.toml. containerd's runsc runtime hands this file to
-# gVisor's shim (ConfigPath in config.toml beside it). Each key under
-# [runsc_config] becomes a runsc flag.
+# deploy/linux/allmyram-runsc.toml. containerd's runsc runtime hands this
+# file to gVisor's shim (ConfigPath in config.toml beside it). Each key
+# under [runsc_config] becomes a runsc flag.
 [runsc_config]
   # A container's writes to its own filesystem land in a file runsc keeps
   # beside the container's root filesystem on the VM's root disk (not the

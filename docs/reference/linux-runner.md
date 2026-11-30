@@ -28,7 +28,7 @@ ruleset at boot.
 | `/usr/local/bin/allmyram`, `allmyram-warden` | root, 0755 | from `just build-linux` |
 | `/usr/local/bin/runsc`, `containerd-shim-runsc-v1`, `gvisor-bin/` | root | gVisor release-20261116.0, checked against a pinned sha512 |
 | `/etc/containerd/config.toml` | root | from `containerd-cri-1.7.toml`: CRI handlers `runc` and `runsc`, socket group `allmyram-warden` |
-| `/etc/containerd/runsc.toml` | root, 0644 | from `runsc.toml`: gVisor's flags for every pod; a container's writes to its own filesystem go to a file on the host's disk beside its root filesystem (experiment 30) |
+| `/etc/containerd/allmyram-runsc.toml` | root, 0644 | from `allmyram-runsc.toml`: gVisor's flags for every pod; a container's writes to its own filesystem go to a file on the host's disk beside its root filesystem (experiment 30) |
 | `/etc/cni/net.d/05-allmyram-egress.conflist` | root | network `allmyram-egress`: pods get `10.78.0.10` and up, no route out, no masquerade |
 | `/etc/allmyram/` | root, 0755 | configs and keys; nothing in it is writable by allmyram's users |
 | `/etc/allmyram/trust.json` | root:allmyram-runner, 0640 | the owner's public key, the client node keys allowed to connect, and the tailnet peer for the egress self-check; written only by `allmyram install-step`, from a join the owner approved |

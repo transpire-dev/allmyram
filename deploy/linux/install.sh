@@ -72,8 +72,9 @@
 # group allmyram-stage, which the two share (allmyram-warden, the warden's
 # own group, is containerd's socket group and root-equivalent);
 # /etc/containerd/config.toml (first original kept as
-# config.toml.before-allmyram-install); /etc/containerd/runsc.toml (gVisor's
-# settings for allmyram's pods); /etc/cni/net.d/05-allmyram-egress.conflist;
+# config.toml.before-allmyram-install);
+# /etc/containerd/allmyram-runsc.toml (gVisor's settings for allmyram's
+# pods); /etc/cni/net.d/05-allmyram-egress.conflist;
 # /usr/local/bin/{allmyram,allmyram-warden,runsc,containerd-shim-runsc-v1,gvisor-bin/};
 # /etc/allmyram (trust.json is root-owned and written only by `allmyram
 # install-step`); /var/lib/allmyram (a join saves the host certificate and
@@ -92,7 +93,7 @@
 #   rm /etc/cni/net.d/05-allmyram-egress.conflist
 #   cp /etc/containerd/config.toml.before-allmyram-install /etc/containerd/config.toml
 #   systemctl restart containerd
-#   rm /etc/containerd/runsc.toml
+#   rm /etc/containerd/allmyram-runsc.toml
 #   rm -r /etc/allmyram /var/lib/allmyram
 #   rm -r /usr/local/bin/{allmyram,allmyram-warden,runsc,containerd-shim-runsc-v1,gvisor-bin}
 #   userdel allmyram-runner; userdel allmyram-warden   (keep the group if a
@@ -155,7 +156,7 @@ for f in allmyram allmyram-warden gvisor.tar.zstd; do
   [[ -f $bin_dir/$f ]] || die "$bin_dir/$f is missing (see --bin-dir)"
 done
 unit_files=(allmyram.slice allmyram-egress.service allmyram-warden.service allmyram-runner.service)
-for f in "${unit_files[@]}" egress.nft 05-allmyram-egress.conflist containerd-cri-1.7.toml runsc.toml; do
+for f in "${unit_files[@]}" egress.nft 05-allmyram-egress.conflist containerd-cri-1.7.toml allmyram-runsc.toml; do
   [[ -f $here/$f ]] || die "$here/$f is missing; copy all of deploy/linux/ beside this script"
 done
 # The rename from allmyram-helper (below) needs the new names free.
@@ -322,7 +323,7 @@ echo "== containerd"
 # gVisor's settings, which containerd's config names (ConfigPath). The shim
 # reads the file each time it starts a pod, so it is in place before
 # containerd restarts, and a change to it alone needs no restart.
-install -o root -g root -m 0644 "$here/runsc.toml" /etc/containerd/runsc.toml
+install -o root -g root -m 0644 "$here/allmyram-runsc.toml" /etc/containerd/allmyram-runsc.toml
 config=/etc/containerd/config.toml
 sed "s/@ALLMYRAM_WARDEN_GID@/$warden_gid/" "$here/containerd-cri-1.7.toml" > "$config.new"
 containerd -c "$config.new" config dump >/dev/null || { rm -f "$config.new"; die "the rendered containerd config does not parse; $config is unchanged"; }
