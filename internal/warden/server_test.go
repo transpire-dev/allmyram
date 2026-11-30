@@ -509,6 +509,12 @@ type fakeCRI struct {
 	// afterExec, if set, runs under sandboxMu once ExecSync has recorded
 	// its call.
 	afterExec func()
+	// With blockExec or blockStarts set, ExecSync or StartContainer reports
+	// on blocked, waits for its context to end, and reports the context's
+	// error on unblocked.
+	blockExec, blockStarts atomic.Bool
+	blocked                chan struct{}
+	unblocked              chan error
 }
 
 type fakeExec struct {
@@ -524,7 +530,8 @@ type fakeExecCall struct {
 }
 
 func newFakeCRI(block bool) *fakeCRI {
-	return &fakeCRI{blockPulls: block, pullStarted: make(chan struct{}, 10), pullEnded: make(chan error, 10)}
+	return &fakeCRI{blockPulls: block, pullStarted: make(chan struct{}, 10), pullEnded: make(chan error, 10),
+		blocked: make(chan struct{}, 10), unblocked: make(chan error, 10)}
 }
 
 func (f *fakeCRI) EnsureImage(ctx context.Context, ref string) error {
@@ -552,7 +559,19 @@ func (f *fakeCRI) RunPod(_ context.Context, cfg *runtimeapi.PodSandboxConfig, _ 
 	f.sandboxes = append(f.sandboxes, cri.Pod{ID: f.podID, Labels: cfg.Labels, Ready: true})
 	return f.podID, nil
 }
-func (f *fakeCRI) StartContainer(_ context.Context, podID string, cfg *runtimeapi.ContainerConfig, _ *runtimeapi.PodSandboxConfig) (string, error) {
+
+// block waits for ctx to end, reporting on blocked and unblocked.
+func (f *fakeCRI) block(ctx context.Context) error {
+	f.blocked <- struct{}{}
+	<-ctx.Done()
+	f.unblocked <- ctx.Err()
+	return ctx.Err()
+}
+
+func (f *fakeCRI) StartContainer(ctx context.Context, podID string, cfg *runtimeapi.ContainerConfig, _ *runtimeapi.PodSandboxConfig) (string, error) {
+	if f.blockStarts.Load() {
+		return "", f.block(ctx)
+	}
 	f.sandboxMu.Lock()
 	defer f.sandboxMu.Unlock()
 	if f.podID == "" || podID != f.podID {
@@ -627,7 +646,10 @@ func (f *fakeCRI) ContainerStatus(_ context.Context, _, name string) (*runtimeap
 	}
 	return f.mainStatus, nil
 }
-func (f *fakeCRI) ExecSync(_ context.Context, containerID string, cmd []string, timeout time.Duration) (int32, []byte, []byte, error) {
+func (f *fakeCRI) ExecSync(ctx context.Context, containerID string, cmd []string, timeout time.Duration) (int32, []byte, []byte, error) {
+	if f.blockExec.Load() {
+		return 0, nil, nil, f.block(ctx)
+	}
 	f.sandboxMu.Lock()
 	defer f.sandboxMu.Unlock()
 	f.execs = append(f.execs, fakeExecCall{containerID, cmd, timeout})
@@ -1552,12 +1574,23 @@ func servicesJob() job.Job {
 // that is a plain directory.
 func liveServer(t *testing.T) (Client, ServerConfig, *fakeCRI) {
 	t.Helper()
+	return liveServerWith(t, nil)
+}
+
+// liveServerWith is liveServer with tweak applied to the server too.
+func liveServerWith(t *testing.T, tweak func(*server)) (Client, ServerConfig, *fakeCRI) {
+	t.Helper()
 	cgroup.AllowPlainDirForTests = true
 	t.Cleanup(func() { cgroup.AllowPlainDirForTests = false })
 	cfg, _ := testConfig(t)
 	fake := newFakeCRI(false)
 	fake.podID = "pod-1"
-	client := startFakeServer(t, cfg, fake, func(s *server) { s.cgroupMount = filepath.Dir(cfg.CgroupRoot) })
+	client := startFakeServer(t, cfg, fake, func(s *server) {
+		s.cgroupMount = filepath.Dir(cfg.CgroupRoot)
+		if tweak != nil {
+			tweak(s)
+		}
+	})
 	return client, cfg, fake
 }
 
@@ -1829,5 +1862,105 @@ func TestRequestWithTwoOperationsRefused(t *testing.T) {
 	}
 	if len(fake.startedNames()) != before || len(fake.execCalls()) != 0 {
 		t.Error("a request naming two operations ran one")
+	}
+}
+
+// boundedCtx ends 8 s into the test, so a blocked call that nothing
+// cancels fails the test instead of hanging it.
+func boundedCtx(t *testing.T) context.Context {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	t.Cleanup(cancel)
+	return ctx
+}
+
+// stopPromptly runs Stop, which must return well before a blocked call's
+// own limits would end it, and checks the blocked call's context was
+// cancelled.
+func stopPromptly(t *testing.T, client Client, fake *fakeCRI, run string) {
+	t.Helper()
+	began := time.Now()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := client.Stop(ctx, run); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	if took := time.Since(began); took > 2*time.Second {
+		t.Errorf("Stop took %v", took)
+	}
+	if err := waitSignal(t, fake.unblocked, "the blocked call to end"); !errors.Is(err, context.Canceled) {
+		t.Errorf("the blocked call ended with %v, want it cancelled", err)
+	}
+}
+
+// Stop cancels a Healthcheck in flight before it waits for the run's lock.
+func TestStopCancelsHealthcheck(t *testing.T) {
+	client, cfg, fake := liveServer(t)
+	j := servicesJob()
+	run := createRun(t, client, cfg, j)
+	fake.blockExec.Store(true)
+	done := make(chan error, 1)
+	go func() {
+		_, err := client.Healthcheck(boundedCtx(t), HealthcheckRequest{RunID: run, Job: j, Service: "db"})
+		done <- err
+	}()
+	waitSignal(t, fake.blocked, "the healthcheck's exec")
+	stopPromptly(t, client, fake, run)
+	if err := waitSignal(t, done, "the healthcheck's answer"); err == nil {
+		t.Error("a healthcheck cut short by Stop reported no error")
+	}
+}
+
+// Stop cancels a Start in flight before it waits for the run's lock.
+func TestStopCancelsStart(t *testing.T) {
+	client, cfg, fake := liveServer(t)
+	j := servicesJob()
+	run := createRun(t, client, cfg, j)
+	fake.blockStarts.Store(true)
+	done := make(chan error, 1)
+	go func() {
+		done <- client.Start(boundedCtx(t), StartRequest{RunID: run, Job: j, Container: job.MainContainer})
+	}()
+	waitSignal(t, fake.blocked, "the start")
+	stopPromptly(t, client, fake, run)
+	if err := waitSignal(t, done, "Start's answer"); err == nil {
+		t.Error("a Start cut short by Stop reported no error")
+	}
+}
+
+// A Start runs under the warden's create timeout, as a Create does.
+func TestStartTimesOut(t *testing.T) {
+	client, cfg, fake := liveServerWith(t, func(s *server) { s.createTimeout = 300 * time.Millisecond })
+	j := servicesJob()
+	run := createRun(t, client, cfg, j)
+	fake.blockStarts.Store(true)
+	began := time.Now()
+	err := client.Start(boundedCtx(t), StartRequest{RunID: run, Job: j, Container: job.MainContainer})
+	if err == nil {
+		t.Fatal("a Start past the create timeout succeeded")
+	}
+	if took := time.Since(began); took > 3*time.Second {
+		t.Errorf("Start took %v with a 300ms timeout", took)
+	}
+	if err := waitSignal(t, fake.unblocked, "the blocked start to end"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("the blocked start ended with %v, want its deadline", err)
+	}
+}
+
+// While the job's own container waits to be started, the run is running
+// and has no log yet: main.log doesn't exist until Start creates main.
+func TestStatusWhileMainWaits(t *testing.T) {
+	client, cfg, _ := liveServer(t)
+	j := servicesJob()
+	run := createRun(t, client, cfg, j)
+	st, err := client.Status(context.Background(), run)
+	if err != nil || st.State != StateRunning || st.LogPath != "" {
+		t.Errorf("Status before main starts = %+v, %v; want running with no log path", st, err)
+	}
+	if err := client.Start(context.Background(), StartRequest{RunID: run, Job: j, Container: job.MainContainer}); err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(cfg.LogRoot, run, "main.log")
+	if st, err := client.Status(context.Background(), run); err != nil || st.State != StateRunning || st.LogPath != want {
+		t.Errorf("Status once main started = %+v, %v; want running with log path %s", st, err, want)
 	}
 }

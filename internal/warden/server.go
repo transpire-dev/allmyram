@@ -71,7 +71,7 @@ type server struct {
 	// cgroupMount is where cgroup v2 is mounted; tests move it.
 	cgroupMount string
 
-	// mu guards runs and creating.
+	// mu guards runs, creating and operating.
 	mu sync.Mutex
 	// runs holds a lock per run, so Create and Stop of one run never
 	// interleave and never wait on another run.
@@ -79,6 +79,10 @@ type server struct {
 	// creating holds, per run, a cancel function for each Create in
 	// progress. Stop cancels them; Status reports such a run as running.
 	creating map[string]map[*int]context.CancelFunc
+	// operating holds, per run, a cancel function for each Start or
+	// Healthcheck in progress. Stop cancels them too, so it never waits on
+	// one for the run's lock.
+	operating map[string]map[*int]context.CancelFunc
 	// registries is the set of registries images may come from.
 	registries map[string]bool
 	// driverVersionFile holds the loaded NVIDIA driver's version;
@@ -186,6 +190,7 @@ func newServer(cfg ServerConfig, api criAPI) *server {
 		writeTimeout:  responseWriteTimeout,
 		runs:          map[string]*runLock{},
 		creating:      map[string]map[*int]context.CancelFunc{},
+		operating:     map[string]map[*int]context.CancelFunc{},
 		usageWarned:   map[string]bool{},
 
 		driverVersionFile: DriverVersionFile,
@@ -346,18 +351,29 @@ func (s *server) lockRun(runID string) (unlock func()) {
 
 // startCreating records a Create in progress for runID, cancellable by Stop.
 func (s *server) startCreating(runID string, cancel context.CancelFunc) (done func()) {
+	return s.register(s.creating, runID, cancel)
+}
+
+// startOperating records a Start or Healthcheck in progress for runID,
+// cancellable by Stop.
+func (s *server) startOperating(runID string, cancel context.CancelFunc) (done func()) {
+	return s.register(s.operating, runID, cancel)
+}
+
+// register adds cancel to set under runID until done is called.
+func (s *server) register(set map[string]map[*int]context.CancelFunc, runID string, cancel context.CancelFunc) (done func()) {
 	key := new(int)
 	s.mu.Lock()
-	if s.creating[runID] == nil {
-		s.creating[runID] = map[*int]context.CancelFunc{}
+	if set[runID] == nil {
+		set[runID] = map[*int]context.CancelFunc{}
 	}
-	s.creating[runID][key] = cancel
+	set[runID][key] = cancel
 	s.mu.Unlock()
 	return func() {
 		s.mu.Lock()
-		delete(s.creating[runID], key)
-		if len(s.creating[runID]) == 0 {
-			delete(s.creating, runID)
+		delete(set[runID], key)
+		if len(set[runID]) == 0 {
+			delete(set, runID)
 		}
 		s.mu.Unlock()
 	}
@@ -369,11 +385,15 @@ func (s *server) isCreating(runID string) bool {
 	return len(s.creating[runID]) > 0
 }
 
-func (s *server) cancelCreates(runID string) {
+// cancelInFlight cancels every Create, Start and Healthcheck of runID in
+// progress.
+func (s *server) cancelInFlight(runID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, cancel := range s.creating[runID] {
-		cancel()
+	for _, set := range []map[string]map[*int]context.CancelFunc{s.creating, s.operating} {
+		for _, cancel := range set[runID] {
+			cancel()
+		}
 	}
 }
 
@@ -613,6 +633,11 @@ func (s *server) doStart(ctx context.Context, r StartRequest) error {
 	if !runIDPattern.MatchString(r.RunID) {
 		return fmt.Errorf("warden: run id %q is not of the form r-<16 hex digits>", r.RunID)
 	}
+	// Registered first, so a Stop arriving at any later point cancels this
+	// Start; it gets as long as a Create would.
+	ctx, cancel := context.WithTimeout(ctx, s.createTimeout)
+	defer cancel()
+	defer s.startOperating(r.RunID, cancel)()
 	if err := r.Job.Validate(); err != nil {
 		return refuse(err.Error(), err)
 	}
@@ -690,6 +715,11 @@ func (s *server) doHealthcheck(ctx context.Context, r HealthcheckRequest) (resp 
 	if !runIDPattern.MatchString(r.RunID) {
 		return resp, fmt.Errorf("warden: run id %q is not of the form r-<16 hex digits>", r.RunID)
 	}
+	// Registered first, so a Stop arriving at any later point cancels this
+	// check. The check's own timeout bounds it otherwise.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer s.startOperating(r.RunID, cancel)()
 	if err := r.Job.Validate(); err != nil {
 		return resp, refuse(err.Error(), err)
 	}
@@ -889,7 +919,7 @@ func (s *server) doStop(ctx context.Context, runID string) (Usage, error) {
 	if !runIDPattern.MatchString(runID) {
 		return Usage{}, fmt.Errorf("warden: run id %q is not of the form r-<16 hex digits>", runID)
 	}
-	s.cancelCreates(runID)
+	s.cancelInFlight(runID)
 	defer s.lockRun(runID)()
 	s.mu.Lock()
 	delete(s.usageWarned, runID)
@@ -1035,7 +1065,8 @@ func (s *server) status(ctx context.Context, runID string) StatusResponse {
 
 // doStatus reports a run as running while a Create for it is in progress or
 // its pod exists without an exited main container; unknown when there is
-// neither a Create nor a pod.
+// neither a Create nor a pod. While the pod waits for its main container to
+// be started, LogPath is empty: the log doesn't exist yet.
 func (s *server) doStatus(ctx context.Context, runID string) (StatusResponse, error) {
 	if !runIDPattern.MatchString(runID) {
 		return StatusResponse{}, fmt.Errorf("warden: run id %q is not of the form r-<16 hex digits>", runID)
@@ -1055,8 +1086,9 @@ func (s *server) doStatus(ctx context.Context, runID string) (StatusResponse, er
 	if err != nil {
 		return StatusResponse{}, err
 	}
-	resp := StatusResponse{State: StateRunning, LogPath: logPath}
+	resp := StatusResponse{State: StateRunning}
 	if st != nil {
+		resp.LogPath = logPath
 		switch st.State {
 		case runtimeapi.ContainerState_CONTAINER_CREATED, runtimeapi.ContainerState_CONTAINER_RUNNING:
 		case runtimeapi.ContainerState_CONTAINER_EXITED:
