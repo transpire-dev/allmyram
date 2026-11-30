@@ -148,6 +148,69 @@ type fakeBackend struct {
 	onStatus func(runID string)
 	// stopDelay makes each Stop take this long first.
 	stopDelay time.Duration
+	// createdAt is when the last Create returned.
+	createdAt time.Time
+	// ops lists the Start and Healthcheck calls in order, as "start NAME"
+	// and "healthcheck NAME".
+	ops []string
+	// checkTimes holds when each Healthcheck call began, per service.
+	checkTimes map[string][]time.Time
+	// healthcheck, if set, answers the nth (from 1) Healthcheck call for a
+	// service; unset, every service is healthy at once.
+	healthcheck func(ctx context.Context, service string, n int) (warden.HealthcheckResponse, error)
+	// startErr, if set, is what Start returns for a container.
+	startErr func(container string) error
+}
+
+func (f *fakeBackend) Start(ctx context.Context, r warden.StartRequest) error {
+	f.mu.Lock()
+	f.ops = append(f.ops, "start "+r.Container)
+	startErr := f.startErr
+	f.mu.Unlock()
+	if r.RunID == "" || r.Job.Validate() != nil {
+		return errors.New("fake warden: bad start request")
+	}
+	if startErr != nil {
+		return startErr(r.Container)
+	}
+	return nil
+}
+
+func (f *fakeBackend) Healthcheck(ctx context.Context, r warden.HealthcheckRequest) (warden.HealthcheckResponse, error) {
+	f.mu.Lock()
+	f.ops = append(f.ops, "healthcheck "+r.Service)
+	if f.checkTimes == nil {
+		f.checkTimes = map[string][]time.Time{}
+	}
+	f.checkTimes[r.Service] = append(f.checkTimes[r.Service], time.Now())
+	n := len(f.checkTimes[r.Service])
+	hc := f.healthcheck
+	f.mu.Unlock()
+	if r.RunID == "" || r.Job.Validate() != nil {
+		return warden.HealthcheckResponse{}, errors.New("fake warden: bad healthcheck request")
+	}
+	if hc == nil {
+		return warden.HealthcheckResponse{Healthy: true}, nil
+	}
+	return hc(ctx, r.Service, n)
+}
+
+func (f *fakeBackend) opLog() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.ops...)
+}
+
+func (f *fakeBackend) checksOf(service string) []time.Time {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]time.Time(nil), f.checkTimes[service]...)
+}
+
+func (f *fakeBackend) lastCreate() time.Time {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.createdAt
 }
 
 func (f *fakeBackend) Create(ctx context.Context, r warden.CreateRequest) (warden.CreateResponse, error) {
@@ -170,6 +233,7 @@ func (f *fakeBackend) Create(ctx context.Context, r warden.CreateRequest) (warde
 	defer f.mu.Unlock()
 	f.creates = append(f.creates, r)
 	f.events = append(f.events, "create-returned")
+	f.createdAt = time.Now()
 	if f.workspaceRoot != "" && f.createErr == nil {
 		if err := os.Rename(filepath.Join(f.stagingRoot, r.RunID), filepath.Join(f.workspaceRoot, r.RunID)); err != nil {
 			return warden.CreateResponse{Error: err.Error()}, err

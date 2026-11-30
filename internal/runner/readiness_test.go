@@ -1,0 +1,526 @@
+package runner
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"allmyram/internal/warden"
+	"allmyram/job"
+)
+
+// fastCheck is a healthcheck with timings short enough for tests.
+func fastCheck() job.Healthcheck {
+	return job.Healthcheck{Test: []string{"CMD", "pg_isready"}, Interval: 20 * time.Millisecond,
+		Timeout: time.Second, StartInterval: 5 * time.Millisecond, Retries: 3}
+}
+
+// waitingJob is testJob with a service db, checked by hc, whose health the
+// job's own container waits on.
+func waitingJob(hc job.Healthcheck) job.Job {
+	j := testJob()
+	j.Services = []job.Service{{Name: "db", Image: "postgres:17", Healthcheck: &hc}}
+	j.DependsOn = []job.Dependency{{Service: "db", Condition: job.ServiceHealthy}}
+	return j
+}
+
+// submitJob submits j against a fresh snapshot.
+func (g *testRig) submitJob(j job.Job) (string, error) {
+	g.t.Helper()
+	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
+	return g.r.Submit(context.Background(), SubmitRequest{Job: j, Repo: repo, Snapshot: snap})
+}
+
+// mustSubmit submits j and fails the test if Submit does.
+func (g *testRig) mustSubmit(j job.Job) string {
+	g.t.Helper()
+	id, err := g.submitJob(j)
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	return id
+}
+
+// alwaysUnhealthy answers every check with output.
+func alwaysUnhealthy(output string) func(context.Context, string, int) (warden.HealthcheckResponse, error) {
+	return func(context.Context, string, int) (warden.HealthcheckResponse, error) {
+		return warden.HealthcheckResponse{Output: output, LogTail: "db log\n"}, nil
+	}
+}
+
+// waitForChecks waits until service has been checked at least n times.
+func (g *testRig) waitForChecks(service string, n int) {
+	g.t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for len(g.backend.checksOf(service)) < n {
+		if time.Now().After(deadline) {
+			g.t.Fatalf("service %s checked %d times, want at least %d", service, len(g.backend.checksOf(service)), n)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func TestSubmitAnswersBeforeHealthy(t *testing.T) {
+	s := newSSHRig(t)
+	hc := fastCheck()
+	hc.StartPeriod = time.Hour // failures don't count, so the run keeps waiting
+	s.backend.healthcheck = alwaysUnhealthy("no response")
+	id := s.mustSubmit(waitingJob(hc))
+
+	rec := s.record(id)
+	if rec.State != WaitingForServices || !slices.Equal(rec.WaitingFor, []string{"db"}) || rec.PodIP != "10.78.0.10" {
+		t.Fatalf("record after Submit %+v, want WaitingForServices for db with the pod's IP", rec)
+	}
+	s.waitForChecks("db", 2)
+	out, stderr, status := s.run("status "+id, "")
+	if status != 0 {
+		t.Fatalf("status: %d %q", status, stderr)
+	}
+	var st struct {
+		State      State    `json:"state"`
+		WaitingFor []string `json:"waiting_for"`
+	}
+	if err := json.Unmarshal([]byte(out), &st); err != nil {
+		t.Fatalf("status output %q: %v", out, err)
+	}
+	if st.State != WaitingForServices || !slices.Equal(st.WaitingFor, []string{"db"}) {
+		t.Errorf("status %q, want WaitingForServices and waiting_for [db]", out)
+	}
+	if slices.Contains(s.backend.opLog(), "start main") {
+		t.Errorf("calls %q: the job's container started before db was healthy", s.backend.opLog())
+	}
+}
+
+func TestWaitThenRun(t *testing.T) {
+	g := newTestRig(t)
+	g.backend.healthcheck = func(_ context.Context, _ string, n int) (warden.HealthcheckResponse, error) {
+		return warden.HealthcheckResponse{Healthy: n >= 3, Output: "not yet"}, nil
+	}
+	id := g.mustSubmit(waitingJob(fastCheck()))
+	rec := g.waitFor(id, func(rec Record) bool { return rec.State == Running })
+	if rec.WaitingFor != nil {
+		t.Errorf("waiting for %q once running, want nothing", rec.WaitingFor)
+	}
+	want := []string{"healthcheck db", "healthcheck db", "healthcheck db", "start main"}
+	if got := g.backend.opLog(); !slices.Equal(got, want) {
+		t.Errorf("calls %q, want %q", got, want)
+	}
+	g.backend.setStatus(id, warden.StatusResponse{State: warden.StateExited, Reason: "Completed", LogPath: "/logs/main.log"})
+	rec = g.waitFor(id, tornDown)
+	if rec.State != Exited || rec.Reason != "Completed" || rec.ExitCode != 0 || rec.LogPath != "/logs/main.log" {
+		t.Errorf("record %+v, want Exited/Completed", rec)
+	}
+	if got := g.backend.opLog(); !slices.Equal(got, want) {
+		t.Errorf("calls %q after the run, want no more than %q", got, want)
+	}
+}
+
+func TestHealthRules(t *testing.T) {
+	t.Run("start period", func(t *testing.T) {
+		// Failures in the start period don't count and come every
+		// StartInterval; after it, Retries failures, Interval apart, end the
+		// run.
+		g := newTestRig(t)
+		hc := fastCheck()
+		hc.StartPeriod, hc.StartInterval, hc.Interval, hc.Retries = 200*time.Millisecond, 10*time.Millisecond, 60*time.Millisecond, 2
+		g.backend.healthcheck = alwaysUnhealthy("no response")
+		id := g.mustSubmit(waitingJob(hc))
+		rec := g.waitFor(id, tornDown)
+		if rec.Reason != "StartFailed" || !strings.HasPrefix(rec.FailureDetail, `service "db" did not become healthy after 2 checks: `) {
+			t.Fatalf("record %+v, want StartFailed after 2 checks", rec)
+		}
+		t0, checks := g.backend.lastCreate(), g.backend.checksOf("db")
+		var inPeriod []time.Time
+		for _, c := range checks {
+			if c.Sub(t0) < 190*time.Millisecond {
+				inPeriod = append(inPeriod, c)
+			}
+		}
+		if len(inPeriod) < 5 {
+			t.Errorf("%d checks in the start period, want them every 10ms", len(inPeriod))
+		} else if avg := inPeriod[len(inPeriod)-1].Sub(inPeriod[0]) / time.Duration(len(inPeriod)-1); avg > 40*time.Millisecond {
+			t.Errorf("checks in the start period %v apart on average, want the 10ms start interval", avg)
+		}
+		last := checks[len(checks)-2:]
+		if last[0].Sub(t0) < hc.StartPeriod || last[1].Sub(last[0]) < hc.Interval {
+			t.Errorf("counted checks at %v and %v after the start, want both after the 200ms start period and 60ms apart",
+				last[0].Sub(t0), last[1].Sub(t0))
+		}
+	})
+	t.Run("retries at interval", func(t *testing.T) {
+		g := newTestRig(t)
+		hc := fastCheck()
+		hc.Interval, hc.Retries = 30*time.Millisecond, 3
+		g.backend.healthcheck = alwaysUnhealthy("no response")
+		id := g.mustSubmit(waitingJob(hc))
+		rec := g.waitFor(id, tornDown)
+		if rec.Reason != "StartFailed" || !strings.HasPrefix(rec.FailureDetail, `service "db" did not become healthy after 3 checks: `) {
+			t.Fatalf("record %+v, want StartFailed after 3 checks", rec)
+		}
+		t0, checks := g.backend.lastCreate(), g.backend.checksOf("db")
+		if len(checks) != 3 {
+			t.Fatalf("%d checks, want 3", len(checks))
+		}
+		// As Docker does, the first check comes an interval after the start.
+		prev := t0
+		for i, c := range checks {
+			if c.Sub(prev) < hc.Interval {
+				t.Errorf("check %d came %v after the one before, want at least the 30ms interval", i+1, c.Sub(prev))
+			}
+			prev = c
+		}
+	})
+	t.Run("success in the start period", func(t *testing.T) {
+		g := newTestRig(t)
+		hc := fastCheck()
+		hc.StartPeriod, hc.Retries = time.Hour, 1
+		g.backend.healthcheck = func(_ context.Context, _ string, n int) (warden.HealthcheckResponse, error) {
+			return warden.HealthcheckResponse{Healthy: n == 4}, nil
+		}
+		id := g.mustSubmit(waitingJob(hc))
+		g.waitFor(id, func(rec Record) bool { return rec.State == Running })
+		if n := len(g.backend.checksOf("db")); n != 4 {
+			t.Errorf("%d checks, want 4", n)
+		}
+	})
+	t.Run("healthy for good", func(t *testing.T) {
+		// db passes at once; cache only on its 4th check. db is not checked
+		// again while the run waits for cache.
+		g := newTestRig(t)
+		dbHC, cacheHC := fastCheck(), fastCheck()
+		cacheHC.Retries = 5
+		j := testJob()
+		j.Services = []job.Service{
+			{Name: "db", Image: "postgres:17", Healthcheck: &dbHC},
+			{Name: "cache", Image: "redis:7", Healthcheck: &cacheHC},
+		}
+		j.DependsOn = []job.Dependency{{Service: "db", Condition: job.ServiceHealthy}, {Service: "cache", Condition: job.ServiceHealthy}}
+		g.backend.healthcheck = func(_ context.Context, svc string, n int) (warden.HealthcheckResponse, error) {
+			return warden.HealthcheckResponse{Healthy: svc == "db" || n == 4}, nil
+		}
+		id := g.mustSubmit(j)
+		g.waitFor(id, func(rec Record) bool { return rec.State == Running })
+		if n := len(g.backend.checksOf("db")); n != 1 {
+			t.Errorf("db checked %d times, want once", n)
+		}
+		if n := len(g.backend.checksOf("cache")); n != 4 {
+			t.Errorf("cache checked %d times, want 4", n)
+		}
+	})
+}
+
+func TestServiceExitedWhileWaiting(t *testing.T) {
+	g := newTestRig(t)
+	hc := fastCheck()
+	hc.StartPeriod = time.Hour // an exit ends the wait even in the start period
+	g.backend.healthcheck = func(context.Context, string, int) (warden.HealthcheckResponse, error) {
+		return warden.HealthcheckResponse{Exited: true, LogTail: "FATAL: bad config\n"}, nil
+	}
+	id := g.mustSubmit(waitingJob(hc))
+	rec := g.waitFor(id, tornDown)
+	want := "service \"db\" exited before it was healthy\n--- end of its log ---\nFATAL: bad config\n"
+	if rec.State != Stopped || rec.Reason != "StartFailed" || rec.FailureDetail != want {
+		t.Errorf("record %+v, want Stopped/StartFailed with detail %q", rec, want)
+	}
+	if rec.WaitingFor != nil {
+		t.Errorf("an ended run still waits for %q", rec.WaitingFor)
+	}
+	if got := g.backend.stopped(); !slices.Equal(got, []string{id}) {
+		t.Errorf("Stop calls %v, want one for %s", got, id)
+	}
+	if slices.Contains(g.backend.opLog(), "start main") {
+		t.Errorf("calls %q: the job's container started", g.backend.opLog())
+	}
+}
+
+func TestUnhealthyDetail(t *testing.T) {
+	t.Run("short", func(t *testing.T) {
+		g := newTestRig(t)
+		g.backend.healthcheck = func(context.Context, string, int) (warden.HealthcheckResponse, error) {
+			return warden.HealthcheckResponse{Output: "localhost:5432 - no response\n", LogTail: "starting\n"}, nil
+		}
+		id := g.mustSubmit(waitingJob(fastCheck()))
+		rec := g.waitFor(id, tornDown)
+		want := "service \"db\" did not become healthy after 3 checks: localhost:5432 - no response\n--- end of its log ---\nstarting\n"
+		if rec.Reason != "StartFailed" || rec.FailureDetail != want {
+			t.Errorf("record %+v, want StartFailed with detail %q", rec, want)
+		}
+	})
+	t.Run("capped", func(t *testing.T) {
+		g := newTestRig(t)
+		output, tail := strings.Repeat("o", 6000), strings.Repeat("l", 6000)
+		g.backend.healthcheck = func(context.Context, string, int) (warden.HealthcheckResponse, error) {
+			return warden.HealthcheckResponse{Output: output, LogTail: tail}, nil
+		}
+		id := g.mustSubmit(waitingJob(fastCheck()))
+		rec := g.waitFor(id, tornDown)
+		d := rec.FailureDetail
+		if len(d) > 9<<10 {
+			t.Errorf("detail is %d bytes, want at most 9 KiB", len(d))
+		}
+		head, rest, ok := strings.Cut(d, "\n--- end of its log ---\n")
+		if !ok || head != `service "db" did not become healthy after 3 checks: `+output[:warden.MaxReportBytes] || rest != tail[:warden.MaxReportBytes] {
+			t.Errorf("detail %q..., want the start of the output and the end of the log, %d bytes each", d[:100], warden.MaxReportBytes)
+		}
+	})
+}
+
+func TestCheckFailureDetail(t *testing.T) {
+	// The client is given the warden's Detail, never its Error, which can
+	// hold runsc's text.
+	const runscText = `runsc: exec "pg_isready": executable file not found in $PATH`
+	for _, tc := range []struct {
+		name, detail, want string
+	}{
+		{"with detail", `service "db"'s healthcheck could not run in its image`,
+			"service \"db\"'s healthcheck could not run in its image\n--- end of its log ---\ndb log\n"},
+		{"without detail", "",
+			"could not run service \"db\"'s healthcheck (details in the runner's log)\n--- end of its log ---\ndb log\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newTestRig(t)
+			g.backend.healthcheck = func(context.Context, string, int) (warden.HealthcheckResponse, error) {
+				resp := warden.HealthcheckResponse{LogTail: "db log\n", Error: runscText, Detail: tc.detail}
+				return resp, &warden.Error{Message: runscText, Detail: tc.detail}
+			}
+			id := g.mustSubmit(waitingJob(fastCheck()))
+			rec := g.waitFor(id, tornDown)
+			if rec.Reason != "StartFailed" || rec.FailureDetail != tc.want {
+				t.Errorf("record %+v, want StartFailed with detail %q", rec, tc.want)
+			}
+			if n := len(g.backend.checksOf("db")); n != 1 {
+				t.Errorf("%d checks, want the first refusal to end the run", n)
+			}
+		})
+	}
+}
+
+func TestHealthcheckCallFailureIsRetried(t *testing.T) {
+	// A call that never reached the warden says nothing about the service:
+	// it is logged and tried again, and doesn't count as a failed check.
+	g := newTestRig(t)
+	hc := fastCheck()
+	hc.Retries = 1
+	g.backend.healthcheck = func(_ context.Context, _ string, n int) (warden.HealthcheckResponse, error) {
+		if n < 3 {
+			return warden.HealthcheckResponse{}, errWardenDown
+		}
+		return warden.HealthcheckResponse{Healthy: true}, nil
+	}
+	id := g.mustSubmit(waitingJob(hc))
+	g.waitFor(id, func(rec Record) bool { return rec.State == Running })
+	if n := len(g.backend.checksOf("db")); n != 3 {
+		t.Errorf("%d checks, want 3", n)
+	}
+	if logs := g.logs.String(); strings.Count(logs, "could not reach the warden to check a service's health") != 1 {
+		t.Errorf("logs %q, want the failing calls logged once", logs)
+	}
+}
+
+func TestStartRefusedDetail(t *testing.T) {
+	const runscText = "warden: start container: /var/lib/allmyram/secret-path"
+	for _, tc := range []struct {
+		name, container, detail, want string
+	}{
+		{"job's container with detail", "main", `image "alpine" is not allowed on this runner`, `image "alpine" is not allowed on this runner`},
+		{"job's container without detail", "main", "", "the warden could not start the job's container (details in the runner's log)"},
+		{"service without detail", "web", "", `the warden could not start service "web" (details in the runner's log)`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newTestRig(t)
+			g.backend.startErr = func(container string) error {
+				if container != tc.container {
+					return nil
+				}
+				return &warden.Error{Message: runscText, Detail: tc.detail}
+			}
+			dbHC := fastCheck()
+			j := testJob()
+			j.Services = []job.Service{
+				{Name: "db", Image: "postgres:17", Healthcheck: &dbHC},
+				{Name: "web", Image: "nginx", DependsOn: []job.Dependency{{Service: "db", Condition: job.ServiceHealthy}}},
+			}
+			id := g.mustSubmit(j)
+			rec := g.waitFor(id, tornDown)
+			if rec.State != Stopped || rec.Reason != "StartFailed" || rec.FailureDetail != tc.want {
+				t.Errorf("record %+v, want Stopped/StartFailed with detail %q", rec, tc.want)
+			}
+		})
+	}
+}
+
+func TestServiceToServiceHealth(t *testing.T) {
+	g := newTestRig(t)
+	aHC := fastCheck()
+	j := testJob()
+	j.Services = []job.Service{
+		{Name: "a", Image: "postgres:17", Healthcheck: &aHC},
+		{Name: "b", Image: "app", DependsOn: []job.Dependency{{Service: "a", Condition: job.ServiceHealthy}}},
+	}
+	j.DependsOn = []job.Dependency{{Service: "b", Condition: job.ServiceStarted}}
+	g.backend.healthcheck = func(_ context.Context, _ string, n int) (warden.HealthcheckResponse, error) {
+		return warden.HealthcheckResponse{Healthy: n == 2}, nil
+	}
+	id := g.mustSubmit(j)
+	g.waitFor(id, func(rec Record) bool { return rec.State == Running })
+	want := []string{"healthcheck a", "healthcheck a", "start b", "start main"}
+	if got := g.backend.opLog(); !slices.Equal(got, want) {
+		t.Errorf("calls %q, want %q", got, want)
+	}
+}
+
+// blockingCheck makes every healthcheck wait until its context ends, then
+// sends the context's error on ended. entered is signalled as each begins.
+func blockingCheck(entered chan<- struct{}, ended chan<- error) func(context.Context, string, int) (warden.HealthcheckResponse, error) {
+	return func(ctx context.Context, _ string, _ int) (warden.HealthcheckResponse, error) {
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		<-ctx.Done()
+		ended <- ctx.Err()
+		return warden.HealthcheckResponse{}, ctx.Err()
+	}
+}
+
+func TestCancelWhileWaiting(t *testing.T) {
+	g := newTestRig(t)
+	entered, ended := make(chan struct{}, 1), make(chan error, 1)
+	g.backend.healthcheck = blockingCheck(entered, ended)
+	id := g.mustSubmit(waitingJob(fastCheck()))
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("no healthcheck began")
+	}
+	start := time.Now()
+	if err := g.r.Cancel(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Errorf("Cancel took %v", elapsed)
+	}
+	if rec := g.record(id); rec.State != Stopped || rec.Reason != "Cancelled" || rec.TeardownPending {
+		t.Errorf("record %+v, want Stopped/Cancelled and torn down", rec)
+	}
+	select {
+	case err := <-ended:
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("the blocked healthcheck's context ended with %v, want cancelled", err)
+		}
+	case <-time.After(time.Second):
+		t.Error("the blocked healthcheck's context was not cancelled")
+	}
+}
+
+func TestTimeLimitCoversWaiting(t *testing.T) {
+	const limit = 200 * time.Millisecond
+	t.Run("checks keep failing", func(t *testing.T) {
+		g := newTestRig(t)
+		hc := fastCheck()
+		hc.StartPeriod = time.Hour
+		g.backend.healthcheck = alwaysUnhealthy("no response")
+		j := waitingJob(hc)
+		j.TimeLimit = limit
+		id := g.mustSubmit(j)
+		if rec := g.waitFor(id, tornDown); rec.State != Exited || rec.Reason != "TimedOut" {
+			t.Errorf("record %+v, want Exited/TimedOut", rec)
+		}
+	})
+	t.Run("blocked check", func(t *testing.T) {
+		g := newTestRig(t)
+		entered, ended := make(chan struct{}, 1), make(chan error, 1)
+		g.backend.healthcheck = blockingCheck(entered, ended)
+		j := waitingJob(fastCheck())
+		j.TimeLimit = limit
+		id := g.mustSubmit(j)
+		answered := time.Now()
+		rec := g.waitFor(id, finished)
+		if rec.State != Exited || rec.Reason != "TimedOut" {
+			t.Errorf("record %+v, want Exited/TimedOut", rec)
+		}
+		if late := time.Since(answered) - limit; late > g.r.poll+300*time.Millisecond {
+			t.Errorf("timed out %v after the limit, want within a poll", late)
+		}
+		select {
+		case err := <-ended:
+			if err == nil {
+				t.Error("the blocked healthcheck's context did not end")
+			}
+		case <-time.After(time.Second):
+			t.Error("the blocked healthcheck's context did not end")
+		}
+	})
+}
+
+func TestAttachWhileWaiting(t *testing.T) {
+	s := newSSHRig(t)
+	release := make(chan struct{})
+	s.backend.healthcheck = func(context.Context, string, int) (warden.HealthcheckResponse, error) {
+		select {
+		case <-release:
+			return warden.HealthcheckResponse{Healthy: true}, nil
+		default:
+			return warden.HealthcheckResponse{Output: "not yet"}, nil
+		}
+	}
+	hc := fastCheck()
+	hc.StartPeriod = time.Hour
+	id := s.mustSubmit(waitingJob(hc))
+	logPath := filepath.Join(t.TempDir(), "main.log")
+	if err := os.WriteFile(logPath, []byte(criLine("stdout", "F", "hello")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s.backend.setStatus(id, warden.StatusResponse{State: warden.StateRunning, LogPath: logPath})
+	lines := s.attachStreaming(id)
+	select {
+	case l, ok := <-lines:
+		t.Fatalf("attach sent %q (open %v) while the run waited, want it to wait too", l, ok)
+	case <-time.After(150 * time.Millisecond):
+	}
+	close(release)
+	select {
+	case l := <-lines:
+		if !strings.Contains(l, b64("hello\n")) {
+			t.Fatalf("attach's first line %q, want the job's output", l)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("attach sent nothing once the job's container started")
+	}
+	s.backend.setStatus(id, warden.StatusResponse{State: warden.StateExited, Reason: "Completed", LogPath: logPath})
+	var rest []string
+	for l := range lines {
+		rest = append(rest, l)
+	}
+	if len(rest) != 1 || !strings.Contains(rest[0], `"reason":"Completed"`) {
+		t.Errorf("attach ended with %q, want the Completed final line", rest)
+	}
+}
+
+func TestNoServicesUnchanged(t *testing.T) {
+	startedOnly := testJob()
+	startedOnly.Services = []job.Service{{Name: "db", Image: "postgres:17"}}
+	startedOnly.DependsOn = []job.Dependency{{Service: "db", Condition: job.ServiceStarted}}
+	for name, j := range map[string]job.Job{"no services": testJob(), "only service_started": startedOnly} {
+		t.Run(name, func(t *testing.T) {
+			g := newTestRig(t)
+			id := g.mustSubmit(j)
+			if rec := g.record(id); rec.State != Running || rec.WaitingFor != nil {
+				t.Fatalf("record after Submit %+v, want Running", rec)
+			}
+			g.backend.setStatus(id, warden.StatusResponse{State: warden.StateExited, Reason: "Completed"})
+			if rec := g.waitFor(id, tornDown); rec.State != Exited || rec.Reason != "Completed" {
+				t.Errorf("record %+v, want Exited/Completed", rec)
+			}
+			if ops := g.backend.opLog(); len(ops) != 0 {
+				t.Errorf("calls %q, want no Start or Healthcheck", ops)
+			}
+		})
+	}
+}

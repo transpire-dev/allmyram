@@ -20,9 +20,13 @@ type State string
 
 const (
 	Starting State = "Starting"
-	Running  State = "Running"
-	Exited   State = "Exited"
-	Stopped  State = "Stopped"
+	// WaitingForServices: the run's sandbox exists, and the runner is
+	// waiting for services to pass their healthchecks before it starts the
+	// containers that wait on them, the job's own last.
+	WaitingForServices State = "WaitingForServices"
+	Running            State = "Running"
+	Exited             State = "Exited"
+	Stopped            State = "Stopped"
 )
 
 // Record is everything the runner remembers about one run.
@@ -41,6 +45,9 @@ type Record struct {
 	// "Cancelled", "RunnerRestarted" or "StartFailed".
 	Reason string
 	PodIP  string
+	// WaitingFor lists, while the run is WaitingForServices, the services
+	// whose health a container not yet started waits on.
+	WaitingFor []string `json:",omitempty"`
 	// LogPath is the main container's CRI log, as the warden reports it.
 	LogPath string
 	// FailureDetail says why a StartFailed run did not start, in the words

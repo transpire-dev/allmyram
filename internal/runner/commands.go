@@ -61,13 +61,16 @@ func (r *Runner) cmdSubmit(ctx context.Context, s sshsrv.Session) error {
 
 // statusLine is what `status` prints.
 type statusLine struct {
-	RunID    string    `json:"run_id"`
-	State    State     `json:"state"`
-	ExitCode int       `json:"exit_code"`
-	Reason   string    `json:"reason"`
-	Detail   string    `json:"detail,omitempty"` // why a StartFailed run did not start
-	Created  time.Time `json:"created"`
-	Finished time.Time `json:"finished,omitzero"`
+	RunID    string `json:"run_id"`
+	State    State  `json:"state"`
+	ExitCode int    `json:"exit_code"`
+	Reason   string `json:"reason"`
+	Detail   string `json:"detail,omitempty"` // why a StartFailed run did not start
+	// WaitingFor lists the services whose health a WaitingForServices run
+	// still waits on.
+	WaitingFor []string  `json:"waiting_for,omitempty"`
+	Created    time.Time `json:"created"`
+	Finished   time.Time `json:"finished,omitzero"`
 	// TeardownPending: the run has ended, but its sandbox is not stopped yet.
 	TeardownPending bool `json:"teardown_pending,omitempty"`
 	// Pads says what became of the run's pads, once it is stopped.
@@ -84,7 +87,7 @@ func (r *Runner) cmdStatus(ctx context.Context, s sshsrv.Session) error {
 	}
 	return json.NewEncoder(s.Stdout()).Encode(statusLine{
 		RunID: rec.RunID, State: rec.State, ExitCode: rec.ExitCode, Reason: rec.Reason,
-		Detail: rec.FailureDetail, Created: rec.Created, Finished: rec.Finished,
+		Detail: rec.FailureDetail, WaitingFor: rec.WaitingFor, Created: rec.Created, Finished: rec.Finished,
 		TeardownPending: rec.TeardownPending, Pads: rec.PadResults,
 	})
 }
