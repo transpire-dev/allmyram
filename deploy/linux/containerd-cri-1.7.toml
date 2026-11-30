@@ -23,5 +23,9 @@ version = 2
     runtime_type = "io.containerd.runc.v2"
   [plugins."io.containerd.grpc.v1.cri".containerd.runtimes.runsc]
     runtime_type = "io.containerd.runsc.v1"
+  # gVisor's own settings (runsc.toml, installed beside this file).
+  [plugins."io.containerd.grpc.v1.cri".containerd.runtimes.runsc.options]
+    TypeUrl = "io.containerd.runsc.v1.options"
+    ConfigPath = "/etc/containerd/runsc.toml"
   [plugins."io.containerd.internal.v1.opt"]
     path = "/var/lib/containerd/opt"

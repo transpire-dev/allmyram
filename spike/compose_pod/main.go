@@ -52,16 +52,19 @@ const (
 )
 
 var (
-	socket  = flag.String("socket", "/run/containerd/containerd.sock", "containerd's CRI socket")
-	handler = flag.String("handler", "runsc", "CRI runtime handler")
-	logDir  = flag.String("logdir", "", "absolute directory for the pod's container logs (must exist; empty: a new directory under /tmp)")
-	keep    = flag.Bool("keep", false, "leave the pod running")
+	socket            = flag.String("socket", "/run/containerd/containerd.sock", "containerd's CRI socket")
+	handler           = flag.String("handler", "runsc", "CRI runtime handler")
+	logDir            = flag.String("logdir", "", "absolute directory for the pod's container logs (must exist; empty: a new directory under /tmp)")
+	keep              = flag.Bool("keep", false, "leave the pod running")
+	overlayAnnotation = flag.String("overlay-annotation", "", "if set, the pod's dev.gvisor.flag.overlay2 annotation (containerd passes it on only if the runtime's pod_annotations lists it)")
+	hostNet           = flag.Bool("hostnet", false, "use the host's network namespace, so the pod needs no CNI network (experiment 30's scratch containerd)")
 
 	mib       = flag.Int("mib", 2048, "overlay: MiB to write")
 	diskPath  = flag.String("disk", "/var/lib/containerd", "overlay: a path on the filesystem containerd keeps containers' root filesystems on, for free space")
 	watchDir  = flag.String("watch", "", "overlay: a directory to search for files of 64 MiB or more before and after (needs read access, so usually root)")
 	writeDir  = flag.String("dir", "/tmp", "overlay: the directory in the container to write into")
 	writeUser = flag.Int64("uid", 999, "overlay: the uid that writes")
+	limitMiB  = flag.Int("limit", 0, "overlay: if set, write this many MiB to the sandbox cgroup's memory.max before writing (needs write access to it, so usually root)")
 )
 
 type probe struct {
@@ -141,6 +144,9 @@ func (p *probe) startPod(ctx context.Context, name string) {
 	}
 	uid := fmt.Sprintf("%s-%d", name, time.Now().UnixNano())
 	ns := &runtimeapi.NamespaceOption{Network: runtimeapi.NamespaceMode_POD, Pid: runtimeapi.NamespaceMode_POD, Ipc: runtimeapi.NamespaceMode_POD}
+	if *hostNet {
+		ns.Network = runtimeapi.NamespaceMode_NODE
+	}
 	p.cfg = &runtimeapi.PodSandboxConfig{
 		Metadata:     &runtimeapi.PodSandboxMetadata{Name: name, Uid: uid, Namespace: spikeNamespace},
 		Hostname:     name,
@@ -148,6 +154,9 @@ func (p *probe) startPod(ctx context.Context, name string) {
 		Linux: &runtimeapi.LinuxPodSandboxConfig{
 			SecurityContext: &runtimeapi.LinuxSandboxSecurityContext{NamespaceOptions: ns},
 		},
+	}
+	if *overlayAnnotation != "" {
+		p.cfg.Annotations = map[string]string{"dev.gvisor.flag.overlay2": *overlayAnnotation}
 	}
 	check(os.MkdirAll(p.cfg.LogDirectory, 0o755))
 	start := time.Now()
@@ -368,12 +377,16 @@ func (p *probe) overlay(ctx context.Context) {
 	p.container(ctx, "writer", debianImage, []string{"sleep", "infinity"}, nil, nil, *writeUser)
 	cg := p.sandboxCgroup(ctx)
 	say("sandbox cgroup %s", cg)
+	if *limitMiB > 0 {
+		check(os.WriteFile(filepath.Join(cg, "memory.max"), []byte(fmt.Sprint(*limitMiB<<20)), 0o644))
+		say("sandbox cgroup memory.max set to %d MiB", *limitMiB)
+	}
 	free0 := freeMiB(*diskPath)
 	p.memory(cg, "before")
 	p.report(ctx, "writer", 10, "sh", "-c", "id; df -m / | tail -1; grep ' / ' /proc/mounts")
 	file := filepath.Join(*writeDir, "big")
 	code := p.report(ctx, "writer", 900, "sh", "-c",
-		fmt.Sprintf("dd if=/dev/urandom of=%s bs=1M count=%d 2>&1 | tail -1; sync; ls -l %s; df -m / | tail -1", file, *mib, file))
+		fmt.Sprintf("dd if=/dev/urandom of=%s bs=1M count=%d 2>&1 | tail -4; sync; ls -l %s; df -m / | tail -1", file, *mib, file))
 	p.memory(cg, "after the write")
 	free1 := freeMiB(*diskPath)
 	say("free space on %s: %d MiB before, %d MiB after (%+d MiB)", *diskPath, free0, free1, free1-free0)
@@ -440,7 +453,13 @@ func (p *probe) memory(cg, when string) {
 	}
 	var n int64
 	fmt.Sscan(strings.TrimSpace(string(cur)), &n)
-	say("memory %s: current=%dMiB %s", when, n>>20, strings.Join(fields, " "))
+	var peak int64
+	if b, err := os.ReadFile(filepath.Join(cg, "memory.peak")); err == nil {
+		fmt.Sscan(strings.TrimSpace(string(b)), &peak)
+	}
+	events, _ := os.ReadFile(filepath.Join(cg, "memory.events"))
+	say("memory %s: current=%dMiB peak=%dMiB %s; events: %s", when, n>>20, peak>>20, strings.Join(fields, " "),
+		strings.Join(strings.Fields(string(events)), " "))
 }
 
 func freeMiB(path string) int64 {
