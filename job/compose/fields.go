@@ -133,6 +133,7 @@ var fieldPolicy = map[string]fieldRule{
 	"uts":            {action: refused, reason: reasonNamespaces},
 	"cgroup":         {action: refused, reason: reasonNamespaces},
 	"runtime":        {action: refused, reason: reasonRuntime},
+	"pre_start":      {action: refused, reason: reasonHooks},
 	"post_start":     {action: refused, reason: reasonHooks},
 	"pre_stop":       {action: refused, reason: reasonHooks},
 	"models":         {action: refused, reason: reasonModels},

@@ -213,6 +213,7 @@ func TestRefusedFields(t *testing.T) {
 		{fieldCase{name: "uts", lines: "uts: host\n"}, "uts"},
 		{fieldCase{name: "runtime", lines: "runtime: runc\n"}, "runtime"},
 		{fieldCase{name: "cgroup", lines: "cgroup: host\n"}, "cgroup"},
+		{fieldCase{name: "pre_start", lines: "pre_start: [{command: [echo, setup]}]\n"}, "pre_start"},
 		{fieldCase{name: "post_start", lines: "post_start: [{command: [echo, hi]}]\n"}, "post_start"},
 		{fieldCase{name: "pre_stop", lines: "pre_stop: [{command: [echo, bye]}]\n"}, "pre_stop"},
 		{fieldCase{name: "models", lines: "models: [llm]\n", top: "models: {llm: {model: ai/smollm2}}\n"}, "models"},

@@ -165,7 +165,7 @@ with Compose's `!reset` tag, such as `user: !reset null`.
 | `gpus` | Compose's GPU syntax is not supported; use `--gpu` |
 | `volumes_from` | those volumes wouldn't be mounted |
 | `runtime` | the container would run under a different runtime |
-| `post_start`, `pre_stop` | those hooks wouldn't run |
+| `pre_start`, `post_start`, `pre_stop` | those hooks wouldn't run |
 | `models` | the models wouldn't be provided |
 | `provider` | a provider service has no container allmyram can run |
 
