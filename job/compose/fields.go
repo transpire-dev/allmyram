@@ -60,6 +60,12 @@ const (
 	reasonBind        = "bind mounts are not supported"
 	reasonBuild       = "allmyram does not build images, and there is no image to pull"
 	reasonBuildImage  = "the image is pulled, not built"
+	reasonGroups      = "the process would run with different groups"
+	reasonVolumesFrom = "those volumes wouldn't be mounted"
+	reasonRuntime     = "the container would run under a different runtime"
+	reasonHooks       = "those hooks wouldn't run"
+	reasonModels      = "the models wouldn't be provided"
+	reasonProvider    = "a provider service has no container allmyram can run"
 )
 
 // fieldPolicy maps every service field the spec names, by its Compose name,
@@ -107,19 +113,31 @@ var fieldPolicy = map[string]fieldRule{
 	"read_only":         {action: warned, reason: reasonUnsupported},
 
 	// Refused.
-	"build":        {check: checkBuild},
-	"privileged":   {action: refused, reason: reasonPowers},
-	"cap_add":      {action: refused, reason: reasonPowers},
-	"devices":      {action: refused, reason: reasonPowers},
-	"network_mode": {action: refused, reason: reasonNamespaces},
-	"pid":          {action: refused, reason: reasonNamespaces},
-	"ipc":          {action: refused, reason: reasonNamespaces},
-	"user":         {action: refused, reason: reasonUser},
-	"platform":     {action: refused, reason: reasonPlatform},
-	"extra_hosts":  {action: refused, reason: reasonExtraHosts},
-	"secrets":      {action: refused, reason: reasonFiles},
-	"configs":      {action: refused, reason: reasonFiles},
-	"gpus":         {action: refused, reason: reasonGPU},
+	"build":          {check: checkBuild},
+	"privileged":     {action: refused, reason: reasonPowers},
+	"cap_add":        {action: refused, reason: reasonPowers},
+	"devices":        {action: refused, reason: reasonPowers},
+	"network_mode":   {action: refused, reason: reasonNamespaces},
+	"pid":            {action: refused, reason: reasonNamespaces},
+	"ipc":            {action: refused, reason: reasonNamespaces},
+	"user":           {action: refused, reason: reasonUser},
+	"platform":       {action: refused, reason: reasonPlatform},
+	"extra_hosts":    {action: refused, reason: reasonExtraHosts},
+	"secrets":        {action: refused, reason: reasonFiles},
+	"configs":        {action: refused, reason: reasonFiles},
+	"gpus":           {action: refused, reason: reasonGPU},
+	"volumes_from":   {action: refused, reason: reasonVolumesFrom},
+	"use_api_socket": {action: refused, reason: reasonPowers},
+	"group_add":      {action: refused, reason: reasonGroups},
+	"userns_mode":    {action: refused, reason: reasonNamespaces},
+	"uts":            {action: refused, reason: reasonNamespaces},
+	"cgroup":         {action: refused, reason: reasonNamespaces},
+	"runtime":        {action: refused, reason: reasonRuntime},
+	"post_start":     {action: refused, reason: reasonHooks},
+	"pre_stop":       {action: refused, reason: reasonHooks},
+	"models":         {action: refused, reason: reasonModels},
+	"provider":       {action: refused, reason: reasonProvider},
+	"external_links": {action: refused, reason: reasonExtraHosts},
 }
 
 // checkFields applies allmyram's field policy to one selected service:
@@ -222,11 +240,22 @@ func checkDependsOn(svc types.ServiceConfig, _ bool) []finding {
 		if !dep.Required {
 			out = append(out, finding{warned, "depends_on", name + ": required: false: the dependency is started all the same"})
 		}
-		if dep.Restart {
+		// compose-go turns each of links into a dependency with restart:
+		// true; links has its own warning.
+		if dep.Restart && !linked(svc.Links, name) {
 			out = append(out, finding{warned, "depends_on", name + ": restart: true: nothing is restarted during a run"})
 		}
 	}
 	return out
+}
+
+// linked reports whether links names service, as "service" or
+// "service:alias".
+func linked(links []string, service string) bool {
+	return slices.ContainsFunc(links, func(l string) bool {
+		name, _, _ := strings.Cut(l, ":")
+		return name == service
+	})
 }
 
 // checkNetworks refuses every network but the default one. On the default
@@ -283,10 +312,14 @@ func volumeName(v types.ServiceVolumeConfig) string {
 
 // checkDeploy warns about deploy.resources, since the job's limits apply,
 // and refuses device reservations, which is how Compose asks for a GPU.
-// Every other deploy option is warned about as unsupported.
+// restart_policy is left to restart, which compose-go sets from it. Every
+// other deploy option is warned about as unsupported.
 func checkDeploy(svc types.ServiceConfig, _ bool) []finding {
 	var out []finding
 	for _, name := range setFields(reflect.ValueOf(*svc.Deploy)) {
+		if name == "restart_policy" {
+			continue
+		}
 		if name != "resources" {
 			out = append(out, finding{warned, "deploy." + name, reasonUnsupported})
 			continue

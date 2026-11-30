@@ -27,10 +27,27 @@ func testdata(t *testing.T, elem ...string) string {
 	return p
 }
 
-// load runs Load with an empty interpolation environment, so the test
-// doesn't depend on the process environment.
+// composeEnvVars are the process environment variables compose-go reads
+// whatever the interpolation environment says, or reads from the process
+// environment when Options.Env is nil.
+var composeEnvVars = []string{"COMPOSE_FILE", "COMPOSE_PATH_SEPARATOR", "COMPOSE_DISABLE_ENV_FILE"}
+
+// isolateEnv unsets compose-go's variables in the process environment for
+// the rest of the test, so a developer's exported COMPOSE_FILE can't change
+// what a test loads.
+func isolateEnv(t *testing.T) {
+	t.Helper()
+	for _, k := range composeEnvVars {
+		t.Setenv(k, "") // restores the old value after the test
+		os.Unsetenv(k)
+	}
+}
+
+// load runs Load with an empty interpolation environment and an isolated
+// process environment, so the test doesn't depend on the developer's.
 func load(t *testing.T, opts Options) (Result, error) {
 	t.Helper()
+	isolateEnv(t)
 	if opts.Env == nil {
 		opts.Env = map[string]string{}
 	}
@@ -254,6 +271,7 @@ func TestInterpolation(t *testing.T) {
 		}
 	})
 	t.Run("nil Env reads the process environment", func(t *testing.T) {
+		isolateEnv(t)
 		t.Setenv("TAG", "from-process")
 		res, err := Load(context.Background(), Options{Dir: top, RepoTop: top, Command: []string{"true"}})
 		if err != nil {
@@ -396,6 +414,7 @@ func TestComposeFileEnv(t *testing.T) {
 		}
 	})
 	t.Run("from the process environment when Env is nil", func(t *testing.T) {
+		isolateEnv(t)
 		t.Setenv("COMPOSE_FILE", named)
 		res, err := Load(context.Background(), Options{Dir: dir, RepoTop: dir, Command: []string{"true"}})
 		if err != nil {
@@ -482,5 +501,123 @@ func TestSymlinkedFilesOutsideRepo(t *testing.T) {
 				t.Errorf("err = %v, want %s refused as outside the repository", err, name)
 			}
 		})
+	}
+}
+
+func TestReferencedFilesOutsideRepo(t *testing.T) {
+	outsideDir := t.TempDir()
+	outside := filepath.Join(outsideDir, "base.yaml")
+	writeFile(t, outside, "services: {base: {image: base:1}, extra: {image: extra:1}}\n")
+	writeFile(t, filepath.Join(outsideDir, "outside.env"), "X=1\n")
+
+	cases := []struct {
+		name  string
+		files map[string]string // relative to the repo; "LINK" content makes a symlink to outside
+		ok    bool
+	}{
+		{"include inside", map[string]string{
+			"compose.yaml": "include: [sub/inc.yaml]\nservices: {job: {image: a:1}}\n",
+			"sub/inc.yaml": "services: {extra: {image: extra:1}}\n",
+		}, true},
+		{"include outside", map[string]string{
+			"compose.yaml": "include: [" + outside + "]\nservices: {job: {image: a:1}}\n",
+		}, false},
+		{"include long form outside", map[string]string{
+			"compose.yaml": "include: [{path: [" + outside + "]}]\nservices: {job: {image: a:1}}\n",
+		}, false},
+		{"include env_file outside", map[string]string{
+			"compose.yaml": "include: [{path: inc.yaml, env_file: " + filepath.Join(outsideDir, "outside.env") + "}]\nservices: {job: {image: a:1}}\n",
+			"inc.yaml":     "services: {extra: {image: extra:1}}\n",
+		}, false},
+		{"include project_directory outside", map[string]string{
+			"compose.yaml": "include: [{path: inc.yaml, project_directory: " + outsideDir + "}]\nservices: {job: {image: a:1}}\n",
+			"inc.yaml":     "services: {extra: {image: extra:1}}\n",
+		}, false},
+		{"include symlinked outside", map[string]string{
+			"compose.yaml": "include: [inc.yaml]\nservices: {job: {image: a:1}}\n",
+			"inc.yaml":     "LINK",
+		}, false},
+		{"nested include outside", map[string]string{
+			"compose.yaml": "include: [sub/inc.yaml]\nservices: {job: {image: a:1}}\n",
+			"sub/inc.yaml": "include: [../../" + filepath.Base(outsideDir) + "/base.yaml]\nservices: {other: {image: o:1}}\n",
+		}, false},
+		{"interpolated include", map[string]string{
+			"compose.yaml": "include: [\"${DIR}/inc.yaml\"]\nservices: {job: {image: a:1}}\n",
+		}, false},
+		{"extends inside", map[string]string{
+			"compose.yaml": "services: {job: {extends: {file: common.yaml, service: base}}}\n",
+			"common.yaml":  "services: {base: {image: base:1}}\n",
+		}, true},
+		{"extends outside", map[string]string{
+			"compose.yaml": "services: {job: {extends: {file: " + outside + ", service: base}}}\n",
+		}, false},
+		{"extends from an extended file outside", map[string]string{
+			"compose.yaml": "services: {job: {extends: {file: common.yaml, service: base}}}\n",
+			"common.yaml":  "services: {base: {extends: {file: " + outside + ", service: base}}}\n",
+		}, false},
+		{"extends in an included file outside", map[string]string{
+			"compose.yaml": "include: [inc.yaml]\nservices: {job: {image: a:1}}\n",
+			"inc.yaml":     "services: {extra: {extends: {file: " + outside + ", service: extra}}}\n",
+		}, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			// The repo sits beside outsideDir, so ../../<outsideDir> from
+			// sub/ leaves it.
+			dir := filepath.Join(filepath.Dir(outsideDir), "repo-"+strings.ReplaceAll(c.name, " ", "-"))
+			t.Cleanup(func() { os.RemoveAll(dir) })
+			for name, content := range c.files {
+				p := filepath.Join(dir, name)
+				if content == "LINK" {
+					if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Symlink(outside, p); err != nil {
+						t.Fatal(err)
+					}
+					continue
+				}
+				writeFile(t, p, content)
+			}
+			_, err := load(t, Options{Dir: dir, RepoTop: dir, Command: []string{"true"}})
+			switch {
+			case c.ok && err != nil:
+				t.Errorf("Load: %v, want success", err)
+			case !c.ok && (err == nil || !strings.Contains(err.Error(), "outside the repository") &&
+				!strings.Contains(err.Error(), "interpolation")):
+				t.Errorf("err = %v, want the reference refused", err)
+			}
+		})
+	}
+}
+
+func TestComposeFileInDotEnvIgnored(t *testing.T) {
+	// nerdctl reads COMPOSE_FILE before it loads .env, so a COMPOSE_FILE
+	// set only in .env doesn't change which files are read.
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "compose.yaml"), "services: {job: {image: discovered:1}}\n")
+	writeFile(t, filepath.Join(dir, "custom.yaml"), "services: {job: {image: custom:1}}\n")
+	writeFile(t, filepath.Join(dir, ".env"), "COMPOSE_FILE=custom.yaml\n")
+	res := mustLoad(t, Options{Dir: dir, RepoTop: dir, Command: []string{"true"}})
+	if res.Job.Image != "discovered:1" {
+		t.Errorf("Image = %q, want discovered:1 (COMPOSE_FILE in .env is not read)", res.Job.Image)
+	}
+}
+
+func TestProcessComposeFileIgnoredWithEnv(t *testing.T) {
+	// With Options.Env set, a COMPOSE_FILE exported in the process
+	// environment doesn't choose the files.
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "compose.yaml"), "services: {job: {image: discovered:1}}\n")
+	other := filepath.Join(dir, "other.yaml")
+	writeFile(t, other, "services: {job: {image: other:1}}\n")
+	t.Setenv("COMPOSE_FILE", other)
+	res, err := Load(context.Background(), Options{Dir: dir, RepoTop: dir, Command: []string{"true"},
+		Env: map[string]string{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Job.Image != "discovered:1" {
+		t.Errorf("Image = %q, want discovered:1", res.Job.Image)
 	}
 }

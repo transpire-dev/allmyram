@@ -3,6 +3,7 @@ package compose
 import (
 	"fmt"
 	"path"
+	"strconv"
 	"strings"
 
 	"github.com/compose-spec/compose-go/v2/types"
@@ -22,11 +23,24 @@ func mapVolumes(volumes types.Volumes, services []types.ServiceConfig, jobName s
 	users := map[string][]string{} // per-run volume -> services mounting it
 	for _, svc := range services {
 		for _, v := range svc.Volumes {
-			if v.Type != types.VolumeTypeVolume || v.Source == "" {
+			if v.Type != types.VolumeTypeVolume {
 				continue
+			}
+			refuse := func(reason string) {
+				problems = append(problems, Problem{Service: svc.Name, Field: "volumes",
+					Reason: fmt.Sprintf("%s at %s: %s", volumeName(v), v.Target, reason)})
+			}
+			if reason := mountRefusal(v, volumes[v.Source]); reason != "" {
+				refuse(reason)
+				continue
+			}
+			if v.Source == "" {
+				continue // anonymous: per-run storage of its own
 			}
 			pad, isPad, err := volumePad(v.Source, volumes[v.Source])
 			switch {
+			case !isPad && v.ReadOnly:
+				refuse(reasonReadOnly)
 			case !isPad:
 				if names := users[v.Source]; len(names) == 0 || names[len(names)-1] != svc.Name {
 					users[v.Source] = append(names, svc.Name)
@@ -51,6 +65,30 @@ func mapVolumes(volumes types.Volumes, services []types.ServiceConfig, jobName s
 		}
 	}
 	return pads, problems
+}
+
+// reasonReadOnly is why a read-only per-run volume is refused.
+const reasonReadOnly = "a read-only mount of per-run storage isn't supported, so writes Compose would deny would succeed"
+
+// mountRefusal says why a volume mount can't be honoured, or "" when it
+// can: settings of the mount or of the top-level volume that change what
+// the container sees. vol is the zero value for an anonymous volume.
+func mountRefusal(v types.ServiceVolumeConfig, vol types.VolumeConfig) string {
+	switch {
+	case v.Volume != nil && v.Volume.NoCopy:
+		return "nocopy is not supported: the path keeps what the image has there"
+	case v.Volume != nil && v.Volume.Subpath != "":
+		return "subpath is not supported: the volume is per-run storage, with no subdirectories to choose from"
+	case v.Source == "" && v.ReadOnly:
+		return reasonReadOnly
+	case bool(vol.External):
+		return "external volumes are not supported: the volume would not be the existing one"
+	case vol.Driver != "" && vol.Driver != "local":
+		return "volume driver " + strconv.Quote(vol.Driver) + " is not supported"
+	case len(vol.DriverOpts) > 0:
+		return "driver_opts are not supported: they would change what is mounted"
+	}
+	return ""
 }
 
 // volumePad reads a top-level volume's x-allmyram.pad. isPad says whether

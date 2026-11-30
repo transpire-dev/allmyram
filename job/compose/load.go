@@ -106,6 +106,9 @@ func Load(ctx context.Context, opts Options) (res Result, err error) {
 		return res, err
 	}
 
+	if err := checkReferences(res.Files, opts.RepoTop, top); err != nil {
+		return res, err
+	}
 	project, err := loadProject(ctx, res.Files, opts.Env)
 	if err != nil {
 		return res, err

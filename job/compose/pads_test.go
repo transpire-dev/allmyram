@@ -140,6 +140,38 @@ volumes:
 		}
 	})
 
+	for _, c := range []struct{ name, service, mount, volumes, reason string }{
+		{"read-only per-run volume", "db", `"data:/data:ro"`, "data:", "read-only"},
+		{"read-only anonymous volume", "db", "{type: volume, target: /data, read_only: true}", "", "read-only"},
+		{"external volume", "db", `"data:/data"`, "data: {external: true}", "external"},
+		{"external pad", "job", `"data:/data"`, "data: {external: true, x-allmyram: {pad: {}}}", "external"},
+		{"other driver", "db", `"data:/data"`, "data: {driver: nfs}", "driver"},
+		{"driver_opts", "db", `"data:/data"`, "data: {driver_opts: {type: none, o: bind, device: /etc}}", "driver_opts"},
+		{"local driver with driver_opts", "db", `"data:/data"`, "data: {driver: local, driver_opts: {type: tmpfs, device: tmpfs}}", "driver_opts"},
+		{"nocopy", "db", "{type: volume, source: data, target: /data, volume: {nocopy: true}}", "data:", "nocopy"},
+		{"subpath", "db", "{type: volume, source: data, target: /data, volume: {subpath: sub}}", "data:", "subpath"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			top := ""
+			if c.volumes != "" {
+				top = "volumes:\n" + indent(c.volumes, 2)
+			}
+			_, err := loadCompose(t, fieldCase{service: c.service, lines: "volumes: [" + c.mount + "]\n", top: top}.compose())
+			problems := refusal(t, err)
+			if len(problems) != 1 || problems[0].Service != c.service || problems[0].Field != "volumes" ||
+				!strings.Contains(problems[0].Reason, c.reason) {
+				t.Errorf("Problems = %+v, want one for %s volumes mentioning %q", problems, c.service, c.reason)
+			}
+		})
+	}
+
+	t.Run("local driver without options", func(t *testing.T) {
+		_, err := loadCompose(t, fieldCase{lines: "volumes: [\"data:/data\"]\n", top: "volumes: {data: {driver: local}}\n"}.compose())
+		if err != nil {
+			t.Errorf("Load: %v, want the default driver allowed", err)
+		}
+	})
+
 	t.Run("transpire", func(t *testing.T) {
 		top := testdata(t, "transpire")
 		res := mustLoad(t, Options{Dir: top, RepoTop: top, Command: []string{"just", "check"}})
