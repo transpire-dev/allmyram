@@ -364,6 +364,20 @@ func TestValidateDependsOn(t *testing.T) {
 	})
 }
 
+// The cycle message names only the services in the cycle, not the path
+// the search took to reach it.
+func TestDependencyCycleMessage(t *testing.T) {
+	j := composeJob()
+	j.Services = append(j.Services, Service{Name: "c", Image: "x"})
+	j.Services[0].DependsOn = []Dependency{{"b", ServiceStarted}} // a, outside the cycle
+	j.Services[1].DependsOn = []Dependency{{"c", ServiceStarted}}
+	j.Services[2].DependsOn = []Dependency{{"b", ServiceStarted}}
+	want := "job: dependency cycle: b -> c -> b"
+	if err := j.Validate(); err == nil || err.Error() != want {
+		t.Errorf("Validate() = %v, want %q", err, want)
+	}
+}
+
 func TestValidateHealthcheck(t *testing.T) {
 	hc := func(mutate func(*Healthcheck)) func(*Job) {
 		return func(j *Job) { mutate(j.Services[0].Healthcheck) }

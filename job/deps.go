@@ -2,6 +2,7 @@ package job
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -21,7 +22,9 @@ const (
 
 // Dependency is one entry of a container's depends_on.
 type Dependency struct {
-	Service   string    `json:"service"`
+	Service string `json:"service"`
+	// Condition is required: ServiceStarted or ServiceHealthy. Validate
+	// refuses an empty one rather than choosing for the caller.
 	Condition Condition `json:"condition"`
 }
 
@@ -134,7 +137,10 @@ func validateDependsOn(j Job) error {
 	visit = func(name string, path []string) error {
 		switch state[name] {
 		case visiting:
-			return fmt.Errorf("job: dependency cycle: %s", strings.Join(append(path, name), " -> "))
+			// path is the search from its start; the cycle begins where it
+			// first reached name.
+			cycle := slices.Concat(path[slices.Index(path, name):], []string{name})
+			return fmt.Errorf("job: dependency cycle: %s", strings.Join(cycle, " -> "))
 		case done:
 			return nil
 		}

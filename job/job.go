@@ -48,16 +48,26 @@ type Service struct {
 }
 
 // Healthcheck is a command run inside a service's container to learn
-// whether it is ready, with Compose's timings.
+// whether it is ready, with Compose's timings. Interval, Timeout,
+// StartInterval and Retries are required: Validate refuses zero rather than
+// fill a default (the Compose loader fills Docker's). A service without a
+// check has a nil Healthcheck; there is no disabled form.
 type Healthcheck struct {
 	// Test is ["CMD", argv...], run directly, or ["CMD-SHELL", script], run
-	// under /bin/sh -c.
-	Test          []string
-	Interval      time.Duration
-	Timeout       time.Duration
-	StartPeriod   time.Duration
+	// under /bin/sh -c. Compose's ["NONE"] is refused.
+	Test []string
+	// Interval is the time between checks after the start period.
+	Interval time.Duration
+	// Timeout fails a check that runs longer.
+	Timeout time.Duration
+	// StartPeriod is the time after the container starts in which failed
+	// checks don't count towards Retries. Zero means none.
+	StartPeriod time.Duration
+	// StartInterval is the time between checks during the start period.
 	StartInterval time.Duration
-	Retries       int
+	// Retries is how many failed checks in a row, after the start period,
+	// make the service unhealthy.
+	Retries int
 }
 
 // Job is everything needed to run one command in a sandbox.
@@ -511,7 +521,9 @@ func (j Job) ContentHash(snapshotSHA string) string {
 		Snapshot string `json:"snapshot"`
 	}{j, snapshotSHA})
 	if err != nil {
-		panic(err) // Job holds only strings, numbers and maps of strings.
+		// Job and its MarshalJSON methods yield only strings, numbers,
+		// booleans, slices and string-keyed maps, which always encode.
+		panic(err)
 	}
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
