@@ -101,11 +101,19 @@ func translateService(svc types.ServiceConfig, selected map[string]bool) job.Ser
 		Entrypoint:  argv(svc.Entrypoint),
 		Command:     argv(svc.Command),
 		Env:         environment(svc.Environment),
-		WorkingDir:  svc.WorkingDir,
+		WorkingDir:  cleanDir(svc.WorkingDir),
 		Healthcheck: healthcheck(svc.HealthCheck),
 		DependsOn:   dependencies(svc.DependsOn, selected),
 		Aliases:     aliases(svc, svc.Name),
 	}
+}
+
+// cleanDir cleans a service's working_dir; empty keeps the image's.
+func cleanDir(dir string) string {
+	if dir == "" {
+		return ""
+	}
+	return path.Clean(dir)
 }
 
 // jobWorkingDir maps the job service's working_dir, which must be the

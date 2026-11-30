@@ -9,12 +9,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 
 	"github.com/compose-spec/compose-go/v2/cli"
+	"github.com/compose-spec/compose-go/v2/consts"
 	"github.com/compose-spec/compose-go/v2/types"
+	"github.com/sirupsen/logrus"
 
 	"allmyram/job"
 )
@@ -83,19 +88,27 @@ func (e *RefusalError) Error() string {
 // Load builds the job from the Compose files opts finds or names. The job
 // is not validated: its Image may be empty and its Limits are zero, for the
 // caller to fill in before calling Validate.
-func Load(ctx context.Context, opts Options) (Result, error) {
+//
+// compose-go's own warnings (it logs them through logrus) are gathered into
+// Result.Warnings instead of reaching stderr. On an error, including a
+// *RefusalError, Load still returns the Files and Warnings it gathered
+// before stopping, so the caller can show the warnings beside the error;
+// the Result's Job is then zero.
+func Load(ctx context.Context, opts Options) (res Result, err error) {
 	if opts.RepoTop == "" {
 		return Result{}, errors.New("compose: RepoTop is required")
 	}
+	defer captureLogs(&res.Warnings)()
+
 	top := resolvePath(opts.RepoTop)
-	files, err := composeFiles(opts, top)
+	res.Files, err = composeFiles(opts, top)
 	if err != nil {
-		return Result{}, err
+		return res, err
 	}
 
-	project, err := loadProject(ctx, files, opts.Env)
+	project, err := loadProject(ctx, res.Files, opts.Env)
 	if err != nil {
-		return Result{}, err
+		return res, err
 	}
 
 	name := opts.Service
@@ -103,15 +116,13 @@ func Load(ctx context.Context, opts Options) (Result, error) {
 		name = DefaultService
 	}
 	if _, ok := project.Services[name]; !ok {
-		return Result{}, &ServiceNotFoundError{Service: name, Files: files}
+		return res, &ServiceNotFoundError{Service: name, Files: res.Files}
 	}
 	services, err := selectServices(project, name)
 	if err != nil {
-		return Result{}, err
+		return res, err
 	}
 
-	var res Result
-	res.Files = files
 	var problems []Problem
 	for _, svc := range services {
 		warnings, found := checkFields(svc, svc.Name == name)
@@ -119,54 +130,95 @@ func Load(ctx context.Context, opts Options) (Result, error) {
 		problems = append(problems, found...)
 		problems = append(problems, checkEnvFiles(svc, top)...)
 	}
+	problems = append(problems, checkPorts(services)...)
+	pads, found := mapVolumes(project.Volumes, services, name)
+	problems = append(problems, found...)
 	j, found := translate(services, name, opts.Command)
 	problems = append(problems, found...)
 	if len(problems) > 0 {
-		return Result{}, &RefusalError{Problems: problems}
+		return res, &RefusalError{Problems: problems}
 	}
+	j.Pads = pads
 	res.Job = j
 	return res, nil
 }
 
-// checkFields applies allmyram's field policy to one selected service:
-// fields it ignores yield warnings in nerdctl's shape, and fields whose
-// loss would change what runs yield problems. isJob says whether svc is
-// the job service. Every selected service passes through here.
-func checkFields(svc types.ServiceConfig, isJob bool) (warnings []string, problems []Problem) {
-	return nil, nil
+// logMu serializes Loads' use of logrus's standard logger, which is global.
+var logMu sync.Mutex
+
+// warningHook gathers the warnings and errors logged through logrus.
+type warningHook struct{ warnings *[]string }
+
+func (h warningHook) Levels() []logrus.Level {
+	return []logrus.Level{logrus.ErrorLevel, logrus.WarnLevel}
+}
+
+func (h warningHook) Fire(e *logrus.Entry) error {
+	*h.warnings = append(*h.warnings, e.Message)
+	return nil
+}
+
+// captureLogs sends what compose-go logs through logrus's standard logger
+// into warnings instead of its output (stderr, unless changed), and returns
+// the function that puts the logger back as it was. Anything else logging
+// through the standard logger meanwhile is captured too.
+func captureLogs(warnings *[]string) (restore func()) {
+	logMu.Lock()
+	logger := logrus.StandardLogger()
+	out := logger.Out
+	hooks := logger.ReplaceHooks(logrus.LevelHooks{})
+	logger.AddHook(warningHook{warnings})
+	logger.SetOutput(io.Discard)
+	return func() {
+		logger.SetOutput(out)
+		logger.ReplaceHooks(hooks)
+		logMu.Unlock()
+	}
 }
 
 // composeFiles returns the absolute paths of the Compose files to load, in
-// load order: opts.Files when set, otherwise what compose-go's discovery
-// finds from opts.Dir plus an allmyram override beside them. Every file must
-// be inside the repo.
+// load order: opts.Files when set; otherwise the files COMPOSE_FILE names,
+// as nerdctl and Docker honour it; otherwise what compose-go's discovery
+// finds from opts.Dir plus an allmyram override beside them. Every file,
+// after following symlinks, must be inside the repo.
 func composeFiles(opts Options, top string) ([]string, error) {
+	var files []string
 	if len(opts.Files) > 0 {
-		var files []string
 		for _, f := range opts.Files {
 			if !filepath.IsAbs(f) {
 				f = filepath.Join(opts.Dir, f)
 			}
-			f = filepath.Clean(f)
-			if !inside(top, resolvePath(f)) {
-				return nil, fmt.Errorf("compose: %s is outside the repository %s", f, opts.RepoTop)
-			}
-			files = append(files, f)
+			files = append(files, filepath.Clean(f))
 		}
-		return files, nil
+		return files, checkInside(files, opts.RepoTop, top)
 	}
 
-	// compose-go's discovery walks up from Dir to the root, only looking
-	// at file names. Whatever it finds above RepoTop belongs to another
-	// project, and finding it means the repo itself has none.
-	po, err := cli.NewProjectOptions(nil, cli.WithWorkingDirectory(opts.Dir), cli.WithDefaultConfigPath)
+	// compose-go reads COMPOSE_FILE from the interpolation environment;
+	// with it unset, its discovery walks up from Dir to the root, only
+	// looking at file names.
+	po, err := cli.NewProjectOptions(nil,
+		cli.WithWorkingDirectory(opts.Dir),
+		envOption(opts.Env),
+		cli.WithConfigFileEnv,
+		cli.WithDefaultConfigPath,
+	)
 	if err != nil {
 		return nil, fmt.Errorf("compose: %w", err)
 	}
-	if len(po.ConfigPaths) == 0 || !inside(top, resolvePath(po.ConfigPaths[0])) {
+	files = po.ConfigPaths
+	if _, fromEnv := po.Environment[consts.ComposeFilePath]; fromEnv {
+		if slices.Contains(files, "-") {
+			return nil, errors.New("compose: COMPOSE_FILE names standard input, which allmyram doesn't read")
+		}
+		return files, checkInside(files, opts.RepoTop, top)
+	}
+
+	// Whatever discovery finds above RepoTop belongs to another project,
+	// and finding it means the repo itself has none. Where a file sits is
+	// its directory's place, before the file's own symlink is followed.
+	if len(files) == 0 || !inside(top, resolvePath(filepath.Dir(files[0]))) {
 		return nil, ErrNoCompose
 	}
-	files := po.ConfigPaths
 	dir := filepath.Dir(files[0])
 	for _, name := range allmyramFileNames {
 		f := filepath.Join(dir, name)
@@ -175,7 +227,32 @@ func composeFiles(opts Options, top string) ([]string, error) {
 			break
 		}
 	}
-	return files, nil
+	return files, checkInside(files, opts.RepoTop, top)
+}
+
+// checkInside refuses any of files that, after following symlinks, is not
+// inside the repo: its contents would be sent with the job. repoTop is the
+// repo's top level as given, for the message, and top is it resolved.
+func checkInside(files []string, repoTop, top string) error {
+	for _, f := range files {
+		if !inside(top, resolvePath(f)) {
+			return fmt.Errorf("compose: %s is outside the repository %s", f, repoTop)
+		}
+	}
+	return nil
+}
+
+// envOption gives compose-go env as its environment, or the process
+// environment when env is nil.
+func envOption(env map[string]string) cli.ProjectOptionsFn {
+	if env == nil {
+		return cli.WithOsEnv
+	}
+	pairs := make([]string, 0, len(env))
+	for k, v := range env {
+		pairs = append(pairs, k+"="+v)
+	}
+	return cli.WithEnv(pairs)
 }
 
 // loadProject loads files as nerdctl compose does, with every profile
@@ -183,16 +260,8 @@ func composeFiles(opts Options, top string) ([]string, error) {
 // interpolation environment; nil means the process environment. The
 // project's .env fills in what env lacks.
 func loadProject(ctx context.Context, files []string, env map[string]string) (*types.Project, error) {
-	envOpt := cli.WithOsEnv
-	if env != nil {
-		pairs := make([]string, 0, len(env))
-		for k, v := range env {
-			pairs = append(pairs, k+"="+v)
-		}
-		envOpt = cli.WithEnv(pairs)
-	}
 	po, err := cli.NewProjectOptions(files,
-		envOpt,
+		envOption(env),
 		cli.WithEnvFiles(),
 		cli.WithDotEnv,
 		cli.WithProfiles([]string{"*"}),

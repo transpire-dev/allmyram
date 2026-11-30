@@ -1,14 +1,18 @@
 package compose
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sirupsen/logrus"
 
 	"allmyram/job"
 )
@@ -371,5 +375,112 @@ func TestSelectionOrder(t *testing.T) {
 		if got, want := serviceNames(j), []string{"cache", "zdb", "app"}; !slices.Equal(got, want) {
 			t.Fatalf("services = %v, want %v", got, want)
 		}
+	}
+}
+
+func TestComposeFileEnv(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "compose.yaml"), "services: {job: {image: discovered:1}}\n")
+	writeFile(t, filepath.Join(dir, "compose.allmyram.yaml"), "services: {job: {image: allmyram:1}}\n")
+	named := filepath.Join(dir, "ci", "named.yaml")
+	writeFile(t, named, "services: {job: {image: named:1}}\n")
+
+	t.Run("COMPOSE_FILE replaces discovery", func(t *testing.T) {
+		res := mustLoad(t, Options{Dir: dir, RepoTop: dir, Command: []string{"true"},
+			Env: map[string]string{"COMPOSE_FILE": named}})
+		if !slices.Equal(res.Files, []string{named}) {
+			t.Errorf("Files = %v, want only %s", res.Files, named)
+		}
+		if res.Job.Image != "named:1" {
+			t.Errorf("Image = %q, want named:1", res.Job.Image)
+		}
+	})
+	t.Run("from the process environment when Env is nil", func(t *testing.T) {
+		t.Setenv("COMPOSE_FILE", named)
+		res, err := Load(context.Background(), Options{Dir: dir, RepoTop: dir, Command: []string{"true"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Job.Image != "named:1" {
+			t.Errorf("Image = %q, want named:1", res.Job.Image)
+		}
+	})
+	t.Run("Files wins over COMPOSE_FILE", func(t *testing.T) {
+		res := mustLoad(t, Options{Dir: dir, RepoTop: dir, Files: []string{"compose.yaml"}, Command: []string{"true"},
+			Env: map[string]string{"COMPOSE_FILE": named}})
+		if res.Job.Image != "discovered:1" {
+			t.Errorf("Image = %q, want discovered:1", res.Job.Image)
+		}
+	})
+	t.Run("COMPOSE_FILE outside the repo", func(t *testing.T) {
+		other := filepath.Join(t.TempDir(), "other.yaml")
+		writeFile(t, other, "services: {job: {image: other:1}}\n")
+		_, err := load(t, Options{Dir: dir, RepoTop: dir, Command: []string{"true"},
+			Env: map[string]string{"COMPOSE_FILE": other}})
+		if err == nil || !strings.Contains(err.Error(), "outside the repository") {
+			t.Errorf("err = %v, want the file outside the repository refused", err)
+		}
+	})
+}
+
+func TestComposeGoWarnings(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "compose.yaml"), "services: {job: {image: a:1}}\n")
+	writeFile(t, filepath.Join(dir, "docker-compose.yml"), "services: {job: {image: b:1}}\n")
+
+	// compose-go logs through logrus, whose output is the process's stderr
+	// by default. Point it at a buffer to see what would have reached
+	// stderr.
+	var stderr bytes.Buffer
+	logger := logrus.StandardLogger()
+	saved := logger.Out
+	logger.SetOutput(&stderr)
+	defer logger.SetOutput(saved)
+
+	res := mustLoad(t, Options{Dir: dir, RepoTop: dir, Command: []string{"true"}})
+	if !slices.ContainsFunc(res.Warnings, func(w string) bool {
+		return strings.HasPrefix(w, "Found multiple config files with supported names: ")
+	}) {
+		t.Errorf("Warnings = %q, want compose-go's multiple-files warning", res.Warnings)
+	}
+	if stderr.Len() != 0 {
+		t.Errorf("logrus wrote %q, want nothing", stderr.String())
+	}
+	if logger.Out != &stderr {
+		t.Errorf("logrus output not restored after Load")
+	}
+	logrus.Warn("after")
+	if !strings.Contains(stderr.String(), "after") {
+		t.Errorf("logrus output after Load = %q, want logging to work as before", stderr.String())
+	}
+}
+
+func TestServiceWorkingDirCleaned(t *testing.T) {
+	res, err := loadCompose(t, fieldCase{lines: "working_dir: /srv/\n"}.compose())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if wd := findService(t, res.Job, "db").WorkingDir; wd != "/srv" {
+		t.Errorf("db WorkingDir = %q, want /srv", wd)
+	}
+}
+
+func TestSymlinkedFilesOutsideRepo(t *testing.T) {
+	outside := filepath.Join(t.TempDir(), "elsewhere.yaml")
+	writeFile(t, outside, "services: {job: {image: elsewhere:1}}\n")
+	for _, name := range []string{"compose.yaml", "compose.override.yaml", "compose.allmyram.yaml"} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			if name != "compose.yaml" {
+				writeFile(t, filepath.Join(dir, "compose.yaml"), "services: {job: {image: a:1}}\n")
+			}
+			if err := os.Symlink(outside, filepath.Join(dir, name)); err != nil {
+				t.Fatal(err)
+			}
+			_, err := load(t, Options{Dir: dir, RepoTop: dir, Command: []string{"true"}})
+			if err == nil || errors.Is(err, ErrNoCompose) || !strings.Contains(err.Error(), "outside the repository") {
+				t.Errorf("err = %v, want %s refused as outside the repository", err, name)
+			}
+		})
 	}
 }

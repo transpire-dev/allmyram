@@ -8,6 +8,7 @@ require (
 	github.com/google/renameio/v2 v2.0.2
 	github.com/klauspost/compress v1.19.1
 	github.com/otiai10/copy v1.14.1
+	github.com/sirupsen/logrus v1.10.1
 	github.com/tailscale/tailcat v0.7.0
 	go.opentelemetry.io/proto/otlp v1.11.1
 	go4.org/mem v0.0.0-20240501181205-ae6ca9944745
@@ -51,7 +52,6 @@ require (
 	github.com/pkg/sftp v1.13.6 // indirect
 	github.com/safchain/ethtool v0.3.0 // indirect
 	github.com/santhosh-tekuri/jsonschema/v6 v6.0.2 // indirect
-	github.com/sirupsen/logrus v1.10.1 // indirect
 	github.com/tailscale/certstore v0.1.1-0.20260409135935-3638fb84b77d // indirect
 	github.com/tailscale/gliderssh v0.3.4-0.20260716005906-1a0f895faf28 // indirect
 	github.com/tailscale/go-winio v0.0.0-20231025203758-c4f33415bf55 // indirect
