@@ -162,6 +162,12 @@ resolve; that is how transpire already gets readiness for a distroless image.
   looked for and the files it read.
 - No Compose: as today; `--image` is required.
 
+On every path, the command after `--` runs through the image's entrypoint,
+as `docker run` and `docker compose run` do (Gavin). This changes the
+no-Compose path, which today replaces the image's entrypoint with the
+command; images without an entrypoint, such as `golang`, behave as before.
+The CLI reference and the how-to say so.
+
 Flags apply on top of the job service, the way `docker compose run` flags do:
 `--image` replaces its image, `--env` adds or replaces variables, `--workdir`
 sets its working directory, `--pad` and `--global-pad` add pads. `--cpus`,
