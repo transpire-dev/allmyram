@@ -2129,9 +2129,13 @@ func TestFinalWriteThatOnlyAddsPadsDoesNotReportTheEndAgain(t *testing.T) {
 }
 
 // padEnding submits a run with a writable pad and returns its ID and an
-// ending of it as Completed, for a test to step by hand.
+// ending of it as Completed, for a test to step by hand. The run's monitor
+// never polls: once the first step records the run's end, a polling monitor
+// would see it and end the run alongside the test, racing its publish and
+// cleanup.
 func (g *testRig) padEnding() (string, *ending) {
 	g.t.Helper()
+	g.r.poll = time.Hour
 	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
 	g.writeInPad("target", "f", "hello")
 	id, err := g.r.Submit(context.Background(), SubmitRequest{Job: padJob(targetPad), Repo: repo, Snapshot: snap, Branch: "main"})
