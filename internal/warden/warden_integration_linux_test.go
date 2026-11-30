@@ -340,3 +340,83 @@ func TestPadMountedInGVisor(t *testing.T) {
 		}
 	}
 }
+
+// A service's healthcheck runs in its own container, and the job's own
+// container starts only when asked, once the service is healthy.
+func TestComposeServicesIntegration(t *testing.T) {
+	client, cfg := startDevWarden(t)
+	j := job.Job{
+		Image: "docker.io/library/postgres:18",
+		// main runs as a uid with no passwd entry, so libpq needs the user
+		// named (experiment 29).
+		Command: []string{"psql", "-h", "db", "-U", "postgres", "-c", "select 1"},
+		Env:     map[string]string{"PGPASSWORD": "t"},
+		Limits:  limits(1024),
+		Services: []job.Service{{
+			Name: "db", Image: "docker.io/library/postgres:18",
+			Env: map[string]string{"POSTGRES_PASSWORD": "t"},
+			Healthcheck: &job.Healthcheck{Test: []string{"CMD", "pg_isready", "-U", "postgres"},
+				Interval: time.Second, Timeout: 5 * time.Second, StartInterval: time.Second, Retries: 3},
+		}},
+		DependsOn: []job.Dependency{{Service: "db", Condition: job.ServiceHealthy}},
+	}
+	runID := stage(t, client, cfg)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	if _, err := client.Create(ctx, CreateRequest{RunID: runID, Job: j}); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := client.Status(ctx, runID); err != nil || st.State != StateRunning {
+		t.Fatalf("Status before main starts = %+v, %v; want running", st, err)
+	}
+	check := HealthcheckRequest{RunID: runID, Job: j, Service: "db"}
+	var last HealthcheckResponse
+	waitFor(t, 2*time.Minute, func() bool {
+		var err error
+		if last, err = client.Healthcheck(ctx, check); err != nil {
+			t.Fatalf("Healthcheck: %v (%+v)", err, last)
+		}
+		if last.Exited {
+			t.Fatalf("db exited; its log ends:\n%s", last.LogTail)
+		}
+		return last.Healthy
+	})
+	if err := client.Start(ctx, StartRequest{RunID: runID, Job: j, Container: job.MainContainer}); err != nil {
+		t.Fatalf("Start main: %v", err)
+	}
+	var st StatusResponse
+	waitFor(t, 2*time.Minute, func() bool {
+		var err error
+		if st, err = client.Status(ctx, runID); err != nil {
+			t.Fatal(err)
+		}
+		return st.State == StateExited
+	})
+	if st.ExitCode != 0 {
+		log, _ := os.ReadFile(st.LogPath)
+		t.Errorf("main exited %d (%s); log:\n%s", st.ExitCode, st.Reason, log)
+	}
+
+	// A check that outlives its timeout is unhealthy, and the warden answers
+	// soon after the timeout.
+	slow := j
+	slow.Services = []job.Service{j.Services[0]}
+	slow.Services[0].Healthcheck = &job.Healthcheck{Test: []string{"CMD", "sleep", "60"},
+		Interval: time.Second, Timeout: 2 * time.Second, StartInterval: time.Second, Retries: 1}
+	began := time.Now()
+	resp, err := client.Healthcheck(ctx, HealthcheckRequest{RunID: runID, Job: slow, Service: "db"})
+	if took := time.Since(began); err != nil || resp.Healthy || resp.Exited || took > 5*time.Second {
+		t.Errorf("slow check = %+v, %v after %v; want unhealthy within 5s", resp, err, took)
+	}
+
+	// A check whose program isn't in the image can't run, and says so in
+	// allmyram's words.
+	missing := j
+	missing.Services = []job.Service{j.Services[0]}
+	missing.Services[0].Healthcheck = &job.Healthcheck{Test: []string{"CMD", "no-such-binary"},
+		Interval: time.Second, Timeout: 2 * time.Second, StartInterval: time.Second, Retries: 1}
+	resp, err = client.Healthcheck(ctx, HealthcheckRequest{RunID: runID, Job: missing, Service: "db"})
+	if want := `service "db"'s healthcheck could not run in its image`; err == nil || resp.Detail != want {
+		t.Errorf("missing binary = %+v, %v; want detail %q", resp, err, want)
+	}
+}

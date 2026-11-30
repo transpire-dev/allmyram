@@ -38,6 +38,20 @@ type PodSpec struct {
 	Main     *runtimeapi.ContainerConfig
 }
 
+// Container returns the container named name: a service, or Main for
+// job.MainContainer. It is nil if the spec has none by that name.
+func (p PodSpec) Container(name string) *runtimeapi.ContainerConfig {
+	if name == mainName {
+		return p.Main
+	}
+	for _, c := range p.Services {
+		if c.GetMetadata().GetName() == name {
+			return c
+		}
+	}
+	return nil
+}
+
 var runIDPattern = regexp.MustCompile(`^r-[0-9a-f]{16}$`)
 
 // BuildPodSpec builds the confined pod for a run. The warden holds containerd's

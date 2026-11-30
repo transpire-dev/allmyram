@@ -1,8 +1,13 @@
 package cri
 
 import (
+	"context"
+	"errors"
 	"strings"
 	"testing"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // statusConfig is the shape of a verbose CRI Status's info["config"], cut
@@ -28,5 +33,41 @@ func TestRuntimeTypeFromInfo(t *testing.T) {
 	}
 	if _, err := runtimeTypeFromInfo(map[string]string{"config": "{"}, "runc"); err == nil {
 		t.Error("unparsable config accepted")
+	}
+}
+
+// containerd's own timeout and a command it could not start are told apart
+// from each other and from every other failure, by the error alone
+// (experiment 28's texts).
+func TestExecError(t *testing.T) {
+	live := context.Background()
+	expired, cancel := context.WithCancel(context.Background())
+	cancel()
+	timeout := status.Error(codes.DeadlineExceeded, "failed to exec in container: timeout 2s exceeded: context deadline exceeded")
+	missing := status.Error(codes.Unknown, `failed to exec in container: failed to start exec "x": OCI runtime exec failed: executing command "no-such-binary" in sandbox: no such file or directory: unknown`)
+	for _, tc := range []struct {
+		name string
+		ctx  context.Context
+		err  error
+		want error // nil: neither sentinel
+	}{
+		{"containerd's timeout", live, timeout, ErrExecTimedOut},
+		{"missing binary", live, missing, ErrExecCannotRun},
+		{"containerd unreachable", live, status.Error(codes.Unavailable, "connection refused"), nil},
+		{"own deadline passed", expired, status.Error(codes.DeadlineExceeded, "context deadline exceeded"), nil},
+		{"cancelled while failing", expired, missing, nil},
+		{"not a gRPC error", live, errors.New("boom"), nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := execError(tc.ctx, tc.err)
+			for _, sentinel := range []error{ErrExecTimedOut, ErrExecCannotRun} {
+				if errors.Is(got, sentinel) != (sentinel == tc.want) {
+					t.Errorf("execError = %v; errors.Is(%v) = %v", got, sentinel, errors.Is(got, sentinel))
+				}
+			}
+			if !strings.Contains(got.Error(), status.Convert(tc.err).Message()) {
+				t.Errorf("execError = %v, lost the original %v", got, tc.err)
+			}
+		})
 	}
 }

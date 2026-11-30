@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -36,5 +38,83 @@ func TestStatusJSONKeys(t *testing.T) {
 		if got, ok := m[key]; !ok || got != want {
 			t.Errorf("%s = %v (present %v) in %s, want %v at the top level", key, got, ok, b, want)
 		}
+	}
+}
+
+func TestRequestCount(t *testing.T) {
+	for _, tc := range []struct {
+		req  request
+		want int
+	}{
+		{request{}, 0},
+		{request{Create: &CreateRequest{}}, 1},
+		{request{Start: &StartRequest{}}, 1},
+		{request{Healthcheck: &HealthcheckRequest{}}, 1},
+		{request{Start: &StartRequest{}, Healthcheck: &HealthcheckRequest{}}, 2},
+		{request{Create: &CreateRequest{}, Stop: &StopRequest{}, Status: &StatusRequest{}, Start: &StartRequest{}, Healthcheck: &HealthcheckRequest{}}, 5},
+	} {
+		if got := tc.req.count(); got != tc.want {
+			t.Errorf("%+v: count %d, want %d", tc.req, got, tc.want)
+		}
+	}
+}
+
+// answerOnce serves one connection on a fresh socket, reading a request and
+// answering with resp, and returns a client for it and the request it read.
+func answerOnce(t *testing.T, resp any) (Client, <-chan request) {
+	t.Helper()
+	// A short path: the temp dir can be too long for a unix socket's name.
+	dir, err := os.MkdirTemp("", "wd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	sock := filepath.Join(dir, "s")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	got := make(chan request, 1)
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		var req request
+		if json.NewDecoder(conn).Decode(&req) == nil {
+			got <- req
+			_ = json.NewEncoder(conn).Encode(resp)
+		}
+	}()
+	return Client{Socket: sock}, got
+}
+
+// A refusal of Start or Healthcheck reaches the caller as an *Error that
+// keeps the warden's detail.
+func TestClientStartAndHealthcheckRefusals(t *testing.T) {
+	client, sent := answerOnce(t, StartResponse{Error: "warden: run r-1 has no pod sandbox", Detail: "the run's sandbox is gone"})
+	err := client.Start(context.Background(), StartRequest{RunID: "r-1", Container: "main"})
+	var werr *Error
+	if !errors.As(err, &werr) || werr.Detail != "the run's sandbox is gone" || werr.Error() != "warden: run r-1 has no pod sandbox" {
+		t.Errorf("Start: err = %#v", err)
+	}
+	if req := <-sent; req.Start == nil || req.Start.Container != "main" || req.count() != 1 {
+		t.Errorf("Start sent %+v", req)
+	}
+
+	client, sent = answerOnce(t, HealthcheckResponse{LogTail: "tail", Error: "cri: exec could not run the command", Detail: `service "db"'s healthcheck could not run in its image`})
+	resp, err := client.Healthcheck(context.Background(), HealthcheckRequest{RunID: "r-1", Service: "db"})
+	if !errors.As(err, &werr) || werr.Detail != `service "db"'s healthcheck could not run in its image` || resp.LogTail != "tail" {
+		t.Errorf("Healthcheck = %+v, %#v", resp, err)
+	}
+	if req := <-sent; req.Healthcheck == nil || req.Healthcheck.Service != "db" || req.count() != 1 {
+		t.Errorf("Healthcheck sent %+v", req)
+	}
+
+	client, _ = answerOnce(t, HealthcheckResponse{Output: "no response", Healthy: false})
+	if resp, err := client.Healthcheck(context.Background(), HealthcheckRequest{RunID: "r-1", Service: "db"}); err != nil || resp.Output != "no response" {
+		t.Errorf("an unhealthy check: %+v, %v; want no error", resp, err)
 	}
 }
