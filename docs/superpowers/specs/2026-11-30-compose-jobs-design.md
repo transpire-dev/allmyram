@@ -279,11 +279,26 @@ proxy itself would send its checks of `spanner-emulator:9020` to the proxy.
 
 ## Volumes and pads
 
-A named volume used by any selected service is per-run storage by default:
-the path is writable and empty at start, and its contents go with the run.
-This is the closest a run can come to Docker's named volume without sharing
-data between runs, and it lets transpire's `postgres-data` and
-`spanner-omni-data` volumes stand unchanged.
+A named volume that isn't a pad is per-run storage: the path in that one
+container's own filesystem, on disk, gone with the run. It starts with
+whatever the image has at that path, as a new Docker named volume does.
+This lets transpire's `postgres-data` and `spanner-omni-data` volumes stand
+unchanged. A non-pad volume mounted by more than one selected container is
+refused for now; sharing one needs a mount both containers see, which is
+left open.
+
+Per-run storage has to be on disk. A job's writes are expected to outgrow
+what memory can spare (a test database, build output), and memory-backed
+storage would count against the job's memory limit. gVisor can keep a
+container's root filesystem overlay, where its writes land, either in
+sandbox memory or in a file on the host (runsc's `--overlay2` setting). In
+file mode runsc creates the file beside the container's root filesystem
+and deletes it with the container, so the unprivileged warden never has to
+remove files a service wrote as its own user, and the file is sparse, so a
+job takes disk only as it writes. Runners use that file mode. Which mode
+they use today, and how one job's share of disk is bounded, is experiment
+4's to find out; failing a per-file cap, the bound is the runner's
+free-space floor (kata xtb5).
 
 A volume becomes a pad when the top-level volume says so:
 
@@ -355,6 +370,12 @@ the warden's CRI path:
 3. `postgres:18` and the Spanner emulator start in one pod under runsc as
    services, with a named volume's path writable in Postgres's image, and
    transpire's `scripts-test` reaches Postgres by name.
+4. Which `--overlay2` medium runsc uses today under the runner's
+   containerd, on smaug and in the Mac VM (where job data sits on its own
+   XFS disk). With file-backed overlays configured, a container that writes
+   a few GiB grows a file on the host and not the job's memory, the file is
+   gone after the run is removed, and nothing is left that the warden can't
+   delete. Also find whether runsc can cap the file's size per container.
 
 The experiments gate the tasks that depend on them. If one fails, the plan
 stops there and the design comes back to Gavin. The fallbacks in view:
@@ -377,9 +398,6 @@ to the pod instead of in the service's own.
 - How the warden's Create splits so the runner can answer once the pod
   exists, and how the runner's records and Reconcile handle a run that was
   waiting for services when the runner restarted, within the rules above.
-- Where per-run volume storage lives (the container's writable layer or a
-  directory beside the workspace), and whether it counts against memory
-  under gVisor's overlay; experiment 3 says which.
 - The exact discovery calls in compose-go, and how its errors are reworded
   into allmyram's.
 - Whether service logs reach the client during a run; today each service
@@ -389,6 +407,7 @@ to the pod instead of in the service's own.
 
 - `build:`: building images on a runner, or with a registry the runner can
   pull from.
+- Named volumes shared by several containers of one job.
 - Bind mounts of paths inside the repo (transpire's fake Gmail server mounts
   test fixtures).
 - Secrets, and credentials for private registries.
