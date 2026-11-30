@@ -154,9 +154,10 @@ resolve; that is how transpire already gets readiness for a distroless image.
 - `--service NAME` names it; the default is `job`.
 - Compose found and the job service exists: the job is that service plus its
   dependencies, followed through `depends_on` transitively.
-- Compose found, no job service, and `--image` given: the job runs as today
-  with no services, and the client says on stderr that it found Compose
-  files but no service named `job`.
+- Compose found, no job service, `--image` given and `--service` not given:
+  the job runs as today with no services, and the client says on stderr
+  that it found Compose files but no service named `job`. With `--service`
+  given, a missing service is always refused.
 - Compose found, no job service, no `--image`: refused, naming the service it
   looked for and the files it read.
 - No Compose: as today; `--image` is required.
@@ -176,24 +177,27 @@ contract; the reference page documents them.
 | Field | Becomes |
 |---|---|
 | `image` | the container's image; checked against the allowlist |
-| `command`, `entrypoint` | CRI `Args` and `Command`, with Compose's meaning: `entrypoint` replaces the image's entrypoint, `command` replaces only its default args, and an unset field keeps the image's. The job service's `command` is replaced by the command after `--`, and its entrypoint is kept, as `docker compose run` does. `job.Job` and `job.Service` therefore carry `Entrypoint` and `Command` separately; today the warden puts `Command` in CRI `Command`, which drops the image's entrypoint. |
-| `environment`, `env_file` | the container's environment |
-| `working_dir` | the container's working directory; for the job service it must be inside the workspace |
+| `command`, `entrypoint` | CRI `Args` and `Command`, with Compose's meaning: `entrypoint` replaces the image's entrypoint and also drops the image's default command; `command` replaces only the default command; with neither set the image's both apply. The job service's `command` is replaced by the command after `--`, and its entrypoint is kept, as `docker compose run` does. `job.Job` and `job.Service` therefore carry `Entrypoint` and `Command` separately, with `Entrypoint` a pointer-like optional so "unset" (keep the image's) differs from an explicit empty entrypoint (`entrypoint: []` or `""`: run `Command` directly, which must then be non-empty). Today the warden puts `Command` in CRI `Command`, which drops the image's entrypoint. |
+| `environment`, `env_file` | the container's environment; `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` in any case are refused, since the warden sets them |
+| `working_dir` | the container's working directory, an absolute path. For the job service it must be `/workspace` or under it, and becomes the relative `job.Job.WorkingDir`; `--workdir` stays relative to the repo's top level. `job.Service` gains `WorkingDir`, a clean absolute path. |
 | `healthcheck` | the readiness check (below) |
 | `depends_on` | which services the job needs, and when its command may start (below) |
-| `hostname`, `container_name`, network `aliases` on the default network | extra names in the pod's hosts file |
+| `container_name`, network `aliases` on the default network | extra names in the pod's hosts file. Each must be a valid hostname (RFC 1123: letters, digits, `-` and `.`); anything else is refused by service and field, and `job.Validate` applies the same rule to Go callers, since the names are written into `/etc/hosts` and `NO_PROXY`. |
 | `ports` (container side), `expose` | the ports the service listens on, for the clash check |
 | `volumes`, named volumes only | per-run storage, or a pad when the volume says so (below) |
 | `profiles` | nothing: selection follows `depends_on` |
 
 **Ignored, and documented as ignored** (they have no meaning in a pod that
 lives exactly as long as its run): the published side of `ports`, `labels`,
-`restart`, `logging`, `stop_grace_period`, `x-*` fields other than
+`restart: "no"`, `logging`, `stop_grace_period`, `x-*` fields other than
 `x-allmyram`.
 
 **Refused**, naming the service and field: everything else. In particular
 `build` (without an `image` allmyram can pull), bind mounts and `tmpfs`
-volumes, `privileged`, `cap_add`, `devices`, `network_mode`, `networks`
+volumes, `hostname` (CRI has no per-container hostname, so the container
+would still report the pod's), any other `restart` policy (a service that
+exits ends the run; nothing restarts it), `privileged`, `cap_add`,
+`devices`, `network_mode`, `networks`
 other than the default, `pid`, `ipc`, `user`, `platform`, `mem_limit`,
 `cpus` and `deploy.resources`, `extra_hosts`, `secrets`, `configs`, and
 `depends_on` with `condition: service_completed_successfully`.
@@ -207,8 +211,11 @@ start period, start interval), `depends_on` with a condition per
 dependency, and its extra names. `job.Job` gains the same `depends_on` and
 extra names for the job's own container. `ReadyTCPPort`, reserved and
 refused since Plan 1, is removed. `depends_on: service_healthy` on a service
-with no Compose healthcheck is refused; an image's own `HEALTHCHECK` is not
-read.
+whose healthcheck is absent or disabled (`test: ["NONE"]` or `disable: true`)
+is refused; an image's own `HEALTHCHECK` is not read. `job.Validate` enforces
+the same rule and also refuses dependencies on unknown names and dependency
+cycles, so a `job.Job` built by hand in Go can't hand the warden a graph it
+can't satisfy.
 
 Service names must pass `job.Validate` (lowercase DNS labels, `main`
 reserved). A Compose service name that doesn't is refused by name; Compose
@@ -226,7 +233,10 @@ waits, the run is in its starting state: cancel works, the time limit runs,
 and `allmyram status` says which services it is waiting for. A service that
 exits, or fails its check `retries` times after its start period, ends the
 run with a start failure that names the service and gives the last check's
-output and the tail of the service's log.
+output and the tail of the service's log, both capped (a few KiB each, well
+inside the warden's and SSH channel's message limits). When the check
+can't be run at all (no such binary in the image), the detail says that in
+allmyram's words rather than passing on runsc's error text.
 
 A dependency whose healthcheck can't run in its image (no shell for
 `CMD-SHELL`, no `curl`) fails that way too; the fix is the repo's, in
@@ -236,10 +246,15 @@ Compose, as transpire's health sidecar already shows.
 
 The warden writes a hosts file for each run and mounts it read-only at
 `/etc/hosts` in every container of the pod, as the kubelet does. It maps
-`localhost`, the pod's hostname, and every service's name, `hostname`,
-`container_name` and aliases to `127.0.0.1` and `::1`. All of them are
-already, or become, entries in the job's `NO_PROXY`, so connections to them
-skip the egress proxy.
+`localhost`, the pod's hostname, and every service's name, `container_name`
+and aliases to `127.0.0.1` and `::1`.
+
+Every container in the pod, services included, gets `HTTP_PROXY` and
+`HTTPS_PROXY` pointing at the runner's proxy, and a `NO_PROXY` listing
+`localhost`, `127.0.0.1`, `::1`, the pod's hostname and all of those names.
+Today only the job's own container gets them, so a service that needs the
+internet while starting has no way out, and a health sidecar that set a
+proxy itself would send its checks of `spanner-emulator:9020` to the proxy.
 
 ## Limits of one shared localhost
 
@@ -271,9 +286,11 @@ volumes:
 
 The pad's name is the volume's name. `ro` is the mount's own Compose option
 (`uv-cache:/cache/uv:ro`). `fresh` is a one-off, so it stays on the command
-line: a `--pad` or `--global-pad` naming a Compose pad replaces that pad's
-settings for this run (`--global-pad uv-cache:/cache/uv:fresh`). Pads are
-mounted only into
+line: a `--pad` or `--global-pad` naming a Compose pad merges onto it for
+this run. Options given on the command line win, the rest keep their
+Compose values, so `--global-pad uv-cache:/cache/uv:fresh` keeps
+`max: 10G`. The flag's scope must match the Compose pad's; a mismatch is
+refused. Pads are mounted only into
 the job service; a pad volume used by another service is refused. A Mac
 runner refuses pads, as today.
 
@@ -281,7 +298,7 @@ runner refuses pads, as today.
 
 `allmyram run --dry-run [flags] -- CMD` loads Compose, applies the flags,
 validates, and prints the resolved `job.Job` as JSON on stdout without
-contacting a runner. It is how an agent or a person sees what their Compose
+contacting a runner, so `--runner` is optional with it. It is how an agent or a person sees what their Compose
 files became, and the tests' main surface for the translation.
 
 ## The Go API
@@ -307,7 +324,11 @@ files became, and the tests' main surface for the translation.
   ```
 
   Refusals are a typed error listing every problem found, so a caller sees
-  all of them at once.
+  all of them at once. `Load` distinguishes "no Compose files" (a sentinel
+  error the CLI treats as `--no-compose`) from "no such service". It does
+  not validate the job: the CLI applies its flags first (a job service may
+  leave `image:` to `--image`, and limits come from flags), then calls
+  `Validate`.
 - The CLI's `run` calls `compose.Load`, applies its flags to the result and
   submits it. Submitting and attaching from Go stay in `internal/client` for
   now.
