@@ -28,11 +28,13 @@ type Service struct {
 	Name  string `json:"name"`
 	Image string `json:"image"`
 	// Entrypoint replaces the image's entrypoint and also drops the image's
-	// default command, as in Compose. nil keeps the image's; empty runs
-	// Command directly.
+	// default command, as in Compose. A nil pointer keeps the image's; a
+	// pointer to an empty or nil slice is explicitly empty, runs Command
+	// directly, and is written as [] on the wire.
 	Entrypoint *[]string `json:"entrypoint,omitempty"`
-	// Command replaces the image's default command. nil keeps the image's;
-	// empty clears it.
+	// Command replaces the image's default command. A nil pointer keeps the
+	// image's; a pointer to an empty or nil slice clears it and is written
+	// as [] on the wire.
 	Command    *[]string         `json:"command,omitempty"`
 	Env        map[string]string `json:"env,omitempty"`
 	WorkingDir string            `json:"working_dir,omitempty"` // absolute and clean; empty keeps the image's
@@ -60,7 +62,9 @@ type Healthcheck struct {
 // Job is everything needed to run one command in a sandbox.
 type Job struct {
 	Image string `json:"image"`
-	// Entrypoint replaces the image's entrypoint, as Service.Entrypoint does.
+	// Entrypoint replaces the image's entrypoint, as Service.Entrypoint does:
+	// a nil pointer keeps the image's; a pointer to an empty or nil slice
+	// runs Command directly and is written as [] on the wire.
 	Entrypoint *[]string `json:"entrypoint,omitempty"`
 	// Command replaces the image's default command, and is required.
 	Command    []string          `json:"command"`
@@ -388,7 +392,7 @@ type jobWire struct {
 
 // MarshalJSON writes TimeLimit as a duration string so it reads well on the wire.
 func (j Job) MarshalJSON() ([]byte, error) {
-	w := jobWire{Image: j.Image, Entrypoint: j.Entrypoint, Command: j.Command, Env: j.Env,
+	w := jobWire{Image: j.Image, Entrypoint: explicitArgv(j.Entrypoint), Command: j.Command, Env: j.Env,
 		WorkingDir: j.WorkingDir, Limits: j.Limits, TimeLimit: durationString(j.TimeLimit),
 		Services: j.Services, GPU: j.GPU, Pads: j.Pads, DependsOn: j.DependsOn, Aliases: j.Aliases}
 	return json.Marshal(w)
@@ -408,6 +412,24 @@ func (j *Job) UnmarshalJSON(b []byte) error {
 		WorkingDir: w.WorkingDir, Limits: w.Limits, TimeLimit: d, Services: w.Services,
 		GPU: w.GPU, Pads: w.Pads, DependsOn: w.DependsOn, Aliases: w.Aliases}
 	return nil
+}
+
+// MarshalJSON writes an explicitly empty entrypoint or command as [].
+func (s Service) MarshalJSON() ([]byte, error) {
+	type plain Service // drops this method, so json.Marshal doesn't recurse
+	p := plain(s)
+	p.Entrypoint = explicitArgv(s.Entrypoint)
+	p.Command = explicitArgv(s.Command)
+	return json.Marshal(p)
+}
+
+// explicitArgv keeps a set but empty argv set on the wire: a pointer to a
+// nil slice would be written as null, which reads back as unset.
+func explicitArgv(p *[]string) *[]string {
+	if p != nil && *p == nil {
+		return &[]string{}
+	}
+	return p
 }
 
 // healthcheckWire is Healthcheck's JSON form, with its timings as Go

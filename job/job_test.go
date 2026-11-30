@@ -515,3 +515,38 @@ func TestJSONRoundTrip(t *testing.T) {
 		t.Error("bad healthcheck duration accepted")
 	}
 }
+
+func TestJSONRoundTripNilSlicePointer(t *testing.T) {
+	nilSlice := func() *[]string { var s []string; return &s }
+	j := composeJob()
+	j.Entrypoint = nilSlice()
+	j.Services[1].Entrypoint = nilSlice()
+	j.Services[1].Command = &[]string{"redis-server"}
+	j.Services[0].Command = nilSlice()
+	if err := j.Validate(); err != nil {
+		t.Fatalf("job rejected: %v", err)
+	}
+	wire := mustMarshal(t, j)
+	if strings.Contains(wire, "null") {
+		t.Errorf("an explicitly empty argv was written as null: %s", wire)
+	}
+	var back Job
+	if err := json.Unmarshal([]byte(wire), &back); err != nil {
+		t.Fatal(err)
+	}
+	for name, p := range map[string]*[]string{
+		"job entrypoint":     back.Entrypoint,
+		"service entrypoint": back.Services[1].Entrypoint,
+		"service command":    back.Services[0].Command,
+	} {
+		if p == nil || len(*p) != 0 {
+			t.Errorf("%s: explicitly empty became %v", name, p)
+		}
+	}
+	if back.Services[0].Entrypoint != nil || back.Services[1].Command == nil {
+		t.Error("unset or set argvs changed")
+	}
+	if err := back.Validate(); err != nil {
+		t.Errorf("round-tripped job rejected: %v", err)
+	}
+}
