@@ -1,0 +1,13 @@
+services:
+  job:
+    image: busybox:1
+    depends_on: [app, cache]
+  app:
+    image: busybox:1
+    depends_on: [zdb, cache]
+  cache:
+    image: busybox:1
+  zdb:
+    image: busybox:1
+  unrelated:
+    image: busybox:1

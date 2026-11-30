@@ -1,0 +1,26 @@
+services:
+  job:
+    image: busybox:1
+    depends_on: [defaults, timed, none, disabled]
+  defaults:
+    image: busybox:1
+    healthcheck:
+      test: ["CMD", "true"]
+  timed:
+    image: busybox:1
+    healthcheck:
+      test: exit 0
+      interval: 2s
+      timeout: 1s
+      retries: 7
+      start_period: 4s
+      start_interval: 500ms
+  none:
+    image: busybox:1
+    healthcheck:
+      test: ["NONE"]
+  disabled:
+    image: busybox:1
+    healthcheck:
+      test: ["CMD", "true"]
+      disable: true

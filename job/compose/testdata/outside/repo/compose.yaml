@@ -1,0 +1,4 @@
+services:
+  job:
+    image: busybox:1
+    env_file: ../shared.env
