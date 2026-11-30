@@ -109,8 +109,8 @@ again if you used it.
    command. In short: disable and remove the four units, delete the nft
    tables and the bridge, remove the CNI config, restore
    `/etc/containerd/config.toml.before-allmyram-install`, remove
-   `/etc/allmyram`, `/var/lib/allmyram` and the binaries, and delete the
-   two users.
+   `/etc/containerd/allmyram-runsc.toml`, `/etc/allmyram`,
+   `/var/lib/allmyram` and the binaries, and delete the two users.
 
 ## If the host ran the spike
 
