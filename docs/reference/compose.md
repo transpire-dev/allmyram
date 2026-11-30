@@ -177,7 +177,8 @@ with Compose's `!reset` tag, such as `user: !reset null`.
 | `["CMD-SHELL", SCRIPT]`, or a string | `/bin/sh -c SCRIPT` in the service's container |
 | `["NONE"]`, or `disable: true` | nothing: the service has no healthcheck |
 
-Timings left unset take Docker's defaults:
+Timings and `retries` left unset or set to zero take these defaults, as in
+Docker and nerdctl:
 
 | Field | Default | Meaning |
 |---|---|---|

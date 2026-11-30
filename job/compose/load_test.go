@@ -359,6 +359,10 @@ func TestHealthcheckDefaults(t *testing.T) {
 	if got := findService(t, j, "defaults").Healthcheck; !reflect.DeepEqual(got, want) {
 		t.Errorf("defaults Healthcheck = %+v, want %+v", got, want)
 	}
+	// Docker and nerdctl take a zero timing or retries to mean the default.
+	if got := findService(t, j, "zeroed").Healthcheck; !reflect.DeepEqual(got, want) {
+		t.Errorf("zeroed Healthcheck = %+v, want the defaults %+v", got, want)
+	}
 	want = &job.Healthcheck{Test: []string{"CMD-SHELL", "exit 0"}, Interval: 2 * time.Second,
 		Timeout: time.Second, Retries: 7, StartPeriod: 4 * time.Second, StartInterval: 500 * time.Millisecond}
 	if got := findService(t, j, "timed").Healthcheck; !reflect.DeepEqual(got, want) {

@@ -206,20 +206,21 @@ func aliases(svc types.ServiceConfig, own string) []string {
 }
 
 // healthcheck translates a service's healthcheck, filling Compose's
-// defaults. A disabled check, or one with no test, is nil: the service has
+// defaults for timings and retries that are unset or zero, as Docker and
+// nerdctl do. A disabled check, or one with no test, is nil: the service has
 // no healthcheck allmyram can run.
 func healthcheck(hc *types.HealthCheckConfig) *job.Healthcheck {
 	if hc == nil || hc.Disable || len(hc.Test) == 0 || hc.Test[0] == "NONE" {
 		return nil
 	}
 	duration := func(d *types.Duration, def time.Duration) time.Duration {
-		if d == nil {
+		if d == nil || *d == 0 {
 			return def
 		}
 		return time.Duration(*d)
 	}
 	retries := defaultHealthRetries
-	if hc.Retries != nil {
+	if hc.Retries != nil && *hc.Retries != 0 {
 		retries = int(*hc.Retries)
 	}
 	return &job.Healthcheck{
