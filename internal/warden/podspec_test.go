@@ -32,7 +32,8 @@ func testJob() job.Job {
 	}
 }
 
-// workspaceDirs makes a workspace root holding a workspace for testRun, with symlinks resolved.
+// workspaceDirs makes a workspace root holding a workspace and a hosts file
+// for testRun, with symlinks resolved.
 func workspaceDirs(t *testing.T) (root, workspace string) {
 	t.Helper()
 	root, err := filepath.EvalSymlinks(t.TempDir())
@@ -41,6 +42,9 @@ func workspaceDirs(t *testing.T) (root, workspace string) {
 	}
 	workspace = filepath.Join(root, testRun)
 	if err := os.Mkdir(workspace, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(HostsFile(root, testRun), nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	return root, workspace
@@ -107,14 +111,14 @@ func TestPodSpecIsConfined(t *testing.T) {
 			t.Errorf("%s: annotations %v, devices %v or CDI devices %v set", c.Metadata.Name, c.Annotations, c.Devices, c.CDIDevices)
 		}
 		for _, m := range c.Mounts {
-			if c != spec.Main {
-				t.Errorf("%s: has mount %v; only main may", c.Metadata.Name, m)
+			if c != spec.Main && m.ContainerPath != hostsMount {
+				t.Errorf("%s: has mount %v; only main may mount anything but the hosts file", c.Metadata.Name, m)
 			}
 		}
 	}
 
-	if len(spec.Main.Mounts) != 1 {
-		t.Fatalf("main mounts = %v", spec.Main.Mounts)
+	if len(spec.Main.Mounts) != 2 {
+		t.Fatalf("main mounts = %v, want the workspace and the hosts file", spec.Main.Mounts)
 	}
 	m := spec.Main.Mounts[0]
 	if m.HostPath != ws || m.ContainerPath != "/workspace" {
@@ -174,7 +178,7 @@ func TestPodSpecEnv(t *testing.T) {
 	if env["HTTP_PROXY"] != ProxyURL || env["HTTPS_PROXY"] != ProxyURL {
 		t.Errorf("proxy env = %q, %q", env["HTTP_PROXY"], env["HTTPS_PROXY"])
 	}
-	if want := "localhost,127.0.0.1,::1,db,cache"; env["NO_PROXY"] != want {
+	if want := "localhost,127.0.0.1,::1," + testRun + ",db,cache"; env["NO_PROXY"] != want {
 		t.Errorf("NO_PROXY = %q, want %q", env["NO_PROXY"], want)
 	}
 	if env["FOO"] != "bar" {
@@ -183,8 +187,8 @@ func TestPodSpecEnv(t *testing.T) {
 	if want := "/workspace/sub/dir"; spec.Main.WorkingDir != want {
 		t.Errorf("WorkingDir = %q, want %q", spec.Main.WorkingDir, want)
 	}
-	if spec.Main.Image.Image != "golang:1.27" || strings.Join(spec.Main.Command, " ") != "go test ./..." {
-		t.Errorf("image/command = %v %v", spec.Main.Image, spec.Main.Command)
+	if spec.Main.Image.Image != "golang:1.27" || spec.Main.Command != nil || strings.Join(spec.Main.Args, " ") != "go test ./..." {
+		t.Errorf("image/command/args = %v %v %v", spec.Main.Image, spec.Main.Command, spec.Main.Args)
 	}
 	if env := envMap(spec.Services[0]); env["POSTGRES_PASSWORD"] != "x" {
 		t.Errorf("service env = %v", env)
@@ -416,13 +420,14 @@ func TestPodSpecMountsPads(t *testing.T) {
 		{workspaceMount, ws, false},
 		{"/root/go", pads[0], false},
 		{"/var/cache/apt", pads[1], true},
+		{hostsMount, HostsFile(root, testRun), true},
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("mounts = %+v, want %+v", got, want)
 	}
 	for _, s := range spec.Services {
-		if len(s.Mounts) != 0 {
-			t.Errorf("service %s has mounts %v", s.Metadata.Name, s.Mounts)
+		if len(s.Mounts) != 1 || s.Mounts[0].ContainerPath != hostsMount {
+			t.Errorf("service %s has mounts %v, want only the hosts file", s.Metadata.Name, s.Mounts)
 		}
 	}
 }
@@ -471,12 +476,145 @@ func TestPodSpecPadMountsAreDirectlyInWorkspaceRoot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(spec.Main.Mounts) != 3 {
-		t.Fatalf("mounts = %v, want the workspace and two pads", spec.Main.Mounts)
+	if len(spec.Main.Mounts) != 4 {
+		t.Fatalf("mounts = %v, want the workspace, two pads and the hosts file", spec.Main.Mounts)
 	}
 	for _, m := range spec.Main.Mounts {
 		if filepath.Dir(m.HostPath) != root {
 			t.Errorf("mount %s comes from %q, not directly from the workspace root %q", m.ContainerPath, m.HostPath, root)
 		}
+	}
+}
+
+func argv(a ...string) *[]string { return &a }
+
+// Entrypoint and command keep Compose's meaning: an entrypoint replaces the
+// image's and drops its default command, a command replaces only the default
+// command, and an explicitly empty entrypoint runs the command directly.
+func TestCommandMapping(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		entrypoint       *[]string
+		command          *[]string // nil: a service that keeps the image's command
+		wantCmd, wantArg []string
+	}{
+		{"image entrypoint, own command", nil, argv("x", "y"), nil, []string{"x", "y"}},
+		{"image entrypoint and command", nil, nil, nil, nil},
+		{"own entrypoint and command", argv("e"), argv("x"), []string{"e"}, []string{"x"}},
+		{"own entrypoint, no command", argv("e"), nil, []string{"e"}, nil},
+		{"empty entrypoint runs the command", argv(), argv("x", "y"), []string{"x", "y"}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			check := func(who string, c *runtimeapi.ContainerConfig) {
+				t.Helper()
+				if !slices.Equal(c.Command, tc.wantCmd) || !slices.Equal(c.Args, tc.wantArg) {
+					t.Errorf("%s: Command %q, Args %q; want %q, %q", who, c.Command, c.Args, tc.wantCmd, tc.wantArg)
+				}
+				if (c.Command == nil) != (tc.wantCmd == nil) || (c.Args == nil) != (tc.wantArg == nil) {
+					t.Errorf("%s: Command %#v, Args %#v; want nil exactly where %#v, %#v are", who, c.Command, c.Args, tc.wantCmd, tc.wantArg)
+				}
+			}
+
+			j := testJob()
+			j.Services[0].Entrypoint = tc.entrypoint
+			j.Services[0].Command = tc.command
+			if tc.command != nil {
+				j.Entrypoint = tc.entrypoint
+				j.Command = *tc.command
+			}
+			spec, _, _ := build(t, j)
+			check("service", spec.Services[0])
+			if tc.command != nil { // the job's own command is required
+				check("main", spec.Main)
+			}
+		})
+	}
+}
+
+func TestProxyEnvOnEveryContainer(t *testing.T) {
+	j := testJob()
+	j.Services[0].Aliases = []string{"postgres", "pg.internal"}
+	j.Services[1].Aliases = []string{"redis"}
+	j.Aliases = []string{"app"}
+	spec, _, _ := build(t, j)
+	wantNoProxy := "localhost,127.0.0.1,::1," + testRun + ",db,cache,postgres,pg.internal,redis,app"
+	for _, c := range allContainers(spec) {
+		env := envMap(c)
+		if env["HTTP_PROXY"] != ProxyURL || env["HTTPS_PROXY"] != ProxyURL {
+			t.Errorf("%s: proxy env = %q, %q; want %q", c.Metadata.Name, env["HTTP_PROXY"], env["HTTPS_PROXY"], ProxyURL)
+		}
+		if env["NO_PROXY"] != wantNoProxy {
+			t.Errorf("%s: NO_PROXY = %q, want %q", c.Metadata.Name, env["NO_PROXY"], wantNoProxy)
+		}
+	}
+	if env := envMap(spec.Services[0]); env["POSTGRES_PASSWORD"] != "x" {
+		t.Errorf("service env lost beside the proxy settings: %v", env)
+	}
+}
+
+func TestHostsMount(t *testing.T) {
+	spec, root, _ := build(t, testJob())
+	for _, c := range allContainers(spec) {
+		var found []*runtimeapi.Mount
+		for _, m := range c.Mounts {
+			if m.ContainerPath == "/etc/hosts" {
+				found = append(found, m)
+			}
+		}
+		if len(found) != 1 || found[0].HostPath != HostsFile(root, testRun) || !found[0].Readonly {
+			t.Errorf("%s: /etc/hosts mounts = %v, want one read-only mount of %s", c.Metadata.Name, found, HostsFile(root, testRun))
+		}
+	}
+
+	buildIn := func(root string) error {
+		_, err := BuildPodSpec(testRun, testJob(), "cg", root, "/logs", "", testUID, testGID)
+		return err
+	}
+	t.Run("missing", func(t *testing.T) {
+		root, _ := workspaceDirs(t)
+		if err := os.Remove(HostsFile(root, testRun)); err != nil {
+			t.Fatal(err)
+		}
+		if err := buildIn(root); err == nil || !strings.Contains(err.Error(), "podspec: hosts file:") {
+			t.Errorf("err = %v, want a missing hosts file refused", err)
+		}
+	})
+	t.Run("symlink", func(t *testing.T) {
+		root, _ := workspaceDirs(t)
+		hosts := HostsFile(root, testRun)
+		if err := os.Remove(hosts); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("/etc/passwd", hosts); err != nil {
+			t.Fatal(err)
+		}
+		if err := buildIn(root); err == nil || !strings.Contains(err.Error(), "is not a regular file") {
+			t.Errorf("err = %v, want a symlinked hosts file refused", err)
+		}
+	})
+	t.Run("directory", func(t *testing.T) {
+		root, _ := workspaceDirs(t)
+		hosts := HostsFile(root, testRun)
+		if err := os.Remove(hosts); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(hosts, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := buildIn(root); err == nil || !strings.Contains(err.Error(), "is not a regular file") {
+			t.Errorf("err = %v, want a directory at the hosts file refused", err)
+		}
+	})
+}
+
+func TestServiceWorkingDir(t *testing.T) {
+	j := testJob()
+	j.Services[0].WorkingDir = "/srv/app"
+	spec, _, _ := build(t, j)
+	if got := spec.Services[0].WorkingDir; got != "/srv/app" {
+		t.Errorf("service WorkingDir = %q, want /srv/app", got)
+	}
+	if got := spec.Services[1].WorkingDir; got != "" {
+		t.Errorf("service without a working_dir got %q, want the image's", got)
 	}
 }

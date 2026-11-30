@@ -165,9 +165,11 @@ func (s *wardenServer) setStatus(runID string, st warden.StatusResponse) {
 func (s *wardenServer) serve(conn net.Conn) {
 	defer conn.Close()
 	var req struct {
-		Create *warden.CreateRequest
-		Stop   *warden.StopRequest
-		Status *warden.StatusRequest
+		Create      *warden.CreateRequest
+		Stop        *warden.StopRequest
+		Status      *warden.StatusRequest
+		Start       *warden.StartRequest
+		Healthcheck *warden.HealthcheckRequest
 	}
 	if err := json.NewDecoder(conn).Decode(&req); err != nil {
 		return
@@ -189,9 +191,25 @@ func (s *wardenServer) serve(conn net.Conn) {
 			st = warden.StatusResponse{State: warden.StateUnknown}
 		}
 		resp = st
+	case req.Start != nil:
+		s.ev.add(fmt.Sprintf("warden.Start %s %s (VM %s)", req.Start.RunID, req.Start.Container, s.m.state()))
+		resp = warden.StartResponse{}
+		if req.Start.Container == "refused" {
+			resp = testStartRefusal
+		}
+	case req.Healthcheck != nil:
+		s.ev.add(fmt.Sprintf("warden.Healthcheck %s %s (VM %s)", req.Healthcheck.RunID, req.Healthcheck.Service, s.m.state()))
+		resp = testHealthcheck
 	}
 	_ = json.NewEncoder(conn).Encode(resp)
 }
+
+// testHealthcheck is what the fake warden answers to every Healthcheck.
+var testHealthcheck = warden.HealthcheckResponse{Output: "no response", LogTail: "starting\n"}
+
+// testStartRefusal is the fake warden's answer to a Start of the container
+// "refused".
+var testStartRefusal = warden.StartResponse{Error: "the run's sandbox is gone", Detail: "a detail for the client"}
 
 // testStopUsage is the final usage the fake warden reports on every Stop.
 var testStopUsage = warden.Usage{MemoryPeak: 3 << 20, MemoryCurrent: 1 << 20, CPUUsec: 4200}
@@ -746,4 +764,59 @@ func TestCancelledCheckDoesNotRebuild(t *testing.T) {
 
 	f.create(t, run1)
 	assertEvents(t, f.ev.take(), "Start", "check (VM running)", "warden.Create "+run1+" (VM running)")
+}
+
+// TestLimaForwardsStartAndHealthcheck: Backend and WardenView pass Start and
+// Healthcheck straight to the warden while the VM is up, keeping the
+// warden's answers; Backend refuses both while it is down, as no sandbox can
+// exist then, and never starts it for them.
+func TestLimaForwardsStartAndHealthcheck(t *testing.T) {
+	type forwarder interface {
+		Start(context.Context, warden.StartRequest) error
+		Healthcheck(context.Context, warden.HealthcheckRequest) (warden.HealthcheckResponse, error)
+	}
+	f := newFixture(t, Stopped, time.Hour)
+	f.create(t, run1)
+	f.ev.take()
+	ctx := context.Background()
+	for name, fw := range map[string]forwarder{
+		"Backend":    f.b,
+		"WardenView": NewWardenView(warden.Client{Socket: f.h.socket}, testShareMac, testShareVM),
+	} {
+		if err := fw.Start(ctx, warden.StartRequest{RunID: run1, Job: testJob(), Container: job.MainContainer}); err != nil {
+			t.Errorf("%s: Start: %v", name, err)
+		}
+		err := fw.Start(ctx, warden.StartRequest{RunID: run1, Job: testJob(), Container: "refused"})
+		var werr *warden.Error
+		if !errors.As(err, &werr) || werr.Message != testStartRefusal.Error || werr.Detail != testStartRefusal.Detail {
+			t.Errorf("%s: refused Start = %v, want the warden's refusal with its detail", name, err)
+		}
+		hc, err := fw.Healthcheck(ctx, warden.HealthcheckRequest{RunID: run1, Job: testJob(), Service: "db"})
+		if err != nil || hc != testHealthcheck {
+			t.Errorf("%s: Healthcheck = %+v, %v; want the warden's %+v", name, hc, err, testHealthcheck)
+		}
+		assertEvents(t, f.ev.take(), "warden.Start "+run1+" main (VM running)", "warden.Start "+run1+" refused (VM running)",
+			"warden.Healthcheck "+run1+" db (VM running)")
+	}
+
+	for _, st := range []State{Stopped, Absent, Broken} {
+		f := newFixture(t, st, time.Hour)
+		// The run's sandbox went with the VM: the same refusal the warden
+		// gives for a run whose pod is gone.
+		sandboxGone := func(err error) bool {
+			var werr *warden.Error
+			return errors.As(err, &werr) && werr.Detail == warden.SandboxGoneDetail &&
+				strings.Contains(werr.Message, "the VM is not running")
+		}
+		if err := f.b.Start(ctx, warden.StartRequest{RunID: run1, Job: testJob(), Container: job.MainContainer}); !sandboxGone(err) {
+			t.Errorf("Start with the VM %s: %v, want a refusal saying the sandbox is gone", st, err)
+		}
+		if _, err := f.b.Healthcheck(ctx, warden.HealthcheckRequest{RunID: run1, Job: testJob(), Service: "db"}); !sandboxGone(err) {
+			t.Errorf("Healthcheck with the VM %s: %v, want a refusal saying the sandbox is gone", st, err)
+		}
+		assertEvents(t, f.ev.take())
+		if s := f.m.state(); s != st {
+			t.Errorf("VM %s after Start and Healthcheck, want it left %s", s, st)
+		}
+	}
 }

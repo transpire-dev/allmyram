@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+	"google.golang.org/protobuf/proto"
 	runtimeapi "k8s.io/cri-api/pkg/apis/runtime/v1"
 
 	"allmyram/internal/cgroup"
@@ -337,11 +338,11 @@ func TestEnterLeafCgroup(t *testing.T) {
 }
 
 func TestCgroupParent(t *testing.T) {
-	got, err := cgroupParent("/sys/fs/cgroup/allmyram/r-0123456789abcdef")
+	got, err := cgroupParent(cgroupMount, "/sys/fs/cgroup/allmyram/r-0123456789abcdef")
 	if err != nil || got != "/allmyram/r-0123456789abcdef" {
 		t.Errorf("cgroupParent = %q, %v", got, err)
 	}
-	if _, err := cgroupParent("/tmp/r-0123456789abcdef"); err == nil {
+	if _, err := cgroupParent(cgroupMount, "/tmp/r-0123456789abcdef"); err == nil {
 		t.Error("a path outside the cgroup mount was accepted")
 	}
 }
@@ -492,14 +493,52 @@ type fakeCRI struct {
 	// runtimeTypes is what RuntimeType reports per handler; absent ones
 	// are unknown to the fake containerd.
 	runtimeTypes map[string]string
+
+	// podID, if set, makes RunPod succeed with that ID, add it to sandboxes, and
+	// let StartContainer succeed, recording each container in started and
+	// containers. pulled records EnsureImage's references.
+	podID   string
+	started []*runtimeapi.ContainerConfig
+	pulled  []string
+	// containers is what ContainerStatus reports per container name; a name
+	// it lacks falls back to mainStatus.
+	containers map[string]*runtimeapi.ContainerStatus
+	// ExecSync reports execResult and records each call in execs.
+	execResult fakeExec
+	execs      []fakeExecCall
+	// afterExec, if set, runs under sandboxMu once ExecSync has recorded
+	// its call.
+	afterExec func()
+	// With blockExec or blockStarts set, ExecSync or StartContainer reports
+	// on blocked, waits for its context to end, and reports the context's
+	// error on unblocked.
+	blockExec, blockStarts atomic.Bool
+	blocked                chan struct{}
+	unblocked              chan error
+}
+
+type fakeExec struct {
+	exit           int32
+	stdout, stderr []byte
+	err            error
+}
+
+type fakeExecCall struct {
+	containerID string
+	cmd         []string
+	timeout     time.Duration
 }
 
 func newFakeCRI(block bool) *fakeCRI {
-	return &fakeCRI{blockPulls: block, pullStarted: make(chan struct{}, 10), pullEnded: make(chan error, 10)}
+	return &fakeCRI{blockPulls: block, pullStarted: make(chan struct{}, 10), pullEnded: make(chan error, 10),
+		blocked: make(chan struct{}, 10), unblocked: make(chan error, 10)}
 }
 
 func (f *fakeCRI) EnsureImage(ctx context.Context, ref string) error {
 	if !f.blockPulls {
+		f.sandboxMu.Lock()
+		f.pulled = append(f.pulled, ref)
+		f.sandboxMu.Unlock()
 		return f.pullErr
 	}
 	f.pullStarted <- struct{}{}
@@ -510,14 +549,48 @@ func (f *fakeCRI) EnsureImage(ctx context.Context, ref string) error {
 
 var errFake = errors.New("fake cri: not available")
 
-func (f *fakeCRI) RunPod(context.Context, *runtimeapi.PodSandboxConfig, string) (string, error) {
+func (f *fakeCRI) RunPod(_ context.Context, cfg *runtimeapi.PodSandboxConfig, _ string) (string, error) {
 	f.runPods.Add(1)
-	return "", errFake
+	f.sandboxMu.Lock()
+	defer f.sandboxMu.Unlock()
+	if f.podID == "" {
+		return "", errFake
+	}
+	f.sandboxes = append(f.sandboxes, cri.Pod{ID: f.podID, Labels: cfg.Labels, Ready: true})
+	return f.podID, nil
 }
-func (f *fakeCRI) StartContainer(context.Context, string, *runtimeapi.ContainerConfig, *runtimeapi.PodSandboxConfig) (string, error) {
-	return "", errFake
+
+// block waits for ctx to end, reporting on blocked and unblocked.
+func (f *fakeCRI) block(ctx context.Context) error {
+	f.blocked <- struct{}{}
+	<-ctx.Done()
+	f.unblocked <- ctx.Err()
+	return ctx.Err()
 }
-func (f *fakeCRI) PodIP(context.Context, string) (string, error) { return "", errFake }
+
+func (f *fakeCRI) StartContainer(ctx context.Context, podID string, cfg *runtimeapi.ContainerConfig, _ *runtimeapi.PodSandboxConfig) (string, error) {
+	if f.blockStarts.Load() {
+		return "", f.block(ctx)
+	}
+	f.sandboxMu.Lock()
+	defer f.sandboxMu.Unlock()
+	if f.podID == "" || podID != f.podID {
+		return "", errFake
+	}
+	f.started = append(f.started, cfg)
+	name := cfg.GetMetadata().GetName()
+	if f.containers == nil {
+		f.containers = map[string]*runtimeapi.ContainerStatus{}
+	}
+	f.containers[name] = &runtimeapi.ContainerStatus{Id: "ctr-" + name, State: runtimeapi.ContainerState_CONTAINER_RUNNING}
+	return "ctr-" + name, nil
+}
+func (f *fakeCRI) PodIP(_ context.Context, podID string) (string, error) {
+	if f.podID == "" || podID != f.podID {
+		return "", errFake
+	}
+	return "10.78.0.9", nil
+}
 func (f *fakeCRI) PodsLabelled(_ context.Context, labels map[string]string) ([]string, error) {
 	if f.listErr != nil {
 		return nil, f.listErr
@@ -565,8 +638,43 @@ func (f *fakeCRI) RuntimeType(_ context.Context, handler string) (string, error)
 	}
 	return "", fmt.Errorf("fake cri: no runtime handler %q", handler)
 }
-func (f *fakeCRI) ContainerStatus(context.Context, string, string) (*runtimeapi.ContainerStatus, error) {
+func (f *fakeCRI) ContainerStatus(_ context.Context, _, name string) (*runtimeapi.ContainerStatus, error) {
+	f.sandboxMu.Lock()
+	defer f.sandboxMu.Unlock()
+	if st, ok := f.containers[name]; ok {
+		return st, nil
+	}
 	return f.mainStatus, nil
+}
+func (f *fakeCRI) ExecSync(ctx context.Context, containerID string, cmd []string, timeout time.Duration) (int32, []byte, []byte, error) {
+	if f.blockExec.Load() {
+		return 0, nil, nil, f.block(ctx)
+	}
+	f.sandboxMu.Lock()
+	defer f.sandboxMu.Unlock()
+	f.execs = append(f.execs, fakeExecCall{containerID, cmd, timeout})
+	if f.afterExec != nil {
+		f.afterExec()
+	}
+	r := f.execResult
+	return r.exit, r.stdout, r.stderr, r.err
+}
+
+// startedNames lists the containers StartContainer started, in order.
+func (f *fakeCRI) startedNames() []string {
+	f.sandboxMu.Lock()
+	defer f.sandboxMu.Unlock()
+	var names []string
+	for _, c := range f.started {
+		names = append(names, c.GetMetadata().GetName())
+	}
+	return names
+}
+
+func (f *fakeCRI) execCalls() []fakeExecCall {
+	f.sandboxMu.Lock()
+	defer f.sandboxMu.Unlock()
+	return slices.Clone(f.execs)
 }
 
 // startFakeServer serves cfg against fake; tweak may adjust the server first.
@@ -1380,5 +1488,479 @@ func TestStopRefusesSymlinkedStagedPads(t *testing.T) {
 	}
 	if len(entries) != 1 || entries[0].Name() != "precious" {
 		t.Errorf("target directory changed: %v", entries)
+	}
+}
+
+// Create writes the run's hosts file before it builds the pod spec, which
+// requires it, and a Create that fails after that removes it.
+func TestCreateWritesHostsFileAndUndoes(t *testing.T) {
+	cfg, _ := testConfig(t)
+	run := stageRun(t, cfg)
+	// A cgroup root that does not exist fails the Create at the step after
+	// the pod spec.
+	cfg.CgroupRoot = filepath.Join("/sys/fs/cgroup", "allmyram-test-absent", run)
+	client := startFakeServer(t, cfg, newFakeCRI(false), nil)
+	_, err := client.Create(context.Background(), CreateRequest{RunID: run, Job: simpleJob()})
+	if err == nil || !strings.Contains(err.Error(), "cgroup: ") || strings.Contains(err.Error(), "hosts file") {
+		t.Fatalf("Create: err = %v, want the cgroup's failure and nothing about the hosts file", err)
+	}
+	if _, err := os.Lstat(HostsFile(cfg.WorkspaceRoot, run)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("failed Create left its hosts file (lstat err %v)", err)
+	}
+}
+
+// A hosts file already in place is never replaced by a Create.
+func TestCreateRefusesStaleHostsFile(t *testing.T) {
+	cfg, _ := testConfig(t)
+	client := startFakeServer(t, cfg, newFakeCRI(false), nil)
+	run := stageRun(t, cfg)
+	hosts := HostsFile(cfg.WorkspaceRoot, run)
+	if err := os.WriteFile(hosts, []byte("stale"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := client.Create(context.Background(), CreateRequest{RunID: run, Job: simpleJob()})
+	if err == nil || !strings.Contains(err.Error(), "hosts file") {
+		t.Fatalf("Create over a stale hosts file: err = %v, want a hosts file error", err)
+	}
+	if got, err := os.ReadFile(hosts); err != nil || string(got) != "stale" {
+		t.Errorf("stale hosts file = %q, %v; want it untouched", got, err)
+	}
+	if _, err := os.Stat(filepath.Join(cfg.StagingRoot, run)); err != nil {
+		t.Errorf("workspace not back in staging: %v", err)
+	}
+}
+
+// Stop removes the run's hosts file, whether or not the workspace is
+// already gone, on Linux and in the runner's VM.
+func TestStopRemovesHostsFile(t *testing.T) {
+	for _, inVM := range []bool{false, true} {
+		t.Run(fmt.Sprintf("in VM %v", inVM), func(t *testing.T) {
+			cfg, _ := testConfig(t)
+			cfg.InRunnerVM = inVM
+			client := startFakeServer(t, cfg, newFakeCRI(false), nil)
+			run, other := job.NewRunID(), job.NewRunID()
+			for _, r := range []string{run, other} {
+				if err := os.WriteFile(HostsFile(cfg.WorkspaceRoot, r), nil, 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := client.Stop(context.Background(), run); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Lstat(HostsFile(cfg.WorkspaceRoot, run)); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("hosts file still there after Stop (lstat err %v)", err)
+			}
+			if _, err := os.Lstat(HostsFile(cfg.WorkspaceRoot, other)); err != nil {
+				t.Errorf("another run's hosts file went too: %v", err)
+			}
+			if _, err := client.Stop(context.Background(), run); err != nil {
+				t.Errorf("second Stop: %v", err)
+			}
+		})
+	}
+}
+
+// servicesJob is a job whose own container waits for db to be healthy.
+func servicesJob() job.Job {
+	j := simpleJob()
+	j.Services = []job.Service{{Name: "db", Image: "docker.io/library/postgres:18",
+		Healthcheck: &job.Healthcheck{Test: []string{"CMD", "pg_isready", "-U", "t"},
+			Interval: time.Second, Timeout: 3 * time.Second, StartInterval: time.Second, Retries: 3}}}
+	j.DependsOn = []job.Dependency{{Service: "db", Condition: job.ServiceHealthy}}
+	return j
+}
+
+// liveServer serves a fake containerd that runs pods, over a cgroup root
+// that is a plain directory.
+func liveServer(t *testing.T) (Client, ServerConfig, *fakeCRI) {
+	t.Helper()
+	return liveServerWith(t, nil)
+}
+
+// liveServerWith is liveServer with tweak applied to the server too.
+func liveServerWith(t *testing.T, tweak func(*server)) (Client, ServerConfig, *fakeCRI) {
+	t.Helper()
+	cgroup.AllowPlainDirForTests = true
+	t.Cleanup(func() { cgroup.AllowPlainDirForTests = false })
+	cfg, _ := testConfig(t)
+	fake := newFakeCRI(false)
+	fake.podID = "pod-1"
+	client := startFakeServer(t, cfg, fake, func(s *server) {
+		s.cgroupMount = filepath.Dir(cfg.CgroupRoot)
+		if tweak != nil {
+			tweak(s)
+		}
+	})
+	return client, cfg, fake
+}
+
+// createRun creates a run of j on a live server.
+func createRun(t *testing.T, client Client, cfg ServerConfig, j job.Job) string {
+	t.Helper()
+	run := stageRun(t, cfg)
+	if _, err := client.Create(context.Background(), CreateRequest{RunID: run, Job: j}); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	return run
+}
+
+// Create starts only what needs no waiting, but pulls and checks every
+// image, the job's own included.
+func TestCreateStartsOnlyInitial(t *testing.T) {
+	client, cfg, fake := liveServer(t)
+	createRun(t, client, cfg, servicesJob())
+	if got, want := fake.runPods.Load(), int32(1); got != want {
+		t.Errorf("RunPod called %d times, want %d", got, want)
+	}
+	if got, want := fake.startedNames(), []string{"db"}; !slices.Equal(got, want) {
+		t.Errorf("started %q, want %q", got, want)
+	}
+	if got, want := fake.pulled, []string{"docker.io/library/alpine:3.20", "docker.io/library/postgres:18"}; !slices.Equal(got, want) {
+		t.Errorf("pulled %q, want %q", got, want)
+	}
+
+	// The job's own image is registry-checked before anything is pulled.
+	fake.pulled = nil
+	j := servicesJob()
+	j.Image = "evil.example/x:1"
+	run := stageRun(t, cfg)
+	_, err := client.Create(context.Background(), CreateRequest{RunID: run, Job: j})
+	if err == nil || !strings.Contains(err.Error(), "evil.example") {
+		t.Errorf("Create of an image from an unlisted registry: err = %v", err)
+	}
+	if len(fake.pulled) != 0 || fake.runPods.Load() != 1 {
+		t.Errorf("a refused Create pulled %q or ran a pod", fake.pulled)
+	}
+}
+
+// A job with no waiting starts its services in dependency order and then its
+// own container, all in Create.
+func TestCreateStartsInDependencyOrder(t *testing.T) {
+	client, cfg, fake := liveServer(t)
+	j := simpleJob()
+	j.Services = []job.Service{
+		{Name: "app", Image: "docker.io/library/alpine:3.20", DependsOn: []job.Dependency{{Service: "db", Condition: job.ServiceStarted}}},
+		{Name: "db", Image: "docker.io/library/postgres:18"},
+	}
+	createRun(t, client, cfg, j)
+	if got, want := fake.startedNames(), []string{"db", "app", "main"}; !slices.Equal(got, want) {
+		t.Errorf("started %q, want %q", got, want)
+	}
+}
+
+// Start builds the container from the job, as Create would, and starts only
+// that one in the run's pod.
+func TestStartBuildsFromJob(t *testing.T) {
+	client, cfg, fake := liveServer(t)
+	j := servicesJob()
+	run := createRun(t, client, cfg, j)
+	if err := client.Start(context.Background(), StartRequest{RunID: run, Job: j, Container: job.MainContainer}); err != nil {
+		t.Fatalf("Start main: %v", err)
+	}
+	if got, want := fake.startedNames(), []string{"db", "main"}; !slices.Equal(got, want) {
+		t.Fatalf("started %q, want %q", got, want)
+	}
+	parent := "/" + filepath.Base(cfg.CgroupRoot) + "/" + run
+	want, err := BuildPodSpec(run, j, parent, cfg.WorkspaceRoot, filepath.Join(cfg.LogRoot, run), "", cfg.RunnerUID, cfg.RunnerGID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake.sandboxMu.Lock()
+	got := fake.started[1]
+	fake.sandboxMu.Unlock()
+	if !proto.Equal(got, want.Main) {
+		t.Errorf("Start's main container:\n%v\nwant BuildPodSpec's:\n%v", got, want.Main)
+	}
+
+	refused := func(what string, r StartRequest, detail string) {
+		t.Helper()
+		before := len(fake.startedNames())
+		err := client.Start(context.Background(), r)
+		var werr *Error
+		if !errors.As(err, &werr) {
+			t.Errorf("%s: err = %v, want a refusal", what, err)
+			return
+		}
+		if detail != "" && werr.Detail != detail {
+			t.Errorf("%s: detail %q, want %q", what, werr.Detail, detail)
+		}
+		if len(fake.startedNames()) != before {
+			t.Errorf("%s: a container was started", what)
+		}
+	}
+	refused("a name not in the job", StartRequest{RunID: run, Job: j, Container: "cache"}, `the job has no container "cache"`)
+	refused("a container already started", StartRequest{RunID: run, Job: j, Container: "db"}, `container "db" has already started`)
+	invalid := j
+	invalid.Command = nil
+	refused("an invalid job", StartRequest{RunID: run, Job: invalid, Container: job.MainContainer}, "")
+	refused("a run with no pod", StartRequest{RunID: job.NewRunID(), Job: j, Container: job.MainContainer}, "the run's sandbox is gone")
+}
+
+// healthRun creates a run of servicesJob with db's healthcheck test set to
+// test, and returns it with its job.
+func healthRun(t *testing.T, test ...string) (Client, ServerConfig, *fakeCRI, string, job.Job) {
+	t.Helper()
+	client, cfg, fake := liveServer(t)
+	j := servicesJob()
+	if test != nil {
+		j.Services[0].Healthcheck.Test = test
+	}
+	return client, cfg, fake, createRun(t, client, cfg, j), j
+}
+
+func TestHealthcheckCMD(t *testing.T) {
+	client, _, fake, run, j := healthRun(t)
+	fake.execResult = fakeExec{exit: 0, stdout: []byte("accepting connections\n")}
+	resp, err := client.Healthcheck(context.Background(), HealthcheckRequest{RunID: run, Job: j, Service: "db"})
+	if err != nil || !resp.Healthy || resp.Exited {
+		t.Fatalf("Healthcheck = %+v, %v; want healthy", resp, err)
+	}
+	calls := fake.execCalls()
+	want := fakeExecCall{containerID: "ctr-db", cmd: []string{"pg_isready", "-U", "t"}, timeout: 3 * time.Second}
+	if len(calls) != 1 || calls[0].containerID != want.containerID || !slices.Equal(calls[0].cmd, want.cmd) || calls[0].timeout != want.timeout {
+		t.Errorf("ExecSync calls %+v, want one %+v", calls, want)
+	}
+	if resp.LogTail != "" {
+		t.Errorf("a healthy check carries a log tail %q", resp.LogTail)
+	}
+}
+
+func TestHealthcheckShell(t *testing.T) {
+	client, _, fake, run, j := healthRun(t, "CMD-SHELL", "curl -f x")
+	if _, err := client.Healthcheck(context.Background(), HealthcheckRequest{RunID: run, Job: j, Service: "db"}); err != nil {
+		t.Fatal(err)
+	}
+	if calls := fake.execCalls(); len(calls) != 1 || !slices.Equal(calls[0].cmd, []string{"/bin/sh", "-c", "curl -f x"}) {
+		t.Errorf("ExecSync calls %+v, want /bin/sh -c 'curl -f x'", calls)
+	}
+}
+
+func TestHealthcheckFailOutputCapped(t *testing.T) {
+	client, cfg, fake, run, j := healthRun(t)
+	var log strings.Builder
+	for i := range 500 {
+		fmt.Fprintf(&log, "2026-11-30T12:00:00.000000000Z stderr F db line %d\n", i)
+	}
+	if err := os.WriteFile(filepath.Join(cfg.LogRoot, run, "db.log"), []byte(log.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fake.execResult = fakeExec{exit: 1, stdout: bytes.Repeat([]byte("o"), 10<<10), stderr: []byte("e")}
+	resp, err := client.Healthcheck(context.Background(), HealthcheckRequest{RunID: run, Job: j, Service: "db"})
+	if err != nil || resp.Healthy || resp.Exited {
+		t.Fatalf("Healthcheck = %+v, %v; want unhealthy", resp, err)
+	}
+	if len(resp.Output) > MaxReportBytes || !strings.HasPrefix(resp.Output, "ooo") {
+		t.Errorf("output is %d bytes starting %q; want at most %d of the check's stdout", len(resp.Output), resp.Output[:min(3, len(resp.Output))], MaxReportBytes)
+	}
+	if resp.LogTail == "" || len(resp.LogTail) > MaxReportBytes || !strings.HasSuffix(resp.LogTail, "db line 499\n") {
+		t.Errorf("log tail is %d bytes ending %q; want at most %d ending with the last line", len(resp.LogTail), resp.LogTail[max(0, len(resp.LogTail)-20):], MaxReportBytes)
+	}
+	if strings.Contains(resp.LogTail, "stderr F") {
+		t.Errorf("log tail carries CRI framing: %q", resp.LogTail[:min(80, len(resp.LogTail))])
+	}
+}
+
+// Output comes from stdout and stderr in that order.
+func TestHealthcheckOutputOrder(t *testing.T) {
+	client, _, fake, run, j := healthRun(t)
+	fake.execResult = fakeExec{exit: 2, stdout: []byte("out\n"), stderr: []byte("err\n")}
+	resp, _ := client.Healthcheck(context.Background(), HealthcheckRequest{RunID: run, Job: j, Service: "db"})
+	if resp.Output != "out\nerr\n" {
+		t.Errorf("output %q, want stdout then stderr", resp.Output)
+	}
+}
+
+func TestHealthcheckExited(t *testing.T) {
+	client, _, fake, run, j := healthRun(t)
+	fake.sandboxMu.Lock()
+	fake.containers["db"] = &runtimeapi.ContainerStatus{Id: "ctr-db", State: runtimeapi.ContainerState_CONTAINER_EXITED, ExitCode: 1}
+	fake.sandboxMu.Unlock()
+	resp, err := client.Healthcheck(context.Background(), HealthcheckRequest{RunID: run, Job: j, Service: "db"})
+	if err != nil || !resp.Exited || resp.Healthy {
+		t.Errorf("Healthcheck = %+v, %v; want exited", resp, err)
+	}
+	if calls := fake.execCalls(); len(calls) != 0 {
+		t.Errorf("ran a check in an exited container: %+v", calls)
+	}
+}
+
+// A check that runs past its timeout is a failed check, not an error.
+func TestHealthcheckTimedOut(t *testing.T) {
+	client, _, fake, run, j := healthRun(t)
+	fake.execResult = fakeExec{err: fmt.Errorf("%w: rpc error: code = DeadlineExceeded desc = timeout 3s exceeded", cri.ErrExecTimedOut)}
+	resp, err := client.Healthcheck(context.Background(), HealthcheckRequest{RunID: run, Job: j, Service: "db"})
+	if err != nil || resp.Healthy || resp.Exited || resp.Output != "the healthcheck timed out after 3s" {
+		t.Errorf("Healthcheck = %+v, %v; want unhealthy, saying it timed out", resp, err)
+	}
+}
+
+func TestHealthcheckExecError(t *testing.T) {
+	client, _, fake, run, j := healthRun(t)
+	runsc := `rpc error: code = Unknown desc = failed to exec in container: OCI runtime exec failed: executing command "pg_isready" in sandbox: error finding executable "pg_isready" in PATH [/usr/local/sbin /usr/local/bin]: no such file or directory: unknown`
+	fake.execResult = fakeExec{err: fmt.Errorf("%w: %s", cri.ErrExecCannotRun, runsc)}
+	resp, err := client.Healthcheck(context.Background(), HealthcheckRequest{RunID: run, Job: j, Service: "db"})
+	if err == nil || resp.Error == "" || resp.Healthy {
+		t.Fatalf("Healthcheck = %+v, %v; want an error", resp, err)
+	}
+	if want := `service "db"'s healthcheck could not run in its image`; resp.Detail != want {
+		t.Errorf("detail %q, want %q", resp.Detail, want)
+	}
+	if strings.Contains(resp.Detail, "runsc") || strings.Contains(resp.Detail, "/usr") || strings.Contains(resp.Detail, "OCI") {
+		t.Errorf("detail %q passes on the runtime's text", resp.Detail)
+	}
+	if !strings.Contains(resp.Error, "pg_isready") {
+		t.Errorf("error %q lost the runtime's text, which the runner logs", resp.Error)
+	}
+}
+
+// A check that failed to start because its container exited meanwhile is
+// reported as the exit.
+func TestHealthcheckExitedDuringCheck(t *testing.T) {
+	client, _, fake, run, j := healthRun(t)
+	fake.execResult = fakeExec{err: fmt.Errorf("%w: container is not running", cri.ErrExecCannotRun)}
+	// The container exits as the check starts.
+	fake.afterExec = func() {
+		fake.containers["db"] = &runtimeapi.ContainerStatus{Id: "ctr-db", State: runtimeapi.ContainerState_CONTAINER_EXITED}
+	}
+	resp, err := client.Healthcheck(context.Background(), HealthcheckRequest{RunID: run, Job: j, Service: "db"})
+	if err != nil || !resp.Exited || resp.Healthy {
+		t.Errorf("Healthcheck = %+v, %v; want exited", resp, err)
+	}
+}
+
+// The warden runs only the check the job declares for that service.
+func TestHealthcheckOnlyDeclared(t *testing.T) {
+	client, _, fake, run, j := healthRun(t)
+	j.Services = append(j.Services, job.Service{Name: "cache", Image: "docker.io/library/redis:8"})
+	for _, name := range []string{"cache", "nope", job.MainContainer} {
+		_, err := client.Healthcheck(context.Background(), HealthcheckRequest{RunID: run, Job: j, Service: name})
+		var werr *Error
+		if !errors.As(err, &werr) || werr.Detail == "" {
+			t.Errorf("%s: err = %v, want a refusal with a detail", name, err)
+		}
+	}
+	if calls := fake.execCalls(); len(calls) != 0 {
+		t.Errorf("ran checks the job didn't declare: %+v", calls)
+	}
+	if _, err := client.Healthcheck(context.Background(), HealthcheckRequest{RunID: job.NewRunID(), Job: j, Service: "db"}); err == nil {
+		t.Error("a healthcheck in a run with no pod was not refused")
+	}
+}
+
+// A request naming two operations gets no answer, whichever two they are.
+func TestRequestWithTwoOperationsRefused(t *testing.T) {
+	client, cfg, fake := liveServer(t)
+	run := createRun(t, client, cfg, servicesJob())
+	before := len(fake.startedNames())
+	var resp StartResponse
+	err := client.call(context.Background(), request{
+		Start:       &StartRequest{RunID: run, Job: servicesJob(), Container: job.MainContainer},
+		Healthcheck: &HealthcheckRequest{RunID: run, Job: servicesJob(), Service: "db"},
+	}, &resp)
+	if err == nil {
+		t.Errorf("a request naming Start and Healthcheck was answered: %+v", resp)
+	}
+	if len(fake.startedNames()) != before || len(fake.execCalls()) != 0 {
+		t.Error("a request naming two operations ran one")
+	}
+}
+
+// boundedCtx ends 8 s into the test, so a blocked call that nothing
+// cancels fails the test instead of hanging it.
+func boundedCtx(t *testing.T) context.Context {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	t.Cleanup(cancel)
+	return ctx
+}
+
+// stopPromptly runs Stop, which must return well before a blocked call's
+// own limits would end it, and checks the blocked call's context was
+// cancelled.
+func stopPromptly(t *testing.T, client Client, fake *fakeCRI, run string) {
+	t.Helper()
+	began := time.Now()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := client.Stop(ctx, run); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	if took := time.Since(began); took > 2*time.Second {
+		t.Errorf("Stop took %v", took)
+	}
+	if err := waitSignal(t, fake.unblocked, "the blocked call to end"); !errors.Is(err, context.Canceled) {
+		t.Errorf("the blocked call ended with %v, want it cancelled", err)
+	}
+}
+
+// Stop cancels a Healthcheck in flight before it waits for the run's lock.
+func TestStopCancelsHealthcheck(t *testing.T) {
+	client, cfg, fake := liveServer(t)
+	j := servicesJob()
+	run := createRun(t, client, cfg, j)
+	fake.blockExec.Store(true)
+	done := make(chan error, 1)
+	go func() {
+		_, err := client.Healthcheck(boundedCtx(t), HealthcheckRequest{RunID: run, Job: j, Service: "db"})
+		done <- err
+	}()
+	waitSignal(t, fake.blocked, "the healthcheck's exec")
+	stopPromptly(t, client, fake, run)
+	if err := waitSignal(t, done, "the healthcheck's answer"); err == nil {
+		t.Error("a healthcheck cut short by Stop reported no error")
+	}
+}
+
+// Stop cancels a Start in flight before it waits for the run's lock.
+func TestStopCancelsStart(t *testing.T) {
+	client, cfg, fake := liveServer(t)
+	j := servicesJob()
+	run := createRun(t, client, cfg, j)
+	fake.blockStarts.Store(true)
+	done := make(chan error, 1)
+	go func() {
+		done <- client.Start(boundedCtx(t), StartRequest{RunID: run, Job: j, Container: job.MainContainer})
+	}()
+	waitSignal(t, fake.blocked, "the start")
+	stopPromptly(t, client, fake, run)
+	if err := waitSignal(t, done, "Start's answer"); err == nil {
+		t.Error("a Start cut short by Stop reported no error")
+	}
+}
+
+// A Start runs under the warden's create timeout, as a Create does.
+func TestStartTimesOut(t *testing.T) {
+	client, cfg, fake := liveServerWith(t, func(s *server) { s.createTimeout = 300 * time.Millisecond })
+	j := servicesJob()
+	run := createRun(t, client, cfg, j)
+	fake.blockStarts.Store(true)
+	began := time.Now()
+	err := client.Start(boundedCtx(t), StartRequest{RunID: run, Job: j, Container: job.MainContainer})
+	if err == nil {
+		t.Fatal("a Start past the create timeout succeeded")
+	}
+	if took := time.Since(began); took > 3*time.Second {
+		t.Errorf("Start took %v with a 300ms timeout", took)
+	}
+	if err := waitSignal(t, fake.unblocked, "the blocked start to end"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("the blocked start ended with %v, want its deadline", err)
+	}
+}
+
+// While the job's own container waits to be started, the run is running
+// and has no log yet: main.log doesn't exist until Start creates main.
+func TestStatusWhileMainWaits(t *testing.T) {
+	client, cfg, _ := liveServer(t)
+	j := servicesJob()
+	run := createRun(t, client, cfg, j)
+	st, err := client.Status(context.Background(), run)
+	if err != nil || st.State != StateRunning || st.LogPath != "" {
+		t.Errorf("Status before main starts = %+v, %v; want running with no log path", st, err)
+	}
+	if err := client.Start(context.Background(), StartRequest{RunID: run, Job: j, Container: job.MainContainer}); err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(cfg.LogRoot, run, "main.log")
+	if st, err := client.Status(context.Background(), run); err != nil || st.State != StateRunning || st.LogPath != want {
+		t.Errorf("Status once main started = %+v, %v; want running with log path %s", st, err, want)
 	}
 }

@@ -464,6 +464,26 @@ func TestReconcileCarriesOnWhenStopFails(t *testing.T) {
 	g.waitFor(rec.RunID, tornDown)
 }
 
+// A run left waiting for its services has nobody waiting for them any more.
+func TestReconcileWaiting(t *testing.T) {
+	g := newTestRig(t)
+	rec := Record{RunID: "r-0000000000000001", State: WaitingForServices, WaitingFor: []string{"db"},
+		PodIP: "10.78.0.10", Job: testJob(), Created: time.Now().UTC()}
+	if err := g.r.store.Put(rec); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.r.Reconcile(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	got := g.record(rec.RunID)
+	if got.State != Stopped || got.Reason != "RunnerRestarted" || got.TeardownPending || got.WaitingFor != nil {
+		t.Errorf("record %+v, want Stopped/RunnerRestarted, torn down and waiting for nothing", got)
+	}
+	if stops := g.backend.stopped(); !slices.Equal(stops, []string{rec.RunID}) {
+		t.Errorf("Stop calls %v, want one for %s", stops, rec.RunID)
+	}
+}
+
 // Leftover files never keep the runner from starting.
 func TestReconcileCarriesOnWhenCleanupFails(t *testing.T) {
 	skipIfRoot(t)
@@ -1366,15 +1386,16 @@ func TestEndingAnEndedRunReportsNothing(t *testing.T) {
 	}
 }
 
-// Active reports whether a run's record is Starting or Running.
+// Active reports whether a run's record is Starting, WaitingForServices or
+// Running.
 func TestActive(t *testing.T) {
 	g := newTestRig(t)
-	for _, st := range []State{Starting, Running, Exited, Stopped} {
+	for _, st := range []State{Starting, WaitingForServices, Running, Exited, Stopped} {
 		rec := Record{RunID: "r-active-" + strings.ToLower(string(st)), State: st, Job: testJob(), Created: time.Now().UTC()}
 		if err := g.r.store.Put(rec); err != nil {
 			t.Fatal(err)
 		}
-		want := st == Starting || st == Running
+		want := st == Starting || st == WaitingForServices || st == Running
 		if got := g.r.Active(rec.RunID); got != want {
 			t.Errorf("Active for a %s run = %v, want %v", st, got, want)
 		}

@@ -4,6 +4,7 @@ package warden
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -37,12 +38,28 @@ type PodSpec struct {
 	Main     *runtimeapi.ContainerConfig
 }
 
+// Container returns the container named name: a service, or Main for
+// job.MainContainer. It is nil if the spec has none by that name.
+func (p PodSpec) Container(name string) *runtimeapi.ContainerConfig {
+	if name == mainName {
+		return p.Main
+	}
+	for _, c := range p.Services {
+		if c.GetMetadata().GetName() == name {
+			return c
+		}
+	}
+	return nil
+}
+
 var runIDPattern = regexp.MustCompile(`^r-[0-9a-f]{16}$`)
 
 // BuildPodSpec builds the confined pod for a run. The warden holds containerd's
 // socket, so it never accepts a pod spec from the runner: every field here comes
 // from the validated job or from the warden's own arguments. Only Main mounts the
-// workspace, <workspaceRoot>/<runID>, which must be a real directory. Main runs
+// workspace, <workspaceRoot>/<runID>, which must be a real directory. Every
+// container mounts HostsFile(workspaceRoot, runID), which must be a regular
+// file, read-only at /etc/hosts, and gets the proxy settings. Main runs
 // as runAsUID:runAsGID with no capabilities and no new privileges, so the files
 // it writes belong to the runner. Container log paths are relative to the
 // sandbox's logDir. A job that asks for a GPU gets cdiDevice attached to Main
@@ -51,7 +68,8 @@ var runIDPattern = regexp.MustCompile(`^r-[0-9a-f]{16}$`)
 // The workspace check assumes workspaceRoot is owned by the warden's user and
 // not writable by the runner (the warden moves or copies the runner's staged
 // directory into it). Nobody else can then swap the entry for a symlink between this check
-// and containerd's mount.
+// and containerd's mount. The same holds for the hosts file, which the warden
+// writes there itself.
 func BuildPodSpec(runID string, j job.Job, cgroupParent, workspaceRoot, logDir, cdiDevice string, runAsUID, runAsGID int64) (PodSpec, error) {
 	if !runIDPattern.MatchString(runID) {
 		return PodSpec{}, fmt.Errorf("podspec: run id %q is not of the form r-<16 hex digits>", runID)
@@ -69,6 +87,21 @@ func BuildPodSpec(runID string, j job.Job, cgroupParent, workspaceRoot, logDir, 
 	hostPads, err := checkPads(workspaceRoot, runID, j.Pads)
 	if err != nil {
 		return PodSpec{}, err
+	}
+	hostsFile, err := checkHostsFile(workspaceRoot, runID)
+	if err != nil {
+		return PodSpec{}, err
+	}
+	hostsFileMount := func() *runtimeapi.Mount {
+		return &runtimeapi.Mount{ContainerPath: hostsMount, HostPath: hostsFile, Readonly: true}
+	}
+	// Every container sends its traffic out through the proxy, except to the
+	// pod itself.
+	proxyEnv := map[string]string{
+		"HTTP_PROXY":  ProxyURL,
+		"HTTPS_PROXY": ProxyURL,
+		// podNames starts with localhost; the loopback addresses follow it.
+		"NO_PROXY": strings.Join(append([]string{"localhost", "127.0.0.1", "::1"}, podNames(runID, j)[1:]...), ","),
 	}
 
 	podNamespaces := &runtimeapi.NamespaceOption{
@@ -95,34 +128,29 @@ func BuildPodSpec(runID string, j job.Job, cgroupParent, workspaceRoot, logDir, 
 		},
 	}
 
-	serviceNames := make([]string, 0, len(j.Services))
 	for _, s := range j.Services {
-		serviceNames = append(serviceNames, s.Name)
+		command, args := criCommand(s.Entrypoint, s.Command)
 		spec.Services = append(spec.Services, &runtimeapi.ContainerConfig{
-			Metadata: &runtimeapi.ContainerMetadata{Name: s.Name},
-			Image:    &runtimeapi.ImageSpec{Image: s.Image},
-			Command:  serviceCommand(s),
-			Envs:     envList(s.Env),
-			LogPath:  s.Name + ".log",
-			Labels:   map[string]string{LabelRunID: runID},
-			Linux:    &runtimeapi.LinuxContainerConfig{SecurityContext: confined()},
+			Metadata:   &runtimeapi.ContainerMetadata{Name: s.Name},
+			Image:      &runtimeapi.ImageSpec{Image: s.Image},
+			Command:    command,
+			Args:       args,
+			WorkingDir: s.WorkingDir,
+			Envs:       envList(withEnv(s.Env, proxyEnv)),
+			Mounts:     []*runtimeapi.Mount{hostsFileMount()},
+			LogPath:    s.Name + ".log",
+			Labels:     map[string]string{LabelRunID: runID},
+			Linux:      &runtimeapi.LinuxContainerConfig{SecurityContext: confined()},
 		})
 	}
 
-	noProxy := strings.Join(append([]string{"localhost", "127.0.0.1", "::1"}, serviceNames...), ",")
 	// The main container runs as the runner's uid, which no image's passwd
 	// names, so HOME would default to the root-owned /. /tmp is writable in
 	// every image; the job's own non-empty HOME wins.
-	mainEnv := map[string]string{}
-	for k, v := range j.Env {
-		mainEnv[k] = v
-	}
+	mainEnv := withEnv(j.Env, proxyEnv)
 	if mainEnv["HOME"] == "" { // unset or empty: an empty HOME fails the same way
 		mainEnv["HOME"] = "/tmp"
 	}
-	mainEnv["HTTP_PROXY"] = ProxyURL
-	mainEnv["HTTPS_PROXY"] = ProxyURL
-	mainEnv["NO_PROXY"] = noProxy
 
 	mainSecurity := confined()
 	mainSecurity.RunAsUser = &runtimeapi.Int64Value{Value: runAsUID}
@@ -133,10 +161,14 @@ func BuildPodSpec(runID string, j job.Job, cgroupParent, workspaceRoot, logDir, 
 	for i, p := range j.Pads {
 		mounts = append(mounts, &runtimeapi.Mount{ContainerPath: p.Path, HostPath: hostPads[i], Readonly: p.ReadOnly})
 	}
+	// Last, so it lies over a pad mounted at /etc.
+	mounts = append(mounts, hostsFileMount())
+	mainCommand, mainArgs := criCommand(j.Entrypoint, &j.Command)
 	spec.Main = &runtimeapi.ContainerConfig{
 		Metadata:   &runtimeapi.ContainerMetadata{Name: mainName},
 		Image:      &runtimeapi.ImageSpec{Image: j.Image},
-		Command:    j.Command,
+		Command:    mainCommand,
+		Args:       mainArgs,
 		WorkingDir: path.Join(workspaceMount, j.WorkingDir),
 		Envs:       envList(mainEnv),
 		Mounts:     mounts,
@@ -213,11 +245,28 @@ func envList(env map[string]string) []*runtimeapi.KeyValue {
 	return out
 }
 
-// serviceCommand is the CRI command for a service: its own command, or none
-// when it keeps the image's.
-func serviceCommand(s job.Service) []string {
-	if s.Command == nil {
-		return nil
+// withEnv returns a new map holding env with extra laid over it.
+func withEnv(env, extra map[string]string) map[string]string {
+	out := make(map[string]string, len(env)+len(extra))
+	maps.Copy(out, env)
+	maps.Copy(out, extra)
+	return out
+}
+
+// criCommand maps Compose's entrypoint and command onto CRI's Command and
+// Args. CRI's Command replaces the image's entrypoint and, as in Compose,
+// also drops the image's default command; Args replaces only the default
+// command. An explicitly empty entrypoint runs the command itself, so the
+// command becomes CRI's Command. A nil pointer keeps the image's value.
+func criCommand(entrypoint, command *[]string) (criCmd, criArgs []string) {
+	if command != nil {
+		criArgs = *command
 	}
-	return *s.Command
+	if entrypoint == nil {
+		return nil, criArgs
+	}
+	if len(*entrypoint) == 0 {
+		return criArgs, nil
+	}
+	return *entrypoint, criArgs
 }

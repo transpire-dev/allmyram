@@ -118,6 +118,15 @@ func (f *fakeBackend) Status(ctx context.Context, runID string) (warden.StatusRe
 	return f.status, nil
 }
 
+// Start and Healthcheck are never called: no test job here has services.
+func (f *fakeBackend) Start(ctx context.Context, r warden.StartRequest) error {
+	return errors.New("fake warden: no Start")
+}
+
+func (f *fakeBackend) Healthcheck(ctx context.Context, r warden.HealthcheckRequest) (warden.HealthcheckResponse, error) {
+	return warden.HealthcheckResponse{}, errors.New("fake warden: no Healthcheck")
+}
+
 func (f *fakeBackend) setStatus(st warden.StatusResponse) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

@@ -58,6 +58,7 @@ type criAPI interface {
 	RemovePod(ctx context.Context, podID string) error
 	ContainerStatus(ctx context.Context, podID, name string) (*runtimeapi.ContainerStatus, error)
 	RuntimeType(ctx context.Context, handler string) (string, error)
+	ExecSync(ctx context.Context, containerID string, cmd []string, timeout time.Duration) (exitCode int32, stdout, stderr []byte, err error)
 }
 
 type server struct {
@@ -67,8 +68,10 @@ type server struct {
 	createTimeout time.Duration
 	readTimeout   time.Duration
 	writeTimeout  time.Duration
+	// cgroupMount is where cgroup v2 is mounted; tests move it.
+	cgroupMount string
 
-	// mu guards runs and creating.
+	// mu guards runs, creating and operating.
 	mu sync.Mutex
 	// runs holds a lock per run, so Create and Stop of one run never
 	// interleave and never wait on another run.
@@ -76,6 +79,10 @@ type server struct {
 	// creating holds, per run, a cancel function for each Create in
 	// progress. Stop cancels them; Status reports such a run as running.
 	creating map[string]map[*int]context.CancelFunc
+	// operating holds, per run, a cancel function for each Start or
+	// Healthcheck in progress. Stop cancels them too, so it never waits on
+	// one for the run's lock.
+	operating map[string]map[*int]context.CancelFunc
 	// registries is the set of registries images may come from.
 	registries map[string]bool
 	// driverVersionFile holds the loaded NVIDIA driver's version;
@@ -177,11 +184,13 @@ func validateConfig(cfg ServerConfig) error {
 func newServer(cfg ServerConfig, api criAPI) *server {
 	s := &server{
 		cfg: cfg, cri: api, log: cfg.Logger,
+		cgroupMount:   cgroupMount,
 		createTimeout: time.Duration(cfg.CreateTimeout),
 		readTimeout:   requestReadTimeout,
 		writeTimeout:  responseWriteTimeout,
 		runs:          map[string]*runLock{},
 		creating:      map[string]map[*int]context.CancelFunc{},
+		operating:     map[string]map[*int]context.CancelFunc{},
 		usageWarned:   map[string]bool{},
 
 		driverVersionFile: DriverVersionFile,
@@ -296,17 +305,22 @@ func (s *server) handle(ctx context.Context, conn *net.UnixConn) {
 		}
 	}()
 
-	var resp any
-	switch {
-	case req.Create != nil && req.Stop == nil && req.Status == nil:
-		resp = s.create(ctx, *req.Create)
-	case req.Stop != nil && req.Create == nil && req.Status == nil:
-		resp = s.stop(ctx, req.Stop.RunID)
-	case req.Status != nil && req.Create == nil && req.Stop == nil:
-		resp = s.status(ctx, req.Status.RunID)
-	default:
+	if req.count() != 1 {
 		s.log.Warn("request names no single operation")
 		return
+	}
+	var resp any
+	switch {
+	case req.Create != nil:
+		resp = s.create(ctx, *req.Create)
+	case req.Stop != nil:
+		resp = s.stop(ctx, req.Stop.RunID)
+	case req.Status != nil:
+		resp = s.status(ctx, req.Status.RunID)
+	case req.Start != nil:
+		resp = s.start(ctx, *req.Start)
+	case req.Healthcheck != nil:
+		resp = s.healthcheck(ctx, *req.Healthcheck)
 	}
 	_ = conn.SetWriteDeadline(time.Now().Add(s.writeTimeout))
 	if err := json.NewEncoder(conn).Encode(resp); err != nil {
@@ -337,18 +351,29 @@ func (s *server) lockRun(runID string) (unlock func()) {
 
 // startCreating records a Create in progress for runID, cancellable by Stop.
 func (s *server) startCreating(runID string, cancel context.CancelFunc) (done func()) {
+	return s.register(s.creating, runID, cancel)
+}
+
+// startOperating records a Start or Healthcheck in progress for runID,
+// cancellable by Stop.
+func (s *server) startOperating(runID string, cancel context.CancelFunc) (done func()) {
+	return s.register(s.operating, runID, cancel)
+}
+
+// register adds cancel to set under runID until done is called.
+func (s *server) register(set map[string]map[*int]context.CancelFunc, runID string, cancel context.CancelFunc) (done func()) {
 	key := new(int)
 	s.mu.Lock()
-	if s.creating[runID] == nil {
-		s.creating[runID] = map[*int]context.CancelFunc{}
+	if set[runID] == nil {
+		set[runID] = map[*int]context.CancelFunc{}
 	}
-	s.creating[runID][key] = cancel
+	set[runID][key] = cancel
 	s.mu.Unlock()
 	return func() {
 		s.mu.Lock()
-		delete(s.creating[runID], key)
-		if len(s.creating[runID]) == 0 {
-			delete(s.creating, runID)
+		delete(set[runID], key)
+		if len(set[runID]) == 0 {
+			delete(set, runID)
 		}
 		s.mu.Unlock()
 	}
@@ -360,11 +385,15 @@ func (s *server) isCreating(runID string) bool {
 	return len(s.creating[runID]) > 0
 }
 
-func (s *server) cancelCreates(runID string) {
+// cancelInFlight cancels every Create, Start and Healthcheck of runID in
+// progress.
+func (s *server) cancelInFlight(runID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, cancel := range s.creating[runID] {
-		cancel()
+	for _, set := range []map[string]map[*int]context.CancelFunc{s.creating, s.operating} {
+		for _, cancel := range set[runID] {
+			cancel()
+		}
 	}
 }
 
@@ -508,17 +537,16 @@ func (s *server) doCreate(ctx context.Context, r CreateRequest) (ip string, err 
 	if s.testHookPadsPlaced != nil {
 		s.testHookPadsPlaced()
 	}
-
-	cgPath := filepath.Join(s.cfg.CgroupRoot, r.RunID)
-	parent, err := cgroupParent(cgPath)
-	if err != nil {
+	if err := writeHostsFile(s.cfg.WorkspaceRoot, r.RunID, r.Job); err != nil {
 		return "", err
 	}
-	logDir := filepath.Join(s.cfg.LogRoot, r.RunID)
-	if err := os.MkdirAll(logDir, 0o755); err != nil {
+	undo = append(undo, func(context.Context) error { return removeHostsFile(s.cfg.WorkspaceRoot, r.RunID) })
+
+	cgPath := filepath.Join(s.cfg.CgroupRoot, r.RunID)
+	if err := os.MkdirAll(filepath.Join(s.cfg.LogRoot, r.RunID), 0o755); err != nil {
 		return "", fmt.Errorf("warden: log dir: %w", err)
 	}
-	spec, err := BuildPodSpec(r.RunID, r.Job, parent, s.cfg.WorkspaceRoot, logDir, cdiDevice, s.cfg.RunnerUID, s.cfg.RunnerGID)
+	spec, err := s.podSpec(r.RunID, r.Job, cdiDevice)
 	if err != nil {
 		return "", err
 	}
@@ -536,8 +564,10 @@ func (s *server) doCreate(ctx context.Context, r CreateRequest) (ip string, err 
 		}
 		return "", startFailure(err)
 	}
-	for _, ctr := range append(spec.Services, spec.Main) {
-		if _, err := s.cri.StartContainer(ctx, podID, ctr, spec.Sandbox); err != nil {
+	// Containers that wait for a service's health are left to Start, once
+	// the runner has seen it healthy.
+	for _, name := range r.Job.InitialStarts() {
+		if _, err := s.cri.StartContainer(ctx, podID, spec.Container(name), spec.Sandbox); err != nil {
 			if ctx.Err() != nil {
 				return "", err
 			}
@@ -545,6 +575,227 @@ func (s *server) doCreate(ctx context.Context, r CreateRequest) (ip string, err 
 		}
 	}
 	return s.cri.PodIP(ctx, podID)
+}
+
+// podSpec builds the run's pod spec from the validated job, the job
+// cgroup's parent and the warden's own paths. Create and Start both build
+// containers through it, so a container's config comes from nothing in a
+// request but the job.
+func (s *server) podSpec(runID string, j job.Job, cdiDevice string) (PodSpec, error) {
+	parent, err := cgroupParent(s.cgroupMount, filepath.Join(s.cfg.CgroupRoot, runID))
+	if err != nil {
+		return PodSpec{}, err
+	}
+	logDir := filepath.Join(s.cfg.LogRoot, runID)
+	return BuildPodSpec(runID, j, parent, s.cfg.WorkspaceRoot, logDir, cdiDevice, s.cfg.RunnerUID, s.cfg.RunnerGID)
+}
+
+// runPod returns the ID of the run's pod sandbox, or "" if it has none.
+func (s *server) runPod(ctx context.Context, runID string) (string, error) {
+	ids, err := s.cri.PodsLabelled(ctx, map[string]string{LabelRunID: runID})
+	if err != nil {
+		return "", err
+	}
+	switch len(ids) {
+	case 0:
+		return "", nil
+	case 1:
+		return ids[0], nil
+	default:
+		return "", fmt.Errorf("warden: %d pod sandboxes carry run id %s", len(ids), runID)
+	}
+}
+
+// sandboxGone refuses an operation on a run whose pod is not there: never
+// created, or already stopped.
+func sandboxGone(runID string) error {
+	return refuse(SandboxGoneDetail, fmt.Errorf("warden: run %s has no pod sandbox", runID))
+}
+
+func (s *server) start(ctx context.Context, r StartRequest) StartResponse {
+	if err := s.doStart(ctx, r); err != nil {
+		s.log.Warn("start failed", "run_id", r.RunID, "container", r.Container, "err", err)
+		resp := StartResponse{Error: err.Error()}
+		var ref *refusal
+		if errors.As(err, &ref) {
+			resp.Detail = ref.detail
+		}
+		return resp
+	}
+	s.log.Info("started", "run_id", r.RunID, "container", r.Container)
+	return StartResponse{}
+}
+
+// doStart starts one container of the job, a service or the job's own, in
+// the run's existing pod. It refuses a container that has already been
+// created, so each starts at most once.
+func (s *server) doStart(ctx context.Context, r StartRequest) error {
+	if !runIDPattern.MatchString(r.RunID) {
+		return fmt.Errorf("warden: run id %q is not of the form r-<16 hex digits>", r.RunID)
+	}
+	// Registered first, so a Stop arriving at any later point cancels this
+	// Start; it gets as long as a Create would.
+	ctx, cancel := context.WithTimeout(ctx, s.createTimeout)
+	defer cancel()
+	defer s.startOperating(r.RunID, cancel)()
+	if err := r.Job.Validate(); err != nil {
+		return refuse(err.Error(), err)
+	}
+	image := ""
+	if r.Container == job.MainContainer {
+		image = r.Job.Image
+	}
+	for _, svc := range r.Job.Services {
+		if svc.Name == r.Container {
+			image = svc.Image
+		}
+	}
+	if image == "" {
+		detail := fmt.Sprintf("the job has no container %q", r.Container)
+		return refuse(detail, errors.New("warden: "+detail))
+	}
+	// Create checked and pulled every image; the job given here is checked
+	// again, since it is all Start goes by.
+	if err := checkRegistry(image, s.registries); err != nil {
+		return refuse(fmt.Sprintf("image %q is from registry %q, which this runner does not allow", image, imageRegistry(image)), err)
+	}
+	_, cdiDevice, err := s.runtimeFor(ctx, r.Job)
+	if err != nil {
+		return err
+	}
+
+	defer s.lockRun(r.RunID)()
+	podID, err := s.runPod(ctx, r.RunID)
+	if err != nil {
+		return err
+	}
+	if podID == "" {
+		return sandboxGone(r.RunID)
+	}
+	st, err := s.cri.ContainerStatus(ctx, podID, r.Container)
+	if err != nil {
+		return err
+	}
+	if st != nil {
+		detail := fmt.Sprintf("container %q has already started", r.Container)
+		return refuse(detail, errors.New("warden: "+detail))
+	}
+	spec, err := s.podSpec(r.RunID, r.Job, cdiDevice)
+	if err != nil {
+		return err
+	}
+	if _, err := s.cri.StartContainer(ctx, podID, spec.Container(r.Container), spec.Sandbox); err != nil {
+		if ctx.Err() != nil {
+			return err
+		}
+		return startFailure(err)
+	}
+	return nil
+}
+
+func (s *server) healthcheck(ctx context.Context, r HealthcheckRequest) HealthcheckResponse {
+	resp, err := s.doHealthcheck(ctx, r)
+	if err != nil {
+		s.log.Warn("healthcheck failed to run", "run_id", r.RunID, "service", r.Service, "err", err)
+		resp.Error = err.Error()
+		var ref *refusal
+		if errors.As(err, &ref) {
+			resp.Detail = ref.detail
+		}
+	}
+	return resp
+}
+
+// doHealthcheck runs the healthcheck the job declares for one service, once,
+// in that service's running container. A check that ran and failed, or ran
+// past its timeout, is a response that is not Healthy; an error means no
+// check ran. Whenever the service is not healthy the response carries the
+// end of its log.
+func (s *server) doHealthcheck(ctx context.Context, r HealthcheckRequest) (resp HealthcheckResponse, err error) {
+	if !runIDPattern.MatchString(r.RunID) {
+		return resp, fmt.Errorf("warden: run id %q is not of the form r-<16 hex digits>", r.RunID)
+	}
+	// Registered first, so a Stop arriving at any later point cancels this
+	// check. The check's own timeout bounds it otherwise.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer s.startOperating(r.RunID, cancel)()
+	if err := r.Job.Validate(); err != nil {
+		return resp, refuse(err.Error(), err)
+	}
+	var check *job.Healthcheck
+	found := false
+	for _, svc := range r.Job.Services {
+		if svc.Name == r.Service {
+			check, found = svc.Healthcheck, true
+		}
+	}
+	if !found {
+		detail := fmt.Sprintf("the job has no service %q", r.Service)
+		return resp, refuse(detail, errors.New("warden: "+detail))
+	}
+	if check == nil {
+		detail := fmt.Sprintf("service %q has no healthcheck", r.Service)
+		return resp, refuse(detail, errors.New("warden: "+detail))
+	}
+
+	defer s.lockRun(r.RunID)()
+	podID, err := s.runPod(ctx, r.RunID)
+	if err != nil {
+		return resp, err
+	}
+	if podID == "" {
+		return resp, sandboxGone(r.RunID)
+	}
+	st, err := s.cri.ContainerStatus(ctx, podID, r.Service)
+	if err != nil {
+		return resp, err
+	}
+	if st == nil {
+		detail := fmt.Sprintf("service %q has not started", r.Service)
+		return resp, refuse(detail, errors.New("warden: "+detail))
+	}
+	defer func() {
+		if !resp.Healthy {
+			resp.LogTail = s.serviceLogTail(r.RunID, r.Service)
+		}
+	}()
+	if st.State != runtimeapi.ContainerState_CONTAINER_RUNNING {
+		resp.Exited = true
+		return resp, nil
+	}
+	code, stdout, stderr, err := s.cri.ExecSync(ctx, st.Id, healthcheckArgv(*check), check.Timeout)
+	switch {
+	case err == nil:
+		resp.Healthy = code == 0
+		resp.Output = capText(append(stdout, stderr...), MaxReportBytes, false)
+		return resp, nil
+	case errors.Is(err, cri.ErrExecTimedOut):
+		resp.Output = fmt.Sprintf("the healthcheck timed out after %v", check.Timeout)
+		return resp, nil
+	case ctx.Err() != nil:
+		return resp, err
+	}
+	// A container that exited as the check began fails the exec too; that
+	// is the service's exit, not a check that can't run.
+	if st, serr := s.cri.ContainerStatus(ctx, podID, r.Service); serr == nil && st != nil && st.State != runtimeapi.ContainerState_CONTAINER_RUNNING {
+		resp.Exited = true
+		return resp, nil
+	}
+	if errors.Is(err, cri.ErrExecCannotRun) {
+		return resp, refuse(fmt.Sprintf("service %q's healthcheck could not run in its image", r.Service), err)
+	}
+	return resp, err
+}
+
+// serviceLogTail is the end of a service's log, or "" if it can't be read:
+// the tail is a report and must not hide the check's result.
+func (s *server) serviceLogTail(runID, service string) string {
+	tail, err := logTail(filepath.Join(s.cfg.LogRoot, runID, service+".log"), MaxReportBytes)
+	if err != nil {
+		s.log.Warn("service log unreadable; reporting no tail", "run_id", runID, "service", service, "err", err)
+	}
+	return tail
 }
 
 // DriverVersionFile holds the loaded NVIDIA kernel module's version.
@@ -589,7 +840,7 @@ func (s *server) runtimeFor(ctx context.Context, j job.Job) (handler, cdiDevice 
 	return g.RuntimeHandler, g.CDIDevice, nil
 }
 
-// refusal is a Create failure whose reason the client may see: detail says
+// refusal is a failure whose reason the client may see: detail says
 // what went wrong without naming anything on the host.
 type refusal struct {
 	detail string
@@ -668,7 +919,7 @@ func (s *server) doStop(ctx context.Context, runID string) (Usage, error) {
 	if !runIDPattern.MatchString(runID) {
 		return Usage{}, fmt.Errorf("warden: run id %q is not of the form r-<16 hex digits>", runID)
 	}
-	s.cancelCreates(runID)
+	s.cancelInFlight(runID)
 	defer s.lockRun(runID)()
 	s.mu.Lock()
 	delete(s.usageWarned, runID)
@@ -695,13 +946,13 @@ func (s *server) doStop(ctx context.Context, runID string) (Usage, error) {
 		if err := removeWorkspace(s.cfg.WorkspaceRoot, runID); err != nil {
 			return usage, fmt.Errorf("warden: remove workspace: %w", err)
 		}
-		return usage, nil
+		return usage, removeHostsFile(s.cfg.WorkspaceRoot, runID)
 	}
-	// The workspace and each pad go back independently: one already being
-	// back must not strand the others.
+	// The workspace, the hosts file and each pad go independently: one
+	// already gone must not strand the others.
 	workspace := filepath.Join(s.cfg.WorkspaceRoot, runID)
 	staging := filepath.Join(s.cfg.StagingRoot, runID)
-	errs := []error{moveBackIfPresent(workspace, staging, "workspace")}
+	errs := []error{moveBackIfPresent(workspace, staging, "workspace"), removeHostsFile(s.cfg.WorkspaceRoot, runID)}
 	entries, err := os.ReadDir(s.cfg.WorkspaceRoot)
 	if err != nil {
 		return usage, errors.Join(append(errs, fmt.Errorf("warden: list workspace root: %w", err))...)
@@ -814,7 +1065,8 @@ func (s *server) status(ctx context.Context, runID string) StatusResponse {
 
 // doStatus reports a run as running while a Create for it is in progress or
 // its pod exists without an exited main container; unknown when there is
-// neither a Create nor a pod.
+// neither a Create nor a pod. While the pod waits for its main container to
+// be started, LogPath is empty: the log doesn't exist yet.
 func (s *server) doStatus(ctx context.Context, runID string) (StatusResponse, error) {
 	if !runIDPattern.MatchString(runID) {
 		return StatusResponse{}, fmt.Errorf("warden: run id %q is not of the form r-<16 hex digits>", runID)
@@ -823,23 +1075,20 @@ func (s *server) doStatus(ctx context.Context, runID string) (StatusResponse, er
 	if s.isCreating(runID) {
 		return StatusResponse{State: StateRunning, LogPath: logPath}, nil
 	}
-	ids, err := s.cri.PodsLabelled(ctx, map[string]string{LabelRunID: runID})
+	podID, err := s.runPod(ctx, runID)
 	if err != nil {
 		return StatusResponse{}, err
 	}
-	switch len(ids) {
-	case 0:
+	if podID == "" {
 		return StatusResponse{State: StateUnknown}, nil
-	case 1:
-	default:
-		return StatusResponse{}, fmt.Errorf("warden: %d pod sandboxes carry run id %s", len(ids), runID)
 	}
-	st, err := s.cri.ContainerStatus(ctx, ids[0], mainName)
+	st, err := s.cri.ContainerStatus(ctx, podID, mainName)
 	if err != nil {
 		return StatusResponse{}, err
 	}
-	resp := StatusResponse{State: StateRunning, LogPath: logPath}
+	resp := StatusResponse{State: StateRunning}
 	if st != nil {
+		resp.LogPath = logPath
 		switch st.State {
 		case runtimeapi.ContainerState_CONTAINER_CREATED, runtimeapi.ContainerState_CONTAINER_RUNNING:
 		case runtimeapi.ContainerState_CONTAINER_EXITED:
@@ -867,11 +1116,12 @@ func (s *server) doStatus(ctx context.Context, runID string) (StatusResponse, er
 }
 
 // cgroupParent turns a cgroup's path into the form containerd's cgroupfs
-// driver takes as cgroup_parent: absolute within the cgroup hierarchy.
-func cgroupParent(path string) (string, error) {
-	rel, err := filepath.Rel(cgroupMount, path)
+// driver takes as cgroup_parent: absolute within the cgroup hierarchy
+// mounted at mount.
+func cgroupParent(mount, path string) (string, error) {
+	rel, err := filepath.Rel(mount, path)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, "../") {
-		return "", fmt.Errorf("warden: cgroup %s is not under %s", path, cgroupMount)
+		return "", fmt.Errorf("warden: cgroup %s is not under %s", path, mount)
 	}
 	return "/" + rel, nil
 }

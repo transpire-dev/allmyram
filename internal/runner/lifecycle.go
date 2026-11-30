@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -92,7 +93,7 @@ type Runner struct {
 	// testHookStaging, if set, runs as a start begins staging the run.
 	testHookStaging func(runID string)
 	// testHookCreated, if set, runs once a start's sandbox is created,
-	// before the run is recorded Running.
+	// before the run is recorded Running or WaitingForServices.
 	testHookCreated func(runID string)
 	// testHookAttachFollow, if set, runs each time attach checks whether a
 	// run's output (or its log path) may still come, with the record it
@@ -211,7 +212,8 @@ func (r *Runner) Close() {
 // took. Set it before Reconcile.
 func (r *Runner) SetLog(l *slog.Logger) { r.log = l }
 
-// Active reports whether the run's record says it is starting or running.
+// Active reports whether the run's record says it is starting, waiting for
+// its services or running.
 // A run without a readable record is not active.
 func (r *Runner) Active(runID string) bool {
 	rec, err := r.store.Get(runID)
@@ -339,7 +341,7 @@ func (r *Runner) releaseCtl(c *runCtl, runID string) {
 	})
 }
 
-func active(s State) bool { return s == Starting || s == Running }
+func active(s State) bool { return s == Starting || s == WaitingForServices || s == Running }
 
 func (r *Runner) stagingDir(runID string) string { return filepath.Join(r.cfg.StagingRoot, runID) }
 
@@ -435,6 +437,7 @@ func applyEnd(rec *Record, o outcome, teardownPending bool) bool {
 	changed := false
 	if active(rec.State) {
 		rec.State, rec.Reason, rec.ExitCode, rec.FailureDetail = o.state, o.reason, o.exitCode, o.detail
+		rec.WaitingFor = nil
 		if o.logPath != "" {
 			rec.LogPath = o.logPath
 		}
@@ -449,8 +452,11 @@ func applyEnd(rec *Record, o outcome, teardownPending bool) bool {
 }
 
 // Submit starts a run, or returns the existing run for a repeated idempotency
-// key. A run that fails to start keeps its record (Stopped, StartFailed, once
-// its sandbox is stopped), and Submit returns its ID along with the error.
+// key. It answers once the warden's Create has returned: a job that waits on
+// its services' health is then WaitingForServices, and the runner starts the
+// rest in the background (see awaitServices). A run that fails to start keeps
+// its record (Stopped, StartFailed, once its sandbox is stopped), and Submit
+// returns its ID along with the error.
 func (r *Runner) Submit(ctx context.Context, req SubmitRequest) (string, error) {
 	if !r.egressReady.Load() {
 		return "", errors.New("egress self-check has not passed")
@@ -646,25 +652,36 @@ func (r *Runner) start(rec Record, ctl *runCtl) error {
 	}
 	// Registered first, so the proxy's log names the run from the pod's first connection.
 	r.registerPod(resp.PodIP, id)
-	running, err := r.update(id, func(cur *Record) bool {
+	// Create started only the containers that wait on no healthcheck. If the
+	// job's own is not among them, the run waits for its services.
+	waits := !slices.Contains(rec.Job.InitialStarts(), job.MainContainer)
+	recorded, err := r.update(id, func(cur *Record) bool {
 		if cur.State != Starting {
 			return false
 		}
 		cur.State, cur.PodIP = Running, resp.PodIP
+		if waits {
+			cur.State, cur.WaitingFor = WaitingForServices, healthWaitedOn(cur.Job, nil)
+		}
+		rec = *cur
 		return true
 	})
-	if err == nil && !running && ctl.cancelRequested() {
+	if err == nil && !recorded && ctl.cancelRequested() {
 		// Cancel recorded the run's end after the check above.
 		r.stopAndWait(ctl, id, resp.PodIP, outcomeCancelled)
 		return nil
 	}
-	if err != nil || !running {
-		r.log.Error("record running run", "run_id", id, "err", err, "recorded", running)
+	if err != nil || !recorded {
+		r.log.Error("record started run", "run_id", id, "err", err, "recorded", recorded)
 		o, err := startFailed("could not record the run (details in the runner's log)")
 		r.stopAndWait(ctl, id, resp.PodIP, o)
 		return err
 	}
-	r.launch(ctl, id, resp.PodIP, rec.Job.TimeLimit, nil)
+	var waiting *Record
+	if waits {
+		waiting = &rec
+	}
+	r.launch(ctl, id, resp.PodIP, rec.Job.TimeLimit, nil, waiting)
 	return nil
 }
 
@@ -797,7 +814,7 @@ func (r *Runner) stopAndWait(ctl *runCtl, runID, podIP string, o outcome) {
 	if err := r.recordEnd(runID, o); err != nil {
 		r.log.Error("record run end", "run_id", runID, "err", err)
 	}
-	r.launch(ctl, runID, podIP, 0, &o)
+	r.launch(ctl, runID, podIP, 0, &o, nil)
 	select {
 	case <-ctl.done:
 	case <-time.After(r.stopWait):
@@ -805,9 +822,11 @@ func (r *Runner) stopAndWait(ctl *runCtl, runID, podIP string, o outcome) {
 }
 
 // launch starts the run's monitor; with end set, the monitor only ends the
-// run as end says. After Close no monitor starts: a run to be ended gets one
-// attempt here, and Reconcile handles anything left at the next start.
-func (r *Runner) launch(ctl *runCtl, runID, podIP string, limit time.Duration, end *outcome) {
+// run as end says. waiting is the record of a run WaitingForServices, whose
+// monitor first waits for them, or nil. After Close no monitor starts: a run
+// to be ended gets one attempt here, and Reconcile handles anything left at
+// the next start.
+func (r *Runner) launch(ctl *runCtl, runID, podIP string, limit time.Duration, end *outcome, waiting *Record) {
 	r.closeMu.Lock()
 	if r.closed {
 		r.closeMu.Unlock()
@@ -823,7 +842,7 @@ func (r *Runner) launch(ctl *runCtl, runID, podIP string, limit time.Duration, e
 	}
 	r.monitors.Add(1)
 	r.closeMu.Unlock()
-	go r.monitor(ctl, runID, podIP, limit, end)
+	go r.monitor(ctl, runID, podIP, limit, end, waiting)
 }
 
 // stopCtx bounds one Stop. It is not derived from r.ctx: shutting down must
@@ -1081,22 +1100,30 @@ func makeRemovable(dir string) error {
 	return errors.Join(errs...)
 }
 
-// monitor watches a run until it exits, is lost, runs out of time or is
-// cancelled (or, with end already set, just ends it), then ends it.
-func (r *Runner) monitor(ctl *runCtl, runID, podIP string, limit time.Duration, end *outcome) {
+// monitor waits for a waiting run's services and starts its job, then
+// watches the run until it exits, is lost, runs out of time or is cancelled
+// (or, with end already set, just ends it), then ends it. The time limit
+// covers the wait: it runs from here, as Submit answers.
+func (r *Runner) monitor(ctl *runCtl, runID, podIP string, limit time.Duration, end *outcome, waiting *Record) {
 	defer r.monitors.Done()
 	defer r.releaseCtl(ctl, runID)
 	if end == nil {
-		end = r.watch(ctl, runID, limit)
+		deadline := time.NewTimer(limit)
+		defer deadline.Stop()
+		if waiting != nil {
+			end = r.awaitServices(ctl, *waiting, deadline.C)
+		}
+		if end == nil {
+			end = r.watch(ctl, runID, deadline.C)
+		}
 	}
 	r.retryEnd(&ending{runID: runID, podIP: podIP, o: *end})
 }
 
-// watch polls a running run's status until it ends, runs out of time, is
-// cancelled or the runner shuts down, and returns how it ended.
-func (r *Runner) watch(ctl *runCtl, runID string, limit time.Duration) *outcome {
-	deadline := time.NewTimer(limit)
-	defer deadline.Stop()
+// watch polls a running run's status until it ends, runs out of time (when
+// deadline fires), is cancelled or the runner shuts down, and returns how it
+// ended.
+func (r *Runner) watch(ctl *runCtl, runID string, deadline <-chan time.Time) *outcome {
 	tick := time.NewTicker(r.poll)
 	defer tick.Stop()
 	statusFailing := false
@@ -1104,7 +1131,7 @@ func (r *Runner) watch(ctl *runCtl, runID string, limit time.Duration) *outcome 
 		select {
 		case <-r.ctx.Done():
 			return &outcomeRunnerRestarted
-		case <-deadline.C:
+		case <-deadline:
 			return &outcomeTimedOut
 		case <-ctl.cancelReq:
 			return &outcomeCancelled
@@ -1272,10 +1299,11 @@ func (r *Runner) getRun(runID string) (Record, error) {
 	return rec, nil
 }
 
-// Reconcile runs at start-up, before any request. Runs recorded as starting
-// or running have nobody watching them any more, so it stops them and records
-// them Stopped/RunnerRestarted; runs whose teardown was still pending get
-// another Stop, as do egress probes still tracked (see TrackProbe); and it
+// Reconcile runs at start-up, before any request. Runs recorded as starting,
+// waiting for their services or running have nobody watching them any more,
+// so it stops them and records them Stopped/RunnerRestarted; runs whose
+// teardown was still pending get another Stop, as do egress probes still
+// tracked (see TrackProbe); and it
 // removes staged workspaces and pads of runs that have ended, repos left
 // half-made, what unfinished pad publishes left, and any pod files (see
 // Config.PodMapDir) left from before. A run it cannot stop is recorded all

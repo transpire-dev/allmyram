@@ -371,18 +371,22 @@ func TestStartSweepsWorkspacesInRunnerVM(t *testing.T) {
 		mustMkdir(t, ws, 0o770)
 		mustMkdir(t, filepath.Join(ws, "closed"), 0o000)
 	}
-	mustWrite(t, filepath.Join(cfg.WorkspaceRoot, "not-a-run"), "", 0o644)
+	for _, f := range []string{"not-a-run", "not-a-run.hosts", orphan + ".hosts", live + ".hosts"} {
+		mustWrite(t, filepath.Join(cfg.WorkspaceRoot, f), "", 0o644)
+	}
 	fake := newFakeCRI(false)
 	fake.sandboxes = []cri.Pod{runPod("pod-live", live, time.Now(), true)}
 
 	startFakeServer(t, cfg, fake, nil)
-	for _, gone := range []string{orphan, "not-a-run"} {
+	for _, gone := range []string{orphan, orphan + ".hosts", "not-a-run", "not-a-run.hosts"} {
 		if _, err := os.Lstat(filepath.Join(cfg.WorkspaceRoot, gone)); !errors.Is(err, fs.ErrNotExist) {
 			t.Errorf("%s survived the start-up sweep: %v", gone, err)
 		}
 	}
-	if _, err := os.Lstat(filepath.Join(cfg.WorkspaceRoot, live)); err != nil {
-		t.Errorf("the workspace of a run with a pod was swept: %v", err)
+	for _, kept := range []string{live, live + ".hosts"} {
+		if _, err := os.Lstat(filepath.Join(cfg.WorkspaceRoot, kept)); err != nil {
+			t.Errorf("%s, of a run with a pod, was swept: %v", kept, err)
+		}
 	}
 	for _, r := range []string{orphan, live} {
 		if _, err := os.Lstat(filepath.Join(cfg.StagingRoot, r)); err != nil {

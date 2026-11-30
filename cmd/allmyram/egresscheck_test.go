@@ -28,6 +28,12 @@ func (noBackend) Stop(context.Context, string) (warden.Usage, error) {
 func (noBackend) Status(context.Context, string) (warden.StatusResponse, error) {
 	return warden.StatusResponse{}, errors.New("unused")
 }
+func (noBackend) Start(context.Context, warden.StartRequest) error {
+	return errors.New("unused")
+}
+func (noBackend) Healthcheck(context.Context, warden.HealthcheckRequest) (warden.HealthcheckResponse, error) {
+	return warden.HealthcheckResponse{}, errors.New("unused")
+}
 
 func TestRunnerRefusesSubmitUntilPassed(t *testing.T) {
 	r := runner.New(runner.Config{StateDir: t.TempDir()}, noBackend{})
