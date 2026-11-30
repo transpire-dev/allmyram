@@ -330,6 +330,12 @@ func TestJobService(t *testing.T) {
 			t.Errorf("Problems = %+v, want %+v", refusal.Problems, want)
 		}
 	})
+	t.Run("Options.WorkingDir replaces working_dir unchecked", func(t *testing.T) {
+		res := mustLoad(t, Options{Dir: top, RepoTop: top, Service: "elsewhere", WorkingDir: "sub", Command: []string{"true"}})
+		if res.Job.WorkingDir != "sub" {
+			t.Errorf("WorkingDir = %q, want sub", res.Job.WorkingDir)
+		}
+	})
 }
 
 func TestRefusalErrorListsEveryProblem(t *testing.T) {

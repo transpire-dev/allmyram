@@ -39,6 +39,7 @@ type Options struct {
 	Files        []string          // replaces discovery when set; relative paths are from Dir
 	Service      string            // "" means "job"
 	Command      []string          // replaces the job service's command
+	WorkingDir   string            // replaces the job service's working_dir, relative to RepoTop; "" keeps Compose's
 	Env          map[string]string // interpolation; nil means the process environment
 }
 
@@ -138,7 +139,7 @@ func Load(ctx context.Context, opts Options) (res Result, err error) {
 	problems = append(problems, checkPorts(services)...)
 	pads, found := mapVolumes(project.Volumes, services, name)
 	problems = append(problems, found...)
-	j, found := translate(services, name, opts.Command)
+	j, found := translate(services, name, opts.Command, opts.WorkingDir)
 	problems = append(problems, found...)
 	if len(problems) > 0 {
 		return res, &RefusalError{Problems: problems}

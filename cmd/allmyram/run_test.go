@@ -711,6 +711,15 @@ func TestRunFlagsOverCompose(t *testing.T) {
 			t.Errorf("WorkingDir = %q, want a", j.WorkingDir)
 		}
 	})
+	t.Run("--workdir replaces a working_dir outside /workspace", func(t *testing.T) {
+		repoWith(t, map[string]string{"compose.yaml": "services:\n  job:\n    image: alpine\n    working_dir: /elsewhere\n"})
+		if j, _ := parseRun(t, "--runner", "smaug", "--workdir", "sub", "--", "true"); j.WorkingDir != "sub" {
+			t.Errorf("WorkingDir = %q, want sub", j.WorkingDir)
+		}
+		if stderr := refuseRun(t, "--runner", "smaug", "--", "true"); !strings.Contains(stderr, "working_dir") {
+			t.Errorf("without --workdir: stderr = %q, want the working_dir refusal", stderr)
+		}
+	})
 }
 
 func TestRunNoJobService(t *testing.T) {

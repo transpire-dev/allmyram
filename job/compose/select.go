@@ -62,8 +62,9 @@ func selectServices(project *types.Project, name string) ([]types.ServiceConfig,
 
 // translate builds the job from the selected services: the one named
 // jobName becomes the job's own container, run with command, and the rest
-// become its services, in the order given.
-func translate(services []types.ServiceConfig, jobName string, command []string) (job.Job, []Problem) {
+// become its services, in the order given. A non-empty workingDir replaces
+// the job service's working_dir, which is then neither used nor checked.
+func translate(services []types.ServiceConfig, jobName string, command []string, workingDir string) (job.Job, []Problem) {
 	selected := map[string]bool{}
 	for _, svc := range services {
 		selected[svc.Name] = true
@@ -83,6 +84,10 @@ func translate(services []types.ServiceConfig, jobName string, command []string)
 		// The job's container answers to its Compose service name, as a
 		// service's container does.
 		j.Aliases = aliases(svc, "")
+		if workingDir != "" {
+			j.WorkingDir = workingDir
+			continue
+		}
 		wd, problem := jobWorkingDir(svc)
 		if problem != nil {
 			problems = append(problems, *problem)

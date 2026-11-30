@@ -265,8 +265,9 @@ The job is the service --service names (default job) plus every service it
 depends on, as docker compose run does: COMMAND replaces the service's
 command and runs through its entrypoint (the service's, or else the
 image's). --image, --env, --workdir, --pad and --global-pad apply on top of
-the service; a pad flag naming a Compose pad changes only the options it
-gives. --memory, --cpus, --pids and --time-limit are the whole job's. With
+the service; a pad flag naming a Compose pad replaces its path and the
+options the flag gives, and keeps the rest. --memory, --cpus, --pids,
+--time-limit and --gpu are the whole job's. With
 Compose files but no service named job, --image runs COMMAND alone. Without
 Compose, --image is required and COMMAND runs through the image's
 entrypoint. --dry-run prints the job as JSON instead of running it.
@@ -360,7 +361,7 @@ flags:
 	fromCompose := false
 	if !*noCompose {
 		j, fromCompose, err = composeJob(context.Background(), compose.Options{
-			Dir: dir, Files: composeFiles, Service: *service, Command: fs.Args(),
+			Dir: dir, Files: composeFiles, Service: *service, Command: fs.Args(), WorkingDir: *workdir,
 		}, given["service"], given["image"], stderr)
 		if err != nil {
 			return usage("%v", err)
