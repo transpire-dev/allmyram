@@ -12,12 +12,14 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
 
 	"github.com/compose-spec/compose-go/v2/cli"
 	"github.com/compose-spec/compose-go/v2/consts"
+	"github.com/compose-spec/compose-go/v2/errdefs"
 	"github.com/compose-spec/compose-go/v2/types"
 	"github.com/sirupsen/logrus"
 
@@ -274,10 +276,18 @@ func loadProject(ctx context.Context, files []string, env map[string]string) (*t
 	}
 	project, err := po.LoadProject(ctx)
 	if err != nil {
+		if m := noImage.FindStringSubmatch(err.Error()); m != nil && errors.Is(err, errdefs.ErrInvalid) {
+			return nil, fmt.Errorf("compose: service %s has no image; Compose files must set image: for every service (--image can only replace the job service's)", m[1])
+		}
 		return nil, fmt.Errorf("compose: %w", err)
 	}
 	return project, nil
 }
+
+// noImage matches compose-go's refusal of a service with neither an image
+// nor a build (loader/validate.go in v2.17.0), capturing the quoted service
+// name. compose-go returns it only as text wrapping errdefs.ErrInvalid.
+var noImage = regexp.MustCompile(`^service ("(?:[^"\\]|\\.)*") has neither an image nor a build context specified`)
 
 // checkEnvFiles refuses env_file entries outside the repo: their contents
 // would be sent with the job.

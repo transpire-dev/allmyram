@@ -621,3 +621,18 @@ func TestProcessComposeFileIgnoredWithEnv(t *testing.T) {
 		t.Errorf("Image = %q, want discovered:1", res.Job.Image)
 	}
 }
+
+// compose-go refuses a service with neither an image nor a build; Load
+// names the service and says --image can't stand in, as with nerdctl.
+func TestServiceWithoutImage(t *testing.T) {
+	for name, tc := range map[string]struct{ content, service string }{
+		"job service": {"services:\n  job:\n    environment: {A: '1'}\n", "job"},
+		"dependency":  {"services:\n  job:\n    image: alpine\n    depends_on: [db]\n  db:\n    environment: {A: '1'}\n", "db"},
+	} {
+		_, err := loadCompose(t, tc.content)
+		want := `compose: service "` + tc.service + `" has no image; Compose files must set image: for every service (--image can only replace the job service's)`
+		if err == nil || err.Error() != want {
+			t.Errorf("%s: err = %v, want %q", name, err, want)
+		}
+	}
+}
