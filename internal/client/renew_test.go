@@ -3,6 +3,8 @@ package client
 import (
 	"context"
 	"errors"
+	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -78,6 +80,18 @@ func (g *rig) startRun() (string, <-chan int) {
 	return g.backend.runIDs()[0], done
 }
 
+// countedDial returns an Options.Dial that dials through the rig and counts
+// its own dials. The rig's g.dials also counts the run's own client, which
+// redials after g.drop(), so a test asserting on one client's dials uses
+// this instead.
+func (g *rig) countedDial() (dial func(context.Context, string, string, io.Writer) (net.Conn, error), dials *atomic.Int32) {
+	dials = new(atomic.Int32)
+	return func(ctx context.Context, addr, keyFile string, tailcatLog io.Writer) (net.Conn, error) {
+		dials.Add(1)
+		return g.dial(ctx, addr, keyFile, tailcatLog)
+	}, dials
+}
+
 // testClock runs at real speed from an offset the test moves, so a test can
 // jump past a certificate's expiry without waiting for it.
 type testClock struct{ offset atomic.Int64 }
@@ -113,7 +127,8 @@ func TestAttachSpansDayKeyRenewal(t *testing.T) {
 			expires := g.shortLivedClientCert(time.Hour)
 
 			var refreshes atomic.Int32
-			opts := Options{Now: laptop.now}
+			dial, attachDials := g.countedDial()
+			opts := Options{Now: laptop.now, Dial: dial}
 			if tc.refresh {
 				opts.Refresh = func(ctx context.Context) error {
 					refreshes.Add(1)
@@ -134,13 +149,13 @@ func TestAttachSpansDayKeyRenewal(t *testing.T) {
 			if !tc.refresh {
 				g.writeClientCert(g.day)
 			}
-			dials := g.dials.Load()
+			dials := attachDials.Load()
 			g.drop()
 			if tc.runnerAhead != 0 {
 				// The runner refuses the certificate the laptop still
 				// thinks valid, and the laptop retries, until its own clock
 				// reaches the expiry too.
-				g.waitDials(dials + 2)
+				g.waitFor("the attach to redial twice", func() bool { return attachDials.Load() >= dials+2 })
 				if got := refreshes.Load(); got != 0 {
 					t.Errorf("refreshed %d times before the laptop's clock reached the expiry", got)
 				}
@@ -176,7 +191,8 @@ func TestAttachReportsFailedRenewal(t *testing.T) {
 	runID, _ := g.startRun()
 	expires := g.shortLivedClientCert(time.Hour)
 	var laptop testClock
-	c := g.clientWith(runnerName, Options{Now: laptop.now, Refresh: func(context.Context) error {
+	dial, attachDials := g.countedDial()
+	c := g.clientWith(runnerName, Options{Now: laptop.now, Dial: dial, Refresh: func(context.Context) error {
 		return errors.New("the agent refused")
 	}})
 	stdout, stderr := newStreams(nil)
@@ -184,7 +200,7 @@ func TestAttachReportsFailedRenewal(t *testing.T) {
 	go func() { done <- c.Attach(context.Background(), runID, stdout, stderr) }()
 	g.waitFor("the first line", func() bool { return stdout.String() == "one\n" })
 	laptop.setTo(expires)
-	dials := g.dials.Load()
+	dials := attachDials.Load()
 	g.drop()
 	if code := <-done; code != ExitFailed {
 		t.Fatalf("exit code %d, want %d; stderr %q", code, ExitFailed, stderr.String())
@@ -195,7 +211,7 @@ func TestAttachReportsFailedRenewal(t *testing.T) {
 	if !strings.Contains(stderr.String(), "allmyram attach --runner "+runnerName) {
 		t.Errorf("stderr %q does not say how to reattach", stderr.String())
 	}
-	if got := g.dials.Load(); got != dials {
+	if got := attachDials.Load(); got != dials {
 		t.Errorf("dialled %d more times with a certificate the runner would refuse", got-dials)
 	}
 }
