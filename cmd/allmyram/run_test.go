@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -930,5 +931,44 @@ func TestRunUsageDescribesCompose(t *testing.T) {
 		if !strings.Contains(stderr, want) {
 			t.Errorf("run -h does not mention %s:\n%s", want, stderr)
 		}
+	}
+}
+
+// --entrypoint replaces the entrypoint as nerdctl run --entrypoint does:
+// one executable, with COMMAND as its arguments; "" runs COMMAND directly.
+func TestEntrypointFlag(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "no-such-config.json")
+	composeFile := map[string]string{"compose.yaml": "services:\n  job:\n    image: alpine\n    entrypoint: [/bin/sh, -c]\n"}
+	for name, tc := range map[string]struct {
+		files map[string]string
+		args  []string
+		want  *[]string
+	}{
+		"no Compose, an executable": {nil, []string{"--image", "alpine", "--entrypoint", "/bin/sh", "--", "-c", "echo hi"}, &[]string{"/bin/sh"}},
+		"no Compose, empty":         {nil, []string{"--image", "alpine", "--entrypoint", "", "--", "echo", "hi"}, &[]string{}},
+		"over a Compose entrypoint": {composeFile, []string{"--entrypoint", "/usr/bin/env", "--", "echo", "hi"}, &[]string{"/usr/bin/env"}},
+		"Compose, empty":            {composeFile, []string{"--entrypoint", "", "--", "echo", "hi"}, &[]string{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			repoWith(t, tc.files)
+			j, _ := parseRun(t, append([]string{"--dry-run"}, tc.args...)...)
+			if !reflect.DeepEqual(j.Entrypoint, tc.want) {
+				t.Errorf("Entrypoint %v, want %v", j.Entrypoint, *tc.want)
+			}
+			if wantCmd := tc.args[slices.Index(tc.args, "--")+1:]; !reflect.DeepEqual(j.Command, wantCmd) {
+				t.Errorf("Command %q, want %q", j.Command, wantCmd)
+			}
+			code, stdout, stderr := runCmd(t, append([]string{"run", "--config", missing, "--dry-run"}, tc.args...)...)
+			if code != 0 || stderr != "" {
+				t.Fatalf("run --dry-run: code=%d stderr=%q, want 0 and nothing on stderr", code, stderr)
+			}
+			var got job.Job
+			if err := json.Unmarshal([]byte(stdout), &got); err != nil {
+				t.Fatalf("stdout is not a job: %v\n%s", err, stdout)
+			}
+			if !reflect.DeepEqual(got, j) {
+				t.Errorf("printed job %+v, want %+v", got, j)
+			}
+		})
 	}
 }

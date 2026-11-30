@@ -31,7 +31,8 @@ The command runs through the image's entrypoint, as `docker run IMAGE
 COMMAND` does. Images without one, such as `golang`, run the command
 itself. Before Compose support, allmyram replaced the image's entrypoint
 with the command; if your image has an entrypoint and the command should
-run without it, give the job a Compose service with `entrypoint: []` (see
+run without it, use `--entrypoint ""` to run the command directly, as with
+`nerdctl run`, or give the job a Compose service with `entrypoint: []` (see
 below).
 
 If the repo has Compose files, `run` reads them first; see the next
@@ -113,8 +114,8 @@ allmyram does with every field.
 - If the image has an entrypoint you don't want the command to run
   through, set `entrypoint: []` on the `job` service.
 
-`--image`, `--env`, `--workdir`, `--pad` and `--global-pad` apply on top of
-the `job` service. If the repo has Compose files but no `job` service,
+`--image`, `--entrypoint`, `--env`, `--workdir`, `--pad` and `--global-pad`
+apply on top of the `job` service. If the repo has Compose files but no `job` service,
 `--image` runs your command alone and says so.
 
 Every service, the `job` service included, must set `image:`, as nerdctl

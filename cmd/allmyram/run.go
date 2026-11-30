@@ -264,13 +264,14 @@ loaded last. --compose-file replaces that search; --no-compose skips Compose.
 The job is the service --service names (default job) plus every service it
 depends on, as docker compose run does: COMMAND replaces the service's
 command and runs through its entrypoint (the service's, or else the
-image's). --image, --env, --workdir, --pad and --global-pad apply on top of
-the service; a pad flag naming a Compose pad replaces its path and the
-options the flag gives, and keeps the rest. --memory, --cpus, --pids,
---time-limit and --gpu are the whole job's. With
-Compose files but no service named job, --image runs COMMAND alone. Without
-Compose, --image is required and COMMAND runs through the image's
-entrypoint. --dry-run prints the job as JSON instead of running it.
+image's). --image, --entrypoint, --env, --workdir, --pad and --global-pad
+apply on top of the service; a pad flag naming a Compose pad replaces its
+path and the options the flag gives, and keeps the rest. --memory, --cpus,
+--pids, --time-limit and --gpu are the whole job's. With Compose files but
+no service named job, --image runs COMMAND alone. Without Compose, --image
+is required and COMMAND runs through the image's entrypoint. --entrypoint
+EXE runs COMMAND as EXE's arguments; --entrypoint "" runs COMMAND directly.
+--dry-run prints the job as JSON instead of running it.
 
 flags:
 `)
@@ -285,6 +286,7 @@ flags:
 	pids := fs.Int64("pids", 4096, "limit on the job's processes and threads")
 	timeLimit := fs.Duration("time-limit", 0, "stop the job after this long, such as 2h (default: the runner's, normally 2h)")
 	workdir := fs.String("workdir", "", "directory to run COMMAND in, relative to the repo's top level")
+	entrypoint := fs.String("entrypoint", "", "the executable to run COMMAND through, replacing the image's and the Compose job service's entrypoint; \"\" runs COMMAND directly")
 	gpu := fs.Bool("gpu", false, "ask for the runner's GPU (beta)")
 	env := envFlag{}
 	fs.Var(env, "env", "`K=V` to set in the job's environment; repeatable")
@@ -380,6 +382,13 @@ flags:
 	}
 	if given["workdir"] {
 		j.WorkingDir = *workdir
+	}
+	if given["entrypoint"] {
+		ep := []string{}
+		if *entrypoint != "" {
+			ep = []string{*entrypoint}
+		}
+		j.Entrypoint = &ep
 	}
 	for k, v := range env {
 		if j.Env == nil {

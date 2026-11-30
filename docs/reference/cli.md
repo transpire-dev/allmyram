@@ -62,6 +62,7 @@ files are found and what each field does.
 | `--pids` | `4096` | limit on the job's processes and threads |
 | `--time-limit` | the runner's, normally `2h` | stop the job after this long |
 | `--workdir` | the job service's `working_dir`, else the repo's top level | directory to run COMMAND in, relative to the top level |
+| `--entrypoint EXE` | the job service's `entrypoint`, else the image's | the executable to run COMMAND through, as `nerdctl run --entrypoint`; `""` runs COMMAND directly |
 | `--env K=V` | | set in the job's environment, over the job service's; repeatable |
 | `--pad NAME:PATH[:OPTION...]` | | a scratch pad of this repo; repeatable. Naming a Compose pad replaces its path and the options given |
 | `--global-pad NAME:PATH[:OPTION...]` | | a scratch pad shared by every repo on the runner; repeatable |
@@ -71,9 +72,11 @@ files are found and what each field does.
 | `--service NAME` | `job` | the Compose service to run COMMAND in |
 | `--dry-run` | | print the job as JSON on stdout and exit, without contacting a runner |
 
-COMMAND runs through the job's entrypoint, as `nerdctl run` does: the job
-service's `entrypoint` when Compose sets one, none when it is `[]` or `""`,
-and otherwise the image's. Without Compose it is always the image's.
+COMMAND runs through the job's entrypoint, as `nerdctl run` does:
+`--entrypoint` when given, else the job service's `entrypoint` when Compose
+sets one (none when it is `[]` or `""`), and otherwise the image's.
+`--entrypoint EXE` runs COMMAND as EXE's arguments, and `--entrypoint ""`
+runs COMMAND with no entrypoint at all.
 `--cpus`, `--memory`, `--pids`, `--time-limit` and `--gpu` cover every
 container of the job together.
 
