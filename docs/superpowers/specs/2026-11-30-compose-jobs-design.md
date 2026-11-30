@@ -51,8 +51,9 @@ jobs with services: a job's environment is described in Compose.
 ## Anti-goals
 
 - Accepting a Compose field and quietly doing something other than what
-  Compose means by it. A field allmyram can't honour is refused, naming the
-  service and the field.
+  Compose means by it. A field allmyram can't honour is refused when that
+  has a direct, known effect on what runs, and otherwise warned about, as
+  nerdctl does; only fields that mean nothing in a pod pass silently.
 - An allmyram config file that repeats what the Compose file already says.
 - Needing Docker on the machine that submits the job.
 
@@ -118,7 +119,10 @@ Known differences, from nerdctl's source (`pkg/composer`) on 2026-11-30:
   (it stores every check as `CMD-SHELL`) and warns. allmyram runs the argv
   as written, which is what Compose means and needs no shell in the image.
 - **Unsupported fields.** nerdctl ignores fields outside its supported list
-  with an `Ignoring: service X: [...]` warning. See 'Translating a service'.
+  with an `Ignoring: service X: [...]` warning. allmyram warns the same way,
+  except that it refuses fields whose loss has a direct, known effect on
+  what runs; nerdctl supports most of those, and allmyram's sandbox can't.
+  See 'Translating a service'.
 
 ## The model: `allmyram run` is `docker compose run`
 
@@ -206,7 +210,7 @@ sets its working directory, `--pad` and `--global-pad` add pads. `--cpus`,
 
 ## Translating a service
 
-Every service field is in exactly one of three lists. The lists are the
+Every service field is in exactly one of four lists. The lists are the
 contract; the reference page documents them.
 
 **Used:**
@@ -219,27 +223,53 @@ contract; the reference page documents them.
 | `working_dir` | the container's working directory, an absolute path. For the job service it must be `/workspace` or under it, and becomes the relative `job.Job.WorkingDir`; `--workdir` stays relative to the repo's top level. `job.Service` gains `WorkingDir`, a clean absolute path. |
 | `healthcheck` | the readiness check (below) |
 | `depends_on` | which services the job needs, and when its command may start (below) |
-| `container_name`, network `aliases` on the default network | extra names in the pod's hosts file. Each must be a valid hostname (RFC 1123: letters, digits, `-` and `.`); anything else is refused by service and field, and `job.Validate` applies the same rule to Go callers, since the names are written into `/etc/hosts` and `NO_PROXY`. |
+| `container_name`, network `aliases` on the default network, and `hostname` (with the warning below) | extra names in the pod's hosts file. Each must be a valid hostname (RFC 1123: letters, digits, `-` and `.`); anything else is refused by service and field, and `job.Validate` applies the same rule to Go callers, since the names are written into `/etc/hosts` and `NO_PROXY`. |
 | `ports` (container side), `expose` | the ports the service listens on, for the clash check |
 | `volumes`, named volumes only | per-run storage, or a pad when the volume says so (below) |
 | `profiles` | nothing: selection follows `depends_on` |
 
-**Ignored, and documented as ignored** (they have no meaning in a pod that
-lives exactly as long as its run): the published side of `ports`, `labels`,
-`restart: "no"`, `logging`, `stop_grace_period`, `x-*` fields other than
-`x-allmyram`.
+A field allmyram doesn't honour is refused when ignoring it has a direct,
+known effect on what runs, and otherwise ignored with a warning on stderr
+naming the service and field, the way nerdctl warns (`Ignoring: service X:
+...`) (Gavin). Only fields that mean nothing in a pod are dropped without a
+word.
 
-**Refused**, naming the service and field: everything else. In particular
-`build` (without an `image` allmyram can pull), bind mounts and `tmpfs`
-volumes, `hostname` (CRI has no per-container hostname, so the container
-would still report the pod's), any other `restart` policy (a service that
-exits ends the run; nothing restarts it), `privileged`, `cap_add`,
-`devices`, `network_mode`, `networks`
-other than the default, `pid`, `ipc`, `user`, `platform`, `mem_limit`,
-`cpus` and `deploy.resources`, `extra_hosts`, `secrets`, `configs`, and
-`depends_on` with `condition: service_completed_successfully`.
+**Ignored without a warning** (no meaning in a pod that lives exactly as
+long as its run): the published side of `ports`, `labels`,
+`restart: "no"`, `x-*` fields other than `x-allmyram`.
 
-`--gpu` stays a flag; Compose's GPU syntax is refused.
+**Ignored with a warning** (something may or may not change):
+
+- `hostname`: the name goes into the hosts file, but the container still
+  reports the pod's hostname, since CRI has no per-container hostname.
+- any `restart` policy other than `"no"`: a service that exits is not
+  restarted.
+- `mem_limit`, `cpus`, `deploy.resources`: the job's pod-wide limits apply
+  instead.
+- `tmpfs` (the field, and volumes of type `tmpfs`): the path is ordinary
+  per-run storage on disk.
+- `init`, `stop_signal`, `stop_grace_period`, `logging`, `sysctls`,
+  `ulimits`, `shm_size`, `security_opt`, `cap_drop`, `read_only`,
+  `pull_policy`.
+- any field not named in these lists, as nerdctl does with fields it
+  doesn't know.
+
+**Refused**, naming the service and field (ignoring them changes what runs
+in a known way):
+
+- `build` without an `image` allmyram can pull.
+- bind mounts.
+- `privileged`, `cap_add`, `devices`: the process expects powers it won't
+  have.
+- `network_mode`, `networks` other than the default, `pid`, `ipc`: the
+  containers expect namespaces arranged differently.
+- `user`: the process would run as a different user.
+- `platform`: the image would be another architecture's.
+- `extra_hosts`: those names wouldn't resolve.
+- `secrets`, `configs`: the files wouldn't exist.
+- `depends_on` with `condition: service_completed_successfully`: the order
+  it promises wouldn't hold.
+- Compose's GPU syntax; `--gpu` stays a flag.
 
 ## Readiness
 
@@ -313,7 +343,7 @@ Compose, as transpire's health sidecar already shows.
 
 The warden writes a hosts file for each run and mounts it read-only at
 `/etc/hosts` in every container of the pod, as the kubelet does. It maps
-`localhost`, the pod's hostname, and every service's name, `container_name`
+`localhost`, the pod's hostname, and every service's name, `hostname`, `container_name`
 and aliases to `127.0.0.1` and `::1`.
 
 Every container in the pod, services included, gets `HTTP_PROXY` and
@@ -448,7 +478,7 @@ to the pod instead of in the service's own.
 - Design doc, 'Follow-up designs': the job spec format points here.
 - `docs/how-to/run-a-job.md` gains a section on jobs with Compose services.
 - `docs/reference/cli.md` documents the new `run` flags.
-- A new reference page lists the used, ignored and refused Compose fields.
+- A new reference page lists the Compose fields that are used, ignored, ignored with a warning, and refused.
 - `docs/explanation/how-allmyram-runs.md`: services share the pod's
   localhost, readiness, and the hosts file.
 
