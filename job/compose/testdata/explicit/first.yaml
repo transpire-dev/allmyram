@@ -1,0 +1,5 @@
+services:
+  job:
+    image: first:1
+    environment:
+      FROM_FIRST: "yes"

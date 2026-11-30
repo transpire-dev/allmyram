@@ -1,0 +1,18 @@
+services:
+  job:
+    image: golang:1
+    entrypoint: ["/usr/bin/tini", "--"]
+    command: ["go", "version"]
+    working_dir: /workspace/sub
+  plain:
+    image: golang:1
+    command: ["go", "version"]
+    working_dir: /workspace
+    container_name: plain-box
+    hostname: plainhost
+    networks:
+      default:
+        aliases: [builder, plain]
+  elsewhere:
+    image: golang:1
+    working_dir: /elsewhere

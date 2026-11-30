@@ -1,0 +1,5 @@
+services:
+  job:
+    image: base:1
+    environment:
+      FROM_BASE: "yes"

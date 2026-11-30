@@ -1,0 +1,11 @@
+services:
+  job:
+    image: busybox:1
+    entrypoint: []
+    depends_on: [cleared]
+  unset:
+    image: busybox:1
+  cleared:
+    image: busybox:1
+    entrypoint: ["/bin/server"]
+    command: []

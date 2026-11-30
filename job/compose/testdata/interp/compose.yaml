@@ -1,0 +1,6 @@
+services:
+  job:
+    image: busybox:${TAG}
+    env_file: vars.env
+    environment:
+      FROM_DOTENV: ${DOTENV_ONLY}

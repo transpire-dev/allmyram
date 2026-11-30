@@ -1,0 +1,20 @@
+services:
+  job:
+    image: registry.example/transpire-dev:2026-11
+    profiles: [allmyram]          # keeps `docker compose up` from starting it
+    depends_on:
+      spanner-emulator-health: {condition: service_healthy}
+      postgres: {condition: service_healthy}
+    environment:
+      SPANNER_EMULATOR_HOST: spanner-emulator:9010
+      POSTGRES_SERVER_URL: postgresql+psycopg://transpire:transpire@postgres:5432
+      UV_CACHE_DIR: /cache/uv
+    volumes:
+      - uv-cache:/cache/uv
+
+  spanner-emulator:
+    image: gcr.io/cloud-spanner-emulator/emulator:1.5.56
+
+volumes:
+  uv-cache:
+    x-allmyram: {pad: {scope: global, max: 10G}}

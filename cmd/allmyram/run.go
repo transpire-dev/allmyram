@@ -2,11 +2,15 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"math"
 	"os"
+	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -16,8 +20,10 @@ import (
 	"allmyram/internal/client"
 	"allmyram/internal/laptopdir"
 	"allmyram/internal/owner"
+	"allmyram/internal/snapshot"
 	"allmyram/internal/trust"
 	"allmyram/job"
+	"allmyram/job/compose"
 )
 
 // configFlag adds --config, the client config, to fs.
@@ -134,49 +140,109 @@ func parseCPUs(s string) (int64, error) {
 	return m, nil
 }
 
+// padFlag is a parsed --pad or --global-pad: the pad, and which options the
+// flag gave, so that it can merge onto a Compose pad of the same name.
+type padFlag struct {
+	Pad                     job.Pad
+	SetRO, SetFresh, SetMax bool
+}
+
 // parsePad parses a --pad or --global-pad value, NAME:PATH[:OPTION...], where
 // an option is ro, fresh or max=SIZE. It checks only the syntax; job.Validate
 // checks the pad.
-func parsePad(scope job.PadScope, s string) (job.Pad, error) {
+func parsePad(scope job.PadScope, s string) (padFlag, error) {
 	parts := strings.Split(s, ":")
 	if len(parts) < 2 || parts[0] == "" || parts[1] == "" {
-		return job.Pad{}, fmt.Errorf("%q is not NAME:PATH[:OPTION...]", s)
+		return padFlag{}, fmt.Errorf("%q is not NAME:PATH[:OPTION...]", s)
 	}
-	p := job.Pad{Name: parts[0], Scope: scope, Path: parts[1]}
+	f := padFlag{Pad: job.Pad{Name: parts[0], Scope: scope, Path: parts[1]}}
 	for _, opt := range parts[2:] {
 		switch {
 		case opt == "ro":
-			p.ReadOnly = true
+			f.Pad.ReadOnly, f.SetRO = true, true
 		case opt == "fresh":
-			p.Fresh = true
+			f.Pad.Fresh, f.SetFresh = true, true
 		case strings.HasPrefix(opt, "max="):
 			n, err := job.ParseBytes(strings.TrimPrefix(opt, "max="))
 			if err != nil {
-				return job.Pad{}, fmt.Errorf("pad option max: %w", err)
+				return padFlag{}, fmt.Errorf("pad option max: %w", err)
 			}
-			p.SoftMaxBytes = n
+			f.Pad.SoftMaxBytes, f.SetMax = n, true
 		default:
-			return job.Pad{}, fmt.Errorf("unknown pad option %q in %q (want ro, fresh or max=SIZE; pad paths can't contain ':')", opt, s)
+			return padFlag{}, fmt.Errorf("unknown pad option %q in %q (want ro, fresh or max=SIZE; pad paths can't contain ':')", opt, s)
 		}
 	}
-	return p, nil
+	return f, nil
+}
+
+// padFlagName is the flag that gives a pad of scope.
+func padFlagName(scope job.PadScope) string {
+	if scope == job.PadGlobal {
+		return "--global-pad"
+	}
+	return "--pad"
+}
+
+// mergePads applies the pad flags to the Compose pads. A flag naming a
+// Compose pad merges onto it: the flag's path and the options it gives win,
+// the rest keep their Compose values, and the scopes must match. Any other
+// flag adds a pad. A second flag naming a pad another flag already merged
+// onto is added too, for Validate to refuse as a duplicate.
+func mergePads(fromCompose []job.Pad, flags []padFlag) ([]job.Pad, error) {
+	pads := slices.Clone(fromCompose)
+	merged := map[string]bool{}
+	for _, f := range flags {
+		i := slices.IndexFunc(pads[:len(fromCompose)], func(p job.Pad) bool { return p.Name == f.Pad.Name })
+		if i < 0 || merged[f.Pad.Name] {
+			pads = append(pads, f.Pad)
+			continue
+		}
+		merged[f.Pad.Name] = true
+		p := &pads[i]
+		if p.Scope != f.Pad.Scope {
+			return nil, fmt.Errorf("%s %s: scope mismatch: the Compose pad %s has scope %s", padFlagName(f.Pad.Scope), f.Pad.Name, p.Name, p.Scope)
+		}
+		p.Path = f.Pad.Path
+		if f.SetRO {
+			p.ReadOnly = f.Pad.ReadOnly
+		}
+		if f.SetFresh {
+			p.Fresh = f.Pad.Fresh
+		}
+		if f.SetMax {
+			p.SoftMaxBytes = f.Pad.SoftMaxBytes
+		}
+	}
+	return pads, nil
+}
+
+// stringsFlag collects a repeated flag's values in order.
+type stringsFlag []string
+
+func (s *stringsFlag) String() string { return strings.Join(*s, ",") }
+
+func (s *stringsFlag) Set(v string) error {
+	*s = append(*s, v)
+	return nil
 }
 
 // runOptions is a parsed `allmyram run`.
 type runOptions struct {
-	config, runner string
-	verbose        bool
-	job            job.Job
+	config, runner  string
+	verbose, dryRun bool
+	dir             string // the working directory, where the snapshot and Compose discovery start
+	job             job.Job
 }
 
-// parseRunFlags parses `allmyram run`'s arguments. ok is false when the
-// caller should return code: 0 after -h, client.ExitFailed for bad usage
+// parseRunFlags parses `allmyram run`'s arguments and builds the job from
+// the repo's Compose files and the flags. ok is false when the caller should
+// return code: 0 after -h, client.ExitFailed for bad usage or a refused job
 // (every other status belongs to the job).
 func parseRunFlags(args []string, stderr io.Writer) (opts runOptions, code int, ok bool) {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.Usage = func() {
-		fmt.Fprintf(stderr, `usage: allmyram run --runner NAME --image IMAGE [flags] -- COMMAND [ARG...]
+		fmt.Fprintf(stderr, `usage: allmyram run --runner NAME [flags] -- COMMAND [ARG...]
 
 Use to run COMMAND on a runner against a snapshot of this git working tree
 (tracked changes, plus untracked files .gitignore does not exclude). The job's
@@ -190,14 +256,30 @@ Ctrl-C or SIGTERM cancels the run and waits for the runner to confirm; a
 second one stops waiting. A client killed outright leaves the run going, to
 follow again with allmyram attach.
 
+The job comes from the repo's Compose files, found as docker compose finds
+them: compose.yaml, compose.yml, docker-compose.yaml or docker-compose.yml,
+looking from the current directory up to the repo's top level, with the
+matching override file, then compose.allmyram.yaml (or .yml) beside them,
+loaded last. --compose-file replaces that search; --no-compose skips Compose.
+The job is the service --service names (default job) plus every service it
+depends on, as docker compose run does: COMMAND replaces the service's
+command and runs through its entrypoint (the service's, or else the
+image's). --image, --env, --workdir, --pad and --global-pad apply on top of
+the service; a pad flag naming a Compose pad replaces its path and the
+options the flag gives, and keeps the rest. --memory, --cpus, --pids,
+--time-limit and --gpu are the whole job's. With
+Compose files but no service named job, --image runs COMMAND alone. Without
+Compose, --image is required and COMMAND runs through the image's
+entrypoint. --dry-run prints the job as JSON instead of running it.
+
 flags:
 `)
 		fs.PrintDefaults()
 	}
 	config := configFlag(fs)
-	runner := runnerFlag(fs)
+	runner := fs.String("runner", "", "the runner, by its name in the client config (required unless --dry-run)")
 	verbose := verboseFlag(fs)
-	image := fs.String("image", "", "container image to run COMMAND in (required)")
+	image := fs.String("image", "", "container image to run COMMAND in; replaces the Compose job service's (required without one)")
 	memory := fs.String("memory", "4G", "memory limit: bytes, or a number with K, M, G or T (powers of 1024)")
 	cpus := fs.String("cpus", "4", "CPU limit in CPUs; fractions allowed, such as 0.5")
 	pids := fs.Int64("pids", 4096, "limit on the job's processes and threads")
@@ -206,10 +288,15 @@ flags:
 	gpu := fs.Bool("gpu", false, "ask for the runner's GPU (beta)")
 	env := envFlag{}
 	fs.Var(env, "env", "`K=V` to set in the job's environment; repeatable")
+	var composeFiles stringsFlag
+	fs.Var(&composeFiles, "compose-file", "a Compose `FILE` to read instead of searching for them, relative to the current directory; repeatable, merged in order as docker compose -f does")
+	noCompose := fs.Bool("no-compose", false, "ignore the repo's Compose files")
+	service := fs.String("service", compose.DefaultService, "the Compose service to run COMMAND in")
+	dryRun := fs.Bool("dry-run", false, "print the job as JSON on stdout instead of running it")
 
-	var pads []job.Pad
+	var pads []padFlag
 	var padErr error // the first bad pad value, reported after parsing like the other run errors
-	padFlag := func(name string, scope job.PadScope) func(string) error {
+	padValue := func(name string, scope job.PadScope) func(string) error {
 		return func(s string) error {
 			p, err := parsePad(scope, s)
 			if err != nil {
@@ -222,11 +309,15 @@ flags:
 			return nil
 		}
 	}
-	fs.Func("pad", "a scratch pad shared by jobs on this repo, `NAME:PATH[:OPTION...]`: PATH in the job starts as a clone of the pad and is published back when the job ends. PATH can't contain ':'. Options: ro (never publish), fresh (start empty), max=SIZE (soft size limit, such as 2G). Repeatable; at most 8 pads", padFlag("pad", job.PadRepo))
-	fs.Func("global-pad", "like --pad, but shared by every repo on the runner, `NAME:PATH[:OPTION...]`", padFlag("global-pad", job.PadGlobal))
+	fs.Func("pad", "a scratch pad shared by jobs on this repo, `NAME:PATH[:OPTION...]`: PATH in the job starts as a clone of the pad and is published back when the job ends. PATH can't contain ':'. Options: ro (never publish), fresh (start empty), max=SIZE (soft size limit, such as 2G). Repeatable; at most 8 pads", padValue("pad", job.PadRepo))
+	fs.Func("global-pad", "like --pad, but shared by every repo on the runner, `NAME:PATH[:OPTION...]`", padValue("global-pad", job.PadGlobal))
 
+	// usage reports a refusal, one "allmyram run: " line per line of it,
+	// since a Compose refusal lists one problem per line.
 	usage := func(format string, a ...any) (runOptions, int, bool) {
-		fmt.Fprintf(stderr, "allmyram run: "+format+"\n", a...)
+		for _, line := range strings.Split(fmt.Sprintf(format, a...), "\n") {
+			fmt.Fprintf(stderr, "allmyram run: %s\n", line)
+		}
 		return runOptions{}, client.ExitFailed, false
 	}
 	if err := fs.Parse(args); err != nil {
@@ -235,14 +326,20 @@ flags:
 		}
 		return runOptions{}, client.ExitFailed, false
 	}
+	given := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { given[f.Name] = true })
 	if padErr != nil {
 		return usage("%v", padErr)
 	}
-	if *runner == "" {
+	if *runner == "" && !*dryRun {
 		return usage("--runner is required")
 	}
-	if *image == "" {
-		return usage("--image is required")
+	if *noCompose {
+		for _, name := range []string{"compose-file", "service"} {
+			if given[name] {
+				return usage("--no-compose and --%s can't be used together", name)
+			}
+		}
 	}
 	if fs.NArg() == 0 {
 		return usage("no command to run; put it after the flags (usage: allmyram run [flags] -- COMMAND [ARG...])")
@@ -255,28 +352,125 @@ flags:
 	if err != nil {
 		return usage("--cpus: %v", err)
 	}
-	j := job.Job{
-		Image:      *image,
-		Command:    fs.Args(),
-		WorkingDir: *workdir,
-		Limits:     job.Limits{MemoryBytes: mem, CPUMillis: millis, Pids: *pids},
-		TimeLimit:  *timeLimit,
-		GPU:        *gpu,
+	dir, err := os.Getwd()
+	if err != nil {
+		return usage("%v", err)
 	}
-	if len(env) > 0 {
-		j.Env = env
+
+	var j job.Job
+	fromCompose := false
+	if !*noCompose {
+		j, fromCompose, err = composeJob(context.Background(), compose.Options{
+			Dir: dir, Files: composeFiles, Service: *service, Command: fs.Args(), WorkingDir: *workdir,
+		}, given["service"], given["image"], stderr)
+		if err != nil {
+			return usage("%v", err)
+		}
 	}
-	j.Pads = pads
+	if !fromCompose {
+		j = job.Job{Command: fs.Args()}
+	}
+	if given["image"] {
+		j.Image = *image
+	}
+	// A Compose job always has an image: compose-go refuses services
+	// without one.
+	if j.Image == "" {
+		return usage("--image is required")
+	}
+	if given["workdir"] {
+		j.WorkingDir = *workdir
+	}
+	for k, v := range env {
+		if j.Env == nil {
+			j.Env = map[string]string{}
+		}
+		j.Env[k] = v
+	}
+	j.Limits = job.Limits{MemoryBytes: mem, CPUMillis: millis, Pids: *pids}
+	j.TimeLimit = *timeLimit
+	j.GPU = *gpu
+	if j.Pads, err = mergePads(j.Pads, pads); err != nil {
+		return usage("%v", err)
+	}
 	if err := j.Validate(); err != nil {
 		return usage("%v", err)
 	}
-	return runOptions{config: *config, runner: *runner, verbose: *verbose, job: j}, 0, true
+	return runOptions{config: *config, runner: *runner, verbose: *verbose, dryRun: *dryRun, dir: dir, job: j}, 0, true
+}
+
+// composeJob builds the job from the Compose files opts finds or names, in
+// the repo that opts.Dir is in, and prints their warnings on stderr.
+// fromCompose is false when the job is to come from the flags alone: there
+// are no Compose files, or they have no job service and --image (imageGiven)
+// was given without --service (serviceGiven), which composeJob says on
+// stderr.
+func composeJob(ctx context.Context, opts compose.Options, serviceGiven, imageGiven bool, stderr io.Writer) (j job.Job, fromCompose bool, err error) {
+	if opts.RepoTop, err = snapshot.TopLevel(ctx, opts.Dir); err != nil {
+		return job.Job{}, false, err
+	}
+	res, err := compose.Load(ctx, opts)
+	for _, w := range res.Warnings {
+		fmt.Fprintf(stderr, "allmyram run: %s\n", w)
+	}
+	var notFound *compose.ServiceNotFoundError
+	switch {
+	case err == nil:
+		return res.Job, true, nil
+	case errors.Is(err, compose.ErrNoCompose):
+		if serviceGiven {
+			return job.Job{}, false, fmt.Errorf("--service %q: no Compose files found in this repo", opts.Service)
+		}
+		return job.Job{}, false, nil
+	case errors.As(err, &notFound):
+		files := repoRelative(opts.RepoTop, notFound.Files)
+		switch {
+		case serviceGiven:
+			return job.Job{}, false, fmt.Errorf("no service %q in %s", notFound.Service, files)
+		case imageGiven:
+			fmt.Fprintf(stderr, "allmyram run: found Compose files (%s) but no service named %q; running --image without services\n", files, notFound.Service)
+			return job.Job{}, false, nil
+		default:
+			return job.Job{}, false, fmt.Errorf("no service %q in %s; name one with --service, or pass --image to run without services", notFound.Service, files)
+		}
+	default:
+		return job.Job{}, false, err
+	}
+}
+
+// repoRelative lists files by their paths from the repo's top level, as the
+// user knows them; a file it can't place there keeps its path.
+func repoRelative(top string, files []string) string {
+	resolve := func(p string) string {
+		if real, err := filepath.EvalSymlinks(p); err == nil {
+			return real
+		}
+		return p
+	}
+	top = resolve(top)
+	names := make([]string, len(files))
+	for i, f := range files {
+		names[i] = f
+		if rel, err := filepath.Rel(top, resolve(f)); err == nil && filepath.IsLocal(rel) {
+			names[i] = filepath.ToSlash(rel)
+		}
+	}
+	return strings.Join(names, ", ")
 }
 
 func runRun(args []string, stdout, stderr io.Writer) int {
 	opts, code, ok := parseRunFlags(args, stderr)
 	if !ok {
 		return code
+	}
+	if opts.dryRun {
+		b, err := json.MarshalIndent(opts.job, "", "  ")
+		if err != nil {
+			fmt.Fprintf(stderr, "allmyram run: %v\n", err)
+			return client.ExitFailed
+		}
+		fmt.Fprintf(stdout, "%s\n", b)
+		return 0
 	}
 	printNotices(opts.job, stderr)
 	c, err := loadClient(opts.config, opts.runner, opts.verbose, stdinIsTerminal(), stderr)
@@ -289,17 +483,12 @@ func runRun(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "allmyram run: find this executable for git: %v\n", err)
 		return client.ExitFailed
 	}
-	dir, err := os.Getwd()
-	if err != nil {
-		fmt.Fprintf(stderr, "allmyram run: %v\n", err)
-		return client.ExitFailed
-	}
 	// SIGINT or SIGTERM cancels the run; a second stops waiting for the
 	// runner to confirm.
 	intr := client.NotifyInterrupts()
 	defer intr.Stop()
 	c.AbortWaitOn(intr.Abort)
-	return c.Run(intr.Cancel, client.RunRequest{Dir: dir, Job: opts.job, Self: self}, stdout, stderr)
+	return c.Run(intr.Cancel, client.RunRequest{Dir: opts.dir, Job: opts.job, Self: self}, stdout, stderr)
 }
 
 // printNotices tells the user what to know about the job before it runs.

@@ -1,0 +1,166 @@
+# Pin the Compose project name. Without it Compose derives the project from
+# the directory, so each git worktree gets its own project -- but the services
+# below use fixed container_name values and are deliberately shared across
+# worktrees. A second worktree would collide on the container name instead of
+# reusing the running stack.
+name: transpire
+
+services:
+  frontend:
+    image: xylem
+    profiles:
+      - app
+    build:
+      context: xylem
+      dockerfile: Dockerfile
+    environment:
+      - PHLOEM_API_URL=http://phloem:8080
+    ports:
+      - "3000:3000"
+  phloem:
+    image: phloem
+    profiles:
+      - app
+    build:
+      context: .
+      args:
+        PACKAGE: "phloem"
+      dockerfile: api.Dockerfile
+    environment:
+      - SPANNER_EMULATOR_HOST=spanner-emulator:9010
+      - SPANNER_DISABLE_BUILTIN_METRICS=true
+    ports:
+      - "8080:8080"
+
+  # Cloud Spanner Emulator
+  spanner-emulator:
+    image: gcr.io/cloud-spanner-emulator/emulator:latest
+    container_name: spanner-emulator
+    ports:
+      - "9010:9010" # gRPC
+      - "9020:9020" # REST/Health
+    # No healthcheck here, deliberately. This image is distroless: it runs
+    # ./gateway_main with no shell and no curl, so ANY in-container probe fails
+    # to exec and the container reports unhealthy forever regardless of its
+    # real state. That permanent lie trained everyone to ignore the column and
+    # could never drive depends_on or an auto-restart. The probe lives in
+    # spanner-emulator-health below, which has something to probe with.
+
+  # Carries the health check the emulator's own image cannot run.
+  #
+  # LIVENESS, not readiness: a 200 here means the gateway is serving, NOT that
+  # the instance and databases exist. The emulator is in-memory, so a restart
+  # leaves it serving-but-empty -- and tests then fail with "Database not
+  # found" rather than "connection refused", which is harder to diagnose.
+  #
+  # So do NOT wire this to an auto-restart. Anything that restarts the emulator
+  # must also re-run scripts/setup-local-dev.py, and a bare restart-on-
+  # unhealthy would leave it healthy and empty. Restart by hand, then re-seed.
+  #
+  # Note also that this container is SHARED across worktrees, and editing the
+  # emulator service definition is enough for `compose up` to recreate it --
+  # wiping every worker database another session has provisioned.
+  spanner-emulator-health:
+    image: curlimages/curl:latest
+    container_name: spanner-emulator-health
+    depends_on:
+      - spanner-emulator
+    # Its job is to exist and be probed; the healthcheck does the work.
+    command: ["sleep", "infinity"]
+    healthcheck:
+      # The project name is arbitrary -- the endpoint answers 200 for any
+      # project, which is exactly what makes it a liveness probe.
+      test:
+        [
+          "CMD",
+          "curl",
+          "-fsS",
+          "-o",
+          "/dev/null",
+          "http://spanner-emulator:9020/v1/projects/liveness-probe/instances",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  # Real Spanner via Omni (preview) — used by the real-spanner test track (CI: test:real-spanner).
+  # Default profiles do not include this service; bring up explicitly with the
+  # `real-spanner` profile. See docs/superpowers/specs/2026-05-07-spanner-omni-real-fidelity-design.md.
+  spanner-omni:
+    image: us-docker.pkg.dev/spanner-omni/images/spanner-omni:2026.r1-beta
+    profiles:
+      - real-spanner
+    container_name: spanner-omni
+    command: ["start-single-server"]
+    ports:
+      - "15000-15025:15000-15025"
+      - "15026:15026"
+    volumes:
+      - spanner-omni-data:/spanner
+
+  # Postgres backend — bring up explicitly with the `postgres` profile. Data
+  # persists in the postgres-data volume (real fsync durability; benchmark
+  # honesty and room for large sort spills); drop a database or the volume
+  # deliberately to reset, never via a blanket `down -v`.
+  postgres:
+    image: postgres:18
+    profiles:
+      - postgres
+    container_name: transpire-postgres
+    environment:
+      - POSTGRES_USER=transpire
+      - POSTGRES_PASSWORD=transpire
+    ports:
+      # localhost only: the copy script can land real tenant data here, and
+      # the container runs with known credentials.
+      - "127.0.0.1:5433:5432"
+    volumes:
+      # A real volume, deliberately not tmpfs: tmpfs both flatters write
+      # benchmarks and shares the Docker VM's RAM — a large sort spilling to
+      # pgsql_tmp then fails with DiskFull. postgres:18 keeps PGDATA under
+      # /var/lib/postgresql (not .../data).
+      - postgres-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "transpire"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  fake-gmail-server:
+    build:
+      context: ./tools/fake-gmail-server
+      dockerfile: Dockerfile
+    container_name: fake-gmail-server
+    ports:
+      - "9030:8000"
+    volumes:
+      - ./stoma/tests/fixtures/gmail/basic:/app/fixtures:ro
+    environment:
+      - FIXTURES_DIR=/app/fixtures
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz').read()"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  pubsub-emulator:
+    image: gcr.io/google.com/cloudsdktool/google-cloud-cli:emulators
+    container_name: pubsub-emulator
+    command: >
+      gcloud beta emulators pubsub start
+      --host-port=0.0.0.0:8085
+      --project=local-project
+    ports:
+      - "8085:8085"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8085/"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+volumes:
+  spanner-omni-data:
+  postgres-data:
