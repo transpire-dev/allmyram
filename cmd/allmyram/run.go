@@ -14,10 +14,10 @@ import (
 	"golang.org/x/term"
 
 	"allmyram/internal/client"
-	"allmyram/internal/job"
 	"allmyram/internal/laptopdir"
 	"allmyram/internal/owner"
 	"allmyram/internal/trust"
+	"allmyram/job"
 )
 
 // configFlag adds --config, the client config, to fs.

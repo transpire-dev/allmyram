@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"allmyram/internal/job"
+	"allmyram/job"
 )
 
 // newTestPadStore makes a store in a temporary directory, logging into the

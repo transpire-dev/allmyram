@@ -16,12 +16,12 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"allmyram/internal/job"
 	"allmyram/internal/laptopdir"
 	"allmyram/internal/owner"
 	"allmyram/internal/skew"
 	"allmyram/internal/trust"
 	"allmyram/internal/trust/trusttest"
+	"allmyram/job"
 )
 
 func TestMain(m *testing.M) {

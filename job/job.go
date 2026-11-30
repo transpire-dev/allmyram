@@ -1,4 +1,6 @@
 // Package job describes a development job and identifies each run of it.
+// It is the public description of a job: the JSON form of its types is the
+// wire form.
 package job
 
 import (

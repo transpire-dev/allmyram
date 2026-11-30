@@ -15,8 +15,8 @@ import (
 	"time"
 
 	"allmyram/internal/crilog"
-	"allmyram/internal/job"
 	"allmyram/internal/warden"
+	"allmyram/job"
 )
 
 // vmWorkspaceRoot is the warden's workspace_root in the VM, on the job data

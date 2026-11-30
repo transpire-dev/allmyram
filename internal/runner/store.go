@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"allmyram/internal/job"
+	"allmyram/job"
 
 	"github.com/google/renameio/v2"
 )

@@ -15,10 +15,10 @@ import (
 	"syscall"
 	"time"
 
-	"allmyram/internal/job"
 	"allmyram/internal/snapshot"
 	"allmyram/internal/telemetry"
 	"allmyram/internal/warden"
+	"allmyram/job"
 )
 
 // Runner runs jobs through a Backend and remembers them in a Store.

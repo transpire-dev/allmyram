@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"allmyram/internal/cri"
-	"allmyram/internal/job"
+	"allmyram/job"
 )
 
 // The Bazzite desktop, as set up by spike/install_bazzite_cri.sh (CRI, the

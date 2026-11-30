@@ -22,8 +22,8 @@ import (
 	"time"
 
 	"allmyram/internal/crilog"
-	"allmyram/internal/job"
 	"allmyram/internal/warden"
+	"allmyram/job"
 )
 
 // Backend is what the check needs of the warden; runner.Backend is the same

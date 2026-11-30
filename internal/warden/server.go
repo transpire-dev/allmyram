@@ -23,7 +23,7 @@ import (
 
 	"allmyram/internal/cgroup"
 	"allmyram/internal/cri"
-	"allmyram/internal/job"
+	"allmyram/job"
 )
 
 // cgroupMount is where cgroup v2 is mounted; containerd takes cgroup_parent

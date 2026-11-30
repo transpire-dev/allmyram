@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"allmyram/internal/job"
+	"allmyram/job"
 )
 
 const runID = "r-0123456789abcdef"

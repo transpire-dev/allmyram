@@ -13,7 +13,7 @@ import (
 
 	runtimeapi "k8s.io/cri-api/pkg/apis/runtime/v1"
 
-	"allmyram/internal/job"
+	"allmyram/job"
 )
 
 const (

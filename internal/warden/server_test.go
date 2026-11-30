@@ -26,7 +26,7 @@ import (
 
 	"allmyram/internal/cgroup"
 	"allmyram/internal/cri"
-	"allmyram/internal/job"
+	"allmyram/job"
 )
 
 // socketPair returns the two ends of a connected unix socket pair.

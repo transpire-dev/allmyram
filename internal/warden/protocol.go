@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"net"
 
-	"allmyram/internal/job"
+	"allmyram/job"
 )
 
 // The runner talks to the warden with JSON over a unix socket, one request

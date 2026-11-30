@@ -27,7 +27,6 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"allmyram/internal/crilog"
-	"allmyram/internal/job"
 	"allmyram/internal/runner"
 	"allmyram/internal/skew"
 	"allmyram/internal/sshsrv"
@@ -35,6 +34,7 @@ import (
 	"allmyram/internal/trust"
 	"allmyram/internal/trust/trusttest"
 	"allmyram/internal/warden"
+	"allmyram/job"
 )
 
 // runnerLogs collects the in-process runners' log lines, keeping them out of

@@ -13,7 +13,7 @@ import (
 	"testing"
 
 	"allmyram/internal/devhost"
-	"allmyram/internal/job"
+	"allmyram/job"
 )
 
 const delegatedRoot = devhost.CgroupRoot

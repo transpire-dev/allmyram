@@ -18,7 +18,7 @@ import (
 
 	"allmyram/internal/cgroup"
 	"allmyram/internal/cri"
-	"allmyram/internal/job"
+	"allmyram/job"
 )
 
 // copyOwner returns the uid and gid the copy tests give the workspace: the

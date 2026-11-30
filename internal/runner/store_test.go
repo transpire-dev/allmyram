@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"allmyram/internal/job"
+	"allmyram/job"
 )
 
 func sampleRecord(id, key string) Record {
