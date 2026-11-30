@@ -419,6 +419,48 @@ func TestCancelWhileWaiting(t *testing.T) {
 	}
 }
 
+// Shutting the runner down ends a waiting run as RunnerRestarted, as it
+// does a running one, and ends the healthcheck it was blocked in.
+func TestCloseWhileWaiting(t *testing.T) {
+	g := newTestRig(t)
+	entered, ended := make(chan struct{}, 1), make(chan error, 1)
+	g.backend.healthcheck = blockingCheck(entered, ended)
+	id := g.mustSubmit(waitingJob(fastCheck()))
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("no healthcheck began")
+	}
+	closed := make(chan struct{})
+	go func() { g.r.Close(); close(closed) }()
+	select {
+	case <-closed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close did not return while a run waited for its services")
+	}
+	if rec := g.record(id); rec.State != Stopped || rec.Reason != "RunnerRestarted" || rec.TeardownPending {
+		t.Errorf("record %+v, want Stopped/RunnerRestarted and torn down", rec)
+	}
+	if g.r.Active(id) {
+		t.Error("the run is still active after Close")
+	}
+	if !slices.Contains(g.backend.stopped(), id) {
+		t.Errorf("%s was not stopped", id)
+	}
+	if slices.Contains(g.backend.opLog(), "start main") {
+		t.Error("the job's container was started during shutdown")
+	}
+	select {
+	case err := <-ended:
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("the blocked healthcheck's context ended with %v, want cancelled", err)
+		}
+	default:
+		t.Error("the blocked healthcheck's context did not end")
+	}
+	assertEmpty(t, g.cfg.StagingRoot)
+}
+
 func TestTimeLimitCoversWaiting(t *testing.T) {
 	const limit = 200 * time.Millisecond
 	t.Run("checks keep failing", func(t *testing.T) {
