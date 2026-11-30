@@ -113,8 +113,9 @@ Known differences, from nerdctl's source (`pkg/composer`) on 2026-11-30:
   `service_healthy` as unimplemented, not as unwanted
   ([nerdctl #2386](https://github.com/containerd/nerdctl/issues/2386)).
   allmyram's runner is already a long-running process that owns the run, so
-  it waits, as Docker does. A Compose file that works under nerdctl works
-  here too; the only difference is that the job waits.
+  it waits, as Docker does. For the fields both support, a Compose file
+  that works under nerdctl works here too, and the job waits where nerdctl
+  wouldn't. The other differences are below.
 - **`CMD` healthchecks.** nerdctl turns the exec form into a shell command
   (it stores every check as `CMD-SHELL`) and warns. allmyram runs the argv
   as written, which is what Compose means and needs no shell in the image.
@@ -197,11 +198,13 @@ resolve; that is how transpire already gets readiness for a distroless image.
   looked for and the files it read.
 - No Compose: as today; `--image` is required.
 
-On every path, the command after `--` runs through the image's entrypoint,
-as `docker run` and `docker compose run` do (Gavin). This changes the
-no-Compose path, which today replaces the image's entrypoint with the
-command; images without an entrypoint, such as `golang`, behave as before.
-The CLI reference and the how-to say so.
+On every path, the command after `--` runs through the job's effective
+entrypoint, as `nerdctl run` and `nerdctl compose run` do (Gavin): the job
+service's `entrypoint` when Compose sets one, none when Compose sets it
+empty, and otherwise the image's. Without Compose that is always the
+image's. This changes the no-Compose path, which today replaces the image's
+entrypoint with the command; images without an entrypoint, such as
+`golang`, behave as before. The CLI reference and the how-to say so.
 
 Flags apply on top of the job service, the way `docker compose run` flags do:
 `--image` replaces its image, `--env` adds or replaces variables, `--workdir`
@@ -249,8 +252,9 @@ long as its run): the published side of `ports`, `labels`,
 - `tmpfs` (the field, and volumes of type `tmpfs`): the path is ordinary
   per-run storage on disk.
 - `init`, `stop_signal`, `stop_grace_period`, `logging`, `sysctls`,
-  `ulimits`, `shm_size`, `security_opt`, `cap_drop`, `read_only`,
-  `pull_policy`.
+  `ulimits`, `shm_size`, `security_opt`, `cap_drop`, `read_only`.
+- `pull_policy: missing` or `if_not_present` pass silently, since that is
+  what the runner does.
 - any field not named in these lists, as nerdctl does with fields it
   doesn't know.
 
@@ -270,6 +274,11 @@ in a known way):
 - `depends_on` with `condition: service_completed_successfully`: the order
   it promises wouldn't hold.
 - Compose's GPU syntax; `--gpu` stays a flag.
+- any other `pull_policy` (`always`, `never`, `build`, a period): the
+  runner pulls only images it lacks, so a moved tag would silently run the
+  cached image.
+- a named volume mounted at or under `/workspace`: the workspace mount
+  would hide it.
 
 ## Readiness
 
@@ -295,10 +304,12 @@ not the job's), and only something with containerd access can run a
 command in another container. So the warden does the one part only it can,
 and the runner does the rest; the warden stays small (see the principles):
 
-- The warden's Create starts the pod and the services, in dependency
-  order, and stops there. It gains two narrow operations: run a service's
-  healthcheck command in that service's container (CRI `ExecSync`, with a
-  timeout), and start the job's own container. The healthcheck command
+- The warden's Create pulls every image, starts the pod and the containers
+  that need no waiting (those whose dependencies are all
+  `service_started`), in dependency order, and stops there. It gains two
+  narrow operations: run a service's healthcheck command in that service's
+  container (CRI `ExecSync`, with a timeout), and start one more container,
+  a service or the job's own. The healthcheck command
   comes from the job's description and runs inside gVisor, so the warden
   grants nothing the job doesn't already have.
 - The runner is the waiter. It owns the timing and the rules, and asks the
@@ -312,15 +323,18 @@ and the runner does the rest; the warden stays small (see the principles):
   depend on other services with `service_healthy` start once those pass,
   through the same start operation.
 
-This is the one place allmyram deliberately differs from nerdctl compose
-(see 'The reference: nerdctl compose').
+Waiting is the largest deliberate difference from nerdctl compose (see
+'The reference: nerdctl compose').
 
-The job's command starts when its own dependencies are satisfied.
+The job's command starts when its own dependencies are satisfied and every
+service has started, so services always start before the job's container,
+as today.
 
 Today the runner answers a submit only once the run has started
 (`Runner.Submit` waits on the warden's Create), so a client has no run ID
 until then. Waiting for services can take minutes, so that changes: the
-runner answers with the run ID as soon as the pod exists, and the run then
+runner answers with the run ID once Create returns (images pulled, the pod
+up, and the containers that need no waiting started), and the run then
 moves through a new state, waiting for services, before it is running.
 Services still start first and the job's container last; only the moment
 of the answer moves. During the wait, one Ctrl-C, `allmyram cancel` and

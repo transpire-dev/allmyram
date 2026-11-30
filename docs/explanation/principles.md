@@ -159,8 +159,9 @@ written down beside the difference.
   same.
 - The containers a Compose job starts are the ones `nerdctl compose run`
   would: the job's service and what it depends on.
-- A job's command runs through its image's entrypoint, as `nerdctl run`
-  does.
+- A job's command runs through its effective entrypoint, as `nerdctl run`
+  and `nerdctl compose run` do: the Compose service's when it sets one,
+  none when it sets it empty, and otherwise the image's.
 - Waiting for a service to be healthy is a deliberate difference. nerdctl
   can't wait because it has no daemon; allmyram's runner already stays with
   the run, so it does.

@@ -100,7 +100,8 @@ Mechanical, so later tasks build on the public path. No behaviour change.
   // Service gains: Entrypoint, Command *[]string (nil = keep the image's); WorkingDir string;
   //   Healthcheck *Healthcheck; DependsOn []Dependency; Aliases []string. ReadyTCPPort is removed.
   // Job gains: Entrypoint *[]string; DependsOn []Dependency; Aliases []string. Job.Command stays []string, required.
-  func (j Job) Startable(started, healthy map[string]bool) []string // not yet started, deps met; services in order, then MainContainer
+  func (j Job) Startable(started, healthy map[string]bool) []string // not yet started, deps met; services in order, then MainContainer.
+                                                                   // MainContainer also needs every service started (services always start first).
   func (j Job) InitialStarts() []string                            // closure of Startable with healthy empty, in start order
   func ParseBytes(s string) (int64, error)
   func ValidHostname(name string) bool                             // RFC 1123: labels of [A-Za-z0-9-], dot-separated, ≤ 253 bytes
@@ -113,7 +114,7 @@ Mechanical, so later tasks build on the public path. No behaviour change.
   - `TestValidateEntrypoint`: `Entrypoint: &[]string{}` with an empty `Command` is refused; on a service, `&[]string{}` with `Command == nil` is refused; `(*Entrypoint)[0] == ""` is refused; a service `WorkingDir` that is relative or unclean is refused.
   - `TestServiceReadyTCPPortGone`: JSON with `ready_tcp_port` decodes without the field existing (unknown fields stay ignored, as today for `Service`).
   - `TestJSONRoundTrip`: a job using every new field survives Marshal/Unmarshal, with `nil` and `&[]string{}` entrypoints still distinct and durations as strings (`"30s"`).
-  - `TestStartable` (table): `a` no deps, `b` depends `a` started, `c` depends `b` healthy, main depends `c` started → `InitialStarts() == ["a","b"]`; `Startable({a,b}, {b})` → `["c"]`; `Startable({a,b,c}, {b})` → `["main"]`.
+  - `TestStartable` (table): `a` no deps, `b` depends `a` started, `c` depends `b` healthy, main depends `c` started → `InitialStarts() == ["a","b"]`; `Startable({a,b}, {b})` → `["c"]`; `Startable({a,b,c}, {b})` → `["main"]`. Second case: main has no deps, `b` depends on `a` healthy → `InitialStarts() == ["a"]` (main waits for `b` to start); `Startable({a}, {a})` → `["b"]`, then `Startable({a,b}, {a})` → `["main"]`.
   - `TestParseBytes`: `"4G"` → 4<<30, `"512m"` → 512<<20, `"0"` and `"x"` error (cases moved from `cmd/allmyram`'s `parseMemory` tests).
 - [ ] **Step 2: Run** `go test ./job/` — expect FAIL (undefined names).
 - [ ] **Step 3: Implement** the fields and functions above; delete the `ReadyTCPPort` refusal; `ValidHostname` also used for alias checks. `parseMemory` callers in `cmd/allmyram` switch to `job.ParseBytes`.
@@ -230,13 +231,13 @@ Needs Task 1's results.
   - `TestUnhealthyDetail`: detail is `service "db" did not become healthy after 3 checks: <output>` + the same log-tail suffix; total ≤ 9 KiB.
   - `TestServiceToServiceHealth`: `b` depends on `a` healthy, main on `b` started → `a` checked, then Start(`b`), then Start(`main`), in that order.
   - `TestCancelWhileWaiting`: Cancel during a Healthcheck call that blocks until its context ends → run `Cancelled` within one poll; the blocked call's context is cancelled.
-  - `TestTimeLimitCoversWaiting`: limit shorter than the wait → `TimedOut`.
+  - `TestTimeLimitCoversWaiting`: limit shorter than the wait → `TimedOut`; with a Healthcheck call that blocks until its context ends, the run is `TimedOut` within one poll of the limit, and the blocked call's context was cancelled.
   - `TestReconcileWaiting`: a record left in `WaitingForServices` at start → stopped and recorded `RunnerRestarted`.
   - `TestAttachWhileWaiting`: attach to a waiting run blocks without error and streams once main starts.
   - `TestNoServicesUnchanged`: a job without services goes Starting → Running exactly as before (no Start or Healthcheck calls).
   - `TestLimaForwardsStartAndHealthcheck` in `internal/limavm`.
 - [ ] **Step 2: Run** `go test ./internal/runner/ ./internal/limavm/` — expect FAIL.
-- [ ] **Step 3: Implement.** In `start`, after Create: if `InitialStarts()` contains `MainContainer`, record `Running` as today; otherwise record `WaitingForServices` with `WaitingFor` set and launch the monitor. In `monitor`, create the deadline timer, call `awaitServices` when the record is waiting, then `watch`. `awaitServices` uses the request context of `ctl` for every backend call so Cancel and Close cut them short.
+- [ ] **Step 3: Implement.** In `start`, after Create: if `InitialStarts()` contains `MainContainer`, record `Running` as today; otherwise record `WaitingForServices` with `WaitingFor` set and launch the monitor. In `monitor`, create the deadline timer, call `awaitServices` when the record is waiting, then `watch`. `awaitServices` makes every backend call under a context that ends on Cancel, runner shutdown or the deadline, so none of them can hold the run past its limit.
 - [ ] **Step 4: Run** `go test ./... && go vet ./...` — expect PASS.
 - [ ] **Step 5: Commit** `runner: answer a submit at the pod and wait for services' health`, push.
 
@@ -292,9 +293,9 @@ Needs Task 1's results.
 - Produces: no new exported names; `Load` applies the policy.
 
 - [ ] **Step 1: Write failing tests**, one table each, using the spec's lists verbatim ('Translating a service').
-  - `TestSilentFields`: published side of `ports`, `labels`, `restart: "no"`, other `x-*` → no warning.
-  - `TestWarnedFields`: `hostname`, `restart: always`, `mem_limit`, `cpus`, `deploy.resources`, `tmpfs`, a `tmpfs` volume, `init`, `stop_signal`, `stop_grace_period`, `logging`, `sysctls`, `ulimits`, `shm_size`, `security_opt`, `cap_drop`, `read_only`, `pull_policy`, and an unlisted field (e.g. `oom_score_adj`) → a warning `Ignoring: service db: <field>: <reason>`, and the job still loads; `hostname: dbhost` also lands in the service's `Aliases`.
-  - `TestRefusedFields`: `build` with no image, a bind mount, `privileged`, `cap_add`, `devices`, `network_mode`, a non-default network, `pid`, `ipc`, `user`, `platform`, `extra_hosts`, `secrets`, `configs`, `condition: service_completed_successfully`, GPU `deploy.resources.reservations.devices` → `*RefusalError` whose single problem names the service and field; two refused fields in two services → both reported at once.
+  - `TestSilentFields`: published side of `ports`, `labels`, `restart: "no"`, `pull_policy: missing` and `if_not_present`, other `x-*` → no warning.
+  - `TestWarnedFields`: `hostname`, `restart: always`, `mem_limit`, `cpus`, `deploy.resources`, `tmpfs`, a `tmpfs` volume, `init`, `stop_signal`, `stop_grace_period`, `logging`, `sysctls`, `ulimits`, `shm_size`, `security_opt`, `cap_drop`, `read_only`, and an unlisted field (e.g. `oom_score_adj`) → a warning `Ignoring: service db: <field>: <reason>`, and the job still loads; `hostname: dbhost` also lands in the service's `Aliases`.
+  - `TestRefusedFields`: `build` with no image, a bind mount, `privileged`, `cap_add`, `devices`, `network_mode`, a non-default network, `pid`, `ipc`, `user`, `platform`, `extra_hosts`, `secrets`, `configs`, `condition: service_completed_successfully`, GPU `deploy.resources.reservations.devices`, `pull_policy: always` (and `never`, `build`, `daily`), a named volume at `/workspace` or `/workspace/cache` → `*RefusalError` whose single problem names the service and field; two refused fields in two services → both reported at once.
   - `TestDependsOnExtras`: `required: false` or `restart: true` on a dependency → warning, dependency kept.
   - `TestNames`: a service named `db_1` or `Main` → refused (not a DNS label / reserved); a `container_name` or alias failing `ValidHostname` → refused.
   - `TestPortClash`: `a` exposes 5432/tcp and `b` publishes `"5433:5432"` → refused, problem names both services and `5432/tcp`; 5432/tcp and 5432/udp → allowed.
