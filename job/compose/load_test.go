@@ -514,6 +514,30 @@ func TestSymlinkedFilesOutsideRepo(t *testing.T) {
 	}
 }
 
+// A checkout reached through a symlink (on a Mac, anything under /tmp or
+// /var) keeps its optional env_files that don't exist: nothing of theirs is
+// sent, so they are not outside the repository.
+func TestMissingOptionalEnvFileInSymlinkedCheckout(t *testing.T) {
+	real := t.TempDir()
+	link := filepath.Join(t.TempDir(), "checkout")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(real, "compose.yaml"), `services:
+  job:
+    image: a:1
+    env_file:
+      - path: .env
+      - path: .env.local
+        required: false
+`)
+	writeFile(t, filepath.Join(real, ".env"), "FROM_ENV_FILE=1\n")
+	res := mustLoad(t, Options{Dir: link, RepoTop: link, Command: []string{"true"}})
+	if got := res.Job.Env["FROM_ENV_FILE"]; got != "1" {
+		t.Errorf("FROM_ENV_FILE = %q, want 1 from .env", got)
+	}
+}
+
 func TestReferencedFilesOutsideRepo(t *testing.T) {
 	outsideDir := t.TempDir()
 	outside := filepath.Join(outsideDir, "base.yaml")

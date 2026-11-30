@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -291,10 +292,15 @@ func loadProject(ctx context.Context, files []string, env map[string]string) (*t
 var noImage = regexp.MustCompile(`^service ("(?:[^"\\]|\\.)*") has neither an image nor a build context specified`)
 
 // checkEnvFiles refuses env_file entries outside the repo: their contents
-// would be sent with the job.
+// would be sent with the job. An env_file that doesn't exist sends nothing
+// (compose-go has refused it already unless it is optional), so it is
+// skipped: resolvePath could not resolve its symlinks to compare with top.
 func checkEnvFiles(svc types.ServiceConfig, top string) []Problem {
 	var problems []Problem
 	for _, f := range svc.EnvFiles {
+		if _, err := os.Stat(f.Path); errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
 		if !inside(top, resolvePath(f.Path)) {
 			problems = append(problems, Problem{Service: svc.Name, Field: "env_file",
 				Reason: f.Path + " is outside the repository"})
