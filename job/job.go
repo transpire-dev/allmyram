@@ -25,18 +25,44 @@ type Limits struct {
 
 // Service is a sidecar container (a database, say) that runs beside the job.
 type Service struct {
-	Name    string            `json:"name"`
-	Image   string            `json:"image"`
-	Command []string          `json:"command,omitempty"`
-	Env     map[string]string `json:"env,omitempty"`
-	// ReadyTCPPort is reserved for readiness checks, which don't exist yet;
-	// Validate refuses a service that sets it.
-	ReadyTCPPort int `json:"ready_tcp_port,omitempty"`
+	Name  string `json:"name"`
+	Image string `json:"image"`
+	// Entrypoint replaces the image's entrypoint and also drops the image's
+	// default command, as in Compose. nil keeps the image's; empty runs
+	// Command directly.
+	Entrypoint *[]string `json:"entrypoint,omitempty"`
+	// Command replaces the image's default command. nil keeps the image's;
+	// empty clears it.
+	Command    *[]string         `json:"command,omitempty"`
+	Env        map[string]string `json:"env,omitempty"`
+	WorkingDir string            `json:"working_dir,omitempty"` // absolute and clean; empty keeps the image's
+	// Healthcheck is how the runner learns the service is ready; nil means
+	// the service has none, so nothing may wait for it to be healthy.
+	Healthcheck *Healthcheck `json:"healthcheck,omitempty"`
+	DependsOn   []Dependency `json:"depends_on,omitempty"`
+	// Aliases are extra hostnames for the service in the pod's hosts file.
+	Aliases []string `json:"aliases,omitempty"`
+}
+
+// Healthcheck is a command run inside a service's container to learn
+// whether it is ready, with Compose's timings.
+type Healthcheck struct {
+	// Test is ["CMD", argv...], run directly, or ["CMD-SHELL", script], run
+	// under /bin/sh -c.
+	Test          []string
+	Interval      time.Duration
+	Timeout       time.Duration
+	StartPeriod   time.Duration
+	StartInterval time.Duration
+	Retries       int
 }
 
 // Job is everything needed to run one command in a sandbox.
 type Job struct {
-	Image      string            `json:"image"`
+	Image string `json:"image"`
+	// Entrypoint replaces the image's entrypoint, as Service.Entrypoint does.
+	Entrypoint *[]string `json:"entrypoint,omitempty"`
+	// Command replaces the image's default command, and is required.
 	Command    []string          `json:"command"`
 	Env        map[string]string `json:"env,omitempty"`
 	WorkingDir string            `json:"working_dir,omitempty"`
@@ -48,6 +74,11 @@ type Job struct {
 	GPU bool `json:"gpu,omitempty"`
 	// Pads are the persistent caches cloned into the job's sandbox.
 	Pads []Pad `json:"pads,omitempty"`
+	// DependsOn is what the job's own container waits for before it starts.
+	DependsOn []Dependency `json:"depends_on,omitempty"`
+	// Aliases are extra hostnames for the job's container in the pod's hosts
+	// file.
+	Aliases []string `json:"aliases,omitempty"`
 }
 
 // PadScope says who shares a scratch pad: jobs on one repo, or every job.
@@ -94,8 +125,8 @@ func (j Job) Validate() error {
 	if len(j.Command) == 0 {
 		return fmt.Errorf("job: command is empty")
 	}
-	if j.Command[0] == "" {
-		return fmt.Errorf("job: command[0] is empty")
+	if err := checkArgv("", j.Entrypoint, &j.Command); err != nil {
+		return err
 	}
 	if j.TimeLimit < 0 {
 		return fmt.Errorf("job: time_limit %v is negative", j.TimeLimit)
@@ -120,32 +151,138 @@ func (j Job) Validate() error {
 		if !serviceName.MatchString(s.Name) {
 			return fmt.Errorf("job: service name %q is not a DNS label", s.Name)
 		}
-		if s.Name == "main" {
+		if s.Name == MainContainer {
 			return fmt.Errorf("job: service name %q is reserved for the job's own container", s.Name)
 		}
 		if seen[s.Name] {
 			return fmt.Errorf("job: duplicate service %q", s.Name)
 		}
 		seen[s.Name] = true
+		owner := fmt.Sprintf("service %q", s.Name)
 		if s.Image == "" {
-			return fmt.Errorf("job: service %q has no image", s.Name)
+			return fmt.Errorf("job: %s has no image", owner)
 		}
-		if len(s.Command) > 0 && s.Command[0] == "" {
-			return fmt.Errorf("job: service %q command[0] is empty", s.Name)
+		if s.Entrypoint != nil && len(*s.Entrypoint) == 0 && (s.Command == nil || len(*s.Command) == 0) {
+			return fmt.Errorf("job: %s has an empty entrypoint and no command, so nothing would run", owner)
 		}
-		if s.ReadyTCPPort < 0 || s.ReadyTCPPort > 65535 {
-			return fmt.Errorf("job: service %q ready_tcp_port %d is out of range", s.Name, s.ReadyTCPPort)
+		if err := checkArgv(owner+" ", s.Entrypoint, s.Command); err != nil {
+			return err
 		}
-		// Nothing waits for the port yet: accepting it would start the job
-		// against a service it was promised was ready.
-		if s.ReadyTCPPort != 0 {
-			return fmt.Errorf("job: service %q sets ready_tcp_port, but runners do not wait for service readiness yet; remove it and have the job wait for the service itself", s.Name)
+		if s.WorkingDir != "" && (!path.IsAbs(s.WorkingDir) || path.Clean(s.WorkingDir) != s.WorkingDir) {
+			return fmt.Errorf("job: %s working_dir %q must be absolute and clean", owner, s.WorkingDir)
 		}
 		if err := checkEnv("service "+s.Name, s.Env); err != nil {
 			return err
 		}
+		if s.Healthcheck != nil {
+			if err := s.Healthcheck.validate(owner); err != nil {
+				return err
+			}
+		}
+	}
+	if err := validateDependsOn(j); err != nil {
+		return err
+	}
+	if err := validateAliases(j); err != nil {
+		return err
 	}
 	return validatePads(j.Pads)
+}
+
+// checkArgv reports an empty program name: entrypoint[0] when there is an
+// entrypoint, or command[0] when the command could be what runs. owner is
+// empty for the job, or `service "name" ` with its trailing space.
+func checkArgv(owner string, entrypoint, command *[]string) error {
+	if entrypoint != nil && len(*entrypoint) > 0 {
+		if (*entrypoint)[0] == "" {
+			return fmt.Errorf("job: %sentrypoint[0] is empty", owner)
+		}
+		return nil // command holds arguments, and an empty one is fine
+	}
+	if command != nil && len(*command) > 0 && (*command)[0] == "" {
+		return fmt.Errorf("job: %scommand[0] is empty", owner)
+	}
+	return nil
+}
+
+// validate reports the first reason the healthcheck cannot be run.
+func (h Healthcheck) validate(owner string) error {
+	ok := len(h.Test) >= 2 && h.Test[1] != "" &&
+		(h.Test[0] == "CMD" || h.Test[0] == "CMD-SHELL" && len(h.Test) == 2)
+	if !ok {
+		return fmt.Errorf("job: %s healthcheck test %q must be [\"CMD\", program, args...] or [\"CMD-SHELL\", script]", owner, h.Test)
+	}
+	if h.Interval <= 0 || h.Timeout <= 0 || h.StartInterval <= 0 {
+		return fmt.Errorf("job: %s healthcheck interval, timeout and start_interval must all be positive", owner)
+	}
+	if h.StartPeriod < 0 {
+		return fmt.Errorf("job: %s healthcheck start_period %v is negative", owner, h.StartPeriod)
+	}
+	if h.Retries < 1 {
+		return fmt.Errorf("job: %s healthcheck retries %d must be at least 1", owner, h.Retries)
+	}
+	return nil
+}
+
+// maxHostnameBytes is the longest hostname RFC 1123 allows.
+const maxHostnameBytes = 253
+
+var hostnameLabel = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$`)
+
+// ValidHostname reports whether name is an RFC 1123 hostname: dot-separated
+// labels of letters, digits and '-', neither starting nor ending with '-',
+// at most 63 bytes each and 253 in all. Such a name is safe to write into a
+// hosts file and NO_PROXY.
+func ValidHostname(name string) bool {
+	if name == "" || len(name) > maxHostnameBytes {
+		return false
+	}
+	for _, label := range strings.Split(name, ".") {
+		if !hostnameLabel.MatchString(label) {
+			return false
+		}
+	}
+	return true
+}
+
+// validateAliases reports the first alias that is not a hostname, is
+// localhost, or names a different container than another name does.
+// Hostnames are case-insensitive, so names are compared in lower case.
+func validateAliases(j Job) error {
+	owners := map[string]string{} // lower-cased name -> container it names
+	for _, s := range j.Services {
+		owners[s.Name] = s.Name
+	}
+	check := func(container, owner string, aliases []string) error {
+		for _, a := range aliases {
+			if !ValidHostname(a) {
+				return fmt.Errorf("job: %s alias %q is not a valid hostname", owner, a)
+			}
+			key := strings.ToLower(a)
+			if key == "localhost" {
+				return fmt.Errorf("job: %s alias %q is reserved", owner, a)
+			}
+			if other, ok := owners[key]; ok && other != container {
+				return fmt.Errorf("job: %s alias %q already names %s", owner, a, describeContainer(other))
+			}
+			owners[key] = container
+		}
+		return nil
+	}
+	for _, s := range j.Services {
+		if err := check(s.Name, fmt.Sprintf("service %q", s.Name), s.Aliases); err != nil {
+			return err
+		}
+	}
+	return check(MainContainer, "the job", j.Aliases)
+}
+
+// describeContainer names a container in an error message.
+func describeContainer(name string) string {
+	if name == MainContainer {
+		return "the job's container"
+	}
+	return fmt.Sprintf("service %q", name)
 }
 
 // padReservedPaths cannot hold a pad, nor can anything beneath them.
@@ -236,6 +373,7 @@ func checkEnv(owner string, env map[string]string) error {
 // jobWire is Job's JSON form, with TimeLimit as a Go duration string ("2h0m0s").
 type jobWire struct {
 	Image      string            `json:"image"`
+	Entrypoint *[]string         `json:"entrypoint,omitempty"`
 	Command    []string          `json:"command"`
 	Env        map[string]string `json:"env,omitempty"`
 	WorkingDir string            `json:"working_dir,omitempty"`
@@ -244,15 +382,15 @@ type jobWire struct {
 	Services   []Service         `json:"services,omitempty"`
 	GPU        bool              `json:"gpu,omitempty"`
 	Pads       []Pad             `json:"pads,omitempty"`
+	DependsOn  []Dependency      `json:"depends_on,omitempty"`
+	Aliases    []string          `json:"aliases,omitempty"`
 }
 
 // MarshalJSON writes TimeLimit as a duration string so it reads well on the wire.
 func (j Job) MarshalJSON() ([]byte, error) {
-	w := jobWire{Image: j.Image, Command: j.Command, Env: j.Env, WorkingDir: j.WorkingDir,
-		Limits: j.Limits, Services: j.Services, GPU: j.GPU, Pads: j.Pads}
-	if j.TimeLimit != 0 {
-		w.TimeLimit = j.TimeLimit.String()
-	}
+	w := jobWire{Image: j.Image, Entrypoint: j.Entrypoint, Command: j.Command, Env: j.Env,
+		WorkingDir: j.WorkingDir, Limits: j.Limits, TimeLimit: durationString(j.TimeLimit),
+		Services: j.Services, GPU: j.GPU, Pads: j.Pads, DependsOn: j.DependsOn, Aliases: j.Aliases}
 	return json.Marshal(w)
 }
 
@@ -262,16 +400,79 @@ func (j *Job) UnmarshalJSON(b []byte) error {
 	if err := json.Unmarshal(b, &w); err != nil {
 		return err
 	}
-	var d time.Duration
-	if w.TimeLimit != "" {
-		var err error
-		if d, err = time.ParseDuration(w.TimeLimit); err != nil {
-			return fmt.Errorf("job: time_limit: %w", err)
-		}
+	d, err := parseDuration("time_limit", w.TimeLimit)
+	if err != nil {
+		return err
 	}
-	*j = Job{Image: w.Image, Command: w.Command, Env: w.Env, WorkingDir: w.WorkingDir,
-		Limits: w.Limits, TimeLimit: d, Services: w.Services, GPU: w.GPU, Pads: w.Pads}
+	*j = Job{Image: w.Image, Entrypoint: w.Entrypoint, Command: w.Command, Env: w.Env,
+		WorkingDir: w.WorkingDir, Limits: w.Limits, TimeLimit: d, Services: w.Services,
+		GPU: w.GPU, Pads: w.Pads, DependsOn: w.DependsOn, Aliases: w.Aliases}
 	return nil
+}
+
+// healthcheckWire is Healthcheck's JSON form, with its timings as Go
+// duration strings, like Job's time_limit.
+type healthcheckWire struct {
+	Test          []string `json:"test"`
+	Interval      string   `json:"interval,omitempty"`
+	Timeout       string   `json:"timeout,omitempty"`
+	StartPeriod   string   `json:"start_period,omitempty"`
+	StartInterval string   `json:"start_interval,omitempty"`
+	Retries       int      `json:"retries,omitempty"`
+}
+
+// MarshalJSON writes the timings as duration strings.
+func (h Healthcheck) MarshalJSON() ([]byte, error) {
+	return json.Marshal(healthcheckWire{Test: h.Test, Interval: durationString(h.Interval),
+		Timeout: durationString(h.Timeout), StartPeriod: durationString(h.StartPeriod),
+		StartInterval: durationString(h.StartInterval), Retries: h.Retries})
+}
+
+// UnmarshalJSON reads the timings from duration strings.
+func (h *Healthcheck) UnmarshalJSON(b []byte) error {
+	var w healthcheckWire
+	if err := json.Unmarshal(b, &w); err != nil {
+		return err
+	}
+	out := Healthcheck{Test: w.Test, Retries: w.Retries}
+	for _, f := range []struct {
+		name string
+		in   string
+		out  *time.Duration
+	}{
+		{"healthcheck interval", w.Interval, &out.Interval},
+		{"healthcheck timeout", w.Timeout, &out.Timeout},
+		{"healthcheck start_period", w.StartPeriod, &out.StartPeriod},
+		{"healthcheck start_interval", w.StartInterval, &out.StartInterval},
+	} {
+		d, err := parseDuration(f.name, f.in)
+		if err != nil {
+			return err
+		}
+		*f.out = d
+	}
+	*h = out
+	return nil
+}
+
+// durationString is d's wire form: empty for zero, so omitempty drops it.
+func durationString(d time.Duration) string {
+	if d == 0 {
+		return ""
+	}
+	return d.String()
+}
+
+// parseDuration reads a wire duration, where empty means zero.
+func parseDuration(field, s string) (time.Duration, error) {
+	if s == "" {
+		return 0, nil
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil {
+		return 0, fmt.Errorf("job: %s: %w", field, err)
+	}
+	return d, nil
 }
 
 // ContentHash identifies the job together with the snapshot it runs against.

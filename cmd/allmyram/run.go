@@ -121,22 +121,6 @@ func (e envFlag) Set(kv string) error {
 	return nil
 }
 
-// parseMemory parses a byte count, optionally with a K, M, G or T suffix
-// (powers of 1024, either case).
-func parseMemory(s string) (int64, error) {
-	num, shift := s, 0
-	if s != "" {
-		if i := strings.IndexByte("KMGT", byte(strings.ToUpper(s[len(s)-1:])[0])); i >= 0 {
-			num, shift = s[:len(s)-1], 10*(i+1)
-		}
-	}
-	n, err := strconv.ParseInt(num, 10, 64)
-	if err != nil || n <= 0 || n > math.MaxInt64>>shift {
-		return 0, fmt.Errorf("%q is not a positive byte count such as 4G, 512M or 1000000", s)
-	}
-	return n << shift, nil
-}
-
 // parseCPUs parses a CPU count, fractions allowed, into millicores.
 func parseCPUs(s string) (int64, error) {
 	f, err := strconv.ParseFloat(s, 64)
@@ -166,7 +150,7 @@ func parsePad(scope job.PadScope, s string) (job.Pad, error) {
 		case opt == "fresh":
 			p.Fresh = true
 		case strings.HasPrefix(opt, "max="):
-			n, err := parseMemory(strings.TrimPrefix(opt, "max="))
+			n, err := job.ParseBytes(strings.TrimPrefix(opt, "max="))
 			if err != nil {
 				return job.Pad{}, fmt.Errorf("pad option max: %w", err)
 			}
@@ -263,7 +247,7 @@ flags:
 	if fs.NArg() == 0 {
 		return usage("no command to run; put it after the flags (usage: allmyram run [flags] -- COMMAND [ARG...])")
 	}
-	mem, err := parseMemory(*memory)
+	mem, err := job.ParseBytes(*memory)
 	if err != nil {
 		return usage("--memory: %v", err)
 	}

@@ -101,7 +101,7 @@ func BuildPodSpec(runID string, j job.Job, cgroupParent, workspaceRoot, logDir, 
 		spec.Services = append(spec.Services, &runtimeapi.ContainerConfig{
 			Metadata: &runtimeapi.ContainerMetadata{Name: s.Name},
 			Image:    &runtimeapi.ImageSpec{Image: s.Image},
-			Command:  s.Command,
+			Command:  serviceCommand(s),
 			Envs:     envList(s.Env),
 			LogPath:  s.Name + ".log",
 			Labels:   map[string]string{LabelRunID: runID},
@@ -211,4 +211,13 @@ func envList(env map[string]string) []*runtimeapi.KeyValue {
 		out = append(out, &runtimeapi.KeyValue{Key: k, Value: []byte(env[k])})
 	}
 	return out
+}
+
+// serviceCommand is the CRI command for a service: its own command, or none
+// when it keeps the image's.
+func serviceCommand(s job.Service) []string {
+	if s.Command == nil {
+		return nil
+	}
+	return *s.Command
 }

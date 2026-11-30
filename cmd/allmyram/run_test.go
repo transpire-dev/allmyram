@@ -328,19 +328,6 @@ func TestParseRunFlagsRefusals(t *testing.T) {
 	}
 }
 
-func TestParseMemory(t *testing.T) {
-	for in, want := range map[string]int64{"4G": 4 << 30, "512m": 512 << 20, "1T": 1 << 40, "64K": 64 << 10, "1000": 1000} {
-		if got, err := parseMemory(in); err != nil || got != want {
-			t.Errorf("parseMemory(%q) = %d, %v; want %d", in, got, err, want)
-		}
-	}
-	for _, in := range []string{"", "G", "-1G", "0", "1.5G", "4GB", "99999999999T"} {
-		if got, err := parseMemory(in); err == nil {
-			t.Errorf("parseMemory(%q) = %d, want an error", in, got)
-		}
-	}
-}
-
 func TestClientCommandUsage(t *testing.T) {
 	for _, tc := range []struct {
 		args []string

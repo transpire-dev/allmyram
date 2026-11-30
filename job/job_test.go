@@ -29,22 +29,17 @@ func TestValidateRejects(t *testing.T) {
 		"service proxy env": func(j *Job) {
 			j.Services = []Service{{Name: "db", Image: "x", Env: map[string]string{"HTTPS_PROXY": "http://evil"}}}
 		},
-		"lowercase proxy env": func(j *Job) { j.Env = map[string]string{"https_proxy": "http://evil"} },
-		"negative time limit": func(j *Job) { j.TimeLimit = -time.Second },
-		"port too high":       func(j *Job) { j.Services = []Service{{Name: "db", Image: "x", ReadyTCPPort: 65536}} },
-		"negative port":       func(j *Job) { j.Services = []Service{{Name: "db", Image: "x", ReadyTCPPort: -1}} },
-		// Nothing waits on the port yet, so the main container would race
-		// a service it believes is ready.
-		"ready port before readiness exists": func(j *Job) { j.Services = []Service{{Name: "db", Image: "x", ReadyTCPPort: 5432}} },
-		"empty env key":                      func(j *Job) { j.Env = map[string]string{"": "v"} },
-		"env key with equals":                func(j *Job) { j.Env = map[string]string{"A=B": "v"} },
-		"service empty env key":              func(j *Job) { j.Services = []Service{{Name: "db", Image: "x", Env: map[string]string{"": "v"}}} },
+		"lowercase proxy env":   func(j *Job) { j.Env = map[string]string{"https_proxy": "http://evil"} },
+		"negative time limit":   func(j *Job) { j.TimeLimit = -time.Second },
+		"empty env key":         func(j *Job) { j.Env = map[string]string{"": "v"} },
+		"env key with equals":   func(j *Job) { j.Env = map[string]string{"A=B": "v"} },
+		"service empty env key": func(j *Job) { j.Services = []Service{{Name: "db", Image: "x", Env: map[string]string{"": "v"}}} },
 		"service env equals": func(j *Job) {
 			j.Services = []Service{{Name: "db", Image: "x", Env: map[string]string{"A=B": "v"}}}
 		},
 		"empty command[0]": func(j *Job) { j.Command = []string{""} },
 		"empty service command[0]": func(j *Job) {
-			j.Services = []Service{{Name: "db", Image: "x", Command: []string{"", "arg"}}}
+			j.Services = []Service{{Name: "db", Image: "x", Command: &[]string{"", "arg"}}}
 		},
 	}
 	if err := ok.Validate(); err != nil {
@@ -53,7 +48,7 @@ func TestValidateRejects(t *testing.T) {
 	withService := ok
 	withService.Services = []Service{{Name: "db", Image: "x"}}
 	if err := withService.Validate(); err != nil {
-		t.Fatalf("job with a service and no ready port rejected: %v", err)
+		t.Fatalf("job with a service rejected: %v", err)
 	}
 	for name, mutate := range cases {
 		j := ok
@@ -100,7 +95,7 @@ func TestNewRunID(t *testing.T) {
 func TestJSONRoundTripWithDurationString(t *testing.T) {
 	j := Job{Image: "a", Command: []string{"x"}, TimeLimit: 2 * time.Hour,
 		Limits:   Limits{MemoryBytes: 1, CPUMillis: 2, Pids: 3},
-		Services: []Service{{Name: "db", Image: "pg", ReadyTCPPort: 5432}}}
+		Services: []Service{{Name: "db", Image: "pg"}}}
 	b, err := json.Marshal(j)
 	if err != nil {
 		t.Fatal(err)
@@ -286,5 +281,237 @@ func TestValidBranch(t *testing.T) {
 		if ValidBranch(bad) == nil {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+}
+
+// composeJob is a valid job with two services, for the Compose-shaped checks.
+func composeJob() Job {
+	return Job{Image: "docker.io/library/alpine:3.20", Command: []string{"true"},
+		Limits: Limits{MemoryBytes: 256 << 20, CPUMillis: 1000, Pids: 512},
+		Services: []Service{
+			{Name: "a", Image: "x", Healthcheck: &Healthcheck{Test: []string{"CMD", "true"},
+				Interval: time.Second, Timeout: time.Second, StartInterval: time.Second, Retries: 1}},
+			{Name: "b", Image: "x"},
+		}}
+}
+
+// checkRefusals runs each mutation on composeJob and expects an error
+// containing the given text.
+func checkRefusals(t *testing.T, cases map[string]struct {
+	mutate func(*Job)
+	want   string
+}) {
+	t.Helper()
+	if err := composeJob().Validate(); err != nil {
+		t.Fatalf("base job rejected: %v", err)
+	}
+	for name, c := range cases {
+		j := composeJob()
+		c.mutate(&j)
+		err := j.Validate()
+		if err == nil {
+			t.Errorf("%s: accepted", name)
+			continue
+		}
+		if !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: error %q does not mention %q", name, err, c.want)
+		}
+	}
+}
+
+// checkAccepted runs each mutation on composeJob and expects no error.
+func checkAccepted(t *testing.T, cases map[string]func(*Job)) {
+	t.Helper()
+	for name, mutate := range cases {
+		j := composeJob()
+		mutate(&j)
+		if err := j.Validate(); err != nil {
+			t.Errorf("%s: rejected: %v", name, err)
+		}
+	}
+}
+
+type refusal = struct {
+	mutate func(*Job)
+	want   string
+}
+
+func TestValidateDependsOn(t *testing.T) {
+	checkAccepted(t, map[string]func(*Job){
+		"service started": func(j *Job) { j.Services[1].DependsOn = []Dependency{{"a", ServiceStarted}} },
+		"service healthy": func(j *Job) { j.Services[1].DependsOn = []Dependency{{"a", ServiceHealthy}} },
+		"job on both": func(j *Job) {
+			j.DependsOn = []Dependency{{"a", ServiceHealthy}, {"b", ServiceStarted}}
+		},
+	})
+	checkRefusals(t, map[string]refusal{
+		"unknown":         {func(j *Job) { j.Services[1].DependsOn = []Dependency{{"nope", ServiceStarted}} }, `depends on unknown service "nope"`},
+		"job on unknown":  {func(j *Job) { j.DependsOn = []Dependency{{"nope", ServiceStarted}} }, `depends on unknown service "nope"`},
+		"service on main": {func(j *Job) { j.Services[1].DependsOn = []Dependency{{MainContainer, ServiceStarted}} }, `depends on unknown service "main"`},
+		"cycle": {func(j *Job) {
+			j.Services[0].DependsOn = []Dependency{{"b", ServiceStarted}}
+			j.Services[1].DependsOn = []Dependency{{"a", ServiceStarted}}
+		}, "dependency cycle"},
+		"self":                  {func(j *Job) { j.Services[1].DependsOn = []Dependency{{"b", ServiceStarted}} }, "dependency cycle"},
+		"healthy, no check":     {func(j *Job) { j.Services[0].DependsOn = []Dependency{{"b", ServiceHealthy}} }, "has no healthcheck"},
+		"job healthy, no check": {func(j *Job) { j.DependsOn = []Dependency{{"b", ServiceHealthy}} }, "has no healthcheck"},
+		"unknown condition": {func(j *Job) {
+			j.Services[1].DependsOn = []Dependency{{"a", "service_completed_successfully"}}
+		}, "service_completed_successfully"},
+		"duplicate": {func(j *Job) {
+			j.Services[1].DependsOn = []Dependency{{"a", ServiceStarted}, {"a", ServiceHealthy}}
+		}, `"a" more than once`},
+	})
+}
+
+func TestValidateHealthcheck(t *testing.T) {
+	hc := func(mutate func(*Healthcheck)) func(*Job) {
+		return func(j *Job) { mutate(j.Services[0].Healthcheck) }
+	}
+	checkAccepted(t, map[string]func(*Job){
+		"CMD with args":    hc(func(h *Healthcheck) { h.Test = []string{"CMD", "pg_isready", "-U", "x"} }),
+		"CMD-SHELL":        hc(func(h *Healthcheck) { h.Test = []string{"CMD-SHELL", "pg_isready || exit 1"} }),
+		"start period":     hc(func(h *Healthcheck) { h.StartPeriod = time.Minute }),
+		"several retries":  hc(func(h *Healthcheck) { h.Retries = 5 }),
+		"zero start delay": hc(func(h *Healthcheck) { h.StartPeriod = 0 }),
+	})
+	checkRefusals(t, map[string]refusal{
+		"empty test":           {hc(func(h *Healthcheck) { h.Test = nil }), "test"},
+		"NONE":                 {hc(func(h *Healthcheck) { h.Test = []string{"NONE"} }), "test"},
+		"bare command":         {hc(func(h *Healthcheck) { h.Test = []string{"pg_isready"} }), "test"},
+		"CMD alone":            {hc(func(h *Healthcheck) { h.Test = []string{"CMD"} }), "test"},
+		"CMD empty argv[0]":    {hc(func(h *Healthcheck) { h.Test = []string{"CMD", ""} }), "test"},
+		"CMD-SHELL alone":      {hc(func(h *Healthcheck) { h.Test = []string{"CMD-SHELL"} }), "test"},
+		"CMD-SHELL two args":   {hc(func(h *Healthcheck) { h.Test = []string{"CMD-SHELL", "a", "b"} }), "test"},
+		"CMD-SHELL empty":      {hc(func(h *Healthcheck) { h.Test = []string{"CMD-SHELL", ""} }), "test"},
+		"zero interval":        {hc(func(h *Healthcheck) { h.Interval = 0 }), "interval"},
+		"zero timeout":         {hc(func(h *Healthcheck) { h.Timeout = 0 }), "timeout"},
+		"zero start interval":  {hc(func(h *Healthcheck) { h.StartInterval = 0 }), "start_interval"},
+		"negative start delay": {hc(func(h *Healthcheck) { h.StartPeriod = -time.Second }), "start_period"},
+		"zero retries":         {hc(func(h *Healthcheck) { h.Retries = 0 }), "retries"},
+	})
+}
+
+func TestValidateNames(t *testing.T) {
+	checkAccepted(t, map[string]func(*Job){
+		"dotted alias":      func(j *Job) { j.Services[0].Aliases = []string{"db.internal", "Postgres-1"} },
+		"alias is own name": func(j *Job) { j.Services[0].Aliases = []string{"a"} },
+		"job alias":         func(j *Job) { j.Aliases = []string{"app"} },
+		"63 char label":     func(j *Job) { j.Aliases = []string{strings.Repeat("x", 63)} },
+		"253 byte name":     func(j *Job) { j.Aliases = []string{strings.Repeat(strings.Repeat("x", 62)+".", 4) + "x"} },
+	})
+	checkRefusals(t, map[string]refusal{
+		"space":              {func(j *Job) { j.Services[0].Aliases = []string{"a b"} }, `"a b"`},
+		"hosts injection":    {func(j *Job) { j.Services[0].Aliases = []string{"x\n1.2.3.4 evil"} }, "not a valid hostname"},
+		"comma":              {func(j *Job) { j.Aliases = []string{"a,b"} }, `"a,b"`},
+		"hash":               {func(j *Job) { j.Aliases = []string{"a#b"} }, `"a#b"`},
+		"empty":              {func(j *Job) { j.Aliases = []string{""} }, "not a valid hostname"},
+		"other service name": {func(j *Job) { j.Services[0].Aliases = []string{"b"} }, `"b"`},
+		"job takes service":  {func(j *Job) { j.Aliases = []string{"a"} }, `"a"`},
+		"other alias":        {func(j *Job) { j.Services[0].Aliases = []string{"db"}; j.Services[1].Aliases = []string{"db"} }, `"db"`},
+		"other alias, case":  {func(j *Job) { j.Services[0].Aliases = []string{"db"}; j.Aliases = []string{"DB"} }, `"DB"`},
+		"localhost":          {func(j *Job) { j.Services[0].Aliases = []string{"localhost"} }, `"localhost"`},
+		"LOCALHOST":          {func(j *Job) { j.Aliases = []string{"LOCALHOST"} }, `"LOCALHOST"`},
+	})
+}
+
+func TestValidHostname(t *testing.T) {
+	for _, ok := range []string{"a", "db", "db.internal", "A-1", "1.2.3.4", strings.Repeat("x", 63)} {
+		if !ValidHostname(ok) {
+			t.Errorf("%q refused", ok)
+		}
+	}
+	for _, bad := range []string{"", "a b", "a,b", "a#b", "a_b", "-a", "a-", "a..b", ".a", "a.",
+		strings.Repeat("x", 64), strings.Repeat(strings.Repeat("x", 63)+".", 4) + "x", "é"} {
+		if ValidHostname(bad) {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+}
+
+func TestValidateEntrypoint(t *testing.T) {
+	empty := func() *[]string { return &[]string{} }
+	checkAccepted(t, map[string]func(*Job){
+		"job empty entrypoint runs command":    func(j *Job) { j.Entrypoint = empty() },
+		"job entrypoint":                       func(j *Job) { j.Entrypoint = &[]string{"/bin/sh", "-c"} },
+		"job entrypoint with empty first arg":  func(j *Job) { j.Entrypoint = &[]string{"echo"}; j.Command = []string{""} },
+		"service empty entrypoint and command": func(j *Job) { j.Services[1].Entrypoint = empty(); j.Services[1].Command = &[]string{"redis-server"} },
+		"service entrypoint, no command":       func(j *Job) { j.Services[1].Entrypoint = &[]string{"redis-server"} },
+		"service cleared command":              func(j *Job) { j.Services[1].Command = empty() },
+		"service entrypoint, empty first arg":  func(j *Job) { j.Services[1].Entrypoint = &[]string{"echo"}; j.Services[1].Command = &[]string{""} },
+		"service working dir":                  func(j *Job) { j.Services[1].WorkingDir = "/srv/app" },
+	})
+	checkRefusals(t, map[string]refusal{
+		"job empty entrypoint and command":      {func(j *Job) { j.Entrypoint = empty(); j.Command = nil }, "command is empty"},
+		"job entrypoint[0] empty":               {func(j *Job) { j.Entrypoint = &[]string{""} }, "entrypoint[0] is empty"},
+		"service empty entrypoint, nil command": {func(j *Job) { j.Services[1].Entrypoint = empty() }, `service "b"`},
+		"service empty entrypoint and command": {func(j *Job) {
+			j.Services[1].Entrypoint = empty()
+			j.Services[1].Command = empty()
+		}, `service "b"`},
+		"service entrypoint[0] empty":        {func(j *Job) { j.Services[1].Entrypoint = &[]string{"", "x"} }, "entrypoint[0] is empty"},
+		"service relative working dir":       {func(j *Job) { j.Services[1].WorkingDir = "srv" }, "working_dir"},
+		"service unclean working dir":        {func(j *Job) { j.Services[1].WorkingDir = "/srv/../etc" }, "working_dir"},
+		"service trailing slash working dir": {func(j *Job) { j.Services[1].WorkingDir = "/srv/" }, "working_dir"},
+	})
+}
+
+func TestServiceReadyTCPPortGone(t *testing.T) {
+	var s Service
+	if err := json.Unmarshal([]byte(`{"name":"db","image":"pg","ready_tcp_port":5432}`), &s); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(s, Service{Name: "db", Image: "pg"}) {
+		t.Errorf("decoded %+v", s)
+	}
+	if _, ok := reflect.TypeOf(Service{}).FieldByName("ReadyTCPPort"); ok {
+		t.Error("Service still has ReadyTCPPort")
+	}
+}
+
+func TestJSONRoundTrip(t *testing.T) {
+	j := composeJob()
+	j.Entrypoint = &[]string{}
+	j.DependsOn = []Dependency{{"a", ServiceHealthy}, {"b", ServiceStarted}}
+	j.Aliases = []string{"app"}
+	j.Services[0].Healthcheck = &Healthcheck{Test: []string{"CMD-SHELL", "pg_isready"},
+		Interval: 30 * time.Second, Timeout: 5 * time.Second, StartPeriod: time.Minute,
+		StartInterval: 2 * time.Second, Retries: 3}
+	j.Services[0].Entrypoint = &[]string{"docker-entrypoint.sh"}
+	j.Services[0].Command = &[]string{}
+	j.Services[0].WorkingDir = "/srv"
+	j.Services[0].Aliases = []string{"postgres", "db.internal"}
+	j.Services[1].DependsOn = []Dependency{{"a", ServiceHealthy}}
+	if err := j.Validate(); err != nil {
+		t.Fatalf("job rejected: %v", err)
+	}
+	wire := mustMarshal(t, j)
+	for _, want := range []string{`"interval":"30s"`, `"timeout":"5s"`, `"start_period":"1m0s"`,
+		`"start_interval":"2s"`, `"retries":3`, `"entrypoint":[]`, `"command":[]`,
+		`"depends_on":[{"service":"a","condition":"service_healthy"}`, `"aliases":["app"]`,
+		`"working_dir":"/srv"`, `"healthcheck":{"test":["CMD-SHELL","pg_isready"]`} {
+		if !strings.Contains(wire, want) {
+			t.Errorf("wire form lacks %s: %s", want, wire)
+		}
+	}
+	var back Job
+	if err := json.Unmarshal([]byte(wire), &back); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(j, back) {
+		t.Errorf("round trip changed job:\n%+v\n%+v", j, back)
+	}
+	if back.Entrypoint == nil || back.Services[0].Command == nil || back.Services[1].Entrypoint != nil || back.Services[1].Command != nil {
+		t.Error("nil and empty entrypoints or commands were not kept distinct")
+	}
+	// A job without the new fields keeps today's wire form.
+	plain := mustMarshal(t, padJob())
+	for _, absent := range []string{"entrypoint", "depends_on", "aliases", "healthcheck"} {
+		if strings.Contains(plain, absent) {
+			t.Errorf("a plain job mentions %s on the wire: %s", absent, plain)
+		}
+	}
+	if err := json.Unmarshal([]byte(`{"services":[{"name":"a","healthcheck":{"interval":"often"}}]}`), &back); err == nil {
+		t.Error("bad healthcheck duration accepted")
 	}
 }
