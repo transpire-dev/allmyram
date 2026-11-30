@@ -146,7 +146,7 @@ with Compose's `!reset` tag, such as `user: !reset null`.
 |---|---|
 | `mem_limit`, `cpus` | the job's pod-wide limits apply instead |
 | `deploy` | `deploy.resources`: the job's pod-wide limits apply instead. `deploy.resources.reservations.devices` is **refused**: a GPU request with "Compose's GPU syntax is not supported; use --gpu", any other device with "the process expects powers it won't have". `deploy.restart_policy` is treated as `restart`. Any other `deploy.*`: not supported |
-| `tmpfs` | the path is ordinary per-run storage on disk |
+| `tmpfs` | the path is ordinary per-run storage on disk, except at `/tmp` (see [Volumes](#volumes)) |
 | `init`, `stop_signal`, `stop_grace_period`, `logging`, `sysctls`, `ulimits`, `shm_size`, `security_opt`, `cap_drop`, `read_only` | not supported |
 | any field not named on this page, such as `links` or `develop` | not supported, as nerdctl does with fields it doesn't know |
 
@@ -224,6 +224,12 @@ so.
 | `type: tmpfs` | **warned**: the path is ordinary per-run storage on disk |
 | bind mount | **refused**: bind mounts are not supported |
 | any other type | **refused**: only named volumes are supported |
+
+`/tmp` is the exception to "on disk". gVisor mounts its own memory-backed
+tmpfs at `/tmp` when the image's `/tmp` is empty, as most images' is. A
+named volume, anonymous volume or `tmpfs` at `/tmp` is therefore held in
+memory and counts against `--memory`. Put large scratch files elsewhere,
+such as `/var/tmp`.
 
 Also refused:
 

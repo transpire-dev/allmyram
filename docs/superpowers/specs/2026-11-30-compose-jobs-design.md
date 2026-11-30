@@ -250,7 +250,8 @@ long as its run): the published side of `ports`, `labels`,
 - `mem_limit`, `cpus`, `deploy.resources`: the job's pod-wide limits apply
   instead.
 - `tmpfs` (the field, and volumes of type `tmpfs`): the path is ordinary
-  per-run storage on disk.
+  per-run storage on disk, except at `/tmp`, where gVisor keeps an empty
+  image `/tmp` in memory.
 - `init`, `stop_signal`, `stop_grace_period`, `logging`, `sysctls`,
   `ulimits`, `shm_size`, `security_opt`, `cap_drop`, `read_only`.
 - `pull_policy: missing` or `if_not_present` pass silently, since that is
@@ -456,10 +457,11 @@ files became, and the tests' main surface for the translation.
   error the CLI treats as `--no-compose`) from "no such service". It does
   not validate the job: the CLI applies its flags first (limits come from
   flags, and `--image` may replace the job service's image), then calls
-  `Validate`. Every selected service, the job service included, must set
-  `image:`, as nerdctl compose and Docker Compose require; compose-go
-  refuses the file otherwise, and `Load` rewords that refusal to name the
-  service.
+  `Validate`. Every service in the files must set `image:` or `build:`, as
+  nerdctl compose and Docker Compose require; compose-go refuses the file
+  otherwise, and `Load` rewords that refusal to name the service. Every
+  selected service, the job service included, must also set `image:`, since
+  allmyram doesn't build; a build-only service nothing selects is fine.
 - The CLI's `run` calls `compose.Load`, applies its flags to the result and
   submits it. Submitting and attaching from Go stay in `internal/client` for
   now.

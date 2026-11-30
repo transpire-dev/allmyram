@@ -90,7 +90,10 @@ allmyram does with every field.
 
 - If a service's image has no shell or no tool to check itself with, add
   a small service whose image does, have it sleep (`command: ["sleep",
-  "infinity"]`), and give it the healthcheck instead.
+  "infinity"]`), and give it the healthcheck instead. Make the job (and
+  anything else that waits) depend on that probe service with
+  `condition: service_healthy`, since the original service has no
+  healthcheck and allmyram refuses waiting for it to be healthy.
 - If allmyram refuses a field, or you need a value that differs on the
   runner, redefine it in `compose.allmyram.yaml`. Compose's `!reset` drops
   a field, such as `user: !reset null`.
@@ -99,9 +102,16 @@ allmyram does with every field.
   environment works too; in `.env` it doesn't, as in nerdctl.
 - If the job's service has another name, add `--service NAME`.
 - If you want a cache volume kept between jobs, make it a pad on the
-  top-level volume (see [Keep caches between jobs](#keep-caches-between-jobs)):
+  top-level volume and mount it on the `job` service (see
+  [Keep caches between jobs](#keep-caches-between-jobs)):
 
     ```yaml
+    services:
+      job:
+        environment:
+          UV_CACHE_DIR: /cache/uv
+        volumes:
+          - uv-cache:/cache/uv
     volumes:
       uv-cache:
         x-allmyram: {pad: {scope: global, max: 10G}}
@@ -115,12 +125,14 @@ allmyram does with every field.
   through, set `entrypoint: []` on the `job` service.
 
 `--image`, `--entrypoint`, `--env`, `--workdir`, `--pad` and `--global-pad`
-apply on top of the `job` service. If the repo has Compose files but no `job` service,
-`--image` runs your command alone and says so.
+apply on top of the `job` service. If the repo has Compose files but no
+`job` service, `--image` runs your command alone and says so.
 
-Every service, the `job` service included, must set `image:`, as nerdctl
-and Docker require. The Compose files, and any file they read, must be
-inside the repo.
+Every service in the files needs `image:` or `build:`, as in nerdctl and
+Docker, and every service the job runs, the `job` service included, needs
+`image:`, since allmyram doesn't build images. A service with only
+`build:` is fine as long as the job doesn't depend on it. The Compose
+files, and any file they read, must be inside the repo.
 
 ### While services start
 
