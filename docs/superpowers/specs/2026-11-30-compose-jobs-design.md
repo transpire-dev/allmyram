@@ -176,7 +176,7 @@ contract; the reference page documents them.
 | Field | Becomes |
 |---|---|
 | `image` | the container's image; checked against the allowlist |
-| `command`, `entrypoint` | CRI args and command, with Compose's meaning (entrypoint replaces the image's; command replaces its default args). The job service's `command` is replaced by the command after `--`. |
+| `command`, `entrypoint` | CRI `Args` and `Command`, with Compose's meaning: `entrypoint` replaces the image's entrypoint, `command` replaces only its default args, and an unset field keeps the image's. The job service's `command` is replaced by the command after `--`, and its entrypoint is kept, as `docker compose run` does. `job.Job` and `job.Service` therefore carry `Entrypoint` and `Command` separately; today the warden puts `Command` in CRI `Command`, which drops the image's entrypoint. |
 | `environment`, `env_file` | the container's environment |
 | `working_dir` | the container's working directory; for the job service it must be inside the workspace |
 | `healthcheck` | the readiness check (below) |
@@ -203,8 +203,16 @@ other than the default, `pid`, `ipc`, `user`, `platform`, `mem_limit`,
 ## Readiness
 
 `job.Service` gains a healthcheck (test, interval, timeout, retries,
-start period, start interval) and `depends_on` with a condition per
-dependency. `ReadyTCPPort`, reserved and refused since Plan 1, is removed.
+start period, start interval), `depends_on` with a condition per
+dependency, and its extra names. `job.Job` gains the same `depends_on` and
+extra names for the job's own container. `ReadyTCPPort`, reserved and
+refused since Plan 1, is removed. `depends_on: service_healthy` on a service
+with no Compose healthcheck is refused; an image's own `HEALTHCHECK` is not
+read.
+
+Service names must pass `job.Validate` (lowercase DNS labels, `main`
+reserved). A Compose service name that doesn't is refused by name; Compose
+allows underscores and capitals, allmyram doesn't map them.
 
 The warden starts services in dependency order. A service whose dependents
 need it `service_healthy` must pass its healthcheck before they start; the
@@ -261,8 +269,11 @@ volumes:
       pad: {scope: global, max: 10G}   # scope: repo (default) or global
 ```
 
-The pad's name is the volume's name; `ro` and `fresh` are set per mount the
-way `--pad` options are (`uv-cache:/cache/uv:ro`). Pads are mounted only into
+The pad's name is the volume's name. `ro` is the mount's own Compose option
+(`uv-cache:/cache/uv:ro`). `fresh` is a one-off, so it stays on the command
+line: a `--pad` or `--global-pad` naming a Compose pad replaces that pad's
+settings for this run (`--global-pad uv-cache:/cache/uv:fresh`). Pads are
+mounted only into
 the job service; a pad volume used by another service is refused. A Mac
 runner refuses pads, as today.
 
@@ -313,6 +324,13 @@ the warden's CRI path:
 3. `postgres:18` and the Spanner emulator start in one pod under runsc as
    services, with a named volume's path writable in Postgres's image, and
    transpire's `scripts-test` reaches Postgres by name.
+
+The experiments gate the tasks that depend on them. If one fails, the plan
+stops there and the design comes back to Gavin. The fallbacks in view:
+for names, the job's environment uses `localhost` and service names don't
+resolve (Compose files that rely on names need an override); for
+readiness, the healthcheck runs in a small probe container the warden adds
+to the pod instead of in the service's own.
 
 ## Changes to other documents
 
