@@ -228,9 +228,19 @@ following Docker's rules: `CMD` runs the argv, `CMD-SHELL` runs it under
 `/bin/sh -c`, `NONE` disables the check, and Docker's defaults apply to
 unset timings. `service_started` waits only for the container to start.
 
-The job's command starts when its own dependencies are satisfied. While it
-waits, the run is in its starting state: cancel works, the time limit runs,
-and `allmyram status` says which services it is waiting for. A service that
+The job's command starts when its own dependencies are satisfied.
+
+Today the runner answers a submit only once the run has started
+(`Runner.Submit` waits on the warden's Create), so a client has no run ID
+until then. Waiting for services can take minutes, so that changes: the
+runner answers with the run ID as soon as the pod exists, and the run then
+moves through a new state, waiting for services, before it is running.
+Services still start first and the job's container last; only the moment
+of the answer moves. During the wait, one Ctrl-C, `allmyram cancel` and
+`allmyram status` all work, and the time limit is already running (it
+starts when the runner answers). `allmyram status` reports the services
+still being waited for, in a new field the CLI reference documents. A job
+without services passes through the new state at once. A service that
 exits, or fails its check `retries` times after its start period, ends the
 run with a start failure that names the service and gives the last check's
 output and the tail of the service's log, both capped (a few KiB each, well
@@ -364,8 +374,9 @@ to the pod instead of in the service's own.
 
 ## Left to the builder
 
-- How the warden's wait for readiness fits its Create and the runner's
-  state machine, within the rules above.
+- How the warden's Create splits so the runner can answer once the pod
+  exists, and how the runner's records and Reconcile handle a run that was
+  waiting for services when the runner restarted, within the rules above.
 - Where per-run volume storage lives (the container's writable layer or a
   directory beside the workspace), and whether it counts against memory
   under gVisor's overlay; experiment 3 says which.
