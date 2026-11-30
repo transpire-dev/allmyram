@@ -332,7 +332,9 @@ proxy itself would send its checks of `spanner-emulator:9020` to the proxy.
 - Services and the job share the job's memory and CPU limits. The default
   4 GiB will be too little for transpire's check; the job sets `--memory`.
 - Real networking between containers (a pod per service, experiment 6) is
-  possible later and nothing here rules it out.
+  possible later and nothing here rules it out. If it comes, it is built
+  from CNI plugins (Gavin), as nerdctl compose's networks are, alongside
+  the CNI egress network every pod is on today.
 
 ## Volumes and pads
 
