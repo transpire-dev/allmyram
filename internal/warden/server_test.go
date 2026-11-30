@@ -1382,3 +1382,72 @@ func TestStopRefusesSymlinkedStagedPads(t *testing.T) {
 		t.Errorf("target directory changed: %v", entries)
 	}
 }
+
+// Create writes the run's hosts file before it builds the pod spec, which
+// requires it, and a Create that fails after that removes it.
+func TestCreateWritesHostsFileAndUndoes(t *testing.T) {
+	cfg, _ := testConfig(t)
+	run := stageRun(t, cfg)
+	// A cgroup root that does not exist fails the Create at the step after
+	// the pod spec.
+	cfg.CgroupRoot = filepath.Join("/sys/fs/cgroup", "allmyram-test-absent", run)
+	client := startFakeServer(t, cfg, newFakeCRI(false), nil)
+	_, err := client.Create(context.Background(), CreateRequest{RunID: run, Job: simpleJob()})
+	if err == nil || !strings.Contains(err.Error(), "cgroup: ") || strings.Contains(err.Error(), "hosts file") {
+		t.Fatalf("Create: err = %v, want the cgroup's failure and nothing about the hosts file", err)
+	}
+	if _, err := os.Lstat(HostsFile(cfg.WorkspaceRoot, run)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("failed Create left its hosts file (lstat err %v)", err)
+	}
+}
+
+// A hosts file already in place is never replaced by a Create.
+func TestCreateRefusesStaleHostsFile(t *testing.T) {
+	cfg, _ := testConfig(t)
+	client := startFakeServer(t, cfg, newFakeCRI(false), nil)
+	run := stageRun(t, cfg)
+	hosts := HostsFile(cfg.WorkspaceRoot, run)
+	if err := os.WriteFile(hosts, []byte("stale"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := client.Create(context.Background(), CreateRequest{RunID: run, Job: simpleJob()})
+	if err == nil || !strings.Contains(err.Error(), "hosts file") {
+		t.Fatalf("Create over a stale hosts file: err = %v, want a hosts file error", err)
+	}
+	if got, err := os.ReadFile(hosts); err != nil || string(got) != "stale" {
+		t.Errorf("stale hosts file = %q, %v; want it untouched", got, err)
+	}
+	if _, err := os.Stat(filepath.Join(cfg.StagingRoot, run)); err != nil {
+		t.Errorf("workspace not back in staging: %v", err)
+	}
+}
+
+// Stop removes the run's hosts file, whether or not the workspace is
+// already gone, on Linux and in the runner's VM.
+func TestStopRemovesHostsFile(t *testing.T) {
+	for _, inVM := range []bool{false, true} {
+		t.Run(fmt.Sprintf("in VM %v", inVM), func(t *testing.T) {
+			cfg, _ := testConfig(t)
+			cfg.InRunnerVM = inVM
+			client := startFakeServer(t, cfg, newFakeCRI(false), nil)
+			run, other := job.NewRunID(), job.NewRunID()
+			for _, r := range []string{run, other} {
+				if err := os.WriteFile(HostsFile(cfg.WorkspaceRoot, r), nil, 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := client.Stop(context.Background(), run); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Lstat(HostsFile(cfg.WorkspaceRoot, run)); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("hosts file still there after Stop (lstat err %v)", err)
+			}
+			if _, err := os.Lstat(HostsFile(cfg.WorkspaceRoot, other)); err != nil {
+				t.Errorf("another run's hosts file went too: %v", err)
+			}
+			if _, err := client.Stop(context.Background(), run); err != nil {
+				t.Errorf("second Stop: %v", err)
+			}
+		})
+	}
+}

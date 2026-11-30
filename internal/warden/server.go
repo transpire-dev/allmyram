@@ -508,6 +508,10 @@ func (s *server) doCreate(ctx context.Context, r CreateRequest) (ip string, err 
 	if s.testHookPadsPlaced != nil {
 		s.testHookPadsPlaced()
 	}
+	if err := writeHostsFile(s.cfg.WorkspaceRoot, r.RunID, r.Job); err != nil {
+		return "", err
+	}
+	undo = append(undo, func(context.Context) error { return removeHostsFile(s.cfg.WorkspaceRoot, r.RunID) })
 
 	cgPath := filepath.Join(s.cfg.CgroupRoot, r.RunID)
 	parent, err := cgroupParent(cgPath)
@@ -695,13 +699,13 @@ func (s *server) doStop(ctx context.Context, runID string) (Usage, error) {
 		if err := removeWorkspace(s.cfg.WorkspaceRoot, runID); err != nil {
 			return usage, fmt.Errorf("warden: remove workspace: %w", err)
 		}
-		return usage, nil
+		return usage, removeHostsFile(s.cfg.WorkspaceRoot, runID)
 	}
-	// The workspace and each pad go back independently: one already being
-	// back must not strand the others.
+	// The workspace, the hosts file and each pad go independently: one
+	// already gone must not strand the others.
 	workspace := filepath.Join(s.cfg.WorkspaceRoot, runID)
 	staging := filepath.Join(s.cfg.StagingRoot, runID)
-	errs := []error{moveBackIfPresent(workspace, staging, "workspace")}
+	errs := []error{moveBackIfPresent(workspace, staging, "workspace"), removeHostsFile(s.cfg.WorkspaceRoot, runID)}
 	entries, err := os.ReadDir(s.cfg.WorkspaceRoot)
 	if err != nil {
 		return usage, errors.Join(append(errs, fmt.Errorf("warden: list workspace root: %w", err))...)
