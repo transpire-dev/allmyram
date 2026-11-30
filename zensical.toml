@@ -35,6 +35,7 @@ nav = [
     ] },
     { "Reference" = [
         { "Command line" = "reference/cli.md" },
+        { "Compose files" = "reference/compose.md" },
         { "Linux runner" = "reference/linux-runner.md" },
         { "Mac runner" = "reference/mac-runner.md" },
         { "Mac VM image" = "reference/mac-vm-image.md" },
@@ -73,6 +74,10 @@ nav = [
             { "24. Garden Linux under Lima" = "experiments/24-garden-linux-lima.md" },
             { "25. Two sandboxes sharing one directory (scratch pads)" = "experiments/25-sandboxes-sharing-a-directory.md" },
             { "26. What a pad costs: copy on first write without root, and eager clones" = "experiments/26-pad-cost.md" },
+            { "27. A hosts file under runsc" = "experiments/27-hosts-file-under-runsc.md" },
+            { "28. A healthcheck through ExecSync" = "experiments/28-exec-healthcheck-under-runsc.md" },
+            { "29. Postgres and the emulator in one pod" = "experiments/29-postgres-and-emulator-in-one-pod.md" },
+            { "30. File-backed root overlays" = "experiments/30-file-backed-overlay.md" },
         ] },
     ] },
 ]

@@ -27,6 +27,111 @@ The image must be in a registry on the runner's allowlist and pullable
 without credentials. A snapshot holding Git LFS files is refused, naming
 the files.
 
+The command runs through the image's entrypoint, as `docker run IMAGE
+COMMAND` does. Images without one, such as `golang`, run the command
+itself. Before Compose support, allmyram replaced the image's entrypoint
+with the command; if your image has an entrypoint and the command should
+run without it, give the job a Compose service with `entrypoint: []` (see
+below).
+
+If the repo has Compose files, `run` reads them first; see the next
+section. Add `--no-compose` to ignore them.
+
+## Run with your Compose services
+
+If your repo already describes its services in Compose, a job can run with
+them: allmyram starts the services your job depends on beside it, waits
+for the ones it needs healthy, then runs your command.
+
+Add a service named `job` for the job itself, in `compose.allmyram.yaml`
+beside your `compose.yaml` (allmyram loads it last, and Docker doesn't read
+it):
+
+```yaml
+services:
+  job:
+    image: docker.io/library/python:3.14
+    profiles: [allmyram]   # keeps `docker compose up` from starting it
+    depends_on:
+      postgres: {condition: service_healthy}
+    environment:
+      DATABASE_URL: postgresql://app:app@postgres:5432/app
+```
+
+Then run from anywhere in the repo, without `--image`:
+
+```sh
+allmyram run --runner smaug --memory 8G -- just check
+```
+
+The job is the `job` service plus every service it depends on, as
+`docker compose run job just check` would start; other services don't run.
+Your command replaces the service's `command`. Containers reach each other
+by service name. [Compose files](../reference/compose.md) lists what
+allmyram does with every field.
+
+- If you want to see what your Compose files became without running
+  anything, add `--dry-run`; it prints the job as JSON and needs no
+  `--runner`.
+- If the job must wait until a service is ready, give that service a
+  `healthcheck` and depend on it with `condition: service_healthy`. Set
+  its timings: as in Docker, the first check runs one interval after the
+  service starts, so a healthcheck that sets only `test` holds the job
+  back 30 seconds. For example:
+
+    ```yaml
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "app"]
+      interval: 5s
+      start_period: 60s
+      start_interval: 1s
+    ```
+
+- If a service's image has no shell or no tool to check itself with, add
+  a small service whose image does, have it sleep (`command: ["sleep",
+  "infinity"]`), and give it the healthcheck instead.
+- If allmyram refuses a field, or you need a value that differs on the
+  runner, redefine it in `compose.allmyram.yaml`. Compose's `!reset` drops
+  a field, such as `user: !reset null`.
+- If your Compose files are named or placed differently, add
+  `--compose-file FILE` for each, in order. `COMPOSE_FILE` in your
+  environment works too; in `.env` it doesn't, as in nerdctl.
+- If the job's service has another name, add `--service NAME`.
+- If you want a cache volume kept between jobs, make it a pad on the
+  top-level volume (see [Keep caches between jobs](#keep-caches-between-jobs)):
+
+    ```yaml
+    volumes:
+      uv-cache:
+        x-allmyram: {pad: {scope: global, max: 10G}}
+    ```
+
+- If two services listen on the same port, change one: every container
+  shares one localhost. allmyram refuses ports the services declare twice.
+- Services share the job's `--cpus` and `--memory`, so raise them to cover
+  everything.
+- If the image has an entrypoint you don't want the command to run
+  through, set `entrypoint: []` on the `job` service.
+
+`--image`, `--env`, `--workdir`, `--pad` and `--global-pad` apply on top of
+the `job` service. If the repo has Compose files but no `job` service,
+`--image` runs your command alone and says so.
+
+Every service, the `job` service included, must set `image:`, as nerdctl
+and Docker require. The Compose files, and any file they read, must be
+inside the repo.
+
+### While services start
+
+Nothing more prints until the job's own command starts. Meanwhile
+`allmyram status` shows the state `WaitingForServices` and, in
+`waiting_for`, the services still being waited for. Ctrl-C and
+`allmyram cancel` work as usual, and the time limit is already counting.
+
+If a service exits, or fails its healthcheck `retries` times, the run ends
+with exit status 125, and the message names the service with the last
+check's output and the end of the service's log.
+
 ## Follow a run again
 
 If the laptop sleeps or loses its network, `run` reconnects and carries on

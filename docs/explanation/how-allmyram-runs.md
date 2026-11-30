@@ -109,6 +109,96 @@ on that disk, owned by the job's user, because gVisor refuses a job that
 isn't root a directory on the share. [Mac runner](../reference/mac-runner.md)
 has the details.
 
+## Jobs with services
+
+Many test suites need a database or an emulator beside them, and a repo
+that needs them usually describes them already in Compose. allmyram reads
+those files rather than asking for the same services again in a format of
+its own. A job is what `docker compose run job COMMAND` would start: the
+job's service and everything it depends on. allmyram reads Compose with the
+library and version nerdctl compose uses, and where Compose tools differ it
+does what nerdctl does ([Principles](principles.md#do-what-nerdctl-does)).
+The client does the reading; the runner and the warden see only the
+finished job, so a runner never parses a file from a repo. The
+[Compose files](../reference/compose.md) reference lists what happens to
+each field.
+
+### One pod, one localhost
+
+A job's containers, services and the job's own, share one gVisor pod: one
+network namespace, one cgroup, one set of limits. That is what keeps the
+sandbox simple, and it costs two things. Two containers can't listen on
+the same port, so allmyram refuses services that declare one twice. And
+the services share the job's memory and CPUs, so a job with a database
+needs `--memory` for both. Real networking between containers, a pod per
+service joined by CNI plugins as nerdctl compose's networks are, is
+possible later; nothing here rules it out.
+
+Names still work as in Compose. The warden writes a hosts file for each
+run and mounts it at `/etc/hosts` in every container, as the kubelet does,
+mapping every service's name and aliases to the pod's loopback. So
+`postgres:5432` reaches the Postgres service, and the same Compose file
+works under Docker. Every container, services included, goes out through
+the runner's proxy, with the pod's own names in `NO_PROXY`, so a service
+can fetch what it needs while starting, and a tool that honours `NO_PROXY`
+reaches another service by name directly.
+
+### Waiting for services
+
+Compose's `depends_on` with `condition: service_healthy` holds a container
+back until a service passes its healthcheck. nerdctl compose ignores the
+condition: it has no daemon, so nothing stays around to wait. allmyram's
+runner already stays with every run, so it waits, as Docker does; that is
+allmyram's largest deliberate difference from nerdctl.
+
+The work is split by what each side may do. A healthcheck runs inside the
+service's own container, with its image's programs (`pg_isready` is in the
+Postgres image, not the job's), and only something holding containerd's
+socket can run a command in another container. So the warden does only
+the part it alone can, with two narrow operations: run a service's
+declared healthcheck once, in that service's container, and start one more
+container of the job. Everything else is the runner's: the timings, the retries, the order, and the record.
+The warden's Create starts the containers that wait on nothing; the runner
+then checks each awaited service on Docker's timing rules and starts each
+container as its dependencies are met, services first and the job's own
+container last. Nothing inside the sandbox can start the job's container
+early.
+
+The timing follows Docker's rules, including its first check, which comes
+one interval after the service starts. A healthcheck that sets only `test`
+gets Docker's 30-second interval, and so delays the job by at least 30
+seconds;
+setting `start_period` and a short `start_interval` lets the job start
+soon after a quick service is ready.
+
+The runner answers the client as soon as Create returns, so a run that
+waits has an ID, a state and a time limit from the start. While it waits,
+it is `WaitingForServices`, and `allmyram status` lists the services still
+awaited. A service that exits, or keeps failing its check, ends the run
+with a detail naming it, its last check's output and the end of its log.
+
+### Where a container's writes go
+
+A named volume that isn't a pad is per-run storage: the path in the
+container's own filesystem, starting with what the image has there, as a
+new Docker volume does. That lets a database's data volume stand
+unchanged. Those writes must land on disk: a test database or build output
+can outgrow what memory can spare, and memory-backed storage would count
+against the job's limit. gVisor keeps each container's root filesystem
+overlay in a file on the host beside the container's root filesystem, its
+default `root:self` mode, and deletes the file with the container, so the
+unprivileged warden never has to remove files a service wrote as its own
+user ([experiment 30](../experiments/30-file-backed-overlay.md)). Linux
+runners pin that setting in `/etc/containerd/allmyram-runsc.toml`; the Mac
+VM image runs runsc on its defaults, of which this is one, and its next
+build pins it the same way. Nothing caps these files yet: they can use the free space of the
+disk holding containerd's root.
+
+One path is the exception. gVisor mounts a memory-backed tmpfs at `/tmp`
+when the image's `/tmp` is empty, so what a job writes under `/tmp` counts
+against its memory. The job's container gets `HOME=/tmp` unless the job
+sets `HOME`, so caches written under `HOME` are memory too.
+
 ## Scratch pads
 
 A scratch pad is a named cache directory that a runner keeps between jobs: a
@@ -167,15 +257,20 @@ preempted job is never reported as passed.
 
 A batch job is Starting, then Running, and ends either Exited (the job
 finished on its own, or hit its time limit) or Stopped (something ended it
-from outside). A run that has ended also carries a reason, shown on each
-arrow:
+from outside). A job whose container waits for a service's health is
+WaitingForServices in between. A run that has ended also carries a reason,
+shown on each arrow:
 
 ```mermaid
 stateDiagram-v2
     direction LR
     [*] --> Starting
     Starting --> Running: pod up
+    Starting --> WaitingForServices: pod up, services awaited
     Starting --> Stopped: StartFailed · Cancelled
+    WaitingForServices --> Running: job's container started
+    WaitingForServices --> Stopped: StartFailed · Cancelled · RunnerRestarted · Error
+    WaitingForServices --> Exited: TimedOut
     Running --> Exited: Completed · Error · OOMKilled
     Running --> Exited: TimedOut (2 h default)
     Running --> Stopped: Cancelled · RunnerRestarted · Preempted
