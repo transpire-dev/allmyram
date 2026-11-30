@@ -472,4 +472,4 @@ to the pod instead of in the service's own.
 - Secrets, and credentials for private registries.
 - `service_completed_successfully`, for one-shot setup services.
 - Per-service limits.
-- Real networking between a job's containers.
+- Real networking between a job's containers, through CNI plugins.
