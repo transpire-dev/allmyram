@@ -39,24 +39,45 @@ func podNames(runID string, j job.Job) []string {
 }
 
 // hostsContent is the run's hosts file: every pod name on both loopback
-// addresses, since every container shares the pod's network namespace.
+// addresses, since every container shares the pod's network namespace. Each
+// line holds one name: musl reads the file through a 512-byte line buffer,
+// so one line naming every alias could be cut short.
 func hostsContent(runID string, j job.Job) []byte {
-	names := strings.Join(podNames(runID, j), " ")
-	return []byte("127.0.0.1 " + names + "\n::1 " + names + "\n")
+	var b strings.Builder
+	for _, name := range podNames(runID, j) {
+		b.WriteString("127.0.0.1 " + name + "\n::1 " + name + "\n")
+	}
+	return []byte(b.String())
 }
 
 // writeHostsFile creates the run's hosts file, readable by every container's
 // user. It refuses to replace anything already there.
 func writeHostsFile(workspaceRoot, runID string, j job.Job) error {
-	f, err := os.OpenFile(HostsFile(workspaceRoot, runID), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	return writeHostsFileVia(workspaceRoot, runID, j, func(f *os.File) hostsFileHandle { return f })
+}
+
+// hostsFileHandle is what writeHostsFileVia does to the open file.
+type hostsFileHandle interface {
+	Write(p []byte) (int, error)
+	Chmod(mode fs.FileMode) error
+	Close() error
+}
+
+// writeHostsFileVia is writeHostsFile, working on the file through wrap;
+// tests wrap it to make a step fail. When a step fails it removes the file
+// it created, so a retry of the same run can create it again.
+func writeHostsFileVia(workspaceRoot, runID string, j job.Job, wrap func(*os.File) hostsFileHandle) error {
+	name := HostsFile(workspaceRoot, runID)
+	file, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if err != nil {
 		return fmt.Errorf("warden: hosts file: %w", err)
 	}
+	f := wrap(file)
 	_, werr := f.Write(hostsContent(runID, j))
 	// The umask may have narrowed the mode; a job's own user must read it.
 	cerr := f.Chmod(0o644)
 	if err := errors.Join(werr, cerr, f.Close()); err != nil {
-		return fmt.Errorf("warden: hosts file: %w", err)
+		return errors.Join(fmt.Errorf("warden: hosts file: %w", err), removeHostsFile(workspaceRoot, runID))
 	}
 	return nil
 }

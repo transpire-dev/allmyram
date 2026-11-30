@@ -34,7 +34,8 @@ type Service struct {
 	Entrypoint *[]string `json:"entrypoint,omitempty"`
 	// Command replaces the image's default command. A nil pointer keeps the
 	// image's; a pointer to an empty or nil slice clears it and is written
-	// as [] on the wire.
+	// as [] on the wire. Clearing it needs an Entrypoint: CRI would run the
+	// image's default command under the image's entrypoint.
 	Command    *[]string         `json:"command,omitempty"`
 	Env        map[string]string `json:"env,omitempty"`
 	WorkingDir string            `json:"working_dir,omitempty"` // absolute and clean; empty keeps the image's
@@ -168,6 +169,11 @@ func (j Job) Validate() error {
 		}
 		if s.Entrypoint != nil && len(*s.Entrypoint) == 0 && (s.Command == nil || len(*s.Command) == 0) {
 			return fmt.Errorf("job: %s has an empty entrypoint and no command, so nothing would run", owner)
+		}
+		// CRI has no way to say "the image's entrypoint with no arguments":
+		// given no Args, containerd runs the image's default command.
+		if s.Entrypoint == nil && s.Command != nil && len(*s.Command) == 0 {
+			return fmt.Errorf("job: %s has an empty command and no entrypoint; CRI would run the image's default command", owner)
 		}
 		if err := checkArgv(owner+" ", s.Entrypoint, s.Command); err != nil {
 			return err

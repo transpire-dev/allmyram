@@ -437,7 +437,7 @@ func TestValidateEntrypoint(t *testing.T) {
 		"job entrypoint with empty first arg":  func(j *Job) { j.Entrypoint = &[]string{"echo"}; j.Command = []string{""} },
 		"service empty entrypoint and command": func(j *Job) { j.Services[1].Entrypoint = empty(); j.Services[1].Command = &[]string{"redis-server"} },
 		"service entrypoint, no command":       func(j *Job) { j.Services[1].Entrypoint = &[]string{"redis-server"} },
-		"service cleared command":              func(j *Job) { j.Services[1].Command = empty() },
+		"service entrypoint, cleared command":  func(j *Job) { j.Services[1].Entrypoint = &[]string{"redis-server"}; j.Services[1].Command = empty() },
 		"service entrypoint, empty first arg":  func(j *Job) { j.Services[1].Entrypoint = &[]string{"echo"}; j.Services[1].Command = &[]string{""} },
 		"service working dir":                  func(j *Job) { j.Services[1].WorkingDir = "/srv/app" },
 	})
@@ -449,6 +449,10 @@ func TestValidateEntrypoint(t *testing.T) {
 			j.Services[1].Entrypoint = empty()
 			j.Services[1].Command = empty()
 		}, `service "b"`},
+		// CRI can't say "the image's entrypoint with no arguments": containerd
+		// would run the image's default command instead.
+		"service cleared command, image entrypoint": {func(j *Job) { j.Services[1].Command = empty() },
+			`service "b" has an empty command and no entrypoint; CRI would run the image's default command`},
 		"service entrypoint[0] empty":        {func(j *Job) { j.Services[1].Entrypoint = &[]string{"", "x"} }, "entrypoint[0] is empty"},
 		"service relative working dir":       {func(j *Job) { j.Services[1].WorkingDir = "srv" }, "working_dir"},
 		"service unclean working dir":        {func(j *Job) { j.Services[1].WorkingDir = "/srv/../etc" }, "working_dir"},
@@ -522,6 +526,7 @@ func TestJSONRoundTripNilSlicePointer(t *testing.T) {
 	j.Entrypoint = nilSlice()
 	j.Services[1].Entrypoint = nilSlice()
 	j.Services[1].Command = &[]string{"redis-server"}
+	j.Services[0].Entrypoint = &[]string{"docker-entrypoint.sh"}
 	j.Services[0].Command = nilSlice()
 	if err := j.Validate(); err != nil {
 		t.Fatalf("job rejected: %v", err)
@@ -543,7 +548,7 @@ func TestJSONRoundTripNilSlicePointer(t *testing.T) {
 			t.Errorf("%s: explicitly empty became %v", name, p)
 		}
 	}
-	if back.Services[0].Entrypoint != nil || back.Services[1].Command == nil {
+	if back.Services[0].Entrypoint == nil || back.Services[1].Command == nil {
 		t.Error("unset or set argvs changed")
 	}
 	if err := back.Validate(); err != nil {
