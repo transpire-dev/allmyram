@@ -21,8 +21,3 @@ version = 3
 
 [plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.runsc]
   runtime_type = 'io.containerd.runsc.v1'
-
-# gVisor's own settings (allmyram-runsc.toml, beside this file).
-[plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.runsc.options]
-  TypeUrl = 'io.containerd.runsc.v1.options'
-  ConfigPath = '/etc/containerd/allmyram-runsc.toml'

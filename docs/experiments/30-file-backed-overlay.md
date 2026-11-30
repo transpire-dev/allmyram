@@ -126,15 +126,18 @@ a pod set without `--allow-flag-override` for the `memory`, `self` and
 
 ### What it changes
 
-- Runners pin `overlay2 = "root:self"` in a runsc config
+- Linux runners pin `overlay2 = "root:self"` in a runsc config
   (`deploy/linux/allmyram-runsc.toml`, installed as
-  `/etc/containerd/allmyram-runsc.toml`, and its copy in the VM image),
-  named by `ConfigPath` in containerd's config. The name is allmyram's
-  own: `/etc/containerd/runsc.toml`, the path gVisor's guide uses, may
-  hold the owner's config. It is runsc's default, written down so that a gVisor upgrade
-  can't change it unnoticed. `self` rather than `dir=`: it is what the
-  design describes, it needs no directory set up, and it can still be
-  capped per pod by annotation, which `dir=` can't.
+  `/etc/containerd/allmyram-runsc.toml`), named by `ConfigPath` in
+  containerd's config. The name is allmyram's own:
+  `/etc/containerd/runsc.toml`, the path gVisor's guide uses, may hold the
+  owner's config. It is runsc's default, written down so that a gVisor
+  upgrade can't change it unnoticed. The Mac VM image is unchanged for
+  now, since changing it means building and pinning a new image; the next
+  image build should pin `overlay2` the same way, through
+  `/etc/containerd/allmyram-runsc.toml`. `self` rather than `dir=`: it is
+  what the design describes, it needs no directory set up, and it can
+  still be capped per pod by annotation, which `dir=` can't.
 - **For Gavin:** `self` puts job data on the disk holding containerd's
   root (smaug's root filesystem; the VM's root disk, not its XFS data
   disk), while kata xtb5's free-space floor watches allmyram's data
@@ -147,7 +150,8 @@ a pod set without `--allow-flag-override` for the `memory`, `self` and
   warden should is open.
 - Not run: the configured values through the runner's own containerd on
   smaug or in the VM (only through the scratch containerd), and anything
-  in the `deploy/vmimage` VM (Garden Linux, containerd 2.3.7). Its config's
-  `options` table follows containerd 2.3.7's source
-  (`GenerateRuntimeOptions` decodes it into `runtimeoptions.Options`, whose
-  fields are `TypeUrl` and `ConfigPath`), untested.
+  in the `deploy/vmimage` VM (Garden Linux, containerd 2.3.7). For that
+  image's containerd 2.x config, containerd 2.3.7's source decodes a
+  runtime's `options` table into `runtimeoptions.Options`
+  (`GenerateRuntimeOptions`), whose fields are `TypeUrl` and `ConfigPath`;
+  untested.
