@@ -101,11 +101,14 @@ func stageGPURun(t *testing.T, s *server) string {
 }
 
 func cudaSampleJob() job.Job {
+	// An explicitly empty entrypoint runs the sample itself, whatever
+	// entrypoint the image sets.
 	return job.Job{
-		Image:   gpuImage,
-		Command: []string{"/cuda-samples/sample"},
-		Limits:  job.Limits{MemoryBytes: 2 << 30, CPUMillis: 2000, Pids: 512},
-		GPU:     true,
+		Image:      gpuImage,
+		Entrypoint: &[]string{},
+		Command:    []string{"/cuda-samples/sample"},
+		Limits:     job.Limits{MemoryBytes: 2 << 30, CPUMillis: 2000, Pids: 512},
+		GPU:        true,
 	}
 }
 

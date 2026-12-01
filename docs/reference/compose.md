@@ -72,6 +72,7 @@ As `docker compose run` flags do:
 | Flag | Effect on the job service |
 |---|---|
 | `--image` | replaces its `image` |
+| `--entrypoint EXE` | replaces its `entrypoint`; `--entrypoint ""` runs the command with no entrypoint |
 | `--env K=V` | adds or replaces a variable |
 | `--workdir` | replaces its `working_dir`; relative to the repo's top level |
 | `--pad`, `--global-pad` | adds a pad, or merges onto the Compose pad of the same name: the flag's path and the options it gives replace the pad's, the rest keep their Compose values; the flag's scope must match the pad's |
@@ -90,8 +91,9 @@ its effective entrypoint, as `nerdctl run` and `nerdctl compose run` do:
 | set | that entrypoint, with the command as its arguments |
 | `[]` or `""` | the command itself |
 
-Without Compose the image's entrypoint always applies. An image with no
-entrypoint, such as `golang`, runs the command itself.
+`--entrypoint` overrides all three. Without Compose the image's entrypoint
+applies unless `--entrypoint` is given. An image with no entrypoint, such
+as `golang`, runs the command itself.
 
 A service's `entrypoint` and `command` keep Compose's meaning: `entrypoint`
 replaces the image's entrypoint and drops its default command; `command`

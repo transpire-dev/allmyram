@@ -215,6 +215,10 @@ func TestRunReadsTheProbesOutput(t *testing.T) {
 	if b.created.Job.Image != probeImage || !strings.Contains(cmd[2], "HTTPS_PROXY") {
 		t.Errorf("probe job %+v", b.created.Job)
 	}
+	// python3 runs directly, whatever entrypoint the image may gain.
+	if ep := b.created.Job.Entrypoint; ep == nil || len(*ep) != 0 {
+		t.Errorf("probe entrypoint %v, want explicitly empty", ep)
+	}
 	if len(b.stopped) != 1 || b.stopped[0] != b.created.RunID {
 		t.Errorf("stopped %v, created %s", b.stopped, b.created.RunID)
 	}

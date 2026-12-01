@@ -157,11 +157,14 @@ func run(ctx context.Context, pollInterval time.Duration, b Backend, probes Prob
 	}
 	command := append([]string{"python3", "-c", probeScript, lanGateway, tailnetPeer,
 		strconv.Itoa(canary.Port()), strings.Join(addrs, ",")}, publicSites...)
+	// An explicitly empty entrypoint runs python3 itself, as an image
+	// entrypoint would otherwise take the command as its arguments.
 	j := job.Job{
-		Image:     probeImage,
-		Command:   command,
-		Limits:    job.Limits{MemoryBytes: 256 << 20, CPUMillis: 500, Pids: 64},
-		TimeLimit: probeTimeLimit,
+		Image:      probeImage,
+		Entrypoint: &[]string{},
+		Command:    command,
+		Limits:     job.Limits{MemoryBytes: 256 << 20, CPUMillis: 500, Pids: 64},
+		TimeLimit:  probeTimeLimit,
 	}
 	if err := j.Validate(); err != nil {
 		return Report{}, err
