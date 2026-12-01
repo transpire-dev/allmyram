@@ -40,6 +40,7 @@ nav = [
         { "Mac VM image" = "reference/mac-vm-image.md" },
     ] },
     { "Explanation" = [
+        { "Agentic development" = "explanation/agentic-development.md" },
         { "Principles" = "explanation/principles.md" },
         { "How allmyram runs" = "explanation/how-allmyram-runs.md" },
     ] },

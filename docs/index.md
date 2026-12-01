@@ -67,6 +67,9 @@ Runners are Debian 13 hosts and Apple-silicon Macs.
 
 ## Explanation
 
+- [Agentic development](explanation/agentic-development.md): why modern
+  agent-driven work outgrows one laptop, why the cloud isn't the whole answer,
+  and how measuring tasks lets slower work move to your hoard.
 - [Principles](explanation/principles.md): the rules the design keeps
   returning to.
 - [How allmyram runs](explanation/how-allmyram-runs.md): the hoard, one job
