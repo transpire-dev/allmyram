@@ -11,8 +11,9 @@ import (
 )
 
 // checkReferences refuses any file the Compose files would pull in through
-// include (its files, env_file and project_directory) or extends.file that
-// lies outside the repo after following symlinks, following those
+// include (its files, env_file and project_directory) or extends.file, or
+// any .env compose-go reads unasked, that lies outside the repo after
+// following symlinks, following those
 // references through every file they name. compose-go doesn't report the
 // files it reads this way, so this reads the raw YAML before compose-go
 // does. Interpolation isn't applied here, so a reference that uses it is
@@ -24,7 +25,8 @@ func checkReferences(files []string, repoTop, top string) error {
 			return err
 		}
 	}
-	return nil
+	// compose-go reads the project's .env, beside the first file, unasked.
+	return c.dotEnv(files[0], filepath.Dir(files[0]))
 }
 
 type referenceChecker struct {
@@ -79,13 +81,26 @@ func (c *referenceChecker) file(f string, extraBases []string) error {
 				return err
 			}
 		}
-		for _, p := range paths {
+		// An include that names no env_file reads the .env in its project
+		// directory: project_directory, or else its first file's directory.
+		projectDirs := nestedBases
+		for i, p := range paths {
 			targets, err := c.resolve(f, "include", p, bases)
 			if err != nil {
 				return err
 			}
 			for _, t := range targets {
 				if err := c.file(t, nestedBases); err != nil {
+					return err
+				}
+				if i == 0 && projectDir == "" {
+					projectDirs = append(projectDirs, filepath.Dir(t))
+				}
+			}
+		}
+		if len(envFiles) == 0 {
+			for _, dir := range projectDirs {
+				if err := c.dotEnv(f, dir); err != nil {
 					return err
 				}
 			}
@@ -113,6 +128,18 @@ func (c *referenceChecker) file(f string, extraBases []string) error {
 		}
 	}
 	return nil
+}
+
+// dotEnv refuses the .env in dir, which compose-go reads without being
+// asked, when it leads outside the repo. from is the file that makes
+// compose-go read it, for the message. compose-go skips a .env that doesn't
+// exist or isn't a file, and so does this.
+func (c *referenceChecker) dotEnv(from, dir string) error {
+	f := filepath.Join(dir, ".env")
+	if !fileExists(f) || inside(c.top, resolvePath(f)) {
+		return nil
+	}
+	return fmt.Errorf("compose: %s: .env %s is outside the repository %s", from, f, c.repoTop)
 }
 
 // resolve returns ref resolved from each of bases, refusing it when it

@@ -27,12 +27,17 @@ Discovery that finds files only above the repo's top level finds none.
 
 - Every Compose file must be inside the repo after following symlinks, and
   so must every file the files pull in: `include` paths and their
-  `env_file` and `project_directory`, `extends.file`, and every service's
-  `env_file`. A reference among those that uses `${VAR}` is refused, since
-  allmyram can't tell where it leads.
+  `env_file` and `project_directory`, `extends.file`, the selected
+  services' `env_file`, and the `.env` files read without being named (the
+  project's, and an `include`'s that names no `env_file`). A reference
+  among those that uses `${VAR}` is refused, since allmyram can't tell
+  where it leads.
 - Interpolation reads the laptop's environment, then the project's `.env`
-  for what the environment lacks. `env_file` contents are read on the
-  laptop. The values become part of the job and travel in its request.
+  for what the environment lacks. The selected services' `env_file`
+  contents are read on the laptop; the other services' are not read at
+  all, so a missing one breaks nothing. The values become part of the job
+  and travel in its request.
+- `label_file` is never read: labels are ignored.
 - Every profile is enabled: which services run follows `depends_on`
   alone.
 - Every service in the files needs `image:` or `build:`, or compose-go

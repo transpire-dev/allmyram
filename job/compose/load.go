@@ -125,17 +125,33 @@ func Load(ctx context.Context, opts Options) (res Result, err error) {
 	if _, ok := project.Services[name]; !ok {
 		return res, &ServiceNotFoundError{Service: name, Files: res.Files}
 	}
+	// Only the selected services run, so only their env_files are read,
+	// and only once each is known to be inside the repo.
+	project, err = project.WithSelectedServices([]string{name})
+	if err != nil {
+		return res, fmt.Errorf("compose: %w", err)
+	}
 	services, err := selectServices(project, name)
 	if err != nil {
 		return res, err
 	}
-
 	var problems []Problem
+	for _, svc := range services {
+		problems = append(problems, checkEnvFiles(svc, top)...)
+	}
+	if len(problems) == 0 {
+		if project, err = project.WithServicesEnvironmentResolved(false); err != nil {
+			return res, fmt.Errorf("compose: %w", err)
+		}
+		if services, err = selectServices(project, name); err != nil {
+			return res, err
+		}
+	}
+
 	for _, svc := range services {
 		warnings, found := checkFields(svc, svc.Name == name)
 		res.Warnings = append(res.Warnings, warnings...)
 		problems = append(problems, found...)
-		problems = append(problems, checkEnvFiles(svc, top)...)
 	}
 	problems = append(problems, checkPorts(services)...)
 	pads, found := mapVolumes(project.Volumes, services, name)
@@ -265,13 +281,17 @@ func envOption(env map[string]string) cli.ProjectOptionsFn {
 // loadProject loads files as nerdctl compose does, with every profile
 // enabled so that selection follows only depends_on. env is the
 // interpolation environment; nil means the process environment. The
-// project's .env fills in what env lacks.
+// project's .env fills in what env lacks. Services' environments are left
+// unresolved, for Load to resolve only those it selects, and label_file is
+// never read: allmyram ignores labels.
 func loadProject(ctx context.Context, files []string, env map[string]string) (*types.Project, error) {
 	po, err := cli.NewProjectOptions(files,
 		envOption(env),
 		cli.WithEnvFiles(),
 		cli.WithDotEnv,
 		cli.WithProfiles([]string{"*"}),
+		cli.WithoutEnvironmentResolution,
+		cli.WithoutLabelsResolution,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("compose: %w", err)
@@ -292,9 +312,10 @@ func loadProject(ctx context.Context, files []string, env map[string]string) (*t
 var noImage = regexp.MustCompile(`^service ("(?:[^"\\]|\\.)*") has neither an image nor a build context specified`)
 
 // checkEnvFiles refuses env_file entries outside the repo: their contents
-// would be sent with the job. An env_file that doesn't exist sends nothing
-// (compose-go has refused it already unless it is optional), so it is
-// skipped: resolvePath could not resolve its symlinks to compare with top.
+// would be sent with the job. It runs before compose-go reads them. An
+// env_file that doesn't exist sends nothing (compose-go refuses it when it
+// resolves the environment, unless it is optional), so it is skipped:
+// resolvePath could not resolve its symlinks to compare with top.
 func checkEnvFiles(svc types.ServiceConfig, top string) []Problem {
 	var problems []Problem
 	for _, f := range svc.EnvFiles {

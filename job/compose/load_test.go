@@ -670,3 +670,103 @@ func TestServiceWithoutImage(t *testing.T) {
 		}
 	}
 }
+
+// The .env files compose-go reads without being asked (the project's, and
+// an include's when it names no env_file) would send their values with the
+// job, so one that leads outside the repo is refused, as an env_file is.
+func TestImplicitDotEnvOutsideRepo(t *testing.T) {
+	outsideDir := t.TempDir()
+	outside := filepath.Join(outsideDir, "secrets.env")
+	writeFile(t, outside, "SECRET=1\n")
+	for name, files := range map[string]map[string]string{
+		"project .env": {
+			"compose.yaml": "services: {job: {image: a:1}}\n",
+			".env":         "LINK",
+		},
+		"include .env": {
+			"compose.yaml": "include: [sub/inc.yaml]\nservices: {job: {image: a:1}}\n",
+			"sub/inc.yaml": "services: {extra: {image: extra:1}}\n",
+			"sub/.env":     "LINK",
+		},
+		"include project_directory .env": {
+			"compose.yaml": "include: [{path: inc.yaml, project_directory: proj}]\nservices: {job: {image: a:1}}\n",
+			"inc.yaml":     "services: {extra: {image: extra:1}}\n",
+			"proj/.env":    "LINK",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			for f, content := range files {
+				p := filepath.Join(dir, f)
+				if content == "LINK" {
+					if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Symlink(outside, p); err != nil {
+						t.Fatal(err)
+					}
+					continue
+				}
+				writeFile(t, p, content)
+			}
+			_, err := load(t, Options{Dir: dir, RepoTop: dir, Command: []string{"true"}})
+			if err == nil || !strings.Contains(err.Error(), "outside the repository") {
+				t.Errorf("err = %v, want the .env refused as outside the repository", err)
+			}
+		})
+	}
+	t.Run("include with env_file", func(t *testing.T) {
+		// An include that names its env_file doesn't read its .env.
+		dir := t.TempDir()
+		writeFile(t, filepath.Join(dir, "compose.yaml"), "include: [{path: sub/inc.yaml, env_file: sub/inc.env}]\nservices: {job: {image: a:1}}\n")
+		writeFile(t, filepath.Join(dir, "sub", "inc.yaml"), "services: {extra: {image: extra:1}}\n")
+		writeFile(t, filepath.Join(dir, "sub", "inc.env"), "X=1\n")
+		if err := os.Symlink(outside, filepath.Join(dir, "sub", ".env")); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := load(t, Options{Dir: dir, RepoTop: dir, Command: []string{"true"}}); err != nil {
+			t.Errorf("Load: %v, want success", err)
+		}
+	})
+}
+
+// allmyram ignores labels, so a service's label_file is never read: one
+// that doesn't exist, or lies outside the repo, changes nothing.
+func TestLabelFileNotRead(t *testing.T) {
+	res, err := loadCompose(t, "services:\n  job:\n    image: a:1\n    label_file: missing.labels\n")
+	if err != nil {
+		t.Fatalf("Load: %v, want the label_file left unread", err)
+	}
+	if res.Job.Image != "a:1" {
+		t.Errorf("Image = %q", res.Job.Image)
+	}
+}
+
+// Only the selected services' environments are resolved, as only they
+// run: a service the job doesn't depend on may name an env_file that this
+// checkout lacks.
+func TestUnselectedServiceEnvFileNotRead(t *testing.T) {
+	const other = "  other:\n    image: o:1\n    env_file: .env.local\n"
+	t.Run("job service", func(t *testing.T) {
+		res, err := loadCompose(t, "services:\n  job:\n    image: a:1\n    environment: {A: '1'}\n"+other)
+		if err != nil {
+			t.Fatalf("Load: %v, want the unselected service's env_file left unread", err)
+		}
+		if res.Job.Env["A"] != "1" || len(res.Job.Services) != 0 {
+			t.Errorf("job %+v, want A=1 and no services", res.Job)
+		}
+	})
+	t.Run("no job service", func(t *testing.T) {
+		_, err := loadCompose(t, "services:\n"+other)
+		var notFound *ServiceNotFoundError
+		if !errors.As(err, &notFound) {
+			t.Errorf("err = %v, want *ServiceNotFoundError so that --image can run without services", err)
+		}
+	})
+	t.Run("selected service still read", func(t *testing.T) {
+		_, err := loadCompose(t, "services:\n  job:\n    image: a:1\n    depends_on: [other]\n"+other)
+		if err == nil || !strings.Contains(err.Error(), ".env.local") {
+			t.Errorf("err = %v, want the dependency's missing env_file reported", err)
+		}
+	})
+}
