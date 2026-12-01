@@ -710,7 +710,8 @@ func (s *server) healthcheck(ctx context.Context, r HealthcheckRequest) Healthch
 // in that service's running container. A check that ran and failed, or ran
 // past its timeout, is a response that is not Healthy; an error means no
 // check ran. Whenever the service is not healthy the response carries the
-// end of its log.
+// end of its log, and every check that ran (or found the service exited)
+// the run's usage so far.
 func (s *server) doHealthcheck(ctx context.Context, r HealthcheckRequest) (resp HealthcheckResponse, err error) {
 	if !runIDPattern.MatchString(r.RunID) {
 		return resp, fmt.Errorf("warden: run id %q is not of the form r-<16 hex digits>", r.RunID)
@@ -759,6 +760,9 @@ func (s *server) doHealthcheck(ctx context.Context, r HealthcheckRequest) (resp 
 		if !resp.Healthy {
 			resp.LogTail = s.serviceLogTail(r.RunID, r.Service)
 		}
+		if err == nil {
+			resp.Usage = s.runUsage(r.RunID)
+		}
 	}()
 	if st.State != runtimeapi.ContainerState_CONTAINER_RUNNING {
 		resp.Exited = true
@@ -786,6 +790,24 @@ func (s *server) doHealthcheck(ctx context.Context, r HealthcheckRequest) (resp 
 		return resp, refuse(fmt.Sprintf("service %q's healthcheck could not run in its image", r.Service), err)
 	}
 	return resp, err
+}
+
+// runUsage is the run's usage so far, or none if it can't be read: usage is
+// a report, so failing to read it is warned about once per run and
+// otherwise ignored.
+func (s *server) runUsage(runID string) Usage {
+	u, err := cgroup.ReadUsage(filepath.Join(s.cfg.CgroupRoot, runID))
+	if err == nil {
+		return Usage(u)
+	}
+	s.mu.Lock()
+	first := !s.usageWarned[runID]
+	s.usageWarned[runID] = true
+	s.mu.Unlock()
+	if first {
+		s.log.Warn("usage unavailable; reporting none", "run_id", runID, "err", err)
+	}
+	return Usage{}
 }
 
 // serviceLogTail is the end of a service's log, or "" if it can't be read:
@@ -1101,17 +1123,7 @@ func (s *server) doStatus(ctx context.Context, runID string) (StatusResponse, er
 	}
 	// Usage is a report, not the run's state: an unreadable file must not
 	// hide a job's exit.
-	if u, err := cgroup.ReadUsage(filepath.Join(s.cfg.CgroupRoot, runID)); err == nil {
-		resp.Usage = Usage(u)
-	} else {
-		s.mu.Lock()
-		first := !s.usageWarned[runID]
-		s.usageWarned[runID] = true
-		s.mu.Unlock()
-		if first {
-			s.log.Warn("usage unavailable; reporting none", "run_id", runID, "err", err)
-		}
-	}
+	resp.Usage = s.runUsage(runID)
 	return resp, nil
 }
 

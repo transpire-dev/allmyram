@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"allmyram/internal/telemetry"
 	"allmyram/internal/warden"
 	"allmyram/job"
 )
@@ -669,5 +670,34 @@ func TestPadsNotPublishedWhenTheJobNeverStarted(t *testing.T) {
 			}
 			assertEmpty(t, g.cfg.StagingRoot)
 		})
+	}
+}
+
+// A waiting run's services use memory and CPU before the job starts: each
+// healthcheck's answer carries the run's usage, which heartbeats show and
+// the run-end report counts.
+func TestUsageWhileWaiting(t *testing.T) {
+	g := newTestRig(t)
+	ends := g.collectRunEnds()
+	use := warden.Usage{MemoryCurrent: 512 << 20, MemoryPeak: gibibyte, CPUUsec: 1500000}
+	g.backend.healthcheck = func(context.Context, string, int) (warden.HealthcheckResponse, error) {
+		return warden.HealthcheckResponse{Output: "not yet", Usage: use}, nil
+	}
+	hc := fastCheck()
+	hc.StartPeriod = time.Hour
+	j := waitingJob(hc)
+	j.TimeLimit = 300 * time.Millisecond
+	id := g.mustSubmit(j)
+	want := []telemetry.RunGauge{{RunID: id, Memory: 512 << 20, CPU: 1500 * time.Millisecond}}
+	deadline := time.Now().Add(2 * time.Second)
+	for !slices.Equal(g.r.RunGauges(), want) {
+		if time.Now().After(deadline) {
+			t.Fatalf("run gauges %+v, want %+v while the run waits", g.r.RunGauges(), want)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	e := nextRunEnd(t, ends)
+	if e.Reason != "TimedOut" || e.MemoryPeak != gibibyte || e.UsedGiBMinutes <= 0 || e.CoreMinutes <= 0 {
+		t.Errorf("run end %+v, want TimedOut with the waiting run's usage", e)
 	}
 }

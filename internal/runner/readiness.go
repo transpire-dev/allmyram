@@ -179,6 +179,11 @@ func (r *Runner) startWhenReady(ctx context.Context, ctl *runCtl, rec Record) *o
 
 		began := time.Now()
 		resp, err := r.backend.Healthcheck(ctx, warden.HealthcheckRequest{RunID: id, Job: j, Service: svc})
+		if err == nil {
+			// The run's services use memory and CPU before its job starts;
+			// watch's status polls take over once it has.
+			r.usage.polled(id, resp.Usage, time.Now())
+		}
 		var refused *warden.Error
 		switch {
 		case err != nil && ctx.Err() != nil:

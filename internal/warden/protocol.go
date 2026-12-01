@@ -110,8 +110,11 @@ type HealthcheckResponse struct {
 	// text it wrote, with CRI's timestamps and stream tags taken out, at
 	// most MaxReportBytes.
 	LogTail string
-	Error   string
-	Detail  string `json:",omitempty"` // as in CreateResponse
+	// Usage is the run's usage so far, as in StatusResponse, so that a run
+	// whose job waits on its services is metered before its job starts.
+	Usage
+	Error  string
+	Detail string `json:",omitempty"` // as in CreateResponse
 }
 
 // Error is a failure the warden reported for an operation whose client

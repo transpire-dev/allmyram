@@ -1032,11 +1032,12 @@ func TestStatusReportsUsage(t *testing.T) {
 }
 
 // writeUsageFiles makes <CgroupRoot>/<runID> hold the given memory.peak,
-// memory.current and cpu.stat contents.
+// memory.current and cpu.stat contents, making the directory unless the
+// run's Create has.
 func writeUsageFiles(t *testing.T, cfg ServerConfig, runID, peak, current, cpuStat string) string {
 	t.Helper()
 	dir := filepath.Join(cfg.CgroupRoot, runID)
-	if err := os.Mkdir(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	for name, content := range map[string]string{"memory.peak": peak, "memory.current": current, "cpu.stat": cpuStat} {
@@ -1781,6 +1782,31 @@ func TestHealthcheckExited(t *testing.T) {
 	}
 	if calls := fake.execCalls(); len(calls) != 0 {
 		t.Errorf("ran a check in an exited container: %+v", calls)
+	}
+}
+
+// Every check's answer, healthy, not or exited, carries the run's usage so
+// far, so a run waiting on its services is metered.
+func TestHealthcheckReportsUsage(t *testing.T) {
+	want := Usage{MemoryPeak: 1000, MemoryCurrent: 500, CPUUsec: 1234}
+	for name, setup := range map[string]func(*fakeCRI){
+		"healthy":   func(f *fakeCRI) { f.execResult = fakeExec{exit: 0} },
+		"unhealthy": func(f *fakeCRI) { f.execResult = fakeExec{exit: 1} },
+		"exited": func(f *fakeCRI) {
+			f.sandboxMu.Lock()
+			f.containers["db"] = &runtimeapi.ContainerStatus{Id: "ctr-db", State: runtimeapi.ContainerState_CONTAINER_EXITED, ExitCode: 1}
+			f.sandboxMu.Unlock()
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			client, cfg, fake, run, j := healthRun(t)
+			setup(fake)
+			writeUsageFiles(t, cfg, run, "1000\n", "500\n", "usage_usec 1234\nuser_usec 1000\n")
+			resp, err := client.Healthcheck(context.Background(), HealthcheckRequest{RunID: run, Job: j, Service: "db"})
+			if err != nil || resp.Usage != want {
+				t.Errorf("Healthcheck = %+v, %v; want usage %+v", resp, err, want)
+			}
+		})
 	}
 }
 
