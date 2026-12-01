@@ -47,7 +47,7 @@ was changed to TCP.
 ## Step 1: the dry run
 
 `allmyram run --dry-run -- psql -h db -U postgres -c 'select 1'` exited 0
-and printed the job: image `postgres:18` with the command replaced,
+and printed the job: image `docker.io/library/postgres:18` with the command replaced,
 `PGPASSWORD`, the default limits (4 GiB, 4 CPUs, 4096 pids), service `db`
 with its environment and healthcheck (`timeout` 30s and `retries` 3 from
 Compose's defaults), `depends_on` `db` healthy, and the alias `job`. The

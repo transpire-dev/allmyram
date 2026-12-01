@@ -1930,7 +1930,7 @@ func TestCancelDuringPadClone(t *testing.T) {
 // is not published, and its result says why. A read-only pad needs no
 // reason, and neither does a run whose job Reconcile's Stop says never
 // started: its outcome publishes nothing. When that Stop can't tell (no
-// pod), the pad says the job's run couldn't be confirmed.
+// pod), the restart, or pads being unavailable, is still the reason.
 func TestUnpublishedPadSaysWhy(t *testing.T) {
 	yes, no := true, false
 	for _, tc := range []struct {
