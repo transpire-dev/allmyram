@@ -355,7 +355,10 @@ func TestComposeServicesIntegration(t *testing.T) {
 		Services: []job.Service{{
 			Name: "db", Image: "docker.io/library/postgres:18",
 			Env: map[string]string{"POSTGRES_PASSWORD": "t"},
-			Healthcheck: &job.Healthcheck{Test: []string{"CMD", "pg_isready", "-U", "postgres"},
+			// -h localhost checks over TCP: the image's init runs a
+			// temporary server on the unix socket alone, which a socket
+			// check would pass before the real server listens.
+			Healthcheck: &job.Healthcheck{Test: []string{"CMD", "pg_isready", "-h", "localhost", "-U", "postgres"},
 				Interval: time.Second, Timeout: 5 * time.Second, StartInterval: time.Second, Retries: 3},
 		}},
 		DependsOn: []job.Dependency{{Service: "db", Condition: job.ServiceHealthy}},

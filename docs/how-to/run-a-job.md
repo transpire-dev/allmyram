@@ -78,11 +78,14 @@ allmyram does with every field.
   `healthcheck` and depend on it with `condition: service_healthy`. Set
   its timings: as in Docker, the first check runs one interval after the
   service starts, so a healthcheck that sets only `test` holds the job
-  back 30 seconds. For example:
+  back 30 seconds. Check the way the job will connect: Postgres's image
+  first runs a temporary server that listens only on its unix socket, so
+  `pg_isready` without `-h localhost` can pass before the real server
+  takes TCP connections. For example:
 
     ```yaml
     healthcheck:
-      test: ["CMD", "pg_isready", "-U", "app"]
+      test: ["CMD", "pg_isready", "-h", "localhost", "-U", "app"]
       interval: 5s
       start_period: 60s
       start_interval: 1s

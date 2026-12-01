@@ -49,6 +49,11 @@ No predictions were written down before the run.
 - **`ExecSync` of `pg_isready` in Postgres's container tracks Postgres's
   start-up exactly**: no response while initdb runs, rejecting while the
   server starts, then accepting.
+  Correction (2026-12-01): only over TCP. The check here used the unix
+  socket, which the image's temporary init server also answers on, with
+  `listen_addresses=''`. A job that connected by name in that window was
+  refused (`TestComposeServicesIntegration` on smaug); `pg_isready -h
+  localhost` passes only once the real server listens on TCP.
 - **The image's data path is writable**, and it is not in the container's
   root filesystem. containerd's CRI gives every path an image declares as a
   `VOLUME` a directory of its own on the host,
