@@ -260,12 +260,15 @@ func checkDependsOn(svc types.ServiceConfig, _ bool) []finding {
 // is warned about, since the name resolves anyway.
 func checkLinks(svc types.ServiceConfig, _ bool) []finding {
 	var out []finding
+	bare := false
 	for _, l := range svc.Links {
 		if name, alias, ok := strings.Cut(l, ":"); ok && alias != name {
 			out = append(out, finding{refused, "links", fmt.Sprintf("%s: %s", l, reasonLinkAlias)})
+		} else {
+			bare = true
 		}
 	}
-	if len(out) == 0 {
+	if bare {
 		out = append(out, finding{warned, "links", reasonUnsupported})
 	}
 	return out

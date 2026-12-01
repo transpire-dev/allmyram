@@ -286,6 +286,29 @@ func TestRefusedFields(t *testing.T) {
 		}
 	})
 
+	t.Run("a bare link beside an aliased one is still warned about", func(t *testing.T) {
+		res, err := loadCompose(t, `services:
+  job:
+    image: job:1
+    depends_on: [db]
+  db:
+    image: db:1
+    links: [cache, "store:shop"]
+    depends_on: [cache, store]
+  cache:
+    image: cache:1
+  store:
+    image: store:1
+`)
+		problems := refusal(t, err)
+		if len(problems) != 1 || problems[0].Field != "links" || !strings.HasPrefix(problems[0].Reason, "store:shop: ") {
+			t.Errorf("Problems = %+v, want only store:shop refused", problems)
+		}
+		if len(res.Warnings) != 1 || !strings.HasPrefix(res.Warnings[0], "Ignoring: service db: links: ") {
+			t.Errorf("Warnings = %q, want one about the bare link", res.Warnings)
+		}
+	})
+
 	t.Run("a refusal still returns the warnings", func(t *testing.T) {
 		res, err := loadCompose(t, fieldCase{lines: "hostname: dbhost\nprivileged: true\n"}.compose())
 		refusal(t, err)
