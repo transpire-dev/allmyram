@@ -79,12 +79,14 @@ type Job struct {
 	// runs Command directly and is written as [] on the wire.
 	Entrypoint *[]string `json:"entrypoint,omitempty"`
 	// Command replaces the image's default command, and is required.
-	Command    []string          `json:"command"`
-	Env        map[string]string `json:"env,omitempty"`
-	WorkingDir string            `json:"working_dir,omitempty"`
-	Limits     Limits            `json:"limits"`
-	TimeLimit  time.Duration     `json:"time_limit,omitempty"` // wire form: see MarshalJSON
-	Services   []Service         `json:"services,omitempty"`
+	Command []string          `json:"command"`
+	Env     map[string]string `json:"env,omitempty"`
+	// WorkingDir is where Command runs, relative to the workspace and
+	// clean; empty is the workspace itself.
+	WorkingDir string        `json:"working_dir,omitempty"`
+	Limits     Limits        `json:"limits"`
+	TimeLimit  time.Duration `json:"time_limit,omitempty"` // wire form: see MarshalJSON
+	Services   []Service     `json:"services,omitempty"`
 	// GPU asks for the runner's GPU (beta); the warden refuses the job if it
 	// has none.
 	GPU bool `json:"gpu,omitempty"`
@@ -157,6 +159,10 @@ func (j Job) Validate() error {
 		clean := path.Clean(j.WorkingDir)
 		if path.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, "../") {
 			return fmt.Errorf("job: working_dir %q must be relative and stay inside the workspace", j.WorkingDir)
+		}
+		// One directory has one form, so it makes one job and content hash.
+		if clean != j.WorkingDir || clean == "." {
+			return fmt.Errorf("job: working_dir %q must be clean, and empty for the workspace itself", j.WorkingDir)
 		}
 	}
 	if err := checkEnv("job", j.Env); err != nil {

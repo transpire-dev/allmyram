@@ -721,6 +721,16 @@ func TestRunFlagsOverCompose(t *testing.T) {
 			t.Errorf("without --workdir: stderr = %q, want the working_dir refusal", stderr)
 		}
 	})
+	// --workdir is cleaned, so the same directory makes the same job, and
+	// the top level is "" as Compose's /workspace is.
+	t.Run("--workdir cleaned", func(t *testing.T) {
+		repoWith(t, map[string]string{"compose.yaml": "services:\n  job:\n    image: alpine\n    working_dir: /elsewhere\n"})
+		for given, want := range map[string]string{".": "", "./sub/": "sub", "sub/../other": "other", "": "", "nonexistent/..": ""} {
+			if j, _ := parseRun(t, "--runner", "smaug", "--workdir", given, "--", "true"); j.WorkingDir != want {
+				t.Errorf("--workdir %q: WorkingDir = %q, want %q", given, j.WorkingDir, want)
+			}
+		}
+	})
 }
 
 func TestRunNoJobService(t *testing.T) {

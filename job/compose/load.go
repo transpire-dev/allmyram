@@ -40,7 +40,7 @@ type Options struct {
 	Files        []string          // replaces discovery when set; relative paths are from Dir
 	Service      string            // "" means "job"
 	Command      []string          // replaces the job service's command
-	WorkingDir   string            // replaces the job service's working_dir, relative to RepoTop; "" keeps Compose's
+	WorkingDir   *string           // replaces the job service's working_dir: clean, relative to RepoTop, "" for the top; nil keeps Compose's
 	Env          map[string]string // interpolation; nil means the process environment
 }
 

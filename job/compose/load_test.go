@@ -331,9 +331,11 @@ func TestJobService(t *testing.T) {
 		}
 	})
 	t.Run("Options.WorkingDir replaces working_dir unchecked", func(t *testing.T) {
-		res := mustLoad(t, Options{Dir: top, RepoTop: top, Service: "elsewhere", WorkingDir: "sub", Command: []string{"true"}})
-		if res.Job.WorkingDir != "sub" {
-			t.Errorf("WorkingDir = %q, want sub", res.Job.WorkingDir)
+		for _, wd := range []string{"sub", ""} {
+			res := mustLoad(t, Options{Dir: top, RepoTop: top, Service: "elsewhere", WorkingDir: &wd, Command: []string{"true"}})
+			if res.Job.WorkingDir != wd {
+				t.Errorf("WorkingDir = %q, want %q", res.Job.WorkingDir, wd)
+			}
 		}
 	})
 }

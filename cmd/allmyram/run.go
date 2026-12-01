@@ -9,6 +9,7 @@ import (
 	"io"
 	"math"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -359,11 +360,21 @@ flags:
 		return usage("%v", err)
 	}
 
+	// --workdir is cleaned, so one directory makes one job, with the top
+	// level as "" as Compose's /workspace is.
+	var wd *string
+	if given["workdir"] {
+		clean := path.Clean(*workdir)
+		if clean == "." {
+			clean = ""
+		}
+		wd = &clean
+	}
 	var j job.Job
 	fromCompose := false
 	if !*noCompose {
 		j, fromCompose, err = composeJob(context.Background(), compose.Options{
-			Dir: dir, Files: composeFiles, Service: *service, Command: fs.Args(), WorkingDir: *workdir,
+			Dir: dir, Files: composeFiles, Service: *service, Command: fs.Args(), WorkingDir: wd,
 		}, given["service"], given["image"], stderr)
 		if err != nil {
 			return usage("%v", err)
@@ -380,8 +391,8 @@ flags:
 	if j.Image == "" {
 		return usage("--image is required")
 	}
-	if given["workdir"] {
-		j.WorkingDir = *workdir
+	if wd != nil {
+		j.WorkingDir = *wd
 	}
 	if given["entrypoint"] {
 		ep := []string{}
