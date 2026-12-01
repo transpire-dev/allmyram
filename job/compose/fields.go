@@ -362,6 +362,9 @@ func checkNames(svc types.ServiceConfig, isJob bool) []Problem {
 	case !isJob && svc.Name == job.MainContainer:
 		problems = append(problems, Problem{Service: svc.Name, Field: "name",
 			Reason: "reserved for the job's own container"})
+	case svc.Name == "localhost":
+		problems = append(problems, Problem{Service: svc.Name, Field: "name",
+			Reason: "reserved: it names each container itself"})
 	}
 	check := func(field, name string) {
 		if name != "" && !job.ValidHostname(name) {

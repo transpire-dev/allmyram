@@ -63,7 +63,7 @@ lists below.
 A selected service's name must be a lowercase DNS label (letters, digits
 and `-`, at most 63). Compose also allows capitals and `_`; allmyram
 refuses those names rather than change them. `main` is reserved for the
-job's own container.
+job's own container, and `localhost` for each container itself.
 
 ## Flags on top of the job service
 
@@ -274,7 +274,7 @@ Every container of the job mounts one hosts file, read-only, at
 `localhost`, the pod's hostname (the run ID), every service's name, every
 `container_name`, default-network alias and `hostname`, and the job
 service's own name. No two containers may share a name, compared without
-case, and `localhost` can't be an alias.
+case, and `localhost` can't be a service's name or an extra name.
 
 Every container, services included, gets `HTTP_PROXY` and `HTTPS_PROXY`
 pointing at the runner's proxy, and `NO_PROXY` listing `localhost`,

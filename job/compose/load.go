@@ -89,9 +89,12 @@ func (e *RefusalError) Error() string {
 	return strings.Join(lines, "\n")
 }
 
-// Load builds the job from the Compose files opts finds or names. The job
-// is not validated: its Image may be empty and its Limits are zero, for the
-// caller to fill in before calling Validate.
+// Load builds the job from the Compose files opts finds or names. It
+// refuses what job.Validate would refuse in what the Compose files supply,
+// but the job is not validated: its Image may be empty and its Limits are
+// zero, for the caller to fill in before calling Validate, and the job
+// service's image and entrypoint are left to Validate, since flags can
+// replace them.
 //
 // compose-go's own warnings (it logs them through logrus) are gathered into
 // Result.Warnings instead of reaching stderr. On an error, including a
@@ -158,6 +161,7 @@ func Load(ctx context.Context, opts Options) (res Result, err error) {
 	problems = append(problems, found...)
 	j, found := translate(services, name, opts.Command, opts.WorkingDir)
 	problems = append(problems, found...)
+	problems = append(problems, checkJob(services, name, pads)...)
 	if len(problems) > 0 {
 		return res, &RefusalError{Problems: problems}
 	}

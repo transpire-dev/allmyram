@@ -454,10 +454,12 @@ files became, and the tests' main surface for the translation.
 
   Refusals are a typed error listing every problem found, so a caller sees
   all of them at once. `Load` distinguishes "no Compose files" (a sentinel
-  error the CLI treats as `--no-compose`) from "no such service". It does
-  not validate the job: the CLI applies its flags first (limits come from
-  flags, and `--image` may replace the job service's image), then calls
-  `Validate`. Every service in the files must set `image:` or `build:`, as
+  error the CLI treats as `--no-compose`) from "no such service". It
+  refuses, in the same typed error and naming the Compose field, everything
+  `Validate` would refuse in what the Compose files supply, but it does not
+  validate the job: the CLI applies its flags first (limits come from
+  flags, and `--image`, `--entrypoint` and `--workdir` may replace the job
+  service's), then calls `Validate`. Every service in the files must set `image:` or `build:`, as
   nerdctl compose and Docker Compose require; compose-go refuses the file
   otherwise, and `Load` rewords that refusal to name the service. Every
   selected service, the job service included, must also set `image:`, since

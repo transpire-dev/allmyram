@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path"
 	"regexp"
@@ -169,6 +170,9 @@ func (j Job) Validate() error {
 		if s.Name == MainContainer {
 			return fmt.Errorf("job: service name %q is reserved for the job's own container", s.Name)
 		}
+		if s.Name == "localhost" {
+			return fmt.Errorf("job: service name %q is reserved: it names each container itself", s.Name)
+		}
 		if seen[s.Name] {
 			return fmt.Errorf("job: duplicate service %q", s.Name)
 		}
@@ -227,19 +231,28 @@ func checkArgv(owner string, entrypoint, command *[]string) error {
 
 // validate reports the first reason the healthcheck cannot be run.
 func (h Healthcheck) validate(owner string) error {
+	if err := h.Check(); err != nil {
+		return fmt.Errorf("job: %s healthcheck %w", owner, err)
+	}
+	return nil
+}
+
+// Check reports the first reason the healthcheck cannot be run, as Validate
+// does for a service's, without naming the service.
+func (h Healthcheck) Check() error {
 	ok := len(h.Test) >= 2 && h.Test[1] != "" &&
 		(h.Test[0] == "CMD" || h.Test[0] == "CMD-SHELL" && len(h.Test) == 2)
 	if !ok {
-		return fmt.Errorf("job: %s healthcheck test %q must be [\"CMD\", program, args...] or [\"CMD-SHELL\", script]", owner, h.Test)
+		return fmt.Errorf("test %q must be [\"CMD\", program, args...] or [\"CMD-SHELL\", script]", h.Test)
 	}
 	if h.Interval <= 0 || h.Timeout <= 0 || h.StartInterval <= 0 {
-		return fmt.Errorf("job: %s healthcheck interval, timeout and start_interval must all be positive", owner)
+		return errors.New("interval, timeout and start_interval must all be positive")
 	}
 	if h.StartPeriod < 0 {
-		return fmt.Errorf("job: %s healthcheck start_period %v is negative", owner, h.StartPeriod)
+		return fmt.Errorf("start_period %v is negative", h.StartPeriod)
 	}
 	if h.Retries < 1 {
-		return fmt.Errorf("job: %s healthcheck retries %d must be at least 1", owner, h.Retries)
+		return fmt.Errorf("retries %d must be at least 1", h.Retries)
 	}
 	return nil
 }
@@ -316,6 +329,22 @@ func underOrEqual(p, dir string) bool {
 // ValidPadName reports whether name is acceptable as a pad's name.
 func ValidPadName(name string) bool { return serviceName.MatchString(name) }
 
+// CheckPadPath reports why a pad can't be mounted at p, or nil if it can.
+func CheckPadPath(p string) error {
+	if !path.IsAbs(p) || path.Clean(p) != p {
+		return fmt.Errorf("path %q must be absolute and clean", p)
+	}
+	if p == "/" || p == "/tmp" {
+		return fmt.Errorf("path %q is reserved", p)
+	}
+	for _, r := range padReservedPaths {
+		if underOrEqual(p, r) {
+			return fmt.Errorf("path %q is reserved", p)
+		}
+	}
+	return nil
+}
+
 // validatePads reports the first reason the pad list cannot be mounted.
 func validatePads(pads []Pad) error {
 	if len(pads) > MaxPads {
@@ -333,16 +362,8 @@ func validatePads(pads []Pad) error {
 		if p.Scope != PadRepo && p.Scope != PadGlobal {
 			return fmt.Errorf("job: pad %q has unknown scope %q", p.Name, p.Scope)
 		}
-		if !path.IsAbs(p.Path) || path.Clean(p.Path) != p.Path {
-			return fmt.Errorf("job: pad %q path %q must be absolute and clean", p.Name, p.Path)
-		}
-		if p.Path == "/" || p.Path == "/tmp" {
-			return fmt.Errorf("job: pad %q path %q is reserved", p.Name, p.Path)
-		}
-		for _, r := range padReservedPaths {
-			if underOrEqual(p.Path, r) {
-				return fmt.Errorf("job: pad %q path %q is reserved", p.Name, p.Path)
-			}
+		if err := CheckPadPath(p.Path); err != nil {
+			return fmt.Errorf("job: pad %q %w", p.Name, err)
 		}
 		for _, q := range pads[:i] {
 			if underOrEqual(p.Path, q.Path) || underOrEqual(q.Path, p.Path) {
@@ -376,16 +397,27 @@ func ValidBranch(branch string) error {
 	return nil
 }
 
-// checkEnv rejects the proxy variables, which the warden sets itself.
+// checkEnv rejects malformed keys and the proxy variables, which the warden
+// sets itself.
 func checkEnv(owner string, env map[string]string) error {
 	for k := range env {
-		if k == "" || strings.Contains(k, "=") {
-			return fmt.Errorf("%s: env key %q is empty or contains '='", owner, k)
+		if err := CheckEnvKey(k); err != nil {
+			return fmt.Errorf("%s: env %w", owner, err)
 		}
-		switch strings.ToUpper(k) {
-		case "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY":
-			return fmt.Errorf("%s: env %q is set by the warden and cannot be overridden", owner, k)
-		}
+	}
+	return nil
+}
+
+// CheckEnvKey reports why a job or service can't set the environment
+// variable k: a malformed key, or a proxy variable, which the warden sets
+// itself.
+func CheckEnvKey(k string) error {
+	if k == "" || strings.Contains(k, "=") {
+		return fmt.Errorf("key %q is empty or contains '='", k)
+	}
+	switch strings.ToUpper(k) {
+	case "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY":
+		return fmt.Errorf("%q is set by the warden and cannot be overridden", k)
 	}
 	return nil
 }
