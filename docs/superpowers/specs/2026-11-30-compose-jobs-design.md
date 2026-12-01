@@ -333,8 +333,9 @@ and the runner does the rest; the warden stays small (see the principles):
 - A run can end while its job's container is being started (its time
   limit fires, say), so the runner can't tell from its own calls whether
   the job ran. The warden's Stop says, from what containerd reports before
-  it removes the pod: the job's container started unless containerd has
-  none, or has one whose start failed. With the pod already gone the
+  it removes the pod: the job's container started only if containerd
+  gives it a start time, so one whose start failed or never finished did
+  not. With the pod already gone the
   warden can't tell. Only a run whose job the warden saw start publishes
   its pads: when it can't tell, nothing is published and each writable
   pad says so, since publishing a job that never ran could replace a

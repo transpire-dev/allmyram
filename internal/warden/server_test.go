@@ -515,8 +515,10 @@ type fakeCRI struct {
 	// on blocked, waits for its context to end, and reports the context's
 	// error on unblocked.
 	blockExec, blockStarts atomic.Bool
-	blocked                chan struct{}
-	unblocked              chan error
+	// blockStatus makes ContainerStatus wait for its context to end.
+	blockStatus atomic.Bool
+	blocked     chan struct{}
+	unblocked   chan error
 }
 
 type fakeExec struct {
@@ -640,7 +642,11 @@ func (f *fakeCRI) RuntimeType(_ context.Context, handler string) (string, error)
 	}
 	return "", fmt.Errorf("fake cri: no runtime handler %q", handler)
 }
-func (f *fakeCRI) ContainerStatus(_ context.Context, _, name string) (*runtimeapi.ContainerStatus, error) {
+func (f *fakeCRI) ContainerStatus(ctx context.Context, _, name string) (*runtimeapi.ContainerStatus, error) {
+	if f.blockStatus.Load() {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
 	f.sandboxMu.Lock()
 	defer f.sandboxMu.Unlock()
 	if f.statusErr != nil {
@@ -1098,11 +1104,12 @@ func TestStopFailureKeepsUsage(t *testing.T) {
 }
 
 // Stop reports whether the job's own container started, as containerd saw
-// it before the pod went: the runner publishes a run's pads by it. A
-// container whose start failed (exited, never started) did not; one created
-// but not yet running may be starting, so it counts. With no pod to look
-// in, or containerd unable to say, the answer is unknown, and the Stop goes
-// on.
+// it before the pod went: the runner publishes a run's pads by it. It
+// started only if CRI gives it a start time, whatever its state: one created
+// whose start failed or was cancelled, one whose start failed (exited with
+// StartError), and one in a state CRI doesn't name, all without a start
+// time, did not. With no pod to look in, or containerd unable to say, the
+// answer is unknown, and the Stop goes on.
 func TestStopReportsWhetherTheJobStarted(t *testing.T) {
 	yes, no := true, false
 	for _, tc := range []struct {
@@ -1114,7 +1121,9 @@ func TestStopReportsWhetherTheJobStarted(t *testing.T) {
 	}{
 		{name: "running", main: &runtimeapi.ContainerStatus{State: runtimeapi.ContainerState_CONTAINER_RUNNING, StartedAt: 1}, want: &yes},
 		{name: "exited after running", main: &runtimeapi.ContainerStatus{State: runtimeapi.ContainerState_CONTAINER_EXITED, StartedAt: 1, FinishedAt: 2}, want: &yes},
-		{name: "created, maybe starting", main: &runtimeapi.ContainerStatus{State: runtimeapi.ContainerState_CONTAINER_CREATED}, want: &yes},
+		{name: "created, never started", main: &runtimeapi.ContainerStatus{State: runtimeapi.ContainerState_CONTAINER_CREATED}, want: &no},
+		{name: "unknown state, never started", main: &runtimeapi.ContainerStatus{State: runtimeapi.ContainerState_CONTAINER_UNKNOWN}, want: &no},
+		{name: "unknown state after starting", main: &runtimeapi.ContainerStatus{State: runtimeapi.ContainerState_CONTAINER_UNKNOWN, StartedAt: 1}, want: &yes},
 		{name: "start failed", main: &runtimeapi.ContainerStatus{State: runtimeapi.ContainerState_CONTAINER_EXITED, FinishedAt: 2, Reason: "StartError"}, want: &no},
 		{name: "never created", want: &no},
 		{name: "no pod", noPod: true},
@@ -1153,6 +1162,31 @@ func showBool(b *bool) string {
 		return "unknown"
 	}
 	return strconv.FormatBool(*b)
+}
+
+// Asking containerd whether the job started is a report: a ContainerStatus
+// that never answers is given up after a short time, the answer is
+// unknown, and the pod is still removed within the Stop's deadline.
+func TestStopDoesNotWaitOnAStalledStatus(t *testing.T) {
+	cfg, _ := testConfig(t)
+	fake := newFakeCRI(false)
+	fake.blockStatus.Store(true)
+	run := job.NewRunID()
+	fake.sandboxes = []cri.Pod{{ID: "pod-1", Labels: map[string]string{LabelRunID: run}}}
+	client := startFakeServer(t, cfg, fake, func(s *server) { s.stopProbeTimeout = 100 * time.Millisecond })
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	began := time.Now()
+	resp, err := client.Stop(ctx, run)
+	if err != nil || resp.JobStarted != nil {
+		t.Fatalf("Stop = %+v, %v; want JobStarted unknown and no error", resp, err)
+	}
+	if took := time.Since(began); took > time.Second {
+		t.Errorf("Stop took %v, want it to give up on the status well within its deadline", took)
+	}
+	if !slices.Equal(fake.removedPods(), []string{"pod-1"}) {
+		t.Errorf("removed pods %v, want pod-1", fake.removedPods())
+	}
 }
 
 func TestStopWithoutCgroup(t *testing.T) {

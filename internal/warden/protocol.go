@@ -47,10 +47,10 @@ type Usage struct {
 type StopResponse struct {
 	Usage
 	// JobStarted says whether the job's own container (job.MainContainer)
-	// started, as containerd saw it before Stop removed the run's pod: a
-	// container whose start failed did not, one created and maybe starting
-	// did. It is nil when the warden can't tell: the run had no pod left,
-	// or containerd could not say.
+	// started, as containerd saw it before Stop removed the run's pod: only
+	// if CRI gives it a start time, whatever its state. It is nil when the
+	// warden can't tell: the run had no pod left, or containerd could not
+	// say in time.
 	JobStarted *bool `json:",omitempty"`
 	Error      string
 }

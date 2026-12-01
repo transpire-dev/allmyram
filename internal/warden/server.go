@@ -45,6 +45,10 @@ const (
 	// doubles up to the maximum.
 	acceptBackoffMin = 5 * time.Millisecond
 	acceptBackoffMax = time.Second
+	// stopProbeTimeout bounds Stop's question to containerd of whether the
+	// job's container started, leaving the rest of Stop's time to remove
+	// the run.
+	stopProbeTimeout = 5 * time.Second
 )
 
 // criAPI is what the server needs from containerd; *cri.Client provides it.
@@ -66,8 +70,11 @@ type server struct {
 	cri           criAPI
 	log           *slog.Logger
 	createTimeout time.Duration
-	readTimeout   time.Duration
-	writeTimeout  time.Duration
+	// stopProbeTimeout bounds Stop's question to containerd of whether the
+	// job's container started.
+	stopProbeTimeout time.Duration
+	readTimeout      time.Duration
+	writeTimeout     time.Duration
 	// cgroupMount is where cgroup v2 is mounted; tests move it.
 	cgroupMount string
 
@@ -199,6 +206,9 @@ func newServer(cfg ServerConfig, api criAPI) *server {
 		s.log = slog.Default()
 	}
 	s.bootTime = readBootTime
+	if s.stopProbeTimeout == 0 {
+		s.stopProbeTimeout = stopProbeTimeout
+	}
 	if s.createTimeout == 0 {
 		s.createTimeout = DefaultCreateTimeout
 	}
@@ -966,14 +976,18 @@ func (s *server) doStop(ctx context.Context, runID string) (StopResponse, error)
 }
 
 // jobStarted reports whether the job's own container started in any of the
-// run's pods: it did if containerd has it, unless it exited without ever
-// starting (its start failed). One created and not yet running may be
-// starting, so it counts. It is nil when there is no pod to look in, or
-// containerd can't say; that is a report, so it doesn't fail the Stop.
+// run's pods: it did only if CRI gives it a start time, whatever its state.
+// One created whose start failed or was cancelled, one that exited with
+// StartError, and one in a state CRI doesn't name have none. It is nil when
+// there is no pod to look in, or containerd can't say within
+// stopProbeTimeout; that is a report, so it neither fails the Stop nor
+// takes the time the Stop needs to remove the pods.
 func (s *server) jobStarted(ctx context.Context, runID string, pods []string) *bool {
 	if len(pods) == 0 {
 		return nil
 	}
+	ctx, cancel := context.WithTimeout(ctx, s.stopProbeTimeout)
+	defer cancel()
 	started := false
 	for _, id := range pods {
 		st, err := s.cri.ContainerStatus(ctx, id, mainName)
@@ -981,9 +995,7 @@ func (s *server) jobStarted(ctx context.Context, runID string, pods []string) *b
 			s.log.Warn("could not tell whether the job's container started", "run_id", runID, "err", err)
 			return nil
 		}
-		neverStarted := st == nil ||
-			st.State == runtimeapi.ContainerState_CONTAINER_EXITED && st.StartedAt == 0
-		started = started || !neverStarted
+		started = started || st != nil && st.StartedAt != 0
 	}
 	return &started
 }
