@@ -51,7 +51,7 @@ func TestLoadRefusesWhatValidateWould(t *testing.T) {
 			"  db:\n    image: d:1\n    networks: {default: {aliases: [job]}}\n", "db", "aliases", "service job"},
 		{"hostname names a mixed-case service", "services:\n  job:\n    image: a:1\n    hostname: mydb\n" + dependsOn("MyDB") +
 			"  MyDB:\n    image: d:1\n", "job", "hostname", "service MyDB"},
-		{"two services share an alias","services:\n  job:\n    image: a:1\n" + dependsOn("db", "web") +
+		{"two services share an alias", "services:\n  job:\n    image: a:1\n" + dependsOn("db", "web") +
 			"  db:\n    image: d:1\n    networks: {default: {aliases: [store]}}\n  web:\n    image: w:1\n    container_name: Store\n",
 			"web", "container_name", "service db"},
 		{"pad at /tmp", "services:\n  job:\n    image: a:1\n    volumes: [cache:/tmp]\nvolumes: {cache: {x-allmyram: {pad: }}}\n",

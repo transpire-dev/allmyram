@@ -182,6 +182,37 @@ func TestWarnedFields(t *testing.T) {
 		})
 	}
 
+	// A pad is mounted from the runner's disk, so a tmpfs at or under a pad's
+	// path is in the pad, wherever the pad is.
+	for name, lines := range map[string]string{
+		"tmpfs under a pad under /tmp":        "volumes: [\"cache:/tmp/cache\"]\ntmpfs: [\"/tmp/cache/work:size=64m\"]\n",
+		"tmpfs volume under a pad under /tmp": "volumes: [\"cache:/tmp/cache\", {type: tmpfs, target: /tmp/cache/work}]\n",
+		"tmpfs at a pad under /tmp":           "volumes: [\"cache:/tmp/cache\"]\ntmpfs: [/tmp/cache/]\n",
+		"tmpfs under a pad elsewhere":         "volumes: [\"cache:/cache\"]\ntmpfs: [/cache/work]\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := fieldCase{service: "job", lines: lines, top: "volumes: {cache: {x-allmyram: {pad: }}}\n"}
+			res, err := loadCompose(t, c.compose())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(res.Warnings) != 1 || strings.Contains(res.Warnings[0], "in memory") ||
+				!strings.Contains(res.Warnings[0], "in pad cache, on disk") {
+				t.Errorf("Warnings = %q, want one saying the path is in pad cache, on disk", res.Warnings)
+			}
+		})
+	}
+	t.Run("tmpfs under a per-run volume under /tmp is still in memory", func(t *testing.T) {
+		c := fieldCase{service: "job", lines: "volumes: [\"cache:/tmp/cache\"]\ntmpfs: [/tmp/cache/work]\n", top: "volumes: {cache: {}}\n"}
+		res, err := loadCompose(t, c.compose())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "in memory when the image's /tmp is empty") {
+			t.Errorf("Warnings = %q, want one saying /tmp is in memory when the image's is empty", res.Warnings)
+		}
+	})
+
 	t.Run("tmpfs beside /tmp is on disk", func(t *testing.T) {
 		res, err := loadCompose(t, fieldCase{lines: "tmpfs: [/tmpx]\n"}.compose())
 		if err != nil {

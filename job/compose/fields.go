@@ -30,7 +30,13 @@ type fieldRule struct {
 	reason string // why it is warned or refused
 	// check, when set, decides by the field's value and replaces action
 	// and reason.
-	check func(svc types.ServiceConfig, isJob bool) []finding
+	check func(svc types.ServiceConfig, sc fieldScope) []finding
+}
+
+// fieldScope is what a field check knows beyond the service itself.
+type fieldScope struct {
+	isJob bool      // the service is the job service
+	pads  []job.Pad // the service's pads: the job service's, none for another
 }
 
 // finding is one warning or refusal about a field.
@@ -148,9 +154,9 @@ var fieldPolicy = map[string]fieldRule{
 
 // checkFields applies allmyram's field policy to one selected service:
 // fields it ignores yield warnings in nerdctl's shape, and fields whose
-// loss would change what runs yield problems. isJob says whether svc is
-// the job service. Every selected service passes through here.
-func checkFields(svc types.ServiceConfig, isJob bool) (warnings []string, problems []Problem) {
+// loss would change what runs yield problems. sc says whether svc is the
+// job service, and its pads. Every selected service passes through here.
+func checkFields(svc types.ServiceConfig, sc fieldScope) (warnings []string, problems []Problem) {
 	var findings []finding
 	for _, name := range setFields(reflect.ValueOf(svc)) {
 		rule, ok := fieldPolicy[name]
@@ -158,7 +164,7 @@ func checkFields(svc types.ServiceConfig, isJob bool) (warnings []string, proble
 		case !ok:
 			findings = append(findings, finding{warned, name, reasonUnsupported})
 		case rule.check != nil:
-			findings = append(findings, rule.check(svc, isJob)...)
+			findings = append(findings, rule.check(svc, sc)...)
 		case rule.action == warned || rule.action == refused:
 			findings = append(findings, finding{rule.action, name, rule.reason})
 		}
@@ -176,7 +182,7 @@ func checkFields(svc types.ServiceConfig, isJob bool) (warnings []string, proble
 			problems = append(problems, Problem{Service: svc.Name, Field: f.field, Reason: f.reason})
 		}
 	}
-	return warnings, append(problems, checkNames(svc, isJob)...)
+	return warnings, append(problems, checkNames(svc, sc.isJob)...)
 }
 
 // setFields returns the Compose names of the fields of struct v that are
@@ -204,22 +210,22 @@ func setFields(v reflect.Value) []string {
 // entrypoint is kept. CRI can't say "the image's entrypoint with no
 // arguments": with Command and Args both empty, containerd runs the image's
 // default command instead. The job service's command is the caller's.
-func checkCommand(svc types.ServiceConfig, isJob bool) []finding {
-	if isJob || svc.Command == nil || len(svc.Command) > 0 || svc.Entrypoint != nil {
+func checkCommand(svc types.ServiceConfig, sc fieldScope) []finding {
+	if sc.isJob || svc.Command == nil || len(svc.Command) > 0 || svc.Entrypoint != nil {
 		return nil
 	}
 	return []finding{{refused, "command",
 		"an empty command clears the image's default command only when entrypoint is also set"}}
 }
 
-func checkRestart(svc types.ServiceConfig, _ bool) []finding {
+func checkRestart(svc types.ServiceConfig, _ fieldScope) []finding {
 	if svc.Restart == types.RestartPolicyNo {
 		return nil
 	}
 	return []finding{{warned, "restart", reasonRestart}}
 }
 
-func checkPullPolicy(svc types.ServiceConfig, _ bool) []finding {
+func checkPullPolicy(svc types.ServiceConfig, _ fieldScope) []finding {
 	switch svc.PullPolicy {
 	case types.PullPolicyMissing, types.PullPolicyIfNotPresent:
 		return nil
@@ -227,7 +233,7 @@ func checkPullPolicy(svc types.ServiceConfig, _ bool) []finding {
 	return []finding{{refused, "pull_policy", reasonPullPolicy}}
 }
 
-func checkBuild(svc types.ServiceConfig, _ bool) []finding {
+func checkBuild(svc types.ServiceConfig, _ fieldScope) []finding {
 	if svc.Image == "" {
 		return []finding{{refused, "build", reasonBuild}}
 	}
@@ -236,7 +242,7 @@ func checkBuild(svc types.ServiceConfig, _ bool) []finding {
 
 // checkDependsOn refuses service_completed_successfully and warns about the
 // dependency options allmyram doesn't honour; the dependency itself is kept.
-func checkDependsOn(svc types.ServiceConfig, _ bool) []finding {
+func checkDependsOn(svc types.ServiceConfig, _ fieldScope) []finding {
 	var out []finding
 	for _, name := range sortedKeys(svc.DependsOn) {
 		dep := svc.DependsOn[name]
@@ -258,7 +264,7 @@ func checkDependsOn(svc types.ServiceConfig, _ bool) []finding {
 // checkLinks refuses a link whose alias differs from its service's name: the
 // alias would not be in the hosts file. A link by the service's name only
 // is warned about, since the name resolves anyway.
-func checkLinks(svc types.ServiceConfig, _ bool) []finding {
+func checkLinks(svc types.ServiceConfig, _ fieldScope) []finding {
 	var out []finding
 	bare := false
 	for _, l := range svc.Links {
@@ -275,7 +281,7 @@ func checkLinks(svc types.ServiceConfig, _ bool) []finding {
 }
 
 // checkScale refuses any scale but 1, which is what allmyram runs.
-func checkScale(svc types.ServiceConfig, _ bool) []finding {
+func checkScale(svc types.ServiceConfig, _ fieldScope) []finding {
 	if *svc.Scale == 1 {
 		return nil
 	}
@@ -293,7 +299,7 @@ func linked(links []string, service string) bool {
 
 // checkNetworks refuses every network but the default one. On the default
 // network only aliases are used.
-func checkNetworks(svc types.ServiceConfig, _ bool) []finding {
+func checkNetworks(svc types.ServiceConfig, _ fieldScope) []finding {
 	var out []finding
 	for _, name := range sortedKeys(svc.Networks) {
 		n := svc.Networks[name]
@@ -316,16 +322,16 @@ func checkNetworks(svc types.ServiceConfig, _ bool) []finding {
 // checkVolumes allows named and anonymous volumes and tmpfs, and refuses
 // every other kind of mount. Which named volumes are pads, and whether one
 // is shared, is mapVolumes's to decide.
-func checkVolumes(svc types.ServiceConfig, isJob bool) []finding {
+func checkVolumes(svc types.ServiceConfig, sc fieldScope) []finding {
 	var out []finding
 	for _, v := range svc.Volumes {
 		switch v.Type {
 		case types.VolumeTypeVolume:
-			if isJob && underOrAt(path.Clean(v.Target), workspace) {
+			if sc.isJob && underOrAt(path.Clean(v.Target), workspace) {
 				out = append(out, finding{refused, "volumes", fmt.Sprintf("%s at %s: %s", volumeName(v), v.Target, reasonWorkspace)})
 			}
 		case types.VolumeTypeTmpfs:
-			out = append(out, finding{warned, "volumes", fmt.Sprintf("tmpfs at %s: %s", v.Target, tmpfsReason(v.Target))})
+			out = append(out, finding{warned, "volumes", fmt.Sprintf("tmpfs at %s: %s", v.Target, tmpfsReason(v.Target, sc.pads))})
 		case types.VolumeTypeBind:
 			out = append(out, finding{refused, "volumes", fmt.Sprintf("%s at %s: %s", v.Source, v.Target, reasonBind)})
 		default:
@@ -336,19 +342,27 @@ func checkVolumes(svc types.ServiceConfig, isJob bool) []finding {
 }
 
 // checkTmpfs warns about each tmpfs the field asks for: none is mounted.
-func checkTmpfs(svc types.ServiceConfig, _ bool) []finding {
+func checkTmpfs(svc types.ServiceConfig, sc fieldScope) []finding {
 	var out []finding
 	for _, entry := range svc.Tmpfs {
 		target, _, _ := strings.Cut(entry, ":")
-		out = append(out, finding{warned, "tmpfs", fmt.Sprintf("%s: %s", target, tmpfsReason(target))})
+		out = append(out, finding{warned, "tmpfs", fmt.Sprintf("%s: %s", target, tmpfsReason(target, sc.pads))})
 	}
 	return out
 }
 
-// tmpfsReason says what becomes of a tmpfs asked for at target. At or
-// under /tmp the path is within gVisor's own /tmp.
-func tmpfsReason(target string) string {
-	if underOrAt(path.Clean(target), "/tmp") {
+// tmpfsReason says what becomes of a tmpfs asked for at target, in a
+// service with the given pads. At or under a pad's path the path is in the
+// pad, which is mounted from the runner's disk; otherwise, at or under /tmp
+// it is within gVisor's own /tmp.
+func tmpfsReason(target string, pads []job.Pad) string {
+	target = path.Clean(target)
+	for _, p := range pads {
+		if underOrAt(target, p.Path) {
+			return fmt.Sprintf("the path is in pad %s, on disk", p.Name)
+		}
+	}
+	if underOrAt(target, "/tmp") {
 		return reasonTmpfsAtTmp
 	}
 	return reasonTmpfs
@@ -367,7 +381,7 @@ func volumeName(v types.ServiceVolumeConfig) string {
 // restart_policy is left to restart, which compose-go sets from it, and
 // replicas other than 1 are refused, as scale is. Every other deploy option
 // is warned about as unsupported.
-func checkDeploy(svc types.ServiceConfig, _ bool) []finding {
+func checkDeploy(svc types.ServiceConfig, _ fieldScope) []finding {
 	var out []finding
 	for _, name := range setFields(reflect.ValueOf(*svc.Deploy)) {
 		if name == "restart_policy" {

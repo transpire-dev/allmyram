@@ -151,14 +151,18 @@ func Load(ctx context.Context, opts Options) (res Result, err error) {
 		}
 	}
 
+	pads, padProblems := mapVolumes(project.Volumes, services, name)
 	for _, svc := range services {
-		warnings, found := checkFields(svc, svc.Name == name)
+		sc := fieldScope{isJob: svc.Name == name}
+		if sc.isJob {
+			sc.pads = pads
+		}
+		warnings, found := checkFields(svc, sc)
 		res.Warnings = append(res.Warnings, warnings...)
 		problems = append(problems, found...)
 	}
 	problems = append(problems, checkPorts(services)...)
-	pads, found := mapVolumes(project.Volumes, services, name)
-	problems = append(problems, found...)
+	problems = append(problems, padProblems...)
 	j, found := translate(services, name, opts.Command, opts.WorkingDir)
 	problems = append(problems, found...)
 	problems = append(problems, checkJob(services, name, pads)...)
