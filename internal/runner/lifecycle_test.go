@@ -217,6 +217,28 @@ func TestRecordFailureAfterCreateStillStops(t *testing.T) {
 	}
 }
 
+// The record must say a job may have started before Create can start it;
+// if it can't, nothing is created.
+func TestRecordFailureBeforeCreateCreatesNothing(t *testing.T) {
+	skipIfRoot(t)
+	g := newTestRig(t)
+	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
+	runs := filepath.Join(g.cfg.StateDir, "runs")
+	g.r.testHookStaging = func(string) {
+		if err := os.Chmod(runs, 0o555); err != nil { // record writes now fail
+			t.Error(err)
+		}
+	}
+	t.Cleanup(func() { os.Chmod(runs, 0o755) })
+	_, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
+	if err == nil || !strings.Contains(err.Error(), "could not record the run") {
+		t.Fatalf("err %v, want the record failure", err)
+	}
+	if n := g.backend.createCount(); n != 0 {
+		t.Errorf("Create called %d times, want none", n)
+	}
+}
+
 func TestCloseDuringCreateStillStops(t *testing.T) {
 	g := newTestRig(t)
 	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
@@ -374,8 +396,8 @@ func TestReconcileEndsRunsWhoseJobsChangedTheirWorkspace(t *testing.T) {
 	g := newTestRig(t)
 	wsRoot := g.useWorkspaceRoot()
 	now := time.Now().UTC()
-	running := Record{RunID: "r-0000000000000001", State: Running, Job: testJob(), Created: now}
-	ended := Record{RunID: "r-0000000000000002", State: Exited, Reason: "Completed", Job: testJob(), Created: now, Finished: now}
+	running := Record{RunID: "r-0000000000000001", JobStarted: true, State: Running, Job: testJob(), Created: now}
+	ended := Record{RunID: "r-0000000000000002", JobStarted: true, State: Exited, Reason: "Completed", Job: testJob(), Created: now, Finished: now}
 	for _, rec := range []Record{running, ended} {
 		if err := g.r.store.Put(rec); err != nil {
 			t.Fatal(err)
@@ -445,7 +467,7 @@ func TestExitIsRecordedWhileTeardownFails(t *testing.T) {
 // runner starts anyway and keeps trying to stop it.
 func TestReconcileCarriesOnWhenStopFails(t *testing.T) {
 	g := newTestRig(t)
-	rec := Record{RunID: "r-0000000000000001", State: Running, Job: testJob(), Created: time.Now().UTC()}
+	rec := Record{RunID: "r-0000000000000001", JobStarted: true, State: Running, Job: testJob(), Created: time.Now().UTC()}
 	if err := g.r.store.Put(rec); err != nil {
 		t.Fatal(err)
 	}
@@ -488,7 +510,7 @@ func TestReconcileWaiting(t *testing.T) {
 func TestReconcileCarriesOnWhenCleanupFails(t *testing.T) {
 	skipIfRoot(t)
 	g := newTestRig(t)
-	rec := Record{RunID: "r-0000000000000001", State: Exited, Reason: "Completed", Job: testJob(), Created: time.Now().UTC()}
+	rec := Record{RunID: "r-0000000000000001", JobStarted: true, State: Exited, Reason: "Completed", Job: testJob(), Created: time.Now().UTC()}
 	if err := g.r.store.Put(rec); err != nil {
 		t.Fatal(err)
 	}
@@ -643,7 +665,7 @@ func TestReconcileStopHasADeadline(t *testing.T) {
 	g := newTestRig(t)
 	g.r.stopTimeout = 50 * time.Millisecond
 	g.backend.hangStop = true
-	rec := Record{RunID: "r-0000000000000001", State: Running, Job: testJob(), Created: time.Now().UTC()}
+	rec := Record{RunID: "r-0000000000000001", JobStarted: true, State: Running, Job: testJob(), Created: time.Now().UTC()}
 	if err := g.r.store.Put(rec); err != nil {
 		t.Fatal(err)
 	}
@@ -693,7 +715,7 @@ func TestExitIsRecordedBeforeTheStop(t *testing.T) {
 // not report success.
 func TestCancelOfAnEndedRunWithTeardownPending(t *testing.T) {
 	g := newTestRig(t)
-	rec := Record{RunID: "r-0000000000000001", State: Exited, Reason: "Completed", Job: testJob(),
+	rec := Record{RunID: "r-0000000000000001", JobStarted: true, State: Exited, Reason: "Completed", Job: testJob(),
 		Created: time.Now().UTC(), TeardownPending: true}
 	if err := g.r.store.Put(rec); err != nil {
 		t.Fatal(err)
@@ -1119,6 +1141,43 @@ func TestAttachOfAFailedStartDoesNotWaitOnTeardown(t *testing.T) {
 	}
 }
 
+// A run whose record couldn't be written after Create may have its job
+// running, since Create started it: attach keeps reading its output while
+// the Stop keeps failing, and then warns that it may be incomplete.
+func TestAttachAfterARecordFailureFollowsTheOutput(t *testing.T) {
+	skipIfRoot(t)
+	s := newSSHRig(t)
+	s.r.outputWait = 300 * time.Millisecond
+	s.r.stopWait = 0
+	s.backend.stopErr = errWardenDown
+	runs := filepath.Join(s.cfg.StateDir, "runs")
+	s.backend.onCreate = func(warden.CreateRequest) {
+		if err := os.Chmod(runs, 0o555); err != nil { // record writes now fail
+			t.Error(err)
+		}
+	}
+	t.Cleanup(func() { os.Chmod(runs, 0o755) })
+	repo, snap := s.seed(map[string]string{"a.txt": "a\n"})
+	id, err := s.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
+	if err == nil || !strings.Contains(err.Error(), "could not record the run") {
+		t.Fatalf("err %v, want the record failure", err)
+	}
+	if err := os.Chmod(runs, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if rec := s.waitFor(id, finished); rec.Reason != "StartFailed" || !rec.TeardownPending || !rec.JobStarted {
+		t.Fatalf("record %+v, want StartFailed with its job started and its teardown pending", rec)
+	}
+	select {
+	case got := <-s.attachInBackground(id):
+		if !strings.Contains(got, `"output_may_be_incomplete":true`) {
+			t.Errorf("attach output %q, want the output-may-be-incomplete warning", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("attach did not end")
+	}
+}
+
 // b64 is data as attach's frames carry it.
 func b64(data string) string { return base64.StdEncoding.EncodeToString([]byte(data)) }
 
@@ -1264,7 +1323,7 @@ func TestRunEndReserved(t *testing.T) {
 	j := testJob()
 	j.Limits.MemoryBytes = 2 * gibibyte
 	created := time.Now().UTC().Add(-time.Hour)
-	rec := Record{RunID: "r-0000000000000001", State: Exited, Reason: "Completed", Job: j,
+	rec := Record{RunID: "r-0000000000000001", JobStarted: true, State: Exited, Reason: "Completed", Job: j,
 		Created: created, Finished: created.Add(30 * time.Second), TeardownPending: true}
 	if err := g.r.store.Put(rec); err != nil {
 		t.Fatal(err)
@@ -1434,7 +1493,7 @@ func TestActive(t *testing.T) {
 // SetLog replaces the logger the runner was made with.
 func TestSetLog(t *testing.T) {
 	g := newTestRig(t)
-	rec := Record{RunID: "r-0000000000000001", State: Running, Job: testJob(), Created: time.Now().UTC()}
+	rec := Record{RunID: "r-0000000000000001", JobStarted: true, State: Running, Job: testJob(), Created: time.Now().UTC()}
 	if err := g.r.store.Put(rec); err != nil {
 		t.Fatal(err)
 	}
@@ -1881,14 +1940,16 @@ func TestCancelDuringPadClone(t *testing.T) {
 // A run that ended Completed but whose sandbox was still up across a
 // restart is ended again by Reconcile as RunnerRestarted; its writable pad
 // is not published, and its result says why. A read-only pad needs no
-// reason.
+// reason, and neither does a run whose record says its job never started:
+// its outcome publishes nothing.
 func TestUnpublishedPadSaysWhy(t *testing.T) {
 	for _, tc := range []struct {
-		name, want string
-		pads       bool
+		name, reason, want string
+		jobStarted, pads   bool
 	}{
-		{"runner restarted", "the runner restarted before publishing", true},
-		{"pads unavailable", "this runner's scratch pads are unavailable", false},
+		{"runner restarted", "Completed", "the runner restarted before publishing", true, true},
+		{"pads unavailable", "Completed", "this runner's scratch pads are unavailable", true, false},
+		{"job never started", "TimedOut", "", false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g := newTestRig(t)
@@ -1897,8 +1958,8 @@ func TestUnpublishedPadSaysWhy(t *testing.T) {
 			}
 			deps := job.Pad{Name: "deps", Scope: job.PadGlobal, Path: "/deps", ReadOnly: true}
 			now := time.Now().UTC()
-			rec := Record{RunID: "r-0000000000000003", State: Exited, Reason: "Completed", Job: padJob(targetPad, deps),
-				Created: now, Finished: now, TeardownPending: true}
+			rec := Record{RunID: "r-0000000000000003", State: Exited, Reason: tc.reason, Job: padJob(targetPad, deps),
+				Created: now, Finished: now, TeardownPending: true, JobStarted: tc.jobStarted}
 			if err := g.r.store.Put(rec); err != nil {
 				t.Fatal(err)
 			}
@@ -1913,8 +1974,8 @@ func TestUnpublishedPadSaysWhy(t *testing.T) {
 				{Name: "target", Scope: job.PadRepo, Error: tc.want, Copied: g.r.padsCopied},
 				{Name: "deps", Scope: job.PadGlobal, Copied: g.r.padsCopied},
 			}
-			if got.Reason != "Completed" || !slices.Equal(got.PadResults, want) {
-				t.Errorf("record %+v, want Completed with pad results %+v", got, want)
+			if got.Reason != tc.reason || !slices.Equal(got.PadResults, want) {
+				t.Errorf("record %+v, want %s with pad results %+v", got, tc.reason, want)
 			}
 			if tc.pads && g.versions() != 0 {
 				t.Errorf("%d pad versions, want none", g.versions())
@@ -1928,7 +1989,7 @@ func TestReconcileSweepsPads(t *testing.T) {
 	g := newTestRig(t)
 	root := g.usePads()
 	now := time.Now().UTC()
-	ended := Record{RunID: "r-0000000000000002", State: Exited, Reason: "Completed", Job: padJob(targetPad), Created: now, Finished: now}
+	ended := Record{RunID: "r-0000000000000002", JobStarted: true, State: Exited, Reason: "Completed", Job: padJob(targetPad), Created: now, Finished: now}
 	if err := g.r.store.Put(ended); err != nil {
 		t.Fatal(err)
 	}
@@ -2306,7 +2367,7 @@ func TestPadsPublishOnceWhenTheFinalWriteFails(t *testing.T) {
 func TestAttachPadWaitEndsWhenTheClientGoes(t *testing.T) {
 	g := newTestRig(t)
 	g.r.padResultWait = time.Minute
-	rec := Record{RunID: "r-0000000000000001", State: Exited, Reason: "Completed", TeardownPending: true,
+	rec := Record{RunID: "r-0000000000000001", JobStarted: true, State: Exited, Reason: "Completed", TeardownPending: true,
 		Job: padJob(targetPad), Created: time.Now().UTC(), Finished: time.Now().UTC()}
 	if err := g.r.store.Put(rec); err != nil {
 		t.Fatal(err)

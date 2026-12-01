@@ -127,7 +127,7 @@ const defaultPadResultWait = 30 * time.Second
 
 // publishesPads reports whether the run's outcome publishes a pad of its job.
 func publishesPads(rec Record) bool {
-	if !publishingReasons[rec.Reason] {
+	if !publishes(rec.State, rec.Reason, rec.JobStarted) {
 		return false
 	}
 	for _, p := range rec.Job.Pads {
@@ -254,14 +254,14 @@ func (r *Runner) cmdAttach(ctx context.Context, s sshsrv.Session) error {
 // reading it. The outcome is recorded before the sandbox is stopped, and a
 // job stopped by the runner (time limit, cancel, restart) can write until
 // its Stop has finished; a job that exited on its own wrote everything
-// first, and one that failed to start wrote nothing. If the Stop keeps
-// failing, attach reads on for outputWait after the outcome and then gives
-// up, saying the output may be incomplete.
+// first, and one that never started (see Record.JobStarted) wrote nothing.
+// If the Stop keeps failing, attach reads on for outputWait after the
+// outcome and then gives up, saying the output may be incomplete.
 func (r *Runner) outputMayGrow(rec Record) (more, mayBeIncomplete bool) {
 	switch {
 	case active(rec.State):
 		return true, false
-	case !rec.TeardownPending || ownExit(rec) || rec.Reason == outcomeStartFailed.reason:
+	case !rec.TeardownPending || ownExit(rec) || !rec.JobStarted:
 		return false, false
 	case time.Since(rec.Finished) < r.outputWait:
 		return true, false

@@ -734,3 +734,97 @@ func TestUsageWhileWaitingWithoutChecks(t *testing.T) {
 		t.Errorf("db checked %d times, want none within the limit", len(checks))
 	}
 }
+
+// The warden may have started the job's container though its reply never
+// came, here because the time limit ended the call: the run is recorded as
+// having started its job, and its pads are published like any run's that
+// ran.
+func TestPadsPublishedWhenTheJobsStartReplyIsLost(t *testing.T) {
+	g := newTestRig(t)
+	g.usePads()
+	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
+	g.writeInPad("target", "f", "written")
+	g.backend.lostStart = job.MainContainer
+	j := waitingJob(fastCheck())
+	j.Pads = []job.Pad{targetPad}
+	j.TimeLimit = 200 * time.Millisecond
+	id, err := g.r.Submit(context.Background(), SubmitRequest{Job: j, Repo: repo, Snapshot: snap, Branch: "main"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := g.waitFor(id, tornDown)
+	if rec.Reason != "TimedOut" || !rec.JobStarted {
+		t.Fatalf("record %+v, want TimedOut with its job started", rec)
+	}
+	if len(rec.PadResults) != 1 || !rec.PadResults[0].Published {
+		t.Errorf("pad results %+v, want target published", rec.PadResults)
+	}
+	vs, err := g.r.pads.listVersions()
+	if err != nil || len(vs) != 1 {
+		t.Fatalf("versions %v (err %v), want the run's one", vs, err)
+	}
+	if b, err := os.ReadFile(filepath.Join(vs[0].path, "f")); err != nil || string(b) != "written" {
+		t.Errorf("the pad's version holds %q (err %v), want written", b, err)
+	}
+}
+
+// A run that timed out before its job's container was asked to start wrote
+// no output and no pads, so attach waits for neither while its Stop keeps
+// failing.
+func TestAttachOfARunWhoseJobNeverStartedDoesNotWait(t *testing.T) {
+	s := newSSHRig(t)
+	s.usePads()
+	s.r.outputWait, s.r.padResultWait = time.Hour, time.Hour
+	s.backend.stopErr = errWardenDown
+	s.backend.healthcheck = alwaysUnhealthy("no response")
+	hc := fastCheck()
+	hc.StartPeriod = time.Hour
+	j := waitingJob(hc)
+	j.Pads = []job.Pad{targetPad}
+	j.TimeLimit = 100 * time.Millisecond
+	repo, snap := s.seed(map[string]string{"a.txt": "a\n"})
+	id, err := s.r.Submit(context.Background(), SubmitRequest{Job: j, Repo: repo, Snapshot: snap, Branch: "main"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec := s.waitFor(id, finished); rec.Reason != "TimedOut" || !rec.TeardownPending || rec.JobStarted {
+		t.Fatalf("record %+v, want TimedOut, its job never started and its teardown pending", rec)
+	}
+	select {
+	case got := <-s.attachInBackground(id):
+		if !strings.Contains(got, `"reason":"TimedOut"`) || strings.Contains(got, "output_may_be_incomplete") ||
+			strings.Contains(got, "pads_pending") {
+			t.Errorf("attach output %q, want the TimedOut ending with no warning and no pads pending", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("attach waited on the teardown of a run whose job never started")
+	}
+}
+
+// The record must say the job may have started before the runner asks the
+// warden to start it; if it can't, the job is never asked to start and the
+// run fails to start.
+func TestRecordFailureBeforeTheJobsStart(t *testing.T) {
+	skipIfRoot(t)
+	g := newTestRig(t)
+	runs := filepath.Join(g.cfg.StateDir, "runs")
+	g.backend.healthcheck = func(context.Context, string, int) (warden.HealthcheckResponse, error) {
+		if err := os.Chmod(runs, 0o555); err != nil { // record writes now fail
+			t.Error(err)
+		}
+		return warden.HealthcheckResponse{Healthy: true}, nil
+	}
+	t.Cleanup(func() { os.Chmod(runs, 0o755) })
+	id := g.mustSubmit(waitingJob(fastCheck()))
+	g.waitLog("record whether the run's job started")
+	if err := os.Chmod(runs, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rec := g.waitFor(id, tornDown)
+	if rec.Reason != "StartFailed" || !strings.Contains(rec.FailureDetail, "could not record the run") || rec.JobStarted {
+		t.Errorf("record %+v, want StartFailed for the record, its job never started", rec)
+	}
+	if ops := g.backend.opLog(); slices.Contains(ops, "start "+job.MainContainer) {
+		t.Errorf("calls %q, want the job's container never asked to start", ops)
+	}
+}

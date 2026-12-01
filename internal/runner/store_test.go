@@ -22,7 +22,7 @@ func sampleRecord(id, key string) Record {
 			Image: "alpine", Command: []string{"true"}, TimeLimit: 90 * time.Second,
 			Limits: job.Limits{MemoryBytes: 1 << 30, Pids: 100, CPUMillis: 1000},
 		},
-		State: Exited, ExitCode: 3, Reason: "Error", PodIP: "10.0.0.2",
+		State: Exited, ExitCode: 3, Reason: "Error", PodIP: "10.0.0.2", JobStarted: true,
 		Created:  time.Date(2026, 11, 22, 10, 0, 0, 5, time.UTC),
 		Finished: time.Date(2026, 11, 22, 10, 1, 0, 0, time.UTC),
 	}

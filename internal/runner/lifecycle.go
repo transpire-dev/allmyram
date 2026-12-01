@@ -381,9 +381,6 @@ type outcome struct {
 	exitCode int
 	logPath  string
 	detail   string // FailureDetail, for StartFailed
-	// jobNotStarted marks a run that ended before its job's own container
-	// started: nothing could have written to its pads.
-	jobNotStarted bool
 }
 
 var (
@@ -627,6 +624,16 @@ func (r *Runner) start(rec Record, ctl *runCtl) error {
 		r.endUnstarted(ctl, id, outcomeCancelled)
 		return nil
 	}
+	// Create started only the containers that wait on no healthcheck. If the
+	// job's own is not among them, the run waits for its services.
+	waits := !slices.Contains(rec.Job.InitialStarts(), job.MainContainer)
+	if !waits {
+		if err := r.recordJobStarted(id, true); err != nil {
+			o, err := startFailed("could not record the run (details in the runner's log)")
+			r.endUnstarted(ctl, id, o)
+			return err
+		}
+	}
 	resp, err := r.backend.Create(ctl.createCtx, warden.CreateRequest{RunID: id, Job: rec.Job})
 	// From here a sandbox may exist, so every way out goes through a Stop.
 	// The Create call has returned, so no Stop below can be overtaken by it.
@@ -646,6 +653,12 @@ func (r *Runner) start(rec Record, ctl *runCtl) error {
 		if detail == "" {
 			detail = "the warden could not create the sandbox (details in the runner's log)"
 		}
+		if resp.Error != "" && !waits {
+			// The warden answered: its failed Create undid what it had
+			// started. A Create whose answer was lost may have started
+			// the job.
+			r.recordJobStarted(id, false) // a failure is logged; the job is then taken to have started
+		}
 		o, err := startFailed(detail)
 		r.stopAndWait(ctl, id, "", o)
 		return err
@@ -655,9 +668,6 @@ func (r *Runner) start(rec Record, ctl *runCtl) error {
 	}
 	// Registered first, so the proxy's log names the run from the pod's first connection.
 	r.registerPod(resp.PodIP, id)
-	// Create started only the containers that wait on no healthcheck. If the
-	// job's own is not among them, the run waits for its services.
-	waits := !slices.Contains(rec.Job.InitialStarts(), job.MainContainer)
 	recorded, err := r.update(id, func(cur *Record) bool {
 		if cur.State != Starting {
 			return false
@@ -740,13 +750,13 @@ func padRefFor(rec Record, p job.Pad) padRef {
 var publishingReasons = map[string]bool{"Completed": true, "Error": true, "OOMKilled": true, "TimedOut": true}
 
 // publishes reports whether a run that ended in state, for reason, publishes
-// its writable pads. A run whose job never started (it ended while waiting
-// for its services) wrote nothing: publishing its pads would only replace
-// their last versions, with an empty one for a :fresh pad. An Error run
-// publishes only if its job exited; Stopped/Error is a run whose sandbox
-// vanished under it.
-func publishes(state State, reason string, jobNotStarted bool) bool {
-	if jobNotStarted || !publishingReasons[reason] {
+// its writable pads. A run whose job never started (see Record.JobStarted)
+// wrote nothing: publishing its pads would only replace their last
+// versions, with an empty one for a :fresh pad. An Error run publishes only
+// if its job exited; Stopped/Error is a run whose sandbox vanished under
+// it.
+func publishes(state State, reason string, jobStarted bool) bool {
+	if !jobStarted || !publishingReasons[reason] {
 		return false
 	}
 	return reason != "Error" || state == Exited
@@ -774,12 +784,12 @@ func (r *Runner) publishPads(e *ending) []PadResult {
 	if active(rec.State) {
 		state, reason = e.o.state, e.o.reason
 	}
-	publish := r.pads != nil && reason == e.o.reason && publishes(e.o.state, e.o.reason, e.o.jobNotStarted)
+	publish := r.pads != nil && reason == e.o.reason && publishes(e.o.state, e.o.reason, rec.JobStarted)
 	// Why a writable pad of a run whose outcome publishes was not published.
 	// A run whose outcome doesn't publish (Cancelled, say) needs no reason.
 	var unpublished string
 	switch {
-	case publish || !publishes(state, reason, e.o.jobNotStarted):
+	case publish || !publishes(state, reason, rec.JobStarted):
 	case r.pads == nil:
 		unpublished = "this runner's scratch pads are unavailable"
 	case e.o.reason == outcomeRunnerRestarted.reason:

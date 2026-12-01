@@ -198,8 +198,9 @@ allmyram run --runner smaug --image docker.io/library/rust:1.91.0-slim \
 - If you want a warning when a cache grows past a size, add `:max=SIZE`.
 
 `allmyram status` shows what became of each pad. A run that was cancelled,
-failed to start, ended while it waited for its services, lost its sandbox, or
-was cut off by a runner restart publishes nothing. [How allmyram runs](../explanation/how-allmyram-runs.md#scratch-pads)
+failed to start, ended while it waited for its services before its job was
+asked to start, lost its sandbox, or was cut off by a runner restart publishes
+nothing. [How allmyram runs](../explanation/how-allmyram-runs.md#scratch-pads)
 explains how pads are cloned and published.
 
 ## Use the GPU (beta)

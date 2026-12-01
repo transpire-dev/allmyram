@@ -160,15 +160,22 @@ type fakeBackend struct {
 	healthcheck func(ctx context.Context, service string, n int) (warden.HealthcheckResponse, error)
 	// startErr, if set, is what Start returns for a container.
 	startErr func(container string) error
+	// lostStart names a container whose Start the warden carries out but
+	// whose reply never comes: the call waits until its context ends.
+	lostStart string
 }
 
 func (f *fakeBackend) Start(ctx context.Context, r warden.StartRequest) error {
 	f.mu.Lock()
 	f.ops = append(f.ops, "start "+r.Container)
-	startErr := f.startErr
+	startErr, lost := f.startErr, f.lostStart == r.Container
 	f.mu.Unlock()
 	if r.RunID == "" || r.Job.Validate() != nil {
 		return errors.New("fake warden: bad start request")
+	}
+	if lost {
+		<-ctx.Done()
+		return ctx.Err()
 	}
 	if startErr != nil {
 		return startErr(r.Container)
