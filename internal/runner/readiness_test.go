@@ -675,9 +675,11 @@ func TestPadsNotPublishedWhenTheJobNeverStarted(t *testing.T) {
 
 // A waiting run's services use memory and CPU before the job starts: each
 // healthcheck's answer carries the run's usage, which heartbeats show and
-// the run-end report counts.
+// the run-end report counts. The poll is long, so the usage here comes
+// from the checks alone.
 func TestUsageWhileWaiting(t *testing.T) {
 	g := newTestRig(t)
+	g.r.poll = time.Hour
 	ends := g.collectRunEnds()
 	use := warden.Usage{MemoryCurrent: 512 << 20, MemoryPeak: gibibyte, CPUUsec: 1500000}
 	g.backend.healthcheck = func(context.Context, string, int) (warden.HealthcheckResponse, error) {
@@ -699,5 +701,36 @@ func TestUsageWhileWaiting(t *testing.T) {
 	e := nextRunEnd(t, ends)
 	if e.Reason != "TimedOut" || e.MemoryPeak != gibibyte || e.UsedGiBMinutes <= 0 || e.CoreMinutes <= 0 {
 		t.Errorf("run end %+v, want TimedOut with the waiting run's usage", e)
+	}
+}
+
+// With a check interval longer than the time limit no healthcheck ever runs,
+// yet the services use memory and CPU all along: the waiter samples the
+// run's usage through Status every poll, so heartbeats show it and the
+// run-end report counts it.
+func TestUsageWhileWaitingWithoutChecks(t *testing.T) {
+	g := newTestRig(t)
+	ends := g.collectRunEnds()
+	use := warden.Usage{MemoryCurrent: 512 << 20, MemoryPeak: gibibyte, CPUUsec: 1500000}
+	hc := fastCheck()
+	hc.Interval, hc.StartInterval = 30*time.Second, 30*time.Second
+	j := waitingJob(hc)
+	j.TimeLimit = 300 * time.Millisecond
+	id := g.mustSubmit(j)
+	g.backend.setStatus(id, warden.StatusResponse{State: warden.StateRunning, Usage: use})
+	want := []telemetry.RunGauge{{RunID: id, Memory: 512 << 20, CPU: 1500 * time.Millisecond}}
+	deadline := time.Now().Add(2 * time.Second)
+	for !slices.Equal(g.r.RunGauges(), want) {
+		if time.Now().After(deadline) {
+			t.Fatalf("run gauges %+v, want %+v while the run waits", g.r.RunGauges(), want)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	e := nextRunEnd(t, ends)
+	if e.Reason != "TimedOut" || e.MemoryPeak != gibibyte || e.UsedGiBMinutes <= 0 || e.CoreMinutes <= 0 {
+		t.Errorf("run end %+v, want TimedOut with the waiting run's usage", e)
+	}
+	if checks := g.backend.checksOf("db"); len(checks) != 0 {
+		t.Errorf("db checked %d times, want none within the limit", len(checks))
 	}
 }

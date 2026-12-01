@@ -139,6 +139,17 @@ func (r *Runner) startWhenReady(ctx context.Context, ctl *runCtl, rec Record) *o
 	for _, name := range j.InitialStarts() {
 		markStarted(name, now)
 	}
+	// The run's services use memory and CPU before its job starts, and a
+	// check may be a long interval away: the run's usage is sampled from
+	// the start and every poll, as watch does once the job has started.
+	sampleUsage := func() {
+		if st, err := r.backend.Status(ctx, id); err == nil {
+			r.usage.polled(id, st.Usage, time.Now())
+		}
+	}
+	sampleUsage()
+	sampling := time.NewTicker(r.poll)
+	defer sampling.Stop()
 	callFailing := false
 	for {
 		for next := j.Startable(started, healthy); len(next) > 0; next = j.Startable(started, healthy) {
@@ -170,18 +181,22 @@ func (r *Runner) startWhenReady(ctx context.Context, ctl *runCtl, rec Record) *o
 		}
 		h := health[svc]
 		wait := time.NewTimer(time.Until(h.next))
-		select {
-		case <-ctx.Done():
-			wait.Stop()
-			return interrupted()
-		case <-wait.C:
+	waiting:
+		for {
+			select {
+			case <-ctx.Done():
+				wait.Stop()
+				return interrupted()
+			case <-sampling.C:
+				sampleUsage()
+			case <-wait.C:
+				break waiting
+			}
 		}
 
 		began := time.Now()
 		resp, err := r.backend.Healthcheck(ctx, warden.HealthcheckRequest{RunID: id, Job: j, Service: svc})
 		if err == nil {
-			// The run's services use memory and CPU before its job starts;
-			// watch's status polls take over once it has.
 			r.usage.polled(id, resp.Usage, time.Now())
 		}
 		var refused *warden.Error
