@@ -34,7 +34,7 @@ var (
 // Backend starts, inspects and stops sandboxes. warden.Client is the real one.
 type Backend interface {
 	Create(ctx context.Context, r warden.CreateRequest) (warden.CreateResponse, error)
-	Stop(ctx context.Context, runID string) (warden.Usage, error)
+	Stop(ctx context.Context, runID string) (warden.StopResponse, error)
 	Status(ctx context.Context, runID string) (warden.StatusResponse, error)
 	// Start starts one more container in a run's pod. A refusal the warden
 	// explains to the client is a *warden.Error with Detail set.

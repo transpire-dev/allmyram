@@ -922,33 +922,75 @@ func renameNoReplace(from, to string) error {
 }
 
 func (s *server) stop(ctx context.Context, runID string) StopResponse {
-	usage, err := s.doStop(ctx, runID)
+	resp, err := s.doStop(ctx, runID)
 	if err != nil {
 		s.log.Warn("stop failed", "run_id", runID, "err", err)
-		// usage is whatever was read before the failure: a retried Stop finds
-		// the cgroup gone and could not report it.
-		return StopResponse{Usage: usage, Error: err.Error()}
+		// resp holds whatever was learnt before the failure: a retried Stop
+		// finds the pod and the cgroup gone and could not report them.
+		resp.Error = err.Error()
+		return resp
 	}
 	s.log.Info("stopped", "run_id", runID)
-	return StopResponse{Usage: usage}
+	return resp
 }
 
-// doStop cancels any Create of the run still in progress, then removes
-// whatever is left of the run; parts already gone are skipped. It returns
-// the job cgroup's usage, read after the pods are gone and before the
-// cgroup is.
-func (s *server) doStop(ctx context.Context, runID string) (Usage, error) {
+// doStop cancels any Create or Start of the run still in progress, then
+// removes whatever is left of the run; parts already gone are skipped. It
+// reports whether the job's container started, as containerd saw it before
+// the pods went, and the job cgroup's usage, read after the pods are gone
+// and before the cgroup is.
+func (s *server) doStop(ctx context.Context, runID string) (StopResponse, error) {
 	if !runIDPattern.MatchString(runID) {
-		return Usage{}, fmt.Errorf("warden: run id %q is not of the form r-<16 hex digits>", runID)
+		return StopResponse{}, fmt.Errorf("warden: run id %q is not of the form r-<16 hex digits>", runID)
 	}
 	s.cancelInFlight(runID)
 	defer s.lockRun(runID)()
 	s.mu.Lock()
 	delete(s.usageWarned, runID)
 	s.mu.Unlock()
-	if err := s.removePods(ctx, runID); err != nil {
-		return Usage{}, err
+	pods, err := s.cri.PodsLabelled(ctx, map[string]string{LabelRunID: runID})
+	if err != nil {
+		return StopResponse{}, err
 	}
+	// Under the run's lock no Create or Start of it is under way, so what
+	// containerd says now is what the job's container came to.
+	resp := StopResponse{JobStarted: s.jobStarted(ctx, runID, pods)}
+	for _, id := range pods {
+		if err := s.cri.RemovePod(ctx, id); err != nil {
+			return resp, err
+		}
+	}
+	usage, err := s.stopRest(runID)
+	resp.Usage = usage
+	return resp, err
+}
+
+// jobStarted reports whether the job's own container started in any of the
+// run's pods: it did if containerd has it, unless it exited without ever
+// starting (its start failed). One created and not yet running may be
+// starting, so it counts. It is nil when there is no pod to look in, or
+// containerd can't say; that is a report, so it doesn't fail the Stop.
+func (s *server) jobStarted(ctx context.Context, runID string, pods []string) *bool {
+	if len(pods) == 0 {
+		return nil
+	}
+	started := false
+	for _, id := range pods {
+		st, err := s.cri.ContainerStatus(ctx, id, mainName)
+		if err != nil {
+			s.log.Warn("could not tell whether the job's container started", "run_id", runID, "err", err)
+			return nil
+		}
+		neverStarted := st == nil ||
+			st.State == runtimeapi.ContainerState_CONTAINER_EXITED && st.StartedAt == 0
+		started = started || !neverStarted
+	}
+	return &started
+}
+
+// stopRest removes what is left of a run once its pods are gone, and
+// returns the job cgroup's usage, read before the cgroup goes.
+func (s *server) stopRest(runID string) (Usage, error) {
 	var usage Usage
 	cgPath := filepath.Join(s.cfg.CgroupRoot, runID)
 	if _, err := os.Lstat(cgPath); err == nil {

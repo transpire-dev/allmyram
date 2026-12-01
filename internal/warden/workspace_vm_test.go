@@ -321,7 +321,8 @@ func TestStopInRunnerVMRemovesWorkspace(t *testing.T) {
 	mustMkdir(t, keep, 0o770)
 	cgDir := writeUsageFiles(t, cfg, run, "1000\n", "500\n", "usage_usec 1234\nuser_usec 1000\n")
 
-	u, err := client.Stop(context.Background(), run)
+	resp, err := client.Stop(context.Background(), run)
+	u := resp.Usage
 	if want := (Usage{MemoryPeak: 1000, MemoryCurrent: 500, CPUUsec: 1234}); err != nil || u != want {
 		t.Fatalf("Stop = %+v, %v; want %+v", u, err, want)
 	}
@@ -341,8 +342,8 @@ func TestStopInRunnerVMRemovesWorkspace(t *testing.T) {
 		t.Errorf("another run's workspace went too: %v", err)
 	}
 	// Gone already: nothing to do, and nothing left to read.
-	if u, err := client.Stop(context.Background(), run); err != nil || u != (Usage{}) {
-		t.Errorf("second Stop = %+v, %v; want no usage and no error", u, err)
+	if resp, err := client.Stop(context.Background(), run); err != nil || resp.Usage != (Usage{}) {
+		t.Errorf("second Stop = %+v, %v; want no usage and no error", resp.Usage, err)
 	}
 	if !strings.Contains(logs.String(), "msg=stopped run_id="+run) {
 		t.Errorf("stop not logged:\n%s", logs)

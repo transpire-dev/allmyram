@@ -1000,11 +1000,11 @@ func maxUsage(a, b warden.Usage) warden.Usage {
 func (r *Runner) stopOnce(runID string) (warden.Usage, error) {
 	ctx, cancel := r.stopCtx()
 	defer cancel()
-	usage, err := r.backend.Stop(ctx, runID)
+	resp, err := r.backend.Stop(ctx, runID)
 	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return warden.Usage{}, fmt.Errorf("the warden did not finish stopping the run within %v: %w", r.stopTimeout, err)
 	}
-	return usage, err
+	return resp.Usage, err
 }
 
 // restoreWorkspaceAccess gives the warden back what it needs to move the

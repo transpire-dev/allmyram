@@ -503,6 +503,8 @@ type fakeCRI struct {
 	// containers is what ContainerStatus reports per container name; a name
 	// it lacks falls back to mainStatus.
 	containers map[string]*runtimeapi.ContainerStatus
+	// statusErr, if set, fails ContainerStatus.
+	statusErr error
 	// ExecSync reports execResult and records each call in execs.
 	execResult fakeExec
 	execs      []fakeExecCall
@@ -641,6 +643,9 @@ func (f *fakeCRI) RuntimeType(_ context.Context, handler string) (string, error)
 func (f *fakeCRI) ContainerStatus(_ context.Context, _, name string) (*runtimeapi.ContainerStatus, error) {
 	f.sandboxMu.Lock()
 	defer f.sandboxMu.Unlock()
+	if f.statusErr != nil {
+		return nil, f.statusErr
+	}
 	if st, ok := f.containers[name]; ok {
 		return st, nil
 	}
@@ -1057,7 +1062,8 @@ func TestStopReturnsFinalUsage(t *testing.T) {
 	client := startFakeServer(t, cfg, newFakeCRI(false), nil)
 	run := job.NewRunID()
 	dir := writeUsageFiles(t, cfg, run, "1000\n", "500\n", "usage_usec 1234\nuser_usec 1000\n")
-	u, err := client.Stop(context.Background(), run)
+	resp, err := client.Stop(context.Background(), run)
+	u := resp.Usage
 	if want := (Usage{MemoryPeak: 1000, MemoryCurrent: 500, CPUUsec: 1234}); err != nil || u != want {
 		t.Fatalf("Stop = %+v, %v; want %+v", u, err, want)
 	}
@@ -1081,7 +1087,8 @@ func TestStopFailureKeepsUsage(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	u, err := client.Stop(context.Background(), run)
+	resp, err := client.Stop(context.Background(), run)
+	u := resp.Usage
 	if err == nil || !strings.Contains(err.Error(), "move workspace back") {
 		t.Fatalf("Stop err = %v, want the move-back failure", err)
 	}
@@ -1090,10 +1097,69 @@ func TestStopFailureKeepsUsage(t *testing.T) {
 	}
 }
 
+// Stop reports whether the job's own container started, as containerd saw
+// it before the pod went: the runner publishes a run's pads by it. A
+// container whose start failed (exited, never started) did not; one created
+// but not yet running may be starting, so it counts. With no pod to look
+// in, or containerd unable to say, the answer is unknown, and the Stop goes
+// on.
+func TestStopReportsWhetherTheJobStarted(t *testing.T) {
+	yes, no := true, false
+	for _, tc := range []struct {
+		name      string
+		noPod     bool
+		main      *runtimeapi.ContainerStatus
+		statusErr error
+		want      *bool
+	}{
+		{name: "running", main: &runtimeapi.ContainerStatus{State: runtimeapi.ContainerState_CONTAINER_RUNNING, StartedAt: 1}, want: &yes},
+		{name: "exited after running", main: &runtimeapi.ContainerStatus{State: runtimeapi.ContainerState_CONTAINER_EXITED, StartedAt: 1, FinishedAt: 2}, want: &yes},
+		{name: "created, maybe starting", main: &runtimeapi.ContainerStatus{State: runtimeapi.ContainerState_CONTAINER_CREATED}, want: &yes},
+		{name: "start failed", main: &runtimeapi.ContainerStatus{State: runtimeapi.ContainerState_CONTAINER_EXITED, FinishedAt: 2, Reason: "StartError"}, want: &no},
+		{name: "never created", want: &no},
+		{name: "no pod", noPod: true},
+		{name: "containerd can't say", main: &runtimeapi.ContainerStatus{State: runtimeapi.ContainerState_CONTAINER_RUNNING, StartedAt: 1}, statusErr: errFake},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, _ := testConfig(t)
+			fake := newFakeCRI(false)
+			run := job.NewRunID()
+			fake.sandboxes = []cri.Pod{}
+			if !tc.noPod {
+				fake.sandboxes = []cri.Pod{{ID: "pod-1", Labels: map[string]string{LabelRunID: run}}}
+			}
+			if tc.main != nil {
+				fake.containers = map[string]*runtimeapi.ContainerStatus{mainName: tc.main}
+			}
+			fake.statusErr = tc.statusErr
+			client := startFakeServer(t, cfg, fake, nil)
+			resp, err := client.Stop(context.Background(), run)
+			if err != nil {
+				t.Fatalf("Stop: %v", err)
+			}
+			if got := resp.JobStarted; (got == nil) != (tc.want == nil) || got != nil && *got != *tc.want {
+				t.Errorf("JobStarted = %s, want %s", showBool(got), showBool(tc.want))
+			}
+			if !tc.noPod && !slices.Equal(fake.removedPods(), []string{"pod-1"}) {
+				t.Errorf("removed pods %v, want pod-1", fake.removedPods())
+			}
+		})
+	}
+}
+
+// showBool shows an optional bool.
+func showBool(b *bool) string {
+	if b == nil {
+		return "unknown"
+	}
+	return strconv.FormatBool(*b)
+}
+
 func TestStopWithoutCgroup(t *testing.T) {
 	cfg, _ := testConfig(t)
 	client := startFakeServer(t, cfg, newFakeCRI(false), nil)
-	u, err := client.Stop(context.Background(), job.NewRunID())
+	resp, err := client.Stop(context.Background(), job.NewRunID())
+	u := resp.Usage
 	if err != nil || u != (Usage{}) {
 		t.Fatalf("Stop = %+v, %v; want zero usage and no error", u, err)
 	}

@@ -46,7 +46,13 @@ type Usage struct {
 // StopResponse reports whether Stop worked, with the job's final usage.
 type StopResponse struct {
 	Usage
-	Error string
+	// JobStarted says whether the job's own container (job.MainContainer)
+	// started, as containerd saw it before Stop removed the run's pod: a
+	// container whose start failed did not, one created and maybe starting
+	// did. It is nil when the warden can't tell: the run had no pod left,
+	// or containerd could not say.
+	JobStarted *bool `json:",omitempty"`
+	Error      string
 }
 
 // StatusRequest asks for a run's state.
@@ -181,17 +187,18 @@ func (c Client) Create(ctx context.Context, r CreateRequest) (CreateResponse, er
 
 // Stop tears a run down, first cancelling any Create of it in progress.
 // Stopping a run the warden doesn't know is not an error. It returns the
-// job's usage as of the stop, which is zero for a run with no cgroup. A
-// failed Stop still returns any usage the warden read before it failed.
-func (c Client) Stop(ctx context.Context, runID string) (Usage, error) {
+// job's usage as of the stop, which is zero for a run with no cgroup, and
+// whether the job's container started. A failed Stop still returns what
+// the warden learnt before it failed.
+func (c Client) Stop(ctx context.Context, runID string) (StopResponse, error) {
 	var resp StopResponse
 	if err := c.call(ctx, request{Stop: &StopRequest{RunID: runID}}, &resp); err != nil {
-		return Usage{}, err
+		return StopResponse{}, err
 	}
 	if resp.Error != "" {
-		return resp.Usage, errors.New(resp.Error)
+		return resp, errors.New(resp.Error)
 	}
-	return resp.Usage, nil
+	return resp, nil
 }
 
 // Status reports a run's state.

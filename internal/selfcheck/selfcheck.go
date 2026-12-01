@@ -30,7 +30,7 @@ import (
 // interface.
 type Backend interface {
 	Create(ctx context.Context, r warden.CreateRequest) (warden.CreateResponse, error)
-	Stop(ctx context.Context, runID string) (warden.Usage, error)
+	Stop(ctx context.Context, runID string) (warden.StopResponse, error)
 	Status(ctx context.Context, runID string) (warden.StatusResponse, error)
 }
 

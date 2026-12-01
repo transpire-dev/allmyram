@@ -420,3 +420,65 @@ func TestComposeServicesIntegration(t *testing.T) {
 		t.Errorf("missing binary = %+v, %v; want detail %q", resp, err, want)
 	}
 }
+
+// Stop says whether the job's container started, as containerd saw it: not
+// while it waited on a service, nor when its start failed, and so when it
+// ran. A second Stop finds no pod to look in, and can't say.
+func TestStopReportsWhetherTheJobStartedInGVisor(t *testing.T) {
+	client, cfg := startDevWarden(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	waiting := func(entrypoint []string) job.Job {
+		return job.Job{
+			Image: "docker.io/library/alpine:3.20", Entrypoint: &entrypoint, Command: []string{"true"}, Limits: limits(256),
+			Services: []job.Service{{
+				Name: "svc", Image: "docker.io/library/alpine:3.20", Command: &[]string{"sleep", "300"},
+				Healthcheck: &job.Healthcheck{Test: []string{"CMD", "true"},
+					Interval: time.Second, Timeout: 5 * time.Second, StartInterval: time.Second, Retries: 3},
+			}},
+			DependsOn: []job.Dependency{{Service: "svc", Condition: job.ServiceHealthy}},
+		}
+	}
+	stopSays := func(runID string, want *bool) {
+		t.Helper()
+		resp, err := client.Stop(ctx, runID)
+		if err != nil {
+			t.Fatalf("Stop: %v", err)
+		}
+		if got := resp.JobStarted; (got == nil) != (want == nil) || got != nil && *got != *want {
+			t.Errorf("Stop's JobStarted = %v, want %v", showBool(got), showBool(want))
+		}
+	}
+	yes, no := true, false
+
+	t.Run("waiting on its service", func(t *testing.T) {
+		runID := stage(t, client, cfg)
+		if _, err := client.Create(ctx, CreateRequest{RunID: runID, Job: waiting(nil)}); err != nil {
+			t.Fatal(err)
+		}
+		stopSays(runID, &no)
+	})
+	t.Run("its start failed", func(t *testing.T) {
+		runID := stage(t, client, cfg)
+		j := waiting([]string{"/no-such-binary"})
+		if _, err := client.Create(ctx, CreateRequest{RunID: runID, Job: j}); err != nil {
+			t.Fatal(err)
+		}
+		err := client.Start(ctx, StartRequest{RunID: runID, Job: j, Container: job.MainContainer})
+		if err == nil {
+			t.Fatal("Start of a job whose entrypoint is missing succeeded")
+		}
+		t.Logf("Start: %v", err)
+		stopSays(runID, &no)
+	})
+	t.Run("it ran", func(t *testing.T) {
+		runID := stage(t, client, cfg)
+		if _, err := client.Create(ctx, CreateRequest{RunID: runID, Job: job.Job{
+			Image: "docker.io/library/alpine:3.20", Command: []string{"sleep", "300"}, Limits: limits(256),
+		}}); err != nil {
+			t.Fatal(err)
+		}
+		stopSays(runID, &yes)
+		stopSays(runID, nil)
+	})
+}

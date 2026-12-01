@@ -22,8 +22,8 @@ type noBackend struct{}
 func (noBackend) Create(context.Context, warden.CreateRequest) (warden.CreateResponse, error) {
 	return warden.CreateResponse{}, errors.New("unused")
 }
-func (noBackend) Stop(context.Context, string) (warden.Usage, error) {
-	return warden.Usage{}, nil
+func (noBackend) Stop(context.Context, string) (warden.StopResponse, error) {
+	return warden.StopResponse{}, nil
 }
 func (noBackend) Status(context.Context, string) (warden.StatusResponse, error) {
 	return warden.StatusResponse{}, errors.New("unused")

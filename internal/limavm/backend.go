@@ -162,21 +162,23 @@ func (b *Backend) ready(ctx context.Context) error {
 // there is nothing to stop; a workspace the run left on the VM's disk goes
 // when the warden next starts. Once the sandbox is gone the run stops being
 // counted; a failed Stop leaves it counted, since its sandbox may still exist.
-// The usage is the VM warden's for the job's cgroup in the VM, as on Linux;
-// with the VM down it is zero, since nothing is left to read.
-func (b *Backend) Stop(ctx context.Context, runID string) (warden.Usage, error) {
+// The response is the VM warden's, as on Linux: the usage of the job's
+// cgroup in the VM and whether the job's container started. With the VM
+// down both are unknown, since nothing is left to read: the usage is zero
+// and JobStarted nil.
+func (b *Backend) Stop(ctx context.Context, runID string) (warden.StopResponse, error) {
 	// Refused whatever the VM's state, as the warden would refuse it.
 	if !runIDPattern.MatchString(runID) {
-		return warden.Usage{}, fmt.Errorf("limavm: refusing to stop %q: not a run ID", runID)
+		return warden.StopResponse{}, fmt.Errorf("limavm: refusing to stop %q: not a run ID", runID)
 	}
 	state, err := b.m.State(ctx)
 	if err != nil {
-		return warden.Usage{}, err
+		return warden.StopResponse{}, err
 	}
-	var use warden.Usage
+	var resp warden.StopResponse
 	if state == Running {
-		if use, err = b.h.Stop(ctx, runID); err != nil {
-			return use, err
+		if resp, err = b.h.Stop(ctx, runID); err != nil {
+			return resp, err
 		}
 	}
 	b.runsMu.Lock()
@@ -186,7 +188,7 @@ func (b *Backend) Stop(ctx context.Context, runID string) (warden.Usage, error) 
 	if counted {
 		b.armIdleIfUnused()
 	}
-	return use, nil
+	return resp, nil
 }
 
 // Status reports a run's state, with LogPath as the Mac sees it. A VM that
@@ -262,8 +264,8 @@ func (v WardenView) Create(ctx context.Context, r warden.CreateRequest) (warden.
 	return v.h.Create(ctx, r)
 }
 
-// Stop asks the warden to stop a run, and returns the job's final usage.
-func (v WardenView) Stop(ctx context.Context, runID string) (warden.Usage, error) {
+// Stop asks the warden to stop a run, and returns its answer.
+func (v WardenView) Stop(ctx context.Context, runID string) (warden.StopResponse, error) {
 	return v.h.Stop(ctx, runID)
 }
 

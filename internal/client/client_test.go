@@ -100,7 +100,7 @@ func (f *fakeBackend) Create(ctx context.Context, r warden.CreateRequest) (warde
 	return warden.CreateResponse{PodIP: "10.78.0.10"}, nil
 }
 
-func (f *fakeBackend) Stop(ctx context.Context, runID string) (warden.Usage, error) {
+func (f *fakeBackend) Stop(ctx context.Context, runID string) (warden.StopResponse, error) {
 	f.mu.Lock()
 	onStop := f.onStop
 	f.mu.Unlock()
@@ -109,7 +109,7 @@ func (f *fakeBackend) Stop(ctx context.Context, runID string) (warden.Usage, err
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return warden.Usage{}, f.stopErr
+	return warden.StopResponse{}, f.stopErr
 }
 
 func (f *fakeBackend) Status(ctx context.Context, runID string) (warden.StatusResponse, error) {
