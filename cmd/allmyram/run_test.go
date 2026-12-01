@@ -766,7 +766,7 @@ func TestRunNoJobService(t *testing.T) {
 // nerdctl; --image only replaces the job service's.
 func TestRunNoImage(t *testing.T) {
 	repoWith(t, map[string]string{"compose.yaml": "services:\n  job:\n    environment: {A: '1'}\n"})
-	want := "allmyram run: compose: service \"job\" has no image; every service needs image: or build:, and every service the job runs needs image: (--image can only replace the job service's)\n"
+	want := "allmyram run: compose: service \"job\" has no image; every service needs image: or build: (a provider: service needs neither), and every service the job runs needs image: (--image can only replace the job service's)\n"
 	for _, args := range [][]string{
 		{"--runner", "smaug", "--", "true"},
 		{"--runner", "smaug", "--image", "alpine", "--", "true"},

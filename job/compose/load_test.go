@@ -664,9 +664,11 @@ func TestServiceWithoutImage(t *testing.T) {
 	for name, tc := range map[string]struct{ content, service string }{
 		"job service": {"services:\n  job:\n    environment: {A: '1'}\n", "job"},
 		"dependency":  {"services:\n  job:\n    image: alpine\n    depends_on: [db]\n  db:\n    environment: {A: '1'}\n", "db"},
+		"beside an unselected provider": {"services:\n  job:\n    environment: {A: '1'}\n" +
+			"  llm:\n    provider: {type: model, options: {model: ai/smollm2}}\n", "job"},
 	} {
 		_, err := loadCompose(t, tc.content)
-		want := `compose: service "` + tc.service + `" has no image; every service needs image: or build:, and every service the job runs needs image: (--image can only replace the job service's)`
+		want := `compose: service "` + tc.service + `" has no image; every service needs image: or build: (a provider: service needs neither), and every service the job runs needs image: (--image can only replace the job service's)`
 		if err == nil || err.Error() != want {
 			t.Errorf("%s: err = %v, want %q", name, err, want)
 		}
