@@ -330,6 +330,13 @@ and the runner does the rest; the warden stays small (see the principles):
 - `service_started` waits only for the container to start. Services that
   depend on other services with `service_healthy` start once those pass,
   through the same start operation.
+- A run can end while its job's container is being started (its time
+  limit fires, say), so the runner can't tell from its own calls whether
+  the job ran. The warden's Stop says, from what containerd reports before
+  it removes the pod: the job's container started unless containerd has
+  none, or has one whose start failed. With the pod already gone the
+  warden can't tell, and the runner takes the job to have started if it
+  asked for it. A run whose job never started publishes no pads.
 
 Waiting is the largest deliberate difference from nerdctl compose (see
 'The reference: nerdctl compose').

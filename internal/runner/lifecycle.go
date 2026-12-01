@@ -110,6 +110,11 @@ type runCtl struct {
 	cancelReq    chan struct{} // closed when a client asks to cancel
 	releaseOnce  sync.Once
 	done         chan struct{} // closed when this process lets go of the run
+	// jobAsked is set before the runner first asks the warden to start the
+	// job's own container, through Create or Start. When the warden's Stop
+	// can't say whether that container started, the run is taken to have
+	// started it if the runner asked (see ending.jobStarted).
+	jobAsked atomic.Bool
 }
 
 // requestCancel asks the run's owner to stop it, abandoning a Create in
@@ -399,18 +404,23 @@ func (r *Runner) recordEnd(runID string, o outcome) error {
 	return err
 }
 
-// recordFinalEnd records how an active run ended, that its sandbox is gone
-// and, if pads is not nil, what became of its pads. The write that first
-// records both reports the run's end, so a run is reported once however
-// many times its ending is retried: the pads are written only when the
-// record has none yet, so a retry with the same pads changes nothing, and a
-// write that only adds pads does not report the end again.
-func (r *Runner) recordFinalEnd(runID string, o outcome, pads []PadResult) error {
+// recordFinalEnd records how an active run ended, that its sandbox is gone,
+// whether its job started and, if pads is not nil, what became of its pads.
+// The write that first records both reports the run's end, so a run is
+// reported once however many times its ending is retried: the pads are
+// written only when the record has none yet, so a retry with the same pads
+// changes nothing, and a write that only adds pads does not report the end
+// again.
+func (r *Runner) recordFinalEnd(runID string, o outcome, pads []PadResult, jobStarted bool) error {
 	var rec Record
 	var ended bool
 	wrote, err := r.update(runID, func(cur *Record) bool {
 		ended = applyEnd(cur, o, false)
 		changed := ended
+		if cur.JobStarted != jobStarted {
+			cur.JobStarted = jobStarted
+			changed = true
+		}
 		if pads != nil && cur.PadResults == nil {
 			cur.PadResults = pads
 			changed = true
@@ -628,11 +638,7 @@ func (r *Runner) start(rec Record, ctl *runCtl) error {
 	// job's own is not among them, the run waits for its services.
 	waits := !slices.Contains(rec.Job.InitialStarts(), job.MainContainer)
 	if !waits {
-		if err := r.recordJobStarted(id, true); err != nil {
-			o, err := startFailed("could not record the run (details in the runner's log)")
-			r.endUnstarted(ctl, id, o)
-			return err
-		}
+		ctl.jobAsked.Store(true)
 	}
 	resp, err := r.backend.Create(ctl.createCtx, warden.CreateRequest{RunID: id, Job: rec.Job})
 	// From here a sandbox may exist, so every way out goes through a Stop.
@@ -652,12 +658,6 @@ func (r *Runner) start(rec Record, ctl *runCtl) error {
 		detail := resp.Detail
 		if detail == "" {
 			detail = "the warden could not create the sandbox (details in the runner's log)"
-		}
-		if resp.Error != "" && !waits {
-			// The warden answered: its failed Create undid what it had
-			// started. A Create whose answer was lost may have started
-			// the job.
-			r.recordJobStarted(id, false) // a failure is logged; the job is then taken to have started
 		}
 		o, err := startFailed(detail)
 		r.stopAndWait(ctl, id, "", o)
@@ -749,12 +749,12 @@ func padRefFor(rec Record, p job.Pad) padRef {
 // publish (see sweepUnfinished).
 var publishingReasons = map[string]bool{"Completed": true, "Error": true, "OOMKilled": true, "TimedOut": true}
 
-// publishes reports whether a run that ended in state, for reason, publishes
-// its writable pads. A run whose job never started (see Record.JobStarted)
-// wrote nothing: publishing its pads would only replace their last
-// versions, with an empty one for a :fresh pad. An Error run publishes only
-// if its job exited; Stopped/Error is a run whose sandbox vanished under
-// it.
+// publishes reports whether a run that ended in state, for reason, and
+// whose job started or not, publishes its writable pads. A run whose job
+// never started wrote nothing: publishing its pads would only replace their
+// last versions, with an empty one for a :fresh pad. An Error run publishes
+// only if its job exited; Stopped/Error is a run whose sandbox vanished
+// under it.
 func publishes(state State, reason string, jobStarted bool) bool {
 	if !jobStarted || !publishingReasons[reason] {
 		return false
@@ -765,9 +765,10 @@ func publishes(state State, reason string, jobStarted bool) bool {
 // publishPads publishes the run's writable pads, if its outcome publishes,
 // and returns what became of each of its pads. It must run only after the
 // run's sandbox is stopped, when its pads are back in staging and no job
-// process can change them. A pad that fails to publish is logged and
-// reported; the run's outcome stands.
-func (r *Runner) publishPads(e *ending) []PadResult {
+// process can change them, and whether its job started is known (see
+// ending.jobStarted). A pad that fails to publish is logged and reported;
+// the run's outcome stands.
+func (r *Runner) publishPads(e *ending, jobStarted bool) []PadResult {
 	rec, err := r.store.Get(e.runID)
 	if err != nil {
 		r.log.Error("read run record to publish its pads", "run_id", e.runID, "err", err)
@@ -784,12 +785,12 @@ func (r *Runner) publishPads(e *ending) []PadResult {
 	if active(rec.State) {
 		state, reason = e.o.state, e.o.reason
 	}
-	publish := r.pads != nil && reason == e.o.reason && publishes(e.o.state, e.o.reason, rec.JobStarted)
+	publish := r.pads != nil && reason == e.o.reason && publishes(e.o.state, e.o.reason, jobStarted)
 	// Why a writable pad of a run whose outcome publishes was not published.
 	// A run whose outcome doesn't publish (Cancelled, say) needs no reason.
 	var unpublished string
 	switch {
-	case publish || !publishes(state, reason, rec.JobStarted):
+	case publish || !publishes(state, reason, jobStarted):
 	case r.pads == nil:
 		unpublished = "this runner's scratch pads are unavailable"
 	case e.o.reason == outcomeRunnerRestarted.reason:
@@ -825,7 +826,7 @@ func (r *Runner) publishPads(e *ending) []PadResult {
 // staged workspace. If the record can't be written it stays Starting, and
 // Reconcile finishes it after a restart.
 func (r *Runner) endUnstarted(ctl *runCtl, runID string, o outcome) {
-	if err := r.recordFinalEnd(runID, o, nil); err != nil {
+	if err := r.recordFinalEnd(runID, o, nil, false); err != nil {
 		r.log.Error("record run that did not start", "run_id", runID, "err", err)
 	}
 	r.cleanup(runID, "")
@@ -860,7 +861,7 @@ func (r *Runner) launch(ctl *runCtl, runID, podIP string, limit time.Duration, e
 		if end != nil {
 			o = *end
 		}
-		if err := r.endStep(&ending{runID: runID, podIP: podIP, o: o}); err != nil {
+		if err := r.endStep(&ending{runID: runID, podIP: podIP, o: o, jobAsked: ctl.jobAsked.Load()}); err != nil {
 			r.log.Error("could not end run while shutting down; Reconcile will stop it", "run_id", runID, "err", err)
 		}
 		r.releaseCtl(ctl, runID)
@@ -893,6 +894,34 @@ type ending struct {
 	damaged bool
 	// pads is what became of the run's pads, once its sandbox is stopped.
 	pads []PadResult
+	// jobAsked says whether the runner asked the warden to start the job's
+	// container: runCtl.jobAsked for a run this process started, and true
+	// for one it did not, whose history it can't know.
+	jobAsked bool
+	// stopSaid is what the warden's Stops have said of whether the job's
+	// container started, nil while none could tell (see warden.StopResponse).
+	stopSaid *bool
+}
+
+// heard merges what a Stop said of whether the job's container started
+// into what earlier ones said. Once one has seen it started, it did.
+func (e *ending) heard(jobStarted *bool) {
+	switch {
+	case jobStarted == nil:
+	case e.stopSaid == nil || *jobStarted:
+		said := *jobStarted
+		e.stopSaid = &said
+	}
+}
+
+// jobStarted says whether the run's job started: as the warden's Stop saw
+// it in containerd or, when no Stop could tell (the pod was already gone),
+// whether the runner asked for it.
+func (e *ending) jobStarted() bool {
+	if e.stopSaid != nil {
+		return *e.stopSaid
+	}
+	return e.jobAsked
 }
 
 // endStep makes one attempt at what is left of ending the run. The outcome
@@ -903,7 +932,7 @@ type ending struct {
 func (r *Runner) endStep(e *ending) error {
 	if e.probe || e.damaged {
 		if !e.stopped {
-			if _, err := r.stopSandbox(e.runID); err != nil {
+			if _, err := r.stopSandbox(e); err != nil {
 				return fmt.Errorf("stop sandbox: %w", err)
 			}
 			e.stopped = true
@@ -920,16 +949,16 @@ func (r *Runner) endStep(e *ending) error {
 			errs = append(errs, fmt.Errorf("record run end: %w", err))
 		}
 		r.learnLogPath(e)
-		use, err := r.stopSandbox(e.runID)
+		use, err := r.stopSandbox(e)
 		r.usage.stopped(e.runID, use) // a failed Stop may still have read the usage
 		if err != nil {
 			return errors.Join(append(errs, fmt.Errorf("stop sandbox: %w", err))...)
 		}
 		e.stopped = true
-		e.pads = r.publishPads(e)
+		e.pads = r.publishPads(e, e.jobStarted())
 		r.cleanup(e.runID, e.podIP)
 	}
-	if err := r.recordFinalEnd(e.runID, e.o, e.pads); err != nil {
+	if err := r.recordFinalEnd(e.runID, e.o, e.pads, e.jobStarted()); err != nil {
 		errs = append(errs, fmt.Errorf("record run end: %w", err))
 	}
 	return errors.Join(errs...)
@@ -964,12 +993,18 @@ func (r *Runner) learnLogPath(e *ending) {
 }
 
 // stopSandbox asks the warden to stop the run's sandbox and returns the
-// job's final usage, which a failed Stop may still have read. The warden's
-// Stop ends by moving the workspace back to staging, which a job can prevent
-// by changing its /workspace's mode or group (see restoreWorkspaceAccess):
-// when the runner had to restore them, it asks once more.
-func (r *Runner) stopSandbox(runID string) (warden.Usage, error) {
-	use, err := r.stopOnce(runID)
+// job's final usage, which a failed Stop may still have read. What each
+// Stop says of whether the job's container started goes to e, failed or
+// not: a Stop retried after removing the pod can no longer tell. The
+// warden's Stop ends by moving the workspace back to staging, which a job
+// can prevent by changing its /workspace's mode or group (see
+// restoreWorkspaceAccess): when the runner had to restore them, it asks
+// once more.
+func (r *Runner) stopSandbox(e *ending) (warden.Usage, error) {
+	runID := e.runID
+	resp, err := r.stopOnce(runID)
+	e.heard(resp.JobStarted)
+	use := resp.Usage
 	if err == nil {
 		return use, nil
 	}
@@ -982,7 +1017,8 @@ func (r *Runner) stopSandbox(runID string) (warden.Usage, error) {
 	}
 	r.log.Warn("the job changed its workspace's permissions; restored them and stopping again", "run_id", runID, "err", err)
 	again, err := r.stopOnce(runID)
-	return maxUsage(use, again), err
+	e.heard(again.JobStarted)
+	return maxUsage(use, again.Usage), err
 }
 
 // maxUsage keeps the larger of each figure: a Stop that failed part way may
@@ -996,15 +1032,15 @@ func maxUsage(a, b warden.Usage) warden.Usage {
 }
 
 // stopOnce makes one Stop call, bounded by stopTimeout, and returns the
-// job's final usage.
-func (r *Runner) stopOnce(runID string) (warden.Usage, error) {
+// warden's answer.
+func (r *Runner) stopOnce(runID string) (warden.StopResponse, error) {
 	ctx, cancel := r.stopCtx()
 	defer cancel()
 	resp, err := r.backend.Stop(ctx, runID)
 	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return warden.Usage{}, fmt.Errorf("the warden did not finish stopping the run within %v: %w", r.stopTimeout, err)
+		return warden.StopResponse{}, fmt.Errorf("the warden did not finish stopping the run within %v: %w", r.stopTimeout, err)
 	}
-	return resp.Usage, err
+	return resp, err
 }
 
 // restoreWorkspaceAccess gives the warden back what it needs to move the
@@ -1143,7 +1179,7 @@ func (r *Runner) monitor(ctl *runCtl, runID, podIP string, limit time.Duration, 
 			end = r.watch(ctl, runID, deadline.C)
 		}
 	}
-	r.retryEnd(&ending{runID: runID, podIP: podIP, o: *end})
+	r.retryEnd(&ending{runID: runID, podIP: podIP, o: *end, jobAsked: ctl.jobAsked.Load()})
 }
 
 // watch polls a running run's status until it ends, runs out of time (when
@@ -1281,7 +1317,7 @@ func (r *Runner) Cancel(ctx context.Context, runID string) error {
 	ctl := r.ctl(runID)
 	if ctl == nil {
 		// Nothing in this process owns the run (it outlived a Close).
-		if err := r.endStep(&ending{runID: runID, podIP: rec.PodIP, o: outcomeCancelled}); err != nil {
+		if err := r.endStep(&ending{runID: runID, podIP: rec.PodIP, o: outcomeCancelled, jobAsked: true}); err != nil {
 			r.log.Error("cancel run", "run_id", runID, "err", err)
 			return fmt.Errorf("failed to cancel run %s: the warden could not stop it (details in the runner's log)", runID)
 		}
@@ -1365,7 +1401,7 @@ func (r *Runner) Reconcile(ctx context.Context) error {
 			r.removeStaged(rec.RunID)
 			continue
 		}
-		e := &ending{runID: rec.RunID, podIP: rec.PodIP, o: outcomeRunnerRestarted}
+		e := &ending{runID: rec.RunID, podIP: rec.PodIP, o: outcomeRunnerRestarted, jobAsked: true}
 		if err := r.endStep(e); err != nil {
 			r.log.Error("could not stop run left from before the restart; retrying in the background", "run_id", rec.RunID, "err", err)
 			r.retryInBackground(e)

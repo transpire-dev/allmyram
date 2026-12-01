@@ -53,12 +53,12 @@ type Record struct {
 	// FailureDetail says why a StartFailed run did not start, in the words
 	// the client was given at submit: no host paths, no tailcat addresses.
 	FailureDetail string
-	// JobStarted is set once the job's own container may have started: it
-	// is written before the runner asks the warden to start that container
-	// (through Create, or through Start once its services are ready), so a
-	// lost reply leaves it set, and cleared only when the warden refuses.
-	// A run whose job never started wrote nothing: its pads aren't
-	// published and attach waits for none of its output.
+	// JobStarted says whether the job's own container started, as the
+	// warden's Stop saw it in containerd; when the warden could no longer
+	// tell (the run's pod was gone), whether the runner asked for it. It is
+	// written with the run's end, in the write that clears TeardownPending,
+	// and means nothing before. A run whose job never started wrote
+	// nothing: its pads aren't published.
 	JobStarted bool `json:",omitempty"`
 	// TeardownPending is set while a run that has ended may still have a
 	// sandbox: a Stop has not yet succeeded. The runner keeps retrying it,

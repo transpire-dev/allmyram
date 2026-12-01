@@ -161,18 +161,11 @@ func (r *Runner) startWhenReady(ctx context.Context, ctl *runCtl, rec Record) *o
 		for next := j.Startable(started, healthy); len(next) > 0; next = j.Startable(started, healthy) {
 			for _, name := range next {
 				if name == job.MainContainer {
-					if err := r.recordJobStarted(id, true); err != nil {
-						return failed("could not record the run (details in the runner's log)")
-					}
+					ctl.jobAsked.Store(true)
 				}
 				err := r.backend.Start(ctx, warden.StartRequest{RunID: id, Job: j, Container: name})
 				if err != nil && ctx.Err() != nil {
 					return interrupted()
-				}
-				var refused *warden.Error
-				if name == job.MainContainer && errors.As(err, &refused) {
-					// The warden answered, and didn't start it.
-					r.recordJobStarted(id, false) // a failure is logged; the job is then taken to have started
 				}
 				if isSandboxGone(err) {
 					return sandboxGone(err)
@@ -316,24 +309,6 @@ func (r *Runner) recordRunning(runID string) {
 	if err != nil {
 		r.log.Error("record running run", "run_id", runID, "err", err)
 	}
-}
-
-// recordJobStarted records whether the run's job may have started: true
-// before the runner asks the warden to start the job's container, false
-// once the warden has refused. The record stores it whatever the run's
-// state, so an ending recorded meanwhile can't lose it.
-func (r *Runner) recordJobStarted(runID string, started bool) error {
-	_, err := r.update(runID, func(cur *Record) bool {
-		if cur.JobStarted == started {
-			return false
-		}
-		cur.JobStarted = started
-		return true
-	})
-	if err != nil {
-		r.log.Error("record whether the run's job started", "run_id", runID, "started", started, "err", err)
-	}
-	return err
 }
 
 // recordWaitingFor records the services a waiting run still waits on.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -768,67 +769,6 @@ func TestPadsPublishedWhenTheJobsStartReplyIsLost(t *testing.T) {
 	}
 }
 
-// A run that timed out before its job's container was asked to start wrote
-// no output and no pads, so attach waits for neither while its Stop keeps
-// failing.
-func TestAttachOfARunWhoseJobNeverStartedDoesNotWait(t *testing.T) {
-	s := newSSHRig(t)
-	s.usePads()
-	s.r.outputWait, s.r.padResultWait = time.Hour, time.Hour
-	s.backend.stopErr = errWardenDown
-	s.backend.healthcheck = alwaysUnhealthy("no response")
-	hc := fastCheck()
-	hc.StartPeriod = time.Hour
-	j := waitingJob(hc)
-	j.Pads = []job.Pad{targetPad}
-	j.TimeLimit = 100 * time.Millisecond
-	repo, snap := s.seed(map[string]string{"a.txt": "a\n"})
-	id, err := s.r.Submit(context.Background(), SubmitRequest{Job: j, Repo: repo, Snapshot: snap, Branch: "main"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if rec := s.waitFor(id, finished); rec.Reason != "TimedOut" || !rec.TeardownPending || rec.JobStarted {
-		t.Fatalf("record %+v, want TimedOut, its job never started and its teardown pending", rec)
-	}
-	select {
-	case got := <-s.attachInBackground(id):
-		if !strings.Contains(got, `"reason":"TimedOut"`) || strings.Contains(got, "output_may_be_incomplete") ||
-			strings.Contains(got, "pads_pending") {
-			t.Errorf("attach output %q, want the TimedOut ending with no warning and no pads pending", got)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("attach waited on the teardown of a run whose job never started")
-	}
-}
-
-// The record must say the job may have started before the runner asks the
-// warden to start it; if it can't, the job is never asked to start and the
-// run fails to start.
-func TestRecordFailureBeforeTheJobsStart(t *testing.T) {
-	skipIfRoot(t)
-	g := newTestRig(t)
-	runs := filepath.Join(g.cfg.StateDir, "runs")
-	g.backend.healthcheck = func(context.Context, string, int) (warden.HealthcheckResponse, error) {
-		if err := os.Chmod(runs, 0o555); err != nil { // record writes now fail
-			t.Error(err)
-		}
-		return warden.HealthcheckResponse{Healthy: true}, nil
-	}
-	t.Cleanup(func() { os.Chmod(runs, 0o755) })
-	id := g.mustSubmit(waitingJob(fastCheck()))
-	g.waitLog("record whether the run's job started")
-	if err := os.Chmod(runs, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	rec := g.waitFor(id, tornDown)
-	if rec.Reason != "StartFailed" || !strings.Contains(rec.FailureDetail, "could not record the run") || rec.JobStarted {
-		t.Errorf("record %+v, want StartFailed for the record, its job never started", rec)
-	}
-	if ops := g.backend.opLog(); slices.Contains(ops, "start "+job.MainContainer) {
-		t.Errorf("calls %q, want the job's container never asked to start", ops)
-	}
-}
-
 // Sampling a waiting run's usage must not hold up its services: a Status
 // call that never answers is given up after a poll, and the healthy
 // service's dependant still starts within about one poll.
@@ -881,5 +821,146 @@ func TestSandboxGoneWhileSamplingUsage(t *testing.T) {
 	}
 	if e := nextRunEnd(t, ends); e.MemoryPeak != gibibyte || e.CoreMinutes != 1.5/60 {
 		t.Errorf("run end %+v, want the usage sampled before the sandbox went", e)
+	}
+}
+
+// The time limit can fire at any point around the job's own Start. Whatever
+// the runner saw of that call, a run publishes its pads exactly when the
+// warden's Stop says the job's container started; when the warden can't
+// tell (the pod is gone), only when the runner asked for it. A :fresh pad
+// of a run whose job never started never replaces the pad's last version.
+func TestPadsPublishedExactlyWhenTheJobStarted(t *testing.T) {
+	refused := &warden.Error{Message: "warden: cri: start container main: boom", Detail: "the job's sandbox failed to start (details in the runner's log)"}
+	dialFailed := &net.OpError{Op: "dial", Net: "unix", Err: errors.New("connect: no such file or directory")}
+	for _, tc := range []struct {
+		name      string
+		setup     func(*testRig, *job.Job)
+		published bool
+	}{
+		{"its Start was never sent", func(g *testRig, _ *job.Job) {
+			g.backend.unsentStart = func(ctx context.Context) error { return ctx.Err() }
+		}, false},
+		{"its Start was refused as the time limit fired", func(g *testRig, _ *job.Job) {
+			g.backend.unsentStart = func(context.Context) error { return refused }
+		}, false},
+		{"the warden could not be reached as the time limit fired", func(g *testRig, _ *job.Job) {
+			g.backend.unsentStart = func(context.Context) error { return dialFailed }
+		}, false},
+		{"the warden started it but its reply was lost", func(g *testRig, _ *job.Job) {
+			g.backend.lostStart = job.MainContainer
+		}, true},
+		{"the warden can't tell, and its Start was sent", func(g *testRig, _ *job.Job) {
+			g.backend.lostStart = job.MainContainer
+			g.backend.podGone = true
+		}, true},
+		{"the warden can't tell, and its Start was never asked for", func(g *testRig, j *job.Job) {
+			hc := fastCheck()
+			hc.StartPeriod = time.Hour
+			j.Services[0].Healthcheck = &hc
+			g.backend.healthcheck = alwaysUnhealthy("no response")
+			g.backend.podGone = true
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newTestRig(t)
+			g.usePads()
+			repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
+
+			// A first run leaves the pad's last version holding f.
+			g.writeInPad("target", "f", "hello")
+			id, err := g.r.Submit(context.Background(), SubmitRequest{Job: padJob(targetPad), Repo: repo, Snapshot: snap, Branch: "main"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			g.backend.setStatus(id, warden.StatusResponse{State: warden.StateExited, Reason: "Completed"})
+			g.waitFor(id, tornDown)
+			before, err := g.r.pads.listVersions()
+			if err != nil || len(before) != 1 {
+				t.Fatalf("versions %v (err %v), want the first run's one", before, err)
+			}
+			g.backend.onCreate = nil
+
+			fresh := targetPad
+			fresh.Fresh = true
+			j := waitingJob(fastCheck())
+			j.Pads = []job.Pad{fresh}
+			j.TimeLimit = 200 * time.Millisecond
+			tc.setup(g, &j)
+			id, err = g.r.Submit(context.Background(), SubmitRequest{Job: j, Repo: repo, Snapshot: snap, Branch: "main"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			rec := g.waitFor(id, tornDown)
+			if rec.Reason != "TimedOut" || rec.JobStarted != tc.published {
+				t.Errorf("record reason %s, JobStarted %v; want TimedOut with JobStarted %v", rec.Reason, rec.JobStarted, tc.published)
+			}
+			after, err := g.r.pads.listVersions()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !tc.published {
+				want := []PadResult{{Name: "target", Scope: job.PadRepo, Copied: g.r.padsCopied}}
+				if !slices.Equal(rec.PadResults, want) {
+					t.Errorf("pad results %+v, want %+v: not published, and no error", rec.PadResults, want)
+				}
+				if len(after) != 1 || after[0].path != before[0].path {
+					t.Errorf("versions %v, want only the first run's %v", after, before[0].path)
+				}
+				if b, err := os.ReadFile(filepath.Join(before[0].path, "f")); err != nil || string(b) != "hello" {
+					t.Errorf("the pad's last version holds %q (err %v), want the first run's hello", b, err)
+				}
+				return
+			}
+			if len(rec.PadResults) != 1 || !rec.PadResults[0].Published {
+				t.Errorf("pad results %+v, want target published", rec.PadResults)
+			}
+			if len(after) != 1 || after[0].path == before[0].path {
+				t.Errorf("versions %v, want the second run's in place of the first's %v", after, before[0].path)
+			}
+		})
+	}
+}
+
+// Until a run's Stop has worked, attach can't know whether its job started,
+// so it waits on the teardown as for any run the runner stopped. Once the
+// Stop has worked, a run whose job never started has no output and no pads
+// to wait for, and attach ends at once.
+func TestAttachOfARunWhoseJobNeverStartedEndsWithItsTeardown(t *testing.T) {
+	s := newSSHRig(t)
+	s.usePads()
+	s.r.outputWait, s.r.padResultWait = time.Hour, time.Hour
+	s.backend.setStopErr(errWardenDown)
+	s.backend.healthcheck = alwaysUnhealthy("no response")
+	hc := fastCheck()
+	hc.StartPeriod = time.Hour
+	j := waitingJob(hc)
+	j.Pads = []job.Pad{targetPad}
+	j.TimeLimit = 100 * time.Millisecond
+	repo, snap := s.seed(map[string]string{"a.txt": "a\n"})
+	id, err := s.r.Submit(context.Background(), SubmitRequest{Job: j, Repo: repo, Snapshot: snap, Branch: "main"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec := s.waitFor(id, finished); rec.Reason != "TimedOut" || !rec.TeardownPending {
+		t.Fatalf("record %+v, want TimedOut with its teardown pending", rec)
+	}
+	out := s.attachInBackground(id)
+	select {
+	case got := <-out:
+		t.Fatalf("attach ended with %q while the run's Stop kept failing", got)
+	case <-time.After(300 * time.Millisecond):
+	}
+	s.backend.setStopErr(nil)
+	select {
+	case got := <-out:
+		if !strings.Contains(got, `"reason":"TimedOut"`) || strings.Contains(got, "output_may_be_incomplete") ||
+			strings.Contains(got, "pads_pending") || !strings.Contains(got, `"name":"target"`) {
+			t.Errorf("attach output %q, want the TimedOut ending with its pads, no warning and nothing pending", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("attach waited on a run whose job never started after its Stop worked")
+	}
+	if rec := s.record(id); rec.JobStarted {
+		t.Errorf("record %+v, want JobStarted false, as the warden's Stop said", rec)
 	}
 }

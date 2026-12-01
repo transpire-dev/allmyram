@@ -126,8 +126,10 @@ type finalLine struct {
 const defaultPadResultWait = 30 * time.Second
 
 // publishesPads reports whether the run's outcome publishes a pad of its job.
+// Whether its job started is known once its Stop has worked; until then it
+// may have.
 func publishesPads(rec Record) bool {
-	if !publishes(rec.State, rec.Reason, rec.JobStarted) {
+	if !publishes(rec.State, rec.Reason, rec.TeardownPending || rec.JobStarted) {
 		return false
 	}
 	for _, p := range rec.Job.Pads {
@@ -254,14 +256,16 @@ func (r *Runner) cmdAttach(ctx context.Context, s sshsrv.Session) error {
 // reading it. The outcome is recorded before the sandbox is stopped, and a
 // job stopped by the runner (time limit, cancel, restart) can write until
 // its Stop has finished; a job that exited on its own wrote everything
-// first, and one that never started (see Record.JobStarted) wrote nothing.
-// If the Stop keeps failing, attach reads on for outputWait after the
-// outcome and then gives up, saying the output may be incomplete.
+// first. Whether a job started at all is known only from the Stop that
+// clears TeardownPending (see Record.JobStarted), so until then any run
+// but one that exited on its own may still be writing. If the Stop keeps
+// failing, attach reads on for outputWait after the outcome and then gives
+// up, saying the output may be incomplete.
 func (r *Runner) outputMayGrow(rec Record) (more, mayBeIncomplete bool) {
 	switch {
 	case active(rec.State):
 		return true, false
-	case !rec.TeardownPending || ownExit(rec) || !rec.JobStarted:
+	case !rec.TeardownPending || ownExit(rec):
 		return false, false
 	case time.Since(rec.Finished) < r.outputWait:
 		return true, false

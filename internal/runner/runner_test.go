@@ -163,22 +163,63 @@ type fakeBackend struct {
 	// lostStart names a container whose Start the warden carries out but
 	// whose reply never comes: the call waits until its context ends.
 	lostStart string
+	// unsentStart, if set, is what Start of the job's container returns
+	// once its context ends: the warden never carried it out (the request
+	// was never sent, or the warden refused it).
+	unsentStart func(ctx context.Context) error
+	// jobStarted is the fake warden's ground truth, per run with a pod:
+	// whether the job's container started there. Create with the job's
+	// container, and a Start of it the warden carries out, set it; a Stop
+	// that works removes the pod. Stop reports it, or unknown (nil) for a
+	// run with no pod or with podGone set.
+	jobStarted map[string]bool
+	podGone    bool
+}
+
+// setJobStarted gives run a pod, in which the job's container started or not.
+func (f *fakeBackend) setJobStarted(runID string, started bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.jobStarted == nil {
+		f.jobStarted = map[string]bool{}
+	}
+	f.jobStarted[runID] = started
+}
+
+// stopAnswer is what the fake warden's Stop says of whether the run's job
+// started. Called with f.mu held.
+func (f *fakeBackend) stopAnswer(runID string) *bool {
+	started, ok := f.jobStarted[runID]
+	if !ok || f.podGone {
+		return nil
+	}
+	return &started
 }
 
 func (f *fakeBackend) Start(ctx context.Context, r warden.StartRequest) error {
 	f.mu.Lock()
 	f.ops = append(f.ops, "start "+r.Container)
-	startErr, lost := f.startErr, f.lostStart == r.Container
+	startErr, lost, unsent := f.startErr, f.lostStart == r.Container, f.unsentStart
 	f.mu.Unlock()
 	if r.RunID == "" || r.Job.Validate() != nil {
 		return errors.New("fake warden: bad start request")
 	}
+	main := r.Container == job.MainContainer
+	if main && unsent != nil {
+		<-ctx.Done()
+		return unsent(ctx)
+	}
+	if startErr != nil {
+		if err := startErr(r.Container); err != nil {
+			return err
+		}
+	}
+	if main {
+		f.setJobStarted(r.RunID, true)
+	}
 	if lost {
 		<-ctx.Done()
 		return ctx.Err()
-	}
-	if startErr != nil {
-		return startErr(r.Container)
 	}
 	return nil
 }
@@ -255,6 +296,10 @@ func (f *fakeBackend) Create(ctx context.Context, r warden.CreateRequest) (warde
 	if f.createErr != nil {
 		return warden.CreateResponse{Error: f.createErr.Error(), Detail: f.createDetail}, f.createErr
 	}
+	if f.jobStarted == nil {
+		f.jobStarted = map[string]bool{}
+	}
+	f.jobStarted[r.RunID] = slices.Contains(r.Job.InitialStarts(), job.MainContainer)
 	return warden.CreateResponse{PodIP: f.podIP}, nil
 }
 
@@ -282,10 +327,11 @@ func (f *fakeBackend) Stop(ctx context.Context, runID string) (warden.StopRespon
 	if ctx.Err() != nil {
 		return warden.StopResponse{}, ctx.Err() // as the real client fails on a cancelled context
 	}
-	resp := warden.StopResponse{Usage: f.stopUsage}
+	resp := warden.StopResponse{Usage: f.stopUsage, JobStarted: f.stopAnswer(runID)}
 	if f.stopErr != nil {
 		return resp, f.stopErr
 	}
+	delete(f.jobStarted, runID) // the pod goes before the workspace moves back
 	if f.workspaceRoot != "" {
 		return resp, f.moveBack(runID)
 	}
