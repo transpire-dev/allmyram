@@ -53,15 +53,15 @@ test-gpu HOST:
 zensical := "uvx --python 3.14+gil --from 'zensical>=0.0.52' zensical"
 
 # The implementation plans this checkout has that main also tracks: plans whose branch has merged. A branch's own new plan
-# isn't on main, so it never counts.
-merged_plans := "comm -12 <(git ls-tree -r --name-only HEAD -- docs/superpowers/plans/ | sort) <(git ls-tree -r --name-only main -- docs/superpowers/plans/ | sort)"
+# isn't on main, so it never counts. Without a main branch to compare with, it fails rather than finding none.
+merged_plans := "git rev-parse --verify --quiet main^{commit} >/dev/null || { echo 'no main branch to compare plans with' >&2; exit 1; }; comm -12 <(git ls-tree -r --name-only HEAD -- docs/superpowers/plans/ | sort) <(git ls-tree -r --name-only main -- docs/superpowers/plans/ | sort)"
 
 [doc("Build the documentation site (docs/ -> site/). Use before committing a docs change; fails on any warning, such as a broken link or a missing diagram file, and on a merged plan still in the tree.")]
 [group('docs')]
 docs-build *ARGS:
     #!/usr/bin/env bash
     set -euo pipefail
-    merged=$({{merged_plans}})
+    merged=$({{merged_plans}}) || exit 1
     if [[ -n $merged ]]; then
         printf 'docs-build: these plans have merged and should be deleted (just drop-merged-plans):\n%s\n' "$merged" >&2
         exit 1
@@ -74,12 +74,14 @@ drop-merged-plans:
     #!/usr/bin/env bash
     set -euo pipefail
     plans=()
-    while IFS= read -r p; do plans+=("$p"); done < <({{merged_plans}})
+    list=$({{merged_plans}}) || exit 1
+    while IFS= read -r p; do if [[ -n $p ]]; then plans+=("$p"); fi; done <<< "$list"
     if (( ${#plans[@]} == 0 )); then
         echo "drop-merged-plans: no merged plans in this checkout"
         exit 0
     fi
-    git rm --quiet -- "${plans[@]}"
+    # A rerun after a refused commit finds the deletions already staged.
+    git rm --quiet --ignore-unmatch -- "${plans[@]}"
     git commit --quiet -m "docs: drop the merged implementation plans" \
         -m "$(printf 'Each plan'"'"'s branch has merged:\n'; printf -- '- %s\n' "${plans[@]##*/}")" -- "${plans[@]}"
     git log --oneline -1
