@@ -196,8 +196,10 @@ disk holding containerd's root.
 
 One path is the exception. gVisor mounts a memory-backed tmpfs at `/tmp`
 when the image's `/tmp` is empty and the image declares no `VOLUME` there,
-so what a job writes under `/tmp` counts against its memory. The job's container gets `HOME=/tmp` unless the job
-sets `HOME`, so caches written under `HOME` are memory too.
+so what a job writes under `/tmp` counts against its memory. The job's
+container gets `HOME=/tmp` unless the job sets `HOME`, so caches written
+under `HOME` are memory too, unless the image's `/tmp` has files or the
+image declares `VOLUME /tmp`, when they are on disk.
 
 ## Scratch pads
 
