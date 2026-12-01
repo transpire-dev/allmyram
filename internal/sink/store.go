@@ -1,3 +1,6 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
 // Package sink stores the telemetry runners send: OTLP batches converted to
 // OTLP JSON and appended as lines to hourly files.
 package sink

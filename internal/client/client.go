@@ -1,3 +1,6 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
 // Package client is the laptop half of allmyram: it sends a working tree's
 // snapshot to a runner, submits a job, and follows its output to the end,
 // reattaching from where it left off when the connection drops.

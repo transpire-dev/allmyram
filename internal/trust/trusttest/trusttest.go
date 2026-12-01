@@ -1,3 +1,6 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
 // Package trusttest gives tests an in-process ssh-agent on a unix socket and
 // small key helpers. Only tests import it.
 package trusttest

@@ -1,3 +1,6 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
 // Package selfcheck proves, before a runner takes any job, that the egress
 // proxy is a job's only way out. It runs a probe job through the same backend
 // real jobs use and checks what the probe could and could not reach.

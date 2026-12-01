@@ -1,3 +1,6 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
 // Package limavm runs allmyram's own Lima VM: the Linux VM in which a Mac
 // runner keeps its gVisor sandboxes. The VM is disposable. Its template is
 // embedded here, the template's hash is stored beside the VM, and a VM built

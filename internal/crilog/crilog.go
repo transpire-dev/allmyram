@@ -1,3 +1,6 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
 // Package crilog turns containerd's CRI log file for a container into resumable
 // frames of job output.
 package crilog

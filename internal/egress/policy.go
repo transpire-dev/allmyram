@@ -1,3 +1,6 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
 // Package egress is the forced-egress proxy every job's network traffic goes
 // through: the public internet is reachable, the owner's networks are not.
 package egress

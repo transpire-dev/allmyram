@@ -1,3 +1,6 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
 // Package deploy carries the linux/arm64 allmyram and allmyram-warden inside
 // the Mac runner's binary (payload_darwin.go), so the binary that is signed
 // and notarized is what the VM runs. The VM's OS, deploy/linux's units

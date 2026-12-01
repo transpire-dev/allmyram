@@ -1,3 +1,6 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
 // Package join is the protocol that joins a runner to the owner's laptop by
 // invite. Both sides take a connection and return results, so a CLI or a UI
 // can drive them; the package never reads a terminal or prints.

@@ -1,3 +1,6 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
 // Package otlplink carries OTLP/HTTP between a runner and the sink over a
 // connection the sink dialed. The sink's Collector dials the runner and
 // serves HTTP on that connection; the runner's Exporter sends its requests

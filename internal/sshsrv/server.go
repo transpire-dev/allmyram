@@ -1,3 +1,6 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
 // Package sshsrv is the SSH server a runner exposes: clients holding a
 // certificate that chains to the owner key run named commands, never a shell.
 package sshsrv

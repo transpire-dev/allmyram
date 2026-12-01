@@ -1,3 +1,6 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
 // Package cri is a thin client for containerd's Kubernetes runtime interface
 // (CRI), the only path that drives gVisor correctly on our hosts (experiment 7).
 package cri

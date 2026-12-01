@@ -1,3 +1,6 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
 // Package warden holds the privileged half of allmyram: the code that talks to
 // containerd on behalf of a runner.
 package warden

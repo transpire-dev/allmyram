@@ -1,3 +1,6 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
 // Package telemetry builds the OTLP records a runner sends to the sink:
 // heartbeat metrics, run-end events, job output and the runner's own log lines.
 //

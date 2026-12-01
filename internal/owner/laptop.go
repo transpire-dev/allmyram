@@ -1,3 +1,6 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
 // Package owner is what the laptop does with the owner key: keep a day key
 // certified by it, and sign the laptop's client certificate with that day key.
 // The owner key stays in an ssh-agent; it is asked for a signature once a day.

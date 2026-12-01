@@ -1,3 +1,6 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
 //go:build linux
 
 // Command allmyram-warden is the only part of allmyram that can reach

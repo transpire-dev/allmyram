@@ -1,3 +1,6 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
 // Package trust holds the objects the owner's key signs: approvals of client
 // keys and permanent revocations of them.
 package trust

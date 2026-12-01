@@ -1,3 +1,6 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
 // Package cgroup gives each job its own cgroup v2 carrying the job's limits.
 // gVisor only honours resource limits that sit on the sandbox's cgroup, so
 // every job's cgroup is created under a delegated parent before the sandbox is.

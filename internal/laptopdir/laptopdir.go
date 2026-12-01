@@ -1,3 +1,6 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
 // Package laptopdir is the layout of the laptop's files: client.json and the
 // keys, certificates and trust state kept beside it, and the locks that keep
 // two allmyram processes from overwriting each other's changes.

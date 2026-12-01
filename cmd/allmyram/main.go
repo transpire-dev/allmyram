@@ -1,3 +1,6 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
 // Command allmyram is the owner's and client's CLI for running jobs on idle machines.
 package main
 

@@ -1,3 +1,6 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
 // Package transport carries SSH between allmyram clients and runners over
 // tailcat, Tailscale's userspace WireGuard library without a control plane.
 //

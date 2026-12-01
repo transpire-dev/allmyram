@@ -1,3 +1,6 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
 // Package devhost names what deploy/linux/dev-host.sh sets up on a
 // development host, for the integration tests that run there (just
 // test-smaug). Nothing in a release uses it.

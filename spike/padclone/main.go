@@ -1,3 +1,6 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
 // Command padclone clones a directory tree the way a runner would clone a
 // scratch pad, with a pool of workers, and reports how long it took. Spike
 // code for experiment 26: it measures whether a parallel clone beats

@@ -1,3 +1,6 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
 // Package compose builds a job.Job from a repo's Compose files: the job
 // service, run with the caller's command, plus every service it depends on,
 // as `docker compose run SERVICE CMD` does. It loads the files with

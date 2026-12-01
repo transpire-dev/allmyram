@@ -1,3 +1,6 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
 // Package vmimage keeps the Mac runner's VM disk image, the Garden Linux
 // image deploy/vmimage builds, in the runner's cache. The runner pins the
 // image's compressed release asset by URL and sha512, downloads it only when

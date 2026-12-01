@@ -1,3 +1,6 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
 // Package vmpayload assembles the directory the Mac runner hands its Lima VM
 // through the share (limavm.Config.BinDir): the linux/arm64 allmyram and
 // allmyram-warden that `just build-darwin` embeds in the binary, the VM's

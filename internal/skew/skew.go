@@ -1,3 +1,6 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
 // Package skew tells a laptop how far a runner's clock is from its own, so a
 // certificate refused because one clock is wrong is explained as that. The
 // runner states its time in the SSH banner it sends before authentication,

@@ -1,3 +1,6 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
 // Package runner is the network-facing, unprivileged half of an allmyram
 // runner. It keeps each run's record on disk, stages workspaces from the
 // snapshots clients push, asks the warden to start and stop sandboxes,

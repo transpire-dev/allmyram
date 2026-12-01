@@ -1,3 +1,6 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
 //go:build ignore
 
 // Command compose_pod is the CRI probe for experiments 27-30 (jobs from

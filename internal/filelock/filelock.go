@@ -1,3 +1,6 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
 // Package filelock serializes processes (and goroutines holding separate
 // opens) that change the same file, with an advisory lock on a side file.
 package filelock

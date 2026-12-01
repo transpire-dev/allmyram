@@ -1,3 +1,6 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
 // Package hostmetrics reads Linux host memory, pressure and CPU, and works out
 // how much memory the host could lend to jobs.
 package hostmetrics
