@@ -6,6 +6,40 @@ test:
 vet:
     go vet ./...
 
+# Check that every tracked Go file carries the SPDX Apache-2.0 header. Use before committing.
+license-check:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    missing=()
+    while IFS= read -r f; do
+        if [[ $(head -n 2 "$f") != *"// SPDX-License-Identifier: Apache-2.0"* ]]; then
+            missing+=("$f")
+        fi
+    done < <(git ls-files '*.go')
+    if (( ${#missing[@]} > 0 )); then
+        printf 'license-check: missing SPDX header in %d file(s) (run just license-add):\n' "${#missing[@]}" >&2
+        printf '  %s\n' "${missing[@]}" >&2
+        exit 1
+    fi
+
+# Prepend the SPDX Apache-2.0 header to any tracked Go file missing it.
+license-add:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    year=$(date +%Y)
+    header=$'// Copyright '"$year"$' Gavin Carothers\n// SPDX-License-Identifier: Apache-2.0\n\n'
+    added=0
+    while IFS= read -r f; do
+        if [[ $(head -n 2 "$f") != *"// SPDX-License-Identifier: Apache-2.0"* ]]; then
+            tmp=$(mktemp "${f}.XXXXXX")
+            printf '%s' "$header" > "$tmp"
+            cat "$f" >> "$tmp"
+            mv "$tmp" "$f"
+            added=$((added + 1))
+        fi
+    done < <(git ls-files '*.go')
+    echo "license-add: added header to $added file(s)"
+
 # Build both binaries for linux/amd64 into dist/linux-amd64/. Use to get binaries to run on a Linux host.
 build-linux:
     GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o dist/linux-amd64/ ./cmd/allmyram ./cmd/allmyram-warden
