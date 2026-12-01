@@ -598,3 +598,76 @@ func TestSandboxGoneWhileWaiting(t *testing.T) {
 		})
 	}
 }
+
+// A run that ends before the job's own container started ran nothing that
+// could write to its pads, so it publishes none, even for an outcome that
+// otherwise publishes (TimedOut, Error), and reports its pads as a
+// Cancelled run does. A :fresh pad's empty clone must never replace the
+// pad's last version.
+func TestPadsNotPublishedWhenTheJobNeverStarted(t *testing.T) {
+	gone := &warden.Error{Message: "limavm: the VM is not running (Stopped), so run r-1 has no sandbox", Detail: warden.SandboxGoneDetail}
+	for _, tc := range []struct {
+		name   string
+		reason string
+		setup  func(*testRig, *job.Job)
+	}{
+		{"timed out while waiting", "TimedOut", func(g *testRig, j *job.Job) {
+			hc := fastCheck()
+			hc.StartPeriod = time.Hour
+			j.Services[0].Healthcheck = &hc
+			j.TimeLimit = 100 * time.Millisecond
+			g.backend.healthcheck = alwaysUnhealthy("no response")
+		}},
+		{"sandbox gone while waiting", "Error", func(g *testRig, _ *job.Job) {
+			g.backend.healthcheck = func(context.Context, string, int) (warden.HealthcheckResponse, error) {
+				return warden.HealthcheckResponse{}, gone
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newTestRig(t)
+			g.usePads()
+			repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
+
+			// A first run leaves the pad's last version holding f.
+			g.writeInPad("target", "f", "hello")
+			id, err := g.r.Submit(context.Background(), SubmitRequest{Job: padJob(targetPad), Repo: repo, Snapshot: snap, Branch: "main"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			g.backend.setStatus(id, warden.StatusResponse{State: warden.StateExited, Reason: "Completed"})
+			g.waitFor(id, tornDown)
+			before, err := g.r.pads.listVersions()
+			if err != nil || len(before) != 1 {
+				t.Fatalf("versions %v (err %v), want the first run's one", before, err)
+			}
+			g.backend.onCreate = nil
+
+			fresh := targetPad
+			fresh.Fresh = true
+			j := waitingJob(fastCheck())
+			j.Pads = []job.Pad{fresh}
+			tc.setup(g, &j)
+			id, err = g.r.Submit(context.Background(), SubmitRequest{Job: j, Repo: repo, Snapshot: snap, Branch: "main"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			rec := g.waitFor(id, tornDown)
+			if rec.Reason != tc.reason {
+				t.Fatalf("record %+v, want %s", rec, tc.reason)
+			}
+			want := []PadResult{{Name: "target", Scope: job.PadRepo, Copied: g.r.padsCopied}}
+			if !slices.Equal(rec.PadResults, want) {
+				t.Errorf("pad results %+v, want %+v: not published, and no error", rec.PadResults, want)
+			}
+			after, err := g.r.pads.listVersions()
+			if err != nil || len(after) != 1 || after[0].path != before[0].path {
+				t.Errorf("versions %v (err %v), want only the first run's %v", after, err, before[0].path)
+			}
+			if b, err := os.ReadFile(filepath.Join(before[0].path, "f")); err != nil || string(b) != "hello" {
+				t.Errorf("the pad's last version holds %q (err %v), want the first run's hello", b, err)
+			}
+			assertEmpty(t, g.cfg.StagingRoot)
+		})
+	}
+}

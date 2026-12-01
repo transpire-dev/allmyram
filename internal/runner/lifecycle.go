@@ -381,6 +381,9 @@ type outcome struct {
 	exitCode int
 	logPath  string
 	detail   string // FailureDetail, for StartFailed
+	// jobNotStarted marks a run that ended before its job's own container
+	// started: nothing could have written to its pads.
+	jobNotStarted bool
 }
 
 var (
@@ -736,6 +739,19 @@ func padRefFor(rec Record, p job.Pad) padRef {
 // publish (see sweepUnfinished).
 var publishingReasons = map[string]bool{"Completed": true, "Error": true, "OOMKilled": true, "TimedOut": true}
 
+// publishes reports whether a run that ended in state, for reason, publishes
+// its writable pads. A run whose job never started (it ended while waiting
+// for its services) wrote nothing: publishing its pads would only replace
+// their last versions, with an empty one for a :fresh pad. An Error run
+// publishes only if its job exited; Stopped/Error is a run whose sandbox
+// vanished under it.
+func publishes(state State, reason string, jobNotStarted bool) bool {
+	if jobNotStarted || !publishingReasons[reason] {
+		return false
+	}
+	return reason != "Error" || state == Exited
+}
+
 // publishPads publishes the run's writable pads, if its outcome publishes,
 // and returns what became of each of its pads. It must run only after the
 // run's sandbox is stopped, when its pads are back in staging and no job
@@ -754,16 +770,16 @@ func (r *Runner) publishPads(e *ending) []PadResult {
 	// before Reconcile ends it again as RunnerRestarted keeps its old
 	// outcome, and is not published. A record still active is one whose
 	// first write failed; it will end with this ending's outcome.
-	reason := rec.Reason
+	state, reason := rec.State, rec.Reason
 	if active(rec.State) {
-		reason = e.o.reason
+		state, reason = e.o.state, e.o.reason
 	}
-	publish := r.pads != nil && reason == e.o.reason && publishingReasons[e.o.reason]
+	publish := r.pads != nil && reason == e.o.reason && publishes(e.o.state, e.o.reason, e.o.jobNotStarted)
 	// Why a writable pad of a run whose outcome publishes was not published.
 	// A run whose outcome doesn't publish (Cancelled, say) needs no reason.
 	var unpublished string
 	switch {
-	case publish || !publishingReasons[reason]:
+	case publish || !publishes(state, reason, e.o.jobNotStarted):
 	case r.pads == nil:
 		unpublished = "this runner's scratch pads are unavailable"
 	case e.o.reason == outcomeRunnerRestarted.reason:

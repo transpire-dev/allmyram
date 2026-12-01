@@ -20,7 +20,8 @@ import (
 // still waits on, on Docker's timing rules, and starts each container
 // through the warden as its dependencies are met: services first, the job's
 // own container last. It returns nil once the job's container has started,
-// or else how the run ended.
+// or else how the run ended, marked jobNotStarted unless the job's container
+// started before the time limit ended the run.
 //
 // Every backend call is made under a context that ends on Cancel, on the
 // runner shutting down or when deadline fires, so none of them can hold the
@@ -48,9 +49,16 @@ func (r *Runner) awaitServices(ctl *runCtl, rec Record, deadline <-chan time.Tim
 	close(stopWatching)
 	<-watched
 	if timedOut {
-		return &outcomeTimedOut
+		end := outcomeTimedOut
+		end.jobNotStarted = o != nil
+		return &end
 	}
-	return o
+	if o == nil {
+		return nil
+	}
+	end := *o
+	end.jobNotStarted = true
+	return &end
 }
 
 // serviceHealth is where one service's healthchecks stand.

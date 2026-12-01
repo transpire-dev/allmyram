@@ -213,7 +213,8 @@ empty) and `max=SIZE` (a soft maximum).
 Each job gets its own clone of the pad's latest version, so any number of jobs
 can use a pad at once and none sees another's changes. When the job ends, the
 runner publishes it as the pad's new latest version, except for a cancelled
-run, a run that failed to start, or one cut off by a runner restart. With two
+run, a run that failed to start, one that ended while it waited for its
+services, one whose sandbox was lost, or one cut off by a runner restart. With two
 global-pad jobs finishing in turn, the later one wins. A pad that can't be
 prepared makes the run fail to start, with the reason, and never runs the job
 cold.

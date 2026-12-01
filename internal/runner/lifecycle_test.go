@@ -1726,6 +1726,31 @@ func TestPublishByOutcome(t *testing.T) {
 		}
 		assertEmpty(t, g.cfg.StagingRoot)
 	})
+	// A running run whose sandbox vanished ends Stopped/Error: the job did
+	// not exit, and what its pad holds may be cut off mid-write.
+	t.Run("sandbox gone", func(t *testing.T) {
+		g := newTestRig(t)
+		g.usePads()
+		repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
+		g.writeInPad("target", "f", "hello")
+		id, err := g.r.Submit(context.Background(), SubmitRequest{Job: padJob(targetPad), Repo: repo, Snapshot: snap})
+		if err != nil {
+			t.Fatal(err)
+		}
+		g.backend.setStatus(id, warden.StatusResponse{State: warden.StateUnknown})
+		rec := g.waitFor(id, tornDown)
+		if rec.State != Stopped || rec.Reason != "Error" {
+			t.Fatalf("record %+v, want Stopped/Error", rec)
+		}
+		if n := g.versions(); n != 0 {
+			t.Errorf("%d pad versions after the sandbox vanished, want none", n)
+		}
+		want := []PadResult{{Name: "target", Scope: job.PadRepo, Copied: g.r.padsCopied}}
+		if !slices.Equal(rec.PadResults, want) {
+			t.Errorf("pad results %+v, want %+v", rec.PadResults, want)
+		}
+		assertEmpty(t, g.cfg.StagingRoot)
+	})
 }
 
 func TestReadOnlyPadIsNotPublished(t *testing.T) {
