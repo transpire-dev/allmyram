@@ -465,8 +465,9 @@ files became, and the tests' main surface for the translation.
   `Validate` would refuse in what the Compose files supply, but it does not
   validate the job: the CLI applies its flags first (limits come from
   flags, and `--image`, `--entrypoint` and `--workdir` may replace the job
-  service's), then calls `Validate`. Every service in the files must set `image:` or `build:`, as
-  nerdctl compose and Docker Compose require; compose-go refuses the file
+  service's), then calls `Validate`. Every service in the files must set
+  `image:` or `build:` (a `provider:` service needs neither), as nerdctl
+  compose and Docker Compose require; compose-go refuses the file
   otherwise, and `Load` rewords that refusal to name the service. Every
   selected service, the job service included, must also set `image:`, since
   allmyram doesn't build; a build-only service nothing selects is fine.

@@ -47,6 +47,7 @@ const (
 	reasonRestart     = "a service that exits is not restarted"
 	reasonLimits      = "the job's pod-wide limits apply instead"
 	reasonTmpfs       = "the path is ordinary per-run storage on disk"
+	reasonTmpfsAtTmp  = "the path is gVisor's own /tmp: in memory when the image's /tmp is empty, else on disk"
 	reasonPowers      = "the process expects powers it won't have"
 	reasonNamespaces  = "the containers expect namespaces arranged differently"
 	reasonUser        = "the process would run as a different user"
@@ -102,7 +103,7 @@ var fieldPolicy = map[string]fieldRule{
 	"mem_limit":         {action: warned, reason: reasonLimits},
 	"cpus":              {action: warned, reason: reasonLimits},
 	"deploy":            {check: checkDeploy},
-	"tmpfs":             {action: warned, reason: reasonTmpfs},
+	"tmpfs":             {check: checkTmpfs},
 	"init":              {action: warned, reason: reasonUnsupported},
 	"stop_signal":       {action: warned, reason: reasonUnsupported},
 	"stop_grace_period": {action: warned, reason: reasonUnsupported},
@@ -321,7 +322,7 @@ func checkVolumes(svc types.ServiceConfig, isJob bool) []finding {
 				out = append(out, finding{refused, "volumes", fmt.Sprintf("%s at %s: %s", volumeName(v), v.Target, reasonWorkspace)})
 			}
 		case types.VolumeTypeTmpfs:
-			out = append(out, finding{warned, "volumes", fmt.Sprintf("tmpfs at %s: %s", v.Target, reasonTmpfs)})
+			out = append(out, finding{warned, "volumes", fmt.Sprintf("tmpfs at %s: %s", v.Target, tmpfsReason(v.Target))})
 		case types.VolumeTypeBind:
 			out = append(out, finding{refused, "volumes", fmt.Sprintf("%s at %s: %s", v.Source, v.Target, reasonBind)})
 		default:
@@ -329,6 +330,24 @@ func checkVolumes(svc types.ServiceConfig, isJob bool) []finding {
 		}
 	}
 	return out
+}
+
+// checkTmpfs warns about each tmpfs the field asks for: none is mounted.
+func checkTmpfs(svc types.ServiceConfig, _ bool) []finding {
+	var out []finding
+	for _, entry := range svc.Tmpfs {
+		target, _, _ := strings.Cut(entry, ":")
+		out = append(out, finding{warned, "tmpfs", fmt.Sprintf("%s: %s", target, tmpfsReason(target))})
+	}
+	return out
+}
+
+// tmpfsReason says what becomes of a tmpfs asked for at target.
+func tmpfsReason(target string) string {
+	if path.Clean(target) == "/tmp" {
+		return reasonTmpfsAtTmp
+	}
+	return reasonTmpfs
 }
 
 // volumeName names a volume mount for a message.

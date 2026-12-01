@@ -666,7 +666,7 @@ func TestServiceWithoutImage(t *testing.T) {
 		"dependency":  {"services:\n  job:\n    image: alpine\n    depends_on: [db]\n  db:\n    environment: {A: '1'}\n", "db"},
 	} {
 		_, err := loadCompose(t, tc.content)
-		want := `compose: service "` + tc.service + `" has no image; Compose files must set image: for every service (--image can only replace the job service's)`
+		want := `compose: service "` + tc.service + `" has no image; every service needs image: or build:, and every service the job runs needs image: (--image can only replace the job service's)`
 		if err == nil || err.Error() != want {
 			t.Errorf("%s: err = %v, want %q", name, err, want)
 		}

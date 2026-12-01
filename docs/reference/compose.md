@@ -40,8 +40,9 @@ Discovery that finds files only above the repo's top level finds none.
 - `label_file` is never read: labels are ignored.
 - Every profile is enabled: which services run follows `depends_on`
   alone.
-- Every service in the files needs `image:` or `build:`, or compose-go
-  refuses the files, as in Docker and nerdctl.
+- Every service in the files needs `image:` or `build:` (a `provider:`
+  service needs neither), or compose-go refuses the files, as in Docker
+  and nerdctl.
 - compose-go's own warnings print on stderr as `allmyram run:` lines.
 
 ## Which services
@@ -234,11 +235,12 @@ so.
 | bind mount | **refused**: bind mounts are not supported |
 | any other type | **refused**: only named volumes are supported |
 
-`/tmp` is the exception to "on disk". gVisor mounts its own memory-backed
-tmpfs at `/tmp` when the image's `/tmp` is empty, as most images' is. A
-named volume, anonymous volume or `tmpfs` at `/tmp` is therefore held in
-memory and counts against `--memory`. Put large scratch files elsewhere,
-such as `/var/tmp`.
+`/tmp` is the exception to "on disk" when the image's `/tmp` is empty, as
+most images' is: gVisor then mounts its own memory-backed tmpfs there. A
+per-run named volume, anonymous volume or `tmpfs` at `/tmp` is then held
+in memory and counts against `--memory`. When the image has files in
+`/tmp`, it is on disk like any other path. A pad can't be mounted at
+`/tmp`. Put large scratch files elsewhere, such as `/var/tmp`.
 
 Also refused:
 

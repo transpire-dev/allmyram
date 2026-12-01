@@ -303,7 +303,7 @@ func loadProject(ctx context.Context, files []string, env map[string]string) (*t
 	project, err := po.LoadProject(ctx)
 	if err != nil {
 		if m := noImage.FindStringSubmatch(err.Error()); m != nil && errors.Is(err, errdefs.ErrInvalid) {
-			return nil, fmt.Errorf("compose: service %s has no image; Compose files must set image: for every service (--image can only replace the job service's)", m[1])
+			return nil, fmt.Errorf("compose: service %s has no image; every service needs image: or build:, and every service the job runs needs image: (--image can only replace the job service's)", m[1])
 		}
 		return nil, fmt.Errorf("compose: %w", err)
 	}

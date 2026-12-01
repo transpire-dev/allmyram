@@ -89,11 +89,14 @@ allmyram does with every field.
     ```
 
 - If a service's image has no shell or no tool to check itself with, add
-  a small service whose image does, have it sleep (`command: ["sleep",
-  "infinity"]`), and give it the healthcheck instead. Make the job (and
-  anything else that waits) depend on that probe service with
-  `condition: service_healthy`, since the original service has no
-  healthcheck and allmyram refuses waiting for it to be healthy.
+  a small probe service whose image does: have it sleep (`command:
+  ["sleep", "infinity"]`), make it depend on the original service, and
+  give it the healthcheck instead, reaching the original service by its
+  name. Make the job (and anything else that waits) depend on the probe
+  with `condition: service_healthy`, since the original service has no
+  healthcheck and allmyram refuses waiting for it to be healthy. The
+  probe's own `depends_on` is what brings the original service into the
+  run; without it, nothing starts the service and the probe never passes.
 - If allmyram refuses a field, or you need a value that differs on the
   runner, redefine it in `compose.allmyram.yaml`. Compose's `!reset` drops
   a field, such as `user: !reset null`.
@@ -131,7 +134,8 @@ apply on top of the `job` service. If the repo has Compose files but no
 Every service in the files needs `image:` or `build:`, as in nerdctl and
 Docker, and every service the job runs, the `job` service included, needs
 `image:`, since allmyram doesn't build images. A service with only
-`build:` is fine as long as the job doesn't depend on it. The Compose
+`build:`, or a `provider:` service with neither, is fine as long as the
+job doesn't depend on it. The Compose
 files, and any file they read, must be inside the repo.
 
 ### While services start
