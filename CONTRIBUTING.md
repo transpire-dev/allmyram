@@ -1,6 +1,6 @@
 # Contributing to the documentation
 
-This site follows [Diátaxis](https://diataxis.fr): every page serves exactly
+The documentation site (`docs/`, built with `just docs-build`) follows [Diátaxis](https://diataxis.fr): every page serves exactly
 one of four needs, and a page that mixes them serves none well.
 
 ## The four forms
@@ -46,7 +46,7 @@ work, reference; cognition and study, explanation.
   records under `docs/superpowers/` and `docs/acceptance/` describe the
   system on their date. Never update one to match the code; write or fix a
   living page instead. List each new record in the
-  [design records](superpowers/index.md) index; records get no nav entry
+  [design records](docs/superpowers/index.md) index; records get no nav entry
   of their own.
 - **Plans live only while their branch is open.** An implementation plan
   under `docs/superpowers/plans/` is committed on its branch as the work

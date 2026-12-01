@@ -25,7 +25,6 @@ certificate from one root key on your laptop.
 
 The documentation follows [Diátaxis](https://diataxis.fr): how-to guides
 for tasks, reference for facts, explanation for understanding.
-[Contributing](contributing.md) says how to write and file a page.
 
 ## Start here
 

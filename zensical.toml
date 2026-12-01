@@ -15,14 +15,13 @@ site_dir = "site"
 # Colors for the hand-drawn SVG figures in docs/diagrams/.
 extra_css = ["stylesheets/diagrams.css"]
 
-# Curated navigation, by Diátaxis form (see docs/contributing.md). A page not
+# Curated navigation, by Diátaxis form (see CONTRIBUTING.md). A page not
 # listed here still builds and is reachable by URL and search, but stays out
 # of the sidebar; add every new living page here. Design records get no entry
 # of their own: the archive's index page lists them. The spike experiments
 # keep one entry each.
 nav = [
     { "Home" = "index.md" },
-    { "Contributing" = "contributing.md" },
     { "How-to guides" = [
         { "Set up the laptop" = "how-to/set-up-the-laptop.md" },
         { "Add a Linux runner" = "how-to/add-a-linux-runner.md" },
