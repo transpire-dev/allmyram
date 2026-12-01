@@ -94,6 +94,8 @@ func TestSilentFields(t *testing.T) {
 		{name: "x- field", lines: "x-team: {owner: data}\n"},
 		{name: "profiles", lines: "profiles: [postgres]\n"},
 		{name: "empty command with entrypoint", lines: "entrypoint: [/bin/server]\ncommand: []\n"},
+		{name: "scale 1", lines: "scale: 1\n"},
+		{name: "deploy.replicas 1", lines: "deploy: {replicas: 1}\n"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -134,9 +136,10 @@ func TestWarnedFields(t *testing.T) {
 		{fieldCase{name: "build with an image", lines: "build: .\n"}, "build"},
 		{fieldCase{name: "unlisted field", lines: "oom_score_adj: 100\n"}, "oom_score_adj"},
 		{fieldCase{name: "links", lines: "links: [cache]\n"}, "links"},
+		{fieldCase{name: "links naming the service as its alias", lines: "links: [\"cache:cache\"]\n"}, "links"},
 		// compose-go turns deploy.restart_policy into restart.
 		{fieldCase{name: "deploy.restart_policy", lines: "deploy: {restart_policy: {condition: on-failure}}\n"}, "restart"},
-		{fieldCase{name: "unlisted deploy field", lines: "deploy: {replicas: 1}\n"}, "deploy.replicas"},
+		{fieldCase{name: "unlisted deploy field", lines: "deploy: {labels: {a: b}}\n"}, "deploy.labels"},
 		{fieldCase{name: "unlisted default network field", lines: "networks: {default: {priority: 5}}\n"}, "networks.default.priority"},
 		{fieldCase{name: "x-allmyram on a service", lines: "x-allmyram: {pad: {}}\n"}, "x-allmyram"},
 	}
@@ -220,6 +223,11 @@ func TestRefusedFields(t *testing.T) {
 		{fieldCase{name: "provider", lines: "provider: {type: model, options: {model: ai/smollm2}}\n", noImage: true}, "provider"},
 		{fieldCase{name: "external_links", lines: "external_links: [\"other:db\"]\n"}, "external_links"},
 		{fieldCase{name: "pull_policy always", lines: "pull_policy: always\n"}, "pull_policy"},
+		{fieldCase{name: "links with an alias", lines: "links: [\"cache:store\"]\n"}, "links"},
+		{fieldCase{name: "scale 0", lines: "scale: 0\n"}, "scale"},
+		{fieldCase{name: "scale 2", lines: "scale: 2\n"}, "scale"},
+		{fieldCase{name: "deploy.replicas 0", lines: "deploy: {replicas: 0}\n"}, "deploy.replicas"},
+		{fieldCase{name: "deploy.replicas 3", lines: "deploy: {replicas: 3}\n"}, "deploy.replicas"},
 		{fieldCase{name: "pull_policy never", lines: "pull_policy: never\n"}, "pull_policy"},
 		{fieldCase{name: "pull_policy build", lines: "pull_policy: build\nbuild: .\n"}, "pull_policy"},
 		{fieldCase{name: "pull_policy daily", lines: "pull_policy: daily\n"}, "pull_policy"},

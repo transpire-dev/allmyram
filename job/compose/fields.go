@@ -66,6 +66,8 @@ const (
 	reasonHooks       = "those hooks wouldn't run"
 	reasonModels      = "the models wouldn't be provided"
 	reasonProvider    = "a provider service has no container allmyram can run"
+	reasonLinkAlias   = "the alias wouldn't resolve"
+	reasonScale       = "allmyram runs exactly one container per service"
 )
 
 // fieldPolicy maps every service field the spec names, by its Compose name,
@@ -139,6 +141,8 @@ var fieldPolicy = map[string]fieldRule{
 	"models":         {action: refused, reason: reasonModels},
 	"provider":       {action: refused, reason: reasonProvider},
 	"external_links": {action: refused, reason: reasonExtraHosts},
+	"links":          {check: checkLinks},
+	"scale":          {check: checkScale},
 }
 
 // checkFields applies allmyram's field policy to one selected service:
@@ -250,6 +254,30 @@ func checkDependsOn(svc types.ServiceConfig, _ bool) []finding {
 	return out
 }
 
+// checkLinks refuses a link whose alias differs from its service's name: the
+// alias would not be in the hosts file. A link by the service's name only
+// is warned about, since the name resolves anyway.
+func checkLinks(svc types.ServiceConfig, _ bool) []finding {
+	var out []finding
+	for _, l := range svc.Links {
+		if name, alias, ok := strings.Cut(l, ":"); ok && alias != name {
+			out = append(out, finding{refused, "links", fmt.Sprintf("%s: %s", l, reasonLinkAlias)})
+		}
+	}
+	if len(out) == 0 {
+		out = append(out, finding{warned, "links", reasonUnsupported})
+	}
+	return out
+}
+
+// checkScale refuses any scale but 1, which is what allmyram runs.
+func checkScale(svc types.ServiceConfig, _ bool) []finding {
+	if *svc.Scale == 1 {
+		return nil
+	}
+	return []finding{{refused, "scale", fmt.Sprintf("%d: %s", *svc.Scale, reasonScale)}}
+}
+
 // linked reports whether links names service, as "service" or
 // "service:alias".
 func linked(links []string, service string) bool {
@@ -313,12 +341,19 @@ func volumeName(v types.ServiceVolumeConfig) string {
 
 // checkDeploy warns about deploy.resources, since the job's limits apply,
 // and refuses device reservations, which is how Compose asks for a GPU.
-// restart_policy is left to restart, which compose-go sets from it. Every
-// other deploy option is warned about as unsupported.
+// restart_policy is left to restart, which compose-go sets from it, and
+// replicas other than 1 are refused, as scale is. Every other deploy option
+// is warned about as unsupported.
 func checkDeploy(svc types.ServiceConfig, _ bool) []finding {
 	var out []finding
 	for _, name := range setFields(reflect.ValueOf(*svc.Deploy)) {
 		if name == "restart_policy" {
+			continue
+		}
+		if name == "replicas" {
+			if n := *svc.Deploy.Replicas; n != 1 {
+				out = append(out, finding{refused, "deploy.replicas", fmt.Sprintf("%d: %s", n, reasonScale)})
+			}
 			continue
 		}
 		if name != "resources" {

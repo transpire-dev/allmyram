@@ -254,6 +254,8 @@ long as its run): the published side of `ports`, `labels`,
   image `/tmp` in memory.
 - `init`, `stop_signal`, `stop_grace_period`, `logging`, `sysctls`,
   `ulimits`, `shm_size`, `security_opt`, `cap_drop`, `read_only`.
+- `links` that name only services (`db`, or `db:db`): the service's name
+  resolves anyway. `scale: 1` and `deploy.replicas: 1` pass silently.
 - `pull_policy: missing` or `if_not_present` pass silently, since that is
   what the runner does.
 - any field not named in these lists, as nerdctl does with fields it
@@ -271,6 +273,10 @@ in a known way):
 - `user`: the process would run as a different user.
 - `platform`: the image would be another architecture's.
 - `extra_hosts`: those names wouldn't resolve.
+- `links` with an alias other than the service's name (`db:database`): the
+  alias wouldn't resolve.
+- `scale` and `deploy.replicas` other than 1: allmyram runs exactly one
+  container per service, where nerdctl would run none or several.
 - `secrets`, `configs`: the files wouldn't exist.
 - `depends_on` with `condition: service_completed_successfully`: the order
   it promises wouldn't hold.

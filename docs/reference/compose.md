@@ -150,10 +150,11 @@ with Compose's `!reset` tag, such as `user: !reset null`.
 | Field | Reason |
 |---|---|
 | `mem_limit`, `cpus` | the job's pod-wide limits apply instead |
-| `deploy` | `deploy.resources`: the job's pod-wide limits apply instead. `deploy.resources.reservations.devices` is **refused**: a GPU request with "Compose's GPU syntax is not supported; use --gpu", any other device with "the process expects powers it won't have". `deploy.restart_policy` is treated as `restart`. Any other `deploy.*`: not supported |
+| `deploy` | `deploy.resources`: the job's pod-wide limits apply instead. `deploy.resources.reservations.devices` is **refused**: a GPU request with "Compose's GPU syntax is not supported; use --gpu", any other device with "the process expects powers it won't have". `deploy.restart_policy` is treated as `restart`. `deploy.replicas` is ignored silently when it is 1 and otherwise **refused**, as `scale` is. Any other `deploy.*`: not supported |
+| `links` | not supported; the service's name resolves anyway. A link with an alias other than the service's name (`db:database`) is **refused**: the alias wouldn't resolve |
 | `tmpfs` | the path is ordinary per-run storage on disk, except at `/tmp` (see [Volumes](#volumes)) |
 | `init`, `stop_signal`, `stop_grace_period`, `logging`, `sysctls`, `ulimits`, `shm_size`, `security_opt`, `cap_drop`, `read_only` | not supported |
-| any field not named on this page, such as `links` or `develop` | not supported, as nerdctl does with fields it doesn't know |
+| any field not named on this page, such as `develop` | not supported, as nerdctl does with fields it doesn't know |
 
 ### Refused
 
@@ -173,6 +174,7 @@ with Compose's `!reset` tag, such as `user: !reset null`.
 | `pre_start`, `post_start`, `pre_stop` | those hooks wouldn't run |
 | `models` | the models wouldn't be provided |
 | `provider` | a provider service has no container allmyram can run |
+| `scale`, `deploy.replicas`, other than 1 | allmyram runs exactly one container per service |
 
 ## Healthchecks
 
