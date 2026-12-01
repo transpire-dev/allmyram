@@ -70,7 +70,7 @@ func checkHostnames(services []types.ServiceConfig) []Problem {
 	var problems []Problem
 	owners := map[string]string{} // lower-cased name -> the service it names
 	for _, svc := range services {
-		owners[svc.Name] = svc.Name
+		owners[strings.ToLower(svc.Name)] = svc.Name
 	}
 	for _, svc := range services {
 		fields := []struct {

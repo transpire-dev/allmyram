@@ -1,6 +1,7 @@
 package compose
 
 import (
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -48,7 +49,9 @@ func TestLoadRefusesWhatValidateWould(t *testing.T) {
 			"  db:\n    image: d:1\n  web:\n    image: w:1\n    hostname: db\n", "web", "hostname", "service db"},
 		{"alias names the job service", "services:\n  job:\n    image: a:1\n" + dependsOn("db") +
 			"  db:\n    image: d:1\n    networks: {default: {aliases: [job]}}\n", "db", "aliases", "service job"},
-		{"two services share an alias", "services:\n  job:\n    image: a:1\n" + dependsOn("db", "web") +
+		{"hostname names a mixed-case service", "services:\n  job:\n    image: a:1\n    hostname: mydb\n" + dependsOn("MyDB") +
+			"  MyDB:\n    image: d:1\n", "job", "hostname", "service MyDB"},
+		{"two services share an alias","services:\n  job:\n    image: a:1\n" + dependsOn("db", "web") +
 			"  db:\n    image: d:1\n    networks: {default: {aliases: [store]}}\n  web:\n    image: w:1\n    container_name: Store\n",
 			"web", "container_name", "service db"},
 		{"pad at /tmp", "services:\n  job:\n    image: a:1\n    volumes: [cache:/tmp]\nvolumes: {cache: {x-allmyram: {pad: }}}\n",
@@ -92,6 +95,29 @@ func TestLoadRefusesWhatValidateWould(t *testing.T) {
 		problems := refusal(t, err)
 		if len(problems) != 1 || !strings.Contains(problems[0].Reason, "workspace mount would hide it") {
 			t.Errorf("Problems = %+v, want only the workspace one", problems)
+		}
+	})
+
+	// compose-go refuses a dependency on a service that isn't defined, even
+	// an optional one: with every profile enabled, no service is merely
+	// disabled. So checkJob never sees one to ask a healthcheck of.
+	t.Run("absent optional healthy dependency", func(t *testing.T) {
+		_, err := loadCompose(t, "services:\n  job:\n    image: a:1\n"+
+			"    depends_on: {db: {condition: service_healthy, required: false}}\n")
+		var re *RefusalError
+		if err == nil || errors.As(err, &re) || !strings.Contains(err.Error(), `depends on undefined service "db"`) {
+			t.Errorf("err = %v, want compose-go's undefined service error", err)
+		}
+	})
+
+	// A service that names itself in a mixed-case hostname is no collision.
+	t.Run("mixed-case service with its own hostname", func(t *testing.T) {
+		if _, err := loadCompose(t, "services:\n  job:\n    image: a:1\n"+dependsOn("MyDB")+
+			"  MyDB:\n    image: d:1\n    hostname: mydb\n"); err != nil {
+			var re *RefusalError
+			if errors.As(err, &re) && slices.ContainsFunc(re.Problems, func(p Problem) bool { return p.Field == "hostname" }) {
+				t.Errorf("Problems = %+v, want no hostname collision", re.Problems)
+			}
 		}
 	})
 
