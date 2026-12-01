@@ -788,13 +788,15 @@ func (r *Runner) publishPads(e *ending, jobStarted *bool) []PadResult {
 	var unpublished string
 	switch {
 	case publish || !publishes(state, reason, true):
-	case jobStarted == nil:
-		unpublished = "not published: the runner could not confirm the job's container ran"
-	case !started:
+	case jobStarted != nil && !started:
+	// Unavailable pads and a restart stop publishing whatever Stop says, so
+	// they are the reason even when the warden can't tell whether the job ran.
 	case r.pads == nil:
 		unpublished = "this runner's scratch pads are unavailable"
 	case e.o.reason == outcomeRunnerRestarted.reason:
 		unpublished = "the runner restarted before publishing"
+	case jobStarted == nil:
+		unpublished = "not published: the runner could not confirm the job's container ran"
 	}
 	results := make([]PadResult, 0, len(rec.Job.Pads))
 	for _, p := range rec.Job.Pads {

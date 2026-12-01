@@ -1941,7 +1941,10 @@ func TestUnpublishedPadSaysWhy(t *testing.T) {
 		{"runner restarted", "Completed", "the runner restarted before publishing", &yes, true},
 		{"pads unavailable", "Completed", "this runner's scratch pads are unavailable", &yes, false},
 		{"job never started", "TimedOut", "", &no, true},
-		{"the warden can't tell", "TimedOut", "not published: the runner could not confirm the job's container ran", nil, true},
+		// Reconcile never publishes, so the restart is the reason even when
+		// the warden can't tell whether the job ran.
+		{"the warden can't tell", "Completed", "the runner restarted before publishing", nil, true},
+		{"pads unavailable and the warden can't tell", "Completed", "this runner's scratch pads are unavailable", nil, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g := newTestRig(t)
