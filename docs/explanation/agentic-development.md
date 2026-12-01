@@ -10,9 +10,10 @@ or not built yet. The point here is *why* those pieces are worth building.
 
 A single developer used to edit one branch, run one build, and wait for one
 test suite. Coding agents change the shape of that work. One person routinely
-drives three, four, or five worktrees at once: agents waiting on compile steps,
-waiting on test suites, bringing up services to run integration checks, or
-running the same suite several times to compare a few versions of a solution.
+drives three, four, or five worktrees—separate checkouts of the same repository,
+each on its own branch—at once: agents waiting on compile steps, waiting on
+test suites, bringing up services to run integration checks, or running the
+same suite several times to compare a few versions of a solution.
 
 A laptop is fine for one of those at a time. Under several of them at once,
 three things go wrong:
