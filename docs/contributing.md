@@ -51,6 +51,8 @@ work, reference; cognition and study, explanation.
 - **Plans live only while their branch is open.** An implementation plan
   under `docs/superpowers/plans/` is committed on its branch as the work
   goes, and deleted once the branch merges; the archive doesn't list plans.
+  Run `just drop-merged-plans` after the merge. `just docs-build` fails
+  while a merged plan is still in the tree.
 - **New pages need a nav entry.** Add every living page to `nav` in
   `zensical.toml`, and run `just docs-build`, which fails on a broken link
   or a missing diagram.

@@ -52,10 +52,37 @@ test-gpu HOST:
 # it asks for a GIL-enabled Python rather than whichever 3.14 uv finds first.
 zensical := "uvx --python 3.14+gil --from 'zensical>=0.0.52' zensical"
 
-# Build the documentation site (docs/ -> site/). Use before committing a docs change; fails on any warning, such as a broken link or a missing diagram file.
+# The implementation plans this checkout has that main also tracks: plans whose branch has merged. A branch's own new plan
+# isn't on main, so it never counts.
+merged_plans := "comm -12 <(git ls-tree -r --name-only HEAD -- docs/superpowers/plans/ | sort) <(git ls-tree -r --name-only main -- docs/superpowers/plans/ | sort)"
+
+[doc("Build the documentation site (docs/ -> site/). Use before committing a docs change; fails on any warning, such as a broken link or a missing diagram file, and on a merged plan still in the tree.")]
 [group('docs')]
 docs-build *ARGS:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    merged=$({{merged_plans}})
+    if [[ -n $merged ]]; then
+        printf 'docs-build: these plans have merged and should be deleted (just drop-merged-plans):\n%s\n' "$merged" >&2
+        exit 1
+    fi
     {{zensical}} build --clean --strict {{ARGS}}
+
+[doc("Delete the implementation plans whose branch has merged and commit just those deletions. Use right after merging a branch that brought a plan; git history keeps the plans.")]
+[group('docs')]
+drop-merged-plans:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    plans=()
+    while IFS= read -r p; do plans+=("$p"); done < <({{merged_plans}})
+    if (( ${#plans[@]} == 0 )); then
+        echo "drop-merged-plans: no merged plans in this checkout"
+        exit 0
+    fi
+    git rm --quiet -- "${plans[@]}"
+    git commit --quiet -m "docs: drop the merged implementation plans" \
+        -m "$(printf 'Each plan'"'"'s branch has merged:\n'; printf -- '- %s\n' "${plans[@]##*/}")" -- "${plans[@]}"
+    git log --oneline -1
 
 # Serve the documentation site locally with live reload. Use while writing docs.
 [group('docs')]
