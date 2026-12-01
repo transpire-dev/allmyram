@@ -443,6 +443,17 @@ func TestComposeFileEnv(t *testing.T) {
 			t.Errorf("Image = %q, want discovered:1", res.Job.Image)
 		}
 	})
+	t.Run("COMPOSE_FILE set but empty", func(t *testing.T) {
+		// compose-go v2.17.0 takes the empty entry as the current
+		// directory and refuses it, so Load gets an error and never an
+		// empty file list.
+		empty := t.TempDir()
+		_, err := load(t, Options{Dir: empty, RepoTop: empty, Command: []string{"true"},
+			Env: map[string]string{"COMPOSE_FILE": ""}})
+		if err == nil || !strings.Contains(err.Error(), "COMPOSE_FILE") {
+			t.Errorf("err = %v, want COMPOSE_FILE's empty entry refused", err)
+		}
+	})
 	t.Run("COMPOSE_FILE outside the repo", func(t *testing.T) {
 		other := filepath.Join(t.TempDir(), "other.yaml")
 		writeFile(t, other, "services: {job: {image: other:1}}\n")
