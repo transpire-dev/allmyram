@@ -161,10 +161,14 @@ func TestWarnedFields(t *testing.T) {
 	}
 
 	// At /tmp the path is gVisor's own /tmp, not disk, when the image's /tmp
-	// is empty.
+	// is empty and the image declares no volume there; so is any path
+	// under it.
 	for name, lines := range map[string]string{
-		"tmpfs at /tmp":        "tmpfs: [\"/tmp:size=64m\"]\n",
-		"tmpfs volume at /tmp": "volumes: [{type: tmpfs, target: /tmp}]\n",
+		"tmpfs at /tmp":            "tmpfs: [\"/tmp:size=64m\"]\n",
+		"tmpfs volume at /tmp":     "volumes: [{type: tmpfs, target: /tmp}]\n",
+		"tmpfs under /tmp":         "tmpfs: [\"/tmp/cache:size=64m\"]\n",
+		"tmpfs volume under /tmp":  "volumes: [{type: tmpfs, target: /tmp/cache}]\n",
+		"tmpfs at /tmp, uncleaned": "tmpfs: [\"/tmp/\"]\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			res, err := loadCompose(t, fieldCase{lines: lines}.compose())
@@ -172,11 +176,21 @@ func TestWarnedFields(t *testing.T) {
 				t.Fatal(err)
 			}
 			if len(res.Warnings) != 1 || strings.Contains(res.Warnings[0], "ordinary per-run storage on disk") ||
-				!strings.Contains(res.Warnings[0], "in memory when the image's /tmp is empty") {
-				t.Errorf("Warnings = %q, want one saying /tmp is in memory when the image's is empty", res.Warnings)
+				!strings.Contains(res.Warnings[0], "in memory when the image's /tmp is empty and the image declares no volume there") {
+				t.Errorf("Warnings = %q, want one saying /tmp is in memory when the image's is empty and no volume", res.Warnings)
 			}
 		})
 	}
+
+	t.Run("tmpfs beside /tmp is on disk", func(t *testing.T) {
+		res, err := loadCompose(t, fieldCase{lines: "tmpfs: [/tmpx]\n"}.compose())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "ordinary per-run storage on disk") {
+			t.Errorf("Warnings = %q, want one saying /tmpx is on disk", res.Warnings)
+		}
+	})
 
 	t.Run("hostname becomes an alias", func(t *testing.T) {
 		res, err := loadCompose(t, fieldCase{lines: "hostname: dbhost\n"}.compose())

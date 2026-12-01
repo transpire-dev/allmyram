@@ -47,7 +47,7 @@ const (
 	reasonRestart     = "a service that exits is not restarted"
 	reasonLimits      = "the job's pod-wide limits apply instead"
 	reasonTmpfs       = "the path is ordinary per-run storage on disk"
-	reasonTmpfsAtTmp  = "the path is gVisor's own /tmp: in memory when the image's /tmp is empty, else on disk"
+	reasonTmpfsAtTmp  = "the path is in gVisor's own /tmp: in memory when the image's /tmp is empty and the image declares no volume there, else on disk"
 	reasonPowers      = "the process expects powers it won't have"
 	reasonNamespaces  = "the containers expect namespaces arranged differently"
 	reasonUser        = "the process would run as a different user"
@@ -345,9 +345,10 @@ func checkTmpfs(svc types.ServiceConfig, _ bool) []finding {
 	return out
 }
 
-// tmpfsReason says what becomes of a tmpfs asked for at target.
+// tmpfsReason says what becomes of a tmpfs asked for at target. At or
+// under /tmp the path is within gVisor's own /tmp.
 func tmpfsReason(target string) string {
-	if path.Clean(target) == "/tmp" {
+	if underOrAt(path.Clean(target), "/tmp") {
 		return reasonTmpfsAtTmp
 	}
 	return reasonTmpfs

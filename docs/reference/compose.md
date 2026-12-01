@@ -155,7 +155,7 @@ with Compose's `!reset` tag, such as `user: !reset null`.
 | `mem_limit`, `cpus` | the job's pod-wide limits apply instead |
 | `deploy` | `deploy.resources`: the job's pod-wide limits apply instead. `deploy.resources.reservations.devices` is **refused**: a GPU request with "Compose's GPU syntax is not supported; use --gpu", any other device with "the process expects powers it won't have". `deploy.restart_policy` is treated as `restart`. `deploy.replicas` is ignored silently when it is 1 and otherwise **refused**, as `scale` is. Any other `deploy.*`: not supported |
 | `links` | not supported; the service's name resolves anyway. A link with an alias other than the service's name (`db:database`) is **refused**: the alias wouldn't resolve |
-| `tmpfs` | the path is ordinary per-run storage on disk, except at `/tmp` (see [Volumes](#volumes)) |
+| `tmpfs` | the path is ordinary per-run storage on disk, except at or under `/tmp` (see [Volumes](#volumes)) |
 | `init`, `stop_signal`, `stop_grace_period`, `logging`, `sysctls`, `ulimits`, `shm_size`, `security_opt`, `cap_drop`, `read_only` | not supported |
 | any field not named on this page, such as `develop` | not supported, as nerdctl does with fields it doesn't know |
 
@@ -236,11 +236,12 @@ so.
 | any other type | **refused**: only named volumes are supported |
 
 `/tmp` is the exception to "on disk" when the image's `/tmp` is empty, as
-most images' is: gVisor then mounts its own memory-backed tmpfs there. A
-per-run named volume, anonymous volume or `tmpfs` at `/tmp` is then held
-in memory and counts against `--memory`. When the image has files in
-`/tmp`, it is on disk like any other path. A pad can't be mounted at
-`/tmp`. Put large scratch files elsewhere, such as `/var/tmp`.
+most images' is, and the image doesn't declare a `VOLUME` there: gVisor
+then mounts its own memory-backed tmpfs at `/tmp`. A per-run named volume,
+anonymous volume or `tmpfs` at or under `/tmp` is then held in memory and
+counts against `--memory`. When the image has files in `/tmp`, or declares
+`VOLUME /tmp`, `/tmp` is on disk like any other path. A pad can't be
+mounted at `/tmp`. Put large scratch files elsewhere, such as `/var/tmp`.
 
 Also refused:
 

@@ -250,8 +250,9 @@ long as its run): the published side of `ports`, `labels`,
 - `mem_limit`, `cpus`, `deploy.resources`: the job's pod-wide limits apply
   instead.
 - `tmpfs` (the field, and volumes of type `tmpfs`): the path is ordinary
-  per-run storage on disk, except at `/tmp`, where gVisor keeps an empty
-  image `/tmp` in memory.
+  per-run storage on disk, except at or under `/tmp`, where gVisor keeps
+  an empty image `/tmp` in memory unless the image declares a volume
+  there.
 - `init`, `stop_signal`, `stop_grace_period`, `logging`, `sysctls`,
   `ulimits`, `shm_size`, `security_opt`, `cap_drop`, `read_only`.
 - `links` that name only services (`db`, or `db:db`): the service's name
