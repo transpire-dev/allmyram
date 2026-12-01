@@ -55,7 +55,8 @@ type Record struct {
 	FailureDetail string
 	// JobStarted says whether the warden's Stop saw the job's own container
 	// started in containerd; it is false when no Stop could tell (the run's
-	// pod was already gone). It is written with the run's end, in the write
+	// pod was already gone, as after a Stop whose answer was lost, or
+	// containerd could not say in time). It is written with the run's end, in the write
 	// that clears TeardownPending, and means nothing before. Only a run
 	// whose job started publishes its pads.
 	JobStarted bool `json:",omitempty"`

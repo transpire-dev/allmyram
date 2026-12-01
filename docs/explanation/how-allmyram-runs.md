@@ -221,7 +221,8 @@ sandbox was lost, or one cut off by a runner restart. Whether the job's
 container started is what containerd reports to the warden as it stops
 the run, so a run that ran out of time just as its job was being started
 publishes exactly when the job really did start. When the warden can't
-tell (the run's pod was already gone), nothing is published, and each
+tell (the run's pod was already gone, as after a Stop whose answer was
+lost, or containerd could not say within 5 seconds), nothing is published, and each
 writable pad says the runner could not confirm the job's container ran. With two
 global-pad jobs finishing in turn, the later one wins. A pad that can't be
 prepared makes the run fail to start, with the reason, and never runs the job
