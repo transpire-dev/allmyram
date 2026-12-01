@@ -134,12 +134,26 @@ func (r *Runner) startWhenReady(ctx context.Context, ctl *runCtl, rec Record) *o
 	// The run's services use memory and CPU before its job starts, and a
 	// check may be a long interval away: the run's usage is sampled from
 	// the start and every poll, as watch does once the job has started.
-	sampleUsage := func() {
-		if st, err := r.backend.Status(ctx, id); err == nil {
-			r.usage.polled(id, st.Usage, time.Now())
+	// Each Status call gets at most a poll, so a slow warden holds up the
+	// checks and starts by no more than that. A sandbox Status finds gone
+	// ends the wait, as watch ends a run, before its zeros are counted.
+	errStatusGone := errors.New("the warden's status of the run is unknown")
+	sampleUsage := func() (gone bool) {
+		sctx, cancel := context.WithTimeout(ctx, r.poll)
+		defer cancel()
+		st, err := r.backend.Status(sctx, id)
+		switch {
+		case err != nil:
+			return false
+		case st.State == warden.StateUnknown:
+			return true
 		}
+		r.usage.polled(id, st.Usage, time.Now())
+		return false
 	}
-	sampleUsage()
+	if sampleUsage() {
+		return sandboxGone(errStatusGone)
+	}
 	sampling := time.NewTicker(r.poll)
 	defer sampling.Stop()
 	callFailing := false
@@ -190,7 +204,10 @@ func (r *Runner) startWhenReady(ctx context.Context, ctl *runCtl, rec Record) *o
 				wait.Stop()
 				return interrupted()
 			case <-sampling.C:
-				sampleUsage()
+				if sampleUsage() {
+					wait.Stop()
+					return sandboxGone(errStatusGone)
+				}
 			case <-wait.C:
 				break waiting
 			}

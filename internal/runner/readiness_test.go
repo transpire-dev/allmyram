@@ -828,3 +828,58 @@ func TestRecordFailureBeforeTheJobsStart(t *testing.T) {
 		t.Errorf("calls %q, want the job's container never asked to start", ops)
 	}
 }
+
+// Sampling a waiting run's usage must not hold up its services: a Status
+// call that never answers is given up after a poll, and the healthy
+// service's dependant still starts within about one poll.
+func TestStalledUsageSampleDoesNotDelayTheStart(t *testing.T) {
+	g := newTestRig(t)
+	g.r.poll = 100 * time.Millisecond
+	g.backend.hangStatus = true
+	j := waitingJob(fastCheck())
+	j.TimeLimit = time.Minute
+	began := time.Now()
+	id := g.mustSubmit(j)
+	g.waitFor(id, func(rec Record) bool { return rec.State == Running })
+	// One poll for a stalled sample, the check's interval, and room for a
+	// slow machine; far below the time limit the stall would otherwise
+	// last.
+	if took := time.Since(began); took > time.Second {
+		t.Errorf("the job started %v after submit, want within about a poll of its service being healthy", took)
+	}
+}
+
+// A waiting run whose sandbox is gone, as Status reports it with no error
+// (the pod or the Mac's VM is gone), ends as one whose sandbox is gone
+// does, keeping the usage sampled before rather than counting the gone
+// sandbox's zeros.
+func TestSandboxGoneWhileSamplingUsage(t *testing.T) {
+	g := newTestRig(t)
+	ends := g.collectRunEnds()
+	use := warden.Usage{MemoryCurrent: 512 << 20, MemoryPeak: gibibyte, CPUUsec: 1500000}
+	hc := fastCheck()
+	hc.Interval, hc.StartInterval = 30*time.Second, 30*time.Second
+	j := waitingJob(hc)
+	j.TimeLimit = time.Minute
+	id := g.mustSubmit(j)
+	g.backend.setStatus(id, warden.StatusResponse{State: warden.StateRunning, Usage: use})
+	want := []telemetry.RunGauge{{RunID: id, Memory: 512 << 20, CPU: 1500 * time.Millisecond}}
+	deadline := time.Now().Add(2 * time.Second)
+	for !slices.Equal(g.r.RunGauges(), want) {
+		if time.Now().After(deadline) {
+			t.Fatalf("run gauges %+v, want %+v while the run waits", g.r.RunGauges(), want)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	g.backend.setStatus(id, warden.StatusResponse{State: warden.StateUnknown})
+	rec := g.waitFor(id, tornDown)
+	if rec.State != Stopped || rec.Reason != "Error" || rec.ExitCode != -1 {
+		t.Errorf("record %+v, want Stopped/Error/-1, as for a run whose sandbox is gone", rec)
+	}
+	if logs := g.logs.String(); !strings.Contains(logs, "run's sandbox is gone") {
+		t.Errorf("logs %q, want the lost sandbox logged", logs)
+	}
+	if e := nextRunEnd(t, ends); e.MemoryPeak != gibibyte || e.CoreMinutes != 1.5/60 {
+		t.Errorf("run end %+v, want the usage sampled before the sandbox went", e)
+	}
+}
