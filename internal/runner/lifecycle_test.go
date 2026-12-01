@@ -1093,6 +1093,32 @@ func TestAttachOfAnExitedRunDoesNotWaitOnTeardown(t *testing.T) {
 	}
 }
 
+// A run that failed to start has no output to wait for, so a failing
+// teardown doesn't make attach wait or warn.
+func TestAttachOfAFailedStartDoesNotWaitOnTeardown(t *testing.T) {
+	s := newSSHRig(t)
+	s.r.outputWait = time.Hour
+	s.r.stopWait = 0
+	s.backend.createErr = errors.New("boom")
+	s.backend.stopErr = errWardenDown
+	repo, snap := s.seed(map[string]string{"a.txt": "a\n"})
+	id, err := s.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
+	if err == nil {
+		t.Fatal("Submit succeeded though Create failed")
+	}
+	if rec := s.record(id); rec.Reason != "StartFailed" || !rec.TeardownPending {
+		t.Fatalf("record %+v, want StartFailed with its teardown pending", rec)
+	}
+	select {
+	case got := <-s.attachInBackground(id):
+		if !strings.Contains(got, `"reason":"StartFailed"`) || strings.Contains(got, "output_may_be_incomplete") {
+			t.Errorf("attach output %q, want the StartFailed ending and no warning", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("attach waited on the teardown of a run that never started")
+	}
+}
+
 // b64 is data as attach's frames carry it.
 func b64(data string) string { return base64.StdEncoding.EncodeToString([]byte(data)) }
 
