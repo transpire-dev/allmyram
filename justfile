@@ -27,13 +27,16 @@ build-linux-arm64:
 
 # Run PKG's integration tests on smaug (cross-compiled here, copied over, run there). Use for tests that need Linux and gVisor.
 # The binary runs by its absolute path, as go test runs one: tests that hand
-# themselves to git as its ssh (os.Args[0]) break on a relative path.
+# themselves to git as its ssh (os.Args[0]) break on a relative path. It runs in
+# PKG's directory of a copy of the repo's tracked testdata files, as go test
+# would, so tests that read another package's fixtures find them.
 test-smaug PKG:
     mkdir -p dist/test
     GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -c -tags integration -o dist/test/{{replace(trim_start_match(PKG, "./"), "/", "_")}}.test {{PKG}}
-    ssh smaug "mkdir -p allmyram-test"
+    ssh smaug "rm -rf allmyram-test/src && mkdir -p allmyram-test/src/{{trim_start_match(PKG, "./")}}"
+    git ls-files -z -- ':(glob)**/testdata/**' | rsync -a --from0 --files-from=- . smaug:allmyram-test/src/
     scp dist/test/{{replace(trim_start_match(PKG, "./"), "/", "_")}}.test smaug:allmyram-test/
-    ssh smaug "bash -c 'cd allmyram-test && ~/allmyram-test/{{replace(trim_start_match(PKG, "./"), "/", "_")}}.test -test.v'"
+    ssh smaug "bash -c 'cd allmyram-test/src/{{trim_start_match(PKG, "./")}} && ~/allmyram-test/{{replace(trim_start_match(PKG, "./"), "/", "_")}}.test -test.v'"
 
 # The desktop is set up by spike/install_bazzite_cri.sh and spike/install_bazzite_gpu.sh; containerd's socket is root's there.
 # Run the warden's GPU integration tests on HOST (the Bazzite desktop) after changing how the warden runs GPU jobs. Asks for sudo there.
