@@ -160,9 +160,6 @@ func (r *Runner) startWhenReady(ctx context.Context, ctl *runCtl, rec Record) *o
 	for {
 		for next := j.Startable(started, healthy); len(next) > 0; next = j.Startable(started, healthy) {
 			for _, name := range next {
-				if name == job.MainContainer {
-					ctl.jobAsked.Store(true)
-				}
 				err := r.backend.Start(ctx, warden.StartRequest{RunID: id, Job: j, Container: name})
 				if err != nil && ctx.Err() != nil {
 					return interrupted()

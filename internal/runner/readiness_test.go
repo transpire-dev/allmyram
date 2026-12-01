@@ -826,40 +826,55 @@ func TestSandboxGoneWhileSamplingUsage(t *testing.T) {
 
 // The time limit can fire at any point around the job's own Start. Whatever
 // the runner saw of that call, a run publishes its pads exactly when the
-// warden's Stop says the job's container started; when the warden can't
-// tell (the pod is gone), only when the runner asked for it. A :fresh pad
-// of a run whose job never started never replaces the pad's last version.
+// warden's Stop says the job's container started. When no Stop can tell
+// (the pod was already gone) nothing is published, and the pad says why:
+// publishing a job that never ran would let a :fresh pad's empty clone
+// replace the pad's last version, while skipping loses one run's updates.
 func TestPadsPublishedExactlyWhenTheJobStarted(t *testing.T) {
 	refused := &warden.Error{Message: "warden: cri: start container main: boom", Detail: "the job's sandbox failed to start (details in the runner's log)"}
+	gone := &warden.Error{Message: "warden: run has no pod sandbox", Detail: warden.SandboxGoneDetail}
 	dialFailed := &net.OpError{Op: "dial", Net: "unix", Err: errors.New("connect: no such file or directory")}
+	const unconfirmed = "not published: the runner could not confirm the job's container ran"
 	for _, tc := range []struct {
 		name      string
 		setup     func(*testRig, *job.Job)
 		published bool
+		padErr    string // a pad not published says this
 	}{
 		{"its Start was never sent", func(g *testRig, _ *job.Job) {
 			g.backend.unsentStart = func(ctx context.Context) error { return ctx.Err() }
-		}, false},
+		}, false, ""},
 		{"its Start was refused as the time limit fired", func(g *testRig, _ *job.Job) {
 			g.backend.unsentStart = func(context.Context) error { return refused }
-		}, false},
+		}, false, ""},
 		{"the warden could not be reached as the time limit fired", func(g *testRig, _ *job.Job) {
 			g.backend.unsentStart = func(context.Context) error { return dialFailed }
-		}, false},
+		}, false, ""},
 		{"the warden started it but its reply was lost", func(g *testRig, _ *job.Job) {
 			g.backend.lostStart = job.MainContainer
-		}, true},
+		}, true, ""},
 		{"the warden can't tell, and its Start was sent", func(g *testRig, _ *job.Job) {
 			g.backend.lostStart = job.MainContainer
 			g.backend.podGone = true
-		}, true},
+		}, false, unconfirmed},
 		{"the warden can't tell, and its Start was never asked for", func(g *testRig, j *job.Job) {
 			hc := fastCheck()
 			hc.StartPeriod = time.Hour
 			j.Services[0].Healthcheck = &hc
 			g.backend.healthcheck = alwaysUnhealthy("no response")
 			g.backend.podGone = true
-		}, false},
+		}, false, unconfirmed},
+		{"its Start was refused as the pod was gone when the time limit fired", func(g *testRig, _ *job.Job) {
+			g.backend.unsentStart = func(context.Context) error { return gone }
+			g.backend.podGone = true
+		}, false, unconfirmed},
+		{"a Stop removed the pod but its reply was lost", func(g *testRig, j *job.Job) {
+			hc := fastCheck()
+			hc.StartPeriod = time.Hour
+			j.Services[0].Healthcheck = &hc
+			g.backend.healthcheck = alwaysUnhealthy("no response")
+			g.backend.loseFirstStop = true
+		}, false, unconfirmed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g := newTestRig(t)
@@ -899,9 +914,9 @@ func TestPadsPublishedExactlyWhenTheJobStarted(t *testing.T) {
 				t.Fatal(err)
 			}
 			if !tc.published {
-				want := []PadResult{{Name: "target", Scope: job.PadRepo, Copied: g.r.padsCopied}}
+				want := []PadResult{{Name: "target", Scope: job.PadRepo, Copied: g.r.padsCopied, Error: tc.padErr}}
 				if !slices.Equal(rec.PadResults, want) {
-					t.Errorf("pad results %+v, want %+v: not published, and no error", rec.PadResults, want)
+					t.Errorf("pad results %+v, want %+v", rec.PadResults, want)
 				}
 				if len(after) != 1 || after[0].path != before[0].path {
 					t.Errorf("versions %v, want only the first run's %v", after, before[0].path)

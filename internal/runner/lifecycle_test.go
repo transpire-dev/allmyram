@@ -1930,7 +1930,7 @@ func TestCancelDuringPadClone(t *testing.T) {
 // is not published, and its result says why. A read-only pad needs no
 // reason, and neither does a run whose job Reconcile's Stop says never
 // started: its outcome publishes nothing. When that Stop can't tell (no
-// pod), the job may have started, since the runner that asked is gone.
+// pod), the pad says the job's run couldn't be confirmed.
 func TestUnpublishedPadSaysWhy(t *testing.T) {
 	yes, no := true, false
 	for _, tc := range []struct {
@@ -1941,7 +1941,7 @@ func TestUnpublishedPadSaysWhy(t *testing.T) {
 		{"runner restarted", "Completed", "the runner restarted before publishing", &yes, true},
 		{"pads unavailable", "Completed", "this runner's scratch pads are unavailable", &yes, false},
 		{"job never started", "TimedOut", "", &no, true},
-		{"the warden can't tell", "TimedOut", "the runner restarted before publishing", nil, true},
+		{"the warden can't tell", "TimedOut", "not published: the runner could not confirm the job's container ran", nil, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g := newTestRig(t)
@@ -1969,7 +1969,7 @@ func TestUnpublishedPadSaysWhy(t *testing.T) {
 				{Name: "target", Scope: job.PadRepo, Error: tc.want, Copied: g.r.padsCopied},
 				{Name: "deps", Scope: job.PadGlobal, Copied: g.r.padsCopied},
 			}
-			if got.Reason != tc.reason || !slices.Equal(got.PadResults, want) || got.JobStarted != (tc.jobStarted == nil || *tc.jobStarted) {
+			if got.Reason != tc.reason || !slices.Equal(got.PadResults, want) || got.JobStarted != (tc.jobStarted != nil && *tc.jobStarted) {
 				t.Errorf("record %+v, want %s with pad results %+v", got, tc.reason, want)
 			}
 			if tc.pads && g.versions() != 0 {

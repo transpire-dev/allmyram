@@ -174,6 +174,9 @@ type fakeBackend struct {
 	// run with no pod or with podGone set.
 	jobStarted map[string]bool
 	podGone    bool
+	// loseFirstStop makes the first Stop remove the run's pod and then fail
+	// with no answer, as a Stop whose reply is lost does.
+	loseFirstStop bool
 }
 
 // setJobStarted gives run a pod, in which the job's container started or not.
@@ -326,6 +329,11 @@ func (f *fakeBackend) Stop(ctx context.Context, runID string) (warden.StopRespon
 	}
 	if ctx.Err() != nil {
 		return warden.StopResponse{}, ctx.Err() // as the real client fails on a cancelled context
+	}
+	if f.loseFirstStop {
+		f.loseFirstStop = false
+		delete(f.jobStarted, runID)
+		return warden.StopResponse{}, errors.New("warden: read response: connection reset")
 	}
 	resp := warden.StopResponse{Usage: f.stopUsage, JobStarted: f.stopAnswer(runID)}
 	if f.stopErr != nil {

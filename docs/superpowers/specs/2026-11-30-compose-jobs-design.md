@@ -335,8 +335,10 @@ and the runner does the rest; the warden stays small (see the principles):
   the job ran. The warden's Stop says, from what containerd reports before
   it removes the pod: the job's container started unless containerd has
   none, or has one whose start failed. With the pod already gone the
-  warden can't tell, and the runner takes the job to have started if it
-  asked for it. A run whose job never started publishes no pads.
+  warden can't tell. Only a run whose job the warden saw start publishes
+  its pads: when it can't tell, nothing is published and each writable
+  pad says so, since publishing a job that never ran could replace a
+  pad's last version with an empty one.
 
 Waiting is the largest deliberate difference from nerdctl compose (see
 'The reference: nerdctl compose').
