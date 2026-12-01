@@ -30,13 +30,13 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"allmyram/internal/crilog"
-	"allmyram/internal/job"
 	"allmyram/internal/laptopdir"
 	"allmyram/internal/runner"
 	"allmyram/internal/skew"
 	"allmyram/internal/snapshot"
 	"allmyram/internal/transport"
 	"allmyram/internal/trust"
+	"allmyram/job"
 )
 
 // Exit statuses of run and attach that are not the job's own.

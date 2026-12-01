@@ -1,0 +1,787 @@
+package compose
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sirupsen/logrus"
+
+	"allmyram/job"
+)
+
+// testdata returns the absolute path of a case directory under testdata.
+func testdata(t *testing.T, elem ...string) string {
+	t.Helper()
+	p, err := filepath.Abs(filepath.Join(append([]string{"testdata"}, elem...)...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// composeEnvVars are the process environment variables compose-go reads
+// whatever the interpolation environment says, or reads from the process
+// environment when Options.Env is nil.
+var composeEnvVars = []string{"COMPOSE_FILE", "COMPOSE_PATH_SEPARATOR", "COMPOSE_DISABLE_ENV_FILE"}
+
+// isolateEnv unsets compose-go's variables in the process environment for
+// the rest of the test, so a developer's exported COMPOSE_FILE can't change
+// what a test loads.
+func isolateEnv(t *testing.T) {
+	t.Helper()
+	for _, k := range composeEnvVars {
+		t.Setenv(k, "") // restores the old value after the test
+		os.Unsetenv(k)
+	}
+}
+
+// load runs Load with an empty interpolation environment and an isolated
+// process environment, so the test doesn't depend on the developer's.
+func load(t *testing.T, opts Options) (Result, error) {
+	t.Helper()
+	isolateEnv(t)
+	if opts.Env == nil {
+		opts.Env = map[string]string{}
+	}
+	return Load(context.Background(), opts)
+}
+
+func mustLoad(t *testing.T, opts Options) Result {
+	t.Helper()
+	res, err := load(t, opts)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	return res
+}
+
+func serviceNames(j job.Job) []string {
+	var names []string
+	for _, s := range j.Services {
+		names = append(names, s.Name)
+	}
+	return names
+}
+
+func findService(t *testing.T, j job.Job, name string) job.Service {
+	t.Helper()
+	for _, s := range j.Services {
+		if s.Name == name {
+			return s
+		}
+	}
+	t.Fatalf("service %q not in job; have %v", name, serviceNames(j))
+	return job.Service{}
+}
+
+func TestDiscovery(t *testing.T) {
+	t.Run("found from a subdirectory, with override and allmyram file", func(t *testing.T) {
+		top := testdata(t, "discovery")
+		res := mustLoad(t, Options{Dir: filepath.Join(top, "sub"), RepoTop: top, Command: []string{"true"}})
+		want := []string{
+			filepath.Join(top, "docker-compose.yml"),
+			filepath.Join(top, "compose.override.yaml"),
+			filepath.Join(top, "compose.allmyram.yaml"),
+		}
+		if !slices.Equal(res.Files, want) {
+			t.Errorf("Files = %v, want %v", res.Files, want)
+		}
+		if res.Job.Image != "allmyram:1" {
+			t.Errorf("Image = %q, want the allmyram file's", res.Job.Image)
+		}
+		wantEnv := map[string]string{"FROM_BASE": "yes", "FROM_OVERRIDE": "yes"}
+		if !reflect.DeepEqual(res.Job.Env, wantEnv) {
+			t.Errorf("Env = %v, want %v", res.Job.Env, wantEnv)
+		}
+	})
+
+	t.Run("nothing above RepoTop", func(t *testing.T) {
+		top := testdata(t, "above", "repo")
+		_, err := load(t, Options{Dir: filepath.Join(top, "sub"), RepoTop: top, Command: []string{"true"}})
+		if !errors.Is(err, ErrNoCompose) {
+			t.Errorf("err = %v, want ErrNoCompose", err)
+		}
+	})
+
+	t.Run("no files", func(t *testing.T) {
+		top := testdata(t, "empty")
+		_, err := load(t, Options{Dir: top, RepoTop: top, Command: []string{"true"}})
+		if !errors.Is(err, ErrNoCompose) {
+			t.Errorf("err = %v, want ErrNoCompose", err)
+		}
+	})
+
+	t.Run("Files replaces discovery, in order", func(t *testing.T) {
+		top := testdata(t, "explicit")
+		res := mustLoad(t, Options{Dir: top, RepoTop: top, Files: []string{"first.yaml", "second.yaml"},
+			Command: []string{"true"}})
+		want := []string{filepath.Join(top, "first.yaml"), filepath.Join(top, "second.yaml")}
+		if !slices.Equal(res.Files, want) {
+			t.Errorf("Files = %v, want %v", res.Files, want)
+		}
+		if res.Job.Image != "second:1" {
+			t.Errorf("Image = %q, want second:1 (the last file wins, and compose.allmyram.yaml is not read)", res.Job.Image)
+		}
+		if res.Job.Env["FROM_FIRST"] != "yes" {
+			t.Errorf("Env = %v, want FROM_FIRST from the first file", res.Job.Env)
+		}
+	})
+}
+
+func TestPathsOutsideRepo(t *testing.T) {
+	top := testdata(t, "outside", "repo")
+	t.Run("Compose file", func(t *testing.T) {
+		_, err := load(t, Options{Dir: top, RepoTop: top, Files: []string{"../other.yaml"}, Command: []string{"true"}})
+		if err == nil || !strings.Contains(err.Error(), "outside the repository") {
+			t.Fatalf("err = %v, want a Compose file outside the repository refused", err)
+		}
+	})
+	t.Run("env_file", func(t *testing.T) {
+		_, err := load(t, Options{Dir: top, RepoTop: top, Command: []string{"true"}})
+		var refusal *RefusalError
+		if !errors.As(err, &refusal) {
+			t.Fatalf("err = %v, want *RefusalError", err)
+		}
+		want := []Problem{{Service: "job", Field: "env_file",
+			Reason: filepath.Join(testdata(t, "outside"), "shared.env") + " is outside the repository"}}
+		if !reflect.DeepEqual(refusal.Problems, want) {
+			t.Errorf("Problems = %+v, want %+v", refusal.Problems, want)
+		}
+	})
+}
+
+func TestSelection(t *testing.T) {
+	top := testdata(t, "transpire")
+	res := mustLoad(t, Options{Dir: top, RepoTop: top, Command: []string{"just", "check"}})
+	j := res.Job
+
+	got := serviceNames(j)
+	if want := []string{"postgres", "spanner-emulator", "spanner-emulator-health"}; !slices.Equal(got, want) {
+		t.Fatalf("services = %v, want %v", got, want)
+	}
+	// Each service comes after everything it depends on.
+	pos := map[string]int{}
+	for i, s := range j.Services {
+		for _, d := range s.DependsOn {
+			if _, ok := pos[d.Service]; !ok {
+				t.Errorf("service %q comes before its dependency %q", s.Name, d.Service)
+			}
+		}
+		pos[s.Name] = i
+	}
+
+	if j.Image != "registry.example/transpire-dev:2026-11" {
+		t.Errorf("Image = %q", j.Image)
+	}
+	wantDeps := []job.Dependency{
+		{Service: "postgres", Condition: job.ServiceHealthy},
+		{Service: "spanner-emulator-health", Condition: job.ServiceHealthy},
+	}
+	if !reflect.DeepEqual(j.DependsOn, wantDeps) {
+		t.Errorf("DependsOn = %+v, want %+v", j.DependsOn, wantDeps)
+	}
+
+	health := findService(t, j, "spanner-emulator-health")
+	if want := []job.Dependency{{Service: "spanner-emulator", Condition: job.ServiceStarted}}; !reflect.DeepEqual(health.DependsOn, want) {
+		t.Errorf("spanner-emulator-health DependsOn = %+v, want %+v", health.DependsOn, want)
+	}
+	wantCheck := &job.Healthcheck{
+		Test:          []string{"CMD", "curl", "-fsS", "-o", "/dev/null", "http://spanner-emulator:9020/v1/projects/liveness-probe/instances"},
+		Interval:      10 * time.Second,
+		Timeout:       5 * time.Second,
+		Retries:       5,
+		StartPeriod:   20 * time.Second,
+		StartInterval: 5 * time.Second,
+	}
+	if !reflect.DeepEqual(health.Healthcheck, wantCheck) {
+		t.Errorf("spanner-emulator-health Healthcheck = %+v, want %+v", health.Healthcheck, wantCheck)
+	}
+	if health.Command == nil || !slices.Equal(*health.Command, []string{"sleep", "infinity"}) {
+		t.Errorf("spanner-emulator-health Command = %v", health.Command)
+	}
+	// container_name equals the service name, so it adds no alias.
+	if len(health.Aliases) != 0 {
+		t.Errorf("spanner-emulator-health Aliases = %v, want none", health.Aliases)
+	}
+
+	emulator := findService(t, j, "spanner-emulator")
+	if emulator.Image != "gcr.io/cloud-spanner-emulator/emulator:1.5.56" {
+		t.Errorf("spanner-emulator Image = %q, want the override's", emulator.Image)
+	}
+	if emulator.Healthcheck != nil {
+		t.Errorf("spanner-emulator Healthcheck = %+v, want nil", emulator.Healthcheck)
+	}
+
+	postgres := findService(t, j, "postgres")
+	if !slices.Equal(postgres.Aliases, []string{"transpire-postgres"}) {
+		t.Errorf("postgres Aliases = %v, want its container_name", postgres.Aliases)
+	}
+	wantEnv := map[string]string{"POSTGRES_USER": "transpire", "POSTGRES_PASSWORD": "transpire"}
+	if !reflect.DeepEqual(postgres.Env, wantEnv) {
+		t.Errorf("postgres Env = %v, want %v", postgres.Env, wantEnv)
+	}
+}
+
+func TestMissingService(t *testing.T) {
+	top := testdata(t, "transpire")
+	_, err := load(t, Options{Dir: top, RepoTop: top, Service: "nope", Command: []string{"true"}})
+	var notFound *ServiceNotFoundError
+	if !errors.As(err, &notFound) {
+		t.Fatalf("err = %v, want *ServiceNotFoundError", err)
+	}
+	want := ServiceNotFoundError{Service: "nope", Files: []string{
+		filepath.Join(top, "docker-compose.yml"),
+		filepath.Join(top, "compose.allmyram.yaml"),
+	}}
+	if !reflect.DeepEqual(*notFound, want) {
+		t.Errorf("err = %+v, want %+v", *notFound, want)
+	}
+	for _, f := range want.Files {
+		if !strings.Contains(err.Error(), f) {
+			t.Errorf("message %q does not name %s", err, f)
+		}
+	}
+}
+
+func TestInterpolation(t *testing.T) {
+	top := testdata(t, "interp")
+	t.Run("Env wins over .env", func(t *testing.T) {
+		res := mustLoad(t, Options{Dir: top, RepoTop: top, Env: map[string]string{"TAG": "from-env"},
+			Command: []string{"true"}})
+		if res.Job.Image != "busybox:from-env" {
+			t.Errorf("Image = %q, want busybox:from-env", res.Job.Image)
+		}
+		want := map[string]string{"FROM_DOTENV": "dotenv-value", "FROM_ENV_FILE": "env-file-value"}
+		if !reflect.DeepEqual(res.Job.Env, want) {
+			t.Errorf("Env = %v, want %v", res.Job.Env, want)
+		}
+	})
+	t.Run(".env fills what Env lacks", func(t *testing.T) {
+		res := mustLoad(t, Options{Dir: top, RepoTop: top, Command: []string{"true"}})
+		if res.Job.Image != "busybox:from-dotenv" {
+			t.Errorf("Image = %q, want busybox:from-dotenv", res.Job.Image)
+		}
+	})
+	t.Run("nil Env reads the process environment", func(t *testing.T) {
+		isolateEnv(t)
+		t.Setenv("TAG", "from-process")
+		res, err := Load(context.Background(), Options{Dir: top, RepoTop: top, Command: []string{"true"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Job.Image != "busybox:from-process" {
+			t.Errorf("Image = %q, want busybox:from-process", res.Job.Image)
+		}
+	})
+}
+
+func TestJobService(t *testing.T) {
+	top := testdata(t, "jobsvc")
+	t.Run("job", func(t *testing.T) {
+		res := mustLoad(t, Options{Dir: top, RepoTop: top, Command: []string{"go", "test", "./..."}})
+		j := res.Job
+		if !slices.Equal(j.Command, []string{"go", "test", "./..."}) {
+			t.Errorf("Command = %v, want the given command", j.Command)
+		}
+		if j.Entrypoint == nil || !slices.Equal(*j.Entrypoint, []string{"/usr/bin/tini", "--"}) {
+			t.Errorf("Entrypoint = %v, want the service's", j.Entrypoint)
+		}
+		if j.WorkingDir != "sub" {
+			t.Errorf("WorkingDir = %q, want sub", j.WorkingDir)
+		}
+		if !slices.Contains(j.Aliases, "job") {
+			t.Errorf("Aliases = %v, want the service name job among them", j.Aliases)
+		}
+		if len(j.Services) != 0 {
+			t.Errorf("Services = %v, want none", serviceNames(j))
+		}
+	})
+	t.Run("plain", func(t *testing.T) {
+		res := mustLoad(t, Options{Dir: top, RepoTop: top, Service: "plain", Command: []string{"make"}})
+		if res.Job.Entrypoint != nil {
+			t.Errorf("Entrypoint = %v, want nil (the image's)", *res.Job.Entrypoint)
+		}
+		if res.Job.WorkingDir != "" {
+			t.Errorf("WorkingDir = %q, want empty for /workspace", res.Job.WorkingDir)
+		}
+		// The service name, container_name, default-network aliases and
+		// hostname, without repeats.
+		if want := []string{"plain", "plain-box", "builder", "plainhost"}; !slices.Equal(res.Job.Aliases, want) {
+			t.Errorf("Aliases = %v, want %v", res.Job.Aliases, want)
+		}
+	})
+	t.Run("working_dir outside /workspace", func(t *testing.T) {
+		_, err := load(t, Options{Dir: top, RepoTop: top, Service: "elsewhere", Command: []string{"true"}})
+		var refusal *RefusalError
+		if !errors.As(err, &refusal) {
+			t.Fatalf("err = %v, want *RefusalError", err)
+		}
+		want := []Problem{{Service: "elsewhere", Field: "working_dir",
+			Reason: `"/elsewhere" is not /workspace or under it`}}
+		if !reflect.DeepEqual(refusal.Problems, want) {
+			t.Errorf("Problems = %+v, want %+v", refusal.Problems, want)
+		}
+	})
+	t.Run("Options.WorkingDir replaces working_dir unchecked", func(t *testing.T) {
+		for _, wd := range []string{"sub", ""} {
+			res := mustLoad(t, Options{Dir: top, RepoTop: top, Service: "elsewhere", WorkingDir: &wd, Command: []string{"true"}})
+			if res.Job.WorkingDir != wd {
+				t.Errorf("WorkingDir = %q, want %q", res.Job.WorkingDir, wd)
+			}
+		}
+	})
+}
+
+func TestRefusalErrorListsEveryProblem(t *testing.T) {
+	err := &RefusalError{Problems: []Problem{
+		{Service: "a", Field: "user", Reason: "the process would run as a different user"},
+		{Service: "b", Field: "privileged", Reason: "the process expects powers it won't have"},
+	}}
+	want := "service a: user: the process would run as a different user\n" +
+		"service b: privileged: the process expects powers it won't have"
+	if err.Error() != want {
+		t.Errorf("Error() = %q, want %q", err.Error(), want)
+	}
+}
+
+func TestHealthcheckDefaults(t *testing.T) {
+	top := testdata(t, "health")
+	j := mustLoad(t, Options{Dir: top, RepoTop: top, Command: []string{"true"}}).Job
+
+	want := &job.Healthcheck{Test: []string{"CMD", "true"}, Interval: 30 * time.Second,
+		Timeout: 30 * time.Second, Retries: 3, StartPeriod: 0, StartInterval: 5 * time.Second}
+	if got := findService(t, j, "defaults").Healthcheck; !reflect.DeepEqual(got, want) {
+		t.Errorf("defaults Healthcheck = %+v, want %+v", got, want)
+	}
+	// Docker and nerdctl take a zero timing or retries to mean the default.
+	if got := findService(t, j, "zeroed").Healthcheck; !reflect.DeepEqual(got, want) {
+		t.Errorf("zeroed Healthcheck = %+v, want the defaults %+v", got, want)
+	}
+	want = &job.Healthcheck{Test: []string{"CMD-SHELL", "exit 0"}, Interval: 2 * time.Second,
+		Timeout: time.Second, Retries: 7, StartPeriod: 4 * time.Second, StartInterval: 500 * time.Millisecond}
+	if got := findService(t, j, "timed").Healthcheck; !reflect.DeepEqual(got, want) {
+		t.Errorf("timed Healthcheck = %+v, want %+v", got, want)
+	}
+	for _, name := range []string{"none", "disabled"} {
+		if got := findService(t, j, name).Healthcheck; got != nil {
+			t.Errorf("%s Healthcheck = %+v, want nil", name, got)
+		}
+	}
+}
+
+func TestEntrypointForms(t *testing.T) {
+	top := testdata(t, "entry")
+	j := mustLoad(t, Options{Dir: top, RepoTop: top, Command: []string{"/bin/run"}}).Job
+	if j.Entrypoint == nil || len(*j.Entrypoint) != 0 {
+		t.Errorf("job Entrypoint = %v, want &[]string{} for entrypoint: []", j.Entrypoint)
+	}
+	cleared := findService(t, j, "cleared")
+	if cleared.Command == nil || len(*cleared.Command) != 0 {
+		t.Errorf("cleared Command = %v, want &[]string{} for command: []", cleared.Command)
+	}
+	if cleared.Entrypoint == nil || !slices.Equal(*cleared.Entrypoint, []string{"/bin/server"}) {
+		t.Errorf("cleared Entrypoint = %v", cleared.Entrypoint)
+	}
+
+	unset := mustLoad(t, Options{Dir: top, RepoTop: top, Service: "unset", Command: []string{"true"}}).Job
+	if unset.Entrypoint != nil {
+		t.Errorf("unset Entrypoint = %v, want nil", *unset.Entrypoint)
+	}
+}
+
+func TestSelectionOrder(t *testing.T) {
+	top := testdata(t, "order")
+	for range 20 { // the dependency walk visits siblings in map order
+		j := mustLoad(t, Options{Dir: top, RepoTop: top, Command: []string{"true"}}).Job
+		// By name, except that each service follows its dependencies.
+		if got, want := serviceNames(j), []string{"cache", "zdb", "app"}; !slices.Equal(got, want) {
+			t.Fatalf("services = %v, want %v", got, want)
+		}
+	}
+}
+
+func TestComposeFileEnv(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "compose.yaml"), "services: {job: {image: discovered:1}}\n")
+	writeFile(t, filepath.Join(dir, "compose.allmyram.yaml"), "services: {job: {image: allmyram:1}}\n")
+	named := filepath.Join(dir, "ci", "named.yaml")
+	writeFile(t, named, "services: {job: {image: named:1}}\n")
+
+	t.Run("COMPOSE_FILE replaces discovery", func(t *testing.T) {
+		res := mustLoad(t, Options{Dir: dir, RepoTop: dir, Command: []string{"true"},
+			Env: map[string]string{"COMPOSE_FILE": named}})
+		if !slices.Equal(res.Files, []string{named}) {
+			t.Errorf("Files = %v, want only %s", res.Files, named)
+		}
+		if res.Job.Image != "named:1" {
+			t.Errorf("Image = %q, want named:1", res.Job.Image)
+		}
+	})
+	t.Run("from the process environment when Env is nil", func(t *testing.T) {
+		isolateEnv(t)
+		t.Setenv("COMPOSE_FILE", named)
+		res, err := Load(context.Background(), Options{Dir: dir, RepoTop: dir, Command: []string{"true"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Job.Image != "named:1" {
+			t.Errorf("Image = %q, want named:1", res.Job.Image)
+		}
+	})
+	t.Run("Files wins over COMPOSE_FILE", func(t *testing.T) {
+		res := mustLoad(t, Options{Dir: dir, RepoTop: dir, Files: []string{"compose.yaml"}, Command: []string{"true"},
+			Env: map[string]string{"COMPOSE_FILE": named}})
+		if res.Job.Image != "discovered:1" {
+			t.Errorf("Image = %q, want discovered:1", res.Job.Image)
+		}
+	})
+	t.Run("COMPOSE_FILE set but empty", func(t *testing.T) {
+		// compose-go v2.17.0 takes the empty entry as the current
+		// directory and refuses it, so Load gets an error and never an
+		// empty file list.
+		empty := t.TempDir()
+		_, err := load(t, Options{Dir: empty, RepoTop: empty, Command: []string{"true"},
+			Env: map[string]string{"COMPOSE_FILE": ""}})
+		if err == nil || !strings.Contains(err.Error(), "COMPOSE_FILE") {
+			t.Errorf("err = %v, want COMPOSE_FILE's empty entry refused", err)
+		}
+	})
+	t.Run("COMPOSE_FILE outside the repo", func(t *testing.T) {
+		other := filepath.Join(t.TempDir(), "other.yaml")
+		writeFile(t, other, "services: {job: {image: other:1}}\n")
+		_, err := load(t, Options{Dir: dir, RepoTop: dir, Command: []string{"true"},
+			Env: map[string]string{"COMPOSE_FILE": other}})
+		if err == nil || !strings.Contains(err.Error(), "outside the repository") {
+			t.Errorf("err = %v, want the file outside the repository refused", err)
+		}
+	})
+}
+
+func TestComposeGoWarnings(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "compose.yaml"), "services: {job: {image: a:1}}\n")
+	writeFile(t, filepath.Join(dir, "docker-compose.yml"), "services: {job: {image: b:1}}\n")
+
+	// compose-go logs through logrus, whose output is the process's stderr
+	// by default. Point it at a buffer to see what would have reached
+	// stderr.
+	var stderr bytes.Buffer
+	logger := logrus.StandardLogger()
+	saved := logger.Out
+	logger.SetOutput(&stderr)
+	defer logger.SetOutput(saved)
+
+	res := mustLoad(t, Options{Dir: dir, RepoTop: dir, Command: []string{"true"}})
+	if !slices.ContainsFunc(res.Warnings, func(w string) bool {
+		return strings.HasPrefix(w, "Found multiple config files with supported names: ")
+	}) {
+		t.Errorf("Warnings = %q, want compose-go's multiple-files warning", res.Warnings)
+	}
+	if stderr.Len() != 0 {
+		t.Errorf("logrus wrote %q, want nothing", stderr.String())
+	}
+	if logger.Out != &stderr {
+		t.Errorf("logrus output not restored after Load")
+	}
+	logrus.Warn("after")
+	if !strings.Contains(stderr.String(), "after") {
+		t.Errorf("logrus output after Load = %q, want logging to work as before", stderr.String())
+	}
+}
+
+func TestServiceWorkingDirCleaned(t *testing.T) {
+	res, err := loadCompose(t, fieldCase{lines: "working_dir: /srv/\n"}.compose())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if wd := findService(t, res.Job, "db").WorkingDir; wd != "/srv" {
+		t.Errorf("db WorkingDir = %q, want /srv", wd)
+	}
+}
+
+func TestSymlinkedFilesOutsideRepo(t *testing.T) {
+	outside := filepath.Join(t.TempDir(), "elsewhere.yaml")
+	writeFile(t, outside, "services: {job: {image: elsewhere:1}}\n")
+	for _, name := range []string{"compose.yaml", "compose.override.yaml", "compose.allmyram.yaml"} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			if name != "compose.yaml" {
+				writeFile(t, filepath.Join(dir, "compose.yaml"), "services: {job: {image: a:1}}\n")
+			}
+			if err := os.Symlink(outside, filepath.Join(dir, name)); err != nil {
+				t.Fatal(err)
+			}
+			_, err := load(t, Options{Dir: dir, RepoTop: dir, Command: []string{"true"}})
+			if err == nil || errors.Is(err, ErrNoCompose) || !strings.Contains(err.Error(), "outside the repository") {
+				t.Errorf("err = %v, want %s refused as outside the repository", err, name)
+			}
+		})
+	}
+}
+
+// A checkout reached through a symlink (on a Mac, anything under /tmp or
+// /var) keeps its optional env_files that don't exist: nothing of theirs is
+// sent, so they are not outside the repository.
+func TestMissingOptionalEnvFileInSymlinkedCheckout(t *testing.T) {
+	real := t.TempDir()
+	link := filepath.Join(t.TempDir(), "checkout")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(real, "compose.yaml"), `services:
+  job:
+    image: a:1
+    env_file:
+      - path: .env
+      - path: .env.local
+        required: false
+`)
+	writeFile(t, filepath.Join(real, ".env"), "FROM_ENV_FILE=1\n")
+	res := mustLoad(t, Options{Dir: link, RepoTop: link, Command: []string{"true"}})
+	if got := res.Job.Env["FROM_ENV_FILE"]; got != "1" {
+		t.Errorf("FROM_ENV_FILE = %q, want 1 from .env", got)
+	}
+}
+
+func TestReferencedFilesOutsideRepo(t *testing.T) {
+	outsideDir := t.TempDir()
+	outside := filepath.Join(outsideDir, "base.yaml")
+	writeFile(t, outside, "services: {base: {image: base:1}, extra: {image: extra:1}}\n")
+	writeFile(t, filepath.Join(outsideDir, "outside.env"), "X=1\n")
+
+	cases := []struct {
+		name  string
+		files map[string]string // relative to the repo; "LINK" content makes a symlink to outside
+		ok    bool
+	}{
+		{"include inside", map[string]string{
+			"compose.yaml": "include: [sub/inc.yaml]\nservices: {job: {image: a:1}}\n",
+			"sub/inc.yaml": "services: {extra: {image: extra:1}}\n",
+		}, true},
+		{"include outside", map[string]string{
+			"compose.yaml": "include: [" + outside + "]\nservices: {job: {image: a:1}}\n",
+		}, false},
+		{"include long form outside", map[string]string{
+			"compose.yaml": "include: [{path: [" + outside + "]}]\nservices: {job: {image: a:1}}\n",
+		}, false},
+		{"include env_file outside", map[string]string{
+			"compose.yaml": "include: [{path: inc.yaml, env_file: " + filepath.Join(outsideDir, "outside.env") + "}]\nservices: {job: {image: a:1}}\n",
+			"inc.yaml":     "services: {extra: {image: extra:1}}\n",
+		}, false},
+		{"include project_directory outside", map[string]string{
+			"compose.yaml": "include: [{path: inc.yaml, project_directory: " + outsideDir + "}]\nservices: {job: {image: a:1}}\n",
+			"inc.yaml":     "services: {extra: {image: extra:1}}\n",
+		}, false},
+		{"include symlinked outside", map[string]string{
+			"compose.yaml": "include: [inc.yaml]\nservices: {job: {image: a:1}}\n",
+			"inc.yaml":     "LINK",
+		}, false},
+		{"nested include outside", map[string]string{
+			"compose.yaml": "include: [sub/inc.yaml]\nservices: {job: {image: a:1}}\n",
+			"sub/inc.yaml": "include: [../../" + filepath.Base(outsideDir) + "/base.yaml]\nservices: {other: {image: o:1}}\n",
+		}, false},
+		{"interpolated include", map[string]string{
+			"compose.yaml": "include: [\"${DIR}/inc.yaml\"]\nservices: {job: {image: a:1}}\n",
+		}, false},
+		{"extends inside", map[string]string{
+			"compose.yaml": "services: {job: {extends: {file: common.yaml, service: base}}}\n",
+			"common.yaml":  "services: {base: {image: base:1}}\n",
+		}, true},
+		{"extends outside", map[string]string{
+			"compose.yaml": "services: {job: {extends: {file: " + outside + ", service: base}}}\n",
+		}, false},
+		{"extends from an extended file outside", map[string]string{
+			"compose.yaml": "services: {job: {extends: {file: common.yaml, service: base}}}\n",
+			"common.yaml":  "services: {base: {extends: {file: " + outside + ", service: base}}}\n",
+		}, false},
+		{"extends in an included file outside", map[string]string{
+			"compose.yaml": "include: [inc.yaml]\nservices: {job: {image: a:1}}\n",
+			"inc.yaml":     "services: {extra: {extends: {file: " + outside + ", service: extra}}}\n",
+		}, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			// The repo sits beside outsideDir, so ../../<outsideDir> from
+			// sub/ leaves it.
+			dir := filepath.Join(filepath.Dir(outsideDir), "repo-"+strings.ReplaceAll(c.name, " ", "-"))
+			t.Cleanup(func() { os.RemoveAll(dir) })
+			for name, content := range c.files {
+				p := filepath.Join(dir, name)
+				if content == "LINK" {
+					if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Symlink(outside, p); err != nil {
+						t.Fatal(err)
+					}
+					continue
+				}
+				writeFile(t, p, content)
+			}
+			_, err := load(t, Options{Dir: dir, RepoTop: dir, Command: []string{"true"}})
+			switch {
+			case c.ok && err != nil:
+				t.Errorf("Load: %v, want success", err)
+			case !c.ok && (err == nil || !strings.Contains(err.Error(), "outside the repository") &&
+				!strings.Contains(err.Error(), "interpolation")):
+				t.Errorf("err = %v, want the reference refused", err)
+			}
+		})
+	}
+}
+
+func TestComposeFileInDotEnvIgnored(t *testing.T) {
+	// nerdctl reads COMPOSE_FILE before it loads .env, so a COMPOSE_FILE
+	// set only in .env doesn't change which files are read.
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "compose.yaml"), "services: {job: {image: discovered:1}}\n")
+	writeFile(t, filepath.Join(dir, "custom.yaml"), "services: {job: {image: custom:1}}\n")
+	writeFile(t, filepath.Join(dir, ".env"), "COMPOSE_FILE=custom.yaml\n")
+	res := mustLoad(t, Options{Dir: dir, RepoTop: dir, Command: []string{"true"}})
+	if res.Job.Image != "discovered:1" {
+		t.Errorf("Image = %q, want discovered:1 (COMPOSE_FILE in .env is not read)", res.Job.Image)
+	}
+}
+
+func TestProcessComposeFileIgnoredWithEnv(t *testing.T) {
+	// With Options.Env set, a COMPOSE_FILE exported in the process
+	// environment doesn't choose the files.
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "compose.yaml"), "services: {job: {image: discovered:1}}\n")
+	other := filepath.Join(dir, "other.yaml")
+	writeFile(t, other, "services: {job: {image: other:1}}\n")
+	t.Setenv("COMPOSE_FILE", other)
+	res, err := Load(context.Background(), Options{Dir: dir, RepoTop: dir, Command: []string{"true"},
+		Env: map[string]string{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Job.Image != "discovered:1" {
+		t.Errorf("Image = %q, want discovered:1", res.Job.Image)
+	}
+}
+
+// compose-go refuses a service with neither an image nor a build; Load
+// names the service and says --image can't stand in, as with nerdctl.
+func TestServiceWithoutImage(t *testing.T) {
+	for name, tc := range map[string]struct{ content, service string }{
+		"job service": {"services:\n  job:\n    environment: {A: '1'}\n", "job"},
+		"dependency":  {"services:\n  job:\n    image: alpine\n    depends_on: [db]\n  db:\n    environment: {A: '1'}\n", "db"},
+		"beside an unselected provider": {"services:\n  job:\n    environment: {A: '1'}\n" +
+			"  llm:\n    provider: {type: model, options: {model: ai/smollm2}}\n", "job"},
+	} {
+		_, err := loadCompose(t, tc.content)
+		want := `compose: service "` + tc.service + `" has no image; every service needs image: or build: (a provider: service needs neither), and every service the job runs needs image: (--image can only replace the job service's)`
+		if err == nil || err.Error() != want {
+			t.Errorf("%s: err = %v, want %q", name, err, want)
+		}
+	}
+}
+
+// The .env files compose-go reads without being asked (the project's, and
+// an include's when it names no env_file) would send their values with the
+// job, so one that leads outside the repo is refused, as an env_file is.
+func TestImplicitDotEnvOutsideRepo(t *testing.T) {
+	outsideDir := t.TempDir()
+	outside := filepath.Join(outsideDir, "secrets.env")
+	writeFile(t, outside, "SECRET=1\n")
+	for name, files := range map[string]map[string]string{
+		"project .env": {
+			"compose.yaml": "services: {job: {image: a:1}}\n",
+			".env":         "LINK",
+		},
+		"include .env": {
+			"compose.yaml": "include: [sub/inc.yaml]\nservices: {job: {image: a:1}}\n",
+			"sub/inc.yaml": "services: {extra: {image: extra:1}}\n",
+			"sub/.env":     "LINK",
+		},
+		"include project_directory .env": {
+			"compose.yaml": "include: [{path: inc.yaml, project_directory: proj}]\nservices: {job: {image: a:1}}\n",
+			"inc.yaml":     "services: {extra: {image: extra:1}}\n",
+			"proj/.env":    "LINK",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			for f, content := range files {
+				p := filepath.Join(dir, f)
+				if content == "LINK" {
+					if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Symlink(outside, p); err != nil {
+						t.Fatal(err)
+					}
+					continue
+				}
+				writeFile(t, p, content)
+			}
+			_, err := load(t, Options{Dir: dir, RepoTop: dir, Command: []string{"true"}})
+			if err == nil || !strings.Contains(err.Error(), "outside the repository") {
+				t.Errorf("err = %v, want the .env refused as outside the repository", err)
+			}
+		})
+	}
+	t.Run("include with env_file", func(t *testing.T) {
+		// An include that names its env_file doesn't read its .env.
+		dir := t.TempDir()
+		writeFile(t, filepath.Join(dir, "compose.yaml"), "include: [{path: sub/inc.yaml, env_file: sub/inc.env}]\nservices: {job: {image: a:1}}\n")
+		writeFile(t, filepath.Join(dir, "sub", "inc.yaml"), "services: {extra: {image: extra:1}}\n")
+		writeFile(t, filepath.Join(dir, "sub", "inc.env"), "X=1\n")
+		if err := os.Symlink(outside, filepath.Join(dir, "sub", ".env")); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := load(t, Options{Dir: dir, RepoTop: dir, Command: []string{"true"}}); err != nil {
+			t.Errorf("Load: %v, want success", err)
+		}
+	})
+}
+
+// allmyram ignores labels, so a service's label_file is never read: one
+// that doesn't exist, or lies outside the repo, changes nothing.
+func TestLabelFileNotRead(t *testing.T) {
+	res, err := loadCompose(t, "services:\n  job:\n    image: a:1\n    label_file: missing.labels\n")
+	if err != nil {
+		t.Fatalf("Load: %v, want the label_file left unread", err)
+	}
+	if res.Job.Image != "a:1" {
+		t.Errorf("Image = %q", res.Job.Image)
+	}
+}
+
+// Only the selected services' environments are resolved, as only they
+// run: a service the job doesn't depend on may name an env_file that this
+// checkout lacks.
+func TestUnselectedServiceEnvFileNotRead(t *testing.T) {
+	const other = "  other:\n    image: o:1\n    env_file: .env.local\n"
+	t.Run("job service", func(t *testing.T) {
+		res, err := loadCompose(t, "services:\n  job:\n    image: a:1\n    environment: {A: '1'}\n"+other)
+		if err != nil {
+			t.Fatalf("Load: %v, want the unselected service's env_file left unread", err)
+		}
+		if res.Job.Env["A"] != "1" || len(res.Job.Services) != 0 {
+			t.Errorf("job %+v, want A=1 and no services", res.Job)
+		}
+	})
+	t.Run("no job service", func(t *testing.T) {
+		_, err := loadCompose(t, "services:\n"+other)
+		var notFound *ServiceNotFoundError
+		if !errors.As(err, &notFound) {
+			t.Errorf("err = %v, want *ServiceNotFoundError so that --image can run without services", err)
+		}
+	})
+	t.Run("selected service still read", func(t *testing.T) {
+		_, err := loadCompose(t, "services:\n  job:\n    image: a:1\n    depends_on: [other]\n"+other)
+		if err == nil || !strings.Contains(err.Error(), ".env.local") {
+			t.Errorf("err = %v, want the dependency's missing env_file reported", err)
+		}
+	})
+}

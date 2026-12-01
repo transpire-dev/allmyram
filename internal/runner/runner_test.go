@@ -29,11 +29,11 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"allmyram/internal/crilog"
-	"allmyram/internal/job"
 	"allmyram/internal/sshsrv"
 	"allmyram/internal/trust"
 	"allmyram/internal/trust/trusttest"
 	"allmyram/internal/warden"
+	"allmyram/job"
 )
 
 // Environment variables that turn the test binary into an SSH client for git:
@@ -148,6 +148,120 @@ type fakeBackend struct {
 	onStatus func(runID string)
 	// stopDelay makes each Stop take this long first.
 	stopDelay time.Duration
+	// createdAt is when the last Create returned.
+	createdAt time.Time
+	// ops lists the Start and Healthcheck calls in order, as "start NAME"
+	// and "healthcheck NAME".
+	ops []string
+	// checkTimes holds when each Healthcheck call began, per service.
+	checkTimes map[string][]time.Time
+	// healthcheck, if set, answers the nth (from 1) Healthcheck call for a
+	// service; unset, every service is healthy at once.
+	healthcheck func(ctx context.Context, service string, n int) (warden.HealthcheckResponse, error)
+	// startErr, if set, is what Start returns for a container.
+	startErr func(container string) error
+	// lostStart names a container whose Start the warden carries out but
+	// whose reply never comes: the call waits until its context ends.
+	lostStart string
+	// unsentStart, if set, is what Start of the job's container returns
+	// once its context ends: the warden never carried it out (the request
+	// was never sent, or the warden refused it).
+	unsentStart func(ctx context.Context) error
+	// jobStarted is the fake warden's ground truth, per run with a pod:
+	// whether the job's container started there. Create with the job's
+	// container, and a Start of it the warden carries out, set it; a Stop
+	// that works removes the pod. Stop reports it, or unknown (nil) for a
+	// run with no pod or with podGone set.
+	jobStarted map[string]bool
+	podGone    bool
+	// loseFirstStop makes the first Stop remove the run's pod and then fail
+	// with no answer, as a Stop whose reply is lost does.
+	loseFirstStop bool
+}
+
+// setJobStarted gives run a pod, in which the job's container started or not.
+func (f *fakeBackend) setJobStarted(runID string, started bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.jobStarted == nil {
+		f.jobStarted = map[string]bool{}
+	}
+	f.jobStarted[runID] = started
+}
+
+// stopAnswer is what the fake warden's Stop says of whether the run's job
+// started. Called with f.mu held.
+func (f *fakeBackend) stopAnswer(runID string) *bool {
+	started, ok := f.jobStarted[runID]
+	if !ok || f.podGone {
+		return nil
+	}
+	return &started
+}
+
+func (f *fakeBackend) Start(ctx context.Context, r warden.StartRequest) error {
+	f.mu.Lock()
+	f.ops = append(f.ops, "start "+r.Container)
+	startErr, lost, unsent := f.startErr, f.lostStart == r.Container, f.unsentStart
+	f.mu.Unlock()
+	if r.RunID == "" || r.Job.Validate() != nil {
+		return errors.New("fake warden: bad start request")
+	}
+	main := r.Container == job.MainContainer
+	if main && unsent != nil {
+		<-ctx.Done()
+		return unsent(ctx)
+	}
+	if startErr != nil {
+		if err := startErr(r.Container); err != nil {
+			return err
+		}
+	}
+	if main {
+		f.setJobStarted(r.RunID, true)
+	}
+	if lost {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return nil
+}
+
+func (f *fakeBackend) Healthcheck(ctx context.Context, r warden.HealthcheckRequest) (warden.HealthcheckResponse, error) {
+	f.mu.Lock()
+	f.ops = append(f.ops, "healthcheck "+r.Service)
+	if f.checkTimes == nil {
+		f.checkTimes = map[string][]time.Time{}
+	}
+	f.checkTimes[r.Service] = append(f.checkTimes[r.Service], time.Now())
+	n := len(f.checkTimes[r.Service])
+	hc := f.healthcheck
+	f.mu.Unlock()
+	if r.RunID == "" || r.Job.Validate() != nil {
+		return warden.HealthcheckResponse{}, errors.New("fake warden: bad healthcheck request")
+	}
+	if hc == nil {
+		return warden.HealthcheckResponse{Healthy: true}, nil
+	}
+	return hc(ctx, r.Service, n)
+}
+
+func (f *fakeBackend) opLog() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.ops...)
+}
+
+func (f *fakeBackend) checksOf(service string) []time.Time {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]time.Time(nil), f.checkTimes[service]...)
+}
+
+func (f *fakeBackend) lastCreate() time.Time {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.createdAt
 }
 
 func (f *fakeBackend) Create(ctx context.Context, r warden.CreateRequest) (warden.CreateResponse, error) {
@@ -170,6 +284,7 @@ func (f *fakeBackend) Create(ctx context.Context, r warden.CreateRequest) (warde
 	defer f.mu.Unlock()
 	f.creates = append(f.creates, r)
 	f.events = append(f.events, "create-returned")
+	f.createdAt = time.Now()
 	if f.workspaceRoot != "" && f.createErr == nil {
 		if err := os.Rename(filepath.Join(f.stagingRoot, r.RunID), filepath.Join(f.workspaceRoot, r.RunID)); err != nil {
 			return warden.CreateResponse{Error: err.Error()}, err
@@ -184,10 +299,14 @@ func (f *fakeBackend) Create(ctx context.Context, r warden.CreateRequest) (warde
 	if f.createErr != nil {
 		return warden.CreateResponse{Error: f.createErr.Error(), Detail: f.createDetail}, f.createErr
 	}
+	if f.jobStarted == nil {
+		f.jobStarted = map[string]bool{}
+	}
+	f.jobStarted[r.RunID] = slices.Contains(r.Job.InitialStarts(), job.MainContainer)
 	return warden.CreateResponse{PodIP: f.podIP}, nil
 }
 
-func (f *fakeBackend) Stop(ctx context.Context, runID string) (warden.Usage, error) {
+func (f *fakeBackend) Stop(ctx context.Context, runID string) (warden.StopResponse, error) {
 	f.mu.Lock()
 	onStop := f.onStop
 	f.mu.Unlock()
@@ -209,15 +328,22 @@ func (f *fakeBackend) Stop(ctx context.Context, runID string) (warden.Usage, err
 		f.mu.Lock()
 	}
 	if ctx.Err() != nil {
-		return warden.Usage{}, ctx.Err() // as the real client fails on a cancelled context
+		return warden.StopResponse{}, ctx.Err() // as the real client fails on a cancelled context
 	}
+	if f.loseFirstStop {
+		f.loseFirstStop = false
+		delete(f.jobStarted, runID)
+		return warden.StopResponse{}, errors.New("warden: read response: connection reset")
+	}
+	resp := warden.StopResponse{Usage: f.stopUsage, JobStarted: f.stopAnswer(runID)}
 	if f.stopErr != nil {
-		return f.stopUsage, f.stopErr
+		return resp, f.stopErr
 	}
+	delete(f.jobStarted, runID) // the pod goes before the workspace moves back
 	if f.workspaceRoot != "" {
-		return f.stopUsage, f.moveBack(runID)
+		return resp, f.moveBack(runID)
 	}
-	return f.stopUsage, nil
+	return resp, nil
 }
 
 // moveBack moves the run's workspace and pads back to staging, as the

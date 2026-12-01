@@ -1,0 +1,5 @@
+services:
+  job:
+    image: override:1
+    environment:
+      FROM_OVERRIDE: "yes"

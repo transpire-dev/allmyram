@@ -53,7 +53,11 @@ In `dist/vmimage/`, named for the Garden Linux release `<tag>` and
 - `init_on_free=0` on the kernel command line. Garden Linux's cloud kernel
   zeroes every free page at boot, and under vz the Mac keeps every page the
   guest touched: without it the VM holds all of its RAM.
-- containerd's config; sysusers with fixed ids: allmyram-warden 880,
+- containerd's config. It doesn't yet name a runsc config, so runsc runs on
+  its defaults; the next image build should pin `overlay2 = "root:self"`
+  through `/etc/containerd/allmyram-runsc.toml`, as Linux runners do
+  (experiment 30).
+- sysusers with fixed ids: allmyram-warden 880,
   allmyram-proxy 881, allmyram-job 882, allmyram-share 883; tmpfiles,
   including a boot-only rule that drops the egress network's cached CNI
   results.

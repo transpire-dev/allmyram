@@ -18,7 +18,7 @@ import (
 
 	"allmyram/internal/cgroup"
 	"allmyram/internal/cri"
-	"allmyram/internal/job"
+	"allmyram/job"
 )
 
 // copyOwner returns the uid and gid the copy tests give the workspace: the
@@ -321,7 +321,8 @@ func TestStopInRunnerVMRemovesWorkspace(t *testing.T) {
 	mustMkdir(t, keep, 0o770)
 	cgDir := writeUsageFiles(t, cfg, run, "1000\n", "500\n", "usage_usec 1234\nuser_usec 1000\n")
 
-	u, err := client.Stop(context.Background(), run)
+	resp, err := client.Stop(context.Background(), run)
+	u := resp.Usage
 	if want := (Usage{MemoryPeak: 1000, MemoryCurrent: 500, CPUUsec: 1234}); err != nil || u != want {
 		t.Fatalf("Stop = %+v, %v; want %+v", u, err, want)
 	}
@@ -341,8 +342,8 @@ func TestStopInRunnerVMRemovesWorkspace(t *testing.T) {
 		t.Errorf("another run's workspace went too: %v", err)
 	}
 	// Gone already: nothing to do, and nothing left to read.
-	if u, err := client.Stop(context.Background(), run); err != nil || u != (Usage{}) {
-		t.Errorf("second Stop = %+v, %v; want no usage and no error", u, err)
+	if resp, err := client.Stop(context.Background(), run); err != nil || resp.Usage != (Usage{}) {
+		t.Errorf("second Stop = %+v, %v; want no usage and no error", resp.Usage, err)
 	}
 	if !strings.Contains(logs.String(), "msg=stopped run_id="+run) {
 		t.Errorf("stop not logged:\n%s", logs)
@@ -371,18 +372,22 @@ func TestStartSweepsWorkspacesInRunnerVM(t *testing.T) {
 		mustMkdir(t, ws, 0o770)
 		mustMkdir(t, filepath.Join(ws, "closed"), 0o000)
 	}
-	mustWrite(t, filepath.Join(cfg.WorkspaceRoot, "not-a-run"), "", 0o644)
+	for _, f := range []string{"not-a-run", "not-a-run.hosts", orphan + ".hosts", live + ".hosts"} {
+		mustWrite(t, filepath.Join(cfg.WorkspaceRoot, f), "", 0o644)
+	}
 	fake := newFakeCRI(false)
 	fake.sandboxes = []cri.Pod{runPod("pod-live", live, time.Now(), true)}
 
 	startFakeServer(t, cfg, fake, nil)
-	for _, gone := range []string{orphan, "not-a-run"} {
+	for _, gone := range []string{orphan, orphan + ".hosts", "not-a-run", "not-a-run.hosts"} {
 		if _, err := os.Lstat(filepath.Join(cfg.WorkspaceRoot, gone)); !errors.Is(err, fs.ErrNotExist) {
 			t.Errorf("%s survived the start-up sweep: %v", gone, err)
 		}
 	}
-	if _, err := os.Lstat(filepath.Join(cfg.WorkspaceRoot, live)); err != nil {
-		t.Errorf("the workspace of a run with a pod was swept: %v", err)
+	for _, kept := range []string{live, live + ".hosts"} {
+		if _, err := os.Lstat(filepath.Join(cfg.WorkspaceRoot, kept)); err != nil {
+			t.Errorf("%s, of a run with a pod, was swept: %v", kept, err)
+		}
 	}
 	for _, r := range []string{orphan, live} {
 		if _, err := os.Lstat(filepath.Join(cfg.StagingRoot, r)); err != nil {

@@ -699,7 +699,9 @@ document (Gavin, after the first review):
 - **Job spec format:** how a repo describes a job (image, command,
   services, limits, capabilities); including whether it reuses Compose
   service definitions, since Transpire already keeps its services in
-  `docker-compose.yml`.
+  `docker-compose.yml`. Settled for jobs with services by
+  [Jobs from Compose](2026-11-30-compose-jobs-design.md) (2026-11-30): a
+  job's environment is described in Compose.
 - **Job management:** listing, cancelling, retention of logs and records,
   retries, and how preempted and runner-gone jobs appear to whoever
   submitted them.

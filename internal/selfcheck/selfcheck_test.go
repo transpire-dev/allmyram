@@ -161,9 +161,9 @@ func (f *fakeBackend) Create(_ context.Context, r warden.CreateRequest) (warden.
 	return warden.CreateResponse{PodIP: "10.78.0.10"}, f.createErr
 }
 
-func (f *fakeBackend) Stop(_ context.Context, id string) (warden.Usage, error) {
+func (f *fakeBackend) Stop(_ context.Context, id string) (warden.StopResponse, error) {
 	f.stopped = append(f.stopped, id)
-	return warden.Usage{}, nil
+	return warden.StopResponse{}, nil
 }
 
 func (f *fakeBackend) Status(context.Context, string) (warden.StatusResponse, error) {
@@ -215,6 +215,10 @@ func TestRunReadsTheProbesOutput(t *testing.T) {
 	if b.created.Job.Image != probeImage || !strings.Contains(cmd[2], "HTTPS_PROXY") {
 		t.Errorf("probe job %+v", b.created.Job)
 	}
+	// python3 runs directly, whatever entrypoint the image may gain.
+	if ep := b.created.Job.Entrypoint; ep == nil || len(*ep) != 0 {
+		t.Errorf("probe entrypoint %v, want explicitly empty", ep)
+	}
 	if len(b.stopped) != 1 || b.stopped[0] != b.created.RunID {
 		t.Errorf("stopped %v, created %s", b.stopped, b.created.RunID)
 	}
@@ -226,8 +230,8 @@ func TestRunReadsTheProbesOutput(t *testing.T) {
 // stopFails is a backend whose Stop fails.
 type stopFails struct{ fakeBackend }
 
-func (s *stopFails) Stop(context.Context, string) (warden.Usage, error) {
-	return warden.Usage{}, errors.New("warden unreachable")
+func (s *stopFails) Stop(context.Context, string) (warden.StopResponse, error) {
+	return warden.StopResponse{}, errors.New("warden unreachable")
 }
 
 func TestRunFailsWhenTheProbeCannotBeStopped(t *testing.T) {

@@ -27,7 +27,6 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"allmyram/internal/crilog"
-	"allmyram/internal/job"
 	"allmyram/internal/runner"
 	"allmyram/internal/skew"
 	"allmyram/internal/sshsrv"
@@ -35,6 +34,7 @@ import (
 	"allmyram/internal/trust"
 	"allmyram/internal/trust/trusttest"
 	"allmyram/internal/warden"
+	"allmyram/job"
 )
 
 // runnerLogs collects the in-process runners' log lines, keeping them out of
@@ -100,7 +100,7 @@ func (f *fakeBackend) Create(ctx context.Context, r warden.CreateRequest) (warde
 	return warden.CreateResponse{PodIP: "10.78.0.10"}, nil
 }
 
-func (f *fakeBackend) Stop(ctx context.Context, runID string) (warden.Usage, error) {
+func (f *fakeBackend) Stop(ctx context.Context, runID string) (warden.StopResponse, error) {
 	f.mu.Lock()
 	onStop := f.onStop
 	f.mu.Unlock()
@@ -109,13 +109,22 @@ func (f *fakeBackend) Stop(ctx context.Context, runID string) (warden.Usage, err
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return warden.Usage{}, f.stopErr
+	return warden.StopResponse{}, f.stopErr
 }
 
 func (f *fakeBackend) Status(ctx context.Context, runID string) (warden.StatusResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.status, nil
+}
+
+// Start and Healthcheck are never called: no test job here has services.
+func (f *fakeBackend) Start(ctx context.Context, r warden.StartRequest) error {
+	return errors.New("fake warden: no Start")
+}
+
+func (f *fakeBackend) Healthcheck(ctx context.Context, r warden.HealthcheckRequest) (warden.HealthcheckResponse, error) {
+	return warden.HealthcheckResponse{}, errors.New("fake warden: no Healthcheck")
 }
 
 func (f *fakeBackend) setStatus(st warden.StatusResponse) {

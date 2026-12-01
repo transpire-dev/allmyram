@@ -17,7 +17,7 @@ import (
 
 	"allmyram/internal/cri"
 	"allmyram/internal/devhost"
-	"allmyram/internal/job"
+	"allmyram/job"
 )
 
 // The dev host's paths, as deploy/linux/dev-host.sh sets them up.
@@ -339,4 +339,149 @@ func TestPadMountedInGVisor(t *testing.T) {
 			t.Errorf("pad %s left in the workspace root (lstat err %v)", name, err)
 		}
 	}
+}
+
+// A service's healthcheck runs in its own container, and the job's own
+// container starts only when asked, once the service is healthy.
+func TestComposeServicesIntegration(t *testing.T) {
+	client, cfg := startDevWarden(t)
+	j := job.Job{
+		Image: "docker.io/library/postgres:18",
+		// main runs as a uid with no passwd entry, so libpq needs the user
+		// named (experiment 29).
+		Command: []string{"psql", "-h", "db", "-U", "postgres", "-c", "select 1"},
+		Env:     map[string]string{"PGPASSWORD": "t"},
+		Limits:  limits(1024),
+		Services: []job.Service{{
+			Name: "db", Image: "docker.io/library/postgres:18",
+			Env: map[string]string{"POSTGRES_PASSWORD": "t"},
+			// -h localhost checks over TCP: the image's init runs a
+			// temporary server on the unix socket alone, which a socket
+			// check would pass before the real server listens.
+			Healthcheck: &job.Healthcheck{Test: []string{"CMD", "pg_isready", "-h", "localhost", "-U", "postgres"},
+				Interval: time.Second, Timeout: 5 * time.Second, StartInterval: time.Second, Retries: 3},
+		}},
+		DependsOn: []job.Dependency{{Service: "db", Condition: job.ServiceHealthy}},
+	}
+	runID := stage(t, client, cfg)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	if _, err := client.Create(ctx, CreateRequest{RunID: runID, Job: j}); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := client.Status(ctx, runID); err != nil || st.State != StateRunning {
+		t.Fatalf("Status before main starts = %+v, %v; want running", st, err)
+	}
+	check := HealthcheckRequest{RunID: runID, Job: j, Service: "db"}
+	var last HealthcheckResponse
+	waitFor(t, 2*time.Minute, func() bool {
+		var err error
+		if last, err = client.Healthcheck(ctx, check); err != nil {
+			t.Fatalf("Healthcheck: %v (%+v)", err, last)
+		}
+		if last.Exited {
+			t.Fatalf("db exited; its log ends:\n%s", last.LogTail)
+		}
+		return last.Healthy
+	})
+	if err := client.Start(ctx, StartRequest{RunID: runID, Job: j, Container: job.MainContainer}); err != nil {
+		t.Fatalf("Start main: %v", err)
+	}
+	var st StatusResponse
+	waitFor(t, 2*time.Minute, func() bool {
+		var err error
+		if st, err = client.Status(ctx, runID); err != nil {
+			t.Fatal(err)
+		}
+		return st.State == StateExited
+	})
+	if st.ExitCode != 0 {
+		log, _ := os.ReadFile(st.LogPath)
+		t.Errorf("main exited %d (%s); log:\n%s", st.ExitCode, st.Reason, log)
+	}
+
+	// A check that outlives its timeout is unhealthy, and the warden answers
+	// soon after the timeout.
+	slow := j
+	slow.Services = []job.Service{j.Services[0]}
+	slow.Services[0].Healthcheck = &job.Healthcheck{Test: []string{"CMD", "sleep", "60"},
+		Interval: time.Second, Timeout: 2 * time.Second, StartInterval: time.Second, Retries: 1}
+	began := time.Now()
+	resp, err := client.Healthcheck(ctx, HealthcheckRequest{RunID: runID, Job: slow, Service: "db"})
+	if took := time.Since(began); err != nil || resp.Healthy || resp.Exited || took > 5*time.Second {
+		t.Errorf("slow check = %+v, %v after %v; want unhealthy within 5s", resp, err, took)
+	}
+
+	// A check whose program isn't in the image can't run, and says so in
+	// allmyram's words.
+	missing := j
+	missing.Services = []job.Service{j.Services[0]}
+	missing.Services[0].Healthcheck = &job.Healthcheck{Test: []string{"CMD", "no-such-binary"},
+		Interval: time.Second, Timeout: 2 * time.Second, StartInterval: time.Second, Retries: 1}
+	resp, err = client.Healthcheck(ctx, HealthcheckRequest{RunID: runID, Job: missing, Service: "db"})
+	if want := `service "db"'s healthcheck could not run in its image`; err == nil || resp.Detail != want {
+		t.Errorf("missing binary = %+v, %v; want detail %q", resp, err, want)
+	}
+}
+
+// Stop says whether the job's container started, as containerd saw it: not
+// while it waited on a service, nor when its start failed, and so when it
+// ran. A second Stop finds no pod to look in, and can't say.
+func TestStopReportsWhetherTheJobStartedInGVisor(t *testing.T) {
+	client, cfg := startDevWarden(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	waiting := func(entrypoint []string) job.Job {
+		return job.Job{
+			Image: "docker.io/library/alpine:3.20", Entrypoint: &entrypoint, Command: []string{"true"}, Limits: limits(256),
+			Services: []job.Service{{
+				Name: "svc", Image: "docker.io/library/alpine:3.20", Command: &[]string{"sleep", "300"},
+				Healthcheck: &job.Healthcheck{Test: []string{"CMD", "true"},
+					Interval: time.Second, Timeout: 5 * time.Second, StartInterval: time.Second, Retries: 3},
+			}},
+			DependsOn: []job.Dependency{{Service: "svc", Condition: job.ServiceHealthy}},
+		}
+	}
+	stopSays := func(runID string, want *bool) {
+		t.Helper()
+		resp, err := client.Stop(ctx, runID)
+		if err != nil {
+			t.Fatalf("Stop: %v", err)
+		}
+		if got := resp.JobStarted; (got == nil) != (want == nil) || got != nil && *got != *want {
+			t.Errorf("Stop's JobStarted = %v, want %v", showBool(got), showBool(want))
+		}
+	}
+	yes, no := true, false
+
+	t.Run("waiting on its service", func(t *testing.T) {
+		runID := stage(t, client, cfg)
+		if _, err := client.Create(ctx, CreateRequest{RunID: runID, Job: waiting(nil)}); err != nil {
+			t.Fatal(err)
+		}
+		stopSays(runID, &no)
+	})
+	t.Run("its start failed", func(t *testing.T) {
+		runID := stage(t, client, cfg)
+		j := waiting([]string{"/no-such-binary"})
+		if _, err := client.Create(ctx, CreateRequest{RunID: runID, Job: j}); err != nil {
+			t.Fatal(err)
+		}
+		err := client.Start(ctx, StartRequest{RunID: runID, Job: j, Container: job.MainContainer})
+		if err == nil {
+			t.Fatal("Start of a job whose entrypoint is missing succeeded")
+		}
+		t.Logf("Start: %v", err)
+		stopSays(runID, &no)
+	})
+	t.Run("it ran", func(t *testing.T) {
+		runID := stage(t, client, cfg)
+		if _, err := client.Create(ctx, CreateRequest{RunID: runID, Job: job.Job{
+			Image: "docker.io/library/alpine:3.20", Command: []string{"sleep", "300"}, Limits: limits(256),
+		}}); err != nil {
+			t.Fatal(err)
+		}
+		stopSays(runID, &yes)
+		stopSays(runID, nil)
+	})
 }

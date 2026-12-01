@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"net"
 
-	"allmyram/internal/job"
+	"allmyram/job"
 )
 
 // The runner talks to the warden with JSON over a unix socket, one request
@@ -46,7 +46,13 @@ type Usage struct {
 // StopResponse reports whether Stop worked, with the job's final usage.
 type StopResponse struct {
 	Usage
-	Error string
+	// JobStarted says whether the job's own container (job.MainContainer)
+	// started, as containerd saw it before Stop removed the run's pod: only
+	// if CRI gives it a start time, whatever its state. It is nil when the
+	// warden can't tell: the run had no pod left, or containerd could not
+	// say in time.
+	JobStarted *bool `json:",omitempty"`
+	Error      string
 }
 
 // StatusRequest asks for a run's state.
@@ -71,11 +77,86 @@ type StatusResponse struct {
 	Error    string
 }
 
+// StartRequest asks the warden to start one more container in a run's pod:
+// a service, or the job's own container (job.MainContainer). The warden
+// builds the container from Job, as Create does, never from anything else
+// in the request.
+type StartRequest struct {
+	RunID     string
+	Job       job.Job
+	Container string // a service's name or job.MainContainer
+}
+
+// StartResponse reports whether Start worked.
+type StartResponse struct {
+	Error  string
+	Detail string `json:",omitempty"` // as in CreateResponse
+}
+
+// HealthcheckRequest asks the warden to run Service's healthcheck, as Job
+// declares it, once in that service's container.
+type HealthcheckRequest struct {
+	RunID   string
+	Job     job.Job
+	Service string
+}
+
+// MaxReportBytes bounds a healthcheck's output and a log tail in a
+// HealthcheckResponse.
+const MaxReportBytes = 4096
+
+// HealthcheckResponse is one healthcheck's result. A check that ran past its
+// timeout is unhealthy, with Output saying so. A check that could not run at
+// all (its program is missing from the image) is an Error.
+type HealthcheckResponse struct {
+	Healthy bool
+	Exited  bool   // the service's container is not running; no check ran
+	Output  string // the check's stdout then stderr, at most MaxReportBytes
+	// LogTail is the end of the service's log when it is not healthy: the
+	// text it wrote, with CRI's timestamps and stream tags taken out, at
+	// most MaxReportBytes.
+	LogTail string
+	// Usage is the run's usage so far, as in StatusResponse, so that a run
+	// whose job waits on its services is metered before its job starts.
+	Usage
+	Error  string
+	Detail string `json:",omitempty"` // as in CreateResponse
+}
+
+// Error is a failure the warden reported for an operation whose client
+// method returns only an error. Detail says why in words fit for the client,
+// as CreateResponse.Detail does, and is empty when the reason lies with the
+// host.
+type Error struct {
+	Message string
+	Detail  string
+}
+
+func (e *Error) Error() string { return e.Message }
+
+// SandboxGoneDetail is the Detail of a refusal of an operation on a run
+// whose sandbox is not there: never created, already stopped, or (on a Mac
+// runner) gone with the VM.
+const SandboxGoneDetail = "the run's sandbox is gone"
+
 // request is the envelope on the wire; exactly one field is set.
 type request struct {
-	Create *CreateRequest `json:",omitempty"`
-	Stop   *StopRequest   `json:",omitempty"`
-	Status *StatusRequest `json:",omitempty"`
+	Create      *CreateRequest      `json:",omitempty"`
+	Stop        *StopRequest        `json:",omitempty"`
+	Status      *StatusRequest      `json:",omitempty"`
+	Start       *StartRequest       `json:",omitempty"`
+	Healthcheck *HealthcheckRequest `json:",omitempty"`
+}
+
+// count is how many operations the request names.
+func (r request) count() int {
+	n := 0
+	for _, set := range []bool{r.Create != nil, r.Stop != nil, r.Status != nil, r.Start != nil, r.Healthcheck != nil} {
+		if set {
+			n++
+		}
+	}
+	return n
 }
 
 // maxRequestBytes bounds what the warden reads from one connection.
@@ -106,17 +187,18 @@ func (c Client) Create(ctx context.Context, r CreateRequest) (CreateResponse, er
 
 // Stop tears a run down, first cancelling any Create of it in progress.
 // Stopping a run the warden doesn't know is not an error. It returns the
-// job's usage as of the stop, which is zero for a run with no cgroup. A
-// failed Stop still returns any usage the warden read before it failed.
-func (c Client) Stop(ctx context.Context, runID string) (Usage, error) {
+// job's usage as of the stop, which is zero for a run with no cgroup, and
+// whether the job's container started. A failed Stop still returns what
+// the warden learnt before it failed.
+func (c Client) Stop(ctx context.Context, runID string) (StopResponse, error) {
 	var resp StopResponse
 	if err := c.call(ctx, request{Stop: &StopRequest{RunID: runID}}, &resp); err != nil {
-		return Usage{}, err
+		return StopResponse{}, err
 	}
 	if resp.Error != "" {
-		return resp.Usage, errors.New(resp.Error)
+		return resp, errors.New(resp.Error)
 	}
-	return resp.Usage, nil
+	return resp, nil
 }
 
 // Status reports a run's state.
@@ -127,6 +209,33 @@ func (c Client) Status(ctx context.Context, runID string) (StatusResponse, error
 	}
 	if resp.Error != "" {
 		return resp, errors.New(resp.Error)
+	}
+	return resp, nil
+}
+
+// Start starts one more container in a run's pod. A refusal from the warden
+// is returned as an *Error.
+func (c Client) Start(ctx context.Context, r StartRequest) error {
+	var resp StartResponse
+	if err := c.call(ctx, request{Start: &r}, &resp); err != nil {
+		return err
+	}
+	if resp.Error != "" {
+		return &Error{Message: resp.Error, Detail: resp.Detail}
+	}
+	return nil
+}
+
+// Healthcheck runs a service's healthcheck once. A check that ran and failed
+// is not an error: it comes back with Healthy false. A refusal, or a check
+// that could not run, is returned as an *Error beside the response.
+func (c Client) Healthcheck(ctx context.Context, r HealthcheckRequest) (HealthcheckResponse, error) {
+	var resp HealthcheckResponse
+	if err := c.call(ctx, request{Healthcheck: &r}, &resp); err != nil {
+		return HealthcheckResponse{}, err
+	}
+	if resp.Error != "" {
+		return resp, &Error{Message: resp.Error, Detail: resp.Detail}
 	}
 	return resp, nil
 }

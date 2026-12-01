@@ -44,8 +44,9 @@ Runners are Debian 13 hosts and Apple-silicon Macs.
   join, upgrade, rejoin and remove.
 - [How to add a Mac runner](how-to/add-a-mac-runner.md): install, join,
   upgrade, rejoin and remove, with no root.
-- [How to run a job on a runner](how-to/run-a-job.md): run, follow, stop,
-  and keep caches between jobs with scratch pads.
+- [How to run a job on a runner](how-to/run-a-job.md): run, run with
+  your Compose services, follow, stop, and keep caches between jobs with
+  scratch pads.
 - [How to collect telemetry with a sink](how-to/collect-telemetry-with-a-sink.md):
   add, read, renew and retire the sink.
 - [How to give a runner a GPU (beta)](how-to/give-a-runner-a-gpu.md).
@@ -58,6 +59,8 @@ Runners are Debian 13 hosts and Apple-silicon Macs.
 
 - [Command line](reference/cli.md): every command, `run`'s flags, exit
   codes, `status` output and `client.json`.
+- [Compose files](reference/compose.md): which files and services a job
+  reads, and what happens to every service field.
 - [Linux runner](reference/linux-runner.md): services, files, constraints,
   `install.sh`, `runner.json` and logs.
 - [Mac runner](reference/mac-runner.md): files, the VM, how the Linux setup
@@ -73,8 +76,8 @@ Runners are Debian 13 hosts and Apple-silicon Macs.
 - [Principles](explanation/principles.md): the rules the design keeps
   returning to.
 - [How allmyram runs](explanation/how-allmyram-runs.md): the hoard, one job
-  end to end, what keeps a job boxed in, a Mac runner, scratch pads, the
-  sink, and how a run ends.
+  end to end, what keeps a job boxed in, a Mac runner, jobs with services,
+  scratch pads, the sink, and how a run ends.
 
 ## Design records
 

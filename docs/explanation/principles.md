@@ -4,7 +4,7 @@ These are the rules the [design](../superpowers/specs/2026-11-22-allmyram-design
 keeps returning to. Each one decides several things below it; when a new
 question comes up, these are what to check the answer against. The examples
 come from the design, and some of them aren't built yet: memory admission,
-preemption, service jobs and the tracker's UI.
+preemption, service jobs, Compose jobs and the tracker's UI.
 
 ## The machine's owner comes first
 
@@ -146,3 +146,22 @@ it would locally.
 - Linux and macOS enforce the same rules with the same mechanism, behind one
   interface (a Mac runs it inside a VM the runner owns), so a job doesn't need
   to know which platform it landed on.
+
+## Do what nerdctl does
+
+allmyram runs on containerd, so when container tools disagree about what
+something means, allmyram matches nerdctl, containerd's Docker-compatible
+command line. Differing from it is allowed only on purpose, with the reason
+written down beside the difference.
+
+- Jobs read Compose files with the same library nerdctl compose uses, at the
+  same version, so loading, merging, profiles and interpolation behave the
+  same.
+- The containers a Compose job starts are the ones `nerdctl compose run`
+  would: the job's service and what it depends on.
+- A job's command runs through its effective entrypoint, as `nerdctl run`
+  and `nerdctl compose run` do: the Compose service's when it sets one,
+  none when it sets it empty, and otherwise the image's.
+- Waiting for a service to be healthy is a deliberate difference. nerdctl
+  can't wait because it has no daemon; allmyram's runner already stays with
+  the run, so it does.

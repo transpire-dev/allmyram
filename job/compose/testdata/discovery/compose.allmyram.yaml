@@ -1,0 +1,3 @@
+services:
+  job:
+    image: allmyram:1

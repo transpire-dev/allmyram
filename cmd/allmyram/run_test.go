@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -10,18 +11,19 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"golang.org/x/crypto/ssh"
 
-	"allmyram/internal/job"
 	"allmyram/internal/laptopdir"
 	"allmyram/internal/owner"
 	"allmyram/internal/skew"
 	"allmyram/internal/trust"
 	"allmyram/internal/trust/trusttest"
+	"allmyram/job"
 )
 
 func TestMain(m *testing.M) {
@@ -29,6 +31,11 @@ func TestMain(m *testing.M) {
 	// its ssh: "<self> git-ssh HOST CMD".
 	if len(os.Args) > 1 && os.Args[1] == "git-ssh" {
 		os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
+	}
+	// `allmyram run` reads the Compose files these name; the developer's
+	// shell must not choose them for the tests.
+	for _, k := range []string{"COMPOSE_FILE", "COMPOSE_PATH_SEPARATOR", "COMPOSE_DISABLE_ENV_FILE"} {
+		os.Unsetenv(k)
 	}
 	os.Exit(m.Run())
 }
@@ -266,6 +273,7 @@ func TestRunRenewsAtStartOnly(t *testing.T) {
 }
 
 func TestParseRunFlags(t *testing.T) {
+	repoWith(t, nil)
 	var stderr bytes.Buffer
 	opts, code, ok := parseRunFlags([]string{
 		"--runner", "smaug", "--image", "ghcr.io/x/y:1", "--memory", "2G", "--cpus", "0.5",
@@ -290,6 +298,7 @@ func TestParseRunFlags(t *testing.T) {
 }
 
 func TestParseRunFlagsDefaults(t *testing.T) {
+	repoWith(t, nil)
 	var stderr bytes.Buffer
 	opts, _, ok := parseRunFlags([]string{"--runner", "smaug", "--image", "alpine", "true"}, &stderr)
 	if !ok {
@@ -302,6 +311,7 @@ func TestParseRunFlagsDefaults(t *testing.T) {
 }
 
 func TestParseRunFlagsRefusals(t *testing.T) {
+	repoWith(t, nil)
 	base := []string{"--runner", "smaug", "--image", "alpine"}
 	for name, tc := range map[string]struct {
 		args []string
@@ -324,19 +334,6 @@ func TestParseRunFlagsRefusals(t *testing.T) {
 		_, code, ok := parseRunFlags(tc.args, &stderr)
 		if ok || code != 125 || !strings.Contains(stderr.String(), tc.want) {
 			t.Errorf("%s: ok=%v code=%d stderr=%q, want 125 mentioning %q", name, ok, code, stderr.String(), tc.want)
-		}
-	}
-}
-
-func TestParseMemory(t *testing.T) {
-	for in, want := range map[string]int64{"4G": 4 << 30, "512m": 512 << 20, "1T": 1 << 40, "64K": 64 << 10, "1000": 1000} {
-		if got, err := parseMemory(in); err != nil || got != want {
-			t.Errorf("parseMemory(%q) = %d, %v; want %d", in, got, err, want)
-		}
-	}
-	for _, in := range []string{"", "G", "-1G", "0", "1.5G", "4GB", "99999999999T"} {
-		if got, err := parseMemory(in); err == nil {
-			t.Errorf("parseMemory(%q) = %d, want an error", in, got)
 		}
 	}
 }
@@ -367,6 +364,7 @@ func TestClientCommandUsage(t *testing.T) {
 }
 
 func TestClientCommandsReportMissingConfig(t *testing.T) {
+	repoWith(t, nil)
 	// A laptop directory as allmyram makes one (0700), with no config in it.
 	dir := filepath.Join(t.TempDir(), "allmyram")
 	if err := os.Mkdir(dir, 0o700); err != nil {
@@ -423,6 +421,7 @@ func TestClientKeyCommand(t *testing.T) {
 }
 
 func TestVerboseFlag(t *testing.T) {
+	repoWith(t, nil)
 	var stderr bytes.Buffer
 	opts, _, ok := parseRunFlags([]string{"--runner", "smaug", "--image", "alpine", "--verbose", "true"}, &stderr)
 	if !ok || !opts.verbose {
@@ -462,14 +461,14 @@ func TestParsePad(t *testing.T) {
 	for name, tc := range map[string]struct {
 		scope job.PadScope
 		in    string
-		want  job.Pad
+		want  padFlag
 	}{
-		"plain":       {job.PadRepo, "cargo:/root/.cargo", job.Pad{Name: "cargo", Scope: job.PadRepo, Path: "/root/.cargo"}},
-		"global":      {job.PadGlobal, "uv:/cache", job.Pad{Name: "uv", Scope: job.PadGlobal, Path: "/cache"}},
-		"ro":          {job.PadRepo, "a:/a:ro", job.Pad{Name: "a", Scope: job.PadRepo, Path: "/a", ReadOnly: true}},
-		"fresh":       {job.PadRepo, "a:/a:fresh", job.Pad{Name: "a", Scope: job.PadRepo, Path: "/a", Fresh: true}},
-		"max":         {job.PadRepo, "a:/a:max=2G", job.Pad{Name: "a", Scope: job.PadRepo, Path: "/a", SoftMaxBytes: 2 << 30}},
-		"all options": {job.PadGlobal, "a:/a:fresh:max=512M", job.Pad{Name: "a", Scope: job.PadGlobal, Path: "/a", Fresh: true, SoftMaxBytes: 512 << 20}},
+		"plain":       {job.PadRepo, "cargo:/root/.cargo", padFlag{Pad: job.Pad{Name: "cargo", Scope: job.PadRepo, Path: "/root/.cargo"}}},
+		"global":      {job.PadGlobal, "uv:/cache", padFlag{Pad: job.Pad{Name: "uv", Scope: job.PadGlobal, Path: "/cache"}}},
+		"ro":          {job.PadRepo, "a:/a:ro", padFlag{Pad: job.Pad{Name: "a", Scope: job.PadRepo, Path: "/a", ReadOnly: true}, SetRO: true}},
+		"fresh":       {job.PadRepo, "a:/a:fresh", padFlag{Pad: job.Pad{Name: "a", Scope: job.PadRepo, Path: "/a", Fresh: true}, SetFresh: true}},
+		"max":         {job.PadRepo, "a:/a:max=2G", padFlag{Pad: job.Pad{Name: "a", Scope: job.PadRepo, Path: "/a", SoftMaxBytes: 2 << 30}, SetMax: true}},
+		"all options": {job.PadGlobal, "a:/a:fresh:max=512M", padFlag{Pad: job.Pad{Name: "a", Scope: job.PadGlobal, Path: "/a", Fresh: true, SoftMaxBytes: 512 << 20}, SetFresh: true, SetMax: true}},
 	} {
 		got, err := parsePad(tc.scope, tc.in)
 		if err != nil || got != tc.want {
@@ -492,6 +491,7 @@ func TestParsePad(t *testing.T) {
 }
 
 func TestParseRunFlagsPads(t *testing.T) {
+	repoWith(t, nil)
 	var stderr bytes.Buffer
 	opts, code, ok := parseRunFlags([]string{
 		"--runner", "smaug", "--image", "alpine",
@@ -511,6 +511,7 @@ func TestParseRunFlagsPads(t *testing.T) {
 }
 
 func TestParseRunFlagsPadRefusals(t *testing.T) {
+	repoWith(t, nil)
 	base := []string{"--runner", "smaug", "--image", "alpine"}
 	for name, tc := range map[string]struct {
 		pads []string
@@ -534,6 +535,7 @@ func TestParseRunFlagsPadRefusals(t *testing.T) {
 }
 
 func TestParseRunFlagsPadErrorsUseRunPrefix(t *testing.T) {
+	repoWith(t, nil)
 	base := []string{"--runner", "smaug", "--image", "alpine"}
 	for name, tc := range map[string]struct {
 		args []string
@@ -548,5 +550,435 @@ func TestParseRunFlagsPadErrorsUseRunPrefix(t *testing.T) {
 		if ok || code != 125 || !strings.HasPrefix(stderr.String(), tc.want) || strings.Contains(stderr.String(), "invalid value") {
 			t.Errorf("%s: ok=%v code=%d stderr=%q, want 125 starting %q", name, ok, code, stderr.String(), tc.want)
 		}
+	}
+}
+
+// repoWith makes a git repo in a temporary directory holding files (slash
+// paths to contents), changes into it for the rest of the test, and returns
+// its top level with symlinks resolved.
+func repoWith(t *testing.T, files map[string]string) string {
+	t.Helper()
+	repo, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("git", "init", "-q")
+	cmd.Dir = repo
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v\n%s", err, out)
+	}
+	for name, content := range files {
+		path := filepath.Join(repo, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Chdir(repo)
+	return repo
+}
+
+// transpireFiles returns transpire's docker-compose.yml and the spec's
+// compose.allmyram.yaml for it, from job/compose's test data.
+func transpireFiles(t *testing.T) map[string]string {
+	t.Helper()
+	files := map[string]string{}
+	for _, name := range []string{"docker-compose.yml", "compose.allmyram.yaml"} {
+		b, err := os.ReadFile(filepath.Join("..", "..", "job", "compose", "testdata", "transpire", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[name] = string(b)
+	}
+	return files
+}
+
+// parseRun runs parseRunFlags, failing the test if it refuses.
+func parseRun(t *testing.T, args ...string) (job.Job, string) {
+	t.Helper()
+	var stderr bytes.Buffer
+	opts, code, ok := parseRunFlags(args, &stderr)
+	if !ok {
+		t.Fatalf("parseRunFlags %q refused (%d): %s", args, code, stderr.String())
+	}
+	return opts.job, stderr.String()
+}
+
+// refuseRun runs parseRunFlags and expects it to refuse with code 125.
+func refuseRun(t *testing.T, args ...string) string {
+	t.Helper()
+	var stderr bytes.Buffer
+	_, code, ok := parseRunFlags(args, &stderr)
+	if ok || code != 125 {
+		t.Fatalf("parseRunFlags %q: ok=%v code=%d, want a refusal with 125; stderr: %s", args, ok, code, stderr.String())
+	}
+	return stderr.String()
+}
+
+func serviceNames(j job.Job) []string {
+	var names []string
+	for _, s := range j.Services {
+		names = append(names, s.Name)
+	}
+	return names
+}
+
+func TestRunCompose(t *testing.T) {
+	files := transpireFiles(t)
+	// A warned field, so the test sees Compose warnings reach stderr.
+	files["compose.allmyram.yaml"] = strings.Replace(files["compose.allmyram.yaml"],
+		"    image: gcr.io/cloud-spanner-emulator/emulator:1.5.56\n",
+		"    image: gcr.io/cloud-spanner-emulator/emulator:1.5.56\n    restart: always\n", 1)
+	repoWith(t, files)
+	j, stderr := parseRun(t, "--runner", "smaug", "--", "just", "check")
+
+	if j.Image != "registry.example/transpire-dev:2026-11" {
+		t.Errorf("Image = %q, want compose.allmyram.yaml's", j.Image)
+	}
+	if !reflect.DeepEqual(j.Command, []string{"just", "check"}) || j.Entrypoint != nil {
+		t.Errorf("Entrypoint %v Command %q, want nil and [just check]", j.Entrypoint, j.Command)
+	}
+	if got, want := serviceNames(j), []string{"postgres", "spanner-emulator", "spanner-emulator-health"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("services %q, want %q", got, want)
+	}
+	if j.Env["UV_CACHE_DIR"] != "/cache/uv" {
+		t.Errorf("Env = %v, want the job service's", j.Env)
+	}
+	wantPads := []job.Pad{{Name: "uv-cache", Scope: job.PadGlobal, Path: "/cache/uv", SoftMaxBytes: 10 << 30}}
+	if !reflect.DeepEqual(j.Pads, wantPads) {
+		t.Errorf("Pads = %+v, want %+v", j.Pads, wantPads)
+	}
+	if want := (job.Limits{MemoryBytes: 4 << 30, CPUMillis: 4000, Pids: 4096}); j.Limits != want {
+		t.Errorf("Limits = %+v, want the flag defaults %+v", j.Limits, want)
+	}
+	if want := "allmyram run: Ignoring: service spanner-emulator: restart: "; !strings.HasPrefix(stderr, want) || strings.Count(stderr, "\n") != 1 {
+		t.Errorf("stderr = %q, want one line starting %q", stderr, want)
+	}
+}
+
+// Compose's warnings are printed before its refusals.
+func TestRunComposeRefusal(t *testing.T) {
+	repoWith(t, map[string]string{"compose.yaml": `
+services:
+  job:
+    image: alpine
+    privileged: true
+    depends_on: [db]
+  db:
+    image: postgres:18
+    restart: always
+    user: nobody
+`})
+	stderr := refuseRun(t, "--runner", "smaug", "--", "true")
+	lines := strings.Split(strings.TrimSuffix(stderr, "\n"), "\n")
+	if len(lines) != 3 ||
+		!strings.HasPrefix(lines[0], "allmyram run: Ignoring: service db: restart: ") ||
+		!strings.HasPrefix(lines[1], "allmyram run: service db: user: ") ||
+		!strings.HasPrefix(lines[2], "allmyram run: service job: privileged: ") {
+		t.Errorf("stderr = %q, want the warning, then each refusal on its own line", stderr)
+	}
+}
+
+func TestRunFlagsOverCompose(t *testing.T) {
+	t.Run("transpire", func(t *testing.T) {
+		repoWith(t, transpireFiles(t))
+		j, stderr := parseRun(t, "--runner", "smaug", "--image", "other:1", "--env", "UV_CACHE_DIR=/x", "--env", "NEW=1",
+			"--workdir", "sub", "--memory", "12G", "--cpus", "8", "--time-limit", "1h", "--", "just", "check")
+		if stderr != "" {
+			t.Errorf("stderr = %q, want nothing", stderr)
+		}
+		if j.Image != "other:1" {
+			t.Errorf("Image = %q, want --image's", j.Image)
+		}
+		if j.Env["UV_CACHE_DIR"] != "/x" || j.Env["NEW"] != "1" || j.Env["SPANNER_EMULATOR_HOST"] != "spanner-emulator:9010" {
+			t.Errorf("Env = %v, want --env over the job service's", j.Env)
+		}
+		if j.WorkingDir != "sub" {
+			t.Errorf("WorkingDir = %q, want sub", j.WorkingDir)
+		}
+		if want := (job.Limits{MemoryBytes: 12 << 30, CPUMillis: 8000, Pids: 4096}); j.Limits != want || j.TimeLimit != time.Hour {
+			t.Errorf("Limits %+v TimeLimit %v, want %+v and 1h", j.Limits, j.TimeLimit, want)
+		}
+		if len(j.Services) != 3 {
+			t.Errorf("services %q, want transpire's three", serviceNames(j))
+		}
+	})
+	t.Run("job service's working_dir kept without --workdir", func(t *testing.T) {
+		repoWith(t, map[string]string{"compose.yaml": "services:\n  job:\n    image: alpine\n    working_dir: /workspace/a\n"})
+		if j, _ := parseRun(t, "--runner", "smaug", "--", "true"); j.WorkingDir != "a" {
+			t.Errorf("WorkingDir = %q, want a", j.WorkingDir)
+		}
+	})
+	t.Run("--workdir replaces a working_dir outside /workspace", func(t *testing.T) {
+		repoWith(t, map[string]string{"compose.yaml": "services:\n  job:\n    image: alpine\n    working_dir: /elsewhere\n"})
+		if j, _ := parseRun(t, "--runner", "smaug", "--workdir", "sub", "--", "true"); j.WorkingDir != "sub" {
+			t.Errorf("WorkingDir = %q, want sub", j.WorkingDir)
+		}
+		if stderr := refuseRun(t, "--runner", "smaug", "--", "true"); !strings.Contains(stderr, "working_dir") {
+			t.Errorf("without --workdir: stderr = %q, want the working_dir refusal", stderr)
+		}
+	})
+	// --workdir is cleaned, so the same directory makes the same job, and
+	// the top level is "" as Compose's /workspace is.
+	t.Run("--workdir cleaned", func(t *testing.T) {
+		repoWith(t, map[string]string{"compose.yaml": "services:\n  job:\n    image: alpine\n    working_dir: /elsewhere\n"})
+		for given, want := range map[string]string{".": "", "./sub/": "sub", "sub/../other": "other", "": "", "nonexistent/..": ""} {
+			if j, _ := parseRun(t, "--runner", "smaug", "--workdir", given, "--", "true"); j.WorkingDir != want {
+				t.Errorf("--workdir %q: WorkingDir = %q, want %q", given, j.WorkingDir, want)
+			}
+		}
+	})
+}
+
+func TestRunNoJobService(t *testing.T) {
+	repoWith(t, map[string]string{
+		"docker-compose.yml": "services:\n  db:\n    image: postgres:18\n",
+		"sub/.keep":          "",
+	})
+	t.Chdir("sub") // the files are named from the repo's top level
+	j, stderr := parseRun(t, "--runner", "smaug", "--image", "x", "--", "true")
+	if want := "allmyram run: found Compose files (docker-compose.yml) but no service named \"job\"; running --image without services\n"; stderr != want {
+		t.Errorf("stderr = %q, want %q", stderr, want)
+	}
+	if j.Image != "x" || len(j.Services) != 0 || !reflect.DeepEqual(j.Command, []string{"true"}) {
+		t.Errorf("job = %+v, want --image x running true with no services", j)
+	}
+
+	for name, args := range map[string][]string{
+		"--service given": {"--runner", "smaug", "--service", "job", "--image", "x", "--", "true"},
+		"no --image":      {"--runner", "smaug", "--", "true"},
+	} {
+		stderr := refuseRun(t, args...)
+		if want := "allmyram run: no service \"job\" in docker-compose.yml"; !strings.HasPrefix(stderr, want) {
+			t.Errorf("%s: stderr = %q, want it to start %q", name, stderr, want)
+		}
+	}
+	stderr = refuseRun(t, "--runner", "smaug", "--service", "web", "--image", "x", "--", "true")
+	if !strings.Contains(stderr, `no service "web" in docker-compose.yml`) {
+		t.Errorf("--service web: stderr = %q, want it to name web", stderr)
+	}
+}
+
+// Every service must set image:, the job service included, as with
+// nerdctl; --image only replaces the job service's.
+func TestRunNoImage(t *testing.T) {
+	repoWith(t, map[string]string{"compose.yaml": "services:\n  job:\n    environment: {A: '1'}\n"})
+	want := "allmyram run: compose: service \"job\" has no image; every service needs image: or build: (a provider: service needs neither), and every service the job runs needs image: (--image can only replace the job service's)\n"
+	for _, args := range [][]string{
+		{"--runner", "smaug", "--", "true"},
+		{"--runner", "smaug", "--image", "alpine", "--", "true"},
+	} {
+		if stderr := refuseRun(t, args...); stderr != want {
+			t.Errorf("%q: stderr = %q, want %q", args, stderr, want)
+		}
+	}
+}
+
+func TestRunNoCompose(t *testing.T) {
+	repoWith(t, transpireFiles(t))
+	j, stderr := parseRun(t, "--runner", "smaug", "--no-compose", "--image", "alpine", "--", "true")
+	if stderr != "" || j.Image != "alpine" || len(j.Services) != 0 || len(j.Pads) != 0 || len(j.Env) != 0 {
+		t.Errorf("--no-compose: job %+v stderr %q, want only the flags", j, stderr)
+	}
+	if stderr := refuseRun(t, "--runner", "smaug", "--no-compose", "--", "true"); !strings.Contains(stderr, "--image is required") {
+		t.Errorf("--no-compose without --image: stderr = %q", stderr)
+	}
+	for _, flag := range [][]string{{"--compose-file", "docker-compose.yml"}, {"--service", "job"}} {
+		args := append(append([]string{"--runner", "smaug", "--no-compose", "--image", "alpine"}, flag...), "--", "true")
+		if stderr := refuseRun(t, args...); !strings.Contains(stderr, "--no-compose") || !strings.Contains(stderr, flag[0]) {
+			t.Errorf("--no-compose with %s: stderr = %q, want both named", flag[0], stderr)
+		}
+	}
+
+	repoWith(t, nil)
+	if j, stderr := parseRun(t, "--runner", "smaug", "--image", "alpine", "--", "true"); stderr != "" || j.Image != "alpine" || len(j.Services) != 0 {
+		t.Errorf("no Compose files: job %+v stderr %q, want only the flags", j, stderr)
+	}
+	if stderr := refuseRun(t, "--runner", "smaug", "--", "true"); !strings.Contains(stderr, "--image is required") {
+		t.Errorf("no Compose files, no --image: stderr = %q", stderr)
+	}
+	if stderr := refuseRun(t, "--runner", "smaug", "--service", "tests", "--image", "alpine", "--", "true"); !strings.Contains(stderr, `--service "tests"`) || !strings.Contains(stderr, "no Compose files") {
+		t.Errorf("no Compose files, --service: stderr = %q, want a refusal naming the service", stderr)
+	}
+}
+
+func TestRunComposeFile(t *testing.T) {
+	repoWith(t, map[string]string{
+		"compose.yaml": "services:\n  job:\n    image: discovered\n",
+		"ci/a.yaml":    "services:\n  job:\n    image: a\n    environment: {FROM: a}\n",
+		"ci/b.yaml":    "services:\n  job:\n    image: b\n",
+		"sub/.keep":    "",
+	})
+	t.Chdir("sub")
+	j, _ := parseRun(t, "--runner", "smaug", "--compose-file", "../ci/a.yaml", "--compose-file", "../ci/b.yaml", "--", "true")
+	if j.Image != "b" || j.Env["FROM"] != "a" {
+		t.Errorf("job %+v, want a.yaml then b.yaml merged in order, relative to the working directory", j)
+	}
+}
+
+func TestMergePads(t *testing.T) {
+	uv := job.Pad{Name: "uv-cache", Scope: job.PadGlobal, Path: "/cache/uv", SoftMaxBytes: 10 << 30}
+	ro := job.Pad{Name: "ref", Scope: job.PadRepo, Path: "/ref", ReadOnly: true}
+	flag := func(scope job.PadScope, s string) padFlag {
+		t.Helper()
+		f, err := parsePad(scope, s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return f
+	}
+	for name, tc := range map[string]struct {
+		flags []padFlag
+		want  []job.Pad
+	}{
+		"fresh keeps max": {[]padFlag{flag(job.PadGlobal, "uv-cache:/cache/uv:fresh")},
+			[]job.Pad{{Name: "uv-cache", Scope: job.PadGlobal, Path: "/cache/uv", Fresh: true, SoftMaxBytes: 10 << 30}, ro}},
+		"max replaced": {[]padFlag{flag(job.PadGlobal, "uv-cache:/cache/uv:max=1G")},
+			[]job.Pad{{Name: "uv-cache", Scope: job.PadGlobal, Path: "/cache/uv", SoftMaxBytes: 1 << 30}, ro}},
+		"ro kept without the option": {[]padFlag{flag(job.PadRepo, "ref:/ref")}, []job.Pad{uv, ro}},
+		"flag ro": {[]padFlag{flag(job.PadGlobal, "uv-cache:/cache/uv:ro")},
+			[]job.Pad{{Name: "uv-cache", Scope: job.PadGlobal, Path: "/cache/uv", ReadOnly: true, SoftMaxBytes: 10 << 30}, ro}},
+		"flag path wins": {[]padFlag{flag(job.PadGlobal, "uv-cache:/uv")},
+			[]job.Pad{{Name: "uv-cache", Scope: job.PadGlobal, Path: "/uv", SoftMaxBytes: 10 << 30}, ro}},
+		"new name appended": {[]padFlag{flag(job.PadRepo, "cargo:/root/.cargo")},
+			[]job.Pad{uv, ro, {Name: "cargo", Scope: job.PadRepo, Path: "/root/.cargo"}}},
+		"no flags": {nil, []job.Pad{uv, ro}},
+	} {
+		fromCompose := []job.Pad{uv, ro}
+		got, err := mergePads(fromCompose, tc.flags)
+		if err != nil || !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: mergePads = %+v, %v; want %+v", name, got, err, tc.want)
+		}
+		if !reflect.DeepEqual(fromCompose, []job.Pad{uv, ro}) {
+			t.Errorf("%s: mergePads changed its input to %+v", name, fromCompose)
+		}
+	}
+
+	_, err := mergePads([]job.Pad{uv}, []padFlag{flag(job.PadRepo, "uv-cache:/cache/uv")})
+	if err == nil || !strings.Contains(err.Error(), "scope mismatch") || !strings.Contains(err.Error(), "--pad uv-cache") {
+		t.Errorf("repo flag on a global Compose pad: err = %v, want a scope mismatch naming --pad uv-cache", err)
+	}
+	_, err = mergePads([]job.Pad{ro}, []padFlag{flag(job.PadGlobal, "ref:/ref")})
+	if err == nil || !strings.Contains(err.Error(), "scope mismatch") || !strings.Contains(err.Error(), "--global-pad ref") {
+		t.Errorf("global flag on a repo Compose pad: err = %v, want a scope mismatch naming --global-pad ref", err)
+	}
+
+	// The same name twice on the command line is still a duplicate for
+	// Validate to refuse.
+	got, err := mergePads([]job.Pad{uv}, []padFlag{flag(job.PadGlobal, "uv-cache:/a"), flag(job.PadGlobal, "uv-cache:/b")})
+	if err != nil || len(got) != 2 {
+		t.Errorf("a Compose pad named twice by flags: %+v, %v; want both kept for Validate", got, err)
+	}
+
+	t.Run("through run", func(t *testing.T) {
+		repoWith(t, transpireFiles(t))
+		j, _ := parseRun(t, "--runner", "smaug", "--global-pad", "uv-cache:/cache/uv:fresh", "--", "true")
+		want := []job.Pad{{Name: "uv-cache", Scope: job.PadGlobal, Path: "/cache/uv", Fresh: true, SoftMaxBytes: 10 << 30}}
+		if !reflect.DeepEqual(j.Pads, want) {
+			t.Errorf("Pads = %+v, want %+v", j.Pads, want)
+		}
+		if stderr := refuseRun(t, "--runner", "smaug", "--pad", "uv-cache:/cache/uv", "--", "true"); !strings.Contains(stderr, "scope mismatch") {
+			t.Errorf("--pad on a global Compose pad: stderr = %q", stderr)
+		}
+		if stderr := refuseRun(t, "--runner", "smaug", "--global-pad", "uv-cache:/a", "--global-pad", "uv-cache:/b", "--", "true"); !strings.Contains(stderr, "duplicate") {
+			t.Errorf("a pad given twice: stderr = %q", stderr)
+		}
+	})
+}
+
+func TestDryRun(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "no-such-config.json")
+	for name, tc := range map[string]struct {
+		files map[string]string
+		args  []string
+	}{
+		"Compose":    {transpireFiles(t), []string{"--", "true"}},
+		"no Compose": {nil, []string{"--image", "alpine", "--env", "A=1", "--", "true"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			repoWith(t, tc.files)
+			args := append([]string{"run", "--config", missing, "--dry-run"}, tc.args...)
+			code, stdout, stderr := runCmd(t, args...)
+			if code != 0 || stderr != "" {
+				t.Fatalf("run --dry-run: code=%d stderr=%q, want 0 and nothing on stderr", code, stderr)
+			}
+			var got job.Job
+			if err := json.Unmarshal([]byte(stdout), &got); err != nil {
+				t.Fatalf("stdout is not a job: %v\n%s", err, stdout)
+			}
+			want, _ := parseRun(t, append([]string{"--dry-run"}, tc.args...)...)
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("printed job %+v, want %+v", got, want)
+			}
+		})
+	}
+	t.Run("still validates", func(t *testing.T) {
+		repoWith(t, nil)
+		if code, stdout, stderr := runCmd(t, "run", "--dry-run", "--image", "alpine", "--env", "HTTP_PROXY=x", "--", "true"); code != 125 || stdout != "" || !strings.Contains(stderr, "HTTP_PROXY") {
+			t.Errorf("code=%d stdout=%q stderr=%q, want 125 refusing HTTP_PROXY", code, stdout, stderr)
+		}
+	})
+}
+
+func TestEntrypointKeptWithoutCompose(t *testing.T) {
+	repoWith(t, map[string]string{"compose.yaml": "services:\n  job:\n    image: alpine\n    entrypoint: [/bin/sh, -c]\n"})
+	j, _ := parseRun(t, "--runner", "smaug", "--no-compose", "--image", "x", "--", "cmd")
+	if j.Entrypoint != nil || !reflect.DeepEqual(j.Command, []string{"cmd"}) {
+		t.Errorf("--no-compose: Entrypoint %v Command %q, want nil and [cmd]", j.Entrypoint, j.Command)
+	}
+	j, _ = parseRun(t, "--runner", "smaug", "--image", "x", "--", "echo hi")
+	if j.Entrypoint == nil || !reflect.DeepEqual(*j.Entrypoint, []string{"/bin/sh", "-c"}) || !reflect.DeepEqual(j.Command, []string{"echo hi"}) {
+		t.Errorf("Compose entrypoint: Entrypoint %v Command %q, want [/bin/sh -c] kept under --image and [echo hi]", j.Entrypoint, j.Command)
+	}
+}
+
+func TestRunUsageDescribesCompose(t *testing.T) {
+	_, _, stderr := runCmd(t, "run", "-h")
+	for _, want := range []string{"compose.allmyram.yaml", "--compose-file", "--no-compose", "--service", "--dry-run", "entrypoint"} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("run -h does not mention %s:\n%s", want, stderr)
+		}
+	}
+}
+
+// --entrypoint replaces the entrypoint as nerdctl run --entrypoint does:
+// one executable, with COMMAND as its arguments; "" runs COMMAND directly.
+func TestEntrypointFlag(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "no-such-config.json")
+	composeFile := map[string]string{"compose.yaml": "services:\n  job:\n    image: alpine\n    entrypoint: [/bin/sh, -c]\n"}
+	for name, tc := range map[string]struct {
+		files map[string]string
+		args  []string
+		want  *[]string
+	}{
+		"no Compose, an executable": {nil, []string{"--image", "alpine", "--entrypoint", "/bin/sh", "--", "-c", "echo hi"}, &[]string{"/bin/sh"}},
+		"no Compose, empty":         {nil, []string{"--image", "alpine", "--entrypoint", "", "--", "echo", "hi"}, &[]string{}},
+		"over a Compose entrypoint": {composeFile, []string{"--entrypoint", "/usr/bin/env", "--", "echo", "hi"}, &[]string{"/usr/bin/env"}},
+		"Compose, empty":            {composeFile, []string{"--entrypoint", "", "--", "echo", "hi"}, &[]string{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			repoWith(t, tc.files)
+			j, _ := parseRun(t, append([]string{"--dry-run"}, tc.args...)...)
+			if !reflect.DeepEqual(j.Entrypoint, tc.want) {
+				t.Errorf("Entrypoint %v, want %v", j.Entrypoint, *tc.want)
+			}
+			if wantCmd := tc.args[slices.Index(tc.args, "--")+1:]; !reflect.DeepEqual(j.Command, wantCmd) {
+				t.Errorf("Command %q, want %q", j.Command, wantCmd)
+			}
+			code, stdout, stderr := runCmd(t, append([]string{"run", "--config", missing, "--dry-run"}, tc.args...)...)
+			if code != 0 || stderr != "" {
+				t.Fatalf("run --dry-run: code=%d stderr=%q, want 0 and nothing on stderr", code, stderr)
+			}
+			var got job.Job
+			if err := json.Unmarshal([]byte(stdout), &got); err != nil {
+				t.Fatalf("stdout is not a job: %v\n%s", err, stdout)
+			}
+			if !reflect.DeepEqual(got, j) {
+				t.Errorf("printed job %+v, want %+v", got, j)
+			}
+		})
 	}
 }

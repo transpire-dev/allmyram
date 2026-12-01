@@ -5,11 +5,14 @@ package cri
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 	runtimeapi "k8s.io/cri-api/pkg/apis/runtime/v1"
 )
 
@@ -18,6 +21,9 @@ type Client struct {
 	conn    *grpc.ClientConn
 	runtime runtimeapi.RuntimeServiceClient
 	images  runtimeapi.ImageServiceClient
+	// execGrace is how long past a command's own timeout ExecSync waits
+	// for containerd to answer before giving up on it.
+	execGrace time.Duration
 }
 
 // New returns a client for the CRI socket at path. It does not connect until
@@ -28,9 +34,10 @@ func New(path string) (*Client, error) {
 		return nil, fmt.Errorf("cri: %w", err)
 	}
 	return &Client{
-		conn:    conn,
-		runtime: runtimeapi.NewRuntimeServiceClient(conn),
-		images:  runtimeapi.NewImageServiceClient(conn),
+		conn:      conn,
+		runtime:   runtimeapi.NewRuntimeServiceClient(conn),
+		images:    runtimeapi.NewImageServiceClient(conn),
+		execGrace: execGrace,
 	}, nil
 }
 
@@ -190,4 +197,58 @@ func (c *Client) ContainerStatus(ctx context.Context, podID, name string) (*runt
 		return st.GetStatus(), nil
 	}
 	return nil, nil
+}
+
+var (
+	// ErrExecTimedOut reports a command that ran past its timeout; the
+	// runtime killed it (experiment 28).
+	ErrExecTimedOut = errors.New("cri: exec timed out")
+	// ErrExecCannotRun reports a command the runtime could not start, as
+	// when its program, or the shell a script needs, is missing from the
+	// image (experiments 28 and 29).
+	ErrExecCannotRun = errors.New("cri: exec could not run the command")
+)
+
+// execGrace is Client.execGrace's value.
+const execGrace = 10 * time.Second
+
+// ExecSync runs cmd in a running container and waits for it to exit,
+// returning its exit code and output. CRI counts the timeout in whole
+// seconds, so a timeout is rounded up to the next second; 0 means none.
+// A command that times out fails with ErrExecTimedOut, and one the runtime
+// could not start with ErrExecCannotRun; neither is an exit code.
+func (c *Client) ExecSync(ctx context.Context, containerID string, cmd []string, timeout time.Duration) (exitCode int32, stdout, stderr []byte, err error) {
+	var secs int64
+	callCtx := ctx
+	if timeout > 0 {
+		secs = int64((timeout + time.Second - 1) / time.Second)
+		var cancel context.CancelFunc
+		callCtx, cancel = context.WithTimeout(ctx, time.Duration(secs)*time.Second+c.execGrace)
+		defer cancel()
+	}
+	r, err := c.runtime.ExecSync(callCtx, &runtimeapi.ExecSyncRequest{ContainerId: containerID, Cmd: cmd, Timeout: secs})
+	if err != nil {
+		// Classified by the caller's context: when only ExecSync's own wait
+		// has run out, the command ran past its timeout and containerd was
+		// slow to say so, which is a timeout too.
+		return 0, nil, nil, execError(ctx, err)
+	}
+	return r.ExitCode, r.Stdout, r.Stderr, nil
+}
+
+// execError classifies a failed ExecSync. containerd reports its own
+// timeout as DeadlineExceeded and a command it could not start as Unknown
+// (experiment 28); a deadline of ExecSync's own wait reads as containerd's
+// timeout. ctx is the caller's context: once it has ended, the failure is
+// neither.
+func execError(ctx context.Context, err error) error {
+	if st, ok := status.FromError(err); ok && ctx.Err() == nil {
+		switch st.Code() {
+		case codes.DeadlineExceeded:
+			return fmt.Errorf("%w: %v", ErrExecTimedOut, err)
+		case codes.Unknown:
+			return fmt.Errorf("%w: %v", ErrExecCannotRun, err)
+		}
+	}
+	return fmt.Errorf("cri: exec: %w", err)
 }

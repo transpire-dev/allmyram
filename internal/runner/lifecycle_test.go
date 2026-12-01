@@ -18,9 +18,9 @@ import (
 	"testing"
 	"time"
 
-	"allmyram/internal/job"
 	"allmyram/internal/telemetry"
 	"allmyram/internal/warden"
+	"allmyram/job"
 )
 
 var errWardenDown = errors.New("warden: dial unix /run/allmyram/warden.sock: connection refused")
@@ -374,8 +374,8 @@ func TestReconcileEndsRunsWhoseJobsChangedTheirWorkspace(t *testing.T) {
 	g := newTestRig(t)
 	wsRoot := g.useWorkspaceRoot()
 	now := time.Now().UTC()
-	running := Record{RunID: "r-0000000000000001", State: Running, Job: testJob(), Created: now}
-	ended := Record{RunID: "r-0000000000000002", State: Exited, Reason: "Completed", Job: testJob(), Created: now, Finished: now}
+	running := Record{RunID: "r-0000000000000001", JobStarted: true, State: Running, Job: testJob(), Created: now}
+	ended := Record{RunID: "r-0000000000000002", JobStarted: true, State: Exited, Reason: "Completed", Job: testJob(), Created: now, Finished: now}
 	for _, rec := range []Record{running, ended} {
 		if err := g.r.store.Put(rec); err != nil {
 			t.Fatal(err)
@@ -445,7 +445,7 @@ func TestExitIsRecordedWhileTeardownFails(t *testing.T) {
 // runner starts anyway and keeps trying to stop it.
 func TestReconcileCarriesOnWhenStopFails(t *testing.T) {
 	g := newTestRig(t)
-	rec := Record{RunID: "r-0000000000000001", State: Running, Job: testJob(), Created: time.Now().UTC()}
+	rec := Record{RunID: "r-0000000000000001", JobStarted: true, State: Running, Job: testJob(), Created: time.Now().UTC()}
 	if err := g.r.store.Put(rec); err != nil {
 		t.Fatal(err)
 	}
@@ -464,11 +464,31 @@ func TestReconcileCarriesOnWhenStopFails(t *testing.T) {
 	g.waitFor(rec.RunID, tornDown)
 }
 
+// A run left waiting for its services has nobody waiting for them any more.
+func TestReconcileWaiting(t *testing.T) {
+	g := newTestRig(t)
+	rec := Record{RunID: "r-0000000000000001", State: WaitingForServices, WaitingFor: []string{"db"},
+		PodIP: "10.78.0.10", Job: testJob(), Created: time.Now().UTC()}
+	if err := g.r.store.Put(rec); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.r.Reconcile(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	got := g.record(rec.RunID)
+	if got.State != Stopped || got.Reason != "RunnerRestarted" || got.TeardownPending || got.WaitingFor != nil {
+		t.Errorf("record %+v, want Stopped/RunnerRestarted, torn down and waiting for nothing", got)
+	}
+	if stops := g.backend.stopped(); !slices.Equal(stops, []string{rec.RunID}) {
+		t.Errorf("Stop calls %v, want one for %s", stops, rec.RunID)
+	}
+}
+
 // Leftover files never keep the runner from starting.
 func TestReconcileCarriesOnWhenCleanupFails(t *testing.T) {
 	skipIfRoot(t)
 	g := newTestRig(t)
-	rec := Record{RunID: "r-0000000000000001", State: Exited, Reason: "Completed", Job: testJob(), Created: time.Now().UTC()}
+	rec := Record{RunID: "r-0000000000000001", JobStarted: true, State: Exited, Reason: "Completed", Job: testJob(), Created: time.Now().UTC()}
 	if err := g.r.store.Put(rec); err != nil {
 		t.Fatal(err)
 	}
@@ -623,7 +643,7 @@ func TestReconcileStopHasADeadline(t *testing.T) {
 	g := newTestRig(t)
 	g.r.stopTimeout = 50 * time.Millisecond
 	g.backend.hangStop = true
-	rec := Record{RunID: "r-0000000000000001", State: Running, Job: testJob(), Created: time.Now().UTC()}
+	rec := Record{RunID: "r-0000000000000001", JobStarted: true, State: Running, Job: testJob(), Created: time.Now().UTC()}
 	if err := g.r.store.Put(rec); err != nil {
 		t.Fatal(err)
 	}
@@ -673,7 +693,7 @@ func TestExitIsRecordedBeforeTheStop(t *testing.T) {
 // not report success.
 func TestCancelOfAnEndedRunWithTeardownPending(t *testing.T) {
 	g := newTestRig(t)
-	rec := Record{RunID: "r-0000000000000001", State: Exited, Reason: "Completed", Job: testJob(),
+	rec := Record{RunID: "r-0000000000000001", JobStarted: true, State: Exited, Reason: "Completed", Job: testJob(),
 		Created: time.Now().UTC(), TeardownPending: true}
 	if err := g.r.store.Put(rec); err != nil {
 		t.Fatal(err)
@@ -1073,6 +1093,79 @@ func TestAttachOfAnExitedRunDoesNotWaitOnTeardown(t *testing.T) {
 	}
 }
 
+// A Create that failed may still have started the job (its undo can fail
+// too), so attach waits on a failed start's teardown as on any run the
+// runner stopped; once the Stop works and says the job never started,
+// attach ends without a warning.
+func TestAttachOfAFailedStartWaitsOnTeardown(t *testing.T) {
+	s := newSSHRig(t)
+	s.r.outputWait = time.Hour
+	s.r.stopWait = 0
+	s.backend.createErr = errors.New("boom")
+	s.backend.setStopErr(errWardenDown)
+	repo, snap := s.seed(map[string]string{"a.txt": "a\n"})
+	id, err := s.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
+	if err == nil {
+		t.Fatal("Submit succeeded though Create failed")
+	}
+	if rec := s.record(id); rec.Reason != "StartFailed" || !rec.TeardownPending {
+		t.Fatalf("record %+v, want StartFailed with its teardown pending", rec)
+	}
+	s.backend.setJobStarted(id, false) // the warden's failed Create left a pod without the job
+	out := s.attachInBackground(id)
+	select {
+	case got := <-out:
+		t.Fatalf("attach ended with %q while the run's Stop kept failing", got)
+	case <-time.After(300 * time.Millisecond):
+	}
+	s.backend.setStopErr(nil)
+	select {
+	case got := <-out:
+		if !strings.Contains(got, `"reason":"StartFailed"`) || strings.Contains(got, "output_may_be_incomplete") {
+			t.Errorf("attach output %q, want the StartFailed ending and no warning", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("attach waited on a failed start after its Stop worked")
+	}
+}
+
+// A run whose record couldn't be written after Create may have its job
+// running, since Create started it: attach keeps reading its output while
+// the Stop keeps failing, and then warns that it may be incomplete.
+func TestAttachAfterARecordFailureFollowsTheOutput(t *testing.T) {
+	skipIfRoot(t)
+	s := newSSHRig(t)
+	s.r.outputWait = 300 * time.Millisecond
+	s.r.stopWait = 0
+	s.backend.stopErr = errWardenDown
+	runs := filepath.Join(s.cfg.StateDir, "runs")
+	s.backend.onCreate = func(warden.CreateRequest) {
+		if err := os.Chmod(runs, 0o555); err != nil { // record writes now fail
+			t.Error(err)
+		}
+	}
+	t.Cleanup(func() { os.Chmod(runs, 0o755) })
+	repo, snap := s.seed(map[string]string{"a.txt": "a\n"})
+	id, err := s.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
+	if err == nil || !strings.Contains(err.Error(), "could not record the run") {
+		t.Fatalf("err %v, want the record failure", err)
+	}
+	if err := os.Chmod(runs, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if rec := s.waitFor(id, finished); rec.Reason != "StartFailed" || !rec.TeardownPending {
+		t.Fatalf("record %+v, want StartFailed with its teardown pending", rec)
+	}
+	select {
+	case got := <-s.attachInBackground(id):
+		if !strings.Contains(got, `"output_may_be_incomplete":true`) {
+			t.Errorf("attach output %q, want the output-may-be-incomplete warning", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("attach did not end")
+	}
+}
+
 // b64 is data as attach's frames carry it.
 func b64(data string) string { return base64.StdEncoding.EncodeToString([]byte(data)) }
 
@@ -1218,7 +1311,7 @@ func TestRunEndReserved(t *testing.T) {
 	j := testJob()
 	j.Limits.MemoryBytes = 2 * gibibyte
 	created := time.Now().UTC().Add(-time.Hour)
-	rec := Record{RunID: "r-0000000000000001", State: Exited, Reason: "Completed", Job: j,
+	rec := Record{RunID: "r-0000000000000001", JobStarted: true, State: Exited, Reason: "Completed", Job: j,
 		Created: created, Finished: created.Add(30 * time.Second), TeardownPending: true}
 	if err := g.r.store.Put(rec); err != nil {
 		t.Fatal(err)
@@ -1366,15 +1459,16 @@ func TestEndingAnEndedRunReportsNothing(t *testing.T) {
 	}
 }
 
-// Active reports whether a run's record is Starting or Running.
+// Active reports whether a run's record is Starting, WaitingForServices or
+// Running.
 func TestActive(t *testing.T) {
 	g := newTestRig(t)
-	for _, st := range []State{Starting, Running, Exited, Stopped} {
+	for _, st := range []State{Starting, WaitingForServices, Running, Exited, Stopped} {
 		rec := Record{RunID: "r-active-" + strings.ToLower(string(st)), State: st, Job: testJob(), Created: time.Now().UTC()}
 		if err := g.r.store.Put(rec); err != nil {
 			t.Fatal(err)
 		}
-		want := st == Starting || st == Running
+		want := st == Starting || st == WaitingForServices || st == Running
 		if got := g.r.Active(rec.RunID); got != want {
 			t.Errorf("Active for a %s run = %v, want %v", st, got, want)
 		}
@@ -1387,7 +1481,7 @@ func TestActive(t *testing.T) {
 // SetLog replaces the logger the runner was made with.
 func TestSetLog(t *testing.T) {
 	g := newTestRig(t)
-	rec := Record{RunID: "r-0000000000000001", State: Running, Job: testJob(), Created: time.Now().UTC()}
+	rec := Record{RunID: "r-0000000000000001", JobStarted: true, State: Running, Job: testJob(), Created: time.Now().UTC()}
 	if err := g.r.store.Put(rec); err != nil {
 		t.Fatal(err)
 	}
@@ -1705,6 +1799,31 @@ func TestPublishByOutcome(t *testing.T) {
 		}
 		assertEmpty(t, g.cfg.StagingRoot)
 	})
+	// A running run whose sandbox vanished ends Stopped/Error: the job did
+	// not exit, and what its pad holds may be cut off mid-write.
+	t.Run("sandbox gone", func(t *testing.T) {
+		g := newTestRig(t)
+		g.usePads()
+		repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
+		g.writeInPad("target", "f", "hello")
+		id, err := g.r.Submit(context.Background(), SubmitRequest{Job: padJob(targetPad), Repo: repo, Snapshot: snap})
+		if err != nil {
+			t.Fatal(err)
+		}
+		g.backend.setStatus(id, warden.StatusResponse{State: warden.StateUnknown})
+		rec := g.waitFor(id, tornDown)
+		if rec.State != Stopped || rec.Reason != "Error" {
+			t.Fatalf("record %+v, want Stopped/Error", rec)
+		}
+		if n := g.versions(); n != 0 {
+			t.Errorf("%d pad versions after the sandbox vanished, want none", n)
+		}
+		want := []PadResult{{Name: "target", Scope: job.PadRepo, Copied: g.r.padsCopied}}
+		if !slices.Equal(rec.PadResults, want) {
+			t.Errorf("pad results %+v, want %+v", rec.PadResults, want)
+		}
+		assertEmpty(t, g.cfg.StagingRoot)
+	})
 }
 
 func TestReadOnlyPadIsNotPublished(t *testing.T) {
@@ -1809,14 +1928,23 @@ func TestCancelDuringPadClone(t *testing.T) {
 // A run that ended Completed but whose sandbox was still up across a
 // restart is ended again by Reconcile as RunnerRestarted; its writable pad
 // is not published, and its result says why. A read-only pad needs no
-// reason.
+// reason, and neither does a run whose job Reconcile's Stop says never
+// started: its outcome publishes nothing. When that Stop can't tell (no
+// pod), the restart, or pads being unavailable, is still the reason.
 func TestUnpublishedPadSaysWhy(t *testing.T) {
+	yes, no := true, false
 	for _, tc := range []struct {
-		name, want string
-		pads       bool
+		name, reason, want string
+		jobStarted         *bool // what Reconcile's Stop says
+		pads               bool
 	}{
-		{"runner restarted", "the runner restarted before publishing", true},
-		{"pads unavailable", "this runner's scratch pads are unavailable", false},
+		{"runner restarted", "Completed", "the runner restarted before publishing", &yes, true},
+		{"pads unavailable", "Completed", "this runner's scratch pads are unavailable", &yes, false},
+		{"job never started", "TimedOut", "", &no, true},
+		// Reconcile never publishes, so the restart is the reason even when
+		// the warden can't tell whether the job ran.
+		{"the warden can't tell", "Completed", "the runner restarted before publishing", nil, true},
+		{"pads unavailable and the warden can't tell", "Completed", "this runner's scratch pads are unavailable", nil, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g := newTestRig(t)
@@ -1825,10 +1953,13 @@ func TestUnpublishedPadSaysWhy(t *testing.T) {
 			}
 			deps := job.Pad{Name: "deps", Scope: job.PadGlobal, Path: "/deps", ReadOnly: true}
 			now := time.Now().UTC()
-			rec := Record{RunID: "r-0000000000000003", State: Exited, Reason: "Completed", Job: padJob(targetPad, deps),
+			rec := Record{RunID: "r-0000000000000003", State: Exited, Reason: tc.reason, Job: padJob(targetPad, deps),
 				Created: now, Finished: now, TeardownPending: true}
 			if err := g.r.store.Put(rec); err != nil {
 				t.Fatal(err)
+			}
+			if tc.jobStarted != nil {
+				g.backend.setJobStarted(rec.RunID, *tc.jobStarted)
 			}
 			if err := os.MkdirAll(filepath.Join(g.cfg.StagingRoot, rec.RunID+".pads", "target"), 0o770); err != nil {
 				t.Fatal(err)
@@ -1841,8 +1972,8 @@ func TestUnpublishedPadSaysWhy(t *testing.T) {
 				{Name: "target", Scope: job.PadRepo, Error: tc.want, Copied: g.r.padsCopied},
 				{Name: "deps", Scope: job.PadGlobal, Copied: g.r.padsCopied},
 			}
-			if got.Reason != "Completed" || !slices.Equal(got.PadResults, want) {
-				t.Errorf("record %+v, want Completed with pad results %+v", got, want)
+			if got.Reason != tc.reason || !slices.Equal(got.PadResults, want) || got.JobStarted != (tc.jobStarted != nil && *tc.jobStarted) {
+				t.Errorf("record %+v, want %s with pad results %+v", got, tc.reason, want)
 			}
 			if tc.pads && g.versions() != 0 {
 				t.Errorf("%d pad versions, want none", g.versions())
@@ -1856,7 +1987,7 @@ func TestReconcileSweepsPads(t *testing.T) {
 	g := newTestRig(t)
 	root := g.usePads()
 	now := time.Now().UTC()
-	ended := Record{RunID: "r-0000000000000002", State: Exited, Reason: "Completed", Job: padJob(targetPad), Created: now, Finished: now}
+	ended := Record{RunID: "r-0000000000000002", JobStarted: true, State: Exited, Reason: "Completed", Job: padJob(targetPad), Created: now, Finished: now}
 	if err := g.r.store.Put(ended); err != nil {
 		t.Fatal(err)
 	}
@@ -2098,7 +2229,7 @@ func TestFinalWriteThatOnlyAddsPadsDoesNotReportTheEndAgain(t *testing.T) {
 	nextRunEnd(t, ends)
 	g.waitFor(id, tornDown)
 	pads := []PadResult{{Name: "target", Scope: job.PadRepo, Published: true}}
-	if err := g.r.recordFinalEnd(id, outcomeCancelled, pads); err != nil {
+	if err := g.r.recordFinalEnd(id, outcomeCancelled, pads, true); err != nil {
 		t.Fatal(err)
 	}
 	assertNoRunEnd(t, ends)
@@ -2108,9 +2239,13 @@ func TestFinalWriteThatOnlyAddsPadsDoesNotReportTheEndAgain(t *testing.T) {
 }
 
 // padEnding submits a run with a writable pad and returns its ID and an
-// ending of it as Completed, for a test to step by hand.
+// ending of it as Completed, for a test to step by hand. The run's monitor
+// never polls: once the first step records the run's end, a polling monitor
+// would see it and end the run alongside the test, racing its publish and
+// cleanup.
 func (g *testRig) padEnding() (string, *ending) {
 	g.t.Helper()
+	g.r.poll = time.Hour
 	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
 	g.writeInPad("target", "f", "hello")
 	id, err := g.r.Submit(context.Background(), SubmitRequest{Job: padJob(targetPad), Repo: repo, Snapshot: snap, Branch: "main"})
@@ -2230,7 +2365,7 @@ func TestPadsPublishOnceWhenTheFinalWriteFails(t *testing.T) {
 func TestAttachPadWaitEndsWhenTheClientGoes(t *testing.T) {
 	g := newTestRig(t)
 	g.r.padResultWait = time.Minute
-	rec := Record{RunID: "r-0000000000000001", State: Exited, Reason: "Completed", TeardownPending: true,
+	rec := Record{RunID: "r-0000000000000001", JobStarted: true, State: Exited, Reason: "Completed", TeardownPending: true,
 		Job: padJob(targetPad), Created: time.Now().UTC(), Finished: time.Now().UTC()}
 	if err := g.r.store.Put(rec); err != nil {
 		t.Fatal(err)

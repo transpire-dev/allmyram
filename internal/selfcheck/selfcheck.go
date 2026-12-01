@@ -22,15 +22,15 @@ import (
 	"time"
 
 	"allmyram/internal/crilog"
-	"allmyram/internal/job"
 	"allmyram/internal/warden"
+	"allmyram/job"
 )
 
 // Backend is what the check needs of the warden; runner.Backend is the same
 // interface.
 type Backend interface {
 	Create(ctx context.Context, r warden.CreateRequest) (warden.CreateResponse, error)
-	Stop(ctx context.Context, runID string) (warden.Usage, error)
+	Stop(ctx context.Context, runID string) (warden.StopResponse, error)
 	Status(ctx context.Context, runID string) (warden.StatusResponse, error)
 }
 
@@ -157,11 +157,14 @@ func run(ctx context.Context, pollInterval time.Duration, b Backend, probes Prob
 	}
 	command := append([]string{"python3", "-c", probeScript, lanGateway, tailnetPeer,
 		strconv.Itoa(canary.Port()), strings.Join(addrs, ",")}, publicSites...)
+	// An explicitly empty entrypoint runs python3 itself, as an image
+	// entrypoint would otherwise take the command as its arguments.
 	j := job.Job{
-		Image:     probeImage,
-		Command:   command,
-		Limits:    job.Limits{MemoryBytes: 256 << 20, CPUMillis: 500, Pids: 64},
-		TimeLimit: probeTimeLimit,
+		Image:      probeImage,
+		Entrypoint: &[]string{},
+		Command:    command,
+		Limits:     job.Limits{MemoryBytes: 256 << 20, CPUMillis: 500, Pids: 64},
+		TimeLimit:  probeTimeLimit,
 	}
 	if err := j.Validate(); err != nil {
 		return Report{}, err

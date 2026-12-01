@@ -1,0 +1,3 @@
+services:
+  job:
+    image: never-loaded:1

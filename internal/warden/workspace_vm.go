@@ -254,10 +254,11 @@ func parseBootTime(stat []byte) (time.Time, error) {
 }
 
 // sweepWorkspaces removes every entry in the workspace root that no pod
-// labelled with its name exists for. It runs at start in the runner's VM:
-// a VM stopped under a run leaves its workspace there, and nothing but this
-// warden can remove it. If the pods can't be listed, it removes no run's
-// workspace.
+// labelled with its run ID exists for: a run's workspace is named by its run
+// ID, and its hosts file by the run ID and hostsSuffix. It runs at start in
+// the runner's VM: a VM stopped under a run leaves its workspace there, and
+// nothing but this warden can remove it. If the pods can't be listed, it
+// removes no run's workspace.
 func (s *server) sweepWorkspaces(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, cleanupTimeout)
 	defer cancel()
@@ -268,9 +269,10 @@ func (s *server) sweepWorkspaces(ctx context.Context) {
 	}
 	for _, e := range entries {
 		name := e.Name()
+		runID := strings.TrimSuffix(name, hostsSuffix)
 		// Only a run ID can label a pod; anything else is removed.
-		if runIDPattern.MatchString(name) {
-			ids, err := s.cri.PodsLabelled(ctx, map[string]string{LabelRunID: name})
+		if runIDPattern.MatchString(runID) {
+			ids, err := s.cri.PodsLabelled(ctx, map[string]string{LabelRunID: runID})
 			if err != nil {
 				s.log.Warn("workspace sweep skipped: cannot list pods", "err", err)
 				return

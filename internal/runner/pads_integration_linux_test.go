@@ -11,7 +11,7 @@ import (
 	"testing"
 
 	"allmyram/internal/devhost"
-	"allmyram/internal/job"
+	"allmyram/job"
 )
 
 // On the development host the data directory clones blocks (a ZFS dataset

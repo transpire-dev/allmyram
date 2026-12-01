@@ -45,22 +45,40 @@ also prints tailcat's connection log to stderr.
 ## `allmyram run`
 
 ```
-allmyram run --runner NAME --image IMAGE [flags] -- COMMAND [ARG...]
+allmyram run --runner NAME [flags] -- COMMAND [ARG...]
 ```
+
+The job comes from the repo's Compose files when it has them: the job
+service (`job` unless `--service` names another) runs COMMAND, with every
+service it depends on beside it. [Compose files](compose.md) says how the
+files are found and what each field does.
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--image` | required | container image to run COMMAND in |
-| `--runner` | required | the runner, by its name in `client.json` |
+| `--image` | the Compose job service's | container image to run COMMAND in; required without a Compose job service |
+| `--runner` | required unless `--dry-run` | the runner, by its name in `client.json` |
 | `--cpus` | `4` | CPU limit in CPUs; fractions allowed |
 | `--memory` | `4G` | memory limit: bytes, or a number with K, M, G or T (powers of 1024) |
 | `--pids` | `4096` | limit on the job's processes and threads |
 | `--time-limit` | the runner's, normally `2h` | stop the job after this long |
-| `--workdir` | the repo's top level | directory to run COMMAND in, relative to the top level |
-| `--env K=V` | | set in the job's environment; repeatable |
-| `--pad NAME:PATH[:OPTION...]` | | a scratch pad of this repo; repeatable |
+| `--workdir` | the job service's `working_dir`, else the repo's top level | directory to run COMMAND in, relative to the top level |
+| `--entrypoint EXE` | the job service's `entrypoint`, else the image's | the executable to run COMMAND through, as `nerdctl run --entrypoint`; `""` runs COMMAND directly |
+| `--env K=V` | | set in the job's environment, over the job service's; repeatable |
+| `--pad NAME:PATH[:OPTION...]` | | a scratch pad of this repo; repeatable. Naming a Compose pad replaces its path and the options given |
 | `--global-pad NAME:PATH[:OPTION...]` | | a scratch pad shared by every repo on the runner; repeatable |
 | `--gpu` | | ask for the runner's GPU (beta) |
+| `--compose-file FILE` | found by searching | a Compose file to read instead of searching; relative to the current directory; repeatable, merged in order |
+| `--no-compose` | | ignore the repo's Compose files; not with `--compose-file` or `--service` |
+| `--service NAME` | `job` | the Compose service to run COMMAND in |
+| `--dry-run` | | print the job as JSON on stdout and exit, without contacting a runner |
+
+COMMAND runs through the job's entrypoint, as `nerdctl run` does:
+`--entrypoint` when given, else the job service's `entrypoint` when Compose
+sets one (none when it is `[]` or `""`), and otherwise the image's.
+`--entrypoint EXE` runs COMMAND as EXE's arguments, and `--entrypoint ""`
+runs COMMAND with no entrypoint at all.
+`--cpus`, `--memory`, `--pids`, `--time-limit` and `--gpu` cover every
+container of the job together.
 
 A job takes at most 8 pads. Pad options:
 
@@ -77,7 +95,7 @@ A job takes at most 8 pads. Pad options:
 | Code | Meaning |
 |---|---|
 | 124 | the job hit its time limit |
-| 125 | allmyram itself failed (a usage error included), or the job never started or lost its sandbox |
+| 125 | allmyram itself failed (a usage error or refused Compose file included), or the job never started (a service that never became healthy included) or lost its sandbox |
 | 126 | the runner restarted under the job, stayed unreachable for 10 minutes, or could not confirm a cancel |
 | 130 | the run was cancelled |
 
@@ -93,10 +111,11 @@ A JSON object:
 | Field | Meaning |
 |---|---|
 | `run_id` | the run |
-| `state` | `Starting`, `Running`, `Exited` or `Stopped` |
+| `state` | `Starting`, `WaitingForServices`, `Running`, `Exited` or `Stopped`; `WaitingForServices` means the job's container waits for services to pass their healthchecks |
 | `exit_code` | the job's exit code |
 | `reason` | why the run ended: `Completed`, `Error`, `OOMKilled`, `TimedOut`, `StartFailed`, `Cancelled` or `RunnerRestarted` |
-| `detail` | why a run failed to start |
+| `detail` | why a run failed to start; for a service, its name, the last check's output and the end of its log |
+| `waiting_for` | while `WaitingForServices`, the services whose health a container not yet started still waits on |
 | `created`, `finished` | times |
 | `teardown_pending` | the run ended but its sandbox isn't stopped yet |
 | `pads` | what became of each scratch pad |

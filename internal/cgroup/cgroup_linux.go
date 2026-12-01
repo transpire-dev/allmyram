@@ -15,7 +15,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"allmyram/internal/job"
+	"allmyram/job"
 )
 
 // cpuPeriodMicros is the CFS period; cpu.max's quota is a share of it.

@@ -61,13 +61,16 @@ func (r *Runner) cmdSubmit(ctx context.Context, s sshsrv.Session) error {
 
 // statusLine is what `status` prints.
 type statusLine struct {
-	RunID    string    `json:"run_id"`
-	State    State     `json:"state"`
-	ExitCode int       `json:"exit_code"`
-	Reason   string    `json:"reason"`
-	Detail   string    `json:"detail,omitempty"` // why a StartFailed run did not start
-	Created  time.Time `json:"created"`
-	Finished time.Time `json:"finished,omitzero"`
+	RunID    string `json:"run_id"`
+	State    State  `json:"state"`
+	ExitCode int    `json:"exit_code"`
+	Reason   string `json:"reason"`
+	Detail   string `json:"detail,omitempty"` // why a StartFailed run did not start
+	// WaitingFor lists the services whose health a WaitingForServices run
+	// still waits on.
+	WaitingFor []string  `json:"waiting_for,omitempty"`
+	Created    time.Time `json:"created"`
+	Finished   time.Time `json:"finished,omitzero"`
 	// TeardownPending: the run has ended, but its sandbox is not stopped yet.
 	TeardownPending bool `json:"teardown_pending,omitempty"`
 	// Pads says what became of the run's pads, once it is stopped.
@@ -84,7 +87,7 @@ func (r *Runner) cmdStatus(ctx context.Context, s sshsrv.Session) error {
 	}
 	return json.NewEncoder(s.Stdout()).Encode(statusLine{
 		RunID: rec.RunID, State: rec.State, ExitCode: rec.ExitCode, Reason: rec.Reason,
-		Detail: rec.FailureDetail, Created: rec.Created, Finished: rec.Finished,
+		Detail: rec.FailureDetail, WaitingFor: rec.WaitingFor, Created: rec.Created, Finished: rec.Finished,
 		TeardownPending: rec.TeardownPending, Pads: rec.PadResults,
 	})
 }
@@ -123,8 +126,10 @@ type finalLine struct {
 const defaultPadResultWait = 30 * time.Second
 
 // publishesPads reports whether the run's outcome publishes a pad of its job.
+// Whether its job started is known once its Stop has worked; until then it
+// may have.
 func publishesPads(rec Record) bool {
-	if !publishingReasons[rec.Reason] {
+	if !publishes(rec.State, rec.Reason, rec.TeardownPending || rec.JobStarted) {
 		return false
 	}
 	for _, p := range rec.Job.Pads {
@@ -251,8 +256,11 @@ func (r *Runner) cmdAttach(ctx context.Context, s sshsrv.Session) error {
 // reading it. The outcome is recorded before the sandbox is stopped, and a
 // job stopped by the runner (time limit, cancel, restart) can write until
 // its Stop has finished; a job that exited on its own wrote everything
-// first. If the Stop keeps failing, attach reads on for outputWait after the
-// outcome and then gives up, saying the output may be incomplete.
+// first. Whether a job started at all is known only from the Stop that
+// clears TeardownPending (see Record.JobStarted), so until then any run
+// but one that exited on its own may still be writing. If the Stop keeps
+// failing, attach reads on for outputWait after the outcome and then gives
+// up, saying the output may be incomplete.
 func (r *Runner) outputMayGrow(rec Record) (more, mayBeIncomplete bool) {
 	switch {
 	case active(rec.State):
