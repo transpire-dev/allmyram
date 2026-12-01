@@ -979,3 +979,29 @@ func TestAttachOfARunWhoseJobNeverStartedEndsWithItsTeardown(t *testing.T) {
 		t.Errorf("record %+v, want JobStarted false, as the warden's Stop said", rec)
 	}
 }
+
+// A healthcheck that comes due while a usage sample stalls runs as soon as
+// that sample gives up: the next sampling tick, ready at the same moment,
+// never goes first. Status here stalls for a whole poll every time.
+func TestDueHealthcheckWinsOverAStalledSample(t *testing.T) {
+	g := newTestRig(t)
+	g.r.poll = 100 * time.Millisecond
+	g.backend.hangStatus = true
+	hc := fastCheck()
+	hc.Interval, hc.StartInterval = 250*time.Millisecond, 250*time.Millisecond
+	j := waitingJob(hc)
+	j.TimeLimit = time.Minute
+	id := g.mustSubmit(j)
+	g.waitFor(id, func(rec Record) bool { return rec.State == Running })
+	g.backend.mu.Lock()
+	g.backend.hangStatus = false // so the run's ending needn't wait on it
+	g.backend.mu.Unlock()
+	checks := g.backend.checksOf("db")
+	if len(checks) == 0 {
+		t.Fatal("db never checked")
+	}
+	// Due 250ms after Create; a sample under way then ends within a poll.
+	if late := checks[0].Sub(g.backend.lastCreate()); late > 250*time.Millisecond+g.r.poll+60*time.Millisecond {
+		t.Errorf("db's first check began %v after Create, want within a poll of its being due at 250ms", late)
+	}
+}

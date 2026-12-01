@@ -194,6 +194,12 @@ func (r *Runner) startWhenReady(ctx context.Context, ctl *runCtl, rec Record) *o
 				wait.Stop()
 				return interrupted()
 			case <-sampling.C:
+				// A sample can stall for a poll, and by then the check and
+				// the next tick are both ready: the check goes first.
+				if !time.Now().Before(h.next) {
+					wait.Stop()
+					break waiting
+				}
 				if sampleUsage() {
 					wait.Stop()
 					return sandboxGone(errStatusGone)
