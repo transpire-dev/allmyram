@@ -94,6 +94,15 @@ func ApplySink(p Plan, f Facts, stdout, stderr io.Writer) int {
 
 	rec := p.Record
 	if p.Join {
+		// The name is the host certificate's once the join writes it, so it
+		// is kept even if a later step fails. The old owner key is dropped:
+		// it belongs to the owner this join replaces, and a sink with none
+		// updates on the cooldown alone.
+		pending := *rec.Sink
+		pending.OwnerKey = ""
+		if err := WriteRecord(RecordPath, rec.MergeRole(RoleSink, nil, &pending)); err != nil {
+			return fail(err)
+		}
 		ownerKey, err := joinSink(p, stdout, stderr)
 		if err != nil {
 			return fail(err)
@@ -102,8 +111,6 @@ func ApplySink(p Plan, f Facts, stdout, stderr io.Writer) int {
 		s.OwnerKey = ownerKey
 		rec = rec.MergeRole(RoleSink, nil, &s)
 	}
-	// The name is the host certificate's from here on, so it is kept even if
-	// a later step fails.
 	if err := WriteRecord(RecordPath, rec); err != nil {
 		return fail(err)
 	}
@@ -176,7 +183,16 @@ func joinSink(p Plan, stdout, stderr io.Writer) (ownerKey string, err error) {
 	}
 	owner, err := hosttrust.SinkOwnerKey(*p.Invite, bundle.Bytes(), p.Name, pub)
 	if err != nil {
-		return "", fmt.Errorf("the trust bundle was refused (%w); the sink is not started. Run allmyram invite --sink on the laptop for a new invite and rerun with --join", err)
+		// join --sink has already written its own trust.json and host
+		// certificate, so without this a rerun would see a joined sink and
+		// start it with no verified owner key.
+		for _, path := range joinLeftovers(sinkStateDir) {
+			if rerr := os.Remove(path); rerr != nil {
+				fmt.Fprintf(stderr, "warning: %v\n", rerr)
+			}
+		}
+		_ = run("systemctl", "disable", "--quiet", "--now", sinkUnit) // absent on a first install
+		return "", fmt.Errorf("the trust bundle was refused (%w); the join was undone and the sink is stopped. Run allmyram invite --sink on the laptop for a new invite and rerun with --join", err)
 	}
 	fmt.Fprintln(stdout, "joined as", p.Name)
 	return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(owner))), nil
@@ -186,4 +202,19 @@ func joinSink(p Plan, stdout, stderr io.Writer) (ownerKey string, err error) {
 // settings and its host certificate.
 func sinkJoined(dir string) bool {
 	return exists(filepath.Join(dir, "trust.json")) && exists(filepath.Join(dir, hostCertName))
+}
+
+// joinLeftovers are the files of a join in the sink's state directory dir,
+// which `allmyram join --sink` writes (trust.json, the host certificate and
+// the revocations) and which must go when root refuses the join's bundle. The
+// host key and tailcat keys stay: a new join reuses them. Only those that
+// exist are listed.
+func joinLeftovers(dir string) []string {
+	var found []string
+	for _, name := range []string{"trust.json", hostCertName, "revocations"} {
+		if exists(filepath.Join(dir, name)) {
+			found = append(found, filepath.Join(dir, name))
+		}
+	}
+	return found
 }

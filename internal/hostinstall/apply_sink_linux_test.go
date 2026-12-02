@@ -61,3 +61,32 @@ func TestSinkUnitsToRestart(t *testing.T) {
 		t.Errorf("the runner's table restarts %v", got)
 	}
 }
+
+// A refused join's files go, so the sink reads as not joined; its keys stay.
+func TestJoinLeftoversUndoAJoin(t *testing.T) {
+	dir := t.TempDir()
+	if got := joinLeftovers(dir); len(got) != 0 {
+		t.Fatalf("empty state directory lists %v", got)
+	}
+	for _, name := range []string{"trust.json", hostCertName, "revocations", "host_key", "host_key.pub", "tailcat-client.json"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := joinLeftovers(dir)
+	want := []string{filepath.Join(dir, "trust.json"), filepath.Join(dir, hostCertName), filepath.Join(dir, "revocations")}
+	if !slices.Equal(got, want) {
+		t.Fatalf("leftovers = %v, want %v", got, want)
+	}
+	for _, p := range got {
+		if err := os.Remove(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if sinkJoined(dir) {
+		t.Fatal("still joined after removing the leftovers")
+	}
+	if !exists(filepath.Join(dir, "host_key")) {
+		t.Fatal("the host key was removed")
+	}
+}

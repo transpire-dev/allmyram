@@ -47,6 +47,10 @@ func GatherFacts() (Facts, error) {
 		Joined:        exists(filepath.Join(etcDir, "trust.json")),
 		SinkJoined:    exists(sinkTrustPath),
 	}
+	// root is not someone to add to a group.
+	if f.SudoUser == "root" {
+		f.SudoUser = ""
+	}
 	var err error
 	if f.Hostname, err = os.Hostname(); err != nil {
 		return Facts{}, err
