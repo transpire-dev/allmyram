@@ -1,0 +1,359 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
+//go:build linux
+
+package hostinstall
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"os/exec"
+	"os/user"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"golang.org/x/sys/unix"
+
+	"allmyram.org/internal/cri"
+	"allmyram.org/internal/hostrender"
+)
+
+const (
+	egressBridge    = "allmyram-e0"
+	runDir          = "/run/allmyram"
+	sinkLibDir      = "/var/lib/allmyram-sink"
+	sinkUnitService = "allmyram-sink"
+)
+
+// runnerUnitFiles are the files install wrote for the runner's units.
+var runnerUnitFiles = []string{
+	"allmyram-runner.service", "allmyram-warden.service", "allmyram-containerd.service",
+	"allmyram-egress.service", "allmyram.slice",
+}
+
+// runnerEtcFiles are what a runner purge removes from /etc/allmyram, leaving
+// the rest to what a remaining sink uses. The last four are what installs
+// before --join replaced.
+var runnerEtcFiles = []string{
+	"runner.json", "warden.json", "trust.json", "registries", "egress.nft",
+	"runner-host-key", "runner-host-key.pub",
+	"containerd", "cni",
+	"ca.pub", "runner-host-key-cert.pub", "allowed-clients", "tailnet-peer",
+}
+
+// runnerLibDirs are what a runner purge removes from /var/lib/allmyram: its
+// own state, keys, repos and pads. fetch is shared and stays.
+var runnerLibDirs = []string{"runner", "staging", "warden", "cni", "containerd"}
+
+// ApplyUninstall removes what p says, as the spec's Uninstall orders it. Every
+// step looks at the host and does nothing for what is already gone, so a
+// rerun finishes a run that stopped part way. install.json changes last, so
+// until then the role it names can be uninstalled again.
+func ApplyUninstall(p UninstallPlan, stdout io.Writer) error {
+	if p.Runner {
+		if err := uninstallRunner(stdout); err != nil {
+			return fmt.Errorf("runner: %w", err)
+		}
+	}
+	if p.Sink {
+		fmt.Fprintln(stdout, "== sink")
+		if err := removeUnits(stdout, []string{sinkUnitService}, []string{sinkUnitService + ".service"}); err != nil {
+			return fmt.Errorf("sink: %w", err)
+		}
+	}
+	if p.Shared {
+		fmt.Fprintln(stdout, "== shared binaries")
+		for _, f := range []string{installedAllmyram, installedWarden} {
+			if err := removeFile(f, stdout); err != nil {
+				return err
+			}
+		}
+	}
+	if p.PurgeRunner {
+		fmt.Fprintln(stdout, "== purge runner")
+		if err := purgeRunner(stdout); err != nil {
+			return fmt.Errorf("purge runner: %w", err)
+		}
+	}
+	if p.PurgeSink {
+		fmt.Fprintln(stdout, "== purge sink")
+		if err := removeTree(sinkLibDir, stdout); err != nil {
+			return fmt.Errorf("purge sink: %w", err)
+		}
+		if err := removeUsers(stdout, "allmyram-sink"); err != nil {
+			return fmt.Errorf("purge sink: %w", err)
+		}
+	}
+	if p.PurgeShared {
+		fmt.Fprintln(stdout, "== purge shared")
+		if err := removeUsers(stdout, fetchUser); err != nil {
+			return fmt.Errorf("purge shared: %w", err)
+		}
+		for _, d := range []string{libDir, etcDir} {
+			if err := removeTree(d, stdout); err != nil {
+				return fmt.Errorf("purge shared: %w", err)
+			}
+		}
+		return nil // install.json went with /etc/allmyram
+	}
+	if exists(etcDir) {
+		if err := WriteRecord(RecordPath, p.Keep); err != nil {
+			return err
+		}
+		fmt.Fprintln(stdout, "updated", RecordPath)
+	}
+	return nil
+}
+
+// uninstallRunner tears the runner down in the order the migration does. The
+// runsc shims outlive a containerd stop (KillMode=process, and they sit in the
+// warden's cgroup), so pods go through containerd's CRI while it still runs.
+func uninstallRunner(stdout io.Writer) error {
+	fmt.Fprintln(stdout, "== runner")
+	if err := stopUnits(stdout, "allmyram-runner"); err != nil {
+		return err
+	}
+	removePods(stdout)
+	if err := stopUnits(stdout, "allmyram-warden", "allmyram-containerd", "allmyram-egress"); err != nil {
+		return err
+	}
+	if err := removeUnits(stdout, nil, runnerUnitFiles); err != nil {
+		return err
+	}
+	if err := killFromBinDirs(stdout); err != nil {
+		return err
+	}
+	if err := removeEgress(stdout); err != nil {
+		return err
+	}
+	// The mounts under the containerd root and /run/allmyram are unmounted
+	// before they are removed, and the bin directories go once nothing runs
+	// from them.
+	for _, d := range []string{binRoot, libDir + "/containerd", runDir} {
+		if err := removeTree(d, stdout); err != nil {
+			return err
+		}
+	}
+	if selinuxEnabled() {
+		if err := removeLabels(); err != nil {
+			return err
+		}
+		fmt.Fprintln(stdout, "removed allmyram's SELinux equivalences")
+		// What the equivalences labelled goes back to the policy's own.
+		if exists(libDir) {
+			if err := run("restorecon", "-R", libDir); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// removePods stops and removes every pod in allmyram's containerd. A failure
+// is a warning only: killFromBinDirs ends what is left.
+func removePods(stdout io.Writer) {
+	if !unitActive("allmyram-containerd") {
+		return
+	}
+	warn := func(err error) { fmt.Fprintf(stdout, "warning: removing pods: %v\n", err) }
+	c, err := cri.New(hostrender.ContainerdSocket)
+	if err != nil {
+		warn(err)
+		return
+	}
+	defer c.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	pods, err := c.Pods(ctx)
+	if err != nil {
+		warn(err)
+		return
+	}
+	for _, pod := range pods {
+		if err := c.RemovePod(ctx, pod.ID); err != nil {
+			warn(err)
+			continue
+		}
+		fmt.Fprintln(stdout, "removed pod", pod.ID)
+	}
+}
+
+// stopUnits stops each unit and disables it, when it is installed or running.
+func stopUnits(stdout io.Writer, units ...string) error {
+	for _, u := range units {
+		switch {
+		case exists(unitDir + u + ".service"):
+			if err := run("systemctl", "disable", "--now", u+".service"); err != nil {
+				return err
+			}
+		case unitActive(u + ".service"):
+			if err := run("systemctl", "stop", u+".service"); err != nil {
+				return err
+			}
+		default:
+			continue
+		}
+		fmt.Fprintln(stdout, "stopped", u)
+	}
+	return nil
+}
+
+// removeUnits stops names (when not already stopped) and removes the unit
+// files, then has systemd forget them.
+func removeUnits(stdout io.Writer, names, files []string) error {
+	if err := stopUnits(stdout, names...); err != nil {
+		return err
+	}
+	for _, f := range files {
+		if err := removeFile(unitDir+f, stdout); err != nil {
+			return err
+		}
+	}
+	if err := run("systemctl", "daemon-reload"); err != nil {
+		return err
+	}
+	_ = run("systemctl", "reset-failed") // a unit that failed before leaves its state
+	return nil
+}
+
+// killFromBinDirs kills every process whose executable is under the bin
+// root, including one whose file was replaced since it started: the runsc
+// shims and sandboxes containerd left behind. Only then can the directories
+// go.
+func killFromBinDirs(stdout io.Writer) error {
+	self := os.Getpid()
+	pidsInBin := func() []int {
+		var pids []int
+		links, _ := filepath.Glob("/proc/[0-9]*/exe")
+		for _, l := range links {
+			exe, err := os.Readlink(l)
+			if err != nil || !binDirsInUse([]string{binRoot}, []string{exe})[binRoot] {
+				continue
+			}
+			pid, err := strconv.Atoi(strings.Split(l, "/")[2])
+			if err == nil && pid != self {
+				pids = append(pids, pid)
+			}
+		}
+		return pids
+	}
+	pids := pidsInBin()
+	for _, pid := range pids {
+		if err := unix.Kill(pid, syscall.SIGKILL); err != nil && !errors.Is(err, unix.ESRCH) {
+			return fmt.Errorf("kill %d: %w", pid, err)
+		}
+	}
+	if len(pids) == 0 {
+		return nil
+	}
+	fmt.Fprintf(stdout, "killed %d leftover process(es) running from %s\n", len(pids), binRoot)
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+		if len(pidsInBin()) == 0 {
+			return nil
+		}
+	}
+	return fmt.Errorf("processes still run from %s after SIGKILL: %v", binRoot, pidsInBin())
+}
+
+// removeEgress deletes allmyram's two nft tables and its bridge, and nothing
+// else of the host's network.
+func removeEgress(stdout io.Writer) error {
+	for _, t := range [][2]string{{"inet", "allmyram_egress"}, {"bridge", "allmyram_isolate"}} {
+		if exec.Command("nft", "list", "table", t[0], t[1]).Run() != nil {
+			continue
+		}
+		if err := run("nft", "delete", "table", t[0], t[1]); err != nil {
+			return err
+		}
+		fmt.Fprintln(stdout, "deleted nft table", t[0], t[1])
+	}
+	if exec.Command("ip", "link", "show", egressBridge).Run() == nil {
+		if err := run("ip", "link", "del", egressBridge); err != nil {
+			return err
+		}
+		fmt.Fprintln(stdout, "deleted bridge", egressBridge)
+	}
+	return nil
+}
+
+// removeTree removes path after unmounting everything mounted at or below
+// it, deepest first. A mount it cannot unmount stops the removal: RemoveAll
+// would reach through it into whatever it shows.
+func removeTree(path string, stdout io.Writer) error {
+	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	info, err := os.ReadFile("/proc/self/mountinfo")
+	if err != nil {
+		return err
+	}
+	for _, m := range mountsUnder(path, mountPoints(string(info))) {
+		if err := unix.Unmount(m, 0); err != nil {
+			return fmt.Errorf("not removing %s: cannot unmount %s: %w", path, m, err)
+		}
+		fmt.Fprintln(stdout, "unmounted", m)
+	}
+	if err := os.RemoveAll(path); err != nil {
+		return err
+	}
+	fmt.Fprintln(stdout, "removed", path)
+	return nil
+}
+
+func removeFile(path string, stdout io.Writer) error {
+	err := os.Remove(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	fmt.Fprintln(stdout, "removed", path)
+	return nil
+}
+
+func purgeRunner(stdout io.Writer) error {
+	for _, f := range runnerEtcFiles {
+		if err := removeTree(filepath.Join(etcDir, f), stdout); err != nil {
+			return err
+		}
+	}
+	for _, d := range runnerLibDirs {
+		if err := removeTree(filepath.Join(libDir, d), stdout); err != nil {
+			return err
+		}
+	}
+	if err := removeUsers(stdout, "allmyram-runner", "allmyram-warden"); err != nil {
+		return err
+	}
+	if _, err := user.LookupGroup("allmyram-stage"); err == nil {
+		if err := run("groupdel", "allmyram-stage"); err != nil {
+			return err
+		}
+		fmt.Fprintln(stdout, "removed group allmyram-stage")
+	}
+	return nil
+}
+
+// removeUsers deletes the named users that exist. userdel takes a group of
+// the same name with it unless someone else is in it.
+func removeUsers(stdout io.Writer, names ...string) error {
+	for _, n := range names {
+		if _, err := user.Lookup(n); err != nil {
+			continue
+		}
+		if err := run("userdel", n); err != nil {
+			return err
+		}
+		fmt.Fprintln(stdout, "removed user", n)
+	}
+	return nil
+}
