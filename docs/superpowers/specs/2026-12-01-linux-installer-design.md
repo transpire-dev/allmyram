@@ -289,8 +289,16 @@ allmyram's own paths. One has no setting: libcni's result cache,
 `/var/lib/cni/results` (the VM image's tmpfiles already create it). For
 that, `allmyram-containerd.service` bind-mounts `/var/lib/allmyram/cni`
 over `/var/lib/cni` in its own mount namespace (`BindPaths=`), so the
-host's directory is never written. The first spike checks this together
-with SELinux. A test (below) proves no host path is written.
+host's directory is never written. The runsc shim has a second: gVisor
+release-20261116.0 builds its shim against containerd 2.1's shim library,
+which ignores containerd 2.4's `socket_dir`, so its sockets go in
+`/run/containerd/s` (experiment 31). The unit also bind-mounts
+`/run/allmyram/containerd/shim-sockets` over `/run/containerd/s`, so the
+shims of a system containerd on the same host never share a directory with
+allmyram's. systemd creates the empty mount point `/run/containerd/s` on the
+host (a tmpfs, gone at reboot); that is the accepted cost. A gVisor release
+built against containerd 2.4's shim library lets this bind go. A test
+(below) proves no other host path is written.
 
 ### SELinux (Bazzite)
 
