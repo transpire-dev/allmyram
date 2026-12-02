@@ -63,7 +63,7 @@ flags:
 	}
 	plan, err := hostinstall.PlanUninstall(rec, hostinstall.Role(*role), *purge)
 	if errors.Is(err, hostinstall.ErrNothingInstalled) {
-		fmt.Fprintln(stdout, "nothing installed")
+		fmt.Fprintln(stdout, err)
 		return 0
 	}
 	if err != nil {

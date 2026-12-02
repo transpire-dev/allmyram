@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -47,5 +48,32 @@ func TestRemoveTreeLeavesWhatASymlinkPointsTo(t *testing.T) {
 	}
 	if !exists(keep) {
 		t.Error("removing the tree followed a symlink out of it")
+	}
+}
+
+// Without nft or ip on PATH there are no tables or bridge to remove, so
+// removing egress succeeds and says nothing.
+func TestRemoveEgressWithoutNftOrIP(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	var out bytes.Buffer
+	if err := removeEgress(&out); err != nil {
+		t.Fatalf("removeEgress without nft or ip: %v", err)
+	}
+	if out.Len() != 0 {
+		t.Errorf("removeEgress printed %q, want nothing", out.String())
+	}
+}
+
+// An nft that is present but fails is an error: the tables may still be there.
+func TestRemoveEgressFailingNftIsAnError(t *testing.T) {
+	dir := t.TempDir()
+	nft := "#!/bin/sh\necho 'Operation not permitted' >&2\nexit 1\n"
+	if err := os.WriteFile(filepath.Join(dir, "nft"), []byte(nft), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	err := removeEgress(&bytes.Buffer{})
+	if err == nil || !strings.Contains(err.Error(), "Operation not permitted") {
+		t.Fatalf("removeEgress with a failing nft: %v, want its error", err)
 	}
 }

@@ -169,7 +169,8 @@ spike scripts or `dev-host.sh` first is not Debian's own.
     later `sudo ~/allmyram-install/allmyram-warden install` needs no new
     join. Add `--role runner` to remove only the runner on a host that also
     holds the sink.
-    A second uninstall prints `nothing installed` and exits 0. Once no role
+    A second uninstall says `nothing installed`, with a pointer to
+    `--purge` for what an interrupted install left, and exits 0. Once no role
     is left, uninstall removes `/usr/local/bin/allmyram-warden` too, so keep
     the copy in `~/allmyram-install` for a reinstall or a purge.
 

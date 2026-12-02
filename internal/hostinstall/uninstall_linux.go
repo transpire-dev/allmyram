@@ -282,22 +282,28 @@ func killFromBinDirs(stdout io.Writer) error {
 }
 
 // removeEgress deletes allmyram's two nft tables and its bridge, and nothing
-// else of the host's network. A check that fails for any reason but the
-// resource being absent is an error, so a missing nft or ip leaves uninstall
-// to be rerun and not reported done with the rules in place.
+// else of the host's network. Without nft there are no nft tables, and
+// without ip no bridge install made, so a missing command is skipped. A check
+// that fails for any reason but the resource being absent is an error, so
+// uninstall is rerun, and not reported done with the rules in place.
 func removeEgress(stdout io.Writer) error {
-	for _, t := range [][2]string{{"inet", "allmyram_egress"}, {"bridge", "allmyram_isolate"}} {
-		present, err := resourcePresent("No such file or directory", "nft", "list", "table", t[0], t[1])
-		if err != nil {
-			return err
+	if _, err := exec.LookPath("nft"); err == nil {
+		for _, t := range [][2]string{{"inet", "allmyram_egress"}, {"bridge", "allmyram_isolate"}} {
+			present, err := resourcePresent("No such file or directory", "nft", "list", "table", t[0], t[1])
+			if err != nil {
+				return err
+			}
+			if !present {
+				continue
+			}
+			if err := run("nft", "delete", "table", t[0], t[1]); err != nil {
+				return err
+			}
+			fmt.Fprintln(stdout, "deleted nft table", t[0], t[1])
 		}
-		if !present {
-			continue
-		}
-		if err := run("nft", "delete", "table", t[0], t[1]); err != nil {
-			return err
-		}
-		fmt.Fprintln(stdout, "deleted nft table", t[0], t[1])
+	}
+	if _, err := exec.LookPath("ip"); err != nil {
+		return nil
 	}
 	present, err := resourcePresent("does not exist", "ip", "link", "show", egressBridge)
 	if err != nil {

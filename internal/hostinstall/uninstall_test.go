@@ -138,8 +138,13 @@ func TestMountsUnderIsDeepestFirstAndInsideOnly(t *testing.T) {
 }
 
 func TestUninstallEmptyRecordIsNothingInstalled(t *testing.T) {
-	if _, err := planUninstall(Record{}, "", false); !errors.Is(err, ErrNothingInstalled) {
+	_, err := planUninstall(Record{}, "", false)
+	if !errors.Is(err, ErrNothingInstalled) {
 		t.Errorf("err = %v, want ErrNothingInstalled", err)
+	}
+	// An interrupted install may have left files before writing the record.
+	if err == nil || !strings.Contains(err.Error(), "--purge removes anything an interrupted install left") {
+		t.Errorf("err = %v, want it to point at --purge", err)
 	}
 }
 
