@@ -81,7 +81,7 @@ refuses `--vm` and says so. What differs from a Linux runner:
   `allmyram proxy --listen 10.78.0.1:3128 --pods <share>/pods` as
   `allmyram-proxy`, which reaches the share through `allmyram-share`. It
   isn't in `allmyram-warden`, containerd's socket group, and its unit hides
-  `/run/containerd`.
+  `/run/allmyram/containerd`.
 - **The warden.** `allowed_uid` is `0`: Lima's guest agent, as root,
   forwards the warden's socket to the Mac, so it is the one caller.
   `warden.json` sets `"in_runner_vm": true`, the only setting under which

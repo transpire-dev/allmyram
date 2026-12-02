@@ -18,6 +18,7 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"allmyram.org/internal/hostrender"
 	"allmyram.org/internal/warden"
 )
 
@@ -185,6 +186,14 @@ func TestAssembleKeepsRegistries(t *testing.T) {
 			}
 			checkSums(t, readTree(t, dir))
 		})
+	}
+}
+
+// The VM's warden reaches allmyram's own containerd, which the image runs
+// from the same rendered config as a Linux runner.
+func TestWardenConfigNamesOwnContainerd(t *testing.T) {
+	if got := WardenConfig(nil).CRISocket; got != hostrender.ContainerdSocket {
+		t.Errorf("CRISocket = %q, want %q", got, hostrender.ContainerdSocket)
 	}
 }
 

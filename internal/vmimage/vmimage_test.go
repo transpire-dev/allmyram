@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -20,6 +21,10 @@ import (
 	"testing"
 
 	"github.com/klauspost/compress/zstd"
+
+	"allmyram.org/deploy"
+	"allmyram.org/internal/components"
+	"allmyram.org/internal/hostrender"
 )
 
 func zstdBytes(t *testing.T, b []byte) []byte {
@@ -282,18 +287,23 @@ func TestPinIsConsistent(t *testing.T) {
 	}
 }
 
-// stagedFiles lists, relative to the repo, every file deploy/vmimage/build.sh
-// copies into the image: deploy/linux's units, egress rules and CNI network,
-// which it names, and the whole of the allmyram feature.
+// stagedFiles lists, relative to the repo, every source of a file
+// deploy/vmimage/build.sh puts into the image: the components file, the
+// templates hostrender.MacImage renders, and the whole of the allmyram
+// feature.
 func stagedFiles(t *testing.T, repo string) []string {
 	t.Helper()
 	files := []string{
+		"deploy/components.toml",
+		"deploy/linux/containerd.toml",
+		"deploy/linux/allmyram-runsc.toml",
+		"deploy/linux/05-allmyram-egress.conflist",
+		"deploy/linux/egress.nft",
 		"deploy/linux/allmyram.slice",
+		"deploy/linux/allmyram-containerd.service",
 		"deploy/linux/allmyram-egress.service",
 		"deploy/linux/allmyram-warden.service",
 		"deploy/linux/allmyram-proxy.service",
-		"deploy/linux/05-allmyram-egress.conflist",
-		"deploy/linux/egress.nft",
 	}
 	feature := filepath.Join(repo, "deploy", "vmimage", "feature")
 	err := filepath.WalkDir(feature, func(path string, d os.DirEntry, err error) error {
@@ -308,6 +318,25 @@ func stagedFiles(t *testing.T, repo string) []string {
 		t.Fatal(err)
 	}
 	return files
+}
+
+// The image was built from the components file and the rendered files the
+// repo has now. A change to either needs a new build and pin, so no pin, no
+// component and no rendered file reaches the hosts while the Mac VM stays
+// behind.
+func TestImageBuiltFromCurrentInputs(t *testing.T) {
+	const fix = "rebuild the image (just vm-image) and repin internal/vmimage with the digests the build prints"
+	sum := sha256.Sum256(deploy.Components)
+	if got := hex.EncodeToString(sum[:]); ComponentsDigest != got {
+		t.Errorf("ComponentsDigest is %q, but the components file's is %s; %s", ComponentsDigest, got, fix)
+	}
+	files, err := hostrender.MacImage(hostrender.Images["mac"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := hostrender.Digest(files); RenderedDigest != got {
+		t.Errorf("RenderedDigest is %q, but the rendered files' is %s; %s", RenderedDigest, got, fix)
+	}
 }
 
 // The image holds these files' contents as they were when it was built. Any
@@ -431,4 +460,37 @@ func TestEnsureReportsWebPageFromFetch(t *testing.T) {
 	}
 	_, err := Ensure(context.Background(), cache, html)
 	assertWebPageError(t, err, cache)
+}
+
+// build-vm.yaml names the Debian image the components file pins, which
+// build.sh downloads and checks.
+func TestBuildVMMatchesComponentsFile(t *testing.T) {
+	f, err := components.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	img := f.Images["mac"]
+	b, err := os.ReadFile("../../deploy/vmimage/build-vm.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `digest: "sha512:` + img.BuildVMSHA512 + `"`; !strings.Contains(string(b), want) {
+		t.Errorf("build-vm.yaml lacks %s, the components file's build_vm_sha512", want)
+	}
+	if want := "/" + path.Base(img.BuildVMURL) + "\n"; !strings.Contains(string(b), want) {
+		t.Errorf("build-vm.yaml's image location does not end in %s, the components file's build_vm_url", want)
+	}
+}
+
+// The containerd config's socket group is allmyram-warden's gid, which the
+// image's sysusers.d fixes.
+func TestWardenGIDMatchesSysusers(t *testing.T) {
+	b, err := os.ReadFile("../../deploy/vmimage/feature/allmyram/file.include/usr/lib/sysusers.d/allmyram.conf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := fmt.Sprintf("\nu allmyram-warden %d ", hostrender.Images["mac"].WardenGID)
+	if !strings.Contains(string(b), want) {
+		t.Errorf("sysusers.d/allmyram.conf lacks %q, the gid the containerd config is rendered with", strings.TrimSpace(want))
+	}
 }

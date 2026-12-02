@@ -139,7 +139,7 @@ test-mac PKG:
 # The home is removed afterwards unless it still holds the VM (a failed build, or --keep-vm), which build.sh leaves
 # running: deleting the home under a running VM would leave a VM limactl can no longer reach.
 [group('vm image')]
-[doc("Build the Mac runner's VM image into dist/vmimage/. Use after changing deploy/vmimage or the deploy/linux files it stages, with IMAGE_REVISION in build.sh bumped.")]
+[doc("Build the Mac runner's VM image into dist/vmimage/. Use after changing deploy/vmimage, deploy/components.toml or the deploy/linux templates it renders, with image mac's revision in deploy/components.toml bumped.")]
 vm-image *ARGS:
     #!/usr/bin/env bash
     set -uo pipefail
@@ -210,7 +210,7 @@ vm-image-publish REPO="transpire-dev/allmyram":
       (cd dist/vmimage && shasum -a 512 -c SHA512SUMS)
     fi
     if gh release view "$tag" --repo "$repo" >/dev/null 2>&1; then
-      echo "vm-image-publish: release $tag already exists in $repo; bump IMAGE_REVISION before publishing a new image" >&2
+      echo "vm-image-publish: release $tag already exists in $repo; bump image mac's revision in deploy/components.toml before publishing a new image" >&2
       exit 1
     fi
     assets=("$zst")

@@ -1,7 +1,9 @@
 # deploy/vmimage
 
 Builds the Mac runner's VM image: Garden Linux's `lima` platform plus the
-`allmyram` feature in `feature/allmyram`. `build.sh --help` and
+`allmyram` feature in `feature/allmyram`, with the components and pins in
+`deploy/components.toml` and the files `internal/hostrender` renders from
+`deploy/linux`'s templates. `build.sh --help` and
 `check.sh --help` say what each script does and takes; `just vm-image`,
 `just vm-image-check` and `just vm-image-cache` run them.
 

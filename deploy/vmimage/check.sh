@@ -2,19 +2,21 @@
 # Boot a VM image from build.sh under Lima and check it does what the Mac
 # runner needs. Run on an Apple-silicon Mac as the user, never as root:
 #
-#   deploy/vmimage/check.sh --image dist/vmimage/allmyram-vm-2150.15.0-2.raw
+#   deploy/vmimage/check.sh --image dist/vmimage/allmyram-vm-2150.15.0-3.raw
 #
-# It builds allmyram and allmyram-warden for linux/arm64 (as `just
-# build-darwin` does) into a scratch share's bin/, writes the warden.json the
+# It builds allmyram and allmyram-warden for linux/arm64 without the host
+# payload (as `just build-darwin` does) into a scratch share's bin/, writes the warden.json the
 # runner gives the VM and a SHA256SUMS of the three, makes a blank job data
 # disk as the runner does (`limactl disk create allmyram-data`), and creates
 # a VM from check-vm.yaml in a scratch LIMA_HOME under $TMPDIR. Then:
 #
 #   first boot   /usr is mounted read-only; nftables.service is masked; no
 #                unit failed and no start of allmyram-proxy failed;
-#                allmyram-binaries.service ran; the warden's and the proxy's
-#                ExecStart= are deploy/linux's units' own; and they run
-#                /usr/local/bin's links to the copies in /var/lib/allmyram/bin.
+#                allmyram-binaries.service ran; allmyram-containerd is
+#                active, runs the image's containerd and has its socket at
+#                warden.json's cri_socket; the warden and the proxy are
+#                active and run /usr/local/bin's links to the copies in
+#                /var/lib/allmyram/bin.
 #                The data disk: /var/lib/allmyram/warden is XFS on it,
 #                mounted before the warden started, with a Linux runner's owners
 #                and modes on it and its workspaces/; `cp --reflink=always`
@@ -50,8 +52,10 @@ set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 repo=$(cd "$here/../.." && pwd)
 instance=check
-share_vm=/var/lib/allmyram/share
 bin_vm=/var/lib/allmyram/bin
+# Where the image keeps containerd, runc, the CNI plugins and gVisor
+# (hostrender.Images).
+components_vm=/usr/libexec/allmyram/components
 # The job data disk, as internal/limavm names and sizes it, and where the
 # image mounts it.
 data_disk=allmyram-data
@@ -114,13 +118,13 @@ expect() {
 }
 
 echo "== share: linux/arm64 allmyram and allmyram-warden, warden.json, SHA256SUMS"
-(cd "$repo" && GOOS=linux GOARCH=arm64 CGO_ENABLED=0 run go build -trimpath -ldflags='-s -w' -o "$share/bin/" ./cmd/allmyram ./cmd/allmyram-warden)
+(cd "$repo" && GOOS=linux GOARCH=arm64 CGO_ENABLED=0 run go build -tags nohostpayload -trimpath -ldflags='-s -w' -o "$share/bin/" ./cmd/allmyram ./cmd/allmyram-warden)
 # The shape of the warden.json the runner writes, without registries: the
 # guest agent (root) is the warden's only caller, jobs run as allmyram-job.
 cat > "$share/bin/warden.json" <<'EOF'
 {
   "socket": "/run/allmyram-warden/warden.sock",
-  "cri_socket": "/run/containerd/containerd.sock",
+  "cri_socket": "/run/allmyram/containerd/containerd.sock",
   "cgroup_root": "/sys/fs/cgroup/allmyram.slice/allmyram-warden.service/jobs",
   "self_cgroup": "/sys/fs/cgroup/allmyram.slice/allmyram-warden.service/warden",
   "staging_root": "/var/lib/allmyram/share/staging",
@@ -133,6 +137,10 @@ cat > "$share/bin/warden.json" <<'EOF'
 }
 EOF
 (cd "$share/bin" && shasum -a 256 allmyram allmyram-warden warden.json > SHA256SUMS)
+# allmyram's own containerd's socket (hostrender.ContainerdSocket), as the
+# warden.json above names it.
+cri_socket=$(sed -n 's/^  "cri_socket": "\(.*\)",$/\1/p' "$share/bin/warden.json")
+[[ -n $cri_socket ]] || die "no cri_socket in the warden.json check.sh writes"
 
 echo "== create and start a VM from $(basename "$image"), with a blank data disk"
 run limactl disk create "$data_disk" --size 100GiB --format raw
@@ -161,8 +169,12 @@ boot_checks() {
   expect "no failed start of allmyram-proxy this boot" 0 \
     "$(vm journalctl -b -u allmyram-proxy --no-pager -q | grep -c 'Failed with result' || true)"
   expect "allmyram-binaries.service ran" active "$(vm systemctl is-active allmyram-binaries.service || true)"
-  expect "the warden's ExecStart= is deploy/linux's" "$(unit_exec_start allmyram-warden)" "$(vm_exec_start allmyram-warden)"
-  expect "the proxy's ExecStart= is deploy/linux's" "$(unit_exec_start allmyram-proxy)" "$(vm_exec_start allmyram-proxy)"
+  expect "allmyram-containerd is active" active "$(vm systemctl is-active allmyram-containerd.service || true)"
+  expect "allmyram-containerd runs the image's containerd" "$components_vm/containerd" \
+    "$(vm sudo sh -c 'readlink /proc/$(systemctl show -P MainPID allmyram-containerd)/exe' || true)"
+  expect "containerd's socket is at $cri_socket" socket "$(vm sudo sh -c "test -S $cri_socket && echo socket" || true)"
+  expect "the warden is active" active "$(vm systemctl is-active allmyram-warden.service || true)"
+  expect "the proxy is active" active "$(vm systemctl is-active allmyram-proxy.service || true)"
   expect "the warden runs $bin_vm's copy" "$bin_vm/allmyram-warden" \
     "$(vm sudo sh -c 'readlink /proc/$(systemctl show -P MainPID allmyram-warden)/exe' || true)"
   expect "the proxy runs $bin_vm's copy" "$bin_vm/allmyram" \
@@ -193,17 +205,6 @@ canary=$data_vm/check-canary
 token="check.sh $$ $(date +%s)"
 expect_canary() {
   expect "the file written on the data disk at first boot is there $1" "$token" "$(vm sudo cat "$canary" || true)"
-}
-
-# unit_exec_start UNIT prints deploy/linux's UNIT.service's ExecStart= command
-# line as build.sh stages it (the proxy's @SHARE@ substituted).
-unit_exec_start() {
-  sed -n 's/^ExecStart=//p' "$repo/deploy/linux/$1.service" | sed "s|@SHARE@|$share_vm|"
-}
-# vm_exec_start UNIT prints each command line systemd runs for UNIT's
-# ExecStart= in the VM, drop-ins included, one per line.
-vm_exec_start() {
-  vm systemctl show -P ExecStart "$1.service" | sed -n 's/.*argv\[\]=\([^;]*\) ;.*/\1/p'
 }
 
 echo "== first boot"

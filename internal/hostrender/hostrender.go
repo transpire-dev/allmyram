@@ -9,9 +9,13 @@ package hostrender
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"slices"
+	"strings"
 	"text/template"
 
 	"allmyram.org/deploy"
@@ -55,6 +59,14 @@ type ImageValues struct {
 	BinDir     string // where the image keeps the components
 	WardenGID  int
 	Registries []string // not used by any file the image carries: the Mac runner writes the VM's warden.json
+}
+
+// Images holds the values each VM image in the components file is rendered
+// with, by the image's name there. The Mac image keeps the components in
+// /usr/libexec/allmyram/components, on its read-only /usr, and 880 is
+// allmyram-warden's fixed gid in the image's sysusers.d.
+var Images = map[string]ImageValues{
+	"mac": {BinDir: "/usr/libexec/allmyram/components", WardenGID: 880},
 }
 
 // values is everything the templates read.
@@ -158,4 +170,18 @@ func MacImage(v ImageValues) ([]File, error) {
 		{units + "allmyram-warden.service", "allmyram-warden.service", 0o644, ""},
 		{units + "allmyram-proxy.service", "allmyram-proxy.service", 0o644, ""},
 	}, values{BinDir: v.BinDir, WardenGID: v.WardenGID, Share: vmShare, CRISocket: ContainerdSocket})
+}
+
+// Digest returns the sha256, in hex, of files in path order: each file's
+// path, mode in octal, group and content, each followed by a NUL. A change to
+// any of them, permissions alone included, changes it.
+func Digest(files []File) string {
+	sorted := slices.SortedFunc(slices.Values(files), func(a, b File) int { return strings.Compare(a.Path, b.Path) })
+	h := sha256.New()
+	for _, f := range sorted {
+		fmt.Fprintf(h, "%s\x00%o\x00%s\x00", f.Path, f.Mode, f.Group)
+		h.Write(f.Content)
+		h.Write([]byte{0})
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
