@@ -125,6 +125,10 @@ func uninstallRunner(stdout io.Writer) error {
 	if err := stopUnits(stdout, "allmyram-warden", "allmyram-containerd", "allmyram-egress"); err != nil {
 		return err
 	}
+	// systemd keeps an active slice after its file is gone, with its cgroup.
+	if err := stopUnits(stdout, "allmyram.slice"); err != nil {
+		return err
+	}
 	if err := removeUnits(stdout, nil, runnerUnitFiles); err != nil {
 		return err
 	}
@@ -187,15 +191,19 @@ func removePods(stdout io.Writer) {
 }
 
 // stopUnits stops each unit and disables it, when it is installed or running.
+// A name without a suffix is a service.
 func stopUnits(stdout io.Writer, units ...string) error {
 	for _, u := range units {
+		if !strings.Contains(u, ".") {
+			u += ".service"
+		}
 		switch {
-		case exists(unitDir + u + ".service"):
-			if err := run("systemctl", "disable", "--now", u+".service"); err != nil {
+		case exists(unitDir + u):
+			if err := run("systemctl", "disable", "--now", u); err != nil {
 				return err
 			}
-		case unitActive(u + ".service"):
-			if err := run("systemctl", "stop", u+".service"); err != nil {
+		case unitActive(u):
+			if err := run("systemctl", "stop", u); err != nil {
 				return err
 			}
 		default:
