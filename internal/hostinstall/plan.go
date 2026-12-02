@@ -191,9 +191,13 @@ func PlanInstall(in Inputs, f Facts, invite io.Reader) (Plan, error) {
 	rec := f.Record
 	switch in.Role {
 	case RoleRunner:
+		// GPU: the flag, then the record, then auto.
 		r := RunnerRecord{Name: name, GPU: in.GPU}
 		if rec.Runner != nil && r.GPU == "" {
 			r.GPU = rec.Runner.GPU
+		}
+		if r.GPU == "" {
+			r.GPU = "auto"
 		}
 		rec = rec.MergeRole(RoleRunner, &r, nil)
 	case RoleSink:

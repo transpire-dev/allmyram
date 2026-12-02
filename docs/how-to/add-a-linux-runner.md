@@ -80,11 +80,10 @@ gives containerd's, and checks that allmyram's containerd runs as
 - If you want to limit which registries jobs pull from, add
   `--registries FILE`, one `host[:port]` per line. To return to the
   defaults, `sudo rm /etc/allmyram/registries` and rerun install.
-- `--name`, `--host-key`, `--registries` and `--auto-update` are stored in
-  `/etc/allmyram/install.json` and the files beside it, so a rerun without
-  them keeps them. `--gpu` is stored too, but a rerun without it records
-  `auto`, so pass `--gpu off` every time you want it. `--join` and
-  `--tailnet-peer` are not repeated by a rerun.
+- `--name`, `--host-key`, `--registries`, `--gpu` and `--auto-update` are
+  stored in `/etc/allmyram/install.json` and the files beside it, so a
+  rerun without them keeps them. `--join` and `--tailnet-peer` are not
+  repeated by a rerun.
 - If you want scratch pads cloned rather than copied and the host has ZFS,
   move the data onto its own dataset, naming the units to stop and restart.
   Copy `deploy/linux/move-to-zfs.sh` to the host first:

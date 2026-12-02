@@ -4,6 +4,7 @@
 package hostinstall
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
 	"os"
@@ -197,6 +198,36 @@ func TestPlanRerunKeepsStoredSettings(t *testing.T) {
 	}
 	if !reflect.DeepEqual(p.Record, f.Record) {
 		t.Errorf("record changed on a flagless rerun: %+v", p.Record)
+	}
+}
+
+// A rerun with no --gpu keeps the recorded value; with none recorded it is
+// auto; a given --gpu wins over the record.
+func TestPlanGPUFromFlagThenRecordThenAuto(t *testing.T) {
+	plan := func(args []string, rec *RunnerRecord) string {
+		t.Helper()
+		var stderr bytes.Buffer
+		in, _, ok := ParseInstallFlags(args, &stderr)
+		if !ok {
+			t.Fatalf("ParseInstallFlags(%v): %s", args, stderr.String())
+		}
+		f := goodFacts()
+		f.Record.Runner = rec
+		p, err := PlanInstall(in, f, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p.Record.Runner.GPU
+	}
+	off := &RunnerRecord{Name: "smaug", GPU: "off"}
+	if got := plan(nil, off); got != "off" {
+		t.Errorf("rerun with gpu off recorded: GPU = %q, want off", got)
+	}
+	if got := plan(nil, nil); got != "auto" {
+		t.Errorf("first install: GPU = %q, want auto", got)
+	}
+	if got := plan([]string{"--gpu", "auto"}, off); got != "auto" {
+		t.Errorf("--gpu auto over a recorded off: GPU = %q, want auto", got)
 	}
 }
 
