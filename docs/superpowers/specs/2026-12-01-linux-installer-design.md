@@ -66,8 +66,10 @@ preclude them.
   Bazzite. Others may work; only those two are tested.
 - Rootless containerd. gVisor doesn't support rootless runsc under a
   container engine, and rootless runs lose cgroup limits (experiment 2).
-- Changing the Mac VM's contents. The VM image (Garden Linux, `deploy/vmimage`)
-  ships its own containerd and doesn't run the installer.
+- Running the installer inside the Mac VM. The VM image (Garden Linux,
+  `deploy/vmimage`) stays baked and tested whole; it takes its components
+  and files from the same sources as the binary (see Components file),
+  at image build time.
 - Publishing a stable API or guaranteeing upgrades across arbitrary gaps.
   An upgrade from the previous release must work; older ones may need the
   release notes.
@@ -173,19 +175,66 @@ the security.
 
 ### What the privileged binary carries
 
-- containerd (one pinned 2.x release; its version and sha256 recorded in
-  the source), `containerd-shim-runc-v2` (containerd lists runc beside
+- containerd (one pinned 2.x release, named in the components file),
+  `containerd-shim-runc-v2` (containerd lists runc beside
   runsc), and the CNI plugins the egress network uses (`bridge`,
   `host-local`; `loopback` if containerd's CRI needs it).
 - Not gVisor: `runsc` and `containerd-shim-runsc-v1` are downloaded at
-  install from gVisor's release URL and checked against the sha512 pinned
-  in the binary, then unpacked in Go (no `zstd`). `install.sh` takes the
+  install from gVisor's release URL and checked against the sha512 in the
+  components file, then unpacked in Go (no `zstd`). `install.sh` takes the
   tarball from `--bin-dir` and only checks it; the new install fetches it
   itself.
 - The payload is per architecture (linux/amd64, linux/arm64), compressed.
   The linux/arm64 `allmyram-warden` that the Mac binary carries for its VM
-  is built without the payload (a build tag): the VM image has its own
-  containerd.
+  is built without the payload (a build tag): the VM image has the same
+  components baked in.
+
+### Components file
+
+One file says what goes into the binary's payload and into every VM
+image (Gavin, 2026-12-02). Nothing else pins a version: `install.sh`'s
+gVisor sha512, `build.sh`'s Garden Linux tag and the Go source's
+containerd version all move into it, and every build reads it.
+
+It lives in the Go package that embeds it (`go:embed` can't reach outside
+its package's directory), as TOML so it can carry comments on why each pin
+is what it is. `build.sh` reads it through a small Go command in the repo
+rather than parsing it in bash. Two parts:
+
+- **Components**, shared by everything: containerd, runc's shim, the CNI
+  plugins, gVisor (`runsc` and its shim). Each has a version and, per
+  architecture, its release URL and checksum.
+- **Images**, one section per VM image (today `mac`, for Lima on vz,
+  arm64): its base OS pins (Garden Linux tag and commit, the builder
+  image's digest, the build VM's Debian image and sha512), its revision
+  (today's `IMAGE_REVISION`), and the components it takes. A future image
+  is a new section.
+
+What uses it:
+
+- The payload build fetches each component for each architecture, checks
+  its checksum and embeds it. A component that doesn't match fails the
+  build.
+- `deploy/vmimage/build.sh` installs the same components, at the same
+  versions, into the image, in place of Garden Linux's `containerd`, `runc`
+  and `containernetworking-plugins` packages, which leave `pkg.include`.
+  The VM and the hosts then run the same containerd, which is the point of
+  the file.
+- The files the VM needs from `deploy/linux` (units, containerd config,
+  runsc handler file, conflist, egress rules) come from
+  `allmyram-warden render --image mac --out DIR`: the same rendering install
+  does, with the VM's values and no systemd, join or unpacking. `build.sh`
+  stages its output into the feature. The VM can't drift from the hosts,
+  and `check.sh` stops comparing unit files.
+- `internal/vmimage` keeps pinning the built image by name and sha512, as
+  today; that's an output of the build, not an input.
+
+Bumping a component is one edit to this file, a payload build, and a
+rebuilt VM image (`just vm-image`) whose new pin goes into
+`internal/vmimage`. Beside the image's sha512, that pin records the
+component versions the image was built with (`build.sh` prints them), and
+a unit test fails when they differ from the file's, so a bump can't ship
+to hosts while the Mac VM stays behind.
 
 ### Files and units
 
@@ -637,7 +686,10 @@ command.
 ## Testing
 
 - Unit tests for everything rendered (containerd config, runsc handler
-  files, conflist, units, `warden.json`, `runner.json`, `gpu.json`), for
+  files, conflist, units, `warden.json`, `runner.json`, `gpu.json`, and
+  `render --image mac`'s output), for the components file (every
+  component has a checksum for every architecture it's built for; the Mac
+  image's recorded components match it), for
   the install plan (inputs to plan, as the Mac install's tests do), for
   migration detection, for GPU driver selection against a
   `list-supported-drivers` fixture, and for update's release selection,
@@ -669,6 +721,9 @@ command.
     mini, with a job running (`--running wait`); a tampered asset is
     refused.
   - `uninstall` then `install` on Bazzite keeps the runner's join.
+  - The Mac VM image rebuilt from the components file and the renderer:
+    `check.sh` passes, its idle footprint stays within the bar, and a
+    Compose job runs on the Mac mini.
   - The sink: install `--role sink --join` on a host that isn't a runner,
     and adopt smaug's hand-installed sink, if it has one; telemetry keeps
     arriving after `update` on each.
@@ -677,19 +732,18 @@ command.
 
 These were settled by the author, not by Gavin; check them.
 
-- **The VM image keeps its own units.** `deploy/vmimage/check.sh` compares
-  the VM's warden and proxy `ExecStart=` with `deploy/linux`'s unit files,
-  and the image builds from `deploy/linux`'s egress rules and conflist.
-  The unit files, `egress.nft` and the conflist stay in `deploy/linux` as
-  templates, embedded in `allmyram-warden` and rendered by install. The
-  VM's warden unit and conflist become their own static files in the
-  vmimage feature (the unit still requires the image's
-  `containerd.service`), and `build.sh` stages them from there instead of
-  copying `deploy/linux`'s, so no template syntax reaches the image.
-  `check.sh` compares against those. `build.sh` reads the gVisor pin out
-  of `install.sh` today; the pin moves to one place both read (a file
-  the Go source embeds). The VM image is rebuilt only if the warden's
-  command line or those files change.
+- **The VM's files come from the warden's renderer.** The unit files,
+  `egress.nft` and the conflist stay in `deploy/linux` as templates,
+  embedded in `allmyram-warden`. `render --image mac` fills them in at
+  image build time, so no template syntax reaches the image and the VM
+  runs `allmyram-containerd.service` like a host. The VM's own pieces
+  (the data disk, `copy-binaries`, `vm.conf`, `init_on_free=0`) stay in
+  the feature. The VM image is rebuilt when the components file or the
+  rendered files change.
+- **The VM takes upstream containerd, runc and CNI.** Garden Linux's
+  packages leave the image so the VM runs exactly what the hosts do. The
+  idle-footprint bar (771–789 MB) still applies: `check.sh` measures it,
+  and a rise is a finding.
 - **The sink as a role.** One install per role, recorded together in
   `install.json`, rather than one run setting up both: each role joins
   with its own invite and name, and one invite on stdin per run keeps
@@ -705,6 +759,8 @@ These were settled by the author, not by Gavin; check them.
 ## Left to the builder
 
 - The containerd 2.x release to pin, and whether `loopback` is needed.
+- The components file's exact schema, and the Go command `build.sh`
+  queries it with.
 - Subcommand names and layout inside `allmyram-warden`; whether the
   warden service keeps the bare command.
 - Payload compression format and how it's embedded per architecture.
@@ -712,8 +768,9 @@ These were settled by the author, not by Gavin; check them.
 - How install drops privileges to run `allmyram join` as
   `allmyram-runner`.
 - The order of the work. One design, several plans: the privileged binary,
-  allmyram's containerd, install (both roles), migration and uninstall
-  first (it unblocks Bazzite as a CPU runner); GPU second (it unblocks 64my); versions,
+  the components file, allmyram's containerd, install (both roles),
+  migration and uninstall first (it unblocks Bazzite as a CPU runner),
+  with the Mac VM moved onto the components file and renderer at its end; GPU second (it unblocks 64my); versions,
   releases, update and auto-update third. Roughly 4,000 to 6,000 lines with
   tests across the three.
 
