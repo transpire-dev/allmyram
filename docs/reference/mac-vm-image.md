@@ -141,8 +141,10 @@ gives now.
 The `footprint` of the VM's Virtualization.framework process 90 s after
 `limactl start` returned, on warm boots, with 4 CPUs and 8 GiB, measured by
 `check.sh` or `spike/lima_footprint.py idle --at 90`. Experiment 24's image
-idled at 771–789 MB; that is the bar a change must not raise. Footprints
-vary by about 20 MB between boots of the same image.
+idled at 771–789 MB. Revision 3, which runs allmyram's own containerd,
+idled at 797 MB, and Gavin accepted that on 2026-12-02; it is the bar a
+change must not raise now. Footprints vary by about 20 MB between boots of
+the same image.
 
 | Image | Warm boots, MB at 90 s |
 |---|---|
@@ -154,3 +156,4 @@ vary by about 20 MB between boots of the same image.
 | Revision 1, with `/usr/local/bin` linked to the copies | 783 before the links, 781 after |
 | Revision 1 with a blank data disk attached and not mounted | 785 |
 | Revision 2: the job data disk, XFS, mounted | 792 |
+| Revision 3: allmyram's containerd, runc, CNI plugins and gVisor from the components file, rendered config and units (accepted 2026-12-02) | 797 |
