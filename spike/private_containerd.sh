@@ -13,9 +13,9 @@
 #   sudo private_containerd.sh undo               # down + labels + every file
 #
 # undo refuses on a host allmyram-warden installed (/etc/allmyram/install.json
-# exists): use `allmyram-warden uninstall` there. `--undo` is accepted for
-# `undo`. Evidence (snapshots, config dump, logs) goes to OUT (default
-# ~SUDO_USER/allmyram-plan/spike/out), which undo keeps.
+# exists): use `allmyram-warden uninstall [--purge]` there. `--undo` is
+# accepted for `undo`. Evidence (snapshots, config dump, logs) goes to OUT
+# (default ~SUDO_USER/allmyram-plan/spike/out), which undo keeps.
 #
 # What up does:
 #   - downloads containerd, runc, the CNI plugins and gVisor at the pins in
@@ -502,7 +502,7 @@ shift || true
 # allmyram-warden installed are the real install's. Checked before need_root
 # so the refusal shows without sudo.
 if [[ $cmd == undo || $cmd == --undo ]] && [[ -e $etc/install.json ]]; then
-  die "$etc/install.json exists: allmyram-warden installed this host, so undo would remove its files; use allmyram-warden uninstall"
+  die "$etc/install.json exists: allmyram-warden installed this host, so undo would remove its files; use allmyram-warden uninstall (with --purge to remove the settings and install.json too)"
 fi
 need_root
 case $cmd in
