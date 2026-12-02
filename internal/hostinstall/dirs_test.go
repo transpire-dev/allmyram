@@ -10,7 +10,7 @@ import (
 )
 
 func TestInstallDirSetsModeAndSetgid(t *testing.T) {
-	p := filepath.Join(t.TempDir(), "a", "b")
+	p := filepath.Join(realTempDir(t), "a", "b")
 	if err := installDir(p, os.Getuid(), os.Getgid(), 0o770|os.ModeSetgid); err != nil {
 		t.Fatal(err)
 	}
@@ -35,7 +35,7 @@ func TestInstallDirSetsModeAndSetgid(t *testing.T) {
 }
 
 func TestRegroupDirsOnlyMatchingDirectories(t *testing.T) {
-	root := t.TempDir()
+	root := realTempDir(t)
 	if err := os.Mkdir(filepath.Join(root, "run1"), 0o770); err != nil {
 		t.Fatal(err)
 	}
@@ -73,5 +73,43 @@ func TestRegroupDirsOnlyMatchingDirectories(t *testing.T) {
 	}
 	if st, _ := os.Stat(other); st.Mode()&os.ModeSetgid != 0 {
 		t.Error("run2 changed though its group did not match")
+	}
+}
+
+// realTempDir is a temp dir whose path has no symlink in it (macOS's /var is
+// one), which installDir insists on.
+func realTempDir(t *testing.T) string {
+	t.Helper()
+	p, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// A directory the runner can write could be swapped for a link to /etc; root's
+// chown and chmod must not follow it.
+func TestInstallDirRefusesSymlinks(t *testing.T) {
+	root := realTempDir(t)
+	target := filepath.Join(root, "target")
+	if err := os.Mkdir(target, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(root, "leaf")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(root, "mid")); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{filepath.Join(root, "leaf"), filepath.Join(root, "mid", "child")} {
+		if err := installDir(p, os.Getuid(), os.Getgid(), 0o755); err == nil {
+			t.Errorf("installDir(%s) followed a symlink", p)
+		}
+	}
+	if st, _ := os.Stat(target); st.Mode().Perm() != 0o700 {
+		t.Errorf("the symlink's target changed to %v", st.Mode().Perm())
+	}
+	if _, err := os.Stat(filepath.Join(target, "child")); err == nil {
+		t.Error("a directory was made through the symlink")
 	}
 }
