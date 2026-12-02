@@ -333,7 +333,9 @@ is one binary fewer and was the config of the final run.
   they work; each new `/var/lib/allmyram/bin/<version>` needs its own
   `-e /usr/bin` rule, added before that version runs and deleted with it.
   (b) the config above, in version 4, with `runsc.toml`'s `root` and the
-  unit's `BindPaths` for `/var/lib/cni`. (c) `use_internal_loopback = true`;
+  unit's `BindPaths` for `/var/lib/cni`. These move every default path
+  except one: no key moves the runsc shim's sockets out of the host's
+  `/run/containerd/s`, so that ruling waits on Gavin's choice below. (c) `use_internal_loopback = true`;
   ship only `bridge` and `host-local`. (d) every tool the design lists is
   on Bazzite.
 - **For Gavin:** the module would make the per-version rule unnecessary
