@@ -239,10 +239,19 @@ func TestContainerdUnitBinds(t *testing.T) {
 			"ExecStart=/var/lib/allmyram/bin/0123456789ab/containerd --config /etc/allmyram/containerd/config.toml\n",
 			"Environment=PATH=/var/lib/allmyram/bin/0123456789ab:/usr/sbin:/usr/bin:/sbin:/bin\n",
 			"Slice=allmyram.slice\n",
+			// Stopping or restarting containerd must leave the shims and jobs running.
+			"KillMode=process\n",
+			"RuntimeDirectoryPreserve=yes\n",
+			"OOMScoreAdjust=-999\n",
+			"Delegate=yes\n",
+			"TasksMax=infinity\n",
 		} {
 			if !strings.Contains(string(f.Content), want) {
 				t.Errorf("the containerd unit lacks %q", want)
 			}
+		}
+		if strings.Contains(string(f.Content), "KillMode=mixed") {
+			t.Error("KillMode=mixed kills every shim when containerd stops")
 		}
 		return
 	}
@@ -266,7 +275,14 @@ func TestUnitsNameOwnContainerd(t *testing.T) {
 		if !strings.HasSuffix(f.Path, ".service") {
 			continue
 		}
-		if bareContainerdUnit.Match(f.Content) {
+		// Comments may cite upstream's containerd.service; directives may not name it.
+		var directives []string
+		for _, line := range strings.Split(string(f.Content), "\n") {
+			if !strings.HasPrefix(line, "#") {
+				directives = append(directives, line)
+			}
+		}
+		if bareContainerdUnit.MatchString(strings.Join(directives, "\n")) {
 			t.Errorf("%s names containerd.service, the host's unit", f.Path)
 		}
 	}
