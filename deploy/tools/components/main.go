@@ -6,8 +6,12 @@
 //
 //	go run ./deploy/tools/components get <component> {version|url|checksum} --arch A
 //	go run ./deploy/tools/components get image <name> <field>
+//	go run ./deploy/tools/components payload --arch A --out FILE [--cache DIR]
 //
-// It prints the value and a newline. Exit status 0 on success, 1 when the
+// get prints the value and a newline. payload downloads containerd, runc and
+// the CNI plugins for A into the cache (dist/cache by default), checks each
+// against its pin, and writes the host payload archive that
+// internal/hostpayload unpacks. Exit status 0 on success, 1 when the
 // components file does not load, 2 on a usage error or an unknown component,
 // image, arch or field.
 package main
@@ -26,6 +30,7 @@ import (
 const usage = `usage:
   components get <component> {version|url|checksum} --arch {amd64|arm64}
   components get image <name> <field>
+  components payload --arch {amd64|arm64} --out FILE [--cache DIR]
 
 component fields: version, url and checksum (url and checksum need --arch)
 image fields: arch, revision, garden_linux_tag, garden_linux_commit, builder,
@@ -41,8 +46,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "components: "+format+"\n\n%s", append(a, usage)...)
 		return 2
 	}
+	if len(args) > 0 && args[0] == "payload" {
+		return runPayload(args[1:], stderr)
+	}
 	if len(args) == 0 || args[0] != "get" {
-		return fail("expected the get subcommand")
+		return fail("expected the get or payload subcommand")
 	}
 	fs := flag.NewFlagSet("get", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)

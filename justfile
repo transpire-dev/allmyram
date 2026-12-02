@@ -41,22 +41,27 @@ license-add:
     echo "license-add: added header to $added file(s)"
 
 # Build both binaries for linux/amd64 into dist/linux-amd64/. Use to get binaries to run on a Linux host.
+# The warden carries containerd, runc and the CNI plugins as deploy/hostpayload/linux-amd64/payload.tar.zst, built
+# first from the pins in deploy/components.toml (downloads are cached in dist/cache).
 build-linux:
+    go run ./deploy/tools/components payload --arch amd64 --out deploy/hostpayload/linux-amd64/payload.tar.zst
     GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o dist/linux-amd64/ ./cmd/allmyram ./cmd/allmyram-warden
 
 # Build allmyram for macOS (arm64) into dist/darwin-arm64/. Use to get the binary the Mac runner's LaunchAgent runs.
 # It carries the VM's linux/arm64 allmyram and allmyram-warden, built and gzipped into deploy/payload/linux-arm64/
-# first (gzip -n leaves out names and times, so the same build gives the same bytes). This binary is signed and
+# first, without the host payload (nohostpayload: the VM image has those components baked in). gzip -n leaves out
+# names and times, so the same build gives the same bytes. This binary is signed and
 # notarized: -trimpath keeps the builder's paths out of it, so it doesn't depend on where the checkout is.
 build-darwin:
     rm -rf deploy/payload/linux-arm64
-    GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o deploy/payload/linux-arm64/ ./cmd/allmyram ./cmd/allmyram-warden
+    GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -tags nohostpayload -trimpath -ldflags='-s -w' -o deploy/payload/linux-arm64/ ./cmd/allmyram ./cmd/allmyram-warden
     gzip -9 -n deploy/payload/linux-arm64/allmyram deploy/payload/linux-arm64/allmyram-warden
     GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o dist/darwin-arm64/ ./cmd/allmyram
 
 # Build both binaries for linux/arm64 into dist/linux-arm64/. Use to debug the Mac runner's VM by hand; the runner
-# itself takes them from its own binary (just build-darwin).
+# itself takes them from its own binary (just build-darwin). The warden carries the host payload, as in build-linux.
 build-linux-arm64:
+    go run ./deploy/tools/components payload --arch arm64 --out deploy/hostpayload/linux-arm64/payload.tar.zst
     GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o dist/linux-arm64/ ./cmd/allmyram ./cmd/allmyram-warden
 
 # Run PKG's integration tests on HOST (cross-compiled here, copied over, run there). Use for tests that need Linux and gVisor.

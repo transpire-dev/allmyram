@@ -1,0 +1,6 @@
+`just build-linux` (or `just build-linux-arm64`) fills this directory with
+payload.tar.zst: containerd, runc and the CNI plugins for linux/amd64, built from
+the pins in deploy/components.toml (package allmyram/internal/hostpayload reads
+it). It is build output and is not committed. This README keeps the directory,
+and so `go build ./...`, working without it; a binary built without the
+archive refuses to install the host payload.
