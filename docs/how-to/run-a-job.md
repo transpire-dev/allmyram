@@ -209,4 +209,5 @@ explains how pads are cloned and published.
 ## Use the GPU (beta)
 
 On a runner [with a GPU](give-a-runner-a-gpu.md), add `--gpu`. Only the
-job's own container gets the GPU.
+job's own container gets the GPU. Runners installed with
+`allmyram-warden install` have no GPU set up yet, so they refuse `--gpu`.
