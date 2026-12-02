@@ -31,6 +31,7 @@ import (
 const usage = `usage:
   allmyram-warden [-config FILE]     serve the runner (what allmyram-warden.service runs)
   sudo allmyram-warden install [flags]  install allmyram on this host (install -h for its flags)
+  sudo allmyram-warden uninstall [--role runner|sink] [--purge]  remove what install added
 `
 
 func main() {
@@ -43,6 +44,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		switch args[0] {
 		case "install":
 			return install(args[1:], stdin, stdout, stderr)
+		case "uninstall":
+			return uninstall(args[1:], stdout, stderr)
 		}
 		if len(args[0]) > 0 && args[0][0] != '-' {
 			fmt.Fprintf(stderr, "allmyram-warden: unknown command %q\n%s", args[0], usage)
