@@ -216,9 +216,14 @@ each have defaults that would collide with a system containerd on the same
 host: containerd's root, state, socket, ttrpc and debug addresses and its
 `opt` directory; the runsc shim's state root (`/run/containerd/runsc` by
 default); CNI's config, binary and cache directories (host-local's IP store
-lives in `/var/lib/cni/networks` by default); network namespaces. The
-config sets each one under allmyram's own paths. A test (below) proves no
-host path is written.
+lives in `/var/lib/cni/networks` by default; set `ipam.dataDir`); network
+namespaces (`netns_mounts_under_state_dir`). The config sets each one under
+allmyram's own paths. One has no setting: libcni's result cache,
+`/var/lib/cni/results` (the VM image's tmpfiles already create it). For
+that, `allmyram-containerd.service` bind-mounts `/var/lib/allmyram/cni`
+over `/var/lib/cni` in its own mount namespace (`BindPaths=`), so the
+host's directory is never written. The first spike checks this together
+with SELinux. A test (below) proves no host path is written.
 
 ### SELinux (Bazzite)
 
@@ -260,7 +265,12 @@ SELinux is disabled. kata kb9b folds into this.
 
 The flags and their stored-or-not behaviour carry over from `install.sh`
 (its header is the spec for them), plus `--gpu` (default `auto`) and
-`--auto-update` (default `off`). Exit statuses carry over: 0 when the
+`--auto-update` (default `off`). `--bin-dir` goes: install takes
+`allmyram` from beside its own executable (`os.Executable()`), which works
+both from a download directory and when update runs the installed
+`/usr/local/bin/allmyram-warden install`. Step 1 checks that the two
+binaries report the same version, and install puts both in
+`/usr/local/bin` (atomically) before the join runs. Exit statuses carry over: 0 when the
 egress self-check passed; 1 on failure; 2 when everything but the runner is
 installed and it awaits a join.
 
@@ -307,9 +317,15 @@ step 2:
 - Remove allmyram's pods from the system containerd (they carry allmyram's
   labels). Leave its images: install can't tell which another user needs.
   Say so, with the command that would remove them.
-- Restore the system containerd's config: the `before-allmyram-install`
-  copy when there is one; when there's none (no config before allmyram),
-  remove allmyram's. Restart the system containerd only if it was running.
+- Restore the system containerd's config, but only if the current
+  `config.toml` is still exactly what `install.sh` wrote (re-render
+  `containerd-cri-1.7.toml` with the host's gid and compare). Then put back
+  the `before-allmyram-install` copy, or, when there's none (no config
+  before allmyram), remove allmyram's. If someone has edited the file
+  since, leave it, keep the backup, and say what to do by hand; the
+  migration goes on, since allmyram no longer uses that containerd.
+  Restart the system containerd only if it was running and its config
+  changed.
 - Remove `/usr/local/bin/{runsc,containerd-shim-runsc-v1,gvisor-bin}`,
   `/etc/containerd/allmyram-runsc.toml`,
   `/etc/cni/net.d/05-allmyram-egress.conflist`.
@@ -348,16 +364,21 @@ The warden, at start, reads `gpu.json` instead of a `gpu` section in
 `warden.json`, then runs the self-test (the CUDA `vectorAdd` sample job,
 the image `TestGPUJobRunsCUDASample` uses) through its CRI connection.
 Until the self-test passes, the warden refuses GPU jobs with a reason the
-client prints, and serves CPU jobs. It records the result keyed by driver
-and pin, so it reruns the test only when either changes. Its existing check
-(the loaded driver matches `gpu.json`, the handler is runsc) stays.
+client prints, and serves CPU jobs. It records the result keyed by
+everything the test depends on: the driver, the pin, the gVisor and
+containerd versions, and a hash of the GPU handler's config. Any change,
+an update included, reruns the test before GPU jobs come back. Its
+existing check (the loaded driver matches `gpu.json`, the handler is
+runsc) stays.
 
 A driver update needs a reboot to load, so the boot-time `gpu-setup`
 followed by the warden's self-test is the whole self-healing path. Nothing
 unprivileged writes root-owned files.
 
-The self-test image must be pullable under the owner's registry allowlist;
-install says so if it isn't.
+The self-test isn't a job, so the registry allowlist, which is the owner's
+policy for jobs, doesn't apply to it. Its image is fixed in the binary and
+pulled by digest: today that's the CUDA `vectorAdd` sample on `nvcr.io`,
+which isn't in the warden's default allowlist.
 
 ### Versions (kata vqjz)
 
@@ -404,10 +425,16 @@ limiting who may create `v*` tags is Gavin's to set.
 
 ### Update
 
-`sudo allmyram-warden update [--check] [--yes] [--force] [--version vX.Y.Z]
-[--running wait|interrupt|abort]`, and `allmyram update` with the same
-flags on macOS (no `sudo`, no `--running` beyond what the Mac runner's
-LaunchAgent stop already does).
+`sudo allmyram-warden update [--check] [--yes] [--force] [--auto]
+[--version vX.Y.Z] [--running wait|interrupt|abort]`, and `allmyram
+update` with the same flags on macOS (no `sudo`). On a Mac, `allmyram
+update` treats the machine as a runner when the runner's LaunchAgent is
+installed, and otherwise as a laptop: it replaces only its own executable,
+and there are no jobs to drain.
+
+Update is for runner hosts: `allmyram-warden update` refuses on a host
+without `/etc/allmyram/install.json` and says so. A Linux host that only
+runs the sink keeps replacing `/usr/local/bin/allmyram` by hand, as today.
 
 1. Find the release: the newest `v*` release from the GitHub API, or the
    one `--version` names. Never `vmimage-*`. An unauthenticated request is
@@ -418,27 +445,38 @@ LaunchAgent stop already does).
 3. Show what will be downloaded, from where, and where it goes; ask unless
    `--yes`.
 4. Download the binaries and their bundles. As apt does with `_apt`, the
-   fetching runs in a child process as `allmyram-fetch`, a system user
-   with no other rights and no shell, into a directory it owns. The release
-   lookup in step 1 runs there too. Once the child has exited, root copies
-   each file into a root-only directory on the same filesystem as
+   fetching runs as `allmyram-fetch`, a system user with no other rights
+   and no shell, into a directory it owns. The process doing it is the
+   unprivileged binary: root runs `/usr/local/bin/allmyram fetch` as
+   `allmyram-fetch`, so the HTTP client never runs inside the binary that
+   runs as root. The release lookup in step 1 and the Sigstore TUF metadata
+   (step 5) are fetched the same way. Once the child has exited, root
+   copies each file into a root-only directory on the same filesystem as
    `/usr/local/bin` and verifies only the copies. Install's gVisor download
-   works the same way.
+   works the same way; on a first install, the `allmyram` beside
+   `allmyram-warden` does the fetching.
 5. Verify each binary's attestation in Go with `sigstore-go`, pinning the
    certificate, never the provenance predicate (which the workflow
    controls): issuer `https://token.actions.githubusercontent.com`;
    source repository `transpire-dev/allmyram`, and its numeric repository
    ID so a re-created repo of the same name fails; signer workflow
    `.github/workflows/release.yml`; source ref the release's tag; a
-   GitHub-hosted runner. The digest must be the downloaded file's. The
-   Sigstore public-good trusted root ships in the binary and is refreshed
-   over TUF by `sigstore-go`; whether verification also requires a
-   transparency-log entry is the first spike of the plan.
-6. Running jobs: `wait` (default for the timer) waits until allmyram's
-   containerd has no job pods (the warden binary can ask containerd
-   directly), up to a limit, and otherwise gives up until next time;
-   `interrupt` stops them as a restart does today; `abort` exits without
-   changing anything if any are running.
+   GitHub-hosted runner. The digest must be the downloaded file's. A
+   verified transparency-log entry is required: the signing certificate is
+   short-lived, and the log's timestamp is what proves it was valid when it
+   signed, and what the cooldown measures from. The Sigstore trusted root
+   comes from TUF: the binary embeds the TUF root, `allmyram-fetch`
+   downloads the TUF metadata, and root verifies it against the embedded
+   root before using it. TUF is built for metadata that arrives over an
+   untrusted channel, so root needn't trust what the fetch user wrote.
+   Whether `sigstore-go` can be fed metadata fetched this way, rather than
+   fetching it itself, is the first spike of the update plan.
+6. Running jobs: drain the runner first (below). Then `wait` (default for
+   the timer) waits until allmyram's containerd has no job pods (the warden
+   binary can ask containerd directly), up to a limit, and otherwise ends
+   the drain and gives up until next time; `interrupt` stops them as a
+   restart does today; `abort` ends the drain and exits without changing
+   anything if any are running.
 7. Rename the new binaries into place (atomic, renameio), then run the new
    `allmyram-warden install` with no flags so it reads `install.json`: it
    unpacks the new payload, re-renders configs and restarts units. If that
@@ -448,8 +486,12 @@ LaunchAgent stop already does).
 Auto-update is `allmyram-update.timer` (daily, randomized delay) running
 `allmyram-warden update --auto --yes --running wait`. `--auto` adds a
 cooldown: it only installs a release published at least a few days ago
-(default 3 days; the publish time comes from the GitHub release, and the
-attestation's transparency-log timestamp must agree with it). A release
+(default 3 days). Both clocks must have run that long: the GitHub
+release's `published_at` and the attestation's transparency-log
+timestamp must each be at least the cooldown in the past. And
+`published_at` must not precede the log timestamp beyond a little clock
+skew, which would mean a back-dated release; a build attested in a draft
+days before it's published is fine. A release
 that's withdrawn, or replaced by a fix, during its cooldown is never
 installed automatically. A person running `update` by hand isn't held by
 the cooldown. (Gavin, 2026-12-01: a delay before releases auto-update,
@@ -486,16 +528,37 @@ applies: the attestation must verify, it's never a downgrade, and
   verifies its signature; it treats the file as untrusted input otherwise.
 - `--auto` with no valid approval for a release falls back to the
   cooldown.
-- A Mac runner gets the same approval and its launchd job honours it. On macOS, a launchd job
-runs `allmyram update --yes` on the same terms. Both log to their
-service's log; a failed or refused update leaves the installed version
-running.
+- A Mac runner gets the same approval and its launchd job honours it.
+
+On macOS, auto-update is a launchd job running `allmyram update --auto
+--yes --running wait`: the same cooldown, approvals and running-job rules
+as Linux. Both log to their service's log; a failed or refused update
+leaves the installed version running.
+
+**Draining before an update.** Waiting for zero jobs isn't enough: the
+runner could accept a new job between the check and the restart. So
+before it checks, update tells the runner to drain: it creates
+`/run/allmyram/draining` (on a Mac, a file in the runner's state
+directory), which the runner checks on every submit. While it exists the
+runner refuses new jobs with a reason the client prints ("this runner is
+upgrading; try another or retry shortly"), and keeps running the ones it
+has. Update then waits for them to finish (`wait`), stops them
+(`interrupt`), or removes the file and exits (`abort`). On a Mac, update
+counts running jobs from the runner's run records. The file goes away when
+the restarted runner starts, and update removes it on every exit path that
+doesn't restart. With `interrupt`, a manual update still drains first, so
+the only jobs stopped are the ones already running.
 
 ### Uninstall
 
-`sudo allmyram-warden uninstall [--purge]` stops and disables allmyram's
-units, removes them, deletes the nft tables and the bridge, and removes the
-binaries, `/var/lib/allmyram/bin` and allmyram's containerd root. It keeps
+`sudo allmyram-warden uninstall [--purge]` tears down in the order the
+migration does: stop the runner first (it stops its jobs through the
+warden), remove any pods left in allmyram's containerd, then stop and
+disable the warden, containerd, egress, GPU and update units and remove
+them. Only then does it delete the nft tables and the bridge, the
+binaries, `/var/lib/allmyram/bin`, allmyram's containerd root,
+`/run/allmyram`, and the SELinux labels or module install registered. It
+keeps
 `/etc/allmyram` and the rest of `/var/lib/allmyram` (trust, keys, repos,
 pads), and the users, so a reinstall needs no new join. `--purge` removes
 those too. `docs/how-to/add-a-linux-runner.md`'s removal steps become this
@@ -510,8 +573,11 @@ command.
   `list-supported-drivers` fixture, and for update's release selection,
   downgrade, dev-build, cooldown and approval rules (an expired approval,
   one signed by another key, one for another version, one whose file
-  digests don't match the download, and a release inside its cooldown all
-  fall back or refuse).
+  digests don't match the download, a release inside its cooldown, and one
+  whose `published_at` precedes its log timestamp all fall back or
+  refuse), for draining (a submit during a drain is refused; the drain
+  ends on every exit path), and for migration with an edited system
+  containerd config (left alone, backup kept).
 - Attestation verification tested against a real bundle from a real
   release of the workflow (a fixture checked into testdata), plus
   tampered-digest, wrong-workflow, wrong-repo and self-hosted-runner cases
@@ -543,13 +609,18 @@ These were settled by the author, not by Gavin; check them.
   and the image builds from `deploy/linux`'s egress rules and conflist.
   The unit files, `egress.nft` and the conflist stay in `deploy/linux` as
   templates, embedded in `allmyram-warden` and rendered by install. The
-  VM's warden unit becomes its own file in the vmimage feature (it still
-  requires the image's `containerd.service`), and `check.sh` compares
-  against that. The VM image is rebuilt only if the warden's command line
-  changes.
+  VM's warden unit and conflist become their own static files in the
+  vmimage feature (the unit still requires the image's
+  `containerd.service`), and `build.sh` stages them from there instead of
+  copying `deploy/linux`'s, so no template syntax reaches the image.
+  `check.sh` compares against those. `build.sh` reads the gVisor pin out
+  of `install.sh` today; the pin moves to one place both read (a file
+  the Go source embeds). The VM image is rebuilt only if the warden's
+  command line or those files change.
 - **Sink hosts.** `allmyram-sink.service` runs `/usr/local/bin/allmyram`
-  and is installed by hand. Update restarts it when it's enabled, after
-  replacing the binary. Uninstall leaves `/usr/local/bin/allmyram` in
+  and is installed by hand. On a runner that also runs the sink, update
+  restarts it when it's enabled, after replacing the binary; a host that
+  only runs the sink isn't updated by `allmyram-warden update`. Uninstall leaves `/usr/local/bin/allmyram` in
   place when a sink unit exists, and says so. Installing a sink stays a
   manual step.
 - **What `allmyram update` replaces on a Mac.** The executable it runs as
