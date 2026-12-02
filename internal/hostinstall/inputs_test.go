@@ -18,14 +18,17 @@ func TestParseInstallFlags(t *testing.T) {
 		wantOK   bool
 		wantErr  string
 	}{
-		{"defaults", nil, Inputs{Role: RoleRunner, GPU: "auto"}, 0, true, ""},
+		{"defaults", nil, Inputs{Role: RoleRunner}, 0, true, ""},
+		{"gpu auto", []string{"--gpu", "auto"}, Inputs{Role: RoleRunner, GPU: "auto"}, 0, true, ""},
 		{"all runner flags",
 			[]string{"--join", "--name", "n", "--host-key", "/k", "--tailnet-peer", "100.1.1.1", "--registries", "/r", "--gpu", "off", "--auto-update", "on"},
 			Inputs{Role: RoleRunner, Join: true, Name: "n", HostKey: "/k", TailnetPeer: "100.1.1.1", Registries: "/r", GPU: "off", AutoUpdate: "on"}, 0, true, ""},
-		{"sink", []string{"--role", "sink", "--name", "s"}, Inputs{Role: RoleSink, Name: "s", GPU: "auto"}, 0, true, ""},
-		{"auto-update off", []string{"--auto-update", "off"}, Inputs{Role: RoleRunner, GPU: "auto", AutoUpdate: "off"}, 0, true, ""},
+		{"sink", []string{"--role", "sink", "--name", "s"}, Inputs{Role: RoleSink, Name: "s"}, 0, true, ""},
+		{"auto-update off", []string{"--auto-update", "off"}, Inputs{Role: RoleRunner, AutoUpdate: "off"}, 0, true, ""},
 		{"bad role", []string{"--role", "bogus"}, Inputs{}, 2, false, "--role"},
 		{"bad gpu", []string{"--gpu", "bogus"}, Inputs{}, 2, false, "--gpu"},
+		{"empty gpu", []string{"--gpu="}, Inputs{}, 2, false, "--gpu"},
+		{"empty auto-update", []string{"--auto-update="}, Inputs{}, 2, false, "--auto-update"},
 		{"bad auto-update", []string{"--auto-update", "maybe"}, Inputs{}, 2, false, "--auto-update"},
 		{"stray operand", []string{"extra"}, Inputs{}, 2, false, "unexpected arguments"},
 		{"help", []string{"-h"}, Inputs{}, 0, false, "--join"},

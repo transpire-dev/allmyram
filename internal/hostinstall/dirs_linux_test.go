@@ -53,3 +53,24 @@ func TestRunnerDirsModes(t *testing.T) {
 		t.Errorf("%s is not in the table", p)
 	}
 }
+
+// The sink writes install.json into /etc/allmyram, which a host that was never
+// a runner does not have, so the sink makes it, root-owned 0755, like the
+// runner does.
+func TestSinkDirsMakeEtc(t *testing.T) {
+	dirs := sinkDirs()
+	want := dirSpec{etcDir, "root", "root", 0o755}
+	for _, d := range dirs {
+		if d.path != etcDir {
+			continue
+		}
+		if d != want {
+			t.Fatalf("%s = %+v, want %+v", etcDir, d, want)
+		}
+		if filepath.Dir(RecordPath) != etcDir {
+			t.Fatalf("install.json is in %s, not %s", filepath.Dir(RecordPath), etcDir)
+		}
+		return
+	}
+	t.Fatalf("sink directories %+v lack %s, where install.json goes", dirs, etcDir)
+}

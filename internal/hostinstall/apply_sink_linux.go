@@ -55,10 +55,14 @@ func ApplySink(p Plan, f Facts, stdout, stderr io.Writer) int {
 	if f.SudoUser != "" {
 		need = append(need, "usermod")
 	}
+	var missing []string
 	for _, t := range need {
 		if _, err := exec.LookPath(t); err != nil {
-			return fail(fmt.Errorf("missing command %s; install the package that provides it (shadow-utils or passwd) and rerun", t))
+			missing = append(missing, t)
 		}
+	}
+	if len(missing) > 0 {
+		return fail(missingTools(missing))
 	}
 
 	fmt.Fprintln(stdout, "== users")
@@ -72,16 +76,8 @@ func ApplySink(p Plan, f Facts, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "%s is in group allmyram-sink; a new login reads the telemetry\n", f.SudoUser)
 	}
 	fmt.Fprintln(stdout, "== directories")
-	uid, err := lookupUID("allmyram-sink")
-	if err != nil {
+	if err := ensureDirs(sinkDirs()); err != nil {
 		return fail(err)
-	}
-	gid, err := lookupGID("allmyram-sink")
-	if err != nil {
-		return fail(err)
-	}
-	if err := installDir(sinkDir, uid, gid, 0o750); err != nil {
-		return fail(fmt.Errorf("directory %s: %w", sinkDir, err))
 	}
 	if f.SELinuxPresent {
 		if err := run("restorecon", "-R", sinkDir); err != nil {

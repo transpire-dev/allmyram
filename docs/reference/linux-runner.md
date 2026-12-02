@@ -128,17 +128,19 @@ Run it as root, from a directory holding `allmyram` and `allmyram-warden`
 (`just build-linux` makes both for amd64). Containerd, runc and the CNI
 plugins come inside `allmyram-warden`; install downloads gVisor as
 `allmyram-fetch` and checks it. It installs the role named, a runner by
-default; one host can hold both roles.
+default; one host can hold both roles. On such a host, installing one role
+replaces `/usr/local/bin/allmyram` and leaves the other role running; that
+role picks up the new binary at its own next install or restart.
 
 | Flag | Kept by a rerun | Meaning |
 |---|---|---|
 | `--role runner\|sink` | n/a | what the host does for the owner; default `runner` |
 | `--join` | no | join by invite, read from the terminal or one line of stdin |
-| `--name NAME` | yes | host name, the host certificate's principal; default the short hostname |
+| `--name NAME` | yes | host name, the host certificate's principal; default the short hostname. On a joined host a new name needs `--join` too |
 | `--host-key FILE` | yes | use this host key (and `FILE.pub`) instead of generating one; a new host key needs a new join, so the stored host certificate is dropped (runner only) |
 | `--tailnet-peer ADDR` | until a rejoin | a tailnet machine that is up, for the egress self-check to prove jobs can't reach; default the laptop's tailnet IP. With `--join` it goes into the new `trust.json`; without, into the existing one (runner only) |
 | `--registries FILE` | yes | registry allowlist, one `host[:port]` per line, `#` comments allowed (runner only) |
-| `--gpu auto\|off` | no | GPU use for jobs, default `auto`; stored, and doesn't set GPUs up yet. A rerun without it records `auto` (runner only) |
+| `--gpu auto\|off` | yes | GPU use for jobs (default: what `install.json` records, else `auto`); stored, and doesn't set GPUs up yet (runner only) |
 | `--auto-update on\|off` | yes | update allmyram automatically; stored, and nothing acts on it yet |
 
 Flags that apply only to a runner are refused with `--role sink`. Install
@@ -216,8 +218,14 @@ bytes.
 
 ## `warden.json` GPU section
 
-Present only on a GPU host, written by hand (see
-[How to give a runner a GPU](../how-to/give-a-runner-a-gpu.md)):
+Install writes `warden.json` without a `gpu` section, so GPU jobs are
+unavailable on runners it installs. GPU support (plan 2) will add the GPU
+handler to allmyram's containerd and give the warden these settings in
+`/etc/allmyram/gpu.json` in place of this section. A section added by hand
+names a handler that containerd's rendered config lacks, and the next
+install removes it (see
+[How to give a runner a GPU](../how-to/give-a-runner-a-gpu.md)). The warden
+reads these fields today:
 
 | Field | Meaning |
 |---|---|

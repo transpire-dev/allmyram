@@ -23,7 +23,7 @@ type UninstallPlan struct {
 
 // ErrNothingInstalled is planUninstall's error for a host whose record names
 // no role, when there is nothing to purge either.
-var ErrNothingInstalled = errors.New("nothing installed: " + RecordPath + " records no role")
+var ErrNothingInstalled = errors.New("nothing installed: " + RecordPath + " records no role; uninstall --purge removes anything an interrupted install left")
 
 // planUninstall decides what removing role (every recorded role when role is
 // empty) takes off a host whose record is r.

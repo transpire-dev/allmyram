@@ -12,8 +12,10 @@
 #   sudo private_containerd.sh down               # pods, unit, bridge, mounts
 #   sudo private_containerd.sh undo               # down + labels + every file
 #
-# `--undo` is accepted for `undo`. Evidence (snapshots, config dump, logs)
-# goes to OUT (default ~SUDO_USER/allmyram-plan/spike/out), which undo keeps.
+# undo refuses on a host allmyram-warden installed (/etc/allmyram/install.json
+# exists): use `allmyram-warden uninstall [--purge]` there. `--undo` is
+# accepted for `undo`. Evidence (snapshots, config dump, logs) goes to OUT
+# (default ~SUDO_USER/allmyram-plan/spike/out), which undo keeps.
 #
 # What up does:
 #   - downloads containerd, runc, the CNI plugins and gVisor at the pins in
@@ -494,9 +496,15 @@ cmd_undo() {
   diff "$out/before.list" "$out/undone.list" && echo "  listing: no difference"
 }
 
-need_root
 cmd=${1:-}
 shift || true
+# undo removes every file under allmyram's paths, which on a host
+# allmyram-warden installed are the real install's. Checked before need_root
+# so the refusal shows without sudo.
+if [[ $cmd == undo || $cmd == --undo ]] && [[ -e $etc/install.json ]]; then
+  die "$etc/install.json exists: allmyram-warden installed this host, so undo would remove its files; use allmyram-warden uninstall (with --purge to remove the settings and install.json too)"
+fi
+need_root
 case $cmd in
   snapshot) cmd_snapshot "$@" ;;
   fetch) cmd_fetch ;;
@@ -505,5 +513,5 @@ case $cmd in
   check) cmd_check ;;
   down) cmd_down ;;
   undo|--undo) cmd_undo ;;
-  *) sed -n '2,20p' "$0"; exit 2 ;;
+  *) sed -n '2,19p' "$0"; exit 2 ;;
 esac

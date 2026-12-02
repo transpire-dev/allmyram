@@ -199,7 +199,7 @@ On the joined Bazzite, from the directory holding the copied binaries: `sudo ./a
 
 ### The sink, as bazzite-sink
 
-Bazzite holds a runner too, so `--name bazzite-sink` keeps the names apart. A sink on a host with no runner was not available, because both Linux test hosts run runners; sink install does not depend on the runner role. smaug's hand-installed sink is the adoption case.
+Bazzite holds a runner too, so `--name bazzite-sink` keeps the names apart. Both Linux test hosts run runners, so the sink on a host with no runner is checked separately, [after a purge](#a-sink-on-a-host-that-has-never-been-a-runner). smaug's hand-installed sink is the adoption case.
 
 0. On Bazzite: `systemctl is-active allmyram-runner` (note it), and confirm `/var/lib/allmyram-sink` is absent.
 - A. Unjoined, from the build copied beside `allmyram`: `sudo allmyram-warden install --role sink --name bazzite-sink`. Expect exit 2 and the `has not joined` text. `systemctl is-enabled allmyram-sink` shows `disabled` and `is-active` shows `inactive`. `/var/lib/allmyram-sink` is 0750 `allmyram-sink`, `id $USER` shows `allmyram-sink`, the runner is untouched, and `install.json` has a sink entry with no `owner_key`.
@@ -208,17 +208,22 @@ Bazzite holds a runner too, so `--name bazzite-sink` keeps the names apart. A si
 - D. Rerun B's install without `--join`: `nothing changed: the sink was not restarted`, exit 0, the runner undisturbed.
 - E. Adoption, on smaug: `sudo allmyram-warden install --role sink` keeps `state/` and `data/`, replaces the unit, prints the warning about rejoining, and records no `owner_key`. Rejoining with `--join` records one.
 
+### A sink on a host that has never been a runner
+
+The first sink install on a host without `/etc/allmyram` failed writing `install.json` until the sink made that directory itself. To check it on Bazzite, after the runner checks above:
+
+1. `sudo P/allmyram-warden uninstall --purge`, then confirm `/etc/allmyram`, `/var/lib/allmyram` and `/var/lib/allmyram-sink` are absent. The purge also removes `/usr/local/bin/allmyram-warden`, so the next step runs the copy in `P`, beside `allmyram`.
+2. On the laptop `allmyram invite --sink` (Touch ID). On Bazzite `sudo P/allmyram-warden install --role sink --join --name bazzite-sink`, paste the invite, compare the fingerprint and approve.
+3. Expect `joined as bazzite-sink` and exit 0. `/etc/allmyram` is 0755 root:root and holds `install.json` with a sink entry and no runner entry, `allmyram-sink` is active, and no `allmyram-runner`, `allmyram-warden` or `allmyram-containerd` unit exists.
+
 ### The Mac mini
 
-From the Task 14 report. The image is rebuilt on Tasks 10-13 and pinned as `vmimage-2150.15.0-3` (`allmyram-vm-2150.15.0-3.raw.zst`, sha512 `d8b973d58267fb477bb2d9b6d1809b9480705fdd67f71a0779a632ce8180fe576240e3802134a9fcd7352d498eec048baf2d5103d43a24b109757d34c8894e97`). It has to be uploaded first: `just vm-image-publish` was refused in the agent's session, so Gavin runs it from the Task 14 worktree (`.worktrees/linux-installer-t14`). Then:
+From the Task 14 report. The image is rebuilt on Tasks 10-13 and pinned as `vmimage-2150.15.0-3` (`allmyram-vm-2150.15.0-3.raw.zst`, sha512 `d8b973d58267fb477bb2d9b6d1809b9480705fdd67f71a0779a632ce8180fe576240e3802134a9fcd7352d498eec048baf2d5103d43a24b109757d34c8894e97`). Gavin published it as `vmimage-2150.15.0-3` on 2026-12-02, and a download of the published file matched that sha512, at 267467481 bytes. Then:
 
-1. Check the upload: `gh release download <the pinned release tag> --repo transpire-dev/allmyram -p <the pinned .raw.zst> -D <empty dir> && shasum -a 512 <dir>/<the pinned .raw.zst>` prints the `SHA512` pinned in `internal/vmimage`. (Without the upload, copy the built `dist/vmimage/*.raw.zst` to the mini and run `just vm-image-cache` there.)
-2. On the laptop, from the branch: `just build-darwin`, then copy `dist/darwin-arm64/allmyram` to the mini.
-3. On the mini: `allmyram install --join` with the client config in `~/.config/allmyram-join` (Touch ID on the laptop for the invite).
-4. From the laptop: `allmyram run --runner <mini> -- uname -a` prints gVisor's kernel; run a Compose job too.
-5. Add a Mac section to this file with the results.
-
-Until the image is uploaded and its pin is the published file, a Mac runner built from this branch cannot start jobs: its VM warden config names `/run/allmyram/containerd/containerd.sock`.
+1. On the laptop, from the branch: `just build-darwin`, then copy `dist/darwin-arm64/allmyram` to the mini.
+2. On the mini: `allmyram install --join` with the client config in `~/.config/allmyram-join` (Touch ID on the laptop for the invite).
+3. From the laptop: `allmyram run --runner <mini> -- uname -a` prints gVisor's kernel; run a Compose job too.
+4. Add a Mac section to this file with the results.
 
 ### Compose jobs and scratch pads on both runners
 
