@@ -69,6 +69,13 @@ func copyExecutable(src, dst string) error {
 		// already there, but its mode must still let allmyram-fetch run it.
 		return os.Chmod(dst, 0o755)
 	}
+	// The same bytes are left in place, mtime and all: install restarts a
+	// unit when a file it runs is newer than its start.
+	if same, err := sameContent(src, dst); err != nil {
+		return err
+	} else if same {
+		return os.Chmod(dst, 0o755)
+	}
 	in, err := os.Open(src)
 	if err != nil {
 		return err
@@ -83,6 +90,52 @@ func copyExecutable(src, dst string) error {
 		return err
 	}
 	return out.CloseAtomicallyReplace()
+}
+
+// sameContent reports whether the files a and b hold the same bytes; a
+// missing b is not the same.
+func sameContent(a, b string) (bool, error) {
+	fa, err := os.Open(a)
+	if err != nil {
+		return false, err
+	}
+	defer fa.Close()
+	fb, err := os.Open(b)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer fb.Close()
+	sa, err := fa.Stat()
+	if err != nil {
+		return false, err
+	}
+	sb, err := fb.Stat()
+	if err != nil {
+		return false, err
+	}
+	if sa.Size() != sb.Size() {
+		return false, nil
+	}
+	ba, bb := make([]byte, 1<<20), make([]byte, 1<<20)
+	for {
+		na, ea := io.ReadFull(fa, ba)
+		nb, eb := io.ReadFull(fb, bb)
+		if na != nb || !bytes.Equal(ba[:na], bb[:nb]) {
+			return false, nil
+		}
+		if ea == io.EOF || ea == io.ErrUnexpectedEOF {
+			return eb == ea, nil
+		}
+		if ea != nil {
+			return false, ea
+		}
+		if eb != nil {
+			return false, eb
+		}
+	}
 }
 
 // fetchGVisor downloads gVisor's tarball for arch as allmyram-fetch, so no

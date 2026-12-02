@@ -74,3 +74,14 @@ func TestUnknownSubcommandIsUsageError(t *testing.T) {
 		t.Fatalf("stderr has no usage: %q", stderr.String())
 	}
 }
+
+func TestInstallRefusesUnknownDieAfterStep(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"install", "--test-die-after=everything"}, strings.NewReader(""), &stdout, &stderr)
+	if code != 2 {
+		t.Fatalf("exit %d, want 2; stderr: %s", code, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "binaries, files") {
+		t.Fatalf("stderr does not list the known steps: %q", stderr.String())
+	}
+}

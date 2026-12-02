@@ -7,7 +7,7 @@ package hostinstall
 
 import (
 	"bytes"
-	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -44,23 +44,39 @@ const (
 	runtimeDomain = "container_runtime_t"
 )
 
-// DieAfterStep is a test hook: when it names a step ("binaries"), install
-// exits with status 137 right after that step, as if killed by SIGKILL, so an
-// acceptance test can check that a rerun recovers from an interrupted
-// install. allmyram-warden install sets it from a flag its help never shows.
-var DieAfterStep string
+// dieAfterSteps are the points the test hook can stop at: "binaries" once
+// the binaries are in place, "files" once the rendered files are written and
+// before any unit restarts.
+var dieAfterSteps = []string{"binaries", "files"}
+
+// dieAfterStep is a test hook: when it names a step, install exits with
+// status 137 right after that step, as if killed by SIGKILL, so an acceptance
+// test can check that a rerun recovers from an interrupted install.
+var dieAfterStep string
+
+// SetDieAfter sets the test hook's step. allmyram-warden install calls it
+// from a flag its help never shows.
+func SetDieAfter(step string) error {
+	if !slices.Contains(dieAfterSteps, step) {
+		return fmt.Errorf("--test-die-after must be one of %s, got %q", strings.Join(dieAfterSteps, ", "), step)
+	}
+	dieAfterStep = step
+	return nil
+}
 
 func dieAfter(step string) {
-	if DieAfterStep == step {
+	if dieAfterStep == step {
 		os.Exit(137)
 	}
 }
 
 // runnerUnits are the runner's units in dependency order, each with the files
-// whose change means it must restart. A new BinDir shows up as a change to
+// it reads when it starts: a unit started before one of them last changed
+// runs on old settings and must restart. A new BinDir shows up as a change to
 // allmyram-containerd.service, whose ExecStart names it. The gVisor handler
 // settings and the CNI config are containerd's too: it reads them when it
-// starts.
+// starts. The binaries in /usr/local/bin count as files: install rewrites one
+// only when its content changes.
 var runnerUnits = []struct {
 	name string
 	deps []string
@@ -93,8 +109,13 @@ func ApplyRunner(p Plan, f Facts, stdout, stderr io.Writer) int {
 		return fail(errors.New("install.sh set this host up, and moving it to this installer is not built yet; keep using install.sh here for now"))
 	}
 
-	// changed holds every file whose content this run replaced.
-	changed := map[string]bool{}
+	// What an interrupted run left: containerd's config check's temp file.
+	stale, _ := filepath.Glob(filepath.Join(filepath.Dir(containerdTOML), ".config-check-*.toml"))
+	for _, p := range stale {
+		if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fail(err)
+		}
+	}
 
 	fmt.Fprintln(stdout, "== users")
 	if err := ensureUsers(RoleRunner); err != nil {
@@ -106,14 +127,8 @@ func ApplyRunner(p Plan, f Facts, stdout, stderr io.Writer) int {
 	}
 
 	fmt.Fprintln(stdout, "== binaries")
-	before := fileDigests(installedAllmyram, installedWarden)
 	if err := installBinaries(); err != nil {
 		return fail(err)
-	}
-	for path, sum := range fileDigests(installedAllmyram, installedWarden) {
-		if sum != before[path] {
-			changed[path] = true
-		}
 	}
 	fmt.Fprintln(stdout, BinDir())
 	dieAfter("binaries")
@@ -134,39 +149,37 @@ func ApplyRunner(p Plan, f Facts, stdout, stderr io.Writer) int {
 	if err := checkContainerdConfig(files); err != nil {
 		return fail(err)
 	}
-	if err := writeAndLabel(files, f.SELinuxPresent, changed, stdout); err != nil {
+	if err := writeAndLabel(files, f.SELinuxPresent, stdout); err != nil {
 		return fail(err)
 	}
+	dieAfter("files")
 
 	runnerGID, err := lookupGID("allmyram-runner")
 	if err != nil {
 		return fail(err)
 	}
-	keyChanged, err := installHostKey(p, runnerGID, stdout)
-	if err != nil {
+	if err := installHostKey(p, runnerGID, stdout); err != nil {
 		return fail(err)
 	}
-	if keyChanged {
-		changed[hostKeyPath], changed[hostKeyPath+".pub"] = true, true
-	}
 
-	trustBefore := fileDigests(trustPath)[trustPath]
 	switch {
 	case p.Join:
+		// WriteTrust rewrites trust.json, so the runner restarts even when a
+		// rejoin comes out the same: its host certificate is new.
 		if err := joinRunner(p, runnerGID, stdout, stderr); err != nil {
 			return fail(err)
 		}
-		// A rejoin replaces the host certificate even when trust.json comes
-		// out the same.
-		changed[trustPath] = true
 	case p.TailnetPeer.IsValid():
-		if err := hosttrust.SetTailnetPeer(etcDir, p.TailnetPeer, runnerGID); err != nil {
+		// The same peer again leaves trust.json alone, so it does not restart
+		// the runner and stop its jobs.
+		same, err := trustPeerIs(p.TailnetPeer.String())
+		if err != nil {
 			return fail(err)
 		}
-		// The same peer again changes nothing, and must not restart the
-		// runner and stop its jobs.
-		if fileDigests(trustPath)[trustPath] != trustBefore {
-			changed[trustPath] = true
+		if !same {
+			if err := hosttrust.SetTailnetPeer(etcDir, p.TailnetPeer, runnerGID); err != nil {
+				return fail(err)
+			}
 		}
 	}
 	// The name is the host certificate's from here on, so it is kept even if
@@ -176,7 +189,7 @@ func ApplyRunner(p Plan, f Facts, stdout, stderr io.Writer) int {
 	}
 	joined := exists(trustPath) && stateCertExists()
 	if joined {
-		if err := writeAndLabel([]hostrender.File{runnerJSON}, f.SELinuxPresent, changed, stdout); err != nil {
+		if err := writeAndLabel([]hostrender.File{runnerJSON}, f.SELinuxPresent, stdout); err != nil {
 			return fail(err)
 		}
 	}
@@ -192,7 +205,9 @@ func ApplyRunner(p Plan, f Facts, stdout, stderr io.Writer) int {
 		}
 		_ = run("systemctl", "disable", "--quiet", "--now", "allmyram-runner") // absent on a first install
 	}
-	restart := unitsToRestart(units, changed, unitActive)
+	// Decided from the host, not from what this run wrote, so a rerun after
+	// an interrupted or failed run still restarts what that run changed.
+	restart := unitsToRestart(units, unitStartedAt, fileModTime)
 	if err := restartUnits(units, restart, stderr); err != nil {
 		return fail(err)
 	}
@@ -225,8 +240,12 @@ then here, pasting the invite when asked:
 	}
 
 	// The old versions' directories go only once the units run the new one.
-	if err := pruneBinDirs(); err != nil {
+	kept, err := pruneBinDirs()
+	if err != nil {
 		fmt.Fprintf(stderr, "warning: removing old versions under %s: %v\n", binRoot, err)
+	}
+	for _, dir := range kept {
+		fmt.Fprintf(stdout, "kept %s: running processes still use it; a later install removes it\n", dir)
 	}
 
 	fmt.Fprintln(stdout, "\n== status")
@@ -330,15 +349,14 @@ func checkContainerdConfig(files []hostrender.File) error {
 	return nil
 }
 
-// writeAndLabel writes files, records each one replaced in changed, prints
-// it, and with SELinux gives it its policy label.
-func writeAndLabel(files []hostrender.File, selinux bool, changed map[string]bool, stdout io.Writer) error {
+// writeAndLabel writes files, prints each one replaced, and with SELinux
+// gives it its policy label.
+func writeAndLabel(files []hostrender.File, selinux bool, stdout io.Writer) error {
 	written, err := writeRendered(files)
 	if err != nil {
 		return err
 	}
 	for _, p := range written {
-		changed[p] = true
 		fmt.Fprintln(stdout, "wrote", p)
 	}
 	if selinux && len(written) > 0 {
@@ -398,17 +416,22 @@ func writeFileAs(path string, content []byte, mode fs.FileMode, gid int) error {
 	return pf.CloseAtomicallyReplace()
 }
 
-// unitsToRestart is the units, in order, that must restart: those with a
-// changed dependency, and those not running.
-func unitsToRestart(units []string, changed map[string]bool, active func(string) bool) []string {
+// unitsToRestart is the units, in order, that must restart: those not
+// running, and those that started before one of their files last changed.
+// startedAt gives when a unit became active, false when it is not active (or
+// that is unknown); modTime gives a file's mtime, false when it is missing.
+func unitsToRestart(units []string, startedAt, modTime func(string) (time.Time, bool)) []string {
 	var restart []string
 	for _, u := range runnerUnits {
 		if !slices.Contains(units, u.name) {
 			continue
 		}
-		need := !active(u.name)
+		start, active := startedAt(u.name)
+		need := !active
 		for _, d := range u.deps {
-			need = need || changed[d]
+			if mt, ok := modTime(d); ok && mt.After(start) {
+				need = true
+			}
 		}
 		if need {
 			restart = append(restart, u.name)
@@ -417,12 +440,36 @@ func unitsToRestart(units []string, changed map[string]bool, active func(string)
 	return restart
 }
 
+func fileModTime(path string) (time.Time, bool) {
+	st, err := os.Stat(path)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return st.ModTime(), true
+}
+
+// trustPeerIs reports whether trust.json already names peer as the egress
+// self-check's tailnet peer.
+func trustPeerIs(peer string) (bool, error) {
+	b, err := os.ReadFile(trustPath)
+	if err != nil {
+		return false, err
+	}
+	var tf struct {
+		Peer string `json:"egress_check_tailnet_peer"`
+	}
+	if err := json.Unmarshal(b, &tf); err != nil {
+		return false, fmt.Errorf("%s: %w", trustPath, err)
+	}
+	return tf.Peer == peer, nil
+}
+
 // installHostKey puts the runner's host key in place: the --host-key copy, or
 // a new one when there is none. A host certificate names one key, so one made
 // for another key is removed, and the runner must rejoin. The private half is
 // root's and readable by allmyram-runner's group, so the join and the runner
-// can read it. It reports whether the key changed.
-func installHostKey(p Plan, runnerGID int, stdout io.Writer) (changed bool, err error) {
+// can read it.
+func installHostKey(p Plan, runnerGID int, stdout io.Writer) error {
 	dropCert := func(why string) error {
 		removed, err := removeStateCert()
 		if removed {
@@ -438,10 +485,10 @@ func installHostKey(p Plan, runnerGID int, stdout io.Writer) (changed bool, err 
 			// No key to compare with, so a certificate here cannot be known
 			// to name this one.
 			if err := dropCert("the old host key is missing"); err != nil {
-				return false, err
+				return err
 			}
 		case err != nil:
-			return false, err
+			return err
 		default:
 			same, cerr := sameKey(old, p.HostKeyPubIn)
 			if cerr != nil {
@@ -450,37 +497,36 @@ func installHostKey(p Plan, runnerGID int, stdout io.Writer) (changed bool, err 
 				err = dropCert("the host key changed")
 			}
 			if err != nil {
-				return false, err
+				return err
 			}
 		}
-		written, err := writeRendered([]hostrender.File{
-			{Path: hostKeyPath, Mode: 0o640, Group: "allmyram-runner", Content: p.HostKeyIn},
+		// The public half first, as GenerateHostKey writes it: a public half
+		// without its private one is what an interrupted write leaves.
+		if _, err := writeRendered([]hostrender.File{
 			{Path: hostKeyPath + ".pub", Mode: 0o644, Content: p.HostKeyPubIn},
-		})
-		if err != nil {
-			return false, err
+			{Path: hostKeyPath, Mode: 0o640, Group: "allmyram-runner", Content: p.HostKeyIn},
+		}); err != nil {
+			return err
 		}
-		changed = len(written) > 0
 	case !exists(hostKeyPath):
 		// A public half alone is what an interrupted generation leaves.
 		if err := os.Remove(hostKeyPath + ".pub"); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return false, err
+			return err
 		}
 		if err := dropCert("a new host key"); err != nil {
-			return false, err
+			return err
 		}
 		if err := hosttrust.GenerateHostKey(hostKeyPath); err != nil {
-			return false, err
+			return err
 		}
-		changed = true
 	}
 	if err := os.Chown(hostKeyPath, 0, runnerGID); err != nil {
-		return changed, err
+		return err
 	}
 	if err := os.Chmod(hostKeyPath, 0o640); err != nil {
-		return changed, err
+		return err
 	}
-	return changed, os.Chmod(hostKeyPath+".pub", 0o644)
+	return os.Chmod(hostKeyPath+".pub", 0o644)
 }
 
 // sameKey reports whether pub is the public half of the private key priv.
@@ -519,6 +565,8 @@ func joinRunner(p Plan, runnerGID int, stdout, stderr io.Writer) error {
 		if err != nil || !bytes.Equal(certNow, certBefore) {
 			return fmt.Errorf("%s; the join already replaced the host certificate, so the runner stays stopped. %s", what, again)
 		}
+		// This run may have written new unit files already.
+		_ = run("systemctl", "daemon-reload")
 		if err := run("systemctl", "start", "allmyram-runner"); err != nil {
 			return fmt.Errorf("%s; nothing changed, but starting the runner again failed (%v). %s", what, err, again)
 		}
@@ -688,24 +736,6 @@ func componentVersions() (string, error) {
 	return fmt.Sprintf("containerd %s, runc %s, gVisor %s (%s)",
 		cf.Components["containerd"].Version, cf.Components["runc"].Version,
 		cf.Components["gvisor"].Version, BinDir()), nil
-}
-
-// fileDigests is the sha256 of each file, "" for one that cannot be read.
-func fileDigests(paths ...string) map[string]string {
-	sums := map[string]string{}
-	for _, p := range paths {
-		sums[p] = ""
-		f, err := os.Open(p)
-		if err != nil {
-			continue
-		}
-		h := sha256.New()
-		if _, err := io.Copy(h, f); err == nil {
-			sums[p] = string(h.Sum(nil))
-		}
-		f.Close()
-	}
-	return sums
 }
 
 // lastLines is the last n lines of out, for an error message.

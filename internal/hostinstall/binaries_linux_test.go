@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"syscall"
 	"testing"
+	"time"
 )
 
 // Under root's usual 022 or a hardened 027, the installed binary must still be
@@ -56,6 +57,46 @@ func TestCopyExecutableOntoItselfFixesMode(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(p); string(b) != "binary" {
 		t.Fatalf("content = %q", b)
+	}
+}
+
+// The same bytes again leave the installed file alone, mtime included:
+// install restarts a unit whose binary is newer than its start.
+func TestCopyExecutableKeepsAnIdenticalFile(t *testing.T) {
+	dir := t.TempDir()
+	src, dst := filepath.Join(dir, "src"), filepath.Join(dir, "dst")
+	for _, p := range []string{src, dst} {
+		if err := os.WriteFile(p, []byte("binary"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := time.Now().Add(-time.Hour).Truncate(time.Second)
+	if err := os.Chtimes(dst, old, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := copyExecutable(src, dst); err != nil {
+		t.Fatal(err)
+	}
+	st, err := os.Stat(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !st.ModTime().Equal(old) {
+		t.Errorf("an identical file was rewritten (mtime %v, was %v)", st.ModTime(), old)
+	}
+	if st.Mode().Perm() != 0o755 {
+		t.Errorf("mode = %v, want 0755", st.Mode().Perm())
+	}
+
+	// Different bytes of the same length are copied.
+	if err := os.WriteFile(src, []byte("BINARY"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := copyExecutable(src, dst); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(dst); string(b) != "BINARY" {
+		t.Errorf("dst = %q, want the new bytes", b)
 	}
 }
 

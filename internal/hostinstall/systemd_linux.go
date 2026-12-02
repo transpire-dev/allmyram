@@ -11,6 +11,7 @@ import (
 	"io"
 	"os/exec"
 	"strings"
+	"time"
 )
 
 // restartUnits reloads systemd's unit files, enables every unit in enable and
@@ -40,6 +41,28 @@ func restartUnits(enable, restart []string, stderr io.Writer) error {
 // unitActive reports whether unit is active.
 func unitActive(unit string) bool {
 	return exec.Command("systemctl", "is-active", "--quiet", unit).Run() == nil
+}
+
+// unitStartedAt is when unit last became active, false when it is not
+// active or systemd does not say. The time is systemd's realtime stamp, to
+// the microsecond, so it compares with file mtimes; the monotonic one would
+// need converting, and stops while the host sleeps.
+func unitStartedAt(unit string) (time.Time, bool) {
+	if !unitActive(unit) {
+		return time.Time{}, false
+	}
+	out, err := exec.Command("systemctl", "show", "--timestamp=us+utc", "-p", "ActiveEnterTimestamp", "--value", unit).Output()
+	if err != nil {
+		return time.Time{}, false
+	}
+	t, err := parseUnitTimestamp(string(out))
+	return t, err == nil
+}
+
+// parseUnitTimestamp parses systemctl's --timestamp=us+utc form, such as
+// "Wed 2026-12-02 21:17:58.227615 UTC".
+func parseUnitTimestamp(s string) (time.Time, error) {
+	return time.Parse("Mon 2006-01-02 15:04:05.000000 MST", strings.TrimSpace(s))
 }
 
 // unitState is systemctl is-active's word for unit: active, inactive,

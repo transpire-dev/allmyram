@@ -14,9 +14,9 @@
 # the host is reported on stderr and skipped. A file sha256sum cannot read
 # (an nsfs bind mount left by a runtime, say) is reported on stderr and the
 # script exits non-zero after printing the rest. Sockets and directories have
-# no checksum; an empty directory that
-# appears (such as /run/containerd/s, the mount point systemd makes for
-# allmyram-containerd's BindPaths) does not show up here.
+# no checksum; an empty directory that appears (such as /run/containerd/s,
+# the mount point systemd makes for allmyram-containerd's BindPaths) does not
+# show up here.
 set -euo pipefail
 
 dirs=()
@@ -30,7 +30,8 @@ done
 [[ ${#dirs[@]} -gt 0 ]] || exit 0
 # Symlinks are listed with their targets ("link -> <target>  <path>"), so a
 # link retargeted between two unchanged files still shows up in the diff.
+# Each line is keyed by its path for the sort, and the key cut off after.
 {
-  find "${dirs[@]}" -xdev -type f -exec sha256sum {} +
-  find "${dirs[@]}" -xdev -type l -printf 'link -> %l  %p\n'
-} | sort -k2
+  find "${dirs[@]}" -xdev -type f -exec sha256sum {} + | awk '{ path = $0; sub(/^[^ ]+  /, "", path); print path "\t" $0 }'
+  find "${dirs[@]}" -xdev -type l -printf '%p\tlink -> %l  %p\n'
+} | LC_ALL=C sort -t "$(printf '\t')" -k1,1 | cut -f2-

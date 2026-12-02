@@ -18,7 +18,8 @@ import (
 
 // dieAfterFlag is a test hook, never shown in the help: --test-die-after=STEP
 // makes install exit with status 137, as if killed by SIGKILL, right after
-// STEP (only "binaries" is known). The acceptance test uses it to interrupt
+// STEP: "binaries", or "files" (the rendered files written, no unit
+// restarted). The acceptance test uses it to interrupt
 // an install at a known point and check that a rerun recovers. It is a flag,
 // not an environment variable, because sudo's env_reset drops the
 // environment and the test host's sudo grant names this binary alone.
@@ -31,7 +32,10 @@ func install(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	var rest []string
 	for _, a := range args {
 		if step, ok := strings.CutPrefix(a, dieAfterFlag); ok {
-			hostinstall.DieAfterStep = step
+			if err := hostinstall.SetDieAfter(step); err != nil {
+				fmt.Fprintf(stderr, "allmyram-warden install: %v\n", err)
+				return 2
+			}
 			continue
 		}
 		rest = append(rest, a)

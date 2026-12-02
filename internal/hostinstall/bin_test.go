@@ -38,3 +38,24 @@ func TestStaleBinDirsKeepsOnlyCurrent(t *testing.T) {
 		t.Fatalf("missing root: %v, %v", got, err)
 	}
 }
+
+func TestBinDirsInUse(t *testing.T) {
+	old, older := binRoot+"/aaaaaaaaaaaa", binRoot+"/bbbbbbbbbbbb"
+	stale := []string{old, older}
+	exes := []string{
+		"/usr/bin/bash",
+		old + "/containerd-shim-runsc-v1 (deleted)",     // a shim from a pruned-then-replaced file
+		binRoot + "/aaaaaaaaaaaa-other/runsc",           // a prefix of the name, not the directory
+		"/var/lib/allmyram/bin/cccccccccccc/containerd", // the current version
+	}
+	busy := binDirsInUse(stale, exes)
+	if !busy[old] {
+		t.Errorf("%s is used by a shim but not kept", old)
+	}
+	if busy[older] {
+		t.Errorf("%s is used by nothing but kept", older)
+	}
+	if len(busy) != 1 {
+		t.Errorf("busy = %v, want only %s", busy, old)
+	}
+}

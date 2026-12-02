@@ -81,7 +81,7 @@ func TestWriteRenderedSkipsUnchangedFiles(t *testing.T) {
 
 func TestUnitsToRestart(t *testing.T) {
 	all := []string{"allmyram-containerd", "allmyram-egress", "allmyram-warden", "allmyram-runner"}
-	active := func(string) bool { return true }
+	start := time.Date(2026, 12, 2, 21, 0, 0, 0, time.UTC)
 	for _, c := range []struct {
 		name    string
 		units   []string
@@ -101,17 +101,46 @@ func TestUnitsToRestart(t *testing.T) {
 		{"runner left out when unjoined", all[:3], []string{trustPath, installedAllmyram}, "allmyram-runner", nil},
 		{"a file no unit reads", all, []string{registriesPath}, "", nil},
 	} {
-		isActive := active
-		if c.down != "" {
-			isActive = func(u string) bool { return u != c.down }
+		// Every unit started at start; every file was last written before
+		// it, except the changed ones, written after.
+		started := func(u string) (time.Time, bool) { return start, u != c.down }
+		modTime := func(p string) (time.Time, bool) {
+			if slices.Contains(c.changed, p) {
+				return start.Add(time.Microsecond), true
+			}
+			return start.Add(-time.Hour), true
 		}
-		changed := map[string]bool{}
-		for _, p := range c.changed {
-			changed[p] = true
-		}
-		if got := unitsToRestart(c.units, changed, isActive); !slices.Equal(got, c.want) {
+		if got := unitsToRestart(c.units, started, modTime); !slices.Equal(got, c.want) {
 			t.Errorf("%s: restart %v, want %v", c.name, got, c.want)
 		}
+	}
+}
+
+// A file missing from the host restarts nothing on its own: runner.json does
+// not exist before a join.
+func TestUnitsToRestartIgnoresMissingFiles(t *testing.T) {
+	start := time.Date(2026, 12, 2, 21, 0, 0, 0, time.UTC)
+	got := unitsToRestart([]string{"allmyram-runner"},
+		func(string) (time.Time, bool) { return start, true },
+		func(string) (time.Time, bool) { return time.Time{}, false })
+	if len(got) != 0 {
+		t.Fatalf("restart %v, want nothing", got)
+	}
+}
+
+// A file written in the same second as a unit's start, but after it, still
+// counts: the start is read to the microsecond.
+func TestParseUnitTimestamp(t *testing.T) {
+	got, err := parseUnitTimestamp("Wed 2026-12-02 21:17:58.227615 UTC\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := time.Date(2026, 12, 2, 21, 17, 58, 227615000, time.UTC)
+	if !got.Equal(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	if _, err := parseUnitTimestamp(""); err == nil {
+		t.Error("an empty timestamp (a unit never started) parsed")
 	}
 }
 

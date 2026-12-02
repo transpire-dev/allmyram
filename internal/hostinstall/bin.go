@@ -6,6 +6,7 @@ package hostinstall
 import (
 	"os"
 	"path/filepath"
+	"strings"
 
 	"allmyram.org/internal/components"
 )
@@ -40,4 +41,20 @@ func staleBinDirs(root, keep string) ([]string, error) {
 		}
 	}
 	return stale, nil
+}
+
+// binDirsInUse is those of dirs that hold the executable of a running
+// process, given the targets of /proc/PID/exe. A file replaced or removed
+// since it started reads "<path> (deleted)", and still counts.
+func binDirsInUse(dirs, exes []string) map[string]bool {
+	busy := map[string]bool{}
+	for _, exe := range exes {
+		exe = strings.TrimSuffix(exe, " (deleted)")
+		for _, d := range dirs {
+			if strings.HasPrefix(exe, d+"/") {
+				busy[d] = true
+			}
+		}
+	}
+	return busy
 }
