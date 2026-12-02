@@ -58,17 +58,29 @@ func waitForSelfCheck(limit time.Duration) string {
 	}
 }
 
-// selfCheckVerdict reads the verdict out of the runner's journal, matched as a
-// line's message so a client's string, which only ever appears as a value,
-// can't pass for it.
+// selfCheckVerdict reads the latest verdict out of the runner's journal:
+// a runner that install did not restart has run its periodic check since its
+// start, and only the last one says whether it takes jobs now. Verdicts are
+// matched as a line's message so a client's string, which only ever appears
+// as a value, can't pass for it.
 func selfCheckVerdict(log []byte) (verdict string, done bool) {
+	last := func(re *regexp.Regexp) int {
+		m := re.FindAllIndex(log, -1)
+		if len(m) == 0 {
+			return -1
+		}
+		return m[len(m)-1][0]
+	}
+	passed := last(selfcheck.PassedLine)
+	failed := max(last(selfcheck.CheckFailedLine), last(selfcheck.FailedLine))
 	switch {
-	case selfcheck.PassedLine.Match(log):
+	case passed < 0 && failed < 0:
+		return "", false
+	case passed > failed:
 		return selfCheckPassed, true
-	case selfcheck.CheckFailedLine.Match(log), selfcheck.FailedLine.Match(log):
+	default:
 		return selfCheckFailed, true
 	}
-	return "", false
 }
 
 // printSelfCheckLines writes the runner's self-check report lines, and any

@@ -150,17 +150,24 @@ func ApplyRunner(p Plan, f Facts, stdout, stderr io.Writer) int {
 		changed[hostKeyPath], changed[hostKeyPath+".pub"] = true, true
 	}
 
+	trustBefore := fileDigests(trustPath)[trustPath]
 	switch {
 	case p.Join:
 		if err := joinRunner(p, runnerGID, stdout, stderr); err != nil {
 			return fail(err)
 		}
+		// A rejoin replaces the host certificate even when trust.json comes
+		// out the same.
 		changed[trustPath] = true
 	case p.TailnetPeer.IsValid():
 		if err := hosttrust.SetTailnetPeer(etcDir, p.TailnetPeer, runnerGID); err != nil {
 			return fail(err)
 		}
-		changed[trustPath] = true
+		// The same peer again changes nothing, and must not restart the
+		// runner and stop its jobs.
+		if fileDigests(trustPath)[trustPath] != trustBefore {
+			changed[trustPath] = true
+		}
 	}
 	// The name is the host certificate's from here on, so it is kept even if
 	// a later step fails.
@@ -428,6 +435,11 @@ func installHostKey(p Plan, runnerGID int, stdout io.Writer) (changed bool, err 
 		old, err := os.ReadFile(hostKeyPath)
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
+			// No key to compare with, so a certificate here cannot be known
+			// to name this one.
+			if err := dropCert("the old host key is missing"); err != nil {
+				return false, err
+			}
 		case err != nil:
 			return false, err
 		default:

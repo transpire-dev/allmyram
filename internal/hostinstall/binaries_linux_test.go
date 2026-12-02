@@ -41,6 +41,24 @@ func TestCopyExecutableIgnoresUmask(t *testing.T) {
 	}
 }
 
+// Install run from /usr/local/bin copies each binary onto itself; it must
+// still leave the mode allmyram-fetch needs.
+func TestCopyExecutableOntoItselfFixesMode(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "allmyram")
+	if err := os.WriteFile(p, []byte("binary"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := copyExecutable(p, p); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := os.Stat(p); err != nil || st.Mode().Perm() != 0o755 {
+		t.Fatalf("mode = %v (err %v), want 0755", st.Mode().Perm(), err)
+	}
+	if b, _ := os.ReadFile(p); string(b) != "binary" {
+		t.Fatalf("content = %q", b)
+	}
+}
+
 func TestCopyDownloadRefusesFIFO(t *testing.T) {
 	dir := t.TempDir()
 	fifo := filepath.Join(dir, "fifo")

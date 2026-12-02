@@ -65,7 +65,9 @@ func installBinaries() error {
 // allmyram-fetch could not run the file) so a process running the old file never sees half a file.
 func copyExecutable(src, dst string) error {
 	if a, b := filepath.Clean(src), filepath.Clean(dst); a == b {
-		return nil
+		// Install run from /usr/local/bin (as update runs it): the file is
+		// already there, but its mode must still let allmyram-fetch run it.
+		return os.Chmod(dst, 0o755)
 	}
 	in, err := os.Open(src)
 	if err != nil {

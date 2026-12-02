@@ -165,6 +165,10 @@ func TestSelfCheckVerdict(t *testing.T) {
 		{"failed", stamp + "ERROR " + selfcheck.ReportMsg + " passed=false run_id=r\n", selfCheckFailed, true},
 		{"could not run", stamp + "ERROR " + selfcheck.CouldNotRunMsg + "; accepting no jobs err=x\n", selfCheckFailed, true},
 		{"a client's string", stamp + "INFO run cmd=\"x\\negress self-check passed=true\"\n", "", false},
+		{"a later failure wins", stamp + "INFO " + selfcheck.ReportMsg + " passed=true run_id=r\n" +
+			stamp + "ERROR " + selfcheck.ReportMsg + " passed=false run_id=s\n", selfCheckFailed, true},
+		{"a later pass wins", stamp + "ERROR " + selfcheck.CouldNotRunMsg + "; accepting no jobs err=x\n" +
+			stamp + "INFO " + selfcheck.ReportMsg + " passed=true run_id=s\n", selfCheckPassed, true},
 	} {
 		got, done := selfCheckVerdict([]byte(c.log))
 		if got != c.want || done != c.done {

@@ -6,6 +6,7 @@ package hostinstall
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -130,5 +131,26 @@ func TestRegroupDirsKeepsOtherModeBits(t *testing.T) {
 	st, _ := os.Stat(d)
 	if got, want := st.Mode()&(os.ModePerm|os.ModeSticky|os.ModeSetgid), 0o750|os.ModeSticky|os.ModeSetgid; got != want {
 		t.Fatalf("mode = %v, want %v", got, want)
+	}
+}
+
+// A directory install cannot open is an error, not one to skip: its group
+// would stay the old one while install reported success.
+func TestRegroupDirsFailsOnUnreadableDirectory(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root opens a mode-0 directory")
+	}
+	parent := realTempDir(t)
+	locked := filepath.Join(parent, "run-1")
+	if err := os.Mkdir(locked, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(locked, 0o755) })
+	err := regroupDirs([]string{parent}, os.Getgid(), os.Getgid())
+	if err == nil {
+		t.Fatal("regroupDirs skipped a directory it could not open")
+	}
+	if !strings.Contains(err.Error(), locked) {
+		t.Fatalf("error does not name %s: %v", locked, err)
 	}
 }
