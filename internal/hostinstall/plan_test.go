@@ -1,0 +1,269 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
+package hostinstall
+
+import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/tailscale/tailcat"
+	"tailscale.com/types/key"
+
+	"allmyram.org/internal/hosttrust"
+	"allmyram.org/internal/join"
+)
+
+// goodFacts is a healthy runner host with nothing installed.
+func goodFacts() Facts {
+	tools := map[string]bool{}
+	for _, t := range []string{"ip", "nft", "setfacl", "useradd", "groupadd", "systemctl", "journalctl", "ssh-keygen", "semanage", "restorecon"} {
+		tools[t] = true
+	}
+	return Facts{EUID: 0, Hostname: "smaug.example.net", Arch: "amd64", Systemd: true, CgroupV2: true,
+		Tools: tools, HostPayload: true}
+}
+
+func runnerInputs() Inputs { return Inputs{Role: RoleRunner, GPU: "auto"} }
+
+func testInviteLine(t *testing.T) string {
+	t.Helper()
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ci := &tailcat.ConnInfo{
+		ServerPublic:      tailcat.NodePublic{NodePublic: key.NewNode().Public()},
+		ServerDiscoPublic: tailcat.DiscoPublic{DiscoPublic: key.NewDisco().Public()},
+		PresharedKey:      tailcat.NewPresharedKey(),
+		RegionID:          1,
+	}
+	return join.Invite{Addr: ci.Addr(), SignKey: pub}.String() + "\n"
+}
+
+func writeKeyPair(t *testing.T, dir, name string) string {
+	t.Helper()
+	pub, priv, err := hosttrust.NewHostKeyPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, priv, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path+".pub", pub, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func writeFile(t *testing.T, dir, name, body string) string {
+	t.Helper()
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestPlanRefusals(t *testing.T) {
+	dir := t.TempDir()
+	keyA := writeKeyPair(t, dir, "a")
+	keyB := writeKeyPair(t, dir, "b")
+	mismatch := filepath.Join(dir, "mismatch")
+	if err := os.WriteFile(mismatch, mustRead(t, keyA), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(mismatch+".pub", mustRead(t, keyB+".pub"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	badRegs := writeFile(t, dir, "badregs", "# fine\nregistry.example.com:5000\nnot a registry\n")
+
+	tests := []struct {
+		name   string
+		mutate func(*Inputs, *Facts)
+		invite string
+		want   string
+	}{
+		{"not root", func(_ *Inputs, f *Facts) { f.EUID = 1000 }, "", "sudo allmyram-warden install"},
+		{"no systemd", func(_ *Inputs, f *Facts) { f.Systemd = false }, "", "systemd"},
+		{"no cgroup v2", func(_ *Inputs, f *Facts) { f.CgroupV2 = false }, "", "unified_cgroup_hierarchy"},
+		{"arch", func(_ *Inputs, f *Facts) { f.Arch = "riscv64" }, "", "amd64 and arm64"},
+		{"no payload", func(_ *Inputs, f *Facts) { f.HostPayload = false }, "", "just build-linux"},
+		{"missing tool", func(_ *Inputs, f *Facts) { f.Tools["nft"] = false; f.Tools["setfacl"] = false }, "", "nft, setfacl"},
+		{"ssh-keygen with host key", func(in *Inputs, f *Facts) { in.HostKey = keyA; f.Tools["ssh-keygen"] = false }, "", "ssh-keygen"},
+		{"selinux tools", func(_ *Inputs, f *Facts) { f.SELinuxEnforcing = true; f.Tools["semanage"] = false }, "", "semanage"},
+		{"name not a label", func(in *Inputs, _ *Facts) { in.Name = "Bad_Name" }, "", "--name"},
+		{"hostname not a label", func(_ *Inputs, f *Facts) { f.Hostname = "Smaug_1" }, "", "--name"},
+		{"peer not an IP", func(in *Inputs, f *Facts) { in.TailnetPeer = "laptop"; f.Joined = true }, "", "not an IP"},
+		{"peer without join", func(in *Inputs, _ *Facts) { in.TailnetPeer = "100.64.0.9" }, "", "add --join"},
+		{"host key mismatch", func(in *Inputs, _ *Facts) { in.HostKey = mismatch }, "", "not its public half"},
+		{"host key unreadable", func(in *Inputs, _ *Facts) { in.HostKey = filepath.Join(dir, "none") }, "", "--host-key"},
+		{"registries line", func(in *Inputs, _ *Facts) { in.Registries = badRegs }, "", "line 3"},
+		{"invite malformed", func(in *Inputs, _ *Facts) { in.Join = true }, "garbage\n", "allmyram invite"},
+		{"no invite", func(in *Inputs, _ *Facts) { in.Join = true }, "", "allmyram invite"},
+		{"sink under another name", func(in *Inputs, f *Facts) {
+			in.Role, in.Name = RoleSink, "other"
+			f.SinkJoined, f.SinkUnitName = true, "nas"
+		}, "", "--join"},
+		{"legacy helper", func(_ *Inputs, f *Facts) { f.LegacyHelper = true }, "", "usermod -l allmyram-warden allmyram-helper"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			in, f := runnerInputs(), goodFacts()
+			tt.mutate(&in, &f)
+			_, err := PlanInstall(in, f, strings.NewReader(tt.invite))
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("PlanInstall error = %v, want one containing %q", err, tt.want)
+			}
+		})
+	}
+}
+
+func mustRead(t *testing.T, path string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func TestPlanAcceptsGoodInputs(t *testing.T) {
+	dir := t.TempDir()
+	key := writeKeyPair(t, dir, "k")
+	regs := writeFile(t, dir, "regs", "# owner's\nregistry.example.com:5000\n\nghcr.io # images\n")
+	in := runnerInputs()
+	in.Join, in.HostKey, in.Registries, in.TailnetPeer, in.Name = true, key, regs, "100.64.0.9", "smaug"
+	in.AutoUpdate = "on"
+	p, err := PlanInstall(in, goodFacts(), strings.NewReader(testInviteLine(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Name != "smaug" || !p.Join || p.Invite == nil || p.TailnetPeer.String() != "100.64.0.9" {
+		t.Errorf("plan = %+v", p)
+	}
+	if !reflect.DeepEqual(p.Registries, []string{"registry.example.com:5000", "ghcr.io"}) || !p.RegistriesFromFlag {
+		t.Errorf("registries = %v (from flag %v)", p.Registries, p.RegistriesFromFlag)
+	}
+	if len(p.HostKeyIn) == 0 || len(p.HostKeyPubIn) == 0 {
+		t.Error("host key contents not carried in the plan")
+	}
+	if p.Record.Runner == nil || p.Record.Runner.Name != "smaug" || !p.Record.AutoUpdate {
+		t.Errorf("record = %+v", p.Record)
+	}
+}
+
+func TestPlanDefaultsNameToShortHostname(t *testing.T) {
+	p, err := PlanInstall(runnerInputs(), goodFacts(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Name != "smaug" {
+		t.Errorf("Name = %q, want smaug", p.Name)
+	}
+}
+
+func TestPlanSELinuxToolsPresent(t *testing.T) {
+	f := goodFacts()
+	f.SELinuxEnforcing = true
+	if _, err := PlanInstall(runnerInputs(), f, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPlanRerunKeepsStoredSettings(t *testing.T) {
+	f := goodFacts()
+	f.Record = Record{Runner: &RunnerRecord{Name: "smaug", GPU: "off"}, Sink: &SinkRecord{Name: "nas", OwnerKey: "ssh-ed25519 AAAA"}, AutoUpdate: true}
+	in := Inputs{Role: RoleRunner}
+	p, err := PlanInstall(in, f, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Name != "smaug" || p.Join {
+		t.Errorf("Name = %q, Join = %v; want smaug, false", p.Name, p.Join)
+	}
+	if !reflect.DeepEqual(p.Record, f.Record) {
+		t.Errorf("record changed on a flagless rerun: %+v", p.Record)
+	}
+}
+
+func TestPlanIsDeterministic(t *testing.T) {
+	dir := t.TempDir()
+	key := writeKeyPair(t, dir, "k")
+	line := testInviteLine(t)
+	in := runnerInputs()
+	in.Join, in.HostKey = true, key
+	a, err := PlanInstall(in, goodFacts(), strings.NewReader(line))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := PlanInstall(in, goodFacts(), strings.NewReader(line))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(a, b) {
+		t.Errorf("plans differ:\n%+v\n%+v", a, b)
+	}
+}
+
+func TestPlanDetectsInstallSh(t *testing.T) {
+	f := goodFacts()
+	f.InstallShHost, f.RunnerName = true, "oldname"
+	p, err := PlanInstall(runnerInputs(), f, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !p.Migrate || p.Name != "oldname" {
+		t.Errorf("Migrate = %v, Name = %q; want true, oldname", p.Migrate, p.Name)
+	}
+}
+
+func TestPlanAdoptsHandInstalledSink(t *testing.T) {
+	f := goodFacts()
+	f.SudoUser, f.SinkUnitName, f.SinkJoined = "gavin", "nas", true
+	p, err := PlanInstall(Inputs{Role: RoleSink}, f, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !p.AdoptSink || p.Name != "nas" {
+		t.Errorf("AdoptSink = %v, Name = %q; want true, nas", p.AdoptSink, p.Name)
+	}
+	if len(p.Warnings) != 1 || !strings.Contains(p.Warnings[0], "rejoin") || !strings.Contains(p.Warnings[0], "expected updates") {
+		t.Errorf("warnings = %q, want one about a rejoin for expected updates", p.Warnings)
+	}
+	if p.Record.Sink == nil || p.Record.Sink.Name != "nas" {
+		t.Errorf("record = %+v", p.Record)
+	}
+}
+
+func TestPlanWithoutSudoUser(t *testing.T) {
+	p, err := PlanInstall(runnerInputs(), goodFacts(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Warnings) != 0 {
+		t.Errorf("runner warnings = %q, want none", p.Warnings)
+	}
+	p, err = PlanInstall(Inputs{Role: RoleSink}, goodFacts(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Warnings) != 1 || !strings.Contains(p.Warnings[0], "usermod -aG allmyram-sink") {
+		t.Errorf("sink warnings = %q, want the usermod hint", p.Warnings)
+	}
+}
+
+func TestPlanSinkSkipsRunnerChecks(t *testing.T) {
+	f := goodFacts()
+	f.CgroupV2, f.HostPayload, f.Tools = false, false, map[string]bool{}
+	f.SudoUser = "gavin"
+	if _, err := PlanInstall(Inputs{Role: RoleSink}, f, nil); err != nil {
+		t.Fatal(err)
+	}
+}
