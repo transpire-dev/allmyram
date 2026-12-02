@@ -10,8 +10,11 @@
 #   sudo ~/allmyram-plan/host-checksums.sh > after.txt
 #   diff before.txt after.txt
 #
-# A directory that does not exist on the host is reported on stderr and
-# skipped. Sockets and directories have no checksum; an empty directory that
+# Symlinks are listed with their targets. A directory that does not exist on
+# the host is reported on stderr and skipped. A file sha256sum cannot read
+# (an nsfs bind mount left by a runtime, say) is reported on stderr and the
+# script exits non-zero after printing the rest. Sockets and directories have
+# no checksum; an empty directory that
 # appears (such as /run/containerd/s, the mount point systemd makes for
 # allmyram-containerd's BindPaths) does not show up here.
 set -euo pipefail
@@ -25,4 +28,9 @@ for d in /etc/containerd /var/lib/containerd /run/containerd /var/lib/cni /etc/c
   fi
 done
 [[ ${#dirs[@]} -gt 0 ]] || exit 0
-find "${dirs[@]}" -xdev -type f -exec sha256sum {} + | sort -k2
+# Symlinks are listed with their targets ("link -> <target>  <path>"), so a
+# link retargeted between two unchanged files still shows up in the diff.
+{
+  find "${dirs[@]}" -xdev -type f -exec sha256sum {} +
+  find "${dirs[@]}" -xdev -type l -printf 'link -> %l  %p\n'
+} | sort -k2
