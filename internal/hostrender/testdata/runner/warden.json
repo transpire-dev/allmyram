@@ -1,0 +1,13 @@
+{
+  "socket": "/run/allmyram-warden/warden.sock",
+  "cri_socket": "/run/allmyram/containerd/containerd.sock",
+  "cgroup_root": "/sys/fs/cgroup/allmyram.slice/allmyram-warden.service/jobs",
+  "self_cgroup": "/sys/fs/cgroup/allmyram.slice/allmyram-warden.service/warden",
+  "staging_root": "/var/lib/allmyram/staging",
+  "workspace_root": "/var/lib/allmyram/warden/workspaces",
+  "log_root": "/var/lib/allmyram/warden/logs",
+  "allowed_uid": 991,
+  "runner_uid": 991,
+  "runner_gid": 992,
+  "registries": ["ghcr.io"]
+}

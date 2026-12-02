@@ -1,0 +1,72 @@
+# allmyram's own containerd (2.4.2's config format, version 4), run by
+# allmyram-containerd.service as /etc/allmyram/containerd/config.toml. Every
+# path that containerd, its shims and the CNI plugins would otherwise share
+# with a containerd of the host's own is set here, under /var/lib/allmyram,
+# /run/allmyram or /etc/allmyram (experiment 31). Rendered by
+# internal/hostrender.
+version = 4
+root = '/var/lib/allmyram/containerd'
+state = '/run/allmyram/containerd'
+temp = '/var/lib/allmyram/containerd/tmp'
+imports = []
+
+[plugins]
+  # The allmyram-warden group may use containerd's socket. That is
+  # root-equivalent, which is why only the warden's user is in it (and, on a
+  # development host, the developer). The runner shares staging with the
+  # warden through a different group, allmyram-stage.
+  [plugins.'io.containerd.server.v1.grpc']
+    address = '/run/allmyram/containerd/containerd.sock'
+    gid = {{.WardenGID}}
+  [plugins.'io.containerd.server.v1.ttrpc']
+    address = '/run/allmyram/containerd/containerd.sock.ttrpc'
+  [plugins.'io.containerd.server.v1.debug']
+    address = '/run/allmyram/containerd/debug.sock'
+  [plugins.'io.containerd.internal.v1.opt']
+    path = '/var/lib/allmyram/containerd/opt'
+  [plugins.'io.containerd.image-verifier.v1.bindir']
+    bin_dir = '/var/lib/allmyram/containerd/image-verifier/bin'
+  [plugins.'io.containerd.nri.v1.nri']
+    disable = true
+  # The runc shim honours socket_dir; gVisor's runsc shim does not, so
+  # allmyram-containerd.service also binds a directory of its own over the
+  # place that shim uses.
+  [plugins.'io.containerd.shim.v1.manager']
+    socket_dir = '/run/allmyram/containerd/s'
+  [plugins.'io.containerd.cri.v1.runtime']
+    netns_mounts_under_state_dir = true
+    # containerd's CRI uses the first config in conf_dir:
+    # 05-allmyram-egress.conflist. use_internal_loopback gives each pod its
+    # loopback interface without the loopback CNI plugin.
+    [plugins.'io.containerd.cri.v1.runtime'.cni]
+      bin_dirs = ['{{.BinDir}}/cni']
+      conf_dir = '/etc/allmyram/cni'
+      use_internal_loopback = true
+    # Listing any runtime replaces containerd's built-in list, so runc (the
+    # default runtime) is listed beside runsc, which every job uses.
+    [plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.runc]
+      runtime_type = 'io.containerd.runc.v2'
+      [plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.runc.options]
+        Root = '/run/allmyram/containerd/runc'
+    # gVisor's own settings are in runsc.toml, beside this file.
+    [plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.runsc]
+      runtime_type = 'io.containerd.runsc.v1'
+      [plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.runsc.options]
+        TypeUrl = 'io.containerd.runsc.v1.options'
+        ConfigPath = '/etc/allmyram/containerd/runsc.toml'
+
+# containerd registers these two decoders whatever the file says; naming both
+# moves their paths. They run only for encrypted layers.
+[stream_processors]
+  [stream_processors.'io.containerd.ocicrypt.decoder.v1.tar']
+    accepts = ['application/vnd.oci.image.layer.v1.tar+encrypted']
+    returns = 'application/vnd.oci.image.layer.v1.tar'
+    path = 'ctd-decoder'
+    args = ['--decryption-keys-path', '/etc/allmyram/containerd/ocicrypt/keys']
+    env = ['OCICRYPT_KEYPROVIDER_CONFIG=/etc/allmyram/containerd/ocicrypt/ocicrypt_keyprovider.conf']
+  [stream_processors.'io.containerd.ocicrypt.decoder.v1.tar.gzip']
+    accepts = ['application/vnd.oci.image.layer.v1.tar+gzip+encrypted']
+    returns = 'application/vnd.oci.image.layer.v1.tar+gzip'
+    path = 'ctd-decoder'
+    args = ['--decryption-keys-path', '/etc/allmyram/containerd/ocicrypt/keys']
+    env = ['OCICRYPT_KEYPROVIDER_CONFIG=/etc/allmyram/containerd/ocicrypt/ocicrypt_keyprovider.conf']

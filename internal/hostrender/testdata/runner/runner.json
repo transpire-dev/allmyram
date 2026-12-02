@@ -1,0 +1,13 @@
+{
+  "name": "smaug",
+  "state_dir": "/var/lib/allmyram/runner/state",
+  "repo_dir": "/var/lib/allmyram/runner/repos",
+  "pads_root": "/var/lib/allmyram/runner/pads",
+  "staging_root": "/var/lib/allmyram/staging",
+  "workspace_root": "/var/lib/allmyram/warden/workspaces",
+  "warden_socket": "/run/allmyram-warden/warden.sock",
+  "trust_file": "/etc/allmyram/trust.json",
+  "host_key": "/etc/allmyram/runner-host-key",
+  "jobs_cgroup": "/sys/fs/cgroup/allmyram.slice/allmyram-warden.service/jobs",
+  "warden_cgroup": "/sys/fs/cgroup/allmyram.slice/allmyram-warden.service/warden"
+}

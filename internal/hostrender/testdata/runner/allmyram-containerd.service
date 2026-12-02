@@ -1,0 +1,34 @@
+# allmyram's own containerd, which only the warden's group may reach. It runs
+# the pinned binaries and shares no path with a containerd of the host's own
+# (config.toml, experiment 31). Rendered by internal/hostrender.
+[Unit]
+Description=allmyram containerd: the container runtime for the warden's jobs
+
+[Service]
+Type=notify
+Slice=allmyram.slice
+# containerd runs as root. It manages its own cgroups, and the shims it
+# starts stay in this unit's cgroup.
+Delegate=yes
+KillMode=mixed
+# containerd finds runc, the shims and its helpers through PATH.
+Environment=PATH=/var/lib/allmyram/bin/0123456789ab:/usr/sbin:/usr/bin:/sbin:/bin
+# Two paths that no setting moves, bound to allmyram's own directories in
+# this unit's mount namespace: libcni's result cache, and the sockets of
+# gVisor's shim. The host's directories are never written, except that
+# systemd makes the second one empty to mount over (experiment 31).
+BindPaths=/var/lib/allmyram/cni:/var/lib/cni /run/allmyram/containerd/shim-sockets:/run/containerd/s
+# systemd makes the two bind sources (and their parents) before it sets up
+# the mount namespace, which an ExecStartPre= would not: the binds apply to
+# it too. The runtime directory is removed when the unit stops; the state
+# directory is kept.
+RuntimeDirectory=allmyram/containerd/shim-sockets
+RuntimeDirectoryMode=0711
+StateDirectory=allmyram/cni
+StateDirectoryMode=0700
+ExecStart=/var/lib/allmyram/bin/0123456789ab/containerd --config /etc/allmyram/containerd/config.toml
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

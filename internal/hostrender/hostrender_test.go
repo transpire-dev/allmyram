@@ -1,0 +1,369 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
+package hostrender
+
+import (
+	"encoding/json"
+	"flag"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"testing"
+
+	"allmyram.org/internal/warden"
+)
+
+var update = flag.Bool("update", false, "rewrite the golden files in testdata")
+
+var runnerValues = RunnerValues{
+	BinDir:     "/var/lib/allmyram/bin/0123456789ab",
+	WardenGID:  990,
+	RunnerUID:  991,
+	RunnerGID:  992,
+	Name:       "smaug",
+	Registries: []string{"ghcr.io"},
+}
+
+var imageValues = ImageValues{
+	BinDir:     "/usr/libexec/allmyram/components",
+	WardenGID:  880,
+	Registries: []string{"ghcr.io"},
+}
+
+// checkGolden compares each file with testdata/<dir>/<base name of its path>
+// and fails on a golden file no rendered file matches. With -update it
+// rewrites the directory instead.
+func checkGolden(t *testing.T, dir string, files []File) {
+	t.Helper()
+	golden := filepath.Join("testdata", dir)
+	if *update {
+		if err := os.RemoveAll(golden); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(golden, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range files {
+			if err := os.WriteFile(filepath.Join(golden, path.Base(f.Path)), f.Content, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	seen := map[string]bool{}
+	for _, f := range files {
+		base := path.Base(f.Path)
+		if seen[base] {
+			t.Errorf("two rendered files are named %s", base)
+		}
+		seen[base] = true
+		want, err := os.ReadFile(filepath.Join(golden, base))
+		if err != nil {
+			t.Errorf("%s: %v (run go test ./internal/hostrender -update)", f.Path, err)
+			continue
+		}
+		if string(want) != string(f.Content) {
+			t.Errorf("%s differs from %s/%s (run go test ./internal/hostrender -update, then read the diff)\n--- got ---\n%s", f.Path, golden, base, f.Content)
+		}
+	}
+	entries, err := os.ReadDir(golden)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if !seen[e.Name()] {
+			t.Errorf("%s/%s matches no rendered file", golden, e.Name())
+		}
+	}
+}
+
+func paths(files []File) []string {
+	var p []string
+	for _, f := range files {
+		p = append(p, f.Path)
+	}
+	sort.Strings(p)
+	return p
+}
+
+func equalStrings(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func mustRunner(t *testing.T) []File {
+	t.Helper()
+	files, err := Runner(runnerValues)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return files
+}
+
+func mustSink(t *testing.T) []File {
+	t.Helper()
+	files, err := Sink(SinkValues{Name: "nas"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return files
+}
+
+func mustMac(t *testing.T) []File {
+	t.Helper()
+	files, err := MacImage(imageValues)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return files
+}
+
+func allRendered(t *testing.T) []File {
+	t.Helper()
+	var all []File
+	all = append(all, mustRunner(t)...)
+	all = append(all, mustSink(t)...)
+	all = append(all, mustMac(t)...)
+	return all
+}
+
+func TestRunnerMatchesGolden(t *testing.T) {
+	files := mustRunner(t)
+	checkGolden(t, "runner", files)
+	want := []string{
+		"/etc/allmyram/cni/05-allmyram-egress.conflist",
+		"/etc/allmyram/containerd/config.toml",
+		"/etc/allmyram/containerd/runsc.toml",
+		"/etc/allmyram/egress.nft",
+		"/etc/allmyram/runner.json",
+		"/etc/allmyram/warden.json",
+		"/etc/systemd/system/allmyram-containerd.service",
+		"/etc/systemd/system/allmyram-egress.service",
+		"/etc/systemd/system/allmyram-runner.service",
+		"/etc/systemd/system/allmyram-warden.service",
+		"/etc/systemd/system/allmyram.slice",
+	}
+	if got := paths(files); !equalStrings(got, want) {
+		t.Errorf("runner files = %v, want %v", got, want)
+	}
+	for _, f := range files {
+		wantMode, wantGroup := os.FileMode(0o644), ""
+		if f.Path == "/etc/allmyram/runner.json" {
+			wantMode, wantGroup = 0o640, "allmyram-runner"
+		}
+		if f.Mode != wantMode || f.Group != wantGroup {
+			t.Errorf("%s: mode %o group %q, want %o %q", f.Path, f.Mode, f.Group, wantMode, wantGroup)
+		}
+	}
+}
+
+func TestSinkMatchesGolden(t *testing.T) {
+	files := mustSink(t)
+	checkGolden(t, "sink", files)
+	if got, want := paths(files), []string{"/etc/systemd/system/allmyram-sink.service"}; !equalStrings(got, want) {
+		t.Errorf("sink files = %v, want %v", got, want)
+	}
+	if !strings.Contains(string(files[0].Content), "--name nas ") {
+		t.Errorf("the sink unit does not carry --name nas:\n%s", files[0].Content)
+	}
+}
+
+func TestMacImageMatchesGolden(t *testing.T) {
+	files := mustMac(t)
+	checkGolden(t, "mac", files)
+	want := []string{
+		"etc/allmyram/cni/05-allmyram-egress.conflist",
+		"etc/allmyram/containerd/config.toml",
+		"etc/allmyram/containerd/runsc.toml",
+		"etc/allmyram/egress.nft",
+		"usr/lib/systemd/system/allmyram-containerd.service",
+		"usr/lib/systemd/system/allmyram-egress.service",
+		"usr/lib/systemd/system/allmyram-proxy.service",
+		"usr/lib/systemd/system/allmyram-warden.service",
+		"usr/lib/systemd/system/allmyram.slice",
+	}
+	if got := paths(files); !equalStrings(got, want) {
+		t.Errorf("mac files = %v, want %v", got, want)
+	}
+	for _, f := range files {
+		if f.Mode != 0o644 || f.Group != "" {
+			t.Errorf("%s: mode %o group %q, want 644 and root", f.Path, f.Mode, f.Group)
+		}
+	}
+}
+
+var hostPaths = []string{"/run/containerd", "/var/lib/containerd", "/etc/containerd", "/etc/cni", "/opt/cni", "/usr/lib/cni"}
+
+func TestNoHostPathInRendered(t *testing.T) {
+	for _, f := range allRendered(t) {
+		content := string(f.Content)
+		if path.Base(f.Path) == "allmyram-containerd.service" {
+			// The BindPaths= targets are the one place the host's names
+			// appear: they are where the unit's own view puts allmyram's.
+			var kept []string
+			for _, line := range strings.Split(content, "\n") {
+				if !strings.HasPrefix(line, "BindPaths=") {
+					kept = append(kept, line)
+				}
+			}
+			content = strings.Join(kept, "\n")
+		}
+		for _, p := range hostPaths {
+			if strings.Contains(content, p) {
+				t.Errorf("%s names the host path %s", f.Path, p)
+			}
+		}
+	}
+}
+
+func TestContainerdUnitBinds(t *testing.T) {
+	for _, f := range mustRunner(t) {
+		if path.Base(f.Path) != "allmyram-containerd.service" {
+			continue
+		}
+		for _, want := range []string{
+			"BindPaths=/var/lib/allmyram/cni:/var/lib/cni /run/allmyram/containerd/shim-sockets:/run/containerd/s\n",
+			// The bind sources must exist before systemd sets up the unit's mount namespace.
+			"StateDirectory=allmyram/cni\n",
+			"RuntimeDirectory=allmyram/containerd/shim-sockets\n",
+			"ExecStart=/var/lib/allmyram/bin/0123456789ab/containerd --config /etc/allmyram/containerd/config.toml\n",
+			"Environment=PATH=/var/lib/allmyram/bin/0123456789ab:/usr/sbin:/usr/bin:/sbin:/bin\n",
+			"Slice=allmyram.slice\n",
+		} {
+			if !strings.Contains(string(f.Content), want) {
+				t.Errorf("the containerd unit lacks %q", want)
+			}
+		}
+		return
+	}
+	t.Fatal("no containerd unit rendered")
+}
+
+func TestNoTemplateSyntaxLeft(t *testing.T) {
+	for _, f := range allRendered(t) {
+		for _, s := range []string{"{{", "}}", "@SHARE@"} {
+			if strings.Contains(string(f.Content), s) {
+				t.Errorf("%s still holds %q", f.Path, s)
+			}
+		}
+	}
+}
+
+var bareContainerdUnit = regexp.MustCompile(`(^|[^-\w])containerd\.service`)
+
+func TestUnitsNameOwnContainerd(t *testing.T) {
+	for _, f := range allRendered(t) {
+		if !strings.HasSuffix(f.Path, ".service") {
+			continue
+		}
+		if bareContainerdUnit.Match(f.Content) {
+			t.Errorf("%s names containerd.service, the host's unit", f.Path)
+		}
+	}
+	// The units that depend on containerd name allmyram's.
+	for _, f := range append(mustRunner(t), mustMac(t)...) {
+		switch path.Base(f.Path) {
+		case "allmyram-warden.service":
+			for _, want := range []string{"Requires=allmyram-containerd.service allmyram-egress.service\n", "After=allmyram-containerd.service allmyram-egress.service\n"} {
+				if !strings.Contains(string(f.Content), want) {
+					t.Errorf("%s lacks %q", f.Path, want)
+				}
+			}
+		case "allmyram-proxy.service":
+			for _, want := range []string{"After=allmyram-egress.service allmyram-containerd.service\n", "InaccessiblePaths=/run/allmyram/containerd\n", "--pods /var/lib/allmyram/share/pods\n"} {
+				if !strings.Contains(string(f.Content), want) {
+					t.Errorf("%s lacks %q", f.Path, want)
+				}
+			}
+		}
+	}
+}
+
+func TestWardenJSONParses(t *testing.T) {
+	for _, f := range mustRunner(t) {
+		if f.Path != "/etc/allmyram/warden.json" {
+			continue
+		}
+		cfg, err := warden.ParseConfig(f.Content)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.CRISocket != ContainerdSocket {
+			t.Errorf("CRISocket = %q, want %q", cfg.CRISocket, ContainerdSocket)
+		}
+		if cfg.AllowedUID != 991 || cfg.RunnerUID != 991 || cfg.RunnerGID != 992 {
+			t.Errorf("uids = %d %d %d, want 991 991 992", cfg.AllowedUID, cfg.RunnerUID, cfg.RunnerGID)
+		}
+		if len(cfg.Registries) != 1 || cfg.Registries[0] != "ghcr.io" {
+			t.Errorf("Registries = %v, want [ghcr.io]", cfg.Registries)
+		}
+		return
+	}
+	t.Fatal("no warden.json rendered")
+}
+
+// A nil Registries leaves the key out, so the warden uses its default list;
+// an empty one writes [], which allows no registry.
+func TestWardenJSONRegistries(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		in   []string
+		want []string
+		nil_ bool
+	}{
+		{"absent", nil, nil, true},
+		{"empty", []string{}, []string{}, false},
+		{"two", []string{"ghcr.io", "registry.example:5000"}, []string{"ghcr.io", "registry.example:5000"}, false},
+	} {
+		v := runnerValues
+		v.Registries = tc.in
+		files, err := Runner(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range files {
+			if f.Path != "/etc/allmyram/warden.json" {
+				continue
+			}
+			cfg, err := warden.ParseConfig(f.Content)
+			if err != nil {
+				t.Fatalf("%s: %v\n%s", tc.name, err, f.Content)
+			}
+			if (cfg.Registries == nil) != tc.nil_ || !equalStrings(cfg.Registries, tc.want) {
+				t.Errorf("%s: Registries = %#v, want %#v", tc.name, cfg.Registries, tc.want)
+			}
+		}
+	}
+}
+
+// runner.LoadConfig also reads the trust file the config names, which only
+// exists on a joined host, so this checks only that the file is JSON naming
+// the runner.
+func TestRunnerJSONNamesRunner(t *testing.T) {
+	for _, f := range mustRunner(t) {
+		if f.Path != "/etc/allmyram/runner.json" {
+			continue
+		}
+		var cfg struct {
+			Name string `json:"name"`
+		}
+		if err := json.Unmarshal(f.Content, &cfg); err != nil {
+			t.Fatal(err)
+		}
+		if cfg.Name != "smaug" {
+			t.Errorf("name = %q, want smaug", cfg.Name)
+		}
+		return
+	}
+	t.Fatal("no runner.json rendered")
+}

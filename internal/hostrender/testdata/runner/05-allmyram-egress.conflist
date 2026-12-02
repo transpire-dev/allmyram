@@ -1,0 +1,17 @@
+{
+  "cniVersion": "1.0.0",
+  "name": "allmyram-egress",
+  "plugins": [
+    {
+      "type": "bridge",
+      "bridge": "allmyram-e0",
+      "isGateway": false,
+      "ipMasq": false,
+      "ipam": {
+        "type": "host-local",
+        "dataDir": "/var/lib/allmyram/cni/networks",
+        "ranges": [[{ "subnet": "10.78.0.0/24", "rangeStart": "10.78.0.10" }]]
+      }
+    }
+  ]
+}

@@ -1,0 +1,36 @@
+# The egress proxy on its own, for the Mac runner's VM, where the runner
+# itself stays on the Mac. internal/hostrender renders it into the VM image
+# (usr/lib/systemd/system/allmyram-proxy.service). It maps a pod's address to
+# its run through /var/lib/allmyram/share/pods/<ip>, files the Mac runner writes.
+[Unit]
+Description=allmyram egress proxy: the jobs' only way out of the VM
+# The bridge holds 10.78.0.1, so the proxy cannot listen before it exists.
+# Restarting allmyram-egress restarts the proxy too (Requires=).
+Requires=allmyram-egress.service
+# InaccessiblePaths=/run/allmyram/containerd fails the start when containerd
+# has not made that directory yet (#22: a failed first start at every boot,
+# then Restart= 5 s later). allmyram-containerd is Type=notify, so once it has
+# started the directory exists.
+After=allmyram-egress.service allmyram-containerd.service
+
+[Service]
+User=allmyram-proxy
+Group=allmyram-proxy
+# Group allmyram-share owns the way down to the share, which enforces no
+# permissions itself: /var/lib/allmyram is 0750 root:allmyram-share. The proxy
+# is not in allmyram-warden, containerd's socket group (root-equivalent), and
+# it cannot see containerd's directory either.
+SupplementaryGroups=allmyram-share
+InaccessiblePaths=/run/allmyram/containerd
+ExecStart=/usr/local/bin/allmyram proxy --listen 10.78.0.1:3128 --pods /var/lib/allmyram/share/pods
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+
+[Install]
+WantedBy=multi-user.target

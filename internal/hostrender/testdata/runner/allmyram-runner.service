@@ -1,0 +1,57 @@
+# The runner: serves clients over tailcat, keeps run records, runs the egress
+# proxy on 10.78.0.1:3128, and asks the warden to start and stop jobs.
+# Installed by deploy/linux/install.sh as
+# /etc/systemd/system/allmyram-runner.service.
+[Unit]
+Description=allmyram runner: lends this host's idle time to the owner's clients
+# The warden is Type=notify, so After= starts the runner only once the
+# warden's socket takes connections. Restarting allmyram-egress restarts the
+# runner too (Requires=); restarting the warden or containerd (an apt
+# upgrade, say) does not (Wants=), because a runner restart stops every run.
+Requires=allmyram-egress.service
+Wants=allmyram-warden.service network-online.target
+After=allmyram-egress.service allmyram-warden.service network-online.target
+
+[Service]
+User=allmyram-runner
+Group=allmyram-runner
+# allmyram-stage is the group the runner and the warden share, and nothing
+# else: staging and each run's workspace belong to it. A job runs as
+# allmyram-runner, so it can chmod or chgrp its /workspace and take away the
+# group write the warden needs to move it back to staging. The runner owns
+# that directory and puts its mode and group back (see
+# runner.restoreWorkspaceAccess); setting the group needs membership of
+# allmyram-stage, and writing the directory's inode needs it writable in the
+# runner's namespace. Unix permissions still keep the runner from changing
+# anything in warden/workspaces that it doesn't own.
+#
+# Never allmyram-warden: that group is containerd's socket group, which is
+# root-equivalent. install.sh refuses an install where the runner is in it.
+SupplementaryGroups=allmyram-stage
+# git, run by the runner for each pushed repo, reads config from HOME.
+Environment=HOME=/var/lib/allmyram/runner
+ExecStart=/usr/local/bin/allmyram runner -config /etc/allmyram/runner.json
+Restart=on-failure
+RestartSec=5
+# Stopping the runner stops its jobs and records them RunnerRestarted: first
+# the egress self-check's probe job (one Stop, up to 30s), then every run at
+# once, each with one attempt (up to two Stops of 30s; an attempt already
+# under way when the stop began counts as that one). That is at most 90s;
+# 150s leaves a minute to spare, and systemd's default of 90s would leave
+# none.
+TimeoutStopSec=150
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+# /var/lib/allmyram is one ReadWritePaths entry, not runner, staging and
+# warden/workspaces separately: each entry becomes its own bind mount in the
+# runner's namespace, and publishing a pad renames a clone from staging into
+# runner/pads, which fails with EXDEV across mounts. File permissions still
+# keep the runner out of everything it doesn't own, such as warden/.
+ReadWritePaths=/var/lib/allmyram
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

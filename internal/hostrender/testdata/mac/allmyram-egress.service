@@ -1,0 +1,27 @@
+# The jobs' only network: bridge allmyram-e0 holding 10.78.0.1/24 (where the
+# runner's egress proxy listens) and the nftables rules in egress.nft.
+# Installed by deploy/linux/install.sh as
+# /etc/systemd/system/allmyram-egress.service.
+#
+# Deliberately no ExecStop: deleting the rules while the bridge still holds
+# 10.78.0.1 would open every host port to the pods. To undo by hand:
+#   nft delete table inet allmyram_egress
+#   nft delete table bridge allmyram_isolate
+#   ip link del allmyram-e0
+# Debian's nftables.service stays disabled: its /etc/nftables.conf flushes
+# every ruleset at boot, Podman's and these included.
+[Unit]
+Description=allmyram egress network: the jobs' bridge and its nftables rules
+Before=allmyram-warden.service allmyram-runner.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# "-": the bridge may already exist; the next lines fail if it does not.
+ExecStart=-/usr/sbin/ip link add allmyram-e0 type bridge
+ExecStart=/usr/sbin/ip addr replace 10.78.0.1/24 dev allmyram-e0
+ExecStart=/usr/sbin/ip link set allmyram-e0 up
+ExecStart=/usr/sbin/nft -f /etc/allmyram/egress.nft
+
+[Install]
+WantedBy=multi-user.target
