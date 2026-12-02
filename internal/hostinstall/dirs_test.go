@@ -113,3 +113,22 @@ func TestInstallDirRefusesSymlinks(t *testing.T) {
 		t.Error("a directory was made through the symlink")
 	}
 }
+
+// install.sh only added g+s; other special bits stay.
+func TestRegroupDirsKeepsOtherModeBits(t *testing.T) {
+	root := realTempDir(t)
+	d := filepath.Join(root, "run1")
+	if err := os.Mkdir(d, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(d, 0o750|os.ModeSticky); err != nil {
+		t.Fatal(err)
+	}
+	if err := regroupDirs([]string{root}, os.Getgid(), os.Getgid()); err != nil {
+		t.Fatal(err)
+	}
+	st, _ := os.Stat(d)
+	if got, want := st.Mode()&(os.ModePerm|os.ModeSticky|os.ModeSetgid), 0o750|os.ModeSticky|os.ModeSetgid; got != want {
+		t.Fatalf("mode = %v, want %v", got, want)
+	}
+}

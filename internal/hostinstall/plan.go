@@ -71,12 +71,12 @@ func PlanInstall(in Inputs, f Facts, invite io.Reader) (Plan, error) {
 	}
 	var tools []string
 	if runner {
-		tools = append(tools, "ip", "nft", "setfacl", "useradd", "groupadd", "systemctl", "journalctl")
+		tools = append(tools, "ip", "nft", "setfacl", "useradd", "groupadd", "gpasswd", "systemctl", "journalctl")
 		if in.HostKey != "" {
 			tools = append(tools, "ssh-keygen")
 		}
 	}
-	if f.SELinuxEnforcing {
+	if f.SELinuxPresent {
 		tools = append(tools, "semanage", "restorecon")
 	}
 	var missing []string

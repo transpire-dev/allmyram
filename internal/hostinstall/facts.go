@@ -6,9 +6,12 @@ package hostinstall
 // Facts is what GatherFacts found out about the host. PlanInstall decides from
 // Facts and Inputs alone, so tests build Facts by hand.
 type Facts struct {
-	EUID                                int
-	SudoUser, Hostname, Arch            string
-	Systemd, CgroupV2, SELinuxEnforcing bool
+	EUID                     int
+	SudoUser, Hostname, Arch string
+	Systemd, CgroupV2        bool
+	// SELinuxPresent is true when SELinux is on, enforcing or permissive: install
+	// labels allmyram's paths either way. SELinuxEnforcing is the enforcing case.
+	SELinuxPresent, SELinuxEnforcing bool
 	// Tools says which of the commands install needs are on PATH.
 	Tools  map[string]bool
 	Record Record

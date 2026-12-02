@@ -61,7 +61,8 @@ func installBinaries() error {
 }
 
 // copyExecutable replaces dst with a copy of src, 0755 and root's, in one
-// rename so a process running the old file never sees half a file.
+// rename (WithStaticPermissions: the umask must not trim the mode, or
+// allmyram-fetch could not run the file) so a process running the old file never sees half a file.
 func copyExecutable(src, dst string) error {
 	if a, b := filepath.Clean(src), filepath.Clean(dst); a == b {
 		return nil
@@ -71,7 +72,7 @@ func copyExecutable(src, dst string) error {
 		return err
 	}
 	defer in.Close()
-	out, err := renameio.NewPendingFile(dst, renameio.WithPermissions(0o755))
+	out, err := renameio.NewPendingFile(dst, renameio.WithStaticPermissions(0o755))
 	if err != nil {
 		return err
 	}
@@ -130,9 +131,10 @@ func fetchGVisor(arch string) error {
 
 // copyDownload copies a file the fetch user owns to dst. It refuses a symlink
 // or anything that is not a regular file, which the fetch user could have
-// swapped in to make root read something else.
+// swapped in to make root read something else; O_NONBLOCK keeps a FIFO from
+// hanging the open.
 func copyDownload(src, dst string) error {
-	in, err := os.OpenFile(src, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	in, err := os.OpenFile(src, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return err
 	}

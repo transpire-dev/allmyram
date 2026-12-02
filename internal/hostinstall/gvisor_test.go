@@ -159,3 +159,23 @@ func TestUnpackGVisorRefusesEscape(t *testing.T) {
 		})
 	}
 }
+
+func TestHaveGVisorNeedsAllThree(t *testing.T) {
+	dir := t.TempDir()
+	if haveGVisor(dir) {
+		t.Fatal("empty dir has gVisor")
+	}
+	tarball, sum := gvisorTarball(t, goodGVisor)
+	if err := unpackGVisor(tarball, sum, dir); err != nil {
+		t.Fatal(err)
+	}
+	if !haveGVisor(dir) {
+		t.Fatal("unpacked dir lacks gVisor")
+	}
+	if err := os.Remove(filepath.Join(dir, "runsc")); err != nil {
+		t.Fatal(err)
+	}
+	if haveGVisor(dir) {
+		t.Fatal("a dir without runsc has gVisor")
+	}
+}

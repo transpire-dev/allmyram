@@ -65,8 +65,7 @@ func checksumMatches(p, want string) error {
 // containerd-shim-runsc-v1 and gvisor-bin/ from it into binDir, every file
 // 0755. Every member name is checked first, and links are refused, so nothing
 // can land outside binDir. The files are written to a temp directory in
-// binDir and renamed in only when the whole tarball was good, shim last, so a
-// binDir that has the shim has all three.
+// binDir and renamed in only when the whole tarball was good.
 func unpackGVisor(tarball, wantChecksum, binDir string) error {
 	if err := checksumMatches(tarball, wantChecksum); err != nil {
 		return fmt.Errorf("gvisor checksum: %w", err)
@@ -162,9 +161,13 @@ func writeLimited(dst string, r io.Reader) error {
 	return os.Chmod(dst, 0o755) // the umask may have cut the mode
 }
 
-// haveGVisor reports whether binDir holds an unpacked gVisor. unpackGVisor
-// renames the shim in last, so its presence means all three are there.
+// haveGVisor reports whether binDir holds all of an unpacked gVisor.
 func haveGVisor(binDir string) bool {
-	st, err := os.Stat(filepath.Join(binDir, gvisorShim))
-	return err == nil && st.Mode().IsRegular()
+	for _, name := range []string{gvisorRunsc, gvisorShim} {
+		if st, err := os.Stat(filepath.Join(binDir, name)); err != nil || !st.Mode().IsRegular() {
+			return false
+		}
+	}
+	st, err := os.Stat(filepath.Join(binDir, gvisorSidecar))
+	return err == nil && st.IsDir()
 }
