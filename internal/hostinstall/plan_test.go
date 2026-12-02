@@ -22,7 +22,7 @@ import (
 // goodFacts is a healthy runner host with nothing installed.
 func goodFacts() Facts {
 	tools := map[string]bool{}
-	for _, t := range []string{"ip", "nft", "setfacl", "useradd", "groupadd", "systemctl", "journalctl", "ssh-keygen", "semanage", "restorecon"} {
+	for _, t := range []string{"ip", "nft", "setfacl", "useradd", "groupadd", "gpasswd", "systemctl", "journalctl", "ssh-keygen", "semanage", "restorecon"} {
 		tools[t] = true
 	}
 	return Facts{EUID: 0, Hostname: "smaug.example.net", Arch: "amd64", Systemd: true, CgroupV2: true,
@@ -97,7 +97,12 @@ func TestPlanRefusals(t *testing.T) {
 		{"no payload", func(_ *Inputs, f *Facts) { f.HostPayload = false }, "", "just build-linux"},
 		{"missing tool", func(_ *Inputs, f *Facts) { f.Tools["nft"] = false; f.Tools["setfacl"] = false }, "", "nft, setfacl"},
 		{"ssh-keygen with host key", func(in *Inputs, f *Facts) { in.HostKey = keyA; f.Tools["ssh-keygen"] = false }, "", "ssh-keygen"},
-		{"selinux tools", func(_ *Inputs, f *Facts) { f.SELinuxEnforcing = true; f.Tools["semanage"] = false }, "", "semanage"},
+		{"selinux tools", func(_ *Inputs, f *Facts) {
+			f.SELinuxPresent, f.SELinuxEnforcing = true, true
+			f.Tools["semanage"] = false
+		}, "", "semanage"},
+		{"selinux tools when permissive", func(_ *Inputs, f *Facts) { f.SELinuxPresent = true; f.Tools["restorecon"] = false }, "", "restorecon"},
+		{"no gpasswd", func(_ *Inputs, f *Facts) { f.Tools["gpasswd"] = false }, "", "gpasswd"},
 		{"name not a label", func(in *Inputs, _ *Facts) { in.Name = "Bad_Name" }, "", "--name"},
 		{"hostname not a label", func(_ *Inputs, f *Facts) { f.Hostname = "Smaug_1" }, "", "--name"},
 		{"peer not an IP", func(in *Inputs, f *Facts) { in.TailnetPeer = "laptop"; f.Joined = true }, "", "not an IP"},
@@ -173,7 +178,7 @@ func TestPlanDefaultsNameToShortHostname(t *testing.T) {
 
 func TestPlanSELinuxToolsPresent(t *testing.T) {
 	f := goodFacts()
-	f.SELinuxEnforcing = true
+	f.SELinuxPresent, f.SELinuxEnforcing = true, true
 	if _, err := PlanInstall(runnerInputs(), f, nil); err != nil {
 		t.Fatal(err)
 	}
