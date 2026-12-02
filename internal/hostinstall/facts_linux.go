@@ -74,7 +74,7 @@ func GatherFacts() (Facts, error) {
 		bytes.Contains(cfg, []byte(installShConfigTag)) ||
 		(exists("/usr/local/bin/runsc") && exists("/etc/containerd/allmyram-runsc.toml"))
 
-	f.SinkUnitName = sinkUnitName(sinkUnitPath)
+	f.SinkUnitName = sinkUnitName(sinkUnitPath, f.Hostname)
 	_, e := deploy.HostPayload.Open("hostpayload/linux-" + runtime.GOARCH + "/payload.tar.zst")
 	f.HostPayload = e == nil
 
@@ -88,34 +88,18 @@ func exists(path string) bool {
 	return err == nil
 }
 
-// sinkUnitName returns the --name of the unit file at path, "" when there is
-// no unit or its name is a systemd specifier such as %H.
-func sinkUnitName(path string) string {
+// sinkUnitName returns the --name of the unit file at path, with %H read as
+// hostname. It is "" when there is no unit or its name cannot be told from it
+// (see sinkNameFromUnit): the sink is then not adopted, and the owner passes
+// --name.
+func sinkUnitName(path, hostname string) string {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return ""
 	}
-	for _, line := range strings.Split(string(b), "\n") {
-		line = strings.TrimSpace(line)
-		if !strings.HasPrefix(line, "ExecStart=") {
-			continue
-		}
-		fields := strings.Fields(line)
-		for i, w := range fields {
-			var v string
-			switch {
-			case w == "--name" && i+1 < len(fields):
-				v = fields[i+1]
-			case strings.HasPrefix(w, "--name="):
-				v = strings.TrimPrefix(w, "--name=")
-			default:
-				continue
-			}
-			if strings.Contains(v, "%") {
-				return ""
-			}
-			return v
-		}
+	name, err := sinkNameFromUnit(b, hostname)
+	if err != nil {
+		return ""
 	}
-	return ""
+	return name
 }
