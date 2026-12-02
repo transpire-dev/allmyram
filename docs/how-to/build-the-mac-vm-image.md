@@ -50,7 +50,8 @@ the scripts.
 
 6. Pin the new image in `internal/vmimage/vmimage.go`: `File`, `URL`,
    `SHA512`; `ComponentsDigest` and `RenderedDigest`, as the build printed
-   them; and `stagedSources`, the hashes of the files the build read. Tests
+   them; and `stagedSources`, the hashes of the files the build read and
+   of the parts of `build.sh` and the components tool that stage them. Tests
    fail while the digests or `stagedSources` don't match the repository,
    so no change to a component or a rendered file reaches Linux hosts
    while the Mac VM stays behind. If the

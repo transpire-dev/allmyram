@@ -11,6 +11,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"io"
 	"os"
 	"path"
@@ -339,21 +342,91 @@ func TestImageBuiltFromCurrentInputs(t *testing.T) {
 	}
 }
 
-// The image holds these files' contents as they were when it was built. Any
-// change to one is a change to the image, which needs a new build and pin.
+// Parts of files that decide what build.sh stages, pinned by the part alone
+// so the rest of the file (help text, other subcommands) can change freely.
+// Each key is the file and the part, as stagedSources holds it.
+var stagedSections = map[string]func(t *testing.T, repo string) []byte{
+	// The host payload's files, which build.sh unpacks into the image.
+	"deploy/tools/components/payload.go (payloadParts)": func(t *testing.T, repo string) []byte {
+		return goVarSource(t, filepath.Join(repo, "deploy", "tools", "components", "payload.go"), "payloadParts")
+	},
+	// build.sh's staging of the feature, the rendered files and the components.
+	"deploy/vmimage/build.sh (feature staging)": func(t *testing.T, repo string) []byte {
+		return linesBetween(t, filepath.Join(repo, "deploy", "vmimage", "build.sh"), `step "feature"`, `step "build VM"`)
+	},
+}
+
+// goVarSource returns the source text of the package-level var name in the Go
+// file path.
+func goVarSource(t *testing.T, path, name string) []byte {
+	t.Helper()
+	src, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, path, src, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, decl := range f.Decls {
+		gen, ok := decl.(*ast.GenDecl)
+		if !ok || gen.Tok != token.VAR {
+			continue
+		}
+		for _, spec := range gen.Specs {
+			vs := spec.(*ast.ValueSpec)
+			if len(vs.Names) == 1 && vs.Names[0].Name == name {
+				return src[fset.Position(vs.Pos()).Offset:fset.Position(vs.End()).Offset]
+			}
+		}
+	}
+	t.Fatalf("%s has no var %s", path, name)
+	return nil
+}
+
+// linesBetween returns the lines of path from the one that is from up to,
+// not including, the one that is to.
+func linesBetween(t *testing.T, path, from, to string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.SplitAfter(string(b), "\n")
+	start := slices.IndexFunc(lines, func(l string) bool { return strings.TrimSpace(l) == from })
+	if start < 0 {
+		t.Fatalf("%s has no line %s", path, from)
+	}
+	end := slices.IndexFunc(lines[start:], func(l string) bool { return strings.TrimSpace(l) == to })
+	if end < 0 {
+		t.Fatalf("%s has no line %s after %s", path, to, from)
+	}
+	return []byte(strings.Join(lines[start:start+end], ""))
+}
+
+// The image holds these files' contents as they were when it was built, and
+// was staged by these parts of build.sh and the components tool. Any change
+// to one is a change to the image, which needs a new build and pin.
 func TestStagedSourcesArePinned(t *testing.T) {
 	repo, err := filepath.Abs(filepath.Join("..", ".."))
 	if err != nil {
 		t.Fatal(err)
 	}
 	const fix = "rebuild the image (just vm-image) and repin internal/vmimage"
-	files := stagedFiles(t, repo)
-	for _, f := range files {
+	sources := map[string][]byte{}
+	for _, f := range stagedFiles(t, repo) {
 		b, err := os.ReadFile(filepath.Join(repo, f))
 		if err != nil {
 			t.Errorf("%v; %s", err, fix)
 			continue
 		}
+		sources[f] = b
+	}
+	for key, read := range stagedSections {
+		sources[key] = read(t, repo)
+	}
+	for f, b := range sources {
 		sum := sha256.Sum256(b)
 		got := hex.EncodeToString(sum[:])
 		want, ok := stagedSources[f]
@@ -365,7 +438,7 @@ func TestStagedSourcesArePinned(t *testing.T) {
 		}
 	}
 	for f := range stagedSources {
-		if !slices.Contains(files, f) {
+		if _, ok := sources[f]; !ok {
 			t.Errorf("stagedSources pins %s, which build.sh no longer stages; %s", f, fix)
 		}
 	}

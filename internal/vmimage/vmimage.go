@@ -39,8 +39,10 @@ const (
 
 // stagedSources is the sha256 of each file deploy/vmimage/build.sh built
 // the pinned image from (the components file, the templates it renders and
-// the feature), as they were when it was built, keyed by path in the repo. A test fails when one of them changes, since the image no
-// longer matches its sources until it is rebuilt and repinned.
+// the feature), as they were when it was built, keyed by path in the repo,
+// and of the parts of build.sh and the components tool that stage them,
+// keyed by path and part. A test fails when one of them changes, since the
+// image no longer matches its sources until it is rebuilt and repinned.
 var stagedSources = map[string]string{
 	"deploy/components.toml":                      "f783180d5594727c3abf97c44553393e438951f01429c7286884535ebbc1ecc8",
 	"deploy/linux/containerd.toml":                "2fa3d7d45a9f66f9faf79bb0f90e8e0347ec9a2d0b8491988334e80c778ade80",
@@ -68,6 +70,8 @@ var stagedSources = map[string]string{
 	"deploy/vmimage/feature/allmyram/info.yaml":                                                                    "8d93bf8b3b369221b32d81367269dee9af30220b8d24fb7c82a6badc56445304",
 	"deploy/vmimage/feature/allmyram/pkg.exclude":                                                                  "341a62af5ad980f7d26af3e5064fbf9f97c659299948214f945d12f1610ef9dc",
 	"deploy/vmimage/feature/allmyram/pkg.include":                                                                  "24b79a96544707a73ff3226f1b5327dead88abab3a855f3d3c576dabe9cd0d01",
+	"deploy/tools/components/payload.go (payloadParts)":                                                            "d2faecab322de8cd389347c4f0d4232b3017d2e8360e0cac899d35e820c61293",
+	"deploy/vmimage/build.sh (feature staging)":                                                                    "5cd4918eba0bf2aa747812fbd25db4fb03c90d3647f6fd94e406b54a1a3f2992",
 }
 
 // What the pinned image was built from, as deploy/vmimage/build.sh prints it:
