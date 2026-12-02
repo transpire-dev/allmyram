@@ -1,0 +1,71 @@
+# Every third-party binary allmyram installs, and the pins of the Mac VM image,
+# in one place. internal/components parses this file; `go run
+# ./deploy/tools/components get ...` reads single values from it. Architectures
+# are Go's (amd64, arm64); a URL may spell them differently. A checksum is
+# `sha256:<hex>` or `sha512:<hex>`.
+
+# containerd 2.4.2, the newest stable 2.x release when this was pinned. The
+# static tarball runs on any distribution without matching libc. Checksums are
+# from the release's containerd-static-2.4.2-linux-<arch>.tar.gz.sha256sum
+# files.
+[components.containerd]
+version = "2.4.2"
+[components.containerd.artifacts.amd64]
+url = "https://github.com/containerd/containerd/releases/download/v2.4.2/containerd-static-2.4.2-linux-amd64.tar.gz"
+checksum = "sha256:da656542e754c699a0f438eab925e6ffdbd6346a4428e659f83dc058f04dcffe"
+[components.containerd.artifacts.arm64]
+url = "https://github.com/containerd/containerd/releases/download/v2.4.2/containerd-static-2.4.2-linux-arm64.tar.gz"
+checksum = "sha256:37b84b9534533672528141b9d815f58621a2fe5deee2daa84317800255756689"
+
+# runc 1.6.0, the newest stable release when this was pinned. runc ships as a
+# static binary. Checksums are from the release's runc.sha256sum.
+[components.runc]
+version = "1.6.0"
+[components.runc.artifacts.amd64]
+url = "https://github.com/opencontainers/runc/releases/download/v1.6.0/runc.amd64"
+checksum = "sha256:84da88622bbfa6dcccf52262ef52e81847ff5831190be71fdc7db1358bd199a4"
+[components.runc.artifacts.arm64]
+url = "https://github.com/opencontainers/runc/releases/download/v1.6.0/runc.arm64"
+checksum = "sha256:604f08e0fabd63a58853210cee48f1edd16aa79bbef15a1a7d8f07f9f4fe2f72"
+
+# CNI plugins 1.10.0, the newest stable release when this was pinned. Checksums
+# are from the release's cni-plugins-linux-<arch>-v1.10.0.tgz.sha256 files.
+[components.cni-plugins]
+version = "1.10.0"
+[components.cni-plugins.artifacts.amd64]
+url = "https://github.com/containernetworking/plugins/releases/download/v1.10.0/cni-plugins-linux-amd64-v1.10.0.tgz"
+checksum = "sha256:ce8603d6a1bd448efba5bd6dc44f38dce349f821aa57e1bb354b52628ebf1853"
+[components.cni-plugins.artifacts.arm64]
+url = "https://github.com/containernetworking/plugins/releases/download/v1.10.0/cni-plugins-linux-arm64-v1.10.0.tgz"
+checksum = "sha256:4f25d7f136be368746185fba6557d799cf3e1890f7556d450744ea20d300d68c"
+
+# gVisor release-20261116.0, the release the experiments ran on. Google serves
+# it under x86_64 and aarch64 directories; the checksums are the sha512s
+# deploy/linux/install.sh already verifies.
+[components.gvisor]
+version = "release-20261116.0"
+[components.gvisor.artifacts.amd64]
+url = "https://storage.googleapis.com/gvisor/releases/release/20261116.0/x86_64/gvisor.tar.zstd"
+checksum = "sha512:a34261504066142b6c1cc4d1813bb2d092761675416e350edc98c4cc66469b63b6f41acdeed09681b6c717c00e80e437f5f2f9c8d37705b8a9260632867c2b7d"
+[components.gvisor.artifacts.arm64]
+url = "https://storage.googleapis.com/gvisor/releases/release/20261116.0/aarch64/gvisor.tar.zstd"
+checksum = "sha512:4f95f25e09e856dd868e05a1ea5ee394bbe0ad0843ece141d161ac592385ee61eb654575c3b71fc6eab974eaa51028ed1a736f4821b4d462c3470b1e6616d5f3"
+
+# The Mac runner's VM image: Garden Linux's lima platform plus the components
+# above, built by deploy/vmimage/build.sh.
+[images.mac]
+arch = "arm64"
+# Bump when the build changes without a new Garden Linux release; the image's
+# file name carries it.
+revision = 2
+# Garden Linux 2150.15.0 (released 2026-11-12). The build refuses a tag that
+# points at another commit.
+garden_linux_tag = "2150.15.0"
+garden_linux_commit = "fb5e4ef57273e647d3b9ae358aba80d97dc52150"
+# The builder image Garden Linux's own build script pins at that tag.
+builder = "ghcr.io/gardenlinux/builder:0196add0ce875ac0b7721c19b2ee3ac37cf84387"
+# The Debian 13 cloud image Lima 2.3.0 pins; the build runs Garden Linux's
+# builder inside a VM booted from it.
+build_vm_url = "https://cloud.debian.org/images/cloud/trixie/20261103-2651/debian-13-genericcloud-arm64-20261103-2651.qcow2"
+build_vm_sha512 = "5d3ecec46fd29605db4084388a1e2eb82fd19a80202898f962840ea73793261de721e505e3877c829ae86c37fdd2f6c205b0b3b1337a89d0d4b98d9081adc0c2"
+components = ["containerd", "runc", "cni-plugins", "gvisor"]

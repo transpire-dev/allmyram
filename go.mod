@@ -3,6 +3,7 @@ module allmyram.org
 go 1.27.1
 
 require (
+	github.com/BurntSushi/toml v1.6.0
 	github.com/beevik/ntp v1.6.0
 	github.com/compose-spec/compose-go/v2 v2.17.0
 	github.com/google/renameio/v2 v2.0.2
