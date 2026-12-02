@@ -20,11 +20,10 @@ import (
 )
 
 const (
-	etcDir             = "/etc/allmyram"
-	sinkUnitPath       = "/etc/systemd/system/allmyram-sink.service"
-	sinkTrustPath      = "/var/lib/allmyram-sink/state/trust.json"
-	containerdConfig   = "/etc/containerd/config.toml"
-	installShConfigTag = "config for an allmyram runner host"
+	etcDir           = "/etc/allmyram"
+	sinkUnitPath     = "/etc/systemd/system/allmyram-sink.service"
+	sinkTrustPath    = "/var/lib/allmyram-sink/state/trust.json"
+	containerdConfig = "/etc/containerd/config.toml"
 )
 
 // installTools are every command PlanInstall may ask for.

@@ -74,27 +74,63 @@ func (c *Client) RuntimeType(ctx context.Context, handler string) (string, error
 }
 
 // runtimeTypeFromInfo reads a handler's runtime type from a verbose Status's
-// info["config"], containerd's CRI config as JSON.
+// info.
 func runtimeTypeFromInfo(info map[string]string, handler string) (string, error) {
+	hs, err := runtimeHandlersFromInfo(info)
+	if err != nil {
+		return "", err
+	}
+	h, ok := hs[handler]
+	if !ok {
+		return "", fmt.Errorf("cri: no runtime handler %q", handler)
+	}
+	return h.Type, nil
+}
+
+// RuntimeHandler is one runtime handler of the config containerd is running
+// with.
+type RuntimeHandler struct {
+	// Type is the containerd runtime type, such as "io.containerd.runsc.v1".
+	Type string
+	// ConfigPath is the handler's options.ConfigPath, "" when it has none.
+	ConfigPath string
+}
+
+// RuntimeHandlers reports the runtime handlers of the config containerd is
+// running with, which may differ from its config file until it restarts.
+func (c *Client) RuntimeHandlers(ctx context.Context) (map[string]RuntimeHandler, error) {
+	st, err := c.runtime.Status(ctx, &runtimeapi.StatusRequest{Verbose: true})
+	if err != nil {
+		return nil, fmt.Errorf("cri: status: %w", err)
+	}
+	return runtimeHandlersFromInfo(st.GetInfo())
+}
+
+// runtimeHandlersFromInfo reads the runtime handlers from a verbose Status's
+// info["config"], containerd's CRI config as JSON.
+func runtimeHandlersFromInfo(info map[string]string) (map[string]RuntimeHandler, error) {
 	raw, ok := info["config"]
 	if !ok {
-		return "", fmt.Errorf("cri: status has no config")
+		return nil, fmt.Errorf("cri: status has no config")
 	}
 	var cfg struct {
 		Containerd struct {
 			Runtimes map[string]struct {
 				RuntimeType string `json:"runtimeType"`
+				Options     struct {
+					ConfigPath string `json:"ConfigPath"`
+				} `json:"options"`
 			} `json:"runtimes"`
 		} `json:"containerd"`
 	}
 	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
-		return "", fmt.Errorf("cri: status config: %w", err)
+		return nil, fmt.Errorf("cri: status config: %w", err)
 	}
-	rt, ok := cfg.Containerd.Runtimes[handler]
-	if !ok {
-		return "", fmt.Errorf("cri: no runtime handler %q", handler)
+	hs := make(map[string]RuntimeHandler, len(cfg.Containerd.Runtimes))
+	for name, r := range cfg.Containerd.Runtimes {
+		hs[name] = RuntimeHandler{Type: r.RuntimeType, ConfigPath: r.Options.ConfigPath}
 	}
-	return rt.RuntimeType, nil
+	return hs, nil
 }
 
 // RunPod starts a pod sandbox under the given runtime handler and returns its ID.
