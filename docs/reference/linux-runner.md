@@ -128,7 +128,9 @@ Run it as root, from a directory holding `allmyram` and `allmyram-warden`
 (`just build-linux` makes both for amd64). Containerd, runc and the CNI
 plugins come inside `allmyram-warden`; install downloads gVisor as
 `allmyram-fetch` and checks it. It installs the role named, a runner by
-default; one host can hold both roles.
+default; one host can hold both roles. On such a host, installing one role
+replaces `/usr/local/bin/allmyram` and leaves the other role running; that
+role picks up the new binary at its own next install or restart.
 
 | Flag | Kept by a rerun | Meaning |
 |---|---|---|
