@@ -12,8 +12,8 @@
 # stops jobs through the warden.
 [Unit]
 Description=allmyram warden: starts and stops confined jobs through containerd's CRI
-Requires=containerd.service allmyram-egress.service
-After=containerd.service allmyram-egress.service
+Requires=allmyram-containerd.service allmyram-egress.service
+After=allmyram-containerd.service allmyram-egress.service
 
 [Service]
 # The warden sends READY=1 once its socket takes connections.

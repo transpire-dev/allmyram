@@ -12,10 +12,10 @@ After=network-online.target
 [Service]
 User=allmyram-sink
 Group=allmyram-sink
-# --name is the name the sink joined under; this unit assumes the hostname.
+# --name is the name the sink joined under, rendered by internal/hostrender.
 # --max-bytes is 10 GiB; the oldest files go first. Telemetry also expires
 # after 30 days (--retention).
-ExecStart=/usr/local/bin/allmyram sink --name %H --state-dir /var/lib/allmyram-sink/state --dir /var/lib/allmyram-sink/data --max-bytes 10737418240
+ExecStart=/usr/local/bin/allmyram sink --name {{.Name}} --state-dir /var/lib/allmyram-sink/state --dir /var/lib/allmyram-sink/data --max-bytes 10737418240
 Restart=on-failure
 RestartSec=5
 # Creates /var/lib/allmyram-sink for the user; the state and the telemetry

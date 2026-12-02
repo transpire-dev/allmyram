@@ -1,0 +1,54 @@
+# The only part of allmyram that can reach containerd. Installed by
+# deploy/linux/install.sh as /etc/systemd/system/allmyram-warden.service.
+#
+# cgroups: the service owns /sys/fs/cgroup/allmyram.slice/allmyram-warden.service
+# (Delegate=yes). systemd starts the warden in its leaf "warden"
+# (DelegateSubgroup), the warden enables cpu, memory and pids for the
+# service's children, and each job gets a cgroup under "jobs" that containerd
+# uses as the pod's cgroup_parent.
+#
+# KillMode=process: the job sandboxes live in this unit's cgroup, under
+# jobs/. Stopping or restarting the warden must not kill them; the runner
+# stops jobs through the warden.
+[Unit]
+Description=allmyram warden: starts and stops confined jobs through containerd's CRI
+Requires=allmyram-containerd.service allmyram-egress.service
+After=allmyram-containerd.service allmyram-egress.service
+
+[Service]
+# The warden sends READY=1 once its socket takes connections.
+Type=notify
+User=allmyram-warden
+Group=allmyram-warden
+# allmyram-stage, shared with the runner, owns staging and the workspaces;
+# allmyram-warden, the warden's own group, is containerd's socket group.
+SupplementaryGroups=allmyram-stage
+Slice=allmyram.slice
+Delegate=yes
+DelegateSubgroup=warden
+KillMode=process
+RuntimeDirectory=allmyram-warden
+RuntimeDirectoryMode=0755
+ExecStart=/usr/local/bin/allmyram-warden -config /etc/allmyram/warden.json
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+# Writes only under /var/lib/allmyram and its delegated cgroup.
+# ProtectSystem=strict leaves /sys writable, which the cgroup needs;
+# ProtectControlGroups stays off because it would make the cgroup read-only.
+# Its only sockets are unix ones: its own and containerd's.
+# /var/lib/allmyram is one ReadWritePaths entry, not staging and warden
+# separately: each entry becomes its own bind mount in the warden's
+# namespace, and the warden renames workspaces between staging and
+# warden/workspaces, which fails with EXDEV across mounts. runner/ is hidden
+# from it entirely.
+ProtectSystem=strict
+ReadWritePaths=/var/lib/allmyram
+InaccessiblePaths=/var/lib/allmyram/runner
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,17 @@
+# gVisor's settings for every allmyram pod. containerd's runsc runtime hands
+# this file to gVisor's shim (ConfigPath in containerd.toml); it is installed
+# as /etc/allmyram/containerd/runsc.toml. Each key under [runsc_config]
+# becomes a runsc flag.
+
+# The shim's state root: where runsc keeps each container's state, so it
+# never shares a directory with a host's own runsc.
+root = '/run/allmyram/containerd/runsc'
+
+[runsc_config]
+  # A container's writes to its own filesystem land in a file runsc keeps
+  # beside the container's root filesystem on the host's disk, not in the
+  # job's memory, and runsc deletes the file with the container (experiment
+  # 30). This is runsc's default; it is written down so that a gVisor
+  # upgrade can't change it unnoticed. /tmp is not covered: gVisor mounts
+  # its own memory-backed tmpfs there when the image's /tmp is empty.
+  overlay2 = "root:self"
