@@ -165,7 +165,7 @@ Bazzite ends installed and unjoined: the runner is inactive and disabled, and th
 
 ## Tests
 
-- `go test ./...` on the Mac: all pass.
+- `go test ./...` on the Mac: everything passes except `internal/vmimage` `TestStagedSourcesArePinned`. It fails because this task changed comments in files the VM image stages (unit files, the vmimage feature files), so it waits for Task 14 to re-pin the image on top of them.
 - `just test-linux smaug ./internal/hostinstall` and `./cmd/allmyram-warden`: pass.
 - `just docs-build`: no issues.
 
@@ -199,7 +199,7 @@ On the joined Bazzite, from the directory holding the copied binaries: `sudo ./a
 
 ### The sink, as bazzite-sink
 
-Bazzite holds a runner too, so `--name bazzite-sink` keeps the names apart. smaug's hand-installed sink is the adoption case.
+Bazzite holds a runner too, so `--name bazzite-sink` keeps the names apart. A sink on a host with no runner was not available, because both Linux test hosts run runners; sink install does not depend on the runner role. smaug's hand-installed sink is the adoption case.
 
 0. On Bazzite: `systemctl is-active allmyram-runner` (note it), and confirm `/var/lib/allmyram-sink` is absent.
 - A. Unjoined, from the build copied beside `allmyram`: `sudo allmyram-warden install --role sink --name bazzite-sink`. Expect exit 2 and the `has not joined` text. `systemctl is-enabled allmyram-sink` shows `disabled` and `is-active` shows `inactive`. `/var/lib/allmyram-sink` is 0750 `allmyram-sink`, `id $USER` shows `allmyram-sink`, the runner is untouched, and `install.json` has a sink entry with no `owner_key`.
@@ -210,9 +210,9 @@ Bazzite holds a runner too, so `--name bazzite-sink` keeps the names apart. smau
 
 ### The Mac mini
 
-From the Task 14 report. The image `vmimage-2150.15.0-3` has to be uploaded first: `just vm-image-publish` was refused in the agent's session, so Gavin runs it from the Task 14 worktree. Then:
+From the Task 14 report. The image Task 14 pins after re-pinning has to be uploaded first: `just vm-image-publish` was refused in the agent's session, so Gavin runs it from the Task 14 worktree. Then:
 
-1. Check the upload: `gh release download vmimage-2150.15.0-3 --repo transpire-dev/allmyram -p allmyram-vm-2150.15.0-3.raw.zst -D <empty dir> && shasum -a 512 <dir>/allmyram-vm-2150.15.0-3.raw.zst` prints `b5086970ebf2f47213d6c90908b45836edd7ae2ff78828d4375a4a547b2422fff58a58f974954c4d006b935966dd73fd4ef8760ef48734fa5eb13c6c75f674fb`. (Without the upload, copy `dist/vmimage/allmyram-vm-2150.15.0-3.raw.zst` to the mini and run `just vm-image-cache` there.)
+1. Check the upload: `gh release download <the pinned release tag> --repo transpire-dev/allmyram -p <the pinned .raw.zst> -D <empty dir> && shasum -a 512 <dir>/<the pinned .raw.zst>` prints the `SHA512` pinned in `internal/vmimage`. (Without the upload, copy the built `dist/vmimage/*.raw.zst` to the mini and run `just vm-image-cache` there.)
 2. On the laptop, from the branch: `just build-darwin`, then copy `dist/darwin-arm64/allmyram` to the mini.
 3. On the mini: `allmyram install --join` with the client config in `~/.config/allmyram-join` (Touch ID on the laptop for the invite).
 4. From the laptop: `allmyram run --runner <mini> -- uname -a` prints gVisor's kernel; run a Compose job too.
@@ -227,6 +227,10 @@ Once Bazzite is joined and smaug has the new install, run the [Compose jobs](com
 ### The egress self-check on a joined Bazzite
 
 The egress self-check runs only on a joined runner. In step 2 above, `egress self-check: passed` and exit 0 are the proof, and `journalctl -u allmyram-runner` holds one `egress self-check passed=true` line and an `ok=true` line for each check. The unjoined Bazzite install printed `egress self-check: not run: the runner is not configured`.
+
+### The re-pinned image and a green test run
+
+Task 14 re-pins the VM image on top of this task's changes to the staged files. Then `go test ./...` passes with no exception, `TestStagedSourcesArePinned` included.
 
 ## Open
 

@@ -85,3 +85,11 @@ func TestInstallRefusesUnknownDieAfterStep(t *testing.T) {
 		t.Fatalf("stderr does not list the known steps: %q", stderr.String())
 	}
 }
+
+func TestUninstallUnknownRoleIsUsageError(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"uninstall", "--role", "bogus"}, strings.NewReader(""), &stdout, &stderr)
+	if code != 2 || !strings.Contains(stderr.String(), "--role must be runner or sink") {
+		t.Fatalf("exit %d, stderr %q; want 2 naming the valid roles", code, stderr.String())
+	}
+}

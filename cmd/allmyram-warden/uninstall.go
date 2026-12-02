@@ -44,6 +44,12 @@ flags:
 		fmt.Fprintf(stderr, "allmyram-warden uninstall: unexpected arguments: %v\n", fs.Args())
 		return 2
 	}
+	switch hostinstall.Role(*role) {
+	case "", hostinstall.RoleRunner, hostinstall.RoleSink:
+	default:
+		fmt.Fprintf(stderr, "allmyram-warden uninstall: --role must be runner or sink, got %q\n", *role)
+		return 2
+	}
 	fail := func(err error) int {
 		fmt.Fprintf(stderr, "allmyram-warden uninstall: %v\n", err)
 		return 1
