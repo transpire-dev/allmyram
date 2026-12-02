@@ -369,7 +369,8 @@ put in place; it's idempotent, like `install.sh`.
 hand today. A runner and a sink each join with their own invite and name,
 so a host that is both runs install once per role; `install.json`
 records every role installed, and a run for one role leaves the other's
-settings alone. The sink needs none of the runner's payload: no
+settings alone. Auto-update is a setting of the host, not of a role:
+there's one updater for both, and the last `--auto-update` given wins. The sink needs none of the runner's payload: no
 containerd, gVisor, egress or GPU. The steps:
 
 1. Check: root, systemd, invite well formed (when `--join`), `NAME` a DNS
@@ -385,10 +386,13 @@ containerd, gVisor, egress or GPU. The steps:
 3. Put `allmyram` in `/usr/local/bin` beside `allmyram-warden`.
 4. With `--join`, run `allmyram join --sink --name NAME --state-dir
    /var/lib/allmyram-sink/state` as `allmyram-sink`, the invite on stdin.
-   The sink writes its own `trust.json` in its state directory. Root then
-   checks the owner key in it against the invite, as it does the runner's
-   trust bundle, and records it in `install.json`'s sink entry: the key
-   update uses to verify expected-update approvals on a sink-only host.
+   The sink writes its own `trust.json` in its state directory, as
+   today, and, new, also prints the signed trust bundle the way the
+   runner's join does. Root verifies that bundle against the invite, the
+   sink's name and its host key (the runner's `write-trust` check), never
+   the sink-owned file, and records the owner key in `install.json`'s
+   sink entry: the key update uses to verify expected-update approvals on
+   a sink-only host. `join --sink` needs that change.
    Without `--join`, a host whose sink state already holds a join keeps
    it.
 5. Render `allmyram-sink.service` with `NAME`, write `install.json`,
@@ -427,9 +431,12 @@ step 2:
   migration goes on, since allmyram no longer uses that containerd.
   Restart the system containerd only if it was running and its config
   changed.
-- Remove `/usr/local/bin/{runsc,containerd-shim-runsc-v1,gvisor-bin}`,
+- When the config was restored, remove
+  `/usr/local/bin/{runsc,containerd-shim-runsc-v1,gvisor-bin}`,
   `/etc/containerd/allmyram-runsc.toml`,
-  `/etc/cni/net.d/05-allmyram-egress.conflist`.
+  `/etc/cni/net.d/05-allmyram-egress.conflist`. When an edited config was
+  left in place, it may still name them, so leave them too and list them
+  in what to do by hand.
 - Leave the apt packages `install.sh` installed: something else may use
   them now. Print that they're no longer needed by allmyram.
 - Keep `/etc/allmyram` and `/var/lib/allmyram` (trust, keys, repos, pads,
@@ -467,7 +474,8 @@ the image `TestGPUJobRunsCUDASample` uses) through its CRI connection.
 Until the self-test passes, the warden refuses GPU jobs with a reason the
 client prints, and serves CPU jobs. It records the result keyed by
 everything the test depends on: the driver, the pin, the gVisor and
-containerd versions, and a hash of the GPU handler's config. Any change,
+containerd versions, a hash of the GPU handler's config, and the
+self-test image's digest. Any change,
 an update included, reruns the test before GPU jobs come back. Its
 existing check (the loaded driver matches `gpu.json`, the handler is
 runsc) stays.
@@ -654,12 +662,25 @@ before it checks, update tells the runner to drain: it creates
 directory), which the runner checks on every submit. While it exists the
 runner refuses new jobs with a reason the client prints ("this runner is
 upgrading; try another or retry shortly"), and keeps running the ones it
-has. Update then waits for them to finish (`wait`), stops them
-(`interrupt`), or removes the file and exits (`abort`). On a Mac, update
-counts running jobs from the runner's run records. The file goes away when
-the restarted runner starts, and update removes it on every exit path that
-doesn't restart. With `interrupt`, a manual update still drains first, so
-the only jobs stopped are the ones already running.
+has.
+
+- **The runner acknowledges.** A submit checks the drain and records its
+  job under one lock, so no submit is half-way through when the runner
+  notices the file (it watches for it). It then writes
+  `/run/allmyram/drained` with the jobs it has accepted, starting ones
+  included. Update waits for that acknowledgement, then counts jobs from
+  the runner's run records, never from containerd's pods, so a job that's
+  accepted but has no pod yet still counts.
+- **A drain has a lifetime.** The file holds a deadline a few minutes
+  ahead, which update moves forward while it waits. A runner that finds
+  the deadline passed treats the drain as over and removes both files, so
+  an updater that crashed or was killed doesn't leave the runner refusing
+  jobs.
+- Update then waits for the jobs to finish (`wait`), stops them
+  (`interrupt`), or removes the file and exits (`abort`). The files go
+  away when the restarted runner starts, and update removes them on every
+  exit path that doesn't restart. With `interrupt`, a manual update still
+  drains first, so the only jobs stopped are the ones already accepted.
 
 ### Uninstall
 
@@ -669,7 +690,7 @@ share goes only when no role is left: the binaries, `allmyram-fetch`, and
 the update timer and service, which keep updating a remaining sink after
 the runner is uninstalled. For the sink it stops, disables and removes
 `allmyram-sink.service`, keeping `/var/lib/allmyram-sink` and its user
-unless `--purge`; the laptop's `allmyram remove NAME` is still how the
+unless `--purge`, and drops the sink's entry from `install.json`; the laptop's `allmyram remove NAME` is still how the
 hoard forgets the sink. For the runner it tears down in the order the
 migration does: stop the runner first (it stops its jobs through the
 warden), remove any pods left in allmyram's containerd, then stop and
@@ -680,7 +701,9 @@ Only then does it delete the nft tables and the bridge,
 keeps
 `/etc/allmyram` and the rest of `/var/lib/allmyram` (trust, keys, repos,
 pads), and the users, so a reinstall needs no new join. `--purge` removes
-those too. `docs/how-to/add-a-linux-runner.md`'s removal steps become this
+those too, except what a remaining sink still needs: while the sink
+stays, `install.json` stays with the runner's entry dropped, and so does
+the rest of `/etc/allmyram` the sink uses. `docs/how-to/add-a-linux-runner.md`'s removal steps become this
 command.
 
 ## Testing
