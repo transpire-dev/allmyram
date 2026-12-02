@@ -81,6 +81,7 @@ nav = [
             { "28. A healthcheck through ExecSync" = "experiments/28-exec-healthcheck-under-runsc.md" },
             { "29. Postgres and the emulator in one pod" = "experiments/29-postgres-and-emulator-in-one-pod.md" },
             { "30. File-backed root overlays" = "experiments/30-file-backed-overlay.md" },
+            { "31. allmyram's own containerd on Bazzite" = "experiments/31-private-containerd-on-bazzite.md" },
         ] },
     ] },
 ]
