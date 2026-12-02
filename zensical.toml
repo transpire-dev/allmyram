@@ -6,6 +6,9 @@
 [project]
 site_name = "allmyram"
 site_description = "Run development jobs on machines you already own and aren't using."
+site_url = "https://docs.allmyram.org/"
+repo_url = "https://github.com/transpire-dev/allmyram"
+repo_name = "transpire-dev/allmyram"
 site_author = "Gavin Carothers"
 copyright = "Copyright &copy; 2026 Gavin Carothers"
 

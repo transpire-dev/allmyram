@@ -1,4 +1,25 @@
-# Contributing to the documentation
+# Contributing
+
+## Code
+
+Before opening a pull request, run the local checks:
+
+```sh
+just vet
+just test
+just license-check
+```
+
+Every `.go` file carries an SPDX header (`just license-add` prepends it to new files):
+
+```go
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+```
+
+Contributions are licensed under the [Apache License, Version 2.0](LICENSE).
+
+## Documentation
 
 The documentation site (`docs/`, built with `just docs-build`) follows [Diátaxis](https://diataxis.fr): every page serves exactly
 one of four needs, and a page that mixes them serves none well.
