@@ -199,7 +199,7 @@ defaults and are inferred; k3s was not run.
 | NRI | disabled only inside `{{ if .IsRunningInUserNS }}` (`templates.go:322-325`) | disabled |
 | imports | its own `config-v3.toml.d/*.toml` (`templates.go:184`) | none |
 | ocicrypt, image verifier | not set | moved |
-| SELinux | the `k3s-selinux` rpm (`install.sh:584-727`); `enable_selinux = {{ .NodeConfig.SELinux }}` (`templates.go:199`), and `pkg/agent/containerd/selinux.go` checks whether k3s runs as `container_runtime_t` (how that sets `NodeConfig.SELinux` was not read) | equivalences or a CIL module; `enable_selinux` false |
+| SELinux | the `k3s-selinux` rpm (`install.sh:584-727`); `enable_selinux = {{ .NodeConfig.SELinux }}` (`templates.go:199`), and `selinuxStatus()` in `pkg/agent/containerd/selinux.go:11-27` (with `SELinuxContextType = "container_runtime_t"`, line 8) checks whether k3s runs as `container_runtime_t` (how that sets `NodeConfig.SELinux` was not read) | equivalences or a CIL module; `enable_selinux` false |
 
 ### What we learned
 
@@ -274,7 +274,7 @@ imports = []
 
 and `/etc/allmyram/containerd/runsc.toml`, whose top-level `root` is the
 runsc shim's state root. In `google/gvisor` at tag `release-20261116.0`:
-`pkg/shim/v1/runsc/options.go:71` (`Root string \`toml:"root"\``), read from
+`pkg/shim/v1/runsc/options.go:71` (``Root string `toml:"root"` ``), read from
 the `ConfigPath` file by `pkg/shim/v1/runsc/container.go:103-106`; when it is
 empty, `pkg/shim/v1/proc/init.go:110-111` uses `RunscRoot`,
 `"/run/containerd/runsc"` (`pkg/shim/v1/proc/proc.go:21`). Runs 1–7 showed
