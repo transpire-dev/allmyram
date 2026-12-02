@@ -16,6 +16,9 @@ const (
 	// StartupCheckFailedMsg is the line for a start-up check that failed
 	// even after the backend rebuilt the VM and checked again.
 	StartupCheckFailedMsg = "start-up egress self-check failed"
+	// CouldNotRunMsg starts the Linux runner's line for a check it could not
+	// carry out.
+	CouldNotRunMsg = "egress self-check could not run"
 )
 
 // The runner logs through Go's default slog handler: "YYYY/MM/DD hh:mm:ss
@@ -30,4 +33,8 @@ var (
 	// FailedLine matches the final start-up failure. A failing report alone
 	// is not final: the backend rebuilds the VM and checks again.
 	FailedLine = regexp.MustCompile(slogLineStart + regexp.QuoteMeta(StartupCheckFailedMsg) + `( |$)`)
+	// CheckFailedLine matches the Linux runner's report of a check that ran
+	// and failed, or could not run. It is that start's verdict: the runner
+	// accepts no jobs and only tries again a minute later.
+	CheckFailedLine = regexp.MustCompile(slogLineStart + `(` + regexp.QuoteMeta(ReportMsg+" "+PassedKey+"=false") + `( |$)|` + regexp.QuoteMeta(CouldNotRunMsg) + `)`)
 )

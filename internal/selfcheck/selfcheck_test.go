@@ -778,3 +778,26 @@ func TestVerdictLines(t *testing.T) {
 		}
 	}
 }
+
+// The Linux runner's verdict for a start whose check failed or could not run:
+// it logs that and accepts no jobs until a retry a minute later.
+func TestCheckFailedLine(t *testing.T) {
+	const stamp = "2026/12/02 10:11:12 "
+	for _, c := range []struct {
+		name string
+		text string
+		want bool
+	}{
+		{"failed report", stamp + "ERROR " + ReportMsg + " " + PassedKey + "=false run_id=r-1\n", true},
+		{"failed report, nothing after", stamp + "ERROR " + ReportMsg + " " + PassedKey + "=false\n", true},
+		{"could not run", stamp + "ERROR " + CouldNotRunMsg + "; accepting no jobs err=\"dial\"\n", true},
+		{"passed report", stamp + "INFO " + ReportMsg + " " + PassedKey + "=true run_id=r-1\n", false},
+		{"one check's result", stamp + "ERROR " + ReportMsg + " result run_id=r-1 ok=false\n", false},
+		{"verdict inside a value", stamp + "INFO run submitted cmd=\"x\\negress self-check passed=false\"\n", false},
+		{"verdict not at line start", "x " + stamp + "ERROR " + ReportMsg + " " + PassedKey + "=false\n", false},
+	} {
+		if got := CheckFailedLine.MatchString(c.text); got != c.want {
+			t.Errorf("%s: CheckFailedLine = %v, want %v", c.name, got, c.want)
+		}
+	}
+}

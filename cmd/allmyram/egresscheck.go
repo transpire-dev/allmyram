@@ -81,7 +81,7 @@ func vmEgressChecker(check func(context.Context) (selfcheck.Report, error), gate
 		// The backend logs the error this returns.
 		rep, err := check(ctx)
 		if err != nil {
-			return fmt.Errorf("egress self-check could not run: %w", err)
+			return fmt.Errorf("%s: %w", selfcheck.CouldNotRunMsg, err)
 		}
 		logEgressReport(log, rep)
 		if !rep.Passed {
@@ -102,7 +102,7 @@ func watchEgress(ctx context.Context, gate egressGate, log *slog.Logger, check f
 		}
 		wait := every
 		if err != nil {
-			log.Error("egress self-check could not run; accepting no jobs", "err", err)
+			log.Error(selfcheck.CouldNotRunMsg+"; accepting no jobs", "err", err)
 			gate.SetEgressReady(false)
 			wait = retry
 		} else {

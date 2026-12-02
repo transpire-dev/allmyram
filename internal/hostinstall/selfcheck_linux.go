@@ -1,0 +1,102 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
+//go:build linux
+
+package hostinstall
+
+import (
+	"fmt"
+	"io"
+	"os/exec"
+	"regexp"
+	"time"
+
+	"allmyram.org/internal/selfcheck"
+)
+
+// selfCheckLimit bounds the wait for the runner's start-up egress self-check;
+// the first one pulls the probe image.
+const selfCheckLimit = 5 * time.Minute
+
+// The verdicts waitForSelfCheck returns. Only selfCheckPassed lets install
+// exit 0; each is printed as "egress self-check: <verdict>".
+const (
+	selfCheckPassed  = "passed"
+	selfCheckFailed  = "failed"
+	selfCheckStopped = "not reached: the runner stopped"
+	selfCheckTimeout = "did not report within 5 minutes"
+)
+
+var (
+	invocationID = regexp.MustCompile(`^[0-9a-f]{32}$`)
+	// reportLines are the runner's lines worth showing after the verdict.
+	reportLines = regexp.MustCompile(`(?m)^.*(egress self-check|tailcat listening|error|ERROR).*$`)
+)
+
+// waitForSelfCheck waits up to limit for the verdict of the running
+// allmyram-runner's egress self-check. Only this start of the runner counts:
+// earlier ones logged their own checks, so its journal is read by this
+// start's _SYSTEMD_INVOCATION_ID, as install.sh did.
+func waitForSelfCheck(limit time.Duration) string {
+	id, err := runnerInvocation()
+	if err != nil {
+		return "not read: " + err.Error()
+	}
+	deadline := time.Now().Add(limit)
+	for {
+		if v, done := selfCheckVerdict(runnerLog(id)); done {
+			return v
+		}
+		if !unitActive("allmyram-runner") {
+			return selfCheckStopped
+		}
+		if time.Now().After(deadline) {
+			return selfCheckTimeout
+		}
+		time.Sleep(time.Second)
+	}
+}
+
+// selfCheckVerdict reads the verdict out of the runner's journal, matched as a
+// line's message so a client's string, which only ever appears as a value,
+// can't pass for it.
+func selfCheckVerdict(log []byte) (verdict string, done bool) {
+	switch {
+	case selfcheck.PassedLine.Match(log):
+		return selfCheckPassed, true
+	case selfcheck.CheckFailedLine.Match(log), selfcheck.FailedLine.Match(log):
+		return selfCheckFailed, true
+	}
+	return "", false
+}
+
+// printSelfCheckLines writes the runner's self-check report lines, and any
+// errors, from its current start.
+func printSelfCheckLines(w io.Writer) {
+	id, err := runnerInvocation()
+	if err != nil {
+		return
+	}
+	for _, line := range reportLines.FindAll(runnerLog(id), -1) {
+		fmt.Fprintf(w, "%s\n", line)
+	}
+}
+
+func runnerInvocation() (string, error) {
+	id, err := unitProperty("allmyram-runner", "InvocationID")
+	if err != nil {
+		return "", err
+	}
+	if !invocationID.MatchString(id) {
+		return "", fmt.Errorf("allmyram-runner has no invocation ID after its start (%q)", id)
+	}
+	return id, nil
+}
+
+// runnerLog is the journal of one start of the runner, read whole rather
+// than piped, so nothing is cut off mid-line.
+func runnerLog(invocation string) []byte {
+	out, _ := exec.Command("journalctl", "_SYSTEMD_INVOCATION_ID="+invocation, "--no-pager", "-o", "cat").Output()
+	return out
+}
