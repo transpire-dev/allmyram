@@ -1,16 +1,19 @@
 # How to build the Mac VM image
 
-Rebuild the image after changing `deploy/vmimage/feature/` or anything
-`build.sh` stages into it: `deploy/linux`'s units, `egress.nft`, the CNI
-conflist, or gVisor. Every step runs on an Apple-silicon Mac as you, never
+Rebuild the image after changing `deploy/vmimage/feature/`,
+`deploy/components.toml` (a component, or one of image `mac`'s pins), or a
+`deploy/linux` template the image's files are rendered from: allmyram's
+containerd config and unit, the runsc settings, the CNI network, the egress
+rules, and the slice, egress, warden and proxy units. Every step runs on an Apple-silicon Mac as you, never
 as root. [Mac VM image](../reference/mac-vm-image.md) describes what the
 image holds; `deploy/vmimage/build.sh --help` and `check.sh --help` describe
 the scripts.
 
 ## Steps
 
-1. Bump `IMAGE_REVISION` in `deploy/vmimage/build.sh`. The runner pins the
-   image by name and sha512, so every change needs a new revision.
+1. Bump image `mac`'s `revision` in `deploy/components.toml`. The runner
+   pins the image by name and sha512, so every change needs a new
+   revision.
 
 2. Remove the previous revision's files from `dist/vmimage/`. The check and
    cache recipes below want exactly one image there, and a build replaces
@@ -22,7 +25,9 @@ the scripts.
     just vm-image
     ```
 
-    The image, its sums and `build.log` land in `dist/vmimage/`.
+    The image, its sums and `build.log` land in `dist/vmimage/`. The build
+    ends by printing the component versions and two digests,
+    `ComponentsDigest` and `RenderedDigest`, for step 6.
 
 4. Boot it in a scratch VM and check it:
 
@@ -44,8 +49,11 @@ the scripts.
     ```
 
 6. Pin the new image in `internal/vmimage/vmimage.go`: `File`, `URL`,
-   `SHA512`, and `stagedSources`, the hashes of the files the build staged.
-   A test fails while `stagedSources` doesn't match the repository. If the
+   `SHA512`; `ComponentsDigest` and `RenderedDigest`, as the build printed
+   them; and `stagedSources`, the hashes of the files the build read. Tests
+   fail while the digests or `stagedSources` don't match the repository,
+   so no change to a component or a rendered file reaches Linux hosts
+   while the Mac VM stays behind. If the
    image has grown, check `maxBytes`, the most the runner will download,
    against the new size.
 

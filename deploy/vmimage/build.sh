@@ -8,23 +8,33 @@
 #
 # (`just vm-image` does this with a scratch Lima home it makes and removes.)
 #
-# The image is the OS layer only: Garden Linux, containerd, runc, the CNI
-# plugins, nftables, rsync, gVisor, deploy/linux's units, egress rules and
-# CNI network, and users with fixed ids. The allmyram binaries and the
-# warden's config are not in it: the runner puts them in the share's bin/,
-# and allmyram-binaries.service copies and checks them at every boot.
+# The image is the OS layer only: Garden Linux, nftables, rsync, allmyram's
+# own containerd with runc, the CNI plugins and gVisor, the files
+# internal/hostrender renders for it from deploy/linux's templates, and users
+# with fixed ids. The allmyram binaries and the warden's config are not in
+# it: the runner puts them in the share's bin/, and
+# allmyram-binaries.service copies and checks them at every boot.
 #
-# It stages the feature (feature/allmyram plus deploy/linux's units, egress
-# rules and CNI network, and gVisor's binaries from the tarball pinned by
-# sha512 in deploy/linux/install.sh) into a work directory, starts a
-# throwaway Debian 13 VM (build-vm.yaml) in --lima-home, and there clones
-# github.com/gardenlinux/gardenlinux at the pinned release tag, checks the
-# tag's commit and the builder image its `build` script pins, copies the
-# feature in and runs `./build lima-allmyram-arm64` with podman as the VM's
-# root. The results come out over virtiofs.
+# Every pin comes from deploy/components.toml, read with `go run
+# ./deploy/tools/components`: image mac's Garden Linux tag and commit,
+# builder, build VM, revision and arch, and the components it takes. It
+# stages the feature into a work directory: feature/allmyram; the files
+# `components render --image mac` writes (allmyram's containerd config and
+# runsc settings, the CNI network, the egress rules and the units); and in
+# usr/libexec/allmyram/components the arm64 containerd, its runc shim, runc
+# and the CNI plugins (the host payload `components payload` builds, so the
+# hosts and the VM run the same binaries) beside gVisor's runsc, its shim
+# and gvisor-bin. It then starts a throwaway Debian 13 VM (build-vm.yaml) in
+# --lima-home, and there clones github.com/gardenlinux/gardenlinux at the
+# pinned release tag, checks the tag's commit and the builder image its
+# `build` script pins, copies the feature in and runs `./build
+# lima-allmyram-arm64` with podman as the VM's root. The results come out
+# over virtiofs. At the end it prints the component versions and the two
+# digests internal/vmimage pins the image with (ComponentsDigest and
+# RenderedDigest).
 #
 # Output in --out (default: <repo>/dist/vmimage), named for the Garden Linux
-# release and IMAGE_REVISION below:
+# release and image mac's revision in the components file:
 #   allmyram-vm-<tag>-<rev>.raw.zst  the disk image, zstd -10; what the runner
 #                                    downloads and pins by sha512
 #   allmyram-vm-<tag>-<rev>.raw      the same unpacked, sparse: for check.sh
@@ -42,12 +52,16 @@
 #                     live under it.
 #   --out DIR         where the results go (default: <repo>/dist/vmimage)
 #   --debian-image F  the Debian 13 arm64 cloud qcow2 for the build VM
-#                     (default: <repo>/dist/cache/debian-13-genericcloud-
-#                     arm64-20261103-2651.qcow2, downloaded there when
-#                     missing); build-vm.yaml pins its sha512
-#   --gvisor FILE     gVisor's aarch64 gvisor.tar.zstd (default:
+#                     (default: <repo>/dist/cache/<the name in its URL>,
+#                     downloaded there when missing); checked against the
+#                     components file's build_vm_sha512, which
+#                     build-vm.yaml's digest must match
+#   --gvisor FILE     gVisor's arm64 gvisor.tar.zstd (default:
 #                     <repo>/dist/cache/gvisor.tar.zstd, downloaded there
-#                     when missing); checked against install.sh's sha512
+#                     when missing); checked against the components file
+# containerd, runc and the CNI plugins are downloaded into
+# <repo>/dist/cache by `components payload`, which checks each against the
+# components file.
 #   --keep-vm         leave the build VM running, to build again sooner (the
 #                     clone and the builder image stay cached in it)
 #   -h, --help        this text
@@ -60,23 +74,16 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 repo=$(cd "$here/../.." && pwd)
 instance=build
 cname=lima-allmyram-arm64
-# Bump by hand with every change to feature/allmyram or to what build.sh
-# stages into it: the runner pins the image by name and sha512.
-IMAGE_REVISION=2
-# Garden Linux 2150.15.0 (released 2026-11-12) and the builder image its
-# `build` script names.
-gl_tag=2150.15.0
-gl_commit=fb5e4ef57273e647d3b9ae358aba80d97dc52150
-gl_builder=ghcr.io/gardenlinux/builder:0196add0ce875ac0b7721c19b2ee3ac37cf84387
-gvisor_url=https://storage.googleapis.com/gvisor/releases/release/20261116.0/aarch64/gvisor.tar.zstd
-debian_name=debian-13-genericcloud-arm64-20261103-2651.qcow2
-debian_url=https://cloud.debian.org/images/cloud/trixie/20261103-2651/$debian_name
-name=allmyram-vm-$gl_tag-$IMAGE_REVISION
+# The components file's image this builds.
+image=mac
+# The components gVisor's and the host payload's staging below put in the
+# image; the components file's list for the image must name exactly these.
+staged_components="containerd runc cni-plugins gvisor"
 
 die() { echo "build.sh: $*" >&2; exit 1; }
 
 lima_home="" out="$repo/dist/vmimage" keep_vm=no
-gvisor="$repo/dist/cache/gvisor.tar.zstd" debian="$repo/dist/cache/$debian_name"
+gvisor="$repo/dist/cache/gvisor.tar.zstd" debian=""
 while [[ $# -gt 0 ]]; do
   case $1 in
     --lima-home) lima_home=${2:?--lima-home needs a directory}; shift 2 ;;
@@ -96,13 +103,32 @@ done
 case $lima_home in
   "$HOME/.lima"|"$HOME/.lima/"*|*"/Library/Application Support/allmyram"*) die "--lima-home $lima_home is not a scratch directory" ;;
 esac
-for tool in limactl zstd shasum tar curl; do
+for tool in limactl zstd shasum tar curl go; do
   command -v "$tool" >/dev/null || die "$tool is not on PATH"
 done
-gvisor_sha512=$(awk -F= '/^  aarch64\) gvisor_sha512=/ {sub(/ .*/, "", $2); print $2}' "$repo/deploy/linux/install.sh")
-[[ $gvisor_sha512 =~ ^[0-9a-f]{128}$ ]] || die "could not read the aarch64 gVisor sha512 from deploy/linux/install.sh"
-debian_sha512=$(sed -n 's/^  digest: "sha512:\([0-9a-f]*\)"$/\1/p' "$here/build-vm.yaml")
-[[ $debian_sha512 =~ ^[0-9a-f]{128}$ ]] || die "could not read the Debian image's sha512 from build-vm.yaml"
+
+# components ARGS... runs the repo's components tool, which reads
+# deploy/components.toml and prints its own errors.
+components() { (cd "$repo" && go run ./deploy/tools/components "$@"); }
+pin() { components get image "$image" "$1" || die "could not read image $image's $1 from deploy/components.toml"; }
+arch=$(pin arch)
+[[ $arch == arm64 ]] || die "image $image is for $arch; this build makes arm64 images only ($cname)"
+revision=$(pin revision)
+gl_tag=$(pin garden_linux_tag)
+gl_commit=$(pin garden_linux_commit)
+gl_builder=$(pin builder)
+debian_url=$(pin build_vm_url)
+debian_sha512=$(pin build_vm_sha512)
+[[ $(pin components) == "$staged_components" ]] ||
+  die "image $image takes the components \"$(pin components)\"; build.sh stages \"$staged_components\""
+gvisor_url=$(components get gvisor url --arch "$arch") || die "could not read gVisor's $arch url"
+gvisor_checksum=$(components get gvisor checksum --arch "$arch") || die "could not read gVisor's $arch checksum"
+name=allmyram-vm-$gl_tag-$revision
+[[ -n $debian ]] || debian="$repo/dist/cache/${debian_url##*/}"
+# Lima checks the build VM's image against build-vm.yaml's digest.
+yaml_digest=$(sed -n 's/^  digest: "\(.*\)"$/\1/p' "$here/build-vm.yaml")
+[[ $yaml_digest == "sha512:$debian_sha512" ]] ||
+  die "build-vm.yaml's digest is ${yaml_digest:-missing}; set it to the components file's build_vm_sha512: sha512:$debian_sha512"
 
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
@@ -124,19 +150,22 @@ failed() {
 trap failed ERR
 # run CMD... appends CMD's output to the log.
 run() { "$@" >>"$log" 2>&1; }
-# fetch URL FILE SHA512: download once, check every time.
+# fetch URL FILE CHECKSUM: download once, check every time. CHECKSUM is
+# sha256:<hex> or sha512:<hex>, as the components file writes it.
 fetch() {
+  local algo=${3%%:*} sum=${3#*:}
+  [[ $algo == sha256 || $algo == sha512 ]] || die "$2: unsupported checksum $3"
   if [[ ! -f $2 ]]; then
     mkdir -p "$(dirname "$2")"
     run curl -fsSL -o "$2.part" "$1"
     mv "$2.part" "$2"
   fi
-  echo "$3  $2" | run shasum -a 512 -c - || die "$2 does not match its pinned sha512"
+  echo "$sum  $2" | run shasum -a "${algo#sha}" -c - || die "$2 does not match its pinned $algo"
 }
 
 step "downloads"
-fetch "$gvisor_url" "$gvisor" "$gvisor_sha512"
-fetch "$debian_url" "$debian" "$debian_sha512"
+fetch "$gvisor_url" "$gvisor" "$gvisor_checksum"
+fetch "$debian_url" "$debian" "sha512:$debian_sha512"
 
 step "feature"
 work=$out/work
@@ -147,19 +176,23 @@ mkdir -p "$work"
 find "$work" -mindepth 1 -delete
 mkdir -p "$work/feature"
 cp -R "$here/feature/allmyram" "$feat"
-mkdir -p "$inc/usr/local/bin" "$inc/usr/lib/systemd/system" "$inc/etc/cni/net.d" "$inc/etc/allmyram"
-cp "$repo"/deploy/linux/{allmyram.slice,allmyram-egress.service,allmyram-warden.service,allmyram-proxy.service} "$inc/usr/lib/systemd/system/"
-# The proxy's share path. Done here: a sed -i
-# in the builder's exec.config leaves the unit mode 0600.
-sed -i '' 's|@SHARE@|/var/lib/allmyram/share|' "$inc/usr/lib/systemd/system/allmyram-proxy.service"
-cp "$repo/deploy/linux/05-allmyram-egress.conflist" "$inc/etc/cni/net.d/"
-cp "$repo/deploy/linux/egress.nft" "$inc/etc/allmyram/"
-# gVisor as install.sh puts it: runsc finds gvisor-bin/ next to itself.
+# The rendered files, by their paths in the image and with their modes.
+digests=$(components render --image "$image" --out "$inc" 2>>"$log")
+echo "$digests" >>"$log"
+# The components where the rendered containerd config and unit name them
+# (hostrender.Images): the host payload's containerd, runc shim, runc and
+# CNI plugins, and gVisor beside them. containerd finds runc and both shims
+# on its PATH, which starts there; runsc finds gvisor-bin/ next to itself.
+comp=$inc/usr/libexec/allmyram/components
+mkdir -p "$comp"
+run components payload --arch "$arch" --out "$work/payload.tar.zst" --cache "$repo/dist/cache"
+zstd -q -dc "$work/payload.tar.zst" | tar -xf - -C "$comp"
+rm "$comp/MANIFEST.json" "$work/payload.tar.zst"
 gv=$work/gvisor
 mkdir -p "$gv"
 zstd -q -dc "$gvisor" | tar -xf - -C "$gv"
-install -m 0755 "$gv/runsc" "$gv/containerd-shim-runsc-v1" "$inc/usr/local/bin/"
-cp -R "$gv/gvisor-bin" "$inc/usr/local/bin/gvisor-bin"
+install -m 0755 "$gv/runsc" "$gv/containerd-shim-runsc-v1" "$comp/"
+cp -R "$gv/gvisor-bin" "$comp/gvisor-bin"
 rm -rf "$gv"
 
 step "build VM"
@@ -223,3 +256,7 @@ step "done"
 ls -lsh "$out/$name".raw*
 cat "$out/SHA512SUMS"
 wc -l < "$out/manifest.txt" | sed 's/^ */packages: /'
+for c in $staged_components; do
+  echo "$c $(components get "$c" version)"
+done
+echo "$digests"

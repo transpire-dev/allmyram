@@ -8,17 +8,19 @@ see [How to build the Mac VM image](../how-to/build-the-mac-vm-image.md).
 
 ## Contents
 
-The image is the OS layer only: Garden Linux, containerd, runc, the CNI
-plugins, nftables, rsync, gVisor's `runsc` and shim, `deploy/linux`'s units,
-the egress rules and the CNI network, and allmyram's users with fixed ids.
-It changes when those are bumped, not with allmyram. The `allmyram` and
+The image is the OS layer only: Garden Linux, nftables, rsync, allmyram's
+own containerd with runc, the CNI plugins and gVisor's `runsc` and shim,
+the files rendered from `deploy/linux`'s templates, and allmyram's users
+with fixed ids. The VM runs allmyram's containerd as a Linux runner does,
+from the same binaries and the same rendered config and units. The image
+changes when those are bumped, not with allmyram. The `allmyram` and
 `allmyram-warden` binaries and the VM's `warden.json` come from the runner
 through the share at every boot.
 
 ## Build outputs
 
-In `dist/vmimage/`, named for the Garden Linux release `<tag>` and
-`IMAGE_REVISION` in `build.sh` (`<rev>`):
+In `dist/vmimage/`, named for the Garden Linux release `<tag>` and image
+`mac`'s `revision` in `deploy/components.toml` (`<rev>`):
 
 | File | Contents |
 |---|---|
@@ -31,16 +33,26 @@ In `dist/vmimage/`, named for the Garden Linux release `<tag>` and
 
 ## Pins
 
-- Garden Linux `2150.15.0` at commit `fb5e4ef5` (`gl_tag`, `gl_commit` in
-  `build.sh`), which fixes the package set: the builder bootstraps from the
-  release's own apt suite.
-- The builder image that tag's `build` script names
-  (`ghcr.io/gardenlinux/builder:0196add0…`); `build.sh` checks it.
-- gVisor's aarch64 release tarball, by the sha512 in
-  `deploy/linux/install.sh`.
-- The build VM's Debian 13 cloud image, by the sha512 in `build-vm.yaml`.
-- The image itself, by `File`, `URL` and `SHA512` in
-  `internal/vmimage/vmimage.go`.
+Every input is pinned in `deploy/components.toml`, which `build.sh` reads
+with `go run ./deploy/tools/components get`:
+
+- Image `mac`: Garden Linux `2150.15.0` at commit `fb5e4ef5`, which fixes
+  the package set (the builder bootstraps from the release's own apt
+  suite); the builder image that tag's `build` script names
+  (`ghcr.io/gardenlinux/builder:0196add0…`), which `build.sh` checks; the
+  build VM's Debian 13 cloud image and its sha512, which `build-vm.yaml`'s
+  digest must match; the revision; and the components it takes.
+- The arm64 containerd, runc, CNI plugins and gVisor, each by its release
+  URL and checksum. containerd, its runc shim, runc and the CNI plugins
+  come from the same host payload a Linux runner's warden carries
+  (`components payload`).
+
+The image itself is pinned by `File`, `URL` and `SHA512` in
+`internal/vmimage/vmimage.go`, beside what it was built from:
+`ComponentsDigest`, the sha256 of the components file, and
+`RenderedDigest`, `hostrender.Digest` of the rendered files. `build.sh`
+prints both, and a test fails when either differs from what the repository
+gives now.
 
 ## The `allmyram` feature
 
@@ -53,24 +65,36 @@ In `dist/vmimage/`, named for the Garden Linux release `<tag>` and
 - `init_on_free=0` on the kernel command line. Garden Linux's cloud kernel
   zeroes every free page at boot, and under vz the Mac keeps every page the
   guest touched: without it the VM holds all of its RAM.
-- containerd's config. It doesn't yet name a runsc config, so runsc runs on
-  its defaults; the next image build should pin `overlay2 = "root:self"`
-  through `/etc/containerd/allmyram-runsc.toml`, as Linux runners do
-  (experiment 30).
+- The files `internal/hostrender` renders for the image from
+  `deploy/linux`'s templates (`components render --image mac`), as a Linux
+  runner's install renders them: allmyram's containerd config and runsc
+  settings in `/etc/allmyram/containerd/` (runsc's `overlay2 =
+  "root:self"` included, experiment 30), the CNI network in
+  `/etc/allmyram/cni/`, the egress rules, and in `/usr/lib/systemd/system/`
+  the slice and the containerd, egress, warden and proxy units.
+- The components in `/usr/libexec/allmyram/components`, where the rendered
+  config and unit name them: `containerd`, `containerd-shim-runc-v2`,
+  `runc`, the CNI plugins in `cni/`, and gVisor's `runsc`,
+  `containerd-shim-runsc-v1` and `gvisor-bin/`. Garden Linux's
+  `containerd`, `runc` and `containernetworking-plugins` packages are not
+  in the image.
 - sysusers with fixed ids: allmyram-warden 880,
-  allmyram-proxy 881, allmyram-job 882, allmyram-share 883; tmpfiles,
-  including a boot-only rule that drops the egress network's cached CNI
-  results.
+  allmyram-proxy 881, allmyram-job 882, allmyram-share 883 (the rendered
+  containerd config names 880 as its socket group); tmpfiles, including
+  `/var/lib/allmyram/cni`, which `allmyram-containerd.service` binds over
+  `/var/lib/cni`, and a boot-only rule that drops the egress network's
+  cached CNI results there.
 - The warden's `vm.conf` drop-in (see
   [Mac runner](mac-runner.md#inside-the-vm)).
 - The job data disk: `xfsprogs`, `allmyram-data-makefs.service`,
   `var-lib-allmyram-warden.mount` and the warden's `data-disk.conf`
   drop-in.
-- `exec.config`: runs sysusers, checks containerd's config and runsc,
-  enables containerd, the three allmyram units and the data disk's mount,
-  and masks `nftables.service` (its `/etc/nftables.conf` flushes every
-  ruleset), `cni-dhcp.socket` and `cni-dhcp.service`. They are masked rather
-  than disabled because a fresh instance's first boot runs systemd's
+- `exec.config`: runs sysusers, checks the containerd config with the
+  image's containerd and runs runsc, enables `allmyram-containerd`, the
+  egress, warden and proxy units and the data disk's mount, and masks
+  `nftables.service` (its `/etc/nftables.conf` flushes every ruleset) and
+  `systemd-networkd-wait-online.service`. They are masked rather than
+  disabled because a fresh instance's first boot runs systemd's
   preset-all.
 
 ## Binaries at boot
@@ -84,9 +108,9 @@ In `dist/vmimage/`, named for the Garden Linux release `<tag>` and
   A missing file, a missing sum or a mismatch fails the unit and leaves no
   copy.
 - The warden's and the proxy's `binaries.conf` drop-ins require that unit,
-  so neither starts without a checked set. Their units are `deploy/linux`'s,
-  unchanged: `/usr/local/bin/allmyram` and `allmyram-warden` link to the
-  copies.
+  so neither starts without a checked set. Their units are the rendered
+  ones, unchanged: `/usr/local/bin/allmyram` and `allmyram-warden` link to
+  the copies.
 - cloud-init's `mounts` module mounts the share from Lima's user-data. On a
   later boot it is an fstab mount unit, which `allmyram-binaries` requires
   (`RequiresMountsFor=`). On an instance's first boot cloud-init's network

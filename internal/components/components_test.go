@@ -62,7 +62,7 @@ func TestMacImagePins(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := f.Images["mac"]
-	if m.Arch != "arm64" || m.Revision != 2 || m.GardenLinuxTag != "2150.15.0" ||
+	if m.Arch != "arm64" || m.Revision != 3 || m.GardenLinuxTag != "2150.15.0" ||
 		m.GardenLinuxCommit != "fb5e4ef57273e647d3b9ae358aba80d97dc52150" {
 		t.Errorf("mac image = %+v", m)
 	}

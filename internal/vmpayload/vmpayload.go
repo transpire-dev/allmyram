@@ -27,6 +27,7 @@ import (
 	"strings"
 
 	"allmyram.org/deploy"
+	"allmyram.org/internal/hostrender"
 	"allmyram.org/internal/warden"
 )
 
@@ -58,7 +59,8 @@ type Fetch func(ctx context.Context, url string) (io.ReadCloser, error)
 // WardenConfig is the VM's warden config, with the owner's registries: nil for the warden's defaults, an
 // empty list to allow none. The ids are the image's fixed ones
 // (deploy/vmimage's sysusers): jobs run as allmyram-job, 882. The warden's
-// only caller is Lima's guest agent, which is root (#18).
+// only caller is Lima's guest agent, which is root (#18). The image runs
+// allmyram's own containerd, as a Linux runner does.
 func WardenConfig(registries []string) warden.ServerConfig {
 	const (
 		lib    = "/var/lib/allmyram"
@@ -68,7 +70,7 @@ func WardenConfig(registries []string) warden.ServerConfig {
 	)
 	return warden.ServerConfig{
 		Socket:        "/run/allmyram-warden/warden.sock",
-		CRISocket:     "/run/containerd/containerd.sock",
+		CRISocket:     hostrender.ContainerdSocket,
 		CgroupRoot:    cgroup + "/jobs",
 		SelfCgroup:    cgroup + "/warden",
 		StagingRoot:   share + "/staging",

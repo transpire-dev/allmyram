@@ -26,8 +26,8 @@ import (
 	"allmyram.org/internal/vmpayload"
 )
 
-// The image: Garden Linux 2150.15.0, revision 2 of deploy/vmimage
-// (IMAGE_REVISION in build.sh), as `just vm-image` writes it.
+// The image: Garden Linux 2150.15.0, revision 2 of deploy/vmimage (image
+// mac's revision in deploy/components.toml), as `just vm-image` writes it.
 //
 // URL is the release asset's download link on GitHub Releases:
 // /{owner}/{repo}/releases/download/{tag}/{file}.
@@ -37,9 +37,9 @@ const (
 	SHA512 = "b76cd8027a57591a5f539a0493e1926f1e685edfedd60038ff037e9331e4bf8ee180b5d0c5b9eba553b5a881314df8879a362593d7472ff75fb724b43af84708"
 )
 
-// stagedSources is the sha256 of each file deploy/vmimage/build.sh copied
-// into the pinned image, as they were when it was built, keyed by path in
-// the repo. A test fails when one of them changes, since the image no
+// stagedSources is the sha256 of each file deploy/vmimage/build.sh built
+// the pinned image from (the components file, the templates it renders and
+// the feature), as they were when it was built, keyed by path in the repo. A test fails when one of them changes, since the image no
 // longer matches its sources until it is rebuilt and repinned.
 var stagedSources = map[string]string{
 	"deploy/linux/allmyram.slice":                                                                                  "47f84c46118bfbbd2547463ee5cc7b0b79871717dd95cb4b8b0a05efd356e72b",
@@ -66,6 +66,14 @@ var stagedSources = map[string]string{
 	"deploy/vmimage/feature/allmyram/pkg.exclude":                                                                  "341a62af5ad980f7d26af3e5064fbf9f97c659299948214f945d12f1610ef9dc",
 	"deploy/vmimage/feature/allmyram/pkg.include":                                                                  "41889de5c19a25e21832d62989f4ed783e655dcc7123a87d7c78acf01b8aecd4",
 }
+
+// What the pinned image was built from, as deploy/vmimage/build.sh prints it:
+// the sha256 of deploy/components.toml, and hostrender.Digest of the files
+// hostrender.MacImage renders for it.
+const (
+	ComponentsDigest = ""
+	RenderedDigest   = ""
+)
 
 // The pin, variables so tests can use small stand-ins.
 var (

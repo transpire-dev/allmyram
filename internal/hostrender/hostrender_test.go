@@ -4,6 +4,8 @@
 package hostrender
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"flag"
 	"os"
@@ -14,6 +16,7 @@ import (
 	"strings"
 	"testing"
 
+	"allmyram.org/internal/components"
 	"allmyram.org/internal/warden"
 )
 
@@ -28,11 +31,7 @@ var runnerValues = RunnerValues{
 	Registries: []string{"ghcr.io"},
 }
 
-var imageValues = ImageValues{
-	BinDir:     "/usr/libexec/allmyram/components",
-	WardenGID:  880,
-	Registries: []string{"ghcr.io"},
-}
+var imageValues = Images["mac"]
 
 // checkGolden compares each file with testdata/<dir>/<base name of its path>
 // and fails on a golden file no rendered file matches. With -update it
@@ -385,4 +384,46 @@ func TestRunnerJSONNamesRunner(t *testing.T) {
 		return
 	}
 	t.Fatal("no runner.json rendered")
+}
+
+// Digest hashes each file's path, mode, group and content in path order, so
+// the order files come in doesn't matter and a change to any one of the four
+// does.
+func TestDigest(t *testing.T) {
+	a := File{Path: "etc/a", Mode: 0o644, Content: []byte("one")}
+	b := File{Path: "usr/b", Mode: 0o640, Group: "allmyram-runner", Content: []byte("two")}
+	want := sha256.Sum256([]byte("etc/a\x00644\x00\x00one\x00usr/b\x00640\x00allmyram-runner\x00two\x00"))
+	if got := Digest([]File{b, a}); got != hex.EncodeToString(want[:]) {
+		t.Errorf("Digest = %s, want %x", got, want)
+	}
+	base := Digest([]File{a, b})
+	for name, changed := range map[string]File{
+		"path":    {Path: "etc/c", Mode: a.Mode, Content: a.Content},
+		"mode":    {Path: a.Path, Mode: 0o600, Content: a.Content},
+		"group":   {Path: a.Path, Mode: a.Mode, Group: "allmyram-share", Content: a.Content},
+		"content": {Path: a.Path, Mode: a.Mode, Content: []byte("One")},
+	} {
+		if Digest([]File{changed, b}) == base {
+			t.Errorf("a change of %s leaves the digest as it was", name)
+		}
+	}
+}
+
+// Every VM image in the components file has the values its files are
+// rendered with, and no values name an image the file lacks.
+func TestImagesMatchComponentsFile(t *testing.T) {
+	f, err := components.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name := range f.Images {
+		if _, ok := Images[name]; !ok {
+			t.Errorf("the components file's image %s has no entry in Images", name)
+		}
+	}
+	for name := range Images {
+		if _, ok := f.Images[name]; !ok {
+			t.Errorf("Images has %s, which the components file lacks", name)
+		}
+	}
 }
