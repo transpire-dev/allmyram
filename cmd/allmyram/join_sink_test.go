@@ -15,6 +15,7 @@ import (
 
 	"tailscale.com/types/key"
 
+	"allmyram.org/internal/hosttrust"
 	"allmyram.org/internal/join"
 	"allmyram.org/internal/runner"
 	"allmyram.org/internal/transport"
@@ -66,10 +67,10 @@ func TestJoinSinkWritesTrustFile(t *testing.T) {
 		t.Errorf("the laptop saw %+v, want a sink with its client key", laptop.pending)
 	}
 
-	for _, f := range []string{sinkHostKeyFile, sinkHostKeyFile + ".pub", sinkClientKeyFile, trustFileName, "host-cert.pub", "revocations"} {
+	for _, f := range []string{sinkHostKeyFile, sinkHostKeyFile + ".pub", sinkClientKeyFile, hosttrust.TrustFileName, "host-cert.pub", "revocations"} {
 		assertMode(t, filepath.Join(stateDir, f), 0o600)
 	}
-	b, err := os.ReadFile(filepath.Join(stateDir, trustFileName))
+	b, err := os.ReadFile(filepath.Join(stateDir, hosttrust.TrustFileName))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +98,7 @@ func TestJoinSinkWritesTrustFile(t *testing.T) {
 		t.Errorf("a second run made another host key (%v)", err)
 	}
 	// A rejoin reads the sink's own trust.json.
-	prevOwner, prevRevs, err := previousTrust(filepath.Join(stateDir, trustFileName), stateDir, trust.RoleSink, &stderr)
+	prevOwner, prevRevs, err := previousTrust(filepath.Join(stateDir, hosttrust.TrustFileName), stateDir, trust.RoleSink, &stderr)
 	if err != nil || !keysEqual(prevOwner, owner.PublicKey()) || prevRevs == nil {
 		t.Errorf("previousTrust of the sink = %v, %v, %v; want its owner", prevOwner, prevRevs, err)
 	}

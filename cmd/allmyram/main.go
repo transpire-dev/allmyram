@@ -30,12 +30,13 @@ commands:
   remove             stop trusting and using a runner or a sink
   sync-sink          send the sink the list of runners
 
-  join               join this runner to the owner's laptop (install.sh runs it)
+  join               join this runner to the owner's laptop (the installer runs it)
   runner             run the runner service on a host that lends its idle time
   sink               run the sink, which collects the runners' telemetry
   install            install or upgrade this Mac as a runner (macOS only)
   proxy              serve the egress proxy alone, inside the Mac runner's VM
   git-ssh            git's ssh during run (not for direct use)
+  fetch              download a file over HTTPS without privileges (the installer runs it)
   install-step       steps of install.sh (not for direct use)
 
 Run "allmyram <command> -h" for details.
@@ -88,6 +89,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return runSyncSink(args[1:], stdout, stderr)
 	case "join":
 		return runJoin(args[1:], stdin, stdout, stderr)
+	case "fetch":
+		return runFetch(args[1:], stdout, stderr)
 	case "install-step":
 		return runInstallStep(args[1:], stdin, stdout, stderr)
 	case "runner":

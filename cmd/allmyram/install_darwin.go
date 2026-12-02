@@ -29,9 +29,11 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"allmyram.org/internal/hosttrust"
 	"allmyram.org/internal/join"
 	"allmyram.org/internal/limavm"
 	"allmyram.org/internal/runner"
+	"allmyram.org/internal/selfcheck"
 	"allmyram.org/internal/trust"
 )
 
@@ -78,7 +80,7 @@ func (l installLayout) file(name string) string { return filepath.Join(l.state, 
 func (l installLayout) binary() string          { return filepath.Join(l.state, "bin", "allmyram") }
 func (l installLayout) config() string          { return l.file("runner.json") }
 func (l installLayout) hostKey() string         { return l.file("runner-host-key") }
-func (l installLayout) trust() string           { return l.file(trustFileName) }
+func (l installLayout) trust() string           { return l.file(hosttrust.TrustFileName) }
 func (l installLayout) log() string             { return filepath.Join(l.logDir, "runner.log") }
 func (l installLayout) plist() string {
 	return filepath.Join(l.agentsDir, launchAgentLabel+".plist")
@@ -157,7 +159,7 @@ func runInstall(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		if stdinIsTerminal() {
 			fmt.Fprint(stderr, "Invite: ")
 		}
-		v, err := readInvite(stdin)
+		v, err := hosttrust.CheckInvite(stdin)
 		if err != nil {
 			return fail(fmt.Errorf("%v; run allmyram invite on the laptop and paste the invite it prints", err))
 		}
@@ -212,7 +214,7 @@ func runInstall(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			return fail(fmt.Errorf("the join failed: %w; %s. Run allmyram invite on the laptop for a new invite and rerun with --join", err, msg))
 		}
 	case plan.peer != "":
-		if _, err := setTailnetPeer(l.state, plan.peer, macTrustMode); err != nil {
+		if _, err := hosttrust.SetPeerFile(l.state, plan.peer, hosttrust.MacTrustMode, -1); err != nil {
 			return fail(err)
 		}
 	}
@@ -393,7 +395,7 @@ func applyInstall(l installLayout, p installPlan, stdout io.Writer) error {
 	}
 
 	write := func(name string, data []byte, mode os.FileMode) error {
-		return writeFileAtomic(l.file(name), data, mode)
+		return hosttrust.WriteFileAtomic(l.file(name), data, mode)
 	}
 	if err := write("limactl", []byte(p.limactl+"\n"), 0o600); err != nil {
 		return err
@@ -416,15 +418,15 @@ func applyInstall(l installLayout, p installPlan, stdout io.Writer) error {
 				return err
 			}
 		}
-		if err := writeFileAtomic(l.hostKey()+".pub", p.hostKeyPub, 0o644); err != nil {
+		if err := hosttrust.WriteFileAtomic(l.hostKey()+".pub", p.hostKeyPub, 0o644); err != nil {
 			return err
 		}
-		if err := writeFileAtomic(l.hostKey(), p.hostKey, 0o600); err != nil {
+		if err := hosttrust.WriteFileAtomic(l.hostKey(), p.hostKey, 0o600); err != nil {
 			return err
 		}
 	default:
 		if _, err := os.Stat(l.hostKey()); errors.Is(err, fs.ErrNotExist) {
-			if err := generateKeyPair(l.hostKey()); err != nil {
+			if err := hosttrust.GenerateHostKey(l.hostKey()); err != nil {
 				return err
 			}
 		} else if err != nil {
@@ -460,7 +462,7 @@ func joinInstall(l installLayout, p installPlan, inv join.Invite, stdout, stderr
 	if p.peer != "" {
 		tf.EgressCheckTailnetPeer = p.peer
 	}
-	if _, err := writeTrustFile(l.state, tf, macTrustMode); err != nil {
+	if _, err := hosttrust.WriteTrustFile(l.state, tf, hosttrust.MacTrustMode, -1); err != nil {
 		return err
 	}
 	for _, name := range preJoinFiles {
@@ -507,7 +509,7 @@ func copySelf(dest string) error {
 	if err != nil {
 		return fmt.Errorf("read this binary to install it: %w", err)
 	}
-	return writeFileAtomic(dest, data, 0o755)
+	return hosttrust.WriteFileAtomic(dest, data, 0o755)
 }
 
 // writeLaunchAgent writes the agent's plist, checked by plutil first when it
@@ -668,17 +670,6 @@ func (v verdict) String() string {
 	}
 }
 
-// The runner logs through Go's default slog handler: "YYYY/MM/DD hh:mm:ss
-// LEVEL message key=value...", quoting any value with a space or newline. So
-// the verdict is matched as a line's message, and a client's string, which
-// only ever appears as a value, can't pass for it.
-const slogLineStart = `(?m)^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} (INFO|WARN|ERROR) `
-
-var (
-	passedLine = regexp.MustCompile(slogLineStart + regexp.QuoteMeta(egressReportMsg+" "+egressPassedKey+"=true") + `( |$)`)
-	failedLine = regexp.MustCompile(slogLineStart + regexp.QuoteMeta(startupCheckFailedMsg) + `( |$)`)
-)
-
 // waitForVerdict waits up to limit for the runner's start-up verdict in the
 // log at path, reading only what was written after offset start (earlier
 // runs logged their own checks). A failing check makes the backend rebuild
@@ -690,9 +681,9 @@ func waitForVerdict(path string, start int64, loaded func() bool, limit, poll ti
 	for {
 		text := readLogFrom(path, start)
 		switch {
-		case passedLine.Match(text):
+		case selfcheck.PassedLine.Match(text):
 			return verdictPassed
-		case failedLine.Match(text):
+		case selfcheck.FailedLine.Match(text):
 			return verdictFailed
 		case !loaded():
 			return verdictAgentGone

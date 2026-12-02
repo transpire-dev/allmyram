@@ -464,7 +464,7 @@ func warmInBackground(ctx context.Context, w warmer, log *slog.Logger) (wait fun
 			// The macOS install waits for this message. Warm returns only
 			// after the backend's rebuild and second check, so it is the
 			// final outcome; each run will start and check the VM again.
-			log.Error(startupCheckFailedMsg, "err", err)
+			log.Error(selfcheck.StartupCheckFailedMsg, "err", err)
 		}
 	}()
 	return func() { <-done }

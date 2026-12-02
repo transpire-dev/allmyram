@@ -23,6 +23,7 @@ import (
 	"golang.org/x/crypto/ssh"
 	"google.golang.org/protobuf/proto"
 
+	"allmyram.org/internal/hosttrust"
 	"allmyram.org/internal/otlplink"
 	"allmyram.org/internal/runner"
 	"allmyram.org/internal/sink"
@@ -281,7 +282,7 @@ func sinkStateDir(t *testing.T, tf runner.TrustFile, owner ssh.Signer) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, trustFileName), b, 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, hosttrust.TrustFileName), b, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return dir

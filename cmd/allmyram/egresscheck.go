@@ -28,19 +28,6 @@ const (
 	wardenDownLimit    = 30 * time.Second
 )
 
-// The runner's log lines that the macOS install waits for, as its start-up
-// verdict (install_darwin.go waitForVerdict). The runner logs them with these
-// constants, so the two can't drift apart.
-const (
-	// egressReportMsg is logEgressReport's summary line; with
-	// egressPassedKey=true the VM passed.
-	egressReportMsg = "egress self-check"
-	egressPassedKey = "passed"
-	// startupCheckFailedMsg is warmInBackground's line for a start-up check
-	// that failed even after the backend rebuilt the VM and checked again.
-	startupCheckFailedMsg = "start-up egress self-check failed"
-)
-
 // retryWhileWardenDown runs check, and runs it again every interval while it
 // fails only because the warden's socket could not be dialled, until limit
 // has passed or ctx ends. Any other outcome returns at once.
@@ -77,7 +64,7 @@ func logEgressReport(log *slog.Logger, rep selfcheck.Report) {
 	if !rep.Passed {
 		level = slog.LevelError
 	}
-	log.Log(context.Background(), level, egressReportMsg, egressPassedKey, rep.Passed, "run_id", rep.RunID, "pod_ip", rep.PodIP)
+	log.Log(context.Background(), level, selfcheck.ReportMsg, selfcheck.PassedKey, rep.Passed, "run_id", rep.RunID, "pod_ip", rep.PodIP)
 	for _, c := range rep.Checks {
 		log.Log(context.Background(), level, "egress self-check result", "run_id", rep.RunID,
 			"check", c.Name, "expected", c.Expected, "outcome", c.Outcome, "ok", c.OK, "detail", c.Detail)
