@@ -100,6 +100,29 @@ func TestCopyExecutableKeepsAnIdenticalFile(t *testing.T) {
 	}
 }
 
+// An installed binary that is a symlink, even to the same bytes, becomes a
+// file of its own, so removing what it pointed at cannot break it.
+func TestCopyExecutableReplacesASymlink(t *testing.T) {
+	dir := t.TempDir()
+	src, dst := filepath.Join(dir, "src"), filepath.Join(dir, "dst")
+	if err := os.WriteFile(src, []byte("binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(src, dst); err != nil {
+		t.Fatal(err)
+	}
+	if err := copyExecutable(src, dst); err != nil {
+		t.Fatal(err)
+	}
+	st, err := os.Lstat(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !st.Mode().IsRegular() {
+		t.Fatalf("dst is still %v, want a regular file", st.Mode().Type())
+	}
+}
+
 func TestCopyDownloadRefusesFIFO(t *testing.T) {
 	dir := t.TempDir()
 	fifo := filepath.Join(dir, "fifo")

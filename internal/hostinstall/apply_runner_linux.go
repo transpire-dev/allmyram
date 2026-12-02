@@ -176,10 +176,16 @@ func ApplyRunner(p Plan, f Facts, stdout, stderr io.Writer) int {
 		if err != nil {
 			return fail(err)
 		}
-		if !same {
-			if err := hosttrust.SetTailnetPeer(etcDir, p.TailnetPeer, runnerGID); err != nil {
+		if same {
+			// Still put its owner and mode right, as SetTailnetPeer would.
+			if err := os.Chown(trustPath, 0, runnerGID); err != nil {
 				return fail(err)
 			}
+			if err := os.Chmod(trustPath, hosttrust.LinuxTrustMode); err != nil {
+				return fail(err)
+			}
+		} else if err := hosttrust.SetTailnetPeer(etcDir, p.TailnetPeer, runnerGID); err != nil {
+			return fail(err)
 		}
 	}
 	// The name is the host certificate's from here on, so it is kept even if

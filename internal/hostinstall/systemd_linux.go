@@ -43,15 +43,17 @@ func unitActive(unit string) bool {
 	return exec.Command("systemctl", "is-active", "--quiet", unit).Run() == nil
 }
 
-// unitStartedAt is when unit last became active, false when it is not
-// active or systemd does not say. The time is systemd's realtime stamp, to
-// the microsecond, so it compares with file mtimes; the monotonic one would
-// need converting, and stops while the host sleeps.
+// unitStartedAt is when unit's current start began, false when it is not
+// active or systemd does not say. That is InactiveExitTimestamp, when it left
+// the inactive state and before it ran anything, so a file replaced while the
+// unit was still starting counts as newer. The time is systemd's realtime
+// stamp, to the microsecond, so it compares with file mtimes; the monotonic
+// one would need converting, and stops while the host sleeps.
 func unitStartedAt(unit string) (time.Time, bool) {
 	if !unitActive(unit) {
 		return time.Time{}, false
 	}
-	out, err := exec.Command("systemctl", "show", "--timestamp=us+utc", "-p", "ActiveEnterTimestamp", "--value", unit).Output()
+	out, err := exec.Command("systemctl", "show", "--timestamp=us+utc", "-p", "InactiveExitTimestamp", "--value", unit).Output()
 	if err != nil {
 		return time.Time{}, false
 	}

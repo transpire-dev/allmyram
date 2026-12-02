@@ -31,7 +31,10 @@ done
 # Symlinks are listed with their targets ("link -> <target>  <path>"), so a
 # link retargeted between two unchanged files still shows up in the diff.
 # Each line is keyed by its path for the sort, and the key cut off after.
-{
-  find "${dirs[@]}" -xdev -type f -exec sha256sum {} + | awk '{ path = $0; sub(/^[^ ]+  /, "", path); print path "\t" $0 }'
-  find "${dirs[@]}" -xdev -type l -printf '%p\tlink -> %l  %p\n'
-} | LC_ALL=C sort -t "$(printf '\t')" -k1,1 | cut -f2-
+# Either find failing fails the script, after everything readable is printed.
+(
+  status=0
+  find "${dirs[@]}" -xdev -type f -exec sha256sum {} + | awk '{ path = $0; sub(/^[^ ]+  /, "", path); print path "\t" $0 }' || status=1
+  find "${dirs[@]}" -xdev -type l -printf '%p\tlink -> %l  %p\n' || status=1
+  exit "$status"
+) | LC_ALL=C sort -t "$(printf '\t')" -k1,1 | cut -f2-

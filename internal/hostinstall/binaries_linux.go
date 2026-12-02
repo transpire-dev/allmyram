@@ -69,11 +69,10 @@ func copyExecutable(src, dst string) error {
 		// already there, but its mode must still let allmyram-fetch run it.
 		return os.Chmod(dst, 0o755)
 	}
-	// The same bytes are left in place, mtime and all: install restarts a
-	// unit when a file it runs is newer than its start.
-	if same, err := sameContent(src, dst); err != nil {
-		return err
-	} else if same {
+	if keep, err := alreadyInstalled(src, dst); err != nil || keep {
+		if err != nil {
+			return err
+		}
 		return os.Chmod(dst, 0o755)
 	}
 	in, err := os.Open(src)
@@ -90,6 +89,24 @@ func copyExecutable(src, dst string) error {
 		return err
 	}
 	return out.CloseAtomicallyReplace()
+}
+
+// alreadyInstalled reports whether dst is a regular file holding src's bytes.
+// Such a file is left in place, mtime and all: install restarts a unit when
+// a file it runs is newer than its start. A symlink is not installed: it is
+// replaced by a file of its own.
+func alreadyInstalled(src, dst string) (bool, error) {
+	st, err := os.Lstat(dst)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !st.Mode().IsRegular() {
+		return false, nil
+	}
+	return sameContent(src, dst)
 }
 
 // sameContent reports whether the files a and b hold the same bytes; a
