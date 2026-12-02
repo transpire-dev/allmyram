@@ -210,7 +210,7 @@ git commit -m "deploy: embed containerd, runc and CNI in the Linux warden"
   - `hostrender.MacImage(v ImageValues) ([]File, error)`: paths relative to the image root: the containerd config, runsc file, conflist, `egress.nft`, and `usr/lib/systemd/system/` slice, containerd, egress, warden and proxy units, the proxy's share path filled in (`/var/lib/allmyram/share`).
   - `hostrender.ContainerdSocket = "/run/allmyram/containerd/containerd.sock"`.
 
-Rendered values the spec fixes: containerd root `/var/lib/allmyram/containerd`, state `/run/allmyram/containerd`, socket group the warden's gid; CNI `conf_dir` `/etc/allmyram/cni`, `bin_dirs` `[BinDir + "/cni"]`; host-local `dataDir` `/var/lib/allmyram/cni/networks`; `allmyram-containerd.service` runs `BinDir/containerd --config /etc/allmyram/containerd/config.toml` as root in `allmyram.slice`, with `Environment=PATH=<BinDir>:/usr/sbin:/usr/bin:/sbin:/bin` and `BindPaths=/var/lib/allmyram/cni:/var/lib/cni`; the warden unit `Requires=`/`After=` `allmyram-containerd.service` (no longer `containerd.service`); `warden.json`'s `cri_socket` is `ContainerdSocket`; the proxy's `InaccessiblePaths=` names `/run/allmyram/containerd`. Every other default path gets the key Task 1 recorded.
+Rendered values the spec fixes: containerd root `/var/lib/allmyram/containerd`, state `/run/allmyram/containerd`, socket group the warden's gid; CNI `conf_dir` `/etc/allmyram/cni`, `bin_dirs` `[BinDir + "/cni"]`; host-local `dataDir` `/var/lib/allmyram/cni/networks`; `allmyram-containerd.service` runs `BinDir/containerd --config /etc/allmyram/containerd/config.toml` as root in `allmyram.slice`, with `Environment=PATH=<BinDir>:/usr/sbin:/usr/bin:/sbin:/bin` and `BindPaths=/var/lib/allmyram/cni:/var/lib/cni`; the warden unit `Requires=`/`After=` `allmyram-containerd.service` (no longer `containerd.service`); `warden.json`'s `cri_socket` is `ContainerdSocket`; the proxy orders `After=` `allmyram-containerd.service` and its `InaccessiblePaths=` names `/run/allmyram/containerd`. Every other default path gets the key Task 1 recorded.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -220,6 +220,7 @@ func TestSinkMatchesGolden(t *testing.T)
 func TestMacImageMatchesGolden(t *testing.T) // BinDir "/usr/libexec/allmyram/components", WardenGID 880
 func TestNoHostPathInRendered(t *testing.T) // no rendered Content contains "/run/containerd", "/var/lib/containerd", "/etc/containerd", "/etc/cni", "/opt/cni" or "/usr/lib/cni", except the BindPaths= target "/var/lib/cni" in allmyram-containerd.service
 func TestNoTemplateSyntaxLeft(t *testing.T) // no Content contains "{{" or "@SHARE@"
+func TestUnitsNameOwnContainerd(t *testing.T) // no rendered unit, runner or Mac, contains "containerd.service" except as "allmyram-containerd.service"
 func TestWardenJSONParses(t *testing.T) // warden.ParseConfig accepts the rendered warden.json; CRISocket == ContainerdSocket
 ```
 
@@ -454,7 +455,7 @@ git commit -m "warden: make install's users, directories and binaries"
 **Interfaces:**
 - Consumes: everything above.
 - Produces:
-  - `allmyram-warden [-config FILE]` serves (unchanged); `allmyram-warden install …`, `allmyram-warden uninstall …` (Task 12), `allmyram-warden render …` (Task 14) dispatch on the first argument. Usage lists them.
+  - `allmyram-warden [-config FILE]` serves (unchanged); `allmyram-warden install …`, `allmyram-warden uninstall …` (Task 12) dispatch on the first argument. Usage lists them.
   - `hostinstall.ApplyRunner(p Plan, f Facts, stdout, stderr io.Writer) (exit int)`
   - `writeRendered(files []hostrender.File) (changed bool, err error)`: renameio per file; content-equal files untouched.
   - `restartUnits(units []string) error`: `systemctl daemon-reload`, `enable`, one `systemctl restart` transaction; on failure prints the last 10 journal lines per unit.
@@ -664,17 +665,17 @@ git commit -m "docs: install Linux runners and sinks with allmyram-warden"
 - Modify: `deploy/vmimage/feature/allmyram/file.include/usr/lib/tmpfiles.d/allmyram.conf` (the boot-only rule that drops cached CNI results now names `/var/lib/allmyram/cni/results`, the directory `BindPaths=` mounts over `/var/lib/cni`)
 - Delete: `deploy/vmimage/feature/allmyram/file.include/etc/containerd/config.toml`
 - Modify: `internal/vmpayload/vmpayload.go` (`CRISocket: hostrender.ContainerdSocket`), its test
-- Modify: `internal/vmimage/vmimage.go` (`stagedSources` lists the components file, the templates and the feature files; new `builtComponents map[string]string` of component → version), `internal/vmimage/vmimage_test.go`
+- Modify: `internal/vmimage/vmimage.go` (`stagedSources` lists the components file, the templates and the feature files; new constants `ComponentsDigest` and `RenderedDigest`: what the pinned image was built from), `internal/vmimage/vmimage_test.go`
 - Modify: `docs/reference/mac-vm-image.md`, `docs/how-to/build-the-mac-vm-image.md`, `deploy/vmimage/README.md`
 
 **Interfaces:**
 - Consumes: `hostrender.MacImage`, `components.Load` (image `mac`).
-- Produces: `TestBuiltComponentsMatchFile` in `internal/vmimage`: every component image `mac` lists has `builtComponents[name] == file.Components[name].Version`.
+- Produces: `vmimage.ComponentsDigest` (sha256 hex of `deploy.Components`) and `vmimage.RenderedDigest` (sha256 hex over `hostrender.MacImage`'s files, each path, NUL, content, NUL, in path order; `hostrender.Digest(files []File) string` computes it). `build.sh` prints both.
 
 - [ ] **Step 1: Write the failing test**
 
 ```go
-func TestBuiltComponentsMatchFile(t *testing.T) // as above; fails now: builtComponents is empty
+func TestImageBuiltFromCurrentInputs(t *testing.T) // ComponentsDigest == sha256(deploy.Components) and RenderedDigest == hostrender.Digest(MacImage(the image values)); fails now: both are empty
 ```
 
 - [ ] **Step 2: Run it to see it fail**
@@ -691,7 +692,7 @@ Expected: the build prints the component versions; `check.sh` passes, with the i
 
 - [ ] **Step 5: Publish the image, after asking Gavin**
 
-Uploading the `vmimage-2150.15.0-3` release asset to `transpire-dev/allmyram` is outward-facing: ask Gavin first. Then set `IMAGE_REVISION=3` in the components file (image `mac`), and `File`, `URL`, `SHA512`, `stagedSources`, `builtComponents` in `internal/vmimage`.
+Uploading the `vmimage-2150.15.0-3` release asset to `transpire-dev/allmyram` is outward-facing: ask Gavin first. Then set `IMAGE_REVISION=3` in the components file (image `mac`), and `File`, `URL`, `SHA512`, `stagedSources`, `ComponentsDigest`, `RenderedDigest` in `internal/vmimage`.
 
 - [ ] **Step 6: Run the tests and the Mac acceptance**
 
@@ -710,7 +711,6 @@ git commit -m "vmimage: build the Mac VM from the components file and the warden
 ## Rulings this plan makes against the spec
 
 - **Unpacked binaries live in `/var/lib/allmyram/bin/<components id>/`**, the spec's `<version>/`: there are no release versions until plan 3, and the components file's hash changes exactly when the binaries do. Plan 3 may keep it.
-- **`render` for the image runs from `deploy/tools/components`**, the spec's `allmyram-warden render`: the warden builds for Linux only and `build.sh` runs on the Mac. Both call `hostrender`; `allmyram-warden render` is left out until something needs it on a host (YAGNI).
 - **Install doesn't compare the two binaries' versions** (spec Install, step 1): versions arrive in plan 3, which adds the check.
 - **The `allmyram-helper` rename in install.sh is dropped:** every host has been renamed since; a host that hasn't fails install's checks with a message saying so (Task 7).
 - **`/etc/allmyram/runner-name` moves into `install.json`** during migration (Task 11); the spec puts the name there without saying what happens to the old file.

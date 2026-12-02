@@ -201,8 +201,9 @@ its package's directory), as TOML so it can carry comments on why each pin
 is what it is. `build.sh` reads it through a small Go command in the repo
 rather than parsing it in bash. Two parts:
 
-- **Components**, shared by everything: containerd, runc's shim, the CNI
-  plugins, gVisor (`runsc` and its shim). Each has a version and, per
+- **Components**, shared by everything: containerd and its runc shim,
+  runc itself (containerd lists runc beside runsc, so it must run), the
+  CNI plugins, gVisor (`runsc` and its shim). Each has a version and, per
   architecture, its release URL and checksum.
 - **Images**, one section per VM image (today `mac`, for Lima on vz,
   arm64): its base OS pins (Garden Linux tag and commit, the builder
@@ -221,20 +222,29 @@ What uses it:
   The VM and the hosts then run the same containerd, which is the point of
   the file.
 - The files the VM needs from `deploy/linux` (units, containerd config,
-  runsc handler file, conflist, egress rules) come from
-  `allmyram-warden render --image mac --out DIR`: the same rendering install
-  does, with the VM's values and no systemd, join or unpacking. `build.sh`
-  stages its output into the feature. The VM can't drift from the hosts,
-  and `check.sh` stops comparing unit files.
+  runsc handler file, conflist, egress rules, and the proxy's unit) come
+  from the same renderer install uses, with the VM's values and no
+  systemd, join or unpacking. `build.sh` runs it on the Mac through the
+  repo's components tool (`go run ./deploy/tools/components render
+  --image mac --out DIR`), since the warden builds for Linux only, and
+  stages its output into the feature. Every rendered unit names
+  allmyram's containerd: the proxy orders after
+  `allmyram-containerd.service` and makes `/run/allmyram/containerd`
+  inaccessible. The VM can't drift from the hosts, and `check.sh` stops
+  comparing unit files; it checks that the proxy and the warden start on
+  a fresh boot instead.
 - `internal/vmimage` keeps pinning the built image by name and sha512, as
   today; that's an output of the build, not an input.
 
 Bumping a component is one edit to this file, a payload build, and a
 rebuilt VM image (`just vm-image`) whose new pin goes into
-`internal/vmimage`. Beside the image's sha512, that pin records the
-component versions the image was built with (`build.sh` prints them), and
-a unit test fails when they differ from the file's, so a bump can't ship
-to hosts while the Mac VM stays behind.
+`internal/vmimage`. Beside the image's sha512, that pin records what the
+image was built from: the components file's digest (which covers every
+version, checksum and base OS pin) and the digest of the renderer's
+output for the image. `build.sh` prints both. A unit test fails when
+either differs from what the repo produces now, so no change to a
+component, a pin or a rendered file can ship to hosts while the Mac VM
+stays behind.
 
 ### Files and units
 
@@ -584,12 +594,12 @@ their telemetry until the sink dials them again.
    untrusted channel, so root needn't trust what the fetch user wrote.
    Whether `sigstore-go` can be fed metadata fetched this way, rather than
    fetching it itself, is the first spike of the update plan.
-6. Running jobs: drain the runner first (below). Then `wait` (default for
-   the timer) waits until allmyram's containerd has no job pods (the warden
-   binary can ask containerd directly), up to a limit, and otherwise ends
-   the drain and gives up until next time; `interrupt` stops them as a
-   restart does today; `abort` ends the drain and exits without changing
-   anything if any are running.
+6. Running jobs: drain the runner first (below), and count its jobs from
+   its run records once it has acknowledged, starting jobs included. Then
+   `wait` (default for the timer) waits until none is left, up to a
+   limit, and otherwise ends the drain and gives up until next time;
+   `interrupt` stops them as a restart does today; `abort` ends the drain
+   and exits without changing anything if any are accepted.
 7. Rename the new binaries into place (atomic, renameio), then run the new
    `allmyram-warden install` with no flags but `--role`, once per recorded
    role, so it reads `install.json`: it unpacks the new payload,
@@ -658,24 +668,29 @@ leaves the installed version running.
 **Draining before an update.** Waiting for zero jobs isn't enough: the
 runner could accept a new job between the check and the restart. So
 before it checks, update tells the runner to drain: it creates
-`/run/allmyram/draining` (on a Mac, a file in the runner's state
-directory), which the runner checks on every submit. While it exists the
+`drain/draining` in the runner's state directory
+(`/var/lib/allmyram/runner/state` on Linux, the same place on a Mac
+under its own state directory), which the runner checks on every submit.
+The runner can write there under its unit's `ProtectSystem=strict`, and
+root, which runs update on Linux, can read and write it. While it exists the
 runner refuses new jobs with a reason the client prints ("this runner is
 upgrading; try another or retry shortly"), and keeps running the ones it
 has.
 
 - **The runner acknowledges.** A submit checks the drain and records its
   job under one lock, so no submit is half-way through when the runner
-  notices the file (it watches for it). It then writes
-  `/run/allmyram/drained` with the jobs it has accepted, starting ones
-  included. Update waits for that acknowledgement, then counts jobs from
+  notices the file (it watches for it). It then writes `drain/drained`
+  beside it with the jobs it has accepted, starting ones included. Update waits for that acknowledgement, then counts jobs from
   the runner's run records, never from containerd's pods, so a job that's
   accepted but has no pod yet still counts.
 - **A drain has a lifetime.** The file holds a deadline a few minutes
-  ahead, which update moves forward while it waits. A runner that finds
+  ahead, which update keeps moving forward from the moment it drains
+  until the runner has stopped for the restart: through the wait, the
+  replacement and install's download and unpacking. A runner that finds
   the deadline passed treats the drain as over and removes both files, so
   an updater that crashed or was killed doesn't leave the runner refusing
-  jobs.
+  jobs. If update finds its drain lapsed anyway (a stalled disk, say), it
+  drains again and recounts before it lets install restart the runner.
 - Update then waits for the jobs to finish (`wait`), stops them
   (`interrupt`), or removes the file and exits (`abort`). The files go
   away when the restarted runner starts, and update removes them on every
