@@ -62,8 +62,8 @@ func install(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(err)
 	}
-	if plan.Role != hostinstall.RoleRunner {
-		return fail(fmt.Errorf("--role %s is not installed by this build yet", plan.Role))
+	if plan.Role == hostinstall.RoleSink {
+		return hostinstall.ApplySink(plan, facts, stdout, stderr)
 	}
 	return hostinstall.ApplyRunner(plan, facts, stdout, stderr)
 }

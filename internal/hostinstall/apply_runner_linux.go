@@ -70,6 +70,12 @@ func dieAfter(step string) {
 	}
 }
 
+// unitFiles is a unit and the files it reads when it starts.
+type unitFiles struct {
+	name string
+	deps []string
+}
+
 // runnerUnits are the runner's units in dependency order, each with the files
 // it reads when it starts: a unit started before one of them last changed
 // runs on old settings and must restart. A new BinDir shows up as a change to
@@ -77,10 +83,7 @@ func dieAfter(step string) {
 // settings and the CNI config are containerd's too: it reads them when it
 // starts. The binaries in /usr/local/bin count as files: install rewrites one
 // only when its content changes.
-var runnerUnits = []struct {
-	name string
-	deps []string
-}{
+var runnerUnits = []unitFiles{
 	{"allmyram-containerd", []string{unitDir + "allmyram-containerd.service", unitDir + "allmyram.slice",
 		containerdTOML, etcDir + "/containerd/runsc.toml", etcDir + "/cni/05-allmyram-egress.conflist"}},
 	{"allmyram-egress", []string{unitDir + "allmyram-egress.service", etcDir + "/egress.nft"}},
@@ -427,8 +430,13 @@ func writeFileAs(path string, content []byte, mode fs.FileMode, gid int) error {
 // startedAt gives when a unit became active, false when it is not active (or
 // that is unknown); modTime gives a file's mtime, false when it is missing.
 func unitsToRestart(units []string, startedAt, modTime func(string) (time.Time, bool)) []string {
+	return unitsToRestartIn(runnerUnits, units, startedAt, modTime)
+}
+
+// unitsToRestartIn is unitsToRestart over the table of one role's units.
+func unitsToRestartIn(table []unitFiles, units []string, startedAt, modTime func(string) (time.Time, bool)) []string {
 	var restart []string
-	for _, u := range runnerUnits {
+	for _, u := range table {
 		if !slices.Contains(units, u.name) {
 			continue
 		}

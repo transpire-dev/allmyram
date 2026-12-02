@@ -39,14 +39,8 @@ const (
 // allmyram is copied first, so fetch runs from /usr/local/bin, a path the
 // fetch user can execute, and not from wherever the owner unpacked the release.
 func installBinaries() error {
-	self, err := os.Executable()
-	if err != nil {
+	if err := installCoreBinaries(); err != nil {
 		return err
-	}
-	for _, name := range []string{"allmyram", "allmyram-warden"} {
-		if err := copyExecutable(filepath.Join(filepath.Dir(self), name), "/usr/local/bin/"+name); err != nil {
-			return err
-		}
 	}
 	dir := BinDir()
 	if err := hostpayload.Unpack(deploy.HostPayload, runtime.GOARCH, dir); err != nil {
@@ -58,6 +52,21 @@ func installBinaries() error {
 		return nil
 	}
 	return fetchGVisor(runtime.GOARCH)
+}
+
+// installCoreBinaries copies allmyram and allmyram-warden from beside this
+// executable into /usr/local/bin: all a sink needs.
+func installCoreBinaries() error {
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	for _, name := range []string{"allmyram", "allmyram-warden"} {
+		if err := copyExecutable(filepath.Join(filepath.Dir(self), name), "/usr/local/bin/"+name); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // copyExecutable replaces dst with a copy of src, 0755 and root's, in one
