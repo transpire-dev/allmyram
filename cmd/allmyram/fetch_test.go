@@ -112,3 +112,28 @@ func TestFetchUsage(t *testing.T) {
 		}
 	}
 }
+
+// A redirect from https to http is refused before the http server is asked,
+// and nothing is written.
+func TestFetchRefusesRedirectToHTTP(t *testing.T) {
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("fetch followed a redirect to plain HTTP")
+		w.Write([]byte("downgraded"))
+	}))
+	defer plain.Close()
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, plain.URL+"/payload", http.StatusFound)
+	}))
+	defer srv.Close()
+	pool := x509.NewCertPool()
+	pool.AddCert(srv.Certificate())
+	fetchRootCAs = pool
+	t.Cleanup(func() { fetchRootCAs = nil })
+
+	dir := t.TempDir()
+	code, _, errs := runCmd(t, "fetch", "--url", srv.URL, "--out", filepath.Join(dir, "f"), "--max-bytes", "100")
+	if code != 1 || !strings.Contains(errs, "not https") {
+		t.Errorf("fetch redirected to http: code=%d stderr=%q, want 1 saying not https", code, errs)
+	}
+	assertNoFiles(t, dir)
+}
