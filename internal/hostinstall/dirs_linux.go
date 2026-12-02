@@ -25,18 +25,8 @@ type dirSpec struct {
 // runner's unit has the same single entry: it renames a published pad from
 // staging into runner/pads.
 func ensureRunnerDirs() error {
-	for _, d := range runnerDirs() {
-		uid, err := lookupUID(d.owner)
-		if err != nil {
-			return err
-		}
-		gid, err := lookupGID(d.group)
-		if err != nil {
-			return err
-		}
-		if err := installDir(d.path, uid, gid, d.mode); err != nil {
-			return fmt.Errorf("directory %s: %w", d.path, err)
-		}
+	if err := ensureDirs(runnerDirs()); err != nil {
+		return err
 	}
 	// An earlier install gave staging and the run workspaces the group
 	// allmyram-warden; a run's directory in either moves to allmyram-stage.
@@ -60,10 +50,37 @@ func ensureRunnerDirs() error {
 		"-m", "d:u:allmyram-warden:rX", "-m", "d:u:allmyram-runner:rX", libDir+"/warden/logs")
 }
 
+// ensureDirs makes each directory of dirs, in order, with its owner and mode.
+func ensureDirs(dirs []dirSpec) error {
+	for _, d := range dirs {
+		uid, err := lookupUID(d.owner)
+		if err != nil {
+			return err
+		}
+		gid, err := lookupGID(d.group)
+		if err != nil {
+			return err
+		}
+		if err := installDir(d.path, uid, gid, d.mode); err != nil {
+			return fmt.Errorf("directory %s: %w", d.path, err)
+		}
+	}
+	return nil
+}
+
+// sinkDirs are the sink's directories in order. /etc/allmyram, where
+// install.json goes, is there for a host that has never been a runner.
+func sinkDirs() []dirSpec {
+	return []dirSpec{
+		{etcDir, "root", "root", 0o755},
+		{sinkDir, "allmyram-sink", "allmyram-sink", 0o750},
+	}
+}
+
 // runnerDirs are install.sh's directories in its order, then the private
 // containerd's, the fetch user's and the drain files'.
 func runnerDirs() []dirSpec {
-	const etc = "/etc/allmyram"
+	const etc = etcDir
 	d := []dirSpec{
 		{libDir, "root", "root", 0o755},
 		{etc, "root", "root", 0o755},

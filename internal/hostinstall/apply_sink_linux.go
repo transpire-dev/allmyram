@@ -72,16 +72,8 @@ func ApplySink(p Plan, f Facts, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "%s is in group allmyram-sink; a new login reads the telemetry\n", f.SudoUser)
 	}
 	fmt.Fprintln(stdout, "== directories")
-	uid, err := lookupUID("allmyram-sink")
-	if err != nil {
+	if err := ensureDirs(sinkDirs()); err != nil {
 		return fail(err)
-	}
-	gid, err := lookupGID("allmyram-sink")
-	if err != nil {
-		return fail(err)
-	}
-	if err := installDir(sinkDir, uid, gid, 0o750); err != nil {
-		return fail(fmt.Errorf("directory %s: %w", sinkDir, err))
 	}
 	if f.SELinuxPresent {
 		if err := run("restorecon", "-R", sinkDir); err != nil {
