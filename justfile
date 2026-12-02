@@ -185,3 +185,36 @@ vm-image-cache STATE=(home_directory() / "Library/Application Support/allmyram")
     echo "vm-image-cache: copied $name into $cache"
     echo "The runner boots it once internal/vmimage pins File = \"$name\" and SHA512 ="
     shasum -a 512 "$cache/$name" | cut -d' ' -f1
+
+[group('vm image')]
+[doc("Publish dist/vmimage's .raw.zst (and checksums/manifest) as a GitHub Release tagged vmimage-<ver>. Use after `just vm-image` and `just vm-image-check`.")]
+vm-image-publish REPO="transpire-dev/allmyram":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    shopt -s nullglob
+    zsts=(dist/vmimage/allmyram-vm-*.raw.zst)
+    [[ ${#zsts[@]} -eq 1 ]] || { echo "vm-image-publish: want one dist/vmimage/allmyram-vm-*.raw.zst, found ${#zsts[@]}; run just vm-image" >&2; exit 1; }
+    zst=${zsts[0]}
+    name=$(basename "$zst")
+    ver=${name#allmyram-vm-}
+    ver=${ver%.raw.zst}
+    tag="vmimage-$ver"
+    repo={{quote(REPO)}}
+    if [[ -f dist/vmimage/SHA512SUMS ]]; then
+      (cd dist/vmimage && shasum -a 512 -c SHA512SUMS)
+    fi
+    if gh release view "$tag" --repo "$repo" >/dev/null 2>&1; then
+      echo "vm-image-publish: release $tag already exists in $repo; bump IMAGE_REVISION before publishing a new image" >&2
+      exit 1
+    fi
+    assets=("$zst")
+    for extra in dist/vmimage/SHA512SUMS dist/vmimage/manifest.txt dist/vmimage/release.txt; do
+      [[ -f $extra ]] && assets+=("$extra")
+    done
+    sha=$(shasum -a 512 "$zst" | cut -d' ' -f1)
+    gh release create "$tag" \
+      --repo "$repo" \
+      --title "Mac VM image $ver" \
+      --notes "$(printf 'Garden Linux VM image for the Mac runner.\n\n- File: `%s`\n- SHA-512: `%s`\n' "$name" "$sha")" \
+      --latest=false \
+      "${assets[@]}"
