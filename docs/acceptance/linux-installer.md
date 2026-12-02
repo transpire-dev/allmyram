@@ -195,7 +195,7 @@ These need Gavin's Touch ID for an invite, or a joined host, so no agent could r
 
 ### Uninstall, then reinstall keeping the join
 
-On the joined Bazzite: `sudo allmyram-warden uninstall`, then `sudo allmyram-warden install` (no `--join`). Expect exit 0, the egress self-check passing, and no new invite. Uninstall keeps `runner.json`, `trust.json` and the host key, and nothing on Bazzite was joined when it was run before.
+On the joined Bazzite, from the directory holding the copied binaries: `sudo ./allmyram-warden uninstall`, then `sudo ./allmyram-warden install` (no `--join`). A complete uninstall removes `/usr/local/bin/allmyram-warden`, so the copy matters. Expect exit 0, the egress self-check passing, and no new invite. Uninstall keeps `runner.json`, `trust.json` and the host key, and nothing on Bazzite was joined when it was run before.
 
 ### The sink, as bazzite-sink
 

@@ -80,10 +80,11 @@ gives containerd's, and checks that allmyram's containerd runs as
 - If you want to limit which registries jobs pull from, add
   `--registries FILE`, one `host[:port]` per line. To return to the
   defaults, `sudo rm /etc/allmyram/registries` and rerun install.
-- `--name`, `--host-key`, `--registries`, `--gpu` and `--auto-update` are
-  stored in `/etc/allmyram/install.json` and the files beside it, so a rerun
-  without them keeps them. `--join` and `--tailnet-peer` are not repeated by
-  a rerun.
+- `--name`, `--host-key`, `--registries` and `--auto-update` are stored in
+  `/etc/allmyram/install.json` and the files beside it, so a rerun without
+  them keeps them. `--gpu` is stored too, but a rerun without it records
+  `auto`, so pass `--gpu off` every time you want it. `--join` and
+  `--tailnet-peer` are not repeated by a rerun.
 - If you want scratch pads cloned rather than copied and the host has ZFS,
   move the data onto its own dataset, naming the units to stop and restart.
   Copy `deploy/linux/move-to-zfs.sh` to the host first:
@@ -97,8 +98,11 @@ gives containerd's, and checks that allmyram's containerd runs as
 
 ## Upgrade a runner
 
-Copy the new binaries to the host and rerun `sudo allmyram-warden install`
-without flags. It keeps the runner's identity, trust settings and
+Copy the new binaries to the host, as in the steps above, and run the new
+copy without flags: `sudo ~/allmyram-install/allmyram-warden install`. The
+installer takes `allmyram` and its payload from beside the binary that
+runs, so `/usr/local/bin/allmyram-warden` would reinstall the old version.
+It keeps the runner's identity, trust settings and
 configuration, and restarts only the units whose files changed: when
 nothing changed it prints `nothing changed: no unit restarted`. Once the
 units run on the new version, install removes the older versions under
@@ -124,8 +128,9 @@ again if you used it.
 
 ## Move a host set up by install.sh
 
-Run `sudo allmyram-warden install` from the new binaries, with no `--join`:
-the host keeps its join. Before it installs anything, it moves the host off
+Copy the new binaries to the host and run `sudo
+~/allmyram-install/allmyram-warden install` with no `--join`: the host keeps
+its join. Before it installs anything, it moves the host off
 the system containerd that `install.sh` configured:
 
 1. It stops the runner and the warden, and removes the jobs' pods from the
@@ -162,12 +167,16 @@ spike scripts or `dev-host.sh` first is not Debian's own.
     their files, deletes the nft tables and the bridge, removes allmyram's
     containerd, its binaries and its SELinux labels. It keeps
     `/etc/allmyram`, the rest of `/var/lib/allmyram` and the users, so a
-    later `sudo allmyram-warden install` needs no new join. Add `--role
-    runner` to remove only the runner on a host that also holds the sink.
-    A second uninstall prints `nothing installed` and exits 0.
+    later `sudo ~/allmyram-install/allmyram-warden install` needs no new
+    join. Add `--role runner` to remove only the runner on a host that also
+    holds the sink.
+    A second uninstall prints `nothing installed` and exits 0. Once no role
+    is left, uninstall removes `/usr/local/bin/allmyram-warden` too, so keep
+    the copy in `~/allmyram-install` for a reinstall or a purge.
 
 3. To remove the settings, keys, data and users too, run
-   `sudo allmyram-warden uninstall --purge`. The host then needs a new
+   `sudo ~/allmyram-install/allmyram-warden uninstall --purge`, either
+   instead of the uninstall above or after it. The host then needs a new
    join. After a complete uninstall, `--purge` still removes what the
    uninstall kept.
 
