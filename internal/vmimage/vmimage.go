@@ -29,12 +29,11 @@ import (
 // The image: Garden Linux 2150.15.0, revision 2 of deploy/vmimage
 // (IMAGE_REVISION in build.sh), as `just vm-image` writes it.
 //
-// URL is the release asset's download link on the forge. Forgejo serves a
-// release's attachment at /{owner}/{repo}/releases/download/{tag}/{file}
-// (routers/web/web.go, handled by repo.RedirectDownload).
+// URL is the release asset's download link on GitHub Releases:
+// /{owner}/{repo}/releases/download/{tag}/{file}.
 const (
 	File   = "allmyram-vm-2150.15.0-2.raw.zst"
-	URL    = "https://git.beagle-stork.ts.net/gavin/allmyram/releases/download/vmimage-2150.15.0-2/" + File
+	URL    = "https://github.com/transpire-dev/allmyram/releases/download/vmimage-2150.15.0-2/" + File
 	SHA512 = "b76cd8027a57591a5f539a0493e1926f1e685edfedd60038ff037e9331e4bf8ee180b5d0c5b9eba553b5a881314df8879a362593d7472ff75fb724b43af84708"
 )
 

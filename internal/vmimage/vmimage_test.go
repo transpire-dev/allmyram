@@ -267,13 +267,12 @@ func TestEnsureRemovesItsLeftovers(t *testing.T) {
 	}
 }
 
-// The pin names one release asset of this repo on the forge, by the form
-// Forgejo serves release attachments at.
+// The pin names one release asset of this repo on GitHub Releases.
 func TestPinIsConsistent(t *testing.T) {
 	if !strings.HasSuffix(File, ".raw.zst") {
 		t.Errorf("File %s is not a .raw.zst", File)
 	}
-	want := "https://git.beagle-stork.ts.net/gavin/allmyram/releases/download/vmimage-" +
+	want := "https://github.com/transpire-dev/allmyram/releases/download/vmimage-" +
 		strings.TrimSuffix(strings.TrimPrefix(File, "allmyram-vm-"), ".raw.zst") + "/" + File
 	if URL != want {
 		t.Errorf("URL %s, want %s", URL, want)
