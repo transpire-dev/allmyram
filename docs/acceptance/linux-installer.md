@@ -212,8 +212,8 @@ Bazzite holds a runner too, so `--name bazzite-sink` keeps the names apart. Both
 
 The first sink install on a host without `/etc/allmyram` failed writing `install.json` until the sink made that directory itself. To check it on Bazzite, after the runner checks above:
 
-1. `sudo allmyram-warden uninstall --purge`, then confirm `/etc/allmyram` and `/var/lib/allmyram` are absent.
-2. On the laptop `allmyram invite --sink` (Touch ID). On Bazzite `sudo allmyram-warden install --role sink --join --name bazzite-sink`, paste the invite, compare the fingerprint and approve.
+1. `sudo P/allmyram-warden uninstall --purge`, then confirm `/etc/allmyram`, `/var/lib/allmyram` and `/var/lib/allmyram-sink` are absent. The purge also removes `/usr/local/bin/allmyram-warden`, so the next step runs the copy in `P`, beside `allmyram`.
+2. On the laptop `allmyram invite --sink` (Touch ID). On Bazzite `sudo P/allmyram-warden install --role sink --join --name bazzite-sink`, paste the invite, compare the fingerprint and approve.
 3. Expect `joined as bazzite-sink` and exit 0. `/etc/allmyram` is 0755 root:root and holds `install.json` with a sink entry and no runner entry, `allmyram-sink` is active, and no `allmyram-runner`, `allmyram-warden` or `allmyram-containerd` unit exists.
 
 ### The Mac mini

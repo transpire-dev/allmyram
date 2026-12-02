@@ -219,12 +219,13 @@ bytes.
 ## `warden.json` GPU section
 
 Install writes `warden.json` without a `gpu` section, so GPU jobs are
-unavailable on runners it installs until GPU support (plan 2) writes the
-section and adds the handler it names to allmyram's containerd. A section
-added by hand names a handler that containerd's rendered config lacks, and
-the next install removes it (see
+unavailable on runners it installs. GPU support (plan 2) will add the GPU
+handler to allmyram's containerd and give the warden these settings in
+`/etc/allmyram/gpu.json` in place of this section. A section added by hand
+names a handler that containerd's rendered config lacks, and the next
+install removes it (see
 [How to give a runner a GPU](../how-to/give-a-runner-a-gpu.md)). The warden
-reads these fields:
+reads these fields today:
 
 | Field | Meaning |
 |---|---|
