@@ -8,3 +8,4 @@ site/
 .claude/worktrees/
 deploy/payload/linux-arm64/
 .DS_Store
+deploy/hostpayload/*/payload.tar.zst
