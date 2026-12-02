@@ -36,7 +36,7 @@ RuntimeDirectoryMode=0711
 StateDirectory=allmyram/cni
 StateDirectoryMode=0700
 ExecStart=/usr/libexec/allmyram/components/containerd --config /etc/allmyram/containerd/config.toml
-Restart=on-failure
+Restart=always
 RestartSec=5
 
 [Install]

@@ -245,6 +245,9 @@ func TestContainerdUnitBinds(t *testing.T) {
 			"OOMScoreAdjust=-999\n",
 			"Delegate=yes\n",
 			"TasksMax=infinity\n",
+			"Restart=always\n",
+			"LimitNPROC=infinity\n",
+			"LimitCORE=infinity\n",
 		} {
 			if !strings.Contains(string(f.Content), want) {
 				t.Errorf("the containerd unit lacks %q", want)
