@@ -21,6 +21,7 @@ import (
 	"golang.org/x/crypto/ssh"
 	"tailscale.com/types/key"
 
+	"allmyram.org/internal/hosttrust"
 	"allmyram.org/internal/otlplink"
 	"allmyram.org/internal/runner"
 	"allmyram.org/internal/sink"
@@ -86,7 +87,7 @@ func loadSinkState(stateDir string) (sinkState, error) {
 	notJoined := func(path string) error {
 		return fmt.Errorf("this sink has not joined: run `allmyram join --sink` (no %s)", path)
 	}
-	trustPath := filepath.Join(stateDir, trustFileName)
+	trustPath := filepath.Join(stateDir, hosttrust.TrustFileName)
 	b, err := os.ReadFile(trustPath)
 	if errors.Is(err, os.ErrNotExist) {
 		return sinkState{}, notJoined(trustPath)
@@ -95,7 +96,7 @@ func loadSinkState(stateDir string) (sinkState, error) {
 		return sinkState{}, err
 	}
 	var st sinkState
-	tf, owner, err := parseMemberTrust(b, trust.RoleSink)
+	tf, owner, err := hosttrust.ParseMemberTrust(b, trust.RoleSink)
 	if err != nil {
 		return sinkState{}, fmt.Errorf("%s: %w", trustPath, err)
 	}

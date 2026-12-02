@@ -4,13 +4,9 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
 	"flag"
 	"fmt"
@@ -20,14 +16,13 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"strings"
 	"syscall"
 	"time"
 
-	"github.com/google/renameio/v2"
 	"golang.org/x/crypto/ssh"
 	"tailscale.com/types/key"
 
+	"allmyram.org/internal/hosttrust"
 	"allmyram.org/internal/join"
 	"allmyram.org/internal/runner"
 	"allmyram.org/internal/transport"
@@ -72,7 +67,7 @@ func runJoin(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		if !requireFlags(fs, stderr, requiredFlag{"name", *name}, requiredFlag{"state-dir", *stateDir}) {
 			return 2
 		}
-		*trustFile = filepath.Join(*stateDir, trustFileName)
+		*trustFile = filepath.Join(*stateDir, hosttrust.TrustFileName)
 	} else if !requireFlags(fs, stderr, requiredFlag{"name", *name}, requiredFlag{"host-key", *hostKeyPath}, requiredFlag{"state-dir", *stateDir}) {
 		return 2
 	}
@@ -80,7 +75,7 @@ func runJoin(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "allmyram join: %v\n", err)
 		return 1
 	}
-	inv, err := readInvite(stdin)
+	inv, err := hosttrust.CheckInvite(stdin)
 	if err != nil {
 		return fail(err)
 	}
@@ -111,12 +106,11 @@ func runJoin(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(err)
 	}
-	// A sink wrote its trust.json as it saved; only a runner's goes on to
-	// the root step.
-	if !*sink {
-		if _, err := stdout.Write(bundle); err != nil {
-			return fail(err)
-		}
+	// A sink wrote its trust.json as it saved, but a runner that scrapes
+	// the sink's telemetry needs the signed bundle too, so it goes on stdout
+	// for both.
+	if _, err := stdout.Write(bundle); err != nil {
+		return fail(err)
 	}
 	fmt.Fprintln(stderr, "joined")
 	return 0
@@ -219,7 +213,7 @@ func writeSinkTrust(stateDir string, inv join.Invite, p join.RunnerParams, bundl
 	if err != nil {
 		return err
 	}
-	return writeFileAtomic(filepath.Join(stateDir, trustFileName), append(b, '\n'), 0o600)
+	return hosttrust.WriteFileAtomic(filepath.Join(stateDir, hosttrust.TrustFileName), append(b, '\n'), 0o600)
 }
 
 // prepareSinkStateDir makes the sink's state directory if it is missing and
@@ -250,39 +244,15 @@ func prepareSinkStateDir(dir string) error {
 func sinkHostKey(stateDir string) (ssh.Signer, error) {
 	path := filepath.Join(stateDir, sinkHostKeyFile)
 	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
-		pub, priv, err := newHostKeyPair()
+		pub, priv, err := hosttrust.NewHostKeyPair()
 		if err != nil {
 			return nil, err
 		}
-		if err := createPair(path+".pub", pub, 0o600, path, priv); err != nil {
+		if err := hosttrust.CreatePair(path+".pub", pub, 0o600, path, priv); err != nil {
 			return nil, err
 		}
 	}
 	return loadHostKey(path)
-}
-
-// parseMemberTrust decodes a member's trust.json, refusing unknown fields,
-// checks it as role's (a sink's has no egress-check peer), and returns it
-// with its owner key.
-func parseMemberTrust(b []byte, role trust.Role) (runner.TrustFile, ssh.PublicKey, error) {
-	var tf runner.TrustFile
-	dec := json.NewDecoder(bytes.NewReader(b))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&tf); err != nil {
-		return runner.TrustFile{}, nil, err
-	}
-	validate := tf.Validate
-	if role == trust.RoleSink {
-		validate = tf.ValidateSink
-	}
-	if err := validate(); err != nil {
-		return runner.TrustFile{}, nil, err
-	}
-	owner, _, _, _, err := ssh.ParseAuthorizedKey([]byte(tf.OwnerPublicKey))
-	if err != nil {
-		return runner.TrustFile{}, nil, err
-	}
-	return tf, owner, nil
 }
 
 // previousTrust returns the owner key an earlier join of a member in role
@@ -311,7 +281,7 @@ func previousTrust(trustFile, stateDir string, role trust.Role, stderr io.Writer
 	if err != nil {
 		return nil, nil, err
 	}
-	_, owner, err := parseMemberTrust(b, role)
+	_, owner, err := hosttrust.ParseMemberTrust(b, role)
 	if err != nil {
 		return nil, nil, unusable(trustFile, err)
 	}
@@ -332,18 +302,6 @@ func previousTrust(trustFile, stateDir string, role trust.Role, stderr io.Writer
 		return nil, nil, unusable(revsFile, err)
 	}
 	return owner, revs, nil
-}
-
-// readInvite reads the invite from the first line of r.
-func readInvite(r io.Reader) (join.Invite, error) {
-	line, err := bufio.NewReader(io.LimitReader(r, join.MaxMessage)).ReadString('\n')
-	if err != nil && !errors.Is(err, io.EOF) {
-		return join.Invite{}, fmt.Errorf("read the invite: %w", err)
-	}
-	if strings.TrimSpace(line) == "" {
-		return join.Invite{}, errors.New("no invite on stdin")
-	}
-	return join.ParseInvite(line)
 }
 
 const installStepUsage = `usage: allmyram install-step <step> [flags]
@@ -383,7 +341,7 @@ func runCheckInvite(args []string, stdin io.Reader, stderr io.Writer) int {
 	if code, ok := parseFlags(fs, args); !ok {
 		return code
 	}
-	if _, err := readInvite(stdin); err != nil {
+	if _, err := hosttrust.CheckInvite(stdin); err != nil {
 		fmt.Fprintf(stderr, "allmyram install-step check-invite: %v\n", err)
 		return 1
 	}
@@ -399,40 +357,12 @@ func runHostKey(args []string, stdout, stderr io.Writer) int {
 	if !requireFlags(fs, stderr, requiredFlag{"out", *out}) {
 		return 2
 	}
-	if err := generateKeyPair(*out); err != nil {
+	if err := hosttrust.GenerateHostKey(*out); err != nil {
 		fmt.Fprintf(stderr, "allmyram install-step host-key: %v\n", err)
 		return 1
 	}
 	fmt.Fprintf(stdout, "wrote %s and %s.pub\n", *out, *out)
 	return 0
-}
-
-// generateKeyPair writes a new ed25519 SSH host key to out (0600) and its
-// public key to out.pub (0644), refusing to overwrite either.
-func generateKeyPair(out string) error {
-	pub, priv, err := newHostKeyPair()
-	if err != nil {
-		return err
-	}
-	return createPair(out+".pub", pub, 0o644, out, priv)
-}
-
-// newHostKeyPair makes an ed25519 SSH host key, returning its public half as
-// an authorized-key line and its private half in PEM.
-func newHostKeyPair() (pub, priv []byte, err error) {
-	pubKey, privKey, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		return nil, nil, err
-	}
-	block, err := ssh.MarshalPrivateKey(privKey, "allmyram")
-	if err != nil {
-		return nil, nil, err
-	}
-	sshPub, err := ssh.NewPublicKey(pubKey)
-	if err != nil {
-		return nil, nil, err
-	}
-	return ssh.MarshalAuthorizedKey(sshPub), pem.EncodeToMemory(block), nil
 }
 
 func runWriteTrust(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -460,7 +390,7 @@ func runWriteTrust(args []string, stdin io.Reader, stdout, stderr io.Writer) int
 		fmt.Fprintf(stderr, "allmyram install-step write-trust: %v\n", err)
 		return 1
 	}
-	inv, err := readInvite(stdin)
+	inv, err := hosttrust.CheckInvite(stdin)
 	if err != nil {
 		return fail(err)
 	}
@@ -476,18 +406,12 @@ func runWriteTrust(args []string, stdin io.Reader, stdout, stderr io.Writer) int
 	if err != nil {
 		return fail(err)
 	}
-	tf, err := join.VerifyBundle(inv, bundle, *name, hostKey, trust.RoleRunner)
-	if err != nil {
+	// install.sh gives trust.json its group afterwards, so the group stays
+	// as it is (-1).
+	if err := hosttrust.WriteTrust(*etc, *name, hostKey, inv, bundle, peer, -1); err != nil {
 		return fail(fmt.Errorf("%s: %w", *bundlePath, err))
 	}
-	if peer.IsValid() {
-		tf.EgressCheckTailnetPeer = peer.String()
-	}
-	path, err := writeTrustFile(*etc, tf, linuxTrustMode)
-	if err != nil {
-		return fail(err)
-	}
-	fmt.Fprintf(stdout, "wrote %s\n", path)
+	fmt.Fprintf(stdout, "wrote %s\n", filepath.Join(*etc, hosttrust.TrustFileName))
 	return 0
 }
 
@@ -506,105 +430,10 @@ func runSetTailnetPeer(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "allmyram install-step set-tailnet-peer: %v\n", err)
 		return 2
 	}
-	path, err := setTailnetPeer(*etc, peer.String(), linuxTrustMode)
-	if err != nil {
+	if err := hosttrust.SetTailnetPeer(*etc, peer, -1); err != nil {
 		fmt.Fprintf(stderr, "allmyram install-step set-tailnet-peer: %v\n", err)
 		return 1
 	}
-	fmt.Fprintf(stdout, "wrote %s\n", path)
+	fmt.Fprintf(stdout, "wrote %s\n", filepath.Join(*etc, hosttrust.TrustFileName))
 	return 0
-}
-
-// setTailnetPeer sets the egress self-check's tailnet peer in dir/trust.json,
-// keeping the rest, writes it with mode, and returns the file's path.
-func setTailnetPeer(dir, peer string, mode os.FileMode) (string, error) {
-	path := filepath.Join(dir, trustFileName)
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return "", fmt.Errorf("%w (join first: install.sh --join, or allmyram install --join on a Mac)", err)
-	}
-	var tf runner.TrustFile
-	dec := json.NewDecoder(bytes.NewReader(b))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&tf); err != nil {
-		return "", fmt.Errorf("%s: %w", path, err)
-	}
-	tf.EgressCheckTailnetPeer = peer
-	return writeTrustFile(dir, tf, mode)
-}
-
-const trustFileName = "trust.json"
-
-// The modes of trust.json. On Linux root owns it and the runner's group
-// reads it; on a Mac the runner runs as the file's owner, so a group bit
-// would only let others read it.
-const (
-	linuxTrustMode os.FileMode = 0o640
-	macTrustMode   os.FileMode = 0o600
-)
-
-// writeTrustFile validates tf and writes it to dir/trust.json with mode:
-// linuxTrustMode for install.sh to give to root:allmyram-runner, or
-// macTrustMode on a Mac, where the runner is the file's owner.
-func writeTrustFile(dir string, tf runner.TrustFile, mode os.FileMode) (string, error) {
-	if err := tf.Validate(); err != nil {
-		return "", err
-	}
-	b, err := json.Marshal(tf)
-	if err != nil {
-		return "", err
-	}
-	path := filepath.Join(dir, trustFileName)
-	return path, writeFileAtomic(path, append(b, '\n'), mode)
-}
-
-// createPair writes a public file (pubMode) and then a private file (0600),
-// each to a new path. If either write fails, nothing this call created
-// remains, so the command can be rerun. The private file goes last so a
-// secret never exists without its public half.
-func createPair(pubPath string, pub []byte, pubMode os.FileMode, privPath string, priv []byte) error {
-	if err := createExclusive(pubPath, pub, pubMode); err != nil {
-		return err
-	}
-	if err := createExclusive(privPath, priv, 0o600); err != nil {
-		os.Remove(pubPath) // we created it: O_EXCL
-		return err
-	}
-	return nil
-}
-
-// createExclusive writes data to a new file at path, failing if it exists.
-func createExclusive(path string, data []byte, mode os.FileMode) error {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
-	if err != nil {
-		if errors.Is(err, os.ErrExist) {
-			return fmt.Errorf("%s already exists; refusing to overwrite it", path)
-		}
-		return err
-	}
-	if _, err := f.Write(data); err != nil {
-		f.Close()
-		os.Remove(path)
-		return err
-	}
-	if err := f.Close(); err != nil {
-		os.Remove(path)
-		return err
-	}
-	return nil
-}
-
-// writeFileAtomic writes data to path through a temp file and rename, so a
-// reader never sees a partial file. It replaces an existing file.
-func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
-	// Not renameio.WriteFile: it keeps an existing file's mode instead of mode.
-	f, err := renameio.NewPendingFile(path, renameio.WithTempDir(filepath.Dir(path)), renameio.WithStaticPermissions(mode))
-	if err != nil {
-		return err
-	}
-	defer f.Cleanup()
-	if _, err := f.Write(data); err != nil {
-		return err
-	}
-	return f.CloseAtomicallyReplace()
 }

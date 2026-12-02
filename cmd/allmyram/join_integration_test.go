@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"allmyram.org/internal/hosttrust"
 	"allmyram.org/internal/laptopdir"
 	"allmyram.org/internal/transport"
 )
@@ -182,7 +183,7 @@ func TestInviteRefusedOverTailcat(t *testing.T) {
 
 // `allmyram invite --sink` and `allmyram join --sink` over real tailcat: the
 // sink makes its three key files and writes its own trust.json, all 0600,
-// prints no bundle, and the laptop records it under sinks and signs a sink
+// prints its trust bundle on stdout, and the laptop records it under sinks and signs a sink
 // record naming its lasting client key.
 func TestInviteAndJoinSinkOverTailcat(t *testing.T) {
 	configPath, agent := laptopWithDayKey(t, time.Hour)
@@ -196,8 +197,17 @@ func TestInviteAndJoinSinkOverTailcat(t *testing.T) {
 	defer log.SetOutput(os.Stderr)
 	signsBefore := agent.Signs()
 	code, out, errs := runCmdIn(t, inv.invite+"\n", "join", "--sink", "--name", "collector", "--state-dir", stateDir)
-	if code != 0 || out != "" {
+	if code != 0 {
 		t.Fatalf("join --sink: code=%d stdout=%q stderr=%q", code, out, errs)
+	}
+	// stdout holds the signed bundle, which names the laptop's owner key.
+	sinkInvite, err := hosttrust.CheckInvite(strings.NewReader(inv.invite + "\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bundleOwner, err := hosttrust.SinkOwnerKey(sinkInvite, []byte(out), "collector", parsePub(t, filepath.Join(stateDir, "host_key.pub")))
+	if err != nil {
+		t.Fatalf("join --sink's stdout is not the sink's trust bundle: %v", err)
 	}
 	if c := <-inv.code; c != 0 {
 		t.Fatalf("invite --sink: code=%d stderr=%q", c, inv.stderr.String())
@@ -234,6 +244,9 @@ func TestInviteAndJoinSinkOverTailcat(t *testing.T) {
 	ownerPub, err := dir.OwnerPub()
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !keysEqual(ownerPub, bundleOwner) {
+		t.Errorf("the bundle's owner key is %s, want the laptop's %s", authorizedLine(bundleOwner), authorizedLine(ownerPub))
 	}
 	rec, err := dir.ReadSinkRecord(ownerPub)
 	if err != nil || rec == nil || rec.NodeKey != clientKey {

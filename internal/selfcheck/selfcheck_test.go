@@ -752,3 +752,29 @@ func TestHostAddrsExcludesLoopbackAndLinkLocal(t *testing.T) {
 		t.Errorf("%d addresses, want at most %d", n, maxHostAddrs)
 	}
 }
+
+// The runner's start-up verdict is matched as a log line's message, so a
+// client's string that only appears as a value can't pass for it.
+func TestVerdictLines(t *testing.T) {
+	const stamp = "2026/12/02 10:11:12 "
+	passed := stamp + "INFO " + ReportMsg + " " + PassedKey + "=true run_id=r-1 pod_ip=10.0.0.1\n"
+	failed := stamp + "ERROR " + StartupCheckFailedMsg + " err=\"boom\"\n"
+	for _, c := range []struct {
+		name         string
+		text         string
+		passed, fail bool
+	}{
+		{"passed report", passed, true, false},
+		{"failed report is not final", stamp + "ERROR " + ReportMsg + " " + PassedKey + "=false\n", false, false},
+		{"start-up failure", failed, false, true},
+		{"verdict inside a value", stamp + "INFO run submitted cmd=\"x\\negress self-check passed=true\"\n", false, false},
+		{"verdict not at line start", "x " + passed, false, false},
+	} {
+		if got := PassedLine.MatchString(c.text); got != c.passed {
+			t.Errorf("%s: PassedLine = %v, want %v", c.name, got, c.passed)
+		}
+		if got := FailedLine.MatchString(c.text); got != c.fail {
+			t.Errorf("%s: FailedLine = %v, want %v", c.name, got, c.fail)
+		}
+	}
+}
