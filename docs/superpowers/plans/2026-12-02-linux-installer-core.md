@@ -144,7 +144,7 @@ git commit -m "deploy: pin third-party binaries and VM images in one components 
 - Produces:
   - `deploy.HostPayload embed.FS`: `hostpayload/linux-<arch>` (its README plus, after `just build-linux`, `payload.tar.zst`). Built only with `linux && <arch> && !nohostpayload`; empty otherwise.
   - Payload layout inside `payload.tar.zst`: `containerd`, `containerd-shim-runc-v2`, `runc`, `cni/bridge`, `cni/host-local`, `cni/loopback` (if Task 1 found it needed), and `MANIFEST.json`: `{"components_id": "...", "files": {"containerd": "<sha256>", ...}}`.
-  - `hostpayload.Unpack(fsys fs.FS, arch, dir string) error`: reads `hostpayload/linux-<arch>/payload.tar.zst`, refuses one whose `components_id` isn't `components.ID()`, writes each file into `dir` (mode 0755, via a temp sibling and rename so `dir` is never half-written), and checks each against `MANIFEST.json`. Returns `hostpayload.ErrNoPayload` when the archive is absent.
+  - `hostpayload.Unpack(fsys fs.FS, arch, dir string) error`: reads `hostpayload/linux-<arch>/payload.tar.zst`, refuses one whose `components_id` isn't `components.ID()`, writes each file into `dir` (mode 0755, via a temp sibling and rename so `dir` is never half-written), and checks each against `MANIFEST.json`. When `dir` already exists (a rerun), it checks every file there against `MANIFEST.json`: all match → reuse it untouched; any missing or different → build a fresh temp sibling, rename the old `dir` aside, rename the new one in, then remove the old. Returns `hostpayload.ErrNoPayload` when the archive is absent.
   - `go run ./deploy/tools/components payload --arch A --out FILE` downloads each component's artifact into `dist/cache/`, checks its checksum, and writes the archive.
 
 - [ ] **Step 1: Write the failing tests**
@@ -157,6 +157,8 @@ func TestUnpackRefusesOtherComponents(t *testing.T) // components_id "0000000000
 func TestUnpackRefusesTamperedFile(t *testing.T)   // a file whose sha256 differs from MANIFEST → error; dir not created
 func TestUnpackRefusesPathEscape(t *testing.T)     // tar member "../x" or absolute → error
 func TestUnpackWithoutPayload(t *testing.T)        // only README present → errors.Is(err, ErrNoPayload)
+func TestUnpackReusesIntactDir(t *testing.T)       // Unpack twice → second returns nil and leaves file mtimes unchanged
+func TestUnpackRepairsDamagedDir(t *testing.T)     // delete one file and change another, Unpack again → both restored, no temp or aside directory left
 ```
 
 - [ ] **Step 2: Run them to see them fail**
@@ -262,8 +264,8 @@ git commit -m "deploy: render every config and unit for allmyram's own container
 - Produces:
   - `hosttrust.CheckInvite(r io.Reader) (join.Invite, error)`
   - `hosttrust.GenerateHostKey(out string) error`
-  - `hosttrust.WriteTrust(etc, name string, hostKey ssh.PublicKey, inv join.Invite, bundle []byte, peer netip.Addr) error` (verifies with `join.VerifyBundle(…, trust.RoleRunner)`, writes `etc/trust.json` 0640)
-  - `hosttrust.SetTailnetPeer(etc string, peer netip.Addr) error`
+  - `hosttrust.WriteTrust(etc, name string, hostKey ssh.PublicKey, inv join.Invite, bundle []byte, peer netip.Addr) error` (verifies with `join.VerifyBundle(…, trust.RoleRunner)`, writes `etc/trust.json` 0640 with group `gid`; the signature gains a trailing `gid int` so a rejoin keeps the runner able to read it, as install.sh's `chown root:allmyram-runner` did)
+  - `hosttrust.SetTailnetPeer(etc string, peer netip.Addr, gid int) error` (same mode and group rule)
   - `hosttrust.SinkOwnerKey(inv join.Invite, bundle []byte, name string, hostKey ssh.PublicKey) (ssh.PublicKey, error)` (verifies with `trust.RoleSink`, returns the bundle's owner key)
   - `selfcheck.PassedLine`, `selfcheck.FailedLine *regexp.Regexp`
   - `allmyram fetch --url URL --out FILE --max-bytes N`: HTTPS GET only, 60 s connect and 10 min total timeout, writes `FILE` 0644 (temp sibling then rename), exits 1 on a non-200 status or an over-size body. No checksum: root checks after copying.
@@ -275,6 +277,8 @@ Move the existing install-step tests to `hosttrust` unchanged in what they asser
 ```go
 func TestSinkJoinWritesBundleOnStdout(t *testing.T) // in join_sink_test.go: the existing sink join test's stdout now holds the bundle, and hosttrust.SinkOwnerKey on it returns the owner key from the test's laptop
 func TestSinkOwnerKeyRefusesRunnerBundle(t *testing.T) // a runner-role bundle → error
+func TestWriteTrustSetsGroup(t *testing.T) // written file has mode 0640 and the given gid (use os.Getgid() so it runs unprivileged)
+func TestSetTailnetPeerKeepsTrust(t *testing.T) // owner key and allowed clients unchanged, peer replaced, mode and gid kept
 func TestFetchWritesBody(t *testing.T)   // httptest TLS server; file has the body, mode 0644
 func TestFetchRefusesHTTP(t *testing.T)  // http:// URL → exit 2, no file
 func TestFetchRefusesOversize(t *testing.T) // body over --max-bytes → exit 1, no file, no temp file left
@@ -407,7 +411,7 @@ git commit -m "warden: check every install input before changing anything"
 - Consumes: `hostpayload.Unpack`, `deploy.HostPayload` (Task 3); `components.Load`, `components.ID` (Task 2); Task 1's label ruling.
 - Produces:
   - `ensureUsers(role Role) error`: runner: groups and users `allmyram-warden`, `allmyram-runner`, group `allmyram-stage`, and `allmyram-fetch` (system user, own group, no shell, home `/nonexistent`); takes `allmyram-runner` out of `allmyram-warden` if it is in it (as install.sh does). Sink: `allmyram-sink` and `allmyram-fetch`.
-  - `ensureRunnerDirs() error`: install.sh's directories, modes, `chgrp`/`setgid` fix-ups and `setfacl` lines, exactly; plus `/var/lib/allmyram/containerd` (root 0711), `/var/lib/allmyram/cni` (root 0700), `/etc/allmyram/containerd`, `/etc/allmyram/cni` (root 0755), `/var/lib/allmyram/fetch` (allmyram-fetch 0700).
+  - `ensureRunnerDirs() error`: install.sh's directories, modes, `chgrp`/`setgid` fix-ups and `setfacl` lines, exactly; plus `/var/lib/allmyram/containerd` (root 0711), `/var/lib/allmyram/cni` (root 0700), `/etc/allmyram/containerd`, `/etc/allmyram/cni` (root 0755), `/var/lib/allmyram/fetch` (allmyram-fetch 0700), `/var/lib/allmyram/runner/state/drain` (allmyram-runner 0700; plan 3's drain files live there, and root can write into it).
   - `BinDir() string` = `/var/lib/allmyram/bin/` + `components.ID()`
   - `installBinaries() error`: `hostpayload.Unpack` into `BinDir()`; fetch gVisor; copy `allmyram` and `allmyram-warden` from beside `os.Executable()` into `/usr/local/bin` with renameio; remove other directories under `/var/lib/allmyram/bin` only after the units restart cleanly (Task 9 calls `pruneBinDirs()`).
   - `fetchGVisor(arch string) error`: runs `/usr/local/bin/allmyram fetch` (on a first install, the `allmyram` beside the warden) as `allmyram-fetch` into `/var/lib/allmyram/fetch/gvisor.tar.zst`, copies it to a root-only temp dir under `/var/lib/allmyram/bin`, checks the components file's checksum on the copy, then unpacks `runsc`, `containerd-shim-runsc-v1` and `gvisor-bin/` into `BinDir()` in Go (zstd + `archive/tar`, refusing path escapes).
@@ -461,7 +465,7 @@ git commit -m "warden: make install's users, directories and binaries"
   - `restartUnits(units []string) error`: `systemctl daemon-reload`, `enable`, one `systemctl restart` transaction; on failure prints the last 10 journal lines per unit.
   - `waitForSelfCheck(limit time.Duration) string`: the runner's `InvocationID`, its journal by `_SYSTEMD_INVOCATION_ID`, matched with `selfcheck.PassedLine`/`FailedLine`, as install.sh does, 5 minutes.
 
-Order (spec, Install steps 1–8): checks (Task 7) → `ensureUsers`, `ensureRunnerDirs` → `installBinaries`, `applyLabels` → render (`hostrender.Runner`) and, before writing containerd's config, `BinDir()/containerd --config <new file> config dump` must succeed → join (the spec's step 6: stop the runner; `runAs("allmyram-runner", invite, …, "/usr/local/bin/allmyram", "join", …)` with the bundle captured; `hosttrust.WriteTrust`; on failure restart a previously ready runner only if its host certificate is unchanged, with install.sh's three messages) → host key (`hosttrust.GenerateHostKey` when absent, or the `--host-key` copy, dropping the stored certificate when the key changed, as install.sh does) → `runner.json` only once joined → units in order `allmyram-containerd`, `allmyram-egress`, `allmyram-warden`, `allmyram-runner` → wait for the self-check → `pruneBinDirs()` → status lines (each unit's state, and the containerd, runc and gVisor versions from the components file) and the runner-in-warden-group check from install.sh → exit 0/1/2. Migration (Task 11) slots in after the checks and before users.
+Order (spec, Install steps 1–8): checks (Task 7) → `ensureUsers`, `ensureRunnerDirs` → `installBinaries`, `applyLabels` → render (`hostrender.Runner`) and, before writing containerd's config, `BinDir()/containerd --config <new file> config dump` must succeed → host key, before any join (`hosttrust.GenerateHostKey` when absent, or the `--host-key` copy, dropping the stored certificate when the key changed, as install.sh does; then `root:allmyram-runner` 0640 for the private half and 0644 for the public, so the join and the runner can read it) → join (the spec's step 6: stop the runner; `runAs("allmyram-runner", invite, …, "/usr/local/bin/allmyram", "join", "--name", NAME, "--host-key", "/etc/allmyram/runner-host-key", "--state-dir", "/var/lib/allmyram/runner/state", "--trust-file", "/etc/allmyram/trust.json")` with the bundle captured; `hosttrust.WriteTrust` with the bundle, that same host public key, and the `allmyram-runner` gid; on failure restart a previously ready runner only if its host certificate is unchanged, with install.sh's three messages); without `--join` but with `--tailnet-peer` on a joined runner, `hosttrust.SetTailnetPeer` instead → `runner.json` only once joined → units in order `allmyram-containerd`, `allmyram-egress`, `allmyram-warden`, and `allmyram-runner` only when joined (an unjoined runner is disabled and stopped, as install.sh does, and install exits 2) → wait for the self-check → `pruneBinDirs()` → status lines (each unit's state, and the containerd, runc and gVisor versions from the components file) and the runner-in-warden-group check from install.sh → exit 0/1/2. Migration (Task 11) slots in after the checks and before users.
 
 - [ ] **Step 1: Write the failing test**
 
@@ -514,7 +518,7 @@ git commit -m "warden: install a runner with allmyram's own containerd"
   - `hostinstall.ApplySink(p Plan, f Facts, stdout, stderr io.Writer) (exit int)`
   - `sinkNameFromUnit(unit []byte, hostname string) (string, error)`: the `--name` value from a hand-installed unit's `ExecStart=`, `%H` meaning `hostname`.
 
-Steps (spec, The sink role 1–5): checks → `ensureUsers(RoleSink)`; `/var/lib/allmyram-sink` 0750 `allmyram-sink`; `usermod -aG allmyram-sink $SUDO_USER` when set → copy the binaries into `/usr/local/bin` → with `--join`: `runAs("allmyram-sink", invite, …, "allmyram", "join", "--sink", "--name", NAME, "--state-dir", "/var/lib/allmyram-sink/state")`, capture the bundle from stdout, read the host public key from `/var/lib/allmyram-sink/state/host_key.pub`, `hosttrust.SinkOwnerKey`, store it in `Record.Sink.OwnerKey` → render the unit, `WriteRecord`, `daemon-reload`, `enable`, `restart allmyram-sink` → exit 0, or 2 when not joined. Adoption keeps the state and data directories and replaces the unit.
+Steps (spec, The sink role 1–5): checks → `ensureUsers(RoleSink)`; `/var/lib/allmyram-sink` 0750 `allmyram-sink`; `usermod -aG allmyram-sink $SUDO_USER` when set → copy the binaries into `/usr/local/bin` → with `--join`: `runAs("allmyram-sink", invite, …, "allmyram", "join", "--sink", "--name", NAME, "--state-dir", "/var/lib/allmyram-sink/state")`, capture the bundle from stdout, read the host public key from `/var/lib/allmyram-sink/state/host_key.pub`, `hosttrust.SinkOwnerKey`, store it in `Record.Sink.OwnerKey` → render the unit, `WriteRecord`, `daemon-reload`; when the sink is joined (its state has `trust.json` and `host-cert.pub`), `enable` and `restart allmyram-sink` and exit 0; otherwise leave it disabled and stopped and exit 2. Adoption keeps the state and data directories and replaces the unit.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -662,7 +666,7 @@ git commit -m "docs: install Linux runners and sinks with allmyram-warden"
 **Files:**
 - Modify: `deploy/tools/components/main.go` (subcommand `render --image NAME --out DIR`, calling `hostrender.MacImage`)
 - Modify: `deploy/vmimage/build.sh` (Garden Linux tag and commit, builder, build-VM pin and gVisor from `go run ./deploy/tools/components get image mac …` and `get <component> … --arch arm64`; stage the rendered files and the arm64 components into the feature: containerd, shims, runc and CNI into `usr/libexec/allmyram/components/`; print the component versions at the end), `deploy/vmimage/build-vm.yaml` (its sha512 now comes from the components file; leave the YAML's own digest line generated or checked against it), `deploy/vmimage/feature/allmyram/pkg.include` (drop `containerd`, `runc`, `containernetworking-plugins`), `exec.config` (enable `allmyram-containerd` in place of `containerd`; check the config with the baked containerd), `deploy/vmimage/check.sh` (drop the ExecStart= comparison; check `allmyram-containerd` is active and its socket is at `hostrender.ContainerdSocket`)
-- Modify: `deploy/vmimage/feature/allmyram/file.include/usr/lib/tmpfiles.d/allmyram.conf` (the boot-only rule that drops cached CNI results now names `/var/lib/allmyram/cni/results`, the directory `BindPaths=` mounts over `/var/lib/cni`)
+- Modify: `deploy/vmimage/feature/allmyram/file.include/usr/lib/tmpfiles.d/allmyram.conf` (adds `d /var/lib/allmyram/cni 0700 root root -`, the source `BindPaths=` mounts over `/var/lib/cni`, which must exist before `allmyram-containerd` starts; the boot-only rule that drops cached CNI results now names `/var/lib/allmyram/cni/results`)
 - Delete: `deploy/vmimage/feature/allmyram/file.include/etc/containerd/config.toml`
 - Modify: `internal/vmpayload/vmpayload.go` (`CRISocket: hostrender.ContainerdSocket`), its test
 - Modify: `internal/vmimage/vmimage.go` (`stagedSources` lists the components file, the templates and the feature files; new constants `ComponentsDigest` and `RenderedDigest`: what the pinned image was built from), `internal/vmimage/vmimage_test.go`
@@ -670,7 +674,7 @@ git commit -m "docs: install Linux runners and sinks with allmyram-warden"
 
 **Interfaces:**
 - Consumes: `hostrender.MacImage`, `components.Load` (image `mac`).
-- Produces: `vmimage.ComponentsDigest` (sha256 hex of `deploy.Components`) and `vmimage.RenderedDigest` (sha256 hex over `hostrender.MacImage`'s files, each path, NUL, content, NUL, in path order; `hostrender.Digest(files []File) string` computes it). `build.sh` prints both.
+- Produces: `vmimage.ComponentsDigest` (sha256 hex of `deploy.Components`) and `vmimage.RenderedDigest` (sha256 hex over `hostrender.MacImage`'s files, each path, NUL, mode in octal, NUL, group, NUL, content, NUL, in path order, so a change to permissions alone also needs a rebuild; `hostrender.Digest(files []File) string` computes it). `build.sh` prints both.
 
 - [ ] **Step 1: Write the failing test**
 
@@ -685,14 +689,16 @@ Expected: FAIL (this test and the staged-sources test).
 
 - [ ] **Step 3: Change the build, the feature, check.sh and vmpayload**
 
+Set image `mac`'s revision to `3` in the components file first, so the image built and checked is the one published, under the digests the build prints.
+
 - [ ] **Step 4: Build and check the image**
 
 Run: `just vm-image` then `just vm-image-check`
-Expected: the build prints the component versions; `check.sh` passes, with the idle footprint inside 771–789 MB (spec: a rise is a finding; if it rises, stop and report it before repinning).
+Expected: the build prints both digests; `check.sh` passes, `allmyram-containerd`, the warden and the proxy all active on a fresh boot, with the idle footprint inside 771–789 MB (spec: a rise is a finding; if it rises, stop and report it before repinning).
 
 - [ ] **Step 5: Publish the image, after asking Gavin**
 
-Uploading the `vmimage-2150.15.0-3` release asset to `transpire-dev/allmyram` is outward-facing: ask Gavin first. Then set `IMAGE_REVISION=3` in the components file (image `mac`), and `File`, `URL`, `SHA512`, `stagedSources`, `ComponentsDigest`, `RenderedDigest` in `internal/vmimage`.
+Uploading the `vmimage-2150.15.0-3` release asset to `transpire-dev/allmyram` is outward-facing: ask Gavin first. Then set `File`, `URL`, `SHA512`, `stagedSources`, `ComponentsDigest`, `RenderedDigest` in `internal/vmimage`.
 
 - [ ] **Step 6: Run the tests and the Mac acceptance**
 

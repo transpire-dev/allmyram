@@ -671,8 +671,7 @@ before it checks, update tells the runner to drain: it creates
 `drain/draining` in the runner's state directory
 (`/var/lib/allmyram/runner/state` on Linux, the same place on a Mac
 under its own state directory), which the runner checks on every submit.
-The runner can write there under its unit's `ProtectSystem=strict`, and
-root, which runs update on Linux, can read and write it. While it exists the
+Install creates `drain/` owned by the runner (0700 on Linux, as `allmyram-runner`), so the runner can write its acknowledgement and remove expired files under its unit's `ProtectSystem=strict`, and root, which runs update on Linux, can read and write it too. While it exists the
 runner refuses new jobs with a reason the client prints ("this runner is
 upgrading; try another or retry shortly"), and keeps running the ones it
 has.
