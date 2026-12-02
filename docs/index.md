@@ -61,7 +61,7 @@ Runners are Debian 13 hosts and Apple-silicon Macs.
 - [Compose files](reference/compose.md): which files and services a job
   reads, and what happens to every service field.
 - [Linux runner](reference/linux-runner.md): services, files, constraints,
-  `install.sh`, `runner.json` and logs.
+  `allmyram-warden install` and `uninstall`, `runner.json` and logs.
 - [Mac runner](reference/mac-runner.md): files, the VM, how the Linux setup
   inside it differs, `allmyram install` and the Mac's `runner.json`.
 - [Mac VM image](reference/mac-vm-image.md): contents, pins, the feature,

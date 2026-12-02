@@ -16,7 +16,7 @@
 #
 # It stages the feature (feature/allmyram plus deploy/linux's units, egress
 # rules and CNI network, and gVisor's binaries from the tarball pinned by
-# sha512 in deploy/linux/install.sh) into a work directory, starts a
+# sha512 in deploy/components.toml) into a work directory, starts a
 # throwaway Debian 13 VM (build-vm.yaml) in --lima-home, and there clones
 # github.com/gardenlinux/gardenlinux at the pinned release tag, checks the
 # tag's commit and the builder image its `build` script pins, copies the
@@ -47,7 +47,7 @@
 #                     missing); build-vm.yaml pins its sha512
 #   --gvisor FILE     gVisor's aarch64 gvisor.tar.zstd (default:
 #                     <repo>/dist/cache/gvisor.tar.zstd, downloaded there
-#                     when missing); checked against install.sh's sha512
+#                     when missing); checked against components.toml's sha512
 #   --keep-vm         leave the build VM running, to build again sooner (the
 #                     clone and the builder image stay cached in it)
 #   -h, --help        this text
@@ -99,8 +99,8 @@ esac
 for tool in limactl zstd shasum tar curl; do
   command -v "$tool" >/dev/null || die "$tool is not on PATH"
 done
-gvisor_sha512=$(awk -F= '/^  aarch64\) gvisor_sha512=/ {sub(/ .*/, "", $2); print $2}' "$repo/deploy/linux/install.sh")
-[[ $gvisor_sha512 =~ ^[0-9a-f]{128}$ ]] || die "could not read the aarch64 gVisor sha512 from deploy/linux/install.sh"
+gvisor_sha512=$(awk '/^\[/ {in_arm64 = ($0 == "[components.gvisor.artifacts.arm64]")} in_arm64 && /^checksum = "sha512:/ {gsub(/^checksum = "sha512:|"$/, ""); print}' "$repo/deploy/components.toml")
+[[ $gvisor_sha512 =~ ^[0-9a-f]{128}$ ]] || die "could not read the arm64 gVisor sha512 from deploy/components.toml"
 debian_sha512=$(sed -n 's/^  digest: "sha512:\([0-9a-f]*\)"$/\1/p' "$here/build-vm.yaml")
 [[ $debian_sha512 =~ ^[0-9a-f]{128}$ ]] || die "could not read the Debian image's sha512 from build-vm.yaml"
 
@@ -154,7 +154,7 @@ cp "$repo"/deploy/linux/{allmyram.slice,allmyram-egress.service,allmyram-warden.
 sed -i '' 's|@SHARE@|/var/lib/allmyram/share|' "$inc/usr/lib/systemd/system/allmyram-proxy.service"
 cp "$repo/deploy/linux/05-allmyram-egress.conflist" "$inc/etc/cni/net.d/"
 cp "$repo/deploy/linux/egress.nft" "$inc/etc/allmyram/"
-# gVisor as install.sh puts it: runsc finds gvisor-bin/ next to itself.
+# gVisor as a Linux runner has it: runsc finds gvisor-bin/ next to itself.
 gv=$work/gvisor
 mkdir -p "$gv"
 zstd -q -dc "$gvisor" | tar -xf - -C "$gv"

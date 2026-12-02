@@ -11,8 +11,8 @@ import (
 )
 
 // runInstall exists only on macOS; a Linux runner is installed by
-// deploy/linux/install.sh.
+// allmyram-warden install.
 func runInstall(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	fmt.Fprintln(stderr, "allmyram install: installs a runner on an Apple-silicon Mac only; on Linux use deploy/linux/install.sh")
+	fmt.Fprintln(stderr, "allmyram install: installs a runner on an Apple-silicon Mac only; on Linux use allmyram-warden install")
 	return 1
 }

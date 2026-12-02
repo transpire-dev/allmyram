@@ -69,7 +69,7 @@ func runInit(args []string, stdout, stderr io.Writer) int {
 	}
 	fmt.Fprintf(stdout, "owner key:  %s\nclient key: %s\n", res.OwnerFingerprint, res.ClientKeyFingerprint)
 	if len(res.DroppedRunners) > 0 {
-		fmt.Fprintf(stdout, "dropped runners trusted under the old setup; rejoin each with `allmyram invite` and `install.sh --join` (`allmyram install --join` on a Mac): %s\n", strings.Join(res.DroppedRunners, ", "))
+		fmt.Fprintf(stdout, "dropped runners trusted under the old setup; rejoin each with `allmyram invite` and `allmyram-warden install --join` (`allmyram install --join` on a Mac): %s\n", strings.Join(res.DroppedRunners, ", "))
 	}
 	if len(res.DroppedSinks) > 0 {
 		fmt.Fprintf(stdout, "dropped sinks trusted under the old setup; rejoin each with `allmyram invite --sink` and `allmyram join --sink`: %s\n", strings.Join(res.DroppedSinks, ", "))
@@ -78,7 +78,7 @@ func runInit(args []string, stdout, stderr io.Writer) int {
 }
 
 func runInvite(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	fs := newFlagSet("invite", "on the laptop to add a runner, or to rejoin one. It prints the tailnet IP the runner's egress self-check will prove a job cannot reach, and an invite: a secret to paste into `sudo bash install.sh --name NAME --join` on a Linux runner, or `allmyram install --name NAME --join` on a Mac, within 15 minutes. When the runner connects, check that both screens show the same fingerprint, then approve; once it joins, the laptop gives it the sink record, if it holds one, as soon as its service answers. With --sink it invites the sink instead, which collects the runners' telemetry: paste the invite into `allmyram join --sink --name NAME --state-dir DIR` there, and once it joins the owner key signs a record making it the runners' sink (one Touch ID prompt), which goes to every runner, and the laptop sends the sink the runner list once its service answers. It needs a terminal, since nothing else can approve.", stderr)
+	fs := newFlagSet("invite", "on the laptop to add a runner, or to rejoin one. It prints the tailnet IP the runner's egress self-check will prove a job cannot reach, and an invite: a secret to paste into `sudo allmyram-warden install --name NAME --join` on a Linux runner, or `allmyram install --name NAME --join` on a Mac, within 15 minutes. When the runner connects, check that both screens show the same fingerprint, then approve; once it joins, the laptop gives it the sink record, if it holds one, as soon as its service answers. With --sink it invites the sink instead, which collects the runners' telemetry: paste the invite into `allmyram join --sink --name NAME --state-dir DIR` there, and once it joins the owner key signs a record making it the runners' sink (one Touch ID prompt), which goes to every runner, and the laptop sends the sink the runner list once its service answers. It needs a terminal, since nothing else can approve.", stderr)
 	configPath := configFlag(fs)
 	sink := fs.Bool("sink", false, "invite the sink rather than a runner")
 	peerFlag := fs.String("tailnet-peer", "", "this laptop's tailnet IP (default: found from Tailscale); not for a sink")
@@ -136,7 +136,7 @@ func runInvite(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "invite (a secret until it is used; paste it into `allmyram join --sink` on the sink within %s):\n%s\n", owner.InviteWait, inviting.Invite)
 	} else {
 		fmt.Fprintf(stdout, "tailnet IP for the runner's egress self-check: %s\n", inviting.TailnetPeer)
-		fmt.Fprintf(stdout, "invite (a secret until it is used; paste it into install.sh --join on the runner, or allmyram install --join on a Mac, within %s):\n%s\n", owner.InviteWait, inviting.Invite)
+		fmt.Fprintf(stdout, "invite (a secret until it is used; paste it into allmyram-warden install --join on the runner, or allmyram install --join on a Mac, within %s):\n%s\n", owner.InviteWait, inviting.Invite)
 	}
 	fmt.Fprintf(stderr, "waiting for the %s to connect...\n", role)
 	p, err := inviting.Wait(ctx)
@@ -218,7 +218,7 @@ func reportInvite(p join.Pending, err error, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "allmyram invite: %v\nIf `allmyram join --sink` on %s did not finish, run `allmyram invite --sink` and `allmyram join --sink` again.\n", err, p.Name)
 		return 0
 	case errors.Is(err, join.ErrAckLost):
-		fmt.Fprintf(stderr, "allmyram invite: %v\nIf install.sh on %s did not finish, run `allmyram invite` and `install.sh --join` again. On a Mac, `allmyram install --join` takes the place of install.sh.\n", err, p.Name)
+		fmt.Fprintf(stderr, "allmyram invite: %v\nIf allmyram-warden install on %s did not finish, run `allmyram invite` and `allmyram-warden install --join` again. On a Mac, `allmyram install --join` takes the place of allmyram-warden install.\n", err, p.Name)
 		return 0
 	default:
 		fmt.Fprintf(stderr, "allmyram invite: %v\n", err)

@@ -23,6 +23,7 @@ import (
 	"golang.org/x/crypto/ssh"
 	"tailscale.com/types/key"
 
+	"allmyram.org/internal/hosttrust"
 	"allmyram.org/internal/join"
 	"allmyram.org/internal/runner"
 	"allmyram.org/internal/selfcheck"
@@ -100,7 +101,7 @@ func newHoard(t *testing.T) hoard {
 
 // joinOverPipe makes install join through a pipe to h's laptop, which
 // approves, in place of tailcat, for the rest of the test. Everything else
-// is the join install.sh's `allmyram join` runs.
+// is the join the Linux installer's `allmyram join` runs.
 func joinOverPipe(t *testing.T, h hoard) {
 	t.Helper()
 	setInstallJoin(t, func(ctx context.Context, inv join.Invite, p join.RunnerParams, stateDir, trustFile string, _, stderr io.Writer) ([]byte, error) {
@@ -290,7 +291,9 @@ func TestInstallRerunKeepsValues(t *testing.T) {
 	}
 
 	newKey := filepath.Join(t.TempDir(), "new-host-key")
-	mustRun(t, "install-step", "host-key", "--out", newKey)
+	if err := hosttrust.GenerateHostKey(newKey); err != nil {
+		t.Fatal(err)
+	}
 	code, out, errs := e.install(t, "--host-key", newKey)
 	if code != 2 {
 		t.Fatalf("install with a new host key = %d, want 2\nstdout: %s\nstderr: %s", code, out, errs)

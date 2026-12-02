@@ -1,5 +1,5 @@
 # The only part of allmyram that can reach containerd. Installed by
-# deploy/linux/install.sh as /etc/systemd/system/allmyram-warden.service.
+# allmyram-warden install as /etc/systemd/system/allmyram-warden.service.
 #
 # cgroups: the service owns /sys/fs/cgroup/allmyram.slice/allmyram-warden.service
 # (Delegate=yes). systemd starts the warden in its leaf "warden"

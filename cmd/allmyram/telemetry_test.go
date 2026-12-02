@@ -528,7 +528,7 @@ func appendCRI(t *testing.T, path string, lines ...string) {
 }
 
 // The runner's teed logger writes to the journal exactly as Go's default
-// logger does, which install.sh reads the egress self-check verdict from.
+// logger does, which allmyram-warden install reads the egress self-check verdict from.
 func TestRunnerLoggerKeepsJournalFormat(t *testing.T) {
 	k := newNodeKey()
 	g := newTelemetryRig(t, sinkRecord(k, time.Now()), k)
@@ -543,7 +543,7 @@ func TestRunnerLoggerKeepsJournalFormat(t *testing.T) {
 	runnerLog.Info("egress self-check", "passed", true, "run_id", "r-00000000000000cc", "pod_ip", "10.78.0.10")
 	slog.Default().Info("egress self-check", "passed", true, "run_id", "r-00000000000000cc", "pod_ip", "10.78.0.10")
 
-	// install.sh's line_start, followed by its verdict match.
+	// The installer's line_start, followed by its verdict match.
 	verdict := regexp.MustCompile(`^[0-9]{4}/[0-9]{2}/[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} (INFO|ERROR) egress self-check passed=true( |$)`)
 	lines := strings.Split(strings.TrimSuffix(journal.String(), "\n"), "\n")
 	if len(lines) != 2 {
@@ -551,7 +551,7 @@ func TestRunnerLoggerKeepsJournalFormat(t *testing.T) {
 	}
 	for _, line := range lines {
 		if !verdict.MatchString(line) {
-			t.Errorf("journal line %q does not match install.sh's verdict pattern", line)
+			t.Errorf("journal line %q does not match the installer's verdict pattern", line)
 		}
 	}
 	// The same but for the timestamp, which may have ticked between them.

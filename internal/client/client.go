@@ -349,7 +349,7 @@ func checkTailcatKey(path, configPath string) error {
 }
 
 func missingTailcatKey(path, configPath string) error {
-	return fmt.Errorf("the client's tailcat identity %s does not exist; rejoin each runner: run `allmyram invite --config %s` here, which creates the identity, and `sudo bash install.sh --name NAME --join` on the runner (`allmyram install --join` on a Mac)", path, shellWord(configPath))
+	return fmt.Errorf("the client's tailcat identity %s does not exist; rejoin each runner: run `allmyram invite --config %s` here, which creates the identity, and `sudo allmyram-warden install --name NAME --join` on the runner (`allmyram install --join` on a Mac)", path, shellWord(configPath))
 }
 
 // shellSafe matches a word no shell changes. "=" may not lead: zsh expands

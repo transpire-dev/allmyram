@@ -1,5 +1,5 @@
 # The slice holding allmyram-warden.service and, below it, every job's cgroup.
-# Installed by deploy/linux/install.sh as /etc/systemd/system/allmyram.slice.
+# Installed by allmyram-warden install as /etc/systemd/system/allmyram.slice.
 #
 # No Delegate= here: systemd (257 on Debian 13) supports it only on services
 # and scopes, and ignores it on a slice. allmyram-warden.service delegates its

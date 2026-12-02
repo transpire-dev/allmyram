@@ -1,5 +1,5 @@
 # containerd 1.7 (Debian) config for an allmyram runner host. Installed by
-# deploy/linux/install.sh as /etc/containerd/config.toml, with
+# the retired install.sh as /etc/containerd/config.toml, with
 # @ALLMYRAM_WARDEN_GID@ replaced by the allmyram-warden group's gid.
 version = 2
 

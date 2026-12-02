@@ -21,7 +21,7 @@ import (
 var nodeKeyPattern = regexp.MustCompile(`^nodekey:[0-9a-f]{64}$`)
 
 // TrustFile is the runner's trust root, the root-owned /etc/allmyram/trust.json
-// that `allmyram install-step write-trust` writes. The runner cannot change it.
+// that the installer writes. The runner cannot change it.
 type TrustFile struct {
 	// OwnerPublicKey is the owner key, as an authorized-key line.
 	OwnerPublicKey string `json:"owner_public_key"`
@@ -150,7 +150,7 @@ func LoadSinkRecord(cfg Config, log *slog.Logger) *trust.SinkRecord {
 func LoadTrustState(cfg Config) (hostCert *ssh.Certificate, revs *trust.Revocations, err error) {
 	certText, err := os.ReadFile(cfg.HostCertFile())
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil, fmt.Errorf("this runner has not joined: run install.sh --join, or allmyram install --join on a Mac (no %s)", cfg.HostCertFile())
+		return nil, nil, fmt.Errorf("this runner has not joined: run allmyram-warden install --join, or allmyram install --join on a Mac (no %s)", cfg.HostCertFile())
 	}
 	if err != nil {
 		return nil, nil, err

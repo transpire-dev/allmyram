@@ -84,7 +84,7 @@ func serveRunner(ctx context.Context, configPath string, proxyLog io.Writer) err
 	tel := startTelemetry(ctx, cfg, r, sinkRecord, buildVersion())
 	defer func() { cancel(); tel.Wait() }()
 	// The runner's own lines also go to the sink. The default logger is
-	// left alone: install.sh reads the egress self-check verdict from the
+	// left alone: allmyram-warden install reads the egress self-check verdict from the
 	// journal in its format, and the log package's output (tailcat's) is
 	// not the runner's.
 	r.SetLog(slog.New(tel.Handler(slog.Default().Handler())))
@@ -265,7 +265,7 @@ func ownerRegistries(stateDir string) ([]string, error) {
 
 var registryRE = regexp.MustCompile(`^[A-Za-z0-9.-]+(:[0-9]+)?$`)
 
-// parseRegistries reads a registry allowlist as deploy/linux/install.sh
+// parseRegistries reads a registry allowlist as allmyram-warden install
 // does: one host[:port] per line, after its # comment and spaces are gone.
 // The list is never nil.
 func parseRegistries(text []byte) ([]string, error) {
