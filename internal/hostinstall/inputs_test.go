@@ -30,9 +30,9 @@ func TestParseInstallFlags(t *testing.T) {
 		{"stray operand", []string{"extra"}, Inputs{}, 2, false, "unexpected arguments"},
 		{"help", []string{"-h"}, Inputs{}, 0, false, "--join"},
 		{"bin-dir", []string{"--bin-dir", "/x"}, Inputs{}, 2, false, "--bin-dir"},
-		{"ca-pub", []string{"--ca-pub", "/x"}, Inputs{}, 2, false, "Join with --join instead"},
-		{"host-cert", []string{"--host-cert", "/x"}, Inputs{}, 2, false, "Join with --join instead"},
-		{"allowed", []string{"--allowed", "/x"}, Inputs{}, 2, false, "Join with --join instead"},
+		{"ca-pub", []string{"--ca-pub", "/x"}, Inputs{}, 2, false, "join with --join instead"},
+		{"host-cert", []string{"--host-cert", "/x"}, Inputs{}, 2, false, "join with --join instead"},
+		{"allowed", []string{"--allowed", "/x"}, Inputs{}, 2, false, "join with --join instead"},
 		{"vm", []string{"--vm"}, Inputs{}, 2, false, "--vm"},
 	}
 	for _, tc := range tests {
