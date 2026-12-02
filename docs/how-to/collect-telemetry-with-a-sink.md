@@ -1,22 +1,16 @@
 # How to collect telemetry with a sink
 
 The sink collects every runner's logs, job output and metrics on an
-always-on machine: a runner or any other Linux host. It needs no root once
-it is set up. These steps assume `/usr/local/bin/allmyram` is already on that
-machine. [What the sink sees](../explanation/how-allmyram-runs.md#what-the-sink-sees)
+always-on machine: a runner or any other Linux host. Only install needs
+root; the sink itself runs as an unprivileged user.
+[What the sink sees](../explanation/how-allmyram-runs.md#what-the-sink-sees)
 explains what it collects and why.
 
 ## Add the sink
 
-1. On the sink machine, create its user and directory. The last line lets
-   you read the telemetry; log in again afterwards.
-
-    ```sh
-    sudo useradd --system --home-dir /var/lib/allmyram-sink --no-create-home \
-      --shell /usr/sbin/nologin allmyram-sink
-    sudo install -d -o allmyram-sink -g allmyram-sink -m 0750 /var/lib/allmyram-sink
-    sudo usermod -aG allmyram-sink "$USER"
-    ```
+1. Copy `allmyram` and `allmyram-warden` (from `just build-linux`) to the
+   sink machine, side by side. The sink's own commands run as the
+   `allmyram-sink` user, which install creates.
 
 2. On the laptop, start the invite. It waits for the sink, which has 15
    minutes to join.
@@ -25,33 +19,41 @@ explains what it collects and why.
     allmyram invite --sink
     ```
 
-3. On the sink machine, join and paste the invite on stdin. `NAME` is a DNS
-   label, different from every runner's name. The unit passes the hostname
-   (`--name %H`), so if `NAME` is anything else, edit the unit too. `join`
-   creates the state directory.
+3. On the sink machine, install the sink role and paste the invite when it
+   asks. `NAME` is a DNS label, different from every runner's name; without
+   `--name` it is the short hostname.
 
     ```sh
-    sudo -u allmyram-sink /usr/local/bin/allmyram join --sink --name NAME \
-      --state-dir /var/lib/allmyram-sink/state
+    sudo ./allmyram-warden install --role sink --name NAME --join
     ```
+
+    Install creates the `allmyram-sink` user and `/var/lib/allmyram-sink`,
+    copies the binaries to `/usr/local/bin`, adds you (the user who ran
+    `sudo`) to the `allmyram-sink` group so you can read the telemetry (log
+    in again afterwards), joins, and installs and starts
+    `allmyram-sink.service`. On a host that is also a runner, the runner is
+    left alone.
 
 4. Compare the fingerprint with the laptop's and approve there. Touch ID
    asks once, to sign the record naming the sink, which the laptop sends to
    every runner. The laptop prints `sink NAME joined`, then `reached: ` and
    the runners that took the record; a runner it couldn't reach is reported
    on stderr. It then waits up to 2 minutes for the sink's service to take
-   the runner list, so go straight on to the next step.
+   the runner list.
 
-5. Install and start the unit from `deploy/linux/`:
-
-    ```sh
-    sudo install -m 0644 allmyram-sink.service /etc/systemd/system/
-    sudo systemctl daemon-reload
-    sudo systemctl enable --now allmyram-sink
-    ```
+5. Install exits 0 when the sink is joined and running, 1 on a failure, and
+   2 when it installed everything but the sink has not joined (its unit
+   then stays disabled and stopped). In that case run `allmyram invite
+   --sink` again and rerun install with `--join`.
 
 6. If the invite gave up waiting for the service and warned, run
    `allmyram sync-sink` on the laptop to send the runner list.
+
+A sink that was set up by hand, with its unit copied from `deploy/linux/`,
+is adopted: run `sudo ./allmyram-warden install --role sink` on it. Its
+state and telemetry stay, and install replaces only the unit. The sink
+keeps its old join, so rejoin it with `--join` to give install its owner
+key.
 
 Telemetry lands in `/var/lib/allmyram-sink/data` as hourly `logs-*.jsonl`
 and `metrics-*.jsonl` files. The unit keeps 30 days and at most 10 GiB.
@@ -84,7 +86,8 @@ run `allmyram sync-sink`. After it has expired, run `allmyram renew NAME`.
 
 1. On the laptop: `allmyram remove NAME`. Touch ID signs a record saying
    there is no sink, and every runner stops keeping telemetry.
-2. On the old sink: `sudo systemctl disable --now allmyram-sink`. A sink
-   left running keeps dialing runners, which turn it away; its log warns
+2. On the old sink: `sudo allmyram-warden uninstall --role sink`, which
+   stops and removes the unit and keeps the state and data; add `--purge` to
+   remove those and the user. A sink left running keeps dialing runners, which turn it away; its log warns
    once per runner that the runner's sink record does not name it.
 3. To move it, add the sink again on the new machine.

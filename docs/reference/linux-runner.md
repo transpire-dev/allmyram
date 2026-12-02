@@ -1,37 +1,53 @@
 # Linux runner
 
-What `deploy/linux/install.sh` sets up on a Debian 13 host, the constraints
-between the parts, and the sink's files. To install one, see
+What `allmyram-warden install` sets up on a Debian 13 or Bazzite host, the
+constraints between the parts, and the sink's files. To install one, see
 [How to add a Linux runner](../how-to/add-a-linux-runner.md).
+
+Install renders every unit and config from the templates in `deploy/linux`,
+which the `allmyram-warden` binary carries, so a host needs no other files.
+The Mac runner's VM image is built from the same templates.
 
 ## Services
 
 | Unit | Runs as | Does |
 |---|---|---|
 | `allmyram-runner.service` | `allmyram-runner` | `allmyram runner`: serves clients over tailcat, keeps run records, repos and scratch pads, runs the egress proxy on `10.78.0.1:3128`, sends telemetry to the sink that dials it |
-| `allmyram-warden.service` | `allmyram-warden` | `allmyram-warden`: the only process that can reach containerd's socket; accepts requests only from the runner's uid |
+| `allmyram-containerd.service` | root | allmyram's own containerd 2.x, run from `/var/lib/allmyram/bin/<id>/` with `/etc/allmyram/containerd/config.toml`; its socket is `/run/allmyram/containerd/containerd.sock`, group `allmyram-warden`. Restarting it leaves running jobs alone (`KillMode=process`) |
+| `allmyram-warden.service` | `allmyram-warden` | `allmyram-warden`: the only process that can reach containerd's socket; accepts requests only from the runner's uid. It requires and follows `allmyram-containerd.service` |
 | `allmyram-egress.service` | root, oneshot | creates the jobs' bridge `allmyram-e0` (`10.78.0.1/24`) and loads `egress.nft`, at boot and on each install, then exits |
-| `allmyram-sink.service` | `allmyram-sink` | `allmyram sink --name %H`, on the machine that holds the sink; installed by hand |
+| `allmyram-sink.service` | `allmyram-sink` | `allmyram sink --name NAME`, on the machine that holds the sink; installed by `allmyram-warden install --role sink`, with the sink's name rendered in |
 
 `deploy/linux/allmyram-proxy.service` is for the
 [Mac runner's VM](mac-runner.md#inside-the-vm), where the proxy runs apart
-from the runner; `install.sh` doesn't install it.
+from the runner; install doesn't install it.
 
-containerd runs as root, as Debian ships it. Every job runs under gVisor
-(`runsc`). Debian's `nftables.service` is never enabled: it flushes every
-ruleset at boot.
+containerd runs as root. Every job runs under gVisor (`runsc`). Install
+never enables Debian's `nftables.service`: it flushes every ruleset at boot.
+
+allmyram's containerd shares no path with a containerd, Docker or Podman the
+host already has. Its root, state, socket, shim sockets, CNI directories and
+binaries all sit under `/var/lib/allmyram`, `/run/allmyram` and
+`/etc/allmyram`, so both can run side by side. Install doesn't start, stop or
+reconfigure the host's own.
 
 ## Files
 
 | Path | Owner | Purpose |
 |---|---|---|
-| `/usr/local/bin/allmyram`, `allmyram-warden` | root, 0755 | from `just build-linux` |
-| `/usr/local/bin/runsc`, `containerd-shim-runsc-v1`, `gvisor-bin/` | root | gVisor release-20261116.0, checked against a pinned sha512 |
-| `/etc/containerd/config.toml` | root | from `containerd-cri-1.7.toml`: CRI handlers `runc` and `runsc`, socket group `allmyram-warden` |
-| `/etc/containerd/allmyram-runsc.toml` | root, 0644 | from `allmyram-runsc.toml`: gVisor's flags for every pod; a container's writes to its own filesystem go to a file on the host's disk beside its root filesystem (experiment 30) |
-| `/etc/cni/net.d/05-allmyram-egress.conflist` | root | network `allmyram-egress`: pods get `10.78.0.10` and up, no route out, no masquerade |
-| `/etc/allmyram/` | root, 0755 | configs and keys; nothing in it is writable by allmyram's users |
-| `/etc/allmyram/trust.json` | root:allmyram-runner, 0640 | the owner's public key, the client node keys allowed to connect, and the tailnet peer for the egress self-check; written only by `allmyram install-step`, from a join the owner approved |
+| `/usr/local/bin/allmyram`, `allmyram-warden` | root, 0755 | copied from beside the `allmyram-warden` that ran install; the only allmyram files in `/usr/local/bin` |
+| `/var/lib/allmyram/bin/<id>/` | root | containerd, runc, the CNI plugins (`cni/`) and gVisor (`runsc`, its shim, `gvisor-bin/`) as pinned in `deploy/components.toml`; `<id>` is derived from the pins. Older ones are removed once the units run on the new one, except one a running job's shim still uses |
+| `/var/lib/allmyram/containerd` | root, 0711 | allmyram's containerd root: images, snapshots, metadata |
+| `/var/lib/allmyram/cni` | root, 0700 | CNI's IP allocations (`networks/`) and result cache |
+| `/var/lib/allmyram/fetch` | allmyram-fetch, 0700 | where gVisor's tarball is downloaded |
+| `/run/allmyram/containerd` | root | containerd's state and `containerd.sock`; `shim-sockets/` holds gVisor's shim sockets |
+| `/etc/allmyram/containerd/config.toml` | root, 0644 | CRI handlers `runc` and `runsc`, socket group `allmyram-warden`, and every default path moved under allmyram's directories |
+| `/etc/allmyram/containerd/runsc.toml` | root, 0644 | gVisor's flags for every pod; a container's writes to its own filesystem go to a file on the host's disk beside its root filesystem (experiment 30) |
+| `/etc/allmyram/cni/05-allmyram-egress.conflist` | root | network `allmyram-egress`: pods get `10.78.0.10` and up, no route out, no masquerade |
+| `/etc/allmyram/egress.nft` | root, 0644 | the nft rules `allmyram-egress.service` loads |
+| `/etc/allmyram/install.json` | root, 0644 | what install was given and decided: the runner's name and GPU mode, the sink's name and owner key, and auto-update; a rerun keeps them |
+| `/etc/allmyram/` | root, 0755 | the directory above: configs and keys; nothing in it is writable by allmyram's users |
+| `/etc/allmyram/trust.json` | root:allmyram-runner, 0640 | the owner's public key, the client node keys allowed to connect, and the tailnet peer for the egress self-check; written only by install, from a join the owner approved |
 | `/etc/allmyram/warden.json` | root, 0644 | warden config, including the registry allowlist |
 | `/etc/allmyram/registries` | root | the owner's registry allowlist, when `--registries` gave one |
 | `/etc/allmyram/runner.json`, `runner-host-key` | root:allmyram-runner, 0640 | runner config and SSH host key |
@@ -57,6 +73,24 @@ On the sink:
   its own bind mount, so both units name `/var/lib/allmyram` whole.
 - `runner/pads` must be on the same filesystem as `staging`: publishing a
   pad renames a clone from staging into it.
+- Two paths have no containerd setting that moves them, so
+  `allmyram-containerd.service` binds allmyram's directories over them, in
+  its own mount namespace (`BindPaths=`): `/var/lib/allmyram/cni` over
+  `/var/lib/cni` (libcni's result cache) and
+  `/run/allmyram/containerd/shim-sockets` over `/run/containerd/s` (the
+  sockets of gVisor's shim, which is built against an older containerd
+  library that ignores containerd's `socket_dir`; experiment 31). The
+  host's directories are never written, except that systemd creates the
+  empty mount point `/run/containerd/s`, on a tmpfs that goes at reboot.
+  Pods' mounts and network namespaces exist only in that namespace.
+- On a host with SELinux enabled (Bazzite), install gives allmyram's paths
+  the labels the container policy gives containerd's, with equivalence rules
+  (`semanage fcontext -a -e`, for example `/var/lib/allmyram/containerd`
+  as `/var/lib/containerd` and `/run/allmyram/containerd` as
+  `/run/containerd`) and `restorecon`, and checks that allmyram's containerd
+  runs as `container_runtime_t`. Uninstall removes the rules. No policy
+  module is loaded (experiment 31). Debian 13 has SELinux off, and install
+  skips all of this there.
 - The warden unit hides `/var/lib/allmyram/runner` (`InaccessiblePaths=`).
   Elsewhere under `/var/lib/allmyram`, file modes keep each unit out of what
   it doesn't own.
@@ -64,7 +98,7 @@ On the sink:
   reflinks. Elsewhere, ext4 included, the runner copies each pad in full,
   each copy taking the pad's full size on disk, and logs a warning.
 - `allmyram-warden`, containerd's socket group, is root-equivalent; only the
-  warden's user is in it. `install.sh` fails if it finds the runner's user
+  warden's user is in it. Install fails if it finds the runner's user
   there.
 - Staging and the workspaces belong to the group `allmyram-stage`, which
   only the runner and the warden are in.
@@ -84,33 +118,79 @@ On the sink:
   tailcat then logs connection info, pre-shared key included, outside
   allmyram's log filter.
 
-## `install.sh`
+## `allmyram-warden install`
 
 ```
-sudo bash install.sh [--name NAME --join] [flags]
+sudo allmyram-warden install [--role runner|sink] [--join] [--name NAME] [flags]
 ```
 
-Run from a directory holding `deploy/linux/`'s files, the two binaries and
-gVisor's `gvisor.tar.zstd`.
+Run it as root, from a directory holding `allmyram` and `allmyram-warden`
+(`just build-linux` makes both for amd64). Containerd, runc and the CNI
+plugins come inside `allmyram-warden`; install downloads gVisor as
+`allmyram-fetch` and checks it. It installs the role named, a runner by
+default; one host can hold both roles.
 
 | Flag | Kept by a rerun | Meaning |
 |---|---|---|
+| `--role runner\|sink` | n/a | what the host does for the owner; default `runner` |
 | `--join` | no | join by invite, read from the terminal or one line of stdin |
-| `--name NAME` | yes | runner name, the host certificate's principal; default the short hostname |
-| `--host-key FILE` | yes | use this host key instead of generating one; a new host key needs a new join |
-| `--tailnet-peer ADDR` | until a rejoin | a tailnet machine that is up, for the egress self-check to prove jobs can't reach; default the laptop's tailnet IP. With `--join` it goes into the new `trust.json`; without, into the existing one |
-| `--registries FILE` | yes | registry allowlist, one `host[:port]` per line |
-| `--bin-dir DIR` | no | where the binaries and gVisor's tarball are; default the script's directory |
+| `--name NAME` | yes | host name, the host certificate's principal; default the short hostname |
+| `--host-key FILE` | yes | use this host key (and `FILE.pub`) instead of generating one; a new host key needs a new join, so the stored host certificate is dropped (runner only) |
+| `--tailnet-peer ADDR` | until a rejoin | a tailnet machine that is up, for the egress self-check to prove jobs can't reach; default the laptop's tailnet IP. With `--join` it goes into the new `trust.json`; without, into the existing one (runner only) |
+| `--registries FILE` | yes | registry allowlist, one `host[:port]` per line, `#` comments allowed (runner only) |
+| `--gpu auto\|off` | yes | GPU use for jobs, default `auto`; stored, and doesn't set GPUs up yet (runner only) |
+| `--auto-update on\|off` | yes | update allmyram automatically; stored, and nothing acts on it yet |
+
+Flags that apply only to a runner are refused with `--role sink`. Install
+refuses the old `--bin-dir`, `--ca-pub`, `--host-cert`, `--allowed` and
+`--vm`, naming what replaced each.
 
 Without `--registries` the warden allows docker.io, ghcr.io, gcr.io,
-quay.io and registry.k8s.io. The script exits 0 when the runner's egress
-self-check passed; 1 on a failed self-check, one that couldn't run, or none
-within 5 minutes; and 2 when it ran without `--join` on a runner that never
-joined.
+quay.io and registry.k8s.io. Install checks every input and fact about the
+host before it changes anything, then works in this order: users,
+directories, binaries, SELinux labels, config files, services, the egress
+self-check. A rerun after any interruption finishes the job, restarting
+only the units whose files, or binaries, are newer than their last start.
+
+Exit status, for a runner: 0 when the egress self-check passed; 1 on a
+failure, a failed self-check, one that couldn't run, or none within 5
+minutes; and 2 on a usage error, or when everything but the runner is
+installed and the host hasn't joined. For a sink: 0 when it is joined and
+running, 1 on a failure, and 2 on a usage error or when it hasn't joined
+(its unit stays disabled and stopped).
+
+On a host `install.sh` set up, install first moves it off the system
+containerd; see [How to add a Linux
+runner](../how-to/add-a-linux-runner.md#move-a-host-set-up-by-installsh).
+
+## `allmyram-warden uninstall`
+
+```
+sudo allmyram-warden uninstall [--role runner|sink] [--purge]
+```
+
+Removes what install added, for the role named or for every role
+`install.json` records. The runner's teardown goes in this order: stop the
+runner, remove the jobs' pods through allmyram's containerd, stop the warden,
+containerd, egress and `allmyram.slice`, remove the unit files, stop any
+process still running from `/var/lib/allmyram/bin`, delete the nft tables
+and the `allmyram-e0` bridge, remove the binaries directory, containerd's
+root and `/run/allmyram` (unmounting what is mounted there), and remove the
+SELinux rules. The sink's teardown stops and removes its unit. The
+binaries in `/usr/local/bin` go once no role is left. Every step checks the
+host first, so a rerun finishes an interrupted run, and `install.json`
+changes last.
+
+Without `--purge` it keeps `/etc/allmyram`, the rest of `/var/lib/allmyram`
+and the users, so a reinstall needs no new join. `--purge` also removes the
+role's settings, keys, data and users, and, once no role is left,
+`allmyram-fetch`, all of `/var/lib/allmyram` and `/etc/allmyram`. It exits 0
+when done or when nothing is installed, 1 on a failure, and 2 on a usage
+error.
 
 ## `runner.json`
 
-`install.sh` writes it. Durations are Go durations such as `"2h"`; sizes are
+Install writes it. Durations are Go durations such as `"2h"`; sizes are
 bytes.
 
 | Field | Default | Meaning |

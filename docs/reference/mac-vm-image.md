@@ -37,7 +37,7 @@ In `dist/vmimage/`, named for the Garden Linux release `<tag>` and
 - The builder image that tag's `build` script names
   (`ghcr.io/gardenlinux/builder:0196add0…`); `build.sh` checks it.
 - gVisor's aarch64 release tarball, by the sha512 in
-  `deploy/linux/install.sh`.
+  `deploy/components.toml`.
 - The build VM's Debian 13 cloud image, by the sha512 in `build-vm.yaml`.
 - The image itself, by `File`, `URL` and `SHA512` in
   `internal/vmimage/vmimage.go`.

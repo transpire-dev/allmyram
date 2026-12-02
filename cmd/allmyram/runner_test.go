@@ -26,6 +26,7 @@ import (
 	"golang.org/x/crypto/ssh"
 	"tailscale.com/types/key"
 
+	"allmyram.org/internal/hosttrust"
 	"allmyram.org/internal/runner"
 	"allmyram.org/internal/skew"
 	"allmyram.org/internal/vmimage"
@@ -34,7 +35,9 @@ import (
 func TestLoadHostKey(t *testing.T) {
 	dir := t.TempDir()
 	hostKey := filepath.Join(dir, "host")
-	mustRun(t, "install-step", "host-key", "--out", hostKey)
+	if err := hosttrust.GenerateHostKey(hostKey); err != nil {
+		t.Fatal(err)
+	}
 	signer, err := loadHostKey(hostKey)
 	if err != nil {
 		t.Fatal(err)
@@ -55,7 +58,9 @@ func TestLoadHostKey(t *testing.T) {
 func TestServeRunnerNotJoined(t *testing.T) {
 	dir := t.TempDir()
 	hostKey := filepath.Join(dir, "host")
-	mustRun(t, "install-step", "host-key", "--out", hostKey)
+	if err := hosttrust.GenerateHostKey(hostKey); err != nil {
+		t.Fatal(err)
+	}
 	trustPath := writeTestTrustFile(t, dir)
 	stateDir := filepath.Join(dir, "state")
 	if err := os.Mkdir(stateDir, 0o700); err != nil {
@@ -74,8 +79,8 @@ func TestServeRunnerNotJoined(t *testing.T) {
 		t.Fatal(err)
 	}
 	err = serveRunner(context.Background(), configPath, io.Discard)
-	if err == nil || !strings.Contains(err.Error(), "install.sh --join") {
-		t.Errorf("serveRunner = %v, want an error saying to run install.sh --join", err)
+	if err == nil || !strings.Contains(err.Error(), "allmyram-warden install --join") {
+		t.Errorf("serveRunner = %v, want an error saying to run allmyram-warden install --join", err)
 	}
 }
 
@@ -305,7 +310,7 @@ func TestHTTPFetchRefusesWebPage(t *testing.T) {
 }
 
 // The owner's registry allowlist, if the state dir has one, goes into the
-// VM's warden.json, read as install.sh reads one: a host[:port] per line, #
+// VM's warden.json, read as the installer reads one: a host[:port] per line, #
 // comments and spaces dropped. No file means the warden's defaults; a file
 // with no registry in it allows none.
 func TestOwnerRegistries(t *testing.T) {

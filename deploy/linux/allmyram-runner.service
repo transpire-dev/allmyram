@@ -1,6 +1,6 @@
 # The runner: serves clients over tailcat, keeps run records, runs the egress
 # proxy on 10.78.0.1:3128, and asks the warden to start and stop jobs.
-# Installed by deploy/linux/install.sh as
+# Installed by allmyram-warden install as
 # /etc/systemd/system/allmyram-runner.service.
 [Unit]
 Description=allmyram runner: lends this host's idle time to the owner's clients
@@ -26,7 +26,7 @@ Group=allmyram-runner
 # anything in warden/workspaces that it doesn't own.
 #
 # Never allmyram-warden: that group is containerd's socket group, which is
-# root-equivalent. install.sh refuses an install where the runner is in it.
+# root-equivalent. allmyram-warden install refuses an install where the runner is in it.
 SupplementaryGroups=allmyram-stage
 # git, run by the runner for each pushed repo, reads config from HOME.
 Environment=HOME=/var/lib/allmyram/runner

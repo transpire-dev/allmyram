@@ -50,8 +50,8 @@ build-linux:
 # Build allmyram for macOS (arm64) into dist/darwin-arm64/. Use to get the binary the Mac runner's LaunchAgent runs.
 # It carries the VM's linux/arm64 allmyram and allmyram-warden, built and gzipped into deploy/payload/linux-arm64/
 # first, without the host payload (nohostpayload: the VM image has those components baked in). gzip -n leaves out
-# names and times, so the same build gives the same bytes. This binary is signed and
-# notarized: -trimpath keeps the builder's paths out of it, so it doesn't depend on where the checkout is.
+# names and times, so the same build gives the same bytes. This binary is ad-hoc signed by Go's linker (there is no
+# Developer ID yet) and not notarized: -trimpath keeps the builder's paths out of it, so it doesn't depend on where the checkout is.
 build-darwin:
     rm -rf deploy/payload/linux-arm64
     GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -tags nohostpayload -trimpath -ldflags='-s -w' -o deploy/payload/linux-arm64/ ./cmd/allmyram ./cmd/allmyram-warden

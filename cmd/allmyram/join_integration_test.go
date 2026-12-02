@@ -70,7 +70,7 @@ func startCLIInviteArgs(t *testing.T, answer string, args ...string) *cliInvite 
 }
 
 // `allmyram invite` and `allmyram join` over real tailcat: the runner saves
-// its state and prints a bundle that install-step write-trust accepts, and
+// its state and prints a bundle that the installer accepts, and
 // the laptop records the runner.
 func TestInviteAndJoinOverTailcat(t *testing.T) {
 	configPath, _ := laptopWithDayKey(t, time.Hour)
@@ -118,10 +118,11 @@ func TestInviteAndJoinOverTailcat(t *testing.T) {
 		t.Fatal(err)
 	}
 	etc := t.TempDir()
-	if code, _, errs := runCmdIn(t, invite+"\n", "install-step", "write-trust", "--etc", etc, "--name", "smaug",
-		"--host-key", host+".pub", "--bundle", bundlePath); code != 0 {
-		t.Fatalf("write-trust: code=%d stderr=%q", code, errs)
+	parsedInvite, err := hosttrust.CheckInvite(strings.NewReader(invite + "\n"))
+	if err != nil {
+		t.Fatal(err)
 	}
+	writeTrustFromBundle(t, etc, "smaug", host+".pub", bundlePath, parsedInvite)
 	if got := loadTrustJSON(t, etc).EgressCheckTailnetPeer; got != "100.64.1.2" {
 		t.Errorf("trust.json tailnet peer = %q, want 100.64.1.2", got)
 	}

@@ -537,7 +537,7 @@ func TestReportInvite(t *testing.T) {
 	if out.String() != "" {
 		t.Errorf("ack lost: stdout %q, want nothing: stderr already says the runner is recorded", out.String())
 	}
-	for _, want := range []string{"recorded on the laptop", "may not have heard back", "If install.sh on smaug did not finish, run `allmyram invite` and `install.sh --join` again."} {
+	for _, want := range []string{"recorded on the laptop", "may not have heard back", "If allmyram-warden install on smaug did not finish, run `allmyram invite` and `allmyram-warden install --join` again."} {
 		if !strings.Contains(errb.String(), want) {
 			t.Errorf("ack lost: stderr %q lacks %q", errb.String(), want)
 		}

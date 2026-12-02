@@ -240,7 +240,7 @@ func LoadConfig(path string) (Config, error) {
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&f); err != nil {
 		if hasOldTrustFields(b) {
-			return Config{}, fmt.Errorf("%s holds trust settings (allowed, egress_check_tailnet_peer, ca_public_key or host_cert) from before runners joined by invite: rejoin with install.sh --join (allmyram install --join on a Mac)", path)
+			return Config{}, fmt.Errorf("%s holds trust settings (allowed, egress_check_tailnet_peer, ca_public_key or host_cert) from before runners joined by invite: rejoin with allmyram-warden install --join (allmyram install --join on a Mac)", path)
 		}
 		return Config{}, fmt.Errorf("%s: %w", path, err)
 	}
