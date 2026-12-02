@@ -24,7 +24,7 @@ const selfCheckLimit = 5 * time.Minute
 const (
 	selfCheckPassed  = "passed"
 	selfCheckFailed  = "failed"
-	selfCheckStopped = "not reached: the runner stopped"
+	selfCheckStopped = "not reached: the runner stopped or restarted"
 	selfCheckTimeout = "did not report within 5 minutes"
 )
 
@@ -45,10 +45,17 @@ func waitForSelfCheck(limit time.Duration) string {
 	}
 	deadline := time.Now().Add(limit)
 	for {
-		if v, done := selfCheckVerdict(runnerLog(id)); done {
+		v, done := selfCheckVerdict(runnerLog(id))
+		// A pass counts only from a runner still serving in the start that
+		// logged it: one that exited since, even if systemd restarted it,
+		// crashed after its check.
+		if done && v == selfCheckPassed && !stillRunning(id) {
+			return selfCheckStopped
+		}
+		if done {
 			return v
 		}
-		if !unitActive("allmyram-runner") {
+		if !stillRunning(id) {
 			return selfCheckStopped
 		}
 		if time.Now().After(deadline) {
@@ -93,6 +100,13 @@ func printSelfCheckLines(w io.Writer) {
 	for _, line := range reportLines.FindAll(runnerLog(id), -1) {
 		fmt.Fprintf(w, "%s\n", line)
 	}
+}
+
+// stillRunning reports whether allmyram-runner is active in the start whose
+// invocation ID is id.
+func stillRunning(id string) bool {
+	now, err := runnerInvocation()
+	return err == nil && now == id && unitActive("allmyram-runner")
 }
 
 func runnerInvocation() (string, error) {
