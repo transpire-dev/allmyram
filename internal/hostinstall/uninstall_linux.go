@@ -272,10 +272,16 @@ func killFromBinDirs(stdout io.Writer) error {
 }
 
 // removeEgress deletes allmyram's two nft tables and its bridge, and nothing
-// else of the host's network.
+// else of the host's network. A check that fails for any reason but the
+// resource being absent is an error, so a missing nft or ip leaves uninstall
+// to be rerun and not reported done with the rules in place.
 func removeEgress(stdout io.Writer) error {
 	for _, t := range [][2]string{{"inet", "allmyram_egress"}, {"bridge", "allmyram_isolate"}} {
-		if exec.Command("nft", "list", "table", t[0], t[1]).Run() != nil {
+		present, err := resourcePresent("No such file or directory", "nft", "list", "table", t[0], t[1])
+		if err != nil {
+			return err
+		}
+		if !present {
 			continue
 		}
 		if err := run("nft", "delete", "table", t[0], t[1]); err != nil {
@@ -283,13 +289,32 @@ func removeEgress(stdout io.Writer) error {
 		}
 		fmt.Fprintln(stdout, "deleted nft table", t[0], t[1])
 	}
-	if exec.Command("ip", "link", "show", egressBridge).Run() == nil {
+	present, err := resourcePresent("does not exist", "ip", "link", "show", egressBridge)
+	if err != nil {
+		return err
+	}
+	if present {
 		if err := run("ip", "link", "del", egressBridge); err != nil {
 			return err
 		}
 		fmt.Fprintln(stdout, "deleted bridge", egressBridge)
 	}
 	return nil
+}
+
+// resourcePresent runs a command that lists one resource: it is present when
+// the command succeeds, absent when it fails saying absent, and any other
+// failure is an error.
+func resourcePresent(absent, name string, args ...string) (bool, error) {
+	out, err := exec.Command(name, args...).CombinedOutput()
+	if err == nil {
+		return true, nil
+	}
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && strings.Contains(string(out), absent) {
+		return false, nil
+	}
+	return false, fmt.Errorf("%s %v: %w: %s", name, args, err, strings.TrimSpace(string(out)))
 }
 
 // removeTree removes path after unmounting everything mounted at or below
