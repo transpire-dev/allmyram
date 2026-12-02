@@ -324,14 +324,24 @@ settings alone. The sink needs none of the runner's payload: no
 containerd, gVisor, egress or GPU. The steps:
 
 1. Check: root, systemd, invite well formed (when `--join`), `NAME` a DNS
-   label (default the hostname).
+   label (default the hostname). A sink already joined under another name
+   keeps its name unless `--join` is given: its host certificate names
+   the old sink, so the service couldn't start under the new one. Install
+   refuses before changing anything and says to rejoin.
 2. Create the `allmyram-sink` user and `/var/lib/allmyram-sink` (0750), and
    add the user who ran `sudo` (`SUDO_USER`) to the `allmyram-sink` group
-   so they can read the telemetry, as the how-to does.
+   so they can read the telemetry, as the how-to does. Create
+   `allmyram-fetch` too: update needs it on every host, whatever its
+   roles.
 3. Put `allmyram` in `/usr/local/bin` beside `allmyram-warden`.
 4. With `--join`, run `allmyram join --sink --name NAME --state-dir
    /var/lib/allmyram-sink/state` as `allmyram-sink`, the invite on stdin.
-   Without it, a host whose sink state already holds a join keeps it.
+   The sink writes its own `trust.json` in its state directory. Root then
+   checks the owner key in it against the invite, as it does the runner's
+   trust bundle, and records it in `install.json`'s sink entry: the key
+   update uses to verify expected-update approvals on a sink-only host.
+   Without `--join`, a host whose sink state already holds a join keeps
+   it.
 5. Render `allmyram-sink.service` with `NAME`, write `install.json`,
    `daemon-reload`, enable and restart it.
 
@@ -342,7 +352,9 @@ unchanged. The how-to's manual steps become this command.
 A sink installed by hand is adopted the same way: install finds its unit
 and joined state, takes the name from the unit's `--name` (`%H` meaning
 the hostname), keeps the state and telemetry, and replaces the unit with
-the rendered one.
+the rendered one. With no invite to check the sink's `trust.json`
+against, adoption records no owner key: that sink updates on the cooldown
+alone, and install says a rejoin (`--join`) enables expected updates.
 
 ### Migrating a host from install.sh
 
@@ -574,6 +586,12 @@ applies: the attestation must verify, it's never a downgrade, and
 - `--auto` with no valid approval for a release falls back to the
   cooldown.
 - A Mac runner gets the same approval and its launchd job honours it.
+- The sink gets it too: the laptop sends it to the sink along with the
+  runners, and on its next connection to the sink if that fails. The sink
+  stores it in its state directory. On a sink-only host the updater
+  verifies it with the owner key root recorded when the sink joined
+  (see The sink role); on a host that's also a runner, with
+  `trust.json`.
 
 On macOS, auto-update is a launchd job running `allmyram update --auto
 --yes --running wait`: the same cooldown, approvals and running-job rules
@@ -597,16 +615,18 @@ the only jobs stopped are the ones already running.
 ### Uninstall
 
 `sudo allmyram-warden uninstall [--role runner|sink] [--purge]` removes
-the role named, or every recorded role when none is. The binaries go only
-when no role is left. For the sink it stops, disables and removes
+the role named, or every recorded role when none is. What the roles
+share goes only when no role is left: the binaries, `allmyram-fetch`, and
+the update timer and service, which keep updating a remaining sink after
+the runner is uninstalled. For the sink it stops, disables and removes
 `allmyram-sink.service`, keeping `/var/lib/allmyram-sink` and its user
 unless `--purge`; the laptop's `allmyram remove NAME` is still how the
 hoard forgets the sink. For the runner it tears down in the order the
 migration does: stop the runner first (it stops its jobs through the
 warden), remove any pods left in allmyram's containerd, then stop and
-disable the warden, containerd, egress, GPU and update units and remove
-them. Only then does it delete the nft tables and the bridge, the
-binaries, `/var/lib/allmyram/bin`, allmyram's containerd root,
+disable the warden, containerd, egress and GPU units and remove them.
+Only then does it delete the nft tables and the bridge,
+`/var/lib/allmyram/bin`, allmyram's containerd root,
 `/run/allmyram`, and the SELinux labels or module install registered. It
 keeps
 `/etc/allmyram` and the rest of `/var/lib/allmyram` (trust, keys, repos,
