@@ -3,7 +3,7 @@
 
 // Package devhost names what deploy/linux/dev-host.sh sets up on a
 // development host, for the integration tests that run there (just
-// test-smaug). Nothing in a release uses it.
+// test-linux). Nothing in a release uses it.
 package devhost
 
 const (

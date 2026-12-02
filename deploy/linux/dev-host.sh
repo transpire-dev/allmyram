@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Prepare a development host (smaug) so the invoking user can run the cgroup
-# and warden integration tests (just test-smaug) against the real containerd
+# Prepare a Linux development host so the invoking user can run the cgroup
+# and warden integration tests (just test-linux) against the real containerd
 # CRI. Run as root, after install.sh has installed allmyram on the host:
 #
 #   sudo bash ~/allmyram-test/dev-host.sh
