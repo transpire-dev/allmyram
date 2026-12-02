@@ -77,7 +77,11 @@ func PlanInstall(in Inputs, f Facts, invite io.Reader) (Plan, error) {
 		}
 	}
 	if f.SELinuxPresent {
-		tools = append(tools, "semanage", "restorecon")
+		// The runner adds file-context rules; the sink only relabels.
+		if runner {
+			tools = append(tools, "semanage")
+		}
+		tools = append(tools, "restorecon")
 	}
 	var missing []string
 	for _, t := range tools {
@@ -86,7 +90,7 @@ func PlanInstall(in Inputs, f Facts, invite io.Reader) (Plan, error) {
 		}
 	}
 	if len(missing) > 0 {
-		return p, fmt.Errorf("missing commands: %s; install the packages that provide them (acl, nftables, iproute2, shadow-utils or passwd, openssh, policycoreutils-python-utils on SELinux hosts) and rerun", strings.Join(missing, ", "))
+		return p, missingTools(missing)
 	}
 	if f.LegacyHelper {
 		return p, errors.New("an allmyram-helper user or /var/lib/allmyram/helper is left from before the warden's rename, which install.sh did and this installer does not; do it by hand, in order: " +
@@ -132,6 +136,15 @@ func PlanInstall(in Inputs, f Facts, invite io.Reader) (Plan, error) {
 
 	if !runner && !in.Join && f.SinkJoined && existingSink != "" && existingSink != name {
 		return p, fmt.Errorf("this sink is joined as %q, so --name %q would not match its certificate; rejoin it with --join, or drop --name", existingSink, name)
+	}
+	if runner && !in.Join && f.Joined {
+		existing := f.RunnerName
+		if f.Record.Runner != nil {
+			existing = f.Record.Runner.Name
+		}
+		if existing != "" && existing != name {
+			return p, fmt.Errorf("this runner is joined as %q, so --name %q would not match its certificate; rejoin it with --join, or drop --name", existing, name)
+		}
 	}
 
 	if in.TailnetPeer != "" {
@@ -248,9 +261,40 @@ func readRegistries(path string) ([]string, error) {
 			continue
 		}
 		if !registryHost.MatchString(line) {
-			return nil, fmt.Errorf("--registries %s line %d: %q is not host[:port]; fix or remove it", path, i+1, line)
+			// The file is read as root; its contents stay out of the error.
+			return nil, fmt.Errorf("--registries %s: line %d is not host[:port]; fix or remove it", path, i+1)
 		}
 		regs = append(regs, line)
 	}
 	return regs, nil
+}
+
+// packages names the package that provides a command on Debian and Fedora.
+type packages struct{ debian, fedora string }
+
+// toolPackages are the packages of every command install may ask for.
+var toolPackages = map[string]packages{
+	"ip":         {"iproute2", "iproute"},
+	"nft":        {"nftables", "nftables"},
+	"setfacl":    {"acl", "acl"},
+	"useradd":    {"passwd", "shadow-utils"},
+	"groupadd":   {"passwd", "shadow-utils"},
+	"gpasswd":    {"passwd", "shadow-utils"},
+	"usermod":    {"passwd", "shadow-utils"},
+	"systemctl":  {"systemd", "systemd"},
+	"journalctl": {"systemd", "systemd"},
+	"ssh-keygen": {"openssh-client", "openssh"},
+	"semanage":   {"policycoreutils-python-utils", "policycoreutils-python-utils"},
+	"restorecon": {"policycoreutils", "policycoreutils"},
+}
+
+// missingTools says which commands are missing and the packages that
+// provide each.
+func missingTools(tools []string) error {
+	var named []string
+	for _, t := range tools {
+		p := toolPackages[t]
+		named = append(named, fmt.Sprintf("%s (Debian: %s, Fedora: %s)", t, p.debian, p.fedora))
+	}
+	return fmt.Errorf("missing commands: %s; install those packages and rerun", strings.Join(named, ", "))
 }
