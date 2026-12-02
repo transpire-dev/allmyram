@@ -105,11 +105,12 @@ func ApplyRunner(p Plan, f Facts, stdout, stderr io.Writer) int {
 	for _, w := range p.Warnings {
 		fmt.Fprintln(stderr, "warning:", w)
 	}
-	// Moving a host off install.sh runs here, before users (Task 11). Until
-	// it exists, such a host is left alone: its containerd config and units
-	// are install.sh's.
+	// A host install.sh set up moves off the system containerd before
+	// anything of allmyram's own containerd is put in place.
 	if p.Migrate {
-		return fail(errors.New("install.sh set this host up, and moving it to this installer is not built yet; keep using install.sh here for now"))
+		if err := migrateFromInstallSh(stdout); err != nil {
+			return fail(err)
+		}
 	}
 
 	// What an interrupted run left: containerd's config check's temp file.

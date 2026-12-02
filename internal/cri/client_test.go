@@ -39,6 +39,25 @@ func TestRuntimeTypeFromInfo(t *testing.T) {
 	}
 }
 
+func TestRuntimeHandlersFromInfo(t *testing.T) {
+	got, err := runtimeHandlersFromInfo(map[string]string{"config": statusConfig})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]RuntimeHandler{
+		"runc":      {Type: "io.containerd.runc.v2"},
+		"runsc-gpu": {Type: "io.containerd.runsc.v1", ConfigPath: "/etc/containerd/runsc-gpu.toml"},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("handlers %v, want %v", got, want)
+	}
+	for name, h := range want {
+		if got[name] != h {
+			t.Errorf("%s: %+v, want %+v", name, got[name], h)
+		}
+	}
+}
+
 // containerd's own timeout and a command it could not start are told apart
 // from each other and from every other failure, by the error alone
 // (experiment 28's texts).

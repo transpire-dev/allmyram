@@ -20,11 +20,10 @@ import (
 )
 
 const (
-	etcDir             = "/etc/allmyram"
-	sinkUnitPath       = "/etc/systemd/system/allmyram-sink.service"
-	sinkTrustPath      = "/var/lib/allmyram-sink/state/trust.json"
-	containerdConfig   = "/etc/containerd/config.toml"
-	installShConfigTag = "config for an allmyram runner host"
+	etcDir           = "/etc/allmyram"
+	sinkUnitPath     = "/etc/systemd/system/allmyram-sink.service"
+	sinkTrustPath    = "/var/lib/allmyram-sink/state/trust.json"
+	containerdConfig = "/etc/containerd/config.toml"
 )
 
 // installTools are every command PlanInstall may ask for.
@@ -72,11 +71,14 @@ func GatherFacts() (Facts, error) {
 		return Facts{}, err
 	}
 
-	// install.sh left at least one of these; this installer leaves none.
+	// install.sh left at least one of these; this installer leaves none. The
+	// migration moves runner-name last, so a host it has not finished stays
+	// recognised.
 	cfg, _ := os.ReadFile(containerdConfig)
 	f.InstallShHost = exists(containerdConfig+".before-allmyram-install") ||
 		bytes.Contains(cfg, []byte(installShConfigTag)) ||
-		(exists("/usr/local/bin/runsc") && exists("/etc/containerd/allmyram-runsc.toml"))
+		(exists("/usr/local/bin/runsc") && exists("/etc/containerd/allmyram-runsc.toml")) ||
+		exists(legacyRunnerName)
 
 	f.SinkUnitName = sinkUnitName(sinkUnitPath, f.Hostname)
 	_, e := deploy.HostPayload.Open("hostpayload/linux-" + runtime.GOARCH + "/payload.tar.zst")
