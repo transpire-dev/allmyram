@@ -174,7 +174,7 @@ k3s also runs a private containerd. Sources, all in `k3s-io/k3s` at commit
 `7b983f3649922ff69f8be4951bd6915a81aea685`: `pkg/agent/templates/templates.go`
 (the version-3 template, lines 180–326), `pkg/agent/containerd/config_linux.go`,
 `pkg/agent/config/config.go`, `pkg/agent/config/config_linux.go`,
-`pkg/agent/flannel/setup.go`, `pkg/rootless/mounts.go` and `install.sh`.
+`pkg/executor/embed/embed.go`, `pkg/rootless/mounts.go` and `install.sh`.
 "Not set" means the key does not occur in `templates.go` at that commit
 (`grep -c` finds 0 for `ttrpc`, `debug`, `netns`, `socket_dir`,
 `stream_processors`, `ocicrypt`, `image-verifier` and `Root =`); GitHub code
@@ -191,7 +191,7 @@ defaults and are inferred; k3s was not run.
 | ttrpc address | not set | set; when it is empty, containerd v2.4.2's `cmd/containerd/server/server.go:155-156` uses `defaults.DefaultAddress + ".ttrpc"`, which is `/run/containerd/containerd.sock.ttrpc` |
 | debug address | not set (off) | set |
 | `opt` | `path` = `<data dir>/agent/containerd`, the same as root (`config.go:572`, `templates.go:191-192`) | `path` under the root |
-| CNI | `bin_dirs` = the directory holding k3s's `host-local`, `conf_dir` = `<data dir>/agent/etc/cni/net.d`, set when k3s runs flannel (`pkg/agent/flannel/setup.go:185-186`; `templates.go:225-228`) | the same keys |
+| CNI | `bin_dirs` = the directory holding k3s's `host-local`, `conf_dir` = `<data dir>/agent/etc/cni/net.d`, set when k3s runs its embedded flannel (`pkg/executor/embed/embed.go:185-186`, inside `if nodeConfig.Flannel.Backend != flannel.BackendNone` at line 162; `templates.go:225-228`) | the same keys |
 | `/var/lib/cni` | no setting; uninstall runs `rm -rf /var/lib/cni/` (`install.sh:892`); rootless mode alone mounts k3s's state over it (`pkg/rootless/mounts.go:36`) | bind-mounted in the unit |
 | netns | not set, so containerd's default `netns_mounts_under_state_dir = false` applies (inferred: namespaces in `/run/netns`, which uninstall unmounts, `install.sh:885`) | `netns_mounts_under_state_dir = true` |
 | runc state root | not set (inferred default `/run/containerd/runc`; runc's shim source not read) | `Root` in runc's options; run 2 showed `/run/allmyram/containerd/runc/k8s.io` in use |
