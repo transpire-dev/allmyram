@@ -6,10 +6,12 @@
 // test-linux). Nothing in a release uses it.
 package devhost
 
+import "allmyram.org/internal/hostrender"
+
 const (
-	// CRISocket is containerd's socket. dev-host.sh puts the developer in
-	// its group, allmyram-warden, which is root-equivalent.
-	CRISocket = "/run/containerd/containerd.sock"
+	// CRISocket is allmyram's own containerd's socket. dev-host.sh puts the
+	// developer in its group, allmyram-warden, which is root-equivalent.
+	CRISocket = hostrender.ContainerdSocket
 	// CgroupRoot is a cgroup delegated to the developer, with the cpu,
 	// memory and pids controllers enabled for its children. It does not
 	// survive a reboot; dev-host.sh makes it again.
@@ -18,5 +20,5 @@ const (
 	// owned by the developer.
 	Root = "/var/lib/allmyram-dev"
 	// Setup is what to run when any of these is missing.
-	Setup = "sudo bash deploy/linux/dev-host.sh on the test host (after install.sh)"
+	Setup = "sudo bash deploy/linux/dev-host.sh on the test host (after allmyram-warden install)"
 )

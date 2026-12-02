@@ -55,7 +55,7 @@ func PlanInstall(in Inputs, f Facts, invite io.Reader) (Plan, error) {
 	p := Plan{Role: in.Role, Join: in.Join}
 
 	if f.EUID != 0 {
-		return p, errors.New("run install as root: sudo allmyram-warden install")
+		return p, errors.New("run with sudo: sudo allmyram-warden install [flags]")
 	}
 	if !f.Systemd {
 		return p, errors.New("this host is not running systemd; allmyram's units need it")

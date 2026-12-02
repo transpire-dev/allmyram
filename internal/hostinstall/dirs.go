@@ -114,8 +114,12 @@ func regroupIn(parent string, from, to int) error {
 	}
 	for _, name := range names {
 		fd, err := unix.Openat(pfd, name, dirFlags, 0)
-		if err != nil {
+		switch err {
+		case nil:
+		case unix.ENOTDIR, unix.ELOOP, unix.ENOENT:
 			continue // not a directory, a symlink, or gone
+		default:
+			return fmt.Errorf("%s/%s: %w", parent, name, err)
 		}
 		err = regroupFD(fd, from, to)
 		unix.Close(fd)

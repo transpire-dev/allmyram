@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"sort"
 )
 
@@ -97,29 +98,50 @@ func removeLabels() error {
 }
 
 // pruneBinDirs removes every directory under /var/lib/allmyram/bin except
-// BinDir(), each with its SELinux rule. Install calls it once the units run
+// BinDir(), each with its SELinux rule, and returns those it kept because a
+// running process executes from them: the shims of jobs that outlived a
+// containerd restart find runsc through their old directory, and need it to
+// stop. A later install removes those. Install calls it once the units run
 // the current version. The rule goes first, so a failed removal leaves the
 // directory for the next run to try again.
-func pruneBinDirs() error {
+func pruneBinDirs() (kept []string, err error) {
 	stale, err := staleBinDirs(binRoot, BinDir())
 	if err != nil {
-		return err
+		return nil, err
 	}
+	busy := binDirsInUse(stale, runningExecutables())
 	var have map[string]string
 	if selinuxEnabled() {
 		if have, err = localEquivalences(); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	for _, dir := range stale {
+		if busy[dir] {
+			kept = append(kept, dir)
+			continue
+		}
 		if target, ok := have[dir]; ok {
 			if err := deleteEquivalence(equivalence{target, dir}); err != nil {
-				return err
+				return kept, err
 			}
 		}
 		if err := os.RemoveAll(dir); err != nil {
-			return err
+			return kept, err
 		}
 	}
-	return nil
+	return kept, nil
+}
+
+// runningExecutables is the target of every process's /proc/PID/exe that can
+// be read: as root, all of them.
+func runningExecutables() []string {
+	links, _ := filepath.Glob("/proc/[0-9]*/exe")
+	var exes []string
+	for _, l := range links {
+		if t, err := os.Readlink(l); err == nil {
+			exes = append(exes, t)
+		}
+	}
+	return exes
 }

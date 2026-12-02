@@ -65,7 +65,15 @@ func installBinaries() error {
 // allmyram-fetch could not run the file) so a process running the old file never sees half a file.
 func copyExecutable(src, dst string) error {
 	if a, b := filepath.Clean(src), filepath.Clean(dst); a == b {
-		return nil
+		// Install run from /usr/local/bin (as update runs it): the file is
+		// already there, but its mode must still let allmyram-fetch run it.
+		return os.Chmod(dst, 0o755)
+	}
+	if keep, err := alreadyInstalled(src, dst); err != nil || keep {
+		if err != nil {
+			return err
+		}
+		return os.Chmod(dst, 0o755)
 	}
 	in, err := os.Open(src)
 	if err != nil {
@@ -81,6 +89,70 @@ func copyExecutable(src, dst string) error {
 		return err
 	}
 	return out.CloseAtomicallyReplace()
+}
+
+// alreadyInstalled reports whether dst is a regular file holding src's bytes.
+// Such a file is left in place, mtime and all: install restarts a unit when
+// a file it runs is newer than its start. A symlink is not installed: it is
+// replaced by a file of its own.
+func alreadyInstalled(src, dst string) (bool, error) {
+	st, err := os.Lstat(dst)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !st.Mode().IsRegular() {
+		return false, nil
+	}
+	return sameContent(src, dst)
+}
+
+// sameContent reports whether the files a and b hold the same bytes; a
+// missing b is not the same.
+func sameContent(a, b string) (bool, error) {
+	fa, err := os.Open(a)
+	if err != nil {
+		return false, err
+	}
+	defer fa.Close()
+	fb, err := os.Open(b)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer fb.Close()
+	sa, err := fa.Stat()
+	if err != nil {
+		return false, err
+	}
+	sb, err := fb.Stat()
+	if err != nil {
+		return false, err
+	}
+	if sa.Size() != sb.Size() {
+		return false, nil
+	}
+	ba, bb := make([]byte, 1<<20), make([]byte, 1<<20)
+	for {
+		na, ea := io.ReadFull(fa, ba)
+		nb, eb := io.ReadFull(fb, bb)
+		if na != nb || !bytes.Equal(ba[:na], bb[:nb]) {
+			return false, nil
+		}
+		if ea == io.EOF || ea == io.ErrUnexpectedEOF {
+			return eb == ea, nil
+		}
+		if ea != nil {
+			return false, ea
+		}
+		if eb != nil {
+			return false, eb
+		}
+	}
 }
 
 // fetchGVisor downloads gVisor's tarball for arch as allmyram-fetch, so no
