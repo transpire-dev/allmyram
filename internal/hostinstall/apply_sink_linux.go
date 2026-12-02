@@ -7,8 +7,10 @@ package hostinstall
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -95,12 +97,9 @@ func ApplySink(p Plan, f Facts, stdout, stderr io.Writer) int {
 	rec := p.Record
 	if p.Join {
 		// The name is the host certificate's once the join writes it, so it
-		// is kept even if a later step fails. The old owner key is dropped:
-		// it belongs to the owner this join replaces, and a sink with none
-		// updates on the cooldown alone.
-		pending := *rec.Sink
-		pending.OwnerKey = ""
-		if err := WriteRecord(RecordPath, rec.MergeRole(RoleSink, nil, &pending)); err != nil {
+		// is kept even if a later step fails. The owner key stays until the
+		// join says otherwise (see joinSink).
+		if err := WriteRecord(RecordPath, rec); err != nil {
 			return fail(err)
 		}
 		ownerKey, err := joinSink(p, stdout, stderr)
@@ -165,37 +164,100 @@ then here, pasting the invite when asked:
 // trust.json, and returns the owner key it names as an authorized_keys line.
 func joinSink(p Plan, stdout, stderr io.Writer) (ownerKey string, err error) {
 	fmt.Fprintln(stdout, "== join")
-	// The invite goes in on stdin, never as an argument, so ps cannot show it.
-	// The fingerprint and progress go to the terminal.
-	var bundle bytes.Buffer
-	if err := runAs("allmyram-sink", strings.NewReader(p.Invite.String()+"\n"), &bundle, stderr,
-		installedAllmyram, "join", "--sink", "--name", p.Name, "--state-dir", sinkStateDir); err != nil {
-		return "", fmt.Errorf("the join failed (%v); run allmyram invite --sink on the laptop for a new invite and rerun with --join", err)
-	}
-	pubPath := filepath.Join(sinkStateDir, "host_key.pub")
-	pubLine, err := os.ReadFile(pubPath)
+	before, err := readSinkJoinState(sinkStateDir)
 	if err != nil {
 		return "", err
 	}
-	pub, _, _, _, err := ssh.ParseAuthorizedKey(pubLine)
-	if err != nil {
-		return "", fmt.Errorf("%s: %w", pubPath, err)
-	}
-	owner, err := hosttrust.SinkOwnerKey(*p.Invite, bundle.Bytes(), p.Name, pub)
-	if err != nil {
-		// join --sink has already written its own trust.json and host
-		// certificate, so without this a rerun would see a joined sink and
-		// start it with no verified owner key.
+	const again = "Run allmyram invite --sink on the laptop for a new invite and rerun with --join"
+	// fail ends the join without a verified bundle. What it does to the sink
+	// follows from whether the join changed anything on disk.
+	fail := func(what string) (string, error) {
+		after, serr := readSinkJoinState(sinkStateDir)
+		if serr != nil {
+			after = sinkJoinState{} // unreadable counts as changed
+			after.trust = "unreadable"
+		}
+		if joinFailureOutcome(before, after) == joinKept {
+			return "", fmt.Errorf("%s; nothing changed, so the sink keeps its previous join. %s", what, again)
+		}
+		// join --sink wrote its own trust.json and host certificate, so
+		// without this a rerun would see a joined sink and start it with no
+		// verified owner key.
 		for _, path := range joinLeftovers(sinkStateDir) {
 			if rerr := os.Remove(path); rerr != nil {
 				fmt.Fprintf(stderr, "warning: %v\n", rerr)
 			}
 		}
 		_ = run("systemctl", "disable", "--quiet", "--now", sinkUnit) // absent on a first install
-		return "", fmt.Errorf("the trust bundle was refused (%w); the join was undone and the sink is stopped. Run allmyram invite --sink on the laptop for a new invite and rerun with --join", err)
+		s := SinkRecord{Name: p.Name}
+		if werr := WriteRecord(RecordPath, p.Record.MergeRole(RoleSink, nil, &s)); werr != nil {
+			fmt.Fprintf(stderr, "warning: %v\n", werr)
+		}
+		return "", fmt.Errorf("%s; the join was undone and the sink is stopped. %s", what, again)
+	}
+
+	// The invite goes in on stdin, never as an argument, so ps cannot show it.
+	// The fingerprint and progress go to the terminal.
+	var bundle bytes.Buffer
+	if err := runAs("allmyram-sink", strings.NewReader(p.Invite.String()+"\n"), &bundle, stderr,
+		installedAllmyram, "join", "--sink", "--name", p.Name, "--state-dir", sinkStateDir); err != nil {
+		return fail(fmt.Sprintf("the join failed (%v)", err))
+	}
+	pubPath := filepath.Join(sinkStateDir, "host_key.pub")
+	pubLine, err := os.ReadFile(pubPath)
+	if err != nil {
+		return fail(err.Error())
+	}
+	pub, _, _, _, err := ssh.ParseAuthorizedKey(pubLine)
+	if err != nil {
+		return fail(fmt.Sprintf("%s: %v", pubPath, err))
+	}
+	owner, err := hosttrust.SinkOwnerKey(*p.Invite, bundle.Bytes(), p.Name, pub)
+	if err != nil {
+		return fail(fmt.Sprintf("the trust bundle was refused (%v)", err))
 	}
 	fmt.Fprintln(stdout, "joined as", p.Name)
 	return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(owner))), nil
+}
+
+// sinkJoinState is what a join changes in the sink's state directory: the
+// sink's own trust.json and its host certificate, "" when missing.
+type sinkJoinState struct{ trust, cert string }
+
+func readSinkJoinState(dir string) (sinkJoinState, error) {
+	var s sinkJoinState
+	for _, f := range []struct {
+		name string
+		to   *string
+	}{{"trust.json", &s.trust}, {hostCertName, &s.cert}} {
+		b, err := os.ReadFile(filepath.Join(dir, f.name))
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return s, err
+		}
+		*f.to = string(b)
+	}
+	return s, nil
+}
+
+type joinOutcome int
+
+const (
+	// joinKept: a join that failed changed nothing, so the sink's previous
+	// join, owner key included, still stands.
+	joinKept joinOutcome = iota
+	// joinUndone: a join that failed after changing the state leaves a sink
+	// that looks joined without a verified owner key; it is taken back.
+	joinUndone
+)
+
+// joinFailureOutcome says what to do after a join that did not end in a
+// verified bundle, from the state before and after it. (A verified join
+// records its new owner key and needs no decision.)
+func joinFailureOutcome(before, after sinkJoinState) joinOutcome {
+	if before == after {
+		return joinKept
+	}
+	return joinUndone
 }
 
 // sinkJoined reports whether the sink state in dir holds a join: its trust

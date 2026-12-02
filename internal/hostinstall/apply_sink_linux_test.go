@@ -90,3 +90,36 @@ func TestJoinLeftoversUndoAJoin(t *testing.T) {
 		t.Fatal("the host key was removed")
 	}
 }
+
+func TestJoinFailureOutcome(t *testing.T) {
+	joined := sinkJoinState{trust: "t1", cert: "c1"}
+	tests := []struct {
+		name          string
+		before, after sinkJoinState
+		want          joinOutcome
+	}{
+		{"failed before writing, joined sink", joined, joined, joinKept},
+		{"failed before writing, never joined", sinkJoinState{}, sinkJoinState{}, joinKept},
+		{"refused after writing a first join", sinkJoinState{}, joined, joinUndone},
+		{"refused after replacing a join", joined, sinkJoinState{trust: "t2", cert: "c2"}, joinUndone},
+		{"unconfirmed after saving only the certificate", joined, sinkJoinState{trust: "t1", cert: "c2"}, joinUndone},
+	}
+	for _, tc := range tests {
+		if got := joinFailureOutcome(tc.before, tc.after); got != tc.want {
+			t.Errorf("%s: outcome %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestReadSinkJoinState(t *testing.T) {
+	dir := t.TempDir()
+	if s, err := readSinkJoinState(dir); err != nil || s != (sinkJoinState{}) {
+		t.Fatalf("empty dir: %v, %v", s, err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "trust.json"), []byte("T"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if s, err := readSinkJoinState(dir); err != nil || s != (sinkJoinState{trust: "T"}) {
+		t.Fatalf("trust only: %v, %v", s, err)
+	}
+}
