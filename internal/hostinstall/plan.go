@@ -89,7 +89,13 @@ func PlanInstall(in Inputs, f Facts, invite io.Reader) (Plan, error) {
 		return p, fmt.Errorf("missing commands: %s; install the packages that provide them (acl, nftables, iproute2, shadow-utils or passwd, openssh, policycoreutils-python-utils on SELinux hosts) and rerun", strings.Join(missing, ", "))
 	}
 	if f.LegacyHelper {
-		return p, errors.New("an allmyram-helper user or /var/lib/allmyram/helper is left from before the warden's rename; install.sh renamed these, so rename them by hand: usermod -l allmyram-warden allmyram-helper (and groupmod -n allmyram-warden allmyram-helper), mv /var/lib/allmyram/helper /var/lib/allmyram/warden")
+		return p, errors.New("an allmyram-helper user or /var/lib/allmyram/helper is left from before the warden's rename, which install.sh did and this installer does not; do it by hand, in order: " +
+			"(1) systemctl disable --now allmyram-runner allmyram-helper (usermod refuses a user with running processes); " +
+			"(2) usermod -l allmyram-warden -d /var/lib/allmyram/warden allmyram-helper; " +
+			"(3) groupmod -n allmyram-warden allmyram-helper; " +
+			"(4) mv /var/lib/allmyram/helper /var/lib/allmyram/warden; " +
+			"(5) rm -f /etc/systemd/system/allmyram-helper.service /usr/local/bin/allmyram-helper /etc/allmyram/helper.json; " +
+			"then rerun install (skip any step whose old name is already gone)")
 	}
 
 	// The name: the flag, then what a rerun kept, then what install.sh or a

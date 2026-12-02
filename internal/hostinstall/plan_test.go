@@ -111,7 +111,9 @@ func TestPlanRefusals(t *testing.T) {
 			in.Role, in.Name = RoleSink, "other"
 			f.SinkJoined, f.SinkUnitName = true, "nas"
 		}, "", "--join"},
-		{"legacy helper", func(_ *Inputs, f *Facts) { f.LegacyHelper = true }, "", "usermod -l allmyram-warden allmyram-helper"},
+		{"legacy helper", func(_ *Inputs, f *Facts) { f.LegacyHelper = true }, "", "usermod -l allmyram-warden -d /var/lib/allmyram/warden allmyram-helper"},
+		{"legacy helper stops services first", func(_ *Inputs, f *Facts) { f.LegacyHelper = true }, "", "systemctl disable --now allmyram-runner allmyram-helper"},
+		{"legacy helper removes old unit and binary", func(_ *Inputs, f *Facts) { f.LegacyHelper = true }, "", "rm -f /etc/systemd/system/allmyram-helper.service /usr/local/bin/allmyram-helper"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
