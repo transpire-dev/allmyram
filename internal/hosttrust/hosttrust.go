@@ -3,7 +3,7 @@
 
 // Package hosttrust holds the root-side steps of joining a host: checking the
 // invite, making the SSH host key, and verifying and writing trust.json. Both
-// `allmyram install-step` and the Go installer use it.
+// the Go installer uses it.
 package hosttrust
 
 import (
@@ -110,7 +110,7 @@ func SetPeerFile(dir, peer string, mode os.FileMode, gid int) (string, error) {
 	path := filepath.Join(dir, TrustFileName)
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return "", fmt.Errorf("%w (join first: install.sh --join, or allmyram install --join on a Mac)", err)
+		return "", fmt.Errorf("%w (join first: allmyram-warden install --join, or allmyram install --join on a Mac)", err)
 	}
 	var tf runner.TrustFile
 	dec := json.NewDecoder(bytes.NewReader(b))

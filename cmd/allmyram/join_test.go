@@ -22,6 +22,7 @@ import (
 	"golang.org/x/crypto/ssh"
 	"tailscale.com/types/key"
 
+	"allmyram.org/internal/hosttrust"
 	"allmyram.org/internal/join"
 	"allmyram.org/internal/runner"
 	"allmyram.org/internal/transport"
@@ -65,12 +66,13 @@ func authorizedLine(k ssh.PublicKey) string {
 	return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(k)))
 }
 
-// newHostKey makes a runner host key with install-step host-key and returns
-// the private key's path.
+// newHostKey makes a runner host key and returns the private key's path.
 func newHostKey(t *testing.T, dir string) string {
 	t.Helper()
 	path := filepath.Join(dir, "host")
-	mustRun(t, "install-step", "host-key", "--out", path)
+	if err := hosttrust.GenerateHostKey(path); err != nil {
+		t.Fatal(err)
+	}
 	return path
 }
 
@@ -137,185 +139,6 @@ func assertMissing(t *testing.T, path string) {
 	}
 }
 
-func TestInstallStepCheckInvite(t *testing.T) {
-	t.Chdir(t.TempDir())
-	inv, _ := newInvite(t)
-	code, out, errs := runCmdIn(t, inv.String()+"\n", "install-step", "check-invite")
-	if code != 0 || out != "" || errs != "" {
-		t.Errorf("good invite: code=%d stdout=%q stderr=%q, want 0 and silence", code, out, errs)
-	}
-	s := inv.String()
-	truncated := s[:len(s)-10]
-	code, out, errs = runCmdIn(t, truncated+"\n", "install-step", "check-invite")
-	if code != 1 || out != "" || !strings.Contains(errs, "invite") {
-		t.Errorf("truncated invite: code=%d stdout=%q stderr=%q, want 1 with a message", code, out, errs)
-	}
-	if strings.Contains(errs, truncated) {
-		t.Errorf("the error repeats the invite: %q", errs)
-	}
-	code, _, errs = runCmdIn(t, "", "install-step", "check-invite")
-	if code != 1 || !strings.Contains(errs, "invite") {
-		t.Errorf("no invite: code=%d stderr=%q, want 1 with a message", code, errs)
-	}
-	entries, err := os.ReadDir(".")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(entries) != 0 {
-		t.Errorf("check-invite wrote %v", entries)
-	}
-}
-
-func TestInstallStepHostKey(t *testing.T) {
-	dir := t.TempDir()
-	path := newHostKey(t, dir)
-	assertMode(t, path, 0o600)
-	assertMode(t, path+".pub", 0o644)
-	signer, err := loadHostKey(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if signer.PublicKey().Type() != ssh.KeyAlgoED25519 {
-		t.Errorf("host key type %s, want ed25519", signer.PublicKey().Type())
-	}
-	if string(signer.PublicKey().Marshal()) != string(parsePub(t, path+".pub").Marshal()) {
-		t.Error("host.pub is not the public half of host")
-	}
-	before, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	code, _, errs := runCmd(t, "install-step", "host-key", "--out", path)
-	if code != 1 || !strings.Contains(errs, "already exists") {
-		t.Errorf("second host-key: code=%d stderr=%q, want 1 refusing to overwrite", code, errs)
-	}
-	after, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(after) != string(before) {
-		t.Error("the host key was overwritten")
-	}
-}
-
-func TestInstallStepHostKeyLeavesNothingWhenSecondWriteFails(t *testing.T) {
-	out := filepath.Join(t.TempDir(), "host")
-	if err := os.Mkdir(out, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if code, _, _ := runCmd(t, "install-step", "host-key", "--out", out); code != 1 {
-		t.Fatalf("code = %d, want 1", code)
-	}
-	assertMissing(t, out+".pub")
-	if err := os.Remove(out); err != nil {
-		t.Fatal(err)
-	}
-	mustRun(t, "install-step", "host-key", "--out", out)
-}
-
-func TestInstallStepWriteTrust(t *testing.T) {
-	dir, etc := t.TempDir(), t.TempDir()
-	host := newHostKey(t, dir)
-	inv, priv := newInvite(t)
-	bundle, tf := signedBundle(t, dir, priv, "smaug", host+".pub")
-	code, out, errs := runCmdIn(t, inv.String()+"\n", "install-step", "write-trust",
-		"--etc", etc, "--name", "smaug", "--host-key", host+".pub", "--bundle", bundle)
-	if code != 0 {
-		t.Fatalf("write-trust: code=%d stdout=%q stderr=%q", code, out, errs)
-	}
-	assertMode(t, filepath.Join(etc, "trust.json"), 0o640)
-	cfg := loadTrustJSON(t, etc)
-	if authorizedLine(cfg.Owner) != tf.OwnerPublicKey {
-		t.Errorf("owner = %s, want %s", authorizedLine(cfg.Owner), tf.OwnerPublicKey)
-	}
-	if len(cfg.Allowed) != 1 || cfg.Allowed[0] != tf.Allowed[0] || cfg.EgressCheckTailnetPeer != tf.EgressCheckTailnetPeer {
-		t.Errorf("allowed %v, peer %q; want %v, %q", cfg.Allowed, cfg.EgressCheckTailnetPeer, tf.Allowed, tf.EgressCheckTailnetPeer)
-	}
-}
-
-func TestInstallStepWriteTrustForged(t *testing.T) {
-	dir, etc := t.TempDir(), t.TempDir()
-	host := newHostKey(t, dir)
-	inv, _ := newInvite(t)
-	_, otherPriv, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	bundle, _ := signedBundle(t, dir, otherPriv, "smaug", host+".pub")
-	code, _, errs := runCmdIn(t, inv.String()+"\n", "install-step", "write-trust",
-		"--etc", etc, "--name", "smaug", "--host-key", host+".pub", "--bundle", bundle)
-	if code != 1 || errs == "" {
-		t.Errorf("forged bundle: code=%d stderr=%q, want 1 with a message", code, errs)
-	}
-	assertMissing(t, filepath.Join(etc, "trust.json"))
-
-	// A genuine bundle for another runner is refused too.
-	inv, priv := newInvite(t)
-	bundle, _ = signedBundle(t, dir, priv, "smaug", host+".pub")
-	code, _, errs = runCmdIn(t, inv.String()+"\n", "install-step", "write-trust",
-		"--etc", etc, "--name", "balrog", "--host-key", host+".pub", "--bundle", bundle)
-	if code != 1 || errs == "" {
-		t.Errorf("bundle for another name: code=%d stderr=%q, want 1 with a message", code, errs)
-	}
-	assertMissing(t, filepath.Join(etc, "trust.json"))
-}
-
-func TestInstallStepTailnetPeerOverride(t *testing.T) {
-	dir, etc := t.TempDir(), t.TempDir()
-	host := newHostKey(t, dir)
-	inv, priv := newInvite(t)
-	bundle, tf := signedBundle(t, dir, priv, "smaug", host+".pub")
-	code, _, errs := runCmdIn(t, inv.String()+"\n", "install-step", "write-trust",
-		"--etc", etc, "--name", "smaug", "--host-key", host+".pub", "--bundle", bundle, "--tailnet-peer", "100.70.0.9")
-	if code != 0 {
-		t.Fatalf("write-trust --tailnet-peer: code=%d stderr=%q", code, errs)
-	}
-	if got := loadTrustJSON(t, etc).EgressCheckTailnetPeer; got != "100.70.0.9" {
-		t.Errorf("peer after write-trust --tailnet-peer = %q, want 100.70.0.9", got)
-	}
-
-	mustRun(t, "install-step", "set-tailnet-peer", "--etc", etc, "100.70.0.10")
-	assertMode(t, filepath.Join(etc, "trust.json"), 0o640)
-	cfg := loadTrustJSON(t, etc)
-	if cfg.EgressCheckTailnetPeer != "100.70.0.10" {
-		t.Errorf("peer after set-tailnet-peer = %q, want 100.70.0.10", cfg.EgressCheckTailnetPeer)
-	}
-	if authorizedLine(cfg.Owner) != tf.OwnerPublicKey || len(cfg.Allowed) != 1 || cfg.Allowed[0] != tf.Allowed[0] {
-		t.Errorf("set-tailnet-peer changed the owner or allowed keys: %s %v", authorizedLine(cfg.Owner), cfg.Allowed)
-	}
-
-	for _, args := range [][]string{
-		{"install-step", "set-tailnet-peer", "--etc", etc, "not-an-ip"},
-		{"install-step", "set-tailnet-peer", "--etc", etc},
-		{"install-step", "write-trust", "--etc", etc, "--name", "smaug", "--host-key", host + ".pub", "--bundle", bundle, "--tailnet-peer", "nope"},
-	} {
-		if code, _, errs := runCmdIn(t, inv.String()+"\n", args...); code != 2 {
-			t.Errorf("%v: code=%d stderr=%q, want a usage error", args, code, errs)
-		}
-	}
-	if got := loadTrustJSON(t, etc).EgressCheckTailnetPeer; got != "100.70.0.10" {
-		t.Errorf("a refused peer changed trust.json: %q", got)
-	}
-	if code, _, errs := runCmd(t, "install-step", "set-tailnet-peer", "--etc", t.TempDir(), "100.70.0.11"); code != 1 || !strings.Contains(errs, "trust.json") {
-		t.Errorf("set-tailnet-peer without trust.json: code=%d stderr=%q, want 1 naming trust.json", code, errs)
-	}
-}
-
-func TestInstallStepUsage(t *testing.T) {
-	for _, args := range [][]string{{"install-step"}, {"install-step", "bogus"}} {
-		code, _, errs := runCmd(t, args...)
-		if code != 2 || !strings.Contains(errs, "install.sh") {
-			t.Errorf("%v: code=%d stderr=%q, want 2 saying it is for install.sh", args, code, errs)
-		}
-	}
-	for _, sub := range []string{"check-invite", "host-key", "write-trust", "set-tailnet-peer"} {
-		code, _, errs := runCmd(t, "install-step", sub, "-h")
-		if code != 0 || !strings.Contains(errs, "install.sh") {
-			t.Errorf("install-step %s -h: code=%d stderr=%q", sub, code, errs)
-		}
-	}
-}
-
 // laptopSide runs the laptop's side of a join over conn, approving it, with
 // the owner key owner and laptop revocations revs.
 type laptopSide struct {
@@ -372,7 +195,7 @@ func (l *laptopSide) run(t *testing.T, ctx context.Context, conn net.Conn, runne
 
 // The runner's side of `allmyram join` saves the owner-signed items in the
 // state directory, shows the fingerprint, and returns a bundle that the
-// root-side install-step accepts with the invite.
+// root-side installer accepts with the invite.
 func TestJoinSavesStateAndBundle(t *testing.T) {
 	dir := t.TempDir()
 	stateDir := filepath.Join(dir, "state")
@@ -439,11 +262,7 @@ func TestJoinSavesStateAndBundle(t *testing.T) {
 		t.Fatal(err)
 	}
 	etc := t.TempDir()
-	code, _, errs := runCmdIn(t, inv.String()+"\n", "install-step", "write-trust",
-		"--etc", etc, "--name", "smaug", "--host-key", host+".pub", "--bundle", bundlePath)
-	if code != 0 {
-		t.Fatalf("write-trust of the join's bundle: code=%d stderr=%q", code, errs)
-	}
+	writeTrustFromBundle(t, etc, "smaug", host+".pub", bundlePath, inv)
 	if got := loadTrustJSON(t, etc).Owner; !keysEqual(got, owner.PublicKey()) {
 		t.Errorf("trust.json owner = %s, want the laptop's", authorizedLine(got))
 	}
@@ -502,7 +321,7 @@ func TestPreviousTrust(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, _, err = previousTrust(trustPath, stateDir, trust.RoleRunner, io.Discard)
-	if err == nil || !strings.Contains(err.Error(), cfg.RevocationsFile()) || !strings.Contains(err.Error(), "move it aside and rerun `sudo bash install.sh --join`") {
+	if err == nil || !strings.Contains(err.Error(), cfg.RevocationsFile()) || !strings.Contains(err.Error(), "move it aside and rerun `sudo allmyram-warden install --join`") {
 		t.Errorf("corrupt revocations: previousTrust error = %v, want one naming %s and the way forward", err, cfg.RevocationsFile())
 	}
 
@@ -520,7 +339,7 @@ func TestPreviousTrust(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, _, err = previousTrust(trustPath, stateDir, trust.RoleRunner, io.Discard)
-	if err == nil || !strings.Contains(err.Error(), trustPath) || !strings.Contains(err.Error(), "move it aside and rerun `sudo bash install.sh --join`") {
+	if err == nil || !strings.Contains(err.Error(), trustPath) || !strings.Contains(err.Error(), "move it aside and rerun `sudo allmyram-warden install --join`") {
 		t.Errorf("trust.json with an unknown field: previousTrust error = %v, want one naming %s and the way forward", err, trustPath)
 	}
 }
@@ -559,7 +378,7 @@ func TestJoinUnconfirmed(t *testing.T) {
 	if err == nil || bundle != nil {
 		t.Fatalf("joinOver = %d bytes, %v; want no bundle and an error", len(bundle), err)
 	}
-	for _, want := range []string{"saved the host certificate", "laptop did not confirm", "run `allmyram invite` and `install.sh --join` again"} {
+	for _, want := range []string{"saved the host certificate", "laptop did not confirm", "run `allmyram invite` and `allmyram-warden install --join` again"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("joinOver error %q lacks %q", err, want)
 		}
@@ -810,5 +629,19 @@ func TestRejoinUnderSameOwnerKeepsSinkRecordAndTelemetry(t *testing.T) {
 		if _, err := os.Stat(f); err != nil {
 			t.Errorf("after a rejoin under the same owner: %v", err)
 		}
+	}
+}
+
+// writeTrustFromBundle writes etc/trust.json from the trust bundle at
+// bundlePath, as the installer does after a join.
+func writeTrustFromBundle(t *testing.T, etc, name, hostPubPath, bundlePath string, inv join.Invite) {
+	t.Helper()
+	hostKey := parsePub(t, hostPubPath)
+	bundle, err := os.ReadFile(bundlePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := hosttrust.WriteTrust(etc, name, hostKey, inv, bundle, netip.Addr{}, -1); err != nil {
+		t.Fatalf("write trust of the join's bundle: %v", err)
 	}
 }

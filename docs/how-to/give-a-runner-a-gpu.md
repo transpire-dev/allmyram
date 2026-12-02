@@ -1,7 +1,8 @@
 # How to give a runner a GPU (beta)
 
-`install.sh` doesn't set up GPUs, so you add the warden's GPU section by
-hand.
+`allmyram-warden install` accepts `--gpu auto|off` and stores it, but doesn't
+set up GPUs yet, so you add the warden's GPU section by hand. Install the
+runner first: [How to add a Linux runner](add-a-linux-runner.md).
 
 ## Before you start
 
@@ -40,5 +41,5 @@ The warden refuses GPU jobs while the loaded driver isn't the one in
 `driver`. Check the handler again with the new driver, then change
 `driver`.
 
-Rerunning `install.sh` rewrites `warden.json` without the section. Add it
-again afterwards.
+Rerunning `allmyram-warden install` rewrites `warden.json` without the
+section. Add it again afterwards.

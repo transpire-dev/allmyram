@@ -20,15 +20,14 @@ import (
 )
 
 const (
-	etcDir             = "/etc/allmyram"
-	sinkUnitPath       = "/etc/systemd/system/allmyram-sink.service"
-	sinkTrustPath      = "/var/lib/allmyram-sink/state/trust.json"
-	containerdConfig   = "/etc/containerd/config.toml"
-	installShConfigTag = "config for an allmyram runner host"
+	etcDir           = "/etc/allmyram"
+	sinkUnitPath     = "/etc/systemd/system/allmyram-sink.service"
+	sinkTrustPath    = "/var/lib/allmyram-sink/state/trust.json"
+	containerdConfig = "/etc/containerd/config.toml"
 )
 
 // installTools are every command PlanInstall may ask for.
-var installTools = []string{"ip", "nft", "setfacl", "useradd", "groupadd", "systemctl", "journalctl", "ssh-keygen", "semanage", "restorecon"}
+var installTools = []string{"ip", "nft", "setfacl", "useradd", "groupadd", "gpasswd", "systemctl", "journalctl", "ssh-keygen", "semanage", "restorecon"}
 
 // GatherFacts reads what PlanInstall decides from: root, systemd (the
 // /run/systemd/system directory systemd creates at boot), cgroup v2
@@ -47,11 +46,16 @@ func GatherFacts() (Facts, error) {
 		Joined:        exists(filepath.Join(etcDir, "trust.json")),
 		SinkJoined:    exists(sinkTrustPath),
 	}
+	// root is not someone to add to a group.
+	if f.SudoUser == "root" {
+		f.SudoUser = ""
+	}
 	var err error
 	if f.Hostname, err = os.Hostname(); err != nil {
 		return Facts{}, err
 	}
 	if b, err := os.ReadFile("/sys/fs/selinux/enforce"); err == nil {
+		f.SELinuxPresent = true
 		f.SELinuxEnforcing = strings.TrimSpace(string(b)) == "1"
 	}
 	for _, t := range installTools {
@@ -67,13 +71,16 @@ func GatherFacts() (Facts, error) {
 		return Facts{}, err
 	}
 
-	// install.sh left at least one of these; this installer leaves none.
+	// install.sh left at least one of these; this installer leaves none. The
+	// migration moves runner-name last, so a host it has not finished stays
+	// recognised.
 	cfg, _ := os.ReadFile(containerdConfig)
 	f.InstallShHost = exists(containerdConfig+".before-allmyram-install") ||
 		bytes.Contains(cfg, []byte(installShConfigTag)) ||
-		(exists("/usr/local/bin/runsc") && exists("/etc/containerd/allmyram-runsc.toml"))
+		(exists("/usr/local/bin/runsc") && exists("/etc/containerd/allmyram-runsc.toml")) ||
+		exists(legacyRunnerName)
 
-	f.SinkUnitName = sinkUnitName(sinkUnitPath)
+	f.SinkUnitName = sinkUnitName(sinkUnitPath, f.Hostname)
 	_, e := deploy.HostPayload.Open("hostpayload/linux-" + runtime.GOARCH + "/payload.tar.zst")
 	f.HostPayload = e == nil
 
@@ -87,34 +94,18 @@ func exists(path string) bool {
 	return err == nil
 }
 
-// sinkUnitName returns the --name of the unit file at path, "" when there is
-// no unit or its name is a systemd specifier such as %H.
-func sinkUnitName(path string) string {
+// sinkUnitName returns the --name of the unit file at path, with %H read as
+// hostname. It is "" when there is no unit or its name cannot be told from it
+// (see sinkNameFromUnit): the sink is then not adopted, and the owner passes
+// --name.
+func sinkUnitName(path, hostname string) string {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return ""
 	}
-	for _, line := range strings.Split(string(b), "\n") {
-		line = strings.TrimSpace(line)
-		if !strings.HasPrefix(line, "ExecStart=") {
-			continue
-		}
-		fields := strings.Fields(line)
-		for i, w := range fields {
-			var v string
-			switch {
-			case w == "--name" && i+1 < len(fields):
-				v = fields[i+1]
-			case strings.HasPrefix(w, "--name="):
-				v = strings.TrimPrefix(w, "--name=")
-			default:
-				continue
-			}
-			if strings.Contains(v, "%") {
-				return ""
-			}
-			return v
-		}
+	name, err := sinkNameFromUnit(b, hostname)
+	if err != nil {
+		return ""
 	}
-	return ""
+	return name
 }

@@ -35,12 +35,49 @@ also prints tailcat's connection log to stderr.
 | Command | Does |
 |---|---|
 | `runner` | the runner service; reads `--config`, default `/etc/allmyram/runner.json`; a Mac's LaunchAgent points it at the state directory's |
-| `join` | joins a Linux runner from an invite (`install.sh --join` runs it), or with `--sink` the sink |
+| `join` | joins a Linux runner from an invite (`allmyram-warden install --join` runs it), or with `--sink` the sink |
 | `sink` | the sink service |
 | `install` | installs, joins or upgrades a Mac runner, as the Mac's owner; macOS only (see [Mac runner](mac-runner.md#allmyram-install)) |
 | `proxy` | the egress proxy alone, inside the Mac runner's VM: `--listen ADDR` (no wildcard) and `--pods DIR`, a file per pod IP naming its run |
-| `install-step` | steps of `install.sh`; not for direct use |
+| `fetch` | downloads one file over HTTPS as an unprivileged user; the installer runs it for gVisor, so no network-facing code runs as root |
 | `git-ssh` | git's ssh during `run`; not for direct use |
+
+## `allmyram fetch`
+
+```
+allmyram fetch --url URL --out FILE --max-bytes N
+```
+
+The installer runs it as `allmyram-fetch`; it needs no root and isn't meant
+for direct use. It downloads `URL`, which must be `https://`, and writes
+`FILE` (0644) only after a 200 response whose whole body fits in
+`--max-bytes`. It goes
+through a temporary file in `FILE`'s directory, so a failed download leaves
+nothing, and it refuses a redirect that leaves HTTPS or a tenth redirect.
+It gives up if connecting takes over 60 seconds or the transfer over 10
+minutes. It checks no checksum: the installer checks gVisor's on a copy that
+only root can touch. All three flags are required; it exits 0 on success, 1
+when the download fails, and 2 on a usage error.
+
+## `allmyram-warden`
+
+A second binary, for a Linux host, that also serves the warden
+(`allmyram-warden -config FILE`, which `allmyram-warden.service` runs). Its
+two subcommands run as root and are what installs and removes allmyram on
+a host. [Linux runner](linux-runner.md#allmyram-warden-install) has the
+details and the files they touch. The binary must sit beside `allmyram` when
+it installs, since it copies `allmyram` into `/usr/local/bin`.
+
+| Command | Does |
+|---|---|
+| `install` | installs a runner (the default) or a sink, joins it, and starts it |
+| `uninstall` | removes what install added; `--purge` also removes settings, keys, data and users |
+
+| Exit | Meaning |
+|---|---|
+| 0 | `install`: the runner's egress self-check passed, or the sink is joined and running. `uninstall`: done, or nothing installed |
+| 1 | the command failed |
+| 2 | a usage error, or `install` finished but the host hasn't joined yet |
 
 ## `allmyram run`
 

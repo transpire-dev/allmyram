@@ -41,7 +41,7 @@ checksum = "sha256:4f25d7f136be368746185fba6557d799cf3e1890f7556d450744ea20d300d
 
 # gVisor release-20261116.0, the release the experiments ran on. Google serves
 # it under x86_64 and aarch64 directories; the checksums are the sha512s
-# deploy/linux/install.sh already verifies.
+# the retired install.sh verified.
 [components.gvisor]
 version = "release-20261116.0"
 [components.gvisor.artifacts.amd64]

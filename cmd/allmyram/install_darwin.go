@@ -53,7 +53,7 @@ const (
 
 const installWhen = `on an Apple-silicon Mac, as its owner (never root or sudo), to install or upgrade it as an allmyram runner. It copies this binary into ~/Library/Application Support/allmyram, which also keeps --limactl, --name, --host-key and --registries so a rerun can omit them, writes the runner's config and the LaunchAgent name.allmyram.runner, restarts the agent and waits up to 5 minutes for the runner's start-up egress self-check.
 
-With --join it joins the owner's hoard by invite, as deploy/linux/install.sh --join does on Linux: run allmyram invite on the laptop, paste the invite here when asked (or give it as one line of stdin), compare the fingerprint shown here with the laptop's, and approve on the laptop. The join keeps the host certificate, the revocations and trust.json (owner key, allowed client node keys, tailnet peer) in that directory. Without a join (now or on an earlier run) it installs everything but the agent, says what to do next, and exits 2.
+With --join it joins the owner's hoard by invite, as deploy/linux/allmyram-warden install --join does on Linux: run allmyram invite on the laptop, paste the invite here when asked (or give it as one line of stdin), compare the fingerprint shown here with the laptop's, and approve on the laptop. The join keeps the host certificate, the revocations and trust.json (owner key, allowed client node keys, tailnet peer) in that directory. Without a join (now or on an earlier run) it installs everything but the agent, says what to do next, and exits 2.
 
 Exit status: 0 when the self-check passed; 1 when anything failed, including the join, the self-check (after the runner rebuilt the VM and checked again), the agent stopping, or no verdict in 5 minutes; 2 when the runner awaits a join. See docs/how-to/add-a-mac-runner.md, which also says how to undo it.`
 
@@ -273,7 +273,7 @@ func planInstall(l installLayout, in installInputs) (installPlan, error) {
 		return p, errors.New("run as the Mac's owner, not root or with sudo: the runner and its VM belong to one user")
 	}
 	if runtime.GOARCH != "arm64" {
-		return p, errors.New("this installs on an Apple-silicon Mac; for Linux use deploy/linux/install.sh")
+		return p, errors.New("this installs on an Apple-silicon Mac; for Linux use allmyram-warden install")
 	}
 	// The VM's sockets are under the runner's Lima home in the state
 	// directory, and must fit a unix socket path.
@@ -436,8 +436,8 @@ func applyInstall(l installLayout, p installPlan, stdout io.Writer) error {
 	return nil
 }
 
-// joinInstall joins the runner by invite, as `allmyram join` and `allmyram
-// install-step write-trust` do for install.sh on Linux: it saves the host
+// joinInstall joins the runner by invite, as `allmyram join` and
+// allmyram-warden install do on Linux: it saves the host
 // certificate and revocations in the state directory, then checks the trust
 // bundle against the invite and writes trust.json, with p.peer in place of
 // the laptop's address when set.

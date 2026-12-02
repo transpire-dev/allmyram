@@ -37,7 +37,6 @@ commands:
   proxy              serve the egress proxy alone, inside the Mac runner's VM
   git-ssh            git's ssh during run (not for direct use)
   fetch              download a file over HTTPS without privileges (the installer runs it)
-  install-step       steps of install.sh (not for direct use)
 
 Run "allmyram <command> -h" for details.
 `
@@ -91,8 +90,6 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return runJoin(args[1:], stdin, stdout, stderr)
 	case "fetch":
 		return runFetch(args[1:], stdout, stderr)
-	case "install-step":
-		return runInstallStep(args[1:], stdin, stdout, stderr)
 	case "runner":
 		return runRunner(args[1:], stdout, stderr)
 	case "sink":

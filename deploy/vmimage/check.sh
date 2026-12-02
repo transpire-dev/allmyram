@@ -18,7 +18,7 @@
 #                active and run /usr/local/bin's links to the copies in
 #                /var/lib/allmyram/bin.
 #                The data disk: /var/lib/allmyram/warden is XFS on it,
-#                mounted before the warden started, with install.sh's owners
+#                mounted before the warden started, with a Linux runner's owners
 #                and modes on it and its workspaces/; `cp --reflink=always`
 #                works there as the warden's user; a file is written there
 #   warm boot    the VM is stopped and started; its idle footprint 90 s after
@@ -188,8 +188,8 @@ data_checks() {
   # vz attaches the data disk second, after the root disk (vda).
   expect "$data_vm is XFS on the data disk" "xfs /dev/vdb" \
     "$(vm findmnt -n -o FSTYPE,SOURCE "$data_vm" | tr -s ' ')"
-  expect "$data_vm is install.sh's" "755 allmyram-warden:allmyram-warden" "$(vm sudo stat -c '%a %U:%G' "$data_vm")"
-  expect "$data_vm/workspaces is install.sh's" "711 allmyram-warden:allmyram-warden" "$(vm sudo stat -c '%a %U:%G' "$data_vm/workspaces")"
+  expect "$data_vm has a Linux runner's owners and modes" "755 allmyram-warden:allmyram-warden" "$(vm sudo stat -c '%a %U:%G' "$data_vm")"
+  expect "$data_vm/workspaces has a Linux runner's owners and modes" "711 allmyram-warden:allmyram-warden" "$(vm sudo stat -c '%a %U:%G' "$data_vm/workspaces")"
   mounted=$(vm systemctl show -P ActiveEnterTimestampMonotonic var-lib-allmyram-warden.mount)
   started=$(vm systemctl show -P ExecMainStartTimestampMonotonic allmyram-warden.service)
   if [[ ${mounted:-0} -gt 0 && ${started:-0} -gt $mounted ]]; then

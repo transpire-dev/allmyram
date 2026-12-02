@@ -65,8 +65,8 @@ runs.
 ## Inside the VM
 
 The VM runs `deploy/linux`'s units, egress rules and CNI network, built
-into its image; `install.sh` doesn't set the VM up, and `install.sh --vm`
-refuses and says so. What differs from a Linux runner:
+into its image; `allmyram-warden install` doesn't set the VM up, and
+refuses `--vm` and says so. What differs from a Linux runner:
 
 - **The share.** The Mac's `vm-share/`, mounted by virtiofs at
   `/var/lib/allmyram/share`. The warden's staging and logs are `staging/`

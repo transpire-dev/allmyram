@@ -9,7 +9,7 @@
 #
 # It builds allmyram and allmyram-warden for linux/arm64, stages the build
 # context (this directory, deploy/linux/, gVisor's tarball checked against
-# the sha512 pinned in deploy/linux/install.sh), starts a throwaway Fedora VM
+# the sha512 pinned in deploy/components.toml), starts a throwaway Fedora VM
 # (build-vm.yaml) in its own LIMA_HOME, runs `podman build` and osbuild's
 # `image-builder build raw` there as root (the VM's root, not the Mac's),
 # copies the zstd-compressed disk out, unpacks it and deletes the build VM.
@@ -37,7 +37,7 @@
 #                     --target), such as spike/vmimage-min's floor image
 #   --gvisor FILE     gVisor's aarch64 gvisor.tar.zstd (default:
 #                     <repo>/spike/.cache/gvisor.tar.zstd, downloaded there
-#                     when missing); checked against install.sh's sha512
+#                     when missing); checked against components.toml's sha512
 #   --no-cache        build every layer again (podman build --no-cache)
 #   --keep-vm         leave the build VM running, to build again sooner
 #   -h, --help        this text
@@ -81,8 +81,8 @@ esac
 for tool in limactl go zstd shasum; do
   command -v "$tool" >/dev/null || die "$tool is not on PATH"
 done
-gvisor_sha512=$(awk -F= '/^  aarch64\) gvisor_sha512=/ {sub(/ .*/, "", $2); print $2}' "$repo/deploy/linux/install.sh")
-[[ $gvisor_sha512 =~ ^[0-9a-f]{128}$ ]] || die "could not read the aarch64 gVisor sha512 from deploy/linux/install.sh"
+gvisor_sha512=$(awk '/^\[/ {in_arm64 = ($0 == "[components.gvisor.artifacts.arm64]")} in_arm64 && /^checksum = "sha512:/ {gsub(/^checksum = "sha512:|"$/, ""); print}' "$repo/deploy/components.toml")
+[[ $gvisor_sha512 =~ ^[0-9a-f]{128}$ ]] || die "could not read the arm64 gVisor sha512 from deploy/components.toml"
 
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
@@ -109,7 +109,7 @@ if [[ ! -f $gvisor ]]; then
   run curl -fsSL -o "$gvisor.part" "$gvisor_url"
   mv "$gvisor.part" "$gvisor"
 fi
-echo "$gvisor_sha512  $gvisor" | run shasum -a 512 -c - || die "$gvisor does not match install.sh's pinned sha512"
+echo "$gvisor_sha512  $gvisor" | run shasum -a 512 -c - || die "$gvisor does not match components.toml's pinned sha512"
 
 step "context"
 work=$out/work
