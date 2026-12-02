@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  go:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: extractions/setup-just@v3
+      - name: Check SPDX license headers
+        run: just license-check
+      - name: Vet (host)
+        run: go vet ./...
+      - name: Vet (darwin/arm64)
+        run: GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go vet ./...
+      - name: Test
+        run: go test ./...
+
+  docs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Ensure main ref exists for merged-plan check
+        run: git show-ref --verify --quiet refs/heads/main || git fetch origin main:main
+      - uses: astral-sh/setup-uv@v5
+      - uses: extractions/setup-just@v3
+      - name: Build docs
+        run: just docs-build
