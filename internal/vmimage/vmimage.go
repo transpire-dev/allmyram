@@ -34,7 +34,7 @@ import (
 const (
 	File   = "allmyram-vm-2150.15.0-3.raw.zst"
 	URL    = "https://github.com/transpire-dev/allmyram/releases/download/vmimage-2150.15.0-3/" + File
-	SHA512 = "b5086970ebf2f47213d6c90908b45836edd7ae2ff78828d4375a4a547b2422fff58a58f974954c4d006b935966dd73fd4ef8760ef48734fa5eb13c6c75f674fb"
+	SHA512 = "d8b973d58267fb477bb2d9b6d1809b9480705fdd67f71a0779a632ce8180fe576240e3802134a9fcd7352d498eec048baf2d5103d43a24b109757d34c8894e97"
 )
 
 // stagedSources is the sha256 of each file deploy/vmimage/build.sh built
@@ -42,15 +42,15 @@ const (
 // the feature), as they were when it was built, keyed by path in the repo. A test fails when one of them changes, since the image no
 // longer matches its sources until it is rebuilt and repinned.
 var stagedSources = map[string]string{
-	"deploy/components.toml":                      "dfd23b00a1039d270efa3536faba64f5ca2b8946b896ccce43091b38bf0af01c",
+	"deploy/components.toml":                      "f783180d5594727c3abf97c44553393e438951f01429c7286884535ebbc1ecc8",
 	"deploy/linux/containerd.toml":                "2fa3d7d45a9f66f9faf79bb0f90e8e0347ec9a2d0b8491988334e80c778ade80",
 	"deploy/linux/allmyram-runsc.toml":            "c2b53f7615a8c3048630abe744ffdbcef2cf637e59cfee60f647dced73d0997e",
 	"deploy/linux/05-allmyram-egress.conflist":    "d3a569bf13708214c4e8dc504cfb07756ea62b085058b8604dc94ae20492978c",
 	"deploy/linux/egress.nft":                     "b6440fb761c68a9611addf92e3ed6ce71a14099759979c64d17057c023d9dadc",
-	"deploy/linux/allmyram.slice":                 "47f84c46118bfbbd2547463ee5cc7b0b79871717dd95cb4b8b0a05efd356e72b",
+	"deploy/linux/allmyram.slice":                 "f166d3040586fe3b94dda06344adab159773010da338cc7a4dcfa15fc62503e8",
 	"deploy/linux/allmyram-containerd.service":    "05cd8c5cc31212a339d39f342f4e32a800140328dc9456de1753e674be0b8666",
-	"deploy/linux/allmyram-egress.service":        "3dca79504eac8fef65f4fae0e675636b6dfbcbe8b53d4866556e2b855212b44b",
-	"deploy/linux/allmyram-warden.service":        "9ac1339a939571ed58479252ce55bc4658cf490c4b81c82faebcf13a7efeed8e",
+	"deploy/linux/allmyram-egress.service":        "419c3cfb03b720df1592f082d0f9f308e3f7a933eff04ac32c8a015cf11f96ae",
+	"deploy/linux/allmyram-warden.service":        "0d0b181aca7775b113933d987e4a2232d75a310b9b4bdb1b9b960b704735173d",
 	"deploy/linux/allmyram-proxy.service":         "a934c195a7dd1dbad281fa8217b3d5e2922e874a22abf27ecb71c2b144235f13",
 	"deploy/vmimage/feature/allmyram/exec.config": "89103949b2cec8f81d360e9f01a048709b406b5d50f61c83531dbde017e86ec6",
 	"deploy/vmimage/feature/allmyram/file.include/etc/kernel/cmdline.d/50-allmyram-init-on-free.cfg":               "5b28a9d8ed66ae82258879014023b26c617e5e3fb6d51f5914185b154d022c11",
@@ -59,10 +59,10 @@ var stagedSources = map[string]string{
 	"deploy/vmimage/feature/allmyram/file.include/usr/lib/systemd/system/allmyram-proxy.service.d/binaries.conf":   "13c82ca7955efdba9d8c3f6008c9fbf0c8b4f99e5430154915b0543e90f0ca01",
 	"deploy/vmimage/feature/allmyram/file.include/usr/lib/systemd/system/allmyram-warden.service.d/binaries.conf":  "283b54b0959f0c615d1d5ce4961990808b7d219462c5fa02df6c596d6ccda800",
 	"deploy/vmimage/feature/allmyram/file.include/usr/lib/systemd/system/allmyram-warden.service.d/data-disk.conf": "0fd833e8b47a5ccaeca4c15767f0519fa51c76dab4dc99b98bb2b93c768383e7",
-	"deploy/vmimage/feature/allmyram/file.include/usr/lib/systemd/system/allmyram-warden.service.d/vm.conf":        "62b618dc39f37934e148dd706d5916a504c7261532689ce9779c3f40a84b272f",
+	"deploy/vmimage/feature/allmyram/file.include/usr/lib/systemd/system/allmyram-warden.service.d/vm.conf":        "454035e7aaae099cf9d7fde6ae8e0108320cb8408fda0a7b3fd8880cd73035c3",
 	"deploy/vmimage/feature/allmyram/file.include/usr/lib/systemd/system/var-lib-allmyram-warden.mount":            "31f7b834ea97ff832a62c50416056ca988c72856d3b62ce612e405ade44d6287",
-	"deploy/vmimage/feature/allmyram/file.include/usr/lib/sysusers.d/allmyram.conf":                                "d3466181765837c28312ad91945bd76e972a269d8a33521a0f11ed0b0614d349",
-	"deploy/vmimage/feature/allmyram/file.include/usr/lib/tmpfiles.d/allmyram.conf":                                "14dd835a3aee7cced87bfe4e68f24295b367b0c5b17681940019176dd301f9fd",
+	"deploy/vmimage/feature/allmyram/file.include/usr/lib/sysusers.d/allmyram.conf":                                "f4a21ad12a894b2a0baf616a2d03045b71e613e8a8f2489a1706f05525d83eb0",
+	"deploy/vmimage/feature/allmyram/file.include/usr/lib/tmpfiles.d/allmyram.conf":                                "c428fbcb98d2813acf61d29e907c393bf9dbb7473a3db8103bc37b12b0582c7f",
 	"deploy/vmimage/feature/allmyram/file.include/usr/libexec/allmyram/copy-binaries":                              "d06c76868cf5a93bd4d99f36207e6b18177e873f427bd93158895aec232c3075",
 	"deploy/vmimage/feature/allmyram/fstab.mod":                                                                    "76fb5ca69251446190a5311635a2c8eab7d8dd3b882d77dee6b11ad45aa6d086",
 	"deploy/vmimage/feature/allmyram/info.yaml":                                                                    "8d93bf8b3b369221b32d81367269dee9af30220b8d24fb7c82a6badc56445304",
@@ -74,8 +74,8 @@ var stagedSources = map[string]string{
 // the sha256 of deploy/components.toml, and hostrender.Digest of the files
 // hostrender.MacImage renders for it.
 const (
-	ComponentsDigest = "dfd23b00a1039d270efa3536faba64f5ca2b8946b896ccce43091b38bf0af01c"
-	RenderedDigest   = "6b57c1a8b1e19ea586f0db50290fab1d27b67711c65c001649d87ec6e2d1f4ce"
+	ComponentsDigest = "f783180d5594727c3abf97c44553393e438951f01429c7286884535ebbc1ecc8"
+	RenderedDigest   = "06fc5da6d8116b1311143e82607ead56473f1d9e0f468e640463bf42963cb0c6"
 )
 
 // The pin, variables so tests can use small stand-ins.
@@ -83,7 +83,7 @@ var (
 	url        = URL
 	sha512Want = SHA512
 	// maxBytes bounds the download, and so the disk it can fill. The sha512
-	// pins the exact bytes, 267,467,525 of them; anything bigger can't
+	// pins the exact bytes, 267,467,481 of them; anything bigger can't
 	// match, so 288 MiB stops a runaway download not long after that.
 	maxBytes int64 = 288 << 20
 )

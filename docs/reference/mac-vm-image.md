@@ -156,4 +156,4 @@ the same image.
 | Revision 1, with `/usr/local/bin` linked to the copies | 783 before the links, 781 after |
 | Revision 1 with a blank data disk attached and not mounted | 785 |
 | Revision 2: the job data disk, XFS, mounted | 792 |
-| Revision 3: allmyram's containerd, runc, CNI plugins and gVisor from the components file, rendered config and units (accepted 2026-12-02) | 797 |
+| Revision 3: allmyram's containerd, runc, CNI plugins and gVisor from the components file, rendered config and units (accepted 2026-12-02), rebuilt on Tasks 10-13 | 797, 798 |

@@ -165,7 +165,7 @@ Bazzite ends installed and unjoined: the runner is inactive and disabled, and th
 
 ## Tests
 
-- `go test ./...` on the Mac: everything passes except `internal/vmimage` `TestStagedSourcesArePinned`. It fails because this task changed comments in files the VM image stages (unit files, the vmimage feature files), so it waits for Task 14 to re-pin the image on top of them.
+- `go test ./...` on the Mac: everything passes except `internal/vmimage` `TestStagedSourcesArePinned`. It fails because this task changed comments in files the VM image stages (unit files, the vmimage feature files). Task 14 re-pinned the image on top of them; see [the re-pinned image](#the-re-pinned-image-and-a-green-test-run).
 - `just test-linux smaug ./internal/hostinstall` and `./cmd/allmyram-warden`: pass.
 - `just docs-build`: no issues.
 
@@ -210,7 +210,7 @@ Bazzite holds a runner too, so `--name bazzite-sink` keeps the names apart. A si
 
 ### The Mac mini
 
-From the Task 14 report. The image Task 14 pins after re-pinning has to be uploaded first: `just vm-image-publish` was refused in the agent's session, so Gavin runs it from the Task 14 worktree. Then:
+From the Task 14 report. The image is rebuilt on Tasks 10-13 and pinned as `vmimage-2150.15.0-3` (`allmyram-vm-2150.15.0-3.raw.zst`, sha512 `d8b973d58267fb477bb2d9b6d1809b9480705fdd67f71a0779a632ce8180fe576240e3802134a9fcd7352d498eec048baf2d5103d43a24b109757d34c8894e97`). It has to be uploaded first: `just vm-image-publish` was refused in the agent's session, so Gavin runs it from the Task 14 worktree (`.worktrees/linux-installer-t14`). Then:
 
 1. Check the upload: `gh release download <the pinned release tag> --repo transpire-dev/allmyram -p <the pinned .raw.zst> -D <empty dir> && shasum -a 512 <dir>/<the pinned .raw.zst>` prints the `SHA512` pinned in `internal/vmimage`. (Without the upload, copy the built `dist/vmimage/*.raw.zst` to the mini and run `just vm-image-cache` there.)
 2. On the laptop, from the branch: `just build-darwin`, then copy `dist/darwin-arm64/allmyram` to the mini.
@@ -230,12 +230,12 @@ The egress self-check runs only on a joined runner. In step 2 above, `egress sel
 
 ### The re-pinned image and a green test run
 
-Task 14 re-pins the VM image on top of this task's changes to the staged files. Then `go test ./...` passes with no exception, `TestStagedSourcesArePinned` included.
+Task 14 re-pinned the VM image (revision 3, sha512 prefix `d8b973d5`) on top of this task's changes to the staged files. `go test ./...` passes with no exception, `TestStagedSourcesArePinned` included.
 
 ## Open
 
 - **smaug's system containerd runs `install.sh`'s backup config.** The migration put back `/etc/containerd/config.toml.before-allmyram-install`, which is the old dev-host config: it has a `runsc` runtime whose shim is gone, and `[grpc] gid = 986`, which lets members of `allmyram-warden` (gavin) use the system socket. Debian's original is `/etc/containerd/config.toml.before-allmyram`. Swapping it in is Gavin's decision: `sudo mv /etc/containerd/config.toml.before-allmyram /etc/containerd/config.toml && sudo systemctl restart containerd`, then remove `config.toml.before-allmyram-dev`. Nothing runs on that containerd now.
-- **The Mac idle footprint is 797 MB**, against a bar of 771 to 789 MB, from one boot of the Task 14 image. Gavin accepted it on 2026-12-02, and `docs/reference/mac-vm-image.md` carries 797 MB as the bar.
+- **The Mac idle footprint is 797 MB**, against a bar of 771 to 789 MB, from one boot of the Task 14 image (798 MB after the rebuild on Tasks 10-13). Gavin accepted it on 2026-12-02, and `docs/reference/mac-vm-image.md` carries 797 MB as the bar.
 
 ## Not checked here
 
