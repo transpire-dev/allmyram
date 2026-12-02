@@ -379,9 +379,14 @@ GitHub-hosted runners only:
 - Builds `allmyram` and `allmyram-warden` for linux/amd64 and linux/arm64,
   and `allmyram` for darwin/arm64 (which carries the linux/arm64 pair
   without the containerd payload, as `just build-darwin` does today).
-- Signs and notarizes the darwin binary on a macOS runner with the Apple
-  Developer ID certificate and notary credentials from repository
-  secrets.
+- Ships the darwin binary with the ad-hoc signature Go's linker gives
+  every darwin/arm64 binary. There's no Apple Developer ID certificate yet
+  (Gavin, 2026-12-01), and nothing in the repo signs or notarizes today.
+  A binary `allmyram update` downloads isn't quarantined, so Gatekeeper
+  doesn't check it; one downloaded with a browser is, and the release notes
+  say how to clear that. Developer ID signing and notarization join the
+  workflow (a macOS runner, credentials in repository secrets, before
+  attesting) once the certificate exists.
 - Attests every final file with `actions/attest` (the successor of
   `actions/attest-build-provenance`) after signing, so the attested digest
   is the shipped file's.
