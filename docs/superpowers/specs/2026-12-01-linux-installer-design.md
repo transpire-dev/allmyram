@@ -49,6 +49,11 @@ preclude them.
 - Every binary reports its version (kata vqjz): `version` commands,
   install and update print what they installed, the runner logs it at
   start.
+- `sudo allmyram-warden install --role sink --join` sets up the sink on a
+  runner or on any other Debian or Bazzite host, replacing the manual
+  steps in `docs/how-to/collect-telemetry-with-a-sink.md`. Update and
+  auto-update cover a sink host as they cover a runner. (Gavin,
+  2026-12-02: the sink needs to be installable, and updated.)
 - `sudo allmyram-warden uninstall` removes what install added.
 
 ## Non-goals
@@ -195,7 +200,8 @@ Paths move out of everything the host's container tools use:
 | `/etc/allmyram/containerd/config.toml` | root 0644 | rendered by install; handlers `runc`, `runsc` and, with a GPU, `runsc-gpu` |
 | `/etc/allmyram/containerd/runsc.toml`, `runsc-gpu.toml` | root 0644 | gVisor's flags per handler (`overlay2 = "root:self"`; `nvproxy`, `nvproxy-driver-version`) |
 | `/etc/allmyram/cni/` | root | the egress network's conflist (today's `05-allmyram-egress.conflist`) |
-| `/etc/allmyram/install.json` | root 0644 | what install was given and decided (name, registries, GPU mode, auto-update), so a rerun or update keeps it |
+| `/etc/allmyram/install.json` | root 0644 | what install was given and decided, per role (runner: name, registries, GPU mode; sink: name), and auto-update, so a rerun or update keeps it |
+| `/var/lib/allmyram-sink/` | allmyram-sink, 0750 | the sink's state and telemetry, as today; only with the sink role |
 
 Units, all rendered by install:
 
@@ -210,6 +216,8 @@ Units, all rendered by install:
 - `allmyram-gpu.service` (new, only with a GPU): a root oneshot ordered
   before the warden, `allmyram-warden gpu-setup` (see GPU below).
 - `allmyram-update.timer` and `.service` (new, only with auto-update).
+- `allmyram-sink.service` (only with the sink role): today's unit, with
+  the sink's name rendered into `--name` in place of `%H`.
 
 **Every default path must move.** containerd, the shims, runsc and CNI
 each have defaults that would collide with a system containerd on the same
@@ -259,9 +267,12 @@ SELinux is disabled. kata kb9b folds into this.
 
 ### Install
 
-`sudo allmyram-warden install [--join] [--name NAME] [--host-key FILE]
-[--tailnet-peer ADDR] [--registries FILE] [--gpu auto|off]
-[--auto-update on|off]`
+`sudo allmyram-warden install [--role runner|sink] [--join] [--name NAME]
+[--host-key FILE] [--tailnet-peer ADDR] [--registries FILE]
+[--gpu auto|off] [--auto-update on|off]`
+
+`--role` (default `runner`) says what this run sets up; the sink role is
+described below. The rest of this section is the runner role.
 
 The flags and their stored-or-not behaviour carry over from `install.sh`
 (its header is the spec for them), plus `--gpu` (default `auto`) and
@@ -303,6 +314,35 @@ in order:
 
 Rerunning install is how settings change and how a hand-copied binary is
 put in place; it's idempotent, like `install.sh`.
+
+**The sink role.** `sudo allmyram-warden install --role sink [--join]
+[--name NAME] [--auto-update on|off]` does what the sink how-to does by
+hand today. A runner and a sink each join with their own invite and name,
+so a host that is both runs install once per role; `install.json`
+records every role installed, and a run for one role leaves the other's
+settings alone. The sink needs none of the runner's payload: no
+containerd, gVisor, egress or GPU. The steps:
+
+1. Check: root, systemd, invite well formed (when `--join`), `NAME` a DNS
+   label (default the hostname).
+2. Create the `allmyram-sink` user and `/var/lib/allmyram-sink` (0750), and
+   add the user who ran `sudo` (`SUDO_USER`) to the `allmyram-sink` group
+   so they can read the telemetry, as the how-to does.
+3. Put `allmyram` in `/usr/local/bin` beside `allmyram-warden`.
+4. With `--join`, run `allmyram join --sink --name NAME --state-dir
+   /var/lib/allmyram-sink/state` as `allmyram-sink`, the invite on stdin.
+   Without it, a host whose sink state already holds a join keeps it.
+5. Render `allmyram-sink.service` with `NAME`, write `install.json`,
+   `daemon-reload`, enable and restart it.
+
+Exit statuses match the runner's: 2 when the sink awaits a join. The
+laptop side (`allmyram invite --sink`, approving, `sync-sink`) is
+unchanged. The how-to's manual steps become this command.
+
+A sink installed by hand is adopted the same way: install finds its unit
+and joined state, takes the name from the unit's `--name` (`%H` meaning
+the hostname), keeps the state and telemetry, and replaces the unit with
+the rendered one.
 
 ### Migrating a host from install.sh
 
@@ -432,9 +472,13 @@ update` treats the machine as a runner when the runner's LaunchAgent is
 installed, and otherwise as a laptop: it replaces only its own executable,
 and there are no jobs to drain.
 
-Update is for runner hosts: `allmyram-warden update` refuses on a host
-without `/etc/allmyram/install.json` and says so. A Linux host that only
-runs the sink keeps replacing `/usr/local/bin/allmyram` by hand, as today.
+`allmyram-warden update` refuses on a host without
+`/etc/allmyram/install.json` and says so (run install first; it adopts a
+hand-installed runner or sink). It updates every role `install.json`
+records. A host with only the sink role has no jobs, so step 6 is skipped
+there; step 7's install reruns for each recorded role, which restarts the
+sink. The sink being down for a restart loses nothing: runners keep
+their telemetry until the sink dials them again.
 
 1. Find the release: the newest `v*` release from the GitHub API, or the
    one `--version` names. Never `vmimage-*`. An unauthenticated request is
@@ -478,8 +522,9 @@ runs the sink keeps replacing `/usr/local/bin/allmyram` by hand, as today.
    restart does today; `abort` ends the drain and exits without changing
    anything if any are running.
 7. Rename the new binaries into place (atomic, renameio), then run the new
-   `allmyram-warden install` with no flags so it reads `install.json`: it
-   unpacks the new payload, re-renders configs and restarts units. If that
+   `allmyram-warden install` with no flags but `--role`, once per recorded
+   role, so it reads `install.json`: it unpacks the new payload,
+   re-renders configs and restarts units. If that
    install fails, put the previous binaries back and rerun it, and exit
    non-zero naming what failed.
 
@@ -551,7 +596,12 @@ the only jobs stopped are the ones already running.
 
 ### Uninstall
 
-`sudo allmyram-warden uninstall [--purge]` tears down in the order the
+`sudo allmyram-warden uninstall [--role runner|sink] [--purge]` removes
+the role named, or every recorded role when none is. The binaries go only
+when no role is left. For the sink it stops, disables and removes
+`allmyram-sink.service`, keeping `/var/lib/allmyram-sink` and its user
+unless `--purge`; the laptop's `allmyram remove NAME` is still how the
+hoard forgets the sink. For the runner it tears down in the order the
 migration does: stop the runner first (it stops its jobs through the
 warden), remove any pods left in allmyram's containerd, then stop and
 disable the warden, containerd, egress, GPU and update units and remove
@@ -599,6 +649,9 @@ command.
     mini, with a job running (`--running wait`); a tampered asset is
     refused.
   - `uninstall` then `install` on Bazzite keeps the runner's join.
+  - The sink: install `--role sink --join` on a host that isn't a runner,
+    and adopt smaug's hand-installed sink, if it has one; telemetry keeps
+    arriving after `update` on each.
 
 ### Calls made while writing this up
 
@@ -617,12 +670,10 @@ These were settled by the author, not by Gavin; check them.
   of `install.sh` today; the pin moves to one place both read (a file
   the Go source embeds). The VM image is rebuilt only if the warden's
   command line or those files change.
-- **Sink hosts.** `allmyram-sink.service` runs `/usr/local/bin/allmyram`
-  and is installed by hand. On a runner that also runs the sink, update
-  restarts it when it's enabled, after replacing the binary; a host that
-  only runs the sink isn't updated by `allmyram-warden update`. Uninstall leaves `/usr/local/bin/allmyram` in
-  place when a sink unit exists, and says so. Installing a sink stays a
-  manual step.
+- **The sink as a role.** One install per role, recorded together in
+  `install.json`, rather than one run setting up both: each role joins
+  with its own invite and name, and one invite on stdin per run keeps
+  `--join` unambiguous. The sink runs on Linux only, as today.
 - **What `allmyram update` replaces on a Mac.** The executable it runs as
   (`os.Executable`, the laptop's copy on its PATH or the runner's copy in
   `~/Library/Application Support/allmyram`), and on a Mac runner it then
@@ -641,8 +692,8 @@ These were settled by the author, not by Gavin; check them.
 - How install drops privileges to run `allmyram join` as
   `allmyram-runner`.
 - The order of the work. One design, several plans: the privileged binary,
-  allmyram's containerd, install, migration and uninstall first (it unblocks
-  Bazzite as a CPU runner); GPU second (it unblocks 64my); versions,
+  allmyram's containerd, install (both roles), migration and uninstall
+  first (it unblocks Bazzite as a CPU runner); GPU second (it unblocks 64my); versions,
   releases, update and auto-update third. Roughly 4,000 to 6,000 lines with
   tests across the three.
 
