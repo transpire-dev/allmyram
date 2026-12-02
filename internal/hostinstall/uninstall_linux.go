@@ -27,10 +27,8 @@ import (
 )
 
 const (
-	egressBridge    = "allmyram-e0"
-	runDir          = "/run/allmyram"
-	sinkLibDir      = "/var/lib/allmyram-sink"
-	sinkUnitService = "allmyram-sink"
+	egressBridge = "allmyram-e0"
+	runDir       = "/run/allmyram"
 )
 
 // runnerUnitFiles are the files install wrote for the runner's units.
@@ -65,16 +63,8 @@ func ApplyUninstall(p UninstallPlan, stdout io.Writer) error {
 	}
 	if p.Sink {
 		fmt.Fprintln(stdout, "== sink")
-		if err := removeUnits(stdout, []string{sinkUnitService}, []string{sinkUnitService + ".service"}); err != nil {
+		if err := removeUnits(stdout, []string{sinkUnit}, []string{sinkUnit + ".service"}); err != nil {
 			return fmt.Errorf("sink: %w", err)
-		}
-	}
-	if p.Shared {
-		fmt.Fprintln(stdout, "== shared binaries")
-		for _, f := range []string{installedAllmyram, installedWarden} {
-			if err := removeFile(f, stdout); err != nil {
-				return err
-			}
 		}
 	}
 	if p.PurgeRunner {
@@ -85,11 +75,25 @@ func ApplyUninstall(p UninstallPlan, stdout io.Writer) error {
 	}
 	if p.PurgeSink {
 		fmt.Fprintln(stdout, "== purge sink")
-		if err := removeTree(sinkLibDir, stdout); err != nil {
+		if err := removeTree(sinkDir, stdout); err != nil {
 			return fmt.Errorf("purge sink: %w", err)
 		}
 		if err := removeUsers(stdout, "allmyram-sink"); err != nil {
 			return fmt.Errorf("purge sink: %w", err)
+		}
+		// install adds the owner to the group, so userdel leaves it.
+		if err := removeGroup(stdout, "allmyram-sink"); err != nil {
+			return fmt.Errorf("purge sink: %w", err)
+		}
+	}
+	// The command that reruns a failed purge goes after every purge step
+	// that could fail, and before the last two removals, which end it.
+	if p.Shared {
+		fmt.Fprintln(stdout, "== shared binaries")
+		for _, f := range []string{installedAllmyram, installedWarden} {
+			if err := removeFile(f, stdout); err != nil {
+				return err
+			}
 		}
 	}
 	if p.PurgeShared {
@@ -118,6 +122,12 @@ func ApplyUninstall(p UninstallPlan, stdout io.Writer) error {
 // warden's cgroup), so pods go through containerd's CRI while it still runs.
 func uninstallRunner(stdout io.Writer) error {
 	fmt.Fprintln(stdout, "== runner")
+	// The order matters. The runner stops first so it stops its jobs through
+	// the warden. Pods go through containerd while it runs, because the runsc
+	// shims outlive a containerd stop and the slice stop (KillMode=process, and
+	// they sit in the warden's cgroup); only then do the units stop, and the
+	// shims still running from the bin directories are killed before those
+	// directories go.
 	if err := stopUnits(stdout, "allmyram-runner"); err != nil {
 		return err
 	}
@@ -367,12 +377,18 @@ func purgeRunner(stdout io.Writer) error {
 	if err := removeUsers(stdout, "allmyram-runner", "allmyram-warden"); err != nil {
 		return err
 	}
-	if _, err := user.LookupGroup("allmyram-stage"); err == nil {
-		if err := run("groupdel", "allmyram-stage"); err != nil {
-			return err
-		}
-		fmt.Fprintln(stdout, "removed group allmyram-stage")
+	return removeGroup(stdout, "allmyram-stage")
+}
+
+// removeGroup deletes group name if it exists.
+func removeGroup(stdout io.Writer, name string) error {
+	if _, err := user.LookupGroup(name); err != nil {
+		return nil
 	}
+	if err := run("groupdel", name); err != nil {
+		return err
+	}
+	fmt.Fprintln(stdout, "removed group", name)
 	return nil
 }
 

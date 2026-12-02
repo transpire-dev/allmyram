@@ -4,6 +4,7 @@
 package hostinstall
 
 import (
+	"errors"
 	"fmt"
 	"sort"
 	"strconv"
@@ -20,6 +21,10 @@ type UninstallPlan struct {
 	Keep                                Record
 }
 
+// ErrNothingInstalled is planUninstall's error for a host whose record names
+// no role, when there is nothing to purge either.
+var ErrNothingInstalled = errors.New("nothing installed: " + RecordPath + " records no role")
+
 // planUninstall decides what removing role (every recorded role when role is
 // empty) takes off a host whose record is r.
 func planUninstall(r Record, role Role, purge bool) (UninstallPlan, error) {
@@ -28,7 +33,12 @@ func planUninstall(r Record, role Role, purge bool) (UninstallPlan, error) {
 	case "":
 		p.Runner, p.Sink = r.Runner != nil, r.Sink != nil
 		if !p.Runner && !p.Sink {
-			return p, fmt.Errorf("nothing installed: %s records no role", RecordPath)
+			if !purge {
+				return p, ErrNothingInstalled
+			}
+			// After a complete uninstall, --purge still removes what it
+			// kept. Each purge step looks at the host first.
+			p.Runner, p.Sink = true, true
 		}
 	case RoleRunner:
 		if r.Runner == nil {

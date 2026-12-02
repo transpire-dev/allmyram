@@ -4,6 +4,7 @@
 package hostinstall
 
 import (
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -93,7 +94,6 @@ func TestUninstallRoleErrors(t *testing.T) {
 	}{
 		{runnerOnly, RoleSink, "no sink installed"},
 		{Record{Sink: &SinkRecord{}}, RoleRunner, "no runner installed"},
-		{Record{}, "", "nothing installed"},
 		{runnerOnly, "gpu", "unknown role"},
 	} {
 		_, err := planUninstall(c.r, c.role, false)
@@ -134,5 +134,22 @@ func TestMountsUnderIsDeepestFirstAndInsideOnly(t *testing.T) {
 	}
 	if got := mountsUnder("/run/allmyram/containerd", mountPoints(sampleMountinfo)); len(got) != 2 {
 		t.Errorf("only mounts below containerd: %q", got)
+	}
+}
+
+func TestUninstallEmptyRecordIsNothingInstalled(t *testing.T) {
+	if _, err := planUninstall(Record{}, "", false); !errors.Is(err, ErrNothingInstalled) {
+		t.Errorf("err = %v, want ErrNothingInstalled", err)
+	}
+}
+
+func TestPurgeEmptyRecordPurgesEverything(t *testing.T) {
+	p, err := planUninstall(Record{}, "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := UninstallPlan{Runner: true, Sink: true, Shared: true, PurgeRunner: true, PurgeSink: true, PurgeShared: true}
+	if !reflect.DeepEqual(p, want) {
+		t.Errorf("plan = %+v, want %+v", p, want)
 	}
 }

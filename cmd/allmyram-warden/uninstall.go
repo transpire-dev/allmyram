@@ -6,6 +6,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -55,6 +56,10 @@ flags:
 		return fail(err)
 	}
 	plan, err := hostinstall.PlanUninstall(rec, hostinstall.Role(*role), *purge)
+	if errors.Is(err, hostinstall.ErrNothingInstalled) {
+		fmt.Fprintln(stdout, "nothing installed")
+		return 0
+	}
 	if err != nil {
 		return fail(err)
 	}
