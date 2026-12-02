@@ -22,10 +22,10 @@ import (
 	"testing"
 	"time"
 
-	"allmyram/internal/crilog"
-	"allmyram/internal/otlplink"
-	"allmyram/internal/sink"
-	"allmyram/internal/telemetry"
+	"allmyram.org/internal/crilog"
+	"allmyram.org/internal/otlplink"
+	"allmyram.org/internal/sink"
+	"allmyram.org/internal/telemetry"
 
 	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
 	logspb "go.opentelemetry.io/proto/otlp/logs/v1"

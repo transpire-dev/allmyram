@@ -20,8 +20,8 @@ import (
 	"golang.org/x/crypto/ssh"
 	"tailscale.com/types/key"
 
-	"allmyram/internal/laptopdir"
-	"allmyram/internal/trust"
+	"allmyram.org/internal/laptopdir"
+	"allmyram.org/internal/trust"
 )
 
 // laptop is the rig's laptop directory.

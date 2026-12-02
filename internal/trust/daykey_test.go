@@ -4,12 +4,12 @@
 package trust_test
 
 import (
-	"allmyram/internal/trust"
+	"allmyram.org/internal/trust"
 	"bytes"
 	"testing"
 	"time"
 
-	"allmyram/internal/trust/trusttest"
+	"allmyram.org/internal/trust/trusttest"
 
 	"golang.org/x/crypto/ssh"
 )

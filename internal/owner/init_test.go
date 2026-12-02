@@ -17,10 +17,10 @@ import (
 	"golang.org/x/crypto/ssh"
 	"tailscale.com/types/key"
 
-	"allmyram/internal/filelock"
-	"allmyram/internal/laptopdir"
-	"allmyram/internal/trust"
-	"allmyram/internal/trust/trusttest"
+	"allmyram.org/internal/filelock"
+	"allmyram.org/internal/laptopdir"
+	"allmyram.org/internal/trust"
+	"allmyram.org/internal/trust/trusttest"
 )
 
 // initFixture is an agent holding a P-256 owner key and a config path in a

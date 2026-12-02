@@ -32,7 +32,7 @@ import (
 	"testing"
 	"time"
 
-	"allmyram/internal/warden"
+	"allmyram.org/internal/warden"
 )
 
 const goodOutput = `{"check": "direct TCP to 1.1.1.1:443", "outcome": "blocked", "detail": "timed out"}

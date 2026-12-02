@@ -21,9 +21,9 @@ import (
 	"testing"
 	"time"
 
-	"allmyram/internal/telemetry"
-	"allmyram/internal/warden"
-	"allmyram/job"
+	"allmyram.org/internal/telemetry"
+	"allmyram.org/internal/warden"
+	"allmyram.org/job"
 )
 
 var errWardenDown = errors.New("warden: dial unix /run/allmyram/warden.sock: connection refused")

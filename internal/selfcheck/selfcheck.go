@@ -24,9 +24,9 @@ import (
 	"strings"
 	"time"
 
-	"allmyram/internal/crilog"
-	"allmyram/internal/warden"
-	"allmyram/job"
+	"allmyram.org/internal/crilog"
+	"allmyram.org/internal/warden"
+	"allmyram.org/job"
 )
 
 // Backend is what the check needs of the warden; runner.Backend is the same

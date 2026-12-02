@@ -19,8 +19,8 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"allmyram/internal/trust"
-	"allmyram/internal/trust/trusttest"
+	"allmyram.org/internal/trust"
+	"allmyram.org/internal/trust/trusttest"
 )
 
 const runnerName = "runner-1"

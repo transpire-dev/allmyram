@@ -9,8 +9,8 @@ import (
 	"sync"
 	"time"
 
-	"allmyram/internal/telemetry"
-	"allmyram/internal/warden"
+	"allmyram.org/internal/telemetry"
+	"allmyram.org/internal/warden"
 )
 
 const gibibyte = 1 << 30

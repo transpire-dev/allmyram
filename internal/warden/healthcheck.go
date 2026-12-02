@@ -11,8 +11,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"allmyram/internal/crilog"
-	"allmyram/job"
+	"allmyram.org/internal/crilog"
+	"allmyram.org/job"
 )
 
 // healthcheckArgv is the command a healthcheck runs, as Compose runs it:

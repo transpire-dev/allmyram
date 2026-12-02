@@ -27,7 +27,7 @@ import (
 	"github.com/compose-spec/compose-go/v2/types"
 	"github.com/sirupsen/logrus"
 
-	"allmyram/job"
+	"allmyram.org/job"
 )
 
 // DefaultService is the job service's name when Options.Service is empty.

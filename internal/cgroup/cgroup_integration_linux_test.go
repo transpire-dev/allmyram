@@ -15,8 +15,8 @@ import (
 	"syscall"
 	"testing"
 
-	"allmyram/internal/devhost"
-	"allmyram/job"
+	"allmyram.org/internal/devhost"
+	"allmyram.org/job"
 )
 
 const delegatedRoot = devhost.CgroupRoot

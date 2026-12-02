@@ -18,10 +18,10 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"allmyram/internal/filelock"
-	"allmyram/internal/laptopdir"
-	"allmyram/internal/skew"
-	"allmyram/internal/trust"
+	"allmyram.org/internal/filelock"
+	"allmyram.org/internal/laptopdir"
+	"allmyram.org/internal/skew"
+	"allmyram.org/internal/trust"
 )
 
 // EarlyRenewal is how little of a day key's life must be left for a command

@@ -16,10 +16,10 @@ import (
 	"golang.org/x/crypto/ssh"
 	"tailscale.com/types/key"
 
-	"allmyram/internal/client"
-	"allmyram/internal/filelock"
-	"allmyram/internal/laptopdir"
-	"allmyram/internal/trust"
+	"allmyram.org/internal/client"
+	"allmyram.org/internal/filelock"
+	"allmyram.org/internal/laptopdir"
+	"allmyram.org/internal/trust"
 )
 
 // PushReport says which runners the laptop's revocations reached. A runner

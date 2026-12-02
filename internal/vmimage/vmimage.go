@@ -23,7 +23,7 @@ import (
 
 	"github.com/klauspost/compress/zstd"
 
-	"allmyram/internal/vmpayload"
+	"allmyram.org/internal/vmpayload"
 )
 
 // The image: Garden Linux 2150.15.0, revision 2 of deploy/vmimage

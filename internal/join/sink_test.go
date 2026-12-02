@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"allmyram/internal/trust"
+	"allmyram.org/internal/trust"
 
 	"golang.org/x/crypto/ssh"
 	"tailscale.com/types/key"

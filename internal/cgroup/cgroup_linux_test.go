@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"allmyram/job"
+	"allmyram.org/job"
 )
 
 const runID = "r-0123456789abcdef"

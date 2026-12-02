@@ -22,8 +22,8 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"allmyram/internal/skew"
-	"allmyram/internal/trust"
+	"allmyram.org/internal/skew"
+	"allmyram.org/internal/trust"
 )
 
 // Handler runs one command. A non-nil error ends the session with exit status 1

@@ -23,8 +23,8 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"allmyram/internal/warden"
-	"allmyram/job"
+	"allmyram.org/internal/warden"
+	"allmyram.org/job"
 )
 
 var (

@@ -8,7 +8,7 @@ import (
 	"net/netip"
 	"os"
 
-	"allmyram/internal/selfcheck"
+	"allmyram.org/internal/selfcheck"
 )
 
 // lanGateway is the host's IPv4 default gateway, read from the route table.

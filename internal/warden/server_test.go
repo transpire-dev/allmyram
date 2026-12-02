@@ -28,9 +28,9 @@ import (
 	"google.golang.org/protobuf/proto"
 	runtimeapi "k8s.io/cri-api/pkg/apis/runtime/v1"
 
-	"allmyram/internal/cgroup"
-	"allmyram/internal/cri"
-	"allmyram/job"
+	"allmyram.org/internal/cgroup"
+	"allmyram.org/internal/cri"
+	"allmyram.org/job"
 )
 
 // socketPair returns the two ends of a connected unix socket pair.

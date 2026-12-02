@@ -12,9 +12,9 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"allmyram/internal/skew"
-	"allmyram/internal/trust"
-	"allmyram/internal/trust/trusttest"
+	"allmyram.org/internal/skew"
+	"allmyram.org/internal/trust"
+	"allmyram.org/internal/trust/trusttest"
 )
 
 // dialForBanner connects with auth and returns the banner the runner sent

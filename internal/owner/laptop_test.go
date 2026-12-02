@@ -21,9 +21,9 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"allmyram/internal/laptopdir"
-	"allmyram/internal/trust"
-	"allmyram/internal/trust/trusttest"
+	"allmyram.org/internal/laptopdir"
+	"allmyram.org/internal/trust"
+	"allmyram.org/internal/trust/trusttest"
 )
 
 var (

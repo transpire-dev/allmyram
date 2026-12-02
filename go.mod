@@ -1,4 +1,4 @@
-module allmyram
+module allmyram.org
 
 go 1.27.1
 

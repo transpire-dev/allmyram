@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"allmyram/internal/skew"
+	"allmyram.org/internal/skew"
 )
 
 // A runner whose clock is further from the laptop's than certificates allow

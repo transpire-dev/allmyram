@@ -20,10 +20,10 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"allmyram/internal/filelock"
-	"allmyram/internal/laptopdir"
-	"allmyram/internal/transport"
-	"allmyram/internal/trust"
+	"allmyram.org/internal/filelock"
+	"allmyram.org/internal/laptopdir"
+	"allmyram.org/internal/transport"
+	"allmyram.org/internal/trust"
 )
 
 // InitOptions says how to set up the laptop.

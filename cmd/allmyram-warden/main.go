@@ -21,8 +21,8 @@ import (
 	"os/signal"
 	"syscall"
 
-	"allmyram/internal/sdnotify"
-	"allmyram/internal/warden"
+	"allmyram.org/internal/sdnotify"
+	"allmyram.org/internal/warden"
 )
 
 func main() {

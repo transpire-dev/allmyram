@@ -12,8 +12,8 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"allmyram/internal/laptopdir"
-	"allmyram/internal/trust"
+	"allmyram.org/internal/laptopdir"
+	"allmyram.org/internal/trust"
 )
 
 // errNoDayKey means the laptop has no day key yet.

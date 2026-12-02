@@ -17,7 +17,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"allmyram/internal/trust"
+	"allmyram.org/internal/trust"
 )
 
 // shortLivedClientCert replaces the laptop's client certificate with one from

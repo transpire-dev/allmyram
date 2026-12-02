@@ -22,11 +22,11 @@ import (
 
 	"tailscale.com/types/key"
 
-	"allmyram/internal/otlplink"
-	"allmyram/internal/runner"
-	"allmyram/internal/sink"
-	"allmyram/internal/telemetry"
-	"allmyram/internal/trust"
+	"allmyram.org/internal/otlplink"
+	"allmyram.org/internal/runner"
+	"allmyram.org/internal/sink"
+	"allmyram.org/internal/telemetry"
+	"allmyram.org/internal/trust"
 )
 
 // syncBuffer is a log destination safe for concurrent writers.

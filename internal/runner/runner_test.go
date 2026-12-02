@@ -31,12 +31,12 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"allmyram/internal/crilog"
-	"allmyram/internal/sshsrv"
-	"allmyram/internal/trust"
-	"allmyram/internal/trust/trusttest"
-	"allmyram/internal/warden"
-	"allmyram/job"
+	"allmyram.org/internal/crilog"
+	"allmyram.org/internal/sshsrv"
+	"allmyram.org/internal/trust"
+	"allmyram.org/internal/trust/trusttest"
+	"allmyram.org/internal/warden"
+	"allmyram.org/job"
 )
 
 // Environment variables that turn the test binary into an SSH client for git:

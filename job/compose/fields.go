@@ -14,7 +14,7 @@ import (
 
 	"github.com/compose-spec/compose-go/v2/types"
 
-	"allmyram/job"
+	"allmyram.org/job"
 )
 
 // action is what allmyram does with a service field that is set.

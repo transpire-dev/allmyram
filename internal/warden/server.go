@@ -24,9 +24,9 @@ import (
 	"golang.org/x/sys/unix"
 	runtimeapi "k8s.io/cri-api/pkg/apis/runtime/v1"
 
-	"allmyram/internal/cgroup"
-	"allmyram/internal/cri"
-	"allmyram/job"
+	"allmyram.org/internal/cgroup"
+	"allmyram.org/internal/cri"
+	"allmyram.org/job"
 )
 
 // cgroupMount is where cgroup v2 is mounted; containerd takes cgroup_parent

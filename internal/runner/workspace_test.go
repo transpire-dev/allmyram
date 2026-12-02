@@ -18,7 +18,7 @@ import (
 	"testing"
 	"time"
 
-	"allmyram/job"
+	"allmyram.org/job"
 )
 
 var generousLimits = workspaceLimits{bytes: 1 << 30, entries: 1000}

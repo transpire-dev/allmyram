@@ -6,7 +6,7 @@ package main
 import (
 	"io"
 
-	"allmyram/internal/client"
+	"allmyram.org/internal/client"
 )
 
 // runGitSSH is git's ssh during `allmyram run`, which sets GIT_SSH_COMMAND to

@@ -6,7 +6,7 @@ package telemetry
 import (
 	"time"
 
-	"allmyram/internal/hostmetrics"
+	"allmyram.org/internal/hostmetrics"
 )
 
 const gibibyte = 1 << 30

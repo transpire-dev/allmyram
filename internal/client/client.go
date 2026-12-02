@@ -32,14 +32,14 @@ import (
 	"github.com/tailscale/tailcat"
 	"golang.org/x/crypto/ssh"
 
-	"allmyram/internal/crilog"
-	"allmyram/internal/laptopdir"
-	"allmyram/internal/runner"
-	"allmyram/internal/skew"
-	"allmyram/internal/snapshot"
-	"allmyram/internal/transport"
-	"allmyram/internal/trust"
-	"allmyram/job"
+	"allmyram.org/internal/crilog"
+	"allmyram.org/internal/laptopdir"
+	"allmyram.org/internal/runner"
+	"allmyram.org/internal/skew"
+	"allmyram.org/internal/snapshot"
+	"allmyram.org/internal/transport"
+	"allmyram.org/internal/trust"
+	"allmyram.org/job"
 )
 
 // Exit statuses of run and attach that are not the job's own.

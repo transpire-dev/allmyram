@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"allmyram/internal/skew"
-	"allmyram/internal/trust"
+	"allmyram.org/internal/skew"
+	"allmyram.org/internal/trust"
 )
 
 // runnerClockOff serves the rig's runner with its clock off by d from the

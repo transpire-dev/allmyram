@@ -16,10 +16,10 @@ import (
 	"testing"
 	"time"
 
-	"allmyram/internal/skew"
-	"allmyram/internal/transport"
-	"allmyram/internal/trust"
-	"allmyram/internal/trust/trusttest"
+	"allmyram.org/internal/skew"
+	"allmyram.org/internal/transport"
+	"allmyram.org/internal/trust"
+	"allmyram.org/internal/trust/trusttest"
 
 	"github.com/tailscale/tailcat"
 	"golang.org/x/crypto/ssh"

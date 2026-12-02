@@ -29,10 +29,10 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"allmyram/internal/join"
-	"allmyram/internal/limavm"
-	"allmyram/internal/runner"
-	"allmyram/internal/trust"
+	"allmyram.org/internal/join"
+	"allmyram.org/internal/limavm"
+	"allmyram.org/internal/runner"
+	"allmyram.org/internal/trust"
 )
 
 // launchAgentLabel is the runner's LaunchAgent: its launchd label and the

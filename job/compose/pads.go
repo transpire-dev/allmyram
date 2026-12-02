@@ -11,7 +11,7 @@ import (
 
 	"github.com/compose-spec/compose-go/v2/types"
 
-	"allmyram/job"
+	"allmyram.org/job"
 )
 
 // mapVolumes decides what each named volume of the selected services

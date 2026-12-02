@@ -18,9 +18,9 @@ import (
 	"testing"
 	"time"
 
-	"allmyram/internal/cri"
-	"allmyram/internal/devhost"
-	"allmyram/job"
+	"allmyram.org/internal/cri"
+	"allmyram.org/internal/devhost"
+	"allmyram.org/job"
 )
 
 // The dev host's paths, as deploy/linux/dev-host.sh sets them up.

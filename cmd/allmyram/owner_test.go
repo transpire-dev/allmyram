@@ -18,12 +18,12 @@ import (
 	"golang.org/x/crypto/ssh"
 	"tailscale.com/types/key"
 
-	"allmyram/internal/join"
-	"allmyram/internal/laptopdir"
-	"allmyram/internal/owner"
-	"allmyram/internal/skew"
-	"allmyram/internal/trust"
-	"allmyram/internal/trust/trusttest"
+	"allmyram.org/internal/join"
+	"allmyram.org/internal/laptopdir"
+	"allmyram.org/internal/owner"
+	"allmyram.org/internal/skew"
+	"allmyram.org/internal/trust"
+	"allmyram.org/internal/trust/trusttest"
 )
 
 func TestUsageListsNewCommands(t *testing.T) {

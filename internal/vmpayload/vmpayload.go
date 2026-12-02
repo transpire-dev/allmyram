@@ -26,8 +26,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"allmyram/deploy"
-	"allmyram/internal/warden"
+	"allmyram.org/deploy"
+	"allmyram.org/internal/warden"
 )
 
 // payloadFiles is the embedded payload, a variable so tests can use a small

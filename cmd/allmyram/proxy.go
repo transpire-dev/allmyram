@@ -14,7 +14,7 @@ import (
 	"strings"
 	"syscall"
 
-	"allmyram/internal/egress"
+	"allmyram.org/internal/egress"
 )
 
 // maxPodFileBytes bounds what podRunID reads: a run ID is short, and the

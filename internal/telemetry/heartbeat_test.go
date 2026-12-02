@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"allmyram/internal/hostmetrics"
+	"allmyram.org/internal/hostmetrics"
 )
 
 const gib = 1 << 30

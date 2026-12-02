@@ -29,15 +29,15 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"allmyram/internal/crilog"
-	"allmyram/internal/runner"
-	"allmyram/internal/skew"
-	"allmyram/internal/sshsrv"
-	"allmyram/internal/transport"
-	"allmyram/internal/trust"
-	"allmyram/internal/trust/trusttest"
-	"allmyram/internal/warden"
-	"allmyram/job"
+	"allmyram.org/internal/crilog"
+	"allmyram.org/internal/runner"
+	"allmyram.org/internal/skew"
+	"allmyram.org/internal/sshsrv"
+	"allmyram.org/internal/transport"
+	"allmyram.org/internal/trust"
+	"allmyram.org/internal/trust/trusttest"
+	"allmyram.org/internal/warden"
+	"allmyram.org/job"
 )
 
 // runnerLogs collects the in-process runners' log lines, keeping them out of

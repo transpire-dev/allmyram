@@ -14,8 +14,8 @@ import (
 	"github.com/google/renameio/v2"
 	"golang.org/x/crypto/ssh"
 
-	"allmyram/internal/sshsrv"
-	"allmyram/internal/trust"
+	"allmyram.org/internal/sshsrv"
+	"allmyram.org/internal/trust"
 )
 
 var nodeKeyPattern = regexp.MustCompile(`^nodekey:[0-9a-f]{64}$`)

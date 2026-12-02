@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"allmyram/internal/client"
+	"allmyram.org/internal/client"
 )
 
 // How the laptop waits for a member that has just joined, such as a sink

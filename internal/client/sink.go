@@ -9,7 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"allmyram/internal/trust"
+	"allmyram.org/internal/trust"
 )
 
 // maxRunnerList is the most the sink's runner-list command reads.

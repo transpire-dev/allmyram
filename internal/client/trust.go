@@ -13,7 +13,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"allmyram/internal/trust"
+	"allmyram.org/internal/trust"
 )
 
 // HostRenewBefore is how little must be left on a runner's host certificate

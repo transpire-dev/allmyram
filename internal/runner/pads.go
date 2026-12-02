@@ -25,7 +25,7 @@ import (
 	"github.com/otiai10/copy"
 	"golang.org/x/sys/unix"
 
-	"allmyram/job"
+	"allmyram.org/job"
 )
 
 // padStore keeps the versions of scratch pads under root, clones them out

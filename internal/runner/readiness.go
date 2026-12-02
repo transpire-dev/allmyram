@@ -13,8 +13,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"allmyram/internal/warden"
-	"allmyram/job"
+	"allmyram.org/internal/warden"
+	"allmyram.org/job"
 )
 
 // awaitServices is the waiter for a run recorded WaitingForServices: the

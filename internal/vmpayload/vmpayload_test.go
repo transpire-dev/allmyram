@@ -18,7 +18,7 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"allmyram/internal/warden"
+	"allmyram.org/internal/warden"
 )
 
 func gz(t *testing.T, b []byte) []byte {

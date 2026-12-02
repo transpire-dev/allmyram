@@ -16,9 +16,9 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"allmyram/internal/laptopdir"
-	"allmyram/internal/skew"
-	"allmyram/internal/trust"
+	"allmyram.org/internal/laptopdir"
+	"allmyram.org/internal/skew"
+	"allmyram.org/internal/trust"
 )
 
 // MemberInfo is one runner or sink in client.json.

@@ -18,7 +18,7 @@ import (
 	"github.com/tailscale/tailcat"
 	"tailscale.com/types/key"
 
-	"allmyram/internal/otlplink"
+	"allmyram.org/internal/otlplink"
 )
 
 // testAddr is a tailcat address that parses; nothing listens at it.

@@ -11,7 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"allmyram/job"
+	"allmyram.org/job"
 )
 
 const (

@@ -28,10 +28,10 @@ import (
 	"golang.org/x/crypto/ssh"
 	"tailscale.com/types/key"
 
-	"allmyram/internal/join"
-	"allmyram/internal/runner"
-	"allmyram/internal/transport"
-	"allmyram/internal/trust"
+	"allmyram.org/internal/join"
+	"allmyram.org/internal/runner"
+	"allmyram.org/internal/transport"
+	"allmyram.org/internal/trust"
 )
 
 // drainTimeout bounds how long join waits for its last bytes to reach the

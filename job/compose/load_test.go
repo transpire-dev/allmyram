@@ -17,7 +17,7 @@ import (
 
 	"github.com/sirupsen/logrus"
 
-	"allmyram/job"
+	"allmyram.org/job"
 )
 
 // testdata returns the absolute path of a case directory under testdata.

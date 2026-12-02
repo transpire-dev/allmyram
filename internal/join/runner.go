@@ -15,7 +15,7 @@ import (
 	"net/netip"
 	"time"
 
-	"allmyram/internal/trust"
+	"allmyram.org/internal/trust"
 
 	"github.com/tailscale/tailcat"
 	"golang.org/x/crypto/ssh"

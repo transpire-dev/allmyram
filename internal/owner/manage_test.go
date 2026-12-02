@@ -24,12 +24,12 @@ import (
 	"golang.org/x/crypto/ssh"
 	"tailscale.com/types/key"
 
-	"allmyram/internal/client"
-	"allmyram/internal/laptopdir"
-	"allmyram/internal/sshsrv"
-	"allmyram/internal/transport"
-	"allmyram/internal/trust"
-	"allmyram/internal/trust/trusttest"
+	"allmyram.org/internal/client"
+	"allmyram.org/internal/laptopdir"
+	"allmyram.org/internal/sshsrv"
+	"allmyram.org/internal/transport"
+	"allmyram.org/internal/trust"
+	"allmyram.org/internal/trust/trusttest"
 )
 
 // runnerNet is a set of in-process runners the laptop reaches through

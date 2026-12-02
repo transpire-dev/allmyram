@@ -12,7 +12,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"allmyram/internal/trust"
+	"allmyram.org/internal/trust"
 )
 
 // expiryCheckEvery is how often open connections are checked against the wall

@@ -12,7 +12,7 @@ import (
 
 	"github.com/compose-spec/compose-go/v2/types"
 
-	"allmyram/job"
+	"allmyram.org/job"
 )
 
 // workspace is where the repo is mounted in the job's container.

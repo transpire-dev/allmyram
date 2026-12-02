@@ -21,12 +21,12 @@ import (
 	"golang.org/x/crypto/ssh"
 	"tailscale.com/types/key"
 
-	"allmyram/internal/otlplink"
-	"allmyram/internal/runner"
-	"allmyram/internal/sink"
-	"allmyram/internal/sshsrv"
-	"allmyram/internal/transport"
-	"allmyram/internal/trust"
+	"allmyram.org/internal/otlplink"
+	"allmyram.org/internal/runner"
+	"allmyram.org/internal/sink"
+	"allmyram.org/internal/sshsrv"
+	"allmyram.org/internal/transport"
+	"allmyram.org/internal/trust"
 )
 
 const (

@@ -19,8 +19,8 @@ import (
 	"github.com/google/renameio/v2"
 	"golang.org/x/crypto/ssh"
 
-	"allmyram/internal/filelock"
-	"allmyram/internal/trust"
+	"allmyram.org/internal/filelock"
+	"allmyram.org/internal/trust"
 )
 
 // File names beside client.json.

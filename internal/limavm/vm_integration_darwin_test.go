@@ -18,9 +18,9 @@ import (
 	"testing"
 	"time"
 
-	"allmyram/internal/vmimage"
-	"allmyram/internal/vmpayload"
-	"allmyram/internal/warden"
+	"allmyram.org/internal/vmimage"
+	"allmyram.org/internal/vmpayload"
+	"allmyram.org/internal/warden"
 )
 
 // These tests start a real Lima VM and take a few minutes. Run them with
@@ -145,7 +145,7 @@ func buildBinDir(t *testing.T) string {
 	}
 	t.Cleanup(func() { os.RemoveAll(dir) })
 	for _, cmdName := range []string{"allmyram", "allmyram-warden"} {
-		build := exec.Command("go", "build", "-o", filepath.Join(dir, cmdName), "allmyram/cmd/"+cmdName)
+		build := exec.Command("go", "build", "-o", filepath.Join(dir, cmdName), "allmyram.org/cmd/"+cmdName)
 		build.Env = append(os.Environ(), "GOOS=linux", "GOARCH=arm64", "CGO_ENABLED=0")
 		if out, err := build.CombinedOutput(); err != nil {
 			t.Fatalf("build %s: %v\n%s", cmdName, err, out)

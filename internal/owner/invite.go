@@ -20,10 +20,10 @@ import (
 	"golang.org/x/crypto/ssh"
 	"tailscale.com/types/key"
 
-	"allmyram/internal/join"
-	"allmyram/internal/laptopdir"
-	"allmyram/internal/transport"
-	"allmyram/internal/trust"
+	"allmyram.org/internal/join"
+	"allmyram.org/internal/laptopdir"
+	"allmyram.org/internal/transport"
+	"allmyram.org/internal/trust"
 )
 
 // InviteWait is how long an invite waits for a runner to connect.

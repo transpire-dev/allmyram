@@ -21,8 +21,8 @@ import (
 	"golang.org/x/crypto/ssh"
 	"tailscale.com/types/key"
 
-	"allmyram/internal/skew"
-	"allmyram/internal/trust"
+	"allmyram.org/internal/skew"
+	"allmyram.org/internal/trust"
 )
 
 // MaxMessage is the largest join message either side reads. Every frame is a

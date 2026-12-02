@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"allmyram/job"
+	"allmyram.org/job"
 )
 
 func TestPads(t *testing.T) {

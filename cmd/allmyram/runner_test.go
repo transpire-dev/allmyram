@@ -26,9 +26,9 @@ import (
 	"golang.org/x/crypto/ssh"
 	"tailscale.com/types/key"
 
-	"allmyram/internal/runner"
-	"allmyram/internal/skew"
-	"allmyram/internal/vmimage"
+	"allmyram.org/internal/runner"
+	"allmyram.org/internal/skew"
+	"allmyram.org/internal/vmimage"
 )
 
 func TestLoadHostKey(t *testing.T) {

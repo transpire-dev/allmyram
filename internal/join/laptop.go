@@ -14,10 +14,10 @@ import (
 	"net/netip"
 	"time"
 
-	"allmyram/internal/runner"
-	"allmyram/internal/skew"
-	"allmyram/internal/transport"
-	"allmyram/internal/trust"
+	"allmyram.org/internal/runner"
+	"allmyram.org/internal/skew"
+	"allmyram.org/internal/transport"
+	"allmyram.org/internal/trust"
 
 	"github.com/tailscale/tailcat"
 	"golang.org/x/crypto/ssh"

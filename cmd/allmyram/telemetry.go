@@ -15,13 +15,13 @@ import (
 
 	"tailscale.com/types/key"
 
-	"allmyram/internal/hostmetrics"
-	"allmyram/internal/otlplink"
-	"allmyram/internal/runner"
-	"allmyram/internal/shipper"
-	"allmyram/internal/telemetry"
-	"allmyram/internal/transport"
-	"allmyram/internal/trust"
+	"allmyram.org/internal/hostmetrics"
+	"allmyram.org/internal/otlplink"
+	"allmyram.org/internal/runner"
+	"allmyram.org/internal/shipper"
+	"allmyram.org/internal/telemetry"
+	"allmyram.org/internal/transport"
+	"allmyram.org/internal/trust"
 )
 
 // runnerTelemetry keeps the runner's telemetry while the runner holds a sink

@@ -18,7 +18,7 @@ import (
 	"github.com/google/renameio/v2"
 	"github.com/tailscale/tailcat"
 
-	"allmyram/internal/otlplink"
+	"allmyram.org/internal/otlplink"
 )
 
 // RunnerEntry is one runner the sink collects from. Address is the

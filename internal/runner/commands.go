@@ -17,8 +17,8 @@ import (
 	"strings"
 	"time"
 
-	"allmyram/internal/crilog"
-	"allmyram/internal/sshsrv"
+	"allmyram.org/internal/crilog"
+	"allmyram.org/internal/sshsrv"
 )
 
 // maxSubmitBytes bounds a submit request read from a client.

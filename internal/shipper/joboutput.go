@@ -13,9 +13,9 @@ import (
 	"path/filepath"
 	"time"
 
-	"allmyram/internal/crilog"
-	"allmyram/internal/otlplink"
-	"allmyram/internal/telemetry"
+	"allmyram.org/internal/crilog"
+	"allmyram.org/internal/otlplink"
+	"allmyram.org/internal/telemetry"
 
 	"github.com/google/renameio/v2"
 )

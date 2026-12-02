@@ -42,7 +42,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	runtimeapi "k8s.io/cri-api/pkg/apis/runtime/v1"
 
-	"allmyram/internal/cri"
+	"allmyram.org/internal/cri"
 )
 
 const (

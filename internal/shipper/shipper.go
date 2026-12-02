@@ -10,8 +10,8 @@ import (
 	"sync"
 	"time"
 
-	"allmyram/internal/otlplink"
-	"allmyram/internal/telemetry"
+	"allmyram.org/internal/otlplink"
+	"allmyram.org/internal/telemetry"
 )
 
 const (

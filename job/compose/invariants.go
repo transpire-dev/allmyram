@@ -10,7 +10,7 @@ import (
 
 	"github.com/compose-spec/compose-go/v2/types"
 
-	"allmyram/job"
+	"allmyram.org/job"
 )
 
 // checkJob refuses, in Compose's terms, what job.Validate would refuse in

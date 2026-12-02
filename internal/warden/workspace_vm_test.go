@@ -19,9 +19,9 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"allmyram/internal/cgroup"
-	"allmyram/internal/cri"
-	"allmyram/job"
+	"allmyram.org/internal/cgroup"
+	"allmyram.org/internal/cri"
+	"allmyram.org/job"
 )
 
 // copyOwner returns the uid and gid the copy tests give the workspace: the

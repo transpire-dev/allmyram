@@ -18,9 +18,9 @@ import (
 	"testing"
 	"time"
 
-	"allmyram/internal/runner"
-	"allmyram/internal/trust"
-	"allmyram/internal/trust/trusttest"
+	"allmyram.org/internal/runner"
+	"allmyram.org/internal/trust"
+	"allmyram.org/internal/trust/trusttest"
 
 	"golang.org/x/crypto/ssh"
 	"tailscale.com/types/key"

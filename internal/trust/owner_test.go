@@ -4,11 +4,11 @@
 package trust_test
 
 import (
-	"allmyram/internal/trust"
+	"allmyram.org/internal/trust"
 	"errors"
 	"testing"
 
-	"allmyram/internal/trust/trusttest"
+	"allmyram.org/internal/trust/trusttest"
 )
 
 func TestOwnerSignerVerifies(t *testing.T) {

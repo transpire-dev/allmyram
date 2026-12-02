@@ -19,10 +19,10 @@ import (
 	"testing"
 	"time"
 
-	"allmyram/internal/runner"
-	"allmyram/internal/selfcheck"
-	"allmyram/internal/warden"
-	"allmyram/job"
+	"allmyram.org/internal/runner"
+	"allmyram.org/internal/selfcheck"
+	"allmyram.org/internal/warden"
+	"allmyram.org/job"
 )
 
 var (

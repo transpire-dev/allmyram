@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"allmyram/internal/laptopdir"
+	"allmyram.org/internal/laptopdir"
 )
 
 // `allmyram invite` and `allmyram install --join` over real tailcat: the Mac

@@ -14,9 +14,9 @@ import (
 	"golang.org/x/crypto/ssh"
 	"tailscale.com/types/key"
 
-	"allmyram/internal/laptopdir"
-	"allmyram/internal/sshsrv"
-	"allmyram/internal/trust"
+	"allmyram.org/internal/laptopdir"
+	"allmyram.org/internal/sshsrv"
+	"allmyram.org/internal/trust"
 )
 
 // serveSink serves, on loopback, an sshsrv in role sink named name, with a

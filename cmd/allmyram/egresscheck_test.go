@@ -15,9 +15,9 @@ import (
 	"testing"
 	"time"
 
-	"allmyram/internal/runner"
-	"allmyram/internal/selfcheck"
-	"allmyram/internal/warden"
+	"allmyram.org/internal/runner"
+	"allmyram.org/internal/selfcheck"
+	"allmyram.org/internal/warden"
 )
 
 type noBackend struct{}

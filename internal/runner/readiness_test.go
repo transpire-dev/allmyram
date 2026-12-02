@@ -15,9 +15,9 @@ import (
 	"testing"
 	"time"
 
-	"allmyram/internal/telemetry"
-	"allmyram/internal/warden"
-	"allmyram/job"
+	"allmyram.org/internal/telemetry"
+	"allmyram.org/internal/warden"
+	"allmyram.org/job"
 )
 
 // fastCheck is a healthcheck with timings short enough for tests.

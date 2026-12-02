@@ -10,9 +10,9 @@ import (
 	"strings"
 	"time"
 
-	"allmyram/internal/limavm"
-	"allmyram/internal/selfcheck"
-	"allmyram/internal/warden"
+	"allmyram.org/internal/limavm"
+	"allmyram.org/internal/selfcheck"
+	"allmyram.org/internal/warden"
 )
 
 const (

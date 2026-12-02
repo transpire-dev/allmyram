@@ -18,8 +18,8 @@ import (
 	"testing"
 	"time"
 
-	"allmyram/internal/laptopdir"
-	"allmyram/internal/transport"
+	"allmyram.org/internal/laptopdir"
+	"allmyram.org/internal/transport"
 )
 
 // cliInvite is `allmyram invite` running in the background.

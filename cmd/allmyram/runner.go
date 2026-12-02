@@ -27,17 +27,17 @@ import (
 	"golang.org/x/crypto/ssh"
 	"tailscale.com/types/key"
 
-	"allmyram/internal/egress"
-	"allmyram/internal/limavm"
-	"allmyram/internal/runner"
-	"allmyram/internal/selfcheck"
-	"allmyram/internal/skew"
-	"allmyram/internal/sshsrv"
-	"allmyram/internal/transport"
-	"allmyram/internal/trust"
-	"allmyram/internal/vmimage"
-	"allmyram/internal/vmpayload"
-	"allmyram/internal/warden"
+	"allmyram.org/internal/egress"
+	"allmyram.org/internal/limavm"
+	"allmyram.org/internal/runner"
+	"allmyram.org/internal/selfcheck"
+	"allmyram.org/internal/skew"
+	"allmyram.org/internal/sshsrv"
+	"allmyram.org/internal/transport"
+	"allmyram.org/internal/trust"
+	"allmyram.org/internal/vmimage"
+	"allmyram.org/internal/vmpayload"
+	"allmyram.org/internal/warden"
 )
 
 func runRunner(args []string, stdout, stderr io.Writer) int {

@@ -12,7 +12,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"allmyram/job"
+	"allmyram.org/job"
 )
 
 func TestHealthcheckArgv(t *testing.T) {

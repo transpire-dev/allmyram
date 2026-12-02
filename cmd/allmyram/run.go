@@ -21,13 +21,13 @@ import (
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/term"
 
-	"allmyram/internal/client"
-	"allmyram/internal/laptopdir"
-	"allmyram/internal/owner"
-	"allmyram/internal/snapshot"
-	"allmyram/internal/trust"
-	"allmyram/job"
-	"allmyram/job/compose"
+	"allmyram.org/internal/client"
+	"allmyram.org/internal/laptopdir"
+	"allmyram.org/internal/owner"
+	"allmyram.org/internal/snapshot"
+	"allmyram.org/internal/trust"
+	"allmyram.org/job"
+	"allmyram.org/job/compose"
 )
 
 // configFlag adds --config, the client config, to fs.

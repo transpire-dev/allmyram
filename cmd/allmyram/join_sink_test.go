@@ -15,11 +15,11 @@ import (
 
 	"tailscale.com/types/key"
 
-	"allmyram/internal/join"
-	"allmyram/internal/runner"
-	"allmyram/internal/transport"
-	"allmyram/internal/trust"
-	"allmyram/internal/trust/trusttest"
+	"allmyram.org/internal/join"
+	"allmyram.org/internal/runner"
+	"allmyram.org/internal/transport"
+	"allmyram.org/internal/trust"
+	"allmyram.org/internal/trust/trusttest"
 )
 
 // The sink's side of `allmyram join --sink`: it makes its host key and

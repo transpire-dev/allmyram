@@ -22,11 +22,11 @@ import (
 	"golang.org/x/crypto/ssh"
 	"tailscale.com/types/key"
 
-	"allmyram/internal/join"
-	"allmyram/internal/runner"
-	"allmyram/internal/transport"
-	"allmyram/internal/trust"
-	"allmyram/internal/trust/trusttest"
+	"allmyram.org/internal/join"
+	"allmyram.org/internal/runner"
+	"allmyram.org/internal/transport"
+	"allmyram.org/internal/trust"
+	"allmyram.org/internal/trust/trusttest"
 )
 
 // testAddr is a well-formed tailcat address nobody listens on.

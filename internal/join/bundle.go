@@ -9,8 +9,8 @@ import (
 	"errors"
 	"fmt"
 
-	"allmyram/internal/runner"
-	"allmyram/internal/trust"
+	"allmyram.org/internal/runner"
+	"allmyram.org/internal/trust"
 
 	"golang.org/x/crypto/ssh"
 )

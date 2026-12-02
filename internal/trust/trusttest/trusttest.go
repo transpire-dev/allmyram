@@ -6,7 +6,7 @@
 package trusttest
 
 import (
-	"allmyram/internal/trust"
+	"allmyram.org/internal/trust"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"

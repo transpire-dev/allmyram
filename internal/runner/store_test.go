@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"allmyram/job"
+	"allmyram.org/job"
 )
 
 func sampleRecord(id, key string) Record {

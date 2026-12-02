@@ -23,12 +23,12 @@ import (
 	"golang.org/x/crypto/ssh"
 	"google.golang.org/protobuf/proto"
 
-	"allmyram/internal/otlplink"
-	"allmyram/internal/runner"
-	"allmyram/internal/sink"
-	"allmyram/internal/sshsrv"
-	"allmyram/internal/trust"
-	"allmyram/internal/trust/trusttest"
+	"allmyram.org/internal/otlplink"
+	"allmyram.org/internal/runner"
+	"allmyram.org/internal/sink"
+	"allmyram.org/internal/sshsrv"
+	"allmyram.org/internal/trust"
+	"allmyram.org/internal/trust/trusttest"
 )
 
 // dialRecorder stands in for dialing runners over tailcat: each dial waits
