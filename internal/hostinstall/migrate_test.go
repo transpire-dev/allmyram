@@ -57,6 +57,8 @@ func TestDecideSystemConfig(t *testing.T) {
 		{"put back by an earlier run", debian, true, false, configRestored},
 		{"removed by an earlier run", nil, false, false, configRestored},
 		{"removed, but a backup appeared", nil, false, true, leaveConfig},
+		{"edited, its first comment gone, still naming allmyram's runsc settings",
+			[]byte(strings.SplitN(string(legacy), "\n", 4)[3]), true, false, leaveConfig},
 	} {
 		if got := decideSystemConfig(c.current, c.exists, c.backup, 997); got != c.want {
 			t.Errorf("%s: %v, want %v", c.name, got, c.want)

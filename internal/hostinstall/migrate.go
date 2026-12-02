@@ -14,6 +14,10 @@ import (
 // wrote; nothing this installer writes has it.
 const installShConfigTag = "config for an allmyram runner host"
 
+// legacyRunscConfig is gVisor's settings for install.sh's runsc runtime,
+// which its containerd config names.
+const legacyRunscConfig = "/etc/containerd/allmyram-runsc.toml"
+
 // legacyConfigUnchanged reports whether current is byte for byte the system
 // containerd config install.sh wrote on a host whose allmyram-warden group
 // has gid wardenGID: deploy/linux/legacy/containerd-cri-1.7.toml with the gid
@@ -39,7 +43,8 @@ const (
 	// so containerd goes back to its built-in defaults.
 	removeConfig
 	// configRestored: neither install.sh's config nor its backup is left,
-	// as an earlier run (or the owner) left it.
+	// and the config does not name install.sh's runsc settings, as an
+	// earlier run (or the owner) left it.
 	configRestored
 	// leaveConfig: the config was edited since install.sh wrote it, so it
 	// stays, with the backup, for the owner to sort out by hand.
@@ -52,7 +57,9 @@ func (a systemConfigAction) String() string {
 
 // decideSystemConfig decides what to do with the system containerd's config,
 // current, from whether it and install.sh's backup of the one before it
-// exist. Only a config still exactly as install.sh wrote it is replaced.
+// exist. Only a config still exactly as install.sh wrote it is replaced, and
+// one that still names install.sh's runsc settings counts as edited, so the
+// files it names stay.
 func decideSystemConfig(current []byte, configExists, backupExists bool, wardenGID int) systemConfigAction {
 	switch {
 	case configExists && legacyConfigUnchanged(current, wardenGID):
@@ -60,7 +67,8 @@ func decideSystemConfig(current []byte, configExists, backupExists bool, wardenG
 			return putBackConfig
 		}
 		return removeConfig
-	case !backupExists && !bytes.Contains(current, []byte(installShConfigTag)):
+	case !backupExists && !bytes.Contains(current, []byte(installShConfigTag)) &&
+		!bytes.Contains(current, []byte(legacyRunscConfig)):
 		return configRestored
 	default:
 		return leaveConfig

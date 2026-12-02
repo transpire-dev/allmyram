@@ -25,7 +25,6 @@ const (
 	// install.sh's warden used.
 	systemContainerdSocket = "/run/containerd/containerd.sock"
 	legacyConfigBackup     = containerdConfig + ".before-allmyram-install"
-	legacyRunscConfig      = "/etc/containerd/allmyram-runsc.toml"
 	legacyRunnerName       = etcDir + "/runner-name"
 	wardenConfig           = etcDir + "/warden.json"
 	systemCRITimeout       = 2 * time.Minute
@@ -33,12 +32,14 @@ const (
 
 // legacyFiles are what install.sh put in place for the system containerd's
 // gVisor runtime and network. Its config names them, so they go only with it.
+// runsc and its settings go last: GatherFacts recognises an install.sh host by
+// the two together, so a rerun after an interrupted removal finds the rest.
 var legacyFiles = []string{
-	"/usr/local/bin/runsc",
 	"/usr/local/bin/containerd-shim-runsc-v1",
 	"/usr/local/bin/gvisor-bin",
-	legacyRunscConfig,
 	"/etc/cni/net.d/05-allmyram-egress.conflist",
+	legacyRunscConfig,
+	"/usr/local/bin/runsc",
 }
 
 // migrateFromInstallSh moves a host install.sh set up off the system
@@ -138,7 +139,16 @@ func wardenOnSystemContainerd() (bool, error) {
 // removeSystemPods removes the pods the warden made in the system containerd:
 // those carrying its run-id label. Every other pod, and every image, stays.
 func removeSystemPods(stdout io.Writer) error {
+	byHand := func(why string) {
+		fmt.Fprintf(stdout, "%s, so allmyram's pods in it, if any, stay. crictl (cri-tools) lists them:\n"+
+			"  sudo crictl --runtime-endpoint unix://%[2]s pods --namespace '^allmyram$'\n"+
+			"and removes one:\n"+
+			"  sudo crictl --runtime-endpoint unix://%[2]s rmp -f POD-ID\n", why, systemContainerdSocket)
+	}
 	if !unitActive("containerd") || !exists(systemContainerdSocket) {
+		// Starting it to ask would change what the owner chose. Its pods
+		// stopped with it; their records stay until it runs again.
+		byHand("the system containerd is not running")
 		return nil
 	}
 	c, err := cri.New(systemContainerdSocket)
@@ -150,7 +160,9 @@ func removeSystemPods(stdout io.Writer) error {
 	defer cancel()
 	pods, err := c.Pods(ctx)
 	if err != nil {
-		return fmt.Errorf("listing the system containerd's pods to remove allmyram's: %w", err)
+		// A config put back by an interrupted run may have no CRI to ask.
+		byHand(fmt.Sprintf("listing the system containerd's pods failed (%v)", err))
+		return nil
 	}
 	for _, p := range pods {
 		runID, ok := p.Labels[warden.LabelRunID]
@@ -169,6 +181,10 @@ func removeSystemPods(stdout io.Writer) error {
 // before install.sh, when install.sh's is unchanged, and restarts containerd
 // if it is running on allmyram's config. It reports whether the config is
 // restored, false when an edited one was left in place.
+//
+// Whether to restart is asked of the running containerd, not taken from
+// what this run changed: one that install.sh never restarted onto its config
+// must not restart, and one still on it after an interrupted run must.
 func restoreSystemContainerd(stdout io.Writer) (restored bool, err error) {
 	current, err := os.ReadFile(containerdConfig)
 	configExists := err == nil
@@ -180,39 +196,31 @@ func restoreSystemContainerd(stdout io.Writer) (restored bool, err error) {
 		gid = -1 // no gid install.sh could have written
 	}
 	action := decideSystemConfig(current, configExists, exists(legacyConfigBackup), gid)
-	changed := false
 	switch action {
 	case putBackConfig:
 		if err := os.Rename(legacyConfigBackup, containerdConfig); err != nil {
 			return false, err
 		}
 		fmt.Fprintf(stdout, "put back %s from %s\n", containerdConfig, legacyConfigBackup)
-		changed = true
 	case removeConfig:
 		if err := os.Remove(containerdConfig); err != nil {
 			return false, err
 		}
 		fmt.Fprintf(stdout, "removed install.sh's %s: there was none before it\n", containerdConfig)
-		changed = true
 	case leaveConfig:
 		fmt.Fprintf(stdout, "left %s: it changed since install.sh wrote it\n", containerdConfig)
 		return false, nil
 	}
 
-	// Restarted only if it is running, and only while it runs on allmyram's
-	// config: one put back by an interrupted run counts too.
 	if !unitActive("containerd") {
 		return true, nil
 	}
-	if !changed {
-		onLegacy, err := systemContainerdOnLegacyConfig()
-		if err != nil {
-			fmt.Fprintf(stdout, "warning: could not ask the system containerd which config it runs (%v); restart it if it still has the runsc runtime: sudo systemctl restart containerd\n", err)
-			return true, nil
-		}
-		if !onLegacy {
-			return true, nil
-		}
+	onLegacy, err := systemContainerdOnLegacyConfig()
+	if err != nil {
+		// Its runsc files go next, so one that may still use them restarts.
+		fmt.Fprintf(stdout, "could not ask the system containerd which config it runs (%v), so it restarts\n", err)
+	} else if !onLegacy {
+		return true, nil
 	}
 	if err := run("systemctl", "restart", "containerd"); err != nil {
 		journalTail("containerd", 10, stdout)

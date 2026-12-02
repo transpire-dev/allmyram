@@ -67,11 +67,14 @@ func GatherFacts() (Facts, error) {
 		return Facts{}, err
 	}
 
-	// install.sh left at least one of these; this installer leaves none.
+	// install.sh left at least one of these; this installer leaves none. The
+	// migration moves runner-name last, so a host it has not finished stays
+	// recognised.
 	cfg, _ := os.ReadFile(containerdConfig)
 	f.InstallShHost = exists(containerdConfig+".before-allmyram-install") ||
 		bytes.Contains(cfg, []byte(installShConfigTag)) ||
-		(exists("/usr/local/bin/runsc") && exists("/etc/containerd/allmyram-runsc.toml"))
+		(exists("/usr/local/bin/runsc") && exists("/etc/containerd/allmyram-runsc.toml")) ||
+		exists(legacyRunnerName)
 
 	f.SinkUnitName = sinkUnitName(sinkUnitPath)
 	_, e := deploy.HostPayload.Open("hostpayload/linux-" + runtime.GOARCH + "/payload.tar.zst")
