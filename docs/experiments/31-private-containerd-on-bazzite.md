@@ -170,27 +170,36 @@ only in journald.
 
 #### What k3s does
 
-k3s also runs a private containerd (`k3s-io/k3s` at `7b983f3`,
-`pkg/agent/templates/templates.go`, `pkg/agent/config/config.go` and
-`config_linux.go`, `pkg/agent/flannel/setup.go`, `install.sh`):
+k3s also runs a private containerd. Sources, all in `k3s-io/k3s` at commit
+`7b983f3649922ff69f8be4951bd6915a81aea685`: `pkg/agent/templates/templates.go`
+(the version-3 template, lines 180–326), `pkg/agent/containerd/config_linux.go`,
+`pkg/agent/config/config.go`, `pkg/agent/config/config_linux.go`,
+`pkg/agent/flannel/setup.go`, `pkg/rootless/mounts.go` and `install.sh`.
+"Not set" means the key does not occur in `templates.go` at that commit
+(`grep -c` finds 0 for `ttrpc`, `debug`, `netns`, `socket_dir`,
+`stream_processors`, `ocicrypt`, `image-verifier` and `Root =`); GitHub code
+search of the repository (default branch, 2026-12-02) also finds no
+`netns_mounts_under_state_dir` anywhere and no `ttrpc` under `pkg/agent`.
+Rows that say what then happens at runtime follow from containerd's
+defaults and are inferred; k3s was not run.
 
 | Default | k3s | Here |
 |---|---|---|
-| config format | `version = 3` template (k3s passes `-a`, `--state`, `--root` on the command line only for older versions) | `version = 4` |
-| root | `/var/lib/rancher/k3s/agent/containerd` | `root` |
-| state, gRPC socket | `/run/k3s/containerd`, `…/containerd.sock` | `state`, `server.v1.grpc` `address` |
-| ttrpc address | not set | set; containerd 2.4.2's `server.go` falls back to `/run/containerd/containerd.sock.ttrpc` when it is empty |
+| config format | `version = 3` (`templates.go:183`); `-a`, `--state`, `--root` go on the command line only when `ConfigVersion < 3` (`pkg/agent/containerd/config_linux.go:47`) | `version = 4` |
+| root | `<data dir>/agent/containerd` (`pkg/agent/config/config.go:569`; data dir `/var/lib/rancher/k3s`) | `root` |
+| state, gRPC socket | `/run/k3s/containerd`, `…/containerd.sock` (`pkg/agent/config/config_linux.go:18-19`; `templates.go:186-189`) | `state`, `server.v1.grpc` `address` |
+| ttrpc address | not set | set; when it is empty, containerd v2.4.2's `cmd/containerd/server/server.go:155-156` uses `defaults.DefaultAddress + ".ttrpc"`, which is `/run/containerd/containerd.sock.ttrpc` |
 | debug address | not set (off) | set |
-| `opt` | `path` = containerd's root | `path` under the root |
-| CNI | `bin_dirs` = k3s's data bin dir, `conf_dir` = `/var/lib/rancher/k3s/agent/etc/cni/net.d` (when k3s runs flannel) | the same keys |
-| `/var/lib/cni` | used as is; uninstall runs `rm -rf /var/lib/cni/`; only rootless mode bind-mounts it from k3s's state | bind-mounted in the unit |
-| netns | not set: namespaces go to `/run/netns` (uninstall unmounts `/run/netns/cni-*`) | `netns_mounts_under_state_dir = true` |
-| runc state root | not set (`/run/containerd/runc`) | `Root` in runc's options |
+| `opt` | `path` = `<data dir>/agent/containerd`, the same as root (`config.go:572`, `templates.go:191-192`) | `path` under the root |
+| CNI | `bin_dirs` = the directory holding k3s's `host-local`, `conf_dir` = `<data dir>/agent/etc/cni/net.d`, set when k3s runs flannel (`pkg/agent/flannel/setup.go:185-186`; `templates.go:225-228`) | the same keys |
+| `/var/lib/cni` | no setting; uninstall runs `rm -rf /var/lib/cni/` (`install.sh:892`); rootless mode alone mounts k3s's state over it (`pkg/rootless/mounts.go:36`) | bind-mounted in the unit |
+| netns | not set, so containerd's default `netns_mounts_under_state_dir = false` applies (inferred: namespaces in `/run/netns`, which uninstall unmounts, `install.sh:885`) | `netns_mounts_under_state_dir = true` |
+| runc state root | not set (inferred default `/run/containerd/runc`; runc's shim source not read) | `Root` in runc's options; run 2 showed `/run/allmyram/containerd/runc/k8s.io` in use |
 | shim sockets | not set | `socket_dir`, and see the runsc shim below |
-| NRI | disabled only in rootless (user namespace) mode | disabled |
-| imports | its own `config-v3.toml.d/*.toml` | none |
+| NRI | disabled only inside `{{ if .IsRunningInUserNS }}` (`templates.go:322-325`) | disabled |
+| imports | its own `config-v3.toml.d/*.toml` (`templates.go:184`) | none |
 | ocicrypt, image verifier | not set | moved |
-| SELinux | the `k3s-selinux` rpm (its own policy and file contexts); `enable_selinux` true when k3s runs as `container_runtime_t` | equivalences or a CIL module; `enable_selinux` false |
+| SELinux | the `k3s-selinux` rpm (`install.sh:584-727`); `enable_selinux = {{ .NodeConfig.SELinux }}` (`templates.go:199`), and `pkg/agent/containerd/selinux.go` checks whether k3s runs as `container_runtime_t` (how that sets `NodeConfig.SELinux` was not read) | equivalences or a CIL module; `enable_selinux` false |
 
 ### What we learned
 
@@ -264,8 +273,12 @@ imports = []
 ```
 
 and `/etc/allmyram/containerd/runsc.toml`, whose top-level `root` is the
-runsc shim's state root (gVisor's `pkg/shim/v1/runsc/options.go`, `toml:"root"`;
-default `/run/containerd/runsc`):
+runsc shim's state root. In `google/gvisor` at tag `release-20261116.0`:
+`pkg/shim/v1/runsc/options.go:71` (`Root string \`toml:"root"\``), read from
+the `ConfigPath` file by `pkg/shim/v1/runsc/container.go:103-106`; when it is
+empty, `pkg/shim/v1/proc/init.go:110-111` uses `RunscRoot`,
+`"/run/containerd/runsc"` (`pkg/shim/v1/proc/proc.go:21`). Runs 1–7 showed
+runsc started with `--root=/run/allmyram/containerd/runsc/k8s.io`.
 
 ```toml
 root = '/run/allmyram/containerd/runsc'
@@ -282,32 +295,51 @@ Notes on the keys:
 - **Stream processors.** containerd registers two ocicrypt decoders by
   default, with `--decryption-keys-path /etc/containerd/ocicrypt/keys` and
   `OCICRYPT_KEYPROVIDER_CONFIG=/etc/containerd/ocicrypt/ocicrypt_keyprovider.conf`
-  (`streamProcessors()` in `cmd/containerd/command/config.go`). They can't
-  be dropped: containerd starts from its defaults and `mergeConfig` copies a
-  file's `[stream_processors]` entries over them by id (`maps.Copy`), so an
-  entry is only ever replaced. Naming both ids, as above, moves their paths;
+  (containerd v2.4.2, `cmd/containerd/command/config.go:143-171`,
+  `streamProcessors()`). They can't be dropped: containerd starts from
+  `defaultConfig()` (`cmd/containerd/command/main.go:140`, which returns
+  `platformAgnosticDefaultConfig()` with `StreamProcessors:
+  streamProcessors()`, `config.go:124-132`), and `mergeConfig`
+  (`cmd/containerd/server/config/config.go:604-611`) copies a file's
+  `[stream_processors]` entries over them by id with `maps.Copy`, so an
+  entry is only ever replaced. `server.go:140-141` registers every entry
+  left. Naming both ids, as above, moves their paths;
   `config dump` then shows only allmyram's. They run only for encrypted
   layers, through `ctd-decoder` found on `PATH`, which neither the static
   tarball nor this host has.
 - **`imports`.** `config dump` prints
   `imports = ['/etc/containerd/conf.d/*.toml']` even with `imports = []`.
-  That line is the default merged in for display: containerd resolves only
-  the imports each loaded file names (`LoadConfigWithPlugins` calls
-  `resolveImports(path, config.Imports)` on the file just read). Read from
-  the source; not tried with a file in `/etc/containerd/conf.d`, since that
-  directory is the host's.
-- **The runsc shim ignores `socket_dir`.** gVisor release-20261116.0 builds
-  its shim against containerd 2.1.5's shim library, whose `SocketAddress`
-  puts sockets in `/run/containerd/s`; containerd 2.4 passes `socket_dir`
-  in a start parameter that only 2.4's library reads. The runc shim from
-  the 2.4.2 tarball honours it. `-p BindPaths=/run/allmyram/containerd/shim-sockets:/run/containerd/s`
+  The default comes from `platformAgnosticDefaultConfig()`
+  (`cmd/containerd/command/config.go:132`, containerd v2.4.2), and the
+  dump shows the merged struct. Which files are loaded is decided per file:
+  `LoadConfigWithPlugins` (`cmd/containerd/server/config/config.go:450-516`)
+  decodes each file into a fresh `Config` and calls
+  `resolveImports(path, config.Imports)` on that file's own list (line
+  502), so the default pattern is never resolved. That conclusion is read
+  from the source and inferred; it was not tried with a file in
+  `/etc/containerd/conf.d`, since that directory is the host's.
+- **The runsc shim ignores `socket_dir`.** Observed: in runs 1, 3 and 7
+  the runsc shims' sockets were in `/run/containerd/s`; in run 2 the runc
+  shim's socket was in `/run/allmyram/containerd/s`. The source: gVisor `release-20261116.0`'s
+  `go.mod:17` requires `github.com/containerd/containerd/v2 v2.1.5`; its
+  `pkg/shim/v1/manager.go:140` calls `shim.SocketAddress(ctx, opts.Address,
+  grouping, opts.Debug)`; containerd v2.1.5's `pkg/shim/util_unix.go:76-89`
+  returns `filepath.Join(socketRoot, "s")` with `socketRoot =
+  defaults.DefaultStateDir` (`/run/containerd`). containerd v2.4.2 sends the
+  configured directory to the shim as a start parameter
+  (`core/runtime/v2/binary.go:79`, `SocketDir`), which v2.4.2's own shim
+  library reads (`pkg/shim/shim.go:287`, `params.GetSocketDir()`). `-p BindPaths=/run/allmyram/containerd/shim-sockets:/run/containerd/s`
   on the unit moves the runsc shims' sockets too (run 2), but systemd then
   makes an empty `/run/containerd/s` on the host to mount over, which
   `undo` removed.
-- **gVisor's shim reads one more host path:** its `GetRuntimeOptions`
-  looks for `/run/containerd/runsc/config.toml` and then
-  `/etc/containerd/runsc/config.toml` for the `grouping` setting only. On
-  Bazzite neither exists.
+- **gVisor's shim reads one more host path:** `GetRuntimeOptions`
+  (gVisor `release-20261116.0`, `pkg/shim/v1/runsc/options.go:27-54`) looks
+  for `/run/containerd/runsc/config.toml` and then
+  `/etc/containerd/runsc/config.toml`. Two callers read it:
+  `getEnableGrouping()` (`pkg/shim/v1/manager.go:255-260`, `Grouping`) and
+  `pkg/shim/v1/service.go:52` (`rsc.GetRuntimeOptions()`, `rsc` being
+  `pkg/shim/v1/runsc`, line 33), which uses `EnableHibernateServer` and,
+  for that server, `Root`. On Bazzite neither file exists.
 - **Left at their defaults, read-only:** `cdi_spec_dirs` (`/etc/cdi`,
   `/var/run/cdi`; Bazzite has `nvidia.yaml` in both, which the GPU handler
   may want) and NRI's plugin paths (NRI is off).
@@ -332,10 +364,11 @@ is one binary fewer and was the config of the final run.
   `semanage fcontext -a -e` equivalences, the design's first choice, since
   they work; each new `/var/lib/allmyram/bin/<version>` needs its own
   `-e /usr/bin` rule, added before that version runs and deleted with it.
-  (b) the config above, in version 4, with `runsc.toml`'s `root` and the
-  unit's `BindPaths` for `/var/lib/cni`. These move every default path
-  except one: no key moves the runsc shim's sockets out of the host's
-  `/run/containerd/s`, so that ruling waits on Gavin's choice below. (c) `use_internal_loopback = true`;
+  (b) the config above, in version 4, with `runsc.toml`'s `root`, and two
+  `BindPaths=` on `allmyram-containerd.service`:
+  `/var/lib/allmyram/cni:/var/lib/cni` and
+  `/run/allmyram/containerd/shim-sockets:/run/containerd/s` (the runsc
+  shim's sockets, which no key moves; run 2). (c) `use_internal_loopback = true`;
   ship only `bridge` and `host-local`. (d) every tool the design lists is
   on Bazzite.
 - **For Gavin:** the module would make the per-version rule unnecessary
@@ -343,14 +376,20 @@ is one binary fewer and was the config of the final run.
   allmyram's own. Both took effect without a reboot. The design prefers
   equivalences; this spike found no reason they fall short, only the
   bookkeeping per version.
-- **For Gavin:** the runsc shim writes its sockets in the host's
-  `/run/containerd/s` (two sockets per pod while it runs; gone when the pod
-  goes, the directory stays). The choices in view: accept it (the socket
-  names hash allmyram's own socket path, so they can't collide with the
-  host's shims), or bind a directory of allmyram's over `/run/containerd/s`
-  in the unit, which leaves an empty directory on the host instead (and,
-  untested, presumably creates `/run/containerd` where the host has none). A gVisor
-  release built against containerd 2.4's shim library would end this.
+- **Shim sockets, decided by Gavin (2026-12-02):** "since the user may
+  have their own containerd setup on the machine and we don't want to
+  interact with it... we do need to exist in our own". So the unit
+  bind-mounts allmyram's own directory over `/run/containerd/s`, and the
+  runsc shims' sockets land under `/run/allmyram/containerd`. The cost
+  accepted: systemd makes an empty `/run/containerd/s` on the host as the
+  mount point (seen in run 2; where the host has no `/run/containerd` it
+  presumably makes that too, untested). Left on the host's side the
+  sockets would not have collided with the host's shims, since the name
+  hashes containerd's own address (`opts.Address` in gVisor's
+  `manager.go:140`, hashed at containerd v2.1.5 `pkg/shim/util_unix.go:84-88`),
+  but they would still be allmyram's files in the host's directory. A gVisor
+  release built against containerd 2.4's shim library would make the bind
+  unnecessary.
 - **For Gavin:** pods' network namespaces and mounts live only in
   `allmyram-containerd.service`'s mount namespace (the result of
   `BindPaths=`). Anything outside the unit that opens a pod's namespace by
