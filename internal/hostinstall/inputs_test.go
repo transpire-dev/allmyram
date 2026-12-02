@@ -27,6 +27,8 @@ func TestParseInstallFlags(t *testing.T) {
 		{"auto-update off", []string{"--auto-update", "off"}, Inputs{Role: RoleRunner, AutoUpdate: "off"}, 0, true, ""},
 		{"bad role", []string{"--role", "bogus"}, Inputs{}, 2, false, "--role"},
 		{"bad gpu", []string{"--gpu", "bogus"}, Inputs{}, 2, false, "--gpu"},
+		{"empty gpu", []string{"--gpu="}, Inputs{}, 2, false, "--gpu"},
+		{"empty auto-update", []string{"--auto-update="}, Inputs{}, 2, false, "--auto-update"},
 		{"bad auto-update", []string{"--auto-update", "maybe"}, Inputs{}, 2, false, "--auto-update"},
 		{"stray operand", []string{"extra"}, Inputs{}, 2, false, "unexpected arguments"},
 		{"help", []string{"-h"}, Inputs{}, 0, false, "--join"},

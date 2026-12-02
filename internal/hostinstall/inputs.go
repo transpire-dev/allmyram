@@ -81,23 +81,26 @@ func ParseInstallFlags(args []string, stderr io.Writer) (in Inputs, code int, ok
 		return Inputs{}, 2, false
 	}
 
+	// Validated only when given: an absent --gpu or --auto-update keeps what
+	// install.json has, and an empty one is refused.
+	given := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { given[f.Name] = true })
+
 	switch Role(*role) {
 	case RoleRunner, RoleSink:
 	default:
 		fmt.Fprintf(stderr, "allmyram-warden install: --role must be runner or sink, got %q\n", *role)
 		return Inputs{}, 2, false
 	}
-	if *gpu != "" && *gpu != "auto" && *gpu != "off" {
+	if given["gpu"] && *gpu != "auto" && *gpu != "off" {
 		fmt.Fprintf(stderr, "allmyram-warden install: --gpu must be auto or off, got %q\n", *gpu)
 		return Inputs{}, 2, false
 	}
-	if *autoUpdate != "" && *autoUpdate != "on" && *autoUpdate != "off" {
+	if given["auto-update"] && *autoUpdate != "on" && *autoUpdate != "off" {
 		fmt.Fprintf(stderr, "allmyram-warden install: --auto-update must be on or off, got %q\n", *autoUpdate)
 		return Inputs{}, 2, false
 	}
 	if Role(*role) == RoleSink {
-		given := map[string]bool{}
-		fs.Visit(func(f *flag.Flag) { given[f.Name] = true })
 		for _, f := range runnerOnlyFlags {
 			if given[f] {
 				fmt.Fprintf(stderr, "allmyram-warden install: --%s is for a runner and does nothing with --role sink\n", f)
