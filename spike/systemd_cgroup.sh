@@ -54,6 +54,8 @@ out="${OUT:-$(getent passwd "$user" | cut -d: -f6)/allmyram-plan/spike/out32}"
 die() { echo "systemd_cgroup: $*" >&2; exit 1; }
 say() { echo "== $*"; }
 need_root() { [[ $EUID -eq 0 ]] || die "run as root (sudo)"; }
+# A pod's NAME names files under $state, so it must be a plain word.
+check_name() { [[ ${1:-} =~ ^[a-z0-9][a-z0-9-]*$ ]] || die "pod name ${1:-<none>} must match [a-z0-9][a-z0-9-]*"; }
 # crictl, without its warning that /etc/crictl.yaml is missing.
 crictl() { "$crictl_bin" --runtime-endpoint "$sock" --image-endpoint "$sock" "$@" 2> >(grep -v 'level=warning msg="Config' >&2); }
 
@@ -139,7 +141,7 @@ EOF
 
 # pod NAME: a job's slice and its gVisor pod, as the warden would make them.
 cmd_pod() {
-  local name=${1:?pod needs a name}; shift
+  local name=${1:-}; check_name "$name"; shift
   local as=root mem=268435456 cpu=500 pids=128 cmdline='sleep 3600' runtime=runsc
   while [[ $# -gt 0 ]]; do
     case $1 in
@@ -153,6 +155,7 @@ cmd_pod() {
     esac
   done
   [[ -e $state/$name.env ]] && die "pod $name exists; rm it first"
+  crictl pull "$image" >/dev/null || die "pull $image failed"
   mkdir -p "$state/$name"
   local hex rid slice
   hex=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
@@ -169,7 +172,9 @@ cmd_pod() {
     CPUQuotaPerSecUSec t $((cpu * 1000)) CPUWeight t 0 \
     TasksMax t "$pids" 0 || die "StartTransientUnit $slice as $as failed"
   printf 'rid=%s\nslice=%s\n' "$rid" "$slice" > "$state/$name.env"
-  systemctl is-active "$slice"
+  # StartTransientUnit returns once the job is queued; wait for the slice.
+  for _ in $(seq 50); do systemctl is-active -q "$slice" && break; sleep 0.1; done
+  systemctl is-active "$slice" || die "$slice did not become active"
   cat > "$state/$name/pod.json" <<EOF
 {"metadata": {"name": "$rid", "uid": "$rid", "namespace": "allmyram-spike", "attempt": 0},
  "hostname": "$rid", "log_directory": "$state/$name/logs",
@@ -177,10 +182,13 @@ cmd_pod() {
  "linux": {"cgroup_parent": "$slice",
            "security_context": {"namespace_options": {"network": 0, "pid": 0, "ipc": 0}}}}
 EOF
+  # The command as a JSON string: backslashes, then double quotes, escaped.
+  local cmd_json=${cmdline//\\/\\\\}
+  cmd_json=${cmd_json//\"/\\\"}
   # Container limits too, to see where containerd and runsc put them.
   cat > "$state/$name/container.json" <<EOF
 {"metadata": {"name": "main"}, "image": {"image": "$image"},
- "command": ["sh", "-c", "$cmdline"], "log_path": "main.log",
+ "command": ["sh", "-c", "$cmd_json"], "log_path": "main.log",
  "labels": {"allmyram-spike": "$name"},
  "linux": {"resources": {"memory_limit_in_bytes": $mem, "cpu_period": 100000, "cpu_quota": $((cpu * 100))},
            "security_context": {"namespace_options": {"network": 0, "pid": 0, "ipc": 0}}}}
@@ -189,14 +197,16 @@ EOF
   local pod ctr
   pod=$(crictl runp --runtime "$runtime" "$state/$name/pod.json") || { echo "$pod"; journalctl -u allmyram-containerd --no-pager -n 30; die "runp failed"; }
   echo "pod $pod"
+  printf 'pod=%s\n' "$pod" >> "$state/$name.env"
   ctr=$(crictl create "$pod" "$state/$name/container.json" "$state/$name/pod.json") || { echo "$ctr"; die "create failed"; }
   crictl start "$ctr" >/dev/null || die "start failed"
-  printf 'pod=%s\nctr=%s\n' "$pod" "$ctr" >> "$state/$name.env"
+  printf 'ctr=%s\n' "$ctr" >> "$state/$name.env"
   crictl ps -a --pod "$pod"
 }
 
 load() {
-  local name=${1:?needs a pod name}
+  local name=${1:-}
+  check_name "$name"
   [[ -e $state/$name.env ]] || die "no pod $name"
   # shellcheck disable=SC1090
   source "$state/$name.env"
@@ -264,9 +274,11 @@ cmd_rm() {
   [[ ${2:-} == --as ]] && as=${3:?}
   local dir
   dir=$(unit_cgroup "$slice")
-  say "removing pod $pod ($rid)"
-  crictl stopp "$pod" || true
-  crictl rmp "$pod" || true
+  if [[ -n ${pod:-} ]]; then
+    say "removing pod $pod ($rid)"
+    crictl stopp "$pod" || true
+    crictl rmp "$pod" || true
+  fi
   echo "after rmp, under $dir: $(find "$dir" -mindepth 1 -type d 2>/dev/null | sed "s|$dir/||" | tr '\n' ' ')"
   say "stopping $slice as $as"
   sd_call "$as" StopUnit ss "$slice" fail || echo "StopUnit failed"
