@@ -137,6 +137,11 @@ func (s *Store) Append(runner, kind string, body []byte) error {
 	if err != nil {
 		return err
 	}
+	// OpenFile's mode is subject to the umask too.
+	if err := f.Chmod(fileMode); err != nil {
+		f.Close()
+		return err
+	}
 	if _, err := f.Write(line.Bytes()); err != nil {
 		f.Close()
 		return err
