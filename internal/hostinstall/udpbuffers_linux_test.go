@@ -107,6 +107,31 @@ func TestApplyUDPBuffersLeavesHighLimitsAlone(t *testing.T) {
 	}
 }
 
+// A limit raised past the target after the plan read it is not lowered.
+func TestApplyUDPBuffersRechecksBeforeWriting(t *testing.T) {
+	const high = 16 << 20
+	procDir, dropIn := fakeUDPBufferHost(t, 212992, 212992)
+	f, err := readUDPBufferFacts(procDir, dropIn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := planUDPBuffers(f)
+	setLimit(t, procDir, rmemMax, high)
+	var out bytes.Buffer
+	if err := applyUDPBuffers(p, procDir, dropIn, false, &out); err != nil {
+		t.Fatal(err)
+	}
+	if want := "raised net.core.wmem_max to 7340032 for tailcat's UDP buffers\n"; out.String() != want {
+		t.Errorf("output %q, want %q", out.String(), want)
+	}
+	if f, err = readUDPBufferFacts(procDir, dropIn); err != nil {
+		t.Fatal(err)
+	}
+	if f.Live[rmemMax] != high {
+		t.Errorf("rmem_max = %d, want %d left alone", f.Live[rmemMax], high)
+	}
+}
+
 func TestApplyUDPBuffersRaisesBoth(t *testing.T) {
 	procDir, dropIn := fakeUDPBufferHost(t, 212992, 212992)
 	out := installUDPBuffers(t, procDir, dropIn)
