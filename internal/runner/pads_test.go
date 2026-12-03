@@ -224,8 +224,8 @@ func TestCloneOutRefusesACancelledContext(t *testing.T) {
 	}
 }
 
-// Cancelling a clone's context stops it part way with the context's error.
-func TestCloneTreeStopsWhenCancelled(t *testing.T) {
+// A clone with an already cancelled context copies nothing and returns the context's error.
+func TestCloneTreeRefusesACancelledContext(t *testing.T) {
 	src := filepath.Join(t.TempDir(), "src")
 	for i := range 50 {
 		f := filepath.Join(src, fmt.Sprintf("d%d", i%5), fmt.Sprintf("f%d", i))
