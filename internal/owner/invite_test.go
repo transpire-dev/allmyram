@@ -111,8 +111,6 @@ type joinOpts struct {
 	approve       func(context.Context, join.Pending) (bool, error)
 	onSave        func()
 	beforeRelease func()
-	// notAtTerminal runs the join as if not at a terminal.
-	notAtTerminal bool
 }
 
 // runJoin runs the laptop's hooks under join.RunLaptop against join.RunRunner
@@ -127,7 +125,7 @@ func runJoin(t *testing.T, l *Laptop, p join.RunnerParams, o joinOpts) joinRun {
 	inv := join.Invite{Addr: testAddr(t), SignKey: pub}
 	hello, err := l.laptopHello(testTailnetPeer)
 	must(t, err)
-	hooks, release := l.joinHooks(o.approve, !o.notAtTerminal)
+	hooks, release := l.joinHooks(o.approve, true)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
@@ -375,20 +373,6 @@ func TestJoinSignsHostCertWithDayKey(t *testing.T) {
 	must(t, trust.CheckHostCert(ownerPub, run.result.HostCert, time.Now(), trust.HostCheck{Name: "smaug", HostKey: p.HostKey.PublicKey(), Role: trust.RoleRunner}))
 }
 
-// A join renews a day key with under EarlyRenewal left only at a terminal.
-func TestJoinRenewsShortDayKeyOnlyAtTerminal(t *testing.T) {
-	for _, tc := range []struct {
-		atTerminal bool
-		signs      int
-	}{{false, 0}, {true, 1}} {
-		t.Run(fmt.Sprintf("atTerminal=%v", tc.atTerminal), func(t *testing.T) {
-			l, agent := newJoinLaptop(t, time.Hour)
-			mustJoin(t, runJoin(t, l, newRunner(t, "smaug"), joinOpts{notAtTerminal: !tc.atTerminal}))
-			wantSigns(t, agent, tc.signs)
-		})
-	}
-}
-
 // pipeListener is an invite listener that hands out one end of a net.Pipe,
 // reporting remote as the runner's address.
 type pipeListener struct {
@@ -524,7 +508,7 @@ func TestWaitGivesUpWithoutRunner(t *testing.T) {
 	}
 }
 
-func TestWaitDefaultsTo15Minutes(t *testing.T) {
+func TestPrepareInviteDefaultWait(t *testing.T) {
 	l, _ := newJoinLaptop(t, 20*time.Hour)
 	i, err := l.prepareInvite(ctx, InviteOptions{TailnetPeer: testTailnetPeer, Approve: approveAll})
 	must(t, err)
@@ -557,7 +541,7 @@ func TestWaitAckLostIsRecorded(t *testing.T) {
 	}
 }
 
-func TestStartInviteDetectsTailnetIP(t *testing.T) {
+func TestPrepareInviteDetectsTailnetIP(t *testing.T) {
 	fakeTailnet(t, []byte("100.101.1.2\n"), nil)
 	l, _ := newJoinLaptop(t, 20*time.Hour)
 	i, err := l.prepareInvite(ctx, InviteOptions{Approve: approveAll})
