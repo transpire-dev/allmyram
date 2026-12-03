@@ -115,12 +115,6 @@ func PlanInstall(in Inputs, f Facts, invite io.Reader) (Plan, error) {
 			name = existingSink
 		}
 	}
-	// A joined sink that install.json does not record has a host certificate
-	// for a name install cannot know; guessing the host's would rewrite its
-	// unit under a name its certificate does not carry.
-	if !runner && !in.Join && name == "" && f.SinkJoined {
-		return p, errors.New("this sink has joined, but install.json does not record its name; pass --name with the name it joined as, or rejoin it with --join")
-	}
 	if name == "" {
 		name, _, _ = strings.Cut(f.Hostname, ".")
 		name = strings.ToLower(name)
