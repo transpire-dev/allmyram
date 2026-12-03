@@ -61,10 +61,14 @@ type clientKeyFile struct {
 // may follow a component prefix such as "wg: ".
 var verboseLine = regexp.MustCompile(`(^|\s)\[v[12]\]`)
 
-// udpBufferWarning matches magicsock's warning that it could not raise its
-// UDP socket buffers. Raising them past the system limit needs CAP_NET_ADMIN,
-// which allmyram's services do not get; the warning itself says the cost is
-// throughput only, and it repeats on every socket rebind.
+// udpBufferWarning matches magicsock's warning that it could not force-set
+// its UDP socket buffers. magicsock first tries SO_RCVBUFFORCE and
+// SO_SNDBUFFORCE, which always fail without CAP_NET_ADMIN, and allmyram's
+// services never get that capability. It then sets SO_RCVBUF and SO_SNDBUF,
+// which the kernel caps at net.core.rmem_max and net.core.wmem_max;
+// allmyram-warden install raises those limits so that set gets the full size.
+// magicsock still warns about the forced set on every socket bind, even when
+// the buffers are full size, so the line is dropped.
 var udpBufferWarning = regexp.MustCompile(`^magicsock: \[warning\] failed to force-set UDP (read|write) buffer size`)
 
 // keyToken matches the node keys, disco keys and pre-shared keys tailcat logs. The server's
