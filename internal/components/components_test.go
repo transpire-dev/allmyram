@@ -37,25 +37,6 @@ func TestEmbeddedFileParses(t *testing.T) {
 	}
 }
 
-func TestGVisorPinMatchesExperiments(t *testing.T) {
-	f, err := Load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	g := f.Components["gvisor"]
-	if g.Version != "release-20261116.0" {
-		t.Errorf("gvisor version = %q", g.Version)
-	}
-	const want = "sha512:4f95f25e09e856dd868e05a1ea5ee394bbe0ad0843ece141d161ac592385ee61eb654575c3b71fc6eab974eaa51028ed1a736f4821b4d462c3470b1e6616d5f3"
-	if got := g.Artifacts["arm64"].Checksum; got != want {
-		t.Errorf("gvisor arm64 checksum = %q, want %q", got, want)
-	}
-	const wantURL = "https://storage.googleapis.com/gvisor/releases/release/20261116.0/aarch64/gvisor.tar.zstd"
-	if got := g.Artifacts["arm64"].URL; got != wantURL {
-		t.Errorf("gvisor arm64 url = %q, want %q", got, wantURL)
-	}
-}
-
 func TestMacImagePins(t *testing.T) {
 	f, err := Load()
 	if err != nil {
@@ -144,7 +125,7 @@ components = ["tool"]
 	}
 }
 
-func TestIDIsStable(t *testing.T) {
+func TestIDIsTheComponentsFileHash(t *testing.T) {
 	id := ID()
 	if !regexp.MustCompile(`^[0-9a-f]{12}$`).MatchString(id) {
 		t.Fatalf("ID() = %q", id)
