@@ -102,7 +102,7 @@ func PlanInstall(in Inputs, f Facts, invite io.Reader) (Plan, error) {
 		}
 	}
 	if len(missing) > 0 {
-		return p, missingTools(missing)
+		return p, missingTools(missing, f.OSFamily)
 	}
 	if f.LegacyHelper {
 		return p, errors.New("an allmyram-helper user or /var/lib/allmyram/helper is left from before the warden's rename, which install.sh did and this installer does not; do it by hand, in order: " +
@@ -281,9 +281,46 @@ func readRegistries(path string) ([]string, error) {
 	return regs, nil
 }
 
-// missingTools names the commands install needs and could not find. Which
-// package provides each differs by distribution, so it leaves that to the
-// owner.
-func missingTools(tools []string) error {
-	return fmt.Errorf("missing commands: %s; install them and rerun", strings.Join(tools, ", "))
+// missingTools names the commands install needs and could not find, and on
+// a distribution family it knows, how to find the package of each. Which
+// package provides a command differs by distribution and release, so it
+// points at the distribution's own lookup rather than naming one.
+func missingTools(tools []string, family string) error {
+	msg := "missing commands: " + strings.Join(tools, ", ") + "; install them and rerun"
+	switch family {
+	case "fedora":
+		var globs []string
+		for _, t := range tools {
+			globs = append(globs, "'*/bin/"+t+"'")
+		}
+		msg += "; find their packages with: dnf provides " + strings.Join(globs, " ")
+	case "debian":
+		var searches []string
+		for _, t := range tools {
+			searches = append(searches, "apt-file search bin/"+t)
+		}
+		msg += "; find their packages with: " + strings.Join(searches, "; ") + " (from the apt-file package)"
+	}
+	return errors.New(msg)
+}
+
+// osFamily reads /etc/os-release's ID and ID_LIKE and says which lookup
+// missingTools can suggest: "fedora", "debian", or "" for any other.
+func osFamily(osRelease string) string {
+	var ids []string
+	for _, line := range strings.Split(osRelease, "\n") {
+		k, v, ok := strings.Cut(line, "=")
+		if ok && (k == "ID" || k == "ID_LIKE") {
+			ids = append(ids, strings.Fields(strings.Trim(v, "\"'"))...)
+		}
+	}
+	for _, id := range ids {
+		switch id {
+		case "fedora", "rhel", "centos":
+			return "fedora"
+		case "debian", "ubuntu":
+			return "debian"
+		}
+	}
+	return ""
 }

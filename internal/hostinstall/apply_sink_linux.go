@@ -62,7 +62,7 @@ func ApplySink(p Plan, f Facts, stdout, stderr io.Writer) int {
 		}
 	}
 	if len(missing) > 0 {
-		return fail(missingTools(missing))
+		return fail(missingTools(missing, f.OSFamily))
 	}
 
 	fmt.Fprintln(stdout, "== users")
