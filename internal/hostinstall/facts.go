@@ -25,9 +25,6 @@ type Facts struct {
 	// SinkUnitName is the --name of a hand-installed allmyram-sink unit, "" if
 	// there is none.
 	SinkUnitName string
-	// OSFamily is "fedora", "debian" or "", from /etc/os-release; it picks the
-	// package lookup a missing-command error suggests.
-	OSFamily string
 	// HostPayload is true when this binary carries the gVisor payload for Arch.
 	HostPayload bool
 	// LegacyHelper is true when an allmyram-helper user or

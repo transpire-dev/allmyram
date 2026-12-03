@@ -58,9 +58,6 @@ func GatherFacts() (Facts, error) {
 		f.SELinuxPresent = true
 		f.SELinuxEnforcing = strings.TrimSpace(string(b)) == "1"
 	}
-	if b, err := os.ReadFile("/etc/os-release"); err == nil {
-		f.OSFamily = osFamily(string(b))
-	}
 	for _, t := range installTools {
 		_, err := exec.LookPath(t)
 		f.Tools[t] = err == nil
