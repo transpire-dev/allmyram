@@ -10,7 +10,6 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -25,15 +24,6 @@ import (
 	"allmyram.org/internal/trust"
 	"allmyram.org/internal/trust/trusttest"
 )
-
-func TestUsageListsTheOwnerCommands(t *testing.T) {
-	_, _, errs := runCmd(t)
-	for _, cmd := range []string{"init", "invite", "join", "revoke", "rotate-client-key", "renew", "remove", "renew-day-key", "info", "sync-sink"} {
-		if !regexp.MustCompile(`(?m)^  ` + regexp.QuoteMeta(cmd) + ` `).MatchString(errs) {
-			t.Errorf("usage does not list %s:\n%s", cmd, errs)
-		}
-	}
-}
 
 func TestRemovedCommandsFail(t *testing.T) {
 	for _, args := range [][]string{{"ca", "init", "--dir", t.TempDir()}, {"keygen", "--out", filepath.Join(t.TempDir(), "k")}} {

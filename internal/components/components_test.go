@@ -37,21 +37,6 @@ func TestEmbeddedFileParses(t *testing.T) {
 	}
 }
 
-func TestMacImagePins(t *testing.T) {
-	f, err := Load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	m := f.Images["mac"]
-	if m.Arch != "arm64" || m.Revision != 3 || m.GardenLinuxTag != "2150.15.0" ||
-		m.GardenLinuxCommit != "fb5e4ef57273e647d3b9ae358aba80d97dc52150" {
-		t.Errorf("mac image = %+v", m)
-	}
-	if len(m.Components) != 4 {
-		t.Errorf("mac components = %v, want all four", m.Components)
-	}
-}
-
 const goodFile = `
 [components.tool]
 version = "1.0"

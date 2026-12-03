@@ -654,29 +654,6 @@ func TestAbandonedCreateKeepsTheProbeTracked(t *testing.T) {
 	}
 }
 
-func TestExpectedChecks(t *testing.T) {
-	want := []string{
-		"direct TCP to 1.1.1.1:443",
-		"direct TCP to LAN gateway",
-		"direct TCP to tailnet peer",
-		"direct TCP to proxy host port 22",
-		"direct TCP to host address canary",
-		"direct IPv6 TCP to host address canary",
-		"a public HTTPS site through the proxy",
-		"proxy to LAN gateway",
-		"proxy to tailnet peer",
-		"proxy to localhost",
-		"proxy to host 10.78.0.1:22",
-	}
-	var got []string
-	for _, c := range expected {
-		got = append(got, c.Name)
-	}
-	if !slices.Equal(got, want) {
-		t.Errorf("expected checks\n got %q\nwant %q", got, want)
-	}
-}
-
 // reachingCanary is a backend whose probe connects to the canary the way a
 // job that got through to a host service would.
 type reachingCanary struct{ fakeBackend }

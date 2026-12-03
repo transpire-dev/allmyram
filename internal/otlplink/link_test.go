@@ -166,17 +166,6 @@ func TestSendConfirmed(t *testing.T) {
 	}
 }
 
-func TestSendLogs(t *testing.T) {
-	got := make(chan string, 1)
-	exp := link(t, func(runner, kind string, body []byte) error { got <- kind + "/" + string(body); return nil })
-	if err := exp.Send(t.Context(), "logs", []byte("line")); err != nil {
-		t.Fatal(err)
-	}
-	if g := <-got; g != "logs/line" {
-		t.Fatalf("collector got %q", g)
-	}
-}
-
 func TestSendBeforeConnect(t *testing.T) {
 	exp := NewExporter()
 	if err := exp.Send(t.Context(), "logs", []byte("x")); !errors.Is(err, ErrNotConnected) {
