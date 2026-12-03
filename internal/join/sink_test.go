@@ -116,7 +116,7 @@ func TestHelloClientNodeKeyFollowsRole(t *testing.T) {
 		t.Fatalf("a sink without a client node key: %v", o.runnerErr)
 	}
 
-	// The laptop refuses the same from a member that sends it anyway.
+	// The laptop refuses a sink hello sent without one anyway.
 	r = newRig(t)
 	r.asSink()
 	o := r.run(func(dir string, i int, f []byte) []byte {
