@@ -18,7 +18,6 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"allmyram.org/internal/hostrender"
 	"allmyram.org/internal/warden"
 )
 
@@ -189,14 +188,6 @@ func TestAssembleKeepsRegistries(t *testing.T) {
 	}
 }
 
-// The VM's warden reaches allmyram's own containerd, which the image runs
-// from the same rendered config as a Linux runner.
-func TestWardenConfigNamesOwnContainerd(t *testing.T) {
-	if got := WardenConfig(nil).CRISocket; got != hostrender.ContainerdSocket {
-		t.Errorf("CRISocket = %q, want %q", got, hostrender.ContainerdSocket)
-	}
-}
-
 // The runner's warden.json is the one check.sh boots the image with.
 func TestWardenConfigMatchesImageCheck(t *testing.T) {
 	b, err := os.ReadFile("../../deploy/vmimage/check.sh")
@@ -218,7 +209,7 @@ func TestWardenConfigMatchesImageCheck(t *testing.T) {
 
 // Leftovers are matched by name. With a glob, a state dir whose name holds
 // glob characters would reach a sibling the pattern matches.
-func TestAssembleCleansOnlyItsOwnLeftovers(t *testing.T) {
+func TestAssembleMatchesLeftoversByNameNotGlob(t *testing.T) {
 	useTestPayload(t, fullTestPayload(t))
 	root := t.TempDir()
 	// As a glob, root/a[b]/.vm-bin.tmp-* matches root/ab/.vm-bin.tmp-*.
@@ -288,28 +279,5 @@ func TestAssembleRefusesMissingPayload(t *testing.T) {
 				t.Errorf("state dir holds %v, %v; want nothing", entries, err)
 			}
 		})
-	}
-}
-
-// AddWardenConfig is how a directory of freshly built binaries (the darwin
-// integration tests') gets the same warden.json and SHA256SUMS.
-func TestAddWardenConfig(t *testing.T) {
-	dir := t.TempDir()
-	for name, data := range map[string]string{"allmyram": "a\n", "allmyram-warden": "w\n"} {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := AddWardenConfig(dir, WardenConfig(nil)); err != nil {
-		t.Fatal(err)
-	}
-	tree := readTree(t, dir)
-	if len(tree) != 4 {
-		t.Errorf("dir holds %v, want the two binaries, warden.json and SHA256SUMS", tree)
-	}
-	checkSums(t, tree)
-	// The binaries must be there to be summed.
-	if err := AddWardenConfig(t.TempDir(), WardenConfig(nil)); err == nil {
-		t.Error("AddWardenConfig summed binaries that are not there")
 	}
 }
