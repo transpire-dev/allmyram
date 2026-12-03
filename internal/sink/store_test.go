@@ -323,26 +323,15 @@ func TestStoreIsGroupReadable(t *testing.T) {
 	}
 }
 
-// A sink from before the store was group-readable left a 0700 directory and
-// 0600 files; opening it opens them up to the group, and leaves other files
-// alone.
-func TestOpenStoreOpensOlderDataToTheGroup(t *testing.T) {
+// MkdirAll's mode is subject to the umask; a directory made under a stricter
+// one is opened up to the group.
+func TestOpenStoreSetsDirectoryModeDespiteUmask(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "data")
 	must(t, os.Mkdir(dir, 0o700))
-	old := filepath.Join(dir, "metrics-20261125T09.jsonl")
-	other := filepath.Join(dir, "notes.txt")
-	must(t, os.WriteFile(old, []byte("{}\n"), 0o600))
-	must(t, os.WriteFile(other, nil, 0o600))
 	if _, err := OpenStore(StoreOptions{Dir: dir}); err != nil {
 		t.Fatal(err)
 	}
 	if m := mode(t, dir); m != 0o750 {
 		t.Errorf("directory mode = %o, want 750", m)
-	}
-	if m := mode(t, old); m != 0o640 {
-		t.Errorf("old file mode = %o, want 640", m)
-	}
-	if m := mode(t, other); m != 0o600 {
-		t.Errorf("unrelated file mode = %o, want it left at 600", m)
 	}
 }

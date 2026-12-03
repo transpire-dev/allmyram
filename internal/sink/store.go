@@ -37,28 +37,6 @@ const (
 	fileMode         = 0o640
 )
 
-// openToGroup sets the store's directory to dirMode and its telemetry files
-// to fileMode, leaving any other file alone. MkdirAll's mode is subject to the
-// umask and doesn't touch an existing directory, hence the explicit chmods.
-func openToGroup(dir string) error {
-	if err := os.Chmod(dir, dirMode); err != nil {
-		return err
-	}
-	ents, err := os.ReadDir(dir)
-	if err != nil {
-		return err
-	}
-	for _, e := range ents {
-		if _, ok := fileHour(e.Name()); !ok || !e.Type().IsRegular() {
-			continue
-		}
-		if err := os.Chmod(filepath.Join(dir, e.Name()), fileMode); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 // StoreOptions configures OpenStore.
 type StoreOptions struct {
 	Dir       string
@@ -79,8 +57,7 @@ type Store struct {
 
 // OpenStore creates the directory if needed and returns a Store over it. The
 // directory is 0750 and its files 0640, so the owner can read the telemetry
-// as a member of the sink's group; it fixes up a directory and files a store
-// from before that left closed to the group.
+// as a member of the sink's group.
 func OpenStore(o StoreOptions) (*Store, error) {
 	if o.Dir == "" {
 		return nil, errors.New("sink: store directory not set")
@@ -88,7 +65,8 @@ func OpenStore(o StoreOptions) (*Store, error) {
 	if err := os.MkdirAll(o.Dir, dirMode); err != nil {
 		return nil, err
 	}
-	if err := openToGroup(o.Dir); err != nil {
+	// MkdirAll's mode is subject to the umask, so set it outright.
+	if err := os.Chmod(o.Dir, dirMode); err != nil {
 		return nil, err
 	}
 	s := &Store{dir: o.Dir, retention: o.Retention, maxBytes: o.MaxBytes, now: o.Now}
