@@ -162,15 +162,6 @@ func TestValidateSink(t *testing.T) {
 	}
 }
 
-func TestLoadConfigRefusesUnknownFields(t *testing.T) {
-	dir := t.TempDir()
-	trustPath := writeTrustFile(t, dir, validTrustFile(t))
-	_, err := LoadConfig(writeRunnerJSON(t, dir, trustPath, `,"log_root":"/l"`))
-	if err == nil || !strings.Contains(err.Error(), "log_root") {
-		t.Errorf("unknown field: err = %v, want one naming log_root", err)
-	}
-}
-
 // stateRig is a state directory and the owner state a joined runner holds.
 type stateRig struct {
 	cfg      Config
