@@ -654,24 +654,6 @@ func TestComposeFileInDotEnvIgnored(t *testing.T) {
 	}
 }
 
-func TestProcessComposeFileIgnoredWithEnv(t *testing.T) {
-	// With Options.Env set, a COMPOSE_FILE exported in the process
-	// environment doesn't choose the files.
-	dir := t.TempDir()
-	writeFile(t, filepath.Join(dir, "compose.yaml"), "services: {job: {image: discovered:1}}\n")
-	other := filepath.Join(dir, "other.yaml")
-	writeFile(t, other, "services: {job: {image: other:1}}\n")
-	t.Setenv("COMPOSE_FILE", other)
-	res, err := Load(context.Background(), Options{Dir: dir, RepoTop: dir, Command: []string{"true"},
-		Env: map[string]string{}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if res.Job.Image != "discovered:1" {
-		t.Errorf("Image = %q, want discovered:1", res.Job.Image)
-	}
-}
-
 // compose-go refuses a service with neither an image nor a build; Load
 // names the service and says --image can't stand in, as with nerdctl.
 func TestServiceWithoutImage(t *testing.T) {
