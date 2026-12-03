@@ -105,14 +105,6 @@ func ApplyRunner(p Plan, f Facts, stdout, stderr io.Writer) int {
 	for _, w := range p.Warnings {
 		fmt.Fprintln(stderr, "warning:", w)
 	}
-	// A host install.sh set up moves off the system containerd before
-	// anything of allmyram's own containerd is put in place.
-	if p.Migrate {
-		if err := migrateFromInstallSh(stdout); err != nil {
-			return fail(err)
-		}
-	}
-
 	// What an interrupted run left: containerd's config check's temp file.
 	stale, _ := filepath.Glob(filepath.Join(filepath.Dir(containerdTOML), ".config-check-*.toml"))
 	for _, p := range stale {

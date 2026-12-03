@@ -161,10 +161,6 @@ installed and the host hasn't joined. For a sink: 0 when it is joined and
 running, 1 on a failure, and 2 on a usage error or when it hasn't joined
 (its unit stays disabled and stopped).
 
-On a host `install.sh` set up, install first moves it off the system
-containerd; see [How to add a Linux
-runner](../how-to/add-a-linux-runner.md#move-a-host-set-up-by-installsh).
-
 ## `allmyram-warden uninstall`
 
 ```

@@ -4,7 +4,6 @@
 package hostinstall
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -76,70 +75,4 @@ func installDir(path string, uid, gid int, mode os.FileMode) error {
 		return err
 	}
 	return unix.Fchmod(fd, modeBits(mode))
-}
-
-// regroupDirs gives every directory directly inside each parent that has group
-// from the group to and the setgid bit, as install.sh's `find -type d -group
-// -exec chgrp, chmod g+s` did. Each directory is opened without following a
-// symlink and its group read again from the open descriptor, so the runner,
-// who can write the parents, cannot redirect the change.
-func regroupDirs(parents []string, from, to int) error {
-	for _, parent := range parents {
-		if err := regroupIn(parent, from, to); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func regroupIn(parent string, from, to int) error {
-	pfd, err := openDir(parent, false)
-	if err != nil {
-		if errors.Is(err, unix.ENOENT) {
-			return nil
-		}
-		return err
-	}
-	defer unix.Close(pfd)
-	// ReadDir on the descriptor's path would re-resolve it; read through the fd.
-	dup, err := unix.Dup(pfd)
-	if err != nil {
-		return err
-	}
-	dir := os.NewFile(uintptr(dup), parent)
-	names, err := dir.Readdirnames(-1)
-	dir.Close()
-	if err != nil {
-		return err
-	}
-	for _, name := range names {
-		fd, err := unix.Openat(pfd, name, dirFlags, 0)
-		switch err {
-		case nil:
-		case unix.ENOTDIR, unix.ELOOP, unix.ENOENT:
-			continue // not a directory, a symlink, or gone
-		default:
-			return fmt.Errorf("%s/%s: %w", parent, name, err)
-		}
-		err = regroupFD(fd, from, to)
-		unix.Close(fd)
-		if err != nil {
-			return fmt.Errorf("%s/%s: %w", parent, name, err)
-		}
-	}
-	return nil
-}
-
-func regroupFD(fd, from, to int) error {
-	var st unix.Stat_t
-	if err := unix.Fstat(fd, &st); err != nil {
-		return err
-	}
-	if int(st.Gid) != from {
-		return nil
-	}
-	if err := unix.Fchown(fd, -1, to); err != nil {
-		return err
-	}
-	return unix.Fchmod(fd, uint32(st.Mode&0o7777)|unix.S_ISGID)
 }

@@ -117,7 +117,7 @@ func ApplyUninstall(p UninstallPlan, stdout io.Writer) error {
 	return nil
 }
 
-// uninstallRunner tears the runner down in the order the migration does. The
+// uninstallRunner tears the runner down, runner first and containerd last. The
 // runsc shims outlive a containerd stop (KillMode=process, and they sit in the
 // warden's cgroup), so pods go through containerd's CRI while it still runs.
 func uninstallRunner(stdout io.Writer) error {

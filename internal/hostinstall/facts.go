@@ -15,10 +15,6 @@ type Facts struct {
 	// Tools says which of the commands install needs are on PATH.
 	Tools  map[string]bool
 	Record Record
-	// RunnerName is the legacy /etc/allmyram/runner-name install.sh wrote.
-	RunnerName string
-	// InstallShHost is true when install.sh set this host up.
-	InstallShHost bool
 	// HostKeyExists, Joined and SinkJoined say whether the runner's host key,
 	// the runner's trust.json and the sink's trust.json exist.
 	HostKeyExists, Joined, SinkJoined bool
@@ -27,7 +23,4 @@ type Facts struct {
 	SinkUnitName string
 	// HostPayload is true when this binary carries the gVisor payload for Arch.
 	HostPayload bool
-	// LegacyHelper is true when an allmyram-helper user or
-	// /var/lib/allmyram/helper survives from before the warden's rename.
-	LegacyHelper bool
 }

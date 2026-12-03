@@ -7,13 +7,10 @@ embedded in the `allmyram-warden` binary (`deploy/linux.go`) and filled in
 by `internal/hostrender`, which the Mac runner's VM image build uses too.
 `sink.sql` holds the DuckDB views for reading the sink's data.
 
-`legacy/` holds the containerd 1.7 config that the retired `install.sh`
-wrote, which install compares a migrating host's config with.
-
 The documentation site (`just docs-serve`) covers them:
 
-- `docs/how-to/add-a-linux-runner.md`: install, upgrade, rejoin, move a host
-  set up by `install.sh`, and remove a runner.
+- `docs/how-to/add-a-linux-runner.md`: install, upgrade, rejoin and remove
+  a runner.
 - `docs/how-to/collect-telemetry-with-a-sink.md`: run the sink and read
   its data with `sink.sql`.
 - `docs/how-to/give-a-runner-a-gpu.md`: the warden's GPU section (beta).

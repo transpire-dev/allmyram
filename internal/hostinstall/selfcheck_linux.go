@@ -37,7 +37,7 @@ var (
 // waitForSelfCheck waits up to limit for the verdict of the running
 // allmyram-runner's egress self-check. Only this start of the runner counts:
 // earlier ones logged their own checks, so its journal is read by this
-// start's _SYSTEMD_INVOCATION_ID, as install.sh did.
+// start's _SYSTEMD_INVOCATION_ID.
 func waitForSelfCheck(limit time.Duration) string {
 	id, err := runnerInvocation()
 	if err != nil {

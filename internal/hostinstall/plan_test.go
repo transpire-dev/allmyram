@@ -120,15 +120,10 @@ func TestPlanRefusals(t *testing.T) {
 			in.Name = "other"
 			f.Joined, f.Record.Runner = true, &RunnerRecord{Name: "smaug", GPU: "auto"}
 		}, "", "--join"},
-		{"joined install.sh runner under another name", func(in *Inputs, f *Facts) {
-			in.Name = "other"
-			f.Joined, f.RunnerName = true, "smaug"
-		}, "", "--join"},
 		{"sink under another name", func(in *Inputs, f *Facts) {
 			in.Role, in.RoleGiven, in.Name = RoleSink, true, "other"
 			f.SinkJoined, f.SinkUnitName = true, "nas"
 		}, "", "--join"},
-		{"legacy helper", func(_ *Inputs, f *Facts) { f.LegacyHelper = true }, "", "allmyram-helper"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -237,18 +232,6 @@ func TestPlanGPUFromFlagThenRecordThenAuto(t *testing.T) {
 	}
 	if got := plan([]string{"--gpu", "auto"}, off); got != "auto" {
 		t.Errorf("--gpu auto over a recorded off: GPU = %q, want auto", got)
-	}
-}
-
-func TestPlanDetectsInstallSh(t *testing.T) {
-	f := goodFacts()
-	f.InstallShHost, f.RunnerName = true, "oldname"
-	p, err := PlanInstall(runnerInputs(), f, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !p.Migrate || p.Name != "oldname" {
-		t.Errorf("Migrate = %v, Name = %q; want true, oldname", p.Migrate, p.Name)
 	}
 }
 
@@ -375,8 +358,6 @@ func TestPlanSinkOnlyHostNeedsRole(t *testing.T) {
 	handSink := func(f *Facts) { f.SinkUnitName = "nas"; f.SinkJoined = true }
 	both := func(f *Facts) { recordedSink(f); f.Record.Runner = &RunnerRecord{Name: "nas"} }
 	fresh := func(*Facts) {}
-	legacyRunner := func(f *Facts) { handSink(f); f.InstallShHost, f.RunnerName = true, "nas" }
-	backupOnly := func(f *Facts) { recordedSink(f); f.InstallShHost = true }
 
 	for _, tc := range []struct {
 		name   string
@@ -390,8 +371,6 @@ func TestPlanSinkOnlyHostNeedsRole(t *testing.T) {
 		{"recorded sink, --role sink", []string{"--role", "sink"}, recordedSink, false},
 		{"both roles, no --role", nil, both, false},
 		{"fresh host, no --role", nil, fresh, false},
-		{"install.sh runner beside a hand-installed sink, no --role", nil, legacyRunner, false},
-		{"sink with only an install.sh backup left, no --role", nil, backupOnly, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := plan(tc.args, tc.mutate)
