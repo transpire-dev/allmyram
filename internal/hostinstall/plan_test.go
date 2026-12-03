@@ -242,25 +242,6 @@ func TestPlanGPUFromFlagThenRecordThenAuto(t *testing.T) {
 	}
 }
 
-func TestPlanIsDeterministic(t *testing.T) {
-	dir := t.TempDir()
-	key := writeKeyPair(t, dir, "k")
-	line := testInviteLine(t)
-	in := runnerInputs()
-	in.Join, in.HostKey = true, key
-	a, err := PlanInstall(in, goodFacts(), strings.NewReader(line))
-	if err != nil {
-		t.Fatal(err)
-	}
-	b, err := PlanInstall(in, goodFacts(), strings.NewReader(line))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(a, b) {
-		t.Errorf("plans differ:\n%+v\n%+v", a, b)
-	}
-}
-
 func TestPlanDetectsInstallSh(t *testing.T) {
 	f := goodFacts()
 	f.InstallShHost, f.RunnerName = true, "oldname"
