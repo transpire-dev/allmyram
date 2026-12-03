@@ -56,6 +56,11 @@ func TestFilterTailcatLog(t *testing.T) {
 			dropped: true,
 		},
 		{
+			name:    "UDP read buffer warning",
+			line:    "magicsock: [warning] failed to force-set UDP read buffer size to 7340032: operation not permitted; using kernel default values (impacts throughput only)",
+			dropped: true,
+		},
+		{
 			name: "other magicsock warning",
 			line: "magicsock: [warning] something else went wrong",
 			want: "magicsock: [warning] something else went wrong",
