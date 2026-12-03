@@ -105,14 +105,6 @@ func ApplyRunner(p Plan, f Facts, stdout, stderr io.Writer) int {
 	for _, w := range p.Warnings {
 		fmt.Fprintln(stderr, "warning:", w)
 	}
-	// A host install.sh set up moves off the system containerd before
-	// anything of allmyram's own containerd is put in place.
-	if p.Migrate {
-		if err := migrateFromInstallSh(stdout); err != nil {
-			return fail(err)
-		}
-	}
-
 	// What an interrupted run left: containerd's config check's temp file.
 	stale, _ := filepath.Glob(filepath.Join(filepath.Dir(containerdTOML), ".config-check-*.toml"))
 	for _, p := range stale {
@@ -609,12 +601,6 @@ func joinRunner(p Plan, runnerGID int, stdout, stderr io.Writer) error {
 	}
 	if err := hosttrust.WriteTrust(etcDir, p.Name, pub, *p.Invite, bundle.Bytes(), p.TailnetPeer, runnerGID); err != nil {
 		return failed(fmt.Sprintf("the trust bundle was refused, so trust.json is unchanged (%v)", err))
-	}
-	// What a join replaces; a runner installed before --join existed has them.
-	for _, name := range []string{"ca.pub", "runner-host-key-cert.pub", "allowed-clients", "tailnet-peer"} {
-		if err := os.Remove(filepath.Join(etcDir, name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return err
-		}
 	}
 	fmt.Fprintln(stdout, "joined as", p.Name)
 	return nil

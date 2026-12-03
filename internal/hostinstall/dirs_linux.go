@@ -28,19 +28,6 @@ func ensureRunnerDirs() error {
 	if err := ensureDirs(runnerDirs()); err != nil {
 		return err
 	}
-	// An earlier install gave staging and the run workspaces the group
-	// allmyram-warden; a run's directory in either moves to allmyram-stage.
-	warden, err := lookupGID("allmyram-warden")
-	if err != nil {
-		return err
-	}
-	stage, err := lookupGID("allmyram-stage")
-	if err != nil {
-		return err
-	}
-	if err := regroupDirs([]string{libDir + "/staging", libDir + "/warden/workspaces"}, warden, stage); err != nil {
-		return err
-	}
 	// containerd writes the CRI logs as root; the default ACL keeps them
 	// readable by the warden and the runner. On the root itself the runner
 	// only needs to pass through: it opens a run's log by the path the warden
@@ -77,8 +64,9 @@ func sinkDirs() []dirSpec {
 	}
 }
 
-// runnerDirs are install.sh's directories in its order, then the private
-// containerd's, the fetch user's and the drain files'.
+// runnerDirs are the runner's directories in order: allmyram's roots, the
+// runner's, the warden's, the private containerd's, the fetch user's and the
+// drain files'.
 func runnerDirs() []dirSpec {
 	const etc = etcDir
 	d := []dirSpec{

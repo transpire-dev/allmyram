@@ -6,7 +6,6 @@ package hostinstall
 import (
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 )
 
@@ -32,48 +31,6 @@ func TestInstallDirSetsModeAndSetgid(t *testing.T) {
 	st, _ = os.Stat(p)
 	if st.Mode().Perm() != 0o711 || st.Mode()&os.ModeSetgid != 0 {
 		t.Fatalf("mode = %v, want 0711", st.Mode())
-	}
-}
-
-func TestRegroupDirsOnlyMatchingDirectories(t *testing.T) {
-	root := realTempDir(t)
-	if err := os.Mkdir(filepath.Join(root, "run1"), 0o770); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(root, "file"), nil, 0o660); err != nil {
-		t.Fatal(err)
-	}
-	outside := t.TempDir()
-	if err := os.Chmod(outside, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(outside, filepath.Join(root, "link")); err != nil {
-		t.Fatal(err)
-	}
-	// Moving from our own group to our own group is the case a test can run
-	// unprivileged: it still shows which entries get g+s.
-	if err := regroupDirs([]string{root, filepath.Join(root, "missing")}, os.Getgid(), os.Getgid()); err != nil {
-		t.Fatal(err)
-	}
-	if st, _ := os.Stat(filepath.Join(root, "run1")); st.Mode()&os.ModeSetgid == 0 {
-		t.Error("run1 did not get setgid")
-	}
-	if st, _ := os.Stat(filepath.Join(root, "file")); st.Mode()&os.ModeSetgid != 0 {
-		t.Error("a file got setgid")
-	}
-	if st, _ := os.Stat(outside); st.Mode()&os.ModeSetgid != 0 {
-		t.Error("a symlink's target got setgid")
-	}
-	// A different source group leaves the directory alone.
-	other := filepath.Join(root, "run2")
-	if err := os.Mkdir(other, 0o770); err != nil {
-		t.Fatal(err)
-	}
-	if err := regroupDirs([]string{root}, os.Getgid()+12345, os.Getgid()); err != nil {
-		t.Fatal(err)
-	}
-	if st, _ := os.Stat(other); st.Mode()&os.ModeSetgid != 0 {
-		t.Error("run2 changed though its group did not match")
 	}
 }
 
@@ -112,45 +69,5 @@ func TestInstallDirRefusesSymlinks(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(target, "child")); err == nil {
 		t.Error("a directory was made through the symlink")
-	}
-}
-
-// install.sh only added g+s; other special bits stay.
-func TestRegroupDirsKeepsOtherModeBits(t *testing.T) {
-	root := realTempDir(t)
-	d := filepath.Join(root, "run1")
-	if err := os.Mkdir(d, 0o750); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(d, 0o750|os.ModeSticky); err != nil {
-		t.Fatal(err)
-	}
-	if err := regroupDirs([]string{root}, os.Getgid(), os.Getgid()); err != nil {
-		t.Fatal(err)
-	}
-	st, _ := os.Stat(d)
-	if got, want := st.Mode()&(os.ModePerm|os.ModeSticky|os.ModeSetgid), 0o750|os.ModeSticky|os.ModeSetgid; got != want {
-		t.Fatalf("mode = %v, want %v", got, want)
-	}
-}
-
-// A directory install cannot open is an error, not one to skip: its group
-// would stay the old one while install reported success.
-func TestRegroupDirsFailsOnUnreadableDirectory(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root opens a mode-0 directory")
-	}
-	parent := realTempDir(t)
-	locked := filepath.Join(parent, "run-1")
-	if err := os.Mkdir(locked, 0o000); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.Chmod(locked, 0o755) })
-	err := regroupDirs([]string{parent}, os.Getgid(), os.Getgid())
-	if err == nil {
-		t.Fatal("regroupDirs skipped a directory it could not open")
-	}
-	if !strings.Contains(err.Error(), locked) {
-		t.Fatalf("error does not name %s: %v", locked, err)
 	}
 }

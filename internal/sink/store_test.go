@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -323,26 +324,22 @@ func TestStoreIsGroupReadable(t *testing.T) {
 	}
 }
 
-// A sink from before the store was group-readable left a 0700 directory and
-// 0600 files; opening it opens them up to the group, and leaves other files
-// alone.
-func TestOpenStoreOpensOlderDataToTheGroup(t *testing.T) {
+// The modes are set outright: a stricter umask, which would leave the
+// directory 0700 and the files 0600, does not close them to the group. The
+// umask is the process's, so this test must not run in parallel.
+func TestStoreIsGroupReadableDespiteUmask(t *testing.T) {
+	old := syscall.Umask(0o077)
+	t.Cleanup(func() { syscall.Umask(old) })
 	dir := filepath.Join(t.TempDir(), "data")
-	must(t, os.Mkdir(dir, 0o700))
-	old := filepath.Join(dir, "metrics-20261125T09.jsonl")
-	other := filepath.Join(dir, "notes.txt")
-	must(t, os.WriteFile(old, []byte("{}\n"), 0o600))
-	must(t, os.WriteFile(other, nil, 0o600))
-	if _, err := OpenStore(StoreOptions{Dir: dir}); err != nil {
+	s, err := OpenStore(StoreOptions{Dir: dir, Now: func() time.Time { return time.Date(2026, 11, 25, 10, 0, 0, 0, time.UTC) }})
+	if err != nil {
 		t.Fatal(err)
 	}
+	must(t, s.Append("smaug", "logs", logsBody(t, nil, stringBody("hi"))))
 	if m := mode(t, dir); m != 0o750 {
 		t.Errorf("directory mode = %o, want 750", m)
 	}
-	if m := mode(t, old); m != 0o640 {
-		t.Errorf("old file mode = %o, want 640", m)
-	}
-	if m := mode(t, other); m != 0o600 {
-		t.Errorf("unrelated file mode = %o, want it left at 600", m)
+	if m := mode(t, filepath.Join(dir, "logs-20261125T10.jsonl")); m != 0o640 {
+		t.Errorf("file mode = %o, want 640", m)
 	}
 }
