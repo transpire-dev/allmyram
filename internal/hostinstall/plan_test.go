@@ -97,9 +97,9 @@ func TestPlanRefusals(t *testing.T) {
 		{"arch", func(_ *Inputs, f *Facts) { f.Arch = "riscv64" }, "", "amd64 and arm64"},
 		{"no payload", func(_ *Inputs, f *Facts) { f.HostPayload = false }, "", "just build-linux"},
 		{"missing tool", func(_ *Inputs, f *Facts) { f.Tools["nft"] = false; f.Tools["setfacl"] = false }, "",
-			"nft (Debian: nftables, Fedora: nftables), setfacl (Debian: acl, Fedora: acl)"},
-		{"missing systemctl", func(_ *Inputs, f *Facts) { f.Tools["systemctl"] = false }, "", "systemctl (Debian: systemd, Fedora: systemd)"},
-		{"missing journalctl", func(_ *Inputs, f *Facts) { f.Tools["journalctl"] = false }, "", "journalctl (Debian: systemd, Fedora: systemd)"},
+			"missing commands: nft, setfacl; install them and rerun"},
+		{"missing systemctl", func(_ *Inputs, f *Facts) { f.Tools["systemctl"] = false }, "", "missing commands: systemctl;"},
+		{"missing journalctl", func(_ *Inputs, f *Facts) { f.Tools["journalctl"] = false }, "", "missing commands: journalctl;"},
 		{"ssh-keygen with host key", func(in *Inputs, f *Facts) { in.HostKey = keyA; f.Tools["ssh-keygen"] = false }, "", "ssh-keygen"},
 		{"selinux tools", func(_ *Inputs, f *Facts) {
 			f.SELinuxPresent, f.SELinuxEnforcing = true, true
@@ -354,16 +354,6 @@ func TestPlanSinkSELinuxTools(t *testing.T) {
 	f.Tools["restorecon"] = false
 	if _, err := PlanInstall(Inputs{Role: RoleSink, RoleGiven: true}, f, nil); err == nil || !strings.Contains(err.Error(), "restorecon") {
 		t.Fatalf("sink without restorecon: %v, want an error naming it", err)
-	}
-}
-
-// Every command install may ask for names its packages.
-func TestEveryInstallToolHasPackages(t *testing.T) {
-	for _, tool := range []string{"ip", "nft", "setfacl", "useradd", "groupadd", "gpasswd", "usermod", "systemctl", "journalctl", "ssh-keygen", "semanage", "restorecon"} {
-		p, ok := toolPackages[tool]
-		if !ok || p.debian == "" || p.fedora == "" {
-			t.Errorf("%s: packages %+v", tool, p)
-		}
 	}
 }
 

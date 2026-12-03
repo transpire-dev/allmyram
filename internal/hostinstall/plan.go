@@ -281,32 +281,9 @@ func readRegistries(path string) ([]string, error) {
 	return regs, nil
 }
 
-// packages names the package that provides a command on Debian and Fedora.
-type packages struct{ debian, fedora string }
-
-// toolPackages are the packages of every command install may ask for.
-var toolPackages = map[string]packages{
-	"ip":         {"iproute2", "iproute"},
-	"nft":        {"nftables", "nftables"},
-	"setfacl":    {"acl", "acl"},
-	"useradd":    {"passwd", "shadow-utils"},
-	"groupadd":   {"passwd", "shadow-utils"},
-	"gpasswd":    {"passwd", "shadow-utils"},
-	"usermod":    {"passwd", "shadow-utils"},
-	"systemctl":  {"systemd", "systemd"},
-	"journalctl": {"systemd", "systemd"},
-	"ssh-keygen": {"openssh-client", "openssh"},
-	"semanage":   {"policycoreutils-python-utils", "policycoreutils-python-utils"},
-	"restorecon": {"policycoreutils", "policycoreutils"},
-}
-
-// missingTools says which commands are missing and the packages that
-// provide each.
+// missingTools names the commands install needs and could not find. Which
+// package provides each differs by distribution, so it leaves that to the
+// owner.
 func missingTools(tools []string) error {
-	var named []string
-	for _, t := range tools {
-		p := toolPackages[t]
-		named = append(named, fmt.Sprintf("%s (Debian: %s, Fedora: %s)", t, p.debian, p.fedora))
-	}
-	return fmt.Errorf("missing commands: %s; install those packages and rerun", strings.Join(named, ", "))
+	return fmt.Errorf("missing commands: %s; install them and rerun", strings.Join(tools, ", "))
 }
