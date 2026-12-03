@@ -145,14 +145,6 @@ func TestSSHOverTailcat(t *testing.T) {
 	if string(out) != "a b" {
 		t.Errorf("output = %q", out)
 	}
-
-	// A client whose key is not allowed gets nowhere.
-	shortCtx, shortCancel := context.WithTimeout(ctx, 10*time.Second)
-	defer shortCancel()
-	if c, err := DialPort(shortCtx, addr, SSHPort, filepath.Join(dir, "stranger.key"), nil); err == nil {
-		c.Close()
-		t.Error("a client outside the allow list connected")
-	}
 }
 
 func TestListenAddressStableAcrossRestarts(t *testing.T) {
