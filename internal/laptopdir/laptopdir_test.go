@@ -222,10 +222,10 @@ func TestRevocationsMissingFileIsEmpty(t *testing.T) {
 	}
 }
 
-func TestOwnerPubRejectsUnsupportedKeyType(t *testing.T) {
+func TestOwnerPubAcceptsEd25519AndRefusesGarbage(t *testing.T) {
 	d, _ := newDir(t)
-	rsaLike := trusttest.Ed25519Signer(t) // ed25519 is allowed
-	if err := os.WriteFile(d.File(OwnerPubFile), ssh.MarshalAuthorizedKey(rsaLike.PublicKey()), 0o600); err != nil {
+	ed := trusttest.Ed25519Signer(t)
+	if err := os.WriteFile(d.File(OwnerPubFile), ssh.MarshalAuthorizedKey(ed.PublicKey()), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := d.OwnerPub(); err != nil {
@@ -473,8 +473,9 @@ func TestWriteSecretTightensMode(t *testing.T) {
 	}
 }
 
-// Every file laptopdir writes is 0600, even over a looser one.
-func TestWritesArePrivate(t *testing.T) {
+// client.json, revocations and host expiry are written 0600, the last two
+// even over a looser file.
+func TestRevocationsAndHostExpiryWritesArePrivate(t *testing.T) {
 	d, owner := newDir(t)
 	revoke := func() {
 		r, err := trust.SignRevocation(owner, trusttest.Ed25519Signer(t).PublicKey())
