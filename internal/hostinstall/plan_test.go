@@ -120,6 +120,10 @@ func TestPlanRefusals(t *testing.T) {
 			in.Name = "other"
 			f.Joined, f.Record.Runner = true, &RunnerRecord{Name: "smaug", GPU: "auto"}
 		}, "", "--join"},
+		{"unrecorded joined sink without --name", func(in *Inputs, f *Facts) {
+			in.Role, in.RoleGiven = RoleSink, true
+			f.SinkJoined = true
+		}, "", "pass --name with the name it joined as"},
 		{"sink under another name", func(in *Inputs, f *Facts) {
 			in.Role, in.RoleGiven, in.Name = RoleSink, true, "other"
 			f.SinkJoined, f.Record.Sink = true, &SinkRecord{Name: "nas"}
@@ -308,6 +312,20 @@ func TestEveryInstallToolHasPackages(t *testing.T) {
 		if !ok || p.debian == "" || p.fedora == "" {
 			t.Errorf("%s: packages %+v", tool, p)
 		}
+	}
+}
+
+// A joined sink that install.json does not record installs once the owner
+// names it, and keeps that name.
+func TestPlanUnrecordedJoinedSinkWithName(t *testing.T) {
+	f := goodFacts()
+	f.SudoUser, f.SinkJoined = "gavin", true
+	p, err := PlanInstall(Inputs{Role: RoleSink, RoleGiven: true, Name: "nas"}, f, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Name != "nas" || p.Record.Sink == nil || p.Record.Sink.Name != "nas" {
+		t.Errorf("Name = %q, record = %+v; want nas", p.Name, p.Record)
 	}
 }
 

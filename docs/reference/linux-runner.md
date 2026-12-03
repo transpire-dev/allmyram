@@ -136,7 +136,7 @@ role picks up the new binary at its own next install or restart.
 |---|---|---|
 | `--role runner\|sink` | n/a | what the host does for the owner; default `runner`. On a host whose only role is a sink, install without `--role` refuses and asks for `--role sink` (update the sink) or `--role runner` (add a runner) |
 | `--join` | no | join by invite, read from the terminal or one line of stdin |
-| `--name NAME` | yes | host name, the host certificate's principal; default the short hostname. On a joined host a new name needs `--join` too |
+| `--name NAME` | yes | host name, the host certificate's principal; default what `install.json` records, else the short hostname. On a joined host a new name needs `--join` too, and a joined sink that `install.json` doesn't record needs `--name` or `--join` |
 | `--host-key FILE` | yes | use this host key (and `FILE.pub`) instead of generating one; a new host key needs a new join, so the stored host certificate is dropped (runner only) |
 | `--tailnet-peer ADDR` | until a rejoin | a tailnet machine that is up, for the egress self-check to prove jobs can't reach; default the laptop's tailnet IP. With `--join` it goes into the new `trust.json`; without, into the existing one (runner only) |
 | `--registries FILE` | yes | registry allowlist, one `host[:port]` per line, `#` comments allowed (runner only) |
