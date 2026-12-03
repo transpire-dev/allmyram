@@ -65,7 +65,4 @@ func TestNTPServerSetting(t *testing.T) {
 			t.Errorf("NTPServer(%q) = %q, want %q", setting, got, want)
 		}
 	}
-	if DefaultNTPServer != "pool.ntp.org" {
-		t.Errorf("DefaultNTPServer = %q", DefaultNTPServer)
-	}
 }

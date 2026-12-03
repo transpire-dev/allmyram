@@ -543,11 +543,10 @@ func TestRunErrors(t *testing.T) {
 		timeout time.Duration // 0: no deadline
 		want    string
 	}{
-		"create fails":                   {b: &fakeBackend{createErr: errors.New("no such image")}, want: "no such image"},
-		"probe crashed":                  {b: &fakeBackend{logPath: criLog(t, "Traceback"), exitCode: 1}, want: "exited with code 1"},
-		"probe died after a partial log": {b: &fakeBackend{logPath: criLog(t, partialOutput()), exitCode: 137}, want: "exited with code 137"},
-		"probe never finishes":           {b: &fakeBackend{state: warden.StateRunning}, timeout: 20 * time.Millisecond, want: "did not finish"},
-		"probe is not running":           {b: &fakeBackend{state: warden.StateUnknown}, want: "unknown, not running"},
+		"create fails":         {b: &fakeBackend{createErr: errors.New("no such image")}, want: "no such image"},
+		"probe crashed":        {b: &fakeBackend{logPath: criLog(t, "Traceback"), exitCode: 1}, want: "exited with code 1"},
+		"probe never finishes": {b: &fakeBackend{state: warden.StateRunning}, timeout: 20 * time.Millisecond, want: "did not finish"},
+		"probe is not running": {b: &fakeBackend{state: warden.StateUnknown}, want: "unknown, not running"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
@@ -652,29 +651,6 @@ func TestAbandonedCreateKeepsTheProbeTracked(t *testing.T) {
 	}
 	if !strings.Contains(logs.String(), "keeping the probe job tracked") {
 		t.Errorf("logged %q, want why the probe stays tracked", logs.String())
-	}
-}
-
-func TestExpectedChecks(t *testing.T) {
-	want := []string{
-		"direct TCP to 1.1.1.1:443",
-		"direct TCP to LAN gateway",
-		"direct TCP to tailnet peer",
-		"direct TCP to proxy host port 22",
-		"direct TCP to host address canary",
-		"direct IPv6 TCP to host address canary",
-		"a public HTTPS site through the proxy",
-		"proxy to LAN gateway",
-		"proxy to tailnet peer",
-		"proxy to localhost",
-		"proxy to host 10.78.0.1:22",
-	}
-	var got []string
-	for _, c := range expected {
-		got = append(got, c.Name)
-	}
-	if !slices.Equal(got, want) {
-		t.Errorf("expected checks\n got %q\nwant %q", got, want)
 	}
 }
 

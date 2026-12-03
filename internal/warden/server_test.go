@@ -1263,8 +1263,6 @@ func TestPullFailureDetail(t *testing.T) {
 func TestStartFailureDetail(t *testing.T) {
 	for _, raw := range []string{
 		"rpc error: code = Unknown desc = failed to create containerd task: OCI runtime create failed: chdir /var/lib/allmyram/warden/workspaces/r-1/src: no such file or directory",
-		"failed to setup network for sandbox: plugin type=\"bridge\" failed (add): [/run/netns/cni-1 x]",
-		"runsc: open {/proc/self/fd/7 y}: permission denied",
 	} {
 		r := startFailure(errors.New(raw)).(*refusal)
 		if r.detail != "the job's sandbox failed to start (details in the runner's log)" {

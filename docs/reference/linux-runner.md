@@ -143,9 +143,7 @@ role picks up the new binary at its own next install or restart.
 | `--gpu auto\|off` | yes | GPU use for jobs (default: what `install.json` records, else `auto`); stored, and doesn't set GPUs up yet (runner only) |
 | `--auto-update on\|off` | yes | update allmyram automatically; stored, and nothing acts on it yet |
 
-Flags that apply only to a runner are refused with `--role sink`. Install
-refuses the old `--bin-dir`, `--ca-pub`, `--host-cert`, `--allowed` and
-`--vm`, naming what replaced each.
+Flags that apply only to a runner are refused with `--role sink`.
 
 Without `--registries` the warden allows docker.io, ghcr.io, gcr.io,
 quay.io and registry.k8s.io. Install checks every input and fact about the
@@ -160,10 +158,6 @@ minutes; and 2 on a usage error, or when everything but the runner is
 installed and the host hasn't joined. For a sink: 0 when it is joined and
 running, 1 on a failure, and 2 on a usage error or when it hasn't joined
 (its unit stays disabled and stopped).
-
-On a host `install.sh` set up, install first moves it off the system
-containerd; see [How to add a Linux
-runner](../how-to/add-a-linux-runner.md#move-a-host-set-up-by-installsh).
 
 ## `allmyram-warden uninstall`
 

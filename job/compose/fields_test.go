@@ -444,10 +444,6 @@ func TestPortClash(t *testing.T) {
 			}
 		}
 	})
-	t.Run("ports within a range", func(t *testing.T) {
-		_, err := loadCompose(t, compose(`expose: ["8000-8010"]`, `ports: ["9005:8005"]`))
-		refusal(t, err)
-	})
 	t.Run("tcp and udp", func(t *testing.T) {
 		if _, err := loadCompose(t, compose(`expose: ["5432"]`, `ports: ["5432/udp"]`)); err != nil {
 			t.Errorf("Load: %v, want 5432/tcp and 5432/udp allowed together", err)

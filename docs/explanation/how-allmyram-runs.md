@@ -189,7 +189,7 @@ overlay in a file on the host beside the container's root filesystem, its
 default `root:self` mode, and deletes the file with the container, so the
 unprivileged warden never has to remove files a service wrote as its own
 user ([experiment 30](../experiments/30-file-backed-overlay.md)). Linux
-runners pin that setting in `/etc/containerd/allmyram-runsc.toml`; the Mac
+runners pin that setting in `/etc/allmyram/containerd/runsc.toml`; the Mac
 VM image runs runsc on its defaults, of which this is one, and its next
 build pins it the same way. Nothing caps these files yet: they can use the free space of the
 disk holding containerd's root.

@@ -37,8 +37,8 @@ Runners are Debian 13 hosts and Apple-silicon Macs.
 
 ## How-to guides
 
-- [How to set up the laptop](how-to/set-up-the-laptop.md): the owner key,
-  `allmyram init`, and moving a laptop set up before joins existed.
+- [How to set up the laptop](how-to/set-up-the-laptop.md): the owner key
+  and `allmyram init`.
 - [How to add a Linux runner](how-to/add-a-linux-runner.md): install,
   join, upgrade, rejoin and remove.
 - [How to add a Mac runner](how-to/add-a-mac-runner.md): install, join,

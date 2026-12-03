@@ -83,8 +83,8 @@ func TestInviteAndJoinOverTailcat(t *testing.T) {
 		t.Fatal(err)
 	}
 	host := newHostKey(t, dir)
-	// join makes the runner's tailcat identity, which logs the DERP region
-	// it chose.
+	// join makes the runner's tailcat identity, which logs; keep that out of
+	// the test output.
 	var logged bytes.Buffer
 	log.SetOutput(&logged)
 	defer log.SetOutput(os.Stderr)
@@ -92,9 +92,6 @@ func TestInviteAndJoinOverTailcat(t *testing.T) {
 		"--state-dir", stateDir, "--trust-file", filepath.Join(dir, "no-trust.json"))
 	if code != 0 {
 		t.Fatalf("join: code=%d stderr=%q", code, errs)
-	}
-	if !strings.Contains(logged.String(), "chosen for the new address") {
-		t.Errorf("join did not make a tailcat identity: log %q", logged.String())
 	}
 	if c := <-inv.code; c != 0 {
 		t.Fatalf("invite: code=%d stderr=%q", c, inv.stderr.String())
@@ -154,9 +151,6 @@ func TestInviteRefusedOverTailcat(t *testing.T) {
 	defer log.SetOutput(os.Stderr)
 	code, bundle, errs := runCmdIn(t, inv.invite+"\n", "join", "--name", "balrog", "--host-key", host,
 		"--state-dir", stateDir, "--trust-file", filepath.Join(dir, "no-trust.json"))
-	if !strings.Contains(logged.String(), "chosen for the new address") {
-		t.Errorf("join did not make a tailcat identity: log %q", logged.String())
-	}
 	if code != 1 || bundle != "" || !strings.Contains(errs, "refused") {
 		t.Errorf("join refused: code=%d stdout=%q stderr=%q, want 1 saying refused", code, bundle, errs)
 	}

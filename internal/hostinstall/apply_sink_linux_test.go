@@ -111,7 +111,7 @@ func TestJoinFailureOutcome(t *testing.T) {
 	}
 }
 
-func TestReadSinkJoinState(t *testing.T) {
+func TestReadSinkJoinStateReadsTrust(t *testing.T) {
 	dir := t.TempDir()
 	if s, err := readSinkJoinState(dir); err != nil || s != (sinkJoinState{}) {
 		t.Fatalf("empty dir: %v, %v", s, err)
