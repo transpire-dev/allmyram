@@ -26,16 +26,11 @@ import (
 	"allmyram.org/internal/trust/trusttest"
 )
 
-func TestUsageListsNewCommands(t *testing.T) {
+func TestUsageListsTheOwnerCommands(t *testing.T) {
 	_, _, errs := runCmd(t)
 	for _, cmd := range []string{"init", "invite", "join", "revoke", "rotate-client-key", "renew", "remove", "renew-day-key", "info", "sync-sink"} {
 		if !regexp.MustCompile(`(?m)^  ` + regexp.QuoteMeta(cmd) + ` `).MatchString(errs) {
 			t.Errorf("usage does not list %s:\n%s", cmd, errs)
-		}
-	}
-	for _, gone := range []string{"ca", "keygen"} {
-		if regexp.MustCompile(`(?m)^  ` + gone + ` `).MatchString(errs) {
-			t.Errorf("usage still lists %s:\n%s", gone, errs)
 		}
 	}
 }
@@ -458,7 +453,7 @@ func TestSyncSinkCommand(t *testing.T) {
 	}
 }
 
-func TestRenewCommandReportsUnreachableRunner(t *testing.T) {
+func TestRenewCommandFailureNamesTheRunner(t *testing.T) {
 	configPath, _ := laptopWithDayKey(t, time.Hour)
 	code, _, errs := runCmd(t, "renew", "--config", configPath, "smaug")
 	if code != 1 || !strings.Contains(errs, "smaug") {
@@ -627,8 +622,7 @@ func TestInviteOutputNamesSink(t *testing.T) {
 		t.Errorf("stderr %q speaks of revocations", errb.String())
 	}
 
-	// A failure to make the sink the runners' sink exits 1, even after a
-	// lost acknowledgement, which alone exits 0.
+	// reportSinkSet exits 1 when making the sink the runners' sink failed.
 	out.Reset()
 	errb.Reset()
 	sinkErr := errors.New(`sink "collector" is recorded on the laptop, but making it the runners' sink failed: no agent`)

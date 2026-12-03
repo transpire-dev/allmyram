@@ -331,9 +331,8 @@ func TestInstallRerunKeepsValues(t *testing.T) {
 	}
 }
 
-// A rejoin sends the laptop the owner key the runner trusts, and a new
-// owner's join replaces it.
-func TestInstallRejoin(t *testing.T) {
+// A rejoin by a new owner replaces the owner key the runner trusts.
+func TestInstallRejoinReplacesTheOwner(t *testing.T) {
 	e := newInstallEnv(t)
 	installJoined(t, e, newHoard(t))
 	h := newHoard(t)
