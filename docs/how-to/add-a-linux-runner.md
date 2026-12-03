@@ -109,11 +109,6 @@ a later install removes that one.
 Upgrade runners before clients: a runner refuses request fields it doesn't
 know, so a newer client's runs fail against an older runner.
 
-A host installed before joins existed has no `trust.json`, and the runner
-refuses its old `runner.json`, so it stays stopped until it joins with
-`--join`. Install refuses `--ca-pub`, `--host-cert`, `--allowed`, `--bin-dir`
-and `--vm`, and says what replaced each.
-
 ## Rejoin a runner
 
 Pass `--join` again, with a fresh `allmyram invite`. `--join` is never

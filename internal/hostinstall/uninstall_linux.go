@@ -38,13 +38,11 @@ var runnerUnitFiles = []string{
 }
 
 // runnerEtcFiles are what a runner purge removes from /etc/allmyram, leaving
-// the rest to what a remaining sink uses. The last four are what installs
-// before --join replaced.
+// the rest to what a remaining sink uses.
 var runnerEtcFiles = []string{
 	"runner.json", "warden.json", "trust.json", "registries", "egress.nft",
 	"runner-host-key", "runner-host-key.pub",
 	"containerd", "cni",
-	"ca.pub", "runner-host-key-cert.pub", "allowed-clients", "tailnet-peer",
 }
 
 // runnerLibDirs are what a runner purge removes from /var/lib/allmyram: its

@@ -7,7 +7,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"strings"
 )
 
 // Inputs is what the owner passed to allmyram-warden install. GPU and
@@ -22,35 +21,12 @@ type Inputs struct {
 	AutoUpdate                                  string
 }
 
-// removedFlags are refused with a pointer to what replaced them.
-var removedFlags = map[string]string{
-	"bin-dir":   "install takes allmyram from beside its own executable",
-	"ca-pub":    "join with --join instead (see docs/how-to/add-a-linux-runner.md)",
-	"host-cert": "join with --join instead (see docs/how-to/add-a-linux-runner.md)",
-	"allowed":   "join with --join instead (see docs/how-to/add-a-linux-runner.md)",
-	"vm":        "the Mac runner's VM is an image now (deploy/vmimage)",
-}
-
 // runnerOnlyFlags mean nothing to a sink.
 var runnerOnlyFlags = []string{"host-key", "tailnet-peer", "registries", "gpu"}
 
 // ParseInstallFlags parses the install subcommand's flags; ok is false when
 // the caller should return code.
 func ParseInstallFlags(args []string, stderr io.Writer) (in Inputs, code int, ok bool) {
-	// The flag package would call a removed flag "not defined"; say what to
-	// do instead.
-	for _, a := range args {
-		name := strings.TrimLeft(a, "-")
-		if len(name) == len(a) || len(a)-len(name) > 2 {
-			continue
-		}
-		name, _, _ = strings.Cut(name, "=")
-		if why, removed := removedFlags[name]; removed {
-			fmt.Fprintf(stderr, "allmyram-warden install: --%s removed: %s\n", name, why)
-			return Inputs{}, 2, false
-		}
-	}
-
 	fs := flag.NewFlagSet("install", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.Usage = func() {

@@ -599,12 +599,6 @@ func joinRunner(p Plan, runnerGID int, stdout, stderr io.Writer) error {
 	if err := hosttrust.WriteTrust(etcDir, p.Name, pub, *p.Invite, bundle.Bytes(), p.TailnetPeer, runnerGID); err != nil {
 		return failed(fmt.Sprintf("the trust bundle was refused, so trust.json is unchanged (%v)", err))
 	}
-	// What a join replaces; a runner installed before --join existed has them.
-	for _, name := range []string{"ca.pub", "runner-host-key-cert.pub", "allowed-clients", "tailnet-peer"} {
-		if err := os.Remove(filepath.Join(etcDir, name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return err
-		}
-	}
 	fmt.Fprintln(stdout, "joined as", p.Name)
 	return nil
 }

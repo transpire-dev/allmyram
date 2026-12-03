@@ -143,9 +143,7 @@ role picks up the new binary at its own next install or restart.
 | `--gpu auto\|off` | yes | GPU use for jobs (default: what `install.json` records, else `auto`); stored, and doesn't set GPUs up yet (runner only) |
 | `--auto-update on\|off` | yes | update allmyram automatically; stored, and nothing acts on it yet |
 
-Flags that apply only to a runner are refused with `--role sink`. Install
-refuses the old `--bin-dir`, `--ca-pub`, `--host-cert`, `--allowed` and
-`--vm`, naming what replaced each.
+Flags that apply only to a runner are refused with `--role sink`.
 
 Without `--registries` the warden allows docker.io, ghcr.io, gcr.io,
 quay.io and registry.k8s.io. Install checks every input and fact about the
