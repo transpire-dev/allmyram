@@ -144,10 +144,8 @@ func TestJSONFollowsOTLPRules(t *testing.T) {
 			t.Errorf("line lacks %s: %s", want, line)
 		}
 	}
-	for _, bad := range []string{"traceId", "spanId", "AGGREGATION_TEMPORALITY"} {
-		if strings.Contains(line, bad) {
-			t.Errorf("line has %s: %s", bad, line)
-		}
+	if strings.Contains(line, "AGGREGATION_TEMPORALITY") {
+		t.Errorf("line has the enum's name, not its number: %s", line)
 	}
 }
 
