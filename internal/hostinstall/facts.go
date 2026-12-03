@@ -30,4 +30,6 @@ type Facts struct {
 	// LegacyHelper is true when an allmyram-helper user or
 	// /var/lib/allmyram/helper survives from before the warden's rename.
 	LegacyHelper bool
+	// UDPBuffers are the host's UDP socket buffer limits.
+	UDPBuffers UDPBufferFacts
 }

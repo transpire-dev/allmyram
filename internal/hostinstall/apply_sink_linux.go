@@ -118,6 +118,9 @@ func ApplySink(p Plan, f Facts, stdout, stderr io.Writer) int {
 	if err := writeAndLabel(files, f.SELinuxPresent, stdout); err != nil {
 		return fail(err)
 	}
+	if err := applyUDPBuffers(p.UDPBuffers, procSysDir, udpBufferDropIn, f.SELinuxPresent, stdout); err != nil {
+		return fail(err)
+	}
 	joined := sinkJoined(sinkStateDir)
 	if !joined {
 		// A sink without a join must not run: it has no trust to serve with.

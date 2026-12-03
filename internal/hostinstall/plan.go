@@ -37,8 +37,10 @@ type Plan struct {
 	// hand-installed sink unit and no record.
 	Migrate, AdoptSink bool
 	// Record is what install stores when it succeeds.
-	Record   Record
-	Warnings []string
+	Record Record
+	// UDPBuffers are the UDP buffer limits install raises for tailcat.
+	UDPBuffers UDPBufferPlan
+	Warnings   []string
 }
 
 var (
@@ -202,6 +204,7 @@ func PlanInstall(in Inputs, f Facts, invite io.Reader) (Plan, error) {
 	}
 
 	p.Migrate = f.InstallShHost
+	p.UDPBuffers = planUDPBuffers(f.UDPBuffers)
 	if !runner && f.Record.Sink == nil && f.SinkUnitName != "" {
 		p.AdoptSink = true
 		if f.SinkJoined {

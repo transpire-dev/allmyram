@@ -32,8 +32,8 @@ var installTools = []string{"ip", "nft", "setfacl", "useradd", "groupadd", "gpas
 // GatherFacts reads what PlanInstall decides from: root, systemd (the
 // /run/systemd/system directory systemd creates at boot), cgroup v2
 // (/sys/fs/cgroup/cgroup.controllers, which only the unified hierarchy has),
-// SELinux (/sys/fs/selinux/enforce), the commands on PATH, and allmyram's own
-// files. A missing file is a fact, not an error.
+// SELinux (/sys/fs/selinux/enforce), the commands on PATH, the UDP buffer
+// limits, and allmyram's own files. A missing file is a fact, not an error.
 func GatherFacts() (Facts, error) {
 	f := Facts{
 		EUID:          os.Geteuid(),
@@ -86,6 +86,9 @@ func GatherFacts() (Facts, error) {
 
 	_, uerr := user.Lookup("allmyram-helper")
 	f.LegacyHelper = uerr == nil || exists("/var/lib/allmyram/helper")
+	if f.UDPBuffers, err = readUDPBufferFacts(procSysDir, udpBufferDropIn); err != nil {
+		return Facts{}, err
+	}
 	return f, nil
 }
 

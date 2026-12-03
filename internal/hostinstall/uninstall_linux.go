@@ -90,7 +90,9 @@ func ApplyUninstall(p UninstallPlan, stdout io.Writer) error {
 	// that could fail, and before the last two removals, which end it.
 	if p.Shared {
 		fmt.Fprintln(stdout, "== shared binaries")
-		for _, f := range []string{installedAllmyram, installedWarden} {
+		// The UDP buffer limits the drop-in set stay until a reboot, when the
+		// host's own sysctl.d settings apply again.
+		for _, f := range []string{installedAllmyram, installedWarden, udpBufferDropIn} {
 			if err := removeFile(f, stdout); err != nil {
 				return err
 			}

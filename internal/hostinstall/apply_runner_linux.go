@@ -156,6 +156,9 @@ func ApplyRunner(p Plan, f Facts, stdout, stderr io.Writer) int {
 	if err := writeAndLabel(files, f.SELinuxPresent, stdout); err != nil {
 		return fail(err)
 	}
+	if err := applyUDPBuffers(p.UDPBuffers, procSysDir, udpBufferDropIn, f.SELinuxPresent, stdout); err != nil {
+		return fail(err)
+	}
 	dieAfter("files")
 
 	runnerGID, err := lookupGID("allmyram-runner")
