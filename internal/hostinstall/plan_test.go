@@ -396,6 +396,8 @@ func TestPlanSinkOnlyHostNeedsRole(t *testing.T) {
 	handSink := func(f *Facts) { f.SinkUnitName = "nas"; f.SinkJoined = true }
 	both := func(f *Facts) { recordedSink(f); f.Record.Runner = &RunnerRecord{Name: "nas"} }
 	fresh := func(*Facts) {}
+	legacyRunner := func(f *Facts) { handSink(f); f.InstallShHost, f.RunnerName = true, "nas" }
+	backupOnly := func(f *Facts) { recordedSink(f); f.InstallShHost = true }
 
 	for _, tc := range []struct {
 		name   string
@@ -409,6 +411,8 @@ func TestPlanSinkOnlyHostNeedsRole(t *testing.T) {
 		{"recorded sink, --role sink", []string{"--role", "sink"}, recordedSink, false},
 		{"both roles, no --role", nil, both, false},
 		{"fresh host, no --role", nil, fresh, false},
+		{"install.sh runner beside a hand-installed sink, no --role", nil, legacyRunner, false},
+		{"sink with only an install.sh backup left, no --role", nil, backupOnly, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := plan(tc.args, tc.mutate)
