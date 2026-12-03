@@ -239,7 +239,7 @@ Task 14 re-pinned the VM image (revision 3, sha512 prefix `d8b973d5`) on top of 
 
 ## Open
 
-- **smaug's system containerd runs `install.sh`'s backup config.** The migration put back `/etc/containerd/config.toml.before-allmyram-install`, which is the old dev-host config: it has a `runsc` runtime whose shim is gone, and `[grpc] gid = 986`, which lets members of `allmyram-warden` (gavin) use the system socket. Debian's original is `/etc/containerd/config.toml.before-allmyram`. Swapping it in is Gavin's decision: `sudo mv /etc/containerd/config.toml.before-allmyram /etc/containerd/config.toml && sudo systemctl restart containerd`, then remove `config.toml.before-allmyram-dev`. Nothing runs on that containerd now.
+- **smaug's system containerd: resolved 2026-12-02.** The migration put back `/etc/containerd/config.toml.before-allmyram-install`, which on smaug held the old dev-host config: a `runsc` runtime whose shim was gone, and `[grpc] gid = 986`. Gavin copied Debian's original, `/etc/containerd/config.toml.before-allmyram` (255 bytes), into place and restarted containerd at 16:17:02 PST. `cmp` shows the two files identical, containerd is active, and `allmyram-containerd`, `allmyram-warden` and `allmyram-runner` stayed active through the restart. The backups `config.toml.before-allmyram` and `config.toml.before-allmyram-dev` are still in `/etc/containerd`; nothing reads them.
 - **The Mac idle footprint is 797 MB**, against a bar of 771 to 789 MB, from one boot of the Task 14 image (798 MB after the rebuild on Tasks 10-13). Gavin accepted it on 2026-12-02, and `docs/reference/mac-vm-image.md` carries 797 MB as the bar.
 
 ## Not checked here
