@@ -18,9 +18,6 @@ type Facts struct {
 	// HostKeyExists, Joined and SinkJoined say whether the runner's host key,
 	// the runner's trust.json and the sink's trust.json exist.
 	HostKeyExists, Joined, SinkJoined bool
-	// SinkUnitName is the --name of a hand-installed allmyram-sink unit, "" if
-	// there is none.
-	SinkUnitName string
 	// HostPayload is true when this binary carries the gVisor payload for Arch.
 	HostPayload bool
 }

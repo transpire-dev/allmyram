@@ -122,7 +122,7 @@ func TestPlanRefusals(t *testing.T) {
 		}, "", "--join"},
 		{"sink under another name", func(in *Inputs, f *Facts) {
 			in.Role, in.RoleGiven, in.Name = RoleSink, true, "other"
-			f.SinkJoined, f.SinkUnitName = true, "nas"
+			f.SinkJoined, f.Record.Sink = true, &SinkRecord{Name: "nas"}
 		}, "", "--join"},
 	}
 	for _, tt := range tests {
@@ -235,24 +235,6 @@ func TestPlanGPUFromFlagThenRecordThenAuto(t *testing.T) {
 	}
 }
 
-func TestPlanAdoptsHandInstalledSink(t *testing.T) {
-	f := goodFacts()
-	f.SudoUser, f.SinkUnitName, f.SinkJoined = "gavin", "nas", true
-	p, err := PlanInstall(Inputs{Role: RoleSink, RoleGiven: true}, f, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !p.AdoptSink || p.Name != "nas" {
-		t.Errorf("AdoptSink = %v, Name = %q; want true, nas", p.AdoptSink, p.Name)
-	}
-	if len(p.Warnings) != 1 || !strings.Contains(p.Warnings[0], "rejoin") || !strings.Contains(p.Warnings[0], "expected updates") {
-		t.Errorf("warnings = %q, want one about a rejoin for expected updates", p.Warnings)
-	}
-	if p.Record.Sink == nil || p.Record.Sink.Name != "nas" {
-		t.Errorf("record = %+v", p.Record)
-	}
-}
-
 func TestPlanWithoutSudoUser(t *testing.T) {
 	p, err := PlanInstall(runnerInputs(), goodFacts(), nil)
 	if err != nil {
@@ -355,7 +337,6 @@ func TestPlanSinkOnlyHostNeedsRole(t *testing.T) {
 		return err
 	}
 	recordedSink := func(f *Facts) { f.Record.Sink = &SinkRecord{Name: "nas"}; f.SinkJoined = true }
-	handSink := func(f *Facts) { f.SinkUnitName = "nas"; f.SinkJoined = true }
 	both := func(f *Facts) { recordedSink(f); f.Record.Runner = &RunnerRecord{Name: "nas"} }
 	fresh := func(*Facts) {}
 
@@ -366,7 +347,6 @@ func TestPlanSinkOnlyHostNeedsRole(t *testing.T) {
 		refuse bool
 	}{
 		{"recorded sink, no --role", nil, recordedSink, true},
-		{"hand-installed sink, no --role", nil, handSink, true},
 		{"recorded sink, --role runner", []string{"--role", "runner"}, recordedSink, false},
 		{"recorded sink, --role sink", []string{"--role", "sink"}, recordedSink, false},
 		{"both roles, no --role", nil, both, false},

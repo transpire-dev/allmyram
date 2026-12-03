@@ -49,12 +49,6 @@ explains what it collects and why.
 6. If the invite gave up waiting for the service and warned, run
    `allmyram sync-sink` on the laptop to send the runner list.
 
-A sink that was set up by hand, with its unit copied from `deploy/linux/`,
-is adopted: run `sudo ./allmyram-warden install --role sink` on it. Its
-state and telemetry stay, and install replaces only the unit. The sink
-keeps its old join, so rejoin it with `--join` to give install its owner
-key.
-
 Telemetry lands in `/var/lib/allmyram-sink/data` as hourly `logs-*.jsonl`
 and `metrics-*.jsonl` files. The unit keeps 30 days and at most 10 GiB.
 

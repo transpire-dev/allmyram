@@ -17,7 +17,6 @@ import (
 
 const (
 	etcDir        = "/etc/allmyram"
-	sinkUnitPath  = "/etc/systemd/system/allmyram-sink.service"
 	sinkTrustPath = "/var/lib/allmyram-sink/state/trust.json"
 )
 
@@ -60,7 +59,6 @@ func GatherFacts() (Facts, error) {
 	if f.Record, err = ReadRecord(RecordPath); err != nil {
 		return Facts{}, err
 	}
-	f.SinkUnitName = sinkUnitName(sinkUnitPath, f.Hostname)
 	_, e := deploy.HostPayload.Open("hostpayload/linux-" + runtime.GOARCH + "/payload.tar.zst")
 	f.HostPayload = e == nil
 	return f, nil
@@ -69,20 +67,4 @@ func GatherFacts() (Facts, error) {
 func exists(path string) bool {
 	_, err := os.Stat(path)
 	return err == nil
-}
-
-// sinkUnitName returns the --name of the unit file at path, with %H read as
-// hostname. It is "" when there is no unit or its name cannot be told from it
-// (see sinkNameFromUnit): the sink is then not adopted, and the owner passes
-// --name.
-func sinkUnitName(path, hostname string) string {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return ""
-	}
-	name, err := sinkNameFromUnit(b, hostname)
-	if err != nil {
-		return ""
-	}
-	return name
 }

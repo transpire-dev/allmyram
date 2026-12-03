@@ -33,9 +33,6 @@ type Plan struct {
 	// whether the owner gave one, so an empty list can be told from none.
 	Registries         []string
 	RegistriesFromFlag bool
-	// AdoptSink is true on a host with a hand-installed sink unit and no
-	// record.
-	AdoptSink bool
 	// Record is what install stores when it succeeds.
 	Record   Record
 	Warnings []string
@@ -61,7 +58,7 @@ func PlanInstall(in Inputs, f Facts, invite io.Reader) (Plan, error) {
 	// sink, a flagless rerun is most likely meant to update the sink, and
 	// guessing runner would install containerd, gVisor and the egress rules
 	// unasked; so refuse and ask rather than pick either.
-	hasSink := f.Record.Sink != nil || f.SinkUnitName != ""
+	hasSink := f.Record.Sink != nil
 	hasRunner := f.Record.Runner != nil
 	if !in.RoleGiven && hasSink && !hasRunner {
 		return p, errors.New("this host has a sink and no runner: pass --role sink to update the sink, or --role runner to add a runner")
@@ -102,15 +99,11 @@ func PlanInstall(in Inputs, f Facts, invite io.Reader) (Plan, error) {
 		return p, missingTools(missing)
 	}
 
-	// The name: the flag, then what a rerun kept, then what a hand-installed
-	// sink unit left, then the host's own name.
+	// The name: the flag, then what a rerun kept, then the host's own name.
 	name := in.Name
 	existingSink := ""
 	if f.Record.Sink != nil {
 		existingSink = f.Record.Sink.Name
-	}
-	if existingSink == "" {
-		existingSink = f.SinkUnitName
 	}
 	if name == "" {
 		switch in.Role {
@@ -181,12 +174,6 @@ func PlanInstall(in Inputs, f Facts, invite io.Reader) (Plan, error) {
 		p.Invite = &inv
 	}
 
-	if !runner && f.Record.Sink == nil && f.SinkUnitName != "" {
-		p.AdoptSink = true
-		if f.SinkJoined {
-			p.Warnings = append(p.Warnings, "adopting the hand-installed sink "+f.SinkUnitName+": its join stays, but rejoin it with --join to receive expected updates")
-		}
-	}
 	if !runner && f.SudoUser == "" {
 		p.Warnings = append(p.Warnings, "add yourself to allmyram-sink to read telemetry: usermod -aG allmyram-sink USER")
 	}
