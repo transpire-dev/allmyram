@@ -57,6 +57,18 @@ func PlanInstall(in Inputs, f Facts, invite io.Reader) (Plan, error) {
 	if f.EUID != 0 {
 		return p, errors.New("run with sudo: sudo allmyram-warden install [flags]")
 	}
+	// --role defaults to runner everywhere. On a host whose only role is a
+	// sink, a flagless rerun is most likely meant to update the sink, and
+	// guessing runner would install containerd, gVisor and the egress rules
+	// unasked; so refuse and ask rather than pick either. An install.sh
+	// runner not yet migrated shows as its runner-name file, which migration
+	// removes last; install.sh's other leftovers (a config backup) can
+	// outlive the runner and say nothing about one.
+	hasSink := f.Record.Sink != nil || f.SinkUnitName != ""
+	hasRunner := f.Record.Runner != nil || f.RunnerName != ""
+	if !in.RoleGiven && hasSink && !hasRunner {
+		return p, errors.New("this host has a sink and no runner: pass --role sink to update the sink, or --role runner to add a runner")
+	}
 	if !f.Systemd {
 		return p, errors.New("this host is not running systemd; allmyram's units need it")
 	}

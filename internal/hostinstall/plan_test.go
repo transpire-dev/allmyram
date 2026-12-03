@@ -125,7 +125,7 @@ func TestPlanRefusals(t *testing.T) {
 			f.Joined, f.RunnerName = true, "smaug"
 		}, "", "--join"},
 		{"sink under another name", func(in *Inputs, f *Facts) {
-			in.Role, in.Name = RoleSink, "other"
+			in.Role, in.RoleGiven, in.Name = RoleSink, true, "other"
 			f.SinkJoined, f.SinkUnitName = true, "nas"
 		}, "", "--join"},
 		{"legacy helper", func(_ *Inputs, f *Facts) { f.LegacyHelper = true }, "", "usermod -l allmyram-warden -d /var/lib/allmyram/warden allmyram-helper"},
@@ -257,7 +257,7 @@ func TestPlanDetectsInstallSh(t *testing.T) {
 func TestPlanAdoptsHandInstalledSink(t *testing.T) {
 	f := goodFacts()
 	f.SudoUser, f.SinkUnitName, f.SinkJoined = "gavin", "nas", true
-	p, err := PlanInstall(Inputs{Role: RoleSink}, f, nil)
+	p, err := PlanInstall(Inputs{Role: RoleSink, RoleGiven: true}, f, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -280,7 +280,7 @@ func TestPlanWithoutSudoUser(t *testing.T) {
 	if len(p.Warnings) != 0 {
 		t.Errorf("runner warnings = %q, want none", p.Warnings)
 	}
-	p, err = PlanInstall(Inputs{Role: RoleSink}, goodFacts(), nil)
+	p, err = PlanInstall(Inputs{Role: RoleSink, RoleGiven: true}, goodFacts(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -329,11 +329,11 @@ func TestPlanSinkSELinuxTools(t *testing.T) {
 	f := goodFacts()
 	f.SELinuxPresent, f.SudoUser = true, "gavin"
 	f.Tools["semanage"] = false
-	if _, err := PlanInstall(Inputs{Role: RoleSink}, f, nil); err != nil {
+	if _, err := PlanInstall(Inputs{Role: RoleSink, RoleGiven: true}, f, nil); err != nil {
 		t.Fatalf("sink without semanage: %v", err)
 	}
 	f.Tools["restorecon"] = false
-	if _, err := PlanInstall(Inputs{Role: RoleSink}, f, nil); err == nil || !strings.Contains(err.Error(), "restorecon") {
+	if _, err := PlanInstall(Inputs{Role: RoleSink, RoleGiven: true}, f, nil); err == nil || !strings.Contains(err.Error(), "restorecon") {
 		t.Fatalf("sink without restorecon: %v, want an error naming it", err)
 	}
 }
@@ -352,7 +352,58 @@ func TestPlanSinkSkipsRunnerChecks(t *testing.T) {
 	f := goodFacts()
 	f.CgroupV2, f.HostPayload, f.Tools = false, false, map[string]bool{}
 	f.SudoUser = "gavin"
-	if _, err := PlanInstall(Inputs{Role: RoleSink}, f, nil); err != nil {
+	if _, err := PlanInstall(Inputs{Role: RoleSink, RoleGiven: true}, f, nil); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A sink-only host asked to install with no --role is refused rather than
+// given a runner: the default never changes, it only stops on this case.
+func TestPlanSinkOnlyHostNeedsRole(t *testing.T) {
+	plan := func(args []string, mutate func(*Facts)) error {
+		t.Helper()
+		var stderr bytes.Buffer
+		in, _, ok := ParseInstallFlags(args, &stderr)
+		if !ok {
+			t.Fatalf("ParseInstallFlags(%v): %s", args, stderr.String())
+		}
+		f := goodFacts()
+		f.SudoUser = "gavin"
+		mutate(&f)
+		_, err := PlanInstall(in, f, nil)
+		return err
+	}
+	recordedSink := func(f *Facts) { f.Record.Sink = &SinkRecord{Name: "nas"}; f.SinkJoined = true }
+	handSink := func(f *Facts) { f.SinkUnitName = "nas"; f.SinkJoined = true }
+	both := func(f *Facts) { recordedSink(f); f.Record.Runner = &RunnerRecord{Name: "nas"} }
+	fresh := func(*Facts) {}
+	legacyRunner := func(f *Facts) { handSink(f); f.InstallShHost, f.RunnerName = true, "nas" }
+	backupOnly := func(f *Facts) { recordedSink(f); f.InstallShHost = true }
+
+	for _, tc := range []struct {
+		name   string
+		args   []string
+		mutate func(*Facts)
+		refuse bool
+	}{
+		{"recorded sink, no --role", nil, recordedSink, true},
+		{"hand-installed sink, no --role", nil, handSink, true},
+		{"recorded sink, --role runner", []string{"--role", "runner"}, recordedSink, false},
+		{"recorded sink, --role sink", []string{"--role", "sink"}, recordedSink, false},
+		{"both roles, no --role", nil, both, false},
+		{"fresh host, no --role", nil, fresh, false},
+		{"install.sh runner beside a hand-installed sink, no --role", nil, legacyRunner, false},
+		{"sink with only an install.sh backup left, no --role", nil, backupOnly, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := plan(tc.args, tc.mutate)
+			refused := err != nil && strings.Contains(err.Error(), "pass --role sink to update the sink, or --role runner to add a runner")
+			if refused != tc.refuse {
+				t.Errorf("err = %v, want refusal %v", err, tc.refuse)
+			}
+			if !tc.refuse && err != nil {
+				t.Errorf("unexpected error: %v", err)
+			}
+		})
 	}
 }
