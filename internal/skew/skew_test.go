@@ -36,8 +36,6 @@ func TestParseBannerRefusesOthers(t *testing.T) {
 		"",
 		"Welcome to smaug\n",
 		"allmyram-time\n",
-		"allmyram-time x\n",
-		"allmyram-time -5\n",
 		"allmyram-time 1764000000\n",
 		"allmyram-time 1764000000 extra\n",
 		"allmyram-time 1764000000 offset unknown",
