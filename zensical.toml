@@ -82,6 +82,7 @@ nav = [
             { "29. Postgres and the emulator in one pod" = "experiments/29-postgres-and-emulator-in-one-pod.md" },
             { "30. File-backed root overlays" = "experiments/30-file-backed-overlay.md" },
             { "31. allmyram's own containerd on Bazzite" = "experiments/31-private-containerd-on-bazzite.md" },
+            { "32. Job cgroups in systemd slices" = "experiments/32-job-cgroups-in-systemd-slices.md" },
         ] },
     ] },
 ]
