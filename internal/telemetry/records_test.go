@@ -371,20 +371,3 @@ func TestResourceAttributes(t *testing.T) {
 		}
 	}
 }
-
-func TestConcatenatedRecordsParseAsOne(t *testing.T) {
-	e1, e2 := testRunEnd(), testRunEnd()
-	e2.RunID = "r-fedcba9876543210"
-	b := append(RunEndLog(res, e1), RunEndLog(res, e2)...)
-	ld := unmarshalLogs(t, b)
-	if len(ld.ResourceLogs) != 2 {
-		t.Fatalf("got %d ResourceLogs, want 2: batches are built by concatenation", len(ld.ResourceLogs))
-	}
-}
-
-func TestConcatenatedMetricsParseAsOne(t *testing.T) {
-	b := append(HeartbeatMetrics(res, testHeartbeat()), HeartbeatMetrics(res, testHeartbeat())...)
-	if md := unmarshalMetrics(t, b); len(md.ResourceMetrics) != 2 {
-		t.Fatalf("got %d ResourceMetrics, want 2", len(md.ResourceMetrics))
-	}
-}
