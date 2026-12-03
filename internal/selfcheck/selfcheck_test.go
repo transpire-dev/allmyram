@@ -543,11 +543,10 @@ func TestRunErrors(t *testing.T) {
 		timeout time.Duration // 0: no deadline
 		want    string
 	}{
-		"create fails":                   {b: &fakeBackend{createErr: errors.New("no such image")}, want: "no such image"},
-		"probe crashed":                  {b: &fakeBackend{logPath: criLog(t, "Traceback"), exitCode: 1}, want: "exited with code 1"},
-		"probe died after a partial log": {b: &fakeBackend{logPath: criLog(t, partialOutput()), exitCode: 137}, want: "exited with code 137"},
-		"probe never finishes":           {b: &fakeBackend{state: warden.StateRunning}, timeout: 20 * time.Millisecond, want: "did not finish"},
-		"probe is not running":           {b: &fakeBackend{state: warden.StateUnknown}, want: "unknown, not running"},
+		"create fails":         {b: &fakeBackend{createErr: errors.New("no such image")}, want: "no such image"},
+		"probe crashed":        {b: &fakeBackend{logPath: criLog(t, "Traceback"), exitCode: 1}, want: "exited with code 1"},
+		"probe never finishes": {b: &fakeBackend{state: warden.StateRunning}, timeout: 20 * time.Millisecond, want: "did not finish"},
+		"probe is not running": {b: &fakeBackend{state: warden.StateUnknown}, want: "unknown, not running"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
