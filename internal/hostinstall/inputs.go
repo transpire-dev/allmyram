@@ -12,9 +12,11 @@ import (
 
 // Inputs is what the owner passed to allmyram-warden install. GPU and
 // AutoUpdate are stored for later plans to act on; an empty GPU or AutoUpdate
-// means keep what install.json has.
+// means keep what install.json has. RoleGiven says --role was on the command
+// line rather than defaulted.
 type Inputs struct {
 	Role                                        Role
+	RoleGiven                                   bool
 	Join                                        bool
 	Name, HostKey, TailnetPeer, Registries, GPU string
 	AutoUpdate                                  string
@@ -60,7 +62,7 @@ func ParseInstallFlags(args []string, stderr io.Writer) (in Inputs, code int, ok
 			"not repeated by a rerun.\n\nflags:\n")
 		fs.PrintDefaults()
 	}
-	role := fs.String("role", string(RoleRunner), "what this host does for the owner: runner or sink")
+	role := fs.String("role", string(RoleRunner), "what this host does for the owner: runner or sink. A host whose only role is a sink needs --role every time")
 	join := fs.Bool("join", false, "join the owner's hoard by invite. On the laptop run `allmyram invite`; install asks for the invite (on the terminal, or one line of stdin), then runs `allmyram join` as allmyram-runner: compare the fingerprint it shows with the laptop's, and approve on the laptop. Not stored: pass it on every join and every rejoin (a new owner key, say). A rejoin replaces trust.json, so the tailnet peer goes back to the laptop's IP unless --tailnet-peer comes again. The invite is never an argument, so ps and shell history cannot show it")
 	name := fs.String("name", "", "host name, the host certificate's principal (default: the short hostname)")
 	hostKey := fs.String("host-key", "", "use this host private key (and its public half, FILE.pub) instead of generating one; a new host key needs a new join, so the stored host certificate is dropped (runner only)")
@@ -110,7 +112,7 @@ func ParseInstallFlags(args []string, stderr io.Writer) (in Inputs, code int, ok
 	}
 
 	return Inputs{
-		Role: Role(*role), Join: *join, Name: *name, HostKey: *hostKey,
+		Role: Role(*role), RoleGiven: given["role"], Join: *join, Name: *name, HostKey: *hostKey,
 		TailnetPeer: *peer, Registries: *registries, GPU: *gpu, AutoUpdate: *autoUpdate,
 	}, 0, true
 }

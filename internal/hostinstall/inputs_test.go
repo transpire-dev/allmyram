@@ -23,7 +23,7 @@ func TestParseInstallFlags(t *testing.T) {
 		{"all runner flags",
 			[]string{"--join", "--name", "n", "--host-key", "/k", "--tailnet-peer", "100.1.1.1", "--registries", "/r", "--gpu", "off", "--auto-update", "on"},
 			Inputs{Role: RoleRunner, Join: true, Name: "n", HostKey: "/k", TailnetPeer: "100.1.1.1", Registries: "/r", GPU: "off", AutoUpdate: "on"}, 0, true, ""},
-		{"sink", []string{"--role", "sink", "--name", "s"}, Inputs{Role: RoleSink, Name: "s"}, 0, true, ""},
+		{"sink", []string{"--role", "sink", "--name", "s"}, Inputs{Role: RoleSink, RoleGiven: true, Name: "s"}, 0, true, ""},
 		{"auto-update off", []string{"--auto-update", "off"}, Inputs{Role: RoleRunner, AutoUpdate: "off"}, 0, true, ""},
 		{"bad role", []string{"--role", "bogus"}, Inputs{}, 2, false, "--role"},
 		{"bad gpu", []string{"--gpu", "bogus"}, Inputs{}, 2, false, "--gpu"},
