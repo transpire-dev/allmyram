@@ -30,15 +30,16 @@ var installTools = []string{"ip", "nft", "setfacl", "useradd", "groupadd", "gpas
 // limits, and allmyram's own files. A missing file is a fact, not an error.
 func GatherFacts() (Facts, error) {
 	f := Facts{
-		EUID:          os.Geteuid(),
-		SudoUser:      os.Getenv("SUDO_USER"),
-		Arch:          runtime.GOARCH,
-		Tools:         map[string]bool{},
-		Systemd:       exists("/run/systemd/system"),
-		CgroupV2:      exists("/sys/fs/cgroup/cgroup.controllers"),
-		HostKeyExists: exists(filepath.Join(etcDir, "runner-host-key")),
-		Joined:        exists(filepath.Join(etcDir, "trust.json")),
-		SinkJoined:    exists(sinkTrustPath),
+		EUID:           os.Geteuid(),
+		SudoUser:       os.Getenv("SUDO_USER"),
+		Arch:           runtime.GOARCH,
+		Tools:          map[string]bool{},
+		Systemd:        exists("/run/systemd/system"),
+		CgroupV2:       exists("/sys/fs/cgroup/cgroup.controllers"),
+		HostKeyExists:  exists(filepath.Join(etcDir, "runner-host-key")),
+		Joined:         exists(filepath.Join(etcDir, "trust.json")),
+		SinkJoined:     exists(sinkTrustPath),
+		PolkitRulesDir: exists(filepath.Dir(polkitRule)),
 	}
 	// root is not someone to add to a group.
 	if f.SudoUser == "root" {

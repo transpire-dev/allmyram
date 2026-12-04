@@ -100,6 +100,9 @@ func PlanInstall(in Inputs, f Facts, invite io.Reader) (Plan, error) {
 	if len(missing) > 0 {
 		return p, missingTools(missing)
 	}
+	if runner && !f.PolkitRulesDir {
+		return p, errors.New("polkit's rules directory /etc/polkit-1/rules.d is missing; install polkit and rerun")
+	}
 
 	// The name: the flag, then what a rerun kept, then the host's own name.
 	name := in.Name

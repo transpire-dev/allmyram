@@ -27,7 +27,7 @@ func goodFacts() Facts {
 		tools[t] = true
 	}
 	return Facts{EUID: 0, Hostname: "smaug.example.net", Arch: "amd64", Systemd: true, CgroupV2: true,
-		Tools: tools, HostPayload: true}
+		Tools: tools, HostPayload: true, PolkitRulesDir: true}
 }
 
 func runnerInputs() Inputs { return Inputs{Role: RoleRunner, GPU: "auto"} }
@@ -107,6 +107,7 @@ func TestPlanRefusals(t *testing.T) {
 		}, "", "semanage"},
 		{"selinux tools when permissive", func(_ *Inputs, f *Facts) { f.SELinuxPresent = true; f.Tools["restorecon"] = false }, "", "restorecon"},
 		{"missing pkcheck", func(_ *Inputs, f *Facts) { f.Tools["pkcheck"] = false }, "", "missing commands: pkcheck;"},
+		{"no polkit rules directory", func(_ *Inputs, f *Facts) { f.PolkitRulesDir = false }, "", "/etc/polkit-1/rules.d is missing"},
 		{"no gpasswd", func(_ *Inputs, f *Facts) { f.Tools["gpasswd"] = false }, "", "gpasswd"},
 		{"name not a label", func(in *Inputs, _ *Facts) { in.Name = "Bad_Name" }, "", "--name"},
 		{"hostname not a label", func(_ *Inputs, f *Facts) { f.Hostname = "Smaug_1" }, "", "--name"},
@@ -360,7 +361,8 @@ func TestPlanSinkOnlyHostNeedsRole(t *testing.T) {
 func TestSinkDoesNotNeedPkcheck(t *testing.T) {
 	f := goodFacts()
 	f.Tools["pkcheck"] = false
-	if _, err := PlanInstall(Inputs{Role: RoleSink, RoleGiven: true}, f, nil); err != nil && strings.Contains(err.Error(), "pkcheck") {
-		t.Fatalf("a sink plan asks for pkcheck: %v", err)
+	f.PolkitRulesDir = false
+	if _, err := PlanInstall(Inputs{Role: RoleSink, RoleGiven: true}, f, nil); err != nil {
+		t.Fatalf("a sink plan without polkit: %v", err)
 	}
 }

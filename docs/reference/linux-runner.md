@@ -175,8 +175,9 @@ role picks up the new binary at its own next install or restart.
 
 Flags that apply only to a runner are refused with `--role sink`.
 
-A runner needs polkit's `pkcheck` on `PATH`; install refuses without it
-and names it.
+A runner needs polkit's `pkcheck` on `PATH` and its rules directory
+`/etc/polkit-1/rules.d`, which install does not create; install refuses
+without either and says which.
 Installing over a host that ran the earlier layout, with jobs under the
 warden's own cgroup, stops the runner (which records its active runs as
 `RunnerRestarted`), removes every pod, prints `ended the old layout's jobs:
