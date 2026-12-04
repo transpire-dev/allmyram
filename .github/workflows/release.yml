@@ -1,0 +1,85 @@
+name: Release
+
+# Cut by `just release vX.Y.Z`, which pushes the tag. A failed run leaves at
+# most a draft release; re-running deletes the draft and starts over.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      # Full history and tags, so Go's VCS stamping sees the tag at HEAD and gives the binaries its version.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: extractions/setup-just@v3
+      - name: Vet (host)
+        run: go vet ./...
+      - name: Vet (darwin/arm64)
+        run: GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go vet ./...
+      - name: Test
+        run: go test ./...
+      - name: Build (linux/amd64)
+        run: just build-linux
+      - name: Build (darwin/arm64)
+        run: just build-darwin
+      # A +dirty or pseudo-version here means the build did not come from the clean tag.
+      - name: Check the binaries' version is the tag
+        run: |
+          tag=$GITHUB_REF_NAME
+          fail=0
+          for prog in allmyram allmyram-warden; do
+            got=$("dist/linux-amd64/$prog" version | head -n 1)
+            if [[ $got != "$prog $tag" ]]; then
+              echo "::error::dist/linux-amd64/$prog version says '$got', want '$prog $tag'"
+              fail=1
+            fi
+          done
+          got=$(go version -m dist/darwin-arm64/allmyram | awk -F'\t' '$2 == "mod" { print $2 "\t" $3 "\t" $4 }')
+          if [[ $got != $'mod\tallmyram.org\t'"$tag" ]]; then
+            echo "::error::go version -m dist/darwin-arm64/allmyram has mod line '$got', want 'mod	allmyram.org	$tag'"
+            fail=1
+          fi
+          status=$(git status --porcelain)
+          if [[ -n $status ]]; then
+            echo "::error::the build left the checkout dirty: $(head -n 1 <<<"$status")"
+            fail=1
+          fi
+          exit $fail
+      - name: Package
+        run: deploy/release/package.sh "$GITHUB_REF_NAME" dist/release
+      - uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            dist/release/allmyram-${{ github.ref_name }}-linux-amd64.tar.gz
+            dist/release/allmyram-${{ github.ref_name }}-darwin-arm64.tar.gz
+      # The release is created as a draft and published only once every asset is uploaded.
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$GITHUB_REF_NAME
+          if draft=$(gh release view "$tag" --json isDraft --jq .isDraft 2>"$RUNNER_TEMP/view.err"); then
+            if [[ $draft == true ]]; then
+              gh release delete "$tag" --yes
+            else
+              echo "::error::release $tag is already published"
+              exit 1
+            fi
+          elif ! grep -q 'release not found' "$RUNNER_TEMP/view.err"; then
+            cat "$RUNNER_TEMP/view.err" >&2
+            exit 1
+          fi
+          gh release create "$tag" --draft --verify-tag --title "allmyram $tag" --generate-notes dist/release/*
+          gh release edit "$tag" --draft=false --latest

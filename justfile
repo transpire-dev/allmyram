@@ -237,3 +237,41 @@ vm-image-publish REPO="transpire-dev/allmyram":
       --notes "$(printf 'Garden Linux VM image for the Mac runner.\n\n- File: `%s`\n- SHA-512: `%s`\n' "$name" "$sha")" \
       --latest=false \
       "${assets[@]}"
+
+# Every check runs before anything changes, and each refusal is one line. CI must have passed on the commit on GitHub
+# first, so the release workflow is unlikely to fail and spend the tag: a pushed tag is never moved or deleted, and a
+# failed release gets the next patch version. git ls-remote takes one remote at a time, so each is asked in turn.
+[group('release')]
+[doc("Tag main's HEAD as VERSION (vX.Y.Z) and push the tag to github and origin, which starts the release workflow. Use on main, clean and pushed to github, once CI has passed on it.")]
+release VERSION:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    version={{quote(VERSION)}}
+    repo=transpire-dev/allmyram
+    refuse() { echo "release: $*" >&2; exit 1; }
+    [[ $version =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || refuse "$version is not vX.Y.Z"
+    [[ $(git rev-parse --abbrev-ref HEAD) == main ]] || refuse "not on main"
+    [[ -z $(git status --porcelain) ]] || refuse "the checkout has uncommitted or untracked changes"
+    git fetch -q github main || refuse "git fetch github main failed"
+    head=$(git rev-parse HEAD)
+    [[ $(git rev-parse refs/remotes/github/main) == "$head" ]] || refuse "github/main is not HEAD; push main to github first"
+    if git rev-parse -q --verify "refs/tags/$version" >/dev/null; then refuse "tag $version already exists locally"; fi
+    for remote in github origin; do
+      tags=$(git ls-remote --tags "$remote" "refs/tags/$version") || refuse "git ls-remote $remote failed"
+      [[ -z $tags ]] || refuse "tag $version already exists on $remote"
+    done
+    conclusions=$(gh run list --repo "$repo" --workflow ci.yml --commit "$head" --json conclusion --jq '.[].conclusion') ||
+      refuse "gh run list failed"
+    grep -qx success <<<"$conclusions" || refuse "CI has not passed on $head on GitHub"
+    image=$(sed -n 's/^[[:space:]]*File[[:space:]]*=[[:space:]]*"\(allmyram-vm-.*\.raw\.zst\)"$/\1/p' internal/vmimage/vmimage.go)
+    [[ -n $image ]] || refuse "no File = \"allmyram-vm-<ver>.raw.zst\" in internal/vmimage/vmimage.go"
+    image_ver=${image#allmyram-vm-}
+    image_ver=${image_ver%.raw.zst}
+    assets=$(gh release view "vmimage-$image_ver" --repo "$repo" --json assets --jq '.assets[].name' 2>/dev/null) ||
+      refuse "cannot view release vmimage-$image_ver in $repo; publish it with just vm-image-publish"
+    grep -qxF "$image" <<<"$assets" || refuse "release vmimage-$image_ver in $repo has no $image"
+    git tag -a "$version" -m "allmyram $version"
+    git push github "$version"
+    git push origin "$version"
+    echo "release: pushed $version; the release workflow's run is the newest of:"
+    echo "  gh run list --repo $repo --workflow release.yml --limit 1"
