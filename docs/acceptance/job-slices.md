@@ -1,0 +1,151 @@
+# Job slices acceptance: smaug, onyx and the Mac image
+
+Each job now runs in its own transient systemd slice,
+`allmyram-jobs-r_<hex>.slice` under `allmyram-jobs.slice`, instead of a
+cgroup inside the warden's unit. A warden or containerd restart with a job
+running used to fail with "Device or resource busy" (allmyram#befb). These
+runs used the build of `wip/job-slices` at `15d5e93` (its `vcs.modified`
+was set only by the image revision bump in `deploy/components.toml`, which
+the Linux binaries don't read), driven from Gavin's laptop over ssh and the
+plan's passwordless sudo grant:
+
+- **smaug**: Debian 13, systemd 257, polkitd 126, a joined runner and the
+  sink, installed by `allmyram-warden install` at `70e5f02`.
+- **onyx** (the Bazzite desktop, joined as `bazzite`): Fedora 45 atomic,
+  systemd 262, polkit 127, SELinux enforcing, installed at `70e5f02`.
+
+The runs of 2026-12-03 are below. What still needs Gavin waits under
+[Still to run](#still-to-run).
+
+## Upgrade over a running job
+
+On each host a job ran under the old layout (`sh -c 'echo started; sleep
+900'`, alpine:3.20); before the upgrade its cgroup was
+`allmyram.slice/allmyram-warden.service/jobs/r-…` (smaug: `r-e2e104d14ca04826`).
+Then the new binaries were staged and `sudo allmyram-warden install` ran
+without flags.
+
+smaug:
+
+```
+== configs
+wrote /etc/allmyram/containerd/config.toml
+wrote /etc/allmyram/containerd/runsc.toml
+wrote /etc/allmyram/warden.json
+wrote /etc/polkit-1/rules.d/50-allmyram.rules
+wrote /etc/systemd/system/allmyram.slice
+wrote /etc/systemd/system/allmyram-jobs.slice
+wrote /etc/systemd/system/allmyram-containerd.service
+wrote /etc/systemd/system/allmyram-warden.service
+wrote /etc/allmyram/runner.json
+== services
+stopped allmyram-runner.service
+ended the old layout's jobs: removed 0 pods
+restarted: allmyram-containerd allmyram-warden allmyram-runner
+…
+egress self-check: passed
+```
+
+onyx printed the same, plus `allmyram-containerd runs as
+system_u:system_r:container_runtime_t:s0`. "removed 0 pods": the runner's
+own shutdown had already stopped the job and removed its pod. The client
+on the laptop reported it as the design says:
+
+```
+started
+allmyram: lost the connection to runner "smaug": wait: remote command exited without exit status or exit signal; reconnecting
+allmyram: runner "smaug" restarted and stopped run r-e2e104d14ca04826; last heard from it at 2026-12-03 20:25:59 PST
+exit=126
+```
+
+(onyx: the same for `r-4b0f6158884e3ad2`.) Afterwards
+`/sys/fs/cgroup/allmyram.slice` held `allmyram-containerd.service`,
+`allmyram-jobs.slice` and `allmyram-warden.service` only, and
+`allmyram-jobs.slice` was `active` before any new job.
+
+## Restarts with a job running
+
+A two-minute job (`tick` every 5 s, then `exit 7`) on each host. While it
+ran, `systemd-cgls /allmyram.slice/allmyram-jobs.slice` showed it in its
+own slice (smaug):
+
+```
+└─allmyram-jobs-r_f0c21c22bcd3d603.slice
+  └─cri-containerd-e28f48f88c1ad3c17a9bd6fd4626276d9a03f18ea7903e2be88043d3a5fa980c.scope …
+    ├─1655309 runsc-gofer …
+    ├─1655313 runsc-sandbox …
+```
+
+Then `systemctl restart allmyram-warden`, and 3 s later `systemctl restart
+allmyram-containerd`:
+
+```
+warden rc=0
+active
+containerd rc=0
+busy-lines: 0
+```
+
+(`busy-lines`: journal lines of either unit matching `resource busy` or
+`Failed to spawn` since the restarts.) The warden then showed `active`,
+`Result=success`, `NRestarts=0`. The job kept printing through both
+restarts and ended with its own status on both hosts:
+
+```
+tick 23
+tick 24
+done
+exit=7
+```
+
+Afterwards no `allmyram-jobs-r_*` unit was loaded and no job slice
+directory was left under `allmyram-jobs.slice`. On onyx, `ausearch -m
+AVC,USER_AVC,SELINUX_ERR -ts 20:28:53` (from before the upgrade) printed
+`<no matches>`.
+
+## Uninstall and reinstall on onyx
+
+`sudo allmyram-warden uninstall --role runner` removed the units, the
+slice file, the polkit rule, allmyram's containerd, bridge, nft tables
+and SELinux equivalences; afterwards no `allmyram-jobs*` unit was listed
+and `/etc/systemd/system/allmyram-jobs.slice` was gone.
+
+The reinstall without flags brought every unit but the runner up, and the
+runner failed on start:
+
+```
+allmyram runner: sshsrv: host certificate: trust: host certificate: ssh: principal "onyx" not in the set of valid principals for given certificate: ["bazzite"]
+```
+
+This is not the slices change. `uninstall --role runner` drops the
+runner's entry from `install.json`, which held its name, so the reinstall
+took the host name (`onyx`, since Gavin renamed the machine) while the
+host certificate still names `bazzite`. A second `install --name
+bazzite` was then refused ("this runner is joined as "onyx""), because the
+first reinstall had recorded `onyx`. Uninstalling again and installing
+with `--name bazzite` restored it: every unit `active`, `egress self-check:
+passed`. Reported to Gavin as an installer bug: a reinstall after
+uninstall should take the name from the host certificate.
+
+## The Mac VM image, revision 4
+
+`just vm-image` built `allmyram-vm-2150.15.0-4.raw.zst` (255 MB, sha512
+`ac952b33…cbacccfe`, 301 packages, `polkitd 127-1` among them),
+`ComponentsDigest 2c627f96…`, `RenderedDigest 6967d79a…`, now pinned in
+`internal/vmimage`. `just vm-image-check` (with `TMPDIR=/tmp`: under the
+default `$TMPDIR` Lima's socket path came to 104 characters, one over
+`UNIX_PATH_MAX`) passed all 57 checks. Idle footprint at 90 s: 807 MB and
+817 MB on two boots, against the 797 MB revision 3 was accepted at.
+
+## Still to run
+
+- `just test-linux HOST ./internal/jobslice allmyram-warden`,
+  `./internal/warden allmyram-warden` and `./internal/runner
+  allmyram-runner` on both hosts: they run through `sudo -u`, which the
+  plan's grant doesn't cover, so Gavin runs them.
+- Publishing image revision 4 (`just vm-image-publish`), then the Mac mini:
+  a darwin build, a job, and a warden restart in the VM mid-job.
+- smaug: removing what `dev-host.sh` left (`/var/lib/allmyram-dev` and its
+  ZFS dataset `minipool/allmyram-dev`, `/sys/fs/cgroup/allmyram-dev`, and
+  Gavin's membership of `allmyram-warden`, which install's summary lists).
+- The sink's job metrics for a run after the upgrade.
