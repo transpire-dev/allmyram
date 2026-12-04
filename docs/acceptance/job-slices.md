@@ -168,13 +168,16 @@ busy-lines: 0
 The job printed through both restarts and ended `exit=7`; afterwards no
 `allmyram-jobs-r_*` unit was left in the VM.
 
+Revision 4 was published on 2026-12-04 as
+[vmimage-2150.15.0-4](https://github.com/transpire-dev/allmyram/releases/tag/vmimage-2150.15.0-4);
+the pinned URL serves bytes with the pinned sha512.
+
 ## Still to run
 
 - `just test-linux HOST ./internal/jobslice allmyram-warden`,
   `./internal/warden allmyram-warden` and `./internal/runner
   allmyram-runner` on both hosts: they run through `sudo -u`, which the
   plan's grant doesn't cover, so Gavin runs them.
-- Publishing image revision 4 (`just vm-image-publish`).
 - smaug: removing what `dev-host.sh` left (`/var/lib/allmyram-dev` and its
   ZFS dataset `minipool/allmyram-dev`, `/sys/fs/cgroup/allmyram-dev`, and
   Gavin's membership of `allmyram-warden`, which install's summary lists).
