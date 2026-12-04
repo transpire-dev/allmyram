@@ -207,10 +207,11 @@ func TestRunReadsTheProbesOutput(t *testing.T) {
 	}
 	cmd := b.created.Job.Command
 	args := cmd[3:]
-	if port, err := strconv.Atoi(args[1]); err != nil || port == 0 {
-		t.Errorf("canary port %q", args[1])
+	port := canaryPortArg(b.created.Job.Command)
+	if n, err := strconv.Atoi(port); err != nil || n == 0 {
+		t.Errorf("canary port %q", port)
 	}
-	want := append([]string{"192.168.1.1", args[1], "192.168.64.1,fd00::1"}, publicSites...)
+	want := append([]string{"192.168.1.1", port, "192.168.64.1,fd00::1"}, publicSites...)
 	if !slices.Equal(args, want) {
 		t.Errorf("probe args %q, want %q", args, want)
 	}
@@ -657,13 +658,17 @@ func TestAbandonedCreateKeepsTheProbeTracked(t *testing.T) {
 	}
 }
 
+// canaryPortArg is the canary port among the probe job's arguments, after
+// "python3 -c <script> <lan gateway>". TestRunReadsTheProbesOutput checks the
+// whole argument list, so this stays in step with Run.
+func canaryPortArg(command []string) string { return command[4] }
+
 // reachingCanary is a backend whose probe connects to the canary the way a
 // job that got through to a host service would.
 type reachingCanary struct{ fakeBackend }
 
 func (r *reachingCanary) Create(ctx context.Context, req warden.CreateRequest) (warden.CreateResponse, error) {
-	args := req.Job.Command[3:]
-	c, err := net.Dial("tcp", net.JoinHostPort("127.0.0.1", args[1]))
+	c, err := net.Dial("tcp", net.JoinHostPort("127.0.0.1", canaryPortArg(req.Job.Command)))
 	if err != nil {
 		return warden.CreateResponse{}, err
 	}
@@ -698,7 +703,7 @@ func TestCanaryIsClosedAfterRun(t *testing.T) {
 	if _, err := run(context.Background(), time.Millisecond, b, &fakeTracker{}, t.TempDir(), "192.168.1.1", nil); err != nil {
 		t.Fatal(err)
 	}
-	port := b.created.Job.Command[3+2]
+	port := canaryPortArg(b.created.Job.Command)
 	if c, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", port), time.Second); err == nil {
 		c.Close()
 		t.Errorf("canary port %s still accepts connections", port)

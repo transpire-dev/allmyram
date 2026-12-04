@@ -318,9 +318,9 @@ func LoadConfig(path string) (Config, error) {
 // JSON LoadConfig reads. Fields at their zero value are left out, so
 // LoadConfig fills in their defaults. With BackendLima the fields LoadConfig
 // derives from state_dir, and proxy_listen, are left out too: LoadConfig
-// refuses them there, and a config it returned must load again. Owner
-// and Allowed come from the trust file and are not written. A zero OwnerReserve or ZFSCacheShare is left out too, so here it
-// means the default, not none.
+// refuses them there, and a config it returned must load again. Owner and
+// Allowed come from the trust file and are not written. A zero OwnerReserve
+// or ZFSCacheShare is left out too, so here it means the default, not none.
 func WriteConfig(path string, c Config) error {
 	f := configFile{
 		Name: c.Name, Backend: c.Backend, StateDir: c.StateDir, RepoDir: c.RepoDir,
