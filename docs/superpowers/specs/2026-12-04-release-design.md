@@ -40,6 +40,10 @@ Non-goals, for now:
 Anti-goal: a release built anywhere but GitHub Actions, since then its
 provenance would claim nothing.
 
+Before v0.1.0: kata rpth removes the tailnet peer, so joining a runner
+needs no Tailscale (Gavin, 2026-12-04: "yank before release"). The first
+test user may not run Tailscale.
+
 ## Approaches
 
 1. **A small workflow over our own `just` recipes (Gavin's pick).** On a
