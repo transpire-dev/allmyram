@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"allmyram.org/internal/version"
 	"allmyram.org/job"
 )
 
@@ -161,5 +162,14 @@ func TestStoreRefusesRunIDThatIsNotAFileName(t *testing.T) {
 	}
 	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
 		t.Errorf("refused IDs left %v beside the store", entries)
+	}
+}
+
+// The laptop adds its version only to messages that name a version; this
+// refusal is about corrupt records, which upgrading cannot fix.
+func TestUnreadableRecordsErrorGetsNoLaptopVersion(t *testing.T) {
+	msg := (&UnreadableRecordsError{RunIDs: []string{"r_1"}}).Error()
+	if got := version.AddLocal(msg); got != msg {
+		t.Errorf("AddLocal(%q) = %q, want it unchanged", msg, got)
 	}
 }

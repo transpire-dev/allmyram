@@ -9,6 +9,7 @@ package version
 
 import (
 	"fmt"
+	"regexp"
 	"runtime"
 	"runtime/debug"
 	"strings"
@@ -67,22 +68,26 @@ func describe(program string, info *debug.BuildInfo, ok bool) string {
 	return b.String()
 }
 
-// cantReadMarker is the text CantRead puts in its message and AddLocal looks
-// for.
-const cantReadMarker = " can't read "
+// cantReadFormat is the message CantRead builds, and cantReadPattern finds
+// it again in a message from a remote machine. Matching the program name and
+// version keeps other "can't read" messages (a runner's unreadable run
+// records, say) from getting advice to upgrade.
+const cantReadFormat = "allmyram %s can't read %s: %w"
+
+var cantReadPattern = regexp.MustCompile(`allmyram \S+ can't read `)
 
 // CantRead is the error a receiver returns when it cannot decode a message
 // from another machine: it names this binary's version and what it could not
 // read, such as "the request", so the user knows which side to upgrade.
 func CantRead(what string, err error) error {
-	return fmt.Errorf("allmyram %s%s%s: %w", Version(), cantReadMarker, what, err)
+	return fmt.Errorf(cantReadFormat, Version(), what, err)
 }
 
 // AddLocal adds this binary's version to a remote machine's CantRead message
 // the laptop is about to show, so both versions are in front of the user.
 // Any other message is returned unchanged.
 func AddLocal(msg string) string {
-	if !strings.Contains(msg, cantReadMarker) {
+	if !cantReadPattern.MatchString(msg) {
 		return msg
 	}
 	return msg + "; this laptop runs allmyram " + Version() + ", so upgrade whichever is older"
