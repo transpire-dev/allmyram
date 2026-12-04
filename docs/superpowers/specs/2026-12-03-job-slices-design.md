@@ -151,6 +151,9 @@ runners takes:
   (`just vm-image-publish`);
 - `internal/vmimage` repinned to it: `File`, `URL`, `SHA512` and the
   staged sources' hashes. Until then Mac runners keep booting revision 3.
+- then the rest of the rollout in `docs/how-to/build-the-mac-vm-image.md`:
+  a new darwin build, and each Mac runner upgraded to it, since an
+  installed runner keeps the image its own binary pins.
 
 ### No dev host
 
