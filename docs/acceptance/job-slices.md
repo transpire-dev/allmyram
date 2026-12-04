@@ -192,9 +192,19 @@ from tests that make a create fail on purpose (a missing image, a
 workspace that is a symlink or mode 000). On onyx, `ausearch -m
 AVC,USER_AVC,SELINUX_ERR -ts today` printed `<no matches>`.
 
+## The dev host's leftovers on smaug
+
+Removed on 2026-12-04: `/sys/fs/cgroup/allmyram-dev` (empty), Gavin's
+membership of `allmyram-warden`, and the ZFS dataset
+`minipool/allmyram-dev` (1.8 GB, experiments 25 and 26's scratch and the
+dev host's logs) with its mountpoint `/var/lib/allmyram-dev`. The first
+`zfs destroy` failed with "dataset is busy": paperless's rootless
+`aardvark-dns` had started while the dataset was mounted, so its mount
+namespace held a copy, locked because the namespace belongs to the
+paperless user's namespace, so not unmountable on its own. Stopping
+paperless's three quadlets for under a minute let it exit; the destroy
+then worked and paperless came back `active`.
+
 ## Still to run
 
-- smaug: removing what `dev-host.sh` left (`/var/lib/allmyram-dev` and its
-  ZFS dataset `minipool/allmyram-dev`, `/sys/fs/cgroup/allmyram-dev`, and
-  Gavin's membership of `allmyram-warden`, which install's summary lists).
 - The sink's job metrics for a run after the upgrade.
