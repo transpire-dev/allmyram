@@ -70,8 +70,9 @@ gives now.
   runner's install renders them: allmyram's containerd config and runsc
   settings in `/etc/allmyram/containerd/` (runsc's `overlay2 =
   "root:self"` included, experiment 30), the CNI network in
-  `/etc/allmyram/cni/`, the egress rules, and in `/usr/lib/systemd/system/`
-  the slice and the containerd, egress, warden and proxy units.
+  `/etc/allmyram/cni/`, the egress rules, the polkit rule
+  `50-allmyram.rules`, and in `/usr/lib/systemd/system/` `allmyram.slice`,
+  `allmyram-jobs.slice` and the containerd, egress, warden and proxy units.
 - The components in `/usr/libexec/allmyram/components`, where the rendered
   config and unit name them: `containerd`, `containerd-shim-runc-v2`,
   `runc`, the CNI plugins in `cni/`, and gVisor's `runsc`,

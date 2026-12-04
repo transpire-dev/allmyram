@@ -10,9 +10,11 @@ the Linux binaries don't read), driven from Gavin's laptop over ssh and the
 plan's passwordless sudo grant:
 
 - **smaug**: Debian 13, systemd 257, polkitd 126, a joined runner and the
-  sink, installed by `allmyram-warden install` at `70e5f02`.
+  sink, first installed by `allmyram-warden install` at `70e5f02`, the
+  old-layout baseline the upgrade started from.
 - **onyx** (the Bazzite desktop, joined as `bazzite`): Fedora 45 atomic,
-  systemd 262, polkit 127, SELinux enforcing, installed at `70e5f02`.
+  systemd 262, polkit 127, SELinux enforcing, first installed at `70e5f02`, the same old-layout
+  baseline.
 
 The runs of 2026-12-03 are below. What still needs Gavin waits under
 [Still to run](#still-to-run).
