@@ -44,6 +44,10 @@
 # Flags:
 #   --image FILE.raw  the raw disk image (build.sh unpacks it beside the
 #                     .raw.zst)
+#   --keep            stop after the warm boot's checks and leave that VM
+#                     running, to look at where its memory goes (see
+#                     docs/reference/mac-vm-image.md#idle-footprint); prints
+#                     its LIMA_HOME and how to delete it and the scratch dir
 #   -h, --help        this text
 #
 # Exit status 0 when every check passed, 1 otherwise.
@@ -64,9 +68,11 @@ data_vm=/var/lib/allmyram/warden
 die() { echo "check.sh: $*" >&2; exit 1; }
 
 image=""
+keep=no
 while [[ $# -gt 0 ]]; do
   case $1 in
     --image) image=${2:?--image needs a file}; shift 2 ;;
+    --keep) keep=yes; shift ;;
     -h|--help) sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
     *) die "unknown argument $1 (see --help)" ;;
   esac
@@ -97,6 +103,9 @@ cleanup() {
   if [[ $rc -ne 0 && $checked == no ]]; then
     echo "check.sh: last lines of the log:" >&2
     tail -n 25 "$log" >&2
+  fi
+  if [[ $keep == yes && $checked == yes ]]; then
+    exit "$rc"
   fi
   limactl delete --force "$instance" >/dev/null 2>&1 || true
   limactl disk delete --force "$data_disk" >/dev/null 2>&1 || true
@@ -241,6 +250,19 @@ fp=$(footprint "$pid" | sed -n 's/.*Footprint: \([0-9.]*\) \([KMG]B\).*/\1 \2/p'
 echo "  idle footprint 90 s after start: ${fp:-unknown} (pid $pid)"
 boot_checks
 expect_canary "after a restart"
+
+if [[ $keep == yes ]]; then
+  checked=yes
+  echo "== kept the VM running (--keep)"
+  echo "  export LIMA_HOME=$LIMA_HOME"
+  echo "  limactl shell $instance    # or: python3 spike/lima_footprint.py inside --instance $instance"
+  echo "  delete it: limactl delete --force $instance; limactl disk delete --force $data_disk; rm -rf $tmp"
+  if [[ $failures -gt 0 ]]; then
+    echo "check.sh: $failures check(s) failed" >&2
+    exit 1
+  fi
+  exit 0
+fi
 
 echo "== recreated instance, same data disk"
 # As after a crash: limactl kills the running VM and removes the instance;

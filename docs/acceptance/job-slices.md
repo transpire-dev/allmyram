@@ -137,7 +137,9 @@ uninstall should take the name from the host certificate.
 `internal/vmimage`. `just vm-image-check` (with `TMPDIR=/tmp`: under the
 default `$TMPDIR` Lima's socket path came to 104 characters, one over
 `UNIX_PATH_MAX`) passed all 57 checks. Idle footprint at 90 s: 807 MB and
-817 MB on two boots, against the 797 MB revision 3 was accepted at.
+817 MB on two boots, then 806 and 822 MB, against the 797 MB revision 3
+was accepted at. Gavin accepted revision 4's on 2026-12-04; the per-unit
+breakdown is in [Mac VM image](../reference/mac-vm-image.md#idle-footprint).
 
 ## Still to run
 
