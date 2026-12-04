@@ -38,9 +38,9 @@ puts in place.
     allmyram invite
     ```
 
-    It prints an invite: one line starting `allmyram-invite-v1:`. The invite is a secret, good for 15 minutes and
-    one connection. Leave `invite` running; it says
-    `waiting for the runner to connect...`.
+    It prints an invite: one line starting `allmyram-invite-v1:`. The
+    invite is a secret, good for 15 minutes and one connection. Leave
+    `invite` running; it says `waiting for the runner to connect...`.
 
 2. On the Mac, run the install with `--join`, giving limactl's absolute
    path:
