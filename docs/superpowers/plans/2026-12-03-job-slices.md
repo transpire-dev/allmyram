@@ -95,7 +95,7 @@
 - [ ] **Step 1: Write the failing tests:** hostrender goldens for every changed file and the two new ones in `Runner` and `MacImage`; `TestRunnerNeedsPkcheck` (plan with `Tools["pkcheck"]=false` for a runner fails with "missing commands: pkcheck"; a sink-only plan doesn't ask for it); `runnerUnitFiles` includes `allmyram-jobs.slice`; the runner's uninstall removes `/etc/polkit-1/rules.d/50-allmyram.rules`.
 - [ ] **Step 2: Run** `go test ./internal/hostrender/ ./internal/hostinstall/` — Expected: FAIL.
 - [ ] **Step 3: Implement.** In `ApplyRunner`, after the files are written and before `restartUnits`: if `oldJobsCgroup` exists, `endOldLayoutJobs` stops `allmyram-runner` (its shutdown records active runs as `RunnerRestarted`), calls `removePods`, prints `ended the old layout's jobs: removed N pods` (make `removePods` return its count), and ensures `allmyram-runner` is in `restart` when joined so it starts again. Update `uninstallRunner`'s ordering comment (shims sit in `allmyram-containerd.service`, sandboxes in job slices). `go test ./internal/vmimage/` now fails on staged sources: expected, Task 4 repins.
-- [ ] **Step 4: Run** `go test ./... > $W/t3-test.log 2>&1; echo exit=$?` and read every `FAIL` line — Expected: the only failing package is `internal/vmimage`, and only its built-from-current-inputs check.
+- [ ] **Step 4: Run** `go test ./... > /tmp/t3-test.log 2>&1; echo exit=$?` (any writable path) and read every `FAIL` line — Expected: the only failing package is `internal/vmimage`: `TestStagedSourcesArePinned` and `TestImageBuiltFromCurrentInputs`, both passing again after Task 4.
 - [ ] **Step 5: Commit** `deploy: run jobs in systemd slices on Linux runners and the Mac VM`.
 
 ### Task 4: Rebuild and repin the Mac VM image
