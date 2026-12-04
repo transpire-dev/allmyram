@@ -556,9 +556,12 @@ The recommendation for the design change, from what ran here:
 - **Uninstall**: as in question 6.
 - **For Gavin:** two places this layout doesn't reach yet. The Mac
   runner's VM (`internal/vmpayload/vmpayload.go:62-76`, and the warden
-  drop-in in `deploy/vmimage`) uses the same cgroup paths and has no polkit
-  in its image; it needs polkit added or the warden given another way to
-  reach systemd there. And `deploy/linux/dev-host.sh`'s delegated
+  drop-in in `deploy/vmimage`) uses the same cgroup paths, so it needs the
+  same change and the same polkit rule. The image already has polkit:
+  Garden Linux's `lima` platform includes `cloud`, which includes `server`,
+  whose `pkg.include` lists `polkitd` (tag 2150.15.0), and
+  `allmyram-vm-2150.15.0-2`'s `manifest.txt` has `polkitd 127-1`; nothing
+  in `feature/allmyram` masks it. And `deploy/linux/dev-host.sh`'s delegated
   `/sys/fs/cgroup/allmyram-dev` for development keeps the cgroupfs path.
 - Not run: a reboot; a real job through a changed warden (no warden code
   was changed); a GPU (`nvproxy`) pod; a pids-limit breach (gVisor's
