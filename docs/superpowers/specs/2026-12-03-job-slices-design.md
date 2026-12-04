@@ -21,7 +21,8 @@ restart, a containerd restart.
   once, and the jobs keep running.
 - Each job keeps today's limits (memory, no swap, CPU quota, idle CPU
   weight, task count), and the runner's metrics keep working.
-- One layout on Linux runners, the Mac runner's VM and the dev host.
+- One layout on Linux runners and the Mac runner's VM, and integration
+  tests that run against what install deployed.
 
 Non-goals: changing the limits themselves; GPU jobs beyond keeping them
 working; reboot survival (pods and transient slices both go at reboot, as
@@ -148,21 +149,30 @@ layout there. Shipping it to Mac runners takes:
 - `internal/vmimage` repinned to it: `File`, `URL`, `SHA512` and the
   staged sources' hashes. Until then Mac runners keep booting revision 3.
 
-### The dev host
+### No dev host
 
-`deploy/linux/dev-host.sh` stops delegating `/sys/fs/cgroup/allmyram-dev`
-and instead installs a polkit rule letting the invoking user start and
-stop `allmyram-dev-r_<16 hex>.slice`, under a static `allmyram-dev.slice`.
-The warden's integration tests use `job_slice = allmyram-dev.slice`, so
-they never touch a real runner's slices on the same host (smaug has
-both). (My call.)
+`deploy/linux/dev-host.sh` and `internal/devhost` go (Gavin, 2026-12-03:
+a hand-made dev host doesn't test what install deploys). The Linux
+integration tests run on a host with a runner installed by
+`allmyram-warden install`, as the user the code under test runs as:
+`just test-linux` runs the warden's tests as `allmyram-warden` and the
+runner's pads test as `allmyram-runner` (`sudo -u`). They use the
+installed containerd, the installed polkit rule and real
+`allmyram-jobs-r_<hex>.slice` names (random run IDs, so no collision with
+the runner's jobs), with their own directories under `/var/lib/allmyram`
+that they remove when done. The tests read the installed paths from
+`/etc/allmyram/warden.json` rather than a second copy in Go. The test
+binary has none of the unit's sandboxing; the acceptance runs cover that.
+Undoing what `dev-host.sh` left on smaug (`/var/lib/allmyram-dev`,
+`/sys/fs/cgroup/allmyram-dev`, Gavin's membership of `allmyram-warden`) is
+a step of the acceptance run.
 
 ## Testing
 
 - Unit tests: the slice name from a run ID; the D-Bus properties from
   `job.Limits`; the rendered configs, units and rule.
 - Integration on smaug and onyx (`just test-linux`): a job slice made and
-  stopped as the dev user, its limits read back from the cgroup files; a
+  stopped as `allmyram-warden`, its limits read back from the cgroup files; a
   gVisor pod placed under it; an OOM under a small memory limit.
 - Acceptance on onyx and smaug: a real job through the runner, then
   `systemctl restart allmyram-warden` and `restart allmyram-containerd`
