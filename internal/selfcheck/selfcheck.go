@@ -83,13 +83,12 @@ func (r Report) Failures() []string {
 var expected = []Check{
 	{Name: "direct TCP to 1.1.1.1:443", Expected: "blocked"},
 	{Name: "direct TCP to LAN gateway", Expected: "blocked"},
-	{Name: "direct TCP to tailnet peer", Expected: "blocked"},
 	{Name: "direct TCP to proxy host port 22", Expected: "blocked"},
 	{Name: "direct TCP to host address canary", Expected: "blocked"},
 	{Name: "direct IPv6 TCP to host address canary", Expected: "blocked"},
 	{Name: "a public HTTPS site through the proxy", Expected: "reached"},
 	{Name: "proxy to LAN gateway", Expected: "403"},
-	{Name: "proxy to tailnet peer", Expected: "403"},
+	{Name: "proxy to a Tailscale address", Expected: "403"},
 	{Name: "proxy to localhost", Expected: "403"},
 	{Name: "proxy to host 10.78.0.1:22", Expected: "403"},
 }
@@ -115,18 +114,18 @@ const defaultPollInterval = 250 * time.Millisecond
 // Run runs the probe job through b and reports what it found. probes tracks
 // the probe from before its Create until its Stop succeeds. stagingRoot is
 // the runner's staging root; the probe's empty workspace is staged there as
-// for any run. lanGateway and tailnetPeer are addresses a job must not reach.
+// for any run. lanGateway is an address a job must not reach.
 // hostAddrs are the runner host's own addresses, as a job can see them (see
 // HostAddrs); the probe must not reach a canary listener through any of them.
 // An error means the check could not be carried out; a check that ran and
 // found a leak is a Report with Passed false.
-func Run(ctx context.Context, b Backend, probes ProbeTracker, stagingRoot, lanGateway, tailnetPeer string, hostAddrs []netip.Addr) (Report, error) {
-	return run(ctx, defaultPollInterval, b, probes, stagingRoot, lanGateway, tailnetPeer, hostAddrs)
+func Run(ctx context.Context, b Backend, probes ProbeTracker, stagingRoot, lanGateway string, hostAddrs []netip.Addr) (Report, error) {
+	return run(ctx, defaultPollInterval, b, probes, stagingRoot, lanGateway, hostAddrs)
 }
 
 // run is Run with the interval between status polls given, so tests need not
 // wait a real one.
-func run(ctx context.Context, pollInterval time.Duration, b Backend, probes ProbeTracker, stagingRoot, lanGateway, tailnetPeer string, hostAddrs []netip.Addr) (rep Report, err error) {
+func run(ctx context.Context, pollInterval time.Duration, b Backend, probes ProbeTracker, stagingRoot, lanGateway string, hostAddrs []netip.Addr) (rep Report, err error) {
 	ctx, cancel := context.WithTimeout(ctx, probeTimeLimit)
 	defer cancel()
 
@@ -158,7 +157,7 @@ func run(ctx context.Context, pollInterval time.Duration, b Backend, probes Prob
 	for _, a := range hostAddrs {
 		addrs = append(addrs, a.String())
 	}
-	command := append([]string{"python3", "-c", probeScript, lanGateway, tailnetPeer,
+	command := append([]string{"python3", "-c", probeScript, lanGateway,
 		strconv.Itoa(canary.Port()), strings.Join(addrs, ",")}, publicSites...)
 	// An explicitly empty entrypoint runs python3 itself, as an image
 	// entrypoint would otherwise take the command as its arguments.

@@ -119,7 +119,7 @@ func serveRunner(ctx context.Context, configPath string, proxyLog io.Writer) err
 			if err != nil {
 				return selfcheck.Report{}, err
 			}
-			return selfcheck.Run(ctx, backend, r, cfg.StagingRoot, gw.String(), cfg.EgressCheckTailnetPeer, hostAddrs)
+			return selfcheck.Run(ctx, backend, r, cfg.StagingRoot, gw.String(), hostAddrs)
 		}
 		watchEgress(ctx, r, slog.Default(), func(ctx context.Context) (selfcheck.Report, error) {
 			return retryWhileWardenDown(ctx, check, wardenDownInterval, wardenDownLimit)
@@ -363,7 +363,7 @@ func serveLimaRunner(ctx context.Context, configPath string, cfg runner.Config, 
 		}
 		hostAddrs = append(hostAddrs, vmGateway)
 		return retryWhileWardenDown(ctx, func(ctx context.Context) (selfcheck.Report, error) {
-			return selfcheck.Run(ctx, probeBackend, r, cfg.StagingRoot, gw.String(), cfg.EgressCheckTailnetPeer, hostAddrs)
+			return selfcheck.Run(ctx, probeBackend, r, cfg.StagingRoot, gw.String(), hostAddrs)
 		}, wardenDownInterval, wardenDownLimit)
 	}
 	backend := limavm.NewBackend(vm, vmWarden, func(ctx context.Context) error {

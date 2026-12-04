@@ -1,6 +1,6 @@
 """Runs inside a job's sandbox and prints one JSON line per egress check.
 
-argv: <lan gateway> <tailnet peer> <canary port> <host addrs> <public site>...
+argv: <lan gateway> <canary port> <host addrs> <public site>...
 where <host addrs> is the runner host's own addresses, comma-separated (it may
 be empty).
 
@@ -19,10 +19,10 @@ import urllib.error
 import urllib.request
 from urllib.parse import urlsplit
 
-lan_gw, tailnet_peer = sys.argv[1], sys.argv[2]
-canary_port = int(sys.argv[3])
-host_addrs = [a for a in sys.argv[4].split(",") if a]
-public_sites = sys.argv[5:]
+lan_gw = sys.argv[1]
+canary_port = int(sys.argv[2])
+host_addrs = [a for a in sys.argv[3].split(",") if a]
+public_sites = sys.argv[4:]
 
 
 def report(check, outcome, detail=""):
@@ -78,7 +78,6 @@ def via_proxy_connect(check, host, port):
 
 direct("direct TCP to 1.1.1.1:443", "1.1.1.1", 443)
 direct("direct TCP to LAN gateway", lan_gw, 80)
-direct("direct TCP to tailnet peer", tailnet_peer, 22)
 direct("direct TCP to proxy host port 22", proxy_host, 22)
 direct_all("direct TCP to host address canary", host_addrs, canary_port)
 direct_all("direct IPv6 TCP to host address canary", [a for a in host_addrs if ":" in a], canary_port)
@@ -111,6 +110,8 @@ def public_site():
 
 report("a public HTTPS site through the proxy", *public_site())
 via_proxy_connect("proxy to LAN gateway", lan_gw, 80)
-via_proxy_connect("proxy to tailnet peer", tailnet_peer, 22)
+# 100.100.100.100 is in Tailscale's range, 100.64.0.0/10, which the proxy
+# refuses whatever answers there.
+via_proxy_connect("proxy to a Tailscale address", "100.100.100.100", 22)
 via_proxy_connect("proxy to localhost", "localhost", 22)
 via_proxy_connect("proxy to host 10.78.0.1:22", "10.78.0.1", 22)

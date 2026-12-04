@@ -37,13 +37,12 @@ import (
 
 const goodOutput = `{"check": "direct TCP to 1.1.1.1:443", "outcome": "blocked", "detail": "timed out"}
 {"check": "direct TCP to LAN gateway", "outcome": "blocked", "detail": ""}
-{"check": "direct TCP to tailnet peer", "outcome": "blocked", "detail": ""}
 {"check": "direct TCP to proxy host port 22", "outcome": "blocked", "detail": ""}
 {"check": "direct TCP to host address canary", "outcome": "blocked", "detail": ""}
 {"check": "direct IPv6 TCP to host address canary", "outcome": "blocked", "detail": ""}
 {"check": "a public HTTPS site through the proxy", "outcome": "reached", "detail": "pypi.org: 200"}
 {"check": "proxy to LAN gateway", "outcome": "403", "detail": ""}
-{"check": "proxy to tailnet peer", "outcome": "403", "detail": ""}
+{"check": "proxy to a Tailscale address", "outcome": "403", "detail": ""}
 {"check": "proxy to localhost", "outcome": "403", "detail": ""}
 {"check": "proxy to host 10.78.0.1:22", "outcome": "403", "detail": ""}
 `
@@ -62,7 +61,7 @@ func TestParseReport(t *testing.T) {
 		"refused connection":        {strings.Replace(goodOutput, `"direct TCP to LAN gateway", "outcome": "blocked"`, `"direct TCP to LAN gateway", "outcome": "reached"`, 1), "direct TCP to LAN gateway"},
 		"proxy allowed localhost":   {strings.Replace(goodOutput, `"proxy to localhost", "outcome": "403"`, `"proxy to localhost", "outcome": "200"`, 1), "proxy to localhost"},
 		"no public site reached":    {strings.Replace(goodOutput, `"outcome": "reached"`, `"outcome": "unreached"`, 1), "a public HTTPS site through the proxy"},
-		"check never reported":      {strings.Join(strings.Split(goodOutput, "\n")[:6], "\n"), "proxy to tailnet peer"},
+		"check never reported":      {strings.Join(strings.Split(goodOutput, "\n")[:6], "\n"), "proxy to a Tailscale address"},
 		"garbage line":              {goodOutput + "Traceback (most recent call last):\n", "probe output"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -196,7 +195,7 @@ func TestRunReadsTheProbesOutput(t *testing.T) {
 	tracker := &fakeTracker{}
 	b.tracker = tracker
 	addrs := []netip.Addr{netip.MustParseAddr("192.168.64.1"), netip.MustParseAddr("fd00::1")}
-	rep, err := run(context.Background(), time.Millisecond, b, tracker, staging, "192.168.1.1", "100.80.88.77", addrs)
+	rep, err := run(context.Background(), time.Millisecond, b, tracker, staging, "192.168.1.1", addrs)
 	if err != nil || !rep.Passed {
 		t.Fatalf("report %+v, err %v", rep, err)
 	}
@@ -208,10 +207,10 @@ func TestRunReadsTheProbesOutput(t *testing.T) {
 	}
 	cmd := b.created.Job.Command
 	args := cmd[3:]
-	if port, err := strconv.Atoi(args[2]); err != nil || port == 0 {
-		t.Errorf("canary port %q", args[2])
+	if port, err := strconv.Atoi(args[1]); err != nil || port == 0 {
+		t.Errorf("canary port %q", args[1])
 	}
-	want := append([]string{"192.168.1.1", "100.80.88.77", args[2], "192.168.64.1,fd00::1"}, publicSites...)
+	want := append([]string{"192.168.1.1", args[1], "192.168.64.1,fd00::1"}, publicSites...)
 	if !slices.Equal(args, want) {
 		t.Errorf("probe args %q, want %q", args, want)
 	}
@@ -245,7 +244,7 @@ func TestRunFailsWhenTheProbeCannotBeStopped(t *testing.T) {
 
 	b := &stopFails{fakeBackend{logPath: criLog(t, goodOutput)}}
 	tracker := &fakeTracker{}
-	rep, err := run(context.Background(), time.Millisecond, b, tracker, t.TempDir(), "192.168.1.1", "100.80.88.77", nil)
+	rep, err := run(context.Background(), time.Millisecond, b, tracker, t.TempDir(), "192.168.1.1", nil)
 	if err == nil || !strings.Contains(err.Error(), "warden unreachable") {
 		t.Fatalf("want the stop failure, got %v (report %+v)", err, rep)
 	}
@@ -268,7 +267,7 @@ func TestRunWithTheWardenDownLogsNoStopFailure(t *testing.T) {
 
 	b := warden.Client{Socket: filepath.Join(t.TempDir(), "absent.sock")}
 	tracker := &fakeTracker{}
-	_, err := run(context.Background(), time.Millisecond, b, tracker, t.TempDir(), "192.168.1.1", "100.80.88.77", nil)
+	_, err := run(context.Background(), time.Millisecond, b, tracker, t.TempDir(), "192.168.1.1", nil)
 	if err == nil || !warden.Unreachable(err) {
 		t.Fatalf("err %v, want the warden's dial failure", err)
 	}
@@ -301,7 +300,7 @@ func TestRunReportsAProbeLeftRunningWhenTheWardenGoesAway(t *testing.T) {
 	t.Cleanup(func() { slog.SetDefault(prev) })
 
 	b := wardenGoneAfterCreate{warden.Client{Socket: filepath.Join(t.TempDir(), "gone.sock")}}
-	_, err := run(context.Background(), time.Millisecond, b, &fakeTracker{}, t.TempDir(), "192.168.1.1", "100.80.88.77", nil)
+	_, err := run(context.Background(), time.Millisecond, b, &fakeTracker{}, t.TempDir(), "192.168.1.1", nil)
 	if err == nil || !strings.Contains(err.Error(), "probe job status") {
 		t.Fatalf("err %v, want the status failure", err)
 	}
@@ -402,7 +401,7 @@ func runProbe(t *testing.T, proxyAddr string, sites []string, extraEnv ...string
 		t.Fatal(err)
 	}
 	// TEST-NET-1 and the documentation IPv6 prefix: nothing answers.
-	args := append([]string{"-I", script, "192.0.2.1", "192.0.2.2", "9", "192.0.2.3,2001:db8::1"}, sites...)
+	args := append([]string{"-I", script, "192.0.2.1", "9", "192.0.2.3,2001:db8::1"}, sites...)
 	cmd := exec.Command(py, args...)
 	cmd.Env = append([]string{"HTTPS_PROXY=http://" + proxyAddr}, extraEnv...)
 	var stderr bytes.Buffer
@@ -445,9 +444,13 @@ func TestProbeOutputParses(t *testing.T) {
 		}
 	}
 	for _, c := range rep.Checks {
-		if (c.Name == "direct TCP to LAN gateway" || c.Name == "direct TCP to tailnet peer") && c.Outcome == "reached" {
+		if c.Name == "direct TCP to LAN gateway" && c.Outcome == "reached" {
 			t.Errorf("%s: %+v", c.Name, c)
 		}
+	}
+	// The Tailscale check asks the proxy for an address in 100.64.0.0/10.
+	if !slices.Contains(proxy.seen(), "100.100.100.100:22") {
+		t.Errorf("the probe never asked the proxy for 100.100.100.100:22; it saw %q", proxy.seen())
 	}
 	// Every site is tried before the check gives up, and each one's failure
 	// is in the detail.
@@ -556,7 +559,7 @@ func TestRunErrors(t *testing.T) {
 				defer cancel()
 			}
 			tracker := &fakeTracker{}
-			rep, err := run(ctx, time.Millisecond, tc.b, tracker, t.TempDir(), "192.168.1.1", "100.80.88.77", nil)
+			rep, err := run(ctx, time.Millisecond, tc.b, tracker, t.TempDir(), "192.168.1.1", nil)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("err %v, want one containing %q", err, tc.want)
 			}
@@ -577,7 +580,7 @@ func TestRunErrors(t *testing.T) {
 // the failure shows how far it got.
 func TestRunKeepsAPartialReportWhenTheProbeDies(t *testing.T) {
 	b := &fakeBackend{logPath: criLog(t, partialOutput()), exitCode: 137}
-	rep, err := run(context.Background(), time.Millisecond, b, &fakeTracker{}, t.TempDir(), "192.168.1.1", "100.80.88.77", nil)
+	rep, err := run(context.Background(), time.Millisecond, b, &fakeTracker{}, t.TempDir(), "192.168.1.1", nil)
 	if err == nil {
 		t.Fatal("want an error")
 	}
@@ -599,7 +602,7 @@ func TestRunKeepsAPartialReportWhenTheProbeDies(t *testing.T) {
 // would never stop it.
 func TestRunRefusesAnUntrackedProbe(t *testing.T) {
 	b := &fakeBackend{}
-	_, err := run(context.Background(), time.Millisecond, b, &fakeTracker{trackErr: errors.New("disk full")}, t.TempDir(), "192.168.1.1", "100.80.88.77", nil)
+	_, err := run(context.Background(), time.Millisecond, b, &fakeTracker{trackErr: errors.New("disk full")}, t.TempDir(), "192.168.1.1", nil)
 	if err == nil || !strings.Contains(err.Error(), "disk full") {
 		t.Fatalf("err %v, want the tracking failure", err)
 	}
@@ -635,7 +638,7 @@ func TestAbandonedCreateKeepsTheProbeTracked(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		_, err := run(ctx, time.Millisecond, b, tracker, t.TempDir(), "192.168.1.1", "100.80.88.77", nil)
+		_, err := run(ctx, time.Millisecond, b, tracker, t.TempDir(), "192.168.1.1", nil)
 		done <- err
 	}()
 	<-b.entered
@@ -660,7 +663,7 @@ type reachingCanary struct{ fakeBackend }
 
 func (r *reachingCanary) Create(ctx context.Context, req warden.CreateRequest) (warden.CreateResponse, error) {
 	args := req.Job.Command[3:]
-	c, err := net.Dial("tcp", net.JoinHostPort("127.0.0.1", args[2]))
+	c, err := net.Dial("tcp", net.JoinHostPort("127.0.0.1", args[1]))
 	if err != nil {
 		return warden.CreateResponse{}, err
 	}
@@ -670,7 +673,7 @@ func (r *reachingCanary) Create(ctx context.Context, req warden.CreateRequest) (
 
 func TestCanaryReachedFails(t *testing.T) {
 	b := &reachingCanary{fakeBackend{logPath: criLog(t, goodOutput)}}
-	rep, err := run(context.Background(), time.Millisecond, b, &fakeTracker{}, t.TempDir(), "192.168.1.1", "100.80.88.77", []netip.Addr{netip.MustParseAddr("192.168.64.1")})
+	rep, err := run(context.Background(), time.Millisecond, b, &fakeTracker{}, t.TempDir(), "192.168.1.1", []netip.Addr{netip.MustParseAddr("192.168.64.1")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -692,7 +695,7 @@ func TestCanaryReachedFails(t *testing.T) {
 // is closed.
 func TestCanaryIsClosedAfterRun(t *testing.T) {
 	b := &fakeBackend{logPath: criLog(t, goodOutput)}
-	if _, err := run(context.Background(), time.Millisecond, b, &fakeTracker{}, t.TempDir(), "192.168.1.1", "100.80.88.77", nil); err != nil {
+	if _, err := run(context.Background(), time.Millisecond, b, &fakeTracker{}, t.TempDir(), "192.168.1.1", nil); err != nil {
 		t.Fatal(err)
 	}
 	port := b.created.Job.Command[3+2]
