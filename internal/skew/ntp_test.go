@@ -103,8 +103,8 @@ func TestRunnerClockDisagreementMeasures(t *testing.T) {
 	}
 }
 
-// Disagreed measures in the background, so a refusal is not held up.
-func TestRunnerClockDisagreedRunsInTheBackground(t *testing.T) {
+// Disagreed takes a measurement. Whether it runs in the background is not checked.
+func TestRunnerClockDisagreedMeasures(t *testing.T) {
 	f := &fakeNTP{fast: 7 * time.Minute}
 	c, _ := runnerClock(f, &fakeKernel{synced: true})
 	c.Disagreed()

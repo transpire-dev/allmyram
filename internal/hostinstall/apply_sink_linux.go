@@ -39,8 +39,7 @@ var sinkUnits = []unitFiles{
 // ApplySink installs the sink role as p says, on a host whose facts are f,
 // and returns install's exit status: 0 when the sink is joined and was
 // started, 1 on any failure, 2 when everything is installed and the sink
-// awaits a join (its unit then stays disabled and stopped). A hand-installed
-// sink (p.AdoptSink) keeps its state and telemetry; only its unit is replaced.
+// awaits a join (its unit then stays disabled and stopped).
 func ApplySink(p Plan, f Facts, stdout, stderr io.Writer) int {
 	fail := func(err error) int {
 		fmt.Fprintf(stderr, "allmyram-warden install: %v\n", err)
@@ -116,6 +115,9 @@ func ApplySink(p Plan, f Facts, stdout, stderr io.Writer) int {
 		return fail(err)
 	}
 	if err := writeAndLabel(files, f.SELinuxPresent, stdout); err != nil {
+		return fail(err)
+	}
+	if err := applyUDPBuffers(p.UDPBuffers, procSysDir, udpBufferDropIn, f.SELinuxPresent, stdout); err != nil {
 		return fail(err)
 	}
 	joined := sinkJoined(sinkStateDir)

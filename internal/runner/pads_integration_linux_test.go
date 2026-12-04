@@ -17,10 +17,10 @@ import (
 	"allmyram.org/job"
 )
 
-// On the development host the data directory clones blocks (a ZFS dataset
-// with block cloning), so pads there are cloned, not copied, and a clone
-// through the store comes out whole.
-func TestPadsCloneOnTheDevHost(t *testing.T) {
+// The development host's data directory supports block cloning (a ZFS
+// dataset), and a pad published there and cloned out through the store
+// comes out whole. Whether the clone shares blocks is not checked.
+func TestPadStoreRoundTripOnTheDevHost(t *testing.T) {
 	if _, err := os.Stat(devhost.Root); err != nil {
 		t.Fatalf("%v: run %s", err, devhost.Setup)
 	}

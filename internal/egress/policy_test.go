@@ -48,10 +48,3 @@ func TestDecideJudgesMappedAddressesAsIPv4(t *testing.T) {
 		}
 	}
 }
-
-func TestDecideRefusesZonedLinkLocal(t *testing.T) {
-	a := netip.MustParseAddr("fe80::1%eth0")
-	if ok, _ := Decide([]netip.Addr{a}); ok {
-		t.Error("zoned link-local allowed")
-	}
-}

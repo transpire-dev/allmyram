@@ -42,18 +42,3 @@ The day key and client certificate renew themselves, with one Touch ID
 prompt each time (see [Certificates and
 clocks](../reference/cli.md#certificates-and-clocks)). If you're about to
 leave agents running overnight, run `allmyram renew-day-key` first.
-
-## If the laptop was set up before joins existed
-
-A laptop with `ca.pub` and `client.pub` in `~/.config/allmyram` moves over
-with the same `init`:
-
-1. If `ls -ld ~/.config/allmyram` shows anything looser than 0700, run
-   `chmod 700 ~/.config/allmyram`. allmyram refuses a directory others can
-   read.
-2. If `client.json` has a `ca_public_key` line, delete it. `init` refuses
-   fields it doesn't know.
-3. Run `init` as above. It drops every runner from `client.json` and lists
-   them; [rejoin each one](add-a-linux-runner.md) with `--join`.
-4. Delete `ca.pub` and `client.pub`. Once every runner has rejoined, the old
-   CA directory (`~/.config/allmyram-ca`) is unused too.

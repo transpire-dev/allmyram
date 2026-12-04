@@ -100,10 +100,6 @@ func exists(path string) bool {
 	return err == nil
 }
 
-// preJoinFiles are what an install from before runners joined by invite
-// kept in the state directory; a join replaces them.
-var preJoinFiles = []string{"ca.pub", "runner-host-key-cert.pub", "allowed-clients", "tailnet-peer"}
-
 // installPlan is everything the install will write, read and checked before
 // anything is changed. Each input file is read once, so what is checked is
 // what gets installed.
@@ -129,16 +125,9 @@ func runInstall(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs.StringVar(&in.hostKey, "host-key", "", "use this host private key `file` (and its public half, FILE.pub) instead of the one install generates; a new key drops the stored host certificate, so the runner must join again")
 	fs.StringVar(&in.peer, "tailnet-peer", "", "`address` of another tailnet machine that is up, for the egress self-check to prove jobs cannot reach, instead of the laptop the invite names; it lives in trust.json, so a rejoin without it goes back to the laptop's")
 	fs.StringVar(&in.registries, "registries", "", "the owner's registry allowlist `file`, one host[:port] per line (# comments allowed), given to the VM's warden; without one the warden's defaults apply")
-	// Removed with the CA: a runner now joins by invite.
-	removed := []string{"ca-pub", "host-cert", "allowed"}
-	for _, name := range removed {
-		fs.Func(name, "", func(string) error {
-			return errors.New("removed: join with --join instead (see docs/how-to/add-a-mac-runner.md)")
-		})
-	}
 	// For tests: write every file but never call launchctl or wait.
 	noLaunchd := fs.Bool("no-launchd", false, "")
-	hideFlags(fs, installWhen, stderr, append(removed, "no-launchd")...)
+	hideFlags(fs, installWhen, stderr, "no-launchd")
 	if code, ok := parseFlags(fs, args); !ok {
 		if code == 2 {
 			// 2 means the runner awaits a join; a bad flag is a failure.
@@ -464,11 +453,6 @@ func joinInstall(l installLayout, p installPlan, inv join.Invite, stdout, stderr
 	}
 	if _, err := hosttrust.WriteTrustFile(l.state, tf, hosttrust.MacTrustMode, -1); err != nil {
 		return err
-	}
-	for _, name := range preJoinFiles {
-		if err := os.Remove(l.file(name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return err
-		}
 	}
 	fmt.Fprintln(stdout, "joined")
 	return nil

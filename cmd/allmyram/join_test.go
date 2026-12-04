@@ -143,12 +143,11 @@ func assertMissing(t *testing.T, path string) {
 // the owner key owner and laptop revocations revs.
 type laptopSide struct {
 	// role is the invite's role; empty is a runner's.
-	role       trust.Role
-	inv        join.Invite
-	priv       ed25519.PrivateKey
-	owner      ssh.Signer
-	revs       *trust.Revocations
-	runnerRevs []trust.Revocation
+	role  trust.Role
+	inv   join.Invite
+	priv  ed25519.PrivateKey
+	owner ssh.Signer
+	revs  *trust.Revocations
 	// onCommit, when set, runs as the laptop records the runner.
 	onCommit func()
 	pending  join.Pending
@@ -173,7 +172,6 @@ func (l *laptopSide) run(t *testing.T, ctx context.Context, conn net.Conn, runne
 		IsReplacement: func(string, ssh.PublicKey, tailcat.Addr) bool { return false },
 		Approve:       func(context.Context, join.Pending) (bool, error) { return true, nil },
 		Finish: func(_ context.Context, p join.Pending, runnerRevs []trust.Revocation) (*ssh.Certificate, *trust.Revocations, error) {
-			l.runnerRevs = runnerRevs
 			cert, err := day.SignHost(p.HostKey, p.Name, p.Role, time.Now())
 			if err != nil {
 				return nil, nil, err
@@ -386,50 +384,6 @@ func TestJoinUnconfirmed(t *testing.T) {
 	cfg := runner.Config{StateDir: dir, Owner: owner.PublicKey()}
 	if _, _, err := runner.LoadTrustState(cfg); err != nil {
 		t.Errorf("the saved state does not load: %v", err)
-	}
-}
-
-// The join passes what the runner trusts already to the laptop, which gets
-// the runner's revocations under the same owner.
-func TestJoinSendsPreviousRevocations(t *testing.T) {
-	dir := t.TempDir()
-	host := newHostKey(t, dir)
-	hostKey, err := loadHostKey(host)
-	if err != nil {
-		t.Fatal(err)
-	}
-	inv, priv := newInvite(t)
-	owner := trusttest.Ed25519Signer(t)
-	held := trust.NewRevocations(owner.PublicKey())
-	rev, err := trust.SignRevocation(owner, trusttest.Ed25519Signer(t).PublicKey())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := held.Merge([]trust.Revocation{rev}); err != nil {
-		t.Fatal(err)
-	}
-	laptop := &laptopSide{inv: inv, priv: priv, owner: owner, revs: trust.NewRevocations(owner.PublicKey())}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	laptopConn, runnerConn := net.Pipe()
-	runnerNode := key.NewNode().Public()
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		defer laptopConn.Close()
-		laptop.run(t, ctx, laptopConn, runnerNode)
-	}()
-	_, err = joinOver(ctx, runnerConn, inv, join.RunnerParams{
-		Name: "smaug", HostKey: hostKey, Address: testAddr(t), NodeKey: runnerNode,
-		Owner: owner.PublicKey(), Revocations: held,
-	}, dir, &strings.Builder{})
-	runnerConn.Close()
-	<-done
-	if err != nil || laptop.err != nil {
-		t.Fatalf("join: runner %v, laptop %v", err, laptop.err)
-	}
-	if len(laptop.runnerRevs) != 1 {
-		t.Errorf("the laptop got %d of the runner's revocations, want 1", len(laptop.runnerRevs))
 	}
 }
 

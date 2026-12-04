@@ -6,12 +6,8 @@
 package hostinstall
 
 import (
-	"bytes"
-	"errors"
-	"io/fs"
 	"os"
 	"os/exec"
-	"os/user"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -20,10 +16,8 @@ import (
 )
 
 const (
-	etcDir           = "/etc/allmyram"
-	sinkUnitPath     = "/etc/systemd/system/allmyram-sink.service"
-	sinkTrustPath    = "/var/lib/allmyram-sink/state/trust.json"
-	containerdConfig = "/etc/containerd/config.toml"
+	etcDir        = "/etc/allmyram"
+	sinkTrustPath = "/var/lib/allmyram-sink/state/trust.json"
 )
 
 // installTools are every command PlanInstall may ask for.
@@ -32,8 +26,8 @@ var installTools = []string{"ip", "nft", "setfacl", "useradd", "groupadd", "gpas
 // GatherFacts reads what PlanInstall decides from: root, systemd (the
 // /run/systemd/system directory systemd creates at boot), cgroup v2
 // (/sys/fs/cgroup/cgroup.controllers, which only the unified hierarchy has),
-// SELinux (/sys/fs/selinux/enforce), the commands on PATH, and allmyram's own
-// files. A missing file is a fact, not an error.
+// SELinux (/sys/fs/selinux/enforce), the commands on PATH, the UDP buffer
+// limits, and allmyram's own files. A missing file is a fact, not an error.
 func GatherFacts() (Facts, error) {
 	f := Facts{
 		EUID:          os.Geteuid(),
@@ -65,47 +59,15 @@ func GatherFacts() (Facts, error) {
 	if f.Record, err = ReadRecord(RecordPath); err != nil {
 		return Facts{}, err
 	}
-	if b, err := os.ReadFile(filepath.Join(etcDir, "runner-name")); err == nil {
-		f.RunnerName = strings.TrimSpace(string(b))
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return Facts{}, err
-	}
-
-	// install.sh left at least one of these; this installer leaves none. The
-	// migration moves runner-name last, so a host it has not finished stays
-	// recognised.
-	cfg, _ := os.ReadFile(containerdConfig)
-	f.InstallShHost = exists(containerdConfig+".before-allmyram-install") ||
-		bytes.Contains(cfg, []byte(installShConfigTag)) ||
-		(exists("/usr/local/bin/runsc") && exists("/etc/containerd/allmyram-runsc.toml")) ||
-		exists(legacyRunnerName)
-
-	f.SinkUnitName = sinkUnitName(sinkUnitPath, f.Hostname)
 	_, e := deploy.HostPayload.Open("hostpayload/linux-" + runtime.GOARCH + "/payload.tar.zst")
 	f.HostPayload = e == nil
-
-	_, uerr := user.Lookup("allmyram-helper")
-	f.LegacyHelper = uerr == nil || exists("/var/lib/allmyram/helper")
+	if f.UDPBuffers, err = readUDPBufferFacts(procSysDir, udpBufferDropIn); err != nil {
+		return Facts{}, err
+	}
 	return f, nil
 }
 
 func exists(path string) bool {
 	_, err := os.Stat(path)
 	return err == nil
-}
-
-// sinkUnitName returns the --name of the unit file at path, with %H read as
-// hostname. It is "" when there is no unit or its name cannot be told from it
-// (see sinkNameFromUnit): the sink is then not adopted, and the owner passes
-// --name.
-func sinkUnitName(path, hostname string) string {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return ""
-	}
-	name, err := sinkNameFromUnit(b, hostname)
-	if err != nil {
-		return ""
-	}
-	return name
 }

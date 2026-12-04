@@ -148,6 +148,27 @@ This is the first build's order; the current build removes runsc and its setting
   Both runs logged `sha256sum: /run/containerd/runsc/k8s.io/null-netns: Invalid argument`, a known unreadable nsfs file. Outside those trees nothing changed: the nft tables and links, Podman, the sink and the other files in `/usr/local/bin` are untouched. `allmyram-containerd.service` was added and enabled, and `allmyram-warden.service` was rewritten.
 - An interrupted migration followed by a rerun was tested only through the decision logic, because smaug cannot be put back into an `install.sh` state.
 
+### Upgrade over the joined install
+
+On 2026-12-03 Gavin ran `sudo allmyram-warden install` with no flags, upgrading smaug from the migration's build (`4a7067d`) to `main` at `fcbdb67`. smaug has a runner beside a hand-installed sink that `install.json` doesn't record, so this also checked that the `--role` refusal leaves such a host alone.
+
+```
+== status
+allmyram-containerd  active
+allmyram-egress      active
+allmyram-warden      active
+allmyram-runner      active
+containerd 2.4.2, runc 1.6.0, gVisor release-20261116.0 (/var/lib/allmyram/bin/f783180d5594)
+note: group allmyram-warden (containerd's socket, root-equivalent) also has: gavin
+egress self-check: passed
+```
+
+- Both binaries in `/usr/local/bin` report `vcs.revision=fcbdb67…`.
+- `allmyram-containerd`, `allmyram-warden`, `allmyram-runner` and `allmyram-egress` each restarted once, at 11:13:33, with `NRestarts=0`. Before the upgrade they had been active since 2026-12-02.
+- `install.json` is byte-for-byte the same (`runner: smaug, gpu: auto`), and no invite was asked for.
+- `allmyram-sink.service` stayed active since 2026-11-30 and was untouched.
+- A job from the laptop ran under gVisor: `allmyram run --runner smaug --image docker.io/library/alpine:3.20 -- uname -a` printed `Linux r-802fcf5aee82c2d0 4.19.0-gvisor #1 SMP … x86_64 Linux`.
+
 ## Bazzite: uninstall, purge, reinstall
 
 On Bazzite, from the Task 9 build and then the Task 12 build:

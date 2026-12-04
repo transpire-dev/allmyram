@@ -39,8 +39,7 @@ func TestCapText(t *testing.T) {
 	if got := capText([]byte("short"), 4096, true); got != "short" {
 		t.Errorf("short text changed to %q", got)
 	}
-	// A cut never splits a character, and invalid UTF-8 is replaced before
-	// the cut, so the text stays within the cap once JSON has carried it.
+	// A cut never splits a character, and invalid UTF-8 is replaced.
 	euro := strings.Repeat("€", 2000) // 3 bytes each
 	for _, keepEnd := range []bool{false, true} {
 		got := capText([]byte(euro), 4096, keepEnd)

@@ -198,7 +198,7 @@ func TestStopRemovesSandboxAndCgroup(t *testing.T) {
 	}
 }
 
-func TestCreateUndoesOnFailure(t *testing.T) {
+func TestCreateWithAMissingImageChangesNothing(t *testing.T) {
 	client, cfg := startDevWarden(t)
 	runID := stage(t, client, cfg)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)

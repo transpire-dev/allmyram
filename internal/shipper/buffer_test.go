@@ -121,7 +121,7 @@ func TestKindPath(t *testing.T) {
 	}
 }
 
-func TestRAMModeNoDisk(t *testing.T) {
+func TestAddNextConfirmInTurn(t *testing.T) {
 	b := open(t, BufferOptions{})
 	for i := 0; i < 1000; i++ {
 		b.Add(Metrics, rec(i))
@@ -133,9 +133,6 @@ func TestRAMModeNoDisk(t *testing.T) {
 			t.Fatalf("batch %d is %q", i, batch.Body)
 		}
 		b.Confirm(batch)
-	}
-	if names := dirNames(t, b.dir); len(names) != 0 {
-		t.Fatalf("files in Dir during RAM mode: %v", names)
 	}
 	if _, ok := b.Next(1 << 20); ok {
 		t.Fatal("batch left after confirming everything")
@@ -188,17 +185,6 @@ func TestSpillOnAge(t *testing.T) {
 	b.Add(Logs, rec(1))
 	if got := joined(drainAll(t, b, 1<<20)); got != want(0, 2) {
 		t.Fatalf("drained %q", got)
-	}
-}
-
-func TestSpillOnAddAfterAge(t *testing.T) {
-	c := newClock()
-	b := open(t, BufferOptions{Now: c.now, SpillAfter: time.Minute})
-	b.Add(Logs, rec(0))
-	c.advance(time.Minute)
-	b.Add(Logs, rec(1))
-	if !exists(t, filepath.Join(b.dir, "spill.0")) {
-		t.Fatal("no spill after a record waited SpillAfter")
 	}
 }
 

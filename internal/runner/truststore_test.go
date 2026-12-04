@@ -162,25 +162,6 @@ func TestValidateSink(t *testing.T) {
 	}
 }
 
-func TestOldRunnerJSONExplained(t *testing.T) {
-	dir := t.TempDir()
-	trustPath := writeTrustFile(t, dir, validTrustFile(t))
-	for _, extra := range []string{
-		`,"ca_public_key":"/ca.pub"`, `,"host_cert":"/hk-cert.pub"`,
-		`,"allowed":["nodekey:abc"]`, `,"egress_check_tailnet_peer":"100.80.88.77"`,
-	} {
-		_, err := LoadConfig(writeRunnerJSON(t, dir, trustPath, extra))
-		if err == nil || !strings.Contains(err.Error(), "allmyram-warden install --join") {
-			t.Errorf("runner.json with %s: err = %v", extra, err)
-		}
-	}
-	// An unrelated unknown field is a plain error.
-	_, err := LoadConfig(writeRunnerJSON(t, dir, trustPath, `,"log_root":"/l"`))
-	if err == nil || strings.Contains(err.Error(), "allmyram-warden install") {
-		t.Errorf("unrelated unknown field: err = %v", err)
-	}
-}
-
 // stateRig is a state directory and the owner state a joined runner holds.
 type stateRig struct {
 	cfg      Config

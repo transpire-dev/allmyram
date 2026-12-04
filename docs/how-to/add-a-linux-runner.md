@@ -4,8 +4,7 @@ This turns a Debian 13 or Bazzite host into a runner in your hoard.
 `allmyram-warden install` is the only step that runs as root. You need a
 [set-up laptop](set-up-the-laptop.md) and `sudo` on the host.
 [Linux runner](../reference/linux-runner.md) lists everything install sets
-up. If the host was set up with the old `install.sh`, start with
-[Move a host set up by install.sh](#move-a-host-set-up-by-installsh).
+up.
 
 ## Steps
 
@@ -110,47 +109,12 @@ a later install removes that one.
 Upgrade runners before clients: a runner refuses request fields it doesn't
 know, so a newer client's runs fail against an older runner.
 
-A host installed before joins existed has no `trust.json`, and the runner
-refuses its old `runner.json`, so it stays stopped until it joins with
-`--join`. Install refuses `--ca-pub`, `--host-cert`, `--allowed`, `--bin-dir`
-and `--vm`, and says what replaced each.
-
-A host whose warden is still called the helper (`allmyram-helper`) needs
-the rename by hand. Install stops and prints the five commands, in order.
-
 ## Rejoin a runner
 
 Pass `--join` again, with a fresh `allmyram invite`. `--join` is never
 remembered. Rejoin after `allmyram init --new-owner`, or to move a runner to
 a new owner key. A rejoin replaces `trust.json`, so add `--tailnet-peer`
 again if you used it.
-
-## Move a host set up by install.sh
-
-Copy the new binaries to the host and run `sudo
-~/allmyram-install/allmyram-warden install` with no `--join`: the host keeps
-its join. Before it installs anything, it moves the host off
-the system containerd that `install.sh` configured:
-
-1. It stops the runner and the warden, and removes the jobs' pods from the
-   system containerd.
-2. It puts back the `/etc/containerd/config.toml` that was there before
-   `install.sh`, from `config.toml.before-allmyram-install`, and restarts
-   containerd. If the file changed since `install.sh` wrote it, install
-   leaves it and everything that goes with it, and prints what to do by
-   hand.
-3. It removes the files `install.sh` added for the system containerd: the
-   `runsc` binary and shim, `gvisor-bin`, `allmyram-runsc.toml` and the CNI
-   conflist.
-4. It moves `/etc/allmyram/runner-name` into `install.json`.
-
-It then installs allmyram's own containerd as above. The system containerd
-keeps its images; `ctr -n k8s.io images ls -q` lists them and
-`ctr -n k8s.io images rm` removes the ones you don't want. The apt packages
-`containerd`, `containernetworking-plugins` and `zstd` are no longer needed.
-Check what the restored config is: `config.toml.before-allmyram-install` is
-whatever the host had when `install.sh` ran, which on a host that ran the
-spike scripts or `dev-host.sh` first is not Debian's own.
 
 ## Remove a runner
 

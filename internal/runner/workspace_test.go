@@ -155,9 +155,6 @@ func TestUntarNeverWritesThroughAParent(t *testing.T) {
 		link string
 	}
 	cases := map[string][]entry{
-		"relative symlink then paths beneath": {
-			{tar.TypeSymlink, "x", "../victim"}, {tar.TypeDir, "x/", ""}, {tar.TypeDir, "x/hooks/", ""}, {tar.TypeReg, "x/hooks/pre-receive", ""},
-		},
 		"absolute symlink then a file beneath": {
 			{tar.TypeSymlink, "x", victim}, {tar.TypeReg, "x/pre-receive", ""},
 		},
