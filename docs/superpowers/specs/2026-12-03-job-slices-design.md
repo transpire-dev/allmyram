@@ -115,12 +115,15 @@ start, so there's nothing to degrade to.
 
 ### Upgrade over running jobs
 
-An install that moves a runner from the old layout to the new one removes
-the old layout's pods through the CRI before restarting the warden, as
-uninstall's `removePods` does; those jobs end as `RunnerRestarted`. The
-old warden's cgroup tree can't be emptied any other way, and stopping it
-under the new `KillMode=control-group` would kill them anyway, without
-telling the runner. Install says how many it stopped. (My call.)
+An install that moves a runner from the old layout to the new one ends
+the old layout's jobs before restarting the warden, in uninstall's order:
+stop `allmyram-runner` first, whose shutdown stops every active run
+through the warden and records it as `RunnerRestarted` and takes no new
+job; then remove any pod still left through the CRI (`removePods`); then
+restart the warden and containerd, and start the runner again. The old
+warden's cgroup tree can't be emptied any other way, and stopping it under
+the new `KillMode=control-group` would kill the jobs anyway, without the
+runner recording why. Install says how many pods it removed. (My call.)
 
 ### Uninstall
 
@@ -134,8 +137,16 @@ The same containerd, runsc, unit, rule and `runner.json` changes, plus
 `internal/vmpayload.WardenConfig`'s new `job_slice`. The VM's
 containerd (2.3.7), runc (1.4.3) and systemd (259) are Garden Linux's,
 older than what experiment 32 ran; the Mac acceptance run checks the
-layout there. The image's revision is bumped and the image rebuilt and
-published.
+layout there. Shipping it to Mac runners takes:
+
+- `deploy/vmimage/check.sh`'s warden config gets `job_slice` in place of
+  `cgroup_root` and `self_cgroup`, or the check VM's warden refuses its
+  config;
+- the image's revision in `deploy/components.toml` bumped, the image
+  rebuilt (`just vm-image`, `just vm-image-check`) and published
+  (`just vm-image-publish`);
+- `internal/vmimage` repinned to it: `File`, `URL`, `SHA512` and the
+  staged sources' hashes. Until then Mac runners keep booting revision 3.
 
 ### The dev host
 
