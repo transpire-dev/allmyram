@@ -95,7 +95,7 @@
 - [ ] **Step 1: Write the failing tests:** hostrender goldens for every changed file and the two new ones in `Runner` and `MacImage`; `TestRunnerNeedsPkcheck` (plan with `Tools["pkcheck"]=false` for a runner fails with "missing commands: pkcheck"; a sink-only plan doesn't ask for it); `runnerUnitFiles` includes `allmyram-jobs.slice`; the runner's uninstall removes `/etc/polkit-1/rules.d/50-allmyram.rules`.
 - [ ] **Step 2: Run** `go test ./internal/hostrender/ ./internal/hostinstall/` — Expected: FAIL.
 - [ ] **Step 3: Implement.** In `ApplyRunner`, after the files are written and before `restartUnits`: if `oldJobsCgroup` exists, `endOldLayoutJobs` stops `allmyram-runner` (its shutdown records active runs as `RunnerRestarted`), calls `removePods`, prints `ended the old layout's jobs: removed N pods` (make `removePods` return its count), and ensures `allmyram-runner` is in `restart` when joined so it starts again. Update `uninstallRunner`'s ordering comment (shims sit in `allmyram-containerd.service`, sandboxes in job slices). `go test ./internal/vmimage/` now fails on staged sources: expected, Task 4 repins.
-- [ ] **Step 4: Run** `go test ./... 2>&1 | tail` — Expected: PASS except `internal/vmimage` staged sources.
+- [ ] **Step 4: Run** `go test ./... > $W/t3-test.log 2>&1; echo exit=$?` and read every `FAIL` line — Expected: the only failing package is `internal/vmimage`, and only its built-from-current-inputs check.
 - [ ] **Step 5: Commit** `deploy: run jobs in systemd slices on Linux runners and the Mac VM`.
 
 ### Task 4: Rebuild and repin the Mac VM image
@@ -103,11 +103,11 @@
 Run on the laptop (it builds through Lima). **Publishing is outward-facing: stop and ask Gavin before Step 4.**
 
 **Files:**
-- Modify: `deploy/components.toml` (image `mac`'s revision 3 → 4), `internal/vmimage/vmimage.go` (`File`, `URL`, `SHA512`, comment's revision, `stagedSources`)
+- Modify: `deploy/components.toml` (image `mac`'s revision 3 → 4), `internal/vmimage/vmimage.go` (`File`, `URL`, `SHA512`, `ComponentsDigest`, `RenderedDigest`, comment's revision, `stagedSources`)
 
 - [ ] **Step 1:** Bump the revision; `just vm-image` — Expected: `dist/vmimage/allmyram-vm-2150.15.0-4.raw.zst`, and `manifest.txt` lists `polkitd`.
 - [ ] **Step 2:** `just vm-image-check` — Expected: its checks pass with the new warden (check.sh's `job_slice` config from Task 2), including the warden `active`.
-- [ ] **Step 3:** Repin `internal/vmimage` to revision 4 and the new staged-source hashes; `go test ./...` — Expected: PASS, all packages.
+- [ ] **Step 3:** Repin `internal/vmimage` to revision 4: `File`, `URL`, `SHA512`, `ComponentsDigest`, `RenderedDigest` (build.sh prints them) and the new staged-source hashes; `go test ./...` — Expected: PASS, all packages.
 - [ ] **Step 4 (with Gavin's go-ahead):** `just vm-image-publish`.
 - [ ] **Step 5: Commit** `vmimage: rebuild the Mac image with job slices`.
 
