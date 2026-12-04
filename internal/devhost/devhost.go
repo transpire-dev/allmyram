@@ -12,10 +12,6 @@ const (
 	// CRISocket is allmyram's own containerd's socket. dev-host.sh puts the
 	// developer in its group, allmyram-warden, which is root-equivalent.
 	CRISocket = hostrender.ContainerdSocket
-	// CgroupRoot is a cgroup delegated to the developer, with the cpu,
-	// memory and pids controllers enabled for its children. It does not
-	// survive a reboot; dev-host.sh makes it again.
-	CgroupRoot = "/sys/fs/cgroup/allmyram-dev"
 	// Root holds the tests' staging, workspaces and logs directories,
 	// owned by the developer.
 	Root = "/var/lib/allmyram-dev"

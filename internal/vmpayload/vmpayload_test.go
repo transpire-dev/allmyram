@@ -139,6 +139,10 @@ func TestAssembleWritesPayload(t *testing.T) {
 	if !reflect.DeepEqual(got, w) {
 		t.Errorf("warden.json parses to %+v, want %+v", got, w)
 	}
+	// The VM installs the same allmyram-jobs.slice as a Linux runner.
+	if got.JobSlice != "allmyram-jobs.slice" {
+		t.Errorf("job_slice = %q, want allmyram-jobs.slice", got.JobSlice)
+	}
 	checkSums(t, first)
 
 	if err := Assemble(context.Background(), dir, w); err != nil {

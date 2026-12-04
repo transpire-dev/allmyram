@@ -1,8 +1,7 @@
 {
   "socket": "/run/allmyram-warden/warden.sock",
   "cri_socket": "{{.CRISocket}}",
-  "cgroup_root": "/sys/fs/cgroup/allmyram.slice/allmyram-warden.service/jobs",
-  "self_cgroup": "/sys/fs/cgroup/allmyram.slice/allmyram-warden.service/warden",
+  "job_slice": "allmyram-jobs.slice",
   "staging_root": "/var/lib/allmyram/staging",
   "workspace_root": "/var/lib/allmyram/warden/workspaces",
   "log_root": "/var/lib/allmyram/warden/logs",
