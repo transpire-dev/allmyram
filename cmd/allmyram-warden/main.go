@@ -25,6 +25,7 @@ import (
 	"syscall"
 
 	"allmyram.org/internal/sdnotify"
+	"allmyram.org/internal/version"
 	"allmyram.org/internal/warden"
 )
 
@@ -32,6 +33,7 @@ const usage = `usage:
   allmyram-warden [-config FILE]     serve the runner (what allmyram-warden.service runs)
   sudo allmyram-warden install [flags]  install allmyram on this host (install -h for its flags)
   sudo allmyram-warden uninstall [--role runner|sink] [--purge]  remove what install added
+  allmyram-warden version            print this binary's version
 `
 
 func main() {
@@ -46,6 +48,13 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			return install(args[1:], stdin, stdout, stderr)
 		case "uninstall":
 			return uninstall(args[1:], stdout, stderr)
+		case "version":
+			if len(args) > 1 {
+				fmt.Fprintf(stderr, "allmyram-warden: version takes no arguments\n%s", usage)
+				return 2
+			}
+			fmt.Fprint(stdout, version.Describe("allmyram-warden"))
+			return 0
 		}
 		if len(args[0]) > 0 && args[0][0] != '-' {
 			fmt.Fprintf(stderr, "allmyram-warden: unknown command %q\n%s", args[0], usage)
@@ -93,6 +102,7 @@ func serve(configPath string) error {
 			slog.Error("tell systemd the warden is ready", "err", err)
 		}
 	}
+	slog.Info("allmyram-warden starting", "version", version.Version())
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	return warden.Serve(ctx, cfg)

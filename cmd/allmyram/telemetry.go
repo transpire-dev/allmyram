@@ -9,7 +9,6 @@ import (
 	"net"
 	"path/filepath"
 	"runtime"
-	"runtime/debug"
 	"sync"
 	"time"
 
@@ -373,27 +372,4 @@ func nest(groups []string, as []slog.Attr) []slog.Attr {
 		as = []slog.Attr{{Key: groups[i], Value: slog.GroupValue(as...)}}
 	}
 	return as
-}
-
-// buildVersion is the version this binary was built as: its VCS revision
-// when the build recorded one, otherwise the module version.
-func buildVersion() string {
-	info, ok := debug.ReadBuildInfo()
-	if !ok {
-		return "unknown"
-	}
-	version := info.Main.Version
-	modified := false
-	for _, s := range info.Settings {
-		switch s.Key {
-		case "vcs.revision":
-			version = s.Value
-		case "vcs.modified":
-			modified = s.Value == "true"
-		}
-	}
-	if modified {
-		version += "-modified"
-	}
-	return version
 }

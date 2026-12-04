@@ -28,6 +28,7 @@ import (
 	"allmyram.org/internal/sshsrv"
 	"allmyram.org/internal/transport"
 	"allmyram.org/internal/trust"
+	"allmyram.org/internal/version"
 )
 
 const (
@@ -133,6 +134,7 @@ func serveSink(ctx context.Context, name, stateDir string, storeOpts sink.StoreO
 		return err
 	}
 	log := slog.Default()
+	log.Info("allmyram sink starting", "version", version.Version())
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()

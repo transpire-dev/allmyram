@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+
+	"allmyram.org/internal/version"
 )
 
 const usage = `usage: allmyram <command> [flags]
@@ -37,6 +39,7 @@ commands:
   proxy              serve the egress proxy alone, inside the Mac runner's VM
   git-ssh            git's ssh during run (not for direct use)
   fetch              download a file over HTTPS without privileges (the installer runs it)
+  version            print this binary's version
 
 Run "allmyram <command> -h" for details.
 `
@@ -98,10 +101,22 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return runProxy(args[1:], stdout, stderr)
 	case "install":
 		return runInstall(args[1:], stdin, stdout, stderr)
+	case "version":
+		return runVersion(args[1:], stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "allmyram: unknown command %q\n%s", args[0], usage)
 		return 2
 	}
+}
+
+// runVersion prints this binary's version. It takes no arguments.
+func runVersion(args []string, stdout, stderr io.Writer) int {
+	fs := newFlagSet("version", "to print this binary's version, the commit it was built from and Go's version.", stderr)
+	if code, ok := parseFlags(fs, args); !ok {
+		return code
+	}
+	fmt.Fprint(stdout, version.Describe("allmyram"))
+	return 0
 }
 
 // newFlagSet makes a flag set whose -h text is "Use <when>" followed by the flags.

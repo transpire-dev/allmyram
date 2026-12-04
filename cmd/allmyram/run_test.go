@@ -26,6 +26,7 @@ import (
 	"allmyram.org/internal/skew"
 	"allmyram.org/internal/trust"
 	"allmyram.org/internal/trust/trusttest"
+	"allmyram.org/internal/version"
 	"allmyram.org/job"
 )
 
@@ -974,5 +975,15 @@ func TestEntrypointFlag(t *testing.T) {
 				t.Errorf("printed job %+v, want %+v", got, j)
 			}
 		})
+	}
+}
+
+func TestRunVersion(t *testing.T) {
+	code, out, errs := runCmd(t, "version")
+	if code != 0 || errs != "" || out != version.Describe("allmyram") {
+		t.Errorf("version = %d, stdout %q, stderr %q; want 0, %q, empty", code, out, errs, version.Describe("allmyram"))
+	}
+	if code, out, errs := runCmd(t, "version", "extra"); code != 2 || out != "" || !strings.Contains(errs, "usage") {
+		t.Errorf("version extra = %d, stdout %q, stderr %q; want 2 with usage", code, out, errs)
 	}
 }

@@ -35,6 +35,7 @@ import (
 	"allmyram.org/internal/sshsrv"
 	"allmyram.org/internal/transport"
 	"allmyram.org/internal/trust"
+	"allmyram.org/internal/version"
 	"allmyram.org/internal/vmimage"
 	"allmyram.org/internal/vmpayload"
 	"allmyram.org/internal/warden"
@@ -67,8 +68,10 @@ func serveRunner(ctx context.Context, configPath string, proxyLog io.Writer) err
 		return err
 	}
 	if cfg.Backend == runner.BackendLima {
+		slog.Info("allmyram runner starting", "version", version.Version())
 		return serveLimaRunner(ctx, configPath, cfg, id)
 	}
+	slog.Info("allmyram runner starting", "version", version.Version())
 	proxyAddr, err := netip.ParseAddrPort(cfg.ProxyListen)
 	if err != nil {
 		return fmt.Errorf("proxy_listen: %w", err)
@@ -81,7 +84,7 @@ func serveRunner(ctx context.Context, configPath string, proxyLog io.Writer) err
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	tel := startTelemetry(ctx, cfg, r, sinkRecord, buildVersion())
+	tel := startTelemetry(ctx, cfg, r, sinkRecord, version.Version())
 	defer func() { cancel(); tel.Wait() }()
 	// The runner's own lines also go to the sink. The default logger is
 	// left alone: allmyram-warden install reads the egress self-check verdict from the
@@ -413,7 +416,7 @@ func serveLimaRunner(ctx context.Context, configPath string, cfg runner.Config, 
 	// heartbeats carry none.
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	tel := startTelemetry(ctx, cfg, r, sinkRecord, buildVersion())
+	tel := startTelemetry(ctx, cfg, r, sinkRecord, version.Version())
 	defer func() { cancel(); tel.Wait() }()
 	// The runner's own lines also go to the sink. The default logger is
 	// left alone: `allmyram install` reads the start-up verdict from the log
