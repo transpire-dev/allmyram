@@ -89,7 +89,7 @@ var (
 	url        = URL
 	sha512Want = SHA512
 	// maxBytes bounds the download, and so the disk it can fill. The sha512
-	// pins the exact bytes, 267,467,481 of them; anything bigger can't
+	// pins the exact bytes, 267,478,195 of them; anything bigger can't
 	// match, so 288 MiB stops a runaway download not long after that.
 	maxBytes int64 = 288 << 20
 )

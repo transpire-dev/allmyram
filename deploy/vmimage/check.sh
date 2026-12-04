@@ -2,7 +2,7 @@
 # Boot a VM image from build.sh under Lima and check it does what the Mac
 # runner needs. Run on an Apple-silicon Mac as the user, never as root:
 #
-#   deploy/vmimage/check.sh --image dist/vmimage/allmyram-vm-2150.15.0-3.raw
+#   deploy/vmimage/check.sh --image dist/vmimage/allmyram-vm-2150.15.0-4.raw
 #
 # It builds allmyram and allmyram-warden for linux/arm64 without the host
 # payload (as `just build-darwin` does) into a scratch share's bin/, writes the warden.json the
