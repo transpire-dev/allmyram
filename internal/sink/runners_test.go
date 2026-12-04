@@ -177,7 +177,7 @@ func (h *handled) take() []string {
 
 // The pool runs a collector for each listed runner, labelling what arrives
 // with the name it was given; a runner dropped from the list has its
-// connection closed, and one whose address changed is redialed there.
+// connection closed, and one added back is dialed at its new address.
 func TestPoolSetStartsAndStops(t *testing.T) {
 	a, b, b2 := startFakeRunner(t), startFakeRunner(t), startFakeRunner(t)
 	var h handled

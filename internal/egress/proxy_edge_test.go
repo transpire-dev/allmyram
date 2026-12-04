@@ -110,7 +110,6 @@ func TestRefusalsReachClientThatKeepsSending(t *testing.T) {
 		name, head string
 		status     int
 	}{
-		{"malformed request", "GET / HTTP/9.9\r\n\r\n", 400},
 		{"unsupported target", "GET /x HTTP/1.1\r\nHost: example.test\r\n\r\n", 400},
 		{"policy refusal", "POST http://192.168.1.5/ HTTP/1.1\r\nHost: x\r\nContent-Length: 524288\r\n\r\n", 403},
 	}

@@ -48,6 +48,24 @@ func TestFilterTailcatLog(t *testing.T) {
 			dropped: true,
 		},
 		{
+			name: "UDP buffer warning without CAP_NET_ADMIN",
+			// tailscale.com wgengine/magicsock/magicsock.go logs this once per
+			// socket and direction when the process may not raise the buffers;
+			// allmyram's services run without CAP_NET_ADMIN on purpose.
+			line:    "magicsock: [warning] failed to force-set UDP write buffer size to 7340032: operation not permitted; using kernel default values (impacts throughput only)",
+			dropped: true,
+		},
+		{
+			name:    "UDP read buffer warning",
+			line:    "magicsock: [warning] failed to force-set UDP read buffer size to 7340032: operation not permitted; using kernel default values (impacts throughput only)",
+			dropped: true,
+		},
+		{
+			name: "other magicsock warning",
+			line: "magicsock: [warning] something else went wrong",
+			want: "magicsock: [warning] something else went wrong",
+		},
+		{
 			name: "disco public key line",
 			line: "disco pub key: " + discoKey,
 			want: "disco pub key: discokey:2420…",

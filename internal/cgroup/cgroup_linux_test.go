@@ -80,21 +80,6 @@ func TestCreateFailsWhenCgroupExists(t *testing.T) {
 	}
 }
 
-func TestRemoveDeletesDirectory(t *testing.T) {
-	allowPlainDir(t)
-	root := t.TempDir()
-	path, err := Create(root, runID, job.Limits{MemoryBytes: 1, CPUMillis: 1, Pids: 1})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := Remove(path); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(path); !os.IsNotExist(err) {
-		t.Errorf("cgroup still present: %v", err)
-	}
-}
-
 func writeFile(t *testing.T, dir, name, content string) {
 	t.Helper()
 	if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {

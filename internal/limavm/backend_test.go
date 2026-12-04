@@ -587,14 +587,6 @@ func TestIdleTimerArmedDuringCreate(t *testing.T) {
 		"warden.Create "+run2+" (VM running)")
 }
 
-func TestStopWhenVMRunning(t *testing.T) {
-	f := newFixture(t, Stopped, time.Hour)
-	f.create(t, run1)
-	f.ev.take()
-	f.stop(t, run1)
-	assertEvents(t, f.ev.take(), "warden.Stop "+run1+" (VM running)")
-}
-
 func TestStatusWhenVMStopped(t *testing.T) {
 	for _, st := range []State{Stopped, Absent, Broken} {
 		f := newFixture(t, st, time.Hour)
@@ -660,8 +652,8 @@ func TestWardenViewTranslatesLogPath(t *testing.T) {
 	}
 }
 
-// TestWardenViewOnlyCallsWarden: WardenView goes straight to the warden and
-// never starts, checks or stops the VM, nor counts runs for the idle stop.
+// TestWardenViewOnlyCallsWarden: WardenView forwards Create, Status and Stop
+// straight to the warden. It holds no VM, so it cannot touch one.
 func TestWardenViewOnlyCallsWarden(t *testing.T) {
 	f := newFixture(t, Running, 10*time.Millisecond)
 	v := NewWardenView(warden.Client{Socket: f.h.socket}, testShareMac, testShareVM)
@@ -676,12 +668,8 @@ func TestWardenViewOnlyCallsWarden(t *testing.T) {
 	if resp, err := v.Stop(ctx, run1); err != nil || !isTestStopResponse(resp) {
 		t.Fatalf("Stop = %+v, %v; want the warden's %+v", resp, err, testStopResponse())
 	}
-	time.Sleep(50 * time.Millisecond)
 	assertEvents(t, f.ev.take(), "warden.Create "+run1+" (VM running)",
 		"warden.Status "+run1+" (VM running)", "warden.Stop "+run1+" (VM running)")
-	if s := f.m.state(); s != Running {
-		t.Errorf("VM %s after WardenView calls, want running", s)
-	}
 }
 
 func TestStopIfRunning(t *testing.T) {

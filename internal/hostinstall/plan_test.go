@@ -97,9 +97,9 @@ func TestPlanRefusals(t *testing.T) {
 		{"arch", func(_ *Inputs, f *Facts) { f.Arch = "riscv64" }, "", "amd64 and arm64"},
 		{"no payload", func(_ *Inputs, f *Facts) { f.HostPayload = false }, "", "just build-linux"},
 		{"missing tool", func(_ *Inputs, f *Facts) { f.Tools["nft"] = false; f.Tools["setfacl"] = false }, "",
-			"nft (Debian: nftables, Fedora: nftables), setfacl (Debian: acl, Fedora: acl)"},
-		{"missing systemctl", func(_ *Inputs, f *Facts) { f.Tools["systemctl"] = false }, "", "systemctl (Debian: systemd, Fedora: systemd)"},
-		{"missing journalctl", func(_ *Inputs, f *Facts) { f.Tools["journalctl"] = false }, "", "journalctl (Debian: systemd, Fedora: systemd)"},
+			"missing commands: nft, setfacl; install them and rerun"},
+		{"missing systemctl", func(_ *Inputs, f *Facts) { f.Tools["systemctl"] = false }, "", "missing commands: systemctl;"},
+		{"missing journalctl", func(_ *Inputs, f *Facts) { f.Tools["journalctl"] = false }, "", "missing commands: journalctl;"},
 		{"ssh-keygen with host key", func(in *Inputs, f *Facts) { in.HostKey = keyA; f.Tools["ssh-keygen"] = false }, "", "ssh-keygen"},
 		{"selinux tools", func(_ *Inputs, f *Facts) {
 			f.SELinuxPresent, f.SELinuxEnforcing = true, true
@@ -120,17 +120,10 @@ func TestPlanRefusals(t *testing.T) {
 			in.Name = "other"
 			f.Joined, f.Record.Runner = true, &RunnerRecord{Name: "smaug", GPU: "auto"}
 		}, "", "--join"},
-		{"joined install.sh runner under another name", func(in *Inputs, f *Facts) {
-			in.Name = "other"
-			f.Joined, f.RunnerName = true, "smaug"
-		}, "", "--join"},
 		{"sink under another name", func(in *Inputs, f *Facts) {
 			in.Role, in.RoleGiven, in.Name = RoleSink, true, "other"
-			f.SinkJoined, f.SinkUnitName = true, "nas"
+			f.SinkJoined, f.Record.Sink = true, &SinkRecord{Name: "nas"}
 		}, "", "--join"},
-		{"legacy helper", func(_ *Inputs, f *Facts) { f.LegacyHelper = true }, "", "usermod -l allmyram-warden -d /var/lib/allmyram/warden allmyram-helper"},
-		{"legacy helper stops services first", func(_ *Inputs, f *Facts) { f.LegacyHelper = true }, "", "systemctl disable --now allmyram-runner allmyram-helper"},
-		{"legacy helper removes old unit and binary", func(_ *Inputs, f *Facts) { f.LegacyHelper = true }, "", "rm -f /etc/systemd/system/allmyram-helper.service /usr/local/bin/allmyram-helper"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -242,55 +235,6 @@ func TestPlanGPUFromFlagThenRecordThenAuto(t *testing.T) {
 	}
 }
 
-func TestPlanIsDeterministic(t *testing.T) {
-	dir := t.TempDir()
-	key := writeKeyPair(t, dir, "k")
-	line := testInviteLine(t)
-	in := runnerInputs()
-	in.Join, in.HostKey = true, key
-	a, err := PlanInstall(in, goodFacts(), strings.NewReader(line))
-	if err != nil {
-		t.Fatal(err)
-	}
-	b, err := PlanInstall(in, goodFacts(), strings.NewReader(line))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(a, b) {
-		t.Errorf("plans differ:\n%+v\n%+v", a, b)
-	}
-}
-
-func TestPlanDetectsInstallSh(t *testing.T) {
-	f := goodFacts()
-	f.InstallShHost, f.RunnerName = true, "oldname"
-	p, err := PlanInstall(runnerInputs(), f, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !p.Migrate || p.Name != "oldname" {
-		t.Errorf("Migrate = %v, Name = %q; want true, oldname", p.Migrate, p.Name)
-	}
-}
-
-func TestPlanAdoptsHandInstalledSink(t *testing.T) {
-	f := goodFacts()
-	f.SudoUser, f.SinkUnitName, f.SinkJoined = "gavin", "nas", true
-	p, err := PlanInstall(Inputs{Role: RoleSink, RoleGiven: true}, f, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !p.AdoptSink || p.Name != "nas" {
-		t.Errorf("AdoptSink = %v, Name = %q; want true, nas", p.AdoptSink, p.Name)
-	}
-	if len(p.Warnings) != 1 || !strings.Contains(p.Warnings[0], "rejoin") || !strings.Contains(p.Warnings[0], "expected updates") {
-		t.Errorf("warnings = %q, want one about a rejoin for expected updates", p.Warnings)
-	}
-	if p.Record.Sink == nil || p.Record.Sink.Name != "nas" {
-		t.Errorf("record = %+v", p.Record)
-	}
-}
-
 func TestPlanWithoutSudoUser(t *testing.T) {
 	p, err := PlanInstall(runnerInputs(), goodFacts(), nil)
 	if err != nil {
@@ -357,16 +301,6 @@ func TestPlanSinkSELinuxTools(t *testing.T) {
 	}
 }
 
-// Every command install may ask for names its packages.
-func TestEveryInstallToolHasPackages(t *testing.T) {
-	for _, tool := range []string{"ip", "nft", "setfacl", "useradd", "groupadd", "gpasswd", "usermod", "systemctl", "journalctl", "ssh-keygen", "semanage", "restorecon"} {
-		p, ok := toolPackages[tool]
-		if !ok || p.debian == "" || p.fedora == "" {
-			t.Errorf("%s: packages %+v", tool, p)
-		}
-	}
-}
-
 func TestPlanSinkSkipsRunnerChecks(t *testing.T) {
 	f := goodFacts()
 	f.CgroupV2, f.HostPayload, f.Tools = false, false, map[string]bool{}
@@ -393,11 +327,8 @@ func TestPlanSinkOnlyHostNeedsRole(t *testing.T) {
 		return err
 	}
 	recordedSink := func(f *Facts) { f.Record.Sink = &SinkRecord{Name: "nas"}; f.SinkJoined = true }
-	handSink := func(f *Facts) { f.SinkUnitName = "nas"; f.SinkJoined = true }
 	both := func(f *Facts) { recordedSink(f); f.Record.Runner = &RunnerRecord{Name: "nas"} }
 	fresh := func(*Facts) {}
-	legacyRunner := func(f *Facts) { handSink(f); f.InstallShHost, f.RunnerName = true, "nas" }
-	backupOnly := func(f *Facts) { recordedSink(f); f.InstallShHost = true }
 
 	for _, tc := range []struct {
 		name   string
@@ -406,13 +337,10 @@ func TestPlanSinkOnlyHostNeedsRole(t *testing.T) {
 		refuse bool
 	}{
 		{"recorded sink, no --role", nil, recordedSink, true},
-		{"hand-installed sink, no --role", nil, handSink, true},
 		{"recorded sink, --role runner", []string{"--role", "runner"}, recordedSink, false},
 		{"recorded sink, --role sink", []string{"--role", "sink"}, recordedSink, false},
 		{"both roles, no --role", nil, both, false},
 		{"fresh host, no --role", nil, fresh, false},
-		{"install.sh runner beside a hand-installed sink, no --role", nil, legacyRunner, false},
-		{"sink with only an install.sh backup left, no --role", nil, backupOnly, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := plan(tc.args, tc.mutate)

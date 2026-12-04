@@ -33,12 +33,11 @@ type Plan struct {
 	// whether the owner gave one, so an empty list can be told from none.
 	Registries         []string
 	RegistriesFromFlag bool
-	// Migrate is true on a host install.sh set up; AdoptSink on a host with a
-	// hand-installed sink unit and no record.
-	Migrate, AdoptSink bool
 	// Record is what install stores when it succeeds.
-	Record   Record
-	Warnings []string
+	Record Record
+	// UDPBuffers are the UDP buffer limits install raises for tailcat.
+	UDPBuffers UDPBufferPlan
+	Warnings   []string
 }
 
 var (
@@ -60,12 +59,9 @@ func PlanInstall(in Inputs, f Facts, invite io.Reader) (Plan, error) {
 	// --role defaults to runner everywhere. On a host whose only role is a
 	// sink, a flagless rerun is most likely meant to update the sink, and
 	// guessing runner would install containerd, gVisor and the egress rules
-	// unasked; so refuse and ask rather than pick either. An install.sh
-	// runner not yet migrated shows as its runner-name file, which migration
-	// removes last; install.sh's other leftovers (a config backup) can
-	// outlive the runner and say nothing about one.
-	hasSink := f.Record.Sink != nil || f.SinkUnitName != ""
-	hasRunner := f.Record.Runner != nil || f.RunnerName != ""
+	// unasked; so refuse and ask rather than pick either.
+	hasSink := f.Record.Sink != nil
+	hasRunner := f.Record.Runner != nil
 	if !in.RoleGiven && hasSink && !hasRunner {
 		return p, errors.New("this host has a sink and no runner: pass --role sink to update the sink, or --role runner to add a runner")
 	}
@@ -104,34 +100,18 @@ func PlanInstall(in Inputs, f Facts, invite io.Reader) (Plan, error) {
 	if len(missing) > 0 {
 		return p, missingTools(missing)
 	}
-	if f.LegacyHelper {
-		return p, errors.New("an allmyram-helper user or /var/lib/allmyram/helper is left from before the warden's rename, which install.sh did and this installer does not; do it by hand, in order: " +
-			"(1) systemctl disable --now allmyram-runner allmyram-helper (usermod refuses a user with running processes); " +
-			"(2) usermod -l allmyram-warden -d /var/lib/allmyram/warden allmyram-helper; " +
-			"(3) groupmod -n allmyram-warden allmyram-helper; " +
-			"(4) mv /var/lib/allmyram/helper /var/lib/allmyram/warden; " +
-			"(5) rm -f /etc/systemd/system/allmyram-helper.service /usr/local/bin/allmyram-helper /etc/allmyram/helper.json; " +
-			"then rerun install (skip any step whose old name is already gone)")
-	}
 
-	// The name: the flag, then what a rerun kept, then what install.sh or a
-	// hand-installed unit left, then the host's own name.
+	// The name: the flag, then what a rerun kept, then the host's own name.
 	name := in.Name
 	existingSink := ""
 	if f.Record.Sink != nil {
 		existingSink = f.Record.Sink.Name
-	}
-	if existingSink == "" {
-		existingSink = f.SinkUnitName
 	}
 	if name == "" {
 		switch in.Role {
 		case RoleRunner:
 			if f.Record.Runner != nil {
 				name = f.Record.Runner.Name
-			}
-			if name == "" {
-				name = f.RunnerName
 			}
 		case RoleSink:
 			name = existingSink
@@ -149,14 +129,9 @@ func PlanInstall(in Inputs, f Facts, invite io.Reader) (Plan, error) {
 	if !runner && !in.Join && f.SinkJoined && existingSink != "" && existingSink != name {
 		return p, fmt.Errorf("this sink is joined as %q, so --name %q would not match its certificate; rejoin it with --join, or drop --name", existingSink, name)
 	}
-	if runner && !in.Join && f.Joined {
-		existing := f.RunnerName
-		if f.Record.Runner != nil {
-			existing = f.Record.Runner.Name
-		}
-		if existing != "" && existing != name {
-			return p, fmt.Errorf("this runner is joined as %q, so --name %q would not match its certificate; rejoin it with --join, or drop --name", existing, name)
-		}
+	if runner && !in.Join && f.Joined && f.Record.Runner != nil &&
+		f.Record.Runner.Name != "" && f.Record.Runner.Name != name {
+		return p, fmt.Errorf("this runner is joined as %q, so --name %q would not match its certificate; rejoin it with --join, or drop --name", f.Record.Runner.Name, name)
 	}
 
 	if in.TailnetPeer != "" {
@@ -201,13 +176,7 @@ func PlanInstall(in Inputs, f Facts, invite io.Reader) (Plan, error) {
 		p.Invite = &inv
 	}
 
-	p.Migrate = f.InstallShHost
-	if !runner && f.Record.Sink == nil && f.SinkUnitName != "" {
-		p.AdoptSink = true
-		if f.SinkJoined {
-			p.Warnings = append(p.Warnings, "adopting the hand-installed sink "+f.SinkUnitName+": its join stays, but rejoin it with --join to receive expected updates")
-		}
-	}
+	p.UDPBuffers = planUDPBuffers(f.UDPBuffers)
 	if !runner && f.SudoUser == "" {
 		p.Warnings = append(p.Warnings, "add yourself to allmyram-sink to read telemetry: usermod -aG allmyram-sink USER")
 	}
@@ -281,32 +250,9 @@ func readRegistries(path string) ([]string, error) {
 	return regs, nil
 }
 
-// packages names the package that provides a command on Debian and Fedora.
-type packages struct{ debian, fedora string }
-
-// toolPackages are the packages of every command install may ask for.
-var toolPackages = map[string]packages{
-	"ip":         {"iproute2", "iproute"},
-	"nft":        {"nftables", "nftables"},
-	"setfacl":    {"acl", "acl"},
-	"useradd":    {"passwd", "shadow-utils"},
-	"groupadd":   {"passwd", "shadow-utils"},
-	"gpasswd":    {"passwd", "shadow-utils"},
-	"usermod":    {"passwd", "shadow-utils"},
-	"systemctl":  {"systemd", "systemd"},
-	"journalctl": {"systemd", "systemd"},
-	"ssh-keygen": {"openssh-client", "openssh"},
-	"semanage":   {"policycoreutils-python-utils", "policycoreutils-python-utils"},
-	"restorecon": {"policycoreutils", "policycoreutils"},
-}
-
-// missingTools says which commands are missing and the packages that
-// provide each.
+// missingTools names the commands install needs and could not find. Which
+// package provides each differs by distribution, so it leaves that to the
+// owner.
 func missingTools(tools []string) error {
-	var named []string
-	for _, t := range tools {
-		p := toolPackages[t]
-		named = append(named, fmt.Sprintf("%s (Debian: %s, Fedora: %s)", t, p.debian, p.fedora))
-	}
-	return fmt.Errorf("missing commands: %s; install those packages and rerun", strings.Join(named, ", "))
+	return fmt.Errorf("missing commands: %s; install them and rerun", strings.Join(tools, ", "))
 }

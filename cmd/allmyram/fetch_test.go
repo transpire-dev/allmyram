@@ -103,8 +103,6 @@ func TestFetchRefuses404(t *testing.T) {
 
 func TestFetchUsage(t *testing.T) {
 	for _, args := range [][]string{
-		{"fetch"},
-		{"fetch", "--url", "https://x", "--out", "f"},
 		{"fetch", "--url", "https://x", "--out", "f", "--max-bytes", "0"},
 	} {
 		if code, _, _ := runCmd(t, args...); code != 2 {

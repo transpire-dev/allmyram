@@ -621,7 +621,7 @@ func TestRotateKeepsShortDayKeyWithoutTerminal(t *testing.T) {
 	}
 }
 
-func TestRotateRefusedApprovalChangesNothing(t *testing.T) {
+func TestRotateWithALockedAgentChangesNothing(t *testing.T) {
 	l, agent := newLaptop(t, 20*time.Hour)
 	keyBefore, err := os.ReadFile(l.Dir.File(laptopdir.ClientKeyFile))
 	must(t, err)

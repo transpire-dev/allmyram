@@ -200,7 +200,7 @@ func TestRebuildRecoversBrokenVM(t *testing.T) {
 	}
 }
 
-func TestConcurrentLifecycleCallsDoNotInterleave(t *testing.T) {
+func TestConcurrentRebuildsDoNotInterleave(t *testing.T) {
 	ctx := context.Background()
 	v, _, argvLog, _ := stubbedVM(t)
 	var wg sync.WaitGroup

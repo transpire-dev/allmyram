@@ -481,19 +481,6 @@ func TestValidateEntrypoint(t *testing.T) {
 	})
 }
 
-func TestServiceReadyTCPPortGone(t *testing.T) {
-	var s Service
-	if err := json.Unmarshal([]byte(`{"name":"db","image":"pg","ready_tcp_port":5432}`), &s); err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(s, Service{Name: "db", Image: "pg"}) {
-		t.Errorf("decoded %+v", s)
-	}
-	if _, ok := reflect.TypeOf(Service{}).FieldByName("ReadyTCPPort"); ok {
-		t.Error("Service still has ReadyTCPPort")
-	}
-}
-
 func TestJSONRoundTrip(t *testing.T) {
 	j := composeJob()
 	j.Entrypoint = &[]string{}

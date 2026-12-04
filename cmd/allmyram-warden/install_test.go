@@ -52,7 +52,7 @@ func TestInstallHelpListsFlags(t *testing.T) {
 	}
 }
 
-func TestBareWardenStillServes(t *testing.T) {
+func TestConfigFlagReachesServe(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "warden.json")
 	var stdout, stderr bytes.Buffer
 	code := run([]string{"-config", missing}, strings.NewReader(""), &stdout, &stderr)
@@ -72,17 +72,6 @@ func TestUnknownSubcommandIsUsageError(t *testing.T) {
 	}
 	if !strings.Contains(stderr.String(), "usage:") || !strings.Contains(stderr.String(), "allmyram-warden install") {
 		t.Fatalf("stderr has no usage: %q", stderr.String())
-	}
-}
-
-func TestInstallRefusesUnknownDieAfterStep(t *testing.T) {
-	var stdout, stderr bytes.Buffer
-	code := run([]string{"install", "--test-die-after=everything"}, strings.NewReader(""), &stdout, &stderr)
-	if code != 2 {
-		t.Fatalf("exit %d, want 2; stderr: %s", code, stderr.String())
-	}
-	if !strings.Contains(stderr.String(), "binaries, files") {
-		t.Fatalf("stderr does not list the known steps: %q", stderr.String())
 	}
 }
 

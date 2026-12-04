@@ -61,16 +61,26 @@ type clientKeyFile struct {
 // may follow a component prefix such as "wg: ".
 var verboseLine = regexp.MustCompile(`(^|\s)\[v[12]\]`)
 
+// udpBufferWarning matches magicsock's warning that it could not force-set
+// its UDP socket buffers. magicsock first tries SO_RCVBUFFORCE and
+// SO_SNDBUFFORCE, which always fail without CAP_NET_ADMIN, and allmyram's
+// services never get that capability. It then sets SO_RCVBUF and SO_SNDBUF,
+// which the kernel caps at net.core.rmem_max and net.core.wmem_max;
+// allmyram-warden install raises those limits so that set gets the full size.
+// magicsock still warns about the forced set on every socket bind, even when
+// the buffers are full size, so the line is dropped.
+var udpBufferWarning = regexp.MustCompile(`^magicsock: \[warning\] failed to force-set UDP (read|write) buffer size`)
+
 // keyToken matches the node keys, disco keys and pre-shared keys tailcat logs. The server's
 // node key is part of its address, which is a secret, so only a prefix stays.
 var keyToken = regexp.MustCompile(`\b(nodekey|discokey|psk):([0-9a-f]{4})[0-9a-f]*`)
 
 // filterTailcatLog decides what of tailcat's library logging reaches our log.
-// It drops verbose lines and NetworkMap dumps, and in the rest shortens the
+// It drops verbose lines, NetworkMap dumps and the UDP buffer warning, and in the rest shortens the
 // address (when known) and every node or disco key. Warnings, errors and
 // connection-state lines (DERP connects, home DERP) pass through.
 func filterTailcatLog(msg, addr string) (string, bool) {
-	if verboseLine.MatchString(msg) || strings.HasPrefix(strings.TrimSpace(msg), "NetworkMap:") {
+	if verboseLine.MatchString(msg) || udpBufferWarning.MatchString(msg) || strings.HasPrefix(strings.TrimSpace(msg), "NetworkMap:") {
 		return "", false
 	}
 	if addr != "" {

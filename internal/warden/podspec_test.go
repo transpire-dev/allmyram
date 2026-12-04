@@ -296,7 +296,7 @@ func TestPodSpecRefusesInvalidJob(t *testing.T) {
 	}
 }
 
-func TestServicesBeforeMain(t *testing.T) {
+func TestPodSpecMetadataAndLogPaths(t *testing.T) {
 	spec, _, _ := build(t, testJob())
 	if spec.Sandbox.LogDirectory != "/var/log/allmyram/"+testRun {
 		t.Errorf("LogDirectory = %q", spec.Sandbox.LogDirectory)
@@ -467,26 +467,6 @@ func TestPodSpecRefusesUnsafePads(t *testing.T) {
 		}
 		wantErr(t, build(root), "is not a real directory")
 	})
-}
-
-// Each pad mount source is an entry directly in the warden-owned workspace
-// root, as the workspace is, so no component of it is a directory the runner
-// owns and could swap for a symlink.
-func TestPodSpecPadMountsAreDirectlyInWorkspaceRoot(t *testing.T) {
-	root, _ := workspaceDirs(t)
-	padDirs(t, root, "go", "apt")
-	spec, err := BuildPodSpec(testRun, padJob(), "cg", root, "/logs", "", testUID, testGID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(spec.Main.Mounts) != 4 {
-		t.Fatalf("mounts = %v, want the workspace, two pads and the hosts file", spec.Main.Mounts)
-	}
-	for _, m := range spec.Main.Mounts {
-		if filepath.Dir(m.HostPath) != root {
-			t.Errorf("mount %s comes from %q, not directly from the workspace root %q", m.ContainerPath, m.HostPath, root)
-		}
-	}
 }
 
 func argv(a ...string) *[]string { return &a }

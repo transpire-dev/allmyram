@@ -38,13 +38,11 @@ var runnerUnitFiles = []string{
 }
 
 // runnerEtcFiles are what a runner purge removes from /etc/allmyram, leaving
-// the rest to what a remaining sink uses. The last four are what installs
-// before --join replaced.
+// the rest to what a remaining sink uses.
 var runnerEtcFiles = []string{
 	"runner.json", "warden.json", "trust.json", "registries", "egress.nft",
 	"runner-host-key", "runner-host-key.pub",
 	"containerd", "cni",
-	"ca.pub", "runner-host-key-cert.pub", "allowed-clients", "tailnet-peer",
 }
 
 // runnerLibDirs are what a runner purge removes from /var/lib/allmyram: its
@@ -90,7 +88,9 @@ func ApplyUninstall(p UninstallPlan, stdout io.Writer) error {
 	// that could fail, and before the last two removals, which end it.
 	if p.Shared {
 		fmt.Fprintln(stdout, "== shared binaries")
-		for _, f := range []string{installedAllmyram, installedWarden} {
+		// The UDP buffer limits the drop-in set stay until a reboot, when the
+		// host's own sysctl.d settings apply again.
+		for _, f := range []string{installedAllmyram, installedWarden, udpBufferDropIn} {
 			if err := removeFile(f, stdout); err != nil {
 				return err
 			}
@@ -117,7 +117,7 @@ func ApplyUninstall(p UninstallPlan, stdout io.Writer) error {
 	return nil
 }
 
-// uninstallRunner tears the runner down in the order the migration does. The
+// uninstallRunner tears the runner down, runner first and containerd last. The
 // runsc shims outlive a containerd stop (KillMode=process, and they sit in the
 // warden's cgroup), so pods go through containerd's CRI while it still runs.
 func uninstallRunner(stdout io.Writer) error {

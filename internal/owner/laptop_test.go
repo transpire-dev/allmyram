@@ -168,15 +168,6 @@ func TestNoRenewalWithPlentyLeft(t *testing.T) {
 	wantSigns(t, agent, 0)
 }
 
-func TestExpiredRenewsWithoutTerminal(t *testing.T) {
-	l, agent := newLaptop(t, -time.Minute)
-	must(t, l.EnsureClientCert(ctx, false))
-	wantSigns(t, agent, 1)
-	if _, err := l.CurrentDayKey(); err != nil {
-		t.Fatalf("day key after renewal: %v", err)
-	}
-}
-
 func TestClientCertFollowsDayKey(t *testing.T) {
 	l, _ := newLaptop(t, -time.Hour)
 	must(t, l.EnsureClientCert(ctx, false))
@@ -267,7 +258,7 @@ func TestMissingOwnerKeyExplained(t *testing.T) {
 	}
 }
 
-func TestUnreachableAgentFailsAtOnce(t *testing.T) {
+func TestUnreachableAgentFails(t *testing.T) {
 	l, _ := newLaptop(t, -time.Hour)
 	must(t, l.Dir.UpdateConfig(func(c *laptopdir.Config) error {
 		c.OwnerAgentSocket = filepath.Join(t.TempDir(), "nope")

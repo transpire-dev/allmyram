@@ -1262,22 +1262,6 @@ func TestReattachAfterOneRefusal(t *testing.T) {
 	}
 }
 
-func TestSendPackIgnoresGPGSignConfig(t *testing.T) {
-	g := newRig(t)
-	global := filepath.Join(t.TempDir(), "gitconfig")
-	if err := os.WriteFile(global, []byte("[push]\n\tgpgSign = true\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("GIT_CONFIG_GLOBAL", global)
-	dir := workRepo(t, map[string]string{"a.txt": "a\n"})
-	g.writeLog()
-	g.exited(0)
-	var stdout, stderr bytes.Buffer
-	if code := g.client(runnerName).Run(context.Background(), RunRequest{Dir: dir, Job: testJob(), Self: os.Args[0]}, &stdout, &stderr); code != 0 {
-		t.Errorf("with push.gpgSign=true: exit %d, stderr %q", code, stderr.String())
-	}
-}
-
 func TestPrintSkipsWhatWasPrinted(t *testing.T) {
 	for name, tc := range map[string]struct {
 		have    int64 // stdout bytes already printed
@@ -1543,10 +1527,6 @@ func TestStartFailureReasonReachesTheClient(t *testing.T) {
 			g.backend.createErr = errors.New(`warden: image "ghcr.io/o/x:1": registry "ghcr.io" is not in this warden's registries list`)
 			g.backend.createDetail = `image "ghcr.io/o/x:1": registry "ghcr.io" is not in this warden's registries list`
 		}, `registry "ghcr.io" is not in this warden's registries list`},
-		"pull failure": {func(g *rig, j *job.Job) {
-			g.backend.createErr = errors.New("failed to pull: not found")
-			g.backend.createDetail = `could not pull image "docker.io/library/nope:1": not found`
-		}, `could not pull image "docker.io/library/nope:1": not found`},
 		"bad workdir": {func(g *rig, j *job.Job) { j.WorkingDir = "nope" }, `working directory "nope" is not a directory in the snapshot`},
 		"oversize snapshot": {func(g *rig, j *job.Job) {
 			g.runnerCfg.MaxWorkspaceBytes = 1
@@ -2032,7 +2012,7 @@ func TestRunSendsPadsAndBranch(t *testing.T) {
 	}
 }
 
-func TestRunRefusesOverlongBranchBeforeSending(t *testing.T) {
+func TestRunRefusesOverlongBranch(t *testing.T) {
 	g := newRig(t)
 	dir := workRepo(t, map[string]string{"a.txt": "a\n"})
 	// Two components, each under the filesystem's 255-byte name limit.

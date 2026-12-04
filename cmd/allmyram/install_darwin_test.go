@@ -197,8 +197,7 @@ func TestInstallFirstRunAwaitsJoin(t *testing.T) {
 }
 
 // A join writes a config the runner loads, whose identity and trust the
-// runner accepts, and the agent's plist; it replaces what an install from
-// before joins kept.
+// runner accepts, and the agent's plist.
 func TestInstallJoinWritesConfigThatLoads(t *testing.T) {
 	e := newInstallEnv(t)
 	h := newHoard(t)
@@ -208,11 +207,6 @@ func TestInstallJoinWritesConfigThatLoads(t *testing.T) {
 	}
 	if code, _, errs := e.install(t, "--limactl", e.limactl, "--name", "mac"); code != 2 {
 		t.Fatalf("first install = %d, want 2; stderr: %s", code, errs)
-	}
-	for _, name := range preJoinFiles {
-		if err := os.WriteFile(e.path(name), []byte("from before joins\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
 	}
 	installJoined(t, e, h, "--registries", regs)
 
@@ -238,11 +232,6 @@ func TestInstallJoinWritesConfigThatLoads(t *testing.T) {
 	}
 	// The runner owns it on a Mac; a group bit would let others read it.
 	assertMode(t, e.path("trust.json"), 0o600)
-	for _, name := range preJoinFiles {
-		if exists(e.path(name)) {
-			t.Errorf("%s from before joins was kept", name)
-		}
-	}
 	if got := readFile(t, e.path("registries")); got != readFile(t, regs) {
 		t.Errorf("stored registries %q", got)
 	}
@@ -331,9 +320,8 @@ func TestInstallRerunKeepsValues(t *testing.T) {
 	}
 }
 
-// A rejoin sends the laptop the owner key the runner trusts, and a new
-// owner's join replaces it.
-func TestInstallRejoin(t *testing.T) {
+// A rejoin by a new owner replaces the owner key the runner trusts.
+func TestInstallRejoinReplacesTheOwner(t *testing.T) {
 	e := newInstallEnv(t)
 	installJoined(t, e, newHoard(t))
 	h := newHoard(t)
@@ -421,16 +409,7 @@ func TestInstallRefusesBadInputs(t *testing.T) {
 		}, want: "ghcr.io/owner"},
 		"--join without an invite": {args: func(e installEnv) []string { return []string{"--limactl", e.limactl, "--join"} }, want: "no invite"},
 		"--join with a bad invite": {args: func(e installEnv) []string { return []string{"--limactl", e.limactl, "--join"} }, stdin: "not an invite\n", want: "allmyram invite"},
-		"--ca-pub, which is gone": {args: func(e installEnv) []string {
-			return []string{"--limactl", e.limactl, "--ca-pub", "ca.pub"}
-		}, want: "join with --join"},
-		"--host-cert, which is gone": {args: func(e installEnv) []string {
-			return []string{"--limactl", e.limactl, "--host-cert", "c.pub"}
-		}, want: "join with --join"},
-		"--allowed, which is gone": {args: func(e installEnv) []string {
-			return []string{"--limactl", e.limactl, "--allowed", "nodekey:00"}
-		}, want: "join with --join"},
-		"--dist, which is gone": {args: func(e installEnv) []string {
+		"an unknown flag": {args: func(e installEnv) []string {
 			return []string{"--limactl", e.limactl, "--dist", "dist"}
 		}, want: "dist"},
 	} {
@@ -474,17 +453,14 @@ func TestInstallStateDirLength(t *testing.T) {
 	}
 }
 
-// --no-launchd is for tests, and the flags the join replaced are gone; -h
-// offers neither.
-func TestInstallHelpHidesTestAndRemovedFlags(t *testing.T) {
+// --no-launchd is for tests; -h does not offer it.
+func TestInstallHelpHidesTestFlag(t *testing.T) {
 	code, _, errs := runCmd(t, "install", "-h")
 	if code != 0 || !strings.Contains(errs, "-limactl") || !strings.Contains(errs, "-join") {
 		t.Errorf("exit %d, help:\n%s", code, errs)
 	}
-	for _, hidden := range []string{"no-launchd", "ca-pub", "host-cert", "-allowed"} {
-		if strings.Contains(errs, hidden) {
-			t.Errorf("help offers %s:\n%s", hidden, errs)
-		}
+	if strings.Contains(errs, "no-launchd") {
+		t.Errorf("help offers no-launchd:\n%s", errs)
 	}
 }
 

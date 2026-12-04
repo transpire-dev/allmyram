@@ -540,7 +540,7 @@ func TestRenewHostCertWithTimeLeft(t *testing.T) {
 	}
 }
 
-func TestDialDefaultsToTransport(t *testing.T) {
+func TestDialDefaultsToThePackageDialer(t *testing.T) {
 	g := newRig(t)
 	c, err := Load(g.configPath, runnerName, Options{})
 	if err != nil {

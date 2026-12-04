@@ -239,9 +239,6 @@ func LoadConfig(path string) (Config, error) {
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&f); err != nil {
-		if hasOldTrustFields(b) {
-			return Config{}, fmt.Errorf("%s holds trust settings (allowed, egress_check_tailnet_peer, ca_public_key or host_cert) from before runners joined by invite: rejoin with allmyram-warden install --join (allmyram install --join on a Mac)", path)
-		}
 		return Config{}, fmt.Errorf("%s: %w", path, err)
 	}
 	cfg := Config{
@@ -507,21 +504,6 @@ func (f configFile) applyTelemetry(cfg *Config) error {
 		return fmt.Errorf("telemetry_spill_cap must be at least %d (2 MiB): each of the two spill files holds half of it, and must fit the 1 MiB RAM buffer", minTelemetrySpillCap)
 	}
 	return nil
-}
-
-// hasOldTrustFields reports whether a runner.json still holds the trust
-// settings that now live in trust.json.
-func hasOldTrustFields(b []byte) bool {
-	var m map[string]json.RawMessage
-	if json.Unmarshal(b, &m) != nil {
-		return false
-	}
-	for _, k := range []string{"allowed", "egress_check_tailnet_peer", "ca_public_key", "host_cert"} {
-		if _, ok := m[k]; ok {
-			return true
-		}
-	}
-	return false
 }
 
 // applyLimitDefaults fills in the size limits left at zero.

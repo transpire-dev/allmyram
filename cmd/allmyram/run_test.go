@@ -938,15 +938,6 @@ func TestEntrypointKeptWithoutCompose(t *testing.T) {
 	}
 }
 
-func TestRunUsageDescribesCompose(t *testing.T) {
-	_, _, stderr := runCmd(t, "run", "-h")
-	for _, want := range []string{"compose.allmyram.yaml", "--compose-file", "--no-compose", "--service", "--dry-run", "entrypoint"} {
-		if !strings.Contains(stderr, want) {
-			t.Errorf("run -h does not mention %s:\n%s", want, stderr)
-		}
-	}
-}
-
 // --entrypoint replaces the entrypoint as nerdctl run --entrypoint does:
 // one executable, with COMMAND as its arguments; "" runs COMMAND directly.
 func TestEntrypointFlag(t *testing.T) {

@@ -51,6 +51,7 @@ reconfigure the host's own.
 | `/etc/allmyram/warden.json` | root, 0644 | warden config, including the registry allowlist |
 | `/etc/allmyram/registries` | root | the owner's registry allowlist, when `--registries` gave one |
 | `/etc/allmyram/runner.json`, `runner-host-key` | root:allmyram-runner, 0640 | runner config and SSH host key |
+| `/etc/sysctl.d/90-allmyram-udp-buffers.conf` | root, 0644 | raises `net.core.rmem_max` and `net.core.wmem_max` to 7340032; see [UDP buffer limits](#udp-buffer-limits) |
 | `/var/lib/allmyram/runner/state` | allmyram-runner, 0700 | run records, markers for egress probes in flight, tailcat identity, what the laptop sends signed (`host-cert.pub`, `revocations`, `sink-record`), and `telemetry/`: spill files and job-output read positions |
 | `/var/lib/allmyram/runner/repos` | allmyram-runner, 0700 | one bare repo per client repo |
 | `/var/lib/allmyram/runner/pads` | allmyram-runner, 0700 | scratch pads: the versions of each named cache |
@@ -64,6 +65,27 @@ On the sink:
 |---|---|---|
 | `/var/lib/allmyram-sink/state` | allmyram-sink, 0700 | `trust.json`, host and tailcat keys, host certificate, revocations, `runners.json` |
 | `/var/lib/allmyram-sink/data` | allmyram-sink, 0750; files 0640 | hourly `logs-*.jsonl` and `metrics-*.jsonl`, readable by the `allmyram-sink` group |
+| `/etc/sysctl.d/90-allmyram-udp-buffers.conf` | root, 0644 | as on the runner; see [UDP buffer limits](#udp-buffer-limits) |
+
+### UDP buffer limits
+
+The runner and the sink talk over tailcat, which asks for 7340032-byte UDP
+socket buffers. Forcing that size past the host's limit needs
+`CAP_NET_ADMIN`, which allmyram's services never get because it could rewrite
+the egress rules, so the kernel caps each buffer at `net.core.rmem_max` and
+`net.core.wmem_max`. Install, for either role, raises each limit below
+7340032 to 7340032 at once, through `/proc/sys`, and prints one line when it
+does. It never lowers a limit: the limits are the host's, shared with
+everything on it.
+A runner or sink already running gets the larger buffers when its sockets
+are next opened, at the latest when it restarts.
+
+The drop-in `/etc/sysctl.d/90-allmyram-udp-buffers.conf` keeps the raised
+limits after a reboot and names only the limits install raised. `90` sorts
+after the distribution's defaults, so it takes effect, and before
+`99-sysctl.conf`, so a limit set in `/etc/sysctl.conf` still wins. A rerun
+keeps the drop-in while it is what holds a limit at 7340032, and removes it
+once the host sets both limits at or above that itself.
 
 ## Constraints
 
@@ -143,9 +165,7 @@ role picks up the new binary at its own next install or restart.
 | `--gpu auto\|off` | yes | GPU use for jobs (default: what `install.json` records, else `auto`); stored, and doesn't set GPUs up yet (runner only) |
 | `--auto-update on\|off` | yes | update allmyram automatically; stored, and nothing acts on it yet |
 
-Flags that apply only to a runner are refused with `--role sink`. Install
-refuses the old `--bin-dir`, `--ca-pub`, `--host-cert`, `--allowed` and
-`--vm`, naming what replaced each.
+Flags that apply only to a runner are refused with `--role sink`.
 
 Without `--registries` the warden allows docker.io, ghcr.io, gcr.io,
 quay.io and registry.k8s.io. Install checks every input and fact about the
@@ -161,10 +181,6 @@ installed and the host hasn't joined. For a sink: 0 when it is joined and
 running, 1 on a failure, and 2 on a usage error or when it hasn't joined
 (its unit stays disabled and stopped).
 
-On a host `install.sh` set up, install first moves it off the system
-containerd; see [How to add a Linux
-runner](../how-to/add-a-linux-runner.md#move-a-host-set-up-by-installsh).
-
 ## `allmyram-warden uninstall`
 
 ```
@@ -179,7 +195,9 @@ process still running from `/var/lib/allmyram/bin`, delete the nft tables
 and the `allmyram-e0` bridge, remove the binaries directory, containerd's
 root and `/run/allmyram` (unmounting what is mounted there), and remove the
 SELinux rules. The sink's teardown stops and removes its unit. The
-binaries in `/usr/local/bin` go once no role is left. Every step checks the
+binaries in `/usr/local/bin` and the UDP buffer drop-in in `/etc/sysctl.d`
+go once no role is left. The raised buffer limits stay in effect until the
+next reboot, when the distribution's own `sysctl.d` settings apply again. Every step checks the
 host first, so a rerun finishes an interrupted run, and `install.json`
 changes last.
 

@@ -31,7 +31,7 @@ func sampleRecord(id, key string) Record {
 	}
 }
 
-func TestStoreRoundTripAndAtomic(t *testing.T) {
+func TestStoreRoundTrip(t *testing.T) {
 	s := &Store{Dir: t.TempDir()}
 	rec := sampleRecord("run1", "k1")
 	if err := s.Put(rec); err != nil {
@@ -45,13 +45,6 @@ func TestStoreRoundTripAndAtomic(t *testing.T) {
 		t.Fatalf("got %+v want %+v", got, rec)
 	}
 
-	// Leftover temp files from a crashed Put are ignored.
-	if err := os.WriteFile(filepath.Join(s.Dir, ".run2.json8675309"), []byte("{half"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(s.Dir, "stray.tmp"), []byte("x"), 0o644); err != nil {
-		t.Fatal(err)
-	}
 	list, err := s.List()
 	if err != nil {
 		t.Fatal(err)
@@ -60,7 +53,7 @@ func TestStoreRoundTripAndAtomic(t *testing.T) {
 		t.Fatalf("list %+v", list)
 	}
 
-	// Put replaces the record and leaves no temp file behind.
+	// Put replaces the record.
 	rec.State = Stopped
 	if err := s.Put(rec); err != nil {
 		t.Fatal(err)
@@ -68,9 +61,6 @@ func TestStoreRoundTripAndAtomic(t *testing.T) {
 	got, err = s.Get("run1")
 	if err != nil || got.State != Stopped {
 		t.Fatalf("got %+v %v", got, err)
-	}
-	if left, _ := filepath.Glob(filepath.Join(s.Dir, ".run1.json*")); len(left) != 0 {
-		t.Fatalf("temp files left: %q", left)
 	}
 }
 

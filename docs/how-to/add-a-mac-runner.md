@@ -88,12 +88,6 @@ Pass `--join` again, with a fresh `allmyram invite`. `--join` is never
 remembered. A failed rejoin that changed nothing starts the runner again
 with its previous trust.
 
-A Mac installed before joins existed keeps its old `runner.json`, which the
-runner refuses, and no agent, until it joins. The join removes the old
-`ca.pub`, `runner-host-key-cert.pub`, `allowed-clients` and
-`tailnet-peer`. `install` no longer takes `--ca-pub`, `--host-cert` or
-`--allowed`.
-
 ## Remove a Mac runner
 
 1. On the laptop: `allmyram remove macbook`.

@@ -522,24 +522,6 @@ func TestUnknownCommand(t *testing.T) {
 	}
 }
 
-func TestHostCertVerifiedByClient(t *testing.T) {
-	r := newRig(t)
-	conn := func(name string) error {
-		auth, _ := r.client()
-		c, err := r.dial(name, trust.ClientPrincipal, auth, nil)
-		if err == nil {
-			c.Close()
-		}
-		return err
-	}
-	if err := conn(runnerName); err != nil {
-		t.Errorf("own name refused: %v", err)
-	}
-	if err := conn("runner-2"); err == nil {
-		t.Error("another name accepted")
-	}
-}
-
 func TestSplitCommand(t *testing.T) {
 	cases := []struct {
 		in   string

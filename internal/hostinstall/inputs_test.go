@@ -32,11 +32,7 @@ func TestParseInstallFlags(t *testing.T) {
 		{"bad auto-update", []string{"--auto-update", "maybe"}, Inputs{}, 2, false, "--auto-update"},
 		{"stray operand", []string{"extra"}, Inputs{}, 2, false, "unexpected arguments"},
 		{"help", []string{"-h"}, Inputs{}, 0, false, "--join"},
-		{"bin-dir", []string{"--bin-dir", "/x"}, Inputs{}, 2, false, "--bin-dir"},
-		{"ca-pub", []string{"--ca-pub", "/x"}, Inputs{}, 2, false, "join with --join instead"},
-		{"host-cert", []string{"--host-cert", "/x"}, Inputs{}, 2, false, "join with --join instead"},
-		{"allowed", []string{"--allowed", "/x"}, Inputs{}, 2, false, "join with --join instead"},
-		{"vm", []string{"--vm"}, Inputs{}, 2, false, "--vm"},
+		{"unknown flag", []string{"--bogus", "/x"}, Inputs{}, 2, false, "-bogus"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

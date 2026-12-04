@@ -93,7 +93,7 @@ func assertGroupMode(t *testing.T, path string, mode os.FileMode, gid int) {
 	}
 }
 
-func TestWriteTrustSetsGroup(t *testing.T) {
+func TestWriteTrustModeAndContents(t *testing.T) {
 	dir, etc := t.TempDir(), t.TempDir()
 	hk := hostKey(t, dir)
 	inv, priv := testInvite(t)

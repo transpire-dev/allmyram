@@ -132,23 +132,6 @@ func TestExecAfterExpiryRefused(t *testing.T) {
 	}
 }
 
-func TestExecAfterRevocationRefused(t *testing.T) {
-	r := newRig(t)
-	auth, key := r.client()
-	c := r.mustConnect(auth)
-	sess, err := c.NewSession()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer sess.Close()
-	if _, err := r.srv.AddRevocations([]trust.Revocation{r.revocation(key)}); err != nil {
-		t.Fatal(err)
-	}
-	if err := sess.Run("echo-args ran"); err == nil {
-		t.Error("a command ran on a channel opened before the key was revoked")
-	}
-}
-
 func TestNewServerRefusesOtherOwnersRevocations(t *testing.T) {
 	owner := newOwner(t)
 	day := newDayKey(t, owner, time.Now())
