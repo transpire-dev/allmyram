@@ -1,44 +1,164 @@
 # How to set up the laptop
 
-Do this once, on the laptop that holds the owner key. Afterwards you can
-[add runners](add-a-linux-runner.md) and [run jobs](run-a-job.md).
+Do this once, on the laptop you'll run jobs from. It takes a few minutes and
+two Touch ID prompts. Afterwards you can [add runners](add-a-linux-runner.md)
+and [run jobs](run-a-job.md).
 
 ## Before you start
 
-- An owner key in an ssh-agent that asks for you on every use, such as a
-  Secretive key that requires Touch ID with current biometry. The key never
-  leaves the agent.
-- The `allmyram` binary on your `PATH`.
+- A Mac with Touch ID. Any ssh-agent can hold the owner key (see
+  [Using another ssh-agent](#using-another-ssh-agent)), but these steps use
+  [Secretive](https://github.com/maxgoedjen/secretive), which keeps the key
+  in the Mac's Secure Enclave.
+- Secretive installed and running.
+- The `allmyram` binary on your `PATH`. Check with `command -v allmyram`.
+
+## The keys, briefly
+
+allmyram has no server to log in to. Your machines trust each other through
+keys that all lead back to one key you hold:
+
+- The **owner key** is the root of trust. It lives in Secretive and never
+  leaves the Secure Enclave. Each time it signs something, Touch ID asks
+  you.
+- The **client key** is this laptop's own key. `init` makes it and has the
+  owner key approve it.
+- The **day key** lets the laptop work all day on one Touch ID prompt. Once
+  a day the owner key certifies a fresh day key for 24 hours, and the day
+  key signs everything routine after that: the laptop's client certificate
+  and the runners' host certificates.
+- A **host certificate** is what a runner shows the laptop to prove it
+  joined your hoard. You get one for each runner when you add it.
+- An **invite** is a one-time secret that lets a runner join. You make one
+  each time you [add a runner](add-a-linux-runner.md).
+
+If someone copies the laptop's files, they can reach your runners until the
+day key runs out, at most 24 hours. A new day key needs your finger on the
+Touch ID sensor.
 
 ## Steps
 
-1. Find the owner key's fingerprint. For Secretive:
+1. In Secretive, create a new key for allmyram, and choose the "current
+   biometry" unlock mode. In that mode only your enrolled fingerprints
+   unlock the key; your login password does not. See [Choosing the unlock
+   mode](#choosing-the-unlock-mode) for the trade-off.
+
+2. On the laptop, list the keys Secretive offers:
 
     ```sh
     SECRETIVE=~/Library/Containers/com.maxgoedjen.Secretive.SecretAgent/Data/socket.ssh
     SSH_AUTH_SOCK=$SECRETIVE ssh-add -l
     ```
 
-2. Run `init` with that agent and fingerprint. Touch ID asks twice.
+    Each line shows one key: its size, its fingerprint (`SHA256:...`), its
+    comment and its type. Copy the fingerprint of the key you just made.
+    Listing keys doesn't ask for Touch ID.
+
+    The `SECRETIVE=` line is for zsh and bash, the macOS defaults. In fish,
+    use `set SECRETIVE ~/Library/Containers/com.maxgoedjen.Secretive.SecretAgent/Data/socket.ssh`.
+
+3. Run `init` with Secretive's socket and that fingerprint:
 
     ```sh
     allmyram init --agent-socket $SECRETIVE --owner-key SHA256:...
     ```
 
-    `init` saves `--agent-socket` in `client.json`, and every later command
-    asks that agent. Without it, allmyram uses `$SSH_AUTH_SOCK` each time,
-    which is usually the system agent rather than Secretive's.
+    Touch ID asks twice: once to approve the client key, once for the first
+    day key. Then `init` prints the two fingerprints:
 
-3. Check the result:
+    ```
+    owner key:  SHA256:...
+    client key: SHA256:...
+    ```
+
+    `init` keeps everything in `~/.config/allmyram`, which only you can
+    read, and saves the socket in `client.json`, so later commands don't
+    need `--agent-socket`.
+
+4. Check the result:
 
     ```sh
     allmyram info
     ```
 
-    It shows the agent offering the owner key, the client key approved and
-    not revoked, and a day key and client certificate good for about a day.
+    It never asks for Touch ID. On a new laptop it shows something like:
 
-The day key and client certificate renew themselves, with one Touch ID
-prompt each time (see [Certificates and
-clocks](../reference/cli.md#certificates-and-clocks)). If you're about to
-leave agents running overnight, run `allmyram renew-day-key` first.
+    ```
+    owner key:    SHA256:...
+    agent:        offers the owner key
+    client key:   SHA256:... (approval valid, not revoked)
+    day key:      ends 2026-12-05 14:35 PST (23h59m left)
+    client cert:  ends 2026-12-05 14:35 PST (23h59m left)
+    revocations:  0
+    laptop clock: not measured (no disagreement seen)
+    ```
+
+    The laptop is set up when `agent` says `offers the owner key` and the
+    client key says `approval valid, not revoked`. Next, [add a Linux
+    runner](add-a-linux-runner.md) or [a Mac runner](add-a-mac-runner.md).
+
+## If `init` fails
+
+`init` writes its keys only after both Touch ID prompts succeed, so you can
+fix the problem and run it again.
+
+- **`the ssh-agent at ... has no key SHA256:...`** The fingerprint isn't
+  one of the keys at that socket. The message lists the keys it does offer.
+  Check that you copied the whole fingerprint and passed `--agent-socket`.
+  Without `--agent-socket`, `init` asks the agent in `$SSH_AUTH_SOCK`,
+  which is usually the system's agent, not Secretive's.
+- **`the ssh-agent at ... holds no keys`** Secretive has no key yet, or the
+  socket is another agent's.
+- **`no ssh-agent for the owner key`** Pass `--agent-socket`.
+- **`reach the ssh-agent: dial unix ...`** Secretive isn't running, or the
+  socket path is wrong.
+- **`the ssh-agent would not sign`** The Touch ID prompt was cancelled or
+  timed out. Run `init` again.
+- **`owner key type ... is not supported`** The owner key must be
+  `ecdsa-sha2-nistp256` or `ssh-ed25519`. `ssh-add -l` shows the type at
+  the end of each line, as `(ECDSA)` or `(ED25519)`.
+- **`... owner.pub exists: this laptop already has an owner`** The laptop
+  is already set up; `allmyram info` shows with which key. To replace the
+  owner key, see [The owner key is
+  lost](look-after-keys-and-machines.md#the-owner-key-is-lost).
+- **`... has mode 0755; it holds the laptop's keys, so it must be 0700`**
+  Run the `chmod 700` it names, then `init` again.
+
+## Day to day
+
+The day key renews itself. A command you run at a terminal renews it once
+it has under 8 hours left, with one Touch ID prompt. A command with no
+terminal, such as one an agent runs, waits until the day key has expired,
+then prompts. If you're about to leave agents running overnight, renew it
+first, so it lasts the night:
+
+```sh
+allmyram renew-day-key
+```
+
+It prints the new day key's end. [Certificates and
+clocks](../reference/cli.md#certificates-and-clocks) has the rules.
+
+## Choosing the unlock mode
+
+Secretive offers two unlock modes that ask for you on every use:
+
+- **Current biometry** (recommended). Only the fingerprints enrolled now
+  unlock the key, so someone who knows your password still can't make a
+  day key. If you add or remove a fingerprint in System Settings, the key
+  stops working for good, and you [set up a new owner
+  key](look-after-keys-and-machines.md#the-owner-key-is-lost) and rejoin
+  each runner. A Mac with its lid closed and no Touch ID keyboard can't
+  make a day key either.
+- **Presence required.** Touch ID or your login password unlocks the key.
+  It survives fingerprint changes, but anyone who has the laptop and knows
+  your password can use the owner key too.
+
+## Using another ssh-agent
+
+allmyram uses the owner key only through an ssh-agent, so any agent works
+if it holds an `ecdsa-sha2-nistp256` or `ssh-ed25519` key. Pass the agent's
+socket with `--agent-socket`, or leave it out to use `$SSH_AUTH_SOCK`
+whenever a command runs. Pick an agent that asks you before every
+signature: the 24-hour limit on a copied laptop holds only if a new day key
+needs you.
