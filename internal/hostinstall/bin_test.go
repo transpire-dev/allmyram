@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"allmyram.org/internal/components"
+	"allmyram.org/internal/version"
 )
 
 func TestBinDirNamedForComponents(t *testing.T) {
@@ -57,5 +58,11 @@ func TestBinDirsInUse(t *testing.T) {
 	}
 	if len(busy) != 1 {
 		t.Errorf("busy = %v, want only %s", busy, old)
+	}
+}
+
+func TestInstalledVersionLine(t *testing.T) {
+	if got, want := InstalledVersionLine(), "allmyram "+version.Version(); got != want {
+		t.Fatalf("InstalledVersionLine() = %q, want %q", got, want)
 	}
 }

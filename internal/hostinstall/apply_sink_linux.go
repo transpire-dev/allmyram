@@ -151,6 +151,7 @@ then here, pasting the invite when asked:
 	if rec.Sink.OwnerKey == "" {
 		fmt.Fprintln(stdout, "note: this sink has no recorded owner key, so it updates on the cooldown alone; rejoin it (install --role sink --join) to enable expected updates")
 	}
+	fmt.Fprintln(stdout, InstalledVersionLine())
 	fmt.Fprintln(stdout, "\nIts log: sudo journalctl -u allmyram-sink")
 	return 0
 }

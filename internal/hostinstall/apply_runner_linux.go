@@ -256,6 +256,7 @@ then here, pasting the invite when asked:
 	for _, u := range runnerUnits {
 		fmt.Fprintf(stdout, "%-20s %s\n", u.name, unitState(u.name))
 	}
+	fmt.Fprintln(stdout, InstalledVersionLine())
 	if v, err := componentVersions(); err == nil {
 		fmt.Fprintln(stdout, v)
 	} else {
