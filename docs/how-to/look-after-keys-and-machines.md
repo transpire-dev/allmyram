@@ -14,15 +14,20 @@ allmyram renew smaug
 
 ## A client key may have leaked
 
-If it is this laptop's key, replace it. The new key works at once on every
-runner.
+If it is this laptop's key, replace it. Do the same when `allmyram info`
+shows the client key as `REVOKED`.
 
 ```sh
 allmyram rotate-client-key
 ```
 
+Touch ID asks twice, or three times if the day key needs renewing too. It
+prints `replaced the client key and revoked the old one`, then `reached: `
+and the runners that got the revocation. The new key works at once on every
+runner.
+
 For any other client key, revoke it everywhere. `KEY` is a `.pub` file or a
-quoted authorized-key line.
+quoted authorized-key line. Touch ID asks once.
 
 ```sh
 allmyram revoke KEY
@@ -33,10 +38,32 @@ run `revoke` again to retry them now.
 
 ## The owner key is lost
 
-This includes a Secretive key that a change of fingerprints invalidated.
+First check that it is. Run `allmyram info` and read the `agent:` line:
 
-1. Make a new owner key.
-2. Run `allmyram init --new-owner` with it. Every runner is dropped.
+- `cannot be reached` means the agent isn't running, or `client.json` names
+  the wrong socket. Start Secretive and check again.
+- `does not offer the owner key` while Secretive runs means the key is
+  gone.
+
+Adding or removing a fingerprint in System Settings makes a key in the
+"current biometry" mode unusable for good. If you did that, and every
+command that needs Touch ID now fails with `the ssh-agent would not sign`,
+treat the key as lost too.
+
+To start again with a new owner key:
+
+1. Make a new key and copy its fingerprint, as in steps 1 and 2 of [How to
+   set up the laptop](set-up-the-laptop.md#steps).
+2. Replace the owner key. Pass `--agent-socket` again, since `init`
+   rewrites `client.json` and forgets the socket you gave before.
+
+    ```sh
+    allmyram init --new-owner --agent-socket $SECRETIVE --owner-key SHA256:...
+    ```
+
+    Touch ID asks twice. Every runner and the sink are dropped, and `init`
+    lists the ones you need to rejoin.
+
 3. Rejoin each [Linux](add-a-linux-runner.md#rejoin-a-runner) and
    [Mac](add-a-mac-runner.md#rejoin-a-mac-runner) runner with `--join`,
    and [add the sink](collect-telemetry-with-a-sink.md) again. A join under
