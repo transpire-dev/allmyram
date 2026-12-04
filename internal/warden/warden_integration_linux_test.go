@@ -55,11 +55,23 @@ func installedConfig(t *testing.T) ServerConfig {
 			t.Error(err)
 		}
 	})
+	// containerd writes the CRI log files as root. Install gives the logs
+	// directory a default ACL that keeps them readable by allmyram-warden,
+	// so the test's log root lives inside it and inherits that ACL.
+	logRoot, err := os.MkdirTemp(filepath.Join(testWorkRoot, "logs"), "test-")
+	if err != nil {
+		t.Fatalf("%v: run allmyram-warden install on this host first", err)
+	}
+	t.Cleanup(func() {
+		if err := os.RemoveAll(logRoot); err != nil {
+			t.Error(err)
+		}
+	})
 	cfg.Socket = filepath.Join(t.TempDir(), "warden.sock")
 	cfg.StagingRoot = filepath.Join(root, "staging")
 	cfg.WorkspaceRoot = filepath.Join(root, "workspaces")
-	cfg.LogRoot = filepath.Join(root, "logs")
-	for _, d := range []string{cfg.StagingRoot, cfg.WorkspaceRoot, cfg.LogRoot} {
+	cfg.LogRoot = logRoot
+	for _, d := range []string{cfg.StagingRoot, cfg.WorkspaceRoot} {
 		if err := os.Mkdir(d, 0o755); err != nil {
 			t.Fatal(err)
 		}

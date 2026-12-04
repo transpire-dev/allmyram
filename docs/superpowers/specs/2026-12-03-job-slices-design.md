@@ -165,9 +165,10 @@ integration tests run on a host with a runner installed by
 runner's pads test as `allmyram-runner` (`sudo -u`). They use the
 installed containerd, the installed polkit rule and real
 `allmyram-jobs-r_<hex>.slice` names (random run IDs, so no collision with
-the runner's jobs). The warden's tests keep their staging, workspaces and
-logs in a temporary directory under `/var/lib/allmyram/warden`, which
-`allmyram-warden` owns; the pads test uses one under
+the runner's jobs). The warden's tests keep their staging and workspaces
+in a temporary directory under `/var/lib/allmyram/warden`, which
+`allmyram-warden` owns, and their logs in one under its `logs` directory,
+whose default ACL keeps the root-written CRI logs readable; the pads test uses one under
 `/var/lib/allmyram/runner`, so it checks that the runner's real data
 directory clones files. They remove them when done. The tests read the
 CRI socket and `job_slice` from the installed `/etc/allmyram/warden.json`
