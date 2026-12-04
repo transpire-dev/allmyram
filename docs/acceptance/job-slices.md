@@ -141,14 +141,38 @@ default `$TMPDIR` Lima's socket path came to 104 characters, one over
 was accepted at. Gavin accepted revision 4's on 2026-12-04; the per-unit
 breakdown is in [Mac VM image](../reference/mac-vm-image.md#idle-footprint).
 
+## The Mac mini, on revision 4
+
+The darwin build of `df1df89`, with revision 4 copied into the mini's
+cache (`~/Library/Application Support/allmyram/cache`, sha512 checked
+there) before publishing. `./allmyram install` with no flags stopped the
+agent, logged `limavm: VM is broken or out of date, recreating it`, and
+passed the egress self-check, whose pod is the VM's first job slice.
+
+A two-minute job (as on Linux) from the laptop. Inside the VM (Garden
+Linux's `systemd 259 (259.11-1gl0+bp2150)`):
+
+```
+└─allmyram-jobs-r_fbfe1a3a4c7de83c.slice
+  └─cri-containerd-f96da95f64e6387c85acfd5b3f07023f426ce4a1c568e5f6b0ba3b6c622b19a9.scope …
+warden rc=0
+containerd rc=0
+active
+active
+NRestarts=0
+busy-lines: 0
+```
+
+The job printed through both restarts and ended `exit=7`; afterwards no
+`allmyram-jobs-r_*` unit was left in the VM.
+
 ## Still to run
 
 - `just test-linux HOST ./internal/jobslice allmyram-warden`,
   `./internal/warden allmyram-warden` and `./internal/runner
   allmyram-runner` on both hosts: they run through `sudo -u`, which the
   plan's grant doesn't cover, so Gavin runs them.
-- Publishing image revision 4 (`just vm-image-publish`), then the Mac mini:
-  a darwin build, a job, and a warden restart in the VM mid-job.
+- Publishing image revision 4 (`just vm-image-publish`).
 - smaug: removing what `dev-host.sh` left (`/var/lib/allmyram-dev` and its
   ZFS dataset `minipool/allmyram-dev`, `/sys/fs/cgroup/allmyram-dev`, and
   Gavin's membership of `allmyram-warden`, which install's summary lists).
