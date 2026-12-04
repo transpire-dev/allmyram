@@ -21,5 +21,5 @@ A Mac runner's VM runs these units, egress rules and CNI network too,
 built into its image (`deploy/vmimage`); `docs/reference/mac-runner.md` says
 what differs there.
 
-`move-to-zfs.sh`, `dev-host.sh` and `host-checksums.sh` explain themselves in
+`move-to-zfs.sh` and `host-checksums.sh` explain themselves in
 their headers.

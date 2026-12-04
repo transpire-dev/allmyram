@@ -7,10 +7,8 @@ package warden
 
 import (
 	"context"
-	"log/slog"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -20,29 +18,17 @@ import (
 	"allmyram.org/job"
 )
 
-// The Bazzite desktop, as set up by spike/install_bazzite_cri.sh (CRI) and
-// spike/install_bazzite_gpu.sh (the pinned GPU handler). containerd's socket
-// is root's there, so these tests run as root (just test-gpu) and call the
-// server's handlers directly rather than through its socket, whose peer must
-// not be root.
+// An installed runner with a GPU: allmyram-warden install wrote its config,
+// GPU section included. The tests run as allmyram-warden (just test-gpu) and
+// call the server's handlers directly rather than through its socket.
 const (
-	gpuHandler   = "runsc-gpu-pinned"
-	gpuCDIDevice = "nvidia.com/gpu=all"
-	gpuImage     = "nvcr.io/nvidia/k8s/cuda-sample:vectoradd-cuda11.7.1-ubi8"
+	gpuImage = "nvcr.io/nvidia/k8s/cuda-sample:vectoradd-cuda11.7.1-ubi8"
 )
 
-// gpuDevServer returns a warden server for the desktop, with GPU set to the
+// gpuTestServer returns a warden server for this runner, with GPU set to the
 // given driver ("" for the one loaded now), and the CRI client it uses.
-func gpuDevServer(t *testing.T, driver string) (*server, *cri.Client) {
+func gpuTestServer(t *testing.T, driver string) (*server, *cri.Client) {
 	t.Helper()
-	if os.Geteuid() != 0 {
-		t.Fatal("run as root (just test-gpu HOST): containerd's socket is root's on the desktop")
-	}
-	uid, uerr := strconv.ParseInt(os.Getenv("SUDO_UID"), 10, 64)
-	gid, gerr := strconv.ParseInt(os.Getenv("SUDO_GID"), 10, 64)
-	if uerr != nil || gerr != nil || uid <= 0 || gid <= 0 {
-		t.Fatal("run through sudo: the job's main container runs as SUDO_UID:SUDO_GID")
-	}
 	if driver == "" {
 		b, err := os.ReadFile(DriverVersionFile)
 		if err != nil {
@@ -50,28 +36,14 @@ func gpuDevServer(t *testing.T, driver string) (*server, *cri.Client) {
 		}
 		driver = strings.TrimSpace(string(b))
 	}
-	root := t.TempDir()
-	cfg := ServerConfig{
-		Socket:        filepath.Join(root, "warden.sock"),
-		CRISocket:     devCRISocket,
-		JobSlice:      "allmyram-jobs.slice",
-		StagingRoot:   filepath.Join(root, "staging"),
-		WorkspaceRoot: filepath.Join(root, "workspaces"),
-		LogRoot:       filepath.Join(root, "logs"),
-		AllowedUID:    uint32(uid),
-		RunnerUID:     uid,
-		RunnerGID:     gid,
-		Registries:    []string{"nvcr.io"},
-		GPU:           &GPUConfig{RuntimeHandler: gpuHandler, CDIDevice: gpuCDIDevice, Driver: driver},
-		Logger:        slog.New(slog.NewTextHandler(testLogWriter{t}, nil)),
+	cfg := installedConfig(t)
+	if cfg.GPU == nil {
+		t.Fatalf("%s has no gpu section: this host's install found no GPU", installedConfigPath)
 	}
+	cfg.GPU.Driver = driver
+	cfg.Registries = []string{"nvcr.io"}
 	if err := validateConfig(cfg); err != nil {
 		t.Fatal(err)
-	}
-	for _, d := range []string{cfg.StagingRoot, cfg.WorkspaceRoot, cfg.LogRoot} {
-		if err := os.Mkdir(d, 0o755); err != nil {
-			t.Fatal(err)
-		}
 	}
 	c, err := cri.New(cfg.CRISocket)
 	if err != nil {
@@ -117,7 +89,7 @@ func cudaSampleJob() job.Job {
 }
 
 func TestGPUJobRunsCUDASample(t *testing.T) {
-	s, _ := gpuDevServer(t, "")
+	s, _ := gpuTestServer(t, "")
 	ctx := context.Background()
 	runID := stageGPURun(t, s)
 	if resp := s.create(ctx, CreateRequest{RunID: runID, Job: cudaSampleJob()}); resp.Error != "" {
@@ -141,7 +113,7 @@ func TestGPUJobRunsCUDASample(t *testing.T) {
 }
 
 func TestGPUJobRefusedOnDriverMismatch(t *testing.T) {
-	s, c := gpuDevServer(t, "0.0.0")
+	s, c := gpuTestServer(t, "0.0.0")
 	ctx := context.Background()
 	runID := stageGPURun(t, s)
 	resp := s.create(ctx, CreateRequest{RunID: runID, Job: cudaSampleJob()})

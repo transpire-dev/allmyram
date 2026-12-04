@@ -19,34 +19,57 @@ import (
 	"time"
 
 	"allmyram.org/internal/cri"
-	"allmyram.org/internal/devhost"
 	"allmyram.org/internal/jobslice"
 	"allmyram.org/job"
 )
 
-// The dev host's paths, as deploy/linux/dev-host.sh sets them up.
-const (
-	devCRISocket = devhost.CRISocket
-	devRoot      = devhost.Root
-)
+// installedConfigPath is the config allmyram-warden install writes.
+const installedConfigPath = "/etc/allmyram/warden.json"
+
+// testWorkRoot is the warden-owned directory the tests make their staging,
+// workspaces and logs under.
+const testWorkRoot = "/var/lib/allmyram/warden"
 
 // egressSubnet is the allmyram-egress CNI network every pod must land on.
 var egressSubnet = netip.MustParsePrefix("10.78.0.0/24")
 
-func startDevWarden(t *testing.T) (Client, ServerConfig) {
+// installedConfig reads the config of the runner these tests run on and
+// points it at a fresh scratch directory of the test's own: the tests run as
+// allmyram-warden, so they are both the warden's caller and the job's uid.
+func installedConfig(t *testing.T) ServerConfig {
 	t.Helper()
-	cfg := ServerConfig{
-		Socket:        filepath.Join(t.TempDir(), "warden.sock"),
-		CRISocket:     devCRISocket,
-		JobSlice:      "allmyram-jobs.slice",
-		StagingRoot:   filepath.Join(devRoot, "staging"),
-		WorkspaceRoot: filepath.Join(devRoot, "workspaces"),
-		LogRoot:       filepath.Join(devRoot, "logs"),
-		AllowedUID:    uint32(os.Getuid()),
-		RunnerUID:     int64(os.Getuid()),
-		RunnerGID:     int64(os.Getgid()),
-		Logger:        slog.New(slog.NewTextHandler(testLogWriter{t}, nil)),
+	b, err := os.ReadFile(installedConfigPath)
+	if err != nil {
+		t.Fatalf("%v: run allmyram-warden install on this host first", err)
 	}
+	cfg, err := ParseConfig(b)
+	if err != nil {
+		t.Fatalf("%s: %v", installedConfigPath, err)
+	}
+	root, err := os.MkdirTemp(testWorkRoot, "test-")
+	if err != nil {
+		t.Fatalf("%v: run allmyram-warden install on this host first", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	cfg.Socket = filepath.Join(t.TempDir(), "warden.sock")
+	cfg.StagingRoot = filepath.Join(root, "staging")
+	cfg.WorkspaceRoot = filepath.Join(root, "workspaces")
+	cfg.LogRoot = filepath.Join(root, "logs")
+	for _, d := range []string{cfg.StagingRoot, cfg.WorkspaceRoot, cfg.LogRoot} {
+		if err := os.Mkdir(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg.AllowedUID = uint32(os.Getuid())
+	cfg.RunnerUID = int64(os.Getuid())
+	cfg.RunnerGID = int64(os.Getgid())
+	cfg.Logger = slog.New(slog.NewTextHandler(testLogWriter{t}, nil))
+	return cfg
+}
+
+func startTestWarden(t *testing.T) (Client, ServerConfig) {
+	t.Helper()
+	cfg := installedConfig(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- Serve(ctx, cfg) }()
@@ -137,7 +160,7 @@ func runToExit(t *testing.T, client Client, cfg ServerConfig, j job.Job) (Status
 }
 
 func TestCreateRunsInGVisor(t *testing.T) {
-	client, cfg := startDevWarden(t)
+	client, cfg := startTestWarden(t)
 	st, log := runToExit(t, client, cfg, job.Job{
 		Image: "docker.io/library/alpine:3.20", Command: []string{"dmesg"}, Limits: limits(256),
 	})
@@ -150,7 +173,7 @@ func TestCreateRunsInGVisor(t *testing.T) {
 }
 
 func TestLimitEnforced(t *testing.T) {
-	client, cfg := startDevWarden(t)
+	client, cfg := startTestWarden(t)
 	allocate := func(mib int) job.Job {
 		code := fmt.Sprintf("b = b'x' * (%d * 2**20); print('allocated', len(b) >> 20, 'MiB', flush=True)", mib)
 		return job.Job{
@@ -171,7 +194,7 @@ func TestLimitEnforced(t *testing.T) {
 }
 
 func TestStopRemovesSandboxAndCgroup(t *testing.T) {
-	client, cfg := startDevWarden(t)
+	client, cfg := startTestWarden(t)
 	runID := stage(t, client, cfg)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
@@ -199,7 +222,7 @@ func TestStopRemovesSandboxAndCgroup(t *testing.T) {
 }
 
 func TestCreateWithAMissingImageChangesNothing(t *testing.T) {
-	client, cfg := startDevWarden(t)
+	client, cfg := startTestWarden(t)
 	runID := stage(t, client, cfg)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
@@ -212,8 +235,8 @@ func TestCreateWithAMissingImageChangesNothing(t *testing.T) {
 	assertRunGone(t, cfg, runID)
 }
 
-// assertRunGone checks that no pod carries the run's label, its cgroup is
-// gone, and its workspace is back in staging.
+// assertRunGone checks that no pod carries the run's label, its job slice's cgroup
+// is gone, and its workspace is back in staging.
 func assertRunGone(t *testing.T, cfg ServerConfig, runID string) {
 	t.Helper()
 	c, err := cri.New(cfg.CRISocket)
@@ -229,7 +252,7 @@ func assertRunGone(t *testing.T, cfg ServerConfig, runID string) {
 		t.Errorf("pods still labelled %s: %v", runID, pods)
 	}
 	if _, err := os.Stat(jobslice.Dir(cfg.JobSlice, runID)); !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("cgroup still present (stat err %v)", err)
+		t.Errorf("job slice's cgroup still present (stat err %v)", err)
 	}
 	if _, err := os.Stat(filepath.Join(cfg.WorkspaceRoot, runID)); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("workspace still in the workspace root (stat err %v)", err)
@@ -240,7 +263,7 @@ func assertRunGone(t *testing.T, cfg ServerConfig, runID string) {
 }
 
 func TestCreateRefusesUnsafeStagedWorkspace(t *testing.T) {
-	client, cfg := startDevWarden(t)
+	client, cfg := startTestWarden(t)
 	target := t.TempDir()
 	cases := map[string]func(path string) error{
 		"symlink to a directory": func(path string) error { return os.Symlink(target, path) },
@@ -274,7 +297,7 @@ func TestCreateRefusesUnsafeStagedWorkspace(t *testing.T) {
 				t.Errorf("entry left in the workspace root (lstat err %v)", err)
 			}
 			if _, err := os.Stat(jobslice.Dir(cfg.JobSlice, runID)); !errors.Is(err, fs.ErrNotExist) {
-				t.Errorf("cgroup left behind (stat err %v)", err)
+				t.Errorf("job slice's cgroup left behind (stat err %v)", err)
 			}
 		})
 	}
@@ -284,7 +307,7 @@ func TestCreateRefusesUnsafeStagedWorkspace(t *testing.T) {
 // readable and writable there, and comes back to staging at Stop with what the
 // job wrote.
 func TestPadMountedInGVisor(t *testing.T) {
-	client, cfg := startDevWarden(t)
+	client, cfg := startTestWarden(t)
 	runID := stage(t, client, cfg)
 	pads := filepath.Join(cfg.StagingRoot, runID+".pads")
 	t.Cleanup(func() { _ = os.RemoveAll(pads) })
@@ -347,7 +370,7 @@ func TestPadMountedInGVisor(t *testing.T) {
 // A service's healthcheck runs in its own container, and the job's own
 // container starts only when asked, once the service is healthy.
 func TestComposeServicesIntegration(t *testing.T) {
-	client, cfg := startDevWarden(t)
+	client, cfg := startTestWarden(t)
 	j := job.Job{
 		Image: "docker.io/library/postgres:18",
 		// main runs as a uid with no passwd entry, so libpq needs the user
@@ -431,7 +454,7 @@ func TestComposeServicesIntegration(t *testing.T) {
 // while it waited on a service, nor when its start failed, and so when it
 // ran. A second Stop finds no pod to look in, and can't say.
 func TestStopReportsWhetherTheJobStartedInGVisor(t *testing.T) {
-	client, cfg := startDevWarden(t)
+	client, cfg := startTestWarden(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	waiting := func(entrypoint []string) job.Job {

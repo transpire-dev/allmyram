@@ -2,13 +2,12 @@
 # Move one of allmyram's directories onto its own ZFS dataset, mounted at the
 # same path, so nothing that uses the path changes. Use it to put a runner's
 # data on a pool with copy-on-write (scratch pads need ZFS, btrfs or XFS; not
-# ext4), or a development host's /var/lib/allmyram-dev.
+# ext4).
 #
 #   sudo bash move-to-zfs.sh DATASET DIR [UNIT...]
 #
 #   sudo bash move-to-zfs.sh minipool/allmyram /var/lib/allmyram \
 #     allmyram-runner allmyram-warden allmyram-egress
-#   sudo bash move-to-zfs.sh minipool/allmyram-dev /var/lib/allmyram-dev
 #
 # DATASET must not exist yet. The UNITs that are running are stopped in one
 # systemctl call (systemd orders it) before the copy, and all of them are

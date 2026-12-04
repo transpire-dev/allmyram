@@ -65,27 +65,40 @@ build-linux-arm64:
     go run ./deploy/tools/components payload --arch arm64 --out deploy/hostpayload/linux-arm64/payload.tar.zst
     GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o dist/linux-arm64/ ./cmd/allmyram ./cmd/allmyram-warden
 
-# Run PKG's integration tests on HOST (cross-compiled here, copied over, run there). Use for tests that need Linux and gVisor.
+# Run PKG's integration tests on HOST (cross-compiled here, copied over, run there as USER). Use for tests that need Linux and gVisor.
+# HOST must have had allmyram-warden installed; USER is the host user the tests run as: allmyram-warden for the warden's
+# and jobslice's tests, allmyram-runner for the runner's.
 # The binary runs by its absolute path, as go test runs one: tests that hand
 # themselves to git as its ssh (os.Args[0]) break on a relative path. It runs in
 # PKG's directory of a copy of the repo's tracked testdata files, as go test
-# would, so tests that read another package's fixtures find them.
-test-linux HOST PKG:
-    mkdir -p dist/test
-    GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -c -tags integration -o dist/test/{{replace(trim_start_match(PKG, "./"), "/", "_")}}.test {{PKG}}
-    ssh {{HOST}} "rm -rf allmyram-test/src && mkdir -p allmyram-test/src/{{trim_start_match(PKG, "./")}}"
-    git ls-files -z -- ':(glob)**/testdata/**' | rsync -a --from0 --files-from=- . {{HOST}}:allmyram-test/src/
-    scp dist/test/{{replace(trim_start_match(PKG, "./"), "/", "_")}}.test {{HOST}}:allmyram-test/
-    ssh {{HOST}} "bash -c 'cd allmyram-test/src/{{trim_start_match(PKG, "./")}} && ~/allmyram-test/{{replace(trim_start_match(PKG, "./"), "/", "_")}}.test -test.v'"
+# would, so tests that read another package's fixtures find them. The copy is in
+# a fresh world-readable /tmp directory, removed afterwards, because USER can't
+# read your home there.
+[doc("Run PKG's integration tests on installed runner HOST as USER (allmyram-warden for warden and jobslice, allmyram-runner for runner). Use for tests that need Linux and gVisor.")]
+test-linux HOST PKG USER: (run-installed-test HOST PKG USER "integration" "")
 
-# The desktop is set up by spike/install_bazzite_cri.sh and spike/install_bazzite_gpu.sh; containerd's socket is root's there.
-# Run the warden's GPU integration tests on HOST (the Bazzite desktop) after changing how the warden runs GPU jobs. Asks for sudo there.
-test-gpu HOST:
+# Run the warden's GPU integration tests on HOST (a runner installed with a GPU) as allmyram-warden, after changing how the
+# warden runs GPU jobs. Asks for sudo there.
+[doc("Run the warden's GPU integration tests on installed runner HOST as allmyram-warden. Use after changing how the warden runs GPU jobs; asks for sudo there.")]
+test-gpu HOST: (run-installed-test HOST "./internal/warden" "allmyram-warden" "integration gpu" "-test.run GPU")
+
+# What test-linux and test-gpu share: build PKG's test binary with TAGS, stage it and the testdata in a fresh /tmp
+# directory on HOST, run it there through sudo -u USER with ARGS, and remove the directory.
+[private]
+run-installed-test HOST PKG USER TAGS ARGS:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    pkg='{{trim_start_match(PKG, "./")}}'
+    name='{{replace(trim_start_match(PKG, "./"), "/", "_")}}'
     mkdir -p dist/test
-    GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -c -tags 'integration gpu' -o dist/test/warden-gpu.test ./internal/warden
-    ssh {{HOST}} "mkdir -p allmyram-test"
-    scp dist/test/warden-gpu.test {{HOST}}:allmyram-test/
-    ssh -t {{HOST}} "sudo ./allmyram-test/warden-gpu.test -test.run GPU -test.v"
+    GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -c -tags '{{TAGS}}' -o "dist/test/$name.test" '{{PKG}}'
+    # smaug's login shell is fish: the remote commands are bash -c.
+    dir=$(ssh {{HOST}} "bash -c 'mktemp -d /tmp/allmyram-test-$name-XXXX'")
+    trap 'ssh {{HOST}} "rm -rf $dir"' EXIT
+    ssh {{HOST}} "bash -c 'chmod 755 $dir && mkdir -p $dir/src/$pkg'"
+    git ls-files -z -- ':(glob)**/testdata/**' | rsync -a --from0 --files-from=- . {{HOST}}:$dir/src/
+    scp "dist/test/$name.test" {{HOST}}:$dir/
+    ssh -t {{HOST}} "bash -c 'chmod -R a+rX $dir && cd $dir/src/$pkg && sudo -u {{USER}} $dir/$name.test -test.v {{ARGS}}'"
 
 # The docs build runs zensical in its own tool environment through uvx, so the
 # repo needs no Python project. zensical publishes no free-threaded wheels, so

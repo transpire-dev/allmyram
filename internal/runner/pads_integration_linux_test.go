@@ -13,20 +13,16 @@ import (
 	"path/filepath"
 	"testing"
 
-	"allmyram.org/internal/devhost"
 	"allmyram.org/job"
 )
 
-// The development host's data directory supports block cloning (a ZFS
+// The installed runner's data directory supports block cloning (a ZFS
 // dataset), and a pad published there and cloned out through the store
 // comes out whole. Whether the clone shares blocks is not checked.
-func TestPadStoreRoundTripOnTheDevHost(t *testing.T) {
-	if _, err := os.Stat(devhost.Root); err != nil {
-		t.Fatalf("%v: run %s", err, devhost.Setup)
-	}
-	dir, err := os.MkdirTemp(devhost.Root, "pads-test-")
+func TestPadStoreRoundTripOnAnInstalledRunner(t *testing.T) {
+	dir, err := os.MkdirTemp("/var/lib/allmyram/runner", "pads-test-")
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("%v: run allmyram-warden install on this host first", err)
 	}
 	t.Cleanup(func() {
 		if err := removeTree(dir); err != nil {
