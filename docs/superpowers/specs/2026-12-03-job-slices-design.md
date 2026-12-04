@@ -134,11 +134,14 @@ stops every job slice and scope under it.
 
 ### The Mac runner's VM
 
-The same containerd, runsc, unit, rule and `runner.json` changes, plus
-`internal/vmpayload.WardenConfig`'s new `job_slice`. The VM's
-containerd (2.3.7), runc (1.4.3) and systemd (259) are Garden Linux's,
-older than what experiment 32 ran; the Mac acceptance run checks the
-layout there. Shipping it to Mac runners takes:
+The image renders its containerd config, runsc config and units from
+`deploy/linux` (`hostrender.MacImage`) and runs allmyram's own containerd,
+so it gets the same changes, plus the new slice file and the polkit rule
+in `MacImage`'s list, and `internal/vmpayload.WardenConfig`'s `job_slice`.
+The Mac runner reads no job cgroup metrics, so `runner.json` doesn't
+apply. Its systemd is Garden Linux's 259, older than the 262 experiment 32
+ran; the Mac acceptance run checks the layout there. Shipping it to Mac
+runners takes:
 
 - `deploy/vmimage/check.sh`'s warden config gets `job_slice` in place of
   `cgroup_root` and `self_cgroup`, or the check VM's warden refuses its
@@ -159,9 +162,13 @@ integration tests run on a host with a runner installed by
 runner's pads test as `allmyram-runner` (`sudo -u`). They use the
 installed containerd, the installed polkit rule and real
 `allmyram-jobs-r_<hex>.slice` names (random run IDs, so no collision with
-the runner's jobs), with their own directories under `/var/lib/allmyram`
-that they remove when done. The tests read the installed paths from
-`/etc/allmyram/warden.json` rather than a second copy in Go. The test
+the runner's jobs). The warden's tests keep their staging, workspaces and
+logs in a temporary directory under `/var/lib/allmyram/warden`, which
+`allmyram-warden` owns; the pads test uses one under
+`/var/lib/allmyram/runner`, so it checks that the runner's real data
+directory clones files. They remove them when done. The tests read the
+CRI socket and `job_slice` from the installed `/etc/allmyram/warden.json`
+rather than a second copy in Go. The test
 binary has none of the unit's sandboxing; the acceptance runs cover that.
 Undoing what `dev-host.sh` left on smaug (`/var/lib/allmyram-dev`,
 `/sys/fs/cgroup/allmyram-dev`, Gavin's membership of `allmyram-warden`) is
