@@ -23,6 +23,7 @@ import (
 
 	"allmyram.org/internal/skew"
 	"allmyram.org/internal/trust"
+	"allmyram.org/internal/version"
 )
 
 // MaxMessage is the largest join message either side reads. Every frame is a
@@ -312,7 +313,7 @@ func (s *session) recv(step string, v any, timeout time.Duration) ([]byte, error
 		return nil, s.wrap(step, err)
 	}
 	if err := decodeStrict(b, v); err != nil {
-		return nil, s.wrap(step, err)
+		return nil, s.wrap(step, version.CantRead("the message", err))
 	}
 	return b, nil
 }

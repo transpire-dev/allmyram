@@ -64,6 +64,7 @@ func TestParseRunnersRefusals(t *testing.T) {
 		{"duplicate name", `[{"name":"a","address":"` + addr + `"},{"name":"a","address":"` + testAddr(t) + `"}]`, `"a" is listed twice`},
 		{"duplicate address", `[{"name":"a","address":"` + addr + `"},{"name":"b","address":"` + addr + `"}]`, `runners "a" and "b" have the same address`},
 		{"unknown field", `[{"name":"a","address":"` + addr + `","port":1}]`, "unknown field"},
+		{"names the version", `[{"name":"a","address":"` + addr + `","port":1}]`, "can't read the runner list"},
 		{"not a list", `{"name":"a"}`, "cannot unmarshal"},
 		{"trailing data", `[] []`, "after the list"},
 	} {

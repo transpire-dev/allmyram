@@ -18,6 +18,7 @@ import (
 	"allmyram.org/internal/skew"
 	"allmyram.org/internal/transport"
 	"allmyram.org/internal/trust"
+	"allmyram.org/internal/version"
 
 	"github.com/tailscale/tailcat"
 	"golang.org/x/crypto/ssh"
@@ -277,7 +278,7 @@ func checkLaptopArgs(inv Invite, signKey ed25519.PrivateKey, hello LaptopHello, 
 func checkRunnerHello(msg runnerHelloMsg, peer netip.Addr) (runnerHello, error) {
 	var b runnerHelloBody
 	if err := decodeStrict(msg.Body, &b); err != nil {
-		return runnerHello{}, fmt.Errorf("join: the runner's hello: %w", err)
+		return runnerHello{}, fmt.Errorf("join: %w", version.CantRead("the runner's hello", err))
 	}
 	hostKey, err := parsePlainKey(b.HostKey)
 	if err != nil {

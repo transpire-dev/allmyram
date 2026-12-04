@@ -19,6 +19,7 @@ import (
 
 	"allmyram.org/internal/crilog"
 	"allmyram.org/internal/sshsrv"
+	"allmyram.org/internal/version"
 )
 
 // maxSubmitBytes bounds a submit request read from a client.
@@ -49,7 +50,7 @@ func (r *Runner) cmdSubmit(ctx context.Context, s sshsrv.Session) error {
 	dec := json.NewDecoder(io.LimitReader(s.Stdin(), maxSubmitBytes))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&req); err != nil {
-		return fmt.Errorf("submit: bad request: %w", err)
+		return fmt.Errorf("submit: %w", version.CantRead("the request", err))
 	}
 	id, err := r.Submit(ctx, req)
 	if err != nil {

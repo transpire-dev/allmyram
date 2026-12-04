@@ -2094,3 +2094,15 @@ func TestPadWarnings(t *testing.T) {
 		}
 	}
 }
+
+func TestSessionErrorAddsTheLaptopVersion(t *testing.T) {
+	refusal := &ssh.ExitError{Waitmsg: ssh.Waitmsg{}}
+	err := sessionError("smaug", refusal, `allmyram v0.1.0 can't read the request: json: unknown field "pads"`)
+	if !strings.Contains(err.Error(), "this laptop runs allmyram") {
+		t.Errorf("sessionError = %q, want it to name this laptop's version", err)
+	}
+	plain := sessionError("smaug", refusal, "run r_123 not found")
+	if strings.Contains(plain.Error(), "this laptop runs") {
+		t.Errorf("sessionError = %q, want no laptop version on an unrelated refusal", plain)
+	}
+}

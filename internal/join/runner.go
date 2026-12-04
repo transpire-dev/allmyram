@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"allmyram.org/internal/trust"
+	"allmyram.org/internal/version"
 
 	"github.com/tailscale/tailcat"
 	"golang.org/x/crypto/ssh"
@@ -208,7 +209,7 @@ func checkRunnerArgs(inv Invite, p RunnerParams, save func(RunnerResult) error) 
 func checkLaptopHello(body []byte) (laptopHello, error) {
 	var b laptopHelloBody
 	if err := decodeStrict(body, &b); err != nil {
-		return laptopHello{}, fmt.Errorf("join: the laptop's hello: %w", err)
+		return laptopHello{}, fmt.Errorf("join: %w", version.CantRead("the laptop's hello", err))
 	}
 	var lh laptopHello
 	var err error

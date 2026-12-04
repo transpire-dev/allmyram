@@ -11,6 +11,7 @@ import (
 
 	"allmyram.org/internal/runner"
 	"allmyram.org/internal/trust"
+	"allmyram.org/internal/version"
 
 	"golang.org/x/crypto/ssh"
 )
@@ -58,14 +59,14 @@ func VerifyBundle(inv Invite, data []byte, name string, hostKey ssh.PublicKey, r
 	}
 	var sb signedBundle
 	if err := decodeStrict(data, &sb); err != nil {
-		return runner.TrustFile{}, fmt.Errorf("join: trust bundle: %w", err)
+		return runner.TrustFile{}, fmt.Errorf("join: %w", version.CantRead("the trust bundle", err))
 	}
 	if !ed25519.Verify(inv.SignKey, append([]byte(bundleTag), sb.Body...), sb.Sig) {
 		return runner.TrustFile{}, errors.New("join: the trust bundle was not signed by this invite's key")
 	}
 	var b TrustBundle
 	if err := decodeStrict(sb.Body, &b); err != nil {
-		return runner.TrustFile{}, fmt.Errorf("join: trust bundle: %w", err)
+		return runner.TrustFile{}, fmt.Errorf("join: %w", version.CantRead("the trust bundle", err))
 	}
 	if err := checkBundle(b); err != nil {
 		return runner.TrustFile{}, err
@@ -90,11 +91,14 @@ func checkBundle(b TrustBundle) error {
 	if _, err := parsePlainKey(b.HostKey); err != nil {
 		return fmt.Errorf("join: trust bundle: host key: %w", err)
 	}
+	var err error
 	if b.Role != trust.RoleRunner && b.Role != trust.RoleSink {
-		return fmt.Errorf("join: trust bundle: role %q is not a runner's or a sink's", b.Role)
+		err = fmt.Errorf("role %q is not a runner's or a sink's", b.Role)
+	} else {
+		err = b.Trust.Validate()
 	}
-	if err := b.Trust.Validate(); err != nil {
-		return fmt.Errorf("join: trust bundle: %w", err)
+	if err != nil {
+		return fmt.Errorf("join: %w", version.CantRead("the trust bundle", err))
 	}
 	return nil
 }

@@ -4,6 +4,7 @@
 package version
 
 import (
+	"errors"
 	"runtime"
 	"runtime/debug"
 	"strings"
@@ -75,5 +76,32 @@ func TestDescribe(t *testing.T) {
 	}
 	if !strings.Contains(got, runtime.Version()) {
 		t.Errorf("Describe = %q, want it to contain %q", got, runtime.Version())
+	}
+}
+
+func TestCantRead(t *testing.T) {
+	cause := errors.New(`json: unknown field "pads"`)
+	err := CantRead("the request", cause)
+	want := "allmyram " + Version() + ` can't read the request: json: unknown field "pads"`
+	if err.Error() != want {
+		t.Errorf("CantRead = %q, want %q", err.Error(), want)
+	}
+	if !errors.Is(err, cause) {
+		t.Errorf("CantRead does not wrap its cause")
+	}
+}
+
+func TestAddLocal(t *testing.T) {
+	got := AddLocal(`smaug: allmyram v0.1.0 can't read the request: json: unknown field "pads"`)
+	suffix := "; this laptop runs allmyram " + Version() + ", so upgrade whichever is older"
+	if !strings.HasSuffix(got, suffix) {
+		t.Errorf("AddLocal = %q, want it to end with %q", got, suffix)
+	}
+}
+
+func TestAddLocalWithoutMarker(t *testing.T) {
+	const msg = "smaug: run r_123 not found"
+	if got := AddLocal(msg); got != msg {
+		t.Errorf("AddLocal(%q) = %q, want it unchanged", msg, got)
 	}
 }

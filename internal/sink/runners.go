@@ -19,6 +19,7 @@ import (
 	"github.com/tailscale/tailcat"
 
 	"allmyram.org/internal/otlplink"
+	"allmyram.org/internal/version"
 )
 
 // RunnerEntry is one runner the sink collects from. Address is the
@@ -36,7 +37,7 @@ func ParseRunners(b []byte) ([]RunnerEntry, error) {
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&rs); err != nil {
-		return nil, fmt.Errorf("runner list: %w", err)
+		return nil, fmt.Errorf("runner list: %w", version.CantRead("the runner list", err))
 	}
 	if _, err := dec.Token(); err != io.EOF {
 		return nil, errors.New("runner list: unexpected data after the list")

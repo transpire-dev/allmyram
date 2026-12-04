@@ -1307,6 +1307,11 @@ func TestSubmitAndStatusCommands(t *testing.T) {
 	if status != 1 || !strings.Contains(stderr, "egress self-check has not passed") {
 		t.Errorf("submit with egress closed: %d %q", status, stderr)
 	}
+	// A request with a field this runner does not know names the runner's version.
+	_, stderr, status = s.run("submit", `{"pads":1}`)
+	if status != 1 || !strings.Contains(stderr, "can't read the request") || !strings.Contains(stderr, `json: unknown field "pads"`) {
+		t.Errorf("submit with an unknown field: status %d stderr %q", status, stderr)
+	}
 	// Malformed input is refused.
 	s.r.SetEgressReady(true)
 	if _, _, status := s.run("submit", "{not json"); status != 1 {

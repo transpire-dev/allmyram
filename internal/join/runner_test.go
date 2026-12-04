@@ -426,3 +426,10 @@ func TestRevealChecks(t *testing.T) {
 		})
 	}
 }
+
+func TestCheckLaptopHelloNamesTheVersion(t *testing.T) {
+	_, err := checkLaptopHello([]byte(`{"unknown":1}`))
+	if err == nil || !strings.Contains(err.Error(), "can't read the laptop's hello") {
+		t.Fatalf("checkLaptopHello with an unknown field = %v, want an error containing %q", err, "can't read the laptop's hello")
+	}
+}

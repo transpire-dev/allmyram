@@ -39,6 +39,7 @@ import (
 	"allmyram.org/internal/snapshot"
 	"allmyram.org/internal/transport"
 	"allmyram.org/internal/trust"
+	"allmyram.org/internal/version"
 	"allmyram.org/job"
 )
 
@@ -767,7 +768,7 @@ func sessionError(member string, err error, stderr string) error {
 		if msg == "" {
 			msg = fmt.Sprintf("exit status %d", exit.ExitStatus())
 		}
-		return refusalError{fmt.Errorf("%s: %s", member, msg), exit.ExitStatus()}
+		return refusalError{fmt.Errorf("%s: %s", member, version.AddLocal(msg)), exit.ExitStatus()}
 	}
 	return fmt.Errorf("lost the connection to %s: %w", member, err)
 }

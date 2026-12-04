@@ -66,3 +66,24 @@ func describe(program string, info *debug.BuildInfo, ok bool) string {
 	fmt.Fprintf(&b, "%s\n", goVersion)
 	return b.String()
 }
+
+// cantReadMarker is the text CantRead puts in its message and AddLocal looks
+// for.
+const cantReadMarker = " can't read "
+
+// CantRead is the error a receiver returns when it cannot decode a message
+// from another machine: it names this binary's version and what it could not
+// read, such as "the request", so the user knows which side to upgrade.
+func CantRead(what string, err error) error {
+	return fmt.Errorf("allmyram %s%s%s: %w", Version(), cantReadMarker, what, err)
+}
+
+// AddLocal adds this binary's version to a remote machine's CantRead message
+// the laptop is about to show, so both versions are in front of the user.
+// Any other message is returned unchanged.
+func AddLocal(msg string) string {
+	if !strings.Contains(msg, cantReadMarker) {
+		return msg
+	}
+	return msg + "; this laptop runs allmyram " + Version() + ", so upgrade whichever is older"
+}
