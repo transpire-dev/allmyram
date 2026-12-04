@@ -21,7 +21,7 @@ const (
 )
 
 // installTools are every command PlanInstall may ask for.
-var installTools = []string{"ip", "nft", "setfacl", "useradd", "groupadd", "gpasswd", "systemctl", "journalctl", "ssh-keygen", "semanage", "restorecon"}
+var installTools = []string{"ip", "nft", "setfacl", "useradd", "groupadd", "gpasswd", "systemctl", "journalctl", "pkcheck", "ssh-keygen", "semanage", "restorecon"}
 
 // GatherFacts reads what PlanInstall decides from: root, systemd (the
 // /run/systemd/system directory systemd creates at boot), cgroup v2

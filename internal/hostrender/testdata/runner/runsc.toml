@@ -15,3 +15,6 @@ root = '/run/allmyram/containerd/runsc'
   # upgrade can't change it unnoticed. /tmp is not covered: gVisor mounts
   # its own memory-backed tmpfs there when the image's /tmp is empty.
   overlay2 = "root:self"
+
+  # runsc places each container in the cgroup systemd made for the pod.
+  systemd-cgroup = "true"

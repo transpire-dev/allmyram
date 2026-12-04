@@ -44,6 +44,14 @@ const (
 	runtimeDomain = "container_runtime_t"
 )
 
+const (
+	// polkitRule lets the warden start and stop the jobs' slices.
+	polkitRule = "/etc/polkit-1/rules.d/50-allmyram.rules"
+	// oldJobsCgroup is where an earlier layout kept the jobs: under the
+	// warden's own delegated cgroup. It exists only on a host that ran one.
+	oldJobsCgroup = "/sys/fs/cgroup/allmyram.slice/allmyram-warden.service/jobs"
+)
+
 // dieAfterSteps are the points the test hook can stop at: "binaries" once
 // the binaries are in place, "files" once the rendered files are written and
 // before any unit restarts.
@@ -88,7 +96,7 @@ var runnerUnits = []unitFiles{
 		containerdTOML, etcDir + "/containerd/runsc.toml", etcDir + "/cni/05-allmyram-egress.conflist"}},
 	{"allmyram-egress", []string{unitDir + "allmyram-egress.service", etcDir + "/egress.nft"}},
 	{"allmyram-warden", []string{unitDir + "allmyram-warden.service", unitDir + "allmyram.slice",
-		etcDir + "/warden.json", installedWarden}},
+		unitDir + "allmyram-jobs.slice", polkitRule, etcDir + "/warden.json", installedWarden}},
 	{"allmyram-runner", []string{unitDir + "allmyram-runner.service", runnerConfig, trustPath,
 		hostKeyPath, hostKeyPath + ".pub", installedAllmyram}},
 }
@@ -213,6 +221,17 @@ func ApplyRunner(p Plan, f Facts, stdout, stderr io.Writer) int {
 	// Decided from the host, not from what this run wrote, so a rerun after
 	// an interrupted or failed run still restarts what that run changed.
 	restart := unitsToRestart(units, unitStartedAt, fileModTime)
+	// Jobs an earlier layout started sit in the warden's own cgroup, which
+	// the new warden neither tracks nor leaves alone. End them before it
+	// restarts; the runner records them RunnerRestarted as it stops, and
+	// must start again.
+	ended, err := endOldLayoutJobs(stdout)
+	if err != nil {
+		return fail(err)
+	}
+	if ended && joined && !slices.Contains(restart, "allmyram-runner") {
+		restart = append(restart, "allmyram-runner")
+	}
 	if err := restartUnits(units, restart, stderr); err != nil {
 		return fail(err)
 	}
@@ -749,4 +768,20 @@ func lastLines(out []byte, n int) string {
 		lines = lines[len(lines)-n:]
 	}
 	return strings.Join(lines, "\n")
+}
+
+// endOldLayoutJobs ends the jobs an earlier layout kept under the warden's
+// cgroup, when that layout's jobs cgroup is still there: it stops the runner,
+// whose shutdown records its active runs as RunnerRestarted, and removes
+// every pod. It reports whether it did; the caller starts the runner again.
+func endOldLayoutJobs(stdout io.Writer) (ended bool, err error) {
+	if !exists(oldJobsCgroup) {
+		return false, nil
+	}
+	if err := stopUnits(stdout, "allmyram-runner"); err != nil {
+		return false, err
+	}
+	n := removePods(stdout)
+	fmt.Fprintf(stdout, "ended the old layout's jobs: removed %d pods\n", n)
+	return true, nil
 }

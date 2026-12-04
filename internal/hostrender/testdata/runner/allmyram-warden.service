@@ -1,15 +1,9 @@
 # The only part of allmyram that can reach containerd. Installed by
 # allmyram-warden install as /etc/systemd/system/allmyram-warden.service.
 #
-# cgroups: the service owns /sys/fs/cgroup/allmyram.slice/allmyram-warden.service
-# (Delegate=yes). systemd starts the warden in its leaf "warden"
-# (DelegateSubgroup), the warden enables cpu, memory and pids for the
-# service's children, and each job gets a cgroup under "jobs" that containerd
-# uses as the pod's cgroup_parent.
-#
-# KillMode=process: the job sandboxes live in this unit's cgroup, under
-# jobs/. Stopping or restarting the warden must not kill them; the runner
-# stops jobs through the warden.
+# The jobs are not in this unit's cgroup: the warden asks systemd to start one
+# slice per job under allmyram-jobs.slice (polkit allows it, see
+# 50-allmyram.rules), so stopping or restarting the warden leaves them running.
 [Unit]
 Description=allmyram warden: starts and stops confined jobs through containerd's CRI
 Requires=allmyram-containerd.service allmyram-egress.service
@@ -24,9 +18,6 @@ Group=allmyram-warden
 # allmyram-warden, the warden's own group, is containerd's socket group.
 SupplementaryGroups=allmyram-stage
 Slice=allmyram.slice
-Delegate=yes
-DelegateSubgroup=warden
-KillMode=process
 RuntimeDirectory=allmyram-warden
 RuntimeDirectoryMode=0755
 ExecStart=/usr/local/bin/allmyram-warden -config /etc/allmyram/warden.json
@@ -34,10 +25,9 @@ Restart=on-failure
 RestartSec=5
 NoNewPrivileges=yes
 CapabilityBoundingSet=
-# Writes only under /var/lib/allmyram and its delegated cgroup.
-# ProtectSystem=strict leaves /sys writable, which the cgroup needs;
-# ProtectControlGroups stays off because it would make the cgroup read-only.
-# Its only sockets are unix ones: its own and containerd's.
+# Writes only under /var/lib/allmyram.
+# Its only sockets are unix ones: its own, containerd's and systemd's, which
+# it asks to start and stop the job slices.
 # /var/lib/allmyram is one ReadWritePaths entry, not staging and warden
 # separately: each entry becomes its own bind mount in the warden's
 # namespace, and the warden renames workspaces between staging and

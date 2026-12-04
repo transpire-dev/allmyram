@@ -79,7 +79,7 @@ func PlanInstall(in Inputs, f Facts, invite io.Reader) (Plan, error) {
 	}
 	var tools []string
 	if runner {
-		tools = append(tools, "ip", "nft", "setfacl", "useradd", "groupadd", "gpasswd", "systemctl", "journalctl")
+		tools = append(tools, "ip", "nft", "setfacl", "useradd", "groupadd", "gpasswd", "systemctl", "journalctl", "pkcheck")
 		if in.HostKey != "" {
 			tools = append(tools, "ssh-keygen")
 		}

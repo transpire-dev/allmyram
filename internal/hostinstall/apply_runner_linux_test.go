@@ -92,6 +92,8 @@ func TestUnitsToRestart(t *testing.T) {
 		{"nothing changed", all, nil, "", nil},
 		{"containerd's config", all, []string{containerdTOML}, "", []string{"allmyram-containerd"}},
 		{"the slice", all, []string{unitDir + "allmyram.slice"}, "", []string{"allmyram-containerd", "allmyram-warden"}},
+		{"the jobs slice", all, []string{unitDir + "allmyram-jobs.slice"}, "", []string{"allmyram-warden"}},
+		{"the polkit rule", all, []string{polkitRule}, "", []string{"allmyram-warden"}},
 		{"egress rules", all, []string{etcDir + "/egress.nft"}, "", []string{"allmyram-egress"}},
 		{"warden binary", all, []string{installedWarden}, "", []string{"allmyram-warden"}},
 		{"a join", all, []string{trustPath}, "", []string{"allmyram-runner"}},

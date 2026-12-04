@@ -1,0 +1,5 @@
+# The parent of every job's slice. Each job gets allmyram-jobs-r_<16 hex>.slice
+# under it, started by the warden through systemd with that job's limits.
+# Installed by allmyram-warden install as /etc/systemd/system/allmyram-jobs.slice.
+[Unit]
+Description=allmyram: the confined jobs, one slice each

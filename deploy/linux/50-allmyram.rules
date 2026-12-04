@@ -1,0 +1,14 @@
+// Lets the warden (user allmyram-warden, no capabilities) start and stop one
+// slice per job through systemd: StartTransientUnit and StopUnit ask polkit for
+// org.freedesktop.systemd1.manage-units. Only units named
+// allmyram-jobs-r_<16 hex>.slice are allowed, so the rule grants nothing over
+// the host's other units. Installed by allmyram-warden install as
+// /etc/polkit-1/rules.d/50-allmyram.rules.
+polkit.addRule(function(action, subject) {
+  if (action.id == "org.freedesktop.systemd1.manage-units" &&
+      subject.user == "allmyram-warden" &&
+      /^allmyram-jobs-r_[0-9a-f]{16}\.slice$/.test(action.lookup("unit")) &&
+      (action.lookup("verb") == "start" || action.lookup("verb") == "stop")) {
+    return polkit.Result.YES;
+  }
+});

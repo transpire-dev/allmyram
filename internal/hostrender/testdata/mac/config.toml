@@ -48,6 +48,8 @@ imports = []
       runtime_type = 'io.containerd.runc.v2'
       [plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.runc.options]
         Root = '/run/allmyram/containerd/runc'
+        # Pods' cgroups are made by systemd, under the job's slice.
+        SystemdCgroup = true
     # gVisor's own settings are in runsc.toml, beside this file.
     [plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.runsc]
       runtime_type = 'io.containerd.runsc.v1'

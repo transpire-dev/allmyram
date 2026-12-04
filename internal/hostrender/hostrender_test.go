@@ -146,8 +146,10 @@ func TestRunnerMatchesGolden(t *testing.T) {
 		"/etc/allmyram/egress.nft",
 		"/etc/allmyram/runner.json",
 		"/etc/allmyram/warden.json",
+		"/etc/polkit-1/rules.d/50-allmyram.rules",
 		"/etc/systemd/system/allmyram-containerd.service",
 		"/etc/systemd/system/allmyram-egress.service",
+		"/etc/systemd/system/allmyram-jobs.slice",
 		"/etc/systemd/system/allmyram-runner.service",
 		"/etc/systemd/system/allmyram-warden.service",
 		"/etc/systemd/system/allmyram.slice",
@@ -185,8 +187,10 @@ func TestMacImageMatchesGolden(t *testing.T) {
 		"etc/allmyram/containerd/config.toml",
 		"etc/allmyram/containerd/runsc.toml",
 		"etc/allmyram/egress.nft",
+		"etc/polkit-1/rules.d/50-allmyram.rules",
 		"usr/lib/systemd/system/allmyram-containerd.service",
 		"usr/lib/systemd/system/allmyram-egress.service",
+		"usr/lib/systemd/system/allmyram-jobs.slice",
 		"usr/lib/systemd/system/allmyram-proxy.service",
 		"usr/lib/systemd/system/allmyram-warden.service",
 		"usr/lib/systemd/system/allmyram.slice",
@@ -426,4 +430,41 @@ func TestImagesMatchComponentsFile(t *testing.T) {
 			t.Errorf("Images has %s, which the components file lacks", name)
 		}
 	}
+}
+
+// The warden starts a slice per job through systemd, so it owns no cgroup of
+// its own and containerd and runsc place pods through systemd.
+func TestJobSliceSettings(t *testing.T) {
+	has := func(files []File, base, want string) {
+		t.Helper()
+		for _, f := range files {
+			if path.Base(f.Path) == base {
+				if !strings.Contains(string(f.Content), want) {
+					t.Errorf("%s lacks %q", f.Path, want)
+				}
+				return
+			}
+		}
+		t.Errorf("no %s rendered", base)
+	}
+	lacks := func(files []File, base, bad string) {
+		t.Helper()
+		for _, f := range files {
+			if path.Base(f.Path) == base && strings.Contains(string(f.Content), bad) {
+				t.Errorf("%s still has %q", f.Path, bad)
+			}
+		}
+	}
+	for _, files := range [][]File{mustRunner(t), mustMac(t)} {
+		has(files, "config.toml", "SystemdCgroup = true\n")
+		has(files, "runsc.toml", `systemd-cgroup = "true"`+"\n")
+		has(files, "50-allmyram.rules", `/^allmyram-jobs-r_[0-9a-f]{16}\.slice$/`)
+		has(files, "50-allmyram.rules", `subject.user == "allmyram-warden"`)
+		has(files, "50-allmyram.rules", "org.freedesktop.systemd1.manage-units")
+		for _, bad := range []string{"Delegate=", "DelegateSubgroup=", "KillMode="} {
+			lacks(files, "allmyram-warden.service", bad)
+		}
+	}
+	has(mustRunner(t), "runner.json", `"jobs_cgroup": "/sys/fs/cgroup/allmyram.slice/allmyram-jobs.slice"`)
+	has(mustRunner(t), "runner.json", `"warden_cgroup": "/sys/fs/cgroup/allmyram.slice/allmyram-warden.service"`)
 }

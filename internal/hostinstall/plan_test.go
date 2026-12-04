@@ -23,7 +23,7 @@ import (
 // goodFacts is a healthy runner host with nothing installed.
 func goodFacts() Facts {
 	tools := map[string]bool{}
-	for _, t := range []string{"ip", "nft", "setfacl", "useradd", "groupadd", "gpasswd", "systemctl", "journalctl", "ssh-keygen", "semanage", "restorecon"} {
+	for _, t := range []string{"ip", "nft", "setfacl", "useradd", "groupadd", "gpasswd", "systemctl", "journalctl", "pkcheck", "ssh-keygen", "semanage", "restorecon"} {
 		tools[t] = true
 	}
 	return Facts{EUID: 0, Hostname: "smaug.example.net", Arch: "amd64", Systemd: true, CgroupV2: true,
@@ -106,6 +106,7 @@ func TestPlanRefusals(t *testing.T) {
 			f.Tools["semanage"] = false
 		}, "", "semanage"},
 		{"selinux tools when permissive", func(_ *Inputs, f *Facts) { f.SELinuxPresent = true; f.Tools["restorecon"] = false }, "", "restorecon"},
+		{"missing pkcheck", func(_ *Inputs, f *Facts) { f.Tools["pkcheck"] = false }, "", "missing commands: pkcheck;"},
 		{"no gpasswd", func(_ *Inputs, f *Facts) { f.Tools["gpasswd"] = false }, "", "gpasswd"},
 		{"name not a label", func(in *Inputs, _ *Facts) { in.Name = "Bad_Name" }, "", "--name"},
 		{"hostname not a label", func(_ *Inputs, f *Facts) { f.Hostname = "Smaug_1" }, "", "--name"},
@@ -352,5 +353,14 @@ func TestPlanSinkOnlyHostNeedsRole(t *testing.T) {
 				t.Errorf("unexpected error: %v", err)
 			}
 		})
+	}
+}
+
+// The sink never starts a job slice, so it does not need polkit.
+func TestSinkDoesNotNeedPkcheck(t *testing.T) {
+	f := goodFacts()
+	f.Tools["pkcheck"] = false
+	if _, err := PlanInstall(Inputs{Role: RoleSink, RoleGiven: true}, f, nil); err != nil && strings.Contains(err.Error(), "pkcheck") {
+		t.Fatalf("a sink plan asks for pkcheck: %v", err)
 	}
 }
