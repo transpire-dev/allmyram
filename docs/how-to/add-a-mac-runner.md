@@ -38,8 +38,7 @@ puts in place.
     allmyram invite
     ```
 
-    It prints the laptop's tailnet IP and an invite: one line starting
-    `allmyram-invite-v1:`. The invite is a secret, good for 15 minutes and
+    It prints an invite: one line starting `allmyram-invite-v1:`. The invite is a secret, good for 15 minutes and
     one connection. Leave `invite` running; it says
     `waiting for the runner to connect...`.
 
