@@ -126,8 +126,10 @@ host certificate still names `bazzite`. A second `install --name
 bazzite` was then refused ("this runner is joined as "onyx""), because the
 first reinstall had recorded `onyx`. Uninstalling again and installing
 with `--name bazzite` restored it: every unit `active`, `egress self-check:
-passed`. Reported to Gavin as an installer bug: a reinstall after
-uninstall should take the name from the host certificate.
+passed`. Gavin's ruling: the software did what it should, since the
+machine had been renamed; the runner was then rejoined as `onyx` (`allmyram
+invite`, `install --name onyx --join`, `allmyram remove bazzite`) on
+2026-12-04, and a job ran on `--runner onyx`.
 
 ## The Mac VM image, revision 4
 
