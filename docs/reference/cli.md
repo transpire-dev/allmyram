@@ -161,9 +161,16 @@ A JSON object:
 
 | Flag | Meaning |
 |---|---|
-| `--owner-key` | required: the owner key's fingerprint, `SHA256:...` |
+| `--owner-key` | required: the owner key's fingerprint, `SHA256:...`, as `ssh-add -l` lists it; the key must be `ecdsa-sha2-nistp256` or `ssh-ed25519` |
 | `--agent-socket` | the ssh-agent holding the owner key, saved in `client.json`; default `$SSH_AUTH_SOCK`, read on each use |
 | `--new-owner` | replace this laptop's owner key, dropping its runners, sink, sink record and revocations |
+
+`init` asks the owner key for two signatures (two Touch ID prompts), the
+client key's approval and the first day key, and writes its keys only
+once it has both. It prints the owner and client key fingerprints. Without
+`--new-owner` it refuses a laptop that already has `owner.pub`.
+[How to set up the laptop](../how-to/set-up-the-laptop.md) walks through
+it.
 
 ## `allmyram invite`
 
@@ -171,7 +178,12 @@ A JSON object:
 |---|---|
 | `--sink` | invite the sink rather than a runner |
 
-An invite is good for 15 minutes and one connection. `invite` needs a
+An invite is one line starting `allmyram-invite-v1:`, good for 15 minutes
+and one connection. When the runner connects, both screens show the same
+fingerprint, such as `ABCD-EFGH`, and the laptop asks
+`Approve NAME (new runner), fingerprint ABCD-EFGH? [y/N]`; it says
+`replacement for NAME` instead when `client.json` already has NAME with
+another host key or address. Only `y` or `yes` approves. `invite` needs a
 terminal, since nothing else can approve.
 
 ## `allmyram join`
@@ -232,6 +244,20 @@ Paths left empty mean the file of that name beside `client.json`.
 | `owner_agent_socket` | the ssh-agent holding the owner key; default `$SSH_AUTH_SOCK` |
 | `client_key`, `client_cert`, `tailcat_key` | defaults `client`, `client-cert.pub`, `tailcat.json` |
 | `ntp_server` | NTP server for checking the laptop's clock; empty for `pool.ntp.org`, `off` to never ask |
+
+The files beside `client.json`, by default in `~/.config/allmyram`, with a
+`.lock` file beside several of them:
+
+| File | Holds |
+|---|---|
+| `owner.pub` | the owner key's public half |
+| `client`, `client-approval` | the client key and the owner key's approval of it |
+| `client-cert.pub` | the client certificate, signed by the day key |
+| `day-key`, `day-key-cert.pub` | the day key and its certificate from the owner key |
+| `tailcat.json` | this laptop's tailcat key, which runners know it by |
+| `revocations` | the client keys the owner key revoked |
+| `sink-record` | the owner-signed record naming the sink, once there is one |
+| `host-expiry.json`, `clock-offset.json` | each runner's and the sink's host-certificate expiry as last seen, and the laptop's last clock check |
 
 A name belongs to a runner or a sink, never both. `allmyram` refuses a
 config directory, `client.json` or key file that others can read or write
