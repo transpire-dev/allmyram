@@ -205,6 +205,29 @@ paperless user's namespace, so not unmountable on its own. Stopping
 paperless's three quadlets for under a minute let it exit; the destroy
 then worked and paperless came back `active`.
 
+## Metrics at the sink
+
+Read on smaug's sink with `deploy/linux/sink.sql` on 2026-12-04.
+`allmyram.host.memory.hoardable`, which reads `jobs_cgroup`
+(`allmyram-jobs.slice`), came from smaug every 30 s across the upgrade,
+missing one heartbeat at 20:26 while the runner restarted;
+`allmyram.warden.memory` (`warden_cgroup`) kept coming from smaug and onyx.
+Every job run after the upgrade reported its usage from its slice:
+
+| runner | run | exit | memory_peak | used GiB-min | core-min |
+|---|---|---|---|---|---|
+| smaug | r-f0c21c22bcd3d603 | 7 | 18,259,968 | 0.0298 | 0.0059 |
+| bazzite (onyx before its rename) | r-9d8caca1ce0d1ed1 | 7 | 19,976,192 | 0.0168 | 0.0040 |
+| gavins-mac-mini | r-fbfe1a3a4c7de83c | 7 | 33,251,328 | 0.0599 | 0.0042 |
+| onyx | r-0df69b3fbbc75877 | 3 | 19,439,616 | 0.0 | 0.0012 |
+
+The two jobs the upgrades ended (`r-e2e104d14ca04826`,
+`r-4b0f6158884e3ad2`) have no run end at the sink. This predates job
+slices: `cmd/allmyram/runner.go` stops telemetry before `r.Close()` ends
+the active runs, so their run ends go into a buffer no longer shipped, in
+RAM until the process exits. The client and the runner's own records have
+them as `RunnerRestarted`.
+
 ## Still to run
 
-- The sink's job metrics for a run after the upgrade.
+Nothing.
