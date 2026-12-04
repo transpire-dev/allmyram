@@ -59,7 +59,10 @@ provenance would claim nothing.
 
 ### Version numbers
 
-Semver tags on main, `v0.1.0` first, staying 0.x for now. Since Go 1.24,
+Semver tags on main, `v0.1.0` first (Gavin, 2026-12-04), staying 0.x for
+now. While 0.x, the minor number goes up when a message changes in a way an
+older node won't understand, so a new minor means upgrade everything; the
+patch number goes up for anything else. Since Go 1.24,
 `go build` at a clean tagged commit records the tag as
 `debug.ReadBuildInfo().Main.Version`; elsewhere it records a pseudo-version
 naming the commit, with `+dirty` when the tree was modified (Go 1.27.1 is
