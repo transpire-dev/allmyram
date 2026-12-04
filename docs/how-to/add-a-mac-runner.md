@@ -62,9 +62,6 @@ puts in place.
 
 ## Options
 
-- If you want the egress self-check to prove jobs can't reach a different
-  tailnet machine, add `--tailnet-peer ADDR`; pick one that is up. On a
-  runner that has already joined it works without `--join`.
 - If you want to limit which registries jobs pull from, add
   `--registries FILE`, one `host[:port]` per line (`#` comments allowed). To return to the
   defaults, delete `registries` from the state directory and rerun.

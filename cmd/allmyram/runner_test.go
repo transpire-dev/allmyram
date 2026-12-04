@@ -373,9 +373,8 @@ func writeTestTrustFile(t *testing.T, dir string) string {
 		t.Fatal(err)
 	}
 	trustJSON, err := json.Marshal(runner.TrustFile{
-		OwnerPublicKey:         string(ssh.MarshalAuthorizedKey(ownerSigner.PublicKey())),
-		Allowed:                []string{string(nodeKey)},
-		EgressCheckTailnetPeer: "100.80.88.77",
+		OwnerPublicKey: string(ssh.MarshalAuthorizedKey(ownerSigner.PublicKey())),
+		Allowed:        []string{string(nodeKey)},
 	})
 	if err != nil {
 		t.Fatal(err)

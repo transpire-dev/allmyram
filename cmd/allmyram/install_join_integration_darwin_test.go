@@ -43,9 +43,6 @@ func TestInstallJoinOverTailcat(t *testing.T) {
 		t.Errorf("install showed no fingerprint: %q", errs)
 	}
 	cfg := loadWrittenConfig(t, e.path("runner.json"))
-	if cfg.EgressCheckTailnetPeer != "100.64.1.2" {
-		t.Errorf("tailnet peer %q, want the laptop's 100.64.1.2", cfg.EgressCheckTailnetPeer)
-	}
 	if _, err := loadRunnerIdentity(cfg); err != nil {
 		t.Errorf("the runner would refuse its identity: %v", err)
 	}

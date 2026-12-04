@@ -28,9 +28,8 @@ func testBundle(t *testing.T) (TrustBundle, ssh.PublicKey) {
 		Name:    "smaug",
 		HostKey: authorizedLine(host),
 		Trust: runner.TrustFile{
-			OwnerPublicKey:         authorizedLine(owner),
-			Allowed:                []string{key.NewNode().Public().String()},
-			EgressCheckTailnetPeer: "100.64.1.2",
+			OwnerPublicKey: authorizedLine(owner),
+			Allowed:        []string{key.NewNode().Public().String()},
 		},
 	}, host
 }

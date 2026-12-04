@@ -35,7 +35,7 @@ type cliInvite struct {
 // approval prompt with answer, and waits for it to print the invite.
 func startCLIInvite(t *testing.T, configPath, answer string) *cliInvite {
 	t.Helper()
-	return startCLIInviteArgs(t, answer, "invite", "--config", configPath, "--tailnet-peer", "100.64.1.2")
+	return startCLIInviteArgs(t, answer, "invite", "--config", configPath)
 }
 
 // startCLIInviteArgs is startCLIInvite running the command line args.
@@ -120,9 +120,6 @@ func TestInviteAndJoinOverTailcat(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeTrustFromBundle(t, etc, "smaug", host+".pub", bundlePath, parsedInvite)
-	if got := loadTrustJSON(t, etc).EgressCheckTailnetPeer; got != "100.64.1.2" {
-		t.Errorf("trust.json tailnet peer = %q, want 100.64.1.2", got)
-	}
 
 	cfg, err := laptopdir.ReadConfig(configPath)
 	if err != nil {

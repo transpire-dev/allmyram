@@ -53,9 +53,6 @@ type LaptopHello struct {
 	ClientKey   ssh.PublicKey // the laptop's active client key
 	Revocations *trust.Revocations
 	NodeKey     key.NodePublic // the laptop's tailcat client key, which the member will admit
-	// TailnetPeer is for a runner's egress self-check. A sink invite has
-	// none.
-	TailnetPeer netip.Addr
 }
 
 // LaptopHooks are the laptop's decisions and writes, called in this order.
@@ -111,16 +108,11 @@ func RunLaptop(ctx context.Context, conn net.Conn, peer netip.Addr, inv Invite, 
 	if err := checkLaptopArgs(inv, signKey, hello, h); err != nil {
 		return Pending{}, err
 	}
-	var tailnetPeer string
-	if hello.TailnetPeer.IsValid() {
-		tailnetPeer = hello.TailnetPeer.String()
-	}
 	body, err := json.Marshal(laptopHelloBody{
 		Owner:         authorizedLine(hello.Owner),
 		ClientKey:     authorizedLine(hello.ClientKey),
 		Revocations:   hello.Revocations.Marshal(),
 		NodeKey:       hello.NodeKey.String(),
-		TailnetPeer:   tailnetPeer,
 		InviteSignKey: inv.SignKey,
 	})
 	if err != nil {
@@ -234,9 +226,6 @@ func RunLaptop(ctx context.Context, conn net.Conn, peer netip.Addr, inv Invite, 
 			Allowed:        []string{hello.NodeKey.String()},
 		},
 	}
-	if rh.role == trust.RoleRunner {
-		tb.Trust.EgressCheckTailnetPeer = hello.TailnetPeer.String()
-	}
 	bundle, err := SignBundle(signKey, tb)
 	if err != nil {
 		return fail(err)
@@ -279,9 +268,6 @@ func checkLaptopArgs(inv Invite, signKey ed25519.PrivateKey, hello LaptopHello, 
 	}
 	if hello.NodeKey.IsZero() {
 		return errors.New("join: the laptop hello needs a node key")
-	}
-	if hello.Role == trust.RoleRunner && !hello.TailnetPeer.IsValid() {
-		return errors.New("join: the laptop hello for a runner needs a tailnet peer")
 	}
 	return nil
 }

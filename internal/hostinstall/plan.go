@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/netip"
 	"os"
 	"regexp"
 	"strings"
@@ -28,7 +27,6 @@ type Plan struct {
 	Invite *join.Invite
 	// HostKeyIn and HostKeyPubIn are the contents of --host-key and FILE.pub.
 	HostKeyIn, HostKeyPubIn []byte
-	TailnetPeer             netip.Addr
 	// Registries is the parsed --registries file; RegistriesFromFlag says
 	// whether the owner gave one, so an empty list can be told from none.
 	Registries         []string
@@ -135,17 +133,6 @@ func PlanInstall(in Inputs, f Facts, invite io.Reader) (Plan, error) {
 	if runner && !in.Join && f.Joined && f.Record.Runner != nil &&
 		f.Record.Runner.Name != "" && f.Record.Runner.Name != name {
 		return p, fmt.Errorf("this runner is joined as %q, so --name %q would not match its certificate; rejoin it with --join, or drop --name", f.Record.Runner.Name, name)
-	}
-
-	if in.TailnetPeer != "" {
-		peer, err := netip.ParseAddr(in.TailnetPeer)
-		if err != nil {
-			return p, fmt.Errorf("--tailnet-peer %q is not an IP address: %w", in.TailnetPeer, err)
-		}
-		if !in.Join && !f.Joined {
-			return p, errors.New("--tailnet-peer goes into trust.json, which this runner does not have yet; add --join, or drop --tailnet-peer")
-		}
-		p.TailnetPeer = peer
 	}
 
 	if in.HostKey != "" {

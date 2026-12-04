@@ -35,9 +35,8 @@ func validTrustFile(t *testing.T) TrustFile {
 	t.Helper()
 	owner := trusttest.Ed25519Signer(t).PublicKey()
 	return TrustFile{
-		OwnerPublicKey:         string(ssh.MarshalAuthorizedKey(owner)),
-		Allowed:                []string{nodeKeyText(t)},
-		EgressCheckTailnetPeer: "100.80.88.77",
+		OwnerPublicKey: string(ssh.MarshalAuthorizedKey(owner)),
+		Allowed:        []string{nodeKeyText(t)},
 	}
 }
 
@@ -78,8 +77,47 @@ func TestLoadConfigReadsTrustFile(t *testing.T) {
 	if cfg.Owner == nil || string(cfg.Owner.Marshal()) != string(want.Marshal()) {
 		t.Errorf("Owner = %v, want %v", cfg.Owner, want)
 	}
-	if len(cfg.Allowed) != 1 || cfg.Allowed[0] != tf.Allowed[0] || cfg.EgressCheckTailnetPeer != "100.80.88.77" {
-		t.Errorf("Allowed %v, peer %q", cfg.Allowed, cfg.EgressCheckTailnetPeer)
+	if len(cfg.Allowed) != 1 || cfg.Allowed[0] != tf.Allowed[0] {
+		t.Errorf("Allowed %v", cfg.Allowed)
+	}
+}
+
+// Trust files written by earlier installs carry egress_check_tailnet_peer.
+// The runner still starts with one, and a trust file read from it is
+// written without the field.
+func TestLoadConfigIgnoresOldTailnetPeer(t *testing.T) {
+	dir := t.TempDir()
+	tf := validTrustFile(t)
+	old, err := json.Marshal(map[string]any{
+		"owner_public_key":          tf.OwnerPublicKey,
+		"allowed":                   tf.Allowed,
+		"egress_check_tailnet_peer": "100.80.88.77",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	trustPath := filepath.Join(dir, "trust.json")
+	if err := os.WriteFile(trustPath, old, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadConfig(writeRunnerJSON(t, dir, trustPath, ""))
+	if err != nil {
+		t.Fatalf("LoadConfig with an old trust.json: %v", err)
+	}
+	if len(cfg.Allowed) != 1 || cfg.Allowed[0] != tf.Allowed[0] {
+		t.Errorf("Allowed %v, want %v", cfg.Allowed, tf.Allowed)
+	}
+
+	var read TrustFile
+	if err := json.Unmarshal(old, &read); err != nil {
+		t.Fatal(err)
+	}
+	b, err := json.Marshal(read)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), "tailnet") {
+		t.Errorf("a trust file read from an old one is written as %s, want no tailnet peer", b)
 	}
 }
 
@@ -103,9 +141,7 @@ func TestLoadConfigRejectsBadTrust(t *testing.T) {
 		"empty allowed":  {edit: func(tf *TrustFile) { tf.Allowed = nil }, want: "allowed"},
 		"bad node key":   {edit: func(tf *TrustFile) { tf.Allowed = []string{"nodekey:abc"} }, want: "allowed"},
 		"empty node key": {edit: func(tf *TrustFile) { tf.Allowed = []string{""} }, want: "allowed"},
-		"bad peer":       {edit: func(tf *TrustFile) { tf.EgressCheckTailnetPeer = "laptop" }, want: "egress_check_tailnet_peer"},
-		"no peer":        {edit: func(tf *TrustFile) { tf.EgressCheckTailnetPeer = "" }, want: "egress_check_tailnet_peer"},
-		"unknown field":  {raw: `{"owner_public_key":"x","allowed":[],"egress_check_tailnet_peer":"1.2.3.4","extra":1}`, want: "extra"},
+		"unknown field":  {raw: `{"owner_public_key":"x","allowed":[],"extra":1}`, want: "extra"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -122,40 +158,6 @@ func TestLoadConfigRejectsBadTrust(t *testing.T) {
 			}
 			_, err := LoadConfig(writeRunnerJSON(t, dir, trustPath, ""))
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Errorf("err = %v, want one mentioning %q", err, tc.want)
-			}
-		})
-	}
-}
-
-// A sink's trust file has no tailnet peer, and every other field is checked
-// as a runner's is.
-func TestValidateSink(t *testing.T) {
-	tf := validTrustFile(t)
-	tf.EgressCheckTailnetPeer = ""
-	if err := tf.ValidateSink(); err != nil {
-		t.Fatalf("a sink trust file without a tailnet peer: %v", err)
-	}
-	b, err := json.Marshal(tf)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(b), "egress_check_tailnet_peer") {
-		t.Errorf("a sink trust file is written with an empty tailnet peer: %s", b)
-	}
-	for name, tc := range map[string]struct {
-		edit func(*TrustFile)
-		want string
-	}{
-		"a peer":        {func(tf *TrustFile) { tf.EgressCheckTailnetPeer = "100.80.88.77" }, "egress_check_tailnet_peer"},
-		"no owner":      {func(tf *TrustFile) { tf.OwnerPublicKey = "" }, "owner_public_key"},
-		"empty allowed": {func(tf *TrustFile) { tf.Allowed = nil }, "allowed"},
-		"bad node key":  {func(tf *TrustFile) { tf.Allowed = []string{"nodekey:abc"} }, "allowed"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			bad := tf
-			tc.edit(&bad)
-			if err := bad.ValidateSink(); err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("err = %v, want one mentioning %q", err, tc.want)
 			}
 		})

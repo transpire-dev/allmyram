@@ -280,7 +280,7 @@ func previousTrust(trustFile, stateDir string, role trust.Role, stderr io.Writer
 	if err != nil {
 		return nil, nil, err
 	}
-	_, owner, err := hosttrust.ParseMemberTrust(b, role)
+	_, owner, err := hosttrust.ParseMemberTrust(b)
 	if err != nil {
 		return nil, nil, unusable(trustFile, err)
 	}

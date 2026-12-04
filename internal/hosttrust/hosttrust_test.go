@@ -4,9 +4,10 @@
 package hosttrust
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
-	"net/netip"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -63,15 +64,12 @@ func hostKey(t *testing.T, dir string) ssh.PublicKey {
 // bundleFor signs a trust bundle in role for name and hk.
 func bundleFor(t *testing.T, priv ed25519.PrivateKey, role trust.Role, name string, hk ssh.PublicKey, owner ssh.PublicKey) []byte {
 	t.Helper()
-	tf := runner.TrustFile{OwnerPublicKey: line(owner), EgressCheckTailnetPeer: "100.64.1.2"}
+	tf := runner.TrustFile{OwnerPublicKey: line(owner)}
 	nk, err := key.NewNode().Public().MarshalText()
 	if err != nil {
 		t.Fatal(err)
 	}
 	tf.Allowed = []string{string(nk)}
-	if role == trust.RoleSink {
-		tf.EgressCheckTailnetPeer = ""
-	}
 	b, err := join.SignBundle(priv, join.TrustBundle{Role: role, Name: name, HostKey: line(hk), Trust: tf})
 	if err != nil {
 		t.Fatal(err)
@@ -99,7 +97,7 @@ func TestWriteTrustModeAndContents(t *testing.T) {
 	inv, priv := testInvite(t)
 	owner := trusttest.Ed25519Signer(t).PublicKey()
 	bundle := bundleFor(t, priv, trust.RoleRunner, "smaug", hk, owner)
-	if err := WriteTrust(etc, "smaug", hk, inv, bundle, netip.MustParseAddr("100.70.0.9"), os.Getgid()); err != nil {
+	if err := WriteTrust(etc, "smaug", hk, inv, bundle, os.Getgid()); err != nil {
 		t.Fatal(err)
 	}
 	assertGroupMode(t, filepath.Join(etc, TrustFileName), 0o640, os.Getgid())
@@ -107,8 +105,8 @@ func TestWriteTrustModeAndContents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(b), `"100.70.0.9"`) || !strings.Contains(string(b), line(owner)) {
-		t.Errorf("trust.json %s lacks the peer override or the owner", b)
+	if !strings.Contains(string(b), line(owner)) {
+		t.Errorf("trust.json %s lacks the owner", b)
 	}
 }
 
@@ -118,7 +116,7 @@ func TestWriteTrustRefusesWrongHostKey(t *testing.T) {
 	other := hostKey(t, t.TempDir())
 	inv, priv := testInvite(t)
 	bundle := bundleFor(t, priv, trust.RoleRunner, "smaug", hk, trusttest.Ed25519Signer(t).PublicKey())
-	if err := WriteTrust(etc, "smaug", other, inv, bundle, netip.Addr{}, -1); err == nil {
+	if err := WriteTrust(etc, "smaug", other, inv, bundle, -1); err == nil {
 		t.Fatal("WriteTrust accepted a bundle for another host key")
 	}
 	if _, err := os.Stat(filepath.Join(etc, TrustFileName)); !os.IsNotExist(err) {
@@ -126,40 +124,40 @@ func TestWriteTrustRefusesWrongHostKey(t *testing.T) {
 	}
 }
 
-func TestSetTailnetPeerKeepsTrust(t *testing.T) {
-	dir, etc := t.TempDir(), t.TempDir()
-	hk := hostKey(t, dir)
-	inv, priv := testInvite(t)
+// A trust.json written by an earlier install has egress_check_tailnet_peer.
+// ParseMemberTrust still reads it, and drops the field.
+func TestParseMemberTrustIgnoresOldTailnetPeer(t *testing.T) {
 	owner := trusttest.Ed25519Signer(t).PublicKey()
-	bundle := bundleFor(t, priv, trust.RoleRunner, "smaug", hk, owner)
-	if err := WriteTrust(etc, "smaug", hk, inv, bundle, netip.Addr{}, os.Getgid()); err != nil {
+	nk, err := key.NewNode().Public().MarshalText()
+	if err != nil {
 		t.Fatal(err)
 	}
-	before := readTrust(t, etc)
-	if err := SetTailnetPeer(etc, netip.MustParseAddr("100.70.0.10"), os.Getgid()); err != nil {
+	old, err := json.Marshal(map[string]any{
+		"owner_public_key":          line(owner),
+		"allowed":                   []string{string(nk)},
+		"egress_check_tailnet_peer": "100.64.1.2",
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
-	after := readTrust(t, etc)
-	if after.EgressCheckTailnetPeer != "100.70.0.10" {
-		t.Errorf("peer = %q, want 100.70.0.10", after.EgressCheckTailnetPeer)
+	tf, got, err := ParseMemberTrust(old)
+	if err != nil {
+		t.Fatalf("ParseMemberTrust of an old trust.json: %v", err)
 	}
-	if after.OwnerPublicKey != before.OwnerPublicKey || strings.Join(after.Allowed, ",") != strings.Join(before.Allowed, ",") {
-		t.Errorf("trust changed: before %+v, after %+v", before, after)
+	if !bytes.Equal(got.Marshal(), owner.Marshal()) || len(tf.Allowed) != 1 || tf.Allowed[0] != string(nk) {
+		t.Errorf("read %+v with owner %v, want the file's owner and node key", tf, got)
 	}
-	assertGroupMode(t, filepath.Join(etc, TrustFileName), 0o640, os.Getgid())
-}
-
-func readTrust(t *testing.T, etc string) runner.TrustFile {
-	t.Helper()
+	etc := t.TempDir()
+	if _, err := WriteTrustFile(etc, tf, LinuxTrustMode, -1); err != nil {
+		t.Fatal(err)
+	}
 	b, err := os.ReadFile(filepath.Join(etc, TrustFileName))
 	if err != nil {
 		t.Fatal(err)
 	}
-	tf, _, err := ParseMemberTrust(b, trust.RoleRunner)
-	if err != nil {
-		t.Fatal(err)
+	if strings.Contains(string(b), "tailnet") {
+		t.Errorf("rewritten trust.json %s, want no tailnet peer", b)
 	}
-	return tf
 }
 
 func TestSinkOwnerKey(t *testing.T) {

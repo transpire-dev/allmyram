@@ -96,7 +96,7 @@ func loadSinkState(stateDir string) (sinkState, error) {
 		return sinkState{}, err
 	}
 	var st sinkState
-	tf, owner, err := hosttrust.ParseMemberTrust(b, trust.RoleSink)
+	tf, owner, err := hosttrust.ParseMemberTrust(b)
 	if err != nil {
 		return sinkState{}, fmt.Errorf("%s: %w", trustPath, err)
 	}

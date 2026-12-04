@@ -198,7 +198,6 @@ type laptopHelloBody struct {
 	ClientKey     string `json:"client_key"`
 	Revocations   []byte `json:"revocations"`
 	NodeKey       string `json:"node_key"`
-	TailnetPeer   string `json:"tailnet_peer"`
 	InviteSignKey []byte `json:"invite_sign_key"`
 }
 

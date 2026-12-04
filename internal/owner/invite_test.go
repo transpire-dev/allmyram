@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"net/netip"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -28,8 +27,6 @@ import (
 	"allmyram.org/internal/trust"
 	"allmyram.org/internal/trust/trusttest"
 )
-
-var testTailnetPeer = netip.MustParseAddr("100.101.1.2")
 
 // newJoinLaptop is newLaptop on the real clock: the runner's side of a join
 // checks the host certificate against time.Now.
@@ -123,7 +120,7 @@ func runJoin(t *testing.T, l *Laptop, p join.RunnerParams, o joinOpts) joinRun {
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	must(t, err)
 	inv := join.Invite{Addr: testAddr(t), SignKey: pub}
-	hello, err := l.laptopHello(testTailnetPeer)
+	hello, err := l.laptopHello()
 	must(t, err)
 	hooks, release := l.joinHooks(o.approve, true)
 
@@ -417,7 +414,7 @@ func (p *pipeListener) Close() error                { p.closed.Store(true); retu
 // returns the runner's end, or nil when conn is nil (no runner comes).
 func startPipeInvite(t *testing.T, l *Laptop, opts InviteOptions, runnerNode key.NodePublic, failWrite int) (*Inviting, *pipeListener, net.Conn) {
 	t.Helper()
-	i, err := l.prepareInvite(ctx, opts)
+	i, err := l.prepareInvite(opts)
 	must(t, err)
 	ln := &pipeListener{}
 	var rc net.Conn
@@ -437,10 +434,7 @@ func startPipeInvite(t *testing.T, l *Laptop, opts InviteOptions, runnerNode key
 func TestWaitJoinsAndClosesListener(t *testing.T) {
 	l, _ := newJoinLaptop(t, 20*time.Hour)
 	p := newRunner(t, "smaug")
-	i, ln, rc := startPipeInvite(t, l, InviteOptions{TailnetPeer: testTailnetPeer, Approve: approveAll}, p.NodeKey, 0)
-	if i.TailnetPeer != testTailnetPeer {
-		t.Errorf("TailnetPeer = %s, want %s", i.TailnetPeer, testTailnetPeer)
-	}
+	i, ln, rc := startPipeInvite(t, l, InviteOptions{Approve: approveAll}, p.NodeKey, 0)
 	var res join.RunnerResult
 	var runnerErr error
 	done := make(chan struct{})
@@ -460,11 +454,8 @@ func TestWaitJoinsAndClosesListener(t *testing.T) {
 	if _, ok := runners(t, l)["smaug"]; !ok {
 		t.Error("smaug is not in client.json")
 	}
-	trustFile, err := join.VerifyBundle(i.Invite, res.Bundle, "smaug", p.HostKey.PublicKey(), trust.RoleRunner)
+	_, err = join.VerifyBundle(i.Invite, res.Bundle, "smaug", p.HostKey.PublicKey(), trust.RoleRunner)
 	must(t, err)
-	if trustFile.EgressCheckTailnetPeer != testTailnetPeer.String() {
-		t.Errorf("the runner's tailnet peer is %q, want %s", trustFile.EgressCheckTailnetPeer, testTailnetPeer)
-	}
 	if !ln.drained.Load() || !ln.closed.Load() {
 		t.Errorf("listener drained %v, closed %v; want both", ln.drained.Load(), ln.closed.Load())
 	}
@@ -480,7 +471,7 @@ func TestWaitPassesAtTerminal(t *testing.T) {
 		t.Run(fmt.Sprintf("atTerminal=%v", tc.atTerminal), func(t *testing.T) {
 			l, agent := newJoinLaptop(t, time.Hour)
 			p := newRunner(t, "smaug")
-			i, _, rc := startPipeInvite(t, l, InviteOptions{TailnetPeer: testTailnetPeer, Approve: approveAll, AtTerminal: tc.atTerminal}, p.NodeKey, 0)
+			i, _, rc := startPipeInvite(t, l, InviteOptions{Approve: approveAll, AtTerminal: tc.atTerminal}, p.NodeKey, 0)
 			done := make(chan error, 1)
 			go func() {
 				defer rc.Close()
@@ -498,7 +489,7 @@ func TestWaitPassesAtTerminal(t *testing.T) {
 
 func TestWaitGivesUpWithoutRunner(t *testing.T) {
 	l, _ := newJoinLaptop(t, 20*time.Hour)
-	i, ln, _ := startPipeInvite(t, l, InviteOptions{TailnetPeer: testTailnetPeer, Approve: approveAll, Wait: 50 * time.Millisecond}, key.NodePublic{}, 0)
+	i, ln, _ := startPipeInvite(t, l, InviteOptions{Approve: approveAll, Wait: 50 * time.Millisecond}, key.NodePublic{}, 0)
 	_, err := i.Wait(ctx)
 	if err == nil || !strings.Contains(err.Error(), "no runner joined") {
 		t.Fatalf("Wait = %v, want no runner joined", err)
@@ -510,7 +501,7 @@ func TestWaitGivesUpWithoutRunner(t *testing.T) {
 
 func TestPrepareInviteDefaultWait(t *testing.T) {
 	l, _ := newJoinLaptop(t, 20*time.Hour)
-	i, err := l.prepareInvite(ctx, InviteOptions{TailnetPeer: testTailnetPeer, Approve: approveAll})
+	i, err := l.prepareInvite(InviteOptions{Approve: approveAll})
 	must(t, err)
 	if i.wait != 15*time.Minute {
 		t.Errorf("wait = %s, want 15m", i.wait)
@@ -521,7 +512,7 @@ func TestWaitAckLostIsRecorded(t *testing.T) {
 	l, _ := newJoinLaptop(t, 20*time.Hour)
 	p := newRunner(t, "smaug")
 	// The laptop's fourth message is the acknowledgement.
-	i, _, rc := startPipeInvite(t, l, InviteOptions{TailnetPeer: testTailnetPeer, Approve: approveAll}, p.NodeKey, 4)
+	i, _, rc := startPipeInvite(t, l, InviteOptions{Approve: approveAll}, p.NodeKey, 4)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -541,23 +532,9 @@ func TestWaitAckLostIsRecorded(t *testing.T) {
 	}
 }
 
-func TestPrepareInviteDetectsTailnetIP(t *testing.T) {
-	fakeTailnet(t, []byte("100.101.1.2\n"), nil)
-	l, _ := newJoinLaptop(t, 20*time.Hour)
-	i, err := l.prepareInvite(ctx, InviteOptions{Approve: approveAll})
-	must(t, err)
-	if i.TailnetPeer != testTailnetPeer {
-		t.Errorf("TailnetPeer = %s, want the detected %s", i.TailnetPeer, testTailnetPeer)
-	}
-	fakeTailnet(t, nil, nil)
-	if _, err := l.prepareInvite(ctx, InviteOptions{Approve: approveAll}); err == nil || !strings.Contains(err.Error(), "--tailnet-peer") {
-		t.Errorf("prepareInvite without a tailnet IP = %v, want --tailnet-peer", err)
-	}
-}
-
 func TestStartInviteNeedsApprove(t *testing.T) {
 	l, _ := newJoinLaptop(t, 20*time.Hour)
-	if _, err := l.StartInvite(ctx, InviteOptions{TailnetPeer: testTailnetPeer}); err == nil {
+	if _, err := l.StartInvite(ctx, InviteOptions{}); err == nil {
 		t.Fatal("StartInvite without Approve succeeded")
 	}
 }

@@ -170,7 +170,6 @@ A JSON object:
 | Flag | Meaning |
 |---|---|
 | `--sink` | invite the sink rather than a runner |
-| `--tailnet-peer` | this laptop's tailnet IP, which the runner's egress self-check proves jobs can't reach; default found from Tailscale; not for a sink |
 
 An invite is good for 15 minutes and one connection. `invite` needs a
 terminal, since nothing else can approve.

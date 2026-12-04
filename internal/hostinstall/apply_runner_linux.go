@@ -7,7 +7,6 @@ package hostinstall
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -169,29 +168,10 @@ func ApplyRunner(p Plan, f Facts, stdout, stderr io.Writer) int {
 		return fail(err)
 	}
 
-	switch {
-	case p.Join:
+	if p.Join {
 		// WriteTrust rewrites trust.json, so the runner restarts even when a
 		// rejoin comes out the same: its host certificate is new.
 		if err := joinRunner(p, runnerGID, stdout, stderr); err != nil {
-			return fail(err)
-		}
-	case p.TailnetPeer.IsValid():
-		// The same peer again leaves trust.json alone, so it does not restart
-		// the runner and stop its jobs.
-		same, err := trustPeerIs(p.TailnetPeer.String())
-		if err != nil {
-			return fail(err)
-		}
-		if same {
-			// Still put its owner and mode right, as SetTailnetPeer would.
-			if err := os.Chown(trustPath, 0, runnerGID); err != nil {
-				return fail(err)
-			}
-			if err := os.Chmod(trustPath, hosttrust.LinuxTrustMode); err != nil {
-				return fail(err)
-			}
-		} else if err := hosttrust.SetTailnetPeer(etcDir, p.TailnetPeer, runnerGID); err != nil {
 			return fail(err)
 		}
 	}
@@ -477,22 +457,6 @@ func fileModTime(path string) (time.Time, bool) {
 	return st.ModTime(), true
 }
 
-// trustPeerIs reports whether trust.json already names peer as the egress
-// self-check's tailnet peer.
-func trustPeerIs(peer string) (bool, error) {
-	b, err := os.ReadFile(trustPath)
-	if err != nil {
-		return false, err
-	}
-	var tf struct {
-		Peer string `json:"egress_check_tailnet_peer"`
-	}
-	if err := json.Unmarshal(b, &tf); err != nil {
-		return false, fmt.Errorf("%s: %w", trustPath, err)
-	}
-	return tf.Peer == peer, nil
-}
-
 // installHostKey puts the runner's host key in place: the --host-key copy, or
 // a new one when there is none. A host certificate names one key, so one made
 // for another key is removed, and the runner must rejoin. The private half is
@@ -618,7 +582,7 @@ func joinRunner(p Plan, runnerGID int, stdout, stderr io.Writer) error {
 	if err != nil {
 		return failed(fmt.Sprintf("%s.pub: %v", hostKeyPath, err))
 	}
-	if err := hosttrust.WriteTrust(etcDir, p.Name, pub, *p.Invite, bundle.Bytes(), p.TailnetPeer, runnerGID); err != nil {
+	if err := hosttrust.WriteTrust(etcDir, p.Name, pub, *p.Invite, bundle.Bytes(), runnerGID); err != nil {
 		return failed(fmt.Sprintf("the trust bundle was refused, so trust.json is unchanged (%v)", err))
 	}
 	fmt.Fprintln(stdout, "joined as", p.Name)

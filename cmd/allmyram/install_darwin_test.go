@@ -224,7 +224,7 @@ func TestInstallJoinWritesConfigThatLoads(t *testing.T) {
 	cfg := loadWrittenConfig(t, e.path("runner.json"))
 	if cfg.Backend != runner.BackendLima || cfg.Name != "mac" || cfg.StateDir != e.state || cfg.RepoDir != e.path("repos") ||
 		cfg.Limactl != e.limactl || cfg.TrustFile != e.path("trust.json") || cfg.HostKey != e.path("runner-host-key") ||
-		cfg.EgressCheckTailnetPeer != "100.64.1.2" || len(cfg.Allowed) != 1 || !keysEqual(cfg.Owner, h.owner.PublicKey()) {
+		len(cfg.Allowed) != 1 || !keysEqual(cfg.Owner, h.owner.PublicKey()) {
 		t.Errorf("config %+v", cfg)
 	}
 	if _, err := loadRunnerIdentity(cfg); err != nil {
@@ -241,24 +241,6 @@ func TestInstallJoinWritesConfigThatLoads(t *testing.T) {
 			t.Errorf("plist lacks %q:\n%s", want, plist)
 		}
 	}
-}
-
-// --tailnet-peer with a join puts that address in trust.json in place of the
-// laptop's; without a join it changes a joined runner's trust.json.
-func TestInstallTailnetPeer(t *testing.T) {
-	e := newInstallEnv(t)
-	h := newHoard(t)
-	installJoined(t, e, h, "--tailnet-peer", "100.64.0.9")
-	if got := loadWrittenConfig(t, e.path("runner.json")).EgressCheckTailnetPeer; got != "100.64.0.9" {
-		t.Errorf("tailnet peer %s after a join with --tailnet-peer, want 100.64.0.9", got)
-	}
-	if code, out, errs := e.install(t, "--tailnet-peer", "100.64.0.10"); code != 0 {
-		t.Fatalf("rerun with --tailnet-peer = %d, want 0\nstdout: %s\nstderr: %s", code, out, errs)
-	}
-	if got := loadWrittenConfig(t, e.path("runner.json")).EgressCheckTailnetPeer; got != "100.64.0.10" {
-		t.Errorf("tailnet peer %s after a rerun with --tailnet-peer, want 100.64.0.10", got)
-	}
-	assertMode(t, e.path("trust.json"), 0o600)
 }
 
 // A rerun without flags keeps what earlier runs were given and the join. A
@@ -364,9 +346,8 @@ func TestInstallJoinFailures(t *testing.T) {
 	other := newHoard(t)
 	setInstallJoin(t, func(_ context.Context, _ join.Invite, p join.RunnerParams, _, _ string, _, _ io.Writer) ([]byte, error) {
 		return join.SignBundle(other.priv, join.TrustBundle{Role: trust.RoleRunner, Name: p.Name, HostKey: authorizedLine(p.HostKey.PublicKey()), Trust: runner.TrustFile{
-			OwnerPublicKey:         authorizedLine(other.owner.PublicKey()),
-			Allowed:                []string{nodeKeyText(t)},
-			EgressCheckTailnetPeer: "100.64.1.2",
+			OwnerPublicKey: authorizedLine(other.owner.PublicKey()),
+			Allowed:        []string{nodeKeyText(t)},
 		}})
 	})
 	code, _, errs = e.join(t, h.inv)
@@ -389,12 +370,9 @@ func TestInstallRefusesBadInputs(t *testing.T) {
 		"no limactl":       {args: func(e installEnv) []string { return nil }, want: "--limactl"},
 		"relative limactl": {args: func(e installEnv) []string { return []string{"--limactl", "bin/limactl"} }, want: "absolute"},
 		"missing limactl":  {args: func(e installEnv) []string { return []string{"--limactl", "/nonexistent/limactl"} }, want: "/nonexistent/limactl"},
-		"bad peer": {args: func(e installEnv) []string {
-			return []string{"--limactl", e.limactl, "--join", "--tailnet-peer", "laptop"}
-		}, stdin: newHoard(t).inv.String() + "\n", want: "laptop"},
-		"peer without a join": {args: func(e installEnv) []string {
+		"tailnet peer": {args: func(e installEnv) []string {
 			return []string{"--limactl", e.limactl, "--tailnet-peer", "100.64.0.9"}
-		}, want: "--join"},
+		}, want: "-tailnet-peer"},
 		"bad name":         {args: func(e installEnv) []string { return []string{"--limactl", e.limactl, "--name", "Mac_Book"} }, want: "Mac_Book"},
 		"missing host key": {args: func(e installEnv) []string { return []string{"--limactl", e.limactl, "--host-key", "/nonexistent/k"} }, want: "/nonexistent/k"},
 		"missing registries": {args: func(e installEnv) []string {

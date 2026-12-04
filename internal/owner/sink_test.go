@@ -64,9 +64,6 @@ func TestCommitSinkSignsRecord(t *testing.T) {
 	if err != nil || sinkErr != nil {
 		t.Fatalf("join: Wait %v, sink %v", err, sinkErr)
 	}
-	if i.TailnetPeer.IsValid() {
-		t.Errorf("a sink invite has tailnet peer %s, want none", i.TailnetPeer)
-	}
 	if pd.Role != trust.RoleSink || pd.ClientNodeKey != p.ClientNodeKey {
 		t.Errorf("Wait = %+v, want the sink and its client key", pd)
 	}
@@ -138,7 +135,7 @@ func TestJoinRefusesNameOfOtherKind(t *testing.T) {
 // runJoinRole is runJoin for an invite in role.
 func runJoinRole(t *testing.T, l *Laptop, p join.RunnerParams, role trust.Role, onSave func()) joinRun {
 	t.Helper()
-	i, _, rc := startPipeInvite(t, l, InviteOptions{Role: role, TailnetPeer: testTailnetPeer, Approve: approveAll}, p.NodeKey, 0)
+	i, _, rc := startPipeInvite(t, l, InviteOptions{Role: role, Approve: approveAll}, p.NodeKey, 0)
 	var run joinRun
 	done := make(chan struct{})
 	go func() {

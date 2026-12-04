@@ -111,8 +111,6 @@ func TestPlanRefusals(t *testing.T) {
 		{"no gpasswd", func(_ *Inputs, f *Facts) { f.Tools["gpasswd"] = false }, "", "gpasswd"},
 		{"name not a label", func(in *Inputs, _ *Facts) { in.Name = "Bad_Name" }, "", "--name"},
 		{"hostname not a label", func(_ *Inputs, f *Facts) { f.Hostname = "Smaug_1" }, "", "--name"},
-		{"peer not an IP", func(in *Inputs, f *Facts) { in.TailnetPeer = "laptop"; f.Joined = true }, "", "not an IP"},
-		{"peer without join", func(in *Inputs, _ *Facts) { in.TailnetPeer = "100.64.0.9" }, "", "add --join"},
 		{"host key mismatch", func(in *Inputs, _ *Facts) { in.HostKey = mismatch }, "", "not its public half"},
 		{"host key unreadable", func(in *Inputs, _ *Facts) { in.HostKey = filepath.Join(dir, "none") }, "", "--host-key"},
 		{"registries line", func(in *Inputs, _ *Facts) { in.Registries = badRegs }, "", "line 3 is not host[:port]"},
@@ -153,13 +151,13 @@ func TestPlanAcceptsGoodInputs(t *testing.T) {
 	key := writeKeyPair(t, dir, "k")
 	regs := writeFile(t, dir, "regs", "# owner's\nregistry.example.com:5000\n\nghcr.io # images\n")
 	in := runnerInputs()
-	in.Join, in.HostKey, in.Registries, in.TailnetPeer, in.Name = true, key, regs, "100.64.0.9", "smaug"
+	in.Join, in.HostKey, in.Registries, in.Name = true, key, regs, "smaug"
 	in.AutoUpdate = "on"
 	p, err := PlanInstall(in, goodFacts(), strings.NewReader(testInviteLine(t)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p.Name != "smaug" || !p.Join || p.Invite == nil || p.TailnetPeer.String() != "100.64.0.9" {
+	if p.Name != "smaug" || !p.Join || p.Invite == nil {
 		t.Errorf("plan = %+v", p)
 	}
 	if !reflect.DeepEqual(p.Registries, []string{"registry.example.com:5000", "ghcr.io"}) || !p.RegistriesFromFlag {

@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/netip"
 	"os"
 	"regexp"
 
@@ -28,37 +27,22 @@ type TrustFile struct {
 	// Allowed lists the tailcat node keys ("nodekey:" and 64 hex digits) of the
 	// clients that may connect.
 	Allowed []string `json:"allowed"`
-	// EgressCheckTailnetPeer is a tailnet address the egress self-check
-	// proves a job cannot reach. A sink, which runs no jobs, has none.
-	EgressCheckTailnetPeer string `json:"egress_check_tailnet_peer,omitempty"`
+	// IgnoredTailnetPeer accepts egress_check_tailnet_peer, which trust files
+	// written by earlier installs carry, so those runners still start under
+	// the strict decoders. Its value is dropped and the field is never
+	// written.
+	IgnoredTailnetPeer ignoredField `json:"egress_check_tailnet_peer,omitzero"`
 }
 
-// Validate checks every field of a runner's trust file, so a bad one stops
-// the runner at start.
+// ignoredField reads any JSON value and keeps none of it. It is always the
+// zero value, so omitzero leaves it out of what is written.
+type ignoredField struct{}
+
+func (*ignoredField) UnmarshalJSON([]byte) error { return nil }
+
+// Validate checks every field of a member's trust file, so a bad one stops
+// the runner or sink at start.
 func (t TrustFile) Validate() error {
-	if err := t.validateMember(); err != nil {
-		return err
-	}
-	if _, err := netip.ParseAddr(t.EgressCheckTailnetPeer); err != nil {
-		return fmt.Errorf("egress_check_tailnet_peer: %w", err)
-	}
-	return nil
-}
-
-// ValidateSink checks every field of a sink's trust file. A sink runs no
-// jobs, so it has no egress self-check and no tailnet peer for one.
-func (t TrustFile) ValidateSink() error {
-	if err := t.validateMember(); err != nil {
-		return err
-	}
-	if t.EgressCheckTailnetPeer != "" {
-		return errors.New("egress_check_tailnet_peer must be empty for a sink, which runs no jobs")
-	}
-	return nil
-}
-
-// validateMember checks the fields every member's trust file has.
-func (t TrustFile) validateMember() error {
 	if _, err := t.owner(); err != nil {
 		return err
 	}

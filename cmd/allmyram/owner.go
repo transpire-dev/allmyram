@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"net/netip"
 	"os"
 	"os/signal"
 	"slices"
@@ -78,10 +77,9 @@ func runInit(args []string, stdout, stderr io.Writer) int {
 }
 
 func runInvite(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	fs := newFlagSet("invite", "on the laptop to add a runner, or to rejoin one. It prints the tailnet IP the runner's egress self-check will prove a job cannot reach, and an invite: a secret to paste into `sudo allmyram-warden install --name NAME --join` on a Linux runner, or `allmyram install --name NAME --join` on a Mac, within 15 minutes. When the runner connects, check that both screens show the same fingerprint, then approve; once it joins, the laptop gives it the sink record, if it holds one, as soon as its service answers. With --sink it invites the sink instead, which collects the runners' telemetry: paste the invite into `sudo allmyram-warden install --role sink --name NAME --join` there, and once it joins the owner key signs a record making it the runners' sink (one Touch ID prompt), which goes to every runner, and the laptop sends the sink the runner list once its service answers. It needs a terminal, since nothing else can approve.", stderr)
+	fs := newFlagSet("invite", "on the laptop to add a runner, or to rejoin one. It prints an invite: a secret to paste into `sudo allmyram-warden install --name NAME --join` on a Linux runner, or `allmyram install --name NAME --join` on a Mac, within 15 minutes. When the runner connects, check that both screens show the same fingerprint, then approve; once it joins, the laptop gives it the sink record, if it holds one, as soon as its service answers. With --sink it invites the sink instead, which collects the runners' telemetry: paste the invite into `sudo allmyram-warden install --role sink --name NAME --join` there, and once it joins the owner key signs a record making it the runners' sink (one Touch ID prompt), which goes to every runner, and the laptop sends the sink the runner list once its service answers. It needs a terminal, since nothing else can approve.", stderr)
 	configPath := configFlag(fs)
 	sink := fs.Bool("sink", false, "invite the sink rather than a runner")
-	peerFlag := fs.String("tailnet-peer", "", "this laptop's tailnet IP (default: found from Tailscale); not for a sink")
 	verbose := verboseFlag(fs)
 	if code, ok := parseFlags(fs, args); !ok {
 		return code
@@ -89,18 +87,6 @@ func runInvite(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	role := trust.RoleRunner
 	if *sink {
 		role = trust.RoleSink
-		if *peerFlag != "" {
-			fmt.Fprintln(stderr, "allmyram invite: --tailnet-peer is for a runner's egress self-check; a sink has none")
-			return 2
-		}
-	}
-	var peer netip.Addr
-	if *peerFlag != "" {
-		var err error
-		if peer, err = netip.ParseAddr(*peerFlag); err != nil {
-			fmt.Fprintf(stderr, "allmyram invite: --tailnet-peer: %v\n", err)
-			return 2
-		}
 	}
 	fail := func(err error) int {
 		fmt.Fprintf(stderr, "allmyram invite: %v\n", err)
@@ -118,8 +104,7 @@ func runInvite(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	opts := owner.InviteOptions{
-		Role:        role,
-		TailnetPeer: peer,
+		Role: role,
 		Approve: func(ctx context.Context, p join.Pending) (bool, error) {
 			return askApprovalUntil(ctx, stdin, stderr, p)
 		},
@@ -135,7 +120,6 @@ func runInvite(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if *sink {
 		fmt.Fprintf(stdout, "invite (a secret until it is used; paste it into `allmyram join --sink` on the sink within %s):\n%s\n", owner.InviteWait, inviting.Invite)
 	} else {
-		fmt.Fprintf(stdout, "tailnet IP for the runner's egress self-check: %s\n", inviting.TailnetPeer)
 		fmt.Fprintf(stdout, "invite (a secret until it is used; paste it into allmyram-warden install --join on the runner, or allmyram install --join on a Mac, within %s):\n%s\n", owner.InviteWait, inviting.Invite)
 	}
 	fmt.Fprintf(stderr, "waiting for the %s to connect...\n", role)

@@ -243,10 +243,6 @@ func TestFinishChecks(t *testing.T) {
 			})
 			return func(f *finishMsg) { f.Bundle = b }
 		}},
-		{"bundle naming another tailnet peer", "tailnet peer", func(t *testing.T, r *rig) func(*finishMsg) {
-			b := r.bundle(t, func(b *TrustBundle) { b.Trust.EgressCheckTailnetPeer = "100.64.9.9" })
-			return func(f *finishMsg) { f.Bundle = b }
-		}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -299,9 +295,8 @@ func (r *rig) bundle(t *testing.T, change func(*TrustBundle)) []byte {
 		Name:    r.params.Name,
 		HostKey: authorizedLine(r.params.HostKey.PublicKey()),
 		Trust: runner.TrustFile{
-			OwnerPublicKey:         authorizedLine(r.owner.PublicKey()),
-			Allowed:                []string{r.hello.NodeKey.String()},
-			EgressCheckTailnetPeer: r.hello.TailnetPeer.String(),
+			OwnerPublicKey: authorizedLine(r.owner.PublicKey()),
+			Allowed:        []string{r.hello.NodeKey.String()},
 		},
 	}
 	change(&b)
@@ -375,13 +370,6 @@ func TestRevealChecks(t *testing.T) {
 			line := hostCertLine(t, r.day, r.hello.ClientKey, "client", time.Now())
 			return func(b *laptopHelloBody) { b.ClientKey = line }
 		}},
-		{"bad tailnet IP", "tailnet", func(t *testing.T, r *rig) func(*laptopHelloBody) {
-			return func(b *laptopHelloBody) { b.TailnetPeer = "100.64.1" }
-		}},
-		// Only a sink invite leaves the tailnet peer out.
-		{"no tailnet IP for a runner", "no tailnet address for the egress self-check", func(t *testing.T, r *rig) func(*laptopHelloBody) {
-			return func(b *laptopHelloBody) { b.TailnetPeer = "" }
-		}},
 		{"forged revocation", "revocations", func(t *testing.T, r *rig) func(*laptopHelloBody) {
 			other := trusttest.Ed25519Signer(t)
 			revs := setOf(t, other.PublicKey(), revocationOf(t, other)).Marshal()
@@ -398,7 +386,6 @@ func TestRevealChecks(t *testing.T) {
 			ClientKey:     authorizedLine(r.hello.ClientKey),
 			Revocations:   r.laptopRevs.Marshal(),
 			NodeKey:       r.hello.NodeKey.String(),
-			TailnetPeer:   r.hello.TailnetPeer.String(),
 			InviteSignKey: r.inv.SignKey,
 		}
 	}
@@ -412,11 +399,10 @@ func TestRevealChecks(t *testing.T) {
 			t.Fatalf("shown %d fingerprints, want 1", len(r.shown))
 		}
 	})
-	t.Run("sink takes a reveal without a tailnet IP", func(t *testing.T) {
+	t.Run("sink takes a reveal", func(t *testing.T) {
 		r := newRig(t)
 		r.asSink()
 		body := honest(r)
-		body.TailnetPeer = ""
 		if err := revealTo(t, r, body); !errors.Is(err, ErrRefused) {
 			t.Fatalf("sink: %v, want ErrRefused after accepting the reveal", err)
 		}

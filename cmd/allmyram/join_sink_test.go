@@ -78,7 +78,7 @@ func TestJoinSinkWritesTrustFile(t *testing.T) {
 	if err := json.Unmarshal(b, &tf); err != nil {
 		t.Fatal(err)
 	}
-	if err := tf.ValidateSink(); err != nil {
+	if err := tf.Validate(); err != nil {
 		t.Errorf("trust.json: %v", err)
 	}
 	if tf.OwnerPublicKey != authorizedLine(owner.PublicKey()) {

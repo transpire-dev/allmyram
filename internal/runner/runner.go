@@ -102,19 +102,13 @@ type Config struct {
 	// once no run has a sandbox. Default 5m.
 	VMIdleStop time.Duration
 
-	// TrustFile (trust_file) is the trust.json holding the owner key, the
-	// allowed client node keys and the egress check's tailnet peer. Required.
+	// TrustFile (trust_file) is the trust.json holding the owner key and the
+	// allowed client node keys. Required.
 	// On Linux it is root-owned, out of the runner's reach; a Mac runner runs
 	// as the Mac's owner, who owns it.
 	TrustFile string
 	// Owner is the owner's public key, from the trust file.
 	Owner ssh.PublicKey
-	// EgressCheckTailnetPeer is the tailnet address of another machine, such
-	// as the laptop. The egress self-check proves a job can reach neither it
-	// nor anything else but through the proxy. It should be a machine that is
-	// up: a down host drops packets whether or not egress is blocked, which
-	// weakens the check. From the trust file.
-	EgressCheckTailnetPeer string
 	// Allowed lists the tailcat node keys ("nodekey:...") of the clients that
 	// may connect. From the trust file.
 	Allowed []string
@@ -316,7 +310,7 @@ func LoadConfig(path string) (Config, error) {
 		return Config{}, fmt.Errorf("%s: %w", cfg.TrustFile, err)
 	}
 	cfg.Owner, _ = tf.owner()
-	cfg.Allowed, cfg.EgressCheckTailnetPeer = tf.Allowed, tf.EgressCheckTailnetPeer
+	cfg.Allowed = tf.Allowed
 	return cfg, nil
 }
 
@@ -324,9 +318,8 @@ func LoadConfig(path string) (Config, error) {
 // JSON LoadConfig reads. Fields at their zero value are left out, so
 // LoadConfig fills in their defaults. With BackendLima the fields LoadConfig
 // derives from state_dir, and proxy_listen, are left out too: LoadConfig
-// refuses them there, and a config it returned must load again. Owner,
-// Allowed and EgressCheckTailnetPeer come from the trust file and are not
-// written. A zero OwnerReserve or ZFSCacheShare is left out too, so here it
+// refuses them there, and a config it returned must load again. Owner
+// and Allowed come from the trust file and are not written. A zero OwnerReserve or ZFSCacheShare is left out too, so here it
 // means the default, not none.
 func WriteConfig(path string, c Config) error {
 	f := configFile{

@@ -38,10 +38,6 @@ type InviteOptions struct {
 	// Role is the role of the member invited: RoleRunner (the default when
 	// empty) or RoleSink.
 	Role trust.Role
-	// TailnetPeer is the laptop's tailnet IP, which a runner's egress
-	// self-check proves a job cannot reach. The zero value means
-	// DetectTailnetIP. A sink invite has none.
-	TailnetPeer netip.Addr
 	// Approve shows the owner the pending runner, with the fingerprint both
 	// screens show, and returns the owner's decision. Required.
 	Approve func(context.Context, join.Pending) (bool, error)
@@ -69,9 +65,6 @@ type Inviting struct {
 	Invite join.Invite
 	// Role is the role of the member invited.
 	Role trust.Role
-	// TailnetPeer is the tailnet IP a runner will be given, detected or as
-	// passed; zero for a sink.
-	TailnetPeer netip.Addr
 	// SinkPush says which runners the new sink record reached, once Wait
 	// has joined a sink.
 	SinkPush PushReport
@@ -91,7 +84,7 @@ type Inviting struct {
 // with a fresh invite signing key, and returns the invite to give the runner.
 // Call Wait next; it closes the listener.
 func (l *Laptop) StartInvite(ctx context.Context, opts InviteOptions) (*Inviting, error) {
-	i, err := l.prepareInvite(ctx, opts)
+	i, err := l.prepareInvite(opts)
 	if err != nil {
 		return nil, err
 	}
@@ -105,7 +98,7 @@ func (l *Laptop) StartInvite(ctx context.Context, opts InviteOptions) (*Inviting
 
 // prepareInvite does everything StartInvite does before it listens, so a
 // laptop that cannot finish a join fails before an invite is shown.
-func (l *Laptop) prepareInvite(ctx context.Context, opts InviteOptions) (*Inviting, error) {
+func (l *Laptop) prepareInvite(opts InviteOptions) (*Inviting, error) {
 	if opts.Approve == nil {
 		return nil, errors.New("owner: an invite needs an Approve callback")
 	}
@@ -117,19 +110,8 @@ func (l *Laptop) prepareInvite(ctx context.Context, opts InviteOptions) (*Inviti
 	default:
 		return nil, fmt.Errorf("owner: cannot invite a member in role %q", role)
 	}
-	// Only a runner runs the egress self-check the tailnet peer is for.
-	var peer netip.Addr
-	if role == trust.RoleRunner {
-		peer = opts.TailnetPeer
-		if !peer.IsValid() {
-			var err error
-			if peer, err = DetectTailnetIP(ctx); err != nil {
-				return nil, err
-			}
-		}
-	}
 	// What the join's hello needs, checked now.
-	if _, err := l.laptopHello(peer); err != nil {
+	if _, err := l.laptopHello(); err != nil {
 		return nil, err
 	}
 	wait := opts.Wait
@@ -141,14 +123,13 @@ func (l *Laptop) prepareInvite(ctx context.Context, opts InviteOptions) (*Inviti
 		return nil, err
 	}
 	return &Inviting{
-		Invite:      join.Invite{SignKey: pub},
-		Role:        role,
-		TailnetPeer: peer,
-		laptop:      l,
-		approve:     opts.Approve,
-		atTerminal:  opts.AtTerminal,
-		wait:        wait,
-		signKey:     priv,
+		Invite:     join.Invite{SignKey: pub},
+		Role:       role,
+		laptop:     l,
+		approve:    opts.Approve,
+		atTerminal: opts.AtTerminal,
+		wait:       wait,
+		signKey:    priv,
 	}, nil
 }
 
@@ -217,7 +198,7 @@ func (i *Inviting) join(ctx context.Context, conn net.Conn) (join.Pending, error
 	if err != nil {
 		return join.Pending{}, fmt.Errorf("owner: the runner's connection has no IP address: %w", err)
 	}
-	hello, err := i.laptop.laptopHello(i.TailnetPeer)
+	hello, err := i.laptop.laptopHello()
 	if err != nil {
 		return join.Pending{}, err
 	}
@@ -228,7 +209,7 @@ func (i *Inviting) join(ctx context.Context, conn net.Conn) (join.Pending, error
 }
 
 // laptopHello is what the laptop tells a joining runner about itself.
-func (l *Laptop) laptopHello(tailnetPeer netip.Addr) (join.LaptopHello, error) {
+func (l *Laptop) laptopHello() (join.LaptopHello, error) {
 	cfg, err := l.Dir.ReadConfig()
 	if err != nil {
 		return join.LaptopHello{}, err
@@ -254,7 +235,6 @@ func (l *Laptop) laptopHello(tailnetPeer netip.Addr) (join.LaptopHello, error) {
 		ClientKey:   client.PublicKey(),
 		Revocations: revs,
 		NodeKey:     node,
-		TailnetPeer: tailnetPeer,
 	}, nil
 }
 

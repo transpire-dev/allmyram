@@ -11,7 +11,6 @@ import (
 	"errors"
 	"io"
 	"net"
-	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -81,9 +80,8 @@ func newHostKey(t *testing.T, dir string) string {
 func signedBundle(t *testing.T, dir string, priv ed25519.PrivateKey, name, hostPubPath string) (string, runner.TrustFile) {
 	t.Helper()
 	tf := runner.TrustFile{
-		OwnerPublicKey:         authorizedLine(trusttest.Ed25519Signer(t).PublicKey()),
-		Allowed:                []string{nodeKeyText(t)},
-		EgressCheckTailnetPeer: "100.64.1.2",
+		OwnerPublicKey: authorizedLine(trusttest.Ed25519Signer(t).PublicKey()),
+		Allowed:        []string{nodeKeyText(t)},
 	}
 	b, err := join.SignBundle(priv, join.TrustBundle{Role: trust.RoleRunner, Name: name, HostKey: authorizedLine(parsePub(t, hostPubPath)), Trust: tf})
 	if err != nil {
@@ -166,7 +164,6 @@ func (l *laptopSide) run(t *testing.T, ctx context.Context, conn net.Conn, runne
 		ClientKey:   trusttest.Ed25519Signer(t).PublicKey(),
 		Revocations: l.revs,
 		NodeKey:     key.NewNode().Public(),
-		TailnetPeer: netip.MustParseAddr("100.64.1.2"),
 	}
 	l.pending, l.err = join.RunLaptop(ctx, conn, transport.NodeAddr(runnerNode), l.inv, l.priv, hello, join.LaptopHooks{
 		IsReplacement: func(string, ssh.PublicKey, tailcat.Addr) bool { return false },
@@ -285,7 +282,7 @@ func TestPreviousTrust(t *testing.T) {
 
 	ownerKey := trusttest.Ed25519Signer(t)
 	tf, err := json.Marshal(runner.TrustFile{
-		OwnerPublicKey: authorizedLine(ownerKey.PublicKey()), Allowed: []string{nodeKeyText(t)}, EgressCheckTailnetPeer: "100.64.1.2",
+		OwnerPublicKey: authorizedLine(ownerKey.PublicKey()), Allowed: []string{nodeKeyText(t)},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -323,7 +320,7 @@ func TestPreviousTrust(t *testing.T) {
 		t.Errorf("corrupt revocations: previousTrust error = %v, want one naming %s and the way forward", err, cfg.RevocationsFile())
 	}
 
-	// trust.json is read as strictly as set-tailnet-peer reads it.
+	// trust.json is read strictly: an unknown field is refused.
 	var fields map[string]any
 	if err := json.Unmarshal(tf, &fields); err != nil {
 		t.Fatal(err)
@@ -417,7 +414,7 @@ func writeOwnerState(t *testing.T, dir string, a, b ssh.Signer) (string, string)
 		t.Fatal(err)
 	}
 	tf, err := json.Marshal(runner.TrustFile{
-		OwnerPublicKey: authorizedLine(a.PublicKey()), Allowed: []string{nodeKeyText(t)}, EgressCheckTailnetPeer: "100.64.1.2",
+		OwnerPublicKey: authorizedLine(a.PublicKey()), Allowed: []string{nodeKeyText(t)},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -595,7 +592,7 @@ func writeTrustFromBundle(t *testing.T, etc, name, hostPubPath, bundlePath strin
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := hosttrust.WriteTrust(etc, name, hostKey, inv, bundle, netip.Addr{}, -1); err != nil {
+	if err := hosttrust.WriteTrust(etc, name, hostKey, inv, bundle, -1); err != nil {
 		t.Fatalf("write trust of the join's bundle: %v", err)
 	}
 }

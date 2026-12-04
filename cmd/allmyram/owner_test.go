@@ -40,7 +40,7 @@ func TestOwnerCommandsHelp(t *testing.T) {
 		flags []string
 	}{
 		{[]string{"init", "-h"}, []string{"-owner-key", "-agent-socket", "-new-owner", "-config"}},
-		{[]string{"invite", "-h"}, []string{"-tailnet-peer", "-config"}},
+		{[]string{"invite", "-h"}, []string{"-sink", "-config"}},
 		{[]string{"revoke", "-h"}, []string{"-config"}},
 		{[]string{"rotate-client-key", "-h"}, []string{"-config"}},
 		{[]string{"renew", "-h"}, []string{"-config"}},
@@ -470,7 +470,7 @@ func TestInviteNeedsTerminal(t *testing.T) {
 	configPath, agent := laptopWithDayKey(t, time.Hour)
 	before := agent.Signs()
 	start := time.Now()
-	code, out, errs := runCmd(t, "invite", "--config", configPath, "--tailnet-peer", "100.64.1.2")
+	code, out, errs := runCmd(t, "invite", "--config", configPath)
 	if code != 1 || out != "" || !strings.Contains(errs, "terminal") {
 		t.Errorf("invite without a terminal: code=%d stdout=%q stderr=%q, want 1 saying it needs a terminal", code, out, errs)
 	}
@@ -624,11 +624,6 @@ func TestInviteOutputNamesSink(t *testing.T) {
 	errb.Reset()
 	if code := reportSinkSet(owner.PushReport{Reached: []string{"a"}}, nil, &out, &errb); code != 0 || out.String() != "reached: a\n" {
 		t.Errorf("sink set: code=%d stdout=%q stderr=%q", code, out.String(), errb.String())
-	}
-
-	code, _, errs := runCmd(t, "invite", "--sink", "--tailnet-peer", "100.64.1.2")
-	if code != 2 || !strings.Contains(errs, "--tailnet-peer") {
-		t.Errorf("invite --sink --tailnet-peer: code=%d stderr=%q, want 2 naming the flag", code, errs)
 	}
 }
 

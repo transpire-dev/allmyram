@@ -14,7 +14,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"net/netip"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -53,14 +52,14 @@ const (
 
 const installWhen = `on an Apple-silicon Mac, as its owner (never root or sudo), to install or upgrade it as an allmyram runner. It copies this binary into ~/Library/Application Support/allmyram, which also keeps --limactl, --name, --host-key and --registries so a rerun can omit them, writes the runner's config and the LaunchAgent name.allmyram.runner, restarts the agent and waits up to 5 minutes for the runner's start-up egress self-check.
 
-With --join it joins the owner's hoard by invite, as allmyram-warden install --join does on Linux: run allmyram invite on the laptop, paste the invite here when asked (or give it as one line of stdin), compare the fingerprint shown here with the laptop's, and approve on the laptop. The join keeps the host certificate, the revocations and trust.json (owner key, allowed client node keys, tailnet peer) in that directory. Without a join (now or on an earlier run) it installs everything but the agent, says what to do next, and exits 2.
+With --join it joins the owner's hoard by invite, as allmyram-warden install --join does on Linux: run allmyram invite on the laptop, paste the invite here when asked (or give it as one line of stdin), compare the fingerprint shown here with the laptop's, and approve on the laptop. The join keeps the host certificate, the revocations and trust.json (owner key, allowed client node keys) in that directory. Without a join (now or on an earlier run) it installs everything but the agent, says what to do next, and exits 2.
 
 Exit status: 0 when the self-check passed; 1 when anything failed, including the join, the self-check (after the runner rebuilt the VM and checked again), the agent stopping, or no verdict in 5 minutes; 2 when the runner awaits a join. See docs/how-to/add-a-mac-runner.md, which also says how to undo it.`
 
 // installInputs are the flags given to `allmyram install`.
 type installInputs struct {
-	limactl, name, hostKey, peer, registries string
-	join                                     bool
+	limactl, name, hostKey, registries string
+	join                               bool
 }
 
 // installLayout is where the install puts things, all under the owner's home.
@@ -104,7 +103,7 @@ func exists(path string) bool {
 // anything is changed. Each input file is read once, so what is checked is
 // what gets installed.
 type installPlan struct {
-	limactl, name, peer string
+	limactl, name       string
 	hostKey, hostKeyPub []byte // nil: keep the stored key, or generate one
 	registries          []byte // nil: keep what is stored
 	// dropCert: the host key changes, so the stored host certificate names a
@@ -123,7 +122,6 @@ func runInstall(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs.StringVar(&in.name, "name", "", "runner `name`, the host certificate's principal (default: the short host name, lowercased)")
 	fs.BoolVar(&in.join, "join", false, "join the owner's hoard by invite from allmyram invite on the laptop, read from the terminal or one line of stdin; not stored: pass it on every join and rejoin")
 	fs.StringVar(&in.hostKey, "host-key", "", "use this host private key `file` (and its public half, FILE.pub) instead of the one install generates; a new key drops the stored host certificate, so the runner must join again")
-	fs.StringVar(&in.peer, "tailnet-peer", "", "`address` of another tailnet machine that is up, for the egress self-check to prove jobs cannot reach, instead of the laptop the invite names; it lives in trust.json, so a rejoin without it goes back to the laptop's")
 	fs.StringVar(&in.registries, "registries", "", "the owner's registry allowlist `file`, one host[:port] per line (# comments allowed), given to the VM's warden; without one the warden's defaults apply")
 	// For tests: write every file but never call launchctl or wait.
 	noLaunchd := fs.Bool("no-launchd", false, "")
@@ -175,8 +173,7 @@ func runInstall(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if err := applyInstall(l, plan, stdout); err != nil {
 		return fail(err)
 	}
-	switch {
-	case inv != nil:
+	if inv != nil {
 		// The host certificate is the first thing a join saves. A runner
 		// joined before, whose certificate a failed join left alone, starts
 		// again with its previous trust.
@@ -201,10 +198,6 @@ func runInstall(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 				}
 			}
 			return fail(fmt.Errorf("the join failed: %w; %s. Run allmyram invite on the laptop for a new invite and rerun with --join", err, msg))
-		}
-	case plan.peer != "":
-		if _, err := hosttrust.SetPeerFile(l.state, plan.peer, hosttrust.MacTrustMode, -1); err != nil {
-			return fail(err)
 		}
 	}
 	configured, err := finishInstall(l, plan)
@@ -296,16 +289,6 @@ func planInstall(l installLayout, in installInputs) (installPlan, error) {
 	}
 	if !join.ValidRunnerName(p.name) {
 		return p, fmt.Errorf("runner name %q must be a DNS label (lowercase letters, digits, hyphens); pass --name", p.name)
-	}
-
-	p.peer = in.peer
-	if p.peer != "" {
-		if _, err := netip.ParseAddr(p.peer); err != nil {
-			return p, fmt.Errorf("--tailnet-peer %s is not an IP address", p.peer)
-		}
-		if !in.join && !exists(l.trust()) {
-			return p, errors.New("--tailnet-peer changes the trust settings of a joined runner; this one has not joined: add --join")
-		}
 	}
 
 	if in.registries != "" {
@@ -428,8 +411,7 @@ func applyInstall(l installLayout, p installPlan, stdout io.Writer) error {
 // joinInstall joins the runner by invite, as `allmyram join` and
 // allmyram-warden install do on Linux: it saves the host
 // certificate and revocations in the state directory, then checks the trust
-// bundle against the invite and writes trust.json, with p.peer in place of
-// the laptop's address when set.
+// bundle against the invite and writes trust.json.
 func joinInstall(l installLayout, p installPlan, inv join.Invite, stdout, stderr io.Writer) error {
 	hostKey, err := loadHostKey(l.hostKey())
 	if err != nil {
@@ -447,9 +429,6 @@ func joinInstall(l installLayout, p installPlan, inv join.Invite, stdout, stderr
 	tf, err := join.VerifyBundle(inv, bundle, p.name, hostKey.PublicKey(), trust.RoleRunner)
 	if err != nil {
 		return fmt.Errorf("the trust bundle was refused (trust.json is unchanged): %w", err)
-	}
-	if p.peer != "" {
-		tf.EgressCheckTailnetPeer = p.peer
 	}
 	if _, err := hosttrust.WriteTrustFile(l.state, tf, hosttrust.MacTrustMode, -1); err != nil {
 		return err

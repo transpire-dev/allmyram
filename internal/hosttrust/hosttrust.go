@@ -16,7 +16,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -83,43 +82,14 @@ func NewHostKeyPair() (pub, priv []byte, err error) {
 
 // WriteTrust verifies bundle against the invite and this runner's name and
 // host key, and writes etc/trust.json, 0640 with group gid (-1 leaves the
-// group as the process's own). A valid peer replaces the laptop's address as
-// the egress self-check's tailnet peer.
-func WriteTrust(etc, name string, hostKey ssh.PublicKey, inv join.Invite, bundle []byte, peer netip.Addr, gid int) error {
+// group as the process's own).
+func WriteTrust(etc, name string, hostKey ssh.PublicKey, inv join.Invite, bundle []byte, gid int) error {
 	tf, err := join.VerifyBundle(inv, bundle, name, hostKey, trust.RoleRunner)
 	if err != nil {
 		return err
 	}
-	if peer.IsValid() {
-		tf.EgressCheckTailnetPeer = peer.String()
-	}
 	_, err = WriteTrustFile(etc, tf, LinuxTrustMode, gid)
 	return err
-}
-
-// SetTailnetPeer sets the egress self-check's tailnet peer in etc/trust.json,
-// keeping the rest, with the mode and group WriteTrust gives.
-func SetTailnetPeer(etc string, peer netip.Addr, gid int) error {
-	_, err := SetPeerFile(etc, peer.String(), LinuxTrustMode, gid)
-	return err
-}
-
-// SetPeerFile sets the egress self-check's tailnet peer in dir/trust.json,
-// keeping the rest, writes it with mode and group gid, and returns its path.
-func SetPeerFile(dir, peer string, mode os.FileMode, gid int) (string, error) {
-	path := filepath.Join(dir, TrustFileName)
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return "", fmt.Errorf("%w (join first: allmyram-warden install --join, or allmyram install --join on a Mac)", err)
-	}
-	var tf runner.TrustFile
-	dec := json.NewDecoder(bytes.NewReader(b))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&tf); err != nil {
-		return "", fmt.Errorf("%s: %w", path, err)
-	}
-	tf.EgressCheckTailnetPeer = peer
-	return WriteTrustFile(dir, tf, mode, gid)
 }
 
 // SinkOwnerKey verifies a sink's trust bundle against the invite and the
@@ -134,20 +104,15 @@ func SinkOwnerKey(inv join.Invite, bundle []byte, name string, hostKey ssh.Publi
 }
 
 // ParseMemberTrust decodes a member's trust.json, refusing unknown fields,
-// checks it as role's (a sink's has no egress-check peer), and returns it
-// with its owner key.
-func ParseMemberTrust(b []byte, role trust.Role) (runner.TrustFile, ssh.PublicKey, error) {
+// checks it, and returns it with its owner key.
+func ParseMemberTrust(b []byte) (runner.TrustFile, ssh.PublicKey, error) {
 	var tf runner.TrustFile
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&tf); err != nil {
 		return runner.TrustFile{}, nil, err
 	}
-	validate := tf.Validate
-	if role == trust.RoleSink {
-		validate = tf.ValidateSink
-	}
-	if err := validate(); err != nil {
+	if err := tf.Validate(); err != nil {
 		return runner.TrustFile{}, nil, err
 	}
 	owner, _, _, _, err := ssh.ParseAuthorizedKey([]byte(tf.OwnerPublicKey))

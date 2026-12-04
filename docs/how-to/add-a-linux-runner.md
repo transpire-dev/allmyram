@@ -31,9 +31,8 @@ up.
     allmyram invite
     ```
 
-    It prints the tailnet IP the runner's egress self-check will prove a job
-    can't reach, and an invite that is good for 15 minutes and one
-    connection. Leave it waiting.
+    It prints an invite that is good for 15 minutes and one connection.
+    Leave it waiting.
 
 4. On the host, run install and paste the invite when it asks:
 
@@ -72,17 +71,12 @@ gives containerd's, and checks that allmyram's containerd runs as
 
 ## Options
 
-- If you want the egress self-check to prove jobs can't reach a different
-  tailnet machine, add `--tailnet-peer ADDR`; pick one that is up. On a
-  runner that has already joined it works without `--join`, changing the
-  existing trust settings.
 - If you want to limit which registries jobs pull from, add
   `--registries FILE`, one `host[:port]` per line. To return to the
   defaults, `sudo rm /etc/allmyram/registries` and rerun install.
 - `--name`, `--host-key`, `--registries`, `--gpu` and `--auto-update` are
   stored in `/etc/allmyram/install.json` and the files beside it, so a
-  rerun without them keeps them. `--join` and `--tailnet-peer` are not
-  repeated by a rerun.
+  rerun without them keeps them. `--join` is not repeated by a rerun.
 - If you want scratch pads cloned rather than copied and the host has ZFS,
   move the data onto its own dataset, naming the units to stop and restart.
   Copy `deploy/linux/move-to-zfs.sh` to the host first:
@@ -113,8 +107,7 @@ know, so a newer client's runs fail against an older runner.
 
 Pass `--join` again, with a fresh `allmyram invite`. `--join` is never
 remembered. Rejoin after `allmyram init --new-owner`, or to move a runner to
-a new owner key. A rejoin replaces `trust.json`, so add `--tailnet-peer`
-again if you used it.
+a new owner key. A rejoin replaces `trust.json`.
 
 ## Remove a runner
 

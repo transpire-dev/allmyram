@@ -4,11 +4,8 @@
 package join
 
 import (
-	"context"
 	"crypto/rand"
 	"errors"
-	"net"
-	"net/netip"
 	"strings"
 	"testing"
 	"time"
@@ -20,13 +17,12 @@ import (
 )
 
 // asSink makes the rig's member a sink with a lasting client key, answering
-// a sink invite from a laptop that sends no tailnet peer.
+// a sink invite.
 func (r *rig) asSink() key.NodePublic {
 	client := key.NewNode().Public()
 	r.params.Role = trust.RoleSink
 	r.params.ClientNodeKey = client
 	r.hello.Role = trust.RoleSink
-	r.hello.TailnetPeer = netip.Addr{}
 	return client
 }
 
@@ -62,8 +58,8 @@ func TestSinkJoin(t *testing.T) {
 	if err != nil {
 		t.Fatalf("saved bundle: %v", err)
 	}
-	if tf.EgressCheckTailnetPeer != "" || len(tf.Allowed) != 1 || tf.Allowed[0] != r.hello.NodeKey.String() {
-		t.Fatalf("sink bundle %+v, want no tailnet peer and the laptop's node key allowed", tf)
+	if len(tf.Allowed) != 1 || tf.Allowed[0] != r.hello.NodeKey.String() {
+		t.Fatalf("sink bundle %+v, want the laptop's node key allowed", tf)
 	}
 	if _, err := VerifyBundle(r.inv, s.Bundle, "smaug", host, trust.RoleRunner); err == nil {
 		t.Fatal("the sink's bundle verifies as a runner's")
@@ -93,7 +89,6 @@ func TestRoleMismatchRefused(t *testing.T) {
 		r := newRig(t)
 		r.asSink()
 		r.hello.Role = trust.RoleRunner
-		r.hello.TailnetPeer = netip.MustParseAddr("100.64.1.2")
 		o := r.run(nil)
 		if !errors.Is(o.laptopErr, ErrRoleMismatch) || !errors.Is(o.runnerErr, ErrLaptopRefusedRole) {
 			t.Fatalf("laptop: %v; sink: %v", o.laptopErr, o.runnerErr)
@@ -142,52 +137,24 @@ func TestHelloClientNodeKeyFollowsRole(t *testing.T) {
 	r.noWrites()
 }
 
-func TestSinkBundleNeedsNoEgressPeer(t *testing.T) {
+func TestSinkBundleVerifies(t *testing.T) {
 	inv, priv := testInvite(t)
 	b, host := testBundle(t)
 	b.Role = trust.RoleSink
-	b.Trust.EgressCheckTailnetPeer = ""
 	data, err := SignBundle(priv, b)
 	if err != nil {
-		t.Fatalf("a sink bundle without a tailnet peer: %v", err)
+		t.Fatalf("a sink bundle: %v", err)
 	}
 	if _, err := VerifyBundle(inv, data, "smaug", host, trust.RoleSink); err != nil {
 		t.Fatal(err)
 	}
-	b.Trust.EgressCheckTailnetPeer = "100.64.1.2"
-	if _, err := SignBundle(priv, b); err == nil || !strings.Contains(err.Error(), "egress_check_tailnet_peer") {
-		t.Fatalf("a sink bundle with a tailnet peer: %v, want a refusal", err)
-	}
 }
 
-func TestRunnerBundleStillNeedsEgressPeer(t *testing.T) {
+func TestBundleNeedsRole(t *testing.T) {
 	_, priv := testInvite(t)
 	b, _ := testBundle(t)
-	b.Trust.EgressCheckTailnetPeer = ""
-	if _, err := SignBundle(priv, b); err == nil || !strings.Contains(err.Error(), "egress_check_tailnet_peer") {
-		t.Fatalf("a runner bundle without a tailnet peer: %v, want a refusal", err)
-	}
 	b.Role = ""
-	b.Trust.EgressCheckTailnetPeer = "100.64.1.2"
 	if _, err := SignBundle(priv, b); err == nil || !strings.Contains(err.Error(), "role") {
 		t.Fatalf("a bundle with no role: %v, want a refusal", err)
-	}
-}
-
-// A runner invite needs the laptop's tailnet peer for the runner's egress
-// self-check: RunLaptop refuses to start without one, before it sends
-// anything. A sink invite needs none (TestSinkJoin).
-func TestRunnerInviteNeedsTailnetPeer(t *testing.T) {
-	r := newRig(t)
-	r.hello.TailnetPeer = netip.Addr{}
-	laptopConn, runnerConn := net.Pipe()
-	defer runnerConn.Close()
-	defer laptopConn.Close()
-	_, err := RunLaptop(context.Background(), laptopConn, r.peer, r.inv, r.signPriv, r.hello, r.hooks())
-	if err == nil || !strings.Contains(err.Error(), "for a runner needs a tailnet peer") {
-		t.Fatalf("RunLaptop = %v, want a refusal of a runner invite without a tailnet peer", err)
-	}
-	if len(r.replacementAsked) != 0 || len(r.approved) != 0 {
-		t.Fatal("a hook was called")
 	}
 }

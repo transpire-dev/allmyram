@@ -90,16 +90,10 @@ func checkBundle(b TrustBundle) error {
 	if _, err := parsePlainKey(b.HostKey); err != nil {
 		return fmt.Errorf("join: trust bundle: host key: %w", err)
 	}
-	var err error
-	switch b.Role {
-	case trust.RoleRunner:
-		err = b.Trust.Validate()
-	case trust.RoleSink:
-		err = b.Trust.ValidateSink()
-	default:
-		err = fmt.Errorf("role %q is not a runner's or a sink's", b.Role)
+	if b.Role != trust.RoleRunner && b.Role != trust.RoleSink {
+		return fmt.Errorf("join: trust bundle: role %q is not a runner's or a sink's", b.Role)
 	}
-	if err != nil {
+	if err := b.Trust.Validate(); err != nil {
 		return fmt.Errorf("join: trust bundle: %w", err)
 	}
 	return nil

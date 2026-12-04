@@ -21,10 +21,11 @@ func TestParseInstallFlags(t *testing.T) {
 		{"defaults", nil, Inputs{Role: RoleRunner}, 0, true, ""},
 		{"gpu auto", []string{"--gpu", "auto"}, Inputs{Role: RoleRunner, GPU: "auto"}, 0, true, ""},
 		{"all runner flags",
-			[]string{"--join", "--name", "n", "--host-key", "/k", "--tailnet-peer", "100.1.1.1", "--registries", "/r", "--gpu", "off", "--auto-update", "on"},
-			Inputs{Role: RoleRunner, Join: true, Name: "n", HostKey: "/k", TailnetPeer: "100.1.1.1", Registries: "/r", GPU: "off", AutoUpdate: "on"}, 0, true, ""},
+			[]string{"--join", "--name", "n", "--host-key", "/k", "--registries", "/r", "--gpu", "off", "--auto-update", "on"},
+			Inputs{Role: RoleRunner, Join: true, Name: "n", HostKey: "/k", Registries: "/r", GPU: "off", AutoUpdate: "on"}, 0, true, ""},
 		{"sink", []string{"--role", "sink", "--name", "s"}, Inputs{Role: RoleSink, RoleGiven: true, Name: "s"}, 0, true, ""},
 		{"auto-update off", []string{"--auto-update", "off"}, Inputs{Role: RoleRunner, AutoUpdate: "off"}, 0, true, ""},
+		{"no tailnet peer flag", []string{"--tailnet-peer", "100.1.1.1"}, Inputs{}, 2, false, "-tailnet-peer"},
 		{"bad role", []string{"--role", "bogus"}, Inputs{}, 2, false, "--role"},
 		{"bad gpu", []string{"--gpu", "bogus"}, Inputs{}, 2, false, "--gpu"},
 		{"empty gpu", []string{"--gpu="}, Inputs{}, 2, false, "--gpu"},
@@ -54,7 +55,6 @@ func TestParseInstallFlags(t *testing.T) {
 func TestSinkRefusesRunnerFlags(t *testing.T) {
 	for _, flagArgs := range [][]string{
 		{"--host-key", "/k"},
-		{"--tailnet-peer", "100.1.1.1"},
 		{"--registries", "/r"},
 		{"--gpu", "off"},
 	} {

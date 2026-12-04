@@ -92,7 +92,6 @@ func newRig(t *testing.T) *rig {
 		ClientKey:   trusttest.Ed25519Signer(t).PublicKey(),
 		Revocations: r.laptopRevs,
 		NodeKey:     key.NewNode().Public(),
-		TailnetPeer: netip.MustParseAddr("100.64.1.2"),
 	}
 	r.params = RunnerParams{
 		Name:    "smaug",
@@ -288,9 +287,6 @@ func TestJoinHappyPath(t *testing.T) {
 	}
 	if len(tf.Allowed) != 1 || tf.Allowed[0] != r.hello.NodeKey.String() {
 		t.Fatalf("bundle allows %q, want the laptop's node key %s", tf.Allowed, r.hello.NodeKey)
-	}
-	if tf.EgressCheckTailnetPeer != "100.64.1.2" {
-		t.Fatalf("bundle tailnet peer %q", tf.EgressCheckTailnetPeer)
 	}
 	if tf.OwnerPublicKey != authorizedLine(r.owner.PublicKey()) {
 		t.Fatalf("bundle owner %q", tf.OwnerPublicKey)

@@ -1446,9 +1446,6 @@ func TestLoadConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.EgressCheckTailnetPeer != "100.80.88.77" {
-		t.Errorf("tailnet peer: %+v", cfg)
-	}
 	if cfg.DefaultTimeLimit != 2*time.Hour || cfg.ProxyListen != "10.78.0.1:3128" ||
 		cfg.MaxPushBytes != 2<<30 || cfg.MaxWorkspaceBytes != 8<<30 || cfg.MaxWorkspaceEntries != 500000 {
 		t.Errorf("defaults: %+v", cfg)
@@ -1614,11 +1611,10 @@ func TestLoadConfigLima(t *testing.T) {
 		PodMapDir:    "/Users/me/allmyram/vm-share/pods",
 		Limactl:      "/opt/homebrew/bin/limactl",
 		VMCPUs:       4, VMMemory: "8GiB", VMIdleStop: 5 * time.Minute,
-		DefaultTimeLimit:       2 * time.Hour,
-		TrustFile:              cfg.TrustFile,
-		Owner:                  cfg.Owner,
-		EgressCheckTailnetPeer: "100.80.88.77",
-		Allowed:                cfg.Allowed, HostKey: "/hk",
+		DefaultTimeLimit: 2 * time.Hour,
+		TrustFile:        cfg.TrustFile,
+		Owner:            cfg.Owner,
+		Allowed:          cfg.Allowed, HostKey: "/hk",
 		MaxPushBytes: 2 << 30, MaxWorkspaceBytes: 8 << 30, MaxWorkspaceEntries: 500000,
 		OwnerReserve: 4 << 30, ZFSCacheShare: 0.5, HeartbeatInterval: 30 * time.Second, TelemetrySpillCap: 64 << 20,
 	}
@@ -1728,7 +1724,7 @@ func TestWriteConfig(t *testing.T) {
 		Limactl:   "/opt/homebrew/bin/limactl",
 		TrustFile: "/Users/me/allmyram/trust.json", HostKey: "/hk",
 		// From the trust file: never written.
-		Allowed: []string{"nodekey:abc"}, EgressCheckTailnetPeer: "100.80.88.77",
+		Allowed: []string{"nodekey:abc"},
 	}
 	if err := WriteConfig(p, min); err != nil {
 		t.Fatal(err)

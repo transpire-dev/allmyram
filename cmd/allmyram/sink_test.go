@@ -288,10 +288,9 @@ func sinkStateDir(t *testing.T, tf runner.TrustFile, owner ssh.Signer) string {
 	return dir
 }
 
-// The sink starts from its own trust.json: a runner's, which names an
-// egress-check peer, is refused, as is one without the owner key, and a
-// state directory without a host certificate has not joined.
-func TestSinkRefusesRunnerTrustFile(t *testing.T) {
+// The sink starts from its own trust.json: one without the owner key is
+// refused, and a state directory without a host certificate has not joined.
+func TestSinkLoadsItsState(t *testing.T) {
 	owner := trusttest.Ed25519Signer(t)
 	good := runner.TrustFile{OwnerPublicKey: authorizedLine(owner.PublicKey()), Allowed: []string{nodeKeyText(t)}}
 
@@ -302,12 +301,6 @@ func TestSinkRefusesRunnerTrustFile(t *testing.T) {
 	}
 	if !keysEqual(st.owner, owner.PublicKey()) || len(st.allowed) != 1 || st.hostCert == nil || st.revocations == nil {
 		t.Errorf("loaded %+v, want the owner, one allowed key, the host certificate and revocations", st)
-	}
-
-	runnerTrust := good
-	runnerTrust.EgressCheckTailnetPeer = "100.64.1.2"
-	if _, err := loadSinkState(sinkStateDir(t, runnerTrust, owner)); err == nil || !strings.Contains(err.Error(), "egress_check_tailnet_peer") {
-		t.Errorf("a runner's trust.json: %v, want it refused over egress_check_tailnet_peer", err)
 	}
 
 	noOwner := good

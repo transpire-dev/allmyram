@@ -12,7 +12,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"net/netip"
 	"time"
 
 	"allmyram.org/internal/trust"
@@ -66,7 +65,6 @@ type laptopHello struct {
 	clientKey ssh.PublicKey
 	revs      *trust.Revocations
 	nodeKey   key.NodePublic
-	peer      netip.Addr
 	signKey   ed25519.PublicKey
 }
 
@@ -155,9 +153,6 @@ func RunRunner(ctx context.Context, conn net.Conn, inv Invite, p RunnerParams, s
 		return RunnerResult{}, errors.New("join: the laptop's signing key is not the invite's; " +
 			"the invite was changed in transit")
 	}
-	if p.Role == trust.RoleRunner && !lh.peer.IsValid() {
-		return RunnerResult{}, errors.New("join: the laptop's hello has no tailnet address for the egress self-check")
-	}
 	p.ShowFingerprint(Fingerprint(inv, p.NodeKey, laptopNonce, nonce, body, rev.Body))
 
 	var fin finishMsg
@@ -232,12 +227,6 @@ func checkLaptopHello(body []byte) (laptopHello, error) {
 	if lh.nodeKey, err = parseNodeKey(b.NodeKey); err != nil {
 		return laptopHello{}, fmt.Errorf("join: the laptop's node key: %w", err)
 	}
-	// A sink invite sends none: a sink runs no egress self-check.
-	if b.TailnetPeer != "" {
-		if lh.peer, err = netip.ParseAddr(b.TailnetPeer); err != nil {
-			return laptopHello{}, fmt.Errorf("join: the laptop's tailnet address: %w", err)
-		}
-	}
 	if len(b.InviteSignKey) != ed25519.PublicKeySize {
 		return laptopHello{}, errors.New("join: the laptop's signing key is malformed")
 	}
@@ -288,12 +277,6 @@ func checkFinish(inv Invite, p RunnerParams, lh laptopHello, fin finishMsg, now 
 	}
 	if len(tf.Allowed) != 1 || tf.Allowed[0] != lh.nodeKey.String() {
 		return RunnerResult{}, errors.New("join: the trust bundle's allowed list is not the laptop's node key")
-	}
-	// A sink's bundle has no tailnet peer; VerifyBundle checked that.
-	if p.Role == trust.RoleRunner {
-		if peer, err := netip.ParseAddr(tf.EgressCheckTailnetPeer); err != nil || peer != lh.peer {
-			return RunnerResult{}, errors.New("join: the trust bundle's tailnet peer is not the laptop's")
-		}
 	}
 	if p.Owner != nil && keysEqual(p.Owner, owner) {
 		if _, err := revs.Merge(p.Revocations.List()); err != nil {

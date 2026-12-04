@@ -50,7 +50,7 @@ reconfigure the host's own.
 | `/etc/polkit-1/rules.d/50-allmyram.rules` | root, 0644 | lets the user `allmyram-warden`, and only it, start and stop units named `allmyram-jobs-r_<16 hex>.slice` through systemd (`org.freedesktop.systemd1.manage-units`, verbs `start` and `stop`); the rule filters on unit name and verb only and does not limit a unit's properties, which widens nothing, because `allmyram-warden` already holds containerd's socket, which is root-equivalent; the warden has no capabilities, so without the rule no job starts |
 | `/etc/allmyram/install.json` | root, 0644 | what install was given and decided: the runner's name and GPU mode, the sink's name and owner key, and auto-update; a rerun keeps them |
 | `/etc/allmyram/` | root, 0755 | the directory above: configs and keys; nothing in it is writable by allmyram's users |
-| `/etc/allmyram/trust.json` | root:allmyram-runner, 0640 | the owner's public key, the client node keys allowed to connect, and the tailnet peer for the egress self-check; written only by install, from a join the owner approved |
+| `/etc/allmyram/trust.json` | root:allmyram-runner, 0640 | the owner's public key, and the client node keys allowed to connect; written only by install, from a join the owner approved |
 | `/etc/allmyram/warden.json` | root, 0644 | warden config, including the registry allowlist |
 | `/etc/allmyram/registries` | root | the owner's registry allowlist, when `--registries` gave one |
 | `/etc/allmyram/runner.json`, `runner-host-key` | root:allmyram-runner, 0640 | runner config and SSH host key |
@@ -168,7 +168,6 @@ role picks up the new binary at its own next install or restart.
 | `--join` | no | join by invite, read from the terminal or one line of stdin |
 | `--name NAME` | yes | host name, the host certificate's principal; default the short hostname. On a joined host a new name needs `--join` too |
 | `--host-key FILE` | yes | use this host key (and `FILE.pub`) instead of generating one; a new host key needs a new join, so the stored host certificate is dropped (runner only) |
-| `--tailnet-peer ADDR` | until a rejoin | a tailnet machine that is up, for the egress self-check to prove jobs can't reach; default the laptop's tailnet IP. With `--join` it goes into the new `trust.json`; without, into the existing one (runner only) |
 | `--registries FILE` | yes | registry allowlist, one `host[:port]` per line, `#` comments allowed (runner only) |
 | `--gpu auto\|off` | yes | GPU use for jobs (default: what `install.json` records, else `auto`); stored, and doesn't set GPUs up yet (runner only) |
 | `--auto-update on\|off` | yes | update allmyram automatically; stored, and nothing acts on it yet |

@@ -26,7 +26,7 @@ The state directory is `~/Library/Application Support/allmyram`.
 | `runner.json` | runner config, mode 0600 |
 | `runner-host-key`, `.pub` | the runner's SSH host key |
 | `host-cert.pub`, `revocations` | what the join saves |
-| `trust.json` | the owner key, the allowed client node keys and the egress check's tailnet peer, mode 0600; owned by the Mac's owner, as the rest of the directory is |
+| `trust.json` | the owner key and the allowed client node keys, mode 0600; owned by the Mac's owner, as the rest of the directory is |
 | `runner-name`, `limactl`, `registries` | the flags given to `install`, kept so a rerun can omit them |
 | `repos/` | pushed repos |
 | `cache/` | the VM image, downloaded once and checked against its pin |
@@ -118,7 +118,6 @@ differs from a Linux runner:
 | `--limactl PATH` | absolute path of limactl, Lima 2.3 or later |
 | `--name NAME` | runner name; default the short host name, lowercased |
 | `--host-key FILE` | use this host key and `FILE.pub`; a new key needs a new join |
-| `--tailnet-peer ADDR` | a tailnet machine that is up, for the egress self-check to prove jobs can't reach; kept in `trust.json` until a rejoin without it, which goes back to the laptop's; without `--join`, only on a runner that has joined |
 | `--registries FILE` | registry allowlist, one `host[:port]` per line (`#` comments allowed), given to the VM's warden |
 
 `--limactl`, `--name`, `--host-key` and `--registries` are kept for reruns. `install` waits up
