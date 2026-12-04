@@ -31,34 +31,58 @@ puts in place.
 
 ## Steps
 
-1. On the laptop, start the invite:
+1. On the laptop, start the invite, just before you run the install on the
+   Mac. If the Mac is the laptop, use two terminal windows.
 
     ```sh
     allmyram invite
     ```
 
-    It prints an invite, good for 15 minutes and one connection, and waits.
+    It prints the laptop's tailnet IP and an invite: one line starting
+    `allmyram-invite-v1:`. The invite is a secret, good for 15 minutes and
+    one runner. Leave `invite` running; it says
+    `waiting for the runner to connect...`.
 
 2. On the Mac, run the install with `--join`, giving limactl's absolute
-   path, and paste the invite when it asks:
+   path:
 
     ```sh
     ./allmyram install --limactl /opt/homebrew/bin/limactl --name macbook --join
     ```
 
-    It reads the invite from the terminal, never from an argument, so `ps`
-    and shell history never hold it. It checks the invite's form and every
-    other input before it changes anything.
+    It asks `Invite: `. Paste the invite line. It reads the invite from the
+    terminal, never from an argument, so `ps` and shell history never hold
+    it. It checks the invite's form and every other input before it changes
+    anything.
 
-3. The Mac prints a fingerprint. If the laptop shows the same fingerprint
-   and the right name, approve on the laptop. The laptop signs the
-   runner's host certificate and records the runner in `client.json`.
+3. After `== join`, the Mac prints a fingerprint:
+
+    ```
+    fingerprint: ABCD-EFGH
+    check that the laptop shows the same fingerprint, and approve there
+    ```
+
+    The laptop asks:
+
+    ```
+    Approve macbook (new runner), fingerprint ABCD-EFGH? [y/N]
+    ```
+
+    If the name and the fingerprint match, type `y`. Anything else refuses
+    the join. Touch ID asks only when the day key needs renewing. The
+    laptop signs the runner's host certificate, records the runner in
+    `client.json` and prints `macbook joined`; the Mac prints `joined`.
 
 4. Wait for the install to finish. The runner creates and starts its VM and
    checks its egress; the install prints the check lines and either
    `egress self-check passed=true` or `start-up egress self-check failed`.
    It exits 0 only when the check passed. A first `passed=false` isn't
    final: the runner recreates the VM and checks again.
+
+A failed join tells you to run `allmyram invite` for a new invite and
+rerun with `--join`. [If the join
+fails](add-a-linux-runner.md#if-the-join-fails) on the Linux page lists the
+messages you may see and what each means; they are the same on a Mac.
 
 ## Options
 

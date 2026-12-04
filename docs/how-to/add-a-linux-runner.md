@@ -25,29 +25,46 @@ up.
     scp dist/linux-amd64/allmyram dist/linux-amd64/allmyram-warden smaug:allmyram-install/
     ```
 
-3. On the laptop, start the invite:
+3. On the laptop, start the invite, just before you run install on the
+   host:
 
     ```sh
     allmyram invite
     ```
 
-    It prints an invite that is good for 15 minutes and one connection.
-    Leave it waiting.
+    It prints an invite: one line starting `allmyram-invite-v1:`. The
+    invite is a secret, good for 15 minutes and one runner. Leave `invite`
+    running; it says `waiting for the runner to connect...`.
 
-4. On the host, run install and paste the invite when it asks:
+4. On the host, run install:
 
     ```sh
     sudo ~/allmyram-install/allmyram-warden install --name smaug --join
     ```
 
-    It reads the invite from the terminal, never from an argument, so `ps`
-    and shell history never hold it. Install checks every flag and every
-    fact about the host first, so a bad flag, a missing tool or a bad paste
-    fails before anything is changed.
+    Install checks every flag and every fact about the host first, so a
+    bad flag or a missing tool fails before anything is changed. Then it
+    asks `Invite: `. Paste the invite line. It reads the invite from the
+    terminal, never from an argument, so `ps` and shell history never hold
+    it.
 
-5. The host prints a fingerprint. If the laptop shows the same fingerprint
-   and the right name, approve on the laptop. Touch ID asks only when the
-   day key needs renewing.
+5. Once install has set up the host, it connects to the laptop and prints
+   a fingerprint:
+
+    ```
+    fingerprint: ABCD-EFGH
+    check that the laptop shows the same fingerprint, and approve there
+    ```
+
+    The laptop asks:
+
+    ```
+    Approve smaug (new runner), fingerprint ABCD-EFGH? [y/N]
+    ```
+
+    If the name and the fingerprint match, type `y`. Anything else refuses
+    the join. Touch ID asks only when the day key needs renewing. The host
+    prints `joined`, and the laptop prints `smaug joined`.
 
 6. Wait for install to finish. It prints each unit's state, the versions of
    containerd, runc and gVisor, and the egress self-check:
@@ -68,6 +85,27 @@ is already on the host keeps running untouched. On an SELinux host such as
 Bazzite, install gives allmyram's paths the labels the container policy
 gives containerd's, and checks that allmyram's containerd runs as
 `container_runtime_t`.
+
+## If the join fails
+
+After fixing the cause, start a new `allmyram invite` and rerun install
+with `--join`.
+
+- **`no runner joined within 15m0s`** The invite expired before install
+  reached it.
+- **`join: the invite is damaged; copy it again in full`** or **`not an
+  allmyram invite`** The paste was cut short or picked up something else.
+- **`join: the owner refused the join`** You answered something other than
+  `y` on the laptop.
+- **`more than the 5m0s certificates allow; set the clock right on ...`**
+  The two clocks disagree, and the message says which one to fix. On the
+  host, enabling chrony or systemd-timesyncd usually does it.
+- **`join: the runner holds a revocation of this laptop's client key`**
+  Run `allmyram rotate-client-key` on the laptop, then join again.
+- The laptop asks to approve a **`replacement for smaug`**. `client.json`
+  already has a runner of that name with a different host key or address.
+  Approve only if you expect that, for instance after a `--purge` or a
+  reinstall of the host's OS.
 
 ## Options
 
