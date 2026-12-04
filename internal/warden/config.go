@@ -20,7 +20,7 @@ import (
 type ServerConfig struct {
 	Socket        string `json:"socket"`         // where the runner connects
 	CRISocket     string `json:"cri_socket"`     // containerd's CRI socket
-	CgroupRoot    string `json:"cgroup_root"`    // delegated cgroup that holds one cgroup per job
+	JobSlice      string `json:"job_slice"`      // systemd slice each job's own slice goes under, e.g. allmyram-jobs.slice
 	StagingRoot   string `json:"staging_root"`   // the runner stages <StagingRoot>/<runID> here
 	WorkspaceRoot string `json:"workspace_root"` // warden-owned; a running job's workspace lives here (in the runner's VM, a copy on the VM's own disk)
 	LogRoot       string `json:"log_root"`       // CRI logs go to <LogRoot>/<runID>/
@@ -34,11 +34,6 @@ type ServerConfig struct {
 	// a run's workspace is copied from the share onto the VM's own disk and
 	// removed at Stop (workspace_vm.go); on Linux it is renamed in and back.
 	InRunnerVM bool `json:"in_runner_vm,omitempty"`
-	// SelfCgroup, if set, is a leaf cgroup the warden moves itself into at
-	// start, so the cgroup above it may hand controllers to CgroupRoot
-	// (cgroup v2 allows no processes in a cgroup whose children have
-	// controllers enabled). It must be CgroupRoot's sibling.
-	SelfCgroup string `json:"self_cgroup,omitempty"`
 	// CreateTimeout bounds one Create, image pulls included. Zero means
 	// DefaultCreateTimeout. Written as a Go duration string ("10m").
 	CreateTimeout Duration `json:"create_timeout,omitempty"`

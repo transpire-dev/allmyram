@@ -19,7 +19,6 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"allmyram.org/internal/cgroup"
 	"allmyram.org/internal/cri"
 	"allmyram.org/job"
 )
@@ -236,14 +235,15 @@ func vmConfig(t *testing.T) (ServerConfig, *logBuffer) {
 func TestCreateInRunnerVMCopiesWorkspace(t *testing.T) {
 	cfg, logs := vmConfig(t)
 	run := stageTree(t, cfg)
-	// A cgroup root that does not exist fails the Create at the step after
-	// the pod spec, whose check needs the workspace in place.
-	cfg.CgroupRoot = filepath.Join("/sys/fs/cgroup", "allmyram-test-absent", run)
-	client := startFakeServer(t, cfg, newFakeCRI(false), nil)
+	// A slice that fails to start fails the Create at the step after the
+	// pod spec, whose check needs the workspace in place.
+	ds := newDirSlices(cfg)
+	ds.startErr = errors.New("jobslice: start failed")
+	client := startFakeServer(t, cfg, newFakeCRI(false), withSlices(ds))
 
 	_, err := client.Create(context.Background(), CreateRequest{RunID: run, Job: simpleJob()})
-	if err == nil || !strings.Contains(err.Error(), "cgroup: ") || strings.Contains(err.Error(), "workspace") {
-		t.Fatalf("Create: err = %v, want the cgroup's failure and nothing about the workspace", err)
+	if err == nil || !strings.Contains(err.Error(), "jobslice: start failed") || strings.Contains(err.Error(), "workspace") {
+		t.Fatalf("Create: err = %v, want the slice's failure and nothing about the workspace", err)
 	}
 	if _, err := os.Lstat(filepath.Join(cfg.WorkspaceRoot, run)); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("failed Create left its workspace: %v", err)
@@ -301,10 +301,8 @@ func TestCreateInRunnerVMRefusesPads(t *testing.T) {
 
 // In the runner's VM, Stop removes the workspace (on Linux it goes back
 // to staging), including a directory the job closed to everyone, and returns
-// the job cgroup's final usage, as on Linux.
+// the job slice's final usage, as on Linux.
 func TestStopInRunnerVMRemovesWorkspace(t *testing.T) {
-	cgroup.AllowPlainDirForTests = true
-	t.Cleanup(func() { cgroup.AllowPlainDirForTests = false })
 	cfg, logs := vmConfig(t)
 	client := startFakeServer(t, cfg, newFakeCRI(false), nil)
 	run, other := stageRun(t, cfg), stageRun(t, cfg)
@@ -322,15 +320,15 @@ func TestStopInRunnerVMRemovesWorkspace(t *testing.T) {
 	mustSymlink(t, cfg.StagingRoot, filepath.Join(ws, "staging"))
 	keep := filepath.Join(cfg.WorkspaceRoot, other)
 	mustMkdir(t, keep, 0o770)
-	cgDir := writeUsageFiles(t, cfg, run, "1000\n", "500\n", "usage_usec 1234\nuser_usec 1000\n")
+	sliceDir := writeUsageFiles(t, cfg, run, "1000\n", "500\n", "usage_usec 1234\nuser_usec 1000\n")
 
 	resp, err := client.Stop(context.Background(), run)
 	u := resp.Usage
 	if want := (Usage{MemoryPeak: 1000, MemoryCurrent: 500, CPUUsec: 1234}); err != nil || u != want {
 		t.Fatalf("Stop = %+v, %v; want %+v", u, err, want)
 	}
-	if _, err := os.Stat(cgDir); !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("cgroup directory still present after Stop: %v", err)
+	if _, err := os.Stat(sliceDir); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("slice directory still present after Stop: %v", err)
 	}
 	if _, err := os.Lstat(ws); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("workspace still there after Stop: %v", err)

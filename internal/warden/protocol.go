@@ -190,7 +190,7 @@ func (c Client) Create(ctx context.Context, r CreateRequest) (CreateResponse, er
 
 // Stop tears a run down, first cancelling any Create of it in progress.
 // Stopping a run the warden doesn't know is not an error. It returns the
-// job's usage as of the stop, which is zero for a run with no cgroup, and
+// job's usage as of the stop, which is zero for a run with no slice, and
 // whether the job's container started. A failed Stop still returns what
 // the warden learnt before it failed.
 func (c Client) Stop(ctx context.Context, runID string) (StopResponse, error) {

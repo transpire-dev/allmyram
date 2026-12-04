@@ -16,7 +16,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -24,17 +23,10 @@ import (
 	"golang.org/x/sys/unix"
 	runtimeapi "k8s.io/cri-api/pkg/apis/runtime/v1"
 
-	"allmyram.org/internal/cgroup"
 	"allmyram.org/internal/cri"
+	"allmyram.org/internal/jobslice"
 	"allmyram.org/job"
 )
-
-// cgroupMount is where cgroup v2 is mounted; containerd takes cgroup_parent
-// relative to it.
-const cgroupMount = "/sys/fs/cgroup"
-
-// jobControllers are the controllers a job's cgroup carries limits for.
-const jobControllers = "+cpu +memory +pids"
 
 const (
 	// cleanupTimeout bounds undoing a failed Create, which runs even after the
@@ -68,9 +60,20 @@ type criAPI interface {
 	ExecSync(ctx context.Context, containerID string, cmd []string, timeout time.Duration) (exitCode int32, stdout, stderr []byte, err error)
 }
 
+// jobSlices is what the server needs from systemd: one slice per run,
+// carrying the job's limits, that the run's pod sandbox goes in.
+// *jobslice.Slices provides it.
+type jobSlices interface {
+	Start(ctx context.Context, runID string, l job.Limits) error
+	Stop(ctx context.Context, runID string) error
+	Name(runID string) string
+	Dir(runID string) string
+}
+
 type server struct {
 	cfg           ServerConfig
 	cri           criAPI
+	slices        jobSlices
 	log           *slog.Logger
 	createTimeout time.Duration
 	// stopProbeTimeout bounds Stop's question to containerd of whether the
@@ -78,8 +81,6 @@ type server struct {
 	stopProbeTimeout time.Duration
 	readTimeout      time.Duration
 	writeTimeout     time.Duration
-	// cgroupMount is where cgroup v2 is mounted; tests move it.
-	cgroupMount string
 
 	// mu guards runs, creating and operating.
 	mu sync.Mutex
@@ -121,25 +122,30 @@ func Serve(ctx context.Context, cfg ServerConfig) error {
 	if err := validateConfig(cfg); err != nil {
 		return err
 	}
-	if cfg.SelfCgroup != "" {
-		if err := enterLeafCgroup(cfg.SelfCgroup, cfg.CgroupRoot, os.Getpid()); err != nil {
-			return err
-		}
+	slices, err := jobslice.Open(ctx, cfg.JobSlice)
+	if err != nil {
+		return err
 	}
+	defer slices.Close()
+	return serveCRI(ctx, cfg, slices)
+}
+
+// serveCRI connects to containerd and answers requests with slices for the
+// runs' job slices.
+func serveCRI(ctx context.Context, cfg ServerConfig, slices jobSlices) error {
 	c, err := cri.New(cfg.CRISocket)
 	if err != nil {
 		return err
 	}
 	defer c.Close()
-	return newServer(cfg, c).serve(ctx)
+	return newServer(cfg, c, slices).serve(ctx)
 }
 
 // validateConfig refuses a configuration with a missing path, a root uid or
-// gid (an absent field reads as 0), or a SelfCgroup that is not CgroupRoot's
-// sibling.
+// gid (an absent field reads as 0), or a job_slice that is not a slice name.
 func validateConfig(cfg ServerConfig) error {
 	for _, f := range []struct{ name, v string }{
-		{"socket", cfg.Socket}, {"cri_socket", cfg.CRISocket}, {"cgroup_root", cfg.CgroupRoot},
+		{"socket", cfg.Socket}, {"cri_socket", cfg.CRISocket}, {"job_slice", cfg.JobSlice},
 		{"staging_root", cfg.StagingRoot}, {"workspace_root", cfg.WorkspaceRoot}, {"log_root", cfg.LogRoot},
 	} {
 		if f.v == "" {
@@ -182,19 +188,15 @@ func validateConfig(cfg ServerConfig) error {
 	if cfg.CreateTimeout < 0 {
 		return fmt.Errorf("warden: create_timeout %v is negative", time.Duration(cfg.CreateTimeout))
 	}
-	if cfg.SelfCgroup != "" {
-		self, root := filepath.Clean(cfg.SelfCgroup), filepath.Clean(cfg.CgroupRoot)
-		if self == root || filepath.Dir(self) != filepath.Dir(root) {
-			return fmt.Errorf("warden: self_cgroup %s and cgroup_root %s must be siblings under one parent", self, root)
-		}
+	if err := jobslice.ValidParent(cfg.JobSlice); err != nil {
+		return fmt.Errorf("warden: job_slice: %w", err)
 	}
 	return nil
 }
 
-func newServer(cfg ServerConfig, api criAPI) *server {
+func newServer(cfg ServerConfig, api criAPI, slices jobSlices) *server {
 	s := &server{
-		cfg: cfg, cri: api, log: cfg.Logger,
-		cgroupMount:   cgroupMount,
+		cfg: cfg, cri: api, slices: slices, log: cfg.Logger,
 		createTimeout: time.Duration(cfg.CreateTimeout),
 		readTimeout:   requestReadTimeout,
 		writeTimeout:  responseWriteTimeout,
@@ -555,7 +557,6 @@ func (s *server) doCreate(ctx context.Context, r CreateRequest) (ip string, err 
 	}
 	undo = append(undo, func(context.Context) error { return removeHostsFile(s.cfg.WorkspaceRoot, r.RunID) })
 
-	cgPath := filepath.Join(s.cfg.CgroupRoot, r.RunID)
 	if err := os.MkdirAll(filepath.Join(s.cfg.LogRoot, r.RunID), 0o755); err != nil {
 		return "", fmt.Errorf("warden: log dir: %w", err)
 	}
@@ -563,10 +564,13 @@ func (s *server) doCreate(ctx context.Context, r CreateRequest) (ip string, err 
 	if err != nil {
 		return "", err
 	}
-	if _, err := cgroup.Create(s.cfg.CgroupRoot, r.RunID, r.Job.Limits); err != nil {
+	// Registered before Start: a Start that fails, say while waiting for
+	// systemd's answer, may have made the slice. Stopping an absent slice
+	// succeeds.
+	undo = append(undo, func(cctx context.Context) error { return s.slices.Stop(cctx, r.RunID) })
+	if err := s.slices.Start(ctx, r.RunID, r.Job.Limits); err != nil {
 		return "", err
 	}
-	undo = append(undo, func(context.Context) error { return cgroup.Remove(cgPath) })
 
 	// Registered before RunPod: a pod that failed half-way may still exist.
 	undo = append(undo, func(cctx context.Context) error { return s.removePods(cctx, r.RunID) })
@@ -590,15 +594,12 @@ func (s *server) doCreate(ctx context.Context, r CreateRequest) (ip string, err 
 	return s.cri.PodIP(ctx, podID)
 }
 
-// podSpec builds the run's pod spec from the validated job, the job
-// cgroup's parent and the warden's own paths. Create and Start both build
-// containers through it, so a container's config comes from nothing in a
-// request but the job.
+// podSpec builds the run's pod spec from the validated job, the run's job
+// slice (its sandbox's cgroup parent) and the warden's own paths. Create
+// and Start both build containers through it, so a container's config comes
+// from nothing in a request but the job.
 func (s *server) podSpec(runID string, j job.Job, cdiDevice string) (PodSpec, error) {
-	parent, err := cgroupParent(s.cgroupMount, filepath.Join(s.cfg.CgroupRoot, runID))
-	if err != nil {
-		return PodSpec{}, err
-	}
+	parent := s.slices.Name(runID)
 	logDir := filepath.Join(s.cfg.LogRoot, runID)
 	return BuildPodSpec(runID, j, parent, s.cfg.WorkspaceRoot, logDir, cdiDevice, s.cfg.RunnerUID, s.cfg.RunnerGID)
 }
@@ -809,7 +810,7 @@ func (s *server) doHealthcheck(ctx context.Context, r HealthcheckRequest) (resp 
 // a report, so failing to read it is warned about once per run and
 // otherwise ignored.
 func (s *server) runUsage(runID string) Usage {
-	u, err := cgroup.ReadUsage(filepath.Join(s.cfg.CgroupRoot, runID))
+	u, err := jobslice.ReadUsage(s.slices.Dir(runID))
 	if err == nil {
 		return Usage(u)
 	}
@@ -939,7 +940,7 @@ func (s *server) stop(ctx context.Context, runID string) StopResponse {
 	if err != nil {
 		s.log.Warn("stop failed", "run_id", runID, "err", err)
 		// resp holds whatever was learnt before the failure: a retried Stop
-		// finds the pod and the cgroup gone and could not report them.
+		// finds the pod and the slice gone and could not report them.
 		resp.Error = err.Error()
 		return resp
 	}
@@ -950,8 +951,8 @@ func (s *server) stop(ctx context.Context, runID string) StopResponse {
 // doStop cancels any Create or Start of the run still in progress, then
 // removes whatever is left of the run; parts already gone are skipped. It
 // reports whether the job's container started, as containerd saw it before
-// the pods went, and the job cgroup's usage, read after the pods are gone
-// and before the cgroup is.
+// the pods went, and the job slice's usage, read after the pods are gone
+// and before the slice is stopped.
 func (s *server) doStop(ctx context.Context, runID string) (StopResponse, error) {
 	if !runIDPattern.MatchString(runID) {
 		return StopResponse{}, fmt.Errorf("warden: run id %q is not of the form r-<16 hex digits>", runID)
@@ -973,7 +974,7 @@ func (s *server) doStop(ctx context.Context, runID string) (StopResponse, error)
 			return resp, err
 		}
 	}
-	usage, err := s.stopRest(runID)
+	usage, err := s.stopRest(ctx, runID)
 	resp.Usage = usage
 	return resp, err
 }
@@ -1004,21 +1005,24 @@ func (s *server) jobStarted(ctx context.Context, runID string, pods []string) *b
 }
 
 // stopRest removes what is left of a run once its pods are gone, and
-// returns the job cgroup's usage, read before the cgroup goes.
-func (s *server) stopRest(runID string) (Usage, error) {
+// returns the job slice's usage, read before the slice stops (its directory
+// goes with it).
+func (s *server) stopRest(ctx context.Context, runID string) (Usage, error) {
 	var usage Usage
-	cgPath := filepath.Join(s.cfg.CgroupRoot, runID)
-	if _, err := os.Lstat(cgPath); err == nil {
+	dir := s.slices.Dir(runID)
+	if _, err := os.Lstat(dir); err == nil {
 		// Usage is a report: failing to read it must not keep the run from
 		// being torn down.
-		if u, err := cgroup.ReadUsage(cgPath); err == nil {
+		if u, err := jobslice.ReadUsage(dir); err == nil {
 			usage = Usage(u)
 		} else {
 			s.log.Warn("final usage unavailable; reporting none", "run_id", runID, "err", err)
 		}
-		if err := cgroup.Remove(cgPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return usage, err
-		}
+	}
+	// Stopped whether or not its directory is there: stopping a slice
+	// systemd doesn't have succeeds.
+	if err := s.slices.Stop(ctx, runID); err != nil {
+		return usage, err
 	}
 	if s.cfg.InRunnerVM {
 		// Nothing reads a workspace after Stop, so the VM's copy goes.
@@ -1182,44 +1186,6 @@ func (s *server) doStatus(ctx context.Context, runID string) (StatusResponse, er
 	// hide a job's exit.
 	resp.Usage = s.runUsage(runID)
 	return resp, nil
-}
-
-// cgroupParent turns a cgroup's path into the form containerd's cgroupfs
-// driver takes as cgroup_parent: absolute within the cgroup hierarchy
-// mounted at mount.
-func cgroupParent(mount, path string) (string, error) {
-	rel, err := filepath.Rel(mount, path)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, "../") {
-		return "", fmt.Errorf("warden: cgroup %s is not under %s", path, mount)
-	}
-	return "/" + rel, nil
-}
-
-// enterLeafCgroup moves pid into the leaf cgroup self, then enables the job
-// controllers in self's parent and in jobsRoot. The move has to come first:
-// cgroup v2 refuses to enable controllers for the children of a cgroup that
-// still holds processes.
-func enterLeafCgroup(self, jobsRoot string, pid int) error {
-	if err := os.MkdirAll(self, 0o755); err != nil {
-		return fmt.Errorf("warden: own cgroup: %w", err)
-	}
-	if err := os.WriteFile(filepath.Join(self, "cgroup.procs"), []byte(strconv.Itoa(pid)), 0o644); err != nil {
-		return fmt.Errorf("warden: move into own cgroup: %w", err)
-	}
-	if err := enableControllers(filepath.Dir(self)); err != nil {
-		return err
-	}
-	if err := os.MkdirAll(jobsRoot, 0o755); err != nil {
-		return fmt.Errorf("warden: job cgroup root: %w", err)
-	}
-	return enableControllers(jobsRoot)
-}
-
-func enableControllers(dir string) error {
-	if err := os.WriteFile(filepath.Join(dir, "cgroup.subtree_control"), []byte(jobControllers), 0o644); err != nil {
-		return fmt.Errorf("warden: enable controllers in %s: %w", dir, err)
-	}
-	return nil
 }
 
 // defaultRegistries is the registry allowlist when the config names none.

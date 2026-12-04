@@ -16,11 +16,11 @@ import (
 	"time"
 
 	"allmyram.org/internal/cri"
+	"allmyram.org/internal/jobslice"
 	"allmyram.org/job"
 )
 
-// The Bazzite desktop, as set up by spike/install_bazzite_cri.sh (CRI, the
-// delegated job cgroup, which a reboot removes) and
+// The Bazzite desktop, as set up by spike/install_bazzite_cri.sh (CRI) and
 // spike/install_bazzite_gpu.sh (the pinned GPU handler). containerd's socket
 // is root's there, so these tests run as root (just test-gpu) and call the
 // server's handlers directly rather than through its socket, whose peer must
@@ -30,10 +30,6 @@ const (
 	gpuCDIDevice = "nvidia.com/gpu=all"
 	gpuImage     = "nvcr.io/nvidia/k8s/cuda-sample:vectoradd-cuda11.7.1-ubi8"
 )
-
-// desktopCgroupRoot is the job cgroup spike/install_bazzite_cri.sh delegates
-// on the desktop, which has no allmyram install for dev-host.sh to build on.
-const desktopCgroupRoot = "/sys/fs/cgroup/allmyram"
 
 // gpuDevServer returns a warden server for the desktop, with GPU set to the
 // given driver ("" for the one loaded now), and the CRI client it uses.
@@ -58,7 +54,7 @@ func gpuDevServer(t *testing.T, driver string) (*server, *cri.Client) {
 	cfg := ServerConfig{
 		Socket:        filepath.Join(root, "warden.sock"),
 		CRISocket:     devCRISocket,
-		CgroupRoot:    desktopCgroupRoot,
+		JobSlice:      "allmyram-jobs.slice",
 		StagingRoot:   filepath.Join(root, "staging"),
 		WorkspaceRoot: filepath.Join(root, "workspaces"),
 		LogRoot:       filepath.Join(root, "logs"),
@@ -82,7 +78,12 @@ func gpuDevServer(t *testing.T, driver string) (*server, *cri.Client) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { c.Close() })
-	return newServer(cfg, c), c
+	slices, err := jobslice.Open(context.Background(), cfg.JobSlice)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { slices.Close() })
+	return newServer(cfg, c, slices), c
 }
 
 // stageGPURun stages an empty workspace for a new run and stops the run at

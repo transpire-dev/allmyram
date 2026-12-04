@@ -63,16 +63,14 @@ type Fetch func(ctx context.Context, url string) (io.ReadCloser, error)
 // allmyram's own containerd, as a Linux runner does.
 func WardenConfig(registries []string) warden.ServerConfig {
 	const (
-		lib    = "/var/lib/allmyram"
-		share  = lib + "/share"
-		cgroup = "/sys/fs/cgroup/allmyram.slice/allmyram-warden.service"
-		jobID  = 882
+		lib   = "/var/lib/allmyram"
+		share = lib + "/share"
+		jobID = 882
 	)
 	return warden.ServerConfig{
 		Socket:        "/run/allmyram-warden/warden.sock",
 		CRISocket:     hostrender.ContainerdSocket,
-		CgroupRoot:    cgroup + "/jobs",
-		SelfCgroup:    cgroup + "/warden",
+		JobSlice:      "allmyram-jobs.slice",
 		StagingRoot:   share + "/staging",
 		WorkspaceRoot: lib + "/warden/workspaces",
 		LogRoot:       share + "/logs",

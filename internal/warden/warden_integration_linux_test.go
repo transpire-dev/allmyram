@@ -20,14 +20,14 @@ import (
 
 	"allmyram.org/internal/cri"
 	"allmyram.org/internal/devhost"
+	"allmyram.org/internal/jobslice"
 	"allmyram.org/job"
 )
 
 // The dev host's paths, as deploy/linux/dev-host.sh sets them up.
 const (
-	devCRISocket  = devhost.CRISocket
-	devCgroupRoot = devhost.CgroupRoot
-	devRoot       = devhost.Root
+	devCRISocket = devhost.CRISocket
+	devRoot      = devhost.Root
 )
 
 // egressSubnet is the allmyram-egress CNI network every pod must land on.
@@ -38,7 +38,7 @@ func startDevWarden(t *testing.T) (Client, ServerConfig) {
 	cfg := ServerConfig{
 		Socket:        filepath.Join(t.TempDir(), "warden.sock"),
 		CRISocket:     devCRISocket,
-		CgroupRoot:    devCgroupRoot,
+		JobSlice:      "allmyram-jobs.slice",
 		StagingRoot:   filepath.Join(devRoot, "staging"),
 		WorkspaceRoot: filepath.Join(devRoot, "workspaces"),
 		LogRoot:       filepath.Join(devRoot, "logs"),
@@ -228,7 +228,7 @@ func assertRunGone(t *testing.T, cfg ServerConfig, runID string) {
 	if len(pods) != 0 {
 		t.Errorf("pods still labelled %s: %v", runID, pods)
 	}
-	if _, err := os.Stat(filepath.Join(cfg.CgroupRoot, runID)); !errors.Is(err, fs.ErrNotExist) {
+	if _, err := os.Stat(jobslice.Dir(cfg.JobSlice, runID)); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("cgroup still present (stat err %v)", err)
 	}
 	if _, err := os.Stat(filepath.Join(cfg.WorkspaceRoot, runID)); !errors.Is(err, fs.ErrNotExist) {
@@ -273,7 +273,7 @@ func TestCreateRefusesUnsafeStagedWorkspace(t *testing.T) {
 			if _, err := os.Lstat(filepath.Join(cfg.WorkspaceRoot, runID)); !errors.Is(err, fs.ErrNotExist) {
 				t.Errorf("entry left in the workspace root (lstat err %v)", err)
 			}
-			if _, err := os.Stat(filepath.Join(cfg.CgroupRoot, runID)); !errors.Is(err, fs.ErrNotExist) {
+			if _, err := os.Stat(jobslice.Dir(cfg.JobSlice, runID)); !errors.Is(err, fs.ErrNotExist) {
 				t.Errorf("cgroup left behind (stat err %v)", err)
 			}
 		})

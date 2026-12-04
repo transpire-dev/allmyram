@@ -125,8 +125,7 @@ cat > "$share/bin/warden.json" <<'EOF'
 {
   "socket": "/run/allmyram-warden/warden.sock",
   "cri_socket": "/run/allmyram/containerd/containerd.sock",
-  "cgroup_root": "/sys/fs/cgroup/allmyram.slice/allmyram-warden.service/jobs",
-  "self_cgroup": "/sys/fs/cgroup/allmyram.slice/allmyram-warden.service/warden",
+  "job_slice": "allmyram-jobs.slice",
   "staging_root": "/var/lib/allmyram/share/staging",
   "workspace_root": "/var/lib/allmyram/warden/workspaces",
   "log_root": "/var/lib/allmyram/share/logs",

@@ -28,8 +28,8 @@ import (
 	"google.golang.org/protobuf/proto"
 	runtimeapi "k8s.io/cri-api/pkg/apis/runtime/v1"
 
-	"allmyram.org/internal/cgroup"
 	"allmyram.org/internal/cri"
+	"allmyram.org/internal/jobslice"
 	"allmyram.org/job"
 )
 
@@ -86,13 +86,13 @@ func (b *logBuffer) String() string {
 	return b.buf.String()
 }
 
-// testConfig returns a config over fresh temp dirs, with CRISocket pointing
-// at a path that does not exist, and the buffer its log goes to.
 // testGPU is a complete gpu section for a runner on driver 620.70.06.
 func testGPU() *GPUConfig {
 	return &GPUConfig{RuntimeHandler: "runsc-gpu", CDIDevice: "nvidia.com/gpu=all", Driver: "620.70.06"}
 }
 
+// testConfig returns a config over fresh temp dirs, with CRISocket pointing
+// at a path that does not exist, and the buffer its log goes to.
 func testConfig(t *testing.T) (ServerConfig, *logBuffer) {
 	t.Helper()
 	dir := t.TempDir()
@@ -100,7 +100,7 @@ func testConfig(t *testing.T) (ServerConfig, *logBuffer) {
 	cfg := ServerConfig{
 		Socket:        filepath.Join(dir, "warden.sock"),
 		CRISocket:     filepath.Join(dir, "no-such-containerd.sock"),
-		CgroupRoot:    filepath.Join(dir, "cgroup"),
+		JobSlice:      "allmyram-jobs.slice",
 		StagingRoot:   filepath.Join(dir, "staging"),
 		WorkspaceRoot: filepath.Join(dir, "workspaces"),
 		LogRoot:       filepath.Join(dir, "logs"),
@@ -109,7 +109,7 @@ func testConfig(t *testing.T) (ServerConfig, *logBuffer) {
 		RunnerGID:     int64(os.Getgid()),
 		Logger:        slog.New(slog.NewTextHandler(logs, nil)),
 	}
-	for _, d := range []string{cfg.CgroupRoot, cfg.StagingRoot, cfg.WorkspaceRoot, cfg.LogRoot} {
+	for _, d := range []string{cfg.StagingRoot, cfg.WorkspaceRoot, cfg.LogRoot} {
 		if err := os.Mkdir(d, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -117,12 +117,66 @@ func testConfig(t *testing.T) (ServerConfig, *logBuffer) {
 	return cfg, logs
 }
 
-// startServer runs Serve on a test config, so any request that got as far
-// as calling CRI would fail with a dial error.
+// dirSlices stands in for systemd's job slices as the fake CRI stands in
+// for containerd: a run's slice is a directory under the test config's temp
+// dir, which Start makes and Stop removes, and every call is recorded in
+// order. startErr, if set, fails Start after the directory is made, as a
+// Start does whose wait for systemd fails once systemd has made the slice.
+type dirSlices struct {
+	parent, root string
+	startErr     error
+
+	mu    sync.Mutex
+	calls []string
+}
+
+// newDirSlices returns the slices of cfg's runs. Every dirSlices of one
+// config puts a run's slice in the same directory.
+func newDirSlices(cfg ServerConfig) *dirSlices {
+	return &dirSlices{parent: cfg.JobSlice, root: filepath.Join(filepath.Dir(cfg.Socket), "slices")}
+}
+
+func (d *dirSlices) Name(runID string) string { return jobslice.Name(d.parent, runID) }
+
+func (d *dirSlices) Dir(runID string) string { return filepath.Join(d.root, d.Name(runID)) }
+
+func (d *dirSlices) Start(_ context.Context, runID string, _ job.Limits) error {
+	d.record("start " + runID)
+	if err := os.MkdirAll(d.Dir(runID), 0o755); err != nil {
+		return err
+	}
+	return d.startErr
+}
+
+func (d *dirSlices) Stop(_ context.Context, runID string) error {
+	d.record("stop " + runID)
+	return os.RemoveAll(d.Dir(runID))
+}
+
+func (d *dirSlices) record(call string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.calls = append(d.calls, call)
+}
+
+func (d *dirSlices) recorded() []string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return slices.Clone(d.calls)
+}
+
+// withSlices is a startFakeServer tweak that gives the server ds.
+func withSlices(ds *dirSlices) func(*server) {
+	return func(s *server) { s.slices = ds }
+}
+
+// startServer runs the warden on a test config with a real CRI client, so
+// any request that got as far as calling CRI would fail with a dial error.
+// Serve itself would also connect to systemd; dirSlices stands in for it.
 func startServer(t *testing.T) (Client, ServerConfig, *logBuffer) {
 	t.Helper()
 	cfg, logs := testConfig(t)
-	runServer(t, cfg, func(ctx context.Context) error { return Serve(ctx, cfg) })
+	runServer(t, cfg, func(ctx context.Context) error { return serveCRI(ctx, cfg, newDirSlices(cfg)) })
 	return Client{Socket: cfg.Socket}, cfg, logs
 }
 
@@ -168,7 +222,7 @@ func TestReadyCalledOnceListening(t *testing.T) {
 		}
 		ready <- err
 	}
-	runServer(t, cfg, func(ctx context.Context) error { return Serve(ctx, cfg) })
+	runServer(t, cfg, func(ctx context.Context) error { return serveCRI(ctx, cfg, newDirSlices(cfg)) })
 	select {
 	case err := <-ready:
 		if err != nil {
@@ -266,7 +320,7 @@ func TestImageRegistry(t *testing.T) {
 }
 
 func TestRegistryAllowlist(t *testing.T) {
-	defaults := newServer(ServerConfig{}, nil).registries
+	defaults := newServer(ServerConfig{}, nil, nil).registries
 	for _, ref := range []string{
 		"alpine:3.20", "index.docker.io/library/alpine:3.20", "ghcr.io/o/i:1", "gcr.io/p/i:1",
 		"quay.io/o/i:1", "registry.k8s.io/pause:3.10",
@@ -280,7 +334,7 @@ func TestRegistryAllowlist(t *testing.T) {
 			t.Errorf("default list allowed %s", ref)
 		}
 	}
-	if len(newServer(ServerConfig{Registries: []string{}}, nil).registries) != 0 {
+	if len(newServer(ServerConfig{Registries: []string{}}, nil, nil).registries) != 0 {
 		t.Error("an empty registries list is not empty")
 	}
 
@@ -313,40 +367,6 @@ func TestRegistryAllowlist(t *testing.T) {
 	_, err = client.Create(ctx, CreateRequest{RunID: stageRun(t, cfg), Job: j})
 	if err == nil || !strings.Contains(err.Error(), `registry "ghcr.io" is not in`) {
 		t.Errorf("unlisted main registry: err = %v", err)
-	}
-}
-
-func TestEnterLeafCgroup(t *testing.T) {
-	service := t.TempDir()
-	self := filepath.Join(service, "warden")
-	jobs := filepath.Join(service, "jobs")
-	if err := enterLeafCgroup(self, jobs, 4242); err != nil {
-		t.Fatal(err)
-	}
-	want := map[string]string{
-		filepath.Join(self, "cgroup.procs"):              "4242",
-		filepath.Join(service, "cgroup.subtree_control"): "+cpu +memory +pids",
-		filepath.Join(jobs, "cgroup.subtree_control"):    "+cpu +memory +pids",
-	}
-	for f, v := range want {
-		b, err := os.ReadFile(f)
-		if err != nil {
-			t.Errorf("%s: %v", f, err)
-			continue
-		}
-		if string(b) != v {
-			t.Errorf("%s = %q, want %q", f, b, v)
-		}
-	}
-}
-
-func TestCgroupParent(t *testing.T) {
-	got, err := cgroupParent(cgroupMount, "/sys/fs/cgroup/allmyram/r-0123456789abcdef")
-	if err != nil || got != "/allmyram/r-0123456789abcdef" {
-		t.Errorf("cgroupParent = %q, %v", got, err)
-	}
-	if _, err := cgroupParent(cgroupMount, "/tmp/r-0123456789abcdef"); err == nil {
-		t.Error("a path outside the cgroup mount was accepted")
 	}
 }
 
@@ -394,6 +414,8 @@ func TestValidateConfig(t *testing.T) {
 	}{
 		{"no socket", func(c *ServerConfig) { c.Socket = "" }, "socket is not configured"},
 		{"no log root", func(c *ServerConfig) { c.LogRoot = "" }, "log_root is not configured"},
+		{"no job slice", func(c *ServerConfig) { c.JobSlice = "" }, "job_slice is not configured"},
+		{"job slice not a slice name", func(c *ServerConfig) { c.JobSlice = "x" }, `job_slice: jobslice: parent "x" is not a slice name`},
 		{"root allowed uid", func(c *ServerConfig) { c.AllowedUID = 0 }, "allowed_uid"},
 		{"root runner uid", func(c *ServerConfig) { c.RunnerUID = 0 }, "runner_uid"},
 		{"root runner gid", func(c *ServerConfig) { c.RunnerGID = 0 }, "runner_gid"},
@@ -401,18 +423,6 @@ func TestValidateConfig(t *testing.T) {
 		{"negative create timeout", func(c *ServerConfig) { c.CreateTimeout = -1 }, "create_timeout"},
 		{"empty registry", func(c *ServerConfig) { c.Registries = []string{"docker.io", ""} }, "registries entry"},
 		{"registry with a path", func(c *ServerConfig) { c.Registries = []string{"ghcr.io/owner"} }, "registries entry"},
-		{"self cgroup not a sibling", func(c *ServerConfig) {
-			c.CgroupRoot = "/sys/fs/cgroup/a/jobs"
-			c.SelfCgroup = "/sys/fs/cgroup/b/warden"
-		}, "siblings"},
-		{"self cgroup is the root", func(c *ServerConfig) {
-			c.CgroupRoot = "/sys/fs/cgroup/a/jobs"
-			c.SelfCgroup = "/sys/fs/cgroup/a/jobs"
-		}, "siblings"},
-		{"self cgroup inside the root", func(c *ServerConfig) {
-			c.CgroupRoot = "/sys/fs/cgroup/a/jobs"
-			c.SelfCgroup = "/sys/fs/cgroup/a/jobs/warden"
-		}, "siblings"},
 		{"gpu without a handler", func(c *ServerConfig) { c.GPU = testGPU(); c.GPU.RuntimeHandler = "" }, "gpu.runtime_handler"},
 		{"gpu without a CDI device", func(c *ServerConfig) { c.GPU = testGPU(); c.GPU.CDIDevice = "" }, "gpu.cdi_device"},
 		{"gpu without a driver", func(c *ServerConfig) { c.GPU = testGPU(); c.GPU.Driver = "" }, "gpu.driver"},
@@ -430,11 +440,6 @@ func TestValidateConfig(t *testing.T) {
 	withGPU.GPU = testGPU()
 	if err := validateConfig(withGPU); err != nil {
 		t.Errorf("complete gpu section refused: %v", err)
-	}
-	sib := base
-	sib.CgroupRoot, sib.SelfCgroup = "/sys/fs/cgroup/a/jobs", "/sys/fs/cgroup/a/warden"
-	if err := validateConfig(sib); err != nil {
-		t.Errorf("sibling self cgroup refused: %v", err)
 	}
 	// Inside the runner's VM the one caller is Lima's guest agent, root.
 	vm := base
@@ -469,7 +474,7 @@ func TestConfigCreateTimeoutJSON(t *testing.T) {
 	if time.Duration(cfg.CreateTimeout) != 90*time.Second {
 		t.Errorf("create_timeout = %v, want 90s", time.Duration(cfg.CreateTimeout))
 	}
-	if newServer(ServerConfig{}, nil).createTimeout != DefaultCreateTimeout {
+	if newServer(ServerConfig{}, nil, nil).createTimeout != DefaultCreateTimeout {
 		t.Error("an unset create_timeout does not default")
 	}
 }
@@ -497,6 +502,8 @@ type fakeCRI struct {
 	// are unknown to the fake containerd.
 	runtimeTypes map[string]string
 
+	// onRunPod, if set, sees each RunPod's sandbox config first.
+	onRunPod func(*runtimeapi.PodSandboxConfig)
 	// podID, if set, makes RunPod succeed with that ID, add it to sandboxes, and
 	// let StartContainer succeed, recording each container in started and
 	// containers. pulled records EnsureImage's references.
@@ -558,6 +565,9 @@ var errFake = errors.New("fake cri: not available")
 
 func (f *fakeCRI) RunPod(_ context.Context, cfg *runtimeapi.PodSandboxConfig, _ string) (string, error) {
 	f.runPods.Add(1)
+	if f.onRunPod != nil {
+		f.onRunPod(cfg)
+	}
 	f.sandboxMu.Lock()
 	defer f.sandboxMu.Unlock()
 	if f.podID == "" {
@@ -694,7 +704,7 @@ func (f *fakeCRI) execCalls() []fakeExecCall {
 // startFakeServer serves cfg against fake; tweak may adjust the server first.
 func startFakeServer(t *testing.T, cfg ServerConfig, fake *fakeCRI, tweak func(*server)) Client {
 	t.Helper()
-	s := newServer(cfg, fake)
+	s := newServer(cfg, fake, newDirSlices(cfg))
 	if tweak != nil {
 		tweak(s)
 	}
@@ -970,7 +980,7 @@ func (a *failingAcceptor) AcceptUnix() (*net.UnixConn, error) {
 
 func TestAcceptRetriesWithBackoff(t *testing.T) {
 	cfg, logs := testConfig(t)
-	s := newServer(cfg, nil)
+	s := newServer(cfg, nil, nil)
 	ln := &failingAcceptor{failures: 2}
 	start := time.Now()
 	if err := s.acceptLoop(context.Background(), ln); err != nil {
@@ -991,8 +1001,8 @@ func TestAcceptRetriesWithBackoff(t *testing.T) {
 	}
 }
 
-// A job cgroup without usage files (memory.peak is missing on kernels before
-// 5.19, and the cgroup may be gone) must not hide the job's exit, and is not
+// A job slice without usage files (memory.peak is missing on kernels before
+// 5.19, and the slice may be gone) must not hide the job's exit, and is not
 // worth a warning.
 func TestStatusWithoutUsageFiles(t *testing.T) {
 	cfg, logs := testConfig(t)
@@ -1045,12 +1055,12 @@ func TestStatusReportsUsage(t *testing.T) {
 	}
 }
 
-// writeUsageFiles makes <CgroupRoot>/<runID> hold the given memory.peak,
-// memory.current and cpu.stat contents, making the directory unless the
-// run's Create has.
+// writeUsageFiles makes the run's slice directory (as dirSlices places it
+// for cfg) hold the given memory.peak, memory.current and cpu.stat
+// contents, making the directory unless the run's Create has.
 func writeUsageFiles(t *testing.T, cfg ServerConfig, runID, peak, current, cpuStat string) string {
 	t.Helper()
-	dir := filepath.Join(cfg.CgroupRoot, runID)
+	dir := newDirSlices(cfg).Dir(runID)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -1062,13 +1072,13 @@ func writeUsageFiles(t *testing.T, cfg ServerConfig, runID, peak, current, cpuSt
 	return dir
 }
 
-// Stop reads the cgroup's usage before removing it, so the runner gets the
-// final figures of a job it can no longer ask about.
+// Stop reads the usage from the run's slice directory before it stops the
+// slice, which removes the directory, so the runner gets the final figures
+// of a job it can no longer ask about.
 func TestStopReturnsFinalUsage(t *testing.T) {
-	cgroup.AllowPlainDirForTests = true
-	t.Cleanup(func() { cgroup.AllowPlainDirForTests = false })
 	cfg, _ := testConfig(t)
-	client := startFakeServer(t, cfg, newFakeCRI(false), nil)
+	ds := newDirSlices(cfg)
+	client := startFakeServer(t, cfg, newFakeCRI(false), withSlices(ds))
 	run := job.NewRunID()
 	dir := writeUsageFiles(t, cfg, run, "1000\n", "500\n", "usage_usec 1234\nuser_usec 1000\n")
 	resp, err := client.Stop(context.Background(), run)
@@ -1076,16 +1086,17 @@ func TestStopReturnsFinalUsage(t *testing.T) {
 	if want := (Usage{MemoryPeak: 1000, MemoryCurrent: 500, CPUUsec: 1234}); err != nil || u != want {
 		t.Fatalf("Stop = %+v, %v; want %+v", u, err, want)
 	}
+	if got, want := ds.recorded(), []string{"stop " + run}; !slices.Equal(got, want) {
+		t.Errorf("slice calls %q, want %q", got, want)
+	}
 	if _, err := os.Stat(dir); !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("cgroup directory still present after Stop: %v", err)
+		t.Errorf("slice directory still present after Stop: %v", err)
 	}
 }
 
 // A Stop that fails after reading the usage still returns it: a retried Stop
-// finds no cgroup.
+// finds no slice.
 func TestStopFailureKeepsUsage(t *testing.T) {
-	cgroup.AllowPlainDirForTests = true
-	t.Cleanup(func() { cgroup.AllowPlainDirForTests = false })
 	cfg, _ := testConfig(t)
 	client := startFakeServer(t, cfg, newFakeCRI(false), nil)
 	run := job.NewRunID()
@@ -1192,13 +1203,91 @@ func TestStopDoesNotWaitOnAStalledStatus(t *testing.T) {
 	}
 }
 
-func TestStopWithoutCgroup(t *testing.T) {
+// A run with no slice directory has no usage to report, and Stop still
+// stops its slice: systemd may hold a slice whose directory is gone.
+func TestStopWithoutSlice(t *testing.T) {
 	cfg, _ := testConfig(t)
-	client := startFakeServer(t, cfg, newFakeCRI(false), nil)
-	resp, err := client.Stop(context.Background(), job.NewRunID())
+	ds := newDirSlices(cfg)
+	client := startFakeServer(t, cfg, newFakeCRI(false), withSlices(ds))
+	run := job.NewRunID()
+	resp, err := client.Stop(context.Background(), run)
 	u := resp.Usage
 	if err != nil || u != (Usage{}) {
 		t.Fatalf("Stop = %+v, %v; want zero usage and no error", u, err)
+	}
+	if got, want := ds.recorded(), []string{"stop " + run}; !slices.Equal(got, want) {
+		t.Errorf("slice calls %q, want %q", got, want)
+	}
+}
+
+// Create starts the run's slice before it runs the pod, and gives the pod
+// the slice's name as its cgroup parent, so runsc puts the sandbox in it.
+func TestCreatePassesSliceAsCgroupParent(t *testing.T) {
+	cfg, _ := testConfig(t)
+	ds := newDirSlices(cfg)
+	fake := newFakeCRI(false)
+	fake.podID = "pod-1"
+	run := stageRun(t, cfg)
+	var parent string
+	fake.onRunPod = func(sb *runtimeapi.PodSandboxConfig) {
+		parent = sb.GetLinux().GetCgroupParent()
+		if _, err := os.Stat(ds.Dir(run)); err != nil {
+			t.Errorf("the run's slice is not there when its pod is run: %v", err)
+		}
+	}
+	client := startFakeServer(t, cfg, fake, withSlices(ds))
+	if _, err := client.Create(context.Background(), CreateRequest{RunID: run, Job: simpleJob()}); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if want := ds.Name(run); parent != want || want != "allmyram-jobs-r_"+strings.TrimPrefix(run, "r-")+".slice" {
+		t.Errorf("CgroupParent = %q, want the run's slice %q", parent, want)
+	}
+	if got, want := ds.recorded(), []string{"start " + run}; !slices.Equal(got, want) {
+		t.Errorf("slice calls %q, want %q", got, want)
+	}
+}
+
+// A Create that fails once the run's slice is started stops the slice.
+func TestCreateFailureStopsSlice(t *testing.T) {
+	cfg, _ := testConfig(t)
+	ds := newDirSlices(cfg)
+	fake := newFakeCRI(false) // RunPod fails
+	client := startFakeServer(t, cfg, fake, withSlices(ds))
+	run := stageRun(t, cfg)
+	_, err := client.Create(context.Background(), CreateRequest{RunID: run, Job: simpleJob()})
+	if err == nil || !strings.Contains(err.Error(), errFake.Error()) {
+		t.Fatalf("Create: err = %v, want RunPod's failure", err)
+	}
+	if got, want := ds.recorded(), []string{"start " + run, "stop " + run}; !slices.Equal(got, want) {
+		t.Errorf("slice calls %q, want %q", got, want)
+	}
+	if _, err := os.Stat(ds.Dir(run)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("failed Create left its slice (stat err %v)", err)
+	}
+}
+
+// A slice Start that fails may have made the slice anyway (systemd made it,
+// then the wait for its answer failed), so Create stops it, and runs no pod.
+func TestCreateStopsSliceWhoseStartFailed(t *testing.T) {
+	cfg, _ := testConfig(t)
+	ds := newDirSlices(cfg)
+	ds.startErr = errors.New("jobslice: start failed")
+	fake := newFakeCRI(false)
+	fake.podID = "pod-1"
+	client := startFakeServer(t, cfg, fake, withSlices(ds))
+	run := stageRun(t, cfg)
+	_, err := client.Create(context.Background(), CreateRequest{RunID: run, Job: simpleJob()})
+	if err == nil || !strings.Contains(err.Error(), "jobslice: start failed") {
+		t.Fatalf("Create: err = %v, want the slice's failure", err)
+	}
+	if got, want := ds.recorded(), []string{"start " + run, "stop " + run}; !slices.Equal(got, want) {
+		t.Errorf("slice calls %q, want %q", got, want)
+	}
+	if _, err := os.Stat(ds.Dir(run)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("failed Create left its slice (stat err %v)", err)
+	}
+	if n := fake.runPods.Load(); n != 0 {
+		t.Errorf("RunPod called %d times after the slice failed", n)
 	}
 }
 
@@ -1360,7 +1449,7 @@ func TestRuntimeFor(t *testing.T) {
 	cfg.GPU = testGPU()
 	fake := newFakeCRI(false)
 	fake.runtimeTypes = map[string]string{"runsc-gpu": gvisorRuntimeType}
-	s := newServer(cfg, fake)
+	s := newServer(cfg, fake, nil)
 	s.driverVersionFile = filepath.Join(t.TempDir(), "version")
 	if err := os.WriteFile(s.driverVersionFile, []byte("620.70.06\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -1598,13 +1687,14 @@ func TestStopRefusesSymlinkedStagedPads(t *testing.T) {
 func TestCreateWritesHostsFileAndUndoes(t *testing.T) {
 	cfg, _ := testConfig(t)
 	run := stageRun(t, cfg)
-	// A cgroup root that does not exist fails the Create at the step after
-	// the pod spec.
-	cfg.CgroupRoot = filepath.Join("/sys/fs/cgroup", "allmyram-test-absent", run)
-	client := startFakeServer(t, cfg, newFakeCRI(false), nil)
+	// A slice that fails to start fails the Create at the step after the
+	// pod spec.
+	ds := newDirSlices(cfg)
+	ds.startErr = errors.New("jobslice: start failed")
+	client := startFakeServer(t, cfg, newFakeCRI(false), withSlices(ds))
 	_, err := client.Create(context.Background(), CreateRequest{RunID: run, Job: simpleJob()})
-	if err == nil || !strings.Contains(err.Error(), "cgroup: ") || strings.Contains(err.Error(), "hosts file") {
-		t.Fatalf("Create: err = %v, want the cgroup's failure and nothing about the hosts file", err)
+	if err == nil || !strings.Contains(err.Error(), "jobslice: start failed") || strings.Contains(err.Error(), "hosts file") {
+		t.Fatalf("Create: err = %v, want the slice's failure and nothing about the hosts file", err)
 	}
 	if _, err := os.Lstat(HostsFile(cfg.WorkspaceRoot, run)); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("failed Create left its hosts file (lstat err %v)", err)
@@ -1672,8 +1762,8 @@ func servicesJob() job.Job {
 	return j
 }
 
-// liveServer serves a fake containerd that runs pods, over a cgroup root
-// that is a plain directory.
+// liveServer serves a fake containerd that runs pods, with dirSlices for
+// the job slices.
 func liveServer(t *testing.T) (Client, ServerConfig, *fakeCRI) {
 	t.Helper()
 	return liveServerWith(t, nil)
@@ -1682,17 +1772,10 @@ func liveServer(t *testing.T) (Client, ServerConfig, *fakeCRI) {
 // liveServerWith is liveServer with tweak applied to the server too.
 func liveServerWith(t *testing.T, tweak func(*server)) (Client, ServerConfig, *fakeCRI) {
 	t.Helper()
-	cgroup.AllowPlainDirForTests = true
-	t.Cleanup(func() { cgroup.AllowPlainDirForTests = false })
 	cfg, _ := testConfig(t)
 	fake := newFakeCRI(false)
 	fake.podID = "pod-1"
-	client := startFakeServer(t, cfg, fake, func(s *server) {
-		s.cgroupMount = filepath.Dir(cfg.CgroupRoot)
-		if tweak != nil {
-			tweak(s)
-		}
-	})
+	client := startFakeServer(t, cfg, fake, tweak)
 	return client, cfg, fake
 }
 
@@ -1762,7 +1845,7 @@ func TestStartBuildsFromJob(t *testing.T) {
 	if got, want := fake.startedNames(), []string{"db", "main"}; !slices.Equal(got, want) {
 		t.Fatalf("started %q, want %q", got, want)
 	}
-	parent := "/" + filepath.Base(cfg.CgroupRoot) + "/" + run
+	parent := jobslice.Name(cfg.JobSlice, run)
 	want, err := BuildPodSpec(run, j, parent, cfg.WorkspaceRoot, filepath.Join(cfg.LogRoot, run), "", cfg.RunnerUID, cfg.RunnerGID)
 	if err != nil {
 		t.Fatal(err)
