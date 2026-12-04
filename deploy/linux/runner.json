@@ -8,6 +8,6 @@
   "warden_socket": "/run/allmyram-warden/warden.sock",
   "trust_file": "/etc/allmyram/trust.json",
   "host_key": "/etc/allmyram/runner-host-key",
-  "jobs_cgroup": "/sys/fs/cgroup/allmyram.slice/allmyram-warden.service/jobs",
-  "warden_cgroup": "/sys/fs/cgroup/allmyram.slice/allmyram-warden.service/warden"
+  "jobs_cgroup": "/sys/fs/cgroup/allmyram.slice/allmyram-jobs.slice",
+  "warden_cgroup": "/sys/fs/cgroup/allmyram.slice/allmyram-warden.service"
 }

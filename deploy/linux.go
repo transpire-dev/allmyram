@@ -9,5 +9,5 @@ import "embed"
 // Mac VM image runs (deploy/linux), as Go text/template files.
 // internal/hostrender fills them in.
 //
-//go:embed linux/*.service linux/*.slice linux/*.toml linux/*.conflist linux/*.nft linux/*.json
+//go:embed linux/*.service linux/*.slice linux/*.toml linux/*.conflist linux/*.nft linux/*.json linux/*.rules
 var Linux embed.FS

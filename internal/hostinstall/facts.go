@@ -18,6 +18,9 @@ type Facts struct {
 	// HostKeyExists, Joined and SinkJoined say whether the runner's host key,
 	// the runner's trust.json and the sink's trust.json exist.
 	HostKeyExists, Joined, SinkJoined bool
+	// PolkitRulesDir is true when /etc/polkit-1/rules.d exists. polkit owns it,
+	// so install does not create it.
+	PolkitRulesDir bool
 	// HostPayload is true when this binary carries the gVisor payload for Arch.
 	HostPayload bool
 	// UDPBuffers are the host's UDP socket buffer limits.

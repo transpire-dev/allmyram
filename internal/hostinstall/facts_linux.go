@@ -21,7 +21,7 @@ const (
 )
 
 // installTools are every command PlanInstall may ask for.
-var installTools = []string{"ip", "nft", "setfacl", "useradd", "groupadd", "gpasswd", "systemctl", "journalctl", "ssh-keygen", "semanage", "restorecon"}
+var installTools = []string{"ip", "nft", "setfacl", "useradd", "groupadd", "gpasswd", "systemctl", "journalctl", "pkcheck", "ssh-keygen", "semanage", "restorecon"}
 
 // GatherFacts reads what PlanInstall decides from: root, systemd (the
 // /run/systemd/system directory systemd creates at boot), cgroup v2
@@ -30,15 +30,16 @@ var installTools = []string{"ip", "nft", "setfacl", "useradd", "groupadd", "gpas
 // limits, and allmyram's own files. A missing file is a fact, not an error.
 func GatherFacts() (Facts, error) {
 	f := Facts{
-		EUID:          os.Geteuid(),
-		SudoUser:      os.Getenv("SUDO_USER"),
-		Arch:          runtime.GOARCH,
-		Tools:         map[string]bool{},
-		Systemd:       exists("/run/systemd/system"),
-		CgroupV2:      exists("/sys/fs/cgroup/cgroup.controllers"),
-		HostKeyExists: exists(filepath.Join(etcDir, "runner-host-key")),
-		Joined:        exists(filepath.Join(etcDir, "trust.json")),
-		SinkJoined:    exists(sinkTrustPath),
+		EUID:           os.Geteuid(),
+		SudoUser:       os.Getenv("SUDO_USER"),
+		Arch:           runtime.GOARCH,
+		Tools:          map[string]bool{},
+		Systemd:        exists("/run/systemd/system"),
+		CgroupV2:       exists("/sys/fs/cgroup/cgroup.controllers"),
+		HostKeyExists:  exists(filepath.Join(etcDir, "runner-host-key")),
+		Joined:         exists(filepath.Join(etcDir, "trust.json")),
+		SinkJoined:     exists(sinkTrustPath),
+		PolkitRulesDir: exists(filepath.Dir(polkitRule)),
 	}
 	// root is not someone to add to a group.
 	if f.SudoUser == "root" {

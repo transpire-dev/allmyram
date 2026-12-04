@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -75,5 +76,14 @@ func TestRemoveEgressFailingNftIsAnError(t *testing.T) {
 	err := removeEgress(&bytes.Buffer{})
 	if err == nil || !strings.Contains(err.Error(), "Operation not permitted") {
 		t.Fatalf("removeEgress with a failing nft: %v, want its error", err)
+	}
+}
+
+func TestRunnerUninstallRemovesJobSliceAndRule(t *testing.T) {
+	if !slices.Contains(runnerUnitFiles, "allmyram-jobs.slice") {
+		t.Errorf("runnerUnitFiles %v lacks allmyram-jobs.slice", runnerUnitFiles)
+	}
+	if !slices.Contains(runnerRootFiles, polkitRule) {
+		t.Errorf("runnerRootFiles %v lacks %s", runnerRootFiles, polkitRule)
 	}
 }

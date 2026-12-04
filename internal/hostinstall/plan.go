@@ -79,7 +79,7 @@ func PlanInstall(in Inputs, f Facts, invite io.Reader) (Plan, error) {
 	}
 	var tools []string
 	if runner {
-		tools = append(tools, "ip", "nft", "setfacl", "useradd", "groupadd", "gpasswd", "systemctl", "journalctl")
+		tools = append(tools, "ip", "nft", "setfacl", "useradd", "groupadd", "gpasswd", "systemctl", "journalctl", "pkcheck")
 		if in.HostKey != "" {
 			tools = append(tools, "ssh-keygen")
 		}
@@ -99,6 +99,9 @@ func PlanInstall(in Inputs, f Facts, invite io.Reader) (Plan, error) {
 	}
 	if len(missing) > 0 {
 		return p, missingTools(missing)
+	}
+	if runner && !f.PolkitRulesDir {
+		return p, errors.New("polkit's rules directory /etc/polkit-1/rules.d is missing; install polkit and rerun")
 	}
 
 	// The name: the flag, then what a rerun kept, then the host's own name.

@@ -14,7 +14,8 @@ The Mac runner's VM image is built from the same templates.
 |---|---|---|
 | `allmyram-runner.service` | `allmyram-runner` | `allmyram runner`: serves clients over tailcat, keeps run records, repos and scratch pads, runs the egress proxy on `10.78.0.1:3128`, sends telemetry to the sink that dials it |
 | `allmyram-containerd.service` | root | allmyram's own containerd 2.x, run from `/var/lib/allmyram/bin/<id>/` with `/etc/allmyram/containerd/config.toml`; its socket is `/run/allmyram/containerd/containerd.sock`, group `allmyram-warden`. Restarting it leaves running jobs alone (`KillMode=process`) |
-| `allmyram-warden.service` | `allmyram-warden` | `allmyram-warden`: the only process that can reach containerd's socket; accepts requests only from the runner's uid. It requires and follows `allmyram-containerd.service` |
+| `allmyram-warden.service` | `allmyram-warden` | `allmyram-warden`: the only process that can reach containerd's socket; accepts requests only from the runner's uid. It requires and follows `allmyram-containerd.service`. It asks systemd to start and stop a slice for each job, so stopping or restarting it leaves running jobs alone |
+| `allmyram.slice`, `allmyram-jobs.slice` | n/a | the slices the units above run in: `allmyram.slice` holds the warden and `allmyram-jobs.slice`, which holds one `allmyram-jobs-r_<16 hex>.slice` per running job, carrying that job's limits. The warden `Wants=` and follows `allmyram-jobs.slice`, so it exists from boot, before any job |
 | `allmyram-egress.service` | root, oneshot | creates the jobs' bridge `allmyram-e0` (`10.78.0.1/24`) and loads `egress.nft`, at boot and on each install, then exits |
 | `allmyram-sink.service` | `allmyram-sink` | `allmyram sink --name NAME`, on the machine that holds the sink; installed by `allmyram-warden install --role sink`, with the sink's name rendered in |
 
@@ -41,10 +42,12 @@ reconfigure the host's own.
 | `/var/lib/allmyram/cni` | root, 0700 | CNI's IP allocations (`networks/`) and result cache |
 | `/var/lib/allmyram/fetch` | allmyram-fetch, 0700 | where gVisor's tarball is downloaded |
 | `/run/allmyram/containerd` | root | containerd's state and `containerd.sock`; `shim-sockets/` holds gVisor's shim sockets |
-| `/etc/allmyram/containerd/config.toml` | root, 0644 | CRI handlers `runc` and `runsc`, socket group `allmyram-warden`, and every default path moved under allmyram's directories |
-| `/etc/allmyram/containerd/runsc.toml` | root, 0644 | gVisor's flags for every pod; a container's writes to its own filesystem go to a file on the host's disk beside its root filesystem (experiment 30) |
+| `/etc/allmyram/containerd/config.toml` | root, 0644 | CRI handlers `runc` and `runsc`, socket group `allmyram-warden`, `SystemdCgroup = true` so systemd makes each pod's cgroup, and every default path moved under allmyram's directories |
+| `/etc/allmyram/containerd/runsc.toml` | root, 0644 | gVisor's flags for every pod, including `systemd-cgroup = "true"`; a container's writes to its own filesystem go to a file on the host's disk beside its root filesystem (experiment 30) |
 | `/etc/allmyram/cni/05-allmyram-egress.conflist` | root | network `allmyram-egress`: pods get `10.78.0.10` and up, no route out, no masquerade |
 | `/etc/allmyram/egress.nft` | root, 0644 | the nft rules `allmyram-egress.service` loads |
+| `/etc/systemd/system/allmyram-jobs.slice` | root, 0644 | the parent of every job's slice |
+| `/etc/polkit-1/rules.d/50-allmyram.rules` | root, 0644 | lets the user `allmyram-warden`, and only it, start and stop units named `allmyram-jobs-r_<16 hex>.slice` through systemd (`org.freedesktop.systemd1.manage-units`, verbs `start` and `stop`); the warden has no capabilities, so without it no job starts |
 | `/etc/allmyram/install.json` | root, 0644 | what install was given and decided: the runner's name and GPU mode, the sink's name and owner key, and auto-update; a rerun keeps them |
 | `/etc/allmyram/` | root, 0755 | the directory above: configs and keys; nothing in it is writable by allmyram's users |
 | `/etc/allmyram/trust.json` | root:allmyram-runner, 0640 | the owner's public key, the client node keys allowed to connect, and the tailnet peer for the egress self-check; written only by install, from a join the owner approved |
@@ -127,11 +130,16 @@ once the host sets both limits at or above that itself.
 - A job runs as `allmyram-runner` and owns its `/workspace`. When a job's
   chmod or chgrp makes a Stop fail, the runner restores the directory's mode
   and group and asks again; the warden never changes a path a job controls.
-- `allmyram-warden.service` runs in `allmyram.slice` with `Delegate=yes`, so
-  the warden owns `/sys/fs/cgroup/allmyram.slice/allmyram-warden.service`.
-  It runs in the leaf `warden/` beneath it, and each job gets a cgroup under
-  `jobs/` carrying its limits, which containerd uses as the pod's
-  `cgroup_parent`.
+- `allmyram-warden.service` runs in `allmyram.slice`. The warden has no
+  capabilities: for each job it asks systemd, over the system bus, to start
+  a slice `allmyram-jobs-r_<16 hex>.slice` under `allmyram-jobs.slice`
+  carrying the job's limits, and containerd and runsc put the pod in it. The
+  polkit rule in `50-allmyram.rules` is what lets it, for those unit names
+  only. The slices are outside the warden's cgroup, so a warden restart
+  leaves jobs running. `runner.json` names the jobs' cgroup
+  (`jobs_cgroup`, `/sys/fs/cgroup/allmyram.slice/allmyram-jobs.slice`) and
+  the warden's (`warden_cgroup`,
+  `/sys/fs/cgroup/allmyram.slice/allmyram-warden.service`).
 - Stopping the runner stops its jobs and records them `RunnerRestarted`;
   `TimeoutStopSec=150` leaves room for that. A sandbox that couldn't be
   stopped is retried at the next start, with a reminder in the log every
@@ -167,6 +175,14 @@ role picks up the new binary at its own next install or restart.
 
 Flags that apply only to a runner are refused with `--role sink`.
 
+A runner needs polkit's `pkcheck` on `PATH` and its rules directory
+`/etc/polkit-1/rules.d`, which install does not create; install refuses
+without either and says which.
+Installing over a host that ran the earlier layout, with jobs under the
+warden's own cgroup, stops the runner (which records its active runs as
+`RunnerRestarted`), removes every pod, prints `ended the old layout's jobs:
+removed N pods`, and starts the runner again.
+
 Without `--registries` the warden allows docker.io, ghcr.io, gcr.io,
 quay.io and registry.k8s.io. Install checks every input and fact about the
 host before it changes anything, then works in this order: users,
@@ -190,7 +206,8 @@ sudo allmyram-warden uninstall [--role runner|sink] [--purge]
 Removes what install added, for the role named or for every role
 `install.json` records. The runner's teardown goes in this order: stop the
 runner, remove the jobs' pods through allmyram's containerd, stop the warden,
-containerd, egress and `allmyram.slice`, remove the unit files, stop any
+containerd, egress, `allmyram-jobs.slice` and `allmyram.slice`, remove the
+unit files and the polkit rule, stop any
 process still running from `/var/lib/allmyram/bin`, delete the nft tables
 and the `allmyram-e0` bridge, remove the binaries directory, containerd's
 root and `/run/allmyram` (unmounting what is mounted there), and remove the

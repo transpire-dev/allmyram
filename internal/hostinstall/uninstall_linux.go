@@ -34,8 +34,12 @@ const (
 // runnerUnitFiles are the files install wrote for the runner's units.
 var runnerUnitFiles = []string{
 	"allmyram-runner.service", "allmyram-warden.service", "allmyram-containerd.service",
-	"allmyram-egress.service", "allmyram.slice",
+	"allmyram-egress.service", "allmyram.slice", "allmyram-jobs.slice",
 }
+
+// runnerRootFiles are the files outside /etc/allmyram and the unit directory
+// that install wrote for the runner.
+var runnerRootFiles = []string{polkitRule}
 
 // runnerEtcFiles are what a runner purge removes from /etc/allmyram, leaving
 // the rest to what a remaining sink uses.
@@ -118,16 +122,18 @@ func ApplyUninstall(p UninstallPlan, stdout io.Writer) error {
 }
 
 // uninstallRunner tears the runner down, runner first and containerd last. The
-// runsc shims outlive a containerd stop (KillMode=process, and they sit in the
-// warden's cgroup), so pods go through containerd's CRI while it still runs.
+// runsc shims outlive a containerd stop (KillMode=process, and they sit in
+// allmyram-containerd.service's cgroup), so pods go through containerd's CRI
+// while it still runs.
 func uninstallRunner(stdout io.Writer) error {
 	fmt.Fprintln(stdout, "== runner")
 	// The order matters. The runner stops first so it stops its jobs through
 	// the warden. Pods go through containerd while it runs, because the runsc
-	// shims outlive a containerd stop and the slice stop (KillMode=process, and
-	// they sit in the warden's cgroup); only then do the units stop, and the
-	// shims still running from the bin directories are killed before those
-	// directories go.
+	// shims outlive a containerd stop (KillMode=process, and they sit in
+	// allmyram-containerd.service's cgroup), and the sandboxes sit in the job
+	// slices, which a warden stop leaves alone; only then do the units stop,
+	// and the shims still running from the bin directories are killed before
+	// those directories go.
 	if err := stopUnits(stdout, "allmyram-runner"); err != nil {
 		return err
 	}
@@ -136,11 +142,16 @@ func uninstallRunner(stdout io.Writer) error {
 		return err
 	}
 	// systemd keeps an active slice after its file is gone, with its cgroup.
-	if err := stopUnits(stdout, "allmyram.slice"); err != nil {
+	if err := stopUnits(stdout, "allmyram-jobs.slice", "allmyram.slice"); err != nil {
 		return err
 	}
 	if err := removeUnits(stdout, nil, runnerUnitFiles); err != nil {
 		return err
+	}
+	for _, f := range runnerRootFiles {
+		if err := removeFile(f, stdout); err != nil {
+			return err
+		}
 	}
 	if err := killFromBinDirs(stdout); err != nil {
 		return err
@@ -171,17 +182,18 @@ func uninstallRunner(stdout io.Writer) error {
 	return nil
 }
 
-// removePods stops and removes every pod in allmyram's containerd. A failure
-// is a warning only: killFromBinDirs ends what is left.
-func removePods(stdout io.Writer) {
+// removePods stops and removes every pod in allmyram's containerd and returns
+// how many it removed. A failure is a warning only: killFromBinDirs ends what
+// is left.
+func removePods(stdout io.Writer) (removed int) {
 	if !unitActive("allmyram-containerd") {
-		return
+		return 0
 	}
 	warn := func(err error) { fmt.Fprintf(stdout, "warning: removing pods: %v\n", err) }
 	c, err := cri.New(hostrender.ContainerdSocket)
 	if err != nil {
 		warn(err)
-		return
+		return 0
 	}
 	defer c.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
@@ -189,7 +201,7 @@ func removePods(stdout io.Writer) {
 	pods, err := c.Pods(ctx)
 	if err != nil {
 		warn(err)
-		return
+		return 0
 	}
 	for _, pod := range pods {
 		if err := c.RemovePod(ctx, pod.ID); err != nil {
@@ -197,7 +209,9 @@ func removePods(stdout io.Writer) {
 			continue
 		}
 		fmt.Fprintln(stdout, "removed pod", pod.ID)
+		removed++
 	}
+	return removed
 }
 
 // stopUnits stops each unit and disables it, when it is installed or running.
