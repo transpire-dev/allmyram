@@ -96,7 +96,7 @@ with `--join`.
 - **`join: the invite is damaged; copy it again in full`** or **`not an
   allmyram invite`** The paste was cut short or picked up something else.
 - **`join: the owner refused the join`** You answered something other than
-  `y` on the laptop.
+  `y` or `yes` on the laptop.
 - **`more than the 5m0s certificates allow; set the clock right on ...`**
   The two clocks disagree, and the message says which one to fix. On a
   Linux host, enabling chrony or systemd-timesyncd usually does it; on a

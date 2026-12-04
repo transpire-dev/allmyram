@@ -27,8 +27,8 @@ it reached after `reached: `, and names on stderr any it couldn't reach.
 The new key works at once on every runner.
 
 For any other client key, revoke it everywhere. `KEY` is a `.pub` file or a
-quoted authorized-key line. Touch ID asks once, and once more if the day
-key needs renewing. It prints `revoked SHA256:...` and reports the runners
+quoted authorized-key line. A new revocation asks for Touch ID once, and
+once more if the day key needs renewing. It prints `revoked SHA256:...` and reports the runners
 as `rotate-client-key` does.
 
 ```sh
@@ -45,7 +45,8 @@ First check that it is. Run `allmyram info` and read the `agent:` line:
 - `cannot be reached` means the agent isn't running, or `client.json` names
   the wrong socket. Start Secretive and check again.
 - `does not offer the owner key` means the agent at the socket in
-  `client.json` (`owner_agent_socket`) doesn't hold it. List that agent's
+  `client.json` (`owner_agent_socket`, or `$SSH_AUTH_SOCK` when that is
+  unset) doesn't hold it. List that agent's
   keys with `SSH_AUTH_SOCK=SOCKET ssh-add -l`. If the socket is not
   Secretive's, set `owner_agent_socket` to Secretive's and run `info`
   again. If it is Secretive's and the owner key isn't listed, the key is
