@@ -172,12 +172,28 @@ Revision 4 was published on 2026-12-04 as
 [vmimage-2150.15.0-4](https://github.com/transpire-dev/allmyram/releases/tag/vmimage-2150.15.0-4);
 the pinned URL serves bytes with the pinned sha512.
 
+## Integration tests on installed hosts
+
+`just test-linux` on 2026-12-04, at `26a17c0`, as the installed service
+users, through a grant added to home-infra's `ops/allmyram-dev-sudo.yml`
+(`gavin ALL=(allmyram-warden, allmyram-runner) NOPASSWD:
+/tmp/allmyram-test-*/*.test`). The same on smaug and onyx:
+
+| Package | User | Result |
+|---|---|---|
+| `./internal/jobslice` | `allmyram-warden` | 12 passed |
+| `./internal/warden` | `allmyram-warden` | 117 passed |
+| `./internal/runner` | `allmyram-runner` | 168 passed, 2 skipped |
+
+The skips are `TestJobThatChangesItsWorkspaceStillEnds/chgrp` and
+`TestJobThatChangesItsPadStillEnds/chgrp`: `allmyram-runner` is in one
+group, so a job's chgrp can't be imitated. The warden's WARN lines are
+from tests that make a create fail on purpose (a missing image, a
+workspace that is a symlink or mode 000). On onyx, `ausearch -m
+AVC,USER_AVC,SELINUX_ERR -ts today` printed `<no matches>`.
+
 ## Still to run
 
-- `just test-linux HOST ./internal/jobslice allmyram-warden`,
-  `./internal/warden allmyram-warden` and `./internal/runner
-  allmyram-runner` on both hosts: they run through `sudo -u`, which the
-  plan's grant doesn't cover, so Gavin runs them.
 - smaug: removing what `dev-host.sh` left (`/var/lib/allmyram-dev` and its
   ZFS dataset `minipool/allmyram-dev`, `/sys/fs/cgroup/allmyram-dev`, and
   Gavin's membership of `allmyram-warden`, which install's summary lists).
