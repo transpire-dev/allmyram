@@ -50,7 +50,11 @@ func installedConfig(t *testing.T) ServerConfig {
 	if err != nil {
 		t.Fatalf("%v: run allmyram-warden install on this host first", err)
 	}
-	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	t.Cleanup(func() {
+		if err := os.RemoveAll(root); err != nil {
+			t.Error(err)
+		}
+	})
 	cfg.Socket = filepath.Join(t.TempDir(), "warden.sock")
 	cfg.StagingRoot = filepath.Join(root, "staging")
 	cfg.WorkspaceRoot = filepath.Join(root, "workspaces")
@@ -193,7 +197,7 @@ func TestLimitEnforced(t *testing.T) {
 	}
 }
 
-func TestStopRemovesSandboxAndCgroup(t *testing.T) {
+func TestStopRemovesSandboxAndJobSlice(t *testing.T) {
 	client, cfg := startTestWarden(t)
 	runID := stage(t, client, cfg)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)

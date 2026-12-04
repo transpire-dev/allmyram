@@ -80,7 +80,7 @@ test-linux HOST PKG USER: (run-installed-test HOST PKG USER "integration" "")
 # Run the warden's GPU integration tests on HOST (a runner installed with a GPU) as allmyram-warden, after changing how the
 # warden runs GPU jobs. Asks for sudo there.
 [doc("Run the warden's GPU integration tests on installed runner HOST as allmyram-warden. Use after changing how the warden runs GPU jobs; asks for sudo there.")]
-test-gpu HOST: (run-installed-test HOST "./internal/warden" "allmyram-warden" "integration gpu" "-test.run GPU")
+test-gpu HOST: (run-installed-test HOST "./internal/warden" "allmyram-warden" "integration,gpu" "-test.run GPU")
 
 # What test-linux and test-gpu share: build PKG's test binary with TAGS, stage it and the testdata in a fresh /tmp
 # directory on HOST, run it there through sudo -u USER with ARGS, and remove the directory.
