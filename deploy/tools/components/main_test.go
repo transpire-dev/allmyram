@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -36,7 +37,7 @@ func TestGetForBuildScript(t *testing.T) {
 		want string
 	}{
 		{[]string{"get", "image", "mac", "arch"}, img.Arch},
-		{[]string{"get", "image", "mac", "revision"}, "3"},
+		{[]string{"get", "image", "mac", "revision"}, strconv.Itoa(img.Revision)},
 		{[]string{"get", "image", "mac", "garden_linux_tag"}, img.GardenLinuxTag},
 		{[]string{"get", "image", "mac", "garden_linux_commit"}, img.GardenLinuxCommit},
 		{[]string{"get", "image", "mac", "builder"}, img.Builder},

@@ -57,7 +57,7 @@ checksum = "sha512:4f95f25e09e856dd868e05a1ea5ee394bbe0ad0843ece141d161ac592385e
 arch = "arm64"
 # Bump when the build changes without a new Garden Linux release; the image's
 # file name carries it.
-revision = 3
+revision = 4
 # Garden Linux 2150.15.0 (released 2026-11-12). The build refuses a tag that
 # points at another commit.
 garden_linux_tag = "2150.15.0"

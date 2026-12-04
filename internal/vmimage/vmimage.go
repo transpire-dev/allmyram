@@ -26,15 +26,15 @@ import (
 	"allmyram.org/internal/vmpayload"
 )
 
-// The image: Garden Linux 2150.15.0, revision 3 of deploy/vmimage (image
+// The image: Garden Linux 2150.15.0, revision 4 of deploy/vmimage (image
 // mac's revision in deploy/components.toml), as `just vm-image` writes it.
 //
 // URL is the release asset's download link on GitHub Releases:
 // /{owner}/{repo}/releases/download/{tag}/{file}.
 const (
-	File   = "allmyram-vm-2150.15.0-3.raw.zst"
-	URL    = "https://github.com/transpire-dev/allmyram/releases/download/vmimage-2150.15.0-3/" + File
-	SHA512 = "d8b973d58267fb477bb2d9b6d1809b9480705fdd67f71a0779a632ce8180fe576240e3802134a9fcd7352d498eec048baf2d5103d43a24b109757d34c8894e97"
+	File   = "allmyram-vm-2150.15.0-4.raw.zst"
+	URL    = "https://github.com/transpire-dev/allmyram/releases/download/vmimage-2150.15.0-4/" + File
+	SHA512 = "ac952b33d87ce886b79e5ed698b5276f05367c8a9592267ad1fe74645c81e67089873f45f85b427261621a7327a52da1b21eb2931d8ad4c9e77f8620cbacccfe"
 )
 
 // stagedSources is the sha256 of each file deploy/vmimage/build.sh built
@@ -44,15 +44,17 @@ const (
 // keyed by path and part. A test fails when one of them changes, since the
 // image no longer matches its sources until it is rebuilt and repinned.
 var stagedSources = map[string]string{
-	"deploy/components.toml":                      "f783180d5594727c3abf97c44553393e438951f01429c7286884535ebbc1ecc8",
-	"deploy/linux/containerd.toml":                "2fa3d7d45a9f66f9faf79bb0f90e8e0347ec9a2d0b8491988334e80c778ade80",
-	"deploy/linux/allmyram-runsc.toml":            "c2b53f7615a8c3048630abe744ffdbcef2cf637e59cfee60f647dced73d0997e",
+	"deploy/components.toml":                      "2c627f96dd4b70dfe05f1db18507c34f98ed3a2c053cf1c4e2fffd7b1d38dc06",
+	"deploy/linux/containerd.toml":                "47f89f45b37a70e8334e95429fe1c708cfb5f3502485c72607ca4ff5d62298c4",
+	"deploy/linux/allmyram-runsc.toml":            "3f973286875eb3ba7309a1cf9105749a1464060947f79b76247cebc729903767",
 	"deploy/linux/05-allmyram-egress.conflist":    "d3a569bf13708214c4e8dc504cfb07756ea62b085058b8604dc94ae20492978c",
 	"deploy/linux/egress.nft":                     "b6440fb761c68a9611addf92e3ed6ce71a14099759979c64d17057c023d9dadc",
-	"deploy/linux/allmyram.slice":                 "f166d3040586fe3b94dda06344adab159773010da338cc7a4dcfa15fc62503e8",
+	"deploy/linux/allmyram.slice":                 "d36aaa8d30e8f7d98ea3799c212c8db3e9ee09a025961ec0caa06e3671c45470",
+	"deploy/linux/allmyram-jobs.slice":            "17ec90a6e32996d2c3705dcf4177d2f1662503b6b9e174e2685b784f272b4724",
+	"deploy/linux/50-allmyram.rules":              "5efaae4569366744fee87b8478108c13c6d66ff01e9f8204b397c71413d5a610",
 	"deploy/linux/allmyram-containerd.service":    "05cd8c5cc31212a339d39f342f4e32a800140328dc9456de1753e674be0b8666",
 	"deploy/linux/allmyram-egress.service":        "419c3cfb03b720df1592f082d0f9f308e3f7a933eff04ac32c8a015cf11f96ae",
-	"deploy/linux/allmyram-warden.service":        "0d0b181aca7775b113933d987e4a2232d75a310b9b4bdb1b9b960b704735173d",
+	"deploy/linux/allmyram-warden.service":        "b0f5afba4971093b8b5bb0fb27063e4542b9fd5d74c66f26fc21caa098a2f725",
 	"deploy/linux/allmyram-proxy.service":         "a934c195a7dd1dbad281fa8217b3d5e2922e874a22abf27ecb71c2b144235f13",
 	"deploy/vmimage/feature/allmyram/exec.config": "89103949b2cec8f81d360e9f01a048709b406b5d50f61c83531dbde017e86ec6",
 	"deploy/vmimage/feature/allmyram/file.include/etc/kernel/cmdline.d/50-allmyram-init-on-free.cfg":               "5b28a9d8ed66ae82258879014023b26c617e5e3fb6d51f5914185b154d022c11",
@@ -78,8 +80,8 @@ var stagedSources = map[string]string{
 // the sha256 of deploy/components.toml, and hostrender.Digest of the files
 // hostrender.MacImage renders for it.
 const (
-	ComponentsDigest = "f783180d5594727c3abf97c44553393e438951f01429c7286884535ebbc1ecc8"
-	RenderedDigest   = "06fc5da6d8116b1311143e82607ead56473f1d9e0f468e640463bf42963cb0c6"
+	ComponentsDigest = "2c627f96dd4b70dfe05f1db18507c34f98ed3a2c053cf1c4e2fffd7b1d38dc06"
+	RenderedDigest   = "6967d79a58f4d4a99ccba5a1913b9e0f2bebbfa4cbbeb968a9e6953b3f16ce7c"
 )
 
 // The pin, variables so tests can use small stand-ins.
