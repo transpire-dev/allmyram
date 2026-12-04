@@ -7,7 +7,10 @@
 [Unit]
 Description=allmyram warden: starts and stops confined jobs through containerd's CRI
 Requires=allmyram-containerd.service allmyram-egress.service
-After=allmyram-containerd.service allmyram-egress.service
+After=allmyram-containerd.service allmyram-egress.service allmyram-jobs.slice
+# Nothing else starts allmyram-jobs.slice before the first job; the runner reads
+# its cgroup for host metrics from boot.
+Wants=allmyram-jobs.slice
 
 [Service]
 # The warden sends READY=1 once its socket takes connections.

@@ -296,7 +296,7 @@ func TestUnitsNameOwnContainerd(t *testing.T) {
 	for _, f := range append(mustRunner(t), mustMac(t)...) {
 		switch path.Base(f.Path) {
 		case "allmyram-warden.service":
-			for _, want := range []string{"Requires=allmyram-containerd.service allmyram-egress.service\n", "After=allmyram-containerd.service allmyram-egress.service\n"} {
+			for _, want := range []string{"Requires=allmyram-containerd.service allmyram-egress.service\n", "After=allmyram-containerd.service allmyram-egress.service allmyram-jobs.slice\n"} {
 				if !strings.Contains(string(f.Content), want) {
 					t.Errorf("%s lacks %q", f.Path, want)
 				}
@@ -461,6 +461,8 @@ func TestJobSliceSettings(t *testing.T) {
 		has(files, "50-allmyram.rules", `/^allmyram-jobs-r_[0-9a-f]{16}\.slice$/`)
 		has(files, "50-allmyram.rules", `subject.user == "allmyram-warden"`)
 		has(files, "50-allmyram.rules", "org.freedesktop.systemd1.manage-units")
+		has(files, "allmyram-warden.service", "Wants=allmyram-jobs.slice\n")
+		has(files, "allmyram-warden.service", "After=allmyram-containerd.service allmyram-egress.service allmyram-jobs.slice\n")
 		for _, bad := range []string{"Delegate=", "DelegateSubgroup=", "KillMode="} {
 			lacks(files, "allmyram-warden.service", bad)
 		}
