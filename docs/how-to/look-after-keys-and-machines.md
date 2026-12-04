@@ -22,12 +22,14 @@ allmyram rotate-client-key
 ```
 
 Touch ID asks twice, or three times if the day key needs renewing too. It
-prints `replaced the client key and revoked the old one`, then `reached: `
-and the runners that got the revocation. The new key works at once on every
-runner.
+prints `replaced the client key and revoked the old one`, lists the runners
+it reached after `reached: `, and names on stderr any it couldn't reach.
+The new key works at once on every runner.
 
 For any other client key, revoke it everywhere. `KEY` is a `.pub` file or a
-quoted authorized-key line. Touch ID asks once.
+quoted authorized-key line. Touch ID asks once, and once more if the day
+key needs renewing. It prints `revoked SHA256:...` and reports the runners
+as `rotate-client-key` does.
 
 ```sh
 allmyram revoke KEY
@@ -42,7 +44,11 @@ First check that it is. Run `allmyram info` and read the `agent:` line:
 
 - `cannot be reached` means the agent isn't running, or `client.json` names
   the wrong socket. Start Secretive and check again.
-- `does not offer the owner key` while Secretive runs means the key is
+- `does not offer the owner key` means the agent at the socket in
+  `client.json` (`owner_agent_socket`) doesn't hold it. List that agent's
+  keys with `SSH_AUTH_SOCK=SOCKET ssh-add -l`. If the socket is not
+  Secretive's, set `owner_agent_socket` to Secretive's and run `info`
+  again. If it is Secretive's and the owner key isn't listed, the key is
   gone.
 
 Adding or removing a fingerprint in System Settings makes a key in the
@@ -58,7 +64,7 @@ To start again with a new owner key:
    rewrites `client.json` and forgets the socket you gave before.
 
     ```sh
-    allmyram init --new-owner --agent-socket $SECRETIVE --owner-key SHA256:...
+    allmyram init --new-owner --agent-socket "$SECRETIVE" --owner-key SHA256:...
     ```
 
     Touch ID asks twice. Every runner and the sink are dropped, and `init`

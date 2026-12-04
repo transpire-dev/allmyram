@@ -33,7 +33,7 @@ up.
     ```
 
     It prints an invite: one line starting `allmyram-invite-v1:`. The
-    invite is a secret, good for 15 minutes and one runner. Leave `invite`
+    invite is a secret, good for 15 minutes and one connection. Leave `invite`
     running; it says `waiting for the runner to connect...`.
 
 4. On the host, run install:
@@ -62,8 +62,8 @@ up.
     Approve smaug (new runner), fingerprint ABCD-EFGH? [y/N]
     ```
 
-    If the name and the fingerprint match, type `y`. Anything else refuses
-    the join. Touch ID asks only when the day key needs renewing. The host
+    If the name and the fingerprint match, type `y` or `yes`. Anything else
+    refuses the join. Touch ID asks only when the day key needs renewing. The host
     prints `joined`, and the laptop prints `smaug joined`.
 
 6. Wait for install to finish. It prints each unit's state, the versions of
@@ -98,8 +98,9 @@ with `--join`.
 - **`join: the owner refused the join`** You answered something other than
   `y` on the laptop.
 - **`more than the 5m0s certificates allow; set the clock right on ...`**
-  The two clocks disagree, and the message says which one to fix. On the
-  host, enabling chrony or systemd-timesyncd usually does it.
+  The two clocks disagree, and the message says which one to fix. On a
+  Linux host, enabling chrony or systemd-timesyncd usually does it; on a
+  Mac, turn on setting the time automatically in System Settings.
 - **`join: the runner holds a revocation of this laptop's client key`**
   Run `allmyram rotate-client-key` on the laptop, then join again.
 - The laptop asks to approve a **`replacement for smaug`**. `client.json`

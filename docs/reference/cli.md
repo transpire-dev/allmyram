@@ -165,9 +165,9 @@ A JSON object:
 | `--agent-socket` | the ssh-agent holding the owner key, saved in `client.json`; default `$SSH_AUTH_SOCK`, read on each use |
 | `--new-owner` | replace this laptop's owner key, dropping its runners, sink, sink record and revocations |
 
-`init` asks the owner key for two signatures (two Touch ID prompts), the
-client key's approval and the first day key, and writes its keys only
-once it has both. It prints the owner and client key fingerprints. Without
+`init` asks the owner key for two signatures, the client key's approval
+and the first day key (two Touch ID prompts with Secretive), and writes the
+owner, client and day key files only once it has both. It prints the owner and client key fingerprints. Without
 `--new-owner` it refuses a laptop that already has `owner.pub`.
 [How to set up the laptop](../how-to/set-up-the-laptop.md) walks through
 it.

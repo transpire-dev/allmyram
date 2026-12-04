@@ -40,7 +40,7 @@ puts in place.
 
     It prints the laptop's tailnet IP and an invite: one line starting
     `allmyram-invite-v1:`. The invite is a secret, good for 15 minutes and
-    one runner. Leave `invite` running; it says
+    one connection. Leave `invite` running; it says
     `waiting for the runner to connect...`.
 
 2. On the Mac, run the install with `--join`, giving limactl's absolute
@@ -68,8 +68,8 @@ puts in place.
     Approve macbook (new runner), fingerprint ABCD-EFGH? [y/N]
     ```
 
-    If the name and the fingerprint match, type `y`. Anything else refuses
-    the join. Touch ID asks only when the day key needs renewing. The
+    If the name and the fingerprint match, type `y` or `yes`. Anything else
+    refuses the join. Touch ID asks only when the day key needs renewing. The
     laptop signs the runner's host certificate, records the runner in
     `client.json` and prints `macbook joined`; the Mac prints `joined`.
 

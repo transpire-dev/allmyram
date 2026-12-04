@@ -47,7 +47,7 @@ Touch ID sensor.
 
     ```sh
     SECRETIVE=~/Library/Containers/com.maxgoedjen.Secretive.SecretAgent/Data/socket.ssh
-    SSH_AUTH_SOCK=$SECRETIVE ssh-add -l
+    SSH_AUTH_SOCK="$SECRETIVE" ssh-add -l
     ```
 
     Each line shows one key: its size, its fingerprint (`SHA256:...`), its
@@ -60,7 +60,7 @@ Touch ID sensor.
 3. Run `init` with Secretive's socket and that fingerprint:
 
     ```sh
-    allmyram init --agent-socket $SECRETIVE --owner-key SHA256:...
+    allmyram init --agent-socket "$SECRETIVE" --owner-key SHA256:...
     ```
 
     Touch ID asks twice: once to approve the client key, once for the first
@@ -99,8 +99,9 @@ Touch ID sensor.
 
 ## If `init` fails
 
-`init` writes its keys only after both Touch ID prompts succeed, so you can
-fix the problem and run it again.
+When a check or a Touch ID prompt fails, `init` has written none of the
+owner, client or day key files, so you can fix the problem and run it
+again.
 
 - **`the ssh-agent at ... has no key SHA256:...`** The fingerprint isn't
   one of the keys at that socket. The message lists the keys it does offer.
