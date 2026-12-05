@@ -59,6 +59,7 @@ func runRunner(args []string, stdout, stderr io.Writer) int {
 // serveRunner runs the runner until ctx is done. Proxy decisions go to
 // proxyLog as JSON lines.
 func serveRunner(ctx context.Context, configPath string, proxyLog io.Writer) error {
+	slog.Info("allmyram runner starting", "version", version.Version())
 	cfg, err := runner.LoadConfig(configPath)
 	if err != nil {
 		return err
@@ -68,10 +69,8 @@ func serveRunner(ctx context.Context, configPath string, proxyLog io.Writer) err
 		return err
 	}
 	if cfg.Backend == runner.BackendLima {
-		slog.Info("allmyram runner starting", "version", version.Version())
 		return serveLimaRunner(ctx, configPath, cfg, id)
 	}
-	slog.Info("allmyram runner starting", "version", version.Version())
 	proxyAddr, err := netip.ParseAddrPort(cfg.ProxyListen)
 	if err != nil {
 		return fmt.Errorf("proxy_listen: %w", err)

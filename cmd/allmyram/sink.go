@@ -120,6 +120,7 @@ func loadSinkState(stateDir string) (sinkState, error) {
 
 // serveSink runs the sink until ctx is done.
 func serveSink(ctx context.Context, name, stateDir string, storeOpts sink.StoreOptions) error {
+	slog.Info("allmyram sink starting", "version", version.Version())
 	st, err := loadSinkState(stateDir)
 	if err != nil {
 		return err
@@ -134,7 +135,6 @@ func serveSink(ctx context.Context, name, stateDir string, storeOpts sink.StoreO
 		return err
 	}
 	log := slog.Default()
-	log.Info("allmyram sink starting", "version", version.Version())
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()

@@ -86,6 +86,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 }
 
 func serve(configPath string) error {
+	slog.Info("allmyram-warden starting", "version", version.Version())
 	b, err := os.ReadFile(configPath)
 	if err != nil {
 		return err
@@ -102,7 +103,6 @@ func serve(configPath string) error {
 			slog.Error("tell systemd the warden is ready", "err", err)
 		}
 	}
-	slog.Info("allmyram-warden starting", "version", version.Version())
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	return warden.Serve(ctx, cfg)

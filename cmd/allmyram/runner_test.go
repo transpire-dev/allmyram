@@ -29,6 +29,7 @@ import (
 	"allmyram.org/internal/hosttrust"
 	"allmyram.org/internal/runner"
 	"allmyram.org/internal/skew"
+	"allmyram.org/internal/version"
 	"allmyram.org/internal/vmimage"
 )
 
@@ -384,4 +385,22 @@ func writeTestTrustFile(t *testing.T, dir string) string {
 		t.Fatal(err)
 	}
 	return trustPath
+}
+
+// A runner logs its version once, before anything that can fail, so a start
+// that stops on a bad config still says which version it was.
+func TestServeRunnerLogsVersionFirst(t *testing.T) {
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	err := serveRunner(context.Background(), filepath.Join(t.TempDir(), "missing.json"), io.Discard)
+	if err == nil {
+		t.Fatal("serveRunner with a missing config returned nil")
+	}
+	want := "allmyram runner starting"
+	if got := strings.Count(buf.String(), want); got != 1 || !strings.Contains(buf.String(), "version="+version.Version()) {
+		t.Errorf("log = %q, want %q once with the version", buf.String(), want)
+	}
 }
