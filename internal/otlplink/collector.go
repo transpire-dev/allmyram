@@ -115,10 +115,34 @@ func sleep(ctx context.Context, d time.Duration) bool {
 // reports whether any request reached the handler.
 func (c *Collector) serve(ctx context.Context, conn net.Conn) (served bool) {
 	var requests atomic.Bool
+	// srv.Close drops the connection without waiting for handlers, so serve
+	// counts them and waits: once Run returns, nothing calls Handle. A
+	// request that arrives after serve stopped taking them gets a 503, which
+	// the exporter retries.
+	var (
+		mu       sync.Mutex
+		stopped  bool
+		handling sync.WaitGroup
+	)
+	defer func() {
+		mu.Lock()
+		stopped = true
+		mu.Unlock()
+		handling.Wait()
+	}()
 	handler := c.handler()
 	ln := &oneConnListener{conn: conn, closed: make(chan struct{})}
 	srv := &http.Server{
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			if stopped {
+				mu.Unlock()
+				http.Error(w, "sink is shutting down", http.StatusServiceUnavailable)
+				return
+			}
+			handling.Add(1)
+			mu.Unlock()
+			defer handling.Done()
 			requests.Store(true)
 			handler.ServeHTTP(w, r)
 		}),

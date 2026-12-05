@@ -718,3 +718,59 @@ func TestAttached(t *testing.T) {
 		t.Fatal("Attached did not fire on the second Attach")
 	}
 }
+
+// Run returns only after every handler it started has returned, so a caller
+// that closes the handler's store once Run returns never races a write.
+func TestRunWaitsForHandlers(t *testing.T) {
+	ln, conns := runnerListener(t)
+	exp := NewExporter()
+	t.Cleanup(exp.Detach)
+	attached := make(chan net.Conn, 8)
+	go func() {
+		for c := range conns {
+			exp.Attach(c)
+			attached <- c
+		}
+	}()
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	c := &Collector{
+		Runner: "smaug",
+		Dial: func(ctx context.Context) (net.Conn, error) {
+			var d net.Dialer
+			return d.DialContext(ctx, "tcp", ln.Addr().String())
+		},
+		Handle: func(_, _ string, _ []byte) error {
+			close(entered)
+			<-release
+			return nil
+		},
+		Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		c.Run(ctx)
+	}()
+	waitAttached(t, attached)
+	go exp.Send(t.Context(), "metrics", []byte("x"))
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the handler was never called")
+	}
+	cancel()
+	select {
+	case <-done:
+		close(release)
+		t.Fatal("Run returned while a handler was still running")
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(release)
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run did not return after its handler did")
+	}
+}
