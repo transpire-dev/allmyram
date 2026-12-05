@@ -100,7 +100,11 @@ The tag stays where it is. Never move or delete a pushed tag.
   `v0.2.6`.
 - If `just release` refused before pushing, nothing was tagged. Fix what it
   names and run it again with the same version.
-- If the push to `github` failed, the tag was not published. Delete it
-  locally with `git tag -d vX.Y.Z`, then run `just release vX.Y.Z` again.
+- If the push to `github` failed, GitHub may still have taken the tag, for
+  instance when the connection dropped after the push. Check with
+  `git ls-remote --tags github vX.Y.Z`. If it lists the tag, the release
+  is running: run `git push origin vX.Y.Z` and watch the run as in step 4.
+  If it lists nothing, delete the local tag with `git tag -d vX.Y.Z`, then
+  run `just release vX.Y.Z` again.
 - If the push to `origin` failed after the push to `github` succeeded, the
   release is running. Run `git push origin vX.Y.Z` to finish.

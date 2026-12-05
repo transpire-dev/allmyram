@@ -273,7 +273,7 @@ release VERSION:
       refuse "cannot view release vmimage-$image_ver in $repo; publish it with just vm-image-publish"
     grep -qxF "$image" <<<"$assets" || refuse "release vmimage-$image_ver in $repo has no $image"
     git tag -a "$version" -m "allmyram $version"
-    git push github "$version" || refuse "the push to github failed, so $version was not published; delete the local tag with: git tag -d $version, then run just release $version again"
+    git push github "$version" || refuse "the push to github failed; check whether github took $version with: git ls-remote --tags github $version. If it lists the tag, run: git push origin $version, and watch the release run. If not, delete the local tag with: git tag -d $version, then run just release $version again"
     git push origin "$version" || refuse "$version is on github but the push to origin failed; run: git push origin $version"
     echo "release: pushed $version; the release workflow's run is the newest of:"
     echo "  gh run list --repo $repo --workflow release.yml --limit 1"
