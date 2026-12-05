@@ -43,7 +43,7 @@ release that fails gets the next patch version.
 
     It refuses, and changes nothing, unless all of these hold:
 
-    - the version has the form `vX.Y.Z`;
+    - the version has the form `vX.Y.Z`, with no leading zeros in the numbers;
     - the checkout is on main, with no uncommitted or untracked files;
     - `github`'s main is the checkout's HEAD;
     - the tag exists neither locally nor on `github` or `origin`;
@@ -98,5 +98,9 @@ The tag stays where it is. Never move or delete a pushed tag.
 - If the code or the workflow needs a fix, fix it on main, push main to
   GitHub, and cut the next patch version: after a failed `v0.2.5`, release
   `v0.2.6`.
-- If `just release` refused, nothing was tagged. Fix what it names and run
-  it again with the same version.
+- If `just release` refused before pushing, nothing was tagged. Fix what it
+  names and run it again with the same version.
+- If the push to `github` failed, the tag was not published. Delete it
+  locally with `git tag -d vX.Y.Z`, then run `just release vX.Y.Z` again.
+- If the push to `origin` failed after the push to `github` succeeded, the
+  release is running. Run `git push origin vX.Y.Z` to finish.

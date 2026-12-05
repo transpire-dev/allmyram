@@ -249,7 +249,9 @@ release VERSION:
     version={{quote(VERSION)}}
     repo=transpire-dev/allmyram
     refuse() { echo "release: $*" >&2; exit 1; }
-    [[ $version =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || refuse "$version is not vX.Y.Z"
+    # Go rejects numbers with leading zeros as semver, which would fail the workflow after the tag is pushed.
+    num='(0|[1-9][0-9]*)'
+    [[ $version =~ ^v$num\.$num\.$num$ ]] || refuse "$version is not vX.Y.Z (numbers without leading zeros)"
     [[ $(git rev-parse --abbrev-ref HEAD) == main ]] || refuse "not on main"
     [[ -z $(git status --porcelain) ]] || refuse "the checkout has uncommitted or untracked changes"
     git fetch -q github main || refuse "git fetch github main failed"
@@ -271,7 +273,7 @@ release VERSION:
       refuse "cannot view release vmimage-$image_ver in $repo; publish it with just vm-image-publish"
     grep -qxF "$image" <<<"$assets" || refuse "release vmimage-$image_ver in $repo has no $image"
     git tag -a "$version" -m "allmyram $version"
-    git push github "$version"
-    git push origin "$version"
+    git push github "$version" || refuse "the push to github failed, so $version was not published; delete the local tag with: git tag -d $version, then run just release $version again"
+    git push origin "$version" || refuse "$version is on github but the push to origin failed; run: git push origin $version"
     echo "release: pushed $version; the release workflow's run is the newest of:"
     echo "  gh run list --repo $repo --workflow release.yml --limit 1"
