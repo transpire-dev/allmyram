@@ -12,6 +12,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"log"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -391,9 +392,10 @@ func writeTestTrustFile(t *testing.T, dir string) string {
 // that stops on a bad config still says which version it was.
 func TestServeRunnerLogsVersionFirst(t *testing.T) {
 	var buf bytes.Buffer
-	prev := slog.Default()
+	// slog.SetDefault also redirects the log package, so restore both.
+	prev, prevOut, prevFlags := slog.Default(), log.Writer(), log.Flags()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
-	t.Cleanup(func() { slog.SetDefault(prev) })
+	t.Cleanup(func() { slog.SetDefault(prev); log.SetOutput(prevOut); log.SetFlags(prevFlags) })
 
 	err := serveRunner(context.Background(), filepath.Join(t.TempDir(), "missing.json"), io.Discard)
 	if err == nil {
