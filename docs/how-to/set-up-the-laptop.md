@@ -42,8 +42,8 @@ below, put the release's version in place of `vX.Y.Z`.
 2. Check the download:
 
     ```sh
-    shasum -a 512 -c SHA512SUMS --ignore-missing
-    gh attestation verify allmyram-vX.Y.Z-darwin-arm64.tar.gz --repo transpire-dev/allmyram
+    shasum -a 512 -c SHA512SUMS --ignore-missing \
+      && gh attestation verify allmyram-vX.Y.Z-darwin-arm64.tar.gz --repo transpire-dev/allmyram
     ```
 
     `shasum` prints `allmyram-vX.Y.Z-darwin-arm64.tar.gz: OK`, which shows
@@ -52,7 +52,8 @@ below, put the release's version in place of `vX.Y.Z`.
     show who built them. `gh attestation verify` checks that the
     repository's release workflow built the tarball; it needs `gh`, signed
     in with `gh auth login`. Without `gh`, the checksum is your only check.
-    If either check fails, stop and download again.
+    If either check fails, stop: `cd ..`, delete the `allmyram-vX.Y.Z` directory,
+    and download again.
 
 3. Unpack it and copy the binary onto your `PATH`:
 

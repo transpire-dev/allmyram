@@ -42,7 +42,8 @@ up.
     repository's release workflow built the tarball; it needs `gh`, signed
     in with `gh auth login`. Without `gh`, leave out the `gh attestation
     verify` line, and the checksum is your only check. If a check fails, the
-    commands stop there: download again.
+    commands stop there: `cd ..`, delete the `allmyram-vX.Y.Z` directory, and download
+    again.
 
     The tarball unpacks into `allmyram-vX.Y.Z-linux-amd64/`, which holds
     `allmyram` and `allmyram-warden`.
