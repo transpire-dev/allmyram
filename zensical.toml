@@ -34,6 +34,7 @@ nav = [
         { "Give a runner a GPU (beta)" = "how-to/give-a-runner-a-gpu.md" },
         { "Look after keys and machines" = "how-to/look-after-keys-and-machines.md" },
         { "Build the Mac VM image" = "how-to/build-the-mac-vm-image.md" },
+        { "Cut a release" = "how-to/cut-a-release.md" },
     ] },
     { "Reference" = [
         { "Command line" = "reference/cli.md" },

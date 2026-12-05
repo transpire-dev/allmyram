@@ -42,6 +42,37 @@ also prints tailcat's connection log to stderr.
 | `fetch` | downloads one file over HTTPS as an unprivileged user; the installer runs it for gVisor, so no network-facing code runs as root |
 | `git-ssh` | git's ssh during `run`; not for direct use |
 
+### On any machine
+
+| Command | Does |
+|---|---|
+| `version` | prints this binary's version (see [`allmyram version`](#allmyram-version)) |
+
+## `allmyram version`
+
+```
+allmyram version
+allmyram-warden version
+```
+
+`version` takes no arguments. It prints the version, the commit and the Go
+version, one per line, and exits 0. A release binary prints:
+
+```
+allmyram vX.Y.Z
+commit 7e5ca91a5a39e97f1409664e4dc96ccd1c5cfe4d
+go1.27.4
+```
+
+The first line is the program's name and the version Go recorded when it
+built the binary: the release tag, such as `vX.Y.Z`, for a release or for
+a build from a clean checkout at that tag; otherwise a pseudo-version
+naming the commit, ending in `+dirty` when the checkout had changes. A
+build with no version recorded shows `(devel)`. The second line is the
+commit it was built from, followed by ` (modified)` when the checkout had
+changes; it is missing when the build recorded no commit, as with
+`go install`. The last line is the Go version that built it.
+
 ## `allmyram fetch`
 
 ```
@@ -72,6 +103,7 @@ it installs, since it copies `allmyram` into `/usr/local/bin`.
 |---|---|
 | `install` | installs a runner (the default) or a sink, joins it, and starts it |
 | `uninstall` | removes what install added; `--purge` also removes settings, keys, data and users |
+| `version` | prints this binary's version (see [`allmyram version`](#allmyram-version)) |
 
 | Exit | Meaning |
 |---|---|

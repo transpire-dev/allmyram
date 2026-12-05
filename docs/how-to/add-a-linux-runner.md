@@ -8,24 +8,55 @@ up.
 
 ## Steps
 
-1. On the laptop, build the binaries:
+1. On the laptop, download the linux/amd64 tarball and `SHA512SUMS` from
+   the newest `vX.Y.Z` release on the [releases
+   page](https://github.com/transpire-dev/allmyram/releases), with its
+   version in place of `vX.Y.Z`:
 
     ```sh
-    just build-linux        # dist/linux-amd64/{allmyram,allmyram-warden}
+    gh release download vX.Y.Z --repo transpire-dev/allmyram --pattern '*linux-amd64*' --pattern SHA512SUMS
     ```
+
+    Or, without `gh`:
+
+    ```sh
+    curl -fL -O https://github.com/transpire-dev/allmyram/releases/download/vX.Y.Z/allmyram-vX.Y.Z-linux-amd64.tar.gz \
+      -O https://github.com/transpire-dev/allmyram/releases/download/vX.Y.Z/SHA512SUMS
+    ```
+
+    Releases have linux/amd64 builds only.
+
+2. Check the download and unpack it:
+
+    ```sh
+    shasum -a 512 -c SHA512SUMS --ignore-missing
+    gh attestation verify allmyram-vX.Y.Z-linux-amd64.tar.gz --repo transpire-dev/allmyram
+    tar -xzf allmyram-vX.Y.Z-linux-amd64.tar.gz
+    ```
+
+    `shasum` prints `allmyram-vX.Y.Z-linux-amd64.tar.gz: OK`.
+    `gh attestation verify` checks that the repository's release workflow
+    built the tarball; it needs `gh` signed in (`gh auth login`). If either
+    check fails, stop and download again. The tarball unpacks into
+    `allmyram-vX.Y.Z-linux-amd64/`, which holds `allmyram` and
+    `allmyram-warden`.
 
     `allmyram-warden` carries containerd, runc and the CNI plugins inside
     it. Install downloads only gVisor, over HTTPS, as an unprivileged user,
     and checks it against the checksum pinned in `deploy/components.toml`.
 
-2. Copy the two binaries to the host, side by side:
+3. Copy the two binaries to the host, side by side:
 
     ```sh
     ssh smaug mkdir -p allmyram-install
-    scp dist/linux-amd64/allmyram dist/linux-amd64/allmyram-warden smaug:allmyram-install/
+    scp allmyram-vX.Y.Z-linux-amd64/allmyram allmyram-vX.Y.Z-linux-amd64/allmyram-warden smaug:allmyram-install/
     ```
 
-3. On the laptop, start the invite, just before you run install on the
+    To build them from a checkout instead, run `just build-linux`, which
+    writes `dist/linux-amd64/allmyram` and `dist/linux-amd64/allmyram-warden`,
+    and copy those two.
+
+4. On the laptop, start the invite, just before you run install on the
    host:
 
     ```sh
@@ -36,7 +67,7 @@ up.
     invite is a secret, good for 15 minutes and one connection. Leave
     `invite` running; it says `waiting for the runner to connect...`.
 
-4. On the host, run install:
+5. On the host, run install:
 
     ```sh
     sudo ~/allmyram-install/allmyram-warden install --name smaug --join
@@ -48,7 +79,7 @@ up.
     terminal, never from an argument, so `ps` and shell history never hold
     it.
 
-5. Once install has set up the host, it connects to the laptop and prints
+6. Once install has set up the host, it connects to the laptop and prints
    a fingerprint:
 
     ```
@@ -66,8 +97,9 @@ up.
     refuses the join. Touch ID asks only when the day key needs renewing. The host
     prints `joined`, and the laptop prints `smaug joined`.
 
-6. Wait for install to finish. It prints each unit's state, the versions of
-   containerd, runc and gVisor, and the egress self-check:
+7. Wait for install to finish. It prints each unit's state, the allmyram
+   version it installed (`allmyram vX.Y.Z`), the versions of containerd,
+   runc and gVisor, and the egress self-check:
    `egress self-check: passed`. It exits 0 only when the self-check passed.
    Exit 1 is a failure, and exit 2 means everything is installed but the
    runner hasn't joined yet.
@@ -129,18 +161,33 @@ with `--join`.
 
 ## Upgrade a runner
 
-Copy the new binaries to the host, as in the steps above, and run the new
-copy without flags: `sudo ~/allmyram-install/allmyram-warden install`. The
-installer takes `allmyram` and its payload from beside the binary that
-runs, so `/usr/local/bin/allmyram-warden` would reinstall the old version.
-It keeps the runner's identity, trust settings and
-configuration, and restarts only the units whose files changed: when
-nothing changed it prints `nothing changed: no unit restarted`. Once the
-units run on the new version, install removes the older versions under
-`/var/lib/allmyram/bin`, except one that a running job's shim still uses;
-a later install removes that one.
 Upgrade runners before clients: a runner refuses request fields it doesn't
 know, so a newer client's runs fail against an older runner.
+
+Download, check and unpack the new release on the laptop and copy its two
+binaries to the host, as in steps 1 to 3, with the new version in place of
+`vX.Y.Z`. Then run the new copy without flags:
+
+```sh
+sudo ~/allmyram-install/allmyram-warden install
+```
+
+The installer takes `allmyram` and its payload from beside the binary that
+runs, so `/usr/local/bin/allmyram-warden` would reinstall the old version.
+It keeps the runner's identity, trust settings and configuration, and
+restarts only the units whose files changed: when nothing changed it prints
+`nothing changed: no unit restarted`. Once the units run on the new
+version, install removes the older versions under `/var/lib/allmyram/bin`,
+except one that a running job's shim still uses; a later install removes
+that one.
+
+Then check, on the host, that the installed binaries are the new version.
+Their first lines are `allmyram-warden vX.Y.Z` and `allmyram vX.Y.Z`:
+
+```sh
+allmyram-warden version
+allmyram version
+```
 
 ## Rejoin a runner
 

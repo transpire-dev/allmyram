@@ -13,25 +13,52 @@ puts in place.
   point it at Xcode's: `sudo xcode-select -s /Applications/Xcode.app/Contents/Developer`.
 - A logged-in graphical session on the Mac. The runner is a LaunchAgent,
   which can't be started over plain ssh.
-- The darwin/arm64 `allmyram` binary. From a checkout, `just build-darwin`
-  builds it into `dist/darwin-arm64/allmyram`, with the VM's Linux binaries
-  inside it.
-- The VM image in the runner's cache, until the image is published as a
-  release asset. From a checkout on the Mac:
-
-    ```sh
-    just vm-image
-    mkdir -m 700 -p ~/Library/Application\ Support/allmyram
-    just vm-image-cache
-    ```
-
-    Once the image is published, the runner downloads it on its first
-    start instead. Until then, a runner without it in its cache says the
-    download got the forge's sign-in page.
 
 ## Steps
 
-1. On the laptop, start the invite, just before you run the install on the
+If this Mac is the laptop and you [installed it from a
+release](set-up-the-laptop.md#install-allmyram), you already have the
+unpacked `allmyram-vX.Y.Z-darwin-arm64/` directory; skip to step 3.
+
+1. On the Mac, download the darwin/arm64 tarball and `SHA512SUMS` from the
+   newest `vX.Y.Z` release on the [releases
+   page](https://github.com/transpire-dev/allmyram/releases), with its
+   version in place of `vX.Y.Z`. Use `gh` or `curl`, not a browser: macOS
+   quarantines a file a browser downloads, and the release's binary is
+   unsigned, so macOS then refuses to run it.
+
+    ```sh
+    gh release download vX.Y.Z --repo transpire-dev/allmyram --pattern '*darwin-arm64*' --pattern SHA512SUMS
+    ```
+
+    Or, without `gh`:
+
+    ```sh
+    curl -fL -O https://github.com/transpire-dev/allmyram/releases/download/vX.Y.Z/allmyram-vX.Y.Z-darwin-arm64.tar.gz \
+      -O https://github.com/transpire-dev/allmyram/releases/download/vX.Y.Z/SHA512SUMS
+    ```
+
+2. Check the download and unpack it:
+
+    ```sh
+    shasum -a 512 -c SHA512SUMS --ignore-missing
+    gh attestation verify allmyram-vX.Y.Z-darwin-arm64.tar.gz --repo transpire-dev/allmyram
+    tar -xzf allmyram-vX.Y.Z-darwin-arm64.tar.gz
+    ```
+
+    `shasum` prints `allmyram-vX.Y.Z-darwin-arm64.tar.gz: OK`.
+    `gh attestation verify` checks that the repository's release workflow
+    built the tarball; it needs `gh` signed in (`gh auth login`). If either
+    check fails, stop and download again.
+
+    The binary carries the VM's Linux binaries inside it. A binary from
+    `go install` lacks them and can't be a runner. To build one from a
+    checkout instead, run `just build-darwin`, which writes
+    `dist/darwin-arm64/allmyram`, and in step 4 run
+    `dist/darwin-arm64/allmyram install` from the checkout in place of
+    `./allmyram install`.
+
+3. On the laptop, start the invite, just before you run the install on the
    Mac. If the Mac is the laptop, use two terminal windows.
 
     ```sh
@@ -42,10 +69,11 @@ puts in place.
     invite is a secret, good for 15 minutes and one connection. Leave
     `invite` running; it says `waiting for the runner to connect...`.
 
-2. On the Mac, run the install with `--join`, giving limactl's absolute
-   path:
+4. On the Mac, from the directory you unpacked, run the install with
+   `--join`, giving limactl's absolute path:
 
     ```sh
+    cd allmyram-vX.Y.Z-darwin-arm64
     ./allmyram install --limactl /opt/homebrew/bin/limactl --name macbook --join
     ```
 
@@ -54,7 +82,7 @@ puts in place.
     it. It checks the invite's form and every other input before it changes
     anything.
 
-3. After `== join`, the Mac prints a fingerprint:
+5. After `== join`, the Mac prints a fingerprint:
 
     ```
     fingerprint: ABCD-EFGH
@@ -72,9 +100,12 @@ puts in place.
     laptop signs the runner's host certificate, records the runner in
     `client.json` and prints `macbook joined`; the Mac prints `joined`.
 
-4. Wait for the install to finish. The runner creates and starts its VM and
-   checks its egress; the install prints the check lines and either
-   `egress self-check passed=true` or `start-up egress self-check failed`.
+6. Wait for the install to finish. On its first start the runner downloads
+   the VM image from the image's GitHub release, checks it and keeps it in
+   its cache. Then it creates and starts its VM and checks its egress; the
+   install prints the check lines and either
+   `egress self-check passed=true` or `start-up egress self-check failed`,
+   and ends with the allmyram version it installed (`allmyram vX.Y.Z`).
    It exits 0 only when the check passed. A first `passed=false` isn't
    final: the runner recreates the VM and checks again.
 
@@ -93,11 +124,29 @@ messages you may see and what each means; they are the same on a Mac.
 
 ## Upgrade a Mac runner
 
-Run the new binary's `./allmyram install` with no flags; the ones you gave
-before are kept. It stops the agent, which stops the VM, copies the new
-binary into place and starts the agent again. The runner then recreates the
-VM from the cached image, which downloads nothing. The job data disk is
-kept.
+Upgrade runners before clients: a runner refuses request fields it doesn't
+know, so a newer client's runs fail against an older runner.
+
+Download, check and unpack the new release on the Mac, as in steps 1 and 2,
+with the new version in place of `vX.Y.Z`. Then run the new binary's
+install with no flags; the ones you gave before are kept:
+
+```sh
+cd allmyram-vX.Y.Z-darwin-arm64
+./allmyram install
+```
+
+It stops the agent, which stops the VM, copies the new binary into place
+and starts the agent again. The runner then recreates the VM from the
+cached image, which downloads nothing unless the new release pins a new
+image. The job data disk is kept.
+
+Then check that the runner's copy is the new version. The first line is
+`allmyram vX.Y.Z`:
+
+```sh
+~/Library/Application\ Support/allmyram/bin/allmyram version
+```
 
 The host certificate renews itself as on Linux; after a long absence, run
 `allmyram renew macbook` on the laptop.

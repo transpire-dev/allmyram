@@ -11,7 +11,71 @@ and [run jobs](run-a-job.md).
   [Secretive](https://github.com/maxgoedjen/secretive), which keeps the key
   in the Mac's Secure Enclave.
 - Secretive installed and running.
-- The `allmyram` binary on your `PATH`. Check with `command -v allmyram`.
+- The `allmyram` binary on your `PATH`. [Install allmyram](#install-allmyram)
+  says how; check with `command -v allmyram`.
+
+## Install allmyram
+
+Install the newest `vX.Y.Z` release from the [releases
+page](https://github.com/transpire-dev/allmyram/releases). The
+`vmimage-...` releases there hold only the Mac VM image. In the commands
+below, put the release's version in place of `vX.Y.Z`.
+
+1. Download the darwin/arm64 tarball and `SHA512SUMS` with `gh` or `curl`.
+   Don't use a browser: macOS quarantines a file a browser downloads, and
+   the release's binary is unsigned, so macOS then refuses to run it.
+
+    ```sh
+    gh release download vX.Y.Z --repo transpire-dev/allmyram --pattern '*darwin-arm64*' --pattern SHA512SUMS
+    ```
+
+    Or, without `gh`:
+
+    ```sh
+    curl -fL -O https://github.com/transpire-dev/allmyram/releases/download/vX.Y.Z/allmyram-vX.Y.Z-darwin-arm64.tar.gz \
+      -O https://github.com/transpire-dev/allmyram/releases/download/vX.Y.Z/SHA512SUMS
+    ```
+
+2. Check the download:
+
+    ```sh
+    shasum -a 512 -c SHA512SUMS --ignore-missing
+    gh attestation verify allmyram-vX.Y.Z-darwin-arm64.tar.gz --repo transpire-dev/allmyram
+    ```
+
+    `shasum` prints `allmyram-vX.Y.Z-darwin-arm64.tar.gz: OK`;
+    `--ignore-missing` skips the Linux tarball you didn't download.
+    `gh attestation verify` checks that the repository's release workflow
+    built the tarball; it needs `gh` signed in (`gh auth login`). If either
+    check fails, stop and download again.
+
+3. Unpack it and copy the binary onto your `PATH`:
+
+    ```sh
+    tar -xzf allmyram-vX.Y.Z-darwin-arm64.tar.gz
+    sudo mkdir -p /usr/local/bin
+    sudo cp allmyram-vX.Y.Z-darwin-arm64/allmyram /usr/local/bin/
+    ```
+
+4. Check the version:
+
+    ```sh
+    allmyram version
+    ```
+
+    The first line is `allmyram vX.Y.Z`, followed by the commit it was
+    built from and the Go version.
+
+There are two other ways to get the binary:
+
+- With Go installed, `go install allmyram.org/cmd/allmyram@vX.Y.Z` builds
+  it into `$(go env GOPATH)/bin`. That binary works as the laptop, but it
+  lacks the Mac runner's VM payload, so it can't be a [Mac
+  runner](add-a-mac-runner.md): a runner started from it fails with `this
+  allmyram was built without the Mac runner's VM payload`.
+- From a checkout, `just build-darwin` builds
+  `dist/darwin-arm64/allmyram`. Copy it to `/usr/local/bin` as in step 3.
+  Its version names the commit unless the checkout is at a release tag.
 
 ## The keys, briefly
 
@@ -139,6 +203,20 @@ allmyram renew-day-key
 
 It prints the new day key's end. [Certificates and
 clocks](../reference/cli.md#certificates-and-clocks) has the rules.
+
+## Upgrade the laptop
+
+Upgrade your runners first: a runner refuses request fields it doesn't
+know, so a newer laptop's runs fail against an older runner.
+
+Download, check and unpack the new release as in [Install
+allmyram](#install-allmyram), with its version in place of `vX.Y.Z`, and
+copy its `allmyram` over the one in `/usr/local/bin`. Then check that the
+first line is the new version:
+
+```sh
+allmyram version
+```
 
 ## Choosing the unlock mode
 
