@@ -118,7 +118,8 @@ type pooledCollector struct {
 // stays at the same address keeps its connection; a runner gone from rs, or
 // moved to another address, has its collector stopped and its connection
 // closed before Set returns. A batch from it that was already being stored
-// is not waited for, so it may still land after Set returns.
+// lands before Set returns too, since a collector stops only once its
+// handlers have.
 //
 // New collectors run until ctx is done or a later Set stops them, and a
 // collector Set keeps goes on running under the ctx it started with, so
