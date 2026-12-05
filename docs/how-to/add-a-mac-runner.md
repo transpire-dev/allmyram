@@ -18,45 +18,49 @@ puts in place.
 
 If this Mac is the laptop and you [installed it from a
 release](set-up-the-laptop.md#install-allmyram), you already have the
-unpacked `allmyram-vX.Y.Z-darwin-arm64/` directory; skip to step 3.
+download directory, `allmyram-vX.Y.Z`; `cd` into it and skip to step 3.
 
-1. On the Mac, download the darwin/arm64 tarball and `SHA512SUMS` from the
-   newest `vX.Y.Z` release on the [releases
-   page](https://github.com/transpire-dev/allmyram/releases), with its
-   version in place of `vX.Y.Z`. Use `gh` or `curl`, not a browser: macOS
-   quarantines a file a browser downloads, and the release's binary is
-   unsigned, so macOS then refuses to run it.
+To build the binary from a checkout instead, run `just build-darwin` in the
+checkout, which writes `dist/darwin-arm64/allmyram`, and skip steps 1 and
+2. Step 4 shows the install command for that binary. A binary from `go
+install` can't be a runner: it lacks the VM's Linux binaries, which the
+release and `just build-darwin` carry inside it.
+
+1. On the Mac, make a directory for the release and download the
+   darwin/arm64 tarball and `SHA512SUMS` from the newest `vX.Y.Z` release
+   on the [releases page](https://github.com/transpire-dev/allmyram/releases)
+   into it, with the release's version in place of `vX.Y.Z`. Use `gh` or
+   `curl`, not a browser: macOS quarantines a file a browser downloads, and
+   the release's binary is unsigned, so macOS then refuses to run it.
 
     ```sh
+    mkdir allmyram-vX.Y.Z && cd allmyram-vX.Y.Z
     gh release download vX.Y.Z --repo transpire-dev/allmyram --pattern '*darwin-arm64*' --pattern SHA512SUMS
     ```
 
-    Or, without `gh`:
+    Or download with `curl` in place of `gh release download`. The
+    attestation check in the next step still needs `gh`.
 
     ```sh
     curl -fL -O https://github.com/transpire-dev/allmyram/releases/download/vX.Y.Z/allmyram-vX.Y.Z-darwin-arm64.tar.gz \
       -O https://github.com/transpire-dev/allmyram/releases/download/vX.Y.Z/SHA512SUMS
     ```
 
-2. Check the download and unpack it:
+2. Check the download, and unpack it only if the checks pass:
 
     ```sh
-    shasum -a 512 -c SHA512SUMS --ignore-missing
-    gh attestation verify allmyram-vX.Y.Z-darwin-arm64.tar.gz --repo transpire-dev/allmyram
-    tar -xzf allmyram-vX.Y.Z-darwin-arm64.tar.gz
+    shasum -a 512 -c SHA512SUMS --ignore-missing \
+      && gh attestation verify allmyram-vX.Y.Z-darwin-arm64.tar.gz --repo transpire-dev/allmyram \
+      && tar -xzf allmyram-vX.Y.Z-darwin-arm64.tar.gz
     ```
 
-    `shasum` prints `allmyram-vX.Y.Z-darwin-arm64.tar.gz: OK`.
-    `gh attestation verify` checks that the repository's release workflow
-    built the tarball; it needs `gh` signed in (`gh auth login`). If either
-    check fails, stop and download again.
-
-    The binary carries the VM's Linux binaries inside it. A binary from
-    `go install` lacks them and can't be a runner. To build one from a
-    checkout instead, run `just build-darwin`, which writes
-    `dist/darwin-arm64/allmyram`, and in step 4 run
-    `dist/darwin-arm64/allmyram install` from the checkout in place of
-    `./allmyram install`.
+    `shasum` prints `allmyram-vX.Y.Z-darwin-arm64.tar.gz: OK`, which shows
+    the files arrived intact. `SHA512SUMS` comes from the same release, so
+    it can't show who built them. `gh attestation verify` checks that the
+    repository's release workflow built the tarball; it needs `gh`, signed
+    in with `gh auth login`. Without `gh`, leave out the `gh attestation
+    verify` line, and the checksum is your only check. If a check fails, the
+    commands stop there: download again.
 
 3. On the laptop, start the invite, just before you run the install on the
    Mac. If the Mac is the laptop, use two terminal windows.
@@ -69,12 +73,17 @@ unpacked `allmyram-vX.Y.Z-darwin-arm64/` directory; skip to step 3.
     invite is a secret, good for 15 minutes and one connection. Leave
     `invite` running; it says `waiting for the runner to connect...`.
 
-4. On the Mac, from the directory you unpacked, run the install with
+4. On the Mac, in the `allmyram-vX.Y.Z` directory, run the install with
    `--join`, giving limactl's absolute path:
 
     ```sh
-    cd allmyram-vX.Y.Z-darwin-arm64
-    ./allmyram install --limactl /opt/homebrew/bin/limactl --name macbook --join
+    allmyram-vX.Y.Z-darwin-arm64/allmyram install --limactl /opt/homebrew/bin/limactl --name macbook --join
+    ```
+
+    For a binary you built, run this in the checkout instead:
+
+    ```sh
+    dist/darwin-arm64/allmyram install --limactl /opt/homebrew/bin/limactl --name macbook --join
     ```
 
     It asks `Invite: `. Paste the invite line. It reads the invite from the
@@ -128,12 +137,12 @@ Upgrade runners before clients: a runner refuses request fields it doesn't
 know, so a newer client's runs fail against an older runner.
 
 Download, check and unpack the new release on the Mac, as in steps 1 and 2,
-with the new version in place of `vX.Y.Z`. Then run the new binary's
-install with no flags; the ones you gave before are kept:
+with the new version in place of `vX.Y.Z`, so it gets a directory of its
+own. Then, in that directory, run the new binary's install with no flags;
+the ones you gave before are kept:
 
 ```sh
-cd allmyram-vX.Y.Z-darwin-arm64
-./allmyram install
+allmyram-vX.Y.Z-darwin-arm64/allmyram install
 ```
 
 It stops the agent, which stops the VM, copies the new binary into place

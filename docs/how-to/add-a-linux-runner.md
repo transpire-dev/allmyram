@@ -8,16 +8,18 @@ up.
 
 ## Steps
 
-1. On the laptop, download the linux/amd64 tarball and `SHA512SUMS` from
-   the newest `vX.Y.Z` release on the [releases
-   page](https://github.com/transpire-dev/allmyram/releases), with its
-   version in place of `vX.Y.Z`:
+1. On the laptop, make a directory for the release and download the
+   linux/amd64 tarball and `SHA512SUMS` from the newest `vX.Y.Z` release on
+   the [releases page](https://github.com/transpire-dev/allmyram/releases)
+   into it, with the release's version in place of `vX.Y.Z`:
 
     ```sh
+    mkdir allmyram-vX.Y.Z && cd allmyram-vX.Y.Z
     gh release download vX.Y.Z --repo transpire-dev/allmyram --pattern '*linux-amd64*' --pattern SHA512SUMS
     ```
 
-    Or, without `gh`:
+    Or download with `curl` in place of `gh release download`. The
+    attestation check in the next step still needs `gh`.
 
     ```sh
     curl -fL -O https://github.com/transpire-dev/allmyram/releases/download/vX.Y.Z/allmyram-vX.Y.Z-linux-amd64.tar.gz \
@@ -26,20 +28,24 @@ up.
 
     Releases have linux/amd64 builds only.
 
-2. Check the download and unpack it:
+2. Check the download, and unpack it only if the checks pass:
 
     ```sh
-    shasum -a 512 -c SHA512SUMS --ignore-missing
-    gh attestation verify allmyram-vX.Y.Z-linux-amd64.tar.gz --repo transpire-dev/allmyram
-    tar -xzf allmyram-vX.Y.Z-linux-amd64.tar.gz
+    shasum -a 512 -c SHA512SUMS --ignore-missing \
+      && gh attestation verify allmyram-vX.Y.Z-linux-amd64.tar.gz --repo transpire-dev/allmyram \
+      && tar -xzf allmyram-vX.Y.Z-linux-amd64.tar.gz
     ```
 
-    `shasum` prints `allmyram-vX.Y.Z-linux-amd64.tar.gz: OK`.
-    `gh attestation verify` checks that the repository's release workflow
-    built the tarball; it needs `gh` signed in (`gh auth login`). If either
-    check fails, stop and download again. The tarball unpacks into
-    `allmyram-vX.Y.Z-linux-amd64/`, which holds `allmyram` and
-    `allmyram-warden`.
+    `shasum` prints `allmyram-vX.Y.Z-linux-amd64.tar.gz: OK`, which shows
+    the files arrived intact. `SHA512SUMS` comes from the same release, so
+    it can't show who built them. `gh attestation verify` checks that the
+    repository's release workflow built the tarball; it needs `gh`, signed
+    in with `gh auth login`. Without `gh`, leave out the `gh attestation
+    verify` line, and the checksum is your only check. If a check fails, the
+    commands stop there: download again.
+
+    The tarball unpacks into `allmyram-vX.Y.Z-linux-amd64/`, which holds
+    `allmyram` and `allmyram-warden`.
 
     `allmyram-warden` carries containerd, runc and the CNI plugins inside
     it. Install downloads only gVisor, over HTTPS, as an unprivileged user,
@@ -166,7 +172,7 @@ know, so a newer client's runs fail against an older runner.
 
 Download, check and unpack the new release on the laptop and copy its two
 binaries to the host, as in steps 1 to 3, with the new version in place of
-`vX.Y.Z`. Then run the new copy without flags:
+`vX.Y.Z`, so it gets a directory of its own. Then run the new copy without flags:
 
 ```sh
 sudo ~/allmyram-install/allmyram-warden install

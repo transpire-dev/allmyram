@@ -26,7 +26,7 @@ explains what it collects and why.
    `--name` it is the short hostname.
 
     ```sh
-    sudo ./allmyram-warden install --role sink --name NAME --join
+    sudo ~/allmyram-install/allmyram-warden install --role sink --name NAME --join
     ```
 
     Install creates the `allmyram-sink` user and `/var/lib/allmyram-sink`,

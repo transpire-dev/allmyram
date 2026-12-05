@@ -21,15 +21,18 @@ page](https://github.com/transpire-dev/allmyram/releases). The
 `vmimage-...` releases there hold only the Mac VM image. In the commands
 below, put the release's version in place of `vX.Y.Z`.
 
-1. Download the darwin/arm64 tarball and `SHA512SUMS` with `gh` or `curl`.
-   Don't use a browser: macOS quarantines a file a browser downloads, and
-   the release's binary is unsigned, so macOS then refuses to run it.
+1. Make a directory for the release and download the darwin/arm64 tarball
+   and `SHA512SUMS` into it with `gh` or `curl`. Don't use a browser: macOS
+   quarantines a file a browser downloads, and the release's binary is
+   unsigned, so macOS then refuses to run it.
 
     ```sh
+    mkdir allmyram-vX.Y.Z && cd allmyram-vX.Y.Z
     gh release download vX.Y.Z --repo transpire-dev/allmyram --pattern '*darwin-arm64*' --pattern SHA512SUMS
     ```
 
-    Or, without `gh`:
+    Or download with `curl` in place of `gh release download`. The
+    attestation check in the next step still needs `gh`.
 
     ```sh
     curl -fL -O https://github.com/transpire-dev/allmyram/releases/download/vX.Y.Z/allmyram-vX.Y.Z-darwin-arm64.tar.gz \
@@ -43,11 +46,13 @@ below, put the release's version in place of `vX.Y.Z`.
     gh attestation verify allmyram-vX.Y.Z-darwin-arm64.tar.gz --repo transpire-dev/allmyram
     ```
 
-    `shasum` prints `allmyram-vX.Y.Z-darwin-arm64.tar.gz: OK`;
-    `--ignore-missing` skips the Linux tarball you didn't download.
-    `gh attestation verify` checks that the repository's release workflow
-    built the tarball; it needs `gh` signed in (`gh auth login`). If either
-    check fails, stop and download again.
+    `shasum` prints `allmyram-vX.Y.Z-darwin-arm64.tar.gz: OK`, which shows
+    the files arrived intact; `--ignore-missing` skips the Linux tarball you
+    didn't download. `SHA512SUMS` comes from the same release, so it can't
+    show who built them. `gh attestation verify` checks that the
+    repository's release workflow built the tarball; it needs `gh`, signed
+    in with `gh auth login`. Without `gh`, the checksum is your only check.
+    If either check fails, stop and download again.
 
 3. Unpack it and copy the binary onto your `PATH`:
 
@@ -210,7 +215,8 @@ Upgrade your runners first: a runner refuses request fields it doesn't
 know, so a newer laptop's runs fail against an older runner.
 
 Download, check and unpack the new release as in [Install
-allmyram](#install-allmyram), with its version in place of `vX.Y.Z`, and
+allmyram](#install-allmyram), with its version in place of `vX.Y.Z`, so it
+gets a directory of its own, and
 copy its `allmyram` over the one in `/usr/local/bin`. Then check that the
 first line is the new version:
 
