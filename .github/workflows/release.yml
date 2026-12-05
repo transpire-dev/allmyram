@@ -16,14 +16,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       # Full history and tags, so Go's VCS stamping sees the tag at HEAD and gives the binaries its version.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
           fetch-tags: true
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-      - uses: extractions/setup-just@v3
+      - uses: extractions/setup-just@v4
       - name: Vet (host)
         run: go vet ./...
       - name: Vet (darwin/arm64)
@@ -59,7 +59,7 @@ jobs:
           exit $fail
       - name: Package
         run: deploy/release/package.sh "$GITHUB_REF_NAME" dist/release
-      - uses: actions/attest-build-provenance@v2
+      - uses: actions/attest-build-provenance@v4
         with:
           subject-path: |
             dist/release/allmyram-${{ github.ref_name }}-linux-amd64.tar.gz

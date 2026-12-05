@@ -18,14 +18,18 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: astral-sh/setup-uv@v5
-      - uses: extractions/setup-just@v3
+      # setup-uv publishes no major tag since v8, so this pins the exact release.
+      # The docs build runs zensical through uvx with its version set in the justfile, so there is no lockfile to key a cache on.
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: false
+      - uses: extractions/setup-just@v4
       - name: Build docs
         run: just docs-build
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@v5
         with:
           path: site
 
@@ -37,4 +41,4 @@ jobs:
     needs: build
     steps:
       - id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
