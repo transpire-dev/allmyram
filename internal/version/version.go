@@ -32,6 +32,17 @@ func fromBuildInfo(info *debug.BuildInfo, ok bool) string {
 	return info.Main.Version
 }
 
+// Line returns program and its version on one line, as the install summary
+// names the version it installed.
+func Line(program string) string {
+	info, ok := debug.ReadBuildInfo()
+	return line(program, info, ok)
+}
+
+func line(program string, info *debug.BuildInfo, ok bool) string {
+	return program + " " + fromBuildInfo(info, ok)
+}
+
 // Describe returns the text of a program's version command: its version, the
 // commit it was built from (when the build recorded one, marked when the
 // tree was modified) and Go's version, one per line.

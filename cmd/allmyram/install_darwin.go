@@ -28,13 +28,13 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"allmyram.org/internal/hostinstall"
 	"allmyram.org/internal/hosttrust"
 	"allmyram.org/internal/join"
 	"allmyram.org/internal/limavm"
 	"allmyram.org/internal/runner"
 	"allmyram.org/internal/selfcheck"
 	"allmyram.org/internal/trust"
+	"allmyram.org/internal/version"
 )
 
 // launchAgentLabel is the runner's LaunchAgent: its launchd label and the
@@ -226,7 +226,7 @@ func runInstall(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	time.Sleep(2 * time.Second) // the per-check lines follow the summary line
 	printLogHighlights(l.log(), logStart, stdout)
 	fmt.Fprintf(stdout, "\negress self-check: %v\n\nIts log: %s\n", v, l.log())
-	fmt.Fprintln(stdout, hostinstall.InstalledVersionLine())
+	fmt.Fprintln(stdout, version.Line("allmyram"))
 	if v != verdictPassed {
 		return 1
 	}

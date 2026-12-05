@@ -105,3 +105,16 @@ func TestAddLocalWithoutMarker(t *testing.T) {
 		t.Errorf("AddLocal(%q) = %q, want it unchanged", msg, got)
 	}
 }
+
+func TestLine(t *testing.T) {
+	info := &debug.BuildInfo{Main: debug.Module{Version: "v0.1.0"}}
+	if got, want := line("allmyram", info, true), "allmyram v0.1.0"; got != want {
+		t.Errorf("line = %q, want %q", got, want)
+	}
+	if got, want := line("allmyram-warden", nil, false), "allmyram-warden unknown"; got != want {
+		t.Errorf("no-build-info line = %q, want %q", got, want)
+	}
+	if got, want := Line("allmyram"), "allmyram "+Version(); got != want {
+		t.Errorf("Line = %q, want %q", got, want)
+	}
+}

@@ -26,6 +26,7 @@ import (
 	"allmyram.org/internal/components"
 	"allmyram.org/internal/hostrender"
 	"allmyram.org/internal/hosttrust"
+	"allmyram.org/internal/version"
 )
 
 const (
@@ -256,7 +257,7 @@ then here, pasting the invite when asked:
 	for _, u := range runnerUnits {
 		fmt.Fprintf(stdout, "%-20s %s\n", u.name, unitState(u.name))
 	}
-	fmt.Fprintln(stdout, InstalledVersionLine())
+	fmt.Fprintln(stdout, version.Line("allmyram"))
 	if v, err := componentVersions(); err == nil {
 		fmt.Fprintln(stdout, v)
 	} else {

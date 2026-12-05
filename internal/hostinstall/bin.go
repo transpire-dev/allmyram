@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"allmyram.org/internal/components"
-	"allmyram.org/internal/version"
 )
 
 const (
@@ -58,10 +57,4 @@ func binDirsInUse(dirs, exes []string) map[string]bool {
 		}
 	}
 	return busy
-}
-
-// InstalledVersionLine is the install summary's line naming the allmyram
-// version being installed.
-func InstalledVersionLine() string {
-	return "allmyram " + version.Version()
 }
