@@ -8,9 +8,11 @@ explains what it collects and why.
 
 ## Add the sink
 
-1. Copy `allmyram` and `allmyram-warden` (from `just build-linux`) to the
-   sink machine, side by side. The sink's own commands run as the
-   `allmyram-sink` user, which install creates.
+1. Download, check and unpack the linux/amd64 release, then copy
+   `allmyram` and `allmyram-warden` to the sink machine, side by side. Steps
+   1 to 3 of [How to add a Linux runner](add-a-linux-runner.md#steps) do
+   this. The sink's own commands run as the `allmyram-sink` user, which
+   install creates.
 
 2. On the laptop, start the invite. It waits for the sink, which has 15
    minutes to join.
