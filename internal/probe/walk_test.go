@@ -233,3 +233,167 @@ func TestWalkRejectsMissingRootAndFile(t *testing.T) {
 		t.Error("a file root must be an error")
 	}
 }
+
+func skipUnlessDevIsAMount(t *testing.T) {
+	t.Helper()
+	var rootSt, devSt syscall.Stat_t
+	if err := syscall.Stat("/", &rootSt); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Stat("/dev", &devSt); err != nil {
+		t.Fatal(err)
+	}
+	if rootSt.Dev == devSt.Dev {
+		t.Skip("/dev is on the root filesystem here")
+	}
+}
+
+// A directory on another filesystem is not part of the root's own: the
+// workspace, pads, /proc, /sys and /dev must not be counted under "/". Every
+// Linux and macOS root has /dev on a filesystem of its own, and the root's
+// listing is read before the cap can cut in.
+func TestWalkDoesNotCrossIntoAnotherFilesystem(t *testing.T) {
+	skipUnlessDevIsAMount(t)
+	o := DefaultWalkOptions()
+	o.MaxEntries = 500
+	got, err := Walk("/", o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, m := range got.SkippedPaths {
+		if m == "/dev" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("skipped paths = %v, want /dev among them", got.SkippedPaths)
+	}
+	for _, m := range got.SkippedPaths {
+		if strings.HasPrefix(m, "/dev/") {
+			t.Errorf("walked into %s, below the skipped /dev", m)
+		}
+	}
+}
+
+func TestWalkMountListIsBounded(t *testing.T) {
+	// There is no way to make mounts in a unit test, so the bound is
+	// exercised through the option that sets it: 0 names, only the count.
+	skipUnlessDevIsAMount(t)
+	o := DefaultWalkOptions()
+	o.MaxEntries = 500
+	o.MaxSkippedPaths = 0
+	got, err := Walk("/", o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.SkippedPaths) != 0 {
+		t.Errorf("named %v with MaxSkippedPaths 0", got.SkippedPaths)
+	}
+	if got.MountsSkipped == 0 {
+		t.Error("mounts skipped is 0 though / has other filesystems under it")
+	}
+}
+
+// The report must name /tmp/.rustup (a directory one level below the root)
+// and not the root itself or the leaf directory deep inside it.
+func TestLargestNamesDirectoriesOneLevelBelowTheRoot(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, ".rustup", "toolchains", "stable", "lib", "big"), 2<<20)
+	writeFile(t, filepath.Join(root, ".rustup", "toolchains", "stable", "bin", "tool"), 1<<20)
+	writeFile(t, filepath.Join(root, "build", "out"), 500_000)
+	writeFile(t, filepath.Join(root, "tiny"), 10)
+	o := DefaultWalkOptions()
+	o.Depth = 1
+	o.Top = 10
+
+	got, err := Walk(root, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Largest) != 2 {
+		t.Fatalf("largest = %+v, want .rustup and build (the loose file is no directory)", got.Largest)
+	}
+	if got.Largest[0].Path != filepath.Join(root, ".rustup") || got.Largest[1].Path != filepath.Join(root, "build") {
+		t.Errorf("largest paths = %q, %q", got.Largest[0].Path, got.Largest[1].Path)
+	}
+	if got.Largest[0].AllocatedBytes < 3<<20 {
+		t.Errorf(".rustup = %d, want its whole subtree, at least 3 MiB", got.Largest[0].AllocatedBytes)
+	}
+	// .rustup, toolchains, stable, lib, big, bin, tool.
+	if got.Largest[0].Entries != 7 {
+		t.Errorf(".rustup entries = %d, want 7 (itself and everything below)", got.Largest[0].Entries)
+	}
+}
+
+func TestLargestDepthTwoSplitsTheSubtree(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "a", "x", "f"), 2<<20)
+	writeFile(t, filepath.Join(root, "a", "y", "f"), 1<<20)
+	writeFile(t, filepath.Join(root, "b", "z", "f"), 3<<20)
+	o := DefaultWalkOptions()
+	o.Depth = 2
+	o.Top = 3
+
+	got, err := Walk(root, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var paths []string
+	for _, d := range got.Largest {
+		paths = append(paths, d.Path)
+	}
+	want := []string{filepath.Join(root, "b", "z"), filepath.Join(root, "a", "x"), filepath.Join(root, "a", "y")}
+	if strings.Join(paths, "\n") != strings.Join(want, "\n") {
+		t.Errorf("largest = %q, want %q", paths, want)
+	}
+}
+
+func TestLargestKeepsOnlyTop(t *testing.T) {
+	root := t.TempDir()
+	for _, n := range []string{"a", "b", "c", "d"} {
+		writeFile(t, filepath.Join(root, n, "f"), 100_000)
+	}
+	o := DefaultWalkOptions()
+	o.Top = 2
+	got, err := Walk(root, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Largest) != 2 {
+		t.Errorf("len(largest) = %d, want 2", len(got.Largest))
+	}
+	o.Top = 0
+	got, err = Walk(root, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Largest) != 0 {
+		t.Errorf("Top 0 still named %v", got.Largest)
+	}
+}
+
+// Directories past the group limit still count toward the totals; the walk
+// says its list of largest is incomplete instead of growing without bound.
+func TestLargestGroupLimitKeepsTotalsAndSaysIncomplete(t *testing.T) {
+	root := t.TempDir()
+	for _, n := range []string{"a", "b", "c", "d", "e"} {
+		writeFile(t, filepath.Join(root, n, "f"), 100_000)
+	}
+	o := DefaultWalkOptions()
+	o.MaxGroups = 2
+	got, err := Walk(root, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, _ := allocatedOracle(t, root)
+	if got.AllocatedBytes != want {
+		t.Errorf("allocated = %d, want %d: the group limit must not change totals", got.AllocatedBytes, want)
+	}
+	if !got.LargestIncomplete {
+		t.Error("largest_incomplete not set")
+	}
+	if len(got.Largest) > 2 {
+		t.Errorf("named %d directories with MaxGroups 2", len(got.Largest))
+	}
+}

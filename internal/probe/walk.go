@@ -15,6 +15,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"syscall"
 	"time"
 )
@@ -29,11 +30,23 @@ type WalkOptions struct {
 	// MaxTime stops the walk after this long; 0 means no cap. The clock is
 	// read every few entries, so the walk can run a little over.
 	MaxTime time.Duration
+	// MaxSkippedPaths is how many skipped mount points the result names.
+	MaxSkippedPaths int
+	// Depth is how far below the root directories are named in Largest: 1
+	// names the root's immediate subdirectories. Everything under a named
+	// directory is added to it. Must be at least 1 to name any.
+	Depth int
+	// Top is how many directories Largest holds.
+	Top int
+	// MaxGroups bounds the directories at Depth the walk keeps totals for,
+	// and so its memory. Directories past it count in the walk's totals
+	// but cannot be named.
+	MaxGroups int
 }
 
 // DefaultWalkOptions returns the options allmyram-probe uses without flags.
 func DefaultWalkOptions() WalkOptions {
-	return WalkOptions{MaxHardLinks: 1 << 20}
+	return WalkOptions{MaxHardLinks: 1 << 20, MaxSkippedPaths: 32, Depth: 1, Top: 10, MaxGroups: 50_000}
 }
 
 // WalkResult is what one walk found. When Truncated is set every figure is
@@ -50,9 +63,26 @@ type WalkResult struct {
 	Truncated bool `json:"truncated"`
 	// TruncatedBy names the cap that stopped it: "time" or "entries".
 	TruncatedBy string `json:"truncated_by,omitempty"`
+	// MountsSkipped counts directories on another filesystem than the
+	// root's, which the walk leaves out; SkippedPaths names the first few.
+	MountsSkipped uint64   `json:"mounts_skipped"`
+	SkippedPaths  []string `json:"mounts_skipped_paths,omitempty"`
+	// Largest holds the Top biggest directories at Depth, biggest first.
+	Largest []Dir `json:"largest"`
+	// LargestIncomplete is true when more directories sat at Depth than
+	// MaxGroups, so a large one may be missing from Largest.
+	LargestIncomplete bool `json:"largest_incomplete,omitempty"`
 	// HardLinksIncomplete is true when the walk ran out of room to track
 	// links, so some hard-linked data is counted more than once.
 	HardLinksIncomplete bool `json:"hard_links_incomplete,omitempty"`
+}
+
+// Dir is the total for one directory and everything below it.
+type Dir struct {
+	Path           string `json:"path"`
+	AllocatedBytes uint64 `json:"allocated_bytes"`
+	// Entries counts the directory itself and everything below it.
+	Entries uint64 `json:"entries"`
 }
 
 type inodeKey struct{ dev, ino uint64 }
@@ -68,8 +98,14 @@ func Walk(root string, o WalkOptions) (*WalkResult, error) {
 	}
 	res := &WalkResult{}
 	links := map[inodeKey]struct{}{}
-	count := func(st *syscall.Stat_t) {
+	var groups []*Dir
+	// count adds one entry to the totals and to g, the named directory it
+	// lies under (nil when it lies under none).
+	count := func(st *syscall.Stat_t, g *Dir) {
 		res.Entries++
+		if g != nil {
+			g.Entries++
+		}
 		if st.Mode&syscall.S_IFMT != syscall.S_IFDIR && uint64(st.Nlink) > 1 {
 			key := inodeKey{uint64(st.Dev), uint64(st.Ino)}
 			if _, dup := links[key]; dup {
@@ -82,8 +118,12 @@ func Walk(root string, o WalkOptions) (*WalkResult, error) {
 			}
 		}
 		res.AllocatedBytes += uint64(st.Blocks) * 512
+		if g != nil {
+			g.AllocatedBytes += uint64(st.Blocks) * 512
+		}
 	}
-	count(&st)
+	rootDev := uint64(st.Dev)
+	count(&st, nil)
 	start := time.Now()
 	// stop reports whether a cap says to end the walk, and records which.
 	stop := func() bool {
@@ -94,11 +134,16 @@ func Walk(root string, o WalkOptions) (*WalkResult, error) {
 		}
 		return res.Truncated
 	}
-	stack := []string{root}
+	type pending struct {
+		path  string
+		depth int // below the root
+		group *Dir
+	}
+	stack := []pending{{path: root}}
 	for len(stack) > 0 && !res.Truncated {
 		dir := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
-		f, err := os.Open(dir)
+		f, err := os.Open(dir.path)
 		if err != nil {
 			res.Errors++
 			continue
@@ -109,15 +154,34 @@ func Walk(root string, o WalkOptions) (*WalkResult, error) {
 				if stop() {
 					break
 				}
-				path := filepath.Join(dir, name)
+				path := filepath.Join(dir.path, name)
 				var cst syscall.Stat_t
 				if err := syscall.Lstat(path, &cst); err != nil {
 					res.Errors++
 					continue
 				}
-				count(&cst)
-				if cst.Mode&syscall.S_IFMT == syscall.S_IFDIR {
-					stack = append(stack, path)
+				// A directory on another device is a mount point: what is
+				// under it belongs to that filesystem, not the root's.
+				if cst.Mode&syscall.S_IFMT == syscall.S_IFDIR && uint64(cst.Dev) != rootDev {
+					res.MountsSkipped++
+					if len(res.SkippedPaths) < o.MaxSkippedPaths {
+						res.SkippedPaths = append(res.SkippedPaths, path)
+					}
+					continue
+				}
+				g := dir.group
+				isDir := cst.Mode&syscall.S_IFMT == syscall.S_IFDIR
+				if isDir && dir.depth+1 == o.Depth {
+					if len(groups) < o.MaxGroups {
+						g = &Dir{Path: path}
+						groups = append(groups, g)
+					} else {
+						res.LargestIncomplete = true
+					}
+				}
+				count(&cst, g)
+				if isDir {
+					stack = append(stack, pending{path, dir.depth + 1, g})
 				}
 			}
 			if res.Truncated {
@@ -131,6 +195,15 @@ func Walk(root string, o WalkOptions) (*WalkResult, error) {
 			}
 		}
 		f.Close()
+	}
+	sort.Slice(groups, func(i, j int) bool {
+		if groups[i].AllocatedBytes != groups[j].AllocatedBytes {
+			return groups[i].AllocatedBytes > groups[j].AllocatedBytes
+		}
+		return groups[i].Path < groups[j].Path
+	})
+	for _, g := range groups[:min(max(o.Top, 0), len(groups))] {
+		res.Largest = append(res.Largest, *g)
 	}
 	return res, nil
 }
