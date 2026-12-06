@@ -47,6 +47,7 @@ reconfigure the host's own.
 | `/etc/allmyram/cni/05-allmyram-egress.conflist` | root | network `allmyram-egress`: pods get `10.78.0.10` and up, no route out, no masquerade |
 | `/etc/allmyram/egress.nft` | root, 0644 | the nft rules `allmyram-egress.service` loads |
 | `/etc/systemd/system/allmyram-jobs.slice` | root, 0644 | the parent of every job's slice |
+| `/etc/tmpfiles.d/allmyram-cni.conf` | root, 0644 | a boot-only systemd-tmpfiles rule (`r!`) that deletes the egress network's cached CNI results, `/var/lib/allmyram/cni/results/allmyram-egress-*`. A power loss can leave one 0 bytes, which makes containerd unable to remove its pod. Boot only, so a containerd restart keeps the live ones |
 | `/etc/polkit-1/rules.d/50-allmyram.rules` | root, 0644 | lets the user `allmyram-warden`, and only it, start and stop units named `allmyram-jobs-r_<16 hex>.slice` through systemd (`org.freedesktop.systemd1.manage-units`, verbs `start` and `stop`); the rule filters on unit name and verb only and does not limit a unit's properties, which widens nothing, because `allmyram-warden` already holds containerd's socket, which is root-equivalent; the warden has no capabilities, so without the rule no job starts |
 | `/etc/allmyram/install.json` | root, 0644 | what install was given and decided: the runner's name and GPU mode, the sink's name and owner key, and auto-update; a rerun keeps them |
 | `/etc/allmyram/` | root, 0755 | the directory above: configs and keys; nothing in it is writable by allmyram's users |
@@ -159,8 +160,7 @@ Run it as root, from a directory holding `allmyram` and `allmyram-warden`
 plugins come inside `allmyram-warden`; install downloads gVisor as
 `allmyram-fetch` and checks it. It installs the role named, a runner by
 default; one host can hold both roles. On such a host, installing one role
-replaces `/usr/local/bin/allmyram` and leaves the other role running; that
-role picks up the new binary at its own next install or restart.
+replaces `/usr/local/bin/allmyram`, and install restarts the other role's unit if it is running and started before the replacement (a runner's jobs then end as `RunnerRestarted`). Install lists that unit under `restarted:` and in its status section.
 
 | Flag | Kept by a rerun | Meaning |
 |---|---|---|
@@ -206,7 +206,7 @@ Removes what install added, for the role named or for every role
 `install.json` records. The runner's teardown goes in this order: stop the
 runner, remove the jobs' pods through allmyram's containerd, stop the warden,
 containerd, egress, `allmyram-jobs.slice` and `allmyram.slice`, remove the
-unit files and the polkit rule, stop any
+unit files, the polkit rule and the tmpfiles rule, stop any
 process still running from `/var/lib/allmyram/bin`, delete the nft tables
 and the `allmyram-e0` bridge, remove the binaries directory, containerd's
 root and `/run/allmyram` (unmounting what is mounted there), and remove the

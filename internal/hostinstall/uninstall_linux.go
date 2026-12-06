@@ -39,7 +39,7 @@ var runnerUnitFiles = []string{
 
 // runnerRootFiles are the files outside /etc/allmyram and the unit directory
 // that install wrote for the runner.
-var runnerRootFiles = []string{polkitRule}
+var runnerRootFiles = []string{polkitRule, tmpfilesRule}
 
 // runnerEtcFiles are what a runner purge removes from /etc/allmyram, leaving
 // the rest to what a remaining sink uses.

@@ -188,6 +188,9 @@ func TestEveryRenderedFileHasAUnit(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, f := range files {
+		if f.Path == tmpfilesRule {
+			continue // systemd-tmpfiles reads it at boot, not a unit
+		}
 		found := false
 		for _, u := range runnerUnits {
 			found = found || slices.Contains(u.deps, f.Path)
@@ -259,5 +262,26 @@ func TestSameKey(t *testing.T) {
 	}
 	if _, err := sameKey([]byte("not a key"), pub); err == nil {
 		t.Error("an unreadable private key gave no error")
+	}
+}
+
+// The status section of an install shows its own role's units and, so a
+// restart is never silent, the other role's units that this install restarted.
+func TestOtherRoleRestarted(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		restart []string
+		table   []unitFiles
+		want    []string
+	}{
+		{"nothing restarted", nil, sinkUnits, nil},
+		{"runner install restarted the sink", []string{"allmyram-warden", sinkUnit}, sinkUnits, []string{sinkUnit}},
+		{"runner install restarted only its own", []string{"allmyram-warden"}, sinkUnits, nil},
+		{"sink install restarted the runner", []string{"allmyram-runner"}, runnerUnits, []string{"allmyram-runner"}},
+		{"sink install restarted its own", []string{sinkUnit}, runnerUnits, nil},
+	} {
+		if got := otherRoleRestarted(c.restart, c.table); !slices.Equal(got, c.want) {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
 	}
 }
