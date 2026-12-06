@@ -59,9 +59,15 @@ release and `just build-darwin` carry inside it.
     it can't show who built them. `gh attestation verify` checks that the
     repository's release workflow built the tarball; it needs `gh`, signed
     in with `gh auth login`. Without `gh`, leave out the `gh attestation
-    verify` line, and the checksum is your only check. If a check fails, the
-    commands stop there: `cd ..`, delete the `allmyram-vX.Y.Z` directory, and download
-    again.
+    verify` line, and the checksum is your only check. If the checksum
+    fails, the files are damaged or incomplete: `cd ..`, delete the
+    `allmyram-vX.Y.Z` directory, and download again. If `gh attestation
+    verify` can't run, because `gh` isn't signed in or can't reach GitHub,
+    fix that and run the check again. Install nothing until it passes. If it
+    runs and says the attestation doesn't verify on a download whose
+    checksum passed, stop. The release itself is suspect, and downloading
+    again won't fix it. Don't install it; [report it](https://github.com/transpire-dev/allmyram/security/advisories/new),
+    as [SECURITY.md](https://github.com/transpire-dev/allmyram/blob/main/SECURITY.md) describes.
 
 3. On the laptop, start the invite, just before you run the install on the
    Mac. If the Mac is the laptop, use two terminal windows.
