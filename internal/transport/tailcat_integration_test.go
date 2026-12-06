@@ -447,3 +447,52 @@ func TestTelemetryPortServed(t *testing.T) {
 		t.Errorf("late client greeting = %q", got)
 	}
 }
+
+// TestListenRefusesClientsNotAllowed has an allowed and a stranger client dial
+// the same listener. The allowed client's connection reaching the handler shows
+// the listener, the key files and the network are fine, so the stranger's
+// refusal is down to the allow list.
+func TestListenRefusesClientsNotAllowed(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	dir := t.TempDir()
+
+	allowedKeyFile := filepath.Join(dir, "allowed.key")
+	allowedPub, err := ClientPublicKey(allowedKeyFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	strangerKeyFile := filepath.Join(dir, "stranger.key")
+	if _, err := ClientPublicKey(strangerKeyFile); err != nil { // creates the identity
+		t.Fatal(err)
+	}
+	l, err := Listen(ctx, filepath.Join(dir, "server.key"), []key.NodePublic{allowedPub},
+		map[uint16]func(net.Conn){SSHPort: func(c net.Conn) {
+			defer c.Close()
+			io.WriteString(c, "hello")
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	conn, err := DialPort(ctx, l.Addr, SSHPort, allowedKeyFile, nil)
+	if err != nil {
+		t.Fatalf("allowed client refused: %v", err)
+	}
+	got, err := io.ReadAll(conn)
+	conn.Close()
+	if err != nil || string(got) != "hello" {
+		t.Fatalf("allowed client read %q, %v; want hello", got, err)
+	}
+
+	shortCtx, shortCancel := context.WithTimeout(ctx, 10*time.Second)
+	defer shortCancel()
+	conn, err = DialPort(shortCtx, l.Addr, SSHPort, strangerKeyFile, nil)
+	if err == nil {
+		conn.Close()
+		t.Fatal("a client outside the allow list connected")
+	}
+	if errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("stranger dial failed before reaching the network: %v", err)
+	}
+}
