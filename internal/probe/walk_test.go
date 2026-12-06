@@ -1,7 +1,7 @@
 // Copyright 2026 Gavin Carothers
 // SPDX-License-Identifier: Apache-2.0
 
-//go:build unix
+//go:build linux || darwin
 
 package probe
 
@@ -572,5 +572,53 @@ func TestLargestGroupLimitDoesNotFoldChildrenIntoTheParentPiece(t *testing.T) {
 	}
 	if !got.LargestIncomplete {
 		t.Error("largest_incomplete not set")
+	}
+}
+
+// Files that were there before Since (an image's own files, under gVisor) are
+// walked but not counted: they were not written by the job. ctime is the
+// test because a file's own mtime can be set to anything, as tar does.
+func TestWalkSinceCountsOnlyWhatChangedAfterIt(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "old", "big"), 1<<20)
+	time.Sleep(20 * time.Millisecond)
+	since := time.Now()
+	time.Sleep(20 * time.Millisecond)
+	writeFile(t, filepath.Join(root, "new", "big"), 300_000)
+
+	o := DefaultWalkOptions()
+	o.Since = since
+	got, err := Walk(root, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.AllocatedBytes < 300_000 || got.AllocatedBytes >= 1<<20 {
+		t.Errorf("allocated = %d, want only the new 300 KB file's blocks (and its directories')", got.AllocatedBytes)
+	}
+	if len(got.Largest) == 0 || got.Largest[0].Path != filepath.Join(root, "new") {
+		t.Errorf("largest = %+v, want %s first", got.Largest, filepath.Join(root, "new"))
+	}
+	for _, d := range got.Largest {
+		if d.Path == filepath.Join(root, "old") && d.AllocatedBytes >= 1<<20 {
+			t.Errorf("old's bytes were counted: %+v", d)
+		}
+	}
+	// Entries still count everything seen: the caps bound the work, not the bytes.
+	if got.Entries != 5 {
+		t.Errorf("entries = %d, want 5 (the root, old, old/big, new and new/big)", got.Entries)
+	}
+}
+
+func TestWalkSinceAfterEverythingCountsNothing(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "a", "f"), 1<<20)
+	o := DefaultWalkOptions()
+	o.Since = time.Now().Add(time.Hour)
+	got, err := Walk(root, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.AllocatedBytes != 0 {
+		t.Errorf("allocated = %d, want 0", got.AllocatedBytes)
 	}
 }

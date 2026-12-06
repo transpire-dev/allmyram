@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Command allmyram-probe runs inside a job's container and reports what is
-// on the job's discarded filesystem: statfs totals and the largest
-// directories for each root. See allmyram-probe help.
+// on the job's discarded filesystem: statfs totals, and with walk the largest
+// directories, for each root. See allmyram-probe help.
 //
+//	allmyram-probe statfs [ROOT...]
 //	allmyram-probe walk [flags] [ROOT...]
 package main
 

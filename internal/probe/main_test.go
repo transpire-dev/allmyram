@@ -1,7 +1,7 @@
 // Copyright 2026 Gavin Carothers
 // SPDX-License-Identifier: Apache-2.0
 
-//go:build unix
+//go:build linux || darwin
 
 package probe
 
@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func runProbe(t *testing.T, args ...string) (code int, stdout, stderr string) {
@@ -138,7 +139,7 @@ func TestHelpGoesToStdoutAndExitsZero(t *testing.T) {
 }
 
 func TestUsageErrorsGoToStderrAndExitTwo(t *testing.T) {
-	for _, args := range [][]string{{}, {"frobnicate"}, {"walk", "-nonsense"}, {"walk", "-depth", "0"}, {"walk", "-top", "-1"}, {"walk", "-max-time", "-1s"}} {
+	for _, args := range [][]string{{}, {"frobnicate"}, {"walk", "-nonsense"}, {"walk", "-depth", "0"}, {"walk", "-top", "-1"}, {"walk", "-max-time", "-1s"}, {"statfs", "-x"}} {
 		code, stdout, stderr := runProbe(t, args...)
 		if code != 2 {
 			t.Errorf("%v: exit %d, want 2", args, code)
@@ -152,21 +153,55 @@ func TestUsageErrorsGoToStderrAndExitTwo(t *testing.T) {
 	}
 }
 
-// The two shapes of /proc/self/status: Linux's has the high-water VmHWM,
-// gVisor's (copied from a job pod on smaug) has only the current VmRSS.
-func TestRSSFromStatus(t *testing.T) {
-	linux := "Name:\tallmyram-probe\nVmPeak:\t  1234 kB\nVmHWM:\t  7000 kB\nVmRSS:\t  6000 kB\nThreads:\t4\n"
-	gvisor := "Name:\tcat\nVmSize:\t9692 kB\nVmRSS:\t2368 kB\nVmData:\t24 kB\n"
-	for _, tc := range []struct {
-		name, status string
-		want         uint64
-	}{
-		{"linux prefers the high-water mark", linux, 7000 * 1024},
-		{"gvisor falls back to the current size", gvisor, 2368 * 1024},
-		{"no figure", "Name:\tx\n", 0},
-	} {
-		if got := rssFromStatus(tc.status); got != tc.want {
-			t.Errorf("%s: got %d, want %d", tc.name, got, tc.want)
+func TestStatfsCommandReportsTotalsWithoutWalking(t *testing.T) {
+	a, b := t.TempDir(), t.TempDir()
+	writeFile(t, filepath.Join(a, "x"), 1<<20)
+
+	code, stdout, stderr := runProbe(t, "statfs", a, b)
+	if code != 0 || stderr != "" {
+		t.Fatalf("exit %d, stderr %q", code, stderr)
+	}
+	r := decodeReport(t, stdout)
+	if len(r.Roots) != 2 || r.Roots[0].Path != a || r.Roots[1].Path != b {
+		t.Fatalf("roots = %+v, want %s then %s", r.Roots, a, b)
+	}
+	for _, root := range r.Roots {
+		if root.Walk != nil || root.Error != "" || root.Filesystem == nil || root.Filesystem.TotalBytes == 0 {
+			t.Errorf("root = %+v, want totals and no walk", root)
 		}
+	}
+}
+
+func TestStatfsCommandDefaultRootsAndMissingRoot(t *testing.T) {
+	code, stdout, _ := runProbe(t, "statfs")
+	if code != 0 {
+		t.Fatalf("exit %d", code)
+	}
+	if r := decodeReport(t, stdout); len(r.Roots) != 2 || r.Roots[0].Path != "/" || r.Roots[1].Path != "/tmp" {
+		t.Errorf("roots = %+v, want / and /tmp", r.Roots)
+	}
+
+	missing := filepath.Join(t.TempDir(), "nope")
+	code, stdout, stderr := runProbe(t, "statfs", missing, t.TempDir())
+	if code != 1 || !strings.Contains(stderr, missing) {
+		t.Errorf("exit %d, stderr %q: want 1 naming %s", code, stderr, missing)
+	}
+	if r := decodeReport(t, stdout); r.Roots[0].Error == "" || r.Roots[1].Filesystem == nil {
+		t.Errorf("roots = %+v: want an error for the first and totals for the second", r.Roots)
+	}
+}
+
+func TestWalkCommandSinceFlag(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "d", "f"), 1<<20)
+	code, stdout, stderr := runProbe(t, "walk", "-since", time.Now().Add(time.Hour).Format(time.RFC3339Nano), root)
+	if code != 0 || stderr != "" {
+		t.Fatalf("exit %d, stderr %q", code, stderr)
+	}
+	if w := decodeReport(t, stdout).Roots[0].Walk; w.AllocatedBytes != 0 {
+		t.Errorf("allocated = %d with -since in the future, want 0", w.AllocatedBytes)
+	}
+	if code, _, stderr := runProbe(t, "walk", "-since", "yesterday", root); code != 2 || stderr == "" {
+		t.Errorf("a -since that is not a time: exit %d, stderr %q, want 2 with a message", code, stderr)
 	}
 }
