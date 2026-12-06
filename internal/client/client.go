@@ -350,7 +350,7 @@ func checkTailcatKey(path, configPath string) error {
 }
 
 func missingTailcatKey(path, configPath string) error {
-	return fmt.Errorf("the client's tailcat identity %s does not exist; rejoin each runner: run `allmyram invite --config %s` here, which creates the identity, and `sudo allmyram-warden install --name NAME --join` on the runner (`allmyram install --join` on a Mac)", path, shellWord(configPath))
+	return fmt.Errorf("the client's tailcat identity %s does not exist; rejoin each runner and sink: run `allmyram invite --config %s` here (`allmyram invite --sink --config %s` for a sink), which creates the identity, and `sudo allmyram-warden install --name NAME --join` on the runner (`allmyram install --join` on a Mac) or `sudo allmyram-warden install --role sink --name NAME --join` on the sink", path, shellWord(configPath), shellWord(configPath))
 }
 
 // shellSafe matches a word no shell changes. "=" may not lead: zsh expands
@@ -382,14 +382,14 @@ func readPublicKey(path string) (ssh.PublicKey, error) {
 // line.
 func parseHostKey(line string) (ssh.PublicKey, error) {
 	if strings.TrimSpace(line) == "" {
-		return nil, errors.New("missing; rejoin the runner to pin its host key")
+		return nil, errors.New("missing; rejoin it to pin its host key")
 	}
 	k, _, _, _, err := ssh.ParseAuthorizedKey([]byte(line))
 	if err != nil {
 		return nil, err
 	}
 	if _, ok := k.(*ssh.Certificate); ok {
-		return nil, errors.New("is a certificate; it must be the runner's plain host key")
+		return nil, errors.New("is a certificate; it must be the plain host key")
 	}
 	return k, nil
 }

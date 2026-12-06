@@ -84,7 +84,7 @@ func (c *Collector) Run(ctx context.Context) {
 			}
 			failed = true
 			if ctx.Err() == nil && !warnedClosed {
-				log.Warn("otlplink: runner closed the telemetry connection at once; its sink record does not name this sink", "runner", c.Runner, "retry", wait)
+				log.Warn("otlplink: runner closed the telemetry connection at once; its telemetry may be off, it may not have its sink record yet, or its sink record may not name this sink", "runner", c.Runner, "retry", wait)
 				warnedClosed = true
 			}
 		case ctx.Err() == nil:

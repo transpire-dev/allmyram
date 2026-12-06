@@ -441,6 +441,8 @@ func TestTelemetryPortServed(t *testing.T) {
 	if c, err := DialPort(shortCtx, l.Addr, TelemetryPort, lateKey, nil); err == nil {
 		c.Close()
 		t.Fatal("a client outside the allow list connected")
+	} else if strings.Contains(err.Error(), "runner") {
+		t.Errorf("a failed dial says %q; the peer may be a sink", err)
 	}
 	l.AllowClient(latePub)
 	if got := readGreeting(t, ctx, l.Addr, TelemetryPort, lateKey); got != "telemetry hello" {

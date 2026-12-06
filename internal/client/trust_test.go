@@ -849,3 +849,22 @@ func TestRevocationFailureOutranksSinkRecord(t *testing.T) {
 		t.Errorf("warnings %q, want one about the sink record", warn.String())
 	}
 }
+
+// A sink's pinned host key and missing tailcat identity are reported in
+// words that fit a sink as well as a runner.
+func TestSharedErrorsDoNotCallASinkARunner(t *testing.T) {
+	g := newRig(t)
+	for name, line := range map[string]string{
+		"missing":     "",
+		"certificate": strings.TrimSpace(string(ssh.MarshalAuthorizedKey(g.hostCert))),
+	} {
+		_, err := parseHostKey(line)
+		if err == nil || strings.Contains(err.Error(), "runner") {
+			t.Errorf("parseHostKey(%s) = %v, want an error that does not say runner", name, err)
+		}
+	}
+	msg := missingTailcatKey("/x/tailcat.json", "/x/client.json").Error()
+	if !strings.Contains(msg, "runner and sink") || !strings.Contains(msg, "invite --sink") {
+		t.Errorf("missingTailcatKey = %q, want it to cover sinks too", msg)
+	}
+}

@@ -448,7 +448,7 @@ func TestNewSinkRecordSwitchesSink(t *testing.T) {
 		t.Fatal("the old sink did not redial")
 	}
 	// The old sink says why it is turned away.
-	const refused = "runner closed the telemetry connection at once; its sink record does not name this sink"
+	const refused = "runner closed the telemetry connection at once; its telemetry may be off, it may not have its sink record yet, or its sink record may not name this sink"
 	deadline := time.Now().Add(10 * time.Second)
 	for !strings.Contains(oldSink.logs.String(), refused) && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)

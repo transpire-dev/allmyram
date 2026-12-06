@@ -232,12 +232,12 @@ func LoadClientPublicKey(clientKeyPath string) (key.NodePublic, error) {
 	return k.Public(), nil
 }
 
-// Dial connects to the runner's SSH port; see DialPort.
+// Dial connects to the SSH port of a runner or sink; see DialPort.
 func Dial(ctx context.Context, addr tailcat.Addr, clientKeyPath string, logOut io.Writer) (net.Conn, error) {
 	return DialPort(ctx, addr, SSHPort, clientKeyPath, logOut)
 }
 
-// DialPort connects to the runner at addr as the client identity in
+// DialPort connects to the runner or sink at addr as the client identity in
 // clientKeyPath (which must exist; ClientPublicKey creates it) and returns the
 // raw stream to the given port. Closing the connection also shuts down the tunnel.
 //
@@ -258,7 +258,7 @@ func DialPort(ctx context.Context, addr tailcat.Addr, port uint16, clientKeyPath
 	conn, err := client.DialTCPPort(ctx, port)
 	if err != nil {
 		client.Close()
-		return nil, fmt.Errorf("dial runner: %w", err)
+		return nil, fmt.Errorf("connect over tailcat: %w", err)
 	}
 	return &clientConn{Conn: conn, client: client}, nil
 }
