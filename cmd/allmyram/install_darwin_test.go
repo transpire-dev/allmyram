@@ -593,16 +593,15 @@ func TestWaitForVerdictAllowsForImageDownload(t *testing.T) {
 		t.Error("the wait ended before its limit")
 	}
 
-	// A download that never finishes ends the wait once the download limit
-	// and the limit after it have passed.
+	// A download that never finishes ends the wait at the download limit.
 	start = logSize(t, path)
 	slog.Info(vmImageDownloadingMsg, "url", "x")
 	began = time.Now()
-	if v := waitForVerdict(path, start, loaded, short, short, poll, io.Discard); v != verdictTimedOut {
+	if v := waitForVerdict(path, start, loaded, short, 3*short, poll, io.Discard); v != verdictTimedOut {
 		t.Errorf("download never done: %v, want %v", v, verdictTimedOut)
 	}
-	if time.Since(began) < 2*short {
-		t.Error("the wait ended before the download limit and its own")
+	if took := time.Since(began); took < 3*short || took > 4*short {
+		t.Errorf("the wait took %v, want the download limit %v", took, 3*short)
 	}
 }
 
