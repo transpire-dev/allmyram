@@ -596,3 +596,23 @@ func writeTrustFromBundle(t *testing.T, etc, name, hostPubPath, bundlePath strin
 		t.Fatalf("write trust of the join's bundle: %v", err)
 	}
 }
+
+// A sink told to rejoin is pointed at the install command, which runs the
+// join; `allmyram join --sink` is not something a person types.
+func TestSinkJoinAdviceNamesTheInstallCommand(t *testing.T) {
+	trustPath := filepath.Join(t.TempDir(), "trust.json")
+	if err := os.WriteFile(trustPath, []byte("not json"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := previousTrust(trustPath, t.TempDir(), trust.RoleSink, io.Discard)
+	const install = "sudo allmyram-warden install --role sink --name NAME --join"
+	if err == nil || !strings.Contains(err.Error(), "move it aside and rerun `"+install+"`") || strings.Contains(err.Error(), "join --sink") {
+		t.Errorf("previousTrust error for a sink = %v, want it to rerun %q", err, install)
+	}
+
+	got := rejoinAdvice(trust.RoleSink, "collector")
+	want := "run `allmyram invite --sink` and `sudo allmyram-warden install --role sink --name collector --join` again"
+	if got != want {
+		t.Errorf("rejoinAdvice for a sink = %q, want %q", got, want)
+	}
+}

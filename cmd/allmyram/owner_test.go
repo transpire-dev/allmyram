@@ -116,7 +116,7 @@ func TestInitReportsDroppedRunners(t *testing.T) {
 	if !strings.Contains(out, "smaug") || !strings.Contains(out, "rejoin") {
 		t.Errorf("init --new-owner output %q should say smaug must rejoin", out)
 	}
-	if !strings.Contains(out, "dropped sinks") || !strings.Contains(out, "collector") || !strings.Contains(out, "invite --sink") {
+	if !strings.Contains(out, "dropped sinks") || !strings.Contains(out, "collector") || !strings.Contains(out, "invite --sink") || !strings.Contains(out, "sudo allmyram-warden install --role sink --name NAME --join") || strings.Contains(out, "join --sink") {
 		t.Errorf("init --new-owner output %q should say the sink collector must rejoin", out)
 	}
 }
@@ -590,7 +590,7 @@ func TestInviteOutputNamesSink(t *testing.T) {
 	out.Reset()
 	errb.Reset()
 	if code := reportInvite(collector, fmt.Errorf("lost: %w", join.ErrAckLost), &out, &errb); code != 0 ||
-		!strings.Contains(errb.String(), "If `allmyram join --sink` on collector did not finish, run `allmyram invite --sink` and `allmyram join --sink` again.") {
+		!strings.Contains(errb.String(), "If allmyram-warden install on collector did not finish, run `allmyram invite --sink` and `sudo allmyram-warden install --role sink --name collector --join` again.") {
 		t.Errorf("ack lost: code=%d stderr=%q", code, errb.String())
 	}
 
@@ -671,5 +671,14 @@ func TestPushReportWarnsOfSinkRecordFailures(t *testing.T) {
 	want := "allmyram revoke: warning: b did not take the sink record, and gets it on the next connection: disk full\n"
 	if stderr.String() != want {
 		t.Errorf("stderr %q, want %q", stderr.String(), want)
+	}
+}
+
+// The invite output tells a sink's owner to paste the invite into the
+// install command, which is what runs the join on the sink.
+func TestInviteOutputNamesTheInstallCommand(t *testing.T) {
+	out := inviteOutput(true, join.Invite{})
+	if !strings.Contains(out, "sudo allmyram-warden install --role sink --name NAME --join") || strings.Contains(out, "join --sink") || !strings.HasSuffix(out, "\n"+join.Invite{}.String()+"\n") {
+		t.Errorf("invite --sink output = %q", out)
 	}
 }
