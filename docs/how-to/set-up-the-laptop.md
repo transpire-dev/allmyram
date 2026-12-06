@@ -54,9 +54,11 @@ below, put the release's version in place of `vX.Y.Z`.
     in with `gh auth login`. Without `gh`, the checksum is your only check.
     If the checksum fails, the files are damaged or incomplete: `cd ..`,
     delete the `allmyram-vX.Y.Z` directory, and download again. If `gh
-    attestation verify` fails on a download whose checksum passed, stop. The
-    release itself is suspect, and downloading again won't fix it. Don't
-    install it; [report it](https://github.com/transpire-dev/allmyram/security/advisories/new),
+    attestation verify` can't run, because `gh` isn't signed in or can't
+    reach GitHub, fix that and run the check again. Install nothing until it
+    passes. If it runs and says the attestation doesn't verify on a download
+    whose checksum passed, stop. The release itself is suspect, and
+    downloading again won't fix it. Don't install it; [report it](https://github.com/transpire-dev/allmyram/security/advisories/new),
     as [SECURITY.md](https://github.com/transpire-dev/allmyram/blob/main/SECURITY.md) describes.
 
 3. Unpack it and copy the binary onto your `PATH`:
