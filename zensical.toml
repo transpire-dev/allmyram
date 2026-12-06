@@ -84,6 +84,7 @@ nav = [
             { "30. File-backed root overlays" = "experiments/30-file-backed-overlay.md" },
             { "31. allmyram's own containerd on Bazzite" = "experiments/31-private-containerd-on-bazzite.md" },
             { "32. Job cgroups in systemd slices" = "experiments/32-job-cgroups-in-systemd-slices.md" },
+            { "35. A probe program inside the sandbox" = "experiments/35-in-sandbox-probe.md" },
         ] },
     ] },
 ]
