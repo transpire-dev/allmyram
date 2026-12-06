@@ -144,6 +144,8 @@ def logs(a):
 
 def inspect(a):
     cid, pid = find("ps", a.name), find("pods", a.name)
+    if not pid:
+        sys.exit(f"no pod exp35-{a.name}")
     print(f"pod {pid}\ncontainer {cid}")
     p = json.loads(crictl("inspectp", pid).stdout)
     print("sandbox pid", p["info"]["pid"], "cgroupsPath", p["info"]["runtimeSpec"].get("linux", {}).get("cgroupsPath"))
