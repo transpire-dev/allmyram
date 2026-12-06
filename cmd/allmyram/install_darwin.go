@@ -685,12 +685,12 @@ func waitForVerdict(path string, start int64, loaded func() bool, limit, downloa
 		}
 		if downloading := imageDownloading(text); downloading {
 			if !wasDownloading {
-				fmt.Fprintf(say, "the runner is downloading the VM image (about 270 MB); waiting for it, up to %v\n", downloadLimit.Round(time.Minute))
+				fmt.Fprintf(say, "the runner is downloading the VM image (about 270 MB); waiting for it, up to %d minutes\n", int(downloadLimit.Minutes()))
 			}
 			deadline = began.Add(downloadLimit)
 			wasDownloading = true
 		} else if wasDownloading {
-			fmt.Fprintf(say, "the VM image is ready; waiting up to %v for the self-check\n", limit.Round(time.Minute))
+			fmt.Fprintf(say, "the VM image is ready; waiting up to %d minutes for the self-check\n", int(limit.Minutes()))
 			deadline = time.Now().Add(limit)
 			wasDownloading = false
 		}
