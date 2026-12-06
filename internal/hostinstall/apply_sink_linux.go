@@ -121,8 +121,18 @@ func ApplySink(p Plan, f Facts, stdout, stderr io.Writer) int {
 	if err := applyUDPBuffers(p.UDPBuffers, procSysDir, udpBufferDropIn, f.SELinuxPresent, stdout); err != nil {
 		return fail(err)
 	}
+	// A runner on this host runs the same binary; restart it whether or not
+	// the sink has joined, so it never keeps running a replaced one.
+	var runnerStale []string
+	for _, u := range staleOnSharedBinary(runnerUnits, unitStartedAt, fileModTime) {
+		fmt.Fprintf(stdout, "%s runs %s too, which changed since it started: restarting it; its running jobs end as RunnerRestarted\n", u, installedAllmyram)
+		runnerStale = append(runnerStale, u)
+	}
 	joined := sinkJoined(sinkStateDir)
 	if !joined {
+		if err := restartUnits(nil, runnerStale, stderr); err != nil {
+			return fail(err)
+		}
 		// A sink without a join must not run: it has no trust to serve with.
 		if err := run("systemctl", "daemon-reload"); err != nil {
 			return fail(err)
@@ -140,10 +150,7 @@ then here, pasting the invite when asked:
 	// Decided from the host, not from what this run wrote, so a rerun after an
 	// interrupted or failed run still restarts what that run changed.
 	restart := unitsToRestartIn(sinkUnits, []string{sinkUnit}, unitStartedAt, fileModTime)
-	for _, u := range staleOnSharedBinary(runnerUnits, unitStartedAt, fileModTime) {
-		fmt.Fprintf(stdout, "%s runs %s too, which changed since it started: restarting it; its running jobs end as RunnerRestarted\n", u, installedAllmyram)
-		restart = append(restart, u)
-	}
+	restart = append(restart, runnerStale...)
 	if err := restartUnits([]string{sinkUnit}, restart, stderr); err != nil {
 		return fail(err)
 	}

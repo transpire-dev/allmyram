@@ -34,7 +34,8 @@ explains what it collects and why.
     `sudo`) to the `allmyram-sink` group so you can read the telemetry (log
     in again afterwards), joins, and installs and starts
     `allmyram-sink.service`. On a host that is also a runner, the runner is
-    left alone.
+    left alone, unless the copied `allmyram` differs from the one it runs:
+    then install restarts it, and its running jobs end.
 
 4. Compare the fingerprint with the laptop's and approve there. Touch ID
    asks once, to sign the record naming the sink, which the laptop sends to
@@ -63,8 +64,8 @@ sink machine, as in step 1. Then run the new copy, without `--join`:
 sudo ~/allmyram-install/allmyram-warden install --role sink
 ```
 
-It keeps the sink's identity and data and restarts the sink only when its
-files changed. On a sink that is also a runner, both roles run
+It keeps the sink's identity and data, restarts the sink when its files
+changed, and starts it if it was stopped. On a sink that is also a runner, both roles run
 `/usr/local/bin/allmyram`, so whichever role's install replaces it restarts
 the other role too and says so; a restarted runner ends its running jobs.
 Upgrading the runner first, as [Upgrade a

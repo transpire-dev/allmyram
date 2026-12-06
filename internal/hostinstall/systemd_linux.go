@@ -23,8 +23,10 @@ func restartUnits(enable, restart []string, stderr io.Writer) error {
 	if err := run("systemctl", "daemon-reload"); err != nil {
 		return err
 	}
-	if err := run("systemctl", append([]string{"enable", "--quiet"}, enable...)...); err != nil {
-		return err
+	if len(enable) > 0 {
+		if err := run("systemctl", append([]string{"enable", "--quiet"}, enable...)...); err != nil {
+			return err
+		}
 	}
 	if len(restart) == 0 {
 		return nil
