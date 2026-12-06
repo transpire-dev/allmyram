@@ -286,7 +286,7 @@ memory metrics (those marked "host" below) instead of sending zeros.
 | `allmyram.warden.memory` | `By` | the warden's memory (host) |
 | `allmyram.shipper.ram` | `By` | telemetry held in the RAM buffer |
 | `allmyram.shipper.spill` | `By` | telemetry spilled to disk |
-| `allmyram.shipper.oldest_age` | `s` | how long the oldest record the sink hasn't confirmed has waited |
+| `allmyram.shipper.oldest_age` | `s` | roughly how long the oldest record the sink hasn't confirmed has waited; it can overstate or understate that |
 | `allmyram.shipper.dropped` | `{record}` | records dropped past `telemetry_spill_cap`; a delta sum |
 | `allmyram.run.memory` | `By` | memory of each running run, by `run_id`; present while runs exist |
 | `allmyram.run.cpu_time` | `s` | CPU time of each running run, by `run_id`; present while runs exist |

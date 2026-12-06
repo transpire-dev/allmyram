@@ -243,7 +243,7 @@ ended, and the log lines from its handling of runs. Proxy decisions stay in
 the runner's journal. A heartbeat says how much
 memory and CPU the owner left idle, how much of that jobs used, whether the
 host was under pressure, and what allmyram itself cost. The memory counted
-as idle is what the kernel can free, half the ZFS cache above its minimum
+as idle is what the kernel can free, a share of the ZFS cache above its minimum (half, by default)
 and the memory jobs hold that can't be reclaimed, less a reserve for the
 owner; [Heartbeat metrics](../reference/linux-runner.md#heartbeat-metrics)
 lists every metric. Together they answer
