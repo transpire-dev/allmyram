@@ -183,7 +183,9 @@ The installer takes `allmyram` and its payload from beside the binary that
 runs, so `/usr/local/bin/allmyram-warden` would reinstall the old version.
 It keeps the runner's identity, trust settings and configuration, and
 restarts only the units whose files changed: when nothing changed it prints
-`nothing changed: no unit restarted`. Once the units run on the new
+`nothing changed: no unit restarted`. On a host that is also a
+[sink](collect-telemetry-with-a-sink.md), it restarts the sink too, and says
+so, since both run `/usr/local/bin/allmyram`. Once the units run on the new
 version, install removes the older versions under `/var/lib/allmyram/bin`,
 except one that a running job's shim still uses; a later install removes
 that one.

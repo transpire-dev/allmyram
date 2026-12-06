@@ -118,6 +118,40 @@ func TestUnitsToRestart(t *testing.T) {
 	}
 }
 
+// A runner and a sink on one host both run /usr/local/bin/allmyram, so an
+// install of either role that replaces it must restart the other role's
+// running unit too. Only the shared binary counts: the other role's own
+// files are its own install's business, and a unit that isn't running stays
+// stopped.
+func TestStaleOnSharedBinary(t *testing.T) {
+	start := time.Date(2026, 12, 2, 21, 0, 0, 0, time.UTC)
+	for _, c := range []struct {
+		name    string
+		table   []unitFiles
+		changed []string
+		down    string
+		want    []string
+	}{
+		{"runner install replaced the binary under the sink", sinkUnits, []string{installedAllmyram}, "", []string{sinkUnit}},
+		{"sink install replaced the binary under the runner", runnerUnits, []string{installedAllmyram}, "", []string{"allmyram-runner"}},
+		{"binary unchanged", sinkUnits, nil, "", nil},
+		{"the sink's own files changed", sinkUnits, []string{sinkStateDir + "/trust.json"}, "", nil},
+		{"the warden binary is not shared", runnerUnits, []string{installedWarden, containerdTOML}, "", nil},
+		{"a sink that isn't running stays stopped", sinkUnits, []string{installedAllmyram}, sinkUnit, nil},
+	} {
+		started := func(u string) (time.Time, bool) { return start, u != c.down }
+		modTime := func(p string) (time.Time, bool) {
+			if slices.Contains(c.changed, p) {
+				return start.Add(time.Microsecond), true
+			}
+			return start.Add(-time.Hour), true
+		}
+		if got := staleOnSharedBinary(c.table, started, modTime); !slices.Equal(got, c.want) {
+			t.Errorf("%s: restart %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
 // A file missing from the host restarts nothing on its own: runner.json does
 // not exist before a join.
 func TestUnitsToRestartIgnoresMissingFiles(t *testing.T) {

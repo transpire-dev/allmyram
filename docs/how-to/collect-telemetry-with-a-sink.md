@@ -54,6 +54,26 @@ explains what it collects and why.
 Telemetry lands in `/var/lib/allmyram-sink/data` as hourly `logs-*.jsonl`
 and `metrics-*.jsonl` files. The unit keeps 30 days and at most 10 GiB.
 
+## Upgrade the sink
+
+Download, check and unpack the new release and copy its two binaries to the
+sink machine, as in step 1. Then run the new copy, without `--join`:
+
+```sh
+sudo ~/allmyram-install/allmyram-warden install --role sink
+```
+
+It keeps the sink's identity and data and restarts the sink only when its
+files changed. On a sink that is also a runner, both roles run
+`/usr/local/bin/allmyram`, so whichever role's install replaces it restarts
+the other role too and says so; a restarted runner ends its running jobs.
+Upgrading the runner first, as [Upgrade a
+runner](add-a-linux-runner.md#upgrade-a-runner) says, upgrades the sink with
+it.
+
+Then check that `allmyram version`, on the sink machine, prints the new
+version first.
+
 ## Read the telemetry
 
 On the sink, as a member of the `allmyram-sink` group, with the DuckDB CLI

@@ -140,13 +140,17 @@ then here, pasting the invite when asked:
 	// Decided from the host, not from what this run wrote, so a rerun after an
 	// interrupted or failed run still restarts what that run changed.
 	restart := unitsToRestartIn(sinkUnits, []string{sinkUnit}, unitStartedAt, fileModTime)
+	for _, u := range staleOnSharedBinary(runnerUnits, unitStartedAt, fileModTime) {
+		fmt.Fprintf(stdout, "%s runs %s too, which changed since it started: restarting it; its running jobs end as RunnerRestarted\n", u, installedAllmyram)
+		restart = append(restart, u)
+	}
 	if err := restartUnits([]string{sinkUnit}, restart, stderr); err != nil {
 		return fail(err)
 	}
 	if len(restart) == 0 {
 		fmt.Fprintln(stdout, "nothing changed: the sink was not restarted")
 	} else {
-		fmt.Fprintln(stdout, "restarted:", sinkUnit)
+		fmt.Fprintln(stdout, "restarted:", strings.Join(restart, " "))
 	}
 	fmt.Fprintf(stdout, "%-20s %s\n", sinkUnit, unitState(sinkUnit))
 	if rec.Sink.OwnerKey == "" {

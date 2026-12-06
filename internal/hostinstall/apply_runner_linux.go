@@ -213,6 +213,10 @@ func ApplyRunner(p Plan, f Facts, stdout, stderr io.Writer) int {
 	if ended && joined && !slices.Contains(restart, "allmyram-runner") {
 		restart = append(restart, "allmyram-runner")
 	}
+	for _, u := range staleOnSharedBinary(sinkUnits, unitStartedAt, fileModTime) {
+		fmt.Fprintf(stdout, "%s runs %s too, which changed since it started: restarting it\n", u, installedAllmyram)
+		restart = append(restart, u)
+	}
 	if err := restartUnits(units, restart, stderr); err != nil {
 		return fail(err)
 	}
@@ -445,6 +449,28 @@ func unitsToRestartIn(table []unitFiles, units []string, startedAt, modTime func
 			}
 		}
 		if need {
+			restart = append(restart, u.name)
+		}
+	}
+	return restart
+}
+
+// staleOnSharedBinary is the units in table, in order, that run
+// installedAllmyram, are running, and started before it last changed. A host
+// can be both a runner and a sink, and both roles run that one binary, so an
+// install of either role that replaces it restarts these units of the other
+// role. A unit that isn't running is left as it is.
+func staleOnSharedBinary(table []unitFiles, startedAt, modTime func(string) (time.Time, bool)) []string {
+	changed, ok := modTime(installedAllmyram)
+	if !ok {
+		return nil
+	}
+	var restart []string
+	for _, u := range table {
+		if !slices.Contains(u.deps, installedAllmyram) {
+			continue
+		}
+		if start, active := startedAt(u.name); active && changed.After(start) {
 			restart = append(restart, u.name)
 		}
 	}
