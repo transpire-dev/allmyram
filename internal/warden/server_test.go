@@ -515,6 +515,8 @@ type fakeCRI struct {
 	containers map[string]*runtimeapi.ContainerStatus
 	// statusErr, if set, fails ContainerStatus.
 	statusErr error
+	// startErr, if set, fails StartContainer.
+	startErr error
 	// ExecSync reports execResult and records each call in execs.
 	execResult fakeExec
 	execs      []fakeExecCall
@@ -591,6 +593,9 @@ func (f *fakeCRI) StartContainer(ctx context.Context, podID string, cfg *runtime
 	}
 	f.sandboxMu.Lock()
 	defer f.sandboxMu.Unlock()
+	if f.startErr != nil {
+		return "", f.startErr
+	}
 	if f.podID == "" || podID != f.podID {
 		return "", errFake
 	}
@@ -1702,6 +1707,33 @@ func TestCreateWritesHostsFileAndUndoes(t *testing.T) {
 }
 
 // A hosts file already in place is never replaced by a Create.
+// A job container that fails to start, after its pod is running, leaves the
+// pod removed as well as the slice and workspace undone.
+func TestCreateRemovesThePodWhoseContainerFailedToStart(t *testing.T) {
+	cfg, _ := testConfig(t)
+	ds := newDirSlices(cfg)
+	fake := newFakeCRI(false)
+	fake.podID = "pod-1"
+	fake.startErr = errors.New("fake cri: no such binary")
+	client := startFakeServer(t, cfg, fake, withSlices(ds))
+	run := stageRun(t, cfg)
+	if _, err := client.Create(context.Background(), CreateRequest{RunID: run, Job: simpleJob()}); err == nil {
+		t.Fatal("Create succeeded though the container could not start")
+	}
+	if got := fake.removedPods(); !slices.Equal(got, []string{"pod-1"}) {
+		t.Errorf("removed pods %v, want pod-1", got)
+	}
+	if _, err := os.Stat(ds.Dir(run)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("failed Create left its slice (stat err %v)", err)
+	}
+	if _, err := os.Lstat(HostsFile(cfg.WorkspaceRoot, run)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("failed Create left its hosts file (lstat err %v)", err)
+	}
+	if _, err := os.Stat(filepath.Join(cfg.StagingRoot, run)); err != nil {
+		t.Errorf("workspace not back in staging: %v", err)
+	}
+}
+
 func TestCreateRefusesStaleHostsFile(t *testing.T) {
 	cfg, _ := testConfig(t)
 	client := startFakeServer(t, cfg, newFakeCRI(false), nil)

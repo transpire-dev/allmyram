@@ -891,6 +891,9 @@ type ending struct {
 	o            outcome
 	stopped      bool // the warden's Stop has succeeded
 	logPathAsked bool // learnLogPath has run
+	// unrecordedLogPath is a log path the warden gave that the record does
+	// not hold yet, because writing it failed; each attempt retries it.
+	unrecordedLogPath string
 	// probe marks an egress self-check probe: it has a marker (see
 	// TrackProbe) instead of a run record.
 	probe bool
@@ -949,6 +952,12 @@ func (r *Runner) endStep(e *ending) error {
 		e.pads = r.publishPads(e, e.stopSaid)
 		r.cleanup(e.runID, e.podIP)
 	}
+	r.recordPendingLogPath(e)
+	if e.unrecordedLogPath != "" {
+		// The final end is recorded only after the path, so attach never
+		// sees an ended run that is missing its output.
+		return errors.Join(append(errs, errors.New("record log path: not written yet"))...)
+	}
 	if err := r.recordFinalEnd(e.runID, e.o, e.pads, e.stopSaid != nil && *e.stopSaid); err != nil {
 		errs = append(errs, fmt.Errorf("record run end: %w", err))
 	}
@@ -963,6 +972,7 @@ func (r *Runner) endStep(e *ending) error {
 // bounded by logPathWait; like a Stop it is not cut short by shutting down,
 // so a run the runner stops on its way out keeps its log too.
 func (r *Runner) learnLogPath(e *ending) {
+	r.recordPendingLogPath(e)
 	if e.logPathAsked || e.podIP == "" {
 		return
 	}
@@ -979,7 +989,17 @@ func (r *Runner) learnLogPath(e *ending) {
 		return
 	}
 	if st.LogPath != "" {
-		r.recordLogPath(e.runID, st.LogPath)
+		e.unrecordedLogPath = st.LogPath
+		r.recordPendingLogPath(e)
+	}
+}
+
+// recordPendingLogPath writes the log path learnLogPath was given, if the
+// record does not hold it yet. A failed write is left for the next attempt,
+// whether or not the Stop has succeeded by then.
+func (r *Runner) recordPendingLogPath(e *ending) {
+	if e.unrecordedLogPath != "" && r.recordLogPath(e.runID, e.unrecordedLogPath) {
+		e.unrecordedLogPath = ""
 	}
 }
 
@@ -1261,8 +1281,8 @@ func (r *Runner) retryEnd(e *ending) {
 }
 
 // recordLogPath records the run's log path, unless it has one, and the
-// first time reports it.
-func (r *Runner) recordLogPath(runID, logPath string) {
+// first time reports it. It returns whether the record could be written.
+func (r *Runner) recordLogPath(runID, logPath string) bool {
 	wrote, err := r.update(runID, func(cur *Record) bool {
 		if cur.LogPath != "" {
 			return false
@@ -1272,11 +1292,12 @@ func (r *Runner) recordLogPath(runID, logPath string) {
 	})
 	if err != nil {
 		r.log.Error("record log path", "run_id", runID, "err", err)
-		return
+		return false
 	}
 	if wrote && r.onLogPath != nil {
 		r.onLogPath(runID, logPath)
 	}
+	return true
 }
 
 // exitReason names how a job that exited on its own ended.

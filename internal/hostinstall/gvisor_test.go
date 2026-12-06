@@ -19,6 +19,7 @@ import (
 type tarMember struct {
 	name, body string
 	typ        byte
+	link       string // Linkname of a symlink or hardlink
 }
 
 // gvisorTarball writes a zstd tar of members to a file and returns its path
@@ -32,7 +33,7 @@ func gvisorTarball(t *testing.T, members []tarMember) (path, checksum string) {
 		if typ == 0 {
 			typ = tar.TypeReg
 		}
-		h := &tar.Header{Name: m.name, Mode: 0o644, Typeflag: typ}
+		h := &tar.Header{Name: m.name, Mode: 0o644, Typeflag: typ, Linkname: m.link}
 		if typ == tar.TypeReg {
 			h.Size = int64(len(m.body))
 		}
@@ -147,6 +148,42 @@ func TestUnpackGVisorRefusesIncomplete(t *testing.T) {
 			entries, _ := os.ReadDir(binDir)
 			if len(entries) != 0 {
 				t.Errorf("binDir holds %d entries after a refusal", len(entries))
+			}
+		})
+	}
+}
+
+// TestUnpackGVisorRefusesEscapes adds one hostile member to an otherwise
+// complete tarball, so only that member can cause the refusal, and checks
+// the reason named and that nothing was installed.
+func TestUnpackGVisorRefusesEscapes(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		member tarMember
+		want   string
+	}{
+		{"dotdot", tarMember{name: "gvisor-bin/../../evil", body: "x"}, "escapes"},
+		{"absolute", tarMember{name: "/etc/evil", body: "x"}, "escapes"},
+		{"symlink", tarMember{name: "gvisor-bin/s", typ: tar.TypeSymlink, link: "/etc"}, "not a file or directory"},
+		{"hardlink", tarMember{name: "gvisor-bin/h", typ: tar.TypeLink, link: "runsc"}, "not a file or directory"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			members := append(append([]tarMember{}, goodGVisor...), tc.member)
+			tarball, sum := gvisorTarball(t, members)
+			parent := t.TempDir()
+			binDir := filepath.Join(parent, "bin")
+			if err := os.Mkdir(binDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			err := unpackGVisor(tarball, sum, binDir)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want one containing %q", err, tc.want)
+			}
+			if entries, _ := os.ReadDir(binDir); len(entries) != 0 {
+				t.Errorf("binDir holds %d entries after a refusal", len(entries))
+			}
+			if entries, _ := os.ReadDir(parent); len(entries) != 1 {
+				t.Errorf("parent holds %d entries, want only bin", len(entries))
 			}
 		})
 	}
