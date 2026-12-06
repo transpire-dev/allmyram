@@ -199,6 +199,15 @@ allmyram run --runner smaug --image docker.io/library/rust:1.91.0-slim \
 - If a cache has gone bad, add `:fresh` to start it empty once.
 - If a job should read a cache without changing it, add `:ro`.
 - If you want a warning when a cache grows past a size, add `:max=SIZE`.
+- If a tool keeps its downloads under the home directory, point it at a
+  pad with the tool's own setting, as `CARGO_HOME` does above. A job's home
+  is `/tmp` unless the job sets `HOME`, and the job's own files are
+  discarded when it ends, so such a tool downloads everything again on
+  every run. In most images `/tmp` is held in memory, so what the tool
+  keeps there also counts against the job's memory limit
+  ([why](../explanation/how-allmyram-runs.md#where-a-containers-writes-go)). Some tools
+  need more than one setting: rustup keeps its toolchains under
+  `RUSTUP_HOME`, apart from `CARGO_HOME`.
 
 `allmyram status` shows what became of each pad. A run that was cancelled,
 failed to start, ended before its job's own container started (while it
