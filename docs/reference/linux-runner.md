@@ -183,7 +183,7 @@ warden's own cgroup, stops the runner (which records its active runs as
 removed N pods`, and starts the runner again.
 
 Without `--registries` the warden allows docker.io, ghcr.io, gcr.io,
-quay.io and registry.k8s.io. Install checks every input and fact about the
+quay.io, registry.k8s.io and us-docker.pkg.dev. Install checks every input and fact about the
 host before it changes anything, then works in this order: users,
 directories, binaries, SELinux labels, config files, services, the egress
 self-check. A rerun after any interruption finishes the job, restarting

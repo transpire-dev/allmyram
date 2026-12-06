@@ -324,12 +324,13 @@ func TestRegistryAllowlist(t *testing.T) {
 	for _, ref := range []string{
 		"alpine:3.20", "index.docker.io/library/alpine:3.20", "ghcr.io/o/i:1", "gcr.io/p/i:1",
 		"quay.io/o/i:1", "registry.k8s.io/pause:3.10",
+		"us-docker.pkg.dev/spanner-omni/images/spanner-omni:2026.r1-beta",
 	} {
 		if err := checkRegistry(ref, defaults); err != nil {
 			t.Errorf("default list refused %s: %v", ref, err)
 		}
 	}
-	for _, ref := range []string{"localhost:5000/x", "localhost/x", "registry.example.com/x", "10.0.0.5/x", "mcr.microsoft.com/x"} {
+	for _, ref := range []string{"localhost:5000/x", "localhost/x", "registry.example.com/x", "10.0.0.5/x", "mcr.microsoft.com/x", "europe-docker.pkg.dev/p/r/i:1"} {
 		if err := checkRegistry(ref, defaults); err == nil {
 			t.Errorf("default list allowed %s", ref)
 		}

@@ -1190,7 +1190,7 @@ func (s *server) doStatus(ctx context.Context, runID string) (StatusResponse, er
 
 // defaultRegistries is the registry allowlist when the config names none.
 func defaultRegistries() []string {
-	return []string{"docker.io", "ghcr.io", "gcr.io", "quay.io", "registry.k8s.io"}
+	return []string{"docker.io", "ghcr.io", "gcr.io", "quay.io", "registry.k8s.io", "us-docker.pkg.dev"}
 }
 
 // checkRegistry refuses an image whose registry is not in allowed.
