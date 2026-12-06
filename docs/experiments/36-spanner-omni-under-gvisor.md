@@ -43,7 +43,8 @@ done
 [ -n "$ok" ] || { echo "port 15000 never opened in 300s"; exit 1; }
 ```
 
-The first run had no time limit and was watched for three minutes, then its client was stopped; the
+The first run passed no `--time-limit` (so the runner's default applied) and was watched for three
+minutes, then its client was stopped; the
 two later runs, made to read Omni's logs, had `--time-limit 2m`. The file the service runs used:
 
 ```yaml
@@ -85,11 +86,27 @@ volumes:
     sandbox would explain and that does not stop the processes: no PCI devices, no network devices
     under `/sys/class/net`, an unreadable cgroup file format, and `SO_TIMESTAMP` and TOS socket
     options answered "Protocol not available".
-3. **Omni as the job itself with `/spanner` in a pad.** The Compose file was reduced to a `job`
-   service on the Omni image with `volumes: [omni-data:/spanner]` and a top-level
-   `omni-data: {x-allmyram: {pad: {max: 5G}}}`, and run with
-   `allmyram run ... --runner onyx --memory 16G --cpus 8 --time-limit 3m -- start-single-server`.
-   That puts the data in a host directory instead of gVisor's root overlay, but it also changes who
+3. **Omni as the job itself with `/spanner` in a pad.** The Compose file became:
+
+    ```yaml
+    services:
+      job:
+        image: us-docker.pkg.dev/spanner-omni/images/spanner-omni:2026.r1-beta
+        volumes:
+          - omni-data:/spanner
+    volumes:
+      omni-data:
+        x-allmyram: {pad: {max: 5G}}
+    ```
+
+    and was run with:
+
+    ```sh
+    allmyram run --config ~/.config/allmyram-join/client.json --runner onyx \
+      --memory 16G --cpus 8 --time-limit 3m -- start-single-server
+    ```
+
+    That puts the data in a host directory instead of gVisor's root overlay, but it also changes who
    Omni runs as: the job's container runs as the runner's uid with no capabilities, where a service
    runs as the image's user (root). The supervisor's output showed the same loop, 71 aborts before
    the time limit. Its FATAL log was not read, so whether it failed on the same `Open`, or on
