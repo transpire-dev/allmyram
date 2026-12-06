@@ -82,8 +82,15 @@ test-linux HOST PKG USER: (run-installed-test HOST PKG USER "integration" "")
 [doc("Run the warden's GPU integration tests on installed runner HOST as allmyram-warden. Use after changing how the warden runs GPU jobs; asks for sudo there.")]
 test-gpu HOST: (run-installed-test HOST "./internal/warden" "allmyram-warden" "integration,gpu" "-test.run GPU")
 
-# What test-linux and test-gpu share: build PKG's test binary with TAGS, stage it and the testdata in a fresh /tmp
-# directory on HOST, run it there through sudo -u USER with ARGS, and remove the directory.
+# Run PKG's unit tests on HOST as yourself, with no sudo and no integration tag, so nothing touches the installed
+# runner. `just test` on a Mac skips the files that build only on Linux (all of internal/warden, much of
+# internal/hostinstall); this runs them. ARGS go to the test binary, e.g. "-test.run TestRegistryAllowlist".
+[doc("Run PKG's unit tests on Linux HOST as yourself (no sudo, no integration tests). Use after changing a package whose tests build only on Linux, such as internal/warden or internal/hostinstall, which `just test` on a Mac skips.")]
+test-linux-unit HOST PKG ARGS="": (run-installed-test HOST PKG "" "" ARGS)
+
+# What test-linux, test-linux-unit and test-gpu share: build PKG's test binary with TAGS, stage it and the testdata in a
+# fresh /tmp directory on HOST, run it there with ARGS (through sudo -u USER, or as yourself when USER is empty), and
+# remove the directory.
 [private]
 run-installed-test HOST PKG USER TAGS ARGS:
     #!/usr/bin/env bash
@@ -98,7 +105,9 @@ run-installed-test HOST PKG USER TAGS ARGS:
     ssh {{HOST}} "bash -c 'chmod 755 $dir && mkdir -p $dir/src/$pkg'"
     git ls-files -z -- ':(glob)**/testdata/**' | rsync -a --from0 --files-from=- . {{HOST}}:$dir/src/
     scp "dist/test/$name.test" {{HOST}}:$dir/
-    ssh -t {{HOST}} "bash -c 'chmod -R a+rX $dir && cd $dir/src/$pkg && sudo -u {{USER}} $dir/$name.test -test.v {{ARGS}}'"
+    as_user=''
+    [ -z '{{USER}}' ] || as_user='sudo -u {{USER}}'
+    ssh -t {{HOST}} "bash -c 'chmod -R a+rX $dir && cd $dir/src/$pkg && $as_user $dir/$name.test -test.v {{ARGS}}'"
 
 # The docs build runs zensical in its own tool environment through uvx, so the
 # repo needs no Python project. zensical publishes no free-threaded wheels, so
