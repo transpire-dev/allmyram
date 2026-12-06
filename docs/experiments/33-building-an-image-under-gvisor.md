@@ -55,9 +55,10 @@ buildctl --addr unix:///home/user/run/bk.sock build --frontend dockerfile.v0 \
 The pod: `build_image_pod.py up rl docker.io/moby/buildkit:rootless --uid 1000
 --cap SETUID --cap SETGID --env HOME=/home/user --env XDG_RUNTIME_DIR=/home/user/run`.
 That is a CRI container with `run_as_user` 1000, `add_capabilities`
-`[SETUID, SETGID]`, and `no_new_privs` false. No capability is effective or
-permitted (`CapEff` and `CapPrm` are 0); only the bounding set has them
-(`CapBnd` `a80405fb`, the runtime's default set).
+`[SETUID, SETGID]`, and `no_new_privs` false. That adds the two to the
+runtime's default set (`CapBnd` `a80405fb`); no capability is effective or
+permitted (`CapEff` and `CapPrm` are 0). Attempt 9 below drops all first, so
+the bounding set is only those two (`CapBnd` `c0`).
 
 No predictions were written down before the run.
 
@@ -75,6 +76,7 @@ Shape 1, rootless buildkitd, as a non-root uid:
 | 6 | Pod 5 with `add_ambient_capabilities` `[SETUID, SETGID]` as well | The same error. `CapAmb` is `0` in the container: containerd or runsc did not set ambient capabilities. |
 | 7 | **uid 1000, `add_capabilities` `[SETUID, SETGID]`, `no_new_privs` off** | rootlesskit starts, buildkitd serves, **the build succeeds**. |
 | 8 | uid 986, the capabilities of 7, `no_new_privs` off | `newuidmap: Cannot determine your user name.` newuidmap looks the caller up in passwd and `/etc/subuid`. With `$USER` set to something else rootlesskit says `no subuid ranges found for user 986`. |
+| 9 | uid 1000, `drop_capabilities` `[ALL]` then `add_capabilities` `[SETUID, SETGID]` (`--drop-all`), `no_new_privs` off | `CapBnd` is `00000000000000c0`, exactly the two. The full build succeeded again (`rc=0`, 188.1 s on the root overlay; `RUN` 77.4 s, export 16.0 s). So `SETUID` and `SETGID` are enough, with nothing else in the bounding set. |
 
 Shape 2 (root with capabilities, or buildah) was **not run**: shape 1 worked.
 
@@ -177,9 +179,8 @@ lives:
   imported.
 - **Shape 2** (root with capabilities, rootful buildkitd, buildah), and
   **rootless buildah**: not run.
-- **`SETUID` and `SETGID` alone:** the minimum shown is "these two worked,
-  with no other change"; removing `no_new_privs` alone, or each capability
-  alone, was not separated beyond attempts 1, 3, 5 and 8.
+- **Each of `SETUID` and `SETGID` alone**, and `no_new_privs` off without the
+  capabilities with the default bounding set kept (attempt 3 dropped all).
 - **The `overlayfs` snapshotter** (BuildKit defaulted to `native` because
   `--oci-worker-snapshotter=native` was given; the `overlay` snapshotter under
   gVisor was not tried), **a pad-mounted store, arm64** (the Mac runner's VM),
@@ -193,8 +194,8 @@ lives:
 
 ### Cleanup
 
-All five pods (`exp33-rootless986`, `exp33-rl1000`, `exp33-rl`, `exp33-nnp`,
-`exp33-u986`) and their containers were stopped and removed; the pulled image
+All six pods (`exp33-rootless986`, `exp33-rl1000`, `exp33-rl`, `exp33-nnp`,
+`exp33-u986`, `exp33-min`) and their containers were stopped and removed; the pulled image
 `docker.io/moby/buildkit:rootless` was no longer present when removed (it did
 not show in `crictl images` afterwards, and `crictl rmi` said `no such
 image`). `crictl pods` and `crictl ps -a` list nothing named `exp33`.

@@ -9,14 +9,15 @@ the jobs' CNI bridge, memory and CPU limits on the container) with one long-live
 you can `exec` builder commands into it and read the results. It touches only
 objects named exp33-*.
 
-    build_image_pod.py up NAME IMAGE [--uid 1000] [--cap CAP ...] [--ambient-cap CAP ...]
+    build_image_pod.py up NAME IMAGE [--uid 1000] [--cap CAP ... [--drop-all]] [--ambient-cap CAP ...]
                        [--no-new-privs]
                        [--env K=V ...] [--mem-mib 3072] [--cpus 4] [--mount HOST:CTR]
     build_image_pod.py exec [--timeout 900] NAME -- COMMAND [ARG ...]   # stdout is binary-safe
     build_image_pod.py down NAME
     build_image_pod.py list          # everything named exp33-*, pods, containers
 
---no-new-privs with no --cap and no --env HOME is today's job shape (the runner's uid). Needs
+--uid 986 --no-new-privs with no --cap is today's job shape (the runner's uid, all
+capabilities dropped). Without --drop-all, --cap adds to the runtime's default set. Needs
 passwordless sudo for /home/gavin/allmyram-plan/crictl.
 """
 
@@ -67,7 +68,10 @@ def up(a):
     }
     sec = {"namespace_options": ns, "run_as_user": {"value": a.uid},
            "run_as_group": {"value": a.uid}, "no_new_privs": a.no_new_privs}
-    sec["capabilities"] = {"add_capabilities": a.cap} if a.cap else {"drop_capabilities": ["ALL"]}
+    if a.cap and a.drop_all:
+        sec["capabilities"] = {"drop_capabilities": ["ALL"], "add_capabilities": a.cap}
+    else:
+        sec["capabilities"] = {"add_capabilities": a.cap} if a.cap else {"drop_capabilities": ["ALL"]}
     if a.ambient_cap:
         sec["capabilities"]["add_ambient_capabilities"] = a.ambient_cap
     if a.uid == 0:
@@ -85,8 +89,13 @@ def up(a):
         for n, v in (("sandbox", sandbox), ("container", container)):
             open(f"{d}/{n}.json", "w").write(json.dumps(v))
         pid = crictl("runp", "--runtime", "runsc", f"{d}/sandbox.json").stdout.strip()
-        cid = crictl("create", pid, f"{d}/container.json", f"{d}/sandbox.json").stdout.strip()
-        crictl("start", cid)
+        try:
+            cid = crictl("create", pid, f"{d}/container.json", f"{d}/sandbox.json").stdout.strip()
+            crictl("start", cid)
+        except SystemExit:
+            crictl("stopp", pid, check=False)
+            crictl("rmp", "-f", pid, check=False)  # removes its containers too
+            raise
     print(f"{pod}: pod {pid[:12]} container {cid[:12]} running")
 
 
@@ -96,11 +105,13 @@ def exec_(a):
         sys.exit(f"no container for exp33-{a.name}")
     t0 = time.monotonic()
     try:
-        r = crictl("exec", "--timeout", str(a.timeout), cid, *a.command, check=False, text=False, timeout=a.timeout + 30)
+        # stdout goes straight through (bytes, unbuffered by us), so that an OCI
+        # archive can be read out of the container without being held in memory.
+        sys.stdout.flush()
+        r = subprocess.run([*CRICTL, "exec", "--timeout", str(a.timeout), cid, *a.command],
+                           stdout=None, stderr=subprocess.PIPE, timeout=a.timeout + 30)
     except subprocess.TimeoutExpired:
         sys.exit("exec timed out")
-    # Bytes, so that a file (an OCI archive) can be read out through stdout.
-    sys.stdout.buffer.write(r.stdout)
     sys.stderr.buffer.write(r.stderr)
     print(f"[exit {r.returncode} after {time.monotonic() - t0:.1f}s]", file=sys.stderr)
     return r.returncode
@@ -114,14 +125,15 @@ def down(a):
     if pid:
         crictl("stopp", pid, check=False)
         crictl("rmp", "-f", pid, check=False)
+    if find("pods", a.name):
+        sys.exit(f"exp33-{a.name}: still there after removal; look at `list`")
     print(f"exp33-{a.name}: removed")
 
 
 def list_(a):
-    for kind in ("pods", "ps"):
-        for line in crictl(kind, *(["-a"] if kind == "ps" else [])).stdout.splitlines():
-            if "exp33-" in line or line.startswith(("POD", "CONTAINER")):
-                print(line)
+    print(crictl("pods", "--name", "^exp33-").stdout.rstrip())
+    for pod in crictl("pods", "--name", "^exp33-", "-q").stdout.split():
+        print(crictl("ps", "-a", "--pod", pod).stdout.rstrip())
 
 
 def main():
@@ -131,6 +143,7 @@ def main():
     u.add_argument("name"); u.add_argument("image")
     u.add_argument("--uid", type=int, default=1000)
     u.add_argument("--cap", action="append", default=[])
+    u.add_argument("--drop-all", action="store_true", help="with --cap: drop ALL first, so only the --cap ones remain")
     u.add_argument("--ambient-cap", action="append", default=[])
     u.add_argument("--no-new-privs", action="store_true")
     u.add_argument("--env", action="append", default=[])
