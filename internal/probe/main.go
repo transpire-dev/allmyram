@@ -51,8 +51,9 @@ flags:
 // Report is allmyram-probe's output.
 type Report struct {
 	Roots []RootReport `json:"roots"`
-	// PeakRSSBytes is the probe's own peak resident memory, read from
-	// /proc/self/status when there is one.
+	// PeakRSSBytes is the probe's own resident memory at the end, its
+	// high-water mark where /proc/self/status gives one; absent when
+	// there is no /proc.
 	PeakRSSBytes uint64 `json:"probe_peak_rss_bytes,omitempty"`
 }
 
@@ -174,20 +175,30 @@ func walkCommand(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// peakRSSBytes is the process's high-water resident set, or 0 where
-// /proc/self/status has none.
+// peakRSSBytes is the process's resident memory, or 0 where /proc/self/status
+// has none.
 func peakRSSBytes() uint64 {
 	b, err := os.ReadFile("/proc/self/status")
 	if err != nil {
 		return 0
 	}
-	for _, line := range strings.Split(string(b), "\n") {
+	return rssFromStatus(string(b))
+}
+
+// rssFromStatus reads the high-water mark (VmHWM) from the text of
+// /proc/self/status. gVisor's has none, so it falls back to VmRSS, the
+// current size; a Go program keeps its heap, so that is close to its peak.
+func rssFromStatus(status string) uint64 {
+	var hwm, rss uint64
+	for _, line := range strings.Split(status, "\n") {
 		if rest, ok := strings.CutPrefix(line, "VmHWM:"); ok {
-			var kb uint64
-			if _, err := fmt.Sscanf(strings.TrimSpace(rest), "%d kB", &kb); err == nil {
-				return kb * 1024
-			}
+			fmt.Sscanf(strings.TrimSpace(rest), "%d kB", &hwm)
+		} else if rest, ok := strings.CutPrefix(line, "VmRSS:"); ok {
+			fmt.Sscanf(strings.TrimSpace(rest), "%d kB", &rss)
 		}
 	}
-	return 0
+	if hwm > 0 {
+		return hwm * 1024
+	}
+	return rss * 1024
 }

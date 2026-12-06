@@ -151,3 +151,22 @@ func TestUsageErrorsGoToStderrAndExitTwo(t *testing.T) {
 		}
 	}
 }
+
+// The two shapes of /proc/self/status: Linux's has the high-water VmHWM,
+// gVisor's (copied from a job pod on smaug) has only the current VmRSS.
+func TestRSSFromStatus(t *testing.T) {
+	linux := "Name:\tallmyram-probe\nVmPeak:\t  1234 kB\nVmHWM:\t  7000 kB\nVmRSS:\t  6000 kB\nThreads:\t4\n"
+	gvisor := "Name:\tcat\nVmSize:\t9692 kB\nVmRSS:\t2368 kB\nVmData:\t24 kB\n"
+	for _, tc := range []struct {
+		name, status string
+		want         uint64
+	}{
+		{"linux prefers the high-water mark", linux, 7000 * 1024},
+		{"gvisor falls back to the current size", gvisor, 2368 * 1024},
+		{"no figure", "Name:\tx\n", 0},
+	} {
+		if got := rssFromStatus(tc.status); got != tc.want {
+			t.Errorf("%s: got %d, want %d", tc.name, got, tc.want)
+		}
+	}
+}
