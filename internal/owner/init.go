@@ -170,12 +170,14 @@ func Init(ctx context.Context, opts InitOptions) (InitResult, error) {
 		}
 	}
 	err = dir.UpdateConfig(func(c *laptopdir.Config) error {
-		// The files above are at their default names; keep only the tailcat
-		// path, which Init did not move.
+		// The files above are at their default names; keep the tailcat
+		// path, which Init did not move, and the laptop's NTP choice,
+		// which has nothing to do with the owner.
 		*c = laptopdir.Config{
 			Runners:          map[string]laptopdir.RunnerEntry{},
 			OwnerAgentSocket: opts.AgentSocket,
 			TailcatKey:       old.TailcatKey,
+			NTPServer:        old.NTPServer,
 		}
 		return nil
 	})
