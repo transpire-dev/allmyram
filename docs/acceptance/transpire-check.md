@@ -60,7 +60,7 @@ The second column is the last full run (`--cpus 8`, four recipes at a time).
 smaug's load average was 4 to 12 from other work during it, so its times are
 upper bounds.
 
-| Recipe | Serial, `-n 4` | Parallel | Result | Cause of a failure |
+| Recipe | Serial, `-n 4` (scripts-test: run 4, one worker; no four-worker time exists) | Parallel | Result | Cause of a failure |
 |---|---|---|---|---|
 | generate-check | 1 | 1 | pass | needs jq and a `.git`, both set up by the bootstrap |
 | phloem-openapi-check | n/a | 19 | pass | |
