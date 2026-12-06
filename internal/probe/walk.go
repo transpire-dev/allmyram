@@ -89,11 +89,14 @@ type WalkResult struct {
 	HardLinksIncomplete bool `json:"hard_links_incomplete,omitempty"`
 }
 
-// Dir is the total for one directory and everything below it.
+// Dir is one piece of the tree: a directory and what WalkOptions.Depth
+// assigns to it. A directory at the cut holds everything below it; one above
+// the cut holds only what is directly in it, the directories below having
+// pieces of their own.
 type Dir struct {
 	Path           string `json:"path"`
 	AllocatedBytes uint64 `json:"allocated_bytes"`
-	// Entries counts the directory itself and everything below it.
+	// Entries counts the directory itself and the entries in its piece.
 	Entries uint64 `json:"entries"`
 }
 
@@ -142,6 +145,9 @@ func Walk(root string, o WalkOptions) (*WalkResult, error) {
 	}
 	start := now()
 	timeUp := func() bool {
+		if res.Truncated {
+			return true // keep the cap that stopped the walk first
+		}
 		if o.MaxTime > 0 && now().Sub(start) > o.MaxTime {
 			res.Truncated, res.TruncatedBy = true, "time"
 		}
@@ -182,6 +188,9 @@ func Walk(root string, o WalkOptions) (*WalkResult, error) {
 					// Seen but unreadable: it still counts toward the cap.
 					res.Entries++
 					res.Errors++
+					if dir.group != nil {
+						dir.group.Entries++
+					}
 					continue
 				}
 				// A directory on another device is a mount point: what is
@@ -200,6 +209,7 @@ func Walk(root string, o WalkOptions) (*WalkResult, error) {
 						g = &Dir{Path: path}
 						groups = append(groups, g)
 					} else {
+						g = nil // not the parent's piece: that must not swallow this subtree
 						res.LargestIncomplete = true
 					}
 				}

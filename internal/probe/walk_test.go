@@ -429,6 +429,9 @@ func TestWalkCountsNamesItCannotStat(t *testing.T) {
 	if got.Entries != 6 || got.Errors != 4 || got.Truncated {
 		t.Errorf("entries=%d errors=%d truncated=%v, want 6, 4, false", got.Entries, got.Errors, got.Truncated)
 	}
+	if len(got.Largest) != 1 || got.Largest[0].Entries != 5 {
+		t.Errorf("largest = %+v, want the directory with itself and its 4 unstattable names", got.Largest)
+	}
 	o := DefaultWalkOptions()
 	o.MaxEntries = 4
 	got, err = Walk(root, o)
@@ -519,5 +522,55 @@ func TestLargestNamesShallowDirectoriesHoldingFilesDirectly(t *testing.T) {
 	}
 	if entries != got.Entries-1 {
 		t.Errorf("pieces hold %d entries, the walk saw %d besides the root", entries, got.Entries-1)
+	}
+}
+
+// The cap that stopped the walk is the one reported, even if the other has
+// passed by the time the walk notices it has stopped. The test clock moves
+// 1 ms at each reading: the 3 ms time cap expires only after the entry cap has bitten.
+func TestWalkReportsTheCapThatStoppedItFirst(t *testing.T) {
+	root := t.TempDir()
+	for _, n := range []string{"a", "b", "c", "d", "e"} {
+		if err := os.Mkdir(filepath.Join(root, n), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var now time.Time
+	o := DefaultWalkOptions()
+	o.MaxEntries = 3
+	o.MaxTime = 3 * time.Millisecond
+	o.clock = func() time.Time { now = now.Add(time.Millisecond); return now }
+
+	got, err := Walk(root, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Truncated || got.TruncatedBy != "entries" {
+		t.Errorf("truncated=%v by %q, want true by entries", got.Truncated, got.TruncatedBy)
+	}
+}
+
+// A directory within Depth that cannot get a piece of its own (the group
+// limit) must not pass its parent's piece on to its children, or the parent's
+// figures would swallow its subtree.
+func TestLargestGroupLimitDoesNotFoldChildrenIntoTheParentPiece(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "a", "b", "big"), 2<<20)
+	o := DefaultWalkOptions()
+	o.Depth = 2
+	o.MaxGroups = 1
+
+	got, err := Walk(root, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Largest) != 1 || got.Largest[0].Path != filepath.Join(root, "a") {
+		t.Fatalf("largest = %+v, want only %s", got.Largest, filepath.Join(root, "a"))
+	}
+	if got.Largest[0].AllocatedBytes >= 1<<20 || got.Largest[0].Entries != 1 {
+		t.Errorf("a = %+v: it holds b's file though b has no piece", got.Largest[0])
+	}
+	if !got.LargestIncomplete {
+		t.Error("largest_incomplete not set")
 	}
 }
