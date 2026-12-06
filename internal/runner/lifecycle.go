@@ -891,6 +891,9 @@ type ending struct {
 	o            outcome
 	stopped      bool // the warden's Stop has succeeded
 	logPathAsked bool // learnLogPath has run
+	// unrecordedLogPath is a log path the warden gave that the record does
+	// not hold yet, because writing it failed; each attempt retries it.
+	unrecordedLogPath string
 	// probe marks an egress self-check probe: it has a marker (see
 	// TrackProbe) instead of a run record.
 	probe bool
@@ -949,6 +952,7 @@ func (r *Runner) endStep(e *ending) error {
 		e.pads = r.publishPads(e, e.stopSaid)
 		r.cleanup(e.runID, e.podIP)
 	}
+	r.recordPendingLogPath(e)
 	if err := r.recordFinalEnd(e.runID, e.o, e.pads, e.stopSaid != nil && *e.stopSaid); err != nil {
 		errs = append(errs, fmt.Errorf("record run end: %w", err))
 	}
@@ -963,6 +967,7 @@ func (r *Runner) endStep(e *ending) error {
 // bounded by logPathWait; like a Stop it is not cut short by shutting down,
 // so a run the runner stops on its way out keeps its log too.
 func (r *Runner) learnLogPath(e *ending) {
+	r.recordPendingLogPath(e)
 	if e.logPathAsked || e.podIP == "" {
 		return
 	}
@@ -979,8 +984,17 @@ func (r *Runner) learnLogPath(e *ending) {
 		return
 	}
 	if st.LogPath != "" {
-		// A record that could not be written is asked about again on the next attempt.
-		e.logPathAsked = r.recordLogPath(e.runID, st.LogPath)
+		e.unrecordedLogPath = st.LogPath
+		r.recordPendingLogPath(e)
+	}
+}
+
+// recordPendingLogPath writes the log path learnLogPath was given, if the
+// record does not hold it yet. A failed write is left for the next attempt,
+// whether or not the Stop has succeeded by then.
+func (r *Runner) recordPendingLogPath(e *ending) {
+	if e.unrecordedLogPath != "" && r.recordLogPath(e.runID, e.unrecordedLogPath) {
+		e.unrecordedLogPath = ""
 	}
 }
 

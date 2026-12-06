@@ -1168,44 +1168,50 @@ func TestAttachAfterARecordFailureWarnsOutputMayBeIncomplete(t *testing.T) {
 
 // A run whose record could not be written after Create is ended while the
 // runs directory is read-only, so the first attempt to learn its log path
-// reads the path but cannot record it. The ending is retried, and once the
+// gets the path but cannot record it. The ending is retried, and once the
 // directory is writable again the path is recorded and attach shows the
-// output.
+// output, whether the Stop failed meanwhile or worked.
 func TestAttachAfterARecordFailureFollowsTheOutput(t *testing.T) {
-	skipIfRoot(t)
-	s := newSSHRig(t)
-	s.r.outputWait = 300 * time.Millisecond
-	s.r.stopWait = 0
-	s.backend.stopErr = errWardenDown // the ending keeps retrying
-	logPath := filepath.Join(t.TempDir(), "main.log")
-	if err := os.WriteFile(logPath, []byte(criLine("stdout", "F", "early")), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	runs := filepath.Join(s.cfg.StateDir, "runs")
-	s.backend.onCreate = func(req warden.CreateRequest) {
-		s.backend.setStatus(req.RunID, warden.StatusResponse{State: warden.StateRunning, LogPath: logPath})
-		if err := os.Chmod(runs, 0o555); err != nil { // record writes now fail
-			t.Error(err)
-		}
-	}
-	t.Cleanup(func() { os.Chmod(runs, 0o755) })
-	repo, snap := s.seed(map[string]string{"a.txt": "a\n"})
-	id, err := s.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
-	if err == nil || !strings.Contains(err.Error(), "could not record the run") {
-		t.Fatalf("err %v, want the record failure", err)
-	}
-	s.waitStops(1) // the first attempt has asked for the log path, with runs/ still read-only
-	if err := os.Chmod(runs, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	s.waitFor(id, func(rec Record) bool { return rec.LogPath == logPath })
-	select {
-	case got := <-s.attachInBackground(id):
-		if !strings.Contains(got, b64("early\n")) || !strings.Contains(got, `"output_may_be_incomplete":true`) {
-			t.Errorf("attach output %q, want the run's output and the output-may-be-incomplete warning", got)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("attach did not end")
+	for name, stopFails := range map[string]bool{"stop fails": true, "stop works": false} {
+		t.Run(name, func(t *testing.T) {
+			skipIfRoot(t)
+			s := newSSHRig(t)
+			s.r.outputWait = 300 * time.Millisecond
+			s.r.stopWait = 0
+			if stopFails {
+				s.backend.stopErr = errWardenDown // the ending keeps retrying
+			}
+			logPath := filepath.Join(t.TempDir(), "main.log")
+			if err := os.WriteFile(logPath, []byte(criLine("stdout", "F", "early")), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			runs := filepath.Join(s.cfg.StateDir, "runs")
+			s.backend.onCreate = func(req warden.CreateRequest) {
+				s.backend.setStatus(req.RunID, warden.StatusResponse{State: warden.StateRunning, LogPath: logPath})
+				if err := os.Chmod(runs, 0o555); err != nil { // record writes now fail
+					t.Error(err)
+				}
+			}
+			t.Cleanup(func() { os.Chmod(runs, 0o755) })
+			repo, snap := s.seed(map[string]string{"a.txt": "a\n"})
+			id, err := s.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
+			if err == nil || !strings.Contains(err.Error(), "could not record the run") {
+				t.Fatalf("err %v, want the record failure", err)
+			}
+			s.waitStops(1) // the first attempt has asked for the log path, with runs/ still read-only
+			if err := os.Chmod(runs, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			s.waitFor(id, func(rec Record) bool { return rec.LogPath == logPath })
+			select {
+			case got := <-s.attachInBackground(id):
+				if !strings.Contains(got, b64("early\n")) || strings.Contains(got, `"output_may_be_incomplete":true`) != stopFails {
+					t.Errorf("attach output %q, want the run's output, with the output-may-be-incomplete warning only if the Stop fails", got)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("attach did not end")
+			}
+		})
 	}
 }
 
