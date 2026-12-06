@@ -39,7 +39,8 @@ type ServerConfig struct {
 	CreateTimeout Duration `json:"create_timeout,omitempty"`
 	// Registries lists the registries (host or host:port) images may come
 	// from: the owner's policy, never a request's. Absent means
-	// the default list (docker.io, ghcr.io, gcr.io, quay.io, registry.k8s.io);
+	// the default list (docker.io, ghcr.io, gcr.io, quay.io, registry.k8s.io,
+	// us-docker.pkg.dev);
 	// an empty list allows none.
 	Registries []string `json:"registries,omitempty"`
 	// GPU is the host's GPU as the install step checked it; nil means the
