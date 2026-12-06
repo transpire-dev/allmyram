@@ -4,7 +4,6 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	_ "embed"
@@ -46,16 +45,20 @@ const (
 	// runner stops its runs and then the VM, bounded at vmStopTimeout, and
 	// launchd kills it after the plist's ExitTimeOut (150 seconds).
 	agentStopLimit = 170 * time.Second
-	// verdictLimit bounds the wait for the runner's start-up verdict; the
-	// first build of the VM takes a minute or more.
+	// verdictLimit bounds the wait for the runner's start-up verdict once
+	// the VM image is in place; the first build of the VM takes a minute or
+	// more.
 	verdictLimit = 5 * time.Minute
+	// imageLimit bounds the wait for the VM image on a first start: its
+	// download (bounded at downloadTimeout) and unpacking.
+	imageLimit = downloadTimeout + 10*time.Minute
 )
 
-const installWhen = `on an Apple-silicon Mac, as its owner (never root or sudo), to install or upgrade it as an allmyram runner. It copies this binary into ~/Library/Application Support/allmyram, which also keeps --limactl, --name, --host-key and --registries so a rerun can omit them, writes the runner's config and the LaunchAgent name.allmyram.runner, restarts the agent and waits up to 5 minutes for the runner's start-up egress self-check.
+const installWhen = `on an Apple-silicon Mac, as its owner (never root or sudo), to install or upgrade it as an allmyram runner. It copies this binary into ~/Library/Application Support/allmyram, which also keeps --limactl, --name, --host-key and --registries so a rerun can omit them, writes the runner's config and the LaunchAgent name.allmyram.runner, restarts the agent and waits up to 5 minutes for the runner's start-up egress self-check. On a Mac's first start the runner first downloads the VM image (about 270 MB); the wait for the self-check begins when the image is ready, and the download itself is waited for for up to 40 minutes.
 
 With --join it joins the owner's hoard by invite, as allmyram-warden install --join does on Linux: run allmyram invite on the laptop, paste the invite here when asked (or give it as one line of stdin), compare the fingerprint shown here with the laptop's, and approve on the laptop. The join keeps the host certificate, the revocations and trust.json (owner key, allowed client node keys) in that directory. Without a join (now or on an earlier run) it installs everything but the agent, says what to do next, and exits 2.
 
-Exit status: 0 when the self-check passed; 1 when anything failed, including the join, the self-check (after the runner rebuilt the VM and checked again), the agent stopping, or no verdict in 5 minutes; 2 when the runner awaits a join. See docs/how-to/add-a-mac-runner.md, which also says how to undo it.`
+Exit status: 0 when the self-check passed; 1 when anything failed, including the join, the self-check (after the runner rebuilt the VM and checked again), the agent stopping, or no verdict in 5 minutes (after the VM image is ready); 2 when the runner awaits a join. See docs/how-to/add-a-mac-runner.md, which also says how to undo it.`
 
 // installInputs are the flags given to `allmyram install`.
 type installInputs struct {
@@ -221,10 +224,10 @@ func runInstall(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if err := agent.start(l.plist()); err != nil {
 		return fail(err)
 	}
-	fmt.Fprintln(stdout, "waiting up to 5 minutes for the runner's start-up egress self-check (the first VM build takes a minute or more)")
-	v := waitForVerdict(l.log(), logStart, agent.loaded, verdictLimit, time.Second)
-	time.Sleep(2 * time.Second) // the per-check lines follow the summary line
-	printLogHighlights(l.log(), logStart, stdout)
+	fmt.Fprintln(stdout, "waiting up to 5 minutes for the runner's start-up egress self-check (the first VM build takes a minute or more; a first start downloads the VM image first, which is waited for separately)")
+	v := waitForVerdict(l.log(), logStart, agent.loaded, verdictLimit, imageLimit, time.Second, stdout)
+	time.Sleep(2 * time.Second) // the per-check lines follow the report line
+	printLogSummary(l.log(), logStart, stdout)
 	fmt.Fprintf(stdout, "\negress self-check: %v\n\nIts log: %s\n", v, l.log())
 	fmt.Fprintln(stdout, version.Line("allmyram"))
 	if v != verdictPassed {
@@ -635,14 +638,41 @@ func (v verdict) String() string {
 	}
 }
 
+// The runner's lines about the VM image, as `allmyram install` reads them:
+// a download is under way from the first line until the second after it.
+var (
+	imageDownloadingLine = regexp.MustCompile(`(?m)^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} INFO ` + regexp.QuoteMeta(vmImageDownloadingMsg) + `( |$)`)
+	imageReadyLine       = regexp.MustCompile(`(?m)^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} INFO ` + regexp.QuoteMeta(vmImageReadyMsg) + `$`)
+)
+
+// imageDownloading reports whether the last of the runner's VM image lines
+// in text is the start of a download.
+func imageDownloading(text []byte) bool {
+	last := func(re *regexp.Regexp) int {
+		m := re.FindAllIndex(text, -1)
+		if len(m) == 0 {
+			return -1
+		}
+		return m[len(m)-1][0]
+	}
+	return last(imageDownloadingLine) > last(imageReadyLine)
+}
+
 // waitForVerdict waits up to limit for the runner's start-up verdict in the
 // log at path, reading only what was written after offset start (earlier
 // runs logged their own checks). A failing check makes the backend rebuild
 // the VM and check again, so a passed=false report is not final: the verdict
 // is a report with passed=true, or warmInBackground's failure line. The wait
 // ends early when loaded reports the agent gone.
-func waitForVerdict(path string, start int64, loaded func() bool, limit, poll time.Duration) verdict {
-	deadline := time.Now().Add(limit)
+//
+// On a first start the runner downloads the VM image before it can check
+// anything. While it does, the limit does not run, but the wait ends
+// downloadLimit after it began; limit then runs from the moment
+// the runner logs the image ready. Waits for the image are said on say.
+func waitForVerdict(path string, start int64, loaded func() bool, limit, downloadLimit time.Duration, poll time.Duration, say io.Writer) verdict {
+	began := time.Now()
+	deadline := began.Add(limit)
+	wasDownloading := false
 	for {
 		text := readLogFrom(path, start)
 		switch {
@@ -652,7 +682,19 @@ func waitForVerdict(path string, start int64, loaded func() bool, limit, poll ti
 			return verdictFailed
 		case !loaded():
 			return verdictAgentGone
-		case time.Now().After(deadline):
+		}
+		if downloading := imageDownloading(text); downloading {
+			if !wasDownloading {
+				fmt.Fprintf(say, "the runner is downloading the VM image (about 270 MB); waiting for it, up to %d minutes\n", int(downloadLimit.Minutes()))
+			}
+			deadline = began.Add(downloadLimit)
+			wasDownloading = true
+		} else if wasDownloading {
+			fmt.Fprintf(say, "the VM image is ready; waiting up to %d minutes for the self-check\n", int(limit.Minutes()))
+			deadline = time.Now().Add(limit)
+			wasDownloading = false
+		}
+		if time.Now().After(deadline) {
 			return verdictTimedOut
 		}
 		time.Sleep(poll)
@@ -673,16 +715,9 @@ func readLogFrom(path string, start int64) []byte {
 	return b
 }
 
-var highlightLine = regexp.MustCompile(`egress self-check|limavm|tailcat listening|error|ERROR`)
-
-// printLogHighlights prints the log lines since start that tell how the
-// runner's start went.
-func printLogHighlights(path string, start int64, stdout io.Writer) {
-	sc := bufio.NewScanner(bytes.NewReader(readLogFrom(path, start)))
-	sc.Buffer(nil, 1<<20)
-	for sc.Scan() {
-		if highlightLine.Match(sc.Bytes()) {
-			fmt.Fprintln(stdout, sc.Text())
-		}
-	}
+// printLogSummary prints a mark for each check of the runner's last
+// self-check since start, with the detail of any that failed, and the error
+// lines of the runner's start.
+func printLogSummary(path string, start int64, stdout io.Writer) {
+	selfcheck.WriteSummary(stdout, readLogFrom(path, start))
 }

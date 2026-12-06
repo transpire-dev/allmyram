@@ -112,8 +112,9 @@ up.
 
 7. Wait for install to finish. It prints each unit's state, the allmyram
    version it installed (`allmyram vX.Y.Z`), the versions of containerd,
-   runc and gVisor, and the egress self-check:
-   `egress self-check: passed`. It exits 0 only when the self-check passed.
+   runc and gVisor, and the egress self-check: a `✓` line for each check that
+   passed and, for one that failed, a `✗` line with what was expected and what
+   happened, then `egress self-check: passed`. It exits 0 only when the self-check passed.
    Exit 1 is a failure, and exit 2 means everything is installed but the
    runner hasn't joined yet.
 

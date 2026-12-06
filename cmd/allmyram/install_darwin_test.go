@@ -513,6 +513,7 @@ func logSize(t *testing.T, path string) int64 {
 func TestWaitForVerdict(t *testing.T) {
 	loaded := func() bool { return true }
 	const short, poll = 100 * time.Millisecond, 10 * time.Millisecond
+	const noDownload = 0
 
 	path, _ := runnerLog(t)
 	// An earlier run's verdict, before this start.
@@ -523,11 +524,11 @@ func TestWaitForVerdict(t *testing.T) {
 	logEgressReport(slog.Default(), selfcheck.Report{Passed: false, RunID: "r-0000000000000002"})
 	slog.Info("run submitted", "cmd", "x\negress self-check passed=true")
 	slog.Info("run submitted", "cmd", "egress self-check passed=true")
-	if v := waitForVerdict(path, start, loaded, short, poll); v != verdictTimedOut {
+	if v := waitForVerdict(path, start, loaded, short, noDownload, poll, io.Discard); v != verdictTimedOut {
 		t.Fatalf("before the second check: %v, want %v\n%s", v, verdictTimedOut, readFile(t, path))
 	}
 	logEgressReport(slog.Default(), selfcheck.Report{Passed: true, RunID: "r-0000000000000003"})
-	if v := waitForVerdict(path, start, loaded, short, poll); v != verdictPassed {
+	if v := waitForVerdict(path, start, loaded, short, noDownload, poll, io.Discard); v != verdictPassed {
 		t.Errorf("after the second check passed: %v, want %v\n%s", v, verdictPassed, readFile(t, path))
 	}
 
@@ -536,14 +537,14 @@ func TestWaitForVerdict(t *testing.T) {
 	warmInBackground(context.Background(), warmFunc(func(context.Context) error {
 		return errors.New("egress self-check failed: proxy to localhost: expected 403, got 200")
 	}), slog.Default())()
-	if v := waitForVerdict(path, start, loaded, short, poll); v != verdictFailed {
+	if v := waitForVerdict(path, start, loaded, short, noDownload, poll, io.Discard); v != verdictFailed {
 		t.Errorf("after the start-up failure: %v, want %v\n%s", v, verdictFailed, readFile(t, path))
 	}
 
 	// The agent going away ends the wait.
 	start = logSize(t, path)
 	began := time.Now()
-	if v := waitForVerdict(path, start, func() bool { return false }, time.Minute, poll); v != verdictAgentGone {
+	if v := waitForVerdict(path, start, func() bool { return false }, time.Minute, noDownload, poll, io.Discard); v != verdictAgentGone {
 		t.Errorf("with the agent gone: %v, want %v", v, verdictAgentGone)
 	}
 	if time.Since(began) > 5*time.Second {
@@ -551,7 +552,73 @@ func TestWaitForVerdict(t *testing.T) {
 	}
 
 	// No log yet is no verdict yet.
-	if v := waitForVerdict(filepath.Join(t.TempDir(), "none.log"), 0, loaded, short, poll); v != verdictTimedOut {
+	if v := waitForVerdict(filepath.Join(t.TempDir(), "none.log"), 0, loaded, short, noDownload, poll, io.Discard); v != verdictTimedOut {
 		t.Errorf("without a log: %v, want %v", v, verdictTimedOut)
+	}
+}
+
+// The runner's first start downloads the VM image before its self-check, so
+// the wait for the verdict does not run out while that is going on, and its
+// own limit starts again once the image is ready.
+func TestWaitForVerdictAllowsForImageDownload(t *testing.T) {
+	loaded := func() bool { return true }
+	const short, long, poll = 300 * time.Millisecond, 3 * time.Second, 10 * time.Millisecond
+
+	path, _ := runnerLog(t)
+	start := logSize(t, path)
+	slog.Info(vmImageDownloadingMsg, "url", "https://example.invalid/image")
+	go func() {
+		time.Sleep(2 * short) // past the limit, with the download still going
+		slog.Info(vmImageReadyMsg)
+		time.Sleep(short / 3)
+		logEgressReport(slog.Default(), selfcheck.Report{Passed: true, RunID: "r-0000000000000001"})
+	}()
+	var out syncBuffer
+	if v := waitForVerdict(path, start, loaded, short, long, poll, &out); v != verdictPassed {
+		t.Fatalf("with a slow download: %v, want %v\n%s", v, verdictPassed, readFile(t, path))
+	}
+	if !strings.Contains(out.String(), "downloading the VM image") {
+		t.Errorf("the wait did not say it was waiting for the download: %q", out.String())
+	}
+
+	// The limit counts again from the image being ready.
+	start = logSize(t, path)
+	slog.Info(vmImageDownloadingMsg, "url", "x")
+	slog.Info(vmImageReadyMsg)
+	began := time.Now()
+	if v := waitForVerdict(path, start, loaded, short, long, poll, io.Discard); v != verdictTimedOut {
+		t.Errorf("image ready, no check: %v, want %v", v, verdictTimedOut)
+	}
+	if time.Since(began) < short {
+		t.Error("the wait ended before its limit")
+	}
+
+	// A download that never finishes ends the wait at the download limit.
+	start = logSize(t, path)
+	slog.Info(vmImageDownloadingMsg, "url", "x")
+	began = time.Now()
+	if v := waitForVerdict(path, start, loaded, short, 3*short, poll, io.Discard); v != verdictTimedOut {
+		t.Errorf("download never done: %v, want %v", v, verdictTimedOut)
+	}
+	if took := time.Since(began); took < 3*short || took > 4*short {
+		t.Errorf("the wait took %v, want the download limit %v", took, 3*short)
+	}
+}
+
+// The install prints marks from the lines the runner itself writes
+// (logEgressReport): a bare mark per passing check, detail only for a
+// failing one.
+func TestPrintLogSummary(t *testing.T) {
+	path, _ := runnerLog(t)
+	start := logSize(t, path)
+	logEgressReport(slog.Default(), selfcheck.Report{Passed: false, RunID: "r-0000000000000001", Checks: []selfcheck.Check{
+		{Name: "direct TCP to host address canary", Expected: "blocked", Outcome: "blocked", Detail: "fe80::1 refused", OK: true},
+		{Name: "direct TCP to LAN gateway", Expected: "blocked", Outcome: "connected", Detail: "192.168.1.1:80 connected"},
+	}})
+	var out strings.Builder
+	printLogSummary(path, start, &out)
+	want := "✓ direct TCP to host address canary\n✗ direct TCP to LAN gateway: expected blocked, got connected (192.168.1.1:80 connected)\n"
+	if out.String() != want {
+		t.Errorf("got\n%s\nwant\n%s", out.String(), want)
 	}
 }

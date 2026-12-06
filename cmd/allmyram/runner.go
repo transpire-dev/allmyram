@@ -302,6 +302,13 @@ func parseRegistries(text []byte) ([]string, error) {
 // 30 minutes allows down to about 1.2 Mbit/s.
 const downloadTimeout = 30 * time.Minute
 
+// The runner's lines around fetching the VM image on a first start;
+// `allmyram install` waits for the second after the first.
+const (
+	vmImageDownloadingMsg = "downloading the VM image"
+	vmImageReadyMsg       = "VM image ready"
+)
+
 // httpFetch GETs rawURL and returns the body of a 200; any other status is
 // an error, and a 200 with a web page (Content-Type text/html) is
 // vmimage.ErrWebPage. Its errors leave out rawURL, which the caller names.
@@ -405,12 +412,13 @@ func serveLimaRunner(ctx context.Context, configPath string, cfg runner.Config, 
 	// matching this binary, and an upgrade's new contents change the VM's
 	// build hash, which recreates the VM.
 	fetch := func(ctx context.Context, url string) (io.ReadCloser, error) {
-		slog.Info("downloading the VM image", "url", url)
+		slog.Info(vmImageDownloadingMsg, "url", url)
 		return httpFetch(ctx, url)
 	}
 	if _, err := vmimage.Ensure(ctx, cacheDir, fetch); err != nil {
 		return err
 	}
+	slog.Info(vmImageReadyMsg)
 	if err := vmpayload.Assemble(ctx, cfg.VMBinDir(), vmpayload.WardenConfig(registries)); err != nil {
 		return err
 	}
