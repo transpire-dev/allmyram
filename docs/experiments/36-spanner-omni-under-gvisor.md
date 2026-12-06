@@ -4,9 +4,10 @@
 shell from it runs in a job, but Omni's `spanner_server` aborts about 2.5 s after each start and its
 supervisor restarts it without end: 73 times in three minutes, with port 15000 never opening. Every
 abort logs the same fatal error, an `Open` through Omni's own file service that returns
-"Operation not supported". Which system call gVisor refuses is not known: Omni's logs don't name it,
-and seeing it needs gVisor's own trace of the sandbox, which needs root. Moving Omni's data from
-gVisor's root overlay to a pad (a host directory) did not help.
+"Operation not supported". What lies under that error is not known: Omni's logs name no system call,
+and nothing here shows that gVisor refused one. gVisor's own trace of the sandbox would show it, and
+that needs root. A second configuration, Omni as the job itself with its data in a pad, aborted in
+the same rhythm, but it changed more than the storage and its error was not read.
 
 **Learning goal:** transpire's checks as a job ([the record](../acceptance/transpire-check.md)) are
 bound by the Spanner emulator, one process all test workers share. A hoard has memory to spare, so
@@ -20,6 +21,30 @@ repository held one Compose file and a script that waits for `spanner-omni:15000
 time. Runs used `--memory 16G --cpus 8`. Container state and memory were read with `crictl ps` and
 `crictl stats`, and Omni's own logs with `crictl exec ... /bin/sh` in its container, as root on onyx
 through the development sudo grant.
+
+The service runs were started from the scratch repository with:
+
+```sh
+allmyram run --config ~/.config/allmyram-join/client.json --runner onyx \
+  --memory 16G --cpus 8 [--time-limit 2m] -- bash wait.sh
+```
+
+`wait.sh` tries a TCP connection to `spanner-omni:15000` once a second, up to 300 times, prints how
+long the port took to open, and exits 1 if it never did:
+
+```sh
+start=$SECONDS
+for i in $(seq 1 300); do
+  if (exec 3<>/dev/tcp/spanner-omni/15000) 2>/dev/null; then
+    echo "port 15000 open after $((SECONDS-start))s"; ok=1; break
+  fi
+  sleep 1
+done
+[ -n "$ok" ] || { echo "port 15000 never opened in 300s"; exit 1; }
+```
+
+The first run had no time limit and was watched for three minutes, then its client was stopped; the
+two later runs, made to read Omni's logs, had `--time-limit 2m`. The file the service runs used:
 
 ```yaml
 services:
@@ -60,24 +85,31 @@ volumes:
     sandbox would explain and that does not stop the processes: no PCI devices, no network devices
     under `/sys/class/net`, an unreadable cgroup file format, and `SO_TIMESTAMP` and TOS socket
     options answered "Protocol not available".
-3. **Omni as the job itself with `/spanner` in a pad.** The job service used the Omni image with a
-   repo pad at `/spanner` and the command `start-single-server`, so it ran as the runner's uid with
-   its data in a host directory instead of gVisor's root overlay. Same loop: 71 aborts before the
-   3-minute time limit. Its FATAL log was not read, so that the error is identical is assumed, not
-   seen.
+3. **Omni as the job itself with `/spanner` in a pad.** The Compose file was reduced to a `job`
+   service on the Omni image with `volumes: [omni-data:/spanner]` and a top-level
+   `omni-data: {x-allmyram: {pad: {max: 5G}}}`, and run with
+   `allmyram run ... --runner onyx --memory 16G --cpus 8 --time-limit 3m -- start-single-server`.
+   That puts the data in a host directory instead of gVisor's root overlay, but it also changes who
+   Omni runs as: the job's container runs as the runner's uid with no capabilities, where a service
+   runs as the image's user (root). The supervisor's output showed the same loop, 71 aborts before
+   the time limit. Its FATAL log was not read, so whether it failed on the same `Open`, or on
+   something the changed uid caused, is not known.
 
 **Conclusions**
 
 - The registry and the image are not the obstacle.
-- Omni can't be a job service under gVisor as allmyram runs it today, and the fault is not simply
-  where its data lives.
+- Omni can't be a job service under gVisor as allmyram runs it today.
+- Whether its data's location matters is not settled: the pad run also aborted, but it differed in
+  uid and capabilities too and its error was not read. A service whose data is in a host directory,
+  as root, would isolate that; pads mount only in the job's container today.
 - The same image runs under podman and runc on smaug (`spanneromni.service`, about 2.4 GiB
   resident), so the failure is specific to gVisor or to the pod's shape.
 
 **Not done, and unknown**
 
-- Which system call is refused. Candidates, none tested: direct I/O, io_uring, a file-allocation
-  mode, a socket option. `runsc`'s debug and strace logging for the sandbox would show it; that
+- What Omni's file service was doing when it answered "Operation not supported", and whether a
+  system call gVisor doesn't implement is behind it. Candidates, none tested: direct I/O, io_uring,
+  a file-allocation mode, a socket option. `runsc`'s debug and strace logging for the sandbox would show it; that
   needs root and a change to the runner's runsc configuration.
 - Whether a runsc setting, a different gVisor platform or a newer gVisor release changes the result.
 - Omni's memory and start-up time when it does start, and transpire's `real-spanner-test` against
