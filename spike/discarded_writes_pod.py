@@ -27,6 +27,7 @@ of the image first; with the default image already present that changes nothing.
 
 import argparse
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -47,6 +48,8 @@ def crictl(*args, timeout=None, check=True):
 
 def find(kind, name):
     """The id of the pod ('pods') or container ('ps') named exp34-NAME, or None."""
+    if not re.fullmatch(r"[a-z0-9]+", name):
+        sys.exit(f"NAME must be lowercase letters and digits, got {name!r}")
     if kind == "pods":
         out = crictl("pods", "--name", f"^exp34-{name}$", "-q").stdout.split()
     else:
@@ -125,7 +128,7 @@ def inspect(a):
     cid, pid = find("ps", a.name), find("pods", a.name)
     print(f"pod {pid}\ncontainer {cid}")
     p = json.loads(crictl("inspectp", pid).stdout)
-    print("sandbox pid", p["info"]["pid"], "cgroupsPath", p["info"]["runtimeSpec"]["annotations"].get("cgroupsPath"))
+    print("sandbox pid", p["info"]["pid"], "cgroupsPath", p["info"]["runtimeSpec"].get("linux", {}).get("cgroupsPath"))
 
 
 def down(a):

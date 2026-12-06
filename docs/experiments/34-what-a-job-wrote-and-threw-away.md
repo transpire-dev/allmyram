@@ -61,7 +61,7 @@ KiB (8 EiB) and no limit.
   tmpfs if the spec has an explicit `/tmp` mount, and skips it with the log line `Skipping internal tmpfs
   mount for "/tmp" because it's not empty` if the directory has any entry. So an image that ships files
   in `/tmp` gets a disk-backed `/tmp`; that case was not run (no image here has one).
-- **The sibling experiment's two numbers are both right.** Experiment 33 found `/tmp` memory-backed and
+- **The sibling experiment's two numbers are both right.** Experiment 33 (on branch `wip/build-image-experiment`, not yet merged) found `/tmp` memory-backed and
   `/home/user` file-backed in one pod: that is this split. An ordinary job's `/tmp`, where `HOME` points,
   counts against the job's memory limit and not the runner's disk. Its root filesystem outside `/tmp`
   counts against the disk holding containerd's root (smaug: `/var/lib/allmyram`).
@@ -195,7 +195,7 @@ the warden would clean such a directory was not examined. It is listed for Gavin
 | 2. cgroup `shmem` | upper bound for `/tmp` plus heap | no | readable at exit but already freed | none (today) | cgroup the same |
 | 3. `df`, `du` in the sandbox | exact, both | `du` yes | 0.1 s (`df`), 0.5 to 1 s (`du`, 100,000 files), while the job runs | `ExecSync`, plus a mounted binary | not run |
 | 4. CRI writable layer | overlay only, host-dependent | no | 0.03 s; up to 10 s stale; gone at exit | the warden's CRI socket | not run |
-| 5. host-backed `/tmp` | exact, both | yes, on the host | `du` on the host, 0.19 s | the warden's own | not run |
+| 5. host-backed `/tmp` | exact for `/tmp` only; the overlay still needs 3 or 4 | yes, for `/tmp`, on the host | `du` on the host, 0.19 s | the warden's own | not run |
 
 ### What we learned
 
