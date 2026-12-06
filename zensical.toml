@@ -85,6 +85,7 @@ nav = [
             { "31. allmyram's own containerd on Bazzite" = "experiments/31-private-containerd-on-bazzite.md" },
             { "32. Job cgroups in systemd slices" = "experiments/32-job-cgroups-in-systemd-slices.md" },
             { "33. Building an image under gVisor" = "experiments/33-building-an-image-under-gvisor.md" },
+            { "34. What a job wrote and threw away" = "experiments/34-what-a-job-wrote-and-threw-away.md" },
         ] },
     ] },
 ]
