@@ -130,14 +130,14 @@ func ApplySink(p Plan, f Facts, stdout, stderr io.Writer) int {
 	}
 	joined := sinkJoined(sinkStateDir)
 	if !joined {
-		if err := restartUnits(nil, runnerStale, stderr); err != nil {
-			return fail(err)
-		}
 		// A sink without a join must not run: it has no trust to serve with.
 		if err := run("systemctl", "daemon-reload"); err != nil {
 			return fail(err)
 		}
 		_ = run("systemctl", "disable", "--quiet", "--now", sinkUnit) // absent on a first install
+		if err := restartUnits(nil, runnerStale, stderr); err != nil {
+			return fail(err)
+		}
 		fmt.Fprintf(stdout, `
 The sink has not joined the owner's hoard yet. On the laptop run:
   allmyram invite --sink

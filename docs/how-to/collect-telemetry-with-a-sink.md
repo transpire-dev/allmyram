@@ -64,8 +64,8 @@ sink machine, as in step 1. Then run the new copy, without `--join`:
 sudo ~/allmyram-install/allmyram-warden install --role sink
 ```
 
-It keeps the sink's identity and data, restarts the sink when its files
-changed, and starts it if it was stopped. On a sink that is also a runner, both roles run
+It keeps the sink's identity and data. A joined sink restarts when its
+files changed, and starts if it was stopped. On a sink that is also a runner, both roles run
 `/usr/local/bin/allmyram`, so whichever role's install replaces it restarts
 the other role too and says so; a restarted runner ends its running jobs.
 Upgrading the runner first, as [Upgrade a
