@@ -61,7 +61,7 @@ KiB (8 EiB) and no limit.
   tmpfs if the spec has an explicit `/tmp` mount, and skips it with the log line `Skipping internal tmpfs
   mount for "/tmp" because it's not empty` if the directory has any entry. So an image that ships files
   in `/tmp` gets a disk-backed `/tmp`; that case was not run (no image here has one).
-- **The sibling experiment's two numbers are both right.** Experiment 33 (on branch `wip/build-image-experiment`, not yet merged) found `/tmp` memory-backed and
+- **The sibling experiment's two numbers are both right.** [Experiment 33](33-building-an-image-under-gvisor.md) found `/tmp` memory-backed and
   `/home/user` file-backed in one pod: that is this split. An ordinary job's `/tmp`, where `HOME` points,
   counts against the job's memory limit and not the runner's disk. Its root filesystem outside `/tmp`
   counts against the disk holding containerd's root (smaug: `/var/lib/allmyram`).

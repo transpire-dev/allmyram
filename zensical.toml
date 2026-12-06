@@ -86,6 +86,7 @@ nav = [
             { "32. Job cgroups in systemd slices" = "experiments/32-job-cgroups-in-systemd-slices.md" },
             { "33. Building an image under gVisor" = "experiments/33-building-an-image-under-gvisor.md" },
             { "34. What a job wrote and threw away" = "experiments/34-what-a-job-wrote-and-threw-away.md" },
+            { "35. A probe program inside the sandbox" = "experiments/35-in-sandbox-probe.md" },
         ] },
     ] },
 ]
