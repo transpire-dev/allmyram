@@ -194,7 +194,10 @@ func Walk(root string, o WalkOptions) (*WalkResult, error) {
 					continue
 				}
 				// A directory on another device is a mount point: what is
-				// under it belongs to that filesystem, not the root's.
+				// under it belongs to that filesystem, not the root's. Only
+				// directories are compared: under gVisor a file from the
+				// image's read-only layer reports another device than the
+				// directories of the same overlay.
 				if cst.Mode&syscall.S_IFMT == syscall.S_IFDIR && uint64(cst.Dev) != rootDev {
 					res.MountsSkipped++
 					if len(res.SkippedPaths) < o.MaxSkippedPaths {

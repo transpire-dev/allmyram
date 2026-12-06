@@ -34,7 +34,11 @@ def crictl(*args):
 def main():
     if len(sys.argv) < 5 or sys.argv[3] != "--":
         sys.exit(__doc__)
-    name, count, cmd = sys.argv[1], int(sys.argv[2]), sys.argv[4:]
+    name, cmd = sys.argv[1], sys.argv[4:]
+    try:
+        count = int(sys.argv[2])
+    except ValueError:
+        sys.exit(f"COUNT must be a positive integer, got {sys.argv[2]!r}")
     if not re.fullmatch(r"[a-z0-9]+", name):
         sys.exit(f"NAME must be lowercase letters and digits, got {name!r}")
     if count < 1:

@@ -8,7 +8,7 @@ Mount boundaries are detected by comparing `st_dev` with the root's, which gViso
 `/proc`, `/sys`, `/dev`, a host-mounted workspace and a host-mounted pad each have a device number of
 their own, so none is counted under `/`. One result changes the report: under gVisor a tmpfs file's
 `st_blocks` is its size rounded to 512 bytes, not the 4 KiB page it occupies, so a walk undercounts
-small files by up to 4x against `statfs`, which is exact. The report should quote `statfs` for the
+files smaller than a page against `statfs`, which is exact (by 4x for the 1 KiB files tested). The report should quote `statfs` for the
 total and the walk for names.
 
 **Learning goal:** experiment 34 (on branch `wip/discarded-writes`, not yet merged) found that a job's
@@ -81,9 +81,15 @@ end, not a peak, though a Go program keeps its heap, so the two are close.
 `/workspace` 52, `/proc` 46, `/sys` 41, `/dev` 42, `/dev/shm` 24. `/var/tmp` is in the root overlay and
 shares its number. A walk of `/` skipped exactly `/tmp`, `/sys`, `/proc`, `/dev`, `/workspace` and `/pad`
 (`mounts_skipped` 6, with their paths listed in `mounts_skipped_paths`, up to 32), and neither the 70 MB
-of host files nor the 417 MB in `/tmp` was in its 428,244,992 bytes (which are `/var/tmp`'s 417 MB and the image). `/proc/mounts` lists these as `9p`
+of host files nor the 417 MB in `/tmp` was in its 428,244,992 bytes (`/var/tmp`'s 417 MB, the image's files and the mounted probe). `/proc/mounts` lists these as `9p`
 (the workspace, pad and probe file), `tmpfs`, `proc` and `sysfs`, so the check does not depend on the
-filesystem type. A directory whose device number differs from the root's is skipped. Mounting by file (the probe, `/etc/hosts`) does not matter: only directories are compared.
+filesystem type. A directory whose device number differs from the root's is skipped. Only directories are
+compared, and that is deliberate. A first version compared every entry, and in a fresh alpine pod it
+treated 428 entries as mounts, among them `/lib/libc.musl-x86_64.so.1` and `/etc/alpine-release`:
+under gVisor a file from the image's read-only layer reports a device number other than the one
+its directory (and `/`) report, so only directories are a reliable test. The cost is that a file
+mounted over a path (the probe at `/allmyram-probe`, `/etc/hosts`, `/etc/resolv.conf`) is not
+recognised and its size is in the walk's total for `/`; the probe's 2.7 MB is one such file.
 Not tested: two host directories that gVisor would give one device number, and the Mac VM's mounts.
 
 **Start-up.** `crictl exec` of alpine's `/bin/true`: median 36 ms (min 35, max 38; a second run 37 and
