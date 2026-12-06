@@ -483,3 +483,41 @@ func TestWalkCapReachedByEmptyDirectoriesIsComplete(t *testing.T) {
 		t.Errorf("truncated by %q though everything was seen", got.TruncatedBy)
 	}
 }
+
+// Below -depth the tree is cut into pieces, each named by its directory. A
+// directory shallower than the cut that holds files itself is a piece too, or
+// a directory of 100,000 files with no subdirectories would go unnamed.
+func TestLargestNamesShallowDirectoriesHoldingFilesDirectly(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "flat", "f1"), 2<<20)
+	writeFile(t, filepath.Join(root, "flat", "f2"), 1<<20)
+	writeFile(t, filepath.Join(root, "deep", "mid", "leaf", "f"), 500_000)
+	o := DefaultWalkOptions()
+	o.Depth = 3
+
+	got, err := Walk(root, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Largest) == 0 || got.Largest[0].Path != filepath.Join(root, "flat") {
+		t.Fatalf("largest = %+v, want %s first", got.Largest, filepath.Join(root, "flat"))
+	}
+	if got.Largest[0].AllocatedBytes < 3<<20 {
+		t.Errorf("flat = %d, want its files, at least 3 MiB", got.Largest[0].AllocatedBytes)
+	}
+	// The pieces do not overlap, and with the root's own loose entries
+	// (none here but the root directory itself) they cover the tree.
+	var sum, entries uint64
+	for _, d := range got.Largest {
+		sum += d.AllocatedBytes
+		entries += d.Entries
+	}
+	rootBytes, _ := allocatedOracle(t, root)
+	rootDirBlocks := rootBytes - sum
+	if sum > rootBytes || rootDirBlocks > 64<<10 {
+		t.Errorf("pieces sum to %d of %d: they should cover everything but the root directory itself", sum, rootBytes)
+	}
+	if entries != got.Entries-1 {
+		t.Errorf("pieces hold %d entries, the walk saw %d besides the root", entries, got.Entries-1)
+	}
+}

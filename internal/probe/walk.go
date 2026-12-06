@@ -32,13 +32,16 @@ type WalkOptions struct {
 	MaxTime time.Duration
 	// MaxSkippedPaths is how many skipped mount points the result names.
 	MaxSkippedPaths int
-	// Depth is how far below the root directories are named in Largest: 1
-	// names the root's immediate subdirectories. Everything under a named
-	// directory is added to it. Must be at least 1 to name any.
+	// Depth cuts the tree into pieces for Largest. Each directory up to
+	// Depth levels below the root is a piece: with 1, the root's immediate
+	// subdirectories, each holding everything below it. With a larger
+	// Depth, a directory above the cut holds only the files directly in it,
+	// and the pieces below hold the rest, so they never overlap. Must be at
+	// least 1 to name any.
 	Depth int
 	// Top is how many directories Largest holds.
 	Top int
-	// MaxGroups bounds the directories at Depth the walk keeps totals for,
+	// MaxGroups bounds the directories up to Depth the walk keeps totals for,
 	// and so its memory. Directories past it count in the walk's totals
 	// but cannot be named.
 	MaxGroups int
@@ -74,9 +77,9 @@ type WalkResult struct {
 	// root's, which the walk leaves out; SkippedPaths names the first few.
 	MountsSkipped uint64   `json:"mounts_skipped"`
 	SkippedPaths  []string `json:"mounts_skipped_paths,omitempty"`
-	// Largest holds the Top biggest directories at Depth, biggest first.
+	// Largest holds the Top biggest pieces, biggest first.
 	Largest []Dir `json:"largest"`
-	// LargestIncomplete is true when more directories sat at Depth than
+	// LargestIncomplete is true when more directories sat within Depth than
 	// MaxGroups, so a large one may be missing from Largest.
 	LargestIncomplete bool `json:"largest_incomplete,omitempty"`
 	// ElapsedMS is how long the walk took, in milliseconds.
@@ -192,7 +195,7 @@ func Walk(root string, o WalkOptions) (*WalkResult, error) {
 				}
 				g := dir.group
 				isDir := cst.Mode&syscall.S_IFMT == syscall.S_IFDIR
-				if isDir && dir.depth+1 == o.Depth {
+				if isDir && dir.depth+1 <= o.Depth {
 					if len(groups) < o.MaxGroups {
 						g = &Dir{Path: path}
 						groups = append(groups, g)

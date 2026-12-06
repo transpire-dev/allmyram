@@ -37,9 +37,11 @@ of the directory tree that stays on the ROOT's own filesystem, so a workspace, p
 allocated bytes (st_blocks), each hard-linked file counted once. Entries the job's
 user cannot read are counted under errors, not fatal.
 
-"largest" names the directories -depth levels below the ROOT, each with its whole
-subtree added in: -depth 1 on /tmp names /tmp/.rustup, where -depth 2 would name
-/tmp/.rustup/toolchains.
+"largest" cuts the tree into pieces and lists the biggest. With -depth 1 (the
+default) each piece is a directory directly under the ROOT with everything below it:
+on /tmp, /tmp/.rustup. With -depth 2 a directory above the cut counts only the files
+directly in it and the pieces below name the rest (/tmp/.rustup/toolchains), so the
+pieces never overlap. Files directly in the ROOT belong to no piece.
 
 When -max-time or -max-entries stops a walk early, "truncated" is true,
 "truncated_by" says which cap, and every figure for that root is a lower bound.
@@ -113,7 +115,7 @@ func walkCommand(args []string, stdout, stderr io.Writer) int {
 	fs.DurationVar(&o.MaxTime, "max-time", o.MaxTime, "stop walking each root after this long (0 for no limit)")
 	fs.Uint64Var(&o.MaxEntries, "max-entries", o.MaxEntries, "stop walking each root after this many entries (0 for no limit)")
 	fs.IntVar(&o.Top, "top", o.Top, "how many of the largest directories to name for each root")
-	fs.IntVar(&o.Depth, "depth", o.Depth, "name directories this many levels below each root (at least 1)")
+	fs.IntVar(&o.Depth, "depth", o.Depth, "cut the tree into pieces down to this many levels below each root (at least 1); see \"largest\" above")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			fmt.Fprint(stdout, walkUsage)
