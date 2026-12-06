@@ -272,6 +272,10 @@ release VERSION:
     assets=$(gh release view "vmimage-$image_ver" --repo "$repo" --json assets --jq '.assets[].name' 2>/dev/null) ||
       refuse "cannot view release vmimage-$image_ver in $repo; publish it with just vm-image-publish"
     grep -qxF "$image" <<<"$assets" || refuse "release vmimage-$image_ver in $repo has no $image"
+    # The runner downloads from URL, so URL must be the asset just checked.
+    url=$(sed -n 's/^[[:space:]]*URL[[:space:]]*=[[:space:]]*"\(https:[^"]*\)"[[:space:]]*+[[:space:]]*File$/\1/p' internal/vmimage/vmimage.go)
+    want="https://github.com/$repo/releases/download/vmimage-$image_ver/"
+    [[ $url == "$want" ]] || refuse "URL in internal/vmimage/vmimage.go is \"$url\" + File, not the asset checked above; want \"$want\" + File"
     git tag -a "$version" -m "allmyram $version"
     git push github "$version" || refuse "the push to github failed; check whether github took $version with: git ls-remote --tags github $version. If it lists the tag, run: git push origin $version, and watch the release run. If not, delete the local tag with: git tag -d $version, then run just release $version again"
     git push origin "$version" || refuse "$version is on github but the push to origin failed; run: git push origin $version"

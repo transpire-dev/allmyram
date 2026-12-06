@@ -49,7 +49,8 @@ release that fails gets the next patch version.
     - the tag exists neither locally nor on `github` or `origin`;
     - a CI run on GitHub has passed on HEAD;
     - the release `vmimage-<ver>` for the image `internal/vmimage/vmimage.go`
-      pins exists on GitHub and has that image file.
+      pins exists on GitHub and has that image file, and the pinned `URL` is
+      that file's download link in the release.
 
     Then it makes an annotated tag, pushes it to `github` and then
     `origin`, and prints the command that finds the release run.
