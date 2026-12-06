@@ -26,7 +26,7 @@ import (
 // flushTimeout is how long a stopping runner waits for the sink to confirm
 // the records still buffered. Runner.Close may take up to about 90 s of
 // systemd's 150 s TimeoutStopSec; this leaves the rest to spare.
-const flushTimeout = 10 * time.Second
+const flushTimeout = 5 * time.Second
 
 // runnerTelemetry keeps the runner's telemetry while the runner holds a sink
 // record naming a sink, and serves it to that sink on the telemetry port:

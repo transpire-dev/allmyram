@@ -82,6 +82,10 @@ func serveRunner(ctx context.Context, configPath string, proxyLog io.Writer) err
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	// The tailcat listener carries the sink's connection, which must outlast
+	// ctx until stopRunner has shipped the stopped runs' ends.
+	lnCtx, closeListener := context.WithCancel(context.WithoutCancel(ctx))
+	defer closeListener()
 	tel := startTelemetry(cfg, r, sinkRecord, version.Version())
 	// Stops the runs, then telemetry, which ships their ends.
 	defer stopRunner(r, tel)
@@ -128,7 +132,7 @@ func serveRunner(ctx context.Context, configPath string, proxyLog io.Writer) err
 		}, egressCheckInterval, egressRetryInterval)
 	}()
 
-	if err := listenForClients(ctx, cfg, r, id, tel, sinkRecord); err != nil {
+	if err := listenForClients(ctx, lnCtx, cfg, r, id, tel, sinkRecord); err != nil {
 		return err
 	}
 	select {
@@ -170,10 +174,11 @@ func loadRunnerIdentity(cfg runner.Config) (runnerIdentity, error) {
 }
 
 // listenForClients serves r's commands to the allowed clients over tailcat,
-// and the runner's telemetry tel to its sink, until ctx is done. sinkRecord
-// is the sink record the runner holds, or nil. It also starts the runner's
-// check of its own clock.
-func listenForClients(ctx context.Context, cfg runner.Config, r *runner.Runner, id runnerIdentity, tel *runnerTelemetry, sinkRecord *trust.SinkRecord) error {
+// and the runner's telemetry tel to its sink, until ctx is done. The tailcat
+// listener itself runs until lnCtx is done, so that telemetry can still reach
+// the sink while the runner stops. sinkRecord is the sink record the runner
+// holds, or nil. It also starts the runner's check of its own clock.
+func listenForClients(ctx, lnCtx context.Context, cfg runner.Config, r *runner.Runner, id runnerIdentity, tel *runnerTelemetry, sinkRecord *trust.SinkRecord) error {
 	clock := newRunnerClock(cfg)
 	go clock.Run(ctx)
 
@@ -197,7 +202,7 @@ func listenForClients(ctx context.Context, cfg runner.Config, r *runner.Runner, 
 	if err != nil {
 		return err
 	}
-	ln, err := transport.Listen(ctx, cfg.TailcatKeyFile(), id.allowed, map[uint16]func(net.Conn){
+	ln, err := transport.Listen(lnCtx, cfg.TailcatKeyFile(), id.allowed, map[uint16]func(net.Conn){
 		transport.SSHPort:       func(c net.Conn) { srv.ServeConn(ctx, c) },
 		transport.TelemetryPort: tel.Accept,
 	})
@@ -414,6 +419,10 @@ func serveLimaRunner(ctx context.Context, configPath string, cfg runner.Config, 
 	// heartbeats carry none.
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	// The tailcat listener carries the sink's connection, which must outlast
+	// ctx until stopRunner has shipped the stopped runs' ends.
+	lnCtx, closeListener := context.WithCancel(context.WithoutCancel(ctx))
+	defer closeListener()
 	tel := startTelemetry(cfg, r, sinkRecord, version.Version())
 	// Stops the runs, then telemetry, which ships their ends.
 	defer stopRunner(r, tel)
@@ -438,7 +447,7 @@ func serveLimaRunner(ctx context.Context, configPath string, cfg runner.Config, 
 	waitWarm := warmInBackground(warmCtx, backend, slog.Default())
 	defer func() { cancelWarm(); waitWarm() }()
 
-	if err := listenForClients(ctx, cfg, r, id, tel, sinkRecord); err != nil {
+	if err := listenForClients(ctx, lnCtx, cfg, r, id, tel, sinkRecord); err != nil {
 		return err
 	}
 	<-ctx.Done()
