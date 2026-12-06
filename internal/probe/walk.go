@@ -42,6 +42,8 @@ type WalkOptions struct {
 	// and so its memory. Directories past it count in the walk's totals
 	// but cannot be named.
 	MaxGroups int
+
+	clock func() time.Time // for tests; nil means time.Now
 }
 
 // DefaultWalkOptions returns the options allmyram-probe uses without flags.
@@ -49,13 +51,18 @@ func DefaultWalkOptions() WalkOptions {
 	return WalkOptions{MaxTime: 5 * time.Second, MaxEntries: 2_000_000, MaxHardLinks: 1 << 20, MaxSkippedPaths: 32, Depth: 1, Top: 10, MaxGroups: 50_000}
 }
 
-// WalkResult is what one walk found. When Truncated is set every figure is
-// a lower bound.
+// WalkResult is what one walk found. When Truncated is set the figures are
+// lower bounds, except that AllocatedBytes may count hard-linked data twice
+// if HardLinksIncomplete is also set.
+//
+// A file hard-linked into two directories named in Largest counts toward
+// the first the walk reached, as du does; AllocatedBytes counts it once.
 type WalkResult struct {
 	// AllocatedBytes is the sum of st_blocks*512: what the files occupy,
 	// not their apparent size.
 	AllocatedBytes uint64 `json:"allocated_bytes"`
-	// Entries counts every file, directory and link seen, the root included.
+	// Entries counts every file, directory and link seen, the root included,
+	// and the names it could not stat.
 	Entries uint64 `json:"entries"`
 	// Errors counts entries and directories the walk could not read.
 	Errors uint64 `json:"errors"`
@@ -126,15 +133,25 @@ func Walk(root string, o WalkOptions) (*WalkResult, error) {
 	}
 	rootDev := uint64(st.Dev)
 	count(&st, nil)
-	start := time.Now()
-	// stop reports whether a cap says to end the walk, and records which.
-	stop := func() bool {
-		if o.MaxEntries > 0 && res.Entries >= o.MaxEntries {
-			res.Truncated, res.TruncatedBy = true, "entries"
-		} else if o.MaxTime > 0 && time.Since(start) > o.MaxTime {
+	now := o.clock
+	if now == nil {
+		now = time.Now
+	}
+	start := now()
+	timeUp := func() bool {
+		if o.MaxTime > 0 && now().Sub(start) > o.MaxTime {
 			res.Truncated, res.TruncatedBy = true, "time"
 		}
 		return res.Truncated
+	}
+	// stop is asked before each entry is looked at: has a cap been reached
+	// with more to see? It records which cap.
+	stop := func() bool {
+		if o.MaxEntries > 0 && res.Entries >= o.MaxEntries {
+			res.Truncated, res.TruncatedBy = true, "entries"
+			return true
+		}
+		return timeUp()
 	}
 	type pending struct {
 		path  string
@@ -142,7 +159,7 @@ func Walk(root string, o WalkOptions) (*WalkResult, error) {
 		group *Dir
 	}
 	stack := []pending{{path: root}}
-	for len(stack) > 0 && !res.Truncated {
+	for len(stack) > 0 && !timeUp() {
 		dir := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
 		f, err := os.Open(dir.path)
@@ -159,6 +176,8 @@ func Walk(root string, o WalkOptions) (*WalkResult, error) {
 				path := filepath.Join(dir.path, name)
 				var cst syscall.Stat_t
 				if err := syscall.Lstat(path, &cst); err != nil {
+					// Seen but unreadable: it still counts toward the cap.
+					res.Entries++
 					res.Errors++
 					continue
 				}

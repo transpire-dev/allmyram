@@ -7,6 +7,7 @@ package probe
 
 import (
 	"io/fs"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,13 +16,20 @@ import (
 	"time"
 )
 
-// writeFile makes a file of size non-zero bytes, creating parent directories.
+// randomBytes returns n bytes a compressing filesystem cannot shrink.
+func randomBytes(n int) []byte {
+	b := make([]byte, n)
+	rand.NewChaCha8([32]byte{1}).Read(b)
+	return b
+}
+
+// writeFile makes a file of size random bytes, creating parent directories.
 func writeFile(t *testing.T, path string, size int) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, []byte(strings.Repeat("x", size)), 0o644); err != nil {
+	if err := os.WriteFile(path, randomBytes(size), 0o644); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -395,5 +403,83 @@ func TestLargestGroupLimitKeepsTotalsAndSaysIncomplete(t *testing.T) {
 	}
 	if len(got.Largest) > 2 {
 		t.Errorf("named %d directories with MaxGroups 2", len(got.Largest))
+	}
+}
+
+// A directory the user may list but not search gives its names and refuses
+// every stat. Those names still count against the entry cap, or the cap would
+// not bound the walk's work.
+func TestWalkCountsNamesItCannotStat(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root stats everything")
+	}
+	root := t.TempDir()
+	for _, n := range []string{"a", "b", "c", "d"} {
+		writeFile(t, filepath.Join(root, "listable", n), 10)
+	}
+	if err := os.Chmod(filepath.Join(root, "listable"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(filepath.Join(root, "listable"), 0o755) })
+
+	got, err := Walk(root, DefaultWalkOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Entries != 6 || got.Errors != 4 || got.Truncated {
+		t.Errorf("entries=%d errors=%d truncated=%v, want 6, 4, false", got.Entries, got.Errors, got.Truncated)
+	}
+	o := DefaultWalkOptions()
+	o.MaxEntries = 4
+	got, err = Walk(root, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Truncated || got.TruncatedBy != "entries" || got.Entries != 4 {
+		t.Errorf("entries=%d truncated=%v by %q, want the cap to stop it at 4", got.Entries, got.Truncated, got.TruncatedBy)
+	}
+}
+
+// The clock is read between directories as well as between names, or a long
+// run of empty directories outlasts the time cap. The test clock moves 1 ms
+// at each reading so the outcome does not depend on this machine's speed.
+func TestWalkChecksTheTimeCapBeforeEachDirectory(t *testing.T) {
+	root := t.TempDir()
+	for i := 0; i < 100; i++ {
+		if err := os.Mkdir(filepath.Join(root, "e"+string(rune('a'+i%26))+string(rune('a'+i/26))), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var now time.Time
+	o := DefaultWalkOptions()
+	o.MaxTime = 150 * time.Millisecond
+	o.clock = func() time.Time { now = now.Add(time.Millisecond); return now }
+
+	got, err := Walk(root, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Truncated || got.TruncatedBy != "time" {
+		t.Errorf("truncated=%v by %q, want true by time", got.Truncated, got.TruncatedBy)
+	}
+}
+
+// Empty directories that make the entry count reach the cap are not
+// unfinished work.
+func TestWalkCapReachedByEmptyDirectoriesIsComplete(t *testing.T) {
+	root := t.TempDir()
+	for _, n := range []string{"a", "b"} {
+		if err := os.Mkdir(filepath.Join(root, n), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	o := DefaultWalkOptions()
+	o.MaxEntries = 3
+	got, err := Walk(root, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Truncated {
+		t.Errorf("truncated by %q though everything was seen", got.TruncatedBy)
 	}
 }
