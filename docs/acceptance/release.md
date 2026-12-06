@@ -3,7 +3,7 @@
 The first tagged release, `v0.1.0`, was cut with `just release v0.1.0` on
 2026-12-05 from main at `db5ea3f`, then installed from its published
 tarballs on the Mac mini and smaug by following the how-tos' upgrade steps.
-onyx was offline; it waits under [Still to run](#still-to-run).
+onyx was offline then and was upgraded to v0.1.1 later the same day ([below](#onyx-upgrade-to-v011)).
 
 ## Cutting the release
 
@@ -119,7 +119,12 @@ starting version=v0.1.1`, `allmyram-warden starting version=v0.1.1` and
 `allmyram runner starting version=v0.1.1`; the egress self-check passed at
 17:08:30, and `allmyram version` on smaug prints `allmyram v0.1.1`.
 
-## Still to run
+## onyx: upgrade to v0.1.1
 
-- onyx: offline on the tailnet on 2026-12-05. Upgrade it from the newest
-  release as smaug was.
+onyx (the Bazzite desktop), a joined runner with no sink, was back on the
+tailnet later on 2026-12-05. The v0.1.1 binaries already checked on the
+laptop were copied to `onyx:allmyram-install/`, and Gavin ran
+`ssh -t onyx 'sudo ~/allmyram-install/allmyram-warden install'`. The egress
+self-check passed, the status section read `allmyram v0.1.1` above the
+containerd line, and `allmyram-warden version` and `allmyram version` on
+onyx both print `v0.1.1` first. Every host now runs a release.
