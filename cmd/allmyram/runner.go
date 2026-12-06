@@ -79,12 +79,12 @@ func serveRunner(ctx context.Context, configPath string, proxyLog io.Writer) err
 
 	backend := warden.Client{Socket: cfg.WardenSocket}
 	r := runner.New(cfg, backend)
-	defer r.Close()
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	tel := startTelemetry(ctx, cfg, r, sinkRecord, version.Version())
-	defer func() { cancel(); tel.Wait() }()
+	tel := startTelemetry(cfg, r, sinkRecord, version.Version())
+	// Stops the runs, then telemetry, which ships their ends.
+	defer stopRunner(r, tel)
 	// The runner's own lines also go to the sink. The default logger is
 	// left alone: allmyram-warden install reads the egress self-check verdict from the
 	// journal in its format, and the log package's output (tailcat's) is
@@ -409,14 +409,14 @@ func serveLimaRunner(ctx context.Context, configPath string, cfg runner.Config, 
 
 	sinkRecord := runner.LoadSinkRecord(cfg, slog.Default())
 	r = runner.New(cfg, backend)
-	defer r.Close()
 	// Telemetry as on Linux; it sets r's hooks, so it starts before
 	// Reconcile. Host readings are Linux-only (hostmetrics), so a Mac's
 	// heartbeats carry none.
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	tel := startTelemetry(ctx, cfg, r, sinkRecord, version.Version())
-	defer func() { cancel(); tel.Wait() }()
+	tel := startTelemetry(cfg, r, sinkRecord, version.Version())
+	// Stops the runs, then telemetry, which ships their ends.
+	defer stopRunner(r, tel)
 	// The runner's own lines also go to the sink. The default logger is
 	// left alone: `allmyram install` reads the start-up verdict from the log
 	// in its format.

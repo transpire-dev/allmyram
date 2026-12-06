@@ -663,3 +663,23 @@ func TestNextFromSpillAllocatesPerBatch(t *testing.T) {
 		t.Errorf("Next of %d spilled records made %.0f allocations, want a few per batch", records, allocs)
 	}
 }
+
+func TestSpillRAMLeavesRecordsForTheNextProcess(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "telemetry")
+	b := open(t, BufferOptions{Dir: dir})
+	b.Add(Logs, rec(0))
+	b.Add(Metrics, rec(1))
+	b.Add(Logs, rec(2))
+	if exists(t, filepath.Join(dir, "spill.0")) {
+		t.Fatal("spilled before SpillRAM")
+	}
+	b.SpillRAM()
+	if s := b.Stats(); s.RAMBytes != 0 || s.SpillBytes == 0 {
+		t.Fatalf("stats after SpillRAM: %+v", s)
+	}
+
+	again := open(t, BufferOptions{Dir: dir})
+	if got := joined(drainAll(t, again, 1<<20)); got != want(0, 3) {
+		t.Fatalf("after reopening, drained %q", got)
+	}
+}
