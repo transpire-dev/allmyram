@@ -202,10 +202,16 @@ func listenForClients(ctx, lnCtx context.Context, cfg runner.Config, r *runner.R
 	if err != nil {
 		return err
 	}
-	ln, err := transport.Listen(lnCtx, cfg.TailcatKeyFile(), id.allowed, map[uint16]func(net.Conn){
+	// A first start picks its DERP region under Listen's context, so ctx
+	// must be able to end that; once Listen returns, only lnCtx ends the
+	// listener.
+	setupCtx, cancelSetup := context.WithCancel(lnCtx)
+	stopWatching := context.AfterFunc(ctx, cancelSetup)
+	ln, err := transport.Listen(setupCtx, cfg.TailcatKeyFile(), id.allowed, map[uint16]func(net.Conn){
 		transport.SSHPort:       func(c net.Conn) { srv.ServeConn(ctx, c) },
 		transport.TelemetryPort: tel.Accept,
 	})
+	stopWatching()
 	if err != nil {
 		return err
 	}
