@@ -7,6 +7,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -236,6 +237,35 @@ func TestOwnerPubAcceptsEd25519AndRefusesGarbage(t *testing.T) {
 	}
 	if _, err := d.OwnerPub(); err == nil {
 		t.Fatal("garbage owner.pub accepted")
+	}
+}
+
+// TestOwnerPubRefusesUnsupportedKeyTypes writes well-formed owner keys of types
+// the trust package does not allow, so only the type check can refuse them.
+func TestOwnerPubRefusesUnsupportedKeyTypes(t *testing.T) {
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p384, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, priv := range map[string]any{"rsa": rsaKey.Public(), "ecdsa-p384": p384.Public()} {
+		t.Run(name, func(t *testing.T) {
+			d, _ := newDir(t)
+			pub, err := ssh.NewPublicKey(priv)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(d.File(OwnerPubFile), ssh.MarshalAuthorizedKey(pub), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_, err = d.OwnerPub()
+			if err == nil || !strings.Contains(err.Error(), "is not supported") {
+				t.Fatalf("OwnerPub = %v, want an unsupported key type error", err)
+			}
+		})
 	}
 }
 
