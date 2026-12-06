@@ -267,6 +267,36 @@ reads these fields today:
 | `cdi_device` | the GPU's name in nvidia-container-toolkit's CDI spec |
 | `driver` | the NVIDIA driver the handler was checked against; GPU jobs are refused while another is loaded |
 
+## Heartbeat metrics
+
+The runner sends the sink these OTLP metrics every `heartbeat_interval`. A
+heartbeat taken when the host can't be read leaves out the host and process
+memory metrics (those marked "host" below) instead of sending zeros.
+
+| Metric | Unit | Meaning |
+|---|---|---|
+| `allmyram.runner.uptime` | `s` | how long the runner has run |
+| `allmyram.host.memory.pressure` | `%` | memory pressure stall, 10-second average; `window` is `some` or `full` (host) |
+| `allmyram.host.cpu.pressure` | `%` | CPU pressure stall, `some`, 10-second average (host) |
+| `allmyram.host.memory.hoardable` | `By` | memory the runner could lend to jobs; see below (host) |
+| `allmyram.host.cpu.idle_cores` | `{core}` | average idle cores since the last heartbeat, counting the cores jobs used as idle; 0 in the first heartbeat (host) |
+| `allmyram.host.memory.hoardable_gib_minutes` | `GiBy.min` | the previous reading's hoardable memory times the minutes since it; a delta sum (host) |
+| `allmyram.host.cpu.idle_core_minutes` | `{core}.min` | idle cores times the minutes since the last heartbeat; a delta sum (host) |
+| `allmyram.runner.memory` | `By` | the runner's resident memory (host) |
+| `allmyram.warden.memory` | `By` | the warden's memory (host) |
+| `allmyram.shipper.ram` | `By` | telemetry held in the RAM buffer |
+| `allmyram.shipper.spill` | `By` | telemetry spilled to disk |
+| `allmyram.shipper.oldest_age` | `s` | how long the oldest record the sink hasn't confirmed has waited |
+| `allmyram.shipper.dropped` | `{record}` | records dropped past `telemetry_spill_cap`; a delta sum |
+| `allmyram.run.memory` | `By` | memory of each running run, by `run_id`; present while runs exist |
+| `allmyram.run.cpu_time` | `s` | CPU time of each running run, by `run_id`; present while runs exist |
+
+Hoardable memory is `MemAvailable`, plus `zfs_cache_share` of the ZFS cache
+size above its minimum (`c_min`), plus the memory jobs hold that can't be
+reclaimed (their anonymous, shared, kernel and socket memory), less
+`owner_reserve`. It is never negative and never more than the host's memory
+less `owner_reserve`.
+
 ## Logs
 
 The runner's journal holds every egress proxy decision and each self-check
