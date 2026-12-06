@@ -23,6 +23,11 @@ import (
 	"allmyram.org/internal/trust"
 )
 
+// flushTimeout is how long a stopping runner waits for the sink to confirm
+// the records still buffered. Runner.Close may take up to about 90 s of
+// systemd's 150 s TimeoutStopSec; this leaves the rest to spare.
+const flushTimeout = 5 * time.Second
+
 // runnerTelemetry keeps the runner's telemetry while the runner holds a sink
 // record naming a sink, and serves it to that sink on the telemetry port:
 // heartbeats, run ends and the runner's own log lines go through the
@@ -50,7 +55,11 @@ type runnerTelemetry struct {
 	// telemetry and never takes a sink, so sink stays zero.
 	off bool
 
-	ctx          context.Context
+	ctx    context.Context
+	cancel context.CancelFunc
+	// flushTimeout bounds how long Stop waits for the sink to confirm what
+	// is buffered.
+	flushTimeout time.Duration
 	startShipper sync.Once
 	running      sync.WaitGroup
 
@@ -69,10 +78,12 @@ type clientAllower interface {
 }
 
 // startTelemetry starts the runner's telemetry under the sink record rec
-// (nil for none) until ctx is done. It sets r's run-end and log-path hooks,
-// so it must be called before r.Reconcile.
-func startTelemetry(ctx context.Context, cfg runner.Config, r *runner.Runner, rec *trust.SinkRecord, version string) *runnerTelemetry {
-	t := newTelemetry(ctx, cfg, r, rec, version, slog.Default())
+// (nil for none). It runs until Stop, not until the runner's context ends:
+// the runner's last records, its stopped runs' ends, are shipped after that.
+// It sets r's run-end and log-path hooks, so it must be called before
+// r.Reconcile.
+func startTelemetry(cfg runner.Config, r *runner.Runner, rec *trust.SinkRecord, version string) *runnerTelemetry {
+	t := newTelemetry(context.Background(), cfg, r, rec, version, slog.Default())
 	t.start()
 	return t
 }
@@ -82,11 +93,12 @@ func startTelemetry(ctx context.Context, cfg runner.Config, r *runner.Runner, re
 // error and the runner goes on without telemetry, since telemetry never
 // stops the runner taking jobs.
 func newTelemetry(ctx context.Context, cfg runner.Config, r *runner.Runner, rec *trust.SinkRecord, version string, log *slog.Logger) *runnerTelemetry {
+	ctx, cancel := context.WithCancel(ctx)
 	dir := cfg.TelemetryDir()
 	buf, err := shipper.OpenBuffer(shipper.BufferOptions{Dir: dir, SpillCap: cfg.TelemetrySpillCap})
 	if err != nil {
 		log.Error("telemetry: cannot open the telemetry buffer; running without telemetry until the runner restarts", "dir", dir, "err", err)
-		return &runnerTelemetry{cfg: cfg, r: r, log: log, off: true, ctx: ctx}
+		return &runnerTelemetry{cfg: cfg, r: r, log: log, off: true, ctx: ctx, cancel: cancel}
 	}
 	res := telemetry.Resource{Runner: cfg.Name, Version: version, Platform: runtime.GOOS}
 	exp := otlplink.NewExporter()
@@ -108,7 +120,9 @@ func newTelemetry(ctx context.Context, cfg runner.Config, r *runner.Runner, rec 
 		readHost: func() (hostmetrics.Sample, error) {
 			return hostmetrics.Read(hostmetrics.Paths{JobsCgroup: cfg.JobsCgroup, WardenCgroup: cfg.WardenCgroup})
 		},
-		ctx: ctx,
+		ctx:          ctx,
+		cancel:       cancel,
+		flushTimeout: flushTimeout,
 	}
 	if rec != nil {
 		t.sink = rec.NodeKey
@@ -157,6 +171,41 @@ func (t *runnerTelemetry) forget() {
 
 // Wait waits for the heartbeats and the shipper to stop after ctx is done.
 func (t *runnerTelemetry) Wait() { t.running.Wait() }
+
+// Stop gives the sink up to flushTimeout to confirm what is buffered, stops
+// the heartbeats and the shipper, and spills what the sink did not confirm
+// so the runner's next start sends it. The runner's runs should have ended
+// already, so their run ends are among the records.
+func (t *runnerTelemetry) Stop() {
+	if t.off {
+		t.cancel()
+		t.Wait()
+		return
+	}
+	t.awaitEmptyBuffer()
+	t.cancel()
+	t.Wait()
+	t.buffer.SpillRAM()
+}
+
+// awaitEmptyBuffer waits until the sink has confirmed every buffered record,
+// or flushTimeout has passed.
+func (t *runnerTelemetry) awaitEmptyBuffer() {
+	timeout := time.NewTimer(t.flushTimeout)
+	defer timeout.Stop()
+	poll := time.NewTicker(10 * time.Millisecond)
+	defer poll.Stop()
+	for {
+		if s := t.buffer.Stats(); s.RAMBytes == 0 && s.SpillBytes == 0 {
+			return
+		}
+		select {
+		case <-timeout.C:
+			return
+		case <-poll.C:
+		}
+	}
+}
 
 // SetListener gives Apply the listener whose allowed clients a new sink's
 // key joins, and allows the sink held now.
@@ -372,4 +421,11 @@ func nest(groups []string, as []slog.Attr) []slog.Attr {
 		as = []slog.Attr{{Key: groups[i], Value: slog.GroupValue(as...)}}
 	}
 	return as
+}
+
+// stopRunner stops r's runs, then telemetry. Each stopped run's end goes to
+// telemetry, so telemetry must still be running to ship it.
+func stopRunner(r *runner.Runner, tel *runnerTelemetry) {
+	r.Close()
+	tel.Stop()
 }

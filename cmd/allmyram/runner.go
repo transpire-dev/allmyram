@@ -79,12 +79,16 @@ func serveRunner(ctx context.Context, configPath string, proxyLog io.Writer) err
 
 	backend := warden.Client{Socket: cfg.WardenSocket}
 	r := runner.New(cfg, backend)
-	defer r.Close()
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	tel := startTelemetry(ctx, cfg, r, sinkRecord, version.Version())
-	defer func() { cancel(); tel.Wait() }()
+	// The tailcat listener carries the sink's connection, which must outlast
+	// ctx until stopRunner has shipped the stopped runs' ends.
+	lnCtx, closeListener := context.WithCancel(context.WithoutCancel(ctx))
+	defer closeListener()
+	tel := startTelemetry(cfg, r, sinkRecord, version.Version())
+	// Stops the runs, then telemetry, which ships their ends.
+	defer stopRunner(r, tel)
 	// The runner's own lines also go to the sink. The default logger is
 	// left alone: allmyram-warden install reads the egress self-check verdict from the
 	// journal in its format, and the log package's output (tailcat's) is
@@ -128,7 +132,7 @@ func serveRunner(ctx context.Context, configPath string, proxyLog io.Writer) err
 		}, egressCheckInterval, egressRetryInterval)
 	}()
 
-	if err := listenForClients(ctx, cfg, r, id, tel, sinkRecord); err != nil {
+	if err := listenForClients(ctx, lnCtx, cfg, r, id, tel, sinkRecord); err != nil {
 		return err
 	}
 	select {
@@ -170,10 +174,11 @@ func loadRunnerIdentity(cfg runner.Config) (runnerIdentity, error) {
 }
 
 // listenForClients serves r's commands to the allowed clients over tailcat,
-// and the runner's telemetry tel to its sink, until ctx is done. sinkRecord
-// is the sink record the runner holds, or nil. It also starts the runner's
-// check of its own clock.
-func listenForClients(ctx context.Context, cfg runner.Config, r *runner.Runner, id runnerIdentity, tel *runnerTelemetry, sinkRecord *trust.SinkRecord) error {
+// and the runner's telemetry tel to its sink, until ctx is done. The tailcat
+// listener itself runs until lnCtx is done, so that telemetry can still reach
+// the sink while the runner stops. sinkRecord is the sink record the runner
+// holds, or nil. It also starts the runner's check of its own clock.
+func listenForClients(ctx, lnCtx context.Context, cfg runner.Config, r *runner.Runner, id runnerIdentity, tel *runnerTelemetry, sinkRecord *trust.SinkRecord) error {
 	clock := newRunnerClock(cfg)
 	go clock.Run(ctx)
 
@@ -197,10 +202,16 @@ func listenForClients(ctx context.Context, cfg runner.Config, r *runner.Runner, 
 	if err != nil {
 		return err
 	}
-	ln, err := transport.Listen(ctx, cfg.TailcatKeyFile(), id.allowed, map[uint16]func(net.Conn){
+	// A first start picks its DERP region under Listen's context, so ctx
+	// must be able to end that; once Listen returns, only lnCtx ends the
+	// listener.
+	setupCtx, cancelSetup := context.WithCancel(lnCtx)
+	stopWatching := context.AfterFunc(ctx, cancelSetup)
+	ln, err := transport.Listen(setupCtx, cfg.TailcatKeyFile(), id.allowed, map[uint16]func(net.Conn){
 		transport.SSHPort:       func(c net.Conn) { srv.ServeConn(ctx, c) },
 		transport.TelemetryPort: tel.Accept,
 	})
+	stopWatching()
 	if err != nil {
 		return err
 	}
@@ -409,14 +420,18 @@ func serveLimaRunner(ctx context.Context, configPath string, cfg runner.Config, 
 
 	sinkRecord := runner.LoadSinkRecord(cfg, slog.Default())
 	r = runner.New(cfg, backend)
-	defer r.Close()
 	// Telemetry as on Linux; it sets r's hooks, so it starts before
 	// Reconcile. Host readings are Linux-only (hostmetrics), so a Mac's
 	// heartbeats carry none.
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	tel := startTelemetry(ctx, cfg, r, sinkRecord, version.Version())
-	defer func() { cancel(); tel.Wait() }()
+	// The tailcat listener carries the sink's connection, which must outlast
+	// ctx until stopRunner has shipped the stopped runs' ends.
+	lnCtx, closeListener := context.WithCancel(context.WithoutCancel(ctx))
+	defer closeListener()
+	tel := startTelemetry(cfg, r, sinkRecord, version.Version())
+	// Stops the runs, then telemetry, which ships their ends.
+	defer stopRunner(r, tel)
 	// The runner's own lines also go to the sink. The default logger is
 	// left alone: `allmyram install` reads the start-up verdict from the log
 	// in its format.
@@ -438,7 +453,7 @@ func serveLimaRunner(ctx context.Context, configPath string, cfg runner.Config, 
 	waitWarm := warmInBackground(warmCtx, backend, slog.Default())
 	defer func() { cancelWarm(); waitWarm() }()
 
-	if err := listenForClients(ctx, cfg, r, id, tel, sinkRecord); err != nil {
+	if err := listenForClients(ctx, lnCtx, cfg, r, id, tel, sinkRecord); err != nil {
 		return err
 	}
 	<-ctx.Done()

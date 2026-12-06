@@ -66,6 +66,7 @@ const hostUnsupportedLine = "telemetry: cannot read the host; heartbeats go with
 type telemetryRig struct {
 	t     *testing.T
 	cfg   runner.Config
+	r     *runner.Runner
 	tel   *runnerTelemetry
 	logs  *syncBuffer
 	ports map[key.NodePublic]string
@@ -79,21 +80,30 @@ func newTelemetryRig(t *testing.T, rec *trust.SinkRecord, sinkKeys ...key.NodePu
 // newTelemetryRigIn is newTelemetryRig over an existing state directory.
 func newTelemetryRigIn(t *testing.T, stateDir string, rec *trust.SinkRecord, sinkKeys ...key.NodePublic) *telemetryRig {
 	t.Helper()
+	return newTelemetryRigWith(t, stateDir, nil, rec, sinkKeys...)
+}
+
+// newTelemetryRigWith is newTelemetryRigIn over a runner that has backend.
+func newTelemetryRigWith(t *testing.T, stateDir string, backend runner.Backend, rec *trust.SinkRecord, sinkKeys ...key.NodePublic) *telemetryRig {
+	t.Helper()
 	cfg := runner.Config{
 		Name:              "smaug",
 		StateDir:          stateDir,
+		RepoDir:           filepath.Join(stateDir, "repos"),
+		StagingRoot:       filepath.Join(stateDir, "staging"),
+		DefaultTimeLimit:  2 * time.Hour,
 		OwnerReserve:      4 << 30,
 		ZFSCacheShare:     0.5,
 		HeartbeatInterval: 50 * time.Millisecond,
 		TelemetrySpillCap: 64 << 20,
 	}
-	r := runner.New(cfg, nil)
+	r := runner.New(cfg, backend)
 	t.Cleanup(r.Close)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	logs := &syncBuffer{}
 	tel := newTelemetry(ctx, cfg, r, rec, "test", slog.New(slog.NewTextHandler(logs, nil)))
-	g := &telemetryRig{t: t, cfg: cfg, tel: tel, logs: logs, ports: map[key.NodePublic]string{}}
+	g := &telemetryRig{t: t, cfg: cfg, r: r, tel: tel, logs: logs, ports: map[key.NodePublic]string{}}
 
 	var listeners []net.Listener
 	for _, k := range sinkKeys {

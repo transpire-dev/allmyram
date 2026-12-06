@@ -276,6 +276,22 @@ func (b *Buffer) spillIfBehind() {
 	if b.ramBytes <= b.ramLimit && b.now().Sub(b.ram[0].added) < b.spillAfter {
 		return
 	}
+	b.spillRAM()
+}
+
+// SpillRAM writes the records held in RAM to a spill file, which the next
+// process to open the buffer sends. Call it once the sender has stopped.
+func (b *Buffer) SpillRAM() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.spillRAM()
+}
+
+// spillRAM moves every RAM record to a spill file. b.mu must be held.
+func (b *Buffer) spillRAM() {
+	if len(b.ram) == 0 {
+		return
+	}
 	ram, sent := b.ram, b.sent
 	b.ram, b.ramBytes = nil, 0
 	var sentEnd int64
