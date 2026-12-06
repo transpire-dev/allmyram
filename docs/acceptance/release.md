@@ -1,4 +1,4 @@
-# Release acceptance: v0.1.0
+# Release acceptance: v0.1.0 and v0.1.1
 
 The first tagged release, `v0.1.0`, was cut with `just release v0.1.0` on
 2026-12-05 from main at `db5ea3f`, then installed from its published
@@ -89,10 +89,10 @@ allmyram: runner "smaug": submit: allmyram v0.1.0 can't read the request: json: 
 
 ## Findings
 
-- **The sink on smaug still runs the old binary.** Its unit runs
+- **The sink on smaug still ran the old binary.** Its unit runs
   `/usr/local/bin/allmyram`, which the runner install replaced, but install
-  restarted only the warden and the runner; `allmyram-sink` has been active
-  since 2026-12-03.
+  restarted only the warden and the runner; `allmyram-sink` had been active
+  since 2026-12-03. Fixed in v0.1.1 (below).
 - **The Mac upgrade recreated the VM.** The how-to says the runner
   recreates the VM from the cached image; it did, after logging that the VM
   was "broken or out of date". It downloaded nothing and took 17 seconds.
@@ -101,7 +101,25 @@ allmyram: runner "smaug": submit: allmyram v0.1.0 can't read the request: json: 
 - **The host-canary self-check lines list every host address,** so on a
   host with many IPv6 addresses they run to several hundred characters.
 
+## v0.1.1: the sink restarts with the runner
+
+v0.1.1 (release run 47586746816, every step passed) makes each install
+restart the other role's running unit when `/usr/local/bin/allmyram`
+changed since it started. Downloaded and checked on the laptop as before
+(`shasum` `OK`, `gh attestation verify` exit 0), copied to smaug, and
+installed with the same command. Install printed:
+
+```
+allmyram-sink runs /usr/local/bin/allmyram too, which changed since it started: restarting it
+restarted: allmyram-warden allmyram-runner allmyram-sink
+```
+
+All three units became active at 17:08:21 and logged `allmyram sink
+starting version=v0.1.1`, `allmyram-warden starting version=v0.1.1` and
+`allmyram runner starting version=v0.1.1`; the egress self-check passed at
+17:08:30, and `allmyram version` on smaug prints `allmyram v0.1.1`.
+
 ## Still to run
 
-- onyx: offline on the tailnet on 2026-12-05. Upgrade it from `v0.1.0` as
-  smaug was.
+- onyx: offline on the tailnet on 2026-12-05. Upgrade it from the newest
+  release as smaug was.
