@@ -979,7 +979,8 @@ func (r *Runner) learnLogPath(e *ending) {
 		return
 	}
 	if st.LogPath != "" {
-		r.recordLogPath(e.runID, st.LogPath)
+		// A record that could not be written is asked about again on the next attempt.
+		e.logPathAsked = r.recordLogPath(e.runID, st.LogPath)
 	}
 }
 
@@ -1261,8 +1262,8 @@ func (r *Runner) retryEnd(e *ending) {
 }
 
 // recordLogPath records the run's log path, unless it has one, and the
-// first time reports it.
-func (r *Runner) recordLogPath(runID, logPath string) {
+// first time reports it. It returns whether the record could be written.
+func (r *Runner) recordLogPath(runID, logPath string) bool {
 	wrote, err := r.update(runID, func(cur *Record) bool {
 		if cur.LogPath != "" {
 			return false
@@ -1272,11 +1273,12 @@ func (r *Runner) recordLogPath(runID, logPath string) {
 	})
 	if err != nil {
 		r.log.Error("record log path", "run_id", runID, "err", err)
-		return
+		return false
 	}
 	if wrote && r.onLogPath != nil {
 		r.onLogPath(runID, logPath)
 	}
+	return true
 }
 
 // exitReason names how a job that exited on its own ended.
