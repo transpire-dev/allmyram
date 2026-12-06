@@ -46,7 +46,7 @@ type WalkOptions struct {
 
 // DefaultWalkOptions returns the options allmyram-probe uses without flags.
 func DefaultWalkOptions() WalkOptions {
-	return WalkOptions{MaxHardLinks: 1 << 20, MaxSkippedPaths: 32, Depth: 1, Top: 10, MaxGroups: 50_000}
+	return WalkOptions{MaxTime: 5 * time.Second, MaxEntries: 2_000_000, MaxHardLinks: 1 << 20, MaxSkippedPaths: 32, Depth: 1, Top: 10, MaxGroups: 50_000}
 }
 
 // WalkResult is what one walk found. When Truncated is set every figure is
@@ -72,6 +72,8 @@ type WalkResult struct {
 	// LargestIncomplete is true when more directories sat at Depth than
 	// MaxGroups, so a large one may be missing from Largest.
 	LargestIncomplete bool `json:"largest_incomplete,omitempty"`
+	// ElapsedMS is how long the walk took, in milliseconds.
+	ElapsedMS float64 `json:"elapsed_ms"`
 	// HardLinksIncomplete is true when the walk ran out of room to track
 	// links, so some hard-linked data is counted more than once.
 	HardLinksIncomplete bool `json:"hard_links_incomplete,omitempty"`
