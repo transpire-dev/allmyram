@@ -953,6 +953,11 @@ func (r *Runner) endStep(e *ending) error {
 		r.cleanup(e.runID, e.podIP)
 	}
 	r.recordPendingLogPath(e)
+	if e.unrecordedLogPath != "" {
+		// The final end is recorded only after the path, so attach never
+		// sees an ended run that is missing its output.
+		return errors.Join(append(errs, errors.New("record log path: not written yet"))...)
+	}
 	if err := r.recordFinalEnd(e.runID, e.o, e.pads, e.stopSaid != nil && *e.stopSaid); err != nil {
 		errs = append(errs, fmt.Errorf("record run end: %w", err))
 	}
