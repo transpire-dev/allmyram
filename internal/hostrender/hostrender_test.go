@@ -153,6 +153,7 @@ func TestRunnerMatchesGolden(t *testing.T) {
 		"/etc/systemd/system/allmyram-runner.service",
 		"/etc/systemd/system/allmyram-warden.service",
 		"/etc/systemd/system/allmyram.slice",
+		"/etc/tmpfiles.d/allmyram-cni.conf",
 	}
 	if got := paths(files); !equalStrings(got, want) {
 		t.Errorf("runner files = %v, want %v", got, want)
@@ -469,4 +470,33 @@ func TestJobSliceSettings(t *testing.T) {
 	}
 	has(mustRunner(t), "runner.json", `"jobs_cgroup": "/sys/fs/cgroup/allmyram.slice/allmyram-jobs.slice"`)
 	has(mustRunner(t), "runner.json", `"warden_cgroup": "/sys/fs/cgroup/allmyram.slice/allmyram-warden.service"`)
+}
+
+// cniCacheRule removes the egress network's cached CNI results at boot only
+// (the "!"), so a containerd restart keeps the live ones.
+const cniCacheRule = "r! /var/lib/allmyram/cni/results/allmyram-egress-*\n"
+
+// A power loss can leave a result file 0 bytes, which makes containerd unable
+// to remove the pod. The rule must stay in step with the one the Mac VM image
+// carries in its own tmpfiles.d file.
+func TestCNICacheRule(t *testing.T) {
+	var got []byte
+	for _, f := range mustRunner(t) {
+		if f.Path == "/etc/tmpfiles.d/allmyram-cni.conf" {
+			got = f.Content
+			if f.Mode != 0o644 || f.Group != "" {
+				t.Errorf("%s: mode %o group %q, want 644 and root", f.Path, f.Mode, f.Group)
+			}
+		}
+	}
+	if !strings.Contains("\n"+string(got), "\n"+cniCacheRule) {
+		t.Errorf("the runner's tmpfiles rule lacks %q:\n%s", cniCacheRule, got)
+	}
+	image, err := os.ReadFile("../../deploy/vmimage/feature/allmyram/file.include/usr/lib/tmpfiles.d/allmyram.conf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains("\n"+string(image), "\n"+cniCacheRule) {
+		t.Errorf("the Mac VM image's tmpfiles.d/allmyram.conf lacks %q", cniCacheRule)
+	}
 }

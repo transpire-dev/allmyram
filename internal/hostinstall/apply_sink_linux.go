@@ -145,6 +145,7 @@ then here, pasting the invite when asked:
   sudo allmyram-warden install --role sink --join
 `)
 		fmt.Fprintf(stdout, "%-20s %s\n", sinkUnit, unitState(sinkUnit))
+		printOtherRoleStatus(stdout, runnerStale)
 		return 2
 	}
 	// Decided from the host, not from what this run wrote, so a rerun after an
@@ -160,6 +161,7 @@ then here, pasting the invite when asked:
 		fmt.Fprintln(stdout, "restarted:", strings.Join(restart, " "))
 	}
 	fmt.Fprintf(stdout, "%-20s %s\n", sinkUnit, unitState(sinkUnit))
+	printOtherRoleStatus(stdout, restart)
 	if rec.Sink.OwnerKey == "" {
 		fmt.Fprintln(stdout, "note: this sink has no recorded owner key, so it updates on the cooldown alone; rejoin it (install --role sink --join) to enable expected updates")
 	}
@@ -290,4 +292,12 @@ func joinLeftovers(dir string) []string {
 		}
 	}
 	return found
+}
+
+// printOtherRoleStatus shows the state of the runner's units this install
+// restarted, so a restart of the runner is never left unreported.
+func printOtherRoleStatus(stdout io.Writer, restart []string) {
+	for _, name := range otherRoleRestarted(restart, runnerUnits) {
+		fmt.Fprintf(stdout, "%-20s %s\n", name, unitState(name))
+	}
 }

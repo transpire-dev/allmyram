@@ -47,6 +47,8 @@ const (
 const (
 	// polkitRule lets the warden start and stop the jobs' slices.
 	polkitRule = "/etc/polkit-1/rules.d/50-allmyram.rules"
+	// tmpfilesRule clears the egress network's CNI result cache at boot.
+	tmpfilesRule = "/etc/tmpfiles.d/allmyram-cni.conf"
 	// oldJobsCgroup is where an earlier layout kept the jobs: under the
 	// warden's own delegated cgroup. It exists only on a host that ran one.
 	oldJobsCgroup = "/sys/fs/cgroup/allmyram.slice/allmyram-warden.service/jobs"
@@ -151,6 +153,10 @@ func ApplyRunner(p Plan, f Facts, stdout, stderr io.Writer) int {
 		return fail(err)
 	}
 	if err := checkContainerdConfig(files); err != nil {
+		return fail(err)
+	}
+	// systemd-tmpfiles reads /etc/tmpfiles.d, which a host may not have made.
+	if err := os.MkdirAll(filepath.Dir(tmpfilesRule), 0o755); err != nil {
 		return fail(err)
 	}
 	if err := writeAndLabel(files, f.SELinuxPresent, stdout); err != nil {
@@ -260,6 +266,10 @@ then here, pasting the invite when asked:
 	fmt.Fprintln(stdout, "\n== status")
 	for _, u := range runnerUnits {
 		fmt.Fprintf(stdout, "%-20s %s\n", u.name, unitState(u.name))
+	}
+	// The sink, when this install restarted it, so its state after the restart is shown.
+	for _, name := range otherRoleRestarted(restart, sinkUnits) {
+		fmt.Fprintf(stdout, "%-20s %s\n", name, unitState(name))
 	}
 	fmt.Fprintln(stdout, version.Line("allmyram"))
 	if v, err := componentVersions(); err == nil {
@@ -776,4 +786,17 @@ func endOldLayoutJobs(stdout io.Writer) (ended bool, err error) {
 	n := removePods(stdout)
 	fmt.Fprintf(stdout, "ended the old layout's jobs: removed %d pods\n", n)
 	return true, nil
+}
+
+// otherRoleRestarted is the units of table, the other role's, that restart
+// lists: what an install restarted beyond its own role, which its status
+// section shows too.
+func otherRoleRestarted(restart []string, table []unitFiles) []string {
+	var shown []string
+	for _, u := range table {
+		if slices.Contains(restart, u.name) {
+			shown = append(shown, u.name)
+		}
+	}
+	return shown
 }

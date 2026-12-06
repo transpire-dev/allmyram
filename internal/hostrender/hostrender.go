@@ -140,6 +140,7 @@ func Runner(v RunnerValues) ([]File, error) {
 		{"/etc/allmyram/warden.json", "warden.json", 0o644, ""},
 		{"/etc/allmyram/runner.json", "runner.json", 0o640, "allmyram-runner"},
 		{"/etc/polkit-1/rules.d/50-allmyram.rules", "50-allmyram.rules", 0o644, ""},
+		{"/etc/tmpfiles.d/allmyram-cni.conf", "allmyram-cni.conf", 0o644, ""},
 		{units + "allmyram.slice", "allmyram.slice", 0o644, ""},
 		{units + "allmyram-jobs.slice", "allmyram-jobs.slice", 0o644, ""},
 		{units + "allmyram-containerd.service", "allmyram-containerd.service", 0o644, ""},

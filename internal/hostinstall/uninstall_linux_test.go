@@ -87,3 +87,9 @@ func TestRunnerUninstallRemovesJobSliceAndRule(t *testing.T) {
 		t.Errorf("runnerRootFiles %v lacks %s", runnerRootFiles, polkitRule)
 	}
 }
+
+func TestRunnerUninstallRemovesCNICacheRule(t *testing.T) {
+	if !slices.Contains(runnerRootFiles, tmpfilesRule) {
+		t.Errorf("runnerRootFiles %v lacks %s", runnerRootFiles, tmpfilesRule)
+	}
+}
