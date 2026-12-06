@@ -205,16 +205,6 @@ allmyram run --runner smaug --image docker.io/library/rust:1.91.0-slim \
   discarded when it ends, so such a tool downloads everything again on
   every run. Some tools need more than one setting: rustup keeps its
   toolchains under `RUSTUP_HOME`, apart from `CARGO_HOME`.
-- If you want to find what a job downloads each time, run its command
-  through a shell that lists `/tmp` afterwards and keeps the command's
-  exit status:
-
-    ```sh
-    allmyram run ... -- sh -c \
-      'cargo test; s=$?; du -sh /tmp/* /tmp/.[!.]* 2>/dev/null; exit $s'
-    ```
-
-    A large directory there is a cache that belongs in a pad.
 
 `allmyram status` shows what became of each pad. A run that was cancelled,
 failed to start, ended before its job's own container started (while it
