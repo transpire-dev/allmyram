@@ -248,3 +248,29 @@ func TestVMEgressChecker(t *testing.T) {
 		t.Errorf("a check that could not run touched the gate: %v", gate)
 	}
 }
+
+// A passing check's line carries no detail, which on the host-address
+// canaries lists every address; a failing one keeps it.
+func TestLogEgressReportDetailOnlyForFailures(t *testing.T) {
+	var logs bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&logs, nil))
+	logEgressReport(log, selfcheck.Report{RunID: "r-1", Checks: []selfcheck.Check{
+		{Name: "direct TCP to host address canary", Expected: "blocked", Outcome: "blocked", Detail: "fe80::1 refused, 192.168.1.5 timed out", OK: true},
+		{Name: "direct TCP to LAN gateway", Expected: "blocked", Outcome: "connected", Detail: "192.168.1.1:80 connected"},
+	}})
+	var pass, fail string
+	for _, l := range strings.Split(logs.String(), "\n") {
+		switch {
+		case strings.Contains(l, "host address canary"):
+			pass = l
+		case strings.Contains(l, "LAN gateway"):
+			fail = l
+		}
+	}
+	if pass == "" || strings.Contains(pass, "detail") || strings.Contains(pass, "fe80") {
+		t.Errorf("passing check line: %q", pass)
+	}
+	if !strings.Contains(fail, `detail="192.168.1.1:80 connected"`) {
+		t.Errorf("failing check line: %q", fail)
+	}
+}

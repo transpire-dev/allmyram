@@ -270,7 +270,7 @@ reads these fields today:
 ## Logs
 
 The runner's journal holds every egress proxy decision and each self-check
-result; those stay in the journal only. Lines from the runner's handling of
+result (with its detail only for a check that failed); those stay in the journal only. Lines from the runner's handling of
 runs, at Info and above, also go to the sink.
 
 ```sh

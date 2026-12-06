@@ -58,7 +58,9 @@ func applyEgressReport(gate egressGate, log *slog.Logger, rep selfcheck.Report) 
 	logEgressReport(log, rep)
 }
 
-// logEgressReport logs the report in full: its outcome and every check.
+// logEgressReport logs the report: its outcome and every check, with a
+// check's detail only if it failed (a passing canary's lists every host
+// address).
 func logEgressReport(log *slog.Logger, rep selfcheck.Report) {
 	level := slog.LevelInfo
 	if !rep.Passed {
@@ -66,8 +68,11 @@ func logEgressReport(log *slog.Logger, rep selfcheck.Report) {
 	}
 	log.Log(context.Background(), level, selfcheck.ReportMsg, selfcheck.PassedKey, rep.Passed, "run_id", rep.RunID, "pod_ip", rep.PodIP)
 	for _, c := range rep.Checks {
-		log.Log(context.Background(), level, "egress self-check result", "run_id", rep.RunID,
-			"check", c.Name, "expected", c.Expected, "outcome", c.Outcome, "ok", c.OK, "detail", c.Detail)
+		attrs := []any{"run_id", rep.RunID, "check", c.Name, "expected", c.Expected, "outcome", c.Outcome, "ok", c.OK}
+		if !c.OK {
+			attrs = append(attrs, "detail", c.Detail)
+		}
+		log.Log(context.Background(), level, selfcheck.ResultMsg, attrs...)
 	}
 }
 

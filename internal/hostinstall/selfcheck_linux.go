@@ -30,8 +30,6 @@ const (
 
 var (
 	invocationID = regexp.MustCompile(`^[0-9a-f]{32}$`)
-	// reportLines are the runner's lines worth showing after the verdict.
-	reportLines = regexp.MustCompile(`(?m)^.*(egress self-check|tailcat listening|error|ERROR).*$`)
 )
 
 // waitForSelfCheck waits up to limit for the verdict of the running
@@ -90,16 +88,15 @@ func selfCheckVerdict(log []byte) (verdict string, done bool) {
 	}
 }
 
-// printSelfCheckLines writes the runner's self-check report lines, and any
-// errors, from its current start.
+// printSelfCheckLines writes a mark for each check of the runner's last
+// self-check in its current start, with the detail of any that failed, and
+// the start's error lines.
 func printSelfCheckLines(w io.Writer) {
 	id, err := runnerInvocation()
 	if err != nil {
 		return
 	}
-	for _, line := range reportLines.FindAll(runnerLog(id), -1) {
-		fmt.Fprintf(w, "%s\n", line)
-	}
+	selfcheck.WriteSummary(w, runnerLog(id))
 }
 
 // stillRunning reports whether allmyram-runner is active in the start whose

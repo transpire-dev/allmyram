@@ -121,9 +121,11 @@ differs from a Linux runner:
 | `--registries FILE` | registry allowlist, one `host[:port]` per line (`#` comments allowed), given to the VM's warden |
 
 `--limactl`, `--name`, `--host-key` and `--registries` are kept for reruns. `install` waits up
-to 5 minutes for the runner's egress self-check. It exits 0 when the check
+to 5 minutes for the runner's egress self-check, counted from when the VM image is
+ready: on a first start it first waits up to 40 minutes for the runner to download
+the image. It exits 0 when the check
 passed; 1 on a failed join, a failed check (after the runner rebuilt the VM
-and checked again), a stopped agent, no verdict in 5 minutes, or any other
+and checked again), a stopped agent, no verdict in 5 minutes (or the image in 40), or any other
 failure; and 2 when the runner hasn't joined.
 
 ## `runner.json` on a Mac

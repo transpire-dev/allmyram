@@ -111,13 +111,16 @@ release and `just build-darwin` carry inside it.
     `client.json` and prints `macbook joined`; the Mac prints `joined`.
 
 6. Wait for the install to finish. On its first start the runner downloads
-   the VM image from the image's GitHub release, checks it and keeps it in
-   its cache. Then it creates and starts its VM and checks its egress; the
-   install prints the check lines and either
-   `egress self-check passed=true` or `start-up egress self-check failed`,
-   and ends with the allmyram version it installed (`allmyram vX.Y.Z`).
-   It exits 0 only when the check passed. A first `passed=false` isn't
-   final: the runner recreates the VM and checks again.
+   the VM image (about 270 MB) from the image's GitHub release, checks it and
+   keeps it in its cache; the install says when it is waiting for that, and
+   waits up to 40 minutes for it. Then the runner creates and starts its VM and
+   checks its egress; the install waits up to 5 minutes for that. It prints a
+   line for each check, `✓` and its name for one that passed, and for one that
+   failed `✗`, its name, what was expected and what happened. It then prints
+   `egress self-check: passed` or `egress self-check: failed`, and ends with
+   the allmyram version it installed (`allmyram vX.Y.Z`). It exits 0 only when
+   the check passed. A first failing check isn't final: the runner recreates
+   the VM and checks again.
 
 A failed join tells you to run `allmyram invite` for a new invite and
 rerun with `--join`. [If the join
