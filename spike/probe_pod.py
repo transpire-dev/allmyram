@@ -11,17 +11,19 @@ runner's uid, HOME=/tmp, proxy variables, memory and CPU limits on the container
 with one `sleep infinity` container, so you can exec writers and probes into it.
 It touches only objects named exp35-*.
 
-    discarded_writes_pod.py up NAME [--image IMG (default alpine:3.22)] [--uid 986] [--mem-mib 2048] [--cpus 2] [--mount HOST:CTR]
+    probe_pod.py up NAME [--image IMG (default alpine:3.22)] [--uid 986] [--mem-mib 2048] [--cpus 2] [--mount HOST:CTR]
                             [--sh SCRIPT]   # run `sh -c SCRIPT` as the container's command instead of sleeping forever
                             [--image-command]  # keep the image's own command (for one with no shell or sleep)
+                            [--argv CMD ARG ...]  # the container's argv, last on the line; for an image with no shell
                             [--sidecar]     # add a second container, svc, that sleeps (a job's service)
                             [--ro-mount HOST:CTR]  # a read-only bind mount
-    discarded_writes_pod.py exec [--timeout 300] NAME -- COMMAND [ARG ...]
-    discarded_writes_pod.py stats NAME      # crictl stats for NAME's container, one line
-    discarded_writes_pod.py inspect NAME    # pod and container ids, sandbox pid, cgroup path
-    discarded_writes_pod.py down NAME
-    discarded_writes_pod.py list            # everything named exp35-*
-    discarded_writes_pod.py cleanup         # down every exp35-* pod
+    probe_pod.py exec [--timeout 300] NAME -- COMMAND [ARG ...]
+    probe_pod.py stats NAME      # crictl stats for NAME's container, one line
+    probe_pod.py logs NAME       # the container's state line and its output, for a one-shot --argv
+    probe_pod.py inspect NAME    # pod and container ids, sandbox pid, cgroup path
+    probe_pod.py down NAME
+    probe_pod.py list            # everything named exp35-*
+    probe_pod.py cleanup         # down every exp35-* pod
 
 Needs passwordless sudo for /home/gavin/allmyram-plan/crictl. `up` runs `crictl pull`
 of the image first; with the default image already present that changes nothing.
@@ -84,7 +86,9 @@ def up(a):
             "resources": {"memory_limit_in_bytes": a.mem_mib * MIB, "cpu_period": 100000,
                           "cpu_quota": int(a.cpus * 100000)}},
     }
-    if a.sh:
+    if a.argv:
+        container["command"] = a.argv
+    elif a.sh:
         container["command"] = ["sh", "-c", a.sh]
     elif not a.image_command:
         container["command"] = ["sleep", "infinity"]
@@ -128,6 +132,14 @@ def stats(a):
     if not cid:
         sys.exit(f"no container for exp35-{a.name}")
     print(crictl("stats", "-o", "json", "--id", cid).stdout)
+
+
+def logs(a):
+    cid = find("ps", a.name)
+    if not cid:
+        sys.exit(f"no container for exp35-{a.name}")
+    print(crictl("ps", "-a", "--id", cid).stdout.rstrip().splitlines()[-1][:160])
+    print(crictl("logs", cid, check=False).stdout[:4000])
 
 
 def inspect(a):
@@ -176,6 +188,7 @@ def main():
     u.add_argument("--mount", action="append", default=[])
     u.add_argument("--sh", default="")
     u.add_argument("--image-command", action="store_true", help="run the image's own entrypoint, for an image with no sleep")
+    u.add_argument("--argv", nargs=argparse.REMAINDER, default=[], help="the container's command and arguments; must be last")
     u.add_argument("--sidecar", action="store_true")
     u.add_argument("--ro-mount", action="append", default=[])
     u.add_argument("--mem-mib", type=int, default=2048)
@@ -186,7 +199,7 @@ def main():
     e.add_argument("--timeout", type=int, default=300)
     e.add_argument("command", nargs=argparse.REMAINDER)
     e.set_defaults(f=lambda a: sys.exit(exec_(a)))
-    for n, f in (("stats", stats), ("inspect", inspect), ("down", down)):
+    for n, f in (("stats", stats), ("logs", logs), ("inspect", inspect), ("down", down)):
         x = s.add_parser(n)
         x.add_argument("name")
         x.set_defaults(f=f)
