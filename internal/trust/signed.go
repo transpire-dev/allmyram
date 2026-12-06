@@ -308,6 +308,8 @@ func (r SinkRecord) Verify(owner ssh.PublicKey) error {
 	return nil
 }
 
+// Marshal encodes the record. Sig must be set: it panics on a nil Sig, so only
+// a record that was signed or parsed may be marshalled.
 func (r SinkRecord) Marshal() []byte {
 	return ssh.Marshal(struct {
 		Signed  uint64

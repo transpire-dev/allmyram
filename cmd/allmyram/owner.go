@@ -71,7 +71,7 @@ func runInit(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "dropped runners trusted under the old setup; rejoin each with `allmyram invite` and `allmyram-warden install --join` (`allmyram install --join` on a Mac): %s\n", strings.Join(res.DroppedRunners, ", "))
 	}
 	if len(res.DroppedSinks) > 0 {
-		fmt.Fprintf(stdout, "dropped sinks trusted under the old setup; rejoin each with `allmyram invite --sink` and `allmyram join --sink`: %s\n", strings.Join(res.DroppedSinks, ", "))
+		fmt.Fprintf(stdout, "dropped sinks trusted under the old setup; rejoin each with `allmyram invite --sink` and `"+sinkInstallCommand("NAME")+"`: %s\n", strings.Join(res.DroppedSinks, ", "))
 	}
 	return 0
 }
@@ -117,11 +117,7 @@ func runInvite(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(err)
 	}
-	if *sink {
-		fmt.Fprintf(stdout, "invite (a secret until it is used; paste it into `allmyram join --sink` on the sink within %s):\n%s\n", owner.InviteWait, inviting.Invite)
-	} else {
-		fmt.Fprintf(stdout, "invite (a secret until it is used; paste it into allmyram-warden install --join on the runner, or allmyram install --join on a Mac, within %s):\n%s\n", owner.InviteWait, inviting.Invite)
-	}
+	fmt.Fprint(stdout, inviteOutput(*sink, inviting.Invite))
 	fmt.Fprintf(stderr, "waiting for the %s to connect...\n", role)
 	p, err := inviting.Wait(ctx)
 	code := reportInvite(p, err, stdout, stderr)
@@ -199,7 +195,7 @@ func reportInvite(p join.Pending, err error, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "%s joined\n", p.Name)
 		return 0
 	case errors.Is(err, join.ErrAckLost) && sink:
-		fmt.Fprintf(stderr, "allmyram invite: %v\nIf `allmyram join --sink` on %s did not finish, run `allmyram invite --sink` and `allmyram join --sink` again.\n", err, p.Name)
+		fmt.Fprintf(stderr, "allmyram invite: %v\nIf allmyram-warden install on %s did not finish, run `allmyram invite --sink` and `%s` again.\n", err, p.Name, sinkInstallCommand(p.Name))
 		return 0
 	case errors.Is(err, join.ErrAckLost):
 		fmt.Fprintf(stderr, "allmyram invite: %v\nIf allmyram-warden install on %s did not finish, run `allmyram invite` and `allmyram-warden install --join` again. On a Mac, `allmyram install --join` takes the place of allmyram-warden install.\n", err, p.Name)
@@ -542,4 +538,13 @@ func runSyncSink(args []string, stdout, stderr io.Writer) int {
 	}
 	fmt.Fprintln(stdout, "sent the sink the runner list")
 	return 0
+}
+
+// inviteOutput is what invite prints before it waits: the invite and where
+// to paste it.
+func inviteOutput(sink bool, invite join.Invite) string {
+	if sink {
+		return fmt.Sprintf("invite (a secret until it is used; paste it into `%s` on the sink within %s):\n%s\n", sinkInstallCommand("NAME"), owner.InviteWait, invite)
+	}
+	return fmt.Sprintf("invite (a secret until it is used; paste it into allmyram-warden install --join on the runner, or allmyram install --join on a Mac, within %s):\n%s\n", owner.InviteWait, invite)
 }

@@ -105,6 +105,8 @@ run `allmyram sync-sink`. After it has expired, run `allmyram renew NAME`.
    there is no sink, and every runner stops keeping telemetry.
 2. On the old sink: `sudo allmyram-warden uninstall --role sink`, which
    stops and removes the unit and keeps the state and data; add `--purge` to
-   remove those and the user. A sink left running keeps dialing runners, which turn it away; its log warns
-   once per runner that the runner's sink record does not name it.
+   remove those and the user. A sink left running keeps dialing runners, which turn it
+   away, and its log says so. A runner turns a sink away when its telemetry is
+   off, when it has no sink record yet, or when its sink record does not name
+   that sink.
 3. To move it, add the sink again on the new machine.

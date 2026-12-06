@@ -667,7 +667,7 @@ func TestCollectorBacksOffFromConnectionsClosedAtOnce(t *testing.T) {
 		t.Errorf("waits between dials = %v, want %v", got, want)
 	}
 	out := logs.take()
-	const warning = "runner closed the telemetry connection at once; its sink record does not name this sink"
+	const warning = "runner closed the telemetry connection at once; its telemetry may be off, it may not have its sink record yet, or its sink record may not name this sink"
 	if n := strings.Count(out, warning); n != 2 || strings.Count(out, "\n") != 2 || !strings.Contains(out, "runner=smaug") {
 		t.Errorf("collector logs = %q, want the warning twice for smaug: once at first, once after the served connection", out)
 	}

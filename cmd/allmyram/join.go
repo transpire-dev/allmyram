@@ -177,10 +177,7 @@ func joinOver(ctx context.Context, conn net.Conn, inv join.Invite, p join.Runner
 	res, err := join.RunRunner(ctx, conn, inv, p, save)
 	if err != nil {
 		if res.HostCert != nil {
-			again := "run `allmyram invite` and `allmyram-warden install --join` again (`allmyram install --join` on a Mac)"
-			if p.Role == trust.RoleSink {
-				again = "run `allmyram invite --sink` and `allmyram join --sink` again"
-			}
+			again := rejoinAdvice(p.Role, p.Name)
 			return nil, fmt.Errorf("saved the host certificate, but the laptop did not confirm the join: %w; "+
 				"if the laptop does not list this %s, %s", err, p.Role, again)
 		}
@@ -269,7 +266,7 @@ func previousTrust(trustFile, stateDir string, role trust.Role, stderr io.Writer
 	unusable := func(path string, err error) error {
 		again := "`sudo allmyram-warden install --join` (`allmyram install --join` on a Mac)"
 		if role == trust.RoleSink {
-			again = "`allmyram join --sink`"
+			again = "`" + sinkInstallCommand("NAME") + "`"
 		}
 		return fmt.Errorf("%s: %w; move it aside and rerun %s", path, err, again)
 	}
@@ -301,4 +298,18 @@ func previousTrust(trustFile, stateDir string, role trust.Role, stderr io.Writer
 		return nil, nil, unusable(revsFile, err)
 	}
 	return owner, revs, nil
+}
+
+// sinkInstallCommand is the command a person runs on a sink's host to
+// install and join it; it runs `allmyram join --sink` itself.
+func sinkInstallCommand(name string) string {
+	return "sudo allmyram-warden install --role sink --name " + name + " --join"
+}
+
+// rejoinAdvice is what to do when the laptop never confirmed a join.
+func rejoinAdvice(role trust.Role, name string) string {
+	if role == trust.RoleSink {
+		return "run `allmyram invite --sink` and `" + sinkInstallCommand(name) + "` again"
+	}
+	return "run `allmyram invite` and `allmyram-warden install --join` again (`allmyram install --join` on a Mac)"
 }

@@ -160,6 +160,35 @@ func TestInitNewOwnerResets(t *testing.T) {
 	}
 }
 
+// A laptop's NTP choice, including turning it off, outlasts a new owner.
+func TestInitNewOwnerKeepsNTPServer(t *testing.T) {
+	for _, ntp := range []string{"ntp.example.org", "off"} {
+		t.Run(ntp, func(t *testing.T) {
+			opts, _, _ := initFixture(t)
+			_, err := Init(ctx, opts)
+			must(t, err)
+			l, err := Open(opts.ConfigPath)
+			must(t, err)
+			must(t, l.Dir.UpdateConfig(func(c *laptopdir.Config) error {
+				c.NTPServer = ntp
+				return nil
+			}))
+			agent2 := trusttest.StartAgent(t)
+			newPub := agent2.AddEd25519Owner(t)
+			opts.AgentSocket = agent2.Socket
+			opts.OwnerFingerprint = ssh.FingerprintSHA256(newPub)
+			opts.NewOwner = true
+			_, err = Init(ctx, opts)
+			must(t, err)
+			cfg, err := l.Dir.ReadConfig()
+			must(t, err)
+			if cfg.NTPServer != ntp {
+				t.Errorf("NTPServer = %q, want %q", cfg.NTPServer, ntp)
+			}
+		})
+	}
+}
+
 func TestInitUnknownFingerprint(t *testing.T) {
 	opts, agent, ownerPub := initFixture(t)
 	opts.OwnerFingerprint = "SHA256:nope"

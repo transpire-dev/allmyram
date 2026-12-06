@@ -312,10 +312,10 @@ func TestSinkLoadsItsState(t *testing.T) {
 	if err := os.Remove(filepath.Join(dir, "host-cert.pub")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := loadSinkState(dir); err == nil || !strings.Contains(err.Error(), "allmyram join --sink") {
+	if _, err := loadSinkState(dir); err == nil || !strings.Contains(err.Error(), "sudo allmyram-warden install --role sink --name NAME --join") {
 		t.Errorf("no host certificate: %v, want it to say to join", err)
 	}
-	if _, err := loadSinkState(t.TempDir()); err == nil || !strings.Contains(err.Error(), "allmyram join --sink") {
+	if _, err := loadSinkState(t.TempDir()); err == nil || !strings.Contains(err.Error(), "sudo allmyram-warden install --role sink --name NAME --join") {
 		t.Errorf("an empty state directory: %v, want it to say to join", err)
 	}
 }
@@ -362,7 +362,7 @@ func TestSinkUsage(t *testing.T) {
 		t.Errorf("sink with a negative retention: code=%d stderr=%q", code, errs)
 	}
 	code, _, errs = runCmd(t, "sink", "--name", "collector", "--state-dir", t.TempDir(), "--dir", t.TempDir())
-	if code != 1 || !strings.Contains(errs, "allmyram join --sink") {
+	if code != 1 || !strings.Contains(errs, "sudo allmyram-warden install --role sink --name NAME --join") {
 		t.Errorf("sink before joining: code=%d stderr=%q", code, errs)
 	}
 }
