@@ -269,6 +269,9 @@ release VERSION:
     [[ -n $image ]] || refuse "no File = \"allmyram-vm-<ver>.raw.zst\" in internal/vmimage/vmimage.go"
     image_ver=${image#allmyram-vm-}
     image_ver=${image_ver%.raw.zst}
+    draft=$(gh release view "vmimage-$image_ver" --repo "$repo" --json isDraft --jq .isDraft 2>/dev/null) ||
+      refuse "cannot view release vmimage-$image_ver in $repo; publish it with just vm-image-publish"
+    [[ $draft == false ]] || refuse "release vmimage-$image_ver in $repo is a draft; publish it"
     assets=$(gh release view "vmimage-$image_ver" --repo "$repo" --json assets --jq '.assets[].name' 2>/dev/null) ||
       refuse "cannot view release vmimage-$image_ver in $repo; publish it with just vm-image-publish"
     grep -qxF "$image" <<<"$assets" || refuse "release vmimage-$image_ver in $repo has no $image"
