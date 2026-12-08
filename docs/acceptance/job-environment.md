@@ -2,9 +2,15 @@
 
 These runs went from Gavin's laptop (macOS) over tailcat on 2026-12-07 (UTC
 2026-12-08), with the client config `~/.config/allmyram-join/client.json`, to
-smaug (Debian 13, shared with other sessions throughout). smaug ran
-`v0.1.2-0.20261208011338-1deaaab81460`, built from the head of
-`wip/cluster-integration` (1deaaab), which merges five pieces of work: the job
+smaug (Debian 13, shared with other sessions throughout). The Linux runs were
+made twice. The first, on `v0.1.2-0.20261208011338-1deaaab81460` (1deaaab),
+had `NO_PROXY` entries in brackets, `[::1]` and `[::]`; transpire's set-up
+then found that they crash every `httpx` client (`httpx.InvalidURL: Invalid
+port: ':1]'`). The entries were removed, and the proxy steps were rerun on
+the build smaug now runs, `v0.1.2-0.20261208020729-ba2f781b74c6`, built from
+the head of `wip/cluster-integration` (ba2f781). Everything below is from that
+second build unless it says otherwise. The branch merges five pieces of
+work: the job
 probe (kata 7aks), both spellings of the proxy variables and `NO_PROXY`'s extra
 addresses (k42d, waxm), the job's passwd and group entries (f0az), the
 workspace's git repository (jmyt) and experiment 37. The client was built from
@@ -21,6 +27,13 @@ The install waited until no `r-*` pod was Ready on smaug.
   warden's journal shows one start (17:16:49) of this build.
 - `host-checksums.sh` before and after: identical (70815 lines).
 - Uninstall, join and invite were not run.
+
+For ba2f781 the three Linux suites passed on smaug first: the warden's unit
+tests (`just test-linux-unit smaug ./internal/warden`), and the integration
+tests of `./internal/warden` and `./internal/runner`. The install then waited
+for no `r-*` pod, the egress self-check passed, the second `install` said
+`nothing changed: no unit restarted`, the warden's journal showed one start,
+and `host-checksums.sh` before and after was identical (70815 lines).
 
 ## The probe still works
 
@@ -41,26 +54,48 @@ A bare `buildpack-deps:bookworm` job running `env | grep -i proxy | sort`:
 ```
 HTTPS_PROXY=http://10.78.0.1:3128
 HTTP_PROXY=http://10.78.0.1:3128
-NO_PROXY=localhost,127.0.0.1,::1,[::1],0.0.0.0,::,[::],r-0002bd7c18ced63d
+NO_PROXY=localhost,127.0.0.1,::1,0.0.0.0,::,r-6819a51c4f9091b7
 http_proxy=http://10.78.0.1:3128
 https_proxy=http://10.78.0.1:3128
-no_proxy=localhost,127.0.0.1,::1,[::1],0.0.0.0,::,[::],r-0002bd7c18ced63d
+no_proxy=localhost,127.0.0.1,::1,0.0.0.0,::,r-6819a51c4f9091b7
 ```
 
-Six variables, each lowercase equal to its uppercase.
+Six variables, each lowercase equal to its uppercase, and no bracketed entry.
+(On 1deaaab the value began `localhost,127.0.0.1,::1,[::1],0.0.0.0,::,[::]`.)
 
 A `python:3.13` job started `python3 -m http.server 8000 --bind ::` in the
-background. Without any exports, curl got 200 from all three, and after
-`pip install httplib2 pysocks` (through the proxy) httplib2 got 200 from the
-first two:
+background, ran `pip install httpx==0.28.1 requests httplib2 pysocks aiohttp`
+through the proxy, and exported nothing. curl matches the bare forms:
 
 ```
-http://0.0.0.0:8000/ 200
-http://[::]:8000/ 200
-http://[::1]:8000/ 200
-http://0.0.0.0:8000/ 200      (httplib2)
-http://[::]:8000/ 200         (httplib2)
+curl http://127.0.0.1:8000/ 200
+curl http://0.0.0.0:8000/ 200
+curl http://[::]:8000/ 200
+curl http://[::1]:8000/ 200
+httpx.Client() constructed
 ```
+
+Each Python client fetched the local server at both addresses (run
+`r-129156c4384f98f4`):
+
+```
+urllib   http://127.0.0.1:8000/ 200      urllib   http://0.0.0.0:8000/ 200
+requests http://127.0.0.1:8000/ 200      requests http://0.0.0.0:8000/ 200
+httplib2 http://127.0.0.1:8000/ 200      httplib2 http://0.0.0.0:8000/ 200
+httpx    http://127.0.0.1:8000/ 200      httpx    http://0.0.0.0:8000/ 200
+aiohttp  http://127.0.0.1:8000/ 200      aiohttp  http://0.0.0.0:8000/ 200
+```
+
+`urllib` does not match `::1` in `NO_PROXY` for a bracketed URL, so it sends
+`http://[::1]:8000/` to the proxy, which refuses it, as the Compose reference
+says:
+
+```
+urllib   http://[::1]:8000/ ERROR HTTPError HTTP Error 403: Forbidden
+```
+
+The runner's journal has `"host":"::1","port":8000,"decision":"deny","rule":"not-global:::1"`
+for that run, and no other `not-global` line.
 
 The Spanner emulator with its stock command, as a Compose pair in a scratch
 repo:
@@ -77,12 +112,11 @@ services:
 The job curled `http://spanner-emulator:9020/v1/projects/p/instanceConfigs`:
 `000` on the first try, `200` on the second, with the body
 `{"instanceConfigs":[{"name":"projects/p/instanceConfigs/emulator-config",...}]}`
-(run `r-503175b8592b123a`). The runner's journal has no line for that run
-beyond its submission, and none with `not-global`. A first attempt without
-`depends_on` got 502 from the proxy for every try: the service was never
-selected, so its name was not in `NO_PROXY` and the proxy could not resolve
-it. That is how Compose selects services (a job's `depends_on` pulls them
-in), not a fault.
+(run `r-d2185b2c93166fba`; the same on 1deaaab). The runner's journal has no
+`not-global` line for it. A first attempt on 1deaaab without `depends_on` got
+502 from the proxy for every try: the service was never selected, so its name
+was not in `NO_PROXY` and the proxy could not resolve it. That is how Compose
+selects services (a job's `depends_on` pulls them in), not a fault.
 
 ## Accounts
 
@@ -147,8 +181,8 @@ f2: 2 detached change
 
 ## All together
 
-One `python:3.13` job on the detached repo, with a local server on `0.0.0.0`,
-a 300 MiB write to `/tmp` and `sleep 25`:
+One `python:3.13` job on the detached repo (rerun on ba2f781), with a local
+server on `0.0.0.0`, a 300 MiB write to `/tmp` and `sleep 25`:
 
 ```
 git status: []
@@ -156,8 +190,8 @@ git diff: clean
 user: allmyram-job
 curl 0.0.0.0: 200
 done
-allmyram: run r-c618d9e40ee3731b used 392.7 MiB of memory at its peak and 5.3s of CPU time; /tmp held at most 300.0 MiB in memory, and at most 0 B sat on disk outside /workspace and pads
-allmyram: run r-c618d9e40ee3731b held 300.0 MiB in /tmp (memory, counts against --memory), largest /tmp/.cachedir 300.0 MiB; a cache there belongs in a pad (see --pad)
+allmyram: run r-ddb952f00a1ca417 used 392.6 MiB of memory at its peak and 5.6s of CPU time; /tmp held at most 300.0 MiB in memory, and at most 0 B sat on disk outside /workspace and pads
+allmyram: run r-ddb952f00a1ca417 held 300.0 MiB in /tmp (memory, counts against --memory), largest /tmp/.cachedir 300.0 MiB; a cache there belongs in a pad (see --pad)
 ```
 
 ## Mac mini
@@ -322,17 +356,19 @@ come from the status after each run.
   could not connect until the run ended, above); the Spanner emulator pair;
   an image whose `/etc/passwd` names uid 882.
 - On the Mac mini: NO_PROXY without the bracketed entries: not run on the
-  Mac. The build here still sets `[::1]` and `[::]`, which another branch is
-  removing because they crash httpx (`Invalid port: ':1]'`); curl
-  matches the bare forms, but other clients (Python's `urllib`, Node's
-  `fetch`) may need the bracketed ones; see the Compose reference.
+  Mac. The Mac runs here used a build that still set `[::1]` and `[::]`,
+  which crash httpx (`Invalid port: ':1]'`); the fix was checked on smaug only.
 - An image whose `/etc/passwd` already names the runner's uid (here 986):
   none that is pullable from an allowed registry is known, and one cannot be
   pushed. Unit tests and the warden's fake-CRI server test
   (`TestCreateKeepsAnImagePasswdThatNamesTheUID`) cover keeping that entry;
   no real container did, here or on the Mac.
-- Node's `fetch` and Go against the extra `NO_PROXY` addresses, and
-  `pysocks` itself (it was installed, not used).
+- Node's `fetch` and Go against the `NO_PROXY` addresses (without the
+  bracketed forms, Node's `fetch` is expected to send `[::1]` to the proxy),
+  and `pysocks` itself (it was installed, not used).
+- On smaug, the probe, passwd and workspace-repository steps were run on
+  1deaaab only; on ba2f781 only the suites, the install checks, the proxy
+  steps and the all-together job were run.
 - The sink, which this record did not query.
 - One run of the acceptance's own failed attempt: a `pause` job could not
   reach smaug for a moment (`connect over tailcat: context deadline
