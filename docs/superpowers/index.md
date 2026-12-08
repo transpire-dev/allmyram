@@ -11,6 +11,11 @@ the alternatives weighed, the evidence. Records are grouped by the work they
 belong to, newest first. Implementation plans are deleted once their branch
 merges, so none are listed; git history keeps them.
 
+## Client tunnel sharing
+
+- [Design](specs/2026-12-07-client-tunnel-sharing-design.md) (2026-12-07, draft)
+- The evidence is [experiment 38](../experiments/38-two-clients-one-tailcat-key.md).
+
 ## Jobs from Compose
 
 - [Design](specs/2026-11-30-compose-jobs-design.md) (2026-11-30)
