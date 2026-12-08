@@ -348,3 +348,13 @@ separately.
   without one) adds no entry to either, and a container that fails leaves
   the job without; the warden's journal says so in each case.
 - Services are not changed: they run as their image's user.
+
+### Terminals
+
+Jobs run under gVisor, which ignores a terminal's `VMIN` and `VTIME`
+settings. Reading a pseudo-terminal the job opened, in non-canonical mode
+with nothing queued, blocks: on Linux it would return at once, or after
+`VTIME`. With `O_NONBLOCK` the read fails with `EAGAIN` instead of
+returning 0. Code that polls a pty, such as a test that collects leftover
+input, should call `select` or `poll` before reading
+([experiment 37](../experiments/37-pty-read-under-gvisor.md)).
