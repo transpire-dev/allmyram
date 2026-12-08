@@ -76,6 +76,16 @@ type RunEnd struct {
 	Created, Finished                               time.Time
 	MemoryPeak, MemoryLimit                         int64
 	UsedGiBMinutes, ReservedGiBMinutes, CoreMinutes float64
+	// Discarded is what the job held in /tmp and wrote to its root
+	// filesystem at the most, both lost when it exits. It is nil when no
+	// probe measured it: unknown, not zero.
+	Discarded *DiscardedPeaks
+}
+
+// DiscardedPeaks are the peaks, in bytes, of what a job held in /tmp
+// (memory) and wrote to the rest of its root filesystem (disk).
+type DiscardedPeaks struct {
+	Tmp, Overlay int64
 }
 
 // HeartbeatMetrics returns a marshalled MetricsData for h.
@@ -147,24 +157,28 @@ func HeartbeatMetrics(r Resource, h Heartbeat) []byte {
 
 // RunEndLog returns a marshalled LogsData holding the run-end event for e.
 func RunEndLog(r Resource, e RunEnd) []byte {
+	attrs := []*commonpb.KeyValue{
+		strAttr("event.name", "allmyram.run.end"),
+		strAttr("run_id", e.RunID),
+		strAttr("reason", e.Reason),
+		intAttr("exit_code", int64(e.ExitCode)),
+		strAttr("created", e.Created.UTC().Format(time.RFC3339Nano)),
+		strAttr("finished", e.Finished.UTC().Format(time.RFC3339Nano)),
+		intAttr("memory_peak", e.MemoryPeak),
+		intAttr("memory_limit", e.MemoryLimit),
+		doubleAttr("used_gib_minutes", e.UsedGiBMinutes),
+		doubleAttr("reserved_gib_minutes", e.ReservedGiBMinutes),
+		doubleAttr("core_minutes", e.CoreMinutes),
+	}
+	if d := e.Discarded; d != nil {
+		attrs = append(attrs, intAttr("tmp_peak", d.Tmp), intAttr("overlay_peak", d.Overlay))
+	}
 	return logs(r, &logspb.LogRecord{
 		TimeUnixNano:         nanos(e.Finished),
 		ObservedTimeUnixNano: nanos(e.Finished),
 		SeverityNumber:       logspb.SeverityNumber_SEVERITY_NUMBER_INFO,
 		EventName:            "allmyram.run.end",
-		Attributes: []*commonpb.KeyValue{
-			strAttr("event.name", "allmyram.run.end"),
-			strAttr("run_id", e.RunID),
-			strAttr("reason", e.Reason),
-			intAttr("exit_code", int64(e.ExitCode)),
-			strAttr("created", e.Created.UTC().Format(time.RFC3339Nano)),
-			strAttr("finished", e.Finished.UTC().Format(time.RFC3339Nano)),
-			intAttr("memory_peak", e.MemoryPeak),
-			intAttr("memory_limit", e.MemoryLimit),
-			doubleAttr("used_gib_minutes", e.UsedGiBMinutes),
-			doubleAttr("reserved_gib_minutes", e.ReservedGiBMinutes),
-			doubleAttr("core_minutes", e.CoreMinutes),
-		},
+		Attributes:           attrs,
 	})
 }
 

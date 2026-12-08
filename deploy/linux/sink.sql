@@ -103,7 +103,12 @@ select runner,
        -- or that a restarted runner finished: unknown, not "used nothing".
        cast(attr(r.attributes, 'used_gib_minutes') as double) as used_gib_minutes,
        cast(attr(r.attributes, 'reserved_gib_minutes') as double) as reserved_gib_minutes,
-       cast(attr(r.attributes, 'core_minutes') as double) as core_minutes
+       cast(attr(r.attributes, 'core_minutes') as double) as core_minutes,
+       -- The most the job held in /tmp (memory) and wrote to the rest of its
+       -- root filesystem (disk), both lost when it ends; null when no probe
+       -- measured them (an older runner, or a build without the probe).
+       cast(attr(r.attributes, 'tmp_peak') as bigint) as tmp_peak,
+       cast(attr(r.attributes, 'overlay_peak') as bigint) as overlay_peak
 from log_records
 where attr(r.attributes, 'event.name') = 'allmyram.run.end';
 
