@@ -32,9 +32,10 @@ import (
 )
 
 // installEnv is a scratch HOME for `allmyram install --no-launchd`, with a
-// stand-in limactl.
+// stand-in limactl and, in tools, the directory that is the agent's PATH,
+// holding a stand-in git.
 type installEnv struct {
-	home, state, limactl string
+	home, state, limactl, tools string
 }
 
 // newInstallEnv points HOME at a new scratch directory. It is under /tmp, not
@@ -48,11 +49,16 @@ func newInstallEnv(t *testing.T) installEnv {
 	}
 	t.Cleanup(func() { os.RemoveAll(home) })
 	t.Setenv("HOME", home)
-	limactl := filepath.Join(home, "limactl")
-	if err := os.WriteFile(limactl, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+	limactl := fakeHostTool(t, home, "limactl", "limactl version 2.3.0")
+	tools := filepath.Join(home, "agent-path")
+	if err := os.Mkdir(tools, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	return installEnv{home: home, state: filepath.Join(home, "Library", "Application Support", "allmyram"), limactl: limactl}
+	fakeHostTool(t, tools, "git", "git version 2.54.0 (Apple Git-157)")
+	prev := launchAgentPATH
+	launchAgentPATH = tools
+	t.Cleanup(func() { launchAgentPATH = prev })
+	return installEnv{home: home, state: filepath.Join(home, "Library", "Application Support", "allmyram"), limactl: limactl, tools: tools}
 }
 
 func (e installEnv) path(parts ...string) string {
@@ -236,7 +242,8 @@ func TestInstallJoinWritesConfigThatLoads(t *testing.T) {
 		t.Errorf("stored registries %q", got)
 	}
 	plist := readFile(t, e.plist())
-	for _, want := range []string{e.path("bin", "allmyram"), e.path("runner.json"), "<key>KeepAlive</key>"} {
+	// The PATH the install checked git on.
+	for _, want := range []string{e.path("bin", "allmyram"), e.path("runner.json"), "<key>KeepAlive</key>", "<key>PATH</key>\n\t\t<string>" + e.tools + "</string>"} {
 		if !strings.Contains(plist, want) {
 			t.Errorf("plist lacks %q:\n%s", want, plist)
 		}
@@ -390,6 +397,20 @@ func TestInstallRefusesBadInputs(t *testing.T) {
 		"an unknown flag": {args: func(e installEnv) []string {
 			return []string{"--limactl", e.limactl, "--dist", "dist"}
 		}, want: "dist"},
+		"old git on the agent's PATH": {args: func(e installEnv) []string {
+			fakeHostTool(t, e.tools, "git", "git version 2.39.5 (Apple Git-154)")
+			return []string{"--limactl", e.limactl}
+		}, want: "sudo xcode-select -s /Applications/Xcode.app/Contents/Developer"},
+		"no git on the agent's PATH": {args: func(e installEnv) []string {
+			if err := os.Remove(filepath.Join(e.tools, "git")); err != nil {
+				panic(err)
+			}
+			return []string{"--limactl", e.limactl}
+		}, want: "git: not found"},
+		"old Lima": {args: func(e installEnv) []string {
+			fakeHostTool(t, e.home, "limactl", "limactl version 2.2.1")
+			return []string{"--limactl", e.limactl}
+		}, want: "limactl 2.2.1"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newInstallEnv(t)
@@ -442,6 +463,46 @@ func TestInstallHelpHidesTestFlag(t *testing.T) {
 	}
 }
 
+// The agent's PATH is the one launchd gives an agent that sets none:
+// _PATH_STDPATH in the SDK's <paths.h>. Writing it into the plist makes the
+// install's check and the runner see the same PATH.
+func TestLaunchAgentPATHIsLaunchdsDefault(t *testing.T) {
+	if launchAgentPATH != "/usr/bin:/bin:/usr/sbin:/sbin" {
+		t.Errorf("launchAgentPATH = %q", launchAgentPATH)
+	}
+}
+
+// The install checks git on the agent's PATH, in the agent's environment:
+// the installing shell's PATH and DEVELOPER_DIR, which pick another git, play
+// no part.
+func TestInstallChecksTheAgentsGitNotTheShells(t *testing.T) {
+	e := newInstallEnv(t)
+	shell := t.TempDir()
+	fakeHostTool(t, shell, "git", "git version 2.54.0 (Apple Git-157)")
+	t.Setenv("PATH", shell+":"+os.Getenv("PATH"))
+	t.Setenv("DEVELOPER_DIR", "/Applications/Xcode.app/Contents/Developer")
+	if err := os.WriteFile(filepath.Join(e.tools, "git"), []byte("#!/bin/sh\nif [ -n \"$DEVELOPER_DIR\" ]; then echo 'git version 2.54.0'; else echo 'git version 2.39.5 (Apple Git-154)'; fi\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	code, _, errs := e.install(t, "--limactl", e.limactl, "--name", "mac")
+	if code != 1 || !strings.Contains(errs, "git 2.39.5 at "+filepath.Join(e.tools, "git")) {
+		t.Errorf("exit %d, stderr %q; want 1 and the agent's git 2.39.5", code, errs)
+	}
+}
+
+// A git whose version can't be read is a warning: the install goes on.
+func TestInstallWarnsOnAnUnreadableGitVersion(t *testing.T) {
+	e := newInstallEnv(t)
+	fakeHostTool(t, e.tools, "git", "git, a build of our own")
+	code, out, errs := e.install(t, "--limactl", e.limactl, "--name", "mac")
+	if code != 2 {
+		t.Fatalf("exit %d, want 2 (awaiting a join); stderr: %s", code, errs)
+	}
+	if !strings.Contains(out, "warning: git at ") || !strings.Contains(out, "a build of our own") {
+		t.Errorf("output lacks the warning:\n%s", out)
+	}
+}
+
 // The agent's plist is valid even for paths with XML's special characters,
 // and keeps the runner alive and long enough to stop its VM.
 func TestPlistRendersValid(t *testing.T) {
@@ -452,6 +513,7 @@ func TestPlistRendersValid(t *testing.T) {
 	odd := `/Users/a&b <c> "d" 'e'/Library/Application Support/allmyram`
 	b, err := renderLaunchAgent(launchAgent{
 		Binary: odd + "/bin/allmyram", Config: odd + "/runner.json", StateDir: odd, Log: "/Users/a&b/Library/Logs/allmyram/runner.log",
+		Path: "/usr/bin:/bin:/usr/sbin:/sbin",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -464,17 +526,18 @@ func TestPlistRendersValid(t *testing.T) {
 		t.Fatalf("plutil -lint: %v: %s\n%s", err, out, b)
 	}
 	for keyPath, want := range map[string]string{
-		"Label":              "name.allmyram.runner",
-		"ProgramArguments.0": odd + "/bin/allmyram",
-		"ProgramArguments.1": "runner",
-		"ProgramArguments.2": "--config",
-		"ProgramArguments.3": odd + "/runner.json",
-		"WorkingDirectory":   odd,
-		"KeepAlive":          "true",
-		"RunAtLoad":          "true",
-		"ExitTimeOut":        "150",
-		"StandardOutPath":    "/Users/a&b/Library/Logs/allmyram/runner.log",
-		"StandardErrorPath":  "/Users/a&b/Library/Logs/allmyram/runner.log",
+		"Label":                     "name.allmyram.runner",
+		"ProgramArguments.0":        odd + "/bin/allmyram",
+		"ProgramArguments.1":        "runner",
+		"ProgramArguments.2":        "--config",
+		"ProgramArguments.3":        odd + "/runner.json",
+		"WorkingDirectory":          odd,
+		"KeepAlive":                 "true",
+		"RunAtLoad":                 "true",
+		"ExitTimeOut":               "150",
+		"StandardOutPath":           "/Users/a&b/Library/Logs/allmyram/runner.log",
+		"StandardErrorPath":         "/Users/a&b/Library/Logs/allmyram/runner.log",
+		"EnvironmentVariables.PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
 	} {
 		out, err := exec.Command(plutil, "-extract", keyPath, "raw", "-o", "-", p).Output()
 		if got := strings.TrimSpace(string(out)); err != nil || got != want {
