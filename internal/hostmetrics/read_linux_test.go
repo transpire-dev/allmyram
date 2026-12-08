@@ -32,9 +32,9 @@ const cpuPressureFixture = `some avg10=0.06 avg60=0.31 avg300=0.30 total=1095449
 full avg10=0.00 avg60=0.00 avg300=0.00 total=0
 `
 
-const statFixture = `cpu  100 20 300 4000 500 0 60 0 0 0
-cpu0 50 10 150 2000 250 0 30 0 0 0
-cpu1 50 10 150 2000 250 0 30 0 0 0
+const statFixture = `cpu  100 20 300 4000 500 0 60 0 70 8
+cpu0 50 10 150 2000 250 0 30 0 35 4
+cpu1 50 10 150 2000 250 0 30 0 35 4
 intr 12345
 ctxt 678
 `
@@ -106,8 +106,9 @@ func TestReadFixture(t *testing.T) {
 		MemPressure:       Pressure{SomeAvg10: 1.5, FullAvg10: 0.25},
 		CPUPressure:       Pressure{SomeAvg10: 0.06, FullAvg10: 0},
 		CPUIdle:           4000 + 500,
-		CPUTotal:          100 + 20 + 300 + 4000 + 500 + 0 + 60 + 0 + 0 + 0,
-		Cores:             2,
+		// guest and guest_nice (70, 8) are already in user and nice.
+		CPUTotal: 100 + 20 + 300 + 4000 + 500 + 0 + 60 + 0,
+		Cores:    2,
 	}
 	if got != want {
 		t.Fatalf("Read =\n%+v\nwant\n%+v", got, want)
