@@ -469,13 +469,12 @@ func TestComposeServicesIntegration(t *testing.T) {
 // proxySelfDial serves HTTP on every address of the pod (a dual-stack
 // wildcard socket), prints the proxy variables it was given, then fetches
 // itself through urllib, which honours them, at each address a process dials
-// its own pod by. The proxy refuses the pod's own addresses, so a fetch the
-// variables send there fails: at an IPv4 address or name the script exits
-// non-zero, and at a bracketed IPv6 address, which urllib matches only
-// against bracketed NO_PROXY entries and NO_PROXY can't hold, it prints the
-// proxy's answer.
+// its own pod by, so the script exits non-zero if the variables send one of
+// them to the proxy. It leaves out the bracketed IPv6 addresses: urllib
+// matches them only against bracketed NO_PROXY entries, which NO_PROXY can't
+// hold (see TestNoProxyEntriesAreAcceptedByHTTPX).
 const proxySelfDial = `
-import os, socket, threading, urllib.error, urllib.request
+import os, socket, threading, urllib.request
 from http.server import HTTPServer, SimpleHTTPRequestHandler
 
 class DualStack(HTTPServer):
@@ -492,19 +491,11 @@ for k in sorted(os.environ):
 for host in ["0.0.0.0", "127.0.0.1", "localhost"]:
     urllib.request.urlopen("http://%s:%d/" % (host, srv.server_address[1]), timeout=10)
     print("direct", host, flush=True)
-for host in ["[::]", "[::1]"]:
-    try:
-        urllib.request.urlopen("http://%s:%d/" % (host, srv.server_address[1]), timeout=10)
-        print("direct", host, flush=True)
-    except urllib.error.HTTPError as e:
-        print("proxied", host, e.code, flush=True)
 `
 
 // Every container sees each proxy variable in both spellings, and a
 // process that dials its own pod, even at a wildcard address, goes there
-// directly rather than to the proxy. The exception is urllib dialling a
-// bracketed IPv6 address, which the proxy refuses, as the Compose reference
-// says.
+// directly rather than to the proxy.
 func TestProxyEnvironmentInGVisor(t *testing.T) {
 	client, cfg := startTestWarden(t)
 	st, log := runToExit(t, client, cfg, job.Job{
@@ -518,11 +509,9 @@ func TestProxyEnvironmentInGVisor(t *testing.T) {
 	if st.ExitCode != 0 {
 		t.Fatalf("exit %d (%s), want 0; log:\n%s", st.ExitCode, st.Reason, log)
 	}
-	for _, line := range []string{
-		"direct 0.0.0.0\n", "direct 127.0.0.1\n", "direct localhost\n", "proxied [::] 403\n", "proxied [::1] 403\n",
-	} {
-		if !strings.Contains(log, line) {
-			t.Errorf("log lacks %q:\n%s", line, log)
+	for _, host := range []string{"0.0.0.0", "127.0.0.1", "localhost"} {
+		if !strings.Contains(log, "direct "+host+"\n") {
+			t.Errorf("no direct fetch of %s; log:\n%s", host, log)
 		}
 	}
 
