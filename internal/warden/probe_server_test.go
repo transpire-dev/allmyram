@@ -150,6 +150,19 @@ func TestProbeCountsATmpThatIsPartOfTheOverlayAsDisk(t *testing.T) {
 	}
 }
 
+// A walk that could not keep every directory says its names are partial.
+func TestProbeSaysWhenTheWalkCouldNotKeepEveryDirectory(t *testing.T) {
+	client, fake, run := probedRun(t, time.Now())
+	fake.execResult = fakeExec{stdout: probeJSON(t, probe.Report{Roots: []probe.RootReport{
+		{Path: "/", Device: 1, Filesystem: fsInfo(1), Walk: &probe.WalkResult{LargestIncomplete: true}},
+		{Path: "/tmp", Device: 2, Filesystem: fsInfo(1), Walk: &probe.WalkResult{}},
+	}})}
+	resp, err := client.Probe(context.Background(), ProbeRequest{RunID: run, Walk: true})
+	if err != nil || !resp.Truncated {
+		t.Errorf("Probe = %+v, %v; want it marked partial", resp, err)
+	}
+}
+
 // What the probe can't measure, and a run that has nothing to measure, are
 // refusals: the runner treats each as a missing sample.
 func TestProbeRefusals(t *testing.T) {

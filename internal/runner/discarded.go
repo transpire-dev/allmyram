@@ -82,10 +82,12 @@ type discardedSamples struct {
 	largestAt        int64
 	largestTruncated bool
 
-	inFlight                 bool
-	lastProbe, lastWalk      time.Time
-	walkedTmp, walkedOverlay int64 // the totals the last walk was started at
-	warned                   bool
+	inFlight            bool
+	lastProbe, lastWalk time.Time
+	// walkedTmp and walkedOverlay are the totals the last walk that worked
+	// was started at; walking, those of the walk in progress.
+	walkedTmp, walkedOverlay, walkingTmp, walkingOverlay int64
+	warned                                               bool
 }
 
 // beginProbe says whether to probe the run now, and if so marks one in
@@ -120,12 +122,20 @@ func (b *usageBook) sampled(runID string, resp warden.ProbeResponse, walked bool
 	if total := resp.TmpBytes + resp.OverlayBytes; walked && total >= d.largestAt {
 		d.largest, d.largestAt, d.largestTruncated = resp.Largest, total, resp.Truncated
 	}
-	big := resp.TmpBytes > NotableDiscardBytes || resp.OverlayBytes > NotableDiscardBytes
-	grown := resp.TmpBytes > d.walkedTmp || resp.OverlayBytes > d.walkedOverlay
-	if walked || !big || !grown || (!d.lastWalk.IsZero() && now.Sub(d.lastWalk) < every) {
+	if walked {
+		// The baseline moves only once a walk has worked, so one that failed
+		// is tried again.
+		d.walkedTmp, d.walkedOverlay = d.walkingTmp, d.walkingOverlay
 		return false
 	}
-	d.lastWalk, d.walkedTmp, d.walkedOverlay = now, resp.TmpBytes, resp.OverlayBytes
+	// The same filesystem must be big and have grown, so a small one growing
+	// does not set off a walk of a big one that has not.
+	notable := func(now, walkedAt int64) bool { return now > NotableDiscardBytes && now > walkedAt }
+	if !(notable(resp.TmpBytes, d.walkedTmp) || notable(resp.OverlayBytes, d.walkedOverlay)) ||
+		(!d.lastWalk.IsZero() && now.Sub(d.lastWalk) < every) {
+		return false
+	}
+	d.lastWalk, d.walkingTmp, d.walkingOverlay = now, resp.TmpBytes, resp.OverlayBytes
 	return true
 }
 
@@ -189,12 +199,13 @@ func (r *Runner) sampleDiscarded(ctx context.Context, wg *sync.WaitGroup, runID 
 // probe makes one Probe call and records its answer. It reports whether to
 // walk next. A probe that fails is a missing sample, not a failure of the
 // run: it is logged once per run.
-func (r *Runner) probe(ctx context.Context, runID string, walk bool) (walkNext bool) {
-	ctx, cancel := context.WithTimeout(ctx, probeWait)
+func (r *Runner) probe(runCtx context.Context, runID string, walk bool) (walkNext bool) {
+	ctx, cancel := context.WithTimeout(runCtx, probeWait)
 	defer cancel()
 	resp, err := r.backend.Probe(ctx, warden.ProbeRequest{RunID: runID, Walk: walk})
 	if err != nil {
-		if ctx.Err() == nil && r.usage.firstFailure(runID) {
+		// Not when the run has ended: its Stop cancels the probe in flight.
+		if runCtx.Err() == nil && r.usage.firstFailure(runID) {
 			r.log.Warn("usage probe unavailable; the run will report nothing for what its job left behind", "run_id", runID, "err", err)
 		}
 		return false

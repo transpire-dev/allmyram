@@ -5,6 +5,8 @@ package runner
 
 import (
 	"context"
+	"encoding/json"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -75,6 +77,7 @@ func TestDiscardedPeaksAndNamesAreKept(t *testing.T) {
 	tmp.Store(1300 * mib)
 	overlay.Store(40 * mib)
 	waitForWalks(t, g, 1)
+	waitForNames(t, g, id)
 	// The job deletes most of it, and the probes see that.
 	tmp.Store(200 * mib)
 	overlay.Store(20 * mib)
@@ -122,6 +125,21 @@ func TestWalkOnlyWhenBigAndGrownAndNotTooOften(t *testing.T) {
 	size.Store(NotableDiscardBytes + 50*mib)
 	waitForWalks(t, g, 2)
 	g.endRun(id)
+}
+
+// waitForNames waits until the run's usage holds names from a walk.
+func waitForNames(t *testing.T, g *testRig, id string) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if u := g.r.usage.report(id); u != nil && u.Discarded != nil && len(u.Discarded.Largest) > 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no walk's names kept within 2s")
+		}
+		time.Sleep(time.Millisecond)
+	}
 }
 
 func walkNames(r warden.ProbeRequest) []warden.ProbeDir {
@@ -236,5 +254,83 @@ func TestUsageIsRecordedBeforeTheSandboxStops(t *testing.T) {
 	rec := g.waitFor(id, func(r Record) bool { return r.State == Exited && r.Usage != nil })
 	if !rec.TeardownPending || rec.Usage.Discarded == nil || rec.Usage.Discarded.TmpPeakBytes != 7*mib || rec.Usage.MemoryPeakBytes != gibibyte {
 		t.Errorf("record %+v: want the usage written while the teardown is pending", rec)
+	}
+}
+
+// A walk that failed leaves the baseline where it was, so a stable big cache
+// is walked again, after walkEvery, rather than never named.
+func TestAFailedWalkIsTriedAgain(t *testing.T) {
+	g := newTestRig(t)
+	var walks atomic.Int32
+	id := g.discardedRun(func(ctx context.Context, r warden.ProbeRequest) (warden.ProbeResponse, error) {
+		if r.Walk && walks.Add(1) == 1 {
+			return warden.ProbeResponse{}, &warden.Error{Message: "the walk failed"}
+		}
+		return warden.ProbeResponse{TmpBytes: 2 * NotableDiscardBytes, Largest: walkNames(r)}, nil
+	})
+	waitForWalks(t, g, 2)
+	waitForNames(t, g, id)
+	g.endRun(id)
+}
+
+// A small filesystem growing must not walk a big one that has stopped.
+func TestSmallGrowthDoesNotWalkABigFilesystemThatStopped(t *testing.T) {
+	g := newTestRig(t)
+	var tmp, overlay atomic.Int64
+	tmp.Store(500 * mib)
+	id := g.discardedRun(func(ctx context.Context, r warden.ProbeRequest) (warden.ProbeResponse, error) {
+		return warden.ProbeResponse{TmpBytes: tmp.Load(), OverlayBytes: overlay.Load(), Largest: walkNames(r)}, nil
+	})
+	waitForWalks(t, g, 1)
+	waitForNames(t, g, id)
+	tmp.Store(400 * mib)
+	overlay.Store(mib)
+	before := len(g.backend.probeCalls())
+	waitForProbes(t, g, before+4)
+	time.Sleep(3 * g.r.walkEvery)
+	if got := countWalks(g); got != 1 {
+		t.Errorf("%d walks, want the one: /tmp shrank and the overlay is small", got)
+	}
+	g.endRun(id)
+}
+
+// The usage reaches the client through status and attach's final line as
+// the record holds it.
+func TestStatusAndAttachCarryTheUsage(t *testing.T) {
+	s := newSSHRig(t)
+	s.r.poll = 2 * time.Millisecond
+	s.r.probeEvery = 5 * time.Millisecond
+	s.backend.mu.Lock()
+	s.backend.probe = func(ctx context.Context, r warden.ProbeRequest) (warden.ProbeResponse, error) {
+		return warden.ProbeResponse{TmpBytes: 300 * mib, Largest: []warden.ProbeDir{{Path: "/tmp/.cache", Bytes: 290 * mib, Memory: true}}}, nil
+	}
+	s.backend.mu.Unlock()
+	repo, snap := s.seed(map[string]string{"a.txt": "a\n"})
+	id, err := s.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForProbes(t, s.testRig, 2)
+	waitForNames(t, s.testRig, id)
+	s.backend.setStatus(id, warden.StatusResponse{State: warden.StateExited, Reason: "Completed", Usage: warden.Usage{MemoryPeak: gibibyte, CPUUsec: 5e6}})
+	s.waitFor(id, func(r Record) bool { return finished(r) && !r.TeardownPending })
+
+	want := RunUsage{MemoryPeakBytes: gibibyte, CPUSeconds: 5, Discarded: &Discarded{TmpPeakBytes: 300 * mib,
+		Largest: []DirUsage{{Path: "/tmp/.cache", Bytes: 290 * mib, Memory: true}}}}
+	out, _, _ := s.run("status "+id, "")
+	var st statusLine
+	if err := json.Unmarshal([]byte(out), &st); err != nil || !reflect.DeepEqual(st.Usage, &want) {
+		t.Errorf("status %q: usage %+v (%v), want %+v", out, st.Usage, err, want)
+	}
+	out, _, _ = s.run("attach "+id, "")
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	var final finalLine
+	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &final); err != nil || !reflect.DeepEqual(final.Usage, &want) {
+		t.Errorf("attach output %q: usage %+v (%v), want %+v", out, final.Usage, err, want)
+	}
+	for _, field := range []string{`"memory_peak_bytes":1073741824`, `"cpu_seconds":5`, `"tmp_peak_bytes":314572800`, `"path":"/tmp/.cache"`, `"memory":true`} {
+		if !strings.Contains(out, field) {
+			t.Errorf("attach output %q lacks %s", out, field)
+		}
 	}
 }

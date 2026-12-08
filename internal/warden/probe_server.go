@@ -128,7 +128,9 @@ func probeResponse(stdout []byte) (ProbeResponse, error) {
 		if root.Walk == nil || (root.Path == "/tmp" && !tmpIsMemory) {
 			continue
 		}
-		resp.Truncated = resp.Truncated || root.Walk.Truncated
+		// Unreadable entries are not counted as incomplete: some of the
+		// image's own, like /root, always are.
+		resp.Truncated = resp.Truncated || root.Walk.Truncated || root.Walk.LargestIncomplete
 		for _, d := range root.Walk.Largest {
 			resp.Largest = append(resp.Largest, ProbeDir{Path: d.Path, Bytes: int64(d.AllocatedBytes), Memory: root.Path == "/tmp"})
 		}

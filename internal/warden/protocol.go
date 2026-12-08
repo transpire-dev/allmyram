@@ -160,8 +160,9 @@ type ProbeResponse struct {
 	// Largest names the directories the job wrote the most in, biggest
 	// first, from a walk of / and /tmp. Only with Walk.
 	Largest []ProbeDir `json:",omitempty"`
-	// Truncated says the walk stopped at a cap, so Largest may be missing a
-	// directory and its sizes are lower bounds. The totals are exact.
+	// Truncated says the walk stopped at a cap or could not keep every
+	// directory, so Largest may be missing one and its sizes are lower
+	// bounds. The totals are exact.
 	Truncated bool `json:",omitempty"`
 	Error     string
 	Detail    string `json:",omitempty"` // as in CreateResponse
