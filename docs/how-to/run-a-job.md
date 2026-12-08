@@ -251,6 +251,12 @@ allmyram: run r-5a90512c06d06232 held 1.3 GiB in /tmp (memory, counts against --
 - If the line says "at least", the runner could not look at every file in
   time, so a larger directory may exist.
 
+The disk figure covers the container's root filesystem. A directory the
+image declares as a `VOLUME`, such as `/var/lib/postgresql`, is a mount of
+its own and is not counted. An image whose `/tmp` has files in it, or
+declares it a `VOLUME`, has no memory `/tmp`: the first counts it as disk,
+the second not at all.
+
 The figures are samples taken while the job ran, every 10 seconds, so a job
 that writes a lot only in its last seconds can be under-reported. A runner
 that doesn't measure these, or a run it could not measure, prints nothing
