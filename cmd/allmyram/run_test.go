@@ -987,3 +987,48 @@ func TestRunVersion(t *testing.T) {
 		t.Errorf("version extra = %d, stdout %q, stderr %q; want 2 with usage", code, out, errs)
 	}
 }
+
+// run, attach and status try to renew the sink's host certificate when it
+// is due. A sink that cannot be reached is one warning, tried again only
+// after a while, and does not change how the command ends. cancel, which
+// must reach the runner without delay, and git-ssh, which runs inside run,
+// leave the sink alone.
+func TestRunnerCommandsRenewSink(t *testing.T) {
+	configPath, agent := laptopWithDayKey(t, time.Hour)
+	setSink(t, configPath, addSink(t, configPath, "collector"))
+	before := agent.Signs()
+	code, _, errs := runCmd(t, "status", "--config", configPath, "--runner", "smaug", "r-0123456789abcdef")
+	if code != 1 || !strings.Contains(errs, "could not reach runner") {
+		t.Errorf("status: code=%d stderr=%q, want 1 failing to reach the runner", code, errs)
+	}
+	if !strings.Contains(errs, `warning: could not renew sink "collector"'s host certificate`) || !strings.Contains(errs, "allmyram renew collector") {
+		t.Errorf("status stderr %q, want a warning that the sink could not be renewed, naming renew", errs)
+	}
+	if got := agent.Signs() - before; got != 0 {
+		t.Errorf("status asked the owner key for %d signatures, want none", got)
+	}
+
+	_, _, errs = runCmd(t, "status", "--config", configPath, "--runner", "smaug", "r-0123456789abcdef")
+	if strings.Contains(errs, "collector") {
+		t.Errorf("status straight after tried the sink again: %q", errs)
+	}
+
+	dir, err := laptopdir.Open(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(dir.File(laptopdir.SinkRenewTriedFile)); err != nil {
+		t.Fatal(err)
+	}
+	_, _, errs = runCmd(t, "cancel", "--config", configPath, "--runner", "smaug", "r-0123456789abcdef")
+	if strings.Contains(errs, "collector") {
+		t.Errorf("cancel tried the sink: %q", errs)
+	}
+	t.Setenv("ALLMYRAM_RUNNER", "smaug")
+	t.Setenv("ALLMYRAM_CONFIG", configPath)
+	t.Setenv("ALLMYRAM_VERBOSE", "")
+	_, _, errs = runCmd(t, "git-ssh", "allmyram", "git-upload-pack 'x'")
+	if strings.Contains(errs, "collector") {
+		t.Errorf("git-ssh tried the sink: %q", errs)
+	}
+}

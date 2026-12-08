@@ -46,11 +46,13 @@ type testRunner struct {
 	name    string
 	addr    string
 	hostKey ssh.Signer
-	srv     *sshsrv.Server
-	store   *savedTrust
-	logs    *lockedLog
-	down    atomic.Bool // dials fail while set
-	dials   atomic.Int32
+	// cert is the host certificate it started with.
+	cert  *ssh.Certificate
+	srv   *sshsrv.Server
+	store *savedTrust
+	logs  *lockedLog
+	down  atomic.Bool // dials fail while set
+	dials atomic.Int32
 	// failDials is how many more dials fail before the member answers.
 	failDials atomic.Int32
 	// lists is what a sink was sent by runner-list; nil for a runner.
@@ -188,7 +190,7 @@ func (n *runnerNet) serve(name string, hostKey ssh.Signer, cert *ssh.Certificate
 	t.Helper()
 	ownerPub, err := n.l.Dir.OwnerPub()
 	must(t, err)
-	r := &testRunner{name: name, hostKey: hostKey, store: &savedTrust{}, logs: &lockedLog{}}
+	r := &testRunner{name: name, hostKey: hostKey, cert: cert, store: &savedTrust{}, logs: &lockedLog{}}
 	cfg.Name = name
 	cfg.Owner = ownerPub
 	cfg.HostKey = hostKey

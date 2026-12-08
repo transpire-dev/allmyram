@@ -40,6 +40,10 @@ const (
 	// ClockOffsetFile caches the laptop's last NTP measurement of its own
 	// clock (see skew.LaptopOffset).
 	ClockOffsetFile = "clock-offset.json"
+	// SinkRenewTriedFile holds when the laptop last dialled the sink to
+	// renew its host certificate on its own (see
+	// owner.Laptop.RenewSinkCertIfDue), as unix seconds.
+	SinkRenewTriedFile = "sink-renew-tried"
 
 	DayKeyLock      = "day-key.lock"
 	RevocationsLock = "revocations.lock"
