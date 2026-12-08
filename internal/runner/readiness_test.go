@@ -272,7 +272,7 @@ func TestUnhealthyDetail(t *testing.T) {
 		}
 		head, rest, ok := strings.Cut(d, "\n--- end of its log ---\n")
 		if !ok || head != `service "db" did not become healthy after 3 checks: `+output[:warden.MaxReportBytes] || rest != tail[len(tail)-warden.MaxReportBytes:] {
-			t.Errorf("detail %q..., want the start of the output and the end of the log, %d bytes each", d[:100], warden.MaxReportBytes)
+			t.Errorf("detail %q..., want the start of the output and the end of the log, %d bytes each", d[:min(100, len(d))], warden.MaxReportBytes)
 		}
 	})
 }

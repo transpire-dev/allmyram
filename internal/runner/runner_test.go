@@ -1487,12 +1487,18 @@ func TestAttachToRunThatNeverStarted(t *testing.T) {
 		t.Fatalf("attach: %d %q", status, stderr)
 	}
 	var got finalLine
+	var truncated struct {
+		OutputTruncated *bool `json:"output_truncated"`
+	}
 	if err := json.Unmarshal([]byte(out), &got); err != nil {
 		t.Fatalf("attach output %q: %v", out, err)
 	}
+	if err := json.Unmarshal([]byte(out), &truncated); err != nil || truncated.OutputTruncated == nil || *truncated.OutputTruncated {
+		t.Errorf("attach output %q: want output_truncated present and false", out)
+	}
 	// The detail says why without naming the warden's own error, which is
 	// in the runner's log.
-	if got.State != Stopped || got.ExitCode != -1 || got.Reason != "StartFailed" || got.OutputTruncated ||
+	if got.State != Stopped || got.ExitCode != -1 || got.Reason != "StartFailed" ||
 		got.Detail == "" || strings.Contains(got.Detail, "boom") {
 		t.Errorf("attach's final line %+v, want a Stopped StartFailed run, exit -1, with a detail", got)
 	}
