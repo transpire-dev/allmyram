@@ -50,21 +50,21 @@ Read in tailcat v0.7.0 and tailscale.com at the pinned commit.
   local user can reach. Run as a subprocess they would need the tailcat
   binary and an unauthenticated port. Rejected.
 - A `Client` is made for one server address (`tailcat.NewClient(server)`).
-  So the shared thing is one `Client` per client key per member (runner or
+  So the shared thing is one `Client` per client key per destination (a runner or
   sink), not one per laptop. Case e shows several of them with one key work.
 - A `Client` with no `Key` makes an ephemeral node key; the server admits
   only keys on its list, with `AddAllowedClient` at runtime (`Listener.AllowClient`).
 
 ## Approaches
 
-1. **A holder process per member, a Unix socket, bytes copied (recommended).**
+1. **A holder process per destination, a Unix socket, bytes copied (recommended).**
    `allmyram tunnel`, started by the first client that needs it, owns the
    `Client` for one runner or sink. It listens on a Unix socket; for each
    accepted local connection it calls `DialTCPPort(22)` and `ProxyConns`.
    The local hop is a plain kernel Unix stream, which is not ours. Our
    request before the copy is nothing: clients dial only the SSH port (the
    sink's telemetry port is dialed by the sink, with its own key), so one
-   socket per member means the port is implied and no byte of ours is on
+   socket per destination means the port is implied and no byte of ours is on
    the wire. Costs: a second process to start, find, and replace; one extra
    copy of every byte (not measured); a holder's memory (not measured).
 2. **The first client process is the holder.** Same socket, no helper
@@ -87,7 +87,7 @@ Read in tailcat v0.7.0 and tailscale.com at the pinned commit.
    every runner and bounds concurrency. Set aside by Gavin; I agree.
 
 One holder for all members would save a process but share one lifetime and
-one failure; one holder per (client key, member) isolates a wedged `Client`
+one failure; one holder per (client key, destination) isolates a wedged `Client`
 to one runner. Per member.
 
 ## Design
@@ -111,12 +111,12 @@ the command line or in `ps`). It:
   dial, as today.
 - exits after 2 minutes with no open streams. That keeps the tunnel warm
   between a run's commands without leaving a process around. To exit it
-  unlinks the socket first, then keeps accepting until the queue is
-  empty for 100 ms and serves what arrived, and releases the lock only
-  when its `Client` is closed, so two clients with one key never overlap.
-  A starter that exits because the lock is held and finds no socket
-  retries, so a command arriving during the exit still gets a holder
-  within the 10 s window.
+  stops accepting and unlinks the socket, then accepts for 100 ms more;
+  if anything arrived it listens again and cancels the exit, otherwise it
+  closes its `Client` and releases the lock last, so two clients with one
+  key never overlap. A starter that exits because the lock is held and
+  finds no socket retries, so a command arriving during the exit still
+  gets a holder within the 10 s window.
 
 `<dir>` is `~/.config/allmyram/run`, mode 0700 (the user's own home, so no
 other user can reserve it and no `TMPDIR` can give two commands different
@@ -178,8 +178,9 @@ rebinds on link changes and re-handshakes after 15 s of silence on its own
 lets dials in flight finish and streams end under their own timeouts (so no
 stream is cut for another's failed dial, and a quiet push keeps going until
 git-ssh's own five-minute timeout), and builds a new `Client` when both are
-done. Streams do not have to be zero for dials to be refused, so a wedged
-`Client` is not fed requests forever. This rule is my inference from
+done. Bytes arriving on a surviving stream clear the mark (the link has
+recovered), so a quiet push that resumes does not lock `status` out; a
+wedged `Client` with no live stream is not fed requests forever. This rule is my inference from
 tailcat's behaviour, not tested.
 
 ### Security
@@ -251,8 +252,8 @@ the CLI reference. Files touched: 4 new, 3 changed.
 
 ## Recommendation
 
-Approach 1: a holder process per (client key, member), started on demand,
-2 minutes idle, a 0600 Unix socket per member that carries nothing but the
+Approach 1: a holder process per (client key, tailcat destination), started on demand,
+2 minutes idle, a 0600 Unix socket per destination that carries nothing but the
 SSH bytes, copied with tailcat's own `ProxyConns`. Nothing of ours rides on
 a tunnel, and every dial site changes through one existing seam.
 
