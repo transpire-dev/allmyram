@@ -27,10 +27,13 @@ about 1 ms round trip. Binaries were copied to `/tmp/tcs-spike-gavin` on smaug a
 
 ```sh
 go build -o tcs ./spike/tailcat_samekey          # GOOS=linux GOARCH=amd64 for smaug and onyx
+# 1. on the laptop: make the keys and stage the binary and key on the other hosts
 A=$(./tcs genkey kA); B=$(./tcs genkey kB)       # each prints its public key; the files hold the private keys
-./tcs serve -allow "$A,$B" -addrfile addr.txt   # on the server host
-scp -p kA addr.txt other-host:dir/              # kA and addr.txt are secrets: 0600, removed afterwards
-./tcs dial -key kA -addr @addr.txt -secs 50 -tag A1   # on each client host, in that directory
+# 2. on the server host, in its own terminal; it stays in the foreground
+./tcs serve -allow "$A,$B" -addrfile addr.txt
+# 3. once it has written addr.txt, copy the binary, kA and addr.txt (secrets: 0600, remove afterwards)
+#    to each client host, then on each client host
+./tcs dial -key kA -addr @addr.txt -secs 50 -tag A1
 ```
 
 Case b started the first `dial`, then the second 10 s later. The Mac server was run two ways: from
@@ -69,11 +72,10 @@ Logs that matter:
   logged none. Its `curaddr` moved from `192.168.1.189:65025` to the laptop's IPv6 address by
   `19:02:03`, and the second client's initiations (`19:02:02.265`, then every 5 s) got no response.
 - Case g. The first client re-handshakes at `19:07:38.772` ("stopped hearing back after 15
-  seconds") and gets a response at `:38.800`. The second client's last echo is `19:07:38.677`;
-  its next never answers, and it re-handshakes at `:53.853`. The first client's handshake was
-  answered at `:38.800`; the second client's last echo is at `:38.677` and the next never
-  answered; the second then handshook again at `:53.853` and got a response. That the two clients take the session from each other each time one gives up
-  waiting is an inference from this trace; no later echoes were watched.
+  seconds") and gets a response at `:38.800`. The second client's last echo is `19:07:38.677` and
+  its next never answers; it re-handshakes at `:53.853` and gets a response at `:53.886`. That the
+  two clients take the session from each other each time one gives up waiting is an inference
+  from this trace; no later echoes were watched.
 
 **Against a real runner (allmyram, this branch's client, `-verbose`).** The Mac mini, a run of
 `sleep 90` from a scratch repository, then `allmyram status --config ~/.config/allmyram-join/client.json --runner gavins-mac-mini -verbose
