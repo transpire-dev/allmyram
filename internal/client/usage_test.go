@@ -36,31 +36,31 @@ func TestUsageReport(t *testing.T) {
 		// Nothing notable: the figures, and no advice.
 		"quiet": {
 			usage: withDiscarded(runner.Discarded{TmpPeakBytes: 5 * mib, OverlayPeakBytes: 30 * mib}),
-			want:  []string{used + "; /tmp held at most 5.0 MiB, and at most 30.0 MiB sat on disk outside /workspace and pads"},
+			want:  []string{used + "; /tmp held at most 5.0 MiB in memory, and at most 30.0 MiB sat on disk outside /workspace and pads"},
 		},
 		"at the threshold is quiet": {
 			usage: withDiscarded(runner.Discarded{TmpPeakBytes: runner.NotableDiscardBytes}),
-			want:  []string{used + "; /tmp held at most 256.0 MiB, and at most 0 B sat on disk outside /workspace and pads"},
+			want:  []string{used + "; /tmp held at most 256.0 MiB in memory, and at most 0 B sat on disk outside /workspace and pads"},
 		},
 		"a big /tmp names its largest directory": {
 			usage: withDiscarded(runner.Discarded{TmpPeakBytes: 1300 * mib, Largest: []runner.DirUsage{
 				{Path: "/tmp/.rustup", Bytes: 1290 * mib, Memory: true}, {Path: "/var/tmp/x", Bytes: 2 * mib}}}),
 			want: []string{
-				used + "; /tmp held at most 1.3 GiB, and at most 0 B sat on disk outside /workspace and pads",
+				used + "; /tmp held at most 1.3 GiB in memory, and at most 0 B sat on disk outside /workspace and pads",
 				"allmyram: run " + run + " held 1.3 GiB in /tmp (memory, counts against --memory), largest /tmp/.rustup 1.3 GiB; a cache there belongs in a pad (see --pad)",
 			},
 		},
 		"a big /tmp with no directory named": {
 			usage: withDiscarded(runner.Discarded{TmpPeakBytes: 300 * mib}),
 			want: []string{
-				used + "; /tmp held at most 300.0 MiB, and at most 0 B sat on disk outside /workspace and pads",
+				used + "; /tmp held at most 300.0 MiB in memory, and at most 0 B sat on disk outside /workspace and pads",
 				"allmyram: run " + run + " held 300.0 MiB in /tmp (memory, counts against --memory); a cache there belongs in a pad (see --pad)",
 			},
 		},
 		"a big overlay": {
 			usage: withDiscarded(runner.Discarded{OverlayPeakBytes: 600 * mib, Largest: []runner.DirUsage{{Path: "/var/cache/x", Bytes: 600 * mib}}}),
 			want: []string{
-				used + "; /tmp held at most 0 B, and at most 600.0 MiB sat on disk outside /workspace and pads",
+				used + "; /tmp held at most 0 B in memory, and at most 600.0 MiB sat on disk outside /workspace and pads",
 				"allmyram: run " + run + " wrote 600.0 MiB to disk outside /workspace and pads, lost when it ends, largest /var/cache/x 600.0 MiB; a cache there belongs in a pad (see --pad)",
 			},
 		},
@@ -68,7 +68,7 @@ func TestUsageReport(t *testing.T) {
 			usage: withDiscarded(runner.Discarded{TmpPeakBytes: 400 * mib, OverlayPeakBytes: 500 * mib, LargestTruncated: true, Largest: []runner.DirUsage{
 				{Path: "/var/cache/x", Bytes: 480 * mib}, {Path: "/tmp/y", Bytes: 390 * mib, Memory: true}}}),
 			want: []string{
-				used + "; /tmp held at most 400.0 MiB, and at most 500.0 MiB sat on disk outside /workspace and pads",
+				used + "; /tmp held at most 400.0 MiB in memory, and at most 500.0 MiB sat on disk outside /workspace and pads",
 				"allmyram: run " + run + " held 400.0 MiB in /tmp (memory, counts against --memory), largest /tmp/y at least 390.0 MiB; a cache there belongs in a pad (see --pad)",
 				"allmyram: run " + run + " wrote 500.0 MiB to disk outside /workspace and pads, lost when it ends, largest /var/cache/x at least 480.0 MiB; a cache there belongs in a pad (see --pad)",
 			},

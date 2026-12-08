@@ -25,7 +25,7 @@ func (f *follower) reportUsage(u *runner.RunUsage) {
 		fmt.Fprintln(f.stderr, line)
 		return
 	}
-	fmt.Fprintf(f.stderr, "%s; /tmp held at most %s, and at most %s sat on disk outside /workspace and pads\n",
+	fmt.Fprintf(f.stderr, "%s; /tmp held at most %s in memory, and at most %s sat on disk outside /workspace and pads\n",
 		line, formatBytes(d.TmpPeakBytes), formatBytes(d.OverlayPeakBytes))
 	if d.TmpPeakBytes > runner.NotableDiscardBytes {
 		fmt.Fprintf(f.stderr, "allmyram: run %s held %s in /tmp (memory, counts against --memory)%s; a cache there belongs in a pad (see --pad)\n",
