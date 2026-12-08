@@ -83,18 +83,18 @@ dial_both() {   # laptop and smaug together for 30 s, on the address in addr.txt
 }
 
 # case A, the server from ssh
-ssh gavins-mac-mini "bash -c 'cd /tmp/tcs-lnp-9y0v && nohup ./tcs serve -allow $ALLOW -addrfile addr-A.txt > serve-ssh.log 2>&1 < /dev/null &'" \
+ssh gavins-mac-mini "bash -c 'cd /tmp/tcs-lnp-9y0v && rm -f addr-A.txt && nohup ./tcs serve -allow $ALLOW -addrfile addr-A.txt > serve-ssh.log 2>&1 < /dev/null &'" \
   && fetch_addr addr-A.txt && dial_both
 ssh gavins-mac-mini "bash -c 'pkill -f \"tcs serve -allow\"'"
 
 # case B, the server as a launchd job submitted from ssh
-ssh gavins-mac-mini "bash -c 'launchctl submit -l org.spike.lnp9y0v.submit -o /tmp/tcs-lnp-9y0v/serve-submit.log -e /tmp/tcs-lnp-9y0v/serve-submit.log -- /tmp/tcs-lnp-9y0v/tcs serve -allow $ALLOW -addrfile /tmp/tcs-lnp-9y0v/addr-B.txt < /dev/null'" \
+ssh gavins-mac-mini "bash -c 'rm -f /tmp/tcs-lnp-9y0v/addr-B.txt && launchctl submit -l org.spike.lnp9y0v.submit -o /tmp/tcs-lnp-9y0v/serve-submit.log -e /tmp/tcs-lnp-9y0v/serve-submit.log -- /tmp/tcs-lnp-9y0v/tcs serve -allow $ALLOW -addrfile /tmp/tcs-lnp-9y0v/addr-B.txt < /dev/null'" \
   && fetch_addr addr-B.txt && dial_both
 ssh gavins-mac-mini launchctl print gui/501/org.spike.lnp9y0v.submit   # domain = gui/501, spawn type = daemon (3)
 ssh gavins-mac-mini launchctl remove org.spike.lnp9y0v.submit
 
 # relayed round trip, laptop only, against a fresh server started from ssh
-ssh gavins-mac-mini "bash -c 'cd /tmp/tcs-lnp-9y0v && nohup ./tcs serve -allow $ALLOW -addrfile addr-relay.txt > serve-ssh2.log 2>&1 < /dev/null &'" \
+ssh gavins-mac-mini "bash -c 'cd /tmp/tcs-lnp-9y0v && rm -f addr-relay.txt && nohup ./tcs serve -allow $ALLOW -addrfile addr-relay.txt > serve-ssh2.log 2>&1 < /dev/null &'" \
   && fetch_addr addr-relay.txt \
   && TS_DEBUG_ALWAYS_USE_DERP=1 ./tcs dial -key kA -addr @addr.txt -secs 20 -tag relayed
 ssh gavins-mac-mini "bash -c 'pkill -f \"tcs serve -allow\"'"
