@@ -169,6 +169,24 @@ func TestRunnerMatchesGolden(t *testing.T) {
 	}
 }
 
+// The runner's unit sets its PATH to systemd's own fixed PATH for system
+// services (systemd.exec(5), $PATH), which allmyram-warden install checks git
+// on: the unit and the check can't disagree.
+func TestRunnerUnitSetsThePATHInstallChecks(t *testing.T) {
+	if RunnerPATH != "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin" {
+		t.Errorf("RunnerPATH = %q, want systemd's fixed PATH", RunnerPATH)
+	}
+	for _, f := range mustRunner(t) {
+		if f.Path == "/etc/systemd/system/allmyram-runner.service" {
+			if !strings.Contains(string(f.Content), "\nEnvironment=PATH="+RunnerPATH+"\n") {
+				t.Errorf("the runner's unit does not set PATH=%s:\n%s", RunnerPATH, f.Content)
+			}
+			return
+		}
+	}
+	t.Error("no runner unit rendered")
+}
+
 func TestSinkMatchesGolden(t *testing.T) {
 	files := mustSink(t)
 	checkGolden(t, "sink", files)

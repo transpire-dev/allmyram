@@ -30,6 +30,9 @@ Group=allmyram-runner
 SupplementaryGroups=allmyram-stage
 # git, run by the runner for each pushed repo, reads config from HOME.
 Environment=HOME=/var/lib/allmyram/runner
+# systemd's own PATH for services, set here because allmyram-warden install
+# checks the git on it (hostrender.RunnerPATH).
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin
 ExecStart=/usr/local/bin/allmyram runner -config /etc/allmyram/runner.json
 Restart=on-failure
 RestartSec=5
