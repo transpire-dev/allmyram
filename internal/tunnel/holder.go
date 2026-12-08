@@ -144,8 +144,10 @@ func (h *holder) serve(ctx context.Context, ready func()) error {
 			// already hold a new lock, and nothing can find our sockets: go,
 			// rather than linger beside it.
 			if err := h.stillOwnsDir(); err != nil {
+				// The files in the directory are no longer ours to remove: a
+				// replacement holder may have made them.
 				h.log.Printf("%v; exiting", err)
-				h.stop()
+				h.stopClients()
 				return nil
 			}
 			h.reapIdle()
@@ -436,6 +438,23 @@ func (h *holder) stop() {
 	h.stopped.Store(true)
 	h.closeListeners()
 	os.Remove(h.s.ConfigFile())
+	h.closeClients()
+}
+
+// stopClients is stop for a holder that no longer owns its directory: it
+// closes its listeners and Clients and leaves the files alone.
+func (h *holder) stopClients() {
+	h.stopped.Store(true)
+	h.mu.Lock()
+	for _, ml := range h.listeners {
+		ml.ln.Close()
+	}
+	h.listeners = nil
+	h.mu.Unlock()
+	h.closeClients()
+}
+
+func (h *holder) closeClients() {
 	h.mu.Lock()
 	dests := make([]*dest, 0, len(h.dests))
 	for _, d := range h.dests {

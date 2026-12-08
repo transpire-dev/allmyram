@@ -180,6 +180,26 @@ To check a run without following it:
 allmyram status --runner smaug r-0dc462353afcf868
 ```
 
+## If a command cannot reach the runner
+
+Commands reach runners through a small background process, `allmyram
+tunnel`, that they start themselves and that exits when nothing uses it (see
+[the tunnel](../reference/cli.md#the-tunnel)). If a command says the tunnel
+could not start or reach the runner, its error names the tunnel's log. If you want to
+see what it did, run the command again with `--verbose`, which prints the
+log's path, and read the file.
+
+If you think the tunnel is stuck, kill it. It comes back by itself the next
+time a command needs it:
+
+```sh
+pkill -f 'allmyram tunnel'
+```
+
+The commands running at that moment lose their connection; `run` and `attach`
+reconnect. If a command says the tunnel holder is wedged, the error gives its
+process ID: `kill -9` that process and run the command again.
+
 ## Stop a run
 
 Press Ctrl-C in `run` or `attach`. allmyram cancels the run and waits for

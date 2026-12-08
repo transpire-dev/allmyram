@@ -274,3 +274,88 @@ func TestHolderClosesItsClientAndExitsWhenIdle(t *testing.T) {
 		t.Errorf("the log does not show the idle close:\n%s", log)
 	}
 }
+
+// holderRSS is the holder's resident memory in MiB, from ps.
+func holderRSS(t *testing.T, cfg string) float64 {
+	t.Helper()
+	pid := holderPid(t, cfg)
+	out, err := exec.Command("ps", "-o", "rss=", "-p", fmt.Sprint(pid)).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kib float64
+	fmt.Sscan(string(out), &kib)
+	return kib / 1024
+}
+
+// TestHolderMemory reports (it asserts nothing) the holder's memory with no
+// Client, one, three, and during a large transfer; run it with -v.
+func TestHolderMemory(t *testing.T) {
+	t.Setenv("TUNNEL_TEST_CLIENT_IDLE", "2s")
+	t.Setenv("TUNNEL_TEST_MIN_LIFE", "5m")
+	home := shortHome(t)
+	dir := filepath.Join(home, "c")
+	cfg := writeConfig(t, dir, "tc.json", map[string]string{"a": "x"})
+	// Three servers, each a process with its own address.
+	var addrs [3]string
+	pub, _ := transport.LoadClientPublicKey(filepath.Join(dir, "tc.json"))
+	for i := range addrs {
+		keyFile, addrFile := filepath.Join(home, fmt.Sprintf("s%d.key", i)), filepath.Join(home, fmt.Sprintf("s%d.addr", i))
+		cmd := exec.Command(os.Args[0], "echo-server", keyFile, pub.String(), addrFile)
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { cmd.Process.Kill(); cmd.Wait() })
+		waitFor(t, "an echo server", func() bool { b, _ := os.ReadFile(addrFile); return len(b) > 0 })
+		b, _ := os.ReadFile(addrFile)
+		addrs[i] = string(b)
+	}
+	writeConfig(t, dir, "tc.json", map[string]string{"a": addrs[0], "b": addrs[1], "c": addrs[2]})
+	killHolders(t, cfg)
+
+	use := func(name string) net.Conn {
+		c, err := Dial(context.Background(), cfg, name, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := exchangeBytes(c, 1<<10, 1); err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	use("a").Close()
+	t.Logf("holder RSS with one Client: %.1f MiB", holderRSS(t, cfg))
+	use("b").Close()
+	use("c").Close()
+	t.Logf("holder RSS with three Clients: %.1f MiB", holderRSS(t, cfg))
+	time.Sleep(5 * time.Second) // each Client idles out after 2 s
+	t.Logf("holder RSS with no Client: %.1f MiB", holderRSS(t, cfg))
+
+	c, err := Dial(context.Background(), cfg, "a", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var peak float64
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-time.After(200 * time.Millisecond):
+				if r := holderRSS(t, cfg); r > peak {
+					peak = r
+				}
+			case <-stop:
+				return
+			}
+		}
+	}()
+	start := time.Now()
+	err = exchangeBytes(c, 512<<20, 9)
+	close(stop)
+	<-done
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("512 MiB each way through the holder took %v; peak holder RSS %.1f MiB", time.Since(start).Round(time.Millisecond), peak)
+}

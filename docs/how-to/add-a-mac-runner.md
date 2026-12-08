@@ -133,6 +133,21 @@ rerun with `--join`. [If the join
 fails](add-a-linux-runner.md#if-the-join-fails) on the Linux page lists the
 messages you may see and what each means; they are the same on a Mac.
 
+## Check that the runner answers during a run
+
+If you want to confirm the runner behaves under load, start a run that
+lasts, and ask for its state from another terminal while it runs. The
+run's ID is the job's hostname:
+
+```sh
+allmyram run --runner NAME --image docker.io/library/alpine:3.20 -- sh -c 'hostname; sleep 90'
+allmyram status --runner NAME RUN_ID   # from a second terminal, 30 s in
+```
+
+`status` should print at once, with `"state":"Running"`. If it waits for the
+run to end, two connections are fighting over the laptop's one tailcat key; see
+[the tunnel](../reference/cli.md#the-tunnel).
+
 ## Options
 
 - If you want to limit which registries jobs pull from, add

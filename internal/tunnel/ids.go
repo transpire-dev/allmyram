@@ -43,6 +43,9 @@ type Member struct {
 
 // Setup is what the tunnel derives from one client config.
 type Setup struct {
+	// GivenPath is the config's path as the caller gave it, made absolute. The
+	// holder is started with it, so it reads the same config and key lookup.
+	GivenPath string
 	// ConfigPath is the config's real path.
 	ConfigPath string
 	// KeyPath is the client's tailcat key file.
@@ -63,29 +66,20 @@ type Setup struct {
 // client's tailcat key is the one the client itself uses: the config's
 // tailcat_key, or tailcat.json beside the config as given (not beside the
 // target of a symlink).
-func Load(path string) (*Setup, error) { return LoadWithKey(path, "") }
-
-// LoadWithKey is Load with the key file named, when it is not empty.
-func LoadWithKey(path, keyPath string) (*Setup, error) {
+func Load(path string) (*Setup, error) {
 	given, err := filepath.Abs(path)
 	if err != nil {
 		return nil, err
 	}
-	// Symlinks are resolved before ".." is, as the kernel does.
-	real, err := filepath.EvalSymlinks(path)
+	real, err := realPath(path)
 	if err != nil {
-		return nil, err
-	}
-	if real, err = filepath.Abs(real); err != nil {
 		return nil, err
 	}
 	cfg, err := laptopdir.ReadConfig(real)
 	if err != nil {
 		return nil, err
 	}
-	if keyPath == "" {
-		keyPath = laptopdir.DefaultsBeside(given)(cfg.TailcatKey, laptopdir.TailcatKeyFile)
-	}
+	keyPath := laptopdir.DefaultsBeside(given)(cfg.TailcatKey, laptopdir.TailcatKeyFile)
 	priv, err := transport.LoadClientKey(keyPath)
 	if err != nil {
 		return nil, fmt.Errorf("the client's tailcat identity %s: %w", keyPath, err)
@@ -95,7 +89,7 @@ func LoadWithKey(path, keyPath string) (*Setup, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Setup{ConfigPath: real, KeyPath: keyPath, Key: priv, KID: hash16(pub.String())}
+	s := &Setup{GivenPath: given, ConfigPath: real, KeyPath: keyPath, Key: priv, KID: hash16(pub.String())}
 	s.Dir = filepath.Join(home, ".config", "allmyram", "run", s.KID)
 	add := func(name, addr string) {
 		s.Members = append(s.Members, Member{Name: name, Address: addr, ID: hash16(pub.String(), real, name, addr)})
@@ -197,4 +191,20 @@ func (s *Setup) EnsureDir() error {
 		}
 	}
 	return nil
+}
+
+// realPath resolves path's symlinks, "..", and a logical working directory
+// (a $PWD that goes through a symlink), as the kernel does.
+func realPath(path string) (string, error) {
+	if !filepath.IsAbs(path) {
+		wd, err := os.Getwd()
+		if err != nil {
+			return "", err
+		}
+		if wd, err = filepath.EvalSymlinks(wd); err != nil {
+			return "", err
+		}
+		path = wd + string(filepath.Separator) + path
+	}
+	return filepath.EvalSymlinks(path)
 }

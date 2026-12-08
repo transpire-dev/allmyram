@@ -52,8 +52,7 @@ func holderPid(t *testing.T, cfg string) int {
 // tunnelProcesses lists the live processes running the holder for cfg.
 func tunnelProcesses(t *testing.T, cfg string) []int {
 	t.Helper()
-	real, _ := filepath.EvalSymlinks(cfg)
-	out, _ := exec.Command("pgrep", "-f", "tunnel --config "+real).Output()
+	out, _ := exec.Command("pgrep", "-f", "tunnel --config "+cfg).Output()
 	var pids []int
 	for _, f := range strings.Fields(string(out)) {
 		if pid, err := strconv.Atoi(f); err == nil {

@@ -36,6 +36,14 @@ var loggedPaths sync.Map
 // is told once where the holder's log is, which is where tailcat's own lines
 // go.
 func Dial(ctx context.Context, configPath, name string, logOut io.Writer) (net.Conn, error) {
+	// A test binary that ran "tunnel ..." would run its whole test suite
+	// (flag parsing stops at the word), and each of those would start another.
+	// Only this package's own tests, which route "tunnel" to Main in TestMain,
+	// may start one from a test binary. The check comes before anything is
+	// created in the home directory.
+	if testing.Testing() && !startsFromTests {
+		return nil, errors.New("refusing to use a tunnel from a test binary; give the client Options.Dial")
+	}
 	// Checked here as well as where tailcat starts, so that a holder started
 	// without the variable cannot be used to get round the refusal.
 	if err := transport.RefuseDebugAddr(); err != nil {
@@ -83,10 +91,16 @@ func Dial(ctx context.Context, configPath, name string, logOut io.Writer) (net.C
 		}
 		// A starter that lost the race can report a holder ready just before
 		// the winner clears a killed holder's stale socket: try again.
-		if c, err := connect(ctx, s, m); err == nil {
-			return c, nil
-		} else if attempt >= 2 {
-			return nil, fmt.Errorf("the tunnel started but its socket does not answer: %w; its log is %s", err, s.LogPath())
+		var cerr error
+		for try := 0; try < 5; try++ {
+			var c net.Conn
+			if c, cerr = connect(ctx, s, m); cerr == nil {
+				return c, nil
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		if attempt >= 2 {
+			return nil, fmt.Errorf("the tunnel started but its socket does not answer: %w; its log is %s", cerr, s.LogPath())
 		}
 	}
 }
@@ -103,13 +117,6 @@ func connect(ctx context.Context, s *Setup, m Member) (net.Conn, error) {
 // startHolder runs `allmyram tunnel`, detached from this process, and waits on
 // its pipe. It returns the one line the started process wrote, "" for none.
 func startHolder(ctx context.Context, s *Setup, m Member) (string, error) {
-	// A test binary that ran "tunnel ..." would run its whole test suite
-	// (flag parsing stops at the word), and each of those would start another.
-	// Only this package's own tests, which route "tunnel" to Main in TestMain,
-	// may start one from a test binary.
-	if testing.Testing() && !startsFromTests {
-		return "", errors.New("refusing to start a tunnel from a test binary; give the client Options.Dial")
-	}
 	exe, err := os.Executable()
 	if err != nil {
 		return "", err
@@ -119,7 +126,7 @@ func startHolder(ctx context.Context, s *Setup, m Member) (string, error) {
 		return "", err
 	}
 	defer r.Close()
-	cmd := exec.Command(exe, "tunnel", "--config", s.ConfigPath, "--key", s.KeyPath, "--want", m.ID)
+	cmd := exec.Command(exe, "tunnel", "--config", s.GivenPath, "--want", m.ID)
 	cmd.ExtraFiles = []*os.File{w}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	err = cmd.Start()

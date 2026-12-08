@@ -24,6 +24,32 @@ writes everything runners ship, and a UI that runs only while you look.
 </figcaption>
 </figure>
 
+## How the client reaches a runner
+
+Several client processes run on a laptop at once: a `run` and a `status` for
+it, the git helper that sends the snapshot, other agents' runs. A runner
+keeps one WireGuard peer for each client key it admits, and the laptop has
+one client key, so if each process opened its own tailcat connection to a
+runner, the second would take the session from the first. Experiment 38
+watched it: the first connection stalled, or, against the Mac runner started
+by launchd, the second never connected. That was `status` hanging during a
+run.
+
+So the processes do not open their own. One small process, `allmyram tunnel`,
+holds a tailcat client for each runner, and each command connects to a Unix
+socket the tunnel listens on for that runner. The socket carries the SSH
+bytes and nothing else: no framing and no header of ours, which tailcat's
+own stream copy passes both ways, so SSH still runs end to end inside each
+command, and the tunnel never sees a key or a plaintext byte. Commands start the tunnel when it
+is not running, and it leaves when nothing is using it.
+
+The cost is a second process on the laptop, one more copy of every byte,
+about 40 MB of memory while it holds a runner's connection, and a shared
+fate: when the tunnel goes, every connection through it goes with it. Every command already
+survives a dropped connection, since the laptop sleeps and networks change,
+and `run` and `attach` reconnect on their own. That is why a changed config
+simply restarts the tunnel instead of teaching it to reload.
+
 ## One job, end to end
 
 The source goes out as a git snapshot; the output comes back as frames the

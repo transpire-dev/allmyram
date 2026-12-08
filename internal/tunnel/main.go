@@ -42,7 +42,6 @@ func Main(args []string, stderr io.Writer) int {
 	fs := flag.NewFlagSet("tunnel", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	configPath := fs.String("config", "", "the client config whose key this tunnel serves")
-	keyPath := fs.String("key", "", "the client's tailcat key file, when the config does not name it beside itself")
 	want := fs.String("want", "", "the socket id of the member the starting client needs")
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -57,7 +56,7 @@ func Main(args []string, stderr io.Writer) int {
 	if *configPath == "" || *want == "" {
 		return fail(errors.New("usage: allmyram tunnel --config PATH --want ID (Dial runs this; it is not for direct use)"))
 	}
-	s, err := LoadWithKey(*configPath, *keyPath)
+	s, err := Load(*configPath)
 	if err != nil {
 		return fail(err)
 	}

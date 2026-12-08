@@ -132,6 +132,21 @@ Bazzite, install gives allmyram's paths the labels the container policy
 gives containerd's, and checks that allmyram's containerd runs as
 `container_runtime_t`.
 
+## Check that the runner answers during a run
+
+If you want to confirm the runner behaves under load, start a run that
+lasts, and ask for its state from another terminal while it runs. The
+run's ID is the job's hostname:
+
+```sh
+allmyram run --runner NAME --image docker.io/library/alpine:3.20 -- sh -c 'hostname; sleep 90'
+allmyram status --runner NAME RUN_ID   # from a second terminal, 30 s in
+```
+
+`status` should print at once, with `"state":"Running"`. If it waits for the
+run to end, two connections are fighting over the laptop's one tailcat key; see
+[the tunnel](../reference/cli.md#the-tunnel).
+
 ## If the join fails
 
 After fixing the cause, start a new `allmyram invite` and rerun install

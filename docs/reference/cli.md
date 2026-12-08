@@ -25,6 +25,7 @@ another file.
 | `remove NAME` | drops a runner or the sink from `client.json` |
 | `sync-sink` | sends the sink the runner list and revocations, and renews its certificate when under 10 days are left |
 | `client-key` | prints this laptop's tailcat node key, creating it (mode 0600) the first time |
+| `tunnel` | the process every command above reaches a runner through; started by them, never by hand (see [the tunnel](#the-tunnel)) |
 
 `run`, `attach`, `status` and `cancel` take `--runner NAME`, the runner's
 name in `client.json`. They, `invite` and `join` take `--verbose`, which
@@ -344,6 +345,50 @@ against `ntp_server` (default `pool.ntp.org`, run by the
   `info` shows the last result.
 
 NTP only explains a refusal; the clocks' gap decides it.
+
+## The tunnel
+
+Every command that connects to a runner or the sink (`run`, `attach`,
+`status`, `cancel`, the git helper `run` starts, `renew`, `sync-sink`,
+trust sync and the owner commands that dial) connects through one
+`allmyram tunnel` process, started by whichever of them needs it. There is
+one per client tailcat key, so a laptop with two configs and two keys has two. The
+command, `allmyram tunnel --config PATH --want ID`, is not meant to be run by hand.
+
+A tailcat server keeps one peer per client key, so two client processes with
+the same key take the connection from each other; the tunnel is the one
+process that holds a tailcat client for each runner, and each command
+reaches it on a Unix socket carrying only its SSH bytes. [How the client
+reaches a runner](../explanation/how-allmyram-runs.md#how-the-client-reaches-a-runner)
+explains why.
+
+| Path (in `~/.config/allmyram/run/KID`, mode 0700) | Holds |
+|---|---|
+| `lock` | an fcntl lock the running tunnel holds; the file stays when it exits |
+| `config` | the real path of the config the tunnel serves; present while it is ready |
+| `log` | the tunnel's log, mode 0600, replaced each time a tunnel starts |
+| `MID.sock` | one socket per runner or sink in the config, mode 0600 |
+
+`KID` is the first 16 hex digits of a SHA-256 over the client's tailcat public
+key, and `MID` the same over the key, the config's real path, the member's
+name and its address. Neither names a member or shows an address, and
+neither do the tunnel's command line and log: tailcat's lines pass the
+same filter as `--verbose`, and each carries a short tag that tells one
+destination from another. A member that is added to the config or given a new
+address has a new `MID`.
+
+| Behaviour | |
+|---|---|
+| Start | a command that finds no socket for its member starts the tunnel, detached from its terminal, and waits up to 12 s for it |
+| Config change | a command whose member has no socket, because the config changed, makes the running tunnel exit and starts a new one; connections through the old one are cut, as by a dropped network, and `run` and `attach` reconnect |
+| Two configs, one key | the second config is refused, with an error naming the first |
+| Tailcat client | made on a destination's first connection, closed after 1 minute with no connection through it |
+| Exit | the tunnel exits when it holds no connection and no tailcat client, never earlier than 10 s after it was ready, and it removes its sockets and `config`; it also exits when its `lock` or `config` file is removed |
+| `SIGTERM` | closes every connection and exits |
+| A dial that fails | closes the local connection; the command's error names the tunnel's log. A tailcat client whose dial timed out (10 s) is replaced at once if nothing else uses it, and the dial is tried once more |
+| `--verbose` | `run`, `attach`, `status` and `cancel` print `tunnel log: PATH` once |
+
+The 1 minute, 10 s and 10 s are fixed, not settings.
 
 ## `client.json`
 
