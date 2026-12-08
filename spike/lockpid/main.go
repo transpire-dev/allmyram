@@ -49,10 +49,16 @@ func main() {
 		buf := make([]byte, 32)
 		n, _ := out.Read(buf)
 		want := strings.TrimSpace(string(buf[:n]))
-		fmt.Printf("holder pid %s (%s), query says %s\n", want, runtime.GOOS, query(lock))
+		got := query(lock)
+		fmt.Printf("holder pid %s (%s), query says %s\n", want, runtime.GOOS, got)
 		cmd.Process.Kill()
 		cmd.Wait()
-		fmt.Println("after kill -9:", query(lock))
+		after := query(lock)
+		fmt.Println("after kill -9:", after)
+		if want == "" || got != want || after != "free" {
+			fmt.Println("MISMATCH")
+			os.Exit(1)
+		}
 	}
 }
 

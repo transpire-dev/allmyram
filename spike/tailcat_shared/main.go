@@ -355,7 +355,10 @@ func main() {
 	c, _ := net.Dial("unix", hs[1].sock)
 	c.Write([]byte("hello\n"))
 	buf := make([]byte, 6)
-	io.ReadFull(c, buf)
+	c.SetReadDeadline(time.Now().Add(20 * time.Second))
+	if _, err := io.ReadFull(c, buf); err != nil || string(buf) != "hello\n" {
+		log.Printf("5c. PRECONDITION NOT MET: no echo before the restart: %v", err)
+	}
 	srvs[1].stop()
 	srvs[1].start(pub)
 	c.SetReadDeadline(time.Now().Add(60 * time.Second))
