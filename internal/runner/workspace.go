@@ -15,8 +15,11 @@ import (
 	"os"
 	"os/exec"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
+
+	"allmyram.org/internal/snapshot"
 )
 
 // workspaceLimits bounds what one snapshot may extract to.
@@ -32,9 +35,10 @@ type clientError struct{ msg string }
 func (e *clientError) Error() string { return e.msg }
 
 // prepareWorkspace extracts the snapshot sha from the bare repo at repoPath
-// into <StagingRoot>/<runID> and returns that directory. On failure it leaves
-// nothing behind.
-func (r *Runner) prepareWorkspace(ctx context.Context, repoPath, sha, runID string) (string, error) {
+// into <StagingRoot>/<runID>, gives it a git repository whose one commit is
+// the snapshot (on branch, the client's; "" for a detached HEAD), and returns
+// that directory. On failure it leaves nothing behind.
+func (r *Runner) prepareWorkspace(ctx context.Context, repoPath, sha, branch, runID string) (string, error) {
 	dir := r.stagingDir(runID)
 	if err := os.Mkdir(dir, 0o770); err != nil {
 		return "", err
@@ -47,7 +51,11 @@ func (r *Runner) prepareWorkspace(ctx context.Context, repoPath, sha, runID stri
 		return "", err
 	}
 	limits := workspaceLimits{bytes: r.cfg.MaxWorkspaceBytes, entries: r.cfg.MaxWorkspaceEntries}
-	if err := extractSnapshot(ctx, repoPath, sha, dir, limits); err != nil {
+	err := extractSnapshot(ctx, repoPath, sha, dir, limits)
+	if err == nil {
+		err = snapshot.InitWorkspaceRepo(ctx, repoPath, sha, branch, dir)
+	}
+	if err != nil {
 		os.RemoveAll(dir)
 		return "", err
 	}
@@ -322,6 +330,12 @@ func (x *extractor) add(h *tar.Header, content io.Reader) error {
 	name := strings.TrimSuffix(h.Name, "/")
 	if name == "" || path.IsAbs(name) || path.Clean(name) != name || name == ".." || strings.HasPrefix(name, "../") {
 		return fmt.Errorf("snapshot entry %q is not a path inside the workspace", h.Name)
+	}
+	// The workspace's own .git is made after extraction (InitWorkspaceRepo).
+	// Git cannot store such a path, so a snapshot holding one is not a
+	// snapshot a client's git made.
+	if slices.ContainsFunc(strings.Split(name, "/"), func(c string) bool { return strings.EqualFold(c, ".git") }) {
+		return fmt.Errorf("snapshot entry %q is or is under a path named .git, which git does not store", h.Name)
 	}
 	if x.seen[name] {
 		return fmt.Errorf("snapshot entry %q appears twice", h.Name)
