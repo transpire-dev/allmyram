@@ -225,6 +225,7 @@ have it, and a command that scans or packages `/workspace` sees `.git`.
 
 | Code | Meaning |
 |---|---|
+| 123 | the runner stopped the job because its disk was nearly full |
 | 124 | the job hit its time limit |
 | 125 | allmyram itself failed (a usage error or refused Compose file included), or the job never started (a service that never became healthy included) or lost its sandbox |
 | 126 | the runner restarted under the job, stayed unreachable for 10 minutes, or could not confirm a cancel |
@@ -244,7 +245,7 @@ A JSON object:
 | `run_id` | the run |
 | `state` | `Starting`, `WaitingForServices`, `Running`, `Exited` or `Stopped`; `WaitingForServices` means the job's container waits for services to pass their healthchecks |
 | `exit_code` | the job's exit code |
-| `reason` | why the run ended: `Completed`, `Error`, `OOMKilled`, `TimedOut`, `StartFailed`, `Cancelled` or `RunnerRestarted` |
+| `reason` | why the run ended: `Completed`, `Error`, `OOMKilled`, `TimedOut`, `DiskFull`, `StartFailed`, `Cancelled` or `RunnerRestarted`; `DiskFull` means the runner stopped the run because its disk was nearly full |
 | `detail` | why a run failed to start; for a service, its name, the last check's output and the end of its log |
 | `waiting_for` | while `WaitingForServices`, the services whose health a container not yet started still waits on |
 | `created`, `finished` | times |

@@ -51,6 +51,9 @@ const (
 	// ExitRunnerLost means the runner restarted under the run, or could not
 	// be reached for so long that the client gave up.
 	ExitRunnerLost = 126
+	// ExitDiskFull means the runner stopped the job because its disk was
+	// nearly full.
+	ExitDiskFull = 123
 	// ExitTimedOut means the runner stopped the job at its time limit, the
 	// status timeout(1) uses.
 	ExitTimedOut = 124
@@ -1316,6 +1319,9 @@ func (f *follower) conclude(final finalLine) int {
 	case final.Reason == "TimedOut":
 		fmt.Fprintf(f.stderr, "allmyram: run %s was stopped at its time limit\n", f.runID)
 		return ExitTimedOut
+	case final.Reason == "DiskFull":
+		fmt.Fprintf(f.stderr, "allmyram: run %s was stopped because runner %q's disk was nearly full\n", f.runID, f.c.name)
+		return ExitDiskFull
 	case final.Reason == "Cancelled":
 		fmt.Fprintf(f.stderr, "allmyram: run %s was cancelled\n", f.runID)
 		return ExitCancelled

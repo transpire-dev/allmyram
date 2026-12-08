@@ -92,6 +92,9 @@ type Runner struct {
 	// Create is in flight: its sandbox must not outlive the runner unseen.
 	starts sync.WaitGroup
 
+	// dataFloor is the free space the staging root's filesystem must keep.
+	dataFloor func() (uint64, error)
+
 	// pads keeps the scratch pads; nil when the config names no pads_root
 	// or the store could not be opened. padsCopied is set when its
 	// filesystem can't clone files, so pads are plain copies.
@@ -171,6 +174,7 @@ func New(cfg Config, b Backend) *Runner {
 		ctls:             map[string]*runCtl{},
 		ctx:              ctx,
 		cancel:           cancel,
+		dataFloor:        func() (uint64, error) { return floorFor(cfg.StagingRoot, uint64(cfg.DataFreeFloorBytes)) },
 	}
 	if cfg.PadsRoot != "" {
 		if err := r.openPads(); err != nil {
@@ -396,6 +400,9 @@ type outcome struct {
 var (
 	outcomeCancelled   = outcome{state: Stopped, reason: "Cancelled", exitCode: -1}
 	outcomeStartFailed = outcome{state: Stopped, reason: "StartFailed", exitCode: -1}
+	// outcomeDiskFull ends a run because the data filesystem fell under its
+	// free-space floor.
+	outcomeDiskFull = outcome{state: Stopped, reason: "DiskFull", exitCode: -1}
 	outcomeTimedOut    = outcome{state: Exited, reason: "TimedOut", exitCode: -1}
 	// outcomeRunnerRestarted ends a run the runner stopped because it was
 	// shutting down, or found left over at start.
@@ -540,6 +547,12 @@ func (r *Runner) Submit(ctx context.Context, req SubmitRequest) (string, error) 
 	r.submitMu.Lock()
 	prev, found, err := r.store.FindByIdempotencyKey(req.IdempotencyKey)
 	if err == nil && !found {
+		// Only a new run is refused for the disk: a repeated key finds the
+		// run it already has.
+		if err := r.checkDiskFloor(); err != nil {
+			r.submitMu.Unlock()
+			return "", err
+		}
 		// Owned and recorded before anything is started, so a cancel always
 		// finds an owner and a crash from here on leaves a record for
 		// Reconcile.
@@ -564,6 +577,38 @@ func (r *Runner) Submit(ctx context.Context, req SubmitRequest) (string, error) 
 		return prev.RunID, nil
 	}
 	return rec.RunID, r.start(rec, ctl)
+}
+
+// diskNearlyFullError is the refusal the client sees when the data filesystem
+// is under its floor. It names sizes only: no host paths.
+func diskNearlyFullError(free, floor uint64) error {
+	const gib = 1 << 30
+	return fmt.Errorf("the runner's disk is nearly full (%.1f GiB free; the runner keeps %.1f GiB free for its own use); try again when space has been freed",
+		float64(free)/gib, float64(floor)/gib)
+}
+
+// diskLow reports whether the staging root's filesystem has less free space
+// than the floor, and how much of each. A reading that fails is logged and
+// counts as not low: the runner's own trouble is not a reason to refuse or
+// stop a job.
+func (r *Runner) diskLow() (low bool, free, floor uint64) {
+	floor, err := r.dataFloor()
+	if err == nil {
+		free, err = freeBytesOn(r.cfg.StagingRoot)
+	}
+	if err != nil {
+		r.log.Error("free-space floor: cannot read the data filesystem", "err", err)
+		return false, 0, 0
+	}
+	return free < floor, free, floor
+}
+
+// checkDiskFloor refuses a new run while the data filesystem is under its floor.
+func (r *Runner) checkDiskFloor() error {
+	if low, free, floor := r.diskLow(); low {
+		return diskNearlyFullError(free, floor)
+	}
+	return nil
 }
 
 // checkSnapshot refuses a snapshot the runner doesn't have or can't run.
@@ -1256,6 +1301,10 @@ func (r *Runner) watch(ctl *runCtl, runID string, deadline <-chan time.Time) *ou
 			continue
 		}
 		statusFailing = false
+		if low, free, floor := r.diskLow(); low && st.State == warden.StateRunning {
+			r.log.Warn("the data disk is nearly full: stopping the run", "run_id", runID, "free_bytes", free, "floor_bytes", floor)
+			return &outcomeDiskFull
+		}
 		r.usage.polled(runID, st.Usage, time.Now())
 		if st.LogPath != "" && rec.LogPath == "" {
 			r.recordLogPath(runID, st.LogPath)

@@ -44,7 +44,7 @@ type Record struct {
 	// ExitCode is the job's exit status when Reason is "Completed", "Error"
 	// or "OOMKilled", and -1 when the job did not exit on its own.
 	ExitCode int
-	// Reason is one of "Completed", "Error", "OOMKilled", "TimedOut",
+	// Reason is one of "Completed", "Error", "OOMKilled", "TimedOut", "DiskFull",
 	// "Cancelled", "RunnerRestarted" or "StartFailed".
 	Reason string
 	PodIP  string
