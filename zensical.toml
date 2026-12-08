@@ -89,6 +89,7 @@ nav = [
             { "35. A probe program inside the sandbox" = "experiments/35-in-sandbox-probe.md" },
             { "36. Spanner Omni under gVisor" = "experiments/36-spanner-omni-under-gvisor.md" },
             { "37. Reading a pty under gVisor" = "experiments/37-pty-read-under-gvisor.md" },
+            { "38. Two clients, one tailcat key" = "experiments/38-two-clients-one-tailcat-key.md" },
         ] },
     ] },
 ]
