@@ -157,6 +157,36 @@ A job takes at most 8 pads. Pad options:
 | `fresh` | start the pad empty; not with `ro` |
 | `max=SIZE` | soft size limit, such as `2G`; a pad over it is reported and cleaned up first |
 
+### What `run` prints when the job ends
+
+When the runner measured the run, `run` prints this to stderr before any
+message about how the run ended, whatever its exit status:
+
+```
+allmyram: run RUN used MEM of memory at its peak and CPU of CPU time; /tmp held at most TMP in memory, and at most DISK sat on disk outside /workspace and pads
+```
+
+- `MEM` is the most memory the job's cgroup held. It includes `/tmp`.
+- `CPU` is the CPU time the job's cgroup used.
+- `TMP` is the most `/tmp` held, when it is a memory filesystem of its own,
+  which it is unless the image's `/tmp` has files in it. Then it is part of
+  the root filesystem and counts under `DISK`.
+- `DISK` is the most the job had written to its root filesystem, outside
+  `/workspace` and the pads, counted as the sandbox holds it, in whole pages.
+
+Without the measurement, as from a runner that doesn't make it, the line
+is left out; a run measured only by its cgroup ends the line after `CPU`.
+When `TMP` or `DISK` is over 256 MiB there is one more line for each:
+
+```
+allmyram: run RUN held TMP in /tmp (memory, counts against --memory), largest PATH SIZE; a cache there belongs in a pad (see --pad)
+allmyram: run RUN wrote DISK to disk outside /workspace and pads, lost when it ends, largest PATH SIZE; a cache there belongs in a pad (see --pad)
+```
+
+`, largest PATH SIZE` is the biggest directory the runner's walk found there
+(`at least SIZE` when the walk stopped early); it is left out when the walk
+found none.
+
 ## Exit codes
 
 `run` and `attach` exit with the job's exit status, except:
@@ -188,6 +218,23 @@ A JSON object:
 | `created`, `finished` | times |
 | `teardown_pending` | the run ended but its sandbox isn't stopped yet |
 | `pads` | what became of each scratch pad |
+| `usage` | what the run used; see below. Absent for a run nothing was measured for, as one an older runner finished |
+
+`usage`, once the run has ended:
+
+| Field | Meaning |
+|---|---|
+| `memory_peak_bytes` | the most memory the job's cgroup held, `/tmp` included |
+| `cpu_seconds` | CPU time the job's cgroup used |
+| `discarded` | what the job left behind; absent when no measurement worked |
+| `discarded.tmp_peak_bytes` | the most `/tmp` held in memory; 0 when `/tmp` is part of the root filesystem |
+| `discarded.overlay_peak_bytes` | the most the job had written to its root filesystem, outside `/workspace` and pads: disk |
+| `discarded.largest` | up to 10 directories, biggest first, from the walk nearest each peak: `path`, `bytes`, and `memory` true for `/tmp`'s. Present only when a walk ran, which needs `tmp_peak_bytes` or `overlay_peak_bytes` over 256 MiB |
+| `discarded.largest_truncated` | a walk stopped at a cap or could not keep every directory, so `largest` is a lower bound |
+
+Both peaks are the largest of samples taken while the job ran, not of every
+moment. The [Linux runner reference](linux-runner.md#the-probe) says how
+they are measured.
 
 ## `allmyram init`
 

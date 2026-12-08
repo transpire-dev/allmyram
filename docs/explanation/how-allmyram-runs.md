@@ -201,6 +201,40 @@ container gets `HOME=/tmp` unless the job sets `HOME`, so caches written
 under `HOME` are memory too, unless the image's `/tmp` has files or the
 image declares `VOLUME /tmp`, when they are on disk.
 
+### What a job left behind
+
+Everything a job writes outside `/workspace` and its pads, in `/tmp` or the
+rest of its root filesystem, is lost when its container exits. gVisor frees
+the memory behind `/tmp` and deletes the overlay's file as the container ends,
+before the warden can look, and nothing outside the sandbox can name files
+inside it. So allmyram measures while the job runs, and keeps the peaks.
+
+allmyram keeps `HOME` in `/tmp` and reports what that cost instead of moving
+it. Every ten seconds the runner has the warden run a small program, the
+probe, inside the job's container (`ExecSync`, as a healthcheck runs). It
+reads `statfs` of `/` and `/tmp`, which gVisor answers exactly and at once:
+`/tmp` is memory, and counts against the job's limit, and `/` is disk. When
+either holds more than 256 MiB and has grown, the probe also walks the tree
+to name the largest directories, at most once a minute, because a walk costs
+the job's own CPU. Walking is needed for names only. Under gVisor a walk
+undercounts small files in `/tmp`, which `statfs` doesn't, so the totals
+come from `statfs` and the names from the walk
+([experiment 35](../experiments/35-in-sandbox-probe.md)).
+
+It is a sample, not a trace. The runner keeps each peak over the samples,
+and a job that writes everything in its last ten seconds, or fills and then
+empties `/tmp` between two samples, can be missed. A run's usage, with these
+peaks, is written to its record as the run ends, so the client shows it
+without waiting for the sandbox to be torn down, and it is lost only if the
+runner restarts mid-run. The sink gets the two peaks and never a directory
+name, since a name can say what a job is.
+
+Why not a first process of our own that walks at exit? It would change what
+every job runs as its first process. Running the probe beside the job leaves
+the job's command as written, and costs a file and a brief process the job
+can see. The [Linux runner reference](../reference/linux-runner.md#the-probe)
+lists both.
+
 ## Scratch pads
 
 A scratch pad is a named cache directory that a runner keeps between jobs: a

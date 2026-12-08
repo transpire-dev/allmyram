@@ -215,6 +215,49 @@ waited for its services, say), lost its sandbox, or was cut off by a runner
 restart publishes nothing. [How allmyram runs](../explanation/how-allmyram-runs.md#scratch-pads)
 explains how pads are cloned and published.
 
+## See what a job used and threw away
+
+When the job ends, `allmyram run` prints one line to stderr about what the
+run used:
+
+```
+allmyram: run r-5a90512c06d06232 used 2.0 GiB of memory at its peak and 1m30s of CPU time; /tmp held at most 1.3 GiB in memory, and at most 30.0 MiB sat on disk outside /workspace and pads
+```
+
+It says the most memory the job used (its `/tmp` counts, because `/tmp` is
+memory), the CPU time it used, the most its `/tmp` held, and the most that
+sat on disk outside `/workspace` and your pads. Both of the last two are
+discarded when the job ends. `allmyram status` shows the same figures as
+JSON, under `usage`
+([fields](../reference/cli.md#allmyram-status-output)).
+
+Quiet runs print only that line. When `/tmp` held more than 256 MiB, or the
+job wrote more than 256 MiB outside `/workspace` and pads, a second line
+names where and says what to do:
+
+```
+allmyram: run r-5a90512c06d06232 held 1.3 GiB in /tmp (memory, counts against --memory), largest /tmp/.rustup 1.3 GiB; a cache there belongs in a pad (see --pad)
+```
+
+- If the line is about `/tmp`, that is memory. It counts against `--memory`,
+  so a cache there can be what pushes a job over its limit, and it is gone
+  at the end, so the next run downloads it again.
+- If the line is about disk, the job wrote files that are gone at the end.
+  Nothing caps them yet: they use the runner's disk while the job runs.
+- Either way, a cache belongs in a pad. Point the tool's own setting at a
+  pad, as [Keep caches between jobs](#keep-caches-between-jobs) shows.
+  The `largest` directory is where to look. For `/tmp/.rustup`, that is
+  `RUSTUP_HOME`.
+- If the line says "at least", the runner could not look at every file in
+  time, so a larger directory may exist.
+
+The figures are samples taken while the job ran, every 10 seconds, so a job
+that writes a lot only in its last seconds can be under-reported. A runner
+that doesn't measure these, or a run it could not measure, prints nothing
+about them. [How allmyram measures this](../explanation/how-allmyram-runs.md#what-a-job-left-behind)
+says how, and the [reference](../reference/linux-runner.md#the-probe) says
+what runs in your container to do it.
+
 ## Use the GPU (beta)
 
 On a runner [with a GPU](give-a-runner-a-gpu.md), add `--gpu`. Only the
