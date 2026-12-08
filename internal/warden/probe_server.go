@@ -123,8 +123,11 @@ func probeResponse(stdout []byte) (ProbeResponse, error) {
 	// the image declares no VOLUME there. With files in it, /tmp is part of
 	// the overlay, disk, and / already counts and names its files. A VOLUME
 	// is a host directory on another device, whose statfs is the host
-	// filesystem's: it is in neither figure.
-	tmpIsMemory := tmp.Device != overlay.Device && tmp.Filesystem.Type == unix.TMPFS_MAGIC
+	// filesystem's: it is in neither figure. A type of 0 is a probe from an
+	// earlier build, still mounted in a job that outlived its warden: it
+	// reports no type, so a /tmp of its own is taken for the tmpfs.
+	tmpType := tmp.Filesystem.Type
+	tmpIsMemory := tmp.Device != overlay.Device && (tmpType == unix.TMPFS_MAGIC || tmpType == 0)
 	if tmpIsMemory {
 		resp.TmpBytes = int64(tmp.Filesystem.UsedBytes)
 	}

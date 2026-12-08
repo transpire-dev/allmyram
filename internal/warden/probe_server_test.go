@@ -181,6 +181,24 @@ func TestProbeCountsATmpVolumeAsNeitherMemoryNorTheOverlay(t *testing.T) {
 	}
 }
 
+// A job started before the warden was upgraded keeps the earlier probe's
+// file mounted, and that probe reports no filesystem type: a /tmp on its own
+// device is then taken for gVisor's tmpfs, as that probe's warden took it.
+func TestProbeFromAnEarlierBuildCountsATmpOfItsOwnAsMemory(t *testing.T) {
+	client, fake, run := probedRun(t, time.Now())
+	fake.execResult = fakeExec{stdout: probeJSON(t, probe.Report{Roots: []probe.RootReport{
+		{Path: "/", Device: 1, Filesystem: &probe.FSInfo{TotalBytes: 1 << 40, UsedBytes: 5 << 20}},
+		{Path: "/tmp", Device: 2, Filesystem: &probe.FSInfo{TotalBytes: 1 << 40, UsedBytes: 300 << 20}},
+	}})}
+	resp, err := client.Probe(context.Background(), ProbeRequest{RunID: run})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.TmpBytes != 300<<20 || resp.OverlayBytes != 5<<20 {
+		t.Errorf("Probe = %+v, want 300 MiB in memory and 5 MiB on disk", resp)
+	}
+}
+
 // A walk that could not keep every directory says its names are partial.
 func TestProbeSaysWhenTheWalkCouldNotKeepEveryDirectory(t *testing.T) {
 	client, fake, run := probedRun(t, time.Now())
