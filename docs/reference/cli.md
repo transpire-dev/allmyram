@@ -165,7 +165,7 @@ the job's user, and a git repository there:
 | Git sees | Value |
 |---|---|
 | `HEAD` | the snapshot commit: a commit made by `allmyram run` (author `allmyram <allmyram@localhost>`, message `allmyram run`) whose tree is the working tree as sent |
-| history | none. The commit has no parents, so `git log` shows one commit; the commit your `HEAD` was at is not in the repository |
+| history | none. The repository is shallow at the snapshot: `git log` shows one commit, and `git cat-file -p HEAD` still names the commit your `HEAD` was at as its parent, which is not in the repository |
 | branch | the branch your working tree is on; a detached `HEAD` when it was detached, or its name is not a valid branch name |
 | index | the snapshot's tree; `git status` is clean until the job changes something |
 | objects | the snapshot commit's own, copied; no other snapshot's and no link to the runner's repository store |
@@ -182,7 +182,8 @@ file once to find the tree clean (0.12 s for that tree).
 A snapshot holding a path named `.git`, at any depth, is refused. Git does
 not store such a path, so only a hand-built repository has one. Scratch pads
 cannot be mounted at or under `/workspace`, so none appears in `git status`.
-A job whose image has no git is unaffected.
+The `.git` directory is there for every job; an image without git need not
+have it, and a command that scans or packages `/workspace` sees `.git`.
 
 ## Exit codes
 
