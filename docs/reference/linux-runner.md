@@ -287,6 +287,16 @@ fraction of a second (a walk, up to 6 seconds), running as the job's user
 with no capabilities. The job's command and first process are as written.
 The probe's output goes to the warden, never to the job.
 
+The probe has one more command, `accounts`. When a run is created, before
+the job's container starts, the warden starts a short container of the job's
+image in the run's pod, running `/.allmyram-probe accounts` with the probe
+mounted read-only and nothing else (the job's uid and gid, no capabilities,
+no new privileges, no workspace). It prints the image's `/etc/passwd` and
+`/etc/group` as JSON, and the warden writes copies with the job's uid and gid
+added ([the job's user](compose.md#the-jobs-user-and-group)). The image's
+files are read inside the sandbox only, never by the warden. A warden with
+no probe starts no such container and logs that the job's uid has no entry.
+
 The runner asks the warden for a measurement of each running job:
 
 | | Totals | Walk |

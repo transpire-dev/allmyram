@@ -336,9 +336,11 @@ separately.
 - If the image has an entry named `allmyram-job` for another id, the new
   entry is named `allmyram-job-` and the id.
 - The warden finds the image's files by starting a short container of the
-  job's image that runs `head` on them. An image with no `head` (a
-  distroless or `scratch` image) gets no entry in either file, and its job
-  runs as before: the uid has no name, and the runner's log says so. A file
-  the image lacks, or one over 1 MiB, is not used and gets no entry; the
-  other file still does.
+  job's image that runs [the probe](linux-runner.md#the-probe)'s `accounts`
+  command, so the image needs no `head`, shell or any tool: distroless and
+  `scratch` images get an entry too. An image with no `/etc/passwd` or
+  `/etc/group` gets a file holding just the new line. A file over 1 MiB, or
+  one that is not a regular file, is not used: the job runs without an
+  entry, as does a job on a warden that has no probe, and the runner's log
+  says so.
 - Services are not changed: they run as their image's user.

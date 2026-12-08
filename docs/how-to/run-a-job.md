@@ -220,9 +220,8 @@ allmyram run --runner smaug --image docker.io/library/rust:1.91.0-slim \
 - The job runs as an unprivileged user that the image's `/etc/passwd` does
   not name. allmyram adds it as `allmyram-job` (home `/tmp`) to a read-only
   copy of the image's `/etc/passwd` and `/etc/group`, so `ssh-keygen`,
-  libpq and Python's `getpass` find a user name; an image with no `head`
-  gets no entry
-  ([details](../reference/compose.md#the-jobs-user-and-group)).
+  libpq and Python's `getpass` find a user name, whatever tools the image
+  has ([details](../reference/compose.md#the-jobs-user-and-group)).
 
 `allmyram status` shows what became of each pad. A run that was cancelled,
 failed to start, ended before its job's own container started (while it
