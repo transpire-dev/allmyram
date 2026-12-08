@@ -527,3 +527,43 @@ func TestStopReportsWhetherTheJobStartedInGVisor(t *testing.T) {
 		stopSays(runID, nil)
 	})
 }
+
+// The job's uid has no entry in the image's passwd, so the warden adds one
+// to a per-run copy: tools that look the user up work, the image's own
+// entries stay, and the copy is read-only.
+func TestJobUIDHasAPasswdEntry(t *testing.T) {
+	client, cfg := startTestWarden(t)
+	script := `
+set -u
+id -un; id -gn
+python3 -c 'import getpass; print("getpass:", getpass.getuser())'
+ssh-keygen -q -t ed25519 -N '' -f /tmp/k && echo "ssh-keygen: ok"
+grep '^nobody:' /etc/passwd
+grep '^root:' /etc/passwd
+if echo x >> /etc/passwd; then echo "passwd: writable"; else echo "passwd: read-only"; fi
+`
+	st, log := runToExit(t, client, cfg, job.Job{
+		Image: "docker.io/library/buildpack-deps:bookworm", Command: []string{"sh", "-c", script}, Limits: limits(512),
+	})
+	t.Logf("log:\n%s", log)
+	if st.ExitCode != 0 {
+		t.Fatalf("exit %d (%s), want 0", st.ExitCode, st.Reason)
+	}
+	for _, want := range []string{
+		"allmyram-job\n", "getpass: allmyram-job", "ssh-keygen: ok", "root:x:0:0:root:/root:/bin/bash", "nobody:x:65534:", "passwd: read-only",
+	} {
+		if !strings.Contains(log, want) {
+			t.Errorf("log lacks %q", want)
+		}
+	}
+}
+
+// An image with no head or no /etc/passwd, such as a scratch image, runs as
+// it always has, with nothing mounted over its files.
+func TestJobInAnImageWithNoPasswdStillRuns(t *testing.T) {
+	client, cfg := startTestWarden(t)
+	st, log := runToExit(t, client, cfg, job.Job{Image: "docker.io/library/hello-world:latest", Command: []string{"/hello"}, Limits: limits(256)})
+	if st.ExitCode != 0 || !strings.Contains(log, "Hello from Docker!") {
+		t.Errorf("exit %d (%s); log:\n%s", st.ExitCode, st.Reason, log)
+	}
+}
