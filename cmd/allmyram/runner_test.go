@@ -345,6 +345,12 @@ func TestOwnerRegistries(t *testing.T) {
 // The runner's clock check asks the server runner.json names, or none when
 // it says "off", and reads the kernel where it can.
 func TestNewRunnerClock(t *testing.T) {
+	// skew.KernelSynced is nil off Linux; a stand-in shows it is passed on
+	// on every OS.
+	prev := skew.KernelSynced
+	errMarker := errors.New("the stand-in kernel check")
+	skew.KernelSynced = func() (bool, error) { return false, errMarker }
+	t.Cleanup(func() { skew.KernelSynced = prev })
 	for setting, want := range map[string]string{"": skew.DefaultNTPServer, "off": "", "time.example.org": "time.example.org"} {
 		c := newRunnerClock(runner.Config{NTPServer: setting})
 		if c.Server != want {
@@ -353,8 +359,10 @@ func TestNewRunnerClock(t *testing.T) {
 		if c.Query == nil || c.Now == nil || c.Log == nil {
 			t.Errorf("ntp_server %q: Query, Now or Log unset", setting)
 		}
-		if (c.KernelSynced == nil) != (skew.KernelSynced == nil) {
+		if c.KernelSynced == nil {
 			t.Errorf("ntp_server %q: kernel check not passed on", setting)
+		} else if _, err := c.KernelSynced(); !errors.Is(err, errMarker) {
+			t.Errorf("ntp_server %q: kernel check is not skew.KernelSynced (it returned %v)", setting, err)
 		}
 	}
 }

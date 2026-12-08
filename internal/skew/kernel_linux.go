@@ -16,5 +16,11 @@ func kernelSynced() (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return state != unix.TIME_ERROR && tx.Status&unix.STA_UNSYNC == 0, nil
+	return timexSynced(state, tx.Status), nil
+}
+
+// timexSynced reads adjtimex's answer: the clock state it returned and the
+// status word it filled in.
+func timexSynced(state int, status int32) bool {
+	return state != unix.TIME_ERROR && status&unix.STA_UNSYNC == 0
 }

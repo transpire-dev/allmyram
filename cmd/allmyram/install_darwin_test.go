@@ -97,12 +97,15 @@ type hoard struct {
 	inv   join.Invite
 	priv  ed25519.PrivateKey
 	owner ssh.Signer
+	// runnerRevs is what the runner sent of its revocations in the last
+	// join over a pipe.
+	runnerRevs *[]trust.Revocation
 }
 
 func newHoard(t *testing.T) hoard {
 	t.Helper()
 	inv, priv := newInvite(t)
-	return hoard{inv: inv, priv: priv, owner: trusttest.Ed25519Signer(t)}
+	return hoard{inv: inv, priv: priv, owner: trusttest.Ed25519Signer(t), runnerRevs: new([]trust.Revocation)}
 }
 
 // joinOverPipe makes install join through a pipe to h's laptop, which
@@ -128,6 +131,7 @@ func joinOverPipe(t *testing.T, h hoard) {
 		bundle, err := joinOver(ctx, runnerConn, inv, p, stateDir, stderr)
 		runnerConn.Close()
 		<-done
+		*h.runnerRevs = laptop.runnerRevs
 		if err == nil && laptop.err != nil {
 			err = laptop.err
 		}
@@ -320,6 +324,42 @@ func TestInstallRejoinReplacesTheOwner(t *testing.T) {
 	}
 }
 
+// A rejoin under the same owner sends the laptop the revocations the runner
+// already holds, and the runner still holds them after the join, though the
+// laptop (here, a fresh laptop side with none) lacked them.
+func TestInstallRejoinSendsTheRunnersRevocations(t *testing.T) {
+	e := newInstallEnv(t)
+	h := newHoard(t)
+	installJoined(t, e, h)
+
+	// A revocation the runner took from the laptop after its first join.
+	revoked := trusttest.Ed25519Signer(t).PublicKey()
+	rev, err := trust.SignRevocation(h.owner, revoked)
+	if err != nil {
+		t.Fatal(err)
+	}
+	held := trust.NewRevocations(h.owner.PublicKey())
+	if _, err := held.Merge([]trust.Revocation{rev}); err != nil {
+		t.Fatal(err)
+	}
+	cfg := runner.Config{StateDir: e.state}
+	if err := (runner.FileStore{Config: cfg}).SaveRevocations(held); err != nil {
+		t.Fatal(err)
+	}
+
+	installJoined(t, e, h)
+	if len(*h.runnerRevs) != 1 || !keysEqual((*h.runnerRevs)[0].Key, revoked) {
+		t.Errorf("the runner sent the laptop %d revocations, want the one it held", len(*h.runnerRevs))
+	}
+	saved, err := trust.ParseRevocations(h.owner.PublicKey(), []byte(readFile(t, cfg.RevocationsFile())))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !saved.Has(revoked) {
+		t.Errorf("after the rejoin the runner holds %d revocations, without the one it held before", saved.Len())
+	}
+}
+
 // A join that fails keeps a joined runner's trust and says it starts again
 // with it; a bundle the invite did not sign is refused.
 func TestInstallJoinFailures(t *testing.T) {
@@ -445,9 +485,14 @@ func TestInstallStateDirLength(t *testing.T) {
 		if len(state) != n {
 			t.Fatalf("state directory %s is %d bytes, want %d", state, len(state), n)
 		}
-		code, _, errs := e.install(t, "--limactl", e.limactl)
-		if refused := code == 1 && strings.Contains(errs, "too long"); refused == ok {
-			t.Errorf("%d-byte state directory: exit %d, stderr %q; want refused %v", n, code, errs, !ok)
+		// A state directory that fits gets the whole first install, which
+		// exits 2 awaiting the join; one that does not is refused at once.
+		code, _, errs := e.install(t, "--limactl", e.limactl, "--name", "mac")
+		if ok && code != 2 {
+			t.Errorf("%d-byte state directory: exit %d, stderr %q; want 2, installed and awaiting the join", n, code, errs)
+		}
+		if !ok && (code != 1 || !strings.Contains(errs, "too long")) {
+			t.Errorf("%d-byte state directory: exit %d, stderr %q; want 1 saying it is too long", n, code, errs)
 		}
 	}
 }

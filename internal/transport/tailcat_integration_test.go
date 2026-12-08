@@ -358,12 +358,13 @@ func TestInviteDrainDeliversLastBytes(t *testing.T) {
 	defer sc.Close()
 
 	want := bytes.Repeat([]byte("last words "), 5000)
+	sent := make(chan error, 1)
 	go func() {
-		c.Write(want)
+		_, werr := c.Write(want)
 		drainCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
-		c.Drain(drainCtx)
-		c.Close()
+		derr := c.Drain(drainCtx)
+		sent <- errors.Join(werr, derr, c.Close())
 	}()
 	got, err := io.ReadAll(sc)
 	if err != nil {
@@ -371,6 +372,9 @@ func TestInviteDrainDeliversLastBytes(t *testing.T) {
 	}
 	if !bytes.Equal(got, want) {
 		t.Errorf("laptop read %d bytes, want %d", len(got), len(want))
+	}
+	if err := <-sent; err != nil {
+		t.Errorf("the runner's Write, Drain or Close failed: %v", err)
 	}
 }
 

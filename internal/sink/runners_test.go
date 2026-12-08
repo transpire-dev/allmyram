@@ -57,11 +57,11 @@ func TestRunnersRoundTrip(t *testing.T) {
 }
 
 func TestParseRunnersRefusals(t *testing.T) {
-	addr := testAddr(t)
+	addr, addr2 := testAddr(t), testAddr(t)
 	for _, tc := range []struct{ name, json, want string }{
 		{"bad address", `[{"name":"a","address":"not-an-address"}]`, `runner "a": address`},
 		{"empty name", `[{"name":"","address":"` + addr + `"}]`, "has no name"},
-		{"duplicate name", `[{"name":"a","address":"` + addr + `"},{"name":"a","address":"` + testAddr(t) + `"}]`, `"a" is listed twice`},
+		{"duplicate name", `[{"name":"a","address":"` + addr + `"},{"name":"a","address":"` + addr2 + `"}]`, `"a" is listed twice`},
 		{"duplicate address", `[{"name":"a","address":"` + addr + `"},{"name":"b","address":"` + addr + `"}]`, `runners "a" and "b" have the same address`},
 		{"unknown field", `[{"name":"a","address":"` + addr + `","port":1}]`, "unknown field"},
 		{"names the version", `[{"name":"a","address":"` + addr + `","port":1}]`, "can't read the runner list"},
@@ -73,8 +73,11 @@ func TestParseRunnersRefusals(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("ParseRunners(%s) = %v, want an error containing %q", tc.json, err, tc.want)
 			}
-			if strings.Contains(err.Error(), addr) {
-				t.Errorf("the error %q holds a runner's address", err)
+			// No error repeats an address from the list, valid or not.
+			for _, a := range []string{addr, addr2, "not-an-address"} {
+				if strings.Contains(err.Error(), a) {
+					t.Errorf("the error %q holds the runner address %q", err, a)
+				}
 			}
 		})
 	}

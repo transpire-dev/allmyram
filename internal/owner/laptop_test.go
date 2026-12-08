@@ -258,14 +258,21 @@ func TestMissingOwnerKeyExplained(t *testing.T) {
 	}
 }
 
+// An expired day key with the agent's socket gone fails, saying the agent
+// could not be reached at that socket.
 func TestUnreachableAgentFails(t *testing.T) {
 	l, _ := newLaptop(t, -time.Hour)
+	socket := filepath.Join(t.TempDir(), "nope")
 	must(t, l.Dir.UpdateConfig(func(c *laptopdir.Config) error {
-		c.OwnerAgentSocket = filepath.Join(t.TempDir(), "nope")
+		c.OwnerAgentSocket = socket
 		return nil
 	}))
-	if err := l.EnsureClientCert(ctx, false); err == nil {
+	err := l.EnsureClientCert(ctx, false)
+	if err == nil {
 		t.Fatal("want an error")
+	}
+	if !contains(err.Error(), "reach the ssh-agent") || !contains(err.Error(), socket) {
+		t.Errorf("error %q does not say the ssh-agent at %s could not be reached", err, socket)
 	}
 }
 

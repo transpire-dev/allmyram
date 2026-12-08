@@ -149,7 +149,9 @@ type laptopSide struct {
 	// onCommit, when set, runs as the laptop records the runner.
 	onCommit func()
 	pending  join.Pending
-	err      error
+	// runnerRevs is what the runner sent of the revocations it held.
+	runnerRevs []trust.Revocation
+	err        error
 }
 
 func (l *laptopSide) run(t *testing.T, ctx context.Context, conn net.Conn, runnerNode key.NodePublic) {
@@ -169,6 +171,7 @@ func (l *laptopSide) run(t *testing.T, ctx context.Context, conn net.Conn, runne
 		IsReplacement: func(string, ssh.PublicKey, tailcat.Addr) bool { return false },
 		Approve:       func(context.Context, join.Pending) (bool, error) { return true, nil },
 		Finish: func(_ context.Context, p join.Pending, runnerRevs []trust.Revocation) (*ssh.Certificate, *trust.Revocations, error) {
+			l.runnerRevs = runnerRevs
 			cert, err := day.SignHost(p.HostKey, p.Name, p.Role, time.Now())
 			if err != nil {
 				return nil, nil, err

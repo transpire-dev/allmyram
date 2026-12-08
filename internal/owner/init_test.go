@@ -6,6 +6,8 @@ package owner
 import (
 	"crypto/rand"
 	"crypto/rsa"
+	"errors"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -211,10 +213,18 @@ func TestInitRejectsRSAOwner(t *testing.T) {
 	must(t, err)
 	rsaPub := agent.AddKey(t, rsaKey)
 	opts.OwnerFingerprint = ssh.FingerprintSHA256(rsaPub)
-	if _, err := Init(ctx, opts); err == nil {
+	_, err = Init(ctx, opts)
+	if err == nil {
 		t.Fatal("RSA owner key accepted")
 	}
+	if !strings.Contains(err.Error(), "owner key type ssh-rsa is not supported") {
+		t.Errorf("Init error %q does not name the unsupported key type", err)
+	}
 	wantSigns(t, agent, 0)
+	// The refusal comes before Init makes anything.
+	if _, err := os.Stat(filepath.Dir(opts.ConfigPath)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the config directory exists after an RSA owner was refused (stat: %v)", err)
+	}
 }
 
 func TestInitKeepsTailcatIdentity(t *testing.T) {

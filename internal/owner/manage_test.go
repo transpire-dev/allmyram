@@ -642,6 +642,47 @@ func TestRotateWithALockedAgentChangesNothing(t *testing.T) {
 	}
 }
 
+// The owner refusing to approve the new client key (cancelling Touch ID)
+// stops the rotation before it writes anything: the key, its certificate,
+// its approval and the revocations stay as they were.
+func TestRotateRefusedApprovalChangesNothing(t *testing.T) {
+	l, agent := newLaptop(t, 20*time.Hour)
+	// A revocation held from before, which the refusal must leave alone.
+	r, err := trust.SignRevocation(ownerSigner(t, l), trusttest.Ed25519Signer(t).PublicKey())
+	must(t, err)
+	must(t, l.Dir.UpdateRevocations(func(revs *trust.Revocations) error {
+		_, err := revs.Merge([]trust.Revocation{r})
+		return err
+	}))
+	files := []string{laptopdir.ClientKeyFile, laptopdir.ClientCertFile, laptopdir.ApprovalFile, laptopdir.RevocationsFile}
+	read := func() map[string]string {
+		got := map[string]string{}
+		for _, f := range files {
+			b, err := os.ReadFile(l.Dir.File(f))
+			must(t, err)
+			got[f] = string(b)
+		}
+		return got
+	}
+	before := read()
+	wantRefusalLogged := captureAgentLog(t)
+	agent.RefuseAfter(0)
+	n := signsDuring(agent, func() { _, err = l.RotateClientKey(ctx, true) })
+	if err == nil {
+		t.Fatal("RotateClientKey succeeded though the owner refused the approval")
+	}
+	if n != 1 {
+		t.Errorf("%d signatures asked for, want 1 (the refused approval)", n)
+	}
+	wantRefusalLogged()
+	after := read()
+	for _, f := range files {
+		if before[f] != after[f] {
+			t.Errorf("%s changed after a refused approval", f)
+		}
+	}
+}
+
 func TestRotateAtCap(t *testing.T) {
 	l, agent := newLaptop(t, 20*time.Hour)
 	fillRevocations(t, l)
