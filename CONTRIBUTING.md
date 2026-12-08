@@ -19,6 +19,26 @@ Every `.go` file carries an SPDX header (`just license-add` prepends it to new f
 
 Contributions are licensed under the [Apache License, Version 2.0](LICENSE).
 
+## Where the tests run
+
+- `just test` runs the unit tests on your machine.
+- If you want them run on Linux, or off your laptop, run `just test-hoard RUNNER`.
+  It runs them as an allmyram job on a runner in your client config, with the
+  Go caches in scratch pads, so only the first run downloads and compiles
+  everything. If you want other `go test` arguments, give them as one string:
+  `just test-hoard smaug "-run TestRegistryAllowlist ./internal/warden"` (split on spaces, without quoting). It uses the
+  `allmyram` on your PATH and its default config; set `ALLMYRAM_CLIENT` and
+  `ALLMYRAM_CONFIG` to use another binary or config. A job is a gVisor sandbox,
+  so the recipe skips thirteen unit tests that fail there only for that reason
+  (no `/proc/pressure`, no `adjtimex`, no sparse files; `hoard_skip` in the
+  justfile lists them). A Mac runner can't run it, because it refuses pads.
+- If the tests need real containerd, cgroups or root (the `integration` tag),
+  run `just test-linux HOST PKG USER` on an installed Linux host. A job can't
+  run them.
+- If you changed a package whose tests build only on Linux, such as
+  `internal/warden`, `just test-linux-unit HOST PKG` runs them on a Linux host
+  with no sandbox.
+
 ## Documentation
 
 The documentation site (`docs/`, built with `just docs-build`) follows [Diátaxis](https://diataxis.fr): every page serves exactly
