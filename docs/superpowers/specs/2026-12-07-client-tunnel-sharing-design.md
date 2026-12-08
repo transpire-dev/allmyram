@@ -136,19 +136,24 @@ and the key from the config, so nothing secret is on the command line or in
   connection calls `DialTCPPort(22)` on it and `ProxyConns`. A failed dial
   closes the local connection. `Client`s are keyed by address, so two names
   for one runner share one.
-- closes a `Client` after 2 minutes with no open stream and no dial in
+- closes a `Client` after 1 minute with no open stream and no dial in
   flight. With no `Client`, no connection and no pending dial it unlinks its
   sockets, accepts for 100 ms more (anything that arrived is served, and the
   holder listens again and cancels the exit), and exits, releasing the lock last. It does not wind
   down in the first 10 s after `ready`, so the command that started it can
   connect. That is the one shutdown rule.
 
-The two numbers: a `Client` idle-closes after 2 minutes because an agent's
-commands against a runner are seconds apart and a warm `Client` makes the
-next `status` take milliseconds instead of the 0.1 to 1 s of experiment 38's
-start-up, while an idle `Client` costs a DERP connection and keepalive
-traffic. The process has no timer of its own: with no `Client` it holds
-almost nothing and is quick to start again (unmeasured).
+The two numbers. A `Client` idle-closes after 1 minute (Gavin's choice; 2
+was the first proposal). A fresh connection on the LAN is cheap: a whole
+`status`, tailcat connect and SSH handshake included, answered in 0.14 to
+0.17 s on smaug (the acceptance records), and the spike's direct connects
+took about 0.1 s (experiment 38; one took 1.1 s and one 5.4 s after a lost
+first handshake). A warm `Client` saves that on the next command; an idle one
+costs a DERP connection and keepalive traffic, so a short time is enough. The
+cost of a fresh connection off the LAN or over a relay is unmeasured (kata
+8xmz), so the number may want revisiting when it is. The process has no timer
+of its own: with no `Client` it holds almost nothing and is quick to start
+again (unmeasured).
 
 ### Starting it, and what a client waits on
 
@@ -219,7 +224,7 @@ tailcat node key (`switchClientKey` touches no tailcat file), so `<kid>` and
 the holder are unchanged; SSH keys live in each client process, not in the
 holder. If the tailcat key file itself is replaced, the new key has a new
 `<kid>`, hence a new directory and holder, and the old one, which no command
-reaches, closes its `Client`s after 2 minutes and exits.
+reaches, closes its `Client`s after 1 minute and exits.
 
 ### Failure of the one process
 
@@ -340,7 +345,7 @@ side, included here.
 
 Approach 1: one `allmyram tunnel` per client key, a 0600 socket per member
 carrying only the SSH bytes, copied with tailcat's `ProxyConns`; a `Client`
-per destination created on first use and closed after 2 idle minutes; the
+per destination created on first use and closed after 1 idle minute; the
 process gone when it holds nothing. A config change is a restart, started by
 the client that needs a socket it lacks, with the lock making the old
 holder's exit the precondition. Nothing of ours rides on a tunnel, and every
@@ -350,7 +355,7 @@ destination is a shared failure domain and a restart that cuts every stream
 
 ## Questions for Gavin
 
-1. Is closing a `Client` after 2 idle minutes right (the process then exits when none is left)?
-2. Should `-verbose` print the holder's log path, or stream its lines?
-
-Assumed, not decided: the extra local copy is measured in acceptance, not before building. Answered: live streams at a restart are cut.
+None remain. Assumed, not decided: the extra local copy is measured in
+acceptance, not before building; `-verbose` prints the holder's log path and
+does not stream the log. Answered: live streams at a restart are cut, and the
+`Client` idle close is 1 minute.
