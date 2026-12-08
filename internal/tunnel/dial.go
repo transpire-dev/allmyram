@@ -1,0 +1,164 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
+package tunnel
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"os/exec"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// startsFromTests is set by this package's TestMain, which makes the test
+// binary a holder when it is run as "tunnel ...".
+var startsFromTests bool
+
+// loggedPaths holds the logs this process has already named under -verbose.
+var loggedPaths sync.Map
+
+// Dial opens the raw stream to the member name of the client config at
+// configPath: it connects to the member's socket, first starting the holder
+// (or a new one, when the config has changed under the running one) if there
+// is none. The stream carries nothing but SSH bytes. logOut, when not nil,
+// is told once where the holder's log is, which is where tailcat's own lines
+// go.
+func Dial(ctx context.Context, configPath, name string, logOut io.Writer) (net.Conn, error) {
+	var s *Setup
+	var m Member
+	for attempt := 0; ; attempt++ {
+		var err error
+		if s, err = Load(configPath); err != nil {
+			return nil, err
+		}
+		var ok bool
+		if m, ok = s.Member(name); !ok {
+			return nil, fmt.Errorf("%s names no runner or sink %q", s.ConfigPath, name)
+		}
+		if err := s.CheckSocketPaths(); err != nil {
+			return nil, err
+		}
+		if err := s.EnsureDir(); err != nil {
+			return nil, err
+		}
+		if logOut != nil {
+			if _, seen := loggedPaths.LoadOrStore(s.LogPath(), true); !seen {
+				fmt.Fprintf(logOut, "tunnel log: %s\n", s.LogPath())
+			}
+		}
+		if c, err := connect(ctx, s, m); err == nil {
+			return c, nil
+		}
+		// No socket, or nothing listens on it: a holder is missing, or runs an
+		// older config.
+		reply, err := startHolder(ctx, s, m)
+		if err != nil {
+			return nil, err
+		}
+		if reply == pipeUnknownMember && attempt == 0 {
+			continue // the config changed since it was read; read it again
+		}
+		if reply == pipeUnknownMember {
+			return nil, fmt.Errorf("%s names no runner or sink %q", s.ConfigPath, name)
+		}
+		break
+	}
+	c, err := connect(ctx, s, m)
+	if err != nil {
+		return nil, fmt.Errorf("the tunnel started but its socket does not answer: %w; its log is %s", err, s.LogPath())
+	}
+	return c, nil
+}
+
+func connect(ctx context.Context, s *Setup, m Member) (net.Conn, error) {
+	var d net.Dialer
+	c, err := d.DialContext(ctx, "unix", s.SocketPath(m))
+	if err != nil {
+		return nil, err
+	}
+	return &conn{Conn: c, logPath: s.LogPath()}, nil
+}
+
+// startHolder runs `allmyram tunnel`, detached from this process, and waits on
+// its pipe. It returns the one line the started process wrote, "" for none.
+func startHolder(ctx context.Context, s *Setup, m Member) (string, error) {
+	// A test binary that ran "tunnel ..." would run its whole test suite
+	// (flag parsing stops at the word), and each of those would start another.
+	// Only this package's own tests, which route "tunnel" to Main in TestMain,
+	// may start one from a test binary.
+	if testing.Testing() && !startsFromTests {
+		return "", errors.New("refusing to start a tunnel from a test binary; give the client Options.Dial")
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	r, w, err := os.Pipe()
+	if err != nil {
+		return "", err
+	}
+	defer r.Close()
+	cmd := exec.Command(exe, "tunnel", "--config", s.ConfigPath, "--want", m.ID)
+	cmd.ExtraFiles = []*os.File{w}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	err = cmd.Start()
+	w.Close()
+	if err != nil {
+		return "", fmt.Errorf("start the tunnel: %w", err)
+	}
+	go cmd.Wait() // reaps it when it exits; it outlives this process otherwise
+
+	// The started process gives up at startDeadline; this waits a little
+	// longer for it to say so.
+	ctx, cancel := context.WithTimeout(ctx, startDeadline+3*time.Second)
+	defer cancel()
+	stop := context.AfterFunc(ctx, func() { r.Close() })
+	defer stop()
+	line, err := bufio.NewReader(r).ReadString('\n')
+	line = strings.TrimSuffix(line, "\n")
+	switch {
+	case strings.HasPrefix(line, pipeErrorPrefix):
+		return "", errors.New(strings.TrimPrefix(line, pipeErrorPrefix))
+	case line != "":
+		return line, nil
+	case ctx.Err() != nil:
+		return "", fmt.Errorf("the tunnel did not start in time: %w; its log is %s", ctx.Err(), s.LogPath())
+	case err != nil && !errors.Is(err, io.EOF):
+		return "", err
+	}
+	return "", nil
+}
+
+// conn is the client's end of a socket to the holder. When the holder's dial
+// to the destination fails it closes the socket, which reads as an end of
+// stream before any byte; conn turns that into an error that says where to
+// look.
+type conn struct {
+	net.Conn
+	logPath string
+	heard   atomic.Bool
+}
+
+func (c *conn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if n > 0 {
+		c.heard.Store(true)
+	}
+	if errors.Is(err, io.EOF) && n == 0 && !c.heard.Load() {
+		return 0, fmt.Errorf("the tunnel could not reach the member: it closed the connection before sending anything, and why is in its log, %s", c.logPath)
+	}
+	return n, err
+}
+
+// CloseWrite half-closes, which the holder passes on to the runner.
+func (c *conn) CloseWrite() error { return c.Conn.(*net.UnixConn).CloseWrite() }

@@ -5,6 +5,7 @@ package tunnel
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -20,7 +21,7 @@ import (
 // it, so the tunnel's run directory is under it.
 func shortHome(t *testing.T) string {
 	t.Helper()
-	home, err := os.MkdirTemp("/tmp", "tun")
+	home, err := os.MkdirTemp("/tmp", fmt.Sprintf("tun%d-", os.Getpid()))
 	if err != nil {
 		t.Fatal(err)
 	}

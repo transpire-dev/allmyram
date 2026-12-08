@@ -83,10 +83,16 @@ func filterTailcatLog(msg, addr string) (string, bool) {
 	if verboseLine.MatchString(msg) || udpBufferWarning.MatchString(msg) || strings.HasPrefix(strings.TrimSpace(msg), "NetworkMap:") {
 		return "", false
 	}
-	if addr != "" {
-		msg = strings.ReplaceAll(msg, addr, addr[:logPrefixLen]+"…")
+	return Redact(msg, tailcat.Addr(addr)), true
+}
+
+// Redact shortens the address (when known) and every node or disco key in a
+// message that is going to a log.
+func Redact(msg string, addr tailcat.Addr) string {
+	if addr != "" && len(addr) > logPrefixLen {
+		msg = strings.ReplaceAll(msg, string(addr), string(addr[:logPrefixLen])+"…")
 	}
-	return keyToken.ReplaceAllString(msg, "$1:$2…"), true
+	return keyToken.ReplaceAllString(msg, "$1:$2…")
 }
 
 // refuseDebugAddr errors when TS_DEBUG_ADDR is set: tailcat then prints the

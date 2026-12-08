@@ -29,7 +29,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/tailscale/tailcat"
 	"golang.org/x/crypto/ssh"
 
 	"allmyram.org/internal/crilog"
@@ -39,6 +38,7 @@ import (
 	"allmyram.org/internal/snapshot"
 	"allmyram.org/internal/transport"
 	"allmyram.org/internal/trust"
+	"allmyram.org/internal/tunnel"
 	"allmyram.org/internal/version"
 	"allmyram.org/job"
 )
@@ -70,13 +70,10 @@ const (
 // gitHost is the host part of the scp-like remote URL allmyram:<repo key>.
 const gitHost = "allmyram"
 
-// dialRunner is the dialer a client uses when Options.Dial is nil: it opens
-// the raw stream to a runner's SSH port through tailcat. tailcatLog is where
-// tailcat's own log lines go (nil discards them). This package's tests swap it
-// for loopback TCP, which reaches the git-ssh child processes they start.
-var dialRunner = func(ctx context.Context, addr, tailcatKey string, tailcatLog io.Writer) (net.Conn, error) {
-	return transport.Dial(ctx, tailcat.Addr(addr), tailcatKey, tailcatLog)
-}
+// dialRunner, when set, is the dialer every client uses in place of the
+// tunnel (see Options.Dial). This package's tests set it to loopback TCP,
+// which reaches the git-ssh child processes they start.
+var dialRunner func(ctx context.Context, addr, tailcatKey string, tailcatLog io.Writer) (net.Conn, error)
 
 // Options are the choices a caller makes for a Client.
 type Options struct {
@@ -92,8 +89,10 @@ type Options struct {
 	// the call: a revocation sync, a sink record swap, a host certificate
 	// renewal, the expiry cache. nil discards them.
 	Warn io.Writer
-	// Dial opens the raw stream to a runner's SSH port. nil means tailcat
-	// (transport.Dial); tests reach in-process runners through it.
+	// Dial opens the raw stream to a runner's SSH port. nil means the tunnel
+	// (tunnel.Dial), through which every client process on the laptop shares
+	// one tailcat Client per runner; tests reach in-process runners through
+	// this.
 	Dial func(ctx context.Context, addr, tailcatKey string, logOut io.Writer) (net.Conn, error)
 	// Refresh renews the client certificate on disk. The client calls it
 	// before connecting once the certificate it loaded has expired, as it does
@@ -230,6 +229,11 @@ func Load(path, name string, opts Options) (*Client, error) {
 	}
 	if dial == nil {
 		dial = dialRunner
+	}
+	if dial == nil {
+		dial = func(ctx context.Context, _, _ string, logOut io.Writer) (net.Conn, error) {
+			return tunnel.Dial(ctx, path, name, logOut)
+		}
 	}
 	return &Client{
 		name: name, role: role, runner: entry, dir: dir, configPath: path,

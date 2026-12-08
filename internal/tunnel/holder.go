@@ -1,0 +1,464 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
+package tunnel
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/tailscale/tailcat"
+
+	"allmyram.org/internal/laptopdir"
+	"allmyram.org/internal/transport"
+)
+
+// The holder's timings. Tests shorten them (see main_test.go); nothing else
+// does, and none is a setting.
+var (
+	// clientIdle is how long a tailcat Client with no open stream is kept.
+	clientIdle = time.Minute
+	// minLife is how long after it is ready the holder stays whatever it
+	// holds, so the command that started it can connect.
+	minLife = 10 * time.Second
+)
+
+// dialTimeout bounds one DialTCPPort. A Client that has lost its server
+// (restarted, or the path under it gone bad) does not answer; one that does
+// answer does so in well under a second.
+var dialTimeout = 20 * time.Second
+
+const (
+	// exitGrace is how long a winding-down holder keeps accepting after it has
+	// unlinked its sockets, so a connection that raced the exit is served.
+	exitGrace = 100 * time.Millisecond
+)
+
+// holder serves one client key's directory: a Unix socket per member, and a
+// tailcat Client per destination address, created on its first connection and
+// closed after it has been idle.
+type holder struct {
+	s    *Setup
+	lock *fileLock
+	log  *log.Logger
+
+	mu        sync.Mutex
+	listeners []*memberListener
+	dests     map[string]*dest
+
+	// conns counts accepted local connections not yet finished, a dial in
+	// flight included; accepted counts every one ever accepted.
+	conns, accepted atomic.Int64
+	ready           time.Time
+}
+
+type memberListener struct {
+	m  Member
+	ln *net.UnixListener
+}
+
+// dest is the tailcat Client for one destination address.
+type dest struct {
+	addr string
+	tag  string // short hash of the address: names the destination in the log
+
+	mu     sync.Mutex
+	client *tailcat.Client // nil when none is open
+	// streams counts local connections using client, a dial in flight included.
+	streams   int
+	idleSince time.Time
+	// bad is set when a dial through client failed. A Client that has lost its
+	// server answers nothing and does not recover (experiment 38, and the
+	// prototype in spike/tailcat_shared), so while it is bad no new dial goes
+	// to it, its streams end under their own timeouts, and the next dial after
+	// the last one makes a new Client. Bytes arriving from the server show it
+	// is working and clear the mark. Two Clients with one key must never
+	// overlap, so the old one is closed before the new one is made.
+	bad     bool
+	badFlag atomic.Bool // bad, readable without mu
+}
+
+var errDestinationBad = errors.New("an earlier connection to it failed, and it has not answered since; it will be retried once its other connections have ended")
+
+// serve listens on every member's socket and serves them until ctx is done or
+// the holder has nothing left to hold, then returns with the lock still held:
+// the caller releases it last.
+func (h *holder) serve(ctx context.Context, ready func()) error {
+	for _, m := range h.s.Members {
+		ln, err := listenUnix(h.s.SocketPath(m))
+		if err != nil {
+			h.closeListeners()
+			return fmt.Errorf("listen: %w", err)
+		}
+		h.mu.Lock()
+		h.listeners = append(h.listeners, &memberListener{m: m, ln: ln})
+		h.mu.Unlock()
+		go h.accept(m, ln)
+	}
+	// Written last, so its presence says the sockets listen.
+	if err := laptopdir.WriteSecret(h.s.ConfigFile(), []byte(h.s.ConfigPath)); err != nil {
+		h.closeListeners()
+		return err
+	}
+	h.ready = time.Now()
+	h.log.Printf("tunnel ready, %d members, pid %d", len(h.s.Members), os.Getpid())
+	ready()
+
+	tick := time.Second
+	if minLife < time.Second {
+		tick = minLife/5 + time.Millisecond
+	}
+	t := time.NewTicker(tick)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			h.log.Printf("asked to stop; cutting every connection")
+			h.stop()
+			return nil
+		case <-t.C:
+			// The config file is what says this holder is the directory's. If
+			// it is gone, the directory was removed or cleared under us, and
+			// nothing can find the sockets: go, rather than linger.
+			if _, err := os.Lstat(h.s.ConfigFile()); err != nil {
+				h.log.Printf("config file gone (%v); exiting", err)
+				h.stop()
+				return nil
+			}
+			h.reapIdle()
+			if time.Since(h.ready) >= minLife && h.windDown() {
+				h.log.Printf("nothing left to hold; exiting")
+				h.stop()
+				return nil
+			}
+		}
+	}
+}
+
+// listenUnix listens on path, which a holder that holds the lock owns, so
+// whatever is there is stale. Closing the listener leaves the path: the holder
+// unlinks it itself, because a listener it replaces must not take the
+// replacement's path with it.
+func listenUnix(path string) (*net.UnixListener, error) {
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	if err != nil {
+		return nil, err
+	}
+	ln.SetUnlinkOnClose(false)
+	// The 0700 directory is what keeps others out; the socket's own mode
+	// follows the umask, so make it private too.
+	if err := os.Chmod(path, 0o600); err != nil {
+		ln.Close()
+		return nil, err
+	}
+	return ln, nil
+}
+
+func (h *holder) accept(m Member, ln *net.UnixListener) {
+	for {
+		c, err := ln.Accept()
+		if err != nil {
+			if errors.Is(err, net.ErrClosed) {
+				return
+			}
+			h.log.Printf("accept: %v", err)
+			time.Sleep(100 * time.Millisecond)
+			continue
+		}
+		h.conns.Add(1)
+		h.accepted.Add(1)
+		go h.handle(c, m)
+	}
+}
+
+// handle carries one local connection to the member's destination: it dials
+// the destination's SSH port and copies the bytes both ways, nothing added.
+// A failed dial closes the local connection, which the client sees as an end
+// of stream before any byte.
+func (h *holder) handle(local net.Conn, m Member) {
+	defer h.conns.Add(-1)
+	defer func() {
+		if r := recover(); r != nil {
+			h.log.Printf("panic serving a connection: %v", r)
+			local.Close()
+		}
+	}()
+	d := h.dest(m.Address)
+	// A Client that lost its server (the runner restarted, the laptop slept)
+	// answers nothing, so its dial times out and marks it bad. When no other
+	// stream holds it up it is closed at once, and the second attempt makes a
+	// new one, which connects in a moment.
+	var c *tailcat.Client
+	var up net.Conn
+	for attempt := 0; ; attempt++ {
+		var err error
+		if c, err = d.acquire(h); err != nil {
+			h.log.Printf("%s: %v", d.tag, err)
+			local.Close()
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), dialTimeout)
+		up, err = c.DialTCPPort(ctx, transport.SSHPort)
+		cancel()
+		if err == nil {
+			break
+		}
+		h.log.Printf("%s: dial failed: %s", d.tag, transport.Redact(err.Error(), tailcat.Addr(d.addr)))
+		d.dialFailed(c)
+		if attempt > 0 {
+			local.Close()
+			return
+		}
+	}
+	defer d.release(c)
+	tailcat.ProxyConns(&heardConn{Conn: local, heard: func() { d.heard(c) }}, up)
+}
+
+func (h *holder) dest(addr string) *dest {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	d := h.dests[addr]
+	if d == nil {
+		d = &dest{addr: addr, tag: hash16(addr)[:6]}
+		h.dests[addr] = d
+	}
+	return d
+}
+
+// acquire returns the destination's Client, making one if there is none, and
+// counts a stream on it.
+func (d *dest) acquire(h *holder) (*tailcat.Client, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.bad {
+		return nil, errDestinationBad
+	}
+	if d.client == nil {
+		c, err := transport.NewClient(tailcat.Addr(d.addr), h.s.KeyPath, &tagWriter{log: h.log, tag: d.tag})
+		if err != nil {
+			return nil, err
+		}
+		d.client = c
+		h.log.Printf("%s: new client", d.tag)
+	}
+	d.streams++
+	return d.client, nil
+}
+
+// release ends a stream that dialled.
+func (d *dest) release(c *tailcat.Client) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.endStream(c)
+}
+
+// dialFailed ends a stream whose dial failed, and marks the Client bad.
+func (d *dest) dialFailed(c *tailcat.Client) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.client == c {
+		d.bad = true
+		d.badFlag.Store(true)
+	}
+	d.endStream(c)
+}
+
+// endStream is called with d.mu held.
+func (d *dest) endStream(c *tailcat.Client) {
+	d.streams--
+	if d.streams > 0 {
+		return
+	}
+	d.idleSince = time.Now()
+	if d.bad {
+		d.closeLocked()
+	}
+}
+
+// heard clears the bad mark: the server sent bytes on a stream made through c.
+func (d *dest) heard(c *tailcat.Client) {
+	if !d.badFlag.Load() {
+		return
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.client == c {
+		d.bad = false
+		d.badFlag.Store(false)
+	}
+}
+
+// closeLocked closes the Client, with d.mu held so that nothing makes a new
+// one until this one is gone.
+func (d *dest) closeLocked() {
+	if d.client != nil {
+		d.client.Close()
+		d.client = nil
+	}
+	d.bad = false
+	d.badFlag.Store(false)
+}
+
+// reapIdle closes each Client that has had no stream for clientIdle.
+func (h *holder) reapIdle() {
+	h.mu.Lock()
+	dests := make([]*dest, 0, len(h.dests))
+	for _, d := range h.dests {
+		dests = append(dests, d)
+	}
+	h.mu.Unlock()
+	for _, d := range dests {
+		d.mu.Lock()
+		if d.client != nil && d.streams == 0 && time.Since(d.idleSince) >= clientIdle {
+			h.log.Printf("%s: idle, closing client", d.tag)
+			d.closeLocked()
+		}
+		d.mu.Unlock()
+	}
+}
+
+// holdsNothing reports that no connection is open and no Client is.
+func (h *holder) holdsNothing() bool {
+	if h.conns.Load() > 0 {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, d := range h.dests {
+		d.mu.Lock()
+		open := d.client != nil
+		d.mu.Unlock()
+		if open {
+			return false
+		}
+	}
+	return true
+}
+
+// windDown is called when the holder holds nothing and is past minLife. It
+// unlinks the sockets, so no new client finds them and a starter makes a new
+// holder, then accepts for exitGrace more. If anything arrived meanwhile it
+// listens on the sockets again and reports false; otherwise true.
+func (h *holder) windDown() bool {
+	if !h.holdsNothing() {
+		return false
+	}
+	before := h.accepted.Load()
+	h.mu.Lock()
+	for _, ml := range h.listeners {
+		os.Remove(h.s.SocketPath(ml.m))
+	}
+	h.mu.Unlock()
+	time.Sleep(exitGrace)
+	if h.accepted.Load() == before && h.holdsNothing() {
+		return true
+	}
+	h.log.Printf("a connection arrived while winding down; staying")
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, ml := range h.listeners {
+		ln, err := listenUnix(h.s.SocketPath(ml.m))
+		if err != nil {
+			h.log.Printf("listen again: %v", err)
+			continue
+		}
+		old := ml.ln
+		ml.ln = ln
+		go h.accept(ml.m, ln)
+		old.Close()
+	}
+	return false
+}
+
+func (h *holder) closeListeners() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, ml := range h.listeners {
+		os.Remove(h.s.SocketPath(ml.m))
+		ml.ln.Close()
+	}
+	h.listeners = nil
+}
+
+// stop takes the holder down: sockets and config file first, so no client
+// finds a holder that is going, then every Client, which cuts its streams. The
+// lock is released by the caller afterwards, so a holder started in its place
+// never has a Client alive beside this one's.
+func (h *holder) stop() {
+	h.closeListeners()
+	os.Remove(h.s.ConfigFile())
+	h.mu.Lock()
+	dests := make([]*dest, 0, len(h.dests))
+	for _, d := range h.dests {
+		dests = append(dests, d)
+	}
+	h.mu.Unlock()
+	for _, d := range dests {
+		d.mu.Lock()
+		d.closeLocked()
+		d.mu.Unlock()
+	}
+}
+
+// heardConn tells its owner when bytes are written to the local connection,
+// which are bytes the server sent. It passes half-close on, which ProxyConns
+// relies on.
+type heardConn struct {
+	net.Conn
+	heard func()
+}
+
+func (c *heardConn) Write(p []byte) (int, error) {
+	n, err := c.Conn.Write(p)
+	if n > 0 {
+		c.heard()
+	}
+	return n, err
+}
+
+func (c *heardConn) CloseWrite() error { return c.Conn.(*net.UnixConn).CloseWrite() }
+
+// tagWriter receives tailcat's log lines for one destination and writes each
+// to the holder's log, behind the destination's tag. Lines have been through
+// transport's filter already.
+type tagWriter struct {
+	log  *log.Logger
+	tag  string
+	addr tailcat.Addr
+}
+
+func (w *tagWriter) Write(p []byte) (int, error) {
+	w.log.Printf("%s: tailcat: %s", w.tag, strings.TrimRight(string(p), "\n"))
+	return len(p), nil
+}
+
+// openLog creates the holder's log, 0600, truncating what the last holder
+// wrote.
+func openLog(path string) (*os.File, error) {
+	return os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+}
+
+var _ io.Writer = (*tagWriter)(nil)
+
+// removeStale deletes the sockets and config file a holder that was killed
+// left behind. Only the holder that holds the lock may call it.
+func removeStale(dir string) {
+	socks, _ := filepath.Glob(filepath.Join(dir, "*.sock"))
+	for _, f := range socks {
+		os.Remove(f)
+	}
+	os.Remove(filepath.Join(dir, "config"))
+}

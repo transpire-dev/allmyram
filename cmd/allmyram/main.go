@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 
+	"allmyram.org/internal/tunnel"
 	"allmyram.org/internal/version"
 )
 
@@ -71,6 +72,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return runClientKey(args[1:], stdout, stderr)
 	case "git-ssh":
 		return runGitSSH(args[1:], stdin, stdout, stderr)
+	case "tunnel":
+		return tunnel.Main(args[1:], stderr)
 	case "init":
 		return runInit(args[1:], stdout, stderr)
 	case "invite":
