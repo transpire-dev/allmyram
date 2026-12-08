@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -258,7 +259,8 @@ func TestUnhealthyDetail(t *testing.T) {
 	})
 	t.Run("capped", func(t *testing.T) {
 		g := newTestRig(t)
-		output, tail := strings.Repeat("o", 6000), strings.Repeat("l", 6000)
+		// Each end is marked, so a cut from the wrong end shows.
+		output, tail := "HEAD"+strings.Repeat("o", 6000)+"END", "START"+strings.Repeat("l", 6000)+"TAIL"
 		g.backend.healthcheck = func(context.Context, string, int) (warden.HealthcheckResponse, error) {
 			return warden.HealthcheckResponse{Output: output, LogTail: tail}, nil
 		}
@@ -269,10 +271,21 @@ func TestUnhealthyDetail(t *testing.T) {
 			t.Errorf("detail is %d bytes, want at most 9 KiB", len(d))
 		}
 		head, rest, ok := strings.Cut(d, "\n--- end of its log ---\n")
-		if !ok || head != `service "db" did not become healthy after 3 checks: `+output[:warden.MaxReportBytes] || rest != tail[:warden.MaxReportBytes] {
+		if !ok || head != `service "db" did not become healthy after 3 checks: `+output[:warden.MaxReportBytes] || rest != tail[len(tail)-warden.MaxReportBytes:] {
 			t.Errorf("detail %q..., want the start of the output and the end of the log, %d bytes each", d[:100], warden.MaxReportBytes)
 		}
 	})
+}
+
+// The caps cut on a character boundary, keeping whole characters only.
+func TestCapsCutOnCharacters(t *testing.T) {
+	s := strings.Repeat("é", 5) // 10 bytes, two to a character
+	if got := capHead(s, 5); got != "éé" {
+		t.Errorf("capHead(%q, 5) = %q, want %q", s, got, "éé")
+	}
+	if got := capTail(s, 5); got != "éé" {
+		t.Errorf("capTail(%q, 5) = %q, want %q", s, got, "éé")
+	}
 }
 
 func TestCheckFailureDetail(t *testing.T) {
@@ -943,6 +956,13 @@ func TestDueHealthcheckWinsOverAStalledSample(t *testing.T) {
 	g := newTestRig(t)
 	g.r.poll = 100 * time.Millisecond
 	g.backend.hangStatus = true
+	var statusMu sync.Mutex
+	var statusAt []time.Time
+	g.backend.onStatus = func(string) {
+		statusMu.Lock()
+		statusAt = append(statusAt, time.Now())
+		statusMu.Unlock()
+	}
 	hc := fastCheck()
 	hc.Interval, hc.StartInterval = 250*time.Millisecond, 250*time.Millisecond
 	j := waitingJob(hc)
@@ -955,6 +975,21 @@ func TestDueHealthcheckWinsOverAStalledSample(t *testing.T) {
 	checks := g.backend.checksOf("db")
 	if len(checks) == 0 {
 		t.Fatal("db never checked")
+	}
+	// Samples begin a poll apart, each stalling a poll, so two have begun
+	// by the time the check comes due at 250ms; the check must go before a
+	// third. When both are ready, Go's select picks at random, so a runner
+	// that lost the check's priority fails this about half the time.
+	statusMu.Lock()
+	before := 0
+	for _, at := range statusAt {
+		if at.Before(checks[0]) {
+			before++
+		}
+	}
+	statusMu.Unlock()
+	if before > 2 {
+		t.Errorf("%d usage samples began before db's first check, want at most 2", before)
 	}
 	// Due 250ms after Create; a sample under way then ends within a poll.
 	if late := checks[0].Sub(g.backend.lastCreate()); late > 250*time.Millisecond+g.r.poll+60*time.Millisecond {

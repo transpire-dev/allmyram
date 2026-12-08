@@ -1354,6 +1354,34 @@ func TestStatusNeedsAKnownRun(t *testing.T) {
 	}
 }
 
+// status, cancel and attach refuse what is not a run ID, attach a wrong
+// argument count and negative offsets, each saying which. The offsets are
+// checked against a run that has ended, so an attach that let one through
+// would print the run's ending and exit 0 instead of hanging.
+func TestRunIDArgumentsAreChecked(t *testing.T) {
+	s := newSSHRig(t)
+	repo, snap := s.seed(map[string]string{"a.txt": "a\n"})
+	id, err := s.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.r.Cancel(context.Background(), id); err != nil {
+		t.Fatalf("Cancel: %v", err)
+	}
+	for _, tc := range []struct{ command, want string }{
+		{"status nope", `"nope" is not a run ID`},
+		{"cancel nope", `"nope" is not a run ID`},
+		{"attach nope", `"nope" is not a run ID`},
+		{"attach " + id + " 0", "usage: attach RUN"},
+		{"attach " + id + " -1 0", `stdout offset "-1" must be a non-negative integer`},
+		{"attach " + id + " 0 -1", `stderr offset "-1" must be a non-negative integer`},
+	} {
+		if out, stderr, status := s.run(tc.command, ""); status != 1 || !strings.Contains(stderr, tc.want) {
+			t.Errorf("%s: status %d stdout %q stderr %q, want 1 saying %q", tc.command, status, out, stderr, tc.want)
+		}
+	}
+}
+
 // criLine formats one CRI log line.
 func criLine(stream, tag, content string) string {
 	return fmt.Sprintf("2026-11-22T10:00:00.000000000Z %s %s %s\n", stream, tag, content)
@@ -1450,13 +1478,23 @@ func TestAttachToRunThatNeverStarted(t *testing.T) {
 	s := newSSHRig(t)
 	repo, snap := s.seed(map[string]string{"a.txt": "a\n"})
 	s.backend.createErr = errors.New("boom")
-	id, _ := s.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
+	id, err := s.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
+	if err == nil {
+		t.Fatal("Submit succeeded though Create failed")
+	}
 	out, stderr, status := s.run("attach "+id, "")
 	if status != 0 {
 		t.Fatalf("attach: %d %q", status, stderr)
 	}
-	if strings.TrimSpace(out) != `{"state":"Stopped","exit_code":-1,"reason":"StartFailed","detail":"the warden could not create the sandbox (details in the runner's log)","output_truncated":false}` {
-		t.Errorf("attach output %q", out)
+	var got finalLine
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatalf("attach output %q: %v", out, err)
+	}
+	// The detail says why without naming the warden's own error, which is
+	// in the runner's log.
+	if got.State != Stopped || got.ExitCode != -1 || got.Reason != "StartFailed" || got.OutputTruncated ||
+		got.Detail == "" || strings.Contains(got.Detail, "boom") {
+		t.Errorf("attach's final line %+v, want a Stopped StartFailed run, exit -1, with a detail", got)
 	}
 }
 
