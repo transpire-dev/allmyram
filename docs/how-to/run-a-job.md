@@ -208,6 +208,12 @@ allmyram run --runner smaug --image docker.io/library/rust:1.91.0-slim \
   ([why](../explanation/how-allmyram-runs.md#where-a-containers-writes-go)). Some tools
   need more than one setting: rustup keeps its toolchains under
   `RUSTUP_HOME`, apart from `CARGO_HOME`.
+- The job runs as an unprivileged user that the image's `/etc/passwd` does
+  not name. allmyram adds it as `allmyram-job` (home `/tmp`) to a read-only
+  copy of the image's `/etc/passwd` and `/etc/group`, so `ssh-keygen`,
+  libpq and Python's `getpass` find a user name; an image with no `head`
+  gets no entry
+  ([details](../reference/compose.md#the-jobs-user-and-group)).
 
 `allmyram status` shows what became of each pad. A run that was cancelled,
 failed to start, ended before its job's own container started (while it
