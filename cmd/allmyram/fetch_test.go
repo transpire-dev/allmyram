@@ -101,13 +101,35 @@ func TestFetchRefuses404(t *testing.T) {
 	assertNoFiles(t, dir)
 }
 
+// Each usage error exits 2, names its own problem and writes nothing. The
+// URL is a closed local port, so a check that lets a row through fails fast
+// without the network.
 func TestFetchUsage(t *testing.T) {
-	for _, args := range [][]string{
-		{"fetch", "--url", "https://x", "--out", "f", "--max-bytes", "0"},
+	const url = "https://127.0.0.1:1/f"
+	for _, tc := range []struct {
+		args []string // OUT stands for the file to write
+		want string
+	}{
+		{[]string{"--out", "OUT", "--max-bytes", "5"}, "--url is required"},
+		{[]string{"--url", url, "--max-bytes", "5"}, "--out is required"},
+		{[]string{"--url", url, "--out", "OUT", "--max-bytes", "0"}, "--max-bytes is required and must be positive"},
+		{[]string{"--url", url, "--out", "OUT", "--max-bytes", "-1"}, "--max-bytes is required and must be positive"},
+		{[]string{"--url", url, "--out", "OUT"}, "--max-bytes is required and must be positive"},
+		{[]string{"--url", url, "--out", "OUT", "--max-bytes", "5", "extra"}, "unexpected arguments"},
 	} {
-		if code, _, _ := runCmd(t, args...); code != 2 {
-			t.Errorf("%v: code=%d, want 2", args, code)
+		dir := t.TempDir()
+		args := []string{"fetch"}
+		for _, a := range tc.args {
+			if a == "OUT" {
+				a = filepath.Join(dir, "f")
+			}
+			args = append(args, a)
 		}
+		code, out, errs := runCmd(t, args...)
+		if code != 2 || out != "" || !strings.Contains(errs, tc.want) {
+			t.Errorf("%v: code=%d stdout=%q stderr=%q, want 2 saying %q", tc.args, code, out, errs, tc.want)
+		}
+		assertNoFiles(t, dir)
 	}
 }
 

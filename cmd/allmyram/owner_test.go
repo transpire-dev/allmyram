@@ -445,9 +445,13 @@ func TestSyncSinkCommand(t *testing.T) {
 
 func TestRenewCommandFailureNamesTheRunner(t *testing.T) {
 	configPath, _ := laptopWithDayKey(t, time.Hour)
-	code, _, errs := runCmd(t, "renew", "--config", configPath, "smaug")
-	if code != 1 || !strings.Contains(errs, "smaug") {
-		t.Errorf("renew of an unreachable runner: code=%d stderr=%q", code, errs)
+	code, out, errs := runCmd(t, "renew", "--config", configPath, "smaug")
+	if code != 1 || out != "" || !strings.Contains(errs, "smaug") {
+		t.Errorf("renew of an unreachable runner: code=%d stdout=%q stderr=%q, want 1 naming smaug", code, out, errs)
+	}
+	// The failure is renew's dial to smaug's address, which never parses.
+	if !strings.Contains(errs, `could not reach runner "smaug"`) {
+		t.Errorf("renew's error %q does not say it could not reach smaug", errs)
 	}
 }
 

@@ -20,7 +20,10 @@ import (
 
 	"allmyram.org/internal/hosttrust"
 	"allmyram.org/internal/laptopdir"
+	"allmyram.org/internal/runner"
 	"allmyram.org/internal/transport"
+	"allmyram.org/internal/trust"
+	"allmyram.org/internal/trust/trusttest"
 )
 
 // cliInvite is `allmyram invite` running in the background.
@@ -128,6 +131,86 @@ func TestInviteAndJoinOverTailcat(t *testing.T) {
 	entry, ok := cfg.Runners["smaug"]
 	if !ok || entry.HostKey != authorizedLine(parsePub(t, host+".pub")) {
 		t.Errorf("client.json smaug = %+v, want the runner's host key", entry)
+	}
+}
+
+// A rejoin over real tailcat sends the laptop what the runner already
+// trusts: `allmyram join --trust-file` reads the owner key from the first
+// join's trust.json and the revocations kept in the state directory, and the
+// laptop adds a revocation it lacks to its own set.
+func TestRejoinOverTailcatSendsTheRunnersRevocations(t *testing.T) {
+	configPath, agent := laptopWithDayKey(t, time.Hour)
+	dir := t.TempDir()
+	stateDir := filepath.Join(dir, "state")
+	if err := os.Mkdir(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	host := newHostKey(t, dir)
+	etc := t.TempDir()
+	trustFile := filepath.Join(etc, hosttrust.TrustFileName)
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	defer log.SetOutput(os.Stderr)
+
+	joinOnce := func() {
+		t.Helper()
+		inv := startCLIInvite(t, configPath, "y\n")
+		code, bundle, errs := runCmdIn(t, inv.invite+"\n", "join", "--name", "smaug", "--host-key", host,
+			"--state-dir", stateDir, "--trust-file", trustFile)
+		if code != 0 {
+			t.Fatalf("join: code=%d stderr=%q", code, errs)
+		}
+		if c := <-inv.code; c != 0 {
+			t.Fatalf("invite: code=%d stderr=%q", c, inv.stderr.String())
+		}
+		<-inv.rest
+		bundlePath := filepath.Join(dir, "bundle")
+		if err := os.WriteFile(bundlePath, []byte(bundle), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		parsed, err := hosttrust.CheckInvite(strings.NewReader(inv.invite + "\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeTrustFromBundle(t, etc, "smaug", host+".pub", bundlePath, parsed)
+	}
+	joinOnce()
+
+	// The runner holds a revocation the laptop lost: signed by the owner
+	// key, saved in the runner's state directory only.
+	lapDir, err := laptopdir.Open(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownerPub, err := lapDir.OwnerPub()
+	if err != nil {
+		t.Fatal(err)
+	}
+	o, err := trust.ConnectOwner(agent.Socket, ownerPub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	revoked := trusttest.Ed25519Signer(t).PublicKey()
+	rev, err := trust.SignRevocation(o.Signer(), revoked)
+	o.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	held := trust.NewRevocations(ownerPub)
+	if _, err := held.Merge([]trust.Revocation{rev}); err != nil {
+		t.Fatal(err)
+	}
+	if err := (runner.FileStore{Config: runner.Config{StateDir: stateDir}}).SaveRevocations(held); err != nil {
+		t.Fatal(err)
+	}
+
+	joinOnce()
+	revs, err := lapDir.Revocations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !revs.Has(revoked) {
+		t.Errorf("after the rejoin the laptop holds %d revocations, without the runner's", revs.Len())
 	}
 }
 

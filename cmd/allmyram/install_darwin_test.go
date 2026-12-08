@@ -313,6 +313,39 @@ func TestInstallRejoinReplacesTheOwner(t *testing.T) {
 	}
 }
 
+// A rejoin under the same owner sends the laptop the revocations the runner
+// already holds, so a laptop that lacks one (here, a fresh laptop side with
+// none) hands it back in the set the runner saves.
+func TestInstallRejoinSendsTheRunnersRevocations(t *testing.T) {
+	e := newInstallEnv(t)
+	h := newHoard(t)
+	installJoined(t, e, h)
+
+	// A revocation the runner took from the laptop after its first join.
+	revoked := trusttest.Ed25519Signer(t).PublicKey()
+	rev, err := trust.SignRevocation(h.owner, revoked)
+	if err != nil {
+		t.Fatal(err)
+	}
+	held := trust.NewRevocations(h.owner.PublicKey())
+	if _, err := held.Merge([]trust.Revocation{rev}); err != nil {
+		t.Fatal(err)
+	}
+	cfg := runner.Config{StateDir: e.state}
+	if err := (runner.FileStore{Config: cfg}).SaveRevocations(held); err != nil {
+		t.Fatal(err)
+	}
+
+	installJoined(t, e, h)
+	saved, err := trust.ParseRevocations(h.owner.PublicKey(), []byte(readFile(t, cfg.RevocationsFile())))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !saved.Has(revoked) {
+		t.Errorf("after the rejoin the runner holds %d revocations, without the one it held before", saved.Len())
+	}
+}
+
 // A join that fails keeps a joined runner's trust and says it starts again
 // with it; a bundle the invite did not sign is refused.
 func TestInstallJoinFailures(t *testing.T) {
