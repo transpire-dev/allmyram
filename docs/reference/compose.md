@@ -353,8 +353,9 @@ writing one fails with `Permission denied`. The two files are handled separately
 Jobs run under gVisor, which ignores a terminal's `VMIN` and `VTIME`
 settings. Reading the slave side of a pseudo-terminal the job opened, in
 non-canonical mode with `VMIN=0` and nothing queued, waits for input with
-no deadline (a signal still interrupts it). On Linux it returns 0 bytes at once with `VTIME=0`, or after `VTIME`.
-With `O_NONBLOCK` and `VTIME=0` the read fails with `EAGAIN` instead of
-returning 0. Code that polls a pty, such as a test that collects leftover
-input, should call `select` or `poll` before reading
+no deadline (a signal still interrupts it). On Linux it returns 0 bytes at
+once with `VTIME=0`, or after `VTIME`. With `O_NONBLOCK` and `VTIME=0`,
+gVisor fails the read with `EAGAIN` where Linux returns 0. Code that polls
+a pty, such as a test that collects leftover input, should call `select`
+or `poll` before reading
 ([experiment 37](../experiments/37-pty-read-under-gvisor.md)).
