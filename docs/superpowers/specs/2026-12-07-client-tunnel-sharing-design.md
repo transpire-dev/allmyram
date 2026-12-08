@@ -109,8 +109,8 @@ run/<kid>/<mid>.sock    one per member, mode 0600
 `<kid>` is the first 16 hex of `sha256(client public key)`: one holder per
 client key, which is what the one-peer rule needs, and a directory per key,
 so a holder can only ever serve the key its directory is named for.
-`<mid>` is the first 16 hex of `sha256(client public key || member name ||
-address)`: one socket per configured member, so removing one name retires
+`<mid>` is the first 16 hex of `sha256(client public key || config real path ||
+member name || address)`: one socket per configured member, so removing one name retires
 only its socket, and a client whose snapshot has an older address finds no
 socket and reloads. Two names for one runner (a rejoin) have two sockets and
 share one `Client`, which the holder keys by address. Neither id leaks a
@@ -118,8 +118,9 @@ name or an address. Two configs with
 two keys (`~/.config/allmyram` and `~/.config/allmyram-join`) get two
 holders. Two configs with the same key share a holder, which serves the
 config recorded in `config`; a client from the other config gets an error
-naming that path instead of a connection, since serving both would need a
-protocol. A client checks `config` before it connects, on the fast path
+naming that path. The config's real path is in `<mid>`, so even a same
+member name and address in two configs never reach one socket, whichever
+holder is running. A client checks `config` before it connects, on the fast path
 too, comparing real paths. The socket path must stay under about 104 bytes (macOS); the full
 path is checked before a holder starts, with a plain error when too long.
 
@@ -140,7 +141,8 @@ line or in `ps`):
   file, `refuseDebugAddr`, tailcat's log through `filterTailcatLog`). Each
   later connection calls `DialTCPPort(22)` on it and `ProxyConns`. A failed
   dial closes the local connection.
-- closes a `Client` after 2 minutes with no open stream and no dial in flight.
+- stays up for at least 10 s after it has said `ready`, so the command that
+  started it can connect before any wind-down. Then it closes a `Client` after 2 minutes with no open stream and no dial in flight.
   When no `Client` and no connection is left, it stops accepting, unlinks
   its sockets, accepts for 100 ms more (the nudge socket too), and if anything arrived listens
   again and carries on; otherwise it closes everything and releases the lock
@@ -187,9 +189,14 @@ The holder re-reads the config on a nudge and when the file's mtime has
 changed, checked on each accept. It keeps one table, member to destination:
 
 - **added:** a new socket. **Re-addressed** (a rejoin): a new `<mid>`, so a
-  new socket and a new `Client`; the old socket is unlinked.
-- **removed or re-addressed:** the old socket goes at once and no new
-  connection reaches it. Live streams are left to end; the old `Client`
+  new socket, on the `Client` of the new address.
+- **removed or re-addressed:** the old socket goes at once; a connection
+  already accepted on a retired socket is closed, and the client retries once
+  when its snapshot has changed (refreshing destination and pinned host key
+  together, all host checks on). `Client`s are keyed by address and owned by
+  the members that use it: a re-addressed member joins the `Client` of the
+  new address if one exists, never a second one, and the old `Client` closes
+  when no member, stream or dial uses it. Live streams are left to end; the old `Client`
   closes when its last stream does. They are SSH sessions that were
   authenticated when they began, and revoking a key is the runner's job
   (`revoke`), as today a config edit does not kill a running client.
@@ -234,9 +241,10 @@ touched.
 - Socket, lock and directory names, argv and the log carry neither names nor
   addresses; tailcat's lines pass `filterTailcatLog` (which shortens
   addresses and keys).
-- Each log line carries a tag, the first 6 hex of `<mid>`, so one
-  destination's failures can be told from another's without naming it; the
-  client's error message maps its own member to the tag.
+- Each log line carries a tag, the first 6 hex of a hash of the `Client`'s
+  address, so one destination's failures can be told from another's without
+  naming it, whichever member's connection hit them; the client's error
+  message maps its own member to the tag.
 - The socket is 0600 in a 0700 directory: same uid only.
 
 ### Each dial site
