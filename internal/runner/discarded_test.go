@@ -369,3 +369,43 @@ func TestEachPeakKeepsItsNames(t *testing.T) {
 		t.Errorf("largest = %+v, want %+v", got, want)
 	}
 }
+
+// A run that is still going shows the figures so far: the latest samples and
+// the peaks, not nothing until it ends.
+func TestStatusOfARunningRunCarriesTheFiguresSoFar(t *testing.T) {
+	s := newSSHRig(t)
+	s.r.poll = 2 * time.Millisecond
+	s.r.probeEvery = 5 * time.Millisecond
+	s.backend.mu.Lock()
+	s.backend.probe = func(ctx context.Context, r warden.ProbeRequest) (warden.ProbeResponse, error) {
+		return warden.ProbeResponse{TmpBytes: 300 * mib}, nil
+	}
+	s.backend.mu.Unlock()
+	repo, snap := s.seed(map[string]string{"a.txt": "a\n"})
+	id, err := s.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.backend.setStatus(id, warden.StatusResponse{State: warden.StateRunning, Usage: warden.Usage{MemoryPeak: gibibyte, CPUUsec: 5e6}})
+	waitForProbes(t, s.testRig, 2)
+
+	want := RunUsage{MemoryPeakBytes: gibibyte, CPUSeconds: 5, Discarded: &Discarded{TmpPeakBytes: 300 * mib}}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		out, _, _ := s.run("status "+id, "")
+		var st statusLine
+		if err := json.Unmarshal([]byte(out), &st); err != nil {
+			t.Fatalf("status %q: %v", out, err)
+		}
+		if st.State != Running {
+			t.Fatalf("status %q: state %s, want Running", out, st.State)
+		}
+		if reflect.DeepEqual(st.Usage, &want) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("status %q: usage %+v within 2s, want %+v", out, st.Usage, want)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}

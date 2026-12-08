@@ -79,8 +79,9 @@ type statusLine struct {
 	TeardownPending bool `json:"teardown_pending,omitempty"`
 	// Pads says what became of the run's pads, once it is stopped.
 	Pads []PadResult `json:"pads,omitempty"`
-	// Usage is what the run used, once it has ended. It is absent for a run
-	// nothing was measured for, as one an older runner finished.
+	// Usage is what the run used: so far for a run that is going, in all for
+	// one that has ended. It is absent for a run nothing was measured for, as
+	// one an older runner finished, or one this runner has not yet sampled.
 	Usage *RunUsage `json:"usage,omitempty"`
 }
 
@@ -92,10 +93,15 @@ func (r *Runner) cmdStatus(ctx context.Context, s sshsrv.Session) error {
 	if err != nil {
 		return err
 	}
+	usage := rec.Usage
+	if usage == nil && rec.State != Exited && rec.State != Stopped {
+		// A run still going has no record of its use yet: show the figures so far.
+		usage = r.usage.report(rec.RunID)
+	}
 	return json.NewEncoder(s.Stdout()).Encode(statusLine{
 		RunID: rec.RunID, State: rec.State, ExitCode: rec.ExitCode, Reason: rec.Reason,
 		Detail: rec.FailureDetail, WaitingFor: rec.WaitingFor, Created: rec.Created, Finished: rec.Finished,
-		TeardownPending: rec.TeardownPending, Pads: rec.PadResults, Usage: rec.Usage,
+		TeardownPending: rec.TeardownPending, Pads: rec.PadResults, Usage: usage,
 	})
 }
 

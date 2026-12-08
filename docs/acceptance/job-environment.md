@@ -7,7 +7,7 @@ made twice. The first, on `v0.1.2-0.20261208011338-1deaaab81460` (1deaaab),
 had `NO_PROXY` entries in brackets, `[::1]` and `[::]`; transpire's set-up
 then found that they crash every `httpx` client (`httpx.InvalidURL: Invalid
 port: ':1]'`). The entries were removed, and the proxy steps were rerun on
-the build smaug now runs, `v0.1.2-0.20261208020729-ba2f781b74c6`, built from
+the build then on smaug, `v0.1.2-0.20261208020729-ba2f781b74c6` (smaug and onyx were upgraded later: see the onyx section), built from
 the head of `wip/cluster-integration` (ba2f781). Everything below is from that
 second build unless it says otherwise. The branch merges five pieces of
 work: the job
@@ -193,6 +193,58 @@ done
 allmyram: run r-ddb952f00a1ca417 used 392.6 MiB of memory at its peak and 5.6s of CPU time; /tmp held at most 300.0 MiB in memory, and at most 0 B sat on disk outside /workspace and pads
 allmyram: run r-ddb952f00a1ca417 held 300.0 MiB in /tmp (memory, counts against --memory), largest /tmp/.cachedir 300.0 MiB; a cache there belongs in a pad (see --pad)
 ```
+
+## onyx, and a second look at smaug
+
+Gavin's Bazzite desktop (onyx: 16 cores, 62 GiB, an NVIDIA RTX 3080) ran
+`v0.1.2-0.20261206051134-69f4887efe1e`. Its sudo grant names
+`~/allmyram-plan/allmyram-warden`, `crictl` and `host-checksums.sh`, as on
+smaug, so the install ran the same way. `install.json` there records
+`{"runner":{"name":"onyx","gpu":"auto"},"auto_update":false}`; a rerun keeps
+`--gpu`'s stored value when the flag is not given, so install was run without
+it, and the file was the same afterwards. No `r-*` pod was running.
+
+Both hosts were then installed with
+`v0.1.2-0.20261208031953-1b19cfbe6d95` (1b19cfb, a clean tree): the self-check
+passed on each, the second `install` said `nothing changed: no unit
+restarted`, and `host-checksums.sh` before and after was identical (6 lines
+on onyx, 70815 on smaug). (An install of e800729, `v0.1.2-0.20261208025341-e8007294ff45`,
+came first, and the build was then replaced for the change below.) The
+warden's journal on onyx has no WARN or ERROR line since.
+
+The all-together job on onyx (client from the same commit):
+
+```
+git status: []
+git diff: clean
+user: allmyram-job
+curl 0.0.0.0: 200
+done
+allmyram: run r-22da65922823333d used 382.5 MiB of memory at its peak and 3.4s of CPU time; /tmp held at most 300.0 MiB in memory, and at most 0 B sat on disk outside /workspace and pads
+allmyram: run r-22da65922823333d held 300.0 MiB in /tmp (memory, counts against --memory), largest /tmp/.cachedir 300.0 MiB; a cache there belongs in a pad (see --pad)
+```
+
+The `.git` limit on an installed build (smaug): `max_workspace_bytes` is
+8 GiB and `max_workspace_entries` 500000 unless `runner.json` sets them
+(`runner.json` is `root:allmyram-runner 0640`, so the effective values were
+not read). Both are too large to exceed cheaply with a real repository, so no
+refused run was made; the limit is covered by the runner's tests. A normal run
+on the new build still works (`echo normal run` printed it and the usual
+usage line).
+
+`status` during a run (smaug). On e800729 a run's `status` answered at once
+(0.17 s) but had no `usage` object while the run was Running: the runner took
+it from the run's record, which holds usage only once the run has ended, though
+the figures were already being sampled. It now returns the usage book's latest
+figures for a run that has not ended. On 1b19cfb, with a 600 MiB `/tmp` job
+and a 90 s sleep, `status` 45 s in answered in 0.14 s:
+
+```
+{"run_id":"r-8f3dd53bc8927adb","state":"Running","exit_code":0,"reason":"","created":"2026-12-08T03:21:14.932616059Z","usage":{"memory_peak_bytes":662454272,"cpu_seconds":1.82678,"discarded":{"tmp_peak_bytes":629145600,"overlay_peak_bytes":0,"largest":[{"path":"/tmp/.cachedir","bytes":629145600,"memory":true}]}}}
+```
+
+After the run ended, `status` showed the final figures (`memory_peak_bytes`
+666136576, `cpu_seconds` 2.2747, the same `/tmp` peak and directory).
 
 ## Mac mini
 
