@@ -57,209 +57,267 @@ Read in tailcat v0.7.0 and tailscale.com at the pinned commit.
 
 ## Approaches
 
-1. **A holder process per destination, a Unix socket, bytes copied (recommended).**
-   `allmyram tunnel`, started by the first client that needs it, owns the
-   `Client` for one runner or sink. It listens on a Unix socket; for each
-   accepted local connection it calls `DialTCPPort(22)` and `ProxyConns`.
-   The local hop is a plain kernel Unix stream, which is not ours. Our
-   request before the copy is nothing: clients dial only the SSH port (the
-   sink's telemetry port is dialed by the sink, with its own key), so one
-   socket per destination means the port is implied and no byte of ours is on
-   the wire. Costs: a second process to start, find, and replace; one extra
-   copy of every byte (not measured); a holder's memory (not measured).
-2. **The first client process is the holder.** Same socket, no helper
-   process. Its exit kills every other client's streams (the copy dies with
-   it), and "first" needs an election anyway. Rejected: strictly worse than 1.
-3. **A user service (launchd or a systemd user unit).** Always there, but it
-   is an install on the laptop and a lifetime to manage across upgrades.
-   Rejected: on-demand covers it.
-4. **No sharing: a node key per client process.** The runner must admit
-   keys it has never seen. The laptop would hold a pool of N keys (a file
-   each, a slot taken with `flock`), and sync the N public keys to every
-   runner with the trust exchange that already runs after each handshake;
-   the runner calls `AllowClient` for them. No helper process, no local
-   socket, no copy. But admission, `revoke` and `rotate-client-key` all work
-   per client key today, so they become per pool; N is a hard cap on
-   concurrent clients, and agents run many (kata 8yd4, 0nns), so the cap is
-   the first thing a busy laptop meets; every process also pays its own
-   tailcat start-up (about 0.1 to 1 s in experiment 38). It has fewer
-   moving parts than approach 1, but it changes the trust model on
-   every runner and bounds concurrency. Set aside by Gavin; I agree.
-
-One holder for all members would save a process but share one lifetime and
-one failure; one holder per (client key, destination) isolates a wedged `Client`
-to one runner. Per member.
+1. **One holder process per client key, a socket per member, bytes copied
+   (recommended; Gavin's shape).** `allmyram tunnel` owns every tailcat
+   `Client` for one client key. It listens on one Unix socket per member (runner
+   or sink) in the client config, so the socket a client connects to says
+   which destination it wants. Clients dial only the SSH port, so the
+   socket carries nothing but SSH bytes: no request, header or protocol of
+   ours. For each accepted connection the holder dials port 22 on that
+   destination's `Client` and copies with `ProxyConns`. A `Client` is created
+   on the first connection to its socket and closed after it has been idle;
+   the process exits when it holds no `Client` and no connection. Costs: a
+   second process to start and find; one extra copy of every byte (assumed
+   acceptable, to be measured in acceptance, not decided); a holder's memory
+   (unmeasured); a config the holder must keep in step; one crash or wedge
+   touches every destination.
+2. **One holder per destination (considered).** Same sockets and copy, one
+   process per (client key, address). Its real advantages: a crash or wedge
+   touches one runner, and no config reload (the address arrives at spawn
+   and a member added or re-addressed is simply a new process). Its cost, in
+   Gavin's words, is that a process per node could get kinda wild with many
+   runners, and every start-up is a spawn.
+3. **The first client process is the holder.** Its exit kills every other
+   client's streams, and "first" needs an election. Strictly worse than 1.
+4. **A user service (launchd, a systemd user unit).** An install on the
+   laptop and a lifetime across upgrades; on-demand covers it.
+5. **No sharing: a node key per client process.** The runner must admit keys
+   it has never seen: a pool of N keys on the laptop (a file each, a slot
+   taken with `flock`), their public keys synced to every runner with the
+   trust exchange that already runs after each handshake, `AllowClient` on
+   the runner. No helper, no socket, no copy. But admission, `revoke` and
+   `rotate-client-key` work per client key today and would become per pool,
+   N caps concurrent clients, and agents run many (kata 8yd4, 0nns). Set
+   aside by Gavin; I agree.
 
 ## Design
 
+### Layout, and which key a holder serves
+
+All under `~/.config/allmyram/run` (mode 0700, in the user's own home, so no
+other user can reserve it and no `TMPDIR` can give two commands different
+locks; created and checked on use for owner, mode and symlinks):
+
+```text
+run/<kid>/lock          flock held for the holder's life; holds its pid
+run/<kid>/config        the config path it was started with
+run/<kid>/log           filtered log, 0600, truncated at start
+run/<kid>/<mid>.sock    one per member, mode 0600
+```
+
+`<kid>` is the first 16 hex of `sha256(client public key)`: one holder per
+client key, which is what the one-peer rule needs, and a directory per key,
+so a holder can only ever serve the key its directory is named for.
+`<mid>` is the first 16 hex of `sha256(client public key || address)`: the
+destination, not the member's name, so two names for one runner (a rejoin)
+share one `Client`. Neither leaks a name or an address. Two configs with
+two keys (`~/.config/allmyram` and `~/.config/allmyram-join`) get two
+holders. Two configs with the same key share a holder, which serves the
+config recorded in `config`; a client from the other config gets an error
+naming that path instead of a connection, since serving both would need a
+protocol. The socket path must stay under about 104 bytes (macOS); the full
+path is checked before a holder starts, with a plain error when too long.
+
 ### The holder
 
-`allmyram tunnel --config PATH --member NAME` (hidden, like `git-ssh`; it
-reads the address and key from the config itself, so nothing secret is on
-the command line or in `ps`). It:
+`allmyram tunnel --config PATH` (hidden, like `git-ssh`; it reads
+addresses and the key from the config, so nothing secret is on the command
+line or in `ps`):
 
-- takes `flock(LOCK_EX|LOCK_NB)` on `<dir>/<id>.lock`; if it fails, another
-  holder exists and it exits 0. Under the lock it unlinks any old socket and
-  listens on `<dir>/<id>.sock`, so a stale socket after a crash or reboot is
-  harmless: the kernel dropped the lock with the process.
-- builds the `Client` with the same options `transport.DialPort` uses today
-  (key from the client key file, `refuseDebugAddr`, tailcat's log filtered
-  by `filterTailcatLog`) and writes the filtered log to `<dir>/<id>.log`
-  (0600, truncated at start).
-- for each accepted connection, dials the SSH port and `ProxyConns`. A dial
-  failure closes the local connection, which the client sees as a failed
-  dial, as today.
-- exits after 2 minutes with no open streams. That keeps the tunnel warm
-  between a run's commands without leaving a process around. To exit it
-  stops accepting and unlinks the socket, then accepts for 100 ms more;
-  if anything arrived it listens again and cancels the exit, otherwise it
-  closes its `Client` and releases the lock last, so two clients with one
-  key never overlap. A starter that exits because the lock is held and
-  finds no socket retries, so a command arriving during the exit still
-  gets a holder within the 10 s window.
+- takes `flock(LOCK_EX|LOCK_NB)` on `lock`; if held, a holder is running,
+  so it sends it `SIGHUP` (re-read the config) and exits 0. Under the lock it
+  unlinks stale sockets, so a crash or reboot leaves nothing that matters:
+  the kernel drops the lock with the process.
+- listens on one socket per member in the config.
+- on the first accepted connection to a socket, builds that destination's
+  `Client` (the options `transport.DialPort` uses today: key from the key
+  file, `refuseDebugAddr`, tailcat's log through `filterTailcatLog`). Each
+  later connection calls `DialTCPPort(22)` on it and `ProxyConns`. A failed
+  dial closes the local connection.
+- closes a `Client` after 2 minutes with no open stream and no dial in flight.
+  When no `Client` and no connection is left, it stops accepting, unlinks
+  its sockets, accepts for 100 ms more, and if anything arrived listens
+  again and carries on; otherwise it closes everything and releases the lock
+  last. So two `Client`s with one key never overlap.
 
-`<dir>` is `~/.config/allmyram/run`, mode 0700 (the user's own home, so no
-other user can reserve it and no `TMPDIR` can give two commands different
-locks, which would start a second `Client` with the same key, experiment
-38's failure), created and checked (owner, mode, not a symlink) on use. A
-Unix socket path is limited to about 104 bytes on macOS; the full path's
-length is checked before a holder starts, with a plain error when it is too
-long. `<id>` is the first 16 hex of `sha256(client public key || address)`:
-the destination, not the member's name, so a runner listed under two names
-(a rejoin) shares one holder and its SSH name and host-key checks stay in
-each caller; a new address gets a new holder. The id leaks neither the name
-nor the address. The caller computes `<id>` from its own snapshot of the
-config and passes it with `--id`; a holder that computes a different one
-from the config it reads exits at once, and the caller reloads and retries.
-The socket is 0600 in a 0700 directory: same uid only.
+Two numbers, and why. The `Client` idle close is 2 minutes: an agent's
+commands against a runner are seconds apart, and a warm `Client` makes the
+next `status` take milliseconds instead of the 0.1 to 1 s of experiment 38's
+start-up, while an idle `Client` costs a DERP connection and keepalive
+traffic. The process has no separate timer: with no `Client` it holds almost
+nothing, and it is quick to start again (a spawn and a few `listen` calls,
+unmeasured), so it exits at once.
 
-### The client side
+### Starting it, and what a client waits on
 
-`internal/tunnel.Dial(ctx, configPath, member)` replaces `dialRunner`, the
-default for `Options.Dial`:
+`internal/tunnel.Dial(ctx, config, member)` replaces `dialRunner`. It
+computes `<mid>` from its own snapshot of the config and connects to the
+socket. If that fails (no such file, or refused):
 
-1. Connect to the socket; success returns the connection.
-2. Otherwise start `allmyram tunnel` detached (`setsid`, stdio to the log),
-   and retry the connect every 50 ms for up to 10 s. If two clients race,
-   both spawn, one holder wins the lock and the other exits; both clients
-   connect to the winner. No client-side lock is needed. On timeout, the
-   error carries the last lines of the holder's log.
+- **Fresh start.** It starts `allmyram tunnel`, detached (`setsid`), with an
+  inherited pipe. The holder writes one line `ready` and closes the pipe
+  once every socket is listening, or an error line and exits. The client
+  waits on the pipe (at most 10 s), then connects. No polling.
+- **A holder is running and lacks this member** (a member added or
+  re-addressed). The started process finds the lock held, signals the holder
+  and exits 0, and the pipe closes with no line. The client then waits for
+  its socket, polling every 50 ms for at most 5 s, the only polling in the
+  design, because the running holder, not the child, makes the socket.
+- **Lost race** (two clients start together). One child gets the lock, the
+  other signals it and exits, as above; both clients end up connecting to
+  the winner.
 
-A connected socket says only that a holder is there. If the holder's own
-dial to the runner fails, it logs the redacted error and closes the local
+A socket that connects only says a holder is there. If the holder's dial to
+the runner fails, it logs the redacted error and closes the local
 connection; the connection `tunnel.Dial` returns turns an end of stream
-before any byte was read into an error naming the holder's log, so the SSH
-handshake's failure is not a bare EOF. This adds no bytes to the stream.
+before any byte was read into an error naming the log, not a bare EOF. No
+byte is added to the stream.
 
-The `Options.Dial` seam already exists, so `run`, `attach`, `status`,
-`cancel`, `renew`, `sync-sink`, trust sync and the git-ssh helper change by
-this one default. Tests that inject `Dial` do not change.
+### Config changes while it runs
 
-### Lifetime, upgrade, skew
+The holder re-reads the config on `SIGHUP` and when the file's mtime has
+changed, checked on each accept. It keeps one table, member to destination:
 
-There is no local protocol, so there is no version skew to check: a newer
-client uses an older holder, which is a byte pipe to port 22. A fix in how
-the holder drives tailcat takes effect once the old holder idles out (2
-minutes after its last stream) or is killed; no replacement mechanism is
-built (YAGNI). If the holder dies, every local connection ends, each
-client's SSH keepalive or read error ends its connection, and the next dial
-starts a new holder. What happens then is each command's existing
-behaviour: `run` (following output) and `attach` reconnect and the job
-survives (the runner owns it); the snapshot push, `status` and `cancel`
-return an error, as they do today when a direct connection breaks.
+- **added:** a new socket. **Re-addressed** (a rejoin): a new `<mid>`, so a
+  new socket and a new `Client`; the old socket is unlinked.
+- **removed or re-addressed:** the old socket goes at once and no new
+  connection reaches it. Live streams are left to end; the old `Client`
+  closes when its last stream does. They are SSH sessions that were
+  authenticated when they began, and revoking a key is the runner's job
+  (`revoke`), as today a config edit does not kill a running client.
+- A client that computed `<mid>` from an older snapshot than the holder's
+  fails to connect, reloads its own config and retries once. The SSH
+  host-name and pinned-key checks stay in each client (`Client.handshake`),
+  so a re-addressed runner with a new host key is judged by the client's own
+  config, not the holder's.
 
-### Sleep, wake, network change
+### Failure of the one process
 
-SSH keepalives (every 15 s, 15 s to answer) already close a dead
-connection in each client, which reconnects through the holder. tailcat
-rebinds on link changes and re-handshakes after 15 s of silence on its own
-(the mini's runner log shows a major-link-change rebind, the spike logs a retry after 15 s). If it does not recover, a new stream's
-`DialTCPPort` fails or times out (20 s). The holder then marks its `Client` bad: it admits no new dials,
-lets dials in flight finish and streams end under their own timeouts (so no
-stream is cut for another's failed dial, and a quiet push keeps going until
-git-ssh's own five-minute timeout), and builds a new `Client` when both are
-done. Bytes arriving on a surviving stream clear the mark (the link has
-recovered), so a quiet push that resumes does not lock `status` out; a
-wedged `Client` with no live stream is not fed requests forever. This rule is my inference from
-tailcat's behaviour, not tested.
+Read from the code of this repository: `run` and `attach` reconnect when
+their connection ends; the snapshot push, `status` and `cancel` return an
+error, as they do today when a direct connection breaks. So a holder crash
+ends every local connection, the commands do that, a run's job survives (the
+runner owns it), and the next dial starts a new holder. A panic in a
+per-connection goroutine is recovered and logged, closing that connection
+only. A `Client` that has wedged cannot be isolated from a panic inside
+tailcat; that is the one case where it takes down every destination.
 
-### Security
+A wedged `Client` for one destination, after sleep/wake or a network change,
+is handled per destination. Read from tailcat's code and logs: it rebinds on
+link changes (the mini's runner log shows `LinkChange: major, rebinding`)
+and re-handshakes after 15 s of silence (the spike logs). Inference, to test
+in the prototype: if it still does not recover, a new stream's `DialTCPPort`
+fails or times out (20 s). The holder then marks that destination's `Client`
+bad: it admits no new dials to it, lets dials in flight finish and streams
+end under their own timeouts, and builds a new `Client` when both are done.
+Bytes arriving on a surviving stream clear the mark, so a quiet push that
+resumes does not lock `status` out. Other destinations' `Client`s are not
+touched.
+
+### Security and logs
 
 - The holder holds the client node key, which every client process reads
-  from the key file today, and the runner address from the config. It never
-  sees the owner key, the day key or plaintext: SSH is end to end inside
-  each client process, over the local stream.
-- Runner addresses are not in socket or lock names, argv, or the log
-  (`filterTailcatLog` shortens them, as now).
-- The directory check refuses another owner's or a loose-mode directory.
+  from the key file today, and the addresses in the config. It never sees
+  the owner key, the day key or plaintext: SSH is end to end inside each
+  client, over the local stream.
+- Socket, lock and directory names, argv and the log carry neither names nor
+  addresses; tailcat's lines pass `filterTailcatLog` (which shortens
+  addresses and keys).
+- Each log line carries a tag, the first 6 hex of `<mid>`, so one
+  destination's failures can be told from another's without naming it; the
+  client's error message maps its own member to the tag.
+- The socket is 0600 in a 0700 directory: same uid only.
 
 ### Each dial site
 
 | site | today | change |
 | --- | --- | --- |
-| `run`, `attach`, `status`, `cancel` | `Client.handshake` dials per connect and per reconnect | the default `Dial` goes through the holder; reconnect logic unchanged |
+| `run`, `attach`, `status`, `cancel` | `Client.handshake` dials per connect and per reconnect | the default `Dial` connects to the member's socket; reconnect logic unchanged |
 | git-ssh helper (a process git starts) | its own dial, sequential with `run`'s | same default, so the push and the run share one `Client` |
-| trust sync, `renew`, `sync-sink` (a sink is a member) | same `handshake` | same; a sink gets its own holder |
-| `join`, `invite` | `DialInvite` with a random key per dial | unchanged: different key per use, not affected by the one-peer rule |
-| the sink's collection (`sink.Pool`, `DialPort` to the telemetry port, the sink's key) | one `Client` per connection | not changed. By reading, one collector per runner means one connection per (sink key, runner), so the rule is not triggered; two sink processes with one key would trigger it (not tested) |
+| trust sync, `renew`, `sync-sink` (a sink is a member) | same `handshake` | same; a sink is one more socket and `Client` in the same holder |
+| `join`, `invite` | `DialInvite` with a random key per dial | unchanged: a different key per use, not affected by the one-peer rule |
+| the sink's collection (`sink.Pool`, `DialPort` to the telemetry port, the sink's key) | one `Client` per connection | not changed, and has no holder. By reading, one collector per runner means one connection per (sink key, runner), so the rule is not triggered; two sink processes with one key would trigger it (not tested) |
 | `-verbose` | tailcat lines on stderr | they go to the holder's log; `-verbose` prints the log path |
 
 ### Limits
 
 One goroutine pair and one netstack stream per local connection. A `Client`
 is a WireGuard device, a netstack and a magicsock; I have not measured its
-memory or a copy's throughput, and the acceptance below measures both
-(RSS of the holder with 20 streams; a snapshot push through and around it).
-No stream cap is built; tailcat's own limits apply.
+memory or a copy's throughput. Acceptance measures both: the holder's RSS
+idle with one `Client`, with five, and during a 500 MB snapshot push, and
+the push's time through the holder against today's. No stream cap is built;
+tailcat's own limits apply.
 
 ## What stays out
 
-- Any protocol on the socket, version check, or holder replacement.
-- A service install, a cap on holders, a stream cap, idle time as a flag.
+- Any protocol on the socket, a version check, or holder replacement: a
+  newer client uses an older holder, a byte pipe to port 22, which idles out.
+- A service install, a cap on streams, the idle times as flags.
 - Windows, TCP loopback listening, `SO_PEERCRED` checks.
+- Choosing among many runners, and local-network help for a runner. One
+  holder per laptop key is the one place that could later be given a list of
+  nodes to talk to out of a larger list (kata 8yd4), and the one place that
+  knows a dial to a destination is failing, and that runs on the laptop's
+  own network, where only a machine there can do things for a sleeping
+  runner such as sending a wake-on-LAN packet before or while dialing it
+  (onyx and the Mac mini sleep when idle; 8yd4 lists sleeping runners as
+  open). Neither is designed or built, nothing here depends on either, and
+  nothing here forecloses them.
 
 ## Tests
 
-- A transport-level integration test, experiment 38's case b through the
-  shared path: one tailcat server, a first client holding a stream with
-  traffic, a second, same key file, which must connect within seconds and
-  neither stalls. It is written first against today's `transport.DialPort`,
-  where it fails, then against `tunnel.Dial`.
-- Unit tests of the holder on a local TCP listener standing in for tailcat:
-  single holder under a race of 10 starters, stale socket and lock after
-  `kill -9`, a connection arriving as the holder idles out, a failed
-  upstream dial surfacing the log, idle exit, directory-mode refusal, no address in names or log.
+- Experiment 38's case b through the shared path, as a transport-level
+  integration test: one tailcat server, a first client holding a stream with
+  traffic, a second with the same key file, which must connect within
+  seconds while neither stalls. Written first against today's
+  `transport.DialPort`, where it fails, then against `tunnel.Dial`.
+- Holder unit tests on a local TCP listener standing in for tailcat: one
+  holder under a race of 10 starters; stale socket and lock after `kill -9`;
+  readiness line, and the error line when listening fails; a connection
+  arriving as the holder winds down; a failed upstream dial surfacing the
+  log; a `Client` closing after its idle time and the process exiting after
+  the last; a member added, re-addressed and removed (live streams survive,
+  new connections go to the new socket); a client with a stale snapshot
+  retrying once; two keys in one home never sharing a holder or a socket;
+  directory-mode refusal; no name or address in any path or log line.
 - N concurrent `run`s to one in-process runner complete with no reconnect.
 
 Acceptance, per member type, against the real thing:
 
 - Linux runner (smaug): `status` answers in under 2 s during a `sleep 90`
   run; three runs started together all finish without a reconnect message.
-- Mac runner (the mini): the same, and `status --runner smaug` during it.
-  If kata 9y0v is still open this is expected to pass anyway, since only
-  one `Client` talks to the mini.
+- Mac runner (the mini): the same, and `status --runner smaug` during it. If
+  kata 9y0v is still open this should pass anyway, since only one `Client`
+  talks to the mini.
 - Sink: `sync-sink` during a collection.
 - Kill the holder after the runner has accepted the job: `run` reconnects
-  and finishes. Close the
-  laptop lid for a minute mid-run: it recovers with no human.
+  and finishes. Close the laptop lid for a minute mid-run: it recovers with
+  no human, and a second runner's streams are not disturbed by the first's
+  reset.
+- The memory and copy measurements under Limits.
 
 ## Implementation outline
 
-About 300 lines of production code and 300 of tests: `internal/tunnel`
-(holder ~120, `Dial` ~90, directory and id helpers ~40), `cmd/allmyram/tunnel.go`
-(~40), the default in `internal/client/client.go` (~10), `-verbose` and
-the CLI reference. Files touched: 4 new, 3 changed.
+About 450 lines of production code and 400 of tests. `internal/tunnel`:
+holder with sockets, per-destination `Client`s and idle closing (~200),
+`Dial` with the start-up pipe and wait (~110), config table diff (~40),
+paths and ids (~40); `cmd/allmyram/tunnel.go` (~50); the default in
+`internal/client/client.go` (~10); `-verbose` and the CLI reference. Files:
+5 new, 3 changed. The per-destination design was about 300 and 300.
 
 ## Recommendation
 
-Approach 1: a holder process per (client key, tailcat destination), started on demand,
-2 minutes idle, a 0600 Unix socket per destination that carries nothing but the
-SSH bytes, copied with tailcat's own `ProxyConns`. Nothing of ours rides on
-a tunnel, and every dial site changes through one existing seam.
+Approach 1: one `allmyram tunnel` per client key, a 0600 socket per member
+carrying only the SSH bytes, copied with tailcat's `ProxyConns`; a `Client`
+per destination created on first use and closed after 2 idle minutes; the
+process gone when it holds nothing. Nothing of ours rides on a tunnel, and
+every dial site changes through one existing seam. The price against one
+holder per destination is a config reload and a shared failure domain.
 
 ## Questions for Gavin
 
-1. Is one extra byte copy through the holder acceptable for snapshot pushes (I have not measured it), or do you want it measured before building?
-2. Is a 2 minute idle exit right, or should the holder stay until the laptop restarts?
-3. Is `~/.config/allmyram/run` fine for the sockets, failing with a clear error if the home path makes the socket path too long?
-4. Should `-verbose` read the holder's log, or is a path to it enough?
+1. Is closing a `Client` after 2 idle minutes right (the process exits when none is left)?
+2. When a member is removed or re-addressed, may its live streams run to their end?
+3. Should `-verbose` print the holder's log path, or stream its lines?
+
+Assumed, not decided: the extra local copy is measured in acceptance, not before building.
