@@ -96,7 +96,7 @@ test-linux HOST PKG USER: (run-installed-test HOST PKG USER "integration" "")
 # directory, a cache has landed outside the pads.
 # It cannot run tests that need real containerd, cgroups or root (the integration-tagged tests): a job is a gVisor
 # sandbox with none of those. Those stay on `just test-linux`. A unit test that needs a host capability the sandbox
-# lacks (/proc/pressure, adjtimex, sparse-file block counts) checks for it and skips itself with a reason naming it; `go test -v`
+# lacks (/proc/pressure, adjtimex, /tmp block counts that cannot show a hole) checks for it and skips itself with a reason naming it; `go test -v`
 # shows which. The recipe keeps no list of skipped tests.
 [doc("Run the unit tests on RUNNER as an allmyram job, with the Go caches in scratch pads. Use instead of `just test` to run them on a runner; ALLMYRAM_CLIENT and ALLMYRAM_CONFIG pick another client binary and config. Integration tests need `just test-linux`.")]
 test-hoard RUNNER $ARGS="./...":
