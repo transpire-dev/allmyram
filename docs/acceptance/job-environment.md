@@ -323,8 +323,9 @@ come from the status after each run.
   an image whose `/etc/passwd` names uid 882.
 - On the Mac mini: NO_PROXY without the bracketed entries: not run on the
   Mac. The build here still sets `[::1]` and `[::]`, which another branch is
-  removing because they crash httpx (`Invalid port: ':1]'`); the bracketed
-  entries are not required, and curl matches the bare forms.
+  removing because they crash httpx (`Invalid port: ':1]'`); curl
+  matches the bare forms, but other clients (Python's `urllib`, Node's
+  `fetch`) may need the bracketed ones; see the Compose reference.
 - An image whose `/etc/passwd` already names the runner's uid (here 986):
   none that is pullable from an allowed registry is known, and one cannot be
   pushed. Unit tests and the warden's fake-CRI server test
