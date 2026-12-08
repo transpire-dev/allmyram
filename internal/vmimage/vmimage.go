@@ -201,6 +201,10 @@ func olderImage(name string) bool {
 	if (m[1] != "") != (m[7] != "") {
 		return false
 	}
+	// The recipe stages only the compressed image.
+	if m[7] == ".tmp-vm-image-cache" && m[6] == "" {
+		return false
+	}
 	for i := 2; i <= 5; i++ {
 		got, _ := strconv.Atoi(m[i])
 		want, _ := strconv.Atoi(pinned[i])
