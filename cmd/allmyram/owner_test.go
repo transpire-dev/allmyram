@@ -701,13 +701,10 @@ func TestRevokeAndRotatePrintPushWarningsOnStderr(t *testing.T) {
 		if code != 0 {
 			t.Fatalf("%s: code=%d stderr=%q", tc.name, code, errs)
 		}
-		for _, want := range []string{
-			"allmyram " + tc.name + ": not reached: smaug: ",
-			"allmyram " + tc.name + ": runners not reached still admit the revoked key while its certificate lasts; they get the revocation on the next connection\n",
-		} {
-			if !strings.Contains(errs, want) {
-				t.Errorf("%s: stderr %q lacks %q", tc.name, errs, want)
-			}
+		lines := strings.Split(strings.TrimSuffix(errs, "\n"), "\n")
+		if len(lines) != 2 || !strings.HasPrefix(lines[0], "allmyram "+tc.name+": not reached: smaug: ") ||
+			lines[1] != "allmyram "+tc.name+": runners not reached still admit the revoked key while its certificate lasts; they get the revocation on the next connection" {
+			t.Errorf("%s: stderr %q, want the smaug line and then the summary", tc.name, errs)
 		}
 		if strings.Contains(out, "not reached") || strings.Contains(out, "reached:") {
 			t.Errorf("%s: stdout %q reports runners; with none reached it should not", tc.name, out)
