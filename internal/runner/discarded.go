@@ -4,7 +4,9 @@
 package runner
 
 import (
+	"cmp"
 	"context"
+	"slices"
 	"sync"
 	"time"
 
@@ -59,8 +61,9 @@ type Discarded struct {
 	// first, from the walk nearest the peak. It is empty when the run never
 	// held more than NotableDiscardBytes.
 	Largest []DirUsage `json:"largest,omitempty"`
-	// LargestTruncated says that walk stopped at a cap, so a larger
-	// directory may be missing and the sizes are lower bounds.
+	// LargestTruncated says a walk stopped at a cap or could not keep every
+	// directory, so a larger one may be missing and the sizes are lower
+	// bounds.
 	LargestTruncated bool `json:"largest_truncated,omitempty"`
 }
 
@@ -76,11 +79,13 @@ type DirUsage struct {
 type discardedSamples struct {
 	probed               bool // at least one probe measured
 	tmpPeak, overlayPeak int64
-	// largest is from the walk taken when /tmp and the overlay together
-	// held the most, largestAt.
-	largest          []warden.ProbeDir
-	largestAt        int64
-	largestTruncated bool
+	// tmpNames and overlayNames are the directories in /tmp and on disk from
+	// the walks taken when each held the most, tmpNamesAt and overlayNamesAt:
+	// one filesystem's peak must keep its names when the other peaks later.
+	// namesTruncated is true if either walk was partial.
+	tmpNames, overlayNames               []warden.ProbeDir
+	tmpNamesAt, overlayNamesAt           int64
+	tmpNamesPartial, overlayNamesPartial bool
 
 	inFlight            bool
 	lastProbe, lastWalk time.Time
@@ -119,8 +124,21 @@ func (b *usageBook) sampled(runID string, resp warden.ProbeResponse, walked bool
 	d.probed = true
 	d.tmpPeak = max(d.tmpPeak, resp.TmpBytes)
 	d.overlayPeak = max(d.overlayPeak, resp.OverlayBytes)
-	if total := resp.TmpBytes + resp.OverlayBytes; walked && total >= d.largestAt {
-		d.largest, d.largestAt, d.largestTruncated = resp.Largest, total, resp.Truncated
+	if walked {
+		var inTmp, onDisk []warden.ProbeDir
+		for _, dir := range resp.Largest {
+			if dir.Memory {
+				inTmp = append(inTmp, dir)
+			} else {
+				onDisk = append(onDisk, dir)
+			}
+		}
+		if resp.TmpBytes >= d.tmpNamesAt {
+			d.tmpNames, d.tmpNamesAt, d.tmpNamesPartial = inTmp, resp.TmpBytes, resp.Truncated
+		}
+		if resp.OverlayBytes >= d.overlayNamesAt {
+			d.overlayNames, d.overlayNamesAt, d.overlayNamesPartial = onDisk, resp.OverlayBytes, resp.Truncated
+		}
 	}
 	if walked {
 		// The baseline moves only once a walk has worked, so one that failed
@@ -161,10 +179,12 @@ func (b *usageBook) report(runID string) *RunUsage {
 	}
 	ru := &RunUsage{MemoryPeakBytes: u.peak, CPUSeconds: float64(u.cpuUsec) / 1e6}
 	if d := u.discarded; d.probed {
-		ru.Discarded = &Discarded{TmpPeakBytes: d.tmpPeak, OverlayPeakBytes: d.overlayPeak, LargestTruncated: d.largestTruncated}
-		for _, dir := range d.largest {
+		ru.Discarded = &Discarded{TmpPeakBytes: d.tmpPeak, OverlayPeakBytes: d.overlayPeak,
+			LargestTruncated: d.tmpNamesPartial || d.overlayNamesPartial}
+		for _, dir := range append(slices.Clone(d.tmpNames), d.overlayNames...) {
 			ru.Discarded.Largest = append(ru.Discarded.Largest, DirUsage{Path: dir.Path, Bytes: dir.Bytes, Memory: dir.Memory})
 		}
+		slices.SortStableFunc(ru.Discarded.Largest, func(a, b DirUsage) int { return cmp.Compare(b.Bytes, a.Bytes) })
 	}
 	return ru
 }

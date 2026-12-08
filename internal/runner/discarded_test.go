@@ -334,3 +334,38 @@ func TestStatusAndAttachCarryTheUsage(t *testing.T) {
 		}
 	}
 }
+
+// Each filesystem's peak keeps its own names: a later peak of the other one,
+// after the first was cleaned up, must not replace them.
+func TestEachPeakKeepsItsNames(t *testing.T) {
+	g := newTestRig(t)
+	var tmp, overlay atomic.Int64
+	tmp.Store(600 * mib)
+	id := g.discardedRun(func(ctx context.Context, r warden.ProbeRequest) (warden.ProbeResponse, error) {
+		resp := warden.ProbeResponse{TmpBytes: tmp.Load(), OverlayBytes: overlay.Load()}
+		if r.Walk {
+			if resp.TmpBytes > 0 {
+				resp.Largest = append(resp.Largest, warden.ProbeDir{Path: "/tmp/cache", Bytes: resp.TmpBytes, Memory: true})
+			}
+			if resp.OverlayBytes > 0 {
+				resp.Largest = append(resp.Largest, warden.ProbeDir{Path: "/var/big", Bytes: resp.OverlayBytes})
+			}
+		}
+		return resp, nil
+	})
+	waitForWalks(t, g, 1)
+	waitForNames(t, g, id)
+	tmp.Store(0) // the job cleaned up /tmp, then filled the disk
+	overlay.Store(900 * mib)
+	waitForWalks(t, g, 2)
+	for deadline := time.Now().Add(2 * time.Second); len(g.r.usage.report(id).Discarded.Largest) != 2; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("names %+v within 2s, want both", g.r.usage.report(id).Discarded.Largest)
+		}
+	}
+	rec := g.endRun(id)
+	want := []DirUsage{{Path: "/var/big", Bytes: 900 * mib}, {Path: "/tmp/cache", Bytes: 600 * mib, Memory: true}}
+	if got := rec.Usage.Discarded.Largest; !reflect.DeepEqual(got, want) {
+		t.Errorf("largest = %+v, want %+v", got, want)
+	}
+}
