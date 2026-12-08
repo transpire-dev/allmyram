@@ -173,11 +173,11 @@ func ensurePinned(ctx context.Context, cacheDir string, fetch vmpayload.Fetch) (
 // imageName matches the names of the files an allmyram runner puts in the
 // cache for a VM image: allmyram-vm-<tag>-<rev>.raw.zst, its unpacked
 // allmyram-vm-<tag>-<rev>.raw, and the dot-named temporary file of an
-// interrupted download or unpack of either, whose suffix os.CreateTemp
-// makes of digits. The match is on the whole name, so a file someone else
+// interrupted download or unpack of either, whose suffix is the digits os.CreateTemp
+// makes, or the one `just vm-image-cache` uses. The match is on the whole name, so a file someone else
 // put in the directory stays. Groups: dot, the four numbers of
 // <tag>-<rev> (2150.15.0-4), .zst, tmp suffix.
-var imageName = regexp.MustCompile(`^(\.?)allmyram-vm-([0-9]+)\.([0-9]+)\.([0-9]+)-([0-9]+)\.raw(\.zst)?(\.tmp-[0-9]+)?$`)
+var imageName = regexp.MustCompile(`^(\.?)allmyram-vm-([0-9]+)\.([0-9]+)\.([0-9]+)-([0-9]+)\.raw(\.zst)?(\.tmp-(?:[0-9]+|vm-image-cache))?$`)
 
 // obsoleteGvisor is the file runners from before the VM image carried gVisor
 // kept in the cache. Nothing reads it now.

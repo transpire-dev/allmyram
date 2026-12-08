@@ -297,6 +297,7 @@ func TestEnsurePrunesOldImages(t *testing.T) {
 		"allmyram-vm-2150.15.0-3.raw.zst", "allmyram-vm-2150.15.0-3.raw",
 		"allmyram-vm-2150.14.2-1.raw.zst", "allmyram-vm-2150.14.2-1.raw", "allmyram-vm-2149.9.9-12.raw",
 		".allmyram-vm-2150.15.0-3.raw.zst.tmp-123", ".allmyram-vm-2150.15.0-3.raw.tmp-456",
+		".allmyram-vm-2150.14.2-1.raw.zst.tmp-vm-image-cache",
 		"gvisor.tar.zstd",
 	}
 	keep := []string{
