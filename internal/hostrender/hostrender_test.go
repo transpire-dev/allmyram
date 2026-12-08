@@ -500,3 +500,100 @@ func TestCNICacheRule(t *testing.T) {
 		t.Errorf("the Mac VM image's tmpfiles.d/allmyram.conf lacks %q", cniCacheRule)
 	}
 }
+
+func renderedAt(t *testing.T, files []File, path string) string {
+	t.Helper()
+	for _, f := range files {
+		if f.Path == path {
+			return string(f.Content)
+		}
+	}
+	t.Fatalf("%s not rendered", path)
+	return ""
+}
+
+// An empty DataDir is the default one: nothing changes for an install that
+// never names it.
+func TestDefaultDataDirIsTheNamedDefault(t *testing.T) {
+	named := runnerValues
+	named.DataDir = "/var/lib/allmyram"
+	files, err := Runner(named)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := Digest(files), Digest(mustRunner(t)); got != want {
+		t.Error("naming the default data directory changes the rendered files")
+	}
+}
+
+func TestRunnerDataDirMovesJobData(t *testing.T) {
+	v := runnerValues
+	v.DataDir = "/tank/allmyram"
+	files, err := Runner(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var rc struct {
+		StateDir      string `json:"state_dir"`
+		RepoDir       string `json:"repo_dir"`
+		PadsRoot      string `json:"pads_root"`
+		StagingRoot   string `json:"staging_root"`
+		WorkspaceRoot string `json:"workspace_root"`
+	}
+	if err := json.Unmarshal([]byte(renderedAt(t, files, "/etc/allmyram/runner.json")), &rc); err != nil {
+		t.Fatal(err)
+	}
+	// Run records and pushed repos stay where a full data disk cannot stop
+	// them being saved; everything the floor protects moves.
+	want := rc
+	want.StateDir, want.RepoDir = "/var/lib/allmyram/runner/state", "/var/lib/allmyram/runner/repos"
+	want.PadsRoot, want.StagingRoot, want.WorkspaceRoot = "/tank/allmyram/runner/pads", "/tank/allmyram/staging", "/tank/allmyram/warden/workspaces"
+	if rc != want {
+		t.Errorf("runner.json paths = %+v, want %+v", rc, want)
+	}
+
+	wc, err := warden.ParseConfig([]byte(renderedAt(t, files, "/etc/allmyram/warden.json")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if wc.StagingRoot != "/tank/allmyram/staging" || wc.WorkspaceRoot != "/tank/allmyram/warden/workspaces" || wc.LogRoot != "/tank/allmyram/warden/logs" {
+		t.Errorf("warden.json roots = %q %q %q", wc.StagingRoot, wc.WorkspaceRoot, wc.LogRoot)
+	}
+
+	runsc := renderedAt(t, files, "/etc/allmyram/containerd/runsc.toml")
+	if !strings.Contains(runsc, "\n  overlay2 = \"root:dir=/tank/allmyram/warden/overlay\"\n") {
+		t.Errorf("runsc.toml does not put the root overlay in the data directory:\n%s", runsc)
+	}
+
+	// The units name /var/lib/allmyram; drop-ins add the data directory,
+	// whole, because each ReadWritePaths= entry is its own bind mount and the
+	// rename between staging and the workspaces must stay inside one.
+	for path, lines := range map[string][]string{
+		WardenDataDirDropIn: {
+			"RequiresMountsFor=/tank/allmyram\n",
+			"ReadWritePaths=/tank/allmyram\n",
+			"InaccessiblePaths=/tank/allmyram/runner\n",
+		},
+		RunnerDataDirDropIn: {
+			"RequiresMountsFor=/tank/allmyram\n",
+			"ReadWritePaths=/tank/allmyram\n",
+		},
+	} {
+		got := renderedAt(t, files, path)
+		for _, line := range lines {
+			if !strings.Contains(got, line) {
+				t.Errorf("%s lacks %q", path, line)
+			}
+		}
+	}
+}
+
+// A host that keeps the default has the units as they were: no drop-ins.
+func TestDefaultDataDirHasNoDropIns(t *testing.T) {
+	for _, f := range mustRunner(t) {
+		if strings.Contains(f.Path, ".service.d/") {
+			t.Errorf("a default data directory renders the drop-in %s", f.Path)
+		}
+	}
+}
