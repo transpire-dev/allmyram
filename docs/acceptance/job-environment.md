@@ -1,4 +1,4 @@
-# A job's proxy variables, accounts, workspace repository and probe: smaug
+# A job's proxy variables, accounts, workspace repository and probe: smaug and the Mac mini
 
 These runs went from Gavin's laptop (macOS) over tailcat on 2026-12-07 (UTC
 2026-12-08), with the client config `~/.config/allmyram-join/client.json`, to
@@ -160,9 +160,165 @@ allmyram: run r-c618d9e40ee3731b used 392.7 MiB of memory at its peak and 5.3s o
 allmyram: run r-c618d9e40ee3731b held 300.0 MiB in /tmp (memory, counts against --memory), largest /tmp/.cachedir 300.0 MiB; a cache there belongs in a pad (see --pad)
 ```
 
+## Mac mini
+
+The same five pieces on Gavin's Mac mini (`gavins-mac-mini`, macOS 27.2.1,
+Apple silicon), where jobs run in the Lima VM. The mini ran
+`v0.1.2-0.20261206051134-69f4887efe1e` before and ran
+`v0.1.2-0.20261208012552-3c7e7b68086d` after, built with `just build-darwin`
+from the head of `wip/cluster-integration` (3c7e7b6) with a clean tree. The
+client was that same binary. Each image has an arm64 variant, as the VM is
+linux/arm64.
+
+### Install
+
+The mini was upgraded as in [Add a Mac runner](../how-to/add-a-mac-runner.md#upgrade-a-mac-runner),
+from a directory of its own: the binary was copied to
+`~/allmyram-install/allmyram` over `scp`, and `./allmyram install` ran there
+with no flags (17:34, UTC 01:34).
+
+- It stopped the agent, the runner log says `limavm: VM is broken or out of
+  date, recreating it`, and the egress self-check passed (ten lines, each
+  checked); the summary ended `allmyram v0.1.2-0.20261208012552-3c7e7b68086d`.
+- `~/Library/Application Support/allmyram/bin/allmyram version` printed that
+  version, and the LaunchAgent `name.allmyram.runner` was `state = running`.
+- In the VM (`limactl shell allmyram`, with the runner's Lima home) both
+  `allmyram-warden` and `allmyram-proxy` were active, the warden's journal
+  starts `allmyram-warden starting version=v0.1.2-0.20261208012552-3c7e7b68086d`
+  and the probe was there, written at the warden's start:
+
+```
+-rwxr-xr-x 1 allmyram-warden allmyram-warden 2621600 Dec  7 17:34 /var/lib/allmyram/warden/workspaces/.allmyram-probe
+```
+
+- The VM's own `allmyram-job` entry is unchanged by the runs: one line in
+  `/etc/passwd` and `/etc/group`, uid and gid 882,
+  `allmyram-job:x:882:882:allmyram jobs:/nonexistent:/usr/sbin/nologin`.
+- The warden's journal has no WARN or ERROR since the install. The runner log
+  has the known `telemetry: cannot read the host` warning (kata 1ewf).
+
+### The probe
+
+The same three jobs as on smaug (debian:stable-slim), run one at a time:
+
+```
+(a) allmyram: run r-b4b7a1ce5e606bb0 used 646.5 MiB of memory at its peak and 500ms of CPU time; /tmp held at most 600.0 MiB in memory, and at most 0 B sat on disk outside /workspace and pads
+    allmyram: run r-b4b7a1ce5e606bb0 held 600.0 MiB in /tmp (memory, counts against --memory), largest /tmp/.cachedir 600.0 MiB; a cache there belongs in a pad (see --pad)
+(b) allmyram: run r-9e71672759fc2096 used 455.1 MiB of memory at its peak and 300ms of CPU time; /tmp held at most 0 B in memory, and at most 400.0 MiB sat on disk outside /workspace and pads
+    allmyram: run r-9e71672759fc2096 wrote 400.0 MiB to disk outside /workspace and pads, lost when it ends, largest /var 400.0 MiB; a cache there belongs in a pad (see --pad)
+(c) allmyram: run r-ad1ba56c69b3c192 used 30.5 MiB of memory at its peak and 100ms of CPU time; /tmp held at most 0 B in memory, and at most 0 B sat on disk outside /workspace and pads
+```
+
+`allmyram status` for (a), read after the run, shows `"usage":{"memory_peak_bytes":677871616,"cpu_seconds":0.473114,"discarded":{"tmp_peak_bytes":629145600,"overlay_peak_bytes":0,"largest":[{"path":"/tmp/.cachedir","bytes":629145600,"memory":true}]}}`,
+and for (b) `"overlay_peak_bytes":419430400` with largest `/var`.
+The 400 MiB written to `/var/tmp` raised (b)'s memory peak to 455 MiB, where
+smaug's (b) peaked at 30.4 MiB.
+
+### Proxy variables
+
+The bare `buildpack-deps:bookworm` job printed all six, as on smaug:
+
+```
+HTTPS_PROXY=http://10.78.0.1:3128
+HTTP_PROXY=http://10.78.0.1:3128
+NO_PROXY=localhost,127.0.0.1,::1,[::1],0.0.0.0,::,[::],r-fd4b04c11f0bef66
+http_proxy=http://10.78.0.1:3128
+https_proxy=http://10.78.0.1:3128
+no_proxy=localhost,127.0.0.1,::1,[::1],0.0.0.0,::,[::],r-fd4b04c11f0bef66
+```
+
+The `python:3.13` job serving on `::`, with curl and no exports:
+
+```
+http://0.0.0.0:8000/ 200
+http://[::]:8000/ 200
+http://[::1]:8000/ 200
+```
+
+### Accounts
+
+`buildpack-deps:bookworm` printed `allmyram-job` for `id -un`, `id -gn` and
+`getpass.getuser()`, `ssh-keygen` made a key (`ok`), and
+
+```
+/etc/passwd:allmyram-job:x:882:882:allmyram job:/tmp:/bin/sh
+/etc/group:allmyram-job:x:882:
+touch: cannot touch '/etc/passwd': Permission denied
+sh: 1: cannot create /etc/passwd: Permission denied
+```
+
+The job ran as uid 882, the VM's `allmyram-job` user. The name came from the
+warden's entry in the job's own copy of the files (home `/tmp`, shell
+`/bin/sh`); the VM's `/etc/passwd` entry, which has another home and shell,
+was not touched. `hello-world` with `--entrypoint "" -- /hello` printed
+its greeting (the arm64v8 build).
+
+### The workspace repository
+
+A repo of five commits on `main`, a `topic` branch with two more, an
+executable `run.sh`, a symlink `link` to `f1`, a mode 0600 `private` and an
+uncommitted change to `f1`, run in `alpine/git` with `--entrypoint ""`. The
+job's output (the script's lines in order):
+
+```
+status: []
+diff: clean
+/workspace
+branch: [topic]
+commits: 1
+1 changed             (cat f1: the uncommitted change)
+-rwxr-xr-x run.sh     (executable bit kept)
+lrwxrwxrwx link -> f1 (symlink kept)
+-rw-r--r-- private    (0600 became 0644: git records only 644 and 755)
+allmyram-job
+```
+
+On a detached HEAD, with an uncommitted change to `f2`: status empty, diff
+clean, `branch: []`, one commit, and `cat f2` printed `2 detached change`.
+
+For speed, a 6000-file repo's first `git status` in the job took 0.23 s and
+the second 0.04 s (busybox `time`), and printed nothing.
+
+### All together
+
+One `python:3.13` job on the detached repo, with a local server on
+`0.0.0.0`, a 300 MiB write to `/tmp` and `sleep 25`:
+
+```
+git status: []
+git diff: clean
+user: allmyram-job
+curl 0.0.0.0: 200
+done
+allmyram: run r-5cad7f54469d792e used 655.4 MiB of memory at its peak and 2s of CPU time; /tmp held at most 300.0 MiB in memory, and at most 0 B sat on disk outside /workspace and pads
+allmyram: run r-5cad7f54469d792e held 300.0 MiB in /tmp (memory, counts against --memory); a cache there belongs in a pad (see --pad)
+```
+
+### Client connections
+
+Two clients at once on the same client config did not work well. Three
+runs started together at about 17:35 gave, on stderr:
+
+```
+allmyram: lost the connection to runner "gavins-mac-mini": wait: remote command exited without exit status or exit signal; reconnecting
+allmyram run: sending the snapshot to runner "gavins-mac-mini" was interrupted (exit status 128), so nothing was submitted; rerun to try again. git said:
+allmyram git-ssh: lost the connection to runner "gavins-mac-mini" during the handshake: ssh: handshake failed: read tcp [fd7a:115c:a1e0:94d0:b6fd:6055:b3cd:f331]:62805->[fd7a:115c:a1e0:43f3:a975:f4d7:c4c0:e13]:22: i/o timeout
+allmyram: lost the connection to runner "gavins-mac-mini" during the handshake: ssh: handshake failed: read tcp [fd7a:115c:a1e0:94d0:b6fd:6055:b3cd:f331]:41115: connection reset by peer; reconnecting
+```
+
+One of the three did not submit and was rerun; the other two finished. And a
+`status` started while another client's run was going waited until that run
+ended: 94 s and 62 s in two tries (with `-verbose`, a 40 s `timeout` ended it
+after the tailcat lines up to `derp-1 connected`, before any answer). So the
+status during a run could not be read from a second client; the figures above
+come from the status after each run.
+
 ## Not verified
 
-- A Mac runner (the Lima VM), for any of the five pieces.
+- On the Mac mini: the status of a run while it was running (a second client
+  could not connect until the run ended, above); the Spanner emulator pair;
+  an image whose `/etc/passwd` names uid 882; file mode 0600 (git carries
+  only 644 and 755, so it cannot survive a snapshot).
 - An image whose `/etc/passwd` already names the runner's uid (here 986):
   none that is pullable from an allowed registry is known, and one cannot be
   pushed. The unit and integration tests cover it, not a real run here.
