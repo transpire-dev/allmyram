@@ -1115,6 +1115,8 @@ type finalLine struct {
 	// runner was still publishing them when it sent this line.
 	Pads        []runner.PadResult `json:"pads,omitempty"`
 	PadsPending bool               `json:"pads_pending,omitempty"`
+	// Usage is what the run used; nil from a runner that does not measure it.
+	Usage *runner.RunUsage `json:"usage,omitempty"`
 }
 
 // follow attaches to the run, reattaching after disconnects, until the run
@@ -1291,6 +1293,7 @@ func (f *follower) conclude(final finalLine) int {
 	if final.OutputMayBeIncomplete {
 		fmt.Fprintf(f.stderr, "allmyram: warning: runner %q could not stop run %s's sandbox, so its output may be incomplete; the runner keeps trying to stop it\n", f.c.name, f.runID)
 	}
+	f.reportUsage(final.Usage)
 	f.warnOfPads(final)
 	ownExit := final.State == runner.Exited && (final.Reason == "Completed" || final.Reason == "Error" || final.Reason == "OOMKilled")
 	switch {

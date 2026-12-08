@@ -79,6 +79,9 @@ type statusLine struct {
 	TeardownPending bool `json:"teardown_pending,omitempty"`
 	// Pads says what became of the run's pads, once it is stopped.
 	Pads []PadResult `json:"pads,omitempty"`
+	// Usage is what the run used, once it has ended. It is absent for a run
+	// nothing was measured for, as one an older runner finished.
+	Usage *RunUsage `json:"usage,omitempty"`
 }
 
 func (r *Runner) cmdStatus(ctx context.Context, s sshsrv.Session) error {
@@ -92,7 +95,7 @@ func (r *Runner) cmdStatus(ctx context.Context, s sshsrv.Session) error {
 	return json.NewEncoder(s.Stdout()).Encode(statusLine{
 		RunID: rec.RunID, State: rec.State, ExitCode: rec.ExitCode, Reason: rec.Reason,
 		Detail: rec.FailureDetail, WaitingFor: rec.WaitingFor, Created: rec.Created, Finished: rec.Finished,
-		TeardownPending: rec.TeardownPending, Pads: rec.PadResults,
+		TeardownPending: rec.TeardownPending, Pads: rec.PadResults, Usage: rec.Usage,
 	})
 }
 
@@ -123,6 +126,8 @@ type finalLine struct {
 	// they were not published within padResultWait, so Pads is missing.
 	Pads        []PadResult `json:"pads,omitempty"`
 	PadsPending bool        `json:"pads_pending,omitempty"`
+	// Usage is what the run used, as in statusLine.
+	Usage *RunUsage `json:"usage,omitempty"`
 }
 
 // defaultPadResultWait is how long attach waits for a run's pads to be
@@ -252,7 +257,7 @@ func (r *Runner) cmdAttach(ctx context.Context, s sshsrv.Session) error {
 	return json.NewEncoder(s.Stdout()).Encode(finalLine{
 		State: rec.State, ExitCode: rec.ExitCode, Reason: rec.Reason, Detail: rec.FailureDetail,
 		OutputTruncated: truncated, OutputMayBeIncomplete: mayBeIncomplete,
-		Pads: rec.PadResults, PadsPending: rec.TeardownPending && publishesPads(rec),
+		Pads: rec.PadResults, PadsPending: rec.TeardownPending && publishesPads(rec), Usage: rec.Usage,
 	})
 }
 

@@ -225,6 +225,16 @@ func (b *Backend) Healthcheck(ctx context.Context, r warden.HealthcheckRequest) 
 	return b.h.Healthcheck(ctx, r)
 }
 
+// Probe measures what the run's job holds in /tmp and has written to its
+// root filesystem. A VM that isn't running has no sandboxes, so there is
+// nothing to measure.
+func (b *Backend) Probe(ctx context.Context, r warden.ProbeRequest) (warden.ProbeResponse, error) {
+	if err := b.needRunning(ctx, r.RunID); err != nil {
+		return warden.ProbeResponse{}, err
+	}
+	return b.h.Probe(ctx, r)
+}
+
 // needRunning refuses a call that needs the run's sandbox while the VM is not
 // running. It never starts the VM: a run's sandbox can't outlive it, so the
 // refusal is the warden's own for a run whose sandbox is gone.
@@ -243,7 +253,7 @@ func (b *Backend) needRunning(ctx context.Context, runID string) error {
 }
 
 // WardenView is the VM's warden as seen from the Mac: Create, Stop, Status,
-// Start and Healthcheck go straight to the warden, and Status's LogPath is
+// Start, Healthcheck and Probe go straight to the warden, and Status's LogPath is
 // rewritten from the VM's share path to the Mac's. It does nothing to the VM
 // and counts no runs.
 //
@@ -295,6 +305,12 @@ func (v WardenView) Start(ctx context.Context, r warden.StartRequest) error {
 // Healthcheck asks the warden to run a service's healthcheck once.
 func (v WardenView) Healthcheck(ctx context.Context, r warden.HealthcheckRequest) (warden.HealthcheckResponse, error) {
 	return v.h.Healthcheck(ctx, r)
+}
+
+// Probe asks the warden to measure what the run's job holds in /tmp and has
+// written to its root filesystem.
+func (v WardenView) Probe(ctx context.Context, r warden.ProbeRequest) (warden.ProbeResponse, error) {
+	return v.h.Probe(ctx, r)
 }
 
 // translateLogPath maps a path under the share in the VM to the same file on

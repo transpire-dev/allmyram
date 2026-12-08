@@ -13,6 +13,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -173,6 +174,7 @@ func (s *wardenServer) serve(conn net.Conn) {
 		Status      *warden.StatusRequest
 		Start       *warden.StartRequest
 		Healthcheck *warden.HealthcheckRequest
+		Probe       *warden.ProbeRequest
 	}
 	if err := json.NewDecoder(conn).Decode(&req); err != nil {
 		return
@@ -203,12 +205,18 @@ func (s *wardenServer) serve(conn net.Conn) {
 	case req.Healthcheck != nil:
 		s.ev.add(fmt.Sprintf("warden.Healthcheck %s %s (VM %s)", req.Healthcheck.RunID, req.Healthcheck.Service, s.m.state()))
 		resp = testHealthcheck
+	case req.Probe != nil:
+		s.ev.add(fmt.Sprintf("warden.Probe %s walk=%v (VM %s)", req.Probe.RunID, req.Probe.Walk, s.m.state()))
+		resp = testProbe
 	}
 	_ = json.NewEncoder(conn).Encode(resp)
 }
 
 // testHealthcheck is what the fake warden answers to every Healthcheck.
 var testHealthcheck = warden.HealthcheckResponse{Output: "no response", LogTail: "starting\n"}
+
+// testProbe is what the fake warden answers to every Probe.
+var testProbe = warden.ProbeResponse{TmpBytes: 7, OverlayBytes: 9, Largest: []warden.ProbeDir{{Path: "/tmp/x", Bytes: 7}}}
 
 // testStartRefusal is the fake warden's answer to a Start of the container
 // "refused".
@@ -770,14 +778,15 @@ func TestCancelledCheckDoesNotRebuild(t *testing.T) {
 	assertEvents(t, f.ev.take(), "Start", "check (VM running)", "warden.Create "+run1+" (VM running)")
 }
 
-// TestLimaForwardsStartAndHealthcheck: Backend and WardenView pass Start and
-// Healthcheck straight to the warden while the VM is up, keeping the
+// TestLimaForwardsStartAndHealthcheck: Backend and WardenView pass Start,
+// Healthcheck and Probe straight to the warden while the VM is up, keeping the
 // warden's answers; Backend refuses both while it is down, as no sandbox can
 // exist then, and never starts it for them.
 func TestLimaForwardsStartAndHealthcheck(t *testing.T) {
 	type forwarder interface {
 		Start(context.Context, warden.StartRequest) error
 		Healthcheck(context.Context, warden.HealthcheckRequest) (warden.HealthcheckResponse, error)
+		Probe(context.Context, warden.ProbeRequest) (warden.ProbeResponse, error)
 	}
 	f := newFixture(t, Stopped, time.Hour)
 	f.create(t, run1)
@@ -799,8 +808,12 @@ func TestLimaForwardsStartAndHealthcheck(t *testing.T) {
 		if err != nil || hc != testHealthcheck {
 			t.Errorf("%s: Healthcheck = %+v, %v; want the warden's %+v", name, hc, err, testHealthcheck)
 		}
+		pr, err := fw.Probe(ctx, warden.ProbeRequest{RunID: run1, Walk: true})
+		if err != nil || !reflect.DeepEqual(pr, testProbe) {
+			t.Errorf("%s: Probe = %+v, %v; want the warden's %+v", name, pr, err, testProbe)
+		}
 		assertEvents(t, f.ev.take(), "warden.Start "+run1+" main (VM running)", "warden.Start "+run1+" refused (VM running)",
-			"warden.Healthcheck "+run1+" db (VM running)")
+			"warden.Healthcheck "+run1+" db (VM running)", "warden.Probe "+run1+" walk=true (VM running)")
 	}
 
 	for _, st := range []State{Stopped, Absent, Broken} {
@@ -818,9 +831,12 @@ func TestLimaForwardsStartAndHealthcheck(t *testing.T) {
 		if _, err := f.b.Healthcheck(ctx, warden.HealthcheckRequest{RunID: run1, Job: testJob(), Service: "db"}); !sandboxGone(err) {
 			t.Errorf("Healthcheck with the VM %s: %v, want a refusal saying the sandbox is gone", st, err)
 		}
+		if _, err := f.b.Probe(ctx, warden.ProbeRequest{RunID: run1}); !sandboxGone(err) {
+			t.Errorf("Probe with the VM %s: %v, want a refusal saying the sandbox is gone", st, err)
+		}
 		assertEvents(t, f.ev.take())
 		if s := f.m.state(); s != st {
-			t.Errorf("VM %s after Start and Healthcheck, want it left %s", s, st)
+			t.Errorf("VM %s after Start, Healthcheck and Probe, want it left %s", s, st)
 		}
 	}
 }

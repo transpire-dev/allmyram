@@ -45,6 +45,11 @@ type Backend interface {
 	// Healthcheck runs a service's healthcheck once. A refusal, or a check
 	// that could not run, is a *warden.Error beside the response.
 	Healthcheck(ctx context.Context, r warden.HealthcheckRequest) (warden.HealthcheckResponse, error)
+	// Probe measures what the run's job holds in /tmp and has written to its
+	// root filesystem. A refusal, or a probe that could not measure, is a
+	// *warden.Error: usage is a report, so callers treat it as a missing
+	// sample.
+	Probe(ctx context.Context, r warden.ProbeRequest) (warden.ProbeResponse, error)
 }
 
 var _ Backend = warden.Client{}
