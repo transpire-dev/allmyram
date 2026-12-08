@@ -111,20 +111,27 @@ the command line or in `ps`). It:
   dial, as today.
 - exits after 2 minutes with no open streams. That keeps the tunnel warm
   between a run's commands without leaving a process around. To exit it
-  unlinks the socket first (a new client then starts a new holder), then
-  keeps accepting until the queue is empty for 100 ms and closes the
-  rest, so a connection that arrived at the last moment is served, not
-  dropped.
+  unlinks the socket first, then keeps accepting until the queue is
+  empty for 100 ms and serves what arrived, and releases the lock only
+  when its `Client` is closed, so two clients with one key never overlap.
+  A starter that exits because the lock is held and finds no socket
+  retries, so a command arriving during the exit still gets a holder
+  within the 10 s window.
 
-`<dir>` is `/tmp/allmyram-<uid>`, a fixed path so that no `TMPDIR` can
-give two commands different locks (that would start a second `Client` with
-the same key, experiment 38's failure), mode 0700, created and checked
-(owner, mode, not a symlink) on use. A Unix socket path is limited to
-about 104 bytes on macOS; the path is short and its length is checked
-before a holder starts. `<id>` is the first 16 hex of `sha256(client public
-key || member name || address)`: the address is in the hash, so a runner
-that rejoined at a new address gets a new holder and the old one idles out,
-while the id leaks neither the name nor the address. The socket is 0600 in a 0700 directory: same uid only.
+`<dir>` is `~/.config/allmyram/run`, mode 0700 (the user's own home, so no
+other user can reserve it and no `TMPDIR` can give two commands different
+locks, which would start a second `Client` with the same key, experiment
+38's failure), created and checked (owner, mode, not a symlink) on use. A
+Unix socket path is limited to about 104 bytes on macOS; the full path's
+length is checked before a holder starts, with a plain error when it is too
+long. `<id>` is the first 16 hex of `sha256(client public key || address)`:
+the destination, not the member's name, so a runner listed under two names
+(a rejoin) shares one holder and its SSH name and host-key checks stay in
+each caller; a new address gets a new holder. The id leaks neither the name
+nor the address. The caller computes `<id>` from its own snapshot of the
+config and passes it with `--id`; a holder that computes a different one
+from the config it reads exits at once, and the caller reloads and retries.
+The socket is 0600 in a 0700 directory: same uid only.
 
 ### The client side
 
@@ -167,10 +174,13 @@ SSH keepalives (every 15 s, 15 s to answer) already close a dead
 connection in each client, which reconnects through the holder. tailcat
 rebinds on link changes and re-handshakes after 15 s of silence on its own
 (the mini's runner log shows a major-link-change rebind, the spike logs a retry after 15 s). If it does not recover, a new stream's
-`DialTCPPort` fails or times out (20 s). The holder then discards its
-`Client` and builds a new one only when it has no open stream and no dial in
-flight, so no stream is cut for another's failed dial; a long-quiet push
-keeps its stream and follows git-ssh's own five-minute timeout. This rule is my inference from tailcat's behaviour, not tested.
+`DialTCPPort` fails or times out (20 s). The holder then marks its `Client` bad: it admits no new dials,
+lets dials in flight finish and streams end under their own timeouts (so no
+stream is cut for another's failed dial, and a quiet push keeps going until
+git-ssh's own five-minute timeout), and builds a new `Client` when both are
+done. Streams do not have to be zero for dials to be refused, so a wedged
+`Client` is not fed requests forever. This rule is my inference from
+tailcat's behaviour, not tested.
 
 ### Security
 
@@ -250,5 +260,5 @@ a tunnel, and every dial site changes through one existing seam.
 
 1. Is one extra byte copy through the holder acceptable for snapshot pushes (I have not measured it), or do you want it measured before building?
 2. Is a 2 minute idle exit right, or should the holder stay until the laptop restarts?
-3. Is a fixed `/tmp/allmyram-<uid>` directory fine for the sockets?
+3. Is `~/.config/allmyram/run` fine for the sockets, failing with a clear error if the home path makes the socket path too long?
 4. Should `-verbose` read the holder's log, or is a path to it enough?
