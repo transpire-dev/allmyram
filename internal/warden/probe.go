@@ -37,10 +37,18 @@ func installProbe(workspaceRoot string, binary []byte) error {
 		}
 		return nil
 	}
-	// Static permissions: every job's uid must read and run it, whatever the umask.
-	err := renameio.WriteFile(ProbeFile(workspaceRoot), binary, 0o755,
+	// Not renameio.WriteFile: it gives the new file an old one's permissions,
+	// and every job's uid must read and run this one, whatever the umask.
+	f, err := renameio.NewPendingFile(ProbeFile(workspaceRoot),
 		renameio.WithTempDir(workspaceRoot), renameio.WithStaticPermissions(0o755))
 	if err != nil {
+		return fmt.Errorf("warden: install probe: %w", err)
+	}
+	defer f.Cleanup()
+	if _, err := f.Write(binary); err != nil {
+		return fmt.Errorf("warden: install probe: %w", err)
+	}
+	if err := f.CloseAtomicallyReplace(); err != nil {
 		return fmt.Errorf("warden: install probe: %w", err)
 	}
 	return nil

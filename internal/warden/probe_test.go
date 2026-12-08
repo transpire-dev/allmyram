@@ -5,13 +5,16 @@ package warden
 
 import (
 	"os"
-	"slices"
 	"strings"
 	"testing"
 )
 
 func TestInstallProbeWritesAnExecutableFileAndReplacesIt(t *testing.T) {
 	root := t.TempDir()
+	// An earlier file that lost its execute bits must not pass them on.
+	if err := os.WriteFile(ProbeFile(root), []byte("broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	for _, body := range []string{"first build", "second build, longer"} {
 		if err := installProbe(root, []byte(body)); err != nil {
 			t.Fatal(err)
@@ -86,33 +89,13 @@ func TestPodSpecMountsTheProbeInTheJobsContainerOnly(t *testing.T) {
 	}
 }
 
-// A pad mounted at the probe's path must not stand in for the probe: the
-// later mount lies over the earlier.
-func TestProbeMountComesAfterPads(t *testing.T) {
-	root, _ := workspaceDirs(t)
-	padDirs(t, root, "go", "apt")
-	if err := installProbe(root, []byte("probe")); err != nil {
-		t.Fatal(err)
-	}
+// A pad can't be mounted where the probe is: a file can't be mounted over
+// a directory, so the job's container would not start.
+func TestPadsCannotTakeTheProbesPath(t *testing.T) {
 	j := padJob()
 	j.Pads[0].Path = ProbeMount
-	spec, err := BuildPodSpec(testRun, j, "cg", root, "/logs", "", testUID, testGID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var paths []string
-	probeAt := -1
-	for i, m := range spec.Main.Mounts {
-		paths = append(paths, m.ContainerPath)
-		if m.ContainerPath == ProbeMount {
-			probeAt = i
-		}
-	}
-	if slices.Index(paths, ProbeMount) == probeAt {
-		t.Fatalf("mounts %v: want the pad and the probe both at %s", paths, ProbeMount)
-	}
-	if probeAt < slices.Index(paths, "/var/cache/apt") {
-		t.Errorf("mounts %v: the probe must come after every pad", paths)
+	if err := j.Validate(); err == nil || !strings.Contains(err.Error(), "reserved") {
+		t.Errorf("Validate = %v, want the probe's path reserved", err)
 	}
 }
 

@@ -96,7 +96,11 @@ func serve(configPath string) error {
 	if err != nil {
 		return fmt.Errorf("%s: %w", configPath, err)
 	}
-	cfg.Probe = probebin.Binary()
+	cfg.Probe, err = probebin.Binary()
+	if err != nil {
+		// Jobs run without it, and the warden says so at start.
+		slog.Warn("not mounting the probe in jobs", "err", err)
+	}
 	// allmyram-warden.service is Type=notify, so the runner starts only once
 	// the warden's socket takes connections. If the notification fails,
 	// systemd fails the start when its timeout passes; this says why.

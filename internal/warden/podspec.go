@@ -170,7 +170,6 @@ func BuildPodSpec(runID string, j job.Job, cgroupParent, workspaceRoot, logDir, 
 	for i, p := range j.Pads {
 		mounts = append(mounts, &runtimeapi.Mount{ContainerPath: p.Path, HostPath: hostPads[i], Readonly: p.ReadOnly})
 	}
-	// After the pads, so a pad can't stand in for the probe.
 	if probeFile != "" {
 		mounts = append(mounts, &runtimeapi.Mount{ContainerPath: ProbeMount, HostPath: probeFile, Readonly: true})
 	}
