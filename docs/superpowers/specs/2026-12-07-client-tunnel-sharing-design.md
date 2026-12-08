@@ -110,7 +110,7 @@ run/<kid>/<mid>.sock    one per member, mode 0600
 client key, which is what the one-peer rule needs, and a directory per key,
 so a holder can only ever serve the key its directory is named for.
 `<mid>` is the first 16 hex of `sha256` of the length-prefixed tuple (client public key, config real path,
-member name, address)`: one socket per configured member, so removing one name retires
+member name, address): one socket per configured member, so removing one name retires
 only its socket, and a client whose snapshot has an older address finds no
 socket and reloads. Two names for one runner (a rejoin) have two sockets and
 share one `Client`, which the holder keys by address. Neither id leaks a
