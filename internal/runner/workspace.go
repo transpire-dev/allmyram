@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -51,15 +52,53 @@ func (r *Runner) prepareWorkspace(ctx context.Context, repoPath, sha, branch, ru
 		return "", err
 	}
 	limits := workspaceLimits{bytes: r.cfg.MaxWorkspaceBytes, entries: r.cfg.MaxWorkspaceEntries}
-	err := extractSnapshot(ctx, repoPath, sha, dir, limits)
+	used, err := extractSnapshot(ctx, repoPath, sha, dir, limits)
 	if err == nil {
 		err = snapshot.InitWorkspaceRepo(ctx, repoPath, sha, branch, dir)
+	}
+	if err == nil {
+		err = checkRepositoryWithinLimits(dir, used, limits)
 	}
 	if err != nil {
 		os.RemoveAll(dir)
 		return "", err
 	}
 	return dir, nil
+}
+
+// checkRepositoryWithinLimits refuses a workspace whose files (used) plus the
+// repository InitWorkspaceRepo made in dir are over limits. The repository's
+// size is known only once it exists, so the check follows the fetch. A depth-1
+// fetch of a large tree leaves one pack and its index; of a small one (under
+// 100 objects) loose objects, each in a directory. Both kinds count, as
+// entries and as bytes.
+func checkRepositoryWithinLimits(dir string, used workspaceLimits, limits workspaceLimits) error {
+	var gitBytes int64
+	gitEntries := 0
+	err := filepath.WalkDir(filepath.Join(dir, ".git"), func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		gitEntries++
+		if d.Type().IsRegular() {
+			fi, err := d.Info()
+			if err != nil {
+				return err
+			}
+			gitBytes += fi.Size()
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if used.entries+gitEntries > limits.entries {
+		return &clientError{fmt.Sprintf("snapshot's files and git repository have more than %d entries, the runner's limit", limits.entries)}
+	}
+	if used.bytes+gitBytes > limits.bytes {
+		return &clientError{fmt.Sprintf("snapshot's files and git objects are larger than %d bytes, the runner's limit (its files are %d bytes and its git objects are %d bytes)", limits.bytes, used.bytes, gitBytes)}
+	}
+	return nil
 }
 
 // checkWorkdir refuses a working directory that is not a directory in the
@@ -85,28 +124,28 @@ func checkWorkdir(dir, workdir string) error {
 // is not used because it applies .gitattributes (export-ignore drops paths,
 // export-subst rewrites contents), so the workspace could differ from the
 // snapshot without anyone knowing.
-func extractSnapshot(ctx context.Context, repoPath, sha, dir string, limits workspaceLimits) error {
+func extractSnapshot(ctx context.Context, repoPath, sha, dir string, limits workspaceLimits) (used workspaceLimits, err error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel() // stops cat-file if extraction ends early
 	listing, err := runGit(ctx, "--git-dir="+repoPath, "ls-tree", "-r", "-t", "-z", sha)
 	if err != nil {
-		return err
+		return used, err
 	}
 	x, err := newExtractor(dir, limits)
 	if err != nil {
-		return err
+		return used, err
 	}
 	defer x.close()
 	cat, err := startCatFile(ctx, repoPath)
 	if err != nil {
-		return err
+		return used, err
 	}
 	if err := extractListing(listing, x, cat); err != nil {
 		cancel() // git may be blocked writing a blob nobody will read
 		cat.abandon()
-		return err
+		return used, err
 	}
-	return cat.finish()
+	return workspaceLimits{bytes: x.total, entries: x.entries}, cat.finish()
 }
 
 // extractListing extracts each entry of a `git ls-tree -r -t -z` listing,

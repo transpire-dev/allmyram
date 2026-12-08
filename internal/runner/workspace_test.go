@@ -398,3 +398,56 @@ func TestUntarRefusesDotGitPaths(t *testing.T) {
 		})
 	}
 }
+
+// incompressible returns n pseudo-random bytes as a string, so a blob's
+// object is about as large as the file.
+func incompressible(t *testing.T, n int) string {
+	t.Helper()
+	b := make([]byte, n)
+	if _, err := rand.Read(b); err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// The workspace limits count the repository in .git as well as the files: a
+// snapshot whose files fit but whose files and git objects do not is refused,
+// naming both sizes, and leaves nothing behind.
+func TestWorkspaceLimitsCountGitObjects(t *testing.T) {
+	files := map[string]string{"a.bin": incompressible(t, 60<<10), "b.bin": incompressible(t, 60<<10)}
+	t.Run("bytes over with the objects", func(t *testing.T) {
+		g := newTestRig(t)
+		g.r.cfg.MaxWorkspaceBytes = 150 << 10 // the files are 120 KiB; with their objects, about 240 KiB
+		repo, snap := g.seed(files)
+		_, err := g.r.prepareWorkspace(context.Background(), g.r.repoPath(repo), snap, "main", job.NewRunID())
+		var ce *clientError
+		if !errors.As(err, &ce) {
+			t.Fatalf("err %v, want a refusal for the client", err)
+		}
+		for _, want := range []string{"snapshot's files and git objects are larger than 153600 bytes", "files are 122880 bytes", "git objects are "} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("err %q lacks %q", err, want)
+			}
+		}
+		assertEmpty(t, g.cfg.StagingRoot)
+	})
+	t.Run("bytes within with the objects", func(t *testing.T) {
+		g := newTestRig(t)
+		g.r.cfg.MaxWorkspaceBytes = 400 << 10
+		repo, snap := g.seed(files)
+		if _, err := g.r.prepareWorkspace(context.Background(), g.r.repoPath(repo), snap, "main", job.NewRunID()); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("entries over with the repository", func(t *testing.T) {
+		g := newTestRig(t)
+		g.r.cfg.MaxWorkspaceEntries = 3 // two files; the repository's own entries tip it over
+		repo, snap := g.seed(files)
+		_, err := g.r.prepareWorkspace(context.Background(), g.r.repoPath(repo), snap, "main", job.NewRunID())
+		var ce *clientError
+		if !errors.As(err, &ce) || !strings.Contains(err.Error(), "files and git repository have more than 3 entries") {
+			t.Fatalf("err %v, want the entry refusal naming the repository", err)
+		}
+		assertEmpty(t, g.cfg.StagingRoot)
+	})
+}

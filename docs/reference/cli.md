@@ -204,8 +204,11 @@ the job's user, and a git repository there:
 | object format | the runner's, which follows your repository's (SHA-1 or SHA-256) |
 
 The repository costs the runner a depth-1 fetch before the job starts, and
-disk space for the snapshot's objects, compressed: 7.9 MiB for a 35 MiB tree
-of 3,145 files, in 0.4 s on one Linux host, and up to the snapshot's own size
+disk space for the snapshot's objects, compressed, which count against the
+runner's `max_workspace_bytes` and `max_workspace_entries` with the
+snapshot's files. A snapshot over either is refused; the byte refusal says how
+much of the size is files and how much is git objects. Measured, the objects
+were 7.9 MiB for a 35 MiB tree of 3,145 files, in 0.4 s on one Linux host, and up to the snapshot's own size
 for files that don't compress. The first git command that checks the working
 tree, such as `git status`, reads every file once to find it clean (0.12 s for
 that tree).
