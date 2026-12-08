@@ -59,19 +59,31 @@ func accountFile(workspaceRoot, runID, suffix string) string {
 	return filepath.Join(workspaceRoot, runID+suffix)
 }
 
-// parseAccounts reads the probe's accounts output. Each file is nil if the
-// image has none. A file over the probe's limit is an error here too: the
-// output is the sandbox's word, and a passwd missing its tail would hide
-// entries.
-func parseAccounts(out []byte) (passwd, group []byte, err error) {
+// imageAccounts is what the probe found of the image's passwd and group. A
+// file is nil if the image has none. A file with an error is one the probe
+// could not use (over its limit, not a regular file): it is left as the
+// image has it.
+type imageAccounts struct {
+	passwd, group       []byte
+	passwdErr, groupErr string
+}
+
+// parseAccounts reads the probe's accounts output. The output is the
+// sandbox's word, so a file over the probe's limit is refused here too: a
+// passwd missing its tail would hide entries.
+func parseAccounts(out []byte) (imageAccounts, error) {
 	var a probe.Accounts
 	if err := json.Unmarshal(out, &a); err != nil {
-		return nil, nil, fmt.Errorf("the accounts output is not the probe's: %w", err)
+		return imageAccounts{}, fmt.Errorf("the accounts output is not the probe's: %w", err)
 	}
-	if len(a.Passwd) > probe.MaxAccountFileBytes || len(a.Group) > probe.MaxAccountFileBytes {
-		return nil, nil, errors.New("the accounts output holds a file over the limit")
+	r := imageAccounts{passwd: a.Passwd, group: a.Group, passwdErr: a.PasswdError, groupErr: a.GroupError}
+	if len(r.passwd) > probe.MaxAccountFileBytes {
+		r.passwd, r.passwdErr = nil, "over the limit"
 	}
-	return a.Passwd, a.Group, nil
+	if len(r.group) > probe.MaxAccountFileBytes {
+		r.group, r.groupErr = nil, "over the limit"
+	}
+	return r, nil
 }
 
 // accountEntry reads a passwd or group line: its name, and the numeric id in

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"time"
 
 	runtimeapi "k8s.io/cri-api/pkg/apis/runtime/v1"
@@ -23,7 +24,7 @@ import (
 // The container's command replaces the image's entrypoint and command; what
 // can still keep it from starting is a runtime that cannot run a static
 // binary of the host's architecture, which every image gets alike.
-func (s *server) readImageAccounts(ctx context.Context, runID, podID, probeFile string, spec PodSpec) (passwd, group []byte, err error) {
+func (s *server) readImageAccounts(ctx context.Context, runID, podID, probeFile string, spec PodSpec) (imageAccounts, error) {
 	ctx, cancel := context.WithTimeout(ctx, accountsTimeout)
 	defer cancel()
 	// Main's security context is this container's: the runner's uid, no
@@ -40,31 +41,31 @@ func (s *server) readImageAccounts(ctx context.Context, runID, podID, probeFile 
 		Linux:      spec.Main.Linux,
 	}
 	if _, err := s.cri.StartContainer(ctx, podID, cfg, spec.Sandbox); err != nil {
-		return nil, nil, err
+		return imageAccounts{}, err
 	}
 	for {
 		st, err := s.cri.ContainerStatus(ctx, podID, accountsContainer)
 		if err != nil {
-			return nil, nil, err
+			return imageAccounts{}, err
 		}
 		if st == nil {
-			return nil, nil, errors.New("the accounts container is gone")
+			return imageAccounts{}, errors.New("the accounts container is gone")
 		}
 		if st.State == runtimeapi.ContainerState_CONTAINER_EXITED {
 			if st.ExitCode != 0 {
-				return nil, nil, fmt.Errorf("the accounts container exited %d", st.ExitCode)
+				return imageAccounts{}, fmt.Errorf("the accounts container exited %d", st.ExitCode)
 			}
 			break
 		}
 		select {
 		case <-ctx.Done():
-			return nil, nil, fmt.Errorf("the accounts container did not exit: %w", ctx.Err())
+			return imageAccounts{}, fmt.Errorf("the accounts container did not exit: %w", ctx.Err())
 		case <-time.After(25 * time.Millisecond):
 		}
 	}
 	out, err := readAccountsStdout(filepath.Join(s.cfg.LogRoot, runID, accountsLog))
 	if err != nil {
-		return nil, nil, err
+		return imageAccounts{}, err
 	}
 	return parseAccounts(out)
 }
@@ -83,7 +84,7 @@ func (s *server) writeAccountFiles(ctx context.Context, runID, podID string, spe
 		s.log.Warn("this warden has no probe to read the image's passwd and group with; the job's uid has no entry", "run_id", runID)
 		return nil
 	}
-	passwd, group, err := s.readImageAccounts(ctx, runID, podID, probeFile, spec)
+	found, err := s.readImageAccounts(ctx, runID, podID, probeFile, spec)
 	if err != nil {
 		if ctx.Err() != nil {
 			return err
@@ -92,11 +93,18 @@ func (s *server) writeAccountFiles(ctx context.Context, runID, podID string, spe
 			"run_id", runID, "image", spec.Main.GetImage().GetImage(), "err", err)
 		return nil
 	}
-	passwd, group = withJobAccount(passwd, group, s.cfg.RunnerUID, s.cfg.RunnerGID)
+	passwd, group := withJobAccount(found.passwd, found.group, s.cfg.RunnerUID, s.cfg.RunnerGID)
 	for _, f := range []struct {
 		suffix  string
 		content []byte
-	}{{passwdSuffix, passwd}, {groupSuffix, group}} {
+		err     string
+	}{{passwdSuffix, passwd, found.passwdErr}, {groupSuffix, group, found.groupErr}} {
+		if f.err != "" {
+			// Left as the image has it; the other file is still done.
+			s.log.Warn("could not use the image's file; the job's uid has no entry in it",
+				"run_id", runID, "file", strings.TrimPrefix(f.suffix, "."), "err", f.err)
+			continue
+		}
 		if f.content == nil {
 			continue
 		}

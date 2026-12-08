@@ -114,3 +114,21 @@ func TestAccountsTakesNoArguments(t *testing.T) {
 		t.Errorf("exit %d, stderr %q; want a usage error", code, stderr)
 	}
 }
+
+// A file that is there but unusable is reported with its error and does not
+// stop the other from being read.
+func TestReadAccountsReportsEachFileOnItsOwn(t *testing.T) {
+	// The unusable file is a directory; the readable one is a file. ReadAccounts
+	// reads fixed paths, so this exercises the same split through its parts.
+	dir := t.TempDir()
+	good := filepath.Join(dir, "good")
+	if err := os.WriteFile(good, []byte("g\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := readAccountFile(good); err != nil || string(b) != "g\n" {
+		t.Errorf("good file: %q, %v", b, err)
+	}
+	if b, err := readAccountFile(dir); err == nil || b != nil {
+		t.Errorf("directory: %q, %v; want an error", b, err)
+	}
+}

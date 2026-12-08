@@ -110,27 +110,33 @@ func TestParseAccounts(t *testing.T) {
 		}
 		return b
 	}
-	passwd, group, err := parseAccounts(enc(probe.Accounts{Passwd: []byte(debianPasswd), Group: []byte(debianGroup)}))
-	if err != nil || string(passwd) != debianPasswd || string(group) != debianGroup {
-		t.Errorf("both: %q, %q, %v", passwd, group, err)
+	got, err := parseAccounts(enc(probe.Accounts{Passwd: []byte(debianPasswd), Group: []byte(debianGroup)}))
+	if err != nil || string(got.passwd) != debianPasswd || string(got.group) != debianGroup {
+		t.Errorf("both: %+v, %v", got, err)
 	}
 	// Text that looks like framing is just content.
 	odd := "root:x:0:0\n==> /etc/group <==\n"
-	passwd, _, err = parseAccounts(enc(probe.Accounts{Passwd: []byte(odd)}))
-	if err != nil || string(passwd) != odd {
-		t.Errorf("framing-like content: %q, %v", passwd, err)
+	got, err = parseAccounts(enc(probe.Accounts{Passwd: []byte(odd)}))
+	if err != nil || string(got.passwd) != odd {
+		t.Errorf("framing-like content: %+v, %v", got, err)
 	}
-	passwd, group, err = parseAccounts(enc(probe.Accounts{Passwd: []byte{}}))
-	if err != nil || passwd == nil || len(passwd) != 0 || group != nil {
-		t.Errorf("empty passwd, no group: %#v, %#v, %v", passwd, group, err)
+	got, err = parseAccounts(enc(probe.Accounts{Passwd: []byte{}}))
+	if err != nil || got.passwd == nil || len(got.passwd) != 0 || got.group != nil {
+		t.Errorf("empty passwd, no group: %+v, %v", got, err)
+	}
+	// One file the probe could not use does not take the other with it.
+	got, err = parseAccounts(enc(probe.Accounts{Passwd: []byte(debianPasswd), GroupError: "not a regular file"}))
+	if err != nil || string(got.passwd) != debianPasswd || got.groupErr == "" || got.passwdErr != "" {
+		t.Errorf("one unusable file: %+v, %v", got, err)
 	}
 	// The output is the sandbox's word: a file over the limit is refused here
 	// as well as by the probe.
-	if _, _, err = parseAccounts(enc(probe.Accounts{Passwd: make([]byte, probe.MaxAccountFileBytes+1), Group: []byte(debianGroup)})); err == nil {
-		t.Error("an oversized passwd was accepted")
+	got, err = parseAccounts(enc(probe.Accounts{Passwd: make([]byte, probe.MaxAccountFileBytes+1), Group: []byte(debianGroup)}))
+	if err != nil || got.passwd != nil || got.passwdErr == "" || string(got.group) != debianGroup {
+		t.Errorf("oversized passwd: %+v, %v", got, err)
 	}
 	for _, bad := range []string{"", "hello\n", "{\"passwd\": 5}"} {
-		if _, _, err := parseAccounts([]byte(bad)); err == nil {
+		if _, err := parseAccounts([]byte(bad)); err == nil {
 			t.Errorf("parseAccounts(%q) succeeded", bad)
 		}
 	}

@@ -258,3 +258,24 @@ func TestCreateGivesAnImageWithNoAccountFilesJustTheJobsEntry(t *testing.T) {
 		t.Errorf("main mounts %v, want /etc/passwd and /etc/group", mounted)
 	}
 }
+
+// A file the probe could not use is left as the image has it, and the other
+// file still gets its entry.
+func TestCreateUsesTheAccountFileThatCouldBeRead(t *testing.T) {
+	out, err := json.Marshal(probe.Accounts{Passwd: []byte(debianPasswd), GroupError: "/etc/group is over 1048576 bytes"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, _, run, fake := createWithImageAccounts(t, out, nil)
+	if _, err := os.Lstat(accountFile(cfg.WorkspaceRoot, run, passwdSuffix)); err != nil {
+		t.Errorf("passwd file: %v", err)
+	}
+	if _, err := os.Lstat(accountFile(cfg.WorkspaceRoot, run, groupSuffix)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("group file written for an unusable image file (lstat err %v)", err)
+	}
+	for _, m := range mainStarted(t, fake).Mounts {
+		if m.ContainerPath == groupMount {
+			t.Errorf("main mounts %v over an image group the probe could not read", m)
+		}
+	}
+}

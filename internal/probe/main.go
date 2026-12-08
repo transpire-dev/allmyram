@@ -119,12 +119,7 @@ func Main(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "allmyram-probe accounts: takes no arguments, got %q\n", args[1])
 			return 2
 		}
-		accounts, err := ReadAccounts()
-		if err != nil {
-			fmt.Fprintf(stderr, "allmyram-probe accounts: %v\n", err)
-			return 1
-		}
-		if err := json.NewEncoder(stdout).Encode(accounts); err != nil {
+		if err := json.NewEncoder(stdout).Encode(ReadAccounts()); err != nil {
 			fmt.Fprintf(stderr, "allmyram-probe accounts: write: %v\n", err)
 			return 1
 		}

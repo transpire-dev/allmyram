@@ -20,26 +20,29 @@ const MaxAccountFileBytes = 1 << 20
 
 // Accounts is the accounts command's output: the contents of the container's
 // /etc/passwd and /etc/group, nil for a file the container does not have.
-// Bytes are base64 in JSON, so nothing in a file can look like framing to the
-// reader.
+// A file that is there but cannot be used, such as one over the limit, is
+// nil with its error text set, so the reader can leave that file alone and
+// still use the other. Bytes are base64 in JSON, so nothing in a file can
+// look like framing to the reader.
 type Accounts struct {
-	Passwd []byte `json:"passwd"`
-	Group  []byte `json:"group"`
+	Passwd      []byte `json:"passwd"`
+	PasswdError string `json:"passwd_error,omitempty"`
+	Group       []byte `json:"group"`
+	GroupError  string `json:"group_error,omitempty"`
 }
 
 // ReadAccounts reads the container's own /etc/passwd and /etc/group, with
-// the container's view of symlinks in their paths. A file that is there but
-// cannot be used is an error.
-func ReadAccounts() (Accounts, error) {
-	passwd, err := readAccountFile("/etc/passwd")
-	if err != nil {
-		return Accounts{}, err
+// the container's view of symlinks in their paths.
+func ReadAccounts() Accounts {
+	var a Accounts
+	var err error
+	if a.Passwd, err = readAccountFile("/etc/passwd"); err != nil {
+		a.PasswdError = err.Error()
 	}
-	group, err := readAccountFile("/etc/group")
-	if err != nil {
-		return Accounts{}, err
+	if a.Group, err = readAccountFile("/etc/group"); err != nil {
+		a.GroupError = err.Error()
 	}
-	return Accounts{Passwd: passwd, Group: group}, nil
+	return a
 }
 
 // readAccountFile returns the contents of the regular file at path, nil if

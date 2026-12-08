@@ -340,7 +340,8 @@ separately.
   command, so the image needs no `head`, shell or any tool: distroless and
   `scratch` images get an entry too. An image with no `/etc/passwd` or
   `/etc/group` gets a file holding just the new line. A file over 1 MiB, or
-  one that is not a regular file, is not used: the job runs without an
-  entry, as does a job on a warden that has no probe, and the runner's log
-  says so.
+  one that is not a regular file, is left as the image has it, and the
+  other file still gets its entry. A warden that has no probe (a build
+  without one) adds no entry to either, and a container that fails leaves
+  the job without; the warden's journal says so in each case.
 - Services are not changed: they run as their image's user.
