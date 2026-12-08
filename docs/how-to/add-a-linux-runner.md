@@ -171,18 +171,22 @@ with `--join`.
   For example, on a dataset made for it:
 
     ```sh
-    sudo zfs create -o mountpoint=/tank/allmyram tank/allmyram
+    sudo zfs create -o mountpoint=/tank/allmyram -o acltype=posix -o xattr=sa -o atime=off tank/allmyram
     sudo ~/allmyram-install/allmyram-warden install --name smaug --join --data-dir /tank/allmyram
     ```
 
-  The directory can't be under `/home`, `/root`, `/run`, `/tmp` or the
+  The filesystem must support POSIX ACLs (install runs `setfacl` on the
+  logs directory), and the directory and every directory above it must be
+  searchable by other users (`chmod o+x`), since the runner and the warden
+  are users of their own. The directory can't be under `/home`, `/root`, `/run`, `/tmp` or the
   system's own directories, which the runner's services can't use.
 - If you want to move an installed runner's job data, run
   `sudo allmyram-warden uninstall` (it keeps keys, trust and data) and
   install again with `--data-dir NEW`. A rerun that names another directory
   is refused: install moves nothing and deletes nothing, so what is left in
-  the old directory is yours to move or delete. After an uninstall, name
-  `--data-dir` again, or the runner goes back to `/var/lib/allmyram`.
+  the old directory is yours to move or delete. A rerun after
+  an uninstall without `--data-dir` reuses the directory the record kept;
+  to go back to `/var/lib/allmyram`, name it: `--data-dir /var/lib/allmyram`.
 - allmyram's containerd keeps its image store, and the files of any
   `VOLUME` an image declares, under `/var/lib/allmyram/containerd`, whatever
   `--data-dir` says: that is containerd's own territory, and install leaves

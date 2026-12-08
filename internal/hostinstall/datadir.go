@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
 )
 
 // dataDirMarker is the file install leaves in a data directory other than
@@ -46,10 +47,8 @@ func CheckDataDir(dir string) error {
 	if err != nil {
 		return fmt.Errorf("data directory %s: %w", dir, err)
 	}
-	for _, e := range entries {
-		if e.Name() == dataDirMarker {
-			return nil
-		}
+	if hasDataDirMarker(dir) {
+		return nil
 	}
 	for _, e := range entries {
 		if e.Name() != "lost+found" {
@@ -58,4 +57,12 @@ func CheckDataDir(dir string) error {
 		}
 	}
 	return nil
+}
+
+// hasDataDirMarker reports whether dir holds the regular file install leaves
+// in a data directory it has used. Anything else with that name, a directory
+// or a FIFO, is not one.
+func hasDataDirMarker(dir string) bool {
+	st, err := os.Lstat(filepath.Join(dir, dataDirMarker))
+	return err == nil && st.Mode().IsRegular()
 }

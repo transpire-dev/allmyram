@@ -392,6 +392,9 @@ func TestValidateDataDir(t *testing.T) {
 		"/var/lib/allmyram-sink/jobs":  "allmyram-sink",
 		"/mnt/has space":               "space",
 		"/mnt/new\nline":               "control",
+		"/mnt/say\"hi\"":               "quotes",
+		"/mnt/back\\slash":             "quotes",
+		"/mnt/100%":                    "quotes",
 	} {
 		err := ValidateDataDir(path)
 		if err == nil || !strings.Contains(err.Error(), want) {

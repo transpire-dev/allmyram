@@ -416,7 +416,11 @@ func purgeRunner(stdout io.Writer, dataDir string) error {
 			return err
 		}
 	}
-	if dataDir != libDir {
+	// Only a directory install marked is cleaned: a path that now names
+	// something else (a replaced volume) keeps its contents.
+	if dataDir != libDir && !hasDataDirMarker(dataDir) && exists(dataDir) {
+		fmt.Fprintf(stdout, "left %s alone: it has no %s marker, so allmyram did not make it\n", dataDir, dataDirMarker)
+	} else if dataDir != libDir {
 		for _, f := range dataDirOwn {
 			if err := removeTree(filepath.Join(dataDir, f), stdout); err != nil {
 				return err

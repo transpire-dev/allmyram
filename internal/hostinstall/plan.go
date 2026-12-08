@@ -255,6 +255,8 @@ func ValidateDataDir(p string) error {
 	switch {
 	case !filepath.IsAbs(p):
 		return fmt.Errorf("%q must be an absolute path", p)
+	case strings.ContainsFunc(p, func(r rune) bool { return strings.ContainsRune(`"'\\%$`+"`", r) }):
+		return fmt.Errorf("%q must not contain quotes, backslashes, %% or $: they are written into quoted config values", p)
 	case strings.ContainsFunc(p, func(r rune) bool { return r <= ' ' || r == 0x7f }):
 		return fmt.Errorf("%q must not contain spaces or control characters: unit files cannot carry them", p)
 	case filepath.Clean(p) != p:

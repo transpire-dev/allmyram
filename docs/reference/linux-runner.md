@@ -87,8 +87,10 @@ workspace directory, and a published pad from staging into the pads store,
 both by rename.
 
 Everything else stays in `/var/lib/allmyram`: run records, the runner's
-keys and pushed repos (`runner/state`, `runner/repos`), so a full data disk
-cannot stop run records being saved; and allmyram's containerd, its image
+keys and pushed repos (`runner/state`, `runner/repos`). With the data
+directory on a filesystem of its own, a full data disk cannot stop run
+records being saved; on the same filesystem (the default, or a directory
+elsewhere on the root filesystem) it can. And allmyram's containerd, its image
 store and snapshots (`containerd`), which are containerd's own territory.
 Install does not move containerd's root, so the images jobs pull, the
 files of a `VOLUME` an image declares (containerd makes them under its
@@ -97,7 +99,7 @@ the filesystem holding `/var/lib/allmyram`, which the free-space floor does not 
 
 What install checks about `PATH`, before it changes anything:
 
-- It is absolute, clean, has no spaces or control characters, and is not
+- It is absolute, clean, has no spaces, control characters, quotes, backslashes, `%` or `$`, and is not
   under `/home`, `/root`, `/run`, `/tmp`, `/var/tmp`, `/proc`, `/sys`,
   `/dev`, `/boot`, `/etc`, `/usr`, `/bin`, `/sbin`, `/lib` or `/lib64`, the
   places the units hide or the system owns. It is not `/`, not inside
@@ -146,7 +148,7 @@ holding `staging_root`) above a floor.
 | Default | the smaller of 10% of the filesystem and 40 GiB |
 | Setting | `data_free_floor_bytes` in `runner.json`; 0 or absent is the default |
 | At submit | below the floor, a new run is refused before any record is made; a repeated idempotency key still returns its run |
-| While a run goes | one reading each poll (`poll`, 1 s) while the runner owns runs; below the floor, every run it owns is stopped: state `Stopped`, reason `DiskFull`, exit code -1, a warning in the runner's log with the free and floor bytes, and no pads published. A job that had already exited keeps its own outcome |
+| While a run goes | one reading each poll (`poll`, 1 s) while the runner owns runs; below the floor, every run it owns is stopped: state `Stopped`, reason `DiskFull`, exit code -1, a warning in the runner's log with the free and floor bytes, and no pads published. A job that exited between two readings may still be reported `DiskFull` |
 | Not covered | the first part of a run: staging a workspace (bounded by `max_workspace_bytes`) and creating the sandbox, before the run is monitored; anything on the filesystem holding `/var/lib/allmyram` when the data directory is elsewhere (containerd's store, `VOLUME` files, run records, pushed repos); and bytes written between two readings |
 | A reading that fails | is logged; the run is neither refused nor stopped |
 
@@ -156,6 +158,10 @@ floor under a few hundred MiB leaves little room. With the data directory
 at its default, run records share its filesystem and a disk that fills past
 the floor can still stop them being saved; give `--data-dir` its own
 filesystem to keep that from happening.
+
+`install` writes `runner.json` from its template, so a rerun (an upgrade
+too) sets `data_free_floor_bytes` back to the default: reapply a floor you
+set by hand afterwards.
 
 The pads' own floor, `pads_free_floor_bytes`, is separate: pads delete old
 versions as they publish to stay above it.

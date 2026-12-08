@@ -67,6 +67,11 @@ func planUninstall(r Record, role Role, purge bool) (UninstallPlan, error) {
 	}
 	p.Shared = p.Keep.Runner == nil && p.Keep.Sink == nil
 	p.PurgeRunner = purge && p.Runner
+	// A runner uninstalled earlier with a sink still here has left its data
+	// directory in the record: purging every role takes it.
+	if purge && role == "" && !p.Runner && r.DataDir != "" {
+		p.PurgeRunner = true
+	}
 	if p.PurgeRunner {
 		p.Keep.DataDir = ""
 	}
