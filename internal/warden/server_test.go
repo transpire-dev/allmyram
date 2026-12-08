@@ -514,6 +514,14 @@ type fakeCRI struct {
 	// containers is what ContainerStatus reports per container name; a name
 	// it lacks falls back to mainStatus.
 	containers map[string]*runtimeapi.ContainerStatus
+	// accountsOut is what the image's head prints when the warden starts its
+	// accounts probe; nil stands for an image with no head, whose probe
+	// container cannot start. probe is the last probe's config. The probe is
+	// not in started.
+	accountsOut []byte
+	probe       *runtimeapi.ContainerConfig
+	// afterProbe, if set, runs under sandboxMu once the probe has run.
+	afterProbe func()
 	// statusErr, if set, fails ContainerStatus.
 	statusErr error
 	// startErr, if set, fails StartContainer.
@@ -588,7 +596,7 @@ func (f *fakeCRI) block(ctx context.Context) error {
 	return ctx.Err()
 }
 
-func (f *fakeCRI) StartContainer(ctx context.Context, podID string, cfg *runtimeapi.ContainerConfig, _ *runtimeapi.PodSandboxConfig) (string, error) {
+func (f *fakeCRI) StartContainer(ctx context.Context, podID string, cfg *runtimeapi.ContainerConfig, podCfg *runtimeapi.PodSandboxConfig) (string, error) {
 	if f.blockStarts.Load() {
 		return "", f.block(ctx)
 	}
@@ -599,6 +607,36 @@ func (f *fakeCRI) StartContainer(ctx context.Context, podID string, cfg *runtime
 	}
 	if f.podID == "" || podID != f.podID {
 		return "", errFake
+	}
+	if name := cfg.GetMetadata().GetName(); name == accountsContainer {
+		f.probe = cfg
+		if f.accountsOut == nil {
+			return "", errors.New("fake cri: executable file not found in $PATH")
+		}
+		// The container's log, as containerd writes it: a line that ended in
+		// a newline is F, one that did not is P.
+		var log strings.Builder
+		for _, line := range strings.SplitAfter(string(f.accountsOut), "\n") {
+			if line == "" {
+				continue
+			}
+			tag := "F"
+			if !strings.HasSuffix(line, "\n") {
+				tag = "P"
+			}
+			fmt.Fprintf(&log, "2026-12-07T16:23:02.361198572-08:00 stdout %s %s\n", tag, strings.TrimSuffix(line, "\n"))
+		}
+		if err := os.WriteFile(filepath.Join(podCfg.LogDirectory, cfg.LogPath), []byte(log.String()), 0o644); err != nil {
+			return "", err
+		}
+		if f.containers == nil {
+			f.containers = map[string]*runtimeapi.ContainerStatus{}
+		}
+		f.containers[name] = &runtimeapi.ContainerStatus{Id: "ctr-" + name, State: runtimeapi.ContainerState_CONTAINER_EXITED}
+		if f.afterProbe != nil {
+			f.afterProbe()
+		}
+		return "ctr-" + name, nil
 	}
 	f.started = append(f.started, cfg)
 	name := cfg.GetMetadata().GetName()
