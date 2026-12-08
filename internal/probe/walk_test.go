@@ -598,9 +598,10 @@ func TestWalkSinceCountsOnlyWhatChangedAfterIt(t *testing.T) {
 	if len(got.Largest) == 0 || got.Largest[0].Path != filepath.Join(root, "new") {
 		t.Errorf("largest = %+v, want %s first", got.Largest, filepath.Join(root, "new"))
 	}
+	// A directory the job never wrote to holds nothing of the job's to name.
 	for _, d := range got.Largest {
-		if d.Path == filepath.Join(root, "old") && d.AllocatedBytes >= 1<<20 {
-			t.Errorf("old's bytes were counted: %+v", d)
+		if d.Path == filepath.Join(root, "old") {
+			t.Errorf("old, written before Since, is named: %+v", d)
 		}
 	}
 	// Entries still count everything seen: the caps bound the work, not the bytes.
@@ -620,5 +621,8 @@ func TestWalkSinceAfterEverythingCountsNothing(t *testing.T) {
 	}
 	if got.AllocatedBytes != 0 {
 		t.Errorf("allocated = %d, want 0", got.AllocatedBytes)
+	}
+	if len(got.Largest) != 0 {
+		t.Errorf("largest = %+v, want none", got.Largest)
 	}
 }

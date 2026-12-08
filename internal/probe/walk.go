@@ -249,7 +249,15 @@ func Walk(root string, o WalkOptions) (*WalkResult, error) {
 		}
 		return groups[i].Path < groups[j].Path
 	})
-	for _, g := range groups[:min(max(o.Top, 0), len(groups))] {
+	for _, g := range groups {
+		if len(res.Largest) == max(o.Top, 0) {
+			break
+		}
+		// With Since, a piece with no bytes holds nothing the job wrote
+		// (its bytes are all older), so it is not worth naming.
+		if g.AllocatedBytes == 0 && !o.Since.IsZero() {
+			continue
+		}
 		res.Largest = append(res.Largest, *g)
 	}
 	return res, nil
