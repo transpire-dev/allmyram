@@ -410,8 +410,7 @@ until the run ends; the cause was not investigated.
 
 ## Not verified
 
-- On the Mac mini: the status of a run while it was running (a second
-  no try returned a live status: two on 3c7e7b6 and one on 2689fa5
+- On the Mac mini: the status of a run while it was running (no try returned a live status: two on 3c7e7b6 and one on 2689fa5
   answered only after the run ended, and a verbose try on 3c7e7b6 was ended by
   its 40 s timeout with no answer; above); the Spanner emulator
   pair; an image whose `/etc/passwd` names uid 882; Node's `fetch` and Go.
