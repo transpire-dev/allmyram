@@ -109,8 +109,8 @@ run/<kid>/<mid>.sock    one per member, mode 0600
 `<kid>` is the first 16 hex of `sha256(client public key)`: one holder per
 client key, which is what the one-peer rule needs, and a directory per key,
 so a holder can only ever serve the key its directory is named for.
-`<mid>` is the first 16 hex of `sha256(client public key || config real path ||
-member name || address)`: one socket per configured member, so removing one name retires
+`<mid>` is the first 16 hex of `sha256` of the length-prefixed tuple (client public key, config real path,
+member name, address)`: one socket per configured member, so removing one name retires
 only its socket, and a client whose snapshot has an older address finds no
 socket and reloads. Two names for one runner (a rejoin) have two sockets and
 share one `Client`, which the holder keys by address. Neither id leaks a
@@ -152,9 +152,11 @@ Two numbers, and why. The `Client` idle close is 2 minutes: an agent's
 commands against a runner are seconds apart, and a warm `Client` makes the
 next `status` take milliseconds instead of the 0.1 to 1 s of experiment 38's
 start-up, while an idle `Client` costs a DERP connection and keepalive
-traffic. The process has no separate timer: with no `Client` it holds almost
-nothing, and it is quick to start again (a spawn and a few `listen` calls,
-unmeasured), so it exits at once.
+traffic. The process has no separate idle timer: with no `Client`, no
+connection and no pending dial it holds almost nothing and is quick to start
+again (a spawn and a few `listen` calls, unmeasured), so it winds down at
+once, except in the first 10 s after it said `ready`, when it keeps its
+listeners for the command that started it. That is the one shutdown rule.
 
 ### Starting it, and what a client waits on
 
@@ -196,8 +198,8 @@ changed, checked on each accept. It keeps one table, member to destination:
   together, all host checks on). `Client`s are keyed by address and owned by
   the members that use it: a re-addressed member joins the `Client` of the
   new address if one exists, never a second one, and the old `Client` closes
-  when no member, stream or dial uses it. Live streams are left to end; the old `Client`
-  closes when its last stream does. They are SSH sessions that were
+  when no member, stream or dial uses it.
+  Live streams are left to end. They are SSH sessions that were
   authenticated when they began, and revoking a key is the runner's job
   (`revoke`), as today a config edit does not kill a running client.
 - A client that computed `<mid>` from an older snapshot than the holder's
