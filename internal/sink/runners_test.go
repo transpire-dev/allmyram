@@ -73,8 +73,11 @@ func TestParseRunnersRefusals(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("ParseRunners(%s) = %v, want an error containing %q", tc.json, err, tc.want)
 			}
-			if strings.Contains(err.Error(), addr) {
-				t.Errorf("the error %q holds a runner's address", err)
+			// No error repeats an address from the list, valid or not.
+			for _, a := range []string{addr, "not-an-address"} {
+				if strings.Contains(err.Error(), a) {
+					t.Errorf("the error %q holds the runner address %q", err, a)
+				}
 			}
 		})
 	}
