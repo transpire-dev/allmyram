@@ -81,7 +81,7 @@ var limactl = tool{
 	min:     limavm.MinimumLimaVersion,
 	why:     "the runner's VM template sets minimumLimaVersion " + limavm.MinimumLimaVersion + ", the only Lima it is verified with",
 	fix: map[string]string{
-		"darwin": "`brew upgrade lima`; if Lima is not installed, `brew install lima` and rerun `allmyram install --limactl` with its path",
+		"darwin": "install Lima " + limavm.MinimumLimaVersion + " or later (`brew upgrade lima`, or `brew install lima`) and, if its limactl is not at the path above, rerun `allmyram install --limactl` with the path it is at",
 	},
 }
 
@@ -95,10 +95,13 @@ func Check(ctx context.Context, env []string, limactlPath string) []Problem {
 func check(ctx context.Context, goos string, env []string, limactlPath string) []Problem {
 	var ps []Problem
 	pathList := envValue(env, "PATH")
-	if p, ok := lookPath("git", pathList); ok {
-		ps = append(ps, checkVersion(ctx, goos, git, p, env)...)
-	} else {
+	switch p, ok := lookPath("git", pathList); {
+	case !ok:
 		ps = append(ps, git.problem(goos, true, "git: not found on the runner's PATH (%s)", pathList))
+	case !filepath.IsAbs(p):
+		ps = append(ps, git.problem(goos, true, "git: the runner's PATH (%s) finds %s through a relative entry, which the runner won't run", pathList, p))
+	default:
+		ps = append(ps, checkVersion(ctx, goos, git, p, env)...)
 	}
 	if limactlPath != "" {
 		if isExecutable(limactlPath) {
@@ -121,10 +124,16 @@ func checkVersion(ctx context.Context, goos string, t tool, path string, env []s
 	defer cancel()
 	cmd := exec.CommandContext(ctx, path, "--version")
 	cmd.Env = env
-	out, err := cmd.CombinedOutput()
-	text := strings.TrimSpace(string(out))
+	var stdout, stderr strings.Builder
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	// A child the tool leaves holding its output open mustn't hold the
+	// check past the timeout.
+	cmd.WaitDelay = 5 * time.Second
+	err := cmd.Run()
+	text := strings.TrimSpace(stdout.String())
 	if err != nil {
-		return []Problem{t.problem(goos, true, "%s at %s: `%s --version` failed (%v): %s", t.name, path, t.name, err, text)}
+		return []Problem{t.problem(goos, true, "%s at %s: `%s --version` failed (%v): %s", t.name, path, t.name, err,
+			strings.TrimSpace(stderr.String()+"\n"+text))}
 	}
 	v, err := parseVersion(text)
 	if err != nil {
@@ -187,14 +196,15 @@ func (v version) less(w version) bool {
 
 func (v version) String() string { return fmt.Sprintf("%d.%d.%d", v[0], v[1], v[2]) }
 
-// lookPath finds name in pathList as exec.LookPath would, but in the PATH
-// given rather than this process's. An empty entry, which a shell reads as
-// the current directory, is skipped: a service's working directory is not
-// where its tools are.
+// lookPath finds name in pathList as exec.LookPath does on Unix, but in the
+// PATH given rather than this process's: the first executable match, with an
+// empty entry read as the current directory. Like exec.LookPath it stops at
+// a match through a relative entry, which exec.Command then refuses to run
+// (exec.ErrDot); the caller reports that.
 func lookPath(name, pathList string) (string, bool) {
 	for _, dir := range filepath.SplitList(pathList) {
 		if dir == "" {
-			continue
+			dir = "."
 		}
 		p := filepath.Join(dir, name)
 		if isExecutable(p) {

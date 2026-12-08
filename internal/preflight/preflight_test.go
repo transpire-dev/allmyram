@@ -200,3 +200,31 @@ func TestRefusalJoinsOnlyRefusals(t *testing.T) {
 		t.Errorf("Refusal of a warning = %v, want nil", err)
 	}
 }
+
+// The runner runs git by name, and Go won't run a program it finds through a
+// relative PATH entry (exec.ErrDot), so neither does the check: it reports
+// that git rather than one later on the PATH.
+func TestCheckRefusesGitFoundThroughARelativePATHEntry(t *testing.T) {
+	work := t.TempDir()
+	t.Chdir(work)
+	if err := os.Mkdir("tools", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fakeTool(t, "tools", "git", printing("git version 2.54.0"))
+	abs := t.TempDir()
+	fakeTool(t, abs, "git", printing("git version 2.54.0"))
+	ps := check(context.Background(), "linux", pathEnv("tools", abs), "")
+	if len(ps) != 1 || !ps[0].Refuse || !strings.Contains(ps[0].Message, "relative") {
+		t.Fatalf("problems %q, want one refusal for the relative entry", ps)
+	}
+}
+
+// The version is read from what the tool prints on stdout; a wrapper's
+// diagnostics on stderr don't count.
+func TestCheckReadsTheVersionFromStdout(t *testing.T) {
+	dir := t.TempDir()
+	fakeTool(t, dir, "git", "echo 'wrapper version 1.2.3' >&2; echo 'git version 2.54.0 (Apple Git-157)'")
+	if ps := check(context.Background(), "darwin", pathEnv(dir), ""); len(ps) != 0 {
+		t.Errorf("problems %q, want none", ps)
+	}
+}
