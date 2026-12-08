@@ -327,7 +327,7 @@ The unit in `deploy/linux/allmyram-sink.service` sets `--max-bytes` to
 | Item | Lifetime | Renewal |
 |---|---|---|
 | day key and client certificate | 24 hours | from the owner key, one Touch ID prompt; a command at a terminal renews early once under 8 hours are left, others wait for expiry |
-| runner or sink host certificate | 30 days | whenever the laptop connects with under 10 days left; `run`, `attach`, `status` and `cancel` also connect to the sink when it was last seen with under 10 days left (at most once an hour); `renew NAME` now or after expiry |
+| runner or sink host certificate | 30 days | whenever the laptop connects with under 10 days left; `run`, `attach` and `status` also connect to the sink, at most once an hour, when its cached expiry is under 10 days away, past, or unknown; `renew NAME` now or after expiry |
 
 A certificate is stamped by the laptop's clock and judged by the runner's;
 the two must agree to within five minutes. On a refusal the client reports
@@ -369,7 +369,7 @@ The files beside `client.json`, by default in `~/.config/allmyram`, with a
 | `revocations` | the client keys the owner key revoked |
 | `sink-record` | the owner-signed record naming the sink, once there is one |
 | `host-expiry.json`, `clock-offset.json` | each runner's and the sink's host-certificate expiry as last seen, and the laptop's last clock check |
-| `sink-renew-tried` | when a runner command last dialled the sink to renew its host certificate |
+| `sink-renew-tried` | when `run`, `attach` or `status` last tried to renew the sink's host certificate, which they do at most once an hour |
 
 A name belongs to a runner or a sink, never both. `allmyram` refuses a
 config directory, `client.json` or key file that others can read or write
