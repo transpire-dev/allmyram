@@ -99,7 +99,8 @@ other user can reserve it and no `TMPDIR` can give two commands different
 locks; created and checked on use for owner, mode and symlinks):
 
 ```text
-run/<kid>/lock          flock held for the holder's life; holds its pid
+run/<kid>/lock          flock held for the holder's life
+run/<kid>/nudge.sock    a connection here means "re-read the config"; no bytes
 run/<kid>/config        the config path it was started with
 run/<kid>/log           filtered log, 0600, truncated at start
 run/<kid>/<mid>.sock    one per member, mode 0600
@@ -108,14 +109,18 @@ run/<kid>/<mid>.sock    one per member, mode 0600
 `<kid>` is the first 16 hex of `sha256(client public key)`: one holder per
 client key, which is what the one-peer rule needs, and a directory per key,
 so a holder can only ever serve the key its directory is named for.
-`<mid>` is the first 16 hex of `sha256(client public key || address)`: the
-destination, not the member's name, so two names for one runner (a rejoin)
-share one `Client`. Neither leaks a name or an address. Two configs with
+`<mid>` is the first 16 hex of `sha256(client public key || member name ||
+address)`: one socket per configured member, so removing one name retires
+only its socket, and a client whose snapshot has an older address finds no
+socket and reloads. Two names for one runner (a rejoin) have two sockets and
+share one `Client`, which the holder keys by address. Neither id leaks a
+name or an address. Two configs with
 two keys (`~/.config/allmyram` and `~/.config/allmyram-join`) get two
 holders. Two configs with the same key share a holder, which serves the
 config recorded in `config`; a client from the other config gets an error
 naming that path instead of a connection, since serving both would need a
-protocol. The socket path must stay under about 104 bytes (macOS); the full
+protocol. A client checks `config` before it connects, on the fast path
+too, comparing real paths. The socket path must stay under about 104 bytes (macOS); the full
 path is checked before a holder starts, with a plain error when too long.
 
 ### The holder
@@ -125,7 +130,8 @@ addresses and the key from the config, so nothing secret is on the command
 line or in `ps`):
 
 - takes `flock(LOCK_EX|LOCK_NB)` on `lock`; if held, a holder is running,
-  so it sends it `SIGHUP` (re-read the config) and exits 0. Under the lock it
+  so it connects to `nudge.sock` (the holder re-reads the config; no pid and
+  no signal, so no stray process can be hit) and exits 0. Under the lock it
   unlinks stale sockets, so a crash or reboot leaves nothing that matters:
   the kernel drops the lock with the process.
 - listens on one socket per member in the config.
@@ -136,7 +142,7 @@ line or in `ps`):
   dial closes the local connection.
 - closes a `Client` after 2 minutes with no open stream and no dial in flight.
   When no `Client` and no connection is left, it stops accepting, unlinks
-  its sockets, accepts for 100 ms more, and if anything arrived listens
+  its sockets, accepts for 100 ms more (the nudge socket too), and if anything arrived listens
   again and carries on; otherwise it closes everything and releases the lock
   last. So two `Client`s with one key never overlap.
 
@@ -159,10 +165,12 @@ socket. If that fails (no such file, or refused):
   once every socket is listening, or an error line and exits. The client
   waits on the pipe (at most 10 s), then connects. No polling.
 - **A holder is running and lacks this member** (a member added or
-  re-addressed). The started process finds the lock held, signals the holder
+  re-addressed). The started process finds the lock held, nudges the holder
   and exits 0, and the pipe closes with no line. The client then waits for
-  its socket, polling every 50 ms for at most 5 s, the only polling in the
-  design, because the running holder, not the child, makes the socket.
+  its socket, polling every 50 ms, the only polling in the design, because
+  the running holder, not the child, makes the socket. If the socket does
+  not appear because that holder was winding down (the nudge found nothing),
+  the client starts again, up to 10 s in all.
 - **Lost race** (two clients start together). One child gets the lock, the
   other signals it and exits, as above; both clients end up connecting to
   the winner.
@@ -175,7 +183,7 @@ byte is added to the stream.
 
 ### Config changes while it runs
 
-The holder re-reads the config on `SIGHUP` and when the file's mtime has
+The holder re-reads the config on a nudge and when the file's mtime has
 changed, checked on each accept. It keeps one table, member to destination:
 
 - **added:** a new socket. **Re-addressed** (a rejoin): a new `<mid>`, so a
@@ -188,8 +196,10 @@ changed, checked on each accept. It keeps one table, member to destination:
 - A client that computed `<mid>` from an older snapshot than the holder's
   fails to connect, reloads its own config and retries once. The SSH
   host-name and pinned-key checks stay in each client (`Client.handshake`),
-  so a re-addressed runner with a new host key is judged by the client's own
-  config, not the holder's.
+  with the destination and the pinned key taken from the client's own
+  snapshot. A rejoin that changes only the host key leaves the socket the
+  same, and a client with the old snapshot fails the host check, as a direct
+  dial does today in that window; the next command loads the new config.
 
 ### Failure of the one process
 
@@ -210,8 +220,9 @@ in the prototype: if it still does not recover, a new stream's `DialTCPPort`
 fails or times out (20 s). The holder then marks that destination's `Client`
 bad: it admits no new dials to it, lets dials in flight finish and streams
 end under their own timeouts, and builds a new `Client` when both are done.
-Bytes arriving on a surviving stream clear the mark, so a quiet push that
-resumes does not lock `status` out. Other destinations' `Client`s are not
+Bytes arriving on a surviving stream clear the mark, and only failures of
+dials admitted after that recovery set it again, so a late timeout cannot
+lock `status` out. Other destinations' `Client`s are not
 touched.
 
 ### Security and logs
