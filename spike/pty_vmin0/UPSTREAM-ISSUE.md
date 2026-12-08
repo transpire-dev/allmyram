@@ -2,8 +2,10 @@
 
 Open pull request gvisor/gvisor#16089 already fixes the `VMIN=0, VTIME=0` case
 (open, not merged, changes requested on 2026-10-23). This draft could be filed
-as an issue that the PR closes, or cut down to a comment on the PR. It adds two
-cases the PR leaves alone (`VTIME>0` and `O_NONBLOCK`) and a C reproduction.
+as an issue that the PR closes, or cut down to a comment on the PR. It adds a C
+reproduction and two cases: `VTIME>0`, which the PR's description says it leaves
+alone, and `O_NONBLOCK` (`EAGAIN` where Linux returns 0), which the PR's change
+to `inputQueueRead` should also fix, though that was not tested here.
 
 ---
 
