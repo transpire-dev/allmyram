@@ -91,12 +91,15 @@ type hoard struct {
 	inv   join.Invite
 	priv  ed25519.PrivateKey
 	owner ssh.Signer
+	// runnerRevs is what the runner sent of its revocations in the last
+	// join over a pipe.
+	runnerRevs *[]trust.Revocation
 }
 
 func newHoard(t *testing.T) hoard {
 	t.Helper()
 	inv, priv := newInvite(t)
-	return hoard{inv: inv, priv: priv, owner: trusttest.Ed25519Signer(t)}
+	return hoard{inv: inv, priv: priv, owner: trusttest.Ed25519Signer(t), runnerRevs: new([]trust.Revocation)}
 }
 
 // joinOverPipe makes install join through a pipe to h's laptop, which
@@ -122,6 +125,7 @@ func joinOverPipe(t *testing.T, h hoard) {
 		bundle, err := joinOver(ctx, runnerConn, inv, p, stateDir, stderr)
 		runnerConn.Close()
 		<-done
+		*h.runnerRevs = laptop.runnerRevs
 		if err == nil && laptop.err != nil {
 			err = laptop.err
 		}
@@ -314,8 +318,8 @@ func TestInstallRejoinReplacesTheOwner(t *testing.T) {
 }
 
 // A rejoin under the same owner sends the laptop the revocations the runner
-// already holds, so a laptop that lacks one (here, a fresh laptop side with
-// none) hands it back in the set the runner saves.
+// already holds, and the runner still holds them after the join, though the
+// laptop (here, a fresh laptop side with none) lacked them.
 func TestInstallRejoinSendsTheRunnersRevocations(t *testing.T) {
 	e := newInstallEnv(t)
 	h := newHoard(t)
@@ -337,6 +341,9 @@ func TestInstallRejoinSendsTheRunnersRevocations(t *testing.T) {
 	}
 
 	installJoined(t, e, h)
+	if len(*h.runnerRevs) != 1 || !keysEqual((*h.runnerRevs)[0].Key, revoked) {
+		t.Errorf("the runner sent the laptop %d revocations, want the one it held", len(*h.runnerRevs))
+	}
 	saved, err := trust.ParseRevocations(h.owner.PublicKey(), []byte(readFile(t, cfg.RevocationsFile())))
 	if err != nil {
 		t.Fatal(err)
