@@ -4,11 +4,13 @@
 package warden
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"allmyram.org/internal/probe"
 	"allmyram.org/job"
 )
 
@@ -54,16 +56,19 @@ func TestWithJobAccount(t *testing.T) {
 			wantGroup: debianGroup + "allmyram-job:x:5:\nallmyram-job-985:x:985:\n", wantGroupSet: true,
 		},
 		{
-			name:   "both names taken adds nothing",
-			passwd: "allmyram-job:x:5:5::/:/bin/sh\nallmyram-job-986:x:6:6::/:/bin/sh\n", group: "",
-			hasPasswd: true, hasGroup: false,
+			name:   "both names taken adds nothing to passwd",
+			passwd: "allmyram-job:x:5:5::/:/bin/sh\nallmyram-job-986:x:6:6::/:/bin/sh\n", group: "node:x:985:\n",
+			hasPasswd: true, hasGroup: true,
 		},
 		{
-			name: "an image with no passwd or group gets no file", hasPasswd: false, hasGroup: false,
+			name: "an image with no passwd or group gets files of just the new line", hasPasswd: false, hasGroup: false,
+			wantPasswd: "allmyram-job:x:986:985:allmyram job:/tmp:/bin/sh\n", wantPasswdSet: true,
+			wantGroup: "allmyram-job:x:985:\n", wantGroupSet: true,
 		},
 		{
 			name: "an image with a passwd and no group", passwd: debianPasswd, hasPasswd: true,
 			wantPasswd: debianPasswd + "allmyram-job:x:986:985:allmyram job:/tmp:/bin/sh\n", wantPasswdSet: true,
+			wantGroup: "allmyram-job:x:985:\n", wantGroupSet: true,
 		},
 		{
 			name: "an empty passwd gets just the new line", passwd: "", group: "", hasPasswd: true, hasGroup: true,
@@ -74,6 +79,7 @@ func TestWithJobAccount(t *testing.T) {
 			name: "malformed lines and comments are not entries", passwd: "# 986\n::986\nbroken\nx:x:notanumber:1\n" + debianPasswd, group: "",
 			hasPasswd:  true,
 			wantPasswd: "# 986\n::986\nbroken\nx:x:notanumber:1\n" + debianPasswd + "allmyram-job:x:986:985:allmyram job:/tmp:/bin/sh\n", wantPasswdSet: true,
+			wantGroup: "allmyram-job:x:985:\n", wantGroupSet: true,
 		},
 	}
 	for _, tt := range tests {
@@ -96,44 +102,37 @@ func TestWithJobAccount(t *testing.T) {
 	}
 }
 
-func TestSplitAccounts(t *testing.T) {
-	const ph, gh = "==> /etc/passwd <==\n", "==> /etc/group <==\n"
-	tests := []struct {
-		name, out                   string
-		wantPasswd, wantGroup       string
-		passwdPresent, groupPresent bool
-	}{
-		{"both", ph + debianPasswd + "\n" + gh + debianGroup, debianPasswd, debianGroup, true, true},
-		{"no final newline in passwd", ph + "root:x:0:0:::" + "\n" + gh + "root:x:0:", "root:x:0:0:::", "root:x:0:", true, true},
-		{"passwd missing", gh + debianGroup, "", debianGroup, false, true},
-		{"group missing", ph + debianPasswd, debianPasswd, "", true, false},
-		{"empty passwd", ph + "\n" + gh + debianGroup, "", debianGroup, true, true},
-		{"neither", "", "", "", false, false},
-		{"not head's output", "hello\n", "", "", false, false},
+func TestParseAccounts(t *testing.T) {
+	enc := func(a probe.Accounts) []byte {
+		b, err := json.Marshal(a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			passwd, group := splitAccounts([]byte(tt.out))
-			if (passwd != nil) != tt.passwdPresent || string(passwd) != tt.wantPasswd {
-				t.Errorf("passwd = %q (nil %v), want %q (present %v)", passwd, passwd == nil, tt.wantPasswd, tt.passwdPresent)
-			}
-			if (group != nil) != tt.groupPresent || string(group) != tt.wantGroup {
-				t.Errorf("group = %q (nil %v), want %q (present %v)", group, group == nil, tt.wantGroup, tt.groupPresent)
-			}
-		})
+	passwd, group, err := parseAccounts(enc(probe.Accounts{Passwd: []byte(debianPasswd), Group: []byte(debianGroup)}))
+	if err != nil || string(passwd) != debianPasswd || string(group) != debianGroup {
+		t.Errorf("both: %q, %q, %v", passwd, group, err)
 	}
-}
-
-// A file longer than the probe asked for was cut off by head; installing it
-// would hand the job a passwd missing its tail, so it counts as absent.
-func TestSplitAccountsRefusesATruncatedFile(t *testing.T) {
-	big := strings.Repeat("x", maxAccountFileBytes+1)
-	passwd, group := splitAccounts([]byte("==> /etc/passwd <==\n" + big + "\n==> /etc/group <==\n" + debianGroup))
-	if passwd != nil {
-		t.Errorf("a passwd over %d bytes was kept (%d bytes)", maxAccountFileBytes, len(passwd))
+	// Text that looks like framing is just content.
+	odd := "root:x:0:0\n==> /etc/group <==\n"
+	passwd, _, err = parseAccounts(enc(probe.Accounts{Passwd: []byte(odd)}))
+	if err != nil || string(passwd) != odd {
+		t.Errorf("framing-like content: %q, %v", passwd, err)
 	}
-	if string(group) != debianGroup {
-		t.Errorf("group = %q, want %q", group, debianGroup)
+	passwd, group, err = parseAccounts(enc(probe.Accounts{Passwd: []byte{}}))
+	if err != nil || passwd == nil || len(passwd) != 0 || group != nil {
+		t.Errorf("empty passwd, no group: %#v, %#v, %v", passwd, group, err)
+	}
+	// The output is the sandbox's word: a file over the limit is refused here
+	// as well as by the probe.
+	if _, _, err = parseAccounts(enc(probe.Accounts{Passwd: make([]byte, probe.MaxAccountFileBytes+1), Group: []byte(debianGroup)})); err == nil {
+		t.Error("an oversized passwd was accepted")
+	}
+	for _, bad := range []string{"", "hello\n", "{\"passwd\": 5}"} {
+		if _, _, err := parseAccounts([]byte(bad)); err == nil {
+			t.Errorf("parseAccounts(%q) succeeded", bad)
+		}
 	}
 }
 
@@ -142,7 +141,7 @@ func TestSplitAccountsRefusesATruncatedFile(t *testing.T) {
 func TestReadProbeStdout(t *testing.T) {
 	log := filepath.Join(t.TempDir(), "probe.log")
 	const ts = "2026-12-07T16:23:02.361198572-08:00"
-	body := ts + " stdout F ==> /etc/passwd <==\n" +
+	body := ts + " stdout F first\n" +
 		ts + " stderr F head: cannot open '/etc/group'\n" +
 		ts + " stdout P root:x:0:0:\n" +
 		ts + " stdout F root:/root\n" +
@@ -150,11 +149,11 @@ func TestReadProbeStdout(t *testing.T) {
 	if err := os.WriteFile(log, []byte(body+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	got, err := readProbeStdout(log)
+	got, err := readAccountsStdout(log)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := "==> /etc/passwd <==\nroot:x:0:0:root:/root\nlast"; string(got) != want {
+	if want := "first\nroot:x:0:0:root:/root\nlast"; string(got) != want {
 		t.Errorf("stdout = %q, want %q", got, want)
 	}
 }
@@ -162,10 +161,10 @@ func TestReadProbeStdout(t *testing.T) {
 func TestReadProbeStdoutRefusesAHugeLog(t *testing.T) {
 	log := filepath.Join(t.TempDir(), "probe.log")
 	line := "2026-12-07T16:23:02.361198572-08:00 stdout F " + strings.Repeat("y", 1000) + "\n"
-	if err := os.WriteFile(log, []byte(strings.Repeat(line, 3*maxAccountFileBytes/1000)), 0o644); err != nil {
+	if err := os.WriteFile(log, []byte(strings.Repeat(line, 4*probe.MaxAccountFileBytes/1000)), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := readProbeStdout(log); err == nil {
+	if _, err := readAccountsStdout(log); err == nil {
 		t.Error("a log far past what two account files could fill was read")
 	}
 }

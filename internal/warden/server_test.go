@@ -514,14 +514,14 @@ type fakeCRI struct {
 	// containers is what ContainerStatus reports per container name; a name
 	// it lacks falls back to mainStatus.
 	containers map[string]*runtimeapi.ContainerStatus
-	// accountsOut is what the image's head prints when the warden starts its
-	// accounts probe; nil stands for an image with no head, whose probe
-	// container cannot start. probe is the last probe's config. The probe is
-	// not in started.
+	// accountsOut is what allmyram-probe's accounts command prints when the
+	// warden starts its accounts container; nil stands for a container that
+	// cannot start. accounts is the last such container's config. It is not
+	// in started.
 	accountsOut []byte
-	probe       *runtimeapi.ContainerConfig
-	// afterProbe, if set, runs under sandboxMu once the probe has run.
-	afterProbe func()
+	accounts    *runtimeapi.ContainerConfig
+	// afterAccounts, if set, runs under sandboxMu once that container has run.
+	afterAccounts func()
 	// statusErr, if set, fails ContainerStatus.
 	statusErr error
 	// startErr, if set, fails StartContainer.
@@ -609,9 +609,9 @@ func (f *fakeCRI) StartContainer(ctx context.Context, podID string, cfg *runtime
 		return "", errFake
 	}
 	if name := cfg.GetMetadata().GetName(); name == accountsContainer {
-		f.probe = cfg
+		f.accounts = cfg
 		if f.accountsOut == nil {
-			return "", errors.New("fake cri: executable file not found in $PATH")
+			return "", errors.New("fake cri: cannot start the container")
 		}
 		// The container's log, as containerd writes it: a line that ended in
 		// a newline is F, one that did not is P.
@@ -633,8 +633,8 @@ func (f *fakeCRI) StartContainer(ctx context.Context, podID string, cfg *runtime
 			f.containers = map[string]*runtimeapi.ContainerStatus{}
 		}
 		f.containers[name] = &runtimeapi.ContainerStatus{Id: "ctr-" + name, State: runtimeapi.ContainerState_CONTAINER_EXITED}
-		if f.afterProbe != nil {
-			f.afterProbe()
+		if f.afterAccounts != nil {
+			f.afterAccounts()
 		}
 		return "ctr-" + name, nil
 	}

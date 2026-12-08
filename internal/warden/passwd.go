@@ -6,6 +6,7 @@ package warden
 import (
 	"bufio"
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -18,6 +19,7 @@ import (
 	runtimeapi "k8s.io/cri-api/pkg/apis/runtime/v1"
 
 	"allmyram.org/internal/crilog"
+	"allmyram.org/internal/probe"
 )
 
 // The job's container runs as the runner's uid, which its image's /etc/passwd
@@ -39,26 +41,17 @@ const (
 	jobAccountHome  = "/tmp"
 	jobAccountShell = "/bin/sh"
 
-	// maxAccountFileBytes bounds the image's passwd and group each; a
-	// longer file is not used.
-	maxAccountFileBytes = 1 << 20
-
-	// accountsContainer is the probe container's name. An underscore
-	// keeps it from being any service's name, which is a hostname.
+	// accountsContainer is the name of the short container that reads the
+	// image's passwd and group. An underscore keeps it from being any
+	// service's name, which is a hostname.
 	accountsContainer = "allmyram_accounts"
 	accountsLog       = accountsContainer + ".log"
 	accountsTimeout   = 10 * time.Second
-)
 
-const (
-	passwdHeader = "==> " + passwdMount + " <==\n"
-	groupHeader  = "==> " + groupMount + " <==\n"
+	// maxAccountsOutput bounds the accounts container's output: two files of
+	// probe.MaxAccountFileBytes, as base64 in JSON, with room for framing.
+	maxAccountsOutput = 3<<20 + 4096
 )
-
-// accountsCommand prints the image's passwd and group, each under a header
-// naming it, and at most maxAccountFileBytes+1 bytes of each so that a file
-// over the limit shows as one. A file the image lacks prints no header.
-var accountsCommand = []string{"head", "-v", "-c", strconv.Itoa(maxAccountFileBytes + 1), passwdMount, groupMount}
 
 // accountFile is the path of the run's passwd or group file in the workspace
 // root, by suffix.
@@ -66,30 +59,19 @@ func accountFile(workspaceRoot, runID, suffix string) string {
 	return filepath.Join(workspaceRoot, runID+suffix)
 }
 
-// splitAccounts separates the output of accountsCommand into the image's
-// passwd and group. Each is nil if the image has none, or if its file was
-// longer than maxAccountFileBytes (head cut it off, and a passwd missing its
-// tail would hide entries the job needs).
-func splitAccounts(out []byte) (passwd, group []byte) {
-	rest := string(out)
-	if r, ok := strings.CutPrefix(rest, passwdHeader); ok {
-		var g string
-		var hasGroup bool
-		rest, g, hasGroup = strings.Cut(r, "\n"+groupHeader)
-		if hasGroup {
-			group = []byte(g)
-		}
-		passwd = []byte(rest)
-	} else if g, ok := strings.CutPrefix(rest, groupHeader); ok {
-		group = []byte(g)
+// parseAccounts reads the probe's accounts output. Each file is nil if the
+// image has none. A file over the probe's limit is an error here too: the
+// output is the sandbox's word, and a passwd missing its tail would hide
+// entries.
+func parseAccounts(out []byte) (passwd, group []byte, err error) {
+	var a probe.Accounts
+	if err := json.Unmarshal(out, &a); err != nil {
+		return nil, nil, fmt.Errorf("the accounts output is not the probe's: %w", err)
 	}
-	if len(passwd) > maxAccountFileBytes {
-		passwd = nil
+	if len(a.Passwd) > probe.MaxAccountFileBytes || len(a.Group) > probe.MaxAccountFileBytes {
+		return nil, nil, errors.New("the accounts output holds a file over the limit")
 	}
-	if len(group) > maxAccountFileBytes {
-		group = nil
-	}
-	return passwd, group
+	return a.Passwd, a.Group, nil
 }
 
 // accountEntry reads a passwd or group line: its name, and the numeric id in
@@ -112,12 +94,9 @@ func accountEntry(line string, idField int) (name string, id int64, ok bool) {
 
 // addAccount returns file with line appended if no entry has the id, using
 // the first of the candidate names no entry has; it is nil when the file
-// already names the id, is itself nil, or every name is taken. line is
-// given the name chosen.
+// already names the id or every name is taken. A nil file is an image with
+// none: the result is just the new line. line is given the name chosen.
 func addAccount(file []byte, idField int, id int64, line func(name string) string) []byte {
-	if file == nil {
-		return nil
-	}
 	taken := map[string]bool{}
 	for _, l := range strings.Split(string(file), "\n") {
 		name, have, ok := accountEntry(l, idField)
@@ -142,9 +121,9 @@ func addAccount(file []byte, idField int, id int64, line func(name string) strin
 	return nil
 }
 
-// withJobAccount returns the image's passwd and group with an entry added
-// for the job's uid and gid. A result is nil when the image has no such
-// file, or already has an entry for the id (the job runs as that user), so
+// withJobAccount returns the image's passwd and group (nil for one the image
+// lacks) with an entry added for the job's uid and gid. A result is nil when
+// the image already has an entry for the id (the job runs as that user), so
 // the image's own file is left in place.
 func withJobAccount(passwd, group []byte, uid, gid int64) (newPasswd, newGroup []byte) {
 	newPasswd = addAccount(passwd, 2, uid, func(name string) string {
@@ -156,9 +135,9 @@ func withJobAccount(passwd, group []byte, uid, gid int64) (newPasswd, newGroup [
 	return newPasswd, newGroup
 }
 
-// readProbeStdout returns what the container wrote to stdout, from its CRI
-// log. It fails on a log far larger than the two files can fill.
-func readProbeStdout(logPath string) ([]byte, error) {
+// readAccountsStdout returns what the accounts container wrote to stdout, from
+// its CRI log. It fails on a log larger than the two files can fill.
+func readAccountsStdout(logPath string) ([]byte, error) {
 	f, err := os.Open(logPath)
 	if err != nil {
 		return nil, err
@@ -166,7 +145,6 @@ func readProbeStdout(logPath string) ([]byte, error) {
 	defer f.Close()
 	sc := bufio.NewScanner(f)
 	sc.Buffer(nil, 128<<10)
-	const limit = 2*maxAccountFileBytes + 1024
 	var out []byte
 	for sc.Scan() {
 		stream, partial, content, err := crilog.ParseCRILine(sc.Bytes())
@@ -177,8 +155,8 @@ func readProbeStdout(logPath string) ([]byte, error) {
 		if !partial {
 			out = append(out, '\n')
 		}
-		if len(out) > limit {
-			return nil, fmt.Errorf("more than %d bytes of output", limit)
+		if len(out) > maxAccountsOutput {
+			return nil, fmt.Errorf("more than %d bytes of output", maxAccountsOutput)
 		}
 	}
 	if err := sc.Err(); err != nil {

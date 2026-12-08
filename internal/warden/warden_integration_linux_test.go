@@ -20,6 +20,7 @@ import (
 
 	"allmyram.org/internal/cri"
 	"allmyram.org/internal/jobslice"
+	"allmyram.org/internal/probebin"
 	"allmyram.org/job"
 )
 
@@ -75,6 +76,12 @@ func installedConfig(t *testing.T) ServerConfig {
 		if err := os.Mkdir(d, 0o755); err != nil {
 			t.Fatal(err)
 		}
+	}
+	// The probe the justfile built into the test binary, as the installed
+	// warden carries its own.
+	var perr error
+	if cfg.Probe, perr = probebin.Binary(); perr != nil || len(cfg.Probe) == 0 {
+		t.Fatalf("the test binary carries no probe (%v): run the tests through just test-linux", perr)
 	}
 	cfg.AllowedUID = uint32(os.Getuid())
 	cfg.RunnerUID = int64(os.Getuid())
@@ -674,12 +681,31 @@ if echo x >> /etc/passwd; then echo "passwd: writable"; else echo "passwd: read-
 	}
 }
 
-// An image with no head or no /etc/passwd, such as a scratch image, runs as
-// it always has, with nothing mounted over its files.
-func TestJobInAnImageWithNoPasswdStillRuns(t *testing.T) {
+// An image with no shell, no head and no /etc/passwd, such as a scratch image,
+// gets its entry too: the probe reads the image's files, and the warden's
+// copies hold just the job's own lines. The job still runs.
+func TestJobInAnImageWithNoPasswdGetsAnEntry(t *testing.T) {
 	client, cfg := startTestWarden(t)
-	st, log := runToExit(t, client, cfg, job.Job{Image: "docker.io/library/hello-world:latest", Command: []string{"/hello"}, Limits: limits(256)})
-	if st.ExitCode != 0 || !strings.Contains(log, "Hello from Docker!") {
-		t.Errorf("exit %d (%s); log:\n%s", st.ExitCode, st.Reason, log)
+	runID := stage(t, client, cfg)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	if _, err := client.Create(ctx, CreateRequest{RunID: runID, Job: job.Job{
+		Image: "docker.io/library/hello-world:latest", Command: []string{"/hello"}, Limits: limits(256),
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 2*time.Minute, func() bool {
+		st, err := client.Status(ctx, runID)
+		return err == nil && st.State == StateExited
+	})
+	st, err := client.Status(ctx, runID)
+	if err != nil || st.ExitCode != 0 {
+		t.Fatalf("status %+v, %v; want exit 0 with the files mounted over a scratch image's missing /etc/passwd", st, err)
+	}
+	wantPasswd := fmt.Sprintf("allmyram-job:x:%d:%d:allmyram job:/tmp:/bin/sh\n", os.Getuid(), os.Getgid())
+	got, err := os.ReadFile(accountFile(cfg.WorkspaceRoot, runID, passwdSuffix))
+	t.Logf("passwd file for hello-world: %q", got)
+	if err != nil || string(got) != wantPasswd {
+		t.Errorf("passwd file = %q, %v; want %q", got, err, wantPasswd)
 	}
 }

@@ -95,7 +95,7 @@ test-gpu HOST: (run-installed-test HOST "./internal/warden" "allmyram-warden" "i
 test-linux-unit HOST PKG ARGS="": (run-installed-test HOST PKG "" "" ARGS)
 
 # What test-linux, test-linux-unit and test-gpu share: build PKG's test binary with TAGS, stage it and the testdata in a
-# fresh /tmp directory on HOST, run it there with ARGS (through sudo -u USER, or as yourself when USER is empty), and
+# fresh /tmp directory on HOST (with the probe built into it, as the warden carries it), run it there with ARGS (through sudo -u USER, or as yourself when USER is empty), and
 # remove the directory.
 [private]
 run-installed-test HOST PKG USER TAGS ARGS:
@@ -104,6 +104,8 @@ run-installed-test HOST PKG USER TAGS ARGS:
     pkg='{{trim_start_match(PKG, "./")}}'
     name='{{replace(trim_start_match(PKG, "./"), "/", "_")}}'
     mkdir -p dist/test
+    # The probe the test binary embeds: the warden mounts it in the containers its tests start.
+    GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o internal/probebin/linux-amd64/allmyram-probe ./cmd/allmyram-probe
     GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -c -tags '{{TAGS}}' -o "dist/test/$name.test" '{{PKG}}'
     # smaug's login shell is fish: the remote commands are bash -c.
     dir=$(ssh {{HOST}} "bash -c 'mktemp -d /tmp/allmyram-test-$name-XXXX'")
