@@ -8,10 +8,10 @@ had `NO_PROXY` entries in brackets, `[::1]` and `[::]`; transpire's set-up
 then found that they crash every `httpx` client (`httpx.InvalidURL: Invalid
 port: ':1]'`). The entries were removed, and the proxy steps were rerun on
 the build then on smaug, `v0.1.2-0.20261208020729-ba2f781b74c6` (smaug and onyx were upgraded later: see the onyx section), built from
-the head of `wip/cluster-integration` (ba2f781). On smaug the install, the
-probe, the accounts and the workspace repository were checked on 1deaaab
-only, and each of those sections says so; the suites, the install checks,
-the proxy steps and the all-together job were rerun on ba2f781. The branch merges five pieces of
+the head of `wip/cluster-integration` (ba2f781). On smaug the install checks
+ran on both builds; the probe, the accounts and the workspace repository
+were checked on 1deaaab only, and each of those sections says so; the
+suites, the proxy steps and the all-together job were rerun on ba2f781. The branch merges five pieces of
 work: the job
 probe (kata 7aks), both spellings of the proxy variables and `NO_PROXY`'s extra
 addresses (k42d, waxm), the job's passwd and group entries (f0az), the
