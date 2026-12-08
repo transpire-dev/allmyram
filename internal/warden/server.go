@@ -343,6 +343,8 @@ func (s *server) handle(ctx context.Context, conn *net.UnixConn) {
 		resp = s.start(ctx, *req.Start)
 	case req.Healthcheck != nil:
 		resp = s.healthcheck(ctx, *req.Healthcheck)
+	case req.Probe != nil:
+		resp = s.probe(ctx, *req.Probe)
 	}
 	_ = conn.SetWriteDeadline(time.Now().Add(s.writeTimeout))
 	if err := json.NewEncoder(conn).Encode(resp); err != nil {
