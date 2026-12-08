@@ -26,7 +26,7 @@ Contributions are licensed under the [Apache License, Version 2.0](LICENSE).
   It runs them as an allmyram job on a runner in your client config, with the
   Go caches in scratch pads, so only the first run downloads and compiles
   everything. If you want other `go test` arguments, give them as one string:
-  `just test-hoard smaug "-run TestRegistryAllowlist ./internal/warden"`. It uses the
+  `just test-hoard smaug "-run TestRegistryAllowlist ./internal/warden"` (split on spaces, without quoting). It uses the
   `allmyram` on your PATH and its default config; set `ALLMYRAM_CLIENT` and
   `ALLMYRAM_CONFIG` to use another binary or config. A job is a gVisor sandbox,
   so the recipe skips thirteen unit tests that fail there only for that reason

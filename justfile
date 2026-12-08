@@ -89,7 +89,7 @@ hoard_skip := "^(TestStopRunnerSendsTheRunEndsOfRunsItStops|TestStopRunnerSpills
 
 # Run the unit tests on RUNNER, a runner in your allmyram client config, as an allmyram job against a snapshot of this
 # working tree. Use to take the suite off the laptop, or to check on Linux (it also runs the tests `just test` on a Mac
-# skips) without installing anything on a host. ARGS go to `go test`, e.g. "-run TestRegistryAllowlist ./internal/warden".
+# skips) without installing anything on a host. ARGS, one string split on spaces, go to `go test`, e.g. "-run TestRegistryAllowlist ./internal/warden".
 # The Go module cache is a global pad and the build cache a pad of this repo, both kept between jobs, so only the first
 # run downloads and compiles everything; set ALLMYRAM_FRESH_PADS=1 to empty both for one run when one has gone bad.
 # Go's build directory (about 900 MiB while it links the test binaries) is in the build pad as well, not in /tmp, which
@@ -103,30 +103,32 @@ hoard_skip := "^(TestStopRunnerSendsTheRunEndsOfRunsItStops|TestStopRunnerSpills
 # has no /proc/pressure (PSI), refuses adjtimex, or writes sparse files out in full; the recipe skips those by name
 # (hoard_skip below), so a rename of one needs the list to follow, and `just test` or `just test-linux-unit` still run them.
 [doc("Run the unit tests on RUNNER as an allmyram job, with the Go caches in scratch pads. Use instead of `just test` to run them on a runner; ALLMYRAM_CLIENT and ALLMYRAM_CONFIG pick another client binary and config. Integration tests need `just test-linux`.")]
-test-hoard RUNNER ARGS="./...":
+test-hoard RUNNER $ARGS="./...":
     #!/usr/bin/env bash
     set -uo pipefail
     client=${ALLMYRAM_CLIENT:-allmyram}
     command -v "$client" >/dev/null || { echo "test-hoard: no $client on PATH; install it or set ALLMYRAM_CLIENT to a client binary" >&2; exit 1; }
     config=()
     [[ -z ${ALLMYRAM_CONFIG:-} ]] || config=(--config "$ALLMYRAM_CONFIG")
+    # ARGS is split on spaces only: no quoting, and no globbing, so a -run regex with | and ( ) is safe.
+    read -r -a args <<<"$ARGS"
     fresh=
     [[ -z ${ALLMYRAM_FRESH_PADS:-} ]] || fresh=:fresh
     # golang:<toolchain>-trixie has linux/amd64 and linux/arm64 builds, for Linux and Mac runners alike.
     toolchain=$(sed -n 's/^toolchain go//p' go.mod)
     [[ -n $toolchain ]] || { echo "test-hoard: no toolchain line in go.mod to pick the image from" >&2; exit 1; }
-    "$client" run ${config[@]+"${config[@]}"} --runner {{quote(RUNNER)}} \
+    "$client" run ${config[@]+"${config[@]}"} --runner {{quote(RUNNER)}} --no-compose \
         --image "docker.io/library/golang:$toolchain-trixie" --memory 3G --cpus 4 \
         --global-pad "go-mod:/cache/go-mod$fresh" --pad "go-build:/cache/go-build$fresh" \
         --env GOMODCACHE=/cache/go-mod --env GOCACHE=/cache/go-build --env GOTMPDIR=/cache/go-build/tmp \
-        -- sh -c 'mkdir -p "$GOTMPDIR" && exec go test -exec "env -u GOTMPDIR" -skip "$0" "$@"' {{quote(hoard_skip)}} {{ARGS}}
+        -- sh -c 'rm -rf "$GOTMPDIR" && mkdir -p "$GOTMPDIR" && exec go test -exec "env -u GOTMPDIR" -skip "$0" "$@"' {{quote(hoard_skip)}} ${args[@]+"${args[@]}"}
     rc=$?
     case $rc in
         0) ;;
         1) echo "test-hoard: the tests failed on {{RUNNER}} (see above)" >&2 ;;
         124) echo "test-hoard: the job hit its time limit on {{RUNNER}}" >&2 ;;
         125) echo "test-hoard: allmyram failed, {{RUNNER}} refused the job or it never started (see allmyram's message above); check the runner name against: $client info ${config[*]-}" >&2 ;;
-        126) echo "test-hoard: {{RUNNER}} restarted under the job or was unreachable for 10 minutes; rerun" >&2 ;;
+        126) echo "test-hoard: lost {{RUNNER}} or could not confirm a cancel (see above); check $client status before rerunning" >&2 ;;
         130) echo "test-hoard: cancelled" >&2 ;;
         *) echo "test-hoard: exit status $rc from allmyram or the job (see above)" >&2 ;;
     esac
