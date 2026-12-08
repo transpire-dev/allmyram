@@ -29,7 +29,7 @@ The state directory is `~/Library/Application Support/allmyram`.
 | `trust.json` | the owner key and the allowed client node keys, mode 0600; owned by the Mac's owner, as the rest of the directory is |
 | `runner-name`, `limactl`, `registries` | the flags given to `install`, kept so a rerun can omit them |
 | `repos/` | pushed repos |
-| `cache/` | the VM image, downloaded once and checked against its pin |
+| `cache/` | the VM image, downloaded once and checked against its pin: the `.raw.zst` and the raw unpacked from it; at each start the runner removes the files of older image revisions and the `gvisor.tar.zstd` older runners kept, and leaves any other file |
 | `vm-bin/` | what the runner hands the VM: its linux/arm64 binaries and `warden.json`, assembled at each start from what the runner binary carries |
 | `lima/` | the VM's `LIMA_HOME`, including the job data disk |
 | `vm-share/` | the share: the one Mac directory the VM sees |
@@ -43,7 +43,10 @@ runs.
 
 - **Image.** A Garden Linux disk image pinned by URL and sha512 in the
   binary. The runner downloads it the first time, checks it, keeps it in
-  `cache/` and looks there first. See [Mac VM image](mac-vm-image.md).
+  `cache/` and looks there first. Once the pinned image is in place, the runner
+  removes the cache's older `allmyram-vm-<tag>-<rev>.raw.zst` and `.raw`
+  files (matched by exact name), so an upgrade leaves one image, not one
+  per revision. A newer image staged there by `just vm-image-cache` stays. See [Mac VM image](mac-vm-image.md).
 - **Binaries.** The runner's own linux/arm64 `allmyram` and
   `allmyram-warden`, embedded in the darwin binary, and the warden's
   `warden.json` reach the VM through the share at every boot. The VM checks
