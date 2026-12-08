@@ -24,6 +24,7 @@ import (
 
 	"allmyram.org/internal/otlplink"
 	"allmyram.org/internal/runner"
+	"allmyram.org/internal/shipper"
 	"allmyram.org/internal/sink"
 	"allmyram.org/internal/telemetry"
 	"allmyram.org/internal/trust"
@@ -725,6 +726,8 @@ func TestTelemetryOpensBufferOnceItCan(t *testing.T) {
 	}
 	k := newNodeKey()
 	g := newTelemetryRigIn(t, stateDir, sinkRecord(k, time.Now()), k)
+	allowed := &allowedClients{}
+	g.tel.setListener(allowed)
 	time.Sleep(3 * g.cfg.HeartbeatInterval) // still failing: it must not log again
 	if err := os.Remove(blocker); err != nil {
 		t.Fatal(err)
@@ -735,6 +738,9 @@ func TestTelemetryOpensBufferOnceItCan(t *testing.T) {
 			t.Fatalf("telemetry never opened its buffer; log:\n%s", g.logs.String())
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+	if got := allowed.got(); !slices.Equal(got, []key.NodePublic{k}) {
+		t.Errorf("allowed %v once the buffer opened, want the held sink %v", got, k)
 	}
 	s := g.startSink(k)
 	s.waitForLine(t, `"allmyram.runner.uptime"`)
@@ -750,4 +756,47 @@ func TestTelemetryOpensBufferOnceItCan(t *testing.T) {
 	if strings.Count(out, "level=ERROR") != 1 || strings.Count(out, "telemetry is on") != 1 || len(lines) != 2 {
 		t.Errorf("telemetry logs = %q, want one error for the failed open and one line when it opened", out)
 	}
+}
+
+// A sink retired while the buffer can't open is still retired when it
+// opens: what an earlier sink left in the spill files is deleted, not sent
+// to the sink that replaced it.
+func TestTelemetryOpeningAfterRetiredSinkDeletesItsSpill(t *testing.T) {
+	stateDir := t.TempDir()
+	telemetryDir := filepath.Join(stateDir, "telemetry")
+	if err := os.WriteFile(telemetryDir, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old, next := newNodeKey(), newNodeKey()
+	signed := time.Now()
+	g := newTelemetryRigIn(t, stateDir, sinkRecord(old, signed), old, next)
+	g.tel.Apply(*sinkRecord(key.NodePublic{}, signed.Add(time.Minute)))
+	g.tel.Apply(*sinkRecord(next, signed.Add(2*time.Minute)))
+
+	// The old sink's backlog, in the directory the buffer will open.
+	scratch := filepath.Join(t.TempDir(), "telemetry")
+	b, err := shipper.OpenBuffer(shipper.BufferOptions{Dir: scratch})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.Add(shipper.Logs, []byte(`{"old":"sink"}`+"\n"))
+	b.SpillRAM()
+	if err := os.Remove(telemetryDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(scratch, telemetryDir); err != nil {
+		t.Fatal(err)
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	for !strings.Contains(g.logs.String(), "telemetry is on") {
+		if time.Now().After(deadline) {
+			t.Fatalf("telemetry never opened its buffer; log:\n%s", g.logs.String())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if files := g.spillFiles(); len(files) != 0 {
+		t.Errorf("spill files %v left from the retired sink", files)
+	}
+	g.logs.take() // the failed open and the opening, both expected
 }

@@ -24,7 +24,7 @@ import (
 )
 
 // flushTimeout is how long a stopping runner waits for the sink to confirm
-// the records still buffered. Runner.Close may take up to about 90 s of
+// the records still buffered. Runner.Close may take up to about 65 s of
 // systemd's 150 s TimeoutStopSec; this leaves the rest to spare.
 const flushTimeout = 5 * time.Second
 
@@ -51,13 +51,18 @@ type runnerTelemetry struct {
 	// readHost reads the host for heartbeats.
 	readHost func() (hostmetrics.Sample, error)
 
-	// version is the runner's build, for the resource, set when the buffer
-	// opens.
+	// version is the runner's build, for the resource.
 	version string
+	// started is when telemetry was set up, the runner's start for the
+	// heartbeats' uptime even if the buffer opened later.
+	started time.Time
 	// held is the sink record's key while the buffer is not open (buffer is
 	// nil): the runner then keeps no telemetry, so sink stays zero until
-	// the buffer opens and takes held.
-	held key.NodePublic
+	// the buffer opens and takes held. retiredWhileOff is set if a record
+	// without a key came meanwhile, so that what the buffer's directory
+	// holds from the old sink is deleted rather than sent to a new one.
+	held            key.NodePublic
+	retiredWhileOff bool
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -102,6 +107,7 @@ func newTelemetry(ctx context.Context, cfg runner.Config, r *runner.Runner, rec 
 		cfg:     cfg,
 		r:       r,
 		version: version,
+		started: time.Now(),
 		log:     log,
 		peerIs:  transport.PeerIs,
 		readHost: func() (hostmetrics.Sample, error) {
@@ -114,33 +120,52 @@ func newTelemetry(ctx context.Context, cfg runner.Config, r *runner.Runner, rec 
 	if rec != nil {
 		t.held = rec.NodeKey
 	}
-	if err := t.openBuffer(); err != nil {
+	p, err := t.openPipeline()
+	if err != nil {
 		log.Error("telemetry: cannot open the telemetry buffer; running without telemetry until it can be opened", "dir", cfg.TelemetryDir(), "err", err)
 		return t
 	}
+	t.install(p)
 	t.sink = t.held
 	return t
 }
 
-// openBuffer opens the buffer and sets up what ships from it. With t.mu held
-// or before t is shared.
-func (t *runnerTelemetry) openBuffer() error {
+// pipeline is what telemetry keeps once its buffer is open.
+type pipeline struct {
+	resource telemetry.Resource
+	buffer   *shipper.Buffer
+	exporter *otlplink.Exporter
+	shipper  *shipper.Shipper
+}
+
+// openPipeline opens the buffer, which may read the spill files a previous
+// process left, so it must not be called with t.mu held: records are added
+// holding it, and a stalled disk would then stall the runner's own logging.
+func (t *runnerTelemetry) openPipeline() (pipeline, error) {
 	dir := t.cfg.TelemetryDir()
 	buf, err := shipper.OpenBuffer(shipper.BufferOptions{Dir: dir, SpillCap: t.cfg.TelemetrySpillCap})
 	if err != nil {
-		return err
+		return pipeline{}, err
 	}
-	t.resource = telemetry.Resource{Runner: t.cfg.Name, Version: t.version, Platform: runtime.GOOS}
-	t.exporter = otlplink.NewExporter()
-	t.shipper = &shipper.Shipper{
+	p := pipeline{
+		resource: telemetry.Resource{Runner: t.cfg.Name, Version: t.version, Platform: runtime.GOOS},
+		buffer:   buf,
+		exporter: otlplink.NewExporter(),
+	}
+	p.shipper = &shipper.Shipper{
 		Buffer:        buf,
-		Sender:        t.exporter,
-		Resource:      t.resource,
+		Sender:        p.exporter,
+		Resource:      p.resource,
 		PositionsFile: filepath.Join(dir, "positions.json"),
 		Log:           t.log,
 	}
-	t.buffer = buf
-	return nil
+	return p, nil
+}
+
+// install makes p what telemetry keeps. t.mu must be held, or t not yet
+// shared.
+func (t *runnerTelemetry) install(p pipeline) {
+	t.resource, t.buffer, t.exporter, t.shipper = p.resource, p.buffer, p.exporter, p.shipper
 }
 
 // start sets the runner's hooks and starts the heartbeats, and the shipper
@@ -160,12 +185,15 @@ func (t *runnerTelemetry) start() {
 	t.running.Go(t.heartbeats)
 }
 
-// begin starts shipping to the held sink, or clears what is left from when
-// this runner had one. t.mu must be held.
+// begin starts shipping to the sink, after clearing what is left from an
+// earlier one if there is no sink or the owner retired one while the buffer
+// was not open. t.mu must be held.
 func (t *runnerTelemetry) begin() {
-	if t.sink.IsZero() {
+	if t.sink.IsZero() || t.retiredWhileOff {
 		t.forget()
-	} else {
+		t.retiredWhileOff = false
+	}
+	if !t.sink.IsZero() {
 		t.beginCollecting()
 	}
 }
@@ -183,11 +211,12 @@ func (t *runnerTelemetry) openWhenPossible() {
 			return
 		case <-tick.C:
 		}
-		t.mu.Lock()
-		if err := t.openBuffer(); err != nil {
-			t.mu.Unlock()
+		p, err := t.openPipeline()
+		if err != nil {
 			continue
 		}
+		t.mu.Lock()
+		t.install(p)
 		t.sink = t.held
 		t.begin()
 		if !t.sink.IsZero() && t.listener != nil {
@@ -234,6 +263,12 @@ func (t *runnerTelemetry) Stop() {
 	if off {
 		t.cancel()
 		t.Wait()
+		// The buffer may have opened just after off was read.
+		t.mu.RLock()
+		defer t.mu.RUnlock()
+		if t.buffer != nil {
+			t.buffer.SpillRAM()
+		}
 		return
 	}
 	t.awaitEmptyBuffer()
@@ -303,6 +338,9 @@ func (t *runnerTelemetry) Apply(rec trust.SinkRecord) {
 	t.mu.Lock()
 	if t.buffer == nil {
 		t.held = rec.NodeKey
+		if rec.NodeKey.IsZero() {
+			t.retiredWhileOff = true
+		}
 		t.mu.Unlock()
 		return
 	}
@@ -373,7 +411,7 @@ func (t *runnerTelemetry) heartbeats() {
 		Shipper:  t.shipperStats,
 		Reserve:  t.cfg.OwnerReserve,
 		ARCShare: t.cfg.ZFSCacheShare,
-		Started:  time.Now(),
+		Started:  t.started,
 	}
 	tick := time.NewTicker(t.cfg.HeartbeatInterval)
 	defer tick.Stop()
