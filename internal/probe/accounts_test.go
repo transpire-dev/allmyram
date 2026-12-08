@@ -116,19 +116,25 @@ func TestAccountsTakesNoArguments(t *testing.T) {
 }
 
 // A file that is there but unusable is reported with its error and does not
-// stop the other from being read.
+// stop the other from being read, whichever side it is on.
 func TestReadAccountsReportsEachFileOnItsOwn(t *testing.T) {
-	// The unusable file is a directory; the readable one is a file. ReadAccounts
-	// reads fixed paths, so this exercises the same split through its parts.
 	dir := t.TempDir()
 	good := filepath.Join(dir, "good")
 	if err := os.WriteFile(good, []byte("g\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if b, err := readAccountFile(good); err != nil || string(b) != "g\n" {
-		t.Errorf("good file: %q, %v", b, err)
+	through := filepath.Join(good, "x") // a path through a file: ENOTDIR
+	for _, bad := range []string{dir, through} {
+		a := readAccounts(bad, good)
+		if a.Passwd != nil || a.PasswdError == "" || string(a.Group) != "g\n" || a.GroupError != "" {
+			t.Errorf("bad passwd %s: %+v", bad, a)
+		}
+		a = readAccounts(good, bad)
+		if a.Group != nil || a.GroupError == "" || string(a.Passwd) != "g\n" || a.PasswdError != "" {
+			t.Errorf("bad group %s: %+v", bad, a)
+		}
 	}
-	if b, err := readAccountFile(dir); err == nil || b != nil {
-		t.Errorf("directory: %q, %v; want an error", b, err)
+	if a := readAccounts(filepath.Join(dir, "none"), good); a.Passwd != nil || a.PasswdError != "" || string(a.Group) != "g\n" {
+		t.Errorf("missing passwd: %+v", a)
 	}
 }

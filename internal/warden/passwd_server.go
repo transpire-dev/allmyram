@@ -101,7 +101,7 @@ func (s *server) writeAccountFiles(ctx context.Context, runID, podID string, spe
 	}{{passwdSuffix, passwd, found.passwdErr}, {groupSuffix, group, found.groupErr}} {
 		if f.err != "" {
 			// Left as the image has it; the other file is still done.
-			s.log.Warn("could not use the image's file; the job's uid has no entry in it",
+			s.log.Warn("could not use the image's file; the warden left it as the image has it",
 				"run_id", runID, "file", strings.TrimPrefix(f.suffix, "."), "err", f.err)
 			continue
 		}

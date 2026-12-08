@@ -24,7 +24,9 @@ usage:
   allmyram-probe accounts                 the container's /etc/passwd and /etc/group, as JSON; the warden reads them to add the job's user
   allmyram-probe help                     print this text
 
-Output is one JSON object on stdout. Errors and usage mistakes go to stderr.
+Output is one JSON object on stdout. Errors and usage mistakes go to stderr, except
+that accounts reports a file it cannot use as "passwd_error" or "group_error" in its
+JSON and still exits 0.
 Exit status: 0 when every root was measured, even if a walk was cut short by a
 cap or skipped entries it could not read; 1 when a root could not be measured at
 all (the JSON still reports the others); 2 for a usage mistake.

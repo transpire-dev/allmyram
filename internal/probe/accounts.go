@@ -33,26 +33,30 @@ type Accounts struct {
 
 // ReadAccounts reads the container's own /etc/passwd and /etc/group, with
 // the container's view of symlinks in their paths.
-func ReadAccounts() Accounts {
+func ReadAccounts() Accounts { return readAccounts("/etc/passwd", "/etc/group") }
+
+// readAccounts reads each file on its own: one that cannot be used does not
+// stop the other from being read.
+func readAccounts(passwdPath, groupPath string) Accounts {
 	var a Accounts
 	var err error
-	if a.Passwd, err = readAccountFile("/etc/passwd"); err != nil {
+	if a.Passwd, err = readAccountFile(passwdPath); err != nil {
 		a.PasswdError = err.Error()
 	}
-	if a.Group, err = readAccountFile("/etc/group"); err != nil {
+	if a.Group, err = readAccountFile(groupPath); err != nil {
 		a.GroupError = err.Error()
 	}
 	return a
 }
 
 // readAccountFile returns the contents of the regular file at path, nil if
-// there is no such file, and an error for anything else. The image's content
+// there is no such file (ENOENT; a path through a file is an error), and an error for anything else. The image's content
 // is hostile: the file is opened without blocking, so a fifo planted there
 // cannot hang the reader, and a file that is not a regular one is refused
 // after the open, on the descriptor itself.
 func readAccountFile(path string) ([]byte, error) {
 	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
-	if errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ENOTDIR) {
+	if errors.Is(err, syscall.ENOENT) {
 		return nil, nil
 	}
 	if err != nil {
