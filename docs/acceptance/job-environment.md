@@ -8,8 +8,10 @@ had `NO_PROXY` entries in brackets, `[::1]` and `[::]`; transpire's set-up
 then found that they crash every `httpx` client (`httpx.InvalidURL: Invalid
 port: ':1]'`). The entries were removed, and the proxy steps were rerun on
 the build then on smaug, `v0.1.2-0.20261208020729-ba2f781b74c6` (smaug and onyx were upgraded later: see the onyx section), built from
-the head of `wip/cluster-integration` (ba2f781). Everything below is from that
-second build unless it says otherwise. The branch merges five pieces of
+the head of `wip/cluster-integration` (ba2f781). On smaug the install, the
+probe, the accounts and the workspace repository were checked on 1deaaab
+only, and each of those sections says so; the suites, the install checks,
+the proxy steps and the all-together job were rerun on ba2f781. The branch merges five pieces of
 work: the job
 probe (kata 7aks), both spellings of the proxy variables and `NO_PROXY`'s extra
 addresses (k42d, waxm), the job's passwd and group entries (f0az), the
@@ -19,7 +21,7 @@ the same commit. Earlier records cover the probe alone
 
 ## Install
 
-The install waited until no `r-*` pod was Ready on smaug.
+Of 1deaaab. The install waited until no `r-*` pod was Ready on smaug.
 
 - `sudo allmyram-warden install` restarted the units; the egress self-check
   passed.
@@ -37,7 +39,7 @@ and `host-checksums.sh` before and after was identical (70815 lines).
 
 ## The probe still works
 
-The same three jobs as the probe's record, run together (debian:stable-slim):
+On 1deaaab, the same three jobs as the probe's record, run together (debian:stable-slim):
 
 ```
 (a) allmyram: run r-181b10e04214d182 used 631.5 MiB of memory at its peak and 1.9s of CPU time; /tmp held at most 600.0 MiB in memory, and at most 0 B sat on disk outside /workspace and pads
@@ -120,10 +122,11 @@ selects services (a job's `depends_on` pulls them in), not a fault.
 
 ## Accounts
 
-`buildpack-deps:bookworm`, running `id -un; id -gn; python3 -c "import
+On 1deaaab, `buildpack-deps:bookworm`, running `id -un; id -gn; python3 -c "import
 getpass;print(getpass.getuser())"; ssh-keygen -t ed25519 -N "" -f /tmp/k &&
 echo ok; grep allmyram-job /etc/passwd /etc/group`, then trying to write
-`/etc/passwd`:
+`/etc/passwd` (grep's `/etc/passwd:` and `/etc/group:` prefixes are left
+out here):
 
 ```
 allmyram-job
@@ -156,7 +159,7 @@ first install of the earlier build (16:53) has no WARN or ERROR line, so no
 
 ## The workspace repository
 
-A throwaway repo of four commits on `main` plus `topic`, one more commit on
+On 1deaaab, a throwaway repo of four commits on `main` plus `topic`, one more commit on
 `topic`, and an uncommitted change to `f1`. The job ran in
 `docker.io/alpine/git:latest` with `--entrypoint ""`:
 
