@@ -19,6 +19,10 @@ const (
 	// CouldNotRunMsg starts the Linux runner's line for a check it could not
 	// carry out.
 	CouldNotRunMsg = "egress self-check could not run"
+	// HostToolsRefusedMsg is the line for each host tool problem that stops
+	// the runner before any check (internal/preflight). That start runs no
+	// self-check, so it is that start's verdict.
+	HostToolsRefusedMsg = "host tools: refusing to start"
 )
 
 // The runner logs through Go's default slog handler: "YYYY/MM/DD hh:mm:ss
@@ -37,4 +41,6 @@ var (
 	// and failed, or could not run. It is that start's verdict: the runner
 	// accepts no jobs and only tries again a minute later.
 	CheckFailedLine = regexp.MustCompile(slogLineStart + `(` + regexp.QuoteMeta(ReportMsg+" "+PassedKey+"=false") + `( |$)|` + regexp.QuoteMeta(CouldNotRunMsg) + `)`)
+	// HostToolsRefusedLine matches a host tool refusal.
+	HostToolsRefusedLine = regexp.MustCompile(slogLineStart + regexp.QuoteMeta(HostToolsRefusedMsg) + `( |$)`)
 )

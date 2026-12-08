@@ -166,9 +166,14 @@ func checkHostTools(ctx context.Context, cfg runner.Config, log *slog.Logger, ho
 		limactl = cfg.Limactl
 	}
 	problems := preflight.Check(ctx, os.Environ(), limactl)
+	// A stop while a tool was answering is a stop: the tool's failure to
+	// answer says nothing about it.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	for _, p := range problems {
 		if p.Refuse {
-			log.Error(hostToolsRefusedMsg, "problem", p.Message)
+			log.Error(selfcheck.HostToolsRefusedMsg, "problem", p.Message)
 		} else {
 			log.Warn(hostToolsWarnMsg, "problem", p.Message)
 		}
@@ -184,10 +189,7 @@ func checkHostTools(ctx context.Context, cfg runner.Config, log *slog.Logger, ho
 	return err
 }
 
-const (
-	hostToolsRefusedMsg = "host tools: refusing to start"
-	hostToolsWarnMsg    = "host tools: warning"
-)
+const hostToolsWarnMsg = "host tools: warning"
 
 // runnerIdentity is what the runner proves itself and admits clients with:
 // its host key and the owner-signed certificate and revocations it holds,

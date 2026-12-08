@@ -58,6 +58,7 @@ func TestLoadHostKey(t *testing.T) {
 // A runner whose state directory has no host certificate has not joined, and
 // says how to join before it touches the warden or the network.
 func TestServeRunnerNotJoined(t *testing.T) {
+	hostToolsDir(t, "git version 2.47.3")
 	dir := t.TempDir()
 	hostKey := filepath.Join(dir, "host")
 	if err := hosttrust.GenerateHostKey(hostKey); err != nil {

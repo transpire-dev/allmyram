@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"os"
@@ -91,6 +92,40 @@ func TestRunnerStartRefusalWaitsUntilStopped(t *testing.T) {
 	}
 	if waited := time.Since(start); waited > 10*time.Second {
 		t.Errorf("waited %v after the stop", waited)
+	}
+}
+
+// With no stop, a refusal is returned once the hold has passed.
+func TestRunnerStartRefusalWaitsTheHold(t *testing.T) {
+	hostToolsDir(t, "git version 2.39.5")
+	const hold = 300 * time.Millisecond
+	start := time.Now()
+	err := checkHostTools(context.Background(), runner.Config{}, slog.New(slog.NewTextHandler(io.Discard, nil)), hold)
+	if err == nil {
+		t.Fatal("checkHostTools = nil, want a refusal")
+	}
+	if waited := time.Since(start); waited < hold {
+		t.Errorf("returned after %v, before the %v hold", waited, hold)
+	}
+}
+
+// A stop while git is still answering is a stop, not a broken git: nothing is
+// logged as a refusal.
+func TestRunnerStartStoppedMidCheckIsNoRefusal(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "git"), []byte("#!/bin/sh\n/bin/sleep 5\necho 'git version 2.54.0'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() { time.Sleep(100 * time.Millisecond); cancel() }()
+	var logs bytes.Buffer
+	err := checkHostTools(ctx, runner.Config{}, slog.New(slog.NewTextHandler(&logs, nil)), time.Hour)
+	if err == nil || !errors.Is(err, context.Canceled) {
+		t.Errorf("checkHostTools = %v, want the stop", err)
+	}
+	if logs.Len() != 0 {
+		t.Errorf("log %q, want nothing", logs.String())
 	}
 }
 

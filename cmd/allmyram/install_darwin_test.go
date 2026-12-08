@@ -604,6 +604,17 @@ func TestWaitForVerdict(t *testing.T) {
 		t.Errorf("after the start-up failure: %v, want %v\n%s", v, verdictFailed, readFile(t, path))
 	}
 
+	// A runner that refuses to start over its host tools runs no check; its
+	// refusal ends the wait.
+	start = logSize(t, path)
+	hostToolsDir(t, "git version 2.39.5 (Apple Git-154)")
+	if err := checkHostTools(context.Background(), runner.Config{}, slog.Default(), 0); err == nil {
+		t.Fatal("checkHostTools passed git 2.39.5")
+	}
+	if v := waitForVerdict(path, start, loaded, time.Minute, noDownload, poll, io.Discard); v != verdictToolsRefused {
+		t.Errorf("after the refusal: %v, want %v\n%s", v, verdictToolsRefused, readFile(t, path))
+	}
+
 	// The agent going away ends the wait.
 	start = logSize(t, path)
 	began := time.Now()

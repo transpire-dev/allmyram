@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Real `--version` output, as the tools printed it on the hosts named.
@@ -190,10 +191,11 @@ func TestCheckRefusesMissingLimactl(t *testing.T) {
 	}
 }
 
-func TestRefusalJoinsOnlyRefusals(t *testing.T) {
+// A refusal carries the warnings too, so a refused install still shows them.
+func TestRefusalCarriesTheWarnings(t *testing.T) {
 	ps := []Problem{{Message: "a warning"}, {Message: "first", Refuse: true}, {Message: "second", Refuse: true}}
 	err := Refusal(ps)
-	if err == nil || strings.Contains(err.Error(), "a warning") || !strings.Contains(err.Error(), "first") || !strings.Contains(err.Error(), "second") {
+	if err == nil || err.Error() != "first\nsecond\nwarning: a warning" {
 		t.Errorf("Refusal = %v", err)
 	}
 	if err := Refusal([]Problem{{Message: "a warning"}}); err != nil {
@@ -225,6 +227,32 @@ func TestCheckReadsTheVersionFromStdout(t *testing.T) {
 	dir := t.TempDir()
 	fakeTool(t, dir, "git", "echo 'wrapper version 1.2.3' >&2; echo 'git version 2.54.0 (Apple Git-157)'")
 	if ps := check(context.Background(), "darwin", pathEnv(dir), ""); len(ps) != 0 {
+		t.Errorf("problems %q, want none", ps)
+	}
+}
+
+// A relative PATH entry is fixed in the PATH, not by installing another git.
+func TestCheckRelativePATHEntryHasItsOwnFix(t *testing.T) {
+	t.Chdir(t.TempDir())
+	if err := os.Mkdir("tools", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fakeTool(t, "tools", "git", printing("git version 2.54.0"))
+	ps := check(context.Background(), "linux", pathEnv("tools"), "")
+	if len(ps) != 1 || strings.Contains(ps[0].Message, "package manager") || !strings.Contains(ps[0].Message, "absolute") {
+		t.Errorf("problems %q, want the PATH fix alone", ps)
+	}
+}
+
+// A tool that answers and exits 0, but leaves a child holding its output
+// open, has still answered.
+func TestCheckReadsAToolWhoseChildHoldsItsOutput(t *testing.T) {
+	prev := waitDelay
+	waitDelay = 200 * time.Millisecond
+	t.Cleanup(func() { waitDelay = prev })
+	dir := t.TempDir()
+	fakeTool(t, dir, "git", "echo 'git version 2.54.0'; /bin/sleep 3 &")
+	if ps := check(context.Background(), "linux", pathEnv(dir), ""); len(ps) != 0 {
 		t.Errorf("problems %q, want none", ps)
 	}
 }

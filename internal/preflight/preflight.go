@@ -32,19 +32,22 @@ type Problem struct {
 
 func (p Problem) String() string { return p.Message }
 
-// Refusal joins the problems that refuse into one error, or returns nil when
-// there are none.
+// Refusal joins the problems that refuse into one error, followed by the
+// warnings, so that a refusal shows everything found; it returns nil when no
+// problem refuses.
 func Refusal(ps []Problem) error {
-	var msgs []string
+	var msgs, warnings []string
 	for _, p := range ps {
 		if p.Refuse {
 			msgs = append(msgs, p.Message)
+		} else {
+			warnings = append(warnings, "warning: "+p.Message)
 		}
 	}
 	if len(msgs) == 0 {
 		return nil
 	}
-	return errors.New(strings.Join(msgs, "\n"))
+	return errors.New(strings.Join(append(msgs, warnings...), "\n"))
 }
 
 // tool is one row of what the runner needs of the host.
@@ -99,7 +102,8 @@ func check(ctx context.Context, goos string, env []string, limactlPath string) [
 	case !ok:
 		ps = append(ps, git.problem(goos, true, "git: not found on the runner's PATH (%s)", pathList))
 	case !filepath.IsAbs(p):
-		ps = append(ps, git.problem(goos, true, "git: the runner's PATH (%s) finds %s through a relative entry, which the runner won't run", pathList, p))
+		ps = append(ps, Problem{Refuse: true, Message: fmt.Sprintf("git: the runner's PATH (%s) finds %s through a relative entry, "+
+			"which the runner won't run. To fix it: make every entry of the runner's PATH absolute", pathList, p)})
 	default:
 		ps = append(ps, checkVersion(ctx, goos, git, p, env)...)
 	}
@@ -117,6 +121,11 @@ func check(ctx context.Context, goos string, env []string, limactlPath string) [
 // finds the developer directory's git first.
 const versionTimeout = 30 * time.Second
 
+// waitDelay is how long a tool's output is waited for after it exits or is
+// killed: a child it leaves holding the output open mustn't hold the check.
+// Tests shorten it.
+var waitDelay = 5 * time.Second
+
 // checkVersion runs path --version in env and compares what it prints with
 // t's minimum.
 func checkVersion(ctx context.Context, goos string, t tool, path string, env []string) []Problem {
@@ -126,10 +135,12 @@ func checkVersion(ctx context.Context, goos string, t tool, path string, env []s
 	cmd.Env = env
 	var stdout, stderr strings.Builder
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	// A child the tool leaves holding its output open mustn't hold the
-	// check past the timeout.
-	cmd.WaitDelay = 5 * time.Second
+	cmd.WaitDelay = waitDelay
 	err := cmd.Run()
+	// A tool that exited 0 has answered, whatever its children still hold.
+	if errors.Is(err, exec.ErrWaitDelay) && cmd.ProcessState.Success() {
+		err = nil
+	}
 	text := strings.TrimSpace(stdout.String())
 	if err != nil {
 		return []Problem{t.problem(goos, true, "%s at %s: `%s --version` failed (%v): %s", t.name, path, t.name, err,

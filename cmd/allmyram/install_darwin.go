@@ -660,6 +660,7 @@ const (
 	verdictPassed
 	verdictFailed
 	verdictAgentGone
+	verdictToolsRefused
 )
 
 func (v verdict) String() string {
@@ -670,6 +671,8 @@ func (v verdict) String() string {
 		return "failed"
 	case verdictAgentGone:
 		return "not reached: the agent is not loaded"
+	case verdictToolsRefused:
+		return "not reached: the runner refused to start over its host tools"
 	default:
 		return "no verdict in time"
 	}
@@ -699,8 +702,9 @@ func imageDownloading(text []byte) bool {
 // log at path, reading only what was written after offset start (earlier
 // runs logged their own checks). A failing check makes the backend rebuild
 // the VM and check again, so a passed=false report is not final: the verdict
-// is a report with passed=true, or warmInBackground's failure line. The wait
-// ends early when loaded reports the agent gone.
+// is a report with passed=true, or warmInBackground's failure line, or a host
+// tool refusal, after which that start runs no check. The wait ends early
+// when loaded reports the agent gone.
 //
 // On a first start the runner downloads the VM image before it can check
 // anything. While it does, the limit does not run, but the wait ends
@@ -717,6 +721,8 @@ func waitForVerdict(path string, start int64, loaded func() bool, limit, downloa
 			return verdictPassed
 		case selfcheck.FailedLine.Match(text):
 			return verdictFailed
+		case selfcheck.HostToolsRefusedLine.Match(text):
+			return verdictToolsRefused
 		case !loaded():
 			return verdictAgentGone
 		}
