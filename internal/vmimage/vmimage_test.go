@@ -260,7 +260,7 @@ func TestEnsureRemovesItsLeftovers(t *testing.T) {
 	zst := zstdBytes(t, testRaw)
 	useTestImage(t, zst)
 	cache := t.TempDir()
-	for _, name := range []string{"." + File + ".tmp-1", "." + filepath.Base(rawName(cache)) + ".tmp-2", "gvisor.tar.zstd"} {
+	for _, name := range []string{"." + File + ".tmp-1", "." + filepath.Base(rawName(cache)) + ".tmp-2", "notes.txt"} {
 		if err := os.WriteFile(filepath.Join(cache, name), []byte("x"), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -269,7 +269,123 @@ func TestEnsureRemovesItsLeftovers(t *testing.T) {
 	if _, err := Ensure(context.Background(), cache, f.fetch); err != nil {
 		t.Fatal(err)
 	}
-	want := filepath.Base(rawName(cache)) + " " + File + " gvisor.tar.zstd"
+	want := filepath.Base(rawName(cache)) + " " + File + " notes.txt"
+	if got := strings.Join(cacheNames(t, cache), " "); got != want {
+		t.Errorf("cache holds %s, want %s", got, want)
+	}
+}
+
+// writeCacheFiles puts a small file of each name in cacheDir.
+func writeCacheFiles(t *testing.T, cacheDir string, names ...string) {
+	t.Helper()
+	for _, n := range names {
+		if err := os.WriteFile(filepath.Join(cacheDir, n), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// Ensure removes the images of other revisions, the temporary files
+// interrupted unpacks of them left, and the gvisor.tar.zstd earlier runners
+// kept. It keeps the pinned image and every other file, including
+// look-alikes, a directory, and a symlink named like an old image.
+func TestEnsurePrunesOldImages(t *testing.T) {
+	zst := zstdBytes(t, testRaw)
+	useTestImage(t, zst)
+	cache := t.TempDir()
+	old := []string{
+		"allmyram-vm-2150.15.0-3.raw.zst", "allmyram-vm-2150.15.0-3.raw",
+		"allmyram-vm-2150.14.2-1.raw.zst", "allmyram-vm-2150.14.2-1.raw",
+		".allmyram-vm-2150.15.0-3.raw.zst.tmp-123", ".allmyram-vm-2150.15.0-3.raw.tmp-456",
+		"gvisor.tar.zstd",
+	}
+	keep := []string{
+		"notes.txt", "allmyram-vm-2150.15.0-3.raw.bak", "allmyram-vm-latest.raw",
+		"xallmyram-vm-2150.15.0-3.raw", "allmyram-vm-2150.15.0-3.raw.zst.sig",
+		"gvisor.tar.zst", "gvisor.tar.zstd.sha512",
+	}
+	writeCacheFiles(t, cache, old...)
+	writeCacheFiles(t, cache, keep...)
+	if err := os.Mkdir(filepath.Join(cache, "allmyram-vm-2150.15.0-2.raw"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	keep = append(keep, "allmyram-vm-2150.15.0-2.raw")
+	outside := t.TempDir()
+	writeCacheFiles(t, outside, "target")
+	if err := os.Symlink(filepath.Join(outside, "target"), filepath.Join(cache, "allmyram-vm-2150.15.0-1.raw")); err != nil {
+		t.Fatal(err)
+	}
+	keep = append(keep, "allmyram-vm-2150.15.0-1.raw")
+	f := &fetcher{body: zst}
+	raw, err := Ensure(context.Background(), cache, f.fetch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertRaw(t, raw, cache, testRaw)
+	want := append([]string{File, filepath.Base(rawName(cache))}, keep...)
+	slices.Sort(want)
+	if got := cacheNames(t, cache); !slices.Equal(got, want) {
+		t.Errorf("cache holds %v, want %v", got, want)
+	}
+	if _, err := os.Stat(filepath.Join(outside, "target")); err != nil {
+		t.Errorf("the symlink's target is gone: %v", err)
+	}
+}
+
+// An Ensure that fails leaves the old images, so a runner that can't get the
+// pinned one has not lost what it had.
+func TestEnsureKeepsOldImagesWhenDownloadFails(t *testing.T) {
+	zst := zstdBytes(t, testRaw)
+	useTestImage(t, zst)
+	cache := t.TempDir()
+	writeCacheFiles(t, cache, "allmyram-vm-2150.15.0-3.raw.zst", "allmyram-vm-2150.15.0-3.raw", "gvisor.tar.zstd")
+	f := &fetcher{body: []byte("not the image")}
+	if _, err := Ensure(context.Background(), cache, f.fetch); err == nil {
+		t.Fatal("Ensure succeeded with a wrong download")
+	}
+	want := "allmyram-vm-2150.15.0-3.raw allmyram-vm-2150.15.0-3.raw.zst gvisor.tar.zstd"
+	if got := strings.Join(cacheNames(t, cache), " "); got != want {
+		t.Errorf("cache holds %s, want %s", got, want)
+	}
+}
+
+// With the pinned image already cached, an old one goes and nothing is
+// fetched.
+func TestEnsurePrunesWithPinnedImageCached(t *testing.T) {
+	zst := zstdBytes(t, testRaw)
+	useTestImage(t, zst)
+	cache := t.TempDir()
+	if err := os.WriteFile(filepath.Join(cache, File), zst, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	writeCacheFiles(t, cache, "allmyram-vm-2150.15.0-3.raw.zst")
+	if _, err := Ensure(context.Background(), cache, noFetch(t)); err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Base(rawName(cache)) + " " + File
+	if got := strings.Join(cacheNames(t, cache), " "); got != want {
+		t.Errorf("cache holds %s, want %s", got, want)
+	}
+}
+
+// A restart with the pinned raw already unpacked prunes too, for a runner
+// whose earlier prune failed.
+func TestEnsurePrunesWithPinnedRawUnpacked(t *testing.T) {
+	zst := zstdBytes(t, testRaw)
+	useTestImage(t, zst)
+	cache := t.TempDir()
+	if err := os.WriteFile(filepath.Join(cache, File), zst, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f := &fetcher{body: zst}
+	if _, err := Ensure(context.Background(), cache, f.fetch); err != nil {
+		t.Fatal(err)
+	}
+	writeCacheFiles(t, cache, "allmyram-vm-2150.15.0-3.raw")
+	if _, err := Ensure(context.Background(), cache, noFetch(t)); err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Base(rawName(cache)) + " " + File
 	if got := strings.Join(cacheNames(t, cache), " "); got != want {
 		t.Errorf("cache holds %s, want %s", got, want)
 	}

@@ -17,8 +17,10 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/klauspost/compress/zstd"
@@ -120,7 +122,20 @@ const holeBlock = 4096
 // raw beside a matching File is reused; otherwise File is decompressed into
 // a temporary sibling, sparse, and renamed into place, so the raw's name only
 // ever holds a whole image.
+//
+// Once the pinned image is in place it removes the cache's other allmyram
+// images (see pruneOld).
 func Ensure(ctx context.Context, cacheDir string, fetch vmpayload.Fetch) (string, error) {
+	raw, err := ensurePinned(ctx, cacheDir, fetch)
+	if err != nil {
+		return "", err
+	}
+	pruneOld(cacheDir)
+	return raw, nil
+}
+
+// ensurePinned is Ensure without the pruning.
+func ensurePinned(ctx context.Context, cacheDir string, fetch vmpayload.Fetch) (string, error) {
 	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
 		return "", fmt.Errorf("vmimage: %w", err)
 	}
@@ -152,6 +167,51 @@ func Ensure(ctx context.Context, cacheDir string, fetch vmpayload.Fetch) (string
 		return "", err
 	}
 	return raw, nil
+}
+
+// ownedOld matches the names of files in the cache that only an allmyram
+// runner puts there and that the pinned image makes obsolete: an image of
+// some revision, packed or unpacked, the temporary file an interrupted
+// download or unpack of one left, and the gvisor.tar.zstd that runners from
+// before the VM image carried gVisor kept (nothing reads it now). The match
+// is on the whole name, so a file someone else put in the directory stays.
+var ownedOld = regexp.MustCompile(
+	`^(?:allmyram-vm-` + imageRevision + `\.raw(?:\.zst)?` +
+		`|\.allmyram-vm-` + imageRevision + `\.raw(?:\.zst)?\.tmp-.+` +
+		`|gvisor\.tar\.zstd)$`)
+
+// imageRevision is the <tag>-<rev> of an image's name, as in 2150.15.0-4.
+const imageRevision = `[0-9]+\.[0-9]+\.[0-9]+-[0-9]+`
+
+// pruneOld removes from cacheDir the regular files ownedOld matches, except
+// the pinned image's two, which it skips by name before it looks at the pattern.
+//
+// Ensure calls it once the pinned image is in place, so a runner that can't
+// get the new image keeps what it had. The runner calls Ensure while no VM
+// is running (it stops one left from before first), and a VM does not read
+// the cache after it is created: Lima clones the raw into the instance, and
+// a recreate takes the pinned name from Raw. So no image it deletes is one
+// a VM needs.
+//
+// It stays inside cacheDir, takes no directories or symlinks, and only
+// warns when it fails: a leftover file costs disk, not correctness.
+func pruneOld(cacheDir string) {
+	entries, err := os.ReadDir(cacheDir)
+	if err != nil {
+		slog.Warn("vmimage: list the cache to prune old images", "dir", cacheDir, "err", err)
+		return
+	}
+	for _, e := range entries {
+		n := e.Name()
+		if n == File || n == rawFile || !e.Type().IsRegular() || !ownedOld.MatchString(n) {
+			continue
+		}
+		if err := os.Remove(filepath.Join(cacheDir, n)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			slog.Warn("vmimage: remove an old image from the cache", "file", n, "err", err)
+			continue
+		}
+		slog.Info("vmimage: removed an old image from the cache", "file", n)
+	}
 }
 
 // removeLeftovers removes the temporary files an interrupted Ensure left in
