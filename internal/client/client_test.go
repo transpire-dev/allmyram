@@ -1930,8 +1930,26 @@ func TestCancelFailedButTheTeardownFinished(t *testing.T) {
 	if code := c.Run(context.Background(), RunRequest{Dir: dir, Job: testJob(), Self: os.Args[0]}, io.Discard, io.Discard); code != 3 {
 		t.Fatalf("run exited %d", code)
 	}
+	runID := g.backend.runIDs()[0]
+	// Run returns as soon as the job's own exit is recorded, which is before
+	// the runner has stopped the sandbox and removed the staged workspace.
+	// This test is about a teardown that has finished, so it waits for that.
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		out, err := c.call(context.Background(), "status "+runID, nil)
+		var st struct {
+			TeardownPending bool `json:"teardown_pending"`
+		}
+		if err == nil && json.Unmarshal(out, &st) == nil && !st.TeardownPending {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the run's teardown did not finish: status %s, %v", out, err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	var stdout, stderr bytes.Buffer
-	f := &follower{c: c, runID: g.backend.runIDs()[0], stdout: &stdout, stderr: &stderr, offsets: map[string]int64{}}
+	f := &follower{c: c, runID: runID, stdout: &stdout, stderr: &stderr, offsets: map[string]int64{}}
 	if code := f.cancelRun(); code != 3 || strings.Contains(stderr.String(), "could not stop its sandbox") {
 		t.Errorf("exit %d, stderr %q; want the run's own exit 3 and no teardown complaint", code, stderr.String())
 	}
