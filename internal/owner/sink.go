@@ -202,9 +202,10 @@ const (
 // (and swaps revocations) as a connection to a runner does. Commands that
 // connect to a runner call it, so the sink renews as often as the runners do
 // though the laptop rarely talks to it otherwise. A sink not due is not
-// dialled, and the sink is tried at most once per sinkRenewRetry. A
-// certificate last seen expired is not dialled either: only `allmyram renew`
-// reaches a member past its certificate, so it only warns.
+// dialled, and the sink is tried at most once per sinkRenewRetry. A sink
+// last seen expired is dialled too, since the cache may be out of date (a
+// sink can rejoin under its old name); if it has expired, the connection
+// refuses it and the warning names `allmyram renew`, which reaches it.
 //
 // It signs with the day key as it is and never asks the owner key for a new
 // one: the caller has already made sure of the client certificate, and an
@@ -242,9 +243,6 @@ func (l *Laptop) renewSinkCertIfDue(ctx context.Context) (string, error) {
 		return name, nil
 	}
 	l.noteSinkTried()
-	if seen && !l.Now().Before(ends) {
-		return name, fmt.Errorf("it expired at %s", ends.Format(time.DateTime))
-	}
 	ctx, cancel := context.WithTimeout(ctx, sinkRenewTimeout)
 	defer cancel()
 	c, err := client.Load(l.Dir.ConfigPath, name, client.Options{
