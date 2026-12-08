@@ -133,8 +133,10 @@ restart is needed.
 I took no new measurement: experiment 30's `dir=` row is the measurement
 (scratch containerd, 2 GiB, free space −2,048 MiB on that directory's
 filesystem and +0 after removal). The probe's `overlay_peak` (in `run_ends`
-and the client's usage report) will say how much real jobs write, but no
-host was free to collect that today, so the cap question has no job data
+and the client's usage report) is the main container's highest sampled
+root-overlay use: it misses short bursts between probes and every service
+container, such as Postgres, which a global cap would also hit. It would say
+something about real jobs, but no host was free to collect it today, so the cap question has no job data
 behind it; a cap picked without it would be a guess, and the floor answers
 the question that matters, who keeps the disk from filling. What is not measured: `dir=` under allmyram's own
 containerd on smaug, on SELinux (Bazzite), and on the Mac VM; the acceptance
