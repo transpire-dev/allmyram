@@ -345,7 +345,10 @@ The gap between alone and together (stoma 349 s to 682 s, scripts-test 346 to
 is not established for each recipe: the emulator is busy during stoma and
 phloem, but scripts-test barely touches it, so a shared emulator cannot be the
 whole story (shared disk, the job's own CPU contention or gVisor overhead are
-open). Giving the job more CPUs did not buy the time back (run B).
+open). Run B changed CPUs (8 to 16), memory (12G to 32G) and recipes at once (4 to 8)
+together: stoma-check fell from 682 s to 614 s and scripts-test from 581 s to
+575 s, still well above their 349 s and 346 s alone. What CPUs alone would do
+is open.
 
 ### The cargo target pad
 
