@@ -464,9 +464,14 @@ func TestInstallStateDirLength(t *testing.T) {
 		if len(state) != n {
 			t.Fatalf("state directory %s is %d bytes, want %d", state, len(state), n)
 		}
-		code, _, errs := e.install(t, "--limactl", e.limactl)
-		if refused := code == 1 && strings.Contains(errs, "too long"); refused == ok {
-			t.Errorf("%d-byte state directory: exit %d, stderr %q; want refused %v", n, code, errs, !ok)
+		// A state directory that fits gets the whole first install, which
+		// exits 2 awaiting the join; one that does not is refused at once.
+		code, _, errs := e.install(t, "--limactl", e.limactl, "--name", "mac")
+		if ok && code != 2 {
+			t.Errorf("%d-byte state directory: exit %d, stderr %q; want 2, installed and awaiting the join", n, code, errs)
+		}
+		if !ok && (code != 1 || !strings.Contains(errs, "too long")) {
+			t.Errorf("%d-byte state directory: exit %d, stderr %q; want 1 saying it is too long", n, code, errs)
 		}
 	}
 }

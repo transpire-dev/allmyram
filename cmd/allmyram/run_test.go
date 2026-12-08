@@ -447,17 +447,27 @@ func TestVerboseFlag(t *testing.T) {
 	}
 }
 
-func TestPrintNotices(t *testing.T) {
-	var stderr bytes.Buffer
-	printNotices(job.Job{GPU: true}, &stderr)
-	want := "allmyram run: GPU support is beta: it is tested only with nvidia-smi, a CUDA sample and Ollama, and the runner may pin gVisor's GPU proxy to an older NVIDIA driver interface than the host's\n"
-	if stderr.String() != want {
-		t.Errorf("GPU job notice %q, want %q", stderr.String(), want)
-	}
-	stderr.Reset()
-	printNotices(job.Job{}, &stderr)
-	if stderr.Len() != 0 {
-		t.Errorf("non-GPU job printed %q", stderr.String())
+// run warns that GPU support is beta before it contacts the runner, and
+// only for a GPU job. The config named does not exist, so each run stops
+// right after the notice.
+func TestRunPrintsNotices(t *testing.T) {
+	repoWith(t, nil)
+	config := filepath.Join(t.TempDir(), "client.json")
+	for _, tc := range []struct {
+		gpu  bool
+		want bool
+	}{{true, true}, {false, false}} {
+		args := []string{"run", "--config", config, "--runner", "smaug", "--image", "alpine"}
+		if tc.gpu {
+			args = append(args, "--gpu")
+		}
+		code, _, errs := runCmd(t, append(args, "true")...)
+		if code == 0 {
+			t.Fatalf("run --gpu=%v without a config exited 0", tc.gpu)
+		}
+		if got := strings.Contains(errs, "GPU support is beta"); got != tc.want {
+			t.Errorf("run --gpu=%v: stderr %q; want the GPU notice %v", tc.gpu, errs, tc.want)
+		}
 	}
 }
 

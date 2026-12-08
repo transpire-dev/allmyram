@@ -66,6 +66,9 @@ func TestFetchAcceptsExactlyMaxBytes(t *testing.T) {
 	if code, _, errs := runCmd(t, "fetch", "--url", srv.URL, "--out", out, "--max-bytes", "5"); code != 0 {
 		t.Fatalf("fetch of exactly --max-bytes: code=%d stderr=%q", code, errs)
 	}
+	if got, err := os.ReadFile(out); err != nil || string(got) != "12345" {
+		t.Errorf("fetch of exactly --max-bytes wrote %q (%v), want the whole body", got, err)
+	}
 }
 
 func TestFetchRefusesHTTP(t *testing.T) {

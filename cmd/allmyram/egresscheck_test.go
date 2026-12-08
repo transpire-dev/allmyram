@@ -278,3 +278,38 @@ func TestLogEgressReportDetailOnlyForFailures(t *testing.T) {
 		t.Errorf("failing check line: %q", fail)
 	}
 }
+
+// A check that cannot run is logged as such and tried again after retry,
+// not after the far longer every.
+func TestWatchEgressRetriesACheckThatCouldNotRun(t *testing.T) {
+	checked := make(chan int, 4)
+	n := 0
+	check := func(context.Context) (selfcheck.Report, error) {
+		n++
+		checked <- n
+		if n == 1 {
+			return selfcheck.Report{}, errors.New("warden down")
+		}
+		return selfcheck.Report{Passed: true}, nil
+	}
+	var logged syncBuffer
+	log := slog.New(slog.NewTextHandler(&logged, nil))
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		watchEgress(ctx, gateFunc(func(bool) {}), log, check, time.Hour, time.Millisecond)
+		close(done)
+	}()
+	for want := 1; want <= 2; want++ {
+		select {
+		case <-checked:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("check %d did not run within 5s; a failed check must be retried after retry", want)
+		}
+	}
+	cancel()
+	<-done
+	if !strings.Contains(logged.String(), selfcheck.CouldNotRunMsg) {
+		t.Errorf("log %q does not say the check could not run", logged.String())
+	}
+}
