@@ -369,14 +369,15 @@ counts them in `allmyram.shipper.dropped`.
   writes the rest to a spill file for its next start.
 - The runner doesn't save how far the sink has confirmed a spill file. A
   restart during a backlog sends the leftover file again from its start,
-  which is up to half of `telemetry_spill_cap` (32 MiB by default) of
-  records the sink may already have. The sink's files can then hold the
+  including the part the sink confirmed: normally up to half of
+  `telemetry_spill_cap` (32 MiB by default), and more if the cap was lowered
+  since the file was written. The sink's files can then hold the
   same record twice.
 - If `telemetry/` can't be opened at start, the runner logs an error once
   and runs without telemetry, retrying every `heartbeat_interval`. A
-  run's job output is followed only if its log path is recorded after
-  telemetry is on, or the run has a read position saved from before; a
-  run that starts during the outage isn't shipped.
+  run's job output is followed if its log path is first reported after
+  telemetry is on, or if the run has a read position saved from before;
+  a path reported during the outage is skipped.
 
 ## Logs
 
