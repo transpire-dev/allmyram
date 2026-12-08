@@ -319,9 +319,11 @@ and says so, and the names it found are then lower bounds.
 
 Totals are of two filesystems: `/` (the root overlay) and `/tmp` when it is
 a tmpfs of its own. Both are gVisor's, which makes `/tmp` its own tmpfs only
-when the image's `/tmp` is empty; with files in it, `/tmp` is part of the root
-overlay and counts as disk. Other mounts, such as a `VOLUME` in the image,
-are in neither figure.
+when the image's `/tmp` is empty and the image declares no `VOLUME` there;
+with files in it, `/tmp` is part of the root overlay and counts as disk.
+Other mounts, such as a `VOLUME` in the image (at `/tmp` too, whatever the
+image has there), are in neither figure. A file counts in the total of the
+filesystem that holds it, if that one is measured.
 
 The intervals and the 256 MiB threshold are constants in the runner, not
 settings. The runner sends the two peaks, never directory names, to the sink:
