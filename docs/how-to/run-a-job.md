@@ -25,8 +25,8 @@ untracked files that `.gitignore` doesn't exclude. Output streams back to your t
 
 The image must be in a registry on the runner's allowlist and pullable
 without credentials. A snapshot holding Git LFS files is refused, naming
-the files. A snapshot is also refused when its files plus the git objects the
-runner stores beside them exceed the runner's workspace limit (8 GiB unless
+the files. A snapshot is also refused when its files plus the `.git` directory the
+runner stores beside them (objects and index) exceed the runner's workspace limit (8 GiB unless
 its owner set another); the refusal says how much is files and how much is
 `.git`, unless the files alone are over.
 

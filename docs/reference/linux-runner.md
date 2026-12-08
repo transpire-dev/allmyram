@@ -241,7 +241,7 @@ bytes.
 | `default_time_limit` | `2h` | for jobs that set none |
 | `proxy_listen` | `10.78.0.1:3128` | the egress proxy's address |
 | `max_push_bytes` | 2 GiB | largest single push |
-| `max_workspace_bytes` | 8 GiB | largest snapshot: the sum of its files' sizes plus the size of the git objects in its workspace's `.git` |
+| `max_workspace_bytes` | 8 GiB | largest snapshot: the sum of its files' sizes plus the regular files under its workspace's `.git` |
 | `max_workspace_entries` | 500000 | most files, directories and symlinks in a snapshot, plus the entries of its workspace's `.git` |
 | `pads_free_floor_bytes` | smaller of 10% and 40 GiB | free space pads leave on their filesystem |
 | `owner_reserve` | 4 GiB | memory never counted as hoardable in heartbeats |
