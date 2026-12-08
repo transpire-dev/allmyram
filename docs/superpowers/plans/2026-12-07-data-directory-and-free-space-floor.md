@@ -132,10 +132,11 @@ restart is needed.
 
 I took no new measurement: experiment 30's `dir=` row is the measurement
 (scratch containerd, 2 GiB, free space −2,048 MiB on that directory's
-filesystem and +0 after removal), and the probe's `overlay_peak` shows how
-much real jobs write (experiment 34's sampled jobs wrote far less than the
-floor), so the cap question reduces to "who keeps the disk from filling",
-which the floor answers. What is not measured: `dir=` under allmyram's own
+filesystem and +0 after removal). The probe's `overlay_peak` (in `run_ends`
+and the client's usage report) will say how much real jobs write, but no
+host was free to collect that today, so the cap question has no job data
+behind it; a cap picked without it would be a guess, and the floor answers
+the question that matters, who keeps the disk from filling. What is not measured: `dir=` under allmyram's own
 containerd on smaug, on SELinux (Bazzite), and on the Mac VM; the acceptance
 covers them.
 
