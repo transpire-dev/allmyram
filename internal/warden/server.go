@@ -233,6 +233,13 @@ func (s *server) serve(ctx context.Context) error {
 		s.removePodsFromBeforeBoot(ctx)
 		s.sweepWorkspaces(ctx)
 	}
+	// After the sweep, which removes any entry that is not a run's.
+	if err := installProbe(s.cfg.WorkspaceRoot, s.cfg.Probe); err != nil {
+		return err
+	}
+	if len(s.cfg.Probe) == 0 {
+		s.log.Warn("this warden was built without the probe; runs will report no figures for what a job left behind")
+	}
 	// A socket left by an earlier warden would make Listen fail.
 	if fi, err := os.Lstat(s.cfg.Socket); err == nil && fi.Mode()&fs.ModeSocket != 0 {
 		_ = os.Remove(s.cfg.Socket)

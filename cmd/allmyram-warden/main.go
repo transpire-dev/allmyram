@@ -24,6 +24,7 @@ import (
 	"os/signal"
 	"syscall"
 
+	"allmyram.org/internal/probebin"
 	"allmyram.org/internal/sdnotify"
 	"allmyram.org/internal/version"
 	"allmyram.org/internal/warden"
@@ -95,6 +96,7 @@ func serve(configPath string) error {
 	if err != nil {
 		return fmt.Errorf("%s: %w", configPath, err)
 	}
+	cfg.Probe = probebin.Binary()
 	// allmyram-warden.service is Type=notify, so the runner starts only once
 	// the warden's socket takes connections. If the notification fails,
 	// systemd fails the start when its timeout passes; this says why.

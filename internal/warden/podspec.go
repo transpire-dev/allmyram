@@ -62,7 +62,9 @@ var runIDPattern = regexp.MustCompile(`^r-[0-9a-f]{16}$`)
 // from the validated job or from the warden's own arguments. Only Main mounts the
 // workspace, <workspaceRoot>/<runID>, which must be a real directory. Every
 // container mounts HostsFile(workspaceRoot, runID), which must be a regular
-// file, read-only at /etc/hosts, and gets the proxy settings. Main runs
+// file, read-only at /etc/hosts, and gets the proxy settings. Main also
+// mounts the probe, ProbeFile(workspaceRoot), read-only at ProbeMount, when
+// the warden has installed one. Main runs
 // as runAsUID:runAsGID with no capabilities and no new privileges, so the files
 // it writes belong to the runner. Container log paths are relative to the
 // sandbox's logDir. A job that asks for a GPU gets cdiDevice attached to Main
@@ -92,6 +94,10 @@ func BuildPodSpec(runID string, j job.Job, cgroupParent, workspaceRoot, logDir, 
 		return PodSpec{}, err
 	}
 	hostsFile, err := checkHostsFile(workspaceRoot, runID)
+	if err != nil {
+		return PodSpec{}, err
+	}
+	probeFile, err := checkProbeFile(workspaceRoot)
 	if err != nil {
 		return PodSpec{}, err
 	}
@@ -163,6 +169,10 @@ func BuildPodSpec(runID string, j job.Job, cgroupParent, workspaceRoot, logDir, 
 	mounts := []*runtimeapi.Mount{{ContainerPath: workspaceMount, HostPath: hostWorkspace}}
 	for i, p := range j.Pads {
 		mounts = append(mounts, &runtimeapi.Mount{ContainerPath: p.Path, HostPath: hostPads[i], Readonly: p.ReadOnly})
+	}
+	// After the pads, so a pad can't stand in for the probe.
+	if probeFile != "" {
+		mounts = append(mounts, &runtimeapi.Mount{ContainerPath: ProbeMount, HostPath: probeFile, Readonly: true})
 	}
 	// Last, so it lies over a pad mounted at /etc.
 	mounts = append(mounts, hostsFileMount())
