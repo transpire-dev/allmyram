@@ -356,6 +356,24 @@ reclaimed (their anonymous, shared, kernel and socket memory), less
 `owner_reserve`. It is never negative and never more than the host's memory
 less `owner_reserve`.
 
+## Telemetry buffering
+
+The runner keeps records the sink hasn't confirmed in RAM (up to 1 MiB, or
+30 s for the oldest) and then in two spill files in `telemetry/`, which
+share `telemetry_spill_cap` equally. Past the cap it drops the oldest and
+counts them in `allmyram.shipper.dropped`.
+
+- A stopping runner gives the sink 5 s to confirm what it holds, then
+  writes the rest to a spill file for its next start.
+- The runner doesn't save how far the sink has confirmed a spill file. A
+  restart during a backlog sends the file again from its start: up to half
+  of `telemetry_spill_cap` (32 MiB by default) of records the sink already
+  has. The sink's files can then hold the same record twice.
+- If `telemetry/` can't be opened at start, the runner logs an error once
+  and runs without telemetry, retrying every `heartbeat_interval`. Job
+  output is shipped only for runs whose log path was recorded after
+  telemetry was on.
+
 ## Logs
 
 The runner's journal holds every egress proxy decision and each self-check
