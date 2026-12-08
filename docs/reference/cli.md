@@ -19,7 +19,7 @@ another file.
 | `invite` | invites a runner, or with `--sink` the sink, and approves its join |
 | `info` | prints the keys, certificates, runners, sink and revocations; never prompts |
 | `renew-day-key` | gets a new day key now (one Touch ID prompt) |
-| `renew NAME` | sends a runner or the sink a new host certificate after it expired |
+| `renew NAME` | sends a runner or the sink a new host certificate now, also after it expired |
 | `revoke KEY` | revokes a client key on every runner and the sink |
 | `rotate-client-key` | replaces this laptop's client key and revokes the old one on every runner and the sink |
 | `remove NAME` | drops a runner or the sink from `client.json` |
@@ -327,7 +327,7 @@ The unit in `deploy/linux/allmyram-sink.service` sets `--max-bytes` to
 | Item | Lifetime | Renewal |
 |---|---|---|
 | day key and client certificate | 24 hours | from the owner key, one Touch ID prompt; a command at a terminal renews early once under 8 hours are left, others wait for expiry |
-| runner or sink host certificate | 30 days | whenever the laptop connects with under 10 days left; `renew NAME` after expiry |
+| runner or sink host certificate | 30 days | whenever the laptop connects with under 10 days left; `run`, `attach`, `status` and `cancel` also connect to the sink when it was last seen with under 10 days left (at most once an hour); `renew NAME` now or after expiry |
 
 A certificate is stamped by the laptop's clock and judged by the runner's;
 the two must agree to within five minutes. On a refusal the client reports
@@ -369,6 +369,7 @@ The files beside `client.json`, by default in `~/.config/allmyram`, with a
 | `revocations` | the client keys the owner key revoked |
 | `sink-record` | the owner-signed record naming the sink, once there is one |
 | `host-expiry.json`, `clock-offset.json` | each runner's and the sink's host-certificate expiry as last seen, and the laptop's last clock check |
+| `sink-renew-tried` | when a runner command last dialled the sink to renew its host certificate |
 
 A name belongs to a runner or a sink, never both. `allmyram` refuses a
 config directory, `client.json` or key file that others can read or write
