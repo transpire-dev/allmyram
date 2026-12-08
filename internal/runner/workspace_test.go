@@ -407,7 +407,7 @@ func incompressible(t *testing.T, n int) string {
 	if _, err := rand.Read(b); err != nil {
 		t.Fatal(err)
 	}
-	return string(b)
+	return "bin:" + string(b[4:]) // not "->", which the fixture helper reads as a symlink
 }
 
 // The workspace limits count the repository in .git as well as the files: a
@@ -424,7 +424,7 @@ func TestWorkspaceLimitsCountGitObjects(t *testing.T) {
 		if !errors.As(err, &ce) {
 			t.Fatalf("err %v, want a refusal for the client", err)
 		}
-		for _, want := range []string{"snapshot's files and git objects are larger than 153600 bytes", "files are 122880 bytes", "git objects are "} {
+		for _, want := range []string{"snapshot's files and .git directory are larger than 153600 bytes", "files are 122880 bytes", "its .git is "} {
 			if !strings.Contains(err.Error(), want) {
 				t.Errorf("err %q lacks %q", err, want)
 			}
@@ -441,13 +441,23 @@ func TestWorkspaceLimitsCountGitObjects(t *testing.T) {
 	})
 	t.Run("entries over with the repository", func(t *testing.T) {
 		g := newTestRig(t)
-		g.r.cfg.MaxWorkspaceEntries = 3 // two files; the repository's own entries tip it over
 		repo, snap := g.seed(files)
-		_, err := g.r.prepareWorkspace(context.Background(), g.r.repoPath(repo), snap, "main", job.NewRunID())
+		ws, err := g.r.prepareWorkspace(context.Background(), g.r.repoPath(repo), snap, "main", job.NewRunID())
+		if err != nil {
+			t.Fatal(err)
+		}
+		gitEntries := -1 // WalkDir counts .git itself, as the check does
+		filepath.WalkDir(filepath.Join(ws, ".git"), func(string, fs.DirEntry, error) error { gitEntries++; return nil })
+		gitEntries++
+		// Each count fits alone (the files are 2 entries); their sum does not.
+		g.r.cfg.MaxWorkspaceEntries = gitEntries
+		_, err = g.r.prepareWorkspace(context.Background(), g.r.repoPath(repo), snap, "main", job.NewRunID())
 		var ce *clientError
-		if !errors.As(err, &ce) || !strings.Contains(err.Error(), "files and git repository have more than 3 entries") {
+		if !errors.As(err, &ce) || !strings.Contains(err.Error(), "files and git repository have more than") {
 			t.Fatalf("err %v, want the entry refusal naming the repository", err)
 		}
-		assertEmpty(t, g.cfg.StagingRoot)
+		if entries, _ := os.ReadDir(g.cfg.StagingRoot); len(entries) != 1 {
+			t.Errorf("staging holds %d entries, want only the first run's workspace", len(entries))
+		}
 	})
 }

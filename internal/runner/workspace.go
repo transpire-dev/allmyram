@@ -96,7 +96,7 @@ func checkRepositoryWithinLimits(dir string, used workspaceLimits, limits worksp
 		return &clientError{fmt.Sprintf("snapshot's files and git repository have more than %d entries, the runner's limit", limits.entries)}
 	}
 	if used.bytes+gitBytes > limits.bytes {
-		return &clientError{fmt.Sprintf("snapshot's files and git objects are larger than %d bytes, the runner's limit (its files are %d bytes and its git objects are %d bytes)", limits.bytes, used.bytes, gitBytes)}
+		return &clientError{fmt.Sprintf("snapshot's files and .git directory are larger than %d bytes, the runner's limit (its files are %d bytes and its .git is %d bytes)", limits.bytes, used.bytes, gitBytes)}
 	}
 	return nil
 }
