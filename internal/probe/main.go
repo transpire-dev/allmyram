@@ -21,6 +21,7 @@ const usage = `allmyram-probe measures what is on a job's discarded filesystem, 
 usage:
   allmyram-probe statfs [ROOT...]         the filesystem totals of each ROOT (default: / and /tmp); cheap
   allmyram-probe walk [flags] [ROOT...]   the same, and a walk of each ROOT naming its largest directories
+  allmyram-probe accounts                 the container's /etc/passwd and /etc/group, as JSON; the warden reads them to add the job's user
   allmyram-probe help                     print this text
 
 Output is one JSON object on stdout. Errors and usage mistakes go to stderr.
@@ -113,6 +114,21 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		return measure(args[1:], nil, stdout, stderr)
 	case "walk":
 		return walkCommand(args[1:], stdout, stderr)
+	case "accounts":
+		if len(args) > 1 {
+			fmt.Fprintf(stderr, "allmyram-probe accounts: takes no arguments, got %q\n", args[1])
+			return 2
+		}
+		accounts, err := ReadAccounts()
+		if err != nil {
+			fmt.Fprintf(stderr, "allmyram-probe accounts: %v\n", err)
+			return 1
+		}
+		if err := json.NewEncoder(stdout).Encode(accounts); err != nil {
+			fmt.Fprintf(stderr, "allmyram-probe accounts: write: %v\n", err)
+			return 1
+		}
+		return 0
 	}
 	fmt.Fprintf(stderr, "allmyram-probe: unknown command %q\n\n%s", args[0], usage)
 	return 2
