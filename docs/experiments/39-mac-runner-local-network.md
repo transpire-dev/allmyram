@@ -52,8 +52,9 @@ need `sudo`), and a binary with a signing identifier other than `a.out` (it woul
 new entry to the mini's Local Network list, which this experiment must not change).
 
 **What ran** (the tailcat address in `addr.txt` is a secret of the throwaway server; it is not
-shown). The commands as run, gathered into two shell functions; in the run itself `addr.txt` was
-set to 0600 just after it was written rather than created that way.
+shown). The sequence as run, written up as a runbook with two shell functions. In the run itself one
+`addr.txt` served every case (removed before each server started, and fetched after it appeared),
+and the laptop's copy was set to 0600 just after it was written.
 
 ```sh
 # laptop (macOS arm64), in a scratch directory
@@ -67,35 +68,35 @@ ssh gavins-mac-mini "bash -c 'mkdir -m 700 /tmp/tcs-lnp-9y0v'"; scp tcs gavins-m
 ssh smaug "bash -c 'mkdir -m 700 /tmp/tcs-lnp-9y0v'"; scp tcs-linux smaug:/tmp/tcs-lnp-9y0v/tcs
 scp kB smaug:/tmp/tcs-lnp-9y0v/kB; ssh smaug chmod 600 /tmp/tcs-lnp-9y0v/kB
 
-# Each case on its own: start one server, wait for it to write a fresh addr.txt (a few seconds),
-# hand that to both clients, run both dials to the end, then stop that server.
-fetch_addr() {   # the address is a secret of the throwaway server: 0600 from the first byte
-  ssh gavins-mac-mini "bash -c 'for i in \$(seq 30); do test -s /tmp/tcs-lnp-9y0v/addr.txt && exit 0; sleep 1; done; exit 1'" \
-    || { echo "server wrote no address in 30 s" >&2; return 1; }
-  (umask 077; ssh gavins-mac-mini cat /tmp/tcs-lnp-9y0v/addr.txt > addr.txt) && test -s addr.txt \
-    && scp addr.txt smaug:/tmp/tcs-lnp-9y0v/addr.txt
+# Each case on its own: start one server with its own address file, wait for that file, run the
+# dials to the end, then stop that server.
+fetch_addr() {   # $1: the case's address file; a secret of the throwaway server, 0600 from the first byte
+  ssh gavins-mac-mini "bash -c 'for i in \$(seq 30); do test -s /tmp/tcs-lnp-9y0v/$1 && break; sleep 1; done; test -s /tmp/tcs-lnp-9y0v/$1'" \
+    || { echo "server wrote no $1 in 30 s" >&2; return 1; }
+  (umask 077; ssh gavins-mac-mini cat /tmp/tcs-lnp-9y0v/$1 > addr.txt) && test -s addr.txt
 }
-dial_both() {
+dial_both() {   # laptop and smaug together for 30 s, on the address in addr.txt
+  scp addr.txt smaug:/tmp/tcs-lnp-9y0v/addr.txt || return 1
   ssh smaug "bash -c 'cd /tmp/tcs-lnp-9y0v && ./tcs dial -key kB -addr @addr.txt -secs 30 -tag smaug'" &
   ./tcs dial -key kA -addr @addr.txt -secs 30 -tag laptop
   wait
 }
 
 # case A, the server from ssh
-ssh gavins-mac-mini "bash -c 'cd /tmp/tcs-lnp-9y0v && rm -f addr.txt && nohup ./tcs serve -allow $ALLOW -addrfile addr.txt > serve-ssh.log 2>&1 < /dev/null &'"
-fetch_addr && dial_both
+ssh gavins-mac-mini "bash -c 'cd /tmp/tcs-lnp-9y0v && nohup ./tcs serve -allow $ALLOW -addrfile addr-A.txt > serve-ssh.log 2>&1 < /dev/null &'" \
+  && fetch_addr addr-A.txt && dial_both
 ssh gavins-mac-mini "bash -c 'pkill -f \"tcs serve -allow\"'"
 
 # case B, the server as a launchd job submitted from ssh
-ssh gavins-mac-mini "bash -c 'rm -f /tmp/tcs-lnp-9y0v/addr.txt && launchctl submit -l org.spike.lnp9y0v.submit -o /tmp/tcs-lnp-9y0v/serve-submit.log -e /tmp/tcs-lnp-9y0v/serve-submit.log -- /tmp/tcs-lnp-9y0v/tcs serve -allow $ALLOW -addrfile /tmp/tcs-lnp-9y0v/addr.txt < /dev/null'"
+ssh gavins-mac-mini "bash -c 'launchctl submit -l org.spike.lnp9y0v.submit -o /tmp/tcs-lnp-9y0v/serve-submit.log -e /tmp/tcs-lnp-9y0v/serve-submit.log -- /tmp/tcs-lnp-9y0v/tcs serve -allow $ALLOW -addrfile /tmp/tcs-lnp-9y0v/addr-B.txt < /dev/null'" \
+  && fetch_addr addr-B.txt && dial_both
 ssh gavins-mac-mini launchctl print gui/501/org.spike.lnp9y0v.submit   # domain = gui/501, spawn type = daemon (3)
-fetch_addr && dial_both
 ssh gavins-mac-mini launchctl remove org.spike.lnp9y0v.submit
 
 # relayed round trip, laptop only, against a fresh server started from ssh
-ssh gavins-mac-mini "bash -c 'cd /tmp/tcs-lnp-9y0v && rm -f addr.txt && nohup ./tcs serve -allow $ALLOW -addrfile addr.txt > serve-ssh2.log 2>&1 < /dev/null &'"
-fetch_addr && \
-TS_DEBUG_ALWAYS_USE_DERP=1 ./tcs dial -key kA -addr @addr.txt -secs 20 -tag relayed
+ssh gavins-mac-mini "bash -c 'cd /tmp/tcs-lnp-9y0v && nohup ./tcs serve -allow $ALLOW -addrfile addr-relay.txt > serve-ssh2.log 2>&1 < /dev/null &'" \
+  && fetch_addr addr-relay.txt \
+  && TS_DEBUG_ALWAYS_USE_DERP=1 ./tcs dial -key kA -addr @addr.txt -secs 20 -tag relayed
 ssh gavins-mac-mini "bash -c 'pkill -f \"tcs serve -allow\"'"
 ```
 
