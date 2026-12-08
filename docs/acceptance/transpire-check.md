@@ -234,14 +234,15 @@ since the first pass:
 ### The cause of the stoma failure was not `no_proxy`
 
 The first pass blamed an empty lowercase `no_proxy`. No layer sets one: in a
-job with the 2026-12-07 build, bare shell, bootstrap, `mise exec`, `uv run`,
+job (onyx, runner and client `v0.1.2-0.20261206051134-69f4887efe1e`, 2026-12-07, before the lowercase variables existed), bare shell, bootstrap, `mise exec`, `uv run`,
 `just` and `claude_sandbox_env.py` each show only `HTTP_PROXY`, `HTTPS_PROXY`
 and `NO_PROXY`. The failing test fails with `ProxiesUnavailableError` even with
 `NO_PROXY` and `no_proxy` both listing 127.0.0.1: transpire's environment has
 httplib2 0.31.2 and no PySocks, and `HTTPConnectionWithTimeout.connect` raises
 for any configured proxy before it looks at the bypass list. The test now
 clears the proxy variables for its loopback server. (waxm's lowercase
-variables are still right for curl and similar clients.)
+variables, which the later builds add, are still right for curl and similar
+clients, but are not what failed here; kata waxm has the evidence.)
 
 One regression met on the way: with the first merged build,
 `NO_PROXY` carried `[::1]` and `[::]`, and `httpx.Client()` raised
@@ -271,7 +272,7 @@ All with a warm tool pad. smaug and onyx ran
 | schema-tenant-check | 81 | 74 | 83 | 69 | 63 |
 | inbound-mail-worker-check | 35 | 25 | 40 | 38 | 24 |
 | viewer-check | 29 | 18 | 25 | 24 | 16 |
-| the other nine, each | 0 to 13 | 0 to 10 | 0 to 16 (fake-gmail failed, below) | 1 to 13 | 0 to 9 |
+| the other ten, each (phloem-openapi, generate, meristem, graft, books, cambium, fake-gmail, infra-fmt, scripts-lint, docstrings-lint) | 0 to 13 | 0 to 10 | 0 to 16 (fake-gmail failed, below) | 1 to 13 | 0 to 9 |
 | result | 20 of 20 | 20 of 20 | 19 of 20 | 20 of 20 | 20 of 20 |
 
 The smaug wall is read from the log's stamps (about 21 minutes), not timed by
@@ -316,7 +317,7 @@ sidecar) separately. CPU is in percent of one core.
   and the emulator 0.9 to 1.5 cores (60 s windows: 93, 109, 147, 125, 75, 118%).
   Once phloem's workers ran, the emulator averaged 3 to 5 cores (322, 446, 494%).
   The emulator is not capped at one core; the job's CPUs are in use but not all
-  of them (average 62% of 8 over the run).
+  of them (67% of 8 CPUs over the whole run: 4526 CPU seconds in 848 s).
 - **Run B (16 CPUs):** main 1028 to 1307% in the second and third minutes, the
   emulator 516 to 575% from 180 to 300 s; after 540 s only stoma and scripts-test
   were left (main 77 to 276%).
@@ -340,10 +341,11 @@ sidecar) separately. CPU is in percent of one core.
 - **schema-control-check alone:** 38 s against 74 s in A.
 
 The gap between alone and together (stoma 349 s to 682 s, scripts-test 346 to
-581, schema-control 38 to 74) is the contention cost: the same total CPU, spread
-over a busier emulator and more waiting. Giving the job more CPUs did not buy it
-back (run B), and cutting the emulator contention is a design choice left to
-Gavin.
+581, schema-control 38 to 74) is a slowdown under concurrent load. Its cause
+is not established for each recipe: the emulator is busy during stoma and
+phloem, but scripts-test barely touches it, so a shared emulator cannot be the
+whole story (shared disk, the job's own CPU contention or gVisor overhead are
+open). Giving the job more CPUs did not buy the time back (run B).
 
 ### The cargo target pad
 
@@ -369,17 +371,20 @@ run: mise 0.64 GiB, mise-cache 0.15, uv 1.21, bun 1.15, cargo-home 0.22, rustup
 - includes `scripts-test`, which passes now.
 
 `ci/allmyram-recipes.sh --sizing CPUS` prints the numbers; `scripts/test_allmyram_recipes.py`
-tests them. Compared with run A's 848 s, the default on 16 CPUs finishes in
-678 s and on 8 CPUs (with 16G) in 706 s. After 400 s only stoma-check, scripts-test
-and a few others run, so more CPUs do not shorten the job: it is bound by
-stoma-check (585 to 622 s), then scripts-test (549 to 590 s).
+tests them. Compared with run A's 848 s, the default on 16 CPUs (32G) finishes
+in 678 s and on 8 CPUs (16G) in 706 s: a 28 s difference with CPUs, memory and
+the sizing derived from them all changing together, so this does not isolate
+the CPUs' effect. After about 400 s only stoma-check, scripts-test and a few
+others run, and the job is bound by stoma-check (585 to 622 s), then
+scripts-test (549 to 590 s).
 
 ### What would shorten it, by seconds saved
 
-1. Ease emulator contention: stoma-check takes 349 s alone and 585 to 682 s in a
-   full run, scripts-test 346 s against 549 to 590 s. A recipe order or phase
-   split that keeps them off the emulator while phloem's workers run could
-   save up to about 250 s; it needs a trial and is transpire's design choice.
+1. Ease the slowdown under concurrent load: stoma-check takes 349 s alone and
+   585 to 682 s in a full run, scripts-test 346 s against 549 to 590 s. A
+   phase split that keeps them apart from phloem's workers might save up to
+   about 250 s if the cause is the shared emulator; that is a hypothesis, to
+   be measured by a trial of total wall time, and transpire's design choice.
 2. `webhooks-check` with a cargo target pad: about 130 s, done.
 3. Splitting `test_catch_all_hostile_mail.py`: 100 to 150 s of stoma's floor.
 4. xdist for scripts-test (or marking its slowest tests): up to 200 s; also a
@@ -393,9 +398,12 @@ stoma-check (585 to 622 s), then scripts-test (549 to 590 s).
 - The per-container samples are not split by recipe within the full runs; the
   recipe-level CPU picture comes from the stoma-check and scripts-test runs
   alone.
-- The new-defaults columns ran once each (and once more for the 16-CPU shape
-  with an error, above); the intermittent 10 s timeout in phloem-check under
-  load is not fixed.
+- Runs under the final driver (85ad2e25a): one at 16 CPUs (678 s, 20 of 20) and
+  one at 8 CPUs (706 s, 20 of 20). The Postgres timeout above came from the
+  earlier ordering of the same driver (before the generators were serialised)
+  in the first 16-CPU run (669 s); the rerun of that same code at 16 CPUs
+  (663 s) passed. The intermittent 10 s timeout in phloem-check under load is
+  not fixed.
 - Whether `just check` as one command (not the driver) hits the shared-uv race
   or the generator-rewrite race: the driver serialises the generators, `just
   check` is serial.
