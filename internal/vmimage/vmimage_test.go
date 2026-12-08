@@ -226,12 +226,41 @@ func TestEnsureRefusesOversize(t *testing.T) {
 	}
 }
 
+// filesystemKeepsHoles reports whether a file in dir that is seeked over a
+// hole of size bytes shows less than half of it in its block count. A gVisor
+// sandbox's /tmp reports the file's rounded size instead, so the count can't
+// tell whether a hole is there.
+func filesystemKeepsHoles(t *testing.T, dir string, size int64) bool {
+	t.Helper()
+	f, err := os.CreateTemp(dir, "probe-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(f.Name())
+	defer f.Close()
+	if _, err := f.WriteAt([]byte{1}, size); err != nil {
+		t.Fatal(err)
+	}
+	info, err := f.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		t.Fatalf("no Stat_t for %s", f.Name())
+	}
+	return st.Blocks*512 < size/2
+}
+
 func TestEnsureWritesSparse(t *testing.T) {
 	const hole = 64 << 20
+	cache := t.TempDir()
+	if !filesystemKeepsHoles(t, cache, hole) {
+		t.Skip("the filesystem under t.TempDir() reports no hole in a seeked-over file's block count, as a gVisor sandbox's does")
+	}
 	image := append(append([]byte("boot sector\n"), make([]byte, hole)...), []byte("root fs\n")...)
 	zst := zstdBytes(t, image)
 	useTestImage(t, zst)
-	cache := t.TempDir()
 	if err := os.WriteFile(filepath.Join(cache, File), zst, 0o644); err != nil {
 		t.Fatal(err)
 	}

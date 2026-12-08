@@ -151,6 +151,16 @@ func TestReadMissingMeminfoFails(t *testing.T) {
 }
 
 func TestReadDefaultsProcToSystemProc(t *testing.T) {
+	// Read needs the pressure files; a gVisor sandbox's /proc has none. This
+	// checks only that they can be opened, so a Read that fails on a host
+	// that has them still fails the test.
+	for _, name := range []string{"/proc/pressure/memory", "/proc/pressure/cpu"} {
+		f, err := os.Open(name)
+		if err != nil {
+			t.Skipf("the host has no readable %s (pressure stall information), as in a gVisor sandbox: %v", name, err)
+		}
+		f.Close()
+	}
 	got, err := Read(Paths{})
 	if err != nil {
 		t.Fatal(err)
