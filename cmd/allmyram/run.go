@@ -50,8 +50,9 @@ func verboseFlag(fs *flag.FlagSet) *bool {
 var stdinIsTerminal = func() bool { return term.IsTerminal(int(os.Stdin.Fd())) }
 
 // loadClient makes sure of the client certificate, renewing the day key early
-// when atTerminal, and loads the client for the named runner from configPath,
-// or from the default config when configPath is empty.
+// when atTerminal, renews the sink's host certificate when it is due (see
+// owner.Laptop.RenewSinkCertIfDue), and loads the client for the named runner
+// from configPath, or from the default config when configPath is empty.
 func loadClient(configPath, runner string, verbose, atTerminal bool, stderr io.Writer) (*client.Client, error) {
 	if configPath == "" {
 		var err error
@@ -62,6 +63,14 @@ func loadClient(configPath, runner string, verbose, atTerminal bool, stderr io.W
 	opts, err := clientOptions(configPath, atTerminal, stderr)
 	if err != nil {
 		return nil, err
+	}
+	// The sink otherwise renews only when an owner command reaches it. A
+	// failure here is a warning; the runner command goes on.
+	if laptop, err := owner.Open(configPath); err == nil {
+		laptop.Warn = stderr
+		laptop.RenewSinkCertIfDue(context.Background())
+	} else {
+		fmt.Fprintf(stderr, "allmyram: warning: could not check the sink's host certificate: %v\n", err)
 	}
 	c, err := client.Load(configPath, runner, opts)
 	if err == nil && verbose {
