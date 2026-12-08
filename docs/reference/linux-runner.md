@@ -143,7 +143,9 @@ once the host sets both limits at or above that itself.
   the warden's (`warden_cgroup`,
   `/sys/fs/cgroup/allmyram.slice/allmyram-warden.service`).
 - Stopping the runner stops its jobs and records them `RunnerRestarted`;
-  `TimeoutStopSec=150` leaves room for that. A sandbox that couldn't be
+  `TimeoutStopSec=150` leaves room for that: stopping a run takes at most
+  about 65 s, all runs at once, and the runner then gives the sink 5 s to
+  confirm what telemetry still holds. A sandbox that couldn't be
   stopped is retried at the next start, with a reminder in the log every
   ten minutes while it keeps failing.
 - The runner and the client refuse to start while `TS_DEBUG_ADDR` is set:
