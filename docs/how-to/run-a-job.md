@@ -246,7 +246,8 @@ memory), the CPU time it used, the most its `/tmp` held, and the most that
 sat on disk outside `/workspace` and your pads. Both of the last two are
 discarded when the job ends. `allmyram status` shows the same figures as
 JSON, under `usage`
-([fields](../reference/cli.md#allmyram-status-output)).
+([fields](../reference/cli.md#allmyram-status-output)), and while the job runs
+it shows the figures so far.
 
 Quiet runs print only that line. When `/tmp` held more than 256 MiB, or the
 job wrote more than 256 MiB outside `/workspace` and pads, a second line
