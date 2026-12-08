@@ -682,3 +682,35 @@ func TestInviteOutputNamesTheInstallCommand(t *testing.T) {
 		t.Errorf("invite --sink output = %q", out)
 	}
 }
+
+// revoke and rotate-client-key report the runners they could not reach on
+// stderr, each line prefixed by the command's name, and say on stderr that
+// those runners still admit the revoked key; stdout carries only what was
+// reached. The command still exits 0.
+func TestRevokeAndRotatePrintPushWarningsOnStderr(t *testing.T) {
+	configPath, _ := laptopWithDayKey(t, time.Hour)
+	spare := trusttest.Ed25519Signer(t).PublicKey()
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"revoke", []string{"revoke", "--config", configPath, authorizedLine(spare)}},
+		{"rotate-client-key", []string{"rotate-client-key", "--config", configPath}},
+	} {
+		code, out, errs := runCmd(t, tc.args...)
+		if code != 0 {
+			t.Fatalf("%s: code=%d stderr=%q", tc.name, code, errs)
+		}
+		for _, want := range []string{
+			"allmyram " + tc.name + ": not reached: smaug: ",
+			"allmyram " + tc.name + ": runners not reached still admit the revoked key while its certificate lasts; they get the revocation on the next connection\n",
+		} {
+			if !strings.Contains(errs, want) {
+				t.Errorf("%s: stderr %q lacks %q", tc.name, errs, want)
+			}
+		}
+		if strings.Contains(out, "not reached") || strings.Contains(out, "reached:") {
+			t.Errorf("%s: stdout %q reports runners; with none reached it should not", tc.name, out)
+		}
+	}
+}

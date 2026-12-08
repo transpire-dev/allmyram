@@ -322,6 +322,24 @@ terminal, since nothing else can approve.
 The unit in `deploy/linux/allmyram-sink.service` sets `--max-bytes` to
 10 GiB.
 
+## `allmyram revoke` and `allmyram rotate-client-key`
+
+Both send the laptop's revocations to every runner in `client.json`, then to
+the sink. They exit 0 when the owner key signed, whether or not every runner
+was reached. What they print:
+
+| Stream | Line | Meaning |
+|---|---|---|
+| stdout | `revoked SHA256:...` (`revoke`), `replaced the client key and revoked the old one` (`rotate-client-key`) | the revocation is signed |
+| stdout | `reached: a, b` | the runners that took the revocations |
+| stderr | `allmyram COMMAND: not reached: NAME: ERROR` | a runner that could not be reached; it still admits the revoked key while its certificate lasts and gets the revocation on the laptop's next connection |
+| stderr | `allmyram COMMAND: runners not reached still admit the revoked key while its certificate lasts; ...` | printed once after the `not reached` lines |
+| stderr | `allmyram COMMAND: warning: NAME did not take the sink record, and gets it on the next connection: ERROR` | a runner reached that did not take the sink record |
+| stderr | `allmyram: warning: the sink has not got the revocations: ERROR; ...` | the sink could not be updated; `sync-sink` sends it the revocations again |
+
+COMMAND is the command's name. Every line on stderr is a warning; none
+changes the exit status.
+
 ## Certificates and clocks
 
 | Item | Lifetime | Renewal |
