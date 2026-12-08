@@ -411,7 +411,8 @@ until the run ends; the cause was not investigated.
 ## Not verified
 
 - On the Mac mini: the status of a run while it was running (a second
-  client blocked until the run ended, twice, above); the Spanner emulator
+  client blocked until the run ended every time: several tries on 3c7e7b6
+  and one on 2689fa5, above); the Spanner emulator
   pair; an image whose `/etc/passwd` names uid 882; Node's `fetch` and Go.
 - On the Mac mini, the probe, passwd and workspace-repository steps were run
   on 3c7e7b6 only; on 2689fa5 only the proxy steps, the all-together job and
