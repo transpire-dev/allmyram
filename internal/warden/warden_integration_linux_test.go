@@ -535,7 +535,7 @@ func TestJobUIDHasAPasswdEntry(t *testing.T) {
 	client, cfg := startTestWarden(t)
 	script := `
 set -u
-id -un; id -gn
+echo "user: $(id -un)"; echo "group: $(id -gn)"
 python3 -c 'import getpass; print("getpass:", getpass.getuser())'
 ssh-keygen -q -t ed25519 -N '' -f /tmp/k && echo "ssh-keygen: ok"
 grep '^nobody:' /etc/passwd
@@ -550,7 +550,7 @@ if echo x >> /etc/passwd; then echo "passwd: writable"; else echo "passwd: read-
 		t.Fatalf("exit %d (%s), want 0", st.ExitCode, st.Reason)
 	}
 	for _, want := range []string{
-		"allmyram-job\n", "getpass: allmyram-job", "ssh-keygen: ok", "root:x:0:0:root:/root:/bin/bash", "nobody:x:65534:", "passwd: read-only",
+		"user: allmyram-job", "group: allmyram-job", "getpass: allmyram-job", "ssh-keygen: ok", "root:x:0:0:root:/root:/bin/bash", "nobody:x:65534:", "passwd: read-only",
 	} {
 		if !strings.Contains(log, want) {
 			t.Errorf("log lacks %q", want)
