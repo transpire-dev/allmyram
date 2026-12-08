@@ -20,8 +20,9 @@ and test-only changes. None of that had run on an installed runner before.
 
 To put the old build back: rebuild 1b19cfb (`git worktree add` of it and
 `just build-linux`), copy the two binaries to `~/allmyram-plan/` on the
-host, check there that `~/allmyram-plan/allmyram version` says `1b19cfbe6d95`
-(they are Linux binaries, so not on the laptop), and run `sudo
+host, check there that both `~/allmyram-plan/allmyram version` and
+`~/allmyram-plan/allmyram-warden version` say `1b19cfbe6d95` (they are Linux
+binaries, so not on the laptop), and only then run `sudo
 ~/allmyram-plan/allmyram-warden install` (the only sudo grant that installs). The old binaries are not kept on the hosts any more. For the
 record, the originals had sha256 `7de9267c...` (`allmyram`) and `1c135c61...`
 (`allmyram-warden`); `build-linux` has no `-trimpath` for them, so a rebuild
