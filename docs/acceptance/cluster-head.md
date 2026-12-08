@@ -19,10 +19,10 @@ renewal from the runner commands; Mac image-cache pruning; `just test-hoard`;
 and test-only changes. None of that had run on an installed runner before.
 
 To put the old build back: rebuild 1b19cfb (`git worktree add` of it and
-`just build-linux`), check that `allmyram version` of the result says
-`1b19cfbe6d95`, copy the two binaries to `~/allmyram-plan/` on the host and
-run `sudo ~/allmyram-plan/allmyram-warden install` (the only sudo grant that
-installs). The old binaries are not kept on the hosts any more. For the
+`just build-linux`), copy the two binaries to `~/allmyram-plan/` on the
+host, check there that `~/allmyram-plan/allmyram version` says `1b19cfbe6d95`
+(they are Linux binaries, so not on the laptop), and run `sudo
+~/allmyram-plan/allmyram-warden install` (the only sudo grant that installs). The old binaries are not kept on the hosts any more. For the
 record, the originals had sha256 `7de9267c...` (`allmyram`) and `1c135c61...`
 (`allmyram-warden`); `build-linux` has no `-trimpath` for them, so a rebuild
 in another checkout may differ in bytes.
@@ -174,8 +174,8 @@ On the head (82bbd9b), all with exit 0 and no `FAIL`:
   `just test-linux smaug ./internal/runner allmyram-runner`. The runner's run
   skipped two subtests, `TestJobThatChangesItsWorkspaceStillEnds/chgrp` and
   `TestJobThatChangesItsPadStillEnds/chgrp`: "this user is in only one group,
-  so a job's chgrp can't be imitated" (`allmyram-runner` has one group on
-  smaug).
+  so a job's chgrp can't be imitated" (the test user was `allmyram-runner`;
+  its groups were not listed).
 
 ## Not verified
 
