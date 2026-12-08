@@ -154,7 +154,7 @@ almost nothing and is quick to start again (unmeasured).
 
 `internal/tunnel.Dial(ctx, config, member)` replaces `dialRunner`. It computes
 `<kid>` and `<mid>` from its own config and connects to the socket. If there
-is none, it starts `allmyram tunnel`, detached (`setsid`), with the socket id
+is none, or it refuses the connection (a killed holder leaves its path behind), it starts `allmyram tunnel`, detached (`setsid`), with the socket id
 it wants and an inherited pipe, and waits on the pipe (no polling) up to one
 startup deadline of 12 s, which the started process shares and budgets
 inside. The started process first reads the config. If the config does not
@@ -163,7 +163,7 @@ older than the file), it exits at once with a clear error, signalling no
 holder; the client reloads its config once and retries, and a removed member
 is an error. Otherwise it loops until the deadline:
 
-- if the socket exists, close the pipe with no line and exit (the client
+- if a connection to the socket succeeds, close the pipe with no line and exit (the client
   connects);
 - try the lock; if it gets it, become the holder, and write `ready` once the
   sockets listen (or an error line and exit);
@@ -176,7 +176,11 @@ is an error. Otherwise it loops until the deadline:
   in the microseconds between the second query and the signal is a remaining
   same-uid risk I accept.
 
-At the deadline it fails with an error that names the holder's pid and the
+A starter that is late, racing or working from an older read of the config
+can at worst cause one unnecessary restart, which is a dropped connection;
+it cannot cause two holders, because the lock is taken before any socket is
+bound and released last, and stale socket paths are removed only under the
+lock. At the deadline it fails with an error that names the holder's pid and the
 log (a holder that ignores `SIGTERM` is wedged), and the client's wait ends
 with it. One deadline covers the observation, the old holder's shutdown, and
 the new one's binding.
