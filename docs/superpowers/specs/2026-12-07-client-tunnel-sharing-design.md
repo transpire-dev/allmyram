@@ -110,14 +110,21 @@ the command line or in `ps`). It:
   failure closes the local connection, which the client sees as a failed
   dial, as today.
 - exits after 2 minutes with no open streams. That keeps the tunnel warm
-  between a run's commands without leaving a process around.
+  between a run's commands without leaving a process around. To exit it
+  unlinks the socket first (a new client then starts a new holder), then
+  keeps accepting until the queue is empty for 100 ms and closes the
+  rest, so a connection that arrived at the last moment is served, not
+  dropped.
 
-`<dir>` is `os.TempDir()/allmyram-<uid>`, mode 0700, created and checked
-(owner, mode, not a symlink) on use, since a Unix socket path is limited to
-about 104 bytes on macOS and `~/.config/allmyram/...` can pass it. `<id>` is
-the first 16 hex of `sha256(client public key || member name)`: the member
-name is not secret (it is in logs already), the address is, and the id leaks
-neither. The socket is 0600 in a 0700 directory: same uid only.
+`<dir>` is `/tmp/allmyram-<uid>`, a fixed path so that no `TMPDIR` can
+give two commands different locks (that would start a second `Client` with
+the same key, experiment 38's failure), mode 0700, created and checked
+(owner, mode, not a symlink) on use. A Unix socket path is limited to
+about 104 bytes on macOS; the path is short and its length is checked
+before a holder starts. `<id>` is the first 16 hex of `sha256(client public
+key || member name || address)`: the address is in the hash, so a runner
+that rejoined at a new address gets a new holder and the old one idles out,
+while the id leaks neither the name nor the address. The socket is 0600 in a 0700 directory: same uid only.
 
 ### The client side
 
@@ -131,6 +138,12 @@ default for `Options.Dial`:
    connect to the winner. No client-side lock is needed. On timeout, the
    error carries the last lines of the holder's log.
 
+A connected socket says only that a holder is there. If the holder's own
+dial to the runner fails, it logs the redacted error and closes the local
+connection; the connection `tunnel.Dial` returns turns an end of stream
+before any byte was read into an error naming the holder's log, so the SSH
+handshake's failure is not a bare EOF. This adds no bytes to the stream.
+
 The `Options.Dial` seam already exists, so `run`, `attach`, `status`,
 `cancel`, `renew`, `sync-sink`, trust sync and the git-ssh helper change by
 this one default. Tests that inject `Dial` do not change.
@@ -142,9 +155,11 @@ client uses an older holder, which is a byte pipe to port 22. A fix in how
 the holder drives tailcat takes effect once the old holder idles out (2
 minutes after its last stream) or is killed; no replacement mechanism is
 built (YAGNI). If the holder dies, every local connection ends, each
-client's SSH keepalive or read error triggers its existing reconnect, and
-the next dial starts a new holder. A run survives (the runner owns the job);
-only the transport restarts.
+client's SSH keepalive or read error ends its connection, and the next dial
+starts a new holder. What happens then is each command's existing
+behaviour: `run` (following output) and `attach` reconnect and the job
+survives (the runner owns it); the snapshot push, `status` and `cancel`
+return an error, as they do today when a direct connection breaks.
 
 ### Sleep, wake, network change
 
@@ -153,9 +168,9 @@ connection in each client, which reconnects through the holder. tailcat
 rebinds on link changes and re-handshakes after 15 s of silence on its own
 (the mini's runner log shows a major-link-change rebind, the spike logs a retry after 15 s). If it does not recover, a new stream's
 `DialTCPPort` fails or times out (20 s). The holder then discards its
-`Client` and builds a new one for the next dial when no stream has carried
-bytes in the last 30 s, so a healthy stream is never cut for another's
-failed dial. This rule is my inference from tailcat's behaviour, not tested.
+`Client` and builds a new one only when it has no open stream and no dial in
+flight, so no stream is cut for another's failed dial; a long-quiet push
+keeps its stream and follows git-ssh's own five-minute timeout. This rule is my inference from tailcat's behaviour, not tested.
 
 ### Security
 
@@ -201,7 +216,8 @@ No stream cap is built; tailcat's own limits apply.
   where it fails, then against `tunnel.Dial`.
 - Unit tests of the holder on a local TCP listener standing in for tailcat:
   single holder under a race of 10 starters, stale socket and lock after
-  `kill -9`, idle exit, directory-mode refusal, no address in names or log.
+  `kill -9`, a connection arriving as the holder idles out, a failed
+  upstream dial surfacing the log, idle exit, directory-mode refusal, no address in names or log.
 - N concurrent `run`s to one in-process runner complete with no reconnect.
 
 Acceptance, per member type, against the real thing:
@@ -212,7 +228,8 @@ Acceptance, per member type, against the real thing:
   If kata 9y0v is still open this is expected to pass anyway, since only
   one `Client` talks to the mini.
 - Sink: `sync-sink` during a collection.
-- Kill the holder mid-run: the run reconnects and finishes. Close the
+- Kill the holder after the runner has accepted the job: `run` reconnects
+  and finishes. Close the
   laptop lid for a minute mid-run: it recovers with no human.
 
 ## Implementation outline
@@ -233,5 +250,5 @@ a tunnel, and every dial site changes through one existing seam.
 
 1. Is one extra byte copy through the holder acceptable for snapshot pushes (I have not measured it), or do you want it measured before building?
 2. Is a 2 minute idle exit right, or should the holder stay until the laptop restarts?
-3. Is a socket directory under `os.TempDir()` fine, given a path limit of about 104 bytes on macOS?
+3. Is a fixed `/tmp/allmyram-<uid>` directory fine for the sockets?
 4. Should `-verbose` read the holder's log, or is a path to it enough?
