@@ -189,3 +189,11 @@ the template and tmpfiles change land, the revision bump and build do not.
    instruction. Default: refuse.
 5. Overlay on `dir=` rather than `size=`. Default: `dir=`.
 6. The Mac image's revision bump and build are left to you.
+
+## Decisions made while building
+
+- A data directory that exists must be empty or carry `.allmyram-data-dir`; the record keeps the path after a plain uninstall so a purge finds it; a purge removes only what install made and only where the marker is.
+- One runner-wide guard goroutine reads free space and stops every owned run, including runs waiting for services. A job that exits between two readings may be reported `DiskFull`; a second status look to prevent that was built and reverted as a compound-failure hardening.
+- The floor is a sampled best-effort threshold. Image `VOLUME` files and containerd's store stay on `/var/lib/allmyram`'s filesystem and are not measured; the Mac VM's data disk is not measured either.
+- The Mac image keeps its pinned runsc config; adding the overlay directory to it needs an image rebuild.
+- Acceptance to run later: `docs/acceptance/data-directory-and-floor.md`.
