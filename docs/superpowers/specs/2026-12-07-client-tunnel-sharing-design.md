@@ -254,15 +254,16 @@ tailcat's own limits apply.
   newer client uses an older holder, a byte pipe to port 22, which idles out.
 - A service install, a cap on streams, the idle times as flags.
 - Windows, TCP loopback listening, `SO_PEERCRED` checks.
-- Choosing among many runners, and local-network help for a runner. One
-  holder per laptop key is the one place that could later be given a list of
-  nodes to talk to out of a larger list (kata 8yd4), and the one place that
-  knows a dial to a destination is failing, and that runs on the laptop's
-  own network, where only a machine there can do things for a sleeping
-  runner such as sending a wake-on-LAN packet before or while dialing it
-  (onyx and the Mac mini sleep when idle; 8yd4 lists sleeping runners as
-  open). Neither is designed or built, nothing here depends on either, and
-  nothing here forecloses them.
+- Choosing among many runners, and waking a sleeping runner. One holder per
+  laptop key is the one place that could later be given a list of nodes to
+  talk to out of a larger list (kata 8yd4). It is also the one place on the
+  client side that knows a dial to a destination is failing, so the natural
+  place to ask for a wake later (onyx and the Mac mini sleep when idle; 8yd4
+  lists sleeping runners as open). Who could send a local-only signal such
+  as a wake-on-LAN packet depends on where the laptop is: the laptop when it
+  is on the runner's LAN, otherwise some always-on member on that LAN
+  (another runner or the sink), asked to do it. Neither is designed or
+  built, nothing here depends on either, and nothing here forecloses them.
 
 ## Tests
 
