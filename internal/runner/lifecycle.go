@@ -93,7 +93,10 @@ type Runner struct {
 	starts sync.WaitGroup
 
 	// dataFloor is the free space the staging root's filesystem must keep.
+	// guardOnce starts the goroutine that watches it for the runs this
+	// process owns.
 	dataFloor func() (uint64, error)
+	guardOnce sync.Once
 
 	// pads keeps the scratch pads; nil when the config names no pads_root
 	// or the store could not be opened. padsCopied is set when its
@@ -119,6 +122,8 @@ type runCtl struct {
 	cancelCreate context.CancelFunc
 	cancelOnce   sync.Once
 	cancelReq    chan struct{} // closed when a client asks to cancel
+	diskFull     chan struct{} // closed when the data filesystem fell under its floor
+	diskOnce     sync.Once
 	releaseOnce  sync.Once
 	done         chan struct{} // closed when this process lets go of the run
 }
@@ -130,6 +135,16 @@ func (c *runCtl) requestCancel() {
 		close(c.cancelReq)
 		c.cancelCreate()
 	})
+}
+
+// signalDiskFull tells the run's owner to stop it for want of disk, and says
+// whether this call was the first to.
+func (c *runCtl) signalDiskFull() (first bool) {
+	c.diskOnce.Do(func() {
+		close(c.diskFull)
+		first = true
+	})
+	return first
 }
 
 func (c *runCtl) cancelRequested() bool {
@@ -329,7 +344,7 @@ func (r *Runner) clearPodMap() {
 
 func (r *Runner) newCtl(runID string) *runCtl {
 	ctx, cancel := context.WithCancel(r.ctx)
-	c := &runCtl{createCtx: ctx, cancelCreate: cancel, cancelReq: make(chan struct{}), done: make(chan struct{})}
+	c := &runCtl{createCtx: ctx, cancelCreate: cancel, cancelReq: make(chan struct{}), diskFull: make(chan struct{}), done: make(chan struct{})}
 	r.ctlMu.Lock()
 	defer r.ctlMu.Unlock()
 	r.ctls[runID] = c
@@ -400,10 +415,10 @@ type outcome struct {
 var (
 	outcomeCancelled   = outcome{state: Stopped, reason: "Cancelled", exitCode: -1}
 	outcomeStartFailed = outcome{state: Stopped, reason: "StartFailed", exitCode: -1}
+	outcomeTimedOut    = outcome{state: Exited, reason: "TimedOut", exitCode: -1}
 	// outcomeDiskFull ends a run because the data filesystem fell under its
 	// free-space floor.
 	outcomeDiskFull = outcome{state: Stopped, reason: "DiskFull", exitCode: -1}
-	outcomeTimedOut    = outcome{state: Exited, reason: "TimedOut", exitCode: -1}
 	// outcomeRunnerRestarted ends a run the runner stopped because it was
 	// shutting down, or found left over at start.
 	outcomeRunnerRestarted = outcome{state: Stopped, reason: "RunnerRestarted", exitCode: -1}
@@ -579,12 +594,60 @@ func (r *Runner) Submit(ctx context.Context, req SubmitRequest) (string, error) 
 	return rec.RunID, r.start(rec, ctl)
 }
 
+// guardDisk reads the data filesystem once a poll while this process owns
+// runs, and when it is under its floor tells every one of them to stop. One
+// reading signals them all, so that stopping the first, which frees its
+// space, cannot spare the rest; and it needs no answer from the warden, so a
+// stuck status call cannot hide a filling disk. It ends with the runner.
+func (r *Runner) guardDisk() {
+	defer r.monitors.Done()
+	tick := time.NewTicker(r.poll)
+	defer tick.Stop()
+	for {
+		select {
+		case <-r.ctx.Done():
+			return
+		case <-tick.C:
+		}
+		r.ctlMu.Lock()
+		owned := make([]*runCtl, 0, len(r.ctls))
+		for _, c := range r.ctls {
+			owned = append(owned, c)
+		}
+		r.ctlMu.Unlock()
+		if len(owned) == 0 {
+			continue
+		}
+		low, free, floor := r.diskLow()
+		if !low {
+			continue
+		}
+		stopped := 0
+		for _, c := range owned {
+			if c.signalDiskFull() {
+				stopped++
+			}
+		}
+		if stopped > 0 {
+			r.log.Warn("the data disk is nearly full: stopping its runs", "runs", stopped, "free_bytes", free, "floor_bytes", floor)
+		}
+	}
+}
+
 // diskNearlyFullError is the refusal the client sees when the data filesystem
 // is under its floor. It names sizes only: no host paths.
 func diskNearlyFullError(free, floor uint64) error {
-	const gib = 1 << 30
-	return fmt.Errorf("the runner's disk is nearly full (%.1f GiB free; the runner keeps %.1f GiB free for its own use); try again when space has been freed",
-		float64(free)/gib, float64(floor)/gib)
+	return fmt.Errorf("the runner's disk is nearly full (%s free; the runner keeps %s free for its own use); try again when space has been freed",
+		humanBytes(free), humanBytes(floor))
+}
+
+// humanBytes writes n in GiB, or in MiB when that would round to zero.
+func humanBytes(n uint64) string {
+	const mib, gib = 1 << 20, 1 << 30
+	if n < gib {
+		return fmt.Sprintf("%d MiB", n/mib)
+	}
+	return fmt.Sprintf("%.1f GiB", float64(n)/gib)
 }
 
 // diskLow reports whether the staging root's filesystem has less free space
@@ -940,6 +1003,10 @@ func (r *Runner) launch(ctl *runCtl, runID, podIP string, limit time.Duration, e
 		return
 	}
 	r.monitors.Add(1)
+	r.guardOnce.Do(func() {
+		r.monitors.Add(1)
+		go r.guardDisk()
+	})
 	r.closeMu.Unlock()
 	go r.monitor(ctl, runID, podIP, limit, end, waiting)
 }
@@ -1281,6 +1348,8 @@ func (r *Runner) watch(ctl *runCtl, runID string, deadline <-chan time.Time) *ou
 			return &outcomeTimedOut
 		case <-ctl.cancelReq:
 			return &outcomeCancelled
+		case <-ctl.diskFull:
+			return &outcomeDiskFull
 		case <-tick.C:
 		}
 		rec, err := r.store.Get(runID)
@@ -1301,10 +1370,6 @@ func (r *Runner) watch(ctl *runCtl, runID string, deadline <-chan time.Time) *ou
 			continue
 		}
 		statusFailing = false
-		if low, free, floor := r.diskLow(); low && st.State == warden.StateRunning {
-			r.log.Warn("the data disk is nearly full: stopping the run", "run_id", runID, "free_bytes", free, "floor_bytes", floor)
-			return &outcomeDiskFull
-		}
 		r.usage.polled(runID, st.Usage, time.Now())
 		if st.LogPath != "" && rec.LogPath == "" {
 			r.recordLogPath(runID, st.LogPath)

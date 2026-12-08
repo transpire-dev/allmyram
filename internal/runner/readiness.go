@@ -36,13 +36,16 @@ func (r *Runner) awaitServices(ctl *runCtl, rec Record, deadline <-chan time.Tim
 	// the backend ends when it fires. Once it has fired the run has timed
 	// out, even if the job's container started meanwhile: watch, which
 	// would otherwise see the deadline, never will.
-	timedOut := false
+	timedOut, diskFull := false, false
 	stopWatching, watched := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(watched)
 		select {
 		case <-deadline:
 			timedOut = true
+			cancel()
+		case <-ctl.diskFull:
+			diskFull = true
 			cancel()
 		case <-stopWatching:
 		}
@@ -52,6 +55,9 @@ func (r *Runner) awaitServices(ctl *runCtl, rec Record, deadline <-chan time.Tim
 	<-watched
 	if timedOut {
 		return &outcomeTimedOut
+	}
+	if diskFull {
+		return &outcomeDiskFull
 	}
 	return o
 }

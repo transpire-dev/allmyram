@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"allmyram.org/internal/warden"
 )
@@ -94,11 +95,23 @@ func TestRepeatedKeyedSubmitFindsItsRunBelowTheFloor(t *testing.T) {
 	g := newTestRig(t)
 	req := submitRequest(g)
 	req.IdempotencyKey = "k-1"
+	var low atomic.Bool
+	g.r.dataFloor = func() (uint64, error) {
+		if low.Load() {
+			return aboveFilesystem, nil
+		}
+		return 1, nil
+	}
 	first, err := g.r.Submit(context.Background(), req)
 	if err != nil {
 		t.Fatal(err)
 	}
-	g.r.dataFloor = func() (uint64, error) { return aboveFilesystem, nil }
+	// Ended before the guard stops it, so only the repeat is under test.
+	g.backend.mu.Lock()
+	g.backend.status = map[string]warden.StatusResponse{first: {State: warden.StateExited, ExitCode: 0, Reason: "Completed"}}
+	g.backend.mu.Unlock()
+	g.waitFor(first, finished)
+	low.Store(true)
 	again, err := g.r.Submit(context.Background(), req)
 	if err != nil || again != first {
 		t.Errorf("repeat under the floor: %q %v, want %q", again, err, first)
@@ -117,20 +130,38 @@ func TestSubmitGoesThroughWhenTheFloorCannotBeRead(t *testing.T) {
 	g.waitLog("free-space floor")
 }
 
-// The real thing: statfs of the staging root against a floor, no stand-ins
-// for the reading.
+// The real thing: statfs of the staging root against a floor from the
+// config, no stand-ins for the reading.
 func TestFloorIsReadFromTheStagingFilesystem(t *testing.T) {
-	g := newTestRig(t)
-	free, err := freeBytesOn(g.cfg.StagingRoot)
-	if err != nil || free == 0 {
-		t.Fatalf("free bytes %d, %v", free, err)
+	for _, tc := range []struct {
+		name  string
+		floor int64
+		want  bool
+	}{
+		{"floor of one byte", 1, false},
+		{"floor above any filesystem", aboveFilesystem, true},
+	} {
+		g := newTestRig(t)
+		cfg := g.cfg
+		cfg.DataFreeFloorBytes = tc.floor
+		r := New(cfg, g.backend)
+		r.log = g.r.log
+		t.Cleanup(r.Close)
+		err := r.checkDiskFloor()
+		if (err != nil) != tc.want {
+			t.Errorf("%s: checkDiskFloor = %v, want refusal %v", tc.name, err, tc.want)
+		}
 	}
-	if err := g.r.checkDiskFloor(); err != nil {
-		t.Errorf("the default floor refused a test directory with %d free: %v", free, err)
+}
+
+func TestRefusalNamesSmallSizesInMiB(t *testing.T) {
+	err := diskNearlyFullError(20<<20, 32<<20)
+	if !strings.Contains(err.Error(), "20 MiB free") || !strings.Contains(err.Error(), "keeps 32 MiB free") {
+		t.Errorf("refusal %q", err)
 	}
-	g.r.dataFloor = func() (uint64, error) { return free + 1<<40, nil }
-	if err := g.r.checkDiskFloor(); err == nil {
-		t.Error("a floor above the free space was not reported")
+	err = diskNearlyFullError(12<<30+1<<29, 40<<30)
+	if !strings.Contains(err.Error(), "12.5 GiB free") || !strings.Contains(err.Error(), "keeps 40.0 GiB free") {
+		t.Errorf("refusal %q", err)
 	}
 }
 
@@ -208,5 +239,30 @@ func TestRunBelowNothingEndsNormally(t *testing.T) {
 	rec := g.waitFor(id, finished)
 	if rec.Reason != "Completed" {
 		t.Errorf("reason %q", rec.Reason)
+	}
+}
+
+// A service that fills the disk while the job's container waits on it is
+// stopped too: the run never reaches watch.
+func TestRunWaitingForServicesIsStoppedBelowTheFloor(t *testing.T) {
+	g := newTestRig(t)
+	var low atomic.Bool
+	g.r.dataFloor = func() (uint64, error) {
+		if low.Load() {
+			return aboveFilesystem, nil
+		}
+		return 1, nil
+	}
+	hc := fastCheck()
+	hc.StartPeriod = time.Hour // failures don't count, so the run keeps waiting
+	g.backend.healthcheck = alwaysUnhealthy("no response")
+	id := g.mustSubmit(waitingJob(hc))
+	if rec := g.record(id); rec.State != WaitingForServices {
+		t.Fatalf("state %q, want WaitingForServices", rec.State)
+	}
+	low.Store(true)
+	rec := g.waitFor(id, finished)
+	if rec.State != Stopped || rec.Reason != "DiskFull" {
+		t.Errorf("record %q %q, want Stopped, DiskFull", rec.State, rec.Reason)
 	}
 }

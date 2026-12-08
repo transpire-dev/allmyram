@@ -522,6 +522,9 @@ func newTestRig(t *testing.T) *testRig {
 		RepoDir:          filepath.Join(dir, "repos"),
 		StagingRoot:      filepath.Join(dir, "staging"),
 		DefaultTimeLimit: 2 * time.Hour,
+		// A floor of one byte, so a test never depends on how full the disk
+		// holding its temporary directory is.
+		DataFreeFloorBytes: 1,
 	}
 	if err := os.Mkdir(cfg.StagingRoot, 0o770); err != nil {
 		t.Fatal(err)
