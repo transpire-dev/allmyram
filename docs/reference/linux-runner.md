@@ -376,9 +376,10 @@ counts them in `allmyram.shipper.dropped`.
   same record twice.
 - If `telemetry/` can't be opened at start, the runner logs an error once
   and runs without telemetry, retrying every `heartbeat_interval`. A
-  run's job output is followed if its log path is first reported after
-  telemetry is on, or if the run has a read position saved from before;
-  a path reported during the outage is skipped.
+  run's job output is followed if its log path is first reported while
+  the buffer is open and a sink is set, or if the run has a read position
+  saved from before that the recovery kept (retiring the sink during the
+  outage clears them); a path reported during the outage is skipped.
 
 ## Logs
 

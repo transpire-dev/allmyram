@@ -339,8 +339,8 @@ delivery report:
 | stdout | `reached: a, b` | the runners that took the revocations |
 | stderr | `allmyram COMMAND: not reached: NAME: ERROR` | the exchange with the runner failed, so the laptop could not confirm it took the revocation; if it did not, it still admits the revoked key while its certificate lasts and gets the revocation on the laptop's next connection |
 | stderr | `allmyram COMMAND: runners not reached still admit the revoked key while its certificate lasts; ...` | printed once after the `not reached` lines |
-| stderr | `allmyram COMMAND: warning: NAME did not take the sink record, and gets it on the next connection: ERROR` | a runner reached that did not take the sink record |
-| stderr | `allmyram: warning: the sink has not got the revocations: ERROR; ...` | the sink could not be updated; `sync-sink` sends it the revocations again |
+| stderr | `allmyram COMMAND: warning: NAME did not take the sink record, and gets it on the next connection: ERROR` | a runner reached that the laptop could not confirm took the sink record |
+| stderr | `allmyram: warning: the sink has not got the revocations: ERROR; ...` | the laptop could not confirm the sink took them; `sync-sink` sends it the revocations again |
 
 COMMAND is the command's name. None of these lines changes the exit status.
 The connection to the sink can also warn about its host certificate or trust
