@@ -466,6 +466,75 @@ func TestComposeServicesIntegration(t *testing.T) {
 	}
 }
 
+// proxySelfDial serves HTTP on every address of the pod (a dual-stack
+// wildcard socket), prints the proxy variables it was given, then fetches
+// itself through urllib, which honours them, at each address a process dials
+// its own pod by. The proxy refuses the pod's own addresses, so a fetch the
+// variables send there fails and the script exits non-zero.
+const proxySelfDial = `
+import os, socket, threading, urllib.request
+from http.server import HTTPServer, SimpleHTTPRequestHandler
+
+class DualStack(HTTPServer):
+    address_family = socket.AF_INET6
+    def server_bind(self):
+        self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+        super().server_bind()
+
+srv = DualStack(("::", 0), SimpleHTTPRequestHandler)
+threading.Thread(target=srv.serve_forever, daemon=True).start()
+for k in sorted(os.environ):
+    if k.lower().endswith("_proxy"):
+        print(k + "=" + os.environ[k], flush=True)
+for host in ["0.0.0.0", "[::]", "[::1]", "127.0.0.1", "localhost"]:
+    urllib.request.urlopen("http://%s:%d/" % (host, srv.server_address[1]), timeout=10)
+    print("direct", host, flush=True)
+`
+
+// Every container sees each proxy variable in both spellings, and a
+// process that dials its own pod, even at a wildcard address, goes there
+// directly rather than to the proxy.
+func TestProxyEnvironmentInGVisor(t *testing.T) {
+	client, cfg := startTestWarden(t)
+	st, log := runToExit(t, client, cfg, job.Job{
+		Image:   "docker.io/library/python:3.13-alpine",
+		Command: []string{"python3", "-c", proxySelfDial},
+		Limits:  limits(256),
+		Services: []job.Service{{
+			Name: "svc", Image: "docker.io/library/alpine:3.20", Command: &[]string{"sh", "-c", "env && exec sleep 300"},
+		}},
+	})
+	if st.ExitCode != 0 {
+		t.Fatalf("exit %d (%s), want 0; log:\n%s", st.ExitCode, st.Reason, log)
+	}
+	for _, host := range []string{"0.0.0.0", "[::]", "[::1]", "127.0.0.1", "localhost"} {
+		if !strings.Contains(log, "direct "+host+"\n") {
+			t.Errorf("no direct fetch of %s; log:\n%s", host, log)
+		}
+	}
+
+	runID := filepath.Base(filepath.Dir(st.LogPath))
+	noProxy := "localhost,127.0.0.1,::1,[::1],0.0.0.0,::,[::]," + runID + ",svc"
+	var want []string
+	for k, v := range map[string]string{"HTTP_PROXY": ProxyURL, "HTTPS_PROXY": ProxyURL, "NO_PROXY": noProxy} {
+		want = append(want, k+"="+v+"\n", strings.ToLower(k)+"="+v+"\n")
+	}
+	svcLog := filepath.Join(filepath.Dir(st.LogPath), "svc.log")
+	var svc []byte
+	waitFor(t, time.Minute, func() bool {
+		svc, _ = os.ReadFile(svcLog)
+		return strings.Contains(string(svc), "no_proxy=")
+	})
+	for _, line := range want {
+		if !strings.Contains(log, line) {
+			t.Errorf("main lacks %q; log:\n%s", line, log)
+		}
+		if !strings.Contains(string(svc), line) {
+			t.Errorf("svc lacks %q; log:\n%s", line, svc)
+		}
+	}
+}
+
 // Stop says whether the job's container started, as containerd saw it: not
 // while it waited on a service, nor when its start failed, and so when it
 // ran. A second Stop finds no pod to look in, and can't say.

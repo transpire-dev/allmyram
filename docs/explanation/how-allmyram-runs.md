@@ -139,9 +139,10 @@ run and mounts it at `/etc/hosts` in every container, as the kubelet does,
 mapping every service's name and aliases to the pod's loopback. So
 `postgres:5432` reaches the Postgres service, and the same Compose file
 works under Docker. Every container, services included, goes out through
-the runner's proxy, with the pod's own names in `NO_PROXY`, so a service
-can fetch what it needs while starting, and a tool that honours `NO_PROXY`
-reaches another service by name directly.
+the runner's proxy, with the pod's own names and addresses in `NO_PROXY`
+(and in `no_proxy`, since some clients read only the lowercase spelling),
+so a service can fetch what it needs while starting, and a tool that
+honours `NO_PROXY` reaches another service, or itself, directly.
 
 ### Waiting for services
 

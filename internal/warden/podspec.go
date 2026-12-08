@@ -105,12 +105,21 @@ func BuildPodSpec(runID string, j job.Job, cgroupParent, workspaceRoot, logDir, 
 		return &runtimeapi.Mount{ContainerPath: hostsMount, HostPath: hostsFile, Readonly: true}
 	}
 	// Every container sends its traffic out through the proxy, except to the
-	// pod itself.
+	// pod itself, which the proxy refuses. Clients match NO_PROXY entries
+	// differently, so each address a process dials its own pod by is listed
+	// in every form some client needs: curl, wget, Go, httplib2 and Node's
+	// http module match IPv6 addresses bare (::), Python's urllib and
+	// Node's fetch only in brackets ([::]). 0.0.0.0 and :: are wildcard
+	// listen addresses that servers also dial themselves at, such as the
+	// Spanner emulator's gateway.
+	noProxy := strings.Join(append([]string{"localhost", "127.0.0.1", "::1", "[::1]", "0.0.0.0", "::", "[::]"},
+		podNames(runID, j)[1:]...), ",") // podNames starts with localhost
+	// Both spellings, the same in each: curl reads only http_proxy for http
+	// URLs, and Python's clients let a lowercase variable win.
 	proxyEnv := map[string]string{
-		"HTTP_PROXY":  ProxyURL,
-		"HTTPS_PROXY": ProxyURL,
-		// podNames starts with localhost; the loopback addresses follow it.
-		"NO_PROXY": strings.Join(append([]string{"localhost", "127.0.0.1", "::1"}, podNames(runID, j)[1:]...), ","),
+		"HTTP_PROXY": ProxyURL, "http_proxy": ProxyURL,
+		"HTTPS_PROXY": ProxyURL, "https_proxy": ProxyURL,
+		"NO_PROXY": noProxy, "no_proxy": noProxy,
 	}
 
 	podNamespaces := &runtimeapi.NamespaceOption{

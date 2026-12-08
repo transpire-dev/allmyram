@@ -286,7 +286,22 @@ case, and `localhost` can't be a service's name or an extra name.
 
 Every container, services included, gets `HTTP_PROXY` and `HTTPS_PROXY`
 pointing at the runner's proxy, and `NO_PROXY` listing `localhost`,
-`127.0.0.1`, `::1` and the names above.
+`127.0.0.1`, `::1`, `[::1]`, `0.0.0.0`, `::`, `[::]` and the names above.
+Each is also set in lowercase (`http_proxy`, `https_proxy`, `no_proxy`)
+with the same value.
+
+`NO_PROXY` lists the IPv6 addresses both bare and in brackets because
+clients match them differently, and it lists the wildcard addresses because
+some servers dial themselves at the address they listen on. The proxy
+refuses all of these, so a client that doesn't match one sends that
+traffic to the proxy and fails:
+
+| Entry | Matched by |
+|---|---|
+| `0.0.0.0` | curl, wget, Go, Python's urllib, requests and httplib2, Node's `http` and `fetch` |
+| `::` | curl, wget, Go, requests, httplib2, Node's `http` |
+| `::1` | curl, requests, httplib2, Node's `http`; Go never sends a loopback address to the proxy |
+| `[::]`, `[::1]` | Python's urllib, Node's `fetch` |
 
 Every container shares one localhost. Two selected services that declare
 the same port and protocol (the container side of `ports`, or `expose`)

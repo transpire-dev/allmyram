@@ -4,16 +4,23 @@
 package warden
 
 import (
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	"golang.org/x/net/http/httpproxy"
 	runtimeapi "k8s.io/cri-api/pkg/apis/runtime/v1"
 
 	"allmyram.org/job"
 )
+
+// podAddresses opens every container's NO_PROXY: the names and addresses
+// by which a process in the pod dials the pod itself, in the forms clients
+// match (see TestNoProxyKeepsThePodsOwnTrafficOffTheProxy).
+const podAddresses = "localhost,127.0.0.1,::1,[::1],0.0.0.0,::,[::]"
 
 const (
 	testUID = 1500
@@ -181,7 +188,7 @@ func TestPodSpecEnv(t *testing.T) {
 	if env["HTTP_PROXY"] != ProxyURL || env["HTTPS_PROXY"] != ProxyURL {
 		t.Errorf("proxy env = %q, %q", env["HTTP_PROXY"], env["HTTPS_PROXY"])
 	}
-	if want := "localhost,127.0.0.1,::1," + testRun + ",db,cache"; env["NO_PROXY"] != want {
+	if want := podAddresses + "," + testRun + ",db,cache"; env["NO_PROXY"] != want {
 		t.Errorf("NO_PROXY = %q, want %q", env["NO_PROXY"], want)
 	}
 	if env["FOO"] != "bar" {
@@ -520,18 +527,67 @@ func TestProxyEnvOnEveryContainer(t *testing.T) {
 	j.Services[1].Aliases = []string{"redis"}
 	j.Aliases = []string{"app"}
 	spec, _, _ := build(t, j)
-	wantNoProxy := "localhost,127.0.0.1,::1," + testRun + ",db,cache,postgres,pg.internal,redis,app"
+	want := map[string]string{
+		"HTTP_PROXY":  ProxyURL,
+		"HTTPS_PROXY": ProxyURL,
+		"NO_PROXY":    podAddresses + "," + testRun + ",db,cache,postgres,pg.internal,redis,app",
+	}
 	for _, c := range allContainers(spec) {
 		env := envMap(c)
-		if env["HTTP_PROXY"] != ProxyURL || env["HTTPS_PROXY"] != ProxyURL {
-			t.Errorf("%s: proxy env = %q, %q; want %q", c.Metadata.Name, env["HTTP_PROXY"], env["HTTPS_PROXY"], ProxyURL)
-		}
-		if env["NO_PROXY"] != wantNoProxy {
-			t.Errorf("%s: NO_PROXY = %q, want %q", c.Metadata.Name, env["NO_PROXY"], wantNoProxy)
+		// Clients differ in which spelling they read (curl takes only
+		// http_proxy for http URLs), so both carry the same value.
+		for k, v := range want {
+			for _, key := range []string{k, strings.ToLower(k)} {
+				if env[key] != v {
+					t.Errorf("%s: %s = %q, want %q", c.Metadata.Name, key, env[key], v)
+				}
+			}
 		}
 	}
 	if env := envMap(spec.Services[0]); env["POSTGRES_PASSWORD"] != "x" {
 		t.Errorf("service env lost beside the proxy settings: %v", env)
+	}
+}
+
+// Go's net/http decides through httpproxy, so this is the real decision a Go
+// client in the pod makes, such as the Spanner emulator's gateway dialling
+// its own backend at 0.0.0.0. The URLs are the ones a process uses to reach
+// its own pod: a wildcard listen address, the loopbacks and the pod's names.
+func TestNoProxyKeepsThePodsOwnTrafficOffTheProxy(t *testing.T) {
+	j := testJob()
+	j.Services[0].Aliases = []string{"postgres"}
+	spec, _, _ := build(t, j)
+	for _, c := range allContainers(spec) {
+		env := envMap(c)
+		for _, spell := range []func(string) string{strings.ToUpper, strings.ToLower} {
+			checkGoProxyDecisions(t, c.Metadata.Name, &httpproxy.Config{
+				HTTPProxy:  env[spell("HTTP_PROXY")],
+				HTTPSProxy: env[spell("HTTPS_PROXY")],
+				NoProxy:    env[spell("NO_PROXY")],
+			})
+		}
+	}
+}
+
+func checkGoProxyDecisions(t *testing.T, container string, cfg *httpproxy.Config) {
+	t.Helper()
+	proxyFor := cfg.ProxyFunc()
+	for _, raw := range []string{
+		"http://0.0.0.0:9010", "https://0.0.0.0:9010", "http://[::]:9010", "http://[::1]:9010",
+		"http://127.0.0.1:9010", "http://localhost:9010", "http://" + testRun + ":8080",
+		"http://db:5432", "http://postgres:5432", "http://cache:6379",
+	} {
+		u, err := url.Parse(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p, err := proxyFor(u); err != nil || p != nil {
+			t.Errorf("%s: %s goes to proxy %v (err %v), want direct", container, raw, p, err)
+		}
+	}
+	u, _ := url.Parse("https://proxy.golang.org/")
+	if p, err := proxyFor(u); err != nil || p == nil || p.String() != ProxyURL {
+		t.Errorf("%s: a public host goes to %v (err %v), want %s", container, p, err, ProxyURL)
 	}
 }
 
