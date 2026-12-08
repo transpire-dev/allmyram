@@ -52,7 +52,8 @@ need `sudo`), and a binary with a signing identifier other than `a.out` (it woul
 new entry to the mini's Local Network list, which this experiment must not change).
 
 **What ran** (the tailcat address in `addr.txt` is a secret of the throwaway server; it is not
-shown)
+shown). The commands as run, gathered into two shell functions; in the run itself `addr.txt` was
+set to 0600 just after it was written rather than created that way.
 
 ```sh
 # laptop (macOS arm64), in a scratch directory
@@ -66,24 +67,33 @@ ssh gavins-mac-mini "bash -c 'mkdir -m 700 /tmp/tcs-lnp-9y0v'"; scp tcs gavins-m
 ssh smaug "bash -c 'mkdir -m 700 /tmp/tcs-lnp-9y0v'"; scp tcs-linux smaug:/tmp/tcs-lnp-9y0v/tcs
 scp kB smaug:/tmp/tcs-lnp-9y0v/kB; ssh smaug chmod 600 /tmp/tcs-lnp-9y0v/kB
 
-# case A, the server from ssh
-ssh gavins-mac-mini "bash -c 'cd /tmp/tcs-lnp-9y0v && nohup ./tcs serve -allow $ALLOW -addrfile addr.txt > serve-ssh.log 2>&1 < /dev/null &'"
-# case B, the server as a launchd job submitted from ssh
-ssh gavins-mac-mini "bash -c 'launchctl submit -l org.spike.lnp9y0v.submit -o /tmp/tcs-lnp-9y0v/serve-submit.log -e /tmp/tcs-lnp-9y0v/serve-submit.log -- /tmp/tcs-lnp-9y0v/tcs serve -allow $ALLOW -addrfile /tmp/tcs-lnp-9y0v/addr.txt < /dev/null'"
-ssh gavins-mac-mini launchctl print gui/501/org.spike.lnp9y0v.submit   # domain = gui/501, spawn type = daemon (3)
+# Each case on its own: start one server, wait for it to write a fresh addr.txt (a few seconds),
+# hand that to both clients, run both dials to the end, then stop that server.
+fetch_addr() {   # the address is a secret of the throwaway server: 0600 from the first byte
+  (umask 077; ssh gavins-mac-mini cat /tmp/tcs-lnp-9y0v/addr.txt > addr.txt)
+  scp addr.txt smaug:/tmp/tcs-lnp-9y0v/addr.txt
+}
+dial_both() {
+  ssh smaug "bash -c 'cd /tmp/tcs-lnp-9y0v && ./tcs dial -key kB -addr @addr.txt -secs 30 -tag smaug'" &
+  ./tcs dial -key kA -addr @addr.txt -secs 30 -tag laptop
+  wait
+}
 
-# each case, once the server has written addr.txt: hand it to both clients (0600), then
-# start both dials together for 30 s
-ssh gavins-mac-mini cat /tmp/tcs-lnp-9y0v/addr.txt > addr.txt; chmod 600 addr.txt
-scp addr.txt smaug:/tmp/tcs-lnp-9y0v/addr.txt
-ssh smaug "bash -c 'cd /tmp/tcs-lnp-9y0v && ./tcs dial -key kB -addr @addr.txt -secs 30 -tag smaug'" &
-./tcs dial -key kA -addr @addr.txt -secs 30 -tag laptop
-# end of case A, and of case B
+# case A, the server from ssh
+ssh gavins-mac-mini "bash -c 'cd /tmp/tcs-lnp-9y0v && rm -f addr.txt && nohup ./tcs serve -allow $ALLOW -addrfile addr.txt > serve-ssh.log 2>&1 < /dev/null &'"
+fetch_addr; dial_both
 ssh gavins-mac-mini "bash -c 'pkill -f \"tcs serve -allow\"'"
+
+# case B, the server as a launchd job submitted from ssh
+ssh gavins-mac-mini "bash -c 'rm -f /tmp/tcs-lnp-9y0v/addr.txt && launchctl submit -l org.spike.lnp9y0v.submit -o /tmp/tcs-lnp-9y0v/serve-submit.log -e /tmp/tcs-lnp-9y0v/serve-submit.log -- /tmp/tcs-lnp-9y0v/tcs serve -allow $ALLOW -addrfile /tmp/tcs-lnp-9y0v/addr.txt < /dev/null'"
+ssh gavins-mac-mini launchctl print gui/501/org.spike.lnp9y0v.submit   # domain = gui/501, spawn type = daemon (3)
+fetch_addr; dial_both
 ssh gavins-mac-mini launchctl remove org.spike.lnp9y0v.submit
 
-# relayed round trip: a fresh server as in case A, its addr.txt fetched again, then
+# relayed round trip, laptop only: a fresh server as in case A, then
+fetch_addr
 TS_DEBUG_ALWAYS_USE_DERP=1 ./tcs dial -key kA -addr @addr.txt -secs 20 -tag relayed
+ssh gavins-mac-mini "bash -c 'pkill -f \"tcs serve -allow\"'"
 ```
 
 **What happened**
@@ -248,9 +258,10 @@ against 1 to 2 ms.
 
 - Under launchd in `gui/501`, the runner's own context, a tailcat server's UDP sends to LAN
   addresses (RFC 1918 IPv4 and the on-link global IPv6 prefix) fail with `EHOSTUNREACH`. In case B
-  all 18 failures were pings to client ports the clients had not sent from, and the two sends that
-  got through (one per client) went to the address and port that client's packets came from; each
-  became that client's direct path. From ssh, the same binary's sends all succeed. Sends to the
+  all 18 failures were pings to client ports the clients had not sent from. Each client's direct
+  path (laptop `...:dd30` port 49950, smaug `...:8338` port 45249) was the address and port that
+  client's packets came from, and the server's sends to it worked: the ping that chose it and 30
+  echoes. From ssh, the same binary's sends all succeed. Sends to the
   Internet work in both.
 - This is the difference TN3179 documents: ssh-started command-line tools are exempt from Local
   Network privacy; launchd agents are not. The mini's network-extension configuration has a rule
@@ -284,24 +295,31 @@ At the mini's screen (or over Screen Sharing):
 2. If it is listed, turn it on. If it is not, try the add (+) button (macOS 27.2;
    TN3179 names it without saying what it accepts) to add
    `/Users/gavin/Library/Application Support/allmyram/bin/allmyram` and turn it on.
+
 Before step 2 and again after it, without restarting the runner, run the same probe from the
-laptop, in a scratch git repository, with no other client running against the mini. The VM must
-be running, so run the job once first if it has been idle for 5 minutes:
+laptop, from a scratch git repository holding one committed file, with no other client of
+yours running against the mini. The VM must be running, so run the job once first if it has been
+idle for 5 minutes. The two logs go outside the repository, so each pass sends the same snapshot:
 
 ```sh
 L='~/Library/Logs/allmyram/runner.log'
 n0=$(ssh gavins-mac-mini "bash -c 'wc -l < $L'")
 allmyram run --config ~/.config/allmyram-join/client.json --runner gavins-mac-mini -verbose \
-  --no-compose --image docker.io/library/hello-world:latest --entrypoint "" -- /hello 2> probe.log
-ssh gavins-mac-mini "bash -c 'tail -n +$((n0 + 1)) $L'" > runner-during-probe.log
-grep -c 'no route to host' runner-during-probe.log     # sends that failed during the probe
-grep -E 'now using|via=' runner-during-probe.log probe.log   # direct (now using, via=direct) or relayed only
+  --no-compose --image docker.io/library/hello-world:latest --entrypoint "" -- /hello 2> ../probe.log
+ssh gavins-mac-mini "bash -c 'tail -n +$((n0 + 1)) $L'" > ../runner-during-probe.log
+grep -E 'now using|via=' ../probe.log                     # the client's own view of its path
+grep -F '[lNC2/]' ../runner-during-probe.log | grep -cE 'no route to host'   # failed sends to the laptop
+grep -F '[lNC2/]' ../runner-during-probe.log | grep -E 'now using|via='      # the runner's view
 ```
 
-Before the grant this gave failures and no `now using` (the warm jobs above). Granted, it should
-give no `no route to host` and a `now using` on both sides. If the failures stay, the grant may
-need a runner restart (`launchctl kickstart -k gui/501/name.allmyram.runner`, at a time no one is
-running jobs) and the probe again.
+`[lNC2/]` is how the runner's log names the node key in `client.json` today; other nodes also
+dial the mini (today `[y4TzV]`, a node with smaug's addresses, about every 30 s) and must not be
+counted. Before the grant this gave
+failures to the laptop and no `now using` on either side (the warm jobs above). Granted, it should
+give no `no route to host` for `[lNC2/]` and a `now using` on both sides. If the runner's lines for
+the laptop are missing or mixed with another client's run, call the pass inconclusive and repeat
+it. If the failures stay, the grant may need a runner restart (`launchctl kickstart -k
+gui/501/name.allmyram.runner`, at a time no one is running jobs) and the probe again.
 
 3. Then experiment 38's case b against the real runner: start a run of a minute or more, and
    while it runs, from a second terminal with the same client config,
