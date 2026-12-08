@@ -18,12 +18,14 @@ when it is a tmpfs; the host-tools check at install and at runner start, with
 renewal from the runner commands; Mac image-cache pruning; `just test-hoard`;
 and test-only changes. None of that had run on an installed runner before.
 
-To put the old build back: the 1b19cfb binaries had sha256 `7de9267c...`
-(`allmyram`) and `1c135c61...` (`allmyram-warden`). They are not kept on the
-hosts any more; `git worktree add` of 1b19cfb and `just build-linux` give them
-again, and copying the two to `~/allmyram-plan/` and running `sudo
-~/allmyram-plan/allmyram-warden install` puts them back (the only sudo grant
-that installs).
+To put the old build back: rebuild 1b19cfb (`git worktree add` of it and
+`just build-linux`), check that `allmyram version` of the result says
+`1b19cfbe6d95`, copy the two binaries to `~/allmyram-plan/` on the host and
+run `sudo ~/allmyram-plan/allmyram-warden install` (the only sudo grant that
+installs). The old binaries are not kept on the hosts any more. For the
+record, the originals had sha256 `7de9267c...` (`allmyram`) and `1c135c61...`
+(`allmyram-warden`); `build-linux` has no `-trimpath` for them, so a rebuild
+in another checkout may differ in bytes.
 
 ## Install
 
@@ -112,14 +114,17 @@ onyx (15 s sleep): `yurak/spring` printed `used 421.4 MiB of memory ... /tmp hel
 (no warning; the same twice, `r-c04e574d48ac8839`, `r-fcf7a7c226677bae`); `alpine` `used 427.4
 MiB ... /tmp held at most 400.0 MiB in memory` and the warning.
 
-The `VOLUME` job's memory peak differs between hosts: 18.2 MiB on smaug and 421
-MiB on onyx, with `/tmp` reported as 0 B in memory both times. onyx's
-`/var/lib/allmyram` is btrfs and smaug's is ZFS. This run did not measure the
-cause; page cache for the volume's file being charged to the pod's cgroup on
-btrfs but not on ZFS fits both this and the Mac mini's 455 MiB for a disk
-write in [A job's environment](job-environment.md), but it is a
-guess. It means a job writing to a `VOLUME` can count the written size against
-`--memory` on some hosts although the line says `/tmp` held nothing in memory.
+The `VOLUME` job's memory peak differs between hosts: 18.2 MiB on smaug and
+421.4 MiB on onyx (twice), with `/tmp` reported as 0 B in memory both times.
+The probe counts only the `/tmp` tmpfs and the root overlay, and a `VOLUME`
+is a separate mount, so a write to it appears in neither figure, as the
+[Linux runner reference](../reference/linux-runner.md) says. onyx's
+`/var/lib/allmyram` is btrfs and smaug's is ZFS. This run did not measure what
+the 421 MiB is. Page cache of the volume's file charged to the pod's cgroup on
+btrfs and not on ZFS would fit it, and the Mac mini's 455 MiB for a 400 MiB
+disk write in [A job's environment](job-environment.md), but that is a guess.
+If it is so, a job writing to a `VOLUME` can use `--memory` on some hosts
+while the line says `/tmp` held nothing in memory.
 
 The sink has these runs: `run_ends` shows `tmp_peak` 419430400 for the two
 alpine runs and 0 (smaug) for the `VOLUME` run.
@@ -168,8 +173,9 @@ On the head (82bbd9b), all with exit 0 and no `FAIL`:
 - `just test-linux smaug ./internal/warden allmyram-warden` and
   `just test-linux smaug ./internal/runner allmyram-runner`. The runner's run
   skipped two subtests, `TestJobThatChangesItsWorkspaceStillEnds/chgrp` and
-  `TestJobThatChangesItsPadStillEnds/chgrp`; their reason was not read (the
-  output was not `-v`).
+  `TestJobThatChangesItsPadStillEnds/chgrp`: "this user is in only one group,
+  so a job's chgrp can't be imitated" (`allmyram-runner` has one group on
+  smaug).
 
 ## Not verified
 
@@ -192,4 +198,3 @@ On the head (82bbd9b), all with exit 0 and no `FAIL`:
   from the runner commands, Mac image-cache pruning, and the Mac mini: none was
   run. The Mac mini was not touched.
 - `just test-gpu onyx` (known to fail, kata 64my) was not run.
-- The `chgrp` skips above.
