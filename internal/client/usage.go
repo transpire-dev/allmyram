@@ -5,7 +5,6 @@ package client
 
 import (
 	"fmt"
-	"strings"
 	"time"
 
 	"allmyram.org/internal/runner"
@@ -38,11 +37,11 @@ func (f *follower) reportUsage(u *runner.RunUsage) {
 	}
 }
 
-// largestIn names the biggest directory the walk found under /tmp (tmp) or
-// elsewhere, as ", largest PATH SIZE", or "" if it found none.
-func largestIn(d *runner.Discarded, tmp bool) string {
+// largestIn names the biggest directory the walk found in /tmp (memory) or
+// on disk, as ", largest PATH SIZE", or "" if it found none.
+func largestIn(d *runner.Discarded, memory bool) string {
 	for _, dir := range d.Largest {
-		if (dir.Path == "/tmp" || strings.HasPrefix(dir.Path, "/tmp/")) != tmp {
+		if dir.Memory != memory {
 			continue
 		}
 		atLeast := ""

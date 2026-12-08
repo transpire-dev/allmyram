@@ -68,6 +68,8 @@ type Discarded struct {
 type DirUsage struct {
 	Path  string `json:"path"`
 	Bytes int64  `json:"bytes"`
+	// Memory says the directory is in /tmp, which is memory, not disk.
+	Memory bool `json:"memory,omitempty"`
 }
 
 // discardedSamples is what a run's probes have found so far.
@@ -151,7 +153,7 @@ func (b *usageBook) report(runID string) *RunUsage {
 	if d := u.discarded; d.probed {
 		ru.Discarded = &Discarded{TmpPeakBytes: d.tmpPeak, OverlayPeakBytes: d.overlayPeak, LargestTruncated: d.largestTruncated}
 		for _, dir := range d.largest {
-			ru.Discarded.Largest = append(ru.Discarded.Largest, DirUsage{Path: dir.Path, Bytes: dir.Bytes})
+			ru.Discarded.Largest = append(ru.Discarded.Largest, DirUsage{Path: dir.Path, Bytes: dir.Bytes, Memory: dir.Memory})
 		}
 	}
 	return ru

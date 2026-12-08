@@ -44,7 +44,7 @@ func TestUsageReport(t *testing.T) {
 		},
 		"a big /tmp names its largest directory": {
 			usage: withDiscarded(runner.Discarded{TmpPeakBytes: 1300 * mib, Largest: []runner.DirUsage{
-				{Path: "/tmp/.rustup", Bytes: 1290 * mib}, {Path: "/var/tmp/x", Bytes: 2 * mib}}}),
+				{Path: "/tmp/.rustup", Bytes: 1290 * mib, Memory: true}, {Path: "/var/tmp/x", Bytes: 2 * mib}}}),
 			want: []string{
 				used + "; /tmp held at most 1.3 GiB, and at most 0 B sat on disk outside /workspace and pads",
 				"allmyram: run " + run + " held 1.3 GiB in /tmp (memory, counts against --memory), largest /tmp/.rustup 1.3 GiB; a cache there belongs in a pad (see --pad)",
@@ -66,7 +66,7 @@ func TestUsageReport(t *testing.T) {
 		},
 		"both, from a walk that stopped at a cap": {
 			usage: withDiscarded(runner.Discarded{TmpPeakBytes: 400 * mib, OverlayPeakBytes: 500 * mib, LargestTruncated: true, Largest: []runner.DirUsage{
-				{Path: "/var/cache/x", Bytes: 480 * mib}, {Path: "/tmp/y", Bytes: 390 * mib}}}),
+				{Path: "/var/cache/x", Bytes: 480 * mib}, {Path: "/tmp/y", Bytes: 390 * mib, Memory: true}}}),
 			want: []string{
 				used + "; /tmp held at most 400.0 MiB, and at most 500.0 MiB sat on disk outside /workspace and pads",
 				"allmyram: run " + run + " held 400.0 MiB in /tmp (memory, counts against --memory), largest /tmp/y at least 390.0 MiB; a cache there belongs in a pad (see --pad)",

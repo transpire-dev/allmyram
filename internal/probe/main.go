@@ -59,7 +59,10 @@ type Report struct {
 
 // RootReport is what was measured at one root.
 type RootReport struct {
-	Path       string      `json:"path"`
+	Path string `json:"path"`
+	// Device is the root's st_dev: two roots with one device are one
+	// filesystem, and what is under the one is counted under the other.
+	Device     uint64      `json:"device,omitempty"`
 	Filesystem *FSInfo     `json:"filesystem,omitempty"`
 	Walk       *WalkResult `json:"walk,omitempty"`
 	// Error says why the root could not be measured; Filesystem or Walk may
@@ -173,6 +176,10 @@ func measure(roots []string, o *WalkOptions, stdout, stderr io.Writer) int {
 			errs = append(errs, err.Error())
 		} else {
 			rr.Filesystem = info
+		}
+		var st syscall.Stat_t
+		if err := syscall.Stat(root, &st); err == nil {
+			rr.Device = uint64(st.Dev)
 		}
 		if o != nil {
 			start := time.Now()

@@ -86,8 +86,8 @@ func fsInfo(used uint64) *probe.FSInfo { return &probe.FSInfo{TotalBytes: 1 << 4
 func TestProbeStatfsReportsWhatTheOverlayAndTmpHold(t *testing.T) {
 	client, fake, run := probedRun(t, time.Now())
 	fake.execResult = fakeExec{stdout: probeJSON(t, probe.Report{Roots: []probe.RootReport{
-		{Path: "/", Filesystem: fsInfo(300 << 20)},
-		{Path: "/tmp", Filesystem: fsInfo(1300 << 20)},
+		{Path: "/", Device: 1, Filesystem: fsInfo(300 << 20)},
+		{Path: "/tmp", Device: 2, Filesystem: fsInfo(1300 << 20)},
 	}})}
 	resp, err := client.Probe(context.Background(), ProbeRequest{RunID: run})
 	if err != nil {
@@ -111,16 +111,15 @@ func TestProbeWalkNamesTheLargestDirectoriesSinceTheContainerStarted(t *testing.
 	started := time.Date(2026, 12, 7, 10, 0, 0, 123, time.UTC)
 	client, fake, run := probedRun(t, started)
 	fake.execResult = fakeExec{stdout: probeJSON(t, probe.Report{Roots: []probe.RootReport{
-		{Path: "/", Filesystem: fsInfo(5 << 20), Walk: &probe.WalkResult{Largest: []probe.Dir{{Path: "/var", AllocatedBytes: 4 << 20}}}},
-		{Path: "/tmp", Filesystem: fsInfo(1300 << 20), Walk: &probe.WalkResult{Truncated: true, TruncatedBy: "time",
+		{Path: "/", Device: 1, Filesystem: fsInfo(5 << 20), Walk: &probe.WalkResult{Largest: []probe.Dir{{Path: "/var", AllocatedBytes: 4 << 20}}}},
+		{Path: "/tmp", Device: 2, Filesystem: fsInfo(1300 << 20), Walk: &probe.WalkResult{Truncated: true, TruncatedBy: "time",
 			Largest: []probe.Dir{{Path: "/tmp/.rustup", AllocatedBytes: 1200 << 20}, {Path: "/tmp/x", AllocatedBytes: 10 << 20}}}},
 	}})}
 	resp, err := client.Probe(context.Background(), ProbeRequest{RunID: run, Walk: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []ProbeDir{{"/tmp/.rustup", 1200 << 20}, {"/tmp/x", 10 << 20}, {"/var", 4 << 20}}
-	slices.SortFunc(want, func(a, b ProbeDir) int { return int(b.Bytes - a.Bytes) })
+	want := []ProbeDir{{"/tmp/.rustup", 1200 << 20, true}, {"/tmp/x", 10 << 20, true}, {"/var", 4 << 20, false}}
 	if !slices.Equal(resp.Largest, want) || !resp.Truncated {
 		t.Errorf("Probe = %+v, want largest %v (biggest first) and truncated", resp, want)
 	}
@@ -128,6 +127,26 @@ func TestProbeWalkNamesTheLargestDirectoriesSinceTheContainerStarted(t *testing.
 	if cmd[0] != ProbeMount || cmd[1] != "walk" || !slices.Contains(cmd, "-since") ||
 		cmd[slices.Index(cmd, "-since")+1] != started.Format(time.RFC3339Nano) || cmd[len(cmd)-2] != "/" || cmd[len(cmd)-1] != "/tmp" {
 		t.Errorf("walk command = %v, want walk -since %s ... / /tmp", cmd, started.Format(time.RFC3339Nano))
+	}
+}
+
+// When the image's /tmp has files in it, gVisor mounts no tmpfs there: /tmp
+// is part of the root overlay, disk, and its files are counted once, under /.
+func TestProbeCountsATmpThatIsPartOfTheOverlayAsDisk(t *testing.T) {
+	client, fake, run := probedRun(t, time.Now())
+	fake.execResult = fakeExec{stdout: probeJSON(t, probe.Report{Roots: []probe.RootReport{
+		{Path: "/", Device: 7, Filesystem: fsInfo(900 << 20), Walk: &probe.WalkResult{Largest: []probe.Dir{{Path: "/tmp", AllocatedBytes: 800 << 20}}}},
+		{Path: "/tmp", Device: 7, Filesystem: fsInfo(900 << 20), Walk: &probe.WalkResult{Largest: []probe.Dir{{Path: "/tmp/cache", AllocatedBytes: 800 << 20}}}},
+	}})}
+	resp, err := client.Probe(context.Background(), ProbeRequest{RunID: run, Walk: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.TmpBytes != 0 || resp.OverlayBytes != 900<<20 {
+		t.Errorf("Probe = %+v, want nothing in memory and 900 MiB on disk", resp)
+	}
+	if want := []ProbeDir{{"/tmp", 800 << 20, false}}; !slices.Equal(resp.Largest, want) {
+		t.Errorf("largest = %+v, want %+v: the /tmp walk is the same files again", resp.Largest, want)
 	}
 }
 

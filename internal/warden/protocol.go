@@ -141,6 +141,9 @@ type ProbeRequest struct {
 type ProbeDir struct {
 	Path  string
 	Bytes int64
+	// Memory says the directory is in the job's /tmp, which is memory, and
+	// not on disk.
+	Memory bool
 }
 
 // ProbeResponse is what a probe measured. A probe that could not measure is
@@ -148,10 +151,11 @@ type ProbeDir struct {
 // as a missing sample.
 type ProbeResponse struct {
 	// TmpBytes is what /tmp holds. It is memory, and counts against the
-	// job's memory limit.
+	// job's memory limit. It is 0 when the image's /tmp is not a memory
+	// filesystem of its own but part of the root filesystem.
 	TmpBytes int64
-	// OverlayBytes is what the job has written to the rest of its root
-	// filesystem, which is disk.
+	// OverlayBytes is what the job has written to the root filesystem, which
+	// is disk.
 	OverlayBytes int64
 	// Largest names the directories the job wrote the most in, biggest
 	// first, from a walk of / and /tmp. Only with Walk.

@@ -172,6 +172,25 @@ func TestStatfsCommandReportsTotalsWithoutWalking(t *testing.T) {
 	}
 }
 
+// A root's device number says whether two roots are one filesystem, as
+// /tmp is the root overlay's when the image's /tmp has files in it.
+func TestStatfsCommandReportsEachRootsDevice(t *testing.T) {
+	a := t.TempDir()
+	sub := filepath.Join(a, "sub")
+	writeFile(t, filepath.Join(sub, "x"), 1)
+	code, stdout, stderr := runProbe(t, "statfs", a, sub, "/dev")
+	if code != 0 || stderr != "" {
+		t.Fatalf("exit %d, stderr %q", code, stderr)
+	}
+	r := decodeReport(t, stdout)
+	if r.Roots[0].Device == 0 || r.Roots[0].Device != r.Roots[1].Device {
+		t.Errorf("devices of %s and its subdirectory = %d, %d; want one nonzero device", a, r.Roots[0].Device, r.Roots[1].Device)
+	}
+	if r.Roots[2].Device == r.Roots[0].Device {
+		t.Errorf("/dev has the temporary directory's device %d", r.Roots[2].Device)
+	}
+}
+
 func TestStatfsCommandDefaultRootsAndMissingRoot(t *testing.T) {
 	code, stdout, _ := runProbe(t, "statfs")
 	if code != 0 {

@@ -106,28 +106,32 @@ func probeResponse(stdout []byte) (ProbeResponse, error) {
 		return ProbeResponse{}, fmt.Errorf("warden: probe output: %w", err)
 	}
 	var resp ProbeResponse
-	seen := map[string]bool{}
+	roots := map[string]probe.RootReport{}
 	for _, root := range report.Roots {
 		if root.Filesystem == nil {
 			return ProbeResponse{}, fmt.Errorf("warden: probe could not measure %s: %s", root.Path, root.Error)
 		}
-		seen[root.Path] = true
-		switch root.Path {
-		case "/":
-			resp.OverlayBytes = int64(root.Filesystem.UsedBytes)
-		case "/tmp":
-			resp.TmpBytes = int64(root.Filesystem.UsedBytes)
-		}
-		if root.Walk == nil {
+		roots[root.Path] = root
+	}
+	overlay, tmp := roots["/"], roots["/tmp"]
+	if overlay.Filesystem == nil || tmp.Filesystem == nil {
+		return ProbeResponse{}, errors.New("warden: probe output lacks / or /tmp")
+	}
+	resp.OverlayBytes = int64(overlay.Filesystem.UsedBytes)
+	// An image whose /tmp has files in it gets no tmpfs there: /tmp is part
+	// of the overlay, disk, and / already counts and names its files.
+	tmpIsMemory := tmp.Device != overlay.Device
+	if tmpIsMemory {
+		resp.TmpBytes = int64(tmp.Filesystem.UsedBytes)
+	}
+	for _, root := range []probe.RootReport{overlay, tmp} {
+		if root.Walk == nil || (root.Path == "/tmp" && !tmpIsMemory) {
 			continue
 		}
 		resp.Truncated = resp.Truncated || root.Walk.Truncated
 		for _, d := range root.Walk.Largest {
-			resp.Largest = append(resp.Largest, ProbeDir{Path: d.Path, Bytes: int64(d.AllocatedBytes)})
+			resp.Largest = append(resp.Largest, ProbeDir{Path: d.Path, Bytes: int64(d.AllocatedBytes), Memory: root.Path == "/tmp"})
 		}
-	}
-	if !seen["/"] || !seen["/tmp"] {
-		return ProbeResponse{}, errors.New("warden: probe output lacks / or /tmp")
 	}
 	slices.SortStableFunc(resp.Largest, func(a, b ProbeDir) int {
 		switch {
