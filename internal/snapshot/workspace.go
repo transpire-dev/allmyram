@@ -47,6 +47,11 @@ func workspaceGit(ctx context.Context, args ...string) ([]byte, error) {
 // dir must have no .git. The repository gets no hooks and only the settings
 // below, so nothing in it can run code the snapshot supplied.
 func InitWorkspaceRepo(ctx context.Context, store, sha, branch, dir string) error {
+	// A file:// URL needs an absolute path.
+	store, err := filepath.Abs(store)
+	if err != nil {
+		return err
+	}
 	format := "sha1"
 	if len(sha) == 64 {
 		format = "sha256"

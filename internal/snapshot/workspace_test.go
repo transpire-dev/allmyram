@@ -247,3 +247,16 @@ func TestInitWorkspaceRepoFailsOnAMissingSnapshot(t *testing.T) {
 		t.Error("InitWorkspaceRepo of a commit the store lacks succeeded")
 	}
 }
+
+// The store's path can be relative to the runner's working directory.
+func TestInitWorkspaceRepoWithARelativeStore(t *testing.T) {
+	store, snap, _ := storedSnapshot(t, "sha1")
+	dir := unpackedFiles(t, store, snap)
+	t.Chdir(filepath.Dir(store))
+	if err := InitWorkspaceRepo(context.Background(), filepath.Base(store), snap, "main", dir); err != nil {
+		t.Fatal(err)
+	}
+	if got := runGit(t, dir, "rev-parse", "HEAD"); got != snap {
+		t.Errorf("HEAD = %s, want the snapshot %s", got, snap)
+	}
+}
