@@ -211,8 +211,8 @@ The same three jobs as on smaug (debian:stable-slim), run one at a time:
 
 `allmyram status` for (a), read after the run, shows `"usage":{"memory_peak_bytes":677871616,"cpu_seconds":0.473114,"discarded":{"tmp_peak_bytes":629145600,"overlay_peak_bytes":0,"largest":[{"path":"/tmp/.cachedir","bytes":629145600,"memory":true}]}}`,
 and for (b) `"overlay_peak_bytes":419430400` with largest `/var`.
-The 400 MiB written to `/var/tmp` raised (b)'s memory peak to 455 MiB, where
-smaug's (b) peaked at 30.4 MiB.
+(b)'s memory peak was 455.1 MiB here, where smaug's was 30.4 MiB; this run
+did not look into why.
 
 ### Proxy variables
 
@@ -294,6 +294,9 @@ allmyram: run r-5cad7f54469d792e used 655.4 MiB of memory at its peak and 2s of 
 allmyram: run r-5cad7f54469d792e held 300.0 MiB in /tmp (memory, counts against --memory); a cache there belongs in a pad (see --pad)
 ```
 
+That job's `curl 0.0.0.0` shows local reachability only; the proxy variables
+were checked in the standalone job above.
+
 ### Client connections
 
 Two clients at once on the same client config did not work well. Three
@@ -317,8 +320,7 @@ come from the status after each run.
 
 - On the Mac mini: the status of a run while it was running (a second client
   could not connect until the run ended, above); the Spanner emulator pair;
-  an image whose `/etc/passwd` names uid 882; file mode 0600 (git carries
-  only 644 and 755, so it cannot survive a snapshot).
+  an image whose `/etc/passwd` names uid 882.
 - An image whose `/etc/passwd` already names the runner's uid (here 986):
   none that is pullable from an allowed registry is known, and one cannot be
   pushed. The unit and integration tests cover it, not a real run here.
