@@ -1160,7 +1160,7 @@ func TestWorkspaceIsSnapshot(t *testing.T) {
 	}
 
 	runID := job.NewRunID()
-	ws, err := s.r.prepareWorkspace(context.Background(), bare, sha, runID)
+	ws, err := s.r.prepareWorkspace(context.Background(), bare, sha, "main", runID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1176,7 +1176,7 @@ func TestWorkspaceIsSnapshot(t *testing.T) {
 	}
 
 	// Every ls-tree entry is in the workspace with its content and mode, and
-	// nothing else is.
+	// nothing else is but the repository (.git) the runner adds.
 	listing := testGit(t, bare, "ls-tree", "-r", sha)
 	want := 0
 	for line := range strings.SplitSeq(listing, "\n") {
@@ -1208,6 +1208,9 @@ func TestWorkspaceIsSnapshot(t *testing.T) {
 	filepath.WalkDir(ws, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
+		}
+		if d.IsDir() && p == filepath.Join(ws, ".git") {
+			return filepath.SkipDir
 		}
 		if !d.IsDir() {
 			got++

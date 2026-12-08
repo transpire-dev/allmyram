@@ -187,6 +187,35 @@ allmyram: run RUN wrote DISK to disk outside /workspace and pads, lost when it e
 (`at least SIZE` when the walk stopped early); it is left out when the walk
 found none.
 
+### The job's `/workspace`
+
+The job's main container has the snapshot's files at `/workspace`, owned by
+the job's user, and a git repository there:
+
+| Git sees | Value |
+|---|---|
+| `HEAD` | the snapshot commit: a commit made by `allmyram run` (author `allmyram <allmyram@localhost>`, message `allmyram run`) whose tree is the working tree as sent |
+| history | none. The repository is shallow at the snapshot: `git log` shows one commit, and `git cat-file -p HEAD` still names the commit your `HEAD` was at as its parent, which is not in the repository |
+| branch | the branch your working tree is on; a detached `HEAD` when it was detached, or its name is not a valid branch name |
+| index | the snapshot's tree; `git status` is clean until the job changes something |
+| objects | the snapshot commit's own, copied; no other snapshot's and no link to the runner's repository store |
+| remotes, tags, hooks, stash | none |
+| reflog | empty when the job starts |
+| object format | the runner's, which follows your repository's (SHA-1 or SHA-256) |
+
+The repository costs the runner a depth-1 fetch before the job starts, and
+disk space for the snapshot's objects, compressed: 7.9 MiB for a 35 MiB tree
+of 3,145 files, in 0.4 s on one Linux host, and up to the snapshot's own size
+for files that don't compress. The first git command that checks the working
+tree, such as `git status`, reads every file once to find it clean (0.12 s for
+that tree).
+
+A snapshot holding a path named `.git`, at any depth, is refused. Git does
+not store such a path, so only a hand-built repository has one. Scratch pads
+cannot be mounted at or under `/workspace`, so none appears in `git status`.
+The `.git` directory is there for every job; an image without git need not
+have it, and a command that scans or packages `/workspace` sees `.git`.
+
 ## Exit codes
 
 `run` and `attach` exit with the job's exit status, except:

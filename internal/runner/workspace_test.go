@@ -131,7 +131,7 @@ func TestWorkspaceRefusesPlantedSymlinkTree(t *testing.T) {
 			testGit(t, dir, "clone", "-q", "--bare", dir, bare)
 
 			runID := job.NewRunID()
-			_, err := g.r.prepareWorkspace(context.Background(), bare, commit, runID)
+			_, err := g.r.prepareWorkspace(context.Background(), bare, commit, "main", runID)
 			if err == nil || !strings.Contains(err.Error(), `snapshot entry "x/" appears twice`) {
 				t.Fatalf("err %v, want untar's refusal", err)
 			}
@@ -272,7 +272,7 @@ func TestWorkspaceIgnoresExportAttributes(t *testing.T) {
 		"version.txt":     "$Format:%H$\n",
 	})
 	runID := job.NewRunID()
-	ws, err := g.r.prepareWorkspace(context.Background(), g.r.repoPath(repo), snap, runID)
+	ws, err := g.r.prepareWorkspace(context.Background(), g.r.repoPath(repo), snap, "main", runID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -308,7 +308,7 @@ func TestSubmoduleRefused(t *testing.T) {
 		t.Errorf("records created: %+v", recs)
 	}
 	// Extraction refuses one too, should a snapshot get that far.
-	_, err = g.r.prepareWorkspace(context.Background(), g.r.repoPath(root), snap, job.NewRunID())
+	_, err = g.r.prepareWorkspace(context.Background(), g.r.repoPath(root), snap, "main", job.NewRunID())
 	if err == nil || !strings.Contains(err.Error(), "vendor/lib") {
 		t.Errorf("prepareWorkspace err %v, want a refusal naming vendor/lib", err)
 	}
@@ -323,7 +323,7 @@ func TestWorkspaceLimitStopsMidBlob(t *testing.T) {
 	repo, snap := g.seed(map[string]string{"big.bin": strings.Repeat("x", 4<<20)})
 	done := make(chan error, 1)
 	go func() {
-		_, err := g.r.prepareWorkspace(context.Background(), g.r.repoPath(repo), snap, job.NewRunID())
+		_, err := g.r.prepareWorkspace(context.Background(), g.r.repoPath(repo), snap, "main", job.NewRunID())
 		done <- err
 	}()
 	select {
@@ -335,4 +335,66 @@ func TestWorkspaceLimitStopsMidBlob(t *testing.T) {
 		t.Fatal("extraction hung after refusing the snapshot")
 	}
 	assertEmpty(t, g.cfg.StagingRoot)
+}
+
+// The workspace is a git repository whose one commit is the snapshot, on the
+// client's branch, so tools that ask git about the tree work in a job.
+func TestWorkspaceIsAGitRepositoryOfTheSnapshot(t *testing.T) {
+	g := newTestRig(t)
+	repo, snap := g.seed(map[string]string{"a.txt": "a\n", "bin/run*": "#!/bin/sh\n", "sub/l": "->../a.txt"})
+	ws, err := g.r.prepareWorkspace(context.Background(), g.r.repoPath(repo), snap, "feature/x", job.NewRunID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := testGit(t, ws, "status", "--porcelain"); got != "" {
+		t.Errorf("git status --porcelain:\n%s\nwant it empty", got)
+	}
+	testGit(t, ws, "diff", "--exit-code")
+	if got := testGit(t, ws, "rev-parse", "HEAD"); got != snap {
+		t.Errorf("HEAD = %s, want the snapshot %s", got, snap)
+	}
+	if got := testGit(t, ws, "branch", "--show-current"); got != "feature/x" {
+		t.Errorf("branch = %q, want feature/x", got)
+	}
+	if got := testGit(t, ws, "rev-parse", "--show-toplevel"); got != ws {
+		t.Errorf("show-toplevel = %q, want %q", got, ws)
+	}
+}
+
+// Git never stores a path named .git, and fsck refuses a push that holds one.
+// Were one to get here, the workspace would hold a repository the snapshot
+// supplied, which the runner would then run git over, so extraction refuses
+// it at any depth and in any case.
+func TestUntarRefusesDotGitPaths(t *testing.T) {
+	cases := map[string][]string{
+		"top-level directory": {".git/", ".git/config"},
+		"top-level file":      {".git"},
+		"nested directory":    {"a/", "a/.git/", "a/.git/hooks/"},
+		"nested file":         {"a/", "a/.git"},
+		"upper case":          {".GIT/", ".GIT/config"},
+	}
+	for name, entries := range cases {
+		t.Run(name, func(t *testing.T) {
+			var buf bytes.Buffer
+			tw := tar.NewWriter(&buf)
+			for _, e := range entries {
+				h := &tar.Header{Name: e, Typeflag: tar.TypeReg, Size: 1, Mode: 0o644}
+				if strings.HasSuffix(e, "/") {
+					h = &tar.Header{Name: e, Typeflag: tar.TypeDir, Mode: 0o755}
+				}
+				if err := tw.WriteHeader(h); err != nil {
+					t.Fatal(err)
+				}
+				if h.Typeflag == tar.TypeReg {
+					tw.Write([]byte("x"))
+				}
+			}
+			tw.Close()
+			ws := t.TempDir()
+			err := untar(&buf, ws, generousLimits)
+			if err == nil || !strings.Contains(err.Error(), "a path named .git") {
+				t.Errorf("err %v, want a refusal naming .git", err)
+			}
+		})
+	}
 }

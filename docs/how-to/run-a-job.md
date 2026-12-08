@@ -27,6 +27,15 @@ The image must be in a registry on the runner's allowlist and pullable
 without credentials. A snapshot holding Git LFS files is refused, naming
 the files.
 
+If the job runs git, `/workspace` is a repository of one commit, the
+snapshot, so `git status`, `git diff`, `git ls-files` and `git rev-parse
+--show-toplevel` work. If the job needs history (`git log` beyond the
+snapshot, `git describe` with tags, a diff against another branch), it can't
+have it: the repository has no parents, tags or remotes. If the job commits,
+give git an identity first (`user.name` and `user.email`): the repository
+has none. The
+[reference](../reference/cli.md#the-jobs-workspace) lists what git sees.
+
 The command runs through the image's entrypoint, as `docker run IMAGE
 COMMAND` does. Images without one, such as `golang`, run the command
 itself. Before Compose support, allmyram replaced the image's entrypoint

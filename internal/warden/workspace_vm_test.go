@@ -10,6 +10,7 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -20,6 +21,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"allmyram.org/internal/cri"
+	"allmyram.org/internal/snapshot"
 	"allmyram.org/job"
 )
 
@@ -160,6 +162,91 @@ func TestCopyInWorkspace(t *testing.T) {
 
 // A staged entry that is neither a directory, a file nor a symlink fails the
 // copy, which then leaves no workspace and the staged copy untouched.
+// stageSnapshotRepo fills the staged workspace dir as the runner does: the
+// files of a snapshot commit (a child of an earlier commit, as a client's
+// is), then a repository whose one commit is the snapshot, on branch. It
+// returns the git runner for a directory and the snapshot's SHA.
+func stageSnapshotRepo(t *testing.T, dir, branch string) (git func(dir string, args ...string) string, snap string) {
+	t.Helper()
+	git = func(dir string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	commit := func(work, msg string) {
+		git(work, "add", "-A")
+		git(work, "-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-q", "-m", msg)
+	}
+	work := t.TempDir()
+	git(work, "init", "-q")
+	mustWrite(t, filepath.Join(work, "old.txt"), "history\n", 0o644)
+	commit(work, "first")
+	mustWrite(t, filepath.Join(work, "f.txt"), "hello\n", 0o644)
+	mustWrite(t, filepath.Join(work, "run.sh"), "#!/bin/sh\n", 0o755)
+	mustMkdir(t, filepath.Join(work, "sub"), 0o755)
+	mustWrite(t, filepath.Join(work, "sub", "g.txt"), "nested\n", 0o644)
+	mustSymlink(t, "f.txt", filepath.Join(work, "rel"))
+	commit(work, "snap")
+	snap = git(work, "rev-parse", "HEAD")
+	store := filepath.Join(t.TempDir(), "store.git")
+	git(work, "clone", "-q", "--bare", work, store)
+	archive := exec.Command("sh", "-c", `git --git-dir="$1" archive "$2" | tar -x -C "$3"`, "sh", store, snap, dir)
+	if out, err := archive.CombinedOutput(); err != nil {
+		t.Fatalf("unpack: %v\n%s", err, out)
+	}
+	if err := snapshot.InitWorkspaceRepo(context.Background(), store, snap, branch, dir); err != nil {
+		t.Fatal(err)
+	}
+	return git, snap
+}
+
+// A Mac runner's workspace is copied onto the VM's disk, which keeps no file
+// times or inodes: the repository the runner made in it must still read clean
+// there, owned by the job's uid so git's ownership check passes.
+func TestCopyInWorkspaceKeepsTheGitRepository(t *testing.T) {
+	cfg, _ := testConfig(t)
+	run := stageRun(t, cfg)
+	uid, gid := copyOwner(t)
+	git, snap := stageSnapshotRepo(t, filepath.Join(cfg.StagingRoot, run), "main")
+
+	if err := copyInWorkspace(context.Background(), cfg.StagingRoot, cfg.WorkspaceRoot, run, uid, gid); err != nil {
+		t.Fatal(err)
+	}
+	ws := filepath.Join(cfg.WorkspaceRoot, run)
+	// Checked before git runs in the copy: git rewrites its index as whoever
+	// runs it.
+	err := filepath.WalkDir(filepath.Join(ws, ".git"), func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		fi, err := os.Lstat(p)
+		if err != nil {
+			return err
+		}
+		if st := fi.Sys().(*syscall.Stat_t); int(st.Uid) != uid || int(st.Gid) != gid {
+			t.Errorf("%s: owner %d:%d, want %d:%d", p, st.Uid, st.Gid, uid, gid)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := git(ws, "status", "--porcelain"); got != "" {
+		t.Errorf("git status --porcelain in the copy:\n%s\nwant it empty", got)
+	}
+	git(ws, "diff", "--exit-code")
+	git(ws, "fsck", "--strict")
+	if got := git(ws, "rev-parse", "HEAD"); got != snap {
+		t.Errorf("HEAD in the copy = %s, want %s", got, snap)
+	}
+}
+
 func TestCopyInWorkspaceRefusesFifo(t *testing.T) {
 	cfg, _ := testConfig(t)
 	run := stageTree(t, cfg)

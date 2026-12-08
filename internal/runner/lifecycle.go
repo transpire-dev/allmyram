@@ -611,7 +611,7 @@ func (r *Runner) start(rec Record, ctl *runCtl) error {
 	// Staged under the run's own context, not the request's: a client that
 	// hangs up mid-extraction still gets its run, and Cancel or Close can
 	// still interrupt it.
-	dir, err := r.prepareWorkspace(ctl.createCtx, r.repoPath(rec.Repo), rec.Snapshot, id)
+	dir, err := r.prepareWorkspace(ctl.createCtx, r.repoPath(rec.Repo), rec.Snapshot, rec.Branch, id)
 	if err == nil {
 		err = checkWorkdir(dir, rec.Job.WorkingDir) // endUnstarted removes dir
 	}
