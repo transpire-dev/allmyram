@@ -448,11 +448,16 @@ func TestVerboseFlag(t *testing.T) {
 }
 
 // run warns that GPU support is beta before it contacts the runner, and
-// only for a GPU job. The config named does not exist, so each run stops
-// right after the notice.
+// only for a GPU job. The config named does not exist (in a laptop
+// directory as allmyram makes one), so each run stops right after the
+// notice, saying so.
 func TestRunPrintsNotices(t *testing.T) {
 	repoWith(t, nil)
-	config := filepath.Join(t.TempDir(), "client.json")
+	dir := filepath.Join(t.TempDir(), "allmyram")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	config := filepath.Join(dir, "client.json")
 	for _, tc := range []struct {
 		gpu  bool
 		want bool
@@ -462,8 +467,8 @@ func TestRunPrintsNotices(t *testing.T) {
 			args = append(args, "--gpu")
 		}
 		code, _, errs := runCmd(t, append(args, "true")...)
-		if code == 0 {
-			t.Fatalf("run --gpu=%v without a config exited 0", tc.gpu)
+		if code != 125 || !strings.Contains(errs, config) {
+			t.Fatalf("run --gpu=%v: code=%d stderr=%q; want 125 naming the missing %s", tc.gpu, code, errs, config)
 		}
 		if got := strings.Contains(errs, "GPU support is beta"); got != tc.want {
 			t.Errorf("run --gpu=%v: stderr %q; want the GPU notice %v", tc.gpu, errs, tc.want)

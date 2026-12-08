@@ -162,7 +162,12 @@ func TestHeartbeatNamesAndValues(t *testing.T) {
 		"allmyram.runner.memory": 100, "allmyram.warden.memory": 200,
 		"allmyram.shipper.ram": 300, "allmyram.shipper.spill": 400,
 	} {
-		if got := ms[name].GetGauge().DataPoints[0].GetAsInt(); got != want {
+		g := ms[name].GetGauge()
+		if g == nil || len(g.DataPoints) != 1 {
+			t.Errorf("%s is %v, want a gauge of one point", name, ms[name])
+			continue
+		}
+		if got := g.DataPoints[0].GetAsInt(); got != want {
 			t.Errorf("%s = %d, want %d", name, got, want)
 		}
 	}

@@ -86,11 +86,11 @@ func TestParseReport(t *testing.T) {
 
 	empty := ParseReport(strings.NewReader(""))
 	if empty.Passed || len(empty.Checks) != len(expected) {
-		t.Errorf("no output at all: Passed %v with %d checks; want it failed with all %d missing", empty.Passed, len(empty.Checks), len(expected))
+		t.Fatalf("no output at all: Passed %v with %d checks; want it failed with all %d missing", empty.Passed, len(empty.Checks), len(expected))
 	}
-	for _, c := range empty.Checks {
-		if c.OK || c.Outcome != "missing" {
-			t.Errorf("empty output: %+v", c)
+	for i, c := range empty.Checks {
+		if c.OK || c.Outcome != "missing" || c.Name != expected[i].Name {
+			t.Errorf("empty output: check %d is %+v, want %q missing", i, c, expected[i].Name)
 		}
 	}
 }
