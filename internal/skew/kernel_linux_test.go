@@ -4,6 +4,7 @@
 package skew
 
 import (
+	"errors"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -11,6 +12,12 @@ import (
 
 // The read changes nothing and needs no privilege, so it works in any test.
 func TestKernelSyncedReads(t *testing.T) {
+	// A gVisor sandbox refuses adjtimex with EPERM even for a read. The probe
+	// makes the same call and skips only on that refusal, so any other error
+	// from KernelSynced still fails the test.
+	if _, err := unix.Adjtimex(&unix.Timex{}); errors.Is(err, unix.EPERM) {
+		t.Skipf("adjtimex is refused with EPERM, as in a gVisor sandbox: %v", err)
+	}
 	if _, err := KernelSynced(); err != nil {
 		t.Fatalf("KernelSynced: %v", err)
 	}

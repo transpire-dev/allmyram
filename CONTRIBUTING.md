@@ -28,10 +28,10 @@ Contributions are licensed under the [Apache License, Version 2.0](LICENSE).
   everything. If you want other `go test` arguments, give them as one string:
   `just test-hoard smaug "-run TestRegistryAllowlist ./internal/warden"` (split on spaces, without quoting). It uses the
   `allmyram` on your PATH and its default config; set `ALLMYRAM_CLIENT` and
-  `ALLMYRAM_CONFIG` to use another binary or config. A job is a gVisor sandbox,
-  so the recipe skips thirteen unit tests that fail there only for that reason
-  (no `/proc/pressure`, no `adjtimex`, no sparse files; `hoard_skip` in the
-  justfile lists them). A Mac runner can't run it, because it refuses pads.
+  `ALLMYRAM_CONFIG` to use another binary or config. A job is a gVisor sandbox
+  with no `/proc/pressure`, no `adjtimex` and no sparse files, so a test that
+  needs one of those checks for it and skips itself, with a reason that names
+  it. Pass `-v` to see which. A Mac runner can't run it, because it refuses pads.
 - If the tests need real containerd, cgroups or root (the `integration` tag),
   run `just test-linux HOST PKG USER` on an installed Linux host. A job can't
   run them.

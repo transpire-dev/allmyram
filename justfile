@@ -83,10 +83,6 @@ build-linux-arm64:
 [doc("Run PKG's integration tests on installed runner HOST as USER (allmyram-warden for warden and jobslice, allmyram-runner for runner). Use for tests that need Linux and gVisor.")]
 test-linux HOST PKG USER: (run-installed-test HOST PKG USER "integration" "")
 
-# The unit tests that cannot pass inside a job's gVisor sandbox: the host-metrics readers (no /proc/pressure/memory), the
-# kernel clock-sync read (adjtimex is refused) and the sparse-file check (the sandbox's filesystem writes zeros out).
-hoard_skip := "^(TestStopRunnerSendsTheRunEndsOfRunsItStops|TestStopRunnerSpillsRunEndsWhenSinkIsUnreachable|TestNoSinkRecordCollectsNothing|TestHeartbeatReachesSink|TestOnlySinkKeyAttaches|TestNewSinkRecordSwitchesSink|TestNoSinkRecordClearsTelemetry|TestJobOutputNotFollowedWithoutSink|TestNoSinkRecordStopsJobOutput|TestSinklessStartForgetsPositions|TestReadDefaultsProcToSystemProc|TestKernelSyncedReads|TestEnsureWritesSparse)$"
-
 # Run the unit tests on RUNNER, a runner in your allmyram client config, as an allmyram job against a snapshot of this
 # working tree. Use to take the suite off the laptop, or to check on Linux (it also runs the tests `just test` on a Mac
 # skips) without installing anything on a host. ARGS, one string split on spaces, go to `go test`, e.g. "-run TestRegistryAllowlist ./internal/warden".
@@ -99,9 +95,9 @@ hoard_skip := "^(TestStopRunnerSendsTheRunEndsOfRunsItStops|TestStopRunnerSpills
 # another config file. The job's usual end-of-run line says what it held in /tmp and wrote to disk: if it names a large
 # directory, a cache has landed outside the pads.
 # It cannot run tests that need real containerd, cgroups or root (the integration-tagged tests): a job is a gVisor
-# sandbox with none of those. Those stay on `just test-linux`. Thirteen unit tests also fail only because the sandbox
-# has no /proc/pressure (PSI), refuses adjtimex, or writes sparse files out in full; the recipe skips those by name
-# (hoard_skip below), so a rename of one needs the list to follow, and `just test` or `just test-linux-unit` still run them.
+# sandbox with none of those. Those stay on `just test-linux`. A unit test that needs a host capability the sandbox
+# lacks (/proc/pressure, adjtimex, sparse files) checks for it and skips itself with a reason naming it; `go test -v`
+# shows which. The recipe keeps no list of skipped tests.
 [doc("Run the unit tests on RUNNER as an allmyram job, with the Go caches in scratch pads. Use instead of `just test` to run them on a runner; ALLMYRAM_CLIENT and ALLMYRAM_CONFIG pick another client binary and config. Integration tests need `just test-linux`.")]
 test-hoard RUNNER $ARGS="./...":
     #!/usr/bin/env bash
@@ -121,7 +117,7 @@ test-hoard RUNNER $ARGS="./...":
         --image "docker.io/library/golang:$toolchain-trixie" --memory 3G --cpus 4 \
         --global-pad "go-mod:/cache/go-mod$fresh" --pad "go-build:/cache/go-build$fresh" \
         --env GOMODCACHE=/cache/go-mod --env GOCACHE=/cache/go-build --env GOTMPDIR=/cache/go-build/tmp \
-        -- sh -c 'rm -rf "$GOTMPDIR" && mkdir -p "$GOTMPDIR" && exec go test -exec "env -u GOTMPDIR" -skip "$0" "$@"' {{quote(hoard_skip)}} ${args[@]+"${args[@]}"}
+        -- sh -c 'rm -rf "$GOTMPDIR" && mkdir -p "$GOTMPDIR" && exec go test -exec "env -u GOTMPDIR" "$@"' sh ${args[@]+"${args[@]}"}
     rc=$?
     case $rc in
         0) ;;
