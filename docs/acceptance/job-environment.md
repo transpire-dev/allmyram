@@ -275,8 +275,8 @@ http://[::1]:8000/ 200
 
 ### Proxy variables, rerun
 
-`./allmyram install` from `~/allmyram-install` again, with no flags (18:09
-PST): egress self-check passed, `allmyram version` on the mini and the
+`./allmyram install` from `~/allmyram-install` again, with no flags (the
+runner log's start line for it is 18:13:00 PST): egress self-check passed, `allmyram version` on the mini and the
 install summary printed `v0.1.2-0.20261208021211-2689fa5812bc`, the
 LaunchAgent was running, `allmyram-warden` and `allmyram-proxy` were active in
 the VM. The client was built from the same commit.
@@ -414,8 +414,8 @@ until the run ends; the cause was not investigated.
   client blocked until the run ended, twice, above); the Spanner emulator
   pair; an image whose `/etc/passwd` names uid 882; Node's `fetch` and Go.
 - On the Mac mini, the probe, passwd and workspace-repository steps were run
-  on 3c7e7b6 only; on 2689fa5 only the proxy steps and the all-together job
-  were run. (The first Mac runs had the bracketed `NO_PROXY` entries; the
+  on 3c7e7b6 only; on 2689fa5 only the proxy steps, the all-together job and
+  one more status-during-a-run try (a 600 MiB `/tmp` job) were run. (The first Mac runs had the bracketed `NO_PROXY` entries; the
   rerun without them is above.)
 - An image whose `/etc/passwd` already names the runner's uid (here 986):
   none that is pullable from an allowed registry is known, and one cannot be
