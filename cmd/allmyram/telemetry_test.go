@@ -763,8 +763,17 @@ func TestTelemetryOpensBufferOnceItCan(t *testing.T) {
 // to the sink that replaced it.
 func TestTelemetryOpeningAfterRetiredSinkDeletesItsSpill(t *testing.T) {
 	stateDir := t.TempDir()
+	// The old sink's backlog is in the directory the buffer will open, which
+	// can't open while a directory stands where its spill.1 belongs.
 	telemetryDir := filepath.Join(stateDir, "telemetry")
-	if err := os.WriteFile(telemetryDir, nil, 0o600); err != nil {
+	b, err := shipper.OpenBuffer(shipper.BufferOptions{Dir: telemetryDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.Add(shipper.Logs, []byte(`{"old":"sink"}`+"\n"))
+	b.SpillRAM()
+	blocker := filepath.Join(telemetryDir, "spill.1")
+	if err := os.Mkdir(blocker, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	old, next := newNodeKey(), newNodeKey()
@@ -772,19 +781,7 @@ func TestTelemetryOpeningAfterRetiredSinkDeletesItsSpill(t *testing.T) {
 	g := newTelemetryRigIn(t, stateDir, sinkRecord(old, signed), old, next)
 	g.tel.Apply(*sinkRecord(key.NodePublic{}, signed.Add(time.Minute)))
 	g.tel.Apply(*sinkRecord(next, signed.Add(2*time.Minute)))
-
-	// The old sink's backlog, in the directory the buffer will open.
-	scratch := filepath.Join(t.TempDir(), "telemetry")
-	b, err := shipper.OpenBuffer(shipper.BufferOptions{Dir: scratch})
-	if err != nil {
-		t.Fatal(err)
-	}
-	b.Add(shipper.Logs, []byte(`{"old":"sink"}`+"\n"))
-	b.SpillRAM()
-	if err := os.Remove(telemetryDir); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Rename(scratch, telemetryDir); err != nil {
+	if err := os.Remove(blocker); err != nil {
 		t.Fatal(err)
 	}
 
