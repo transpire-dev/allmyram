@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/klauspost/compress/zstd"
@@ -123,7 +124,7 @@ const holeBlock = 4096
 // a temporary sibling, sparse, and renamed into place, so the raw's name only
 // ever holds a whole image.
 //
-// Once the pinned image is in place it removes the cache's other allmyram
+// Once the pinned image is in place it removes the cache's older allmyram
 // images (see pruneOld).
 func Ensure(ctx context.Context, cacheDir string, fetch vmpayload.Fetch) (string, error) {
 	raw, err := ensurePinned(ctx, cacheDir, fetch)
@@ -169,22 +170,49 @@ func ensurePinned(ctx context.Context, cacheDir string, fetch vmpayload.Fetch) (
 	return raw, nil
 }
 
-// ownedOld matches the names of files in the cache that only an allmyram
-// runner puts there and that the pinned image makes obsolete: an image of
-// some revision, packed or unpacked, the temporary file an interrupted
-// download or unpack of one left, and the gvisor.tar.zstd that runners from
-// before the VM image carried gVisor kept (nothing reads it now). The match
-// is on the whole name, so a file someone else put in the directory stays.
-var ownedOld = regexp.MustCompile(
-	`^(?:allmyram-vm-` + imageRevision + `\.raw(?:\.zst)?` +
-		`|\.allmyram-vm-` + imageRevision + `\.raw(?:\.zst)?\.tmp-.+` +
-		`|gvisor\.tar\.zstd)$`)
+// imageName matches the names of the files an allmyram runner puts in the
+// cache for a VM image: allmyram-vm-<tag>-<rev>.raw.zst, its unpacked
+// allmyram-vm-<tag>-<rev>.raw, and the dot-named temporary file of an
+// interrupted download or unpack of either, whose suffix os.CreateTemp
+// makes of digits. The match is on the whole name, so a file someone else
+// put in the directory stays. Groups: dot, the four numbers of
+// <tag>-<rev> (2150.15.0-4), .zst, tmp suffix.
+var imageName = regexp.MustCompile(`^(\.?)allmyram-vm-([0-9]+)\.([0-9]+)\.([0-9]+)-([0-9]+)\.raw(\.zst)?(\.tmp-[0-9]+)?$`)
 
-// imageRevision is the <tag>-<rev> of an image's name, as in 2150.15.0-4.
-const imageRevision = `[0-9]+\.[0-9]+\.[0-9]+-[0-9]+`
+// obsoleteGvisor is the file runners from before the VM image carried gVisor
+// kept in the cache. Nothing reads it now.
+const obsoleteGvisor = "gvisor.tar.zstd"
 
-// pruneOld removes from cacheDir the regular files ownedOld matches, except
-// the pinned image's two, which it skips by name before it looks at the pattern.
+// olderImage reports whether name is a file of an image older than the
+// pinned one (by tag, then revision), or the obsolete gvisor.tar.zstd. A
+// newer image is not older: `just vm-image-cache` puts the next image in
+// the cache before the runner that pins it is installed, and a restart of
+// the old runner must not delete it.
+func olderImage(name string) bool {
+	if name == obsoleteGvisor {
+		return true
+	}
+	m := imageName.FindStringSubmatch(name)
+	pinned := imageName.FindStringSubmatch(File)
+	if m == nil || pinned == nil {
+		return false
+	}
+	// A temporary file has the dot and the tmp suffix, or neither.
+	if (m[1] != "") != (m[7] != "") {
+		return false
+	}
+	for i := 2; i <= 5; i++ {
+		got, _ := strconv.Atoi(m[i])
+		want, _ := strconv.Atoi(pinned[i])
+		if got != want {
+			return got < want
+		}
+	}
+	return false
+}
+
+// pruneOld removes from cacheDir the regular files olderImage names, except
+// the pinned image's two, which it skips by name first.
 //
 // Ensure calls it once the pinned image is in place, so a runner that can't
 // get the new image keeps what it had. The runner calls Ensure while no VM
@@ -203,7 +231,7 @@ func pruneOld(cacheDir string) {
 	}
 	for _, e := range entries {
 		n := e.Name()
-		if n == File || n == rawFile || !e.Type().IsRegular() || !ownedOld.MatchString(n) {
+		if n == File || n == rawFile || !e.Type().IsRegular() || !olderImage(n) {
 			continue
 		}
 		if err := os.Remove(filepath.Join(cacheDir, n)); err != nil && !errors.Is(err, fs.ErrNotExist) {

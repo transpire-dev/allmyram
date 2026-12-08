@@ -295,7 +295,7 @@ func TestEnsurePrunesOldImages(t *testing.T) {
 	cache := t.TempDir()
 	old := []string{
 		"allmyram-vm-2150.15.0-3.raw.zst", "allmyram-vm-2150.15.0-3.raw",
-		"allmyram-vm-2150.14.2-1.raw.zst", "allmyram-vm-2150.14.2-1.raw",
+		"allmyram-vm-2150.14.2-1.raw.zst", "allmyram-vm-2150.14.2-1.raw", "allmyram-vm-2149.9.9-12.raw",
 		".allmyram-vm-2150.15.0-3.raw.zst.tmp-123", ".allmyram-vm-2150.15.0-3.raw.tmp-456",
 		"gvisor.tar.zstd",
 	}
@@ -303,6 +303,10 @@ func TestEnsurePrunesOldImages(t *testing.T) {
 		"notes.txt", "allmyram-vm-2150.15.0-3.raw.bak", "allmyram-vm-latest.raw",
 		"xallmyram-vm-2150.15.0-3.raw", "allmyram-vm-2150.15.0-3.raw.zst.sig",
 		"gvisor.tar.zst", "gvisor.tar.zstd.sha512",
+		// A newer image, staged by `just vm-image-cache` before the runner that pins it is installed, and its
+		// temporary copy; a temporary name with anything but digits after tmp-.
+		"allmyram-vm-2150.15.0-5.raw.zst", "allmyram-vm-2150.15.0-10.raw", "allmyram-vm-2151.0.0-1.raw.zst",
+		".allmyram-vm-2150.15.0-5.raw.zst.tmp-vm-image-cache", ".allmyram-vm-2150.15.0-3.raw.tmp-456.bak",
 	}
 	writeCacheFiles(t, cache, old...)
 	writeCacheFiles(t, cache, keep...)
