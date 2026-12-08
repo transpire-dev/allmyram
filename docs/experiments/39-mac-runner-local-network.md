@@ -4,8 +4,9 @@
 tailcat server started by launchd as a user agent on the Mac mini (the domain the runner's
 LaunchAgent runs in) fails with `EHOSTUNREACH` ("no route to host") every UDP send it starts to an
 address on the LAN, IPv4 or the on-link IPv6 prefix; the same binary started from an ssh session
-fails none. Sends to the Internet (STUN, DERP) work, and so does a reply to the exact address and
-port a client's packet came from, which is how a direct path sometimes forms anyway. Apple's
+fails none. Sends to the Internet (STUN, DERP) work. In the spike, the sends that reached a client
+went to the exact address and port the client's packets came from, which is how a direct path
+sometimes forms anyway; the real runner also fails some such replies, for reasons not found. Apple's
 TN3179 says launchd agents are not exempt and command-line tools run over ssh are, and the mini's
 network-extension configuration holds a rule for the runner's binary (signing identifier `a.out`,
 `DenyMulticast` true, `MulticastPreferenceSet` true). The unified log records no denial. Granting
@@ -13,7 +14,7 @@ the permission and seeing the failures stop, which only Gavin can do, would sett
 
 For the real runner: today 16,142 of its 18,194 log lines were these failures. Contacts from the
 laptop were relayed more often than direct, and a short job's connections never left the relay
-(34 to 41 ms a round trip in the spike, against 1 ms direct).
+(29 to 41 ms a round trip in the spike, against 1 to 2 ms direct).
 
 **Learning goal:** kata 9y0v. Experiment 38 (`docs/experiments/38-two-clients-one-tailcat-key.md`
 on `wip/client-mux`) found a launchd-started tailcat server on the mini logging `sendto: no route
@@ -22,9 +23,11 @@ Which sends fail, does the direct path survive, is the cause macOS's Local Netwo
 what would a fix need?
 
 **Method.** The Mac mini: macOS 27.2.1 (26B131), user `gavin` (uid 501) logged in at the console
-since 17:32 (`stat -f %Su /dev/console` and `who` both show it). Two Ethernet interfaces on one
-LAN: `en0` 192.168.1.126 and `en1` 192.168.1.166, both also in the on-link IPv6 prefix
-`2601:645:500:a660::/64`. The spike is experiment 38's `spike/tailcat_samekey`, exported with
+since 17:32 (`stat -f %Su /dev/console` and `who` both show it). Two interfaces up on one LAN:
+`en0` 192.168.1.126 and `en1` 192.168.1.166, both also in the LAN's on-link IPv6 prefix. That
+prefix is a global one from the ISP; this record writes it as `2001:db8:0:a660::/64` (the
+documentation prefix) everywhere, logs included, and keeps the interface identifiers and ports.
+The spike is experiment 38's `spike/tailcat_samekey`, exported with
 `git archive origin/wip/client-mux` (`bb2ae20`) into a scratch directory and built there; it was
 never checked out. The darwin binary is linker-signed ad hoc with the signing identifier `a.out`, as
 every Go binary is, and so is the runner's. Fresh keys, a different one per client host (the
@@ -52,24 +55,34 @@ new entry to the mini's Local Network list, which this experiment must not chang
 shown)
 
 ```sh
-# laptop, in a scratch directory
-git -C ~/Programing/allmyram archive origin/wip/client-mux | tar -x -C spike-src
-cd spike-src
-GOOS=darwin GOARCH=arm64 go build -o tcs-darwin ./spike/tailcat_samekey
-GOOS=linux GOARCH=amd64 go build -o tcs-linux ./spike/tailcat_samekey
-A=$(./tcs genkey kA); B=$(./tcs genkey kB)        # kB copied to smaug, 0600
-# A: on the mini, from ssh
-cd /tmp/tcs-lnp-9y0v && nohup ./tcs serve -allow "$A,$B" -addrfile addr.txt > serve-ssh.log 2>&1 < /dev/null &
-# B: on the mini, from ssh
-launchctl submit -l org.spike.lnp9y0v.submit -o /tmp/tcs-lnp-9y0v/serve-submit.log \
-  -e /tmp/tcs-lnp-9y0v/serve-submit.log -- /tmp/tcs-lnp-9y0v/tcs serve -allow "$A,$B" \
-  -addrfile /tmp/tcs-lnp-9y0v/addr.txt
-launchctl print gui/501/org.spike.lnp9y0v.submit     # domain = gui/501, spawn type = daemon (3)
-# each case: both clients together for 30 s
-./tcs dial -key kA -addr @addr.txt -secs 30 -tag laptop    # laptop
-./tcs dial -key kB -addr @addr.txt -secs 30 -tag smaug     # smaug
-launchctl remove org.spike.lnp9y0v.submit
-# relayed round trip, against a fresh server started as in A
+# laptop (macOS arm64), in a scratch directory
+mkdir spike-src
+git -C ~/Programing/allmyram archive bb2ae20 | tar -x -C spike-src
+(cd spike-src && go build -o ../tcs ./spike/tailcat_samekey)       # laptop and mini
+(cd spike-src && GOOS=linux GOARCH=amd64 go build -o ../tcs-linux ./spike/tailcat_samekey)
+A=$(./tcs genkey kA); B=$(./tcs genkey kB)   # each prints its public key; the files hold the private keys
+ALLOW="$A,$B"                                # expanded on the laptop inside the ssh commands below
+ssh gavins-mac-mini "bash -c 'mkdir -m 700 /tmp/tcs-lnp-9y0v'"; scp tcs gavins-mac-mini:/tmp/tcs-lnp-9y0v/tcs
+ssh smaug "bash -c 'mkdir -m 700 /tmp/tcs-lnp-9y0v'"; scp tcs-linux smaug:/tmp/tcs-lnp-9y0v/tcs
+scp kB smaug:/tmp/tcs-lnp-9y0v/kB; ssh smaug chmod 600 /tmp/tcs-lnp-9y0v/kB
+
+# case A, the server from ssh
+ssh gavins-mac-mini "bash -c 'cd /tmp/tcs-lnp-9y0v && nohup ./tcs serve -allow $ALLOW -addrfile addr.txt > serve-ssh.log 2>&1 < /dev/null &'"
+# case B, the server as a launchd job submitted from ssh
+ssh gavins-mac-mini "bash -c 'launchctl submit -l org.spike.lnp9y0v.submit -o /tmp/tcs-lnp-9y0v/serve-submit.log -e /tmp/tcs-lnp-9y0v/serve-submit.log -- /tmp/tcs-lnp-9y0v/tcs serve -allow $ALLOW -addrfile /tmp/tcs-lnp-9y0v/addr.txt < /dev/null'"
+ssh gavins-mac-mini launchctl print gui/501/org.spike.lnp9y0v.submit   # domain = gui/501, spawn type = daemon (3)
+
+# each case, once the server has written addr.txt: hand it to both clients (0600), then
+# start both dials together for 30 s
+ssh gavins-mac-mini cat /tmp/tcs-lnp-9y0v/addr.txt > addr.txt; chmod 600 addr.txt
+scp addr.txt smaug:/tmp/tcs-lnp-9y0v/addr.txt
+ssh smaug "bash -c 'cd /tmp/tcs-lnp-9y0v && ./tcs dial -key kB -addr @addr.txt -secs 30 -tag smaug'" &
+./tcs dial -key kA -addr @addr.txt -secs 30 -tag laptop
+# end of case A, and of case B
+ssh gavins-mac-mini "bash -c 'pkill -f \"tcs serve -allow\"'"
+ssh gavins-mac-mini launchctl remove org.spike.lnp9y0v.submit
+
+# relayed round trip: a fresh server as in case A, its addr.txt fetched again, then
 TS_DEBUG_ALWAYS_USE_DERP=1 ./tcs dial -key kA -addr @addr.txt -secs 20 -tag relayed
 ```
 
@@ -85,10 +98,10 @@ Every failure in B was a disco ping to a LAN candidate of a client; none was a p
 
 ```text
 20:28:59.096 tailcat: magicsock: disco: failed to send ping tx=7f91c61a1d5a padding=0 to 192.168.1.154:54385 [XhVew]: write udp4 0.0.0.0:59896->192.168.1.154:54385: sendto: no route to host
-20:28:59.096 tailcat: magicsock: disco: failed to send ping tx=b1ec5edd0e95 padding=0 to [2601:645:500:a660:4cc:b882:d551:dd30]:54385 [XhVew]: write udp6 [::]:62053->[2601:645:500:a660:4cc:b882:d551:dd30]:54385: sendto: no route to host
-20:28:59.097 tailcat: magicsock: disco: node [XhVew] d:2097b776a5998b4e now using [2601:645:500:a660:4cc:b882:d551:dd30]:49950 mtu=1360 tx=0ba0a7fcbc67
-20:28:59.176 tailcat: magicsock: disco: failed to send ping tx=3928d66c9425 padding=0 to [2601:645:500:a660:9630:504:41ce:8338]:57932 [l+CAa]: write udp6 [::]:62053->[2601:645:500:a660:9630:504:41ce:8338]:57932: sendto: no route to host
-20:28:59.176 tailcat: magicsock: disco: node [l+CAa] d:134d561f28ae7f0f now using [2601:645:500:a660:9630:504:41ce:8338]:45249 mtu=1360 tx=2ebd46839f60
+20:28:59.096 tailcat: magicsock: disco: failed to send ping tx=b1ec5edd0e95 padding=0 to [2001:db8:0:a660:4cc:b882:d551:dd30]:54385 [XhVew]: write udp6 [::]:62053->[2001:db8:0:a660:4cc:b882:d551:dd30]:54385: sendto: no route to host
+20:28:59.097 tailcat: magicsock: disco: node [XhVew] d:2097b776a5998b4e now using [2001:db8:0:a660:4cc:b882:d551:dd30]:49950 mtu=1360 tx=0ba0a7fcbc67
+20:28:59.176 tailcat: magicsock: disco: failed to send ping tx=3928d66c9425 padding=0 to [2001:db8:0:a660:9630:504:41ce:8338]:57932 [l+CAa]: write udp6 [::]:62053->[2001:db8:0:a660:9630:504:41ce:8338]:57932: sendto: no route to host
+20:28:59.176 tailcat: magicsock: disco: node [l+CAa] d:134d561f28ae7f0f now using [2001:db8:0:a660:9630:504:41ce:8338]:45249 mtu=1360 tx=2ebd46839f60
 ```
 
 The pattern: the server's ping to the laptop's address `...:dd30` on port 54385 failed, and its
@@ -97,7 +110,7 @@ became the path. The same for smaug (`...:8338`, 57932 failed, 45249 used). Ever
 failures went to an address and port the client had not sent from. Both clients still got a direct
 path at 1 ms, because each client's packets reached the server first and the server could answer
 them. In all, the B server tried 8 distinct LAN addresses (`192.168.1.154`, seven in
-`2601:645:500:a660::/64`), all failing to the ports clients had not sent from.
+`2001:db8:0:a660::/64`), all failing to the ports clients had not sent from.
 
 Other destinations, under launchd (B):
 
@@ -200,7 +213,7 @@ revision of 2026-10-06; quotes are exact)
 | --- | --- |
 | all lines | 18,194 |
 | `sendto: no route to host` | 16,142 (14,964 pings, 1,178 pongs); no other `sendto` error |
-| pings by destination | 11,409 to `2601:645:500:a660::/64`, 3,536 to `192.168.1.0/24` |
+| pings by destination | 11,423 to `2001:db8:0:a660::/64`, 3,541 to `192.168.1.0/24` |
 | pongs by destination | 1,053 to `192.168.1.3` (smaug), 83 to smaug's `...:8338`, 42 to the laptop's `192.168.1.189` |
 | `now using` (a direct path chosen) | 71: 64 to the laptop's `...:dd30`, 7 to `[y4TzV]` (3 to `192.168.1.3`, 1 to `...:8338`, 3 to `...:cc0e:41bc:ce01:9aa`) |
 | `new contact` from the laptop's key `[lNC2/]` | 58 `via=direct`, 93 `via=derp` |
@@ -234,17 +247,18 @@ against 1 to 2 ms.
 **Established**
 
 - Under launchd in `gui/501`, the runner's own context, a tailcat server's UDP sends to LAN
-  addresses (RFC 1918 IPv4 and the on-link global IPv6 prefix) fail with `EHOSTUNREACH`, unless
-  they go to the exact address and port a packet just came from. From ssh, the same binary's sends
-  all succeed. Sends to the Internet work in both.
+  addresses (RFC 1918 IPv4 and the on-link global IPv6 prefix) fail with `EHOSTUNREACH`. In case B
+  all 18 failures were pings to client ports the clients had not sent from, and the two sends that
+  got through (one per client) went to the address and port that client's packets came from; each
+  became that client's direct path. From ssh, the same binary's sends all succeed. Sends to the
+  Internet work in both.
 - This is the difference TN3179 documents: ssh-started command-line tools are exempt from Local
   Network privacy; launchd agents are not. The mini's network-extension configuration has a rule
   for the runner's path with `DenyMulticast` true and `MulticastPreferenceSet` true. No other cause
   that fits was found (the route exists, the firewall is not involved because the ssh-started
   binary gets through, and only local destinations fail).
-- The real runner fails the same way all day: 89 % of today's log lines. Short client connections
-  (a warm job, `status`) stay on the relay; longer ones can go direct when the client's own packets
-  reach the runner first.
+- The real runner fails the same way all day: 89 % of today's log lines. Both warm jobs
+  stayed on the relay; the cold job's connection went direct after about 14 s.
 
 **Not established**
 
@@ -254,7 +268,8 @@ against 1 to 2 ms.
   whether the System Settings list shows it, and under what name.
 - Whether a grant survives an upgrade. The binary keeps its path, but its UUID and code hash change
   with every build, and its identifier `a.out` is the same for every Go binary.
-- Why the runner's IPv4 pongs to smaug fail when the spike's replies got through.
+- When a reply gets through. The spike's two did; the real runner failed 1,178 pongs, which are
+  replies to the address and port a ping came from, mostly over IPv4 to smaug.
 - Whether this causes experiment 38's reversed same-key behaviour under launchd (the second
   client's handshakes went unanswered). Plausible, since the server can only answer the address a
   packet came from, but not shown.
@@ -269,15 +284,33 @@ At the mini's screen (or over Screen Sharing):
 2. If it is listed, turn it on. If it is not, try the add (+) button (macOS 27.2;
    TN3179 names it without saying what it accepts) to add
    `/Users/gavin/Library/Application Support/allmyram/bin/allmyram` and turn it on.
-3. Without restarting the runner, check the log stops growing failures:
-   `ssh gavins-mac-mini "bash -c 'tail -n 2000 ~/Library/Logs/allmyram/runner.log | grep -c \"no route to host\"'"`
-   a minute apart. If it does not stop, try once more after restarting the agent
-   (`launchctl kickstart -k gui/501/name.allmyram.runner`) at a time no one is running jobs.
-4. From the laptop, run the warm hello-world job above twice: the client's `-verbose` should show
-   `now using` and `via=direct`. Then rerun experiment 38's case b against the real runner
-   (`allmyram status -verbose` during a run with the same key) to see whether the reversal goes.
-5. After the next `allmyram install` upgrade, check the setting again: whether it survives decides
-   what install has to do.
+Before step 2 and again after it, without restarting the runner, run the same probe from the
+laptop, in a scratch git repository, with no other client running against the mini. The VM must
+be running, so run the job once first if it has been idle for 5 minutes:
+
+```sh
+L='~/Library/Logs/allmyram/runner.log'
+n0=$(ssh gavins-mac-mini "bash -c 'wc -l < $L'")
+allmyram run --config ~/.config/allmyram-join/client.json --runner gavins-mac-mini -verbose \
+  --no-compose --image docker.io/library/hello-world:latest --entrypoint "" -- /hello 2> probe.log
+ssh gavins-mac-mini "bash -c 'tail -n +$((n0 + 1)) $L'" > runner-during-probe.log
+grep -c 'no route to host' runner-during-probe.log     # sends that failed during the probe
+grep -E 'now using|via=' runner-during-probe.log probe.log   # direct (now using, via=direct) or relayed only
+```
+
+Before the grant this gave failures and no `now using` (the warm jobs above). Granted, it should
+give no `no route to host` and a `now using` on both sides. If the failures stay, the grant may
+need a runner restart (`launchctl kickstart -k gui/501/name.allmyram.runner`, at a time no one is
+running jobs) and the probe again.
+
+3. Then experiment 38's case b against the real runner: start a run of a minute or more, and
+   while it runs, from a second terminal with the same client config,
+   `allmyram status --config ~/.config/allmyram-join/client.json --runner gavins-mac-mini -verbose <run id>`
+   (flags before the run id). So far it answered only after the run ended. If the reversal came
+   from this, it should now answer at once, and the run's own client may then stall instead, as
+   experiment 38 found against a server started from ssh (one key, two clients: the later wins).
+4. After the next `allmyram install` upgrade, look at the Local Network list again and rerun the
+   probe: whether the grant survives decides what install has to do.
 
 **What `allmyram install` would have to do** (options for Gavin to choose between; none built)
 
