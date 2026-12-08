@@ -5,10 +5,11 @@ These runs went from Gavin's laptop (macOS 27.2, arm64) over tailcat on
 two runners that were already installed and unchanged: smaug (Debian 13,
 x86-64) and the Mac mini `gavins-mac-mini` (macOS 27.2.1, arm64, runner
 started by launchd). The change is client-side only, so nothing was installed
-on either. The client under test was built from `wip/client-mux` at the
-review-fix commit after 12d3bc5 (the figures marked "(a)" below), and, for the
-idle exit and the killed-holder run, the commit after that; the comparison
-client was built from `origin/wip/cluster-integration`, which has no tunnel
+on either. The client under test was built from `wip/client-mux` at 12d3bc5
+for steps 1 to 4 (the sampled holder in step 4 included), and from a working tree between 12d3bc5 and
+b3fe830 (in which the starter is given the config path as the client was given it, and
+a holder that no longer owns its directory leaves its files alone) for step 5; the
+comparison client was built from `origin/wip/cluster-integration`, which has no tunnel
 and dials directly. The design is
 [the client tunnel design](../superpowers/specs/2026-12-07-client-tunnel-sharing-design.md);
 the failure it removes is [experiment 38](../experiments/38-two-clients-one-tailcat-key.md).
@@ -78,8 +79,8 @@ and direct trials alternating:
 All six exited 0. Through the tunnel the three runs agree within 2 s (about 7.8 MiB/s);
 direct, they range from 41 to 101 s. I do not know why the direct runs varied or why
 the first two were slow (other sessions, the Wi-Fi, or smaug's disk are all
-possible, and nothing was recorded to tell them apart), so this shows no cost from the extra
-copy through the tunnel, not that it is faster. In the prototype, a copy through
+possible, and nothing was recorded to tell them apart), so this shows no slowdown through the
+tunnel in these trials; the cost of the extra copy is not measured. In the prototype, a copy through
 `ProxyConns` on this machine ran at 22 to 38 MiB/s per direction (spec,
 prototype results), which is above what the link gave here.
 
@@ -108,7 +109,7 @@ tunnel starts for a command that connects at once.
 - The tunnel went 61 s after that `status` ended (the command ended 21:37:06;
   the log shows `idle, closing client` at 21:38:07.659 and `nothing left to hold; exiting` at 21:38:07.763).
   The directory then held `lock` and `log`; the sockets and `config` were gone.
-- Kill the holder mid-run (the commit after 12d3bc5): a `run` printing a line every 5 s,
+- Kill the holder mid-run (that working tree): a `run` printing a line every 5 s,
   `kill -9` of the tunnel at 21:39:07 after the third line:
 
 ```text
@@ -132,18 +133,22 @@ allmyram: run r-be70f0bcb866daa3 used 18.3 MiB of memory at its peak ...
 Not run: it needs the laptop to sleep. With a run going to a runner on the
 LAN:
 
-1. In one terminal, `allmyram run --runner smaug --image docker.io/library/alpine:3.20 -- sh -c 'for i in $(seq 1 120); do echo tick $i; sleep 2; done'`.
+1. In a scratch git repository with one commit, in one terminal, `allmyram run --config ~/.config/allmyram-join/client.json --runner smaug --image docker.io/library/alpine:3.20 -- sh -c 'for i in $(seq 1 120); do echo tick $i; sleep 2; done'`.
 2. Close the lid for about a minute (a minute is longer than the tailcat
    Client's 1 minute idle close, which does not run while the laptop sleeps, but the tunnel's connection is as
    idle as it can be), open it, and watch that terminal.
-3. Expected: within about 30 s of waking, `allmyram: lost the connection to
-   runner "smaug": ... reconnecting` and the ticks carry on without a repeat or a gap
-   (the runner kept the job going and the client resumes from its offset). If it prints
-   nothing for more than a minute, note the time; `cat` the log named by
-   `allmyram status --runner smaug -verbose r-ANY 2>&1 | head -1` and look for `dial failed` lines around the wake.
-4. In a second terminal, `allmyram status --runner gavins-mac-mini r-ANY` right after waking should answer
-   (an unknown run ID is an answer) and not wait for smaug's run.
-5. Repeat after switching Wi-Fi networks mid-run instead of sleeping.
+3. Expected: within about 30 s of waking the ticks carry on in order, without a repeat or a
+   gap, and the run finishes with exit 0. A line `allmyram: lost the connection to runner
+   "smaug": ... reconnecting` before they resume is normal, and its absence is too (the
+   connection may survive the sleep). If it prints
+   nothing for more than a minute, note the time; read the log named by
+   `allmyram status --config ~/.config/allmyram-join/client.json --runner smaug -verbose r-ANY 2>&1 | head -1` and look for `dial failed` lines around the wake.
+4. Before sleeping, start a second run, the same command with `--runner gavins-mac-mini`, in a
+   third terminal. After waking, both runs should carry on in order: smaug's recovery must not
+   disturb the mini's stream. In a fourth terminal, `allmyram status --config
+   ~/.config/allmyram-join/client.json --runner smaug r-ANY` (an unknown run ID is an answer)
+   should answer within a few seconds of waking.
+5. Repeat, switching Wi-Fi networks mid-run instead of sleeping.
 
 What the prototype showed instead (spec, prototype results): a tailcat Client
 whose server restarted never recovers by itself, a new one connects in

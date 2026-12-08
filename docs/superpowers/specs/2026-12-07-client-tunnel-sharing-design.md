@@ -109,13 +109,17 @@ Before building, the inferred parts were checked (`spike/lockpid`,
   one server took 23.0 s (22 MiB/s per direction) while 25,733 small echoes ran to the
   other server, none bad. A server that closed its stream abruptly after 4 MiB
   ended that local connection (a broken pipe on the client's write) and left the
-  other stream to the same server working; a local client that vanished
+  other stream to the same server working (a 2 KiB echo to that server
+  succeeded alongside it; it may have finished before the cutoff, so this does
+  not show a stream surviving the close); a local client that vanished
   mid-transfer left the goroutine count where it was (+2, noise).
 - **A `Client` whose server restarted does not recover; a new `Client`
   connects at once.** Killing a server process and starting it again with the
   same key file (so the same address): the same `Client`'s dials timed out,
-  every 20 s attempt for 2 minutes 20 seconds (7 attempts) in one run and 60 s in
-  another, where a new `Client` with the same key connected in 97 ms. A stream
+  each at its 20 s limit: 7 attempts in a first run (2 minutes 20 seconds; its log
+  was overwritten by a later run, so only this count is left), and 3 attempts (60 s)
+  for each of two servers in the run whose log is kept; a new `Client` with the same key
+  connected in 97 ms. A stream
   open across the restart gets no reset and no error: it just stops answering
   (a read deadline of 60 s expired). So replacing the `Client` after a
   failed dial is required, not optional, and the SSH keepalive (15 s) is
@@ -184,7 +188,7 @@ the client does, and ID is the socket id the starting client needs):
   flight. With no `Client`, no connection and no pending dial it unlinks its
   sockets, accepts for 100 ms more (anything that arrived is served, and the
   holder listens again and cancels the exit; the sockets are bound again, since
-  a listener keeps its path only while it exists), and exits, releasing the lock last. It also exits at once, closing its Clients and leaving the directory's files
+  a listener keeps its path only while it exists), and exits, releasing the lock last. It also exits at its next check (once a second), closing its Clients and leaving the directory's files
   alone, when its lock file is no longer the file at the path or its config file
   is gone (the directory was removed or cleared under it). It does not wind
   down in the first 10 s after `ready`, so the command that started it can
@@ -208,9 +212,10 @@ again (unmeasured).
 `<kid>` and `<mid>` from its own config and connects to the socket. If there
 is none, or it refuses the connection (a killed holder leaves its path behind), it starts `allmyram tunnel`, detached (`setsid`), with the socket id
 it wants and an inherited pipe, and waits on the pipe (no polling) up to one
-startup deadline of 12 s, which the started process shares and budgets
-inside. A client that finds the socket still refusing after the pipe's answer
-tries again, up to three starts. The started process first reads the config. If the config does not
+startup deadline of 12 s, which the started process counts from its own start
+(the client waits for its pipe up to 15 s, to hear the process say it gave up).
+A client that finds the socket still refusing after the pipe's answer retries the connection, and then starts again, up to three
+starts, each with its own 12 s, as long as the caller's context allows. The started process first reads the config. If the config does not
 produce the requested id (the member was removed, or the client's config is
 older than the file), it exits at once with a clear error, signalling no
 holder; the client reloads its config once and retries, and a removed member
@@ -243,8 +248,11 @@ the new one's binding.
 So there is one start path for a first start, a crash and a config change,
 and the client always waits on one thing, the pipe. The old holder releases
 the lock last (after its `Client`s are closed), so two `Client`s with one
-key never overlap, and a racing child that wrongly signals a fresh holder
-costs a restart, not a second holder.
+key never overlap in a handover through the one lock file, and a racing child
+that wrongly signals a fresh holder costs a restart, not a second holder. If
+someone deletes the run directory under a live holder, a replacement can lock
+a new file before the old holder's next check (within a second) closes its
+Clients; the design does not guard against that.
 
 ### Restart: config changes are restarts
 
