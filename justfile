@@ -128,8 +128,7 @@ test-hoard RUNNER $ARGS="./...":
         1) echo "test-hoard: the tests failed on {{RUNNER}} (see above)" >&2 ;;
         124) echo "test-hoard: the job hit its time limit on {{RUNNER}}" >&2 ;;
         125) echo "test-hoard: allmyram failed, {{RUNNER}} refused the job or it never started (see allmyram's message above); check the runner name against: $client info ${config[*]-}" >&2 ;;
-        126) echo "test-hoard: exit 126, lost {{RUNNER}} or could not confirm a cancel (allmyram says which, above)" >&2 ;;
-        130) echo "test-hoard: cancelled" >&2 ;;
+            130) echo "test-hoard: cancelled" >&2 ;;
         *) echo "test-hoard: exit status $rc from allmyram or the job (see above)" >&2 ;;
     esac
     exit $rc
