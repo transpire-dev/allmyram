@@ -5,6 +5,7 @@ package tunnel
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -230,6 +231,10 @@ func TestDialFailureReachesTheClientNamingTheLog(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), s.LogPath()) {
 		t.Fatalf("read after a failed upstream dial gave %v; want an error naming %s", err, s.LogPath())
 	}
+	// The SSH client retries what is an EOF and refuses the rest.
+	if !errors.Is(err, io.EOF) {
+		t.Errorf("the error %v does not wrap io.EOF, so the SSH client would take it for a refusal", err)
+	}
 	log, _ := os.ReadFile(s.LogPath())
 	if !strings.Contains(string(log), "dial") {
 		t.Errorf("the log does not say what failed:\n%s", log)
@@ -411,4 +416,53 @@ func TestDialRefusesToStartATunnelFromAnotherTestBinary(t *testing.T) {
 	if len(tunnelProcesses(t, cfg)) != 0 {
 		t.Error("a tunnel was started")
 	}
+}
+
+func TestCancelledDialStartsNothing(t *testing.T) {
+	home := shortHome(t)
+	cfg := writeConfig(t, filepath.Join(home, "c"), "tc.json", map[string]string{"smaug": "tcpbogus"})
+	killHolders(t, cfg)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := Dial(ctx, cfg, "smaug", nil); !errors.Is(err, context.Canceled) {
+		t.Errorf("Dial with a cancelled context gave %v", err)
+	}
+	if n := len(tunnelProcesses(t, cfg)); n != 0 {
+		t.Errorf("%d tunnel process(es) after a cancelled Dial", n)
+	}
+}
+
+func TestDialRefusesWhenTailcatWouldLogTheAddress(t *testing.T) {
+	t.Setenv("TS_DEBUG_ADDR", "1")
+	home := shortHome(t)
+	cfg := writeConfig(t, filepath.Join(home, "c"), "tc.json", map[string]string{"smaug": "tcpbogus"})
+	killHolders(t, cfg)
+	if _, err := dial(t, cfg, "smaug"); err == nil || !strings.Contains(err.Error(), "TS_DEBUG_ADDR") {
+		t.Errorf("Dial with TS_DEBUG_ADDR set gave %v", err)
+	}
+}
+
+// A holder whose lock file was removed and recreated, as when the directory
+// was cleared, must not stay beside the holder that replaces it, even though
+// the new holder's config file is there.
+func TestHolderLeavesWhenItsLockFileIsReplaced(t *testing.T) {
+	t.Setenv("TUNNEL_TEST_MIN_LIFE", "10m")
+	home := shortHome(t)
+	cfg := writeConfig(t, filepath.Join(home, "c"), "tc.json", map[string]string{"smaug": "tcpbogus"})
+	killHolders(t, cfg)
+	c, err := dial(t, cfg, "smaug")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Close()
+	s, _ := Load(cfg)
+	old := holderPid(t, cfg)
+	if err := os.Remove(s.LockPath()); err != nil {
+		t.Fatal(err)
+	}
+	// Someone else's lock file, in the same place, with a config file beside it.
+	if err := os.WriteFile(s.LockPath(), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the old holder to leave", func() bool { return syscall.Kill(old, 0) != nil })
 }

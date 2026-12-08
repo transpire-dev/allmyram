@@ -210,3 +210,79 @@ func TestSocketPathTooLongIsRefused(t *testing.T) {
 		t.Errorf("a %d-byte socket path gave %v", len(s.SocketPath(s.Members[0])), err)
 	}
 }
+
+func TestNameInRunnersAndSinksIsRefused(t *testing.T) {
+	home := shortHome(t)
+	dir := filepath.Join(home, "c")
+	path := writeConfig(t, dir, "tc.json", map[string]string{"both": "tcpAAAA"})
+	data, _ := os.ReadFile(path)
+	var cfg laptopdir.Config
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Sinks = map[string]laptopdir.SinkEntry{"both": {Address: "tcpAAAA"}}
+	data, _ = json.Marshal(cfg)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(path); err == nil || !strings.Contains(err.Error(), "both a runner and a sink") {
+		t.Errorf("Load gave %v", err)
+	}
+}
+
+// The client reads tailcat.json beside the config path it was given, even
+// when that is a symlink; so must the tunnel.
+func TestKeyBesideASymlinkedConfigIsTheClients(t *testing.T) {
+	home := shortHome(t)
+	real := writeConfig(t, filepath.Join(home, "real"), "other.json", map[string]string{"smaug": "tcpAAAA"})
+	// writeConfig named the key explicitly; drop that, so the default applies.
+	data, _ := os.ReadFile(real)
+	var cfg laptopdir.Config
+	json.Unmarshal(data, &cfg)
+	cfg.TailcatKey = ""
+	data, _ = json.Marshal(cfg)
+	os.WriteFile(real, data, 0o600)
+	linkDir := filepath.Join(home, "link")
+	os.MkdirAll(linkDir, 0o700)
+	// The key the client finds beside the symlink, and another beside the target.
+	if _, err := transport.ClientPublicKey(filepath.Join(home, "real", "tailcat.json")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := transport.ClientPublicKey(filepath.Join(linkDir, "tailcat.json")); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(linkDir, "client.json")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Load(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(linkDir, "tailcat.json"); s.KeyPath != want {
+		t.Errorf("key path %s, want %s (beside the symlink, as the client reads it)", s.KeyPath, want)
+	}
+	real, _ = filepath.EvalSymlinks(real) // /tmp is itself a link on a Mac
+	if s.ConfigPath != real {
+		t.Errorf("config path %s, want the real path %s", s.ConfigPath, real)
+	}
+}
+
+func TestSymlinkThenDotDotIsResolvedAsTheKernelDoes(t *testing.T) {
+	home := shortHome(t)
+	real := writeConfig(t, filepath.Join(home, "b"), "tc.json", map[string]string{"smaug": "tcpAAAA"})
+	os.MkdirAll(filepath.Join(home, "b", "sub"), 0o700)
+	os.MkdirAll(filepath.Join(home, "a"), 0o700)
+	if err := os.Symlink(filepath.Join(home, "b", "sub"), filepath.Join(home, "a", "link")); err != nil {
+		t.Fatal(err)
+	}
+	// Not filepath.Join, which would clean "link/.." away before the kernel did.
+	s, err := Load(filepath.Join(home, "a", "link") + "/../client.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	real, _ = filepath.EvalSymlinks(real) // /tmp is itself a link on a Mac
+	if s.ConfigPath != real {
+		t.Errorf("config path %s, want %s", s.ConfigPath, real)
+	}
+}

@@ -113,10 +113,11 @@ func startEchoServer(t *testing.T, dir string, cfg string) (addr string, restart
 		if err := cmd.Start(); err != nil {
 			t.Fatal(err)
 		}
+		started := cmd
+		t.Cleanup(func() { started.Process.Kill(); started.Wait() }) // before it is known to be ready
 		waitFor(t, "the echo server's address", func() bool { b, _ := os.ReadFile(addrFile); return len(b) > 0 })
 	}
 	start()
-	t.Cleanup(func() { cmd.Process.Kill(); cmd.Wait() })
 	b, _ := os.ReadFile(addrFile)
 	return string(b), func() {
 		cmd.Process.Kill()

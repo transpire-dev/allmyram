@@ -50,7 +50,7 @@ type InviteListener struct {
 // log lines are discarded when logOut is nil; otherwise the ones
 // filterTailcatLog keeps, with the address shortened, go to it.
 func ListenInvite(ctx context.Context, logOut io.Writer) (*InviteListener, error) {
-	if err := refuseDebugAddr(); err != nil {
+	if err := RefuseDebugAddr(); err != nil {
 		return nil, err
 	}
 	region, err := pickRegion(ctx)
@@ -135,7 +135,7 @@ type InviteConn struct {
 // returns the connection with that key's public half, which the listener sees
 // as NodeAddr(key). tailcat's log lines are handled as Dial does.
 func DialInvite(ctx context.Context, addr tailcat.Addr, logOut io.Writer) (*InviteConn, key.NodePublic, error) {
-	if err := refuseDebugAddr(); err != nil {
+	if err := RefuseDebugAddr(); err != nil {
 		return nil, key.NodePublic{}, err
 	}
 	k := key.NewNode()
@@ -173,7 +173,7 @@ func (c *InviteConn) Close() error {
 // reads the address and closes it. A runner uses it to tell the laptop where it
 // will be before it starts serving.
 func ServerAddress(ctx context.Context, keyFile string) (tailcat.Addr, error) {
-	if err := refuseDebugAddr(); err != nil {
+	if err := RefuseDebugAddr(); err != nil {
 		return "", err
 	}
 	saved, err := loadOrCreateServerKey(ctx, keyFile)

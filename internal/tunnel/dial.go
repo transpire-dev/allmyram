@@ -18,6 +18,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"allmyram.org/internal/transport"
 )
 
 // startsFromTests is set by this package's TestMain, which makes the test
@@ -34,6 +36,11 @@ var loggedPaths sync.Map
 // is told once where the holder's log is, which is where tailcat's own lines
 // go.
 func Dial(ctx context.Context, configPath, name string, logOut io.Writer) (net.Conn, error) {
+	// Checked here as well as where tailcat starts, so that a holder started
+	// without the variable cannot be used to get round the refusal.
+	if err := transport.RefuseDebugAddr(); err != nil {
+		return nil, err
+	}
 	var s *Setup
 	var m Member
 	for attempt := 0; ; attempt++ {
@@ -59,25 +66,29 @@ func Dial(ctx context.Context, configPath, name string, logOut io.Writer) (net.C
 		if c, err := connect(ctx, s, m); err == nil {
 			return c, nil
 		}
+		if err := ctx.Err(); err != nil {
+			return nil, err // a cancelled dial must not start or signal a holder
+		}
 		// No socket, or nothing listens on it: a holder is missing, or runs an
 		// older config.
 		reply, err := startHolder(ctx, s, m)
 		if err != nil {
 			return nil, err
 		}
-		if reply == pipeUnknownMember && attempt == 0 {
-			continue // the config changed since it was read; read it again
-		}
 		if reply == pipeUnknownMember {
+			if attempt == 0 {
+				continue // the config changed since it was read; read it again
+			}
 			return nil, fmt.Errorf("%s names no runner or sink %q", s.ConfigPath, name)
 		}
-		break
+		// A starter that lost the race can report a holder ready just before
+		// the winner clears a killed holder's stale socket: try again.
+		if c, err := connect(ctx, s, m); err == nil {
+			return c, nil
+		} else if attempt >= 2 {
+			return nil, fmt.Errorf("the tunnel started but its socket does not answer: %w; its log is %s", err, s.LogPath())
+		}
 	}
-	c, err := connect(ctx, s, m)
-	if err != nil {
-		return nil, fmt.Errorf("the tunnel started but its socket does not answer: %w; its log is %s", err, s.LogPath())
-	}
-	return c, nil
 }
 
 func connect(ctx context.Context, s *Setup, m Member) (net.Conn, error) {
@@ -108,7 +119,7 @@ func startHolder(ctx context.Context, s *Setup, m Member) (string, error) {
 		return "", err
 	}
 	defer r.Close()
-	cmd := exec.Command(exe, "tunnel", "--config", s.ConfigPath, "--want", m.ID)
+	cmd := exec.Command(exe, "tunnel", "--config", s.ConfigPath, "--key", s.KeyPath, "--want", m.ID)
 	cmd.ExtraFiles = []*os.File{w}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	err = cmd.Start()
@@ -155,7 +166,9 @@ func (c *conn) Read(p []byte) (int, error) {
 		c.heard.Store(true)
 	}
 	if errors.Is(err, io.EOF) && n == 0 && !c.heard.Load() {
-		return 0, fmt.Errorf("the tunnel could not reach the member: it closed the connection before sending anything, and why is in its log, %s", c.logPath)
+		// Wraps EOF so the SSH client counts it as a lost connection, which it
+		// retries, not as the runner refusing the client.
+		return 0, fmt.Errorf("the tunnel could not reach the member (%w): it closed the connection before sending anything, and why is in its log, %s", io.EOF, c.logPath)
 	}
 	return n, err
 }

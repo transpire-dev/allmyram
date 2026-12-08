@@ -28,7 +28,9 @@ another file.
 
 `run`, `attach`, `status` and `cancel` take `--runner NAME`, the runner's
 name in `client.json`. They, `invite` and `join` take `--verbose`, which
-also prints tailcat's connection log to stderr.
+shows tailcat's connection log: `invite` and `join` print it to stderr;
+`run`, `attach`, `status` and `cancel` print the path of the tunnel's log
+(see [the tunnel](#the-tunnel)), which holds it.
 
 ### On a runner or the sink
 

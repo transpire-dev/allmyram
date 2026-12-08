@@ -21,6 +21,8 @@ import (
 	"sort"
 	"syscall"
 
+	"tailscale.com/types/key"
+
 	"allmyram.org/internal/laptopdir"
 	"allmyram.org/internal/transport"
 )
@@ -45,6 +47,10 @@ type Setup struct {
 	ConfigPath string
 	// KeyPath is the client's tailcat key file.
 	KeyPath string
+	// Key is the key read from KeyPath when the setup was loaded. A holder makes
+	// every tailcat Client from it, so a key file replaced under a running
+	// holder cannot give the old holder's directory a Client with a new key.
+	Key key.NodePrivate
 	// KID is the first 16 hex of sha256 of the client's tailcat public key:
 	// one holder per client key.
 	KID string
@@ -53,34 +59,51 @@ type Setup struct {
 	Members []Member
 }
 
-// Load reads the config at path and works out the tunnel's names for it.
-func Load(path string) (*Setup, error) {
-	real, err := filepath.Abs(path)
+// Load reads the config at path and works out the tunnel's names for it. The
+// client's tailcat key is the one the client itself uses: the config's
+// tailcat_key, or tailcat.json beside the config as given (not beside the
+// target of a symlink).
+func Load(path string) (*Setup, error) { return LoadWithKey(path, "") }
+
+// LoadWithKey is Load with the key file named, when it is not empty.
+func LoadWithKey(path, keyPath string) (*Setup, error) {
+	given, err := filepath.Abs(path)
 	if err != nil {
 		return nil, err
 	}
-	if real, err = filepath.EvalSymlinks(real); err != nil {
+	// Symlinks are resolved before ".." is, as the kernel does.
+	real, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return nil, err
+	}
+	if real, err = filepath.Abs(real); err != nil {
 		return nil, err
 	}
 	cfg, err := laptopdir.ReadConfig(real)
 	if err != nil {
 		return nil, err
 	}
-	keyPath := laptopdir.DefaultsBeside(real)(cfg.TailcatKey, laptopdir.TailcatKeyFile)
-	pub, err := transport.LoadClientPublicKey(keyPath)
+	if keyPath == "" {
+		keyPath = laptopdir.DefaultsBeside(given)(cfg.TailcatKey, laptopdir.TailcatKeyFile)
+	}
+	priv, err := transport.LoadClientKey(keyPath)
 	if err != nil {
 		return nil, fmt.Errorf("the client's tailcat identity %s: %w", keyPath, err)
 	}
+	pub := priv.Public()
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return nil, err
 	}
-	s := &Setup{ConfigPath: real, KeyPath: keyPath, KID: hash16(pub.String())}
+	s := &Setup{ConfigPath: real, KeyPath: keyPath, Key: priv, KID: hash16(pub.String())}
 	s.Dir = filepath.Join(home, ".config", "allmyram", "run", s.KID)
 	add := func(name, addr string) {
 		s.Members = append(s.Members, Member{Name: name, Address: addr, ID: hash16(pub.String(), real, name, addr)})
 	}
 	for name, e := range cfg.Runners {
+		if _, both := cfg.Sinks[name]; both {
+			return nil, fmt.Errorf("%s names %q both a runner and a sink; remove one", real, name)
+		}
 		add(name, e.Address)
 	}
 	for name, e := range cfg.Sinks {
@@ -156,6 +179,12 @@ func (s *Setup) EnsureDir() error {
 		info, err := os.Lstat(d)
 		if err != nil {
 			return err
+		}
+		if !info.IsDir() {
+			if info.Mode()&os.ModeSymlink != 0 {
+				return fmt.Errorf("%s is a symlink; the tunnel's directory must be a real directory", d)
+			}
+			return fmt.Errorf("%s is not a directory", d)
 		}
 		if info.Mode()&os.ModeSymlink != 0 {
 			return fmt.Errorf("%s is a symlink; the tunnel's directory must be a real directory", d)

@@ -95,10 +95,10 @@ func Redact(msg string, addr tailcat.Addr) string {
 	return keyToken.ReplaceAllString(msg, "$1:$2…")
 }
 
-// refuseDebugAddr errors when TS_DEBUG_ADDR is set: tailcat then prints the
+// RefuseDebugAddr errors when TS_DEBUG_ADDR is set: tailcat then prints the
 // full connection info, pre-shared key included, via log.Printf, bypassing
 // redactingLogf.
-func refuseDebugAddr() error {
+func RefuseDebugAddr() error {
 	if os.Getenv("TS_DEBUG_ADDR") != "" {
 		return errors.New("TS_DEBUG_ADDR is set; tailcat would log the full address and pre-shared key. Unset it")
 	}
@@ -165,7 +165,7 @@ func (l *Listener) AllowClient(k key.NodePublic) {
 // created, and saved with it, so the address is identical on every later start
 // and no start after the first fetches the DERP map.
 func Listen(ctx context.Context, keyFile string, allowed []key.NodePublic, handlers map[uint16]func(net.Conn)) (*Listener, error) {
-	if err := refuseDebugAddr(); err != nil {
+	if err := RefuseDebugAddr(); err != nil {
 		return nil, err
 	}
 	if len(allowed) == 0 {
@@ -231,7 +231,7 @@ func ClientPublicKey(clientKeyPath string) (key.NodePublic, error) {
 // LoadClientPublicKey returns the node public key of the client identity in
 // clientKeyPath, which must exist: it never creates one.
 func LoadClientPublicKey(clientKeyPath string) (key.NodePublic, error) {
-	k, err := loadClientKey(clientKeyPath)
+	k, err := LoadClientKey(clientKeyPath)
 	if err != nil {
 		return key.NodePublic{}, err
 	}
@@ -251,7 +251,14 @@ func Dial(ctx context.Context, addr tailcat.Addr, clientKeyPath string, logOut i
 // filterTailcatLog keeps are written to it. A failed dial is always reported
 // through the returned error.
 func DialPort(ctx context.Context, addr tailcat.Addr, port uint16, clientKeyPath string, logOut io.Writer) (net.Conn, error) {
-	client, err := NewClient(addr, clientKeyPath, logOut)
+	if err := RefuseDebugAddr(); err != nil {
+		return nil, err
+	}
+	k, err := LoadClientKey(clientKeyPath)
+	if err != nil {
+		return nil, err
+	}
+	client, err := NewClient(addr, k, logOut)
 	if err != nil {
 		return nil, err
 	}
@@ -264,15 +271,10 @@ func DialPort(ctx context.Context, addr tailcat.Addr, port uint16, clientKeyPath
 }
 
 // NewClient makes the tailcat client for the server at addr, as the client
-// identity in clientKeyPath (which must exist; ClientPublicKey creates it). It
-// starts nothing until the first dial, and the caller closes it. Log lines are
-// handled as DialPort's are.
-func NewClient(addr tailcat.Addr, clientKeyPath string, logOut io.Writer) (*tailcat.Client, error) {
-	if err := refuseDebugAddr(); err != nil {
-		return nil, err
-	}
-	k, err := loadClientKey(clientKeyPath)
-	if err != nil {
+// identity k (see LoadClientKey). It starts nothing until the first dial, and
+// the caller closes it. Log lines are handled as DialPort's are.
+func NewClient(addr tailcat.Addr, k key.NodePrivate, logOut io.Writer) (*tailcat.Client, error) {
+	if err := RefuseDebugAddr(); err != nil {
 		return nil, err
 	}
 	client := tailcat.NewClient(addr)
@@ -345,9 +347,9 @@ func loadServerKey(path string) (*serverKeyFile, error) {
 	return &k, nil
 }
 
-// loadClientKey reads the client identity at path. A missing file satisfies
+// LoadClientKey reads the client identity at path. A missing file satisfies
 // errors.Is(err, fs.ErrNotExist).
-func loadClientKey(path string) (key.NodePrivate, error) {
+func LoadClientKey(path string) (key.NodePrivate, error) {
 	var k clientKeyFile
 	if err := readJSON(path, &k); err != nil {
 		return key.NodePrivate{}, err
@@ -359,7 +361,7 @@ func loadClientKey(path string) (key.NodePrivate, error) {
 }
 
 func loadOrCreateClientKey(path string) (key.NodePrivate, error) {
-	k, err := loadClientKey(path)
+	k, err := LoadClientKey(path)
 	if !errors.Is(err, fs.ErrNotExist) {
 		return k, err
 	}
@@ -367,7 +369,7 @@ func loadOrCreateClientKey(path string) (key.NodePrivate, error) {
 	err = writeJSON(path, clientKeyFile{Private: k})
 	if errors.Is(err, fs.ErrExist) {
 		// Another process made it first; theirs is the identity.
-		return loadClientKey(path)
+		return LoadClientKey(path)
 	}
 	if err != nil {
 		return key.NodePrivate{}, err

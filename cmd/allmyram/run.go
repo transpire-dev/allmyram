@@ -42,7 +42,7 @@ func runnerFlag(fs *flag.FlagSet) *string {
 
 // verboseFlag adds --verbose to fs.
 func verboseFlag(fs *flag.FlagSet) *bool {
-	return fs.Bool("verbose", false, "also print tailcat's connection log lines to stderr (hidden by default)")
+	return fs.Bool("verbose", false, "also show tailcat's connection log lines (hidden by default): run, attach, status and cancel print the path of the tunnel's log, which holds them; invite and join print them to stderr")
 }
 
 // stdinIsTerminal reports whether the command was run at a terminal, where

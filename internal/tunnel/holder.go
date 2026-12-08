@@ -35,8 +35,10 @@ var (
 
 // dialTimeout bounds one DialTCPPort. A Client that has lost its server
 // (restarted, or the path under it gone bad) does not answer; one that does
-// answer does so in well under a second.
-var dialTimeout = 20 * time.Second
+// answer does so in well under a second (over a relay, a few). Two attempts
+// have to fit inside the SSH client's 30 s handshake budget, which starts when
+// it connects to the socket.
+var dialTimeout = 10 * time.Second
 
 const (
 	// exitGrace is how long a winding-down holder keeps accepting after it has
@@ -60,6 +62,9 @@ type holder struct {
 	// flight included; accepted counts every one ever accepted.
 	conns, accepted atomic.Int64
 	ready           time.Time
+	// stopped is set when the holder starts to stop; from then on no Client
+	// is made, so the lock is never released with one alive.
+	stopped atomic.Bool
 }
 
 type memberListener struct {
@@ -86,7 +91,13 @@ type dest struct {
 	// overlap, so the old one is closed before the new one is made.
 	bad     bool
 	badFlag atomic.Bool // bad, readable without mu
+	// gen counts the times the bad mark was cleared. A dial that fails marks
+	// the Client bad only if it was admitted in the current generation: one
+	// that was already waiting when bytes proved the Client alive is stale.
+	gen int
 }
+
+var errStopping = errors.New("the tunnel is stopping")
 
 var errDestinationBad = errors.New("an earlier connection to it failed, and it has not answered since; it will be retried once its other connections have ended")
 
@@ -127,11 +138,13 @@ func (h *holder) serve(ctx context.Context, ready func()) error {
 			h.stop()
 			return nil
 		case <-t.C:
-			// The config file is what says this holder is the directory's. If
-			// it is gone, the directory was removed or cleared under us, and
-			// nothing can find the sockets: go, rather than linger.
-			if _, err := os.Lstat(h.s.ConfigFile()); err != nil {
-				h.log.Printf("config file gone (%v); exiting", err)
+			// The lock file this holder holds, and the config file it wrote,
+			// say it is the directory's. If either is gone or replaced, the
+			// directory was removed or cleared under us, a new holder may
+			// already hold a new lock, and nothing can find our sockets: go,
+			// rather than linger beside it.
+			if err := h.stillOwnsDir(); err != nil {
+				h.log.Printf("%v; exiting", err)
 				h.stop()
 				return nil
 			}
@@ -143,6 +156,23 @@ func (h *holder) serve(ctx context.Context, ready func()) error {
 			}
 		}
 	}
+}
+
+// stillOwnsDir reports whether the lock file on disk is the one this process
+// holds, and the config file is there.
+func (h *holder) stillOwnsDir() error {
+	held, err := h.lock.f.Stat()
+	if err != nil {
+		return err
+	}
+	onDisk, err := os.Stat(h.s.LockPath())
+	if err != nil || !os.SameFile(held, onDisk) {
+		return errors.New("the lock file was removed or replaced")
+	}
+	if _, err := os.Lstat(h.s.ConfigFile()); err != nil {
+		return errors.New("the config file is gone")
+	}
+	return nil
 }
 
 // listenUnix listens on path, which a holder that holds the lock owns, so
@@ -205,7 +235,8 @@ func (h *holder) handle(local net.Conn, m Member) {
 	var up net.Conn
 	for attempt := 0; ; attempt++ {
 		var err error
-		if c, err = d.acquire(h); err != nil {
+		var gen int
+		if c, gen, err = d.acquire(h); err != nil {
 			h.log.Printf("%s: %v", d.tag, err)
 			local.Close()
 			return
@@ -217,7 +248,7 @@ func (h *holder) handle(local net.Conn, m Member) {
 			break
 		}
 		h.log.Printf("%s: dial failed: %s", d.tag, transport.Redact(err.Error(), tailcat.Addr(d.addr)))
-		d.dialFailed(c)
+		d.dialFailed(c, gen)
 		if attempt > 0 {
 			local.Close()
 			return
@@ -240,22 +271,25 @@ func (h *holder) dest(addr string) *dest {
 
 // acquire returns the destination's Client, making one if there is none, and
 // counts a stream on it.
-func (d *dest) acquire(h *holder) (*tailcat.Client, error) {
+func (d *dest) acquire(h *holder) (*tailcat.Client, int, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if h.stopped.Load() {
+		return nil, 0, errStopping
+	}
 	if d.bad {
-		return nil, errDestinationBad
+		return nil, 0, errDestinationBad
 	}
 	if d.client == nil {
-		c, err := transport.NewClient(tailcat.Addr(d.addr), h.s.KeyPath, &tagWriter{log: h.log, tag: d.tag})
+		c, err := transport.NewClient(tailcat.Addr(d.addr), h.s.Key, &tagWriter{log: h.log, tag: d.tag})
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		d.client = c
 		h.log.Printf("%s: new client", d.tag)
 	}
 	d.streams++
-	return d.client, nil
+	return d.client, d.gen, nil
 }
 
 // release ends a stream that dialled.
@@ -266,10 +300,10 @@ func (d *dest) release(c *tailcat.Client) {
 }
 
 // dialFailed ends a stream whose dial failed, and marks the Client bad.
-func (d *dest) dialFailed(c *tailcat.Client) {
+func (d *dest) dialFailed(c *tailcat.Client, gen int) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.client == c {
+	if d.client == c && d.gen == gen {
 		d.bad = true
 		d.badFlag.Store(true)
 	}
@@ -295,9 +329,10 @@ func (d *dest) heard(c *tailcat.Client) {
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.client == c {
+	if d.client == c && d.bad {
 		d.bad = false
 		d.badFlag.Store(false)
+		d.gen++
 	}
 }
 
@@ -398,6 +433,7 @@ func (h *holder) closeListeners() {
 // lock is released by the caller afterwards, so a holder started in its place
 // never has a Client alive beside this one's.
 func (h *holder) stop() {
+	h.stopped.Store(true)
 	h.closeListeners()
 	os.Remove(h.s.ConfigFile())
 	h.mu.Lock()
