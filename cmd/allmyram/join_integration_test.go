@@ -214,6 +214,40 @@ func TestRejoinOverTailcatSendsTheRunnersRevocations(t *testing.T) {
 	}
 }
 
+// A laptop that holds a sink record tries to give a runner it has just
+// joined that record. No runner service runs here, so invite keeps trying
+// until it gives up, warns that the runner lacks the record, and still exits
+// 0: the runner has joined.
+func TestInviteOverTailcatGivesTheRunnerTheSinkRecord(t *testing.T) {
+	configPath, _ := laptopWithDayKey(t, time.Hour)
+	setSink(t, configPath, addSink(t, configPath, "collector"))
+	inv := startCLIInvite(t, configPath, "y\n")
+	dir := t.TempDir()
+	stateDir := filepath.Join(dir, "state")
+	if err := os.Mkdir(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	host := newHostKey(t, dir)
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	defer log.SetOutput(os.Stderr)
+	code, _, errs := runCmdIn(t, inv.invite+"\n", "join", "--name", "balrog", "--host-key", host,
+		"--state-dir", stateDir, "--trust-file", filepath.Join(dir, "no-trust.json"))
+	if code != 0 {
+		t.Fatalf("join: code=%d stderr=%q", code, errs)
+	}
+	if c := <-inv.code; c != 0 {
+		t.Fatalf("invite: code=%d stderr=%q", c, inv.stderr.String())
+	}
+	out := strings.Join(<-inv.rest, "\n")
+	if !strings.Contains(out, "balrog joined") || strings.Contains(out, "gave the runner the sink record") {
+		t.Errorf("invite's output %q, want it to say balrog joined and nothing of the sink record", out)
+	}
+	if !strings.Contains(inv.stderr.String(), `runner "balrog" does not hold the sink record yet`) {
+		t.Errorf("invite's stderr %q does not warn that balrog lacks the sink record", inv.stderr.String())
+	}
+}
+
 // The owner answers no: invite and join both fail saying so, the runner's
 // state directory gets nothing but its tailcat key, and the laptop does not
 // record the runner.
@@ -287,8 +321,14 @@ func TestInviteAndJoinSinkOverTailcat(t *testing.T) {
 	if c := <-inv.code; c != 0 {
 		t.Fatalf("invite --sink: code=%d stderr=%q", c, inv.stderr.String())
 	}
-	if out := strings.Join(<-inv.rest, "\n"); !strings.Contains(out, "sink collector joined") {
+	out = strings.Join(<-inv.rest, "\n")
+	if !strings.Contains(out, "sink collector joined") {
 		t.Errorf("invite's output %q does not say the sink joined", out)
+	}
+	// No sink service runs here, so invite tries to send it the runner list
+	// until it gives up, and says how to send it later.
+	if strings.Contains(out, "sent the sink the runner list") || !strings.Contains(inv.stderr.String(), "run `allmyram sync-sink`") {
+		t.Errorf("invite --sink: stdout %q, stderr %q; want a warning naming `allmyram sync-sink` after the runner list could not be sent", out, inv.stderr.String())
 	}
 	if !strings.Contains(inv.stderr.String(), "(new sink)") {
 		t.Errorf("invite's prompt %q does not say a new sink", inv.stderr.String())
