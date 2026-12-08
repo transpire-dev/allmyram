@@ -231,6 +231,21 @@ func TestCheckReadsTheVersionFromStdout(t *testing.T) {
 	}
 }
 
+// A child that holds the output open past the wait, before the tool printed
+// its version, leaves no answer: that is a failure, not a warning.
+func TestCheckRefusesAToolCutOffBeforeItsVersion(t *testing.T) {
+	prev := waitDelay
+	waitDelay = 200 * time.Millisecond
+	t.Cleanup(func() { waitDelay = prev })
+	dir := t.TempDir()
+	fakeTool(t, dir, "git", printing("git version 2.54.0"))
+	limactl := fakeTool(t, dir, "limactl", "(/bin/sleep 2; echo 'limactl version 2.2.1') &")
+	ps := check(context.Background(), "darwin", pathEnv(dir), limactl)
+	if len(ps) != 1 || !ps[0].Refuse {
+		t.Errorf("problems %q, want one refusal", ps)
+	}
+}
+
 // A relative PATH entry is fixed in the PATH, not by installing another git.
 func TestCheckRelativePATHEntryHasItsOwnFix(t *testing.T) {
 	t.Chdir(t.TempDir())

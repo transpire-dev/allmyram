@@ -160,10 +160,11 @@ it, so that a host where every job would fail is refused up front.
 |---|---|---|---|
 | git | on the runner's `PATH`, which its unit sets to systemd's own `PATH` for services, `/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin` | 2.40 or later | the runner checks each snapshot for Git LFS paths with `git check-attr --source`, which git 2.40 added; every other git command and option the runner uses is in git 2.39 |
 
-- **Install** checks git on that `PATH` before it changes anything. A git
-  that is missing, fails `git --version` or is too old stops it with exit
-  status 1 and a message naming the tool, its path, the version found, the
-  version needed and the fix. A version it can't read is printed as a
+- **Install** checks the first git on that `PATH` before it changes
+  anything. A git that is missing, fails `git --version` or is too old stops
+  it with exit status 1 and a message that says which (the `PATH` searched,
+  or the git's path and what `--version` said or the version it reported),
+  the version needed and the fix. A version it can't read is printed as a
   `warning:` and install goes on.
 - **The runner**, at each start, checks before it serves anything. For a
   refusal it logs `host tools: refusing to start problem="..."`, waits a

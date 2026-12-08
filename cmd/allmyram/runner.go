@@ -66,6 +66,11 @@ func serveRunner(ctx context.Context, configPath string, proxyLog io.Writer) err
 		return err
 	}
 	if err := checkHostTools(ctx, cfg, slog.Default(), hostToolsHold); err != nil {
+		// Stopped during the check or its hold: a clean exit, so that systemd
+		// doesn't restart a runner that was asked to stop.
+		if ctx.Err() != nil {
+			return nil
+		}
 		return err
 	}
 	id, err := loadRunnerIdentity(cfg)

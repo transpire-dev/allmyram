@@ -137,9 +137,12 @@ func checkVersion(ctx context.Context, goos string, t tool, path string, env []s
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	cmd.WaitDelay = waitDelay
 	err := cmd.Run()
-	// A tool that exited 0 has answered, whatever its children still hold.
+	// A tool that exited 0 and printed its version has answered, whatever
+	// its children still hold.
 	if errors.Is(err, exec.ErrWaitDelay) && cmd.ProcessState.Success() {
-		err = nil
+		if _, perr := parseVersion(stdout.String()); perr == nil {
+			err = nil
+		}
 	}
 	text := strings.TrimSpace(stdout.String())
 	if err != nil {

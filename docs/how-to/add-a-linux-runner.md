@@ -8,10 +8,11 @@ up.
 
 ## Before you start
 
-- git 2.40 or later in `/usr/local/bin` or `/usr/bin`, from the
-  distribution's package manager; Debian 13 and Bazzite both ship a newer
-  one. Install checks it and refuses with the version it found and what to
-  do. See [Host tools](../reference/linux-runner.md#host-tools).
+- git 2.40 or later, from the distribution's package manager; Debian 13
+  and Bazzite both ship a newer one. The runner runs the first `git` in
+  `/usr/local/sbin`, `/usr/local/bin`, `/usr/sbin` and `/usr/bin`, in that
+  order, so an older copy earlier in that list must be upgraded or removed.
+  Install checks it and refuses with what it found and what to do. See [Host tools](../reference/linux-runner.md#host-tools).
 
 ## Steps
 

@@ -125,8 +125,10 @@ where every job would fail is refused up front.
   and with none of your shell's other variables (`DEVELOPER_DIR`, for one,
   would pick another git), and limactl at `--limactl`, before it changes
   anything. A tool that is missing, fails `--version` or is too old stops it
-  with exit status 1 and a message naming the tool, its path, the version
-  found, the version needed and the fix. A version it can't read is printed
+  with exit status 1 and a message that says which (the `PATH` searched or
+  the path given, or the tool's path and what `--version` said or the
+  version it reported), the version needed and the fix. `--limactl` must
+  name an executable file, by absolute path. A version it can't read is printed
   as a `warning:` and install goes on.
 - **The runner**, at each start, checks before it serves anything. For a
   refusal it logs `host tools: refusing to start problem="..."`, waits a

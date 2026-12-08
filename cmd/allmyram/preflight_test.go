@@ -129,6 +129,31 @@ func TestRunnerStartStoppedMidCheckIsNoRefusal(t *testing.T) {
 	}
 }
 
+// A runner stopped during its check exits cleanly, so that systemd's
+// Restart=on-failure doesn't start it again.
+func TestServeRunnerStoppedDuringTheCheckExitsCleanly(t *testing.T) {
+	hostToolsDir(t, "git version 2.39.5")
+	dir := t.TempDir()
+	runnerJSON, err := json.Marshal(map[string]string{
+		"name": "smaug", "state_dir": filepath.Join(dir, "state"), "repo_dir": filepath.Join(dir, "repos"),
+		"staging_root": filepath.Join(dir, "stage"), "workspace_root": filepath.Join(dir, "ws"),
+		"warden_socket": filepath.Join(dir, "warden.sock"), "trust_file": writeTestTrustFile(t, dir),
+		"host_key": filepath.Join(dir, "host"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	configPath := filepath.Join(dir, "runner.json")
+	if err := os.WriteFile(configPath, runnerJSON, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := serveRunner(ctx, configPath, io.Discard); err != nil {
+		t.Errorf("serveRunner = %v, want nil after a stop", err)
+	}
+}
+
 // serveRunner checks the host's tools before anything else.
 func TestServeRunnerRefusesOldGit(t *testing.T) {
 	hostToolsDir(t, "git version 2.39.5")
