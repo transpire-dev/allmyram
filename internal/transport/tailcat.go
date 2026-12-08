@@ -245,6 +245,23 @@ func Dial(ctx context.Context, addr tailcat.Addr, clientKeyPath string, logOut i
 // filterTailcatLog keeps are written to it. A failed dial is always reported
 // through the returned error.
 func DialPort(ctx context.Context, addr tailcat.Addr, port uint16, clientKeyPath string, logOut io.Writer) (net.Conn, error) {
+	client, err := NewClient(addr, clientKeyPath, logOut)
+	if err != nil {
+		return nil, err
+	}
+	conn, err := client.DialTCPPort(ctx, port)
+	if err != nil {
+		client.Close()
+		return nil, fmt.Errorf("connect over tailcat: %w", err)
+	}
+	return &clientConn{Conn: conn, client: client}, nil
+}
+
+// NewClient makes the tailcat client for the server at addr, as the client
+// identity in clientKeyPath (which must exist; ClientPublicKey creates it). It
+// starts nothing until the first dial, and the caller closes it. Log lines are
+// handled as DialPort's are.
+func NewClient(addr tailcat.Addr, clientKeyPath string, logOut io.Writer) (*tailcat.Client, error) {
 	if err := refuseDebugAddr(); err != nil {
 		return nil, err
 	}
@@ -255,12 +272,7 @@ func DialPort(ctx context.Context, addr tailcat.Addr, port uint16, clientKeyPath
 	client := tailcat.NewClient(addr)
 	client.Key = k
 	client.Logf = clientLogf(addr, logOut)
-	conn, err := client.DialTCPPort(ctx, port)
-	if err != nil {
-		client.Close()
-		return nil, fmt.Errorf("connect over tailcat: %w", err)
-	}
-	return &clientConn{Conn: conn, client: client}, nil
+	return client, nil
 }
 
 // clientConn closes its tailcat client along with the connection.
