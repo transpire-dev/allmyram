@@ -301,7 +301,7 @@ The runner asks the warden for a measurement of each running job:
 
 | | Totals | Walk |
 |---|---|---|
-| What it reads | `statfs` of `/` and `/tmp`: bytes used, exact | a walk of `/` and `/tmp` naming the 5 largest directories of each (the top level of `/`, each entry directly under `/tmp`) |
+| What it reads | `statfs` of `/` and `/tmp`: bytes used, exact | a walk of `/` and `/tmp` naming the 5 largest directories of each (each directory directly under `/` or `/tmp`, with all below it; a file directly in either counts in the totals but is never named) |
 | When | every 10 seconds (`probeEvery`) | when `/tmp` or `/` holds over 256 MiB and has grown since the last walk, and at least a minute after the last (`walkEvery`) |
 | Cost | about 40 ms to start the process | up to 3 seconds per root, of the job's own CPU, and fewer than 2 million entries |
 | Counts | what gVisor holds, in whole pages | only what changed after the job's container started, so the image's own files are left out; allocated bytes, which undercount small files in `/tmp` |

@@ -330,9 +330,8 @@ The job's container runs as the runner's uid and gid, which no image's
 `getpass` and other tools can look the user up, the warden mounts a copy of
 each file over the image's, read-only: the image's own entries, plus
 `allmyram-job:x:UID:GID:allmyram job:/tmp:/bin/sh` and a group
-`allmyram-job:x:GID:`. A job that tries to write a file the warden mounted
-fails with a read-only file system error. The two files are handled
-separately.
+`allmyram-job:x:GID:`. A job can't change either file: writing one fails
+with `Permission denied`. The two files are handled separately.
 
 - If the image already has an entry for the uid, or the gid, that file is
   left as the image has it, and the job runs as that name.
