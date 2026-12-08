@@ -5,10 +5,12 @@ package hostinstall
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 
@@ -31,6 +33,9 @@ type Plan struct {
 	// whether the owner gave one, so an empty list can be told from none.
 	Registries         []string
 	RegistriesFromFlag bool
+	// DataDir is where the runner keeps job data: --data-dir, else the
+	// recorded one, else /var/lib/allmyram. Empty for a sink.
+	DataDir string
 	// Record is what install stores when it succeeds.
 	Record Record
 	// UDPBuffers are the UDP buffer limits install raises for tailcat.
@@ -166,6 +171,14 @@ func PlanInstall(in Inputs, f Facts, invite io.Reader) (Plan, error) {
 		p.Invite = &inv
 	}
 
+	if runner {
+		dataDir, err := planDataDir(in.DataDir, f.Record)
+		if err != nil {
+			return p, err
+		}
+		p.DataDir = dataDir
+	}
+
 	p.UDPBuffers = planUDPBuffers(f.UDPBuffers)
 	if !runner && f.SudoUser == "" {
 		p.Warnings = append(p.Warnings, "add yourself to allmyram-sink to read telemetry: usermod -aG allmyram-sink USER")
@@ -184,6 +197,10 @@ func PlanInstall(in Inputs, f Facts, invite io.Reader) (Plan, error) {
 			r.GPU = "auto"
 		}
 		rec = rec.MergeRole(RoleRunner, &r, nil)
+		rec.DataDir = ""
+		if p.DataDir != libDir {
+			rec.DataDir = p.DataDir
+		}
 	case RoleSink:
 		s := SinkRecord{Name: name}
 		if rec.Sink != nil {
@@ -199,6 +216,66 @@ func PlanInstall(in Inputs, f Facts, invite io.Reader) (Plan, error) {
 	}
 	p.Record = rec
 	return p, nil
+}
+
+// planDataDir decides where the runner keeps job data: the one given, else
+// the recorded one, else the default. An installed runner's data directory
+// is not changed by a rerun: moving it would take stopping the jobs, copying
+// across filesystems and a rule for what is in flight, and install does none
+// of that. Uninstall keeps the data and drops the runner from the record,
+// after which a new directory is accepted.
+func planDataDir(given string, rec Record) (string, error) {
+	current := cmp.Or(rec.DataDir, libDir)
+	if given == "" {
+		return current, nil
+	}
+	if err := ValidateDataDir(given); err != nil {
+		return "", fmt.Errorf("--data-dir: %w", err)
+	}
+	if given != current && rec.Runner != nil {
+		return "", fmt.Errorf("this runner keeps its job data in %s, and --data-dir %s would leave it behind. "+
+			"To move to the new directory, run `sudo allmyram-warden uninstall` (it keeps keys, trust and data), then install again with --data-dir %s. "+
+			"Nothing is moved or deleted for you: what stays in %s is yours to move or delete",
+			current, given, given, current)
+	}
+	return given, nil
+}
+
+// unusableDataRoots are the places the units never let the runner or warden
+// write or even see (ProtectHome, PrivateTmp, ProtectSystem), or that belong
+// to the system.
+var unusableDataRoots = []string{
+	"/home", "/root", "/run", "/tmp", "/var/tmp", "/proc", "/sys", "/dev", "/boot",
+	"/etc", "/usr", "/bin", "/sbin", "/lib", "/lib64",
+}
+
+// ValidateDataDir checks the syntax of a data directory and that it is a
+// place install may use; it looks at no file.
+func ValidateDataDir(p string) error {
+	switch {
+	case !filepath.IsAbs(p):
+		return fmt.Errorf("%q must be an absolute path", p)
+	case strings.ContainsFunc(p, func(r rune) bool { return r <= ' ' || r == 0x7f }):
+		return fmt.Errorf("%q must not contain spaces or control characters: unit files cannot carry them", p)
+	case filepath.Clean(p) != p:
+		return fmt.Errorf("%q must be a clean path (no .., doubled or trailing slashes)", p)
+	case p == "/":
+		return errors.New("the root directory cannot be the data directory")
+	case p == libDir:
+		return nil
+	case strings.HasPrefix(p, libDir+"/"):
+		return fmt.Errorf("%s is inside %s, where allmyram keeps its own files", p, libDir)
+	case strings.HasPrefix(libDir, p+"/"):
+		return fmt.Errorf("%s holds %s, where allmyram keeps its own files", p, libDir)
+	case p == "/var/lib/allmyram-sink" || strings.HasPrefix(p, "/var/lib/allmyram-sink/"):
+		return fmt.Errorf("%s is inside the sink's directory", p)
+	}
+	for _, root := range unusableDataRoots {
+		if p == root || strings.HasPrefix(p, root+"/") {
+			return fmt.Errorf("%s is under %s, which the runner's services cannot use", p, root)
+		}
+	}
+	return nil
 }
 
 // checkKeyPair says whether pub is the public half of the private key priv.

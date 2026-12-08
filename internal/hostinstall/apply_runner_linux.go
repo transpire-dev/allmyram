@@ -98,9 +98,10 @@ var runnerUnits = []unitFiles{
 		containerdTOML, etcDir + "/containerd/runsc.toml", etcDir + "/cni/05-allmyram-egress.conflist"}},
 	{"allmyram-egress", []string{unitDir + "allmyram-egress.service", etcDir + "/egress.nft"}},
 	{"allmyram-warden", []string{unitDir + "allmyram-warden.service", unitDir + "allmyram.slice",
-		unitDir + "allmyram-jobs.slice", polkitRule, etcDir + "/warden.json", installedWarden}},
+		unitDir + "allmyram-jobs.slice", polkitRule, etcDir + "/warden.json", installedWarden,
+		hostrender.WardenDataDirDropIn}},
 	{"allmyram-runner", []string{unitDir + "allmyram-runner.service", runnerConfig, trustPath,
-		hostKeyPath, hostKeyPath + ".pub", installedAllmyram}},
+		hostKeyPath, hostKeyPath + ".pub", installedAllmyram, hostrender.RunnerDataDirDropIn}},
 }
 
 // ApplyRunner installs the runner role as p says, on a host whose facts are
@@ -123,12 +124,16 @@ func ApplyRunner(p Plan, f Facts, stdout, stderr io.Writer) int {
 		}
 	}
 
+	if err := CheckDataDir(p.DataDir); err != nil {
+		return fail(err)
+	}
+
 	fmt.Fprintln(stdout, "== users")
 	if err := ensureUsers(RoleRunner); err != nil {
 		return fail(err)
 	}
 	fmt.Fprintln(stdout, "== directories")
-	if err := ensureRunnerDirs(); err != nil {
+	if err := ensureRunnerDirs(p.DataDir); err != nil {
 		return fail(err)
 	}
 
@@ -143,7 +148,7 @@ func ApplyRunner(p Plan, f Facts, stdout, stderr io.Writer) int {
 	if f.SELinuxPresent {
 		fmt.Fprintln(stdout, "== labels")
 	}
-	if err := applyLabels(BinDir()); err != nil {
+	if err := applyLabels(BinDir(), p.DataDir); err != nil {
 		return fail(err)
 	}
 
@@ -156,8 +161,14 @@ func ApplyRunner(p Plan, f Facts, stdout, stderr io.Writer) int {
 		return fail(err)
 	}
 	// systemd-tmpfiles reads /etc/tmpfiles.d, which a host may not have made.
-	if err := os.MkdirAll(filepath.Dir(tmpfilesRule), 0o755); err != nil {
-		return fail(err)
+	// The data directory's drop-ins go in directories of their own.
+	for _, dir := range []string{filepath.Dir(tmpfilesRule), filepath.Dir(hostrender.WardenDataDirDropIn), filepath.Dir(hostrender.RunnerDataDirDropIn)} {
+		if dir != filepath.Dir(tmpfilesRule) && p.DataDir == libDir {
+			continue
+		}
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return fail(err)
+		}
 	}
 	if err := writeAndLabel(files, f.SELinuxPresent, stdout); err != nil {
 		return fail(err)
@@ -328,7 +339,7 @@ func renderRunner(p Plan) (files []hostrender.File, runnerJSON hostrender.File, 
 	}
 	rendered, err := hostrender.Runner(hostrender.RunnerValues{
 		BinDir: BinDir(), WardenGID: wardenGID, RunnerUID: runnerUID, RunnerGID: runnerGID,
-		Name: p.Name, Registries: regs,
+		Name: p.Name, Registries: regs, DataDir: p.DataDir,
 	})
 	if err != nil {
 		return nil, runnerJSON, err

@@ -11,15 +11,22 @@ import "strings"
 // path prefixes only, so each version's bin directory has its own.
 type equivalence struct{ Target, Path string }
 
-// labelRules are the equivalences allmyram needs for binDir. The paths are
-// experiment 31's.
-func labelRules(binDir string) []equivalence {
-	return []equivalence{
+// labelRules are the equivalences allmyram needs for binDir and a data
+// directory. The paths are experiment 31's. Where the data directory is not
+// /var/lib/allmyram it is labelled as that is, and the directory gVisor
+// makes its root overlay files in as containerd's own store, which is the
+// kind of file containerd's domain already manages.
+func labelRules(binDir, dataDir string) []equivalence {
+	rules := []equivalence{
 		{"/usr/bin", binDir},
 		{"/var/lib/containerd", libDir + "/containerd"},
 		{"/run/containerd", "/run/allmyram/containerd"},
 		{"/var/lib/cni", libDir + "/cni"},
 	}
+	if dataDir != libDir {
+		rules = append(rules, equivalence{libDir, dataDir})
+	}
+	return append(rules, equivalence{"/var/lib/containerd", dataDir + "/warden/overlay"})
 }
 
 // parseEquivalences reads the equivalences out of `semanage fcontext -l -C`:
@@ -51,9 +58,13 @@ func diffEquivalences(want []equivalence, have map[string]string) (add, replace 
 }
 
 // isAllmyramPath reports whether p is one of allmyram's own directories or
-// below one, which is what removeLabels may touch.
-func isAllmyramPath(p string) bool {
-	for _, root := range []string{libDir, "/run/allmyram", "/etc/allmyram"} {
+// below one, which is what removeLabels may touch. dataDir is the data
+// directory the install record names, which may be elsewhere.
+func isAllmyramPath(p, dataDir string) bool {
+	for _, root := range []string{libDir, "/run/allmyram", "/etc/allmyram", dataDir} {
+		if root == "" {
+			continue
+		}
 		if p == root || strings.HasPrefix(p, root+"/") {
 			return true
 		}

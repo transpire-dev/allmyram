@@ -4,6 +4,7 @@
 package hostinstall
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"sort"
@@ -19,6 +20,9 @@ type UninstallPlan struct {
 	Runner, Sink, Shared                bool
 	PurgeRunner, PurgeSink, PurgeShared bool
 	Keep                                Record
+	// DataDir is the runner's data directory as the record had it before
+	// this uninstall: where a purge looks for what to remove.
+	DataDir string
 }
 
 // ErrNothingInstalled is planUninstall's error for a host whose record names
@@ -29,6 +33,7 @@ var ErrNothingInstalled = errors.New("nothing installed: " + RecordPath + " reco
 // empty) takes off a host whose record is r.
 func planUninstall(r Record, role Role, purge bool) (UninstallPlan, error) {
 	var p UninstallPlan
+	p.DataDir = cmp.Or(r.DataDir, libDir)
 	switch role {
 	case "":
 		p.Runner, p.Sink = r.Runner != nil, r.Sink != nil
@@ -62,6 +67,9 @@ func planUninstall(r Record, role Role, purge bool) (UninstallPlan, error) {
 	}
 	p.Shared = p.Keep.Runner == nil && p.Keep.Sink == nil
 	p.PurgeRunner = purge && p.Runner
+	if p.PurgeRunner {
+		p.Keep.DataDir = ""
+	}
 	p.PurgeSink = purge && p.Sink
 	p.PurgeShared = purge && p.Shared
 	return p, nil

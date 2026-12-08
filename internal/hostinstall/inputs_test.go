@@ -25,6 +25,8 @@ func TestParseInstallFlags(t *testing.T) {
 			Inputs{Role: RoleRunner, Join: true, Name: "n", HostKey: "/k", Registries: "/r", GPU: "off", AutoUpdate: "on"}, 0, true, ""},
 		{"sink", []string{"--role", "sink", "--name", "s"}, Inputs{Role: RoleSink, RoleGiven: true, Name: "s"}, 0, true, ""},
 		{"auto-update off", []string{"--auto-update", "off"}, Inputs{Role: RoleRunner, AutoUpdate: "off"}, 0, true, ""},
+		{"data dir", []string{"--data-dir", "/tank/allmyram"}, Inputs{Role: RoleRunner, DataDir: "/tank/allmyram"}, 0, true, ""},
+		{"empty data dir", []string{"--data-dir="}, Inputs{}, 2, false, "--data-dir"},
 		{"no tailnet peer flag", []string{"--tailnet-peer", "100.1.1.1"}, Inputs{}, 2, false, "-tailnet-peer"},
 		{"bad role", []string{"--role", "bogus"}, Inputs{}, 2, false, "--role"},
 		{"bad gpu", []string{"--gpu", "bogus"}, Inputs{}, 2, false, "--gpu"},
@@ -57,6 +59,7 @@ func TestSinkRefusesRunnerFlags(t *testing.T) {
 		{"--host-key", "/k"},
 		{"--registries", "/r"},
 		{"--gpu", "off"},
+		{"--data-dir", "/tank/allmyram"},
 	} {
 		var stderr bytes.Buffer
 		_, code, ok := ParseInstallFlags(append([]string{"--role", "sink"}, flagArgs...), &stderr)

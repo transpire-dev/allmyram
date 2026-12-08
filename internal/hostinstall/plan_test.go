@@ -364,3 +364,130 @@ func TestSinkDoesNotNeedPkcheck(t *testing.T) {
 		t.Fatalf("a sink plan without polkit: %v", err)
 	}
 }
+
+func TestValidateDataDir(t *testing.T) {
+	for _, ok := range []string{"/var/lib/allmyram", "/tank/allmyram", "/mnt/jobs/data", "/srv/allmyram"} {
+		if err := ValidateDataDir(ok); err != nil {
+			t.Errorf("ValidateDataDir(%q) = %v, want nil", ok, err)
+		}
+	}
+	for path, want := range map[string]string{
+		"":                             "absolute",
+		"relative/dir":                 "absolute",
+		"/tank/../etc":                 "clean",
+		"/tank/allmyram/":              "clean",
+		"/tank//allmyram":              "clean",
+		"/":                            "root",
+		"/var":                         "holds /var/lib/allmyram",
+		"/var/lib":                     "holds /var/lib/allmyram",
+		"/var/lib/allmyram/data":       "inside /var/lib/allmyram",
+		"/var/lib/allmyram/containerd": "inside /var/lib/allmyram",
+		"/home/gavin/jobs":             "/home",
+		"/root/jobs":                   "/root",
+		"/run/jobs":                    "/run",
+		"/tmp/jobs":                    "/tmp",
+		"/var/tmp/jobs":                "/var/tmp",
+		"/etc/allmyram":                "/etc",
+		"/usr/local/jobs":              "/usr",
+		"/var/lib/allmyram-sink/jobs":  "allmyram-sink",
+		"/mnt/has space":               "space",
+		"/mnt/new\nline":               "control",
+	} {
+		err := ValidateDataDir(path)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("ValidateDataDir(%q) = %v, want an error naming %q", path, err, want)
+		}
+	}
+}
+
+func TestPlanRecordsTheDataDir(t *testing.T) {
+	in, f := runnerInputs(), goodFacts()
+	in.DataDir = "/tank/allmyram"
+	p, err := PlanInstall(in, f, strings.NewReader(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.DataDir != "/tank/allmyram" || p.Record.DataDir != "/tank/allmyram" {
+		t.Errorf("plan data dir %q, record %q", p.DataDir, p.Record.DataDir)
+	}
+}
+
+// Naming the default is the same as naming nothing: the record stays free of it.
+func TestPlanDefaultDataDirIsNotRecorded(t *testing.T) {
+	for _, given := range []string{"", libDir} {
+		in, f := runnerInputs(), goodFacts()
+		in.DataDir = given
+		p, err := PlanInstall(in, f, strings.NewReader(""))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.DataDir != libDir || p.Record.DataDir != "" {
+			t.Errorf("--data-dir %q: plan %q, record %q, want %q and no record", given, p.DataDir, p.Record.DataDir, libDir)
+		}
+	}
+}
+
+func TestPlanRerunKeepsTheDataDir(t *testing.T) {
+	in, f := runnerInputs(), goodFacts()
+	f.Record = Record{Runner: &RunnerRecord{Name: "smaug", GPU: "auto"}, DataDir: "/tank/allmyram"}
+	p, err := PlanInstall(in, f, strings.NewReader(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.DataDir != "/tank/allmyram" || p.Record.DataDir != "/tank/allmyram" {
+		t.Errorf("a rerun without --data-dir planned %q (record %q), want /tank/allmyram", p.DataDir, p.Record.DataDir)
+	}
+	// Naming the same one again is a rerun too.
+	in.DataDir = "/tank/allmyram"
+	if _, err := PlanInstall(in, f, strings.NewReader("")); err != nil {
+		t.Errorf("the same --data-dir: %v", err)
+	}
+}
+
+// Moving an installed runner's data would take stopping its jobs, a copy
+// across filesystems and a rule for what is in flight; install does none of
+// it and says what to do instead.
+func TestPlanRefusesToMoveAnInstalledRunnersData(t *testing.T) {
+	for name, recorded := range map[string]string{"default": "", "elsewhere": "/tank/allmyram"} {
+		in, f := runnerInputs(), goodFacts()
+		f.Record = Record{Runner: &RunnerRecord{Name: "smaug", GPU: "auto"}, DataDir: recorded}
+		in.DataDir = "/srv/allmyram"
+		_, err := PlanInstall(in, f, strings.NewReader(""))
+		if err == nil {
+			t.Fatalf("%s: accepted", name)
+		}
+		for _, want := range []string{"--data-dir", "allmyram-warden uninstall", "Nothing is moved or deleted"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("%s: error %q lacks %q", name, err, want)
+			}
+		}
+	}
+}
+
+// After an uninstall the runner is gone from the record and the data it kept
+// can be given a new home.
+func TestPlanAcceptsANewDataDirOnceUninstalled(t *testing.T) {
+	in, f := runnerInputs(), goodFacts()
+	f.Record = Record{DataDir: "/tank/allmyram"}
+	in.DataDir = "/srv/allmyram"
+	p, err := PlanInstall(in, f, strings.NewReader(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Record.DataDir != "/srv/allmyram" {
+		t.Errorf("record data dir %q", p.Record.DataDir)
+	}
+}
+
+// A sink never touches job data, so installing one keeps the runner's setting.
+func TestPlanSinkKeepsTheRunnersDataDir(t *testing.T) {
+	in, f := Inputs{Role: RoleSink, RoleGiven: true}, goodFacts()
+	f.Record = Record{Runner: &RunnerRecord{Name: "smaug", GPU: "auto"}, DataDir: "/tank/allmyram"}
+	p, err := PlanInstall(in, f, strings.NewReader(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Record.DataDir != "/tank/allmyram" {
+		t.Errorf("record data dir %q after installing a sink", p.Record.DataDir)
+	}
+}
