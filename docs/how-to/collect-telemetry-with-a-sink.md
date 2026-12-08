@@ -100,9 +100,10 @@ directory names.
 
 The host certificate lasts 30 days and renews by itself once under 10 days
 are left. `run`, `attach` and `status` reach the sink when it is due; if the
-sink is off they warn and carry on, and the laptop tries again no sooner
-than an hour later. Runner joins and removals, `revoke`, `rotate-client-key`
-and `sync-sink` also renew it whenever they reach the sink. `allmyram info`
+sink is off they warn and carry on, and the first of them run an hour or
+more later tries again. Runner joins and removals, `revoke`,
+`rotate-client-key` and `sync-sink` also renew it when they reach the sink
+and it has under 10 days left. `allmyram info`
 adds a hint once a sink's certificate has under 10 days left. To renew it
 now, or after it has expired, run `allmyram renew NAME`.
 
