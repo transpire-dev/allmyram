@@ -312,16 +312,18 @@ The job's container runs as the runner's uid and gid, which no image's
 `getpass` and other tools can look the user up, the warden mounts a copy of
 each file over the image's, read-only: the image's own entries, plus
 `allmyram-job:x:UID:GID:allmyram job:/tmp:/bin/sh` and a group
-`allmyram-job:x:GID:`. A job that tries to write either file fails with a
-read-only file system error.
+`allmyram-job:x:GID:`. A job that tries to write a file the warden mounted
+fails with a read-only file system error. The two files are handled
+separately.
 
 - If the image already has an entry for the uid, or the gid, that file is
   left as the image has it, and the job runs as that name.
 - If the image has an entry named `allmyram-job` for another id, the new
   entry is named `allmyram-job-` and the id.
 - The warden finds the image's files by starting a short container of the
-  job's image that runs `head` on them, so an image with no `head` (a
-  distroless or `scratch` image) or with no such file gets no entry, and its
-  job runs as before: the uid has no name, and the runner's log says so.
-  A file over 1 MiB is not used.
+  job's image that runs `head` on them. An image with no `head` (a
+  distroless or `scratch` image) gets no entry in either file, and its job
+  runs as before: the uid has no name, and the runner's log says so. A file
+  the image lacks, or one over 1 MiB, is not used and gets no entry; the
+  other file still does.
 - Services are not changed: they run as their image's user.
