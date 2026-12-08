@@ -252,7 +252,7 @@ A JSON object:
 | `pads` | what became of each scratch pad |
 | `usage` | what the run used; see below. Absent for a run nothing was measured for, as one an older runner finished |
 
-`usage`, in all once the run has ended, and for a run that is still going the figures so far (the latest memory and CPU the runner read and the peaks of its samples; absent until the runner has read the first).:
+`usage`, in all once the run has ended, and for a run that is still going the figures so far (the latest memory and CPU the runner read and the peaks of its samples; absent until the runner has read the first):
 
 | Field | Meaning |
 |---|---|
