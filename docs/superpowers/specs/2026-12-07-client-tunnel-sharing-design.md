@@ -154,28 +154,32 @@ almost nothing and is quick to start again (unmeasured).
 
 `internal/tunnel.Dial(ctx, config, member)` replaces `dialRunner`. It computes
 `<kid>` and `<mid>` from its own config and connects to the socket. If there
-is none, it starts `allmyram tunnel`, detached (`setsid`), with an inherited
-pipe, and waits on the pipe (at most 10 s, no polling), then connects. The
-started process gets the socket id it was asked for and:
+is none, it starts `allmyram tunnel`, detached (`setsid`), with the socket id
+it wants and an inherited pipe, and waits on the pipe (no polling) up to one
+startup deadline of 12 s, which the started process shares and budgets
+inside. The started process first reads the config. If the config does not
+produce the requested id (the member was removed, or the client's config is
+older than the file), it exits at once with a clear error, signalling no
+holder; the client reloads its config once and retries, and a removed member
+is an error. Otherwise it loops until the deadline:
 
-1. takes the lock. If it gets it, it becomes the holder and writes `ready`
-   once its sockets listen (or an error line and exit). If its config does
-   not produce the requested socket id (the member was removed, or the
-   client's config is older than the file), it exits with a clear error and
-   the client reloads its config once; a removed member is an error, not a
-   restart.
-2. If another holder has the lock, it waits up to 2 s, looking every 50 ms:
-   if the socket appears it closes the pipe with no line and exits (the
-   client connects); that also covers a holder still starting, which has
-   not yet written `config`.
-3. If `config` is there and the socket is not, that holder is stale for this
-   member: it asks the kernel who holds the lock (`fcntl(F_GETLK)` returns
-   the holder's pid; not read from a file, so not a stale record), asks again
-   just before sending `SIGTERM`, and waits up to 10 s for the lock, checking
-   the socket as in 2 while it waits, and becomes the holder as in 1. A pid
-   reused in the microseconds between the second query and the signal is a
-   remaining same-uid risk I accept. A holder that ignores `SIGTERM` for
-   10 s is wedged: the child fails with an error naming the pid and the log.
+- if the socket exists, close the pipe with no line and exit (the client
+  connects);
+- try the lock; if it gets it, become the holder, and write `ready` once the
+  sockets listen (or an error line and exit);
+- if another holder has the lock and has not yet written `config`, it is
+  still starting: keep looping;
+- if `config` is there and the socket is not, that holder is stale for this
+  member: ask the kernel who holds the lock (`fcntl(F_GETLK)` returns the
+  pid; not read from a file, so not a stale record), ask again just before
+  sending `SIGTERM` once, and keep looping until the lock frees. A pid reused
+  in the microseconds between the second query and the signal is a remaining
+  same-uid risk I accept.
+
+At the deadline it fails with an error that names the holder's pid and the
+log (a holder that ignores `SIGTERM` is wedged), and the client's wait ends
+with it. One deadline covers the observation, the old holder's shutdown, and
+the new one's binding.
 
 So there is one start path for a first start, a crash and a config change,
 and the client always waits on one thing, the pipe. The old holder releases
