@@ -16,6 +16,7 @@ merges, so none are listed; git history keeps them.
 - [Design](specs/2026-11-30-compose-jobs-design.md) (2026-11-30)
 - [Acceptance on smaug and a Mac mini](../acceptance/compose-jobs.md) (2026-12-01)
 - [Acceptance: transpire's just check on smaug](../acceptance/transpire-check.md) (2026-12-05)
+- [Data directory and free-space floor: to run](../acceptance/data-directory-and-floor.md) (2026-12-07)
 - The measurements are experiments 27 to 30.
 
 ## The Mac runner

@@ -43,13 +43,13 @@ reconfigure the host's own.
 | `/var/lib/allmyram/fetch` | allmyram-fetch, 0700 | where gVisor's tarball is downloaded |
 | `/run/allmyram/containerd` | root | containerd's state and `containerd.sock`; `shim-sockets/` holds gVisor's shim sockets |
 | `/etc/allmyram/containerd/config.toml` | root, 0644 | CRI handlers `runc` and `runsc`, socket group `allmyram-warden`, `SystemdCgroup = true` so systemd makes each pod's cgroup, and every default path moved under allmyram's directories |
-| `/etc/allmyram/containerd/runsc.toml` | root, 0644 | gVisor's flags for every pod, including `systemd-cgroup = "true"`; a container's writes to its own filesystem go to a file on the host's disk beside its root filesystem (experiment 30) |
+| `/etc/allmyram/containerd/runsc.toml` | root, 0644 | gVisor's flags for every pod, including `systemd-cgroup = "true"`; a container's writes to its own filesystem go to a file runsc makes in `<data dir>/warden/overlay` and unlinks at once (experiment 30) |
 | `/etc/allmyram/cni/05-allmyram-egress.conflist` | root | network `allmyram-egress`: pods get `10.78.0.10` and up, no route out, no masquerade |
 | `/etc/allmyram/egress.nft` | root, 0644 | the nft rules `allmyram-egress.service` loads |
 | `/etc/systemd/system/allmyram-jobs.slice` | root, 0644 | the parent of every job's slice |
 | `/etc/tmpfiles.d/allmyram-cni.conf` | root, 0644 | a boot-only systemd-tmpfiles rule (`r!`) that deletes the egress network's cached CNI results, `/var/lib/allmyram/cni/results/allmyram-egress-*`. A power loss can leave one 0 bytes, which makes containerd unable to remove its pod. Boot only, so a containerd restart keeps the live ones |
 | `/etc/polkit-1/rules.d/50-allmyram.rules` | root, 0644 | lets the user `allmyram-warden`, and only it, start and stop units named `allmyram-jobs-r_<16 hex>.slice` through systemd (`org.freedesktop.systemd1.manage-units`, verbs `start` and `stop`); the rule filters on unit name and verb only and does not limit a unit's properties, which widens nothing, because `allmyram-warden` already holds containerd's socket, which is root-equivalent; the warden has no capabilities, so without the rule no job starts |
-| `/etc/allmyram/install.json` | root, 0644 | what install was given and decided: the runner's name and GPU mode, the sink's name and owner key, and auto-update; a rerun keeps them |
+| `/etc/allmyram/install.json` | root, 0644 | what install was given and decided: the runner's name and GPU mode, the data directory when it is not `/var/lib/allmyram`, the sink's name and owner key, and auto-update; a rerun keeps them |
 | `/etc/allmyram/` | root, 0755 | the directory above: configs and keys; nothing in it is writable by allmyram's users |
 | `/etc/allmyram/trust.json` | root:allmyram-runner, 0640 | the owner's public key, and the client node keys allowed to connect; written only by install, from a join the owner approved |
 | `/etc/allmyram/warden.json` | root, 0644 | warden config, including the registry allowlist |
@@ -58,11 +58,14 @@ reconfigure the host's own.
 | `/etc/sysctl.d/90-allmyram-udp-buffers.conf` | root, 0644 | raises `net.core.rmem_max` and `net.core.wmem_max` to 7340032; see [UDP buffer limits](#udp-buffer-limits) |
 | `/var/lib/allmyram/runner/state` | allmyram-runner, 0700 | run records, markers for egress probes in flight, tailcat identity, what the laptop sends signed (`host-cert.pub`, `revocations`, `sink-record`), and `telemetry/`: spill files and job-output read positions |
 | `/var/lib/allmyram/runner/repos` | allmyram-runner, 0700 | one bare repo per client repo |
-| `/var/lib/allmyram/runner/pads` | allmyram-runner, 0700 | scratch pads: the versions of each named cache |
-| `/var/lib/allmyram/staging` | allmyram-runner:allmyram-stage, 2770 | the runner prepares each run's workspace here |
-| `/var/lib/allmyram/warden/workspaces` | allmyram-warden, 0711 | a running job's workspace, moved here from staging by rename |
-| `/var/lib/allmyram/warden/workspaces/.allmyram-probe` | allmyram-warden, 0755 | [the probe](#the-probe), written from the warden's own binary each time it starts and mounted in every job's container; install does not write it, and `uninstall --purge` removes it with the rest of `/var/lib/allmyram` |
-| `/var/lib/allmyram/warden/logs` | allmyram-warden, 0711; ACL: runner `x`, default runner and warden `rX` | CRI logs, written by containerd as root |
+| `<data dir>/runner/pads` | allmyram-runner, 0700 | scratch pads: the versions of each named cache |
+| `<data dir>/staging` | allmyram-runner:allmyram-stage, 2770 | the runner prepares each run's workspace here |
+| `<data dir>/warden/workspaces` | allmyram-warden, 0711 | a running job's workspace, moved here from staging by rename |
+| `<data dir>/warden/overlay` | root, 0700 | [where gVisor keeps each container's root overlay](#the-data-directory): one unlinked file per running container, so it never lists anything |
+| `<data dir>/warden/workspaces/.allmyram-probe` | allmyram-warden, 0755 | [the probe](#the-probe), written from the warden's own binary each time it starts and mounted in every job's container; install does not write it, and `uninstall --purge` removes it with the rest of `/var/lib/allmyram` |
+| `<data dir>/warden/logs` | allmyram-warden, 0711; ACL: runner `x`, default runner and warden `rX` | CRI logs, written by containerd as root |
+
+`<data dir>` is `/var/lib/allmyram` unless install was given `--data-dir`; see [The data directory](#the-data-directory). On a data directory elsewhere, install also makes `<data dir>/runner` (allmyram-runner, 0700) and `<data dir>/warden` (allmyram-warden, 0755), and leaves `.allmyram-data-dir` in it.
 
 On the sink:
 
@@ -71,6 +74,100 @@ On the sink:
 | `/var/lib/allmyram-sink/state` | allmyram-sink, 0700 | `trust.json`, host and tailcat keys, host certificate, revocations, `runners.json` |
 | `/var/lib/allmyram-sink/data` | allmyram-sink, 0750; files 0640 | hourly `logs-*.jsonl` and `metrics-*.jsonl`, readable by the `allmyram-sink` group |
 | `/etc/sysctl.d/90-allmyram-udp-buffers.conf` | root, 0644 | as on the runner; see [UDP buffer limits](#udp-buffer-limits) |
+
+### The data directory
+
+`allmyram-warden install --data-dir PATH` sets `<data dir>`, which holds
+everything a job fills: staging, workspaces, the warden's logs, scratch pads
+and gVisor's root overlay files. It defaults to `/var/lib/allmyram`, which
+lays out exactly as it always has. The paths below it are fixed (`staging`,
+`warden/workspaces`, `warden/logs`, `warden/overlay`, `runner/pads`), so
+they share one filesystem: a run's workspace moves from staging to its
+workspace directory, and a published pad from staging into the pads store,
+both by rename.
+
+Everything else stays in `/var/lib/allmyram`: run records, the runner's
+keys and pushed repos (`runner/state`, `runner/repos`), so a full data disk
+cannot stop run records being saved; and allmyram's containerd, its image
+store and snapshots (`containerd`), which are containerd's own territory.
+Install does not move containerd's root, so the images jobs pull, the
+files of a `VOLUME` an image declares (containerd makes them under its
+root) and the layers of a container's root filesystem all count against
+the filesystem holding `/var/lib/allmyram`, which the free-space floor does not watch.
+
+What install checks about `PATH`, before it changes anything:
+
+- It is absolute, clean, has no spaces or control characters, and is not
+  under `/home`, `/root`, `/run`, `/tmp`, `/var/tmp`, `/proc`, `/sys`,
+  `/dev`, `/boot`, `/etc`, `/usr`, `/bin`, `/sbin`, `/lib` or `/lib64`, the
+  places the units hide or the system owns. It is not `/`, not inside
+  `/var/lib/allmyram` (or the sink's directory) and not a parent of it.
+- It is a real directory, not a symlink. If it exists it is empty (a
+  filesystem's `lost+found` aside) or holds `.allmyram-data-dir`, which
+  install leaves in a data directory it has used; otherwise install refuses,
+  because it gives the directories it makes inside (`staging`, `warden`,
+  `runner`) their own owners and modes. A missing one is made, root-owned
+  0755. An existing one keeps its owner and mode.
+- A rerun that names another directory than the one recorded is refused when
+  a runner is recorded, with the instruction to uninstall first. Install
+  moves nothing and deletes nothing.
+
+With a data directory other than `/var/lib/allmyram`, install adds the
+drop-ins `/etc/systemd/system/allmyram-warden.service.d/50-data-dir.conf` and
+`allmyram-runner.service.d/50-data-dir.conf`: each gives its unit
+`RequiresMountsFor=` and `ReadWritePaths=` for the whole data directory, and
+the warden's hides `<data dir>/runner` as it hides `/var/lib/allmyram/runner`.
+A host that keeps the default has no drop-ins. On an SELinux host, install
+makes the data directory equivalent to `/var/lib/allmyram` and
+`<data dir>/warden/overlay` to containerd's `/var/lib/containerd`, and runs
+`restorecon -R` on it. Uninstall removes the drop-ins and the rules; it keeps
+the data directory and its recorded path. `uninstall --purge` removes what
+install made in it (`runner`, `staging`, `warden`, `.allmyram-data-dir`) and
+the directory itself only if that leaves it empty, so it never removes a
+dataset's mount point.
+
+gVisor's `overlay2 = "root:dir=<data dir>/warden/overlay"` puts each
+container's root overlay in a file there, which runsc creates and unlinks at
+once: `du` and containerd's writable-layer figure don't see it, `df` does,
+and so does the probe's `statfs` of `/`. The file goes when the container
+does. A job's `/tmp` is not in it: that is memory
+([How allmyram runs](../explanation/how-allmyram-runs.md#where-a-containers-writes-go)).
+Runs already going when install changes `runsc.toml` keep the overlay they
+started with.
+
+### The free-space floor
+
+The runner keeps free space on the data directory's filesystem (the one
+holding `staging_root`) above a floor.
+
+| | |
+|---|---|
+| Measured | `statfs`: bytes available to unprivileged users |
+| Default | the smaller of 10% of the filesystem and 40 GiB |
+| Setting | `data_free_floor_bytes` in `runner.json`; 0 or absent is the default |
+| At submit | below the floor, a new run is refused before any record is made; a repeated idempotency key still returns its run |
+| While a run goes | one reading each poll (`poll`, 1 s) while the runner owns runs; below the floor, every run it owns is stopped: state `Stopped`, reason `DiskFull`, exit code -1, a warning in the runner's log with the free and floor bytes, and no pads published. A job that had already exited keeps its own outcome |
+| Not covered | the first part of a run: staging a workspace (bounded by `max_workspace_bytes`) and creating the sandbox, before the run is monitored; anything on the filesystem holding `/var/lib/allmyram` when the data directory is elsewhere (containerd's store, `VOLUME` files, run records, pushed repos); and bytes written between two readings |
+| A reading that fails | is logged; the run is neither refused nor stopped |
+
+The floor is a threshold sampled once a second, not a reserve: a job can
+write past it before the next reading, and while the stop is under way, so a
+floor under a few hundred MiB leaves little room. With the data directory
+at its default, run records share its filesystem and a disk that fills past
+the floor can still stop them being saved; give `--data-dir` its own
+filesystem to keep that from happening.
+
+The pads' own floor, `pads_free_floor_bytes`, is separate: pads delete old
+versions as they publish to stay above it.
+
+What a client sees:
+
+| When | Message | Exit status |
+|---|---|---|
+| refused at submit | `allmyram: runner "smaug": the runner's disk is nearly full (12.3 GiB free; the runner keeps 40.0 GiB free for its own use); try again when space has been freed`; the client asks twice, a second apart, then gives up | 125 |
+| stopped while running | `allmyram: run r-... was stopped because runner "smaug"'s disk was nearly full`; `allmyram status` shows `reason` `DiskFull` | 123 |
+
+The sink's `run_ends` carries `reason` `DiskFull`.
 
 ### UDP buffer limits
 
@@ -97,7 +194,8 @@ once the host sets both limits at or above that itself.
 - `staging` and `warden/workspaces` must stay on one mount, on the host and
   in the warden's mount namespace: the warden moves a workspace between them
   with rename(2), which fails across mounts. Each `ReadWritePaths=` entry is
-  its own bind mount, so both units name `/var/lib/allmyram` whole.
+  its own bind mount, so both units name the data directory whole
+  (`/var/lib/allmyram`, or the `--data-dir` drop-in's).
 - `runner/pads` must be on the same filesystem as `staging`: publishing a
   pad renames a clone from staging into it.
 - Two paths have no containerd setting that moves them, so
@@ -170,6 +268,7 @@ replaces `/usr/local/bin/allmyram`, and install restarts the other role's unit i
 | `--name NAME` | yes | host name, the host certificate's principal; default the short hostname. On a joined host a new name needs `--join` too |
 | `--host-key FILE` | yes | use this host key (and `FILE.pub`) instead of generating one; a new host key needs a new join, so the stored host certificate is dropped (runner only) |
 | `--registries FILE` | yes | registry allowlist, one `host[:port]` per line, `#` comments allowed (runner only) |
+| `--data-dir PATH` | yes | where job data lives; default what `install.json` records, else `/var/lib/allmyram`. See [the data directory](#the-data-directory); changing it on an installed runner is refused until `uninstall` (runner only) |
 | `--gpu auto\|off` | yes | GPU use for jobs (default: what `install.json` records, else `auto`); stored, and doesn't set GPUs up yet (runner only) |
 | `--auto-update on\|off` | yes | update allmyram automatically; stored, and nothing acts on it yet |
 
@@ -233,7 +332,7 @@ bytes.
 | Field | Default | Meaning |
 |---|---|---|
 | `name` | required | the runner's name |
-| `state_dir`, `repo_dir`, `staging_root`, `workspace_root` | required | the directories above |
+| `state_dir`, `repo_dir`, `staging_root`, `workspace_root` | required | the directories above; install writes `staging_root` and `workspace_root` under the data directory and the other two under `/var/lib/allmyram` |
 | `warden_socket` | required | the warden's unix socket |
 | `trust_file` | required | `trust.json` |
 | `host_key` | required | the SSH host private key |
@@ -244,6 +343,7 @@ bytes.
 | `max_workspace_bytes` | 8 GiB | largest snapshot: the sum of its files' sizes plus the regular files under its workspace's `.git` |
 | `max_workspace_entries` | 500000 | most files, directories and symlinks in a snapshot, plus the entries of its workspace's `.git` |
 | `pads_free_floor_bytes` | smaller of 10% and 40 GiB | free space pads leave on their filesystem |
+| `data_free_floor_bytes` | smaller of 10% and 40 GiB | the [free-space floor](#the-free-space-floor) on the filesystem holding `staging_root`; 0 is the default |
 | `owner_reserve` | 4 GiB | memory never counted as hoardable in heartbeats |
 | `zfs_cache_share` | 0.5 | share of the ZFS cache above its floor counted as hoardable in heartbeats |
 | `jobs_cgroup`, `warden_cgroup` | | cgroups read for jobs' and the warden's use |

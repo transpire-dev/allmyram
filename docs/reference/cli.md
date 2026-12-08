@@ -231,6 +231,8 @@ have it, and a command that scans or packages `/workspace` sees `.git`.
 | 126 | the runner restarted under the job, stayed unreachable for 10 minutes, or could not confirm a cancel |
 | 130 | the run was cancelled |
 
+A runner whose disk is nearly full refuses a new run: `allmyram: runner "smaug": the runner's disk is nearly full (...); try again when space has been freed`, with exit 125 after the client's retries. See [the free-space floor](linux-runner.md#the-free-space-floor).
+
 `git-ssh` exits with the remote command's status, or 255, as ssh does. The
 other commands exit 0 on success, 1 when the operation failed, and 2 on a
 usage error. `cancel` exits 1 when the run has ended but its sandbox isn't

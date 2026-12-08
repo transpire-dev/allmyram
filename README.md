@@ -2,7 +2,7 @@
 
 Run development jobs on machines you already own and aren't using: a home server, a gaming desktop, a Mac mini. Each job runs sandboxed, with its output streamed back as if it had run locally. There's no control plane and no cluster to operate: your machines talk over [tailcat](https://github.com/tailscale/tailcat), authenticated by one root key on your laptop.
 
-Runners are Debian 13 hosts and Apple-silicon Macs.
+Runners are Debian 13 hosts and Apple-silicon Macs. A Linux runner keeps job data in a directory you choose (`--data-dir`) and refuses or stops jobs when that disk runs low; the images it pulls stay in its own containerd's store under `/var/lib/allmyram`.
 
 ## Documentation
 
