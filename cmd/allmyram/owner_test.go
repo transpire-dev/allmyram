@@ -682,3 +682,34 @@ func TestInviteOutputNamesTheInstallCommand(t *testing.T) {
 		t.Errorf("invite --sink output = %q", out)
 	}
 }
+
+// A sink's host certificate with under client.HostRenewBefore left, or
+// expired, comes with how to renew it; runners renew on any connection and
+// get no such hint.
+func TestInfoHintsSinkRenewal(t *testing.T) {
+	now := time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)
+	info := owner.Info{
+		Runners: []owner.MemberInfo{{Name: "smaug", HostCertExpires: now.Add(9 * 24 * time.Hour)}},
+		Sinks: []owner.MemberInfo{
+			{Name: "fresh", HostCertExpires: now.Add(20 * 24 * time.Hour)},
+			{Name: "gone", HostCertExpires: now.Add(-time.Hour)},
+			{Name: "short", HostCertExpires: now.Add(9 * 24 * time.Hour)},
+		},
+	}
+	var b strings.Builder
+	printInfo(&b, info, now)
+	out := b.String()
+	for _, c := range []struct{ label, want string }{
+		{"sink short:", "(9d0h left); `allmyram renew short` renews it now"},
+		{"sink gone:", "(expired); run `allmyram renew gone`"},
+	} {
+		if line := infoLine(t, out, c.label); !strings.Contains(line, c.want) {
+			t.Errorf("info %q line %q lacks %q", c.label, line, c.want)
+		}
+	}
+	for _, label := range []string{"sink fresh:", "runner smaug:"} {
+		if line := infoLine(t, out, label); strings.Contains(line, "renew") {
+			t.Errorf("info %q line %q has a renewal hint", label, line)
+		}
+	}
+}

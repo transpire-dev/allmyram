@@ -20,6 +20,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"allmyram.org/internal/client"
 	"allmyram.org/internal/join"
 	"allmyram.org/internal/laptopdir"
 	"allmyram.org/internal/owner"
@@ -287,17 +288,28 @@ func printInfo(w io.Writer, info owner.Info, now time.Time) {
 	fmt.Fprintf(tw, "client key:\t%s (%s, %s)\n", info.ClientKeyFingerprint, approval, revoked)
 	fmt.Fprintf(tw, "day key:\t%s\n", describeExpiry(info.DayKeyExpires, now))
 	fmt.Fprintf(tw, "client cert:\t%s\n", describeExpiry(info.ClientCertExpires, now))
-	printMembers := func(kind string, members []owner.MemberInfo) {
+	// A sink's certificate gets a hint when it is close to ending: the
+	// laptop reaches a sink far less often than it reaches the runners, so
+	// it is the one likely to lapse.
+	printMembers := func(kind string, members []owner.MemberInfo, hint bool) {
 		for _, m := range members {
 			if m.HostCertExpires.IsZero() {
 				fmt.Fprintf(tw, "%s %s:\thost certificate not seen yet\n", kind, m.Name)
-			} else {
-				fmt.Fprintf(tw, "%s %s:\thost certificate %s\n", kind, m.Name, describeExpiry(m.HostCertExpires, now))
+				continue
 			}
+			line := "host certificate " + describeExpiry(m.HostCertExpires, now)
+			switch left := m.HostCertExpires.Sub(now); {
+			case !hint:
+			case left <= 0:
+				line += fmt.Sprintf("; run `allmyram renew %s`", m.Name)
+			case left < client.HostRenewBefore:
+				line += fmt.Sprintf("; `allmyram renew %s` renews it now", m.Name)
+			}
+			fmt.Fprintf(tw, "%s %s:\t%s\n", kind, m.Name, line)
 		}
 	}
-	printMembers("runner", info.Runners)
-	printMembers("sink", info.Sinks)
+	printMembers("runner", info.Runners, false)
+	printMembers("sink", info.Sinks, true)
 	fmt.Fprintf(tw, "revocations:\t%d\n", info.Revocations)
 	switch {
 	case info.NTPOff:
