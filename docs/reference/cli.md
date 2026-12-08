@@ -169,9 +169,10 @@ allmyram: run RUN used MEM of memory at its peak and CPU of CPU time; /tmp held 
 - `MEM` is the most memory the job's cgroup held. It includes `/tmp`.
 - `CPU` is the CPU time the job's cgroup used.
 - `TMP` is the most `/tmp` held, when it is a memory filesystem of its own,
-  which it is unless the image's `/tmp` has files in it or the image
-  declares `VOLUME /tmp`. With files in it, `/tmp` is part of the root
-  filesystem and counts under `DISK`; a `VOLUME` is in neither figure.
+  which it is unless the image declares `VOLUME /tmp` or has files in its
+  `/tmp`. A `VOLUME` is in neither figure, whatever the image has there;
+  otherwise a `/tmp` with files in it is part of the root filesystem and
+  counts under `DISK`.
 - `DISK` is the most the job had written to its root filesystem, outside
   `/workspace` and the pads, counted as the sandbox holds it, in whole pages.
 

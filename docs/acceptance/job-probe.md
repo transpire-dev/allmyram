@@ -57,8 +57,9 @@ allmyram: run r-73f9159404a04810 used 17.6 MiB of memory at its peak and 100ms o
 ```
 
 The first probe starts at the first status poll that finds the job running,
-about a second in, so a job that ends before it answers is not measured:
-`echo hello` printed only the memory and CPU part (`r-dd1a972178421c1e`).
+about a second in. A job that has already exited by then is never probed,
+and the figures appear only once a probe has measured the job: `echo hello`
+printed only the memory and CPU part (`r-dd1a972178421c1e`).
 
 (d) A shell-less image, `registry.k8s.io/pause:3.9` with `--entrypoint ""
 -- /pause` and `--time-limit 25s`: the probe mounted in it ran and reported
