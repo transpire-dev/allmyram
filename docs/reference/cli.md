@@ -169,8 +169,9 @@ allmyram: run RUN used MEM of memory at its peak and CPU of CPU time; /tmp held 
 - `MEM` is the most memory the job's cgroup held. It includes `/tmp`.
 - `CPU` is the CPU time the job's cgroup used.
 - `TMP` is the most `/tmp` held, when it is a memory filesystem of its own,
-  which it is unless the image's `/tmp` has files in it. Then it is part of
-  the root filesystem and counts under `DISK`.
+  which it is unless the image's `/tmp` has files in it or the image
+  declares `VOLUME /tmp`. With files in it, `/tmp` is part of the root
+  filesystem and counts under `DISK`; a `VOLUME` is in neither figure.
 - `DISK` is the most the job had written to its root filesystem, outside
   `/workspace` and the pads, counted as the sandbox holds it, in whole pages.
 
@@ -259,7 +260,7 @@ A JSON object:
 | `memory_peak_bytes` | the most memory the job's cgroup held, `/tmp` included |
 | `cpu_seconds` | CPU time the job's cgroup used |
 | `discarded` | what the job left behind; absent when no measurement worked |
-| `discarded.tmp_peak_bytes` | the most `/tmp` held in memory; 0 when `/tmp` is part of the root filesystem |
+| `discarded.tmp_peak_bytes` | the most `/tmp` held in memory; 0 when `/tmp` is part of the root filesystem or a `VOLUME` |
 | `discarded.overlay_peak_bytes` | the most the job had written to its root filesystem, outside `/workspace` and pads: disk |
 | `discarded.largest` | up to 10 directories, biggest first, from the walk nearest each peak: `path`, `bytes`, and `memory` true for `/tmp`'s. Present only when a walk ran, which needs `tmp_peak_bytes` or `overlay_peak_bytes` over 256 MiB |
 | `discarded.largest_truncated` | a walk stopped at a cap or could not keep every directory, so `largest` is a lower bound |

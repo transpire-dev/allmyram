@@ -13,6 +13,7 @@ import (
 	"slices"
 	"time"
 
+	"golang.org/x/sys/unix"
 	runtimeapi "k8s.io/cri-api/pkg/apis/runtime/v1"
 
 	"allmyram.org/internal/probe"
@@ -118,9 +119,12 @@ func probeResponse(stdout []byte) (ProbeResponse, error) {
 		return ProbeResponse{}, errors.New("warden: probe output lacks / or /tmp")
 	}
 	resp.OverlayBytes = int64(overlay.Filesystem.UsedBytes)
-	// An image whose /tmp has files in it gets no tmpfs there: /tmp is part
-	// of the overlay, disk, and / already counts and names its files.
-	tmpIsMemory := tmp.Device != overlay.Device
+	// gVisor mounts a tmpfs at /tmp only when the image's /tmp is empty and
+	// the image declares no VOLUME there. With files in it, /tmp is part of
+	// the overlay, disk, and / already counts and names its files. A VOLUME
+	// is a host directory on another device, whose statfs is the host
+	// filesystem's: it is in neither figure.
+	tmpIsMemory := tmp.Device != overlay.Device && tmp.Filesystem.Type == unix.TMPFS_MAGIC
 	if tmpIsMemory {
 		resp.TmpBytes = int64(tmp.Filesystem.UsedBytes)
 	}
