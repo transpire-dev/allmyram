@@ -6,6 +6,7 @@
 package hostinstall
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,6 +14,8 @@ import (
 	"strings"
 
 	"allmyram.org/deploy"
+	"allmyram.org/internal/hostrender"
+	"allmyram.org/internal/preflight"
 )
 
 const (
@@ -27,7 +30,8 @@ var installTools = []string{"ip", "nft", "setfacl", "useradd", "groupadd", "gpas
 // /run/systemd/system directory systemd creates at boot), cgroup v2
 // (/sys/fs/cgroup/cgroup.controllers, which only the unified hierarchy has),
 // SELinux (/sys/fs/selinux/enforce), the commands on PATH, the UDP buffer
-// limits, and allmyram's own files. A missing file is a fact, not an error.
+// limits, the runner's tools on the PATH its unit sets, and allmyram's own
+// files. A missing file is a fact, not an error.
 func GatherFacts() (Facts, error) {
 	f := Facts{
 		EUID:           os.Geteuid(),
@@ -65,6 +69,9 @@ func GatherFacts() (Facts, error) {
 	if f.UDPBuffers, err = readUDPBufferFacts(procSysDir, udpBufferDropIn); err != nil {
 		return Facts{}, err
 	}
+	// Only PATH: the unit gives the runner nothing else that changes which
+	// git runs, or what it says its version is.
+	f.RunnerTools = preflight.Check(context.Background(), []string{"PATH=" + hostrender.RunnerPATH}, "")
 	return f, nil
 }
 

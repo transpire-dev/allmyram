@@ -153,6 +153,36 @@ once the host sets both limits at or above that itself.
   tailcat then logs connection info, pre-shared key included, outside
   allmyram's log filter.
 
+## Host tools
+
+The runner runs git, from its `PATH`, for every snapshot it receives.
+`allmyram-warden install` (for a runner) and the runner at each start check
+it, so that a host where every job would fail is refused up front.
+
+| Tool | Found | Needs | Why |
+|---|---|---|---|
+| git | on the runner's `PATH`, which its unit sets to systemd's own `PATH` for services, `/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin` | 2.40 or later | the runner checks each snapshot for Git LFS paths with `git check-attr --source`, which git 2.40 added; every other git command and option the runner uses is in git 2.39 |
+
+- **Install** checks the first git on that `PATH` before it changes
+  anything. A git that is missing, fails `git --version` or is too old stops
+  it with exit status 1 and a message that says which (the `PATH` searched,
+  or the git's path and what `--version` said or the version it reported),
+  the version needed and the fix. A version it can't read is printed as a
+  `warning:` and install goes on.
+- **The runner**, at each start, checks before it serves anything. For a
+  refusal it logs `host tools: refusing to start problem="..."`, waits a
+  minute and exits, and systemd starts it again, so a fixed host is noticed
+  within about a minute. An install waiting for the self-check reports
+  `egress self-check: not reached: the runner refused to start over its host
+  tools` and prints the line. A warning is logged as `host tools: warning`
+  and the runner goes on.
+
+An example refusal:
+
+```
+git 2.39.5 at /usr/bin/git is too old. The runner needs git 2.40.0 or later: it receives each snapshot with git receive-pack and checks it for Git LFS paths with `git check-attr --source`, which git 2.40 added. To fix it: install git 2.40 or later with the distribution's package manager.
+```
+
 ## `allmyram-warden install`
 
 ```
@@ -194,8 +224,8 @@ self-check. A rerun after any interruption finishes the job, restarting
 only the units whose files, or binaries, are newer than their last start.
 
 Exit status, for a runner: 0 when the egress self-check passed; 1 on a
-failure, a failed self-check, one that couldn't run, or none within 5
-minutes; and 2 on a usage error, or when everything but the runner is
+failure, a [host tool](#host-tools) the runner can't use, a failed
+self-check, one that couldn't run, or none within 5 minutes; and 2 on a usage error, or when everything but the runner is
 installed and the host hasn't joined. For a sink: 0 when it is joined and
 running, 1 on a failure, and 2 on a usage error or when it hasn't joined
 (its unit stays disabled and stopped).
@@ -383,8 +413,8 @@ counts them in `allmyram.shipper.dropped`.
 
 ## Logs
 
-The runner's journal holds every egress proxy decision and each self-check
-result (with its detail only for a check that failed); those stay in the journal only. Lines from the runner's handling of
+The runner's journal holds any [host tool](#host-tools) problem, every
+egress proxy decision and each self-check result (with its detail only for a check that failed); those stay in the journal only. Lines from the runner's handling of
 runs, at Info and above, also go to the sink.
 
 ```sh

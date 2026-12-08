@@ -66,6 +66,10 @@ const (
 	// DefaultDataDisk is the data disk's size when Config.DataDisk is empty.
 	// A raw disk is sparse on APFS, so it takes only what is written.
 	DefaultDataDisk = "100GiB"
+	// MinimumLimaVersion is the oldest Lima the runner works with: the
+	// template's minimumLimaVersion, which limactl itself enforces when it
+	// creates the VM. It is the only Lima verified (see vm_test.go).
+	MinimumLimaVersion = "2.3.0"
 )
 
 var sha512Pattern = regexp.MustCompile(`^[0-9a-f]{128}$`)

@@ -6,6 +6,14 @@ This turns a Debian 13 or Bazzite host into a runner in your hoard.
 [Linux runner](../reference/linux-runner.md) lists everything install sets
 up.
 
+## Before you start
+
+- git 2.40 or later, from the distribution's package manager; Debian 13
+  and Bazzite both ship a newer one. The runner runs the first `git` in
+  `/usr/local/sbin`, `/usr/local/bin`, `/usr/sbin` and `/usr/bin`, in that
+  order, so an older copy earlier in that list must be upgraded or removed.
+  Install checks it and refuses with what it found and what to do. See [Host tools](../reference/linux-runner.md#host-tools).
+
 ## Steps
 
 1. On the laptop, make a directory for the release and download the
@@ -83,7 +91,8 @@ up.
     ```
 
     Install checks every flag and every fact about the host first, so a
-    bad flag or a missing tool fails before anything is changed. Then it
+    bad flag, a missing tool or a git older than 2.40 fails before anything
+    is changed. Then it
     asks `Invite: `. Paste the invite line. It reads the invite from the
     terminal, never from an argument, so `ps` and shell history never hold
     it.
