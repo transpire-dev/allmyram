@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"log"
 	"log/slog"
 	"net"
@@ -646,23 +645,26 @@ func TestRotateWithALockedAgentChangesNothing(t *testing.T) {
 // its approval and the revocations stay as they were.
 func TestRotateRefusedApprovalChangesNothing(t *testing.T) {
 	l, agent := newLaptop(t, 20*time.Hour)
+	// A revocation held from before, which the refusal must leave alone.
+	r, err := trust.SignRevocation(ownerSigner(t, l), trusttest.Ed25519Signer(t).PublicKey())
+	must(t, err)
+	must(t, l.Dir.UpdateRevocations(func(revs *trust.Revocations) error {
+		_, err := revs.Merge([]trust.Revocation{r})
+		return err
+	}))
 	files := []string{laptopdir.ClientKeyFile, laptopdir.ClientCertFile, laptopdir.ApprovalFile, laptopdir.RevocationsFile}
 	read := func() map[string]string {
 		got := map[string]string{}
 		for _, f := range files {
 			b, err := os.ReadFile(l.Dir.File(f))
-			if errors.Is(err, fs.ErrNotExist) {
-				got[f] = "(none)"
-				continue
-			}
 			must(t, err)
 			got[f] = string(b)
 		}
 		return got
 	}
 	before := read()
+	wantRefusalLogged := captureAgentLog(t)
 	agent.RefuseAfter(0)
-	var err error
 	n := signsDuring(agent, func() { _, err = l.RotateClientKey(ctx, true) })
 	if err == nil {
 		t.Fatal("RotateClientKey succeeded though the owner refused the approval")
@@ -670,6 +672,7 @@ func TestRotateRefusedApprovalChangesNothing(t *testing.T) {
 	if n != 1 {
 		t.Errorf("%d signatures asked for, want 1 (the refused approval)", n)
 	}
+	wantRefusalLogged()
 	after := read()
 	for _, f := range files {
 		if before[f] != after[f] {

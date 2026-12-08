@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -330,6 +331,10 @@ func TestRevocationLockHeldUntilCommit(t *testing.T) {
 // A join that fails after Finish took the revocation lock releases it once
 // Wait returns, so a later revoke or join is not stuck behind it.
 func TestFinishErrorReleasesLock(t *testing.T) {
+	// A lock handle nobody unlocked becomes garbage once the join returns,
+	// and collecting it closes its file and so frees the lock; with the
+	// collector off, only an unlock frees it.
+	defer debug.SetGCPercent(debug.SetGCPercent(-1))
 	l, agent := newJoinLaptop(t, -time.Hour)
 	must(t, agent.RemoveAll()) // the day key cannot be renewed
 	p := newRunner(t, "smaug")

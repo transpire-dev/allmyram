@@ -664,8 +664,8 @@ func TestServiceWithoutImage(t *testing.T) {
 			"  llm:\n    provider: {type: model, options: {model: ai/smollm2}}\n", "job"},
 	} {
 		_, err := loadCompose(t, tc.content)
-		// The rewrite names the service and says --image is the other way
-		// to give the job service one; its wording is free to change.
+		// The diagnostic names the service and mentions --image; its
+		// wording is free to change.
 		if err == nil || !strings.Contains(err.Error(), `service "`+tc.service+`" has no image`) || !strings.Contains(err.Error(), "--image") {
 			t.Errorf("%s: err = %v, want one saying service %q has no image and naming --image", name, err, tc.service)
 		}
