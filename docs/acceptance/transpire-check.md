@@ -15,6 +15,13 @@ reports each). The job runs the stock
 `docker.io/library/buildpack-deps:bookworm`; there is no custom image, no
 registry credentials and no secret anywhere. kata 53ya asked for this.
 
+**Update, 2026-12-07 (PST) and after:** kata jmyt, f0az, k42d and waxm are
+fixed in allmyram, and the branch has dropped the workarounds for them and
+fixed the transpire-side causes; every recipe now passes. The sections from
+"What ran" to "Allmyram gaps found" are the first pass (smaug, v0.1.1) and keep
+their numbers; [The second pass](#the-second-pass-the-current-branch) at the
+end has the current state, runs on smaug and onyx, and where the time goes.
+
 ## What ran
 
 `just check` is `phloem-check` plus `check-root-only` plus a dozen component
@@ -201,3 +208,204 @@ were padded, ran the bootstrap and `just --version` in 2 min 26 s.
   `just check`'s.
 - `ci-lint`, and every recipe that needs a credential.
 - That the pty and httplib2 failures are not also present on CI's runners.
+
+## The second pass: the current branch
+
+The branch is `wip/allmyram-check` at 85ad2e25a: 31 commits over transpire's
+`origin/main` (24 commits behind it), local only, never pushed. What changed
+since the first pass:
+
+- Transpire-side causes fixed: the idle-fleet harness judges a relayed session
+  by the address libpq dialed (Gavin approved it, kata 53ya); emulator worker
+  count from the usable CPUs where docker is not installed; stoma's
+  loopback-server test clears the ambient proxy variables; the pty test helper
+  asks `select` before it reads; the xylem loading test finishes its pending
+  sync; a script-watch test waits for its start to merge into the run, not
+  half a second; the phloem recipe test's fake `uv` passes the wrapper.
+- Workarounds dropped now that allmyram fixes the gaps: the bootstrap's
+  `git init` (jmyt), the emulator gateway's `--hostname 127.0.0.1` (k42d). The
+  `env` shim went earlier: `scripts/claude_sandbox_env.py` unsets `NO_PROXY`
+  only under Claude Code (`CLAUDECODE=1`), so a job keeps it. Nothing needed
+  the missing passwd entry beyond `test_postgres_mini_ssh_keys.py`, which now
+  passes (23 tests).
+- Added: a cargo target pad, the driver's scheduling and sizing, a private uv
+  environment for `fake-gmail-server` (below).
+
+### The cause of the stoma failure was not `no_proxy`
+
+The first pass blamed an empty lowercase `no_proxy`. No layer sets one: in a
+job with the 2026-12-07 build, bare shell, bootstrap, `mise exec`, `uv run`,
+`just` and `claude_sandbox_env.py` each show only `HTTP_PROXY`, `HTTPS_PROXY`
+and `NO_PROXY`. The failing test fails with `ProxiesUnavailableError` even with
+`NO_PROXY` and `no_proxy` both listing 127.0.0.1: transpire's environment has
+httplib2 0.31.2 and no PySocks, and `HTTPConnectionWithTimeout.connect` raises
+for any configured proxy before it looks at the bypass list. The test now
+clears the proxy variables for its loopback server. (waxm's lowercase
+variables are still right for curl and similar clients.)
+
+One regression met on the way: with the first merged build,
+`NO_PROXY` carried `[::1]` and `[::]`, and `httpx.Client()` raised
+`InvalidURL: Invalid port: ':1]'` (httpx 0.28.1) in `setup-local-dev.py`.
+Both bracketed entries were removed from the next build; the runs below are
+on it.
+
+### Runs on smaug and onyx
+
+All with a warm tool pad. smaug and onyx ran
+`v0.1.2-0.20261208031953-1b19cfbe6d95` for the onyx runs; the smaug column ran
+`v0.1.2-0.20261208020729-ba2f781b74c6`. Times are the driver's, in seconds.
+
+| | smaug, 8 CPUs, 12G, 4 at once | onyx A, same flags | onyx B, 16 CPUs, 32G, 8 at once | onyx, new defaults, 16 CPUs, 32G | onyx, new defaults, 8 CPUs, 16G |
+|---|---|---|---|---|---|
+| wall (client) | about 1260 | 848 | 693 | 678 | 706 |
+| memory peak | 7.6 GiB | 12.0 GiB (the limit) | 13.8 GiB | 16.7 GiB | 12.7 GiB |
+| CPU time | 6220 s | 4526 s | 5054 s | 4484 s | 3914 s |
+| CPU time / (wall x CPUs) | 62% | 67% | 46% | 41% | 69% |
+| stoma-check | 1107 | 682 | 614 | 585 | 622 |
+| scripts-test | 744 | 581 | 575 | 549 | 590 |
+| phloem-check | 616 | 398 | 435 | 445 | 560 |
+| xylem-check | 463 | 310 | 244 | 340 | 321 |
+| webhooks-check | 197 | 147 | 126 | 18 | 19 |
+| demo-studio-check | 160 | 95 | 137 | 125 | 96 |
+| schema-control-check | 129 | 74 | 118 | 109 | 65 |
+| schema-tenant-check | 81 | 74 | 83 | 69 | 63 |
+| inbound-mail-worker-check | 35 | 25 | 40 | 38 | 24 |
+| viewer-check | 29 | 18 | 25 | 24 | 16 |
+| the other nine, each | 0 to 13 | 0 to 10 | 0 to 16 (fake-gmail failed, below) | 1 to 13 | 0 to 9 |
+| result | 20 of 20 | 20 of 20 | 19 of 20 | 20 of 20 | 20 of 20 |
+
+The smaug wall is read from the log's stamps (about 21 minutes), not timed by
+the client. The warm-up run on cold onyx pads took 13 min 57 s. onyx has 16
+cores and 62 GiB; its 16 and 8 CPU shapes are both the job's limit. The
+cargo pad is in place from the fourth column. The "new defaults" columns use
+no `PARALLEL`, `VITEST_MAX_WORKERS` or `PYTEST_ADDOPTS`: the driver picks half
+the job's CPUs recipes at once, `phloem-check` gets half the CPUs as workers
+(2 to 8: 8 and 4 here, the log shows `created: 8/8 workers` and `4/4`) and
+vitest gets `CPUs / recipes at once` (2). A 16-CPU run with the previous
+driver ordering had one error, a Postgres `CREATE TABLE` in
+`test_apply_control_postgres.py` past phloem's 10 s test timeout (a pytest
+setup error, 5927 passed); its rerun on the same code passed. That is the
+intermittent 10 s timeout the smaug parallel run also showed once; it recurs
+under load and is not fixed.
+
+The `onyx B` column's failure and the fix are next.
+
+### The `fake-gmail-server` environment race
+
+`tools/fake-gmail-server` has its own lockfile, pinning ten packages (pytest
+among them) differently from the workspace's. `UV_PROJECT_ENVIRONMENT` shares
+one environment between every recipe, so `uv run` there uninstalled and
+reinstalled the ten packages under whatever else was running; `phloem-check`
+swapped them back. In a PARALLEL=8 run its own pytest failed with
+`ImportError: cannot import name 'nodes' from '_pytest'`. The justfile of that
+project now works in a sibling environment (`$UV_PROJECT_ENVIRONMENT-fake-gmail`)
+when the variable is set, so `fake-gmail-server-check`, its `-ci` form and
+`just check` under the bootstrap are covered; without the variable uv keeps
+the directory's own `.venv`. It is the only recipe with a lockfile of its own
+(`uv.lock` exists at the root and there). `books-check` runs
+`uv run --only-group`, which did not uninstall anything in any run.
+
+### Where the time goes
+
+Per-container CPU came from `crictl stats` on onyx, read-only, every 15 s;
+gVisor reports each container (main, postgres, spanner-emulator, the health
+sidecar) separately. CPU is in percent of one core.
+
+- **Full run, onyx A (8 CPUs, 4 at once):** for the first 8 minutes (scripts-test,
+  stoma, xylem, webhooks, demo-studio) the job's container averaged 3 to 6 cores
+  and the emulator 0.9 to 1.5 cores (60 s windows: 93, 109, 147, 125, 75, 118%).
+  Once phloem's workers ran, the emulator averaged 3 to 5 cores (322, 446, 494%).
+  The emulator is not capped at one core; the job's CPUs are in use but not all
+  of them (average 62% of 8 over the run).
+- **Run B (16 CPUs):** main 1028 to 1307% in the second and third minutes, the
+  emulator 516 to 575% from 180 to 300 s; after 540 s only stoma and scripts-test
+  were left (main 77 to 276%).
+- **stoma-check alone (8 CPUs, nothing else running):** 349 s against 682 s in
+  run A. The job container used 55 to 160% (about one core), the emulator 144 to
+  146% for the first two minutes and 73 to 82% after, out of 800%. It is
+  latency, not CPU: many small emulator round trips from two workers.
+  transpire's own comment in `stoma/justfile` measures one worker at 375 to 385
+  s, two at 273 to 395 s and four at 266 to 333 s, with one file,
+  `test_catch_all_hostile_mail.py`, at 230 to 275 s on a single worker under
+  `--dist loadfile`: that file is the floor. Where the number comes from:
+  `export PYTEST_ADDOPTS := env("PYTEST_ADDOPTS", "-n 2 --dist loadfile")` in
+  that justfile (an inherited value wins; CI sets two).
+- **scripts-test alone:** 346 s against 581 s in run A. The emulator is idle
+  (1 to 4% after the first minute), the job container uses 0.2 to 1.4 cores,
+  postgres 10 to 80%. It excludes the emulator-marked tests and runs one worker
+  by design: the root `justfile` says "single worker: no pytest-xdist in the
+  root dev group". `--durations` shows the 15 slowest tests (mostly
+  `test_idle_tenant_fleet.py`, 5 to 14 s each) add up to about 130 s of the
+  343; the rest is a long tail.
+- **schema-control-check alone:** 38 s against 74 s in A.
+
+The gap between alone and together (stoma 349 s to 682 s, scripts-test 346 to
+581, schema-control 38 to 74) is the contention cost: the same total CPU, spread
+over a busier emulator and more waiting. Giving the job more CPUs did not buy it
+back (run B), and cutting the emulator contention is a design choice left to
+Gavin.
+
+### The cargo target pad
+
+`CARGO_TARGET_DIR=/cache/cargo-target` on a new global pad (10G soft limit) so
+`webhooks-check` stops recompiling every dependency. First run with the pad empty
+172 s (beside phloem-check); then 18 s, 17 s, 19 s. The pad holds 3.18 GiB after
+the last run (`allmyram status` lists each pad's bytes). The other pads, same
+run: mise 0.64 GiB, mise-cache 0.15, uv 1.21, bun 1.15, cargo-home 0.22, rustup
+1.21.
+
+### The driver
+
+`ci/allmyram-recipes.sh` now:
+
+- runs `generate-check` and `phloem-openapi-check` first, one after the other
+  (they rewrite files other recipes read), then the rest in parallel, longest
+  first by an ordered list with its measured seconds;
+- when `PARALLEL` is unset, runs half the job's CPUs recipes at once; `phloem-check`
+  gets half the CPUs as workers (2 to 8) and vitest `CPUs / PARALLEL`; an
+  explicit `PARALLEL`, `VITEST_MAX_WORKERS` or `PYTEST_ADDOPTS` wins, and
+  `PYTEST_ADDOPTS` reaches `phloem-check` only (stoma's and fake-gmail's pytest
+  have their own, or no, `-n`);
+- includes `scripts-test`, which passes now.
+
+`ci/allmyram-recipes.sh --sizing CPUS` prints the numbers; `scripts/test_allmyram_recipes.py`
+tests them. Compared with run A's 848 s, the default on 16 CPUs finishes in
+678 s and on 8 CPUs (with 16G) in 706 s. After 400 s only stoma-check, scripts-test
+and a few others run, so more CPUs do not shorten the job: it is bound by
+stoma-check (585 to 622 s), then scripts-test (549 to 590 s).
+
+### What would shorten it, by seconds saved
+
+1. Ease emulator contention: stoma-check takes 349 s alone and 585 to 682 s in a
+   full run, scripts-test 346 s against 549 to 590 s. A recipe order or phase
+   split that keeps them off the emulator while phloem's workers run could
+   save up to about 250 s; it needs a trial and is transpire's design choice.
+2. `webhooks-check` with a cargo target pad: about 130 s, done.
+3. Splitting `test_catch_all_hostile_mail.py`: 100 to 150 s of stoma's floor.
+4. xdist for scripts-test (or marking its slowest tests): up to 200 s; also a
+   transpire choice.
+5. Vitest's import and environment time (169 s and 123 s in run B's xylem
+   report): memory for more workers, not CPU.
+
+### Not verified
+
+- The smaug wall time is read from stamps, not timed by the client.
+- The per-container samples are not split by recipe within the full runs; the
+  recipe-level CPU picture comes from the stoma-check and scripts-test runs
+  alone.
+- The new-defaults columns ran once each (and once more for the 16-CPU shape
+  with an error, above); the intermittent 10 s timeout in phloem-check under
+  load is not fixed.
+- Whether `just check` as one command (not the driver) hits the shared-uv race
+  or the generator-rewrite race: the driver serialises the generators, `just
+  check` is serial.
+- The cargo pad above 10G, and that a warm pad's webhooks result holds across
+  runs of different commits.
+- `ci-lint` and every recipe that needs a credential.
+- The `onyx` runs overlapped one other agent's GPU test at most briefly; no run
+  looked disturbed except the single Postgres timeout above.
+- Status calls during a run: one of three on onyx timed out
+  (`allmyram status: could not reach runner "onyx": connect over tailcat:
+  connect tcp [fd7a:115c:a1e0:b706:53f5:f723:97fa:2776]:22: operation timed
+  out`, 2026-12-07 19:45 PST) while another client was attached; the run was
+  unaffected.
