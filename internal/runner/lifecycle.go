@@ -44,7 +44,14 @@ type Runner struct {
 	// the largest directories (see discarded.go).
 	probeEvery, walkEvery time.Duration
 	// stopTimeout bounds one Stop call; stopWait is how long Cancel and a
-	// failed start wait for the run to be stopped before answering.
+	// failed start wait for the run to be stopped before answering. One
+	// ending attempt's calls to the warden take at most a Status
+	// (logPathWait) and two Stops, so stopWait covers them with a margin once
+	// the monitor reaches the teardown (a status poll it is still blocked in
+	// delays that). Cancel then re-reads the run's record and, if it still
+	// shows the run active or its teardown pending (which includes cleanup
+	// after a Stop that worked), says the run is not stopped yet; the
+	// runner keeps going.
 	stopTimeout time.Duration
 	stopWait    time.Duration
 	// teardownReminder is how often a run whose sandbox can't be stopped is
@@ -206,9 +213,12 @@ func (r *Runner) openPads() error {
 
 // Close stops every active run, recording it as RunnerRestarted, and waits
 // for that to finish, including a start whose Create it abandons; Submit
-// refuses from then on. Each run gets one attempt (at most two Stop calls of
-// stopTimeout each, all runs at once); a run whose Stop fails keeps
-// TeardownPending, and Reconcile stops it at the next start.
+// refuses from then on. Each run gets one attempt, all runs at once: its
+// calls to the warden take at most a Status for its log path (logPathWait)
+// and two Stops (stopTimeout each), about 65 s with the defaults. Cleaning up
+// its files takes more, and the unit's TimeoutStopSec is 150 s. A
+// run whose Stop fails keeps TeardownPending, and Reconcile stops it at the
+// next start.
 func (r *Runner) Close() {
 	r.closeMu.Lock()
 	r.closed = true

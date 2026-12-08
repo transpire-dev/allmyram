@@ -143,7 +143,10 @@ once the host sets both limits at or above that itself.
   the warden's (`warden_cgroup`,
   `/sys/fs/cgroup/allmyram.slice/allmyram-warden.service`).
 - Stopping the runner stops its jobs and records them `RunnerRestarted`;
-  `TimeoutStopSec=150` leaves room for that. A sandbox that couldn't be
+  `TimeoutStopSec=150` leaves room for that: a run's calls to the
+  warden take at most about 65 s, all runs at once, plus the time to delete
+  its staged files; the runner then gives the sink up to 5 s to confirm what
+  telemetry still holds. A sandbox that couldn't be
   stopped is retried at the next start, with a reminder in the log every
   ten minutes while it keeps failing.
 - The runner and the client refuse to start while `TS_DEBUG_ADDR` is set:
@@ -353,6 +356,28 @@ size above its minimum (`c_min`), plus the memory jobs hold that can't be
 reclaimed (their anonymous, shared, kernel and socket memory), less
 `owner_reserve`. It is never negative and never more than the host's memory
 less `owner_reserve`.
+
+## Telemetry buffering
+
+The runner keeps records the sink hasn't confirmed in RAM, and spills them
+to two files in `telemetry/` once they pass 1 MiB or the oldest has waited
+30 s (checked as records are added and batches taken, so a quiet buffer can
+hold them longer). The files share `telemetry_spill_cap` equally. Past the cap it drops the oldest and
+counts them in `allmyram.shipper.dropped`.
+
+- A stopping runner gives the sink 5 s to confirm what it holds, then
+  writes the rest to a spill file for its next start.
+- The runner doesn't save how far the sink has confirmed a spill file. A
+  restart during a backlog sends the leftover file again from its start,
+  including the part the sink confirmed: normally up to half of
+  `telemetry_spill_cap` (32 MiB by default), and more if the cap was lowered
+  since the file was written. The sink's files can then hold the
+  same record twice.
+- If `telemetry/` can't be opened at start, the runner logs an error once
+  and runs without telemetry, retrying every `heartbeat_interval`. A
+  run's job output is followed if its log path is first reported after
+  telemetry is on, or if the run has a read position saved from before;
+  a path reported during the outage is skipped.
 
 ## Logs
 
