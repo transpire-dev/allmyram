@@ -266,3 +266,36 @@ func TestRunWaitingForServicesIsStoppedBelowTheFloor(t *testing.T) {
 		t.Errorf("record %q %q, want Stopped, DiskFull", rec.State, rec.Reason)
 	}
 }
+
+// A job that finished between two polls, on a disk another run then filled,
+// keeps its own exit status and its pads' fate.
+func TestDiskFullDoesNotHideAnExit(t *testing.T) {
+	g := newTestRig(t)
+	req := submitRequest(g)
+	id, err := g.r.Submit(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.backend.mu.Lock()
+	g.backend.status = map[string]warden.StatusResponse{id: {State: warden.StateExited, ExitCode: 3, Reason: "Error", LogPath: "/logs/main.log"}}
+	g.backend.mu.Unlock()
+	o := g.r.diskFullOutcome(id)
+	if o.state != Exited || o.reason != "Error" || o.exitCode != 3 || o.logPath != "/logs/main.log" {
+		t.Errorf("outcome %+v, want the job's own exit", *o)
+	}
+
+	g.backend.mu.Lock()
+	g.backend.status = map[string]warden.StatusResponse{id: {State: warden.StateRunning}}
+	g.backend.mu.Unlock()
+	if o := g.r.diskFullOutcome(id); o.reason != "DiskFull" {
+		t.Errorf("outcome %+v for a job still running, want DiskFull", *o)
+	}
+
+	g.backend.mu.Lock()
+	g.backend.hangStatus = true
+	g.backend.mu.Unlock()
+	g.r.logPathWait = 50 * time.Millisecond
+	if o := g.r.diskFullOutcome(id); o.reason != "DiskFull" {
+		t.Errorf("outcome %+v with no answer from the warden, want DiskFull", *o)
+	}
+}

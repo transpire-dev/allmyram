@@ -634,6 +634,19 @@ func (r *Runner) guardDisk() {
 	}
 }
 
+// diskFullOutcome is how a run ends when the disk guard stops it. A job that
+// had already exited, between polls, keeps its own outcome: it did not run
+// the disk out, and the client should hear its exit status. One look at its
+// status, bounded, settles that; with no answer the run is stopped.
+func (r *Runner) diskFullOutcome(runID string) *outcome {
+	ctx, cancel := context.WithTimeout(r.ctx, r.logPathWait)
+	defer cancel()
+	if st, err := r.backend.Status(ctx, runID); err == nil && st.State == warden.StateExited {
+		return &outcome{state: Exited, reason: exitReason(st), exitCode: st.ExitCode, logPath: st.LogPath}
+	}
+	return &outcomeDiskFull
+}
+
 // diskNearlyFullError is the refusal the client sees when the data filesystem
 // is under its floor. It names sizes only: no host paths.
 func diskNearlyFullError(free, floor uint64) error {
@@ -1349,7 +1362,7 @@ func (r *Runner) watch(ctl *runCtl, runID string, deadline <-chan time.Time) *ou
 		case <-ctl.cancelReq:
 			return &outcomeCancelled
 		case <-ctl.diskFull:
-			return &outcomeDiskFull
+			return r.diskFullOutcome(runID)
 		case <-tick.C:
 		}
 		rec, err := r.store.Get(runID)
