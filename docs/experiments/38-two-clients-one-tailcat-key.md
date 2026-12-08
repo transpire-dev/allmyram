@@ -27,14 +27,14 @@ about 1 ms round trip. Binaries were copied to `/tmp/tcs-spike-gavin` on smaug a
 
 ```sh
 go build -o tcs ./spike/tailcat_samekey          # GOOS=linux GOARCH=amd64 for smaug and onyx
-tcs genkey kA                                    # prints the public key
-tcs serve -allow <kA pub>,<kB pub> -addrfile addr.txt
-tcs dial -key kA -addr @addr.txt -secs 50 -tag A1
+A=$(tcs genkey kA); B=$(tcs genkey kB)           # each prints its public key
+tcs serve -allow "$A,$B" -addrfile addr.txt     # on the server host
+tcs dial -key kA -addr @addr.txt -secs 50 -tag A1   # on a client host, addr.txt copied over (it is a secret)
 ```
 
 Case b started the first `dial`, then the second 10 s later. The Mac server was run two ways: from
 an ssh session (`nohup tcs serve ... &`), and under launchd with `launchctl submit -l org.spike.tcs
--- tcs serve ...` (the user's launchd domain, so no Local Network grant of ssh's; removed with
+-- tcs serve ...` (the user's launchd domain, as the Mac runner's LaunchAgent is; removed with
 `launchctl remove` afterwards). Case g set `TS_DEBUG_ALWAYS_USE_DERP=1` on both clients, an
 environment knob of the tailscale.com module under tailcat (`wgengine/magicsock/debugknobs.go`);
 the run was relayed (round trips 30 ms, against 1 ms, and no `via=direct` line).
@@ -69,12 +69,14 @@ Logs that matter:
   `19:02:03`, and the second client's initiations (`19:02:02.265`, then every 5 s) got no response.
 - Case g. The first client re-handshakes at `19:07:38.772` ("stopped hearing back after 15
   seconds") and gets a response at `:38.800`. The second client's last echo is `19:07:38.677`;
-  its next never answers, and it re-handshakes at `:53.853`. The two clients take the session from
-  each other every time one of them gives up waiting.
+  its next never answers, and it re-handshakes at `:53.853`. The first client got its
+  response and the second client's echoes stopped at that moment; the second then handshook again
+  and got a response. That the two clients take the session from each other each time one gives up
+  waiting is an inference from this trace; no later echoes were watched.
 
 **Against a real runner (allmyram, this branch's client, `-verbose`).** The Mac mini, a run of
-`sleep 90` from a scratch repository, then `allmyram status -verbose r-ddaeecc88d8693ba` (an old
-finished run) from a second process with the same `client.json`:
+`sleep 90` from a scratch repository, then `allmyram status --config ~/.config/allmyram-join/client.json --runner gavins-mac-mini -verbose
+r-ddaeecc88d8693ba` (an old finished run) from a second process with the same `client.json`:
 
 ```text
 18:59:20  run's tailcat client up; runner: 'got meow from nodekey:94d0…'
@@ -87,8 +89,8 @@ finished run) from a second process with the same `client.json`:
 
 In that window (18:59:15 to 19:01:10) the runner log holds 314 lines, 257 of them `failed to send
 ping` or `pong ... sendto: no route to host`, to LAN addresses of the laptop and of a peer at
-`192.168.1.3` (smaug's address; the node is not named in the log). `allmyram status --runner smaug
-r-6d88bed0a6e3d278`, started 25 s into a second `sleep 90` run on the mini with the same key,
+`192.168.1.3` (smaug's address; the node is not named in the log). `allmyram status --config ... --runner
+smaug -verbose r-6d88bed0a6e3d278`, started 25 s into a second `sleep 90` run on the mini with the same key,
 answered in 0.1 s (`19:10:27`).
 
 **Established**
@@ -98,8 +100,9 @@ answered in 0.1 s (`19:10:27`).
   two, direct or relayed, makes no difference.
 - Against a server run from an ssh session, on Linux and on macOS, the later client wins. Against a
   server run by launchd on the mini, the earlier client wins and the later one cannot connect.
-  That is the mini's symptom with the same timing as kata x7b8 (the status client's contact
-  arrives only after the first client's connection ends), reproduced without the allmyram runner.
+  The launchd case reproduces the block seen in kata x7b8 (a second client gets no answer while a
+  first has traffic flowing) without the allmyram runner. Only the real-runner trial shows the
+  second client getting through after the first ended; the spike's second dial gave up at 30 s.
 - The cause is not specific to the Mac runner's job handling: the spike server has none.
 - One Client carries several streams to one server (d). One key to different servers from different
   processes works (e), as does a second key to one server (f), and `status --runner smaug` during
@@ -107,7 +110,8 @@ answered in 0.1 s (`19:10:27`).
 
 **Not established**
 
-- Why the launchd server differs. The one visible difference is the `no route to host` send
+- Why the launchd server differs, including whether its permission state is what differs (the two
+  servers' launch contexts are known; the Local Network setting is not). The one visible difference is the `no route to host` send
   failures to LAN addresses, which suggests macOS's Local Network permission, which an ssh
   session's children have and a launchd job may not; I did not check the setting or test a
   launchd job with the permission granted.
