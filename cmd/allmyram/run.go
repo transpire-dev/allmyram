@@ -572,7 +572,7 @@ func runAttach(args []string, stdout, stderr io.Writer) int {
 
 func runStatus(args []string, stdout, stderr io.Writer) int {
 	config, runner, runID, verbose, code, ok := runCommandFlags("status",
-		"to print a run's state as JSON: run_id, state (Starting, WaitingForServices, Running, Exited or Stopped), exit_code, reason, detail (why a run failed to start), waiting_for (the services whose health a WaitingForServices run still waits on), created, finished, teardown_pending (the run ended but its sandbox is not stopped yet) and pads (what became of its scratch pads).",
+		"to print a run's state as JSON: run_id, state (Starting, WaitingForServices, Running, Exited or Stopped), exit_code, reason, detail (why a run failed to start), waiting_for (the services whose health a WaitingForServices run still waits on), created, finished, teardown_pending (the run ended but its sandbox is not stopped yet) pads (what became of its scratch pads) and usage (memory and CPU peaks, and what /tmp held and the disk outside /workspace and pads wrote, from a runner that measures them).",
 		args, stderr, 2)
 	if !ok {
 		return code
