@@ -62,7 +62,9 @@ var runIDPattern = regexp.MustCompile(`^r-[0-9a-f]{16}$`)
 // from the validated job or from the warden's own arguments. Only Main mounts the
 // workspace, <workspaceRoot>/<runID>, which must be a real directory. Every
 // container mounts HostsFile(workspaceRoot, runID), which must be a regular
-// file, read-only at /etc/hosts, and gets the proxy settings. Main runs
+// file, read-only at /etc/hosts, and gets the proxy settings. Main also
+// mounts the run's passwd and group files, read-only, if the warden wrote
+// them (see withJobAccount). Main runs
 // as runAsUID:runAsGID with no capabilities and no new privileges, so the files
 // it writes belong to the runner. Container log paths are relative to the
 // sandbox's logDir. A job that asks for a GPU gets cdiDevice attached to Main
@@ -92,6 +94,10 @@ func BuildPodSpec(runID string, j job.Job, cgroupParent, workspaceRoot, logDir, 
 		return PodSpec{}, err
 	}
 	hostsFile, err := checkHostsFile(workspaceRoot, runID)
+	if err != nil {
+		return PodSpec{}, err
+	}
+	accountMounts, err := checkAccountFiles(workspaceRoot, runID)
 	if err != nil {
 		return PodSpec{}, err
 	}
@@ -166,6 +172,7 @@ func BuildPodSpec(runID string, j job.Job, cgroupParent, workspaceRoot, logDir, 
 	}
 	// Last, so it lies over a pad mounted at /etc.
 	mounts = append(mounts, hostsFileMount())
+	mounts = append(mounts, accountMounts...)
 	mainCommand, mainArgs := criCommand(j.Entrypoint, &j.Command)
 	spec.Main = &runtimeapi.ContainerConfig{
 		Metadata:   &runtimeapi.ContainerMetadata{Name: mainName},

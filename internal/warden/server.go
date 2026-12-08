@@ -581,6 +581,15 @@ func (s *server) doCreate(ctx context.Context, r CreateRequest) (ip string, err 
 		}
 		return "", startFailure(err)
 	}
+	// The job's container needs its passwd and group before it starts, and the
+	// probe needs the pod, so the spec is built again to mount them.
+	undo = append(undo, func(context.Context) error { return removeAccountFiles(s.cfg.WorkspaceRoot, r.RunID) })
+	if err := s.writeAccountFiles(ctx, r.RunID, podID, spec); err != nil {
+		return "", err
+	}
+	if spec, err = s.podSpec(r.RunID, r.Job, cdiDevice); err != nil {
+		return "", err
+	}
 	// Containers that wait for a service's health are left to Start, once
 	// the runner has seen it healthy.
 	for _, name := range r.Job.InitialStarts() {
@@ -1029,13 +1038,13 @@ func (s *server) stopRest(ctx context.Context, runID string) (Usage, error) {
 		if err := removeWorkspace(s.cfg.WorkspaceRoot, runID); err != nil {
 			return usage, fmt.Errorf("warden: remove workspace: %w", err)
 		}
-		return usage, removeHostsFile(s.cfg.WorkspaceRoot, runID)
+		return usage, errors.Join(removeHostsFile(s.cfg.WorkspaceRoot, runID), removeAccountFiles(s.cfg.WorkspaceRoot, runID))
 	}
-	// The workspace, the hosts file and each pad go independently: one
-	// already gone must not strand the others.
+	// The workspace, the hosts and account files and each pad go
+	// independently: one already gone must not strand the others.
 	workspace := filepath.Join(s.cfg.WorkspaceRoot, runID)
 	staging := filepath.Join(s.cfg.StagingRoot, runID)
-	errs := []error{moveBackIfPresent(workspace, staging, "workspace"), removeHostsFile(s.cfg.WorkspaceRoot, runID)}
+	errs := []error{moveBackIfPresent(workspace, staging, "workspace"), removeHostsFile(s.cfg.WorkspaceRoot, runID), removeAccountFiles(s.cfg.WorkspaceRoot, runID)}
 	entries, err := os.ReadDir(s.cfg.WorkspaceRoot)
 	if err != nil {
 		return usage, errors.Join(append(errs, fmt.Errorf("warden: list workspace root: %w", err))...)
