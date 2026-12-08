@@ -88,7 +88,7 @@ prototype results), which is above what the link gave here.
 
 `ps -o rss` of the tunnel process on the laptop.
 
-| State | Real runners | Three local echo servers (`TestHolderMemory`) |
+| State | Real runners (12d3bc5 build) | Three local echo servers (`TestHolderMemory`, run from the working tree that became b3fe830) |
 |---|---|---|
 | One tailcat Client open | 37.1 MiB (smaug) | 28.9 MiB |
 | Two Clients (smaug and the mini) | 40.1 MiB | |
@@ -145,9 +145,14 @@ LAN:
    `allmyram status --config ~/.config/allmyram-join/client.json --runner smaug -verbose r-ANY 2>&1 | head -1` and look for `dial failed` lines around the wake.
 4. Before sleeping, start a second run, the same command with `--runner gavins-mac-mini`, in a
    third terminal. After waking, both runs should carry on in order: smaug's recovery must not
-   disturb the mini's stream. In a fourth terminal, `allmyram status --config
-   ~/.config/allmyram-join/client.json --runner smaug r-ANY` (an unknown run ID is an answer)
-   should answer within a few seconds of waking.
+   disturb the mini's stream: wait until both runs have printed ticks before
+   sleeping, and after waking look for a `lost the connection` line in the mini's terminal (there
+   should be none if its connection survived the sleep; if there is one, the tunnel was
+   restarted or the path to the mini dropped too, and the tunnel's log, `tail` of the path
+   `status -verbose` prints, shows which). In a fourth terminal, `allmyram status --config
+   ~/.config/allmyram-join/client.json --runner gavins-mac-mini r-ANY` (an unknown run ID is
+   an answer) should answer within a few seconds of waking; the same for `--runner smaug` may
+   take 10 s longer while the tunnel replaces a stale Client, which is worth noting down.
 5. Repeat, switching Wi-Fi networks mid-run instead of sleeping.
 
 What the prototype showed instead (spec, prototype results): a tailcat Client
