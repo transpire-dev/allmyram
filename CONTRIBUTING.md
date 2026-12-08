@@ -29,7 +29,7 @@ Contributions are licensed under the [Apache License, Version 2.0](LICENSE).
   `just test-hoard smaug "-run TestRegistryAllowlist ./internal/warden"` (split on spaces, without quoting). It uses the
   `allmyram` on your PATH and its default config; set `ALLMYRAM_CLIENT` and
   `ALLMYRAM_CONFIG` to use another binary or config. A job is a gVisor sandbox
-  with no `/proc/pressure`, no `adjtimex` and no sparse files, so a test that
+  with no `/proc/pressure`, no `adjtimex` and no sparse-file block counts, so a test that
   needs one of those checks for it and skips itself, with a reason that names
   it. Pass `-v` to see which. A Mac runner can't run it, because it refuses pads.
 - If the tests need real containerd, cgroups or root (the `integration` tag),

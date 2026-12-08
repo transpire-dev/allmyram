@@ -227,8 +227,9 @@ func TestEnsureRefusesOversize(t *testing.T) {
 }
 
 // filesystemKeepsHoles reports whether a file in dir that is seeked over a
-// hole of size bytes takes less than half of it on disk. A gVisor sandbox's
-// filesystem writes the hole out in full, which no unpack can avoid.
+// hole of size bytes shows less than half of it in its block count. A gVisor
+// sandbox's /tmp reports the file's rounded size instead, so the count can't
+// tell whether a hole is there.
 func filesystemKeepsHoles(t *testing.T, dir string, size int64) bool {
 	t.Helper()
 	f, err := os.CreateTemp(dir, "probe-")
@@ -253,13 +254,13 @@ func filesystemKeepsHoles(t *testing.T, dir string, size int64) bool {
 
 func TestEnsureWritesSparse(t *testing.T) {
 	const hole = 64 << 20
+	cache := t.TempDir()
+	if !filesystemKeepsHoles(t, cache, hole) {
+		t.Skip("the filesystem under t.TempDir() reports no hole in a seeked-over file's block count, as a gVisor sandbox's does")
+	}
 	image := append(append([]byte("boot sector\n"), make([]byte, hole)...), []byte("root fs\n")...)
 	zst := zstdBytes(t, image)
 	useTestImage(t, zst)
-	cache := t.TempDir()
-	if !filesystemKeepsHoles(t, cache, hole) {
-		t.Skip("the filesystem under t.TempDir() writes a seeked-over hole out in full, as a gVisor sandbox's does")
-	}
 	if err := os.WriteFile(filepath.Join(cache, File), zst, 0o644); err != nil {
 		t.Fatal(err)
 	}
