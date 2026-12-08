@@ -11,8 +11,8 @@ puts in place.
 - Lima 2.3 or later: `brew install lima`.
 - git 2.40 or later at `/usr/bin/git`, which is the git the runner runs,
   whatever your shell finds first. `/usr/bin/git` runs the git of the
-  developer directory `xcode-select -p` prints, unless `DEVELOPER_DIR` is
-  set, which the runner never has; check with
+  developer directory `xcode-select -p` prints, or `DEVELOPER_DIR`'s when
+  your shell sets it, which the agent doesn't see; check with
   `env -u DEVELOPER_DIR /usr/bin/git --version`. If that is older, point it
   at Xcode's:
   `sudo xcode-select -s /Applications/Xcode.app/Contents/Developer`.
