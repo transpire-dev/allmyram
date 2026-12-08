@@ -9,8 +9,16 @@ puts in place.
 ## Before you start
 
 - Lima 2.3 or later: `brew install lima`.
-- git 2.40 or later at `/usr/bin/git`. If `/usr/bin/git --version` is older,
-  point it at Xcode's: `sudo xcode-select -s /Applications/Xcode.app/Contents/Developer`.
+- git 2.40 or later at `/usr/bin/git`, which is the git the runner runs,
+  whatever your shell finds first. `/usr/bin/git` runs the git of the
+  developer directory `xcode-select -p` prints. If `/usr/bin/git --version`
+  is older, point it at Xcode's:
+  `sudo xcode-select -s /Applications/Xcode.app/Contents/Developer`.
+  Without Xcode, install the Command Line Tools with `xcode-select --install`.
+
+Install checks both before it changes anything, and refuses with the tool,
+the version it found, the version needed and the fix. See [Host
+tools](../reference/mac-runner.md#host-tools).
 - A logged-in graphical session on the Mac. The runner is a LaunchAgent,
   which can't be started over plain ssh.
 
