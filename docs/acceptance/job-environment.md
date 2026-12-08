@@ -323,7 +323,9 @@ come from the status after each run.
   an image whose `/etc/passwd` names uid 882.
 - An image whose `/etc/passwd` already names the runner's uid (here 986):
   none that is pullable from an allowed registry is known, and one cannot be
-  pushed. The unit and integration tests cover it, not a real run here.
+  pushed. Unit tests and the warden's fake-CRI server test
+  (`TestCreateKeepsAnImagePasswdThatNamesTheUID`) cover keeping that entry;
+  no real container did, here or on the Mac.
 - Node's `fetch` and Go against the extra `NO_PROXY` addresses, and
   `pysocks` itself (it was installed, not used).
 - The sink, which this record did not query.
