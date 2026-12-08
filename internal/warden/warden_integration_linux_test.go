@@ -147,7 +147,13 @@ func limits(memMiB int64) job.Limits {
 // returns the final status and the main container's log.
 func runToExit(t *testing.T, client Client, cfg ServerConfig, j job.Job) (StatusResponse, string) {
 	t.Helper()
-	runID := stage(t, client, cfg)
+	return runStagedToExit(t, client, cfg, stage(t, client, cfg), j)
+}
+
+// runStagedToExit is runToExit for a run whose staged workspace the caller
+// has already filled.
+func runStagedToExit(t *testing.T, client Client, cfg ServerConfig, runID string, j job.Job) (StatusResponse, string) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	created, err := client.Create(ctx, CreateRequest{RunID: runID, Job: j})
@@ -185,6 +191,47 @@ func TestCreateRunsInGVisor(t *testing.T) {
 	}
 	if !strings.Contains(log, "gVisor") {
 		t.Errorf("log does not mention gVisor:\n%s", log)
+	}
+}
+
+// A workspace the runner gave a repository answers git as the job's uid:
+// status and diff are clean, the repository's top is /workspace, and git's
+// ownership check passes with no safe.directory setting from the job.
+func TestWorkspaceRepositoryAnswersGitInGVisor(t *testing.T) {
+	client, cfg := startTestWarden(t)
+	runID := stage(t, client, cfg)
+	_, snap := stageSnapshotRepo(t, filepath.Join(cfg.StagingRoot, runID), "feature/x")
+	entrypoint := []string{"sh", "-c"}
+	script := `echo "uid=$(id -u)"
+echo "status=[$(git status --porcelain 2>&1)]"
+git diff --exit-code >/dev/null 2>&1 && echo diff=clean
+echo "toplevel=$(git rev-parse --show-toplevel 2>&1)"
+echo "head=$(git rev-parse HEAD 2>&1)"
+echo "branch=$(git branch --show-current 2>&1)"
+echo "files=$(git ls-files 2>&1 | tr '\n' ' ')"
+echo "commits=$(git rev-list --count HEAD 2>&1)"
+echo "edit" > f.txt
+echo "status after edit=[$(git status --porcelain 2>&1)]"`
+	st, log := runStagedToExit(t, client, cfg, runID, job.Job{
+		Image: "docker.io/alpine/git:latest", Entrypoint: &entrypoint, Command: []string{script}, Limits: limits(256),
+	})
+	if st.ExitCode != 0 {
+		t.Errorf("exit %d (%s); log:\n%s", st.ExitCode, st.Reason, log)
+	}
+	for _, want := range []string{
+		fmt.Sprintf("uid=%d", os.Getuid()),
+		"status=[]",
+		"diff=clean",
+		"toplevel=/workspace",
+		"head=" + snap,
+		"branch=feature/x",
+		"files=f.txt old.txt rel run.sh sub/g.txt ",
+		"commits=1",
+		"status after edit=[ M f.txt]",
+	} {
+		if !strings.Contains(log, want+"\n") {
+			t.Errorf("log lacks %q:\n%s", want, log)
+		}
 	}
 }
 
