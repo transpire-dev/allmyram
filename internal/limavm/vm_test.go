@@ -147,9 +147,10 @@ func TestRenderIsDeterministic(t *testing.T) {
 		t.Error("rendered template has blockDevices, which would add a disk")
 	}
 	// Only Lima 2.3.0 is verified: the data disk's slot, the vz stop line
-	// and the disk lock are its.
-	if !strings.Contains(text, "\nminimumLimaVersion: 2.3.0\n") {
-		t.Error("rendered template does not require Lima 2.3.0")
+	// and the disk lock are its. The runner's preflight checks limactl
+	// against the same constant.
+	if MinimumLimaVersion != "2.3.0" || !strings.Contains(text, "\nminimumLimaVersion: "+MinimumLimaVersion+"\n") {
+		t.Errorf("rendered template does not require Lima %s, or MinimumLimaVersion is not 2.3.0", MinimumLimaVersion)
 	}
 }
 
