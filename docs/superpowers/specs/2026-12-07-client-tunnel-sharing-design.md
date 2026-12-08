@@ -101,7 +101,8 @@ locks; created and checked on use for owner, mode and symlinks):
 
 ```text
 run/<kid>/lock          held by the one running holder for its life
-run/<kid>/config        the config's real path it was started with
+run/<kid>/config        the config's real path; written once the sockets listen
+                        (so it also says the holder is ready), removed at exit
 run/<kid>/log           filtered log, 0600, truncated at start
 run/<kid>/<mid>.sock    one per member, mode 0600
 ```
@@ -137,8 +138,8 @@ and the key from the config, so nothing secret is on the command line or in
   for one runner share one.
 - closes a `Client` after 2 minutes with no open stream and no dial in
   flight. With no `Client`, no connection and no pending dial it unlinks its
-  sockets, accepts for 100 ms more (anything that arrived is served and
-  cancels the exit), and exits, releasing the lock last. It does not wind
+  sockets, accepts for 100 ms more (anything that arrived is served, and the
+  holder listens again and cancels the exit), and exits, releasing the lock last. It does not wind
   down in the first 10 s after `ready`, so the command that started it can
   connect. That is the one shutdown rule.
 
@@ -155,19 +156,26 @@ almost nothing and is quick to start again (unmeasured).
 `<kid>` and `<mid>` from its own config and connects to the socket. If there
 is none, it starts `allmyram tunnel`, detached (`setsid`), with an inherited
 pipe, and waits on the pipe (at most 10 s, no polling), then connects. The
-started process:
+started process gets the socket id it was asked for and:
 
 1. takes the lock. If it gets it, it becomes the holder and writes `ready`
-   once its sockets listen (or an error line and exit).
-2. If another holder has the lock, it first looks again for the socket (that
-   holder may be one a racing starter just brought up with this member) and,
-   if it exists, closes the pipe with no line and exits; the client connects.
-3. Otherwise that holder is stale for this member: it asks the kernel who
-   holds the lock (`fcntl(F_GETLK)` returns the holder's pid, so it is not
-   read from a file and cannot be a recycled pid), sends it `SIGTERM`, waits
-   up to 10 s for the lock, and becomes the holder as in 1. A holder that
-   ignores `SIGTERM` for 10 s is wedged: the child fails with an error that
-   names the pid and the log.
+   once its sockets listen (or an error line and exit). If its config does
+   not produce the requested socket id (the member was removed, or the
+   client's config is older than the file), it exits with a clear error and
+   the client reloads its config once; a removed member is an error, not a
+   restart.
+2. If another holder has the lock, it waits up to 2 s, looking every 50 ms:
+   if the socket appears it closes the pipe with no line and exits (the
+   client connects); that also covers a holder still starting, which has
+   not yet written `config`.
+3. If `config` is there and the socket is not, that holder is stale for this
+   member: it asks the kernel who holds the lock (`fcntl(F_GETLK)` returns
+   the holder's pid; not read from a file, so not a stale record), asks again
+   just before sending `SIGTERM`, and waits up to 10 s for the lock, checking
+   the socket as in 2 while it waits, and becomes the holder as in 1. A pid
+   reused in the microseconds between the second query and the signal is a
+   remaining same-uid risk I accept. A holder that ignores `SIGTERM` for
+   10 s is wedged: the child fails with an error naming the pid and the log.
 
 So there is one start path for a first start, a crash and a config change,
 and the client always waits on one thing, the pipe. The old holder releases
@@ -195,13 +203,15 @@ trust sync and the owner commands that dial return the error a broken
 connection gives today and are rerun. I looked for a command that leaves bad
 state behind after a dropped connection and found none: `rotate-client-key`
 switches the key before it revokes the old one, and a revoke that fails
-reports `RotateRevokeError` and pushes the rest on the runners' next
-connection (`internal/owner/manage.go`). This reading is not exhaustive.
+reports `RotateRevokeError` for the owner to run `revoke` again
+(`internal/owner/manage.go`). This reading is not exhaustive.
 
-`rotate-client-key` changes the key itself, so the new key has a new `<kid>`:
-a new directory and a new holder, with no restart involved. The old key's
-holder keeps no client (none computes its `<kid>`), its `Client`s close after
-2 minutes, and it exits; the runners stop admitting the old key meanwhile.
+`rotate-client-key` changes the SSH client key and certificate, not the
+tailcat node key (`switchClientKey` touches no tailcat file), so `<kid>` and
+the holder are unchanged; SSH keys live in each client process, not in the
+holder. If the tailcat key file itself is replaced, the new key has a new
+`<kid>`, hence a new directory and holder, and the old one, which no command
+reaches, closes its `Client`s after 2 minutes and exits.
 
 ### Failure of the one process
 
