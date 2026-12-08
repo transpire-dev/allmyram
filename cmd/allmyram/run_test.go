@@ -988,10 +988,11 @@ func TestRunVersion(t *testing.T) {
 	}
 }
 
-// Commands that connect to a runner first try to renew the sink's host
-// certificate when it is due. A sink that cannot be reached is one warning,
-// tried again only after a while, and does not change how the command ends;
-// git-ssh, which runs inside run, leaves the sink alone.
+// run, attach and status try to renew the sink's host certificate when it
+// is due. A sink that cannot be reached is one warning, tried again only
+// after a while, and does not change how the command ends. cancel, which
+// must reach the runner without delay, and git-ssh, which runs inside run,
+// leave the sink alone.
 func TestRunnerCommandsRenewSink(t *testing.T) {
 	configPath, agent := laptopWithDayKey(t, time.Hour)
 	setSink(t, configPath, addSink(t, configPath, "collector"))
@@ -1007,9 +1008,9 @@ func TestRunnerCommandsRenewSink(t *testing.T) {
 		t.Errorf("status asked the owner key for %d signatures, want none", got)
 	}
 
-	_, _, errs = runCmd(t, "cancel", "--config", configPath, "--runner", "smaug", "r-0123456789abcdef")
+	_, _, errs = runCmd(t, "status", "--config", configPath, "--runner", "smaug", "r-0123456789abcdef")
 	if strings.Contains(errs, "collector") {
-		t.Errorf("cancel straight after tried the sink again: %q", errs)
+		t.Errorf("status straight after tried the sink again: %q", errs)
 	}
 
 	dir, err := laptopdir.Open(configPath)
@@ -1018,6 +1019,10 @@ func TestRunnerCommandsRenewSink(t *testing.T) {
 	}
 	if err := os.Remove(dir.File(laptopdir.SinkRenewTriedFile)); err != nil {
 		t.Fatal(err)
+	}
+	_, _, errs = runCmd(t, "cancel", "--config", configPath, "--runner", "smaug", "r-0123456789abcdef")
+	if strings.Contains(errs, "collector") {
+		t.Errorf("cancel tried the sink: %q", errs)
 	}
 	t.Setenv("ALLMYRAM_RUNNER", "smaug")
 	t.Setenv("ALLMYRAM_CONFIG", configPath)
