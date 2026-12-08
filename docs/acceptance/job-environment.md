@@ -201,7 +201,11 @@ Apple silicon), where jobs run in the Lima VM. The mini ran
 `v0.1.2-0.20261206051134-69f4887efe1e` before and ran
 `v0.1.2-0.20261208012552-3c7e7b68086d` after, built with `just build-darwin`
 from the head of `wip/cluster-integration` (3c7e7b6) with a clean tree. The
-client was that same binary. Each image has an arm64 variant, as the VM is
+client was that same binary. That build still set the bracketed `NO_PROXY`
+entries (above), so the proxy steps were rerun after the mini was upgraded
+again, to `v0.1.2-0.20261208021211-2689fa5812bc` (2689fa5, which drops them;
+[Proxy variables, rerun](#proxy-variables-rerun)). The runs below are on the
+first build unless that section says otherwise. Each image has an arm64 variant, as the VM is
 linux/arm64.
 
 ### Install
@@ -268,6 +272,50 @@ http://0.0.0.0:8000/ 200
 http://[::]:8000/ 200
 http://[::1]:8000/ 200
 ```
+
+### Proxy variables, rerun
+
+`./allmyram install` from `~/allmyram-install` again, with no flags (18:09
+PST): egress self-check passed, `allmyram version` on the mini and the
+install summary printed `v0.1.2-0.20261208021211-2689fa5812bc`, the
+LaunchAgent was running, `allmyram-warden` and `allmyram-proxy` were active in
+the VM. The client was built from the same commit.
+
+The bare `buildpack-deps:bookworm` job:
+
+```
+HTTPS_PROXY=http://10.78.0.1:3128
+HTTP_PROXY=http://10.78.0.1:3128
+NO_PROXY=localhost,127.0.0.1,::1,0.0.0.0,::,r-b80d4f9589efb78e
+http_proxy=http://10.78.0.1:3128
+https_proxy=http://10.78.0.1:3128
+no_proxy=localhost,127.0.0.1,::1,0.0.0.0,::,r-b80d4f9589efb78e
+```
+
+A `python:3.13` job (run `r-87efb6a066dd56ef`) ran `pip install httpx==0.28.1
+requests` through the proxy, constructed `httpx.Client()`, served on `::`
+and fetched it, exporting nothing:
+
+```
+curl http://127.0.0.1:8000/ 200
+curl http://0.0.0.0:8000/ 200
+curl http://[::]:8000/ 200
+curl http://[::1]:8000/ 200
+httpx.Client() constructed
+httpx    http://127.0.0.1:8000/ 200
+requests http://127.0.0.1:8000/ 200
+urllib   http://127.0.0.1:8000/ 200
+httpx    http://0.0.0.0:8000/ 200
+requests http://0.0.0.0:8000/ 200
+urllib   http://0.0.0.0:8000/ 200
+urllib   http://[::1]:8000/ ERROR HTTPError HTTP Error 403: Forbidden
+```
+
+As on smaug, `urllib` sends the bracketed URL to the proxy, which refuses
+it. The all-together job (below) ran again on this build, run
+`r-b0674c9cb13c5082`: `git status: []`, `git diff: clean`, `user:
+allmyram-job`, `curl 0.0.0.0: 200`, `done`, `used 657.0 MiB of memory at its
+peak ... /tmp held at most 300.0 MiB in memory`.
 
 ### Accounts
 
@@ -350,14 +398,25 @@ after the tailcat lines up to `derp-1 connected`, before any answer). So the
 status during a run could not be read from a second client; the figures above
 come from the status after each run.
 
+The mini's second build, with no other client running, gave no connect
+errors in any run. One more try at the status during a run: a 600 MiB `/tmp`
+job with `sleep 60` (`r-ddaeecc88d8693ba`) started at 18:15:32, and `allmyram
+status -verbose` for it, started from a second terminal at 18:16:02, printed
+the tailcat lines and answered at 18:17:00, 58 s later, after the run
+finished (18:16:52). The answer was the post-run one (`state Exited`, with
+usage). With `-verbose` the new contact with the runner (`peer=[Q/Opd] ...
+via=direct`) shows at about 55 s. So the status during a run still blocks
+until the run ends; the cause was not investigated.
+
 ## Not verified
 
-- On the Mac mini: the status of a run while it was running (a second client
-  could not connect until the run ended, above); the Spanner emulator pair;
-  an image whose `/etc/passwd` names uid 882.
-- On the Mac mini: NO_PROXY without the bracketed entries: not run on the
-  Mac. The Mac runs here used a build that still set `[::1]` and `[::]`,
-  which crash httpx (`Invalid port: ':1]'`); the fix was checked on smaug only.
+- On the Mac mini: the status of a run while it was running (a second
+  client blocked until the run ended, twice, above); the Spanner emulator
+  pair; an image whose `/etc/passwd` names uid 882; Node's `fetch` and Go.
+- On the Mac mini, the probe, passwd and workspace-repository steps were run
+  on 3c7e7b6 only; on 2689fa5 only the proxy steps and the all-together job
+  were run. (The first Mac runs had the bracketed `NO_PROXY` entries; the
+  rerun without them is above.)
 - An image whose `/etc/passwd` already names the runner's uid (here 986):
   none that is pullable from an allowed registry is known, and one cannot be
   pushed. Unit tests and the warden's fake-CRI server test
