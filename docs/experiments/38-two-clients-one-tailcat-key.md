@@ -27,9 +27,10 @@ about 1 ms round trip. Binaries were copied to `/tmp/tcs-spike-gavin` on smaug a
 
 ```sh
 go build -o tcs ./spike/tailcat_samekey          # GOOS=linux GOARCH=amd64 for smaug and onyx
-A=$(tcs genkey kA); B=$(tcs genkey kB)           # each prints its public key
-tcs serve -allow "$A,$B" -addrfile addr.txt     # on the server host
-tcs dial -key kA -addr @addr.txt -secs 50 -tag A1   # on a client host, addr.txt copied over (it is a secret)
+A=$(./tcs genkey kA); B=$(./tcs genkey kB)       # each prints its public key; the files hold the private keys
+./tcs serve -allow "$A,$B" -addrfile addr.txt   # on the server host
+scp -p kA addr.txt other-host:dir/              # kA and addr.txt are secrets: 0600, removed afterwards
+./tcs dial -key kA -addr @addr.txt -secs 50 -tag A1   # on each client host, in that directory
 ```
 
 Case b started the first `dial`, then the second 10 s later. The Mac server was run two ways: from
@@ -69,9 +70,9 @@ Logs that matter:
   `19:02:03`, and the second client's initiations (`19:02:02.265`, then every 5 s) got no response.
 - Case g. The first client re-handshakes at `19:07:38.772` ("stopped hearing back after 15
   seconds") and gets a response at `:38.800`. The second client's last echo is `19:07:38.677`;
-  its next never answers, and it re-handshakes at `:53.853`. The first client got its
-  response and the second client's echoes stopped at that moment; the second then handshook again
-  and got a response. That the two clients take the session from each other each time one gives up
+  its next never answers, and it re-handshakes at `:53.853`. The first client's handshake was
+  answered at `:38.800`; the second client's last echo is at `:38.677` and the next never
+  answered; the second then handshook again at `:53.853` and got a response. That the two clients take the session from each other each time one gives up
   waiting is an inference from this trace; no later echoes were watched.
 
 **Against a real runner (allmyram, this branch's client, `-verbose`).** The Mac mini, a run of
