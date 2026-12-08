@@ -523,8 +523,10 @@ func TestComposeServicesIntegration(t *testing.T) {
 // proxySelfDial serves HTTP on every address of the pod (a dual-stack
 // wildcard socket), prints the proxy variables it was given, then fetches
 // itself through urllib, which honours them, at each address a process dials
-// its own pod by. The proxy refuses the pod's own addresses, so a fetch the
-// variables send there fails and the script exits non-zero.
+// its own pod by, so the script exits non-zero if the variables send one of
+// them to the proxy. It leaves out the bracketed IPv6 addresses: urllib
+// matches them only against bracketed NO_PROXY entries, which NO_PROXY can't
+// hold (see TestNoProxyEntriesAreAcceptedByHTTPX).
 const proxySelfDial = `
 import os, socket, threading, urllib.request
 from http.server import HTTPServer, SimpleHTTPRequestHandler
@@ -540,7 +542,7 @@ threading.Thread(target=srv.serve_forever, daemon=True).start()
 for k in sorted(os.environ):
     if k.lower().endswith("_proxy"):
         print(k + "=" + os.environ[k], flush=True)
-for host in ["0.0.0.0", "[::]", "[::1]", "127.0.0.1", "localhost"]:
+for host in ["0.0.0.0", "127.0.0.1", "localhost"]:
     urllib.request.urlopen("http://%s:%d/" % (host, srv.server_address[1]), timeout=10)
     print("direct", host, flush=True)
 `
@@ -561,14 +563,14 @@ func TestProxyEnvironmentInGVisor(t *testing.T) {
 	if st.ExitCode != 0 {
 		t.Fatalf("exit %d (%s), want 0; log:\n%s", st.ExitCode, st.Reason, log)
 	}
-	for _, host := range []string{"0.0.0.0", "[::]", "[::1]", "127.0.0.1", "localhost"} {
+	for _, host := range []string{"0.0.0.0", "127.0.0.1", "localhost"} {
 		if !strings.Contains(log, "direct "+host+"\n") {
 			t.Errorf("no direct fetch of %s; log:\n%s", host, log)
 		}
 	}
 
 	runID := filepath.Base(filepath.Dir(st.LogPath))
-	noProxy := "localhost,127.0.0.1,::1,[::1],0.0.0.0,::,[::]," + runID + ",svc"
+	noProxy := "localhost,127.0.0.1,::1,0.0.0.0,::," + runID + ",svc"
 	var want []string
 	for k, v := range map[string]string{"HTTP_PROXY": ProxyURL, "HTTPS_PROXY": ProxyURL, "NO_PROXY": noProxy} {
 		want = append(want, k+"="+v+"\n", strings.ToLower(k)+"="+v+"\n")

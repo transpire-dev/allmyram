@@ -4,10 +4,14 @@
 package warden
 
 import (
+	"fmt"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -20,7 +24,7 @@ import (
 // podAddresses opens every container's NO_PROXY: the names and addresses
 // by which a process in the pod dials the pod itself, in the forms clients
 // match (see TestNoProxyKeepsThePodsOwnTrafficOffTheProxy).
-const podAddresses = "localhost,127.0.0.1,::1,[::1],0.0.0.0,::,[::]"
+const podAddresses = "localhost,127.0.0.1,::1,0.0.0.0,::"
 
 const (
 	testUID = 1500
@@ -588,6 +592,81 @@ func checkGoProxyDecisions(t *testing.T, container string, cfg *httpproxy.Config
 	u, _ := url.Parse("https://proxy.golang.org/")
 	if p, err := proxyFor(u); err != nil || p == nil || p.String() != ProxyURL {
 		t.Errorf("%s: a public host goes to %v (err %v), want %s", container, p, err, ProxyURL)
+	}
+}
+
+// httpx (0.28.1) reads NO_PROXY whenever a Client is built, and an entry it
+// can't parse raises InvalidURL there, so every client in the pod would fail
+// to start. get_environment_proxies (httpx/_utils.py) maps each entry to a
+// URL pattern: "*" and an address or "localhost" are always fine ("all://1.2.3.4",
+// "all://[::1]"); any other entry becomes "all://*<entry>", which URLPattern
+// parses with urlparse (httpx/_urlparse.py). There the authority runs to the
+// first '/', '?' or '#', AUTHORITY_REGEX splits it into userinfo, host and
+// port, normalize_port refuses a port that isn't a number, and encode_host
+// sends a non-ASCII host through IDNA, which refuses the '*'. So "[::1]"
+// becomes host "*[" and port ":1]": "Invalid port: ':1]'".
+var (
+	httpxAuthority      = regexp.MustCompile(`^[^/?#]*`)
+	httpxAuthorityParts = regexp.MustCompile(`^(?:(.*)@)?(\[.*\]|[^:@]*):?(.*)`)
+	httpxPort           = regexp.MustCompile(`^[0-9]+$`)
+)
+
+func httpxRefusesNoProxyEntry(entry string) error {
+	entry = strings.TrimSpace(entry)
+	if entry == "" || entry == "*" || strings.EqualFold(entry, "localhost") {
+		return nil
+	}
+	if strings.Contains(entry, "://") {
+		return fmt.Errorf("%q: URL-form entries are not modelled", entry)
+	}
+	if _, err := netip.ParseAddr(strings.SplitN(entry, "/", 2)[0]); err == nil {
+		return nil
+	}
+	authority := httpxAuthority.FindString("*" + entry)
+	parts := httpxAuthorityParts.FindStringSubmatch(authority)
+	if port := parts[3]; port != "" && !httpxPort.MatchString(port) {
+		return fmt.Errorf("%q: Invalid port: %q", entry, port)
+	}
+	for _, r := range parts[2] {
+		if r > 0x7f || !strconv.IsPrint(r) {
+			return fmt.Errorf("%q: host %q is not printable ASCII", entry, parts[2])
+		}
+	}
+	return nil
+}
+
+// The model refuses what httpx 0.28.1 was seen to refuse, and accepts what it
+// was seen to accept, so a pass below means something.
+func TestHTTPXNoProxyModel(t *testing.T) {
+	for entry, want := range map[string]string{
+		"[::1]": `"[::1]": Invalid port: ":1]"`,
+		"[::]":  `"[::]": Invalid port: ":]"`,
+		"::1":   "", "::": "", "0.0.0.0": "", "localhost": "", "example.com": "", "10.0.0.0/8": "",
+	} {
+		got := ""
+		if err := httpxRefusesNoProxyEntry(entry); err != nil {
+			got = err.Error()
+		}
+		if got != want {
+			t.Errorf("%s: got %q, want %q", entry, got, want)
+		}
+	}
+}
+
+func TestNoProxyEntriesAreAcceptedByHTTPX(t *testing.T) {
+	j := testJob()
+	j.Services[0].Aliases = []string{"postgres", "pg.internal"}
+	j.Aliases = []string{"app"}
+	spec, _, _ := build(t, j)
+	for _, c := range allContainers(spec) {
+		env := envMap(c)
+		for _, key := range []string{"NO_PROXY", "no_proxy"} {
+			for _, entry := range strings.Split(env[key], ",") {
+				if err := httpxRefusesNoProxyEntry(entry); err != nil {
+					t.Errorf("%s: %s: %v", c.Metadata.Name, key, err)
+				}
+			}
+		}
 	}
 }
 
