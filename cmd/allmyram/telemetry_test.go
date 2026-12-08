@@ -713,3 +713,41 @@ func TestTelemetryOffWhenBufferCannotOpen(t *testing.T) {
 		t.Errorf("telemetry logs = %q, want one error naming the directory", out)
 	}
 }
+
+// A buffer that can't open at start doesn't switch telemetry off for good:
+// once the directory can be made, the runner opens the buffer, logs that
+// telemetry is on, and the sink record it held reaches the sink.
+func TestTelemetryOpensBufferOnceItCan(t *testing.T) {
+	stateDir := t.TempDir()
+	blocker := filepath.Join(stateDir, "telemetry")
+	if err := os.WriteFile(blocker, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	k := newNodeKey()
+	g := newTelemetryRigIn(t, stateDir, sinkRecord(k, time.Now()), k)
+	time.Sleep(3 * g.cfg.HeartbeatInterval) // still failing: it must not log again
+	if err := os.Remove(blocker); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for !strings.Contains(g.logs.String(), "telemetry is on") {
+		if time.Now().After(deadline) {
+			t.Fatalf("telemetry never opened its buffer; log:\n%s", g.logs.String())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	s := g.startSink(k)
+	s.waitForLine(t, `"allmyram.runner.uptime"`)
+
+	// A host the runner can't read adds its own line on macOS.
+	var lines []string
+	for _, l := range strings.Split(strings.TrimSpace(g.logs.take()), "\n") {
+		if !strings.Contains(l, hostUnsupportedLine) {
+			lines = append(lines, l)
+		}
+	}
+	out := strings.Join(lines, "\n")
+	if strings.Count(out, "level=ERROR") != 1 || strings.Count(out, "telemetry is on") != 1 || len(lines) != 2 {
+		t.Errorf("telemetry logs = %q, want one error for the failed open and one line when it opened", out)
+	}
+}

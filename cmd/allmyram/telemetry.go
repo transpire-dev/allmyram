@@ -51,9 +51,13 @@ type runnerTelemetry struct {
 	// readHost reads the host for heartbeats.
 	readHost func() (hostmetrics.Sample, error)
 
-	// off is set when the buffer could not open: the runner then keeps no
-	// telemetry and never takes a sink, so sink stays zero.
-	off bool
+	// version is the runner's build, for the resource, set when the buffer
+	// opens.
+	version string
+	// held is the sink record's key while the buffer is not open (buffer is
+	// nil): the runner then keeps no telemetry, so sink stays zero until
+	// the buffer opens and takes held.
+	held key.NodePublic
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -89,34 +93,17 @@ func startTelemetry(cfg runner.Config, r *runner.Runner, rec *trust.SinkRecord, 
 }
 
 // newTelemetry sets up the runner's telemetry without starting it. Its own
-// lines go to log. If its buffer can't open, telemetry is off: it logs an
-// error and the runner goes on without telemetry, since telemetry never
-// stops the runner taking jobs.
+// lines go to log. If its buffer can't open, the runner goes on without
+// telemetry, since telemetry never stops the runner taking jobs: it logs an
+// error once, and start keeps trying to open the buffer.
 func newTelemetry(ctx context.Context, cfg runner.Config, r *runner.Runner, rec *trust.SinkRecord, version string, log *slog.Logger) *runnerTelemetry {
 	ctx, cancel := context.WithCancel(ctx)
-	dir := cfg.TelemetryDir()
-	buf, err := shipper.OpenBuffer(shipper.BufferOptions{Dir: dir, SpillCap: cfg.TelemetrySpillCap})
-	if err != nil {
-		log.Error("telemetry: cannot open the telemetry buffer; running without telemetry until the runner restarts", "dir", dir, "err", err)
-		return &runnerTelemetry{cfg: cfg, r: r, log: log, off: true, ctx: ctx, cancel: cancel}
-	}
-	res := telemetry.Resource{Runner: cfg.Name, Version: version, Platform: runtime.GOOS}
-	exp := otlplink.NewExporter()
 	t := &runnerTelemetry{
-		cfg:      cfg,
-		r:        r,
-		resource: res,
-		buffer:   buf,
-		exporter: exp,
-		shipper: &shipper.Shipper{
-			Buffer:        buf,
-			Sender:        exp,
-			Resource:      res,
-			PositionsFile: filepath.Join(dir, "positions.json"),
-			Log:           log,
-		},
-		log:    log,
-		peerIs: transport.PeerIs,
+		cfg:     cfg,
+		r:       r,
+		version: version,
+		log:     log,
+		peerIs:  transport.PeerIs,
 		readHost: func() (hostmetrics.Sample, error) {
 			return hostmetrics.Read(hostmetrics.Paths{JobsCgroup: cfg.JobsCgroup, WardenCgroup: cfg.WardenCgroup})
 		},
@@ -125,28 +112,92 @@ func newTelemetry(ctx context.Context, cfg runner.Config, r *runner.Runner, rec 
 		flushTimeout: flushTimeout,
 	}
 	if rec != nil {
-		t.sink = rec.NodeKey
+		t.held = rec.NodeKey
 	}
+	if err := t.openBuffer(); err != nil {
+		log.Error("telemetry: cannot open the telemetry buffer; running without telemetry until it can be opened", "dir", cfg.TelemetryDir(), "err", err)
+		return t
+	}
+	t.sink = t.held
 	return t
 }
 
+// openBuffer opens the buffer and sets up what ships from it. With t.mu held
+// or before t is shared.
+func (t *runnerTelemetry) openBuffer() error {
+	dir := t.cfg.TelemetryDir()
+	buf, err := shipper.OpenBuffer(shipper.BufferOptions{Dir: dir, SpillCap: t.cfg.TelemetrySpillCap})
+	if err != nil {
+		return err
+	}
+	t.resource = telemetry.Resource{Runner: t.cfg.Name, Version: t.version, Platform: runtime.GOOS}
+	t.exporter = otlplink.NewExporter()
+	t.shipper = &shipper.Shipper{
+		Buffer:        buf,
+		Sender:        t.exporter,
+		Resource:      t.resource,
+		PositionsFile: filepath.Join(dir, "positions.json"),
+		Log:           t.log,
+	}
+	t.buffer = buf
+	return nil
+}
+
 // start sets the runner's hooks and starts the heartbeats, and the shipper
-// if a sink is set. With telemetry off it does nothing.
+// if a sink is set. With the buffer not open it starts trying to open it
+// instead; the hooks keep nothing until then.
 func (t *runnerTelemetry) start() {
-	if t.off {
+	t.r.OnRunEnd(t.runEnded)
+	t.r.OnLogPath(t.followRun)
+	t.mu.Lock()
+	if t.buffer == nil {
+		t.mu.Unlock()
+		t.running.Go(t.openWhenPossible)
 		return
 	}
-	t.mu.Lock()
+	t.begin()
+	t.mu.Unlock()
+	t.running.Go(t.heartbeats)
+}
+
+// begin starts shipping to the held sink, or clears what is left from when
+// this runner had one. t.mu must be held.
+func (t *runnerTelemetry) begin() {
 	if t.sink.IsZero() {
-		// What is left from when this runner had a sink.
 		t.forget()
 	} else {
 		t.beginCollecting()
 	}
-	t.mu.Unlock()
-	t.r.OnRunEnd(t.runEnded)
-	t.r.OnLogPath(t.followRun)
-	t.running.Go(t.heartbeats)
+}
+
+// openWhenPossible retries opening the buffer every heartbeat interval until
+// it opens, so a directory that was unavailable at start (a full disk, a
+// mount that came up late) doesn't cost the runner its telemetry until the
+// next restart. It logs only the first failure, in newTelemetry.
+func (t *runnerTelemetry) openWhenPossible() {
+	tick := time.NewTicker(t.cfg.HeartbeatInterval)
+	defer tick.Stop()
+	for {
+		select {
+		case <-t.ctx.Done():
+			return
+		case <-tick.C:
+		}
+		t.mu.Lock()
+		if err := t.openBuffer(); err != nil {
+			t.mu.Unlock()
+			continue
+		}
+		t.sink = t.held
+		t.begin()
+		if !t.sink.IsZero() && t.listener != nil {
+			t.listener.AllowClient(t.sink)
+		}
+		t.mu.Unlock()
+		t.log.Info("telemetry: the telemetry buffer opened; telemetry is on", "dir", t.cfg.TelemetryDir())
+		t.running.Go(t.heartbeats)
+		return
+	}
 }
 
 // beginCollecting starts shipping to a newly set sink. t.mu must be held.
@@ -177,7 +228,10 @@ func (t *runnerTelemetry) Wait() { t.running.Wait() }
 // so the runner's next start sends it. The runner's runs should have ended
 // already, so their run ends are among the records.
 func (t *runnerTelemetry) Stop() {
-	if t.off {
+	t.mu.RLock()
+	off := t.buffer == nil
+	t.mu.RUnlock()
+	if off {
 		t.cancel()
 		t.Wait()
 		return
@@ -244,12 +298,14 @@ func (t *runnerTelemetry) Accept(c net.Conn) {
 // Apply takes up a newer sink record; it is sshsrv's OnSinkRecord, so it
 // must not block. A new sink's key is allowed to connect and the old sink's
 // connection is dropped. No key stops collection and deletes what was kept.
-// With telemetry off it does nothing.
+// With the buffer not open it only remembers the sink for when it opens.
 func (t *runnerTelemetry) Apply(rec trust.SinkRecord) {
-	if t.off {
+	t.mu.Lock()
+	if t.buffer == nil {
+		t.held = rec.NodeKey
+		t.mu.Unlock()
 		return
 	}
-	t.mu.Lock()
 	old := t.sink
 	if rec.NodeKey == old {
 		t.mu.Unlock()
