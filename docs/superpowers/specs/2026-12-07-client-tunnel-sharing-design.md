@@ -1,6 +1,6 @@
 # Sharing one tailcat Client between client processes
 
-Status: draft for Gavin, 2026-12-07. Kata allmyram#x7b8. Evidence:
+Status: built on wip/client-mux, 2026-12-07 (the prototype and amendments sections below say where the build differs). Kata allmyram#x7b8. Evidence:
 [experiment 38](../../experiments/38-two-clients-one-tailcat-key.md).
 
 ## Why
@@ -91,6 +91,45 @@ Read in tailcat v0.7.0 and tailscale.com at the pinned commit.
    key today and would become per pool, N caps concurrent clients, and agents
    run many (kata 8yd4, 0nns). Set aside by Gavin; I agree.
 
+## Prototype results
+
+Before building, the inferred parts were checked (`spike/lockpid`,
+`spike/tailcat_shared`; this laptop, macOS 27.2, and smaug, Debian 13):
+
+- **The lock query returns the holder's pid** on macOS and on Linux: with a
+  child holding an `fcntl(F_SETLK)` write lock, `F_GETLK` from another
+  process reported the child's pid on both (88978 on the Mac, 808149 on
+  smaug), and `free` before the child and after `kill -9`.
+- **One tailcat Client carries many concurrent local connections through
+  `ProxyConns`, to one server and to two at once.** Two echo servers (their
+  own processes, fresh keys), one client key, one `Client` for each, a Unix
+  socket in front of each. 16 concurrent connections (8 per server) of 64 MiB
+  each way, each half-closing after its last byte: every echo matched by
+  SHA-256, 26.9 s, 38 MiB/s per direction in all. One 512 MiB transfer each way to
+  one server took 23.0 s (22 MiB/s per direction) while 25,733 small echoes ran to the
+  other server, none bad. A server that closed its stream abruptly after 4 MiB
+  ended that local connection (a broken pipe on the client's write) and left the
+  other stream to the same server working; a local client that vanished
+  mid-transfer left the goroutine count where it was (+2, noise).
+- **A `Client` whose server restarted does not recover; a new `Client`
+  connects at once.** Killing a server process and starting it again with the
+  same key file (so the same address): the same `Client`'s dials timed out,
+  every 20 s attempt for 2 minutes 20 seconds (7 attempts) in one run and 60 s in
+  another, where a new `Client` with the same key connected in 97 ms. A stream
+  open across the restart gets no reset and no error: it just stops answering
+  (a read deadline of 60 s expired). So replacing the `Client` after a
+  failed dial is required, not optional, and the SSH keepalive (15 s) is
+  what ends a stream that went silent.
+- **Relayed** (`TS_DEBUG_ALWAYS_USE_DERP=1`): the same programs connected
+  (first dial 3.1 s) and moved data at about 0.5 MiB/s in total for four
+  concurrent 1 MiB connections; the larger cases did not finish in 100 to 400 s,
+  so nothing is shown about large transfers over a relay. Unrelated to the holder
+  (a direct dial is limited by the same relay).
+
+Not testable from this laptop without touching its network settings or
+sleeping it: a Wi-Fi change and a sleep/wake. A manual check is in the
+[acceptance record](../../acceptance/client-tunnel.md).
+
 ## Design
 
 ### Layout
@@ -100,14 +139,17 @@ other user can reserve it and no `TMPDIR` can give two commands different
 locks; created and checked on use for owner, mode and symlinks):
 
 ```text
-run/<kid>/lock          held by the one running holder for its life
+run/<kid>/lock          held by the one running holder for its life (the file
+                        stays after it exits; removing a lock file under a live
+                        holder would let a second one lock a new file)
 run/<kid>/config        the config's real path; written once the sockets listen
                         (so it also says the holder is ready), removed at exit
 run/<kid>/log           filtered log, 0600, truncated at start
 run/<kid>/<mid>.sock    one per member, mode 0600
 ```
 
-`<kid>` is the first 16 hex of `sha256(client public key)`: one holder per
+`<kid>` is the first 16 hex of a sha256 over the client public key (as
+`nodekey:...`, length-prefixed): one holder per
 client key, which is what the one-peer rule needs, and a directory per key,
 so a holder can only ever serve the key its directory is named for. Two
 configs with two keys (`~/.config/allmyram` and `~/.config/allmyram-join`)
@@ -122,9 +164,11 @@ under about 104 bytes (macOS); it is checked before a holder starts.
 
 ### The holder
 
-`allmyram tunnel --config PATH` (hidden, like `git-ssh`; it reads addresses
-and the key from the config, so nothing secret is on the command line or in
-`ps`):
+`allmyram tunnel --config PATH --want ID` (hidden, like `git-ssh`, and not
+listed in the usage; it reads addresses and the key from the config, so
+nothing secret is on the command line or in `ps`; PATH is the config as the
+client was given it, so the holder resolves symlinks and the key beside it as
+the client does, and ID is the socket id the starting client needs):
 
 - takes the lock on `lock` with `fcntl(F_SETLK)` (see Restart), then
   unlinks stale sockets, so a crash or reboot leaves nothing that matters:
@@ -139,7 +183,10 @@ and the key from the config, so nothing secret is on the command line or in
 - closes a `Client` after 1 minute with no open stream and no dial in
   flight. With no `Client`, no connection and no pending dial it unlinks its
   sockets, accepts for 100 ms more (anything that arrived is served, and the
-  holder listens again and cancels the exit), and exits, releasing the lock last. It does not wind
+  holder listens again and cancels the exit; the sockets are bound again, since
+  a listener keeps its path only while it exists), and exits, releasing the lock last. It also exits at once, closing its Clients and leaving the directory's files
+  alone, when its lock file is no longer the file at the path or its config file
+  is gone (the directory was removed or cleared under it). It does not wind
   down in the first 10 s after `ready`, so the command that started it can
   connect. That is the one shutdown rule.
 
@@ -162,14 +209,17 @@ again (unmeasured).
 is none, or it refuses the connection (a killed holder leaves its path behind), it starts `allmyram tunnel`, detached (`setsid`), with the socket id
 it wants and an inherited pipe, and waits on the pipe (no polling) up to one
 startup deadline of 12 s, which the started process shares and budgets
-inside. The started process first reads the config. If the config does not
+inside. A client that finds the socket still refusing after the pipe's answer
+tries again, up to three starts. The started process first reads the config. If the config does not
 produce the requested id (the member was removed, or the client's config is
 older than the file), it exits at once with a clear error, signalling no
 holder; the client reloads its config once and retries, and a removed member
 is an error. Otherwise it loops until the deadline:
 
-- if a connection to the socket succeeds, close the pipe with no line and exit (the client
-  connects);
+- if the lock is held, the `config` file is there and names this config, and the
+  member's socket path exists, close the pipe with no line and exit (the client
+  connects). The starter does not connect to the socket to find out: a
+  connection would make the holder dial the runner;
 - try the lock; if it gets it, become the holder, and write `ready` once the
   sockets listen (or an error line and exit);
 - if another holder has the lock and has not yet written `config`, it is
@@ -237,11 +287,17 @@ and takes every destination down, the one cost of one process.
 A `Client` that has wedged (sleep/wake, network change) is reset per
 destination. Read from tailcat's code and logs: it rebinds on link changes
 (the mini's runner log shows `LinkChange: major, rebinding`) and re-handshakes
-after 15 s of silence (the spike logs). Inference, to test in the prototype:
-if it still does not recover, a new stream's `DialTCPPort` fails or times out
-(20 s). The holder then marks that destination's `Client` bad: it admits no
-new dials to it, lets streams end under their own timeouts, and builds a new
-`Client` when none is left. Bytes arriving on a surviving stream clear the
+after 15 s of silence (the spike logs). Tested in the prototype (above): a `Client` whose server restarted does
+not recover, and a new stream's `DialTCPPort` times out. The dial timeout is
+10 s, not 20: two attempts must fit inside the SSH client's 30 s handshake
+deadline, which starts when the client connects to the socket, and first
+connects were 0.1 to 5.4 s in experiment 38 and the prototype. The holder then marks
+that destination's `Client` bad: it admits no new dials to it, lets streams
+end under their own timeouts, and builds a new `Client` when none is left. A
+dial that fails when nothing else uses its `Client` closes it at once and is tried once more with a new one, in the same local connection, so a
+command that finds a stale `Client` waits one timeout and then connects. Each
+admitted dial carries the mark's generation; a failure from before the mark
+was last cleared does not set it again. Bytes arriving on a surviving stream clear the
 mark, and only failures of dials admitted after that recovery set it again.
 Other destinations are not touched.
 
@@ -271,6 +327,15 @@ Other destinations are not touched.
 A failed holder dial surfaces as an end of stream before any byte; the
 connection `tunnel.Dial` returns turns that into an error naming the log. No
 byte is added to the stream.
+
+### Tests and the test binaries
+
+A test binary is not `allmyram`: started as `<test binary> tunnel ...` it
+would run its test suite, and each test in it could start another. `Dial`
+therefore refuses to start or use a tunnel from a test binary (`testing.Testing()`),
+except in this package's tests, whose `TestMain` makes the binary a holder; tests
+elsewhere give the client `Options.Dial`. This package's `TestMain` also fails
+the run if a holder is left behind.
 
 ### Limits
 

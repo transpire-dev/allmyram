@@ -1,0 +1,171 @@
+# Client tunnel acceptance: the laptop, smaug and a Mac mini
+
+These runs went from Gavin's laptop (macOS 27.2, arm64) over tailcat on
+2026-12-07, with the client config `~/.config/allmyram-join/client.json`, to
+two runners that were already installed and unchanged: smaug (Debian 13,
+x86-64) and the Mac mini `gavins-mac-mini` (macOS 27.2.1, arm64, runner
+started by launchd). The change is client-side only, so nothing was installed
+on either. The client under test was built from `wip/client-mux` at the
+review-fix commit after 12d3bc5 (the figures marked "(a)" below), and, for the
+idle exit and the killed-holder run, the commit after that; the comparison
+client was built from `origin/wip/cluster-integration`, which has no tunnel
+and dials directly. The design is
+[the client tunnel design](../superpowers/specs/2026-12-07-client-tunnel-sharing-design.md);
+the failure it removes is [experiment 38](../experiments/38-two-clients-one-tailcat-key.md).
+
+The jobs ran `docker.io/library/alpine:3.20` from scratch git repositories
+under the session's scratch directory. Other sessions on this laptop may have
+been running the older client against the same runners at the same time, which
+can itself knock connections over; nothing odd happened in the tunnel runs.
+The onyx runner was not used, and the tunnel never connected to it (a
+connection to a member is made only when a command names it).
+
+## Step 1: `status` answers during a run
+
+A run of `sh -c 'hostname; sleep 90'` (the job's hostname is its run ID), and
+`allmyram status` from a second process 30 s in, with the same config and key.
+
+```text
+smaug, run started 21:22:49, status at 21:23:19:
+{"run_id":"r-df1dcd19a5501f29","state":"Running","exit_code":0,"reason":"","created":"2026-12-08T05:22:50.334577085Z","usage":{"memory_peak_bytes":18337792,"cpu_seconds":0.163953,"discarded":{"tmp_peak_bytes":0,"overlay_peak_bytes":0}}}
+0.01s user 0.01s system 58% cpu 0.026 total
+
+the Mac mini, run started 21:24:36, status at 21:25:06:
+{"run_id":"r-e05b975e8233b8d0","state":"Running","exit_code":0,"reason":"","created":"2026-12-08T05:24:44.43397Z"}
+0.01s user 0.01s system 39% cpu 0.037 total
+
+status --runner smaug (an old run) while the mini's run went on: 0.023 s total
+```
+
+Both answered at once, 0.026 s and 0.037 s, where the mini's `status` blocked
+for 58 to 94 s before (experiment 38, kata x7b8). smaug's reply carries
+`usage`; the mini's carried none while the run was going (its runner reports
+usage in the `Exited` reply), so "usage" in this step holds for smaug only.
+One tunnel process served both runs and all three `status` commands.
+
+## Step 2: three runs started together
+
+Three `run`s at once to one runner, each from its own repository and each
+`sh -c 'hostname; sleep 20; echo doneN'`:
+
+| Runner | Started | All finished | Exit statuses | "lost the connection" lines |
+|---|---|---|---|---|
+| smaug | 21:27:18 | 21:27:40 | 0, 0, 0 | 0 |
+| mini | 21:27:40 | 21:28:01 | 0, 0, 0 | 0 |
+
+Each printed its hostname, `doneN` and the closing usage line. An earlier
+attempt ran three runs from one repository with one working tree, so one
+snapshot commit; the two that lost the race to push it were refused by the
+runner (`remote: error: cannot lock ref 'refs/allmyram/<sha>': reference
+already exists`, exit 125). That is the runner refusing a snapshot ref that another connection is
+creating, and not a connection failure; it was not rerun with the old
+client, so I do not know whether it happens there. Three working trees that
+differ are the case agents produce, and those all passed.
+
+## Step 3: a snapshot push through the tunnel and direct
+
+A 300 MiB file of random bytes (`/dev/urandom`) beside a one-line tracked file in a
+scratch repository, regenerated before each trial so every trial pushed 300
+MiB of new objects; `run ... -- true` to smaug, wall time from `date`, tunnel
+and direct trials alternating:
+
+| Trial | Through the tunnel | Direct (cluster-integration client) |
+|---|---|---|
+| 1 | 39.4 s | 101.3 s |
+| 2 | 37.5 s | 88.6 s |
+| 3 | 38.8 s | 41.3 s |
+
+All six exited 0. Through the tunnel the three runs agree within 2 s (about 7.8 MiB/s);
+direct, they range from 41 to 101 s. I do not know why the direct runs varied or why
+the first two were slow (other sessions, the Wi-Fi, or smaug's disk are all
+possible, and nothing was recorded to tell them apart), so this shows no cost from the extra
+copy through the tunnel, not that it is faster. In the prototype, a copy through
+`ProxyConns` on this machine ran at 22 to 38 MiB/s per direction (spec,
+prototype results), which is above what the link gave here.
+
+## Step 4: the tunnel's memory
+
+`ps -o rss` of the tunnel process on the laptop.
+
+| State | Real runners | Three local echo servers (`TestHolderMemory`) |
+|---|---|---|
+| One tailcat Client open | 37.1 MiB (smaug) | 28.9 MiB |
+| Two Clients (smaug and the mini) | 40.1 MiB | |
+| Three Clients | | 31.7 MiB |
+| No Client (all idled out; Go keeps what it has) | | 31.8 MiB |
+| During a 300 MiB push to smaug | peak 53.9, 48.9 and 51.0 MiB (the three trials, sampled every 0.25 s) | |
+| During a 512 MiB transfer each way | | peak 54.6 MiB (15.7 s) |
+
+The tunnel with no Client at all, before any connection, was not sampled: a
+tunnel starts for a command that connects at once.
+
+## Step 5: lifetime and the log
+
+- `allmyram status -verbose` printed `tunnel log: /Users/gavin/.config/allmyram/run/1986ac862d07b6c6/log`
+  before its reply. The log's lines are tagged with six hex digits per
+  destination; it holds no runner name, no address or address prefix (checked
+  against every runner's name and address in the config).
+- The tunnel went 61 s after that `status` ended (the command ended 21:37:06;
+  the log shows `idle, closing client` at 21:38:07.659 and `nothing left to hold; exiting` at 21:38:07.763).
+  The directory then held `lock` and `log`; the sockets and `config` were gone.
+- Kill the holder mid-run (the commit after 12d3bc5): a `run` printing a line every 5 s,
+  `kill -9` of the tunnel at 21:39:07 after the third line:
+
+```text
+r-be70f0bcb866daa3
+tick 1
+tick 2
+tick 3
+allmyram: lost the connection to runner "smaug": wait: remote command exited without exit status or exit signal; reconnecting
+tick 4
+tick 5
+tick 6
+tick 7
+tick 8
+allmyram: run r-be70f0bcb866daa3 used 18.3 MiB of memory at its peak ...
+```
+
+  The run reconnected through a new tunnel, repeated nothing and finished.
+
+## Manual check for Gavin: sleep and wake
+
+Not run: it needs the laptop to sleep. With a run going to a runner on the
+LAN:
+
+1. In one terminal, `allmyram run --runner smaug --image docker.io/library/alpine:3.20 -- sh -c 'for i in $(seq 1 120); do echo tick $i; sleep 2; done'`.
+2. Close the lid for about a minute (a minute is longer than the tailcat
+   Client's 1 minute idle close, which does not run while the laptop sleeps, but the tunnel's connection is as
+   idle as it can be), open it, and watch that terminal.
+3. Expected: within about 30 s of waking, `allmyram: lost the connection to
+   runner "smaug": ... reconnecting` and the ticks carry on without a repeat or a gap
+   (the runner kept the job going and the client resumes from its offset). If it prints
+   nothing for more than a minute, note the time; `cat` the log named by
+   `allmyram status --runner smaug -verbose r-ANY 2>&1 | head -1` and look for `dial failed` lines around the wake.
+4. In a second terminal, `allmyram status --runner gavins-mac-mini r-ANY` right after waking should answer
+   (an unknown run ID is an answer) and not wait for smaug's run.
+5. Repeat after switching Wi-Fi networks mid-run instead of sleeping.
+
+What the prototype showed instead (spec, prototype results): a tailcat Client
+whose server restarted never recovers by itself, a new one connects in
+about 0.1 s, and the tunnel replaces a Client after a dial that timed out (10 s) and tries
+again. A stale Client after sleep is the same state, so the first command after waking may wait 10 s
+and then connect; that is the one place to look for a slower recovery than the old client had.
+
+## Not verified
+
+- Sleep, wake and a network change on this laptop (the manual check above), and
+  the second runner's streams staying undisturbed by the first's reset.
+- A runner restarting under a live tunnel against the real runners. The prototype
+  and `TestDialAfterTheRunnerRestartedSucceeds` (a tailcat echo server killed and started again with the same key)
+  show it; the real runners were not restarted.
+- Adding or re-addressing a member while a command runs, against the real config
+  (not edited: other sessions use it). The tests start a tunnel for a config, change it, and check that
+  one new tunnel replaces it and the old one is gone.
+- The sink as a member (`sync-sink` during a collection): not run.
+- An older client run by another session beside the tunnel, with the one key
+  to the same runner: it still dials by itself, so it can still take the session
+  from the tunnel's Client. The tunnel only removes the collision between processes
+  that use it.
+- Pushes over a relayed path, and large transfers over one (the prototype's relayed cases did not finish).
+- The usage fields on the mini during a run (absent in its `status`).
+- Why the direct pushes were slower in trials 1 and 2.

@@ -13,7 +13,8 @@ merges, so none are listed; git history keeps them.
 
 ## Client tunnel sharing
 
-- [Design](specs/2026-12-07-client-tunnel-sharing-design.md) (2026-12-07, draft)
+- [Design](specs/2026-12-07-client-tunnel-sharing-design.md) (2026-12-07, with the prototype results)
+- [Acceptance: the laptop, smaug and a Mac mini](../acceptance/client-tunnel.md) (2026-12-07)
 - The evidence is [experiment 38](../experiments/38-two-clients-one-tailcat-key.md).
 
 ## Jobs from Compose
