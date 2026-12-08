@@ -22,6 +22,7 @@ type runUsage struct {
 	peak           int64
 	cpuUsec        int64
 	usedGiBMinutes float64
+	discarded      discardedSamples
 }
 
 // usageBook keeps the usage of the runs this process watches, from their
@@ -108,6 +109,7 @@ func runEnd(rec Record, u runUsage) telemetry.RunEnd {
 		UsedGiBMinutes:     u.usedGiBMinutes,
 		ReservedGiBMinutes: float64(limit) / gibibyte * rec.Finished.Sub(rec.Created).Minutes(),
 		CoreMinutes:        float64(u.cpuUsec) / 60e6,
+		Discarded:          rec.Usage.peaks(),
 	}
 }
 

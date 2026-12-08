@@ -310,6 +310,21 @@ func TestRunEndLog(t *testing.T) {
 	}
 }
 
+// The peaks are sent only when a probe measured them, and never with a
+// directory name: names can reveal what a job is.
+func TestRunEndLogCarriesTheDiscardedPeaksWhenKnown(t *testing.T) {
+	e := testRunEnd()
+	e.Discarded = &DiscardedPeaks{Tmp: 1300 << 20, Overlay: 5 << 20}
+	rec := unmarshalLogs(t, RunEndLog(res, e)).ResourceLogs[0].ScopeLogs[0].LogRecords[0]
+	a := attrMap(rec.Attributes)
+	if a["tmp_peak"].GetIntValue() != 1300<<20 || a["overlay_peak"].GetIntValue() != 5<<20 {
+		t.Errorf("peaks: %v", rec.Attributes)
+	}
+	if len(a) != 13 {
+		t.Errorf("got %d attributes, want the 11 and the 2 peaks: %v", len(a), rec.Attributes)
+	}
+}
+
 func TestRunnerLog(t *testing.T) {
 	cases := []struct {
 		level slog.Level

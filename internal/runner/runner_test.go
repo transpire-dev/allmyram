@@ -178,6 +178,10 @@ type fakeBackend struct {
 	// loseFirstStop makes the first Stop remove the run's pod and then fail
 	// with no answer, as a Stop whose reply is lost does.
 	loseFirstStop bool
+	// probe, if set, answers each Probe call; unset, the fake warden has no
+	// probe and every call is refused. probes records the calls.
+	probe  func(ctx context.Context, r warden.ProbeRequest) (warden.ProbeResponse, error)
+	probes []warden.ProbeRequest
 }
 
 // setJobStarted gives run a pod, in which the job's container started or not.
@@ -245,6 +249,24 @@ func (f *fakeBackend) Healthcheck(ctx context.Context, r warden.HealthcheckReque
 		return warden.HealthcheckResponse{Healthy: true}, nil
 	}
 	return hc(ctx, r.Service, n)
+}
+
+func (f *fakeBackend) Probe(ctx context.Context, r warden.ProbeRequest) (warden.ProbeResponse, error) {
+	f.mu.Lock()
+	f.probes = append(f.probes, r)
+	probe := f.probe
+	f.mu.Unlock()
+	if probe == nil {
+		return warden.ProbeResponse{}, &warden.Error{Message: "fake warden: no probe"}
+	}
+	return probe(ctx, r)
+}
+
+// probeCalls returns the Probe calls so far, in order.
+func (f *fakeBackend) probeCalls() []warden.ProbeRequest {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]warden.ProbeRequest(nil), f.probes...)
 }
 
 func (f *fakeBackend) opLog() []string {

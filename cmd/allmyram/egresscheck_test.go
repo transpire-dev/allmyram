@@ -38,6 +38,10 @@ func (noBackend) Healthcheck(context.Context, warden.HealthcheckRequest) (warden
 	return warden.HealthcheckResponse{}, errors.New("unused")
 }
 
+func (noBackend) Probe(context.Context, warden.ProbeRequest) (warden.ProbeResponse, error) {
+	return warden.ProbeResponse{}, errors.New("unused")
+}
+
 func TestRunnerRefusesSubmitUntilPassed(t *testing.T) {
 	r := runner.New(runner.Config{StateDir: t.TempDir()}, noBackend{})
 	defer r.Close()

@@ -1,0 +1,5 @@
+`just build-linux-arm64` puts allmyram-probe here: the linux/arm64 build of cmd/allmyram-probe
+that the warden of the same build mounts in every job's container
+(package allmyram/internal/probebin). It is build output and is not committed. This README
+keeps the directory, and so `go build ./...`, working without it; a warden built
+without it runs jobs as usual but reports no figures for what a job left behind.

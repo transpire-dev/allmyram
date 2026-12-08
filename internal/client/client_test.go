@@ -130,6 +130,10 @@ func (f *fakeBackend) Healthcheck(ctx context.Context, r warden.HealthcheckReque
 	return warden.HealthcheckResponse{}, errors.New("fake warden: no Healthcheck")
 }
 
+func (f *fakeBackend) Probe(ctx context.Context, r warden.ProbeRequest) (warden.ProbeResponse, error) {
+	return warden.ProbeResponse{}, errors.New("fake warden: no Probe")
+}
+
 func (f *fakeBackend) setStatus(st warden.StatusResponse) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

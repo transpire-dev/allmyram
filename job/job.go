@@ -328,7 +328,8 @@ func describeContainer(name string) string {
 }
 
 // padReservedPaths cannot hold a pad, nor can anything beneath them.
-var padReservedPaths = []string{"/workspace", "/proc", "/sys", "/dev"}
+// /.allmyram-probe is where the warden mounts its probe, a file (warden.ProbeMount).
+var padReservedPaths = []string{"/workspace", "/proc", "/sys", "/dev", "/.allmyram-probe"}
 
 // underOrEqual reports whether p is dir or lies beneath it.
 func underOrEqual(p, dir string) bool {

@@ -126,6 +126,48 @@ type HealthcheckResponse struct {
 	Detail string `json:",omitempty"` // as in CreateResponse
 }
 
+// ProbeRequest asks the warden to measure, from inside the run's job
+// container, what the job holds in /tmp and has written to its root
+// filesystem. Both are discarded when the container exits, so the runner
+// asks while the job runs. Without Walk only the totals are read, which is
+// cheap; with it the warden also walks the tree to name the largest
+// directories, which can take seconds of the job's own CPU.
+type ProbeRequest struct {
+	RunID string
+	Walk  bool
+}
+
+// ProbeDir is one directory a probe named and what the job has written in it.
+type ProbeDir struct {
+	Path  string
+	Bytes int64
+	// Memory says the directory is in the job's /tmp, which is memory, and
+	// not on disk.
+	Memory bool
+}
+
+// ProbeResponse is what a probe measured. A probe that could not measure is
+// an Error with nothing else set: usage is a report, so the caller treats it
+// as a missing sample.
+type ProbeResponse struct {
+	// TmpBytes is what /tmp holds. It is memory, and counts against the
+	// job's memory limit. It is 0 when the image's /tmp is not a memory
+	// filesystem of its own but part of the root filesystem.
+	TmpBytes int64
+	// OverlayBytes is what the job has written to the root filesystem, which
+	// is disk.
+	OverlayBytes int64
+	// Largest names the directories the job wrote the most in, biggest
+	// first, from a walk of / and /tmp. Only with Walk.
+	Largest []ProbeDir `json:",omitempty"`
+	// Truncated says the walk stopped at a cap or could not keep every
+	// directory, so Largest may be missing one and its sizes are lower
+	// bounds. The totals are exact.
+	Truncated bool `json:",omitempty"`
+	Error     string
+	Detail    string `json:",omitempty"` // as in CreateResponse
+}
+
 // Error is a failure the warden reported for an operation whose client
 // method returns only an error. Detail says why in words fit for the client,
 // as CreateResponse.Detail does, and is empty when the reason lies with the
@@ -149,12 +191,13 @@ type request struct {
 	Status      *StatusRequest      `json:",omitempty"`
 	Start       *StartRequest       `json:",omitempty"`
 	Healthcheck *HealthcheckRequest `json:",omitempty"`
+	Probe       *ProbeRequest       `json:",omitempty"`
 }
 
 // count is how many operations the request names.
 func (r request) count() int {
 	n := 0
-	for _, set := range []bool{r.Create != nil, r.Stop != nil, r.Status != nil, r.Start != nil, r.Healthcheck != nil} {
+	for _, set := range []bool{r.Create != nil, r.Stop != nil, r.Status != nil, r.Start != nil, r.Healthcheck != nil, r.Probe != nil} {
 		if set {
 			n++
 		}
@@ -239,6 +282,20 @@ func (c Client) Healthcheck(ctx context.Context, r HealthcheckRequest) (Healthch
 	}
 	if resp.Error != "" {
 		return resp, &Error{Message: resp.Error, Detail: resp.Detail}
+	}
+	return resp, nil
+}
+
+// Probe measures what the run's job holds in /tmp and has written to its
+// root filesystem. A probe that could not measure, including one that finds
+// the job's container gone, is returned as an *Error.
+func (c Client) Probe(ctx context.Context, r ProbeRequest) (ProbeResponse, error) {
+	var resp ProbeResponse
+	if err := c.call(ctx, request{Probe: &r}, &resp); err != nil {
+		return ProbeResponse{}, err
+	}
+	if resp.Error != "" {
+		return ProbeResponse{}, &Error{Message: resp.Error, Detail: resp.Detail}
 	}
 	return resp, nil
 }

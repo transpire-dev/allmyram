@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -33,6 +34,10 @@ func (*runningBackend) Status(context.Context, string) (warden.StatusResponse, e
 func (*runningBackend) Start(context.Context, warden.StartRequest) error { return nil }
 func (*runningBackend) Healthcheck(context.Context, warden.HealthcheckRequest) (warden.HealthcheckResponse, error) {
 	return warden.HealthcheckResponse{Healthy: true}, nil
+}
+
+func (*runningBackend) Probe(context.Context, warden.ProbeRequest) (warden.ProbeResponse, error) {
+	return warden.ProbeResponse{}, errors.New("this backend has no probe")
 }
 
 // startActiveRun submits a run to g's runner and waits until it is active.

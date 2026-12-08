@@ -1,7 +1,7 @@
 // Copyright 2026 Gavin Carothers
 // SPDX-License-Identifier: Apache-2.0
 
-//go:build unix
+//go:build linux || darwin
 
 // Package probe measures a filesystem from inside a job's container: what
 // is on it, and where. It is the code behind allmyram-probe, a static
@@ -30,6 +30,13 @@ type WalkOptions struct {
 	// MaxTime stops the walk after this long; 0 means no cap. The clock is
 	// read every few entries, so the walk can run a little over.
 	MaxTime time.Duration
+	// Since, when set, leaves out of the byte counts every entry whose inode
+	// last changed before it. Under gVisor a root filesystem's image files
+	// have the ctime of their unpacking, so with Since at the container's
+	// start the walk counts what the job wrote and not what the image
+	// holds. ctime, because mtime is whatever tar or touch set. Entries
+	// are still walked and counted against MaxEntries.
+	Since time.Time
 	// MaxSkippedPaths is how many skipped mount points the result names.
 	MaxSkippedPaths int
 	// Depth cuts the tree into pieces for Largest. Each directory up to
@@ -120,6 +127,9 @@ func Walk(root string, o WalkOptions) (*WalkResult, error) {
 		res.Entries++
 		if g != nil {
 			g.Entries++
+		}
+		if !o.Since.IsZero() && changeTime(st).Before(o.Since) {
+			return
 		}
 		if st.Mode&syscall.S_IFMT != syscall.S_IFDIR && uint64(st.Nlink) > 1 {
 			key := inodeKey{uint64(st.Dev), uint64(st.Ino)}
@@ -239,7 +249,15 @@ func Walk(root string, o WalkOptions) (*WalkResult, error) {
 		}
 		return groups[i].Path < groups[j].Path
 	})
-	for _, g := range groups[:min(max(o.Top, 0), len(groups))] {
+	for _, g := range groups {
+		if len(res.Largest) == max(o.Top, 0) {
+			break
+		}
+		// With Since, a piece with no bytes holds nothing the job wrote
+		// (its bytes are all older), so it is not worth naming.
+		if g.AllocatedBytes == 0 && !o.Since.IsZero() {
+			continue
+		}
 		res.Largest = append(res.Largest, *g)
 	}
 	return res, nil

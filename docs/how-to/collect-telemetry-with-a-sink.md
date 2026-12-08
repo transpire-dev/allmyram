@@ -90,7 +90,11 @@ duckdb -init sink.sql
 - `from usage(24);` shows how much idle memory and CPU jobs used.
 
 The other views are `run_ends`, `job_output`, `runner_logs` and
-`metric_points`. The file's header has more examples.
+`metric_points`. The file's header has more examples. `run_ends` has, besides
+each run's memory and CPU use, `tmp_peak` and `overlay_peak`: the most the
+job held in `/tmp` (memory) and wrote elsewhere to its disk, both lost when
+it ended, and null for a run where no measurement worked. It has no
+directory names.
 
 ## Keep the sink's certificate current
 

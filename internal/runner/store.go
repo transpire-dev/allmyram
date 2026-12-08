@@ -74,8 +74,13 @@ type Record struct {
 	// order. It is set in the same write that clears TeardownPending, for
 	// runs that got as far as a Stop.
 	PadResults []PadResult
-	Created    time.Time
-	Finished   time.Time
+	// Usage is what the run used and what its job left behind, as measured
+	// while it ran. It is written with the run's outcome and again, with
+	// the Stop's final reading, once the sandbox is stopped. Nil when
+	// nothing was measured.
+	Usage    *RunUsage `json:",omitempty"`
+	Created  time.Time
+	Finished time.Time
 }
 
 // Store keeps one JSON file per run, <Dir>/<runID>.json.

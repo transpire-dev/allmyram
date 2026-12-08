@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -38,6 +39,10 @@ type Runner struct {
 	store   *Store
 	log     *slog.Logger
 	poll    time.Duration // how often a running job's status is checked
+	// probeEvery is how often a running job's /tmp and root filesystem
+	// totals are read, and walkEvery the least time between walks that name
+	// the largest directories (see discarded.go).
+	probeEvery, walkEvery time.Duration
 	// stopTimeout bounds one Stop call; stopWait is how long Cancel and a
 	// failed start wait for the run to be stopped before answering.
 	stopTimeout time.Duration
@@ -154,6 +159,8 @@ func New(cfg Config, b Backend) *Runner {
 		store:            &Store{Dir: filepath.Join(cfg.StateDir, "runs")},
 		log:              slog.Default(),
 		poll:             time.Second,
+		probeEvery:       defaultProbeEvery,
+		walkEvery:        defaultWalkEvery,
 		stopTimeout:      defaultStopTimeout,
 		stopWait:         defaultStopWait,
 		teardownReminder: defaultTeardownReminder,
@@ -398,7 +405,16 @@ var (
 // recordEnd records how an active run ended (a run that has already ended
 // keeps its outcome) and that its sandbox may still exist.
 func (r *Runner) recordEnd(runID string, o outcome) error {
-	_, err := r.update(runID, func(rec *Record) bool { return applyEnd(rec, o, true) })
+	_, err := r.update(runID, func(rec *Record) bool {
+		wasActive := active(rec.State)
+		changed := applyEnd(rec, o, true)
+		// Written with the outcome, before the sandbox is stopped, so what
+		// attach and status show does not wait on the teardown.
+		if wasActive {
+			rec.Usage = r.usage.report(runID)
+		}
+		return changed
+	})
 	return err
 }
 
@@ -417,6 +433,12 @@ func (r *Runner) recordFinalEnd(runID string, o outcome, pads []PadResult, jobSt
 		changed := ended
 		if cur.JobStarted != jobStarted {
 			cur.JobStarted = jobStarted
+			changed = true
+		}
+		// The Stop may have read more than the last poll did. A retry finds
+		// the usage already taken and leaves what is recorded.
+		if final := r.usage.report(runID); final != nil && !reflect.DeepEqual(cur.Usage, final) {
+			cur.Usage = final
 			changed = true
 		}
 		if pads != nil && cur.PadResults == nil {
@@ -1199,6 +1221,12 @@ func (r *Runner) monitor(ctl *runCtl, runID, podIP string, limit time.Duration, 
 func (r *Runner) watch(ctl *runCtl, runID string, deadline <-chan time.Time) *outcome {
 	tick := time.NewTicker(r.poll)
 	defer tick.Stop()
+	// Probes of the job run beside the polls and end with the watch: they
+	// must not write to the run's usage once it is ended and reported.
+	probes := sync.WaitGroup{}
+	ctx, cancelProbes := context.WithCancel(r.ctx)
+	defer probes.Wait()
+	defer cancelProbes()
 	statusFailing := false
 	for {
 		select {
@@ -1234,6 +1262,7 @@ func (r *Runner) watch(ctl *runCtl, runID string, deadline <-chan time.Time) *ou
 		}
 		switch st.State {
 		case warden.StateRunning:
+			r.sampleDiscarded(ctx, &probes, runID)
 		case warden.StateExited:
 			return &outcome{state: Exited, reason: exitReason(st), exitCode: st.ExitCode, logPath: st.LogPath}
 		default:

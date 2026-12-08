@@ -1,7 +1,7 @@
 // Copyright 2026 Gavin Carothers
 // SPDX-License-Identifier: Apache-2.0
 
-//go:build unix
+//go:build linux || darwin
 
 package probe
 
@@ -11,7 +11,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"os"
 	"strings"
 	"syscall"
 	"time"
@@ -20,7 +19,8 @@ import (
 const usage = `allmyram-probe measures what is on a job's discarded filesystem, from inside its container.
 
 usage:
-  allmyram-probe walk [flags] [ROOT...]   statfs and walk each ROOT (default: / and /tmp)
+  allmyram-probe statfs [ROOT...]         the filesystem totals of each ROOT (default: / and /tmp); cheap
+  allmyram-probe walk [flags] [ROOT...]   the same, and a walk of each ROOT naming its largest directories
   allmyram-probe help                     print this text
 
 Output is one JSON object on stdout. Errors and usage mistakes go to stderr.
@@ -35,7 +35,9 @@ For each ROOT (default / and /tmp): the filesystem's totals from statfs, and a w
 of the directory tree that stays on the ROOT's own filesystem, so a workspace, pad or
 /proc mounted below it is skipped and named under mounts_skipped_paths. Sizes are
 allocated bytes (st_blocks), each hard-linked file counted once. Entries the job's
-user cannot read are counted under errors, not fatal.
+user cannot read are counted under errors, not fatal. With -since, an entry whose
+inode last changed before that time is walked but its bytes are not counted: under
+gVisor that leaves out the image's own files.
 
 "largest" cuts the tree into pieces and lists the biggest. With -depth 1 (the
 default) each piece is a directory directly under the ROOT with everything below it:
@@ -53,15 +55,14 @@ flags:
 // Report is allmyram-probe's output.
 type Report struct {
 	Roots []RootReport `json:"roots"`
-	// PeakRSSBytes is the probe's own resident memory at the end, its
-	// high-water mark where /proc/self/status gives one; absent when
-	// there is no /proc.
-	PeakRSSBytes uint64 `json:"probe_peak_rss_bytes,omitempty"`
 }
 
 // RootReport is what was measured at one root.
 type RootReport struct {
-	Path       string      `json:"path"`
+	Path string `json:"path"`
+	// Device is the root's st_dev: two roots with one device are one
+	// filesystem, and what is under the one is counted under the other.
+	Device     uint64      `json:"device,omitempty"`
 	Filesystem *FSInfo     `json:"filesystem,omitempty"`
 	Walk       *WalkResult `json:"walk,omitempty"`
 	// Error says why the root could not be measured; Filesystem or Walk may
@@ -100,6 +101,16 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	case "-h", "-help", "--help", "help":
 		fmt.Fprint(stdout, usage)
 		return 0
+	case "statfs":
+		if len(args) > 1 && strings.HasPrefix(args[1], "-") {
+			if args[1] == "-h" || args[1] == "-help" || args[1] == "--help" {
+				fmt.Fprint(stdout, usage)
+				return 0
+			}
+			fmt.Fprintf(stderr, "allmyram-probe statfs: takes no flags, got %q\n", args[1])
+			return 2
+		}
+		return measure(args[1:], nil, stdout, stderr)
 	case "walk":
 		return walkCommand(args[1:], stdout, stderr)
 	}
@@ -109,6 +120,7 @@ func Main(args []string, stdout, stderr io.Writer) int {
 
 func walkCommand(args []string, stdout, stderr io.Writer) int {
 	o := DefaultWalkOptions()
+	var since string
 	fs := flag.NewFlagSet("allmyram-probe walk", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	fs.Usage = func() {}
@@ -116,6 +128,7 @@ func walkCommand(args []string, stdout, stderr io.Writer) int {
 	fs.Uint64Var(&o.MaxEntries, "max-entries", o.MaxEntries, "stop walking each root after this many entries (0 for no limit)")
 	fs.IntVar(&o.Top, "top", o.Top, "how many of the largest directories to name for each root")
 	fs.IntVar(&o.Depth, "depth", o.Depth, "cut the tree into pieces down to this many levels below each root (at least 1); see \"largest\" above")
+	fs.StringVar(&since, "since", "", "count only entries changed at or after this time (RFC 3339); see \"-since\" above")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			fmt.Fprint(stdout, walkUsage)
@@ -137,11 +150,23 @@ func walkCommand(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "allmyram-probe walk: -max-time must not be negative")
 		return 2
 	}
-	roots := fs.Args()
+	if since != "" {
+		t, err := time.Parse(time.RFC3339Nano, since)
+		if err != nil {
+			fmt.Fprintf(stderr, "allmyram-probe walk: -since: %v\n", err)
+			return 2
+		}
+		o.Since = t
+	}
+	return measure(fs.Args(), &o, stdout, stderr)
+}
+
+// measure reports each root's totals, and its walk when o is not nil. With no
+// roots it measures / and /tmp.
+func measure(roots []string, o *WalkOptions, stdout, stderr io.Writer) int {
 	if len(roots) == 0 {
 		roots = []string{"/", "/tmp"}
 	}
-
 	var report Report
 	failed := false
 	for _, root := range roots {
@@ -152,12 +177,18 @@ func walkCommand(args []string, stdout, stderr io.Writer) int {
 		} else {
 			rr.Filesystem = info
 		}
-		start := time.Now()
-		if w, err := Walk(root, o); err != nil {
-			errs = append(errs, err.Error())
-		} else {
-			w.ElapsedMS = float64(time.Since(start).Microseconds()) / 1000
-			rr.Walk = w
+		var st syscall.Stat_t
+		if err := syscall.Stat(root, &st); err == nil {
+			rr.Device = uint64(st.Dev)
+		}
+		if o != nil {
+			start := time.Now()
+			if w, err := Walk(root, *o); err != nil {
+				errs = append(errs, err.Error())
+			} else {
+				w.ElapsedMS = float64(time.Since(start).Microseconds()) / 1000
+				rr.Walk = w
+			}
 		}
 		if len(errs) > 0 {
 			rr.Error = strings.Join(errs, "; ")
@@ -166,7 +197,6 @@ func walkCommand(args []string, stdout, stderr io.Writer) int {
 		}
 		report.Roots = append(report.Roots, rr)
 	}
-	report.PeakRSSBytes = peakRSSBytes()
 	if err := json.NewEncoder(stdout).Encode(report); err != nil {
 		fmt.Fprintf(stderr, "allmyram-probe: write report: %v\n", err)
 		return 1
@@ -175,32 +205,4 @@ func walkCommand(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	return 0
-}
-
-// peakRSSBytes is the process's resident memory, or 0 where /proc/self/status
-// has none.
-func peakRSSBytes() uint64 {
-	b, err := os.ReadFile("/proc/self/status")
-	if err != nil {
-		return 0
-	}
-	return rssFromStatus(string(b))
-}
-
-// rssFromStatus reads the high-water mark (VmHWM) from the text of
-// /proc/self/status. gVisor's has none, so it falls back to VmRSS, the
-// current size; a Go program keeps its heap, so that is close to its peak.
-func rssFromStatus(status string) uint64 {
-	var hwm, rss uint64
-	for _, line := range strings.Split(status, "\n") {
-		if rest, ok := strings.CutPrefix(line, "VmHWM:"); ok {
-			fmt.Sscanf(strings.TrimSpace(rest), "%d kB", &hwm)
-		} else if rest, ok := strings.CutPrefix(line, "VmRSS:"); ok {
-			fmt.Sscanf(strings.TrimSpace(rest), "%d kB", &rss)
-		}
-	}
-	if hwm > 0 {
-		return hwm * 1024
-	}
-	return rss * 1024
 }

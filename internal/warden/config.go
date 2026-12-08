@@ -46,6 +46,11 @@ type ServerConfig struct {
 	// GPU is the host's GPU as the install step checked it; nil means the
 	// runner has none and refuses GPU jobs.
 	GPU *GPUConfig `json:"gpu,omitempty"`
+	// Probe is the probe program for the warden's own architecture, the
+	// bytes the warden mounts in jobs' containers (see ProbeMount). It is
+	// built into the warden, never read from the config; nil means this
+	// build has none and runs report no figures for what a job left behind.
+	Probe []byte `json:"-"`
 	// Logger receives a line per request outcome; nil means slog.Default().
 	Logger *slog.Logger `json:"-"`
 	// Ready, if set, is called once, as soon as the socket accepts

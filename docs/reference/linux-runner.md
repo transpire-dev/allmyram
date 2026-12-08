@@ -61,6 +61,7 @@ reconfigure the host's own.
 | `/var/lib/allmyram/runner/pads` | allmyram-runner, 0700 | scratch pads: the versions of each named cache |
 | `/var/lib/allmyram/staging` | allmyram-runner:allmyram-stage, 2770 | the runner prepares each run's workspace here |
 | `/var/lib/allmyram/warden/workspaces` | allmyram-warden, 0711 | a running job's workspace, moved here from staging by rename |
+| `/var/lib/allmyram/warden/workspaces/.allmyram-probe` | allmyram-warden, 0755 | [the probe](#the-probe), written from the warden's own binary each time it starts and mounted in every job's container; install does not write it, and `uninstall --purge` removes it with the rest of `/var/lib/allmyram` |
 | `/var/lib/allmyram/warden/logs` | allmyram-warden, 0711; ACL: runner `x`, default runner and warden `rX` | CRI logs, written by containerd as root |
 
 On the sink:
@@ -266,6 +267,52 @@ reads these fields today:
 | `runtime_handler` | a containerd CRI handler running `runsc` with nvproxy; the warden refuses GPU jobs unless its runtime type is `io.containerd.runsc.v1`, which rules out NVIDIA's runc-based `nvidia` handler |
 | `cdi_device` | the GPU's name in nvidia-container-toolkit's CDI spec |
 | `driver` | the NVIDIA driver the handler was checked against; GPU jobs are refused while another is loaded |
+
+## The probe
+
+`allmyram-probe` is a static program, built from the same commit as the warden
+and carried inside the `allmyram-warden` binary
+(`internal/probebin`): there is nothing to download or install for it, and it
+can't be another version than the warden's. The warden writes it to
+`warden/workspaces/.allmyram-probe` each time it starts, replacing the last
+one atomically, and mounts that file read-only at `/.allmyram-probe` in
+the job's own container (never in a service's). A warden built without
+it, or whose probe came from another commit, mounts nothing and says so in
+its journal; runs then report no figures for what a job left behind, and
+nothing else changes. `/.allmyram-probe` is not available as a pad path.
+
+What a job can see of it: a read-only file `/.allmyram-probe`, and, while a
+measurement runs, a process of that name in its process list for a
+fraction of a second (a walk, up to 6 seconds), running as the job's user
+with no capabilities. The job's command and first process are as written.
+The probe's output goes to the warden, never to the job.
+
+The runner asks the warden for a measurement of each running job:
+
+| | Totals | Walk |
+|---|---|---|
+| What it reads | `statfs` of `/` and `/tmp`: bytes used, exact | a walk of `/` and `/tmp` naming the 5 largest directories of each (the top level of `/`, each entry directly under `/tmp`) |
+| When | every 10 seconds (`probeEvery`) | when `/tmp` or `/` holds over 256 MiB and has grown since the last walk, and at least a minute after the last (`walkEvery`) |
+| Cost | about 40 ms to start the process | up to 3 seconds per root, of the job's own CPU, and fewer than 2 million entries |
+| Counts | what gVisor holds, in whole pages | only what changed after the job's container started, so the image's own files are left out; allocated bytes, which undercount small files in `/tmp` |
+
+Probes never overlap for one run, and a probe that fails, times out or
+finds the container gone is a missing sample: it never fails the run. The
+runner logs the first failure of a run. The totals are the source of every
+figure; the walk is the source of every directory name. The runner keeps
+the largest total seen of each, and the directory names from the walk
+nearest each peak. A walk stops at 3 seconds or 2 million entries per root
+and says so, and the names it found are then lower bounds.
+
+Totals are of two filesystems: `/` (the root overlay) and `/tmp` when it is
+a tmpfs of its own. Both are gVisor's, which makes `/tmp` its own tmpfs only
+when the image's `/tmp` is empty; with files in it, `/tmp` is part of the root
+overlay and counts as disk. Other mounts, such as a `VOLUME` in the image,
+are in neither figure.
+
+The intervals and the 256 MiB threshold are constants in the runner, not
+settings. The runner sends the two peaks, never directory names, to the sink:
+`run_ends` has `tmp_peak` and `overlay_peak`.
 
 ## Heartbeat metrics
 

@@ -24,6 +24,7 @@ import (
 	"os/signal"
 	"syscall"
 
+	"allmyram.org/internal/probebin"
 	"allmyram.org/internal/sdnotify"
 	"allmyram.org/internal/version"
 	"allmyram.org/internal/warden"
@@ -94,6 +95,11 @@ func serve(configPath string) error {
 	cfg, err := warden.ParseConfig(b)
 	if err != nil {
 		return fmt.Errorf("%s: %w", configPath, err)
+	}
+	cfg.Probe, err = probebin.Binary()
+	if err != nil {
+		// Jobs run without it, and the warden says so at start.
+		slog.Warn("not mounting the probe in jobs", "err", err)
 	}
 	// allmyram-warden.service is Type=notify, so the runner starts only once
 	// the warden's socket takes connections. If the notification fails,
