@@ -128,8 +128,10 @@ and there is nothing to note. The older installer rewrites `install.json` withou
 
 On a Mac runner the installer has no floor option, and every install, this one included,
 rewrites `runner.json`. A floor set there by hand is lost: note it from `runner.json`
-first, and after the last install put it back and restart the runner while no job is
-running.
+first. Put it back only once the runner is on a build that knows
+`data_free_floor_bytes`: an older runner refuses to start with a key it does not know, so
+leave it out while the older build is installed. After putting it back, restart the runner
+while no job is running and check its startup log shows the floor.
 
 ```sh
 just rollback-runner smaug
