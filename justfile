@@ -145,7 +145,8 @@ test-linux-unit HOST PKG ARGS="": (run-installed-test HOST PKG "" "" ARGS)
 # fresh /tmp directory on HOST (with the probe built into it, as the warden carries it), run it there with ARGS (through sudo -u USER, or as yourself when USER is empty), and
 # remove the directory. ARGS (an environment variable here, so no shell parses it on this side) is shell text, as typed
 # after the test binary's name. The remote command is passed base64-encoded and decoded on HOST, so neither this shell nor
-# the login shell there (fish on smaug) sees quotes, | or ( in ARGS; only the bash that runs the decoded command does.
+# the login shell there (fish on smaug) sees quotes, | or ( in ARGS; only the bash that runs the decoded command does. If
+# the decoding fails, that bash exits 1 instead of running nothing and reporting success.
 [private]
 run-installed-test HOST PKG USER TAGS $ARGS:
     #!/usr/bin/env bash
@@ -166,7 +167,7 @@ run-installed-test HOST PKG USER TAGS $ARGS:
     [ -z '{{USER}}' ] || as_user='sudo -u {{USER}}'
     remote="chmod -R a+rX $dir && cd $dir/src/$pkg && $as_user $dir/$name.test -test.v $ARGS"
     encoded=$(printf %s "$remote" | base64 | tr -d '\n')
-    ssh -t {{HOST}} "bash -c 'eval \"\$(echo $encoded | base64 -d)\"'"
+    ssh -t {{HOST}} "bash -c 'cmd=\$(echo $encoded | base64 -d) || exit 1; eval \"\$cmd\"'"
 
 # The docs build runs zensical in its own tool environment through uvx, so the
 # repo needs no Python project. zensical publishes no free-threaded wheels, so
