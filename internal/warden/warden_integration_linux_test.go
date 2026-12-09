@@ -711,3 +711,43 @@ func TestJobInAnImageWithNoPasswdGetsAnEntry(t *testing.T) {
 		t.Errorf("passwd file = %q, %v; want %q", got, err, wantPasswd)
 	}
 }
+
+// The probe measures a running job from inside its container: gVisor's tmpfs
+// at an empty /tmp is memory, and what the job wrote elsewhere on its root
+// filesystem is disk.
+func TestProbeMeasuresTmpAndTheOverlayInGVisor(t *testing.T) {
+	client, cfg := startTestWarden(t)
+	runID := stage(t, client, cfg)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	script := `mkdir /tmp/cache && dd if=/dev/urandom of=/tmp/cache/inmemory bs=1M count=40 2>/dev/null &&
+dd if=/dev/urandom of=/var/tmp/ondisk bs=1M count=30 2>/dev/null &&
+exec sleep 300`
+	if _, err := client.Create(ctx, CreateRequest{RunID: runID, Job: job.Job{
+		Image: "docker.io/library/alpine:3.20", Command: []string{"sh", "-c", script}, Limits: limits(256),
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	const mib = 1 << 20
+	var resp ProbeResponse
+	waitFor(t, 2*time.Minute, func() bool {
+		var err error
+		resp, err = client.Probe(ctx, ProbeRequest{RunID: runID, Walk: true})
+		return err == nil && resp.TmpBytes >= 40*mib && resp.OverlayBytes >= 30*mib
+	})
+	t.Logf("probe: %+v", resp)
+	// The walk names directories, so the file is in one under /tmp. The
+	// image's own files are not the job's: the overlay holds about what
+	// the job wrote, not the image's few MiB more.
+	if resp.TmpBytes > 45*mib || resp.OverlayBytes > 40*mib {
+		t.Errorf("probe = %+v, want about 40 MiB in /tmp and 30 MiB on disk", resp)
+	}
+	var tmpNamed, diskNamed bool
+	for _, d := range resp.Largest {
+		tmpNamed = tmpNamed || (d.Path == "/tmp/cache" && d.Memory)
+		diskNamed = diskNamed || (d.Path == "/var" && !d.Memory)
+	}
+	if !tmpNamed || !diskNamed {
+		t.Errorf("largest = %+v, want /tmp/cache in memory and /var on disk", resp.Largest)
+	}
+}

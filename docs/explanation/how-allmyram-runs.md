@@ -294,7 +294,9 @@ A runner holds what the sink hasn't confirmed in a small RAM buffer, and
 spills to disk when the sink is away or falling behind, so a short outage
 loses nothing and no outage slows a job. Spilled telemetry is capped (64 MiB
 by default); past the cap the runner drops the oldest and counts what it
-dropped. The sink interprets nothing: it appends OTLP JSON lines to hourly files,
+dropped. A restart during a long backlog sends part of it again, so the
+sink's files can hold a record twice; telemetry is best effort, and allmyram
+accepts that. The sink interprets nothing: it appends OTLP JSON lines to hourly files,
 which costs almost no memory. Interpreting them happens only while someone
 looks, with DuckDB reading the files in place. The tracker's UI isn't built
 yet; [How to collect telemetry with a sink](../how-to/collect-telemetry-with-a-sink.md)

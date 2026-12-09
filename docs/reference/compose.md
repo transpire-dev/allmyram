@@ -330,9 +330,8 @@ The job's container runs as the runner's uid and gid, which no image's
 `getpass` and other tools can look the user up, the warden mounts a copy of
 each file over the image's, read-only: the image's own entries, plus
 `allmyram-job:x:UID:GID:allmyram job:/tmp:/bin/sh` and a group
-`allmyram-job:x:GID:`. A job that tries to write a file the warden mounted
-fails with a read-only file system error. The two files are handled
-separately.
+`allmyram-job:x:GID:`. A job can't change a file the warden mounted:
+writing one fails with `Permission denied`. The two files are handled separately.
 
 - If the image already has an entry for the uid, or the gid, that file is
   left as the image has it, and the job runs as that name.
@@ -348,3 +347,15 @@ separately.
   without one) adds no entry to either, and a container that fails leaves
   the job without; the warden's journal says so in each case.
 - Services are not changed: they run as their image's user.
+
+### Terminals
+
+Jobs run under gVisor, which ignores a terminal's `VMIN` and `VTIME`
+settings. Reading the slave side of a pseudo-terminal the job opened, in
+non-canonical mode with `VMIN=0` and nothing queued, waits for input with
+no deadline (a signal still interrupts it). On Linux it returns 0 bytes at
+once with `VTIME=0`, or after `VTIME`. With `O_NONBLOCK` and `VTIME=0`,
+gVisor fails the read with `EAGAIN` where Linux returns 0. Code that polls
+a pty, such as a test that collects leftover input, should call `select`
+or `poll` before reading
+([experiment 37](../experiments/37-pty-read-under-gvisor.md)).

@@ -28,8 +28,9 @@ func TestInfoNeverSigns(t *testing.T) {
 	if n != 0 {
 		t.Errorf("Info asked for %d signatures with an expired day key, want 0", n)
 	}
-	if !info.DayKeyExpires.Before(now) {
-		t.Errorf("DayKeyExpires = %s, want before %s", info.DayKeyExpires, now)
+	// The expired day key is still reported, as the time it ended.
+	if want := time.Unix(now.Add(-time.Hour).Unix(), 0); !info.DayKeyExpires.Equal(want) {
+		t.Errorf("DayKeyExpires = %s, want %s", info.DayKeyExpires, want)
 	}
 }
 

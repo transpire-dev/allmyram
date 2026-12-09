@@ -18,6 +18,7 @@ import (
 
 	"allmyram.org/internal/hosttrust"
 	"allmyram.org/internal/join"
+	"allmyram.org/internal/preflight"
 )
 
 // Plan is what install will do, decided before anything changes.
@@ -105,6 +106,14 @@ func PlanInstall(in Inputs, f Facts, invite io.Reader) (Plan, error) {
 	}
 	if runner && !f.PolkitRulesDir {
 		return p, errors.New("polkit's rules directory /etc/polkit-1/rules.d is missing; install polkit and rerun")
+	}
+	if runner {
+		if err := preflight.Refusal(f.RunnerTools); err != nil {
+			return p, err
+		}
+		for _, pr := range f.RunnerTools {
+			p.Warnings = append(p.Warnings, pr.Message)
+		}
 	}
 
 	// The name: the flag, then what a rerun kept, then the host's own name.

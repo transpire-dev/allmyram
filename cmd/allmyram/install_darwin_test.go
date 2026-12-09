@@ -32,9 +32,10 @@ import (
 )
 
 // installEnv is a scratch HOME for `allmyram install --no-launchd`, with a
-// stand-in limactl.
+// stand-in limactl and, in tools, the directory that is the agent's PATH,
+// holding a stand-in git.
 type installEnv struct {
-	home, state, limactl string
+	home, state, limactl, tools string
 }
 
 // newInstallEnv points HOME at a new scratch directory. It is under /tmp, not
@@ -48,11 +49,16 @@ func newInstallEnv(t *testing.T) installEnv {
 	}
 	t.Cleanup(func() { os.RemoveAll(home) })
 	t.Setenv("HOME", home)
-	limactl := filepath.Join(home, "limactl")
-	if err := os.WriteFile(limactl, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+	limactl := fakeHostTool(t, home, "limactl", "limactl version 2.3.0")
+	tools := filepath.Join(home, "agent-path")
+	if err := os.Mkdir(tools, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	return installEnv{home: home, state: filepath.Join(home, "Library", "Application Support", "allmyram"), limactl: limactl}
+	fakeHostTool(t, tools, "git", "git version 2.54.0 (Apple Git-157)")
+	prev := launchAgentPATH
+	launchAgentPATH = tools
+	t.Cleanup(func() { launchAgentPATH = prev })
+	return installEnv{home: home, state: filepath.Join(home, "Library", "Application Support", "allmyram"), limactl: limactl, tools: tools}
 }
 
 func (e installEnv) path(parts ...string) string {
@@ -91,12 +97,15 @@ type hoard struct {
 	inv   join.Invite
 	priv  ed25519.PrivateKey
 	owner ssh.Signer
+	// runnerRevs is what the runner sent of its revocations in the last
+	// join over a pipe.
+	runnerRevs *[]trust.Revocation
 }
 
 func newHoard(t *testing.T) hoard {
 	t.Helper()
 	inv, priv := newInvite(t)
-	return hoard{inv: inv, priv: priv, owner: trusttest.Ed25519Signer(t)}
+	return hoard{inv: inv, priv: priv, owner: trusttest.Ed25519Signer(t), runnerRevs: new([]trust.Revocation)}
 }
 
 // joinOverPipe makes install join through a pipe to h's laptop, which
@@ -122,6 +131,7 @@ func joinOverPipe(t *testing.T, h hoard) {
 		bundle, err := joinOver(ctx, runnerConn, inv, p, stateDir, stderr)
 		runnerConn.Close()
 		<-done
+		*h.runnerRevs = laptop.runnerRevs
 		if err == nil && laptop.err != nil {
 			err = laptop.err
 		}
@@ -236,7 +246,8 @@ func TestInstallJoinWritesConfigThatLoads(t *testing.T) {
 		t.Errorf("stored registries %q", got)
 	}
 	plist := readFile(t, e.plist())
-	for _, want := range []string{e.path("bin", "allmyram"), e.path("runner.json"), "<key>KeepAlive</key>"} {
+	// The PATH the install checked git on.
+	for _, want := range []string{e.path("bin", "allmyram"), e.path("runner.json"), "<key>KeepAlive</key>", "<key>PATH</key>\n\t\t<string>" + e.tools + "</string>"} {
 		if !strings.Contains(plist, want) {
 			t.Errorf("plist lacks %q:\n%s", want, plist)
 		}
@@ -310,6 +321,42 @@ func TestInstallRejoinReplacesTheOwner(t *testing.T) {
 	installJoined(t, e, h)
 	if got := loadWrittenConfig(t, e.path("runner.json")).Owner; !keysEqual(got, h.owner.PublicKey()) {
 		t.Errorf("owner after the rejoin is %s, want the new owner's", authorizedLine(got))
+	}
+}
+
+// A rejoin under the same owner sends the laptop the revocations the runner
+// already holds, and the runner still holds them after the join, though the
+// laptop (here, a fresh laptop side with none) lacked them.
+func TestInstallRejoinSendsTheRunnersRevocations(t *testing.T) {
+	e := newInstallEnv(t)
+	h := newHoard(t)
+	installJoined(t, e, h)
+
+	// A revocation the runner took from the laptop after its first join.
+	revoked := trusttest.Ed25519Signer(t).PublicKey()
+	rev, err := trust.SignRevocation(h.owner, revoked)
+	if err != nil {
+		t.Fatal(err)
+	}
+	held := trust.NewRevocations(h.owner.PublicKey())
+	if _, err := held.Merge([]trust.Revocation{rev}); err != nil {
+		t.Fatal(err)
+	}
+	cfg := runner.Config{StateDir: e.state}
+	if err := (runner.FileStore{Config: cfg}).SaveRevocations(held); err != nil {
+		t.Fatal(err)
+	}
+
+	installJoined(t, e, h)
+	if len(*h.runnerRevs) != 1 || !keysEqual((*h.runnerRevs)[0].Key, revoked) {
+		t.Errorf("the runner sent the laptop %d revocations, want the one it held", len(*h.runnerRevs))
+	}
+	saved, err := trust.ParseRevocations(h.owner.PublicKey(), []byte(readFile(t, cfg.RevocationsFile())))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !saved.Has(revoked) {
+		t.Errorf("after the rejoin the runner holds %d revocations, without the one it held before", saved.Len())
 	}
 }
 
@@ -390,6 +437,20 @@ func TestInstallRefusesBadInputs(t *testing.T) {
 		"an unknown flag": {args: func(e installEnv) []string {
 			return []string{"--limactl", e.limactl, "--dist", "dist"}
 		}, want: "dist"},
+		"old git on the agent's PATH": {args: func(e installEnv) []string {
+			fakeHostTool(t, e.tools, "git", "git version 2.39.5 (Apple Git-154)")
+			return []string{"--limactl", e.limactl}
+		}, want: "sudo xcode-select -s /Applications/Xcode.app/Contents/Developer"},
+		"no git on the agent's PATH": {args: func(e installEnv) []string {
+			if err := os.Remove(filepath.Join(e.tools, "git")); err != nil {
+				panic(err)
+			}
+			return []string{"--limactl", e.limactl}
+		}, want: "git: not found"},
+		"old Lima": {args: func(e installEnv) []string {
+			fakeHostTool(t, e.home, "limactl", "limactl version 2.2.1")
+			return []string{"--limactl", e.limactl}
+		}, want: "limactl 2.2.1"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newInstallEnv(t)
@@ -424,9 +485,14 @@ func TestInstallStateDirLength(t *testing.T) {
 		if len(state) != n {
 			t.Fatalf("state directory %s is %d bytes, want %d", state, len(state), n)
 		}
-		code, _, errs := e.install(t, "--limactl", e.limactl)
-		if refused := code == 1 && strings.Contains(errs, "too long"); refused == ok {
-			t.Errorf("%d-byte state directory: exit %d, stderr %q; want refused %v", n, code, errs, !ok)
+		// A state directory that fits gets the whole first install, which
+		// exits 2 awaiting the join; one that does not is refused at once.
+		code, _, errs := e.install(t, "--limactl", e.limactl, "--name", "mac")
+		if ok && code != 2 {
+			t.Errorf("%d-byte state directory: exit %d, stderr %q; want 2, installed and awaiting the join", n, code, errs)
+		}
+		if !ok && (code != 1 || !strings.Contains(errs, "too long")) {
+			t.Errorf("%d-byte state directory: exit %d, stderr %q; want 1 saying it is too long", n, code, errs)
 		}
 	}
 }
@@ -442,6 +508,46 @@ func TestInstallHelpHidesTestFlag(t *testing.T) {
 	}
 }
 
+// The agent's PATH is the one launchd gives an agent that sets none:
+// _PATH_STDPATH in the SDK's <paths.h>. Writing it into the plist makes the
+// install's check and the runner see the same PATH.
+func TestLaunchAgentPATHIsLaunchdsDefault(t *testing.T) {
+	if launchAgentPATH != "/usr/bin:/bin:/usr/sbin:/sbin" {
+		t.Errorf("launchAgentPATH = %q", launchAgentPATH)
+	}
+}
+
+// The install checks git on the agent's PATH, in the agent's environment:
+// the installing shell's PATH and DEVELOPER_DIR, which pick another git, play
+// no part.
+func TestInstallChecksTheAgentsGitNotTheShells(t *testing.T) {
+	e := newInstallEnv(t)
+	shell := t.TempDir()
+	fakeHostTool(t, shell, "git", "git version 2.54.0 (Apple Git-157)")
+	t.Setenv("PATH", shell+":"+os.Getenv("PATH"))
+	t.Setenv("DEVELOPER_DIR", "/Applications/Xcode.app/Contents/Developer")
+	if err := os.WriteFile(filepath.Join(e.tools, "git"), []byte("#!/bin/sh\nif [ -n \"$DEVELOPER_DIR\" ]; then echo 'git version 2.54.0'; else echo 'git version 2.39.5 (Apple Git-154)'; fi\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	code, _, errs := e.install(t, "--limactl", e.limactl, "--name", "mac")
+	if code != 1 || !strings.Contains(errs, "git 2.39.5 at "+filepath.Join(e.tools, "git")) {
+		t.Errorf("exit %d, stderr %q; want 1 and the agent's git 2.39.5", code, errs)
+	}
+}
+
+// A git whose version can't be read is a warning: the install goes on.
+func TestInstallWarnsOnAnUnreadableGitVersion(t *testing.T) {
+	e := newInstallEnv(t)
+	fakeHostTool(t, e.tools, "git", "git, a build of our own")
+	code, out, errs := e.install(t, "--limactl", e.limactl, "--name", "mac")
+	if code != 2 {
+		t.Fatalf("exit %d, want 2 (awaiting a join); stderr: %s", code, errs)
+	}
+	if !strings.Contains(out, "warning: git at ") || !strings.Contains(out, "a build of our own") {
+		t.Errorf("output lacks the warning:\n%s", out)
+	}
+}
+
 // The agent's plist is valid even for paths with XML's special characters,
 // and keeps the runner alive and long enough to stop its VM.
 func TestPlistRendersValid(t *testing.T) {
@@ -452,6 +558,7 @@ func TestPlistRendersValid(t *testing.T) {
 	odd := `/Users/a&b <c> "d" 'e'/Library/Application Support/allmyram`
 	b, err := renderLaunchAgent(launchAgent{
 		Binary: odd + "/bin/allmyram", Config: odd + "/runner.json", StateDir: odd, Log: "/Users/a&b/Library/Logs/allmyram/runner.log",
+		Path: "/usr/bin:/bin:/usr/sbin:/sbin",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -464,17 +571,18 @@ func TestPlistRendersValid(t *testing.T) {
 		t.Fatalf("plutil -lint: %v: %s\n%s", err, out, b)
 	}
 	for keyPath, want := range map[string]string{
-		"Label":              "name.allmyram.runner",
-		"ProgramArguments.0": odd + "/bin/allmyram",
-		"ProgramArguments.1": "runner",
-		"ProgramArguments.2": "--config",
-		"ProgramArguments.3": odd + "/runner.json",
-		"WorkingDirectory":   odd,
-		"KeepAlive":          "true",
-		"RunAtLoad":          "true",
-		"ExitTimeOut":        "150",
-		"StandardOutPath":    "/Users/a&b/Library/Logs/allmyram/runner.log",
-		"StandardErrorPath":  "/Users/a&b/Library/Logs/allmyram/runner.log",
+		"Label":                     "name.allmyram.runner",
+		"ProgramArguments.0":        odd + "/bin/allmyram",
+		"ProgramArguments.1":        "runner",
+		"ProgramArguments.2":        "--config",
+		"ProgramArguments.3":        odd + "/runner.json",
+		"WorkingDirectory":          odd,
+		"KeepAlive":                 "true",
+		"RunAtLoad":                 "true",
+		"ExitTimeOut":               "150",
+		"StandardOutPath":           "/Users/a&b/Library/Logs/allmyram/runner.log",
+		"StandardErrorPath":         "/Users/a&b/Library/Logs/allmyram/runner.log",
+		"EnvironmentVariables.PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
 	} {
 		out, err := exec.Command(plutil, "-extract", keyPath, "raw", "-o", "-", p).Output()
 		if got := strings.TrimSpace(string(out)); err != nil || got != want {
@@ -539,6 +647,17 @@ func TestWaitForVerdict(t *testing.T) {
 	}), slog.Default())()
 	if v := waitForVerdict(path, start, loaded, short, noDownload, poll, io.Discard); v != verdictFailed {
 		t.Errorf("after the start-up failure: %v, want %v\n%s", v, verdictFailed, readFile(t, path))
+	}
+
+	// A runner that refuses to start over its host tools runs no check; its
+	// refusal ends the wait.
+	start = logSize(t, path)
+	hostToolsDir(t, "git version 2.39.5 (Apple Git-154)")
+	if err := checkHostTools(context.Background(), runner.Config{}, slog.Default(), 0); err == nil {
+		t.Fatal("checkHostTools passed git 2.39.5")
+	}
+	if v := waitForVerdict(path, start, loaded, time.Minute, noDownload, poll, io.Discard); v != verdictToolsRefused {
+		t.Errorf("after the refusal: %v, want %v\n%s", v, verdictToolsRefused, readFile(t, path))
 	}
 
 	// The agent going away ends the wait.

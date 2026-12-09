@@ -80,6 +80,9 @@ type FSInfo struct {
 	FreeBytes  uint64 `json:"free_bytes"`
 	// AvailableBytes is what a non-root user may still write.
 	AvailableBytes uint64 `json:"available_bytes"`
+	// Type is statfs's f_type, the filesystem's magic number, such as
+	// TMPFS_MAGIC on Linux.
+	Type uint64 `json:"type"`
 }
 
 // Statfs reports the totals of the filesystem holding path.
@@ -90,7 +93,7 @@ func Statfs(path string) (*FSInfo, error) {
 	}
 	bs := uint64(st.Bsize)
 	total, free := uint64(st.Blocks)*bs, uint64(st.Bfree)*bs
-	return &FSInfo{TotalBytes: total, UsedBytes: total - free, FreeBytes: free, AvailableBytes: uint64(st.Bavail) * bs}, nil
+	return &FSInfo{TotalBytes: total, UsedBytes: total - free, FreeBytes: free, AvailableBytes: uint64(st.Bavail) * bs, Type: uint64(st.Type)}, nil
 }
 
 // Main runs allmyram-probe with args (without the program name) and returns

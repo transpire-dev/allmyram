@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/crypto/ssh"
 	"tailscale.com/types/key"
 
 	"allmyram.org/internal/client"
@@ -182,6 +183,9 @@ func TestWaitKeepsSetSinkErrorApart(t *testing.T) {
 	if i.SinkErr == nil || !strings.Contains(i.SinkErr.Error(), `sink "collector" is recorded on the laptop, but making it the runners' sink failed`) {
 		t.Errorf("SinkErr = %v, want the SetSink failure", i.SinkErr)
 	}
+	if want := "`" + cmdFor(l, "invite", "--sink") + "`"; !strings.Contains(i.SinkErr.Error(), want) {
+		t.Errorf("SinkErr = %v, want it to say to run %s", i.SinkErr, want)
+	}
 	cfg, err := l.Dir.ReadConfig()
 	must(t, err)
 	if _, ok := cfg.Sinks["collector"]; !ok {
@@ -304,7 +308,7 @@ func TestSyncSinkFailureWarns(t *testing.T) {
 		t.Error("a is still in client.json")
 	}
 	lines := strings.Split(strings.TrimSuffix(warn.String(), "\n"), "\n")
-	if len(lines) != 1 || !strings.Contains(lines[0], "collector") || !strings.Contains(lines[0], "allmyram sync-sink") {
+	if len(lines) != 1 || !strings.Contains(lines[0], "collector") || !strings.Contains(lines[0], "`"+cmdFor(l, "sync-sink")+"`") {
 		t.Errorf("warnings %q, want one line naming the sink and sync-sink", warn.String())
 	}
 	if strings.Contains(warn.String(), sink.addr) {
@@ -331,7 +335,7 @@ func TestSyncNewSinkRetries(t *testing.T) {
 	sink.down.Store(true)
 	before := sink.dials.Load()
 	err := l.SyncNewSink(ctx)
-	if err == nil || !strings.Contains(err.Error(), "allmyram sync-sink") {
+	if err == nil || !strings.Contains(err.Error(), "`"+cmdFor(l, "sync-sink")+"`") {
 		t.Fatalf("SyncNewSink = %v, want a failure saying to run sync-sink", err)
 	}
 	if n := sink.dials.Load() - before; n < 2 {
@@ -343,7 +347,7 @@ func TestSyncNewSinkRetries(t *testing.T) {
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
 	err = l.SyncNewSink(cancelled)
-	if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "allmyram sync-sink") {
+	if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "`"+cmdFor(l, "sync-sink")+"`") {
 		t.Errorf("SyncNewSink cancelled = %v, want context.Canceled saying to run sync-sink", err)
 	}
 }
@@ -501,8 +505,8 @@ func TestRemoveSinkRefusedKeepsEntry(t *testing.T) {
 	agent.RefuseAfter(0)
 	wantRefusalLogged := captureAgentLog(t)
 	_, err := l.Remove(ctx, "collector")
-	if err == nil || !strings.Contains(err.Error(), "run remove again") {
-		t.Fatalf("Remove = %v, want a failure saying to remove again", err)
+	if err == nil || !strings.Contains(err.Error(), "run `"+cmdFor(l, "remove", "collector")+"` again") {
+		t.Fatalf("Remove = %v, want a failure saying to remove again, naming the config and the sink", err)
 	}
 	wantRefusalLogged()
 	cfg, err := l.Dir.ReadConfig()
@@ -660,7 +664,7 @@ func TestRevokeWarnsOfUnreachableSink(t *testing.T) {
 		t.Errorf("Reached = %v, want [a]", rep.Reached)
 	}
 	lines := strings.Split(strings.TrimSuffix(warn.String(), "\n"), "\n")
-	if len(lines) != 1 || !strings.Contains(lines[0], `sink "collector"`) || !strings.Contains(lines[0], "allmyram sync-sink") {
+	if len(lines) != 1 || !strings.Contains(lines[0], `sink "collector"`) || !strings.Contains(lines[0], "`"+cmdFor(l, "sync-sink")+"`") {
 		t.Errorf("warnings %q, want one line naming the sink and sync-sink", warn.String())
 	}
 	if strings.Contains(warn.String(), sink.addr) {
@@ -703,6 +707,223 @@ func TestSetSinkLeavesSinkAlone(t *testing.T) {
 	must(t, err)
 	if n := sink.dials.Load(); n != 0 {
 		t.Errorf("SetSink dialled the sink %d times, want none", n)
+	}
+	if warn.String() != "" {
+		t.Errorf("warnings: %q", warn.String())
+	}
+}
+
+// recordExpiry notes in the expiry cache when member's certificate ends, as a
+// connection to it would have.
+func recordExpiry(t *testing.T, l *Laptop, member string, cert *ssh.Certificate) {
+	t.Helper()
+	must(t, l.Dir.RecordHostExpiry(member, time.Unix(int64(cert.ValidBefore), 0)))
+}
+
+// A sink whose certificate the laptop last saw with under
+// client.HostRenewBefore left is renewed, in its role, from the day key
+// alone: the owner key is not asked to sign.
+func TestRenewSinkCertIfDueRenews(t *testing.T) {
+	l, agent := newJoinLaptop(t, 20*time.Hour)
+	rn := newRunnerNet(t, l)
+	sink := shortSink(t, l, rn)
+	recordExpiry(t, l, "collector", sink.cert)
+	var warn lockedLog
+	l.Warn = &warn
+
+	if n := signsDuring(agent, func() { l.RenewSinkCertIfDue(ctx) }); n != 0 {
+		t.Errorf("the owner key was asked for %d signatures, want none", n)
+	}
+	certs := sink.store.hostCerts()
+	if len(certs) != 1 {
+		t.Fatalf("the sink saved %d host certificates, want 1", len(certs))
+	}
+	owner, err := l.Dir.OwnerPub()
+	must(t, err)
+	if err := trust.CheckHostCert(owner, certs[0], time.Now(), trust.HostCheck{Name: "collector", HostKey: sink.hostKey.PublicKey(), Role: trust.RoleSink}); err != nil {
+		t.Errorf("the renewed certificate: %v", err)
+	}
+	expiries, err := l.Dir.HostExpiries()
+	must(t, err)
+	if got, want := expiries["collector"], time.Unix(int64(certs[0].ValidBefore), 0); !got.Equal(want) {
+		t.Errorf("the expiry cache says %s, want the renewed certificate's %s", got, want)
+	}
+	if warn.String() != "" {
+		t.Errorf("warnings: %q", warn.String())
+	}
+}
+
+// A sink whose certificate the laptop last saw with HostRenewBefore or more
+// left is not dialled.
+func TestRenewSinkCertIfDueLeavesLongCert(t *testing.T) {
+	l, _ := newJoinLaptop(t, 20*time.Hour)
+	rn := newRunnerNet(t, l)
+	sink := rn.addSink("collector")
+	recordExpiry(t, l, "collector", sink.cert)
+
+	l.RenewSinkCertIfDue(ctx)
+	if n := sink.dials.Load(); n != 0 {
+		t.Errorf("the sink was dialled %d times, want none", n)
+	}
+}
+
+// A sink whose certificate the laptop has never seen is dialled once to
+// learn when it ends, and renewed only if that is soon.
+func TestRenewSinkCertIfDueLearnsUnknownExpiry(t *testing.T) {
+	l, _ := newJoinLaptop(t, 20*time.Hour)
+	rn := newRunnerNet(t, l)
+	sink := rn.addSink("collector")
+
+	l.RenewSinkCertIfDue(ctx)
+	if n := sink.dials.Load(); n != 1 {
+		t.Errorf("the sink was dialled %d times, want 1", n)
+	}
+	if n := len(sink.store.hostCerts()); n != 0 {
+		t.Errorf("the sink saved %d host certificates, want none: it had 30 days left", n)
+	}
+	expiries, err := l.Dir.HostExpiries()
+	must(t, err)
+	if want := time.Unix(int64(sink.cert.ValidBefore), 0); !expiries["collector"].Equal(want) {
+		t.Errorf("the expiry cache says %s, want %s", expiries["collector"], want)
+	}
+	l.RenewSinkCertIfDue(ctx)
+	if n := sink.dials.Load(); n != 1 {
+		t.Errorf("after the expiry was learnt the sink was dialled again (%d dials)", n)
+	}
+}
+
+// Without a sink, nothing is dialled.
+func TestRenewSinkCertIfDueWithoutSink(t *testing.T) {
+	l, _ := newJoinLaptop(t, 20*time.Hour)
+	rn := newRunnerNet(t, l)
+	a := rn.add("a")
+	var warn lockedLog
+	l.Warn = &warn
+
+	l.RenewSinkCertIfDue(ctx)
+	if a.dials.Load() != 0 || warn.String() != "" {
+		t.Errorf("dialled a runner %d times, warned %q; want neither", a.dials.Load(), warn.String())
+	}
+}
+
+// An unreachable sink is one warning naming the sink and renew, without
+// its address, and is not tried again until sinkRenewRetry has passed, so a
+// sink that is off does not slow every command.
+func TestRenewSinkCertIfDueUnreachable(t *testing.T) {
+	l, _ := newJoinLaptop(t, 20*time.Hour)
+	rn := newRunnerNet(t, l)
+	sink := shortSink(t, l, rn)
+	recordExpiry(t, l, "collector", sink.cert)
+	sink.down.Store(true)
+	var warn lockedLog
+	l.Warn = &warn
+	// The last attempt is on the real clock, which the sink judges the
+	// renewed certificate by.
+	start := time.Now().Add(-sinkRenewRetry)
+	l.Now = func() time.Time { return start }
+
+	l.RenewSinkCertIfDue(ctx)
+	lines := strings.Split(strings.TrimSuffix(warn.String(), "\n"), "\n")
+	if len(lines) != 1 || !strings.Contains(lines[0], `"collector"`) || !strings.Contains(lines[0], "`"+cmdFor(l, "renew", "collector")+"`") {
+		t.Errorf("warnings %q, want one line naming the sink and renew", warn.String())
+	}
+	if strings.Contains(warn.String(), sink.addr) {
+		t.Errorf("the warning %q shows the sink's address", warn.String())
+	}
+
+	l.Now = func() time.Time { return start.Add(sinkRenewRetry - time.Minute) }
+	l.RenewSinkCertIfDue(ctx)
+	if n := sink.dials.Load(); n != 1 {
+		t.Errorf("tried again within sinkRenewRetry: %d dials, want 1", n)
+	}
+
+	sink.down.Store(false)
+	l.Now = func() time.Time { return start.Add(sinkRenewRetry) }
+	l.RenewSinkCertIfDue(ctx)
+	if n := sink.dials.Load(); n != 2 {
+		t.Errorf("after sinkRenewRetry: %d dials, want 2", n)
+	}
+	if n := len(sink.store.hostCerts()); n != 1 {
+		t.Errorf("the sink saved %d host certificates, want the renewal", n)
+	}
+}
+
+// With the day key expired, the renewal fails with a warning instead of
+// asking the owner key for a new day key: only commands the owner runs
+// prompt.
+func TestRenewSinkCertIfDueNeverPrompts(t *testing.T) {
+	l, agent := newJoinLaptop(t, 20*time.Hour)
+	rn := newRunnerNet(t, l)
+	sink := shortSink(t, l, rn)
+	recordExpiry(t, l, "collector", sink.cert)
+	var warn lockedLog
+	l.Warn = &warn
+	// By the laptop's clock the day key has ended; the sink, on the real
+	// clock, still accepts the client certificate.
+	later := time.Now().Add(21 * time.Hour)
+	l.Now = func() time.Time { return later }
+
+	if n := signsDuring(agent, func() { l.RenewSinkCertIfDue(ctx) }); n != 0 {
+		t.Errorf("the owner key was asked for %d signatures, want none", n)
+	}
+	if n := len(sink.store.hostCerts()); n != 0 {
+		t.Errorf("the sink saved %d host certificates, want none", n)
+	}
+	if !strings.Contains(warn.String(), "day key has expired") {
+		t.Errorf("warnings %q, want one saying the day key has expired", warn.String())
+	}
+}
+
+// A sink whose certificate has expired cannot be renewed by a connection,
+// which refuses it: the laptop warns, naming renew, at most once per
+// sinkRenewRetry.
+func TestRenewSinkCertIfDueExpired(t *testing.T) {
+	l, _ := newJoinLaptop(t, 20*time.Hour)
+	rn := newRunnerNet(t, l)
+	day, err := l.CurrentDayKey()
+	must(t, err)
+	hostKey := trusttest.Ed25519Signer(t)
+	// Signed as if 31 days ago, it ended a day ago.
+	expired, err := day.SignHost(hostKey.PublicKey(), "collector", trust.RoleSink, time.Now().Add(-31*24*time.Hour))
+	must(t, err)
+	sink := rn.addSinkWithCert("collector", hostKey, expired)
+	recordExpiry(t, l, "collector", expired)
+	var warn lockedLog
+	l.Warn = &warn
+
+	l.RenewSinkCertIfDue(ctx)
+	l.RenewSinkCertIfDue(ctx)
+	if n := sink.dials.Load(); n != 1 {
+		t.Errorf("the sink was dialled %d times, want 1", n)
+	}
+	if n := len(sink.store.hostCerts()); n != 0 {
+		t.Errorf("the sink saved %d host certificates, want none", n)
+	}
+	lines := strings.Split(strings.TrimSuffix(warn.String(), "\n"), "\n")
+	if len(lines) != 1 || !strings.Contains(lines[0], `"collector"`) || !strings.Contains(lines[0], "`"+cmdFor(l, "renew", "collector")+"`") {
+		t.Errorf("warnings %q, want one line naming the sink and renew", warn.String())
+	}
+}
+
+// The expiry cache can be out of date, as when a sink rejoined under its
+// old name: a cached expiry that has passed still dials, and the
+// connection learns the certificate the sink holds.
+func TestRenewSinkCertIfDueStaleExpiry(t *testing.T) {
+	l, _ := newJoinLaptop(t, 20*time.Hour)
+	rn := newRunnerNet(t, l)
+	sink := rn.addSink("collector")
+	must(t, l.Dir.RecordHostExpiry("collector", time.Now().Add(-24*time.Hour)))
+	var warn lockedLog
+	l.Warn = &warn
+
+	l.RenewSinkCertIfDue(ctx)
+	if n := sink.dials.Load(); n != 1 {
+		t.Errorf("the sink was dialled %d times, want 1", n)
+	}
+	expiries, err := l.Dir.HostExpiries()
+	must(t, err)
+	if want := time.Unix(int64(sink.cert.ValidBefore), 0); !expiries["collector"].Equal(want) {
+		t.Errorf("the expiry cache says %s, want %s", expiries["collector"], want)
 	}
 	if warn.String() != "" {
 		t.Errorf("warnings: %q", warn.String())

@@ -20,7 +20,10 @@ import (
 
 	"allmyram.org/internal/hosttrust"
 	"allmyram.org/internal/laptopdir"
+	"allmyram.org/internal/runner"
 	"allmyram.org/internal/transport"
+	"allmyram.org/internal/trust"
+	"allmyram.org/internal/trust/trusttest"
 )
 
 // cliInvite is `allmyram invite` running in the background.
@@ -131,6 +134,120 @@ func TestInviteAndJoinOverTailcat(t *testing.T) {
 	}
 }
 
+// A rejoin over real tailcat sends the laptop what the runner already
+// trusts: `allmyram join --trust-file` reads the owner key from the first
+// join's trust.json and the revocations kept in the state directory, and the
+// laptop adds a revocation it lacks to its own set.
+func TestRejoinOverTailcatSendsTheRunnersRevocations(t *testing.T) {
+	configPath, agent := laptopWithDayKey(t, time.Hour)
+	dir := t.TempDir()
+	stateDir := filepath.Join(dir, "state")
+	if err := os.Mkdir(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	host := newHostKey(t, dir)
+	etc := t.TempDir()
+	trustFile := filepath.Join(etc, hosttrust.TrustFileName)
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	defer log.SetOutput(os.Stderr)
+
+	joinOnce := func() {
+		t.Helper()
+		inv := startCLIInvite(t, configPath, "y\n")
+		code, bundle, errs := runCmdIn(t, inv.invite+"\n", "join", "--name", "smaug", "--host-key", host,
+			"--state-dir", stateDir, "--trust-file", trustFile)
+		if code != 0 {
+			t.Fatalf("join: code=%d stderr=%q", code, errs)
+		}
+		if c := <-inv.code; c != 0 {
+			t.Fatalf("invite: code=%d stderr=%q", c, inv.stderr.String())
+		}
+		<-inv.rest
+		bundlePath := filepath.Join(dir, "bundle")
+		if err := os.WriteFile(bundlePath, []byte(bundle), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		parsed, err := hosttrust.CheckInvite(strings.NewReader(inv.invite + "\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeTrustFromBundle(t, etc, "smaug", host+".pub", bundlePath, parsed)
+	}
+	joinOnce()
+
+	// The runner holds a revocation the laptop lost: signed by the owner
+	// key, saved in the runner's state directory only.
+	lapDir, err := laptopdir.Open(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownerPub, err := lapDir.OwnerPub()
+	if err != nil {
+		t.Fatal(err)
+	}
+	o, err := trust.ConnectOwner(agent.Socket, ownerPub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	revoked := trusttest.Ed25519Signer(t).PublicKey()
+	rev, err := trust.SignRevocation(o.Signer(), revoked)
+	o.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	held := trust.NewRevocations(ownerPub)
+	if _, err := held.Merge([]trust.Revocation{rev}); err != nil {
+		t.Fatal(err)
+	}
+	if err := (runner.FileStore{Config: runner.Config{StateDir: stateDir}}).SaveRevocations(held); err != nil {
+		t.Fatal(err)
+	}
+
+	joinOnce()
+	revs, err := lapDir.Revocations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !revs.Has(revoked) {
+		t.Errorf("after the rejoin the laptop holds %d revocations, without the runner's", revs.Len())
+	}
+}
+
+// A laptop that holds a sink record tries to give a runner it has just
+// joined that record. No runner service runs here, so invite keeps trying
+// until it gives up, warns that the runner lacks the record, and still exits
+// 0: the runner has joined.
+func TestInviteOverTailcatGivesTheRunnerTheSinkRecord(t *testing.T) {
+	configPath, _ := laptopWithDayKey(t, time.Hour)
+	setSink(t, configPath, addSink(t, configPath, "collector"))
+	inv := startCLIInvite(t, configPath, "y\n")
+	dir := t.TempDir()
+	stateDir := filepath.Join(dir, "state")
+	if err := os.Mkdir(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	host := newHostKey(t, dir)
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	defer log.SetOutput(os.Stderr)
+	code, _, errs := runCmdIn(t, inv.invite+"\n", "join", "--name", "balrog", "--host-key", host,
+		"--state-dir", stateDir, "--trust-file", filepath.Join(dir, "no-trust.json"))
+	if code != 0 {
+		t.Fatalf("join: code=%d stderr=%q", code, errs)
+	}
+	if c := <-inv.code; c != 0 {
+		t.Fatalf("invite: code=%d stderr=%q", c, inv.stderr.String())
+	}
+	out := strings.Join(<-inv.rest, "\n")
+	if !strings.Contains(out, "balrog joined") || strings.Contains(out, "gave the runner the sink record") {
+		t.Errorf("invite's output %q, want it to say balrog joined and nothing of the sink record", out)
+	}
+	if !strings.Contains(inv.stderr.String(), `runner "balrog" does not hold the sink record yet`) {
+		t.Errorf("invite's stderr %q does not warn that balrog lacks the sink record", inv.stderr.String())
+	}
+}
+
 // The owner answers no: invite and join both fail saying so, the runner's
 // state directory gets nothing but its tailcat key, and the laptop does not
 // record the runner.
@@ -204,8 +321,14 @@ func TestInviteAndJoinSinkOverTailcat(t *testing.T) {
 	if c := <-inv.code; c != 0 {
 		t.Fatalf("invite --sink: code=%d stderr=%q", c, inv.stderr.String())
 	}
-	if out := strings.Join(<-inv.rest, "\n"); !strings.Contains(out, "sink collector joined") {
+	out = strings.Join(<-inv.rest, "\n")
+	if !strings.Contains(out, "sink collector joined") {
 		t.Errorf("invite's output %q does not say the sink joined", out)
+	}
+	// No sink service runs here, so invite tries to send it the runner list
+	// until it gives up, and says how to send it later.
+	if strings.Contains(out, "sent the sink the runner list") || !strings.Contains(inv.stderr.String(), "run `allmyram sync-sink --config "+laptopdir.ShellWord(configPath)+"`") {
+		t.Errorf("invite --sink: stdout %q, stderr %q; want a warning naming `allmyram sync-sink` after the runner list could not be sent", out, inv.stderr.String())
 	}
 	if !strings.Contains(inv.stderr.String(), "(new sink)") {
 		t.Errorf("invite's prompt %q does not say a new sink", inv.stderr.String())

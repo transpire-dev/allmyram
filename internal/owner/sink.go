@@ -7,11 +7,14 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"allmyram.org/internal/client"
+	"allmyram.org/internal/laptopdir"
 )
 
 // How the laptop waits for a member that has just joined, such as a sink
@@ -89,7 +92,7 @@ func (l *Laptop) CurrentSink() (string, error) {
 // to run `allmyram sync-sink` later, also when ctx ends the wait.
 func (l *Laptop) SyncNewSink(ctx context.Context) error {
 	if err := retryWhileStarting(ctx, func() error { return l.SyncSink(ctx) }); err != nil {
-		return fmt.Errorf("could not send the sink the runner list: %w; once the sink's service runs, run `allmyram sync-sink`", err)
+		return fmt.Errorf("could not send the sink the runner list: %w; once the sink's service runs, run `%s`", err, l.command("sync-sink"))
 	}
 	return nil
 }
@@ -170,8 +173,8 @@ func (l *Laptop) syncSinkTrustOrWarn(ctx context.Context) {
 		}
 	}
 	if err != nil {
-		msg := strings.Join(strings.Fields(err.Error()), " ")
-		fmt.Fprintf(l.warn(), "allmyram: warning: the sink has not got the revocations: %s; run `allmyram sync-sink` to send them again\n", msg)
+		msg := client.OneLine(err.Error())
+		fmt.Fprintf(l.warn(), "allmyram: warning: the sink has not got the revocations: %s; run `%s` to send them again\n", msg, l.command("sync-sink"))
 	}
 }
 
@@ -179,7 +182,99 @@ func (l *Laptop) syncSinkTrustOrWarn(ctx context.Context) {
 // the change: a failure is one line on Warn.
 func (l *Laptop) syncSinkOrWarn(ctx context.Context) {
 	if err := l.SyncSink(ctx); err != nil {
-		msg := strings.Join(strings.Fields(err.Error()), " ")
-		fmt.Fprintf(l.warn(), "allmyram: warning: the sink's runner list is out of date: %s; run `allmyram sync-sink` to send it again\n", msg)
+		msg := client.OneLine(err.Error())
+		fmt.Fprintf(l.warn(), "allmyram: warning: the sink's runner list is out of date: %s; run `%s` to send it again\n", msg, l.command("sync-sink"))
+	}
+}
+
+// How RenewSinkCertIfDue reaches the sink. A sink that is off would
+// otherwise slow every command that connects to a runner by up to
+// sinkRenewTimeout, so after an attempt the laptop leaves the sink alone for
+// sinkRenewRetry. The 10-day renewal window leaves room for many attempts.
+const (
+	sinkRenewTimeout = 30 * time.Second
+	sinkRenewRetry   = time.Hour
+)
+
+// RenewSinkCertIfDue connects to the sink the laptop's sink record names
+// (see CurrentSink) when its host certificate was last seen with under
+// client.HostRenewBefore left, or never seen, and that connection renews it
+// (and swaps revocations) as a connection to a runner does. Commands that
+// connect to a runner call it, so the sink renews as often as the runners do
+// though the laptop rarely talks to it otherwise. A sink not due is not
+// dialled, and the sink is tried at most once per sinkRenewRetry. A sink
+// last seen expired is dialled too, since the cache may be out of date (a
+// sink can rejoin under its old name); if it has expired, the connection
+// refuses it and the warning names `allmyram renew`, which reaches it.
+//
+// It signs with the day key as it is and never asks the owner key for a new
+// one: the caller has already made sure of the client certificate, and an
+// expired day key fails the renewal instead of prompting. It must not fail
+// the command that called it: a failure is one line on Warn.
+func (l *Laptop) RenewSinkCertIfDue(ctx context.Context) {
+	name, err := l.renewSinkCertIfDue(ctx)
+	if err == nil {
+		return
+	}
+	msg := client.OneLine(err.Error())
+	if name == "" {
+		fmt.Fprintf(l.warn(), "allmyram: warning: could not check the sink's host certificate: %s\n", msg)
+		return
+	}
+	fmt.Fprintf(l.warn(), "allmyram: warning: could not renew sink %q's host certificate: %s; run `%s` to renew it now\n", name, msg, l.command("renew", name))
+}
+
+// renewSinkCertIfDue is RenewSinkCertIfDue returning what went wrong, with
+// the sink's name.
+func (l *Laptop) renewSinkCertIfDue(ctx context.Context) (string, error) {
+	name, err := l.CurrentSink()
+	if err != nil || name == "" {
+		return name, err
+	}
+	expiries, err := l.Dir.HostExpiries()
+	if err != nil {
+		return name, err
+	}
+	ends, seen := expiries[name]
+	if seen && ends.Sub(l.Now()) >= client.HostRenewBefore {
+		return name, nil
+	}
+	if l.sinkTriedRecently() {
+		return name, nil
+	}
+	l.noteSinkTried()
+	ctx, cancel := context.WithTimeout(ctx, sinkRenewTimeout)
+	defer cancel()
+	c, err := client.Load(l.Dir.ConfigPath, name, client.Options{
+		SignHost: l.signHost, Warn: l.warn(), Dial: l.Dial, LaptopOffset: l.ClockOffset,
+	})
+	if err != nil {
+		return name, err
+	}
+	return name, c.SyncTrust(ctx)
+}
+
+// sinkTriedRecently reports whether RenewSinkCertIfDue dialled the sink
+// under sinkRenewRetry ago. A missing or unreadable note is no attempt.
+func (l *Laptop) sinkTriedRecently() bool {
+	b, err := os.ReadFile(l.Dir.File(laptopdir.SinkRenewTriedFile))
+	if err != nil {
+		return false
+	}
+	secs, err := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64)
+	if err != nil {
+		return false
+	}
+	since := l.Now().Sub(time.Unix(secs, 0))
+	return since >= 0 && since < sinkRenewRetry
+}
+
+// noteSinkTried notes that RenewSinkCertIfDue is dialling the sink now. It
+// is noted before dialling, so commands started meanwhile do not dial too.
+// A note that cannot be written is warned about; the attempt goes ahead.
+func (l *Laptop) noteSinkTried() {
+	path := l.Dir.File(laptopdir.SinkRenewTriedFile)
+	if err := laptopdir.WriteSecret(path, []byte(strconv.FormatInt(l.Now().Unix(), 10)+"\n")); err != nil {
+		fmt.Fprintf(l.warn(), "allmyram: warning: could not note the attempt to renew the sink's host certificate: %v\n", err)
 	}
 }

@@ -22,7 +22,6 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -219,7 +218,7 @@ func Load(path, name string, opts Options) (*Client, error) {
 	if laptopOffset == nil {
 		laptopOffset = func() skew.Offset { return skew.Offset{} }
 	}
-	auth, err := loadClientIdentity(keyPath, certPath, owner, revoked, now())
+	auth, err := loadClientIdentity(path, keyPath, certPath, owner, revoked, now())
 	if err != nil {
 		return nil, err
 	}
@@ -353,20 +352,7 @@ func checkTailcatKey(path, configPath string) error {
 }
 
 func missingTailcatKey(path, configPath string) error {
-	return fmt.Errorf("the client's tailcat identity %s does not exist; rejoin each runner and sink: run `allmyram invite --config %s` here (`allmyram invite --sink --config %s` for a sink), which creates the identity, and `sudo allmyram-warden install --name NAME --join` on the runner (`allmyram install --join` on a Mac) or `sudo allmyram-warden install --role sink --name NAME --join` on the sink", path, shellWord(configPath), shellWord(configPath))
-}
-
-// shellSafe matches a word no shell changes. "=" may not lead: zsh expands
-// "=cmd" to cmd's path.
-var shellSafe = regexp.MustCompile(`^[A-Za-z0-9_@%+:,./-][A-Za-z0-9_@%+=:,./-]*$`)
-
-// shellWord is s as a shell word for a command the user is told to run:
-// bare when it needs no quoting, quoted otherwise.
-func shellWord(s string) string {
-	if shellSafe.MatchString(s) {
-		return s
-	}
-	return shellQuote(s)
+	return fmt.Errorf("the client's tailcat identity %s does not exist; rejoin each runner and sink: run `%s` here (`%s` for a sink), which creates the identity, and `sudo allmyram-warden install --name NAME --join` on the runner (`allmyram install --join` on a Mac) or `sudo allmyram-warden install --role sink --name NAME --join` on the sink", path, laptopdir.Command(configPath, "invite"), laptopdir.Command(configPath, "invite", "--sink"))
 }
 
 func readPublicKey(path string) (ssh.PublicKey, error) {
@@ -400,7 +386,7 @@ func parseHostKey(line string) (ssh.PublicKey, error) {
 // loadClientIdentity returns a signer that presents the client certificate,
 // refusing one the runner would refuse with no reason given: not valid at
 // now, not chaining to owner, or for a key the laptop holds a revocation of.
-func loadClientIdentity(keyPath, certPath string, owner ssh.PublicKey, revoked *trust.Revocations, now time.Time) (ssh.Signer, error) {
+func loadClientIdentity(configPath, keyPath, certPath string, owner ssh.PublicKey, revoked *trust.Revocations, now time.Time) (ssh.Signer, error) {
 	if err := laptopdir.CheckPrivate(keyPath, "the client's SSH private key"); err != nil {
 		return nil, err
 	}
@@ -421,16 +407,16 @@ func loadClientIdentity(keyPath, certPath string, owner ssh.PublicKey, revoked *
 		return nil, fmt.Errorf("%s is not an SSH client certificate", certPath)
 	}
 	if before := time.Unix(int64(cert.ValidBefore), 0); !now.Before(before) {
-		return nil, fmt.Errorf("client certificate %s expired at %s; run an allmyram command at a terminal, or `allmyram renew-day-key`, to renew it", certPath, before.Format(time.DateTime))
+		return nil, fmt.Errorf("client certificate %s expired at %s; run an allmyram command at a terminal, or `%s`, to renew it", certPath, before.Format(time.DateTime), laptopdir.Command(configPath, "renew-day-key"))
 	}
 	if after := time.Unix(int64(cert.ValidAfter), 0); now.Before(after) {
 		return nil, fmt.Errorf("client certificate %s is not valid until %s", certPath, after.Format(time.DateTime))
 	}
 	if revoked.Has(cert.Key) {
-		return nil, fmt.Errorf("the laptop holds a revocation of its own client key %s; run `allmyram rotate-client-key` to replace it", ssh.FingerprintSHA256(cert.Key))
+		return nil, fmt.Errorf("the laptop holds a revocation of its own client key %s; run `%s` to replace it", ssh.FingerprintSHA256(cert.Key), laptopdir.Command(configPath, "rotate-client-key"))
 	}
 	if _, err := trust.CheckClientCert(owner, cert, now, nil); err != nil {
-		return nil, fmt.Errorf("client certificate %s: %w; run `allmyram info` to see what is wrong", certPath, err)
+		return nil, fmt.Errorf("client certificate %s: %w; run `%s` to see what is wrong", certPath, err, laptopdir.Command(configPath, "info"))
 	}
 	signer, err := ssh.NewCertSigner(cert, key)
 	if err != nil {
@@ -462,7 +448,7 @@ func (c *Client) identity(ctx context.Context) (ssh.Signer, error) {
 	revoked, err := c.dir.Revocations()
 	var auth ssh.Signer
 	if err == nil {
-		auth, err = loadClientIdentity(c.keyPath, c.certPath, c.owner, revoked, c.now())
+		auth, err = loadClientIdentity(c.configPath, c.keyPath, c.certPath, c.owner, revoked, c.now())
 	}
 	switch {
 	case err == nil && (expired || auth.PublicKey().(*ssh.Certificate).ValidBefore >= c.cert.ValidBefore):
@@ -634,7 +620,7 @@ func (c *Client) handshake(ctx context.Context, onReply func()) (*ssh.Client, *s
 			// once it has expired here too.
 			return nil, nil, fmt.Errorf("%s refused the client certificate, which expires at %s: %w", c.member(), expires.Format(time.DateTime), err)
 		}
-		return nil, nil, permanent(fmt.Errorf("%s refused the connection: %w; run `allmyram info` to check the client certificate, and if its key is revoked, `allmyram rotate-client-key` to replace it", c.member(), err))
+		return nil, nil, permanent(fmt.Errorf("%s refused the connection: %w; run `%s` to check the client certificate, and if its key is revoked, `%s` to replace it", c.member(), err, c.command("info"), c.command("rotate-client-key")))
 	}
 	conn.SetDeadline(time.Time{})
 	if heardTime {
@@ -682,9 +668,16 @@ func (c *Client) warnSkew(gap time.Duration, runnerOff skew.Offset) {
 func (c *Client) hostCheckError(err error, presented *ssh.Certificate) error {
 	err = fmt.Errorf("%s failed its host check (its certificate must chain to owner.pub, name %q and certify the host key pinned in client.json): %w", c.member(), c.name, err)
 	if presented != nil && !c.relax && !c.now().Before(time.Unix(int64(presented.ValidBefore), 0)) {
-		err = fmt.Errorf("%w; renew it with `allmyram renew %s`", err, c.name)
+		err = fmt.Errorf("%w; renew it with `%s`", err, c.command("renew", c.name))
 	}
 	return err
+}
+
+// command is the command line to tell the user to run for this client's
+// laptop: it names the config the client was loaded from unless that is the
+// default.
+func (c *Client) command(sub string, args ...string) string {
+	return laptopdir.Command(c.configPath, sub, args...)
 }
 
 // keepalive closes client if the runner stops answering.
@@ -1090,13 +1083,13 @@ func (f *follower) failed(err error) int {
 			fmt.Fprintf(f.stderr, "allmyram: gave up on runner %q after %v without contact (last heard from it at %s; %v); the job may or may not have been submitted\n",
 				f.c.name, f.c.giveUp, heard, gave.err)
 		} else {
-			fmt.Fprintf(f.stderr, "allmyram: gave up on runner %q after %v without contact (last heard from it at %s; %v); run %s may still be running there. Reattach with: allmyram attach --runner %s %s\n",
-				f.c.name, f.c.giveUp, heard, gave.err, f.runID, f.c.name, f.runID)
+			fmt.Fprintf(f.stderr, "allmyram: gave up on runner %q after %v without contact (last heard from it at %s; %v); run %s may still be running there. Reattach with: %s\n",
+				f.c.name, f.c.giveUp, heard, gave.err, f.runID, f.c.command("attach", "--runner", f.c.name, f.runID))
 		}
 		return ExitRunnerLost
 	case errors.As(err, new(renewError)) && f.runID != "":
-		fmt.Fprintf(f.stderr, "allmyram: %v; run %s may still be running on runner %q. Once the certificate is renewed, reattach with: allmyram attach --runner %s %s\n",
-			err, f.runID, f.c.name, f.c.name, f.runID)
+		fmt.Fprintf(f.stderr, "allmyram: %v; run %s may still be running on runner %q. Once the certificate is renewed, reattach with: %s\n",
+			err, f.runID, f.c.name, f.c.command("attach", "--runner", f.c.name, f.runID))
 		return ExitFailed
 	default:
 		fmt.Fprintf(f.stderr, "allmyram: %v\n", err)
@@ -1169,7 +1162,7 @@ func (f *follower) cancelRun() int {
 			fmt.Fprintf(f.stderr, "allmyram: run %s has already ended (%s), but runner %q could not stop its sandbox yet and keeps trying (%v)\n", f.runID, st.Reason, f.c.name, err)
 			return ExitRunnerLost
 		case !ended:
-			hint := fmt.Sprintf("it may still be running. Reattach with: allmyram attach --runner %s %s (or stop it with: allmyram cancel --runner %s %s)", f.c.name, f.runID, f.c.name, f.runID)
+			hint := fmt.Sprintf("it may still be running. Reattach with: %s (or stop it with: %s)", f.c.command("attach", "--runner", f.c.name, f.runID), f.c.command("cancel", "--runner", f.c.name, f.runID))
 			if f.c.abort.Err() != nil {
 				fmt.Fprintf(f.stderr, "allmyram: stopped waiting for runner %q to confirm that run %s is cancelled; %s\n", f.c.name, f.runID, hint)
 			} else {
@@ -1357,7 +1350,7 @@ func (f *follower) warnOfPads(final finalLine) {
 		}
 	}
 	if final.PadsPending {
-		fmt.Fprintf(f.stderr, "allmyram: pads are still being published on runner %q; see allmyram status --runner %s %s\n", f.c.name, f.c.name, f.runID)
+		fmt.Fprintf(f.stderr, "allmyram: pads are still being published on runner %q; see %s\n", f.c.name, f.c.command("status", "--runner", f.c.name, f.runID))
 	}
 }
 

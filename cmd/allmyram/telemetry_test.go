@@ -24,6 +24,7 @@ import (
 
 	"allmyram.org/internal/otlplink"
 	"allmyram.org/internal/runner"
+	"allmyram.org/internal/shipper"
 	"allmyram.org/internal/sink"
 	"allmyram.org/internal/telemetry"
 	"allmyram.org/internal/trust"
@@ -141,26 +142,42 @@ func newTelemetryRigWith(t *testing.T, stateDir string, backend runner.Backend, 
 	return g
 }
 
-// checkLogs fails the test on any telemetry log line but the one a system
-// without host readings gives.
+// checkLogs fails the test on any telemetry log line but the one a host
+// hostmetrics can't read gives: macOS, and a Linux whose /proc lacks what the
+// reader needs, as a gVisor sandbox's has no /proc/pressure.
 func (g *telemetryRig) checkLogs() {
 	g.t.Helper()
 	logs := g.logs.String()
-	if runtime.GOOS != "linux" {
-		if n := strings.Count(logs, hostUnsupportedLine); n > 1 {
-			g.t.Errorf("unsupported host reading logged %d times, want at most once:\n%s", n, logs)
-		}
-		var rest []string
-		for _, line := range strings.Split(strings.TrimSpace(logs), "\n") {
-			if line != "" && !strings.Contains(line, hostUnsupportedLine) {
-				rest = append(rest, line)
-			}
-		}
-		logs = strings.Join(rest, "\n")
+	if n := strings.Count(logs, hostUnsupportedLine); n > 1 {
+		g.t.Errorf("unsupported host reading logged %d times, want at most once:\n%s", n, logs)
 	}
-	if logs != "" {
+	var rest []string
+	for _, line := range strings.Split(strings.TrimSpace(logs), "\n") {
+		if line != "" && !strings.Contains(line, hostUnsupportedLine) {
+			rest = append(rest, line)
+		}
+	}
+	if logs = strings.Join(rest, "\n"); logs != "" {
 		g.t.Errorf("unexpected telemetry log:\n%s", logs)
 	}
+}
+
+// hostReadable reports whether the heartbeat can read this host's metrics:
+// Linux with the pressure files hostmetrics reads. A gVisor sandbox is Linux
+// without them. This tests only that the files can be opened; whether the
+// heartbeat then carries the gauges is what the caller checks.
+func hostReadable() bool {
+	if runtime.GOOS != "linux" {
+		return false
+	}
+	for _, name := range []string{"/proc/pressure/memory", "/proc/pressure/cpu"} {
+		f, err := os.Open(name)
+		if err != nil {
+			return false
+		}
+		f.Close()
+	}
+	return true
 }
 
 func (g *telemetryRig) spillFiles() []string {
@@ -351,18 +368,19 @@ func TestNoSinkRecordDeletesLeftoverSpill(t *testing.T) {
 }
 
 // With a sink record, heartbeats reach the sink. hostmetrics.Read is
-// Linux-only: elsewhere the heartbeat carries the runner and shipper metrics
-// only.
+// Linux-only and needs /proc/pressure: where it can't read, the heartbeat
+// carries the runner and shipper metrics only.
 func TestHeartbeatReachesSink(t *testing.T) {
 	k := newNodeKey()
 	g := newTelemetryRig(t, sinkRecord(k, time.Now()), k)
 	s := g.startSink(k)
 	parts := []string{`"allmyram.runner.uptime"`, `"allmyram.shipper.ram"`, `"allmyram-runner"`, `"smaug"`}
-	if runtime.GOOS == "linux" {
+	host := hostReadable()
+	if host {
 		parts = append(parts, `"allmyram.host.memory.hoardable"`)
 	}
 	line := s.waitForLine(t, parts...)
-	if runtime.GOOS != "linux" && strings.Contains(line, "allmyram.host.") {
+	if !host && strings.Contains(line, "allmyram.host.") {
 		t.Errorf("heartbeat without a host reading carries host metrics: %s", line)
 	}
 }
@@ -712,4 +730,87 @@ func TestTelemetryOffWhenBufferCannotOpen(t *testing.T) {
 	if strings.Count(out, "level=ERROR") != 1 || strings.Count(out, "\n") != 1 || !strings.Contains(out, "running without telemetry") || !strings.Contains(out, filepath.Join(stateDir, "telemetry")) {
 		t.Errorf("telemetry logs = %q, want one error naming the directory", out)
 	}
+}
+
+// A buffer that can't open at start doesn't switch telemetry off for good:
+// once the directory can be made, the runner opens the buffer, logs that
+// telemetry is on, and the sink record it held reaches the sink.
+func TestTelemetryOpensBufferOnceItCan(t *testing.T) {
+	stateDir := t.TempDir()
+	blocker := filepath.Join(stateDir, "telemetry")
+	if err := os.WriteFile(blocker, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	k := newNodeKey()
+	g := newTelemetryRigIn(t, stateDir, sinkRecord(k, time.Now()), k)
+	allowed := &allowedClients{}
+	g.tel.setListener(allowed)
+	time.Sleep(3 * g.cfg.HeartbeatInterval) // still failing: it must not log again
+	if err := os.Remove(blocker); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for !strings.Contains(g.logs.String(), "telemetry is on") {
+		if time.Now().After(deadline) {
+			t.Fatalf("telemetry never opened its buffer; log:\n%s", g.logs.String())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := allowed.got(); !slices.Equal(got, []key.NodePublic{k}) {
+		t.Errorf("allowed %v once the buffer opened, want the held sink %v", got, k)
+	}
+	s := g.startSink(k)
+	s.waitForLine(t, `"allmyram.runner.uptime"`)
+
+	// A host the runner can't read adds its own line.
+	var lines []string
+	for _, l := range strings.Split(strings.TrimSpace(g.logs.take()), "\n") {
+		if !strings.Contains(l, hostUnsupportedLine) {
+			lines = append(lines, l)
+		}
+	}
+	out := strings.Join(lines, "\n")
+	if strings.Count(out, "level=ERROR") != 1 || strings.Count(out, "telemetry is on") != 1 || len(lines) != 2 {
+		t.Errorf("telemetry logs = %q, want one error for the failed open and one line when it opened", out)
+	}
+}
+
+// A sink retired while the buffer can't open is still retired when it
+// opens: what an earlier sink left in the spill files is deleted, not sent
+// to the sink that replaced it.
+func TestTelemetryOpeningAfterRetiredSinkDeletesItsSpill(t *testing.T) {
+	stateDir := t.TempDir()
+	// The old sink's backlog is in the directory the buffer will open, which
+	// can't open while a directory stands where its spill.1 belongs.
+	telemetryDir := filepath.Join(stateDir, "telemetry")
+	b, err := shipper.OpenBuffer(shipper.BufferOptions{Dir: telemetryDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.Add(shipper.Logs, []byte(`{"old":"sink"}`+"\n"))
+	b.SpillRAM()
+	blocker := filepath.Join(telemetryDir, "spill.1")
+	if err := os.Mkdir(blocker, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	old, next := newNodeKey(), newNodeKey()
+	signed := time.Now()
+	g := newTelemetryRigIn(t, stateDir, sinkRecord(old, signed), old, next)
+	g.tel.Apply(*sinkRecord(key.NodePublic{}, signed.Add(time.Minute)))
+	g.tel.Apply(*sinkRecord(next, signed.Add(2*time.Minute)))
+	if err := os.Remove(blocker); err != nil {
+		t.Fatal(err)
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	for !strings.Contains(g.logs.String(), "telemetry is on") {
+		if time.Now().After(deadline) {
+			t.Fatalf("telemetry never opened its buffer; log:\n%s", g.logs.String())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if files := g.spillFiles(); len(files) != 0 {
+		t.Errorf("spill files %v left from the retired sink", files)
+	}
+	g.logs.take() // the failed open and the opening, both expected
 }

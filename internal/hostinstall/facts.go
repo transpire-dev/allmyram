@@ -3,6 +3,8 @@
 
 package hostinstall
 
+import "allmyram.org/internal/preflight"
+
 // Facts is what GatherFacts found out about the host. PlanInstall decides from
 // Facts and Inputs alone, so tests build Facts by hand.
 type Facts struct {
@@ -25,4 +27,7 @@ type Facts struct {
 	HostPayload bool
 	// UDPBuffers are the host's UDP socket buffer limits.
 	UDPBuffers UDPBufferFacts
+	// RunnerTools are the problems with the host tools the runner runs, as
+	// its unit will run them.
+	RunnerTools []preflight.Problem
 }

@@ -46,11 +46,13 @@ type testRunner struct {
 	name    string
 	addr    string
 	hostKey ssh.Signer
-	srv     *sshsrv.Server
-	store   *savedTrust
-	logs    *lockedLog
-	down    atomic.Bool // dials fail while set
-	dials   atomic.Int32
+	// cert is the host certificate it started with.
+	cert  *ssh.Certificate
+	srv   *sshsrv.Server
+	store *savedTrust
+	logs  *lockedLog
+	down  atomic.Bool // dials fail while set
+	dials atomic.Int32
 	// failDials is how many more dials fail before the member answers.
 	failDials atomic.Int32
 	// lists is what a sink was sent by runner-list; nil for a runner.
@@ -188,7 +190,7 @@ func (n *runnerNet) serve(name string, hostKey ssh.Signer, cert *ssh.Certificate
 	t.Helper()
 	ownerPub, err := n.l.Dir.OwnerPub()
 	must(t, err)
-	r := &testRunner{name: name, hostKey: hostKey, store: &savedTrust{}, logs: &lockedLog{}}
+	r := &testRunner{name: name, hostKey: hostKey, cert: cert, store: &savedTrust{}, logs: &lockedLog{}}
 	cfg.Name = name
 	cfg.Owner = ownerPub
 	cfg.HostKey = hostKey
@@ -419,8 +421,8 @@ func TestRevokeRefusesActiveKey(t *testing.T) {
 	if !errors.Is(err, ErrActiveKey) {
 		t.Fatalf("Revoke(active key) = %v, want ErrActiveKey", err)
 	}
-	if !strings.Contains(err.Error(), "rotate-client-key") {
-		t.Errorf("error %q should point to rotate-client-key", err)
+	if want := "`" + cmdFor(l, "rotate-client-key") + "`"; !strings.Contains(err.Error(), want) {
+		t.Errorf("error %q should say to run %s", err, want)
 	}
 	if n != 0 {
 		t.Errorf("%d signatures asked for; refusing must not prompt", n)
@@ -517,13 +519,13 @@ func fillRevocations(t *testing.T, l *Laptop) {
 }
 
 // wantFullSetError checks err is the refusal of a full revocation set.
-func wantFullSetError(t *testing.T, err error) {
+func wantFullSetError(t *testing.T, l *Laptop, err error) {
 	t.Helper()
 	if !errors.Is(err, trust.ErrTooManyRevocations) {
 		t.Fatalf("err = %v, want trust.ErrTooManyRevocations", err)
 	}
-	if !strings.Contains(err.Error(), "init") || !strings.Contains(err.Error(), "rejoin") {
-		t.Errorf("error %q should say to run init with a new owner key and rejoin", err)
+	if want := "`" + cmdFor(l, "init", "--new-owner") + "`"; !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "rejoin") {
+		t.Errorf("error %q should say to run %s with a new owner key and rejoin", err, want)
 	}
 }
 
@@ -532,7 +534,7 @@ func TestRevokeAtCap(t *testing.T) {
 	fillRevocations(t, l)
 	var err error
 	n := signsDuring(agent, func() { _, err = l.Revoke(ctx, trusttest.Ed25519Signer(t).PublicKey()) })
-	wantFullSetError(t, err)
+	wantFullSetError(t, l, err)
 	if n != 0 {
 		t.Errorf("%d signatures asked for at the cap, want 0", n)
 	}
@@ -640,13 +642,54 @@ func TestRotateWithALockedAgentChangesNothing(t *testing.T) {
 	}
 }
 
+// The owner refusing to approve the new client key (cancelling Touch ID)
+// stops the rotation before it writes anything: the key, its certificate,
+// its approval and the revocations stay as they were.
+func TestRotateRefusedApprovalChangesNothing(t *testing.T) {
+	l, agent := newLaptop(t, 20*time.Hour)
+	// A revocation held from before, which the refusal must leave alone.
+	r, err := trust.SignRevocation(ownerSigner(t, l), trusttest.Ed25519Signer(t).PublicKey())
+	must(t, err)
+	must(t, l.Dir.UpdateRevocations(func(revs *trust.Revocations) error {
+		_, err := revs.Merge([]trust.Revocation{r})
+		return err
+	}))
+	files := []string{laptopdir.ClientKeyFile, laptopdir.ClientCertFile, laptopdir.ApprovalFile, laptopdir.RevocationsFile}
+	read := func() map[string]string {
+		got := map[string]string{}
+		for _, f := range files {
+			b, err := os.ReadFile(l.Dir.File(f))
+			must(t, err)
+			got[f] = string(b)
+		}
+		return got
+	}
+	before := read()
+	wantRefusalLogged := captureAgentLog(t)
+	agent.RefuseAfter(0)
+	n := signsDuring(agent, func() { _, err = l.RotateClientKey(ctx, true) })
+	if err == nil {
+		t.Fatal("RotateClientKey succeeded though the owner refused the approval")
+	}
+	if n != 1 {
+		t.Errorf("%d signatures asked for, want 1 (the refused approval)", n)
+	}
+	wantRefusalLogged()
+	after := read()
+	for _, f := range files {
+		if before[f] != after[f] {
+			t.Errorf("%s changed after a refused approval", f)
+		}
+	}
+}
+
 func TestRotateAtCap(t *testing.T) {
 	l, agent := newLaptop(t, 20*time.Hour)
 	fillRevocations(t, l)
 	old := activeKey(t, l)
 	var err error
 	n := signsDuring(agent, func() { _, err = l.RotateClientKey(ctx, true) })
-	wantFullSetError(t, err)
+	wantFullSetError(t, l, err)
 	if n != 0 {
 		t.Errorf("%d signatures asked for at the cap, want 0", n)
 	}
@@ -750,7 +793,7 @@ func TestRotateKeepsOldKeyWhenRevocationRefused(t *testing.T) {
 		t.Error("the error does not carry the old key")
 	}
 	line := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(old)))
-	if !strings.Contains(err.Error(), "allmyram revoke '"+line+"'") || !strings.Contains(err.Error(), "the new key is in place") {
+	if !strings.Contains(err.Error(), cmdFor(l, "revoke", line)) || !strings.Contains(err.Error(), "the new key is in place") {
 		t.Errorf("error %q should say the new key is in place and give the revoke command with the old key's line", err)
 	}
 	if bytes.Equal(activeKey(t, l).Marshal(), old.Marshal()) {

@@ -244,6 +244,7 @@ func TestSelfCheckVerdict(t *testing.T) {
 			stamp + "ERROR " + selfcheck.ReportMsg + " passed=false run_id=s\n", selfCheckFailed, true},
 		{"a later pass wins", stamp + "ERROR " + selfcheck.CouldNotRunMsg + "; accepting no jobs err=x\n" +
 			stamp + "INFO " + selfcheck.ReportMsg + " passed=true run_id=s\n", selfCheckPassed, true},
+		{"host tools refused", stamp + "ERROR " + selfcheck.HostToolsRefusedMsg + " problem=\"git 2.39.5 at /usr/bin/git is too old\"\n", selfCheckToolsRefused, true},
 	} {
 		got, done := selfCheckVerdict([]byte(c.log))
 		if got != c.want || done != c.done {

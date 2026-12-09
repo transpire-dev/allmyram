@@ -111,7 +111,7 @@ func Init(ctx context.Context, opts InitOptions) (InitResult, error) {
 	if err := ctx.Err(); err != nil {
 		return InitResult{}, err
 	}
-	o, err := trust.ConnectOwner(socket, ownerPub)
+	o, err := connectOwner(opts.ConfigPath, socket, ownerPub)
 	if err != nil {
 		return InitResult{}, err
 	}
@@ -124,7 +124,7 @@ func Init(ctx context.Context, opts InitOptions) (InitResult, error) {
 		return InitResult{}, err
 	}
 	now := time.Now()
-	day, dayPEM, err := newDayKey(socket, ownerPub, now)
+	day, dayPEM, err := newDayKey(opts.ConfigPath, socket, ownerPub, now)
 	if err != nil {
 		return InitResult{}, err
 	}

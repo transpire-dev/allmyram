@@ -185,8 +185,8 @@ func TestSinkOwnerKeyRefusesRunnerBundle(t *testing.T) {
 
 func TestCheckInvite(t *testing.T) {
 	inv, _ := testInvite(t)
-	if _, err := CheckInvite(strings.NewReader(inv.String() + "\n")); err != nil {
-		t.Errorf("good invite: %v", err)
+	if got, err := CheckInvite(strings.NewReader(inv.String() + "\n")); err != nil || got.String() != inv.String() {
+		t.Errorf("good invite: got %q, %v; want %q", got.String(), err, inv.String())
 	}
 	if _, err := CheckInvite(strings.NewReader("")); err == nil {
 		t.Error("empty stdin accepted")

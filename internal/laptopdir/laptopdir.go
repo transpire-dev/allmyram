@@ -14,6 +14,9 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/renameio/v2"
@@ -40,6 +43,10 @@ const (
 	// ClockOffsetFile caches the laptop's last NTP measurement of its own
 	// clock (see skew.LaptopOffset).
 	ClockOffsetFile = "clock-offset.json"
+	// SinkRenewTriedFile holds when the laptop last dialled the sink to
+	// renew its host certificate on its own (see
+	// owner.Laptop.RenewSinkCertIfDue), as unix seconds.
+	SinkRenewTriedFile = "sink-renew-tried"
 
 	DayKeyLock      = "day-key.lock"
 	RevocationsLock = "revocations.lock"
@@ -130,6 +137,63 @@ func DefaultConfigPath() (string, error) {
 		return "", err
 	}
 	return filepath.Join(home, ".config", "allmyram", "client.json"), nil
+}
+
+// Command is the command line to tell the user to run on the laptop: allmyram
+// with subcommand sub and operands args, each quoted for the shell. It carries
+// --config PATH, placed after sub because flags must come before operands,
+// when configPath is a config other than the default, so that a command
+// copied from a hint acts on the config the hint came from. An empty
+// configPath means the default. A relative configPath is made absolute by
+// putting the working directory before it, as the hint may be pasted from
+// another directory. The path is not cleaned, since a ".." after a symlink
+// names another directory than the one the cleaned path does; a path with a
+// ".." in it is therefore never taken for the default config. Two names for
+// one file (a symlink) count as different configs, which only makes the hint
+// longer.
+func Command(configPath, sub string, args ...string) string {
+	words := []string{"allmyram", sub}
+	if p := nonDefaultConfig(configPath); p != "" {
+		words = append(words, "--config", ShellWord(p))
+	}
+	for _, a := range args {
+		words = append(words, ShellWord(a))
+	}
+	return strings.Join(words, " ")
+}
+
+// nonDefaultConfig is configPath as an absolute path, or "" when it is empty
+// or names the default config.
+func nonDefaultConfig(configPath string) string {
+	if configPath == "" {
+		return ""
+	}
+	abs := configPath
+	if !filepath.IsAbs(abs) {
+		cwd, err := os.Getwd()
+		if err != nil {
+			return configPath
+		}
+		abs = cwd + string(filepath.Separator) + abs
+	}
+	hasDotDot := slices.Contains(strings.Split(filepath.ToSlash(abs), "/"), "..")
+	if def, err := DefaultConfigPath(); err == nil && !hasDotDot && filepath.Clean(abs) == filepath.Clean(def) {
+		return ""
+	}
+	return abs
+}
+
+// shellSafe matches a word no shell changes. "=" may not lead: zsh expands
+// "=cmd" to cmd's path.
+var shellSafe = regexp.MustCompile(`^[A-Za-z0-9_@%+:,./-][A-Za-z0-9_@%+=:,./-]*$`)
+
+// ShellWord is s as a shell word for a command the user is told to run: bare
+// when it needs no quoting, single-quoted otherwise.
+func ShellWord(s string) string {
+	if shellSafe.MatchString(s) {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // WriteSecret replaces the file at path with data, atomically, mode 0600
@@ -246,7 +310,7 @@ func (d Dir) OwnerPub() (ssh.PublicKey, error) {
 	path := DefaultsBeside(d.ConfigPath)(cfg.OwnerPublicKey, OwnerPubFile)
 	text, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, fmt.Errorf("the laptop has no owner key (%w); run `allmyram init --owner-key SHA256:...` to set it up", err)
+		return nil, fmt.Errorf("the laptop has no owner key (%w); run `%s` to set it up", err, Command(d.ConfigPath, "init", "--owner-key", "SHA256:..."))
 	}
 	if err != nil {
 		return nil, err

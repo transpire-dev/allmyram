@@ -17,8 +17,11 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/klauspost/compress/zstd"
@@ -120,7 +123,20 @@ const holeBlock = 4096
 // raw beside a matching File is reused; otherwise File is decompressed into
 // a temporary sibling, sparse, and renamed into place, so the raw's name only
 // ever holds a whole image.
+//
+// Once the pinned image is in place it removes the cache's older allmyram
+// images (see pruneOld).
 func Ensure(ctx context.Context, cacheDir string, fetch vmpayload.Fetch) (string, error) {
+	raw, err := ensurePinned(ctx, cacheDir, fetch)
+	if err != nil {
+		return "", err
+	}
+	pruneOld(cacheDir)
+	return raw, nil
+}
+
+// ensurePinned is Ensure without the pruning.
+func ensurePinned(ctx context.Context, cacheDir string, fetch vmpayload.Fetch) (string, error) {
 	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
 		return "", fmt.Errorf("vmimage: %w", err)
 	}
@@ -152,6 +168,82 @@ func Ensure(ctx context.Context, cacheDir string, fetch vmpayload.Fetch) (string
 		return "", err
 	}
 	return raw, nil
+}
+
+// imageName matches the names of the files an allmyram runner puts in the
+// cache for a VM image: allmyram-vm-<tag>-<rev>.raw.zst, its unpacked
+// allmyram-vm-<tag>-<rev>.raw, and the dot-named temporary file of an
+// interrupted download or unpack of either, whose suffix is the digits os.CreateTemp
+// makes, or the one `just vm-image-cache` uses. The match is on the whole name, so a file someone else
+// put in the directory stays. Groups: dot, the four numbers of
+// <tag>-<rev> (2150.15.0-4), .zst, tmp suffix.
+var imageName = regexp.MustCompile(`^(\.?)allmyram-vm-([0-9]+)\.([0-9]+)\.([0-9]+)-([0-9]+)\.raw(\.zst)?(\.tmp-(?:[0-9]+|vm-image-cache))?$`)
+
+// obsoleteGvisor is the file runners from before the VM image carried gVisor
+// kept in the cache. Nothing reads it now.
+const obsoleteGvisor = "gvisor.tar.zstd"
+
+// olderImage reports whether name is a file of an image older than the
+// pinned one (by tag, then revision), or the obsolete gvisor.tar.zstd. A
+// newer image is not older: `just vm-image-cache` puts the next image in
+// the cache before the runner that pins it is installed, and a restart of
+// the old runner must not delete it.
+func olderImage(name string) bool {
+	if name == obsoleteGvisor {
+		return true
+	}
+	m := imageName.FindStringSubmatch(name)
+	pinned := imageName.FindStringSubmatch(File)
+	if m == nil || pinned == nil {
+		return false
+	}
+	// A temporary file has the dot and the tmp suffix, or neither.
+	if (m[1] != "") != (m[7] != "") {
+		return false
+	}
+	// The recipe stages only the compressed image.
+	if m[7] == ".tmp-vm-image-cache" && m[6] == "" {
+		return false
+	}
+	for i := 2; i <= 5; i++ {
+		got, _ := strconv.Atoi(m[i])
+		want, _ := strconv.Atoi(pinned[i])
+		if got != want {
+			return got < want
+		}
+	}
+	return false
+}
+
+// pruneOld removes from cacheDir the regular files olderImage names, except
+// the pinned image's two, which it skips by name first.
+//
+// Ensure calls it once the pinned image is in place, so a runner that can't
+// get the new image keeps what it had. The runner calls Ensure while no VM
+// is running (it stops one left from before first), and a VM does not read
+// the cache after it is created: Lima clones the raw into the instance, and
+// a recreate takes the pinned name from Raw. So no image it deletes is one
+// a VM needs.
+//
+// It stays inside cacheDir, takes no directories or symlinks, and only
+// warns when it fails: a leftover file costs disk, not correctness.
+func pruneOld(cacheDir string) {
+	entries, err := os.ReadDir(cacheDir)
+	if err != nil {
+		slog.Warn("vmimage: list the cache to prune old images", "dir", cacheDir, "err", err)
+		return
+	}
+	for _, e := range entries {
+		n := e.Name()
+		if n == File || n == rawFile || !e.Type().IsRegular() || !olderImage(n) {
+			continue
+		}
+		if err := os.Remove(filepath.Join(cacheDir, n)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			slog.Warn("vmimage: remove an old image from the cache", "file", n, "err", err)
+			continue
+		}
+		slog.Info("vmimage: removed an old image from the cache", "file", n)
+	}
 }
 
 // removeLeftovers removes the temporary files an interrupted Ensure left in

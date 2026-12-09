@@ -5,6 +5,14 @@
 commands read `~/.config/allmyram/client.json` unless `--config` names
 another file.
 
+When a laptop message tells you to run another command, for instance
+`allmyram renew NAME`, it names `--config PATH` as well if you ran with a
+config other than the default, so you can paste the command as printed. The
+flag goes before any operands: `allmyram renew --config PATH NAME`. A
+message printed on a runner, such as the one that says to run
+`allmyram invite` on the laptop, cannot know the laptop's config, so add
+`--config` yourself if you use one.
+
 ## Commands
 
 ### On the laptop
@@ -19,7 +27,7 @@ another file.
 | `invite` | invites a runner, or with `--sink` the sink, and approves its join |
 | `info` | prints the keys, certificates, runners, sink and revocations; never prompts |
 | `renew-day-key` | gets a new day key now (one Touch ID prompt) |
-| `renew NAME` | sends a runner or the sink a new host certificate after it expired |
+| `renew NAME` | sends a runner or the sink a new host certificate now, also after it expired |
 | `revoke KEY` | revokes a client key on every runner and the sink |
 | `rotate-client-key` | replaces this laptop's client key and revokes the old one on every runner and the sink |
 | `remove NAME` | drops a runner or the sink from `client.json` |
@@ -169,8 +177,10 @@ allmyram: run RUN used MEM of memory at its peak and CPU of CPU time; /tmp held 
 - `MEM` is the most memory the job's cgroup held. It includes `/tmp`.
 - `CPU` is the CPU time the job's cgroup used.
 - `TMP` is the most `/tmp` held, when it is a memory filesystem of its own,
-  which it is unless the image's `/tmp` has files in it. Then it is part of
-  the root filesystem and counts under `DISK`.
+  which it is unless the image declares `VOLUME /tmp` or has files in its
+  `/tmp`. A `VOLUME` is in neither figure, whatever the image has there;
+  otherwise a `/tmp` with files in it is part of the root filesystem and
+  counts under `DISK`.
 - `DISK` is the most the job had written to its root filesystem, outside
   `/workspace` and the pads, counted as the sandbox holds it, in whole pages.
 
@@ -262,7 +272,7 @@ A JSON object:
 | `memory_peak_bytes` | the most memory the job's cgroup held, `/tmp` included |
 | `cpu_seconds` | CPU time the job's cgroup used |
 | `discarded` | what the job left behind; absent when no measurement worked |
-| `discarded.tmp_peak_bytes` | the most `/tmp` held in memory; 0 when `/tmp` is part of the root filesystem |
+| `discarded.tmp_peak_bytes` | the most `/tmp` held in memory; 0 when `/tmp` is part of the root filesystem or a `VOLUME` |
 | `discarded.overlay_peak_bytes` | the most the job had written to its root filesystem, outside `/workspace` and pads: disk |
 | `discarded.largest` | up to 10 directories, biggest first, from the walk nearest each peak: `path`, `bytes`, and `memory` true for `/tmp`'s. Present only when a walk ran, which needs `tmp_peak_bytes` or `overlay_peak_bytes` over 256 MiB |
 | `discarded.largest_truncated` | a walk stopped at a cap or could not keep every directory, so `largest` is a lower bound |
@@ -325,12 +335,34 @@ terminal, since nothing else can approve.
 The unit in `deploy/linux/allmyram-sink.service` sets `--max-bytes` to
 10 GiB.
 
+## `allmyram revoke` and `allmyram rotate-client-key`
+
+Both send the laptop's revocations to every runner in `client.json`, then to
+the sink. They exit 0 once the owner key has signed the revocation and the
+laptop has saved it, whether or not every runner was reached, and 1 with an
+error on stderr when it could not (`rotate-client-key` then prints the
+`allmyram revoke` command that revokes the old key). The rest is the
+delivery report:
+
+| Stream | Line | Meaning |
+|---|---|---|
+| stdout | `revoked SHA256:...` (`revoke`), `replaced the client key and revoked the old one` (`rotate-client-key`) | the revocation is signed |
+| stdout | `reached: a, b` | the runners that took the revocations |
+| stderr | `allmyram COMMAND: not reached: NAME: ERROR` | the exchange with the runner failed, so the laptop could not confirm it took the revocation; if it did not, it still admits the revoked key while its certificate lasts and gets the revocation on the laptop's next connection |
+| stderr | `allmyram COMMAND: runners not reached still admit the revoked key while its certificate lasts; ...` | printed once after the `not reached` lines |
+| stderr | `allmyram COMMAND: warning: NAME did not take the sink record, and gets it on the next connection: ERROR` | a runner reached that the laptop could not confirm took the sink record |
+| stderr | `allmyram: warning: the sink has not got the revocations: ERROR; ...` | the laptop could not confirm the sink took them; `sync-sink` sends it the revocations again |
+
+COMMAND is the command's name. None of these lines changes the exit status.
+The connection to the sink can also warn about its host certificate or trust
+files, as other commands that connect do.
+
 ## Certificates and clocks
 
 | Item | Lifetime | Renewal |
 |---|---|---|
 | day key and client certificate | 24 hours | from the owner key, one Touch ID prompt; a command at a terminal renews early once under 8 hours are left, others wait for expiry |
-| runner or sink host certificate | 30 days | whenever the laptop connects with under 10 days left; `renew NAME` after expiry |
+| runner or sink host certificate | 30 days | whenever the laptop connects with under 10 days left; `run`, `attach` and `status` also connect to the sink, at most once an hour, when its cached expiry is under 10 days away, past, or unknown; `renew NAME` now or after expiry |
 
 A certificate is stamped by the laptop's clock and judged by the runner's;
 the two must agree to within five minutes. On a refusal the client reports
@@ -372,6 +404,7 @@ The files beside `client.json`, by default in `~/.config/allmyram`, with a
 | `revocations` | the client keys the owner key revoked |
 | `sink-record` | the owner-signed record naming the sink, once there is one |
 | `host-expiry.json`, `clock-offset.json` | each runner's and the sink's host-certificate expiry as last seen, and the laptop's last clock check |
+| `sink-renew-tried` | when `run`, `attach` or `status` last tried to renew the sink's host certificate, which they do at most once an hour |
 
 A name belongs to a runner or a sink, never both. `allmyram` refuses a
 config directory, `client.json` or key file that others can read or write

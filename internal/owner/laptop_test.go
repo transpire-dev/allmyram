@@ -256,16 +256,26 @@ func TestMissingOwnerKeyExplained(t *testing.T) {
 	if !errors.Is(err, trust.ErrOwnerKeyMissing) {
 		t.Fatalf("got %v, want ErrOwnerKeyMissing", err)
 	}
+	if want := "`" + cmdFor(l, "init", "--new-owner") + "`"; !strings.Contains(err.Error(), want) {
+		t.Errorf("got %v, want it to say to run %s", err, want)
+	}
 }
 
+// An expired day key with the agent's socket gone fails, saying the agent
+// could not be reached at that socket.
 func TestUnreachableAgentFails(t *testing.T) {
 	l, _ := newLaptop(t, -time.Hour)
+	socket := filepath.Join(t.TempDir(), "nope")
 	must(t, l.Dir.UpdateConfig(func(c *laptopdir.Config) error {
-		c.OwnerAgentSocket = filepath.Join(t.TempDir(), "nope")
+		c.OwnerAgentSocket = socket
 		return nil
 	}))
-	if err := l.EnsureClientCert(ctx, false); err == nil {
+	err := l.EnsureClientCert(ctx, false)
+	if err == nil {
 		t.Fatal("want an error")
+	}
+	if !contains(err.Error(), "reach the ssh-agent") || !contains(err.Error(), socket) {
+		t.Errorf("error %q does not say the ssh-agent at %s could not be reached", err, socket)
 	}
 }
 
@@ -288,8 +298,8 @@ func TestRenewDayKeyReplacesBrokenPair(t *testing.T) {
 			l, agent := newLaptop(t, 20*time.Hour)
 			damage(l)
 			err := l.EnsureClientCert(ctx, false)
-			if err == nil || !strings.Contains(err.Error(), "renew-day-key") {
-				t.Fatalf("EnsureClientCert error %v, want one naming renew-day-key", err)
+			if err == nil || !strings.Contains(err.Error(), "`"+cmdFor(l, "renew-day-key")+"`") {
+				t.Fatalf("EnsureClientCert error %v, want one naming renew-day-key with the config", err)
 			}
 			wantSigns(t, agent, 0)
 			must(t, l.RenewDayKey(ctx))

@@ -17,10 +17,8 @@ import (
 
 // ErrOwnerKeyMissing means the ssh-agent does not hold the owner key. The
 // owner key never leaves the agent, so a lost key cannot be recovered; the
-// message gives the way forward.
-var ErrOwnerKeyMissing = errors.New("trust: the ssh-agent does not hold the owner key. " +
-	"If it is lost, make a new key with the \"current biometry\" unlock mode in Secretive, " +
-	"run `allmyram init --new-owner`, then rejoin each runner")
+// caller that knows which laptop this is adds the way forward.
+var ErrOwnerKeyMissing = errors.New("trust: the ssh-agent does not hold the owner key")
 
 // Owner is the owner key, reached through an ssh-agent. The private key stays
 // in the agent (in Secretive, in the Secure Enclave).

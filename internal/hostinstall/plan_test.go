@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -18,6 +19,7 @@ import (
 
 	"allmyram.org/internal/hosttrust"
 	"allmyram.org/internal/join"
+	"allmyram.org/internal/preflight"
 )
 
 // goodFacts is a healthy runner host with nothing installed.
@@ -109,6 +111,9 @@ func TestPlanRefusals(t *testing.T) {
 		{"missing pkcheck", func(_ *Inputs, f *Facts) { f.Tools["pkcheck"] = false }, "", "missing commands: pkcheck;"},
 		{"no polkit rules directory", func(_ *Inputs, f *Facts) { f.PolkitRulesDir = false }, "", "/etc/polkit-1/rules.d is missing"},
 		{"no gpasswd", func(_ *Inputs, f *Facts) { f.Tools["gpasswd"] = false }, "", "gpasswd"},
+		{"old git on the runner's PATH", func(_ *Inputs, f *Facts) {
+			f.RunnerTools = []preflight.Problem{{Message: "git 2.39.5 at /usr/bin/git is too old", Refuse: true}}
+		}, "", "git 2.39.5 at /usr/bin/git is too old"},
 		{"name not a label", func(in *Inputs, _ *Facts) { in.Name = "Bad_Name" }, "", "--name"},
 		{"hostname not a label", func(_ *Inputs, f *Facts) { f.Hostname = "Smaug_1" }, "", "--name"},
 		{"host key mismatch", func(in *Inputs, _ *Facts) { in.HostKey = mismatch }, "", "not its public half"},
@@ -301,9 +306,23 @@ func TestPlanSinkSELinuxTools(t *testing.T) {
 	}
 }
 
+// A host tool the check can't vouch for, but which may work, is a warning.
+func TestPlanWarnsOfRunnerToolWarnings(t *testing.T) {
+	f := goodFacts()
+	f.RunnerTools = []preflight.Problem{{Message: "git at /usr/bin/git: could not read its version"}}
+	p, err := PlanInstall(runnerInputs(), f, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(p.Warnings, "git at /usr/bin/git: could not read its version") {
+		t.Errorf("warnings = %q, want the tool's", p.Warnings)
+	}
+}
+
 func TestPlanSinkSkipsRunnerChecks(t *testing.T) {
 	f := goodFacts()
 	f.CgroupV2, f.HostPayload, f.Tools = false, false, map[string]bool{}
+	f.RunnerTools = []preflight.Problem{{Message: "git: not found on the runner's PATH", Refuse: true}}
 	f.SudoUser = "gavin"
 	if _, err := PlanInstall(Inputs{Role: RoleSink, RoleGiven: true}, f, nil); err != nil {
 		t.Fatal(err)

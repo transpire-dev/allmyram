@@ -113,10 +113,10 @@ func TestInitReportsDroppedRunners(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("init --new-owner: code=%d stderr=%q", code, errs)
 	}
-	if !strings.Contains(out, "smaug") || !strings.Contains(out, "rejoin") {
-		t.Errorf("init --new-owner output %q should say smaug must rejoin", out)
+	if !strings.Contains(out, "smaug") || !strings.Contains(out, "rejoin") || !strings.Contains(out, "`allmyram invite --config "+laptopdir.ShellWord(configPath)+"`") {
+		t.Errorf("init --new-owner output %q should say smaug must rejoin, with `allmyram invite` for this config", out)
 	}
-	if !strings.Contains(out, "dropped sinks") || !strings.Contains(out, "collector") || !strings.Contains(out, "invite --sink") || !strings.Contains(out, "sudo allmyram-warden install --role sink --name NAME --join") || strings.Contains(out, "join --sink") {
+	if !strings.Contains(out, "dropped sinks") || !strings.Contains(out, "collector") || !strings.Contains(out, "`allmyram invite --config "+laptopdir.ShellWord(configPath)+" --sink`") || !strings.Contains(out, "sudo allmyram-warden install --role sink --name NAME --join") || strings.Contains(out, "join --sink") {
 		t.Errorf("init --new-owner output %q should say the sink collector must rejoin", out)
 	}
 }
@@ -327,7 +327,7 @@ func TestRotateClientKeyCommand(t *testing.T) {
 	if !strings.Contains(logged.String(), "trusttest: signing refused") {
 		t.Errorf("the agent did not log the refusal: %q", logged.String())
 	}
-	if code != 1 || !strings.Contains(errs, "allmyram revoke 'ssh-ed25519 ") {
+	if code != 1 || !strings.Contains(errs, "allmyram revoke --config "+laptopdir.ShellWord(configPath)+" 'ssh-ed25519 ") {
 		t.Errorf("rotate with the revocation refused: code=%d stderr=%q, want 1 with the revoke line", code, errs)
 	}
 }
@@ -357,7 +357,7 @@ func TestRemoveRunnerWarnsOfUnreachableSink(t *testing.T) {
 		t.Errorf("remove smaug: code=%d stdout=%q stderr=%q, want 0", code, out, errs)
 	}
 	lines := strings.Split(strings.TrimSuffix(errs, "\n"), "\n")
-	if len(lines) != 1 || !strings.Contains(lines[0], "warning") || !strings.Contains(lines[0], "allmyram sync-sink") {
+	if len(lines) != 1 || !strings.Contains(lines[0], "warning") || !strings.Contains(lines[0], "`allmyram sync-sink --config "+laptopdir.ShellWord(configPath)+"`") {
 		t.Errorf("stderr %q, want one warning naming sync-sink", errs)
 	}
 }
@@ -372,7 +372,7 @@ func TestRevocationsWarnOfUnreachableSink(t *testing.T) {
 		{"rotate-client-key", "--config", configPath},
 	} {
 		code, _, errs := runCmd(t, args...)
-		if code != 0 || !strings.Contains(errs, `warning: the sink has not got the revocations`) || !strings.Contains(errs, "allmyram sync-sink") {
+		if code != 0 || !strings.Contains(errs, `warning: the sink has not got the revocations`) || !strings.Contains(errs, "`allmyram sync-sink --config "+laptopdir.ShellWord(configPath)+"`") {
 			t.Errorf("%s: code=%d stderr=%q, want 0 with a warning naming sync-sink", args[0], code, errs)
 		}
 	}
@@ -445,9 +445,13 @@ func TestSyncSinkCommand(t *testing.T) {
 
 func TestRenewCommandFailureNamesTheRunner(t *testing.T) {
 	configPath, _ := laptopWithDayKey(t, time.Hour)
-	code, _, errs := runCmd(t, "renew", "--config", configPath, "smaug")
-	if code != 1 || !strings.Contains(errs, "smaug") {
-		t.Errorf("renew of an unreachable runner: code=%d stderr=%q", code, errs)
+	code, out, errs := runCmd(t, "renew", "--config", configPath, "smaug")
+	if code != 1 || out != "" || !strings.Contains(errs, "smaug") {
+		t.Errorf("renew of an unreachable runner: code=%d stdout=%q stderr=%q, want 1 naming smaug", code, out, errs)
+	}
+	// The failure is renew's dial to smaug's address, which never parses.
+	if !strings.Contains(errs, `could not reach runner "smaug"`) {
+		t.Errorf("renew's error %q does not say it could not reach smaug", errs)
 	}
 }
 
@@ -508,21 +512,21 @@ func TestApprovePrompt(t *testing.T) {
 func TestReportInvite(t *testing.T) {
 	smaug := join.Pending{Name: "smaug"}
 	var out, errb strings.Builder
-	if code := reportInvite(smaug, nil, &out, &errb); code != 0 || out.String() != "smaug joined\n" || errb.String() != "" {
+	if code := reportInvite("", smaug, nil, &out, &errb); code != 0 || out.String() != "smaug joined\n" || errb.String() != "" {
 		t.Errorf("joined: code=%d stdout=%q stderr=%q", code, out.String(), errb.String())
 	}
 
 	out.Reset()
 	errb.Reset()
 	ackLost := fmt.Errorf("runner %q is recorded on the laptop; the runner may not have heard back, so check that its join finished: %w", "smaug", join.ErrAckLost)
-	code := reportInvite(smaug, ackLost, &out, &errb)
+	code := reportInvite("/srv/laptop/client.json", smaug, ackLost, &out, &errb)
 	if code != 0 {
 		t.Errorf("ack lost: code=%d, want 0", code)
 	}
 	if out.String() != "" {
 		t.Errorf("ack lost: stdout %q, want nothing: stderr already says the runner is recorded", out.String())
 	}
-	for _, want := range []string{"recorded on the laptop", "may not have heard back", "If allmyram-warden install on smaug did not finish, run `allmyram invite` and `allmyram-warden install --join` again."} {
+	for _, want := range []string{"recorded on the laptop", "may not have heard back", "If allmyram-warden install on smaug did not finish, run `allmyram invite --config /srv/laptop/client.json` and `allmyram-warden install --join` again."} {
 		if !strings.Contains(errb.String(), want) {
 			t.Errorf("ack lost: stderr %q lacks %q", errb.String(), want)
 		}
@@ -530,7 +534,7 @@ func TestReportInvite(t *testing.T) {
 
 	out.Reset()
 	errb.Reset()
-	if code := reportInvite(join.Pending{}, join.ErrRefused, &out, &errb); code != 1 || out.String() != "" || !strings.Contains(errb.String(), "refused") {
+	if code := reportInvite("", join.Pending{}, join.ErrRefused, &out, &errb); code != 1 || out.String() != "" || !strings.Contains(errb.String(), "refused") {
 		t.Errorf("refused: code=%d stdout=%q stderr=%q, want 1 saying refused", code, out.String(), errb.String())
 	}
 }
@@ -584,12 +588,12 @@ func TestInviteOutputNamesSink(t *testing.T) {
 
 	collector := join.Pending{Role: trust.RoleSink, Name: "collector"}
 	var out, errb strings.Builder
-	if code := reportInvite(collector, nil, &out, &errb); code != 0 || out.String() != "sink collector joined\n" || errb.String() != "" {
+	if code := reportInvite("", collector, nil, &out, &errb); code != 0 || out.String() != "sink collector joined\n" || errb.String() != "" {
 		t.Errorf("joined: code=%d stdout=%q stderr=%q", code, out.String(), errb.String())
 	}
 	out.Reset()
 	errb.Reset()
-	if code := reportInvite(collector, fmt.Errorf("lost: %w", join.ErrAckLost), &out, &errb); code != 0 ||
+	if code := reportInvite("", collector, fmt.Errorf("lost: %w", join.ErrAckLost), &out, &errb); code != 0 ||
 		!strings.Contains(errb.String(), "If allmyram-warden install on collector did not finish, run `allmyram invite --sink` and `sudo allmyram-warden install --role sink --name collector --join` again.") {
 		t.Errorf("ack lost: code=%d stderr=%q", code, errb.String())
 	}
@@ -680,5 +684,117 @@ func TestInviteOutputNamesTheInstallCommand(t *testing.T) {
 	out := inviteOutput(true, join.Invite{})
 	if !strings.Contains(out, "sudo allmyram-warden install --role sink --name NAME --join") || strings.Contains(out, "join --sink") || !strings.HasSuffix(out, "\n"+join.Invite{}.String()+"\n") {
 		t.Errorf("invite --sink output = %q", out)
+	}
+}
+
+// revoke and rotate-client-key report the runners they could not reach on
+// stderr, each line prefixed by the command's name, and say on stderr that
+// those runners still admit the revoked key; stdout carries only what was
+// reached. The command still exits 0.
+func TestRevokeAndRotatePrintPushWarningsOnStderr(t *testing.T) {
+	configPath, _ := laptopWithDayKey(t, time.Hour)
+	spare := trusttest.Ed25519Signer(t).PublicKey()
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"revoke", []string{"revoke", "--config", configPath, authorizedLine(spare)}},
+		{"rotate-client-key", []string{"rotate-client-key", "--config", configPath}},
+	} {
+		code, out, errs := runCmd(t, tc.args...)
+		if code != 0 {
+			t.Fatalf("%s: code=%d stderr=%q", tc.name, code, errs)
+		}
+		lines := strings.Split(strings.TrimSuffix(errs, "\n"), "\n")
+		if len(lines) != 2 || !strings.HasPrefix(lines[0], "allmyram "+tc.name+": not reached: smaug: ") ||
+			lines[1] != "allmyram "+tc.name+": runners not reached still admit the revoked key while its certificate lasts; they get the revocation on the next connection" {
+			t.Errorf("%s: stderr %q, want the smaug line and then the summary", tc.name, errs)
+		}
+		if strings.Contains(out, "not reached") || strings.Contains(out, "reached:") {
+			t.Errorf("%s: stdout %q reports runners; with none reached it should not", tc.name, out)
+		}
+	}
+}
+
+// A sink's host certificate with under client.HostRenewBefore left, or
+// expired, comes with how to renew it; runners renew on any connection and
+// get no such hint.
+func TestInfoHintsSinkRenewal(t *testing.T) {
+	now := time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)
+	info := owner.Info{
+		Runners: []owner.MemberInfo{{Name: "smaug", HostCertExpires: now.Add(9 * 24 * time.Hour)}},
+		Sinks: []owner.MemberInfo{
+			{Name: "fresh", HostCertExpires: now.Add(20 * 24 * time.Hour)},
+			{Name: "gone", HostCertExpires: now.Add(-time.Hour)},
+			{Name: "short", HostCertExpires: now.Add(9 * 24 * time.Hour)},
+		},
+	}
+	var b strings.Builder
+	printInfo(&b, info, "", now)
+	out := b.String()
+	for _, c := range []struct{ label, want string }{
+		{"sink short:", "(9d0h left); `allmyram renew short` renews it now"},
+		{"sink gone:", "(expired); run `allmyram renew gone`"},
+	} {
+		if line := infoLine(t, out, c.label); !strings.Contains(line, c.want) {
+			t.Errorf("info %q line %q lacks %q", c.label, line, c.want)
+		}
+	}
+	// A laptop run with another config gets hints that name it, and the
+	// flag comes before the sink's name.
+	b.Reset()
+	printInfo(&b, info, "/srv/laptop/client.json", now)
+	for _, c := range []struct{ label, want string }{
+		{"sink short:", "`allmyram renew --config /srv/laptop/client.json short` renews it now"},
+		{"sink gone:", "run `allmyram renew --config /srv/laptop/client.json gone`"},
+	} {
+		if line := infoLine(t, b.String(), c.label); !strings.Contains(line, c.want) {
+			t.Errorf("info with another config, %q line %q lacks %q", c.label, line, c.want)
+		}
+	}
+	for _, label := range []string{"sink fresh:", "runner smaug:"} {
+		if line := infoLine(t, out, label); strings.Contains(line, "renew") {
+			t.Errorf("info %q line %q has a renewal hint", label, line)
+		}
+	}
+}
+
+// info's hints about the agent and a revoked client key name the command for
+// the laptop's config, when it is not the default.
+func TestInfoHintsNameTheConfig(t *testing.T) {
+	info := owner.Info{OwnerFingerprint: "SHA256:owner", ClientKeyFingerprint: "SHA256:client", ClientKeyRevoked: true}
+	for _, tc := range []struct{ configPath, init, rotate string }{
+		{"", "`allmyram init --new-owner`", "run `allmyram rotate-client-key`"},
+		{"/srv/laptop/client.json", "`allmyram init --config /srv/laptop/client.json --new-owner`", "run `allmyram rotate-client-key --config /srv/laptop/client.json`"},
+	} {
+		var b strings.Builder
+		printInfo(&b, info, tc.configPath, time.Now())
+		if !strings.Contains(infoLine(t, b.String(), "agent:"), tc.init) || !strings.Contains(infoLine(t, b.String(), "client key:"), tc.rotate) {
+			t.Errorf("config %q: info\n%s\nwant %s and %s", tc.configPath, b.String(), tc.init, tc.rotate)
+		}
+	}
+}
+
+// A laptop at the default config path gets hints with no --config, whether
+// or not the command was given the default path explicitly.
+func TestHintsOfTheDefaultConfigNameNoConfig(t *testing.T) {
+	for name, withFlag := range map[string]bool{"no flag": false, "the default as the flag": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			defaultPath, err := laptopdir.DefaultConfigPath()
+			if err != nil {
+				t.Fatal(err)
+			}
+			configPath, _ := laptopWithDayKeyAt(t, defaultPath, time.Hour)
+			setSink(t, configPath, addSink(t, configPath, "collector"))
+			args := []string{"remove", "smaug"}
+			if withFlag {
+				args = []string{"remove", "--config", defaultPath, "smaug"}
+			}
+			code, _, errs := runCmd(t, args...)
+			if code != 0 || !strings.Contains(errs, "run `allmyram sync-sink` to send it again") || strings.Contains(errs, "--config") {
+				t.Errorf("%v: code=%d stderr=%q, want the warning to say to run `allmyram sync-sink`, with no --config", args, code, errs)
+			}
+		})
 	}
 }

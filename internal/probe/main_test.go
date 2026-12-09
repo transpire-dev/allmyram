@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -188,6 +189,27 @@ func TestStatfsCommandReportsEachRootsDevice(t *testing.T) {
 	}
 	if r.Roots[2].Device == r.Roots[0].Device {
 		t.Errorf("/dev has the temporary directory's device %d", r.Roots[2].Device)
+	}
+}
+
+// A root's filesystem type says what kind it is, as a tmpfs /tmp is memory
+// and a volume mounted there is not.
+func TestStatfsCommandReportsEachRootsFilesystemType(t *testing.T) {
+	a := t.TempDir()
+	// A filesystem a temporary directory is never on (Linux's /dev can be
+	// a tmpfs, as its /tmp can).
+	other := "/dev"
+	if runtime.GOOS == "linux" {
+		other = "/proc"
+	}
+	code, stdout, stderr := runProbe(t, "statfs", a, other)
+	if code != 0 || stderr != "" {
+		t.Fatalf("exit %d, stderr %q", code, stderr)
+	}
+	r := decodeReport(t, stdout)
+	tmpType, otherType := r.Roots[0].Filesystem.Type, r.Roots[1].Filesystem.Type
+	if tmpType == 0 || otherType == 0 || tmpType == otherType {
+		t.Errorf("filesystem types of %s and %s = %#x, %#x; want two different nonzero types", a, other, tmpType, otherType)
 	}
 }
 

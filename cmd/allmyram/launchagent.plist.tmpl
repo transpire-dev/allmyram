@@ -12,6 +12,13 @@
 		<string>--config</string>
 		<string>{{xml .Config}}</string>
 	</array>
+	<!-- allmyram install checks the git on this PATH before it starts the
+	     agent, so the two must be the same. -->
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PATH</key>
+		<string>{{xml .Path}}</string>
+	</dict>
 	<key>WorkingDirectory</key>
 	<string>{{xml .StateDir}}</string>
 	<key>RunAtLoad</key>

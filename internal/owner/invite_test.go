@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -327,26 +328,45 @@ func TestRevocationLockHeldUntilCommit(t *testing.T) {
 	}
 }
 
+// A join that fails after Finish took the revocation lock releases it once
+// Wait returns, so a later revoke or join is not stuck behind it.
 func TestFinishErrorReleasesLock(t *testing.T) {
+	// A lock handle nobody unlocked becomes garbage once the join returns,
+	// and collecting it closes its file and so frees the lock; with the
+	// collector off, only an unlock frees it.
+	defer debug.SetGCPercent(debug.SetGCPercent(-1))
 	l, agent := newJoinLaptop(t, -time.Hour)
 	must(t, agent.RemoveAll()) // the day key cannot be renewed
-	run := runJoin(t, l, newRunner(t, "smaug"), joinOpts{})
-	if run.laptopErr == nil || !errors.Is(run.runnerErr, join.ErrLaptopFailed) {
-		t.Fatalf("join: laptop %v, runner %v; want the laptop's failure", run.laptopErr, run.runnerErr)
+	p := newRunner(t, "smaug")
+	i, _, rc := startPipeInvite(t, l, InviteOptions{Approve: approveAll}, p.NodeKey, 0)
+	var runnerErr error
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer rc.Close()
+		_, runnerErr = join.RunRunner(ctx, rc, i.Invite, p, func(join.RunnerResult) error { return nil })
+	}()
+	_, err := i.Wait(ctx)
+	<-done
+	if err == nil || !errors.Is(runnerErr, join.ErrLaptopFailed) {
+		t.Fatalf("join: Wait %v, runner %v; want the laptop's failure", err, runnerErr)
 	}
 	if rs := runners(t, l); len(rs) != 0 {
 		t.Errorf("runners = %+v after a failed join", rs)
 	}
-	locked := make(chan struct{})
+	locked := make(chan error, 1)
 	go func() {
 		unlock, err := filelock.Lock(l.Dir.File(laptopdir.RevocationsLock))
 		if err == nil {
 			unlock()
 		}
-		close(locked)
+		locked <- err
 	}()
 	select {
-	case <-locked:
+	case err := <-locked:
+		if err != nil {
+			t.Fatalf("taking the revocation lock after the failed join: %v", err)
+		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("the revocation lock is still held after a failed join")
 	}
@@ -494,6 +514,9 @@ func TestWaitGivesUpWithoutRunner(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "no runner joined") {
 		t.Fatalf("Wait = %v, want no runner joined", err)
 	}
+	if want := "run `" + cmdFor(l, "invite") + "` again"; !strings.Contains(err.Error(), want) {
+		t.Errorf("Wait = %v, want it to say to %s", err, want)
+	}
 	if !ln.closed.Load() {
 		t.Error("the listener is still open")
 	}
@@ -532,9 +555,15 @@ func TestWaitAckLostIsRecorded(t *testing.T) {
 	}
 }
 
+// StartInvite without Approve fails on that, before it listens: the error
+// names Approve, which a failure to reach DERP would not.
 func TestStartInviteNeedsApprove(t *testing.T) {
 	l, _ := newJoinLaptop(t, 20*time.Hour)
-	if _, err := l.StartInvite(ctx, InviteOptions{}); err == nil {
-		t.Fatal("StartInvite without Approve succeeded")
+	i, err := l.StartInvite(ctx, InviteOptions{})
+	if i != nil {
+		i.ln.Close()
+	}
+	if err == nil || !strings.Contains(err.Error(), "Approve") {
+		t.Fatalf("StartInvite without Approve = %v, want an error naming Approve", err)
 	}
 }
