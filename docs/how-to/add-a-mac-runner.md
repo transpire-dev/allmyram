@@ -142,8 +142,8 @@ release and `just build-darwin` carry inside it.
    Privacy & Security > Local Network. If the list has an entry for the
    runner, turn it on. If it has none, macOS 27.2 and later have a + button
    under the list: add `~/Library/Application Support/allmyram/bin/allmyram`
-   with it. Then restart the runner. A restart stops a job that is running,
-   which matters when you do this later on a runner in use:
+   with it. Then wait until no job is running on this runner, because a
+   restart stops a running job, and restart it:
 
     ```sh
     launchctl kickstart -k gui/$(id -u)/name.allmyram.runner
@@ -257,9 +257,11 @@ of `N`:
 tail -n +$((N + 1)) ~/Library/Logs/allmyram/runner.log | grep -c 'no route to host'
 ```
 
-If that prints more than 0, allow the runner as in step 7 of
-[Steps](#steps). Wait until no job is running before you restart it, then
-measure again the same way. On that Mac mini the allowance was still in
+A count in the hundreds means the runner isn't allowed. A handful can have
+another cause, such as another machine in the hoard advertising an address
+this Mac has no route to. Allow the runner in System Settings as in step 7
+of [Steps](#steps), then measure again the same way. If the failures
+persist, wait until no job is running and restart the runner. On that Mac mini the allowance was still in
 force after one upgrade. If the failures come back after an upgrade, check
 the Local Network list again.
 
