@@ -1,6 +1,6 @@
 # Data directory and free-space floor acceptance
 
-The steps below are written as "to run". The record of the runs so far is [at the end](#run-on-smaug-2026-12-08): steps 1 to 3 on smaug, with the default data directory, and then [steps 4 to 6 once the installer could set the floor](#steps-4-to-6-with---data-free-floor-bytes). Steps 7 to 17 wait. Run the rest on an installed runner, from a build of the branch, and record each run under a new heading.
+The steps below are written as "to run". The record of the runs so far is [at the end](#run-on-smaug-2026-12-08): steps 1 to 3 on smaug, with the default data directory, and then [steps 4 to 6 once the installer could set the floor](#steps-4-to-6-with-the-floor-option). Steps 7 to 17 wait. Run the rest on an installed runner, from a build of the branch, and record each run under a new heading.
 
 ## Linux, default data directory
 
@@ -93,7 +93,7 @@ A run started before an install is ended by the install: with main's build insta
 
 ### Steps 4 to 6: not run in this first pass
 
-The floor could be set only by editing the root-only `runner.json`, which the sudo grant does not allow, and the installer had no option for it. The installer gained `--data-free-floor-bytes`; steps 4 to 6 ran after that, [below](#steps-4-to-6-with---data-free-floor-bytes). Step 5's default-floor variant (a pressure file taking about 2.7 TiB of Gavin's pool) stays not run.
+The floor could be set only by editing the root-only `runner.json`, which the sudo grant does not allow, and the installer had no option for it. The installer gained `--data-free-floor-bytes`; steps 4 to 6 ran after that, [below](#steps-4-to-6-with-the-floor-option). Step 5's default-floor variant (a pressure file taking about 2.7 TiB of Gavin's pool) stays not run.
 
 ### Steps 7 to 17: not run
 
@@ -104,7 +104,7 @@ Steps 7 to 11 (ZFS dataset, `--data-dir`) wait for Gavin's go-ahead; nothing was
 - Whether the floor setting survives a reinstall: the reference says no (`install` rewrites `runner.json` from its template). Not observed: `runner.json` is unreadable without root and no floor was set. The runsc config does follow the installed build, in both directions (see Rollback).
 - The Mac VM's overlay, containerd's store under the floor, and the SELinux rule on Bazzite: no evidence from this run.
 
-### Steps 4 to 6 with --data-free-floor-bytes
+### Steps 4 to 6 with the floor option
 
 The installer got `--data-free-floor-bytes N` (stored in `install.json` as the runner's `data_free_floor_bytes`, kept by a rerun, `0` puts back the default, a non-number or negative value is refused before anything changes). Build `v0.1.2-0.20261209032520-1bc9968c192e` (1bc9968), installed with `just upgrade-runner smaug` (`ok=18 changed=3 failed=0`, self-check passed). The installer then ran from `~/allmyram-plan` with `sudo -n /home/gavin/allmyram-plan/allmyram-warden install ...`, which the grant allows with any arguments. No pressure file was made and nothing was created on `minipool`. The data filesystem (`minipool/allmyram`) had 3006681186304 bytes free at the start and never went below 2999657431040.
 
