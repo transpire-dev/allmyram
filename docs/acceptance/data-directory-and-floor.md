@@ -1,6 +1,6 @@
-# Data directory and free-space floor acceptance: to run
+# Data directory and free-space floor acceptance
 
-Nothing here has run. The branch was verified by unit tests, real-filesystem tests and `just test-linux-unit smaug ./internal/hostinstall`, with nothing installed on any host. Run these on an installed runner, from a build of the branch, and record results under a new heading each.
+The steps below are written as "to run". The record of the one run so far (steps 1 to 3 on smaug, with the default data directory) is [at the end](#run-on-smaug-2026-12-08). Steps 4 to 6 did not run there, and steps 7 to 17 wait. Run the rest on an installed runner, from a build of the branch, and record each run under a new heading.
 
 ## Linux, default data directory
 
@@ -35,3 +35,84 @@ smaug's ZFS pool is Gavin's. Describe, then run only with Gavin's go-ahead.
 15. `data_free_floor_bytes` in the Mac `runner.json` is accepted. Set it near the Mac volume's free space and check a refused submit and (with a job that writes to `/workspace`) the stop, as steps 4 and 5.
 16. Fill the VM data disk with a job (more than 100 GiB sparse is too much to do casually; use a smaller `allmyram-data` disk if you have one): the job gets ENOSPC and the floor does not act. That is the documented gap.
 17. Image rebuild is a separate step: add `d /var/lib/allmyram/warden/overlay 0700 root root` to the image's tmpfiles, use the host's runsc template, bump the revision in `deploy/components.toml`, and update the pins in `internal/vmimage`.
+
+## Run on smaug, 2026-12-08
+
+From Gavin's laptop (macOS), with `ALLMYRAM_CONFIG=~/.config/allmyram-join/client.json`, to smaug (Debian 13). Nothing else used smaug during the run.
+
+The build is `v0.1.2-0.20261209021425-514697fc9658` (514697f): `wip/data-dir-floor` with `origin/main` (1c0ccff) merged in. Main's build, `v0.1.2-0.20261209015934-1c0ccff6b0e6`, was installed before. The client was built from the branch (`go build ./cmd/allmyram`) and run from a scratch git repository with one commit, with `--image debian:stable-slim`. The sudo grant on smaug is limited (no root shell, no editing of `/etc/allmyram`, no `ls` of root-only directories), which decides which steps could run.
+
+### What main's build had, before
+
+- `/etc/allmyram/containerd/runsc.toml` (sha256 `3f973286...`): `overlay2 = "root:self"`.
+- No `/etc/systemd/system/allmyram-*.service.d` directory.
+- `/var/lib/allmyram` is already its own ZFS dataset, `minipool/allmyram` (compression `on`, no quota; 2.73T available, 11.9G used; root disk `/` has 145G free). So the data filesystem is the pool, and the default floor there is 40 GiB.
+- `/var/lib/allmyram/warden` held `logs` and `workspaces` only.
+- A hello-world job (`echo hello`) ran.
+- `host-checksums.sh` output (70815 lines) saved to compare.
+
+### Install
+
+`export ALLMYRAM_CONFIG=~/.config/allmyram-join/client.json; just upgrade-runner smaug` from the branch worktree. The playbook ended `ok=18 changed=3 failed=0`, the installer printed `egress self-check: passed`, and all of `allmyram-warden`, `allmyram-runner`, `allmyram-containerd`, `allmyram-egress` and `allmyram-sink` were active. The runner's journal has no WARN or ERROR line.
+
+What changed on the host:
+
+- `runsc.toml` (sha256 `6606060e...`): `overlay2 = "root:dir=/var/lib/allmyram/warden/overlay"`. That line is the only change in the file.
+- `/var/lib/allmyram/warden/overlay` exists, `drwx------ root root`.
+- Still no `allmyram-*.service.d` directory, and `install.json` has no `data_dir` (it still has only the runner, the sink and `auto_update`).
+- `host-checksums.sh` after: the same content as before.
+- The staged `previous/` now holds main's build.
+
+### Step 1: pass (as far as the grant allows)
+
+`sudo -n /usr/local/bin/allmyram-warden install` (rerun, no flags) printed `nothing changed: no unit restarted`. `ls /etc/systemd/system/allmyram-*.service.d` fails with "No such file or directory" (so no `50-data-dir.conf`). The `overlay2` line and the overlay directory's owner and mode are as above, read with `grep` and `ls -ld`.
+
+### Step 2: pass, with two deviations
+
+Command, with `am` standing for `allmyram run --config ~/.config/allmyram-join/client.json --runner smaug --image debian:stable-slim`: `am -- sh -c 'dd if=/dev/zero of=/var/tmp/big bs=1M count=1024 2>&1 | tail -1; ls -l /var/tmp/big; sleep 30'`. `df -B1 --output=used /var/lib/allmyram` on smaug 25 s into the run:
+
+| source | used before | used during | used after (8 s later) |
+|---|---|---|---|
+| `/dev/zero` | 12754485248 | 12754616320 | 12754485248 |
+| `/dev/urandom` | 12754485248 | 13829013504 (+1.00 GiB) | 12754485248 |
+
+- `dd` succeeded both times; the job exited 0.
+- Deviation 1: `/dev/zero` is no test on this host. The dataset has ZFS compression on, so 1 GiB of zeros takes about 128 KiB. The second run, from `/dev/urandom`, shows the 1 GiB land on the data filesystem and come back when the run ends. On a filesystem without compression the doc's command is enough.
+- The probe line for the urandom run read `wrote 1.0 GiB to disk outside /workspace and pads, lost when it ends, largest /var 783.0 MiB`. The zero run reported `largest /var 1.0 GiB` and the same 1.0 GiB total, so the probe counts logical bytes, not the dataset's. The telemetry attribute `overlay_peak` was not read (the sink was not queried).
+- Deviation 2: `sudo ls /var/lib/allmyram/warden/overlay` is not in the grant, so "lists nothing" was not checked. `ls -la` without sudo says `Permission denied` (the directory is 0700 root).
+- Before the change, nothing measured where these writes went (this run did not repeat the 1 GiB job on main's build), so the claim that they used to land on the root filesystem is not tested here.
+
+### Step 3: not testable as written
+
+A run started before an install is ended by the install: with main's build installed (after a rollback, see below), a 120 s job was started, then `just upgrade-runner smaug` ran. The client printed `runner "smaug" restarted and stopped run r-71713e057c95073f` and exited 126. The runner restart is part of every install that changes a binary, so no run can span the change to `runsc.toml`. The no-flag rerun in step 1 changed nothing and restarted nothing. The question the step was after, whether a pod created with the old overlay setting still works, has no way to come up on smaug.
+
+### Rollback
+
+`just rollback-runner smaug` (playbook `ok=17 changed=2 failed=0`) put main's binaries back, and also put `runsc.toml` back: sha256 `3f973286...`, `overlay2 = "root:self"`, the same bytes as before the first upgrade, because the installer rewrites the file from the installed build's template. It leaves the empty `/var/lib/allmyram/warden/overlay` directory (root, 0700) behind. A job ran on main's build afterwards. Then `just upgrade-runner smaug` again put the branch's build back.
+
+### Steps 4 and 5: not run: needs root
+
+- Step 4 sets `data_free_floor_bytes` in `/etc/allmyram/runner.json`. The file is root-only (`cat` says `Permission denied`), the sudo grant has no editor or `tee`, and the installer has no flag or setting for the floor (`grep` of the code for the floor finds it only in `runner.json`'s fields and the docs). The data filesystem has 2.73T free, so the floor for the step would be about 2.7T (a little under `df`'s figure), and a job that writes about 30 GiB would cross it, with no pressure file. The floor setting is not reachable without root.
+- Step 5 needs a pressure file that takes free space under the floor. With the default floor (40 GiB) on a pool with 2.73T free, that is more than 2.6 TiB of `fallocate`, far past the limit of keeping 20 GiB free on every filesystem of smaug. It would also fill Gavin's pool. Not run.
+
+Commands for Gavin, as root on smaug, for step 4. `runner.json` has no `data_free_floor_bytes` line, so the first command adds one after `"name"`; set `FLOOR` to a little under `df -B1 --output=avail /var/lib/allmyram | tail -1`:
+
+```sh
+sudo sed -i '/^  "name":/a\  "data_free_floor_bytes": FLOOR,' /etc/allmyram/runner.json
+sudo systemctl restart allmyram-runner
+```
+
+A rerun of `sudo allmyram-warden install` writes `runner.json` from the template again, which drops the line.
+
+### Step 6: not run
+
+It needs a run stopped for disk, which step 4 produces.
+
+### Steps 7 to 17: not run
+
+Steps 7 to 11 (ZFS dataset, `--data-dir`) wait for Gavin's go-ahead; nothing was created on `minipool` and no `zfs` command that changes anything was run. Steps 12 and 13 (Bazzite) and 14 to 17 (Mac) were not in this run's scope.
+
+### Open questions, with what this run shows
+
+- Whether the floor setting survives a reinstall: the reference says no (`install` rewrites `runner.json` from its template). Not observed: `runner.json` is unreadable without root and no floor was set. The runsc config does follow the installed build, in both directions (see Rollback).
+- The Mac VM's overlay, containerd's store under the floor, and the SELinux rule on Bazzite: no evidence from this run.
