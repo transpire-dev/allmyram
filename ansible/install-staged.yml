@@ -1,0 +1,92 @@
+# Tasks shared by upgrade.yml and rollback.yml: run the host's own installer on the binaries
+# in staging_dir, then check the result. Include them after the binaries are in staging_dir.
+#
+# Linux: `sudo -n STAGING/allmyram-warden install`, with no flags, as the install docs say; the
+# host's sudo rule allows that path. The installer is idempotent, so it runs every time and
+# says `nothing changed: no unit restarted` when there was nothing to do.
+# Mac: `STAGING/allmyram install`, with no flags. It always stops and restarts the runner (and
+# so ends running jobs), so it runs only when the installed version differs from the staged one.
+# The installer keeps the flags of earlier installs.
+#
+# A previous version is kept before the installer overwrites it when `keep_previous` is true.
+# Not `become`: the sudo rule on the Linux hosts allows the installer path, not `sudo sh -c`.
+- name: Find the home directory
+  ansible.builtin.command:
+    argv: [printenv, HOME]
+  register: home
+  changed_when: false
+
+- name: Work out the installed binaries' place
+  ansible.builtin.set_fact:
+    binaries: "{{ ['allmyram', 'allmyram-warden'] if allmyram_os == 'linux' else ['allmyram'] }}"
+    installed_dir: "{{ '/usr/local/bin' if allmyram_os == 'linux' else home.stdout ~ '/Library/Application Support/allmyram/bin' }}"
+    installer: "{{ staging_dir ~ ('/allmyram-warden' if allmyram_os == 'linux' else '/allmyram') }}"
+
+- name: Read the staged versions
+  ansible.builtin.command:
+    argv: ["{{ staging_dir }}/{{ item }}", version]
+  loop: "{{ binaries }}"
+  register: staged
+  changed_when: false
+
+- name: Read the installed versions
+  ansible.builtin.command:
+    argv: ["{{ installed_dir }}/{{ item }}", version]
+  loop: "{{ binaries }}"
+  register: installed
+  changed_when: false
+  failed_when: false
+
+- name: Compare versions
+  ansible.builtin.set_fact:
+    staged_versions: "{{ staged.results | map(attribute='stdout') | map('regex_replace', '(?s)\\n.*', '') | list }}"
+    installed_versions: "{{ installed.results | map(attribute='stdout', default='') | map('regex_replace', '(?s)\\n.*', '') | list }}"
+
+- name: Keep the installed binaries for rollback
+  when: keep_previous | default(false) and installed_versions != staged_versions and (installed.results | map(attribute='rc') | select('ne', 0) | list | length == 0)
+  block:
+    - name: Make the directory for them
+      ansible.builtin.file:
+        path: "{{ staging_dir }}/previous"
+        state: directory
+        mode: "0755"
+
+    - name: Copy them there
+      ansible.builtin.copy:
+        src: "{{ installed_dir }}/{{ item }}"
+        dest: "{{ staging_dir }}/previous/{{ item }}"
+        remote_src: true
+        mode: "0755"
+      loop: "{{ binaries }}"
+
+- name: Run the installer
+  ansible.builtin.command:
+    argv: "{{ ['sudo', '-n', installer, 'install'] if allmyram_os == 'linux' else [installer, 'install'] }}"
+  register: install
+  when: allmyram_os == 'linux' or installed_versions != staged_versions
+  changed_when: "'nothing changed: no unit restarted' not in install.stdout"
+
+- name: Show the installer's output
+  ansible.builtin.debug:
+    var: install.stdout_lines
+  when: install is not skipped
+
+- name: Read the installed versions again
+  ansible.builtin.command:
+    argv: ["{{ installed_dir }}/{{ item }}", version]
+  loop: "{{ binaries }}"
+  register: installed_after
+  changed_when: false
+
+- name: Compare the installed versions with the staged ones
+  ansible.builtin.set_fact:
+    versions_match: "{{ installed_after.results | map(attribute='stdout') | map('regex_replace', '(?s)\\n.*', '') | list == staged_versions }}"
+    self_check_passed: "{{ install is skipped or 'egress self-check: passed' in install.stdout }}"
+
+- name: Check the result
+  ansible.builtin.assert:
+    that:
+      - versions_match
+      - self_check_passed
+    fail_msg: the installed version is not the staged one, or the installer's egress self-check did not pass
+    success_msg: "installed {{ staged_versions | join(', ') }}; the egress self-check passed (or no install was needed)"

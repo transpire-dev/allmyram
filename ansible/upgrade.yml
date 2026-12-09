@@ -1,0 +1,30 @@
+# Upgrade a runner host to the build in ALLMYRAM_DIST, called by `just upgrade-runner`.
+#   ALLMYRAM_HOST  inventory host to upgrade
+#   ALLMYRAM_DIST  directory of the built binaries: dist/linux-amd64 or dist/darwin-arm64
+# It copies the build to the host's staging_dir, keeps the binaries installed now in
+# staging_dir/previous (only when they differ from the new ones, so a rerun cannot overwrite
+# the rollback copy with the new build), runs the host's installer and checks the result. A
+# second run changes nothing. The installer's output shows when it ends, not as it runs.
+- name: Upgrade a runner
+  hosts: "{{ lookup('env', 'ALLMYRAM_HOST') }}"
+  gather_facts: false
+  vars:
+    dist: "{{ lookup('env', 'ALLMYRAM_DIST') }}"
+  tasks:
+    - name: Make the staging directory
+      ansible.builtin.file:
+        path: "{{ staging_dir }}"
+        state: directory
+        mode: "0755"
+
+    - name: Copy the build to the staging directory
+      ansible.builtin.copy:
+        src: "{{ dist }}/{{ item }}"
+        dest: "{{ staging_dir }}/{{ item }}"
+        mode: "0755"
+      loop: "{{ ['allmyram', 'allmyram-warden'] if allmyram_os == 'linux' else ['allmyram'] }}"
+
+    - name: Install it
+      ansible.builtin.include_tasks: install-staged.yml
+      vars:
+        keep_previous: true

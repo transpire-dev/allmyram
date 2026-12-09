@@ -167,7 +167,7 @@ run-installed-test HOST PKG USER TAGS $ARGS:
         ALLMYRAM_TEST_DATA="$PWD/dist/test/$name.testdata.tar" ALLMYRAM_TEST_PKG="$pkg" \
         ALLMYRAM_TEST_USER='{{USER}}' ALLMYRAM_TEST_ARGS="$ARGS" ALLMYRAM_TEST_RC_FILE="$rc_file"
     status=0
-    {{ansible}} ansible/test-installed.yml || status=$?
+    {{ansible}} ansible-playbook ansible/test-installed.yml || status=$?
     # The playbook leaves the binary's exit status here once the binary has run.
     if [[ -s $rc_file ]]; then exit "$(cat "$rc_file")"; fi
     exit "$status"
@@ -180,7 +180,30 @@ zensical := "uvx --python 3.14+gil --from 'zensical>=0.0.52' zensical"
 # Ansible runs through uvx too, pinned to one minor release of ansible-core. ansible/ansible.cfg holds its settings and
 # names the inventory (the hosts' names and addresses stay out of the repo). PYTHONWARNINGS keeps a deprecation warning of
 # a library ansible-core imports out of every run's output. Python 3.13 because uv would otherwise pick the free-threaded 3.14.
-ansible := "env ANSIBLE_CONFIG=ansible/ansible.cfg PYTHONWARNINGS=ignore uvx --python 3.13 --from 'ansible-core>=2.22,<2.23' ansible-playbook"
+ansible := "env ANSIBLE_CONFIG=ansible/ansible.cfg PYTHONWARNINGS=ignore uvx --python 3.13 --from 'ansible-core>=2.22,<2.23'"
+
+# Upgrade runner HOST (a name in your Ansible inventory) to a build of this checkout, then check it. Builds the binaries
+# for HOST's allmyram_os (build-linux or build-darwin), has ansible/upgrade.yml copy them to the host's staging_dir, keep
+# the installed binaries for rollback, run the host's installer with no flags (the installer keeps the flags of earlier
+# installs, such as --gpu) and check the installed version, and the installer's egress self-check. A second run changes
+# nothing. Upgrade runners before clients. The install restarts the runner, which ends the jobs running on it.
+[doc("Upgrade runner HOST to a build of this checkout and check it (ansible/upgrade.yml). Use to put a new build on a runner; `just rollback-runner` undoes it. The runner restarts, which ends its running jobs.")]
+upgrade-runner HOST:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    os=$({{ansible}} ansible-inventory --host {{quote(HOST)}} | sed -n 's/.*"allmyram_os": "\([a-z]*\)".*/\1/p')
+    case $os in
+        linux) just build-linux; dist=dist/linux-amd64 ;;
+        darwin) just build-darwin; dist=dist/darwin-arm64 ;;
+        *) echo "upgrade-runner: {{HOST}} has allmyram_os '$os' in the inventory; want linux or darwin" >&2; exit 1 ;;
+    esac
+    ALLMYRAM_HOST={{quote(HOST)}} ALLMYRAM_DIST="$PWD/$dist" {{ansible}} ansible-playbook ansible/upgrade.yml
+
+# Put runner HOST back on the binaries the last upgrade kept in its staging_dir/previous (ansible/rollback.yml), and check it
+# as an upgrade does. Use when an upgrade left the runner broken. The runner restarts, which ends its running jobs.
+[doc("Roll runner HOST back to the binaries `just upgrade-runner` kept on it (ansible/rollback.yml). The runner restarts, which ends its running jobs.")]
+rollback-runner HOST:
+    ALLMYRAM_HOST={{quote(HOST)}} {{ansible}} ansible-playbook ansible/rollback.yml
 
 # The implementation plans this checkout has that main also tracks: plans whose branch has merged. A branch's own new plan
 # isn't on main, so it never counts. Without a main branch to compare with, it fails rather than finding none.
