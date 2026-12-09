@@ -2,6 +2,10 @@
 test:
     go test ./...
 
+# Run the tests of the Ansible inventory script (development-ansible/hoard_inventory.py). Needs python3.
+test-ansible:
+    python3 -m unittest discover -s development-ansible
+
 # Vet all packages. Use before committing.
 vet:
     go vet ./...
@@ -83,6 +87,52 @@ build-linux-arm64:
 [doc("Run PKG's integration tests on installed runner HOST as USER (allmyram-warden for warden and jobslice, allmyram-runner for runner). Use for tests that need Linux and gVisor.")]
 test-linux HOST PKG USER: (run-installed-test HOST PKG USER "integration" "")
 
+# Run the unit tests on RUNNER, a runner in your allmyram client config, as an allmyram job against a snapshot of this
+# working tree. Use to take the suite off the laptop, or to check on Linux (it also runs the tests `just test` on a Mac
+# skips) without installing anything on a host. ARGS, one string split on spaces, go to `go test`, e.g. "-run TestRegistryAllowlist ./internal/warden".
+# The Go module cache is a global pad and the build cache a pad of this repo, both kept between jobs, so only the first
+# run downloads and compiles everything; set ALLMYRAM_FRESH_PADS=1 to empty both for one run when one has gone bad.
+# Go's build directory (about 900 MiB while it links the test binaries) is in the build pad as well, not in /tmp, which
+# is memory; the tests themselves run without GOTMPDIR, as their temp files need /tmp's real filesystem semantics. The
+# image's tag is go.mod's toolchain line, so the job uses the toolchain the repo asks for and downloads none. The
+# client is `allmyram` on your PATH with its default config; ALLMYRAM_CLIENT names another binary and ALLMYRAM_CONFIG
+# another config file. The job's usual end-of-run line says what it held in /tmp and wrote to disk: if it names a large
+# directory, a cache has landed outside the pads.
+# It cannot run tests that need real containerd, cgroups or root (the integration-tagged tests): a job is a gVisor
+# sandbox with none of those. Those stay on `just test-linux`. A unit test that needs a host capability the sandbox
+# lacks (/proc/pressure, adjtimex, /tmp block counts that cannot show a hole) checks for it and skips itself with a reason naming it; `go test -v`
+# shows which. The recipe keeps no list of skipped tests.
+[doc("Run the unit tests on RUNNER as an allmyram job, with the Go caches in scratch pads. Use instead of `just test` to run them on a runner; ALLMYRAM_CLIENT and ALLMYRAM_CONFIG pick another client binary and config. Integration tests need `just test-linux`.")]
+test-hoard RUNNER $ARGS="./...":
+    #!/usr/bin/env bash
+    set -uo pipefail
+    client=${ALLMYRAM_CLIENT:-allmyram}
+    command -v "$client" >/dev/null || { echo "test-hoard: no $client on PATH; install it or set ALLMYRAM_CLIENT to a client binary" >&2; exit 1; }
+    config=()
+    [[ -z ${ALLMYRAM_CONFIG:-} ]] || config=(--config "$ALLMYRAM_CONFIG")
+    # ARGS is split on spaces only: no quoting, and no globbing, so a -run regex with | and ( ) is safe.
+    read -r -a args <<<"$ARGS"
+    fresh=
+    [[ -z ${ALLMYRAM_FRESH_PADS:-} ]] || fresh=:fresh
+    # golang:<toolchain>-trixie has linux/amd64 and linux/arm64 builds, for Linux and Mac runners alike.
+    toolchain=$(sed -n 's/^toolchain go//p' go.mod)
+    [[ -n $toolchain ]] || { echo "test-hoard: no toolchain line in go.mod to pick the image from" >&2; exit 1; }
+    "$client" run ${config[@]+"${config[@]}"} --runner {{quote(RUNNER)}} --no-compose \
+        --image "docker.io/library/golang:$toolchain-trixie" --memory 3G --cpus 4 \
+        --global-pad "go-mod:/cache/go-mod$fresh" --pad "go-build:/cache/go-build$fresh" \
+        --env GOMODCACHE=/cache/go-mod --env GOCACHE=/cache/go-build --env GOTMPDIR=/cache/go-build/tmp \
+        -- sh -c 'rm -rf "$GOTMPDIR" && mkdir -p "$GOTMPDIR" && exec go test -exec "env -u GOTMPDIR" "$@"' sh ${args[@]+"${args[@]}"}
+    rc=$?
+    case $rc in
+        0) ;;
+        1) echo "test-hoard: the tests failed on {{RUNNER}} (see above)" >&2 ;;
+        124) echo "test-hoard: the job hit its time limit on {{RUNNER}}" >&2 ;;
+        125) echo "test-hoard: allmyram failed, {{RUNNER}} refused the job or it never started (see allmyram's message above); check the runner name against: $client info ${config[*]-}" >&2 ;;
+    130) echo "test-hoard: cancelled" >&2 ;;
+        *) echo "test-hoard: exit status $rc from allmyram or the job (see above)" >&2 ;;
+    esac
+    exit $rc
+
 # Run the warden's GPU integration tests on HOST (a runner installed with a GPU) as allmyram-warden, after changing how the
 # warden runs GPU jobs. Asks for sudo there.
 [doc("Run the warden's GPU integration tests on installed runner HOST as allmyram-warden. Use after changing how the warden runs GPU jobs; asks for sudo there.")]
@@ -90,15 +140,19 @@ test-gpu HOST: (run-installed-test HOST "./internal/warden" "allmyram-warden" "i
 
 # Run PKG's unit tests on HOST as yourself, with no sudo and no integration tag, so nothing touches the installed
 # runner. `just test` on a Mac skips the files that build only on Linux (all of internal/warden, much of
-# internal/hostinstall); this runs them. ARGS go to the test binary, e.g. "-test.run TestRegistryAllowlist".
+# internal/hostinstall); this runs them. ARGS go to the test binary as shell words, the way you would type them after
+# its name, so quote a filter that holds | or ( : "-test.run 'TestA|TestB'".
 [doc("Run PKG's unit tests on Linux HOST as yourself (no sudo, no integration tests). Use after changing a package whose tests build only on Linux, such as internal/warden or internal/hostinstall, which `just test` on a Mac skips.")]
 test-linux-unit HOST PKG ARGS="": (run-installed-test HOST PKG "" "" ARGS)
 
 # What test-linux, test-linux-unit and test-gpu share: build PKG's test binary with TAGS, stage it and the testdata in a
 # fresh /tmp directory on HOST (with the probe built into it, as the warden carries it), run it there with ARGS (through sudo -u USER, or as yourself when USER is empty), and
-# remove the directory.
+# remove the directory. ARGS (an environment variable here, so no shell parses it on this side) is shell text, as typed
+# after the test binary's name. The command that runs the test goes to HOST as a script file beside the test binary, and
+# bash runs that file there, so neither this shell nor the login shell there (fish on smaug) sees quotes, | or ( in ARGS;
+# only the bash that runs the script does. ssh -t gives the test a terminal, so Ctrl-C here stops it there.
 [private]
-run-installed-test HOST PKG USER TAGS ARGS:
+run-installed-test HOST PKG USER TAGS $ARGS:
     #!/usr/bin/env bash
     set -euo pipefail
     pkg='{{trim_start_match(PKG, "./")}}'
@@ -112,15 +166,49 @@ run-installed-test HOST PKG USER TAGS ARGS:
     trap 'ssh {{HOST}} "rm -rf $dir"' EXIT
     ssh {{HOST}} "bash -c 'chmod 755 $dir && mkdir -p $dir/src/$pkg'"
     git ls-files -z -- ':(glob)**/testdata/**' | rsync -a --from0 --files-from=- . {{HOST}}:$dir/src/
-    scp "dist/test/$name.test" {{HOST}}:$dir/
     as_user=''
     [ -z '{{USER}}' ] || as_user='sudo -u {{USER}}'
-    ssh -t {{HOST}} "bash -c 'chmod -R a+rX $dir && cd $dir/src/$pkg && $as_user $dir/$name.test -test.v {{ARGS}}'"
+    scp "dist/test/$name.test" {{HOST}}:$dir/
+    # The script goes straight into this run's own directory on HOST, so runs at the same time can't swap scripts.
+    printf '%s\n' "chmod -R a+rX $dir && cd $dir/src/$pkg && $as_user $dir/$name.test -test.v $ARGS" | ssh {{HOST}} "cat > $dir/$name.run.sh"
+    ssh -t {{HOST}} "bash $dir/$name.run.sh"
 
 # The docs build runs zensical in its own tool environment through uvx, so the
 # repo needs no Python project. zensical publishes no free-threaded wheels, so
 # it asks for a GIL-enabled Python rather than whichever 3.14 uv finds first.
 zensical := "uvx --python 3.14+gil --from 'zensical>=0.0.52' zensical"
+
+# Ansible runs through uvx too, pinned to one minor release of ansible-core. development-ansible/ansible.cfg holds its settings and
+# builds the inventory from your client config and Tailscale (so no host names are in the repo). PYTHONWARNINGS keeps a deprecation warning of
+# a library ansible-core imports out of every run's output. Python 3.13 because uv would otherwise pick the free-threaded 3.14.
+ansible := "env ANSIBLE_CONFIG=development-ansible/ansible.cfg PYTHONWARNINGS=ignore uvx --python 3.13 --from 'ansible-core>=2.22,<2.23'"
+
+# Upgrade runner HOST (a runner in your client config, ALLMYRAM_CONFIG; see development-ansible/hoard_inventory.py) to a build of this checkout, then check it. Builds the binaries
+# for HOST's allmyram_os (build-linux or build-darwin), has development-ansible/upgrade.yml copy them to the host's staging_dir, keep
+# the installed binaries for rollback, run the host's installer with no flags (the installer keeps the flags of earlier
+# installs, such as --gpu) and check the installed version, and the installer's egress self-check. A second run changes
+# nothing. Upgrade runners before clients. The install restarts the runner, which ends the jobs running on it.
+[doc("Upgrade runner HOST to a build of this checkout and check it (development-ansible/upgrade.yml). Use to put a new build on a runner; `just rollback-runner` undoes it. The runner restarts, which ends its running jobs.")]
+upgrade-runner HOST:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    os=$({{ansible}} ansible-inventory --host {{quote(HOST)}} | sed -n 's/.*"allmyram_os": "\([a-z]*\)".*/\1/p')
+    case $os in
+        linux) just build-linux; dist=dist/linux-amd64 ;;
+        darwin) just build-darwin; dist=dist/darwin-arm64 ;;
+        *) echo "upgrade-runner: {{HOST}} has allmyram_os '$os' in the inventory; want linux or darwin" >&2; exit 1 ;;
+    esac
+    ALLMYRAM_HOST={{quote(HOST)}} ALLMYRAM_DIST="$PWD/$dist" {{ansible}} ansible-playbook development-ansible/upgrade.yml
+
+# Put runner HOST back on the binaries the last upgrade kept in its staging_dir/previous (development-ansible/rollback.yml), and check it
+# as an upgrade does. Use when an upgrade left the runner broken. The runner restarts, which ends its running jobs.
+[doc("Roll runner HOST back to the binaries `just upgrade-runner` kept on it (development-ansible/rollback.yml). The runner restarts, which ends its running jobs.")]
+rollback-runner HOST:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # One exact host: ansible-inventory fails for a group, a pattern or an unknown name.
+    {{ansible}} ansible-inventory --host {{quote(HOST)}} >/dev/null
+    ALLMYRAM_HOST={{quote(HOST)}} {{ansible}} ansible-playbook development-ansible/rollback.yml
 
 # The implementation plans this checkout has that main also tracks: plans whose branch has merged. A branch's own new plan
 # isn't on main, so it never counts. Without a main branch to compare with, it fails rather than finding none.

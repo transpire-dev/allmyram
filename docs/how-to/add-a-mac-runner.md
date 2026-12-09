@@ -9,8 +9,18 @@ puts in place.
 ## Before you start
 
 - Lima 2.3 or later: `brew install lima`.
-- git 2.40 or later at `/usr/bin/git`. If `/usr/bin/git --version` is older,
-  point it at Xcode's: `sudo xcode-select -s /Applications/Xcode.app/Contents/Developer`.
+- git 2.40 or later at `/usr/bin/git`, which is the git the runner runs,
+  whatever your shell finds first. `/usr/bin/git` runs the git of the
+  developer directory `xcode-select -p` prints, or `DEVELOPER_DIR`'s when
+  your shell sets it, which the agent doesn't see; check with
+  `env -u DEVELOPER_DIR /usr/bin/git --version`. If that is older, point it
+  at Xcode's:
+  `sudo xcode-select -s /Applications/Xcode.app/Contents/Developer`.
+  Without Xcode, install the Command Line Tools with `xcode-select --install`.
+
+Install checks both before it changes anything, and refuses with the tool,
+what it found, the version needed and the fix. See [Host
+tools](../reference/mac-runner.md#host-tools).
 - A logged-in graphical session on the Mac. The runner is a LaunchAgent,
   which can't be started over plain ssh.
 
@@ -128,6 +138,24 @@ release and `just build-darwin` carry inside it.
    the check passed. A first failing check isn't final: the runner recreates
    the VM and checks again.
 
+7. Allow the runner under Local Network. On the Mac, open System Settings >
+   Privacy & Security > Local Network. If the list has an entry for the
+   runner, turn it on. If it has none, macOS 27.2 and later have a + button
+   under the list: add `~/Library/Application Support/allmyram/bin/allmyram`
+   with it. Then restart the runner, while no job is running on it; a
+   restart stops a running job:
+
+    ```sh
+    launchctl kickstart -k gui/$(id -u)/name.allmyram.runner
+    ```
+
+    Without this the runner still works, more slowly: macOS stops many of
+    its sends to other machines on your network, so clients on the same
+    network reach it through tailcat's relay more often. If the list has no
+    entry and no + button, leave it; the runner keeps working by relay. See
+    [The runner is slow to reach from the same
+    network](#the-runner-is-slow-to-reach-from-the-same-network).
+
 A failed join tells you to run `allmyram invite` for a new invite and
 rerun with `--join`. [If the join
 fails](add-a-linux-runner.md#if-the-join-fails) on the Linux page lists the
@@ -185,6 +213,9 @@ Then check that the runner's copy is the new version. The first line is
 The host certificate renews itself as on Linux; after a long absence, run
 `allmyram renew macbook` on the laptop.
 
+To do this with one command, see [Upgrade runners with
+Ansible](upgrade-runners-with-ansible.md).
+
 ## Rejoin a Mac runner
 
 Pass `--join` again, with a fresh `allmyram invite`. `--join` is never
@@ -218,6 +249,45 @@ with its previous trust.
 
 Removing the state directory while the VM still runs leaves a VM process
 with nothing to stop it. Nothing else on the Mac was changed.
+
+## The runner is slow to reach from the same network
+
+macOS's Local Network privacy applies to a LaunchAgent. Until the runner is
+allowed, a packet it sends first to an address on your network fails with
+`sendto: no route to host` in `runner.log`. A direct path can still form
+when the client's packets arrive first, so some connections are direct and
+many go through tailcat's relay. Runs work either way. On one Mac mini a
+short job took about 3.8 s relayed and 2.0 s direct, and `allmyram status`
+for a running job waited until the job ended.
+
+To see whether it is happening now, count the failures one run adds to the
+log. On the Mac, note the log's length:
+
+```sh
+wc -l < ~/Library/Logs/allmyram/runner.log
+```
+
+Run a short job on this runner from a laptop on the same network. Then
+count the failures in the lines after that length, with the number in place
+of `N`:
+
+```sh
+tail -n +$((N + 1)) ~/Library/Logs/allmyram/runner.log | grep -c 'no route to host'
+```
+
+Any count above 0 is a reason to check the Local Network list. If the
+runner is already allowed there, or the list has no entry for it and no +
+button, change nothing: the runner keeps working by relay. Otherwise allow
+it as in step 7 of [Steps](#steps), without restarting, and measure again
+the same way. Leave out `-c` to print the lines, which name the address
+each send went to. If sends to your laptop's address still fail, wait until no
+job is running, restart the runner, and measure once more. On one Mac mini
+the count after allowing and restarting was 0; whether the restart was
+needed wasn't tested. Failures that remain for addresses of another machine
+in the hoard, on a network this Mac can't reach, aren't this problem.
+
+On that Mac mini the allowance was still in force after one upgrade. If the failures come back after an upgrade, check
+the Local Network list again.
 
 ## The job data disk won't mount
 

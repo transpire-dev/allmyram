@@ -25,6 +25,11 @@ import (
 // warden.json names.
 const ContainerdSocket = "/run/allmyram/containerd/containerd.sock"
 
+// RunnerPATH is the runner unit's PATH: systemd's fixed PATH for system
+// services (systemd.exec(5), $PATH), set in the unit so that allmyram-warden
+// install checks git on the PATH the runner will have.
+const RunnerPATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin"
+
 // vmShare is where the Mac VM image's proxy finds the share: the directory the
 // Mac runner shares into the VM.
 const vmShare = "/var/lib/allmyram/share"
@@ -80,6 +85,7 @@ type values struct {
 	NameJSON       string // Name as a JSON string
 	CRISocket      string
 	RegistriesJSON string // the JSON list, or "" for none given
+	RunnerPATH     string
 }
 
 // spec is one output file and the template it comes from.
@@ -118,7 +124,7 @@ func jsonString(s string) (string, error) {
 func Runner(v RunnerValues) ([]File, error) {
 	in := values{
 		BinDir: v.BinDir, WardenGID: v.WardenGID, RunnerUID: v.RunnerUID, RunnerGID: v.RunnerGID,
-		Name: v.Name, CRISocket: ContainerdSocket,
+		Name: v.Name, CRISocket: ContainerdSocket, RunnerPATH: RunnerPATH,
 	}
 	var err error
 	if in.NameJSON, err = jsonString(v.Name); err != nil {

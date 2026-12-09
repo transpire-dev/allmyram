@@ -34,11 +34,16 @@ type PushReport struct {
 }
 
 // ErrActiveKey is Revoke refusing the laptop's own active client key.
-var ErrActiveKey = errors.New("that is the laptop's active client key; replace it with `allmyram rotate-client-key`, which revokes the old key once the new one is in place")
+var ErrActiveKey = errors.New("that is the laptop's active client key")
+
+// activeKeyError is ErrActiveKey saying how to replace the key.
+func (l *Laptop) activeKeyError() error {
+	return fmt.Errorf("%w; replace it with `%s`, which revokes the old key once the new one is in place", ErrActiveKey, l.command("rotate-client-key"))
+}
 
 // fullSetError explains a revocation set at trust.MaxRevocations.
-func fullSetError() error {
-	return fmt.Errorf("%w: run `allmyram init --new-owner` with a new owner key and rejoin every runner, which starts a new set", trust.ErrTooManyRevocations)
+func (l *Laptop) fullSetError() error {
+	return fmt.Errorf("%w: run `%s` with a new owner key and rejoin every runner, which starts a new set", trust.ErrTooManyRevocations, l.command("init", "--new-owner"))
 }
 
 // Revoke has the owner key sign a permanent revocation of key (a prompt),
@@ -59,7 +64,7 @@ func (l *Laptop) Revoke(ctx context.Context, key ssh.PublicKey) (PushReport, err
 		return PushReport{}, err
 	}
 	if bytes.Equal(active.PublicKey().Marshal(), key.Marshal()) {
-		return PushReport{}, ErrActiveKey
+		return PushReport{}, l.activeKeyError()
 	}
 	if err := l.addRevocation(ctx, key); err != nil {
 		return PushReport{}, err
@@ -76,7 +81,7 @@ func (l *Laptop) addRevocation(ctx context.Context, key ssh.PublicKey) error {
 			return nil
 		}
 		if revs.Len() >= trust.MaxRevocations {
-			return fullSetError()
+			return l.fullSetError()
 		}
 		if err := ctx.Err(); err != nil {
 			return err
@@ -85,7 +90,7 @@ func (l *Laptop) addRevocation(ctx context.Context, key ssh.PublicKey) error {
 		if err != nil {
 			return err
 		}
-		o, err := trust.ConnectOwner(socket, revs.Owner())
+		o, err := connectOwner(l.Dir.ConfigPath, socket, revs.Owner())
 		if err != nil {
 			return err
 		}
@@ -125,7 +130,7 @@ func (l *Laptop) SetSink(ctx context.Context, nodeKey key.NodePublic) (PushRepor
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		o, err := trust.ConnectOwner(socket, ownerPub)
+		o, err := connectOwner(l.Dir.ConfigPath, socket, ownerPub)
 		if err != nil {
 			return nil, err
 		}
@@ -244,7 +249,7 @@ func (l *Laptop) RotateClientKey(ctx context.Context, atTerminal bool) (PushRepo
 		return PushReport{}, err
 	}
 	if !revs.Has(oldPub) && revs.Len() >= trust.MaxRevocations {
-		return PushReport{}, fullSetError()
+		return PushReport{}, l.fullSetError()
 	}
 	socket, err := l.Dir.AgentSocket()
 	if err != nil {
@@ -258,7 +263,7 @@ func (l *Laptop) RotateClientKey(ctx context.Context, atTerminal bool) (PushRepo
 	if err := ctx.Err(); err != nil {
 		return PushReport{}, err
 	}
-	o, err := trust.ConnectOwner(socket, revs.Owner())
+	o, err := connectOwner(l.Dir.ConfigPath, socket, revs.Owner())
 	if err != nil {
 		return PushReport{}, err
 	}
@@ -278,7 +283,7 @@ func (l *Laptop) RotateClientKey(ctx context.Context, atTerminal bool) (PushRepo
 	}
 
 	if err := l.addRevocation(ctx, oldPub); err != nil {
-		return PushReport{}, &RotateRevokeError{OldKey: oldPub, Err: err}
+		return PushReport{}, &RotateRevokeError{OldKey: oldPub, Err: err, ConfigPath: l.Dir.ConfigPath}
 	}
 	return l.pushRevocations(ctx)
 }
@@ -289,11 +294,13 @@ func (l *Laptop) RotateClientKey(ctx context.Context, atTerminal bool) (PushRepo
 type RotateRevokeError struct {
 	OldKey ssh.PublicKey
 	Err    error
+	// ConfigPath is the laptop's client config, for the command to run.
+	ConfigPath string
 }
 
 func (e *RotateRevokeError) Error() string {
 	line := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(e.OldKey)))
-	return fmt.Sprintf("could not revoke the old client key: %v; the new key is in place; revoke the old one with: allmyram revoke '%s'", e.Err, line)
+	return fmt.Sprintf("could not revoke the old client key: %v; the new key is in place; revoke the old one with: %s", e.Err, laptopdir.Command(e.ConfigPath, "revoke", line))
 }
 
 func (e *RotateRevokeError) Unwrap() error { return e.Err }
@@ -408,7 +415,7 @@ func (l *Laptop) removeSink(ctx context.Context, name string, sink laptopdir.Sin
 	if held != nil && held.NodeKey.String() == sink.ClientNodeKey {
 		r, err := l.SetSink(ctx, key.NodePublic{})
 		if err != nil {
-			return &r, fmt.Errorf("could not tell the runners there is no sink, so sink %q stays in client.json; run remove again: %w", name, err)
+			return &r, fmt.Errorf("could not tell the runners there is no sink, so sink %q stays in client.json; run `%s` again: %w", name, l.command("remove", name), err)
 		}
 		rep = &r
 	}

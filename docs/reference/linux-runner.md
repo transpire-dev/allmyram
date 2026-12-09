@@ -143,12 +143,45 @@ once the host sets both limits at or above that itself.
   the warden's (`warden_cgroup`,
   `/sys/fs/cgroup/allmyram.slice/allmyram-warden.service`).
 - Stopping the runner stops its jobs and records them `RunnerRestarted`;
-  `TimeoutStopSec=150` leaves room for that. A sandbox that couldn't be
+  `TimeoutStopSec=150` leaves room for that: a run's calls to the
+  warden take at most about 65 s, all runs at once, plus the time to delete
+  its staged files; the runner then gives the sink up to 5 s to confirm what
+  telemetry still holds. A sandbox that couldn't be
   stopped is retried at the next start, with a reminder in the log every
   ten minutes while it keeps failing.
 - The runner and the client refuse to start while `TS_DEBUG_ADDR` is set:
   tailcat then logs connection info, pre-shared key included, outside
   allmyram's log filter.
+
+## Host tools
+
+The runner runs git, from its `PATH`, for every snapshot it receives.
+`allmyram-warden install` (for a runner) and the runner at each start check
+it, so that a host where every job would fail is refused up front.
+
+| Tool | Found | Needs | Why |
+|---|---|---|---|
+| git | on the runner's `PATH`, which its unit sets to systemd's own `PATH` for services, `/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin` | 2.40 or later | the runner checks each snapshot for Git LFS paths with `git check-attr --source`, which git 2.40 added; every other git command and option the runner uses is in git 2.39 |
+
+- **Install** checks the first git on that `PATH` before it changes
+  anything. A git that is missing, fails `git --version` or is too old stops
+  it with exit status 1 and a message that says which (the `PATH` searched,
+  or the git's path and what `--version` said or the version it reported),
+  the version needed and the fix. A version it can't read is printed as a
+  `warning:` and install goes on.
+- **The runner**, at each start, checks before it serves anything. For a
+  refusal it logs `host tools: refusing to start problem="..."`, waits a
+  minute and exits, and systemd starts it again, so a fixed host is noticed
+  within about a minute. An install waiting for the self-check reports
+  `egress self-check: not reached: the runner refused to start over its host
+  tools` and prints the line. A warning is logged as `host tools: warning`
+  and the runner goes on.
+
+An example refusal:
+
+```
+git 2.39.5 at /usr/bin/git is too old. The runner needs git 2.40.0 or later: it receives each snapshot with git receive-pack and checks it for Git LFS paths with `git check-attr --source`, which git 2.40 added. To fix it: install git 2.40 or later with the distribution's package manager.
+```
 
 ## `allmyram-warden install`
 
@@ -191,8 +224,8 @@ self-check. A rerun after any interruption finishes the job, restarting
 only the units whose files, or binaries, are newer than their last start.
 
 Exit status, for a runner: 0 when the egress self-check passed; 1 on a
-failure, a failed self-check, one that couldn't run, or none within 5
-minutes; and 2 on a usage error, or when everything but the runner is
+failure, a [host tool](#host-tools) the runner can't use, a failed
+self-check, one that couldn't run, or none within 5 minutes; and 2 on a usage error, or when everything but the runner is
 installed and the host hasn't joined. For a sink: 0 when it is joined and
 running, 1 on a failure, and 2 on a usage error or when it hasn't joined
 (its unit stays disabled and stopped).
@@ -301,7 +334,7 @@ The runner asks the warden for a measurement of each running job:
 
 | | Totals | Walk |
 |---|---|---|
-| What it reads | `statfs` of `/` and `/tmp`: bytes used, exact | a walk of `/` and `/tmp` naming the 5 largest directories of each (the top level of `/`, each entry directly under `/tmp`) |
+| What it reads | `statfs` of `/` and `/tmp`: bytes used, exact | a walk of `/` and `/tmp` naming the 5 largest directories of each (each directory directly under `/` or `/tmp`, with all below it; a file directly in either is never named) |
 | When | every 10 seconds (`probeEvery`) | when `/tmp` or `/` holds over 256 MiB and has grown since the last walk, and at least a minute after the last (`walkEvery`) |
 | Cost | about 40 ms to start the process | up to 3 seconds per root, of the job's own CPU, and fewer than 2 million entries |
 | Counts | what gVisor holds, in whole pages | only what changed after the job's container started, so the image's own files are left out; allocated bytes, which undercount small files in `/tmp` |
@@ -316,9 +349,10 @@ and says so, and the names it found are then lower bounds.
 
 Totals are of two filesystems: `/` (the root overlay) and `/tmp` when it is
 a tmpfs of its own. Both are gVisor's, which makes `/tmp` its own tmpfs only
-when the image's `/tmp` is empty; with files in it, `/tmp` is part of the root
-overlay and counts as disk. Other mounts, such as a `VOLUME` in the image,
-are in neither figure.
+when the image's `/tmp` is empty and the image declares no `VOLUME` there;
+with files in it, `/tmp` is part of the root overlay and counts as disk.
+Other mounts, such as a `VOLUME` in the image (at `/tmp` too, whatever the
+image has there), are in neither figure.
 
 The intervals and the 256 MiB threshold are constants in the runner, not
 settings. The runner sends the two peaks, never directory names, to the sink:
@@ -354,10 +388,33 @@ reclaimed (their anonymous, shared, kernel and socket memory), less
 `owner_reserve`. It is never negative and never more than the host's memory
 less `owner_reserve`.
 
+## Telemetry buffering
+
+The runner keeps records the sink hasn't confirmed in RAM, and spills them
+to two files in `telemetry/` once they pass 1 MiB or the oldest has waited
+30 s (checked as records are added and batches taken, so a quiet buffer can
+hold them longer). The files share `telemetry_spill_cap` equally. Past the cap it drops the oldest and
+counts them in `allmyram.shipper.dropped`.
+
+- A stopping runner gives the sink 5 s to confirm what it holds, then
+  writes the rest to a spill file for its next start.
+- The runner doesn't save how far the sink has confirmed a spill file. A
+  restart during a backlog sends the leftover file again from its start,
+  including the part the sink confirmed: normally up to half of
+  `telemetry_spill_cap` (32 MiB by default), and more if the cap was lowered
+  since the file was written. The sink's files can then hold the
+  same record twice.
+- If `telemetry/` can't be opened at start, the runner logs an error once
+  and runs without telemetry, retrying every `heartbeat_interval`. A
+  run's job output is followed if its log path is first reported while
+  the buffer is open and a sink is set, or if the run has a read position
+  saved from before that the recovery kept (retiring the sink during the
+  outage clears them); a path reported during the outage is skipped.
+
 ## Logs
 
-The runner's journal holds every egress proxy decision and each self-check
-result (with its detail only for a check that failed); those stay in the journal only. Lines from the runner's handling of
+The runner's journal holds any [host tool](#host-tools) problem, every
+egress proxy decision and each self-check result (with its detail only for a check that failed); those stay in the journal only. Lines from the runner's handling of
 runs, at Info and above, also go to the sink.
 
 ```sh

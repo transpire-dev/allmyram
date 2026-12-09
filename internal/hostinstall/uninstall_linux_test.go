@@ -7,6 +7,8 @@ package hostinstall
 
 import (
 	"bytes"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -49,6 +51,25 @@ func TestRemoveTreeLeavesWhatASymlinkPointsTo(t *testing.T) {
 	}
 	if !exists(keep) {
 		t.Error("removing the tree followed a symlink out of it")
+	}
+}
+
+// A dangling symlink given as the tree is itself removed: it exists, though
+// nothing is at its target.
+func TestRemoveTreeRemovesADanglingSymlink(t *testing.T) {
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(filepath.Join(t.TempDir(), "gone"), link); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := removeTree(link, &out); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(link); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the dangling symlink is still there (lstat: %v)", err)
+	}
+	if !strings.Contains(out.String(), "removed "+link) {
+		t.Errorf("output %q does not say it removed %s", out.String(), link)
 	}
 }
 

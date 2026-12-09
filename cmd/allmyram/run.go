@@ -51,8 +51,11 @@ var stdinIsTerminal = func() bool { return term.IsTerminal(int(os.Stdin.Fd())) }
 
 // loadClient makes sure of the client certificate, renewing the day key early
 // when atTerminal, and loads the client for the named runner from configPath,
-// or from the default config when configPath is empty.
-func loadClient(configPath, runner string, verbose, atTerminal bool, stderr io.Writer) (*client.Client, error) {
+// or from the default config when configPath is empty. With renewSink it then
+// renews the sink's host certificate if that is due (see
+// owner.Laptop.RenewSinkCertIfDue); cancel leaves it off, since a cancel
+// must reach the runner without waiting on the sink.
+func loadClient(configPath, runner string, verbose, atTerminal, renewSink bool, stderr io.Writer) (*client.Client, error) {
 	if configPath == "" {
 		var err error
 		if configPath, err = laptopdir.DefaultConfigPath(); err != nil {
@@ -64,10 +67,25 @@ func loadClient(configPath, runner string, verbose, atTerminal bool, stderr io.W
 		return nil, err
 	}
 	c, err := client.Load(configPath, runner, opts)
-	if err == nil && verbose {
+	if err != nil {
+		return nil, err
+	}
+	if verbose {
 		c.LogTailcat(stderr)
 	}
-	return c, err
+	// The sink otherwise renews only when an owner command reaches it. It
+	// comes after Load, which reads the client certificate: should that
+	// expire while the sink is tried, the runner connection refreshes it. A
+	// failure here is a warning; the runner command goes on.
+	if renewSink {
+		if laptop, err := owner.Open(configPath); err == nil {
+			laptop.Warn = stderr
+			laptop.RenewSinkCertIfDue(context.Background())
+		} else {
+			fmt.Fprintf(stderr, "allmyram: warning: could not check the sink's host certificate: %v\n", err)
+		}
+	}
+	return c, nil
 }
 
 // clientOptions makes sure the laptop at configPath has a valid client
@@ -496,7 +514,7 @@ func runRun(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 	printNotices(opts.job, stderr)
-	c, err := loadClient(opts.config, opts.runner, opts.verbose, stdinIsTerminal(), stderr)
+	c, err := loadClient(opts.config, opts.runner, opts.verbose, stdinIsTerminal(), true, stderr)
 	if err != nil {
 		fmt.Fprintf(stderr, "allmyram run: %v\n", err)
 		return client.ExitFailed
@@ -559,7 +577,7 @@ func runAttach(args []string, stdout, stderr io.Writer) int {
 	if !ok {
 		return code
 	}
-	c, err := loadClient(config, runner, verbose, stdinIsTerminal(), stderr)
+	c, err := loadClient(config, runner, verbose, stdinIsTerminal(), true, stderr)
 	if err != nil {
 		fmt.Fprintf(stderr, "allmyram attach: %v\n", err)
 		return client.ExitFailed
@@ -572,12 +590,12 @@ func runAttach(args []string, stdout, stderr io.Writer) int {
 
 func runStatus(args []string, stdout, stderr io.Writer) int {
 	config, runner, runID, verbose, code, ok := runCommandFlags("status",
-		"to print a run's state as JSON: run_id, state (Starting, WaitingForServices, Running, Exited or Stopped), exit_code, reason, detail (why a run failed to start), waiting_for (the services whose health a WaitingForServices run still waits on), created, finished, teardown_pending (the run ended but its sandbox is not stopped yet) pads (what became of its scratch pads) and usage (memory and CPU peaks, and what /tmp held and the disk outside /workspace and pads wrote, from a runner that measures them).",
+		"to print a run's state as JSON: run_id, state (Starting, WaitingForServices, Running, Exited or Stopped), exit_code, reason, detail (why a run failed to start), waiting_for (the services whose health a WaitingForServices run still waits on), created, finished, teardown_pending (the run ended but its sandbox is not stopped yet), pads (what became of its scratch pads) and usage (the memory peak, CPU time, and the most /tmp held and the disk outside /workspace and pads had written, so far for a run that is going, from a runner that measures them).",
 		args, stderr, 2)
 	if !ok {
 		return code
 	}
-	c, err := loadClient(config, runner, verbose, stdinIsTerminal(), stderr)
+	c, err := loadClient(config, runner, verbose, stdinIsTerminal(), true, stderr)
 	if err == nil {
 		err = c.Status(context.Background(), runID, stdout)
 	}
@@ -595,7 +613,7 @@ func runCancel(args []string, stdout, stderr io.Writer) int {
 	if !ok {
 		return code
 	}
-	c, err := loadClient(config, runner, verbose, stdinIsTerminal(), stderr)
+	c, err := loadClient(config, runner, verbose, stdinIsTerminal(), false, stderr)
 	if err == nil {
 		err = c.Cancel(context.Background(), runID)
 	}

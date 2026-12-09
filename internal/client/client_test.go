@@ -30,6 +30,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"allmyram.org/internal/crilog"
+	"allmyram.org/internal/laptopdir"
 	"allmyram.org/internal/runner"
 	"allmyram.org/internal/skew"
 	"allmyram.org/internal/sshsrv"
@@ -502,6 +503,10 @@ func newHostCertFor(t *testing.T, day trust.DayKey, hostKey ssh.Signer, principa
 // the rig's owner and day key, owner.pub, and a client.json naming the rig's
 // runner (and extraRunners, whose host_key defaults to the rig's), and
 // returns the config's path.
+// cfg is " --config PATH" for the rig's client config, which is not the
+// default config, as the hints name it.
+func (g *rig) cfg() string { return " --config " + laptopdir.ShellWord(g.configPath) }
+
 func (g *rig) writeClientConfig(dir string, extraRunners map[string]map[string]string) string {
 	g.t.Helper()
 	_, priv, err := ed25519.GenerateKey(rand.Reader)
@@ -939,7 +944,7 @@ func TestGivesUpOnUnreachableRunner(t *testing.T) {
 	}
 	ids := g.backend.runIDs()
 	msg := stderr.String()
-	if len(ids) != 1 || !strings.Contains(msg, `"smaug"`) || !strings.Contains(msg, ids[0]) || !strings.Contains(msg, "allmyram attach --runner smaug "+ids[0]) {
+	if len(ids) != 1 || !strings.Contains(msg, `"smaug"`) || !strings.Contains(msg, ids[0]) || !strings.Contains(msg, "allmyram attach"+g.cfg()+" --runner smaug "+ids[0]) {
 		t.Errorf("stderr %q should name the runner, the run and how to reattach", msg)
 	}
 	if !strings.Contains(msg, "last heard from it at") {
@@ -1328,7 +1333,7 @@ func TestLoadRefusesExposedOrMissingSecrets(t *testing.T) {
 	}{
 		{"readable SSH key", func() error { return os.Chmod(key, 0o644) }, func() error { return os.Chmod(key, 0o600) }, []string{key, "0600"}},
 		{"readable tailcat key", func() error { return os.Chmod(tailcatKey, 0o640) }, func() error { return os.Chmod(tailcatKey, 0o600) }, []string{tailcatKey, "0600"}},
-		{"missing tailcat key", func() error { return os.Rename(tailcatKey, tailcatKey+".away") }, func() error { return os.Rename(tailcatKey+".away", tailcatKey) }, []string{tailcatKey, "allmyram invite --config " + shellWord(g.configPath)}},
+		{"missing tailcat key", func() error { return os.Rename(tailcatKey, tailcatKey+".away") }, func() error { return os.Rename(tailcatKey+".away", tailcatKey) }, []string{tailcatKey, "allmyram invite --config " + laptopdir.ShellWord(g.configPath)}},
 	} {
 		if err := tc.spoil(); err != nil {
 			t.Fatal(err)
@@ -1433,8 +1438,8 @@ func TestLoadRefusesExpiredCertificate(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(cfgDir, "client-cert.pub"), ssh.MarshalAuthorizedKey(cert), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Load(g.configPath, runnerName, Options{}); err == nil || !strings.Contains(err.Error(), "expired") {
-		t.Errorf("expired client certificate: %v", err)
+	if _, err := Load(g.configPath, runnerName, Options{}); err == nil || !strings.Contains(err.Error(), "expired") || !strings.Contains(err.Error(), "`allmyram renew-day-key"+g.cfg()+"`") {
+		t.Errorf("expired client certificate: %v, want a refusal naming renew-day-key with the config", err)
 	}
 }
 
@@ -1669,10 +1674,10 @@ func TestInterruptWithTheRunnerGone(t *testing.T) {
 	g.drop()
 	signalSelf(t, syscall.SIGINT)
 	got := waitCode(t, code, 10*time.Second)
-	if got != ExitRunnerLost || !strings.Contains(stderr.String(), "could not confirm") || !strings.Contains(stderr.String(), "allmyram attach --runner "+runnerName) {
+	if got != ExitRunnerLost || !strings.Contains(stderr.String(), "could not confirm") || !strings.Contains(stderr.String(), "allmyram attach"+g.cfg()+" --runner "+runnerName) {
 		t.Errorf("exit %d, stderr %q; want 126, the failure and the attach hint", got, stderr.String())
 	}
-	if ids := g.backend.runIDs(); len(ids) != 1 || !strings.Contains(stderr.String(), "allmyram cancel --runner "+runnerName+" "+ids[0]) {
+	if ids := g.backend.runIDs(); len(ids) != 1 || !strings.Contains(stderr.String(), "allmyram cancel"+g.cfg()+" --runner "+runnerName+" "+ids[0]) {
 		t.Errorf("stderr %q; want a cancel hint naming the runner and run %v", stderr.String(), ids)
 	}
 }
@@ -1698,7 +1703,7 @@ func TestSecondInterruptStopsWaiting(t *testing.T) {
 	<-cancelEntered
 	signalSelf(t, syscall.SIGINT)
 	got := waitCode(t, code, 5*time.Second)
-	if got != ExitRunnerLost || !strings.Contains(stderr.String(), "stopped waiting") || !strings.Contains(stderr.String(), "allmyram attach --runner "+runnerName) {
+	if got != ExitRunnerLost || !strings.Contains(stderr.String(), "stopped waiting") || !strings.Contains(stderr.String(), "allmyram attach"+g.cfg()+" --runner "+runnerName) {
 		t.Errorf("exit %d, stderr %q; want 126 and the attach hint", got, stderr.String())
 	}
 }
@@ -1857,22 +1862,6 @@ func TestInterruptedSubmitThatWasRefused(t *testing.T) {
 	}
 }
 
-func TestShellWord(t *testing.T) {
-	for in, want := range map[string]string{
-		"/home/g/.config/allmyram/client.json": "/home/g/.config/allmyram/client.json",
-		"a=b":                                  "a=b",
-		// zsh expands a leading = to a command's path.
-		"=ls":        "'=ls'",
-		"with space": "'with space'",
-		"it's":       `'it'\''s'`,
-		"":           "''",
-	} {
-		if got := shellWord(in); got != want {
-			t.Errorf("shellWord(%q) = %s, want %s", in, got, want)
-		}
-	}
-}
-
 // What a job writes while it is being stopped after Ctrl-C reaches the user
 // before the client exits.
 func TestInterruptShowsOutputWrittenDuringTheStop(t *testing.T) {
@@ -1930,8 +1919,26 @@ func TestCancelFailedButTheTeardownFinished(t *testing.T) {
 	if code := c.Run(context.Background(), RunRequest{Dir: dir, Job: testJob(), Self: os.Args[0]}, io.Discard, io.Discard); code != 3 {
 		t.Fatalf("run exited %d", code)
 	}
+	runID := g.backend.runIDs()[0]
+	// Run returns as soon as the job's own exit is recorded, which is before
+	// the runner has stopped the sandbox and removed the staged workspace.
+	// This test is about a teardown that has finished, so it waits for that.
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		out, err := c.call(context.Background(), "status "+runID, nil)
+		var st struct {
+			TeardownPending bool `json:"teardown_pending"`
+		}
+		if err == nil && json.Unmarshal(out, &st) == nil && !st.TeardownPending {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the run's teardown did not finish: status %s, %v", out, err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	var stdout, stderr bytes.Buffer
-	f := &follower{c: c, runID: g.backend.runIDs()[0], stdout: &stdout, stderr: &stderr, offsets: map[string]int64{}}
+	f := &follower{c: c, runID: runID, stdout: &stdout, stderr: &stderr, offsets: map[string]int64{}}
 	if code := f.cancelRun(); code != 3 || strings.Contains(stderr.String(), "could not stop its sandbox") {
 		t.Errorf("exit %d, stderr %q; want the run's own exit 3 and no teardown complaint", code, stderr.String())
 	}
@@ -2095,6 +2102,26 @@ func TestPadWarnings(t *testing.T) {
 		}
 		if !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("%s: stderr lines %q, want %q", name, got, tc.want)
+		}
+	}
+}
+
+// The hint naming `allmyram status` carries --config when the client was
+// loaded from a config other than the default, and only then.
+func TestPadsPendingHintNamesTheConfig(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	for name, tc := range map[string]struct{ configPath, want string }{
+		"default":     {filepath.Join(home, ".config", "allmyram", "client.json"), "see allmyram status --runner smaug r-1\n"},
+		"unspecified": {"", "see allmyram status --runner smaug r-1\n"},
+		"other":       {"/srv/laptop/client.json", "see allmyram status --config /srv/laptop/client.json --runner smaug r-1\n"},
+		"needs quote": {"/srv/my laptop/client.json", "see allmyram status --config '/srv/my laptop/client.json' --runner smaug r-1\n"},
+	} {
+		var stderr bytes.Buffer
+		f := &follower{c: &Client{name: runnerName, configPath: tc.configPath}, runID: "r-1", stderr: &stderr}
+		f.conclude(finalLine{State: runner.Exited, Reason: "Completed", PadsPending: true})
+		if !strings.HasSuffix(stderr.String(), tc.want) {
+			t.Errorf("%s: stderr %q, want it to end %q", name, stderr.String(), tc.want)
 		}
 	}
 }

@@ -56,8 +56,8 @@ var (
 	ErrRefused = errors.New("join: the owner refused the join; nothing was written")
 	// ErrClientKeyRevoked is the laptop's error when the runner holds a
 	// revocation of the laptop's active client key. Nothing was written.
-	ErrClientKeyRevoked = errors.New("join: the runner holds a revocation of this laptop's client key; " +
-		"run `allmyram rotate-client-key`, then join again")
+	// The caller that knows which laptop this is adds the way forward.
+	ErrClientKeyRevoked = errors.New("join: the runner holds a revocation of this laptop's client key; nothing was written")
 	// ErrLaptopKeyRevoked is the runner's error for the same case.
 	ErrLaptopKeyRevoked = errors.New("join: the laptop's client key is revoked on this runner; " +
 		"run `allmyram rotate-client-key` on the laptop, then join again; nothing was written")

@@ -29,6 +29,7 @@ import (
 
 	"allmyram.org/internal/egress"
 	"allmyram.org/internal/limavm"
+	"allmyram.org/internal/preflight"
 	"allmyram.org/internal/runner"
 	"allmyram.org/internal/selfcheck"
 	"allmyram.org/internal/skew"
@@ -62,6 +63,14 @@ func serveRunner(ctx context.Context, configPath string, proxyLog io.Writer) err
 	slog.Info("allmyram runner starting", "version", version.Version())
 	cfg, err := runner.LoadConfig(configPath)
 	if err != nil {
+		return err
+	}
+	if err := checkHostTools(ctx, cfg, slog.Default(), hostToolsHold); err != nil {
+		// Stopped during the check or its hold: a clean exit, so that systemd
+		// doesn't restart a runner that was asked to stop.
+		if ctx.Err() != nil {
+			return nil
+		}
 		return err
 	}
 	id, err := loadRunnerIdentity(cfg)
@@ -145,6 +154,47 @@ func serveRunner(ctx context.Context, configPath string, proxyLog io.Writer) err
 		return fmt.Errorf("egress proxy: %w", err)
 	}
 }
+
+// hostToolsHold is how long a runner whose host tools refuse waits before it
+// exits. systemd restarts the runner 5 seconds after it fails and launchd 10
+// seconds after it exits; without the wait each restart would log the same
+// refusal again. A fixed host is noticed at the next start.
+var hostToolsHold = time.Minute
+
+// checkHostTools checks the host tools the runner runs, as it will run them:
+// git from its own PATH and, on a Mac, limactl at cfg.Limactl. It logs each
+// problem, and when one refuses it waits hold (or until ctx ends) and returns
+// the refusal.
+func checkHostTools(ctx context.Context, cfg runner.Config, log *slog.Logger, hold time.Duration) error {
+	limactl := ""
+	if cfg.Backend == runner.BackendLima {
+		limactl = cfg.Limactl
+	}
+	problems := preflight.Check(ctx, os.Environ(), limactl)
+	// A stop while a tool was answering is a stop: the tool's failure to
+	// answer says nothing about it.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	for _, p := range problems {
+		if p.Refuse {
+			log.Error(selfcheck.HostToolsRefusedMsg, "problem", p.Message)
+		} else {
+			log.Warn(hostToolsWarnMsg, "problem", p.Message)
+		}
+	}
+	err := preflight.Refusal(problems)
+	if err == nil {
+		return nil
+	}
+	select {
+	case <-ctx.Done():
+	case <-time.After(hold):
+	}
+	return err
+}
+
+const hostToolsWarnMsg = "host tools: warning"
 
 // runnerIdentity is what the runner proves itself and admits clients with:
 // its host key and the owner-signed certificate and revocations it holds,

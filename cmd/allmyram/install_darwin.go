@@ -30,6 +30,7 @@ import (
 	"allmyram.org/internal/hosttrust"
 	"allmyram.org/internal/join"
 	"allmyram.org/internal/limavm"
+	"allmyram.org/internal/preflight"
 	"allmyram.org/internal/runner"
 	"allmyram.org/internal/selfcheck"
 	"allmyram.org/internal/trust"
@@ -54,7 +55,7 @@ const (
 	imageLimit = downloadTimeout + 10*time.Minute
 )
 
-const installWhen = `on an Apple-silicon Mac, as its owner (never root or sudo), to install or upgrade it as an allmyram runner. It copies this binary into ~/Library/Application Support/allmyram, which also keeps --limactl, --name, --host-key and --registries so a rerun can omit them, writes the runner's config and the LaunchAgent name.allmyram.runner, restarts the agent and waits up to 5 minutes for the runner's start-up egress self-check. On a Mac's first start the runner first downloads the VM image (about 270 MB); the wait for the self-check begins when the image is ready, and the download itself is waited for for up to 40 minutes.
+const installWhen = `on an Apple-silicon Mac, as its owner (never root or sudo), to install or upgrade it as an allmyram runner. It first checks the tools the runner runs, as the agent will run them, and changes nothing if one would fail every job: git 2.40 or later on the agent's PATH (/usr/bin:/bin:/usr/sbin:/sbin, so /usr/bin/git, whatever this shell finds) and limactl at --limactl, Lima 2.3 or later. It copies this binary into ~/Library/Application Support/allmyram, which also keeps --limactl, --name, --host-key and --registries so a rerun can omit them, writes the runner's config and the LaunchAgent name.allmyram.runner, restarts the agent and waits up to 5 minutes for the runner's start-up egress self-check. On a Mac's first start the runner first downloads the VM image (about 270 MB); the wait for the self-check begins when the image is ready, and the download itself is waited for for up to 40 minutes.
 
 With --join it joins the owner's hoard by invite, as allmyram-warden install --join does on Linux: run allmyram invite on the laptop, paste the invite here when asked (or give it as one line of stdin), compare the fingerprint shown here with the laptop's, and approve on the laptop. The join keeps the host certificate, the revocations and trust.json (owner key, allowed client node keys) in that directory. Without a join (now or on an earlier run) it installs everything but the agent, says what to do next, and exits 2.
 
@@ -113,6 +114,7 @@ type installPlan struct {
 	// dropCert: the host key changes, so the stored host certificate names a
 	// key the runner won't hold.
 	dropCert bool
+	warnings []string
 }
 
 // installJoin joins the runner by invite. Tests replace it, to join over a
@@ -165,6 +167,9 @@ func runInstall(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	plan, err := planInstall(l, in)
 	if err != nil {
 		return fail(err)
+	}
+	for _, w := range plan.warnings {
+		fmt.Fprintf(stdout, "warning: %s\n", w)
 	}
 	agent := launchAgentService{domain: fmt.Sprintf("gui/%d", os.Getuid())}
 	if !*noLaunchd {
@@ -280,6 +285,15 @@ func planInstall(l installLayout, in installInputs) (installPlan, error) {
 	}
 	if fi, err := os.Stat(p.limactl); err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm()&0o111 == 0 {
 		return p, fmt.Errorf("--limactl %s is not an executable file", p.limactl)
+	}
+	// The runner's tools as the agent will run them: git from the agent's
+	// PATH, in the agent's environment, and limactl at the path given.
+	problems := preflight.Check(context.Background(), launchAgentEnv(os.Getenv), p.limactl)
+	if err := preflight.Refusal(problems); err != nil {
+		return p, err
+	}
+	for _, pr := range problems {
+		p.warnings = append(p.warnings, pr.Message)
 	}
 
 	if p.name, err = inputOrStored(in.name, l.file("runner-name")); err != nil {
@@ -483,7 +497,7 @@ func copySelf(dest string) error {
 // writeLaunchAgent writes the agent's plist, checked by plutil first when it
 // is there, so a plist launchd can't read never replaces a working one.
 func writeLaunchAgent(l installLayout) error {
-	b, err := renderLaunchAgent(launchAgent{Binary: l.binary(), Config: l.config(), StateDir: l.state, Log: l.log()})
+	b, err := renderLaunchAgent(launchAgent{Binary: l.binary(), Config: l.config(), StateDir: l.state, Log: l.log(), Path: launchAgentPATH})
 	if err != nil {
 		return err
 	}
@@ -549,9 +563,32 @@ var launchAgentText string
 var launchAgentTmpl = template.Must(template.New("launchagent.plist.tmpl").
 	Funcs(template.FuncMap{"xml": xmlText}).Parse(launchAgentText))
 
-// launchAgent is what the agent's plist names.
+// launchAgent is what the agent's plist names. Path is its PATH.
 type launchAgent struct {
-	Binary, Config, StateDir, Log string
+	Binary, Config, StateDir, Log, Path string
+}
+
+// launchAgentPATH is the runner's PATH, written into its plist: the one
+// launchd gives an agent that sets none, _PATH_STDPATH in the macOS SDK's
+// <paths.h>. Setting it in the plist means the install checks the git the
+// agent will run (/usr/bin/git, whatever the installing shell's PATH finds),
+// and keeps it so should launchd's default change. Tests point it at stand-in
+// tools.
+var launchAgentPATH = "/usr/bin:/bin:/usr/sbin:/sbin"
+
+// launchAgentEnv is the environment launchd starts the agent in, as far as
+// the runner's tools can tell: launchAgentPATH, and the owner's own HOME,
+// USER, LOGNAME, SHELL and TMPDIR, which launchd sets too. Nothing else of
+// the installing shell's comes through; DEVELOPER_DIR, for one, would make
+// /usr/bin/git run another git than the agent's.
+func launchAgentEnv(getenv func(string) string) []string {
+	env := []string{"PATH=" + launchAgentPATH}
+	for _, k := range []string{"HOME", "USER", "LOGNAME", "SHELL", "TMPDIR"} {
+		if v := getenv(k); v != "" {
+			env = append(env, k+"="+v)
+		}
+	}
+	return env
 }
 
 func (launchAgent) Label() string { return launchAgentLabel }
@@ -623,6 +660,7 @@ const (
 	verdictPassed
 	verdictFailed
 	verdictAgentGone
+	verdictToolsRefused
 )
 
 func (v verdict) String() string {
@@ -633,6 +671,8 @@ func (v verdict) String() string {
 		return "failed"
 	case verdictAgentGone:
 		return "not reached: the agent is not loaded"
+	case verdictToolsRefused:
+		return "not reached: the runner refused to start over its host tools"
 	default:
 		return "no verdict in time"
 	}
@@ -662,8 +702,9 @@ func imageDownloading(text []byte) bool {
 // log at path, reading only what was written after offset start (earlier
 // runs logged their own checks). A failing check makes the backend rebuild
 // the VM and check again, so a passed=false report is not final: the verdict
-// is a report with passed=true, or warmInBackground's failure line. The wait
-// ends early when loaded reports the agent gone.
+// is a report with passed=true, or warmInBackground's failure line, or a host
+// tool refusal, after which that start runs no check. The wait ends early
+// when loaded reports the agent gone.
 //
 // On a first start the runner downloads the VM image before it can check
 // anything. While it does, the limit does not run, but the wait ends
@@ -680,6 +721,8 @@ func waitForVerdict(path string, start int64, loaded func() bool, limit, downloa
 			return verdictPassed
 		case selfcheck.FailedLine.Match(text):
 			return verdictFailed
+		case selfcheck.HostToolsRefusedLine.Match(text):
+			return verdictToolsRefused
 		case !loaded():
 			return verdictAgentGone
 		}

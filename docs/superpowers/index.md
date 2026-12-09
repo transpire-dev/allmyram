@@ -17,6 +17,10 @@ merges, so none are listed; git history keeps them.
 - [Acceptance: the laptop, smaug and a Mac mini](../acceptance/client-tunnel.md) (2026-12-07)
 - The evidence is [experiment 38](../experiments/38-two-clients-one-tailcat-key.md).
 
+## The cluster-integration head
+
+- [Acceptance of the head on smaug and onyx](../acceptance/cluster-head.md) (2026-12-07)
+
 ## Jobs from Compose
 
 - [Design](specs/2026-11-30-compose-jobs-design.md) (2026-11-30)

@@ -70,6 +70,23 @@ func (l *Laptop) ClockOffset() skew.Offset {
 	return skew.LaptopOffset(l.Dir.File(laptopdir.ClockOffsetFile), skew.NTPServer(cfg.NTPServer), query, l.Now())
 }
 
+// command is the command line to tell the user to run for this laptop: it
+// names the laptop's config unless that is the default.
+func (l *Laptop) command(sub string, args ...string) string {
+	return laptopdir.Command(l.Dir.ConfigPath, sub, args...)
+}
+
+// connectOwner is trust.ConnectOwner for the laptop whose config is
+// configPath; when the agent lacks the owner key it says how to start over.
+func connectOwner(configPath, socket string, pub ssh.PublicKey) (*trust.Owner, error) {
+	o, err := trust.ConnectOwner(socket, pub)
+	if errors.Is(err, trust.ErrOwnerKeyMissing) {
+		err = fmt.Errorf("%w. If it is lost, make a new key with the \"current biometry\" unlock mode in Secretive, run `%s`, then rejoin each runner",
+			err, laptopdir.Command(configPath, "init", "--new-owner"))
+	}
+	return o, err
+}
+
 // Open opens the laptop directory that holds the config at configPath.
 func Open(configPath string) (*Laptop, error) {
 	d, err := laptopdir.Open(configPath)

@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/sys/unix"
 	runtimeapi "k8s.io/cri-api/pkg/apis/runtime/v1"
 
 	"allmyram.org/internal/cri"
@@ -81,13 +82,21 @@ func probeJSON(t *testing.T, report probe.Report) []byte {
 	return b
 }
 
-func fsInfo(used uint64) *probe.FSInfo { return &probe.FSInfo{TotalBytes: 1 << 40, UsedBytes: used} }
+// fsInfo is the root overlay as gVisor's statfs reports it; tmpfsInfo is the
+// tmpfs gVisor mounts at an empty /tmp.
+func fsInfo(used uint64) *probe.FSInfo {
+	return &probe.FSInfo{TotalBytes: 1 << 40, UsedBytes: used, Type: unix.OVERLAYFS_SUPER_MAGIC}
+}
+
+func tmpfsInfo(used uint64) *probe.FSInfo {
+	return &probe.FSInfo{TotalBytes: 1 << 40, UsedBytes: used, Type: unix.TMPFS_MAGIC}
+}
 
 func TestProbeStatfsReportsWhatTheOverlayAndTmpHold(t *testing.T) {
 	client, fake, run := probedRun(t, time.Now())
 	fake.execResult = fakeExec{stdout: probeJSON(t, probe.Report{Roots: []probe.RootReport{
 		{Path: "/", Device: 1, Filesystem: fsInfo(300 << 20)},
-		{Path: "/tmp", Device: 2, Filesystem: fsInfo(1300 << 20)},
+		{Path: "/tmp", Device: 2, Filesystem: tmpfsInfo(1300 << 20)},
 	}})}
 	resp, err := client.Probe(context.Background(), ProbeRequest{RunID: run})
 	if err != nil {
@@ -112,7 +121,7 @@ func TestProbeWalkNamesTheLargestDirectoriesSinceTheContainerStarted(t *testing.
 	client, fake, run := probedRun(t, started)
 	fake.execResult = fakeExec{stdout: probeJSON(t, probe.Report{Roots: []probe.RootReport{
 		{Path: "/", Device: 1, Filesystem: fsInfo(5 << 20), Walk: &probe.WalkResult{Largest: []probe.Dir{{Path: "/var", AllocatedBytes: 4 << 20}}}},
-		{Path: "/tmp", Device: 2, Filesystem: fsInfo(1300 << 20), Walk: &probe.WalkResult{Truncated: true, TruncatedBy: "time",
+		{Path: "/tmp", Device: 2, Filesystem: tmpfsInfo(1300 << 20), Walk: &probe.WalkResult{Truncated: true, TruncatedBy: "time",
 			Largest: []probe.Dir{{Path: "/tmp/.rustup", AllocatedBytes: 1200 << 20}, {Path: "/tmp/x", AllocatedBytes: 10 << 20}}}},
 	}})}
 	resp, err := client.Probe(context.Background(), ProbeRequest{RunID: run, Walk: true})
@@ -150,12 +159,52 @@ func TestProbeCountsATmpThatIsPartOfTheOverlayAsDisk(t *testing.T) {
 	}
 }
 
+// An image that declares VOLUME /tmp gets a host directory there, bind
+// mounted through gVisor's gofer: another device from /, but disk, and
+// statfs reports the host filesystem's use. It is in neither figure.
+func TestProbeCountsATmpVolumeAsNeitherMemoryNorTheOverlay(t *testing.T) {
+	client, fake, run := probedRun(t, time.Now())
+	fake.execResult = fakeExec{stdout: probeJSON(t, probe.Report{Roots: []probe.RootReport{
+		{Path: "/", Device: 1, Filesystem: fsInfo(5 << 20), Walk: &probe.WalkResult{Largest: []probe.Dir{{Path: "/var", AllocatedBytes: 4 << 20}}}},
+		{Path: "/tmp", Device: 3, Filesystem: &probe.FSInfo{TotalBytes: 1 << 40, UsedBytes: 400 << 30, Type: unix.V9FS_MAGIC},
+			Walk: &probe.WalkResult{Largest: []probe.Dir{{Path: "/tmp/data", AllocatedBytes: 300 << 20}}}},
+	}})}
+	resp, err := client.Probe(context.Background(), ProbeRequest{RunID: run, Walk: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.TmpBytes != 0 || resp.OverlayBytes != 5<<20 {
+		t.Errorf("Probe = %+v, want nothing in memory and the overlay's 5 MiB on disk", resp)
+	}
+	if want := []ProbeDir{{"/var", 4 << 20, false}}; !slices.Equal(resp.Largest, want) {
+		t.Errorf("largest = %+v, want %+v: the volume's files are not the job's discarded ones", resp.Largest, want)
+	}
+}
+
+// A job started before the warden was upgraded keeps the earlier probe's
+// file mounted, and that probe reports no filesystem type: a /tmp on its own
+// device is then taken for gVisor's tmpfs, as that probe's warden took it.
+func TestProbeFromAnEarlierBuildCountsATmpOfItsOwnAsMemory(t *testing.T) {
+	client, fake, run := probedRun(t, time.Now())
+	fake.execResult = fakeExec{stdout: probeJSON(t, probe.Report{Roots: []probe.RootReport{
+		{Path: "/", Device: 1, Filesystem: &probe.FSInfo{TotalBytes: 1 << 40, UsedBytes: 5 << 20}},
+		{Path: "/tmp", Device: 2, Filesystem: &probe.FSInfo{TotalBytes: 1 << 40, UsedBytes: 300 << 20}},
+	}})}
+	resp, err := client.Probe(context.Background(), ProbeRequest{RunID: run})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.TmpBytes != 300<<20 || resp.OverlayBytes != 5<<20 {
+		t.Errorf("Probe = %+v, want 300 MiB in memory and 5 MiB on disk", resp)
+	}
+}
+
 // A walk that could not keep every directory says its names are partial.
 func TestProbeSaysWhenTheWalkCouldNotKeepEveryDirectory(t *testing.T) {
 	client, fake, run := probedRun(t, time.Now())
 	fake.execResult = fakeExec{stdout: probeJSON(t, probe.Report{Roots: []probe.RootReport{
 		{Path: "/", Device: 1, Filesystem: fsInfo(1), Walk: &probe.WalkResult{LargestIncomplete: true}},
-		{Path: "/tmp", Device: 2, Filesystem: fsInfo(1), Walk: &probe.WalkResult{}},
+		{Path: "/tmp", Device: 2, Filesystem: tmpfsInfo(1), Walk: &probe.WalkResult{}},
 	}})}
 	resp, err := client.Probe(context.Background(), ProbeRequest{RunID: run, Walk: true})
 	if err != nil || !resp.Truncated {

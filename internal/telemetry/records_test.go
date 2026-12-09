@@ -158,6 +158,29 @@ func TestHeartbeatNamesAndValues(t *testing.T) {
 		t.Errorf("idle_cores = %v", got)
 	}
 
+	for name, want := range map[string]int64{
+		"allmyram.runner.memory": 100, "allmyram.warden.memory": 200,
+		"allmyram.shipper.ram": 300, "allmyram.shipper.spill": 400,
+	} {
+		g := ms[name].GetGauge()
+		if g == nil || len(g.DataPoints) != 1 {
+			t.Errorf("%s is %v, want a gauge of one point", name, ms[name])
+			continue
+		}
+		if got := g.DataPoints[0].GetAsInt(); got != want {
+			t.Errorf("%s = %d, want %d", name, got, want)
+		}
+	}
+	for name, m := range ms {
+		if g := m.GetGauge(); g != nil {
+			for _, p := range g.DataPoints {
+				if p.TimeUnixNano != uint64(h.At.UnixNano()) {
+					t.Errorf("%s point at %d, want %d", name, p.TimeUnixNano, h.At.UnixNano())
+				}
+			}
+		}
+	}
+
 	press := ms["allmyram.host.memory.pressure"].GetGauge().DataPoints
 	if len(press) != 2 {
 		t.Fatalf("memory pressure points = %d, want 2", len(press))
@@ -185,8 +208,8 @@ func TestHeartbeatNamesAndValues(t *testing.T) {
 			t.Errorf("%s is not a Sum", name)
 			continue
 		}
-		if s.AggregationTemporality != metricspb.AggregationTemporality_AGGREGATION_TEMPORALITY_DELTA {
-			t.Errorf("%s temporality = %v, want DELTA", name, s.AggregationTemporality)
+		if s.AggregationTemporality != metricspb.AggregationTemporality_AGGREGATION_TEMPORALITY_DELTA || !s.IsMonotonic {
+			t.Errorf("%s temporality = %v, monotonic %v; want a monotonic DELTA", name, s.AggregationTemporality, s.IsMonotonic)
 		}
 		p := s.DataPoints[0]
 		if p.StartTimeUnixNano != uint64(h.PrevAt.UnixNano()) || p.TimeUnixNano != uint64(h.At.UnixNano()) {

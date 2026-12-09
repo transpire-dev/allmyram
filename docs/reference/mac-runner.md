@@ -29,11 +29,11 @@ The state directory is `~/Library/Application Support/allmyram`.
 | `trust.json` | the owner key and the allowed client node keys, mode 0600; owned by the Mac's owner, as the rest of the directory is |
 | `runner-name`, `limactl`, `registries` | the flags given to `install`, kept so a rerun can omit them |
 | `repos/` | pushed repos |
-| `cache/` | the VM image, downloaded once and checked against its pin |
+| `cache/` | the VM image, downloaded once and checked against its pin: the `.raw.zst` and the raw unpacked from it; at each start the runner removes the files of older image revisions and the `gvisor.tar.zstd` older runners kept, and leaves any other file |
 | `vm-bin/` | what the runner hands the VM: its linux/arm64 binaries and `warden.json`, assembled at each start from what the runner binary carries |
 | `lima/` | the VM's `LIMA_HOME`, including the job data disk |
 | `vm-share/` | the share: the one Mac directory the VM sees |
-| `~/Library/LaunchAgents/name.allmyram.runner.plist` | the agent: `KeepAlive`, and `ExitTimeOut` 150 s so the runner can stop its jobs and the VM on the way down |
+| `~/Library/LaunchAgents/name.allmyram.runner.plist` | the agent: `KeepAlive`, `ExitTimeOut` 150 s so the runner can stop its jobs and the VM on the way down, and `PATH` (see [Host tools](#host-tools)) |
 | `~/Library/Logs/allmyram/runner.log` | the runner's stdout and stderr |
 
 The runner adds run records, its tailcat identity and the VM's files when it
@@ -43,7 +43,10 @@ runs.
 
 - **Image.** A Garden Linux disk image pinned by URL and sha512 in the
   binary. The runner downloads it the first time, checks it, keeps it in
-  `cache/` and looks there first. See [Mac VM image](mac-vm-image.md).
+  `cache/` and looks there first. Once the pinned image is in place, the runner
+  removes the cache's older `allmyram-vm-<tag>-<rev>.raw.zst` and `.raw`
+  files (matched by exact name), so an upgrade leaves one image, not one
+  per revision. A newer image staged there by `just vm-image-cache` stays. See [Mac VM image](mac-vm-image.md).
 - **Binaries.** The runner's own linux/arm64 `allmyram` and
   `allmyram-warden`, embedded in the darwin binary, and the warden's
   `warden.json` reach the VM through the share at every boot. The VM checks
@@ -110,6 +113,40 @@ differs from a Linux runner:
 - Host readings in heartbeats: a Mac sends runner, shipper and run metrics
   only.
 
+## Host tools
+
+The runner runs git for every snapshot it receives, and limactl for its VM.
+`allmyram install` and the runner at each start check both, so that a Mac
+where every job would fail is refused up front.
+
+| Tool | Found | Needs | Why |
+|---|---|---|---|
+| git | on the agent's `PATH`, which its plist sets to launchd's default for an agent, `/usr/bin:/bin:/usr/sbin:/sbin`: so `/usr/bin/git`, which runs the git of the developer directory `xcode-select -p` prints | 2.40 or later | the runner checks each snapshot for Git LFS paths with `git check-attr --source`, which git 2.40 added; every other git command and option the runner uses is in git 2.39 |
+| limactl | at `--limactl`, never on `PATH` | Lima 2.3.0 or later | the VM's Lima template sets `minimumLimaVersion: 2.3.0`, the only Lima the runner is verified with |
+
+- **Install** checks git as the agent will run it, on the agent's `PATH`
+  and with none of your shell's other variables (`DEVELOPER_DIR`, for one,
+  would pick another git), and limactl at `--limactl`, before it changes
+  anything. A tool that is missing, fails `--version` or is too old stops it
+  with exit status 1 and a message that says which (the `PATH` searched or
+  the path given, or the tool's path and what `--version` said or the
+  version it reported), the version needed and the fix. `--limactl` must
+  name an executable file, by absolute path. A version it can't read is printed
+  as a `warning:` and install goes on.
+- **The runner**, at each start, checks before it serves anything. For a
+  refusal it logs `host tools: refusing to start problem="..."`, waits a
+  minute and exits, and launchd starts it again, so a fixed Mac is noticed
+  within about a minute. An install waiting for the self-check reports
+  `egress self-check: not reached: the runner refused to start over its host
+  tools` and prints the line. A warning is logged as `host tools: warning`
+  and the runner goes on.
+
+An example refusal:
+
+```
+allmyram install: git 2.39.5 at /usr/bin/git is too old. The runner needs git 2.40.0 or later: it receives each snapshot with git receive-pack and checks it for Git LFS paths with `git check-attr --source`, which git 2.40 added. To fix it: /usr/bin/git runs the git of the developer directory that `xcode-select -p` prints. Point it at an Xcode with a newer git: `sudo xcode-select -s /Applications/Xcode.app/Contents/Developer`; without Xcode, install the Command Line Tools: `xcode-select --install`.
+```
+
 ## `allmyram install`
 
 | Flag | Meaning |
@@ -120,11 +157,12 @@ differs from a Linux runner:
 | `--host-key FILE` | use this host key and `FILE.pub`; a new key needs a new join |
 | `--registries FILE` | registry allowlist, one `host[:port]` per line (`#` comments allowed), given to the VM's warden |
 
-`--limactl`, `--name`, `--host-key` and `--registries` are kept for reruns. `install` waits up
+`--limactl`, `--name`, `--host-key` and `--registries` are kept for reruns.
+`install` first checks the [host tools](#host-tools), then waits up
 to 5 minutes for the runner's egress self-check, counted from when the VM image is
 ready: on a first start it first waits up to 40 minutes for the runner to download
 the image. It exits 0 when the check
-passed; 1 on a failed join, a failed check (after the runner rebuilt the VM
+passed; 1 on a host tool the runner can't use, a failed join, a failed check (after the runner rebuilt the VM
 and checked again), a stopped agent, no verdict in 5 minutes (or the image in 40), or any other
 failure; and 2 when the runner hasn't joined.
 
@@ -156,3 +194,8 @@ failure; and 2 when the runner hasn't joined.
 ```sh
 tail -f ~/Library/Logs/allmyram/runner.log
 ```
+
+New `sendto: no route to host` lines during a run are a reason to check
+macOS's Local Network privacy, which can stop the runner's sends to your
+network. See [The runner is slow to
+reach from the same network](../how-to/add-a-mac-runner.md#the-runner-is-slow-to-reach-from-the-same-network).

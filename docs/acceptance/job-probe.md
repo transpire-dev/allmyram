@@ -56,8 +56,10 @@ The walk names the top level of `/`, so the directory is `/var`, not
 allmyram: run r-73f9159404a04810 used 17.6 MiB of memory at its peak and 100ms of CPU time; /tmp held at most 0 B in memory, and at most 0 B sat on disk outside /workspace and pads
 ```
 
-A job under 10 seconds is never sampled: `echo hello` printed only the
-memory and CPU part (`r-dd1a972178421c1e`).
+The first probe starts at the first status poll that finds the job running,
+about a second in. A job that has already exited by then is never probed,
+and the figures appear only once a probe has measured the job: `echo hello`
+printed only the memory and CPU part (`r-dd1a972178421c1e`).
 
 (d) A shell-less image, `registry.k8s.io/pause:3.9` with `--entrypoint ""
 -- /pause` and `--time-limit 25s`: the probe mounted in it ran and reported

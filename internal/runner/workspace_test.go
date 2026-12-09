@@ -461,3 +461,38 @@ func TestWorkspaceLimitsCountGitObjects(t *testing.T) {
 		}
 	})
 }
+
+// extractor.add refuses a name that is not a clean relative path with its
+// own error, naming the entry, before os.Root is asked.
+func TestExtractorRefusesPathsOutsideTheWorkspace(t *testing.T) {
+	for _, name := range []string{"", "/etc/passwd", "../x", "..", "a/../../x", "a//b", "./a"} {
+		ws := t.TempDir()
+		x, err := newExtractor(ws, generousLimits)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = x.add(&tar.Header{Name: name, Typeflag: tar.TypeSymlink, Linkname: "t"}, nil)
+		x.close()
+		if err == nil || !strings.Contains(err.Error(), "is not a path inside the workspace") {
+			t.Errorf("add(%q) = %v, want it refused as not a path inside the workspace", name, err)
+		}
+		if entries, err := os.ReadDir(ws); err != nil || len(entries) != 0 {
+			t.Errorf("add(%q) left %v (%v) in the workspace", name, entries, err)
+		}
+	}
+}
+
+// A listing entry of a mode git trees hold but snapshots cannot (here a
+// group-writable file, which old git wrote) is refused, not skipped.
+func TestExtractListingRefusesAnUnsupportedMode(t *testing.T) {
+	x, err := newExtractor(t.TempDir(), generousLimits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer x.close()
+	listing := "100664 blob 0123456789012345678901234567890123456789\tf\x00"
+	err = extractListing([]byte(listing), x, nil)
+	if err == nil || !strings.Contains(err.Error(), `snapshot entry "f" has unsupported git mode 100664`) {
+		t.Errorf("extractListing = %v, want the mode refused", err)
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -366,7 +367,7 @@ func TestSyncLearnsOwnKeyRevoked(t *testing.T) {
 	if err := g.clientWith("lenient", Options{Warn: &warn}).SyncTrust(context.Background()); err != nil {
 		t.Errorf("SyncTrust = %v", err)
 	}
-	if lines(warn.String()) != 1 || !strings.Contains(warn.String(), "allmyram rotate-client-key") {
+	if lines(warn.String()) != 1 || !strings.Contains(warn.String(), "`allmyram rotate-client-key"+g.cfg()+"`") {
 		t.Errorf("warnings %q, want one line pointing to rotate-client-key", warn.String())
 	}
 	if !g.laptopRevocations().Has(g.clientKey) {
@@ -375,7 +376,7 @@ func TestSyncLearnsOwnKeyRevoked(t *testing.T) {
 	// From now on the laptop refuses its own credential before dialling.
 	dials := g.dials.Load()
 	_, err := Load(g.configPath, runnerName, Options{Dial: g.dial})
-	if err == nil || !strings.Contains(err.Error(), "allmyram rotate-client-key") {
+	if err == nil || !strings.Contains(err.Error(), "`allmyram rotate-client-key"+g.cfg()+"`") {
 		t.Errorf("Load with a revoked client key = %v, want a pointer to rotate-client-key", err)
 	}
 	if g.dials.Load() != dials {
@@ -491,7 +492,7 @@ func TestRefusedCertExplained(t *testing.T) {
 	// The runner holds a revocation of the laptop's key; the laptop does not.
 	g.restartSSH(func() { g.srvRevocations = []trust.Revocation{g.revoke(g.clientKey)} })
 	err := g.client(runnerName).Status(context.Background(), "r-0123456789abcdef", io.Discard)
-	if err == nil || !strings.Contains(err.Error(), "allmyram info") || !strings.Contains(err.Error(), "allmyram rotate-client-key") {
+	if err == nil || !strings.Contains(err.Error(), "`allmyram info"+g.cfg()+"`") || !strings.Contains(err.Error(), "`allmyram rotate-client-key"+g.cfg()+"`") {
 		t.Errorf("status with a revoked client key = %v, want pointers to info and rotate-client-key", err)
 	}
 	if g.dials.Load() != 1 {
@@ -503,7 +504,7 @@ func TestRelaxHostExpiry(t *testing.T) {
 	g := newRig(t)
 	g.serveHostCertAged(trust.HostLifetime + 24*time.Hour) // expired a day ago
 	err := g.client(runnerName).SyncTrust(context.Background())
-	if err == nil || !strings.Contains(err.Error(), "expired") || !strings.Contains(err.Error(), "allmyram renew") {
+	if err == nil || !strings.Contains(err.Error(), "expired") || !strings.Contains(err.Error(), "`allmyram renew"+g.cfg()+" "+runnerName+"`") {
 		t.Errorf("SyncTrust against an expired host certificate = %v, want a refusal saying to renew", err)
 	}
 	if err := g.clientWith(runnerName, Options{RelaxHostExpiry: true}).SyncTrust(context.Background()); err != nil {
@@ -864,7 +865,19 @@ func TestSharedErrorsDoNotCallASinkARunner(t *testing.T) {
 		}
 	}
 	msg := missingTailcatKey("/x/tailcat.json", "/x/client.json").Error()
-	if !strings.Contains(msg, "runner and sink") || !strings.Contains(msg, "invite --sink") {
+	if !strings.Contains(msg, "runner and sink") || !strings.Contains(msg, "invite --config /x/client.json --sink") {
 		t.Errorf("missingTailcatKey = %q, want it to cover sinks too", msg)
+	}
+}
+
+// A warning keeps the spaces in a command it quotes, where a config path may
+// have two in a row, and puts a multi-line error on one line.
+func TestWarnIfKeepsSpacesInQuotedCommands(t *testing.T) {
+	var warn lockedBuffer
+	c := &Client{name: runnerName, configPath: "/srv/my  laptop/client.json", warn: &warn}
+	c.warnIf(fmt.Errorf("the key is revoked;\n  run `%s`\n", c.command("rotate-client-key")))
+	want := "run `allmyram rotate-client-key --config '/srv/my  laptop/client.json'`\n"
+	if lines(warn.String()) != 1 || !strings.HasSuffix(warn.String(), want) || strings.Contains(warn.String(), ";  ") {
+		t.Errorf("warning %q, want one line ending %q", warn.String(), want)
 	}
 }

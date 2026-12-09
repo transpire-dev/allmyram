@@ -26,6 +26,8 @@ const (
 	selfCheckFailed  = "failed"
 	selfCheckStopped = "not reached: the runner stopped or restarted"
 	selfCheckTimeout = "did not report within 5 minutes"
+	// The runner refused to start over its host tools, so ran no check.
+	selfCheckToolsRefused = "not reached: the runner refused to start over its host tools"
 )
 
 var (
@@ -69,6 +71,9 @@ func waitForSelfCheck(limit time.Duration) string {
 // matched as a line's message so a client's string, which only ever appears
 // as a value, can't pass for it.
 func selfCheckVerdict(log []byte) (verdict string, done bool) {
+	if selfcheck.HostToolsRefusedLine.Match(log) {
+		return selfCheckToolsRefused, true
+	}
 	last := func(re *regexp.Regexp) int {
 		m := re.FindAllIndex(log, -1)
 		if len(m) == 0 {

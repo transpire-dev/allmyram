@@ -1,0 +1,31 @@
+# Put a runner host back on the binaries `upgrade.yml` kept in staging_dir/previous, called by
+# `just rollback-runner`. ALLMYRAM_HOST names the inventory host. The kept binaries go back
+# into staging_dir, and the host's installer runs from there, as in an upgrade. A rollback
+# does not keep the version it replaces; `just upgrade-runner` puts the new build back.
+- name: Roll a runner back
+  hosts: "{{ lookup('env', 'ALLMYRAM_HOST') }}"
+  gather_facts: false
+  tasks:
+    - name: Find the staging directory
+      ansible.builtin.include_tasks: paths.yml
+
+    - name: Find the kept binaries
+      ansible.builtin.stat:
+        path: "{{ staging }}/previous"
+      register: previous
+
+    - name: Stop when there is nothing to roll back to
+      ansible.builtin.assert:
+        that: previous.stat.exists
+        fail_msg: "{{ staging }}/previous does not exist: no upgrade has kept a version on this host"
+
+    - name: Restore them to the staging directory
+      ansible.builtin.copy:
+        src: "{{ staging }}/previous/{{ item }}"
+        dest: "{{ staging }}/{{ item }}"
+        remote_src: true
+        mode: "0755"
+      loop: "{{ ['allmyram', 'allmyram-warden'] if allmyram_os == 'linux' else ['allmyram'] }}"
+
+    - name: Install them
+      ansible.builtin.include_tasks: install-staged.yml
