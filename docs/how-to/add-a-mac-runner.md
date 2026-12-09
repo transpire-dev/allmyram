@@ -142,8 +142,10 @@ release and `just build-darwin` carry inside it.
    Privacy & Security > Local Network. If the list has an entry for the
    runner, turn it on. If it has none, macOS 27.2 and later have a + button
    under the list: add `~/Library/Application Support/allmyram/bin/allmyram`
-   with it. Then wait until no job is running on this runner, because a
-   restart stops a running job, and restart it:
+   with it. Then restart the runner, which has no job yet. On a runner
+   already in use, follow [The runner is slow to reach from the same
+   network](#the-runner-is-slow-to-reach-from-the-same-network) instead; a
+   restart stops a running job, and that section restarts only if it has to:
 
     ```sh
     launchctl kickstart -k gui/$(id -u)/name.allmyram.runner
@@ -261,7 +263,8 @@ Any count above 0 is a reason to check the Local Network list. If the
 runner is already allowed there, or the list has no entry for it and no +
 button, change nothing: the runner keeps working by relay. Otherwise allow
 it as in step 7 of [Steps](#steps), without restarting, and measure again
-the same way. If sends to your laptop's address still fail, wait until no
+the same way. Leave out `-c` to print the lines, which name the address
+each send went to. If sends to your laptop's address still fail, wait until no
 job is running, restart the runner, and measure once more. On one Mac mini
 the count after allowing and restarting was 0; whether the restart was
 needed wasn't tested. Failures that remain for addresses of another machine
