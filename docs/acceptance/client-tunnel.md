@@ -128,6 +128,20 @@ allmyram: run r-be70f0bcb866daa3 used 18.3 MiB of memory at its peak ...
 
   The run reconnected through a new tunnel, repeated nothing and finished.
 
+## Network change: wired to Wi-Fi, 2026-12-09
+
+Not planned: Gavin moved the laptop from wired to Wi-Fi while two tick runs (the command in
+the next section) were going, one on smaug and one on the Mac mini, through one tunnel
+built from b9f689e. He reported that the ticks jumped and that it worked. The tunnel's log:
+
+- 15:09:13.99: both tailcat Clients logged `LinkChange: major, rebinding` (default interface
+  en7 to en0).
+- 15:09:15.79: direct contact with the mini again. 15:09:16.31: direct contact with smaug again.
+- No `dial failed` line and no Client replaced; the same tunnel process throughout.
+
+One switch, one direction. What the terminals printed was not captured, so "in order, no
+repeat or gap" rests on Gavin's report. Sleep and wake is still not run.
+
 ## Manual check for Gavin: sleep and wake
 
 Not run: it needs the laptop to sleep. With a run going to a runner on the
