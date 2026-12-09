@@ -183,6 +183,9 @@ func TestWaitKeepsSetSinkErrorApart(t *testing.T) {
 	if i.SinkErr == nil || !strings.Contains(i.SinkErr.Error(), `sink "collector" is recorded on the laptop, but making it the runners' sink failed`) {
 		t.Errorf("SinkErr = %v, want the SetSink failure", i.SinkErr)
 	}
+	if want := "`" + cmdFor(l, "invite", "--sink") + "`"; !strings.Contains(i.SinkErr.Error(), want) {
+		t.Errorf("SinkErr = %v, want it to say to run %s", i.SinkErr, want)
+	}
 	cfg, err := l.Dir.ReadConfig()
 	must(t, err)
 	if _, ok := cfg.Sinks["collector"]; !ok {
@@ -305,7 +308,7 @@ func TestSyncSinkFailureWarns(t *testing.T) {
 		t.Error("a is still in client.json")
 	}
 	lines := strings.Split(strings.TrimSuffix(warn.String(), "\n"), "\n")
-	if len(lines) != 1 || !strings.Contains(lines[0], "collector") || !strings.Contains(lines[0], "allmyram sync-sink") {
+	if len(lines) != 1 || !strings.Contains(lines[0], "collector") || !strings.Contains(lines[0], "`"+cmdFor(l, "sync-sink")+"`") {
 		t.Errorf("warnings %q, want one line naming the sink and sync-sink", warn.String())
 	}
 	if strings.Contains(warn.String(), sink.addr) {
@@ -332,7 +335,7 @@ func TestSyncNewSinkRetries(t *testing.T) {
 	sink.down.Store(true)
 	before := sink.dials.Load()
 	err := l.SyncNewSink(ctx)
-	if err == nil || !strings.Contains(err.Error(), "allmyram sync-sink") {
+	if err == nil || !strings.Contains(err.Error(), "`"+cmdFor(l, "sync-sink")+"`") {
 		t.Fatalf("SyncNewSink = %v, want a failure saying to run sync-sink", err)
 	}
 	if n := sink.dials.Load() - before; n < 2 {
@@ -344,7 +347,7 @@ func TestSyncNewSinkRetries(t *testing.T) {
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
 	err = l.SyncNewSink(cancelled)
-	if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "allmyram sync-sink") {
+	if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "`"+cmdFor(l, "sync-sink")+"`") {
 		t.Errorf("SyncNewSink cancelled = %v, want context.Canceled saying to run sync-sink", err)
 	}
 }
@@ -661,7 +664,7 @@ func TestRevokeWarnsOfUnreachableSink(t *testing.T) {
 		t.Errorf("Reached = %v, want [a]", rep.Reached)
 	}
 	lines := strings.Split(strings.TrimSuffix(warn.String(), "\n"), "\n")
-	if len(lines) != 1 || !strings.Contains(lines[0], `sink "collector"`) || !strings.Contains(lines[0], "allmyram sync-sink") {
+	if len(lines) != 1 || !strings.Contains(lines[0], `sink "collector"`) || !strings.Contains(lines[0], "`"+cmdFor(l, "sync-sink")+"`") {
 		t.Errorf("warnings %q, want one line naming the sink and sync-sink", warn.String())
 	}
 	if strings.Contains(warn.String(), sink.addr) {
@@ -821,7 +824,7 @@ func TestRenewSinkCertIfDueUnreachable(t *testing.T) {
 
 	l.RenewSinkCertIfDue(ctx)
 	lines := strings.Split(strings.TrimSuffix(warn.String(), "\n"), "\n")
-	if len(lines) != 1 || !strings.Contains(lines[0], `"collector"`) || !strings.Contains(lines[0], "allmyram renew collector") {
+	if len(lines) != 1 || !strings.Contains(lines[0], `"collector"`) || !strings.Contains(lines[0], "`"+cmdFor(l, "renew", "collector")+"`") {
 		t.Errorf("warnings %q, want one line naming the sink and renew", warn.String())
 	}
 	if strings.Contains(warn.String(), sink.addr) {
@@ -897,7 +900,7 @@ func TestRenewSinkCertIfDueExpired(t *testing.T) {
 		t.Errorf("the sink saved %d host certificates, want none", n)
 	}
 	lines := strings.Split(strings.TrimSuffix(warn.String(), "\n"), "\n")
-	if len(lines) != 1 || !strings.Contains(lines[0], `"collector"`) || !strings.Contains(lines[0], "allmyram renew collector") {
+	if len(lines) != 1 || !strings.Contains(lines[0], `"collector"`) || !strings.Contains(lines[0], "`"+cmdFor(l, "renew", "collector")+"`") {
 		t.Errorf("warnings %q, want one line naming the sink and renew", warn.String())
 	}
 }

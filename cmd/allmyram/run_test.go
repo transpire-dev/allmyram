@@ -88,9 +88,14 @@ const unreachable = "not-a-tailcat-address"
 // at an unreachable address. It returns the config's path and the agent.
 func laptopWithDayKey(t *testing.T, madeAgo time.Duration) (string, *trusttest.Agent) {
 	t.Helper()
+	return laptopWithDayKeyAt(t, filepath.Join(t.TempDir(), "allmyram", "client.json"), madeAgo)
+}
+
+// laptopWithDayKeyAt is laptopWithDayKey with its config at configPath.
+func laptopWithDayKeyAt(t *testing.T, configPath string, madeAgo time.Duration) (string, *trusttest.Agent) {
+	t.Helper()
 	agent := trusttest.StartAgent(t)
 	ownerPub := agent.AddEd25519Owner(t)
-	configPath := filepath.Join(t.TempDir(), "allmyram", "client.json")
 	_, err := owner.Init(context.Background(), owner.InitOptions{
 		ConfigPath: configPath, AgentSocket: agent.Socket, OwnerFingerprint: ssh.FingerprintSHA256(ownerPub),
 	})
@@ -1016,7 +1021,7 @@ func TestRunnerCommandsRenewSink(t *testing.T) {
 	if code != 1 || !strings.Contains(errs, "could not reach runner") {
 		t.Errorf("status: code=%d stderr=%q, want 1 failing to reach the runner", code, errs)
 	}
-	if !strings.Contains(errs, `warning: could not renew sink "collector"'s host certificate`) || !strings.Contains(errs, "allmyram renew collector") {
+	if !strings.Contains(errs, `warning: could not renew sink "collector"'s host certificate`) || !strings.Contains(errs, "`allmyram renew --config "+laptopdir.ShellWord(configPath)+" collector`") {
 		t.Errorf("status stderr %q, want a warning that the sink could not be renewed, naming renew", errs)
 	}
 	if got := agent.Signs() - before; got != 0 {

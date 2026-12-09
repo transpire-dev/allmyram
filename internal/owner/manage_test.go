@@ -421,8 +421,8 @@ func TestRevokeRefusesActiveKey(t *testing.T) {
 	if !errors.Is(err, ErrActiveKey) {
 		t.Fatalf("Revoke(active key) = %v, want ErrActiveKey", err)
 	}
-	if !strings.Contains(err.Error(), "rotate-client-key") {
-		t.Errorf("error %q should point to rotate-client-key", err)
+	if want := "`" + cmdFor(l, "rotate-client-key") + "`"; !strings.Contains(err.Error(), want) {
+		t.Errorf("error %q should say to run %s", err, want)
 	}
 	if n != 0 {
 		t.Errorf("%d signatures asked for; refusing must not prompt", n)
@@ -519,13 +519,13 @@ func fillRevocations(t *testing.T, l *Laptop) {
 }
 
 // wantFullSetError checks err is the refusal of a full revocation set.
-func wantFullSetError(t *testing.T, err error) {
+func wantFullSetError(t *testing.T, l *Laptop, err error) {
 	t.Helper()
 	if !errors.Is(err, trust.ErrTooManyRevocations) {
 		t.Fatalf("err = %v, want trust.ErrTooManyRevocations", err)
 	}
-	if !strings.Contains(err.Error(), "init") || !strings.Contains(err.Error(), "rejoin") {
-		t.Errorf("error %q should say to run init with a new owner key and rejoin", err)
+	if want := "`" + cmdFor(l, "init", "--new-owner") + "`"; !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "rejoin") {
+		t.Errorf("error %q should say to run %s with a new owner key and rejoin", err, want)
 	}
 }
 
@@ -534,7 +534,7 @@ func TestRevokeAtCap(t *testing.T) {
 	fillRevocations(t, l)
 	var err error
 	n := signsDuring(agent, func() { _, err = l.Revoke(ctx, trusttest.Ed25519Signer(t).PublicKey()) })
-	wantFullSetError(t, err)
+	wantFullSetError(t, l, err)
 	if n != 0 {
 		t.Errorf("%d signatures asked for at the cap, want 0", n)
 	}
@@ -689,7 +689,7 @@ func TestRotateAtCap(t *testing.T) {
 	old := activeKey(t, l)
 	var err error
 	n := signsDuring(agent, func() { _, err = l.RotateClientKey(ctx, true) })
-	wantFullSetError(t, err)
+	wantFullSetError(t, l, err)
 	if n != 0 {
 		t.Errorf("%d signatures asked for at the cap, want 0", n)
 	}
@@ -793,7 +793,7 @@ func TestRotateKeepsOldKeyWhenRevocationRefused(t *testing.T) {
 		t.Error("the error does not carry the old key")
 	}
 	line := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(old)))
-	if !strings.Contains(err.Error(), "allmyram revoke '"+line+"'") || !strings.Contains(err.Error(), "the new key is in place") {
+	if !strings.Contains(err.Error(), cmdFor(l, "revoke", line)) || !strings.Contains(err.Error(), "the new key is in place") {
 		t.Errorf("error %q should say the new key is in place and give the revoke command with the old key's line", err)
 	}
 	if bytes.Equal(activeKey(t, l).Marshal(), old.Marshal()) {

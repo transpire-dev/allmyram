@@ -164,7 +164,7 @@ func (c *Client) syncRevocations(ctx context.Context, client *ssh.Client) error 
 		return err
 	}
 	if ownKeyRevoked {
-		c.warnIf(fmt.Errorf("the laptop's client key %s is revoked; run `allmyram rotate-client-key` to replace it", ssh.FingerprintSHA256(c.ownKey())))
+		c.warnIf(fmt.Errorf("the laptop's client key %s is revoked; run `%s` to replace it", ssh.FingerprintSHA256(c.ownKey()), c.command("rotate-client-key")))
 	}
 	return nil
 }

@@ -92,7 +92,7 @@ func (l *Laptop) CurrentSink() (string, error) {
 // to run `allmyram sync-sink` later, also when ctx ends the wait.
 func (l *Laptop) SyncNewSink(ctx context.Context) error {
 	if err := retryWhileStarting(ctx, func() error { return l.SyncSink(ctx) }); err != nil {
-		return fmt.Errorf("could not send the sink the runner list: %w; once the sink's service runs, run `allmyram sync-sink`", err)
+		return fmt.Errorf("could not send the sink the runner list: %w; once the sink's service runs, run `%s`", err, l.command("sync-sink"))
 	}
 	return nil
 }
@@ -174,7 +174,7 @@ func (l *Laptop) syncSinkTrustOrWarn(ctx context.Context) {
 	}
 	if err != nil {
 		msg := strings.Join(strings.Fields(err.Error()), " ")
-		fmt.Fprintf(l.warn(), "allmyram: warning: the sink has not got the revocations: %s; run `allmyram sync-sink` to send them again\n", msg)
+		fmt.Fprintf(l.warn(), "allmyram: warning: the sink has not got the revocations: %s; run `%s` to send them again\n", msg, l.command("sync-sink"))
 	}
 }
 
@@ -183,7 +183,7 @@ func (l *Laptop) syncSinkTrustOrWarn(ctx context.Context) {
 func (l *Laptop) syncSinkOrWarn(ctx context.Context) {
 	if err := l.SyncSink(ctx); err != nil {
 		msg := strings.Join(strings.Fields(err.Error()), " ")
-		fmt.Fprintf(l.warn(), "allmyram: warning: the sink's runner list is out of date: %s; run `allmyram sync-sink` to send it again\n", msg)
+		fmt.Fprintf(l.warn(), "allmyram: warning: the sink's runner list is out of date: %s; run `%s` to send it again\n", msg, l.command("sync-sink"))
 	}
 }
 
@@ -221,7 +221,7 @@ func (l *Laptop) RenewSinkCertIfDue(ctx context.Context) {
 		fmt.Fprintf(l.warn(), "allmyram: warning: could not check the sink's host certificate: %s\n", msg)
 		return
 	}
-	fmt.Fprintf(l.warn(), "allmyram: warning: could not renew sink %q's host certificate: %s; run `allmyram renew %s` to renew it now\n", name, msg, name)
+	fmt.Fprintf(l.warn(), "allmyram: warning: could not renew sink %q's host certificate: %s; run `%s` to renew it now\n", name, msg, l.command("renew", name))
 }
 
 // renewSinkCertIfDue is RenewSinkCertIfDue returning what went wrong, with

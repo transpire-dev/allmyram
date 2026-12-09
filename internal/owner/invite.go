@@ -163,7 +163,11 @@ func (i *Inviting) Wait(ctx context.Context) (join.Pending, error) {
 			return join.Pending{}, ctx.Err()
 		}
 		if errors.Is(err, context.DeadlineExceeded) {
-			return join.Pending{}, fmt.Errorf("no %s joined within %s; the invite is closed, so run invite again for a new one", i.Role, i.wait)
+			again := i.laptop.command("invite")
+			if i.Role == trust.RoleSink {
+				again = i.laptop.command("invite", "--sink")
+			}
+			return join.Pending{}, fmt.Errorf("no %s joined within %s; the invite is closed, so run `%s` again for a new one", i.Role, i.wait, again)
 		}
 		return join.Pending{}, err
 	}
@@ -184,7 +188,7 @@ func (i *Inviting) Wait(ctx context.Context) (join.Pending, error) {
 		i.SinkPush = rep
 		if sinkErr != nil {
 			i.SinkErr = fmt.Errorf("sink %q is recorded on the laptop, but making it the runners' sink failed: %w; "+
-				"to try again, run `allmyram invite --sink` and join it again", p.Name, sinkErr)
+				"to try again, run `%s` and join it again", p.Name, sinkErr, i.laptop.command("invite", "--sink"))
 		}
 	}
 	if recorded && p.Role == trust.RoleRunner {
@@ -205,7 +209,11 @@ func (i *Inviting) join(ctx context.Context, conn net.Conn) (join.Pending, error
 	hello.Role = i.Role
 	hooks, release := i.laptop.joinHooks(i.approve, i.atTerminal)
 	defer release()
-	return join.RunLaptop(ctx, conn, ap.Addr().Unmap(), i.Invite, i.signKey, hello, hooks)
+	p, err := join.RunLaptop(ctx, conn, ap.Addr().Unmap(), i.Invite, i.signKey, hello, hooks)
+	if errors.Is(err, join.ErrClientKeyRevoked) {
+		err = fmt.Errorf("%w; run `%s`, then join again", err, i.laptop.command("rotate-client-key"))
+	}
+	return p, err
 }
 
 // laptopHello is what the laptop tells a joining runner about itself.

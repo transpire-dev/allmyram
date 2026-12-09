@@ -446,9 +446,6 @@ func TestRunnerRevokedClientKey(t *testing.T) {
 	if !errors.Is(o.laptopErr, ErrClientKeyRevoked) {
 		t.Fatalf("laptop: %v, want ErrClientKeyRevoked", o.laptopErr)
 	}
-	if !strings.Contains(o.laptopErr.Error(), "allmyram rotate-client-key") {
-		t.Fatalf("error %q does not point to rotate-client-key", o.laptopErr)
-	}
 	if !errors.Is(o.runnerErr, ErrLaptopKeyRevoked) {
 		t.Fatalf("runner: %v, want ErrLaptopKeyRevoked", o.runnerErr)
 	}

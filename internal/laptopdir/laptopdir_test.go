@@ -275,8 +275,8 @@ func TestOwnerPubMissingSaysToInit(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err := d.OwnerPub()
-	if !errors.Is(err, fs.ErrNotExist) || !strings.Contains(err.Error(), "allmyram init --owner-key") {
-		t.Errorf("OwnerPub with no owner.pub = %v, want a not-exist error saying to run allmyram init --owner-key", err)
+	if !errors.Is(err, fs.ErrNotExist) || !strings.Contains(err.Error(), "`allmyram init --config "+ShellWord(d.ConfigPath)+" --owner-key SHA256:...`") {
+		t.Errorf("OwnerPub with no owner.pub = %v, want a not-exist error saying to run allmyram init --owner-key for this config", err)
 	}
 }
 
@@ -697,5 +697,59 @@ func TestRemoveSinkRecord(t *testing.T) {
 	}
 	if _, err := os.Stat(d.File(SinkRecordFile)); !os.IsNotExist(err) {
 		t.Errorf("the record remains: %v", err)
+	}
+}
+
+func TestCommand(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	def := filepath.Join(home, ".config", "allmyram", "client.json")
+	other := filepath.Join(t.TempDir(), "my config", "client.json")
+	t.Chdir(filepath.Dir(home))
+	rel, err := filepath.Rel(filepath.Dir(home), def)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name       string
+		configPath string
+		sub        string
+		args       []string
+		want       string
+	}{
+		{"no config named", "", "renew", []string{"smaug"}, "allmyram renew smaug"},
+		{"the default config", def, "renew", []string{"smaug"}, "allmyram renew smaug"},
+		{"the default config, unclean", filepath.Join(home, ".config", "allmyram", "..", "allmyram", "client.json"), "invite", nil, "allmyram invite"},
+		{"the default config, relative", rel, "info", nil, "allmyram info"},
+		{"another config goes before the operands", other, "renew", []string{"smaug"}, "allmyram renew --config '" + other + "' smaug"},
+		{"another config, no operands", "/etc/x/client.json", "renew-day-key", nil, "allmyram renew-day-key --config /etc/x/client.json"},
+		{"flags after the config", "/etc/x/client.json", "invite", []string{"--sink"}, "allmyram invite --config /etc/x/client.json --sink"},
+		{"operands are quoted", "", "revoke", []string{"ssh-ed25519 AAAA it's"}, `allmyram revoke 'ssh-ed25519 AAAA it'\''s'`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := Command(tc.configPath, tc.sub, tc.args...); got != tc.want {
+				t.Errorf("Command(%q, %q, %q) = %s, want %s", tc.configPath, tc.sub, tc.args, got, tc.want)
+			}
+		})
+	}
+	// A relative config is named absolutely: the hint may be pasted elsewhere.
+	if got, want := Command("rel/client.json", "info"), "allmyram info --config "+filepath.Join(filepath.Dir(home), "rel", "client.json"); got != want {
+		t.Errorf("Command(relative) = %s, want %s", got, want)
+	}
+}
+
+func TestShellWord(t *testing.T) {
+	for in, want := range map[string]string{
+		"/home/g/.config/allmyram/client.json": "/home/g/.config/allmyram/client.json",
+		"a=b":                                  "a=b",
+		// zsh expands a leading = to a command's path.
+		"=ls":        "'=ls'",
+		"with space": "'with space'",
+		"it's":       `'it'\''s'`,
+		"":           "''",
+	} {
+		if got := ShellWord(in); got != want {
+			t.Errorf("ShellWord(%q) = %s, want %s", in, got, want)
+		}
 	}
 }

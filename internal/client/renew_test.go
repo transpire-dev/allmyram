@@ -211,7 +211,7 @@ func TestAttachReportsFailedRenewal(t *testing.T) {
 	if !strings.Contains(stderr.String(), "the agent refused") || !strings.Contains(stderr.String(), "renew the client certificate") {
 		t.Errorf("stderr %q does not say the renewal failed and why", stderr.String())
 	}
-	if !strings.Contains(stderr.String(), "allmyram attach --runner "+runnerName) {
+	if !strings.Contains(stderr.String(), "allmyram attach"+g.cfg()+" --runner "+runnerName) {
 		t.Errorf("stderr %q does not say how to reattach", stderr.String())
 	}
 	if got := attachDials.Load(); got != dials {

@@ -14,6 +14,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strings"
 	"time"
 
 	"github.com/google/renameio/v2"
@@ -136,6 +138,54 @@ func DefaultConfigPath() (string, error) {
 	return filepath.Join(home, ".config", "allmyram", "client.json"), nil
 }
 
+// Command is the command line to tell the user to run on the laptop: allmyram
+// with subcommand sub and operands args, each quoted for the shell. It carries
+// --config PATH, placed after sub because flags must come before operands,
+// when configPath is a config other than the default, so that a command
+// copied from a hint acts on the config the hint came from. An empty
+// configPath means the default. A relative configPath is named absolutely, as
+// the hint may be pasted from another directory. Two names for one file (a
+// symlink) count as different configs, which only makes the hint longer.
+func Command(configPath, sub string, args ...string) string {
+	words := []string{"allmyram", sub}
+	if p := nonDefaultConfig(configPath); p != "" {
+		words = append(words, "--config", ShellWord(p))
+	}
+	for _, a := range args {
+		words = append(words, ShellWord(a))
+	}
+	return strings.Join(words, " ")
+}
+
+// nonDefaultConfig is configPath as an absolute path, or "" when it is empty
+// or names the default config.
+func nonDefaultConfig(configPath string) string {
+	if configPath == "" {
+		return ""
+	}
+	abs, err := filepath.Abs(configPath)
+	if err != nil {
+		return configPath
+	}
+	if def, err := DefaultConfigPath(); err == nil && abs == filepath.Clean(def) {
+		return ""
+	}
+	return abs
+}
+
+// shellSafe matches a word no shell changes. "=" may not lead: zsh expands
+// "=cmd" to cmd's path.
+var shellSafe = regexp.MustCompile(`^[A-Za-z0-9_@%+:,./-][A-Za-z0-9_@%+=:,./-]*$`)
+
+// ShellWord is s as a shell word for a command the user is told to run: bare
+// when it needs no quoting, single-quoted otherwise.
+func ShellWord(s string) string {
+	if shellSafe.MatchString(s) {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
 // WriteSecret replaces the file at path with data, atomically, mode 0600
 // whatever the mode of the file it replaces. (renameio.WriteFile keeps an
 // existing file's mode, even with WithStaticPermissions.)
@@ -250,7 +300,7 @@ func (d Dir) OwnerPub() (ssh.PublicKey, error) {
 	path := DefaultsBeside(d.ConfigPath)(cfg.OwnerPublicKey, OwnerPubFile)
 	text, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, fmt.Errorf("the laptop has no owner key (%w); run `allmyram init --owner-key SHA256:...` to set it up", err)
+		return nil, fmt.Errorf("the laptop has no owner key (%w); run `%s` to set it up", err, Command(d.ConfigPath, "init", "--owner-key", "SHA256:..."))
 	}
 	if err != nil {
 		return nil, err
