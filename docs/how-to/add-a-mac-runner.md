@@ -257,13 +257,15 @@ of `N`:
 tail -n +$((N + 1)) ~/Library/Logs/allmyram/runner.log | grep -c 'no route to host'
 ```
 
-Any count above 0 is a reason to check the Local Network list. In one
-test, two short connections to a server that wasn't allowed added 18. Allow the
-runner in System Settings as in step 7 of [Steps](#steps), wait until no
-job is running, restart it, and measure again the same way. On one Mac mini
-the count after that was 0. If a few failures remain, look at the addresses
-in those lines: ones that belong to another machine in the hoard, on a
-network this Mac can't reach, aren't this problem.
+Any count above 0 is a reason to check the Local Network list. If the
+runner is already allowed there, or the list has no entry for it and no +
+button, change nothing: the runner keeps working by relay. Otherwise allow
+it as in step 7 of [Steps](#steps), without restarting, and measure again
+the same way. If sends to your laptop's address still fail, wait until no
+job is running, restart the runner, and measure once more. On one Mac mini
+the count after allowing and restarting was 0; whether the restart was
+needed wasn't tested. Failures that remain for addresses of another machine
+in the hoard, on a network this Mac can't reach, aren't this problem.
 
 On that Mac mini the allowance was still in force after one upgrade. If the failures come back after an upgrade, check
 the Local Network list again.
