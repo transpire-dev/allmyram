@@ -29,6 +29,7 @@ nav = [
         { "Set up the laptop" = "how-to/set-up-the-laptop.md" },
         { "Add a Linux runner" = "how-to/add-a-linux-runner.md" },
         { "Add a Mac runner" = "how-to/add-a-mac-runner.md" },
+        { "Upgrade runners with Ansible" = "how-to/upgrade-runners-with-ansible.md" },
         { "Run a job" = "how-to/run-a-job.md" },
         { "Collect telemetry with a sink" = "how-to/collect-telemetry-with-a-sink.md" },
         { "Give a runner a GPU (beta)" = "how-to/give-a-runner-a-gpu.md" },
