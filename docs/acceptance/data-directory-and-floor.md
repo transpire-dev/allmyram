@@ -6,7 +6,7 @@ The steps below are written as "to run". The record of the one run so far (steps
 
 1. `sudo allmyram-warden install` (rerun, no flags). Expect no drop-ins (`ls /etc/systemd/system/allmyram-*.service.d` shows no `50-data-dir.conf`), and `/etc/allmyram/containerd/runsc.toml` now has `overlay2 = "root:dir=/var/lib/allmyram/warden/overlay"`. `/var/lib/allmyram/warden/overlay` is root, 0700.
 2. Run a job that writes 1 GiB to a writable directory of its root filesystem (`dd if=/dev/zero of=/var/tmp/big bs=1M count=1024`, in an image with no mount at `/var/tmp`; `dd` must succeed) and holds for 30 s. While it holds, `df` of the data directory shows the 1 GiB used and `sudo ls /var/lib/allmyram/warden/overlay` lists nothing. The probe's `overlay_peak` reports about 1 GiB. After it ends, the space is back.
-3. Containers restarted by the runsc.toml change: runs going before the install keep their old overlay. Check a run from before the rerun still finishes.
+3. Containers restarted by the runsc.toml change: runs going before the install keep their old overlay. Check a run from before the rerun still finishes. (A rerun that upgrades a binary restarts the runner and ends active runs; this holds only for a rerun that changes `runsc.toml` alone, which no installer path does today. See the record below.)
 
 ## Floor
 
@@ -57,7 +57,7 @@ The build is `v0.1.2-0.20261209021425-514697fc9658` (514697f): `wip/data-dir-flo
 
 What changed on the host:
 
-- `runsc.toml` (sha256 `6606060e...`): `overlay2 = "root:dir=/var/lib/allmyram/warden/overlay"`. That line is the only change in the file.
+- `runsc.toml` (sha256 `6606060e...`): `overlay2 = "root:dir=/var/lib/allmyram/warden/overlay"`. `overlay2` is the only setting that changed (the file's comments changed too).
 - `/var/lib/allmyram/warden/overlay` exists, `drwx------ root root`.
 - Still no `allmyram-*.service.d` directory, and `install.json` has no `data_dir` (it still has only the runner, the sink and `auto_update`).
 - `host-checksums.sh` after: the same content as before.
@@ -67,7 +67,7 @@ What changed on the host:
 
 `sudo -n /usr/local/bin/allmyram-warden install` (rerun, no flags) printed `nothing changed: no unit restarted`. `ls /etc/systemd/system/allmyram-*.service.d` fails with "No such file or directory" (so no `50-data-dir.conf`). The `overlay2` line and the overlay directory's owner and mode are as above, read with `grep` and `ls -ld`.
 
-### Step 2: pass, with two deviations
+### Step 2: space use and cleanup pass; overlay placement not shown
 
 Command, with `am` standing for `allmyram run --config ~/.config/allmyram-join/client.json --runner smaug --image debian:stable-slim`: `am -- sh -c 'dd if=/dev/zero of=/var/tmp/big bs=1M count=1024 2>&1 | tail -1; ls -l /var/tmp/big; sleep 30'`. `df -B1 --output=used /var/lib/allmyram` on smaug 25 s into the run:
 
@@ -79,12 +79,13 @@ Command, with `am` standing for `allmyram run --config ~/.config/allmyram-join/c
 - `dd` succeeded both times; the job exited 0.
 - Deviation 1: `/dev/zero` is no test on this host. The dataset has ZFS compression on, so 1 GiB of zeros takes about 128 KiB. The second run, from `/dev/urandom`, shows the 1 GiB land on the data filesystem and come back when the run ends. On a filesystem without compression the doc's command is enough.
 - The probe line for the urandom run read `wrote 1.0 GiB to disk outside /workspace and pads, lost when it ends, largest /var 783.0 MiB`. The zero run reported `largest /var 1.0 GiB` and the same 1.0 GiB total, so the probe counts logical bytes, not the dataset's. The telemetry attribute `overlay_peak` was not read (the sink was not queried).
+- The overlay's placement is not established. On smaug main's `root:self` overlay (under containerd's root, `/var/lib/allmyram/containerd`) and the new one (`/var/lib/allmyram/warden/overlay`) are on the same ZFS dataset, so the rise and fall of `df` would look the same in both modes. Showing the placement needs the directory listing (root) or a host whose containerd root is on another filesystem than the data directory.
 - Deviation 2: `sudo ls /var/lib/allmyram/warden/overlay` is not in the grant, so "lists nothing" was not checked. `ls -la` without sudo says `Permission denied` (the directory is 0700 root).
 - Before the change, nothing measured where these writes went (this run did not repeat the 1 GiB job on main's build), so the claim that they used to land on the root filesystem is not tested here.
 
-### Step 3: not testable as written
+### Step 3: not testable as written, and the step needs rewriting
 
-A run started before an install is ended by the install: with main's build installed (after a rollback, see below), a 120 s job was started, then `just upgrade-runner smaug` ran. The client printed `runner "smaug" restarted and stopped run r-71713e057c95073f` and exited 126. The runner restart is part of every install that changes a binary, so no run can span the change to `runsc.toml`. The no-flag rerun in step 1 changed nothing and restarted nothing. The question the step was after, whether a pod created with the old overlay setting still works, has no way to come up on smaug.
+A run started before an install is ended by the install: with main's build installed (after a rollback, see below), a 120 s job was started, then `just upgrade-runner smaug` ran. The client printed `runner "smaug" restarted and stopped run r-71713e057c95073f` and exited 126. The runner restart is part of every install that changes a binary, so no run can span the change to `runsc.toml`. The no-flag rerun in step 1 changed nothing and restarted nothing. The step's expectation, that a run from before the install still finishes, cannot hold for a binary upgrade: active runs stop. It could be checked only by a config-only change that restarts nothing (a hand edit of `runsc.toml` with the runner and the pod kept running), which the grant does not allow. The question the step was after, whether a pod created with the old overlay setting still works, has no way to come up on smaug.
 
 ### Rollback
 
@@ -93,13 +94,15 @@ A run started before an install is ended by the install: with main's build insta
 ### Steps 4 and 5: not run: needs root
 
 - Step 4 sets `data_free_floor_bytes` in `/etc/allmyram/runner.json`. The file is root-only (`cat` says `Permission denied`), the sudo grant has no editor or `tee`, and the installer has no flag or setting for the floor (`grep` of the code for the floor finds it only in `runner.json`'s fields and the docs). The data filesystem has 2.73T free, so the floor for the step would be about 2.7T (a little under `df`'s figure), and a job that writes about 30 GiB would cross it, with no pressure file. The floor setting is not reachable without root.
-- Step 5 needs a pressure file that takes free space under the floor. With the default floor (40 GiB) on a pool with 2.73T free, that is more than 2.6 TiB of `fallocate`, far past the limit of keeping 20 GiB free on every filesystem of smaug. It would also fill Gavin's pool. Not run.
+- Step 5 needs a pressure file that takes free space under the floor. With the default floor (40 GiB) on a pool with 2.73T free, that is more than 2.6 TiB of `fallocate`, a file that leaves about 30 GiB free of Gavin's 2.8T pool, which holds his other data, for the length of the step. That stays above the 20 GiB limit, but it was not worth the risk to the pool when step 4's temporary floor gives the same refusal check with no pressure file. Not run; do it with that floor (a floor of about 2.7T makes the free space 'under the floor' already), then restore the original setting.
 
-Commands for Gavin, as root on smaug, for step 4. `runner.json` has no `data_free_floor_bytes` line, so the first command adds one after `"name"`; set `FLOOR` to a little under `df -B1 --output=avail /var/lib/allmyram | tail -1`:
+Commands for Gavin, as root on smaug, for step 4. `runner.json` has no `data_free_floor_bytes` line, so the second command adds one after `"name"`. `FLOOR` is a whole number of bytes, a little under `df -B1 --output=avail /var/lib/allmyram | tail -1`; the `case` stops before the edit when it is not a number, and `python3 -m json.tool` fails before the restart when the edited file is not JSON:
 
 ```sh
-sudo sed -i '/^  "name":/a\  "data_free_floor_bytes": FLOOR,' /etc/allmyram/runner.json
-sudo systemctl restart allmyram-runner
+FLOOR=2700000000000   # example; compute from df as above
+case "$FLOOR" in ''|*[!0-9]*) echo "FLOOR must be digits"; exit 1;; esac
+sudo sed -i '/^  "name":/a\  "data_free_floor_bytes": '"$FLOOR"',' /etc/allmyram/runner.json
+sudo python3 -m json.tool /etc/allmyram/runner.json >/dev/null && sudo systemctl restart allmyram-runner
 ```
 
 A rerun of `sudo allmyram-warden install` writes `runner.json` from the template again, which drops the line.
