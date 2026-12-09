@@ -11,7 +11,7 @@ The steps below are written as "to run". The record of the runs so far is [at th
 ## Floor
 
 4. Set the floor with the installer: `sudo allmyram-warden install --data-free-floor-bytes N`, with `N` a few GiB under the current free space (`df -B1 --output=avail /var/lib/allmyram`; take it from the filesystem holding `staging_root`, wherever that is). It prints `free-space floor: N bytes`, restarts the runner, and the runner's journal says `free-space floor floor_bytes=N configured=true`. Start a job that keeps writing incompressible data (`dd if=/dev/urandom`, since a compressing filesystem hides zeros; a loop of 1 GiB files with a pause) so it is still alive when the floor is crossed. Expect: the run ends `Stopped`, reason `DiskFull`; `allmyram run` exits 123 with `run r-... was stopped because runner "NAME"'s disk was nearly full`; the runner's log has the warning with free and floor bytes; the pods are gone and the overlay's space returns.
-5. Install again with `--data-free-floor-bytes` above the current free space (no pressure file is needed). `allmyram run` exits 125 with `the runner's disk is nearly full (... free; the runner keeps ... free for its own use)`. Install with a floor under the free space again and a fresh submit is accepted. Then a flagless install keeps the floor (same output line, `nothing changed: no unit restarted`), and `--data-free-floor-bytes 0` puts back the default.
+5. Install again with `--data-free-floor-bytes` above the current free space (no pressure file is needed). `allmyram run` exits 125 with `the runner's disk is nearly full (... free; the runner keeps ... free for its own use)`. Install with a floor under the free space again and a fresh submit is accepted. Then a flagless install keeps the floor (same output line, `nothing changed: no unit restarted`), and `--data-free-floor-bytes 0` puts back the default. On a runner that started with a custom floor, note it first (`grep floor /etc/allmyram/install.json`) and install with it again at the end instead of `0`.
 6. Run a job that writes to a pad and is stopped for disk (step 4): the pad's latest version is unchanged, and `allmyram status` shows the pad `published: false`.
 
 ## Linux, --data-dir on smaug's minipool
@@ -32,7 +32,7 @@ smaug's ZFS pool is Gavin's. Describe, then run only with Gavin's go-ahead.
 ## Mac
 
 14. The Mac VM image still has runsc's defaults; its overlay is on the VM's system disk. Do not expect `--data-dir`.
-15. `data_free_floor_bytes` in the Mac `runner.json` is accepted, but the Mac installer has no flag for it and rewrites `runner.json` on each install, so set it by hand just before the check and do not reinstall. Set it near the Mac volume's free space and check a refused submit and (with a job that writes to `/workspace`) the stop, as steps 4 and 5.
+15. `data_free_floor_bytes` in the Mac `runner.json` is accepted, but the Mac installer has no flag for it and rewrites `runner.json` on each install, so set it by hand just before the check and do not reinstall. The runner reads the file at start: restart the LaunchAgent after each edit and check the startup log for the floor. Set it near the Mac volume's free space and check a refused submit and (with a job that writes to `/workspace`) the stop, as steps 4 and 5.
 16. Fill the VM data disk with a job (more than 100 GiB sparse is too much to do casually; use a smaller `allmyram-data` disk if you have one): the job gets ENOSPC and the floor does not act. That is the documented gap.
 17. Image rebuild is a separate step: add `d /var/lib/allmyram/warden/overlay 0700 root root` to the image's tmpfiles, use the host's runsc template, bump the revision in `deploy/components.toml`, and update the pins in `internal/vmimage`.
 
@@ -122,7 +122,7 @@ Observed: output `wrote 0 GiB` to `wrote 6 GiB`, then `allmyram: run r-7e1e07f34
 
 **Step 6: pass.** Before the stop, a first run wrote `v1` to `/cache/f` (published) and a second read it. The stopped run in step 4 wrote `v2` first. After it, a new run printed `v1`, and `status` showed `published: false` for the stopped run.
 
-**Flagless reinstall keeps the floor: pass.** `install --gpu auto` and then plain `install` both printed `free-space floor: 3000200000000 bytes` and `nothing changed: no unit restarted`; `install.json` still held 3000200000000.
+**Flagless reinstall keeps the floor: pass.** `install --gpu auto` and then plain `install` both printed the same `free-space floor: 3000200000000 bytes (--data-free-floor-bytes)` line and `nothing changed: no unit restarted`; `install.json` still held 3000200000000.
 
 **Reset: pass.** `install --data-free-floor-bytes 0` printed `free-space floor: the default (the smaller of 10% of the data filesystem and 40 GiB)`, restarted the runner, the journal said `floor_bytes=42949672960 configured=false`, and `install.json` no longer holds the key. `install --data-free-floor-bytes 40G` was refused with `--data-free-floor-bytes must be a whole number of bytes, 0 or more (0 is the default floor), got "40G"` before anything changed. A job ran after the reset.
 
