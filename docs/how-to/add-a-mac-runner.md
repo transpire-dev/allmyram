@@ -140,18 +140,21 @@ release and `just build-darwin` carry inside it.
 
 7. Allow the runner under Local Network. On the Mac, open System Settings >
    Privacy & Security > Local Network. If the list has an entry for the
-   runner, turn it on. If it has none, add
-   `~/Library/Application Support/allmyram/bin/allmyram` with the + button.
-   Then restart the runner:
+   runner, turn it on. If it has none, macOS 27.2 and later have a + button
+   under the list: add `~/Library/Application Support/allmyram/bin/allmyram`
+   with it. Then restart the runner. A restart stops a job that is running,
+   which matters when you do this later on a runner in use:
 
     ```sh
     launchctl kickstart -k gui/$(id -u)/name.allmyram.runner
     ```
 
-    Without this the runner still works, more slowly: macOS stops it sending
-    to other machines on your network, so clients on the same network reach
-    it through tailcat's relay. See [The runner is slow to reach from the
-    same network](#the-runner-is-slow-to-reach-from-the-same-network).
+    Without this the runner still works, more slowly: macOS stops many of
+    its sends to other machines on your network, so clients on the same
+    network reach it through tailcat's relay more often. If the list has no
+    entry and no + button, leave it; the runner keeps working by relay. See
+    [The runner is slow to reach from the same
+    network](#the-runner-is-slow-to-reach-from-the-same-network).
 
 A failed join tells you to run `allmyram invite` for a new invite and
 rerun with `--join`. [If the join
@@ -232,22 +235,33 @@ with nothing to stop it. Nothing else on the Mac was changed.
 ## The runner is slow to reach from the same network
 
 macOS's Local Network privacy applies to a LaunchAgent. Until the runner is
-allowed, each packet it sends to an address on your network fails, and
-`runner.log` fills with `sendto: no route to host`. Runs still work, through
-tailcat's relay. On one Mac mini a short job took about 3.8 s relayed and
-2.0 s direct, and `allmyram status` for a running job waited until the job
-ended.
+allowed, a packet it sends first to an address on your network fails with
+`sendto: no route to host` in `runner.log`. A direct path can still form
+when the client's packets arrive first, so some connections are direct and
+many go through tailcat's relay. Runs work either way. On one Mac mini a
+short job took about 3.8 s relayed and 2.0 s direct, and `allmyram status`
+for a running job waited until the job ended.
 
-Count the failures in the newest lines of the log:
+To see whether it is happening now, count the failures one run adds to the
+log. On the Mac, note the log's length:
 
 ```sh
-tail -n 2000 ~/Library/Logs/allmyram/runner.log | grep -c 'no route to host'
+wc -l < ~/Library/Logs/allmyram/runner.log
+```
+
+Run a short job on this runner from a laptop on the same network. Then
+count the failures in the lines after that length, with the number in place
+of `N`:
+
+```sh
+tail -n +$((N + 1)) ~/Library/Logs/allmyram/runner.log | grep -c 'no route to host'
 ```
 
 If that prints more than 0, allow the runner as in step 7 of
-[Steps](#steps), restart it, and count again after a run. On that Mac mini
-the allowance was still in force after one upgrade. If the failures come
-back after an upgrade, check the Local Network list again.
+[Steps](#steps). Wait until no job is running before you restart it, then
+measure again the same way. On that Mac mini the allowance was still in
+force after one upgrade. If the failures come back after an upgrade, check
+the Local Network list again.
 
 ## The job data disk won't mount
 

@@ -195,6 +195,7 @@ failure; and 2 when the runner hasn't joined.
 tail -f ~/Library/Logs/allmyram/runner.log
 ```
 
-Many `sendto: no route to host` lines mean macOS's Local Network privacy is
-stopping the runner's sends to your network. See [The runner is slow to
+New `sendto: no route to host` lines during a run are a reason to check
+macOS's Local Network privacy, which can stop the runner's sends to your
+network. See [The runner is slow to
 reach from the same network](../how-to/add-a-mac-runner.md#the-runner-is-slow-to-reach-from-the-same-network).
