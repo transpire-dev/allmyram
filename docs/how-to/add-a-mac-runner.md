@@ -138,6 +138,21 @@ release and `just build-darwin` carry inside it.
    the check passed. A first failing check isn't final: the runner recreates
    the VM and checks again.
 
+7. Allow the runner under Local Network. On the Mac, open System Settings >
+   Privacy & Security > Local Network. If the list has an entry for the
+   runner, turn it on. If it has none, add
+   `~/Library/Application Support/allmyram/bin/allmyram` with the + button.
+   Then restart the runner:
+
+    ```sh
+    launchctl kickstart -k gui/$(id -u)/name.allmyram.runner
+    ```
+
+    Without this the runner still works, more slowly: macOS stops it sending
+    to other machines on your network, so clients on the same network reach
+    it through tailcat's relay. See [The runner is slow to reach from the
+    same network](#the-runner-is-slow-to-reach-from-the-same-network).
+
 A failed join tells you to run `allmyram invite` for a new invite and
 rerun with `--join`. [If the join
 fails](add-a-linux-runner.md#if-the-join-fails) on the Linux page lists the
@@ -213,6 +228,26 @@ with its previous trust.
 
 Removing the state directory while the VM still runs leaves a VM process
 with nothing to stop it. Nothing else on the Mac was changed.
+
+## The runner is slow to reach from the same network
+
+macOS's Local Network privacy applies to a LaunchAgent. Until the runner is
+allowed, each packet it sends to an address on your network fails, and
+`runner.log` fills with `sendto: no route to host`. Runs still work, through
+tailcat's relay. On one Mac mini a short job took about 3.8 s relayed and
+2.0 s direct, and `allmyram status` for a running job waited until the job
+ended.
+
+Count the failures in the newest lines of the log:
+
+```sh
+tail -n 2000 ~/Library/Logs/allmyram/runner.log | grep -c 'no route to host'
+```
+
+If that prints more than 0, allow the runner as in step 7 of
+[Steps](#steps), restart it, and count again after a run. On that Mac mini
+the allowance was still in force after one upgrade. If the failures come
+back after an upgrade, check the Local Network list again.
 
 ## The job data disk won't mount
 
