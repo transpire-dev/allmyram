@@ -76,6 +76,7 @@ type Runner struct {
 	// record updates: the store's temp file is named by run ID.
 	runLocks sync.Map
 	repoMu   sync.Mutex // serialises creating bare repos
+	receives sync.Map   // repo key -> *sync.Mutex, one push at a time into a repo
 
 	podMu sync.Mutex
 	pods  map[netip.Addr]string // pod IP → run ID, for runs with a sandbox
