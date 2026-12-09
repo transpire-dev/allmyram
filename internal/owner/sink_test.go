@@ -505,8 +505,8 @@ func TestRemoveSinkRefusedKeepsEntry(t *testing.T) {
 	agent.RefuseAfter(0)
 	wantRefusalLogged := captureAgentLog(t)
 	_, err := l.Remove(ctx, "collector")
-	if err == nil || !strings.Contains(err.Error(), "run remove again") {
-		t.Fatalf("Remove = %v, want a failure saying to remove again", err)
+	if err == nil || !strings.Contains(err.Error(), "run `"+cmdFor(l, "remove", "collector")+"` again") {
+		t.Fatalf("Remove = %v, want a failure saying to remove again, naming the config and the sink", err)
 	}
 	wantRefusalLogged()
 	cfg, err := l.Dir.ReadConfig()

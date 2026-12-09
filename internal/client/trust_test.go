@@ -9,6 +9,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -866,5 +867,17 @@ func TestSharedErrorsDoNotCallASinkARunner(t *testing.T) {
 	msg := missingTailcatKey("/x/tailcat.json", "/x/client.json").Error()
 	if !strings.Contains(msg, "runner and sink") || !strings.Contains(msg, "invite --config /x/client.json --sink") {
 		t.Errorf("missingTailcatKey = %q, want it to cover sinks too", msg)
+	}
+}
+
+// A warning keeps the spaces in a command it quotes, where a config path may
+// have two in a row, and puts a multi-line error on one line.
+func TestWarnIfKeepsSpacesInQuotedCommands(t *testing.T) {
+	var warn lockedBuffer
+	c := &Client{name: runnerName, configPath: "/srv/my  laptop/client.json", warn: &warn}
+	c.warnIf(fmt.Errorf("the key is revoked;\n  run `%s`\n", c.command("rotate-client-key")))
+	want := "run `allmyram rotate-client-key --config '/srv/my  laptop/client.json'`\n"
+	if lines(warn.String()) != 1 || !strings.HasSuffix(warn.String(), want) || strings.Contains(warn.String(), ";  ") {
+		t.Errorf("warning %q, want one line ending %q", warn.String(), want)
 	}
 }

@@ -173,7 +173,7 @@ func (l *Laptop) syncSinkTrustOrWarn(ctx context.Context) {
 		}
 	}
 	if err != nil {
-		msg := strings.Join(strings.Fields(err.Error()), " ")
+		msg := client.OneLine(err.Error())
 		fmt.Fprintf(l.warn(), "allmyram: warning: the sink has not got the revocations: %s; run `%s` to send them again\n", msg, l.command("sync-sink"))
 	}
 }
@@ -182,7 +182,7 @@ func (l *Laptop) syncSinkTrustOrWarn(ctx context.Context) {
 // the change: a failure is one line on Warn.
 func (l *Laptop) syncSinkOrWarn(ctx context.Context) {
 	if err := l.SyncSink(ctx); err != nil {
-		msg := strings.Join(strings.Fields(err.Error()), " ")
+		msg := client.OneLine(err.Error())
 		fmt.Fprintf(l.warn(), "allmyram: warning: the sink's runner list is out of date: %s; run `%s` to send it again\n", msg, l.command("sync-sink"))
 	}
 }
@@ -216,7 +216,7 @@ func (l *Laptop) RenewSinkCertIfDue(ctx context.Context) {
 	if err == nil {
 		return
 	}
-	msg := strings.Join(strings.Fields(err.Error()), " ")
+	msg := client.OneLine(err.Error())
 	if name == "" {
 		fmt.Fprintf(l.warn(), "allmyram: warning: could not check the sink's host certificate: %s\n", msg)
 		return

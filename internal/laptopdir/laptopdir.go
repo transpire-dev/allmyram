@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -143,9 +144,13 @@ func DefaultConfigPath() (string, error) {
 // --config PATH, placed after sub because flags must come before operands,
 // when configPath is a config other than the default, so that a command
 // copied from a hint acts on the config the hint came from. An empty
-// configPath means the default. A relative configPath is named absolutely, as
-// the hint may be pasted from another directory. Two names for one file (a
-// symlink) count as different configs, which only makes the hint longer.
+// configPath means the default. A relative configPath is made absolute by
+// putting the working directory before it, as the hint may be pasted from
+// another directory. The path is not cleaned, since a ".." after a symlink
+// names another directory than the one the cleaned path does; a path with a
+// ".." in it is therefore never taken for the default config. Two names for
+// one file (a symlink) count as different configs, which only makes the hint
+// longer.
 func Command(configPath, sub string, args ...string) string {
 	words := []string{"allmyram", sub}
 	if p := nonDefaultConfig(configPath); p != "" {
@@ -163,11 +168,16 @@ func nonDefaultConfig(configPath string) string {
 	if configPath == "" {
 		return ""
 	}
-	abs, err := filepath.Abs(configPath)
-	if err != nil {
-		return configPath
+	abs := configPath
+	if !filepath.IsAbs(abs) {
+		cwd, err := os.Getwd()
+		if err != nil {
+			return configPath
+		}
+		abs = cwd + string(filepath.Separator) + abs
 	}
-	if def, err := DefaultConfigPath(); err == nil && abs == filepath.Clean(def) {
+	hasDotDot := slices.Contains(strings.Split(filepath.ToSlash(abs), "/"), "..")
+	if def, err := DefaultConfigPath(); err == nil && !hasDotDot && filepath.Clean(abs) == filepath.Clean(def) {
 		return ""
 	}
 	return abs

@@ -705,6 +705,7 @@ func TestCommand(t *testing.T) {
 	t.Setenv("HOME", home)
 	def := filepath.Join(home, ".config", "allmyram", "client.json")
 	other := filepath.Join(t.TempDir(), "my config", "client.json")
+	withDotDot := home + "/.config/allmyram/../allmyram/client.json" // Join would clean it
 	t.Chdir(filepath.Dir(home))
 	rel, err := filepath.Rel(filepath.Dir(home), def)
 	if err != nil {
@@ -719,7 +720,10 @@ func TestCommand(t *testing.T) {
 	}{
 		{"no config named", "", "renew", []string{"smaug"}, "allmyram renew smaug"},
 		{"the default config", def, "renew", []string{"smaug"}, "allmyram renew smaug"},
-		{"the default config, unclean", filepath.Join(home, ".config", "allmyram", "..", "allmyram", "client.json"), "invite", nil, "allmyram invite"},
+		{"the default config, with a . element", filepath.Join(home, ".config", "allmyram", ".", "client.json"), "invite", nil, "allmyram invite"},
+		// A .. after a symlink leaves the directory the cleaned path names,
+		// so such a path is never taken for the default config.
+		{"a .. element is kept", withDotDot, "invite", nil, "allmyram invite --config " + withDotDot},
 		{"the default config, relative", rel, "info", nil, "allmyram info"},
 		{"another config goes before the operands", other, "renew", []string{"smaug"}, "allmyram renew --config '" + other + "' smaug"},
 		{"another config, no operands", "/etc/x/client.json", "renew-day-key", nil, "allmyram renew-day-key --config /etc/x/client.json"},
@@ -733,7 +737,7 @@ func TestCommand(t *testing.T) {
 		})
 	}
 	// A relative config is named absolutely: the hint may be pasted elsewhere.
-	if got, want := Command("rel/client.json", "info"), "allmyram info --config "+filepath.Join(filepath.Dir(home), "rel", "client.json"); got != want {
+	if got, want := Command("rel/../rel/client.json", "info"), "allmyram info --config "+filepath.Dir(home)+"/rel/../rel/client.json"; got != want {
 		t.Errorf("Command(relative) = %s, want %s", got, want)
 	}
 }

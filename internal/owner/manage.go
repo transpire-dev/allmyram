@@ -415,7 +415,7 @@ func (l *Laptop) removeSink(ctx context.Context, name string, sink laptopdir.Sin
 	if held != nil && held.NodeKey.String() == sink.ClientNodeKey {
 		r, err := l.SetSink(ctx, key.NodePublic{})
 		if err != nil {
-			return &r, fmt.Errorf("could not tell the runners there is no sink, so sink %q stays in client.json; run remove again: %w", name, err)
+			return &r, fmt.Errorf("could not tell the runners there is no sink, so sink %q stays in client.json; run `%s` again: %w", name, l.command("remove", name), err)
 		}
 		rep = &r
 	}
