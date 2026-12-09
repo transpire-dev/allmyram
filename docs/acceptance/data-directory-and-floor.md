@@ -79,8 +79,8 @@ Command, with `am` standing for `allmyram run --config ~/.config/allmyram-join/c
 - `dd` succeeded both times; the job exited 0.
 - Deviation 1: `/dev/zero` is no test on this host. The dataset has ZFS compression on, so 1 GiB of zeros takes about 128 KiB. The second run, from `/dev/urandom`, shows the 1 GiB land on the data filesystem and come back when the run ends. On a filesystem without compression the doc's command is enough.
 - The probe line for the urandom run read `wrote 1.0 GiB to disk outside /workspace and pads, lost when it ends, largest /var 783.0 MiB`. The zero run reported `largest /var 1.0 GiB` and the same 1.0 GiB total, so the probe counts logical bytes, not the dataset's. The telemetry attribute `overlay_peak` was not read (the sink was not queried).
-- The overlay's placement is not established. On smaug main's `root:self` overlay (under containerd's root, `/var/lib/allmyram/containerd`) and the new one (`/var/lib/allmyram/warden/overlay`) are on the same ZFS dataset, so the rise and fall of `df` would look the same in both modes. Showing the placement needs the directory listing (root) or a host whose containerd root is on another filesystem than the data directory.
-- Deviation 2: `sudo ls /var/lib/allmyram/warden/overlay` is not in the grant, so "lists nothing" was not checked. `ls -la` without sudo says `Permission denied` (the directory is 0700 root).
+- The overlay's placement is not established. On smaug main's `root:self` overlay (under containerd's root, `/var/lib/allmyram/containerd`) and the new one (`/var/lib/allmyram/warden/overlay`) are on the same ZFS dataset, so the rise and fall of `df` would look the same in both modes. Showing the placement needs a host whose containerd root is on another filesystem than the data directory (a directory listing is not enough: runsc may unlink its backing file as soon as it creates it).
+- Deviation 2: `sudo ls /var/lib/allmyram/warden/overlay` is not in the grant, so "lists nothing" was not checked (and an empty listing would not prove placement). `ls -la` without sudo says `Permission denied` (the directory is 0700 root).
 - Before the change, nothing measured where these writes went (this run did not repeat the 1 GiB job on main's build), so the claim that they used to land on the root filesystem is not tested here.
 
 ### Step 3: not testable as written, and the step needs rewriting
@@ -94,18 +94,9 @@ A run started before an install is ended by the install: with main's build insta
 ### Steps 4 and 5: not run: needs root
 
 - Step 4 sets `data_free_floor_bytes` in `/etc/allmyram/runner.json`. The file is root-only (`cat` says `Permission denied`), the sudo grant has no editor or `tee`, and the installer has no flag or setting for the floor (`grep` of the code for the floor finds it only in `runner.json`'s fields and the docs). The data filesystem has 2.73T free, so the floor for the step would be about 2.7T (a little under `df`'s figure), and a job that writes about 30 GiB would cross it, with no pressure file. The floor setting is not reachable without root.
-- Step 5 needs a pressure file that takes free space under the floor. With the default floor (40 GiB) on a pool with 2.73T free, that is more than 2.6 TiB of `fallocate`, a file that leaves about 30 GiB free of Gavin's 2.8T pool, which holds his other data, for the length of the step. That stays above the 20 GiB limit, but it was not worth the risk to the pool when step 4's temporary floor gives the same refusal check with no pressure file. Not run; do it with that floor (a floor of about 2.7T makes the free space 'under the floor' already), then restore the original setting.
+- Step 5 needs a pressure file that takes free space under the floor. With the default floor (40 GiB) on a pool with 2.73T free, that is more than 2.6 TiB of `fallocate`, a file that leaves about 30 GiB free of Gavin's 2.8T pool, which holds his other data, for the length of the step. That stays above the 20 GiB limit, but it was not worth the risk to the pool when step 4's temporary floor gives the same refusal check with no pressure file: a floor above the current free space refuses submits. Not run.
 
-Commands for Gavin, as root on smaug, for step 4. `runner.json` has no `data_free_floor_bytes` line, so the second command adds one after `"name"`. `FLOOR` is a whole number of bytes, a little under `df -B1 --output=avail /var/lib/allmyram | tail -1`; the `case` stops before the edit when it is not a number, and `python3 -m json.tool` fails before the restart when the edited file is not JSON:
-
-```sh
-FLOOR=2700000000000   # example; compute from df as above
-case "$FLOOR" in ''|*[!0-9]*) echo "FLOOR must be digits"; exit 1;; esac
-sudo sed -i '/^  "name":/a\  "data_free_floor_bytes": '"$FLOOR"',' /etc/allmyram/runner.json
-sudo python3 -m json.tool /etc/allmyram/runner.json >/dev/null && sudo systemctl restart allmyram-runner
-```
-
-A rerun of `sudo allmyram-warden install` writes `runner.json` from the template again, which drops the line.
+For Gavin, as root on smaug, for step 4: `sudoedit /etc/allmyram/runner.json` and add the line `"data_free_floor_bytes": FLOOR,` after the `"name"` line, with `FLOOR` a plain whole number a little under `df -B1 --output=avail /var/lib/allmyram | tail -1`, no leading zeros. Then `sudo python3 -m json.tool /etc/allmyram/runner.json >/dev/null && sudo systemctl restart allmyram-runner`. For step 5, with no pressure file: set `FLOOR` to a number above the free space (such as 2.8T, 2800000000000), restart, and a submit is refused with exit 125; set it back to a number under the free space and a fresh submit is accepted. A rerun of `sudo allmyram-warden install` writes `runner.json` from the template again, which drops the line.
 
 ### Step 6: not run
 
