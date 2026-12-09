@@ -327,7 +327,7 @@ func TestInviteAndJoinSinkOverTailcat(t *testing.T) {
 	}
 	// No sink service runs here, so invite tries to send it the runner list
 	// until it gives up, and says how to send it later.
-	if strings.Contains(out, "sent the sink the runner list") || !strings.Contains(inv.stderr.String(), "run `allmyram sync-sink`") {
+	if strings.Contains(out, "sent the sink the runner list") || !strings.Contains(inv.stderr.String(), "run `allmyram sync-sink --config "+laptopdir.ShellWord(configPath)+"`") {
 		t.Errorf("invite --sink: stdout %q, stderr %q; want a warning naming `allmyram sync-sink` after the runner list could not be sent", out, inv.stderr.String())
 	}
 	if !strings.Contains(inv.stderr.String(), "(new sink)") {

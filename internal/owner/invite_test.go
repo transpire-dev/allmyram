@@ -514,6 +514,9 @@ func TestWaitGivesUpWithoutRunner(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "no runner joined") {
 		t.Fatalf("Wait = %v, want no runner joined", err)
 	}
+	if want := "run `" + cmdFor(l, "invite") + "` again"; !strings.Contains(err.Error(), want) {
+		t.Errorf("Wait = %v, want it to say to %s", err, want)
+	}
 	if !ln.closed.Load() {
 		t.Error("the listener is still open")
 	}

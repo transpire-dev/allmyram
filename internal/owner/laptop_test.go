@@ -256,6 +256,9 @@ func TestMissingOwnerKeyExplained(t *testing.T) {
 	if !errors.Is(err, trust.ErrOwnerKeyMissing) {
 		t.Fatalf("got %v, want ErrOwnerKeyMissing", err)
 	}
+	if want := "`" + cmdFor(l, "init", "--new-owner") + "`"; !strings.Contains(err.Error(), want) {
+		t.Errorf("got %v, want it to say to run %s", err, want)
+	}
 }
 
 // An expired day key with the agent's socket gone fails, saying the agent
@@ -295,8 +298,8 @@ func TestRenewDayKeyReplacesBrokenPair(t *testing.T) {
 			l, agent := newLaptop(t, 20*time.Hour)
 			damage(l)
 			err := l.EnsureClientCert(ctx, false)
-			if err == nil || !strings.Contains(err.Error(), "renew-day-key") {
-				t.Fatalf("EnsureClientCert error %v, want one naming renew-day-key", err)
+			if err == nil || !strings.Contains(err.Error(), "`"+cmdFor(l, "renew-day-key")+"`") {
+				t.Fatalf("EnsureClientCert error %v, want one naming renew-day-key with the config", err)
 			}
 			wantSigns(t, agent, 0)
 			must(t, l.RenewDayKey(ctx))

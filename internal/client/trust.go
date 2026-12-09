@@ -164,7 +164,7 @@ func (c *Client) syncRevocations(ctx context.Context, client *ssh.Client) error 
 		return err
 	}
 	if ownKeyRevoked {
-		c.warnIf(fmt.Errorf("the laptop's client key %s is revoked; run `allmyram rotate-client-key` to replace it", ssh.FingerprintSHA256(c.ownKey())))
+		c.warnIf(fmt.Errorf("the laptop's client key %s is revoked; run `%s` to replace it", ssh.FingerprintSHA256(c.ownKey()), c.command("rotate-client-key")))
 	}
 	return nil
 }
@@ -276,11 +276,24 @@ func (c *Client) runCommand(ctx context.Context, client *ssh.Client, command str
 	return stdout.Bytes(), nil
 }
 
+// OneLine is s on one line: its lines trimmed, the empty ones dropped, the
+// rest joined by single spaces. Spaces inside a line stay as they are, since
+// a command a message quotes may name a path that has them.
+func OneLine(s string) string {
+	var lines []string
+	for line := range strings.SplitSeq(s, "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			lines = append(lines, line)
+		}
+	}
+	return strings.Join(lines, " ")
+}
+
 // warnIf writes err to Options.Warn as one line naming the runner.
 func (c *Client) warnIf(err error) {
 	if err == nil {
 		return
 	}
-	msg := strings.Join(strings.Fields(err.Error()), " ")
+	msg := OneLine(err.Error())
 	fmt.Fprintf(c.warn, "allmyram: warning: %s: %s\n", c.member(), msg)
 }

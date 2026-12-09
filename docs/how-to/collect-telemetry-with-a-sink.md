@@ -105,7 +105,9 @@ more later tries again. Runner joins and removals, `revoke`,
 `rotate-client-key` and `sync-sink` also renew it when they reach the sink
 and it has under 10 days left. `allmyram info`
 adds a hint once a sink's certificate has under 10 days left. To renew it
-now, or after it has expired, run `allmyram renew NAME`.
+now, or after it has expired, run `allmyram renew NAME` (with
+`--config PATH` before NAME if you use a config other than the default; the
+hint `info` prints says so).
 
 ## Retire or move the sink
 

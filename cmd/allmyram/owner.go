@@ -69,10 +69,10 @@ func runInit(args []string, stdout, stderr io.Writer) int {
 	}
 	fmt.Fprintf(stdout, "owner key:  %s\nclient key: %s\n", res.OwnerFingerprint, res.ClientKeyFingerprint)
 	if len(res.DroppedRunners) > 0 {
-		fmt.Fprintf(stdout, "dropped runners trusted under the old setup; rejoin each with `allmyram invite` and `allmyram-warden install --join` (`allmyram install --join` on a Mac): %s\n", strings.Join(res.DroppedRunners, ", "))
+		fmt.Fprintf(stdout, "dropped runners trusted under the old setup; rejoin each with `%s` and `allmyram-warden install --join` (`allmyram install --join` on a Mac): %s\n", laptopdir.Command(path, "invite"), strings.Join(res.DroppedRunners, ", "))
 	}
 	if len(res.DroppedSinks) > 0 {
-		fmt.Fprintf(stdout, "dropped sinks trusted under the old setup; rejoin each with `allmyram invite --sink` and `"+sinkInstallCommand("NAME")+"`: %s\n", strings.Join(res.DroppedSinks, ", "))
+		fmt.Fprintf(stdout, "dropped sinks trusted under the old setup; rejoin each with `%s` and `"+sinkInstallCommand("NAME")+"`: %s\n", laptopdir.Command(path, "invite", "--sink"), strings.Join(res.DroppedSinks, ", "))
 	}
 	return 0
 }
@@ -121,7 +121,7 @@ func runInvite(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fmt.Fprint(stdout, inviteOutput(*sink, inviting.Invite))
 	fmt.Fprintf(stderr, "waiting for the %s to connect...\n", role)
 	p, err := inviting.Wait(ctx)
-	code := reportInvite(p, err, stdout, stderr)
+	code := reportInvite(*configPath, p, err, stdout, stderr)
 	if *sink && code == 0 {
 		code = reportSinkSet(inviting.SinkPush, inviting.SinkErr, stdout, stderr)
 		// Only the runners' sink is sent the runner list, which this one is
@@ -186,7 +186,7 @@ func reportSinkSet(rep owner.PushReport, sinkErr error, stdout, stderr io.Writer
 // reportInvite says how an invite ended and returns invite's exit status. A
 // lost acknowledgement still exits 0: the member is recorded on the laptop,
 // and Wait's error says so and that the member may not have heard back.
-func reportInvite(p join.Pending, err error, stdout, stderr io.Writer) int {
+func reportInvite(configPath string, p join.Pending, err error, stdout, stderr io.Writer) int {
 	sink := p.Role == trust.RoleSink
 	switch {
 	case err == nil && sink:
@@ -196,10 +196,10 @@ func reportInvite(p join.Pending, err error, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "%s joined\n", p.Name)
 		return 0
 	case errors.Is(err, join.ErrAckLost) && sink:
-		fmt.Fprintf(stderr, "allmyram invite: %v\nIf allmyram-warden install on %s did not finish, run `allmyram invite --sink` and `%s` again.\n", err, p.Name, sinkInstallCommand(p.Name))
+		fmt.Fprintf(stderr, "allmyram invite: %v\nIf allmyram-warden install on %s did not finish, run `%s` and `%s` again.\n", err, p.Name, laptopdir.Command(configPath, "invite", "--sink"), sinkInstallCommand(p.Name))
 		return 0
 	case errors.Is(err, join.ErrAckLost):
-		fmt.Fprintf(stderr, "allmyram invite: %v\nIf allmyram-warden install on %s did not finish, run `allmyram invite` and `allmyram-warden install --join` again. On a Mac, `allmyram install --join` takes the place of allmyram-warden install.\n", err, p.Name)
+		fmt.Fprintf(stderr, "allmyram invite: %v\nIf allmyram-warden install on %s did not finish, run `%s` and `allmyram-warden install --join` again. On a Mac, `allmyram install --join` takes the place of allmyram-warden install.\n", err, p.Name, laptopdir.Command(configPath, "invite"))
 		return 0
 	default:
 		fmt.Fprintf(stderr, "allmyram invite: %v\n", err)
@@ -257,7 +257,7 @@ func runInfo(args []string, stdout, stderr io.Writer) int {
 	if err == nil {
 		var info owner.Info
 		if info, err = laptop.Info(context.Background()); err == nil {
-			printInfo(stdout, info, time.Now())
+			printInfo(stdout, info, *configPath, time.Now())
 			return 0
 		}
 	}
@@ -266,7 +266,7 @@ func runInfo(args []string, stdout, stderr io.Writer) int {
 }
 
 // printInfo writes info as one line per item.
-func printInfo(w io.Writer, info owner.Info, now time.Time) {
+func printInfo(w io.Writer, info owner.Info, configPath string, now time.Time) {
 	tw := tabwriter.NewWriter(w, 0, 0, 1, ' ', 0)
 	fmt.Fprintf(tw, "owner key:\t%s\n", info.OwnerFingerprint)
 	switch {
@@ -275,7 +275,7 @@ func printInfo(w io.Writer, info owner.Info, now time.Time) {
 	case info.OwnerInAgent:
 		fmt.Fprintf(tw, "agent:\toffers the owner key\n")
 	default:
-		fmt.Fprintf(tw, "agent:\tdoes not offer the owner key (is Secretive running? if the key is lost, run `allmyram init --new-owner`)\n")
+		fmt.Fprintf(tw, "agent:\tdoes not offer the owner key (is Secretive running? if the key is lost, run `%s`)\n", laptopdir.Command(configPath, "init", "--new-owner"))
 	}
 	approval := "approval valid"
 	if !info.ApprovalOK {
@@ -283,7 +283,7 @@ func printInfo(w io.Writer, info owner.Info, now time.Time) {
 	}
 	revoked := "not revoked"
 	if info.ClientKeyRevoked {
-		revoked = "REVOKED: run `allmyram rotate-client-key`"
+		revoked = "REVOKED: run `" + laptopdir.Command(configPath, "rotate-client-key") + "`"
 	}
 	fmt.Fprintf(tw, "client key:\t%s (%s, %s)\n", info.ClientKeyFingerprint, approval, revoked)
 	fmt.Fprintf(tw, "day key:\t%s\n", describeExpiry(info.DayKeyExpires, now))
@@ -301,9 +301,9 @@ func printInfo(w io.Writer, info owner.Info, now time.Time) {
 			switch left := m.HostCertExpires.Sub(now); {
 			case !hint:
 			case left <= 0:
-				line += fmt.Sprintf("; run `allmyram renew %s`", m.Name)
+				line += fmt.Sprintf("; run `%s`", laptopdir.Command(configPath, "renew", m.Name))
 			case left < client.HostRenewBefore:
-				line += fmt.Sprintf("; `allmyram renew %s` renews it now", m.Name)
+				line += fmt.Sprintf("; `%s` renews it now", laptopdir.Command(configPath, "renew", m.Name))
 			}
 			fmt.Fprintf(tw, "%s %s:\t%s\n", kind, m.Name, line)
 		}

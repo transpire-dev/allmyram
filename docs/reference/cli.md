@@ -5,6 +5,14 @@
 commands read `~/.config/allmyram/client.json` unless `--config` names
 another file.
 
+When a laptop message tells you to run another command, for instance
+`allmyram renew NAME`, it names `--config PATH` as well if you ran with a
+config other than the default, so you can paste the command as printed. The
+flag goes before any operands: `allmyram renew --config PATH NAME`. A
+message printed on a runner, such as the one that says to run
+`allmyram invite` on the laptop, cannot know the laptop's config, so add
+`--config` yourself if you use one.
+
 ## Commands
 
 ### On the laptop

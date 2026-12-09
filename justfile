@@ -136,15 +136,19 @@ test-gpu HOST: (run-installed-test HOST "./internal/warden" "allmyram-warden" "i
 
 # Run PKG's unit tests on HOST as yourself, with no sudo and no integration tag, so nothing touches the installed
 # runner. `just test` on a Mac skips the files that build only on Linux (all of internal/warden, much of
-# internal/hostinstall); this runs them. ARGS go to the test binary, e.g. "-test.run TestRegistryAllowlist".
+# internal/hostinstall); this runs them. ARGS go to the test binary as shell words, the way you would type them after
+# its name, so quote a filter that holds | or ( : "-test.run 'TestA|TestB'".
 [doc("Run PKG's unit tests on Linux HOST as yourself (no sudo, no integration tests). Use after changing a package whose tests build only on Linux, such as internal/warden or internal/hostinstall, which `just test` on a Mac skips.")]
 test-linux-unit HOST PKG ARGS="": (run-installed-test HOST PKG "" "" ARGS)
 
 # What test-linux, test-linux-unit and test-gpu share: build PKG's test binary with TAGS, stage it and the testdata in a
 # fresh /tmp directory on HOST (with the probe built into it, as the warden carries it), run it there with ARGS (through sudo -u USER, or as yourself when USER is empty), and
-# remove the directory.
+# remove the directory. ARGS (an environment variable here, so no shell parses it on this side) is shell text, as typed
+# after the test binary's name. The remote command is passed base64-encoded and decoded on HOST, so neither this shell nor
+# the login shell there (fish on smaug) sees quotes, | or ( in ARGS; only the bash that runs the decoded command does. If
+# the decoding fails, that bash exits 1 instead of running nothing and reporting success.
 [private]
-run-installed-test HOST PKG USER TAGS ARGS:
+run-installed-test HOST PKG USER TAGS $ARGS:
     #!/usr/bin/env bash
     set -euo pipefail
     pkg='{{trim_start_match(PKG, "./")}}'
@@ -161,7 +165,9 @@ run-installed-test HOST PKG USER TAGS ARGS:
     scp "dist/test/$name.test" {{HOST}}:$dir/
     as_user=''
     [ -z '{{USER}}' ] || as_user='sudo -u {{USER}}'
-    ssh -t {{HOST}} "bash -c 'chmod -R a+rX $dir && cd $dir/src/$pkg && $as_user $dir/$name.test -test.v {{ARGS}}'"
+    remote="chmod -R a+rX $dir && cd $dir/src/$pkg && $as_user $dir/$name.test -test.v $ARGS"
+    encoded=$(printf %s "$remote" | base64 | tr -d '\n')
+    ssh -t {{HOST}} "bash -c 'cmd=\$(echo $encoded | base64 -d) || exit 1; eval \"\$cmd\"'"
 
 # The docs build runs zensical in its own tool environment through uvx, so the
 # repo needs no Python project. zensical publishes no free-threaded wheels, so

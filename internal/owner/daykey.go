@@ -25,10 +25,13 @@ var errDayKeyExpired = errors.New("the day key has expired")
 // brokenDayKeyError is a day key whose files cannot be used as they are: the
 // certificate is missing or unparseable, belongs to another key, or fails its
 // check. Renewing replaces them; nothing else can.
-type brokenDayKeyError struct{ err error }
+type brokenDayKeyError struct {
+	err     error
+	renewal string // the command that replaces the day key
+}
 
 func (e brokenDayKeyError) Error() string {
-	return e.err.Error() + "; run `allmyram renew-day-key` to replace the day key"
+	return e.err.Error() + "; run `" + e.renewal + "` to replace the day key"
 }
 func (e brokenDayKeyError) Unwrap() error { return e.err }
 
@@ -37,6 +40,7 @@ func (e brokenDayKeyError) Unwrap() error { return e.err }
 // A brokenDayKeyError means the files are wrong; other errors (permissions,
 // unreadable files) are for the owner to look at.
 func (l *Laptop) loadDayKey(ownerPub ssh.PublicKey, now time.Time) (trust.DayKey, error) {
+	renewal := l.command("renew-day-key")
 	keyPath := l.Dir.File(laptopdir.DayKeyFile)
 	if err := laptopdir.CheckPrivate(keyPath, "the day key's private key"); errors.Is(err, fs.ErrNotExist) {
 		return trust.DayKey{}, errNoDayKey
@@ -50,19 +54,19 @@ func (l *Laptop) loadDayKey(ownerPub ssh.PublicKey, now time.Time) (trust.DayKey
 	certPath := l.Dir.File(laptopdir.DayCertFile)
 	certText, err := os.ReadFile(certPath)
 	if errors.Is(err, fs.ErrNotExist) {
-		return trust.DayKey{}, brokenDayKeyError{fmt.Errorf("%s is missing", certPath)}
+		return trust.DayKey{}, brokenDayKeyError{fmt.Errorf("%s is missing", certPath), renewal}
 	} else if err != nil {
 		return trust.DayKey{}, err
 	}
 	day, err := trust.LoadDayKey(keyPEM, certText)
 	if err != nil {
-		return trust.DayKey{}, brokenDayKeyError{fmt.Errorf("%s, %s: %w", keyPath, certPath, err)}
+		return trust.DayKey{}, brokenDayKeyError{fmt.Errorf("%s, %s: %w", keyPath, certPath, err), renewal}
 	}
 	if !now.Before(time.Unix(int64(day.Cert.ValidBefore), 0)) {
 		return trust.DayKey{}, errDayKeyExpired
 	}
 	if err := trust.CheckDayCert(ownerPub, day.Cert, now); err != nil {
-		return trust.DayKey{}, brokenDayKeyError{fmt.Errorf("%s: %w", certPath, err)}
+		return trust.DayKey{}, brokenDayKeyError{fmt.Errorf("%s: %w", certPath, err), renewal}
 	}
 	return day, nil
 }
@@ -74,7 +78,7 @@ func (l *Laptop) makeDayKey(ownerPub ssh.PublicKey, now time.Time) (trust.DayKey
 	if err != nil {
 		return trust.DayKey{}, err
 	}
-	day, keyPEM, err := newDayKey(socket, ownerPub, now)
+	day, keyPEM, err := newDayKey(l.Dir.ConfigPath, socket, ownerPub, now)
 	if err != nil {
 		return trust.DayKey{}, err
 	}
@@ -82,8 +86,8 @@ func (l *Laptop) makeDayKey(ownerPub ssh.PublicKey, now time.Time) (trust.DayKey
 }
 
 // newDayKey has the owner key in the agent at socket certify a new day key.
-func newDayKey(socket string, ownerPub ssh.PublicKey, now time.Time) (trust.DayKey, []byte, error) {
-	o, err := trust.ConnectOwner(socket, ownerPub)
+func newDayKey(configPath, socket string, ownerPub ssh.PublicKey, now time.Time) (trust.DayKey, []byte, error) {
+	o, err := connectOwner(configPath, socket, ownerPub)
 	if err != nil {
 		return trust.DayKey{}, nil, err
 	}
