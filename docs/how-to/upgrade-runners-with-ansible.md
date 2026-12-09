@@ -121,10 +121,15 @@ A Mac that sleeps can drop the ssh session mid-install; hold it awake with `caff
 
 ## Roll back
 
-If the build you are rolling back to is from before `--data-free-floor-bytes`, and the
-runner has a floor of its own, note it first: `grep data_free_floor_bytes
-/etc/allmyram/install.json` on the host. No line means the default, and there is nothing
-to note. The older installer rewrites `install.json` without the floor.
+On a Linux runner: if the build you are rolling back to is from before
+`--data-free-floor-bytes`, and the runner has a floor of its own, note it first: `grep
+data_free_floor_bytes /etc/allmyram/install.json` on the host. No line means the default,
+and there is nothing to note. The older installer rewrites `install.json` without the floor.
+
+On a Mac runner the installer has no floor option, and every install, this one included,
+rewrites `runner.json`. A floor set there by hand is lost: note it from `runner.json`
+first, and after the last install put it back and restart the runner while no job is
+running.
 
 ```sh
 just rollback-runner smaug
@@ -133,6 +138,6 @@ just rollback-runner smaug
 This copies `staging_dir/previous` back over the staged binaries and installs
 from there, with the same checks. It stops with a message when no upgrade has
 kept a version on that host. A rollback does not keep the version it replaces;
-`just upgrade-runner` puts the new build back. If you noted a floor, give it again after that upgrade, with the installer in the host's staging directory: `sudo STAGING/allmyram-warden install --data-free-floor-bytes N` (see the [free-space floor](../reference/linux-runner.md#the-free-space-floor)).
+`just upgrade-runner` puts the new build back. If you noted a floor on a Linux runner, give it again after that upgrade, with the installer in the host's staging directory: `sudo STAGING/allmyram-warden install --data-free-floor-bytes N` (see the [free-space floor](../reference/linux-runner.md#the-free-space-floor)).
 
 The playbooks are in `development-ansible/`; `install-staged.yml` holds the steps both share.
