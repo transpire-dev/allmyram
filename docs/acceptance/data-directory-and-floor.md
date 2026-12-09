@@ -1,6 +1,6 @@
 # Data directory and free-space floor acceptance
 
-The steps below are written as "to run". The record of the one run so far (steps 1 to 3 on smaug, with the default data directory) is [at the end](#run-on-smaug-2026-12-08). Steps 4 to 6 did not run there, and steps 7 to 17 wait. Run the rest on an installed runner, from a build of the branch, and record each run under a new heading.
+The steps below are written as "to run". The record of the runs so far is [at the end](#run-on-smaug-2026-12-08): steps 1 to 3 on smaug, with the default data directory, and then [steps 4 to 6 once the installer could set the floor](#steps-4-to-6-with---data-free-floor-bytes). Steps 7 to 17 wait. Run the rest on an installed runner, from a build of the branch, and record each run under a new heading.
 
 ## Linux, default data directory
 
@@ -10,9 +10,9 @@ The steps below are written as "to run". The record of the one run so far (steps
 
 ## Floor
 
-4. Set `"data_free_floor_bytes"` in `/etc/allmyram/runner.json` to a value a little under the current free space (`df -B1 --output=avail /var/lib/allmyram`), restart `allmyram-runner`. Start a job that keeps writing (a loop appending to `/var/tmp/big` until killed) so it is still alive when the floor is crossed; take the floor from `df` of the filesystem holding `staging_root`, wherever that is. Expect: the run ends `Stopped`, reason `DiskFull`; `allmyram run` exits 123 with `run r-... was stopped because runner "NAME"'s disk was nearly full`; the runner's log has the warning with free and floor bytes; the pods are gone and the overlay's space returns.
-5. Create sustained pressure from the host (`fallocate -l` a file on the data filesystem until free space is under the floor), because stopping the job frees its space. With it in place, `allmyram run` exits 125 with `the runner's disk is nearly full (... free; the runner keeps ... free for its own use)`. Remove the pressure and a fresh submit is accepted.
-6. Run a job that writes to a pad and is stopped for disk: the pad's latest version is unchanged.
+4. Set the floor with the installer: `sudo allmyram-warden install --data-free-floor-bytes N`, with `N` a few GiB under the current free space (`df -B1 --output=avail /var/lib/allmyram`; take it from the filesystem holding `staging_root`, wherever that is). It prints `free-space floor: N bytes`, restarts the runner, and the runner's journal says `free-space floor floor_bytes=N configured=true`. Start a job that keeps writing incompressible data (`dd if=/dev/urandom`, since a compressing filesystem hides zeros; a loop of 1 GiB files with a pause) so it is still alive when the floor is crossed. Expect: the run ends `Stopped`, reason `DiskFull`; `allmyram run` exits 123 with `run r-... was stopped because runner "NAME"'s disk was nearly full`; the runner's log has the warning with free and floor bytes; the pods are gone and the overlay's space returns.
+5. Install again with `--data-free-floor-bytes` above the current free space (no pressure file is needed). `allmyram run` exits 125 with `the runner's disk is nearly full (... free; the runner keeps ... free for its own use)`. Install with a floor under the free space again and a fresh submit is accepted. Then a flagless install keeps the floor (same output line, `nothing changed: no unit restarted`), and `--data-free-floor-bytes 0` puts back the default.
+6. Run a job that writes to a pad and is stopped for disk (step 4): the pad's latest version is unchanged, and `allmyram status` shows the pad `published: false`.
 
 ## Linux, --data-dir on smaug's minipool
 
@@ -32,7 +32,7 @@ smaug's ZFS pool is Gavin's. Describe, then run only with Gavin's go-ahead.
 ## Mac
 
 14. The Mac VM image still has runsc's defaults; its overlay is on the VM's system disk. Do not expect `--data-dir`.
-15. `data_free_floor_bytes` in the Mac `runner.json` is accepted. Set it near the Mac volume's free space and check a refused submit and (with a job that writes to `/workspace`) the stop, as steps 4 and 5.
+15. `data_free_floor_bytes` in the Mac `runner.json` is accepted, but the Mac installer has no flag for it and rewrites `runner.json` on each install, so set it by hand just before the check and do not reinstall. Set it near the Mac volume's free space and check a refused submit and (with a job that writes to `/workspace`) the stop, as steps 4 and 5.
 16. Fill the VM data disk with a job (more than 100 GiB sparse is too much to do casually; use a smaller `allmyram-data` disk if you have one): the job gets ENOSPC and the floor does not act. That is the documented gap.
 17. Image rebuild is a separate step: add `d /var/lib/allmyram/warden/overlay 0700 root root` to the image's tmpfiles, use the host's runsc template, bump the revision in `deploy/components.toml`, and update the pins in `internal/vmimage`.
 
@@ -91,16 +91,9 @@ A run started before an install is ended by the install: with main's build insta
 
 `just rollback-runner smaug` (playbook `ok=17 changed=2 failed=0`) put main's binaries back, and also put `runsc.toml` back: sha256 `3f973286...`, `overlay2 = "root:self"`, the same bytes as before the first upgrade, because the installer rewrites the file from the installed build's template. It leaves the empty `/var/lib/allmyram/warden/overlay` directory (root, 0700) behind. A job ran on main's build afterwards. Then `just upgrade-runner smaug` again put the branch's build back.
 
-### Steps 4 and 5: not run: needs root
+### Steps 4 to 6: not run in this first pass
 
-- Step 4 sets `data_free_floor_bytes` in `/etc/allmyram/runner.json`. The file is root-only (`cat` says `Permission denied`), the sudo grant has no editor or `tee`, and the installer has no flag or setting for the floor (`grep` of the code for the floor finds it only in `runner.json`'s fields and the docs). The data filesystem has 2.73T free, so the floor for the step would be about 2.7T (a little under `df`'s figure), and a job that writes about 30 GiB would cross it, with no pressure file. The floor setting is not reachable without root.
-- Step 5 needs a pressure file that takes free space under the floor. With the default floor (40 GiB) on a pool with 2.73T free, that is more than 2.6 TiB of `fallocate`, a file that leaves about 30 GiB free of Gavin's 2.8T pool, which holds his other data, for the length of the step. That stays above the 20 GiB limit, but it was not worth the risk to the pool when step 4's temporary floor gives the same refusal check with no pressure file: a floor above the current free space refuses submits. Not run.
-
-For Gavin, as root on smaug, for step 4: `sudoedit /etc/allmyram/runner.json` and add the line `"data_free_floor_bytes": FLOOR,` after the `"name"` line, with `FLOOR` a plain whole number a little under `df -B1 --output=avail /var/lib/allmyram | tail -1`, no leading zeros. Then `sudo python3 -m json.tool /etc/allmyram/runner.json >/dev/null && sudo systemctl restart allmyram-runner`. For step 5, with no pressure file: set `FLOOR` to a number above the free space (such as 2.8T, 2800000000000), restart, and a submit is refused with exit 125; set it back to a number under the free space and a fresh submit is accepted. A rerun of `sudo allmyram-warden install` writes `runner.json` from the template again, which drops the line.
-
-### Step 6: not run
-
-It needs a run stopped for disk, which step 4 produces.
+The floor could be set only by editing the root-only `runner.json`, which the sudo grant does not allow, and the installer had no option for it. The installer gained `--data-free-floor-bytes`; steps 4 to 6 ran after that, [below](#steps-4-to-6-with---data-free-floor-bytes). Step 5's default-floor variant (a pressure file taking about 2.7 TiB of Gavin's pool) stays not run.
 
 ### Steps 7 to 17: not run
 
@@ -110,3 +103,27 @@ Steps 7 to 11 (ZFS dataset, `--data-dir`) wait for Gavin's go-ahead; nothing was
 
 - Whether the floor setting survives a reinstall: the reference says no (`install` rewrites `runner.json` from its template). Not observed: `runner.json` is unreadable without root and no floor was set. The runsc config does follow the installed build, in both directions (see Rollback).
 - The Mac VM's overlay, containerd's store under the floor, and the SELinux rule on Bazzite: no evidence from this run.
+
+### Steps 4 to 6 with --data-free-floor-bytes
+
+The installer got `--data-free-floor-bytes N` (stored in `install.json` as the runner's `data_free_floor_bytes`, kept by a rerun, `0` puts back the default, a non-number or negative value is refused before anything changes). Build `v0.1.2-0.20261209032520-1bc9968c192e` (1bc9968), installed with `just upgrade-runner smaug` (`ok=18 changed=3 failed=0`, self-check passed). The installer then ran from `~/allmyram-plan` with `sudo -n /home/gavin/allmyram-plan/allmyram-warden install ...`, which the grant allows with any arguments. No pressure file was made and nothing was created on `minipool`. The data filesystem (`minipool/allmyram`) had 3006681186304 bytes free at the start and never went below 2999657431040.
+
+Where the effective floor can be read without root: the installer prints `free-space floor: ...` under `== configs`, and the runner's journal has `INFO free-space floor floor_bytes=N configured=true|false` at each start (`sudo journalctl -u allmyram-runner`, in the grant). `install.json` is world-readable and holds the stored value. After the upgrade with no floor stored the journal said `floor_bytes=42949672960 configured=false` (40 GiB, the default on this pool).
+
+**Step 4: pass.** `sudo -n .../allmyram-warden install --data-free-floor-bytes 3000200000000` (about 6.2 GiB under free): printed `free-space floor: 3000200000000 bytes (--data-free-floor-bytes)`, `restarted: allmyram-runner`, `egress self-check: passed`; the journal said `floor_bytes=3000200000000 configured=true`. The job, with `am` for `allmyram run --config ~/.config/allmyram-join/client.json --runner smaug --image debian:stable-slim --pad cache:/cache`:
+
+```
+am --time-limit 10m -- sh -c 'echo v2 > /cache/f; i=0; while [ $i -lt 40 ]; do dd if=/dev/urandom of=/var/tmp/big$i bs=1M count=1024 2>/dev/null; echo wrote $i GiB; i=$((i+1)); sleep 1; done'
+```
+
+Observed: output `wrote 0 GiB` to `wrote 6 GiB`, then `allmyram: run r-7e1e07f3403aa0b9 wrote 4.7 GiB to disk outside /workspace and pads, lost when it ends, largest /var 796.0 MiB` and `allmyram: run r-7e1e07f3403aa0b9 was stopped because runner "smaug"'s disk was nearly full`; exit status 123. `allmyram status` printed `"state":"Stopped","exit_code":-1,"reason":"DiskFull"` with `"pads":[{"name":"cache","scope":"repo","published":false}]` and `overlay_peak_bytes` 5004853248. The runner's journal: `WARN the data disk is nearly full: stopping its runs runs=1 free_bytes=2999657431040 floor_bytes=3000200000000`. Free space right after the stop was 2999657431040; 15 s later 3006680924160, within 256 KiB of the start. The runner stayed active.
+
+**Step 5: pass.** Install with `--data-free-floor-bytes 3100000000000` (above the free space): `restarted: allmyram-runner`, journal `floor_bytes=3100000000000`. `am -- sh -c 'echo should-not-run'` printed `allmyram: runner "smaug": the runner's disk is nearly full (2800.2 GiB free; the runner keeps 2887.1 GiB free for its own use); try again when space has been freed` and exited 125. Install with `3000200000000` again, and a fresh `am -- echo accepted` printed `accepted`. (The runner's start-up egress self-check passed with the floor above free space: it does not go through the submit check.)
+
+**Step 6: pass.** Before the stop, a first run wrote `v1` to `/cache/f` (published) and a second read it. The stopped run in step 4 wrote `v2` first. After it, a new run printed `v1`, and `status` showed `published: false` for the stopped run.
+
+**Flagless reinstall keeps the floor: pass.** `install --gpu auto` and then plain `install` both printed `free-space floor: 3000200000000 bytes` and `nothing changed: no unit restarted`; `install.json` still held 3000200000000.
+
+**Reset: pass.** `install --data-free-floor-bytes 0` printed `free-space floor: the default (the smaller of 10% of the data filesystem and 40 GiB)`, restarted the runner, the journal said `floor_bytes=42949672960 configured=false`, and `install.json` no longer holds the key. `install --data-free-floor-bytes 40G` was refused with `--data-free-floor-bytes must be a whole number of bytes, 0 or more (0 is the default floor), got "40G"` before anything changed. A job ran after the reset.
+
+**Hand edit and Mac.** A hand edit of `runner.json`'s `data_free_floor_bytes` does not survive an install (the file is rewritten from the template and `install.json`); this follows from the code and was not tried on smaug, where the file is root-only. The Mac installer keeps no settings file and rewrites its `runner.json` from a fixed config on every install, so a stored option would need new storage there; it was left alone.
