@@ -214,6 +214,9 @@ allmyram-warden version
 allmyram version
 ```
 
+To do this to hosts you upgrade often with one command, see [Upgrade runners
+with Ansible](upgrade-runners-with-ansible.md).
+
 ## Rejoin a runner
 
 Pass `--join` again, with a fresh `allmyram invite`. `--join` is never

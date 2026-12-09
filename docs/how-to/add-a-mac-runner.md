@@ -198,6 +198,9 @@ Then check that the runner's copy is the new version. The first line is
 The host certificate renews itself as on Linux; after a long absence, run
 `allmyram renew macbook` on the laptop.
 
+To do this with one command, see [Upgrade runners with
+Ansible](upgrade-runners-with-ansible.md).
+
 ## Rejoin a Mac runner
 
 Pass `--join` again, with a fresh `allmyram invite`. `--join` is never
