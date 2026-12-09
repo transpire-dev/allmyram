@@ -212,14 +212,15 @@ new Docker volume does. That lets a database's data volume stand
 unchanged. Those writes must land on disk: a test database or build output
 can outgrow what memory can spare, and memory-backed storage would count
 against the job's limit. gVisor keeps each container's root filesystem
-overlay in a file on the host beside the container's root filesystem, its
-default `root:self` mode, and deletes the file with the container, so the
-unprivileged warden never has to remove files a service wrote as its own
+overlay in a file on the host, which runsc makes and unlinks at once, so
+the unprivileged warden never has to remove files a service wrote as its own
 user ([experiment 30](../experiments/30-file-backed-overlay.md)). Linux
-runners pin that setting in `/etc/allmyram/containerd/runsc.toml`; the Mac
-VM image runs runsc on its defaults, of which this is one, and its next
-build pins it the same way. Nothing caps these files yet: they can use the free space of the
-disk holding containerd's root.
+runners pin that setting in `/etc/allmyram/containerd/runsc.toml`, and point
+it at a directory under the runner's data directory, so these files count
+against the same free-space floor as workspaces and pads; the Mac VM image
+runs runsc on its defaults, which put them on the VM's system disk, beside
+containerd's root. Nothing caps one container's file but the floor: a job
+that fills the disk is stopped when free space falls under it.
 
 One path is the exception. gVisor mounts a memory-backed tmpfs at `/tmp`
 when the image's `/tmp` is empty and the image declares no `VOLUME` there,

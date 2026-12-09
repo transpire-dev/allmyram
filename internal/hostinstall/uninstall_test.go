@@ -23,7 +23,7 @@ func TestUninstallBothRoles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := UninstallPlan{Runner: true, Sink: true, Shared: true, Keep: Record{AutoUpdate: true}}
+	want := UninstallPlan{Runner: true, Sink: true, Shared: true, Keep: Record{AutoUpdate: true}, DataDir: libDir}
 	if !reflect.DeepEqual(p, want) {
 		t.Errorf("plan = %+v, want %+v", p, want)
 	}
@@ -153,8 +153,70 @@ func TestPurgeEmptyRecordPurgesEverything(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := UninstallPlan{Runner: true, Sink: true, Shared: true, PurgeRunner: true, PurgeSink: true, PurgeShared: true}
+	want := UninstallPlan{Runner: true, Sink: true, Shared: true, PurgeRunner: true, PurgeSink: true, PurgeShared: true, DataDir: libDir}
 	if !reflect.DeepEqual(p, want) {
 		t.Errorf("plan = %+v, want %+v", p, want)
+	}
+}
+
+// An uninstall that keeps data keeps the data directory in the record; a
+// purge of the runner finds it there and drops it.
+func TestUninstallRunnerKeepsTheDataDir(t *testing.T) {
+	r := Record{Runner: &RunnerRecord{Name: "a"}, DataDir: "/tank/allmyram"}
+	p, err := planUninstall(r, RoleRunner, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.DataDir != "/tank/allmyram" || p.Keep.DataDir != "/tank/allmyram" || p.Keep.Runner != nil {
+		t.Errorf("plan data dir %q, kept record %+v", p.DataDir, p.Keep)
+	}
+	p, err = planUninstall(r, RoleRunner, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.DataDir != "/tank/allmyram" || p.Keep.DataDir != "" {
+		t.Errorf("purge: plan data dir %q, kept record data dir %q; want the purge to find it and the record to forget it", p.DataDir, p.Keep.DataDir)
+	}
+}
+
+// After a plain uninstall the runner is gone but its data directory is still
+// in the record, for the purge that follows.
+func TestPurgeAfterUninstallFindsTheDataDir(t *testing.T) {
+	p, err := planUninstall(Record{DataDir: "/tank/allmyram"}, "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.DataDir != "/tank/allmyram" || !p.PurgeRunner {
+		t.Errorf("plan %+v, want a runner purge that knows /tank/allmyram", p)
+	}
+}
+
+func TestUninstallPlanDefaultDataDir(t *testing.T) {
+	p, err := planUninstall(bothRoles(), RoleRunner, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.DataDir != libDir {
+		t.Errorf("plan data dir %q, want %q", p.DataDir, libDir)
+	}
+}
+
+// A runner uninstalled without purge on a host that still has a sink: a
+// later purge of every role still finds the runner's data directory.
+func TestPurgeWithASinkLeftFindsTheDataDir(t *testing.T) {
+	r := Record{Sink: &SinkRecord{Name: "a"}, DataDir: "/tank/allmyram"}
+	p, err := planUninstall(r, "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !p.PurgeRunner || p.Keep.DataDir != "" {
+		t.Errorf("plan %+v, want the runner's leftovers purged", p)
+	}
+	p, err = planUninstall(r, RoleSink, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.PurgeRunner || p.Keep.DataDir != "/tank/allmyram" {
+		t.Errorf("a sink-only purge plan %+v must leave the runner's data directory recorded", p)
 	}
 }

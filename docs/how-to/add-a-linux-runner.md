@@ -183,12 +183,50 @@ with `--join`.
 - If you want to limit which registries jobs pull from, add
   `--registries FILE`, one `host[:port]` per line. To return to the
   defaults, `sudo rm /etc/allmyram/registries` and rerun install.
-- `--name`, `--host-key`, `--registries`, `--gpu` and `--auto-update` are
-  stored in `/etc/allmyram/install.json` and the files beside it, so a
-  rerun without them keeps them. `--join` is not repeated by a rerun.
+- If you want job data on another disk, because the root filesystem is
+  small or a dataset suits it better, add `--data-dir PATH` on the
+  runner's first install. The directory must be empty (a new dataset's
+  mount point is), or one an earlier install made; install creates it if
+  it is missing and never changes its owner or mode. Staging, workspaces,
+  logs, scratch pads and gVisor's root overlay files go there, and the
+  runner keeps its [free-space floor](../reference/linux-runner.md#the-free-space-floor)
+  on that filesystem. Run records and pushed repos stay in
+  `/var/lib/allmyram`, so a full data disk can't stop records being saved.
+  For example, on a dataset made for it:
+
+    ```sh
+    sudo zfs create -o mountpoint=/tank/allmyram -o acltype=posix -o xattr=sa -o atime=off tank/allmyram
+    sudo ~/allmyram-install/allmyram-warden install --name smaug --join --data-dir /tank/allmyram
+    ```
+
+  The filesystem must support POSIX ACLs (install runs `setfacl` on the
+  logs directory), and the directory and every directory above it must be
+  searchable by other users (`chmod o+x`), since the runner and the warden
+  are users of their own. The directory can't be under `/home`, `/root`, `/run`, `/tmp` or the
+  system's own directories, which the runner's services can't use.
+- If you want to move an installed runner's job data, run
+  `sudo allmyram-warden uninstall` (it keeps keys, trust and data) and
+  install again with `--data-dir NEW`. A rerun that names another directory
+  is refused: install moves nothing and deletes nothing, so what is left in
+  the old directory is yours to move or delete. A rerun after
+  an uninstall without `--data-dir` reuses the directory the record kept;
+  to go back to `/var/lib/allmyram`, name it: `--data-dir /var/lib/allmyram`.
+- allmyram's containerd keeps its image store, and the files of any
+  `VOLUME` an image declares, under `/var/lib/allmyram/containerd`, whatever
+  `--data-dir` says: that is containerd's own territory, and install leaves
+  it where it is. If that filesystem is small, mount a bigger one there.
+- `--name`, `--host-key`, `--registries`, `--gpu`, `--data-dir`,
+  `--data-free-floor-bytes` and `--auto-update` are stored in `/etc/allmyram/install.json` and the files
+  beside it, so a rerun without them keeps them. `--join` is not repeated
+  by a rerun. `--data-free-floor-bytes N` sets how much free space the
+  runner keeps on the data filesystem (`0` puts back the default, the
+  smaller of 10% and 40 GiB); set it with the flag, since a rerun rewrites
+  `runner.json` and drops a hand edit.
 - If you want scratch pads cloned rather than copied and the host has ZFS,
-  move the data onto its own dataset, naming the units to stop and restart.
-  Copy `deploy/linux/move-to-zfs.sh` to the host first:
+  and you did not give `--data-dir`, move all of `/var/lib/allmyram` onto
+  its own dataset, naming the units to stop and restart. With `--data-dir`
+  on a dataset, pads clone already. Copy `deploy/linux/move-to-zfs.sh` to
+  the host first:
 
     ```sh
     sudo bash ~/allmyram-install/move-to-zfs.sh minipool/allmyram /var/lib/allmyram \
@@ -251,7 +289,8 @@ a new owner key. A rejoin replaces `trust.json`.
     It stops the runner, removes the jobs' pods, stops the units and removes
     their files, deletes the nft tables and the bridge, removes allmyram's
     containerd, its binaries and its SELinux labels. It keeps
-    `/etc/allmyram`, the rest of `/var/lib/allmyram` and the users, so a
+    `/etc/allmyram`, the rest of `/var/lib/allmyram`, a `--data-dir`
+    directory and the users, so a
     later `sudo ~/allmyram-install/allmyram-warden install` needs no new
     join. Add `--role runner` to remove only the runner on a host that also
     holds the sink.

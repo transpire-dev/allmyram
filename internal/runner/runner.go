@@ -143,6 +143,11 @@ type Config struct {
 	// must leave on their filesystem. Zero: the smaller of 10% of the
 	// filesystem and 40 GiB.
 	PadsFreeFloorBytes int64
+	// DataFreeFloorBytes (data_free_floor_bytes) is the free space the
+	// filesystem holding StagingRoot must keep: below it Submit refuses and a
+	// running job is stopped. Zero: the smaller of 10% of the filesystem and
+	// 40 GiB.
+	DataFreeFloorBytes int64
 	// OwnerReserve (owner_reserve, bytes) is memory left for the owner and
 	// never counted as hoardable. Default 4 GiB; 0 reserves nothing.
 	OwnerReserve int64
@@ -211,6 +216,7 @@ type configFile struct {
 	NTPServer           string `json:"ntp_server,omitempty"`
 	PadsRoot            string `json:"pads_root,omitempty"`
 	PadsFreeFloorBytes  int64  `json:"pads_free_floor_bytes,omitempty"`
+	DataFreeFloorBytes  int64  `json:"data_free_floor_bytes,omitempty"`
 	Backend             string `json:"backend,omitempty"`
 	Limactl             string `json:"limactl,omitempty"`
 	// VMBinDir is read only to refuse it: the binary carries the VM's contents.
@@ -246,13 +252,16 @@ func LoadConfig(path string) (Config, error) {
 		TrustFile: f.TrustFile, HostKey: f.HostKey, NTPServer: f.NTPServer,
 		DefaultTimeLimit: defaultTimeLimit,
 		MaxPushBytes:     f.MaxPushBytes, MaxWorkspaceBytes: f.MaxWorkspaceBytes, MaxWorkspaceEntries: f.MaxWorkspaceEntries,
-		PadsRoot: f.PadsRoot, PadsFreeFloorBytes: f.PadsFreeFloorBytes,
+		PadsRoot: f.PadsRoot, PadsFreeFloorBytes: f.PadsFreeFloorBytes, DataFreeFloorBytes: f.DataFreeFloorBytes,
 	}
 	if f.MaxPushBytes < 0 || f.MaxWorkspaceBytes < 0 || f.MaxWorkspaceEntries < 0 {
 		return Config{}, fmt.Errorf("%s: max_push_bytes, max_workspace_bytes and max_workspace_entries must be positive", path)
 	}
 	if f.PadsFreeFloorBytes < 0 {
 		return Config{}, fmt.Errorf("%s: pads_free_floor_bytes must not be negative", path)
+	}
+	if f.DataFreeFloorBytes < 0 {
+		return Config{}, fmt.Errorf("%s: data_free_floor_bytes must not be negative", path)
 	}
 	if f.VMBinDir != "" {
 		return Config{}, fmt.Errorf("%s: vm_bin_dir: the runner binary carries the VM's contents, so there is no directory to name; remove it", path)
@@ -331,7 +340,7 @@ func WriteConfig(path string, c Config) error {
 		Name: c.Name, Backend: c.Backend, StateDir: c.StateDir, RepoDir: c.RepoDir,
 		StagingRoot: c.StagingRoot, WorkspaceRoot: c.WorkspaceRoot, WardenSocket: c.WardenSocket,
 		ProxyListen: c.ProxyListen, TrustFile: c.TrustFile, HostKey: c.HostKey, NTPServer: c.NTPServer,
-		PadsRoot: c.PadsRoot, PadsFreeFloorBytes: c.PadsFreeFloorBytes,
+		PadsRoot: c.PadsRoot, PadsFreeFloorBytes: c.PadsFreeFloorBytes, DataFreeFloorBytes: c.DataFreeFloorBytes,
 		MaxPushBytes: c.MaxPushBytes, MaxWorkspaceBytes: c.MaxWorkspaceBytes, MaxWorkspaceEntries: c.MaxWorkspaceEntries,
 		Limactl: c.Limactl, VMCPUs: c.VMCPUs, VMMemory: c.VMMemory,
 	}

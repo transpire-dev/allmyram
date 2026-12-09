@@ -9,6 +9,7 @@ package hostrender
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -24,6 +25,17 @@ import (
 // ContainerdSocket is the CRI socket of allmyram's own containerd, which
 // warden.json names.
 const ContainerdSocket = "/run/allmyram/containerd/containerd.sock"
+
+// DefaultDataDir is where job data lives unless an install names another
+// place; it is also where allmyram keeps everything that is not job data.
+const DefaultDataDir = "/var/lib/allmyram"
+
+// The drop-ins that add a data directory other than DefaultDataDir to the
+// warden's and the runner's units.
+const (
+	WardenDataDirDropIn = "/etc/systemd/system/allmyram-warden.service.d/50-data-dir.conf"
+	RunnerDataDirDropIn = "/etc/systemd/system/allmyram-runner.service.d/50-data-dir.conf"
+)
 
 // RunnerPATH is the runner unit's PATH: systemd's fixed PATH for system
 // services (systemd.exec(5), $PATH), set in the unit so that allmyram-warden
@@ -46,12 +58,16 @@ type File struct {
 
 // RunnerValues are what a runner host's files depend on.
 type RunnerValues struct {
-	BinDir     string // the unpacked components: /var/lib/allmyram/bin/<id>
-	WardenGID  int    // containerd's socket group
-	RunnerUID  int
-	RunnerGID  int
-	Name       string
-	Registries []string // nil leaves warden.json's list out (the warden's default); empty allows none
+	BinDir    string // the unpacked components: /var/lib/allmyram/bin/<id>
+	DataDir   string // where staging, workspaces, logs, pads and the overlay files live; "" for DefaultDataDir
+	WardenGID int    // containerd's socket group
+	RunnerUID int
+	RunnerGID int
+	Name      string
+	// DataFreeFloorBytes is the free-space floor for runner.json; 0 leaves
+	// the key out, so the runner's default applies.
+	DataFreeFloorBytes int64
+	Registries         []string // nil leaves warden.json's list out (the warden's default); empty allows none
 }
 
 // SinkValues are what a sink host's unit depends on.
@@ -77,6 +93,8 @@ var Images = map[string]ImageValues{
 // values is everything the templates read.
 type values struct {
 	BinDir         string
+	DataDir        string // where job data lives
+	FloorLine      string // runner.json's data_free_floor_bytes line, or ""
 	WardenGID      int
 	RunnerUID      int
 	RunnerGID      int
@@ -125,6 +143,10 @@ func Runner(v RunnerValues) ([]File, error) {
 	in := values{
 		BinDir: v.BinDir, WardenGID: v.WardenGID, RunnerUID: v.RunnerUID, RunnerGID: v.RunnerGID,
 		Name: v.Name, CRISocket: ContainerdSocket, RunnerPATH: RunnerPATH,
+		DataDir: cmp.Or(v.DataDir, DefaultDataDir),
+	}
+	if v.DataFreeFloorBytes > 0 {
+		in.FloorLine = fmt.Sprintf("  \"data_free_floor_bytes\": %d,\n", v.DataFreeFloorBytes)
 	}
 	var err error
 	if in.NameJSON, err = jsonString(v.Name); err != nil {
@@ -138,9 +160,9 @@ func Runner(v RunnerValues) ([]File, error) {
 		in.RegistriesJSON = string(b)
 	}
 	const units = "/etc/systemd/system/"
-	return render([]spec{
+	specs := []spec{
 		{"/etc/allmyram/containerd/config.toml", "containerd.toml", 0o644, ""},
-		{"/etc/allmyram/containerd/runsc.toml", "allmyram-runsc.toml", 0o644, ""},
+		{"/etc/allmyram/containerd/runsc.toml", "allmyram-runsc-host.toml", 0o644, ""},
 		{"/etc/allmyram/cni/05-allmyram-egress.conflist", "05-allmyram-egress.conflist", 0o644, ""},
 		{"/etc/allmyram/egress.nft", "egress.nft", 0o644, ""},
 		{"/etc/allmyram/warden.json", "warden.json", 0o644, ""},
@@ -153,7 +175,15 @@ func Runner(v RunnerValues) ([]File, error) {
 		{units + "allmyram-egress.service", "allmyram-egress.service", 0o644, ""},
 		{units + "allmyram-warden.service", "allmyram-warden.service", 0o644, ""},
 		{units + "allmyram-runner.service", "allmyram-runner.service", 0o644, ""},
-	}, in)
+	}
+	// The units name /var/lib/allmyram; with the data directory elsewhere a
+	// drop-in adds it, and a host that keeps the default has no drop-in.
+	if in.DataDir != DefaultDataDir {
+		specs = append(specs,
+			spec{WardenDataDirDropIn, "allmyram-warden-data-dir.conf", 0o644, ""},
+			spec{RunnerDataDirDropIn, "allmyram-runner-data-dir.conf", 0o644, ""})
+	}
+	return render(specs, in)
 }
 
 // Sink returns the files of a sink host: its unit, with the name it joined
@@ -180,7 +210,7 @@ func MacImage(v ImageValues) ([]File, error) {
 		{units + "allmyram-egress.service", "allmyram-egress.service", 0o644, ""},
 		{units + "allmyram-warden.service", "allmyram-warden.service", 0o644, ""},
 		{units + "allmyram-proxy.service", "allmyram-proxy.service", 0o644, ""},
-	}, values{BinDir: v.BinDir, WardenGID: v.WardenGID, Share: vmShare, CRISocket: ContainerdSocket})
+	}, values{BinDir: v.BinDir, WardenGID: v.WardenGID, Share: vmShare, CRISocket: ContainerdSocket, DataDir: DefaultDataDir})
 }
 
 // Digest returns the sha256, in hex, of files in path order: each file's

@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"strconv"
 )
 
 // Inputs is what the owner passed to allmyram-warden install. GPU and
@@ -19,10 +20,18 @@ type Inputs struct {
 	Join                           bool
 	Name, HostKey, Registries, GPU string
 	AutoUpdate                     string
+	// DataDir is --data-dir: where the runner keeps job data. Empty means
+	// keep what the record has, else the default.
+	DataDir string
+	// DataFreeFloorBytes is --data-free-floor-bytes, meaningful only when
+	// DataFreeFloorGiven: 0 puts back the default floor, and without the
+	// flag the record's floor is kept.
+	DataFreeFloorBytes int64
+	DataFreeFloorGiven bool
 }
 
 // runnerOnlyFlags mean nothing to a sink.
-var runnerOnlyFlags = []string{"host-key", "registries", "gpu"}
+var runnerOnlyFlags = []string{"host-key", "registries", "gpu", "data-dir", "data-free-floor-bytes"}
 
 // ParseInstallFlags parses the install subcommand's flags; ok is false when
 // the caller should return code.
@@ -33,7 +42,7 @@ func ParseInstallFlags(args []string, stderr io.Writer) (in Inputs, code int, ok
 		fmt.Fprint(stderr, "usage: allmyram-warden install [flags]\n\n"+
 			"Install allmyram on this host (run as root). It takes allmyram and the\n"+
 			"gVisor payload from beside its own executable. --name, --host-key,\n"+
-			"--registries, --gpu and --auto-update are stored, so a rerun without\n"+
+			"--registries, --gpu, --data-dir, --data-free-floor-bytes and --auto-update are stored, so a rerun without\n"+
 			"them keeps what the last install stored; --join is not repeated by a\n"+
 			"rerun.\n\nflags:\n")
 		fs.PrintDefaults()
@@ -44,6 +53,8 @@ func ParseInstallFlags(args []string, stderr io.Writer) (in Inputs, code int, ok
 	hostKey := fs.String("host-key", "", "use this host private key (and its public half, FILE.pub) instead of generating one; a new host key needs a new join, so the stored host certificate is dropped (runner only)")
 	registries := fs.String("registries", "", "the owner's registry allowlist, one host[:port] per line (# comments allowed), kept as /etc/allmyram/registries; without one the warden's defaults apply (delete that file and rerun to return to them) (runner only)")
 	gpu := fs.String("gpu", "", "GPU use for jobs: auto or off (default: what install.json records, else auto); stored (runner only)")
+	dataDir := fs.String("data-dir", "", "where the runner keeps job data: staging, workspaces, scratch pads, logs and the files behind jobs' root filesystems (default: what install.json records, else /var/lib/allmyram). The runner keeps its free-space floor on this filesystem. Needs an empty directory, or one a previous install made; changing it on an installed runner needs an uninstall first (runner only)")
+	floorFlag := fs.String("data-free-floor-bytes", "", "the free space, in bytes, the runner keeps on the data directory's filesystem: it refuses new runs under it and stops running ones (reason DiskFull). 0 puts back the default, the smaller of 10% of the filesystem and 40 GiB. Stored, so a rerun without it keeps it (default: what install.json records, else the default floor) (runner only)")
 	autoUpdate := fs.String("auto-update", "", "update allmyram automatically: on or off; stored (default: keep what install.json has)")
 
 	if err := fs.Parse(args); err != nil {
@@ -63,6 +74,19 @@ func ParseInstallFlags(args []string, stderr io.Writer) (in Inputs, code int, ok
 	given := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { given[f.Name] = true })
 
+	if given["data-dir"] && *dataDir == "" {
+		fmt.Fprintln(stderr, "allmyram-warden install: --data-dir must name a directory")
+		return Inputs{}, 2, false
+	}
+	var floor int64
+	if given["data-free-floor-bytes"] {
+		n, err := strconv.ParseInt(*floorFlag, 10, 64)
+		if err != nil || n < 0 {
+			fmt.Fprintf(stderr, "allmyram-warden install: --data-free-floor-bytes must be a whole number of bytes, 0 or more (0 is the default floor), got %q\n", *floorFlag)
+			return Inputs{}, 2, false
+		}
+		floor = n
+	}
 	switch Role(*role) {
 	case RoleRunner, RoleSink:
 	default:
@@ -88,6 +112,7 @@ func ParseInstallFlags(args []string, stderr io.Writer) (in Inputs, code int, ok
 
 	return Inputs{
 		Role: Role(*role), RoleGiven: given["role"], Join: *join, Name: *name, HostKey: *hostKey,
-		Registries: *registries, GPU: *gpu, AutoUpdate: *autoUpdate,
+		Registries: *registries, GPU: *gpu, AutoUpdate: *autoUpdate, DataDir: *dataDir,
+		DataFreeFloorBytes: floor, DataFreeFloorGiven: given["data-free-floor-bytes"],
 	}, 0, true
 }

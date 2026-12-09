@@ -183,7 +183,14 @@ func TestParseUnitTimestamp(t *testing.T) {
 // Every file the renderer writes for a runner is some unit's dependency, so a
 // change to any of them restarts what reads it.
 func TestEveryRenderedFileHasAUnit(t *testing.T) {
-	files, err := hostrender.Runner(hostrender.RunnerValues{BinDir: "/var/lib/allmyram/bin/x", Name: "r"})
+	for _, dataDir := range []string{"", "/tank/allmyram"} {
+		checkEveryRenderedFileHasAUnit(t, hostrender.RunnerValues{BinDir: "/var/lib/allmyram/bin/x", Name: "r", DataDir: dataDir})
+	}
+}
+
+func checkEveryRenderedFileHasAUnit(t *testing.T, v hostrender.RunnerValues) {
+	t.Helper()
+	files, err := hostrender.Runner(v)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -59,7 +59,7 @@ var runnerLibDirs = []string{"runner", "staging", "warden", "cni", "containerd"}
 // until then the role it names can be uninstalled again.
 func ApplyUninstall(p UninstallPlan, stdout io.Writer) error {
 	if p.Runner {
-		if err := uninstallRunner(stdout); err != nil {
+		if err := uninstallRunner(stdout, p.DataDir); err != nil {
 			return fmt.Errorf("runner: %w", err)
 		}
 	}
@@ -71,7 +71,7 @@ func ApplyUninstall(p UninstallPlan, stdout io.Writer) error {
 	}
 	if p.PurgeRunner {
 		fmt.Fprintln(stdout, "== purge runner")
-		if err := purgeRunner(stdout); err != nil {
+		if err := purgeRunner(stdout, p.DataDir); err != nil {
 			return fmt.Errorf("purge runner: %w", err)
 		}
 	}
@@ -125,7 +125,7 @@ func ApplyUninstall(p UninstallPlan, stdout io.Writer) error {
 // runsc shims outlive a containerd stop (KillMode=process, and they sit in
 // allmyram-containerd.service's cgroup), so pods go through containerd's CRI
 // while it still runs.
-func uninstallRunner(stdout io.Writer) error {
+func uninstallRunner(stdout io.Writer, dataDir string) error {
 	fmt.Fprintln(stdout, "== runner")
 	// The order matters. The runner stops first so it stops its jobs through
 	// the warden. Pods go through containerd while it runs, because the runsc
@@ -144,6 +144,14 @@ func uninstallRunner(stdout io.Writer) error {
 	// systemd keeps an active slice after its file is gone, with its cgroup.
 	if err := stopUnits(stdout, "allmyram-jobs.slice", "allmyram.slice"); err != nil {
 		return err
+	}
+	// The data directory's drop-ins go before systemd reloads, so it forgets
+	// them with the units.
+	for _, f := range []string{hostrender.WardenDataDirDropIn, hostrender.RunnerDataDirDropIn} {
+		if err := removeFile(f, stdout); err != nil {
+			return err
+		}
+		_ = os.Remove(filepath.Dir(f)) // only if empty: the owner may have drop-ins of their own
 	}
 	if err := removeUnits(stdout, nil, runnerUnitFiles); err != nil {
 		return err
@@ -168,14 +176,20 @@ func uninstallRunner(stdout io.Writer) error {
 		}
 	}
 	if selinuxEnabled() {
-		if err := removeLabels(); err != nil {
+		if err := removeLabels(dataDir); err != nil {
 			return err
 		}
 		fmt.Fprintln(stdout, "removed allmyram's SELinux equivalences")
 		// What the equivalences labelled goes back to the policy's own.
-		if exists(libDir) {
-			if err := run("restorecon", "-R", libDir); err != nil {
-				return err
+		dirs := []string{libDir}
+		if dataDir != libDir {
+			dirs = append(dirs, dataDir)
+		}
+		for _, d := range dirs {
+			if exists(d) {
+				if err := run("restorecon", "-R", d); err != nil {
+					return err
+				}
 			}
 		}
 	}
@@ -383,7 +397,15 @@ func removeFile(path string, stdout io.Writer) error {
 	return nil
 }
 
-func purgeRunner(stdout io.Writer) error {
+// dataDirOwn are the directories install makes in a data directory other than
+// /var/lib/allmyram, and the marker it leaves: all a purge may remove there.
+var dataDirOwn = []string{"runner", "staging", "warden", dataDirMarker}
+
+// purgeRunner removes the runner's settings, keys, state and data. Of a data
+// directory elsewhere it removes only what install made in it, and the
+// directory itself only when that leaves it empty: it may be a dataset the
+// owner keeps.
+func purgeRunner(stdout io.Writer, dataDir string) error {
 	for _, f := range runnerEtcFiles {
 		if err := removeTree(filepath.Join(etcDir, f), stdout); err != nil {
 			return err
@@ -392,6 +414,20 @@ func purgeRunner(stdout io.Writer) error {
 	for _, d := range runnerLibDirs {
 		if err := removeTree(filepath.Join(libDir, d), stdout); err != nil {
 			return err
+		}
+	}
+	// Only a directory install marked is cleaned: a path that now names
+	// something else (a replaced volume) keeps its contents.
+	if dataDir != libDir && !hasDataDirMarker(dataDir) && exists(dataDir) {
+		fmt.Fprintf(stdout, "left %s alone: it has no %s marker, so allmyram did not make it\n", dataDir, dataDirMarker)
+	} else if dataDir != libDir {
+		for _, f := range dataDirOwn {
+			if err := removeTree(filepath.Join(dataDir, f), stdout); err != nil {
+				return err
+			}
+		}
+		if err := os.Remove(dataDir); err == nil {
+			fmt.Fprintln(stdout, "removed", dataDir)
 		}
 	}
 	if err := removeUsers(stdout, "allmyram-runner", "allmyram-warden"); err != nil {

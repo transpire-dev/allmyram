@@ -383,3 +383,214 @@ func TestSinkDoesNotNeedPkcheck(t *testing.T) {
 		t.Fatalf("a sink plan without polkit: %v", err)
 	}
 }
+
+func TestValidateDataDir(t *testing.T) {
+	for _, ok := range []string{"/var/lib/allmyram", "/tank/allmyram", "/mnt/jobs/data", "/srv/allmyram"} {
+		if err := ValidateDataDir(ok); err != nil {
+			t.Errorf("ValidateDataDir(%q) = %v, want nil", ok, err)
+		}
+	}
+	for path, want := range map[string]string{
+		"":                             "absolute",
+		"relative/dir":                 "absolute",
+		"/tank/../etc":                 "clean",
+		"/tank/allmyram/":              "clean",
+		"/tank//allmyram":              "clean",
+		"/":                            "root",
+		"/var":                         "holds /var/lib/allmyram",
+		"/var/lib":                     "holds /var/lib/allmyram",
+		"/var/lib/allmyram/data":       "inside /var/lib/allmyram",
+		"/var/lib/allmyram/containerd": "inside /var/lib/allmyram",
+		"/home/gavin/jobs":             "/home",
+		"/root/jobs":                   "/root",
+		"/run/jobs":                    "/run",
+		"/tmp/jobs":                    "/tmp",
+		"/var/tmp/jobs":                "/var/tmp",
+		"/etc/allmyram":                "/etc",
+		"/usr/local/jobs":              "/usr",
+		"/var/lib/allmyram-sink/jobs":  "allmyram-sink",
+		"/mnt/has space":               "space",
+		"/mnt/new\nline":               "control",
+		"/mnt/say\"hi\"":               "quotes",
+		"/mnt/back\\slash":             "quotes",
+		"/mnt/100%":                    "quotes",
+	} {
+		err := ValidateDataDir(path)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("ValidateDataDir(%q) = %v, want an error naming %q", path, err, want)
+		}
+	}
+}
+
+func TestPlanRecordsTheDataDir(t *testing.T) {
+	in, f := runnerInputs(), goodFacts()
+	in.DataDir = "/tank/allmyram"
+	p, err := PlanInstall(in, f, strings.NewReader(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.DataDir != "/tank/allmyram" || p.Record.DataDir != "/tank/allmyram" {
+		t.Errorf("plan data dir %q, record %q", p.DataDir, p.Record.DataDir)
+	}
+}
+
+// Naming the default is the same as naming nothing: the record stays free of it.
+func TestPlanDefaultDataDirIsNotRecorded(t *testing.T) {
+	for _, given := range []string{"", libDir} {
+		in, f := runnerInputs(), goodFacts()
+		in.DataDir = given
+		p, err := PlanInstall(in, f, strings.NewReader(""))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.DataDir != libDir || p.Record.DataDir != "" {
+			t.Errorf("--data-dir %q: plan %q, record %q, want %q and no record", given, p.DataDir, p.Record.DataDir, libDir)
+		}
+	}
+}
+
+func TestPlanRerunKeepsTheDataDir(t *testing.T) {
+	in, f := runnerInputs(), goodFacts()
+	f.Record = Record{Runner: &RunnerRecord{Name: "smaug", GPU: "auto"}, DataDir: "/tank/allmyram"}
+	p, err := PlanInstall(in, f, strings.NewReader(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.DataDir != "/tank/allmyram" || p.Record.DataDir != "/tank/allmyram" {
+		t.Errorf("a rerun without --data-dir planned %q (record %q), want /tank/allmyram", p.DataDir, p.Record.DataDir)
+	}
+	// Naming the same one again is a rerun too.
+	in.DataDir = "/tank/allmyram"
+	if _, err := PlanInstall(in, f, strings.NewReader("")); err != nil {
+		t.Errorf("the same --data-dir: %v", err)
+	}
+}
+
+// Moving an installed runner's data would take stopping its jobs, a copy
+// across filesystems and a rule for what is in flight; install does none of
+// it and says what to do instead.
+func TestPlanRefusesToMoveAnInstalledRunnersData(t *testing.T) {
+	for name, recorded := range map[string]string{"default": "", "elsewhere": "/tank/allmyram"} {
+		in, f := runnerInputs(), goodFacts()
+		f.Record = Record{Runner: &RunnerRecord{Name: "smaug", GPU: "auto"}, DataDir: recorded}
+		in.DataDir = "/srv/allmyram"
+		_, err := PlanInstall(in, f, strings.NewReader(""))
+		if err == nil {
+			t.Fatalf("%s: accepted", name)
+		}
+		for _, want := range []string{"--data-dir", "allmyram-warden uninstall", "Nothing is moved or deleted"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("%s: error %q lacks %q", name, err, want)
+			}
+		}
+	}
+}
+
+// After an uninstall the runner is gone from the record and the data it kept
+// can be given a new home.
+func TestPlanAcceptsANewDataDirOnceUninstalled(t *testing.T) {
+	in, f := runnerInputs(), goodFacts()
+	f.Record = Record{DataDir: "/tank/allmyram"}
+	in.DataDir = "/srv/allmyram"
+	p, err := PlanInstall(in, f, strings.NewReader(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Record.DataDir != "/srv/allmyram" {
+		t.Errorf("record data dir %q", p.Record.DataDir)
+	}
+}
+
+// A sink never touches job data, so installing one keeps the runner's setting.
+func TestPlanSinkKeepsTheRunnersDataDir(t *testing.T) {
+	in, f := Inputs{Role: RoleSink, RoleGiven: true}, goodFacts()
+	f.Record = Record{Runner: &RunnerRecord{Name: "smaug", GPU: "auto"}, DataDir: "/tank/allmyram"}
+	p, err := PlanInstall(in, f, strings.NewReader(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Record.DataDir != "/tank/allmyram" {
+		t.Errorf("record data dir %q after installing a sink", p.Record.DataDir)
+	}
+}
+
+func planFloor(t *testing.T, args []string, rec *RunnerRecord) Plan {
+	t.Helper()
+	var stderr bytes.Buffer
+	in, _, ok := ParseInstallFlags(args, &stderr)
+	if !ok {
+		t.Fatalf("ParseInstallFlags(%v): %s", args, stderr.String())
+	}
+	f := goodFacts()
+	f.Record.Runner = rec
+	p, err := PlanInstall(in, f, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// The floor follows the flag, then the record; 0 given puts back the default
+// and leaves the record free of it.
+func TestPlanDataFreeFloorFromFlagThenRecord(t *testing.T) {
+	set := &RunnerRecord{Name: "smaug", GPU: "auto", DataFreeFloorBytes: 5 << 30}
+	cases := []struct {
+		name string
+		args []string
+		rec  *RunnerRecord
+		want int64
+	}{
+		{"first install", nil, nil, 0},
+		{"given", []string{"--data-free-floor-bytes", "1000"}, nil, 1000},
+		{"flagless rerun keeps it", nil, set, 5 << 30},
+		{"given over the record", []string{"--data-free-floor-bytes", "1000"}, set, 1000},
+		{"0 resets to the default", []string{"--data-free-floor-bytes", "0"}, set, 0},
+		{"other flags keep it", []string{"--gpu", "off"}, set, 5 << 30},
+	}
+	for _, c := range cases {
+		p := planFloor(t, c.args, c.rec)
+		if p.DataFreeFloorBytes != c.want || p.Record.Runner.DataFreeFloorBytes != c.want {
+			t.Errorf("%s: plan %d, record %d, want %d", c.name, p.DataFreeFloorBytes, p.Record.Runner.DataFreeFloorBytes, c.want)
+		}
+	}
+}
+
+// A sink's rerun leaves the runner's recorded floor alone.
+func TestPlanSinkKeepsTheRunnersFloor(t *testing.T) {
+	in, f := runnerInputs(), goodFacts()
+	in.Role, in.RoleGiven = RoleSink, true
+	f.Record = Record{Runner: &RunnerRecord{Name: "smaug", GPU: "auto", DataFreeFloorBytes: 7}}
+	p, err := PlanInstall(in, f, strings.NewReader(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Record.Runner == nil || p.Record.Runner.DataFreeFloorBytes != 7 {
+		t.Errorf("record = %+v, want the runner's floor 7 kept", p.Record.Runner)
+	}
+}
+
+func TestFloorSummaryBeforeJoin(t *testing.T) {
+	def := FloorSummaryBeforeJoin(0)
+	if !strings.Contains(def, "default") || !strings.Contains(def, "once the runner has joined") {
+		t.Errorf("FloorSummaryBeforeJoin(0) = %q", def)
+	}
+	// The default is an absent key: nothing is saved and nothing is written.
+	if strings.Contains(def, "saved") || strings.Contains(def, "runner.json") {
+		t.Errorf("FloorSummaryBeforeJoin(0) = %q, claims the default is stored", def)
+	}
+	set := FloorSummaryBeforeJoin(5368709120)
+	for _, want := range []string{"5368709120 bytes", "saved in install.json", "runner.json", "once the runner has joined"} {
+		if !strings.Contains(set, want) {
+			t.Errorf("FloorSummaryBeforeJoin(5368709120) = %q, missing %q", set, want)
+		}
+	}
+}
+
+func TestFloorSummary(t *testing.T) {
+	if got := FloorSummary(0); !strings.Contains(got, "default") {
+		t.Errorf("FloorSummary(0) = %q", got)
+	}
+	if got := FloorSummary(5368709120); !strings.Contains(got, "5368709120 bytes") {
+		t.Errorf("FloorSummary(5368709120) = %q", got)
+	}
+}

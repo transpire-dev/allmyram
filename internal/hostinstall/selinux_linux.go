@@ -47,7 +47,7 @@ func deleteEquivalence(r equivalence) error {
 // allmyram's trees. A rule already in place is kept, so it can run again; add
 // the rule before the version in binDir runs, and pruneBinDirs removes it
 // with the directory. It does nothing when SELinux is off.
-func applyLabels(binDir string) error {
+func applyLabels(binDir, dataDir string) error {
 	if !selinuxEnabled() {
 		return nil
 	}
@@ -55,7 +55,7 @@ func applyLabels(binDir string) error {
 	if err != nil {
 		return err
 	}
-	add, replace := diffEquivalences(labelRules(binDir), have)
+	add, replace := diffEquivalences(labelRules(binDir, dataDir), have)
 	for _, r := range replace {
 		if err := deleteEquivalence(equivalence{have[r.Path], r.Path}); err != nil {
 			return err
@@ -67,14 +67,19 @@ func applyLabels(binDir string) error {
 		}
 	}
 	paths := []string{libDir}
+	if dataDir != libDir {
+		paths = append(paths, dataDir)
+	}
 	if _, err := os.Stat("/run/allmyram"); err == nil {
 		paths = append(paths, "/run/allmyram")
 	}
 	return run("restorecon", append([]string{"-R"}, paths...)...)
 }
 
-// removeLabels removes every equivalence for allmyram's paths, and only those.
-func removeLabels() error {
+// removeLabels removes every equivalence for allmyram's paths, and only those:
+// those under allmyram's directories and under dataDir, the install record's
+// data directory ("" for none).
+func removeLabels(dataDir string) error {
 	if !selinuxEnabled() {
 		return nil
 	}
@@ -84,7 +89,7 @@ func removeLabels() error {
 	}
 	var paths []string
 	for p := range have {
-		if isAllmyramPath(p) {
+		if isAllmyramPath(p, dataDir) {
 			paths = append(paths, p)
 		}
 	}

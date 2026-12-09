@@ -25,6 +25,14 @@ func TestParseInstallFlags(t *testing.T) {
 			Inputs{Role: RoleRunner, Join: true, Name: "n", HostKey: "/k", Registries: "/r", GPU: "off", AutoUpdate: "on"}, 0, true, ""},
 		{"sink", []string{"--role", "sink", "--name", "s"}, Inputs{Role: RoleSink, RoleGiven: true, Name: "s"}, 0, true, ""},
 		{"auto-update off", []string{"--auto-update", "off"}, Inputs{Role: RoleRunner, AutoUpdate: "off"}, 0, true, ""},
+		{"data dir", []string{"--data-dir", "/tank/allmyram"}, Inputs{Role: RoleRunner, DataDir: "/tank/allmyram"}, 0, true, ""},
+		{"floor", []string{"--data-free-floor-bytes", "5368709120"}, Inputs{Role: RoleRunner, DataFreeFloorBytes: 5368709120, DataFreeFloorGiven: true}, 0, true, ""},
+		{"floor reset", []string{"--data-free-floor-bytes=0"}, Inputs{Role: RoleRunner, DataFreeFloorGiven: true}, 0, true, ""},
+		{"negative floor", []string{"--data-free-floor-bytes", "-1"}, Inputs{}, 2, false, "--data-free-floor-bytes"},
+		{"floor not a number", []string{"--data-free-floor-bytes", "40G"}, Inputs{}, 2, false, "--data-free-floor-bytes"},
+		{"empty floor", []string{"--data-free-floor-bytes="}, Inputs{}, 2, false, "--data-free-floor-bytes"},
+		{"floor past int64", []string{"--data-free-floor-bytes", "9223372036854775808"}, Inputs{}, 2, false, "--data-free-floor-bytes"},
+		{"empty data dir", []string{"--data-dir="}, Inputs{}, 2, false, "--data-dir"},
 		{"no tailnet peer flag", []string{"--tailnet-peer", "100.1.1.1"}, Inputs{}, 2, false, "-tailnet-peer"},
 		{"bad role", []string{"--role", "bogus"}, Inputs{}, 2, false, "--role"},
 		{"bad gpu", []string{"--gpu", "bogus"}, Inputs{}, 2, false, "--gpu"},
@@ -57,6 +65,8 @@ func TestSinkRefusesRunnerFlags(t *testing.T) {
 		{"--host-key", "/k"},
 		{"--registries", "/r"},
 		{"--gpu", "off"},
+		{"--data-dir", "/tank/allmyram"},
+		{"--data-free-floor-bytes", "1000"},
 	} {
 		var stderr bytes.Buffer
 		_, code, ok := ParseInstallFlags(append([]string{"--role", "sink"}, flagArgs...), &stderr)

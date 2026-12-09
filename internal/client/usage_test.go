@@ -105,3 +105,18 @@ func TestUsageIsReportedForARunThatTimedOut(t *testing.T) {
 		t.Errorf("stderr %q, want the usage line then the time limit", lines)
 	}
 }
+
+// A run the runner stopped because its disk was nearly full says so, in the
+// words the owner can act on, and has an exit status of its own.
+func TestDiskFullStopExits123(t *testing.T) {
+	var stderr bytes.Buffer
+	f := &follower{c: &Client{name: runnerName}, runID: "r-0123456789abcdef", stderr: &stderr}
+	code := f.conclude(finalLine{State: runner.Stopped, Reason: "DiskFull", ExitCode: -1})
+	if code != ExitDiskFull || ExitDiskFull != 123 {
+		t.Errorf("exit %d, want %d (123)", code, ExitDiskFull)
+	}
+	want := "allmyram: run r-0123456789abcdef was stopped because runner \"" + runnerName + "\"'s disk was nearly full\n"
+	if stderr.String() != want {
+		t.Errorf("stderr %q, want %q", stderr.String(), want)
+	}
+}

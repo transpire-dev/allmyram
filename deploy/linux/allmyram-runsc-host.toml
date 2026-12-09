@@ -1,0 +1,25 @@
+# gVisor's settings for every allmyram pod on a runner host. containerd's
+# runsc runtime hands this file to gVisor's shim (ConfigPath in
+# containerd.toml); it is installed as /etc/allmyram/containerd/runsc.toml.
+# Each key under [runsc_config] becomes a runsc flag. The Mac runner's VM
+# image carries allmyram-runsc.toml instead.
+
+# The shim's state root: where runsc keeps each container's state, so it
+# never shares a directory with a host's own runsc.
+root = '/run/allmyram/containerd/runsc'
+
+[runsc_config]
+  # A container's writes to its own filesystem land in a file runsc makes in
+  # this directory, on the data directory's filesystem, and unlinks at once, so
+  # the file is gone with the container and nothing is left to delete
+  # (experiment 30). The free-space floor watches that filesystem, which is why
+  # the directory is here and not runsc's default beside the container's root
+  # filesystem, on the disk holding containerd's root, where nothing watches.
+  # runsc fails to start a pod if the directory is missing; install makes it.
+  # The file can't be seen by name, so du and containerd's writable-layer
+  # figure do not count it; df does. /tmp is not covered: gVisor mounts its
+  # own memory-backed tmpfs there when the image's /tmp is empty.
+  overlay2 = "root:dir={{.DataDir}}/warden/overlay"
+
+  # runsc places each container in the cgroup systemd made for the pod.
+  systemd-cgroup = "true"

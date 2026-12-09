@@ -29,9 +29,13 @@ const (
 // Record is what install was given, kept so a rerun without flags keeps it.
 // A host can be a runner, a sink or both.
 type Record struct {
-	Runner     *RunnerRecord `json:"runner,omitempty"`
-	Sink       *SinkRecord   `json:"sink,omitempty"`
-	AutoUpdate bool          `json:"auto_update"`
+	Runner *RunnerRecord `json:"runner,omitempty"`
+	Sink   *SinkRecord   `json:"sink,omitempty"`
+	// DataDir is where the runner keeps job data, when that is not
+	// /var/lib/allmyram. It outlives the runner's entry: an uninstall that
+	// keeps data keeps it, so a later purge still finds what to remove.
+	DataDir    string `json:"data_dir,omitempty"`
+	AutoUpdate bool   `json:"auto_update"`
 }
 
 // RunnerRecord is the runner's stored settings. Its registry allowlist stays
@@ -39,6 +43,9 @@ type Record struct {
 type RunnerRecord struct {
 	Name string `json:"name"`
 	GPU  string `json:"gpu"`
+	// DataFreeFloorBytes is the free-space floor install wrote into the
+	// runner's config; 0 leaves the runner's default.
+	DataFreeFloorBytes int64 `json:"data_free_floor_bytes,omitempty"`
 }
 
 // SinkRecord is the sink's stored settings. OwnerKey is an authorized_keys line.

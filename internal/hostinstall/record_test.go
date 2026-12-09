@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -73,5 +74,27 @@ func TestRecordKeepsOtherRole(t *testing.T) {
 	}
 	if withRunner.Sink != nil {
 		t.Fatal("MergeRole modified its receiver")
+	}
+}
+
+func TestRecordKeepsTheDataDirWithoutARunner(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "install.json")
+	in := Record{DataDir: "/tank/allmyram"}
+	if err := WriteRecord(path, in); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ReadRecord(path)
+	if err != nil || got != in {
+		t.Errorf("read %+v (%v), want %+v", got, err, in)
+	}
+	if b, _ := os.ReadFile(path); strings.Contains(string(b), "data_dir") != true {
+		t.Errorf("the record does not name data_dir:\n%s", b)
+	}
+	// The default is left out.
+	if err := WriteRecord(path, Record{}); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(path); strings.Contains(string(b), "data_dir") {
+		t.Errorf("an empty data dir is written:\n%s", b)
 	}
 }

@@ -61,7 +61,15 @@ runs.
   `runner.json`.
 - **Job data disk.** A 100 GiB sparse Lima disk, `allmyram-data`, formatted
   XFS in the VM and mounted at `/var/lib/allmyram/warden`. Lima keeps it
-  apart from the instance, so it survives a recreate.
+  apart from the instance, so it survives a recreate. There is no
+  `--data-dir` on a Mac: the disk's place is Lima's. The runner's
+  [free-space floor](linux-runner.md#the-free-space-floor) measures the Mac
+  volume that holds `state_dir`, whose staging directory is where each
+  workspace is prepared, and which also holds the VM's sparse disks, so a
+  job can still fill the 100 GiB data disk without the floor seeing it; the
+  job then gets ENOSPC. `data_free_floor_bytes` in `runner.json` sets that floor, as on
+  Linux (the Mac installer has no flag for it, and rewrites `runner.json` on each install, so a value set by hand is dropped), and a refused submit and a stopped run look the same. containerd's
+  image store is in the VM, on its system disk, and is not measured either.
 - **Network.** The runner forwards the warden's socket out of the VM to
   `lima/warden.sock`. No change is made to the Mac's firewall.
 

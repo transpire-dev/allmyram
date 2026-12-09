@@ -5,6 +5,7 @@ package hostinstall
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 )
 
@@ -32,21 +33,44 @@ func TestParseEquivalences(t *testing.T) {
 }
 
 func TestLabelRulesGiveEveryBinDirItsOwnRule(t *testing.T) {
-	rules := labelRules("/var/lib/allmyram/bin/bbbb")
+	rules := labelRules("/var/lib/allmyram/bin/bbbb", libDir)
 	if rules[0] != (equivalence{"/usr/bin", "/var/lib/allmyram/bin/bbbb"}) {
 		t.Fatalf("first rule = %v", rules[0])
 	}
-	if len(rules) != 4 {
-		t.Fatalf("got %d rules, want 4", len(rules))
+	if len(rules) != 5 {
+		t.Fatalf("got %d rules, want 5: %v", len(rules), rules)
+	}
+}
+
+// The directory gVisor makes the root overlay files in is labelled as
+// containerd's own store, and a data directory elsewhere as /var/lib/allmyram
+// is, wherever it is.
+func TestLabelRulesForADataDir(t *testing.T) {
+	rules := labelRules("/var/lib/allmyram/bin/aaaa", "/tank/allmyram")
+	for _, want := range []equivalence{
+		{libDir, "/tank/allmyram"},
+		{"/var/lib/containerd", "/tank/allmyram/warden/overlay"},
+	} {
+		if !slices.Contains(rules, want) {
+			t.Errorf("no rule %v in %v", want, rules)
+		}
+	}
+	if !slices.Contains(labelRules("/var/lib/allmyram/bin/aaaa", libDir), equivalence{"/var/lib/containerd", libDir + "/warden/overlay"}) {
+		t.Error("the default data directory's overlay directory has no rule")
+	}
+	for _, r := range labelRules("/var/lib/allmyram/bin/aaaa", libDir) {
+		if r.Path == libDir {
+			t.Errorf("the default data directory is made equivalent to itself: %v", r)
+		}
 	}
 }
 
 func TestDiffEquivalencesIsIdempotent(t *testing.T) {
-	want := labelRules("/var/lib/allmyram/bin/aaaa")
+	want := labelRules("/var/lib/allmyram/bin/aaaa", libDir)
 	have := parseEquivalences(semanageLocal)
 	add, replace := diffEquivalences(want, have)
-	if len(add) != 2 || len(replace) != 0 {
-		t.Fatalf("add=%v replace=%v, want the 2 missing rules", add, replace)
+	if len(add) != 3 || len(replace) != 0 {
+		t.Fatalf("add=%v replace=%v, want the 3 missing rules", add, replace)
 	}
 	for _, r := range add {
 		have[r.Path] = r.Target
@@ -71,8 +95,19 @@ func TestIsAllmyramPath(t *testing.T) {
 		"/srv/other":                 false,
 		"/var/lib/allmyramx/bin":     false,
 	} {
-		if got := isAllmyramPath(p); got != want {
+		if got := isAllmyramPath(p, ""); got != want {
 			t.Errorf("isAllmyramPath(%q) = %v, want %v", p, got, want)
+		}
+	}
+	// A data directory elsewhere is allmyram's too, and only it.
+	for p, want := range map[string]bool{
+		"/tank/allmyram":                true,
+		"/tank/allmyram/warden/overlay": true,
+		"/tank/allmyramx":               false,
+		"/tank":                         false,
+	} {
+		if got := isAllmyramPath(p, "/tank/allmyram"); got != want {
+			t.Errorf("with a data directory, isAllmyramPath(%q) = %v, want %v", p, got, want)
 		}
 	}
 }
