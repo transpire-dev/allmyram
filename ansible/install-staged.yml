@@ -1,4 +1,4 @@
-# Tasks shared by upgrade.yml and rollback.yml: run the host's own installer on the binaries
+# Tasks shared by upgrade.yml and rollback.yml, after paths.yml: run the host's own installer on the binaries
 # in staging_dir, then check the result. Include them after the binaries are in staging_dir.
 #
 # Linux: `sudo -n STAGING/allmyram-warden install`, with no flags, as the install docs say; the
@@ -10,21 +10,15 @@
 #
 # A previous version is kept before the installer overwrites it when `keep_previous` is true.
 # Not `become`: the sudo rule on the Linux hosts allows the installer path, not `sudo sh -c`.
-- name: Find the home directory
-  ansible.builtin.command:
-    argv: [printenv, HOME]
-  register: home
-  changed_when: false
-
 - name: Work out the installed binaries' place
   ansible.builtin.set_fact:
     binaries: "{{ ['allmyram', 'allmyram-warden'] if allmyram_os == 'linux' else ['allmyram'] }}"
     installed_dir: "{{ '/usr/local/bin' if allmyram_os == 'linux' else home.stdout ~ '/Library/Application Support/allmyram/bin' }}"
-    installer: "{{ staging_dir ~ ('/allmyram-warden' if allmyram_os == 'linux' else '/allmyram') }}"
+    installer: "{{ staging ~ ('/allmyram-warden' if allmyram_os == 'linux' else '/allmyram') }}"
 
 - name: Read the staged versions
   ansible.builtin.command:
-    argv: ["{{ staging_dir }}/{{ item }}", version]
+    argv: ["{{ staging }}/{{ item }}", version]
   loop: "{{ binaries }}"
   register: staged
   changed_when: false
@@ -47,14 +41,14 @@
   block:
     - name: Make the directory for them
       ansible.builtin.file:
-        path: "{{ staging_dir }}/previous"
+        path: "{{ staging }}/previous"
         state: directory
         mode: "0755"
 
     - name: Copy them there
       ansible.builtin.copy:
         src: "{{ installed_dir }}/{{ item }}"
-        dest: "{{ staging_dir }}/previous/{{ item }}"
+        dest: "{{ staging }}/previous/{{ item }}"
         remote_src: true
         mode: "0755"
       loop: "{{ binaries }}"

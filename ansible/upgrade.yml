@@ -11,16 +11,19 @@
   vars:
     dist: "{{ lookup('env', 'ALLMYRAM_DIST') }}"
   tasks:
+    - name: Find the staging directory
+      ansible.builtin.include_tasks: paths.yml
+
     - name: Make the staging directory
       ansible.builtin.file:
-        path: "{{ staging_dir }}"
+        path: "{{ staging }}"
         state: directory
         mode: "0755"
 
     - name: Copy the build to the staging directory
       ansible.builtin.copy:
         src: "{{ dist }}/{{ item }}"
-        dest: "{{ staging_dir }}/{{ item }}"
+        dest: "{{ staging }}/{{ item }}"
         mode: "0755"
       loop: "{{ ['allmyram', 'allmyram-warden'] if allmyram_os == 'linux' else ['allmyram'] }}"
 

@@ -1,3 +1,7 @@
+# Run the tests of the Ansible inventory script (ansible/hoard_inventory.py). Needs python3.
+test-ansible:
+    python3 -m unittest discover -s ansible
+
 # Run the unit tests. Use after any code change.
 test:
     go test ./...
@@ -175,11 +179,11 @@ run-installed-test HOST PKG USER TAGS $ARGS:
 zensical := "uvx --python 3.14+gil --from 'zensical>=0.0.52' zensical"
 
 # Ansible runs through uvx too, pinned to one minor release of ansible-core. ansible/ansible.cfg holds its settings and
-# names the inventory (the hosts' names and addresses stay out of the repo). PYTHONWARNINGS keeps a deprecation warning of
+# builds the inventory from your client config and Tailscale (so no host names are in the repo). PYTHONWARNINGS keeps a deprecation warning of
 # a library ansible-core imports out of every run's output. Python 3.13 because uv would otherwise pick the free-threaded 3.14.
 ansible := "env ANSIBLE_CONFIG=ansible/ansible.cfg PYTHONWARNINGS=ignore uvx --python 3.13 --from 'ansible-core>=2.22,<2.23'"
 
-# Upgrade runner HOST (a name in your Ansible inventory) to a build of this checkout, then check it. Builds the binaries
+# Upgrade runner HOST (a runner in your client config, ALLMYRAM_CONFIG; see ansible/hoard_inventory.py) to a build of this checkout, then check it. Builds the binaries
 # for HOST's allmyram_os (build-linux or build-darwin), has ansible/upgrade.yml copy them to the host's staging_dir, keep
 # the installed binaries for rollback, run the host's installer with no flags (the installer keeps the flags of earlier
 # installs, such as --gpu) and check the installed version, and the installer's egress self-check. A second run changes
@@ -200,6 +204,10 @@ upgrade-runner HOST:
 # as an upgrade does. Use when an upgrade left the runner broken. The runner restarts, which ends its running jobs.
 [doc("Roll runner HOST back to the binaries `just upgrade-runner` kept on it (ansible/rollback.yml). The runner restarts, which ends its running jobs.")]
 rollback-runner HOST:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # One exact host: ansible-inventory fails for a group, a pattern or an unknown name.
+    {{ansible}} ansible-inventory --host {{quote(HOST)}} >/dev/null
     ALLMYRAM_HOST={{quote(HOST)}} {{ansible}} ansible-playbook ansible/rollback.yml
 
 # The implementation plans this checkout has that main also tracks: plans whose branch has merged. A branch's own new plan

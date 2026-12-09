@@ -1,0 +1,12 @@
+# Tasks both playbooks start with: the ssh user's home, and `staging`, the inventory's
+# staging_dir with a leading ~ replaced by that home. (Ansible expands ~ only in the paths
+# of modules such as copy, not in command arguments.)
+- name: Find the home directory
+  ansible.builtin.command:
+    argv: [printenv, HOME]
+  register: home
+  changed_when: false
+
+- name: Work out the staging directory
+  ansible.builtin.set_fact:
+    staging: "{{ staging_dir | regex_replace('^~', home.stdout) }}"

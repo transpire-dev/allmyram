@@ -15,11 +15,12 @@ know. An upgrade restarts the runner, which ends the jobs running on it.
 
 ## Before you start
 
-- A checkout of allmyram on the laptop, with Go and [`just`](https://just.systems)
-  installed, and [`uv`](https://docs.astral.sh/uv/). The recipes run
+- A checkout of allmyram on the laptop, with Go, [`just`](https://just.systems),
+  [`uv`](https://docs.astral.sh/uv/) and Python 3. The recipes run
   `ansible-core` through `uvx`, pinned to one minor release, so there is
-  nothing to install.
-- Each host is a runner you installed already, reachable by ssh with a key.
+  nothing else to install.
+- Each host is a runner in your client config, on your tailnet, reachable by
+  ssh with a key.
 - `ansible-core` needs a Python 3.9 or newer on each host. Debian ships one;
   on a Mac, `/usr/bin/python3` (from the Command Line Tools) is enough.
 - On a Linux host, `sudo` must let you run `allmyram-warden` from the staging
@@ -27,22 +28,43 @@ know. An upgrade restarts the runner, which ends the jobs running on it.
   which runs its modules through `sudo sh -c`; it runs
   `sudo -n STAGING_DIR/allmyram-warden install` and nothing else as root.
   A sudoers line for that is
-  `you ALL = (root) NOPASSWD: /home/you/allmyram-plan/allmyram-warden`.
+  `you ALL = (root) NOPASSWD: /home/you/allmyram-install/allmyram-warden`.
 
-## Write the inventory
+## Which hosts
 
-The inventory names your machines, so it stays out of the repository. Copy
-`ansible/inventory.example.yml` to `~/.config/allmyram-ansible/inventory.yml`
-and put your hosts in. To keep it elsewhere, set `ANSIBLE_INVENTORY` to its
-path. Each host needs:
+The hosts are the runners in your allmyram client config, and nothing is
+written down twice. `ansible/hoard_inventory.py` reads the runner names from
+the client config and matches each against the first label of a machine's DNS
+name in `tailscale status --json`. A runner found there becomes a host, with
+Tailscale's DNS name as its address and its OS (`linux` or `darwin`). Other
+machines on the tailnet never appear. A runner Tailscale doesn't know is
+reported and left out; one it shows offline stays in, with a note, and the
+recipe then fails when it can't reach it. Sinks are not included.
 
-- `allmyram_os`: `linux` or `darwin`.
-- `staging_dir`: where the upgrade puts the binaries on the host. On Linux it
-  is the directory in your sudo rule.
-- `ansible_python_interpreter`, and any ssh options (`ansible_host`,
-  `ansible_ssh_common_args`).
+Point `ALLMYRAM_CONFIG` at the client config you use; the default is
+`~/.config/allmyram/client.json`:
 
-The host name you give a recipe is the inventory name.
+```sh
+export ALLMYRAM_CONFIG=~/.config/allmyram-join/client.json
+```
+
+Each host gets these variables, which a JSON file can override per host:
+
+- `staging_dir`: where the upgrade puts the binaries; `~/allmyram-install`,
+  where `~` is the ssh user's home. On Linux it must be the directory your
+  sudo rule names.
+- `ansible_ssh_common_args`: `-o HostKeyAlias=NAME`, so the `known_hosts`
+  entry that `ssh NAME` made applies.
+
+Overrides go in `~/.config/allmyram-ansible/overrides.json`, or the file named
+by `ALLMYRAM_INVENTORY_OVERRIDES`, outside the repository, keyed by runner
+name. For a host whose sudo rule names another directory:
+
+```json
+{"smaug": {"staging_dir": "/home/you/allmyram-plan"}}
+```
+
+The recipes' `HOST` is the runner's name and must name one host.
 
 ## Upgrade
 
