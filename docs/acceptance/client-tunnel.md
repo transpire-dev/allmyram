@@ -140,7 +140,16 @@ built from b9f689e. He reported that the ticks jumped and that it worked. The tu
 - No `dial failed` line and no Client replaced; the same tunnel process throughout.
 
 One switch, one direction. What the terminals printed was not captured, so "in order, no
-repeat or gap" rests on Gavin's report. Sleep and wake is still not run.
+repeat or gap" rests on Gavin's report.
+
+## Short sleep: 33 seconds, 2026-12-09
+
+The same two runs, lid closed. macOS logged the sleep at 15:10:41 and the wake at 15:11:14.
+At the wake each tailcat Client logged `time jump detected (slept 32s)` and `(slept 35s)`
+and nothing else: no rebind, no `dial failed`, no Client replaced. Gavin reported both runs
+still ticking afterwards, and one printed its usage line at the end as a finished run does.
+The connections survived, so the tunnel's rule for replacing a Client after a failed dial
+was not exercised. A sleep of several minutes is still not run.
 
 ## Manual check for Gavin: sleep and wake
 
