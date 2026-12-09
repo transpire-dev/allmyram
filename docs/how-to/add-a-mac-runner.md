@@ -142,10 +142,8 @@ release and `just build-darwin` carry inside it.
    Privacy & Security > Local Network. If the list has an entry for the
    runner, turn it on. If it has none, macOS 27.2 and later have a + button
    under the list: add `~/Library/Application Support/allmyram/bin/allmyram`
-   with it. Then restart the runner, which has no job yet. On a runner
-   already in use, follow [The runner is slow to reach from the same
-   network](#the-runner-is-slow-to-reach-from-the-same-network) instead; a
-   restart stops a running job, and that section restarts only if it has to:
+   with it. Then restart the runner, while no job is running on it; a
+   restart stops a running job:
 
     ```sh
     launchctl kickstart -k gui/$(id -u)/name.allmyram.runner
