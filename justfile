@@ -72,7 +72,7 @@ build-linux-arm64:
     GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o dist/linux-arm64/ ./cmd/allmyram ./cmd/allmyram-warden
 
 # Run PKG's integration tests on HOST (cross-compiled here, copied over, run there as USER). Use for tests that need Linux and gVisor.
-# HOST must have had allmyram-warden installed; USER is the host user the tests run as: allmyram-warden for the warden's
+# HOST is a name in your Ansible inventory (ansible/inventory.example.yml) and must have had allmyram-warden installed; USER is the host user the tests run as: allmyram-warden for the warden's
 # and jobslice's tests, allmyram-runner for the runner's.
 # The binary runs by its absolute path, as go test runs one: tests that hand
 # themselves to git as its ssh (os.Args[0]) break on a relative path. It runs in
@@ -130,23 +130,26 @@ test-hoard RUNNER $ARGS="./...":
     exit $rc
 
 # Run the warden's GPU integration tests on HOST (a runner installed with a GPU) as allmyram-warden, after changing how the
-# warden runs GPU jobs. Asks for sudo there.
-[doc("Run the warden's GPU integration tests on installed runner HOST as allmyram-warden. Use after changing how the warden runs GPU jobs; asks for sudo there.")]
+# warden runs GPU jobs.
+[doc("Run the warden's GPU integration tests on installed runner HOST as allmyram-warden. Use after changing how the warden runs GPU jobs.")]
 test-gpu HOST: (run-installed-test HOST "./internal/warden" "allmyram-warden" "integration,gpu" "-test.run GPU")
 
 # Run PKG's unit tests on HOST as yourself, with no sudo and no integration tag, so nothing touches the installed
 # runner. `just test` on a Mac skips the files that build only on Linux (all of internal/warden, much of
-# internal/hostinstall); this runs them. ARGS go to the test binary as shell words, the way you would type them after
-# its name, so quote a filter that holds | or ( : "-test.run 'TestA|TestB'".
+# internal/hostinstall); this runs them. ARGS go to the test binary split like shell words, so a filter that holds | or (
+# needs only the quotes you would type after its name: "-test.run '^(TestA|TestB)$'". Nothing in ARGS is expanded.
 [doc("Run PKG's unit tests on Linux HOST as yourself (no sudo, no integration tests). Use after changing a package whose tests build only on Linux, such as internal/warden or internal/hostinstall, which `just test` on a Mac skips.")]
 test-linux-unit HOST PKG ARGS="": (run-installed-test HOST PKG "" "" ARGS)
 
-# What test-linux, test-linux-unit and test-gpu share: build PKG's test binary with TAGS, stage it and the testdata in a
-# fresh /tmp directory on HOST (with the probe built into it, as the warden carries it), run it there with ARGS (through sudo -u USER, or as yourself when USER is empty), and
-# remove the directory. ARGS (an environment variable here, so no shell parses it on this side) is shell text, as typed
-# after the test binary's name. The remote command is passed base64-encoded and decoded on HOST, so neither this shell nor
-# the login shell there (fish on smaug) sees quotes, | or ( in ARGS; only the bash that runs the decoded command does. If
-# the decoding fails, that bash exits 1 instead of running nothing and reporting success.
+# What test-linux, test-linux-unit and test-gpu share: build PKG's test binary with TAGS (with the probe built into it, as
+# the warden carries it) and a tar of the repo's tracked testdata files, then have ansible/test-installed.yml stage both in
+# a fresh /tmp directory on HOST, run the binary there with ARGS (through sudo -u USER, or as yourself when USER is empty),
+# show its output as it arrives, and remove the directory, also when the run fails. HOST is a name in your Ansible
+# inventory (see ansible/inventory.example.yml). The recipe exits with the test binary's own exit status; when Ansible
+# fails before the binary ran it exits with Ansible's.
+# ARGS (an environment variable here, so no shell parses it on this side) is split into words like shell words, with
+# quotes and backslashes honoured, so "-test.run '^(TestA|TestB)$'" gives the binary two arguments. Nothing is expanded
+# or run as shell: no $VAR, globs, pipes or redirections. -test.v is always passed first.
 [private]
 run-installed-test HOST PKG USER TAGS $ARGS:
     #!/usr/bin/env bash
@@ -157,22 +160,27 @@ run-installed-test HOST PKG USER TAGS $ARGS:
     # The probe the test binary embeds: the warden mounts it in the containers its tests start.
     GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o internal/probebin/linux-amd64/allmyram-probe ./cmd/allmyram-probe
     GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -c -tags '{{TAGS}}' -o "dist/test/$name.test" '{{PKG}}'
-    # smaug's login shell is fish: the remote commands are bash -c.
-    dir=$(ssh {{HOST}} "bash -c 'mktemp -d /tmp/allmyram-test-$name-XXXX'")
-    trap 'ssh {{HOST}} "rm -rf $dir"' EXIT
-    ssh {{HOST}} "bash -c 'chmod 755 $dir && mkdir -p $dir/src/$pkg'"
-    git ls-files -z -- ':(glob)**/testdata/**' | rsync -a --from0 --files-from=- . {{HOST}}:$dir/src/
-    scp "dist/test/$name.test" {{HOST}}:$dir/
-    as_user=''
-    [ -z '{{USER}}' ] || as_user='sudo -u {{USER}}'
-    remote="chmod -R a+rX $dir && cd $dir/src/$pkg && $as_user $dir/$name.test -test.v $ARGS"
-    encoded=$(printf %s "$remote" | base64 | tr -d '\n')
-    ssh -t {{HOST}} "bash -c 'cmd=\$(echo $encoded | base64 -d) || exit 1; eval \"\$cmd\"'"
+    git ls-files -z -- ':(glob)**/testdata/**' | COPYFILE_DISABLE=1 tar -cf "dist/test/$name.testdata.tar" --null -T -
+    rc_file=$(mktemp)
+    trap 'rm -f "$rc_file"' EXIT
+    export ALLMYRAM_TEST_HOST='{{HOST}}' ALLMYRAM_TEST_BINARY="$PWD/dist/test/$name.test" \
+        ALLMYRAM_TEST_DATA="$PWD/dist/test/$name.testdata.tar" ALLMYRAM_TEST_PKG="$pkg" \
+        ALLMYRAM_TEST_USER='{{USER}}' ALLMYRAM_TEST_ARGS="$ARGS" ALLMYRAM_TEST_RC_FILE="$rc_file"
+    status=0
+    {{ansible}} ansible/test-installed.yml || status=$?
+    # The playbook leaves the binary's exit status here once the binary has run.
+    if [[ -s $rc_file ]]; then exit "$(cat "$rc_file")"; fi
+    exit "$status"
 
 # The docs build runs zensical in its own tool environment through uvx, so the
 # repo needs no Python project. zensical publishes no free-threaded wheels, so
 # it asks for a GIL-enabled Python rather than whichever 3.14 uv finds first.
 zensical := "uvx --python 3.14+gil --from 'zensical>=0.0.52' zensical"
+
+# Ansible runs through uvx too, pinned to one minor release of ansible-core. ansible/ansible.cfg holds its settings and
+# names the inventory (the hosts' names and addresses stay out of the repo). PYTHONWARNINGS keeps a deprecation warning of
+# a library ansible-core imports out of every run's output. Python 3.13 because uv would otherwise pick the free-threaded 3.14.
+ansible := "env ANSIBLE_CONFIG=ansible/ansible.cfg PYTHONWARNINGS=ignore uvx --python 3.13 --from 'ansible-core>=2.22,<2.23' ansible-playbook"
 
 # The implementation plans this checkout has that main also tracks: plans whose branch has merged. A branch's own new plan
 # isn't on main, so it never counts. Without a main branch to compare with, it fails rather than finding none.

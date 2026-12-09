@@ -1,0 +1,103 @@
+# Run a package's test binary on an installed runner host. Called by `just test-linux`,
+# `just test-linux-unit` and `just test-gpu` through run-installed-test; see the justfile.
+#
+# Everything comes in through the environment, so no value passes through a shell or
+# through Ansible's key=value parsing:
+#   ALLMYRAM_TEST_HOST     inventory host to run on
+#   ALLMYRAM_TEST_BINARY   the cross-compiled test binary
+#   ALLMYRAM_TEST_DATA     tar of the repo's tracked testdata files, paths from the repo root
+#   ALLMYRAM_TEST_PKG      the package's directory from the repo root (e.g. internal/warden)
+#   ALLMYRAM_TEST_USER     host user to run as through sudo; empty runs as the ssh user
+#   ALLMYRAM_TEST_ARGS     arguments for the test binary, split like shell words (see shell_words)
+#   ALLMYRAM_TEST_RC_FILE  local file that receives the test binary's exit status
+#
+# No `become`: it runs each module through `sudo ... sh -c`, and the sudo grant on the
+# hosts allows only /tmp/allmyram-test-*/*.test. The test binary is the sudo command
+# itself, as `sudo -n -u USER BINARY`.
+- name: Run an installed-host test binary
+  hosts: "{{ lookup('env', 'ALLMYRAM_TEST_HOST') }}"
+  gather_facts: false
+  vars:
+    binary: "{{ lookup('env', 'ALLMYRAM_TEST_BINARY') }}"
+    pkg: "{{ lookup('env', 'ALLMYRAM_TEST_PKG') }}"
+    run_as: "{{ lookup('env', 'ALLMYRAM_TEST_USER') }}"
+    test_args: "{{ lookup('env', 'ALLMYRAM_TEST_ARGS') | shell_words }}"
+    # The directory's name fits the sudo grant: /tmp/allmyram-test-*/*.test.
+    name: "{{ pkg | replace('/', '_') }}"
+  tasks:
+    - name: Make a world-readable temp directory, since the test user cannot read your home
+      ansible.builtin.tempfile:
+        state: directory
+        path: /tmp
+        prefix: "allmyram-test-{{ name }}-"
+      register: tmp
+
+    - name: Stage and run the tests
+      vars:
+        dir: "{{ tmp.path }}"
+        ansible_async_dir: "{{ tmp.path }}/async"
+      block:
+        - name: Open the directory to every user
+          ansible.builtin.file:
+            path: "{{ dir }}"
+            mode: u=rwx,go=rx
+
+        - name: Make the package directory the tests run in
+          ansible.builtin.file:
+            path: "{{ dir }}/src/{{ pkg }}"
+            state: directory
+            mode: "0755"
+
+        - name: Copy the test binary
+          ansible.builtin.copy:
+            src: "{{ binary }}"
+            dest: "{{ dir }}/{{ name }}.test"
+            mode: "0755"
+
+        - name: Unpack the tracked testdata
+          ansible.builtin.unarchive:
+            src: "{{ lookup('env', 'ALLMYRAM_TEST_DATA') }}"
+            dest: "{{ dir }}/src"
+            mode: u=rwX,go=rX
+
+        # Starts the binary in the background with its output in a log and its exit status in
+        # a file that appears when it ends, so follow_file can show the output as it comes.
+        # The words after `_` are the command; the shell sees them as "$@", never as text.
+        - name: Start the tests
+          ansible.builtin.command:
+            argv: "{{ ['bash', '-c', script, '_', dir ~ '/test.log', dir ~ '/test.rc'] + sudo + [dir ~ '/' ~ name ~ '.test', '-test.v'] + test_args }}"
+            chdir: "{{ dir }}/src/{{ pkg }}"
+          vars:
+            script: 'log=$1; rc=$2; shift 2; "$@" >"$log" 2>&1 </dev/null; echo $? >"$rc.tmp"; mv "$rc.tmp" "$rc"'
+            sudo: "{{ ['sudo', '-n', '-u', run_as] if run_as else [] }}"
+          async: 7200
+          poll: 0
+
+        - name: Show the test output as it arrives
+          follow_file:
+            path: "{{ dir }}/test.log"
+            done: "{{ dir }}/test.rc"
+          register: followed
+
+        - name: Remember the exit status
+          ansible.builtin.set_fact:
+            test_rc: "{{ followed.exit_status }}"
+
+      always:
+        - name: Remove the temp directory
+          ansible.builtin.file:
+            path: "{{ tmp.path }}"
+            state: absent
+
+    - name: Hand the exit status to the recipe
+      ansible.builtin.copy:
+        content: "{{ test_rc }}\n"
+        dest: "{{ lookup('env', 'ALLMYRAM_TEST_RC_FILE') }}"
+        mode: "0600"
+      delegate_to: localhost
+      when: lookup('env', 'ALLMYRAM_TEST_RC_FILE') != ''
+
+    - name: Fail when the tests failed
+      ansible.builtin.fail:
+        msg: "the test binary exited with status {{ test_rc }}"
+      when: test_rc | int != 0
