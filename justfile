@@ -1,10 +1,10 @@
-# Run the tests of the Ansible inventory script (ansible/hoard_inventory.py). Needs python3.
-test-ansible:
-    python3 -m unittest discover -s ansible
-
 # Run the unit tests. Use after any code change.
 test:
     go test ./...
+
+# Run the tests of the Ansible inventory script (ansible/hoard_inventory.py). Needs python3.
+test-ansible:
+    python3 -m unittest discover -s ansible
 
 # Vet all packages. Use before committing.
 vet:

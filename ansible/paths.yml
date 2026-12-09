@@ -1,6 +1,12 @@
 # Tasks both playbooks start with: the ssh user's home, and `staging`, the inventory's
 # staging_dir with a leading ~ replaced by that home. (Ansible expands ~ only in the paths
 # of modules such as copy, not in command arguments.)
+# ALLMYRAM_HOST is an Ansible host pattern, so `all` or a group would pass; one runner only.
+- name: Stop unless the play is for exactly the host named
+  ansible.builtin.assert:
+    that: inventory_hostname == lookup('env', 'ALLMYRAM_HOST')
+    fail_msg: ALLMYRAM_HOST must name one runner, and {{ inventory_hostname }} is not it
+
 - name: Find the home directory
   ansible.builtin.command:
     argv: [printenv, HOME]

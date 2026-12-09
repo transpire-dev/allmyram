@@ -58,7 +58,7 @@ def build_inventory(config, status, overrides, warn):
 
 def tailscale_status():
     cli = os.environ.get("TAILSCALE") or shutil.which("tailscale") or MAC_APP_CLI
-    return json.loads(subprocess.run([cli, "status", "--json"], check=True, capture_output=True, text=True).stdout)
+    return json.loads(subprocess.run([cli, "status", "--json"], check=True, stdout=subprocess.PIPE, text=True).stdout)
 
 
 def load_json(path, default):

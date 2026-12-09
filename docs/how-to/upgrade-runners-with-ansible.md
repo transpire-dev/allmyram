@@ -72,6 +72,10 @@ name. For a host whose sudo rule names another directory:
 {"smaug": {"staging_dir": "/home/you/allmyram-plan"}}
 ```
 
+Ansible connects to Tailscale's DNS name, so ssh does not use a short-name
+`Host smaug` stanza of your `~/.ssh/config`. A host that needs one (for its
+user or key) takes `{"smaug": {"ansible_host": "smaug"}}` in the overrides.
+
 The recipes' `HOST` is the runner's name and must name one host.
 
 ## Upgrade
@@ -85,8 +89,8 @@ build-darwin`), then the playbook:
 
 1. copies the binaries to `staging_dir`;
 2. keeps the installed binaries in `staging_dir/previous`, when they differ
-   from the new ones, so a repeat run never overwrites the rollback copy with
-   the new build;
+   from the new ones, so repeating a finished upgrade never overwrites the
+   rollback copy with the new build;
 3. runs the installer: `sudo -n STAGING/allmyram-warden install` on Linux,
    `STAGING/allmyram install` on a Mac. On a Mac the installer always
    restarts the runner, so the playbook runs it only when the installed
@@ -96,9 +100,9 @@ build-darwin`), then the playbook:
 
 The playbook compares version strings, not file contents, so two builds with
 the same version string (the same commit, both with uncommitted changes) count
-as one. If an upgrade stops partway on a Linux host, check both installed
-binaries before you run it again, since the rollback copy is saved only when the
-versions differ. A Mac whose installed version already equals the new one is
+as one. If an upgrade stops partway on a Linux host, copy the known-good pair out of
+`staging_dir/previous` before you run it again, since a retry saves whatever is
+installed then. A Mac whose installed version already equals the new one is
 not touched, so the playbook cannot tell you that its runner is down; check the
 LaunchAgent if an earlier restart failed.
 
