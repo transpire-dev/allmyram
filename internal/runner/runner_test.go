@@ -1141,6 +1141,44 @@ func (s *sshRig) push(dir, key, sha string) (string, error) {
 	return string(out), err
 }
 
+// Runs started together from one working tree push the same snapshot commit
+// to the same ref. Every push must succeed and leave the ref at the snapshot.
+func TestConcurrentPushesOfOneSnapshot(t *testing.T) {
+	s := newSSHRig(t)
+	dir, sha := workRepo(t, map[string]string{"README.md": "hello\n"})
+	const pushes = 8
+	for round := 0; round < 5; round++ {
+		// A fresh repo each round, so every push of the round creates the ref.
+		if round > 0 {
+			dir, sha = workRepo(t, map[string]string{"README.md": fmt.Sprintf("round %d\n", round)})
+		}
+		key := sha // a one-commit repo is its own root
+		start := make(chan struct{})
+		outs := make([]string, pushes)
+		errs := make([]error, pushes)
+		var wg sync.WaitGroup
+		for i := 0; i < pushes; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				outs[i], errs[i] = s.push(dir, key, sha)
+			}()
+		}
+		close(start)
+		wg.Wait()
+		for i := range errs {
+			if errs[i] != nil {
+				t.Errorf("round %d push %d: %v\n%s", round, i, errs[i], outs[i])
+			}
+		}
+		bare := filepath.Join(s.cfg.RepoDir, key+".git")
+		if got := testGit(t, bare, "rev-parse", "refs/allmyram/snapshots/"+sha); got != sha {
+			t.Errorf("round %d: pushed ref = %q, want %q", round, got, sha)
+		}
+	}
+}
+
 func TestWorkspaceIsSnapshot(t *testing.T) {
 	s := newSSHRig(t)
 	dir, sha := workRepo(t, map[string]string{

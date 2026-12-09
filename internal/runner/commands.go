@@ -307,6 +307,20 @@ func (r *Runner) cmdReceivePack(ctx context.Context, s sshsrv.Session) error {
 		r.log.Error("create repo", "repo", key, "err", err)
 		return fmt.Errorf("could not create repo %s", key)
 	}
+	// Runs started together from one working tree push the same snapshot to
+	// the same ref. Git advertises the refs before it takes the ref's lock, so
+	// two concurrent receive-packs both try to create it and the loser is
+	// rejected with "reference already exists". One push at a time per repo
+	// makes the later push see the ref and finish as up to date.
+	// A push that gives up while it waits (its client went away) leaves the
+	// queue without taking a turn.
+	turn, _ := r.receives.LoadOrStore(key, make(chan struct{}, 1))
+	select {
+	case turn.(chan struct{}) <- struct{}{}:
+		defer func() { <-turn.(chan struct{}) }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 	cmd := exec.CommandContext(ctx, "git", "receive-pack", path)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = s.Stdin(), s.Stdout(), s.Stderr()
 	if err := cmd.Run(); err != nil {
