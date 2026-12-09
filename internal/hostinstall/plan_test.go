@@ -513,3 +513,67 @@ func TestPlanSinkKeepsTheRunnersDataDir(t *testing.T) {
 		t.Errorf("record data dir %q after installing a sink", p.Record.DataDir)
 	}
 }
+
+func planFloor(t *testing.T, args []string, rec *RunnerRecord) Plan {
+	t.Helper()
+	var stderr bytes.Buffer
+	in, _, ok := ParseInstallFlags(args, &stderr)
+	if !ok {
+		t.Fatalf("ParseInstallFlags(%v): %s", args, stderr.String())
+	}
+	f := goodFacts()
+	f.Record.Runner = rec
+	p, err := PlanInstall(in, f, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// The floor follows the flag, then the record; 0 given puts back the default
+// and leaves the record free of it.
+func TestPlanDataFreeFloorFromFlagThenRecord(t *testing.T) {
+	set := &RunnerRecord{Name: "smaug", GPU: "auto", DataFreeFloorBytes: 5 << 30}
+	cases := []struct {
+		name string
+		args []string
+		rec  *RunnerRecord
+		want int64
+	}{
+		{"first install", nil, nil, 0},
+		{"given", []string{"--data-free-floor-bytes", "1000"}, nil, 1000},
+		{"flagless rerun keeps it", nil, set, 5 << 30},
+		{"given over the record", []string{"--data-free-floor-bytes", "1000"}, set, 1000},
+		{"0 resets to the default", []string{"--data-free-floor-bytes", "0"}, set, 0},
+		{"other flags keep it", []string{"--gpu", "off"}, set, 5 << 30},
+	}
+	for _, c := range cases {
+		p := planFloor(t, c.args, c.rec)
+		if p.DataFreeFloorBytes != c.want || p.Record.Runner.DataFreeFloorBytes != c.want {
+			t.Errorf("%s: plan %d, record %d, want %d", c.name, p.DataFreeFloorBytes, p.Record.Runner.DataFreeFloorBytes, c.want)
+		}
+	}
+}
+
+// A sink's rerun leaves the runner's recorded floor alone.
+func TestPlanSinkKeepsTheRunnersFloor(t *testing.T) {
+	in, f := runnerInputs(), goodFacts()
+	in.Role, in.RoleGiven = RoleSink, true
+	f.Record = Record{Runner: &RunnerRecord{Name: "smaug", GPU: "auto", DataFreeFloorBytes: 7}}
+	p, err := PlanInstall(in, f, strings.NewReader(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Record.Runner == nil || p.Record.Runner.DataFreeFloorBytes != 7 {
+		t.Errorf("record = %+v, want the runner's floor 7 kept", p.Record.Runner)
+	}
+}
+
+func TestFloorSummary(t *testing.T) {
+	if got := FloorSummary(0); !strings.Contains(got, "default") {
+		t.Errorf("FloorSummary(0) = %q", got)
+	}
+	if got := FloorSummary(5368709120); !strings.Contains(got, "5368709120 bytes") {
+		t.Errorf("FloorSummary(5368709120) = %q", got)
+	}
+}

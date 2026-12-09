@@ -37,6 +37,10 @@ type Plan struct {
 	// DataDir is where the runner keeps job data: --data-dir, else the
 	// recorded one, else /var/lib/allmyram. Empty for a sink.
 	DataDir string
+	// DataFreeFloorBytes is the free-space floor written to the runner's
+	// config: --data-free-floor-bytes, else the recorded one; 0 is the
+	// runner's default. Zero for a sink.
+	DataFreeFloorBytes int64
 	// Record is what install stores when it succeeds.
 	Record Record
 	// UDPBuffers are the UDP buffer limits install raises for tailcat.
@@ -205,6 +209,12 @@ func PlanInstall(in Inputs, f Facts, invite io.Reader) (Plan, error) {
 		if r.GPU == "" {
 			r.GPU = "auto"
 		}
+		// The floor: the flag (0 resets it), then the record, then the default.
+		r.DataFreeFloorBytes = in.DataFreeFloorBytes
+		if !in.DataFreeFloorGiven && rec.Runner != nil {
+			r.DataFreeFloorBytes = rec.Runner.DataFreeFloorBytes
+		}
+		p.DataFreeFloorBytes = r.DataFreeFloorBytes
 		rec = rec.MergeRole(RoleRunner, &r, nil)
 		rec.DataDir = ""
 		if p.DataDir != libDir {
@@ -225,6 +235,15 @@ func PlanInstall(in Inputs, f Facts, invite io.Reader) (Plan, error) {
 	}
 	p.Record = rec
 	return p, nil
+}
+
+// FloorSummary is the line install prints about the free-space floor it
+// writes to the runner's config.
+func FloorSummary(floor int64) string {
+	if floor == 0 {
+		return "free-space floor: the default (the smaller of 10% of the data filesystem and 40 GiB)"
+	}
+	return fmt.Sprintf("free-space floor: %d bytes (--data-free-floor-bytes)", floor)
 }
 
 // planDataDir decides where the runner keeps job data: the one given, else

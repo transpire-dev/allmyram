@@ -1,6 +1,6 @@
 {
   "name": {{.NameJSON}},
-  "state_dir": "/var/lib/allmyram/runner/state",
+{{.FloorLine}}  "state_dir": "/var/lib/allmyram/runner/state",
   "repo_dir": "/var/lib/allmyram/runner/repos",
   "pads_root": "{{.DataDir}}/runner/pads",
   "staging_root": "{{.DataDir}}/staging",

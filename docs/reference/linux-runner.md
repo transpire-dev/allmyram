@@ -49,7 +49,7 @@ reconfigure the host's own.
 | `/etc/systemd/system/allmyram-jobs.slice` | root, 0644 | the parent of every job's slice |
 | `/etc/tmpfiles.d/allmyram-cni.conf` | root, 0644 | a boot-only systemd-tmpfiles rule (`r!`) that deletes the egress network's cached CNI results, `/var/lib/allmyram/cni/results/allmyram-egress-*`. A power loss can leave one 0 bytes, which makes containerd unable to remove its pod. Boot only, so a containerd restart keeps the live ones |
 | `/etc/polkit-1/rules.d/50-allmyram.rules` | root, 0644 | lets the user `allmyram-warden`, and only it, start and stop units named `allmyram-jobs-r_<16 hex>.slice` through systemd (`org.freedesktop.systemd1.manage-units`, verbs `start` and `stop`); the rule filters on unit name and verb only and does not limit a unit's properties, which widens nothing, because `allmyram-warden` already holds containerd's socket, which is root-equivalent; the warden has no capabilities, so without the rule no job starts |
-| `/etc/allmyram/install.json` | root, 0644 | what install was given and decided: the runner's name and GPU mode, the data directory when it is not `/var/lib/allmyram`, the sink's name and owner key, and auto-update; a rerun keeps them |
+| `/etc/allmyram/install.json` | root, 0644 | what install was given and decided: the runner's name, GPU mode and free-space floor (when set), the data directory when it is not `/var/lib/allmyram`, the sink's name and owner key, and auto-update; a rerun keeps them |
 | `/etc/allmyram/` | root, 0755 | the directory above: configs and keys; nothing in it is writable by allmyram's users |
 | `/etc/allmyram/trust.json` | root:allmyram-runner, 0640 | the owner's public key, and the client node keys allowed to connect; written only by install, from a join the owner approved |
 | `/etc/allmyram/warden.json` | root, 0644 | warden config, including the registry allowlist |
@@ -146,7 +146,7 @@ holding `staging_root`) above a floor.
 |---|---|
 | Measured | `statfs`: bytes available to unprivileged users |
 | Default | the smaller of 10% of the filesystem and 40 GiB |
-| Setting | `data_free_floor_bytes` in `runner.json`; 0 or absent is the default |
+| Setting | `allmyram-warden install --data-free-floor-bytes N`, which writes `data_free_floor_bytes` to `runner.json`; 0 or none is the default |
 | At submit | below the floor, a new run is refused before any record is made; a repeated idempotency key still returns its run |
 | While a run goes | one reading each poll (`poll`, 1 s) while the runner owns runs; below the floor, every run it owns is stopped: state `Stopped`, reason `DiskFull`, exit code -1, a warning in the runner's log with the free and floor bytes, and no pads published. A job that exited between two readings may still be reported `DiskFull` |
 | Not covered | the first part of a run: staging a workspace (bounded by `max_workspace_bytes`) and creating the sandbox, before the run is monitored; anything on the filesystem holding `/var/lib/allmyram` when the data directory is elsewhere (containerd's store, `VOLUME` files, run records, pushed repos); and bytes written between two readings |
@@ -159,9 +159,14 @@ at its default, run records share its filesystem and a disk that fills past
 the floor can still stop them being saved; give `--data-dir` its own
 filesystem to keep that from happening.
 
-`install` writes `runner.json` from its template, so a rerun (an upgrade
-too) sets `data_free_floor_bytes` back to the default: reapply a floor you
-set by hand afterwards.
+`install` writes `runner.json` from its template and the floor from
+`install.json`: `--data-free-floor-bytes N` sets it and a rerun without the
+flag keeps it. `--data-free-floor-bytes 0` puts back the default and removes the
+key from `runner.json`. A hand edit of `data_free_floor_bytes` in `runner.json`
+does not survive the next install, which rewrites the file: set the floor with
+the flag. The runner logs the floor it keeps when it starts (`free-space
+floor`, with `floor_bytes` and `configured`), and install prints the floor it
+wrote under `== configs`; both are readable without reading `runner.json`.
 
 The pads' own floor, `pads_free_floor_bytes`, is separate: pads delete old
 versions as they publish to stay above it.
@@ -308,6 +313,7 @@ replaces `/usr/local/bin/allmyram`, and install restarts the other role's unit i
 | `--host-key FILE` | yes | use this host key (and `FILE.pub`) instead of generating one; a new host key needs a new join, so the stored host certificate is dropped (runner only) |
 | `--registries FILE` | yes | registry allowlist, one `host[:port]` per line, `#` comments allowed (runner only) |
 | `--data-dir PATH` | yes | where job data lives; default what `install.json` records, else `/var/lib/allmyram`. See [the data directory](#the-data-directory); changing it on an installed runner is refused until `uninstall` (runner only) |
+| `--data-free-floor-bytes N` | yes | the free space, in bytes, the runner keeps on the data directory's filesystem; `0` puts back the default (the smaller of 10% and 40 GiB); default what `install.json` records, else the default. Must be a whole number, 0 or more; checked before anything changes. See [the free-space floor](#the-free-space-floor) (runner only) |
 | `--gpu auto\|off` | yes | GPU use for jobs (default: what `install.json` records, else `auto`); stored, and doesn't set GPUs up yet (runner only) |
 | `--auto-update on\|off` | yes | update allmyram automatically; stored, and nothing acts on it yet |
 
@@ -382,7 +388,7 @@ bytes.
 | `max_workspace_bytes` | 8 GiB | largest snapshot: the sum of its files' sizes plus the regular files under its workspace's `.git` |
 | `max_workspace_entries` | 500000 | most files, directories and symlinks in a snapshot, plus the entries of its workspace's `.git` |
 | `pads_free_floor_bytes` | smaller of 10% and 40 GiB | free space pads leave on their filesystem |
-| `data_free_floor_bytes` | smaller of 10% and 40 GiB | the [free-space floor](#the-free-space-floor) on the filesystem holding `staging_root`; 0 is the default |
+| `data_free_floor_bytes` | smaller of 10% and 40 GiB | the [free-space floor](#the-free-space-floor) on the filesystem holding `staging_root`; 0 is the default. Install writes it from `--data-free-floor-bytes` |
 | `owner_reserve` | 4 GiB | memory never counted as hoardable in heartbeats |
 | `zfs_cache_share` | 0.5 | share of the ZFS cache above its floor counted as hoardable in heartbeats |
 | `jobs_cgroup`, `warden_cgroup` | | cgroups read for jobs' and the warden's use |

@@ -153,6 +153,7 @@ func ApplyRunner(p Plan, f Facts, stdout, stderr io.Writer) int {
 	}
 
 	fmt.Fprintln(stdout, "== configs")
+	fmt.Fprintln(stdout, FloorSummary(p.DataFreeFloorBytes))
 	files, runnerJSON, err := renderRunner(p)
 	if err != nil {
 		return fail(err)
@@ -339,7 +340,7 @@ func renderRunner(p Plan) (files []hostrender.File, runnerJSON hostrender.File, 
 	}
 	rendered, err := hostrender.Runner(hostrender.RunnerValues{
 		BinDir: BinDir(), WardenGID: wardenGID, RunnerUID: runnerUID, RunnerGID: runnerGID,
-		Name: p.Name, Registries: regs, DataDir: p.DataDir,
+		Name: p.Name, Registries: regs, DataDir: p.DataDir, DataFreeFloorBytes: p.DataFreeFloorBytes,
 	})
 	if err != nil {
 		return nil, runnerJSON, err

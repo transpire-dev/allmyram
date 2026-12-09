@@ -58,13 +58,16 @@ type File struct {
 
 // RunnerValues are what a runner host's files depend on.
 type RunnerValues struct {
-	BinDir     string // the unpacked components: /var/lib/allmyram/bin/<id>
-	DataDir    string // where staging, workspaces, logs, pads and the overlay files live; "" for DefaultDataDir
-	WardenGID  int    // containerd's socket group
-	RunnerUID  int
-	RunnerGID  int
-	Name       string
-	Registries []string // nil leaves warden.json's list out (the warden's default); empty allows none
+	BinDir    string // the unpacked components: /var/lib/allmyram/bin/<id>
+	DataDir   string // where staging, workspaces, logs, pads and the overlay files live; "" for DefaultDataDir
+	WardenGID int    // containerd's socket group
+	RunnerUID int
+	RunnerGID int
+	Name      string
+	// DataFreeFloorBytes is the free-space floor for runner.json; 0 leaves
+	// the key out, so the runner's default applies.
+	DataFreeFloorBytes int64
+	Registries         []string // nil leaves warden.json's list out (the warden's default); empty allows none
 }
 
 // SinkValues are what a sink host's unit depends on.
@@ -91,6 +94,7 @@ var Images = map[string]ImageValues{
 type values struct {
 	BinDir         string
 	DataDir        string // where job data lives
+	FloorLine      string // runner.json's data_free_floor_bytes line, or ""
 	WardenGID      int
 	RunnerUID      int
 	RunnerGID      int
@@ -140,6 +144,9 @@ func Runner(v RunnerValues) ([]File, error) {
 		BinDir: v.BinDir, WardenGID: v.WardenGID, RunnerUID: v.RunnerUID, RunnerGID: v.RunnerGID,
 		Name: v.Name, CRISocket: ContainerdSocket, RunnerPATH: RunnerPATH,
 		DataDir: cmp.Or(v.DataDir, DefaultDataDir),
+	}
+	if v.DataFreeFloorBytes > 0 {
+		in.FloorLine = fmt.Sprintf("  \"data_free_floor_bytes\": %d,\n", v.DataFreeFloorBytes)
 	}
 	var err error
 	if in.NameJSON, err = jsonString(v.Name); err != nil {

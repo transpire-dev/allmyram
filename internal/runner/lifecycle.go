@@ -645,6 +645,17 @@ func (r *Runner) guardDisk() {
 	}
 }
 
+// logFloor says which free-space floor the runner keeps, so an owner who
+// cannot read runner.json can see it in the log.
+func (r *Runner) logFloor() {
+	floor, err := r.dataFloor()
+	if err != nil {
+		r.log.Error("free-space floor: cannot read the data filesystem", "err", err)
+		return
+	}
+	r.log.Info("free-space floor", "floor_bytes", floor, "configured", r.cfg.DataFreeFloorBytes > 0)
+}
+
 // diskNearlyFullError is the refusal the client sees when the data filesystem
 // is under its floor. It names sizes only: no host paths.
 func diskNearlyFullError(free, floor uint64) error {
@@ -1539,6 +1550,7 @@ func (r *Runner) getRun(runID string) (Record, error) {
 // logged: neither keeps the runner from starting. Only a store it cannot
 // list is an error.
 func (r *Runner) Reconcile(ctx context.Context) error {
+	r.logFloor()
 	r.clearPodMap()
 	recs, unreadable, err := r.store.ListAll()
 	if err != nil {

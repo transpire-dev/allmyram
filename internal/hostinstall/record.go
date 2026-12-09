@@ -43,6 +43,9 @@ type Record struct {
 type RunnerRecord struct {
 	Name string `json:"name"`
 	GPU  string `json:"gpu"`
+	// DataFreeFloorBytes is the free-space floor install wrote into the
+	// runner's config; 0 leaves the runner's default.
+	DataFreeFloorBytes int64 `json:"data_free_floor_bytes,omitempty"`
 }
 
 // SinkRecord is the sink's stored settings. OwnerKey is an authorized_keys line.

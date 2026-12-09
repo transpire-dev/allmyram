@@ -200,10 +200,13 @@ with `--join`.
   `VOLUME` an image declares, under `/var/lib/allmyram/containerd`, whatever
   `--data-dir` says: that is containerd's own territory, and install leaves
   it where it is. If that filesystem is small, mount a bigger one there.
-- `--name`, `--host-key`, `--registries`, `--gpu`, `--data-dir` and
-  `--auto-update` are stored in `/etc/allmyram/install.json` and the files
+- `--name`, `--host-key`, `--registries`, `--gpu`, `--data-dir`,
+  `--data-free-floor-bytes` and `--auto-update` are stored in `/etc/allmyram/install.json` and the files
   beside it, so a rerun without them keeps them. `--join` is not repeated
-  by a rerun.
+  by a rerun. `--data-free-floor-bytes N` sets how much free space the
+  runner keeps on the data filesystem (`0` puts back the default, the
+  smaller of 10% and 40 GiB); set it with the flag, since a rerun rewrites
+  `runner.json` and drops a hand edit.
 - If you want scratch pads cloned rather than copied and the host has ZFS,
   and you did not give `--data-dir`, move all of `/var/lib/allmyram` onto
   its own dataset, naming the units to stop and restart. With `--data-dir`

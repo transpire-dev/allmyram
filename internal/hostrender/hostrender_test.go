@@ -615,3 +615,28 @@ func TestDefaultDataDirHasNoDropIns(t *testing.T) {
 		}
 	}
 }
+
+// A floor is written to runner.json as data_free_floor_bytes; none leaves the
+// key out, so the runner's default applies.
+func TestRunnerDataFreeFloor(t *testing.T) {
+	read := func(floor int64) map[string]any {
+		t.Helper()
+		v := runnerValues
+		v.DataFreeFloorBytes = floor
+		files, err := Runner(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var m map[string]any
+		if err := json.Unmarshal([]byte(renderedAt(t, files, "/etc/allmyram/runner.json")), &m); err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	if got := read(5368709120)["data_free_floor_bytes"]; got != float64(5368709120) {
+		t.Errorf("data_free_floor_bytes = %v, want 5368709120", got)
+	}
+	if got, present := read(0)["data_free_floor_bytes"]; present {
+		t.Errorf("no floor given, but data_free_floor_bytes = %v", got)
+	}
+}

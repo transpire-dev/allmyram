@@ -6,6 +6,7 @@ package runner
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"math"
 	"os"
 	"path/filepath"
@@ -264,5 +265,28 @@ func TestRunWaitingForServicesIsStoppedBelowTheFloor(t *testing.T) {
 	rec := g.waitFor(id, finished)
 	if rec.State != Stopped || rec.Reason != "DiskFull" {
 		t.Errorf("record %q %q, want Stopped, DiskFull", rec.State, rec.Reason)
+	}
+}
+
+// The runner says at start which floor it keeps, so an owner can read it
+// without reading runner.json.
+func TestReconcileLogsTheEffectiveFloor(t *testing.T) {
+	for _, tc := range []struct {
+		set  int64
+		want string
+	}{{12345, "floor_bytes=12345 configured=true"}, {0, "configured=false"}} {
+		g := newTestRig(t)
+		cfg := g.cfg
+		cfg.DataFreeFloorBytes = tc.set
+		r := New(cfg, g.backend)
+		t.Cleanup(r.Close)
+		logs := &logBuffer{}
+		r.SetLog(slog.New(slog.NewTextHandler(logs, nil)))
+		if err := r.Reconcile(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(logs.String(), "free-space floor") || !strings.Contains(logs.String(), tc.want) {
+			t.Errorf("floor %d: log lacks %q:\n%s", tc.set, tc.want, logs)
+		}
 	}
 }
