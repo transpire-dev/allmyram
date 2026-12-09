@@ -15,7 +15,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"allmyram.org/internal/crilog"
@@ -313,9 +312,15 @@ func (r *Runner) cmdReceivePack(ctx context.Context, s sshsrv.Session) error {
 	// two concurrent receive-packs both try to create it and the loser is
 	// rejected with "reference already exists". One push at a time per repo
 	// makes the later push see the ref and finish as up to date.
-	mu, _ := r.receives.LoadOrStore(key, new(sync.Mutex))
-	mu.(*sync.Mutex).Lock()
-	defer mu.(*sync.Mutex).Unlock()
+	// A push that gives up while it waits (its client went away) leaves the
+	// queue without taking a turn.
+	turn, _ := r.receives.LoadOrStore(key, make(chan struct{}, 1))
+	select {
+	case turn.(chan struct{}) <- struct{}{}:
+		defer func() { <-turn.(chan struct{}) }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 	cmd := exec.CommandContext(ctx, "git", "receive-pack", path)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = s.Stdin(), s.Stdout(), s.Stderr()
 	if err := cmd.Run(); err != nil {
