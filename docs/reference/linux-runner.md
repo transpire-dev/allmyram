@@ -166,11 +166,14 @@ key from `runner.json`. A hand edit of `data_free_floor_bytes` in `runner.json`
 does not survive the next install, which rewrites the file: set the floor with
 the flag. Changing the floor rewrites `runner.json`, so install restarts the
 runner and its running jobs end as `RunnerRestarted`; installing again with the
-same floor changes nothing and restarts nothing. An older build's installer does not know the
-floor and rewrites `install.json` without it, so after a rollback to such a build and an
-upgrade back, give `--data-free-floor-bytes` again. The runner logs the floor it keeps when it starts (`free-space
+same floor leaves `runner.json` as it is, so the floor alone causes no restart.
+An install that changes something else, such as a newer runner binary, still
+restarts the runner. An older build's installer does not know the
+floor and rewrites `install.json` without it. Before a rollback to such a build, note the
+floor (`grep data_free_floor_bytes /etc/allmyram/install.json`; no line means the default),
+and after the upgrade back give that number to `--data-free-floor-bytes` again. The runner logs the floor it keeps when it starts (`free-space
 floor`, with `floor_bytes` and `configured`), and install prints the floor it
-wrote (on a runner that has not joined yet, it says the floor is saved for the join); both are readable without reading `runner.json`.
+wrote (on a runner that has not joined yet, it says the floor applies once the runner has joined); both are readable without reading `runner.json`.
 
 The pads' own floor, `pads_free_floor_bytes`, is separate: pads delete old
 versions as they publish to stay above it.

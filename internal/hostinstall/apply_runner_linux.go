@@ -205,7 +205,7 @@ func ApplyRunner(p Plan, f Facts, stdout, stderr io.Writer) int {
 		}
 		fmt.Fprintln(stdout, FloorSummary(p.DataFreeFloorBytes))
 	} else {
-		fmt.Fprintln(stdout, FloorSummary(p.DataFreeFloorBytes)+"; saved, and written to runner.json once the runner has joined")
+		fmt.Fprintln(stdout, FloorSummaryBeforeJoin(p.DataFreeFloorBytes))
 	}
 
 	fmt.Fprintln(stdout, "== services")

@@ -569,6 +569,23 @@ func TestPlanSinkKeepsTheRunnersFloor(t *testing.T) {
 	}
 }
 
+func TestFloorSummaryBeforeJoin(t *testing.T) {
+	def := FloorSummaryBeforeJoin(0)
+	if !strings.Contains(def, "default") || !strings.Contains(def, "once the runner has joined") {
+		t.Errorf("FloorSummaryBeforeJoin(0) = %q", def)
+	}
+	// The default is an absent key: nothing is saved and nothing is written.
+	if strings.Contains(def, "saved") || strings.Contains(def, "runner.json") {
+		t.Errorf("FloorSummaryBeforeJoin(0) = %q, claims the default is stored", def)
+	}
+	set := FloorSummaryBeforeJoin(5368709120)
+	for _, want := range []string{"5368709120 bytes", "saved in install.json", "runner.json", "once the runner has joined"} {
+		if !strings.Contains(set, want) {
+			t.Errorf("FloorSummaryBeforeJoin(5368709120) = %q, missing %q", set, want)
+		}
+	}
+}
+
 func TestFloorSummary(t *testing.T) {
 	if got := FloorSummary(0); !strings.Contains(got, "default") {
 		t.Errorf("FloorSummary(0) = %q", got)

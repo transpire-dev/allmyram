@@ -246,6 +246,16 @@ func FloorSummary(floor int64) string {
 	return fmt.Sprintf("free-space floor: %d bytes (--data-free-floor-bytes)", floor)
 }
 
+// FloorSummaryBeforeJoin is the line install prints about the floor on a
+// runner that has not joined: runner.json is not written until it has. The
+// default is an absent key, so only a set floor is saved anywhere.
+func FloorSummaryBeforeJoin(floor int64) string {
+	if floor == 0 {
+		return FloorSummary(floor) + "; it applies once the runner has joined"
+	}
+	return FloorSummary(floor) + "; saved in install.json, and written to runner.json once the runner has joined"
+}
+
 // planDataDir decides where the runner keeps job data: the one given, else
 // the recorded one, else the default. An installed runner's data directory
 // is not changed by a rerun: moving it would take stopping the jobs, copying
