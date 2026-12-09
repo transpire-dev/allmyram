@@ -257,11 +257,14 @@ of `N`:
 tail -n +$((N + 1)) ~/Library/Logs/allmyram/runner.log | grep -c 'no route to host'
 ```
 
-A count in the hundreds means the runner isn't allowed. A handful can have
-another cause, such as another machine in the hoard advertising an address
-this Mac has no route to. Allow the runner in System Settings as in step 7
-of [Steps](#steps), then measure again the same way. If the failures
-persist, wait until no job is running and restart the runner. On that Mac mini the allowance was still in
+Any count above 0 is a reason to check the Local Network list. A short
+run on a runner that isn't allowed adds a few to a few dozen. Allow the
+runner in System Settings as in step 7 of [Steps](#steps), wait until no
+job is running, restart it, and measure again the same way. On one Mac mini
+the count after that was 0. If a few failures remain, look at the addresses
+in those lines: ones that belong to another machine in the hoard, on a
+network this Mac can't reach, aren't this problem.
+On that Mac mini the allowance was still in
 force after one upgrade. If the failures come back after an upgrade, check
 the Local Network list again.
 
