@@ -164,9 +164,13 @@ filesystem to keep that from happening.
 flag keeps it. `--data-free-floor-bytes 0` puts back the default and removes the
 key from `runner.json`. A hand edit of `data_free_floor_bytes` in `runner.json`
 does not survive the next install, which rewrites the file: set the floor with
-the flag. The runner logs the floor it keeps when it starts (`free-space
+the flag. Changing the floor rewrites `runner.json`, so install restarts the
+runner and its running jobs end as `RunnerRestarted`; installing again with the
+same floor changes nothing and restarts nothing. An older build's installer does not know the
+floor and rewrites `install.json` without it, so after a rollback to such a build and an
+upgrade back, give `--data-free-floor-bytes` again. The runner logs the floor it keeps when it starts (`free-space
 floor`, with `floor_bytes` and `configured`), and install prints the floor it
-wrote under `== configs`; both are readable without reading `runner.json`.
+wrote (on a runner that has not joined yet, it says the floor is saved for the join); both are readable without reading `runner.json`.
 
 The pads' own floor, `pads_free_floor_bytes`, is separate: pads delete old
 versions as they publish to stay above it.

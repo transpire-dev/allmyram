@@ -128,6 +128,6 @@ just rollback-runner smaug
 This copies `staging_dir/previous` back over the staged binaries and installs
 from there, with the same checks. It stops with a message when no upgrade has
 kept a version on that host. A rollback does not keep the version it replaces;
-`just upgrade-runner` puts the new build back.
+`just upgrade-runner` puts the new build back. A rollback to a build from before `--data-free-floor-bytes` rewrites `install.json` without the floor, so after the upgrade back, run the installer once with the flag again (see the [free-space floor](../reference/linux-runner.md#the-free-space-floor)).
 
 The playbooks are in `development-ansible/`; `install-staged.yml` holds the steps both share.

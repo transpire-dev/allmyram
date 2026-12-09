@@ -153,7 +153,6 @@ func ApplyRunner(p Plan, f Facts, stdout, stderr io.Writer) int {
 	}
 
 	fmt.Fprintln(stdout, "== configs")
-	fmt.Fprintln(stdout, FloorSummary(p.DataFreeFloorBytes))
 	files, runnerJSON, err := renderRunner(p)
 	if err != nil {
 		return fail(err)
@@ -204,6 +203,9 @@ func ApplyRunner(p Plan, f Facts, stdout, stderr io.Writer) int {
 		if err := writeAndLabel([]hostrender.File{runnerJSON}, f.SELinuxPresent, stdout); err != nil {
 			return fail(err)
 		}
+		fmt.Fprintln(stdout, FloorSummary(p.DataFreeFloorBytes))
+	} else {
+		fmt.Fprintln(stdout, FloorSummary(p.DataFreeFloorBytes)+"; saved, and written to runner.json once the runner has joined")
 	}
 
 	fmt.Fprintln(stdout, "== services")
