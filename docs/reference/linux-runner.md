@@ -167,8 +167,8 @@ does not survive the next install, which rewrites the file: set the floor with
 the flag. Changing the floor rewrites `runner.json`, so install restarts the
 runner and its running jobs end as `RunnerRestarted`; installing again with the
 same floor leaves `runner.json` as it is, so the floor alone causes no restart.
-An install that changes something else, such as a newer runner binary, still
-restarts the runner. An older build's installer does not know the
+An install that changes a file the runner reads at start, such as its binary,
+still restarts it. An older build's installer does not know the
 floor and rewrites `install.json` without it. Before a rollback to such a build, note the
 floor (`grep data_free_floor_bytes /etc/allmyram/install.json`; no line means the default),
 and after the upgrade back give that number to `--data-free-floor-bytes` again. The runner logs the floor it keeps when it starts (`free-space
