@@ -164,8 +164,9 @@ run-installed-test HOST PKG USER TAGS $ARGS:
     git ls-files -z -- ':(glob)**/testdata/**' | rsync -a --from0 --files-from=- . {{HOST}}:$dir/src/
     as_user=''
     [ -z '{{USER}}' ] || as_user='sudo -u {{USER}}'
-    printf '%s\n' "chmod -R a+rX $dir && cd $dir/src/$pkg && $as_user $dir/$name.test -test.v $ARGS" > "dist/test/$name.run.sh"
-    scp "dist/test/$name.test" "dist/test/$name.run.sh" {{HOST}}:$dir/
+    scp "dist/test/$name.test" {{HOST}}:$dir/
+    # The script goes straight into this run's own directory on HOST, so runs at the same time can't swap scripts.
+    printf '%s\n' "chmod -R a+rX $dir && cd $dir/src/$pkg && $as_user $dir/$name.test -test.v $ARGS" | ssh {{HOST}} "cat > $dir/$name.run.sh"
     ssh -t {{HOST}} "bash $dir/$name.run.sh"
 
 # The docs build runs zensical in its own tool environment through uvx, so the
