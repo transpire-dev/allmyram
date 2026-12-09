@@ -2,9 +2,9 @@
 test:
     go test ./...
 
-# Run the tests of the Ansible inventory script (ansible/hoard_inventory.py). Needs python3.
+# Run the tests of the Ansible inventory script (development-ansible/hoard_inventory.py). Needs python3.
 test-ansible:
-    python3 -m unittest discover -s ansible
+    python3 -m unittest discover -s development-ansible
 
 # Vet all packages. Use before committing.
 vet:
@@ -178,17 +178,17 @@ run-installed-test HOST PKG USER TAGS $ARGS:
 # it asks for a GIL-enabled Python rather than whichever 3.14 uv finds first.
 zensical := "uvx --python 3.14+gil --from 'zensical>=0.0.52' zensical"
 
-# Ansible runs through uvx too, pinned to one minor release of ansible-core. ansible/ansible.cfg holds its settings and
+# Ansible runs through uvx too, pinned to one minor release of ansible-core. development-ansible/ansible.cfg holds its settings and
 # builds the inventory from your client config and Tailscale (so no host names are in the repo). PYTHONWARNINGS keeps a deprecation warning of
 # a library ansible-core imports out of every run's output. Python 3.13 because uv would otherwise pick the free-threaded 3.14.
-ansible := "env ANSIBLE_CONFIG=ansible/ansible.cfg PYTHONWARNINGS=ignore uvx --python 3.13 --from 'ansible-core>=2.22,<2.23'"
+ansible := "env ANSIBLE_CONFIG=development-ansible/ansible.cfg PYTHONWARNINGS=ignore uvx --python 3.13 --from 'ansible-core>=2.22,<2.23'"
 
-# Upgrade runner HOST (a runner in your client config, ALLMYRAM_CONFIG; see ansible/hoard_inventory.py) to a build of this checkout, then check it. Builds the binaries
-# for HOST's allmyram_os (build-linux or build-darwin), has ansible/upgrade.yml copy them to the host's staging_dir, keep
+# Upgrade runner HOST (a runner in your client config, ALLMYRAM_CONFIG; see development-ansible/hoard_inventory.py) to a build of this checkout, then check it. Builds the binaries
+# for HOST's allmyram_os (build-linux or build-darwin), has development-ansible/upgrade.yml copy them to the host's staging_dir, keep
 # the installed binaries for rollback, run the host's installer with no flags (the installer keeps the flags of earlier
 # installs, such as --gpu) and check the installed version, and the installer's egress self-check. A second run changes
 # nothing. Upgrade runners before clients. The install restarts the runner, which ends the jobs running on it.
-[doc("Upgrade runner HOST to a build of this checkout and check it (ansible/upgrade.yml). Use to put a new build on a runner; `just rollback-runner` undoes it. The runner restarts, which ends its running jobs.")]
+[doc("Upgrade runner HOST to a build of this checkout and check it (development-ansible/upgrade.yml). Use to put a new build on a runner; `just rollback-runner` undoes it. The runner restarts, which ends its running jobs.")]
 upgrade-runner HOST:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -198,17 +198,17 @@ upgrade-runner HOST:
         darwin) just build-darwin; dist=dist/darwin-arm64 ;;
         *) echo "upgrade-runner: {{HOST}} has allmyram_os '$os' in the inventory; want linux or darwin" >&2; exit 1 ;;
     esac
-    ALLMYRAM_HOST={{quote(HOST)}} ALLMYRAM_DIST="$PWD/$dist" {{ansible}} ansible-playbook ansible/upgrade.yml
+    ALLMYRAM_HOST={{quote(HOST)}} ALLMYRAM_DIST="$PWD/$dist" {{ansible}} ansible-playbook development-ansible/upgrade.yml
 
-# Put runner HOST back on the binaries the last upgrade kept in its staging_dir/previous (ansible/rollback.yml), and check it
+# Put runner HOST back on the binaries the last upgrade kept in its staging_dir/previous (development-ansible/rollback.yml), and check it
 # as an upgrade does. Use when an upgrade left the runner broken. The runner restarts, which ends its running jobs.
-[doc("Roll runner HOST back to the binaries `just upgrade-runner` kept on it (ansible/rollback.yml). The runner restarts, which ends its running jobs.")]
+[doc("Roll runner HOST back to the binaries `just upgrade-runner` kept on it (development-ansible/rollback.yml). The runner restarts, which ends its running jobs.")]
 rollback-runner HOST:
     #!/usr/bin/env bash
     set -euo pipefail
     # One exact host: ansible-inventory fails for a group, a pattern or an unknown name.
     {{ansible}} ansible-inventory --host {{quote(HOST)}} >/dev/null
-    ALLMYRAM_HOST={{quote(HOST)}} {{ansible}} ansible-playbook ansible/rollback.yml
+    ALLMYRAM_HOST={{quote(HOST)}} {{ansible}} ansible-playbook development-ansible/rollback.yml
 
 # The implementation plans this checkout has that main also tracks: plans whose branch has merged. A branch's own new plan
 # isn't on main, so it never counts. Without a main branch to compare with, it fails rather than finding none.

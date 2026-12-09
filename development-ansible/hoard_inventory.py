@@ -2,17 +2,21 @@
 # Copyright 2026 Gavin Carothers
 # SPDX-License-Identifier: Apache-2.0
 
-"""Ansible dynamic inventory: the runners in the allmyram client config, found on the tailnet.
+"""Ansible dynamic inventory: the hoard's runners you develop on, found on the tailnet.
 
-A host is in the inventory when its name is a runner in the client config and the first label of a
-Tailscale machine's DNS name. Tailscale supplies the address and OS; no other tailnet machine
-appears. A runner Tailscale does not know is reported on stderr and left out; one it shows
-offline stays in, noted on stderr. Sinks are left out.
+A host is in the inventory when its name is all three of: a runner in the client config, a key of
+the development hosts file, and the first label of a Tailscale machine's DNS name. The client
+config says what is in the hoard, the development hosts file says which of those may get builds
+of a checkout, and Tailscale supplies the address and OS. No other runner and no other tailnet
+machine appears. A development host that is not a runner, or that Tailscale does not know, is
+reported on stderr and left out; one Tailscale shows offline stays in, noted on stderr. Sinks are
+left out.
 
 Environment:
   ALLMYRAM_CONFIG                      the client config (default ~/.config/allmyram/client.json)
-  ALLMYRAM_INVENTORY_OVERRIDES         JSON file {"runner name": {"variable": value}} of per-host
-                                       variables (default ~/.config/allmyram-ansible/overrides.json); absent is fine
+  ALLMYRAM_DEVELOPMENT_HOSTS           JSON file {"runner name": {"variable": value}}: the runners to
+                                       develop on, each with its per-host variables, {} for none
+                                       (default ~/.config/allmyram-development-ansible/hosts.json)
   TAILSCALE                            the tailscale CLI (default: tailscale on PATH, else the Mac app's)
 
 Per host: ansible_host (Tailscale's DNS name), allmyram_os (linux or darwin), staging_dir (~ is the
@@ -30,16 +34,19 @@ MAC_APP_CLI = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
 OS_NAMES = {"linux": "linux", "macOS": "darwin"}
 
 
-def build_inventory(config, status, overrides, warn):
+def build_inventory(config, status, development, warn):
     machines = {}
     for m in [status.get("Self") or {}, *(status.get("Peer") or {}).values()]:
         label = m.get("DNSName", "").split(".")[0].lower()
         if label:
             machines[label] = m
     hostvars = {}
-    for name in sorted(config.get("runners") or {}):
+    runners = config.get("runners") or {}
+    for name in sorted(development):
         m = machines.get(name.lower())
-        if m is None:
+        if name not in runners:
+            warn(f"development host {name} is not a runner in the client config; left out of the inventory")
+        elif m is None:
             warn(f"runner {name} is not on the tailnet; left out of the inventory")
         elif m.get("OS") not in OS_NAMES:
             warn(f"runner {name} reports OS {m.get('OS')!r}, not linux or macOS; left out of the inventory")
@@ -51,7 +58,7 @@ def build_inventory(config, status, overrides, warn):
                 "allmyram_os": OS_NAMES[m["OS"]],
                 "staging_dir": "~/allmyram-install",
                 "ansible_ssh_common_args": f"-o HostKeyAlias={name}",
-                **overrides.get(name, {}),
+                **development[name],
             }
     return {"_meta": {"hostvars": hostvars}, "all": {"hosts": list(hostvars)}}
 
@@ -76,8 +83,11 @@ def main():
     config = load_json(os.environ.get("ALLMYRAM_CONFIG", "~/.config/allmyram/client.json"), None)
     if config is None:
         sys.exit("hoard_inventory: no client config; set ALLMYRAM_CONFIG to the client.json you use")
-    overrides = load_json(os.environ.get("ALLMYRAM_INVENTORY_OVERRIDES", "~/.config/allmyram-ansible/overrides.json"), {})
-    json.dump(build_inventory(config, tailscale_status(), overrides, lambda m: print(f"hoard_inventory: {m}", file=sys.stderr)), sys.stdout)
+    hosts_file = os.environ.get("ALLMYRAM_DEVELOPMENT_HOSTS", "~/.config/allmyram-development-ansible/hosts.json")
+    development = load_json(hosts_file, None)
+    if development is None:
+        sys.exit(f"hoard_inventory: no development hosts file at {hosts_file}; write one naming the runners you develop on, like {{\"runner-name\": {{}}}}")
+    json.dump(build_inventory(config, tailscale_status(), development, lambda m: print(f"hoard_inventory: {m}", file=sys.stderr)), sys.stdout)
 
 
 if __name__ == "__main__":

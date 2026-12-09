@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 """Tests for hoard_inventory with a canned client config and `tailscale status --json`.
-Run: python3 -m unittest discover -s ansible (just test-ansible)."""
+Run: python3 -m unittest discover -s development-ansible (just test-ansible)."""
 
 import unittest
 
@@ -27,9 +27,12 @@ STATUS = {
 
 
 class HoardInventory(unittest.TestCase):
-    def build(self, overrides=None):
+    # Every runner in CONFIG is a development host unless a test says otherwise.
+    def build(self, development=None):
         warnings = []
-        return build_inventory(CONFIG, STATUS, overrides or {}, warnings.append), warnings
+        if development is None:
+            development = {name: {} for name in CONFIG["runners"]}
+        return build_inventory(CONFIG, STATUS, development, warnings.append), warnings
 
     def test_runner_on_the_tailnet_gets_its_facts(self):
         inv, _ = self.build()
@@ -69,8 +72,22 @@ class HoardInventory(unittest.TestCase):
         inv, _ = self.build()
         self.assertNotIn("alpha-sink", inv["_meta"]["hostvars"])
 
-    def test_overrides_replace_defaults(self):
-        inv, _ = self.build({"alpha": {"staging_dir": "/srv/stage"}})
+    def test_runner_not_listed_for_development_never_appears(self):
+        inv, warnings = self.build({"alpha": {}})
+        self.assertEqual(inv["all"]["hosts"], ["alpha"])
+        self.assertEqual(warnings, [])
+
+    def test_no_development_hosts_means_no_hosts(self):
+        inv, _ = self.build({})
+        self.assertEqual(inv["all"]["hosts"], [])
+
+    def test_development_host_that_is_not_a_runner_is_reported(self):
+        inv, warnings = self.build({"alpha": {}, "stranger": {}})
+        self.assertEqual(inv["all"]["hosts"], ["alpha"])
+        self.assertIn("development host stranger is not a runner in the client config; left out of the inventory", warnings)
+
+    def test_development_host_variables_replace_defaults(self):
+        inv, _ = self.build({"alpha": {"staging_dir": "/srv/stage"}, "bravo": {}})
         self.assertEqual(inv["_meta"]["hostvars"]["alpha"]["staging_dir"], "/srv/stage")
         self.assertEqual(inv["_meta"]["hostvars"]["bravo"]["staging_dir"], "~/allmyram-install")
 
