@@ -29,6 +29,14 @@ know. An upgrade restarts the runner, which ends the jobs running on it.
   `sudo -n STAGING_DIR/allmyram-warden install` and nothing else as root.
   A sudoers line for that is
   `you ALL = (root) NOPASSWD: /home/you/allmyram-install/allmyram-warden`.
+  That grant is root-equivalent: you can write that file, and sudo runs it as
+  root. Give it only to an account you trust with root. For a restricted
+  account, upgrade by hand as [add a Linux runner](add-a-linux-runner.md#upgrade-a-runner) says.
+- On a Mac, connect as the account that installed the runner, with a
+  graphical session logged in: the installer restarts that account's
+  LaunchAgent.
+- The upgrade builds for Linux amd64 and macOS arm64 only. A Linux arm64 host
+  needs `just build-linux-arm64` and the manual upgrade.
 
 ## Which hosts
 
@@ -85,6 +93,14 @@ build-darwin`), then the playbook:
    version differs from the new one;
 4. fails unless the installed `allmyram` (and `allmyram-warden`) report the
    new version and the installer printed `egress self-check: passed`.
+
+The playbook compares version strings, not file contents, so two builds with
+the same version string (the same commit, both with uncommitted changes) count
+as one. If an upgrade stops partway on a Linux host, check both installed
+binaries before you run it again, since the rollback copy is saved only when the
+versions differ. A Mac whose installed version already equals the new one is
+not touched, so the playbook cannot tell you that its runner is down; check the
+LaunchAgent if an earlier restart failed.
 
 The installer's output appears when it ends, which can take a few minutes,
 because it waits for the self-check. Run it again and Ansible reports
