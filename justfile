@@ -144,9 +144,9 @@ test-linux-unit HOST PKG ARGS="": (run-installed-test HOST PKG "" "" ARGS)
 # What test-linux, test-linux-unit and test-gpu share: build PKG's test binary with TAGS, stage it and the testdata in a
 # fresh /tmp directory on HOST (with the probe built into it, as the warden carries it), run it there with ARGS (through sudo -u USER, or as yourself when USER is empty), and
 # remove the directory. ARGS (an environment variable here, so no shell parses it on this side) is shell text, as typed
-# after the test binary's name. The remote command is passed base64-encoded and decoded on HOST, so neither this shell nor
-# the login shell there (fish on smaug) sees quotes, | or ( in ARGS; only the bash that runs the decoded command does. If
-# the decoding fails, that bash exits 1 instead of running nothing and reporting success.
+# after the test binary's name. The command that runs the test goes to HOST as a script file beside the test binary, and
+# bash runs that file there, so neither this shell nor the login shell there (fish on smaug) sees quotes, | or ( in ARGS;
+# only the bash that runs the script does. ssh -t gives the test a terminal, so Ctrl-C here stops it there.
 [private]
 run-installed-test HOST PKG USER TAGS $ARGS:
     #!/usr/bin/env bash
@@ -162,12 +162,11 @@ run-installed-test HOST PKG USER TAGS $ARGS:
     trap 'ssh {{HOST}} "rm -rf $dir"' EXIT
     ssh {{HOST}} "bash -c 'chmod 755 $dir && mkdir -p $dir/src/$pkg'"
     git ls-files -z -- ':(glob)**/testdata/**' | rsync -a --from0 --files-from=- . {{HOST}}:$dir/src/
-    scp "dist/test/$name.test" {{HOST}}:$dir/
     as_user=''
     [ -z '{{USER}}' ] || as_user='sudo -u {{USER}}'
-    remote="chmod -R a+rX $dir && cd $dir/src/$pkg && $as_user $dir/$name.test -test.v $ARGS"
-    encoded=$(printf %s "$remote" | base64 | tr -d '\n')
-    ssh -t {{HOST}} "bash -c 'cmd=\$(echo $encoded | base64 -d) || exit 1; eval \"\$cmd\"'"
+    printf '%s\n' "chmod -R a+rX $dir && cd $dir/src/$pkg && $as_user $dir/$name.test -test.v $ARGS" > "dist/test/$name.run.sh"
+    scp "dist/test/$name.test" "dist/test/$name.run.sh" {{HOST}}:$dir/
+    ssh -t {{HOST}} "bash $dir/$name.run.sh"
 
 # The docs build runs zensical in its own tool environment through uvx, so the
 # repo needs no Python project. zensical publishes no free-threaded wheels, so
