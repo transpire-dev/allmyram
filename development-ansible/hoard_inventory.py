@@ -17,7 +17,9 @@ Environment:
   ALLMYRAM_DEVELOPMENT_HOSTS           JSON file {"runner name": {"variable": value}}: the runners to
                                        develop on, each with its per-host variables, {} for none
                                        (default ~/.config/allmyram-development-ansible/hosts.json)
-  TAILSCALE                            the tailscale CLI (default: tailscale on PATH, else the Mac app's)
+  TAILSCALE                            the tailscale CLI, as a command line: arguments are allowed,
+                                       and a path with a space needs quotes
+                                       (default: tailscale on PATH, else the Mac app's)
 
 Per host: ansible_host (Tailscale's DNS name), allmyram_os (linux or darwin), staging_dir (~ is the
 ssh user's home), and ansible_ssh_common_args with HostKeyAlias set to the runner's name, so a
@@ -27,6 +29,7 @@ known_hosts entry made by `ssh NAME` applies.
 import json
 import os
 import shutil
+import shlex
 import subprocess
 import sys
 
@@ -63,9 +66,17 @@ def build_inventory(config, status, development, warn):
     return {"_meta": {"hostvars": hostvars}, "all": {"hosts": list(hostvars)}}
 
 
+def tailscale_command(environ, which):
+    """The command that prints `tailscale status --json`. TAILSCALE is split like a shell
+    command line, so it can name a wrapper with arguments that picks one of several tailnets."""
+    given = environ.get("TAILSCALE")
+    cli = shlex.split(given) if given else [which("tailscale") or MAC_APP_CLI]
+    return [*cli, "status", "--json"]
+
+
 def tailscale_status():
-    cli = os.environ.get("TAILSCALE") or shutil.which("tailscale") or MAC_APP_CLI
-    return json.loads(subprocess.run([cli, "status", "--json"], check=True, stdout=subprocess.PIPE, text=True).stdout)
+    command = tailscale_command(os.environ, shutil.which)
+    return json.loads(subprocess.run(command, check=True, stdout=subprocess.PIPE, text=True).stdout)
 
 
 def load_json(path, default):

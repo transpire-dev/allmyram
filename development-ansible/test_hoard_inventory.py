@@ -6,7 +6,7 @@ Run: python3 -m unittest discover -s development-ansible (just test-ansible)."""
 
 import unittest
 
-from hoard_inventory import build_inventory
+from hoard_inventory import build_inventory, tailscale_command
 
 # Only the fields the inventory reads; the config's keys and addresses are not needed.
 CONFIG = {
@@ -90,6 +90,32 @@ class HoardInventory(unittest.TestCase):
         inv, _ = self.build({"alpha": {"staging_dir": "/srv/stage"}, "bravo": {}})
         self.assertEqual(inv["_meta"]["hostvars"]["alpha"]["staging_dir"], "/srv/stage")
         self.assertEqual(inv["_meta"]["hostvars"]["bravo"]["staging_dir"], "~/allmyram-install")
+
+
+class TailscaleCommand(unittest.TestCase):
+    def test_a_command_with_arguments_is_split_like_a_shell_would(self):
+        self.assertEqual(
+            tailscale_command({"TAILSCALE": "wrapper cli -profile home"}, lambda name: None),
+            ["wrapper", "cli", "-profile", "home", "status", "--json"],
+        )
+
+    def test_a_quoted_path_with_a_space_stays_one_word(self):
+        self.assertEqual(
+            tailscale_command({"TAILSCALE": "'/Apps/Tail Scale/cli'"}, lambda name: None),
+            ["/Apps/Tail Scale/cli", "status", "--json"],
+        )
+
+    def test_without_the_variable_tailscale_on_path_is_used(self):
+        self.assertEqual(
+            tailscale_command({}, lambda name: "/opt/bin/tailscale"),
+            ["/opt/bin/tailscale", "status", "--json"],
+        )
+
+    def test_without_either_the_mac_app_is_used(self):
+        self.assertEqual(
+            tailscale_command({}, lambda name: None),
+            ["/Applications/Tailscale.app/Contents/MacOS/Tailscale", "status", "--json"],
+        )
 
 
 if __name__ == "__main__":

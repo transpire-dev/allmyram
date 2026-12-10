@@ -54,6 +54,12 @@ A development host that isn't a runner, or that Tailscale doesn't know, is
 reported and left out; one Tailscale shows offline stays in, with a note, and
 the recipe then fails when it can't reach it. Sinks are not included.
 
+The script runs `tailscale` from your `PATH`, or the Mac app's CLI. Set
+`TAILSCALE` to use another command; it is read as a command line, so it can
+carry arguments. That is how to use a wrapper that reaches more than one
+tailnet: give the command that acts as `tailscale` for the tailnet the runners
+are on.
+
 Point `ALLMYRAM_CONFIG` at the client config you use; the default is
 `~/.config/allmyram/client.json`:
 
