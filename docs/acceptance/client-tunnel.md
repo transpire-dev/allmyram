@@ -148,7 +148,8 @@ is not verified.
 The same two runs, lid closed. macOS logged the sleep at 15:10:41 and the wake at 15:11:14.
 At the wake each tailcat Client logged `time jump detected (slept 32s)` and `(slept 35s)`
 and nothing else: no rebind, no `dial failed`, no Client replaced. Gavin reported both runs
-still ticking afterwards, and one printed its usage line at the end as a finished run does.
+still ticking afterwards, and both printed their usage line at the end as a finished run does (runs
+`r-c27f2726db01140e` and `r-f6bb41b017f071e5`).
 Both runs resumed, and the tunnel logged no failed dial and replaced no Client, so its rule
 for replacing a Client after a failed dial was not exercised. Whether the original SSH
 streams lived through the sleep or the CLI reattached is not known: the terminals were not
