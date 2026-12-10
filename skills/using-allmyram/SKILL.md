@@ -1,0 +1,146 @@
+---
+name: using-allmyram
+description: Use when allmyram is installed and a task has slow, heavy or parallel work (a test suite, a compile, a full check, a bisect, a fan-out) that could run on the owner's other machines, when deciding whether or how to split such work, when writing a compose.allmyram.yaml, pads or run limits, or when an allmyram run was slow, was refused, or exited 123, 124, 125, 126 or 130.
+---
+
+# Using allmyram
+
+## Overview
+
+`allmyram run` sends a snapshot of the git working tree to one of the owner's machines (a runner in their hoard) and runs a command there in a sandbox. Output streams back and `run` exits with the job's exit status.
+
+Three judgments decide whether a run helps: **what to send**, **how to split it**, and **how to send it**. The CLI's help covers the flags. This skill covers what the help cannot tell you. Details and a worked example are in [reference.md](reference.md).
+
+Core principle: **a job returns a verdict and a log, and nothing else.** Send work whose result is "passed or failed, and here is why".
+
+## 1. What to send
+
+A job gets: tracked and untracked-but-not-ignored files, an image, a command, limits. It runs as an unprivileged user with no root, no Docker, no secrets, and the internet only through an HTTP proxy. It gives back: output and an exit status. Files it writes are discarded.
+
+| Work | Send it? | Why |
+|---|---|---|
+| Test suite, compile, full check that takes minutes | Yes | The result is a verdict. This is what it is for. |
+| Several suites, versions or commits at once | Yes | See section 2 before splitting. |
+| A check that regenerates files and fails on a diff | Yes | `/workspace` is a one-commit git repository, so `git diff --exit-code` works. |
+| Anything under about ten seconds locally | No | A trivial job costs 2 to 4 s before it starts, plus set-up. Run it here. |
+| Formatter, code generator, build whose output you keep | No | Nothing comes back but output. |
+| Needs credentials, a private registry or ignored files (`.env`) | No | Jobs get no secrets and ignored files are not in the snapshot. |
+| Needs Docker, root, `apt-get`, real cgroups | No | Refused or impossible in the sandbox. |
+| Interactive: a debugger, a shell, stdin | No | No stdin and no attach-to-shell. |
+| Needs git history, tags or another branch | No | The job has one commit and no remotes. |
+| GPU | Ask the owner | `--gpu` is beta and most runners refuse it. |
+| A dev server or database you reach from the laptop | No | Not built. |
+
+Side effects outside the sandbox (deploys, pushes, writes to a real database) are a question for the user, wherever they would run.
+
+## 2. How to split it
+
+**Default: one job, with the parallelism inside it.** Do not fan one check out into many jobs.
+
+Every job pays its own start, its own services, and its own tool set-up, and a cache (pad) is warm only on the runner that ran that job before. Six jobs pay that six times. One job that runs its recipes several at a time pays it once. A 20-recipe check that took about 25 minutes in sequence ran in about 11 to 14 minutes as one job this way.
+
+Inside the job, use a driver script (see reference.md) that:
+
+1. Runs anything that **rewrites files other steps read** first, one at a time.
+2. Starts the **longest steps first**, a few at a time, so short ones fill the gaps.
+3. Prints each step's name, exit code and seconds, and keeps going after a failure, so one run tells you everything that failed.
+4. **Bounds every step's time** (`timeout`, and a per-test timeout). A hang otherwise runs to the job's time limit.
+5. Divides the job's CPUs between the steps running together. Inside a job, `nproc` and Python's `os.process_cpu_count()` report the job's `--cpus` (at least 2), so every tool that sizes itself will take all of them at once. Give a serial step one or two and the parallel ones the rest.
+
+Before adding CPUs or jobs, find what sets the wall time. It is usually the **longest single step**, and more cores do not shorten a step that is serial or waiting on a service. Doubling CPUs from 8 to 16 on that 20-recipe check saved 28 seconds. Compare the usage line's CPU time with wall time × CPUs: well under 100% means serial or waiting, not a slow machine.
+
+Do **not** set a variable the project's recipes already read (`PYTEST_ADDOPTS`, `MAKEFLAGS`, …) without reading how the project uses it. Setting one for a timeout once replaced the project's own worker count and made every test recipe single-worker.
+
+Separate jobs are right when the pieces are **independent and each is worth a job on its own**: a bisect, different branches, different projects. The snapshot is the working tree of the directory you run in, so to test another commit, check it out in its own `git worktree` and run from there. For a bisect, map only the job's own verdict to good or bad, and stop on 123 to 126, 130 and 137: those say nothing about the commit. Then:
+
+- Runs do not coordinate. A runner takes every job it is sent, so you can overload one. Two or three heavy jobs on one runner is plenty; spread the rest or wait.
+- Caches are per runner. Keep sending the same work to the same runner.
+- Each `run` is a new run. Repeating the command starts another one; it does not resume.
+- Tests that pass alone can fail under load (fixed sleeps, tight timeouts). That is a finding about the test, to report, not to tune away.
+
+## 3. How to send it
+
+### Before the first run
+
+1. Find the runners. Flags go after the subcommand and before anything else; help is per subcommand (`allmyram run -h`).
+
+   ```sh
+   allmyram info --config ~/.config/allmyram/client.json
+   ```
+
+   That default config is often not the one in use. If `info` lists no runners, ask the user which config they use and pass it to every command.
+
+   **`--runner NAME` is required; nothing picks one for you.** `info` gives names only: it does not say which runner is big, which is a Mac, or which is awake or busy. Ask the user once and write the answer down. To check that a runner is awake, send a probe from any git repository:
+
+   ```sh
+   allmyram run --runner NAME --no-compose --image docker.io/library/alpine:3.20 --cpus 1 --memory 1G --time-limit 1m -- uname -m
+   ```
+
+   It takes a few seconds and prints the architecture. It cannot show the machine's size: inside a job, `nproc` and `free` report the job's own limits. A runner that is asleep or off fails after about 20 seconds with exit 125 and `the tunnel could not reach the member` or `could not reach runner`, and nothing was submitted. A Mac runner refuses pads and GPU, runs arm64 images, and by default has a small VM, so it suits small jobs without caches.
+2. Put the job in `compose.allmyram.yaml` as a service named `job`, beside the project's Compose file, with the services it needs under `depends_on`. Services share the job's localhost: reach them by service name or `localhost`.
+3. `allmyram run --dry-run -- COMMAND` prints the job as JSON without sending it, and reports every Compose field allmyram refuses. Check the image, the command, that each service you need is listed, and that each pad is there. Fix refusals in `compose.allmyram.yaml` (reference.md), not in the project's own Compose file.
+4. Point **every directory a tool writes** at a pad: each tool's home, its download cache, the virtualenv, the build output. One missed directory re-downloads on every run. See the table in reference.md.
+5. Leave the proxy variables alone. Never unset `NO_PROXY` in a job; use `localhost` or `127.0.0.1`, not `[::1]`.
+
+### Limits
+
+Defaults are 4 CPUs, 4G of memory and the runner's time limit (normally 2h). Memory covers the job, its services and `/tmp` together, so 4G is too small for most suites with a database.
+
+- **First run:** if you know the local peak, ask for about twice that memory (services and `/tmp` are extra), 8 CPUs, and leave the time limit at its default. With no figure, start at 16G for a suite with a database. Expect it to be slow: pads are empty. Do not judge speed from it.
+- The time limit counts from submit, so it includes services starting and set-up.
+- **Every run** ends with a usage line on stderr. Read it:
+
+  ```
+  allmyram: run r-… used 12.7 GiB of memory at its peak and 1h5m of CPU time; /tmp held at most 187 MiB in memory, and at most 0 B sat on disk outside /workspace and pads
+  ```
+
+- **Next run:** set `--memory` to the peak plus headroom. If `/tmp` held hundreds of MiB, a cache is missing a pad: the line names the directory. Record the command and the figures where the next agent will find them (the Compose file's header is a good place).
+- `--cpus` is a ceiling at idle priority: a busy machine gives the job less.
+
+### Reading the result
+
+| Exit | Meaning | Do |
+|---|---|---|
+| the job's own | The command ran and returned this | Read the output |
+| 123 | allmyram: the runner stopped the job because its disk was nearly full | Tell the user; do not retry blindly |
+| 124 | The job hit its time limit | Find the hang; bound steps inside the job |
+| 125 | allmyram failed, the job was refused, or it never started | Read stderr; then `allmyram status --runner NAME RUN` for `reason` and `detail` |
+| 126 | Runner restarted or was unreachable for 10 minutes | The run may be gone; check `status`, then rerun |
+| 130 | Cancelled | |
+| 137 | The job was killed for exceeding `--memory` (`status` says `OOMKilled`) | Raise `--memory` from the usage line |
+
+A job that itself exits with one of these numbers looks the same; `status` tells them apart by `reason`.
+
+**Long runs.** Run `allmyram run` as a background command and send its output to a file on the laptop (`> check.log 2>&1`): the log exists nowhere else afterwards, and the usage line is on stderr. The run ID appears only in that final usage line, so have the job print `hostname` first: a job's hostname is its run ID. With the ID, `allmyram status --runner NAME RUN` (flags before the ID) shows state and usage so far, and `allmyram attach --runner NAME RUN` replays the output from the start if the client died. A job outlives its client. Ctrl-C cancels the run, and a cancelled run saves no pads.
+
+A failure before the job's command starts (exit 125) is almost always one of: a Compose field allmyram refuses, a service that never became healthy, an image that cannot be pulled without credentials, or a runner that is asleep.
+
+## When a run is slow
+
+Check in this order, and change one thing at a time:
+
+1. Was it the first run on that runner? Pads were empty. Run it again.
+2. Does the usage line say `/tmp` or disk held a lot? A cache is outside a pad.
+3. Where did the time go? Print elapsed seconds between set-up phases and per step.
+4. Is CPU time far below wall × CPUs? The work is serial or waiting; more CPUs will not help.
+5. Is the runner busy with the owner's own work or other jobs? Ask.
+
+## Not built: do not plan around these
+
+Automatic runner choice, listing or finding your runs, labels or job kinds, history of what a job used, returning files, secrets, building an image from a Dockerfile, stdin or a shell in a job, long-lived services, pads on a Mac runner. If a plan needs one of these, say so and choose another way.
+
+## Common mistakes
+
+| Mistake | What happens | Instead |
+|---|---|---|
+| One job per recipe or per language | Set-up and cold caches multiplied; slower than one job | One job, steps in parallel inside |
+| Offloading a 2-second test | Slower than local | Keep it here |
+| Sending work whose product is a file | The file is discarded | Run it locally |
+| Guessing `--memory` | Killed (137), or far too much held | Size from the last usage line |
+| Only the main cache in a pad | Gigabytes re-downloaded into memory each run | Every tool home, cache, venv, build dir |
+| Virtualenv or build output in `/workspace` | Rebuilt every run | Put it in a pad |
+| `env -u NO_PROXY` or setting proxy variables | Localhost and service traffic refused by the proxy | Leave them alone |
+| No timeout inside the job | One hang burns the whole time limit | `timeout` per step and per test |
+| Treating 123 to 126 as test failures | Wrong diagnosis | Use the table above and `status` |
+| Assuming a runner is up | About 20 s of dial timeouts, then exit 125, nothing submitted | Ask, or send the probe first |
+| Timing the first run | Measures empty caches | Time the second |
