@@ -139,8 +139,9 @@ built from b9f689e. He reported that the ticks jumped and that it worked. The tu
 - 15:09:15.79: direct contact with the mini again. 15:09:16.31: direct contact with smaug again.
 - No `dial failed` line and no Client replaced; the same tunnel process throughout.
 
-One switch, one direction. What the terminals printed was not captured, so "in order, no
-repeat or gap" rests on Gavin's report.
+One switch, one direction. Both runs resumed through the same tunnel and later finished.
+What the terminals printed was not captured: whether every tick appeared once and in order
+is not verified.
 
 ## Short sleep: 33 seconds, 2026-12-09
 
@@ -148,12 +149,14 @@ The same two runs, lid closed. macOS logged the sleep at 15:10:41 and the wake a
 At the wake each tailcat Client logged `time jump detected (slept 32s)` and `(slept 35s)`
 and nothing else: no rebind, no `dial failed`, no Client replaced. Gavin reported both runs
 still ticking afterwards, and one printed its usage line at the end as a finished run does.
-The connections survived, so the tunnel's rule for replacing a Client after a failed dial
-was not exercised. A sleep of several minutes is still not run.
+Both runs resumed, and the tunnel logged no failed dial and replaced no Client, so its rule
+for replacing a Client after a failed dial was not exercised. Whether the original SSH
+streams lived through the sleep or the CLI reattached is not known: the terminals were not
+captured. A sleep of several minutes is still not run.
 
 ## Manual check for Gavin: sleep and wake
 
-Not run: it needs the laptop to sleep. With a run going to a runner on the
+Run once on 2026-12-09 with a 33 second sleep (recorded above); a longer sleep is not run. With a run going to a runner on the
 LAN:
 
 1. In a scratch git repository with one commit, in one terminal, `allmyram run --config ~/.config/allmyram-join/client.json --runner smaug --image docker.io/library/alpine:3.20 -- sh -c 'for i in $(seq 1 120); do echo tick $i; sleep 2; done'`.
@@ -186,8 +189,10 @@ and then connect; that is the one place to look for a slower recovery than the o
 
 ## Not verified
 
-- Sleep, wake and a network change on this laptop (the manual check above), and
-  the second runner's streams staying undisturbed by the first's reset.
+- A sleep of several minutes, a switch between two Wi-Fi networks, tick order and
+  continuity across any of them, and the second runner's streams staying undisturbed by
+  the first's reset. One wired to Wi-Fi switch and one 33 second sleep are recorded above:
+  the runs resumed and finished.
 - A runner restarting under a live tunnel against the real runners. The prototype
   and `TestDialAfterTheRunnerRestartedSucceeds` (a tailcat echo server killed and started again with the same key)
   show it; the real runners were not restarted.
