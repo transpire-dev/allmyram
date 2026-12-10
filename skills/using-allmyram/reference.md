@@ -17,14 +17,14 @@ Details behind [SKILL.md](SKILL.md). Check flags against `allmyram run --help`; 
 A monorepo check with Python (uv), Rust (cargo) and JavaScript (bun) tools installed by mise, needing Postgres and an emulator. Names, ports and recipe names here are examples: take the pattern, not the values. Run as:
 
 ```sh
-allmyram run --runner NAME --memory 16G --cpus 8 -- bash ci/job-setup.sh bash ci/job-steps.sh
+allmyram run --config PATH --runner NAME --memory 16G --cpus 8 -- bash ci/job-setup.sh bash ci/job-steps.sh
 ```
 
 `compose.allmyram.yaml`, beside the project's `compose.yaml` (allmyram reads it last; Docker does not read it). A base Compose file must exist in the same directory for allmyram to find it; without one the error is a misleading `--image is required`. A file that defines every service itself can be passed alone with `--compose-file`; this one adds to the project's services, so it needs the base file.
 
 ```yaml
 # Record the command that worked and what it used, for the next agent:
-#   allmyram run --runner NAME --memory 16G --cpus 8 -- bash ci/job-setup.sh bash ci/job-steps.sh
+#   allmyram run --config PATH --runner NAME --memory 16G --cpus 8 -- bash ci/job-setup.sh bash ci/job-steps.sh
 #   warm: about 12 min, 12.7 GiB peak.
 services:
   job:
@@ -132,7 +132,7 @@ want=$(( ${#WRITERS[@]} + ${#STEPS[@]} ))
 [ "$(wc -l <"$out/results")" -eq "$want" ] && ! grep -qv ' exit 0 ' "$out/results"
 ```
 
-Adapt it: this is a shape, not a library. It needs bash 4.3 or later for `wait -n` and `flock` from util-linux, which the image has. A writer step changes `/workspace`: if later steps must see the original tree, put `git reset -q --hard && git clean -fdxq` after it (the tree is a disposable copy; caches and environments live in pads, outside it). `nproc` in a job follows `--cpus` (it reported 2 for `--cpus 1`, and 8 and 16 for those). An even split is `nproc / PARALLEL` workers per step; better is to pass each step its own count (few for a serial or service-bound step, more for one that scales), through whatever variable that tool reads. Check how the project already sets that variable before you set it.
+Adapt it: this is a shape, not a library. It needs bash 4.3 or later for `wait -n` and `flock` from util-linux, which the image has. A writer step changes `/workspace`. If later steps must see the original tree, record the commit before the writers (`git rev-parse HEAD`) and restore to it afterwards, taking care not to delete ignored files your set-up created there. `nproc` in a job follows `--cpus` (it reported 2 for `--cpus 1`, and 8 and 16 for those). An even split is `nproc / PARALLEL` workers per step; better is to pass each step its own count (few for a serial or service-bound step, more for one that scales), through whatever variable that tool reads. Check how the project already sets that variable before you set it.
 
 ## Pads: what to put in them
 
