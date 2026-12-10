@@ -51,7 +51,9 @@ Before adding CPUs or jobs, find what sets the wall time. It is usually the **lo
 
 Do **not** set a variable the project's recipes already read (`PYTEST_ADDOPTS`, `MAKEFLAGS`, …) without reading how the project uses it. Setting one for a timeout once replaced the project's own worker count and made every test recipe single-worker.
 
-Separate jobs are right when the pieces are **independent and each is worth a job on its own**: a bisect, different branches, different projects. The snapshot is the working tree of the directory you run in, so to test another commit, check it out in its own `git worktree` and run from there. For a bisect, map only the job's own verdict to good or bad, and stop on 123 to 126, 130 and 137: those say nothing about the commit. Then:
+Separate jobs are right when the pieces are **independent and each is worth a job on its own**: a bisect, different branches, different projects. The snapshot is the working tree of the directory you run in, so to test another commit, check it out in its own `git worktree` and run from there. Then:
+
+- **Bisect:** older commits lack your job files. Copy `compose.allmyram.yaml` and the job scripts into each worktree untracked; untracked files that are not ignored are sent. Have the job script exit with distinct codes for "set-up or build failed" and "the test failed", so only the test's result becomes good or bad. Skip a commit that will not build, and stop on 123 to 126, 130 and 137: those say nothing about the commit. Several commits per round, one job each, beats one at a time.
 
 - Runs do not coordinate. A runner takes every job it is sent, so you can overload one. Two or three heavy jobs on one runner is plenty; spread the rest or wait.
 - Caches are per runner. Keep sending the same work to the same runner.
@@ -68,7 +70,7 @@ Separate jobs are right when the pieces are **independent and each is worth a jo
    allmyram info --config ~/.config/allmyram/client.json
    ```
 
-   That default config is often not the one in use. If `info` lists no runners, ask the user which config they use and pass it to every command.
+   That default config is often not the one in use. If `info` lists no runners, ask the user which config they use. Every command takes the flag (`run`, `status`, `attach`, `cancel`): pass it each time.
 
    **`--runner NAME` is required; nothing picks one for you.** `info` gives names only: it does not say which runner is big, which is a Mac, or which is awake or busy. Ask the user once and write the answer down. To check that a runner is awake, send a probe from any git repository:
 
@@ -78,7 +80,7 @@ Separate jobs are right when the pieces are **independent and each is worth a jo
 
    It takes a few seconds and prints the architecture. It cannot show the machine's size: inside a job, `nproc` and `free` report the job's own limits. A runner that is asleep or off fails after about 20 seconds with exit 125 and `the tunnel could not reach the member` or `could not reach runner`, and nothing was submitted. A Mac runner refuses pads and GPU, runs arm64 images, and by default has a small VM, so it suits small jobs without caches.
 2. Put the job in `compose.allmyram.yaml` as a service named `job`, beside the project's Compose file, with the services it needs under `depends_on`. Services share the job's localhost: reach them by service name or `localhost`.
-3. `allmyram run --dry-run -- COMMAND` prints the job as JSON without sending it, and reports every Compose field allmyram refuses. Check the image, the command, that each service you need is listed, and that each pad is there. Fix refusals in `compose.allmyram.yaml` (reference.md), not in the project's own Compose file.
+3. `allmyram run --dry-run -- COMMAND` (no `--runner` needed) prints the job as JSON without sending it, and reports every Compose field allmyram refuses. Check the image, the command, that each service you need is listed, and that each pad is there. Fix refusals in `compose.allmyram.yaml` (reference.md), not in the project's own Compose file.
 4. Point **every directory a tool writes** at a pad: each tool's home, its download cache, the virtualenv, the build output. One missed directory re-downloads on every run. See the table in reference.md.
 5. Leave the proxy variables alone. Never unset `NO_PROXY` in a job; use `localhost` or `127.0.0.1`, not `[::1]`.
 
