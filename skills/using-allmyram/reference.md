@@ -20,7 +20,7 @@ A monorepo check with Python (uv), Rust (cargo) and JavaScript (bun) tools insta
 allmyram run --runner NAME --memory 16G --cpus 8 -- bash ci/job-setup.sh bash ci/job-steps.sh
 ```
 
-`compose.allmyram.yaml`, beside the project's `compose.yaml` (allmyram reads it last; Docker does not read it). A base Compose file must exist in the same directory, or pass `--compose-file compose.allmyram.yaml`; without either the error is a misleading `--image is required`.
+`compose.allmyram.yaml`, beside the project's `compose.yaml` (allmyram reads it last; Docker does not read it). A base Compose file must exist in the same directory for allmyram to find it; without one the error is a misleading `--image is required`. A file that defines every service itself can be passed alone with `--compose-file`; this one adds to the project's services, so it needs the base file.
 
 ```yaml
 # Record the command that worked and what it used, for the next agent:
@@ -109,29 +109,30 @@ STEPS=(integration-test unit-test web-test rust-check lint typecheck)   # longes
 PARALLEL=${PARALLEL:-$(( $(nproc) / 2 > 0 ? $(nproc) / 2 : 1 ))}
 STEP_TIMEOUT=${STEP_TIMEOUT:-20m}
 out=$(mktemp -d /var/tmp/steps.XXXXXX)         # /var/tmp is on disk; /tmp is memory
-fail=0
 
 run_one() {
   local name=$1 start=$SECONDS code=0
   timeout "$STEP_TIMEOUT" just "$name" >"$out/$name.log" 2>&1 || code=$?
   local line="--- $name exit $code $((SECONDS - start))s"
-  # One write per step, so parallel steps' output does not interleave.
-  { echo "=== $name"; cat "$out/$name.log"; echo "$line"; } | cat
-  echo "$line" >>"$out/results"
-  return "$code"
+  # Under a lock, so two steps finishing together do not interleave.
+  flock "$out/lock" sh -c 'echo "=== $1"; cat "$2"; echo "$3"; echo "$3" >>"$4"' sh "$name" "$out/$name.log" "$line" "$out/results"
 }
 
-for s in "${WRITERS[@]}"; do run_one "$s" || fail=1; done
+for s in "${WRITERS[@]}"; do run_one "$s"; done
 for s in "${STEPS[@]}"; do
-  while (( $(jobs -rp | wc -l) >= PARALLEL )); do wait -n || fail=1; done
+  while (( $(jobs -rp | wc -l) >= PARALLEL )); do wait -n; done
   run_one "$s" &
 done
-while (( $(jobs -rp | wc -l) > 0 )); do wait -n || fail=1; done
-echo "=== summary"; cat "$out/results"     # every step's verdict in one place, at the end
-exit "$fail"
+wait
+
+# The verdict comes from the results file, not from wait: every step must have
+# reported, and every one must have exited 0.
+echo "=== summary"; cat "$out/results"
+want=$(( ${#WRITERS[@]} + ${#STEPS[@]} ))
+[ "$(wc -l <"$out/results")" -eq "$want" ] && ! grep -qv ' exit 0 ' "$out/results"
 ```
 
-Adapt it: this is a shape, not a library. It needs bash 4.3 or later for `wait -n`, which the image has. A writer step changes `/workspace`: if later steps must see the original tree, put `git checkout -- . && git clean -fdq` after it. `nproc` in a job follows `--cpus` (it reported 2 for `--cpus 1`, and 8 and 16 for those). An even split is `nproc / PARALLEL` workers per step; better is to pass each step its own count (few for a serial or service-bound step, more for one that scales), through whatever variable that tool reads. Check how the project already sets that variable before you set it.
+Adapt it: this is a shape, not a library. It needs bash 4.3 or later for `wait -n` and `flock` from util-linux, which the image has. A writer step changes `/workspace`: if later steps must see the original tree, put `git checkout -- . && git clean -fdq` after it. `nproc` in a job follows `--cpus` (it reported 2 for `--cpus 1`, and 8 and 16 for those). An even split is `nproc / PARALLEL` workers per step; better is to pass each step its own count (few for a serial or service-bound step, more for one that scales), through whatever variable that tool reads. Check how the project already sets that variable before you set it.
 
 ## Pads: what to put in them
 

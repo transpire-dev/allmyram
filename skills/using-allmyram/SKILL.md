@@ -24,7 +24,7 @@ A job gets: tracked and untracked-but-not-ignored files, an image, a command, li
 | A check that regenerates files and fails on a diff | Yes | `/workspace` is a one-commit git repository, so `git diff --exit-code` works. |
 | Anything under about ten seconds locally | No | A trivial job costs 2 to 4 s before it starts, plus set-up. Run it here. |
 | Formatter, code generator, build whose output you keep | No | Nothing comes back but output. |
-| Needs credentials, a private registry or ignored files (`.env`) | No | Jobs get no secrets and ignored files are not in the snapshot. |
+| Needs credentials, a private registry or ignored files (`.env`) | No | There is no way to give a job a secret, and untracked ignored files are not in the snapshot. |
 | Needs Docker, root, `apt-get`, real cgroups | No | Refused or impossible in the sandbox. |
 | Interactive: a debugger, a shell, stdin | No | No stdin and no attach-to-shell. |
 | Needs git history, tags or another branch | No | The job has one commit and no remotes. |
@@ -82,7 +82,8 @@ Separate jobs are right when the pieces are **independent and each is worth a jo
 2. Put the job in `compose.allmyram.yaml` as a service named `job`, beside the project's Compose file, with the services it needs under `depends_on`. Services share the job's localhost: reach them by service name or `localhost`.
 3. `allmyram run --dry-run -- COMMAND` (no `--runner` needed) prints the job as JSON without sending it, and reports every Compose field allmyram refuses. Check the image, the command, that each service you need is listed, and that each pad is there. Fix refusals in `compose.allmyram.yaml` (reference.md), not in the project's own Compose file.
 4. Point **every directory a tool writes** at a pad: each tool's home, its download cache, the virtualenv, the build output. One missed directory re-downloads on every run. See the table in reference.md.
-5. Leave the proxy variables alone. Never unset `NO_PROXY` in a job; use `localhost` or `127.0.0.1`, not `[::1]`.
+5. Keep secrets out by hand. Values from an `env_file` or `${VAR}` in the Compose files are read on the laptop and sent with the job, and a tracked file is in the snapshot whatever `.gitignore` says. Do not point the job's services at a `.env` that holds credentials.
+6. Leave the proxy variables alone. Never unset `NO_PROXY` in a job; use `localhost` or `127.0.0.1`, not `[::1]`.
 
 ### Limits
 
@@ -107,7 +108,7 @@ Defaults are 4 CPUs, 4G of memory and the runner's time limit (normally 2h). Mem
 | 123 | allmyram: the runner stopped the job because its disk was nearly full | Tell the user; do not retry blindly |
 | 124 | The job hit its time limit | Find the hang; bound steps inside the job |
 | 125 | allmyram failed, the job was refused, or it never started | Read stderr; then `allmyram status --runner NAME RUN` for `reason` and `detail` |
-| 126 | Runner restarted or was unreachable for 10 minutes | The run may be gone; check `status`, then rerun |
+| 126 | Runner restarted, was unreachable for 10 minutes, or could not confirm a cancel | `status` first: still running, `attach`; finished, take its result; gone, rerun |
 | 130 | Cancelled | |
 | 137 | The job was killed for exceeding `--memory` (`status` says `OOMKilled`) | Raise `--memory` from the usage line |
 
