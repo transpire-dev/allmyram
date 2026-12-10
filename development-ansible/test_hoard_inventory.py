@@ -105,6 +105,13 @@ class TailscaleCommand(unittest.TestCase):
             ["/Apps/Tail Scale/cli", "status", "--json"],
         )
 
+    def test_a_value_that_is_itself_an_executable_is_not_split(self):
+        path = "/Apps/Tail Scale/cli"
+        self.assertEqual(
+            tailscale_command({"TAILSCALE": path}, lambda name: path if name == path else None),
+            [path, "status", "--json"],
+        )
+
     def test_without_the_variable_tailscale_on_path_is_used(self):
         self.assertEqual(
             tailscale_command({}, lambda name: "/opt/bin/tailscale"),

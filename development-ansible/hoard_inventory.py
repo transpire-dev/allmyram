@@ -17,8 +17,8 @@ Environment:
   ALLMYRAM_DEVELOPMENT_HOSTS           JSON file {"runner name": {"variable": value}}: the runners to
                                        develop on, each with its per-host variables, {} for none
                                        (default ~/.config/allmyram-development-ansible/hosts.json)
-  TAILSCALE                            the tailscale CLI, as a command line: arguments are allowed,
-                                       and a path with a space needs quotes
+  TAILSCALE                            the tailscale CLI: an executable, or a command line with
+                                       arguments
                                        (default: tailscale on PATH, else the Mac app's)
 
 Per host: ansible_host (Tailscale's DNS name), allmyram_os (linux or darwin), staging_dir (~ is the
@@ -67,10 +67,16 @@ def build_inventory(config, status, development, warn):
 
 
 def tailscale_command(environ, which):
-    """The command that prints `tailscale status --json`. TAILSCALE is split like a shell
-    command line, so it can name a wrapper with arguments that picks one of several tailnets."""
+    """The command that prints `tailscale status --json`. TAILSCALE that names an executable
+    is that executable, spaces and all. Anything else is split like a shell command line, so
+    it can name a wrapper with arguments that picks one of several tailnets."""
     given = environ.get("TAILSCALE")
-    cli = shlex.split(given) if given else [which("tailscale") or MAC_APP_CLI]
+    if not given:
+        cli = [which("tailscale") or MAC_APP_CLI]
+    elif which(given):
+        cli = [given]
+    else:
+        cli = shlex.split(given)
     return [*cli, "status", "--json"]
 
 
