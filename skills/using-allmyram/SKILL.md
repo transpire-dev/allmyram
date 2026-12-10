@@ -53,7 +53,7 @@ Do **not** set a variable the project's recipes already read (`PYTEST_ADDOPTS`, 
 
 Separate jobs are right when the pieces are **independent and each is worth a job on its own**: a bisect, different branches, different projects. The snapshot is the working tree of the directory you run in, so to test another commit, check it out in its own `git worktree` and run from there. Then:
 
-- **Bisect:** older commits lack your job files. Copy `compose.allmyram.yaml` and the job scripts into each worktree untracked; untracked files that are not ignored are sent. Have the job script exit with distinct codes for "set-up or build failed" and "the test failed", so only the test's result becomes good or bad. Skip a commit that will not build, and stop on 123 to 126, 130 and 137: those say nothing about the commit. Several commits per round, one job each, beats one at a time.
+- **Bisect:** older commits lack your job files. Copy `compose.allmyram.yaml` and the job scripts into each worktree untracked; untracked files that are not ignored are sent. If a commit also lacks the base Compose file, the job file must define every service itself and be passed with `--compose-file compose.allmyram.yaml`. Have the job script exit with distinct codes for "set-up or build failed" and "the test failed", so only the test's result becomes good or bad. Skip a commit that will not build, and stop on 123 to 126, 130 and 137: those say nothing about the commit. Several commits per round, one job each, beats one at a time.
 
 - Runs do not coordinate. A runner takes every job it is sent, so you can overload one. Two or three heavy jobs on one runner is plenty; spread the rest or wait.
 - Caches are per runner. Keep sending the same work to the same runner.
@@ -75,7 +75,7 @@ Separate jobs are right when the pieces are **independent and each is worth a jo
    **`--runner NAME` is required; nothing picks one for you.** `info` gives names only: it does not say which runner is big, which is a Mac, or which is awake or busy. Ask the user once and write the answer down. To check that a runner is awake, send a probe from any git repository:
 
    ```sh
-   allmyram run --runner NAME --no-compose --image docker.io/library/alpine:3.20 --cpus 1 --memory 1G --time-limit 1m -- uname -m
+   allmyram run --config PATH --runner NAME --no-compose --image docker.io/library/alpine:3.20 --cpus 1 --memory 1G --time-limit 1m -- uname -m
    ```
 
    It takes a few seconds and prints the architecture. It cannot show the machine's size: inside a job, `nproc` and `free` report the job's own limits. A runner that is asleep or off fails after about 20 seconds with exit 125 and `the tunnel could not reach the member` or `could not reach runner`, and nothing was submitted. A Mac runner refuses pads and GPU, runs arm64 images, and by default has a small VM, so it suits small jobs without caches.
@@ -107,14 +107,14 @@ Defaults are 4 CPUs, 4G of memory and the runner's time limit (normally 2h). Mem
 | the job's own | The command ran and returned this | Read the output |
 | 123 | allmyram: the runner stopped the job because its disk was nearly full | Tell the user; do not retry blindly |
 | 124 | The job hit its time limit | Find the hang; bound steps inside the job |
-| 125 | allmyram failed, the job was refused, or it never started | Read stderr; then `allmyram status --runner NAME RUN` for `reason` and `detail` |
+| 125 | allmyram failed, the job was refused, or it never started | Read stderr; then `allmyram status` for `reason` and `detail` |
 | 126 | Runner restarted, was unreachable for 10 minutes, or could not confirm a cancel | `status` first: still running, `attach`; finished, take its result; gone, rerun |
 | 130 | Cancelled | |
 | 137 | The job was killed for exceeding `--memory` (`status` says `OOMKilled`) | Raise `--memory` from the usage line |
 
 A job that itself exits with one of these numbers looks the same; `status` tells them apart by `reason`.
 
-**Long runs.** Run `allmyram run` as a background command and send its output to a file on the laptop (`> check.log 2>&1`): the log exists nowhere else afterwards, and the usage line is on stderr. The run ID appears only in that final usage line, so have the job print `hostname` first: a job's hostname is its run ID. With the ID, `allmyram status --runner NAME RUN` (flags before the ID) shows state and usage so far, and `allmyram attach --runner NAME RUN` replays the output from the start if the client died. A job outlives its client. Ctrl-C cancels the run, and a cancelled run saves no pads.
+**Long runs.** Run `allmyram run` as a background command and send its output to a file on the laptop (`> check.log 2>&1`): the log exists nowhere else afterwards, and the usage line is on stderr. The run ID appears only in that final usage line, so have the job print `hostname` first: a job's hostname is its run ID. With the ID, `allmyram status --config PATH --runner NAME RUN` (flags before the ID) shows state and usage so far, and `allmyram attach --config PATH --runner NAME RUN` replays the output from the start if the client died. A job outlives its client. Ctrl-C cancels the run, and a cancelled run saves no pads.
 
 A failure before the job's command starts (exit 125) is almost always one of: a Compose field allmyram refuses, a service that never became healthy, an image that cannot be pulled without credentials, or a runner that is asleep.
 

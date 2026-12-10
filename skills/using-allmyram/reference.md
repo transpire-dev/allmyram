@@ -132,7 +132,7 @@ want=$(( ${#WRITERS[@]} + ${#STEPS[@]} ))
 [ "$(wc -l <"$out/results")" -eq "$want" ] && ! grep -qv ' exit 0 ' "$out/results"
 ```
 
-Adapt it: this is a shape, not a library. It needs bash 4.3 or later for `wait -n` and `flock` from util-linux, which the image has. A writer step changes `/workspace`: if later steps must see the original tree, put `git checkout -- . && git clean -fdq` after it. `nproc` in a job follows `--cpus` (it reported 2 for `--cpus 1`, and 8 and 16 for those). An even split is `nproc / PARALLEL` workers per step; better is to pass each step its own count (few for a serial or service-bound step, more for one that scales), through whatever variable that tool reads. Check how the project already sets that variable before you set it.
+Adapt it: this is a shape, not a library. It needs bash 4.3 or later for `wait -n` and `flock` from util-linux, which the image has. A writer step changes `/workspace`: if later steps must see the original tree, put `git reset -q --hard && git clean -fdxq` after it (the tree is a disposable copy; caches and environments live in pads, outside it). `nproc` in a job follows `--cpus` (it reported 2 for `--cpus 1`, and 8 and 16 for those). An even split is `nproc / PARALLEL` workers per step; better is to pass each step its own count (few for a serial or service-bound step, more for one that scales), through whatever variable that tool reads. Check how the project already sets that variable before you set it.
 
 ## Pads: what to put in them
 
@@ -146,7 +146,7 @@ For each tool, list **every** directory it writes and point each at a pad.
 | uv | `UV_CACHE_DIR` and `UV_PROJECT_ENVIRONMENT`, both under one pad |
 | Rust | `CARGO_HOME`, `RUSTUP_HOME`, `CARGO_TARGET_DIR` |
 | bun | `BUN_INSTALL_CACHE_DIR` |
-| Go | `GOMODCACHE`, `GOCACHE`, and `GOBIN` if the job installs tools |
+| Go | `GOMODCACHE`, `GOCACHE`, and `GOBIN` if the job installs tools (then add it to `PATH`) |
 | Linters and other tools | their own cache variable (for example `GOLANGCI_LINT_CACHE`); look for one |
 
 Rules that cost real time when missed:
