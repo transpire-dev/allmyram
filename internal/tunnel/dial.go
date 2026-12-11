@@ -172,7 +172,10 @@ func (c *conn) Read(p []byte) (int, error) {
 	if n > 0 {
 		c.heard.Store(true)
 	}
-	if errors.Is(err, io.EOF) && n == 0 && !c.heard.Load() {
+	// Linux reports the holder's close as a reset when the holder had not read
+	// what the client already wrote, such as its SSH version line.
+	closed := errors.Is(err, io.EOF) || errors.Is(err, syscall.ECONNRESET)
+	if closed && n == 0 && !c.heard.Load() {
 		// Wraps EOF so the SSH client counts it as a lost connection, which it
 		// retries, not as the runner refusing the client.
 		return 0, fmt.Errorf("the tunnel could not reach the member (%w): it closed the connection before sending anything, and why is in its log, %s", io.EOF, c.logPath)
