@@ -87,7 +87,7 @@ allmyram, with anything they must do before upgrading first.
     `allmyram-warden`), `allmyram-vX.Y.Z-darwin-arm64.tar.gz` (`allmyram`)
     and `SHA512SUMS`. Both tarballs should check `OK` and verify.
 
-6. Replace the generated notes with the changelog's section:
+6. Back in the checkout, replace the generated notes with the changelog's section:
 
     ```sh
     just release-notes vX.Y.Z
