@@ -22,6 +22,10 @@ release that fails gets the next patch version.
 
 ## Steps
 
+Before the steps, add the release's section to `CHANGELOG.md` at the top of
+the repository and get it onto main: what changed for someone who runs
+allmyram, with anything they must do before upgrading first.
+
 1. Push main to GitHub:
 
     ```sh

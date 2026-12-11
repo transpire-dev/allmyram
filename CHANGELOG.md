@@ -1,0 +1,116 @@
+# Changelog
+
+What changed in each release of allmyram, newest first. Versions follow the
+rule in [How to cut a release](docs/how-to/cut-a-release.md): while the
+version is 0.x, a new minor number means a message between machines changed
+and every runner, sink and laptop must be upgraded together; a new patch
+number means anything else.
+
+## v0.1.2 (2026-12-10)
+
+No message between machines changed in a way an older node cannot read.
+Upgrade runners first, then the laptop.
+
+### Before you upgrade
+
+- **A runner's host tools are now checked.** It needs git 2.40 or later,
+  and a Mac runner needs Lima 2.3.0 or later. `install` and the runner's start refuse, naming the tool
+  and how to get it, when a host tool would fail every job.
+- **A runner now refuses new runs and stops running ones when its data
+  filesystem runs low.** The floor is the smaller of 10% of the filesystem
+  and 40 GiB. A refused submit exits 125; a stopped run ends with reason
+  `DiskFull` and exit 123. Check the free space on your runners before
+  upgrading.
+- **On Linux, gVisor's overlay moves** from each sandbox's own root to a
+  directory under the runner's data directory, so what a job writes to its
+  root filesystem lands on the data filesystem.
+- **A snapshot's `.git` directory counts against the workspace limits.** A
+  workspace whose files fit but whose files and repository together do not
+  is refused.
+- **A snapshot that contains a path named `.git` is refused.** A normal
+  client cannot produce one.
+
+### The job's environment
+
+- **`/workspace` is a git repository.** It holds one commit, the snapshot,
+  on the branch the client was on, so `git status` is clean and tools that
+  ask git for the tree's root or version work.
+- **The job's user has a passwd and group entry**, `allmyram-job`, added to
+  what the image already has. Tools that look up the current user (ssh,
+  git, Postgres clients) stop failing.
+- **The proxy variables are set in both spellings**, upper and lower case,
+  and `NO_PROXY` covers `0.0.0.0` and `::`. A job's dials to its own
+  services no longer go to the proxy. The bracketed IPv6 entries that broke
+  httpx are gone.
+- **`us-docker.pkg.dev` is in the default registry list.**
+
+### Seeing what a job used
+
+- **The end-of-run line reports `/tmp` and disk**, beside memory and CPU:
+  the most the job held in `/tmp` (which is memory) and the most it wrote
+  to disk outside `/workspace` and pads, with the largest directories
+  named when either is big. A job shorter than 10 seconds is not sampled.
+- **`status` shows a running job's usage so far.**
+- **Run-end telemetry carries the two new peaks**, `tmp_peak` and
+  `overlay_peak`.
+
+### The client
+
+- **Several clients on one laptop share a connection to each runner.**
+  Two commands with one client key used to fight over the runner: a
+  `status` could cut a `run`'s connection, or wait until the run ended.
+  A background `allmyram tunnel` process now holds one connection per
+  runner and hands each command a stream. It starts on demand and exits
+  when idle.
+- **Runs started together from one tree no longer fail** with `cannot lock
+  ref`; the runner takes pushes into one repository in turn.
+- **Hints that name a command include `--config PATH`** when you ran with
+  a config other than the default.
+- **A sink's host certificate is renewed when it is due**, before runner
+  commands, the way runners' certificates are.
+- Messages say "sink" where they meant a sink, and name the sink install
+  command.
+
+### Installing and running a runner
+
+- **`install --data-dir DIR`** (Linux) puts job data where you say.
+- **`install --data-free-floor-bytes N`** (Linux) sets the free-space
+  floor. It is remembered across reinstalls; `0` restores the default.
+  The Mac installer does not have it.
+- **`install` shows its self-check as pass marks**, and waits out the Mac
+  runner's first VM image download.
+- **Old Mac VM images are pruned** from the cache when a newer one is in
+  use.
+- **A Mac runner needs the Local Network permission.** Without it the
+  runner's sends to LAN addresses fail and connections are relayed and
+  slow. [Add a Mac runner](docs/how-to/add-a-mac-runner.md) has the step.
+- An install that changes the shared binary restarts the other role on
+  the host and says so in `status`; the CNI cache is cleared at boot.
+- Telemetry reopens its buffer after a failure without a restart, and a
+  runner ships the run ends of the runs a stop ends.
+
+### For people working on allmyram
+
+- **`just upgrade-runner HOST` and `just rollback-runner HOST`** upgrade a
+  development runner to the checkout's build with Ansible, and put the
+  previous build back. See [Upgrade runners with
+  Ansible](docs/how-to/upgrade-runners-with-ansible.md).
+- **`just test-hoard RUNNER`** runs the unit tests as an allmyram job.
+- **`skills/using-allmyram`** is a skill for coding agents: what to send
+  to a runner, how to split it and how to send it.
+
+### Known limits
+
+- GPU jobs do not work on an installed runner.
+- A terminal inside a job mishandles some reads (`VMIN=0`); this is a
+  gVisor limit, recorded in experiment 37.
+- A job returns output and an exit status. Files it writes are discarded.
+
+## v0.1.1 (2026-12-05)
+
+- An install that changes the binary a runner and a sink share restarts
+  the other role too, and stops an unjoined sink first.
+
+## v0.1.0 (2026-12-05)
+
+The first release.
