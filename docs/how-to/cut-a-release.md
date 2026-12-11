@@ -87,6 +87,12 @@ allmyram, with anything they must do before upgrading first.
     `allmyram-warden`), `allmyram-vX.Y.Z-darwin-arm64.tar.gz` (`allmyram`)
     and `SHA512SUMS`. Both tarballs should check `OK` and verify.
 
+6. Replace the generated notes with the changelog's section:
+
+    ```sh
+    just release-notes vX.Y.Z
+    ```
+
 Then upgrade your machines: runners first, then the laptop. See [Upgrade a
 runner](add-a-linux-runner.md#upgrade-a-runner), [Upgrade a Mac
 runner](add-a-mac-runner.md#upgrade-a-mac-runner) and [Upgrade the

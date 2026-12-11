@@ -389,3 +389,25 @@ release VERSION:
     git push origin "$version" || refuse "$version is on github but the push to origin failed; run: git push origin $version"
     echo "release: pushed $version; the release workflow's run is the newest of:"
     echo "  gh run list --repo $repo --workflow release.yml --limit 1"
+
+# The release workflow publishes with GitHub's generated notes, a list of commits. The changelog's section says what
+# changed for someone who runs allmyram, so it replaces them once the release exists. Links into docs/ are relative
+# in CHANGELOG.md and would point nowhere from the releases page, so they are made links to the tagged tree.
+[group('release')]
+[doc("Set the GitHub release VERSION's notes to that version's section of CHANGELOG.md. Use after the release workflow has published VERSION.")]
+release-notes VERSION:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    version={{quote(VERSION)}}
+    repo=transpire-dev/allmyram
+    refuse() { echo "release-notes: $*" >&2; exit 1; }
+    notes=$(git show "$version:CHANGELOG.md" 2>/dev/null) || refuse "no CHANGELOG.md at tag $version"
+    # The section runs from its "## VERSION" heading to the next "## " heading, without the heading itself.
+    section=$(awk -v v="$version" '$1=="##" && $2==v {on=1; next} on && $1=="##" {exit} on' <<<"$notes")
+    [[ -n ${section//[[:space:]]/} ]] || refuse "CHANGELOG.md at $version has no \"## $version\" section"
+    draft=$(gh release view "$version" --repo "$repo" --json isDraft --jq .isDraft 2>/dev/null) ||
+      refuse "cannot view release $version in $repo; has the release workflow published it?"
+    [[ $draft == false ]] || refuse "release $version in $repo is still a draft"
+    sed "s#](docs/#](https://github.com/$repo/blob/$version/docs/#g" <<<"$section" |
+      gh release edit "$version" --repo "$repo" --notes-file - >/dev/null
+    echo "release-notes: set the notes of $version from CHANGELOG.md"
