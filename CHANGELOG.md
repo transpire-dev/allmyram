@@ -2,8 +2,9 @@
 
 What changed in each release of allmyram, newest first. Versions follow the
 rule in [How to cut a release](docs/how-to/cut-a-release.md): while the
-version is 0.x, a new minor number means a message between machines changed
-and every runner, sink and laptop must be upgraded together; a new patch
+version is 0.x, a new minor number means a message between machines changed in
+a way an older node cannot read, so every runner, sink and laptop must be
+upgraded together; a new patch
 number means anything else.
 
 ## v0.1.2 (2026-12-10)
@@ -13,14 +14,17 @@ Upgrade runners first, then the laptop.
 
 ### Before you upgrade
 
+- **Let running jobs finish first.** Installing the new binary restarts
+  the runner, which ends its jobs as `RunnerRestarted`.
 - **A runner's host tools are now checked.** It needs git 2.40 or later,
   and a Mac runner needs Lima 2.3.0 or later. `install` and the runner's start refuse, naming the tool
   and how to get it, when a host tool would fail every job.
 - **A runner now refuses new runs and stops running ones when its data
   filesystem runs low.** The floor is the smaller of 10% of the filesystem
   and 40 GiB. A refused submit exits 125; a stopped run ends with reason
-  `DiskFull` and exit 123. Check the free space on your runners before
-  upgrading.
+  `DiskFull`, and a v0.1.2 client exits 123 for it (an older client exits
+  125). On a Mac runner the floor watches the host volume, not the disk
+  inside the VM. Check the free space on your runners before upgrading.
 - **On Linux, gVisor's overlay moves** from each sandbox's own root to a
   directory under the runner's data directory, so what a job writes to its
   root filesystem lands on the data filesystem.
@@ -35,12 +39,13 @@ Upgrade runners first, then the laptop.
 - **`/workspace` is a git repository.** It holds one commit, the snapshot,
   on the branch the client was on, so `git status` is clean and tools that
   ask git for the tree's root or version work.
-- **The job's user has a passwd and group entry**, `allmyram-job`, added to
-  what the image already has. Tools that look up the current user (ssh,
+- **The job's user has a passwd and group entry**, usually named
+  `allmyram-job`, added where the image has none for that uid and gid. Tools that look up the current user (ssh,
   git, Postgres clients) stop failing.
 - **The proxy variables are set in both spellings**, upper and lower case,
   and `NO_PROXY` covers `0.0.0.0` and `::`. A job's dials to its own
-  services no longer go to the proxy. The bracketed IPv6 entries that broke
+  services at `localhost`, `127.0.0.1` or `0.0.0.0` no longer go to the
+  proxy; some clients (Python's urllib) still proxy `[::1]`. The bracketed IPv6 entries that broke
   httpx are gone.
 - **`us-docker.pkg.dev` is in the default registry list.**
 
@@ -49,7 +54,9 @@ Upgrade runners first, then the laptop.
 - **The end-of-run line reports `/tmp` and disk**, beside memory and CPU:
   the most the job held in `/tmp` (which is memory) and the most it wrote
   to disk outside `/workspace` and pads, with the largest directories
-  named when either is big. A job shorter than 10 seconds is not sampled.
+  named when either is big. The figures are sampled about every 10 seconds, so a short job can end
+  before any sample; an image that declares `/tmp` as a volume has it left
+  out of both.
 - **`status` shows a running job's usage so far.**
 - **Run-end telemetry carries the two new peaks**, `tmp_peak` and
   `overlay_peak`.
@@ -66,14 +73,16 @@ Upgrade runners first, then the laptop.
   ref`; the runner takes pushes into one repository in turn.
 - **Hints that name a command include `--config PATH`** when you ran with
   a config other than the default.
-- **A sink's host certificate is renewed when it is due**, before runner
-  commands, the way runners' certificates are.
+- **A sink's host certificate is renewed when it is due**, before `run`,
+  `attach` and `status`, the way runners' certificates are.
 - Messages say "sink" where they meant a sink, and name the sink install
   command.
 
 ### Installing and running a runner
 
-- **`install --data-dir DIR`** (Linux) puts job data where you say.
+- **`install --data-dir DIR`** (Linux) puts job data where you say, on a
+  first install. An existing runner keeps its directory; changing it means
+  uninstalling and installing again.
 - **`install --data-free-floor-bytes N`** (Linux) sets the free-space
   floor. It is remembered across reinstalls; `0` restores the default.
   The Mac installer does not have it.
@@ -95,7 +104,8 @@ Upgrade runners first, then the laptop.
   development runner to the checkout's build with Ansible, and put the
   previous build back. See [Upgrade runners with
   Ansible](docs/how-to/upgrade-runners-with-ansible.md).
-- **`just test-hoard RUNNER`** runs the unit tests as an allmyram job.
+- **`just test-hoard RUNNER`** runs the unit tests as an allmyram job on
+  a Linux runner.
 - **`skills/using-allmyram`** is a skill for coding agents: what to send
   to a runner, how to split it and how to send it.
 
@@ -104,7 +114,8 @@ Upgrade runners first, then the laptop.
 - GPU jobs do not work on an installed runner.
 - A terminal inside a job mishandles some reads (`VMIN=0`); this is a
   gVisor limit, recorded in experiment 37.
-- A job returns output and an exit status. Files it writes are discarded.
+- A job returns output and an exit status. Files it writes are discarded,
+  except what it leaves in a pad for later jobs.
 
 ## v0.1.1 (2026-12-05)
 

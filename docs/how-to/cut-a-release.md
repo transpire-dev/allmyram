@@ -102,7 +102,8 @@ The tag stays where it is. Never move or delete a pushed tag.
   starts over.
 - If the code or the workflow needs a fix, fix it on main, push main to
   GitHub, and cut the next patch version: after a failed `v0.2.5`, release
-  `v0.2.6`.
+  `v0.2.6`. Rename the changelog's `v0.2.5` section to `v0.2.6` in the same
+  fix.
 - If `just release` refused before pushing, nothing was tagged. Fix what it
   names and run it again with the same version.
 - If the push to `github` failed, GitHub may still have taken the tag, for
