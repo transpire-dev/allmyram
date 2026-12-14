@@ -265,3 +265,25 @@ func TestAppendRefusesALongLineWithNoCommand(t *testing.T) {
 		t.Fatalf("err = %v, want ErrLineTooLong", err)
 	}
 }
+
+func TestAppendKeepsASubmitWhoseEntrypointLeavesNoRoomForArguments(t *testing.T) {
+	l, dir := openLedger(t)
+	for pad := 0; pad < 400; pad++ {
+		entry := []string{strings.Repeat("x", MaxLineBytes-450+pad)}
+		line := Line{Kind: KindSubmit, Time: time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC),
+			Submit: &Submit{Entrypoint: &entry, Command: []string{strings.Repeat("c", 100)}}}
+		err := l.Append(line)
+		bare := line
+		bare.Submit = &Submit{Entrypoint: &entry, Command: []string{}, CommandTruncated: true}
+		b, _ := json.Marshal(bare)
+		whole, _ := json.Marshal(line)
+		if fits := len(b) < MaxLineBytes || len(whole) < MaxLineBytes; fits != (err == nil) {
+			t.Fatalf("pad %d: whole line %d bytes, bare line %d bytes, Append err = %v", pad, len(whole), len(b), err)
+		}
+	}
+	for _, b := range readLines(t, filepath.Join(dir, "ledger", "2026-W51.jsonl")) {
+		if len(b) > MaxLineBytes {
+			t.Errorf("line is %d bytes", len(b))
+		}
+	}
+}

@@ -163,7 +163,7 @@ func marshalCapped(line Line) ([]byte, error) {
 		return nil, err
 	}
 	room := MaxLineBytes - 1 - len(b) // bytes left for the arguments
-	var kept []string
+	kept := []string{}
 	for i, a := range cmd {
 		ab, err := json.Marshal(a)
 		if err != nil {
@@ -174,7 +174,7 @@ func marshalCapped(line Line) ([]byte, error) {
 			need++ // comma
 		}
 		if need > room {
-			if i == 0 {
+			if i == 0 && room >= 2 {
 				kept = append(kept, cutToFit(a, room))
 			}
 			break
