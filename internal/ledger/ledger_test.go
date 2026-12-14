@@ -1,8 +1,12 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
 package ledger
 
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -239,5 +243,17 @@ func TestConcurrentAppendsStayWhole(t *testing.T) {
 		if err := json.Unmarshal(b, &l); err != nil {
 			t.Fatalf("line %d: %v", i, err)
 		}
+	}
+}
+
+func TestAppendRefusesALineLongOutsideTheCommand(t *testing.T) {
+	l, dir := openLedger(t)
+	entry := []string{strings.Repeat("x", 2*MaxLineBytes)}
+	err := l.Append(Line{Kind: KindSubmit, Submit: &Submit{Entrypoint: &entry, Command: []string{"a"}}})
+	if !errors.Is(err, ErrLineTooLong) {
+		t.Fatalf("err = %v, want ErrLineTooLong", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "ledger")); err == nil {
+		t.Error("ledger directory was created for a refused line")
 	}
 }

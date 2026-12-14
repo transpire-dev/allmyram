@@ -1,3 +1,6 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
 // Package ledger is the laptop's record of every job it submits: one JSON line
 // per submit, start and end, appended to a file for the ISO week of the line's
 // time.
@@ -31,6 +34,10 @@ const MaxLineBytes = 16 << 10
 // ErrCompress is wrapped by Append when the line was written but compressing
 // older weeks failed.
 var ErrCompress = errors.New("compress finished weeks")
+
+// ErrLineTooLong is returned by Append for a line that stays over MaxLineBytes
+// with its command removed; nothing is written.
+var ErrLineTooLong = errors.New("ledger line too long")
 
 // Line is one ledger entry.
 type Line struct {
@@ -173,7 +180,11 @@ func marshalCapped(line Line) ([]byte, error) {
 		kept = append(kept, a)
 	}
 	s.Command = kept
-	return json.Marshal(line)
+	b, err = json.Marshal(line)
+	if err == nil && len(b) >= MaxLineBytes {
+		return nil, fmt.Errorf("%w: %d bytes without the command", ErrLineTooLong, len(b))
+	}
+	return b, err
 }
 
 // cutToFit shortens a to a valid UTF-8 prefix whose JSON form is at most room
