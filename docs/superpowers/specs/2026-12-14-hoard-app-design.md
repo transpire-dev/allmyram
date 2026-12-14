@@ -141,12 +141,18 @@ text. The queries:
 |---|---|---|
 | `runners` | none | each runner's last heartbeat and latest readings |
 | `runs` | run IDs on stdin | the run-end record of each, where one exists |
-| `active` | none | runs with a usage reading in each runner's latest heartbeat |
+| `active` | none | runs with a usage reading in each runner's latest heartbeat and no run-end record |
 | `usage` | hours | hoardable against used memory and CPU |
-| `output` | one run ID | what the run printed, in order |
+| `output` | one run ID, a starting offset | what the run printed from that offset, in order, up to a size cap per answer |
 
 My calls:
 
+- Who may ask: any client whose certificate chains to the owner key, which
+  is who may run `runner-list` today (`sshsrv` has one rule for all
+  commands). Every client in a hoard is the owner's, so any of them may read
+  any run's figures and output.
+- `active` and `runs` are new views in `sink.sql`; the per-run readings they
+  need (`allmyram.run.memory`, keyed by `run_id`) are already sent.
 - The sink finds DuckDB from a `--duckdb PATH` flag on `allmyram sink`,
   defaulting to `duckdb` on its PATH. On smaug DuckDB is in Gavin's home
   directory, which the sink's user cannot reach, so installing it where the
@@ -165,14 +171,25 @@ On the laptop:
 - `allmyram runs` joins the ledger with `runs` and `active`. A ledger entry
   with no `ended` line gets its ending from the sink. The sink's answer for a
   finished run does not change, so the laptop caches it in the ledger as an
-  `ended` line with `"from": "sink"`.
+  `ended` line with `"from": "sink"`. Where the client and the sink both
+  recorded an ending, the sink's figures are shown: the runner measured
+  them, and an older runner sends the client none.
+- A run the sink knows and the ledger does not (sent from another machine)
+  is listed with its runner and figures and "sent from elsewhere" where the
+  repo and command would be. `watch` and the app follow the same rule.
+- Certificate days left come from what the laptop already keeps and `info`
+  prints (`laptopdir.HostExpiries`). The laptop signs and renews every host
+  certificate, so its record is the current one; nothing is added to
+  heartbeats.
 - `allmyram hoard [--json]` prints health: for each runner, its state, last
   heartbeat, hoardable memory, active runs and certificate days left; for the
   sink, whether it answered and its certificate; for the laptop, its day key
   and client certificate. Runner states are `up`, `quiet` (no heartbeat for
-  more than two intervals) and `lost` (quiet with a run in flight). A runner
+  more than two intervals; the interval is 30 seconds on every runner) and `lost` (quiet with a run in flight). A runner
   that sleeps when idle, like a desktop, is `quiet`, shown as "asleep or
-  off, last seen 14:02", and is not a problem.
+  off, last seen 14:02", and is not a problem. A runner sends nothing when it goes to sleep, so
+  "asleep" is only ever inferred. A quiet runner's last active runs are
+  shown as "unknown since 14:02", not as running.
 
 ### 3. Live state, pushed
 
@@ -185,10 +202,16 @@ its SSH server streams it:
   its readings, with the runs active in it), `run_end`, and `runner_quiet`
   when a runner misses two intervals.
 - Job output is not in the stream. It is fetched per run.
+- `Store.Append` already decodes each batch to stamp the runner's name. The
+  follow stream is fed from there, after the write, through a non-blocking
+  send, and the in-memory table is updated in the same place. The files are
+  not tailed.
 - A subscriber that reads too slowly is dropped, never waited for. The sink's
   store must not block on a viewer.
 
-`allmyram watch` holds that stream open through the tunnel holder, adds the
+`allmyram watch` holds that stream open through the tunnel holder (the
+holder already serves sinks as members, and keeps a connection for as long
+as a stream is open on it, as it does for `attach`), adds the
 ledger's identity to each run it knows, and prints JSON lines. It reconnects
 with backoff and prints a `disconnected` and `connected` event around a gap,
 so a viewer can show that its picture is stale.
@@ -267,6 +290,8 @@ My calls:
   from a `just` recipe, so no Xcode project file is checked in. The builder
   confirms a menu bar app with notifications can be built and run that way;
   if it cannot, an Xcode project is the fallback and that goes back to Gavin.
+  A menu bar item and notifications need an app bundle, so the recipe wraps
+  the built binary in a minimal `.app` directory.
 - It finds `allmyram` on the PATH or at a path in its settings.
 - Tests: the view models are tested against recorded API JSON. The app's
   look is Gavin's to judge from mockups before it is built.
