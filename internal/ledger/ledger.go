@@ -1,0 +1,193 @@
+// Package ledger is the laptop's record of every job it submits: one JSON line
+// per submit, start and end, appended to a file for the ISO week of the line's
+// time.
+package ledger
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
+	"unicode/utf8"
+
+	"allmyram.org/internal/laptopdir"
+	"allmyram.org/internal/runner"
+	"allmyram.org/job"
+)
+
+// The kinds of line.
+const (
+	KindSubmit  = "submit"
+	KindStarted = "started"
+	KindEnded   = "ended"
+)
+
+// MaxLineBytes caps one line, newline included. A write this small to a file
+// opened with O_APPEND lands whole, so concurrent processes need no lock.
+const MaxLineBytes = 16 << 10
+
+// ErrCompress is wrapped by Append when the line was written but compressing
+// older weeks failed.
+var ErrCompress = errors.New("compress finished weeks")
+
+// Line is one ledger entry.
+type Line struct {
+	Kind   string    `json:"kind"`
+	Time   time.Time `json:"time"`
+	Key    string    `json:"key,omitempty"`    // the submit's idempotency key
+	RunID  string    `json:"run_id,omitempty"` // started and ended
+	Runner string    `json:"runner,omitempty"`
+	Submit *Submit   `json:"submit,omitempty"`
+	End    *End      `json:"end,omitempty"`
+}
+
+// Submit is what the laptop sent: the job without its environment values, and
+// where it came from.
+type Submit struct {
+	RepoPath         string     `json:"repo_path"` // the working tree's top level
+	RepoKey          string     `json:"repo_key"`  // snapshot.RepoKey
+	Origin           string     `json:"origin,omitempty"`
+	Branch           string     `json:"branch,omitempty"`
+	Snapshot         string     `json:"snapshot"`
+	Image            string     `json:"image"`
+	Entrypoint       *[]string  `json:"entrypoint,omitempty"`
+	Command          []string   `json:"command"`
+	CommandTruncated bool       `json:"command_truncated,omitempty"`
+	Services         []Service  `json:"services,omitempty"`
+	Limits           job.Limits `json:"limits"`
+	TimeLimitSeconds int64      `json:"time_limit_seconds,omitempty"`
+	GPU              bool       `json:"gpu,omitempty"`
+	ClientVersion    string     `json:"client_version"`
+}
+
+// Service is a sidecar of a submitted job.
+type Service struct {
+	Name  string `json:"name"`
+	Image string `json:"image"`
+}
+
+// End is how a run finished.
+type End struct {
+	State    string           `json:"state"`
+	Reason   string           `json:"reason"`
+	ExitCode int              `json:"exit_code"`
+	Detail   string           `json:"detail,omitempty"`
+	Usage    *runner.RunUsage `json:"usage,omitempty"`
+	From     string           `json:"from"` // "client" here; "sink" comes with part 2
+}
+
+// Ledger appends lines to the files in the laptop directory's ledger/.
+type Ledger struct {
+	dir string
+	now func() time.Time
+}
+
+// Open returns the ledger kept in d. It creates nothing until the first Append.
+func Open(d laptopdir.Dir) *Ledger {
+	return &Ledger{dir: d.File("ledger"), now: time.Now}
+}
+
+// SubmitOf is the job's fields as the ledger records them, with no environment
+// values. The caller fills the repo fields.
+func SubmitOf(j job.Job) *Submit {
+	s := &Submit{
+		Image:            j.Image,
+		Entrypoint:       j.Entrypoint,
+		Command:          j.Command,
+		Limits:           j.Limits,
+		TimeLimitSeconds: int64(j.TimeLimit / time.Second),
+		GPU:              j.GPU,
+	}
+	for _, sv := range j.Services {
+		s.Services = append(s.Services, Service{Name: sv.Name, Image: sv.Image})
+	}
+	return s
+}
+
+// weekFile is the name of the file that holds the ISO week of t in UTC.
+func weekFile(t time.Time) string {
+	y, w := t.UTC().ISOWeek()
+	return fmt.Sprintf("%04d-W%02d.jsonl", y, w)
+}
+
+// Append writes line to the file for its week, setting its time to now when
+// zero. A line over MaxLineBytes loses the end of its command.
+func (l *Ledger) Append(line Line) error {
+	if line.Time.IsZero() {
+		line.Time = l.now()
+	}
+	b, err := marshalCapped(line)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(l.dir, 0o700); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(filepath.Join(l.dir, weekFile(line.Time)), os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
+	if err != nil {
+		return err
+	}
+	_, werr := f.Write(append(b, '\n'))
+	if cerr := f.Close(); werr == nil {
+		werr = cerr
+	}
+	return werr
+}
+
+// marshalCapped is the line as JSON, short enough that with its newline it
+// fits MaxLineBytes.
+func marshalCapped(line Line) ([]byte, error) {
+	b, err := json.Marshal(line)
+	if err != nil || len(b) < MaxLineBytes || line.Submit == nil {
+		return b, err
+	}
+	// Work on a copy: the caller's Submit is not ours to shorten.
+	s := *line.Submit
+	line.Submit = &s
+	cmd := s.Command
+	s.Command = []string{}
+	s.CommandTruncated = true
+	if b, err = json.Marshal(line); err != nil {
+		return nil, err
+	}
+	room := MaxLineBytes - 1 - len(b) // bytes left for the arguments
+	var kept []string
+	for i, a := range cmd {
+		ab, err := json.Marshal(a)
+		if err != nil {
+			return nil, err
+		}
+		need := len(ab)
+		if i > 0 {
+			need++ // comma
+		}
+		if need > room {
+			if i == 0 {
+				kept = append(kept, cutToFit(a, room))
+			}
+			break
+		}
+		room -= need
+		kept = append(kept, a)
+	}
+	s.Command = kept
+	return json.Marshal(line)
+}
+
+// cutToFit shortens a to a valid UTF-8 prefix whose JSON form is at most room
+// bytes.
+func cutToFit(a string, room int) string {
+	n := min(len(a), max(room-2, 0)) // the quotes take two
+	for {
+		for n > 0 && n < len(a) && !utf8.RuneStart(a[n]) {
+			n--
+		}
+		ab, _ := json.Marshal(a[:n])
+		if len(ab) <= room || n == 0 {
+			return a[:n]
+		}
+		n /= 2
+	}
+}

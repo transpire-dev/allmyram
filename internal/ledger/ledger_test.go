@@ -1,0 +1,243 @@
+package ledger
+
+import (
+	"bufio"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+	"unicode/utf8"
+
+	"allmyram.org/internal/laptopdir"
+	"allmyram.org/job"
+)
+
+func openLedger(t *testing.T) (*Ledger, string) {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	d, err := laptopdir.Open(filepath.Join(dir, "client.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return Open(d), dir
+}
+
+func readLines(t *testing.T, path string) [][]byte {
+	t.Helper()
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	var lines [][]byte
+	r := bufio.NewReaderSize(f, 1<<20)
+	for {
+		b, err := r.ReadBytes('\n')
+		if len(b) > 0 {
+			lines = append(lines, b)
+		}
+		if err != nil {
+			break
+		}
+	}
+	return lines
+}
+
+func TestWeekFile(t *testing.T) {
+	pst := time.FixedZone("PST", -8*3600)
+	for _, c := range []struct {
+		at   time.Time
+		want string
+	}{
+		{time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC), "2026-W51.jsonl"},
+		{time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC), "2026-W53.jsonl"},
+		{time.Date(2026, 12, 13, 23, 30, 0, 0, pst), "2026-W51.jsonl"},
+	} {
+		if got := weekFile(c.at); got != c.want {
+			t.Errorf("weekFile(%v) = %q, want %q", c.at, got, c.want)
+		}
+	}
+}
+
+func TestAppendWritesOneLine(t *testing.T) {
+	l, dir := openLedger(t)
+	at := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	want := Line{Kind: KindSubmit, Time: at, Key: "k1", Submit: &Submit{
+		RepoPath: "/work/alpha", RepoKey: "rk", Snapshot: "snap", Image: "example.org/img",
+		Command: []string{"make", "test"}, ClientVersion: "v1",
+	}}
+	if err := l.Append(want); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "ledger", "2026-W51.jsonl")
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Perm() != 0o600 {
+		t.Errorf("file mode %v, want 0600", fi.Mode().Perm())
+	}
+	di, err := os.Stat(filepath.Dir(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if di.Mode().Perm() != 0o700 {
+		t.Errorf("dir mode %v, want 0700", di.Mode().Perm())
+	}
+	lines := readLines(t, path)
+	if len(lines) != 1 {
+		t.Fatalf("%d lines, want 1", len(lines))
+	}
+	var got Line
+	if err := json.Unmarshal(lines[0], &got); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("round trip\n got %+v\nwant %+v", got, want)
+	}
+}
+
+func TestAppendSetsZeroTime(t *testing.T) {
+	l, dir := openLedger(t)
+	l.now = func() time.Time { return time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC) }
+	if err := l.Append(Line{Kind: KindStarted, RunID: "r1"}); err != nil {
+		t.Fatal(err)
+	}
+	lines := readLines(t, filepath.Join(dir, "ledger", "2026-W51.jsonl"))
+	var got Line
+	if err := json.Unmarshal(lines[0], &got); err != nil {
+		t.Fatal(err)
+	}
+	if !got.Time.Equal(l.now()) {
+		t.Errorf("time %v, want %v", got.Time, l.now())
+	}
+}
+
+func TestSubmitOfLeavesOutEnv(t *testing.T) {
+	entry := []string{"/bin/sh"}
+	j := job.Job{
+		Image:      "example.org/img:1",
+		Entrypoint: &entry,
+		Command:    []string{"echo", "hi"},
+		Env:        map[string]string{"TOKEN": "s3cret"},
+		Limits:     job.Limits{MemoryBytes: 1 << 30, CPUMillis: 2000, Pids: 100},
+		TimeLimit:  90 * time.Second,
+		GPU:        true,
+		Services: []job.Service{{Name: "db", Image: "example.org/pg:16",
+			Env: map[string]string{"PGPASSWORD": "s3cret"}}},
+	}
+	s := SubmitOf(j)
+	b, err := json.Marshal(Line{Kind: KindSubmit, Submit: s})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := string(b)
+	for _, bad := range []string{"s3cret", "TOKEN", "PGPASSWORD"} {
+		if strings.Contains(out, bad) {
+			t.Errorf("line contains %q: %s", bad, out)
+		}
+	}
+	for _, want := range []string{"example.org/img:1", `"echo"`, `"memory_bytes":1073741824`, `"cpu_millis":2000`,
+		`"pids":100`, `"name":"db"`, "example.org/pg:16", `"time_limit_seconds":90`, `"gpu":true`, "/bin/sh"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("line lacks %q: %s", want, out)
+		}
+	}
+}
+
+func TestAppendCapsALongCommand(t *testing.T) {
+	l, dir := openLedger(t)
+	at := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	huge := strings.Repeat("é", 512<<10) // 1 MiB of two-byte runes
+	err := l.Append(Line{Kind: KindSubmit, Time: at, Submit: &Submit{
+		Image: "example.org/img", Command: []string{"make", huge},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := readLines(t, filepath.Join(dir, "ledger", "2026-W51.jsonl"))
+	if len(lines) != 1 {
+		t.Fatalf("%d lines, want 1", len(lines))
+	}
+	if len(lines[0]) > MaxLineBytes {
+		t.Errorf("line is %d bytes, cap %d", len(lines[0]), MaxLineBytes)
+	}
+	var got Line
+	if err := json.Unmarshal(lines[0], &got); err != nil {
+		t.Fatal(err)
+	}
+	if !got.Submit.CommandTruncated {
+		t.Error("command_truncated not set")
+	}
+	if len(got.Submit.Command) == 0 || got.Submit.Command[0] != "make" {
+		t.Errorf("first argument not kept: %.40v", got.Submit.Command)
+	}
+	for _, a := range got.Submit.Command {
+		if !utf8.ValidString(a) {
+			t.Error("argument is not valid UTF-8")
+		}
+	}
+}
+
+func TestAppendCapsOneHugeFirstArgument(t *testing.T) {
+	l, dir := openLedger(t)
+	at := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	huge := strings.Repeat("é", 512<<10)
+	if err := l.Append(Line{Kind: KindSubmit, Time: at, Submit: &Submit{Command: []string{huge, "x"}}}); err != nil {
+		t.Fatal(err)
+	}
+	lines := readLines(t, filepath.Join(dir, "ledger", "2026-W51.jsonl"))
+	if len(lines[0]) > MaxLineBytes {
+		t.Errorf("line is %d bytes, cap %d", len(lines[0]), MaxLineBytes)
+	}
+	var got Line
+	if err := json.Unmarshal(lines[0], &got); err != nil {
+		t.Fatal(err)
+	}
+	if !got.Submit.CommandTruncated || len(got.Submit.Command) != 1 || !utf8.ValidString(got.Submit.Command[0]) {
+		t.Errorf("unexpected command: truncated=%v n=%d", got.Submit.CommandTruncated, len(got.Submit.Command))
+	}
+}
+
+func TestConcurrentAppendsStayWhole(t *testing.T) {
+	_, dir := openLedger(t)
+	d, err := laptopdir.Open(filepath.Join(dir, "client.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	long := strings.Repeat("a", 12<<10)
+	var wg sync.WaitGroup
+	for g := 0; g < 16; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			l := Open(d)
+			for i := 0; i < 200; i++ {
+				err := l.Append(Line{Kind: KindSubmit, Time: at, Submit: &Submit{Command: []string{long}}})
+				if err != nil {
+					t.Error(err)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	lines := readLines(t, filepath.Join(dir, "ledger", "2026-W51.jsonl"))
+	if len(lines) != 3200 {
+		t.Fatalf("%d lines, want 3200", len(lines))
+	}
+	for i, b := range lines {
+		var l Line
+		if err := json.Unmarshal(b, &l); err != nil {
+			t.Fatalf("line %d: %v", i, err)
+		}
+	}
+}
