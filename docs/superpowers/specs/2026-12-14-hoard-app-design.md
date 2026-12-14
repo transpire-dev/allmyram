@@ -333,3 +333,10 @@ My calls:
 - Job kinds in the ledger (#t7n3) and choosing a runner from history (#8yd4).
 - Compressing the sink's own hourly files.
 - The web app and how it gets the token.
+- TLS on `serve`. Apple's "Creating an identity for local network TLS" shows
+  the way: a local certificate authority, a leaf certificate naming the
+  address, and the authority's certificate trusted on each client. The Mac
+  app could skip the authority and pin a certificate `serve` makes at start.
+  A browser cannot: it needs the authority installed and trusted, a manual
+  step on every machine. With the event stream a WebSocket, HTTP/2 has no
+  job left that would pay for this, so it waits for a reason.
