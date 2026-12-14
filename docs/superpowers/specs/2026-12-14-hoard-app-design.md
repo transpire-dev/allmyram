@@ -227,7 +227,7 @@ so a viewer can show that its picture is stale.
 | `GET /v1/runs/ID` | one run, with its usage |
 | `GET /v1/runs/ID/output` | the run's output, from the sink |
 | `POST /v1/runs/ID/cancel` | `cancel` |
-| `GET /v1/events` | `watch`, as server-sent events |
+| `GET /v1/events` | `watch`, as a WebSocket: one JSON event per message |
 
 My calls:
 
@@ -240,14 +240,25 @@ My calls:
   no token file, and it stops when the app quits. A later web app would
   start it with `--listen` and its own way of handing over the token; that
   is not designed here.
+- The event stream is a WebSocket over plain HTTP/1.1 (decided with Gavin,
+  2026-12-14). Server-sent events over HTTP/1.1 hold one of a browser's six
+  connections per origin for every open tab, and HTTP/2 would need a TLS
+  certificate on loopback that nothing here can issue. A WebSocket has
+  neither problem, and Swift and browsers both have a client built in. Every
+  new connection starts with the snapshot, so there is no replay. The token
+  cannot ride in a header from a browser; the Mac app sends it as the bearer
+  header, and how a web page sends it is left with the web app.
+- Go's standard library has no WebSocket server. The builder picks a small
+  maintained library (`coder/websocket` is the likely one) after reading its
+  current state, per the repo's rule of preferring small libraries.
 - One `serve` holds one `follow` stream however many viewers connect.
 - The JSON shapes are written down once, in `docs/reference/`, with the
   types in one Go package that the CLI and the server both use.
 
 ### 5. The Mac app
 
-A SwiftUI app with no logic of its own: it starts `allmyram serve`, reads
-`/v1/events`, and asks the other endpoints when a view needs them.
+A SwiftUI app with no logic of its own: it starts `allmyram serve`, holds the
+`/v1/events` WebSocket open, and asks the other endpoints when a view needs them.
 
 The menu bar item:
 
