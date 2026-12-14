@@ -147,8 +147,11 @@ func (l *Ledger) Append(line Line) error {
 // fits MaxLineBytes.
 func marshalCapped(line Line) ([]byte, error) {
 	b, err := json.Marshal(line)
-	if err != nil || len(b) < MaxLineBytes || line.Submit == nil {
+	if err != nil || len(b) < MaxLineBytes {
 		return b, err
+	}
+	if line.Submit == nil {
+		return nil, fmt.Errorf("%w: %d bytes with no command to cut", ErrLineTooLong, len(b))
 	}
 	// Work on a copy: the caller's Submit is not ours to shorten.
 	s := *line.Submit

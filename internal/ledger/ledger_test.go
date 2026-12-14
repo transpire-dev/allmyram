@@ -257,3 +257,11 @@ func TestAppendRefusesALineLongOutsideTheCommand(t *testing.T) {
 		t.Error("ledger directory was created for a refused line")
 	}
 }
+
+func TestAppendRefusesALongLineWithNoCommand(t *testing.T) {
+	l, _ := openLedger(t)
+	err := l.Append(Line{Kind: KindEnded, End: &End{Detail: strings.Repeat("x", MaxLineBytes)}})
+	if !errors.Is(err, ErrLineTooLong) {
+		t.Fatalf("err = %v, want ErrLineTooLong", err)
+	}
+}
