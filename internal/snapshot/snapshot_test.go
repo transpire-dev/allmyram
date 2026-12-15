@@ -10,7 +10,9 @@ import (
 	"path/filepath"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -456,5 +458,136 @@ func TestTopLevel(t *testing.T) {
 	}
 	if _, err := TopLevel(ctx, t.TempDir()); err == nil {
 		t.Error("outside a repo: want an error")
+	}
+}
+
+func TestOriginURLStripsCredentials(t *testing.T) {
+	repo := newRepo(t)
+	runGit(t, repo, "remote", "add", "origin", "https://user:t0ken@example.org/x.git")
+	got, err := OriginURL(context.Background(), repo)
+	if err != nil || got != "https://example.org/x.git" {
+		t.Errorf("OriginURL = %q, %v; want https://example.org/x.git", got, err)
+	}
+}
+
+func TestOriginURLKeepsScpForm(t *testing.T) {
+	repo := newRepo(t)
+	runGit(t, repo, "remote", "add", "origin", "git@example.org:team/x.git")
+	got, err := OriginURL(context.Background(), repo)
+	if err != nil || got != "git@example.org:team/x.git" {
+		t.Errorf("OriginURL = %q, %v; want git@example.org:team/x.git", got, err)
+	}
+}
+
+func TestOriginURLNoOrigin(t *testing.T) {
+	repo := newRepo(t)
+	got, err := OriginURL(context.Background(), repo)
+	if err != nil || got != "" {
+		t.Errorf("OriginURL = %q, %v; want empty and no error", got, err)
+	}
+}
+
+// Git's <transport>::<address> form names a remote helper; the address
+// inside may carry credentials of its own.
+func TestOriginURLStripsCredentialsBehindAHelper(t *testing.T) {
+	repo := newRepo(t)
+	runGit(t, repo, "remote", "add", "origin", "https::https://user:t0ken@example.org/x.git")
+	got, err := OriginURL(context.Background(), repo)
+	if err != nil || got != "https::https://example.org/x.git" {
+		t.Errorf("OriginURL = %q, %v; want https::https://example.org/x.git", got, err)
+	}
+}
+
+// A URL whose path holds "::" is not a helper form, and its own
+// credentials still go.
+func TestOriginURLWithDoubleColonInPath(t *testing.T) {
+	repo := newRepo(t)
+	runGit(t, repo, "remote", "add", "origin", "https://user:t0ken@example.org/a::b.git")
+	got, err := OriginURL(context.Background(), repo)
+	if err != nil || got != "https://example.org/a::b.git" {
+		t.Errorf("OriginURL = %q, %v; want https://example.org/a::b.git", got, err)
+	}
+}
+
+// An opaque URL (scheme:rest, no //) can hide credentials url.URL does not
+// see, so it is refused rather than recorded.
+func TestOriginURLRefusesOpaqueURL(t *testing.T) {
+	repo := newRepo(t)
+	runGit(t, repo, "remote", "add", "origin", "https:user:t0ken@example.org/x.git://")
+	got, err := OriginURL(context.Background(), repo)
+	if err == nil || got != "" || strings.Contains(err.Error(), "t0ken") {
+		t.Errorf("OriginURL = %q, %v; want empty and an error that does not quote the URL", got, err)
+	}
+}
+
+// originOf is OriginURL for a repo whose origin is origin.
+func originOf(t *testing.T, origin string) (string, error) {
+	t.Helper()
+	repo := newRepo(t)
+	runGit(t, repo, "remote", "add", "origin", origin)
+	return OriginURL(context.Background(), repo)
+}
+
+func TestOriginURLDropsQueryAndFragment(t *testing.T) {
+	got, err := originOf(t, "https://example.org/x.git?access_token=abc#f")
+	if err != nil || got != "https://example.org/x.git" || strings.Contains(got, "abc") {
+		t.Errorf("OriginURL = %q, %v; want https://example.org/x.git", got, err)
+	}
+}
+
+func TestOriginURLKeepsOnlyTheHelperOfANonURLAddress(t *testing.T) {
+	got, err := originOf(t, `ext::sh -c "git-upload-pack --token s3cret %S"`)
+	if err != nil || got != "ext::" || strings.Contains(got, "s3cret") {
+		t.Errorf("OriginURL = %q, %v; want ext::", got, err)
+	}
+}
+
+func TestOriginURLStripsAHelperURLsCredentialsAndQuery(t *testing.T) {
+	got, err := originOf(t, "codecommit::https://user:pw@example.org/x?token=s3cret#frag")
+	if err != nil || got != "codecommit::https://example.org/x" || strings.Contains(got, "s3cret") || strings.Contains(got, "pw") {
+		t.Errorf("OriginURL = %q, %v; want codecommit::https://example.org/x", got, err)
+	}
+}
+
+// A helper's command line that only mentions a URL is still a command line.
+func TestOriginURLKeepsOnlyTheHelperOfACommandWithAURL(t *testing.T) {
+	got, err := originOf(t, "ext::/usr/bin/env TOKEN=s3cret /opt/bin/git-proxy https://example.org/x.git")
+	if err != nil || got != "ext::" || strings.Contains(got, "s3cret") {
+		t.Errorf("OriginURL = %q, %v; want ext::", got, err)
+	}
+}
+
+func TestOriginURLKeepsOnlyExtOfAURLShapedCommand(t *testing.T) {
+	got, err := originOf(t, "ext::tools://bin/git-proxy --token s3cret")
+	if err != nil || got != "ext::" || strings.Contains(got, "s3cret") {
+		t.Errorf("OriginURL = %q, %v; want ext::", got, err)
+	}
+}
+
+// A git wrapper that answers and exits, leaving a child that holds its
+// output open for a while, has still answered.
+func TestGitKeepsTheAnswerOfAWrapperThatLeavesAChild(t *testing.T) {
+	bin := t.TempDir()
+	pids := filepath.Join(bin, "pids")
+	script := "#!/bin/sh\nsh -c 'echo $$ >> \"$FAKE_GIT_PIDS\"; exec sleep 5' &\necho feature/x\nexit 0\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAKE_GIT_PIDS", pids)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Cleanup(func() {
+		b, _ := os.ReadFile(pids)
+		for _, f := range strings.Fields(string(b)) {
+			if pid, err := strconv.Atoi(f); err == nil {
+				_ = syscall.Kill(pid, syscall.SIGKILL)
+			}
+		}
+	})
+	got, err := CurrentBranch(context.Background(), t.TempDir())
+	if err != nil || got != "feature/x" {
+		t.Errorf("CurrentBranch = %q, %v; want feature/x", got, err)
+	}
+	if b, _ := os.ReadFile(pids); len(strings.Fields(string(b))) == 0 {
+		t.Error("the fake git's child never started")
 	}
 }

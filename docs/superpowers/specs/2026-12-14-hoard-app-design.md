@@ -112,8 +112,9 @@ My calls:
   processes do not both do it. `klauspost/compress` is already a dependency.
 - A ledger that cannot be written never fails a run. `run` warns once on
   stderr and carries on.
-- `attach` and `cancel` add an `ended` line when they see a run end and none
-  is recorded.
+- `attach` adds an `ended` line when it sees a run end. `cancel` only sends
+  the request and never sees the end, so it adds nothing. A run attached to
+  twice gets two `ended` lines; readers keep the first.
 
 `allmyram runs` reads it:
 

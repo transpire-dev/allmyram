@@ -12,11 +12,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
+	"time"
 )
 
 // withoutRepoSelection drops the variables that make git ignore -C and work on
@@ -40,10 +43,15 @@ func git(ctx context.Context, repoDir string, extraEnv []string, stdin io.Reader
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", repoDir}, args...)...)
 	cmd.Env = append(withoutRepoSelection(os.Environ()), extraEnv...)
 	cmd.Stdin = stdin
+	// Once ctx is done or git has exited, stop waiting soon for a child of
+	// git's that holds its output open, so a deadline on ctx holds.
+	// ErrWaitDelay means git itself exited successfully with its answer
+	// written; only the child's output is cut off.
+	cmd.WaitDelay = time.Second
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
+	if err := cmd.Run(); err != nil && !errors.Is(err, exec.ErrWaitDelay) {
 		return nil, fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
 	}
 	return stdout.Bytes(), nil
@@ -117,6 +125,69 @@ func Take(ctx context.Context, repoDir, message string) (string, error) {
 // TopLevel returns the top level of the working tree that dir is in.
 func TopLevel(ctx context.Context, dir string) (string, error) {
 	return gitLine(ctx, dir, nil, "rev-parse", "--show-toplevel")
+}
+
+// OriginURL returns remote.origin.url without the parts that can hold
+// secrets, or "" when the repo has no origin. A URL loses its user,
+// password, query and fragment. A remote helper's address
+// (<transport>::<address>) is kept only when it is a URL, so treated;
+// otherwise, as for ext::<command>, only "<transport>::" is returned. An
+// scp-like address (git@host:path) is not a URL and is returned as it is.
+func OriginURL(ctx context.Context, repoDir string) (string, error) {
+	origin, err := gitLine(ctx, repoDir, nil, "config", "--get", "remote.origin.url")
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == 1 {
+		return "", nil // the key is not set
+	}
+	if err != nil {
+		return "", err
+	}
+	return withoutCredentials(origin)
+}
+
+// remoteHelper matches the <transport> of git's <transport>::<address>.
+var remoteHelper = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9+.-]*$`)
+
+// urlStart matches an address that is a URL to git: <scheme>://.
+var urlStart = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*://`)
+
+// withoutCredentials is a git remote address without the parts that can hold
+// secrets (see OriginURL). Errors never quote the address, which may hold
+// them.
+func withoutCredentials(addr string) (string, error) {
+	if helper, inner, ok := strings.Cut(addr, "::"); ok && remoteHelper.MatchString(helper) {
+		// ext's address is always a command line, whatever it looks like.
+		if helper == "ext" || !urlStart.MatchString(inner) {
+			// A command line or other form only the helper understands,
+			// even one that mentions a URL.
+			return helper + "::", nil
+		}
+		inner, err := withoutCredentials(inner)
+		if err != nil {
+			return "", err
+		}
+		return helper + "::" + inner, nil
+	}
+	if !strings.Contains(addr, "://") {
+		return addr, nil
+	}
+	u, err := url.Parse(addr)
+	if err != nil {
+		// url.Error quotes the URL, credentials and all; keep only the cause.
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			err = ue.Err
+		}
+		return "", fmt.Errorf("origin is not a valid URL: %w", err)
+	}
+	if u.Opaque != "" {
+		// scheme:rest with no //: any credentials are in Opaque, out of reach.
+		return "", errors.New("origin is an opaque URL, which may hide credentials")
+	}
+	u.User = nil
+	u.RawQuery, u.ForceQuery = "", false
+	u.Fragment, u.RawFragment = "", ""
+	return u.String(), nil
 }
 
 // LFSPaths returns the paths in treeish whose "filter" attribute is "lfs".
