@@ -130,7 +130,7 @@ func weekFile(t time.Time) string           // "2026-W51.jsonl"
 
 - [ ] **Step 5: Run the concurrency test on Linux too**, since the spec asks for the append limit to be confirmed on both systems.
 
-  Run, on the Linux test host: `just test-linux-unit HOST ./internal/ledger "-test.run TestConcurrentAppendsStayWhole -test.count 5"`
+  Run from a checkout, with HOST the Linux test host's SSH name: `just test-linux-unit HOST ./internal/ledger "-test.run TestConcurrentAppendsStayWhole -test.count 5"`
   Expected: PASS. If lines interleave on either system, stop and report: the design's no-lock append does not hold at this size.
 
 - [ ] **Step 6: Commit**
@@ -418,7 +418,7 @@ func (c *Client) record(line ledger.Line)   // appends; warns once on the first 
 
 - [ ] **Step 1: Run the Linux unit tests** for the new and changed packages.
 
-  Run, on the Linux test host: `just test-linux-unit HOST ./internal/ledger` and `just test-linux-unit HOST ./internal/client`
+  Run from a checkout, with HOST the Linux test host's SSH name: `just test-linux-unit HOST ./internal/ledger` and `just test-linux-unit HOST ./internal/client`
   Expected: PASS.
 
 - [ ] **Step 2: Run three real jobs** from a small scratch git repo with the scratch client and the default config: one that exits 0, one that exits 3 (`sh -c 'exit 3'`), and one attached to after it ended (`allmyram attach`). Then one with `--runner` naming a runner that is not in the config, to confirm nothing is recorded for a run that never reached a submit.

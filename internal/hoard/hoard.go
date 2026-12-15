@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"strings"
 	"time"
 
@@ -84,13 +85,18 @@ func (h *Hoard) SinkQuery(ctx context.Context, req sinkquery.Request) ([]byte, e
 }
 
 // currentSink is the laptop's sink, or ErrNoSink when it has none: no
-// record names one, or there is no client config at all.
+// record names one, or there is no client config at all. Any other file
+// that is missing, such as the owner key beside a client config, is a fault
+// and its error is returned.
 func (h *Hoard) currentSink() (string, error) {
 	name, err := h.laptop.CurrentSink()
-	// A file of the laptop's that is not there, client.json or owner.pub,
-	// leaves it with no sink to ask.
-	if errors.Is(err, fs.ErrNotExist) || err == nil && name == "" {
+	if err == nil && name == "" {
 		return "", ErrNoSink
+	}
+	if err != nil {
+		if _, serr := os.Stat(h.dir.ConfigPath); errors.Is(serr, fs.ErrNotExist) {
+			return "", ErrNoSink
+		}
 	}
 	return name, err
 }

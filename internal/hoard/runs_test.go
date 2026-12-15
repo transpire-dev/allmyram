@@ -579,15 +579,23 @@ func TestRunsKeepsWhatWasAnsweredBeforeAFailure(t *testing.T) {
 
 func TestRunsNoSinkConfigured(t *testing.T) {
 	for _, c := range []struct {
-		f    *fakeLaptop
-		want SinkStatus
+		f      *fakeLaptop
+		config bool // write a client.json
+		want   SinkStatus
 	}{
-		{&fakeLaptop{}, SinkStatus{Skipped: "the laptop has no sink"}},
-		{&fakeLaptop{sinkErr: errors.New("reading owner.pub: no such file")}, SinkStatus{Asked: true, Error: "reading owner.pub: no such file"}},
+		{&fakeLaptop{}, false, SinkStatus{Skipped: "the laptop has no sink"}},
+		{&fakeLaptop{sinkErr: errors.New("reading owner.pub: no such file")}, true, SinkStatus{Asked: true, Error: "reading owner.pub: no such file"}},
 		// No client config at all: no sink either.
-		{&fakeLaptop{sinkErr: fmt.Errorf("stat client.json: %w", fs.ErrNotExist)}, SinkStatus{Skipped: "the laptop has no sink"}},
+		{&fakeLaptop{sinkErr: fmt.Errorf("stat client.json: %w", fs.ErrNotExist)}, false, SinkStatus{Skipped: "the laptop has no sink"}},
+		// A client config with a missing owner key is a fault to report.
+		{&fakeLaptop{sinkErr: fmt.Errorf("owner.pub: %w", fs.ErrNotExist)}, true, SinkStatus{Asked: true, Error: "owner.pub: file does not exist"}},
 	} {
 		h := newTestHoard(t, c.f, testNow)
+		if c.config {
+			if err := os.WriteFile(h.dir.ConfigPath, []byte("{}"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
 		appendLines(t, h, startedRun("k1", rid(1), testNow.Add(-time.Hour))...)
 		list := h.Runs(context.Background(), RunsFilter{})
 		if list.Sink != c.want {
