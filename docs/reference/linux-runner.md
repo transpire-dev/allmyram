@@ -17,7 +17,7 @@ The Mac runner's VM image is built from the same templates.
 | `allmyram-warden.service` | `allmyram-warden` | `allmyram-warden`: the only process that can reach containerd's socket; accepts requests only from the runner's uid. It requires and follows `allmyram-containerd.service`. It asks systemd to start and stop a slice for each job, so stopping or restarting it leaves running jobs alone |
 | `allmyram.slice`, `allmyram-jobs.slice` | n/a | the slices the units above run in: `allmyram.slice` holds the warden and `allmyram-jobs.slice`, which holds one `allmyram-jobs-r_<16 hex>.slice` per running job, carrying that job's limits. The warden `Wants=` and follows `allmyram-jobs.slice`, so it exists from boot, before any job |
 | `allmyram-egress.service` | root, oneshot | creates the jobs' bridge `allmyram-e0` (`10.78.0.1/24`) and loads `egress.nft`, at boot and on each install, then exits |
-| `allmyram-sink.service` | `allmyram-sink` | `allmyram sink --name NAME`, on the machine that holds the sink; installed by `allmyram-warden install --role sink`, with the sink's name rendered in |
+| `allmyram-sink.service` | `allmyram-sink` | `allmyram sink --name NAME`, on the machine that holds the sink: collects the runners' telemetry and answers the laptop's [queries](sink-queries.md) over it; installed by `allmyram-warden install --role sink`, with the sink's name rendered in |
 
 `deploy/linux/allmyram-proxy.service` is for the
 [Mac runner's VM](mac-runner.md#inside-the-vm), where the proxy runs apart
@@ -73,6 +73,7 @@ On the sink:
 |---|---|---|
 | `/var/lib/allmyram-sink/state` | allmyram-sink, 0700 | `trust.json`, host and tailcat keys, host certificate, revocations, `runners.json` |
 | `/var/lib/allmyram-sink/data` | allmyram-sink, 0750; files 0640 | hourly `logs-*.jsonl` and `metrics-*.jsonl`, readable by the `allmyram-sink` group |
+| `/usr/local/bin/duckdb` | root, 0755; optional | the DuckDB CLI the sink runs to answer the laptop's [queries](sink-queries.md); `allmyram-warden install` does not install it |
 | `/etc/sysctl.d/90-allmyram-udp-buffers.conf` | root, 0644 | as on the runner; see [UDP buffer limits](#udp-buffer-limits) |
 
 ### The data directory

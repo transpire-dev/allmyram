@@ -75,6 +75,9 @@ type Config struct {
 	// Commands are the commands clients may run, besides the built-in
 	// trust-sync, renew-host-cert and sink-record.
 	Commands map[string]Handler
+	// OneAtATime names commands of which one connection runs one at a time:
+	// a second waits for the first to end, or for its own session to close.
+	OneAtATime []string
 	// Now is the clock; nil means time.Now.
 	Now func() time.Time
 	// Log receives warnings and connection closings; nil means slog.Default().
@@ -95,8 +98,10 @@ type Server struct {
 	owner    ssh.PublicKey
 	store    Store
 	commands map[string]Handler
-	now      func() time.Time
-	log      *slog.Logger
+	// oneAtATime is Config.OneAtATime as a set.
+	oneAtATime map[string]bool
+	now        func() time.Time
+	log        *slog.Logger
 	// clockOffset and onSkewed are Config.ClockOffset and
 	// Config.OnSkewedRefusal, never nil.
 	clockOffset func() skew.Offset
@@ -149,6 +154,7 @@ func NewServer(cfg Config) (*Server, error) {
 		owner:            cfg.Owner,
 		store:            cfg.Store,
 		commands:         maps.Clone(cfg.Commands),
+		oneAtATime:       map[string]bool{},
 		now:              cfg.Now,
 		log:              cfg.Log,
 		expiryCheckEvery: expiryCheckEvery,
@@ -158,6 +164,9 @@ func NewServer(cfg Config) (*Server, error) {
 		hostCert:         cfg.HostCert,
 		sinkRecord:       cfg.SinkRecord,
 		onSinkRecord:     cfg.OnSinkRecord,
+	}
+	for _, name := range cfg.OneAtATime {
+		s.oneAtATime[name] = true
 	}
 	if s.now == nil {
 		s.now = time.Now
@@ -374,13 +383,13 @@ func (s *Server) serveSession(ctx context.Context, ch ssh.Channel, reqs <-chan *
 				r.Reply(false, nil)
 			}
 		}()
-		status := s.runCommand(ctx, ch, payload.Command, keyID)
+		status := s.runCommand(ctx, ch, payload.Command, lc, keyID)
 		ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{status}))
 		return
 	}
 }
 
-func (s *Server) runCommand(ctx context.Context, ch ssh.Channel, commandLine, keyID string) uint32 {
+func (s *Server) runCommand(ctx context.Context, ch ssh.Channel, commandLine string, lc *liveConn, keyID string) uint32 {
 	words, err := splitCommand(commandLine)
 	if err != nil {
 		fmt.Fprintf(ch.Stderr(), "bad command line: %v\n", err)
@@ -393,6 +402,16 @@ func (s *Server) runCommand(ctx context.Context, ch ssh.Channel, commandLine, ke
 	if handler == nil {
 		fmt.Fprintln(ch.Stderr(), "unknown command")
 		return 127
+	}
+	if s.oneAtATime[words[0]] {
+		select {
+		case lc.oneAtATime <- struct{}{}:
+			defer func() { <-lc.oneAtATime }()
+		case <-ctx.Done():
+			// The session closed while waiting its turn.
+			fmt.Fprintln(ch.Stderr(), ctx.Err())
+			return 1
+		}
 	}
 	sess := &session{args: words[1:], ch: ch, keyID: keyID}
 	if err := handler(ctx, sess); err != nil {

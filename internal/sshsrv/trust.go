@@ -29,6 +29,9 @@ type liveConn struct {
 	expires time.Time
 	cancel  context.CancelFunc
 	closing bool
+	// oneAtATime holds a token while one of Config.OneAtATime's commands
+	// runs on the connection.
+	oneAtATime chan struct{}
 }
 
 const (
@@ -54,7 +57,7 @@ func (s *Server) register(key ssh.PublicKey, expires time.Time, cancel context.C
 	if !s.now().Before(expires) {
 		return nil, errors.New(reasonExpired)
 	}
-	lc := &liveConn{key: key, expires: expires, cancel: cancel}
+	lc := &liveConn{key: key, expires: expires, cancel: cancel, oneAtATime: make(chan struct{}, 1)}
 	s.conns[lc] = struct{}{}
 	if s.stopExpiryCheck == nil {
 		s.stopExpiryCheck = make(chan struct{})

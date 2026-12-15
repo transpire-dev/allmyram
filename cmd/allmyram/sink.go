@@ -25,6 +25,7 @@ import (
 	"allmyram.org/internal/otlplink"
 	"allmyram.org/internal/runner"
 	"allmyram.org/internal/sink"
+	"allmyram.org/internal/sinkquery"
 	"allmyram.org/internal/sshsrv"
 	"allmyram.org/internal/transport"
 	"allmyram.org/internal/trust"
@@ -49,6 +50,7 @@ func runSink(args []string, stderr io.Writer) int {
 	dataDir := fs.String("dir", "", "the directory for the telemetry files (logs-*.jsonl, metrics-*.jsonl), created if missing")
 	maxBytes := fs.Int64("max-bytes", 0, "delete the oldest telemetry files once --dir holds more than this many bytes; 0 for no limit")
 	retention := fs.Duration("retention", 30*24*time.Hour, "delete telemetry files older than this")
+	duckDB := fs.String("duckdb", "duckdb", "the DuckDB CLI the sink runs to answer the laptop's queries; a path, or a name found on the PATH. Without it the sink still collects, and queries fail saying so")
 	if code, ok := parseFlags(fs, args); !ok {
 		return code
 	}
@@ -65,7 +67,7 @@ func runSink(args []string, stderr io.Writer) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	err := serveSink(ctx, *name, *stateDir, sink.StoreOptions{Dir: *dataDir, Retention: *retention, MaxBytes: *maxBytes})
+	err := serveSink(ctx, *name, *stateDir, sink.StoreOptions{Dir: *dataDir, Retention: *retention, MaxBytes: *maxBytes}, *duckDB)
 	if err != nil {
 		fmt.Fprintf(stderr, "allmyram sink: %v\n", err)
 		return 1
@@ -118,8 +120,13 @@ func loadSinkState(stateDir string) (sinkState, error) {
 	return st, nil
 }
 
-// serveSink runs the sink until ctx is done.
-func serveSink(ctx context.Context, name, stateDir string, storeOpts sink.StoreOptions) error {
+// sinkOneAtATime are the commands one connection to the sink runs one at a
+// time: a laptop's queries wait their turn rather than start DuckDB together.
+var sinkOneAtATime = []string{"query"}
+
+// serveSink runs the sink until ctx is done. duckDB is the DuckDB CLI that
+// answers the laptop's queries.
+func serveSink(ctx context.Context, name, stateDir string, storeOpts sink.StoreOptions, duckDB string) error {
 	slog.Info("allmyram sink starting", "version", version.Version())
 	st, err := loadSinkState(stateDir)
 	if err != nil {
@@ -135,6 +142,8 @@ func serveSink(ctx context.Context, name, stateDir string, storeOpts sink.StoreO
 		return err
 	}
 	log := slog.Default()
+	querier := &sink.Querier{Dir: storeOpts.Dir, DuckDB: duckDB}
+	warnIfNoDuckDB(log, querier)
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -158,7 +167,8 @@ func serveSink(ctx context.Context, name, stateDir string, storeOpts sink.StoreO
 		HostCert:    st.hostCert,
 		Revocations: st.revocations,
 		Store:       runner.FileStore{Config: runner.Config{StateDir: stateDir}},
-		Commands:    sinkCommands(ctx, runnersPath, pool, log),
+		Commands:    sinkCommands(ctx, runnersPath, pool, log, querier.Run, sink.QueryTimeLimit),
+		OneAtATime:  sinkOneAtATime,
 		Log:         log,
 	})
 	if err != nil {
@@ -185,6 +195,14 @@ func serveSink(ctx context.Context, name, stateDir string, storeOpts sink.StoreO
 	}
 }
 
+// warnIfNoDuckDB logs a warning when q cannot find DuckDB. The sink still
+// collects; only its queries fail until DuckDB is installed.
+func warnIfNoDuckDB(log *slog.Logger, q *sink.Querier) {
+	if err := q.CheckDuckDB(); err != nil {
+		log.Warn("sink: the laptop's queries will fail until DuckDB is installed", "err", err)
+	}
+}
+
 // storeBatch is the collectors' Handle: it appends a batch to store,
 // reporting a body that does not parse as malformed, so the runner drops it
 // rather than retrying.
@@ -198,17 +216,40 @@ func storeBatch(store *sink.Store) func(runner, kind string, body []byte) error 
 	}
 }
 
+// queryFunc answers one validated query with JSON lines.
+type queryFunc func(ctx context.Context, req sinkquery.Request) ([]byte, error)
+
 // sinkCommands returns the commands the sink serves the laptop, besides
 // sshsrv's built-in ones:
 //
-//	runner-list   the whole runner list as JSON on stdin; saves it and applies it
+//	runner-list           the whole runner list as JSON on stdin; saves it and applies it
+//	query NAME [ARG...]   a named query over the telemetry; rows as JSON lines
 //
-// Collectors the list starts run until ctx is done.
-func sinkCommands(ctx context.Context, runnersPath string, pool *sink.Pool, log *slog.Logger) map[string]sshsrv.Handler {
+// Collectors the list starts run until ctx is done. A query has limit to
+// wait for one of sink.MaxConcurrentQueries slots and run.
+func sinkCommands(ctx context.Context, runnersPath string, pool *sink.Pool, log *slog.Logger, query queryFunc, limit time.Duration) map[string]sshsrv.Handler {
 	// mu keeps the saved list and the applied one the same when two lists
 	// arrive at once.
 	var mu sync.Mutex
+	// slots holds a token for each query running, across every connection.
+	slots := make(chan struct{}, sink.MaxConcurrentQueries)
 	return map[string]sshsrv.Handler{
+		"query": func(ctx context.Context, s sshsrv.Session) error {
+			req, err := sinkquery.Parse(s.Args(), s.Stdin())
+			if err != nil {
+				return err
+			}
+			start := time.Now()
+			out, err := runQuery(ctx, slots, query, req, limit)
+			attrs := []any{"query", req.Name, "client", s.KeyID(), "took", time.Since(start)}
+			if err != nil {
+				log.Info("query failed", append(attrs, "err", err)...)
+				return err
+			}
+			log.Info("query answered", append(attrs, "bytes", len(out))...)
+			_, err = s.Stdout().Write(out)
+			return err
+		},
 		"runner-list": func(_ context.Context, s sshsrv.Session) error {
 			if len(s.Args()) != 0 {
 				return errors.New("usage: runner-list (with the list as JSON on stdin)")
@@ -233,5 +274,33 @@ func sinkCommands(ctx context.Context, runnersPath string, pool *sink.Pool, log 
 			log.Info("runner list applied", "client", s.KeyID(), "runners", len(rs))
 			return nil
 		},
+	}
+}
+
+// runQuery answers req with query once it holds one of slots, all within
+// limit, and gives each way it can fail its one line for the laptop.
+func runQuery(ctx context.Context, slots chan struct{}, query queryFunc, req sinkquery.Request, limit time.Duration) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	select {
+	case slots <- struct{}{}:
+		defer func() { <-slots }()
+	case <-ctx.Done():
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return nil, errors.New("query: the sink is busy with other queries; try again")
+		}
+		// The session closed while waiting: no one reads the answer.
+		return nil, fmt.Errorf("query %s: %w", req.Name, ctx.Err())
+	}
+	out, err := query(ctx, req)
+	switch {
+	case err == nil:
+		return out, nil
+	case errors.Is(err, sink.ErrNoDuckDB):
+		return nil, fmt.Errorf("query: %w", err)
+	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		return nil, fmt.Errorf("query %s: took longer than %v, so the sink stopped it", req.Name, limit)
+	default:
+		return nil, fmt.Errorf("query %s: %w", req.Name, err)
 	}
 }

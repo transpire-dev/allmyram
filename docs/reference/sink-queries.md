@@ -1,0 +1,177 @@
+# Sink queries
+
+The sink answers a small set of named queries over its telemetry, so the
+laptop can show what the runners reported without copying their data. The
+laptop sends a query's name, run IDs and numbers; no SQL crosses from the
+laptop to the sink. The sink answers by running the DuckDB CLI over its data
+directory with the fixed queries in `deploy/linux/sink.sql`, and replies
+with JSON lines, one row a line.
+
+## Who may ask
+
+The sink serves `query` over the same SSH channel as `runner-list`: any
+client whose certificate chains to the owner key may run it. There is no
+other access control; every query reads only telemetry.
+
+## The command
+
+```text
+query runners
+query active
+query runs [HOURS]                                    run IDs on stdin, one per line
+query usage HOURS
+query output RUN [STDOUT_OFFSET STDERR_OFFSET [HOURS]]
+```
+
+- `runs` takes up to 500 run IDs on stdin. Blank lines are ignored and a
+  repeated ID is answered once, though repeats count toward the 500. With no
+  IDs it answers no rows.
+- `HOURS` is a whole number from 1 to 8760.
+- `RUN` is a run ID: `r-` and 16 lowercase hex digits.
+- `STDOUT_OFFSET` and `STDERR_OFFSET` are where to resume each stream: a
+  frame's `offset` plus its `bytes`, from the previous page. Both default to
+  0.
+
+On success `query` exits 0 and prints the rows. On failure it exits 1 and
+prints one line on stderr.
+
+## Rows
+
+Times are UTC, in RFC 3339 with microseconds. A field said to be null is
+JSON `null`.
+
+### `runners`
+
+One row per runner with a heartbeat in the window, by runner name.
+
+| Field | Meaning |
+|---|---|
+| `runner` | the runner's name |
+| `last_heartbeat` | the time of its latest heartbeat |
+| `age_seconds` | seconds since that heartbeat, by the sink's clock when it answered |
+| `uptime_seconds` | how long the runner had run at that heartbeat |
+| `hoardable_bytes` | bytes of memory the runner could lend to jobs; null when no heartbeat in the window could read the host |
+| `idle_cores` | average idle cores since the heartbeat before; null as above |
+| `memory_pressure_some` | memory pressure stall, `some`, 10-second average, in percent; null as above |
+| `cpu_pressure_some` | CPU pressure stall, `some`, 10-second average, in percent; null as above |
+
+### `active`
+
+One row per run listed in its runner's latest heartbeat that has not ended,
+by runner and run ID.
+
+| Field | Meaning |
+|---|---|
+| `runner`, `run_id` | the runner and the run |
+| `seen` | the time of the heartbeat that listed it |
+| `age_seconds` | seconds since that heartbeat, by the sink's clock |
+| `memory_bytes` | the run's memory at that heartbeat, in bytes |
+| `cpu_seconds` | the run's CPU time so far, in seconds |
+
+### `runs`
+
+One row per asked run that has ended, as its runner reported the end, by run
+ID. A run the sink has no end for has no row.
+
+| Field | Meaning |
+|---|---|
+| `runner`, `run_id` | the runner and the run |
+| `reason` | how it ended, such as `exited` |
+| `exit_code` | the job's exit code |
+| `created`, `finished` | when the run was created and when it ended |
+| `memory_peak_bytes`, `memory_limit_bytes` | the most memory it held, and its limit, in bytes |
+| `used_gib_minutes` | memory it used times the minutes it held it; 0 means unknown (a run that ended before the runner's first one-second poll, or that a restarted runner finished) |
+| `reserved_gib_minutes` | its memory limit times the minutes it ran |
+| `core_minutes` | CPU it used, in core-minutes |
+| `tmp_peak_bytes` | the most it held in `/tmp`, in bytes; null when no probe measured it |
+| `overlay_peak_bytes` | the most it wrote to the rest of its root filesystem, in bytes; null as above |
+
+### `usage`
+
+One row per runner, over the last `HOURS`: of the memory and CPU that sat
+idle, how much jobs used. Runs count in the window they end in.
+
+| Field | Meaning |
+|---|---|
+| `runner` | the runner's name |
+| `jobs` | runs that ended in the window |
+| `hoardable_gib_hours` | hoardable memory over the window, in GiB-hours; null with no heartbeat in the window |
+| `used_gib_hours`, `reserved_gib_hours` | memory jobs used and reserved, in GiB-hours |
+| `used_of_hoardable` | `used_gib_hours` over `hoardable_gib_hours`, as a fraction; null when that is null or 0 |
+| `idle_core_hours` | idle CPU over the window, in core-hours; null with no heartbeat in the window |
+| `used_core_hours` | CPU jobs used, in core-hours |
+| `used_of_idle_cpu` | `used_core_hours` over `idle_core_hours`, as a fraction; null when that is null or 0 |
+
+### `output`
+
+The run's output frames at or past each stream's offset, in time order, as
+many as fit in 256 KiB of output but always at least one.
+
+| Field | Meaning |
+|---|---|
+| `stream` | `stdout` or `stderr` |
+| `offset` | bytes of this stream before the frame |
+| `bytes` | the frame's length as the job wrote it; the stream's next frame starts at `offset` + `bytes` |
+| `time` | when the runner read the frame |
+| `text` | the frame's text |
+| `binary` | the frame was not UTF-8, and `text` is an escaped rendering |
+| `more` | the same on every row: frames remain past this answer |
+
+## What each query reads
+
+The telemetry has no index, so each query reads only a window of the hourly
+files, chosen by the hour in their names. Each window counts the current
+hour.
+
+| Query | Reads |
+|---|---|
+| `runners`, `active` | the last 7 days of metrics and logs files. A runner silent for longer has no row |
+| `usage HOURS` | `HOURS` of metrics and logs files |
+| `runs`, `output` | logs files only: the last `HOURS` when given, else every file the sink keeps |
+
+## Limits
+
+| Limit | Value |
+|---|---|
+| a query's whole time on the sink, waiting for a slot included | 20 s |
+| queries at once, across the sink | 2 |
+| queries at once on one SSH connection | 1; the next waits its turn |
+| DuckDB's memory and threads | 256 MiB, 2 threads, no spill to disk |
+| run IDs in one `runs` query | 500 |
+| `HOURS` | 8760 |
+| job output in one `output` answer | 256 KiB |
+| any answer | 4 MiB |
+
+## Errors
+
+Each is one line on stderr, with exit status 1.
+
+| Case | Line |
+|---|---|
+| bad arguments | starts `query: `, then what is wrong |
+| no DuckDB | `query: DuckDB is not installed where the sink can run it (looked for "duckdb"): put the DuckDB CLI on the sink's PATH or start the sink with --duckdb PATH` |
+| no slot within the time limit | `query: the sink is busy with other queries; try again` |
+| the time limit ended while DuckDB ran | `query NAME: took longer than 20s, so the sink stopped it` |
+| anything else | `query NAME: ` and the error, such as `the answer was too large` or `DuckDB failed: ` and DuckDB's first line |
+
+A sink older than this command answers `unknown command` with exit status
+127. The laptop treats that as a sink that cannot answer, and carries on
+without its figures.
+
+## What DuckDB may touch
+
+The sink runs DuckDB only while a query is being answered, as the sink's own
+user, in memory, with `-no-init` and an environment holding only the
+query's arguments. The SQL is fixed and only reads: a query never writes to
+the data directory or anywhere else. Before the query the sink sets DuckDB
+to reach no file outside the data directory and `/dev/null`, and no network,
+and locks those settings.
+
+## `--duckdb`
+
+`allmyram sink --duckdb PATH` names the DuckDB CLI: a path, or a name found
+on the PATH. The default is `duckdb`, which the sink's unit finds in
+`/usr/local/bin`. The sink looks it up at each query, so installing it needs
+no restart. Without it the sink logs a warning at start, still collects
+everything, and every query fails with the line above. DuckDB 2.0.1 is the
+version tested.

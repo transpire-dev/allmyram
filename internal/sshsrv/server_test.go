@@ -554,3 +554,153 @@ func TestSplitCommand(t *testing.T) {
 		}
 	}
 }
+
+// slowCommand is a handler that counts how many of itself are running and
+// blocks until released or its session ends.
+type slowCommand struct {
+	mu      sync.Mutex
+	running int
+	most    int
+	runs    int
+	started chan struct{}
+	release chan struct{}
+}
+
+func newSlowCommand() *slowCommand {
+	return &slowCommand{started: make(chan struct{}, 4), release: make(chan struct{})}
+}
+
+func (c *slowCommand) handle(ctx context.Context, s Session) error {
+	c.mu.Lock()
+	c.running++
+	c.runs++
+	c.most = max(c.most, c.running)
+	c.mu.Unlock()
+	c.started <- struct{}{}
+	select {
+	case <-c.release:
+	case <-ctx.Done():
+	}
+	c.mu.Lock()
+	c.running--
+	c.mu.Unlock()
+	return nil
+}
+
+func (c *slowCommand) counts() (running, most, runs int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.running, c.most, c.runs
+}
+
+// waitStarted waits for one more slow handler to start.
+func (c *slowCommand) waitStarted(t *testing.T, why string) {
+	t.Helper()
+	select {
+	case <-c.started:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("slow did not start: %s", why)
+	}
+}
+
+// staysWaiting fails t if a slow handler starts within a short while.
+func (c *slowCommand) staysWaiting(t *testing.T, why string) {
+	t.Helper()
+	select {
+	case <-c.started:
+		t.Fatalf("slow started: %s", why)
+	case <-time.After(200 * time.Millisecond):
+	}
+}
+
+// newSlowRig is a rig serving slow as a command one connection runs one at
+// a time.
+func newSlowRig(t *testing.T, slow *slowCommand) *rig {
+	return newRigConfig(t, func(_ *rig, cfg *Config) {
+		cfg.Commands["slow"] = slow.handle
+		cfg.OneAtATime = []string{"slow"}
+	}, nil)
+}
+
+func startCommand(t *testing.T, c *ssh.Client, command string) *ssh.Session {
+	t.Helper()
+	sess, err := c.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sess.Start(command); err != nil {
+		t.Fatal(err)
+	}
+	return sess
+}
+
+func waitSession(t *testing.T, sess *ssh.Session) {
+	t.Helper()
+	if err := sess.Wait(); err != nil {
+		t.Errorf("session: %v", err)
+	}
+}
+
+// A command in OneAtATime runs once at a time on one connection, and the
+// next runs when the first ends; on two connections both run, and a command
+// not in the list runs alongside.
+func TestOneAtATimePerConnection(t *testing.T) {
+	slow := newSlowCommand()
+	r := newSlowRig(t, slow)
+	auth, _ := r.client()
+	c := r.mustConnect(auth)
+
+	first := startCommand(t, c, "slow")
+	slow.waitStarted(t, "the first on the connection")
+	second := startCommand(t, c, "slow")
+	slow.staysWaiting(t, "a second on the same connection while the first runs")
+	if out, _, status := run(t, c, "echo-args alongside"); status != 0 || out != "alongside" {
+		t.Errorf("echo-args while slow runs: out=%q status=%d", out, status)
+	}
+	slow.release <- struct{}{}
+	waitSession(t, first)
+	slow.waitStarted(t, "the second once the first ended")
+	slow.release <- struct{}{}
+	waitSession(t, second)
+	if _, most, runs := slow.counts(); most != 1 || runs != 2 {
+		t.Errorf("one connection: at most %d running of %d runs, want 1 of 2", most, runs)
+	}
+
+	other := r.mustConnect(auth)
+	a, b := startCommand(t, c, "slow"), startCommand(t, other, "slow")
+	slow.waitStarted(t, "on the first connection")
+	slow.waitStarted(t, "on the second connection")
+	if running, _, _ := slow.counts(); running != 2 {
+		t.Errorf("two connections: %d running, want 2", running)
+	}
+	slow.release <- struct{}{}
+	slow.release <- struct{}{}
+	waitSession(t, a)
+	waitSession(t, b)
+}
+
+// A session waiting its turn that closes leaves the queue: its handler
+// never runs.
+func TestOneAtATimeWaiterCanLeave(t *testing.T) {
+	slow := newSlowCommand()
+	r := newSlowRig(t, slow)
+	auth, _ := r.client()
+	c := r.mustConnect(auth)
+
+	first := startCommand(t, c, "slow")
+	slow.waitStarted(t, "the first on the connection")
+	waiter := startCommand(t, c, "slow")
+	slow.staysWaiting(t, "a second on the same connection while the first runs")
+	waiter.Close()
+	// The connection handles messages in order: once a later command has
+	// answered, the server has seen the waiter's session close.
+	if _, _, status := run(t, c, "echo-args after"); status != 0 {
+		t.Fatalf("echo-args after the waiter left: status %d", status)
+	}
+	slow.release <- struct{}{}
+	waitSession(t, first)
+	slow.staysWaiting(t, "the waiter closed its session before its turn")
+	if _, _, runs := slow.counts(); runs != 1 {
+		t.Errorf("slow ran %d times, want 1", runs)
+	}
+}

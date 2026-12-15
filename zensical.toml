@@ -41,6 +41,7 @@ nav = [
         { "Command line" = "reference/cli.md" },
         { "Compose files" = "reference/compose.md" },
         { "Linux runner" = "reference/linux-runner.md" },
+        { "Sink queries" = "reference/sink-queries.md" },
         { "Mac runner" = "reference/mac-runner.md" },
         { "Mac VM image" = "reference/mac-vm-image.md" },
     ] },

@@ -75,6 +75,24 @@ it.
 Then check that `allmyram version`, on the sink machine, prints the new
 version first.
 
+## Let the laptop ask the sink
+
+The sink answers the laptop's [named queries](../reference/sink-queries.md)
+by running the DuckDB CLI, which install does not put in place. Copy the
+`duckdb` binary for the sink machine (DuckDB 2.0.1 is the version tested)
+where the `allmyram-sink` user can run it:
+
+```sh
+sudo install -m 0755 duckdb /usr/local/bin/duckdb
+```
+
+No restart is needed: the sink looks for DuckDB at each query. Until then
+the sink collects as before, logs a warning at start, and answers every
+query with `DuckDB is not installed where the sink can run it`; the
+laptop's commands that ask the sink show what they know without it and say
+why the sink could not answer. To keep DuckDB elsewhere, start the sink with
+`--duckdb PATH`.
+
 ## Read the telemetry
 
 On the sink, as a member of the `allmyram-sink` group, with the DuckDB CLI
@@ -92,6 +110,8 @@ DuckDB stops with `No files found`.
 - `from jobs(24);` shows the jobs that ended in the last 24 hours, by
   outcome.
 - `from usage(24);` shows how much idle memory and CPU jobs used.
+- `from active;` shows the runs each runner's latest heartbeat listed that
+  have not ended.
 
 The other views are `run_ends`, `job_output`, `runner_logs` and
 `metric_points`. The file's header has more examples. `run_ends` has, besides
