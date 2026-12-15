@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 )
@@ -129,10 +130,29 @@ func OriginURL(ctx context.Context, repoDir string) (string, error) {
 	if errors.As(err, &exit) && exit.ExitCode() == 1 {
 		return "", nil // the key is not set
 	}
-	if err != nil || !strings.Contains(origin, "://") {
-		return origin, err
+	if err != nil {
+		return "", err
 	}
-	u, err := url.Parse(origin)
+	return withoutCredentials(origin)
+}
+
+// remoteHelper matches the <transport> of git's <transport>::<address>.
+var remoteHelper = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9+.-]*$`)
+
+// withoutCredentials is a git remote address with any user and password
+// removed. Errors never quote the address, which may hold them.
+func withoutCredentials(addr string) (string, error) {
+	if helper, inner, ok := strings.Cut(addr, "::"); ok && remoteHelper.MatchString(helper) {
+		inner, err := withoutCredentials(inner)
+		if err != nil {
+			return "", err
+		}
+		return helper + "::" + inner, nil
+	}
+	if !strings.Contains(addr, "://") {
+		return addr, nil
+	}
+	u, err := url.Parse(addr)
 	if err != nil {
 		// url.Error quotes the URL, credentials and all; keep only the cause.
 		var ue *url.Error
@@ -140,6 +160,10 @@ func OriginURL(ctx context.Context, repoDir string) (string, error) {
 			err = ue.Err
 		}
 		return "", fmt.Errorf("origin is not a valid URL: %w", err)
+	}
+	if u.Opaque != "" {
+		// scheme:rest with no //: any credentials are in Opaque, out of reach.
+		return "", errors.New("origin is an opaque URL, which may hide credentials")
 	}
 	u.User = nil
 	return u.String(), nil

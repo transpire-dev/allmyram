@@ -8,7 +8,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -292,5 +294,35 @@ func TestLedgerWriteFailureWarnsOnce(t *testing.T) {
 		": ledger line too long: 20000 bytes; runs are not being recorded\n"
 	if warn.String() != want {
 		t.Errorf("warnings %q, want %q", warn.String(), want)
+	}
+}
+
+// An interrupted follow whose cancel finds the run already ended, with its
+// sandbox not yet stopped, has still seen the end.
+func TestCancelOfAnEndedRunRecordsEnded(t *testing.T) {
+	g := newRig(t)
+	g.backend.mu.Lock()
+	g.backend.stopErr = errors.New("warden: dial unix: connection refused")
+	g.backend.mu.Unlock()
+	dir := workRepo(t, map[string]string{"a.txt": "a\n"})
+	g.writeLog(criLine("stdout", "F", "done"))
+	g.exited(3)
+	c := g.client(runnerName)
+	if code := c.Run(context.Background(), RunRequest{Dir: dir, Job: testJob(), Self: os.Args[0]}, io.Discard, io.Discard); code != 3 {
+		t.Fatalf("run exited %d", code)
+	}
+	before, _ := g.readLedger()
+	runID := g.backend.runIDs()[0]
+	var stderr bytes.Buffer
+	f := &follower{c: c, key: before[0].Key, runID: runID, stderr: &stderr}
+	if code := f.cancelRun(); code != ExitRunnerLost || !strings.Contains(stderr.String(), "has already ended") {
+		t.Fatalf("exit %d, stderr %q; want 126 and that the run has already ended", code, stderr.String())
+	}
+	after, _ := g.readLedger()
+	added := after[len(before):]
+	want := ledger.End{State: "Exited", Reason: "Error", ExitCode: 3, From: "client"}
+	if len(added) != 1 || added[0].Kind != ledger.KindEnded || added[0].RunID != runID || added[0].Key != before[0].Key ||
+		added[0].End == nil || *added[0].End != want {
+		t.Errorf("the cancel added %+v; want one ended line for %s with %+v", added, runID, want)
 	}
 }

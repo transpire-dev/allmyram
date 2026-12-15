@@ -1204,15 +1204,15 @@ func (f *follower) cancelRun() int {
 		// A cancel fails while an ended run's sandbox is still being
 		// stopped. That teardown may have finished since.
 		var st struct {
-			State           runner.State `json:"state"`
-			Reason          string       `json:"reason"`
-			TeardownPending bool         `json:"teardown_pending"`
+			finalLine            // how the run ended, once it has
+			TeardownPending bool `json:"teardown_pending"`
 		}
 		out, serr := f.c.call(ctx, "status "+f.runID, nil)
 		ended := serr == nil && json.Unmarshal(out, &st) == nil && (st.State == runner.Exited || st.State == runner.Stopped)
 		switch {
 		case ended && st.TeardownPending:
 			// Nothing of the job runs on, but the runner still has work to do.
+			f.recordEnded(st.finalLine)
 			fmt.Fprintf(f.stderr, "allmyram: run %s has already ended (%s), but runner %q could not stop its sandbox yet and keeps trying (%v)\n", f.runID, st.Reason, f.c.name, err)
 			return ExitRunnerLost
 		case !ended:
@@ -1335,12 +1335,17 @@ func (f *follower) print(frame crilog.Frame) error {
 	return nil
 }
 
-// conclude reports how the run ended and returns the exit status.
-func (f *follower) conclude(final finalLine) int {
+// recordEnded records in the ledger that this client saw the run end so.
+func (f *follower) recordEnded(final finalLine) {
 	f.c.record(ledger.Line{Kind: ledger.KindEnded, Key: f.key, RunID: f.runID, End: &ledger.End{
 		State: string(final.State), Reason: final.Reason, ExitCode: final.ExitCode,
 		Detail: final.Detail, Usage: final.Usage, From: "client",
 	}})
+}
+
+// conclude reports how the run ended and returns the exit status.
+func (f *follower) conclude(final finalLine) int {
+	f.recordEnded(final)
 	if final.OutputTruncated {
 		fmt.Fprintf(f.stderr, "allmyram: warning: run %s's output ended mid-line; that unfinished last line was not delivered\n", f.runID)
 	}

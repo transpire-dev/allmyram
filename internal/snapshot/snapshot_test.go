@@ -484,3 +484,36 @@ func TestOriginURLNoOrigin(t *testing.T) {
 		t.Errorf("OriginURL = %q, %v; want empty and no error", got, err)
 	}
 }
+
+// Git's <transport>::<address> form names a remote helper; the address
+// inside may carry credentials of its own.
+func TestOriginURLStripsCredentialsBehindAHelper(t *testing.T) {
+	repo := newRepo(t)
+	runGit(t, repo, "remote", "add", "origin", "https::https://user:t0ken@example.org/x.git")
+	got, err := OriginURL(context.Background(), repo)
+	if err != nil || got != "https::https://example.org/x.git" {
+		t.Errorf("OriginURL = %q, %v; want https::https://example.org/x.git", got, err)
+	}
+}
+
+// A URL whose path holds "::" is not a helper form, and its own
+// credentials still go.
+func TestOriginURLWithDoubleColonInPath(t *testing.T) {
+	repo := newRepo(t)
+	runGit(t, repo, "remote", "add", "origin", "https://user:t0ken@example.org/a::b.git")
+	got, err := OriginURL(context.Background(), repo)
+	if err != nil || got != "https://example.org/a::b.git" {
+		t.Errorf("OriginURL = %q, %v; want https://example.org/a::b.git", got, err)
+	}
+}
+
+// An opaque URL (scheme:rest, no //) can hide credentials url.URL does not
+// see, so it is refused rather than recorded.
+func TestOriginURLRefusesOpaqueURL(t *testing.T) {
+	repo := newRepo(t)
+	runGit(t, repo, "remote", "add", "origin", "https:user:t0ken@example.org/x.git://")
+	got, err := OriginURL(context.Background(), repo)
+	if err == nil || got != "" || strings.Contains(err.Error(), "t0ken") {
+		t.Errorf("OriginURL = %q, %v; want empty and an error that does not quote the URL", got, err)
+	}
+}
