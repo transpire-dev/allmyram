@@ -81,7 +81,7 @@ func (l *Laptop) Info(ctx context.Context) (Info, error) {
 	if socket, err := l.Dir.AgentSocket(); err != nil {
 		info.AgentErr = err
 	} else {
-		info.OwnerInAgent, info.AgentErr = trust.AgentHasKey(socket, ownerPub)
+		info.OwnerInAgent, info.AgentErr = trust.AgentHasKey(ctx, socket, ownerPub)
 	}
 
 	active, err := l.clientKey(cfg)

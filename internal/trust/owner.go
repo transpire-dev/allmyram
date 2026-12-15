@@ -5,11 +5,13 @@ package trust
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
 	"net"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
@@ -33,8 +35,9 @@ func newOwner(pub ssh.PublicKey, signer ssh.Signer, closer io.Closer) *Owner {
 	return &Owner{Pub: pub, signer: signer, closer: closer}
 }
 
-func dialAgent(socket string) (agent.ExtendedAgent, net.Conn, error) {
-	conn, err := net.Dial("unix", socket)
+func dialAgent(ctx context.Context, socket string) (agent.ExtendedAgent, net.Conn, error) {
+	var d net.Dialer
+	conn, err := d.DialContext(ctx, "unix", socket)
 	if err != nil {
 		return nil, nil, fmt.Errorf("trust: reach the ssh-agent: %w", err)
 	}
@@ -48,7 +51,7 @@ func ConnectOwner(socket string, pub ssh.PublicKey) (*Owner, error) {
 	if err := CheckOwnerKeyType(pub); err != nil {
 		return nil, err
 	}
-	client, conn, err := dialAgent(socket)
+	client, conn, err := dialAgent(context.Background(), socket)
 	if err != nil {
 		return nil, err
 	}
@@ -94,14 +97,24 @@ func (v verifiedSigner) Sign(_ io.Reader, data []byte) (*ssh.Signature, error) {
 }
 
 // AgentKeys lists the public keys in the ssh-agent at socket. It never signs.
-func AgentKeys(socket string) ([]ssh.PublicKey, error) {
-	client, conn, err := dialAgent(socket)
+// It gives up when ctx ends, with an error that wraps ctx.Err().
+func AgentKeys(ctx context.Context, socket string) ([]ssh.PublicKey, error) {
+	client, conn, err := dialAgent(ctx, socket)
 	if err != nil {
 		return nil, err
 	}
 	defer conn.Close()
+	if deadline, ok := ctx.Deadline(); ok {
+		conn.SetDeadline(deadline)
+	}
+	// A cancel without a deadline ends the wait too.
+	stop := context.AfterFunc(ctx, func() { conn.SetDeadline(time.Now()) })
+	defer stop()
 	keys, err := client.List()
 	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			err = ctxErr
+		}
 		return nil, fmt.Errorf("trust: list the ssh-agent's keys: %w", err)
 	}
 	pubs := make([]ssh.PublicKey, 0, len(keys))
@@ -113,8 +126,8 @@ func AgentKeys(socket string) ([]ssh.PublicKey, error) {
 
 // AgentHasKey reports whether the ssh-agent at socket holds pub. It lists
 // keys and never signs, so it does not prompt for Touch ID.
-func AgentHasKey(socket string, pub ssh.PublicKey) (bool, error) {
-	keys, err := AgentKeys(socket)
+func AgentHasKey(ctx context.Context, socket string, pub ssh.PublicKey) (bool, error) {
+	keys, err := AgentKeys(ctx, socket)
 	if err != nil {
 		return false, err
 	}
