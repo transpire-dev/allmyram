@@ -141,9 +141,9 @@ hour.
 
 | Limit | Value |
 |---|---|
-| a query's whole time on the sink, waiting for a slot included | 20 s |
+| a query's wait for a sink-wide slot and its run, together | 20 s; the wait for its connection's turn and the reading of its request come before and are not counted |
 | queries at once, across the sink | 2 |
-| queries at once on one SSH connection | 1; the next waits its turn |
+| queries at once on one SSH connection | 1; the next waits its turn, for as long as that takes |
 | DuckDB's memory and threads | 256 MiB, 2 threads, no spill to disk |
 | run IDs in one `runs` query | 500 |
 | `HOURS` | 8760 |
