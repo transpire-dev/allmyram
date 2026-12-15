@@ -117,11 +117,16 @@ Decided with Gavin, 2026-12-15: `watch` also reads the laptop's own ledger.
 A job started with `allmyram run` is in the ledger at once, while the sink
 first hears of it at the runner's next heartbeat, up to 30 seconds later.
 
-- `watch` checks the current week's ledger file for new lines every second
-  (its size first, so an idle check reads nothing) and sends a `run` event
-  for each run they change: `started` when the runner answered, `no_reply`
+- `watch` asks the operating system to tell it when the ledger directory
+  changes, with `fsnotify` (Gavin, 2026-12-15: cheaper than checking on a
+  timer; a new dependency, and the established small library for this). It
+  watches the directory, so the first line of a new week is caught too. On
+  each change it reads the lines added since it last read and sends a `run`
+  event for each run they change: `started` when the runner answered, `no_reply`
   when its answer never arrived, `ended` when this laptop saw the end.
 - This is the only way a submit whose reply was lost shows up live.
+- If the directory cannot be watched, `watch` says so once on stderr and
+  goes on with the sink's events alone.
 - The events are the same `run` events as the sink's, so a viewer cannot
   tell and need not care which side spoke first. When both tell of the same
   change, the viewer gets two events with the same run in them.
