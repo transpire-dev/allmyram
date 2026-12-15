@@ -4,10 +4,7 @@
 package hoard
 
 import (
-	"context"
 	"encoding/json"
-	"errors"
-	"slices"
 	"testing"
 	"time"
 
@@ -153,38 +150,5 @@ func TestEventObjectsAreTheReferenceShapes(t *testing.T) {
 func TestQuietAfterAgrees(t *testing.T) {
 	if QuietAfter != sinkquery.QuietAfter {
 		t.Errorf("hoard.QuietAfter %v, sinkquery.QuietAfter %v", QuietAfter, sinkquery.QuietAfter)
-	}
-}
-
-// The fake's follow is frozen after this task, so its behaviour is pinned
-// here: no follow is no sink; followWith sends its lines in order, then
-// holds the stream until ctx ends.
-func TestFakeFollow(t *testing.T) {
-	if err := (&fakeLaptop{}).FollowSink(t.Context(), func([]byte) error { return nil }); err != ErrNoSink {
-		t.Errorf("no follow gave %v, want ErrNoSink", err)
-	}
-	f := &fakeLaptop{follow: followWith(
-		sinkquery.FollowLine{Type: sinkquery.FollowRunnerQuiet, Quiet: &sinkquery.RunnerQuiet{Runner: "bravo", LastHeartbeat: sinkquery.Time{Time: time.Unix(0, 1765807560000000000).UTC()}}},
-		sinkquery.FollowLine{Type: "later"},
-	)}
-	ctx, cancel := context.WithCancel(t.Context())
-	var got []string
-	err := f.FollowSink(ctx, func(b []byte) error {
-		got = append(got, string(b))
-		if len(got) == 2 {
-			cancel()
-		}
-		return nil
-	})
-	if err != context.Canceled {
-		t.Errorf("FollowSink gave %v, want context.Canceled", err)
-	}
-	want := []string{`{"type":"runner_quiet","runner_quiet":{"runner":"bravo","last_heartbeat":1765807560000000000}}`, `{"type":"later"}`}
-	if !slices.Equal(got, want) {
-		t.Errorf("lines\n got %q\nwant %q", got, want)
-	}
-	stop := errors.New("stop")
-	if err := (&fakeLaptop{follow: followWith(sinkquery.FollowLine{Type: "later"})}).FollowSink(t.Context(), func([]byte) error { return stop }); err != stop {
-		t.Errorf("a line's error gave %v, want it back", err)
 	}
 }

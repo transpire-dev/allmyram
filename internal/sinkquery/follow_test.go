@@ -126,6 +126,14 @@ func TestDecodeFollowLineKeepsAnUnknownType(t *testing.T) {
 	if got.Type != "later" {
 		t.Errorf("Type = %q, want later", got.Type)
 	}
+	// A later type may give a field a known type uses a meaning of its own.
+	got, err = DecodeFollowLine([]byte(`{"type":"runner_count","runners":2}`))
+	if err != nil {
+		t.Fatalf("an unknown type reusing a known field gave %v", err)
+	}
+	if !reflect.DeepEqual(got, FollowLine{Type: "runner_count"}) {
+		t.Errorf("decoded %+v, want only its type", got)
+	}
 	if _, err := DecodeFollowLine([]byte(`not json`)); err == nil {
 		t.Error("not json decoded with no error")
 	}

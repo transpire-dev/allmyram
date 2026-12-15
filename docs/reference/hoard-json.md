@@ -170,9 +170,11 @@ event.
 - A `run` event has the fields `runs --json` would give that run at that
   moment: the ledger's `submit` when this laptop sent it, `elsewhere` when
   it did not, `live` while it runs, `end` once it has ended.
-- A run's ending the sink gives is saved to the ledger, as `runs` saves it.
+- An ending the sink gives for a run in this laptop's ledger is saved to
+  the ledger, as `runs` saves it: only when it has a `finished` time and
+  the ledger has no ending from the sink for that run yet.
 - A run from elsewhere gets a last event with state `ended` when it ends,
-  so a viewer can drop it, as `runs` does.
+  so a viewer can drop it, as `runs` does. Its ending is not saved.
 - A `snapshot` does not carry the run history. A viewer that shows history
   reads `runs --json` once and applies `run` events to it. After the
   snapshot come `run` events for the runs it newly lists as running, and

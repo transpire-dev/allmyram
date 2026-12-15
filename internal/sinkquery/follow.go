@@ -86,12 +86,24 @@ type RunnerQuiet struct {
 }
 
 // DecodeFollowLine reads one follow line. A type it does not know is no
-// error: the line comes back with only Type and whatever fields it shares
-// with the known types, for the caller to skip.
+// error: the line comes back with only Type, for the caller to skip. Its
+// other fields are not read, since a later type may give a name a known
+// type uses a shape of its own.
 func DecodeFollowLine(b []byte) (FollowLine, error) {
+	var head struct {
+		Type string `json:"type"`
+	}
+	if err := json.Unmarshal(b, &head); err != nil {
+		return FollowLine{}, fmt.Errorf("decoding a follow line: %w", err)
+	}
+	switch head.Type {
+	case FollowSnapshot, FollowHeartbeat, FollowRunEnd, FollowRunnerQuiet:
+	default:
+		return FollowLine{Type: head.Type}, nil
+	}
 	var l FollowLine
 	if err := json.Unmarshal(b, &l); err != nil {
-		return FollowLine{}, fmt.Errorf("decoding a follow line: %w", err)
+		return FollowLine{}, fmt.Errorf("decoding a %s line: %w", head.Type, err)
 	}
 	return l, nil
 }
