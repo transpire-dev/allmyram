@@ -52,7 +52,10 @@ each name against the first label of a machine's DNS name in `tailscale
 status --json`. Other runners and other machines on the tailnet never appear.
 A development host that isn't a runner, or that Tailscale doesn't know, is
 reported and left out; one Tailscale shows offline stays in, with a note, and
-the recipe then fails when it can't reach it. Sinks are not included.
+the recipe then fails when it can't reach it. Sinks are not included: a
+Linux sink on a runner shares its `allmyram` and is upgraded with it, but a
+Mac sink keeps its own copy, so upgrade it by hand as [Upgrade the sink on a
+Mac](collect-telemetry-with-a-sink.md#upgrade-the-sink-on-a-mac) says.
 
 The script runs `tailscale` from your `PATH`, or the Mac app's CLI. Set
 `TAILSCALE` to use another command; it is read as a command line, so it can

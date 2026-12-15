@@ -1,0 +1,166 @@
+# Mac sink acceptance: the sink on a Mac that is also a runner
+
+**Status: not yet run.** Everything below is the plan for the first trial of
+`allmyram install --role sink` on a real Mac. Nothing on this page has
+happened yet; the tests in `cmd/allmyram/install_sink_darwin_test.go` are
+all that has checked the install so far, against scratch home directories
+and with no launchd.
+
+The machines, with the names this page uses:
+
+| Name | Machine |
+|---|---|
+| the laptop | the owner's Mac, holding the owner key |
+| `charlie` | the always-on Mac, already a runner (`name.allmyram.runner`), which becomes the sink too |
+| `collector` | the sink's name |
+
+**Decide first.** A hoard has one sink. Inviting `collector` makes it the
+hoard's sink in place of any sink the laptop already lists, and the runners
+send it their telemetry from then on. To keep the current sink, run this
+trial with a second laptop config instead (`--config` on every laptop
+command), with no runners; steps 8 and 9 then show no runner's data.
+
+Every command on `charlie` runs in Terminal at its console (or a screen
+sharing session), not over plain ssh: `launchctl bootstrap` of a
+LaunchAgent needs the logged-in graphical session.
+
+## 1. Before: what the runner looks like
+
+On `charlie`, keep this output to compare with in step 6:
+
+```sh
+launchctl print gui/$(id -u)/name.allmyram.runner | grep -E '^\s*(state|pid) ='
+shasum -a 256 ~/Library/Application\ Support/allmyram/bin/allmyram ~/Library/LaunchAgents/name.allmyram.runner.plist
+ls /opt/homebrew/bin/duckdb /usr/local/bin/duckdb
+pmset -g | grep -w sleep
+```
+
+## 2. Build and copy
+
+On the laptop, in the checkout at the commit under test:
+
+```sh
+just build-darwin
+ssh charlie mkdir -p allmyram-sink-trial
+scp dist/darwin-arm64/allmyram charlie:allmyram-sink-trial/allmyram
+```
+
+## 3. Install and join
+
+On the laptop:
+
+```sh
+allmyram invite --sink
+```
+
+On `charlie`, pasting the invite at `Invite: `:
+
+```sh
+~/allmyram-sink-trial/allmyram install --role sink --name collector --join
+echo "exit $?"
+```
+
+Expected: the fingerprint, matching the laptop's (approve there; Touch ID
+asks once); `joined as collector`; a `warning: no DuckDB CLI` line if step 1
+found no `duckdb`; `sink: collecting`; `Its log:
+.../Library/Logs/allmyram-sink/sink.log`; the version; `exit 0`. On the
+laptop, `sink collector joined`, the runners reached, and no warning about
+the runner list (else run `allmyram sync-sink`).
+
+## 4. The agent and its files
+
+On `charlie`:
+
+```sh
+launchctl print gui/$(id -u)/name.allmyram.sink | grep -E '^\s*(state|pid) ='
+ls -la ~/Library/Application\ Support/allmyram-sink ~/Library/Application\ Support/allmyram-sink/state
+tail -n 20 ~/Library/Logs/allmyram-sink/sink.log
+```
+
+Expected: `state = running`; `state/` and the directory itself `drwx------`;
+the log has `sink collecting runners=N` with N the number of runners.
+
+## 5. Telemetry arrives
+
+Wait 2 minutes, then on `charlie`:
+
+```sh
+ls ~/Library/Application\ Support/allmyram-sink/data
+```
+
+Expected: `logs-*.jsonl` and `metrics-*.jsonl` files for this hour. On the
+laptop, `allmyram hoard` shows the sink and each runner `up`.
+
+## 6. The runner was left alone
+
+Rerun step 1's first two commands on `charlie`. Expected: the same `pid`
+and the same two checksums as before.
+
+## 7. Local Network
+
+On `charlie`:
+
+```sh
+tail -n 1000 ~/Library/Logs/allmyram-sink/sink.log | grep -c 'no route to host'
+```
+
+Record the count. Allow the sink in System Settings > Privacy & Security >
+Local Network (add `~/Library/Application Support/allmyram-sink/bin/allmyram`
+with + if it has no entry), then:
+
+```sh
+launchctl kickstart -k gui/$(id -u)/name.allmyram.sink
+```
+
+Run a short job on a runner on the same network as `charlie`, wait 2
+minutes, and count the failures in the lines the restart added. Expected:
+fewer than before, ideally 0. Record whether the list had an entry for the
+sink before you added one, and under what name.
+
+## 8. DuckDB
+
+If step 1 found no `duckdb`, first on the laptop:
+
+```sh
+allmyram sink-query runners
+```
+
+Expected: exit 1 with `DuckDB is not installed where the sink can run it`.
+Then on `charlie` run `brew install duckdb`, and with no restart run the
+query again. Expected: one JSON line per runner. Then copy `deploy/linux/sink.sql` from the checkout to `charlie` (`scp deploy/linux/sink.sql charlie:`), and on `charlie`, by hand:
+
+```sh
+echo 'from runners;' | duckdb -cmd "set variable sink_dir = '$HOME/Library/Application Support/allmyram-sink/data'" -cmd ".read sink.sql"
+```
+
+## 9. Upgrade and rename
+
+On `charlie`, the same binary again, as an upgrade:
+
+```sh
+~/allmyram-sink-trial/allmyram install --role sink; echo "exit $?"
+~/allmyram-sink-trial/allmyram install --role sink --name other; echo "exit $?"
+```
+
+Expected: the first stops and starts the sink, prints `sink: collecting`
+and exits 0; the second exits 1 with `this sink is joined as "collector"`
+and changes nothing (`launchctl print` still shows the sink running). Step
+7's count stays where it ended.
+
+## 10. Sleep and wake (optional)
+
+Put `charlie` to sleep for 10 minutes (Apple menu > Sleep), wake it, wait 2
+minutes and check the sink's log for runners reconnecting and `data/` for
+records from the sleep, as the runners resend them.
+
+## 11. Remove (only if the trial ends here)
+
+On the laptop: `allmyram remove collector`. On `charlie`:
+
+```sh
+launchctl bootout gui/$(id -u)/name.allmyram.sink
+rm ~/Library/LaunchAgents/name.allmyram.sink.plist
+rm -r ~/Library/Logs/allmyram-sink ~/Library/Application\ Support/allmyram-sink
+```
+
+Then rerun step 6. Expected: the runner unchanged.

@@ -49,9 +49,9 @@ shows tailcat's connection log: `invite` and `join` print it to stderr;
 | Command | Does |
 |---|---|
 | `runner` | the runner service; reads `--config`, default `/etc/allmyram/runner.json`; a Mac's LaunchAgent points it at the state directory's |
-| `join` | joins a Linux runner from an invite (`allmyram-warden install --join` runs it), or with `--sink` the sink |
+| `join` | joins a Linux runner from an invite (`allmyram-warden install --join` runs it), or with `--sink` a Linux sink (`allmyram-warden install --role sink --join` runs it) |
 | `sink` | the sink service |
-| `install` | installs, joins or upgrades a Mac runner, as the Mac's owner; macOS only (see [Mac runner](mac-runner.md#allmyram-install)) |
+| `install` | installs, joins or upgrades a Mac runner, or with `--role sink` a Mac sink, as the Mac's owner; macOS only (see [Mac runner](mac-runner.md#allmyram-install) and [Add the sink on a Mac](../how-to/collect-telemetry-with-a-sink.md#add-the-sink-on-a-mac)) |
 | `proxy` | the egress proxy alone, inside the Mac runner's VM: `--listen ADDR` (no wildcard) and `--pods DIR`, a file per pod IP naming its run |
 | `fetch` | downloads one file over HTTPS as an unprivileged user; the installer runs it for gVisor, so no network-facing code runs as root |
 | `git-ssh` | git's ssh during `run`; not for direct use |
