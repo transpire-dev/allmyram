@@ -219,10 +219,15 @@ func originPath(origin string) string {
 		return u.Path
 	}
 	// scp-like, [user@]host:path, has its ":" before any "/"; a host in
-	// brackets may hold ":" itself. Anything else is a local path.
+	// brackets, [user@][host]:path, may hold ":" itself. Anything else is a
+	// local path.
 	hostEnd := 0
-	if open := strings.Index(origin, "["); open >= 0 && !strings.Contains(origin[:open], "/") {
-		hostEnd = max(strings.Index(origin, "]"), 0)
+	host := origin
+	if _, h, ok := strings.Cut(origin, "@"); ok {
+		host = h
+	}
+	if close := strings.Index(host, "]:"); strings.HasPrefix(host, "[") && close > 0 {
+		hostEnd = len(origin) - len(host) + close
 	}
 	if i := strings.Index(origin[hostEnd:], ":"); i >= 0 && !strings.Contains(origin[:hostEnd+i], "/") {
 		return origin[hostEnd+i+1:]
