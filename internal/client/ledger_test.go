@@ -14,8 +14,10 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -350,10 +352,23 @@ func TestSubmitRecordIgnoresAnInterrupt(t *testing.T) {
 // A git that hangs leaves the repo details empty after the bound, rather
 // than holding up the submit.
 func TestSubmitRecordBoundsAHungGit(t *testing.T) {
+	// The fake git leaves a child that outlives it and holds its output
+	// open. The child notes its own pid, so the test can stop it even when
+	// git is killed the moment it forks.
 	bin := t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\nexec sleep 60\n"), 0o755); err != nil {
+	pids := filepath.Join(bin, "pids")
+	script := "#!/bin/sh\nsh -c 'echo $$ >> " + pids + "; exec sleep 60' &\nwait\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		b, _ := os.ReadFile(pids)
+		for _, f := range strings.Fields(string(b)) {
+			if pid, err := strconv.Atoi(f); err == nil {
+				_ = syscall.Kill(pid, syscall.SIGKILL)
+			}
+		}
+	})
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	defer func(d time.Duration) { repoDetailsTimeout = d }(repoDetailsTimeout)
 	repoDetailsTimeout = 100 * time.Millisecond

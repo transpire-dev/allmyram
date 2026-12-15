@@ -546,3 +546,11 @@ func TestOriginURLStripsAHelperURLsCredentialsAndQuery(t *testing.T) {
 		t.Errorf("OriginURL = %q, %v; want codecommit::https://example.org/x", got, err)
 	}
 }
+
+// A helper's command line that only mentions a URL is still a command line.
+func TestOriginURLKeepsOnlyTheHelperOfACommandWithAURL(t *testing.T) {
+	got, err := originOf(t, "ext::/usr/bin/env TOKEN=s3cret /opt/bin/git-proxy https://example.org/x.git")
+	if err != nil || got != "ext::" || strings.Contains(got, "s3cret") {
+		t.Errorf("OriginURL = %q, %v; want ext::", got, err)
+	}
+}

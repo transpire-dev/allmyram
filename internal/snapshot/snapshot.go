@@ -19,6 +19,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 )
 
 // withoutRepoSelection drops the variables that make git ignore -C and work on
@@ -42,6 +43,9 @@ func git(ctx context.Context, repoDir string, extraEnv []string, stdin io.Reader
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", repoDir}, args...)...)
 	cmd.Env = append(withoutRepoSelection(os.Environ()), extraEnv...)
 	cmd.Stdin = stdin
+	// Once ctx is done or git has exited, stop waiting soon for a child of
+	// git's that holds its output open, so a deadline on ctx holds.
+	cmd.WaitDelay = time.Second
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -142,13 +146,17 @@ func OriginURL(ctx context.Context, repoDir string) (string, error) {
 // remoteHelper matches the <transport> of git's <transport>::<address>.
 var remoteHelper = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9+.-]*$`)
 
+// urlStart matches an address that is a URL to git: <scheme>://.
+var urlStart = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*://`)
+
 // withoutCredentials is a git remote address without the parts that can hold
 // secrets (see OriginURL). Errors never quote the address, which may hold
 // them.
 func withoutCredentials(addr string) (string, error) {
 	if helper, inner, ok := strings.Cut(addr, "::"); ok && remoteHelper.MatchString(helper) {
-		if !strings.Contains(inner, "://") {
-			// A command line or other form only the helper understands.
+		if !urlStart.MatchString(inner) {
+			// A command line or other form only the helper understands,
+			// even one that mentions a URL.
 			return helper + "::", nil
 		}
 		inner, err := withoutCredentials(inner)
