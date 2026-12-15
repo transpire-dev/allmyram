@@ -289,6 +289,30 @@ func TestQueryTimesKeepTheirNanoseconds(t *testing.T) {
 	}
 }
 
+// Two heartbeats, or two frames, within one microsecond are told apart and
+// ordered by their nanoseconds.
+func TestQueryOrdersWithinAMicrosecond(t *testing.T) {
+	d := newTelemetryDir(t)
+	at := time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond)
+	earlier := hb(at.Add(100), 1<<30)
+	earlier.Runs = []telemetry.RunGauge{{RunID: runID(3), Memory: 3 << 20, CPU: time.Second}}
+	d.heartbeat("alpha", earlier)
+	latest := hb(at.Add(500), 1<<30)
+	latest.Runs = []telemetry.RunGauge{{RunID: runID(1), Memory: 1 << 20, CPU: time.Second}}
+	d.heartbeat("alpha", latest)
+	d.output("alpha", runID(2), crilog.Frame{Stream: "stdout", Data: []byte("first\n")}, at.Add(100))
+	d.output("alpha", runID(2), crilog.Frame{Stream: "stderr", Data: []byte("second\n")}, at.Add(500))
+	q := d.querier()
+
+	if rows := query[sinkquery.ActiveRun](t, q, sinkquery.Request{Name: sinkquery.Active}); len(rows) != 1 || rows[0].RunID != runID(1) {
+		t.Errorf("active = %+v; want run 1 alone, from the later heartbeat", rows)
+	}
+	rows := query[sinkquery.OutputFrame](t, q, outputRequest(2, 0, 0))
+	if len(rows) != 2 || rows[0].Text != "first\n" || rows[1].Text != "second\n" {
+		t.Errorf("output = %+v; want stdout's frame, then stderr's", rows)
+	}
+}
+
 func TestQueryRunsWithNoIDs(t *testing.T) {
 	q := &Querier{Dir: t.TempDir(), DuckDB: "/nonexistent/duckdb"}
 	out, err := q.Run(context.Background(), sinkquery.Request{Name: sinkquery.Runs})

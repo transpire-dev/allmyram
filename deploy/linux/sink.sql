@@ -229,7 +229,8 @@ listed as (
            max(p.value) filter (where p.name = 'allmyram.run.memory') as memory_bytes,
            max(p.value) filter (where p.name = 'allmyram.run.cpu_time') as cpu_seconds
     from metric_points p
-    join latest l on p.runner = l.runner and p.time = l.seen
+    -- By the nanoseconds: two heartbeats can fall in one microsecond.
+    join latest l on p.runner = l.runner and p.time_ns = l.seen_ns
     where p.name in ('allmyram.run.memory', 'allmyram.run.cpu_time')
     group by p.runner, p.run_id, l.seen, l.seen_ns
 )
@@ -378,15 +379,15 @@ order by run_id, finished;
 -- clock behaves.
 create or replace macro api_output(run, stdout_offset, stderr_offset, max_bytes) as table
 with deduped as (
-    select distinct on (stream, "offset") stream, "offset", bytes, time, time_ns, text, "binary"
+    select distinct on (stream, "offset") stream, "offset", bytes, time_ns, text, "binary"
     from job_output_containing(run)
     where run_id = run
       and "offset" >= case stream when 'stdout' then stdout_offset else stderr_offset end
-    order by stream, "offset", time
+    order by stream, "offset", time_ns
 ),
 frames as (
     select *,
-           max(time) over (partition by stream order by "offset" rows between unbounded preceding and current row)
+           max(time_ns) over (partition by stream order by "offset" rows between unbounded preceding and current row)
                as stream_time
     from deduped
 ),
