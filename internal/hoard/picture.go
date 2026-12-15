@@ -131,6 +131,7 @@ func (p *picture) ledgerLines(lines []ledger.Line, now time.Time) []Event {
 	p.refold()
 	var events []Event
 	done := map[int]bool{}
+	ended := map[string]bool{}
 	for _, l := range fresh {
 		i, ok := p.byKey[l.Key]
 		if !ok {
@@ -138,12 +139,24 @@ func (p *picture) ledgerLines(lines []ledger.Line, now time.Time) []Event {
 				continue
 			}
 		}
-		if !done[i] {
-			done[i] = true
-			events = append(events, p.send(viewerIdentity(p.runs[i]), p.ledgerRun(i, now), now))
+		if done[i] {
+			continue
+		}
+		done[i] = true
+		r := p.runs[i]
+		if alias := "run " + r.RunID; r.Key != "" && r.RunID != "" {
+			if _, ok := p.held[alias]; ok {
+				// Shown as from elsewhere before the ledger named its
+				// key: drop that entry, the keyed one replaces it.
+				events = append(events, p.dropElsewhere(alias, now))
+			}
+		}
+		events = append(events, p.send(viewerIdentity(r), p.ledgerRun(i, now), now))
+		if r.State == ledger.StateEnded && r.RunID != "" {
+			ended[r.RunID] = true
 		}
 	}
-	return events
+	return append(events, p.runnersListing(ended, now)...)
 }
 
 // settleDue is the laptop's time when the runners a young sink has not
@@ -203,26 +216,27 @@ func (p *picture) snapshot(l sinkquery.FollowLine, now time.Time) ([]Event, []st
 			}
 		}
 	}
+	wasLive := map[string]bool{} // this laptop's runs last sent live that the snapshot does not list
 	for _, id := range slices.Sorted(maps.Keys(p.held)) {
 		was := p.held[id]
 		if listed[id] || was.State != StateRunning && was.State != StateUnknown {
 			continue
 		}
 		if i, ok := p.byID[was.RunID]; ok && viewerIdentity(p.runs[i]) == id {
+			wasLive[id] = true
 			events = append(events, p.send(id, p.ledgerRun(i, now), now))
 			continue
 		}
-		// A run from elsewhere that is no longer listed has ended: sent
-		// once more as ended, with no end, so a viewer drops it.
-		gone := Run{Run: ledger.Run{RunID: was.RunID, Runner: was.Runner, State: ledger.StateEnded}, Elsewhere: was.Elsewhere}
-		events = append(events, Event{Type: EventRun, Time: Time{now}, Run: &gone})
-		delete(p.held, id)
-		p.endedElsewhere[was.RunID] = true
+		events = append(events, p.dropElsewhere(id, now))
 	}
 
+	// A run last sent live is asked about whatever its age: a long run
+	// that ended while watch was away would otherwise stay started.
 	var ask []string
 	for _, r := range p.runs {
-		if r.State == ledger.StateStarted && sinkquery.ValidRunID(r.RunID) && !listed[viewerIdentity(r)] && !r.Earliest().Before(now.Add(-pictureSpan)) {
+		id := viewerIdentity(r)
+		if r.State == ledger.StateStarted && sinkquery.ValidRunID(r.RunID) && !listed[id] &&
+			(wasLive[id] || !r.Earliest().Before(now.Add(-pictureSpan))) {
 			ask = append(ask, r.RunID)
 		}
 	}
@@ -289,7 +303,8 @@ func (p *picture) runEnd(e sinkquery.RunEnd, now time.Time) ([]Event, []ledger.L
 			p.refold()
 			i = p.byID[e.RunID]
 		}
-		return []Event{p.send(viewerIdentity(p.runs[i]), p.ledgerRun(i, now), now)}, save
+		events := []Event{p.send(viewerIdentity(p.runs[i]), p.ledgerRun(i, now), now)}
+		return append(events, p.runnersListing(map[string]bool{e.RunID: true}, now)...), save
 	}
 	if p.known[e.RunID] {
 		return nil, nil // this laptop's run, older than the picture's lines
@@ -298,7 +313,33 @@ func (p *picture) runEnd(e sinkquery.RunEnd, now time.Time) ([]Event, []ledger.L
 	fillFigures(&r, now)
 	delete(p.held, "run "+e.RunID)
 	p.endedElsewhere[e.RunID] = true
-	return []Event{{Type: EventRun, Time: Time{now}, Run: &r}}, nil
+	events := []Event{{Type: EventRun, Time: Time{now}, Run: &r}}
+	return append(events, p.runnersListing(map[string]bool{e.RunID: true}, now)...), nil
+}
+
+// dropElsewhere is the last event of the run from elsewhere held as id,
+// which the sink no longer lists: ended, with no end, so a viewer drops
+// it. The picture does not know it ended, so a later listing, as from a
+// sink that restarted, brings it back.
+func (p *picture) dropElsewhere(id string, now time.Time) Event {
+	was := p.held[id]
+	gone := Run{Run: ledger.Run{RunID: was.RunID, Runner: was.Runner, State: ledger.StateEnded}, Elsewhere: was.Elsewhere}
+	delete(p.held, id)
+	return Event{Type: EventRun, Time: Time{now}, Run: &gone}
+}
+
+// runnersListing is a runner event for each of the laptop's runners whose
+// latest heartbeat lists one of runIDs: an ending takes the run out of its
+// active runs, and can change its state from lost to quiet.
+func (p *picture) runnersListing(runIDs map[string]bool, now time.Time) []Event {
+	var events []Event
+	for _, r := range p.health(now).Runners {
+		h := p.runners[r.Name]
+		if h != nil && slices.ContainsFunc(h.hb.ActiveRuns, func(a sinkquery.HeartbeatRun) bool { return runIDs[a.RunID] }) {
+			events = append(events, Event{Type: EventRunner, Time: Time{now}, Runner: &r})
+		}
+	}
+	return events
 }
 
 // health is the hoard's health as the picture has it at the laptop's now.

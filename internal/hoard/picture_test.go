@@ -442,17 +442,19 @@ func TestPictureSnapshotSettlesRunsThatVanished(t *testing.T) {
 	lines = append(lines, startedRun("k4", rid(4), testNow.Add(-30*time.Minute))...)
 	lines = append(lines, clientEndLine("k4", rid(4), "alpha", testNow.Add(-20*time.Minute), ledger.End{State: "exited", Reason: "Completed"}))
 	lines = append(lines, startedRun("k5", rid(5), testNow.Add(-9*24*time.Hour))...)
+	// k6 is as old, and was seen running.
+	lines = append(lines, startedRun("k6", rid(6), testNow.Add(-9*24*time.Hour))...)
 	p := newTestPicture(lines...)
-	events, _, _ := p.follow(snapshotLine(sinkNow, sinkNow.Add(-time.Hour), beat("alpha", sinkNow, hbRun(rid(1)), hbRun(rid(2)), hbRun(rid(9)))), testNow)
-	checkEvents(t, events, "snapshot", "run k1 running", "run k2 running", "run "+rid(9)+" running")
+	events, _, _ := p.follow(snapshotLine(sinkNow, sinkNow.Add(-time.Hour), beat("alpha", sinkNow, hbRun(rid(1)), hbRun(rid(2)), hbRun(rid(6)), hbRun(rid(9)))), testNow)
+	checkEvents(t, events, "snapshot", "run k1 running", "run k2 running", "run k6 running", "run "+rid(9)+" running")
 
 	// After a reconnect, only k2 is still listed.
 	events, save, ask := p.follow(snapshotLine(sinkNow.Add(time.Minute), sinkNow.Add(-time.Hour), beat("alpha", sinkNow.Add(time.Minute), hbRun(rid(2)))), testNow.Add(time.Minute))
-	checkEvents(t, events, "snapshot", "run k1 started", "run "+rid(9)+" ended")
+	checkEvents(t, events, "snapshot", "run k1 started", "run k6 started", "run "+rid(9)+" ended")
 	if len(save) != 0 {
 		t.Errorf("save = %+v; want nothing", save)
 	}
-	if want := []string{rid(3), rid(1)}; !slices.Equal(ask, want) {
+	if want := []string{rid(3), rid(1), rid(6)}; !slices.Equal(ask, want) {
 		t.Errorf("ask = %v; want %v, newest first", ask, want)
 	}
 	if r := runEvent(t, events, "k1"); r.Live != nil || r.Submit == nil {
@@ -462,9 +464,42 @@ func TestPictureSnapshotSettlesRunsThatVanished(t *testing.T) {
 		t.Errorf("%s = %s; want ended from elsewhere, with no end and no live", rid(9), mustJSON(t, r))
 	}
 
-	// The run from elsewhere is gone: listing it again does not bring it
-	// back.
+	// The picture does not know the run from elsewhere ended: a sink that
+	// restarted lists it again, and it is back.
 	events, _, _ = p.follow(snapshotLine(sinkNow.Add(2*time.Minute), sinkNow.Add(-time.Hour), beat("alpha", sinkNow.Add(2*time.Minute), hbRun(rid(2)), hbRun(rid(9)))), testNow)
+	checkEvents(t, events, "snapshot", "run "+rid(9)+" running")
+}
+
+func TestPictureEndingUpdatesTheRunnerListingIt(t *testing.T) {
+	started := testNow.Add(-30 * time.Minute)
+	lines := append(startedRun("k1", rid(1), started.Add(-time.Minute)), startedRun("k2", rid(2), started)...)
+	p := newTestPicture(lines...)
+	// alpha's heartbeat is five minutes old: lost, with k1 and k2 in flight.
+	followLine(t, p, snapshotLine(sinkNow, sinkNow.Add(-time.Hour), beat("alpha", sinkNow.Add(-5*time.Minute), hbRun(rid(1)), hbRun(rid(2)))), testNow)
+
+	events, _, _ := p.follow(runEndLine(sinkEnd(rid(1), started)), testNow)
+	checkEvents(t, events, "run k1 ended", "runner alpha lost")
+	if a := runnerEvent(t, events, "alpha"); len(a.ActiveRuns) != 1 || a.ActiveRuns[0].RunID != rid(2) {
+		t.Errorf("alpha's active runs = %+v; want k2's alone", a.ActiveRuns)
+	}
+	// This laptop saw k2 end: alpha has nothing in flight and is quiet.
+	end := clientEndLine("k2", rid(2), "alpha", testNow, ledger.End{State: "exited", Reason: "Completed"})
+	checkEvents(t, p.ledgerLines([]ledger.Line{end}, testNow), "run k2 ended", "runner alpha quiet")
+}
+
+func TestPictureLedgerNamingARunShownFromElsewhereDropsThatEntry(t *testing.T) {
+	// The reply to k1's submit is late: the sink lists its run first.
+	p := newTestPicture(submitLine("k1", "alpha", "repo-a", testNow.Add(-time.Minute)))
+	events := followLine(t, p, snapshotLine(sinkNow, sinkNow.Add(-time.Hour), beat("alpha", sinkNow, hbRun(rid(1)))), testNow)
+	checkEvents(t, events, "snapshot", "run "+rid(1)+" running")
+
+	events = p.ledgerLines([]ledger.Line{startedLine("k1", rid(1), "alpha", testNow)}, testNow)
+	checkEvents(t, events, "run "+rid(1)+" ended", "run k1 running")
+	if r := runEvent(t, events, rid(1)); r.End != nil || r.Live != nil {
+		t.Errorf("the dropped entry = %s; want no end and no live", mustJSON(t, r))
+	}
+	// A later snapshot still listing it sends nothing more for it.
+	events, _, _ = p.follow(snapshotLine(sinkNow.Add(time.Minute), sinkNow.Add(-time.Hour), beat("alpha", sinkNow.Add(time.Minute), hbRun(rid(1)))), testNow)
 	checkEvents(t, events, "snapshot")
 }
 
