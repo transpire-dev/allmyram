@@ -10,7 +10,9 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net/url"
 	"path"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -205,26 +207,35 @@ func repoName(s *ledger.Submit) string {
 // git@example.org:team/x.git or helper::https://example.org/team/x.git.
 // It is "" for an origin with no path.
 func originPath(origin string) string {
-	// A remote helper's transport, helper::address, comes first. A "::"
-	// after a "/" is part of the path.
-	if i := strings.Index(origin, "::"); i >= 0 && !strings.Contains(origin[:i], "/") {
-		origin = origin[i+2:]
+	// The forms are git's, read as snapshot.OriginURL reads them.
+	if helper, inner, ok := strings.Cut(origin, "::"); ok && remoteHelperName.MatchString(helper) {
+		origin = inner
 	}
-	if i := strings.Index(origin, "://"); i >= 0 {
-		// A URL: the path starts at the first "/" after the host.
-		rest := origin[i+3:]
-		j := strings.Index(rest, "/")
-		if j < 0 {
+	if urlScheme.MatchString(origin) {
+		u, err := url.Parse(origin)
+		if err != nil {
 			return ""
 		}
-		return rest[j+1:]
+		return u.Path
 	}
-	// scp-like, host:path, has its ":" before any "/"; a local path has no ":".
-	if i := strings.Index(origin, ":"); i >= 0 && !strings.Contains(origin[:i], "/") {
-		return origin[i+1:]
+	// scp-like, [user@]host:path, has its ":" before any "/"; a host in
+	// brackets may hold ":" itself. Anything else is a local path.
+	hostEnd := 0
+	if open := strings.Index(origin, "["); open >= 0 && !strings.Contains(origin[:open], "/") {
+		hostEnd = max(strings.Index(origin, "]"), 0)
+	}
+	if i := strings.Index(origin[hostEnd:], ":"); i >= 0 && !strings.Contains(origin[:hostEnd+i], "/") {
+		return origin[hostEnd+i+1:]
 	}
 	return origin
 }
+
+// remoteHelperName and urlScheme start a remote helper's address,
+// helper::address, and a URL, as git reads them.
+var (
+	remoteHelperName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9+.-]*$`)
+	urlScheme        = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*://`)
+)
 
 func orDash(s string) string {
 	if s == "" {
