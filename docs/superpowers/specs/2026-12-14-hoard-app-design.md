@@ -235,11 +235,16 @@ My calls:
 
 - It listens on loopback only, on a port it picks unless `--listen` says
   otherwise, and prints one JSON line with its address and a random token
-  when ready. Every request must carry the token as a bearer header, and the
-  `Host` header must be the loopback address. That keeps other local users
+  when ready. Every request must carry the token in an `Allmyram-Token`
+  header, and the `Host` header must be the loopback address. The header is
+  our own because Apple lists `Authorization` as reserved for URLSession and
+  says its handling may change; the spike (below) found it works today. That keeps other local users
   and web pages in a browser out.
 - The Mac app starts `serve` as a child and reads that line. No fixed port,
-  no token file, and it stops when the app quits. A later web app would
+  no token file, and it stops when the app quits. `serve` also exits when its
+  standard input closes: the app gives it a pipe, so a killed app does not
+  leave it running. The spike showed the child outliving a killed app without
+  this, and gone within two seconds with it. A later web app would
   start it with `--listen` and its own way of handing over the token; that
   is not designed here.
 - The event stream is a WebSocket over plain HTTP/1.1 (decided with Gavin,
@@ -248,8 +253,8 @@ My calls:
   certificate on loopback that nothing here can issue. A WebSocket has
   neither problem, and Swift and browsers both have a client built in. Every
   new connection starts with the snapshot, so there is no replay. The token
-  cannot ride in a header from a browser; the Mac app sends it as the bearer
-  header, and how a web page sends it is left with the web app.
+  cannot ride in a header from a browser; the Mac app sends it in the
+  `Allmyram-Token` header, and how a web page sends it is left with the web app.
 - Go's standard library has no WebSocket server. The builder picks a small
   maintained library (`coder/websocket` is the likely one) after reading its
   current state, per the repo's rule of preferring small libraries.
@@ -300,11 +305,17 @@ that pass.
 My calls:
 
 - The app lives in `app/macos/` as a Swift package, built with `swift build`
-  from a `just` recipe, so no Xcode project file is checked in. The builder
-  confirms a menu bar app with notifications can be built and run that way;
-  if it cannot, an Xcode project is the fallback and that goes back to Gavin.
-  A menu bar item and notifications need an app bundle, so the recipe wraps
-  the built binary in a minimal `.app` directory.
+  from a `just` recipe, so no Xcode project file is checked in. A spike
+  (2026-12-14, `spike/mac-app/` on `wip/mac-app-spike`, not merged) showed
+  this works: the recipe wraps the built binary in a minimal `.app`
+  directory, writes its `Info.plist`, then signs the bundle ad hoc
+  (`codesign --force --sign -`). Without that signature the notification
+  prompt never appears. No certificate or entitlement is needed on the
+  owner's own Mac. The spike saw the menu bar item and the WebSocket work;
+  nobody has yet seen a banner, the menu or the window, which need a click.
+- The app asks for notification permission once and keeps running until the
+  owner answers. Quitting with the prompt still up leaves the app denied
+  with no second prompt.
 - It finds `allmyram` on the PATH or at a path in its settings.
 - Tests: the view models are tested against recorded API JSON. The app's
   look is Gavin's to judge from mockups before it is built.
