@@ -273,9 +273,12 @@ func writeWeek(t *testing.T, config string, week time.Time, lines ...ledger.Line
 // submit is in the window, and left out when it is not.
 func TestRunsRunAcrossWeeks(t *testing.T) {
 	now := time.Now()
+	// Read picks weeks by file name. A file named for two weeks back is
+	// before the cutoff's week of every window below, on any weekday, so
+	// only reading every week finds the submit it holds.
 	spanning := func(t *testing.T) string {
 		config := ledgerConfig(t)
-		writeWeek(t, config, now.AddDate(0, 0, -7),
+		writeWeek(t, config, now.AddDate(0, 0, -14),
 			submitted(48*time.Hour, "k-span", "alpha", "rk", "make", "span"),
 			startedLine(48*time.Hour-time.Minute, "k-span", "run-span", "alpha"),
 		)
@@ -366,6 +369,14 @@ func TestRunsRepoName(t *testing.T) {
 		{"git@example.org:x.git", "", "x"},
 		{"https://example.org/team/x/", "", "x"},
 		{"https://example.org/team/x", "", "x"},
+		{"https://example.org/team/a::b.git", "", "a::b"},
+		{"ssh://git@example.org:2222/team/x.git", "", "x"},
+		{"https://example.org:8443/", "/home/me/src/y", "y"},
+		{"https://example.org", "/home/me/src/y", "y"},
+		{"/srv/git/x.git", "", "x"},
+		{"file:///srv/git/x.git", "", "x"},
+		{"ext::", "/home/me/src/y", "y"},
+		{"remote-helper::https://example.org/team/x.git", "", "x"},
 		{"", "/home/me/src/y", "y"},
 		{"", "", "-"},
 		{"", "/", "-"},

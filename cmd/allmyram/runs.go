@@ -191,16 +191,39 @@ func repoName(s *ledger.Submit) string {
 	if s == nil {
 		return "-"
 	}
-	// An scp-like origin, git@example.org:team/x.git, has ":" before its
-	// path, which may have no "/".
-	origin := strings.TrimRight(s.Origin, "/")
-	if name := strings.TrimSuffix(origin[strings.LastIndexAny(origin, "/:")+1:], ".git"); name != "" {
+	if name := strings.TrimSuffix(path.Base(originPath(s.Origin)), ".git"); name != "" && name != "." && name != "/" {
 		return name
 	}
 	if base := path.Base(s.RepoPath); base != "." && base != "/" {
 		return base
 	}
 	return "-"
+}
+
+// originPath is the repository path in a git origin, without its transport
+// or host: team/x.git from https://example.org/team/x.git,
+// git@example.org:team/x.git or helper::https://example.org/team/x.git.
+// It is "" for an origin with no path.
+func originPath(origin string) string {
+	// A remote helper's transport, helper::address, comes first. A "::"
+	// after a "/" is part of the path.
+	if i := strings.Index(origin, "::"); i >= 0 && !strings.Contains(origin[:i], "/") {
+		origin = origin[i+2:]
+	}
+	if i := strings.Index(origin, "://"); i >= 0 {
+		// A URL: the path starts at the first "/" after the host.
+		rest := origin[i+3:]
+		j := strings.Index(rest, "/")
+		if j < 0 {
+			return ""
+		}
+		return rest[j+1:]
+	}
+	// scp-like, host:path, has its ":" before any "/"; a local path has no ":".
+	if i := strings.Index(origin, ":"); i >= 0 && !strings.Contains(origin[:i], "/") {
+		return origin[i+1:]
+	}
+	return origin
 }
 
 func orDash(s string) string {
