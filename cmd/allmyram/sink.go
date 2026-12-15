@@ -47,7 +47,7 @@ const (
 )
 
 func runSink(args []string, stderr io.Writer) int {
-	fs := newFlagSet("sink", "to run the sink, which collects the runners' telemetry, on an always-on machine that joined through `sudo allmyram-warden install --role sink --name NAME --join`. It dials every runner the laptop listed, stores what they send as OTLP JSON lines in hourly files under --dir, and serves the laptop over tailcat, until SIGINT or SIGTERM. It needs no root.", stderr)
+	fs := newFlagSet("sink", "to run the sink, which collects the runners' telemetry, on an always-on machine that joined through `sudo allmyram-warden install --role sink --name NAME --join` (`allmyram install --role sink --name NAME --join` on a Mac). It dials every runner the laptop listed, stores what they send as OTLP JSON lines in hourly files under --dir, and serves the laptop over tailcat, until SIGINT or SIGTERM. It needs no root.", stderr)
 	name := fs.String("name", "", "the sink's name, as it joined")
 	stateDir := fs.String("state-dir", "", "the state directory `allmyram join --sink` wrote: trust.json, host_key, host-cert.pub, revocations, tailcat-key.json, tailcat-client.json; the runner list is kept there as runners.json")
 	dataDir := fs.String("dir", "", "the directory for the telemetry files (logs-*.jsonl, metrics-*.jsonl), created if missing")
@@ -91,7 +91,7 @@ type sinkState struct {
 // certificate and revocations from stateDir.
 func loadSinkState(stateDir string) (sinkState, error) {
 	notJoined := func(path string) error {
-		return fmt.Errorf("this sink has not joined: run `%s` (no %s)", sinkInstallCommand("NAME"), path)
+		return fmt.Errorf("this sink has not joined (no %s): run %s", path, sinkInstallCommand("NAME"))
 	}
 	trustPath := filepath.Join(stateDir, hosttrust.TrustFileName)
 	b, err := os.ReadFile(trustPath)

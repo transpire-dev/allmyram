@@ -608,13 +608,13 @@ func TestSinkJoinAdviceNamesTheInstallCommand(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, _, err := previousTrust(trustPath, t.TempDir(), trust.RoleSink, io.Discard)
-	const install = "sudo allmyram-warden install --role sink --name NAME --join"
-	if err == nil || !strings.Contains(err.Error(), "move it aside and rerun `"+install+"`") || strings.Contains(err.Error(), "join --sink") {
+	const install = "`sudo allmyram-warden install --role sink --name NAME --join` (`allmyram install --role sink --name NAME --join` on a Mac)"
+	if err == nil || !strings.Contains(err.Error(), "move it aside and rerun "+install) || strings.Contains(err.Error(), "join --sink") {
 		t.Errorf("previousTrust error for a sink = %v, want it to rerun %q", err, install)
 	}
 
 	got := rejoinAdvice(trust.RoleSink, "collector")
-	want := "run `allmyram invite --sink` and `sudo allmyram-warden install --role sink --name collector --join` again"
+	want := "run `allmyram invite --sink` and `sudo allmyram-warden install --role sink --name collector --join` (`allmyram install --role sink --name collector --join` on a Mac) again"
 	if got != want {
 		t.Errorf("rejoinAdvice for a sink = %q, want %q", got, want)
 	}

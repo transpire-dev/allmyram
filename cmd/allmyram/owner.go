@@ -72,13 +72,13 @@ func runInit(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "dropped runners trusted under the old setup; rejoin each with `%s` and `allmyram-warden install --join` (`allmyram install --join` on a Mac): %s\n", laptopdir.Command(path, "invite"), strings.Join(res.DroppedRunners, ", "))
 	}
 	if len(res.DroppedSinks) > 0 {
-		fmt.Fprintf(stdout, "dropped sinks trusted under the old setup; rejoin each with `%s` and `"+sinkInstallCommand("NAME")+"`: %s\n", laptopdir.Command(path, "invite", "--sink"), strings.Join(res.DroppedSinks, ", "))
+		fmt.Fprintf(stdout, "dropped sinks trusted under the old setup; rejoin each with `%s` and "+sinkInstallCommand("NAME")+": %s\n", laptopdir.Command(path, "invite", "--sink"), strings.Join(res.DroppedSinks, ", "))
 	}
 	return 0
 }
 
 func runInvite(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	fs := newFlagSet("invite", "on the laptop to add a runner, or to rejoin one. It prints an invite: a secret to paste into `sudo allmyram-warden install --name NAME --join` on a Linux runner, or `allmyram install --name NAME --join` on a Mac, within 15 minutes. When the runner connects, check that both screens show the same fingerprint, then approve; once it joins, the laptop gives it the sink record, if it holds one, as soon as its service answers. With --sink it invites the sink instead, which collects the runners' telemetry: paste the invite into `sudo allmyram-warden install --role sink --name NAME --join` there, and once it joins the owner key signs a record making it the runners' sink (one Touch ID prompt), which goes to every runner, and the laptop sends the sink the runner list once its service answers. It needs a terminal, since nothing else can approve.", stderr)
+	fs := newFlagSet("invite", "on the laptop to add a runner, or to rejoin one. It prints an invite: a secret to paste into `sudo allmyram-warden install --name NAME --join` on a Linux runner, or `allmyram install --name NAME --join` on a Mac, within 15 minutes. When the runner connects, check that both screens show the same fingerprint, then approve; once it joins, the laptop gives it the sink record, if it holds one, as soon as its service answers. With --sink it invites the sink instead, which collects the runners' telemetry: paste the invite into `sudo allmyram-warden install --role sink --name NAME --join` there (`allmyram install --role sink --name NAME --join` on a Mac), and once it joins the owner key signs a record making it the runners' sink (one Touch ID prompt), which goes to every runner, and the laptop sends the sink the runner list once its service answers. It needs a terminal, since nothing else can approve.", stderr)
 	configPath := configFlag(fs)
 	sink := fs.Bool("sink", false, "invite the sink rather than a runner")
 	verbose := verboseFlag(fs)
@@ -196,7 +196,7 @@ func reportInvite(configPath string, p join.Pending, err error, stdout, stderr i
 		fmt.Fprintf(stdout, "%s joined\n", p.Name)
 		return 0
 	case errors.Is(err, join.ErrAckLost) && sink:
-		fmt.Fprintf(stderr, "allmyram invite: %v\nIf allmyram-warden install on %s did not finish, run `%s` and `%s` again.\n", err, p.Name, laptopdir.Command(configPath, "invite", "--sink"), sinkInstallCommand(p.Name))
+		fmt.Fprintf(stderr, "allmyram invite: %v\nIf the install on %s did not finish, run `%s` and %s again.\n", err, p.Name, laptopdir.Command(configPath, "invite", "--sink"), sinkInstallCommand(p.Name))
 		return 0
 	case errors.Is(err, join.ErrAckLost):
 		fmt.Fprintf(stderr, "allmyram invite: %v\nIf allmyram-warden install on %s did not finish, run `%s` and `allmyram-warden install --join` again. On a Mac, `allmyram install --join` takes the place of allmyram-warden install.\n", err, p.Name, laptopdir.Command(configPath, "invite"))
@@ -556,7 +556,7 @@ func runSyncSink(args []string, stdout, stderr io.Writer) int {
 // to paste it.
 func inviteOutput(sink bool, invite join.Invite) string {
 	if sink {
-		return fmt.Sprintf("invite (a secret until it is used; paste it into `%s` on the sink within %s):\n%s\n", sinkInstallCommand("NAME"), owner.InviteWait, invite)
+		return fmt.Sprintf("invite (a secret until it is used; paste it into %s on the sink within %s):\n%s\n", sinkInstallCommand("NAME"), owner.InviteWait, invite)
 	}
 	return fmt.Sprintf("invite (a secret until it is used; paste it into allmyram-warden install --join on the runner, or allmyram install --join on a Mac, within %s):\n%s\n", owner.InviteWait, invite)
 }
