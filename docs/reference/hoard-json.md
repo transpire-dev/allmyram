@@ -153,7 +153,7 @@ event.
 |---|---|---|---|
 | `snapshot` | `health`: a whole [`Health`](#health) | first on every connection to the sink, and so after every reconnect | replaces everything it holds about the runners, the sink and the certificates |
 | `runner` | `runner`: one runner, as in `Health`'s `runners` | a heartbeat from it arrives; or its state changes to `quiet` or `lost` | replaces that runner by `name` |
-| `run` | `run`: one [`Run`](#run), as in `RunList`'s `runs` | this laptop's ledger gains a line for it; a heartbeat first lists it; the sink sees it end; its runner goes quiet while it runs (state `unknown`); a snapshot changes it, as below | replaces that run, or adds it. A run's identity is its `key` when it has one (every run this laptop sent, from before it has a `run_id`), else its `run_id` (a run from elsewhere) |
+| `run` | `run`: one [`Run`](#run), as in `RunList`'s `runs` | this laptop's ledger gains a line for it; a heartbeat first lists it; the sink sees it end; its runner goes quiet while it runs (state `unknown`); a snapshot changes it, as below | replaces that run, or adds it. A run's identity is its `key` when it has one (every run this laptop sent, from before it has a `run_id`), else its `run_id` (a run from elsewhere). An event that carries both `key` and `run_id` also replaces any row the viewer holds under that `run_id` alone |
 | `disconnected` | `error`: why, in words | the stream to the sink is lost, or could not be opened | marks its picture stale, and keeps showing it |
 | `connected` | nothing more | the stream is back; a `snapshot` follows at once | waits for the snapshot |
 

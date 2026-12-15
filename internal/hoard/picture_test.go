@@ -305,27 +305,33 @@ func TestPictureRunEndIsSavedOnceAndShown(t *testing.T) {
 		t.Fatalf("save = %+v, ask %v; want sinkEndLine's line alone", save, ask)
 	}
 
-	// The saved line read back from the ledger is shown, not saved again.
-	checkEvents(t, p.ledgerLines(save, testNow), "run k1 ended")
-	checkEvents(t, followLine(t, p, runEndLine(end), testNow), "run k1 ended")
+	// The saved line read back from the ledger, and the same ending sent
+	// again, as a sink resending its backlog does, change nothing: no
+	// event, no save. Nor does another ending for the ended run.
+	checkEvents(t, p.ledgerLines(save, testNow))
+	checkEvents(t, followLine(t, p, runEndLine(end), testNow))
+	other := end
+	other.Reason, other.ExitCode = "Failed", 1
+	checkEvents(t, followLine(t, p, runEndLine(other), testNow))
 
-	// A run from elsewhere is shown and not saved.
+	// A run from elsewhere is shown once and not saved.
 	checkEvents(t, followLine(t, p, runEndLine(sinkEnd(rid(8), started)), testNow), "run "+rid(8)+" ended")
+	checkEvents(t, followLine(t, p, runEndLine(sinkEnd(rid(8), started)), testNow))
 
 	// An ending with no finished time is neither.
 	unfinished := sinkEnd(rid(1), started)
 	unfinished.Finished = nil
 	checkEvents(t, followLine(t, p, runEndLine(unfinished), testNow))
-	other := newTestPicture(startedRun("k2", rid(2), started)...)
+	p2 := newTestPicture(startedRun("k2", rid(2), started)...)
 	unfinished.RunID = rid(2)
-	checkEvents(t, followLine(t, other, runEndLine(unfinished), testNow))
+	checkEvents(t, followLine(t, p2, runEndLine(unfinished), testNow))
 }
 
 func TestPictureRunEndOfARunTheLedgerEndedFromTheSinkIsNotSaved(t *testing.T) {
 	started := testNow.Add(-30 * time.Minute)
 	end := sinkEnd(rid(1), started)
 	p := newTestPicture(append(startedRun("k1", rid(1), started.Add(-time.Minute)), sinkEndLine(end))...)
-	checkEvents(t, followLine(t, p, runEndLine(end), testNow), "run k1 ended")
+	checkEvents(t, followLine(t, p, runEndLine(end), testNow))
 }
 
 func TestPictureRunnerQuietMakesRunsUnknown(t *testing.T) {
@@ -487,16 +493,18 @@ func TestPictureEndingUpdatesTheRunnerListingIt(t *testing.T) {
 	checkEvents(t, p.ledgerLines([]ledger.Line{end}, testNow), "run k2 ended", "runner alpha quiet")
 }
 
-func TestPictureLedgerNamingARunShownFromElsewhereDropsThatEntry(t *testing.T) {
+func TestPictureLateReplyRunCarriesKeyAndRunID(t *testing.T) {
 	// The reply to k1's submit is late: the sink lists its run first.
 	p := newTestPicture(submitLine("k1", "alpha", "repo-a", testNow.Add(-time.Minute)))
 	events := followLine(t, p, snapshotLine(sinkNow, sinkNow.Add(-time.Hour), beat("alpha", sinkNow, hbRun(rid(1)))), testNow)
 	checkEvents(t, events, "snapshot", "run "+rid(1)+" running")
 
+	// The keyed event carries the run ID too, so a viewer replaces the
+	// row it holds under the run ID alone.
 	events = p.ledgerLines([]ledger.Line{startedLine("k1", rid(1), "alpha", testNow)}, testNow)
-	checkEvents(t, events, "run "+rid(1)+" ended", "run k1 running")
-	if r := runEvent(t, events, rid(1)); r.End != nil || r.Live != nil {
-		t.Errorf("the dropped entry = %s; want no end and no live", mustJSON(t, r))
+	checkEvents(t, events, "run k1 running")
+	if r := runEvent(t, events, "k1"); r.Key != "k1" || r.RunID != rid(1) || r.Elsewhere {
+		t.Errorf("k1 = %s; want key k1 and run ID %s, not from elsewhere", mustJSON(t, r), rid(1))
 	}
 	// A later snapshot still listing it sends nothing more for it.
 	events, _, _ = p.follow(snapshotLine(sinkNow.Add(time.Minute), sinkNow.Add(-time.Hour), beat("alpha", sinkNow.Add(time.Minute), hbRun(rid(1)))), testNow)
@@ -511,5 +519,52 @@ func TestPictureSnapshotTakesNewExpiries(t *testing.T) {
 	events := followLine(t, p, snapshotLine(sinkNow, sinkNow.Add(-time.Hour)), testNow)
 	if d := events[0].Health.Laptop.DayKey.DaysLeft; d == nil || *d != 2 {
 		t.Errorf("day key days left = %v; want 2", d)
+	}
+}
+
+func TestPictureTrimsRunsThatEndedLongAgo(t *testing.T) {
+	end := ledger.End{State: "exited", Reason: "Completed"}
+	var old []ledger.Line
+	for i := range 50 {
+		at := testNow.Add(-10*24*time.Hour + time.Duration(i)*time.Minute)
+		key := fmt.Sprintf("old%d", i)
+		old = append(old, startedRun(key, rid(100+i), at)...)
+		old = append(old, clientEndLine(key, rid(100+i), "alpha", at.Add(2*time.Minute), end))
+	}
+	// k0 ended 7 days ago and is kept; k1 still runs.
+	current := append(startedRun("k0", rid(2), testNow.Add(-7*24*time.Hour)), clientEndLine("k0", rid(2), "alpha", testNow.Add(-7*24*time.Hour+time.Hour), end))
+	current = append(current, startedRun("k1", rid(1), testNow.Add(-time.Hour))...)
+	p := newTestPicture(append(slices.Clone(old), current...)...)
+	twin := newTestPicture(current...)
+	clock := testNow
+	p.clock = func() time.Time { return clock }
+	twin.clock = p.clock
+	before := len(p.lines)
+
+	followLine(t, p, snapshotLine(sinkNow, sinkNow.Add(-time.Hour)), testNow)
+	clock = testNow.Add(59 * time.Minute)
+	p.ledgerLines(nil, clock)
+	if len(p.lines) != before {
+		t.Fatalf("%d lines held within the hour; want %d", len(p.lines), before)
+	}
+	clock = testNow.Add(61 * time.Minute)
+	p.ledgerLines(nil, clock)
+	if len(p.lines) != len(current) {
+		t.Errorf("%d lines held after the hour; want %d, k0's and k1's", len(p.lines), len(current))
+	}
+	if len(p.seen) != len(current) {
+		t.Errorf("%d lines seen after the hour; want %d", len(p.seen), len(current))
+	}
+
+	// k1's events are as a picture that never held the old runs gives them.
+	followLine(t, twin, snapshotLine(sinkNow, sinkNow.Add(-time.Hour)), testNow)
+	hb := heartbeatLine(beat("alpha", sinkNow.Add(time.Hour), hbRun(rid(1))))
+	got, want := followLine(t, p, hb, clock), followLine(t, twin, hb, clock)
+	if mustJSON(t, got) != mustJSON(t, want) {
+		t.Errorf("after the trim:\n%s\nwant\n%s", mustJSON(t, got), mustJSON(t, want))
+	}
+	endLine := clientEndLine("k1", rid(1), "alpha", clock, end)
+	if got, want := p.ledgerLines([]ledger.Line{endLine}, clock), twin.ledgerLines([]ledger.Line{endLine}, clock); mustJSON(t, got) != mustJSON(t, want) {
+		t.Errorf("after the trim:\n%s\nwant\n%s", mustJSON(t, got), mustJSON(t, want))
 	}
 }

@@ -40,9 +40,18 @@ type picture struct {
 	unheard RunnerState       // the state of a runner it has not: "" while the sink is young
 	due     time.Time         // laptop time when unheard becomes RunnerQuiet; zero when none is due
 
-	held           map[string]Run  // by identity: the run each run event last sent
-	endedElsewhere map[string]bool // run IDs of runs from elsewhere that have ended
+	held           map[string]Run       // by identity: the run each run event last sent
+	endedElsewhere map[string]time.Time // run IDs of runs from elsewhere that have ended, and when the picture heard so
+	saved          map[string]bool      // sink endings the picture saved, by their JSON, until the ledger gives them back
+
+	clock    func() time.Time // the picture's own clock, which times the trim
+	lastTrim time.Time        // zero until the first line arrives
 }
+
+// trimEvery is how often the picture drops the lines of runs that ended
+// more than pictureSpan ago, so a watch that runs for weeks holds no more
+// than the last pictureSpan.
+const trimEvery = time.Hour
 
 // heard is a runner's latest heartbeat as the picture knows it.
 type heard struct {
@@ -65,7 +74,8 @@ func newPicture(ex owner.Expiries, sinkName string, lines []ledger.Line, known m
 		ex: ex, sinkName: sinkName, ledgerWhole: ledgerWhole, known: maps.Clone(known),
 		lines: slices.Clone(lines), seen: map[string]bool{},
 		runners: map[string]*heard{}, unheard: RunnerQuiet,
-		held: map[string]Run{}, endedElsewhere: map[string]bool{},
+		held: map[string]Run{}, endedElsewhere: map[string]time.Time{}, saved: map[string]bool{},
+		clock: time.Now,
 	}
 	if p.known == nil {
 		p.known = map[string]bool{}
@@ -89,6 +99,7 @@ func (p *picture) setExpiries(ex owner.Expiries) { p.ex = ex }
 // has not ended and that the snapshot does not list. A line of a type it
 // does not know gives nothing.
 func (p *picture) follow(l sinkquery.FollowLine, now time.Time) (events []Event, save []ledger.Line, ask []string) {
+	p.trim()
 	switch l.Type {
 	case sinkquery.FollowSnapshot:
 		events, ask = p.snapshot(l, now)
@@ -109,9 +120,10 @@ func (p *picture) follow(l sinkquery.FollowLine, now time.Time) (events []Event,
 }
 
 // ledgerLines takes lines the ledger gained, and gives one run event for
-// each run they change. A line the picture already holds changes nothing.
-// Nothing here writes: a sink ending read back is shown and no more.
+// each run they change. A line the picture already holds changes nothing,
+// and neither does a sink ending it saved, read back. Nothing here writes.
 func (p *picture) ledgerLines(lines []ledger.Line, now time.Time) []Event {
+	p.trim()
 	var fresh []ledger.Line
 	for _, l := range lines {
 		id := lineID(l)
@@ -119,6 +131,10 @@ func (p *picture) ledgerLines(lines []ledger.Line, now time.Time) []Event {
 			continue
 		}
 		p.seen[id] = true
+		if p.saved[id] {
+			delete(p.saved, id) // already in lines, and already sent
+			continue
+		}
 		p.lines = append(p.lines, l)
 		if l.RunID != "" {
 			p.known[l.RunID] = true
@@ -133,23 +149,17 @@ func (p *picture) ledgerLines(lines []ledger.Line, now time.Time) []Event {
 	done := map[int]bool{}
 	ended := map[string]bool{}
 	for _, l := range fresh {
-		i, ok := p.byKey[l.Key]
-		if !ok {
-			if i, ok = p.byID[l.RunID]; !ok {
-				continue
-			}
-		}
-		if done[i] {
+		i, ok := p.lineRun(l)
+		if !ok || done[i] {
 			continue
 		}
 		done[i] = true
 		r := p.runs[i]
-		if alias := "run " + r.RunID; r.Key != "" && r.RunID != "" {
-			if _, ok := p.held[alias]; ok {
-				// Shown as from elsewhere before the ledger named its
-				// key: drop that entry, the keyed one replaces it.
-				events = append(events, p.dropElsewhere(alias, now))
-			}
+		if r.Key != "" && r.RunID != "" {
+			// Shown as from elsewhere before the ledger named its key: the
+			// keyed event, which carries the run ID, replaces that row in
+			// a viewer.
+			delete(p.held, "run "+r.RunID)
 		}
 		events = append(events, p.send(viewerIdentity(r), p.ledgerRun(i, now), now))
 		if r.State == ledger.StateEnded && r.RunID != "" {
@@ -294,25 +304,28 @@ func (p *picture) runEnd(e sinkquery.RunEnd, now time.Time) ([]Event, []ledger.L
 	}
 	line := sinkEndLine(e)
 	if i, ok := p.byID[e.RunID]; ok {
-		var save []ledger.Line
-		if end := p.runs[i].End; end == nil || end.From != ledger.FromSink {
-			// Held, not seen: when the ledger gives the line back it is
-			// new to the viewer's history, and is shown again.
-			save = []ledger.Line{line}
-			p.lines = append(p.lines, line)
-			p.refold()
-			i = p.byID[e.RunID]
+		if end := p.runs[i].End; end != nil && end.From == ledger.FromSink {
+			// The first ending from the sink stands. One sent again, as a
+			// sink resending its backlog does, changes nothing, and a
+			// viewer is not told twice.
+			return nil, nil
 		}
+		p.lines = append(p.lines, line)
+		p.saved[lineID(line)] = true
+		p.refold()
+		i = p.byID[e.RunID]
 		events := []Event{p.send(viewerIdentity(p.runs[i]), p.ledgerRun(i, now), now)}
-		return append(events, p.runnersListing(map[string]bool{e.RunID: true}, now)...), save
+		return append(events, p.runnersListing(map[string]bool{e.RunID: true}, now)...), []ledger.Line{line}
 	}
-	if p.known[e.RunID] {
-		return nil, nil // this laptop's run, older than the picture's lines
+	if _, ok := p.endedElsewhere[e.RunID]; ok || p.known[e.RunID] {
+		// Ended already; or this laptop's run, older than the picture's
+		// lines.
+		return nil, nil
 	}
 	r := Run{Run: ledger.Runs([]ledger.Line{line})[0], Elsewhere: p.ledgerWhole}
 	fillFigures(&r, now)
 	delete(p.held, "run "+e.RunID)
-	p.endedElsewhere[e.RunID] = true
+	p.endedElsewhere[e.RunID] = p.clock()
 	events := []Event{{Type: EventRun, Time: Time{now}, Run: &r}}
 	return append(events, p.runnersListing(map[string]bool{e.RunID: true}, now)...), nil
 }
@@ -427,7 +440,62 @@ func (p *picture) ended(runID string) bool {
 	if i, ok := p.byID[runID]; ok {
 		return p.runs[i].State == ledger.StateEnded
 	}
-	return p.endedElsewhere[runID]
+	_, ok := p.endedElsewhere[runID]
+	return ok
+}
+
+// lineRun is the index in p.runs of the run the ledger line l is part of.
+func (p *picture) lineRun(l ledger.Line) (int, bool) {
+	if i, ok := p.byKey[l.Key]; ok {
+		return i, true
+	}
+	i, ok := p.byID[l.RunID]
+	return i, ok
+}
+
+// trim drops the lines of runs that ended more than pictureSpan ago, by
+// the picture's clock, at most once every trimEvery. The first call only
+// starts the count.
+func (p *picture) trim() {
+	now := p.clock()
+	if p.lastTrim.IsZero() || now.Sub(p.lastTrim) < trimEvery {
+		if p.lastTrim.IsZero() {
+			p.lastTrim = now
+		}
+		return
+	}
+	p.lastTrim = now
+	cutoff := now.Add(-pictureSpan)
+	for id, at := range p.endedElsewhere {
+		if at.Before(cutoff) {
+			delete(p.endedElsewhere, id)
+		}
+	}
+	old := map[int]bool{}
+	for i, r := range p.runs {
+		if r.State == ledger.StateEnded && r.Ended != nil && r.Ended.Before(cutoff) {
+			old[i] = true
+			delete(p.held, viewerIdentity(r))
+		}
+	}
+	if len(old) == 0 {
+		return
+	}
+	var kept []ledger.Line
+	seen, saved := map[string]bool{}, map[string]bool{}
+	for _, l := range p.lines {
+		if i, ok := p.lineRun(l); ok && old[i] {
+			continue
+		}
+		kept = append(kept, l)
+		if id := lineID(l); p.saved[id] {
+			saved[id] = true
+		} else {
+			seen[id] = true
+		}
+	}
+	p.lines, p.seen, p.saved = kept, seen, saved
+	p.refold()
 }
 
 // send is the run event for r, whose identity is id, and remembers it as
