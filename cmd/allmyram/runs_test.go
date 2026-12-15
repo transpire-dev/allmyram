@@ -189,6 +189,8 @@ func gitIn(t *testing.T, dir string, args ...string) string {
 
 func newRepo(t *testing.T, name string) string {
 	t.Helper()
+	t.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+	t.Setenv("GIT_CONFIG_SYSTEM", "/dev/null")
 	dir := filepath.Join(t.TempDir(), name)
 	cmd := exec.Command("git", "init", "-q", dir)
 	if out, err := cmd.CombinedOutput(); err != nil {
@@ -257,13 +259,14 @@ func TestRunsMissingConfigDirectory(t *testing.T) {
 
 func TestRunsSkipsBrokenLines(t *testing.T) {
 	config := ledgerConfig(t)
-	appendLines(t, config, submitted(time.Hour, "k1", "alpha", "rk", "one"))
+	first := submitted(time.Hour, "k1", "alpha", "rk", "one")
+	appendLines(t, config, first)
 	d, err := laptopdir.Open(config)
 	if err != nil {
 		t.Fatal(err)
 	}
 	// Write the garbage line straight into the current week's file.
-	name := filepath.Join(d.File("ledger"), isoWeekFile(time.Now()))
+	name := filepath.Join(d.File("ledger"), isoWeekFile(first.Time))
 	appendRaw(t, name, "this is not json\n")
 	appendLines(t, config, submitted(2*time.Hour, "k2", "alpha", "rk", "two"))
 
@@ -281,7 +284,7 @@ func TestRunsSkipsBrokenLines(t *testing.T) {
 
 func TestRunsBadFlag(t *testing.T) {
 	config := ledgerConfig(t)
-	for _, c := range []struct{ flag, value string }{{"--state", "bogus"}, {"--since", "soon"}} {
+	for _, c := range []struct{ flag, value string }{{"--state", "bogus"}, {"--since", "soon"}, {"--since", "999999999d"}} {
 		code, _, errs := runsCmd(t, config, c.flag, c.value)
 		if code != 2 || !strings.Contains(errs, c.flag) {
 			t.Errorf("%s %s: code %d, stderr %q", c.flag, c.value, code, errs)
@@ -292,9 +295,11 @@ func TestRunsBadFlag(t *testing.T) {
 func TestRunsNoSubmitAndLongCommand(t *testing.T) {
 	config := ledgerConfig(t)
 	long := strings.Repeat("x", 60)
+	script := "echo one\n\techo two"
 	appendLines(t, config,
 		endedLine(time.Minute, "run-away", "TimedOut", 124),
 		submitted(2*time.Minute, "k1", "alpha", "rk", long),
+		submitted(3*time.Minute, "k2", "alpha", "rk", "sh", "-c", script),
 	)
 	code, out, errs := runsCmd(t, config)
 	if code != 0 || errs != "" {
@@ -302,6 +307,9 @@ func TestRunsNoSubmitAndLongCommand(t *testing.T) {
 	}
 	if !strings.Contains(out, strings.Repeat("x", 39)+"…") || strings.Contains(out, strings.Repeat("x", 41)) {
 		t.Errorf("command not cut to 40 characters:\n%s", out)
+	}
+	if !strings.Contains(out, "sh -c echo one  echo two") {
+		t.Errorf("a newline or tab in a command splits its cell:\n%s", out)
 	}
 	for _, row := range strings.Split(out, "\n") {
 		if strings.Contains(row, "run-away") {

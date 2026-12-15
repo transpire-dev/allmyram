@@ -300,7 +300,7 @@ submitted never appears. When nothing matches it prints `no runs in the last
 | Flag | Default | Meaning |
 |---|---|---|
 | `--since` | `24h` | list runs from this long ago: a Go duration such as `90m` or `36h`, or whole days such as `7d`. A run counts from the earliest of its submit, start and end times |
-| `--repo PATH` | | list only runs of the repo at PATH. Every clone and worktree of a repo matches, since the match is on the repo's key, its first root commit. A run this laptop did not submit has no repo and never matches |
+| `--repo PATH` | | list only runs of the repo at PATH. Every clone and worktree of a repo matches, since the match is on the repo's key, the first root commit reachable from its `HEAD`; a shallow clone that lacks that commit has another key A run this laptop did not submit has no repo and never matches |
 | `--runner NAME` | | list only runs on this runner |
 | `--state` | | list only runs in this state: `no-reply`, `started` or `ended` |
 | `--json` | | print one JSON object per run, one per line, instead of the table |

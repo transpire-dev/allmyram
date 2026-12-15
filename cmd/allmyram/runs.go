@@ -8,11 +8,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"path"
 	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
+	"unicode"
 
 	"allmyram.org/internal/laptopdir"
 	"allmyram.org/internal/ledger"
@@ -33,7 +35,7 @@ const maxCommandColumn = 40
 func parseSince(s string) (time.Duration, error) {
 	if days, ok := strings.CutSuffix(s, "d"); ok {
 		n, err := strconv.Atoi(days)
-		if err != nil || n < 0 {
+		if err != nil || n < 0 || n > math.MaxInt64/int(24*time.Hour) {
 			return 0, fmt.Errorf("%q is neither a duration nor a number of days", s)
 		}
 		return time.Duration(n) * 24 * time.Hour, nil
@@ -181,9 +183,16 @@ func runIDText(r ledger.Run) string {
 	return "key " + r.Key
 }
 
-// shortCommand joins a command with spaces, cut to the column's width.
+// shortCommand joins a command with spaces, cut to the column's width. A
+// control character, such as a newline in a shell script, shows as a space so
+// the command stays in its one table cell.
 func shortCommand(command []string) string {
-	s := strings.Join(command, " ")
+	s := strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, strings.Join(command, " "))
 	if r := []rune(s); len(r) > maxCommandColumn {
 		return string(r[:maxCommandColumn-1]) + "…"
 	}
