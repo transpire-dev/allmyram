@@ -420,7 +420,7 @@ func checkTailcatKey(path, configPath string) error {
 }
 
 func missingTailcatKey(path, configPath string) error {
-	return fmt.Errorf("the client's tailcat identity %s does not exist; rejoin each runner and sink: run `%s` here (`%s` for a sink), which creates the identity, and `sudo allmyram-warden install --name NAME --join` on the runner (`allmyram install --join` on a Mac) or `sudo allmyram-warden install --role sink --name NAME --join` on the sink (`allmyram install --role sink --join` on a Mac)", path, laptopdir.Command(configPath, "invite"), laptopdir.Command(configPath, "invite", "--sink"))
+	return fmt.Errorf("the client's tailcat identity %s does not exist; rejoin each runner and sink: run `%s` here (`%s` for a sink), which creates the identity, and `sudo allmyram-warden install --name NAME --join` on the runner (`allmyram install --join` on a Mac) or `sudo allmyram-warden install --role sink --name NAME --join` on the sink (`allmyram install --role sink --name NAME --join` on a Mac)", path, laptopdir.Command(configPath, "invite"), laptopdir.Command(configPath, "invite", "--sink"))
 }
 
 func readPublicKey(path string) (ssh.PublicKey, error) {
