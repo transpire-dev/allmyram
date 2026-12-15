@@ -1,0 +1,149 @@
+## 40. Watching the ledger directory, and a quiet stream through the holder
+
+**Result (fsnotify): one watch on the ledger directory sees every change the ledger makes, on
+both systems, and costs nothing while idle.** Every append gave an event, on macOS (kqueue) and
+Linux (inotify); a burst of appends gave at most one event each, often fewer; ten idle seconds
+gave none. `chmod` gives a `Chmod` event on both. On macOS fsnotify holds an open descriptor for
+every file in the watched directory, as its documentation says, `compress.lock` included; on
+Linux it holds one inotify descriptor whatever the directory holds. Two things the plan did not
+expect: on macOS a new file written in the same `open` gives `Create` and no `Write`, and the
+process's descriptor count on macOS rose by one, once, during the first case and stayed after
+`Close`, so it is not the watch's.
+
+**Result (quiet stream through the holder): not run.** The test is written
+(`TestHolderKeepsAQuietStreamOpenToASink` in `internal/tunnel/integration_test.go`) but needs the
+internet, and the sandbox it was written in refused the connection to the DERP map. Its result
+is still open.
+
+**Learning goal:** the events design
+([Runs this laptop submits](../superpowers/specs/2026-12-15-hoard-events-design.md#runs-this-laptop-submits))
+has `watch` add one fsnotify watch on the ledger directory and holds its loop to six limits.
+Before building on it: does a single directory watch report an `O_APPEND` write to a file in the
+directory, on both systems? How many events does one append give, and a burst? Does `chmod`
+give one? What does the watch cost in descriptors, and does that grow? And does the tunnel
+holder keep a stream to the sink open when it carries nothing for longer than the Client's idle
+limit, as a follow stream will?
+
+### Method
+
+`spike/fsnotify_ledger/main.go`, with `github.com/fsnotify/fsnotify` v1.10.1, adds one watch on
+a fresh directory and runs six cases, each on its own week file, logging each event (op, name,
+time since the case started) and, before and after each case, `len(WatchList())` and the open
+descriptors (`os.ReadDir("/dev/fd")`, whose own descriptor is counted each time). Week files
+W01, W02, W04 and W05 exist, one line each, before the watch is added, as last week's and this
+week's would when `watch` starts. Each case waits one second after its last write before its
+events are read; the idle case waits ten.
+
+1. One 200-byte line appended to W01: `open(O_WRONLY|O_APPEND)`, `write`, `close`, as
+   `ledger.Append` does.
+2. 100 such appends to W02 in a loop (about 1 to 9 ms in all).
+3. W03 made with `O_WRONLY|O_APPEND|O_CREATE|O_EXCL` and written in the same `open`, as `Append`
+   starts a week.
+4. W04 compressed as `ledger.compressWeek` does it, under `compress.lock` as `CompressFinished`
+   takes it: a renameio pending file for `2026-W04.jsonl.zst`, a zstd frame, `CloseAtomicallyReplace`,
+   the plain file removed.
+5. `chmod 0200` on W05, 300 ms, then an append to it.
+6. Ten idle seconds.
+
+macOS: the laptop, macOS 27.2.1 (Darwin 27.2.0, arm64), APFS, go1.27.5,
+`go run ./spike/fsnotify_ledger "$(mktemp -d)"`. Linux: the Linux test host, Debian 13
+(kernel 6.12.118+deb13-amd64), go1.27.5; the directory sat under `/tmp` inside the test recipe's
+own directory. On Linux the spike ran as a test, `TestObserveLedgerWatch` in `main_test.go`, through
+`just test-linux-unit HOST ./spike/fsnotify_ledger "-test.run TestObserveLedgerWatch -observe"`,
+which copies, runs and removes a test binary; the brief's way (copy a built binary to the host's
+`/tmp` by hand) would have created files on the host outside a recipe, which this plan's rules
+forbid. Without `-observe` the test skips, so `just test` stays quick.
+
+### macOS (kqueue)
+
+Before the watcher 5 descriptors; after `NewWatcher` 8 (a kqueue and a pipe pair); after
+`Add(dir)` with four files in the directory, 13: the directory and one per file. `WatchList` was
+1 throughout.
+
+| Case | Events seen | Ops | Count | Descriptors before → after |
+|---|---|---|---|---|
+| One append | WRITE W01 at +29 µs | WRITE | 1 | 13 → 14 (see below) |
+| 100 appends | WRITE W02, +80 µs to +2.9 ms | WRITE | 99 (other runs: 100, 99, 87) | 14 → 14 |
+| New file, written in the same `open` | CREATE W03 | CREATE | 1 | 14 → 15 |
+| Compression | CREATE `compress.lock`; CREATE, REMOVE `.2026-W04.jsonl.zst<random>`; CREATE `2026-W04.jsonl.zst`; REMOVE `2026-W04.jsonl` | CREATE ×3, REMOVE ×2 | 5 | 15 → 16 |
+| `chmod 0200`, then an append | CHMOD W05 at +46 µs, WRITE W05 at +301 ms | CHMOD, WRITE | 2 | 16 → 16 |
+| Ten idle seconds | none | | 0 | 16 → 16 |
+
+At the end the directory held five week files and `compress.lock`, and `lsof` showed the
+directory and each of those six files open read-only by the process, the plain W04 no longer
+among them. After `Close`: 6.
+
+- **One descriptor per file**, as fsnotify's documentation says ("if you're watching a directory
+  with five files then that's six file descriptors"). A new file adds one, a removed file gives
+  its back, and the compression's net +1 is `compress.lock` (new) and the `.zst` (new) less the
+  plain file (removed).
+- **The extra descriptor in case 1** appeared in every run during the first case, did not grow
+  after it, and survived `Close` (5 before the watcher, 6 after `Close`), so it is not the
+  watch's. `lsof` did not settle what it is: it is lazily opened by something in the process
+  on first use. A descriptor count taken before the first event will be one short of one taken
+  after.
+- **A new file gives only `Create`.** The line written in the creating `open` lands before
+  fsnotify has opened the new file to watch it, so no `Write` follows.
+
+### Linux (inotify)
+
+Before the watcher 7 descriptors; after `NewWatcher` 8 (the inotify descriptor); after
+`Add(dir)` still 8. `WatchList` was 1 throughout.
+
+| Case | Events seen | Ops | Count | Descriptors before → after |
+|---|---|---|---|---|
+| One append | WRITE W01 at +38 µs | WRITE | 1 | 8 → 8 |
+| 100 appends | WRITE W02, +62 µs to +0.9 ms | WRITE | 84 (other run: 77) | 8 → 8 |
+| New file, written in the same `open` | CREATE W03, WRITE W03 | CREATE, WRITE | 2 | 8 → 8 |
+| Compression | CREATE `compress.lock`; CREATE ×2, REMOVE `.2026-W04.jsonl.zst<random>`; CREATE `2026-W04.jsonl.zst`; REMOVE `2026-W04.jsonl` | CREATE ×4, REMOVE ×2 | 6 | 8 → 8 |
+| `chmod 0200`, then an append | CHMOD W05 at +59 µs, WRITE W05 at +301 ms | CHMOD, WRITE | 2 | 8 → 8 |
+| Ten idle seconds | none | | 0 | 8 → 8 |
+
+After `Close`: 7. The process's descriptors at the end, from `/dev/fd`: stdin, stdout, stderr,
+the Go runtime's `cpu.max`, the inotify descriptor, the runtime's epoll and eventfd.
+
+### Both systems
+
+- The hidden `.2026-W04.jsonl.zst<random>` file is renameio's check that the system temporary
+  directory is on the same filesystem as the destination (`tempDir` in renameio v2.0.2's
+  `tempfile.go`): it makes a file in each and renames one onto the other. Here both were, so the
+  real pending file was written in the temporary directory and renamed into the ledger
+  directory, which is the `CREATE 2026-W04.jsonl.zst`. Where the two differ, the pending file is
+  made in the ledger directory itself and shows as one more hidden name.
+- Bursts are coalesced, never split: 100 appends gave 77 to 100 events, and one append one.
+
+### Quiet stream through the holder
+
+`TestHolderKeepsAQuietStreamOpenToASink`, with `TUNNEL_TEST_CLIENT_IDLE=1s` and
+`TUNNEL_TEST_MIN_LIFE=500ms`: an echo server listed under `sinks` as `collector`, one `Dial`, one
+line echoed, five quiet seconds, another line echoed on the same connection; the holder log must
+not say `idle, closing client` before the connection closes, and the holder must exit after.
+Reading `holder.go`, it should pass: `reapIdle` closes a Client only when its open-stream count
+is zero. **Not run:** the sandbox it was written in could not reach `tailcat.dev`
+(`dial tcp [::]:443: connect: connection refused` fetching the DERP map; the existing
+`TestHolderClosesItsClientAndExitsWhenIdle` failed the same way there). Run:
+
+```sh
+go test -tags integration -run TestHolderKeepsAQuietStreamOpenToASink -v ./internal/tunnel
+```
+
+### Decisions
+
+| Finding | Seen | Changes |
+|---|---|---|
+| An append to a file in the watched directory gives no event on either system | No: every append gave an event on both | Nothing; the single directory watch works |
+| kqueue holds one descriptor per file in the directory | Yes, on macOS, `compress.lock` included; on Linux, none | Task 4's leak test checks descriptors over appends and failed reads only, and `TestWatchAcrossAWeekTurn` expects exactly one more for each new file on darwin, none on linux. A real week turn through `ledger.Append` also compresses the old week, which on the first turn makes `compress.lock` (one more file) and swaps the plain file for its `.zst` (no change) |
+| `chmod` gives an event | Yes, on both | Task 4's loop ignores events whose only op is `Chmod` |
+| One append gives several events | No: one append, one event; a burst gives at most one per append | None: the 100 ms gathering absorbs them; the burst test stays |
+| (new) A new file gives only `Create` on macOS | Yes | Task 4's loop must read on `Create` as well as `Write` |
+| (new) A one-time descriptor appears on macOS during the first case and outlives `Close` | Yes | Task 4's leak test takes its starting count after the watch has delivered a first event, or it sees one more on darwin |
+| The quiet stream is cut, or the holder closes its Client while it is open | Not known: not run | Task 7 waits on this run |
+
+### Not established
+
+- What the one-time macOS descriptor is.
+- A compression onto a `.zst` that already exists (the week compressed twice after a crash)
+  renames onto a watched file; whether kqueue then releases the old file's descriptor was not
+  tried.
+- Ledger directories on a filesystem other than the temporary directory's.
+- The quiet stream, above.
