@@ -13,7 +13,7 @@ with JSON lines, one row a line.
 sink over tailcat from a node key the sink's `trust.json` allows, with an
 SSH client certificate that holds the owner's approval of its key, is valid
 now, and comes from a day key the owner signed that is valid now too; the
-key must not be revoked. Any such client may run any query; every query
+SSH client key must not be revoked. Any such client may run any query; every query
 reads only telemetry.
 
 ## The command
