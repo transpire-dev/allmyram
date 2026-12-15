@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -117,6 +118,31 @@ func Take(ctx context.Context, repoDir, message string) (string, error) {
 // TopLevel returns the top level of the working tree that dir is in.
 func TopLevel(ctx context.Context, dir string) (string, error) {
 	return gitLine(ctx, dir, nil, "rev-parse", "--show-toplevel")
+}
+
+// OriginURL returns remote.origin.url with any user and password removed,
+// or "" when the repo has no origin. An scp-like address (git@host:path) is
+// not a URL and is returned as it is.
+func OriginURL(ctx context.Context, repoDir string) (string, error) {
+	origin, err := gitLine(ctx, repoDir, nil, "config", "--get", "remote.origin.url")
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == 1 {
+		return "", nil // the key is not set
+	}
+	if err != nil || !strings.Contains(origin, "://") {
+		return origin, err
+	}
+	u, err := url.Parse(origin)
+	if err != nil {
+		// url.Error quotes the URL, credentials and all; keep only the cause.
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			err = ue.Err
+		}
+		return "", fmt.Errorf("origin is not a valid URL: %w", err)
+	}
+	u.User = nil
+	return u.String(), nil
 }
 
 // LFSPaths returns the paths in treeish whose "filter" attribute is "lfs".

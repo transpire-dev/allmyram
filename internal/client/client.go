@@ -32,6 +32,7 @@ import (
 
 	"allmyram.org/internal/crilog"
 	"allmyram.org/internal/laptopdir"
+	"allmyram.org/internal/ledger"
 	"allmyram.org/internal/runner"
 	"allmyram.org/internal/skew"
 	"allmyram.org/internal/snapshot"
@@ -165,6 +166,12 @@ type Client struct {
 	// cancelTimeout bounds that wait. See AbortWaitOn.
 	abort         context.Context
 	cancelTimeout time.Duration
+
+	// appendLedger writes a line to the laptop's run ledger; nil in a
+	// Client not made by Load, which records nothing. ledgerWarned is set
+	// once record has warned that the ledger could not be written.
+	appendLedger func(ledger.Line) error
+	ledgerWarned atomic.Bool
 }
 
 // Load reads the client config at path and prepares a client for the runner,
@@ -246,7 +253,44 @@ func Load(path, name string, opts Options) (*Client, error) {
 		retryMin: time.Second, retryMax: 30 * time.Second, giveUp: 10 * time.Minute,
 		keepaliveEvery: 15 * time.Second, keepaliveTimeout: 15 * time.Second, trustTimeout: trustExchangeTimeout,
 		abort: context.Background(), cancelTimeout: defaultCancelTimeout,
+		appendLedger: ledger.Open(dir).Append,
 	}, nil
+}
+
+// record appends line, from this client's runner, to the run ledger. A
+// ledger that cannot be written must not fail or change a run, so record
+// only warns, on the first failure of the Client's life.
+func (c *Client) record(line ledger.Line) {
+	if c.appendLedger == nil {
+		return
+	}
+	line.Runner = c.name
+	err := c.appendLedger(line)
+	if err == nil || !c.ledgerWarned.CompareAndSwap(false, true) {
+		return
+	}
+	dir := c.dir.File("ledger")
+	if errors.Is(err, ledger.ErrCompress) {
+		// The line itself was written.
+		fmt.Fprintf(c.warn, "allmyram: warning: could not compress finished weeks of the run ledger in %s: %v\n", dir, err)
+		return
+	}
+	fmt.Fprintf(c.warn, "allmyram: warning: could not write the run ledger in %s: %v; runs are not being recorded\n", dir, err)
+}
+
+// submitRecord is the ledger's account of the job submitted from dir as
+// snapshot sha. A repo detail that cannot be found is left empty: the
+// record never stops a run.
+func submitRecord(ctx context.Context, dir string, j job.Job, repo, branch, sha string) *ledger.Submit {
+	s := ledger.SubmitOf(j)
+	if top, err := snapshot.TopLevel(ctx, dir); err == nil {
+		s.RepoPath = top
+	}
+	if origin, err := snapshot.OriginURL(ctx, dir); err == nil {
+		s.Origin = origin
+	}
+	s.RepoKey, s.Branch, s.Snapshot, s.ClientVersion = repo, branch, sha, version.Version()
+	return s
 }
 
 // defaultCancelTimeout bounds the wait for a runner to confirm a cancel. The
@@ -846,11 +890,15 @@ func (c *Client) Run(ctx context.Context, req RunRequest, stdout, stderr io.Writ
 		return fail(err)
 	}
 
-	submit, err := json.Marshal(runner.SubmitRequest{Job: req.Job, Repo: repo, Snapshot: sha, IdempotencyKey: newIdempotencyKey(), Branch: branch})
+	key := newIdempotencyKey()
+	submit, err := json.Marshal(runner.SubmitRequest{Job: req.Job, Repo: repo, Snapshot: sha, IdempotencyKey: key, Branch: branch})
 	if err != nil {
 		return fail(err)
 	}
-	f := &follower{c: c, stdout: stdout, stderr: stderr, offsets: map[string]int64{}}
+	// Recorded before sending: a run whose submit reply is lost still has
+	// its submit in the ledger.
+	c.record(ledger.Line{Kind: ledger.KindSubmit, Key: key, Submit: submitRecord(ctx, req.Dir, req.Job, repo, branch, sha)})
+	f := &follower{c: c, key: key, stdout: stdout, stderr: stderr, offsets: map[string]int64{}}
 	// The runner starts the run (the image pull included) before it
 	// answers, so an interrupt here must not drop the submit: the run would
 	// go on unseen. The submit is bounded only by a second interrupt, and an
@@ -898,6 +946,7 @@ func (c *Client) Run(ctx context.Context, req RunRequest, stdout, stderr io.Writ
 		return f.failed(err)
 	}
 	f.runID = runID
+	c.record(ledger.Line{Kind: ledger.KindStarted, Key: key, RunID: runID})
 	if ctx.Err() != nil {
 		return f.cancelRun()
 	}
@@ -1001,6 +1050,7 @@ func newIdempotencyKey() string {
 // stream it has printed, so a reattach resumes exactly there.
 type follower struct {
 	c       *Client
+	key     string // the submit's idempotency key; "" when attached by run ID
 	runID   string
 	stdout  io.Writer
 	stderr  io.Writer
@@ -1287,6 +1337,10 @@ func (f *follower) print(frame crilog.Frame) error {
 
 // conclude reports how the run ended and returns the exit status.
 func (f *follower) conclude(final finalLine) int {
+	f.c.record(ledger.Line{Kind: ledger.KindEnded, Key: f.key, RunID: f.runID, End: &ledger.End{
+		State: string(final.State), Reason: final.Reason, ExitCode: final.ExitCode,
+		Detail: final.Detail, Usage: final.Usage, From: "client",
+	}})
 	if final.OutputTruncated {
 		fmt.Fprintf(f.stderr, "allmyram: warning: run %s's output ended mid-line; that unfinished last line was not delivered\n", f.runID)
 	}

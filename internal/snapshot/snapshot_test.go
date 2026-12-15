@@ -458,3 +458,29 @@ func TestTopLevel(t *testing.T) {
 		t.Error("outside a repo: want an error")
 	}
 }
+
+func TestOriginURLStripsCredentials(t *testing.T) {
+	repo := newRepo(t)
+	runGit(t, repo, "remote", "add", "origin", "https://user:t0ken@example.org/x.git")
+	got, err := OriginURL(context.Background(), repo)
+	if err != nil || got != "https://example.org/x.git" {
+		t.Errorf("OriginURL = %q, %v; want https://example.org/x.git", got, err)
+	}
+}
+
+func TestOriginURLKeepsScpForm(t *testing.T) {
+	repo := newRepo(t)
+	runGit(t, repo, "remote", "add", "origin", "git@example.org:team/x.git")
+	got, err := OriginURL(context.Background(), repo)
+	if err != nil || got != "git@example.org:team/x.git" {
+		t.Errorf("OriginURL = %q, %v; want git@example.org:team/x.git", got, err)
+	}
+}
+
+func TestOriginURLNoOrigin(t *testing.T) {
+	repo := newRepo(t)
+	got, err := OriginURL(context.Background(), repo)
+	if err != nil || got != "" {
+		t.Errorf("OriginURL = %q, %v; want empty and no error", got, err)
+	}
+}
