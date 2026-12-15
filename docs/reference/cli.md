@@ -305,8 +305,9 @@ or unknown,
 with `sent from elsewhere` for its command, and once an `attach` from this
 one sees it end, as an ended row with no repo or command. When nothing
 matches it prints `no runs in the last 24h` (naming the `--since` value) to
-stderr and exits 0; with `--json` it prints the empty list and says nothing
-on stderr.
+stderr and exits 0; with `--json` it prints the empty list,
+`"runs":[]`, without that line (the lines about the sink and the ledger
+still go to stderr).
 
 | Flag | Default | Meaning |
 |---|---|---|
@@ -449,7 +450,7 @@ print; a laptop with no sink prints `sink: none`.
 | Exit | Meaning |
 |---|---|
 | 0 | printed, also when the sink did not answer |
-| 1 | the laptop's own files could not be read, such as a missing `client.json` |
+| 1 | the laptop's own files could not be read, such as a missing `client.json`, or the output could not be written |
 | 2 | a usage error |
 
 ## `allmyram sink-query`

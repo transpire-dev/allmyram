@@ -36,9 +36,9 @@ number means anything else.
   laptop's certificates. `--json` prints it as one object.
 - **`allmyram sink-query`** runs one of the sink's named queries and prints
   its rows, for checking the sink by hand.
-- `runs`, `hoard` and `sink-query` never prompt for Touch ID. With an
-  expired day key, `runs` and `hoard` leave the sink out and `sink-query`
-  exits 1; each names `allmyram renew-day-key`.
+- `runs`, `hoard` and `sink-query` never prompt for Touch ID. When an
+  expired day key stops them asking the sink, `runs` and `hoard` leave the
+  sink out and `sink-query` exits 1, each naming `allmyram renew-day-key`.
 
 ### The sink
 
