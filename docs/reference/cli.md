@@ -325,7 +325,7 @@ A run is in one of three states:
 | `started` | `started` | the runner answered, and this laptop has not seen the run end. It may still be going, or it ended while the laptop was not watching |
 | `ended` | `ended` | this laptop saw the run end. The table shows the end's reason (see [`status` output](#allmyram-status-output)) and, for `Completed`, `Error` and `OOMKilled`, the exit code, as `Completed 0` or `Error 3`; any other reason shows alone, as `TimedOut` |
 
-With `--json`, each line is one object. Control characters in the table show as spaces; `--json` keeps every value as recorded. `state` is always present, and so are `submit.repo_path`, `repo_key`, `snapshot`, `image`, `command`, `limits` and `client_version`, and `end.state`, `reason`, `exit_code` and `from`. Every other field is left out when empty.
+With `--json`, each line is one object. Control characters in the table show as spaces; `--json` keeps every value as recorded. `state` is always present. A `submit` object always holds `repo_path`, `repo_key`, `snapshot`, `image`, `command`, `limits` and `client_version`, and an `end` object always holds `state`, `reason`, `exit_code` and `from`; a run with no reply has no `end`, and one this laptop did not submit has no `submit`. Every other field is left out when empty, except that `submit.entrypoint` is `[]` when the job cleared its entrypoint and absent when it kept the image's.
 
 | Field | Meaning |
 |---|---|
@@ -350,8 +350,8 @@ nor a service's. A command over 16 KiB is cut and marked
 A ledger that cannot be written never fails or slows a run; the client
 warns once and goes on. When `runs` meets lines it cannot read, it skips
 them, says `skipped N unreadable ledger lines` on stderr and exits 0. A ledger
-file it cannot open, decompress or read to the end is left out too: `runs` lists
-the rest, says `could not read N ledger files:` and the file names on stderr,
+file it cannot open, decompress or read to the end is a problem too: `runs` keeps
+the records read before the fault, lists the rest of the ledger, says `could not read N ledger files:` and the file names on stderr,
 and exits 0.
 
 | Exit | Meaning |

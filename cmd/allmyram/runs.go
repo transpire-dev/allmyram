@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"io"
 	"math"
@@ -72,8 +73,14 @@ func runRuns(args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 	}
+	repoGiven := false
+	fs.Visit(func(f *flag.Flag) { repoGiven = repoGiven || f.Name == "repo" })
 	wantRepoKey := ""
-	if *repo != "" {
+	if repoGiven {
+		if *repo == "" {
+			fmt.Fprintln(stderr, "allmyram runs: --repo: the path is empty")
+			return 2
+		}
 		if wantRepoKey, err = snapshot.RepoKey(context.Background(), *repo); err != nil {
 			fmt.Fprintf(stderr, "allmyram runs: --repo: %v\n", err)
 			return 2

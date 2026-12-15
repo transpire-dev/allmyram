@@ -392,9 +392,11 @@ func TestRunsRepoThatIsNotAGitRepository(t *testing.T) {
 	t.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
 	t.Setenv("GIT_CONFIG_SYSTEM", "/dev/null")
 	t.Setenv("GIT_CEILING_DIRECTORIES", filepath.Dir(t.TempDir()))
-	code, _, errs := runsCmd(t, ledgerConfig(t), "--repo", t.TempDir())
-	if code != 2 || !strings.Contains(errs, "--repo") {
-		t.Errorf("code %d, stderr %q", code, errs)
+	for _, repo := range []string{t.TempDir(), ""} {
+		code, _, errs := runsCmd(t, ledgerConfig(t), "--repo", repo)
+		if code != 2 || !strings.Contains(errs, "--repo") {
+			t.Errorf("--repo %q: code %d, stderr %q", repo, code, errs)
+		}
 	}
 }
 
