@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -224,6 +225,19 @@ func TestSinkQueryErrorSaysWhenTheSinkWasLate(t *testing.T) {
 	} {
 		if got := sinkQueryError(c.err); got != c.want {
 			t.Errorf("%v: %q, want %q", c.err, got, c.want)
+		}
+	}
+}
+
+// failingWriter fails every write.
+type failingWriter struct{}
+
+func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("disk full") }
+
+func TestPrintHoardWriteError(t *testing.T) {
+	for _, asJSON := range []bool{false, true} {
+		if code := printHoard(failingWriter{}, testHealth(), asJSON, hoardNow); code != 1 {
+			t.Errorf("json %v: code %d, want 1", asJSON, code)
 		}
 	}
 }

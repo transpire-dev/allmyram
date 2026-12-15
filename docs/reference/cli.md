@@ -298,7 +298,7 @@ ledger, then asks the sink how each run ended and which runs are running
 now, so each run shows its duration and peak memory and whether it is still
 going. It gives the sink 10 seconds in all, connecting included, and never
 prompts for Touch ID. The endings the sink gives are written to the ledger,
-so the sink is asked about each run once.
+and the sink is not asked about those runs again.
 
 A run another laptop submitted appears while the sink lists it as running,
 with `sent from elsewhere` for its command, and once an `attach` from this
@@ -370,7 +370,7 @@ sink alone:` and why, and exits 0.
 
 With `--json`, `runs` prints one object, a `RunList`, and a newline, also
 when the list is empty (`"runs":[]`); [Runs and hoard JSON](hoard-json.md)
-has every field. Control characters in the table show as spaces; `--json` keeps every value as recorded. A `submit` object always holds `repo_path`, `repo_key`, `snapshot`, `image`, `command`, `limits` and `client_version`, and an `end` object always holds `state`, `reason`, `exit_code` and `from`; a run with no reply has no `end`, and one this laptop did not submit has no `submit`. Every other field is left out when empty, except that `submit.entrypoint` is `[]` when the job cleared its entrypoint and absent when it kept the image's.
+has every field. Control characters in the table show as spaces; `--json` keeps every value as recorded. A `submit` object always holds `repo_path`, `repo_key`, `snapshot`, `image`, `command`, `limits` and `client_version`, and an `end` object always holds `state`, `reason`, `exit_code` and `from`; a run with no reply has no `end`, and one this laptop did not submit has no `submit`. Every other field of a run is left out when empty, except that `submit.entrypoint` is `[]` when the job cleared its entrypoint and absent when it kept the image's.
 
 | Field | Meaning |
 |---|---|

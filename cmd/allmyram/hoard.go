@@ -84,14 +84,8 @@ func printHoard(stdout io.Writer, h hoard.Health, asJSON bool, now time.Time) in
 		}
 		fmt.Fprintln(tw, strings.Join(cells, "\t"))
 	}
-	if err := tw.Flush(); err != nil {
-		return 1
-	}
-
-	switch s := h.Sink; {
-	case !s.Asked:
-		fmt.Fprintln(stdout, "sink: none")
-	default:
+	sinkLine := "sink: none"
+	if s := h.Sink; s.Asked {
 		sink := "sink"
 		if s.Name != "" {
 			sink += " " + s.Name
@@ -100,9 +94,13 @@ func printHoard(stdout io.Writer, h hoard.Health, asJSON bool, now time.Time) in
 		if !s.Answered {
 			said = "did not answer: " + s.Error
 		}
-		fmt.Fprintln(stdout, displayText(fmt.Sprintf("%s: %s; host certificate %s", sink, said, certText(s.HostCert, now))))
+		sinkLine = displayText(fmt.Sprintf("%s: %s; host certificate %s", sink, said, certText(s.HostCert, now)))
 	}
-	fmt.Fprintf(stdout, "laptop: day key %s; client certificate %s\n", certText(h.Laptop.DayKey, now), certText(h.Laptop.ClientCert, now))
+	fmt.Fprintln(tw, sinkLine)
+	fmt.Fprintf(tw, "laptop: day key %s; client certificate %s\n", certText(h.Laptop.DayKey, now), certText(h.Laptop.ClientCert, now))
+	if err := tw.Flush(); err != nil {
+		return 1
+	}
 	return 0
 }
 

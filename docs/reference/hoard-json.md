@@ -41,8 +41,8 @@ these besides. A field that does not apply is left out.
 An ending the sink gave has `end.from` `sink` and an `end.sink` object with
 `created`, `finished`, `memory_limit_bytes`, `used_gib_minutes`,
 `reserved_gib_minutes` and `core_minutes`, as in the sink's
-[`runs` query](sink-queries.md#runs). `runs` writes it to the ledger, so the
-sink is asked about each run once.
+[`runs` query](sink-queries.md#runs). `runs` writes it to the ledger, and does
+not ask the sink about that run again.
 
 A run is in one of five states:
 
