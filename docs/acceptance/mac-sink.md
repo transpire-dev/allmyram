@@ -14,19 +14,19 @@ The machines, with the names this page uses:
 | `charlie` | the always-on Mac, already a runner (`name.allmyram.runner`), which becomes the sink too |
 | `collector` | the sink's name |
 
-**Decide first.** A hoard has one sink. Inviting `collector` makes it the
-hoard's sink in place of any sink the laptop already lists, and the runners
-send it their telemetry from then on: the signed sink record names
-`collector`, though the old sink may stay in `client.json`. Removing
-`collector` in step 11 leaves the hoard with no sink until one is invited
-again.
-This page does not cover a trial that keeps the current sink: a second
-laptop config beside the live one shares its sink record, so it would need
-its own config directory, set up from scratch.
+**Decide first.** A hoard has one sink at a time: the one the laptop's
+signed sink record names. Joining `collector` makes it that sink in place of
+the current one, here called `OLDNAME` (the sink `allmyram info` lists
+now). While it is displaced, `OLDNAME` keeps running, keeps its data and
+stays in `client.json`; the runners turn its connections away, and its log
+says so. Step 11 is the way back. This page does not cover a trial that
+keeps the current sink: a second laptop config beside the live one shares
+its sink record, so it would need its own config directory, set up from
+scratch.
 
-Every command on `charlie` runs in Terminal at its console (or a screen
-sharing session), not over plain ssh: `launchctl bootstrap` of a
-LaunchAgent needs the logged-in graphical session.
+Every install on `charlie` runs while its account is logged in to the
+desktop, in Terminal at the console or over Screen Sharing: install's
+`launchctl bootstrap` needs that login session.
 
 ## 1. Before: what the runner looks like
 
@@ -172,14 +172,38 @@ Put `charlie` to sleep for 10 minutes (Apple menu > Sleep), wake it, wait 2
 minutes and check the sink's log for runners reconnecting and `data/` for
 records from the sleep, as the runners resend them.
 
-## 11. Remove (only if the trial ends here)
+## 11. Way back: make `OLDNAME` the sink again
 
-On the laptop: `./dist/darwin-arm64/allmyram remove collector`. On `charlie`:
+In this order; removing `collector` first would sign a record naming no
+sink, and every runner would delete the telemetry it holds.
 
-```sh
-launchctl bootout gui/$(id -u)/name.allmyram.sink
-rm ~/Library/LaunchAgents/name.allmyram.sink.plist
-rm -r ~/Library/Logs/allmyram-sink ~/Library/Application\ Support/allmyram-sink
-```
+1. On the laptop, `./dist/darwin-arm64/allmyram invite --sink`. On
+   `OLDNAME`'s Linux host, from the directory of the release it runs:
 
-Then rerun step 6. Expected: the runner unchanged.
+    ```sh
+    sudo ~/allmyram-install/allmyram-warden install --role sink --name OLDNAME --join
+    ```
+
+    Approve on the laptop. The runners take the new record, send what they
+    still hold to `OLDNAME`, and turn `collector` away. `OLDNAME` keeps the
+    data it had and gets a new host certificate.
+
+2. On the laptop, `./dist/darwin-arm64/allmyram remove collector`. The
+   record names `OLDNAME`, so this only drops `collector` from
+   `client.json`.
+
+3. On `charlie`, to keep the trial's telemetry, move
+   `~/Library/Application Support/allmyram-sink/data` elsewhere first. Then:
+
+    ```sh
+    launchctl bootout gui/$(id -u)/name.allmyram.sink
+    rm ~/Library/LaunchAgents/name.allmyram.sink.plist
+    rm -r ~/Library/Logs/allmyram-sink ~/Library/Application\ Support/allmyram-sink
+    ```
+
+    Remove its Local Network entry too.
+
+4. Rerun step 6 on `charlie`. Expected: the runner unchanged. On the
+   laptop, `./dist/darwin-arm64/allmyram hoard` shows `OLDNAME` as the sink
+   and the runners `up`; `sudo journalctl -u allmyram-sink` on `OLDNAME`'s
+   host shows `runner list applied`.

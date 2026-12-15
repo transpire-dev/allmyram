@@ -5,6 +5,10 @@ always-on machine: a Linux host or a Mac, which may also be a runner.
 [What the sink sees](../explanation/how-allmyram-runs.md#what-the-sink-sees)
 explains what it collects and why.
 
+A hoard has one sink at a time: adding a sink makes it the runners' sink in
+place of any other, which keeps running and is turned away; [Move the sink,
+or switch back](#move-the-sink-or-switch-back) says how to return to it.
+
 On Linux, only install needs root; the sink itself runs as an unprivileged
 user. On a Mac, the sink runs as you, as a LaunchAgent, with no `sudo`
 anywhere. Each section below has a part for each; follow the one for your
@@ -68,6 +72,16 @@ Mac sink are a whole hoard. If this Mac is also a runner, the sink is set up
 beside it, with its own copy of `allmyram` and its own files, and installing
 or removing either leaves the other alone.
 
+Run install, the first time and for every upgrade, as the account the sink
+belongs to, while that account is logged in to the Mac's desktop: at the
+Mac itself or over Screen Sharing. Install stops the agent with `launchctl
+bootout` and starts it with `launchctl bootstrap` in that login session. An
+ssh session to an account that is also logged in at the desktop works too,
+as `just upgrade-runner` relies on for a Mac runner. With no desktop login,
+the bootstrap fails: install exits 1 saying the agent needs a logged-in
+graphical session, after it has put the new binary and agent file in place,
+so the sink starts at your next login, or when you rerun install in one.
+
 1. On the Mac, make a directory for the release and download the
    darwin/arm64 tarball and `SHA512SUMS` from the newest `vX.Y.Z` release
    on the [releases page](https://github.com/transpire-dev/allmyram/releases),
@@ -119,8 +133,26 @@ or removing either leaves the other alone.
     `dist/darwin-arm64/allmyram install --role sink --name NAME --join` in
     the checkout instead.
 
-5. Compare the fingerprint with the laptop's and approve there, as in step
-   4 on Linux. The Mac prints `joined as NAME`.
+5. After `== join`, the Mac prints a fingerprint:
+
+    ```
+    fingerprint: ABCD-EFGH
+    check that the laptop shows the same fingerprint, and approve there
+    ```
+
+    The laptop asks:
+
+    ```
+    Approve NAME (new sink), fingerprint ABCD-EFGH? [y/N]
+    ```
+
+    If the name and the fingerprint match, type `y` or `yes`; anything else
+    refuses the join. Touch ID asks once, to sign the record naming the
+    sink, which the laptop sends to every runner. The laptop prints `sink
+    NAME joined`, then `reached: ` and the runners that took the record; a
+    runner it couldn't reach is reported on stderr. It then waits up to 2
+    minutes for the sink to take the runner list. The Mac prints `joined as
+    NAME`.
 
 6. Install starts the agent `name.allmyram.sink` and waits up to 2 minutes
    for the sink to start collecting. It prints `sink: collecting`, the
@@ -244,7 +276,10 @@ allmyram-vX.Y.Z-darwin-arm64/allmyram install --role sink
 It stops the agent, copies the new binary into place, starts the agent
 again and waits for the sink to collect, as on a first install. The sink's
 identity and data are kept. `--role sink` is never remembered: without it,
-install upgrades this Mac's runner instead.
+install upgrades this Mac's runner instead. Run it while you are logged in
+to the Mac's desktop, as for the first install: with no desktop login the
+sink stays stopped, on the new binary, until your next login or a rerun in
+one.
 
 On a Mac that is also a runner, the sink and the runner each run their own
 copy, so upgrading one leaves the other on its old version: run both
@@ -357,11 +392,12 @@ now, or after it has expired, run `allmyram renew NAME` (with
 `--config PATH` before NAME if you use a config other than the default; the
 hint `info` prints says so).
 
-## Retire or move the sink
+## Retire the sink
 
 1. On the laptop: `allmyram remove NAME`. Touch ID signs a record saying
-   there is no sink, and every runner stops keeping telemetry.
-2. On the old sink, stop it and remove what install added. A sink left
+   there is no sink, and every runner stops keeping telemetry and deletes
+   what it held for the sink.
+2. On the sink, stop it and remove what install added. A sink left
    running keeps dialing runners, which turn it away, and its log says so.
    A runner turns a sink away when its telemetry is off, when it has no
    sink record yet, or when its sink record does not name that sink.
@@ -382,4 +418,32 @@ hint `info` prints says so).
     The directory holds the telemetry in `data/`; move that elsewhere first
     to keep it. A runner on the same Mac is left alone. Remove the sink's
     entry from the Local Network list too, if you added one.
-3. To move it, add the sink again on the new machine.
+
+## Move the sink, or switch back
+
+A hoard has one sink at a time: the one the laptop's signed sink record
+names. Joining a sink makes it that one, in place of the sink before.
+
+1. Join the sink you want: a new one as [on Linux](#add-the-sink-on-linux)
+   or [on a Mac](#add-the-sink-on-a-mac) above. To switch back to an earlier
+   sink that is still installed, run `allmyram invite --sink` on the laptop
+   and its install again with `--join`, under its own name: on Linux,
+   from the directory of the release it runs,
+   `sudo ~/allmyram-install/allmyram-warden install --role sink --name NAME --join`;
+   on a Mac, `allmyram install --role sink --name NAME --join`. The rejoin
+   keeps its data and gives it a new host certificate.
+
+    The runners take the new record, send what they still hold to the sink
+    it names, and turn the other sink away from then on.
+
+2. The sink you left keeps running unless you stop it: it dials the
+   runners, they turn it away, and its log says so. It keeps the telemetry
+   it collected, and the laptop still lists it in `client.json`.
+3. On the laptop, `allmyram remove OLDNAME` drops the sink you left from
+   `client.json`. The sink record names the other sink, so this changes
+   nothing for the runners and signs nothing.
+   Then remove what install added on its machine, as in step 2 of [Retire
+   the sink](#retire-the-sink), or keep it to switch back later.
+
+Do it in this order. Removing the current sink first signs a record saying
+there is no sink, and every runner then deletes the telemetry it held.
