@@ -599,9 +599,7 @@ func TestFollowSinkClosedTheStream(t *testing.T) {
 		if _, err := io.WriteString(s.Stdout(), "{}\n"); err != nil {
 			return err
 		}
-		// The session's standard output is its channel; closing it ends the
-		// session before sshsrv sends an exit status.
-		return s.Stdout().(io.Closer).Close()
+		return s.Close()
 	})
 	err := c.Follow(context.Background(), func([]byte) error { return nil })
 	if !errors.Is(err, ErrFollowClosed) || !strings.Contains(err.Error(), `sink "collector"`) {
@@ -625,7 +623,7 @@ func TestFollowOnARunner(t *testing.T) {
 }
 
 // A line longer than the laptop reads ends the stream with an error naming
-// the cap; it is neither skipped nor handed over in pieces. A line exactly
+// the cap in bytes; it is neither skipped nor handed over in pieces. A line exactly
 // at the cap is handed over whole.
 func TestFollowLineTooLong(t *testing.T) {
 	g := newRig(t)
@@ -641,8 +639,8 @@ func TestFollowLineTooLong(t *testing.T) {
 		got = append(got, string(b))
 		return nil
 	})
-	if err == nil || !strings.Contains(err.Error(), "1 MiB") || !strings.Contains(err.Error(), `sink "collector"`) {
-		t.Errorf("Follow = %v, want an error naming the sink and 1 MiB", err)
+	if err == nil || !strings.Contains(err.Error(), "1048576 bytes") || !strings.Contains(err.Error(), `sink "collector"`) {
+		t.Errorf("Follow = %v, want an error naming the sink and 1048576 bytes", err)
 	}
 	if len(got) != 1 || got[0] != atCap {
 		lens := []int{}

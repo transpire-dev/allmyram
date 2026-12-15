@@ -1195,24 +1195,33 @@ func (f *sinkFollowing) result(t *testing.T, within time.Duration) error {
 }
 
 // FollowSink follows the laptop's sink: a snapshot first, then a heartbeat
-// the sink stores, and only the sink is dialled.
+// the sink stores, and only the sink is dialled. Connecting, the trust
+// exchange and the stream ask the owner key for nothing.
 func TestFollowSinkCarriesAStoredHeartbeat(t *testing.T) {
-	l, _ := newJoinLaptop(t, 20*time.Hour)
+	l, agent := newJoinLaptop(t, 20*time.Hour)
 	rn := newRunnerNet(t, l)
 	a := rn.add("alpha")
 	store := followHub(t, rn)
 	rn.addSink("collector")
 
-	f := startFollowSink(t, l)
-	f.next(t, sinkquery.FollowSnapshot)
 	at := time.Now().UTC()
-	must(t, store.Append("alpha", "metrics", telemetry.HeartbeatMetrics(telemetry.Resource{Runner: "alpha"}, telemetry.Heartbeat{At: at, Uptime: time.Hour})))
-	hb := f.next(t, sinkquery.FollowHeartbeat).Heartbeat
+	var hb *sinkquery.Heartbeat
+	var err error
+	signs := signsDuring(agent, func() {
+		f := startFollowSink(t, l)
+		f.next(t, sinkquery.FollowSnapshot)
+		must(t, store.Append("alpha", "metrics", telemetry.HeartbeatMetrics(telemetry.Resource{Runner: "alpha"}, telemetry.Heartbeat{At: at, Uptime: time.Hour})))
+		hb = f.next(t, sinkquery.FollowHeartbeat).Heartbeat
+		f.cancel()
+		err = f.result(t, 2*time.Second)
+	})
+	if signs != 0 {
+		t.Errorf("the owner key was asked for %d signatures, want none", signs)
+	}
 	if hb == nil || hb.Runner != "alpha" || !hb.Time.Equal(at) {
 		t.Errorf("heartbeat = %+v, want alpha's at %v", hb, at)
 	}
-	f.cancel()
-	if err := f.result(t, 2*time.Second); !errors.Is(err, context.Canceled) {
+	if !errors.Is(err, context.Canceled) {
 		t.Errorf("FollowSink = %v, want context.Canceled", err)
 	}
 	if n := a.dials.Load(); n != 0 {

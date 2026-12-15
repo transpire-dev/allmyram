@@ -115,7 +115,7 @@ func (c *Client) Follow(ctx context.Context, line func([]byte) error) error {
 	defer sess.Close()
 	out, err := sess.StdoutPipe()
 	if err != nil {
-		return err
+		return fmt.Errorf("%s: %w", c.member(), err)
 	}
 	var stderr bytes.Buffer
 	sess.Stderr = &limitedBuffer{buf: &stderr, max: 64 << 10}
@@ -139,7 +139,7 @@ func (c *Client) Follow(ctx context.Context, line func([]byte) error) error {
 			}
 			continue
 		case errors.Is(err, bufio.ErrBufferFull):
-			return fmt.Errorf("%s sent a follow line longer than %d MiB, the most the laptop reads", c.member(), sinkquery.MaxFollowLineBytes>>20)
+			return fmt.Errorf("%s sent a follow line longer than %d bytes, the most the laptop reads", c.member(), sinkquery.MaxFollowLineBytes)
 		}
 		// The stream ended, perhaps part way through a line, which is
 		// dropped: the sink ended the command or the connection went.
