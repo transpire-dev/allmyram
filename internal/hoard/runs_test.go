@@ -90,7 +90,7 @@ func sinkWith(t *testing.T, ends []sinkquery.RunEnd, active []sinkquery.ActiveRu
 // testNow.
 func activeRow(runner, runID string, age float64, memory int64) sinkquery.ActiveRun {
 	return sinkquery.ActiveRun{
-		Runner: runner, RunID: runID, Seen: testNow.Add(-time.Duration(age * float64(time.Second))),
+		Runner: runner, RunID: runID, Seen: sinkquery.Time{Time: testNow.Add(-time.Duration(age * float64(time.Second)))},
 		AgeSeconds: age, MemoryBytes: memory, CPUSeconds: 7.5,
 	}
 }
@@ -273,7 +273,7 @@ func TestRunsGetsAnEndingFromTheSink(t *testing.T) {
 	finished := testNow.Add(-time.Hour)
 	end := sinkquery.RunEnd{
 		Runner: "alpha", RunID: rid(1), Reason: "Error", ExitCode: 3,
-		Created: timep(testNow.Add(-2 * time.Hour)), Finished: timep(finished),
+		Created: rowTimep(testNow.Add(-2 * time.Hour)), Finished: rowTimep(finished),
 		MemoryPeakBytes: 200, MemoryLimitBytes: 1 << 30, UsedGiBMinutes: 1.5, ReservedGiBMinutes: 4, CoreMinutes: 2,
 		TmpPeakBytes: int64p(30), OverlayPeakBytes: int64p(40),
 	}
@@ -291,7 +291,7 @@ func TestRunsGetsAnEndingFromTheSink(t *testing.T) {
 		t.Errorf("usage = %+v; want 120 CPU seconds, peak 200, discarded 30 and 40", r.End.Usage)
 	}
 	want := ledger.SinkEnd{
-		Created: *end.Created, Finished: finished, MemoryLimitBytes: 1 << 30,
+		Created: end.Created.Time, Finished: finished, MemoryLimitBytes: 1 << 30,
 		UsedGiBMinutes: 1.5, ReservedGiBMinutes: 4, CoreMinutes: 2,
 	}
 	if r.End.Sink == nil || mustJSON(t, *r.End.Sink) != mustJSON(t, want) {
@@ -331,8 +331,8 @@ func TestRunsGetsAnEndingFromTheSink(t *testing.T) {
 func TestRunsWithASinkEndingMissingATime(t *testing.T) {
 	finished, created := testNow.Add(-time.Hour), testNow.Add(-2*time.Hour)
 	ends := []sinkquery.RunEnd{
-		{Runner: "alpha", RunID: rid(1), Reason: "Completed", Finished: &finished, MemoryLimitBytes: 1 << 30},
-		{Runner: "alpha", RunID: rid(2), Reason: "Completed", Created: &created, MemoryLimitBytes: 1 << 30},
+		{Runner: "alpha", RunID: rid(1), Reason: "Completed", Finished: rowTimep(finished), MemoryLimitBytes: 1 << 30},
+		{Runner: "alpha", RunID: rid(2), Reason: "Completed", Created: rowTimep(created), MemoryLimitBytes: 1 << 30},
 	}
 	f := &fakeLaptop{sink: "collector", answer: sinkWith(t, ends, nil)}
 	h := newTestHoard(t, f, testNow)
@@ -381,10 +381,46 @@ func TestRunsWithASinkEndingMissingATime(t *testing.T) {
 	}
 }
 
+// The sink's times have nanoseconds; the API and the cached ledger line keep
+// every one.
+func TestRunsKeepsTheSinksNanoseconds(t *testing.T) {
+	created := testNow.Add(-2*time.Hour + 123_456_789)
+	finished := testNow.Add(-time.Hour + 987_654_321)
+	f := &fakeLaptop{sink: "collector", answer: func(ctx context.Context, req sinkquery.Request) ([]byte, error) {
+		if req.Name != sinkquery.Runs {
+			return nil, nil
+		}
+		// A row as the sink writes it, times in nanoseconds since the epoch.
+		return []byte(`{"runner":"alpha","run_id":"` + rid(1) + `","reason":"Completed","exit_code":0,` +
+			`"created":1797278400123456789,"finished":1797282000987654321,"memory_peak_bytes":200,"memory_limit_bytes":1073741824,` +
+			`"used_gib_minutes":1.5,"reserved_gib_minutes":4,"core_minutes":2,"tmp_peak_bytes":null,"overlay_peak_bytes":null}` + "\n"), nil
+	}}
+	h := newTestHoard(t, f, testNow)
+	appendLines(t, h, startedRun("k1", rid(1), created.Add(-time.Minute))...)
+
+	list := h.Runs(context.Background(), RunsFilter{})
+	api := mustJSON(t, list)
+	for _, want := range []string{`"created":"2026-12-14T20:00:00.123456789Z"`, `"finished":"2026-12-14T21:00:00.987654321Z"`, `"ended":"2026-12-14T21:00:00.987654321Z"`} {
+		if !strings.Contains(api, want) {
+			t.Errorf("the API lacks %s: %s", want, api)
+		}
+	}
+	var cached []ledger.Line
+	for _, l := range ledgerLines(t, h) {
+		if l.Kind == ledger.KindEnded {
+			cached = append(cached, l)
+		}
+	}
+	if len(cached) != 1 || !cached[0].Time.Equal(finished) || cached[0].End.Sink == nil ||
+		!cached[0].End.Sink.Created.Equal(created) || !cached[0].End.Sink.Finished.Equal(finished) {
+		t.Errorf("the cached line is %s; want created %v and finished %v to the nanosecond", mustJSON(t, cached), created, finished)
+	}
+}
+
 func TestRunsShowsTheSinkFiguresWhereBothExist(t *testing.T) {
 	f := &fakeLaptop{sink: "collector", answer: sinkWith(t, []sinkquery.RunEnd{{
 		Runner: "alpha", RunID: rid(1), Reason: "Error", ExitCode: 1,
-		Created: timep(testNow.Add(-2 * time.Hour)), Finished: timep(testNow.Add(-time.Hour)), MemoryPeakBytes: 200,
+		Created: rowTimep(testNow.Add(-2 * time.Hour)), Finished: rowTimep(testNow.Add(-time.Hour)), MemoryPeakBytes: 200,
 	}}, nil)}
 	h := newTestHoard(t, f, testNow)
 	appendLines(t, h, startedRun("k1", rid(1), testNow.Add(-2*time.Hour-time.Minute))...)
@@ -478,7 +514,7 @@ func TestRunsMarksRunningAndUnknown(t *testing.T) {
 		}
 	}
 	a := runByID(t, list, rid(1))
-	if want := (Live{Seen: Time{rows[0].Seen}, AgeSeconds: 10, MemoryBytes: 1 << 20, CPUSeconds: 7.5}); a.Live == nil || *a.Live != want {
+	if want := (Live{Seen: Time{rows[0].Seen.Time}, AgeSeconds: 10, MemoryBytes: 1 << 20, CPUSeconds: 7.5}); a.Live == nil || *a.Live != want {
 		t.Errorf("A's live = %+v; want %+v", a.Live, want)
 	}
 	if a.Elsewhere || a.Submit == nil {
@@ -494,7 +530,7 @@ func TestRunsMarksRunningAndUnknown(t *testing.T) {
 
 func TestRunsEndedBeatsActive(t *testing.T) {
 	f := &fakeLaptop{sink: "collector", answer: sinkWith(t,
-		[]sinkquery.RunEnd{{Runner: "alpha", RunID: rid(1), Reason: "Completed", Created: timep(testNow.Add(-time.Hour)), Finished: timep(testNow.Add(-time.Minute))}},
+		[]sinkquery.RunEnd{{Runner: "alpha", RunID: rid(1), Reason: "Completed", Created: rowTimep(testNow.Add(-time.Hour)), Finished: rowTimep(testNow.Add(-time.Minute))}},
 		[]sinkquery.ActiveRun{activeRow("alpha", rid(1), 10, 1), activeRow("alpha", rid(2), 10, 1)},
 	)}
 	h := newTestHoard(t, f, testNow)
@@ -597,7 +633,7 @@ func TestRunsKeepsWhatWasAnsweredBeforeAFailure(t *testing.T) {
 			}
 			var rows []sinkquery.RunEnd
 			for _, id := range req.RunIDs {
-				rows = append(rows, sinkquery.RunEnd{Runner: "alpha", RunID: id, Reason: "Completed", Created: timep(testNow.Add(-time.Hour)), Finished: timep(testNow.Add(-time.Minute))})
+				rows = append(rows, sinkquery.RunEnd{Runner: "alpha", RunID: id, Reason: "Completed", Created: rowTimep(testNow.Add(-time.Hour)), Finished: rowTimep(testNow.Add(-time.Minute))})
 			}
 			return jsonLines(t, rows), nil
 		}
@@ -702,7 +738,7 @@ func skipAsRoot(t *testing.T) {
 func TestRunsWithAnUnwritableLedger(t *testing.T) {
 	skipAsRoot(t)
 	f := &fakeLaptop{sink: "collector", answer: sinkWith(t, []sinkquery.RunEnd{{
-		Runner: "alpha", RunID: rid(1), Reason: "Error", ExitCode: 3, Created: timep(testNow.Add(-time.Hour)), Finished: timep(testNow.Add(-time.Minute)),
+		Runner: "alpha", RunID: rid(1), Reason: "Error", ExitCode: 3, Created: rowTimep(testNow.Add(-time.Hour)), Finished: rowTimep(testNow.Add(-time.Minute)),
 	}}, nil)}
 	h := newTestHoard(t, f, testNow)
 	appendLines(t, h, startedRun("k1", rid(1), testNow.Add(-time.Hour))...)
@@ -915,7 +951,7 @@ func TestRunsWithTheBudgetGoneBeforeActive(t *testing.T) {
 func TestRunsKeepsARunWhoseRunnerClockIsBehind(t *testing.T) {
 	// The runner's clock says the run finished before the laptop sent it.
 	f := &fakeLaptop{sink: "collector", answer: sinkWith(t, []sinkquery.RunEnd{{
-		Runner: "alpha", RunID: rid(1), Reason: "Completed", Created: timep(testNow.Add(-2*time.Hour - time.Minute)), Finished: timep(testNow.Add(-2 * time.Hour)),
+		Runner: "alpha", RunID: rid(1), Reason: "Completed", Created: rowTimep(testNow.Add(-2*time.Hour - time.Minute)), Finished: rowTimep(testNow.Add(-2 * time.Hour)),
 	}}, nil)}
 	h := newTestHoard(t, f, testNow)
 	appendLines(t, h, startedRun("k1", rid(1), testNow.Add(-30*time.Minute))...)
@@ -999,7 +1035,7 @@ func TestRunsKeepsAnAttachedRunWhoseRunnerClockIsBehind(t *testing.T) {
 	// This laptop saw only the end of the run, by attaching to it; the
 	// runner's clock says it ended before Since.
 	f := &fakeLaptop{sink: "collector", answer: sinkWith(t, []sinkquery.RunEnd{{
-		Runner: "alpha", RunID: rid(1), Reason: "Completed", Created: timep(testNow.Add(-3 * time.Hour)), Finished: timep(testNow.Add(-2 * time.Hour)),
+		Runner: "alpha", RunID: rid(1), Reason: "Completed", Created: rowTimep(testNow.Add(-3 * time.Hour)), Finished: rowTimep(testNow.Add(-2 * time.Hour)),
 	}}, nil)}
 	h := newTestHoard(t, f, testNow)
 	appendLines(t, h, clientEndLine("", rid(1), "alpha", testNow.Add(-30*time.Minute), ledger.End{Reason: "Completed"}))
@@ -1016,7 +1052,7 @@ func TestRunsReadsBackAnEndingCachedInTheWeekBeforeSince(t *testing.T) {
 	finished := testNow.Add(-23 * time.Hour)
 	f := &fakeLaptop{sink: "collector", answer: sinkWith(t, []sinkquery.RunEnd{{
 		Runner: "alpha", RunID: rid(1), Reason: "Error", ExitCode: 3,
-		Created: timep(finished.Add(-time.Minute)), Finished: timep(finished), MemoryPeakBytes: 200, CoreMinutes: 2,
+		Created: rowTimep(finished.Add(-time.Minute)), Finished: rowTimep(finished), MemoryPeakBytes: 200, CoreMinutes: 2,
 	}}, nil)}
 	h := newTestHoard(t, f, testNow)
 	appendLines(t, h, startedRun("k1", rid(1), testNow.Add(-time.Hour))...)

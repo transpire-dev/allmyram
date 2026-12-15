@@ -49,7 +49,9 @@ create or replace macro attr(attrs, k) as (
 );
 
 -- OTLP timestamps are nanoseconds since the epoch, sent as strings.
--- Integer division keeps the microseconds exact.
+-- Integer division keeps the microseconds exact. The views filter and order
+-- by these microsecond timestamps, and carry the nanoseconds beside them
+-- (a time_ns or *_ns column) for the api_* macros to answer with.
 create or replace macro nanos(ns) as make_timestamptz(cast(ns as bigint) // 1000);
 
 create or replace view metric_points as
@@ -83,6 +85,7 @@ points as (
 )
 select runner, name, unit,
        nanos(p.timeUnixNano) as time,
+       cast(p.timeUnixNano as bigint) as time_ns,
        case when p.startTimeUnixNano is not null then nanos(p.startTimeUnixNano) end as start_time,
        coalesce(p.asDouble, cast(p.asInt as double)) as value,
        attr(p.attributes, 'run_id') as run_id,
@@ -142,6 +145,11 @@ select runner,
        cast(attr(r.attributes, 'exit_code') as integer) as exit_code,
        cast(attr(r.attributes, 'created') as timestamptz) as created,
        cast(attr(r.attributes, 'finished') as timestamptz) as finished,
+       -- The runner sends both in RFC 3339 with nanoseconds. A runner that
+       -- never set one sends the zero time, year 1, which is outside what
+       -- timestamp_ns holds: try_cast makes it null, as a missing one is.
+       epoch_ns(try_cast(attr(r.attributes, 'created') as timestamp_ns)) as created_ns,
+       epoch_ns(try_cast(attr(r.attributes, 'finished') as timestamp_ns)) as finished_ns,
        cast(attr(r.attributes, 'memory_peak') as bigint) as memory_peak,
        cast(attr(r.attributes, 'memory_limit') as bigint) as memory_limit,
        -- 0 for a run that ended before the runner's first one-second poll,
@@ -169,6 +177,7 @@ select runner,
        attr(r.attributes, 'stream') as stream,
        cast(attr(r.attributes, 'offset') as bigint) as "offset",
        nanos(r.timeUnixNano) as time,
+       cast(r.timeUnixNano as bigint) as time_ns,
        coalesce(r.body.stringValue, cast(from_base64(r.body.bytesValue) as varchar)) as text,
        coalesce(strlen(r.body.stringValue), octet_length(from_base64(r.body.bytesValue))) as bytes,
        r.body.bytesValue is not null as "binary"
@@ -211,20 +220,20 @@ order by runner, jobs desc;
 -- what is running now, as far as the sink has heard.
 create or replace view active as
 with latest as (
-    select runner, max(time) as seen
+    select runner, max(time) as seen, max(time_ns) as seen_ns
     from metric_points
     group by runner
 ),
 listed as (
-    select p.runner, p.run_id, l.seen,
+    select p.runner, p.run_id, l.seen, l.seen_ns,
            max(p.value) filter (where p.name = 'allmyram.run.memory') as memory_bytes,
            max(p.value) filter (where p.name = 'allmyram.run.cpu_time') as cpu_seconds
     from metric_points p
     join latest l on p.runner = l.runner and p.time = l.seen
     where p.name in ('allmyram.run.memory', 'allmyram.run.cpu_time')
-    group by p.runner, p.run_id, l.seen
+    group by p.runner, p.run_id, l.seen, l.seen_ns
 )
-select runner, run_id, seen, memory_bytes, cpu_seconds
+select runner, run_id, seen, seen_ns, memory_bytes, cpu_seconds
 from listed
 where memory_bytes is not null
   and not exists (select 1 from run_ends e where e.run_id = listed.run_id)
@@ -304,15 +313,14 @@ from api_usage(hours)
 order by runner;
 
 -- The api_* macros answer `allmyram sink`'s named queries, one row type of
--- internal/sinkquery each: every column a concrete type, every time UTC
--- text, as the laptop decodes them.
-
-create or replace macro api_time(t) as strftime(timezone('UTC', t), '%Y-%m-%dT%H:%M:%S.%fZ');
+-- internal/sinkquery each: every column a concrete type, every time the
+-- integer nanoseconds since the epoch the runner recorded, as the laptop
+-- decodes them.
 
 -- sinkquery.Runner
 create or replace macro api_runners() as table
 select cast(runner as varchar) as runner,
-       api_time(max(time)) as last_heartbeat,
+       max(time_ns) as last_heartbeat,
        cast(epoch(now() - max(time)) as double) as age_seconds,
        cast(arg_max(value, time) filter (where name = 'allmyram.runner.uptime') as double) as uptime_seconds,
        cast(arg_max(value, time) filter (where name = 'allmyram.host.memory.hoardable') as bigint) as hoardable_bytes,
@@ -330,7 +338,7 @@ order by runner;
 create or replace macro api_active() as table
 select cast(runner as varchar) as runner,
        cast(run_id as varchar) as run_id,
-       api_time(seen) as seen,
+       seen_ns as seen,
        cast(epoch(now() - seen) as double) as age_seconds,
        cast(memory_bytes as bigint) as memory_bytes,
        cast(coalesce(cpu_seconds, 0) as double) as cpu_seconds
@@ -345,8 +353,8 @@ select distinct on (run_id)
        cast(run_id as varchar) as run_id,
        cast(reason as varchar) as reason,
        cast(exit_code as integer) as exit_code,
-       api_time(created) as created,
-       api_time(finished) as finished,
+       created_ns as created,
+       finished_ns as finished,
        cast(memory_peak as bigint) as memory_peak_bytes,
        cast(memory_limit as bigint) as memory_limit_bytes,
        cast(used_gib_minutes as double) as used_gib_minutes,
@@ -370,7 +378,7 @@ order by run_id, finished;
 -- clock behaves.
 create or replace macro api_output(run, stdout_offset, stderr_offset, max_bytes) as table
 with deduped as (
-    select distinct on (stream, "offset") stream, "offset", bytes, time, text, "binary"
+    select distinct on (stream, "offset") stream, "offset", bytes, time, time_ns, text, "binary"
     from job_output_containing(run)
     where run_id = run
       and "offset" >= case stream when 'stdout' then stdout_offset else stderr_offset end
@@ -396,7 +404,7 @@ kept as (
 select cast(stream as varchar) as stream,
        cast("offset" as bigint) as "offset",
        cast(bytes as bigint) as bytes,
-       api_time(time) as time,
+       time_ns as time,
        cast(text as varchar) as text,
        cast("binary" as boolean) as "binary",
        cast(max(n) over () < frames as boolean) as more

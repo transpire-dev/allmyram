@@ -62,20 +62,21 @@ func sinkAnswers(t *testing.T, runners []sinkquery.Runner, active []sinkquery.Ac
 
 func int64p(n int64) *int64 { return &n }
 
-func timep(t time.Time) *time.Time { return &t }
+// rowTimep is t as a row of the sink gives it, for a field that may be null.
+func rowTimep(t time.Time) *sinkquery.Time { return &sinkquery.Time{Time: t} }
 
 // statesRows are TestHealthStates's rows, with heartbeats at clock less
 // each row's age.
 func statesRows(clock time.Time) ([]sinkquery.Runner, []sinkquery.ActiveRun) {
 	beat := func(age float64) time.Time { return clock.Add(-time.Duration(age * float64(time.Second))) }
 	runners := []sinkquery.Runner{
-		{Runner: "alpha", LastHeartbeat: beat(10), AgeSeconds: 10, HoardableBytes: int64p(8 << 30)},
-		{Runner: "bravo", LastHeartbeat: beat(600), AgeSeconds: 600},
-		{Runner: "charlie", LastHeartbeat: beat(600), AgeSeconds: 600, HoardableBytes: int64p(2 << 30)},
+		{Runner: "alpha", LastHeartbeat: sinkquery.Time{Time: beat(10)}, AgeSeconds: 10, HoardableBytes: int64p(8 << 30)},
+		{Runner: "bravo", LastHeartbeat: sinkquery.Time{Time: beat(600)}, AgeSeconds: 600},
+		{Runner: "charlie", LastHeartbeat: sinkquery.Time{Time: beat(600)}, AgeSeconds: 600, HoardableBytes: int64p(2 << 30)},
 	}
 	active := []sinkquery.ActiveRun{
-		{Runner: "alpha", RunID: "r-00000000000000a1", Seen: beat(10), AgeSeconds: 10, MemoryBytes: 1 << 30, CPUSeconds: 12.5},
-		{Runner: "charlie", RunID: "r-00000000000000c1", Seen: beat(600), AgeSeconds: 600, MemoryBytes: 3 << 30, CPUSeconds: 99},
+		{Runner: "alpha", RunID: "r-00000000000000a1", Seen: sinkquery.Time{Time: beat(10)}, AgeSeconds: 10, MemoryBytes: 1 << 30, CPUSeconds: 12.5},
+		{Runner: "charlie", RunID: "r-00000000000000c1", Seen: sinkquery.Time{Time: beat(600)}, AgeSeconds: 600, MemoryBytes: 3 << 30, CPUSeconds: 99},
 	}
 	return runners, active
 }
@@ -182,7 +183,7 @@ func TestHealthTwoIntervalsExactly(t *testing.T) {
 		age  float64
 		want RunnerState
 	}{{60, RunnerUp}, {60.5, RunnerQuiet}} {
-		runners := []sinkquery.Runner{{Runner: "alpha", LastHeartbeat: testNow, AgeSeconds: tc.age}}
+		runners := []sinkquery.Runner{{Runner: "alpha", LastHeartbeat: sinkquery.Time{Time: testNow}, AgeSeconds: tc.age}}
 		f := &fakeLaptop{sink: "collector", expiries: healthInfo(nil, time.Time{}, time.Time{}), answer: sinkAnswers(t, runners, nil)}
 		hl, err := newTestHoard(t, f, testNow).Health(context.Background())
 		if err != nil {
@@ -347,8 +348,8 @@ func TestHealthNoSink(t *testing.T) {
 
 func TestHealthLeavesOutAStranger(t *testing.T) {
 	runners, active := statesRows(testNow)
-	runners = append(runners, sinkquery.Runner{Runner: "zulu", LastHeartbeat: testNow, AgeSeconds: 1})
-	active = append(active, sinkquery.ActiveRun{Runner: "zulu", RunID: "r-00000000000000f1", Seen: testNow, AgeSeconds: 1})
+	runners = append(runners, sinkquery.Runner{Runner: "zulu", LastHeartbeat: sinkquery.Time{Time: testNow}, AgeSeconds: 1})
+	active = append(active, sinkquery.ActiveRun{Runner: "zulu", RunID: "r-00000000000000f1", Seen: sinkquery.Time{Time: testNow}, AgeSeconds: 1})
 	f := &fakeLaptop{sink: "collector", expiries: healthInfo(nil, time.Time{}, time.Time{}), answer: sinkAnswers(t, runners, active)}
 	hl, err := newTestHoard(t, f, testNow).Health(context.Background())
 	if err != nil {

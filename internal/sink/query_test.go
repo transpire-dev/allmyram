@@ -85,9 +85,6 @@ func runEnd(n int, finished time.Time) telemetry.RunEnd {
 	}
 }
 
-// nowMicros is the current time cut to DuckDB's precision.
-func nowMicros() time.Time { return time.Now().UTC().Truncate(time.Microsecond) }
-
 func query[T any](t *testing.T, q *Querier, req sinkquery.Request) []T {
 	t.Helper()
 	out, err := q.Run(context.Background(), req)
@@ -101,7 +98,8 @@ func query[T any](t *testing.T, q *Querier, req sinkquery.Request) []T {
 	return rows
 }
 
-func timep(t time.Time) *time.Time { return &t }
+// rowTimep is t as a row of the sink gives it, for a field that may be null.
+func rowTimep(t time.Time) *sinkquery.Time { return &sinkquery.Time{Time: t} }
 
 func near(a, b float64) bool { return math.Abs(a-b) < 1e-9 }
 
@@ -117,7 +115,7 @@ func TestQueryRunners(t *testing.T) {
 		t.Fatalf("rows = %+v, want alpha then bravo", rows)
 	}
 	a := rows[0]
-	if want := newer.UTC().Truncate(time.Microsecond); !a.LastHeartbeat.Equal(want) {
+	if want := newer; !a.LastHeartbeat.Equal(want) {
 		t.Errorf("alpha last_heartbeat = %v, want %v", a.LastHeartbeat, want)
 	}
 	if a.AgeSeconds <= 5 || a.AgeSeconds >= 60 {
@@ -152,7 +150,7 @@ func TestQueryRunnersWithoutAHostReading(t *testing.T) {
 
 func TestQueryActive(t *testing.T) {
 	d := newTelemetryDir(t)
-	latest := nowMicros().Add(-10 * time.Second)
+	latest := time.Now().UTC().Add(-10 * time.Second)
 	earlier := hb(latest.Add(-time.Minute), 1<<30)
 	earlier.Runs = []telemetry.RunGauge{{RunID: runID(3), Memory: 3 << 20, CPU: time.Second}}
 	d.heartbeat("alpha", earlier)
@@ -179,7 +177,7 @@ func TestQueryActive(t *testing.T) {
 
 func TestQueryRuns(t *testing.T) {
 	d := newTelemetryDir(t)
-	t0 := nowMicros().Add(-time.Hour)
+	t0 := time.Now().UTC().Add(-time.Hour)
 	one := telemetry.RunEnd{
 		RunID: runID(1), Reason: "oom", ExitCode: 137,
 		Created: t0, Finished: t0.Add(90 * time.Second),
@@ -201,7 +199,7 @@ func TestQueryRuns(t *testing.T) {
 	tmp, overlay := int64(5<<20), int64(7<<20)
 	want := sinkquery.RunEnd{
 		Runner: "alpha", RunID: runID(1), Reason: "oom", ExitCode: 137,
-		Created: timep(one.Created), Finished: timep(one.Finished),
+		Created: rowTimep(one.Created), Finished: rowTimep(one.Finished),
 		MemoryPeakBytes: 3 << 30, MemoryLimitBytes: 4 << 30,
 		UsedGiBMinutes: 4.5, ReservedGiBMinutes: 6, CoreMinutes: 2.25,
 		TmpPeakBytes: &tmp, OverlayPeakBytes: &overlay,
@@ -232,23 +230,62 @@ func (d *telemetryDir) runEndWithout(runner string, e telemetry.RunEnd, attr str
 	must(d.t, d.Append(runner, "logs", b))
 }
 
-// A record without a created or a finished time answers with it null, not
-// a zero time.
+// A record without a created or a finished time, or with the zero time for
+// one, answers with it null.
 func TestQueryRunsMissingATime(t *testing.T) {
 	d := newTelemetryDir(t)
-	t0 := nowMicros().Add(-time.Hour)
+	t0 := time.Now().UTC().Add(-time.Hour)
 	d.runEndWithout("alpha", runEnd(1, t0), "created")
 	d.runEndWithout("alpha", runEnd(2, t0), "finished")
+	// A runner that never set the finished time sends the zero time, year 1.
+	zero := runEnd(3, time.Time{})
+	zero.Created = t0
+	d.runEnd("alpha", zero)
 
-	rows := query[sinkquery.RunEnd](t, d.querier(), sinkquery.Request{Name: sinkquery.Runs, RunIDs: []string{runID(1), runID(2)}})
-	if len(rows) != 2 || rows[0].RunID != runID(1) || rows[1].RunID != runID(2) {
-		t.Fatalf("rows = %+v, want runs 1 and 2", rows)
+	rows := query[sinkquery.RunEnd](t, d.querier(), sinkquery.Request{Name: sinkquery.Runs, RunIDs: []string{runID(1), runID(2), runID(3)}})
+	if len(rows) != 3 || rows[0].RunID != runID(1) || rows[1].RunID != runID(2) || rows[2].RunID != runID(3) {
+		t.Fatalf("rows = %+v, want runs 1, 2 and 3", rows)
+	}
+	if three := rows[2]; three.Finished != nil || three.Created == nil || !three.Created.Equal(t0) {
+		t.Errorf("run 3 created %v, finished %v; want created %v and no finished", three.Created, three.Finished, t0)
 	}
 	if one := rows[0]; one.Created != nil || one.Finished == nil || !one.Finished.Equal(t0) {
 		t.Errorf("run 1 created %v, finished %v; want no created and finished %v", one.Created, one.Finished, t0)
 	}
 	if two := rows[1]; two.Finished != nil || two.Created == nil || !two.Created.Equal(t0.Add(-time.Minute)) {
 		t.Errorf("run 2 created %v, finished %v; want created %v and no finished", two.Created, two.Finished, t0.Add(-time.Minute))
+	}
+}
+
+// The runners record nanoseconds, and every time a query reports comes back
+// with all of them.
+func TestQueryTimesKeepTheirNanoseconds(t *testing.T) {
+	d := newTelemetryDir(t)
+	// 789 nanoseconds past a microsecond: a microsecond timestamp loses them.
+	at := time.Now().UTC().Add(-time.Minute).Truncate(time.Second).Add(123_456_789 * time.Nanosecond)
+	h := hb(at, 1<<30)
+	h.Runs = []telemetry.RunGauge{{RunID: runID(1), Memory: 1 << 20, CPU: time.Second}}
+	d.heartbeat("alpha", h)
+	end := runEnd(2, at.Add(-30*time.Second))
+	end.Created = end.Created.Add(-333 * time.Nanosecond)
+	d.runEnd("alpha", end)
+	frameAt := at.Add(-10*time.Second + 7)
+	d.output("alpha", runID(3), crilog.Frame{Stream: "stdout", Data: []byte("hello\n")}, frameAt)
+	q := d.querier()
+
+	if rows := query[sinkquery.Runner](t, q, sinkquery.Request{Name: sinkquery.Runners}); len(rows) != 1 || !rows[0].LastHeartbeat.Equal(at) {
+		t.Errorf("runners = %+v; want alpha's last_heartbeat %v", rows, at)
+	}
+	if rows := query[sinkquery.ActiveRun](t, q, sinkquery.Request{Name: sinkquery.Active}); len(rows) != 1 || !rows[0].Seen.Equal(at) {
+		t.Errorf("active = %+v; want run 1 seen %v", rows, at)
+	}
+	rows := query[sinkquery.RunEnd](t, q, sinkquery.Request{Name: sinkquery.Runs, RunIDs: []string{runID(2)}})
+	if len(rows) != 1 || rows[0].Created == nil || !rows[0].Created.Equal(end.Created) ||
+		rows[0].Finished == nil || !rows[0].Finished.Equal(end.Finished) {
+		t.Errorf("runs = %+v; want created %v and finished %v", rows, end.Created, end.Finished)
+	}
+	if rows := query[sinkquery.OutputFrame](t, q, outputRequest(3, 0, 0)); len(rows) != 1 || !rows[0].Time.Equal(frameAt) {
+		t.Errorf("output = %+v; want one frame at %v", rows, frameAt)
 	}
 }
 
@@ -319,7 +356,7 @@ func TestQueryOutput(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("from 0 and 0:\n got %q\nwant %q", got, want)
 	}
-	if len(rows) > 0 && !rows[0].Time.Equal(t0.UTC().Truncate(time.Microsecond)) {
+	if len(rows) > 0 && !rows[0].Time.Equal(t0) {
 		t.Errorf("first frame's time = %v, want %v", rows[0].Time, t0)
 	}
 

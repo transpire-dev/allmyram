@@ -287,18 +287,18 @@ func (q *runsQuery) cacheEndings(asked []string, ends []sinkquery.RunEnd) {
 func sinkEndLine(e sinkquery.RunEnd) ledger.Line {
 	var created time.Time
 	if e.Created != nil {
-		created = *e.Created
+		created = e.Created.Time
 	}
 	usage := &ledger.Usage{MemoryPeakBytes: e.MemoryPeakBytes, CPUSeconds: e.CoreMinutes * 60}
 	if e.TmpPeakBytes != nil && e.OverlayPeakBytes != nil {
 		usage.Discarded = &ledger.Discarded{TmpPeakBytes: *e.TmpPeakBytes, OverlayPeakBytes: *e.OverlayPeakBytes}
 	}
 	return ledger.Line{
-		Kind: ledger.KindEnded, Time: *e.Finished, RunID: e.RunID, Runner: e.Runner,
+		Kind: ledger.KindEnded, Time: e.Finished.Time, RunID: e.RunID, Runner: e.Runner,
 		End: &ledger.End{
 			Reason: e.Reason, ExitCode: e.ExitCode, Usage: usage, From: ledger.FromSink,
 			Sink: &ledger.SinkEnd{
-				Created: created, Finished: *e.Finished, MemoryLimitBytes: e.MemoryLimitBytes,
+				Created: created, Finished: e.Finished.Time, MemoryLimitBytes: e.MemoryLimitBytes,
 				UsedGiBMinutes: e.UsedGiBMinutes, ReservedGiBMinutes: e.ReservedGiBMinutes, CoreMinutes: e.CoreMinutes,
 			},
 		},
@@ -325,7 +325,7 @@ func (q *runsQuery) askActive(ctx context.Context, runs *[]Run) error {
 	}
 	var known map[string]bool // every run ID in the lines read
 	for _, a := range rows {
-		live := &Live{Seen: Time{a.Seen}, AgeSeconds: a.AgeSeconds, MemoryBytes: a.MemoryBytes, CPUSeconds: a.CPUSeconds}
+		live := &Live{Seen: Time{a.Seen.Time}, AgeSeconds: a.AgeSeconds, MemoryBytes: a.MemoryBytes, CPUSeconds: a.CPUSeconds}
 		state := StateRunning
 		// Age is by the sink's clock, as Health has it.
 		if a.AgeSeconds > QuietAfter.Seconds() {

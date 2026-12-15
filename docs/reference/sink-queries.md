@@ -40,8 +40,9 @@ prints one line on stderr.
 
 ## Rows
 
-Times are UTC, in RFC 3339 with microseconds. A field said to be null is
-JSON `null`.
+Times are JSON integers: the nanoseconds since the Unix epoch that the
+runner recorded, all of them, such as `1797285720123456789` for
+2026-12-14T22:02:00.123456789Z. A field said to be null is JSON `null`.
 
 ### `runners`
 

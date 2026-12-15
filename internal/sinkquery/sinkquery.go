@@ -300,16 +300,37 @@ func Decode[T any](rows []byte) ([]T, error) {
 	}
 }
 
+// Time is a time in a row, which the sink sends as a JSON integer: the
+// nanoseconds since the Unix epoch the runner recorded, all of them. It
+// decodes in UTC.
+type Time struct{ time.Time }
+
+func (t Time) MarshalJSON() ([]byte, error) {
+	return strconv.AppendInt(nil, t.UnixNano(), 10), nil
+}
+
+func (t *Time) UnmarshalJSON(b []byte) error {
+	if string(b) == "null" {
+		return nil
+	}
+	ns, err := strconv.ParseInt(string(b), 10, 64)
+	if err != nil {
+		return fmt.Errorf("a time must be whole nanoseconds since the epoch, not %s", b)
+	}
+	t.Time = time.Unix(0, ns).UTC()
+	return nil
+}
+
 // Runner is a row of runners: one runner's latest heartbeat.
 type Runner struct {
-	Runner             string    `json:"runner"`
-	LastHeartbeat      time.Time `json:"last_heartbeat"`
-	AgeSeconds         float64   `json:"age_seconds"` // by the sink's clock when it answered
-	UptimeSeconds      float64   `json:"uptime_seconds"`
-	HoardableBytes     *int64    `json:"hoardable_bytes"` // null when no heartbeat in the window read the host
-	IdleCores          *float64  `json:"idle_cores"`
-	MemoryPressureSome *float64  `json:"memory_pressure_some"`
-	CPUPressureSome    *float64  `json:"cpu_pressure_some"`
+	Runner             string   `json:"runner"`
+	LastHeartbeat      Time     `json:"last_heartbeat"`
+	AgeSeconds         float64  `json:"age_seconds"` // by the sink's clock when it answered
+	UptimeSeconds      float64  `json:"uptime_seconds"`
+	HoardableBytes     *int64   `json:"hoardable_bytes"` // null when no heartbeat in the window read the host
+	IdleCores          *float64 `json:"idle_cores"`
+	MemoryPressureSome *float64 `json:"memory_pressure_some"`
+	CPUPressureSome    *float64 `json:"cpu_pressure_some"`
 }
 
 // RunEnd is a row of runs: how one run ended, as its runner reported it.
@@ -318,26 +339,27 @@ type RunEnd struct {
 	RunID    string `json:"run_id"`
 	Reason   string `json:"reason"`
 	ExitCode int    `json:"exit_code"`
-	// Created and Finished are null when the record lacks them.
-	Created            *time.Time `json:"created"`
-	Finished           *time.Time `json:"finished"`
-	MemoryPeakBytes    int64      `json:"memory_peak_bytes"`
-	MemoryLimitBytes   int64      `json:"memory_limit_bytes"`
-	UsedGiBMinutes     float64    `json:"used_gib_minutes"` // 0 means unknown, as sink.sql says
-	ReservedGiBMinutes float64    `json:"reserved_gib_minutes"`
-	CoreMinutes        float64    `json:"core_minutes"`
-	TmpPeakBytes       *int64     `json:"tmp_peak_bytes"` // null when no probe measured it
-	OverlayPeakBytes   *int64     `json:"overlay_peak_bytes"`
+	// Created and Finished are null when the record lacks them or gives
+	// the zero time.
+	Created            *Time   `json:"created"`
+	Finished           *Time   `json:"finished"`
+	MemoryPeakBytes    int64   `json:"memory_peak_bytes"`
+	MemoryLimitBytes   int64   `json:"memory_limit_bytes"`
+	UsedGiBMinutes     float64 `json:"used_gib_minutes"` // 0 means unknown, as sink.sql says
+	ReservedGiBMinutes float64 `json:"reserved_gib_minutes"`
+	CoreMinutes        float64 `json:"core_minutes"`
+	TmpPeakBytes       *int64  `json:"tmp_peak_bytes"` // null when no probe measured it
+	OverlayPeakBytes   *int64  `json:"overlay_peak_bytes"`
 }
 
 // ActiveRun is a row of active: a run its runner's latest heartbeat listed.
 type ActiveRun struct {
-	Runner      string    `json:"runner"`
-	RunID       string    `json:"run_id"`
-	Seen        time.Time `json:"seen"` // the runner's latest heartbeat, which listed it
-	AgeSeconds  float64   `json:"age_seconds"`
-	MemoryBytes int64     `json:"memory_bytes"`
-	CPUSeconds  float64   `json:"cpu_seconds"`
+	Runner      string  `json:"runner"`
+	RunID       string  `json:"run_id"`
+	Seen        Time    `json:"seen"` // the runner's latest heartbeat, which listed it
+	AgeSeconds  float64 `json:"age_seconds"`
+	MemoryBytes int64   `json:"memory_bytes"`
+	CPUSeconds  float64 `json:"cpu_seconds"`
 }
 
 // UsageRow is a row of usage: one runner's use over the window.
@@ -355,11 +377,11 @@ type UsageRow struct {
 
 // OutputFrame is a row of output: one frame of a job's output.
 type OutputFrame struct {
-	Stream string    `json:"stream"` // "stdout" or "stderr"
-	Offset int64     `json:"offset"` // bytes of this stream before the frame
-	Bytes  int64     `json:"bytes"`  // the frame's length as the job wrote it; the next offset is Offset+Bytes
-	Time   time.Time `json:"time"`
-	Text   string    `json:"text"`   // as sink.sql's job_output gives it
-	Binary bool      `json:"binary"` // the frame was not UTF-8; Text is an escaped rendering
-	More   bool      `json:"more"`   // the same on every row: frames remain past this answer
+	Stream string `json:"stream"` // "stdout" or "stderr"
+	Offset int64  `json:"offset"` // bytes of this stream before the frame
+	Bytes  int64  `json:"bytes"`  // the frame's length as the job wrote it; the next offset is Offset+Bytes
+	Time   Time   `json:"time"`
+	Text   string `json:"text"`   // as sink.sql's job_output gives it
+	Binary bool   `json:"binary"` // the frame was not UTF-8; Text is an escaped rendering
+	More   bool   `json:"more"`   // the same on every row: frames remain past this answer
 }

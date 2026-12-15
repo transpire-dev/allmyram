@@ -73,13 +73,13 @@ func TestRunListTimesHaveOneShape(t *testing.T) {
 	base := oddTime(testNow.Add(-2 * time.Hour))
 	end := sinkquery.RunEnd{
 		Runner: "alpha", RunID: rid(1), Reason: "Completed",
-		Created: timep(base.Add(time.Minute)), Finished: timep(base.Add(30 * time.Minute)),
+		Created: rowTimep(base.Add(time.Minute)), Finished: rowTimep(base.Add(30 * time.Minute)),
 		MemoryPeakBytes: 200, UsedGiBMinutes: 1.5,
 	}
 	seen := oddTime(testNow.Add(-5 * time.Second))
 	active := []sinkquery.ActiveRun{
-		{Runner: "alpha", RunID: rid(2), Seen: seen, AgeSeconds: 5, MemoryBytes: 1 << 20},
-		{Runner: "bravo", RunID: rid(3), Seen: seen, AgeSeconds: 5, MemoryBytes: 2 << 20},
+		{Runner: "alpha", RunID: rid(2), Seen: sinkquery.Time{Time: seen}, AgeSeconds: 5, MemoryBytes: 1 << 20},
+		{Runner: "bravo", RunID: rid(3), Seen: sinkquery.Time{Time: seen}, AgeSeconds: 5, MemoryBytes: 2 << 20},
 	}
 	f := &fakeLaptop{sink: "collector", answer: sinkWith(t, []sinkquery.RunEnd{end}, active)}
 	h := newTestHoard(t, f, oddTime(testNow))

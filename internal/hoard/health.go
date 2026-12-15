@@ -129,7 +129,7 @@ func (h *Hoard) Health(ctx context.Context) (Health, error) {
 			}
 			row, ok := byName[m.Name]
 			if ok {
-				r.LastHeartbeat = &Time{row.LastHeartbeat}
+				r.LastHeartbeat = &Time{row.LastHeartbeat.Time}
 				r.AgeSeconds = &row.AgeSeconds
 				r.HoardableBytes = row.HoardableBytes
 			}

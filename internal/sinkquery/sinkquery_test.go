@@ -5,6 +5,7 @@ package sinkquery
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"reflect"
@@ -160,8 +161,20 @@ func TestValidateMatchesParse(t *testing.T) {
 	}
 }
 
+func TestTimeRoundTrip(t *testing.T) {
+	at := time.Date(2026, 12, 14, 22, 2, 0, 123456789, time.UTC).In(time.FixedZone("odd", 5*3600))
+	b, err := json.Marshal(Time{at})
+	if err != nil || string(b) != "1797285720123456789" {
+		t.Fatalf("Marshal = %s, %v; want 1797285720123456789", b, err)
+	}
+	var back Time
+	if err := json.Unmarshal(b, &back); err != nil || !back.Equal(at) || back.Location() != time.UTC {
+		t.Errorf("Unmarshal = %v, %v; want %v in UTC", back, err, at)
+	}
+}
+
 func TestDecode(t *testing.T) {
-	rows := `{"runner":"alpha","run_id":"r-0000000000000001","reason":"exited","exit_code":0,"finished":"2026-12-14T22:02:00.123456Z","tmp_peak_bytes":null,"new_column":1}
+	rows := `{"runner":"alpha","run_id":"r-0000000000000001","reason":"exited","exit_code":0,"created":null,"finished":1797285720123456789,"tmp_peak_bytes":null,"new_column":1}
 {"runner":"bravo","run_id":"r-0000000000000002","reason":"killed","exit_code":137,"tmp_peak_bytes":4096}
 `
 	got, err := Decode[RunEnd]([]byte(rows))
@@ -180,9 +193,15 @@ func TestDecode(t *testing.T) {
 	if got[1].TmpPeakBytes == nil || *got[1].TmpPeakBytes != 4096 {
 		t.Errorf("tmp_peak_bytes = %v; want 4096", got[1].TmpPeakBytes)
 	}
-	want := time.Date(2026, 12, 14, 22, 2, 0, 123456000, time.UTC)
-	if !got[0].Finished.Equal(want) {
+	want := time.Date(2026, 12, 14, 22, 2, 0, 123456789, time.UTC)
+	if got[0].Finished == nil || !got[0].Finished.Equal(want) || got[0].Finished.Location() != time.UTC {
 		t.Errorf("finished = %v; want %v", got[0].Finished, want)
+	}
+	if got[0].Created != nil || got[1].Finished != nil {
+		t.Errorf("null and missing times decoded to %v and %v; want nil", got[0].Created, got[1].Finished)
+	}
+	if _, err := Decode[RunEnd]([]byte(`{"finished":"2026-12-14T22:02:00.123456Z"}` + "\n")); err == nil {
+		t.Error("Decode of a time in text gave no error; the sink sends nanoseconds")
 	}
 
 	none, err := Decode[RunEnd](nil)
