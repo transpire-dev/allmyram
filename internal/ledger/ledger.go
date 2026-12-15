@@ -134,9 +134,9 @@ func (l *Ledger) Append(line Line) error {
 		return err
 	}
 	path := filepath.Join(l.dir, weekFile(line.Time))
-	// Creating the week's file is the sign that a week has begun.
+	// Creating the current week's file is the sign that a week has begun.
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE|os.O_EXCL, 0o600)
-	created := err == nil
+	began := err == nil && weekFile(line.Time) == weekFile(l.now())
 	if errors.Is(err, fs.ErrExist) {
 		f, err = os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o600)
 	}
@@ -147,7 +147,7 @@ func (l *Ledger) Append(line Line) error {
 	if cerr := f.Close(); werr == nil {
 		werr = cerr
 	}
-	if werr != nil || !created {
+	if werr != nil || !began {
 		return werr
 	}
 	if err := l.CompressFinished(); err != nil {

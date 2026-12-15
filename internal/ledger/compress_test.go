@@ -125,6 +125,18 @@ func TestAppendWrapsErrCompressAfterWritingTheLine(t *testing.T) {
 	}
 }
 
+func TestAppendOfAnOldLineLeavesWeeksPlain(t *testing.T) {
+	l, _ := openLedger(t)
+	l.now = func() time.Time { return week51 }
+	writeWeek(t, l, week49, jsonLine(t, KindSubmit, week49, "a"))
+	if err := l.Append(Line{Kind: KindSubmit, Time: week50, Key: "b"}); err != nil {
+		t.Fatal(err)
+	}
+	if exists(filepath.Join(l.dir, "2026-W49.jsonl.zst")) {
+		t.Error("appending to a finished week compressed another")
+	}
+}
+
 func TestAppendFailureIsNotErrCompress(t *testing.T) {
 	l, _ := openLedger(t)
 	err := l.Append(Line{Kind: KindSubmit, Submit: &Submit{Image: strings.Repeat("x", MaxLineBytes)}})

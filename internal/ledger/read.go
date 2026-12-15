@@ -5,12 +5,14 @@ package ledger
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -26,15 +28,17 @@ const (
 // weekOf is the name a ledger file has before its suffix, "2026-W50", or ""
 // when name is not a ledger file.
 func weekOf(name string) string {
-	if w, ok := strings.CutSuffix(name, compressedSuffix); ok {
-		return w
+	w, ok := strings.CutSuffix(name, compressedSuffix)
+	if !ok {
+		w, ok = strings.CutSuffix(name, plainSuffix)
 	}
-	w, _ := strings.CutSuffix(name, plainSuffix)
-	if w == name {
+	if !ok || !weekName.MatchString(w) {
 		return ""
 	}
 	return w
 }
+
+var weekName = regexp.MustCompile(`^\d{4}-W\d{2}$`)
 
 // weekNames lists the weeks that have a file in the ledger directory, oldest
 // first. Zero-padded names sort by date. A missing directory has no weeks.
@@ -102,19 +106,31 @@ func (l *Ledger) readFile(name string, lines *[]Line) (skipped int, err error) {
 		defer zr.Close()
 		r = zr
 	}
-	sc := bufio.NewScanner(r)
-	sc.Buffer(nil, MaxLineBytes)
-	for sc.Scan() {
-		raw := sc.Bytes()
-		if len(raw) == 0 {
-			continue
-		}
-		var line Line
-		if json.Unmarshal(raw, &line) != nil || line.Kind == "" {
+	br := bufio.NewReaderSize(r, MaxLineBytes)
+	for {
+		raw, err := br.ReadSlice('\n')
+		tooLong := errors.Is(err, bufio.ErrBufferFull)
+		if tooLong {
+			// Drop the rest of an oversized line; it counts once.
+			for errors.Is(err, bufio.ErrBufferFull) {
+				_, err = br.ReadSlice('\n')
+			}
 			skipped++
-			continue
+			raw = nil
 		}
-		*lines = append(*lines, line)
+		if err != nil && !errors.Is(err, io.EOF) {
+			return skipped, err
+		}
+		if raw = bytes.TrimSpace(raw); len(raw) > 0 {
+			var line Line
+			if json.Unmarshal(raw, &line) != nil || line.Kind == "" {
+				skipped++
+			} else {
+				*lines = append(*lines, line)
+			}
+		}
+		if err != nil {
+			return skipped, nil
+		}
 	}
-	return skipped, sc.Err()
 }

@@ -136,3 +136,28 @@ func TestReadLongLine(t *testing.T) {
 		t.Errorf("got %d lines, want 1", len(lines))
 	}
 }
+
+func TestReadSkipsAnOversizedLine(t *testing.T) {
+	l, _ := openLedger(t)
+	writeWeek(t, l, week50, jsonLine(t, KindSubmit, week50, "a")+
+		strings.Repeat("x", 3*MaxLineBytes)+"\n"+jsonLine(t, KindEnded, week50, "b"))
+	lines, skipped, err := l.Read(time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if keys(lines) != "a,b" || skipped != 1 {
+		t.Errorf("keys %q, skipped %d; want a,b and 1", keys(lines), skipped)
+	}
+}
+
+func TestReadIgnoresBackupsOfWeekFiles(t *testing.T) {
+	l, _ := openLedger(t)
+	writeWeek(t, l, week50, jsonLine(t, KindSubmit, week50, "a"))
+	backup := filepath.Join(l.dir, "2026-W50.before-edit.jsonl")
+	if err := os.WriteFile(backup, []byte(jsonLine(t, KindSubmit, week50, "dup")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := keys(readAll(t, l, time.Time{})); got != "a" {
+		t.Errorf("keys %q, want a", got)
+	}
+}
