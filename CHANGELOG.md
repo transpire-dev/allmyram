@@ -13,6 +13,10 @@ number means anything else.
 
 - **`allmyram runs` lists the jobs this laptop submitted**, from a ledger
   the client now keeps in its config directory.
+- **`run` and `attach` now keep a record of every job on the laptop:** its
+  command line, repo path and origin, in `ledger/` in the config directory,
+  which only you can read. No environment values are kept. Nothing prunes
+  it; delete old weeks yourself if you want them gone.
 
 ## v0.1.2 (2026-12-10)
 

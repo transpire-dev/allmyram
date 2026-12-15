@@ -13,6 +13,7 @@ merges, so none are listed; git history keeps them.
 
 ## Ledger and runs
 
+- [Design](specs/2026-12-14-hoard-app-design.md) (2026-12-14; part 1, the ledger, is built)
 - [Acceptance: the ledger and `allmyram runs` on a real runner](../acceptance/ledger-and-runs.md) (2026-12-14)
 
 ## Client tunnel sharing

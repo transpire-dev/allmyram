@@ -293,8 +293,9 @@ allmyram runs [--since 24h] [--repo PATH] [--runner NAME] [--state STATE] [--jso
 
 Lists the runs this laptop submitted, newest first. It reads the laptop's
 ledger and needs no runner and no connection, so it works with every runner
-away. It lists only what this laptop submitted, and a run another laptop
-submitted never appears. When nothing matches it prints `no runs in the last
+away. It lists what this laptop submitted. A run another laptop submitted
+appears only once you `attach` to it from this one, as a row with no repo or
+command. When nothing matches it prints `no runs in the last
 24h` (naming the `--since` value) to stderr and exits 0.
 
 | Flag | Default | Meaning |
@@ -351,10 +352,13 @@ a week is over, the next write compresses it with zstd to
 ledger, so its weeks stay until you delete them. It holds each job's
 command and repo path, but no environment values: neither the job's `--env`
 nor a service's. A command over 16 KiB is cut and marked
-`command_truncated`.
+`command_truncated`. Line times are in UTC; the table shows them in local
+time.
 
-A ledger that cannot be written never fails or slows a run; the client
-warns once and goes on. When `runs` meets lines it cannot read, it skips
+A ledger that cannot be written never fails a run; the client warns once
+and goes on. Keeping it costs each submit two quick local git calls, for the
+repo path and origin, and the first line of a new week also compresses the
+week before. When `runs` meets lines it cannot read, it skips
 them, says `skipped N unreadable ledger lines` on stderr and exits 0. A ledger
 file it cannot open, decompress or read to the end is a problem too: `runs` keeps
 the records read before the fault, lists the rest of the ledger, says `could not read N ledger files:` and the file names on stderr,
@@ -534,6 +538,7 @@ The files beside `client.json`, by default in `~/.config/allmyram`, with a
 | `sink-record` | the owner-signed record naming the sink, once there is one |
 | `host-expiry.json`, `clock-offset.json` | each runner's and the sink's host-certificate expiry as last seen, and the laptop's last clock check |
 | `sink-renew-tried` | when `run`, `attach` or `status` last tried to renew the sink's host certificate, which they do at most once an hour |
+| `ledger/` | the ledger of jobs this laptop submitted, which [`runs`](#allmyram-runs) lists |
 
 A name belongs to a runner or a sink, never both. `allmyram` refuses a
 config directory, `client.json` or key file that others can read or write
