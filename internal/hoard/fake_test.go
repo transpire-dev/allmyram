@@ -23,6 +23,11 @@ type fakeLaptop struct {
 	sinkErr error
 	info    owner.Info
 	infoErr error
+	// infoFunc, when set, answers Info in place of info and infoErr.
+	infoFunc func(ctx context.Context) (owner.Info, error)
+	// clientCert, when set, answers ClientCertExpires; else it is
+	// info.ClientCertExpires.
+	clientCert func() (time.Time, error)
 	// answer answers each query; nil answers every query with no rows.
 	answer func(ctx context.Context, req sinkquery.Request) ([]byte, error)
 
@@ -42,7 +47,19 @@ func (f *fakeLaptop) QuerySink(ctx context.Context, req sinkquery.Request) ([]by
 	return f.answer(ctx, req)
 }
 
-func (f *fakeLaptop) Info(ctx context.Context) (owner.Info, error) { return f.info, f.infoErr }
+func (f *fakeLaptop) Info(ctx context.Context) (owner.Info, error) {
+	if f.infoFunc != nil {
+		return f.infoFunc(ctx)
+	}
+	return f.info, f.infoErr
+}
+
+func (f *fakeLaptop) ClientCertExpires() (time.Time, error) {
+	if f.clientCert != nil {
+		return f.clientCert()
+	}
+	return f.info.ClientCertExpires, nil
+}
 
 // requests is every request QuerySink was given, in order.
 func (f *fakeLaptop) requests() []sinkquery.Request {
@@ -53,7 +70,7 @@ func (f *fakeLaptop) requests() []sinkquery.Request {
 
 // newTestHoard is a Hoard over f and a laptop directory in t.TempDir()
 // (mode 0700; tests reach it as h.dir), with the clock fixed at now and
-// budget SinkBudget. Tests set h.budget to shorten it.
+// budget SinkBudget. Tests set h.budget and h.infoWait to shorten them.
 func newTestHoard(t *testing.T, f *fakeLaptop, now time.Time) *Hoard {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "allmyram")

@@ -71,6 +71,9 @@ func TestInfoReports(t *testing.T) {
 	if !info.DayKeyExpires.Equal(wantEnds) || !info.ClientCertExpires.Equal(wantEnds) {
 		t.Errorf("day key ends %s, client certificate %s; want both %s", info.DayKeyExpires, info.ClientCertExpires, wantEnds)
 	}
+	if got, err := l.ClientCertExpires(); err != nil || !got.Equal(wantEnds) {
+		t.Errorf("ClientCertExpires = %s, %v; want %s", got, err, wantEnds)
+	}
 	want := []MemberInfo{{Name: "balrog"}, {Name: "smaug", HostCertExpires: seen}}
 	if !slices.EqualFunc(info.Runners, want, func(a, b MemberInfo) bool {
 		return a.Name == b.Name && a.HostCertExpires.Equal(b.HostCertExpires)
@@ -129,6 +132,9 @@ func TestInfoWithoutFiles(t *testing.T) {
 	must(t, err)
 	if info.ApprovalOK || !info.DayKeyExpires.IsZero() || !info.ClientCertExpires.IsZero() {
 		t.Errorf("Info = %+v; want no approval and zero expiries", info)
+	}
+	if got, err := l.ClientCertExpires(); err != nil || !got.IsZero() {
+		t.Errorf("ClientCertExpires = %s, %v; want zero", got, err)
 	}
 }
 
