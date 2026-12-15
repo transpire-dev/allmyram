@@ -22,10 +22,10 @@
 - `query` is an addition. An older sink answers it with `unknown command` (exit status 127); the laptop treats that as "this sink cannot answer". No minor version bump.
 - Runner states are exactly `up`, `quiet` (no heartbeat for more than two intervals; the interval is 30 seconds) and `lost` (quiet with a run in flight).
 - Everything `runs` and `hoard` compute is in their `--json` output. Nothing is computed only for the table, and nothing a JSON reader needs goes only to stderr.
-- Gavin's real host names, addresses and tailnet name never appear in code, tests, docs or recorded output. Use `alpha`, `bravo`, `charlie`, `collector` (a sink) and `example.org`; call the machine "the Linux test host".
+- Gavin's real host names, addresses and tailnet name never appear in code, tests, docs or recorded output. Use `alpha`, `bravo`, `charlie`, `delta`, `zulu`, `collector` and `yankee` (sinks) and `example.org`; call the machine "the Linux test host".
 - No implementer installs anything on the sink host or uses sudo there. Task 9 says what Gavin does first and stops for him.
 - Do not harden against two faults stacked together (a query that fails while the ledger is also unwritable, and the like). One fault degrades cleanly; that is the bar.
-- Tests that need DuckDB take its path from the test flag `-duckdb`, else `duckdb` on the PATH, and skip with a reason when neither is there. On the laptop they must PASS, not SKIP. They read DuckDB's stdout only (with `AI_AGENT` set it prints a banner on stderr).
+- Tests that need DuckDB find it with `sinktest.DuckDB(t)` (Task 2's `internal/sink/sinktest`, which registers the test flag `-duckdb`): the flag's value, else `duckdb` on the PATH, else a skip with a reason. On the laptop they must PASS, not SKIP. They read DuckDB's stdout only (with `AI_AGENT` set it prints a banner on stderr).
 - Test first. Commit subjects are `subsystem: imperative summary`, never Conventional Commits. Every commit ends with `Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>`. Push the work branch after each commit; never push main. After each commit read its review (`roborev job wait HEAD`) and fix or answer it before the next task.
 - New Go files carry the license header (`just license-add`).
 
@@ -59,7 +59,7 @@ Each is binding on the tasks below. The ones marked **(Gavin)** are also listed 
 | D14 | `runs` asks about every listed run that has a run ID and no cached sink ending, in batches of 500, then asks `active` once, all inside one 10 s budget. Each answer is cached as an `ended` line with `"from": "sink"`, its time the sink's `finished`. Where a client ending and a sink ending both exist, `ledger.Runs` shows the sink's reason, exit code and usage figures and keeps the client's `state`, `detail` and largest directories. | The sink's answer for a finished run never changes, so each run is asked about until answered and never again. The merge is the design's "the sink's figures are shown", without losing the only copy of why a start failed. |
 | D15 | A run is `running` when `active` lists it and its heartbeat is fresh, and `unknown` when its runner is quiet. An active run in no ledger week is listed with `"elsewhere": true`; one in an older ledger week is this laptop's and is simply outside `--since`. | The design's "unknown since 14:02, not running", made a state so that `--state` and part 3 can use it. |
 | D16 | The sink's unit and the installer are not changed. `--duckdb` defaults to `duckdb` on the sink's PATH, and systemd's PATH for services includes `/usr/local/bin`, so the set-up step is one binary at `/usr/local/bin/duckdb`. The sink logs a warning at start when it finds none, and looks again on every query. | No flag to render, nothing to migrate, and installing DuckDB later needs no restart. Task 9 confirms the PATH claim on the real unit. |
-| D17 | An older sink is detected by the command's exit status, 127, which `sshsrv` gives only to an unknown command; the laptop wraps it as `client.ErrQueryUnsupported`. A sink without DuckDB exits 1 with one line, which the laptop shows as the reason. | The status is already part of `sshsrv`'s behaviour and of `client.refusalError`; no text matching. |
+| D17 | An older sink is detected by the command's exit status, 127, which `sshsrv` gives only to an unknown command; the laptop wraps it as `sinkquery.ErrUnsupported` (defined in Task 1 so that `hoard` and its tests need nothing from Task 4). A sink without DuckDB exits 1 with one line, which the laptop shows as the reason. | The status is already part of `sshsrv`'s behaviour and of `client.refusalError`; no text matching. |
 | D18 | Row decoding ignores fields it does not know, and SQL casts every column to a concrete type and formats times as RFC 3339 UTC. | A newer sink can add a column without breaking an older laptop. DuckDB prints a `sum()` as a JSON string and a timestamp with a space unless told otherwise (checked). |
 | D19 | `hoard` lists the runners in `client.json`. A runner the sink has data for and the laptop does not list is left out. Its exit status is 0 whenever it printed. | The laptop is the authority on what the hoard is. An overall "needs attention / wrong" verdict is part 5's, and is an additive field then. |
 
@@ -67,18 +67,20 @@ Each is binding on the tasks below. The ones marked **(Gavin)** are also listed 
 
 | File | Responsibility | Task |
 |---|---|---|
-| `internal/sinkquery/sinkquery.go` (new) | query names, limits, `Request` with its parsing and validation, row types, `Decode` | 1 |
-| `internal/hoard/hoard.go` (new) | `Hoard`, the `Laptop` interface it reads through, `SinkStatus`, `QuietAfter`, `SinkBudget` | 1 |
+| `internal/sinkquery/sinkquery.go` (new) | query names, limits, `Request` with its parsing and validation, row types, `Decode`, `ErrUnsupported` | 1 |
+| `internal/hoard/hoard.go` (new) | `Hoard`, the `Laptop` interface it reads through, `SinkStatus` and `sinkStatus`, `QuietAfter`, `SinkBudget` | 1 |
+| `internal/hoard/fake_test.go` (new) | `fakeLaptop`, the one fake `Laptop` every `hoard` test uses | 1 |
 | `internal/runner/runner.go` | export `DefaultHeartbeatInterval` | 1 |
 | `deploy/linux/sink.sql`, `deploy/sinksql.go` (new) | the views and `api_*` macros; the embedded copy | 2 |
 | `internal/sink/query.go` (new) | `Querier`: file windows, the prelude, running DuckDB | 2 |
-| `cmd/allmyram/sink.go`, `internal/sshsrv/server.go` | the `query` command, `--duckdb`, the two concurrency rules | 3 |
+| `internal/sink/sinktest/sinktest.go` (new) | `DuckDB(t)` and the `-duckdb` test flag, for the tests of every package | 2 |
+| `cmd/allmyram/sink.go`, `internal/sshsrv/server.go`, `internal/sshsrv/trust.go` | the `query` command, `--duckdb`, the two concurrency rules | 3 |
 | `docs/reference/sink-queries.md` (new), `docs/how-to/collect-telemetry-with-a-sink.md`, `docs/reference/linux-runner.md`, `zensical.toml` | the sink's side of the docs | 3 |
-| `internal/client/sink.go`, `internal/owner/sink.go`, `internal/owner/laptop.go`, `internal/hoard/open.go` (new) | `Client.Query`, `Laptop.QuerySink`, `Laptop.RefreshClientCert`, `hoard.Open` | 4 |
+| `internal/client/sink.go`, `internal/owner/sink.go`, `internal/owner/laptop.go`, `internal/owner/manage_test.go`, `internal/hoard/open.go` (new) | `Client.Query`, `Laptop.QuerySink`, `Laptop.RefreshClientCert`, the rig's sink, `hoard.Open` | 4 |
 | `internal/ledger/ledger.go`, `internal/ledger/runs.go`, `internal/client/client.go` | `FromSink`, `End.Sink`, the merge in `Runs` | 5 |
 | `internal/hoard/runs.go` (new) | `Run`, `RunList`, `RunsFilter`, `(*Hoard).Runs` | 6 |
 | `internal/hoard/health.go` (new) | `Health` and its parts, `(*Hoard).Health` | 7 |
-| `cmd/allmyram/runs.go`, `cmd/allmyram/hoard.go` (new), `cmd/allmyram/main.go`, `docs/reference/cli.md`, `docs/reference/hoard-json.md` (new), `zensical.toml`, `CHANGELOG.md` | the three commands and the laptop's side of the docs | 8 |
+| `cmd/allmyram/runs.go`, `cmd/allmyram/hoard.go` (new), `cmd/allmyram/main.go`, `internal/client/client.go`, `internal/client/usage.go`, `docs/reference/cli.md`, `docs/reference/hoard-json.md` (new), `docs/how-to/collect-telemetry-with-a-sink.md`, `zensical.toml`, `CHANGELOG.md` | the three commands, `client.FormatBytes`, and the laptop's side of the docs | 8 |
 | `docs/acceptance/sink-queries-and-hoard.md` (new), `docs/superpowers/index.md` | the trial on real machines | 9 |
 
 ## What can run in parallel
@@ -87,26 +89,26 @@ Each task is built in its own worktree on a branch off `wip/hoard-app-design` (`
 
 | Wave | Tasks | Depends on | Files it alone edits in its wave |
 |---|---|---|---|
-| 1 | 1 | nothing | `internal/sinkquery/`, `internal/hoard/hoard.go`, `internal/runner/runner.go` |
-| 2 | 2 | 1 | `deploy/linux/sink.sql`, `deploy/sinksql.go`, `internal/sink/query*.go` |
-| 2 | 4 | 1 | `internal/client/sink*.go`, `internal/owner/sink*.go`, `internal/owner/laptop*.go`, `internal/hoard/open.go` |
+| 1 | 1 | nothing | `internal/sinkquery/`, `internal/hoard/hoard*.go`, `internal/hoard/fake_test.go`, `internal/runner/runner.go` |
+| 2 | 2 | 1 | `deploy/linux/sink.sql`, `deploy/sinksql.go`, `internal/sink/query*.go`, `internal/sink/sinktest/` |
+| 2 | 4 | 1 | `internal/client/sink*.go`, `internal/owner/sink*.go`, `internal/owner/laptop*.go`, `internal/owner/manage_test.go`, `internal/hoard/open.go` |
 | 2 | 5 | nothing | `internal/ledger/`, `internal/client/client.go` (two string literals) |
 | 2 | 7 | 1 | `internal/hoard/health*.go` |
 | 3 | 3 | 2 | `cmd/allmyram/sink*.go`, `internal/sshsrv/`, the sink docs, `zensical.toml` |
-| 3 | 6 | 1, 5 | `internal/hoard/runs*.go` |
-| 4 | 8 | 3, 4, 6, 7 | `cmd/allmyram/runs*.go`, `cmd/allmyram/hoard*.go`, `cmd/allmyram/main.go`, the laptop docs, `zensical.toml`, `CHANGELOG.md` |
+| 3 | 6 | 1, 4, 5 | `internal/hoard/runs*.go` |
+| 4 | 8 | 3, 4, 6, 7 | `cmd/allmyram/runs*.go`, `cmd/allmyram/hoard*.go`, `cmd/allmyram/main.go`, `internal/client/client.go` and `usage.go` (`FormatBytes`), the laptop docs, the sink how-to's `sink-query` check, `zensical.toml`, `CHANGELOG.md` |
 | 5 | 9 | 8 | `docs/acceptance/`, `docs/superpowers/index.md` |
 
-Four people can work in wave 2 and two in wave 3. Tasks 4 and 5 both touch package `internal/client` but different files. Tasks 6 and 7 are in one package, `internal/hoard`, in different files; both only read `hoard.go`. Tasks 6 and 7 test against a fake `hoard.Laptop`, which is why neither waits for Task 4. `zensical.toml` is edited by Task 3 and then by Task 8, never at the same time. No single test runs the whole chain from `allmyram hoard` to DuckDB, because the laptop's rig lives in `internal/owner` and the `query` command in `cmd/allmyram`; the chain is covered in three overlapping pieces (Tasks 3, 4 and 6/7) and end to end by Task 9.
+Four people can work in wave 2 and two in wave 3. No file is edited by two tasks of one wave. Tasks 4 and 5 both touch package `internal/client` but different files. Tasks 4 and 7 both add a file to package `internal/hoard` (`open.go`, `health.go`) and edit none of Task 1's. Tasks 6 and 7 only read `hoard.go` and `fake_test.go` and test against Task 1's `fakeLaptop`; the error an older sink gives is Task 1's `sinkquery.ErrUnsupported`. That is why Task 7 does not wait for Task 4. Task 6 lists Task 4 as a dependency only because wave 3 follows it anyway. `zensical.toml` is edited by Task 3 and then by Task 8, never at the same time. No single test runs the whole chain from `allmyram hoard` to DuckDB, because the laptop's rig lives in `internal/owner` and the `query` command in `cmd/allmyram`; the chain is covered in three overlapping pieces (Tasks 3, 4 and 6/7) and end to end by Task 9.
 
 ---
 
 ### Task 1: The contract: query names, rows and the laptop's seam
 
 **Files:**
-- Create: `internal/sinkquery/sinkquery.go`, `internal/hoard/hoard.go`
+- Create: `internal/sinkquery/sinkquery.go`, `internal/hoard/hoard.go` (the package's skeleton: the seam, `SinkStatus` and the one function that fills it)
 - Modify: `internal/runner/runner.go` (rename `defaultHeartbeatInterval` to `DefaultHeartbeatInterval`, with a comment that `hoard.QuietAfter` depends on it)
-- Test: `internal/sinkquery/sinkquery_test.go`, `internal/hoard/hoard_test.go`
+- Test: `internal/sinkquery/sinkquery_test.go`, `internal/hoard/hoard_test.go`, `internal/hoard/fake_test.go` (the fake `Laptop` that Tasks 6 and 7 use as it is)
 
 **Interfaces:**
 - Consumes: `laptopdir.Dir`, `owner.Info`, `runner.DefaultHeartbeatInterval`.
@@ -153,6 +155,10 @@ func (r Request) Validate() error                           // every rule Parse 
 func (r Request) Args() []string                            // the laptop's side
 func (r Request) Stdin() []byte                             // run IDs, one per line, for runs; else nil
 func Decode[T any](rows []byte) ([]T, error)                // JSON lines; unknown fields are ignored
+
+// ErrUnsupported means the sink is older than its query command: it
+// answered `query` with exit status 127. The laptop's client wraps it.
+var ErrUnsupported = errors.New("the sink is too old to answer queries; upgrade it")
 
 type Runner struct {
 	Runner             string    `json:"runner"`
@@ -249,12 +255,42 @@ type SinkStatus struct {
 func (h *Hoard) SinkQuery(ctx context.Context, req sinkquery.Request) ([]byte, error)
 
 var ErrNoSink = errors.New("the laptop has no sink")
+
+// sinkStatus is the one place a SinkStatus is filled from how a caller's
+// queries ended: err is nil when every one answered, else the first failure
+// (a caller may wrap it to add words, such as how many runs were left
+// unasked). ErrNoSink gives Asked false; context.DeadlineExceeded gives
+// "the sink did not answer within 10s" (h.budget); any other error, a failed
+// CurrentSink included, gives Asked true and its text.
+func (h *Hoard) sinkStatus(name string, err error) SinkStatus
+```
+
+```go
+// fake_test.go, package hoard: the one fake Laptop of the package's tests.
+type fakeLaptop struct {
+	sink    string // CurrentSink's answer
+	sinkErr error
+	info    owner.Info
+	infoErr error
+	// answer answers each query; nil answers every query with no rows.
+	answer func(ctx context.Context, req sinkquery.Request) ([]byte, error)
+
+	mu    sync.Mutex
+	asked []sinkquery.Request // every request QuerySink was given, in order
+}
+
+func (f *fakeLaptop) requests() []sinkquery.Request
+
+// newTestHoard is a Hoard over f and a laptop directory in t.TempDir()
+// (mode 0700; tests reach it as h.dir), with the clock fixed at now and
+// budget SinkBudget. Tests set h.budget to shorten it.
+func newTestHoard(t *testing.T, f *fakeLaptop, now time.Time) *Hoard
 ```
 
 - [ ] **Step 1: Write the failing tests.**
 
   In `internal/sinkquery/sinkquery_test.go`:
-  - `TestParse`: a table of accepted forms and the `Request` each gives: `runners`; `active`; `runs` with stdin `r-0000000000000001\n\nr-0000000000000002\n` (two IDs, the blank line ignored, a repeated ID kept once); `runs 48`; `usage 24`; `output r-0000000000000001`; `output r-0000000000000001 10 20`; `output r-0000000000000001 10 20 48`. `runs` with empty stdin is accepted with no IDs.
+  - `TestParse`: a table of accepted forms and the `Request` each gives: `runners`; `active`; `runs` with stdin `r-0000000000000001\n\nr-0000000000000002\nr-0000000000000001\n` (two IDs, the blank line ignored, the repeated ID kept once); `runs 48`; `usage 24`; `output r-0000000000000001`; `output r-0000000000000001 10 20`; `output r-0000000000000001 10 20 48`. `runs` with empty stdin is accepted with `RunIDs` nil.
   - `TestParseRefuses`: each of these returns an error whose text starts `query: ` and is one line: no arguments; `nope`; `runners x`; `usage`; `usage abc`; `usage 0`; `usage 8761`; `usage 24 x`; `runs -1`; `runs` with stdin `r-123\n`; `runs` with stdin `r-0000000000000001'; select 1\n`; `runs` with 501 IDs; `output`; `output R-0000000000000001`; `output r-0000000000000001 5` (one offset); `output r-0000000000000001 -1 0`.
   - `TestParseReadsNoMoreThanItNeeds`: `runs` with a 10 MiB stdin of valid IDs returns the too-many-IDs error having read less than 64 KiB (a counting reader); `runners` reads nothing from stdin.
   - `TestArgsAndStdinRoundTrip`: for every accepted `Request` above, `Parse(r.Args(), bytes.NewReader(r.Stdin()))` equals `r`.
@@ -265,13 +301,16 @@ var ErrNoSink = errors.New("the laptop has no sink")
   - `TestQuietAfterIsTwoIntervals`: `QuietAfter == 60*time.Second`.
   - `TestSinkQueryWithoutASink`: a fake `Laptop` whose `CurrentSink` returns `""`: `SinkQuery` returns `ErrNoSink` and `QuerySink` was not called.
   - `TestSinkQueryValidatesFirst`: a `Request` with a bad run ID returns an error and `QuerySink` was not called.
+  - `TestSinkStatus`: nil gives `{Name: "collector", Asked: true, Answered: true}`; `ErrNoSink` gives `{Asked: false, Answered: false, Error: "the laptop has no sink"}` and no name; `context.DeadlineExceeded`, also wrapped, gives `Asked` true and an error that says the sink did not answer within the budget; `fmt.Errorf("%w; 100 runs were not asked about", sinkquery.ErrUnsupported)` gives `Asked` true and that whole text.
+
+  `fake_test.go` holds `fakeLaptop` and `newTestHoard` only; the two `TestSinkQuery…` tests use them. Tasks 6 and 7 use the fake as it is and do not edit this file.
 
 - [ ] **Step 2: Run them and see them fail**
 
   Run: `go test ./internal/sinkquery/ ./internal/hoard/`
   Expected: FAIL, neither package builds.
 
-- [ ] **Step 3: Implement both files** to the interfaces above. `Parse` reads stdin through an `io.LimitReader` of `MaxRunIDs*20 + 1024` bytes plus one, so a flood is refused, not read. Offsets are `int64`, hours `1..MaxHours`. In `runner.go` only the constant's name changes.
+- [ ] **Step 3: Implement `sinkquery.go` and `hoard.go`** to the interfaces above. `Parse` reads stdin through an `io.LimitReader` of `MaxRunIDs*20 + 1024` bytes plus one, so a flood is refused, not read. Offsets are `int64`, hours `1..MaxHours`. In `runner.go` only the constant's name changes.
 
 - [ ] **Step 4: Run the tests**
 
@@ -291,7 +330,7 @@ var ErrNoSink = errors.New("the laptop has no sink")
 
 **Files:**
 - Modify: `deploy/linux/sink.sql`
-- Create: `deploy/sinksql.go`, `internal/sink/query.go`
+- Create: `deploy/sinksql.go`, `internal/sink/query.go`, `internal/sink/sinktest/sinktest.go`
 - Test: `internal/sink/query_test.go`
 
 **Interfaces:**
@@ -306,6 +345,19 @@ package deploy
 //
 //go:embed linux/sink.sql
 var SinkSQL string
+```
+
+```go
+// Package sinktest finds the DuckDB CLI for tests. It is an ordinary
+// package so that the tests of internal/sink and cmd/allmyram share it.
+package sinktest
+
+// The test flag -duckdb, registered when a test binary imports this package.
+var duckDBFlag = flag.String("duckdb", "", "the DuckDB CLI the tests run; default duckdb on the PATH")
+
+// DuckDB is -duckdb's value, else duckdb found on the PATH; else it skips t
+// with the reason.
+func DuckDB(t testing.TB) string
 ```
 
 ```go
@@ -347,7 +399,7 @@ func (q *Querier) CheckDuckDB() error
 
   The existing `runners`, `jobs(hours)`, `usage(hours)` and other views keep their columns.
 
-- [ ] **Step 1: Write the failing tests** in `internal/sink/query_test.go`. A helper `requireDuckDB(t)` returns the `-duckdb` flag's value, else `exec.LookPath("duckdb")`, else skips. A helper writes telemetry into `t.TempDir()` through a real `Store` whose clock the test sets, with records from the `telemetry` builders. Rows are decoded with `sinkquery.Decode`. Use the run IDs `r-0000000000000001` and up.
+- [ ] **Step 1: Write the failing tests** in `internal/sink/query_test.go`. Every test that runs DuckDB gets its path from `sinktest.DuckDB(t)`, written first. A helper writes telemetry into `t.TempDir()` through a real `Store` whose clock the test sets, with records from the `telemetry` builders. Rows are decoded with `sinkquery.Decode`. Use the run IDs `r-0000000000000001` and up.
 
   - `TestQueryRunners`: `alpha` with a heartbeat 10 s ago (hoardable 40 GiB, uptime 1 h) and an older one (hoardable 10 GiB); `bravo` with one 5 min ago. Two rows, `alpha` first. `alpha`: `last_heartbeat` equals the newer heartbeat's time to the microsecond, `5 < age_seconds < 60`, `hoardable_bytes == 40<<30`, `uptime_seconds == 3600`. `bravo`: `290 < age_seconds < 400`.
   - `TestQueryRunnersWithoutAHostReading`: a runner whose only heartbeat has `NoHost`: one row, `hoardable_bytes` nil, `uptime_seconds` set.
@@ -365,7 +417,7 @@ func (q *Querier) CheckDuckDB() error
   - `TestQueryRefusesAnInvalidRequest`: a `Request` with the run ID `x'); select 1; --` returns `Validate`'s error and never starts DuckDB.
   - `TestPreludeLocksDuckDBDown`: through the unexported function that runs the prelude and then given SQL, `select count(*) from read_csv('/etc/hosts')` fails with DuckDB's "disabled by configuration"; `select current_setting('threads')` is 2, `current_setting('temp_directory')` is empty, and `current_setting('memory_limit')` names 256 MiB.
   - `TestQueryNoDuckDB`: `DuckDB: "/nonexistent/duckdb"`. `errors.Is(err, ErrNoDuckDB)`, and the text is one line holding the path and `--duckdb`. `CheckDuckDB` returns the same.
-  - `TestQueryStopsWithItsContext`: `DuckDB` is a script in `t.TempDir()` that sleeps 30 s; a context of 100 ms. `Run` returns `context.DeadlineExceeded` within 3 s and the script's process is gone.
+  - `TestQueryStopsWithItsContext`: `DuckDB` is a script in `t.TempDir()`, `#!/bin/sh` then `exec /bin/sleep 30` (the `exec`, so that no child outlives the killed process and holds its stdout, and the full path, since DuckDB's environment has no `PATH`); a context of 100 ms. `Run` returns `context.DeadlineExceeded` within 3 s and the script's process is gone.
   - `TestQueryRefusesAnOversizedAnswer`: with the unexported answer cap set to 1 KiB, a `runs` answer of 50 rows is an error that says the answer was too large, not a truncated answer.
   - `TestSinkSQLByHand`: DuckDB given `set variable sink_dir = '<dir>';` and then `deploy.SinkSQL` and `from runners; from jobs(24); from usage(24); from active;` exits 0 with the test data's runner in the output. This is the documented by-hand use, with no file lists set.
   - `TestMeasureRealData`: skipped unless the test flag `-sink-data DIR` is given. Against DIR, read-only, with the production limits, it runs `runners`, `active`, `usage 24`, `usage 720`, `runs` for the 500 newest run IDs in DIR (found with one extra DuckDB call through the same prelude) with `Hours` 0 and then 24, and `output` for the newest run from 0 and 0. For each it logs with `t.Logf`: wall time, DuckDB's peak resident memory (`ProcessState.SysUsage()`), rows, answer bytes, and the count and total size of the files read. It fails only if a query returns an error.
@@ -406,13 +458,13 @@ func (q *Querier) CheckDuckDB() error
 
 **Files:**
 - Modify: `cmd/allmyram/sink.go` (`runSink`: the `--duckdb` flag; `serveSink`: build the `Querier`, warn when DuckDB is missing; `sinkCommands`: the `query` command)
-- Modify: `internal/sshsrv/server.go` (`Config.OneAtATime`)
+- Modify: `internal/sshsrv/server.go` (`Config.OneAtATime`), `internal/sshsrv/trust.go` (the slot on `liveConn`, which is defined there)
 - Modify: `docs/how-to/collect-telemetry-with-a-sink.md`, `docs/reference/linux-runner.md`, `zensical.toml`
 - Create: `docs/reference/sink-queries.md`
 - Test: `cmd/allmyram/sink_test.go`, `internal/sshsrv/server_test.go`
 
 **Interfaces:**
-- Consumes: `sinkquery.Parse`; `sink.Querier`, `sink.ErrNoDuckDB`, `sink.QueryTimeLimit`, `sink.MaxConcurrentQueries` (Task 2).
+- Consumes: `sinkquery.Parse`; `sink.Querier`, `sink.ErrNoDuckDB`, `sink.QueryTimeLimit`, `sink.MaxConcurrentQueries`, `sinktest.DuckDB` (Task 2).
 - Produces:
 
 ```go
@@ -466,7 +518,7 @@ func sinkCommands(ctx context.Context, runnersPath string, pool *sink.Pool, log 
   - `TestQueryCommandSaysBusy`: a limit of 200 ms and both slots held. A third query exits 1 with `the sink is busy` within 2 s.
   - `TestQueryCommandTimeLimit`: a limit of 200 ms and a func that waits for its context. Exit 1 with `took longer than 200ms`.
   - `TestQueryCommandLogsTheQuery`: after one query the sink's log has a line with the query's name, the client's key ID and a duration, and no run ID.
-  - `TestQueryOverSSHWithDuckDB` (skips without DuckDB): `sinkCommands` with a real `Querier` over a directory holding one heartbeat from `alpha`. `query runners` over SSH returns one line that decodes to a `sinkquery.Runner` named `alpha`.
+  - `TestQueryOverSSHWithDuckDB` (DuckDB from `sinktest.DuckDB(t)`): `sinkCommands` with a real `Querier` over a directory holding one heartbeat from `alpha`. `query runners` over SSH returns one line that decodes to a `sinkquery.Runner` named `alpha`.
   - `TestSinkWarnsWhenDuckDBIsMissing`: the function `serveSink` calls at start, given a `Querier` with a path that does not exist, logs one warning naming `--duckdb`; with a real DuckDB it logs none.
   - `TestSinkUsage` (existing): `allmyram sink -h` also names `--duckdb`.
 
@@ -475,7 +527,7 @@ func sinkCommands(ctx context.Context, runnersPath string, pool *sink.Pool, log 
   Run: `go test ./internal/sshsrv/ ./cmd/allmyram/ -run 'OneAtATime|TestQuery|TestSink'`
   Expected: FAIL: `OneAtATime` and the `query` command do not exist.
 
-- [ ] **Step 3: Implement `Config.OneAtATime`** in `internal/sshsrv/server.go`: a one-slot channel on `liveConn`, taken in `runCommand` (or `serveSession`) for a listed command and released when its handler returns; waiting ends when the session's context does.
+- [ ] **Step 3: Implement `Config.OneAtATime`** in `internal/sshsrv/server.go`: a one-slot channel on `liveConn` (in `trust.go`), taken in `runCommand` (or `serveSession`) for a listed command and released when its handler returns; waiting ends when the session's context does.
 
 - [ ] **Step 4: Implement the command and the flag** in `cmd/allmyram/sink.go`. `serveSink` gains the DuckDB path, builds `&sink.Querier{Dir: storeOpts.Dir, DuckDB: path}`, logs `CheckDuckDB`'s error as a warning (it does not stop the sink), passes `querier.Run` and `sink.QueryTimeLimit` to `sinkCommands`, and sets `OneAtATime: []string{"query"}`. The handler: `Parse`, a `context.WithTimeout` of the limit, a slot from a channel of `sink.MaxConcurrentQueries`, the func, one `Write` of the answer.
 
@@ -487,7 +539,7 @@ func sinkCommands(ctx context.Context, runnersPath string, pool *sink.Pool, log 
 - [ ] **Step 6: Write the sink's docs.**
 
   - `docs/reference/sink-queries.md` (new, added to the Reference list in `zensical.toml` after "Linux runner"): what `query` is and who may run it (any client whose certificate chains to the owner key, as for `runner-list`); the five wire forms; each query's row fields, from Task 1's types, with units and which are null when; the look-back windows of D6; the limits of D7 and D8 and the five error lines; that an older sink answers `unknown command`; that the sink reads only its data directory and never writes; `--duckdb` and that DuckDB 2.0.1 is the version tested.
-  - `docs/how-to/collect-telemetry-with-a-sink.md`: a new section before "Read the telemetry", "Let the laptop ask the sink": put the DuckDB CLI where the `allmyram-sink` user can run it, for example `sudo install -m 0755 duckdb /usr/local/bin/duckdb`; no restart is needed; check with `allmyram sink-query runners` on the laptop; what the laptop shows until then. "Read the telemetry" gains `from active;`.
+  - `docs/how-to/collect-telemetry-with-a-sink.md`: a new section before "Read the telemetry", "Let the laptop ask the sink": put the DuckDB CLI where the `allmyram-sink` user can run it, for example `sudo install -m 0755 duckdb /usr/local/bin/duckdb`; no restart is needed; what the laptop shows until then. (The check from the laptop, `allmyram sink-query runners`, is added by Task 8, once that command exists.) "Read the telemetry" gains `from active;`.
   - `docs/reference/linux-runner.md`: in the sink's files table, a row for `/usr/local/bin/duckdb` (root; optional; the DuckDB CLI the sink runs for the laptop's queries; `allmyram-warden install` does not install it). In the services table, the sink's row says it also answers the laptop's queries.
 
 - [ ] **Step 7: Build the docs and commit**
@@ -503,24 +555,23 @@ func sinkCommands(ctx context.Context, runnersPath string, pool *sink.Pool, log 
 ### Task 4: The laptop asks the sink
 
 **Files:**
-- Modify: `internal/client/sink.go` (`Query`, `ErrQueryUnsupported`)
+- Modify: `internal/client/sink.go` (`Query`)
 - Modify: `internal/owner/sink.go` (`QuerySink`), `internal/owner/laptop.go` (`RefreshClientCert`)
 - Create: `internal/hoard/open.go`
-- Test: `internal/client/sink_test.go`, `internal/owner/sink_test.go`, `internal/owner/laptop_test.go`
+- Test: `internal/client/sink_test.go`, `internal/owner/sink_test.go`, `internal/owner/laptop_test.go`, `internal/owner/manage_test.go` (the rig's `addSink`, which lives there)
 
 **Interfaces:**
-- Consumes: `sinkquery.Request` (`Validate`, `Args`, `Stdin`); `client.call`, `client.refusalError` and its `status`; `owner.Laptop.CurrentSink`, `Dial`, `ClockOffset`, `signClientCert`, `loadDayKey`; `hoard.New`, `hoard.Laptop` (Task 1).
+- Consumes: `sinkquery.Request` (`Validate`, `Args`, `Stdin`), `sinkquery.ErrUnsupported` (Task 1); `client.call`, `client.refusalError` and its `status`, `client.member`; `owner.Laptop.CurrentSink`, `CurrentDayKey`, `command`, `Dial`, `ClockOffset`, `signClientCert`; `hoard.New`, `hoard.Laptop` (Task 1).
 - Produces:
 
 ```go
 package client
 
-// ErrQueryUnsupported means the sink is older than its query command.
-var ErrQueryUnsupported = errors.New("the sink is too old to answer queries; upgrade it")
-
 // Query runs one named query on the sink and returns its rows as JSON
 // lines. It fails before dialling for a request that does not validate or a
-// client that is not a sink's. It obeys ctx throughout.
+// client that is not a sink's. It obeys ctx throughout. Its errors name the
+// sink once (`sink "collector": ...`); an older sink's wraps
+// sinkquery.ErrUnsupported.
 func (c *Client) Query(ctx context.Context, req sinkquery.Request) ([]byte, error)
 ```
 
@@ -533,7 +584,8 @@ package owner
 func (l *Laptop) RefreshClientCert() error
 
 // QuerySink runs one named query on the runners' sink (see CurrentSink).
-// It never prompts and never renews the sink's host certificate.
+// It never prompts and never renews the sink's host certificate. It adds no
+// prefix of its own: Query and client.Load already name the sink.
 func (l *Laptop) QuerySink(ctx context.Context, req sinkquery.Request) ([]byte, error)
 ```
 
@@ -548,31 +600,31 @@ func Open(configPath string) (*Hoard, error) // owner.Open, then New(l.Dir, l)
 
   In `internal/client/sink_test.go` (`serveSink` gains an optional `map[string]sshsrv.Handler`):
   - `TestQuerySendsTheRequest`: a `query` handler that writes its arguments and stdin back as one JSON line. `Query` of `Request{Name: "runs", Hours: 48, RunIDs: two IDs}` returns arguments `["runs","48"]` and a stdin of the two IDs, one per line.
-  - `TestQueryOlderSink`: a sink with no `query` command. `errors.Is(err, ErrQueryUnsupported)`, and the text names the sink `collector`.
-  - `TestQueryRefusalIsNotOldAge`: a handler that returns `query: DuckDB is not installed where the sink can run it`. The error is not `ErrQueryUnsupported` and contains that line.
+  - `TestQueryOlderSink`: a sink with no `query` command. `errors.Is(err, sinkquery.ErrUnsupported)`, and the text is `sink "collector": the sink is too old to answer queries; upgrade it`.
+  - `TestQueryRefusalIsNotOldAge`: a handler that returns `query: DuckDB is not installed where the sink can run it`. The error is not `sinkquery.ErrUnsupported` and contains that line.
   - `TestQueryOnARunner`: `Query` on a client loaded for a runner fails with `is not a sink` and dials nothing.
   - `TestQueryInvalidRequest`: a request with a bad run ID fails and dials nothing.
   - `TestQueryDeadSink`: the sink entry's address is a listener that accepts and never writes. With a context of 300 ms, `Query` returns an error within 3 s.
 
   In `internal/owner/laptop_test.go`:
   - `TestRefreshClientCertNeverAsksTheAgent`: a laptop with 20 hours on its day key and its client certificate file removed. `RefreshClientCert` returns nil, the certificate is back and valid, and `wantSigns(t, agent, 0)` beyond the set-up's own.
-  - `TestRefreshClientCertWithAnExpiredDayKey`: the laptop's clock moved past the day key's end. The error contains `renew-day-key`, and the agent signed nothing more.
+  - `TestRefreshClientCertWithAnExpiredDayKey`: the laptop's clock moved past the day key's end. The error contains `allmyram renew-day-key` (as `laptopdir.Command` spells it for this config), and the agent signed nothing more.
 
-  In `internal/owner/sink_test.go` (the rig's `addSink` gains a `query` handler the test supplies):
+  In `internal/owner/sink_test.go` (the rig's `addSink`, in `manage_test.go`, gains a `query` handler the test supplies):
   - `TestQuerySinkReachesTheSink`: the handler answers `usage 24` with one row. `QuerySink` returns it, having dialled no runner.
   - `TestQuerySinkWithoutSink`: no sink joined. `QuerySink` returns an error saying the laptop has no sink, and dials nothing.
   - `TestQuerySinkNeverAsksTheAgent`: the day key expired. `QuerySink` fails with `renew-day-key`, dials nothing, and the agent signed nothing.
   - `TestQuerySinkDoesNotRenewTheHostCert`: the sink's host certificate has 5 days left (under `client.HostRenewBefore`). After `QuerySink` the sink still presents the same certificate.
-  - `TestQuerySinkOlderSink`: the rig's sink has no `query`. `errors.Is(err, client.ErrQueryUnsupported)`.
+  - `TestQuerySinkOlderSink`: the rig's sink has no `query`. `errors.Is(err, sinkquery.ErrUnsupported)`, and `collector` appears in the text once.
 
 - [ ] **Step 2: Run them and see them fail**
 
   Run: `go test ./internal/client/ ./internal/owner/ -run 'TestQuery|TestRefreshClientCert'`
   Expected: FAIL: `Query`, `QuerySink` and `RefreshClientCert` are undefined.
 
-- [ ] **Step 3: Implement `Client.Query`** in `internal/client/sink.go`: the role check `SendRunnerList` makes, `req.Validate()`, then `c.call(ctx, "query "+strings.Join(req.Args(), " "), bytes.NewReader(req.Stdin()))`. A `refusalError` with status 127 becomes `fmt.Errorf("%s: %w", c.member(), ErrQueryUnsupported)`.
+- [ ] **Step 3: Implement `Client.Query`** in `internal/client/sink.go`: the role check `SendRunnerList` makes, `req.Validate()`, then `c.call(ctx, "query "+strings.Join(req.Args(), " "), bytes.NewReader(req.Stdin()))`. A `refusalError` with status 127 becomes `fmt.Errorf("%s: %w", c.member(), sinkquery.ErrUnsupported)`; other errors are returned as `call` gives them, already naming the sink.
 
-- [ ] **Step 4: Implement `RefreshClientCert` and `QuerySink`** in `internal/owner`. `RefreshClientCert` takes the day-key lock, loads the day key and calls `signClientCert`; it never calls `makeDayKey`. `QuerySink` is `SyncSink`'s shape: `CurrentSink`, `RefreshClientCert`, `client.Load` with `Options{Warn: l.warn(), Dial: l.Dial, LaptopOffset: l.ClockOffset}` and no `SignHost`, then `Query`; errors are wrapped as `sink "NAME": ...`.
+- [ ] **Step 4: Implement `RefreshClientCert` and `QuerySink`** in `internal/owner`. `RefreshClientCert` is `CurrentDayKey` (which already loads the day key under its lock and never prompts), its error wrapped as `fmt.Errorf("%w (or run %s)", err, l.command("renew-day-key"))`, then `signClientCert` with `owner.pub` and the laptop's clock; it never calls `makeDayKey`, and no second day-key loader is written. (Signing outside `CurrentDayKey`'s lock is safe: a renewal racing it only means the next call re-signs.) `QuerySink` is `SyncSink`'s shape: `CurrentSink`, `RefreshClientCert`, `client.Load` with `Options{Warn: l.warn(), Dial: l.Dial, LaptopOffset: l.ClockOffset}` and no `SignHost`, then `Query`. It returns `Query`'s and `client.Load`'s errors as they are, since they name the sink; with no sink it returns `the laptop has no sink`.
 
 - [ ] **Step 5: Add `internal/hoard/open.go`** with `Open`, and a compile-time check `var _ Laptop = (*owner.Laptop)(nil)`.
 
@@ -625,13 +677,13 @@ type SinkEnd struct {
 }
 ```
 
-  `Runs` changes one rule. Among a run's `ended` lines it takes the earliest from the sink and the earliest from anything else. With only one of them, that is the run's `End` and `Ended`, as today. With both, `End` is the sink's (`from`, `reason`, `exit_code`, `sink`, and `usage`'s memory peak, CPU seconds and discarded peaks) with the client's `state`, `detail`, `detail_truncated` and `usage.discarded.largest` and `largest_truncated` kept; `Ended` is the sink line's time.
+  `Runs` changes one rule. Among a run's `ended` lines it takes the earliest from the sink and the earliest from anything else. With only one of them, that is the run's `End` and `Ended`, as today. With both, `End` is the sink's (`from`, `reason`, `exit_code`, `sink`, and `usage`'s memory peak, CPU seconds and discarded peaks) with the client's `state`, `detail`, `detail_truncated` and `usage.discarded.largest` and `largest_truncated` kept; when the sink line has no discarded peaks, the client's recorded `usage.discarded` is kept whole, peaks included. `Ended` is the sink line's time.
 
 - [ ] **Step 1: Write the failing tests.**
 
   - `TestSinkEndLineRoundTrips` (`ledger_test.go`): append an `ended` line with `From: FromSink` and a `Sink`; the file's line contains `"from":"sink"` and `"sink":{`, and `Read` returns an equal line. A client line's JSON has no `sink` key.
   - `TestRunsSinkEndAlone`: submit, started and a keyless sink `ended` line give `StateEnded` with `End.From == FromSink` and `Ended` equal to the line's time.
-  - `TestRunsPrefersTheSinkEnd`: a client end (`state "Exited"`, `Error`, exit 3, detail `boom`, peak 100 bytes, a `largest` directory) and a sink end (`Error`, exit 3, peak 200 bytes, tmp and overlay peaks, a `Sink`). `End.From` is `FromSink`; the peak is 200; `State` is `Exited`; `Detail` is `boom`; the `largest` directory is kept; `End.Sink` is set; `Ended` is the sink line's time. The same holds with the sink line's time before the client's and after it.
+  - `TestRunsPrefersTheSinkEnd`: a client end (`state "Exited"`, `Error`, exit 3, detail `boom`, peak 100 bytes, a `largest` directory) and a sink end (`Error`, exit 3, peak 200 bytes, tmp and overlay peaks, a `Sink`). `End.From` is `FromSink`; the peak is 200; `State` is `Exited`; `Detail` is `boom`; the `largest` directory is kept; `End.Sink` is set; `Ended` is the sink line's time. The same holds with the sink line's time before the client's and after it. A sink end with no discarded peaks against a client end with tmp 10, overlay 20 and a `largest` directory keeps the client's 10, 20 and directory.
   - `TestRunsKeepsTheFirstSinkEnd`: two sink lines for one run; the earlier one's figures win.
   - `TestRunsMergeLeavesTheLinesAlone`: after `Runs`, the `End` values in the caller's lines are unchanged (the merge works on a copy).
   - The existing `TestRunsKeepsTheFirstEnd` still passes: two client lines, the earlier wins.
@@ -664,7 +716,7 @@ type SinkEnd struct {
 - Test: `internal/hoard/runs_test.go`
 
 **Interfaces:**
-- Consumes: Task 1's `Hoard`, `Laptop`, `SinkStatus`, `SinkQuery`, `QuietAfter`, `SinkBudget`, `sinkquery.Decode`, `RunEnd`, `ActiveRun`, `MaxRunIDs`; Task 5's `ledger.FromSink`, `SinkEnd` and merging `Runs`; `ledger.Open`, `Read`, `Append`.
+- Consumes: Task 1's `Hoard`, `Laptop`, `SinkStatus`, `sinkStatus`, `SinkQuery`, `QuietAfter`, `SinkBudget`, `sinkquery.Decode`, `RunEnd`, `ActiveRun`, `MaxRunIDs`, `MaxHours`, `ErrUnsupported`, and `fakeLaptop`/`newTestHoard` in tests; Task 5's `ledger.FromSink`, `SinkEnd` and merging `Runs`; `ledger.Open`, `Read`, `Append`.
 - Produces:
 
 ```go
@@ -682,6 +734,15 @@ type Run struct {
 	// does not: it was sent from another machine, so it has no submit.
 	Elsewhere bool  `json:"elsewhere,omitempty"`
 	Live      *Live `json:"live,omitempty"` // for running and unknown
+	// DurationSeconds is how long the run took: end.sink.finished minus
+	// end.sink.created when the sink's ending has them, else ended minus
+	// started; for a running run, the Hoard's clock minus started. Absent
+	// otherwise.
+	DurationSeconds *float64 `json:"duration_seconds,omitempty"`
+	// MemoryBytes is end.usage.memory_peak_bytes when the run has an ending
+	// with usage, else live.memory_bytes for a running or unknown run.
+	// Absent otherwise.
+	MemoryBytes *int64 `json:"memory_bytes,omitempty"`
 }
 
 // Live is a run's reading in its runner's latest heartbeat.
@@ -701,6 +762,9 @@ type RunList struct {
 
 // LedgerStatus says what of the ledger could not be used.
 type LedgerStatus struct {
+	// Error is why the ledger could not be read at all (its directory cannot
+	// be listed); the list then holds only what the sink gave.
+	Error        string   `json:"error,omitempty"`
 	SkippedLines int      `json:"skipped_lines"`
 	UnreadFiles  []string `json:"unread_files"`         // [] when none
 	CacheError   string   `json:"cache_error,omitempty"` // a sink ending could not be written back
@@ -715,41 +779,43 @@ type RunsFilter struct {
 	NoSink  bool   // read the ledger alone
 }
 
-// Runs lists the laptop's runs with the sink's figures and live state. Its
-// error is only a ledger directory that cannot be listed; a sink that cannot
-// answer is in the list's Sink.
-func (h *Hoard) Runs(ctx context.Context, f RunsFilter) (RunList, error)
+// Runs lists the laptop's runs with the sink's figures and live state. It
+// never fails: a ledger that cannot be read is in the list's Ledger, a sink
+// that cannot answer in its Sink.
+func (h *Hoard) Runs(ctx context.Context, f RunsFilter) RunList
 ```
 
   The order of work, which the tests pin:
 
-  1. Read the ledger from `Since`'s week, fold, keep runs whose `Earliest()` is not before `Since`; if a kept run has no submit, read every week and do it again (the rule now in `cmd/allmyram/runs.go`).
+  1. Read the ledger from `Since`'s week, fold, keep runs whose `Earliest()` is not before `Since`; if a kept run has no submit, read every week and do it again (the rule now in `cmd/allmyram/runs.go`). If the ledger directory cannot be listed, `Ledger.Error` says why and the work goes on with no lines: no `runs` request is sent, `active` is still asked, and its rows are listed with `Elsewhere` false (the ledger cannot say where they came from).
   2. Apply `Runner` and `RepoKey`.
-  3. Unless `NoSink`, under one `SinkBudget` deadline: ask `runs` for every kept run with a run ID whose `End` is nil or not from the sink, newest first, `MaxRunIDs` at a time, with `Hours` the whole hours from the oldest asked run's earliest time to now, rounded up, plus one. Append each answer to the ledger as a keyless `ended` line (run ID, the row's runner, time the row's `finished`, `End` from the row: `From: FromSink`, reason, exit code, `Usage` with the memory peak, `core_minutes * 60` as CPU seconds and the two discarded peaks when the row has them, and `Sink`). Then fold again from the lines plus the new ones.
-  4. Ask `active` once. A kept run it lists becomes `running`, or `unknown` when the row's `age_seconds` is over `QuietAfter`, with `Live` set; a run that has an ending stays `ended`. A row for a run ID in none of the lines read: read every week if not yet done; if still in none, add a `Run` with the row's runner and run ID, `Elsewhere` true, and that state; it passes `Runner`, never passes `RepoKey`, and sorts by `Live.Seen`.
-  5. Apply `State`. Sort newest first.
-  6. `Sink` is `{Name, Asked: true, Answered: true}` when every query answered. Otherwise `Answered` is false and `Error` says why: `not asked (--no-sink)` and `the laptop has no sink`, both with `Asked` false; or, with `Asked` true, the first failure's text, and when some `runs` batches were answered before it, how many runs were left unasked. A `CurrentSink` that fails (a laptop directory with no `owner.pub`) is a failure, with `Asked` true. Rows already answered are kept and cached.
+  3. Unless `NoSink`, under one `SinkBudget` deadline: ask `runs` for every kept run with a run ID whose `End` is nil or not from the sink, newest first, `MaxRunIDs` at a time, each batch with `Hours` the whole hours from that batch's oldest run's earliest time to now, rounded up, plus one; when that would exceed `sinkquery.MaxHours`, `Hours` is 0 (everything the sink keeps). After a batch fails, no further `runs` batch is sent. Append each answer to the ledger as a keyless `ended` line (run ID, the row's runner, time the row's `finished`, `End` from the row: `From: FromSink`, reason, exit code, `Usage` with the memory peak, `core_minutes * 60` as CPU seconds and the two discarded peaks when the row has them, and `Sink`). Then fold again from the lines plus the new ones.
+  4. Ask `active` once, also when a `runs` batch failed (but not after the budget has ended, nor with no sink or `NoSink`). A kept run it lists becomes `running`, or `unknown` when the row's `age_seconds` is over `QuietAfter`, with `Live` set; a run that has an ending stays `ended`. A row for a run ID in none of the lines read: read every week if not yet done; if still in none, add a `Run` with the row's runner and run ID, `Elsewhere` true, and that state; it passes `Runner`, never passes `RepoKey`, and sorts by `Live.Seen`.
+  5. Apply `State`. Fill `DurationSeconds` and `MemoryBytes` by the rules on `Run`. Sort newest first.
+  6. `Sink` is `{Asked: false, Answered: false, Error: "not asked (--no-sink)"}` with `NoSink`; otherwise it is `h.sinkStatus(name, err)` (Task 1), with err the first failure, wrapped as `%w; N runs were not asked about` when some `runs` batches were answered before it, or nil. A `CurrentSink` that fails (a laptop directory with no `owner.pub`) is such a failure. Rows already answered are kept and cached.
 
-- [ ] **Step 1: Write the failing tests** in `internal/hoard/runs_test.go`. A fake `Laptop` returns a sink name, answers each `sinkquery.Request` from a function the test sets, and records the requests. The ledger is a real one in `t.TempDir()`, written with `ledger.Open(dir).Append` at explicit times; the `Hoard`'s clock is fixed.
+- [ ] **Step 1: Write the failing tests** in `internal/hoard/runs_test.go`, with Task 1's `fakeLaptop` and `newTestHoard` as they are (sink `collector`, `answer` set per test, `requests()` checked). The ledger is a real one in `t.TempDir()`, written with `ledger.Open(dir).Append` at explicit times; the `Hoard`'s clock is fixed.
 
   - `TestRunsLedgerAlone`: `NoSink`. Three runs (ended, started, no reply) come back as part 1 listed them; `Sink` is `{Asked: false, Answered: false, Error: "not asked (--no-sink)"}`; the fake was asked nothing.
   - `TestRunsFilters`: `Runner`, `State` (each of the five), `RepoKey` and `Since` each keep the right runs. A run with no submit never matches a `RepoKey`.
   - `TestRunsSpanningWeeks`: submit and started lines in last week's file two days ago and an ended line in this week's an hour ago. `Since` three days ago lists it once with its submit; `Since` 24 hours ago does not list it. (Build the files with explicit times, independent of the weekday.)
   - `TestRunsGetsAnEndingFromTheSink`: a `started` run; the sink's `runs` answers with its end (exit 3, `Error`, peak 200 bytes, 2 core-minutes). The run is `ended`, `End.From` is `sink`, `exit_code` 3, `usage.cpu_seconds` 120, `End.Sink.CoreMinutes` 2. The ledger now holds an `ended` line with `"from":"sink"` whose time is the row's `finished`. A second `Runs` sends no `runs` request for it.
   - `TestRunsShowsTheSinkFiguresWhereBothExist`: a run the client saw end with peak 100 and detail `boom`; the sink says peak 200. The list shows 200 and `boom`.
-  - `TestRunsAsksOnlyWhatItMust`: a no-reply run, a refused submit, a run with a cached sink ending and one `started` run submitted 50 hours ago. The one `runs` request holds only the last run's ID and `Hours: 51`.
+  - `TestRunsAsksOnlyWhatItMust`: a no-reply run, a refused submit, a run with a cached sink ending and one `started` run submitted 50 hours ago. The one `runs` request holds only the last run's ID and `Hours: 51`. With that run submitted 400 days ago instead, `Hours` is 0.
   - `TestRunsAsksInBatches`: 1,200 started runs. Three `runs` requests of 500, 500 and 200 IDs, newest first, then one `active`.
   - `TestRunsMarksRunningAndUnknown`: `active` lists run A with `age_seconds` 10 and run B with 600; run C is `started` and not listed. A is `running` with `Live` filled, B is `unknown`, C stays `started`. A run with `age_seconds` exactly 60 is `running`.
   - `TestRunsEndedBeatsActive`: a run the sink has an ending for and that `active` still lists is `ended`.
   - `TestRunsListsARunFromElsewhere`: `active` lists `r-00000000000000ee` on `bravo`, in no ledger file. It is listed with `Elsewhere` true, `Runner` `bravo`, `State` `running`, no `Submit`. With `Runner: "alpha"` it is not listed; with a `RepoKey` it is not listed.
   - `TestRunsOlderRunOfThisLaptopIsNotElsewhere`: a run submitted three weeks ago, in an older week's file, still in `active`. With `Since` 24 hours ago it is not listed at all.
-  - `TestRunsDegradesWhenTheSinkCannotAnswer`: for each of `client.ErrQueryUnsupported`, an error reading `query: DuckDB is not installed where the sink can run it`, and `context.DeadlineExceeded`: every ledger run is listed as the ledger has it, `Sink.Asked` is true, `Sink.Answered` is false, `Sink.Error` contains the reason, and the ledger gained no line.
-  - `TestRunsKeepsWhatWasAnsweredBeforeAFailure`: 600 runs; the first `runs` batch answers and the second fails. The 500 have sink endings and are cached; `Sink.Answered` is false and `Sink.Error` says 100 runs were not asked about.
+  - `TestRunsDegradesWhenTheSinkCannotAnswer`: for each of `sinkquery.ErrUnsupported`, an error reading `query: DuckDB is not installed where the sink can run it`, and `context.DeadlineExceeded`: every ledger run is listed as the ledger has it, `Sink.Asked` is true, `Sink.Answered` is false, `Sink.Error` contains the reason, and the ledger gained no line.
+  - `TestRunsKeepsWhatWasAnsweredBeforeAFailure`: 600 runs; the first `runs` batch answers and the second fails. The 500 have sink endings and are cached; `Sink.Answered` is false and `Sink.Error` says 100 runs were not asked about; the requests are `runs`, `runs`, then `active`, whose rows are applied.
   - `TestRunsNoSinkConfigured`: the fake's `CurrentSink` returns `""`. `Sink` is `{Asked: false, Answered: false, Error: "the laptop has no sink"}` with no name.
-  - `TestRunsStopsAskingWhenTheBudgetEnds`: the fake's `QuerySink` blocks until its context ends; the `Hoard`'s budget is 100 ms. `Runs` returns within 2 s with every ledger run and a `Sink.Error` that says the sink did not answer in time.
+  - `TestRunsStopsAskingWhenTheBudgetEnds`: the fake's `QuerySink` blocks until its context ends; the `Hoard`'s budget is 100 ms. `Runs` returns within 2 s with every ledger run and a `Sink.Error` that says the sink did not answer within 100ms (`sinkStatus`'s wording).
   - `TestRunsWithAnUnwritableLedger`: the ledger directory is made read-only after the lines are written. The sink's ending is shown all the same, and `Ledger.CacheError` is set.
+  - `TestRunsWithAnUnreadableLedger`: the ledger directory is mode 000; `active` lists one run. `Runs` returns that run with `Elsewhere` false, `Ledger.Error` set, and no `runs` request was sent.
+  - `TestRunsDurationAndMemory`: an ended run with a sink ending (created and finished 12 minutes apart, peak 33,344,716) has `duration_seconds` 720 and `memory_bytes` 33344716; an ended run with only a client ending uses `ended - started`; a running run started 2 minutes before the clock with a live reading of 1 MiB has 120 and 1048576; an unknown run has no duration and its live memory; a no-reply run has neither.
   - `TestRunsReportsSkippedAndUnread`: a garbage line and an unreadable `.zst` file give `Ledger.SkippedLines == 1` and the file's name in `UnreadFiles`.
-  - `TestRunListJSON`: a list with one run marshals with the run's ledger fields at the top level of the run object (`key`, `run_id`, `runner`, `state`, `submit`, `end`), `"runs":[]` and `"unread_files":[]` when empty, and no `elsewhere` or `live` key on a plain ended run.
+  - `TestRunListJSON`: a list with one run marshals with the run's ledger fields at the top level of the run object (`key`, `run_id`, `runner`, `state`, `submit`, `end`), `"runs":[]` and `"unread_files":[]` when empty, no `elsewhere` or `live` key on a plain ended run, and `duration_seconds` and `memory_bytes` on it when it has them.
 
 - [ ] **Step 2: Run them and see them fail**
 
@@ -779,7 +845,7 @@ func (h *Hoard) Runs(ctx context.Context, f RunsFilter) (RunList, error)
 - Test: `internal/hoard/health_test.go`
 
 **Interfaces:**
-- Consumes: Task 1's `Hoard`, `Laptop` (its `Info` gives the runner and sink names, each host certificate's expiry as `laptopdir.HostExpiries` holds it, and the day key's and client certificate's expiry), `SinkStatus`, `SinkQuery`, `QuietAfter`, `SinkBudget`, `sinkquery.Runner`, `ActiveRun`, `Decode`.
+- Consumes: Task 1's `Hoard`, `Laptop` (its `CurrentSink` names the sink; its `Info` gives the runner names, each host certificate's expiry as `laptopdir.HostExpiries` holds it, the sink's in the `Info.Sinks` entry of that name, and the day key's and client certificate's expiry), `SinkStatus`, `sinkStatus`, `SinkQuery`, `QuietAfter`, `SinkBudget`, `sinkquery.Runner`, `ActiveRun`, `Decode`, `ErrUnsupported`, and `fakeLaptop`/`newTestHoard` in tests.
 - Produces:
 
 ```go
@@ -841,17 +907,17 @@ type LaptopHealth struct {
 func (h *Hoard) Health(ctx context.Context) (Health, error)
 ```
 
-  It asks `runners` and then `active` under one `SinkBudget`. If either fails, the sink did not answer: no runner has a state, a heartbeat or active runs, and `Sink.Error` says why; certificates are filled all the same. A runner is `up` when its row's `age_seconds` is at most `QuietAfter` (60 s); otherwise, or with no row, it is `lost` when `active` has a run of its and `quiet` when not. A runner the sink has rows for and `client.json` does not list is left out.
+  The sink is the one `CurrentSink` names (client.json may list more than one); its host certificate is that entry's in `Info.Sinks`. It asks `runners` and then `active` under one `SinkBudget`, and `Sink` is `h.sinkStatus(name, err)` (Task 1) with the first failure or nil. If either fails, the sink did not answer: no runner has a state, a heartbeat or active runs; certificates are filled all the same. A runner is `up` when its row's `age_seconds` is at most `QuietAfter` (60 s); otherwise, or with no row, it is `lost` when `active` has a run of its and `quiet` when not. A runner the sink has rows for and `client.json` does not list is left out.
 
-- [ ] **Step 1: Write the failing tests** in `internal/hoard/health_test.go`, with the fake `Laptop` of Task 6's tests (put it in a shared `_test.go` file if Task 6 has merged; else define it here under another name and let the later merge fold them). Its `Info` returns the runners `alpha`, `bravo`, `charlie`, `delta`, the sink `collector` and expiries the test sets.
+- [ ] **Step 1: Write the failing tests** in `internal/hoard/health_test.go`, with Task 1's `fakeLaptop` and `newTestHoard` as they are (no second fake). Its `CurrentSink` returns `collector` and its `Info` the runners `alpha`, `bravo`, `charlie`, `delta`, the sinks `collector` and `yankee` (an older sink still in client.json), and expiries the test sets.
 
   - `TestHealthStates`: rows: `alpha` age 10; `bravo` age 600; `charlie` age 600; none for `delta`. `active` lists one run on `alpha` and one on `charlie`. States: `up`, `quiet`, `lost`, `quiet`. `alpha` and `charlie` have one active run each with its readings; `delta`'s `last_heartbeat` is null and its `active_runs` is `[]`.
   - `TestHealthTwoIntervalsExactly`: `age_seconds` 60 is `up`; 60.5 is `quiet`.
   - `TestHealthGoesByTheSinkClock`: the `Hoard`'s clock is an hour ahead of the rows' times. The states are those of `TestHealthStates`.
-  - `TestHealthCertificates`: with the clock at a fixed time, a host certificate ending in 62 days and 3 hours has `days_left` 62; one ending in 5 hours has 0; one that ended 30 hours ago has -2; a runner never connected to has null `expires` and null `days_left`. The sink's host certificate and the laptop's day key and client certificate are filled the same way from `Info`.
-  - `TestHealthSinkDidNotAnswer`: `runners` fails with `client.ErrQueryUnsupported`. Every runner is listed with no `state` key, null heartbeat, `active_runs: []` and its certificate; `Sink` is `{Name: "collector", Asked: true, Answered: false, Error: ...}` and the error says the sink is too old.
+  - `TestHealthCertificates`: with the clock at a fixed time, a host certificate ending in 62 days and 3 hours has `days_left` 62; one ending in 5 hours has 0; one that ended 30 hours ago has -2; a runner never connected to has null `expires` and null `days_left`. The sink's host certificate (`collector`'s, not `yankee`'s) and the laptop's day key and client certificate are filled the same way from `Info`.
+  - `TestHealthSinkDidNotAnswer`: `runners` fails with `fmt.Errorf("sink \"collector\": %w", sinkquery.ErrUnsupported)`. Every runner is listed with no `state` key, null heartbeat, `active_runs: []` and its certificate; `Sink` is `{Name: "collector", Asked: true, Answered: false, Error: ...}` and the error says the sink is too old.
   - `TestHealthActiveFailed`: `runners` answers and `active` fails. The same as when neither answered: no states.
-  - `TestHealthNoSink`: no sink. `Sink.Name` is empty, `Asked` and `Answered` false, `Error` `the laptop has no sink`; the fake was asked nothing.
+  - `TestHealthNoSink`: `CurrentSink` returns `""`. `Sink.Name` is empty, `Asked` and `Answered` false, `Error` `the laptop has no sink`; the fake was asked nothing.
   - `TestHealthLeavesOutAStranger`: the sink has a row for `zulu`. No `zulu` in `Runners`.
   - `TestHealthBudget`: `QuerySink` blocks; with a budget of 100 ms `Health` returns within 2 s with certificates and no states.
   - `TestHealthJSON`: the marshalled document has `runners`, `sink` with `name`, `answered` and `host_cert` side by side, and `laptop` with `day_key` and `client_cert`.
@@ -883,12 +949,13 @@ func (h *Hoard) Health(ctx context.Context) (Health, error)
 - Modify: `cmd/allmyram/runs.go` (flags and printing only; the logic is `hoard.Runs`)
 - Create: `cmd/allmyram/hoard.go` (`runHoard`, `runSinkQuery`)
 - Modify: `cmd/allmyram/main.go` (the switch and the usage text: `hoard` after `runs`, "show the health of every runner, the sink and this laptop's keys"; `sink-query` after `sync-sink`, "run one of the sink's named queries and print its rows")
-- Modify: `docs/reference/cli.md`, `zensical.toml`, `CHANGELOG.md`
+- Modify: `internal/client/client.go`, `internal/client/usage.go` (rename `formatBytes` to the exported `FormatBytes` and its callers; no copy)
+- Modify: `docs/reference/cli.md`, `docs/how-to/collect-telemetry-with-a-sink.md` (the `sink-query` check), `zensical.toml`, `CHANGELOG.md`
 - Create: `docs/reference/hoard-json.md`
 - Test: `cmd/allmyram/runs_test.go`, `cmd/allmyram/hoard_test.go`
 
 **Interfaces:**
-- Consumes: `hoard.Open`, `(*Hoard).Runs`, `Health`, `SinkQuery`, the types of Tasks 1, 6 and 7; `sinkquery.Parse`; `describeExpiry`, `displayText`, `repoName`, `shortCommand`, `configFlag`, `parseSince` (existing, in `cmd/allmyram`); `formatBytes` is in `internal/client`, unexported: write the same few lines here.
+- Consumes: `hoard.Open`, `(*Hoard).Runs` (which returns a `RunList` and no error), `Health`, `SinkQuery`, the types of Tasks 1, 6 and 7 (`Run.DurationSeconds` and `Run.MemoryBytes` included); `sinkquery.Parse`; `describeExpiry`, `displayText`, `repoName`, `shortCommand`, `configFlag`, `parseSince` (existing, in `cmd/allmyram`); `client.FormatBytes` (this task exports it).
 - Produces:
 
   ```
@@ -901,10 +968,10 @@ func (h *Hoard) Health(ctx context.Context) (Health, error)
 
   - `--state` takes `no-reply`, `started`, `running`, `unknown` or `ended`.
   - `--no-sink` reads the ledger alone and makes no connection.
-  - `--json` prints one `hoard.RunList` object and a newline.
-  - The table's columns are `WHEN  RUNNER  STATE  RUN  TIME  MEMORY  REPO  COMMAND`. `STATE` adds `running` and `unknown since 15:04` (the run's `live.seen`, local time). `TIME` is how long the run took: `end.sink.finished - end.sink.created` when the sink has it, else `ended - started`; for a running run, now minus `started`; else `-`; printed as `12m`, `1h04m` or `45s`. `MEMORY` is the peak from `end.usage`, or for a running or unknown run the `live` reading, as `31.8 MiB`; else `-`. For a run from elsewhere, `REPO` is `-` and `COMMAND` is `sent from elsewhere`.
-  - When `sink.asked` is true and `sink.answered` false, one line on stderr: `allmyram runs: the sink did not answer, so this is the ledger alone: REASON`. Nothing is said with `--no-sink` or when the laptop has no sink. `ledger.cache_error` prints as `allmyram runs: could not keep the sink's endings in the ledger: REASON`. The skipped-lines and unread-files lines stay as they are.
-  - Exit status is as today: 0 also when degraded or empty.
+  - `--json` prints one `hoard.RunList` object and a newline, also when the list is empty (`"runs":[]`). The `no runs in the last ...` line goes to stderr only with the table.
+  - The table's columns are `WHEN  RUNNER  STATE  RUN  TIME  MEMORY  REPO  COMMAND`. `STATE` adds `running` and `unknown since 15:04` (the run's `live.seen`, local time). `TIME` formats `duration_seconds` as `12m`, `1h04m` or `45s`, and `MEMORY` formats `memory_bytes` with `client.FormatBytes`, as `31.8 MiB`; each is `-` when the field is absent. The table computes neither: both come from `hoard.Runs`. For a run from elsewhere, `REPO` is `-` and `COMMAND` is `sent from elsewhere`.
+  - When `sink.asked` is true and `sink.answered` false, one line on stderr: `allmyram runs: the sink did not answer, so this is the ledger alone: REASON`. Nothing is said with `--no-sink` or when the laptop has no sink. `ledger.cache_error` prints as `allmyram runs: could not keep the sink's endings in the ledger: REASON`, and `ledger.error` as `allmyram runs: could not read the ledger, so this is the sink alone: REASON`. The skipped-lines and unread-files lines stay as they are.
+  - Exit status 0 also when degraded, empty, or the ledger could not be read (a change from part 1, where an unlistable ledger exited 1); 1 only when the laptop directory cannot be opened; 2 for a usage error.
 
   **`hoard`**
 
@@ -933,13 +1000,15 @@ func (h *Hoard) Health(ctx context.Context) (Health, error)
   - The words after it are the sink's own (`runners`, `active`, `runs [HOURS]`, `usage HOURS`, `output RUN [STDOUT_OFFSET STDERR_OFFSET [HOURS]]`), with the run IDs for `runs` on stdin. They are checked with `sinkquery.Parse` before anything is sent. It gives the sink 30 s.
   - It prints the sink's rows as they came. Exit 0 with an answer; 1 with the reason on stderr (`allmyram sink-query: REASON`) when the sink did not answer or the laptop has none; 2 for words `Parse` refuses.
 
-- [ ] **Step 1: Write the failing tests.** Printing is tested through two functions that take a value and writers, `printRuns(stdout, stderr io.Writer, list hoard.RunList, asJSON bool, now time.Time) int` and `printHoard(stdout io.Writer, h hoard.Health, asJSON bool, now time.Time) int`, so no sink is needed. Part 1's tests in `runs_test.go` drive the real command against a bare config directory; their helper adds `--no-sink`.
+- [ ] **Step 1: Write the failing tests.** Printing is tested through two functions that take a value and writers, `printRuns(stdout, stderr io.Writer, list hoard.RunList, asJSON bool) int` and `printHoard(stdout io.Writer, h hoard.Health, asJSON bool, now time.Time) int`, so no sink is needed. Part 1's tests in `runs_test.go` drive the real command against a bare config directory; their helper adds `--no-sink`.
 
   In `cmd/allmyram/runs_test.go`:
   - Part 1's tests pass with `--no-sink`, with `TestRunsJSON` changed to decode one `hoard.RunList` and check `sink.error` is `not asked (--no-sink)`.
   - `TestRunsNoSinkMakesNoConnection`: with `--no-sink` and a config directory that has no `owner.pub`, `runs` lists the ledger and stderr is empty.
   - `TestRunsWithoutNoSinkOnABareDirectory`: the same directory without `--no-sink`: the ledger's rows, exit 0, and one stderr line starting `allmyram runs: the sink did not answer`.
-  - `TestPrintRunsTable`: a `RunList` with an ended run (sink figures: created and finished 12 minutes apart, peak 33,344,716 bytes), a running run started 2 minutes before `now` with a live reading, an unknown run seen at a fixed time, and a run from elsewhere. The rows show `12m` and `31.8 MiB`; `running` and `2m`; `unknown since` and the local `15:04` of its `seen`; `sent from elsewhere` with `-` for the repo.
+  - `TestPrintRunsTable`: a `RunList` with an ended run (`duration_seconds` 720, `memory_bytes` 33,344,716), a running run (`duration_seconds` 120, a live reading), an unknown run seen at a fixed time with no duration, and a run from elsewhere. The rows show `12m` and `31.8 MiB`; `running` and `2m`; `unknown since`, the local `15:04` of its `seen` and `-` for its time; `sent from elsewhere` with `-` for the repo.
+  - `TestPrintRunsEmptyJSON`: an empty `RunList` with `--json` prints `"runs":[]` in one object and nothing on stderr.
+  - `TestPrintRunsUnreadableLedger`: a `RunList` with `Ledger.Error` set and one sink-only run prints that run, the `could not read the ledger` line, and exit 0.
   - `TestPrintRunsSaysWhenTheSinkDidNotAnswer`: `Sink{Name: "collector", Asked: true, Answered: false, Error: "sink \"collector\": the sink is too old to answer queries; upgrade it"}` gives that one stderr line and exit 0. `Sink{Asked: false, Answered: false, Error: "the laptop has no sink"}` gives no stderr line. A `CacheError` gives its line.
   - `TestPrintRunsJSON`: stdout is one JSON object that decodes to an equal `RunList`; the degraded reason is in it and stderr still has its line.
   - `TestRunsStateFlag`: `--state running` and `--state unknown` are accepted; `--state bogus` exits 2 naming the five.
@@ -962,17 +1031,18 @@ func (h *Hoard) Health(ctx context.Context) (Health, error)
 
 - [ ] **Step 3: Rewrite `runRuns`** as flags, `hoard.Open`, `Runs`, `printRuns`. The fold, the all-weeks re-read and the filter leave this file. The helpers the table uses stay.
 
-- [ ] **Step 4: Add `cmd/allmyram/hoard.go`** with `runHoard`, `printHoard` and `runSinkQuery`, and the two cases and usage lines in `main.go`.
+- [ ] **Step 4: Add `cmd/allmyram/hoard.go`** with `runHoard`, `printHoard` and `runSinkQuery`, and the two cases and usage lines in `main.go`. Rename `client.formatBytes` to `FormatBytes` (its callers in `client.go` and `usage.go` follow) and use it for both tables.
 
 - [ ] **Step 5: Run the tests**
 
-  Run: `go test -race ./cmd/allmyram/`
+  Run: `go test -race ./cmd/allmyram/ ./internal/client/`
   Expected: PASS.
 
 - [ ] **Step 6: Write the laptop's docs.**
 
-  - `docs/reference/hoard-json.md` (new; in `zensical.toml`'s Reference list after "Command line"): the one place the JSON shapes are written down. `RunList` and `Run` with every field, the five run states and what each means, `elsewhere` and `live`, `ledger` and `sink`; `Health` with the three runner states in the design's words, what `quiet` does and does not mean ("asleep" is inferred; a quiet runner is not a problem), that a quiet runner's `active_runs` are as of its last heartbeat, `host_cert`, `days_left`, and what is null when the sink did not answer. It says the documents are what `allmyram serve` will serve, that fields may be added and none renamed, and that ages and states go by the sink's clock.
+  - `docs/reference/hoard-json.md` (new; in `zensical.toml`'s Reference list after "Command line"): the one place the JSON shapes are written down. `RunList` and `Run` with every field, the five run states and what each means, `elsewhere` and `live`, `duration_seconds` and `memory_bytes` with the rule each is computed by, `ledger` (its `error` included) and `sink`; `Health` with the three runner states in the design's words, what `quiet` does and does not mean ("asleep" is inferred; a quiet runner is not a problem), that a quiet runner's `active_runs` are as of its last heartbeat, `host_cert`, `days_left`, and what is null when the sink did not answer. It says the documents are what `allmyram serve` will serve, that fields may be added and none renamed, and that ages and states go by the sink's clock.
   - `docs/reference/cli.md`: rows for `hoard` and `sink-query` in the laptop's command table; the `runs` row loses "from its ledger" alone; the `## allmyram runs` section is brought up to date (the new flag, states and columns; that it now asks the sink and how long it waits; what it prints when the sink cannot answer and each reason an owner will meet: no sink, an older sink, no DuckDB, an expired day key, no answer in time; that the sink's endings are written back to the ledger; that `--json` is now one object, linking to the new page for the fields and keeping only `submit` and `end`'s own tables here). New sections `## allmyram hoard` and `## allmyram sink-query`. The `## allmyram sink` flag table gains `--duckdb`.
+  - `docs/how-to/collect-telemetry-with-a-sink.md`: in "Let the laptop ask the sink" (Task 3's section), the check from the laptop, `allmyram sink-query runners`, and what its two failure lines mean.
   - `CHANGELOG.md`, under `## Unreleased`: in "The client", `runs` shows each run's duration and peak memory from the sink, whether it is still running, and runs sent from another machine; **`runs --json` is now one object, not one line per run**; `allmyram hoard`; `allmyram sink-query`; that these never prompt. A new "The sink" group: it answers the laptop's named queries, needs the DuckDB CLI on its PATH for that (`--duckdb` names another place) and collects as before without it; an older sink keeps working and the laptop says it cannot answer.
 
 - [ ] **Step 7: Run everything**
@@ -983,7 +1053,7 @@ func (h *Hoard) Health(ctx context.Context) (Health, error)
 - [ ] **Step 8: Commit**
 
   ```bash
-  just license-add && git add cmd/allmyram docs/reference zensical.toml CHANGELOG.md
+  just license-add && git add cmd/allmyram internal/client docs/reference docs/how-to zensical.toml CHANGELOG.md
   git commit -m "cli: show the sink's figures in runs, and add hoard and sink-query"
   ```
 
