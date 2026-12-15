@@ -346,17 +346,19 @@ With `--json`, each line is one object. Control characters in the table show as 
 
 The ledger is the directory `ledger/` in the config directory, mode 0700,
 with a file for each ISO week of the line's time in UTC, such as
-`2026-W51.jsonl` (mode 0600). `run` appends a line as it sends the submit
-and another when the runner answers, and `run` and `attach` each append one
-when they see a run end. Once
+`2026-W51.jsonl` (mode 0600). `run` appends a line just before it first
+tries to send the submit and another when the runner answers with a run ID
+or a final refusal, and `run` and `attach` each append one when they see a
+run end. Once
 a week is over, the next write compresses it with zstd to
 `2026-W50.jsonl.zst`; the current week stays plain text. Nothing prunes the
 ledger, so its weeks stay until you delete them. It holds each job's
 command and repo path, but not the job's or its services' environment: not
 `--env`, not `environment:`. A value Compose interpolated into a field the
-ledger keeps, such as the image or the command, is kept as it was resolved.
-A command over 16 KiB is cut and marked
-`command_truncated`. Line times are in UTC; the table shows them in local
+ledger keeps, such as an image or the entrypoint, is kept as it was
+resolved. A line is at most 16 KiB: one over that loses the end of its
+command and is marked `command_truncated`, and one still over it without
+its command is not written. Line times are in UTC; the table shows them in local
 time.
 
 A ledger that cannot be written never fails a run; the client warns once
