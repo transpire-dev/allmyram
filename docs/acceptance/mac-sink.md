@@ -12,13 +12,13 @@ The machines, with the names this page uses:
 |---|---|
 | the laptop | the owner's Mac, holding the owner key |
 | `charlie` | the always-on Mac, already a runner (`name.allmyram.runner`), which becomes the sink too |
-| `collector-mac` | the trial sink's name; it must differ from every sink the laptop lists (`./dist/darwin-arm64/allmyram info`), since a sink joining under a listed name replaces that entry |
+| `collector-mac` | the trial sink's name; it must differ from every sink the laptop lists (`./dist/darwin-arm64/allmyram info`, once step 2 has built it), since a sink joining under a listed name replaces that entry |
 
 **Decide first.** A hoard has one sink at a time: the one the laptop's
 signed sink record names. Joining `collector-mac` makes it that sink in place of
 the current one, here called `OLDNAME`: the name on the `sink` line of
-`./dist/darwin-arm64/allmyram hoard` before the trial (`info` lists every
-sink, not which is current). While it is displaced, `OLDNAME` keeps running, keeps its data and
+`./dist/darwin-arm64/allmyram hoard` run after step 2 and before step 3
+(`info` lists every sink, not which is current). While it is displaced, `OLDNAME` keeps running, keeps its data and
 stays in `client.json`; the runners turn its connections away, and its log
 says so. Step 11 is the way back. This page does not cover a trial that
 keeps the current sink: a second laptop config beside the live one shares
@@ -194,7 +194,8 @@ sink, and every runner would delete the telemetry it holds.
    step 1), any runner it reported on stderr as not reached has since been
    reached, and `./dist/darwin-arm64/allmyram hoard` shows `sink OLDNAME`
    on its `sink` line with every runner `up` (that needs DuckDB on
-   `OLDNAME`). `sudo journalctl -u allmyram-sink` on `OLDNAME`'s host shows
+   `OLDNAME` and a release of it that answers queries; otherwise check that
+   `/var/lib/allmyram-sink/data` there gains new files). `sudo journalctl -u allmyram-sink` on `OLDNAME`'s host shows
    `runner list applied`.
 
 3. On the laptop, `./dist/darwin-arm64/allmyram remove collector-mac`. The

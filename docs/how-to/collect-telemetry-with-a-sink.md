@@ -433,8 +433,10 @@ in `client.json`.
    and its install again with `--join`, under its own name: on Linux,
    from the directory of the release it runs,
    `sudo ~/allmyram-install/allmyram-warden install --role sink --name NAME --join`;
-   on a Mac, logged in to its desktop, the same release's
-   `allmyram-vX.Y.Z-darwin-arm64/allmyram install --role sink --name NAME --join`.
+   on a Mac, logged in to its desktop, with the binary you installed it
+   from: `allmyram-vX.Y.Z-darwin-arm64/allmyram install --role sink --name
+   NAME --join` in its release directory, or `dist/darwin-arm64/allmyram
+   install --role sink --name NAME --join` in the checkout.
    The rejoin keeps its data and gives it a new host certificate.
 
     The runners take the new record, send what they still hold to the sink
@@ -447,7 +449,10 @@ in `client.json`.
    joined` and no error saying that making it the runners' sink failed (if
    it did, invite and join it again), and `allmyram hoard` must show it on
    its `sink` line with every runner `up`. A runner shows `up` there once
-   the new sink hears from it; this needs DuckDB on the new sink.
+   the new sink hears from it. That needs a sink that answers queries
+   (DuckDB, and a release with the Mac sink or later); for one that cannot,
+   check instead that its data directory gains new `logs-*.jsonl` and
+   `metrics-*.jsonl` files and that its log says `runner list applied`.
 3. The sink you left keeps running unless you stop it: it dials the
    runners, they turn it away, and its log says so. It keeps the telemetry
    it collected, and the laptop still lists it in `client.json`.
