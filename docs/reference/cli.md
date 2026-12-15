@@ -348,8 +348,8 @@ With `--json`, each line is one object. Control characters in the table show as 
 The ledger is the directory `ledger/` in the config directory, mode 0700,
 with a file for each ISO week of the line's time in UTC, such as
 `2026-W51.jsonl` (mode 0600). `run` appends a line just before it first
-tries to send the submit and another when the runner answers with a run ID
-or a refusal it takes as final, and `run` and `attach` each append one when they see a
+tries to send the submit and another when it gets a run ID or takes a
+refusal as final, and `run` and `attach` each append one when they see a
 run end. Once
 a week is over, the next write compresses it with zstd to
 `2026-W50.jsonl.zst`; the current week stays plain text. Nothing prunes the
