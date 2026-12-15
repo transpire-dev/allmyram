@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -385,6 +386,51 @@ func TestHealthBudget(t *testing.T) {
 	checkNoStates(t, hl, alphaExpires)
 	if s := hl.Sink; !s.Asked || s.Answered || !strings.Contains(s.Error, "did not answer within") {
 		t.Errorf("Sink = %+v; want asked, not answered within the budget", s)
+	}
+}
+
+// TestHealthOneBudgetForBoth checks that runners and active share one
+// budget: active, asked after runners answers, has runners's deadline.
+func TestHealthOneBudgetForBoth(t *testing.T) {
+	runners, _ := statesRows(testNow)
+	var mu sync.Mutex
+	deadlines := map[string]time.Time{}
+	f := &fakeLaptop{
+		sink: "collector",
+		info: healthInfo(nil, time.Time{}, time.Time{}),
+		answer: func(ctx context.Context, req sinkquery.Request) ([]byte, error) {
+			d, ok := ctx.Deadline()
+			if !ok {
+				t.Errorf("%s was asked with no deadline", req.Name)
+			}
+			mu.Lock()
+			deadlines[req.Name] = d
+			mu.Unlock()
+			if req.Name == sinkquery.Runners {
+				return jsonLines(t, runners), nil
+			}
+			<-ctx.Done()
+			return nil, ctx.Err()
+		},
+	}
+	h := newTestHoard(t, f, testNow)
+	h.budget = 100 * time.Millisecond
+	hl, err := h.Health(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if r, a := deadlines[sinkquery.Runners], deadlines[sinkquery.Active]; r.IsZero() || !r.Equal(a) {
+		t.Errorf("runners's deadline %v, active's %v; want one deadline", r, a)
+	}
+	if s := hl.Sink; s.Answered || !strings.Contains(s.Error, "did not answer within") {
+		t.Errorf("Sink = %+v; want not answered within the budget", s)
+	}
+	for _, r := range hl.Runners {
+		if r.State != "" {
+			t.Errorf("%s is %q; want no state", r.Name, r.State)
+		}
 	}
 }
 
