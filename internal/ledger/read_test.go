@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -50,9 +51,9 @@ func writeWeek(t *testing.T, l *Ledger, at time.Time, content string) {
 
 func readAll(t *testing.T, l *Ledger, since time.Time) []Line {
 	t.Helper()
-	lines, skipped, err := l.Read(since)
-	if err != nil {
-		t.Fatal(err)
+	lines, skipped, unread, err := l.Read(since)
+	if err != nil || len(unread) != 0 {
+		t.Fatalf("err %v, unread %v", err, unread)
 	}
 	if skipped != 0 {
 		t.Fatalf("skipped %d lines, want 0", skipped)
@@ -70,9 +71,9 @@ func keys(lines []Line) string {
 
 func TestReadMissingDirectory(t *testing.T) {
 	l, _ := openLedger(t)
-	lines, skipped, err := l.Read(time.Time{})
-	if err != nil || len(lines) != 0 || skipped != 0 {
-		t.Fatalf("Read = %v, %d, %v; want nothing", lines, skipped, err)
+	lines, skipped, unread, err := l.Read(time.Time{})
+	if err != nil || len(unread) != 0 || len(lines) != 0 || skipped != 0 {
+		t.Fatalf("Read = %v, %d, %v, %v; want nothing", lines, skipped, unread, err)
 	}
 }
 
@@ -80,9 +81,9 @@ func TestReadSkipsBrokenLines(t *testing.T) {
 	l, _ := openLedger(t)
 	writeWeek(t, l, week50, jsonLine(t, KindSubmit, week50, "a")+
 		"{\"kind\":\n\nnot json\n"+jsonLine(t, KindEnded, week50, "b"))
-	lines, skipped, err := l.Read(time.Time{})
-	if err != nil {
-		t.Fatal(err)
+	lines, skipped, unread, err := l.Read(time.Time{})
+	if err != nil || len(unread) != 0 {
+		t.Fatalf("err %v, unread %v", err, unread)
 	}
 	if got := keys(lines); got != "a,b" {
 		t.Errorf("keys %q, want a,b", got)
@@ -95,9 +96,9 @@ func TestReadSkipsBrokenLines(t *testing.T) {
 func TestReadSkipsLinesWithoutKind(t *testing.T) {
 	l, _ := openLedger(t)
 	writeWeek(t, l, week50, "{\"time\":\"2026-12-09T10:00:00Z\"}\n[1]\n"+jsonLine(t, KindSubmit, week50, "a"))
-	lines, skipped, err := l.Read(time.Time{})
-	if err != nil {
-		t.Fatal(err)
+	lines, skipped, unread, err := l.Read(time.Time{})
+	if err != nil || len(unread) != 0 {
+		t.Fatalf("err %v, unread %v", err, unread)
 	}
 	if len(lines) != 1 || skipped != 2 {
 		t.Errorf("got %d lines, %d skipped; want 1, 2", len(lines), skipped)
@@ -141,9 +142,9 @@ func TestReadSkipsAnOversizedLine(t *testing.T) {
 	l, _ := openLedger(t)
 	writeWeek(t, l, week50, jsonLine(t, KindSubmit, week50, "a")+
 		strings.Repeat("x", 3*MaxLineBytes)+"\n"+jsonLine(t, KindEnded, week50, "b"))
-	lines, skipped, err := l.Read(time.Time{})
-	if err != nil {
-		t.Fatal(err)
+	lines, skipped, unread, err := l.Read(time.Time{})
+	if err != nil || len(unread) != 0 {
+		t.Fatalf("err %v, unread %v", err, unread)
 	}
 	if keys(lines) != "a,b" || skipped != 1 {
 		t.Errorf("keys %q, skipped %d; want a,b and 1", keys(lines), skipped)
@@ -159,5 +160,62 @@ func TestReadIgnoresBackupsOfWeekFiles(t *testing.T) {
 	}
 	if got := keys(readAll(t, l, time.Time{})); got != "a" {
 		t.Errorf("keys %q, want a", got)
+	}
+}
+
+func TestReadSkipsAFileItCannotDecompress(t *testing.T) {
+	l, _ := openLedger(t)
+	l.now = func() time.Time { return week51 }
+	writeWeek(t, l, week49, jsonLine(t, KindSubmit, week49, "a"))
+	writeWeek(t, l, week50, jsonLine(t, KindSubmit, week50, "b"))
+	writeWeek(t, l, week51, jsonLine(t, KindSubmit, week51, "c"))
+	if err := l.CompressFinished(); err != nil {
+		t.Fatal(err)
+	}
+	bad := "2026-W50.jsonl.zst"
+	if err := os.WriteFile(filepath.Join(l.dir, bad), []byte("this is not zstd data at all"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	lines, skipped, unread, err := l.Read(time.Time{})
+	if err != nil || skipped != 0 {
+		t.Fatalf("err %v, skipped %d", err, skipped)
+	}
+	if got := keys(lines); got != "a,c" {
+		t.Errorf("keys %q, want a,c", got)
+	}
+	if !slices.Equal(unread, []string{bad}) {
+		t.Errorf("unread %v, want [%s]", unread, bad)
+	}
+}
+
+func TestReadKeepsTheFramesBeforeATruncatedOne(t *testing.T) {
+	l, _ := openLedger(t)
+	l.now = func() time.Time { return week51 }
+	writeWeek(t, l, week50, jsonLine(t, KindSubmit, week50, "a"))
+	if err := l.CompressFinished(); err != nil {
+		t.Fatal(err)
+	}
+	writeWeek(t, l, week50, jsonLine(t, KindSubmit, week50, "b"))
+	if err := l.CompressFinished(); err != nil {
+		t.Fatal(err)
+	}
+	name := "2026-W50.jsonl.zst"
+	path := filepath.Join(l.dir, name)
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(path, fi.Size()-3); err != nil {
+		t.Fatal(err)
+	}
+	lines, _, unread, err := l.Read(time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := keys(lines); got != "a" {
+		t.Errorf("keys %q, want a", got)
+	}
+	if !slices.Equal(unread, []string{name}) {
+		t.Errorf("unread %v, want [%s]", unread, name)
 	}
 }

@@ -62,11 +62,13 @@ func (l *Ledger) weekNames() ([]string, error) {
 
 // Read returns the lines of every week that could hold a line at or after
 // since, oldest first, from plain and compressed files. skipped counts the
-// lines that were not a JSON object with a kind.
-func (l *Ledger) Read(since time.Time) (lines []Line, skipped int, err error) {
+// lines that were not a JSON object with a kind. unread names the files that
+// could not be opened, decompressed or read to the end; the lines they gave
+// before failing are kept. err is only a failure to list the directory.
+func (l *Ledger) Read(since time.Time) (lines []Line, skipped int, unread []string, err error) {
 	weeks, err := l.weekNames()
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, nil, err
 	}
 	first := weekOf(weekFile(since))
 	for _, w := range weeks {
@@ -76,13 +78,13 @@ func (l *Ledger) Read(since time.Time) (lines []Line, skipped int, err error) {
 		// The compressed part of a week holds the older lines.
 		for _, name := range []string{w + compressedSuffix, w + plainSuffix} {
 			n, err := l.readFile(name, &lines)
-			if err != nil {
-				return nil, 0, err
-			}
 			skipped += n
+			if err != nil {
+				unread = append(unread, name)
+			}
 		}
 	}
-	return lines, skipped, nil
+	return lines, skipped, unread, nil
 }
 
 // readFile appends the lines of the named ledger file to lines and returns how
