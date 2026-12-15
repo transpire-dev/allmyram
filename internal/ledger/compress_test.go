@@ -1,0 +1,200 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
+package ledger
+
+import (
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+func exists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}
+
+func TestCompressFinishedLeavesTheCurrentWeek(t *testing.T) {
+	l, _ := openLedger(t)
+	l.now = func() time.Time { return week51 }
+	writeWeek(t, l, week50, jsonLine(t, KindSubmit, week50, "a")+jsonLine(t, KindEnded, week50, "b"))
+	writeWeek(t, l, week51, jsonLine(t, KindSubmit, week51, "c"))
+	before := readAll(t, l, time.Time{})
+
+	if err := l.CompressFinished(); err != nil {
+		t.Fatal(err)
+	}
+
+	zst := filepath.Join(l.dir, "2026-W50.jsonl.zst")
+	fi, err := os.Stat(zst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Perm() != 0o600 {
+		t.Errorf("mode %v, want 0600", fi.Mode().Perm())
+	}
+	if exists(filepath.Join(l.dir, "2026-W50.jsonl")) {
+		t.Error("plain week 50 file remains")
+	}
+	if !exists(filepath.Join(l.dir, "2026-W51.jsonl")) {
+		t.Error("current week file is gone")
+	}
+	if exists(filepath.Join(l.dir, "2026-W51.jsonl.zst")) {
+		t.Error("current week was compressed")
+	}
+	after := readAll(t, l, time.Time{})
+	if keys(after) != "a,b,c" || keys(before) != keys(after) {
+		t.Errorf("keys before %q, after %q; want a,b,c", keys(before), keys(after))
+	}
+}
+
+func TestCompressFinishedMissingDirectory(t *testing.T) {
+	l, _ := openLedger(t)
+	if err := l.CompressFinished(); err != nil {
+		t.Fatal(err)
+	}
+	if exists(l.dir) {
+		t.Error("CompressFinished created the ledger directory")
+	}
+}
+
+func TestCompressKeepsALateLine(t *testing.T) {
+	l, _ := openLedger(t)
+	l.now = func() time.Time { return week51 }
+	writeWeek(t, l, week50, jsonLine(t, KindSubmit, week50, "a"))
+	if err := l.CompressFinished(); err != nil {
+		t.Fatal(err)
+	}
+	writeWeek(t, l, week50, jsonLine(t, KindEnded, week50, "late"))
+	if err := l.CompressFinished(); err != nil {
+		t.Fatal(err)
+	}
+	if exists(filepath.Join(l.dir, "2026-W50.jsonl")) {
+		t.Error("plain week 50 file remains")
+	}
+	if got := keys(readAll(t, l, time.Time{})); got != "a,late" {
+		t.Errorf("keys %q, want a,late", got)
+	}
+}
+
+func TestAppendCompressesWhenAWeekBegins(t *testing.T) {
+	l, _ := openLedger(t)
+	l.now = func() time.Time { return week50 }
+	if err := l.Append(Line{Kind: KindSubmit, Key: "a"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Append(Line{Kind: KindEnded, Key: "b"}); err != nil {
+		t.Fatal(err)
+	}
+	if exists(filepath.Join(l.dir, "2026-W50.jsonl.zst")) {
+		t.Fatal("week 50 compressed while current")
+	}
+	l.now = func() time.Time { return week51 }
+	if err := l.Append(Line{Kind: KindSubmit, Key: "c"}); err != nil {
+		t.Fatal(err)
+	}
+	if !exists(filepath.Join(l.dir, "2026-W50.jsonl.zst")) || exists(filepath.Join(l.dir, "2026-W50.jsonl")) {
+		t.Error("week 50 is not compressed")
+	}
+	if got := keys(readAll(t, l, time.Time{})); got != "a,b,c" {
+		t.Errorf("keys %q, want a,b,c", got)
+	}
+}
+
+func TestAppendWrapsErrCompressAfterWritingTheLine(t *testing.T) {
+	l, _ := openLedger(t)
+	l.now = func() time.Time { return week51 }
+	writeWeek(t, l, week50, jsonLine(t, KindSubmit, week50, "a"))
+	// A directory where the compressed file belongs makes compression fail.
+	if err := os.Mkdir(filepath.Join(l.dir, "2026-W50.jsonl.zst"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	err := l.Append(Line{Kind: KindSubmit, Key: "c"})
+	if !errors.Is(err, ErrCompress) {
+		t.Fatalf("err = %v, want ErrCompress", err)
+	}
+	lines := readLines(t, filepath.Join(l.dir, "2026-W51.jsonl"))
+	if len(lines) != 1 || !strings.Contains(string(lines[0]), `"key":"c"`) {
+		t.Errorf("week 51 file holds %q, want the appended line", lines)
+	}
+}
+
+func TestAppendFailureIsNotErrCompress(t *testing.T) {
+	l, _ := openLedger(t)
+	err := l.Append(Line{Kind: KindSubmit, Submit: &Submit{Image: strings.Repeat("x", MaxLineBytes)}})
+	if !errors.Is(err, ErrLineTooLong) || errors.Is(err, ErrCompress) {
+		t.Errorf("err = %v, want ErrLineTooLong only", err)
+	}
+}
+
+func TestCompressTwiceAtOnce(t *testing.T) {
+	l, _ := openLedger(t)
+	l.now = func() time.Time { return week51 }
+	var content string
+	var want []string
+	for i := range 200 {
+		k := strconv.Itoa(i)
+		content += jsonLine(t, KindSubmit, week50, k)
+		want = append(want, k)
+	}
+	writeWeek(t, l, week50, content)
+
+	var wg sync.WaitGroup
+	errs := make([]error, 2)
+	for i := range errs {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs[i] = l.CompressFinished()
+		}()
+	}
+	wg.Wait()
+	for _, err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	zsts, _ := filepath.Glob(filepath.Join(l.dir, "*.zst"))
+	if len(zsts) != 1 {
+		t.Errorf("%d .zst files, want 1", len(zsts))
+	}
+	if got := keys(readAll(t, l, time.Time{})); got != strings.Join(want, ",") {
+		t.Errorf("lines read back differ: got %d bytes of keys", len(got))
+	}
+}
+
+func TestDuckDBReadsTheLedger(t *testing.T) {
+	duckdb, err := exec.LookPath("duckdb")
+	if err != nil {
+		t.Skip("duckdb is not on the PATH")
+	}
+	l, _ := openLedger(t)
+	l.now = func() time.Time { return week51 }
+	week48 := week49.Add(-7 * 24 * time.Hour)
+	// Week 48 compressed once; week 49 compressed twice (two frames); week 51 plain.
+	writeWeek(t, l, week48, jsonLine(t, KindSubmit, week48, "a")+jsonLine(t, KindEnded, week48, "b"))
+	writeWeek(t, l, week49, jsonLine(t, KindSubmit, week49, "c"))
+	if err := l.CompressFinished(); err != nil {
+		t.Fatal(err)
+	}
+	writeWeek(t, l, week49, jsonLine(t, KindEnded, week49, "d"))
+	writeWeek(t, l, week51, jsonLine(t, KindSubmit, week51, "e")+jsonLine(t, KindEnded, week51, "f"))
+	if err := l.CompressFinished(); err != nil {
+		t.Fatal(err)
+	}
+
+	query := "select count(*) from read_json('" + l.dir + "/*.jsonl*', format='newline_delimited')"
+	out, err := exec.Command(duckdb, "-noheader", "-list", "-c", query).Output() // stdout only
+	if err != nil {
+		t.Fatalf("duckdb: %v", err)
+	}
+	if got := strings.TrimSpace(string(out)); got != "6" {
+		t.Errorf("duckdb counted %q lines, want 6", got)
+	}
+}
