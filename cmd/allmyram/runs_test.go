@@ -1,0 +1,324 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"allmyram.org/internal/laptopdir"
+	"allmyram.org/internal/ledger"
+	"allmyram.org/internal/snapshot"
+)
+
+// ledgerConfig returns the path of a client config in a fresh config
+// directory; the file itself does not exist.
+func ledgerConfig(t *testing.T) string {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "allmyram")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return filepath.Join(dir, "client.json")
+}
+
+func appendLines(t *testing.T, config string, lines ...ledger.Line) {
+	t.Helper()
+	d, err := laptopdir.Open(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := ledger.Open(d)
+	for _, line := range lines {
+		if err := l.Append(line); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// submitted is a submit line at ago before now.
+func submitted(ago time.Duration, key, runner, repoKey string, command ...string) ledger.Line {
+	return ledger.Line{
+		Kind: ledger.KindSubmit, Time: time.Now().Add(-ago), Key: key, Runner: runner,
+		Submit: &ledger.Submit{RepoPath: "/home/me/src/" + key, RepoKey: repoKey, Command: command},
+	}
+}
+
+func startedLine(ago time.Duration, key, runID, runner string) ledger.Line {
+	return ledger.Line{Kind: ledger.KindStarted, Time: time.Now().Add(-ago), Key: key, RunID: runID, Runner: runner}
+}
+
+func endedLine(ago time.Duration, runID, reason string, exit int) ledger.Line {
+	return ledger.Line{
+		Kind: ledger.KindEnded, Time: time.Now().Add(-ago), RunID: runID,
+		End: &ledger.End{State: "Exited", Reason: reason, ExitCode: exit, From: "client"},
+	}
+}
+
+// threeRuns writes an ended run that exited 0 (alpha), an ended run that
+// exited 3 (bravo) and a run with no reply, newest first in that order.
+func threeRuns(t *testing.T, config string) {
+	t.Helper()
+	appendLines(t, config,
+		submitted(30*time.Minute, "k-ok", "alpha", "rk1", "make", "test"),
+		startedLine(29*time.Minute, "k-ok", "run-ok", "alpha"),
+		endedLine(20*time.Minute, "run-ok", "Completed", 0),
+		submitted(2*time.Hour, "k-bad", "bravo", "rk1", "go", "test", "./..."),
+		startedLine(2*time.Hour, "k-bad", "run-bad", "bravo"),
+		endedLine(time.Hour, "run-bad", "Error", 3),
+		submitted(3*time.Hour, "k-lost", "alpha", "rk1", "sleep", "9"),
+	)
+}
+
+func runsCmd(t *testing.T, config string, args ...string) (int, string, string) {
+	t.Helper()
+	var out, errOut bytes.Buffer
+	code := run(append([]string{"runs", "--config", config}, args...), nil, &out, &errOut)
+	return code, out.String(), errOut.String()
+}
+
+func TestRunsTable(t *testing.T) {
+	config := ledgerConfig(t)
+	threeRuns(t, config)
+	code, out, errs := runsCmd(t, config)
+	if code != 0 || errs != "" {
+		t.Fatalf("code %d, stderr %q", code, errs)
+	}
+	rows := strings.Split(strings.TrimRight(out, "\n"), "\n")
+	if len(rows) != 4 {
+		t.Fatalf("want header and three rows, got:\n%s", out)
+	}
+	for _, col := range []string{"WHEN", "RUNNER", "STATE", "RUN", "REPO", "COMMAND"} {
+		if !strings.Contains(rows[0], col) {
+			t.Errorf("header %q lacks %s", rows[0], col)
+		}
+	}
+	for i, want := range [][]string{
+		{"alpha", "Completed 0", "run-ok", "make test"},
+		{"bravo", "Error 3", "run-bad", "go test ./..."},
+		{"alpha", "no reply", "key k-lost", "sleep 9"},
+	} {
+		for _, w := range want {
+			if !strings.Contains(rows[i+1], w) {
+				t.Errorf("row %d %q lacks %q", i+1, rows[i+1], w)
+			}
+		}
+	}
+}
+
+func TestRunsJSON(t *testing.T) {
+	config := ledgerConfig(t)
+	threeRuns(t, config)
+	code, out, errs := runsCmd(t, config, "--json")
+	if code != 0 || errs != "" {
+		t.Fatalf("code %d, stderr %q", code, errs)
+	}
+	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("want three lines, got:\n%s", out)
+	}
+	for i, state := range []string{ledger.StateEnded, ledger.StateEnded, ledger.StateNoReply} {
+		var r ledger.Run
+		if err := json.Unmarshal([]byte(lines[i]), &r); err != nil {
+			t.Fatalf("line %d: %v", i, err)
+		}
+		if r.State != state {
+			t.Errorf("line %d state %q, want %q", i, r.State, state)
+		}
+	}
+}
+
+func TestRunsFilters(t *testing.T) {
+	config := ledgerConfig(t)
+	threeRuns(t, config)
+	appendLines(t, config, submitted(26*time.Hour, "k-old", "alpha", "rk1", "old"))
+	appendLines(t, config, submitted(50*time.Hour, "k-older", "alpha", "rk1", "older"))
+	startedOnly := startedLine(10*time.Minute, "k-live", "run-live", "alpha")
+	appendLines(t, config, startedOnly)
+
+	count := func(args ...string) int {
+		t.Helper()
+		code, out, errs := runsCmd(t, config, append(args, "--json")...)
+		if code != 0 {
+			t.Fatalf("%v: code %d, stderr %q", args, code, errs)
+		}
+		return len(strings.Fields(out))
+	}
+	if got := count("--runner", "bravo"); got != 1 {
+		t.Errorf("--runner bravo lists %d runs, want 1", got)
+	}
+	if got := count("--state", "no-reply"); got != 1 {
+		t.Errorf("--state no-reply lists %d runs, want 1", got)
+	}
+	if got := count("--state", "started"); got != 1 {
+		t.Errorf("--state started lists %d runs, want 1", got)
+	}
+	if got := count("--state", "ended"); got != 2 {
+		t.Errorf("--state ended lists %d runs, want 2", got)
+	}
+	if got := count("--since", "1h"); got != 2 { // k-ok and k-live
+		t.Errorf("--since 1h lists %d runs, want 2", got)
+	}
+	if got := count(); got != 4 { // the default 24h leaves out k-old and k-older
+		t.Errorf("default lists %d runs, want 4", got)
+	}
+	if got := count("--since", "2d"); got != 5 {
+		t.Errorf("--since 2d lists %d runs, want 5", got)
+	}
+}
+
+func gitIn(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-C", dir,
+		"-c", "user.name=T", "-c", "user.email=t@example.org"}, args...)...)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func newRepo(t *testing.T, name string) string {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), name)
+	cmd := exec.Command("git", "init", "-q", dir)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v\n%s", err, out)
+	}
+	gitIn(t, dir, "commit", "-q", "--allow-empty", "-m", name)
+	return dir
+}
+
+func TestRunsRepoMatchesAWorktree(t *testing.T) {
+	first, second := newRepo(t, "first"), newRepo(t, "second")
+	worktree := filepath.Join(t.TempDir(), "wt")
+	gitIn(t, first, "worktree", "add", "-q", "-b", "other", worktree)
+	key, err := snapshot.RepoKey(context.Background(), first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := ledgerConfig(t)
+	appendLines(t, config, submitted(time.Minute, "k1", "alpha", key, "make"))
+
+	for _, c := range []struct {
+		repo string
+		want int
+	}{{first, 1}, {worktree, 1}, {second, 0}} {
+		code, out, errs := runsCmd(t, config, "--json", "--repo", c.repo)
+		if code != 0 {
+			t.Fatalf("--repo %s: code %d, stderr %q", c.repo, code, errs)
+		}
+		if got := len(strings.Fields(out)); got != c.want {
+			t.Errorf("--repo %s lists %d runs, want %d", c.repo, got, c.want)
+		}
+	}
+}
+
+func isoWeekFile(t time.Time) string {
+	y, w := t.UTC().ISOWeek()
+	return fmt.Sprintf("%04d-W%02d.jsonl", y, w)
+}
+
+func appendRaw(t *testing.T, name, text string) {
+	t.Helper()
+	f, err := os.OpenFile(name, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := f.WriteString(text); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRunsEmpty(t *testing.T) {
+	code, out, errs := runsCmd(t, ledgerConfig(t))
+	if code != 0 || out != "" || !strings.Contains(errs, "no runs in the last 24h") {
+		t.Errorf("code %d, stdout %q, stderr %q", code, out, errs)
+	}
+}
+
+func TestRunsMissingConfigDirectory(t *testing.T) {
+	config := filepath.Join(t.TempDir(), "absent", "client.json")
+	code, out, errs := runsCmd(t, config)
+	if code != 1 || out != "" || !strings.Contains(errs, "allmyram runs:") {
+		t.Errorf("code %d, stdout %q, stderr %q", code, out, errs)
+	}
+}
+
+func TestRunsSkipsBrokenLines(t *testing.T) {
+	config := ledgerConfig(t)
+	appendLines(t, config, submitted(time.Hour, "k1", "alpha", "rk", "one"))
+	d, err := laptopdir.Open(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Write the garbage line straight into the current week's file.
+	name := filepath.Join(d.File("ledger"), isoWeekFile(time.Now()))
+	appendRaw(t, name, "this is not json\n")
+	appendLines(t, config, submitted(2*time.Hour, "k2", "alpha", "rk", "two"))
+
+	code, out, errs := runsCmd(t, config)
+	if code != 0 {
+		t.Fatalf("code %d, stderr %q", code, errs)
+	}
+	if got := len(strings.Split(strings.TrimRight(out, "\n"), "\n")); got != 3 {
+		t.Errorf("want header and two rows, got:\n%s", out)
+	}
+	if !strings.Contains(errs, "skipped 1 unreadable ledger lines") {
+		t.Errorf("stderr %q", errs)
+	}
+}
+
+func TestRunsBadFlag(t *testing.T) {
+	config := ledgerConfig(t)
+	for _, c := range []struct{ flag, value string }{{"--state", "bogus"}, {"--since", "soon"}} {
+		code, _, errs := runsCmd(t, config, c.flag, c.value)
+		if code != 2 || !strings.Contains(errs, c.flag) {
+			t.Errorf("%s %s: code %d, stderr %q", c.flag, c.value, code, errs)
+		}
+	}
+}
+
+func TestRunsNoSubmitAndLongCommand(t *testing.T) {
+	config := ledgerConfig(t)
+	long := strings.Repeat("x", 60)
+	appendLines(t, config,
+		endedLine(time.Minute, "run-away", "TimedOut", 124),
+		submitted(2*time.Minute, "k1", "alpha", "rk", long),
+	)
+	code, out, errs := runsCmd(t, config)
+	if code != 0 || errs != "" {
+		t.Fatalf("code %d, stderr %q", code, errs)
+	}
+	if !strings.Contains(out, strings.Repeat("x", 39)+"…") || strings.Contains(out, strings.Repeat("x", 41)) {
+		t.Errorf("command not cut to 40 characters:\n%s", out)
+	}
+	for _, row := range strings.Split(out, "\n") {
+		if strings.Contains(row, "run-away") {
+			if !strings.Contains(row, "TimedOut") || strings.Contains(row, "TimedOut 124") {
+				t.Errorf("row %q", row)
+			}
+			if strings.Count(row, " - ") < 1 && !strings.HasSuffix(strings.TrimSpace(row), "-") {
+				t.Errorf("row %q shows no dashes for repo and command", row)
+			}
+		}
+	}
+}
+
+func TestUsageListsRuns(t *testing.T) {
+	var errOut bytes.Buffer
+	run(nil, nil, &bytes.Buffer{}, &errOut)
+	if !strings.Contains(errOut.String(), "runs") {
+		t.Errorf("usage lacks runs:\n%s", errOut.String())
+	}
+}

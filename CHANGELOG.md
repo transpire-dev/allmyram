@@ -7,6 +7,13 @@ a way an older node cannot read, so every runner, sink and laptop must be
 upgraded together; a new patch
 number means anything else.
 
+## Unreleased
+
+### The client
+
+- **`allmyram runs` lists the jobs this laptop submitted**, from a ledger
+  the client now keeps in its config directory.
+
 ## v0.1.2 (2026-12-10)
 
 No message between machines changed in a way an older node cannot read.

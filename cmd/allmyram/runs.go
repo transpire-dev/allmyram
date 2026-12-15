@@ -1,0 +1,202 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"path"
+	"strconv"
+	"strings"
+	"text/tabwriter"
+	"time"
+
+	"allmyram.org/internal/laptopdir"
+	"allmyram.org/internal/ledger"
+	"allmyram.org/internal/snapshot"
+)
+
+// runsStates maps the --state values to the ledger's states.
+var runsStates = map[string]string{
+	"no-reply": ledger.StateNoReply,
+	"started":  ledger.StateStarted,
+	"ended":    ledger.StateEnded,
+}
+
+// maxCommandColumn is the width the table gives a run's command.
+const maxCommandColumn = 40
+
+// parseSince reads a Go duration, or a whole number of days such as 7d.
+func parseSince(s string) (time.Duration, error) {
+	if days, ok := strings.CutSuffix(s, "d"); ok {
+		n, err := strconv.Atoi(days)
+		if err != nil || n < 0 {
+			return 0, fmt.Errorf("%q is neither a duration nor a number of days", s)
+		}
+		return time.Duration(n) * 24 * time.Hour, nil
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil || d < 0 {
+		return 0, fmt.Errorf("%q is neither a duration nor a number of days", s)
+	}
+	return d, nil
+}
+
+// runRuns lists the runs this laptop's ledger holds.
+func runRuns(args []string, stdout, stderr io.Writer) int {
+	fs := newFlagSet("runs", "to list the runs this laptop submitted, newest first, from the ledger in the config directory. It needs no runner and makes no connection.", stderr)
+	configPath := configFlag(fs)
+	since := fs.String("since", "24h", "list runs from this long ago: a duration such as 90m or 36h, or whole days such as 7d")
+	repo := fs.String("repo", "", "list only runs of the repo at this path, from any clone or worktree of it")
+	runnerName := fs.String("runner", "", "list only runs on this runner")
+	state := fs.String("state", "", "list only runs in this state: no-reply, started or ended")
+	asJSON := fs.Bool("json", false, "print one JSON object per run, one per line")
+	if code, ok := parseFlags(fs, args); !ok {
+		return code
+	}
+	window, err := parseSince(*since)
+	if err != nil {
+		fmt.Fprintf(stderr, "allmyram runs: --since: %v\n", err)
+		return 2
+	}
+	wantState := ""
+	if *state != "" {
+		var ok bool
+		if wantState, ok = runsStates[*state]; !ok {
+			fmt.Fprintf(stderr, "allmyram runs: --state: %q is not no-reply, started or ended\n", *state)
+			return 2
+		}
+	}
+	wantRepoKey := ""
+	if *repo != "" {
+		var err error
+		if wantRepoKey, err = snapshot.RepoKey(context.Background(), *repo); err != nil {
+			fmt.Fprintf(stderr, "allmyram runs: --repo: %v\n", err)
+			return 1
+		}
+	}
+
+	if *configPath == "" {
+		p, err := laptopdir.DefaultConfigPath()
+		if err != nil {
+			fmt.Fprintf(stderr, "allmyram runs: %v\n", err)
+			return 1
+		}
+		*configPath = p
+	}
+	dir, err := laptopdir.Open(*configPath)
+	if err != nil {
+		fmt.Fprintf(stderr, "allmyram runs: %v\n", err)
+		return 1
+	}
+	cutoff := time.Now().Add(-window)
+	lines, skipped, err := ledger.Open(dir).Read(cutoff)
+	if err != nil {
+		fmt.Fprintf(stderr, "allmyram runs: %v\n", err)
+		return 1
+	}
+	if skipped > 0 {
+		fmt.Fprintf(stderr, "allmyram runs: skipped %d unreadable ledger lines\n", skipped)
+	}
+
+	var runs []ledger.Run
+	for _, r := range ledger.Runs(lines) {
+		switch {
+		case earliestTime(r).Before(cutoff),
+			*runnerName != "" && r.Runner != *runnerName,
+			wantState != "" && r.State != wantState,
+			wantRepoKey != "" && (r.Submit == nil || r.Submit.RepoKey != wantRepoKey):
+			continue
+		}
+		runs = append(runs, r)
+	}
+	if len(runs) == 0 {
+		fmt.Fprintf(stderr, "no runs in the last %s\n", *since)
+		return 0
+	}
+
+	if *asJSON {
+		enc := json.NewEncoder(stdout)
+		for _, r := range runs {
+			if err := enc.Encode(r); err != nil {
+				fmt.Fprintf(stderr, "allmyram runs: %v\n", err)
+				return 1
+			}
+		}
+		return 0
+	}
+	tw := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(tw, "WHEN\tRUNNER\tSTATE\tRUN\tREPO\tCOMMAND")
+	for _, r := range runs {
+		repoName, command := "-", "-"
+		if r.Submit != nil {
+			repoName = path.Base(r.Submit.RepoPath)
+			command = shortCommand(r.Submit.Command)
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n",
+			earliestTime(r).Local().Format("2006-01-02 15:04"),
+			orDash(r.Runner), runStateText(r), runIDText(r), repoName, command)
+	}
+	if err := tw.Flush(); err != nil {
+		fmt.Fprintf(stderr, "allmyram runs: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+func orDash(s string) string {
+	if s == "" {
+		return "-"
+	}
+	return s
+}
+
+// runStateText is the table's STATE: "no reply", "started", or for an ended
+// run its reason, with the exit code when the job itself ran to its end.
+func runStateText(r ledger.Run) string {
+	switch r.State {
+	case ledger.StateNoReply:
+		return "no reply"
+	case ledger.StateEnded:
+		if r.End == nil {
+			return "ended"
+		}
+		switch r.End.Reason {
+		case "Completed", "Error", "OOMKilled":
+			return fmt.Sprintf("%s %d", r.End.Reason, r.End.ExitCode)
+		}
+		return r.End.Reason
+	}
+	return r.State
+}
+
+// runIDText is the run's ID, or its idempotency key when no runner answered.
+func runIDText(r ledger.Run) string {
+	if r.RunID != "" {
+		return r.RunID
+	}
+	return "key " + r.Key
+}
+
+// shortCommand joins a command with spaces, cut to the column's width.
+func shortCommand(command []string) string {
+	s := strings.Join(command, " ")
+	if r := []rune(s); len(r) > maxCommandColumn {
+		return string(r[:maxCommandColumn-1]) + "…"
+	}
+	return s
+}
+
+// earliestTime is the first of the run's submitted, started and ended times.
+func earliestTime(r ledger.Run) time.Time {
+	var first time.Time
+	for _, t := range []*time.Time{r.Submitted, r.Started, r.Ended} {
+		if t != nil && (first.IsZero() || t.Before(first)) {
+			first = *t
+		}
+	}
+	return first
+}

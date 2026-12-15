@@ -23,6 +23,7 @@ message printed on a runner, such as the one that says to run
 | `attach RUN` | follows a run's output from its start until it ends |
 | `status RUN` | prints a run's state as JSON |
 | `cancel RUN` | stops a run |
+| `runs` | lists the runs this laptop submitted, from its ledger (see [`allmyram runs`](#allmyram-runs)) |
 | `init` | sets up the laptop from the owner key in an ssh-agent |
 | `invite` | invites a runner, or with `--sink` the sink, and approves its join |
 | `info` | prints the keys, certificates, runners, sink and revocations; never prompts |
@@ -283,6 +284,78 @@ A JSON object:
 Both peaks are the largest of samples taken while the job ran, not of every
 moment. The [Linux runner reference](linux-runner.md#the-probe) says how
 they are measured.
+
+## `allmyram runs`
+
+```
+allmyram runs [--since 24h] [--repo PATH] [--runner NAME] [--state STATE] [--json]
+```
+
+Lists the runs this laptop submitted, newest first. It reads the laptop's
+ledger and needs no runner and no connection, so it works with every runner
+away. It lists only what this laptop submitted, and a run another laptop
+submitted never appears. When nothing matches it prints `no runs in the last
+24h` (naming the `--since` value) to stderr and exits 0.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--since` | `24h` | list runs from this long ago: a Go duration such as `90m` or `36h`, or whole days such as `7d`. A run counts from the earliest of its submit, start and end times |
+| `--repo PATH` | | list only runs of the repo at PATH. Every clone and worktree of a repo matches, since the match is on the repo's key, its first root commit. A run this laptop did not submit has no repo and never matches |
+| `--runner NAME` | | list only runs on this runner |
+| `--state` | | list only runs in this state: `no-reply`, `started` or `ended` |
+| `--json` | | print one JSON object per run, one per line, instead of the table |
+| `--config` | `~/.config/allmyram/client.json` | the client config; the ledger is in the same directory |
+
+The table has these columns:
+
+| Column | Meaning |
+|---|---|
+| `WHEN` | the run's earliest time, in local time as `2006-01-02 15:04` |
+| `RUNNER` | the runner, or `-` when none is known |
+| `STATE` | the run's state, as below |
+| `RUN` | the run ID, or `key` and the submit's idempotency key for a run with no reply |
+| `REPO` | the last element of the repo's path, or `-` for a run this laptop did not submit (one `attach` saw end) |
+| `COMMAND` | the command, joined with spaces and cut to 40 characters with `…`; `-` as for `REPO` |
+
+A run is in one of three states:
+
+| State | JSON | Meaning |
+|---|---|---|
+| `no reply` | `no_reply` | the client submitted the job and the runner's answer never arrived, so the run may or may not exist on the runner. `RUN` shows the key |
+| `started` | `started` | the runner answered, and this laptop has not seen the run end. It may still be going, or it ended while the laptop was not watching |
+| `ended` | `ended` | this laptop saw the run end. The table shows the end's reason (see [`status` output](#allmyram-status-output)) and, for `Completed`, `Error` and `OOMKilled`, the exit code, as `Completed 0` or `Error 3`; any other reason shows alone, as `TimedOut` |
+
+With `--json`, each line is one object with these fields, left out when empty:
+
+| Field | Meaning |
+|---|---|
+| `key` | the submit's idempotency key |
+| `run_id` | the run ID, once the runner answered |
+| `runner` | the runner |
+| `state` | `no_reply`, `started` or `ended` |
+| `submitted`, `started`, `ended` | times of the submit, the runner's answer and the end |
+| `submit` | what was submitted: `repo_path`, `repo_key`, `origin`, `branch`, `snapshot`, `image`, `entrypoint`, `command`, `command_truncated`, `services` (each `name` and `image`), `limits`, `time_limit_seconds`, `gpu` and `client_version` |
+| `end` | how it ended: `state`, `reason`, `exit_code`, `detail`, `usage` (as in [`status` output](#allmyram-status-output)) and `from` |
+
+The ledger is the directory `ledger/` in the config directory, mode 0700,
+with a file for each ISO week of the line's time in UTC, such as
+`2026-W51.jsonl` (mode 0600). Every `run` and `attach` appends to it. Once
+a week is over, the next write compresses it with zstd to
+`2026-W50.jsonl.zst`; the current week stays plain text. Nothing prunes the
+ledger, so its weeks stay until you delete them. It holds each job's
+command and repo path, but no environment values: neither the job's `--env`
+nor a service's. A command over 16 KiB is cut and marked
+`command_truncated`.
+
+A ledger that cannot be written never fails or slows a run; the client
+warns once and goes on. When `runs` meets lines it cannot read, it skips
+them, says `skipped N unreadable ledger lines` on stderr and exits 0.
+
+| Exit | Meaning |
+|---|---|
+| 0 | listed, or nothing to list |
+| 1 | the config directory is missing or open to others, or the ledger could not be read |
+| 2 | a usage error, such as `--state bogus` or `--since soon` |
 
 ## `allmyram init`
 
