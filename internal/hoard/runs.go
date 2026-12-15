@@ -1,0 +1,369 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
+package hoard
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"math"
+	"slices"
+	"time"
+
+	"allmyram.org/internal/ledger"
+	"allmyram.org/internal/sinkquery"
+)
+
+// The states a run can have beyond the ledger's no_reply, started and ended.
+const (
+	StateRunning = "running" // the sink's latest heartbeat from its runner lists it
+	StateUnknown = "unknown" // it was running when its runner went quiet
+)
+
+// Run is one run as the API gives it: the ledger's fields, flat, and what
+// the sink adds.
+type Run struct {
+	ledger.Run
+	// Elsewhere is set for a run the sink knows and this laptop's ledger
+	// does not: it was sent from another machine, so it has no submit.
+	Elsewhere bool  `json:"elsewhere,omitempty"`
+	Live      *Live `json:"live,omitempty"` // for running and unknown
+	// DurationSeconds is how long the run took: end.sink.finished minus
+	// end.sink.created when the sink's ending has them, else ended minus
+	// started; for a running run, the Hoard's clock minus started. Absent
+	// otherwise.
+	DurationSeconds *float64 `json:"duration_seconds,omitempty"`
+	// MemoryBytes is end.usage.memory_peak_bytes when the run has an ending
+	// with usage, else live.memory_bytes for a running or unknown run.
+	// Absent otherwise.
+	MemoryBytes *int64 `json:"memory_bytes,omitempty"`
+}
+
+// Live is a run's reading in its runner's latest heartbeat.
+type Live struct {
+	Seen        time.Time `json:"seen"`
+	AgeSeconds  float64   `json:"age_seconds"`
+	MemoryBytes int64     `json:"memory_bytes"`
+	CPUSeconds  float64   `json:"cpu_seconds"`
+}
+
+// RunList is `runs --json`, and later GET /v1/runs.
+type RunList struct {
+	Runs   []Run        `json:"runs"` // newest first; [] when empty, never null
+	Ledger LedgerStatus `json:"ledger"`
+	Sink   SinkStatus   `json:"sink"`
+}
+
+// LedgerStatus says what of the ledger could not be used.
+type LedgerStatus struct {
+	// Error is why the ledger could not be read at all (its directory cannot
+	// be listed); the list then holds only what the sink gave.
+	Error        string   `json:"error,omitempty"`
+	SkippedLines int      `json:"skipped_lines"`
+	UnreadFiles  []string `json:"unread_files"`          // [] when none
+	CacheError   string   `json:"cache_error,omitempty"` // a sink ending could not be written back
+}
+
+// RunsFilter picks runs. The zero value lists every run.
+type RunsFilter struct {
+	Since   time.Time // runs whose earliest time is at or after it
+	RepoKey string    // snapshot.RepoKey of the repo
+	Runner  string
+	State   string // one of the five states
+	NoSink  bool   // read the ledger alone
+}
+
+// runsQuery is the state of one call to Runs.
+type runsQuery struct {
+	h      *Hoard
+	f      RunsFilter
+	now    time.Time
+	ledger *ledger.Ledger
+	list   RunList
+	lines  []ledger.Line
+	// allWeeks is set once lines holds every week of the ledger.
+	allWeeks bool
+}
+
+// Runs lists the laptop's runs with the sink's figures and live state. It
+// never fails: a ledger that cannot be read is in the list's Ledger, a sink
+// that cannot answer in its Sink.
+func (h *Hoard) Runs(ctx context.Context, f RunsFilter) RunList {
+	q := &runsQuery{
+		h: h, f: f, now: h.now(), ledger: ledger.Open(h.dir),
+		list: RunList{Ledger: LedgerStatus{UnreadFiles: []string{}}},
+	}
+	q.read(f.Since)
+	runs := q.selectRuns()
+	// A run's submit can be in a week before Since's, which Read leaves
+	// out, while its end is in the window: a run in flight as the week
+	// turned, or one attached to later. Folded without its submit, it would
+	// count from its end. Every week holds the run's real start.
+	if !q.allWeeks && slices.ContainsFunc(runs, func(r Run) bool { return r.Submit == nil }) {
+		q.read(time.Time{})
+		runs = q.selectRuns()
+	}
+
+	if f.NoSink {
+		q.list.Sink = SinkStatus{Error: "not asked (--no-sink)"}
+	} else {
+		name, err := h.laptop.CurrentSink()
+		if err == nil && name == "" {
+			err = ErrNoSink
+		}
+		if err == nil {
+			ctx, cancel := context.WithTimeout(ctx, h.budget)
+			defer cancel()
+			err = q.askEndings(ctx, runs)
+			runs = q.selectRuns()
+			// active is asked even after runs failed, while the budget
+			// lasts; the first failure is the one reported.
+			if ctx.Err() == nil {
+				if aerr := q.askActive(ctx, &runs); err == nil {
+					err = aerr
+				}
+			}
+		}
+		q.list.Sink = h.sinkStatus(name, err)
+	}
+
+	runs = slices.DeleteFunc(runs, func(r Run) bool { return f.State != "" && r.State != f.State })
+	for i := range runs {
+		q.fillFigures(&runs[i])
+	}
+	slices.SortStableFunc(runs, func(a, b Run) int {
+		return cmp.Or(sortTime(b).Compare(sortTime(a)), cmp.Compare(a.RunID, b.RunID), cmp.Compare(a.Key, b.Key))
+	})
+	q.list.Runs = runs
+	if runs == nil {
+		q.list.Runs = []Run{}
+	}
+	return q.list
+}
+
+// read replaces q.lines with the ledger's lines from since's week on, and
+// q.list.Ledger with what of them could not be used. A ledger that cannot be
+// listed gives no lines.
+func (q *runsQuery) read(since time.Time) {
+	lines, skipped, unread, err := q.ledger.Read(since)
+	q.allWeeks = since.IsZero()
+	if err != nil {
+		q.list.Ledger.Error = err.Error()
+		q.lines = nil
+		return
+	}
+	q.lines = lines
+	q.list.Ledger.SkippedLines = skipped
+	q.list.Ledger.UnreadFiles = unread
+	if unread == nil {
+		q.list.Ledger.UnreadFiles = []string{}
+	}
+}
+
+// selectRuns folds q.lines and keeps the runs in Since's window that pass
+// the Runner and RepoKey filters.
+func (q *runsQuery) selectRuns() []Run {
+	var runs []Run
+	for _, r := range ledger.Runs(q.lines) {
+		if r.Earliest().Before(q.f.Since) ||
+			q.f.Runner != "" && r.Runner != q.f.Runner ||
+			q.f.RepoKey != "" && (r.Submit == nil || r.Submit.RepoKey != q.f.RepoKey) {
+			continue
+		}
+		runs = append(runs, Run{Run: r})
+	}
+	return runs
+}
+
+// askEndings asks the sink how each of runs ended that the ledger has no
+// sink ending for (a run ID that is not one, which the sink would refuse
+// with its whole batch, is left out), newest first, sinkquery.MaxRunIDs at a time, and appends
+// each answer to q.lines and to the ledger. It stops at the first batch that
+// fails and returns its error, wrapped with how many runs were not asked
+// about when an earlier batch was answered.
+func (q *runsQuery) askEndings(ctx context.Context, runs []Run) error {
+	var ask []Run
+	for _, r := range runs {
+		if sinkquery.ValidRunID(r.RunID) && (r.End == nil || r.End.From != ledger.FromSink) {
+			ask = append(ask, r)
+		}
+	}
+	for i := 0; i < len(ask); i += sinkquery.MaxRunIDs {
+		batch := ask[i:min(i+sinkquery.MaxRunIDs, len(ask))]
+		req := sinkquery.Request{Name: sinkquery.Runs, Hours: q.hoursSince(batch[len(batch)-1].Earliest())}
+		for _, r := range batch {
+			req.RunIDs = append(req.RunIDs, r.RunID)
+		}
+		rows, err := q.h.SinkQuery(ctx, req)
+		if err == nil {
+			var ends []sinkquery.RunEnd
+			if ends, err = sinkquery.Decode[sinkquery.RunEnd](rows); err == nil {
+				q.cacheEndings(req.RunIDs, ends)
+				continue
+			}
+		}
+		if i > 0 {
+			return fmt.Errorf("%w; %d runs were not asked about", err, len(ask)-i)
+		}
+		return err
+	}
+	return nil
+}
+
+// hoursSince is the runs query's window that reaches back to t: the whole
+// hours from t to now, rounded up, plus one; 0, everything the sink keeps,
+// when that is more than sinkquery.MaxHours.
+func (q *runsQuery) hoursSince(t time.Time) int {
+	hours := math.Ceil(q.now.Sub(t).Hours()) + 1
+	switch {
+	case hours > sinkquery.MaxHours:
+		return 0
+	case hours < 1:
+		// A run that started after the laptop's clock: the shortest window.
+		return 1
+	}
+	return int(hours)
+}
+
+// cacheEndings adds the sink's endings of the runs asked about to q.lines
+// and writes them to the ledger, so no later Runs asks again. A row for a
+// run that was not asked about is dropped.
+func (q *runsQuery) cacheEndings(asked []string, ends []sinkquery.RunEnd) {
+	for _, e := range ends {
+		if !slices.Contains(asked, e.RunID) {
+			continue
+		}
+		line := sinkEndLine(e)
+		q.lines = append(q.lines, line)
+		// ErrCompress means the line was written; compressing old weeks is
+		// another Append's business.
+		if err := q.ledger.Append(line); err != nil && !errors.Is(err, ledger.ErrCompress) && q.list.Ledger.CacheError == "" {
+			q.list.Ledger.CacheError = err.Error()
+		}
+	}
+}
+
+// sinkEndLine is the ledger's keyless ended line for the sink's ending e.
+func sinkEndLine(e sinkquery.RunEnd) ledger.Line {
+	usage := &ledger.Usage{MemoryPeakBytes: e.MemoryPeakBytes, CPUSeconds: e.CoreMinutes * 60}
+	if e.TmpPeakBytes != nil && e.OverlayPeakBytes != nil {
+		usage.Discarded = &ledger.Discarded{TmpPeakBytes: *e.TmpPeakBytes, OverlayPeakBytes: *e.OverlayPeakBytes}
+	}
+	return ledger.Line{
+		Kind: ledger.KindEnded, Time: e.Finished, RunID: e.RunID, Runner: e.Runner,
+		End: &ledger.End{
+			Reason: e.Reason, ExitCode: e.ExitCode, Usage: usage, From: ledger.FromSink,
+			Sink: &ledger.SinkEnd{
+				Created: e.Created, Finished: e.Finished, MemoryLimitBytes: e.MemoryLimitBytes,
+				UsedGiBMinutes: e.UsedGiBMinutes, ReservedGiBMinutes: e.ReservedGiBMinutes, CoreMinutes: e.CoreMinutes,
+			},
+		},
+	}
+}
+
+// askActive asks the sink which runs its runners' latest heartbeats list,
+// marks those of runs that have not ended running or unknown, and adds to
+// runs those the ledger has no line for.
+func (q *runsQuery) askActive(ctx context.Context, runs *[]Run) error {
+	b, err := q.h.SinkQuery(ctx, sinkquery.Request{Name: sinkquery.Active})
+	if err != nil {
+		return err
+	}
+	rows, err := sinkquery.Decode[sinkquery.ActiveRun](b)
+	if err != nil {
+		return err
+	}
+	byID := map[string]int{}
+	for i, r := range *runs {
+		if r.RunID != "" {
+			byID[r.RunID] = i
+		}
+	}
+	var known map[string]bool // every run ID in the lines read
+	for _, a := range rows {
+		live := &Live{Seen: a.Seen, AgeSeconds: a.AgeSeconds, MemoryBytes: a.MemoryBytes, CPUSeconds: a.CPUSeconds}
+		state := StateRunning
+		// Age is by the sink's clock, as Health has it.
+		if a.AgeSeconds > QuietAfter.Seconds() {
+			state = StateUnknown
+		}
+		if i, ok := byID[a.RunID]; ok {
+			if r := &(*runs)[i]; r.State != ledger.StateEnded {
+				r.State, r.Live = state, live
+			}
+			continue
+		}
+		if known == nil {
+			known = q.knownRunIDs()
+		}
+		if known[a.RunID] {
+			continue // this laptop's run, outside the window or the filters
+		}
+		if q.f.Runner != "" && a.Runner != q.f.Runner || q.f.RepoKey != "" {
+			continue
+		}
+		*runs = append(*runs, Run{
+			Run: ledger.Run{RunID: a.RunID, Runner: a.Runner, State: state},
+			// An unreadable ledger cannot say where a run came from.
+			Elsewhere: q.list.Ledger.Error == "",
+			Live:      live,
+		})
+	}
+	return nil
+}
+
+// knownRunIDs is every run ID in the ledger's lines, read from every week
+// if q.lines does not hold them all.
+func (q *runsQuery) knownRunIDs() map[string]bool {
+	lines := q.lines
+	if !q.allWeeks && q.list.Ledger.Error == "" {
+		if all, _, _, err := q.ledger.Read(time.Time{}); err == nil {
+			lines = all
+		}
+	}
+	known := map[string]bool{}
+	for _, l := range lines {
+		if l.RunID != "" {
+			known[l.RunID] = true
+		}
+	}
+	return known
+}
+
+// fillFigures sets r's DurationSeconds and MemoryBytes by the rules on Run.
+func (q *runsQuery) fillFigures(r *Run) {
+	var d time.Duration
+	switch {
+	case r.End != nil && r.End.Sink != nil && !r.End.Sink.Created.IsZero() && !r.End.Sink.Finished.IsZero():
+		d = r.End.Sink.Finished.Sub(r.End.Sink.Created)
+	case r.State == ledger.StateEnded && r.Ended != nil && r.Started != nil:
+		d = r.Ended.Sub(*r.Started)
+	case r.State == StateRunning && r.Started != nil:
+		d = q.now.Sub(*r.Started)
+	default:
+		d = -1
+	}
+	if d >= 0 {
+		s := d.Seconds()
+		r.DurationSeconds = &s
+	}
+	switch {
+	case r.End != nil && r.End.Usage != nil:
+		m := r.End.Usage.MemoryPeakBytes
+		r.MemoryBytes = &m
+	case r.Live != nil:
+		m := r.Live.MemoryBytes
+		r.MemoryBytes = &m
+	}
+}
+
+// sortTime is the time a run sorts by: its earliest in the ledger, or for a
+// run the ledger does not hold, when the sink last saw it.
+func sortTime(r Run) time.Time {
+	if t := r.Earliest(); !t.IsZero() || r.Live == nil {
+		return t
+	}
+	return r.Live.Seen
+}
