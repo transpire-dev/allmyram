@@ -311,15 +311,90 @@ func TestRunsNoSubmitAndLongCommand(t *testing.T) {
 	if !strings.Contains(out, "sh -c echo one  echo two") {
 		t.Errorf("a newline or tab in a command splits its cell:\n%s", out)
 	}
+	var found bool
 	for _, row := range strings.Split(out, "\n") {
 		if strings.Contains(row, "run-away") {
-			if !strings.Contains(row, "TimedOut") || strings.Contains(row, "TimedOut 124") {
-				t.Errorf("row %q", row)
-			}
-			if strings.Count(row, " - ") < 1 && !strings.HasSuffix(strings.TrimSpace(row), "-") {
-				t.Errorf("row %q shows no dashes for repo and command", row)
+			found = true
+			f := strings.Fields(row)
+			// WHEN is two fields; then RUNNER, STATE, RUN, REPO, COMMAND.
+			if len(f) != 7 || f[3] != "TimedOut" || f[5] != "-" || f[6] != "-" {
+				t.Errorf("row %q: want TimedOut alone, and - for runner, repo and command", row)
 			}
 		}
+	}
+	if !found {
+		t.Errorf("no row for run-away:\n%s", out)
+	}
+}
+
+func TestRunsTableShowsOnlyPrintableCells(t *testing.T) {
+	config := ledgerConfig(t)
+	const esc = "\x1b[31m"
+	submit := submitted(5*time.Minute, "k1", "al"+esc+"pha\nx", "rk", "true")
+	submit.Submit.RepoPath = "/home/me/src/re\npo" + esc
+	appendLines(t, config,
+		submit,
+		startedLine(4*time.Minute, "k1", "run"+esc+"\n1", "al"+esc+"pha\nx"),
+		endedLine(3*time.Minute, "run"+esc+"\n1", "Tim"+esc+"\ned", 1),
+		submitted(2*time.Minute, "k"+esc+"\n2", "alpha", "rk", "true"),
+	)
+	code, out, errs := runsCmd(t, config)
+	if code != 0 || errs != "" {
+		t.Fatalf("code %d, stderr %q", code, errs)
+	}
+	if strings.ContainsRune(out, 0x1b) {
+		t.Errorf("table holds an escape byte: %q", out)
+	}
+	if got := strings.Count(out, "\n"); got != 3 {
+		t.Errorf("want a header and two one-line rows, got %d lines:\n%s", got, out)
+	}
+
+	code, out, _ = runsCmd(t, config, "--json")
+	if code != 0 {
+		t.Fatalf("--json code %d", code)
+	}
+	if !strings.Contains(out, `"run_id":"run\u001b[31m\n1"`) {
+		t.Errorf("--json does not round-trip the run ID: %s", out)
+	}
+	var r ledger.Run
+	if err := json.Unmarshal([]byte(strings.Split(out, "\n")[1]), &r); err != nil {
+		t.Fatal(err)
+	}
+	if r.Runner != "al"+esc+"pha\nx" || r.End.Reason != "Tim"+esc+"\ned" || r.Submit.RepoPath != "/home/me/src/re\npo"+esc {
+		t.Errorf("--json changed the values: %+v", r)
+	}
+}
+
+func TestRunsListsWhatItCanReadAndNamesUnreadableFiles(t *testing.T) {
+	config := ledgerConfig(t)
+	appendLines(t, config, submitted(time.Hour, "k1", "alpha", "rk", "good"))
+	d, err := laptopdir.Open(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bad := isoWeekFile(time.Now().AddDate(0, 0, -7)) + ".zst"
+	if err := os.WriteFile(filepath.Join(d.File("ledger"), bad), []byte("not zstd at all"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errs := runsCmd(t, config, "--since", "14d")
+	if code != 0 {
+		t.Fatalf("code %d, stderr %q", code, errs)
+	}
+	if !strings.Contains(out, "good") {
+		t.Errorf("the readable week's run is missing:\n%s", out)
+	}
+	if want := "allmyram runs: could not read 1 ledger files: " + bad + "\n"; !strings.Contains(errs, want) {
+		t.Errorf("stderr %q lacks %q", errs, want)
+	}
+}
+
+func TestRunsRepoThatIsNotAGitRepository(t *testing.T) {
+	t.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+	t.Setenv("GIT_CONFIG_SYSTEM", "/dev/null")
+	t.Setenv("GIT_CEILING_DIRECTORIES", filepath.Dir(t.TempDir()))
+	code, _, errs := runsCmd(t, ledgerConfig(t), "--repo", t.TempDir())
+	if code != 2 || !strings.Contains(errs, "--repo") {
+		t.Errorf("code %d, stderr %q", code, errs)
 	}
 }
 

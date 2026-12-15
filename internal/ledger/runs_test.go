@@ -147,3 +147,24 @@ func ids(runs []Run) []string {
 	}
 	return out
 }
+
+func TestRunEarliestIsTheFirstOfTheThreeTimes(t *testing.T) {
+	at := func(m int) *time.Time {
+		v := time.Date(2026, 12, 14, 10, m, 0, 0, time.UTC)
+		return &v
+	}
+	for _, c := range []struct {
+		name string
+		run  Run
+		want time.Time
+	}{
+		{"none", Run{}, time.Time{}},
+		{"end only", Run{Ended: at(5)}, *at(5)},
+		{"submit last", Run{Submitted: at(9), Started: at(3), Ended: at(7)}, *at(3)},
+		{"submit first", Run{Submitted: at(1), Started: at(3), Ended: at(7)}, *at(1)},
+	} {
+		if got := c.run.Earliest(); !got.Equal(c.want) {
+			t.Errorf("%s: Earliest = %v, want %v", c.name, got, c.want)
+		}
+	}
+}

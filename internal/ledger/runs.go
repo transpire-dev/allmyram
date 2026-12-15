@@ -107,7 +107,7 @@ func Runs(lines []Line) []Run {
 	}
 	slices.SortFunc(runs, func(a, b Run) int {
 		return cmp.Or(
-			earliest(b).Compare(earliest(a)),
+			b.Earliest().Compare(a.Earliest()),
 			cmp.Compare(a.RunID, b.RunID),
 			cmp.Compare(a.Key, b.Key),
 		)
@@ -115,8 +115,9 @@ func Runs(lines []Line) []Run {
 	return runs
 }
 
-// earliest is the first of the run's submitted, started and ended times.
-func earliest(r Run) time.Time {
+// Earliest is the first of the run's submitted, started and ended times, the
+// time Runs sorts by. It is the zero time for a run with none.
+func (r Run) Earliest() time.Time {
 	var first time.Time
 	for _, t := range []*time.Time{r.Submitted, r.Started, r.Ended} {
 		if t != nil && (first.IsZero() || t.Before(first)) {

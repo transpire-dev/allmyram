@@ -74,10 +74,9 @@ func runRuns(args []string, stdout, stderr io.Writer) int {
 	}
 	wantRepoKey := ""
 	if *repo != "" {
-		var err error
 		if wantRepoKey, err = snapshot.RepoKey(context.Background(), *repo); err != nil {
 			fmt.Fprintf(stderr, "allmyram runs: --repo: %v\n", err)
-			return 1
+			return 2
 		}
 	}
 
@@ -95,7 +94,7 @@ func runRuns(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	cutoff := time.Now().Add(-window)
-	lines, skipped, err := ledger.Open(dir).Read(cutoff)
+	lines, skipped, unread, err := ledger.Open(dir).Read(cutoff)
 	if err != nil {
 		fmt.Fprintf(stderr, "allmyram runs: %v\n", err)
 		return 1
@@ -104,10 +103,18 @@ func runRuns(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "allmyram runs: skipped %d unreadable ledger lines\n", skipped)
 	}
 
+	if len(unread) > 0 {
+		names := make([]string, len(unread))
+		for i, n := range unread {
+			names[i] = displayText(n)
+		}
+		fmt.Fprintf(stderr, "allmyram runs: could not read %d ledger files: %s\n", len(unread), strings.Join(names, ", "))
+	}
+
 	var runs []ledger.Run
 	for _, r := range ledger.Runs(lines) {
 		switch {
-		case earliestTime(r).Before(cutoff),
+		case r.Earliest().Before(cutoff),
 			*runnerName != "" && r.Runner != *runnerName,
 			wantState != "" && r.State != wantState,
 			wantRepoKey != "" && (r.Submit == nil || r.Submit.RepoKey != wantRepoKey):
@@ -136,11 +143,16 @@ func runRuns(args []string, stdout, stderr io.Writer) int {
 		repoName, command := "-", "-"
 		if r.Submit != nil {
 			repoName = path.Base(r.Submit.RepoPath)
-			command = shortCommand(r.Submit.Command)
+			command = strings.Join(r.Submit.Command, " ")
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n",
-			earliestTime(r).Local().Format("2006-01-02 15:04"),
-			orDash(r.Runner), runStateText(r), runIDText(r), repoName, command)
+		cells := []string{
+			r.Earliest().Local().Format("2006-01-02 15:04"),
+			orDash(r.Runner), runStateText(r), runIDText(r), repoName, shortCommand(command),
+		}
+		for i := range cells {
+			cells[i] = displayText(cells[i])
+		}
+		fmt.Fprintln(tw, strings.Join(cells, "\t"))
 	}
 	if err := tw.Flush(); err != nil {
 		fmt.Fprintf(stderr, "allmyram runs: %v\n", err)
@@ -183,29 +195,22 @@ func runIDText(r ledger.Run) string {
 	return "key " + r.Key
 }
 
-// shortCommand joins a command with spaces, cut to the column's width. A
-// control character, such as a newline in a shell script, shows as a space so
-// the command stays in its one table cell.
-func shortCommand(command []string) string {
-	s := strings.Map(func(r rune) rune {
+// displayText shows a control character, such as a newline or an escape, as a
+// space, so no cell can break its row or send the terminal an escape
+// sequence. Runner replies and directory names are not ours to trust.
+func displayText(s string) string {
+	return strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) {
 			return ' '
 		}
 		return r
-	}, strings.Join(command, " "))
-	if r := []rune(s); len(r) > maxCommandColumn {
+	}, s)
+}
+
+// shortCommand cuts a command to the column's width.
+func shortCommand(s string) string {
+	if r := []rune(displayText(s)); len(r) > maxCommandColumn {
 		return string(r[:maxCommandColumn-1]) + "…"
 	}
 	return s
-}
-
-// earliestTime is the first of the run's submitted, started and ended times.
-func earliestTime(r ledger.Run) time.Time {
-	var first time.Time
-	for _, t := range []*time.Time{r.Submitted, r.Started, r.Ended} {
-		if t != nil && (first.IsZero() || t.Before(first)) {
-			first = *t
-		}
-	}
-	return first
 }

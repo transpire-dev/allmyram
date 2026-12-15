@@ -300,7 +300,7 @@ submitted never appears. When nothing matches it prints `no runs in the last
 | Flag | Default | Meaning |
 |---|---|---|
 | `--since` | `24h` | list runs from this long ago: a Go duration such as `90m` or `36h`, or whole days such as `7d`. A run counts from the earliest of its submit, start and end times |
-| `--repo PATH` | | list only runs of the repo at PATH. Every clone and worktree of a repo matches, since the match is on the repo's key, the first root commit reachable from its `HEAD`; a shallow clone that lacks that commit has another key A run this laptop did not submit has no repo and never matches |
+| `--repo PATH` | | list only runs of the repo at PATH. Every clone and worktree of a repo matches, since the match is on the repo's key, the first root commit reachable from its `HEAD`; a shallow clone that lacks that commit has another key. A run this laptop did not submit has no repo and never matches |
 | `--runner NAME` | | list only runs on this runner |
 | `--state` | | list only runs in this state: `no-reply`, `started` or `ended` |
 | `--json` | | print one JSON object per run, one per line, instead of the table |
@@ -325,7 +325,7 @@ A run is in one of three states:
 | `started` | `started` | the runner answered, and this laptop has not seen the run end. It may still be going, or it ended while the laptop was not watching |
 | `ended` | `ended` | this laptop saw the run end. The table shows the end's reason (see [`status` output](#allmyram-status-output)) and, for `Completed`, `Error` and `OOMKilled`, the exit code, as `Completed 0` or `Error 3`; any other reason shows alone, as `TimedOut` |
 
-With `--json`, each line is one object with these fields, left out when empty:
+With `--json`, each line is one object. Control characters in the table show as spaces; `--json` keeps every value as recorded. `state` is always present, and so are `submit.repo_path`, `repo_key`, `snapshot`, `image`, `command`, `limits` and `client_version`, and `end.state`, `reason`, `exit_code` and `from`. Every other field is left out when empty.
 
 | Field | Meaning |
 |---|---|
@@ -335,7 +335,7 @@ With `--json`, each line is one object with these fields, left out when empty:
 | `state` | `no_reply`, `started` or `ended` |
 | `submitted`, `started`, `ended` | times of the submit, the runner's answer and the end |
 | `submit` | what was submitted: `repo_path`, `repo_key`, `origin`, `branch`, `snapshot`, `image`, `entrypoint`, `command`, `command_truncated`, `services` (each `name` and `image`), `limits`, `time_limit_seconds`, `gpu` and `client_version` |
-| `end` | how it ended: `state`, `reason`, `exit_code`, `detail`, `usage` (as in [`status` output](#allmyram-status-output)) and `from` |
+| `end` | how it ended: `state`, `reason`, `exit_code`, `detail`, `detail_truncated`, `usage` (as in [`status` output](#allmyram-status-output)) and `from`. A failure detail over 1 KiB is cut to 1 KiB, and `detail_truncated` is then true |
 
 The ledger is the directory `ledger/` in the config directory, mode 0700,
 with a file for each ISO week of the line's time in UTC, such as
@@ -349,13 +349,16 @@ nor a service's. A command over 16 KiB is cut and marked
 
 A ledger that cannot be written never fails or slows a run; the client
 warns once and goes on. When `runs` meets lines it cannot read, it skips
-them, says `skipped N unreadable ledger lines` on stderr and exits 0.
+them, says `skipped N unreadable ledger lines` on stderr and exits 0. A ledger
+file it cannot open, decompress or read to the end is left out too: `runs` lists
+the rest, says `could not read N ledger files:` and the file names on stderr,
+and exits 0.
 
 | Exit | Meaning |
 |---|---|
 | 0 | listed, or nothing to list |
 | 1 | the config directory is missing or open to others, or the ledger could not be read |
-| 2 | a usage error, such as `--state bogus` or `--since soon` |
+| 2 | a usage error, such as `--state bogus`, `--since soon`, or a `--repo` that is not a git repository |
 
 ## `allmyram init`
 
