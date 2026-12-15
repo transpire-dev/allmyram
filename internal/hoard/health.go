@@ -1,0 +1,165 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
+package hoard
+
+import (
+	"context"
+	"math"
+	"time"
+
+	"allmyram.org/internal/sinkquery"
+)
+
+// The states of a runner.
+const (
+	RunnerUp    = "up"
+	RunnerQuiet = "quiet" // no heartbeat for more than QuietAfter: asleep or off
+	RunnerLost  = "lost"  // quiet with a run in flight
+)
+
+// Health is `hoard --json`, and later GET /v1/hoard.
+type Health struct {
+	Time    time.Time      `json:"time"`    // the laptop's clock when it asked
+	Runners []RunnerHealth `json:"runners"` // every runner in client.json, by name
+	Sink    SinkHealth     `json:"sink"`
+	Laptop  LaptopHealth   `json:"laptop"`
+}
+
+type RunnerHealth struct {
+	Name string `json:"name"`
+	// State is absent when the sink did not answer.
+	State string `json:"state,omitempty"`
+	// LastHeartbeat and AgeSeconds are null when the sink has no heartbeat
+	// from the runner in the last 7 days, or did not answer.
+	LastHeartbeat  *time.Time `json:"last_heartbeat"`
+	AgeSeconds     *float64   `json:"age_seconds"`
+	HoardableBytes *int64     `json:"hoardable_bytes"`
+	// ActiveRuns are the runs in the runner's latest heartbeat that have not
+	// ended. For a runner that is not up they are as of LastHeartbeat:
+	// unknown since then, not running.
+	ActiveRuns []ActiveRun `json:"active_runs"` // [] when none
+	HostCert   Cert        `json:"host_cert"`
+}
+
+type ActiveRun struct {
+	RunID       string  `json:"run_id"`
+	MemoryBytes int64   `json:"memory_bytes"`
+	CPUSeconds  float64 `json:"cpu_seconds"`
+}
+
+// Cert is when a certificate ends, as the laptop's own files say.
+type Cert struct {
+	Expires  *time.Time `json:"expires"`   // null when the laptop has not seen it
+	DaysLeft *int       `json:"days_left"` // whole days, rounded down; negative once it has ended
+}
+
+type SinkHealth struct {
+	SinkStatus
+	HostCert Cert `json:"host_cert"`
+}
+
+type LaptopHealth struct {
+	DayKey     Cert `json:"day_key"`
+	ClientCert Cert `json:"client_cert"`
+}
+
+// Health reports the hoard's health. Its error is only a laptop whose own
+// files cannot be read; a sink that cannot answer is in Sink.
+func (h *Hoard) Health(ctx context.Context) (Health, error) {
+	info, err := h.laptop.Info(ctx)
+	if err != nil {
+		return Health{}, err
+	}
+	now := h.now()
+	hl := Health{
+		Time: now,
+		Laptop: LaptopHealth{
+			DayKey:     certAt(info.DayKeyExpires, now),
+			ClientCert: certAt(info.ClientCertExpires, now),
+		},
+	}
+
+	name, err := h.laptop.CurrentSink()
+	if err == nil && name == "" {
+		err = ErrNoSink
+	}
+	var rows []sinkquery.Runner
+	var active []sinkquery.ActiveRun
+	if err == nil {
+		rows, active, err = h.askRunners(ctx)
+	}
+	hl.Sink.SinkStatus = h.sinkStatus(name, err)
+	for _, s := range info.Sinks {
+		if s.Name == name {
+			hl.Sink.HostCert = certAt(s.HostCertExpires, now)
+		}
+	}
+
+	byName := map[string]sinkquery.Runner{}
+	for _, r := range rows {
+		byName[r.Runner] = r
+	}
+	runs := map[string][]ActiveRun{}
+	for _, a := range active {
+		runs[a.Runner] = append(runs[a.Runner], ActiveRun{RunID: a.RunID, MemoryBytes: a.MemoryBytes, CPUSeconds: a.CPUSeconds})
+	}
+	for _, m := range info.Runners {
+		r := RunnerHealth{Name: m.Name, ActiveRuns: []ActiveRun{}, HostCert: certAt(m.HostCertExpires, now)}
+		if hl.Sink.Answered {
+			if len(runs[m.Name]) > 0 {
+				r.ActiveRuns = runs[m.Name]
+			}
+			row, ok := byName[m.Name]
+			if ok {
+				r.LastHeartbeat = &row.LastHeartbeat
+				r.AgeSeconds = &row.AgeSeconds
+				r.HoardableBytes = row.HoardableBytes
+			}
+			// Age is by the sink's clock, so the laptop's own clock does
+			// not decide whether a runner is up.
+			switch {
+			case ok && row.AgeSeconds <= QuietAfter.Seconds():
+				r.State = RunnerUp
+			case len(r.ActiveRuns) > 0:
+				r.State = RunnerLost
+			default:
+				r.State = RunnerQuiet
+			}
+		}
+		hl.Runners = append(hl.Runners, r)
+	}
+	return hl, nil
+}
+
+// askRunners asks the sink runners and then active, both within h.budget.
+func (h *Hoard) askRunners(ctx context.Context) ([]sinkquery.Runner, []sinkquery.ActiveRun, error) {
+	ctx, cancel := context.WithTimeout(ctx, h.budget)
+	defer cancel()
+	b, err := h.SinkQuery(ctx, sinkquery.Request{Name: sinkquery.Runners})
+	if err != nil {
+		return nil, nil, err
+	}
+	rows, err := sinkquery.Decode[sinkquery.Runner](b)
+	if err != nil {
+		return nil, nil, err
+	}
+	if b, err = h.SinkQuery(ctx, sinkquery.Request{Name: sinkquery.Active}); err != nil {
+		return nil, nil, err
+	}
+	active, err := sinkquery.Decode[sinkquery.ActiveRun](b)
+	if err != nil {
+		return nil, nil, err
+	}
+	return rows, active, nil
+}
+
+// certAt is a certificate ending at expires, as of now; zero expires is one
+// the laptop has not seen.
+func certAt(expires, now time.Time) Cert {
+	if expires.IsZero() {
+		return Cert{}
+	}
+	days := int(math.Floor(expires.Sub(now).Hours() / 24))
+	return Cert{Expires: &expires, DaysLeft: &days}
+}
