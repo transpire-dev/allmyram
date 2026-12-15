@@ -554,20 +554,30 @@ func TestQueryStopsWithItsContext(t *testing.T) {
 	}()
 
 	// The PID is there once the file holds a whole line.
+	readPID := func() int {
+		b, err := os.ReadFile(pidFile)
+		if err != nil || !strings.HasSuffix(string(b), "\n") {
+			return 0
+		}
+		pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
+		must(t, err)
+		return pid
+	}
 	pid := 0
 	for pid == 0 && ctx.Err() == nil {
-		if b, err := os.ReadFile(pidFile); err == nil && strings.HasSuffix(string(b), "\n") {
-			pid, err = strconv.Atoi(strings.TrimSpace(string(b)))
-			must(t, err)
-			break
+		if pid = readPID(); pid == 0 {
+			time.Sleep(10 * time.Millisecond)
 		}
-		time.Sleep(10 * time.Millisecond)
+	}
+
+	err := <-done
+	if pid == 0 {
+		// The shell may have written it just as the deadline passed.
+		pid = readPID()
 	}
 	if pid == 0 {
 		t.Fatal("the script did not write its PID before the deadline")
 	}
-
-	err := <-done
 	if elapsed := time.Since(start); elapsed > 3*time.Second {
 		t.Errorf("Run took %v, want under 3 s with a 2 s deadline", elapsed)
 	}
