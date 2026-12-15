@@ -867,10 +867,10 @@ func TestRunComposeServiceAndFilesForTheLedger(t *testing.T) {
 		service string
 		files   []string
 	}{
-		{[]string{"--runner", "smaug", "--", "true"}, "job", []string{"compose.yaml", "compose.allmyram.yaml"}},
-		{[]string{"--runner", "smaug", "--service=", "--", "true"}, "job", []string{"compose.yaml", "compose.allmyram.yaml"}},
-		{[]string{"--runner", "smaug", "--service", "web", "--compose-file", "../ci/c.yaml", "--", "true"}, "web", []string{"ci/c.yaml"}},
-		{[]string{"--runner", "smaug", "--no-compose", "--image", "alpine", "--", "true"}, "", nil},
+		{[]string{"--runner", "alpha", "--", "true"}, "job", []string{"compose.yaml", "compose.allmyram.yaml"}},
+		{[]string{"--runner", "alpha", "--service=", "--", "true"}, "job", []string{"compose.yaml", "compose.allmyram.yaml"}},
+		{[]string{"--runner", "alpha", "--service", "web", "--compose-file", "../ci/c.yaml", "--", "true"}, "web", []string{"ci/c.yaml"}},
+		{[]string{"--runner", "alpha", "--no-compose", "--image", "alpine", "--", "true"}, "", nil},
 	} {
 		opts := parse(c.args...)
 		if opts.service != c.service || !reflect.DeepEqual(opts.composeFiles, c.files) {
@@ -879,7 +879,7 @@ func TestRunComposeServiceAndFilesForTheLedger(t *testing.T) {
 	}
 	// Compose files with no job service, and --image: the job is the flags'.
 	repoWith(t, map[string]string{"compose.yaml": "services:\n  db:\n    image: postgres:18\n"})
-	if opts := parse("--runner", "smaug", "--image", "x", "--", "true"); opts.service != "" || opts.composeFiles != nil {
+	if opts := parse("--runner", "alpha", "--image", "x", "--", "true"); opts.service != "" || opts.composeFiles != nil {
 		t.Errorf("no job service: service %q, Compose files %q; want neither", opts.service, opts.composeFiles)
 	}
 }

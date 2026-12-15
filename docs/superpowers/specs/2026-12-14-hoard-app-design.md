@@ -156,7 +156,7 @@ My calls:
 - `active` and `runs` are new views in `sink.sql`; the per-run readings they
   need (`allmyram.run.memory`, keyed by `run_id`) are already sent.
 - The sink finds DuckDB from a `--duckdb PATH` flag on `allmyram sink`,
-  defaulting to `duckdb` on its PATH. On smaug DuckDB is in Gavin's home
+  defaulting to `duckdb` on its PATH. On the Linux test host DuckDB is in Gavin's home
   directory, which the sink's user cannot reach, so installing it where the
   service can run it is a set-up step. The sink does not install it.
 - Without DuckDB, `query` fails with one line saying so, and the laptop
@@ -165,8 +165,8 @@ My calls:
 - `sink.sql` is embedded in the binary, so the sink and its views are always
   the same version.
 - One query runs at a time per connection, with a time limit and DuckDB's
-  memory limit set low. The builder picks both from measurements on smaug's
-  data.
+  memory limit set low. The builder picks both from measurements on the Linux
+  test host's data.
 
 On the laptop:
 
@@ -272,15 +272,15 @@ The menu bar item:
 ```
  ✓ hoard                          (or ⚠ 1, or ✕ 2)
  ─────────────────────────────────
- ⚠ smaug's certificate expires in 3 days
+ ⚠ alpha's certificate expires in 3 days
  ─────────────────────────────────
- ✓ smaug      2 running   41 GiB hoardable
- ◌ onyx       asleep or off, last seen 14:02
- ✓ mac-mini   idle
+ ✓ alpha      2 running   41 GiB hoardable
+ ◌ bravo      asleep or off, last seen 14:02
+ ✓ charlie    idle
  ─────────────────────────────────
  Running now
-   transpire  just check     12m   smaug
-   allmyram   test-linux      2m   smaug
+   transpire  just check     12m   alpha
+   allmyram   test-linux      2m   alpha
  ─────────────────────────────────
  Open hoard…          ⌘O
 ```
