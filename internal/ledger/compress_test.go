@@ -285,12 +285,13 @@ func TestATmpDirectoryChangesNoReading(t *testing.T) {
 	lines, weeks := read()
 	tail := l.Tail()
 
-	// A pending file left in tmp, named as a week file would be.
+	// A pending file left in tmp, named as a week file would be, of a week
+	// the ledger itself does not have.
 	tmp := filepath.Join(l.dir, "tmp")
 	if err := os.MkdirAll(tmp, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(tmp, "2026-W51.jsonl"), []byte(jsonLine(t, KindSubmit, week51, "stray")), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(tmp, "2026-W49.jsonl"), []byte(jsonLine(t, KindSubmit, week49, "stray")), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	lines2, weeks2 := read()

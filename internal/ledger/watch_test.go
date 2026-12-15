@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"slices"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -327,11 +328,11 @@ func TestWatchCannotBeAddedIsAnError(t *testing.T) {
 	})
 }
 
-// The line before the turn is read before the turn is made. Were the two
-// appends under Settle apart, the first new-week append would compress and
-// remove the old week's plain file before the read, and the live read would
-// miss the old week's last line; it stays in the ledger, where a starting
-// read finds it. That window is accepted: once a week, under 100 ms.
+// The line before the turn is read before the turn is made. The first
+// new-week append compresses the old week and removes its plain file, so an
+// old-week line the live read has not reached by then is missed by it: with
+// reads Settle after a change, a line appended just before the turn. It stays
+// in the ledger, where a starting read finds it. That is accepted.
 func TestWatchAcrossAWeekTurn(t *testing.T) {
 	l, _ := openLedger(t)
 	lastOfWeek := time.Date(2026, 12, 20, 23, 59, 59, 900_000_000, time.UTC) // Sunday of 2026-W51
@@ -429,15 +430,21 @@ func TestWatchErrorStormWakesAtMostOncePerSettle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Errors is fsnotify's exported channel; Run reads whatever it holds.
+	// Events and Errors are fsnotify's exported channels; Run reads whatever
+	// they hold. No file event reaches Run, so only errors can bring about a
+	// read, and the line appended mid-storm, a second after the first read,
+	// arrives only if Run takes errors again after a read.
 	errs := make(chan error)
 	w.fs.Errors = errs
+	w.fs.Events = make(chan fsnotify.Event)
 	base := openFDs(t)
 	r := runWatcher(t, w)
 
-	const storm = 2 * time.Second
 	stop := make(chan struct{})
-	taken := make(chan int)
+	var once sync.Once
+	stopStorm := func() { once.Do(func() { close(stop) }) }
+	taken := make(chan int, 1)
+	start := time.Now()
 	go func() {
 		n := 0
 		for {
@@ -450,23 +457,25 @@ func TestWatchErrorStormWakesAtMostOncePerSettle(t *testing.T) {
 			}
 		}
 	}()
-	time.Sleep(storm / 2)
+	t.Cleanup(stopStorm)
+	time.Sleep(time.Second)
 	appendAll(t, l, run(week50, 1)[0])
-	time.Sleep(storm / 2)
-	close(stop)
+	time.Sleep(time.Second)
+	stopStorm()
 	n := <-taken
+	elapsed := time.Since(start)
+	passes, wakeups := r.passes.Load(), r.wakeups.Load()
 
-	limit := int64(storm/Settle) + 2
+	limit := int64(elapsed/Settle) + 2
 	if int64(n) > limit {
-		t.Errorf("Run took %d errors in %v, want at most %d (one per Settle, and 2)", n, storm, limit)
+		t.Errorf("Run took %d errors in %v, want at most %d (one per Settle, and 2)", n, elapsed, limit)
 	}
-	if p := r.passes.Load(); p > limit {
-		t.Errorf("%d passes in %v, want at most %d", p, storm, limit)
+	if passes > limit {
+		t.Errorf("%d passes in %v, want at most %d", passes, elapsed, limit)
 	}
-	// Each error and each settle timer is a wake-up, and the append's few
-	// events wake it too.
-	if wk := r.wakeups.Load(); wk > 2*limit+5 {
-		t.Errorf("%d wake-ups in %v, want at most %d", wk, storm, 2*limit+5)
+	// Each error taken and each settle timer is a wake-up.
+	if wakeups > 2*limit {
+		t.Errorf("%d wake-ups in %v, want at most %d", wakeups, elapsed, 2*limit)
 	}
 	if got := keys(r.next(t).Lines); got != "k001" {
 		t.Errorf("keys %q, want k001, appended during the storm", got)
@@ -474,7 +483,7 @@ func TestWatchErrorStormWakesAtMostOncePerSettle(t *testing.T) {
 	if a := r.adds.Load(); a != 1 {
 		t.Errorf("Add called %d times, want once", a)
 	}
-	if got := openFDs(t); got != base {
+	if got := fdsReach(t, openFDs, base); got != base {
 		t.Errorf("%d descriptors after the storm, %d before", got, base)
 	}
 }
