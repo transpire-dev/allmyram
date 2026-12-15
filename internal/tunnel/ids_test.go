@@ -35,6 +35,12 @@ func shortHome(t *testing.T) string {
 // returns its path.
 func writeConfig(t *testing.T, dir, keyFile string, runners map[string]string) string {
 	t.Helper()
+	return writeConfigWithSinks(t, dir, keyFile, runners, nil)
+}
+
+// writeConfigWithSinks is writeConfig with sinks (name to address) as well.
+func writeConfigWithSinks(t *testing.T, dir, keyFile string, runners, sinks map[string]string) string {
+	t.Helper()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -44,6 +50,12 @@ func writeConfig(t *testing.T, dir, keyFile string, runners map[string]string) s
 	cfg := laptopdir.Config{Runners: map[string]laptopdir.RunnerEntry{}, TailcatKey: filepath.Join(dir, keyFile)}
 	for name, addr := range runners {
 		cfg.Runners[name] = laptopdir.RunnerEntry{Address: addr}
+	}
+	if len(sinks) > 0 {
+		cfg.Sinks = map[string]laptopdir.SinkEntry{}
+		for name, addr := range sinks {
+			cfg.Sinks[name] = laptopdir.SinkEntry{Address: addr}
+		}
 	}
 	data, err := json.Marshal(cfg)
 	if err != nil {
