@@ -82,6 +82,34 @@ Two submits and two starts match the two runs. The three `ended` lines are the
 two runs' ends plus the attach's end of the `echo hello` run; DuckDB sees every
 line, `runs` shows one row per run.
 
+## After the trial (2026-12-14)
+
+After this trial the line format gained UTC times, `submit.service`,
+`submit.compose_files` and the `Refused` reason for a submit the runner
+refuses. Unit tests cover all four. Of them, only UTC times were tried on a
+real runner, with one more job:
+
+- `just test-linux-unit alpha` passed `./internal/ledger` (48 PASS, 0 FAIL)
+  and `./internal/client` (108 PASS, 0 FAIL), at bf55e11.
+- A scratch client built from bf55e11 ran `run --runner alpha --no-compose
+  --image docker.io/library/alpine:3.20 --cpus 1 --memory 1G --time-limit 2m
+  -- sh -c 'echo again'` from the same scratch repository, first try. It
+  printed `again` and exited 0. Its three lines have UTC times, such as
+  `"time":"2026-12-15T01:17:37.23233Z"`. The seven lines from the trial
+  above still have local-offset times.
+- `runs` read both forms and listed all three runs:
+
+```text
+$ <scratch>/allmyram runs
+WHEN              RUNNER  STATE        RUN                 REPO  COMMAND
+2026-12-14 17:17  alpha   Completed 0  r-a02cb2a1267894d2  repo  sh -c echo again
+2026-12-14 16:49  alpha   Completed 0  r-71da9ecb26528dd9  repo  sh -c echo hello
+2026-12-14 16:49  alpha   Error 3      r-00cb39d173b2c059  repo  sh -c exit 3
+```
+
+A Compose job, with its service and Compose files, and a refused submit were
+not tried against a real runner.
+
 ## Not tried
 
 - A real week rollover and the compression of a finished week (needs a week to
