@@ -53,7 +53,7 @@ func (l *Ledger) StartWatch() (*Watcher, error) {
 }
 
 // Run hands got what each read finds, until ctx ends, then closes the
-// fsnotify watcher. The first notification that can mean new lines arms one
+// watcher. The first notification that can mean new lines arms one
 // Settle timer; notifications while it is armed are only noted. When it
 // fires, ReadNew reads once. An error from fsnotify counts as a change, since
 // one may have been missed; after one, Errors is not received from again
@@ -61,7 +61,7 @@ func (l *Ledger) StartWatch() (*Watcher, error) {
 // at most once per Settle. got is called only when the read found
 // something, from Run's goroutine.
 func (w *Watcher) Run(ctx context.Context, got func(NewLines)) {
-	defer w.fs.Close()
+	defer w.Close()
 	var settled <-chan time.Time
 	var timer *time.Timer
 	errs := w.fs.Errors // nil while an error's read is pending
@@ -117,3 +117,8 @@ func mayHaveNewLines(ev fsnotify.Event) bool {
 	}
 	return ev.Has(fsnotify.Create) || ev.Has(fsnotify.Write)
 }
+
+// Close closes the fsnotify watcher, for a caller that started a watch and
+// will not run it. Run closes it too when it returns; closing twice is
+// harmless.
+func (w *Watcher) Close() error { return w.fs.Close() }

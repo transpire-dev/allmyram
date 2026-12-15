@@ -478,3 +478,36 @@ func TestWatchErrorStormWakesAtMostOncePerSettle(t *testing.T) {
 		t.Errorf("%d descriptors after the storm, %d before", got, base)
 	}
 }
+
+func TestWatchCloseWithoutRunLeavesNothingOpen(t *testing.T) {
+	l, _ := openLedger(t)
+	writeWeek(t, l, week50, "")
+	base := openFDs(t)
+	w, err := l.StartWatch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Errorf("second Close: %v", err)
+	}
+	if got := fdsReach(t, openFDs, base); got != base {
+		t.Errorf("%d descriptors after Close, %d before StartWatch", got, base)
+	}
+}
+
+func TestWatchCloseAfterRunIsHarmless(t *testing.T) {
+	l, _ := openLedger(t)
+	writeWeek(t, l, week50, "")
+	base := openFDs(t)
+	r := runWatch(t, l)
+	r.stop(t)
+	if err := r.Close(); err != nil {
+		t.Errorf("Close after Run returned: %v", err)
+	}
+	if got := fdsReach(t, openFDs, base); got != base {
+		t.Errorf("%d descriptors after Close, %d before StartWatch", got, base)
+	}
+}

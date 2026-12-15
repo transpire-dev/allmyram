@@ -137,7 +137,10 @@ the sink did not answer.
 JSON object, so a viewer can keep its picture current without asking
 again. `allmyram serve` will send the same events as WebSocket messages.
 Under it, the sink's [`follow`](sink-queries.md#follow) command feeds the
-laptop, and `watch` also reads the laptop's own ledger as it grows.
+laptop, and `watch` also reads the laptop's own ledger as it grows. A line
+appended to the old week less than 100 ms before the new week's first line
+is missed by that live read, since the new week's start compresses the old
+week's file first; it stays in the ledger.
 
 **Every event carries a whole object in a shape this page defines, and a
 viewer replaces what it holds by key.** There are no deltas and nothing to
