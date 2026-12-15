@@ -170,8 +170,11 @@ type Client struct {
 	// appendLedger writes a line to the laptop's run ledger; nil in a
 	// Client not made by Load, which records nothing. ledgerWarned is set
 	// once record has warned that the ledger could not be written.
-	appendLedger func(ledger.Line) error
-	ledgerWarned atomic.Bool
+	// ledgerWriteFailed is set once a line could not be written; a failed
+	// compression after a written line does not set it.
+	appendLedger      func(ledger.Line) error
+	ledgerWarned      atomic.Bool
+	ledgerWriteFailed atomic.Bool
 }
 
 // Load reads the client config at path and prepares a client for the runner,
@@ -266,6 +269,9 @@ func (c *Client) record(line ledger.Line) {
 	}
 	line.Runner = c.name
 	err := c.appendLedger(line)
+	if err != nil && !errors.Is(err, ledger.ErrCompress) {
+		c.ledgerWriteFailed.Store(true)
+	}
 	if err == nil || !c.ledgerWarned.CompareAndSwap(false, true) {
 		return
 	}
@@ -284,21 +290,26 @@ var repoDetailsTimeout = 5 * time.Second
 
 // submitRecord is the ledger's account of the job req submitted as
 // snapshot sha. A repo detail that cannot be found is left empty: the
-// record never stops a run.
-func submitRecord(ctx context.Context, req RunRequest, repo, branch, sha string) *ledger.Submit {
+// record never stops a run. The repo details cost two git calls, so they
+// are left empty too when the Client has no ledger or a write to it has
+// already failed.
+func (c *Client) submitRecord(ctx context.Context, req RunRequest, repo, branch, sha string) *ledger.Submit {
+	s := ledger.SubmitOf(req.Job)
+	s.RepoKey, s.Branch, s.Snapshot, s.ClientVersion = repo, branch, sha, version.Version()
+	s.Service, s.ComposeFiles = req.Service, req.ComposeFiles
+	if c.appendLedger == nil || c.ledgerWriteFailed.Load() {
+		return s
+	}
 	// An interrupt here still lets the submit go, so it must not blank
 	// what the ledger says of it.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), repoDetailsTimeout)
 	defer cancel()
-	s := ledger.SubmitOf(req.Job)
 	if top, err := snapshot.TopLevel(ctx, req.Dir); err == nil {
 		s.RepoPath = top
 	}
 	if origin, err := snapshot.OriginURL(ctx, req.Dir); err == nil {
 		s.Origin = origin
 	}
-	s.RepoKey, s.Branch, s.Snapshot, s.ClientVersion = repo, branch, sha, version.Version()
-	s.Service, s.ComposeFiles = req.Service, req.ComposeFiles
 	return s
 }
 
@@ -912,7 +923,7 @@ func (c *Client) Run(ctx context.Context, req RunRequest, stdout, stderr io.Writ
 	}
 	// Recorded before sending: a run whose submit reply is lost still has
 	// its submit in the ledger.
-	c.record(ledger.Line{Kind: ledger.KindSubmit, Key: key, Submit: submitRecord(ctx, req, repo, branch, sha)})
+	c.record(ledger.Line{Kind: ledger.KindSubmit, Key: key, Submit: c.submitRecord(ctx, req, repo, branch, sha)})
 	f := &follower{c: c, key: key, stdout: stdout, stderr: stderr, offsets: map[string]int64{}}
 	// The runner starts the run (the image pull included) before it
 	// answers, so an interrupt here must not drop the submit: the run would

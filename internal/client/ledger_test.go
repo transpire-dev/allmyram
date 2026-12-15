@@ -384,7 +384,7 @@ func TestSubmitRecordIgnoresAnInterrupt(t *testing.T) {
 	testGit(t, dir, "remote", "add", "origin", "https://example.org/x.git")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	s := submitRecord(ctx, RunRequest{Dir: dir, Job: testJob()}, "rk", "main", "sha")
+	s := recordingClient().submitRecord(ctx, RunRequest{Dir: dir, Job: testJob()}, "rk", "main", "sha")
 	if s.RepoPath != dir || s.Origin != "https://example.org/x.git" {
 		t.Errorf("repo path %q, origin %q; want %q and https://example.org/x.git", s.RepoPath, s.Origin, dir)
 	}
@@ -415,7 +415,7 @@ func TestSubmitRecordBoundsAHungGit(t *testing.T) {
 	defer func(d time.Duration) { repoDetailsTimeout = d }(repoDetailsTimeout)
 	repoDetailsTimeout = time.Second // long enough for the fake git to fork
 	start := time.Now()
-	s := submitRecord(context.Background(), RunRequest{Dir: t.TempDir(), Job: testJob()}, "rk", "main", "sha")
+	s := recordingClient().submitRecord(context.Background(), RunRequest{Dir: t.TempDir(), Job: testJob()}, "rk", "main", "sha")
 	if took := time.Since(start); took > 5*time.Second {
 		t.Errorf("submitRecord took %v with a hung git", took)
 	}
@@ -511,5 +511,49 @@ func TestLedgerUsageCopiesEveryField(t *testing.T) {
 	}
 	if !bytes.Equal(got, want) {
 		t.Errorf("ledger usage\n %s\nwant the runner's\n %s", got, want)
+	}
+}
+
+// recordingClient is a Client whose ledger takes every line and keeps none.
+func recordingClient() *Client {
+	return &Client{appendLedger: func(ledger.Line) error { return nil }, warn: io.Discard}
+}
+
+// submitRecord asks git for the repo details only when the line can be
+// written: not for a Client with no ledger, nor once a write has failed. A
+// failed compression wrote its line, so it does not count.
+func TestSubmitRecordSkipsGitWithoutAWorkingLedger(t *testing.T) {
+	// The fake git notes each call and answers nothing.
+	bin := t.TempDir()
+	calls := filepath.Join(bin, "calls")
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\necho \"$*\" >> \"$FAKE_GIT_CALLS\"\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAKE_GIT_CALLS", calls)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	failing := func(err error) *Client {
+		c := &Client{appendLedger: func(ledger.Line) error { return err }, warn: io.Discard}
+		c.record(ledger.Line{Kind: ledger.KindStarted})
+		return c
+	}
+	for _, tc := range []struct {
+		name  string
+		c     *Client
+		calls int
+	}{
+		{"no ledger", &Client{}, 0},
+		{"a write failed", failing(errors.New("disk full")), 0},
+		{"a compression failed", failing(fmt.Errorf("%w: disk full", ledger.ErrCompress)), 2},
+		{"a working ledger", recordingClient(), 2},
+	} {
+		_ = os.Remove(calls)
+		s := tc.c.submitRecord(context.Background(), RunRequest{Dir: t.TempDir(), Job: testJob()}, "rk", "main", "sha")
+		b, _ := os.ReadFile(calls)
+		if got := strings.Count(string(b), "\n"); got != tc.calls {
+			t.Errorf("%s: git called %d times, want %d: %q", tc.name, got, tc.calls, b)
+		}
+		if s.RepoKey != "rk" || s.Snapshot != "sha" || s.Image != testJob().Image {
+			t.Errorf("%s: submit %+v; want the job and snapshot recorded", tc.name, s)
+		}
 	}
 }
