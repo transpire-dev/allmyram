@@ -10,7 +10,7 @@ nothing was installed on the runner. The design is
 
 The jobs ran `docker.io/library/alpine:3.20` from a scratch git repository with
 one commit, with `--no-compose --cpus 1 --memory 1G --time-limit 2m`. The trial
-created `~/.config/allmyram/ledger/` on the laptop for real.
+created `~/.config/allmyram/ledger/` on the laptop for real. Every `allmyram` command below is the scratch build, run by its full path; the installed v0.1.2 has no `runs`.
 
 ## Step 1: Linux unit tests
 
@@ -44,7 +44,7 @@ unknown runner.
 ## Step 3: `runs`
 
 ```text
-$ allmyram runs
+$ <scratch>/allmyram runs
 WHEN              RUNNER  STATE        RUN                 REPO  COMMAND
 2026-12-14 16:49  alpha   Completed 0  r-71da9ecb26528dd9  repo  sh -c echo hello
 2026-12-14 16:49  alpha   Error 3      r-00cb39d173b2c059  repo  sh -c exit 3
@@ -64,7 +64,7 @@ One `--json` line (the `exit 3` run):
 {"key":"c8665b477126305ccc8430e690bea358","run_id":"r-00cb39d173b2c059","runner":"alpha","state":"ended","submitted":"2026-12-14T16:49:37.047951-08:00","started":"2026-12-14T16:49:37.645236-08:00","ended":"2026-12-14T16:49:38.694964-08:00","submit":{"repo_path":"<scratch>/repo","repo_key":"a943dd6e41150ad54507a437d154095895385e51","branch":"main","snapshot":"f555e5b97c25b0e30dc166a1eb6551321b5a7bb5","image":"docker.io/library/alpine:3.20","command":["sh","-c","exit 3"],"limits":{"memory_bytes":1073741824,"cpu_millis":1000,"pids":4096},"time_limit_seconds":120,"client_version":"v0.1.3-0.20261215004525-78aa908a6260"},"end":{"state":"Exited","reason":"Error","exit_code":3,"usage":{"memory_peak_bytes":33349632,"cpu_seconds":0.141063},"from":"client"}}
 ```
 
-`ls -l ~/.config/allmyram/ledger`: the directory is mode 0700. It holds
+`ls -ld ~/.config/allmyram/ledger` shows `drwx------`, mode 0700. `ls -l` of it shows
 `2026-W51.jsonl` (0600) and also an empty `compress.lock` (0600), so the
 directory holds two files, not one. The installed client still prints
 `allmyram v0.1.2`.
