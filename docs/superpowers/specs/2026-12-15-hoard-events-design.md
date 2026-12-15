@@ -50,7 +50,7 @@ clock when it printed the event).
 |---|---|---|---|
 | `snapshot` | `health`: a whole `Health` object | first on every connection to the sink, and so after every reconnect | replaces everything it holds about runners, the sink and certificates |
 | `runner` | `runner`: one runner, as in `Health.runners` | a heartbeat from it arrives; or its state changes to `quiet` or `lost` | replaces that runner by `name` |
-| `run` | `run`: one `Run`, as in `RunList.runs` | this laptop's ledger gains a line for it; a heartbeat first lists the run; the sink sees it end; its runner goes quiet while it runs (state `unknown`) | replaces that run by `run_id`, or adds it |
+| `run` | `run`: one `Run`, as in `RunList.runs` | this laptop's ledger gains a line for it; a heartbeat first lists the run; the sink sees it end; its runner goes quiet while it runs (state `unknown`) | replaces that run, or adds it. A run's identity is its `key` when it has one (every run this laptop sent, from before it has a `run_id`), else its `run_id` (a run from elsewhere) |
 | `disconnected` | `error`: why, in words | the stream to the sink is lost | marks its picture stale, keeps showing it |
 | `connected` | nothing more | the stream is back; a `snapshot` follows at once | waits for the snapshot |
 
