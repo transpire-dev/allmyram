@@ -18,9 +18,10 @@ The machines, with the names this page uses:
 | `bravo` | the desktop runner | v0.1.2 |
 | `charlie` | the Mac runner | v0.1.2 |
 
-Gavin installed DuckDB and upgraded the sink and runner before the trial; the
-trial changed nothing on any host and only read there (`systemctl`,
-`journalctl -u allmyram-sink`, `ls`). The jobs ran
+DuckDB was installed and the sink and runner upgraded before the trial. The
+trial administered nothing on any host: over ssh it only read (`systemctl`,
+`journalctl -u allmyram-sink`, `ls`). Its jobs wrote their usual telemetry to
+the sink, which the queries then read. The jobs ran
 `docker.io/library/alpine:3.20` on `alpha` from a scratch git repository with
 `--no-compose --cpus 1 --memory 1G --time-limit 5m`. The trial added lines to
 the laptop's real ledger. No command prompted for Touch ID, and none took
@@ -44,7 +45,9 @@ only in documentation). It was not run again for this page.
 | `runs 24` (268 IDs) | 0.12 s, 56-57 MiB | 0.12 s, 56 MiB | 0.12 s, 56 MiB |
 | `output` | 0.15 s, 78 MiB | 0.15 s, 79 MiB | 0.15 s, 79 MiB |
 
-Wall time and peak memory are of the DuckDB process. Before the speed fix the
+Time is the query's wall time on the sink and memory is the DuckDB process's
+peak. The files, bytes and rows each query read are in the test's log and were
+not kept for this page. Before the speed fix the
 same data took 2-15 s a query and `usage 720` ran out of memory; the fix is
 recorded with the branch's history.
 
@@ -53,8 +56,9 @@ quarter of `sink.QueryTimeLimit` (20 s, so 5 s) and the hungriest under half
 of `sink.QueryMemoryMiB` (256 MiB, so 128 MiB): the slowest and hungriest,
 `usage 720`, took at most 0.91 s and 114 MiB. Lowering the memory limit is not
 an option: at 128 MiB every query failed, as DuckDB's JSON reader asks for
-16-32 MiB buffers. The 7-day window of `runners` and `active` reads about
-77 MB of metrics whatever the retention, so it stays too.
+16-32 MiB buffers. The 7-day window of `runners` and `active` read about
+77 MB of metrics in this data; files kept longer than seven days add nothing
+to either query, so the window stays too.
 
 ## Step 3: the sink answers
 
@@ -177,8 +181,9 @@ alpha    up     11:39:05   7.4 GiB    2 running  ends 2027-01-13 16:49 PST (29d5
 
 A `runs` at 11:39:00, before a heartbeat had listed the new run, showed it as
 `started` with `-` for time and memory, as the reference says. `hoard --json`
-listed both runs under `alpha`'s `active_runs` with their memory and CPU. The
-run from elsewhere had `"elsewhere":true` and a `live` object, and no `submit`.
+listed both runs under `alpha`'s `active_runs` with their memory and CPU. In
+`runs --json` the run from elsewhere had `"elsewhere":true` and a `live`
+object, and no `submit`.
 
 Both jobs ended at 11:40:59. At 11:41:08 `runs` listed the scratch client's job
 as `Error 7`, `2m`, `18.7 MiB`, and the run from elsewhere had left the list.
@@ -238,10 +243,12 @@ without DuckDB (`took=13.759µs bytes=0`).
    sink logs `bytes=1`); `runs` with no IDs prints nothing. [The
    reference](../reference/cli.md#allmyram-sink-query) says the rows are one
    JSON object a line, so a reader that parses each line as JSON fails on it.
-   `runs` and `hoard` read these answers without trouble.
+   `runs` and `hoard` read these answers without trouble. Fixed after the
+   trial in a51c92a: an answer with no rows is no bytes. The sink on `alpha`
+   ran the earlier build throughout.
 2. **`runs --no-sink --json` leaves out `sink.name`.** The laptop has a sink,
    and [the JSON reference](../reference/hoard-json.md#sink) says `name` is
-   left out only when the laptop has none.
+   left out only when the laptop has none. Fixed after the trial in c1ceba1.
 
 Nothing else differed from the references.
 
