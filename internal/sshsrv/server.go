@@ -412,6 +412,13 @@ func (s *Server) runCommand(ctx context.Context, ch ssh.Channel, commandLine str
 			fmt.Fprintln(ch.Stderr(), ctx.Err())
 			return 1
 		}
+		// The certificate may have expired, or the key been revoked, while
+		// the command waited.
+		if reason := s.closeReason(lc); reason != "" {
+			s.log.Info("refusing a command", "key_id", keyID, "reason", reason)
+			fmt.Fprintln(ch.Stderr(), reason)
+			return 1
+		}
 	}
 	sess := &session{args: words[1:], ch: ch, keyID: keyID}
 	if err := handler(ctx, sess); err != nil {

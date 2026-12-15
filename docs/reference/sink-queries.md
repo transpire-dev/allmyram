@@ -9,9 +9,11 @@ with JSON lines, one row a line.
 
 ## Who may ask
 
-The sink serves `query` over the same SSH channel as `runner-list`: any
-client whose certificate chains to the owner key may run it. There is no
-other access control; every query reads only telemetry.
+`query` is admitted exactly as `runner-list` is: the laptop reaches the
+sink over tailcat from a node key the sink's `trust.json` allows, and its
+SSH client certificate must chain to the owner key, be valid now and carry a
+key that is not revoked. Any such client may run any query; every query
+reads only telemetry.
 
 ## The command
 
@@ -104,8 +106,12 @@ idle, how much jobs used. Runs count in the window they end in.
 
 ### `output`
 
-The run's output frames at or past each stream's offset, in time order, as
-many as fit in 256 KiB of output but always at least one.
+The run's output frames at or past each stream's offset, as many as fit in
+256 KiB of output but always at least one. Each stream's frames come in
+offset order, and the two streams are interleaved by time. A runner whose
+clock stepped back stamps a later frame with an earlier `time`, so `time`
+can go backward within an answer; offset order is kept so the next page
+resumes without skipping a frame.
 
 | Field | Meaning |
 |---|---|

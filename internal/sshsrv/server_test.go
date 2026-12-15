@@ -704,3 +704,26 @@ func TestOneAtATimeWaiterCanLeave(t *testing.T) {
 		t.Errorf("slow ran %d times, want 1", runs)
 	}
 }
+
+// A command that waited its turn past the client certificate's expiry is
+// refused when its turn comes, as a new one would be.
+func TestOneAtATimeRechecksExpiryAfterWaiting(t *testing.T) {
+	slow := newSlowCommand()
+	r := newSlowRig(t, slow) // the expiry ticker, every 30 s, does not fire during the test
+	auth, _ := r.client()
+	c := r.mustConnect(auth)
+
+	first := startCommand(t, c, "slow")
+	slow.waitStarted(t, "the first on the connection")
+	waiter := startCommand(t, c, "slow")
+	slow.staysWaiting(t, "a second on the same connection while the first runs")
+	r.clock.Set(r.pastDayKey())
+	slow.release <- struct{}{}
+	waitSession(t, first)
+	if err := waiter.Wait(); err == nil {
+		t.Error("the waiting command succeeded after the certificate expired")
+	}
+	if _, _, runs := slow.counts(); runs != 1 {
+		t.Errorf("slow ran %d times, want 1", runs)
+	}
+}
