@@ -76,7 +76,9 @@ func newTestPicture(lines ...ledger.Line) *picture {
 			known[l.RunID] = true
 		}
 	}
-	return newPicture(pictureEx(), "collector", lines, known, true)
+	p := newPicture(pictureEx(), "collector", lines, known, true)
+	p.clock = func() time.Time { return testNow }
+	return p
 }
 
 // eventsOf is the types of events and, for runner and run events, the name
@@ -336,10 +338,13 @@ func TestPictureRunEndOfARunTheLedgerEndedFromTheSinkIsNotSaved(t *testing.T) {
 
 func TestPictureRunnerQuietMakesRunsUnknown(t *testing.T) {
 	p := newTestPicture(startedRun("k1", rid(1), testNow.Add(-10*time.Minute))...)
+	clock := testNow
+	p.clock = func() time.Time { return clock }
 	hb := beat("alpha", sinkNow, hbRun(rid(1)))
 	followLine(t, p, snapshotLine(sinkNow, sinkNow.Add(-time.Hour), hb), testNow)
 	quiet := sinkquery.FollowLine{Type: sinkquery.FollowRunnerQuiet, Quiet: &sinkquery.RunnerQuiet{Runner: "alpha", LastHeartbeat: hb.Time}}
-	events := followLine(t, p, quiet, testNow.Add(time.Minute))
+	clock = clock.Add(61 * time.Second)
+	events := followLine(t, p, quiet, clock)
 	checkEvents(t, events, "runner alpha lost", "run k1 unknown")
 	r := runEvent(t, events, "k1")
 	if r.Live == nil || !r.Live.Seen.Equal(hb.Time.Time) {
@@ -348,15 +353,19 @@ func TestPictureRunnerQuietMakesRunsUnknown(t *testing.T) {
 	if r.DurationSeconds != nil {
 		t.Errorf("duration = %v; want none for an unknown run", *r.DurationSeconds)
 	}
-	if a := runnerEvent(t, events, "alpha"); a.AgeSeconds == nil || *a.AgeSeconds != 60 {
-		t.Errorf("alpha's age = %v; want 60, the sink's quiet wait", a.AgeSeconds)
+	// The age is as hoard gives it then: the heartbeat was 0 s old when it
+	// arrived, 61 s ago by the picture's clock.
+	if a := runnerEvent(t, events, "alpha"); a.AgeSeconds == nil || *a.AgeSeconds != 61 {
+		t.Errorf("alpha's age = %v; want 61", a.AgeSeconds)
 	}
 
 	// A quiet runner with no run in flight is quiet, and its next
 	// heartbeat makes it up again.
-	followLine(t, p, heartbeatLine(beat("alpha", sinkNow.Add(2*time.Minute))), testNow)
+	// That heartbeat no longer lists k1: it is started, as Runs gives it.
+	checkEvents(t, followLine(t, p, heartbeatLine(beat("alpha", sinkNow.Add(2*time.Minute))), clock), "runner alpha up", "run k1 started")
 	quiet.Quiet.LastHeartbeat = sinkquery.Time{Time: sinkNow.Add(2 * time.Minute)}
-	checkEvents(t, followLine(t, p, quiet, testNow), "runner alpha quiet")
+	clock = clock.Add(61 * time.Second)
+	checkEvents(t, followLine(t, p, quiet, clock), "runner alpha quiet")
 }
 
 func TestPictureLedgerBatchGivesOneEventPerRun(t *testing.T) {
@@ -585,13 +594,10 @@ func TestPictureTrimsUnansweredAndUnendedRunsAndForgetsThem(t *testing.T) {
 	if len(p.lines) != len(current) {
 		t.Errorf("%d lines held; want %d, k1's", len(p.lines), len(current))
 	}
-	// An attach to a trimmed run writes a keyless ending: the run is left
-	// out, as a run older than the picture's lines is.
-	attach := clientEndLine("", rid(4), "alpha", clock, ledger.End{State: "exited", Reason: "Completed"})
-	checkEvents(t, p.ledgerLines([]ledger.Line{attach}, clock))
-	// So is the keyed ending of a run trimmed before it ended.
-	never := clientEndLine("never", rid(3), "alpha", clock, ledger.End{State: "exited", Reason: "Completed"})
-	checkEvents(t, p.ledgerLines([]ledger.Line{never}, clock))
+	// Their run IDs are forgotten too.
+	if isKnown(p, rid(3)) || isKnown(p, rid(4)) || !isKnown(p, rid(1)) {
+		t.Errorf("known = %v; want k1's run ID alone", p.known)
+	}
 	// A keyless ending of a run this laptop first saw by attach is shown.
 	attached := clientEndLine("", rid(5), "alpha", clock, ledger.End{State: "exited", Reason: "Completed"})
 	checkEvents(t, p.ledgerLines([]ledger.Line{attached}, clock), "run "+rid(5)+" ended")
@@ -618,4 +624,159 @@ func TestPictureNewRunAndItsKeylessEndingInOneBatch(t *testing.T) {
 	} {
 		checkEvents(t, newTestPicture().ledgerLines(batch, testNow), "run k1 ended")
 	}
+}
+
+// factsSinkAnswers answers runners, active and runs (with nothing) as the
+// sink would over the same facts as a snapshot.
+func factsSinkAnswers(t *testing.T, sinkTime time.Time, hbs []sinkquery.Heartbeat) func(context.Context, sinkquery.Request) ([]byte, error) {
+	var rows []sinkquery.Runner
+	var active []sinkquery.ActiveRun
+	for _, hb := range hbs {
+		age := sinkTime.Sub(hb.Time.Time).Seconds()
+		rows = append(rows, sinkquery.Runner{Runner: hb.Runner, LastHeartbeat: hb.Time, AgeSeconds: age, UptimeSeconds: hb.UptimeSeconds, HoardableBytes: hb.HoardableBytes})
+		for _, a := range hb.ActiveRuns {
+			active = append(active, sinkquery.ActiveRun{Runner: hb.Runner, RunID: a.RunID, Seen: hb.Time, AgeSeconds: age, MemoryBytes: a.MemoryBytes, CPUSeconds: a.CPUSeconds})
+		}
+	}
+	return func(ctx context.Context, req sinkquery.Request) ([]byte, error) {
+		switch req.Name {
+		case sinkquery.Runners:
+			return jsonLines(t, rows), nil
+		case sinkquery.Active:
+			return jsonLines(t, active), nil
+		case sinkquery.Runs:
+			return nil, nil
+		}
+		return nil, fmt.Errorf("unexpected query %q", req.Name)
+	}
+}
+
+// TestPictureMatchesHoardAndRuns gives the picture and the hoard and runs
+// commands the same facts, and wants every object byte for byte the same:
+// a runner up, one lost and one quiet, each with a row, and one unheard;
+// runs running, unknown, from elsewhere, no_reply, and ended by the sink.
+func TestPictureMatchesHoardAndRuns(t *testing.T) {
+	started := testNow.Add(-2 * time.Hour)
+	end := sinkEnd(rid(4), started)
+	lines := append(startedRun("k1", rid(1), started), startedRun("k2", rid(2), started.Add(time.Minute))...)
+	lines = append(lines, submitLine("k3", "alpha", "repo-a", started.Add(2*time.Minute)))
+	lines = append(lines, startedRun("k4", rid(4), started.Add(-time.Minute))...)
+	lines = append(lines, sinkEndLine(end))
+	hbs := []sinkquery.Heartbeat{
+		beat("alpha", sinkNow.Add(-10*time.Second), hbRun(rid(1)), hbRun(rid(9))),
+		beat("bravo", sinkNow.Add(-5*time.Minute), hbRun(rid(2))),
+		beat("charlie", sinkNow.Add(-10*time.Minute)),
+	}
+
+	f := &fakeLaptop{sink: "collector", expiries: pictureEx(), answer: factsSinkAnswers(t, sinkNow, hbs)}
+	h := newTestHoard(t, f, testNow)
+	appendLines(t, h, lines...)
+	health, err := h.Health(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	list := h.Runs(context.Background(), RunsFilter{})
+	if list.Sink.Error != "" {
+		t.Fatalf("Runs: %s", list.Sink.Error)
+	}
+
+	// The picture hears the snapshot first, and then the ledger's lines,
+	// so it sends an event for every run.
+	p := newTestPicture()
+	events, _, _ := p.follow(snapshotLine(sinkNow, sinkNow.Add(-time.Hour), hbs...), testNow)
+	events = append(events, p.ledgerLines(lines, testNow)...)
+	if got, want := mustJSON(t, events[0].Health), mustJSON(t, health); got != want {
+		t.Errorf("snapshot's health =\n%s\nwant Health's\n%s", got, want)
+	}
+	for _, name := range []string{"alpha", "bravo", "charlie", "delta"} {
+		t.Logf("%s is %s", name, runnerByName(t, health, name).State)
+	}
+	if len(list.Runs) != 5 {
+		t.Fatalf("Runs gives %s; want 5 runs", mustJSON(t, list.Runs))
+	}
+	last := map[string]Run{}
+	for _, e := range events {
+		if e.Type == EventRun {
+			last[cmpOrKey(*e.Run)] = *e.Run
+		}
+	}
+	for _, want := range list.Runs {
+		got, ok := last[cmpOrKey(want)]
+		if !ok {
+			t.Errorf("no run event for %s", mustJSON(t, want))
+			continue
+		}
+		if mustJSON(t, got) != mustJSON(t, want) {
+			t.Errorf("run event's run =\n%s\nwant Runs's\n%s", mustJSON(t, got), mustJSON(t, want))
+		}
+	}
+	states := map[string]string{}
+	for _, r := range list.Runs {
+		states[cmpOrKey(r)] = r.State
+	}
+	want := map[string]string{"k1": StateRunning, "k2": StateUnknown, "k3": ledger.StateNoReply, "k4": ledger.StateEnded, rid(9): StateRunning}
+	if mustJSON(t, states) != mustJSON(t, want) {
+		t.Errorf("states = %v; want %v", states, want)
+	}
+}
+
+// cmpOrKey is a run's key, else its run ID.
+func cmpOrKey(r Run) string {
+	if r.Key != "" {
+		return r.Key
+	}
+	return r.RunID
+}
+
+func TestPictureHeartbeatNoLongerListingARunSettlesIt(t *testing.T) {
+	started := testNow.Add(-time.Hour)
+	lines := startedRun("k1", rid(1), started)
+	p := newTestPicture(lines...)
+	followLine(t, p, snapshotLine(sinkNow, sinkNow.Add(-time.Hour), beat("alpha", sinkNow, hbRun(rid(1)), hbRun(rid(9)))), testNow)
+
+	// The run-end batch was lost: the next heartbeat lists neither run.
+	events := followLine(t, p, heartbeatLine(beat("alpha", sinkNow.Add(30*time.Second))), testNow)
+	checkEvents(t, events, "runner alpha up", "run k1 started", "run "+rid(9)+" ended")
+	f := &fakeLaptop{sink: "collector", expiries: pictureEx(), answer: sinkWith(t, nil, nil)}
+	h := newTestHoard(t, f, testNow)
+	appendLines(t, h, lines...)
+	if got, want := mustJSON(t, runEvent(t, events, "k1")), mustJSON(t, runByID(t, h.Runs(context.Background(), RunsFilter{}), rid(1))); got != want {
+		t.Errorf("k1 =\n%s\nwant Runs's\n%s", got, want)
+	}
+	if r := runEvent(t, events, rid(9)); r.End != nil || r.Live != nil {
+		t.Errorf("%s = %s; want dropped, with no end and no live", rid(9), mustJSON(t, r))
+	}
+	// The next heartbeat sends nothing more for them.
+	checkEvents(t, followLine(t, p, heartbeatLine(beat("alpha", sinkNow.Add(60*time.Second))), testNow), "runner alpha up")
+
+	// A run_end arriving after still wins.
+	events, _, _ = p.follow(runEndLine(sinkEnd(rid(1), started)), testNow)
+	checkEvents(t, events, "run k1 ended")
+	checkEvents(t, followLine(t, p, runEndLine(sinkEnd(rid(9), started)), testNow), "run "+rid(9)+" ended")
+}
+
+func TestPictureTrimsKnownAndHeldItCannotReach(t *testing.T) {
+	p := newPicture(pictureEx(), "collector", nil, map[string]bool{rid(50): true}, true)
+	clock := testNow
+	p.clock = func() time.Time { return clock }
+	p.held["run "+rid(60)] = Run{Run: ledger.Run{RunID: rid(60), Runner: "bravo", State: StateRunning}}
+	p.ledgerLines(nil, clock)
+	clock = clock.Add(2 * time.Hour)
+	p.ledgerLines(nil, clock)
+	if !isKnown(p, rid(50)) {
+		t.Error("a known run ID is trimmed before 8 days pass")
+	}
+	if len(p.held) != 0 {
+		t.Errorf("held = %v; want nothing: no runner lists %s", p.held, rid(60))
+	}
+	clock = clock.Add(8 * 24 * time.Hour)
+	p.ledgerLines(nil, clock)
+	if isKnown(p, rid(50)) {
+		t.Error("a known run ID with no lines is kept past 8 days")
+	}
+}
+
+func isKnown(p *picture, runID string) bool {
+	_, ok := p.known[runID]
+	return ok
 }
