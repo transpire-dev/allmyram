@@ -59,14 +59,16 @@ func (c *Client) Query(ctx context.Context, req sinkquery.Request) ([]byte, erro
 		return nil, err
 	}
 	out, err := c.call(ctx, "query "+strings.Join(req.Args(), " "), bytes.NewReader(req.Stdin()))
-	if err != nil && ctx.Err() != nil {
+	var refused refusalError
+	switch {
+	case errors.As(err, &refused) && refused.status == unknownCommand:
+		return nil, fmt.Errorf("%s: %w", c.member(), sinkquery.ErrUnsupported)
+	case errors.As(err, &refused), isPermanent(err):
+		return nil, err // the sink answered, or can never be reached as it is
+	case err != nil && ctx.Err() != nil:
 		// call ends a cancelled command by closing the connection, which
 		// reads as a lost connection; the caller needs to know it was late.
 		return nil, fmt.Errorf("%s: %w", c.member(), ctx.Err())
-	}
-	var refused refusalError
-	if errors.As(err, &refused) && refused.status == unknownCommand {
-		return nil, fmt.Errorf("%s: %w", c.member(), sinkquery.ErrUnsupported)
 	}
 	return out, err
 }
