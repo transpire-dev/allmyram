@@ -73,7 +73,9 @@ or removing either leaves the other alone.
    on the [releases page](https://github.com/transpire-dev/allmyram/releases),
    with the release's version in place of `vX.Y.Z`. It must be a release
    whose CHANGELOG lists "The sink runs on a Mac"; until there is one, build
-   from a checkout as step 4 says and skip steps 1 and 2. Use `gh` or `curl`, not
+   from a checkout as step 4 says, skip steps 1 and 2, and run the laptop's
+   commands from that build too (`dist/darwin-arm64/allmyram`), since the
+   laptop's `sink-query` is as new. Use `gh` or `curl`, not
    a browser: macOS quarantines a file a browser downloads, and the
    release's binary is unsigned, so macOS then refuses to run it.
 

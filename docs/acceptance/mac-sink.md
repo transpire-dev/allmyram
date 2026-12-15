@@ -16,7 +16,10 @@ The machines, with the names this page uses:
 
 **Decide first.** A hoard has one sink. Inviting `collector` makes it the
 hoard's sink in place of any sink the laptop already lists, and the runners
-send it their telemetry from then on; the old sink stays listed nowhere.
+send it their telemetry from then on: the signed sink record names
+`collector`, though the old sink may stay in `client.json`. Removing
+`collector` in step 11 leaves the hoard with no sink until one is invited
+again.
 This page does not cover a trial that keeps the current sink: a second
 laptop config beside the live one shares its sink record, so it would need
 its own config directory, set up from scratch.
@@ -106,25 +109,29 @@ and the same two checksums as before.
 
 ## 7. Local Network
 
-On `charlie`:
+Measure the same way before and after allowing the sink. Each measurement:
+on `charlie`, note the log's length with
+`wc -l < ~/Library/Logs/allmyram-sink/sink.log`; from the laptop, on the
+same network as `charlie`, run `./dist/darwin-arm64/allmyram sink-query
+runners` five times; then on `charlie`, with the noted length as `N`:
 
 ```sh
-tail -n 1000 ~/Library/Logs/allmyram-sink/sink.log | grep -c 'no route to host'
+tail -n +$((N + 1)) ~/Library/Logs/allmyram-sink/sink.log | grep -c 'no route to host'
+tail -n +$((N + 1)) ~/Library/Logs/allmyram-sink/sink.log | grep -cE 'query (answered|failed)'
 ```
 
-Record the count. Allow the sink in System Settings > Privacy & Security >
-Local Network (add `~/Library/Application Support/allmyram-sink/bin/allmyram`
+The second count must be 5 both times (a query fails without DuckDB,
+which is fine here). Measure once, then allow the sink in System Settings >
+Privacy & Security > Local Network (add `~/Library/Application Support/allmyram-sink/bin/allmyram`
 with + if it has no entry), then:
 
 ```sh
 launchctl kickstart -k gui/$(id -u)/name.allmyram.sink
 ```
 
-From the laptop, on the same network as `charlie`, run
-`./dist/darwin-arm64/allmyram sink-query runners` a few times, then count the
-failures in the lines the restart added. Expected: fewer than before,
-ideally 0. These lines come only from the side that serves the laptop; the
-sink's connections to runners log nothing of tailcat's, so this step cannot
+and measure again. Expected: fewer failures than before, ideally 0; a
+first count of 0 shows nothing either way. These lines come only from the
+side that serves the laptop; the sink's connections to runners log nothing of tailcat's, so this step cannot
 show whether those go direct. Record whether the list had an entry for the
 sink before you added one, and under what name.
 
