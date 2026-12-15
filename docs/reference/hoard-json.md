@@ -6,9 +6,9 @@
 /v1/hoard`, and this page is the one place their shapes are written down.
 
 Every time in both documents has one shape: UTC, RFC 3339, with exactly
-three fractional digits and a `Z`, such as `2026-12-15T14:07:00.250Z`. That
-holds for the times of the ledger and of the sink too, whatever zone and
-precision they were recorded in.
+nine fractional digits and a `Z`, such as `2026-12-15T14:07:00.250000000Z`.
+That holds for the times of the ledger and of the sink too, whatever zone
+they were recorded in, and keeps their nanoseconds.
 
 Fields may be added; none will be renamed or change meaning. A reader should
 ignore fields it does not know. Ages, and the states

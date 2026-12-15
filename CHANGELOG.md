@@ -30,8 +30,8 @@ number means anything else.
 - **`runs --json` is now one object, not one line per run.** The runs are
   in its `runs` list, beside what of the ledger and the sink could not be
   used; [Runs and hoard JSON](docs/reference/hoard-json.md) has every field.
-  Every time in it, and in `hoard --json`, is UTC with milliseconds, such
-  as `2026-12-15T14:07:00.250Z`. A run's `peak_memory_bytes` is an ended
+  Every time in it, and in `hoard --json`, is UTC with nanoseconds, such
+  as `2026-12-15T14:07:00.250000000Z`. A run's `peak_memory_bytes` is an ended
   run's peak; a running run's memory is in `live`. A sink that was not
   asked says why in `sink.skipped`, and `sink.error` is only for one that
   was asked and failed.

@@ -11,8 +11,9 @@ import (
 )
 
 // TimeLayout is the one shape of every time in RunList and Health: UTC,
-// RFC 3339, exactly three fractional digits, and Z.
-const TimeLayout = "2006-01-02T15:04:05.000Z"
+// RFC 3339, exactly nine fractional digits, and Z. Nanoseconds, as the
+// ledger and the sink record them, so no two times come back tied.
+const TimeLayout = "2006-01-02T15:04:05.000000000Z"
 
 // Time is a time as RunList and Health give it: in TimeLayout, whatever its
 // zone and precision. It reads back any RFC 3339 time.

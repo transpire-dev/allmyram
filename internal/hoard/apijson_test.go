@@ -18,7 +18,7 @@ import (
 )
 
 // apiTimeShape is the one shape of a time in RunList and Health.
-var apiTimeShape = regexp.MustCompile(`^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$`)
+var apiTimeShape = regexp.MustCompile(`^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{9}Z$`)
 
 // oddZone is a zone that is neither UTC nor a whole hour off it.
 var oddZone = time.FixedZone("odd", -(7*3600 + 30*60))
@@ -59,7 +59,7 @@ func checkAPITimes(t *testing.T, v any) int {
 			}
 			found++
 			if !apiTimeShape.MatchString(v) {
-				t.Errorf("%s is %q; want UTC with three fractional digits and Z", path, v)
+				t.Errorf("%s is %q; want UTC with nine fractional digits and Z", path, v)
 			}
 		}
 	}
@@ -67,7 +67,7 @@ func checkAPITimes(t *testing.T, v any) int {
 	return found
 }
 
-// Every time in a RunList is UTC with milliseconds, whatever zone and
+// Every time in a RunList is UTC with nanoseconds, whatever zone and
 // precision the ledger and the sink gave it in.
 func TestRunListTimesHaveOneShape(t *testing.T) {
 	base := oddTime(testNow.Add(-2 * time.Hour))
@@ -103,7 +103,7 @@ func TestRunListTimesHaveOneShape(t *testing.T) {
 	if err := json.Unmarshal([]byte(mustJSON(t, r)), &got); err != nil {
 		t.Fatal(err)
 	}
-	if want := base.UTC().Format("2006-01-02T15:04:05") + ".123Z"; got.Submitted != want {
+	if want := base.UTC().Format("2006-01-02T15:04:05") + ".123456789Z"; got.Submitted != want {
 		t.Errorf("submitted = %q; want %q", got.Submitted, want)
 	}
 }
@@ -197,7 +197,7 @@ func TestRunJSONCarriesTheLedgerValues(t *testing.T) {
 	}
 }
 
-// Every time in a Health is UTC with milliseconds, the laptop's clock and
+// Every time in a Health is UTC with nanoseconds, the laptop's clock and
 // its certificates' expiries included.
 func TestHealthTimesHaveOneShape(t *testing.T) {
 	clock := oddTime(testNow)
@@ -306,6 +306,24 @@ func TestHealthJSONWhenTheSinkIsSilent(t *testing.T) {
 			if v, ok := r[key]; !ok || string(v) != "null" {
 				t.Errorf("runner %s: %s is %s (present %v); want null", r["name"], key, v, ok)
 			}
+		}
+	}
+}
+
+// A Time keeps its nanoseconds through JSON, so no two times that differ
+// come back tied or reordered.
+func TestTimeRoundTrips(t *testing.T) {
+	for _, at := range []time.Time{oddTime(testNow), oddTime(testNow).Add(1), testNow, time.Unix(0, 1)} {
+		b, err := json.Marshal(Time{at})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var back Time
+		if err := json.Unmarshal(b, &back); err != nil {
+			t.Fatal(err)
+		}
+		if !back.Equal(at) {
+			t.Errorf("%v marshals as %s and reads back as %v", at, b, back.Time)
 		}
 	}
 }
