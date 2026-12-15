@@ -385,3 +385,65 @@ func TestSubmitRecordBoundsAHungGit(t *testing.T) {
 		t.Error("the fake git's child never started, so nothing hung")
 	}
 }
+
+// A submit the runner refuses, on a fresh connection too, started no run:
+// the ledger ends it there, by its key.
+func TestRunRecordsARefusedSubmit(t *testing.T) {
+	g := newRig(t)
+	g.wrapCommands = func(cmds map[string]sshsrv.Handler) {
+		cmds["submit"] = func(ctx context.Context, s sshsrv.Session) error {
+			return errors.New("egress self-check has not passed")
+		}
+	}
+	g.mu.Lock()
+	r := g.r
+	g.mu.Unlock()
+	g.start(r)
+	dir := workRepo(t, map[string]string{"a.txt": "a\n"})
+	c := g.client(runnerName)
+	c.retryMin = 10 * time.Millisecond
+	var stdout, stderr lockedBuffer
+	if code := c.Run(context.Background(), RunRequest{Dir: dir, Job: testJob(), Self: os.Args[0]}, &stdout, &stderr); code != ExitFailed {
+		t.Fatalf("exit %d, want %d; stderr %q", code, ExitFailed, stderr.String())
+	}
+	lines, _ := g.readLedger()
+	if len(lines) != 2 || lines[0].Kind != ledger.KindSubmit || lines[1].Kind != ledger.KindEnded {
+		t.Fatalf("ledger %+v; want a submit line and an ended line", lines)
+	}
+	e := lines[1]
+	if e.Key == "" || e.Key != lines[0].Key || e.RunID != "" || e.Runner != runnerName || e.End == nil {
+		t.Fatalf("ended line %+v; want the submit's key, no run ID and runner %q", e, runnerName)
+	}
+	if e.End.Reason != ledger.ReasonRefused || e.End.State != "" || e.End.ExitCode != 0 || e.End.From != "client" ||
+		!strings.Contains(e.End.Detail, "egress self-check has not passed") {
+		t.Errorf("end %+v; want reason Refused from the client, with the refusal as its detail", e.End)
+	}
+}
+
+// A submit the client gave up on may or may not have started a run, so the
+// ledger keeps only the submit: no reply.
+func TestRunGivenUpRecordsOnlyTheSubmit(t *testing.T) {
+	g := newRig(t)
+	dir := workRepo(t, map[string]string{"a.txt": "a\n"})
+	c := g.client(runnerName)
+	c.retryMin, c.retryMax, c.giveUp = 10*time.Millisecond, 10*time.Millisecond, 200*time.Millisecond
+	c.appendLedger = func(appendLine func(ledger.Line) error) func(ledger.Line) error {
+		return func(l ledger.Line) error {
+			if l.Kind == ledger.KindSubmit {
+				g.failDials.Store(1 << 20) // every dial from the submit on
+			}
+			return appendLine(l)
+		}
+	}(c.appendLedger)
+	var stdout, stderr lockedBuffer
+	if code := c.Run(context.Background(), RunRequest{Dir: dir, Job: testJob(), Self: os.Args[0]}, &stdout, &stderr); code != ExitRunnerLost {
+		t.Fatalf("exit %d, want %d; stderr %q", code, ExitRunnerLost, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "gave up") {
+		t.Errorf("stderr %q; want the client to have given up", stderr.String())
+	}
+	lines, _ := g.readLedger()
+	if len(lines) != 1 || lines[0].Kind != ledger.KindSubmit {
+		t.Errorf("ledger %+v; want the submit line alone", lines)
+	}
+}

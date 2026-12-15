@@ -31,6 +31,7 @@ import (
 
 	"allmyram.org/internal/crilog"
 	"allmyram.org/internal/laptopdir"
+	"allmyram.org/internal/ledger"
 	"allmyram.org/internal/runner"
 	"allmyram.org/internal/skew"
 	"allmyram.org/internal/sshsrv"
@@ -1859,6 +1860,11 @@ func TestInterruptedSubmitThatWasRefused(t *testing.T) {
 	got := waitCode(t, code, 4*time.Second)
 	if got != ExitFailed || !strings.Contains(stderr.String(), "refused") || !strings.Contains(stderr.String(), "egress self-check has not passed") || strings.Contains(stderr.String(), "may have started") {
 		t.Errorf("exit %d, stderr %q; want 125 and the runner's refusal", got, stderr.String())
+	}
+	lines, _ := g.readLedger()
+	if len(lines) != 2 || lines[1].Kind != ledger.KindEnded || lines[1].Key != lines[0].Key || lines[1].End == nil ||
+		lines[1].End.Reason != ledger.ReasonRefused || !strings.Contains(lines[1].End.Detail, "egress self-check has not passed") {
+		t.Errorf("ledger %+v; want the submit, then an ended line for its key with reason Refused and the refusal", lines)
 	}
 }
 

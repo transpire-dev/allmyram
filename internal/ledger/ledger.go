@@ -28,6 +28,10 @@ const (
 	KindEnded   = "ended"
 )
 
+// ReasonRefused is the End.Reason of a submit the runner refused: no run
+// exists, so its ended line has the key and no run ID.
+const ReasonRefused = "Refused"
+
 // MaxLineBytes caps one line, newline included. A write this small to a file
 // opened with O_APPEND lands whole, so concurrent processes need no lock.
 const MaxLineBytes = 16 << 10

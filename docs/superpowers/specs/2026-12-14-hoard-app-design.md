@@ -100,7 +100,8 @@ My calls:
     the limits asked for, the client's version.
   - `started`, when the runner's reply arrives: the run ID.
   - `ended`, when this client sees the run end: exit code, reason, and the
-    usage figures from the end-of-run line.
+    usage figures from the end-of-run line. Also when the runner refuses
+    the submit, so no run exists: reason `Refused`, the key and no run ID.
 - No environment values, since they can carry secrets.
 - Lines are appended with one `write` on a file opened `O_APPEND`, so many
   `run` processes can write at once without a lock. A line stays well under
@@ -122,8 +123,8 @@ My calls:
 allmyram runs [--since 24h] [--repo PATH] [--runner NAME] [--state STATE] [--json]
 ```
 
-Without `--json` it prints a table. A submit with no `started` line shows as
-"submitted, no reply", with its key. That is the lost-reply case of #7q6w.
+Without `--json` it prints a table. A submit with no `started` or `ended`
+line shows as "submitted, no reply", with its key. That is the lost-reply case of #7q6w.
 Cancelling by key needs the runner to look a run up by key; that is left
 for #7q6w and is not part of this design.
 

@@ -313,7 +313,7 @@ The table has these columns:
 | `WHEN` | the run's earliest time, in local time as `2006-01-02 15:04` |
 | `RUNNER` | the runner, or `-` when none is known |
 | `STATE` | the run's state, as below |
-| `RUN` | the run ID, or `key` and the submit's idempotency key for a run with no reply |
+| `RUN` | the run ID, `-` for a refused submit, or `key` and the submit's idempotency key for a run with no reply |
 | `REPO` | the last element of the repo's path, or `-` for a run this laptop did not submit (one `attach` saw end) |
 | `COMMAND` | the command, joined with spaces and cut to 40 characters with `…`; `-` as for `REPO` |
 
@@ -324,6 +324,12 @@ A run is in one of three states:
 | `no reply` | `no_reply` | the client submitted the job and the runner's answer never arrived, so the run may or may not exist on the runner. `RUN` shows the key |
 | `started` | `started` | the runner answered, and this laptop has not seen the run end. It may still be going, or it ended while the laptop was not watching |
 | `ended` | `ended` | this laptop saw the run end. The table shows the end's reason (see [`status` output](#allmyram-status-output)) and, for `Completed`, `Error` and `OOMKilled`, the exit code, as `Completed 0` or `Error 3`; any other reason shows alone, as `TimedOut` |
+
+A submit the runner refused, on a fresh connection too, started no run. It
+is `ended` with reason `Refused`, no `run_id`, an empty `end.state`,
+exit code 0 and the runner's refusal as `end.detail`; the table shows
+`Refused` and `RUN` shows `-`. A submit the client gave up on, or one
+interrupted before any answer, may have started a run and stays `no reply`.
 
 With `--json`, each line is one object. Control characters in the table show as spaces; `--json` keeps every value as recorded. `state` is always present. A `submit` object always holds `repo_path`, `repo_key`, `snapshot`, `image`, `command`, `limits` and `client_version`, and an `end` object always holds `state`, `reason`, `exit_code` and `from`; a run with no reply has no `end`, and one this laptop did not submit has no `submit`. Every other field is left out when empty, except that `submit.entrypoint` is `[]` when the job cleared its entrypoint and absent when it kept the image's.
 

@@ -334,6 +334,28 @@ func TestRunsRunAcrossWeeks(t *testing.T) {
 	})
 }
 
+func TestRunsRefusedSubmit(t *testing.T) {
+	config := ledgerConfig(t)
+	appendLines(t, config,
+		submitted(5*time.Minute, "k-no", "alpha", "rk", "make", "test"),
+		ledger.Line{Kind: ledger.KindEnded, Time: time.Now().Add(-4 * time.Minute), Key: "k-no", Runner: "alpha",
+			End: &ledger.End{Reason: ledger.ReasonRefused, Detail: `runner "alpha": no`, From: "client"}},
+	)
+	code, out, errs := runsCmd(t, config)
+	if code != 0 || errs != "" {
+		t.Fatalf("code %d, stderr %q", code, errs)
+	}
+	rows := strings.Split(strings.TrimRight(out, "\n"), "\n")
+	if len(rows) != 2 {
+		t.Fatalf("want a header and one row:\n%s", out)
+	}
+	f := strings.Fields(rows[1])
+	// WHEN is two fields; then RUNNER, STATE, RUN, REPO, COMMAND.
+	if len(f) != 8 || f[3] != "Refused" || f[4] != "-" || f[5] != "k-no" || f[6] != "make" {
+		t.Errorf("row %q; want STATE Refused and RUN -", rows[1])
+	}
+}
+
 func TestRunsEmpty(t *testing.T) {
 	code, out, errs := runsCmd(t, ledgerConfig(t))
 	if code != 0 || out != "" || !strings.Contains(errs, "no runs in the last 24h") {

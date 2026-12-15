@@ -168,3 +168,18 @@ func TestRunEarliestIsTheFirstOfTheThreeTimes(t *testing.T) {
 		}
 	}
 }
+
+// A refused submit's ended line has the key and no run ID: it ends the run
+// the submit began, which never had a run ID.
+func TestRunsRefusedSubmit(t *testing.T) {
+	refused := Line{Kind: KindEnded, Time: at(1), Key: "k1", Runner: "alpha",
+		End: &End{Reason: ReasonRefused, Detail: "runner \"alpha\": egress self-check has not passed", From: "client"}}
+	runs := Runs([]Line{submitLine("k1", 0), refused})
+	if len(runs) != 1 {
+		t.Fatalf("got %d runs, want 1: %+v", len(runs), runs)
+	}
+	r := runs[0]
+	if r.State != StateEnded || r.RunID != "" || r.Key != "k1" || r.Submit == nil || r.End == nil || r.End.Reason != ReasonRefused {
+		t.Errorf("run = %+v (end %+v); want one ended, refused run with its submit and no run ID", r, r.End)
+	}
+}

@@ -211,10 +211,14 @@ func runStateText(r ledger.Run) string {
 	return r.State
 }
 
-// runIDText is the run's ID, or its idempotency key when no runner answered.
+// runIDText is the run's ID; "-" for a refused submit, which has none; or
+// its idempotency key when no runner answered.
 func runIDText(r ledger.Run) string {
-	if r.RunID != "" {
+	switch {
+	case r.RunID != "":
 		return r.RunID
+	case r.End != nil && r.End.Reason == ledger.ReasonRefused:
+		return "-"
 	}
 	return "key " + r.Key
 }

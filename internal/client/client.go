@@ -943,6 +943,7 @@ func (c *Client) Run(ctx context.Context, req RunRequest, stdout, stderr io.Writ
 	stopNotice() // the notice is about the submit, which is over
 	if err != nil && ctx.Err() != nil && !isPermanent(err) && refused != nil {
 		// The runner answered with a refusal, so no run is going.
+		c.recordRefused(key, refused)
 		fmt.Fprintf(stderr, "allmyram: interrupted; runner %q refused the run: %v\n", c.name, refused)
 		return ExitFailed
 	}
@@ -951,6 +952,9 @@ func (c *Client) Run(ctx context.Context, req RunRequest, stdout, stderr io.Writ
 		return ExitRunnerLost
 	}
 	if err != nil {
+		if errors.As(err, new(refusalError)) {
+			c.recordRefused(key, err)
+		}
 		return f.failed(err)
 	}
 	f.runID = runID
@@ -959,6 +963,15 @@ func (c *Client) Run(ctx context.Context, req RunRequest, stdout, stderr io.Writ
 		return f.cancelRun()
 	}
 	return f.follow(ctx)
+}
+
+// recordRefused records in the ledger that the runner refused the submit
+// with key, so no run exists. A submit given up on, or interrupted with no
+// answer, may have started one, and stays a submit with no reply.
+func (c *Client) recordRefused(key string, refusal error) {
+	c.record(ledger.Line{Kind: ledger.KindEnded, Key: key, End: &ledger.End{
+		Reason: ledger.ReasonRefused, Detail: refusal.Error(), From: "client",
+	}})
 }
 
 // Attach follows a run's output from its start and returns as Run does.
