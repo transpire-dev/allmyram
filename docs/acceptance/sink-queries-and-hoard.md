@@ -46,8 +46,8 @@ only in documentation). It was not run again for this page.
 | `output` | 0.15 s, 78 MiB | 0.15 s, 79 MiB | 0.15 s, 79 MiB |
 
 Time is the query's wall time on the sink and memory is the DuckDB process's
-peak. The files, bytes and rows each query read are in the test's log and were
-not kept for this page. Before the speed fix the
+peak. The test's log also gives, for each query, the files its window selected,
+their size and the rows answered; those were not kept for this page. Before the speed fix the
 same data took 2-15 s a query and `usage 720` ran out of memory; the fix is
 recorded with the branch's history.
 
@@ -248,7 +248,8 @@ without DuckDB (`took=13.759µs bytes=0`).
    ran the earlier build throughout.
 2. **`runs --no-sink --json` leaves out `sink.name`.** The laptop has a sink,
    and [the JSON reference](../reference/hoard-json.md#sink) says `name` is
-   left out only when the laptop has none. Fixed after the trial in c1ceba1.
+   left out only when the laptop has none (it now adds: or when its local
+   files cannot name the sink). Fixed after the trial in c1ceba1.
 
 Nothing else differed from the references.
 

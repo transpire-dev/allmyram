@@ -134,8 +134,8 @@ test-hoard RUNNER $ARGS="./...":
     exit $rc
 
 # Run the unit tests under Go's race detector on RUNNER, as an allmyram job against a snapshot of the working tree, COUNT
-# passes. Use after changing code that shares state between goroutines, and before a release. A race shows only when
-# two goroutines really run at once, so pick the runner with the most cores and give the job most of them (CPUS); one
+# passes. Use after changing code that shares state between goroutines, and before a release. A race shows far more
+# readily when goroutines really run at once, so pick the runner with the most cores and give the job most of them (CPUS); one
 # pass proves little (one race here showed about 1 run in 30), which is what COUNT is for. `just test` and CI run without
 # the detector, so this recipe is the only place races are looked for.
 # The job (scripts/race-job.sh) puts the DuckDB the sink is tested with on the PATH, so the sink's query tests run and
