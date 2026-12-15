@@ -194,8 +194,9 @@ sink, and every runner would delete the telemetry it holds.
    step 1), any runner it reported on stderr as not reached has since been
    reached, and `./dist/darwin-arm64/allmyram hoard` shows `sink OLDNAME`
    on its `sink` line with every runner `up` (that needs DuckDB on
-   `OLDNAME` and a release of it that answers queries; otherwise check that
-   `/var/lib/allmyram-sink/data` there gains new files). `sudo journalctl -u allmyram-sink` on `OLDNAME`'s host shows
+   `OLDNAME` and a release of it that answers queries; otherwise, on `OLDNAME`'s host, count each runner's name in the newest
+   `/var/lib/allmyram-sink/data/metrics-*.jsonl` with `grep -c`, and again
+   a minute later: every count must grow). `sudo journalctl -u allmyram-sink` on `OLDNAME`'s host shows
    `runner list applied`.
 
 3. On the laptop, `./dist/darwin-arm64/allmyram remove collector-mac`. The

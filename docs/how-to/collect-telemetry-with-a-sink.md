@@ -450,9 +450,10 @@ in `client.json`.
    it did, invite and join it again), and `allmyram hoard` must show it on
    its `sink` line with every runner `up`. A runner shows `up` there once
    the new sink hears from it. That needs a sink that answers queries
-   (DuckDB, and a release with the Mac sink or later); for one that cannot,
-   check instead that its data directory gains new `logs-*.jsonl` and
-   `metrics-*.jsonl` files and that its log says `runner list applied`.
+   (DuckDB, and a release with the Mac sink or later). For one that
+   cannot, count each runner's name in the sink's newest `metrics-*.jsonl`
+   file with `grep -c`, and again a minute later: every runner's count
+   must grow.
 3. The sink you left keeps running unless you stop it: it dials the
    runners, they turn it away, and its log says so. It keeps the telemetry
    it collected, and the laptop still lists it in `client.json`.
