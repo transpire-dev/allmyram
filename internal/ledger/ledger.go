@@ -36,9 +36,9 @@ const MaxLineBytes = 16 << 10
 // logs are not its business.
 const MaxDetailBytes = 1 << 10
 
-// ErrCompress is wrapped by Append when the line was written but compressing
-// at least one finished week failed; the others were still compressed. Append
-// compresses only when its line begins the current week.
+// ErrCompress is wrapped by Append when the line was written but the
+// compression pass that follows the start of a week returned an error. Once
+// the pass is under way, a week that fails does not stop the others.
 var ErrCompress = errors.New("compress finished weeks")
 
 // ErrLineTooLong is returned by Append for a line that stays over MaxLineBytes

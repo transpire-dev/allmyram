@@ -218,13 +218,17 @@ func TestCompressFinishedCarriesOnPastAFailingWeek(t *testing.T) {
 	for _, w := range []time.Time{week48, week49, week50} {
 		writeWeek(t, l, w, jsonLine(t, KindSubmit, w, weekFile(w)))
 	}
-	// A directory where week 49's compressed file belongs makes that week fail.
-	if err := os.Mkdir(filepath.Join(l.dir, "2026-W49.jsonl.zst"), 0o700); err != nil {
-		t.Fatal(err)
+	week47 := week49.Add(-14 * 24 * time.Hour)
+	writeWeek(t, l, week47, jsonLine(t, KindSubmit, week47, "w47"))
+	// A directory where a week's compressed file belongs makes that week fail.
+	for _, w := range []string{"2026-W47", "2026-W49"} {
+		if err := os.Mkdir(filepath.Join(l.dir, w+".jsonl.zst"), 0o700); err != nil {
+			t.Fatal(err)
+		}
 	}
 	err := l.CompressFinished()
-	if err == nil || !strings.Contains(err.Error(), "2026-W49") {
-		t.Fatalf("err = %v, want one naming week 49", err)
+	if err == nil || !strings.Contains(err.Error(), "2026-W49") || !strings.Contains(err.Error(), "2026-W47") {
+		t.Fatalf("err = %v, want one naming weeks 47 and 49", err)
 	}
 	for _, w := range []string{"2026-W48", "2026-W50"} {
 		if !exists(filepath.Join(l.dir, w+".jsonl.zst")) || exists(filepath.Join(l.dir, w+".jsonl")) {

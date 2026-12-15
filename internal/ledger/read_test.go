@@ -147,8 +147,8 @@ func TestReadLineOfExactlyMaxLineBytes(t *testing.T) {
 	}
 	writeWeek(t, l, week50, line+jsonLine(t, KindEnded, week50, "b"))
 	lines := readAll(t, l, time.Time{})
-	if len(lines) != 2 || lines[1].Key != "b" {
-		t.Errorf("got %d lines, want 2", len(lines))
+	if got := keys(lines); len(lines) != 2 || lines[1].Key != "b" {
+		t.Errorf("got %d lines with keys %q, want 2 ending in b", len(lines), got)
 	}
 }
 
