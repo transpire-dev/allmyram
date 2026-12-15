@@ -47,9 +47,11 @@ An ending the sink gave has `end.from` `sink` and an `end.sink` object with
 `created`, `finished`, `memory_limit_bytes`, `used_gib_minutes`,
 `reserved_gib_minutes` and `core_minutes`, as in the sink's
 [`runs` query](sink-queries.md#runs); `used_gib_minutes` is left out when
-the sink did not give it. An ending only the sink gave has no `end.state`,
-which only this laptop sees. `runs` writes it to the ledger, and does
-not ask the sink about that run again.
+the sink did not give it. An ending only the sink gave has no `end.state`:
+that is the run's final state as the runner told a client that was
+watching the run, and the sink does not record it. `runs` writes the
+sink's ending to the ledger, and does not ask the sink about that run
+again.
 
 A run is in one of five states:
 
@@ -78,10 +80,10 @@ A run from another machine is listed only while it is `running` or
 | Field | Meaning |
 |---|---|
 | `name` | the sink's name in `client.json`; left out when the laptop has no sink |
-| `asked` | whether the sink was asked: `false` with `--no-sink` or when the laptop has no sink |
+| `asked` | whether the laptop set out to ask the sink: `false` with `--no-sink` or when the laptop has no sink. It is `true` when the day key was busy, though the query then stopped before it reached the sink |
 | `answered` | whether every query answered |
 | `day_key_busy` | `true` when the sink could not be asked because another `allmyram` process held the day key, as while it waits for Touch ID; `asked` is then `true`, `answered` `false`, and `error` says so. `false` otherwise |
-| `error` | why the sink, asked, did not answer, in words: an older sink's `the sink is too old to answer queries; upgrade it`, the sink's DuckDB line, `the sink is busy with other queries; try again`, an expired day key's (naming `allmyram renew-day-key`), or `the sink did not answer within 10s`. Present only when `asked` is true and `answered` false |
+| `error` | why the sink, asked, did not answer, in words: an older sink's `the sink is too old to answer queries; upgrade it`, the sink's DuckDB line, `the sink is busy with other queries; try again`, an expired day key's (naming `allmyram renew-day-key`), `the day key is in use by another allmyram process, which may be waiting for Touch ID` (with `day_key_busy` true), or `the sink did not answer within 10s`. Present only when `asked` is true and `answered` false |
 | `skipped` | why the sink was not asked, in words: `not asked (--no-sink)`, or `the laptop has no sink`, also when it has no client config. Present only when `asked` is false |
 
 A reader warns only when `asked` is true and `answered` false.

@@ -328,7 +328,7 @@ The table has these columns:
 | `STATE` | the run's state, as below |
 | `RUN` | the run ID, `-` for a refused submit, or `key` and the submit's idempotency key for a run with no reply |
 | `TIME` | how long the run took, or has run so far, as `45s`, `12m` or `1h04m`; `-` when not known |
-| `MEMORY` | the run's peak memory, or for a running run its memory at the latest heartbeat, as `31.8 MiB`; `-` when not known |
+| `MEMORY` | the run's peak memory, or for a `running` or `unknown` run its memory at its runner's latest heartbeat, as `31.8 MiB`; `-` when not known |
 | `REPO` | the last element of the origin's path without a trailing `.git` (`x` for `git@example.org:team/x.git`); when the origin gives no name, or there is none, the last element of the repo's path; `-` when neither gives a name, as for a run this laptop did not submit |
 | `COMMAND` | the command, joined with spaces and cut to 40 characters with `…`; `sent from elsewhere` for a run from another machine; `-` for a run this laptop did not submit that one `attach` saw end |
 
@@ -364,7 +364,7 @@ instead. The reasons an owner will meet:
 | `sink "NAME": query: DuckDB is not installed where the sink can run it ...` | put the DuckDB CLI on the sink (see [Collect telemetry with a sink](../how-to/collect-telemetry-with-a-sink.md#let-the-laptop-ask-the-sink)) |
 | `the day key has expired; ...`, naming `allmyram renew-day-key` | run `allmyram renew-day-key` at a terminal; `runs` never prompts for it |
 | `sink "NAME": query: the sink is busy with other queries; try again` | other queries hold every slot on the sink; try again in a moment |
-| `the day key is in use by another allmyram process, which may be waiting for Touch ID` | another `allmyram` command holds the day key, as while it waits for Touch ID; answer or end it, then try again. The sink was not asked |
+| `the day key is in use by another allmyram process, which may be waiting for Touch ID` | another `allmyram` command holds the day key, as while it waits for Touch ID; answer or end it, then try again. The query stopped before it reached the sink; in JSON, `asked` is `true` and `day_key_busy` is `true` |
 | `the sink did not answer within 10s` | the sink is asleep, off or out of reach; try again later |
 
 Nothing is said with `--no-sink`, or when the laptop has no sink, as with no
