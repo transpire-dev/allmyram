@@ -53,20 +53,24 @@ var line = []byte(strings.Repeat("x", 199) + "\n")
 // openFDs counts the process's open descriptors.
 func openFDs() int { return len(fdSet()) }
 
-// fdSet is the process's open descriptor numbers, less the one it reads
-// /dev/fd through, so a number that descriptor happens to take is not seen as
-// opened or closed.
+// fdSet is the process's open descriptor numbers. Reading /dev/fd takes a
+// descriptor of its own, and on macOS a second one, so the listing is checked
+// again after the directory is closed and only those still open are kept;
+// otherwise a number the reading happens to take would show as opened.
 func fdSet() map[string]bool {
 	d, err := os.Open("/dev/fd")
 	if err != nil {
 		return nil
 	}
-	defer d.Close()
 	names, _ := d.Readdirnames(-1)
-	own := strconv.Itoa(int(d.Fd()))
+	d.Close()
 	set := map[string]bool{}
 	for _, n := range names {
-		if n != own {
+		fd, err := strconv.Atoi(n)
+		if err != nil {
+			continue
+		}
+		if _, err := unix.FcntlInt(uintptr(fd), unix.F_GETFD, 0); err == nil {
 			set[n] = true
 		}
 	}

@@ -2,7 +2,7 @@
 
 **Result (fsnotify): one watch on the ledger directory reports each kind of change the ledger
 makes, on both systems, and costs nothing while idle.** A single append gave one event, on macOS
-(kqueue) and Linux (inotify); 100 appends in a loop gave 76 to 100, never more than 100; ten idle seconds
+(kqueue) and Linux (inotify); 100 appends in a loop gave 62 to 100, never more than 100; ten idle seconds
 gave none. `chmod` gives a `Chmod` event on both. On macOS fsnotify holds an open descriptor for
 every file in the watched directory, as its documentation says, `compress.lock` included; on
 Linux it holds one inotify descriptor whatever the directory holds. Two things the plan did not
@@ -29,8 +29,8 @@ limit, as a follow stream will?
 `spike/fsnotify_ledger/main.go`, with `github.com/fsnotify/fsnotify` v1.10.1, adds one watch on
 a fresh directory and runs six cases, each on its own week file, logging each event (op, name,
 time since the case started) and, before and after each case, `len(WatchList())` and the open
-descriptors (the entries of `/dev/fd`, less the descriptor they are read through; on macOS one
-more descriptor of the reading itself stays in the count, the same in every sample). Week files
+descriptors (the entries of `/dev/fd` still open after the listing is closed, so the reading's
+own descriptors, two on macOS, are not counted). Week files
 W01, W02, W04 and W05 exist, one line each, before the watch is added, as last week's and this
 week's would when `watch` starts. Each case waits one second after its last write before its
 events are read; the idle case waits ten.
@@ -57,30 +57,31 @@ forbid. Without `-observe` the test skips, so `just test` stays quick.
 
 ### macOS (kqueue)
 
-Before the watcher 4 descriptors; after `NewWatcher` 7 (fsnotify's kqueue and its pipe pair);
-after `Add(dir)` with four files in the directory, 12: the directory and one per file.
-`WatchList` was 1 before and after every case. The figures are from the last run; earlier runs
-before two fixes to the spike's output agreed, apart from the burst's count.
+Before the watcher 3 descriptors (stdin, stdout, stderr); after `NewWatcher` 6 (fsnotify's kqueue
+and its pipe pair); after `Add(dir)` with four files in the directory, 11: the directory and one
+per file. `WatchList` was 1 before and after every case. The figures are from the last run;
+earlier runs, before fixes to how the spike counts and prints, agreed apart from the burst's
+count and the offset of one more descriptor of the `/dev/fd` reading.
 
 | Case | Events seen | Ops | Count | Descriptors before → after |
 |---|---|---|---|---|
-| One append | WRITE W01 at +24 µs | WRITE | 1 | 12 → 13 (the second kqueue, below) |
-| 100 appends | WRITE W02, one per line from +0.1 ms to +3 ms | WRITE | 100 (other runs: 100, 99, 99, 87) | 13 → 13 |
-| New file, written in the same `open` | CREATE W03 at +233 µs | CREATE | 1 | 13 → 14 (W03) |
-| Compression | CREATE `compress.lock`; CREATE, REMOVE `.2026-W04.jsonl.zst<random>`; CREATE `2026-W04.jsonl.zst`; REMOVE `2026-W04.jsonl` | CREATE ×3, REMOVE ×2 | 5 | 14 → 15 (`compress.lock` and the `.zst` opened, plain W04 closed) |
-| `chmod 0200`, then an append | CHMOD W05 at +42 µs, WRITE W05 at +301 ms | CHMOD, WRITE | 2 | 15 → 15 |
-| Ten idle seconds | none | | 0 | 15 → 15 |
+| One append | WRITE W01 at +76 µs | WRITE | 1 | 11 → 12 (the second kqueue, below) |
+| 100 appends | WRITE W02 | WRITE | 62 (other runs: 100, 100, 100, 99, 99, 87) | 12 → 12 |
+| New file, written in the same `open` | CREATE W03 at +238 µs | CREATE | 1 | 12 → 13 (W03) |
+| Compression | CREATE `compress.lock`; CREATE, REMOVE `.2026-W04.jsonl.zst<random>`; REMOVE `2026-W04.jsonl`; CREATE `2026-W04.jsonl.zst` (this pair came in the other order in other runs) | CREATE ×3, REMOVE ×2 | 5 | 13 → 14 (`compress.lock` opened; the `.zst` took the number the plain W04 gave back) |
+| `chmod 0200`, then an append | CHMOD W05 at +41 µs, WRITE W05 at +301 ms | CHMOD, WRITE | 2 | 14 → 14 |
+| Ten idle seconds | none | | 0 | 14 → 14 |
 
 At the end `lsof` showed the directory and each of the six files in it (five week files and
 `compress.lock`) open read-only, the plain W04 no longer among them, and two kqueues. After
-`Close`: 5.
+`Close`: 4, the three standard descriptors and the second kqueue.
 
 - **One descriptor per file**, as fsnotify's documentation says ("if you're watching a directory
   with five files then that's six file descriptors"). A new file adds one, a removed file gives
   its back, and the compression's net +1 is `compress.lock` and the `.zst` (new) less the plain
   file (removed). `lsof` names each descriptor the spike saw opened.
 - **A second kqueue** opened during the first case in every run, did not grow after it, and was
-  still open after `Close` (4 before the watcher, 5 after `Close`), so it is not the watch's. It
+  still open after `Close` (3 before the watcher, 4 after `Close`), so it is not the watch's. It
   is most likely the Go runtime's network poller, which starts on the first timer, and the first
   case's one-second wait is the program's first `time.Sleep`; that is inferred, not traced. A
   descriptor count taken before a program's first timer is one short of one taken after.
@@ -94,11 +95,11 @@ Before the watcher 6 descriptors; after `NewWatcher` 7 (the inotify descriptor);
 
 | Case | Events seen | Ops | Count | Descriptors before → after |
 |---|---|---|---|---|
-| One append | WRITE W01 at +31 µs | WRITE | 1 | 7 → 7 |
-| 100 appends | WRITE W02, +0.06 ms to +0.9 ms | WRITE | 76 (other runs: 77, 84) | 7 → 7 |
-| New file, written in the same `open` | CREATE W03, WRITE W03 | CREATE, WRITE | 2 | 7 → 7 |
+| One append | WRITE W01 at +30 µs | WRITE | 1 | 7 → 7 |
+| 100 appends | WRITE W02, within about 1 ms | WRITE | 82 (other runs: 77, 84, 76) | 7 → 7 |
+| New file, written in the same `open` | CREATE W03 at +84 µs, WRITE W03 at +86 µs | CREATE, WRITE | 2 | 7 → 7 |
 | Compression | CREATE `compress.lock`; CREATE ×2, REMOVE `.2026-W04.jsonl.zst<random>`; CREATE `2026-W04.jsonl.zst`; REMOVE `2026-W04.jsonl` | CREATE ×4, REMOVE ×2 | 6 | 7 → 7 |
-| `chmod 0200`, then an append | CHMOD W05 at +66 µs, WRITE W05 at +301 ms | CHMOD, WRITE | 2 | 7 → 7 |
+| `chmod 0200`, then an append | CHMOD W05 at +62 µs, WRITE W05 at +301 ms | CHMOD, WRITE | 2 | 7 → 7 |
 | Ten idle seconds | none | | 0 | 7 → 7 |
 
 After `Close`: 6. The process's descriptors at the end, from `/dev/fd`: stdin, stdout, stderr,
@@ -113,7 +114,7 @@ before the watcher, since the test framework had already used timers).
   real pending file was written in the temporary directory and renamed into the ledger
   directory, which is the `CREATE 2026-W04.jsonl.zst`. Where the two differ, the pending file is
   made in the ledger directory itself and shows as one more hidden name.
-- One append gave one event. 100 appends gave 76 to 100 events in all; the spike counts them in
+- One append gave one event. 100 appends gave 62 to 100 events in all; the spike counts them in
   aggregate and does not tie an event to a write, so it shows a burst was never reported as more
   events than writes, not which writes each event stands for.
 
@@ -136,10 +137,10 @@ go test -tags integration -run TestHolderKeepsAQuietStreamOpenToASink -v ./inter
 
 | Finding | Seen | Changes |
 |---|---|---|
-| An append to a file in the watched directory gives no event on either system | No: every append gave an event on both | Nothing; the single directory watch works |
+| An append to a file in the watched directory gives no event on either system | No: a single append gave one event on each system, and every case that wrote to a file gave events for it (bursts counted in aggregate) | Nothing; the single directory watch works |
 | kqueue holds one descriptor per file in the directory | Yes, on macOS, `compress.lock` included; on Linux, none | Task 4's leak test checks descriptors over appends and failed reads only, and `TestWatchAcrossAWeekTurn` expects exactly one more for each new file on darwin, none on linux. A real week turn through `ledger.Append` also compresses the old week, which on the first turn makes `compress.lock` (one more file) and swaps the plain file for its `.zst` (no change) |
 | `chmod` gives an event | Yes, on both | Task 4's loop ignores events whose only op is `Chmod` |
-| One append gives several events | No: one append, one event; 100 appends, 76 to 100 events | None: the 100 ms gathering absorbs them; the burst test stays |
+| One append gives several events | No: one append, one event; 100 appends, 62 to 100 events | None: the 100 ms gathering absorbs them; the burst test stays |
 | (new) A new file gives only `Create` on macOS | Yes | Task 4's loop must read on `Create` as well as `Write` |
 | (new) A second kqueue opens on macOS during the first case and outlives `Close` | Yes | Task 4's leak test takes its starting count after the process has used a timer (a test binary has, by the time a test runs), or it may see one more on darwin |
 | The quiet stream is cut, or the holder closes its Client while it is open | Not known: not run | Task 7 waits on this run |
