@@ -137,16 +137,20 @@ func serveSink(ctx context.Context, name, stateDir string, storeOpts sink.StoreO
 	if err != nil {
 		return err
 	}
+	log := slog.Default()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	// The hub is made before the store, which hands it each batch it writes.
+	hub := sink.NewHub(sink.HubOptions{Log: log})
+	go hub.Run(ctx)
+	storeOpts.Hub = hub
 	store, err := sink.OpenStore(storeOpts)
 	if err != nil {
 		return err
 	}
-	log := slog.Default()
 	querier := &sink.Querier{Dir: storeOpts.Dir, DuckDB: duckDB}
 	warnIfNoDuckDB(log, querier)
 
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
 	clientKeyPath := filepath.Join(stateDir, sinkClientKeyFile)
 	pool := &sink.Pool{
 		Dial: func(ctx context.Context, addr tailcat.Addr) (net.Conn, error) {
@@ -167,7 +171,7 @@ func serveSink(ctx context.Context, name, stateDir string, storeOpts sink.StoreO
 		HostCert:    st.hostCert,
 		Revocations: st.revocations,
 		Store:       runner.FileStore{Config: runner.Config{StateDir: stateDir}},
-		Commands:    sinkCommands(ctx, runnersPath, pool, log, querier.Run, sinkQueryLimits),
+		Commands:    sinkCommands(ctx, runnersPath, pool, hub, log, querier.Run, sinkQueryLimits),
 		OneAtATime:  sinkOneAtATime,
 		Log:         log,
 	})
@@ -231,10 +235,11 @@ type queryFunc func(ctx context.Context, req sinkquery.Request) ([]byte, error)
 //
 //	runner-list           the whole runner list as JSON on stdin; saves it and applies it
 //	query NAME [ARG...]   a named query over the telemetry; rows as JSON lines
+//	follow                what hub hears, as it hears it; sinkquery.FollowLines
 //
 // Collectors the list starts run until ctx is done. A query waits for a
 // slot and runs within limits.
-func sinkCommands(ctx context.Context, runnersPath string, pool *sink.Pool, log *slog.Logger, query queryFunc, limits queryLimits) map[string]sshsrv.Handler {
+func sinkCommands(ctx context.Context, runnersPath string, pool *sink.Pool, hub *sink.Hub, log *slog.Logger, query queryFunc, limits queryLimits) map[string]sshsrv.Handler {
 	// mu keeps the saved list and the applied one the same when two lists
 	// arrive at once.
 	var mu sync.Mutex
@@ -255,6 +260,22 @@ func sinkCommands(ctx context.Context, runnersPath string, pool *sink.Pool, log 
 			}
 			log.Info("query answered", append(attrs, "bytes", len(out))...)
 			_, err = s.Stdout().Write(out)
+			return err
+		},
+		sinkquery.FollowCommand: func(ctx context.Context, s sshsrv.Session) error {
+			if len(s.Args()) != 0 {
+				return errors.New("usage: follow")
+			}
+			w := &followerWriter{s: s, joined: func() { log.Info("follower joined", "client", s.KeyID()) }}
+			err := hub.Serve(ctx, w)
+			switch {
+			case errors.Is(err, sinkquery.ErrTooManyFollowers):
+				log.Info("follower refused", "client", s.KeyID(), "reason", err)
+			case err == nil:
+				log.Info("follower left", "client", s.KeyID(), "reason", "the session ended")
+			default:
+				log.Info("follower left", "client", s.KeyID(), "reason", err)
+			}
 			return err
 		},
 		"runner-list": func(_ context.Context, s sshsrv.Session) error {
@@ -283,6 +304,23 @@ func sinkCommands(ctx context.Context, runnersPath string, pool *sink.Pool, log 
 		},
 	}
 }
+
+// followerWriter is a follower's stream for the hub: it writes to the
+// session's stdout, and closing it closes the session, which ends a write
+// blocked on a laptop that does not read. The hub's first write, the
+// snapshot, is when the follower has joined, so it calls joined then.
+type followerWriter struct {
+	s      sshsrv.Session
+	joined func()
+	once   sync.Once
+}
+
+func (w *followerWriter) Write(p []byte) (int, error) {
+	w.once.Do(w.joined)
+	return w.s.Stdout().Write(p)
+}
+
+func (w *followerWriter) Close() error { return w.s.Close() }
 
 // errBusy is a query's answer when no slot came free in time.
 var errBusy = errors.New("query: the sink is busy with other queries; try again")
