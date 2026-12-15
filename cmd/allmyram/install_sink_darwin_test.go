@@ -222,6 +222,19 @@ func TestSinkInstallRefusesARenameWithoutJoin(t *testing.T) {
 	if readFile(t, e.sinkPlist()) != plist || strings.TrimSpace(readFile(t, e.sinkPath("sink-name"))) != "collector" {
 		t.Error("a refused rename changed the plist or the stored name")
 	}
+	// A rename the laptop refuses keeps the old name, so a rerun with no
+	// flags still matches the certificate.
+	setInstallJoin(t, func(context.Context, join.Invite, join.RunnerParams, string, string, io.Writer, io.Writer) ([]byte, error) {
+		return nil, join.ErrRefused
+	})
+	if code, _, _ := e.joinSink(t, h.inv, "--name", "other"); code != 1 {
+		t.Fatalf("a refused rename: exit %d, want 1", code)
+	}
+	if code, out, errs := e.installSink(t); code != 0 || readFile(t, e.sinkPlist()) != plist {
+		t.Errorf("rerun after a refused rename: exit %d, plist changed %v\nstdout: %s\nstderr: %s", code, readFile(t, e.sinkPlist()) != plist, out, errs)
+	}
+
+	joinOverPipe(t, h)
 	if code, out, errs := e.joinSink(t, h.inv, "--name", "other"); code != 0 {
 		t.Fatalf("rename with --join = %d\nstdout: %s\nstderr: %s", code, out, errs)
 	}
@@ -301,6 +314,9 @@ func TestSinkInstallJoinFailures(t *testing.T) {
 	}
 	if exists(e.sinkPath("state", "trust.json")) || exists(e.sinkPlist()) {
 		t.Error("a refused join left trust.json or the sink's plist")
+	}
+	if got, _ := readStored(e.sinkPath("sink-name")); got != "collector" {
+		t.Errorf("after a refused first join the stored name is %q, want collector for the rerun", got)
 	}
 
 	sinkJoined(t, e, h)

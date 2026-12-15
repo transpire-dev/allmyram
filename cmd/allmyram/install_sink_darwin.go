@@ -115,8 +115,16 @@ func runSinkInstall(flags *flag.FlagSet, in installInputs, noLaunchd bool, stdin
 			return fail(err)
 		}
 	}
-	if err := applySinkInstall(l, name); err != nil {
+	if err := applySinkInstall(l); err != nil {
 		return fail(err)
+	}
+	storeName := func() error { return hosttrust.WriteFileAtomic(l.nameFile(), []byte(name+"\n"), 0o600) }
+	// A joined sink's rename is stored once the rejoin succeeds: a join the
+	// laptop refused leaves the name its certificate holds.
+	if inv == nil || !l.joined() {
+		if err := storeName(); err != nil {
+			return fail(err)
+		}
 	}
 	if inv != nil {
 		// As for the runner: a sink joined before, whose certificate a failed
@@ -143,6 +151,9 @@ func runSinkInstall(flags *flag.FlagSet, in installInputs, noLaunchd bool, stdin
 				}
 			}
 			return fail(fmt.Errorf("the join failed: %w; %s. Run allmyram invite --sink on the laptop for a new invite and rerun with --join", err, msg))
+		}
+		if err := storeName(); err != nil {
+			return fail(err)
 		}
 	}
 	if !l.joined() {
@@ -224,9 +235,9 @@ func onPATH(path, name string) bool {
 	return false
 }
 
-// applySinkInstall makes the sink's directories, copies this binary into
-// place and stores the name, short of the join and the agent.
-func applySinkInstall(l sinkLayout, name string) error {
+// applySinkInstall makes the sink's directories and copies this binary
+// into place, short of the join, the name and the agent.
+func applySinkInstall(l sinkLayout) error {
 	for _, dir := range []string{l.root, filepath.Dir(l.binary()), l.state(), l.data()} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return err
@@ -240,10 +251,7 @@ func applySinkInstall(l sinkLayout, name string) error {
 			return err
 		}
 	}
-	if err := copySelf(l.binary()); err != nil {
-		return err
-	}
-	return hosttrust.WriteFileAtomic(l.nameFile(), []byte(name+"\n"), 0o600)
+	return copySelf(l.binary())
 }
 
 // joinSinkInstall joins the sink by invite, as `allmyram join --sink` does
