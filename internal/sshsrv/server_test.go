@@ -715,13 +715,23 @@ func TestOneAtATimeRechecksExpiryAfterWaiting(t *testing.T) {
 
 	first := startCommand(t, c, "slow")
 	slow.waitStarted(t, "the first on the connection")
-	waiter := startCommand(t, c, "slow")
+	waiter, err := c.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var waiterErr strings.Builder
+	waiter.Stderr = &waiterErr
+	if err := waiter.Start("slow"); err != nil {
+		t.Fatal(err)
+	}
 	slow.staysWaiting(t, "a second on the same connection while the first runs")
 	r.clock.Set(r.pastDayKey())
 	slow.release <- struct{}{}
 	waitSession(t, first)
-	if err := waiter.Wait(); err == nil {
-		t.Error("the waiting command succeeded after the certificate expired")
+	slow.staysWaiting(t, "the waiter's turn came after the certificate expired")
+	err = waiter.Wait()
+	if ee, ok := errors.AsType[*ssh.ExitError](err); !ok || ee.ExitStatus() != 1 || strings.TrimSpace(waiterErr.String()) != reasonExpired {
+		t.Errorf("the waiter: %v, stderr %q; want exit status 1 and %q", err, waiterErr.String(), reasonExpired)
 	}
 	if _, _, runs := slow.counts(); runs != 1 {
 		t.Errorf("slow ran %d times, want 1", runs)
