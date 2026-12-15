@@ -167,9 +167,27 @@ func (q *runsQuery) read(since time.Time) {
 // selectRuns folds q.lines and keeps the runs in Since's window that pass
 // the Runner and RepoKey filters.
 func (q *runsQuery) selectRuns() []Run {
+	// A run is in the window by this laptop's own lines. The sink's endings
+	// are timed by the runner's clock, which may be behind the laptop's:
+	// they must not move a run this laptop saw out of the window it saw it
+	// in. A run with no line of its own has only the sink's time.
+	var own []ledger.Line
+	for _, l := range q.lines {
+		if l.Kind != ledger.KindEnded || l.End == nil || l.End.From != ledger.FromSink {
+			own = append(own, l)
+		}
+	}
+	seen := map[string]time.Time{}
+	for _, r := range ledger.Runs(own) {
+		seen[runIdentity(r)] = r.Earliest()
+	}
 	var runs []Run
 	for _, r := range ledger.Runs(q.lines) {
-		if windowTime(r).Before(q.f.Since) ||
+		at, ok := seen[runIdentity(r)]
+		if !ok {
+			at = r.Earliest()
+		}
+		if at.Before(q.f.Since) ||
 			q.f.Runner != "" && r.Runner != q.f.Runner ||
 			q.f.RepoKey != "" && (r.Submit == nil || r.Submit.RepoKey != q.f.RepoKey) {
 			continue
@@ -179,19 +197,12 @@ func (q *runsQuery) selectRuns() []Run {
 	return runs
 }
 
-// windowTime is the time that puts a run in Since's window: its earliest
-// time by this laptop's clock, the submit's or else the start's. A run with
-// neither has only an ending, and its time. The sink's ending is timed by
-// the runner's clock, which may be behind the laptop's: it must not move a
-// run this laptop sent out of the window it was sent in.
-func windowTime(r ledger.Run) time.Time {
-	switch {
-	case r.Submitted != nil:
-		return *r.Submitted
-	case r.Started != nil:
-		return *r.Started
+// runIdentity names a run of the ledger by its run ID, else its key.
+func runIdentity(r ledger.Run) string {
+	if r.RunID != "" {
+		return "run " + r.RunID
 	}
-	return r.Earliest()
+	return "key " + r.Key
 }
 
 // askEndings asks the sink how each of runs ended that the ledger has no

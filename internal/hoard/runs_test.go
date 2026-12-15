@@ -910,3 +910,18 @@ func TestRunsReadsOlderWeeksOnlyForARunItCouldList(t *testing.T) {
 		}
 	}
 }
+
+func TestRunsKeepsAnAttachedRunWhoseRunnerClockIsBehind(t *testing.T) {
+	// This laptop saw only the end of the run, by attaching to it; the
+	// runner's clock says it ended before Since.
+	f := &fakeLaptop{sink: "collector", answer: sinkWith(t, []sinkquery.RunEnd{{
+		Runner: "alpha", RunID: rid(1), Reason: "Completed", Created: testNow.Add(-3 * time.Hour), Finished: testNow.Add(-2 * time.Hour),
+	}}, nil)}
+	h := newTestHoard(t, f, testNow)
+	appendLines(t, h, clientEndLine("", rid(1), "alpha", testNow.Add(-30*time.Minute), ledger.End{Reason: "Completed"}))
+
+	list := h.Runs(context.Background(), RunsFilter{Since: testNow.Add(-time.Hour)})
+	if len(list.Runs) != 1 || list.Runs[0].End == nil || list.Runs[0].End.From != ledger.FromSink {
+		t.Errorf("runs = %s; want the run with the sink's ending", mustJSON(t, list.Runs))
+	}
+}
