@@ -134,11 +134,13 @@ func weekFile(t time.Time) string {
 }
 
 // Append writes line to the file for its week, setting its time to now when
-// zero. A line over MaxLineBytes loses the end of its command.
+// zero, and writing it in UTC. A line over MaxLineBytes loses the end of its
+// command.
 func (l *Ledger) Append(line Line) error {
 	if line.Time.IsZero() {
 		line.Time = l.now()
 	}
+	line.Time = line.Time.UTC()
 	b, err := marshalCapped(line)
 	if err != nil {
 		return err

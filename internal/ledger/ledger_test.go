@@ -5,6 +5,7 @@ package ledger
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"os"
@@ -122,6 +123,29 @@ func TestAppendSetsZeroTime(t *testing.T) {
 	}
 	if !got.Time.Equal(l.now()) {
 		t.Errorf("time %v, want %v", got.Time, l.now())
+	}
+}
+
+// Lines are written in UTC, whatever the clock's zone or the caller's time.
+func TestAppendWritesUTC(t *testing.T) {
+	l, dir := openLedger(t)
+	pst := time.FixedZone("PST", -8*3600)
+	l.now = func() time.Time { return time.Date(2026, 12, 14, 9, 0, 0, 0, pst) }
+	if err := l.Append(Line{Kind: KindStarted, RunID: "r1"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Append(Line{Kind: KindStarted, RunID: "r2", Time: time.Date(2026, 12, 14, 8, 0, 0, 0, pst)}); err != nil {
+		t.Fatal(err)
+	}
+	lines := readLines(t, filepath.Join(dir, "ledger", "2026-W51.jsonl"))
+	want := []string{`"time":"2026-12-14T17:00:00Z"`, `"time":"2026-12-14T16:00:00Z"`}
+	if len(lines) != len(want) {
+		t.Fatalf("%d lines, want %d", len(lines), len(want))
+	}
+	for i, w := range want {
+		if !bytes.Contains(lines[i], []byte(w)) {
+			t.Errorf("line %d %s; want %s", i, lines[i], w)
+		}
 	}
 }
 
