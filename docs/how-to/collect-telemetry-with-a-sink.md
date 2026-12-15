@@ -84,6 +84,10 @@ and `deploy/linux/sink.sql`:
 duckdb -init sink.sql
 ```
 
+DuckDB needs at least one metrics file and one logs file in the data
+directory. A sink that has not yet heard from a runner has neither, so
+DuckDB stops with `No files found`.
+
 - `from runners;` shows each runner's last heartbeat.
 - `from jobs(24);` shows the jobs that ended in the last 24 hours, by
   outcome.
