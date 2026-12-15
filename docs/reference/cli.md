@@ -315,7 +315,7 @@ The table has these columns:
 | `RUNNER` | the runner, or `-` when none is known |
 | `STATE` | the run's state, as below |
 | `RUN` | the run ID, `-` for a refused submit, or `key` and the submit's idempotency key for a run with no reply |
-| `REPO` | the last element of the origin's path without a trailing `.git` (`x` for `git@example.org:team/x.git`); for an origin with no path, or none, the last element of the repo's path; `-` when neither gives a name, as for a run this laptop did not submit (one `attach` saw end) |
+| `REPO` | the last element of the origin's path without a trailing `.git` (`x` for `git@example.org:team/x.git`); when the origin gives no name, or there is none, the last element of the repo's path; `-` when neither gives a name, as for a run this laptop did not submit (one `attach` saw end) |
 | `COMMAND` | the command, joined with spaces and cut to 40 characters with `…`; `-` for a run this laptop did not submit |
 
 A run is in one of three states:
@@ -341,17 +341,21 @@ With `--json`, each line is one object. Control characters in the table show as 
 | `runner` | the runner |
 | `state` | `no_reply`, `started` or `ended` |
 | `submitted`, `started`, `ended` | times of the submit, the runner's answer and the end |
-| `submit` | what was submitted: `repo_path`, `repo_key`, `origin`, `branch`, `snapshot`, `service` and `compose_files` (the Compose service the job ran in, and the Compose files that discovery, `--compose-file` or `COMPOSE_FILE` chose, in merge order and named from the repo's top level; files they `include` or `extends` are not listed. Both are absent for a job from the flags alone), `image`, `entrypoint`, `command`, `command_truncated`, `services` (each `name` and `image`), `limits`, `time_limit_seconds`, `gpu` and `client_version` |
+| `submit` | what was submitted: `repo_path`, `repo_key`, `origin`, `branch`, `snapshot`, `service` and `compose_files` (the Compose service chosen for the job, and the Compose files that discovery, `--compose-file` or `COMPOSE_FILE` chose, in merge order and named from the repo's top level; files they `include` or `extends` are not listed. Both are absent for a job from the flags alone), `image`, `entrypoint`, `command`, `command_truncated`, `services` (each `name` and `image`), `limits`, `time_limit_seconds`, `gpu` and `client_version` |
 | `end` | how it ended: `state`, `reason`, `exit_code`, `detail`, `detail_truncated`, `usage` (as in [`status` output](#allmyram-status-output)) and `from`. A failure detail over 1 KiB is cut to 1 KiB, and `detail_truncated` is then true |
 
 The ledger is the directory `ledger/` in the config directory, mode 0700,
 with a file for each ISO week of the line's time in UTC, such as
-`2026-W51.jsonl` (mode 0600). Every `run` and `attach` appends to it. Once
+`2026-W51.jsonl` (mode 0600). `run` appends a line as it sends the submit
+and another when the runner answers, and `run` and `attach` each append one
+when they see a run end. Once
 a week is over, the next write compresses it with zstd to
 `2026-W50.jsonl.zst`; the current week stays plain text. Nothing prunes the
 ledger, so its weeks stay until you delete them. It holds each job's
-command and repo path, but no environment values: neither the job's `--env`
-nor a service's. A command over 16 KiB is cut and marked
+command and repo path, but not the job's or its services' environment: not
+`--env`, not `environment:`. A value Compose interpolated into a field the
+ledger keeps, such as the image or the command, is kept as it was resolved.
+A command over 16 KiB is cut and marked
 `command_truncated`. Line times are in UTC; the table shows them in local
 time.
 
