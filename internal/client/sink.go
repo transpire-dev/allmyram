@@ -7,8 +7,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"strings"
 
+	"allmyram.org/internal/sinkquery"
 	"allmyram.org/internal/trust"
 )
 
@@ -41,4 +44,24 @@ func (c *Client) SendRunnerList(ctx context.Context, runners []ListedRunner) err
 	}
 	_, err = c.call(ctx, "runner-list", bytes.NewReader(body))
 	return err
+}
+
+// Query runs one named query on the sink and returns its rows as JSON
+// lines. It fails before dialling for a request that does not validate or a
+// client that is not a sink's. It obeys ctx throughout. Its errors name the
+// sink once (`sink "collector": ...`); an older sink's wraps
+// sinkquery.ErrUnsupported.
+func (c *Client) Query(ctx context.Context, req sinkquery.Request) ([]byte, error) {
+	if c.role != trust.RoleSink {
+		return nil, fmt.Errorf("%q is not a sink, so it answers no queries", c.name)
+	}
+	if err := req.Validate(); err != nil {
+		return nil, err
+	}
+	out, err := c.call(ctx, "query "+strings.Join(req.Args(), " "), bytes.NewReader(req.Stdin()))
+	var refused refusalError
+	if errors.As(err, &refused) && refused.status == unknownCommand {
+		return nil, fmt.Errorf("%s: %w", c.member(), sinkquery.ErrUnsupported)
+	}
+	return out, err
 }

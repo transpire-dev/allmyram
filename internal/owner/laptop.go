@@ -170,6 +170,23 @@ func (l *Laptop) CurrentDayKey() (trust.DayKey, error) {
 	return day, err
 }
 
+// RefreshClientCert makes the client certificate follow the current day
+// key, as EnsureClientCert does, but never asks the owner key for anything:
+// a missing or expired day key is an error that names `allmyram renew-day-key`.
+func (l *Laptop) RefreshClientCert() error {
+	day, err := l.CurrentDayKey()
+	if err != nil {
+		return fmt.Errorf("%w (or run `%s`)", err, l.command("renew-day-key"))
+	}
+	ownerPub, err := l.Dir.OwnerPub()
+	if err != nil {
+		return err
+	}
+	// Outside CurrentDayKey's lock: a renewal racing this only means the
+	// next call signs again.
+	return l.signClientCert(ownerPub, day, l.Now())
+}
+
 // signClientCert signs the client key with day unless the saved certificate
 // already comes from this day key and lasts as long.
 func (l *Laptop) signClientCert(ownerPub ssh.PublicKey, day trust.DayKey, now time.Time) error {

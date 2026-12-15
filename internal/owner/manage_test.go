@@ -39,6 +39,9 @@ type runnerNet struct {
 	l      *Laptop
 	mu     sync.Mutex
 	byAddr map[string]*testRunner
+	// sinkQuery, if set before addSink, is the query command the sink
+	// offers; without it the sink is one older than query.
+	sinkQuery sshsrv.Handler
 }
 
 // testRunner is one runner of a runnerNet.
@@ -141,10 +144,11 @@ func (n *runnerNet) addSinkWithCert(name string, hostKey ssh.Signer, cert *ssh.C
 	t := n.t
 	t.Helper()
 	lists := &runnerLists{}
-	r := n.serve(name, hostKey, cert, sshsrv.Config{
-		Role:     trust.RoleSink,
-		Commands: map[string]sshsrv.Handler{"runner-list": lists.handle},
-	})
+	commands := map[string]sshsrv.Handler{"runner-list": lists.handle}
+	if n.sinkQuery != nil {
+		commands["query"] = n.sinkQuery
+	}
+	r := n.serve(name, hostKey, cert, sshsrv.Config{Role: trust.RoleSink, Commands: commands})
 	r.lists = lists
 	node := key.NewNode().Public()
 	must(t, n.l.Dir.UpdateConfig(func(c *laptopdir.Config) error {

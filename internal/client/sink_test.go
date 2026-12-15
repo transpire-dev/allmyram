@@ -5,7 +5,11 @@ package client
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"io"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -15,14 +19,15 @@ import (
 	"tailscale.com/types/key"
 
 	"allmyram.org/internal/laptopdir"
+	"allmyram.org/internal/sinkquery"
 	"allmyram.org/internal/sshsrv"
 	"allmyram.org/internal/trust"
 )
 
 // serveSink serves, on loopback, an sshsrv in role sink named name, with a
-// host certificate from the rig's day key, and returns its address, its
-// host key and its store.
-func (g *rig) serveSink(name string) (string, ssh.PublicKey, *recordingStore) {
+// host certificate from the rig's day key and commands (nil for none), and
+// returns its address, its host key and its store.
+func (g *rig) serveSink(name string, commands map[string]sshsrv.Handler) (string, ssh.PublicKey, *recordingStore) {
 	g.t.Helper()
 	hostKey := newSigner(g.t)
 	cert, err := g.day.SignHost(hostKey.PublicKey(), name, trust.RoleSink, time.Now())
@@ -32,7 +37,7 @@ func (g *rig) serveSink(name string) (string, ssh.PublicKey, *recordingStore) {
 	store := &recordingStore{}
 	srv, err := sshsrv.NewServer(sshsrv.Config{
 		Role: trust.RoleSink, Name: name, Owner: g.owner.PublicKey(), HostKey: hostKey, HostCert: cert,
-		Revocations: trust.NewRevocations(g.owner.PublicKey()), Store: store,
+		Revocations: trust.NewRevocations(g.owner.PublicKey()), Store: store, Commands: commands,
 	})
 	if err != nil {
 		g.t.Fatal(err)
@@ -69,7 +74,7 @@ func (g *rig) serveSink(name string) (string, ssh.PublicKey, *recordingStore) {
 // a runner fails the host check.
 func TestClientLoadsSinkWithSinkRole(t *testing.T) {
 	g := newRig(t)
-	addr, hostKey, store := g.serveSink("collector")
+	addr, hostKey, store := g.serveSink("collector", nil)
 	hostLine := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(hostKey)))
 	err := g.laptop().UpdateConfig(func(c *laptopdir.Config) error {
 		return c.AddSink("collector", laptopdir.SinkEntry{Address: addr, HostKey: hostLine, ClientNodeKey: key.NewNode().Public().String()})
@@ -135,7 +140,7 @@ func TestClientLoadRefusesNameInBothKinds(t *testing.T) {
 // takes; neither dials.
 func TestSendRunnerListRefusals(t *testing.T) {
 	g := newRig(t)
-	addr, hostKey, _ := g.serveSink("collector")
+	addr, hostKey, _ := g.serveSink("collector", nil)
 	err := g.laptop().UpdateConfig(func(c *laptopdir.Config) error {
 		return c.AddSink("collector", laptopdir.SinkEntry{
 			Address: addr, HostKey: strings.TrimSpace(string(ssh.MarshalAuthorizedKey(hostKey))), ClientNodeKey: key.NewNode().Public().String(),
@@ -162,7 +167,7 @@ func TestSendRunnerListRefusals(t *testing.T) {
 // Errors about a sink call it a sink.
 func TestSinkErrorsNameASink(t *testing.T) {
 	g := newRig(t)
-	addr, _, _ := g.serveSink("collector")
+	addr, _, _ := g.serveSink("collector", nil)
 	otherKey := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(newSigner(t).PublicKey())))
 	for name, entry := range map[string]laptopdir.SinkEntry{
 		// A port nothing listens on, held by a listener closed at once.
@@ -195,4 +200,167 @@ func closedAddr(t *testing.T) string {
 	addr := ln.Addr().String()
 	ln.Close()
 	return addr
+}
+
+// addSinkEntry names the sink collector, at addr with hostKey, under sinks
+// in client.json.
+func (g *rig) addSinkEntry(addr string, hostKey ssh.PublicKey) {
+	g.t.Helper()
+	err := g.laptop().UpdateConfig(func(c *laptopdir.Config) error {
+		return c.AddSink("collector", laptopdir.SinkEntry{
+			Address: addr, HostKey: strings.TrimSpace(string(ssh.MarshalAuthorizedKey(hostKey))), ClientNodeKey: key.NewNode().Public().String(),
+		})
+	})
+	if err != nil {
+		g.t.Fatal(err)
+	}
+}
+
+// querySink serves the sink collector with query as its query command (nil
+// for none), names it in client.json and returns a client for it.
+func (g *rig) querySink(query sshsrv.Handler) *Client {
+	g.t.Helper()
+	var commands map[string]sshsrv.Handler
+	if query != nil {
+		commands = map[string]sshsrv.Handler{"query": query}
+	}
+	addr, hostKey, _ := g.serveSink("collector", commands)
+	g.addSinkEntry(addr, hostKey)
+	return g.clientWith("collector", Options{})
+}
+
+// echoedQuery is what echoQuery answers: the words it was given and its
+// standard input.
+type echoedQuery struct {
+	Args  []string `json:"args"`
+	Stdin string   `json:"stdin"`
+}
+
+// echoQuery is a query command that answers with its arguments and standard
+// input as one JSON line.
+func echoQuery(_ context.Context, s sshsrv.Session) error {
+	in, err := io.ReadAll(s.Stdin())
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(s.Stdout()).Encode(echoedQuery{Args: s.Args(), Stdin: string(in)})
+}
+
+const (
+	queryID1 = "r-0000000000000001"
+	queryID2 = "r-0000000000000002"
+)
+
+// Query sends the request's words as the query command's arguments and its
+// run IDs on standard input, and returns what the sink printed.
+func TestQuerySendsTheRequest(t *testing.T) {
+	g := newRig(t)
+	c := g.querySink(echoQuery)
+	out, err := c.Query(context.Background(), sinkquery.Request{Name: sinkquery.Runs, Hours: 48, RunIDs: []string{queryID1, queryID2}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := sinkquery.Decode[echoedQuery](out)
+	if err != nil {
+		t.Fatalf("decoding %q: %v", out, err)
+	}
+	want := echoedQuery{Args: []string{"runs", "48"}, Stdin: queryID1 + "\n" + queryID2 + "\n"}
+	if len(rows) != 1 || !slices.Equal(rows[0].Args, want.Args) || rows[0].Stdin != want.Stdin {
+		t.Errorf("the sink got %+v, want %+v", rows, want)
+	}
+}
+
+// A sink older than its query command answers "unknown command"; Query says
+// the sink is too old, once naming it.
+func TestQueryOlderSink(t *testing.T) {
+	g := newRig(t)
+	c := g.querySink(nil)
+	_, err := c.Query(context.Background(), sinkquery.Request{Name: sinkquery.Runners})
+	if !errors.Is(err, sinkquery.ErrUnsupported) {
+		t.Fatalf("Query = %v, want sinkquery.ErrUnsupported", err)
+	}
+	if want := `sink "collector": the sink is too old to answer queries; upgrade it`; err.Error() != want {
+		t.Errorf("Query = %q, want %q", err.Error(), want)
+	}
+}
+
+// A query the sink refuses is not taken for an older sink, and its error
+// carries what the sink said.
+func TestQueryRefusalIsNotOldAge(t *testing.T) {
+	g := newRig(t)
+	const refusal = "query: DuckDB is not installed where the sink can run it"
+	c := g.querySink(func(context.Context, sshsrv.Session) error { return errors.New(refusal) })
+	_, err := c.Query(context.Background(), sinkquery.Request{Name: sinkquery.Usage, Hours: 24})
+	if err == nil || errors.Is(err, sinkquery.ErrUnsupported) || !strings.Contains(err.Error(), refusal) {
+		t.Fatalf("Query = %v, want an error carrying %q and not sinkquery.ErrUnsupported", err, refusal)
+	}
+}
+
+// Query is for a sink only, and refuses without dialling.
+func TestQueryOnARunner(t *testing.T) {
+	g := newRig(t)
+	_, err := g.clientWith(runnerName, Options{}).Query(context.Background(), sinkquery.Request{Name: sinkquery.Runners})
+	if err == nil || !strings.Contains(err.Error(), "is not a sink") {
+		t.Errorf("Query on a runner = %v, want a refusal", err)
+	}
+	if n := g.dials.Load(); n != 0 {
+		t.Errorf("dialled %d times, want none", n)
+	}
+}
+
+// A request that does not validate is refused before dialling.
+func TestQueryInvalidRequest(t *testing.T) {
+	g := newRig(t)
+	g.addSinkEntry(closedAddr(t), newSigner(t).PublicKey())
+	_, err := g.clientWith("collector", Options{}).Query(context.Background(), sinkquery.Request{Name: sinkquery.Runs, RunIDs: []string{"r-123"}})
+	if err == nil {
+		t.Error("Query of a bad run ID succeeded")
+	}
+	if n := g.dials.Load(); n != 0 {
+		t.Errorf("dialled %d times, want none", n)
+	}
+}
+
+// A sink that accepts the connection and never speaks holds Query no longer
+// than its context.
+func TestQueryDeadSink(t *testing.T) {
+	g := newRig(t)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var held sync.WaitGroup
+	t.Cleanup(func() {
+		ln.Close()
+		held.Wait()
+	})
+	held.Add(1)
+	go func() {
+		defer held.Done()
+		var conns []net.Conn
+		defer func() {
+			for _, c := range conns {
+				c.Close()
+			}
+		}()
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			conns = append(conns, c) // held open, never written to
+		}
+	}()
+	g.addSinkEntry(ln.Addr().String(), newSigner(t).PublicKey())
+
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err = g.clientWith("collector", Options{}).Query(ctx, sinkquery.Request{Name: sinkquery.Runners})
+	if err == nil {
+		t.Fatal("Query of a silent sink succeeded")
+	}
+	if took := time.Since(start); took > 3*time.Second {
+		t.Errorf("Query took %s, want under 3s", took)
+	}
 }

@@ -7,6 +7,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"io"
+	"net"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -19,6 +22,7 @@ import (
 	"allmyram.org/internal/client"
 	"allmyram.org/internal/join"
 	"allmyram.org/internal/laptopdir"
+	"allmyram.org/internal/sinkquery"
 	"allmyram.org/internal/sshsrv"
 	"allmyram.org/internal/trust"
 	"allmyram.org/internal/trust/trusttest"
@@ -927,5 +931,141 @@ func TestRenewSinkCertIfDueStaleExpiry(t *testing.T) {
 	}
 	if warn.String() != "" {
 		t.Errorf("warnings: %q", warn.String())
+	}
+}
+
+// usageRow is the one row usageQuery answers with.
+const usageRow = `{"runner":"alpha","bytes":4096}` + "\n"
+
+// usageQuery is a sink's query command that answers `usage 24` with
+// usageRow and refuses anything else.
+func usageQuery(_ context.Context, s sshsrv.Session) error {
+	if !slices.Equal(s.Args(), []string{"usage", "24"}) {
+		return fmt.Errorf("query: unexpected %q", s.Args())
+	}
+	_, err := io.WriteString(s.Stdout(), usageRow)
+	return err
+}
+
+// QuerySink asks the laptop's sink, and only the sink.
+func TestQuerySinkReachesTheSink(t *testing.T) {
+	l, _ := newJoinLaptop(t, 20*time.Hour)
+	rn := newRunnerNet(t, l)
+	a := rn.add("a")
+	rn.sinkQuery = usageQuery
+	rn.addSink("collector")
+
+	out, err := l.QuerySink(ctx, sinkquery.Request{Name: sinkquery.Usage, Hours: 24})
+	must(t, err)
+	if string(out) != usageRow {
+		t.Errorf("QuerySink = %q, want %q", out, usageRow)
+	}
+	if n := a.dials.Load(); n != 0 {
+		t.Errorf("QuerySink dialled a runner %d times", n)
+	}
+}
+
+// With no sink, QuerySink says so and dials nothing.
+func TestQuerySinkWithoutSink(t *testing.T) {
+	l, _ := newJoinLaptop(t, 20*time.Hour)
+	rn := newRunnerNet(t, l)
+	a := rn.add("a")
+	_, err := l.QuerySink(ctx, sinkquery.Request{Name: sinkquery.Runners})
+	if err == nil || !strings.Contains(err.Error(), "the laptop has no sink") {
+		t.Fatalf("QuerySink = %v, want an error saying the laptop has no sink", err)
+	}
+	if n := a.dials.Load(); n != 0 {
+		t.Errorf("QuerySink dialled a runner %d times", n)
+	}
+}
+
+// With the day key expired, QuerySink fails naming renew-day-key, without
+// asking the owner key for a new day key or dialling the sink.
+func TestQuerySinkNeverAsksTheAgent(t *testing.T) {
+	l, agent := newJoinLaptop(t, 20*time.Hour)
+	rn := newRunnerNet(t, l)
+	rn.sinkQuery = usageQuery
+	sink := rn.addSink("collector")
+	later := time.Now().Add(21 * time.Hour)
+	l.Now = func() time.Time { return later }
+
+	var err error
+	if n := signsDuring(agent, func() { _, err = l.QuerySink(ctx, sinkquery.Request{Name: sinkquery.Usage, Hours: 24}) }); n != 0 {
+		t.Errorf("the owner key was asked for %d signatures, want none", n)
+	}
+	if err == nil || !strings.Contains(err.Error(), "renew-day-key") {
+		t.Fatalf("QuerySink = %v, want an error naming renew-day-key", err)
+	}
+	if n := sink.dials.Load(); n != 0 {
+		t.Errorf("QuerySink dialled the sink %d times", n)
+	}
+}
+
+// A query leaves a sink's host certificate as it is, even one due for
+// renewal: only commands the owner runs renew it.
+func TestQuerySinkDoesNotRenewTheHostCert(t *testing.T) {
+	l, agent := newJoinLaptop(t, 20*time.Hour)
+	rn := newRunnerNet(t, l)
+	day, err := l.CurrentDayKey()
+	must(t, err)
+	hostKey := trusttest.Ed25519Signer(t)
+	// Signed as if 25 days ago, it has 5 days left.
+	short, err := day.SignHost(hostKey.PublicKey(), "collector", trust.RoleSink, time.Now().Add(-25*24*time.Hour))
+	must(t, err)
+	if left := time.Until(time.Unix(int64(short.ValidBefore), 0)); left >= client.HostRenewBefore {
+		t.Fatalf("the certificate has %s left, want under %s", left, client.HostRenewBefore)
+	}
+	rn.sinkQuery = usageQuery
+	sink := rn.addSinkWithCert("collector", hostKey, short)
+
+	var out []byte
+	if n := signsDuring(agent, func() { out, err = l.QuerySink(ctx, sinkquery.Request{Name: sinkquery.Usage, Hours: 24}) }); n != 0 {
+		t.Errorf("the owner key was asked for %d signatures, want none", n)
+	}
+	must(t, err)
+	if string(out) != usageRow {
+		t.Errorf("QuerySink = %q, want %q", out, usageRow)
+	}
+	if n := len(sink.store.hostCerts()); n != 0 {
+		t.Errorf("the sink saved %d host certificates, want none", n)
+	}
+	if !bytes.Equal(sink.presentedHostKey(t).Marshal(), short.Marshal()) {
+		t.Error("the sink presents a new host certificate")
+	}
+}
+
+// presentedHostKey is the host key r presents to a new connection.
+func (r *testRunner) presentedHostKey(t *testing.T) ssh.PublicKey {
+	t.Helper()
+	var presented ssh.PublicKey
+	// No client authentication: the handshake shows the host key first,
+	// and the refusal that follows is expected.
+	_, _ = ssh.Dial("tcp", r.addr, &ssh.ClientConfig{
+		User: trust.ClientPrincipal,
+		HostKeyCallback: func(_ string, _ net.Addr, key ssh.PublicKey) error {
+			presented = key
+			return nil
+		},
+		HostKeyAlgorithms: []string{ssh.CertAlgoED25519v01},
+		Timeout:           5 * time.Second,
+	})
+	if presented == nil {
+		t.Fatalf("%s presented no host key", r.name)
+	}
+	return presented
+}
+
+// A sink older than its query command is reported as such, naming the sink
+// once.
+func TestQuerySinkOlderSink(t *testing.T) {
+	l, _ := newJoinLaptop(t, 20*time.Hour)
+	rn := newRunnerNet(t, l)
+	rn.addSink("collector")
+	_, err := l.QuerySink(ctx, sinkquery.Request{Name: sinkquery.Runners})
+	if !errors.Is(err, sinkquery.ErrUnsupported) {
+		t.Fatalf("QuerySink = %v, want sinkquery.ErrUnsupported", err)
+	}
+	if n := strings.Count(err.Error(), "collector"); n != 1 {
+		t.Errorf("QuerySink = %q, naming the sink %d times, want once", err.Error(), n)
 	}
 }

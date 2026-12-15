@@ -5,6 +5,7 @@ package owner
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -15,6 +16,7 @@ import (
 
 	"allmyram.org/internal/client"
 	"allmyram.org/internal/laptopdir"
+	"allmyram.org/internal/sinkquery"
 )
 
 // How the laptop waits for a member that has just joined, such as a sink
@@ -60,6 +62,31 @@ func (l *Laptop) SyncSink(ctx context.Context) error {
 		return fmt.Errorf("sink %q: %w", name, err)
 	}
 	return nil
+}
+
+// QuerySink runs one named query on the runners' sink (see CurrentSink).
+// It never prompts and never renews the sink's host certificate. It adds no
+// prefix of its own: Query and client.Load already name the sink.
+func (l *Laptop) QuerySink(ctx context.Context, req sinkquery.Request) ([]byte, error) {
+	name, err := l.CurrentSink()
+	if err != nil {
+		return nil, err
+	}
+	if name == "" {
+		return nil, errors.New("the laptop has no sink")
+	}
+	if err := l.RefreshClientCert(); err != nil {
+		return nil, err
+	}
+	// No SignHost: renewing the sink's host certificate is for commands
+	// the owner runs.
+	c, err := client.Load(l.Dir.ConfigPath, name, client.Options{
+		Warn: l.warn(), Dial: l.Dial, LaptopOffset: l.ClockOffset,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return c.Query(ctx, req)
 }
 
 // CurrentSink is the name of the sink in client.json whose client key the

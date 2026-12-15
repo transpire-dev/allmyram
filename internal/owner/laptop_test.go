@@ -197,6 +197,33 @@ func TestMissingClientCertIsSignedWithoutAgent(t *testing.T) {
 	}
 }
 
+// RefreshClientCert re-signs a missing client certificate from the current
+// day key without the agent.
+func TestRefreshClientCertNeverAsksTheAgent(t *testing.T) {
+	l, agent := newLaptop(t, 20*time.Hour)
+	must(t, os.Remove(l.Dir.File(laptopdir.ClientCertFile)))
+	must(t, l.RefreshClientCert())
+	wantSigns(t, agent, 0)
+	owner, err := l.Dir.OwnerPub()
+	must(t, err)
+	if _, err := trust.CheckClientCert(owner, clientCert(t, l), now, nil); err != nil {
+		t.Fatalf("client cert does not verify: %v", err)
+	}
+}
+
+// With the day key expired, RefreshClientCert fails naming renew-day-key
+// instead of asking the agent for a new day key.
+func TestRefreshClientCertWithAnExpiredDayKey(t *testing.T) {
+	l, agent := newLaptop(t, 20*time.Hour)
+	later := now.Add(21 * time.Hour)
+	l.Now = func() time.Time { return later }
+	err := l.RefreshClientCert()
+	if want := laptopdir.Command(l.Dir.ConfigPath, "renew-day-key"); err == nil || !contains(err.Error(), want) {
+		t.Fatalf("RefreshClientCert = %v, want an error naming %q", err, want)
+	}
+	wantSigns(t, agent, 0)
+}
+
 func TestRenewDayKeyForces(t *testing.T) {
 	l, agent := newLaptop(t, 20*time.Hour)
 	must(t, l.RenewDayKey(ctx))
