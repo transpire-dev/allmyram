@@ -300,11 +300,13 @@ going. It gives the sink 10 seconds in all, connecting included, and never
 prompts for Touch ID. The endings the sink gives are written to the ledger,
 and the sink is not asked about those runs again.
 
-A run another laptop submitted appears while the sink lists it as running,
+A run another laptop submitted appears while the sink lists it as running
+or unknown,
 with `sent from elsewhere` for its command, and once an `attach` from this
 one sees it end, as an ended row with no repo or command. When nothing
 matches it prints `no runs in the last 24h` (naming the `--since` value) to
-stderr and exits 0.
+stderr and exits 0; with `--json` it prints the empty list and says nothing
+on stderr.
 
 | Flag | Default | Meaning |
 |---|---|---|
@@ -363,7 +365,7 @@ Nothing is said with `--no-sink`, or when the laptop has no sink. When an
 ending the sink gave cannot be written to the ledger, `runs` says `could not
 keep the sink's endings in the ledger:` and why; it asks again next time.
 When the ledger cannot be read at all, `runs` lists what the sink can tell
-it, the runs running now, says `could not read the ledger, so this is the
+it, the runs it lists as running or unknown, says `could not read the ledger, so this is the
 sink alone:` and why, and exits 0.
 
 ### `--json`
@@ -435,7 +437,7 @@ laptop: day key ends 2026-12-15 21:12 PST (9h12m left); client certificate ends 
 | `up` | its latest heartbeat is at most 60 seconds old | the heartbeat's local time, `15:04:05` | `2 running`, or `idle` |
 | `quiet` | no heartbeat for more than 60 seconds and no run in flight: asleep or off, which is not a problem | `asleep or off, last seen 15:04`, with the date when not today, or `asleep or off, not seen in 7 days` | `-` |
 | `lost` | quiet with a run in flight at its last heartbeat | `last seen 15:04` | `1 unknown since 15:04`: those runs may have ended since |
-| `unknown` | the sink did not answer | `-` | `-` |
+| `unknown` | the sink did not answer, or the laptop has no sink (in JSON, `state` is then absent) | `-` | `-` |
 
 `HOARDABLE` is the memory the runner could lend to jobs at its latest
 heartbeat, or `-`. `HOST CERT` is when the runner's host certificate ends,

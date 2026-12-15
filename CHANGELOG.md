@@ -23,9 +23,10 @@ number means anything else.
 - **`runs` asks the sink about each run**: it shows how long each took and
   its peak memory, whether it is still running (or `unknown since` a time,
   when its runner went quiet), and the runs sent from another machine that
-  are running now. It writes the sink's endings to the ledger, and does
-  not ask again about a run whose ending it holds from the sink. When the sink cannot answer, `runs` lists the ledger
-  alone and says why; `--no-sink` makes no connection.
+  are running now or were when their runner went quiet. It writes the
+  sink's endings to the ledger, and does not ask again about a run whose
+  ending it holds from the sink. When the sink cannot answer, `runs` lists
+  the ledger alone and says why; `--no-sink` makes no connection.
 - **`runs --json` is now one object, not one line per run.** The runs are
   in its `runs` list, beside what of the ledger and the sink could not be
   used; [Runs and hoard JSON](docs/reference/hoard-json.md) has every field.
@@ -35,8 +36,9 @@ number means anything else.
   laptop's certificates. `--json` prints it as one object.
 - **`allmyram sink-query`** runs one of the sink's named queries and prints
   its rows, for checking the sink by hand.
-- `runs`, `hoard` and `sink-query` never prompt for Touch ID: with an
-  expired day key they leave the sink out and name `allmyram renew-day-key`.
+- `runs`, `hoard` and `sink-query` never prompt for Touch ID. With an
+  expired day key, `runs` and `hoard` leave the sink out and `sink-query`
+  exits 1; each names `allmyram renew-day-key`.
 
 ### The sink
 

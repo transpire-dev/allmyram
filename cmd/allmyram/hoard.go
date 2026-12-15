@@ -35,7 +35,11 @@ func runHoard(args []string, stdout, stderr io.Writer) int {
 	if err == nil {
 		var health hoard.Health
 		if health, err = h.Health(context.Background()); err == nil {
-			return printHoard(stdout, health, *asJSON, time.Now())
+			code := printHoard(stdout, health, *asJSON, time.Now())
+			if code != 0 {
+				fmt.Fprintln(stderr, "allmyram hoard: could not write the output")
+			}
+			return code
 		}
 	}
 	fmt.Fprintf(stderr, "allmyram hoard: %v\n", err)

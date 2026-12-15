@@ -257,3 +257,15 @@ func TestPrintHoardWriteError(t *testing.T) {
 		t.Errorf("--json: code %d, want 1", code)
 	}
 }
+
+// A write that fails is said on stderr, with --json and without.
+func TestHoardSaysWhenItCannotWrite(t *testing.T) {
+	config, _ := laptopWithDayKey(t, time.Hour)
+	for _, args := range [][]string{{"--json"}, {}} {
+		var errOut bytes.Buffer
+		code := run(append([]string{"hoard", "--config", config}, args...), nil, &fullWriter{}, &errOut)
+		if code != 1 || errOut.String() != "allmyram hoard: could not write the output\n" {
+			t.Errorf("%v: code %d, stderr %q", args, code, errOut.String())
+		}
+	}
+}
