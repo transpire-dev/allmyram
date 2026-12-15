@@ -106,3 +106,18 @@ func TestRunsNewestFirst(t *testing.T) {
 		t.Errorf("order = %v", keys)
 	}
 }
+
+func TestRunsNewestFirstByEarliestTime(t *testing.T) {
+	runs := Runs([]Line{
+		submitLine("slow", 0), startedLine("slow", "r1", 1), endedLine("slow", "r1", 60, 0), // latest line is the newest overall
+		submitLine("quiet", 20),
+		endedLine("", "attached", 10, 0), // no submit: ordered by its end
+	})
+	var ids []string
+	for _, r := range runs {
+		ids = append(ids, r.Key+"/"+r.RunID)
+	}
+	if !slices.Equal(ids, []string{"quiet/", "/attached", "slow/r1"}) {
+		t.Errorf("order = %v", ids)
+	}
+}
