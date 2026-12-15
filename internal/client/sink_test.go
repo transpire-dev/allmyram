@@ -7,8 +7,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -388,5 +390,246 @@ func TestQuerySlowSink(t *testing.T) {
 	}
 	if n := strings.Count(err.Error(), "collector"); n != 1 {
 		t.Errorf("Query = %q, naming the sink %d times, want once", err.Error(), n)
+	}
+}
+
+// followSink serves the sink collector with follow as its follow command
+// (nil for none), names it in client.json and returns a client for it.
+func (g *rig) followSink(follow sshsrv.Handler) *Client {
+	g.t.Helper()
+	var commands map[string]sshsrv.Handler
+	if follow != nil {
+		commands = map[string]sshsrv.Handler{sinkquery.FollowCommand: follow}
+	}
+	addr, hostKey, _ := g.serveSink("collector", commands)
+	g.addSinkEntry(addr, hostKey)
+	return g.clientWith("collector", Options{})
+}
+
+// followed is a Follow running aside, with the lines it was handed.
+type followed struct {
+	lines chan string
+	done  chan error
+}
+
+// startFollow runs c.Follow aside on ctx, handing each line to lines.
+func startFollow(ctx context.Context, c *Client) *followed {
+	f := &followed{lines: make(chan string, 16), done: make(chan error, 1)}
+	go func() {
+		f.done <- c.Follow(ctx, func(b []byte) error {
+			f.lines <- string(b)
+			return nil
+		})
+	}()
+	return f
+}
+
+func (f *followed) next(t *testing.T) string {
+	t.Helper()
+	select {
+	case l := <-f.lines:
+		return l
+	case err := <-f.done:
+		t.Fatalf("Follow ended before the next line: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("no line within 5s")
+	}
+	return ""
+}
+
+func (f *followed) result(t *testing.T, within time.Duration) error {
+	t.Helper()
+	select {
+	case err := <-f.done:
+		return err
+	case <-time.After(within):
+		t.Fatalf("Follow did not return within %s", within)
+		return nil
+	}
+}
+
+// Follow hands over each line the sink sends, in order and without its
+// newline, until ctx ends; it then returns promptly, saying so, and leaves
+// no connection or goroutine behind.
+func TestFollowDeliversEachLine(t *testing.T) {
+	g := newRig(t)
+	handlerDone := make(chan struct{})
+	c := g.followSink(func(ctx context.Context, s sshsrv.Session) error {
+		defer close(handlerDone)
+		if len(s.Args()) != 0 {
+			return fmt.Errorf("follow got arguments %q", s.Args())
+		}
+		if _, err := io.WriteString(s.Stdout(), "{\"n\":1}\n{\"n\":2}\n{\"n\":3}\n"); err != nil {
+			return err
+		}
+		<-ctx.Done()
+		return nil
+	})
+	before := runtime.NumGoroutine()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	f := startFollow(ctx, c)
+	for _, want := range []string{`{"n":1}`, `{"n":2}`, `{"n":3}`} {
+		if got := f.next(t); got != want {
+			t.Errorf("line %q, want %q", got, want)
+		}
+	}
+	cancel()
+	err := f.result(t, 2*time.Second)
+	if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), `sink "collector"`) {
+		t.Errorf("Follow = %v, want context.Canceled naming the sink", err)
+	}
+	select {
+	case <-handlerDone:
+	case <-time.After(2 * time.Second):
+		t.Error("the sink's follow is still running: the connection was not closed")
+	}
+	g.connMu.Lock()
+	conns := slices.Clone(g.conns)
+	g.connMu.Unlock()
+	for i, conn := range conns {
+		select {
+		case <-conn.closed:
+		default:
+			t.Errorf("connection %d is still open", i)
+		}
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for runtime.NumGoroutine() > before && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if n := runtime.NumGoroutine(); n > before {
+		t.Errorf("%d goroutines after Follow returned, %d before it started", n, before)
+	}
+}
+
+// A sink older than its follow command answers "unknown command"; Follow
+// says the sink is too old, once naming it.
+func TestFollowOlderSink(t *testing.T) {
+	g := newRig(t)
+	c := g.followSink(nil)
+	err := c.Follow(context.Background(), func([]byte) error { return nil })
+	if !errors.Is(err, sinkquery.ErrFollowUnsupported) {
+		t.Fatalf("Follow = %v, want sinkquery.ErrFollowUnsupported", err)
+	}
+	if want := `sink "collector": the sink is too old to follow; upgrade it`; err.Error() != want {
+		t.Errorf("Follow = %q, want %q", err.Error(), want)
+	}
+}
+
+// A follow the sink refuses is not taken for an older sink, and its error
+// carries what the sink said.
+func TestFollowRefusalCarriesTheSinksWords(t *testing.T) {
+	g := newRig(t)
+	c := g.followSink(func(context.Context, sshsrv.Session) error { return sinkquery.ErrTooManyFollowers })
+	err := c.Follow(context.Background(), func([]byte) error { return nil })
+	if err == nil || errors.Is(err, sinkquery.ErrFollowUnsupported) || !strings.Contains(err.Error(), sinkquery.ErrTooManyFollowers.Error()) {
+		t.Fatalf("Follow = %v, want an error carrying %q and not ErrFollowUnsupported", err, sinkquery.ErrTooManyFollowers)
+	}
+}
+
+// A line the caller fails ends Follow at once with the caller's error, and
+// the sink's follow sees the connection go.
+func TestFollowStopsWhenLineFails(t *testing.T) {
+	g := newRig(t)
+	handlerDone := make(chan struct{})
+	c := g.followSink(func(ctx context.Context, s sshsrv.Session) error {
+		defer close(handlerDone)
+		if _, err := io.WriteString(s.Stdout(), "{}\n"); err != nil {
+			return err
+		}
+		<-ctx.Done()
+		return nil
+	})
+	errStop := errors.New("stop")
+	done := make(chan error, 1)
+	go func() { done <- c.Follow(context.Background(), func([]byte) error { return errStop }) }()
+	select {
+	case err := <-done:
+		if !errors.Is(err, errStop) {
+			t.Errorf("Follow = %v, want errStop", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Follow did not return within 5s of line failing")
+	}
+	select {
+	case <-handlerDone:
+	case <-time.After(2 * time.Second):
+		t.Error("the sink's follow is still running: the connection was not closed")
+	}
+}
+
+// Follow is for a sink only, and refuses without dialling.
+func TestFollowOnARunner(t *testing.T) {
+	g := newRig(t)
+	err := g.clientWith(runnerName, Options{}).Follow(context.Background(), func([]byte) error { return nil })
+	if err == nil || !strings.Contains(err.Error(), "is not a sink") {
+		t.Errorf("Follow on a runner = %v, want a refusal", err)
+	}
+	if n := g.dials.Load(); n != 0 {
+		t.Errorf("dialled %d times, want none", n)
+	}
+}
+
+// A line longer than the laptop reads ends the stream with an error naming
+// the cap; it is neither skipped nor handed over in pieces. A line exactly
+// at the cap is handed over whole.
+func TestFollowLineTooLong(t *testing.T) {
+	g := newRig(t)
+	atCap := strings.Repeat("a", sinkquery.MaxFollowLineBytes)
+	c := g.followSink(func(ctx context.Context, s sshsrv.Session) error {
+		if _, err := io.WriteString(s.Stdout(), atCap+"\n"+strings.Repeat("b", 2<<20)+"\n{}\n"); err != nil {
+			return err
+		}
+		<-ctx.Done()
+		return nil
+	})
+	var got []string
+	err := c.Follow(context.Background(), func(b []byte) error {
+		got = append(got, string(b))
+		return nil
+	})
+	if err == nil || !strings.Contains(err.Error(), "1 MiB") || !strings.Contains(err.Error(), `sink "collector"`) {
+		t.Errorf("Follow = %v, want an error naming the sink and 1 MiB", err)
+	}
+	if len(got) != 1 || got[0] != atCap {
+		lens := []int{}
+		for _, l := range got {
+			lens = append(lens, len(l))
+		}
+		t.Errorf("handed over lines of %v bytes, want one of %d", lens, len(atCap))
+	}
+}
+
+// A sink that stops answering, keepalives included, ends Follow within
+// twice the keepalive timeout, as a lost connection.
+func TestFollowEndsWhenKeepalivesGoUnanswered(t *testing.T) {
+	g := newRig(t)
+	c := g.followSink(func(ctx context.Context, s sshsrv.Session) error {
+		if _, err := io.WriteString(s.Stdout(), "{}\n"); err != nil {
+			return err
+		}
+		<-ctx.Done()
+		return nil
+	})
+	const timeout = 200 * time.Millisecond
+	c.keepaliveEvery, c.keepaliveTimeout = timeout/4, timeout
+
+	var frozeAt time.Time
+	err := c.Follow(context.Background(), func([]byte) error {
+		g.freeze()
+		frozeAt = time.Now()
+		return nil
+	})
+	took := time.Since(frozeAt)
+	if frozeAt.IsZero() {
+		t.Fatalf("Follow = %v before any line", err)
+	}
+	if err == nil || !strings.Contains(err.Error(), `lost the connection to sink "collector"`) {
+		t.Errorf("Follow = %v, want a lost connection to the sink", err)
+	}
+	if took > 2*timeout {
+		t.Errorf("Follow took %s after the sink went silent, want under %s", took, 2*timeout)
 	}
 }

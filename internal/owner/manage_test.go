@@ -26,6 +26,7 @@ import (
 
 	"allmyram.org/internal/client"
 	"allmyram.org/internal/laptopdir"
+	"allmyram.org/internal/sinkquery"
 	"allmyram.org/internal/sshsrv"
 	"allmyram.org/internal/transport"
 	"allmyram.org/internal/trust"
@@ -42,6 +43,9 @@ type runnerNet struct {
 	// sinkQuery, if set before addSink, is the query command the sink
 	// offers; without it the sink is one older than query.
 	sinkQuery sshsrv.Handler
+	// sinkFollow, if set before addSink, is the follow command the sink
+	// offers; without it the sink is one older than follow.
+	sinkFollow sshsrv.Handler
 }
 
 // testRunner is one runner of a runnerNet.
@@ -147,6 +151,9 @@ func (n *runnerNet) addSinkWithCert(name string, hostKey ssh.Signer, cert *ssh.C
 	commands := map[string]sshsrv.Handler{"runner-list": lists.handle}
 	if n.sinkQuery != nil {
 		commands["query"] = n.sinkQuery
+	}
+	if n.sinkFollow != nil {
+		commands[sinkquery.FollowCommand] = n.sinkFollow
 	}
 	r := n.serve(name, hostKey, cert, sshsrv.Config{Role: trust.RoleSink, Commands: commands})
 	r.lists = lists

@@ -4,6 +4,7 @@
 package client
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -71,4 +72,84 @@ func (c *Client) Query(ctx context.Context, req sinkquery.Request) ([]byte, erro
 		return nil, fmt.Errorf("%s: %w", c.member(), ctx.Err())
 	}
 	return out, err
+}
+
+// Follow runs the sink's follow command on one connection, kept alive as
+// every connection is, and calls line with each line the sink sends,
+// without its newline, until ctx ends, line fails or the stream does. The
+// bytes line gets are its own to keep. It always returns an error: line's
+// own at once; ctx's, naming the sink, when ctx ends; one wrapping
+// sinkquery.ErrFollowUnsupported from a sink older than follow; the sink's
+// words when it refuses; and otherwise one saying the connection was lost or
+// the sink ended the stream. A line longer than sinkquery.MaxFollowLineBytes
+// ends the stream with an error naming that cap. It refuses a client that is
+// not a sink's before dialling. Nothing of it outlasts its return: the
+// connection is closed and its goroutines end.
+func (c *Client) Follow(ctx context.Context, line func([]byte) error) error {
+	if c.role != trust.RoleSink {
+		return fmt.Errorf("%q is not a sink, so it has nothing to follow", c.name)
+	}
+	client, err := c.connect(ctx, nil)
+	if err != nil {
+		if ctx.Err() != nil {
+			return fmt.Errorf("%s: %w", c.member(), ctx.Err())
+		}
+		return err
+	}
+	defer client.Close()
+	stop := context.AfterFunc(ctx, func() { client.Close() })
+	defer stop()
+	sess, err := client.NewSession()
+	if err != nil {
+		return c.followEnded(ctx, fmt.Errorf("lost the connection to %s: %w", c.member(), err))
+	}
+	defer sess.Close()
+	out, err := sess.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	var stderr bytes.Buffer
+	sess.Stderr = &limitedBuffer{buf: &stderr, max: 64 << 10}
+	if err := sess.Start(sinkquery.FollowCommand); err != nil {
+		return c.followEnded(ctx, fmt.Errorf("lost the connection to %s: %w", c.member(), err))
+	}
+
+	// One more byte than the longest line, for its newline: a line that
+	// does not fit is too long.
+	r := bufio.NewReaderSize(out, sinkquery.MaxFollowLineBytes+1)
+	for {
+		b, err := r.ReadSlice('\n')
+		switch {
+		case err == nil:
+			if lerr := line(bytes.Clone(b[:len(b)-1])); lerr != nil {
+				return lerr
+			}
+			continue
+		case errors.Is(err, bufio.ErrBufferFull):
+			return fmt.Errorf("%s sent a follow line longer than %d MiB, the most the laptop reads", c.member(), sinkquery.MaxFollowLineBytes>>20)
+		}
+		// The stream ended, perhaps part way through a line, which is
+		// dropped: the sink ended the command or the connection went.
+		werr := sess.Wait()
+		var refused refusalError
+		switch serr := sessionError(c.member(), werr, stderr.String()); {
+		case ctx.Err() != nil:
+			return fmt.Errorf("%s: %w", c.member(), ctx.Err())
+		case werr == nil:
+			return fmt.Errorf("%s ended the follow stream", c.member())
+		case errors.As(serr, &refused) && refused.status == unknownCommand:
+			return fmt.Errorf("%s: %w", c.member(), sinkquery.ErrFollowUnsupported)
+		default:
+			return serr
+		}
+	}
+}
+
+// followEnded is err, or ctx's error naming the sink when ctx has ended,
+// since closing the connection for a cancelled ctx reads as losing it.
+func (c *Client) followEnded(ctx context.Context, err error) error {
+	if ctx.Err() != nil {
+		return fmt.Errorf("%s: %w", c.member(), ctx.Err())
+	}
+	return err
 }
