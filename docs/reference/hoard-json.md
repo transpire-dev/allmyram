@@ -60,7 +60,7 @@ A run is in one of five states:
 | State | Meaning |
 |---|---|
 | `no_reply` | the client submitted the job and the runner's answer never arrived |
-| `started` | the runner answered, and neither this laptop nor the sink has seen the run end or listed it as running; it may have ended while the laptop was not watching |
+| `started` | the runner answered, and `runs` has no ending for the run it can use (this laptop saw none, and the sink gave none with a `finished` time) and no heartbeat listing it as running; it may have ended while the laptop was not watching |
 | `running` | the latest heartbeat of the run's runner lists it, and that heartbeat is recent: the runner is up |
 | `unknown` | the run was listed as running when its runner went quiet; it may have ended since. `live.seen` is when it was last seen |
 | `ended` | this laptop or the sink saw the run end |
