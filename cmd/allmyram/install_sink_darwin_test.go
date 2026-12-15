@@ -129,23 +129,24 @@ func TestSinkInstallJoinWritesAgent(t *testing.T) {
 	}
 	logPath := filepath.Join(e.home, "Library", "Logs", "allmyram-sink", "sink.log")
 	for keyPath, want := range map[string]string{
-		"Label":                     "name.allmyram.sink",
-		"ProgramArguments.0":        e.sinkPath("bin", "allmyram"),
-		"ProgramArguments.1":        "sink",
-		"ProgramArguments.2":        "--name",
-		"ProgramArguments.3":        "collector",
-		"ProgramArguments.4":        "--state-dir",
-		"ProgramArguments.5":        e.sinkPath("state"),
-		"ProgramArguments.6":        "--dir",
-		"ProgramArguments.7":        e.sinkPath("data"),
-		"ProgramArguments.8":        "--max-bytes",
-		"ProgramArguments.9":        "10737418240",
-		"WorkingDirectory":          e.root,
-		"RunAtLoad":                 "true",
-		"KeepAlive":                 "true",
-		"StandardOutPath":           logPath,
-		"StandardErrorPath":         logPath,
-		"EnvironmentVariables.PATH": sinkAgentPATH,
+		"Label":              "name.allmyram.sink",
+		"ProgramArguments.0": e.sinkPath("bin", "allmyram"),
+		"ProgramArguments.1": "sink",
+		"ProgramArguments.2": "--name",
+		"ProgramArguments.3": "collector",
+		"ProgramArguments.4": "--state-dir",
+		"ProgramArguments.5": e.sinkPath("state"),
+		"ProgramArguments.6": "--dir",
+		"ProgramArguments.7": e.sinkPath("data"),
+		"ProgramArguments.8": "--max-bytes",
+		"ProgramArguments.9": "10737418240",
+		"WorkingDirectory":   e.root,
+		"RunAtLoad":          "true",
+		"KeepAlive":          "true",
+		"StandardOutPath":    logPath,
+		"StandardErrorPath":  logPath,
+		// Homebrew's DuckDB, on either kind of Mac, before the system's.
+		"EnvironmentVariables.PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
 	} {
 		if got := plistValue(t, p, keyPath); got != want {
 			t.Errorf("%s = %q, want %q", keyPath, got, want)
@@ -153,11 +154,6 @@ func TestSinkInstallJoinWritesAgent(t *testing.T) {
 	}
 	if !exists(filepath.Dir(logPath)) {
 		t.Errorf("the log directory %s was not made", filepath.Dir(logPath))
-	}
-	// The sink finds a Homebrew DuckDB on either kind of Mac, before any
-	// in the system's directories.
-	if got := plistValue(t, p, "EnvironmentVariables.PATH"); !strings.HasPrefix(got, "/opt/homebrew/bin:/usr/local/bin:/usr/bin:") {
-		t.Errorf("the agent's PATH %q does not start with Homebrew's directories, then /usr/bin", got)
 	}
 }
 
