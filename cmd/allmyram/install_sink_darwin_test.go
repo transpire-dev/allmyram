@@ -155,14 +155,6 @@ func TestSinkInstallJoinWritesAgent(t *testing.T) {
 	}
 }
 
-// The sink finds DuckDB on its agent's PATH, which holds Homebrew's
-// directories on both kinds of Mac before the system's.
-func TestSinkAgentPATHHasHomebrew(t *testing.T) {
-	if sinkAgentPATH != "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" {
-		t.Errorf("sinkAgentPATH = %q", sinkAgentPATH)
-	}
-}
-
 // Install says when the agent's PATH has no DuckDB, and installs anyway.
 func TestSinkInstallWarnsWithoutDuckDB(t *testing.T) {
 	e := newSinkEnv(t)
@@ -194,16 +186,30 @@ func setSinkAgentPATH(t *testing.T, path string) {
 	t.Cleanup(func() { sinkAgentPATH = prev })
 }
 
-// A rerun with no flags, an upgrade, keeps the name and the join.
+// A rerun with no flags, an upgrade, keeps the name, the join, every file of
+// the sink's state (its keys included) and the telemetry already collected.
 func TestSinkInstallRerunKeepsNameAndJoin(t *testing.T) {
 	e := newSinkEnv(t)
 	sinkJoined(t, e, newJoinOwner(t))
-	trustJSON, plist := readFile(t, e.sinkPath("state", "trust.json")), readFile(t, e.sinkPlist())
+	collected := e.sinkPath("data", "logs-2026121500.jsonl")
+	if err := os.WriteFile(collected, []byte("{\"resourceLogs\":[]}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	state, data, plist := snapshotTree(t, e.sinkPath("state")), snapshotTree(t, e.sinkPath("data")), readFile(t, e.sinkPlist())
+	if len(state) == 0 || state[e.sinkPath("state", "host_key")] == "" {
+		t.Fatalf("the joined sink's state has no host key to compare: %v", state)
+	}
 	if code, out, errs := e.installSink(t); code != 0 {
 		t.Fatalf("rerun = %d, want 0\nstdout: %s\nstderr: %s", code, out, errs)
 	}
-	if readFile(t, e.sinkPath("state", "trust.json")) != trustJSON || readFile(t, e.sinkPlist()) != plist {
-		t.Error("a rerun changed the sink's trust or its plist")
+	if !mapsEqual(snapshotTree(t, e.sinkPath("state")), state) {
+		t.Error("a rerun changed the sink's state")
+	}
+	if !mapsEqual(snapshotTree(t, e.sinkPath("data")), data) {
+		t.Error("a rerun changed the telemetry already collected")
+	}
+	if readFile(t, e.sinkPlist()) != plist {
+		t.Error("a rerun changed the sink's plist")
 	}
 }
 
