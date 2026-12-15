@@ -310,8 +310,14 @@ func TestHolderKeepsAQuietStreamOpenToASink(t *testing.T) {
 	time.Sleep(5 * time.Second) // five times the Client's idle limit
 	echo("after the quiet\n")
 
-	s, _ := Load(cfg)
-	log, _ := os.ReadFile(s.LogPath())
+	s, err := Load(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	log, err := os.ReadFile(s.LogPath())
+	if err != nil {
+		t.Fatalf("the holder log: %v", err)
+	}
 	if strings.Contains(string(log), "idle, closing client") {
 		t.Errorf("the holder closed its Client while the stream was open:\n%s", log)
 	}

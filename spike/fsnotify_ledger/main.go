@@ -50,16 +50,25 @@ const settle = time.Second
 // line is one 200-byte ledger line, newline included.
 var line = []byte(strings.Repeat("x", 199) + "\n")
 
-// openFDs counts the process's open descriptors (ReadDir's own included, the
-// same each time).
+// openFDs counts the process's open descriptors.
 func openFDs() int { return len(fdSet()) }
 
-// fdSet is the process's open descriptor numbers.
+// fdSet is the process's open descriptor numbers, less the one it reads
+// /dev/fd through, so a number that descriptor happens to take is not seen as
+// opened or closed.
 func fdSet() map[string]bool {
-	es, _ := os.ReadDir("/dev/fd")
+	d, err := os.Open("/dev/fd")
+	if err != nil {
+		return nil
+	}
+	defer d.Close()
+	names, _ := d.Readdirnames(-1)
+	own := strconv.Itoa(int(d.Fd()))
 	set := map[string]bool{}
-	for _, e := range es {
-		set[e.Name()] = true
+	for _, n := range names {
+		if n != own {
+			set[n] = true
+		}
 	}
 	return set
 }
@@ -191,6 +200,7 @@ func run(dir string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	defer w.Close() // for an error return; the end closes it to count what Close gives back
 	fmt.Fprintf(out, "after NewWatcher: watches %d, descriptors %d\n", len(w.WatchList()), openFDs())
 	if err := w.Add(dir); err != nil {
 		return err
@@ -241,7 +251,7 @@ func run(dir string, out io.Writer) error {
 		{"ten idle seconds", func() error { return nil }, 10 * time.Second},
 	}
 	for _, c := range cases {
-		beforeSet := fdSet()
+		beforeSet, watchesBefore := fdSet(), len(w.WatchList())
 		start := time.Now()
 		if err := c.do(); err != nil {
 			return fmt.Errorf("%s: %w", c.name, err)
@@ -258,19 +268,14 @@ func run(dir string, out io.Writer) error {
 		}
 		afterSet := fdSet()
 		opened, closed := fdChange(beforeSet, afterSet)
-		fmt.Fprintf(out, "\n== %s: %d events, descriptors %d -> %d (opened %v, closed %v), watches %d\n", c.name, len(got), len(beforeSet), len(afterSet), opened, closed, len(w.WatchList()))
+		fmt.Fprintf(out, "\n== %s: %d events, descriptors %d -> %d (opened %v, closed %v), watches %d -> %d\n", c.name, len(got), len(beforeSet), len(afterSet), opened, closed, watchesBefore, len(w.WatchList()))
 		if len(opened) > 0 {
 			describeFDs(out, opened)
 		}
 		counts := map[string]int{}
-		for i, s := range got {
+		for _, s := range got {
 			counts[s.ev.Op.String()]++
-			// The 100-append case prints the first and last few only.
-			if len(got) <= 12 || i < 5 || i >= len(got)-5 {
-				fmt.Fprintf(out, "  +%-12v %-14s %s\n", s.at.Sub(start).Round(time.Microsecond), s.ev.Op, filepath.Base(s.ev.Name))
-			} else if i == 5 {
-				fmt.Fprintf(out, "  ... %d more ...\n", len(got)-10)
-			}
+			fmt.Fprintf(out, "  +%-12v %-14s %s\n", s.at.Sub(start).Round(time.Microsecond), s.ev.Op, filepath.Base(s.ev.Name))
 		}
 		ops := make([]string, 0, len(counts))
 		for op, n := range counts {
