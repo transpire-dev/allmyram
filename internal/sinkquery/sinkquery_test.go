@@ -75,6 +75,7 @@ func TestParseRefuses(t *testing.T) {
 		{[]string{"runs"}, "r-123\n"},
 		{[]string{"runs"}, id1 + "'; select 1\n"},
 		{[]string{"runs"}, manyIDs(501)},
+		{[]string{"runs"}, manyIDs(500) + id1 + "\n"}, // 501 lines, one repeated
 		{[]string{"output"}, ""},
 		{[]string{"output", "R-0000000000000001"}, ""},
 		{[]string{"output", id1, "5"}, ""},

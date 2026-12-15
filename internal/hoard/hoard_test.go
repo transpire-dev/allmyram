@@ -70,6 +70,10 @@ func TestSinkStatus(t *testing.T) {
 			t.Errorf("sinkStatus(%v) = %+v; want asked, not answered, within 10s", err, got)
 		}
 	}
+	late := fmt.Errorf("%w; 100 runs were not asked about", context.DeadlineExceeded)
+	if got := h.sinkStatus("collector", late); got.Error != "the sink did not answer within 10s; 100 runs were not asked about" {
+		t.Errorf("sinkStatus(%v) says %q; want the budget and the caller's words", late, got.Error)
+	}
 	h.budget = 3 * time.Second
 	if got := h.sinkStatus("collector", context.DeadlineExceeded); got.Error != "the sink did not answer within 3s" {
 		t.Errorf("sinkStatus with a 3s budget says %q", got.Error)

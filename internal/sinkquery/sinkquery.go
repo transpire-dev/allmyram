@@ -154,7 +154,8 @@ func parseOffset(s string) (int64, error) {
 }
 
 // readRunIDs reads run IDs, one per line, ignoring blank lines and keeping
-// each ID once, in the order first seen. It reads at most one byte more
+// each ID once, in the order first seen. More than MaxRunIDs nonblank lines
+// are refused, repeats included. It reads at most one byte more
 // than a full list can need, so a flood is refused, not read.
 func readRunIDs(stdin io.Reader) ([]string, error) {
 	if stdin == nil {
@@ -169,10 +170,18 @@ func readRunIDs(stdin io.Reader) ([]string, error) {
 	}
 	var ids []string
 	seen := map[string]bool{}
+	lines := 0
 	sc := bufio.NewScanner(bytes.NewReader(b))
 	for sc.Scan() {
 		id := strings.TrimSpace(sc.Text())
-		if id == "" || seen[id] {
+		if id == "" {
+			continue
+		}
+		// Repeats count toward the limit, as they do in Validate.
+		if lines++; lines > MaxRunIDs {
+			return nil, tooManyRunIDs()
+		}
+		if seen[id] {
 			continue
 		}
 		if !ValidRunID(id) {

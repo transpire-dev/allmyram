@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"allmyram.org/internal/laptopdir"
@@ -81,7 +82,8 @@ func (h *Hoard) SinkQuery(ctx context.Context, req sinkquery.Request) ([]byte, e
 // queries ended: err is nil when every one answered, else the first failure
 // (a caller may wrap it to add words, such as how many runs were left
 // unasked). ErrNoSink gives Asked false; context.DeadlineExceeded gives
-// "the sink did not answer within 10s" (h.budget); any other error, a failed
+// "the sink did not answer within 10s" (h.budget), with any words the caller
+// wrapped around it; any other error, a failed
 // CurrentSink included, gives Asked true and its text.
 func (h *Hoard) sinkStatus(name string, err error) SinkStatus {
 	switch {
@@ -90,7 +92,14 @@ func (h *Hoard) sinkStatus(name string, err error) SinkStatus {
 	case errors.Is(err, ErrNoSink):
 		return SinkStatus{Error: err.Error()}
 	case errors.Is(err, context.DeadlineExceeded):
-		return SinkStatus{Name: name, Asked: true, Error: fmt.Sprintf("the sink did not answer within %s", h.budget)}
+		// Put the budget in place of the context's words, keeping any the
+		// caller wrapped around them.
+		late := fmt.Sprintf("the sink did not answer within %s", h.budget)
+		msg := strings.Replace(err.Error(), context.DeadlineExceeded.Error(), late, 1)
+		if !strings.Contains(msg, late) {
+			msg = late
+		}
+		return SinkStatus{Name: name, Asked: true, Error: msg}
 	default:
 		return SinkStatus{Name: name, Asked: true, Error: err.Error()}
 	}
