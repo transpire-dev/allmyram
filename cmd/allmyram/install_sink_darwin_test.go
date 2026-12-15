@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"allmyram.org/internal/join"
+	"allmyram.org/internal/sink"
 	"allmyram.org/internal/trust"
 )
 
@@ -153,6 +154,11 @@ func TestSinkInstallJoinWritesAgent(t *testing.T) {
 	if !exists(filepath.Dir(logPath)) {
 		t.Errorf("the log directory %s was not made", filepath.Dir(logPath))
 	}
+	// The sink finds a Homebrew DuckDB on either kind of Mac, before any
+	// in the system's directories.
+	if got := plistValue(t, p, "EnvironmentVariables.PATH"); !strings.HasPrefix(got, "/opt/homebrew/bin:/usr/local/bin:/usr/bin:") {
+		t.Errorf("the agent's PATH %q does not start with Homebrew's directories, then /usr/bin", got)
+	}
 }
 
 // Install says when the agent's PATH has no DuckDB, and installs anyway.
@@ -191,8 +197,13 @@ func setSinkAgentPATH(t *testing.T, path string) {
 func TestSinkInstallRerunKeepsNameAndJoin(t *testing.T) {
 	e := newSinkEnv(t)
 	sinkJoined(t, e, newJoinOwner(t))
-	collected := e.sinkPath("data", "logs-2026121500.jsonl")
+	// An hourly file named as the sink names them, and a runner list as the
+	// laptop sends one.
+	collected := e.sinkPath("data", "logs-20261215T00.jsonl")
 	if err := os.WriteFile(collected, []byte("{\"resourceLogs\":[]}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := sink.SaveRunners(e.sinkPath("state", sinkRunnersFile), []sink.RunnerEntry{{Name: "charlie", Address: string(testAddr(t))}}); err != nil {
 		t.Fatal(err)
 	}
 	state, data, plist := snapshotTree(t, e.sinkPath("state")), snapshotTree(t, e.sinkPath("data")), readFile(t, e.sinkPlist())
