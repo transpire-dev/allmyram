@@ -94,6 +94,7 @@ nav = [
             { "37. Reading a pty under gVisor" = "experiments/37-pty-read-under-gvisor.md" },
             { "38. Two clients, one tailcat key" = "experiments/38-two-clients-one-tailcat-key.md" },
             { "39. The Mac runner and Local Network privacy" = "experiments/39-mac-runner-local-network.md" },
+            { "40. Watching the ledger, and a quiet stream" = "experiments/40-ledger-watch-and-quiet-stream.md" },
         ] },
     ] },
 ]

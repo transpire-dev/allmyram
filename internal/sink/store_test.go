@@ -4,14 +4,18 @@
 package sink
 
 import (
+	"bytes"
 	"encoding/base64"
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
+
+	"allmyram.org/internal/telemetry"
 
 	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
 	logspb "go.opentelemetry.io/proto/otlp/logs/v1"
@@ -341,5 +345,40 @@ func TestStoreIsGroupReadableDespiteUmask(t *testing.T) {
 	}
 	if m := mode(t, filepath.Join(dir, "logs-20261125T10.jsonl")); m != 0o640 {
 		t.Errorf("file mode = %o, want 640", m)
+	}
+}
+
+// A hub only reads what the store writes: the files are the same with one.
+func TestAppendWithAHubWritesTheSameLines(t *testing.T) {
+	plain := open(t)
+	withHub := openWith(t, StoreOptions{Hub: NewHub(HubOptions{})})
+	at := time.Date(2026, 11, 25, 10, 15, 0, 0, time.UTC)
+	h := telemetry.Heartbeat{At: at, Uptime: time.Hour, Hoardable: 1 << 30,
+		Runs: []telemetry.RunGauge{{RunID: "r-1", Memory: 1 << 20, CPU: time.Second}}}
+	batches := []struct {
+		kind string
+		body []byte
+	}{
+		{"metrics", telemetry.HeartbeatMetrics(telemetry.Resource{Runner: "alpha"}, h)},
+		{"logs", telemetry.RunEndLog(telemetry.Resource{Runner: "alpha"}, telemetry.RunEnd{RunID: "r-1", Finished: at})},
+		{"logs", logsBody(t, nil, stringBody("hi"))},
+		{"metrics", metricsBody(t, nil)},
+	}
+	for _, b := range batches {
+		must(t, plain.Append("alpha", b.kind, b.body))
+		must(t, withHub.Append("alpha", b.kind, b.body))
+	}
+	names := files(t, plain.dir)
+	if got := files(t, withHub.dir); !slices.Equal(got, names) {
+		t.Fatalf("files with a hub = %v, without = %v", got, names)
+	}
+	for _, n := range names {
+		a, err := os.ReadFile(filepath.Join(plain.dir, n))
+		must(t, err)
+		b, err := os.ReadFile(filepath.Join(withHub.dir, n))
+		must(t, err)
+		if !bytes.Equal(a, b) {
+			t.Errorf("%s with a hub:\n%s\nwithout:\n%s", n, b, a)
+		}
 	}
 }

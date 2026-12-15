@@ -89,6 +89,41 @@ func (l *Laptop) QuerySink(ctx context.Context, req sinkquery.Request) ([]byte, 
 	return c.Query(ctx, req)
 }
 
+// followLockWait is the longest FollowSink waits for the day key lock,
+// which another allmyram process may hold across a Touch ID prompt.
+var followLockWait = 10 * time.Second
+
+// FollowSink follows the runners' sink (see CurrentSink), handing each line
+// it sends to line, as client.Follow does, until ctx ends. Like QuerySink it
+// never prompts and never renews the sink's host certificate. It takes the
+// day key lock only to refresh the client certificate, waiting for it at
+// most followLockWait, and holds no lock while the stream is open. It always
+// returns an error.
+func (l *Laptop) FollowSink(ctx context.Context, line func([]byte) error) error {
+	name, err := l.CurrentSink()
+	if err != nil {
+		return err
+	}
+	if name == "" {
+		return errors.New("the laptop has no sink")
+	}
+	lockCtx, cancel := context.WithTimeout(ctx, followLockWait)
+	err = l.RefreshClientCert(lockCtx)
+	cancel()
+	if err != nil {
+		return err
+	}
+	// No SignHost: renewing the sink's host certificate is for commands
+	// the owner runs.
+	c, err := client.Load(l.Dir.ConfigPath, name, client.Options{
+		Warn: l.warn(), Dial: l.Dial, LaptopOffset: l.ClockOffset,
+	})
+	if err != nil {
+		return err
+	}
+	return c.Follow(ctx, line)
+}
+
 // CurrentSink is the name of the sink in client.json whose client key the
 // laptop's sink record names: the runners' sink. It is "" when the laptop
 // holds no record, the record names no sink, or no sink in client.json has

@@ -23,8 +23,10 @@ import (
 	"allmyram.org/internal/filelock"
 	"allmyram.org/internal/join"
 	"allmyram.org/internal/laptopdir"
+	"allmyram.org/internal/sink"
 	"allmyram.org/internal/sinkquery"
 	"allmyram.org/internal/sshsrv"
+	"allmyram.org/internal/telemetry"
 	"allmyram.org/internal/trust"
 	"allmyram.org/internal/trust/trusttest"
 )
@@ -1111,5 +1113,222 @@ func TestQuerySinkOlderSink(t *testing.T) {
 	}
 	if n := strings.Count(err.Error(), "collector"); n != 1 {
 		t.Errorf("QuerySink = %q, naming the sink %d times, want once", err.Error(), n)
+	}
+}
+
+// openWriter is a session's standard output as the hub's io.WriteCloser.
+// Closing it does nothing: the session ends when the handler returns.
+type openWriter struct{ io.Writer }
+
+func (openWriter) Close() error { return nil }
+
+// followHub gives the sink rn will add a follow command served by a real
+// hub, and returns the store that feeds it.
+func followHub(t *testing.T, rn *runnerNet) *sink.Store {
+	t.Helper()
+	hub := sink.NewHub(sink.HubOptions{})
+	store, err := sink.OpenStore(sink.StoreOptions{Dir: t.TempDir(), Hub: hub})
+	must(t, err)
+	rn.sinkFollow = func(ctx context.Context, s sshsrv.Session) error {
+		return hub.Serve(ctx, openWriter{s.Stdout()})
+	}
+	return store
+}
+
+// sinkFollowing is a FollowSink running aside, with the lines it was handed.
+// err is its result once done is closed.
+type sinkFollowing struct {
+	cancel context.CancelFunc
+	lines  chan sinkquery.FollowLine
+	done   chan struct{}
+	err    error
+}
+
+func startFollowSink(t *testing.T, l *Laptop) *sinkFollowing {
+	t.Helper()
+	fctx, cancel := context.WithCancel(ctx)
+	f := &sinkFollowing{cancel: cancel, lines: make(chan sinkquery.FollowLine, 16), done: make(chan struct{})}
+	go func() {
+		defer close(f.done)
+		f.err = l.FollowSink(fctx, func(b []byte) error {
+			fl, err := sinkquery.DecodeFollowLine(b)
+			if err != nil {
+				return err
+			}
+			f.lines <- fl
+			return nil
+		})
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-f.done
+	})
+	return f
+}
+
+// next is the next line, which must be of type typ.
+func (f *sinkFollowing) next(t *testing.T, typ string) sinkquery.FollowLine {
+	t.Helper()
+	select {
+	case fl := <-f.lines:
+		if fl.Type != typ {
+			t.Fatalf("got a %q line, want %q", fl.Type, typ)
+		}
+		return fl
+	case <-f.done:
+		t.Fatalf("FollowSink ended before a %s line: %v", typ, f.err)
+	case <-time.After(5 * time.Second):
+		t.Fatalf("no %s line within 5s", typ)
+	}
+	return sinkquery.FollowLine{}
+}
+
+func (f *sinkFollowing) result(t *testing.T, within time.Duration) error {
+	t.Helper()
+	select {
+	case <-f.done:
+		return f.err
+	case <-time.After(within):
+		t.Fatalf("FollowSink did not return within %s", within)
+		return nil
+	}
+}
+
+// FollowSink follows the laptop's sink: a snapshot first, then a heartbeat
+// the sink stores, and only the sink is dialled. Connecting, the trust
+// exchange and the stream ask the owner key for nothing.
+func TestFollowSinkCarriesAStoredHeartbeat(t *testing.T) {
+	l, agent := newJoinLaptop(t, 20*time.Hour)
+	rn := newRunnerNet(t, l)
+	a := rn.add("alpha")
+	store := followHub(t, rn)
+	rn.addSink("collector")
+
+	at := time.Now().UTC()
+	var hb *sinkquery.Heartbeat
+	var err error
+	signs := signsDuring(agent, func() {
+		f := startFollowSink(t, l)
+		f.next(t, sinkquery.FollowSnapshot)
+		must(t, store.Append("alpha", "metrics", telemetry.HeartbeatMetrics(telemetry.Resource{Runner: "alpha"}, telemetry.Heartbeat{At: at, Uptime: time.Hour})))
+		hb = f.next(t, sinkquery.FollowHeartbeat).Heartbeat
+		f.cancel()
+		err = f.result(t, 2*time.Second)
+	})
+	if signs != 0 {
+		t.Errorf("the owner key was asked for %d signatures, want none", signs)
+	}
+	if hb == nil || hb.Runner != "alpha" || !hb.Time.Equal(at) {
+		t.Errorf("heartbeat = %+v, want alpha's at %v", hb, at)
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("FollowSink = %v, want context.Canceled", err)
+	}
+	if n := a.dials.Load(); n != 0 {
+		t.Errorf("FollowSink dialled a runner %d times", n)
+	}
+}
+
+// With the day key expired, FollowSink fails naming renew-day-key, without
+// asking the owner key for a new day key or dialling the sink.
+func TestFollowSinkNeverAsksTheAgent(t *testing.T) {
+	l, agent := newJoinLaptop(t, 20*time.Hour)
+	rn := newRunnerNet(t, l)
+	followHub(t, rn)
+	sink := rn.addSink("collector")
+	later := time.Now().Add(21 * time.Hour)
+	l.Now = func() time.Time { return later }
+
+	var err error
+	if n := signsDuring(agent, func() { err = l.FollowSink(ctx, func([]byte) error { return nil }) }); n != 0 {
+		t.Errorf("the owner key was asked for %d signatures, want none", n)
+	}
+	if err == nil || !strings.Contains(err.Error(), "renew-day-key") {
+		t.Fatalf("FollowSink = %v, want an error naming renew-day-key", err)
+	}
+	if n := sink.dials.Load(); n != 0 {
+		t.Errorf("FollowSink dialled the sink %d times", n)
+	}
+}
+
+// While another allmyram process holds the day key lock (as across a Touch
+// ID prompt), FollowSink waits for it only followLockWait, and says why;
+// once the lock is free it streams.
+func TestFollowSinkGivesUpWhileTheDayKeyIsLocked(t *testing.T) {
+	l, _ := newJoinLaptop(t, 20*time.Hour)
+	rn := newRunnerNet(t, l)
+	followHub(t, rn)
+	sink := rn.addSink("collector")
+	was := followLockWait
+	followLockWait = 200 * time.Millisecond
+	t.Cleanup(func() { followLockWait = was })
+	release, err := filelock.Lock(l.Dir.File(laptopdir.DayKeyLock))
+	must(t, err)
+
+	result := make(chan error, 1)
+	go func() { result <- l.FollowSink(ctx, func([]byte) error { return nil }) }()
+	select {
+	case err = <-result:
+	case <-time.After(2 * time.Second):
+		release()
+		t.Fatal("FollowSink did not return within 2s while the day key was locked")
+	}
+	if !errors.Is(err, laptopdir.ErrDayKeyBusy) {
+		t.Fatalf("FollowSink = %v, want laptopdir.ErrDayKeyBusy", err)
+	}
+	if n := sink.dials.Load(); n != 0 {
+		t.Errorf("FollowSink dialled the sink %d times", n)
+	}
+
+	release()
+	f := startFollowSink(t, l)
+	f.next(t, sinkquery.FollowSnapshot)
+}
+
+// While the stream is open FollowSink holds no day key lock: another
+// process can take it at once.
+func TestFollowSinkHoldsNoDayKeyLockWhileStreaming(t *testing.T) {
+	l, _ := newJoinLaptop(t, 20*time.Hour)
+	rn := newRunnerNet(t, l)
+	followHub(t, rn)
+	rn.addSink("collector")
+
+	f := startFollowSink(t, l)
+	f.next(t, sinkquery.FollowSnapshot)
+	short, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+	defer cancel()
+	unlock, err := l.Dir.LockDayKey(short)
+	if err != nil {
+		t.Fatalf("taking the day key lock while following: %v", err)
+	}
+	unlock()
+}
+
+// With no sink, FollowSink says so and dials nothing.
+func TestFollowSinkWithoutSink(t *testing.T) {
+	l, _ := newJoinLaptop(t, 20*time.Hour)
+	rn := newRunnerNet(t, l)
+	a := rn.add("alpha")
+	err := l.FollowSink(ctx, func([]byte) error { return nil })
+	if err == nil || !strings.Contains(err.Error(), "the laptop has no sink") {
+		t.Fatalf("FollowSink = %v, want an error saying the laptop has no sink", err)
+	}
+	if n := a.dials.Load(); n != 0 {
+		t.Errorf("FollowSink dialled a runner %d times", n)
+	}
+}
+
+// A sink older than its follow command is reported as such, naming the
+// sink once.
+func TestFollowSinkOlderSink(t *testing.T) {
+	l, _ := newJoinLaptop(t, 20*time.Hour)
+	rn := newRunnerNet(t, l)
+	rn.addSink("collector")
+	err := l.FollowSink(ctx, func([]byte) error { return nil })
+	if !errors.Is(err, sinkquery.ErrFollowUnsupported) {
+		t.Fatalf("FollowSink = %v, want sinkquery.ErrFollowUnsupported", err)
+	}
+	if n := strings.Count(err.Error(), "collector"); n != 1 {
+		t.Errorf("FollowSink = %q, naming the sink %d times, want once", err.Error(), n)
 	}
 }
