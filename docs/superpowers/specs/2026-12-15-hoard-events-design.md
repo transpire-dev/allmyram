@@ -32,7 +32,7 @@ the stream.
 ## One rule for a viewer
 
 **Every event carries a whole object in a shape
-[the JSON reference](../reference/hoard-json.md) already defines, and a
+[the JSON reference](../../reference/hoard-json.md) already defines, and a
 viewer replaces what it holds by key.** There are no deltas and nothing to
 replay. A viewer that understands `hoard --json` and `runs --json`
 understands the stream.
