@@ -1,6 +1,6 @@
 # Live events: the format of `follow` and `watch`
 
-Status: draft for Gavin, 2026-12-15; reading the ledger is decided. This fills in part 3 of
+Status: approved by Gavin, 2026-12-15. This fills in part 3 of
 [the hoard app design](2026-12-14-hoard-app-design.md) ("Live state,
 pushed"). That design left field names and shapes to the builder; part 2
 showed that shapes settled by builders one at a time do not add up to one
