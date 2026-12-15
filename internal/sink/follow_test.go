@@ -5,10 +5,12 @@ package sink
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"math"
 	"net"
 	"reflect"
@@ -663,5 +665,81 @@ func TestHubRunEndTakesTheRunFromEveryRunner(t *testing.T) {
 	snap := follow(t, w.hub).snapshot()
 	if len(snap.Runners) != 1 || len(snap.Runners[0].ActiveRuns) != 0 {
 		t.Errorf("snapshot runners = %+v, want alpha with no runs", snap.Runners)
+	}
+}
+
+// writeStuckWriter's Write blocks until release is closed; its Close
+// returns at once without ending that Write.
+type writeStuckWriter struct{ release chan struct{} }
+
+func (s writeStuckWriter) Write(p []byte) (int, error) {
+	<-s.release
+	return 0, io.ErrClosedPipe
+}
+
+func (s writeStuckWriter) Close() error { return nil }
+
+// A follower that leaves gives up its place at once, even when its writer's
+// Close leaves a Write blocked.
+func TestHubFreesThePlaceOfAFollowerWhoseWriteStaysStuck(t *testing.T) {
+	w := newHubWorld(t, HubOptions{})
+	for range sinkquery.MaxFollowers - 1 {
+		follow(t, w.hub).snapshot()
+	}
+	release := make(chan struct{})
+	ctx, cancel := context.WithCancel(context.Background())
+	served := make(chan error, 1)
+	go func() { served <- w.hub.Serve(ctx, writeStuckWriter{release}) }()
+	t.Cleanup(func() {
+		close(release)
+		if err := <-served; err != nil {
+			t.Errorf("Serve = %v, want nil", err)
+		}
+	})
+	for w.hub.followerCount() < sinkquery.MaxFollowers {
+		time.Sleep(time.Millisecond)
+	}
+	cancel()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for w.hub.followerCount() == sinkquery.MaxFollowers {
+		if time.Now().After(deadline) {
+			t.Fatal("the follower that left still holds its place after 2 s")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	follow(t, w.hub).snapshot()
+}
+
+// A line that cannot be written as JSON is skipped and logged once for its
+// type; the store's append still succeeds and the followers carry on.
+func TestHubSkipsALineItCannotMarshal(t *testing.T) {
+	var logged bytes.Buffer
+	w := newHubWorld(t, HubOptions{Log: slog.New(slog.NewTextHandler(&logged, nil))})
+	f := follow(t, w.hub)
+	f.snapshot()
+	real := marshalFollowLine
+	t.Cleanup(func() { marshalFollowLine = real })
+	marshalFollowLine = func(l sinkquery.FollowLine) ([]byte, error) {
+		if l.Type == sinkquery.FollowHeartbeat || l.Type == sinkquery.FollowSnapshot {
+			return nil, errors.New("cannot")
+		}
+		return real(l)
+	}
+
+	w.heartbeat("alpha", hb(hubStart, 1<<30))
+	w.heartbeat("alpha", hb(hubStart.Add(time.Second), 1<<30))
+	w.runEnd("alpha", runEnd(1, hubStart))
+	if l := f.next(); l.Type != sinkquery.FollowRunEnd {
+		t.Errorf("line = %+v, want the run_end, the heartbeats skipped", l)
+	}
+	if err := follow(t, w.hub).result(time.Second); err == nil || !strings.Contains(err.Error(), "cannot") {
+		t.Errorf("Serve with a snapshot it cannot marshal = %v, want the error", err)
+	}
+	if n := strings.Count(logged.String(), "type=heartbeat"); n != 1 {
+		t.Errorf("log has %d lines for heartbeat, want 1:\n%s", n, logged.String())
+	}
+	if w.hub.followerCount() != 1 {
+		t.Errorf("followers = %d, want the first alone", w.hub.followerCount())
 	}
 }

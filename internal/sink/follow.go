@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"math"
 	"slices"
 	"strconv"
@@ -34,6 +35,7 @@ type HubOptions struct {
 	QuietAfter   time.Duration    // 0: sinkquery.QuietAfter
 	QueueLines   int              // 0: sinkquery.FollowQueueLines
 	MaxFollowers int              // 0: sinkquery.MaxFollowers
+	Log          *slog.Logger     // nil: slog.Default()
 }
 
 // Hub keeps each runner's latest heartbeat and feeds the sink's followers
@@ -46,6 +48,7 @@ type Hub struct {
 	quietAfter   time.Duration
 	queueLines   int
 	maxFollowers int
+	log          *slog.Logger
 
 	// wake tells Run that a runner's quiet time moved.
 	wake chan struct{}
@@ -54,6 +57,9 @@ type Hub struct {
 	runners   map[string]*runnerReading
 	ended     map[string]time.Time // run ID → when its end arrived, by the hub's clock
 	followers map[*hubFollower]struct{}
+	// unmarshalled holds the line types the hub could not marshal and has
+	// logged, so it logs each once.
+	unmarshalled map[string]bool
 }
 
 // runnerReading is what the hub keeps of one runner.
@@ -77,10 +83,15 @@ type hubFollower struct {
 func NewHub(o HubOptions) *Hub {
 	h := &Hub{
 		now: o.Now, quietAfter: o.QuietAfter, queueLines: o.QueueLines, maxFollowers: o.MaxFollowers,
-		wake:      make(chan struct{}, 1),
-		runners:   map[string]*runnerReading{},
-		ended:     map[string]time.Time{},
-		followers: map[*hubFollower]struct{}{},
+		wake:         make(chan struct{}, 1),
+		runners:      map[string]*runnerReading{},
+		ended:        map[string]time.Time{},
+		followers:    map[*hubFollower]struct{}{},
+		unmarshalled: map[string]bool{},
+		log:          o.Log,
+	}
+	if h.log == nil {
+		h.log = slog.Default()
 	}
 	if h.now == nil {
 		h.now = time.Now
@@ -160,14 +171,21 @@ func (h *Hub) Serve(ctx context.Context, w io.WriteCloser) error {
 		h.mu.Unlock()
 		return sinkquery.ErrTooManyFollowers
 	}
-	snapshot := h.snapshotLocked()
+	snapshot, err := h.snapshotLocked()
+	if err != nil {
+		h.mu.Unlock()
+		return err
+	}
 	h.followers[f] = struct{}{}
 	h.mu.Unlock()
-	defer func() {
+	// leave gives up the follower's place. Every way out calls it before
+	// closing w, so a writer whose Close leaves a Write blocked does not
+	// hold the place.
+	leave := func() {
 		h.mu.Lock()
 		delete(h.followers, f)
 		h.mu.Unlock()
-	}()
+	}
 
 	// The writes happen in their own goroutine so that Serve can end while
 	// one is blocked on a follower that does not read: closing w ends it.
@@ -175,12 +193,13 @@ func (h *Hub) Serve(ctx context.Context, w io.WriteCloser) error {
 	written := make(chan error, 1)
 	go func() { written <- f.write(w, snapshot, stop) }()
 
-	var err error
+	err = nil
 	select {
 	case <-ctx.Done():
 	case <-f.dropped:
 		err = sinkquery.ErrFellBehind
 	case werr := <-written:
+		leave()
 		w.Close()
 		if werr == nil {
 			// The writer ends without an error only once stopped or dropped,
@@ -189,6 +208,7 @@ func (h *Hub) Serve(ctx context.Context, w io.WriteCloser) error {
 		}
 		return fmt.Errorf("follow: writing to the follower: %w", werr)
 	}
+	leave()
 	close(stop)
 	w.Close()
 	<-written
@@ -228,7 +248,7 @@ func (h *Hub) followerCount() int {
 }
 
 // snapshotLocked is the snapshot line: every runner's latest heartbeat.
-func (h *Hub) snapshotLocked() []byte {
+func (h *Hub) snapshotLocked() ([]byte, error) {
 	now := sinkquery.Time{Time: h.now().UTC()}
 	started := sinkquery.Time{Time: h.started}
 	l := sinkquery.FollowLine{Type: sinkquery.FollowSnapshot, Time: &now, SinkStarted: &started}
@@ -236,7 +256,7 @@ func (h *Hub) snapshotLocked() []byte {
 		l.Runners = append(l.Runners, r.latest)
 	}
 	slices.SortFunc(l.Runners, func(a, b sinkquery.Heartbeat) int { return cmp.Compare(a.Runner, b.Runner) })
-	return marshalLine(l)
+	return h.marshalLocked(l)
 }
 
 // sendLocked queues l for every follower. It never blocks: a follower whose
@@ -245,7 +265,10 @@ func (h *Hub) sendLocked(l sinkquery.FollowLine) {
 	if len(h.followers) == 0 {
 		return
 	}
-	b := marshalLine(l)
+	b, err := h.marshalLocked(l)
+	if err != nil {
+		return
+	}
 	for f := range h.followers {
 		select {
 		case f.queue <- b:
@@ -256,13 +279,22 @@ func (h *Hub) sendLocked(l sinkquery.FollowLine) {
 	}
 }
 
-func marshalLine(l sinkquery.FollowLine) []byte {
-	b, err := json.Marshal(l)
+// marshalFollowLine is json.Marshal for a follow line; a test replaces it.
+var marshalFollowLine = func(l sinkquery.FollowLine) ([]byte, error) { return json.Marshal(l) }
+
+// marshalLocked is l as one line. It cannot fail with the values the hub
+// keeps, but if it does the line is skipped, never the store's append
+// failed: the error is logged once for each type of line and returned.
+func (h *Hub) marshalLocked(l sinkquery.FollowLine) ([]byte, error) {
+	b, err := marshalFollowLine(l)
 	if err != nil {
-		// Every field is a plain value; this cannot fail.
-		panic(fmt.Sprintf("sink: marshalling a follow line: %v", err))
+		if !h.unmarshalled[l.Type] {
+			h.unmarshalled[l.Type] = true
+			h.log.Error("follow: skipping a line that cannot be marshalled", "type", l.Type, "err", err)
+		}
+		return nil, fmt.Errorf("follow: marshalling a %s line: %w", l.Type, err)
 	}
-	return append(b, '\n')
+	return append(b, '\n'), nil
 }
 
 // observe takes in a batch the store wrote for runner: kind "metrics" or
@@ -358,8 +390,9 @@ func (h *Hub) observeRunEnds(runner string, d *logspb.LogsData) {
 		// Every runner's, as active does: a run ID is the run's wherever
 		// it is listed.
 		for _, r := range h.runners {
-			// A new slice: lines already queued hold the old one.
-			r.latest.ActiveRuns = slices.DeleteFunc(slices.Clone(r.latest.ActiveRuns),
+			// In place: every line made from this slice was marshalled
+			// when it was made, under the lock, so nothing else holds it.
+			r.latest.ActiveRuns = slices.DeleteFunc(r.latest.ActiveRuns,
 				func(run sinkquery.HeartbeatRun) bool { return run.RunID == e.RunID })
 		}
 		h.sendLocked(sinkquery.FollowLine{Type: sinkquery.FollowRunEnd, RunEnd: &e})
