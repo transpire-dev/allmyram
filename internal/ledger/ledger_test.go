@@ -260,9 +260,64 @@ func TestAppendRefusesALineLongOutsideTheCommand(t *testing.T) {
 
 func TestAppendRefusesALongLineWithNoCommand(t *testing.T) {
 	l, _ := openLedger(t)
-	err := l.Append(Line{Kind: KindEnded, End: &End{Detail: strings.Repeat("x", MaxLineBytes)}})
+	err := l.Append(Line{Kind: KindEnded, Key: strings.Repeat("x", MaxLineBytes)})
 	if !errors.Is(err, ErrLineTooLong) {
 		t.Fatalf("err = %v, want ErrLineTooLong", err)
+	}
+}
+
+// appendEnd appends an ended line with detail and returns what was written.
+func appendEnd(t *testing.T, l *Ledger, dir string, end End) (Line, int) {
+	t.Helper()
+	at := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	if err := l.Append(Line{Kind: KindEnded, Time: at, Key: "k", End: &end}); err != nil {
+		t.Fatal(err)
+	}
+	lines := readLines(t, filepath.Join(dir, "ledger", "2026-W51.jsonl"))
+	if len(lines) != 1 {
+		t.Fatalf("%d lines, want 1", len(lines))
+	}
+	var got Line
+	if err := json.Unmarshal(lines[0], &got); err != nil {
+		t.Fatal(err)
+	}
+	return got, len(lines[0])
+}
+
+func TestAppendCapsALongDetail(t *testing.T) {
+	l, dir := openLedger(t)
+	// Each "<" is six bytes in JSON.
+	end := End{State: "failed", Detail: strings.Repeat("<", 64<<10), From: "client"}
+	got, n := appendEnd(t, l, dir, end)
+	if n > MaxLineBytes {
+		t.Errorf("line is %d bytes, cap %d", n, MaxLineBytes)
+	}
+	if !got.End.DetailTruncated || len(got.End.Detail) == 0 || len(got.End.Detail) > MaxDetailBytes {
+		t.Errorf("truncated=%v detail %d bytes", got.End.DetailTruncated, len(got.End.Detail))
+	}
+	if len(end.Detail) != 64<<10 || end.DetailTruncated {
+		t.Error("the caller's End was changed")
+	}
+}
+
+func TestAppendKeepsADetailOfTheCap(t *testing.T) {
+	l, dir := openLedger(t)
+	got, _ := appendEnd(t, l, dir, End{Detail: strings.Repeat("d", MaxDetailBytes)})
+	if got.End.DetailTruncated || len(got.End.Detail) != MaxDetailBytes {
+		t.Errorf("truncated=%v detail %d bytes, want it whole", got.End.DetailTruncated, len(got.End.Detail))
+	}
+}
+
+func TestAppendCutsADetailOnARuneBoundary(t *testing.T) {
+	l, dir := openLedger(t)
+	// A three-byte rune straddles the cut.
+	detail := strings.Repeat("a", MaxDetailBytes-1) + "€€"
+	got, _ := appendEnd(t, l, dir, End{Detail: detail})
+	if !got.End.DetailTruncated || !utf8.ValidString(got.End.Detail) || len(got.End.Detail) > MaxDetailBytes {
+		t.Errorf("truncated=%v valid=%v len=%d", got.End.DetailTruncated, utf8.ValidString(got.End.Detail), len(got.End.Detail))
+	}
+	if got.End.Detail != strings.Repeat("a", MaxDetailBytes-1) {
+		t.Error("cut is not at the last whole rune")
 	}
 }
 
