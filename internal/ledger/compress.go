@@ -17,7 +17,8 @@ import (
 )
 
 // CompressFinished compresses every plain file of a week before the current
-// one. A missing ledger directory is not an error.
+// one. A week that fails does not stop the newer ones; the failures come back
+// joined. A missing ledger directory is not an error.
 func (l *Ledger) CompressFinished() error {
 	if _, err := os.Stat(l.dir); errors.Is(err, fs.ErrNotExist) {
 		return nil
@@ -33,15 +34,16 @@ func (l *Ledger) CompressFinished() error {
 		return err
 	}
 	current := weekOf(weekFile(l.now()))
+	var errs []error
 	for _, w := range weeks {
 		if w >= current {
 			break
 		}
 		if err := l.compressWeek(w); err != nil {
-			return fmt.Errorf("%s: %w", w, err)
+			errs = append(errs, fmt.Errorf("%s: %w", w, err))
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // compressWeek folds the plain file of week w into its compressed file as a
@@ -81,6 +83,9 @@ func (l *Ledger) compressWeek(w string) error {
 	if err := out.CloseAtomicallyReplace(); err != nil {
 		return err
 	}
+	// A crash between publishing the compressed file and this removal leaves
+	// the plain file, so the next compression appends that week's lines again.
+	// The ledger is a best-effort record and accepts the duplicates.
 	return os.Remove(plain)
 }
 

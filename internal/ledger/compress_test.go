@@ -210,3 +210,28 @@ func TestDuckDBReadsTheLedger(t *testing.T) {
 		t.Errorf("duckdb counted %q lines, want 6", got)
 	}
 }
+
+func TestCompressFinishedCarriesOnPastAFailingWeek(t *testing.T) {
+	l, _ := openLedger(t)
+	l.now = func() time.Time { return week51 }
+	week48 := week49.Add(-7 * 24 * time.Hour)
+	for _, w := range []time.Time{week48, week49, week50} {
+		writeWeek(t, l, w, jsonLine(t, KindSubmit, w, weekFile(w)))
+	}
+	// A directory where week 49's compressed file belongs makes that week fail.
+	if err := os.Mkdir(filepath.Join(l.dir, "2026-W49.jsonl.zst"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	err := l.CompressFinished()
+	if err == nil || !strings.Contains(err.Error(), "2026-W49") {
+		t.Fatalf("err = %v, want one naming week 49", err)
+	}
+	for _, w := range []string{"2026-W48", "2026-W50"} {
+		if !exists(filepath.Join(l.dir, w+".jsonl.zst")) || exists(filepath.Join(l.dir, w+".jsonl")) {
+			t.Errorf("%s is not compressed", w)
+		}
+	}
+	if !exists(filepath.Join(l.dir, "2026-W49.jsonl")) {
+		t.Error("week 49's plain file is gone")
+	}
+}
