@@ -554,7 +554,7 @@ func TestHubRefusesTheNinthFollower(t *testing.T) {
 	follow(t, w.hub).snapshot()
 }
 
-// appendHeartbeats appends n heartbeats for alpha, each under 50 ms and all
+// appendHeartbeats appends n heartbeats for alpha, each under 1 s and all
 // under 2 s.
 func appendHeartbeats(t *testing.T, s testStore, from time.Time, n int) {
 	t.Helper()
@@ -563,8 +563,10 @@ func appendHeartbeats(t *testing.T, s testStore, from time.Time, n int) {
 		b := telemetry.HeartbeatMetrics(telemetry.Resource{Runner: "alpha"}, hb(from.Add(time.Duration(i)*time.Second), 1<<30))
 		start := time.Now()
 		must(t, s.Append("alpha", "metrics", b))
-		if took := time.Since(start); took > 50*time.Millisecond {
-			t.Fatalf("append %d took %v, want under 50 ms", i, took)
+		// A store that waited on a follower's writer would block for good,
+		// so 1 s still catches it while allowing a slow disk write.
+		if took := time.Since(start); took > time.Second {
+			t.Fatalf("append %d took %v, want under 1 s", i, took)
 		}
 	}
 	if took := time.Since(begun); took > 2*time.Second {
