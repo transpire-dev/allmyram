@@ -1367,8 +1367,25 @@ func (f *follower) print(frame crilog.Frame) error {
 func (f *follower) recordEnded(final finalLine) {
 	f.c.record(ledger.Line{Kind: ledger.KindEnded, Key: f.key, RunID: f.runID, End: &ledger.End{
 		State: string(final.State), Reason: final.Reason, ExitCode: final.ExitCode,
-		Detail: final.Detail, Usage: final.Usage, From: "client",
+		Detail: final.Detail, Usage: ledgerUsage(final.Usage), From: "client",
 	}})
+}
+
+// ledgerUsage is the runner's usage report as the ledger keeps it.
+func ledgerUsage(u *runner.RunUsage) *ledger.Usage {
+	if u == nil {
+		return nil
+	}
+	lu := &ledger.Usage{MemoryPeakBytes: u.MemoryPeakBytes, CPUSeconds: u.CPUSeconds}
+	if d := u.Discarded; d != nil {
+		lu.Discarded = &ledger.Discarded{
+			TmpPeakBytes: d.TmpPeakBytes, OverlayPeakBytes: d.OverlayPeakBytes, LargestTruncated: d.LargestTruncated,
+		}
+		for _, l := range d.Largest {
+			lu.Discarded.Largest = append(lu.Discarded.Largest, ledger.DirUsage{Path: l.Path, Bytes: l.Bytes, Memory: l.Memory})
+		}
+	}
+	return lu
 }
 
 // conclude reports how the run ended and returns the exit status.

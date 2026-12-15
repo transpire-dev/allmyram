@@ -149,6 +149,34 @@ func TestAppendWritesUTC(t *testing.T) {
 	}
 }
 
+// usageJSON is an ended line's usage as the runner's RunUsage wrote it, with
+// every field set.
+const usageJSON = `{"kind":"ended","time":"2026-12-14T17:00:00Z","run_id":"r1","end":{"state":"Exited","reason":"Completed","exit_code":0,` +
+	`"usage":{"memory_peak_bytes":1073741824,"cpu_seconds":12.5,"discarded":{"tmp_peak_bytes":4096,"overlay_peak_bytes":8192,` +
+	`"largest":[{"path":"/tmp/x","bytes":4096,"memory":true},{"path":"/var/y","bytes":2048}],"largest_truncated":true}},"from":"client"}}`
+
+// The ledger's usage reads and writes the JSON the runner's usage does.
+func TestUsageMatchesTheRunnersJSON(t *testing.T) {
+	var l Line
+	if err := json.Unmarshal([]byte(usageJSON), &l); err != nil {
+		t.Fatal(err)
+	}
+	want := &Usage{MemoryPeakBytes: 1 << 30, CPUSeconds: 12.5, Discarded: &Discarded{
+		TmpPeakBytes: 4096, OverlayPeakBytes: 8192, LargestTruncated: true,
+		Largest: []DirUsage{{Path: "/tmp/x", Bytes: 4096, Memory: true}, {Path: "/var/y", Bytes: 2048}},
+	}}
+	if l.End == nil || !reflect.DeepEqual(l.End.Usage, want) {
+		t.Fatalf("usage %+v, want %+v", l.End, want)
+	}
+	b, err := json.Marshal(l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(b) != usageJSON {
+		t.Errorf("marshalled\n %s\nwant\n %s", b, usageJSON)
+	}
+}
+
 func TestSubmitOfLeavesOutEnv(t *testing.T) {
 	entry := []string{"/bin/sh"}
 	j := job.Job{

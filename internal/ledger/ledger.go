@@ -17,7 +17,6 @@ import (
 	"unicode/utf8"
 
 	"allmyram.org/internal/laptopdir"
-	"allmyram.org/internal/runner"
 	"allmyram.org/job"
 )
 
@@ -94,9 +93,34 @@ type End struct {
 	ExitCode int    `json:"exit_code"`
 	Detail   string `json:"detail,omitempty"`
 	// DetailTruncated is set when Detail was cut to MaxDetailBytes.
-	DetailTruncated bool             `json:"detail_truncated,omitempty"`
-	Usage           *runner.RunUsage `json:"usage,omitempty"`
-	From            string           `json:"from"` // "client" here; "sink" comes with part 2
+	DetailTruncated bool   `json:"detail_truncated,omitempty"`
+	Usage           *Usage `json:"usage,omitempty"`
+	From            string `json:"from"` // "client" here; "sink" comes with part 2
+}
+
+// Usage is what a run used, as the runner reported it at the end, in the
+// same JSON as the runner's end-of-run line.
+type Usage struct {
+	MemoryPeakBytes int64      `json:"memory_peak_bytes"` // /tmp included
+	CPUSeconds      float64    `json:"cpu_seconds"`
+	Discarded       *Discarded `json:"discarded,omitempty"` // absent when unmeasured
+}
+
+// Discarded is the most a run held in /tmp and wrote to its root
+// filesystem, lost when it ended.
+type Discarded struct {
+	TmpPeakBytes     int64      `json:"tmp_peak_bytes"`
+	OverlayPeakBytes int64      `json:"overlay_peak_bytes"`
+	Largest          []DirUsage `json:"largest,omitempty"` // biggest first
+	// LargestTruncated says Largest may miss a larger directory.
+	LargestTruncated bool `json:"largest_truncated,omitempty"`
+}
+
+// DirUsage is a directory and what a run wrote in it.
+type DirUsage struct {
+	Path   string `json:"path"`
+	Bytes  int64  `json:"bytes"`
+	Memory bool   `json:"memory,omitempty"` // in /tmp, which is memory
 }
 
 // Ledger appends lines to the files in the laptop directory's ledger/.

@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"allmyram.org/internal/ledger"
+	"allmyram.org/internal/runner"
 	"allmyram.org/internal/sshsrv"
 )
 
@@ -485,5 +486,30 @@ func TestRunGivenUpRecordsOnlyTheSubmit(t *testing.T) {
 	lines, _ := g.readLedger()
 	if len(lines) != 1 || lines[0].Kind != ledger.KindSubmit {
 		t.Errorf("ledger %+v; want the submit line alone", lines)
+	}
+}
+
+// The ended line keeps every usage figure the runner reported.
+func TestLedgerUsageCopiesEveryField(t *testing.T) {
+	if ledgerUsage(nil) != nil {
+		t.Error("no usage from the runner gave usage in the ledger")
+	}
+	if got := ledgerUsage(&runner.RunUsage{MemoryPeakBytes: 1, CPUSeconds: 2}); got == nil || got.Discarded != nil {
+		t.Errorf("usage with nothing discarded measured: %+v; want no discarded", got)
+	}
+	in := &runner.RunUsage{MemoryPeakBytes: 1 << 30, CPUSeconds: 12.5, Discarded: &runner.Discarded{
+		TmpPeakBytes: 4096, OverlayPeakBytes: 8192, LargestTruncated: true,
+		Largest: []runner.DirUsage{{Path: "/tmp/x", Bytes: 4096, Memory: true}, {Path: "/var/y", Bytes: 2048}},
+	}}
+	want, err := json.Marshal(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := json.Marshal(ledgerUsage(in))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Errorf("ledger usage\n %s\nwant the runner's\n %s", got, want)
 	}
 }
