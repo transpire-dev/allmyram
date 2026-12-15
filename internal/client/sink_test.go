@@ -560,6 +560,58 @@ func TestFollowStopsWhenLineFails(t *testing.T) {
 	}
 }
 
+// Once ctx ends, Follow hands over no more lines, even ones it has already
+// read, and says ctx ended.
+func TestFollowHandsNoLineAfterCtxEnds(t *testing.T) {
+	g := newRig(t)
+	c := g.followSink(func(ctx context.Context, s sshsrv.Session) error {
+		if _, err := io.WriteString(s.Stdout(), "{\"n\":1}\n{\"n\":2}\n{\"n\":3}\n"); err != nil {
+			return err
+		}
+		<-ctx.Done()
+		return nil
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	// Lines handed over after the first would wait on a read already
+	// buffered, so the first line waits for the others to arrive.
+	var handed int
+	err := c.Follow(ctx, func([]byte) error {
+		handed++
+		time.Sleep(100 * time.Millisecond)
+		cancel()
+		return nil
+	})
+	if handed != 1 {
+		t.Errorf("handed over %d lines, want 1", handed)
+	}
+	if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), `sink "collector"`) {
+		t.Errorf("Follow = %v, want context.Canceled naming the sink", err)
+	}
+}
+
+// A sink that closes the follow session without an exit status, as it
+// does to a follower that fell behind, gives ErrFollowClosed naming the
+// sink: neither a lost connection nor a refusal.
+func TestFollowSinkClosedTheStream(t *testing.T) {
+	g := newRig(t)
+	c := g.followSink(func(ctx context.Context, s sshsrv.Session) error {
+		if _, err := io.WriteString(s.Stdout(), "{}\n"); err != nil {
+			return err
+		}
+		// The session's standard output is its channel; closing it ends the
+		// session before sshsrv sends an exit status.
+		return s.Stdout().(io.Closer).Close()
+	})
+	err := c.Follow(context.Background(), func([]byte) error { return nil })
+	if !errors.Is(err, ErrFollowClosed) || !strings.Contains(err.Error(), `sink "collector"`) {
+		t.Fatalf("Follow = %v, want ErrFollowClosed naming the sink", err)
+	}
+	if strings.Contains(err.Error(), "lost the connection") || errors.Is(err, sinkquery.ErrFollowUnsupported) {
+		t.Errorf("Follow = %v, want neither a lost connection nor an older sink", err)
+	}
+}
+
 // Follow is for a sink only, and refuses without dialling.
 func TestFollowOnARunner(t *testing.T) {
 	g := newRig(t)
@@ -579,11 +631,10 @@ func TestFollowLineTooLong(t *testing.T) {
 	g := newRig(t)
 	atCap := strings.Repeat("a", sinkquery.MaxFollowLineBytes)
 	c := g.followSink(func(ctx context.Context, s sshsrv.Session) error {
-		if _, err := io.WriteString(s.Stdout(), atCap+"\n"+strings.Repeat("b", 2<<20)+"\n{}\n"); err != nil {
-			return err
-		}
-		<-ctx.Done()
-		return nil
+		// It returns at once, so a Follow that took the long line would end
+		// with the stream rather than wait.
+		_, err := io.WriteString(s.Stdout(), atCap+"\n"+strings.Repeat("b", 2<<20)+"\n{}\n")
+		return err
 	})
 	var got []string
 	err := c.Follow(context.Background(), func(b []byte) error {

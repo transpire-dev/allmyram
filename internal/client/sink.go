@@ -12,6 +12,8 @@ import (
 	"fmt"
 	"strings"
 
+	"golang.org/x/crypto/ssh"
+
 	"allmyram.org/internal/sinkquery"
 	"allmyram.org/internal/trust"
 )
@@ -74,17 +76,24 @@ func (c *Client) Query(ctx context.Context, req sinkquery.Request) ([]byte, erro
 	return out, err
 }
 
+// ErrFollowClosed means the sink closed the follow stream without saying
+// why, as it does to a follower that fell behind (the reason is in the
+// sink's log). Following again starts with a new snapshot.
+var ErrFollowClosed = errors.New("the sink closed the follow stream, perhaps dropping this follower for falling behind; follow again for a new snapshot")
+
 // Follow runs the sink's follow command on one connection, kept alive as
 // every connection is, and calls line with each line the sink sends,
 // without its newline, until ctx ends, line fails or the stream does. The
 // bytes line gets are its own to keep. It always returns an error: line's
-// own at once; ctx's, naming the sink, when ctx ends; one wrapping
-// sinkquery.ErrFollowUnsupported from a sink older than follow; the sink's
-// words when it refuses; and otherwise one saying the connection was lost or
-// the sink ended the stream. A line longer than sinkquery.MaxFollowLineBytes
-// ends the stream with an error naming that cap. It refuses a client that is
-// not a sink's before dialling. Nothing of it outlasts its return: the
-// connection is closed and its goroutines end.
+// own at once; ctx's, naming the sink, when ctx ends, after which no more
+// lines are handed over; one wrapping sinkquery.ErrFollowUnsupported from a
+// sink older than follow; the sink's words when it refuses; one wrapping
+// ErrFollowClosed when the sink closed the stream without an exit status;
+// and otherwise one saying the connection was lost or the sink ended the
+// stream. A line longer than sinkquery.MaxFollowLineBytes ends the stream
+// with an error naming that cap. It refuses a client that is not a sink's
+// before dialling. It closes the connection before it returns; the
+// connection's own goroutines end once it has closed.
 func (c *Client) Follow(ctx context.Context, line func([]byte) error) error {
 	if c.role != trust.RoleSink {
 		return fmt.Errorf("%q is not a sink, so it has nothing to follow", c.name)
@@ -121,6 +130,10 @@ func (c *Client) Follow(ctx context.Context, line func([]byte) error) error {
 		b, err := r.ReadSlice('\n')
 		switch {
 		case err == nil:
+			// Lines already buffered are not handed over once ctx has ended.
+			if ctx.Err() != nil {
+				return fmt.Errorf("%s: %w", c.member(), ctx.Err())
+			}
 			if lerr := line(bytes.Clone(b[:len(b)-1])); lerr != nil {
 				return lerr
 			}
@@ -132,9 +145,15 @@ func (c *Client) Follow(ctx context.Context, line func([]byte) error) error {
 		// dropped: the sink ended the command or the connection went.
 		werr := sess.Wait()
 		var refused refusalError
+		var noStatus *ssh.ExitMissingError
 		switch serr := sessionError(c.member(), werr, stderr.String()); {
 		case ctx.Err() != nil:
 			return fmt.Errorf("%s: %w", c.member(), ctx.Err())
+		case errors.As(werr, &noStatus) && connectionAnswers(client):
+			// A session ends without an exit status both when the sink
+			// closes it and when the connection goes; only in the first does
+			// the connection still answer.
+			return fmt.Errorf("%s: %w", c.member(), ErrFollowClosed)
 		case werr == nil:
 			return fmt.Errorf("%s ended the follow stream", c.member())
 		case errors.As(serr, &refused) && refused.status == unknownCommand:
@@ -143,6 +162,14 @@ func (c *Client) Follow(ctx context.Context, line func([]byte) error) error {
 			return serr
 		}
 	}
+}
+
+// connectionAnswers reports whether client's connection still answers a
+// keepalive. A connection that has closed fails at once; one that stops
+// answering is closed by the keepalive, or by Follow when ctx ends.
+func connectionAnswers(client *ssh.Client) bool {
+	_, _, err := client.SendRequest("keepalive@openssh.com", true, nil)
+	return err == nil
 }
 
 // followEnded is err, or ctx's error naming the sink when ctx has ended,
