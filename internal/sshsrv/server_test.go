@@ -795,4 +795,8 @@ func TestSessionCloseEndsABlockedWrite(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the session did not end after Close")
 	}
+	// Close ended the session, not the connection.
+	if out, _, status := run(t, c, "echo-args still here"); status != 0 || out != "still here" {
+		t.Errorf("after Close, echo-args on the same connection: status %d stdout %q", status, out)
+	}
 }

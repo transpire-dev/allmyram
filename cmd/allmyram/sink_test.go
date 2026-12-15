@@ -128,8 +128,6 @@ func newSinkSSH(t *testing.T, query queryFunc, limits queryLimits) *sinkSSH {
 	log := slog.New(slog.NewTextHandler(&s.log, nil))
 	pool := &sink.Pool{Dial: s.dials.dial, Handle: func(string, string, []byte) error { return nil }, Log: log}
 	s.hub = sink.NewHub(sink.HubOptions{Log: log})
-	var served sync.WaitGroup
-	served.Go(func() { s.hub.Run(ctx) })
 	srv, err := sshsrv.NewServer(sshsrv.Config{
 		Role: trust.RoleSink, Name: "collector", Owner: owner.PublicKey(), HostKey: hostKey, HostCert: hostCert,
 		Revocations: trust.NewRevocations(owner.PublicKey()), Store: trusttest.DiscardStore{},
@@ -145,12 +143,14 @@ func newSinkSSH(t *testing.T, query queryFunc, limits queryLimits) *sinkSSH {
 		t.Fatal(err)
 	}
 	s.addr = ln.Addr().String()
+	var served sync.WaitGroup
 	t.Cleanup(func() {
 		ln.Close()
 		cancel()
 		served.Wait()
 		pool.Set(ctx, nil)
 	})
+	served.Go(func() { s.hub.Run(ctx) })
 	go func() {
 		for {
 			c, err := ln.Accept()
@@ -779,14 +779,20 @@ func (s *sinkSSH) openStore(dir string) *sink.Store {
 	return store
 }
 
-// appendHeartbeat stores a heartbeat of runner at at, listing runs runs.
-func appendHeartbeat(t *testing.T, store *sink.Store, runner string, at time.Time, runs int) {
-	t.Helper()
+// heartbeatBody is a metrics batch holding a heartbeat of runner at at,
+// listing runs runs.
+func heartbeatBody(runner string, at time.Time, runs int) []byte {
 	h := telemetry.Heartbeat{At: at, Uptime: time.Hour, Hoardable: 8 << 30, IdleCores: 2}
 	for i := range runs {
 		h.Runs = append(h.Runs, telemetry.RunGauge{RunID: fmt.Sprintf("r-%016x", i+1), Memory: 1 << 20, CPU: time.Second})
 	}
-	if err := store.Append(runner, "metrics", telemetry.HeartbeatMetrics(telemetry.Resource{Runner: runner}, h)); err != nil {
+	return telemetry.HeartbeatMetrics(telemetry.Resource{Runner: runner}, h)
+}
+
+// appendHeartbeat stores a heartbeat of runner at at, listing runs runs.
+func appendHeartbeat(t *testing.T, store *sink.Store, runner string, at time.Time, runs int) {
+	t.Helper()
+	if err := store.Append(runner, "metrics", heartbeatBody(runner, at, runs)); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -928,10 +934,18 @@ func TestFollowerThatNeverReadsIsDroppedOverSSH(t *testing.T) {
 	// 50 ms on a Mac with no follower at all.
 	start := time.Now().UTC()
 	for i := range 2000 {
-		began := time.Now()
-		appendHeartbeat(t, store, "alpha", start.Add(time.Duration(i)*time.Millisecond), 40)
-		if took := time.Since(began); took >= time.Second {
-			t.Fatalf("append %d took %v; the store waited for the follower", i, took)
+		body := heartbeatBody("alpha", start.Add(time.Duration(i)*time.Millisecond), 40)
+		appended := make(chan error, 1)
+		// In its own goroutine, so an append that waits for good fails the
+		// test here rather than hanging it.
+		go func() { appended <- store.Append("alpha", "metrics", body) }()
+		select {
+		case err := <-appended:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(time.Second):
+			t.Fatalf("append %d took over a second; the store waited for the follower", i)
 		}
 	}
 	ended := make(chan error, 1)
