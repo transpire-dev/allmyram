@@ -41,6 +41,9 @@ const (
 	// maxRunnerListBytes bounds the runner list the laptop pushes.
 	maxRunnerListBytes = 64 << 10
 	sinkPruneInterval  = time.Hour
+	// sinkCollectingMsg is what the sink logs once it serves; the Mac's
+	// install waits for it.
+	sinkCollectingMsg = "sink collecting"
 )
 
 func runSink(args []string, stderr io.Writer) int {
@@ -179,7 +182,7 @@ func serveSink(ctx context.Context, name, stateDir string, storeOpts sink.StoreO
 	}); err != nil {
 		return err
 	}
-	log.Info("sink collecting", "runners", len(runners))
+	log.Info(sinkCollectingMsg, "runners", len(runners))
 
 	prune := time.NewTicker(sinkPruneInterval)
 	defer prune.Stop()
