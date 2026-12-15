@@ -169,7 +169,7 @@ func TestRunsLedgerAlone(t *testing.T) {
 	if got := strings.Join(states, " "); got != "no_reply started ended" {
 		t.Errorf("states = %s; want no_reply started ended", got)
 	}
-	if want := (SinkStatus{Skipped: "not asked (--no-sink)"}); list.Sink != want {
+	if want := (SinkStatus{Name: "collector", Skipped: "not asked (--no-sink)"}); list.Sink != want {
 		t.Errorf("Sink = %+v; want %+v", list.Sink, want)
 	}
 	if got := f.requests(); len(got) != 0 {
@@ -1084,5 +1084,21 @@ func TestRunsReadsBackAnEndingCachedInTheWeekBeforeSince(t *testing.T) {
 	if r.State != ledger.StateEnded || r.End == nil || r.End.From != ledger.FromSink || r.End.ExitCode != 3 ||
 		r.End.Usage == nil || r.End.Usage.MemoryPeakBytes != 200 || r.End.Usage.CPUSeconds != 120 {
 		t.Errorf("with NoSink: run = %s; want ended with the sink's figures", mustJSON(t, r))
+	}
+}
+
+func TestRunsLedgerAloneWithoutASinkName(t *testing.T) {
+	for name, f := range map[string]*fakeLaptop{
+		"no sink":         {},
+		"unreadable sink": {sink: "collector", sinkErr: errors.New("owner.pub is missing")},
+	} {
+		h := newTestHoard(t, f, testNow)
+		list := h.Runs(context.Background(), RunsFilter{NoSink: true})
+		if want := (SinkStatus{Skipped: "not asked (--no-sink)"}); list.Sink != want {
+			t.Errorf("%s: Sink = %+v; want %+v", name, list.Sink, want)
+		}
+		if got := f.requests(); len(got) != 0 {
+			t.Errorf("%s: the sink was asked %+v; want nothing", name, got)
+		}
 	}
 }

@@ -115,7 +115,13 @@ func (h *Hoard) Runs(ctx context.Context, f RunsFilter) RunList {
 	}
 
 	if f.NoSink {
-		q.list.Sink = SinkStatus{Skipped: "not asked (--no-sink)"}
+		// Reading the name touches only the laptop's files, never the sink.
+		// A name that cannot be found is left out.
+		name, err := h.currentSink()
+		if err != nil {
+			name = ""
+		}
+		q.list.Sink = SinkStatus{Name: name, Skipped: "not asked (--no-sink)"}
 	} else {
 		name, err := h.currentSink()
 		if err == nil {
