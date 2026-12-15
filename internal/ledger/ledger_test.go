@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -242,6 +243,9 @@ func TestConcurrentAppendsStayWhole(t *testing.T) {
 		var l Line
 		if err := json.Unmarshal(b, &l); err != nil {
 			t.Fatalf("line %d: %v", i, err)
+		}
+		if l.Submit == nil || !slices.Equal(l.Submit.Command, []string{long}) {
+			t.Fatalf("line %d: command is not the one appended", i)
 		}
 	}
 }

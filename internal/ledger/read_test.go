@@ -138,6 +138,20 @@ func TestReadLongLine(t *testing.T) {
 	}
 }
 
+func TestReadLineOfExactlyMaxLineBytes(t *testing.T) {
+	l, _ := openLedger(t)
+	pad := MaxLineBytes - len(jsonLine(t, KindSubmit, week50, "k")) + 1
+	line := jsonLine(t, KindSubmit, week50, strings.Repeat("k", pad))
+	if len(line) != MaxLineBytes {
+		t.Fatalf("line is %d bytes, want %d", len(line), MaxLineBytes)
+	}
+	writeWeek(t, l, week50, line+jsonLine(t, KindEnded, week50, "b"))
+	lines := readAll(t, l, time.Time{})
+	if len(lines) != 2 || lines[1].Key != "b" {
+		t.Errorf("got %d lines, want 2", len(lines))
+	}
+}
+
 func TestReadSkipsAnOversizedLine(t *testing.T) {
 	l, _ := openLedger(t)
 	writeWeek(t, l, week50, jsonLine(t, KindSubmit, week50, "a")+

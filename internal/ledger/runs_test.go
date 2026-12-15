@@ -4,6 +4,7 @@
 package ledger
 
 import (
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -51,8 +52,8 @@ func TestRunsInAnyOrder(t *testing.T) {
 	if len(got) != 1 || got[0].State != StateEnded || got[0].Key != "k1" || got[0].Submit == nil {
 		t.Fatalf("reversed = %+v", got)
 	}
-	if got[0].RunID != want[0].RunID || !got[0].Ended.Equal(*want[0].Ended) {
-		t.Errorf("reversed %+v differs from %+v", got[0], want[0])
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("reversed %+v differs from %+v", got, want)
 	}
 }
 
