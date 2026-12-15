@@ -95,7 +95,26 @@ type End struct {
 	// DetailTruncated is set when Detail was cut to MaxDetailBytes.
 	DetailTruncated bool   `json:"detail_truncated,omitempty"`
 	Usage           *Usage `json:"usage,omitempty"`
-	From            string `json:"from"` // "client" here; "sink" comes with part 2
+	// From is who recorded the ending: FromClient or FromSink.
+	From string `json:"from"`
+	// Sink holds what only the sink's record has. Set when From is FromSink.
+	Sink *SinkEnd `json:"sink,omitempty"`
+}
+
+// Who recorded an ending.
+const (
+	FromClient = "client" // this laptop saw the run end
+	FromSink   = "sink"   // the sink's run-end record, cached by `allmyram runs`
+)
+
+// SinkEnd is the part of the sink's run-end record that Usage has no place for.
+type SinkEnd struct {
+	Created            time.Time `json:"created"`
+	Finished           time.Time `json:"finished"`
+	MemoryLimitBytes   int64     `json:"memory_limit_bytes"`
+	UsedGiBMinutes     float64   `json:"used_gib_minutes"`
+	ReservedGiBMinutes float64   `json:"reserved_gib_minutes"`
+	CoreMinutes        float64   `json:"core_minutes"`
 }
 
 // Usage is what a run used, as the runner reported it at the end, in the

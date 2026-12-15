@@ -183,3 +183,90 @@ func TestRunsRefusedSubmit(t *testing.T) {
 		t.Errorf("run = %+v (end %+v); want one ended, refused run with its submit and no run ID", r, r.End)
 	}
 }
+
+func sinkEndedLine(runID string, min int, end End) Line {
+	end.From = FromSink
+	return Line{Kind: KindEnded, Time: at(min), RunID: runID, Runner: "alpha", End: &end}
+}
+
+func TestRunsSinkEndAlone(t *testing.T) {
+	runs := Runs([]Line{
+		submitLine("k1", 0), startedLine("k1", "r1", 1),
+		{Kind: KindEnded, Time: at(4), RunID: "r1", End: &End{Reason: "Error", From: FromSink}},
+	})
+	if len(runs) != 1 || runs[0].State != StateEnded || runs[0].End.From != FromSink || !runs[0].Ended.Equal(at(4)) {
+		t.Fatalf("runs = %+v", runs)
+	}
+}
+
+func TestRunsPrefersTheSinkEnd(t *testing.T) {
+	for _, sinkMin := range []int{3, 5, 8} {
+		client := endedLine("", "r1", 5, 3)
+		client.End = &End{
+			State: "Exited", Reason: "Error", ExitCode: 3, Detail: "boom", From: FromClient,
+			Usage: &Usage{MemoryPeakBytes: 100, CPUSeconds: 1, Discarded: &Discarded{
+				TmpPeakBytes: 1, OverlayPeakBytes: 2, LargestTruncated: true,
+				Largest: []DirUsage{{Path: "/var/big", Bytes: 9}},
+			}},
+		}
+		sink := sinkEndedLine("r1", sinkMin, End{
+			Reason: "Error", ExitCode: 3,
+			Usage: &Usage{MemoryPeakBytes: 200, CPUSeconds: 2, Discarded: &Discarded{TmpPeakBytes: 30, OverlayPeakBytes: 40}},
+			Sink:  &SinkEnd{MemoryLimitBytes: 1 << 30, CoreMinutes: 1},
+		})
+		runs := Runs([]Line{submitLine("k1", 0), startedLine("k1", "r1", 1), client, sink})
+		if len(runs) != 1 || runs[0].End == nil {
+			t.Fatalf("runs = %+v", runs)
+		}
+		e := runs[0].End
+		if e.From != FromSink || e.State != "Exited" || e.Detail != "boom" || e.Sink == nil || !runs[0].Ended.Equal(at(sinkMin)) {
+			t.Errorf("sink at %d: end = %+v, ended %v", sinkMin, e, runs[0].Ended)
+		}
+		d := e.Usage.Discarded
+		if e.Usage.MemoryPeakBytes != 200 || e.Usage.CPUSeconds != 2 || d.TmpPeakBytes != 30 || d.OverlayPeakBytes != 40 ||
+			!d.LargestTruncated || len(d.Largest) != 1 || d.Largest[0].Path != "/var/big" {
+			t.Errorf("sink at %d: usage = %+v discarded = %+v", sinkMin, e.Usage, d)
+		}
+	}
+}
+
+func TestRunsSinkEndWithoutDiscardedKeepsTheClients(t *testing.T) {
+	client := endedLine("", "r1", 5, 3)
+	client.End.Usage = &Usage{MemoryPeakBytes: 100, Discarded: &Discarded{
+		TmpPeakBytes: 10, OverlayPeakBytes: 20, Largest: []DirUsage{{Path: "/var/big", Bytes: 9}},
+	}}
+	sink := sinkEndedLine("r1", 6, End{Reason: "Error", Usage: &Usage{MemoryPeakBytes: 200}, Sink: &SinkEnd{}})
+	runs := Runs([]Line{startedLine("k1", "r1", 1), client, sink})
+	d := runs[0].End.Usage.Discarded
+	if runs[0].End.Usage.MemoryPeakBytes != 200 || d == nil || d.TmpPeakBytes != 10 || d.OverlayPeakBytes != 20 ||
+		len(d.Largest) != 1 || d.Largest[0].Path != "/var/big" {
+		t.Errorf("usage = %+v discarded = %+v", runs[0].End.Usage, d)
+	}
+}
+
+func TestRunsKeepsTheFirstSinkEnd(t *testing.T) {
+	runs := Runs([]Line{
+		startedLine("k1", "r1", 1),
+		sinkEndedLine("r1", 7, End{ExitCode: 7}),
+		sinkEndedLine("r1", 4, End{ExitCode: 4}),
+	})
+	if runs[0].End.ExitCode != 4 || !runs[0].Ended.Equal(at(4)) {
+		t.Errorf("end = %+v ended %v", runs[0].End, runs[0].Ended)
+	}
+}
+
+func TestRunsMergeLeavesTheLinesAlone(t *testing.T) {
+	client := endedLine("", "r1", 5, 3)
+	client.End.Usage = &Usage{MemoryPeakBytes: 100, Discarded: &Discarded{TmpPeakBytes: 10}}
+	sink := sinkEndedLine("r1", 6, End{ExitCode: 9, Usage: &Usage{MemoryPeakBytes: 200, Discarded: &Discarded{TmpPeakBytes: 30}}})
+	lines := []Line{startedLine("k1", "r1", 1), client, sink}
+	want := []End{*client.End, *sink.End}
+	wantUsage := []Usage{*client.End.Usage, *sink.End.Usage}
+	wantDiscarded := []Discarded{*client.End.Usage.Discarded, *sink.End.Usage.Discarded}
+	Runs(lines)
+	if !reflect.DeepEqual(*lines[1].End, want[0]) || !reflect.DeepEqual(*lines[2].End, want[1]) ||
+		!reflect.DeepEqual(*lines[1].End.Usage, wantUsage[0]) || !reflect.DeepEqual(*lines[2].End.Usage, wantUsage[1]) ||
+		!reflect.DeepEqual(*lines[1].End.Usage.Discarded, wantDiscarded[0]) || !reflect.DeepEqual(*lines[2].End.Usage.Discarded, wantDiscarded[1]) {
+		t.Errorf("lines changed: %+v %+v", lines[1].End, lines[2].End)
+	}
+}

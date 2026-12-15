@@ -83,13 +83,36 @@ func Runs(lines []Line) []Run {
 			}
 		}
 	}
-	for _, l := range lines {
+	// An end is the earliest from the sink and the earliest from anything
+	// else; mergeEnds joins them.
+	type ends struct{ sink, other *Line }
+	endsOf := map[*Run]*ends{}
+	for i, l := range lines {
 		if l.Kind != KindEnded {
 			continue
 		}
 		r := find(l)
-		if r.Ended == nil || l.Time.Before(*r.Ended) {
-			r.Ended, r.End = &l.Time, l.End
+		e := endsOf[r]
+		if e == nil {
+			e = &ends{}
+			endsOf[r] = e
+		}
+		slot := &e.other
+		if l.End != nil && l.End.From == FromSink {
+			slot = &e.sink
+		}
+		if *slot == nil || l.Time.Before((*slot).Time) {
+			*slot = &lines[i]
+		}
+	}
+	for r, e := range endsOf {
+		switch {
+		case e.sink == nil:
+			r.Ended, r.End = &e.other.Time, e.other.End
+		case e.other == nil:
+			r.Ended, r.End = &e.sink.Time, e.sink.End
+		default:
+			r.Ended, r.End = &e.sink.Time, mergeEnds(e.sink.End, e.other.End)
 		}
 	}
 
@@ -125,4 +148,32 @@ func (r Run) Earliest() time.Time {
 		}
 	}
 	return first
+}
+
+// mergeEnds is the sink's ending with what only this laptop saw: the state,
+// detail and the largest discarded directories. It works on copies.
+func mergeEnds(sink, client *End) *End {
+	if sink == nil || client == nil {
+		return cmp.Or(sink, client)
+	}
+	merged := *sink
+	merged.State, merged.Detail, merged.DetailTruncated = client.State, client.Detail, client.DetailTruncated
+	if client.Usage == nil {
+		return &merged
+	}
+	if sink.Usage == nil {
+		merged.Usage = client.Usage
+		return &merged
+	}
+	u := *sink.Usage
+	merged.Usage = &u
+	switch {
+	case sink.Usage.Discarded == nil:
+		u.Discarded = client.Usage.Discarded
+	case client.Usage.Discarded != nil:
+		d := *sink.Usage.Discarded
+		d.Largest, d.LargestTruncated = client.Usage.Discarded.Largest, client.Usage.Discarded.LargestTruncated
+		u.Discarded = &d
+	}
+	return &merged
 }

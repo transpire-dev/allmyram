@@ -398,3 +398,39 @@ func TestAppendKeepsASubmitWhoseEntrypointLeavesNoRoomForArguments(t *testing.T)
 		}
 	}
 }
+
+func TestSinkEndLineRoundTrips(t *testing.T) {
+	l, dir := openLedger(t)
+	at := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	want := Line{Kind: KindEnded, Time: at, RunID: "r1", Runner: "alpha", End: &End{
+		Reason: "Error", ExitCode: 3, From: FromSink,
+		Usage: &Usage{MemoryPeakBytes: 200, CPUSeconds: 1.5},
+		Sink: &SinkEnd{
+			Created: at.Add(-time.Hour), Finished: at, MemoryLimitBytes: 1 << 30,
+			UsedGiBMinutes: 1.25, ReservedGiBMinutes: 2.5, CoreMinutes: 0.75,
+		},
+	}}
+	if err := l.Append(want); err != nil {
+		t.Fatal(err)
+	}
+	lines := readLines(t, filepath.Join(dir, "ledger", "2026-W51.jsonl"))
+	if len(lines) != 1 || !bytes.Contains(lines[0], []byte(`"from":"sink"`)) || !bytes.Contains(lines[0], []byte(`"sink":{`)) {
+		t.Fatalf("lines = %q", lines)
+	}
+	got, _, _, err := l.Read(time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || !reflect.DeepEqual(got[0], want) {
+		t.Errorf("round trip\n got %+v\nwant %+v", got, want)
+	}
+
+	client := Line{Kind: KindEnded, Time: at, RunID: "r2", End: &End{State: "Exited", From: FromClient}}
+	if err := l.Append(client); err != nil {
+		t.Fatal(err)
+	}
+	lines = readLines(t, filepath.Join(dir, "ledger", "2026-W51.jsonl"))
+	if bytes.Contains(lines[1], []byte(`"sink"`)) {
+		t.Errorf("client line has a sink key: %s", lines[1])
+	}
+}
