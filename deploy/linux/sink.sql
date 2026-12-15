@@ -29,7 +29,11 @@
 -- not JSON (the last line of a file being written) is skipped.
 --
 -- The views read every file in sink_dir unless the lists metrics_files and
--- logs_files are set first.
+-- logs_files are set first. The logs are read for what the api_* macros
+-- need: run_ends and api_output parse only the lines that can hold their
+-- answer. log_records, job_output and runner_logs parse every line, which
+-- takes more memory than DuckDB's own JSON reader would (about 200 MiB for
+-- 57 MB of logs, against 140).
 --
 -- The api_* macros are what `allmyram sink` serves to the laptop's named queries.
 
@@ -54,6 +58,9 @@ with raw as (
     from read_json(coalesce(getvariable('metrics_files'), [getvariable('sink_dir') || '/metrics-*.jsonl']),
         format = 'newline_delimited',
         ignore_errors = true,
+        -- Without it DuckDB samples the files to guess, on every bind of
+        -- every view and macro over this one: seconds per query.
+        records = true,
         columns = {resourceMetrics: 'STRUCT(
             resource STRUCT(attributes STRUCT(key VARCHAR, value STRUCT(stringValue VARCHAR, intValue VARCHAR, doubleValue DOUBLE))[]),
             scopeMetrics STRUCT(metrics STRUCT(
@@ -82,24 +89,46 @@ select runner, name, unit,
        attr(p.attributes, 'window') as "window"
 from points;
 
-create or replace view log_records as
-with raw as (
-    select unnest(resourceLogs) as rl
-    from read_json(coalesce(getvariable('logs_files'), [getvariable('sink_dir') || '/logs-*.jsonl']),
-        format = 'newline_delimited',
-        ignore_errors = true,
-        columns = {resourceLogs: 'STRUCT(
-            resource STRUCT(attributes STRUCT(key VARCHAR, value STRUCT(stringValue VARCHAR, intValue VARCHAR, doubleValue DOUBLE))[]),
-            scopeLogs STRUCT(logRecords STRUCT(
-                timeUnixNano VARCHAR, severityText VARCHAR, eventName VARCHAR,
-                body STRUCT(stringValue VARCHAR, bytesValue VARCHAR),
-                attributes STRUCT(key VARCHAR, value STRUCT(stringValue VARCHAR, intValue VARCHAR, doubleValue DOUBLE))[]
-            )[])[]
-        )[]'})
+-- The log records in the lines of the logs files that contain the text
+-- needle ('' for every line). Most of the logs are job output; matching the
+-- raw text first leaves the JSON of every other line unparsed, which is what
+-- keeps run_ends and api_output fast and small.
+--
+-- read_csv reads each line whole as one column: JSON has no raw control
+-- characters, so chr(31) never splits one, and quoting is off. A line is
+-- one request a runner sent, at most 4 MiB of protobuf, which JSON can make
+-- up to six times longer: 32 MiB holds the longest. The buffer must be at least that;
+-- left alone it is 16 times that, which DuckDB takes whole for /dev/null,
+-- past the memory limit. ignore_errors skips a line that is not UTF-8 (one
+-- being written, cut inside a character) or longer than that, and try()
+-- turns a line that is not JSON (one being written) into no records.
+create or replace macro log_records_containing(needle) as table
+with lines as (
+    select line
+    from read_csv(coalesce(getvariable('logs_files'), [getvariable('sink_dir') || '/logs-*.jsonl']),
+        columns = {line: 'VARCHAR'}, header = false, auto_detect = false,
+        delim = chr(31), quote = '', escape = '', strict_mode = false,
+        max_line_size = 33554432, buffer_size = 33554432, ignore_errors = true)
+    where contains(line, needle)
+),
+raw as (
+    select unnest(try(from_json(line, '{"resourceLogs": [{
+            "resource": {"attributes": [{"key": "VARCHAR",
+                "value": {"stringValue": "VARCHAR", "intValue": "VARCHAR", "doubleValue": "DOUBLE"}}]},
+            "scopeLogs": [{"logRecords": [{
+                "timeUnixNano": "VARCHAR", "severityText": "VARCHAR", "eventName": "VARCHAR",
+                "body": {"stringValue": "VARCHAR", "bytesValue": "VARCHAR"},
+                "attributes": [{"key": "VARCHAR",
+                    "value": {"stringValue": "VARCHAR", "intValue": "VARCHAR", "doubleValue": "DOUBLE"}}]
+            }]}]
+        }]}')).resourceLogs) as rl
+    from lines
 )
 select attr(rl.resource.attributes, 'allmyram.runner') as runner,
        unnest(flatten(list_transform(rl.scopeLogs, lambda s: s.logRecords))) as r
 from raw;
+
+create or replace view log_records as from log_records_containing('');
 
 -- One row per finished run.
 create or replace view run_ends as
@@ -121,14 +150,16 @@ select runner,
        -- measured them (an older runner, or a build without the probe).
        cast(attr(r.attributes, 'tmp_peak') as bigint) as tmp_peak,
        cast(attr(r.attributes, 'overlay_peak') as bigint) as overlay_peak
-from log_records
+from log_records_containing('"allmyram.run.end"')
 where attr(r.attributes, 'event.name') = 'allmyram.run.end';
 
 -- What jobs printed. text is the output as sent; a frame that was not valid
 -- UTF-8 arrives as bytes and is shown here as an escaped blob, with binary
 -- true. bytes is the frame's length as the job wrote it, so a stream's next
 -- frame starts at "offset" + bytes.
-create or replace view job_output as
+-- job_output_containing(needle) is job_output from the lines holding needle:
+-- api_output passes the run ID.
+create or replace macro job_output_containing(needle) as table
 select runner,
        attr(r.attributes, 'run_id') as run_id,
        attr(r.attributes, 'stream') as stream,
@@ -137,8 +168,10 @@ select runner,
        coalesce(r.body.stringValue, cast(from_base64(r.body.bytesValue) as varchar)) as text,
        coalesce(strlen(r.body.stringValue), octet_length(from_base64(r.body.bytesValue))) as bytes,
        r.body.bytesValue is not null as "binary"
-from log_records
+from log_records_containing(needle)
 where attr(r.attributes, 'stream') is not null;
+
+create or replace view job_output as from job_output_containing('');
 
 -- The runners' own log lines.
 create or replace view runner_logs as
@@ -201,10 +234,22 @@ order by runner, run_id;
 -- a backlog can send batches the sink already stored, so each heartbeat
 -- interval (runner, metric, start and end) and each run end counts once.
 create or replace macro api_usage(hours) as table
-with intervals as (
-    select distinct on (runner, name, start_time, time) runner, name, value
+with points as (
+    -- Only the two summed metrics need deduplicating: deduplicating every
+    -- point did not fit in 256 MiB over 720 hours. The second half keeps a
+    -- row for each runner that reported in the window without them.
+    select runner, name, start_time, time, value
     from metric_points
     where time > now() - to_hours(cast(hours as bigint))
+      and name in ('allmyram.host.memory.hoardable_gib_minutes', 'allmyram.host.cpu.idle_core_minutes')
+    union all
+    select distinct runner, null, null, null, null
+    from metric_points
+    where time > now() - to_hours(cast(hours as bigint))
+),
+intervals as (
+    select distinct on (runner, name, start_time, time) runner, name, value
+    from points
 ),
 idle as (
     select runner,
@@ -320,7 +365,7 @@ order by run_id, finished;
 create or replace macro api_output(run, stdout_offset, stderr_offset, max_bytes) as table
 with deduped as (
     select distinct on (stream, "offset") stream, "offset", bytes, time, text, "binary"
-    from job_output
+    from job_output_containing(run)
     where run_id = run
       and "offset" >= case stream when 'stdout' then stdout_offset else stderr_offset end
     order by stream, "offset", time
