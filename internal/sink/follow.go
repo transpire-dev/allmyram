@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"slices"
 	"strconv"
 	"sync"
@@ -181,6 +182,11 @@ func (h *Hub) Serve(ctx context.Context, w io.WriteCloser) error {
 		err = sinkquery.ErrFellBehind
 	case werr := <-written:
 		w.Close()
+		if werr == nil {
+			// The writer ends without an error only once stopped or dropped,
+			// and stop is not yet closed.
+			return sinkquery.ErrFellBehind
+		}
 		return fmt.Errorf("follow: writing to the follower: %w", werr)
 	}
 	close(stop)
@@ -290,8 +296,10 @@ func (h *Hub) observeHeartbeats(runner string, d *metricspb.MetricsData) {
 
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	now := h.now().UTC()
-	newest.Received = sinkquery.Time{Time: now}
+	// now keeps its monotonic reading, so a step of the wall clock does not
+	// move a quiet time; only what is sent is made UTC.
+	now := h.now()
+	newest.Received = sinkquery.Time{Time: now.UTC()}
 	h.forgetEndsLocked(now)
 	newest.ActiveRuns = slices.DeleteFunc(newest.ActiveRuns, func(r sinkquery.HeartbeatRun) bool {
 		_, ended := h.ended[r.RunID]
@@ -343,11 +351,13 @@ func (h *Hub) observeRunEnds(runner string, d *logspb.LogsData) {
 
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	now := h.now().UTC()
+	now := h.now()
 	h.forgetEndsLocked(now)
 	for _, e := range ends {
 		h.ended[e.RunID] = now
-		if r, ok := h.runners[runner]; ok {
+		// Every runner's, as active does: a run ID is the run's wherever
+		// it is listed.
+		for _, r := range h.runners {
 			// A new slice: lines already queued hold the old one.
 			r.latest.ActiveRuns = slices.DeleteFunc(slices.Clone(r.latest.ActiveRuns),
 				func(run sinkquery.HeartbeatRun) bool { return run.RunID == e.RunID })
@@ -373,13 +383,12 @@ func readHeartbeat(runner string, rm *metricspb.ResourceMetrics) (sinkquery.Hear
 			case "allmyram.runner.uptime":
 				found = true
 				hb.Time = sinkquery.Time{Time: time.Unix(0, int64(points[0].TimeUnixNano)).UTC()}
-				hb.UptimeSeconds = pointValue(points[0])
+				hb.UptimeSeconds = finiteOrZero(pointValue(points[0]))
 			case "allmyram.host.memory.hoardable":
 				v := pointInt(points[0])
 				hb.HoardableBytes = &v
 			case "allmyram.host.cpu.idle_cores":
-				v := pointValue(points[0])
-				hb.IdleCores = &v
+				hb.IdleCores = finite(pointValue(points[0]))
 			case "allmyram.host.memory.pressure":
 				hb.MemoryPressureSome = someWindow(points)
 			case "allmyram.host.cpu.pressure":
@@ -393,7 +402,7 @@ func readHeartbeat(runner string, rm *metricspb.ResourceMetrics) (sinkquery.Hear
 			case "allmyram.run.cpu_time":
 				for _, p := range points {
 					if id, ok := stringAttr(p.Attributes, "run_id"); ok {
-						cpu[id] = pointValue(p)
+						cpu[id] = finiteOrZero(pointValue(p))
 					}
 				}
 			}
@@ -415,11 +424,26 @@ func readHeartbeat(runner string, rm *metricspb.ResourceMetrics) (sinkquery.Hear
 func someWindow(points []*metricspb.NumberDataPoint) *float64 {
 	for _, p := range points {
 		if w, _ := stringAttr(p.Attributes, "window"); w == "some" {
-			v := pointValue(p)
-			return &v
+			return finite(pointValue(p))
 		}
 	}
 	return nil
+}
+
+// finite is v, or nil when it is NaN or infinite, which JSON cannot carry:
+// a reading that is no number is no reading.
+func finite(v float64) *float64 {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return nil
+	}
+	return &v
+}
+
+func finiteOrZero(v float64) float64 {
+	if f := finite(v); f != nil {
+		return *f
+	}
+	return 0
 }
 
 func pointValue(p *metricspb.NumberDataPoint) float64 {
@@ -508,12 +532,12 @@ func anyInt(v *commonpb.AnyValue) (int64, bool) {
 func anyFloat(v *commonpb.AnyValue) (float64, bool) {
 	switch x := v.GetValue().(type) {
 	case *commonpb.AnyValue_DoubleValue:
-		return x.DoubleValue, true
+		return finiteOrZero(x.DoubleValue), true
 	case *commonpb.AnyValue_IntValue:
 		return float64(x.IntValue), true
 	case *commonpb.AnyValue_StringValue:
 		f, err := strconv.ParseFloat(x.StringValue, 64)
-		return f, err == nil
+		return finiteOrZero(f), err == nil
 	}
 	return 0, false
 }

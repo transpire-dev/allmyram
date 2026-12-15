@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"net"
 	"reflect"
 	"strings"
@@ -616,8 +617,7 @@ func TestAppendNeverWaitsForAWriterThatNeverReturns(t *testing.T) {
 func TestHubLinesAreOneJSONObjectALine(t *testing.T) {
 	w := newHubWorld(t, HubOptions{})
 	f := follow(t, w.hub)
-	w.heartbeat("alpha", hb(hubStart, 1<<30))
-	for range 2 {
+	for i := range 2 {
 		must(t, f.conn.SetReadDeadline(time.Now().Add(2*time.Second)))
 		line, err := f.r.ReadBytes('\n')
 		must(t, err)
@@ -625,5 +625,43 @@ func TestHubLinesAreOneJSONObjectALine(t *testing.T) {
 		if err := json.Unmarshal(line, &v); err != nil {
 			t.Errorf("line %q: %v", line, err)
 		}
+		if i == 0 {
+			w.heartbeat("alpha", hb(hubStart, 1<<30))
+		}
+	}
+}
+
+// A reading that is no number, which JSON cannot carry, is no reading: the
+// heartbeat still goes out, and later snapshots still can be written.
+func TestHubHeartbeatWithReadingsThatAreNoNumber(t *testing.T) {
+	w := newHubWorld(t, HubOptions{})
+	f := follow(t, w.hub)
+	f.snapshot()
+	h := hb(hubStart, 1<<30)
+	h.IdleCores, h.MemPressureSome, h.CPUPressureSome = math.NaN(), math.Inf(1), 0.5
+	h.Runs = []telemetry.RunGauge{{RunID: runID(1), Memory: 1 << 20}}
+	w.heartbeat("alpha", h)
+
+	got := f.heartbeat()
+	if got.IdleCores != nil || got.MemoryPressureSome != nil || got.CPUPressureSome == nil || *got.CPUPressureSome != 0.5 {
+		t.Errorf("heartbeat = %+v, want no idle cores or memory pressure, and CPU pressure 0.5", got)
+	}
+	if snap := follow(t, w.hub).snapshot(); len(snap.Runners) != 1 {
+		t.Errorf("snapshot runners = %+v, want alpha", snap.Runners)
+	}
+}
+
+// A run ID is the run's under whichever runner lists it, as the active
+// query has it: its end takes it out of every runner's reading.
+func TestHubRunEndTakesTheRunFromEveryRunner(t *testing.T) {
+	w := newHubWorld(t, HubOptions{})
+	h := hb(hubStart, 1<<30)
+	h.Runs = []telemetry.RunGauge{{RunID: runID(1), Memory: 1 << 20}}
+	w.heartbeat("alpha", h)
+	w.runEnd("bravo", runEnd(1, hubStart))
+
+	snap := follow(t, w.hub).snapshot()
+	if len(snap.Runners) != 1 || len(snap.Runners[0].ActiveRuns) != 0 {
+		t.Errorf("snapshot runners = %+v, want alpha with no runs", snap.Runners)
 	}
 }
