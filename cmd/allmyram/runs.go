@@ -13,22 +13,25 @@ import (
 	"net/url"
 	"path"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
 	"unicode"
 
+	"allmyram.org/internal/client"
+	"allmyram.org/internal/hoard"
 	"allmyram.org/internal/laptopdir"
 	"allmyram.org/internal/ledger"
 	"allmyram.org/internal/snapshot"
 )
 
-// runsStates maps the --state values to the ledger's states.
+// runsStates maps the --state values to the runs' states.
 var runsStates = map[string]string{
 	"no-reply": ledger.StateNoReply,
 	"started":  ledger.StateStarted,
+	"running":  hoard.StateRunning,
+	"unknown":  hoard.StateUnknown,
 	"ended":    ledger.StateEnded,
 }
 
@@ -51,15 +54,17 @@ func parseSince(s string) (time.Duration, error) {
 	return d, nil
 }
 
-// runRuns lists the runs this laptop's ledger holds.
+// runRuns lists the runs this laptop submitted, with what the sink knows of
+// them.
 func runRuns(args []string, stdout, stderr io.Writer) int {
-	fs := newFlagSet("runs", "to list the runs this laptop submitted, newest first, from the ledger in the config directory. It needs no runner and makes no connection.", stderr)
+	fs := newFlagSet("runs", fmt.Sprintf("to list the runs this laptop submitted, newest first, from the ledger in the config directory, with each run's duration and peak memory from the sink, whether it is still running, and the runs sent from another machine that are running now. It asks the sink for at most %s and never prompts; when the sink cannot answer, it lists the ledger alone and says why.", hoard.SinkBudget), stderr)
 	configPath := configFlag(fs)
 	since := fs.String("since", "24h", "list runs from this long ago: a duration such as 90m or 36h, or whole days such as 7d")
 	repo := fs.String("repo", "", "list only runs of the repo at this path, from any clone or worktree of it")
 	runnerName := fs.String("runner", "", "list only runs on this runner")
-	state := fs.String("state", "", "list only runs in this state: no-reply, started or ended")
-	asJSON := fs.Bool("json", false, "print one JSON object per run, one per line")
+	state := fs.String("state", "", "list only runs in this state: no-reply, started, running, unknown or ended")
+	noSink := fs.Bool("no-sink", false, "read the ledger alone, and make no connection")
+	asJSON := fs.Bool("json", false, "print the list as one JSON object")
 	if code, ok := parseFlags(fs, args); !ok {
 		return code
 	}
@@ -72,7 +77,7 @@ func runRuns(args []string, stdout, stderr io.Writer) int {
 	if *state != "" {
 		var ok bool
 		if wantState, ok = runsStates[*state]; !ok {
-			fmt.Fprintf(stderr, "allmyram runs: --state: %q is not no-reply, started or ended\n", *state)
+			fmt.Fprintf(stderr, "allmyram runs: --state: %q is not no-reply, started, running, unknown or ended\n", *state)
 			return 2
 		}
 	}
@@ -90,52 +95,50 @@ func runRuns(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 
-	if *configPath == "" {
-		p, err := laptopdir.DefaultConfigPath()
-		if err != nil {
-			fmt.Fprintf(stderr, "allmyram runs: %v\n", err)
-			return 1
-		}
-		*configPath = p
-	}
-	dir, err := laptopdir.Open(*configPath)
+	h, err := openHoard(*configPath)
 	if err != nil {
 		fmt.Fprintf(stderr, "allmyram runs: %v\n", err)
 		return 1
 	}
-	cutoff := time.Now().Add(-window)
-	l := ledger.Open(dir)
-	lines, skipped, unread, err := l.Read(cutoff)
-	if err != nil {
-		fmt.Fprintf(stderr, "allmyram runs: %v\n", err)
-		return 1
+	list := h.Runs(context.Background(), hoard.RunsFilter{
+		Since: time.Now().Add(-window), RepoKey: wantRepoKey, Runner: *runnerName, State: wantState, NoSink: *noSink,
+	})
+	code := printRuns(stdout, stderr, list, *asJSON)
+	if code == 0 && !*asJSON && len(list.Runs) == 0 {
+		fmt.Fprintf(stderr, "no runs in the last %s\n", *since)
 	}
-	inWindow := func(lines []ledger.Line) []ledger.Run {
-		var runs []ledger.Run
-		for _, r := range ledger.Runs(lines) {
-			if !r.Earliest().Before(cutoff) {
-				runs = append(runs, r)
-			}
-		}
-		return runs
-	}
-	runs := inWindow(lines)
-	// A run's submit can be in a week before the cutoff's, which Read
-	// leaves out, while its end is in the window: a run in flight as the
-	// week turned, or one attached to later. Folded without its submit, it
-	// would count from its end. Every week holds the run's real start.
-	if slices.ContainsFunc(runs, func(r ledger.Run) bool { return r.Submit == nil }) {
-		if lines, skipped, unread, err = l.Read(time.Time{}); err != nil {
-			fmt.Fprintf(stderr, "allmyram runs: %v\n", err)
-			return 1
-		}
-		runs = inWindow(lines)
-	}
-	if skipped > 0 {
-		fmt.Fprintf(stderr, "allmyram runs: skipped %d unreadable ledger lines\n", skipped)
-	}
+	return code
+}
 
-	if len(unread) > 0 {
+// openHoard opens the Hoard of the laptop whose client config is
+// configPath, or the default config when configPath is empty.
+func openHoard(configPath string) (*hoard.Hoard, error) {
+	if configPath == "" {
+		var err error
+		if configPath, err = laptopdir.DefaultConfigPath(); err != nil {
+			return nil, err
+		}
+	}
+	return hoard.Open(configPath)
+}
+
+// printRuns writes list as one JSON object, or as a table with a line on
+// stderr for each part of the picture that is missing. An empty list prints
+// no table.
+func printRuns(stdout, stderr io.Writer, list hoard.RunList, asJSON bool) int {
+	if list.Sink.Asked && !list.Sink.Answered {
+		fmt.Fprintf(stderr, "allmyram runs: the sink did not answer, so this is the ledger alone: %s\n", displayText(list.Sink.Error))
+	}
+	if list.Ledger.CacheError != "" {
+		fmt.Fprintf(stderr, "allmyram runs: could not keep the sink's endings in the ledger: %s\n", displayText(list.Ledger.CacheError))
+	}
+	if list.Ledger.Error != "" {
+		fmt.Fprintf(stderr, "allmyram runs: could not read the ledger, so this is the sink alone: %s\n", displayText(list.Ledger.Error))
+	}
+	if list.Ledger.SkippedLines > 0 {
+		fmt.Fprintf(stderr, "allmyram runs: skipped %d unreadable ledger lines\n", list.Ledger.SkippedLines)
+	}
+	if unread := list.Ledger.UnreadFiles; len(unread) > 0 {
 		names := make([]string, len(unread))
 		for i, n := range unread {
 			names[i] = displayText(n)
@@ -143,36 +146,33 @@ func runRuns(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "allmyram runs: could not read %d ledger files: %s\n", len(unread), strings.Join(names, ", "))
 	}
 
-	runs = slices.DeleteFunc(runs, func(r ledger.Run) bool {
-		return *runnerName != "" && r.Runner != *runnerName ||
-			wantState != "" && r.State != wantState ||
-			wantRepoKey != "" && (r.Submit == nil || r.Submit.RepoKey != wantRepoKey)
-	})
-	if len(runs) == 0 {
-		fmt.Fprintf(stderr, "no runs in the last %s\n", *since)
+	if asJSON {
+		if err := json.NewEncoder(stdout).Encode(list); err != nil {
+			fmt.Fprintf(stderr, "allmyram runs: %v\n", err)
+			return 1
+		}
 		return 0
 	}
-
-	if *asJSON {
-		enc := json.NewEncoder(stdout)
-		for _, r := range runs {
-			if err := enc.Encode(r); err != nil {
-				fmt.Fprintf(stderr, "allmyram runs: %v\n", err)
-				return 1
-			}
-		}
+	if len(list.Runs) == 0 {
 		return 0
 	}
 	tw := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "WHEN\tRUNNER\tSTATE\tRUN\tREPO\tCOMMAND")
-	for _, r := range runs {
-		command := "-"
-		if r.Submit != nil {
+	fmt.Fprintln(tw, "WHEN\tRUNNER\tSTATE\tRUN\tTIME\tMEMORY\tREPO\tCOMMAND")
+	for _, r := range list.Runs {
+		repo, command := repoName(r.Submit), "-"
+		switch {
+		case r.Elsewhere:
+			repo, command = "-", "sent from elsewhere"
+		case r.Submit != nil:
 			command = strings.Join(r.Submit.Command, " ")
 		}
+		memory := "-"
+		if r.MemoryBytes != nil {
+			memory = client.FormatBytes(*r.MemoryBytes)
+		}
 		cells := []string{
-			r.Earliest().Local().Format("2006-01-02 15:04"),
-			orDash(r.Runner), runStateText(r), runIDText(r), repoName(r.Submit), shortCommand(command),
+			runWhenText(r), orDash(r.Runner), runStateText(r), runIDText(r.Run),
+			durationText(r.DurationSeconds), memory, repo, shortCommand(command),
 		}
 		for i := range cells {
 			cells[i] = displayText(cells[i])
@@ -184,6 +184,35 @@ func runRuns(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	return 0
+}
+
+// runWhenText is the table's WHEN: the run's earliest time in the ledger,
+// or for a run the ledger does not hold, when the sink last saw it.
+func runWhenText(r hoard.Run) string {
+	t := r.Earliest()
+	if t.IsZero() && r.Live != nil {
+		t = r.Live.Seen
+	}
+	if t.IsZero() {
+		return "-"
+	}
+	return t.Local().Format("2006-01-02 15:04")
+}
+
+// durationText is the table's TIME: 45s, 12m or 1h04m, cut down to the
+// whole second or minute; "-" for none.
+func durationText(seconds *float64) string {
+	if seconds == nil {
+		return "-"
+	}
+	d := time.Duration(*seconds * float64(time.Second))
+	switch {
+	case d < time.Minute:
+		return fmt.Sprintf("%ds", int(d/time.Second))
+	case d < time.Hour:
+		return fmt.Sprintf("%dm", int(d/time.Minute))
+	}
+	return fmt.Sprintf("%dh%02dm", int(d/time.Hour), int(d%time.Hour/time.Minute))
 }
 
 // repoName is the table's REPO: the last element of the origin's path
@@ -251,12 +280,18 @@ func orDash(s string) string {
 	return s
 }
 
-// runStateText is the table's STATE: "no reply", "started", or for an ended
-// run its reason, with the exit code when the job itself ran to its end.
-func runStateText(r ledger.Run) string {
+// runStateText is the table's STATE: "no reply", "started", "running",
+// "unknown since 15:04" (when the sink last saw it), or for an ended run its
+// reason, with the exit code when the job itself ran to its end.
+func runStateText(r hoard.Run) string {
 	switch r.State {
 	case ledger.StateNoReply:
 		return "no reply"
+	case hoard.StateUnknown:
+		if r.Live == nil {
+			return "unknown"
+		}
+		return "unknown since " + r.Live.Seen.Local().Format("15:04")
 	case ledger.StateEnded:
 		if r.End == nil {
 			return "ended"

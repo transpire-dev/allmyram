@@ -39,6 +39,7 @@ nav = [
     ] },
     { "Reference" = [
         { "Command line" = "reference/cli.md" },
+        { "Runs and hoard JSON" = "reference/hoard-json.md" },
         { "Compose files" = "reference/compose.md" },
         { "Linux runner" = "reference/linux-runner.md" },
         { "Sink queries" = "reference/sink-queries.md" },

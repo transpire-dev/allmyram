@@ -1,8 +1,13 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
 package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -204,6 +209,21 @@ func TestUsageListsHoardAndSinkQuery(t *testing.T) {
 	} {
 		if !strings.Contains(errOut.String(), want) {
 			t.Errorf("usage lacks %q:\n%s", want, errOut.String())
+		}
+	}
+}
+
+func TestSinkQueryErrorSaysWhenTheSinkWasLate(t *testing.T) {
+	for _, c := range []struct {
+		err  error
+		want string
+	}{
+		{fmt.Errorf("sink %q: %w", "collector", context.DeadlineExceeded), `sink "collector": the sink did not answer within 30s`},
+		{context.DeadlineExceeded, "the sink did not answer within 30s"},
+		{hoard.ErrNoSink, "the laptop has no sink"},
+	} {
+		if got := sinkQueryError(c.err); got != c.want {
+			t.Errorf("%v: %q, want %q", c.err, got, c.want)
 		}
 	}
 }

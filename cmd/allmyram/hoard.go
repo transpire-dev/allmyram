@@ -1,3 +1,6 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
 package main
 
 import (
@@ -20,6 +23,7 @@ import (
 // included.
 const sinkQueryBudget = 30 * time.Second
 
+// runHoard shows the health of every runner, the sink and the laptop's keys.
 func runHoard(args []string, stdout, stderr io.Writer) int {
 	fs := newFlagSet("hoard", fmt.Sprintf("to see the health of the hoard: each runner's state (up, quiet: asleep or off, or lost: quiet with a run in flight), its last heartbeat, hoardable bytes and runs in flight, as the sink knows them, and the host certificates, the day key and the client certificate, as the laptop's own files say. It asks the sink for at most %s and never prompts.", hoard.SinkBudget), stderr)
 	configPath := configFlag(fs)
@@ -148,11 +152,8 @@ func runSinkQuery(args []string, stdin io.Reader, stdout, stderr io.Writer) int 
 	ctx, cancel := context.WithTimeout(context.Background(), sinkQueryBudget)
 	defer cancel()
 	rows, err := h.SinkQuery(ctx, req)
-	if errors.Is(err, context.DeadlineExceeded) {
-		err = fmt.Errorf("the sink did not answer within %s (%w)", sinkQueryBudget, err)
-	}
 	if err != nil {
-		fmt.Fprintf(stderr, "allmyram sink-query: %v\n", err)
+		fmt.Fprintf(stderr, "allmyram sink-query: %s\n", sinkQueryError(err))
 		return 1
 	}
 	if _, err := stdout.Write(rows); err != nil {
@@ -160,4 +161,19 @@ func runSinkQuery(args []string, stdin io.Reader, stdout, stderr io.Writer) int 
 		return 1
 	}
 	return 0
+}
+
+// sinkQueryError is err in words: a query out of time says "the sink did not
+// answer within 30s" in place of the context's words, keeping any wrapped
+// around them, such as the sink's name.
+func sinkQueryError(err error) string {
+	msg := err.Error()
+	if !errors.Is(err, context.DeadlineExceeded) {
+		return msg
+	}
+	late := fmt.Sprintf("the sink did not answer within %s", sinkQueryBudget)
+	if out := strings.Replace(msg, context.DeadlineExceeded.Error(), late, 1); out != msg {
+		return out
+	}
+	return late + ": " + msg
 }

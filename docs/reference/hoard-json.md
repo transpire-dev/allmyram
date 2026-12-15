@@ -1,0 +1,117 @@
+# Runs and hoard JSON
+
+`allmyram runs --json` prints one `RunList` object and `allmyram hoard
+--json` one `Health` object, each on one line. These are the documents
+`allmyram serve` will serve to the Mac app, as `GET /v1/runs` and `GET
+/v1/hoard`, and this page is the one place their shapes are written down.
+
+Fields may be added; none will be renamed or change meaning. A reader should
+ignore fields it does not know. Times are RFC 3339. Ages, and the states
+that come from them, go by the sink's clock when it answered, so a laptop
+whose clock is off does not change whether a runner is up.
+
+Neither command fails for a sink that cannot answer, or for a ledger that
+cannot be read: each leaves out what it could not get and says why in the
+document. Everything the table shows is in the JSON, and nothing a reader
+needs goes only to stderr.
+
+## `RunList`
+
+| Field | Meaning |
+|---|---|
+| `runs` | the runs, newest first; `[]` when there are none, never null |
+| `ledger` | what of the laptop's ledger could not be used, as below |
+| `sink` | whether the sink's part is there, as below |
+
+### `Run`
+
+A run has every field of a ledger run, at the top level, as
+[`allmyram runs`](cli.md#allmyram-runs) lists them (`key`, `run_id`,
+`runner`, `state`, `submitted`, `started`, `ended`, `submit`, `end`), and
+these besides. A field that does not apply is left out.
+
+| Field | Meaning |
+|---|---|
+| `state` | one of the five states below |
+| `elsewhere` | `true` for a run the sink knows and this laptop's ledger does not: it was sent from another machine, so it has no `submit`. Left out otherwise, and also when the ledger could not be read whole, since then the laptop cannot tell where a run came from |
+| `live` | for a `running` or `unknown` run, the run's reading in its runner's latest heartbeat: `seen` (that heartbeat's time), `age_seconds` (seconds since it, by the sink's clock), `memory_bytes` and `cpu_seconds` |
+| `duration_seconds` | how long the run took: `end.sink.finished` minus `end.sink.created` when the sink's ending has them; else `ended` minus `started`; for a `running` run, the laptop's clock minus `started`. Left out otherwise, as for an `unknown` run |
+| `memory_bytes` | the run's peak memory, `end.usage.memory_peak_bytes`, when it has an ending with usage; else `live.memory_bytes` for a `running` or `unknown` run. Left out otherwise |
+
+An ending the sink gave has `end.from` `sink` and an `end.sink` object with
+`created`, `finished`, `memory_limit_bytes`, `used_gib_minutes`,
+`reserved_gib_minutes` and `core_minutes`, as in the sink's
+[`runs` query](sink-queries.md#runs). `runs` writes it to the ledger, so the
+sink is asked about each run once.
+
+A run is in one of five states:
+
+| State | Meaning |
+|---|---|
+| `no_reply` | the client submitted the job and the runner's answer never arrived |
+| `started` | the runner answered, and neither this laptop nor the sink has seen the run end or listed it as running; it may have ended while the laptop was not watching |
+| `running` | the latest heartbeat of the run's runner lists it, and that heartbeat is recent: the runner is up |
+| `unknown` | the run was listed as running when its runner went quiet; it may have ended since. `live.seen` is when it was last seen |
+| `ended` | this laptop or the sink saw the run end |
+
+A run from another machine is listed only while it is `running` or
+`unknown`: once it ends the sink no longer lists it as active.
+
+### `ledger`
+
+| Field | Meaning |
+|---|---|
+| `error` | why the ledger could not be read at all, such as a directory that cannot be listed; the list then holds only what the sink gave. Left out when it was read |
+| `skipped_lines` | how many lines could not be read and were skipped |
+| `unread_files` | the ledger files that could not be read to the end; `[]` when none |
+| `cache_error` | why an ending the sink gave could not be written to the ledger; left out when every one was |
+
+### `sink`
+
+| Field | Meaning |
+|---|---|
+| `name` | the sink's name in `client.json`; left out when the laptop has no sink |
+| `asked` | whether the sink was asked: `false` with `--no-sink` or when the laptop has no sink |
+| `answered` | whether every query answered |
+| `error` | why not, in words, whenever `answered` is false: `not asked (--no-sink)`, `the laptop has no sink`, an older sink's `the sink is too old to answer queries; upgrade it`, the sink's DuckDB line, an expired day key's (naming `allmyram renew-day-key`), or `the sink did not answer within 10s` |
+
+A reader warns only when `asked` is true and `answered` false.
+
+## `Health`
+
+| Field | Meaning |
+|---|---|
+| `time` | the laptop's clock when it asked |
+| `runners` | every runner in `client.json`, by name |
+| `sink` | the sink: the fields of `RunList`'s `sink`, and `host_cert` |
+| `laptop` | `day_key` and `client_cert`, each a certificate as below |
+
+### A runner
+
+| Field | Meaning |
+|---|---|
+| `name` | its name in `client.json` |
+| `state` | `up`, `quiet` or `lost`, as below; left out when the sink did not answer |
+| `last_heartbeat` | the time of its latest heartbeat; null when the sink has none from it in the last 7 days, or did not answer |
+| `age_seconds` | seconds since that heartbeat, by the sink's clock; null as above |
+| `hoardable_bytes` | bytes of memory it could lend to jobs at that heartbeat; null as above, or when the heartbeat could not read the host |
+| `active_runs` | the runs its latest heartbeat lists that have not ended, each `run_id`, `memory_bytes` and `cpu_seconds`; `[]` when none, or when the sink did not answer. For a runner that is not up they are as of `last_heartbeat`: unknown since then, not running |
+| `host_cert` | its host certificate, as the laptop last saw it on connecting |
+
+A runner is in one of three states:
+
+| State | Meaning |
+|---|---|
+| `up` | its latest heartbeat is at most 60 seconds old: two intervals of 30 seconds |
+| `quiet` | no heartbeat for more than 60 seconds, and no run in flight. The laptop infers it is asleep or off; a quiet runner is not a problem. It does not mean the runner is broken, only that it has not been heard from |
+| `lost` | quiet with a run in flight at its last heartbeat. Those runs are `unknown` in `runs` |
+
+### A certificate
+
+| Field | Meaning |
+|---|---|
+| `expires` | when it ends, as the laptop's own files say; null when the laptop has not seen it |
+| `days_left` | whole days left, rounded down; negative once it has ended; null with `expires` |
+
+The certificates come from the laptop's files, so they are there also when
+the sink did not answer.

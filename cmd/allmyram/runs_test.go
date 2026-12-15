@@ -11,10 +11,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	"allmyram.org/internal/hoard"
 	"allmyram.org/internal/laptopdir"
 	"allmyram.org/internal/ledger"
 	"allmyram.org/internal/snapshot"
@@ -79,11 +81,31 @@ func threeRuns(t *testing.T, config string) {
 	)
 }
 
+// runsCmd runs `allmyram runs --no-sink` against config.
 func runsCmd(t *testing.T, config string, args ...string) (int, string, string) {
+	t.Helper()
+	return runsCmdAsking(t, config, append([]string{"--no-sink"}, args...)...)
+}
+
+// runsCmdAsking runs `allmyram runs` against config, letting it ask the sink.
+func runsCmdAsking(t *testing.T, config string, args ...string) (int, string, string) {
 	t.Helper()
 	var out, errOut bytes.Buffer
 	code := run(append([]string{"runs", "--config", config}, args...), nil, &out, &errOut)
 	return code, out.String(), errOut.String()
+}
+
+// decodeRunList reads `runs --json`'s output: one RunList and a newline.
+func decodeRunList(t *testing.T, out string) hoard.RunList {
+	t.Helper()
+	if strings.Count(out, "\n") != 1 || !strings.HasSuffix(out, "\n") {
+		t.Fatalf("want one JSON object and a newline, got %q", out)
+	}
+	var list hoard.RunList
+	if err := json.Unmarshal([]byte(out), &list); err != nil {
+		t.Fatalf("decoding %q: %v", out, err)
+	}
+	return list
 }
 
 func TestRunsTable(t *testing.T) {
@@ -97,13 +119,16 @@ func TestRunsTable(t *testing.T) {
 	if len(rows) != 4 {
 		t.Fatalf("want header and three rows, got:\n%s", out)
 	}
-	for _, col := range []string{"WHEN", "RUNNER", "STATE", "RUN", "REPO", "COMMAND"} {
+	if f := strings.Fields(rows[0]); strings.Join(f, " ") != "WHEN RUNNER STATE RUN TIME MEMORY REPO COMMAND" {
+		t.Errorf("header %q", rows[0])
+	}
+	for _, col := range []string{"WHEN", "RUNNER", "STATE", "RUN", "TIME", "MEMORY", "REPO", "COMMAND"} {
 		if !strings.Contains(rows[0], col) {
 			t.Errorf("header %q lacks %s", rows[0], col)
 		}
 	}
 	for i, want := range [][]string{
-		{"alpha", "Completed 0", "run-ok", "make test"},
+		{"alpha", "Completed 0", "run-ok", " 9m ", "make test"},
 		{"bravo", "Error 3", "run-bad", "go test ./..."},
 		{"alpha", "no reply", "key k-lost", "sleep 9"},
 	} {
@@ -122,18 +147,17 @@ func TestRunsJSON(t *testing.T) {
 	if code != 0 || errs != "" {
 		t.Fatalf("code %d, stderr %q", code, errs)
 	}
-	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
-	if len(lines) != 3 {
-		t.Fatalf("want three lines, got:\n%s", out)
+	list := decodeRunList(t, out)
+	if len(list.Runs) != 3 {
+		t.Fatalf("want three runs, got:\n%s", out)
 	}
 	for i, state := range []string{ledger.StateEnded, ledger.StateEnded, ledger.StateNoReply} {
-		var r ledger.Run
-		if err := json.Unmarshal([]byte(lines[i]), &r); err != nil {
-			t.Fatalf("line %d: %v", i, err)
+		if r := list.Runs[i]; r.State != state {
+			t.Errorf("run %d state %q, want %q", i, r.State, state)
 		}
-		if r.State != state {
-			t.Errorf("line %d state %q, want %q", i, r.State, state)
-		}
+	}
+	if list.Sink.Asked || list.Sink.Error != "not asked (--no-sink)" {
+		t.Errorf("sink %+v, want not asked (--no-sink)", list.Sink)
 	}
 }
 
@@ -151,7 +175,7 @@ func TestRunsFilters(t *testing.T) {
 		if code != 0 {
 			t.Fatalf("%v: code %d, stderr %q", args, code, errs)
 		}
-		return len(strings.Fields(out))
+		return len(decodeRunList(t, out).Runs)
 	}
 	if got := count("--runner", "bravo"); got != 1 {
 		t.Errorf("--runner bravo lists %d runs, want 1", got)
@@ -219,7 +243,7 @@ func TestRunsRepoMatchesAWorktree(t *testing.T) {
 		if code != 0 {
 			t.Fatalf("--repo %s: code %d, stderr %q", c.repo, code, errs)
 		}
-		if got := len(strings.Fields(out)); got != c.want {
+		if got := len(decodeRunList(t, out).Runs); got != c.want {
 			t.Errorf("--repo %s lists %d runs, want %d", c.repo, got, c.want)
 		}
 	}
@@ -330,9 +354,10 @@ func TestRunsRunAcrossWeeks(t *testing.T) {
 			t.Fatalf("rows %q; want one, for run-other", rows)
 		}
 		f := strings.Fields(rows[0])
-		// WHEN and STATE are two fields each; then RUNNER, RUN, REPO, COMMAND.
-		if len(f) != 8 || f[5] != "run-other" || f[6] != "-" || f[7] != "-" {
-			t.Errorf("row %q; want run-other with - for repo and command", rows[0])
+		// WHEN and STATE are two fields each; then RUNNER, RUN, TIME, MEMORY,
+		// REPO, COMMAND.
+		if len(f) != 10 || f[5] != "run-other" || f[6] != "-" || f[7] != "-" || f[8] != "-" || f[9] != "-" {
+			t.Errorf("row %q; want run-other with - for time, memory, repo and command", rows[0])
 		}
 	})
 }
@@ -353,8 +378,8 @@ func TestRunsRefusedSubmit(t *testing.T) {
 		t.Fatalf("want a header and one row:\n%s", out)
 	}
 	f := strings.Fields(rows[1])
-	// WHEN is two fields; then RUNNER, STATE, RUN, REPO, COMMAND.
-	if len(f) != 8 || f[3] != "Refused" || f[4] != "-" || f[5] != "k-no" || f[6] != "make" {
+	// WHEN is two fields; then RUNNER, STATE, RUN, TIME, MEMORY, REPO, COMMAND.
+	if len(f) != 10 || f[3] != "Refused" || f[4] != "-" || f[7] != "k-no" || f[8] != "make" {
 		t.Errorf("row %q; want STATE Refused and RUN -", rows[1])
 	}
 }
@@ -480,8 +505,9 @@ func TestRunsNoSubmitAndLongCommand(t *testing.T) {
 		if strings.Contains(row, "run-away") {
 			found = true
 			f := strings.Fields(row)
-			// WHEN is two fields; then RUNNER, STATE, RUN, REPO, COMMAND.
-			if len(f) != 7 || f[3] != "TimedOut" || f[5] != "-" || f[6] != "-" {
+			// WHEN is two fields; then RUNNER, STATE, RUN, TIME, MEMORY, REPO,
+			// COMMAND.
+			if len(f) != 9 || f[3] != "TimedOut" || f[7] != "-" || f[8] != "-" {
 				t.Errorf("row %q: want TimedOut alone, and - for runner, repo and command", row)
 			}
 		}
@@ -520,10 +546,11 @@ func TestRunsTableShowsOnlyPrintableCells(t *testing.T) {
 	if !strings.Contains(out, `"run_id":"run\u001b[31m\n1"`) {
 		t.Errorf("--json does not round-trip the run ID: %s", out)
 	}
-	var r ledger.Run
-	if err := json.Unmarshal([]byte(strings.Split(out, "\n")[1]), &r); err != nil {
-		t.Fatal(err)
+	list := decodeRunList(t, out)
+	if len(list.Runs) != 2 {
+		t.Fatalf("want two runs: %s", out)
 	}
+	r := list.Runs[1]
 	if r.Runner != "al"+esc+"pha\nx" || r.End.Reason != "Tim"+esc+"\ned" || r.Submit.RepoPath != "/home/me/src/re\npo"+esc {
 		t.Errorf("--json changed the values: %+v", r)
 	}
@@ -569,5 +596,259 @@ func TestUsageListsRuns(t *testing.T) {
 	run(nil, nil, &bytes.Buffer{}, &errOut)
 	if !strings.Contains(errOut.String(), "runs") {
 		t.Errorf("usage lacks runs:\n%s", errOut.String())
+	}
+}
+
+func TestRunsNoSinkMakesNoConnection(t *testing.T) {
+	config := ledgerConfig(t) // no owner.pub, so no sink could be asked
+	threeRuns(t, config)
+	code, out, errs := runsCmd(t, config)
+	if code != 0 || errs != "" {
+		t.Fatalf("code %d, stderr %q", code, errs)
+	}
+	if got := strings.Count(out, "\n"); got != 4 {
+		t.Errorf("want a header and three rows:\n%s", out)
+	}
+}
+
+func TestRunsWithoutNoSinkOnABareDirectory(t *testing.T) {
+	config := ledgerConfig(t)
+	threeRuns(t, config)
+	code, out, errs := runsCmdAsking(t, config)
+	if code != 0 {
+		t.Fatalf("code %d, stderr %q", code, errs)
+	}
+	if got := strings.Count(out, "\n"); got != 4 {
+		t.Errorf("want a header and three rows:\n%s", out)
+	}
+	lines := strings.Split(strings.TrimRight(errs, "\n"), "\n")
+	if len(lines) != 1 || !strings.HasPrefix(lines[0], "allmyram runs: the sink did not answer") {
+		t.Errorf("stderr %q; want one line saying the sink did not answer", errs)
+	}
+}
+
+// fixedSeen is when the sink last saw the running and unknown runs of
+// tableRunList.
+var fixedSeen = time.Date(2026, 12, 15, 14, 7, 0, 0, time.UTC)
+
+func ptr[T any](v T) *T { return &v }
+
+// tableRunList holds an ended run, a running run, an unknown run and a run
+// from elsewhere.
+func tableRunList() hoard.RunList {
+	submitted := time.Date(2026, 12, 15, 13, 0, 0, 0, time.UTC)
+	started := submitted.Add(time.Minute)
+	ended := started.Add(12 * time.Minute)
+	submit := &ledger.Submit{RepoPath: "/home/me/src/proj", RepoKey: "rk", Command: []string{"make", "test"}}
+	return hoard.RunList{
+		Runs: []hoard.Run{
+			{
+				Run: ledger.Run{Key: "k-end", RunID: "r-00000000000000e1", Runner: "alpha", State: ledger.StateEnded,
+					Submitted: &submitted, Started: &started, Ended: &ended, Submit: submit,
+					End: &ledger.End{Reason: "Completed", From: ledger.FromSink, Usage: &ledger.Usage{MemoryPeakBytes: 33_344_716}}},
+				DurationSeconds: ptr(720.0), MemoryBytes: ptr(int64(33_344_716)),
+			},
+			{
+				Run: ledger.Run{Key: "k-run", RunID: "r-00000000000000a1", Runner: "bravo", State: hoard.StateRunning,
+					Submitted: &submitted, Started: &started, Submit: submit},
+				Live:            &hoard.Live{Seen: fixedSeen, AgeSeconds: 5, MemoryBytes: 1 << 20, CPUSeconds: 3},
+				DurationSeconds: ptr(120.0), MemoryBytes: ptr(int64(1 << 20)),
+			},
+			{
+				Run: ledger.Run{Key: "k-unk", RunID: "r-00000000000000b1", Runner: "charlie", State: hoard.StateUnknown,
+					Submitted: &submitted, Submit: submit},
+				Live:        &hoard.Live{Seen: fixedSeen, AgeSeconds: 600, MemoryBytes: 2 << 20},
+				MemoryBytes: ptr(int64(2 << 20)),
+			},
+			{
+				Run:         ledger.Run{RunID: "r-00000000000000c1", Runner: "delta", State: hoard.StateRunning},
+				Elsewhere:   true,
+				Live:        &hoard.Live{Seen: fixedSeen, AgeSeconds: 5, MemoryBytes: 3 << 20},
+				MemoryBytes: ptr(int64(3 << 20)),
+			},
+		},
+		Ledger: hoard.LedgerStatus{UnreadFiles: []string{}},
+		Sink:   hoard.SinkStatus{Name: "collector", Asked: true, Answered: true},
+	}
+}
+
+// printedRows prints list as a table and returns its rows by run ID.
+func printedRows(t *testing.T, list hoard.RunList) (map[string]string, string) {
+	t.Helper()
+	var out, errOut bytes.Buffer
+	if code := printRuns(&out, &errOut, list, false); code != 0 {
+		t.Fatalf("code %d, stderr %q", code, errOut.String())
+	}
+	rows := map[string]string{}
+	for _, row := range strings.Split(strings.TrimRight(out.String(), "\n"), "\n")[1:] {
+		for _, r := range list.Runs {
+			if r.RunID != "" && strings.Contains(row, displayText(r.RunID)) {
+				rows[r.RunID] = row
+			}
+		}
+	}
+	return rows, errOut.String()
+}
+
+func TestPrintRunsTable(t *testing.T) {
+	list := tableRunList()
+	rows, errs := printedRows(t, list)
+	if errs != "" {
+		t.Errorf("stderr %q", errs)
+	}
+	seen := fixedSeen.Local().Format("15:04")
+	for id, want := range map[string][]string{
+		"r-00000000000000e1": {"Completed 0", " 12m ", "31.8 MiB", "proj", "make test"},
+		"r-00000000000000a1": {" running ", " 2m ", "1.0 MiB"},
+		"r-00000000000000b1": {"unknown since " + seen + " ", "2.0 MiB"},
+		"r-00000000000000c1": {" running ", "3.0 MiB", "sent from elsewhere"},
+	} {
+		for _, w := range want {
+			if !strings.Contains(rows[id], w) {
+				t.Errorf("row %q lacks %q", rows[id], w)
+			}
+		}
+	}
+	f := strings.Fields(rows["r-00000000000000b1"])
+	// WHEN two fields, RUNNER, STATE three, RUN, TIME, MEMORY two, ...
+	if len(f) < 8 || f[7] != "-" {
+		t.Errorf("unknown run's row %q; want - for its time", rows["r-00000000000000b1"])
+	}
+	f = strings.Fields(rows["r-00000000000000c1"])
+	// WHEN two fields, RUNNER, STATE, RUN, TIME, MEMORY two, REPO, COMMAND.
+	if len(f) != 12 || f[2] != "delta" || f[8] != "-" || strings.Join(f[9:], " ") != "sent from elsewhere" {
+		t.Errorf("elsewhere run's row %q; want - for its repo and sent from elsewhere", rows["r-00000000000000c1"])
+	}
+	if !strings.HasPrefix(rows["r-00000000000000c1"], fixedSeen.Local().Format("2006-01-02 15:04")) {
+		t.Errorf("elsewhere run's row %q; want WHEN from when the sink saw it", rows["r-00000000000000c1"])
+	}
+}
+
+func TestRunDuration(t *testing.T) {
+	for _, c := range []struct {
+		seconds float64
+		want    string
+	}{{0, "0s"}, {45, "45s"}, {59.9, "59s"}, {60, "1m"}, {720, "12m"}, {3599, "59m"}, {3600, "1h00m"}, {3840, "1h04m"}, {26 * 3600, "26h00m"}} {
+		if got := durationText(&c.seconds); got != c.want {
+			t.Errorf("%v s: %q, want %q", c.seconds, got, c.want)
+		}
+	}
+	if got := durationText(nil); got != "-" {
+		t.Errorf("no duration: %q, want -", got)
+	}
+}
+
+func TestPrintRunsEmptyJSON(t *testing.T) {
+	var out, errOut bytes.Buffer
+	list := hoard.RunList{Runs: []hoard.Run{}, Ledger: hoard.LedgerStatus{UnreadFiles: []string{}}, Sink: hoard.SinkStatus{Error: "the laptop has no sink"}}
+	if code := printRuns(&out, &errOut, list, true); code != 0 || errOut.String() != "" {
+		t.Fatalf("code %d, stderr %q", code, errOut.String())
+	}
+	if !strings.Contains(out.String(), `"runs":[]`) {
+		t.Errorf("stdout %q lacks \"runs\":[]", out.String())
+	}
+	decodeRunList(t, out.String())
+}
+
+func TestPrintRunsUnreadableLedger(t *testing.T) {
+	list := hoard.RunList{
+		Runs: []hoard.Run{{
+			Run:  ledger.Run{RunID: "r-00000000000000d1", Runner: "alpha", State: hoard.StateRunning},
+			Live: &hoard.Live{Seen: fixedSeen},
+		}},
+		Ledger: hoard.LedgerStatus{Error: "open ledger: permission denied", UnreadFiles: []string{}},
+		Sink:   hoard.SinkStatus{Name: "collector", Asked: true, Answered: true},
+	}
+	var out, errOut bytes.Buffer
+	if code := printRuns(&out, &errOut, list, false); code != 0 {
+		t.Fatalf("code %d", code)
+	}
+	if !strings.Contains(out.String(), "r-00000000000000d1") {
+		t.Errorf("the sink's run is missing:\n%s", out.String())
+	}
+	if want := "allmyram runs: could not read the ledger, so this is the sink alone: open ledger: permission denied\n"; errOut.String() != want {
+		t.Errorf("stderr %q, want %q", errOut.String(), want)
+	}
+}
+
+func TestPrintRunsSaysWhenTheSinkDidNotAnswer(t *testing.T) {
+	stderrOf := func(list hoard.RunList) string {
+		t.Helper()
+		var out, errOut bytes.Buffer
+		if code := printRuns(&out, &errOut, list, false); code != 0 {
+			t.Fatalf("code %d", code)
+		}
+		return errOut.String()
+	}
+	list := tableRunList()
+	tooOld := "sink \"collector\": the sink is too old to answer queries; upgrade it"
+	list.Sink = hoard.SinkStatus{Name: "collector", Asked: true, Answered: false, Error: tooOld}
+	if got, want := stderrOf(list), "allmyram runs: the sink did not answer, so this is the ledger alone: "+tooOld+"\n"; got != want {
+		t.Errorf("stderr %q, want %q", got, want)
+	}
+
+	list.Sink = hoard.SinkStatus{Asked: false, Answered: false, Error: "the laptop has no sink"}
+	if got := stderrOf(list); got != "" {
+		t.Errorf("no sink: stderr %q, want none", got)
+	}
+
+	list.Sink = hoard.SinkStatus{Name: "collector", Asked: true, Answered: true}
+	list.Ledger.CacheError = "ledger: disk full"
+	if got, want := stderrOf(list), "allmyram runs: could not keep the sink's endings in the ledger: ledger: disk full\n"; got != want {
+		t.Errorf("stderr %q, want %q", got, want)
+	}
+}
+
+func TestPrintRunsJSON(t *testing.T) {
+	list := tableRunList()
+	list.Sink = hoard.SinkStatus{Name: "collector", Asked: true, Error: "the sink did not answer within 10s"}
+	var out, errOut bytes.Buffer
+	if code := printRuns(&out, &errOut, list, true); code != 0 {
+		t.Fatalf("code %d", code)
+	}
+	got := decodeRunList(t, out.String())
+	if !reflect.DeepEqual(got, list) {
+		t.Errorf("decoded\n%+v\nwant\n%+v", got, list)
+	}
+	if !strings.Contains(out.String(), "did not answer within 10s") {
+		t.Errorf("stdout lacks the reason: %s", out.String())
+	}
+	if !strings.HasPrefix(errOut.String(), "allmyram runs: the sink did not answer") {
+		t.Errorf("stderr %q", errOut.String())
+	}
+}
+
+func TestRunsStateFlag(t *testing.T) {
+	config := ledgerConfig(t)
+	for _, s := range []string{"running", "unknown", "no-reply", "started", "ended"} {
+		if code, _, errs := runsCmd(t, config, "--state", s); code != 0 {
+			t.Errorf("--state %s: code %d, stderr %q", s, code, errs)
+		}
+	}
+	code, _, errs := runsCmd(t, config, "--state", "bogus")
+	if code != 2 {
+		t.Errorf("--state bogus: code %d", code)
+	}
+	for _, s := range []string{"no-reply", "started", "running", "unknown", "ended"} {
+		if !strings.Contains(errs, s) {
+			t.Errorf("--state bogus: stderr %q does not name %s", errs, s)
+		}
+	}
+}
+
+func TestPrintRunsCleansCells(t *testing.T) {
+	list := hoard.RunList{
+		Runs: []hoard.Run{{
+			Run:       ledger.Run{RunID: "r-00000000000000f1", Runner: "al\x1bpha", State: hoard.StateRunning},
+			Elsewhere: true,
+			Live:      &hoard.Live{Seen: fixedSeen},
+		}},
+		Ledger: hoard.LedgerStatus{UnreadFiles: []string{}},
+		Sink:   hoard.SinkStatus{Name: "collector", Asked: true, Answered: true},
+	}
+	var out, errOut bytes.Buffer
+	printRuns(&out, &errOut, list, false)
+	if strings.ContainsRune(out.String(), 0x1b) || !strings.Contains(out.String(), "al pha") {
+		t.Errorf("table %q; want the escape shown as a space", out.String())
 	}
 }
