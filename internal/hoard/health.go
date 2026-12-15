@@ -80,9 +80,7 @@ type LaptopHealth struct {
 // Health reports the hoard's health. Its error is only a laptop whose own
 // files cannot be read; a sink that cannot answer is in Sink.
 func (h *Hoard) Health(ctx context.Context) (Health, error) {
-	infoCtx, cancel := context.WithTimeout(ctx, h.infoWait)
-	info, err := h.laptop.Info(infoCtx)
-	cancel()
+	ex, err := h.laptop.Expiries()
 	if err != nil {
 		return Health{}, err
 	}
@@ -90,8 +88,8 @@ func (h *Hoard) Health(ctx context.Context) (Health, error) {
 	hl := Health{
 		Time: Time{now},
 		Laptop: LaptopHealth{
-			DayKey:     certAt(info.DayKeyExpires, now),
-			ClientCert: certAt(info.ClientCertExpires, now),
+			DayKey:     certAt(ex.DayKey, now),
+			ClientCert: certAt(ex.ClientCert, now),
 		},
 	}
 
@@ -107,12 +105,12 @@ func (h *Hoard) Health(ctx context.Context) (Health, error) {
 	hl.Sink.SinkStatus = h.sinkStatus(name, err)
 	if hl.Sink.Asked {
 		// Asking the sink can write a new client certificate. A read that
-		// fails keeps what Info said.
+		// fails keeps what Expiries said.
 		if expires, err := h.laptop.ClientCertExpires(); err == nil {
 			hl.Laptop.ClientCert = certAt(expires, now)
 		}
 	}
-	for _, s := range info.Sinks {
+	for _, s := range ex.Sinks {
 		if s.Name == name {
 			hl.Sink.HostCert = certAt(s.HostCertExpires, now)
 		}
@@ -126,7 +124,7 @@ func (h *Hoard) Health(ctx context.Context) (Health, error) {
 	for _, a := range active {
 		runs[a.Runner] = append(runs[a.Runner], ActiveRun{RunID: a.RunID, MemoryBytes: a.MemoryBytes, CPUSeconds: a.CPUSeconds})
 	}
-	for _, m := range info.Runners {
+	for _, m := range ex.Runners {
 		r := RunnerHealth{Name: m.Name, ActiveRuns: []ActiveRun{}, HostCert: certAt(m.HostCertExpires, now)}
 		if hl.Sink.Answered {
 			if len(runs[m.Name]) > 0 {

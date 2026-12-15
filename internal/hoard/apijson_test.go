@@ -207,9 +207,9 @@ func TestHealthTimesHaveOneShape(t *testing.T) {
 		hosts[name] = oddTime(testNow.Add(40 * 24 * time.Hour))
 	}
 	f := &fakeLaptop{
-		sink:   "collector",
-		info:   healthInfo(hosts, oddTime(testNow.Add(10*time.Hour)), oddTime(testNow.Add(30*24*time.Hour))),
-		answer: sinkAnswers(t, runners, active),
+		sink:     "collector",
+		expiries: healthInfo(hosts, oddTime(testNow.Add(10*time.Hour)), oddTime(testNow.Add(30*24*time.Hour))),
+		answer:   sinkAnswers(t, runners, active),
 	}
 	hl, err := newTestHoard(t, f, clock).Health(context.Background())
 	if err != nil {
@@ -282,8 +282,8 @@ func TestSinkStatusJSON(t *testing.T) {
 // its state too.
 func TestHealthJSONWhenTheSinkIsSilent(t *testing.T) {
 	f := &fakeLaptop{
-		sink: "collector",
-		info: healthInfo(nil, testNow.Add(10*time.Hour), testNow.Add(30*24*time.Hour)),
+		sink:     "collector",
+		expiries: healthInfo(nil, testNow.Add(10*time.Hour), testNow.Add(30*24*time.Hour)),
 		answer: func(context.Context, sinkquery.Request) ([]byte, error) {
 			return nil, context.DeadlineExceeded
 		},

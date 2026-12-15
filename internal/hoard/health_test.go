@@ -22,15 +22,15 @@ import (
 // bravo, charlie and delta, the sinks collector and yankee (an older sink
 // still in client.json), and the expiries in hosts (by name), dayKey and
 // clientCert. A name missing from hosts was never connected to.
-func healthInfo(hosts map[string]time.Time, dayKey, clientCert time.Time) owner.Info {
-	info := owner.Info{DayKeyExpires: dayKey, ClientCertExpires: clientCert}
+func healthInfo(hosts map[string]time.Time, dayKey, clientCert time.Time) owner.Expiries {
+	ex := owner.Expiries{DayKey: dayKey, ClientCert: clientCert}
 	for _, name := range []string{"alpha", "bravo", "charlie", "delta"} {
-		info.Runners = append(info.Runners, owner.MemberInfo{Name: name, HostCertExpires: hosts[name]})
+		ex.Runners = append(ex.Runners, owner.MemberInfo{Name: name, HostCertExpires: hosts[name]})
 	}
 	for _, name := range []string{"collector", "yankee"} {
-		info.Sinks = append(info.Sinks, owner.MemberInfo{Name: name, HostCertExpires: hosts[name]})
+		ex.Sinks = append(ex.Sinks, owner.MemberInfo{Name: name, HostCertExpires: hosts[name]})
 	}
-	return info
+	return ex
 }
 
 // jsonLines is rows as the sink answers them: one JSON object a line.
@@ -156,7 +156,7 @@ func checkStates(t *testing.T, hl Health, clock time.Time) {
 
 func TestHealthStates(t *testing.T) {
 	runners, active := statesRows(testNow)
-	f := &fakeLaptop{sink: "collector", info: healthInfo(nil, time.Time{}, time.Time{}), answer: sinkAnswers(t, runners, active)}
+	f := &fakeLaptop{sink: "collector", expiries: healthInfo(nil, time.Time{}, time.Time{}), answer: sinkAnswers(t, runners, active)}
 	h := newTestHoard(t, f, testNow)
 	hl, err := h.Health(context.Background())
 	if err != nil {
@@ -181,7 +181,7 @@ func TestHealthTwoIntervalsExactly(t *testing.T) {
 		want RunnerState
 	}{{60, RunnerUp}, {60.5, RunnerQuiet}} {
 		runners := []sinkquery.Runner{{Runner: "alpha", LastHeartbeat: testNow, AgeSeconds: tc.age}}
-		f := &fakeLaptop{sink: "collector", info: healthInfo(nil, time.Time{}, time.Time{}), answer: sinkAnswers(t, runners, nil)}
+		f := &fakeLaptop{sink: "collector", expiries: healthInfo(nil, time.Time{}, time.Time{}), answer: sinkAnswers(t, runners, nil)}
 		hl, err := newTestHoard(t, f, testNow).Health(context.Background())
 		if err != nil {
 			t.Fatal(err)
@@ -196,7 +196,7 @@ func TestHealthGoesByTheSinkClock(t *testing.T) {
 	// The rows' times are by the sink's clock, an hour behind the laptop's.
 	sinkClock := testNow.Add(-time.Hour)
 	runners, active := statesRows(sinkClock)
-	f := &fakeLaptop{sink: "collector", info: healthInfo(nil, time.Time{}, time.Time{}), answer: sinkAnswers(t, runners, active)}
+	f := &fakeLaptop{sink: "collector", expiries: healthInfo(nil, time.Time{}, time.Time{}), answer: sinkAnswers(t, runners, active)}
 	hl, err := newTestHoard(t, f, testNow).Health(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -214,7 +214,7 @@ func TestHealthCertificates(t *testing.T) {
 	}
 	dayKey := testNow.Add(5 * time.Hour)
 	clientCert := testNow.Add(-30 * time.Hour)
-	f := &fakeLaptop{sink: "collector", info: healthInfo(hosts, dayKey, clientCert)}
+	f := &fakeLaptop{sink: "collector", expiries: healthInfo(hosts, dayKey, clientCert)}
 	hl, err := newTestHoard(t, f, testNow).Health(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -281,8 +281,8 @@ func TestHealthSinkDidNotAnswer(t *testing.T) {
 	alphaExpires := testNow.Add(40 * 24 * time.Hour)
 	collectorExpires := testNow.Add(20 * 24 * time.Hour)
 	f := &fakeLaptop{
-		sink: "collector",
-		info: healthInfo(map[string]time.Time{"alpha": alphaExpires, "collector": collectorExpires}, time.Time{}, time.Time{}),
+		sink:     "collector",
+		expiries: healthInfo(map[string]time.Time{"alpha": alphaExpires, "collector": collectorExpires}, time.Time{}, time.Time{}),
 		answer: func(ctx context.Context, req sinkquery.Request) ([]byte, error) {
 			return nil, fmt.Errorf("sink \"collector\": %w", sinkquery.ErrUnsupported)
 		},
@@ -308,8 +308,8 @@ func TestHealthActiveFailed(t *testing.T) {
 	alphaExpires := testNow.Add(40 * 24 * time.Hour)
 	runners, _ := statesRows(testNow)
 	f := &fakeLaptop{
-		sink: "collector",
-		info: healthInfo(map[string]time.Time{"alpha": alphaExpires}, time.Time{}, time.Time{}),
+		sink:     "collector",
+		expiries: healthInfo(map[string]time.Time{"alpha": alphaExpires}, time.Time{}, time.Time{}),
 		answer: func(ctx context.Context, req sinkquery.Request) ([]byte, error) {
 			if req.Name == sinkquery.Runners {
 				return jsonLines(t, runners), nil
@@ -329,7 +329,7 @@ func TestHealthActiveFailed(t *testing.T) {
 
 func TestHealthNoSink(t *testing.T) {
 	alphaExpires := testNow.Add(40 * 24 * time.Hour)
-	f := &fakeLaptop{info: healthInfo(map[string]time.Time{"alpha": alphaExpires}, time.Time{}, time.Time{})}
+	f := &fakeLaptop{expiries: healthInfo(map[string]time.Time{"alpha": alphaExpires}, time.Time{}, time.Time{})}
 	hl, err := newTestHoard(t, f, testNow).Health(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -347,7 +347,7 @@ func TestHealthLeavesOutAStranger(t *testing.T) {
 	runners, active := statesRows(testNow)
 	runners = append(runners, sinkquery.Runner{Runner: "zulu", LastHeartbeat: testNow, AgeSeconds: 1})
 	active = append(active, sinkquery.ActiveRun{Runner: "zulu", RunID: "r-00000000000000f1", Seen: testNow, AgeSeconds: 1})
-	f := &fakeLaptop{sink: "collector", info: healthInfo(nil, time.Time{}, time.Time{}), answer: sinkAnswers(t, runners, active)}
+	f := &fakeLaptop{sink: "collector", expiries: healthInfo(nil, time.Time{}, time.Time{}), answer: sinkAnswers(t, runners, active)}
 	hl, err := newTestHoard(t, f, testNow).Health(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -363,8 +363,8 @@ func TestHealthLeavesOutAStranger(t *testing.T) {
 func TestHealthBudget(t *testing.T) {
 	alphaExpires := testNow.Add(40 * 24 * time.Hour)
 	f := &fakeLaptop{
-		sink: "collector",
-		info: healthInfo(map[string]time.Time{"alpha": alphaExpires}, time.Time{}, time.Time{}),
+		sink:     "collector",
+		expiries: healthInfo(map[string]time.Time{"alpha": alphaExpires}, time.Time{}, time.Time{}),
 		answer: func(ctx context.Context, req sinkquery.Request) ([]byte, error) {
 			<-ctx.Done()
 			return nil, ctx.Err()
@@ -393,8 +393,8 @@ func TestHealthOneBudgetForBoth(t *testing.T) {
 	var mu sync.Mutex
 	deadlines := map[string]time.Time{}
 	f := &fakeLaptop{
-		sink: "collector",
-		info: healthInfo(nil, time.Time{}, time.Time{}),
+		sink:     "collector",
+		expiries: healthInfo(nil, time.Time{}, time.Time{}),
 		answer: func(ctx context.Context, req sinkquery.Request) ([]byte, error) {
 			d, ok := ctx.Deadline()
 			if !ok {
@@ -436,9 +436,9 @@ func TestHealthJSON(t *testing.T) {
 	runners, active := statesRows(testNow)
 	hosts := map[string]time.Time{"alpha": testNow.Add(40 * 24 * time.Hour), "collector": testNow.Add(20 * 24 * time.Hour)}
 	f := &fakeLaptop{
-		sink:   "collector",
-		info:   healthInfo(hosts, testNow.Add(10*time.Hour), testNow.Add(30*24*time.Hour)),
-		answer: sinkAnswers(t, runners, active),
+		sink:     "collector",
+		expiries: healthInfo(hosts, testNow.Add(10*time.Hour), testNow.Add(30*24*time.Hour)),
+		answer:   sinkAnswers(t, runners, active),
 	}
 	hl, err := newTestHoard(t, f, testNow).Health(context.Background())
 	if err != nil {
@@ -491,61 +491,10 @@ func TestHealthJSON(t *testing.T) {
 }
 
 func TestHealthLaptopUnreadable(t *testing.T) {
-	f := &fakeLaptop{sink: "collector", infoErr: errors.New("client.json: permission denied")}
+	f := &fakeLaptop{sink: "collector", expiriesErr: errors.New("client.json: permission denied")}
 	if _, err := newTestHoard(t, f, testNow).Health(context.Background()); err == nil || !strings.Contains(err.Error(), "permission denied") {
 		t.Errorf("Health = %v; want the laptop's error", err)
 	}
-}
-
-// An Info held up by a stuck ssh-agent gives up at its own deadline, not
-// the sink's: what it reports then is used, and the sink is still asked
-// with its whole budget.
-func TestHealthInfoHasItsOwnDeadline(t *testing.T) {
-	if InfoWait != 3*time.Second {
-		t.Errorf("InfoWait = %v, want 3s", InfoWait)
-	}
-	runners, active := statesRows(testNow)
-	stuck := errors.New("agent: context deadline exceeded")
-	var infoDeadline, sinkDeadline time.Time
-	var infoDone time.Time
-	f := &fakeLaptop{
-		sink: "collector",
-		infoFunc: func(ctx context.Context) (owner.Info, error) {
-			infoDeadline, _ = ctx.Deadline()
-			<-ctx.Done()
-			infoDone = time.Now()
-			info := healthInfo(nil, time.Time{}, time.Time{})
-			info.AgentErr = stuck
-			return info, nil
-		},
-		answer: func(ctx context.Context, req sinkquery.Request) ([]byte, error) {
-			if req.Name == sinkquery.Runners {
-				sinkDeadline, _ = ctx.Deadline()
-				return jsonLines(t, runners), nil
-			}
-			return jsonLines(t, active), nil
-		},
-	}
-	h := newTestHoard(t, f, testNow)
-	h.infoWait = 100 * time.Millisecond
-	start := time.Now()
-	hl, err := h.Health(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if took := time.Since(start); took > 2*time.Second {
-		t.Errorf("Health took %v; want about the Info wait", took)
-	}
-	if infoDeadline.IsZero() || infoDeadline.Sub(start) > h.infoWait+50*time.Millisecond {
-		t.Errorf("Info's deadline %v after the start; want at most %v", infoDeadline.Sub(start), h.infoWait)
-	}
-	if left := sinkDeadline.Sub(infoDone); left < h.budget-time.Second {
-		t.Errorf("the sink had %v left; want its whole budget %v", left, h.budget)
-	}
-	if s := hl.Sink; !s.Answered {
-		t.Errorf("Sink = %+v; want answered", s)
-	}
-	checkStates(t, hl, testNow)
 }
 
 // The client certificate's expiry is read again after the sink is asked,
@@ -555,8 +504,8 @@ func TestHealthReadsTheClientCertAfterTheSink(t *testing.T) {
 	renewed := testNow.Add(20 * time.Hour)
 	var asked bool
 	f := &fakeLaptop{
-		sink: "collector",
-		info: healthInfo(nil, testNow.Add(20*time.Hour), time.Time{}),
+		sink:     "collector",
+		expiries: healthInfo(nil, testNow.Add(20*time.Hour), time.Time{}),
 		clientCert: func() (time.Time, error) {
 			if !asked {
 				t.Error("ClientCertExpires was read before the sink was asked")
@@ -579,15 +528,15 @@ func TestHealthReadsTheClientCertAfterTheSink(t *testing.T) {
 		t.Errorf("ClientCert = %+v; want the renewed %v", c, renewed)
 	}
 
-	// A read that fails keeps what Info said.
+	// A read that fails keeps what Expiries said.
 	before := testNow.Add(time.Hour)
-	f.info.ClientCertExpires = before
+	f.expiries.ClientCert = before
 	f.clientCert = func() (time.Time, error) { return time.Time{}, errors.New("client.crt: permission denied") }
 	hl, err = newTestHoard(t, f, testNow).Health(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if c := hl.Laptop.ClientCert; c.Expires == nil || !c.Expires.Equal(before) {
-		t.Errorf("ClientCert = %+v; want Info's %v", c, before)
+		t.Errorf("ClientCert = %+v; want Expiries' %v", c, before)
 	}
 }

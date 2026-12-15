@@ -100,23 +100,12 @@ func (l *Laptop) Info(ctx context.Context) (Info, error) {
 	info.ClientKeyRevoked = revs.Has(clientPub)
 	info.Revocations = revs.Len()
 
-	if info.DayKeyExpires, err = certExpiry(l.Dir.File(laptopdir.DayCertFile)); err != nil {
-		return Info{}, err
-	}
-	if info.ClientCertExpires, err = l.clientCertExpires(cfg); err != nil {
-		return Info{}, err
-	}
-
-	expiries, err := l.Dir.HostExpiries()
+	ex, err := l.expiries(cfg)
 	if err != nil {
 		return Info{}, err
 	}
-	for _, name := range slices.Sorted(maps.Keys(cfg.Runners)) {
-		info.Runners = append(info.Runners, MemberInfo{Name: name, HostCertExpires: expiries[name]})
-	}
-	for _, name := range slices.Sorted(maps.Keys(cfg.Sinks)) {
-		info.Sinks = append(info.Sinks, MemberInfo{Name: name, HostCertExpires: expiries[name]})
-	}
+	info.DayKeyExpires, info.ClientCertExpires = ex.DayKey, ex.ClientCert
+	info.Runners, info.Sinks = ex.Runners, ex.Sinks
 	info.NTPOff = skew.NTPServer(cfg.NTPServer) == ""
 	if off, at, ok := skew.ReadLaptopOffset(l.Dir.File(laptopdir.ClockOffsetFile)); ok {
 		info.LaptopClock = off
@@ -125,6 +114,49 @@ func (l *Laptop) Info(ctx context.Context) (Info, error) {
 		}
 	}
 	return info, nil
+}
+
+// Expiries is when the laptop's certificates end, and its runners and
+// sinks with theirs, as Info has them.
+type Expiries struct {
+	// DayKey and ClientCert are when those certificates end; zero when
+	// there is none.
+	DayKey, ClientCert time.Time
+	// Runners and Sinks are the runners and the sinks in client.json, each
+	// sorted by name.
+	Runners, Sinks []MemberInfo
+}
+
+// Expiries reads the laptop's Expiries. It reads files only, and never asks
+// the agent.
+func (l *Laptop) Expiries() (Expiries, error) {
+	cfg, err := l.Dir.ReadConfig()
+	if err != nil {
+		return Expiries{}, err
+	}
+	return l.expiries(cfg)
+}
+
+func (l *Laptop) expiries(cfg laptopdir.Config) (Expiries, error) {
+	var ex Expiries
+	var err error
+	if ex.DayKey, err = certExpiry(l.Dir.File(laptopdir.DayCertFile)); err != nil {
+		return Expiries{}, err
+	}
+	if ex.ClientCert, err = l.clientCertExpires(cfg); err != nil {
+		return Expiries{}, err
+	}
+	hosts, err := l.Dir.HostExpiries()
+	if err != nil {
+		return Expiries{}, err
+	}
+	for _, name := range slices.Sorted(maps.Keys(cfg.Runners)) {
+		ex.Runners = append(ex.Runners, MemberInfo{Name: name, HostCertExpires: hosts[name]})
+	}
+	for _, name := range slices.Sorted(maps.Keys(cfg.Sinks)) {
+		ex.Sinks = append(ex.Sinks, MemberInfo{Name: name, HostCertExpires: hosts[name]})
+	}
+	return ex, nil
 }
 
 // ClientCertExpires is when the client certificate ends; zero when there

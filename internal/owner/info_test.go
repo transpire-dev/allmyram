@@ -5,9 +5,11 @@ package owner
 
 import (
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -107,6 +109,56 @@ func TestInfoListsSinks(t *testing.T) {
 	}
 	if want := []MemberInfo{{Name: "smaug"}}; !slices.EqualFunc(info.Runners, want, same) {
 		t.Errorf("Runners = %v, want %v", info.Runners, want)
+	}
+}
+
+// Expiries gives what Info does of the certificates, the runners and the
+// sinks, and never connects to the agent.
+func TestExpiriesNeedNoAgent(t *testing.T) {
+	l, _ := newLaptop(t, 10*time.Hour)
+	setRunner(t, l, "alpha", laptopdir.RunnerEntry{Address: "a", HostKey: "k"})
+	must(t, l.Dir.UpdateConfig(func(c *laptopdir.Config) error {
+		return c.AddSink("collector", laptopdir.SinkEntry{Address: "b", HostKey: "k", ClientNodeKey: "n"})
+	}))
+	seen := time.Unix(now.Add(20*24*time.Hour).Unix(), 0)
+	must(t, l.Dir.RecordHostExpiry("alpha", seen))
+	must(t, l.Dir.RecordHostExpiry("collector", seen.Add(time.Hour)))
+	info, err := l.Info(ctx)
+	must(t, err)
+
+	// An agent socket that counts connections.
+	socket := filepath.Join(t.TempDir(), "agent")
+	ln, err := net.Listen("unix", socket)
+	must(t, err)
+	t.Cleanup(func() { ln.Close() })
+	var conns atomic.Int32
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			conns.Add(1)
+			c.Close()
+		}
+	}()
+	must(t, l.Dir.UpdateConfig(func(c *laptopdir.Config) error {
+		c.OwnerAgentSocket = socket
+		return nil
+	}))
+
+	ex, err := l.Expiries()
+	must(t, err)
+	if n := conns.Load(); n != 0 {
+		t.Errorf("Expiries connected to the agent %d times", n)
+	}
+	if !ex.DayKey.Equal(info.DayKeyExpires) || !ex.ClientCert.Equal(info.ClientCertExpires) || ex.DayKey.IsZero() {
+		t.Errorf("Expiries day key %s, client certificate %s; want Info's %s and %s",
+			ex.DayKey, ex.ClientCert, info.DayKeyExpires, info.ClientCertExpires)
+	}
+	same := func(a, b MemberInfo) bool { return a.Name == b.Name && a.HostCertExpires.Equal(b.HostCertExpires) }
+	if !slices.EqualFunc(ex.Runners, info.Runners, same) || !slices.EqualFunc(ex.Sinks, info.Sinks, same) || len(ex.Sinks) != 1 {
+		t.Errorf("Expiries runners %v, sinks %v; want Info's %v and %v", ex.Runners, ex.Sinks, info.Runners, info.Sinks)
 	}
 }
 
