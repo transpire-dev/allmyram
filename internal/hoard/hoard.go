@@ -26,26 +26,35 @@ const QuietAfter = 2 * runner.DefaultHeartbeatInterval
 // SinkBudget is all the time Runs and Health give the sink, connecting included.
 const SinkBudget = 10 * time.Second
 
+// InfoWait is how long Health waits for the laptop's own state, apart from
+// the sink's budget: Info asks the ssh-agent which keys it holds, and an
+// agent that never answers must not hold Health.
+const InfoWait = 3 * time.Second
+
 // Laptop is what a Hoard reads the laptop's keys and reaches the sink
 // through. *owner.Laptop is the real one.
 type Laptop interface {
 	CurrentSink() (string, error) // "" when the laptop has no sink
 	QuerySink(ctx context.Context, req sinkquery.Request) ([]byte, error)
 	Info(ctx context.Context) (owner.Info, error)
+	// ClientCertExpires is when the client certificate ends; zero when
+	// there is none.
+	ClientCertExpires() (time.Time, error)
 }
 
 // Hoard answers runs and hoard for one laptop.
 type Hoard struct {
-	dir    laptopdir.Dir
-	laptop Laptop
-	now    func() time.Time
-	budget time.Duration // see SinkBudget
+	dir      laptopdir.Dir
+	laptop   Laptop
+	now      func() time.Time
+	budget   time.Duration // see SinkBudget
+	infoWait time.Duration // see InfoWait
 }
 
 // New returns a Hoard over the laptop directory dir, reaching the sink
 // through laptop.
 func New(dir laptopdir.Dir, laptop Laptop) *Hoard {
-	return &Hoard{dir: dir, laptop: laptop, now: time.Now, budget: SinkBudget}
+	return &Hoard{dir: dir, laptop: laptop, now: time.Now, budget: SinkBudget, infoWait: InfoWait}
 }
 
 // ErrNoSink means the laptop has no sink to ask.

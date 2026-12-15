@@ -1456,9 +1456,9 @@ func (f *follower) warnOfPads(final finalLine) {
 		if p.OverSoftMax {
 			of := ""
 			if p.SoftMaxBytes > 0 {
-				of = " of " + formatBytes(p.SoftMaxBytes)
+				of = " of " + FormatBytes(p.SoftMaxBytes)
 			}
-			fmt.Fprintf(f.stderr, "allmyram: warning: pad %q is %s, over its soft maximum%s; it is first in line for clean-up\n", p.Name, formatBytes(p.Bytes), of)
+			fmt.Fprintf(f.stderr, "allmyram: warning: pad %q is %s, over its soft maximum%s; it is first in line for clean-up\n", p.Name, FormatBytes(p.Bytes), of)
 		}
 		if p.Copied && !warnedCopy {
 			warnedCopy = true
@@ -1473,8 +1473,8 @@ func (f *follower) warnOfPads(final finalLine) {
 	}
 }
 
-// formatBytes writes n with a binary unit, such as 3.0 GiB.
-func formatBytes(n int64) string {
+// FormatBytes writes n with a binary unit, such as 3.0 GiB.
+func FormatBytes(n int64) string {
 	const unit = 1024
 	if n < unit {
 		return fmt.Sprintf("%d B", n)

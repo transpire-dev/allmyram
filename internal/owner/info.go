@@ -103,8 +103,7 @@ func (l *Laptop) Info(ctx context.Context) (Info, error) {
 	if info.DayKeyExpires, err = certExpiry(l.Dir.File(laptopdir.DayCertFile)); err != nil {
 		return Info{}, err
 	}
-	certPath := laptopdir.DefaultsBeside(l.Dir.ConfigPath)(cfg.ClientCert, laptopdir.ClientCertFile)
-	if info.ClientCertExpires, err = certExpiry(certPath); err != nil {
+	if info.ClientCertExpires, err = l.clientCertExpires(cfg); err != nil {
 		return Info{}, err
 	}
 
@@ -126,6 +125,20 @@ func (l *Laptop) Info(ctx context.Context) (Info, error) {
 		}
 	}
 	return info, nil
+}
+
+// ClientCertExpires is when the client certificate ends; zero when there
+// is none. It reads files only.
+func (l *Laptop) ClientCertExpires() (time.Time, error) {
+	cfg, err := l.Dir.ReadConfig()
+	if err != nil {
+		return time.Time{}, err
+	}
+	return l.clientCertExpires(cfg)
+}
+
+func (l *Laptop) clientCertExpires(cfg laptopdir.Config) (time.Time, error) {
+	return certExpiry(laptopdir.DefaultsBeside(l.Dir.ConfigPath)(cfg.ClientCert, laptopdir.ClientCertFile))
 }
 
 // approvalOK reports whether the saved approval is of clientPub and verifies

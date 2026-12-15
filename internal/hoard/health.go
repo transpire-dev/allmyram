@@ -67,7 +67,9 @@ type LaptopHealth struct {
 // Health reports the hoard's health. Its error is only a laptop whose own
 // files cannot be read; a sink that cannot answer is in Sink.
 func (h *Hoard) Health(ctx context.Context) (Health, error) {
-	info, err := h.laptop.Info(ctx)
+	infoCtx, cancel := context.WithTimeout(ctx, h.infoWait)
+	info, err := h.laptop.Info(infoCtx)
+	cancel()
 	if err != nil {
 		return Health{}, err
 	}
@@ -90,6 +92,13 @@ func (h *Hoard) Health(ctx context.Context) (Health, error) {
 		rows, active, err = h.askRunners(ctx)
 	}
 	hl.Sink.SinkStatus = h.sinkStatus(name, err)
+	if hl.Sink.Asked {
+		// Asking the sink can write a new client certificate. A read that
+		// fails keeps what Info said.
+		if expires, err := h.laptop.ClientCertExpires(); err == nil {
+			hl.Laptop.ClientCert = certAt(expires, now)
+		}
+	}
 	for _, s := range info.Sinks {
 		if s.Name == name {
 			hl.Sink.HostCert = certAt(s.HostCertExpires, now)

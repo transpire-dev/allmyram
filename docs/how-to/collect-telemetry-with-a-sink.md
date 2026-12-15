@@ -93,6 +93,22 @@ laptop's commands that ask the sink show what they know without it and say
 why the sink could not answer. To keep DuckDB elsewhere, start the sink with
 `--duckdb PATH`.
 
+To check, on the laptop:
+
+```sh
+allmyram sink-query runners
+```
+
+It prints a line of JSON for each runner the sink has heard from in the
+last 7 days. Two failures mean the sink is not ready yet:
+
+- `allmyram sink-query: sink "NAME": query: DuckDB is not installed where
+  the sink can run it ...`: the sink cannot find DuckDB. Install it as above, or check
+  the path given to `--duckdb`.
+- `allmyram sink-query: sink "NAME": the sink is too old to answer
+  queries; upgrade it`: the sink runs a release from before queries.
+  Upgrade it as above.
+
 ## Read the telemetry
 
 On the sink, as a member of the `allmyram-sink` group, with the DuckDB CLI

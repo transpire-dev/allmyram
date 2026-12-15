@@ -20,6 +20,33 @@ number means anything else.
   maps are not kept, but a value Compose put into a kept field, such as an
   image name, is. Nothing prunes the ledger; delete old weeks yourself if
   you want them gone.
+- **`runs` asks the sink about each run**: it shows how long each took and
+  its peak memory, whether it is still running (or `unknown since` a time,
+  when its runner went quiet), and the runs sent from another machine that
+  are running now or were when their runner went quiet. It writes the
+  sink's endings to the ledger, and does not ask again about a run whose
+  ending it holds from the sink. When the sink cannot answer, `runs` lists
+  the ledger alone and says why; `--no-sink` makes no connection.
+- **`runs --json` is now one object, not one line per run.** The runs are
+  in its `runs` list, beside what of the ledger and the sink could not be
+  used; [Runs and hoard JSON](docs/reference/hoard-json.md) has every field.
+- **`allmyram hoard`** shows each runner as `up`, `quiet` (asleep or off)
+  or `lost` (quiet with a run in flight), with its last heartbeat, the
+  memory it could lend and its runs in flight, and the sink's and the
+  laptop's certificates. `--json` prints it as one object.
+- **`allmyram sink-query`** runs one of the sink's named queries and prints
+  its rows, for checking the sink by hand.
+- `runs`, `hoard` and `sink-query` never prompt for Touch ID. When an
+  expired day key stops them asking the sink, `runs` and `hoard` leave the
+  sink out and `sink-query` exits 1, each naming `allmyram renew-day-key`.
+
+### The sink
+
+- **The sink answers the laptop's named queries** over its telemetry. It
+  needs the DuckDB CLI on its PATH for that (`--duckdb` names another
+  place), and collects as before without it.
+- An older sink keeps working: the laptop says it cannot answer queries
+  and shows what it knows without it.
 
 ## v0.1.2 (2026-12-10)
 

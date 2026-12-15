@@ -23,7 +23,8 @@ message printed on a runner, such as the one that says to run
 | `attach RUN` | follows a run's output from its start until it ends |
 | `status RUN` | prints a run's state as JSON |
 | `cancel RUN` | stops a run |
-| `runs` | lists the runs this laptop submitted, from its ledger (see [`allmyram runs`](#allmyram-runs)) |
+| `runs` | lists the runs this laptop submitted, with what the sink knows of them (see [`allmyram runs`](#allmyram-runs)) |
+| `hoard` | shows the health of every runner, the sink and this laptop's keys (see [`allmyram hoard`](#allmyram-hoard)) |
 | `init` | sets up the laptop from the owner key in an ssh-agent |
 | `invite` | invites a runner, or with `--sink` the sink, and approves its join |
 | `info` | prints the keys, certificates, runners, sink and revocations; never prompts |
@@ -33,6 +34,7 @@ message printed on a runner, such as the one that says to run
 | `rotate-client-key` | replaces this laptop's client key and revokes the old one on every runner and the sink |
 | `remove NAME` | drops a runner or the sink from `client.json` |
 | `sync-sink` | sends the sink the runner list and revocations, and renews its certificate when under 10 days are left |
+| `sink-query NAME` | runs one of the sink's named queries and prints its rows (see [`allmyram sink-query`](#allmyram-sink-query)) |
 | `client-key` | prints this laptop's tailcat node key, creating it (mode 0600) the first time |
 | `tunnel` | the process every command above reaches a runner through; started by them, never by hand (see [the tunnel](#the-tunnel)) |
 
@@ -288,43 +290,57 @@ they are measured.
 ## `allmyram runs`
 
 ```
-allmyram runs [--since 24h] [--repo PATH] [--runner NAME] [--state STATE] [--json]
+allmyram runs [--since 24h] [--repo PATH] [--runner NAME] [--state STATE] [--no-sink] [--json]
 ```
 
 Lists the runs this laptop submitted, newest first. It reads the laptop's
-ledger and needs no runner and no connection, so it works with every runner
-away. It lists what this laptop submitted. A run another laptop submitted
-appears only once an `attach` from this one sees it end, as an ended row
-with no repo or command. When nothing matches it prints `no runs in the last
-24h` (naming the `--since` value) to stderr and exits 0.
+ledger, then asks the sink how each run ended and which runs are running
+now, so each run shows its duration and peak memory and whether it is still
+going. It gives the sink 10 seconds in all, connecting included, and never
+prompts for Touch ID. The endings the sink gives are written to the ledger,
+and the sink is not asked about those runs again.
+
+A run another laptop submitted appears while the sink lists it as running
+or unknown,
+with `sent from elsewhere` for its command, and once an `attach` from this
+one sees it end, as an ended row with no repo or command. When nothing
+matches it prints `no runs in the last 24h` (naming the `--since` value) to
+stderr and exits 0; with `--json` it prints the empty list,
+`"runs":[]`, without that line (the lines about the sink and the ledger
+still go to stderr).
 
 | Flag | Default | Meaning |
 |---|---|---|
 | `--since` | `24h` | list runs from this long ago: a Go duration such as `90m` or `36h`, or whole days such as `7d`. A run counts from the earliest of its submit, start and end times |
 | `--repo PATH` | | list only runs of the repo at PATH. Every clone and worktree of a repo matches, since the match is on the repo's key, the first root commit reachable from its `HEAD`; a shallow clone that lacks that commit has another key. A run this laptop did not submit has no repo and never matches |
 | `--runner NAME` | | list only runs on this runner |
-| `--state` | | list only runs in this state: `no-reply`, `started` or `ended` |
-| `--json` | | print one JSON object per run, one per line, instead of the table |
+| `--state` | | list only runs in this state: `no-reply`, `started`, `running`, `unknown` or `ended` |
+| `--no-sink` | | read the ledger alone, and make no connection |
+| `--json` | | print the list as one JSON object instead of the table (see [Runs and hoard JSON](hoard-json.md)) |
 | `--config` | `~/.config/allmyram/client.json` | the client config; the ledger is in the same directory |
 
 The table has these columns:
 
 | Column | Meaning |
 |---|---|
-| `WHEN` | the run's earliest time, in local time as `2006-01-02 15:04` |
+| `WHEN` | the run's earliest time, in local time as `2006-01-02 15:04`; for a run from elsewhere, when the sink last saw it |
 | `RUNNER` | the runner, or `-` when none is known |
 | `STATE` | the run's state, as below |
 | `RUN` | the run ID, `-` for a refused submit, or `key` and the submit's idempotency key for a run with no reply |
-| `REPO` | the last element of the origin's path without a trailing `.git` (`x` for `git@example.org:team/x.git`); when the origin gives no name, or there is none, the last element of the repo's path; `-` when neither gives a name, as for a run this laptop did not submit (one `attach` saw end) |
-| `COMMAND` | the command, joined with spaces and cut to 40 characters with `…`; `-` for a run this laptop did not submit |
+| `TIME` | how long the run took, or has run so far, as `45s`, `12m` or `1h04m`; `-` when not known |
+| `MEMORY` | the run's peak memory, or for a running run its memory at the latest heartbeat, as `31.8 MiB`; `-` when not known |
+| `REPO` | the last element of the origin's path without a trailing `.git` (`x` for `git@example.org:team/x.git`); when the origin gives no name, or there is none, the last element of the repo's path; `-` when neither gives a name, as for a run this laptop did not submit |
+| `COMMAND` | the command, joined with spaces and cut to 40 characters with `…`; `sent from elsewhere` for a run from another machine; `-` for a run this laptop did not submit that one `attach` saw end |
 
-A run is in one of three states:
+A run is in one of five states:
 
 | State | JSON | Meaning |
 |---|---|---|
 | `no reply` | `no_reply` | the client submitted the job and the runner's answer never arrived, so the run may or may not exist on the runner. `RUN` shows the key |
-| `started` | `started` | the runner answered, and this laptop has not seen the run end. It may still be going, or it ended while the laptop was not watching |
-| `ended` | `ended` | this laptop saw the run end. The table shows the end's reason (see [`status` output](#allmyram-status-output)) and, for `Completed`, `Error` and `OOMKilled`, the exit code, as `Completed 0` or `Error 3`; any other reason shows alone, as `TimedOut` |
+| `started` | `started` | the runner answered, and neither this laptop nor the sink has seen the run end or listed it as running. It ended while the laptop was not watching, or the sink could not be asked |
+| `running` | `running` | the latest heartbeat of the run's runner lists it, and the runner is up |
+| `unknown since 15:04` | `unknown` | the run was running when its runner went quiet, last seen at that local time; it may have ended since |
+| `ended` | `ended` | this laptop or the sink saw the run end. The table shows the end's reason (see [`status` output](#allmyram-status-output)) and, for `Completed`, `Error` and `OOMKilled`, the exit code, as `Completed 0` or `Error 3`; any other reason shows alone, as `TimedOut` |
 
 A submit whose refusal the client takes as final, because the runner
 refused it on a fresh connection too or because a second interrupt stopped
@@ -333,17 +349,36 @@ exit code 0 and the runner's refusal as `end.detail`; the table shows
 `Refused` and `RUN` shows `-`. A submit the client gave up on, or one
 interrupted before any answer, may have started a run and stays `no reply`.
 
-With `--json`, each line is one object. Control characters in the table show as spaces; `--json` keeps every value as recorded. `state` is always present. A `submit` object always holds `repo_path`, `repo_key`, `snapshot`, `image`, `command`, `limits` and `client_version`, and an `end` object always holds `state`, `reason`, `exit_code` and `from`; a run with no reply has no `end`, and one this laptop did not submit has no `submit`. Every other field is left out when empty, except that `submit.entrypoint` is `[]` when the job cleared its entrypoint and absent when it kept the image's.
+### When the sink cannot answer
+
+`runs` then lists what the ledger holds, exits 0, and says on stderr
+`allmyram runs: the sink did not answer, so this is the ledger alone:` and
+the reason. The reasons an owner will meet:
+
+| Reason | What to do |
+|---|---|
+| `sink "NAME": the sink is too old to answer queries; upgrade it` | upgrade the sink |
+| `sink "NAME": query: DuckDB is not installed where the sink can run it ...` | put the DuckDB CLI on the sink (see [Collect telemetry with a sink](../how-to/collect-telemetry-with-a-sink.md#let-the-laptop-ask-the-sink)) |
+| `the day key has expired; ...`, naming `allmyram renew-day-key` | run `allmyram renew-day-key` at a terminal; `runs` never prompts for it |
+| `the sink did not answer within 10s` | the sink is asleep, off or out of reach; try again later |
+
+Nothing is said with `--no-sink`, or when the laptop has no sink. When an
+ending the sink gave cannot be written to the ledger, `runs` says `could not
+keep the sink's endings in the ledger:` and why; it asks again next time.
+When the ledger cannot be read at all, `runs` lists what the sink can tell
+it, the runs it lists as running or unknown, says `could not read the ledger, so this is the
+sink alone:` and why, and exits 0.
+
+### `--json`
+
+With `--json`, `runs` prints one object, a `RunList`, and a newline, also
+when the list is empty (`"runs":[]`); [Runs and hoard JSON](hoard-json.md)
+has every field. Control characters in the table show as spaces; `--json` keeps every value as recorded. A `submit` object always holds `repo_path`, `repo_key`, `snapshot`, `image`, `command`, `limits` and `client_version`, and an `end` object always holds `state`, `reason`, `exit_code` and `from`; a run with no reply has no `end`, and one this laptop did not submit has no `submit`. Every other field of a run is left out when empty, except that `submit.entrypoint` is `[]` when the job cleared its entrypoint and absent when it kept the image's.
 
 | Field | Meaning |
 |---|---|
-| `key` | the submit's idempotency key |
-| `run_id` | the run ID, once the runner answered |
-| `runner` | the runner |
-| `state` | `no_reply`, `started` or `ended` |
-| `submitted`, `started`, `ended` | times of the submit, the runner's answer and the end |
 | `submit` | what was submitted: `repo_path`, `repo_key`, `origin`, `branch`, `snapshot`, `service` and `compose_files` (the Compose service chosen for the job, and the Compose files that discovery, `--compose-file` or `COMPOSE_FILE` chose, in merge order and named from the repo's top level; files they `include` or `extends` are not listed. Both are absent for a job from the flags alone), `image`, `entrypoint`, `command`, `command_truncated`, `services` (each `name` and `image`), `limits`, `time_limit_seconds`, `gpu` and `client_version` |
-| `end` | how it ended: `state`, `reason`, `exit_code`, `detail`, `detail_truncated`, `usage` (as in [`status` output](#allmyram-status-output)) and `from`. A failure detail over 1 KiB is cut to 1 KiB, and `detail_truncated` is then true |
+| `end` | how it ended: `state`, `reason`, `exit_code`, `detail`, `detail_truncated`, `usage` (as in [`status` output](#allmyram-status-output)), `from` (`client`, or `sink` for an ending the sink gave) and, from the sink, `sink` (see [Runs and hoard JSON](hoard-json.md#run)). A failure detail over 1 KiB is cut to 1 KiB, and `detail_truncated` is then true |
 
 The ledger is the directory `ledger/` in the config directory, mode 0700,
 with a file for each ISO week of the line's time in UTC, such as
@@ -373,9 +408,75 @@ and exits 0.
 
 | Exit | Meaning |
 |---|---|
-| 0 | listed, or nothing to list |
-| 1 | the config directory is missing or open to others, or the ledger could not be read |
+| 0 | listed, or nothing to list, also when the sink did not answer or the ledger could not be read |
+| 1 | the config directory is missing or open to others |
 | 2 | a usage error, such as `--state bogus`, `--since soon`, or a `--repo` that is not a git repository |
+
+## `allmyram hoard`
+
+```
+allmyram hoard [--json]
+```
+
+Shows the health of the hoard: each runner's state as the sink knows it,
+the sink, and this laptop's keys. It gives the sink 10 seconds in all and
+never prompts for Touch ID. With `--json` it prints one `Health` object and
+a newline (see [Runs and hoard JSON](hoard-json.md)).
+
+```
+RUNNER   STATE  HEARTBEAT                          HOARDABLE  RUNS                   HOST CERT
+alpha    up     11:59:50                           41.2 GiB   2 running              ends 2027-01-14 12:00 PST (30d0h left)
+bravo    quiet  asleep or off, last seen 10:30     -          -                      ends 2027-01-13 12:00 PST (29d0h left)
+charlie  quiet  asleep or off, not seen in 7 days  -          -                      not seen yet
+delta    lost   last seen 11:40                    -          1 unknown since 11:40  ends 2027-01-12 12:00 PST (28d0h left)
+sink collector: answered; host certificate ends 2027-03-05 14:00 PST (80d2h left)
+laptop: day key ends 2026-12-15 21:12 PST (9h12m left); client certificate ends 2026-12-15 21:12 PST (9h12m left)
+```
+
+| State | Meaning | `HEARTBEAT` | `RUNS` |
+|---|---|---|---|
+| `up` | its latest heartbeat is at most 60 seconds old | the heartbeat's local time, `15:04:05` | `2 running`, or `idle` |
+| `quiet` | no heartbeat for more than 60 seconds and no run in flight: asleep or off, which is not a problem | `asleep or off, last seen 15:04`, with the date when not today, or `asleep or off, not seen in 7 days` | `-` |
+| `lost` | quiet with a run in flight at its last heartbeat | `last seen 15:04` | `1 unknown since 15:04`: those runs may have ended since |
+| `unknown` | the sink did not answer, or the laptop has no sink (in JSON, `state` is then absent) | `-` | `-` |
+
+`HOARDABLE` is the memory the runner could lend to jobs at its latest
+heartbeat, or `-`. `HOST CERT` is when the runner's host certificate ends,
+as the laptop last saw it, or `not seen yet`. A sink that did not answer
+prints `sink collector: did not answer:` and the reason (the same reasons
+as [`runs`](#when-the-sink-cannot-answer)), and the certificates still
+print; a laptop with no sink prints `sink: none`.
+
+| Exit | Meaning |
+|---|---|
+| 0 | printed, also when the sink did not answer |
+| 1 | the laptop's own files could not be read, such as a missing `client.json`, or the output could not be written |
+| 2 | a usage error |
+
+## `allmyram sink-query`
+
+```
+allmyram sink-query NAME [ARG...]
+```
+
+Runs one of the sink's [named queries](sink-queries.md) and prints its rows
+as the sink sent them, one JSON object a line. The words after
+`sink-query` are the query's own: `runners`, `active`, `runs [HOURS]` (with
+the run IDs on stdin, one a line), `usage HOURS`, or `output RUN
+[STDOUT_OFFSET STDERR_OFFSET [HOURS]]`. They are checked before anything is
+sent. It gives the sink 30 seconds and never prompts for Touch ID. It takes
+`--config` before NAME.
+
+```sh
+allmyram sink-query runners
+printf '%s\n' r-0123456789abcdef | allmyram sink-query runs 48
+```
+
+| Exit | Meaning |
+|---|---|
+| 0 | the sink answered; its rows are on stdout |
+| 1 | the sink did not answer, or the laptop has none; `allmyram sink-query:` and the reason are on stderr |
+| 2 | words the query does not take, with the line that says why, starting `query: ` |
 
 ## `allmyram init`
 
@@ -427,6 +528,7 @@ terminal, since nothing else can approve.
 | `--dir` | required | where the telemetry files go; created if missing |
 | `--retention` | `720h` | delete telemetry files older than this |
 | `--max-bytes` | `0` (no limit) | delete the oldest files once `--dir` holds more than this many bytes |
+| `--duckdb` | `duckdb` | the DuckDB CLI the sink runs to answer the laptop's queries: a path, or a name found on the PATH (see [Sink queries](sink-queries.md)). Without it the sink still collects |
 
 The unit in `deploy/linux/allmyram-sink.service` sets `--max-bytes` to
 10 GiB.

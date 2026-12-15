@@ -22,6 +22,7 @@ commands:
   status             print a run's state
   cancel             stop a run
   runs               list the runs this laptop submitted
+  hoard              show the health of every runner, the sink and this laptop's keys
   client-key         print this client's tailcat node key, creating it the first time
 
   init               set up this laptop from the owner key in an ssh-agent
@@ -33,6 +34,7 @@ commands:
   rotate-client-key  replace this laptop's client key and revoke the old one
   remove             stop trusting and using a runner or a sink
   sync-sink          send the sink the list of runners
+  sink-query         run one of the sink's named queries and print its rows
 
   join               join this runner to the owner's laptop (the installer runs it)
   runner             run the runner service on a host that lends its idle time
@@ -71,6 +73,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return runCancel(args[1:], stdout, stderr)
 	case "runs":
 		return runRuns(args[1:], stdout, stderr)
+	case "hoard":
+		return runHoard(args[1:], stdout, stderr)
 	case "client-key":
 		return runClientKey(args[1:], stdout, stderr)
 	case "git-ssh":
@@ -95,6 +99,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return runRemove(args[1:], stdout, stderr)
 	case "sync-sink":
 		return runSyncSink(args[1:], stdout, stderr)
+	case "sink-query":
+		return runSinkQuery(args[1:], stdin, stdout, stderr)
 	case "join":
 		return runJoin(args[1:], stdin, stdout, stderr)
 	case "fetch":

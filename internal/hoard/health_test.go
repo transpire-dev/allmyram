@@ -499,3 +499,98 @@ func TestHealthLaptopUnreadable(t *testing.T) {
 		t.Errorf("Health = %v; want the laptop's error", err)
 	}
 }
+
+// An Info held up by a stuck ssh-agent gives up at its own deadline, not
+// the sink's: what it reports then is used, and the sink is still asked
+// with its whole budget.
+func TestHealthInfoHasItsOwnDeadline(t *testing.T) {
+	if InfoWait != 3*time.Second {
+		t.Errorf("InfoWait = %v, want 3s", InfoWait)
+	}
+	runners, active := statesRows(testNow)
+	stuck := errors.New("agent: context deadline exceeded")
+	var infoDeadline, sinkDeadline time.Time
+	var infoDone time.Time
+	f := &fakeLaptop{
+		sink: "collector",
+		infoFunc: func(ctx context.Context) (owner.Info, error) {
+			infoDeadline, _ = ctx.Deadline()
+			<-ctx.Done()
+			infoDone = time.Now()
+			info := healthInfo(nil, time.Time{}, time.Time{})
+			info.AgentErr = stuck
+			return info, nil
+		},
+		answer: func(ctx context.Context, req sinkquery.Request) ([]byte, error) {
+			if req.Name == sinkquery.Runners {
+				sinkDeadline, _ = ctx.Deadline()
+				return jsonLines(t, runners), nil
+			}
+			return jsonLines(t, active), nil
+		},
+	}
+	h := newTestHoard(t, f, testNow)
+	h.infoWait = 100 * time.Millisecond
+	start := time.Now()
+	hl, err := h.Health(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if took := time.Since(start); took > 2*time.Second {
+		t.Errorf("Health took %v; want about the Info wait", took)
+	}
+	if infoDeadline.IsZero() || infoDeadline.Sub(start) > h.infoWait+50*time.Millisecond {
+		t.Errorf("Info's deadline %v after the start; want at most %v", infoDeadline.Sub(start), h.infoWait)
+	}
+	if left := sinkDeadline.Sub(infoDone); left < h.budget-time.Second {
+		t.Errorf("the sink had %v left; want its whole budget %v", left, h.budget)
+	}
+	if s := hl.Sink; !s.Answered {
+		t.Errorf("Sink = %+v; want answered", s)
+	}
+	checkStates(t, hl, testNow)
+}
+
+// The client certificate's expiry is read again after the sink is asked,
+// since asking it can write a new certificate.
+func TestHealthReadsTheClientCertAfterTheSink(t *testing.T) {
+	runners, active := statesRows(testNow)
+	renewed := testNow.Add(20 * time.Hour)
+	var asked bool
+	f := &fakeLaptop{
+		sink: "collector",
+		info: healthInfo(nil, testNow.Add(20*time.Hour), time.Time{}),
+		clientCert: func() (time.Time, error) {
+			if !asked {
+				t.Error("ClientCertExpires was read before the sink was asked")
+			}
+			return renewed, nil
+		},
+		answer: func(ctx context.Context, req sinkquery.Request) ([]byte, error) {
+			asked = true
+			if req.Name == sinkquery.Runners {
+				return jsonLines(t, runners), nil
+			}
+			return jsonLines(t, active), nil
+		},
+	}
+	hl, err := newTestHoard(t, f, testNow).Health(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := hl.Laptop.ClientCert; c.Expires == nil || !c.Expires.Equal(renewed) {
+		t.Errorf("ClientCert = %+v; want the renewed %v", c, renewed)
+	}
+
+	// A read that fails keeps what Info said.
+	before := testNow.Add(time.Hour)
+	f.info.ClientCertExpires = before
+	f.clientCert = func() (time.Time, error) { return time.Time{}, errors.New("client.crt: permission denied") }
+	hl, err = newTestHoard(t, f, testNow).Health(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := hl.Laptop.ClientCert; c.Expires == nil || !c.Expires.Equal(before) {
+		t.Errorf("ClientCert = %+v; want Info's %v", c, before)
+	}
+}

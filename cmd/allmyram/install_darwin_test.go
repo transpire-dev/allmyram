@@ -91,9 +91,9 @@ func readFile(t *testing.T, path string) string {
 	return string(b)
 }
 
-// hoard is the owner's side of a join: the laptop's invite, signing key and
+// joinOwner is the owner's side of a join: the laptop's invite, signing key and
 // owner key.
-type hoard struct {
+type joinOwner struct {
 	inv   join.Invite
 	priv  ed25519.PrivateKey
 	owner ssh.Signer
@@ -102,16 +102,16 @@ type hoard struct {
 	runnerRevs *[]trust.Revocation
 }
 
-func newHoard(t *testing.T) hoard {
+func newJoinOwner(t *testing.T) joinOwner {
 	t.Helper()
 	inv, priv := newInvite(t)
-	return hoard{inv: inv, priv: priv, owner: trusttest.Ed25519Signer(t), runnerRevs: new([]trust.Revocation)}
+	return joinOwner{inv: inv, priv: priv, owner: trusttest.Ed25519Signer(t), runnerRevs: new([]trust.Revocation)}
 }
 
 // joinOverPipe makes install join through a pipe to h's laptop, which
 // approves, in place of tailcat, for the rest of the test. Everything else
 // is the join the Linux installer's `allmyram join` runs.
-func joinOverPipe(t *testing.T, h hoard) {
+func joinOverPipe(t *testing.T, h joinOwner) {
 	t.Helper()
 	setInstallJoin(t, func(ctx context.Context, inv join.Invite, p join.RunnerParams, stateDir, trustFile string, _, stderr io.Writer) ([]byte, error) {
 		var err error
@@ -148,7 +148,7 @@ func setInstallJoin(t *testing.T, f func(context.Context, join.Invite, join.Runn
 }
 
 // installJoined installs a runner named mac and joins it to h.
-func installJoined(t *testing.T, e installEnv, h hoard, extra ...string) {
+func installJoined(t *testing.T, e installEnv, h joinOwner, extra ...string) {
 	t.Helper()
 	joinOverPipe(t, h)
 	args := append([]string{"--limactl", e.limactl, "--name", "mac"}, extra...)
@@ -210,7 +210,7 @@ func TestInstallFirstRunAwaitsJoin(t *testing.T) {
 // runner accepts, and the agent's plist.
 func TestInstallJoinWritesConfigThatLoads(t *testing.T) {
 	e := newInstallEnv(t)
-	h := newHoard(t)
+	h := newJoinOwner(t)
 	regs := filepath.Join(t.TempDir(), "registries")
 	if err := os.WriteFile(regs, []byte("# ours\nghcr.io\nregistry.example.com:5000  # with a port\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -259,7 +259,7 @@ func TestInstallJoinWritesConfigThatLoads(t *testing.T) {
 // runner joins again.
 func TestInstallRerunKeepsValues(t *testing.T) {
 	e := newInstallEnv(t)
-	installJoined(t, e, newHoard(t))
+	installJoined(t, e, newJoinOwner(t))
 	config, hostKey, trustJSON := readFile(t, e.path("runner.json")), readFile(t, e.path("runner-host-key")), readFile(t, e.path("trust.json"))
 
 	if code, out, errs := e.install(t); code != 0 {
@@ -295,7 +295,7 @@ func TestInstallRerunKeepsValues(t *testing.T) {
 
 	// The same key again, with another comment, keeps a new join's
 	// certificate.
-	h := newHoard(t)
+	h := newJoinOwner(t)
 	installJoined(t, e, h)
 	sameKey := filepath.Join(t.TempDir(), "same-host-key")
 	if err := os.WriteFile(sameKey, []byte(readFile(t, newKey)), 0o600); err != nil {
@@ -316,8 +316,8 @@ func TestInstallRerunKeepsValues(t *testing.T) {
 // A rejoin by a new owner replaces the owner key the runner trusts.
 func TestInstallRejoinReplacesTheOwner(t *testing.T) {
 	e := newInstallEnv(t)
-	installJoined(t, e, newHoard(t))
-	h := newHoard(t)
+	installJoined(t, e, newJoinOwner(t))
+	h := newJoinOwner(t)
 	installJoined(t, e, h)
 	if got := loadWrittenConfig(t, e.path("runner.json")).Owner; !keysEqual(got, h.owner.PublicKey()) {
 		t.Errorf("owner after the rejoin is %s, want the new owner's", authorizedLine(got))
@@ -329,7 +329,7 @@ func TestInstallRejoinReplacesTheOwner(t *testing.T) {
 // laptop (here, a fresh laptop side with none) lacked them.
 func TestInstallRejoinSendsTheRunnersRevocations(t *testing.T) {
 	e := newInstallEnv(t)
-	h := newHoard(t)
+	h := newJoinOwner(t)
 	installJoined(t, e, h)
 
 	// A revocation the runner took from the laptop after its first join.
@@ -364,7 +364,7 @@ func TestInstallRejoinSendsTheRunnersRevocations(t *testing.T) {
 // with it; a bundle the invite did not sign is refused.
 func TestInstallJoinFailures(t *testing.T) {
 	e := newInstallEnv(t)
-	h := newHoard(t)
+	h := newJoinOwner(t)
 
 	setInstallJoin(t, func(context.Context, join.Invite, join.RunnerParams, string, string, io.Writer, io.Writer) ([]byte, error) {
 		return nil, join.ErrRefused
@@ -390,7 +390,7 @@ func TestInstallJoinFailures(t *testing.T) {
 		t.Error("a refused rejoin changed the runner's trust, config or agent")
 	}
 
-	other := newHoard(t)
+	other := newJoinOwner(t)
 	setInstallJoin(t, func(_ context.Context, _ join.Invite, p join.RunnerParams, _, _ string, _, _ io.Writer) ([]byte, error) {
 		return join.SignBundle(other.priv, join.TrustBundle{Role: trust.RoleRunner, Name: p.Name, HostKey: authorizedLine(p.HostKey.PublicKey()), Trust: runner.TrustFile{
 			OwnerPublicKey: authorizedLine(other.owner.PublicKey()),

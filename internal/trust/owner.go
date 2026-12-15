@@ -114,6 +114,10 @@ func AgentKeys(ctx context.Context, socket string) ([]ssh.PublicKey, error) {
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			err = ctxErr
+		} else if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
+			// The connection's deadline can pass a moment before the
+			// context's own timer marks it done.
+			err = context.DeadlineExceeded
 		}
 		return nil, fmt.Errorf("trust: list the ssh-agent's keys: %w", err)
 	}
