@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -583,6 +584,8 @@ func TestRunsNoSinkConfigured(t *testing.T) {
 	}{
 		{&fakeLaptop{}, SinkStatus{Skipped: "the laptop has no sink"}},
 		{&fakeLaptop{sinkErr: errors.New("reading owner.pub: no such file")}, SinkStatus{Asked: true, Error: "reading owner.pub: no such file"}},
+		// No client config at all: no sink either.
+		{&fakeLaptop{sinkErr: fmt.Errorf("stat client.json: %w", fs.ErrNotExist)}, SinkStatus{Skipped: "the laptop has no sink"}},
 	} {
 		h := newTestHoard(t, c.f, testNow)
 		appendLines(t, h, startedRun("k1", rid(1), testNow.Add(-time.Hour))...)

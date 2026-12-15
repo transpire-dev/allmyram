@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"strings"
 	"time"
 
@@ -76,14 +77,22 @@ func (h *Hoard) SinkQuery(ctx context.Context, req sinkquery.Request) ([]byte, e
 	if err := req.Validate(); err != nil {
 		return nil, err
 	}
-	name, err := h.laptop.CurrentSink()
-	if err != nil {
+	if _, err := h.currentSink(); err != nil {
 		return nil, err
 	}
-	if name == "" {
-		return nil, ErrNoSink
-	}
 	return h.laptop.QuerySink(ctx, req)
+}
+
+// currentSink is the laptop's sink, or ErrNoSink when it has none: no
+// record names one, or there is no client config at all.
+func (h *Hoard) currentSink() (string, error) {
+	name, err := h.laptop.CurrentSink()
+	// A file of the laptop's that is not there, client.json or owner.pub,
+	// leaves it with no sink to ask.
+	if errors.Is(err, fs.ErrNotExist) || err == nil && name == "" {
+		return "", ErrNoSink
+	}
+	return name, err
 }
 
 // sinkStatus is the one place a SinkStatus is filled from how a caller's

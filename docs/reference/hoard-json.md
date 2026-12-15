@@ -81,7 +81,7 @@ A run from another machine is listed only while it is `running` or
 | `asked` | whether the sink was asked: `false` with `--no-sink` or when the laptop has no sink |
 | `answered` | whether every query answered |
 | `error` | why the sink, asked, did not answer, in words: an older sink's `the sink is too old to answer queries; upgrade it`, the sink's DuckDB line, `the sink is busy with other queries; try again`, an expired day key's (naming `allmyram renew-day-key`), or `the sink did not answer within 10s`. Present only when `asked` is true and `answered` false |
-| `skipped` | why the sink was not asked, in words: `not asked (--no-sink)` or `the laptop has no sink`. Present only when `asked` is false |
+| `skipped` | why the sink was not asked, in words: `not asked (--no-sink)`, or `the laptop has no sink`, also when it has no client config. Present only when `asked` is false |
 
 A reader warns only when `asked` is true and `answered` false.
 

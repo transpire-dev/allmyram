@@ -314,7 +314,7 @@ still go to stderr).
 | `--since` | `24h` | list runs from this long ago: a Go duration such as `90m` or `36h`, or whole days such as `7d`. A run counts from the earliest of its submit, start and end times |
 | `--repo PATH` | | list only runs of the repo at PATH. Every clone and worktree of a repo matches, since the match is on the repo's key, the first root commit reachable from its `HEAD`; a shallow clone that lacks that commit has another key. A run this laptop did not submit has no repo and never matches |
 | `--runner NAME` | | list only runs on this runner |
-| `--state` | | list only runs in this state: `no-reply`, `started`, `running`, `unknown` or `ended` |
+| `--state` | | list only runs in this state, spelled as in JSON: `no_reply`, `started`, `running`, `unknown` or `ended`; `no-reply` is accepted too |
 | `--no-sink` | | read the ledger alone, and make no connection |
 | `--json` | | print the list as one JSON object instead of the table (see [Runs and hoard JSON](hoard-json.md)) |
 | `--config` | `~/.config/allmyram/client.json` | the client config; the ledger is in the same directory |
@@ -342,12 +342,13 @@ A run is in one of five states:
 | `unknown since 15:04` | `unknown` | the run was running when its runner went quiet, last seen at that local time; it may have ended since |
 | `ended` | `ended` | this laptop or the sink saw the run end. The table shows the end's reason (see [`status` output](#allmyram-status-output)) and, for `Completed`, `Error` and `OOMKilled`, the exit code, as `Completed 0` or `Error 3`; any other reason shows alone, as `TimedOut` |
 
-A submit whose refusal the client takes as final, because the runner
-refused it on a fresh connection too or because a second interrupt stopped
-the client waiting to try again, is `ended` with reason `Refused`, no `run_id`, no `end.state`,
-exit code 0 and the runner's refusal as `end.detail`; the table shows
-`Refused` and `RUN` shows `-`. A submit the client gave up on, or one
-interrupted before any answer, may have started a run and stays `no reply`.
+A submit whose refusal the client takes as final, because the runner refused
+it on a fresh connection too or because a second interrupt stopped the
+client waiting to try again, is `ended` with reason `Refused`, no `run_id`,
+no `end.state`, exit code 0 and the runner's refusal as `end.detail`; the
+table shows `Refused` and `RUN` shows `-`. A submit the client gave up on,
+or one interrupted before any answer, may have started a run and stays `no
+reply`.
 
 ### When the sink cannot answer
 
@@ -364,18 +365,27 @@ the reason. The reasons an owner will meet:
 | `the day key is in use by another allmyram process, which may be waiting for Touch ID` | another `allmyram` command holds the day key, as while it waits for Touch ID; answer or end it, then try again. The sink was not asked |
 | `the sink did not answer within 10s` | the sink is asleep, off or out of reach; try again later |
 
-Nothing is said with `--no-sink`, or when the laptop has no sink. When an
-ending the sink gave cannot be written to the ledger, `runs` says `could not
-keep the sink's endings in the ledger:` and why; it asks again next time.
-When the ledger cannot be read at all, `runs` lists what the sink can tell
-it, the runs it lists as running or unknown, says `could not read the ledger, so this is the
-sink alone:` and why, and exits 0.
+Nothing is said with `--no-sink`, or when the laptop has no sink, as with no
+client config. When an ending the sink gave cannot be written to the ledger,
+`runs` says `could not keep the sink's endings in the ledger:` and why; it
+asks again next time. When the ledger cannot be read at all, `runs` lists
+what the sink can tell it, the runs it lists as running or unknown, says
+`could not read the ledger, so this is the sink alone:` and why, and exits
+0.
 
 ### `--json`
 
 With `--json`, `runs` prints one object, a `RunList`, and a newline, also
 when the list is empty (`"runs":[]`); [Runs and hoard JSON](hoard-json.md)
-has every field. Control characters in the table show as spaces; `--json` keeps every value as recorded. A `submit` object always holds `repo_path`, `repo_key`, `snapshot`, `image`, `command`, `limits` and `client_version`, and an `end` object always holds `reason`, `exit_code` and `from`, and `state` when the laptop saw the runner's state (a refused submit and an ending only the sink gave have none); a run with no reply has no `end`, and one this laptop did not submit has no `submit`. Every other field of a run is left out when empty, except that `submit.entrypoint` is `[]` when the job cleared its entrypoint and absent when it kept the image's.
+has every field. Control characters in the table show as spaces; `--json`
+keeps every value as recorded. A `submit` object always holds `repo_path`,
+`repo_key`, `snapshot`, `image`, `command`, `limits` and `client_version`,
+and an `end` object always holds `reason`, `exit_code` and `from`, and
+`state` when the laptop saw the runner's state (a refused submit and an
+ending only the sink gave have none); a run with no reply has no `end`, and
+one this laptop did not submit has no `submit`. Every other field of a run
+is left out when empty, except that `submit.entrypoint` is `[]` when the job
+cleared its entrypoint and absent when it kept the image's.
 
 | Field | Meaning |
 |---|---|
@@ -386,26 +396,25 @@ The ledger is the directory `ledger/` in the config directory, mode 0700,
 with a file for each ISO week of the line's time in UTC, such as
 `2026-W51.jsonl` (mode 0600). `run` appends a line just before it first
 tries to send the submit and another when it gets a run ID or takes a
-refusal as final, and `run` and `attach` each append one when they see a
-run end. Once
-a week is over, the next write compresses it with zstd to
+refusal as final, and `run` and `attach` each append one when they see a run
+end. Once a week is over, the next write compresses it with zstd to
 `2026-W50.jsonl.zst`; the current week stays plain text. Nothing prunes the
-ledger, so its weeks stay until you delete them. It holds each job's
-command and repo path, but not the job's or its services' environment: not
-`--env`, not `environment:`. A value Compose interpolated into a field the
-ledger keeps, such as an image or the entrypoint, is kept as it was
-resolved. A line is at most 16 KiB: one over that loses the end of its
-command and is marked `command_truncated`, and one still over it without
-its command is not written. Line times are in UTC; the table shows them in local
-time.
+ledger, so its weeks stay until you delete them. It holds each job's command
+and repo path, but not the job's or its services' environment: not `--env`,
+not `environment:`. A value Compose interpolated into a field the ledger
+keeps, such as an image or the entrypoint, is kept as it was resolved. A
+line is at most 16 KiB: one over that loses the end of its command and is
+marked `command_truncated`, and one still over it without its command is not
+written. Line times are in UTC; the table shows them in local time.
 
-A ledger that cannot be written never fails a run; the client warns once
-and goes on. Keeping it costs each submit two quick local git calls, for the
-repo path and origin, and the first line of a new week also compresses
-every earlier week still in plain text. When `runs` meets lines it cannot read, it skips
-them, says `skipped N unreadable ledger lines` on stderr and exits 0. A ledger
-file it cannot open, decompress or read to the end is a problem too: `runs` keeps
-the records read before the fault, lists the rest of the ledger, says `could not read N ledger files:` and the file names on stderr,
+A ledger that cannot be written never fails a run; the client warns once and
+goes on. Keeping it costs each submit two quick local git calls, for the
+repo path and origin, and the first line of a new week also compresses every
+earlier week still in plain text. When `runs` meets lines it cannot read, it
+skips them, says `skipped N unreadable ledger lines` on stderr and exits 0.
+A ledger file it cannot open, decompress or read to the end is a problem
+too: `runs` keeps the records read before the fault, lists the rest of the
+ledger, says `could not read N ledger files:` and the file names on stderr,
 and exits 0.
 
 | Exit | Meaning |

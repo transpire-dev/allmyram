@@ -180,8 +180,11 @@ func TestRunsFilters(t *testing.T) {
 	if got := count("--runner", "bravo"); got != 1 {
 		t.Errorf("--runner bravo lists %d runs, want 1", got)
 	}
-	if got := count("--state", "no-reply"); got != 1 {
-		t.Errorf("--state no-reply lists %d runs, want 1", got)
+	// no_reply is the JSON's spelling; no-reply is accepted too.
+	for _, s := range []string{"no_reply", "no-reply"} {
+		if got := count("--state", s); got != 1 {
+			t.Errorf("--state %s lists %d runs, want 1", s, got)
+		}
 	}
 	if got := count("--state", "started"); got != 1 {
 		t.Errorf("--state started lists %d runs, want 1", got)
@@ -611,19 +614,17 @@ func TestRunsNoSinkMakesNoConnection(t *testing.T) {
 	}
 }
 
+// A directory with a ledger and no client config has no sink: runs lists
+// the ledger and says nothing of a sink not answering.
 func TestRunsWithoutNoSinkOnABareDirectory(t *testing.T) {
 	config := ledgerConfig(t)
 	threeRuns(t, config)
 	code, out, errs := runsCmdAsking(t, config)
-	if code != 0 {
-		t.Fatalf("code %d, stderr %q", code, errs)
+	if code != 0 || errs != "" {
+		t.Fatalf("code %d, stderr %q; want 0 and nothing", code, errs)
 	}
 	if got := strings.Count(out, "\n"); got != 4 {
 		t.Errorf("want a header and three rows:\n%s", out)
-	}
-	lines := strings.Split(strings.TrimRight(errs, "\n"), "\n")
-	if len(lines) != 1 || !strings.HasPrefix(lines[0], "allmyram runs: the sink did not answer") {
-		t.Errorf("stderr %q; want one line saying the sink did not answer", errs)
 	}
 }
 
@@ -816,9 +817,22 @@ func TestPrintRunsJSON(t *testing.T) {
 	}
 }
 
+// With no client config there is no sink: runs says nothing of one not
+// answering, and its JSON has the sink skipped.
+func TestRunsWithoutAClientConfig(t *testing.T) {
+	config := ledgerConfig(t)
+	code, out, errs := runsCmdAsking(t, config, "--json")
+	if code != 0 || errs != "" {
+		t.Fatalf("code %d, stderr %q; want 0 and nothing", code, errs)
+	}
+	if s := decodeRunList(t, out).Sink; s.Asked || s.Error != "" || s.Skipped != "the laptop has no sink" {
+		t.Errorf("sink %+v; want skipped, the laptop has no sink", s)
+	}
+}
+
 func TestRunsStateFlag(t *testing.T) {
 	config := ledgerConfig(t)
-	for _, s := range []string{"running", "unknown", "no-reply", "started", "ended"} {
+	for _, s := range []string{"running", "unknown", "no_reply", "no-reply", "started", "ended"} {
 		if code, _, errs := runsCmd(t, config, "--state", s); code != 0 {
 			t.Errorf("--state %s: code %d, stderr %q", s, code, errs)
 		}
@@ -827,7 +841,7 @@ func TestRunsStateFlag(t *testing.T) {
 	if code != 2 {
 		t.Errorf("--state bogus: code %d", code)
 	}
-	for _, s := range []string{"no-reply", "started", "running", "unknown", "ended"} {
+	for _, s := range []string{"no_reply", "started", "running", "unknown", "ended"} {
 		if !strings.Contains(errs, s) {
 			t.Errorf("--state bogus: stderr %q does not name %s", errs, s)
 		}

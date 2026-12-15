@@ -26,8 +26,10 @@ import (
 	"allmyram.org/internal/snapshot"
 )
 
-// runsStates maps the --state values to the runs' states.
+// runsStates maps the --state values to the runs' states: each state's own
+// spelling, and no-reply for no_reply.
 var runsStates = map[string]string{
+	"no_reply": ledger.StateNoReply,
 	"no-reply": ledger.StateNoReply,
 	"started":  ledger.StateStarted,
 	"running":  hoard.StateRunning,
@@ -62,7 +64,7 @@ func runRuns(args []string, stdout, stderr io.Writer) int {
 	since := fs.String("since", "24h", "list runs from this long ago: a duration such as 90m or 36h, or whole days such as 7d")
 	repo := fs.String("repo", "", "list only runs of the repo at this path, from any clone or worktree of it")
 	runnerName := fs.String("runner", "", "list only runs on this runner")
-	state := fs.String("state", "", "list only runs in this state: no-reply, started, running, unknown or ended")
+	state := fs.String("state", "", "list only runs in this state: no_reply (or no-reply), started, running, unknown or ended")
 	noSink := fs.Bool("no-sink", false, "read the ledger alone, and make no connection")
 	asJSON := fs.Bool("json", false, "print the list as one JSON object")
 	if code, ok := parseFlags(fs, args); !ok {
@@ -77,7 +79,7 @@ func runRuns(args []string, stdout, stderr io.Writer) int {
 	if *state != "" {
 		var ok bool
 		if wantState, ok = runsStates[*state]; !ok {
-			fmt.Fprintf(stderr, "allmyram runs: --state: %q is not no-reply, started, running, unknown or ended\n", *state)
+			fmt.Fprintf(stderr, "allmyram runs: --state: %q is not no_reply, started, running, unknown or ended\n", *state)
 			return 2
 		}
 	}

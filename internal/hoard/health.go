@@ -93,10 +93,7 @@ func (h *Hoard) Health(ctx context.Context) (Health, error) {
 		},
 	}
 
-	name, err := h.laptop.CurrentSink()
-	if err == nil && name == "" {
-		err = ErrNoSink
-	}
+	name, err := h.currentSink()
 	var rows []sinkquery.Runner
 	var active []sinkquery.ActiveRun
 	if err == nil {

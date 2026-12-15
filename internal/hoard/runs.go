@@ -117,10 +117,7 @@ func (h *Hoard) Runs(ctx context.Context, f RunsFilter) RunList {
 	if f.NoSink {
 		q.list.Sink = SinkStatus{Skipped: "not asked (--no-sink)"}
 	} else {
-		name, err := h.laptop.CurrentSink()
-		if err == nil && name == "" {
-			err = ErrNoSink
-		}
+		name, err := h.currentSink()
 		if err == nil {
 			ctx, cancel := context.WithTimeout(ctx, h.budget)
 			defer cancel()
