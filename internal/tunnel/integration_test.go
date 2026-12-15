@@ -275,6 +275,56 @@ func TestHolderClosesItsClientAndExitsWhenIdle(t *testing.T) {
 	}
 }
 
+// A follow stream to the sink sends nothing for long stretches. The holder
+// counts the open stream, not traffic, so it keeps the Client however long
+// the stream is quiet, and lets it go only after the stream closes.
+func TestHolderKeepsAQuietStreamOpenToASink(t *testing.T) {
+	t.Setenv("TUNNEL_TEST_CLIENT_IDLE", "1s")
+	t.Setenv("TUNNEL_TEST_MIN_LIFE", "500ms")
+	home := shortHome(t)
+	dir := filepath.Join(home, "c")
+	sinks := func(addr string) map[string]string { return map[string]string{"collector": addr} }
+	cfg := writeConfigWithSinks(t, dir, "tc.json", nil, sinks("placeholder"))
+	addr, _ := startEchoServer(t, home, cfg)
+	writeConfigWithSinks(t, dir, "tc.json", nil, sinks(addr))
+	killHolders(t, cfg)
+
+	c, err := Dial(context.Background(), cfg, "collector", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	r := bufio.NewReader(c)
+	echo := func(line string) {
+		t.Helper()
+		c.SetDeadline(time.Now().Add(10 * time.Second))
+		if _, err := fmt.Fprint(c, line); err != nil {
+			t.Fatalf("sending %q: %v", line, err)
+		}
+		got, err := r.ReadString('\n')
+		if err != nil || got != line {
+			t.Fatalf("echo of %q came back as %q, %v", line, got, err)
+		}
+	}
+	echo("before the quiet\n")
+	time.Sleep(5 * time.Second) // five times the Client's idle limit
+	echo("after the quiet\n")
+
+	s, err := Load(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	log, err := os.ReadFile(s.LogPath())
+	if err != nil {
+		t.Fatalf("the holder log: %v", err)
+	}
+	if strings.Contains(string(log), "idle, closing client") {
+		t.Errorf("the holder closed its Client while the stream was open:\n%s", log)
+	}
+	c.Close()
+	waitFor(t, "the holder to exit", func() bool { return len(tunnelProcesses(t, cfg)) == 0 })
+}
+
 // holderRSS is the holder's resident memory in MiB, from ps.
 func holderRSS(t *testing.T, cfg string) float64 {
 	t.Helper()
