@@ -16,7 +16,9 @@ import (
 	"testing"
 	"time"
 
+	"allmyram.org/internal/filelock"
 	"allmyram.org/internal/hoard"
+	"allmyram.org/internal/laptopdir"
 )
 
 // hoardNow is the laptop's clock in the hoard tests: midday, so an hour
@@ -226,6 +228,26 @@ func TestSinkQueryErrorSaysWhenTheSinkWasLate(t *testing.T) {
 		if got := sinkQueryError(c.err); got != c.want {
 			t.Errorf("%v: %q, want %q", c.err, got, c.want)
 		}
+	}
+}
+
+// A day key another process holds stops the query before the sink is
+// reached, and the words say only that.
+func TestSinkQueryErrorWhenTheDayKeyIsBusy(t *testing.T) {
+	d, err := laptopdir.Open(ledgerConfig(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	unlock, err := filelock.Lock(d.File(laptopdir.DayKeyLock))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	_, busy := d.LockDayKey(ctx)
+	if got := sinkQueryError(busy); got != laptopdir.ErrDayKeyBusy.Error() {
+		t.Errorf("sinkQueryError = %q; want %q", got, laptopdir.ErrDayKeyBusy.Error())
 	}
 }
 

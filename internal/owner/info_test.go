@@ -126,8 +126,12 @@ func TestExpiriesNeedNoAgent(t *testing.T) {
 	info, err := l.Info(ctx)
 	must(t, err)
 
-	// An agent socket that counts connections.
-	socket := filepath.Join(t.TempDir(), "agent")
+	// An agent socket that counts connections, in a short directory: macOS
+	// limits unix socket paths to about 104 bytes.
+	dir, err := os.MkdirTemp("", "agent")
+	must(t, err)
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	socket := dir + "/s"
 	ln, err := net.Listen("unix", socket)
 	must(t, err)
 	t.Cleanup(func() { ln.Close() })
@@ -149,6 +153,7 @@ func TestExpiriesNeedNoAgent(t *testing.T) {
 
 	ex, err := l.Expiries()
 	must(t, err)
+	time.Sleep(100 * time.Millisecond) // for a connection to be accepted
 	if n := conns.Load(); n != 0 {
 		t.Errorf("Expiries connected to the agent %d times", n)
 	}

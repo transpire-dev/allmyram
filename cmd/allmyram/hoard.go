@@ -16,6 +16,7 @@ import (
 
 	"allmyram.org/internal/client"
 	"allmyram.org/internal/hoard"
+	"allmyram.org/internal/laptopdir"
 	"allmyram.org/internal/sinkquery"
 )
 
@@ -171,10 +172,11 @@ func runSinkQuery(args []string, stdin io.Reader, stdout, stderr io.Writer) int 
 
 // sinkQueryError is err in words: a query out of time says "the sink did not
 // answer within 30s" in place of the context's words, keeping any wrapped
-// around them, such as the sink's name.
+// around them, such as the sink's name. A day key another process held,
+// which stopped the query before the sink was reached, keeps its own words.
 func sinkQueryError(err error) string {
 	msg := err.Error()
-	if !errors.Is(err, context.DeadlineExceeded) {
+	if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, laptopdir.ErrDayKeyBusy) {
 		return msg
 	}
 	late := fmt.Sprintf("the sink did not answer within %s", sinkQueryBudget)
