@@ -836,9 +836,15 @@ func TestRunsKeepsARunWhoseRunnerClockIsBehind(t *testing.T) {
 	h := newTestHoard(t, f, testNow)
 	appendLines(t, h, startedRun("k1", rid(1), testNow.Add(-30*time.Minute))...)
 
-	list := h.Runs(context.Background(), RunsFilter{Since: testNow.Add(-time.Hour)})
-	if len(list.Runs) != 1 || list.Runs[0].End == nil || list.Runs[0].End.From != ledger.FromSink {
-		t.Errorf("runs = %s; want k1 with the sink's ending", mustJSON(t, list.Runs))
+	// The second Runs finds the ending cached and asks only active.
+	for i := 1; i <= 2; i++ {
+		list := h.Runs(context.Background(), RunsFilter{Since: testNow.Add(-time.Hour)})
+		if len(list.Runs) != 1 || list.Runs[0].End == nil || list.Runs[0].End.From != ledger.FromSink {
+			t.Errorf("Runs #%d: runs = %s; want k1 with the sink's ending", i, mustJSON(t, list.Runs))
+		}
+	}
+	if got := requestNames(f.requests()); got != "runs active active" {
+		t.Errorf("asked %s; want runs active active", got)
 	}
 }
 
@@ -859,6 +865,26 @@ func TestRunsWithAnUnreadableOlderWeek(t *testing.T) {
 	}
 	if !slices.Equal(list.Ledger.UnreadFiles, []string{"2026-W40.jsonl.zst"}) {
 		t.Errorf("Ledger = %+v; want 2026-W40.jsonl.zst unread", list.Ledger)
+	}
+}
+
+func TestRunsWithASkippedLineIsNotSureOfElsewhere(t *testing.T) {
+	f := &fakeLaptop{sink: "collector", answer: sinkWith(t, nil, []sinkquery.ActiveRun{activeRow("alpha", rid(1), 5, 1)})}
+	h := newTestHoard(t, f, testNow)
+	// The run's only line in the ledger cannot be read.
+	if err := os.MkdirAll(h.dir.File("ledger"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(h.dir.File(filepath.Join("ledger", "2026-W40.jsonl")), []byte(`{"kind":"started","run_id":"`+rid(1)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	list := h.Runs(context.Background(), RunsFilter{Since: testNow.Add(-2 * time.Hour)})
+	if len(list.Runs) != 1 || list.Runs[0].Elsewhere {
+		t.Errorf("runs = %s; want one run, not marked elsewhere", mustJSON(t, list.Runs))
+	}
+	if list.Ledger.SkippedLines != 1 {
+		t.Errorf("Ledger = %+v; want one skipped line", list.Ledger)
 	}
 }
 

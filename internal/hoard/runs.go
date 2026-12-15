@@ -85,10 +85,6 @@ type runsQuery struct {
 	lines  []ledger.Line
 	// allWeeks is set once lines holds every week of the ledger.
 	allWeeks bool
-	// chosen, once set, names the runs selectRuns keeps in place of Since's
-	// window: those chosen before the sink's endings were folded in, whose
-	// finish times are by the runner's clock.
-	chosen map[string]bool
 }
 
 // Runs lists the laptop's runs with the sink's figures and live state. It
@@ -120,10 +116,6 @@ func (h *Hoard) Runs(ctx context.Context, f RunsFilter) RunList {
 		if err == nil {
 			ctx, cancel := context.WithTimeout(ctx, h.budget)
 			defer cancel()
-			q.chosen = map[string]bool{}
-			for _, r := range runs {
-				q.chosen[runIdentity(r.Run)] = true
-			}
 			err = q.askEndings(ctx, runs)
 			runs = q.selectRuns()
 			// active is asked even after runs failed, while the budget
@@ -172,16 +164,12 @@ func (q *runsQuery) read(since time.Time) {
 	}
 }
 
-// selectRuns folds q.lines and keeps the runs in Since's window (or in
-// q.chosen) that pass the Runner and RepoKey filters.
+// selectRuns folds q.lines and keeps the runs in Since's window that pass
+// the Runner and RepoKey filters.
 func (q *runsQuery) selectRuns() []Run {
 	var runs []Run
 	for _, r := range ledger.Runs(q.lines) {
-		inWindow := !r.Earliest().Before(q.f.Since)
-		if q.chosen != nil {
-			inWindow = q.chosen[runIdentity(r)]
-		}
-		if !inWindow ||
+		if windowTime(r).Before(q.f.Since) ||
 			q.f.Runner != "" && r.Runner != q.f.Runner ||
 			q.f.RepoKey != "" && (r.Submit == nil || r.Submit.RepoKey != q.f.RepoKey) {
 			continue
@@ -191,12 +179,19 @@ func (q *runsQuery) selectRuns() []Run {
 	return runs
 }
 
-// runIdentity names a run of the ledger by its run ID, else its key.
-func runIdentity(r ledger.Run) string {
-	if r.RunID != "" {
-		return "run " + r.RunID
+// windowTime is the time that puts a run in Since's window: its earliest
+// time by this laptop's clock, the submit's or else the start's. A run with
+// neither has only an ending, and its time. The sink's ending is timed by
+// the runner's clock, which may be behind the laptop's: it must not move a
+// run this laptop sent out of the window it was sent in.
+func windowTime(r ledger.Run) time.Time {
+	switch {
+	case r.Submitted != nil:
+		return *r.Submitted
+	case r.Started != nil:
+		return *r.Started
 	}
-	return "key " + r.Key
+	return r.Earliest()
 }
 
 // askEndings asks the sink how each of runs ended that the ledger has no
@@ -330,7 +325,7 @@ func (q *runsQuery) askActive(ctx context.Context, runs *[]Run) error {
 			Run: ledger.Run{RunID: a.RunID, Runner: a.Runner, State: state},
 			// A ledger that could not be read whole cannot say where a run
 			// came from.
-			Elsewhere: q.list.Ledger.Error == "" && len(q.list.Ledger.UnreadFiles) == 0,
+			Elsewhere: q.list.Ledger.Error == "" && len(q.list.Ledger.UnreadFiles) == 0 && q.list.Ledger.SkippedLines == 0,
 			Live:      live,
 		})
 	}
@@ -344,7 +339,9 @@ func (q *runsQuery) knownRunIDs() map[string]bool {
 	lines := q.lines
 	if !q.allWeeks && q.list.Ledger.Error == "" {
 		all, skipped, unread, err := q.ledger.Read(time.Time{})
-		if err == nil {
+		if err != nil {
+			q.list.Ledger.Error = err.Error()
+		} else {
 			lines = all
 			q.list.Ledger.SkippedLines = skipped
 			if unread != nil {
