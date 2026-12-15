@@ -121,9 +121,12 @@ func TopLevel(ctx context.Context, dir string) (string, error) {
 	return gitLine(ctx, dir, nil, "rev-parse", "--show-toplevel")
 }
 
-// OriginURL returns remote.origin.url with any user and password removed,
-// or "" when the repo has no origin. An scp-like address (git@host:path) is
-// not a URL and is returned as it is.
+// OriginURL returns remote.origin.url without the parts that can hold
+// secrets, or "" when the repo has no origin. A URL loses its user,
+// password, query and fragment. A remote helper's address
+// (<transport>::<address>) is kept only when it is a URL, so treated;
+// otherwise, as for ext::<command>, only "<transport>::" is returned. An
+// scp-like address (git@host:path) is not a URL and is returned as it is.
 func OriginURL(ctx context.Context, repoDir string) (string, error) {
 	origin, err := gitLine(ctx, repoDir, nil, "config", "--get", "remote.origin.url")
 	var exit *exec.ExitError
@@ -139,10 +142,15 @@ func OriginURL(ctx context.Context, repoDir string) (string, error) {
 // remoteHelper matches the <transport> of git's <transport>::<address>.
 var remoteHelper = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9+.-]*$`)
 
-// withoutCredentials is a git remote address with any user and password
-// removed. Errors never quote the address, which may hold them.
+// withoutCredentials is a git remote address without the parts that can hold
+// secrets (see OriginURL). Errors never quote the address, which may hold
+// them.
 func withoutCredentials(addr string) (string, error) {
 	if helper, inner, ok := strings.Cut(addr, "::"); ok && remoteHelper.MatchString(helper) {
+		if !strings.Contains(inner, "://") {
+			// A command line or other form only the helper understands.
+			return helper + "::", nil
+		}
 		inner, err := withoutCredentials(inner)
 		if err != nil {
 			return "", err
@@ -166,6 +174,8 @@ func withoutCredentials(addr string) (string, error) {
 		return "", errors.New("origin is an opaque URL, which may hide credentials")
 	}
 	u.User = nil
+	u.RawQuery, u.ForceQuery = "", false
+	u.Fragment, u.RawFragment = "", ""
 	return u.String(), nil
 }
 

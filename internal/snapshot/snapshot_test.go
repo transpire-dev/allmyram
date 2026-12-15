@@ -517,3 +517,32 @@ func TestOriginURLRefusesOpaqueURL(t *testing.T) {
 		t.Errorf("OriginURL = %q, %v; want empty and an error that does not quote the URL", got, err)
 	}
 }
+
+// originOf is OriginURL for a repo whose origin is origin.
+func originOf(t *testing.T, origin string) (string, error) {
+	t.Helper()
+	repo := newRepo(t)
+	runGit(t, repo, "remote", "add", "origin", origin)
+	return OriginURL(context.Background(), repo)
+}
+
+func TestOriginURLDropsQueryAndFragment(t *testing.T) {
+	got, err := originOf(t, "https://example.org/x.git?access_token=abc#f")
+	if err != nil || got != "https://example.org/x.git" || strings.Contains(got, "abc") {
+		t.Errorf("OriginURL = %q, %v; want https://example.org/x.git", got, err)
+	}
+}
+
+func TestOriginURLKeepsOnlyTheHelperOfANonURLAddress(t *testing.T) {
+	got, err := originOf(t, `ext::sh -c "git-upload-pack --token s3cret %S"`)
+	if err != nil || got != "ext::" || strings.Contains(got, "s3cret") {
+		t.Errorf("OriginURL = %q, %v; want ext::", got, err)
+	}
+}
+
+func TestOriginURLStripsAHelperURLsCredentialsAndQuery(t *testing.T) {
+	got, err := originOf(t, "codecommit::https://user:pw@example.org/x?token=s3cret#frag")
+	if err != nil || got != "codecommit::https://example.org/x" || strings.Contains(got, "s3cret") || strings.Contains(got, "pw") {
+		t.Errorf("OriginURL = %q, %v; want codecommit::https://example.org/x", got, err)
+	}
+}

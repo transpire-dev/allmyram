@@ -135,7 +135,12 @@ func TestRunRecordsSubmitBeforeSending(t *testing.T) {
 	g.writeLog()
 	g.exited(0)
 	arrived, release := make(chan struct{}), make(chan struct{})
-	var once sync.Once
+	var once, released sync.Once
+	releaseSubmit := func() { released.Do(func() { close(release) }) }
+	// Registered after newRig's cleanup, so it runs first: the rig waits for
+	// its handlers, and a test that fails early must not leave this one
+	// blocked.
+	t.Cleanup(releaseSubmit)
 	g.wrapCommands = func(cmds map[string]sshsrv.Handler) {
 		submit := cmds["submit"]
 		cmds["submit"] = func(ctx context.Context, s sshsrv.Session) error {
@@ -161,7 +166,7 @@ func TestRunRecordsSubmitBeforeSending(t *testing.T) {
 		t.Fatal("the submit never reached the runner")
 	}
 	lines, _ := g.readLedger()
-	close(release)
+	releaseSubmit()
 	if len(lines) != 1 || lines[0].Kind != ledger.KindSubmit {
 		t.Errorf("while the submit is with the runner the ledger holds %+v, want one submit line", lines)
 	}
@@ -324,5 +329,40 @@ func TestCancelOfAnEndedRunRecordsEnded(t *testing.T) {
 	if len(added) != 1 || added[0].Kind != ledger.KindEnded || added[0].RunID != runID || added[0].Key != before[0].Key ||
 		added[0].End == nil || *added[0].End != want {
 		t.Errorf("the cancel added %+v; want one ended line for %s with %+v", added, runID, want)
+	}
+}
+
+// An interrupt just before the submit still sends it, so it must not blank
+// the repo details the submit line records.
+func TestSubmitRecordIgnoresAnInterrupt(t *testing.T) {
+	t.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+	t.Setenv("GIT_CONFIG_SYSTEM", "/dev/null")
+	dir := workRepo(t, map[string]string{"a.txt": "a\n"})
+	testGit(t, dir, "remote", "add", "origin", "https://example.org/x.git")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	s := submitRecord(ctx, dir, testJob(), "rk", "main", "sha")
+	if s.RepoPath != dir || s.Origin != "https://example.org/x.git" {
+		t.Errorf("repo path %q, origin %q; want %q and https://example.org/x.git", s.RepoPath, s.Origin, dir)
+	}
+}
+
+// A git that hangs leaves the repo details empty after the bound, rather
+// than holding up the submit.
+func TestSubmitRecordBoundsAHungGit(t *testing.T) {
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\nexec sleep 60\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	defer func(d time.Duration) { repoDetailsTimeout = d }(repoDetailsTimeout)
+	repoDetailsTimeout = 100 * time.Millisecond
+	start := time.Now()
+	s := submitRecord(context.Background(), t.TempDir(), testJob(), "rk", "main", "sha")
+	if took := time.Since(start); took > 5*time.Second {
+		t.Errorf("submitRecord took %v with a hung git", took)
+	}
+	if s.RepoPath != "" || s.Origin != "" || s.RepoKey != "rk" {
+		t.Errorf("repo path %q, origin %q, repo key %q; want the git details empty and the rest kept", s.RepoPath, s.Origin, s.RepoKey)
 	}
 }

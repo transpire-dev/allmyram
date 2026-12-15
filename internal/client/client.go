@@ -278,10 +278,18 @@ func (c *Client) record(line ledger.Line) {
 	fmt.Fprintf(c.warn, "allmyram: warning: could not write the run ledger in %s: %v; runs are not being recorded\n", dir, err)
 }
 
+// repoDetailsTimeout bounds the git calls that fill a submit line's repo
+// path and origin, so a hung git cannot hold up the submit for long.
+var repoDetailsTimeout = 5 * time.Second
+
 // submitRecord is the ledger's account of the job submitted from dir as
 // snapshot sha. A repo detail that cannot be found is left empty: the
 // record never stops a run.
 func submitRecord(ctx context.Context, dir string, j job.Job, repo, branch, sha string) *ledger.Submit {
+	// An interrupt here still lets the submit go, so it must not blank
+	// what the ledger says of it.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), repoDetailsTimeout)
+	defer cancel()
 	s := ledger.SubmitOf(j)
 	if top, err := snapshot.TopLevel(ctx, dir); err == nil {
 		s.RepoPath = top
