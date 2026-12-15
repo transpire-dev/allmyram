@@ -402,6 +402,7 @@ func TestHealthOneBudgetForBoth(t *testing.T) {
 			d, ok := ctx.Deadline()
 			if !ok {
 				t.Errorf("%s was asked with no deadline", req.Name)
+				return nil, errors.New("no deadline")
 			}
 			mu.Lock()
 			deadlines[req.Name] = d
