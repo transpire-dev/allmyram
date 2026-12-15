@@ -56,12 +56,15 @@ func (l *Ledger) StartWatch() (*Watcher, error) {
 // fsnotify watcher. The first notification that can mean new lines arms one
 // Settle timer; notifications while it is armed are only noted. When it
 // fires, ReadNew reads once. An error from fsnotify counts as a change, since
-// one may have been missed. got is called only when the read found
+// one may have been missed; after one, Errors is not received from again
+// until the timer has fired, so a backend that repeats an error wakes Run
+// at most once per Settle. got is called only when the read found
 // something, from Run's goroutine.
 func (w *Watcher) Run(ctx context.Context, got func(NewLines)) {
 	defer w.fs.Close()
 	var settled <-chan time.Time
 	var timer *time.Timer
+	errs := w.fs.Errors // nil while an error's read is pending
 	arm := func() {
 		if settled == nil {
 			timer = time.NewTimer(Settle)
@@ -83,15 +86,17 @@ func (w *Watcher) Run(ctx context.Context, got func(NewLines)) {
 			if mayHaveNewLines(ev) {
 				arm()
 			}
-		case _, ok := <-w.fs.Errors:
+		case _, ok := <-errs:
 			if !ok {
 				return
 			}
 			w.wakeups.Add(1)
+			errs = nil
 			arm()
 		case <-settled:
 			w.wakeups.Add(1)
 			settled = nil
+			errs = w.fs.Errors
 			w.passes.Add(1)
 			if n := w.tail.ReadNew(); len(n.Lines) > 0 || n.Skipped > 0 || len(n.Unread) > 0 {
 				got(n)

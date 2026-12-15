@@ -88,20 +88,37 @@ func runWatch(t *testing.T, l *Ledger) *running {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return runWatcher(t, w)
+}
+
+// runWatcher starts w's Run in a goroutine. got never blocks Run past the
+// end of its context, so a Run that reads too often cannot hang the cleanup.
+func runWatcher(t *testing.T, w *Watcher) *running {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	r := &running{Watcher: w, got: make(chan NewLines, 100), cancel: cancel, done: make(chan struct{})}
 	go func() {
 		defer close(r.done)
-		w.Run(ctx, func(n NewLines) { r.got <- n })
+		w.Run(ctx, func(n NewLines) {
+			select {
+			case r.got <- n:
+			case <-ctx.Done():
+			}
+		})
 	}()
-	t.Cleanup(r.stop)
+	t.Cleanup(func() { r.stop(t) })
 	return r
 }
 
-// stop cancels Run and waits for it to return.
-func (r *running) stop() {
+// stop cancels Run and waits up to two seconds for it to return.
+func (r *running) stop(t *testing.T) {
+	t.Helper()
 	r.cancel()
-	<-r.done
+	select {
+	case <-r.done:
+	case <-time.After(2 * time.Second):
+		t.Error("Run still going 2s after its context ended")
+	}
 }
 
 // next is the next NewLines Run hands over, within two seconds.
@@ -411,5 +428,62 @@ func TestWatchWakesForWeekFilesCreatedOrWrittenOnly(t *testing.T) {
 		if got := mayHaveNewLines(ev); got != c.want {
 			t.Errorf("%v: %v, want %v", ev, got, c.want)
 		}
+	}
+}
+
+func TestWatchErrorStormWakesAtMostOncePerSettle(t *testing.T) {
+	l, _ := openLedger(t)
+	writeWeek(t, l, week50, "")
+	w, err := l.StartWatch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Errors is fsnotify's exported channel; Run reads whatever it holds.
+	errs := make(chan error)
+	w.fs.Errors = errs
+	base := openFDs(t)
+	r := runWatcher(t, w)
+
+	const storm = 2 * time.Second
+	stop := make(chan struct{})
+	taken := make(chan int)
+	go func() {
+		n := 0
+		for {
+			select {
+			case errs <- fsnotify.ErrEventOverflow:
+				n++
+			case <-stop:
+				taken <- n
+				return
+			}
+		}
+	}()
+	time.Sleep(storm / 2)
+	appendAll(t, l, run(week50, 1)[0])
+	time.Sleep(storm / 2)
+	close(stop)
+	n := <-taken
+
+	limit := int64(storm/Settle) + 2
+	if int64(n) > limit {
+		t.Errorf("Run took %d errors in %v, want at most %d (one per Settle, and 2)", n, storm, limit)
+	}
+	if p := r.passes.Load(); p > limit {
+		t.Errorf("%d passes in %v, want at most %d", p, storm, limit)
+	}
+	// Each error and each settle timer is a wake-up, and the append's few
+	// events wake it too.
+	if wk := r.wakeups.Load(); wk > 2*limit+5 {
+		t.Errorf("%d wake-ups in %v, want at most %d", wk, storm, 2*limit+5)
+	}
+	if got := keys(r.next(t).Lines); got != "k001" {
+		t.Errorf("keys %q, want k001, appended during the storm", got)
+	}
+	if a := r.adds.Load(); a != 1 {
+		t.Errorf("Add called %d times, want once", a)
+	}
+	if got := openFDs(t); got != base {
+		t.Errorf("%d descriptors after the storm, %d before", got, base)
 	}
 }
