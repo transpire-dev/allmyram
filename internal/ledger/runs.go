@@ -4,6 +4,7 @@
 package ledger
 
 import (
+	"cmp"
 	"slices"
 	"time"
 )
@@ -28,7 +29,7 @@ type Run struct {
 	End       *End       `json:"end,omitempty"`
 }
 
-// Runs folds lines into runs, newest first by the run's earliest time. Lines
+// Runs folds lines into runs, newest first by the run's earliest time, ties by run ID then key. Lines
 // may come in any order. Where a kind repeats for a run, the earliest line wins.
 func Runs(lines []Line) []Run {
 	byKey := map[string]*Run{}
@@ -104,8 +105,12 @@ func Runs(lines []Line) []Run {
 		}
 		runs = append(runs, *r)
 	}
-	slices.SortStableFunc(runs, func(a, b Run) int {
-		return earliest(b).Compare(earliest(a))
+	slices.SortFunc(runs, func(a, b Run) int {
+		return cmp.Or(
+			earliest(b).Compare(earliest(a)),
+			cmp.Compare(a.RunID, b.RunID),
+			cmp.Compare(a.Key, b.Key),
+		)
 	})
 	return runs
 }

@@ -32,8 +32,13 @@ const (
 // opened with O_APPEND lands whole, so concurrent processes need no lock.
 const MaxLineBytes = 16 << 10
 
-// ErrCompress is wrapped by Append when the line was written but compressing
-// older weeks failed.
+// MaxDetailBytes caps End.Detail. The ledger says why a run failed; service
+// logs are not its business.
+const MaxDetailBytes = 1 << 10
+
+// ErrCompress is wrapped by Append when the line was written but the
+// compression pass that follows the start of a week returned an error. Once
+// the pass is under way, a week that fails does not stop the others.
 var ErrCompress = errors.New("compress finished weeks")
 
 // ErrLineTooLong is returned by Append for a line that stays over MaxLineBytes
@@ -78,12 +83,14 @@ type Service struct {
 
 // End is how a run finished.
 type End struct {
-	State    string           `json:"state"`
-	Reason   string           `json:"reason"`
-	ExitCode int              `json:"exit_code"`
-	Detail   string           `json:"detail,omitempty"`
-	Usage    *runner.RunUsage `json:"usage,omitempty"`
-	From     string           `json:"from"` // "client" here; "sink" comes with part 2
+	State    string `json:"state"`
+	Reason   string `json:"reason"`
+	ExitCode int    `json:"exit_code"`
+	Detail   string `json:"detail,omitempty"`
+	// DetailTruncated is set when Detail was cut to MaxDetailBytes.
+	DetailTruncated bool             `json:"detail_truncated,omitempty"`
+	Usage           *runner.RunUsage `json:"usage,omitempty"`
+	From            string           `json:"from"` // "client" here; "sink" comes with part 2
 }
 
 // Ledger appends lines to the files in the laptop directory's ledger/.
@@ -159,6 +166,13 @@ func (l *Ledger) Append(line Line) error {
 // marshalCapped is the line as JSON, short enough that with its newline it
 // fits MaxLineBytes.
 func marshalCapped(line Line) ([]byte, error) {
+	if line.End != nil && len(line.End.Detail) > MaxDetailBytes {
+		// Work on a copy: the caller's End is not ours to shorten.
+		e := *line.End
+		e.Detail = cutToBytes(e.Detail, MaxDetailBytes)
+		e.DetailTruncated = true
+		line.End = &e
+	}
 	b, err := json.Marshal(line)
 	if err != nil || len(b) < MaxLineBytes {
 		return b, err
@@ -217,4 +231,15 @@ func cutToFit(a string, room int) string {
 		}
 		n /= 2
 	}
+}
+
+// cutToBytes shortens a to a valid UTF-8 prefix of at most n bytes.
+func cutToBytes(a string, n int) string {
+	if len(a) <= n {
+		return a
+	}
+	for n > 0 && !utf8.RuneStart(a[n]) {
+		n--
+	}
+	return a[:n]
 }
