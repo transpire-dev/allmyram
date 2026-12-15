@@ -203,7 +203,7 @@ func TestRunsPrefersTheSinkEnd(t *testing.T) {
 	for _, sinkMin := range []int{3, 5, 8} {
 		client := endedLine("", "r1", 5, 3)
 		client.End = &End{
-			State: "Exited", Reason: "Error", ExitCode: 3, Detail: "boom", From: FromClient,
+			State: "Exited", Reason: "Failed", ExitCode: 5, Detail: "boom", From: FromClient,
 			Usage: &Usage{MemoryPeakBytes: 100, CPUSeconds: 1, Discarded: &Discarded{
 				TmpPeakBytes: 1, OverlayPeakBytes: 2, LargestTruncated: true,
 				Largest: []DirUsage{{Path: "/var/big", Bytes: 9}},
@@ -219,7 +219,7 @@ func TestRunsPrefersTheSinkEnd(t *testing.T) {
 			t.Fatalf("runs = %+v", runs)
 		}
 		e := runs[0].End
-		if e.From != FromSink || e.State != "Exited" || e.Detail != "boom" || e.Sink == nil || !runs[0].Ended.Equal(at(sinkMin)) {
+		if e.Reason != "Error" || e.ExitCode != 3 || e.From != FromSink || e.State != "Exited" || e.Detail != "boom" || e.Sink == nil || !runs[0].Ended.Equal(at(sinkMin)) {
 			t.Errorf("sink at %d: end = %+v, ended %v", sinkMin, e, runs[0].Ended)
 		}
 		d := e.Usage.Discarded

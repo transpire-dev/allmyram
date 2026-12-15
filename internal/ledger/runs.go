@@ -30,7 +30,9 @@ type Run struct {
 }
 
 // Runs folds lines into runs, newest first by the run's earliest time, ties by run ID then key. Lines
-// may come in any order. Where a kind repeats for a run, the earliest line wins.
+// may come in any order. Where a kind repeats for a run, the earliest line wins;
+// for ended lines that is the earliest from the sink and the earliest from
+// anything else, and when both exist the sink's ending takes precedence.
 func Runs(lines []Line) []Run {
 	byKey := map[string]*Run{}
 	byRunID := map[string]*Run{}
