@@ -1,0 +1,82 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
+package hoard
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"allmyram.org/internal/sinkquery"
+)
+
+var testNow = time.Date(2026, 12, 14, 22, 0, 0, 0, time.UTC)
+
+func TestQuietAfterIsTwoIntervals(t *testing.T) {
+	if QuietAfter != 60*time.Second {
+		t.Errorf("QuietAfter = %v; want 1m0s", QuietAfter)
+	}
+}
+
+func TestSinkQueryWithoutASink(t *testing.T) {
+	f := &fakeLaptop{}
+	h := newTestHoard(t, f, testNow)
+	_, err := h.SinkQuery(context.Background(), sinkquery.Request{Name: sinkquery.Runners})
+	if !errors.Is(err, ErrNoSink) {
+		t.Errorf("SinkQuery = %v; want ErrNoSink", err)
+	}
+	if got := f.requests(); len(got) != 0 {
+		t.Errorf("QuerySink was given %+v; want nothing", got)
+	}
+}
+
+func TestSinkQueryValidatesFirst(t *testing.T) {
+	f := &fakeLaptop{sink: "collector"}
+	h := newTestHoard(t, f, testNow)
+	_, err := h.SinkQuery(context.Background(), sinkquery.Request{Name: sinkquery.Runs, RunIDs: []string{"r-123"}})
+	if err == nil {
+		t.Error("SinkQuery accepted a bad run ID")
+	}
+	if got := f.requests(); len(got) != 0 {
+		t.Errorf("QuerySink was given %+v; want nothing", got)
+	}
+
+	// The same Hoard sends a good request on.
+	req := sinkquery.Request{Name: sinkquery.Runners}
+	if _, err := h.SinkQuery(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.requests(); len(got) != 1 || got[0].Name != sinkquery.Runners {
+		t.Errorf("QuerySink was given %+v; want the runners query", got)
+	}
+}
+
+func TestSinkStatus(t *testing.T) {
+	h := newTestHoard(t, &fakeLaptop{sink: "collector"}, testNow)
+
+	if got, want := h.sinkStatus("collector", nil), (SinkStatus{Name: "collector", Asked: true, Answered: true}); got != want {
+		t.Errorf("sinkStatus(nil) = %+v; want %+v", got, want)
+	}
+	if got, want := h.sinkStatus("", ErrNoSink), (SinkStatus{Error: "the laptop has no sink"}); got != want {
+		t.Errorf("sinkStatus(ErrNoSink) = %+v; want %+v", got, want)
+	}
+	for _, err := range []error{context.DeadlineExceeded, fmt.Errorf("asking about runs: %w", context.DeadlineExceeded)} {
+		got := h.sinkStatus("collector", err)
+		if got.Name != "collector" || !got.Asked || got.Answered || !strings.Contains(got.Error, "did not answer within 10s") {
+			t.Errorf("sinkStatus(%v) = %+v; want asked, not answered, within 10s", err, got)
+		}
+	}
+	h.budget = 3 * time.Second
+	if got := h.sinkStatus("collector", context.DeadlineExceeded); got.Error != "the sink did not answer within 3s" {
+		t.Errorf("sinkStatus with a 3s budget says %q", got.Error)
+	}
+	unsupported := fmt.Errorf("%w; 100 runs were not asked about", sinkquery.ErrUnsupported)
+	want := SinkStatus{Name: "collector", Asked: true, Error: unsupported.Error()}
+	if got := h.sinkStatus("collector", unsupported); got != want {
+		t.Errorf("sinkStatus(unsupported) = %+v; want %+v", got, want)
+	}
+}

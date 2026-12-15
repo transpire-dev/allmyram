@@ -191,8 +191,10 @@ const (
 	defaultMaxWorkspaceEntries = 500000
 	defaultOwnerReserve        = 4 << 30
 	defaultZFSCacheShare       = 0.5
-	defaultHeartbeatInterval   = 30 * time.Second
-	defaultTelemetrySpillCap   = 64 << 20
+	// DefaultHeartbeatInterval is how often a runner heartbeats unless its
+	// config says otherwise; hoard.QuietAfter depends on it.
+	DefaultHeartbeatInterval = 30 * time.Second
+	defaultTelemetrySpillCap = 64 << 20
 	// minTelemetrySpillCap is the least spill cap the shipper accepts: twice
 	// its 1 MiB RAM buffer.
 	minTelemetrySpillCap = 2 << 20
@@ -492,7 +494,7 @@ func (f configFile) applyTelemetry(cfg *Config) error {
 		}
 		cfg.ZFSCacheShare = *f.ZFSCacheShare
 	}
-	cfg.HeartbeatInterval = defaultHeartbeatInterval
+	cfg.HeartbeatInterval = DefaultHeartbeatInterval
 	if f.HeartbeatInterval != "" {
 		d, err := time.ParseDuration(f.HeartbeatInterval)
 		if err != nil || d <= 0 {

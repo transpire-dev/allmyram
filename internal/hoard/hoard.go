@@ -1,0 +1,97 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
+// Package hoard is the laptop's view of the hoard: what `allmyram runs` and
+// `allmyram hoard` compute from the laptop's ledger, its keys and the
+// sink's answers. The CLI only parses flags and prints what it returns.
+package hoard
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"allmyram.org/internal/laptopdir"
+	"allmyram.org/internal/owner"
+	"allmyram.org/internal/runner"
+	"allmyram.org/internal/sinkquery"
+)
+
+// QuietAfter is how long without a heartbeat makes a runner quiet: more than
+// two intervals.
+const QuietAfter = 2 * runner.DefaultHeartbeatInterval
+
+// SinkBudget is all the time Runs and Health give the sink, connecting included.
+const SinkBudget = 10 * time.Second
+
+// Laptop is what a Hoard reads the laptop's keys and reaches the sink
+// through. *owner.Laptop is the real one.
+type Laptop interface {
+	CurrentSink() (string, error) // "" when the laptop has no sink
+	QuerySink(ctx context.Context, req sinkquery.Request) ([]byte, error)
+	Info(ctx context.Context) (owner.Info, error)
+}
+
+// Hoard answers runs and hoard for one laptop.
+type Hoard struct {
+	dir    laptopdir.Dir
+	laptop Laptop
+	now    func() time.Time
+	budget time.Duration // see SinkBudget
+}
+
+// New returns a Hoard over the laptop directory dir, reaching the sink
+// through laptop.
+func New(dir laptopdir.Dir, laptop Laptop) *Hoard {
+	return &Hoard{dir: dir, laptop: laptop, now: time.Now, budget: SinkBudget}
+}
+
+// ErrNoSink means the laptop has no sink to ask.
+var ErrNoSink = errors.New("the laptop has no sink")
+
+// SinkStatus says whether the sink's part of an answer is there.
+type SinkStatus struct {
+	Name string `json:"name,omitempty"` // "" when the laptop has no sink
+	// Asked is false when nothing was tried: the caller said not to, or the
+	// laptop has no sink. A reader warns only when Asked and not Answered.
+	Asked    bool   `json:"asked"`
+	Answered bool   `json:"answered"`
+	Error    string `json:"error,omitempty"` // why not, in words; set whenever Answered is false
+}
+
+// SinkQuery sends one query to the laptop's sink. With no sink it returns
+// ErrNoSink. A request that fails Validate is refused before anything is
+// sent.
+func (h *Hoard) SinkQuery(ctx context.Context, req sinkquery.Request) ([]byte, error) {
+	if err := req.Validate(); err != nil {
+		return nil, err
+	}
+	name, err := h.laptop.CurrentSink()
+	if err != nil {
+		return nil, err
+	}
+	if name == "" {
+		return nil, ErrNoSink
+	}
+	return h.laptop.QuerySink(ctx, req)
+}
+
+// sinkStatus is the one place a SinkStatus is filled from how a caller's
+// queries ended: err is nil when every one answered, else the first failure
+// (a caller may wrap it to add words, such as how many runs were left
+// unasked). ErrNoSink gives Asked false; context.DeadlineExceeded gives
+// "the sink did not answer within 10s" (h.budget); any other error, a failed
+// CurrentSink included, gives Asked true and its text.
+func (h *Hoard) sinkStatus(name string, err error) SinkStatus {
+	switch {
+	case err == nil:
+		return SinkStatus{Name: name, Asked: true, Answered: true}
+	case errors.Is(err, ErrNoSink):
+		return SinkStatus{Error: err.Error()}
+	case errors.Is(err, context.DeadlineExceeded):
+		return SinkStatus{Name: name, Asked: true, Error: fmt.Sprintf("the sink did not answer within %s", h.budget)}
+	default:
+		return SinkStatus{Name: name, Asked: true, Error: err.Error()}
+	}
+}
