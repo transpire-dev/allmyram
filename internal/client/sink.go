@@ -143,24 +143,27 @@ func (c *Client) Follow(ctx context.Context, line func([]byte) error) error {
 		}
 		// The stream ended, perhaps part way through a line, which is
 		// dropped: the sink ended the command or the connection went.
-		werr := sess.Wait()
-		var refused refusalError
-		var noStatus *ssh.ExitMissingError
-		switch serr := sessionError(c.member(), werr, stderr.String()); {
-		case ctx.Err() != nil:
-			return fmt.Errorf("%s: %w", c.member(), ctx.Err())
-		case errors.As(werr, &noStatus) && connectionAnswers(client):
-			// A session ends without an exit status both when the sink
-			// closes it and when the connection goes; only in the first does
-			// the connection still answer.
-			return fmt.Errorf("%s: %w", c.member(), ErrFollowClosed)
-		case werr == nil:
-			return fmt.Errorf("%s ended the follow stream", c.member())
-		case errors.As(serr, &refused) && refused.status == unknownCommand:
-			return fmt.Errorf("%s: %w", c.member(), sinkquery.ErrFollowUnsupported)
-		default:
-			return serr
-		}
+		return c.followEnded(ctx, c.whyFollowEnded(client, sess.Wait(), stderr.String()))
+	}
+}
+
+// whyFollowEnded says why the follow session on client ended, from its
+// result werr and what the sink wrote to stderr.
+func (c *Client) whyFollowEnded(client *ssh.Client, werr error, stderr string) error {
+	var refused refusalError
+	var noStatus *ssh.ExitMissingError
+	switch serr := sessionError(c.member(), werr, stderr); {
+	case errors.As(werr, &noStatus) && connectionAnswers(client):
+		// A session ends without an exit status both when the sink closes
+		// it and when the connection goes; only in the first does the
+		// connection still answer.
+		return fmt.Errorf("%s: %w", c.member(), ErrFollowClosed)
+	case werr == nil:
+		return fmt.Errorf("%s ended the follow stream", c.member())
+	case errors.As(serr, &refused) && refused.status == unknownCommand:
+		return fmt.Errorf("%s: %w", c.member(), sinkquery.ErrFollowUnsupported)
+	default:
+		return serr
 	}
 }
 
@@ -173,7 +176,8 @@ func connectionAnswers(client *ssh.Client) bool {
 }
 
 // followEnded is err, or ctx's error naming the sink when ctx has ended,
-// since closing the connection for a cancelled ctx reads as losing it.
+// since closing the connection for a cancelled ctx reads as losing it. It is
+// checked last, after anything that waited on the connection.
 func (c *Client) followEnded(ctx context.Context, err error) error {
 	if ctx.Err() != nil {
 		return fmt.Errorf("%s: %w", c.member(), ctx.Err())
