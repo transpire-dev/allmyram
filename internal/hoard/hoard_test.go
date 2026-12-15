@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"allmyram.org/internal/filelock"
+	"allmyram.org/internal/laptopdir"
 	"allmyram.org/internal/sinkquery"
 )
 
@@ -78,6 +80,24 @@ func TestSinkStatus(t *testing.T) {
 	if got := h.sinkStatus("collector", context.DeadlineExceeded); got.Error != "the sink did not answer within 3s" {
 		t.Errorf("sinkStatus with a 3s budget says %q", got.Error)
 	}
+	// The day key held by another process: the sink was never reached, so
+	// nothing says it did not answer.
+	unlock, err := filelock.Lock(h.dir.File(laptopdir.DayKeyLock))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	_, busy := h.dir.LockDayKey(ctx)
+	for _, err := range []error{busy, fmt.Errorf("%w; 100 runs were not asked about", busy)} {
+		got := h.sinkStatus("collector", err)
+		if got.Name != "collector" || !got.Asked || got.Answered || got.Error != err.Error() ||
+			!strings.HasPrefix(got.Error, "the day key is in use by another allmyram process") || strings.Contains(got.Error, "did not answer") {
+			t.Errorf("sinkStatus(%v) = %+v; want the day key in use, and nothing of the sink not answering", err, got)
+		}
+	}
+
 	unsupported := fmt.Errorf("%w; 100 runs were not asked about", sinkquery.ErrUnsupported)
 	want := SinkStatus{Name: "collector", Asked: true, Error: unsupported.Error()}
 	if got := h.sinkStatus("collector", unsupported); got != want {

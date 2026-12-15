@@ -89,17 +89,22 @@ func (h *Hoard) SinkQuery(ctx context.Context, req sinkquery.Request) ([]byte, e
 // sinkStatus is the one place a SinkStatus is filled from how a caller's
 // queries ended: err is nil when every one answered, else the first failure
 // (a caller may wrap it to add words, such as how many runs were left
-// unasked). ErrNoSink gives Asked false and its text in Skipped;
-// context.DeadlineExceeded gives
-// "the sink did not answer within 10s" (h.budget), with any words the caller
-// wrapped around it; any other error, a failed
-// CurrentSink included, gives Asked true and its text.
+// unasked). ErrNoSink gives Asked false and its text in Skipped. Every
+// other error gives Asked true and: for laptopdir.ErrDayKeyBusy, which also
+// wraps the context's error, its own text; for context.DeadlineExceeded,
+// "the sink did not answer within 10s" (h.budget), with any words the
+// caller wrapped around it; for any other, a failed CurrentSink included,
+// its text.
 func (h *Hoard) sinkStatus(name string, err error) SinkStatus {
 	switch {
 	case err == nil:
 		return SinkStatus{Name: name, Asked: true, Answered: true}
 	case errors.Is(err, ErrNoSink):
 		return SinkStatus{Skipped: err.Error()}
+	case errors.Is(err, laptopdir.ErrDayKeyBusy):
+		// The wait for the day key ran out before the sink was reached:
+		// its words say so, and nothing of the sink not answering.
+		return SinkStatus{Name: name, Asked: true, Error: err.Error()}
 	case errors.Is(err, context.DeadlineExceeded):
 		// Put the budget in place of the context's words, keeping any the
 		// caller wrapped around them.

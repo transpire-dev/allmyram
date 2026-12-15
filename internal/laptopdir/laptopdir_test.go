@@ -774,8 +774,8 @@ func TestLockDayKeyGivesUpAtTheDeadline(t *testing.T) {
 	if elapsed := time.Since(start); elapsed > 2*time.Second {
 		t.Fatalf("LockDayKey took %v", elapsed)
 	}
-	if err == nil || !strings.Contains(err.Error(), "day key") || !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("LockDayKey = %v, want an error naming the day key and wrapping context.DeadlineExceeded", err)
+	if err == nil || !errors.Is(err, ErrDayKeyBusy) || !errors.Is(err, context.DeadlineExceeded) || err.Error() != ErrDayKeyBusy.Error() {
+		t.Fatalf("LockDayKey = %v, want ErrDayKeyBusy in its own words, wrapping context.DeadlineExceeded", err)
 	}
 
 	held()

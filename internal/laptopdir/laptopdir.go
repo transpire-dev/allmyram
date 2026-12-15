@@ -374,6 +374,17 @@ type RevocationsReset struct {
 	unlock func()
 }
 
+// ErrDayKeyBusy is LockDayKey's error when its ctx ended while another
+// process held the day key lock. The error also wraps ctx's, but says only
+// this: nothing else was tried.
+var ErrDayKeyBusy = errors.New("the day key is in use by another allmyram process, which may be waiting for Touch ID")
+
+// dayKeyBusy is ErrDayKeyBusy with the ctx error that ended the wait.
+type dayKeyBusy struct{ ctxErr error }
+
+func (e dayKeyBusy) Error() string   { return ErrDayKeyBusy.Error() }
+func (e dayKeyBusy) Unwrap() []error { return []error{ErrDayKeyBusy, e.ctxErr} }
+
 // dayKeyLockPoll is how often LockDayKey tries the lock again.
 const dayKeyLockPoll = 50 * time.Millisecond
 
@@ -404,7 +415,7 @@ func (d Dir) LockDayKey(ctx context.Context) (unlock func(), err error) {
 		select {
 		case <-ctx.Done():
 			f.Close()
-			return nil, fmt.Errorf("the day key is in use by another allmyram process, which may be waiting for Touch ID: %w", ctx.Err())
+			return nil, dayKeyBusy{ctx.Err()}
 		case <-tick.C:
 		}
 	}
