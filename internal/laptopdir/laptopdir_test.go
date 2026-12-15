@@ -806,3 +806,37 @@ func TestLockDayKeyGivesUpAtTheDeadline(t *testing.T) {
 		t.Fatal("filelock.Lock did not return after unlock")
 	}
 }
+
+// A LockDayKey already waiting takes the lock when it is released before ctx
+// ends.
+func TestLockDayKeyTakesTheLockWhenReleased(t *testing.T) {
+	d, _ := newDir(t)
+	held, err := filelock.Lock(d.File(DayKeyLock))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	result := make(chan error, 1)
+	go func() {
+		unlock, err := d.LockDayKey(ctx)
+		if err == nil {
+			unlock()
+		}
+		result <- err
+	}()
+	select {
+	case err := <-result:
+		t.Fatalf("LockDayKey = %v while the lock was held", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	held()
+	select {
+	case err := <-result:
+		if err != nil {
+			t.Fatalf("LockDayKey after release = %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("LockDayKey did not take the lock within 2s of its release")
+	}
+}

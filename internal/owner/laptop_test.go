@@ -21,7 +21,6 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"allmyram.org/internal/filelock"
 	"allmyram.org/internal/laptopdir"
 	"allmyram.org/internal/trust"
 	"allmyram.org/internal/trust/trusttest"
@@ -223,34 +222,6 @@ func TestRefreshClientCertWithAnExpiredDayKey(t *testing.T) {
 		t.Fatalf("RefreshClientCert = %v, want an error naming %q", err, want)
 	}
 	wantSigns(t, agent, 0)
-}
-
-// While another allmyram process holds the day key lock (as across a Touch
-// ID prompt), RefreshClientCert, under QuerySink, waits only until ctx ends.
-func TestRefreshClientCertGivesUpWhileTheDayKeyIsLocked(t *testing.T) {
-	l, agent := newLaptop(t, 20*time.Hour)
-	must(t, os.Remove(l.Dir.File(laptopdir.ClientCertFile)))
-	held, err := filelock.Lock(l.Dir.File(laptopdir.DayKeyLock))
-	must(t, err)
-	short, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
-	defer cancel()
-	start := time.Now()
-	err = l.RefreshClientCert(short)
-	if elapsed := time.Since(start); elapsed > 2*time.Second {
-		t.Fatalf("RefreshClientCert took %v", elapsed)
-	}
-	if err == nil || !contains(err.Error(), "day key") || !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("RefreshClientCert = %v, want an error naming the day key and wrapping context.DeadlineExceeded", err)
-	}
-
-	held()
-	again, cancel2 := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel2()
-	must(t, l.RefreshClientCert(again))
-	wantSigns(t, agent, 0)
-	if cc := clientCert(t, l); cc.ValidBefore == 0 {
-		t.Fatal("no client cert written")
-	}
 }
 
 func TestRenewDayKeyForces(t *testing.T) {

@@ -20,6 +20,7 @@ import (
 	"tailscale.com/types/key"
 
 	"allmyram.org/internal/client"
+	"allmyram.org/internal/filelock"
 	"allmyram.org/internal/join"
 	"allmyram.org/internal/laptopdir"
 	"allmyram.org/internal/sinkquery"
@@ -998,6 +999,47 @@ func TestQuerySinkNeverAsksTheAgent(t *testing.T) {
 	}
 	if n := sink.dials.Load(); n != 0 {
 		t.Errorf("QuerySink dialled the sink %d times", n)
+	}
+}
+
+// While another allmyram process holds the day key lock (as across a Touch
+// ID prompt), QuerySink waits for it only until ctx ends, and says why; once
+// the lock is free the same query works.
+func TestQuerySinkGivesUpWhileTheDayKeyIsLocked(t *testing.T) {
+	l, _ := newJoinLaptop(t, 20*time.Hour)
+	rn := newRunnerNet(t, l)
+	rn.sinkQuery = usageQuery
+	sink := rn.addSink("collector")
+	release, err := filelock.Lock(l.Dir.File(laptopdir.DayKeyLock))
+	must(t, err)
+
+	short, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
+	defer cancel()
+	result := make(chan error, 1)
+	go func() {
+		_, err := l.QuerySink(short, sinkquery.Request{Name: sinkquery.Usage, Hours: 24})
+		result <- err
+	}()
+	select {
+	case err = <-result:
+	case <-time.After(2 * time.Second):
+		release()
+		t.Fatal("QuerySink did not return within 2s while the day key was locked")
+	}
+	if err == nil || !strings.Contains(err.Error(), "day key") || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("QuerySink = %v, want an error naming the day key and wrapping context.DeadlineExceeded", err)
+	}
+	if n := sink.dials.Load(); n != 0 {
+		t.Errorf("QuerySink dialled the sink %d times", n)
+	}
+
+	release()
+	again, cancel2 := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel2()
+	out, err := l.QuerySink(again, sinkquery.Request{Name: sinkquery.Usage, Hours: 24})
+	must(t, err)
+	if string(out) != usageRow {
+		t.Errorf("QuerySink = %q, want %q", out, usageRow)
 	}
 }
 
