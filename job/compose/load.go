@@ -47,10 +47,11 @@ type Options struct {
 	Env          map[string]string // interpolation; nil means the process environment
 }
 
-// Result is the job Load built, the Compose files it read in load order,
-// and the warnings to show the user.
+// Result is the job Load built, the service it came from, the Compose files
+// it read in load order, and the warnings to show the user.
 type Result struct {
 	Job      job.Job
+	Service  string // Options.Service, or DefaultService when that is empty
 	Files    []string
 	Warnings []string
 }
@@ -173,7 +174,7 @@ func Load(ctx context.Context, opts Options) (res Result, err error) {
 		return res, &RefusalError{Problems: problems}
 	}
 	j.Pads = pads
-	res.Job = j
+	res.Job, res.Service = j, name
 	return res, nil
 }
 

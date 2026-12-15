@@ -396,17 +396,17 @@ flags:
 		}
 		wd = &clean
 	}
-	var j job.Job
-	var fromFiles []string
+	var res compose.Result
 	fromCompose := false
 	if !*noCompose {
-		j, fromFiles, fromCompose, err = composeJob(context.Background(), compose.Options{
+		res, fromCompose, err = composeJob(context.Background(), compose.Options{
 			Dir: dir, Files: composeFiles, Service: *service, Command: fs.Args(), WorkingDir: wd,
 		}, given["service"], given["image"], stderr)
 		if err != nil {
 			return usage("%v", err)
 		}
 	}
+	j := res.Job
 	if !fromCompose {
 		j = job.Job{Command: fs.Args()}
 	}
@@ -445,7 +445,7 @@ flags:
 	}
 	opts = runOptions{config: *config, runner: *runner, verbose: *verbose, dryRun: *dryRun, dir: dir, job: j}
 	if fromCompose {
-		opts.service, opts.composeFiles = *service, fromFiles
+		opts.service, opts.composeFiles = res.Service, res.Files
 	}
 	return opts, 0, true
 }
@@ -455,38 +455,38 @@ flags:
 // fromCompose is false when the job is to come from the flags alone: there
 // are no Compose files, or they have no job service and --image (imageGiven)
 // was given without --service (serviceGiven), which composeJob says on
-// stderr. files are the Compose files the job came from, named from the
-// repo's top level.
-func composeJob(ctx context.Context, opts compose.Options, serviceGiven, imageGiven bool, stderr io.Writer) (j job.Job, files []string, fromCompose bool, err error) {
+// stderr. The result names its Compose files from the repo's top level.
+func composeJob(ctx context.Context, opts compose.Options, serviceGiven, imageGiven bool, stderr io.Writer) (res compose.Result, fromCompose bool, err error) {
 	if opts.RepoTop, err = snapshot.TopLevel(ctx, opts.Dir); err != nil {
-		return job.Job{}, nil, false, err
+		return compose.Result{}, false, err
 	}
-	res, err := compose.Load(ctx, opts)
+	res, err = compose.Load(ctx, opts)
 	for _, w := range res.Warnings {
 		fmt.Fprintf(stderr, "allmyram run: %s\n", w)
 	}
 	var notFound *compose.ServiceNotFoundError
 	switch {
 	case err == nil:
-		return res.Job, repoRelative(opts.RepoTop, res.Files), true, nil
+		res.Files = repoRelative(opts.RepoTop, res.Files)
+		return res, true, nil
 	case errors.Is(err, compose.ErrNoCompose):
 		if serviceGiven {
-			return job.Job{}, nil, false, fmt.Errorf("--service %q: no Compose files found in this repo", opts.Service)
+			return compose.Result{}, false, fmt.Errorf("--service %q: no Compose files found in this repo", opts.Service)
 		}
-		return job.Job{}, nil, false, nil
+		return compose.Result{}, false, nil
 	case errors.As(err, &notFound):
 		files := strings.Join(repoRelative(opts.RepoTop, notFound.Files), ", ")
 		switch {
 		case serviceGiven:
-			return job.Job{}, nil, false, fmt.Errorf("no service %q in %s", notFound.Service, files)
+			return compose.Result{}, false, fmt.Errorf("no service %q in %s", notFound.Service, files)
 		case imageGiven:
 			fmt.Fprintf(stderr, "allmyram run: found Compose files (%s) but no service named %q; running --image without services\n", files, notFound.Service)
-			return job.Job{}, nil, false, nil
+			return compose.Result{}, false, nil
 		default:
-			return job.Job{}, nil, false, fmt.Errorf("no service %q in %s; name one with --service, or pass --image to run without services", notFound.Service, files)
+			return compose.Result{}, false, fmt.Errorf("no service %q in %s; name one with --service, or pass --image to run without services", notFound.Service, files)
 		}
 	default:
-		return job.Job{}, nil, false, err
+		return compose.Result{}, false, err
 	}
 }
 

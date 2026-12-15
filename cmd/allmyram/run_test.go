@@ -868,6 +868,7 @@ func TestRunComposeServiceAndFilesForTheLedger(t *testing.T) {
 		files   []string
 	}{
 		{[]string{"--runner", "smaug", "--", "true"}, "job", []string{"compose.yaml", "compose.allmyram.yaml"}},
+		{[]string{"--runner", "smaug", "--service=", "--", "true"}, "job", []string{"compose.yaml", "compose.allmyram.yaml"}},
 		{[]string{"--runner", "smaug", "--service", "web", "--compose-file", "../ci/c.yaml", "--", "true"}, "web", []string{"ci/c.yaml"}},
 		{[]string{"--runner", "smaug", "--no-compose", "--image", "alpine", "--", "true"}, "", nil},
 	} {

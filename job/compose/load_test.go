@@ -771,3 +771,14 @@ func TestUnselectedServiceEnvFileNotRead(t *testing.T) {
 		}
 	})
 }
+
+// The result names the service the job came from, the default included.
+func TestResultNamesTheService(t *testing.T) {
+	top := testdata(t, "transpire")
+	for _, given := range []string{"", DefaultService} {
+		res := mustLoad(t, Options{Dir: top, RepoTop: top, Service: given, Command: []string{"true"}})
+		if res.Service != DefaultService {
+			t.Errorf("Service %q given: result names %q, want %q", given, res.Service, DefaultService)
+		}
+	}
+}
