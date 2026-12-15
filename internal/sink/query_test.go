@@ -288,6 +288,46 @@ func TestQueryOutput(t *testing.T) {
 	}
 }
 
+// A runner whose clock steps backward stamps a later frame of a stream with
+// an earlier time. Paging must still hand out each stream in offset order,
+// or resuming at offset + bytes skips the frames it passed over.
+func TestQueryOutputPagesAcrossABackwardClockStep(t *testing.T) {
+	d := newTelemetryDir(t)
+	t0 := time.Now().Add(-time.Minute)
+	frame := func(offset, size int, at time.Duration) {
+		data := bytes.Repeat([]byte{'x'}, size)
+		d.output("alpha", runID(1), crilog.Frame{Stream: "stdout", Offset: int64(offset), Data: data}, t0.Add(at))
+	}
+	const k = 1 << 10
+	frame(0, 200*k, 10*time.Second)
+	frame(200*k, 100*k, 20*time.Second)
+	frame(300*k, 100*k, 5*time.Second) // the clock stepped back
+	q := d.querier()
+
+	var offsets []int64
+	var stdout int64
+	for answer := 1; ; answer++ {
+		if answer > 4 {
+			t.Fatalf("still more after 4 answers; offsets so far %v", offsets)
+		}
+		rows := query[sinkquery.OutputFrame](t, q, outputRequest(1, stdout, 0))
+		if len(rows) == 0 {
+			t.Fatalf("answer %d has no rows; offsets so far %v", answer, offsets)
+		}
+		for _, r := range rows {
+			offsets = append(offsets, r.Offset)
+		}
+		last := rows[len(rows)-1]
+		stdout = last.Offset + last.Bytes
+		if !last.More {
+			break
+		}
+	}
+	if want := []int64{0, 200 * k, 300 * k}; !reflect.DeepEqual(offsets, want) {
+		t.Errorf("offsets over every answer = %v, want each frame once, %v", offsets, want)
+	}
+}
+
 func TestQueryOutputPages(t *testing.T) {
 	d := newTelemetryDir(t)
 	t0 := time.Now().Add(-time.Minute)
@@ -501,28 +541,39 @@ func TestQueryStopsWithItsContext(t *testing.T) {
 	must(t, os.WriteFile(script, []byte("#!/bin/sh\necho $$ > '"+pidFile+"'\nexec /bin/sleep 30\n"), 0o755))
 	q := &Querier{Dir: t.TempDir(), DuckDB: script}
 
-	// A shell slow to start (the first process a test binary starts, on
-	// macOS) can be killed before it writes its PID, leaving nothing to
-	// check; then try again.
-	var b []byte
-	for attempt := 1; attempt <= 5 && b == nil; attempt++ {
-		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-		start := time.Now()
+	// The deadline is long enough for the shell to start and write its PID
+	// (a cold start on macOS can take over 100 ms), so there is always a
+	// process to check.
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	start := time.Now()
+	done := make(chan error, 1)
+	go func() {
 		_, err := q.Run(ctx, sinkquery.Request{Name: sinkquery.Runners})
-		cancel()
-		if elapsed := time.Since(start); elapsed > 3*time.Second {
-			t.Errorf("Run took %v, want under 3 s", elapsed)
+		done <- err
+	}()
+
+	// The PID is there once the file holds a whole line.
+	pid := 0
+	for pid == 0 && ctx.Err() == nil {
+		if b, err := os.ReadFile(pidFile); err == nil && strings.HasSuffix(string(b), "\n") {
+			pid, err = strconv.Atoi(strings.TrimSpace(string(b)))
+			must(t, err)
+			break
 		}
-		if !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("Run = %v, want context.DeadlineExceeded", err)
-		}
-		b, _ = os.ReadFile(pidFile)
+		time.Sleep(10 * time.Millisecond)
 	}
-	if b == nil {
-		t.Fatal("the script never wrote its PID in 5 attempts")
+	if pid == 0 {
+		t.Fatal("the script did not write its PID before the deadline")
 	}
-	pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
-	must(t, err)
+
+	err := <-done
+	if elapsed := time.Since(start); elapsed > 3*time.Second {
+		t.Errorf("Run took %v, want under 3 s with a 2 s deadline", elapsed)
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("Run = %v, want context.DeadlineExceeded", err)
+	}
 	if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
 		t.Errorf("signalling the script's process %d: %v, want no such process", pid, err)
 	}

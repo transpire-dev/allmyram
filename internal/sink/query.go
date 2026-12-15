@@ -44,9 +44,11 @@ var ErrNoDuckDB = errors.New("DuckDB is not installed where the sink can run it"
 // Querier answers named queries by running the DuckDB CLI over the
 // telemetry files, with deploy.SinkSQL.
 type Querier struct {
-	Dir    string           // the telemetry directory
-	DuckDB string           // a path, or a name to find on the PATH; "" means "duckdb"
-	Now    func() time.Time // nil means time.Now
+	Dir    string // the telemetry directory
+	DuckDB string // a path, or a name to find on the PATH; "" means "duckdb"
+	// Now picks the hourly files a query reads, and nothing else: the ages
+	// in the answers come from DuckDB's own clock. nil means time.Now.
+	Now func() time.Time
 }
 
 // The statement that answers each query, run after deploy.SinkSQL. The

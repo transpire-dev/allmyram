@@ -5,7 +5,9 @@
 --
 --   duckdb -init sink.sql
 --
--- then, for example:
+-- (The data directory needs at least one metrics file and one logs file,
+-- or the views fail with "No files found" and DuckDB stops.) Then, for
+-- example:
 --
 --   from runners;                 -- is each runner alive?
 --   from jobs(24);                -- jobs that ended in the last 24 hours
@@ -308,13 +310,26 @@ order by run_id, finished;
 -- sinkquery.OutputFrame: run's frames at or past each stream's offset, in
 -- time order, as many as fit in max_bytes of output but always at least
 -- one. more says whether frames remain past the last row.
+--
+-- The laptop resumes each stream at its last frame's offset + bytes, which
+-- is right only if every page holds each stream in offset order. A runner
+-- whose clock steps back stamps a later frame with an earlier time, so the
+-- order is by each stream's latest time so far in offset order: a key that
+-- never goes backward within a stream, and the frame's own time when the
+-- clock behaves.
 create or replace macro api_output(run, stdout_offset, stderr_offset, max_bytes) as table
-with frames as (
+with deduped as (
     select distinct on (stream, "offset") stream, "offset", bytes, time, text, "binary"
     from job_output
     where run_id = run
       and "offset" >= case stream when 'stdout' then stdout_offset else stderr_offset end
     order by stream, "offset", time
+),
+frames as (
+    select *,
+           max(time) over (partition by stream order by "offset" rows between unbounded preceding and current row)
+               as stream_time
+    from deduped
 ),
 paged as (
     select *,
@@ -322,7 +337,7 @@ paged as (
            sum(bytes) over upto_here as bytes_so_far,
            count(*) over () as frames
     from frames
-    window upto_here as (order by time, stream, "offset" rows between unbounded preceding and current row)
+    window upto_here as (order by stream_time, stream, "offset" rows between unbounded preceding and current row)
 ),
 kept as (
     select * from paged where n = 1 or bytes_so_far <= max_bytes
