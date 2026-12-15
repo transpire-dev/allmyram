@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/tailscale/tailcat"
@@ -646,40 +647,36 @@ func TestQueryCommandTimeLimit(t *testing.T) {
 
 // A query that waited for a slot runs only for what is left of its whole
 // limit: the wait and the run share it.
-func TestQueryCommandWaitCountsAgainstTheLimit(t *testing.T) {
-	release := make(chan struct{})
-	held := make(chan struct{}, 2)
-	type run struct{ entered, deadline time.Time }
-	ran := make(chan run, 1)
-	query := func(ctx context.Context, req sinkquery.Request) ([]byte, error) {
-		if req.Name == sinkquery.Runners {
-			held <- struct{}{}
-			<-release
-			return nil, nil
+func TestQueryWaitCountsAgainstTheLimit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		slots := make(chan struct{}, sink.MaxConcurrentQueries)
+		for range sink.MaxConcurrentQueries {
+			slots <- struct{}{}
 		}
-		deadline, _ := ctx.Deadline()
-		ran <- run{time.Now(), deadline}
-		<-ctx.Done()
-		return nil, ctx.Err()
-	}
-	s := newSinkSSH(t, query, queryLimits{slotWait: 5 * time.Second, whole: time.Second})
-	holders := []<-chan queryResult{startQuery(s.connect(), "query runners"), startQuery(s.connect(), "query runners")}
-	<-held
-	<-held
-	waiting := startQuery(s.connect(), "query active")
-	time.Sleep(500 * time.Millisecond)
-	close(release)
-	for _, d := range holders {
-		waitQuery(t, d)
-	}
-	r := waitQuery(t, waiting)
-	if line := oneLine(t, "the waiting query", r.stderr); r.status != 1 || line != "query active: took longer than 1s, so the sink stopped it" {
-		t.Errorf("the waiting query: status %d stderr %q", r.status, r.stderr)
-	}
-	got := <-ran
-	if left := got.deadline.Sub(got.entered); left > 700*time.Millisecond {
-		t.Errorf("after waiting about 500ms for a slot the query had %v left; want what was left of 1s", left)
-	}
+		var left time.Duration
+		query := func(ctx context.Context, req sinkquery.Request) ([]byte, error) {
+			deadline, _ := ctx.Deadline()
+			left = time.Until(deadline)
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		var err error
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			_, err = runQuery(context.Background(), slots, query, sinkquery.Request{Name: sinkquery.Active},
+				queryLimits{slotWait: 5 * time.Second, whole: time.Second})
+		}()
+		time.Sleep(500 * time.Millisecond)
+		<-slots // one query ends
+		<-done
+		if left != 500*time.Millisecond {
+			t.Errorf("after 500ms waiting for a slot the query had %v left; want 500ms", left)
+		}
+		if err == nil || err.Error() != "query active: took longer than 1s, so the sink stopped it" {
+			t.Errorf("runQuery = %v; want it to say it took longer than 1s", err)
+		}
+	})
 }
 
 // Each query is logged with its name, the client and how long it took, and
