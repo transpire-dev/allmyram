@@ -151,6 +151,26 @@ func (f *follower) heartbeat() sinkquery.Heartbeat {
 	return *l.Heartbeat
 }
 
+// closed checks that Serve closed its end: a read gives EOF within two
+// seconds. The read runs aside, since a pipe whose far end has closed
+// refuses a read deadline.
+func (f *follower) closed(who string) {
+	f.t.Helper()
+	read := make(chan error, 1)
+	go func() {
+		_, err := f.r.ReadByte()
+		read <- err
+	}()
+	select {
+	case err := <-read:
+		if err != io.EOF {
+			f.t.Errorf("reading %s: %v, want EOF", who, err)
+		}
+	case <-time.After(2 * time.Second):
+		f.t.Errorf("reading %s: no EOF within 2 s; its writer is still open", who)
+	}
+}
+
 func (f *follower) result(within time.Duration) error {
 	f.t.Helper()
 	select {
@@ -530,9 +550,7 @@ func TestHubRefusesTheNinthFollower(t *testing.T) {
 	if err := fs[0].result(2 * time.Second); err != nil {
 		t.Fatalf("Serve after its context ended = %v, want nil", err)
 	}
-	if _, err := fs[0].r.ReadByte(); err != io.EOF {
-		t.Errorf("reading a follower whose context ended: %v, want EOF", err)
-	}
+	fs[0].closed("a follower whose context ended")
 	follow(t, w.hub).snapshot()
 }
 
@@ -563,10 +581,7 @@ func TestAppendNeverWaitsForAFollower(t *testing.T) {
 	if err := stuck.result(2 * time.Second); !errors.Is(err, sinkquery.ErrFellBehind) {
 		t.Fatalf("Serve = %v, want ErrFellBehind", err)
 	}
-	// Serve has closed its end, so this read returns at once.
-	if _, err := stuck.r.ReadByte(); err != io.EOF {
-		t.Errorf("reading the dropped follower: %v, want EOF", err)
-	}
+	stuck.closed("the dropped follower")
 
 	f := follow(t, w.hub)
 	snap := f.snapshot()
@@ -737,10 +752,7 @@ func TestHubSkipsALineItCannotMarshal(t *testing.T) {
 	if err := failed.result(time.Second); err == nil || !strings.Contains(err.Error(), "cannot") {
 		t.Errorf("Serve with a snapshot it cannot marshal = %v, want the error", err)
 	}
-	// Serve has closed its end, so this read returns at once.
-	if _, err := failed.r.ReadByte(); err != io.EOF {
-		t.Errorf("reading the follower that got no snapshot: %v, want EOF", err)
-	}
+	failed.closed("the follower that got no snapshot")
 	if n := strings.Count(logged.String(), "type=heartbeat"); n != 1 {
 		t.Errorf("log has %d lines for heartbeat, want 1:\n%s", n, logged.String())
 	}
