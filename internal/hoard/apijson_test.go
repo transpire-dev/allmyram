@@ -135,6 +135,68 @@ func TestRunJSONHasEveryLedgerField(t *testing.T) {
 	}
 }
 
+// normalTimes is v, decoded JSON, with every string that parses as an RFC
+// 3339 time in TimeLayout.
+func normalTimes(v any) any {
+	switch v := v.(type) {
+	case map[string]any:
+		for k, e := range v {
+			v[k] = normalTimes(e)
+		}
+	case []any:
+		for i, e := range v {
+			v[i] = normalTimes(e)
+		}
+	case string:
+		if t, err := time.Parse(time.RFC3339Nano, v); err == nil {
+			return t.UTC().Format(TimeLayout)
+		}
+	}
+	return v
+}
+
+// A run's JSON carries every value of its ledger run, times aside, which it
+// gives in TimeLayout.
+func TestRunJSONCarriesTheLedgerValues(t *testing.T) {
+	at := func(m int) *time.Time { t := testNow.Add(time.Duration(m) * time.Minute).In(oddZone); return &t }
+	entrypoint := []string{"/bin/sh"}
+	r := Run{Run: ledger.Run{
+		Key: "k1", RunID: rid(1), Runner: "alpha", State: ledger.StateEnded,
+		Submitted: at(-30), Started: at(-29), Ended: at(-1),
+		Submit: &ledger.Submit{
+			RepoPath: "/src/x", RepoKey: "repo-a", Origin: "git@example.org:team/x.git", Branch: "main",
+			Snapshot: "snap", Service: "app", ComposeFiles: []string{"compose.yaml"}, Image: "busybox",
+			Entrypoint: &entrypoint, Command: []string{"make", "test"}, CommandTruncated: true,
+			Services: []ledger.Service{{Name: "db", Image: "postgres"}}, TimeLimitSeconds: 600, GPU: true,
+			ClientVersion: "v0.1.2",
+		},
+		End: &ledger.End{
+			State: "exited", Reason: "Error", ExitCode: 3, Detail: "boom", DetailTruncated: true, From: ledger.FromSink,
+			Usage: &ledger.Usage{MemoryPeakBytes: 200, CPUSeconds: 120, Discarded: &ledger.Discarded{
+				TmpPeakBytes: 30, OverlayPeakBytes: 40, LargestTruncated: true,
+				Largest: []ledger.DirUsage{{Path: "/tmp/cache", Bytes: 30, Memory: true}},
+			}},
+			Sink: &ledger.SinkEnd{
+				Created: *at(-28), Finished: *at(-1), MemoryLimitBytes: 1 << 30,
+				UsedGiBMinutes: 1.5, ReservedGiBMinutes: 4, CoreMinutes: 2,
+			},
+		},
+	}}
+	var fromLedger, fromAPI map[string]any
+	if err := json.Unmarshal([]byte(mustJSON(t, r.Run)), &fromLedger); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(mustJSON(t, r)), &fromAPI); err != nil {
+		t.Fatal(err)
+	}
+	normalTimes(fromLedger)
+	for k, want := range fromLedger {
+		if got := fromAPI[k]; !reflect.DeepEqual(got, want) {
+			t.Errorf("%s = %v; want the ledger's %v", k, got, want)
+		}
+	}
+}
+
 // Every time in a Health is UTC with milliseconds, the laptop's clock and
 // its certificates' expiries included.
 func TestHealthTimesHaveOneShape(t *testing.T) {
