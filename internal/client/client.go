@@ -988,7 +988,7 @@ func (c *Client) Run(ctx context.Context, req RunRequest, stdout, stderr io.Writ
 // answer, may have started one, and stays a submit with no reply.
 func (c *Client) recordRefused(key string, refusal error) {
 	c.record(ledger.Line{Kind: ledger.KindEnded, Key: key, End: &ledger.End{
-		Reason: ledger.ReasonRefused, Detail: refusal.Error(), From: "client",
+		Reason: ledger.ReasonRefused, Detail: refusal.Error(), From: ledger.FromClient,
 	}})
 }
 
@@ -1378,7 +1378,7 @@ func (f *follower) print(frame crilog.Frame) error {
 func (f *follower) recordEnded(final finalLine) {
 	f.c.record(ledger.Line{Kind: ledger.KindEnded, Key: f.key, RunID: f.runID, End: &ledger.End{
 		State: string(final.State), Reason: final.Reason, ExitCode: final.ExitCode,
-		Detail: final.Detail, Usage: ledgerUsage(final.Usage), From: "client",
+		Detail: final.Detail, Usage: ledgerUsage(final.Usage), From: ledger.FromClient,
 	}})
 }
 
