@@ -1,6 +1,6 @@
 # Live events: the format of `follow` and `watch`
 
-Status: draft for Gavin, 2026-12-15. This fills in part 3 of
+Status: draft for Gavin, 2026-12-15; reading the ledger is decided. This fills in part 3 of
 [the hoard app design](2026-12-14-hoard-app-design.md) ("Live state,
 pushed"). That design left field names and shapes to the builder; part 2
 showed that shapes settled by builders one at a time do not add up to one
@@ -50,7 +50,7 @@ clock when it printed the event).
 |---|---|---|---|
 | `snapshot` | `health`: a whole `Health` object | first on every connection to the sink, and so after every reconnect | replaces everything it holds about runners, the sink and certificates |
 | `runner` | `runner`: one runner, as in `Health.runners` | a heartbeat from it arrives; or its state changes to `quiet` or `lost` | replaces that runner by `name` |
-| `run` | `run`: one `Run`, as in `RunList.runs` | a heartbeat first lists the run; the sink sees it end; its runner goes quiet while it runs (state `unknown`) | replaces that run by `run_id`, or adds it |
+| `run` | `run`: one `Run`, as in `RunList.runs` | this laptop's ledger gains a line for it; a heartbeat first lists the run; the sink sees it end; its runner goes quiet while it runs (state `unknown`) | replaces that run by `run_id`, or adds it |
 | `disconnected` | `error`: why, in words | the stream to the sink is lost | marks its picture stale, keeps showing it |
 | `connected` | nothing more | the stream is back; a `snapshot` follows at once | waits for the snapshot |
 
@@ -110,17 +110,20 @@ lines again:
 
 - Job output. It is fetched per run with the `output` query.
 - Usage totals. `usage` stays a query.
-- Runs that this laptop submitted and no heartbeat has listed yet (see the
-  question below).
 
-## Open question for Gavin
+## Runs this laptop submits
 
-A job you start with `allmyram run` is written to the ledger at once, but
-the sink first hears of it at the runner's next heartbeat, up to 30 seconds
-later. As drawn above, the app would show a new run only then.
+Decided with Gavin, 2026-12-15: `watch` also reads the laptop's own ledger.
+A job started with `allmyram run` is in the ledger at once, while the sink
+first hears of it at the runner's next heartbeat, up to 30 seconds later.
 
-The alternative: `watch` also notices new lines in the laptop's own ledger
-(checking the current week's file every second or two) and sends a `run`
-event as soon as a job is submitted, in state `started`, or `no_reply` if
-the runner never answers. That is about 80 more lines, and it is the only
-way a submit whose reply was lost shows up live.
+- `watch` checks the current week's ledger file for new lines every second
+  (its size first, so an idle check reads nothing) and sends a `run` event
+  for each run they change: `started` when the runner answered, `no_reply`
+  when its answer never arrived, `ended` when this laptop saw the end.
+- This is the only way a submit whose reply was lost shows up live.
+- The events are the same `run` events as the sink's, so a viewer cannot
+  tell and need not care which side spoke first. When both tell of the same
+  change, the viewer gets two events with the same run in them.
+- It works with the sink out of reach: `disconnected` says the picture of
+  the runners is stale, and this laptop's own submits still appear.
