@@ -45,11 +45,13 @@ func git(ctx context.Context, repoDir string, extraEnv []string, stdin io.Reader
 	cmd.Stdin = stdin
 	// Once ctx is done or git has exited, stop waiting soon for a child of
 	// git's that holds its output open, so a deadline on ctx holds.
+	// ErrWaitDelay means git itself exited successfully with its answer
+	// written; only the child's output is cut off.
 	cmd.WaitDelay = time.Second
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
+	if err := cmd.Run(); err != nil && !errors.Is(err, exec.ErrWaitDelay) {
 		return nil, fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
 	}
 	return stdout.Bytes(), nil
@@ -154,7 +156,8 @@ var urlStart = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*://`)
 // them.
 func withoutCredentials(addr string) (string, error) {
 	if helper, inner, ok := strings.Cut(addr, "::"); ok && remoteHelper.MatchString(helper) {
-		if !urlStart.MatchString(inner) {
+		// ext's address is always a command line, whatever it looks like.
+		if helper == "ext" || !urlStart.MatchString(inner) {
 			// A command line or other form only the helper understands,
 			// even one that mentions a URL.
 			return helper + "::", nil

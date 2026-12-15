@@ -10,7 +10,9 @@ import (
 	"path/filepath"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -552,5 +554,40 @@ func TestOriginURLKeepsOnlyTheHelperOfACommandWithAURL(t *testing.T) {
 	got, err := originOf(t, "ext::/usr/bin/env TOKEN=s3cret /opt/bin/git-proxy https://example.org/x.git")
 	if err != nil || got != "ext::" || strings.Contains(got, "s3cret") {
 		t.Errorf("OriginURL = %q, %v; want ext::", got, err)
+	}
+}
+
+func TestOriginURLKeepsOnlyExtOfAURLShapedCommand(t *testing.T) {
+	got, err := originOf(t, "ext::tools://bin/git-proxy --token s3cret")
+	if err != nil || got != "ext::" || strings.Contains(got, "s3cret") {
+		t.Errorf("OriginURL = %q, %v; want ext::", got, err)
+	}
+}
+
+// A git wrapper that answers and exits, leaving a child that holds its
+// output open for a while, has still answered.
+func TestGitKeepsTheAnswerOfAWrapperThatLeavesAChild(t *testing.T) {
+	bin := t.TempDir()
+	pids := filepath.Join(bin, "pids")
+	script := "#!/bin/sh\nsh -c 'echo $$ >> \"$FAKE_GIT_PIDS\"; exec sleep 5' &\necho feature/x\nexit 0\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAKE_GIT_PIDS", pids)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Cleanup(func() {
+		b, _ := os.ReadFile(pids)
+		for _, f := range strings.Fields(string(b)) {
+			if pid, err := strconv.Atoi(f); err == nil {
+				_ = syscall.Kill(pid, syscall.SIGKILL)
+			}
+		}
+	})
+	got, err := CurrentBranch(context.Background(), t.TempDir())
+	if err != nil || got != "feature/x" {
+		t.Errorf("CurrentBranch = %q, %v; want feature/x", got, err)
+	}
+	if b, _ := os.ReadFile(pids); len(strings.Fields(string(b))) == 0 {
+		t.Error("the fake git's child never started")
 	}
 }

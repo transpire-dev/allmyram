@@ -357,10 +357,11 @@ func TestSubmitRecordBoundsAHungGit(t *testing.T) {
 	// git is killed the moment it forks.
 	bin := t.TempDir()
 	pids := filepath.Join(bin, "pids")
-	script := "#!/bin/sh\nsh -c 'echo $$ >> " + pids + "; exec sleep 60' &\nwait\n"
+	script := "#!/bin/sh\nsh -c 'echo $$ >> \"$FAKE_GIT_PIDS\"; exec sleep 60' &\nwait\n"
 	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("FAKE_GIT_PIDS", pids)
 	t.Cleanup(func() {
 		b, _ := os.ReadFile(pids)
 		for _, f := range strings.Fields(string(b)) {
@@ -371,7 +372,7 @@ func TestSubmitRecordBoundsAHungGit(t *testing.T) {
 	})
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	defer func(d time.Duration) { repoDetailsTimeout = d }(repoDetailsTimeout)
-	repoDetailsTimeout = 100 * time.Millisecond
+	repoDetailsTimeout = time.Second // long enough for the fake git to fork
 	start := time.Now()
 	s := submitRecord(context.Background(), t.TempDir(), testJob(), "rk", "main", "sha")
 	if took := time.Since(start); took > 5*time.Second {
@@ -379,5 +380,8 @@ func TestSubmitRecordBoundsAHungGit(t *testing.T) {
 	}
 	if s.RepoPath != "" || s.Origin != "" || s.RepoKey != "rk" {
 		t.Errorf("repo path %q, origin %q, repo key %q; want the git details empty and the rest kept", s.RepoPath, s.Origin, s.RepoKey)
+	}
+	if b, _ := os.ReadFile(pids); len(strings.Fields(string(b))) == 0 {
+		t.Error("the fake git's child never started, so nothing hung")
 	}
 }
