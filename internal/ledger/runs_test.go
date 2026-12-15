@@ -126,7 +126,7 @@ func TestRunsNewestFirstByEarliestTime(t *testing.T) {
 func TestRunsOrderTiesByRunIDThenKey(t *testing.T) {
 	lines := []Line{
 		submitLine("kb", 0), submitLine("ka", 0), // a missing run ID sorts first
-		startedLine("kz", "r2", 0), startedLine("ky", "r1", 0),
+		startedLine("ky", "r2", 0), startedLine("kz", "r1", 0),
 	}
 	reversed := slices.Clone(lines)
 	slices.Reverse(reversed)
@@ -134,7 +134,7 @@ func TestRunsOrderTiesByRunIDThenKey(t *testing.T) {
 	if got := Runs(reversed); !reflect.DeepEqual(got, want) {
 		t.Errorf("order depends on input: %v vs %v", ids(got), ids(want))
 	}
-	if got := ids(want); !slices.Equal(got, []string{"/ka", "/kb", "r1/ky", "r2/kz"}) {
+	if got := ids(want); !slices.Equal(got, []string{"/ka", "/kb", "r1/kz", "r2/ky"}) {
 		t.Errorf("order = %v", got)
 	}
 }
