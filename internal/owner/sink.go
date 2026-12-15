@@ -75,7 +75,7 @@ func (l *Laptop) QuerySink(ctx context.Context, req sinkquery.Request) ([]byte, 
 	if name == "" {
 		return nil, errors.New("the laptop has no sink")
 	}
-	if err := l.RefreshClientCert(); err != nil {
+	if err := l.RefreshClientCert(ctx); err != nil {
 		return nil, err
 	}
 	// No SignHost: renewing the sink's host certificate is for commands

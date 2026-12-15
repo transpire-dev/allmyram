@@ -63,7 +63,7 @@ func Init(ctx context.Context, opts InitOptions) (InitResult, error) {
 	if socket == "" {
 		return InitResult{}, errors.New("no ssh-agent for the owner key: pass its socket or set SSH_AUTH_SOCK")
 	}
-	ownerPub, err := findAgentKey(socket, opts.OwnerFingerprint)
+	ownerPub, err := findAgentKey(ctx, socket, opts.OwnerFingerprint)
 	if err != nil {
 		return InitResult{}, err
 	}
@@ -189,8 +189,8 @@ func Init(ctx context.Context, opts InitOptions) (InitResult, error) {
 
 // findAgentKey returns the key in the agent with the given fingerprint. The
 // error for a miss lists what the agent offers.
-func findAgentKey(socket, fingerprint string) (ssh.PublicKey, error) {
-	keys, err := trust.AgentKeys(socket)
+func findAgentKey(ctx context.Context, socket, fingerprint string) (ssh.PublicKey, error) {
+	keys, err := trust.AgentKeys(ctx, socket)
 	if err != nil {
 		return nil, err
 	}

@@ -202,7 +202,7 @@ func TestMissingClientCertIsSignedWithoutAgent(t *testing.T) {
 func TestRefreshClientCertNeverAsksTheAgent(t *testing.T) {
 	l, agent := newLaptop(t, 20*time.Hour)
 	must(t, os.Remove(l.Dir.File(laptopdir.ClientCertFile)))
-	must(t, l.RefreshClientCert())
+	must(t, l.RefreshClientCert(ctx))
 	wantSigns(t, agent, 0)
 	owner, err := l.Dir.OwnerPub()
 	must(t, err)
@@ -217,7 +217,7 @@ func TestRefreshClientCertWithAnExpiredDayKey(t *testing.T) {
 	l, agent := newLaptop(t, 20*time.Hour)
 	later := now.Add(21 * time.Hour)
 	l.Now = func() time.Time { return later }
-	err := l.RefreshClientCert()
+	err := l.RefreshClientCert(ctx)
 	if want := laptopdir.Command(l.Dir.ConfigPath, "renew-day-key"); err == nil || !contains(err.Error(), want) {
 		t.Fatalf("RefreshClientCert = %v, want an error naming %q", err, want)
 	}
