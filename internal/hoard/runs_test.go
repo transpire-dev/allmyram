@@ -168,7 +168,7 @@ func TestRunsLedgerAlone(t *testing.T) {
 	if got := strings.Join(states, " "); got != "no_reply started ended" {
 		t.Errorf("states = %s; want no_reply started ended", got)
 	}
-	if want := (SinkStatus{Error: "not asked (--no-sink)"}); list.Sink != want {
+	if want := (SinkStatus{Skipped: "not asked (--no-sink)"}); list.Sink != want {
 		t.Errorf("Sink = %+v; want %+v", list.Sink, want)
 	}
 	if got := f.requests(); len(got) != 0 {
@@ -339,8 +339,8 @@ func TestRunsShowsTheSinkFiguresWhereBothExist(t *testing.T) {
 	if r.End == nil || r.End.Usage == nil || r.End.Usage.MemoryPeakBytes != 200 || r.End.Detail != "boom" {
 		t.Fatalf("run = %s; want peak 200 and detail boom", mustJSON(t, r))
 	}
-	if r.MemoryBytes == nil || *r.MemoryBytes != 200 {
-		t.Errorf("memory_bytes = %v; want 200", r.MemoryBytes)
+	if r.PeakMemoryBytes == nil || *r.PeakMemoryBytes != 200 {
+		t.Errorf("peak_memory_bytes = %v; want 200", r.PeakMemoryBytes)
 	}
 }
 
@@ -581,7 +581,7 @@ func TestRunsNoSinkConfigured(t *testing.T) {
 		f    *fakeLaptop
 		want SinkStatus
 	}{
-		{&fakeLaptop{}, SinkStatus{Error: "the laptop has no sink"}},
+		{&fakeLaptop{}, SinkStatus{Skipped: "the laptop has no sink"}},
 		{&fakeLaptop{sinkErr: errors.New("reading owner.pub: no such file")}, SinkStatus{Asked: true, Error: "reading owner.pub: no such file"}},
 	} {
 		h := newTestHoard(t, c.f, testNow)
@@ -730,8 +730,9 @@ func TestRunsDurationAndMemory(t *testing.T) {
 	for _, c := range []struct{ id, duration, memory string }{
 		{rid(1), "720", "33344716"},
 		{rid(2), "300", "777"},
-		{rid(3), "120", "1048576"},
-		{rid(4), "none", "5"},
+		// running and unknown: their memory is in live, not a peak
+		{rid(3), "120", "none"},
+		{rid(4), "none", "none"},
 		{"k5", "none", "none"},
 	} {
 		var r Run
@@ -743,7 +744,7 @@ func TestRunsDurationAndMemory(t *testing.T) {
 		if got := f64(r.DurationSeconds); got != c.duration {
 			t.Errorf("%s (%s): duration = %s; want %s", c.id, r.State, got, c.duration)
 		}
-		if got := i64(r.MemoryBytes); got != c.memory {
+		if got := i64(r.PeakMemoryBytes); got != c.memory {
 			t.Errorf("%s (%s): memory = %s; want %s", c.id, r.State, got, c.memory)
 		}
 	}
@@ -793,7 +794,7 @@ func TestRunListJSON(t *testing.T) {
 				Key: "k1", RunID: rid(1), Runner: "alpha", State: ledger.StateEnded, Submitted: &submitted, Ended: &ended,
 				Submit: &ledger.Submit{RepoKey: "repo-a"}, End: &ledger.End{Reason: "Completed", From: ledger.FromClient},
 			},
-			DurationSeconds: &duration, MemoryBytes: &memory,
+			DurationSeconds: &duration, PeakMemoryBytes: &memory,
 		}},
 		Ledger: LedgerStatus{UnreadFiles: []string{}},
 		Sink:   SinkStatus{Name: "collector", Asked: true, Answered: true},
@@ -808,18 +809,18 @@ func TestRunListJSON(t *testing.T) {
 		t.Fatalf("runs = %v; want one", decoded.Runs)
 	}
 	run := decoded.Runs[0]
-	for _, key := range []string{"key", "run_id", "runner", "state", "submit", "end", "submitted", "ended", "duration_seconds", "memory_bytes"} {
+	for _, key := range []string{"key", "run_id", "runner", "state", "submit", "end", "submitted", "ended", "duration_seconds", "peak_memory_bytes"} {
 		if _, ok := run[key]; !ok {
 			t.Errorf("the run has no %q: %s", key, mustJSON(t, run))
 		}
 	}
-	for _, key := range []string{"elsewhere", "live", "Run"} {
+	for _, key := range []string{"elsewhere", "live", "Run", "memory_bytes"} {
 		if _, ok := run[key]; ok {
 			t.Errorf("the run has %q: %s", key, mustJSON(t, run))
 		}
 	}
-	if string(run["duration_seconds"]) != "3540" || string(run["memory_bytes"]) != "1234" {
-		t.Errorf("duration_seconds = %s, memory_bytes = %s; want 3540 and 1234", run["duration_seconds"], run["memory_bytes"])
+	if string(run["duration_seconds"]) != "3540" || string(run["peak_memory_bytes"]) != "1234" {
+		t.Errorf("duration_seconds = %s, peak_memory_bytes = %s; want 3540 and 1234", run["duration_seconds"], run["peak_memory_bytes"])
 	}
 }
 

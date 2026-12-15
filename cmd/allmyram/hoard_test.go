@@ -128,7 +128,7 @@ func TestPrintHoardWhenTheSinkDidNotAnswer(t *testing.T) {
 
 func TestPrintHoardNoSink(t *testing.T) {
 	h := testHealth()
-	h.Sink = hoard.SinkHealth{SinkStatus: hoard.SinkStatus{Error: "the laptop has no sink"}}
+	h.Sink = hoard.SinkHealth{SinkStatus: hoard.SinkStatus{Skipped: "the laptop has no sink"}}
 	for i := range h.Runners {
 		h.Runners[i].State = ""
 	}

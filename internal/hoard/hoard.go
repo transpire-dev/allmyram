@@ -65,9 +65,12 @@ type SinkStatus struct {
 	Name string `json:"name,omitempty"` // "" when the laptop has no sink
 	// Asked is false when nothing was tried: the caller said not to, or the
 	// laptop has no sink. A reader warns only when Asked and not Answered.
-	Asked    bool   `json:"asked"`
-	Answered bool   `json:"answered"`
-	Error    string `json:"error,omitempty"` // why not, in words; set whenever Answered is false
+	Asked    bool `json:"asked"`
+	Answered bool `json:"answered"`
+	// Error is why the sink, asked, did not answer, in words; set only then.
+	Error string `json:"error,omitempty"`
+	// Skipped is why the sink was not asked, in words; set only then.
+	Skipped string `json:"skipped,omitempty"`
 }
 
 // SinkQuery sends one query to the laptop's sink. With no sink it returns
@@ -90,7 +93,8 @@ func (h *Hoard) SinkQuery(ctx context.Context, req sinkquery.Request) ([]byte, e
 // sinkStatus is the one place a SinkStatus is filled from how a caller's
 // queries ended: err is nil when every one answered, else the first failure
 // (a caller may wrap it to add words, such as how many runs were left
-// unasked). ErrNoSink gives Asked false; context.DeadlineExceeded gives
+// unasked). ErrNoSink gives Asked false and its text in Skipped;
+// context.DeadlineExceeded gives
 // "the sink did not answer within 10s" (h.budget), with any words the caller
 // wrapped around it; any other error, a failed
 // CurrentSink included, gives Asked true and its text.
@@ -99,7 +103,7 @@ func (h *Hoard) sinkStatus(name string, err error) SinkStatus {
 	case err == nil:
 		return SinkStatus{Name: name, Asked: true, Answered: true}
 	case errors.Is(err, ErrNoSink):
-		return SinkStatus{Error: err.Error()}
+		return SinkStatus{Skipped: err.Error()}
 	case errors.Is(err, context.DeadlineExceeded):
 		// Put the budget in place of the context's words, keeping any the
 		// caller wrapped around them.

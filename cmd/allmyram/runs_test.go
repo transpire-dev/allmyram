@@ -156,7 +156,7 @@ func TestRunsJSON(t *testing.T) {
 			t.Errorf("run %d state %q, want %q", i, r.State, state)
 		}
 	}
-	if list.Sink.Asked || list.Sink.Error != "not asked (--no-sink)" {
+	if list.Sink.Asked || list.Sink.Error != "" || list.Sink.Skipped != "not asked (--no-sink)" {
 		t.Errorf("sink %+v, want not asked (--no-sink)", list.Sink)
 	}
 }
@@ -646,25 +646,23 @@ func tableRunList() hoard.RunList {
 				Run: ledger.Run{Key: "k-end", RunID: "r-00000000000000e1", Runner: "alpha", State: ledger.StateEnded,
 					Submitted: &submitted, Started: &started, Ended: &ended, Submit: submit,
 					End: &ledger.End{Reason: "Completed", From: ledger.FromSink, Usage: &ledger.Usage{MemoryPeakBytes: 33_344_716}}},
-				DurationSeconds: ptr(720.0), MemoryBytes: ptr(int64(33_344_716)),
+				DurationSeconds: ptr(720.0), PeakMemoryBytes: ptr(int64(33_344_716)),
 			},
 			{
 				Run: ledger.Run{Key: "k-run", RunID: "r-00000000000000a1", Runner: "bravo", State: hoard.StateRunning,
 					Submitted: &submitted, Started: &started, Submit: submit},
 				Live:            &hoard.Live{Seen: hoard.Time{Time: fixedSeen}, AgeSeconds: 5, MemoryBytes: 1 << 20, CPUSeconds: 3},
-				DurationSeconds: ptr(120.0), MemoryBytes: ptr(int64(1 << 20)),
+				DurationSeconds: ptr(120.0),
 			},
 			{
 				Run: ledger.Run{Key: "k-unk", RunID: "r-00000000000000b1", Runner: "charlie", State: hoard.StateUnknown,
 					Submitted: &submitted, Submit: submit},
-				Live:        &hoard.Live{Seen: hoard.Time{Time: fixedSeen}, AgeSeconds: 600, MemoryBytes: 2 << 20},
-				MemoryBytes: ptr(int64(2 << 20)),
+				Live: &hoard.Live{Seen: hoard.Time{Time: fixedSeen}, AgeSeconds: 600, MemoryBytes: 2 << 20},
 			},
 			{
-				Run:         ledger.Run{RunID: "r-00000000000000c1", Runner: "delta", State: hoard.StateRunning},
-				Elsewhere:   true,
-				Live:        &hoard.Live{Seen: hoard.Time{Time: fixedSeen}, AgeSeconds: 5, MemoryBytes: 3 << 20},
-				MemoryBytes: ptr(int64(3 << 20)),
+				Run:       ledger.Run{RunID: "r-00000000000000c1", Runner: "delta", State: hoard.StateRunning},
+				Elsewhere: true,
+				Live:      &hoard.Live{Seen: hoard.Time{Time: fixedSeen}, AgeSeconds: 5, MemoryBytes: 3 << 20},
 			},
 		},
 		Ledger: hoard.LedgerStatus{UnreadFiles: []string{}},
@@ -740,7 +738,7 @@ func TestRunDuration(t *testing.T) {
 
 func TestPrintRunsEmptyJSON(t *testing.T) {
 	var out, errOut bytes.Buffer
-	list := hoard.RunList{Runs: []hoard.Run{}, Ledger: hoard.LedgerStatus{UnreadFiles: []string{}}, Sink: hoard.SinkStatus{Error: "the laptop has no sink"}}
+	list := hoard.RunList{Runs: []hoard.Run{}, Ledger: hoard.LedgerStatus{UnreadFiles: []string{}}, Sink: hoard.SinkStatus{Skipped: "the laptop has no sink"}}
 	if code := printRuns(&out, &errOut, list, true); code != 0 || errOut.String() != "" {
 		t.Fatalf("code %d, stderr %q", code, errOut.String())
 	}
@@ -787,7 +785,7 @@ func TestPrintRunsSaysWhenTheSinkDidNotAnswer(t *testing.T) {
 		t.Errorf("stderr %q, want %q", got, want)
 	}
 
-	list.Sink = hoard.SinkStatus{Asked: false, Answered: false, Error: "the laptop has no sink"}
+	list.Sink = hoard.SinkStatus{Asked: false, Answered: false, Skipped: "the laptop has no sink"}
 	if got := stderrOf(list); got != "" {
 		t.Errorf("no sink: stderr %q, want none", got)
 	}

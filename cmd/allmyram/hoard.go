@@ -62,7 +62,7 @@ func printHoard(stdout io.Writer, h hoard.Health, asJSON bool, now time.Time) in
 		state, beat, runs := "unknown", "-", "-"
 		switch r.State {
 		case hoard.RunnerUp:
-			state, runs = r.State, "idle"
+			state, runs = string(r.State), "idle"
 			if r.LastHeartbeat != nil {
 				beat = r.LastHeartbeat.Local().Format("15:04:05")
 			}
@@ -70,9 +70,9 @@ func printHoard(stdout io.Writer, h hoard.Health, asJSON bool, now time.Time) in
 				runs = fmt.Sprintf("%d running", n)
 			}
 		case hoard.RunnerQuiet:
-			state, beat = r.State, "asleep or off, "+lastSeenText(r.LastHeartbeat, now)
+			state, beat = string(r.State), "asleep or off, "+lastSeenText(r.LastHeartbeat, now)
 		case hoard.RunnerLost:
-			state, beat = r.State, lastSeenText(r.LastHeartbeat, now)
+			state, beat = string(r.State), lastSeenText(r.LastHeartbeat, now)
 			runs = fmt.Sprintf("%d unknown", len(r.ActiveRuns))
 			if r.LastHeartbeat != nil {
 				runs += " since " + r.LastHeartbeat.Local().Format("15:04")

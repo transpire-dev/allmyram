@@ -39,7 +39,7 @@ func (r Run) MarshalJSON() ([]byte, error) {
 		Key: r.Key, RunID: r.RunID, Runner: r.Runner, State: r.State,
 		Submitted: apiTime(r.Submitted), Started: apiTime(r.Started), Ended: apiTime(r.Ended),
 		Submit: r.Submit, End: endJSONOf(r.End),
-		Elsewhere: r.Elsewhere, Live: r.Live, DurationSeconds: r.DurationSeconds, MemoryBytes: r.MemoryBytes,
+		Elsewhere: r.Elsewhere, Live: r.Live, DurationSeconds: r.DurationSeconds, PeakMemoryBytes: r.PeakMemoryBytes,
 	})
 }
 
@@ -58,12 +58,12 @@ type runJSON struct {
 	Elsewhere       bool     `json:"elsewhere,omitempty"`
 	Live            *Live    `json:"live,omitempty"`
 	DurationSeconds *float64 `json:"duration_seconds,omitempty"`
-	MemoryBytes     *int64   `json:"memory_bytes,omitempty"`
+	PeakMemoryBytes *int64   `json:"peak_memory_bytes,omitempty"`
 }
 
 // endJSON is a ledger.End's JSON in the API.
 type endJSON struct {
-	State           string        `json:"state"`
+	State           string        `json:"state,omitempty"` // "" for an ending only the sink gave
 	Reason          string        `json:"reason"`
 	ExitCode        int           `json:"exit_code"`
 	Detail          string        `json:"detail,omitempty"`
@@ -84,7 +84,12 @@ func endJSONOf(e *ledger.End) *endJSON {
 	if s := e.Sink; s != nil {
 		j.Sink = &sinkEndJSON{
 			Created: Time{s.Created}, Finished: Time{s.Finished}, MemoryLimitBytes: s.MemoryLimitBytes,
-			UsedGiBMinutes: s.UsedGiBMinutes, ReservedGiBMinutes: s.ReservedGiBMinutes, CoreMinutes: s.CoreMinutes,
+			ReservedGiBMinutes: s.ReservedGiBMinutes, CoreMinutes: s.CoreMinutes,
+		}
+		// The sink says it does not know with 0.
+		if s.UsedGiBMinutes != 0 {
+			used := s.UsedGiBMinutes
+			j.Sink.UsedGiBMinutes = &used
 		}
 	}
 	return j
@@ -92,10 +97,10 @@ func endJSONOf(e *ledger.End) *endJSON {
 
 // sinkEndJSON is a ledger.SinkEnd's JSON in the API.
 type sinkEndJSON struct {
-	Created            Time    `json:"created"`
-	Finished           Time    `json:"finished"`
-	MemoryLimitBytes   int64   `json:"memory_limit_bytes"`
-	UsedGiBMinutes     float64 `json:"used_gib_minutes"`
-	ReservedGiBMinutes float64 `json:"reserved_gib_minutes"`
-	CoreMinutes        float64 `json:"core_minutes"`
+	Created            Time     `json:"created"`
+	Finished           Time     `json:"finished"`
+	MemoryLimitBytes   int64    `json:"memory_limit_bytes"`
+	UsedGiBMinutes     *float64 `json:"used_gib_minutes,omitempty"` // absent when the sink did not give it
+	ReservedGiBMinutes float64  `json:"reserved_gib_minutes"`
+	CoreMinutes        float64  `json:"core_minutes"`
 }

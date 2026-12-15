@@ -35,10 +35,10 @@ type Run struct {
 	// started; for a running run, the Hoard's clock minus started. Absent
 	// otherwise.
 	DurationSeconds *float64 `json:"duration_seconds,omitempty"`
-	// MemoryBytes is end.usage.memory_peak_bytes when the run has an ending
-	// with usage, else live.memory_bytes for a running or unknown run.
-	// Absent otherwise.
-	MemoryBytes *int64 `json:"memory_bytes,omitempty"`
+	// PeakMemoryBytes is end.usage.memory_peak_bytes for an ended run whose
+	// ending has usage. Absent otherwise: a running or unknown run's memory
+	// so far is live.memory_bytes.
+	PeakMemoryBytes *int64 `json:"peak_memory_bytes,omitempty"`
 }
 
 // Live is a run's reading in its runner's latest heartbeat.
@@ -115,7 +115,7 @@ func (h *Hoard) Runs(ctx context.Context, f RunsFilter) RunList {
 	}
 
 	if f.NoSink {
-		q.list.Sink = SinkStatus{Error: "not asked (--no-sink)"}
+		q.list.Sink = SinkStatus{Skipped: "not asked (--no-sink)"}
 	} else {
 		name, err := h.laptop.CurrentSink()
 		if err == nil && name == "" {
@@ -377,7 +377,8 @@ func (q *runsQuery) knownRunIDs() map[string]bool {
 	return known
 }
 
-// fillFigures sets r's DurationSeconds and MemoryBytes by the rules on Run.
+// fillFigures sets r's DurationSeconds and PeakMemoryBytes by the rules on
+// Run.
 func (q *runsQuery) fillFigures(r *Run) {
 	var d time.Duration
 	switch {
@@ -394,13 +395,9 @@ func (q *runsQuery) fillFigures(r *Run) {
 		s := d.Seconds()
 		r.DurationSeconds = &s
 	}
-	switch {
-	case r.End != nil && r.End.Usage != nil:
+	if r.State == ledger.StateEnded && r.End != nil && r.End.Usage != nil {
 		m := r.End.Usage.MemoryPeakBytes
-		r.MemoryBytes = &m
-	case r.Live != nil:
-		m := r.Live.MemoryBytes
-		r.MemoryBytes = &m
+		r.PeakMemoryBytes = &m
 	}
 }
 

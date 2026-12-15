@@ -31,7 +31,10 @@ number means anything else.
   in its `runs` list, beside what of the ledger and the sink could not be
   used; [Runs and hoard JSON](docs/reference/hoard-json.md) has every field.
   Every time in it, and in `hoard --json`, is UTC with milliseconds, such
-  as `2026-12-15T14:07:00.250Z`.
+  as `2026-12-15T14:07:00.250Z`. A run's `peak_memory_bytes` is an ended
+  run's peak; a running run's memory is in `live`. A sink that was not
+  asked says why in `sink.skipped`, and `sink.error` is only for one that
+  was asked and failed.
 - **`allmyram hoard`** shows each runner as `up`, `quiet` (asleep or off)
   or `lost` (quiet with a run in flight), with its last heartbeat, the
   memory it could lend and its runs in flight, and the sink's and the

@@ -374,7 +374,7 @@ sink alone:` and why, and exits 0.
 
 With `--json`, `runs` prints one object, a `RunList`, and a newline, also
 when the list is empty (`"runs":[]`); [Runs and hoard JSON](hoard-json.md)
-has every field. Control characters in the table show as spaces; `--json` keeps every value as recorded. A `submit` object always holds `repo_path`, `repo_key`, `snapshot`, `image`, `command`, `limits` and `client_version`, and an `end` object always holds `state`, `reason`, `exit_code` and `from`; a run with no reply has no `end`, and one this laptop did not submit has no `submit`. Every other field of a run is left out when empty, except that `submit.entrypoint` is `[]` when the job cleared its entrypoint and absent when it kept the image's.
+has every field. Control characters in the table show as spaces; `--json` keeps every value as recorded. A `submit` object always holds `repo_path`, `repo_key`, `snapshot`, `image`, `command`, `limits` and `client_version`, and an `end` object always holds `reason`, `exit_code` and `from`, and `state` unless only the sink saw the end; a run with no reply has no `end`, and one this laptop did not submit has no `submit`. Every other field of a run is left out when empty, except that `submit.entrypoint` is `[]` when the job cleared its entrypoint and absent when it kept the image's.
 
 | Field | Meaning |
 |---|---|
@@ -439,7 +439,7 @@ laptop: day key ends 2026-12-15 21:12 PST (9h12m left); client certificate ends 
 | `up` | its latest heartbeat is at most 60 seconds old | the heartbeat's local time, `15:04:05` | `2 running`, or `idle` |
 | `quiet` | no heartbeat for more than 60 seconds and no run in flight: asleep or off, which is not a problem | `asleep or off, last seen 15:04`, with the date when not today, or `asleep or off, not seen in 7 days` | `-` |
 | `lost` | quiet with a run in flight at its last heartbeat | `last seen 15:04` | `1 unknown since 15:04`: those runs may have ended since |
-| `unknown` | the sink did not answer, or the laptop has no sink (in JSON, `state` is then absent) | `-` | `-` |
+| `unknown` | the sink did not answer, or the laptop has no sink (in JSON, `state` is then null) | `-` | `-` |
 
 `HOARDABLE` is the memory the runner could lend to jobs at its latest
 heartbeat, or `-`. `HOST CERT` is when the runner's host certificate ends,

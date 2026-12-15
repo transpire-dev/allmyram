@@ -41,12 +41,14 @@ these besides. A field that does not apply is left out.
 | `elsewhere` | `true` for a run the sink knows and this laptop's ledger does not: it was sent from another machine, so it has no `submit`. Left out otherwise, and also when the ledger could not be read whole, since then the laptop cannot tell where a run came from |
 | `live` | for a `running` or `unknown` run, the run's reading in its runner's latest heartbeat: `seen` (that heartbeat's time), `age_seconds` (seconds since it, by the sink's clock), `memory_bytes` and `cpu_seconds` |
 | `duration_seconds` | how long the run took: `end.sink.finished` minus `end.sink.created` when the sink's ending has them; else `ended` minus `started`; for a `running` run, the laptop's clock minus `started`. Left out otherwise, as for an `unknown` run |
-| `memory_bytes` | the run's peak memory, `end.usage.memory_peak_bytes`, when it has an ending with usage; else `live.memory_bytes` for a `running` or `unknown` run. Left out otherwise |
+| `peak_memory_bytes` | an `ended` run's peak memory, `end.usage.memory_peak_bytes`, when its ending has usage. Left out otherwise; a `running` or `unknown` run's memory so far is `live.memory_bytes` |
 
 An ending the sink gave has `end.from` `sink` and an `end.sink` object with
 `created`, `finished`, `memory_limit_bytes`, `used_gib_minutes`,
 `reserved_gib_minutes` and `core_minutes`, as in the sink's
-[`runs` query](sink-queries.md#runs). `runs` writes it to the ledger, and does
+[`runs` query](sink-queries.md#runs); `used_gib_minutes` is left out when
+the sink did not give it. An ending only the sink gave has no `end.state`,
+which only this laptop sees. `runs` writes it to the ledger, and does
 not ask the sink about that run again.
 
 A run is in one of five states:
@@ -78,7 +80,8 @@ A run from another machine is listed only while it is `running` or
 | `name` | the sink's name in `client.json`; left out when the laptop has no sink |
 | `asked` | whether the sink was asked: `false` with `--no-sink` or when the laptop has no sink |
 | `answered` | whether every query answered |
-| `error` | why not, in words, whenever `answered` is false: `not asked (--no-sink)`, `the laptop has no sink`, an older sink's `the sink is too old to answer queries; upgrade it`, the sink's DuckDB line, an expired day key's (naming `allmyram renew-day-key`), or `the sink did not answer within 10s` |
+| `error` | why the sink, asked, did not answer, in words: an older sink's `the sink is too old to answer queries; upgrade it`, the sink's DuckDB line, `the sink is busy with other queries; try again`, an expired day key's (naming `allmyram renew-day-key`), or `the sink did not answer within 10s`. Present only when `asked` is true and `answered` false |
+| `skipped` | why the sink was not asked, in words: `not asked (--no-sink)` or `the laptop has no sink`. Present only when `asked` is false |
 
 A reader warns only when `asked` is true and `answered` false.
 
@@ -96,7 +99,7 @@ A reader warns only when `asked` is true and `answered` false.
 | Field | Meaning |
 |---|---|
 | `name` | its name in `client.json` |
-| `state` | `up`, `quiet` or `lost`, as below; left out when the sink did not answer |
+| `state` | `up`, `quiet` or `lost`, as below; null when the sink did not answer |
 | `last_heartbeat` | the time of its latest heartbeat; null when the sink has none from it in the last 7 days, or did not answer |
 | `age_seconds` | seconds since that heartbeat, by the sink's clock; null as above |
 | `hoardable_bytes` | bytes of memory it could lend to jobs at that heartbeat; null as above, or when the heartbeat could not read the host |

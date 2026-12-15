@@ -61,7 +61,7 @@ func TestSinkStatus(t *testing.T) {
 	if got, want := h.sinkStatus("collector", nil), (SinkStatus{Name: "collector", Asked: true, Answered: true}); got != want {
 		t.Errorf("sinkStatus(nil) = %+v; want %+v", got, want)
 	}
-	if got, want := h.sinkStatus("", ErrNoSink), (SinkStatus{Error: "the laptop has no sink"}); got != want {
+	if got, want := h.sinkStatus("", ErrNoSink), (SinkStatus{Skipped: "the laptop has no sink"}); got != want {
 		t.Errorf("sinkStatus(ErrNoSink) = %+v; want %+v", got, want)
 	}
 	for _, err := range []error{context.DeadlineExceeded, fmt.Errorf("asking about runs: %w", context.DeadlineExceeded)} {

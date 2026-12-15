@@ -105,7 +105,7 @@ func checkStates(t *testing.T, hl Health, clock time.Time) {
 	if got := strings.Join(runnerNames(hl), " "); got != "alpha bravo charlie delta" {
 		t.Errorf("runners = %s; want alpha bravo charlie delta", got)
 	}
-	want := map[string]string{"alpha": RunnerUp, "bravo": RunnerQuiet, "charlie": RunnerLost, "delta": RunnerQuiet}
+	want := map[string]RunnerState{"alpha": RunnerUp, "bravo": RunnerQuiet, "charlie": RunnerLost, "delta": RunnerQuiet}
 	for name, state := range want {
 		if got := runnerByName(t, hl, name).State; got != state {
 			t.Errorf("%s is %q; want %q", name, got, state)
@@ -178,7 +178,7 @@ func TestHealthStates(t *testing.T) {
 func TestHealthTwoIntervalsExactly(t *testing.T) {
 	for _, tc := range []struct {
 		age  float64
-		want string
+		want RunnerState
 	}{{60, RunnerUp}, {60.5, RunnerQuiet}} {
 		runners := []sinkquery.Runner{{Runner: "alpha", LastHeartbeat: testNow, AgeSeconds: tc.age}}
 		f := &fakeLaptop{sink: "collector", info: healthInfo(nil, time.Time{}, time.Time{}), answer: sinkAnswers(t, runners, nil)}
@@ -266,10 +266,7 @@ func checkNoStates(t *testing.T, hl Health, alphaExpires time.Time) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if strings.Contains(string(doc), `"state"`) {
-			t.Errorf("%s's JSON %s has a state", r.Name, doc)
-		}
-		for _, part := range []string{`"last_heartbeat":null`, `"active_runs":[]`} {
+		for _, part := range []string{`"state":null`, `"last_heartbeat":null`, `"age_seconds":null`, `"hoardable_bytes":null`, `"active_runs":[]`} {
 			if !strings.Contains(string(doc), part) {
 				t.Errorf("%s's JSON %s has no %s", r.Name, doc, part)
 			}
@@ -338,7 +335,7 @@ func TestHealthNoSink(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkNoStates(t, hl, alphaExpires)
-	if got, want := hl.Sink.SinkStatus, (SinkStatus{Error: "the laptop has no sink"}); got != want {
+	if got, want := hl.Sink.SinkStatus, (SinkStatus{Skipped: "the laptop has no sink"}); got != want {
 		t.Errorf("Sink = %+v; want %+v", got, want)
 	}
 	if got := f.requests(); len(got) != 0 {

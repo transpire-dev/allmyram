@@ -221,3 +221,91 @@ func TestHealthTimesHaveOneShape(t *testing.T) {
 		t.Errorf("found %d times in %s; want 11", n, mustJSON(t, hl))
 	}
 }
+
+// What the sink did not give is left out: an ending only the sink gave has
+// no end.state, and a sink that did not give used GiB-minutes, which it
+// says with 0, has no end.sink.used_gib_minutes.
+func TestRunJSONLeavesOutWhatIsNotKnown(t *testing.T) {
+	finished := testNow.Add(-time.Minute)
+	r := Run{Run: ledger.Run{
+		RunID: rid(1), Runner: "alpha", State: ledger.StateEnded, Ended: &finished,
+		End: &ledger.End{Reason: "Completed", From: ledger.FromSink, Sink: &ledger.SinkEnd{
+			Created: testNow.Add(-time.Hour), Finished: finished, MemoryLimitBytes: 1 << 30, ReservedGiBMinutes: 4,
+		}},
+	}}
+	var doc struct {
+		End map[string]json.RawMessage `json:"end"`
+	}
+	if err := json.Unmarshal([]byte(mustJSON(t, r)), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if v, ok := doc.End["state"]; ok {
+		t.Errorf("end.state is %s; want it left out", v)
+	}
+	var sink map[string]json.RawMessage
+	if err := json.Unmarshal(doc.End["sink"], &sink); err != nil {
+		t.Fatal(err)
+	}
+	if v, ok := sink["used_gib_minutes"]; ok {
+		t.Errorf("end.sink.used_gib_minutes is %s; want it left out", v)
+	}
+	if string(sink["reserved_gib_minutes"]) != "4" {
+		t.Errorf("end.sink = %s; want reserved_gib_minutes 4", doc.End["sink"])
+	}
+
+	// Given, they are there.
+	r.End.State, r.End.Sink.UsedGiBMinutes = "Exited", 1.5
+	if got := mustJSON(t, r); !strings.Contains(got, `"state":"Exited"`) || !strings.Contains(got, `"used_gib_minutes":1.5`) {
+		t.Errorf("run = %s; want end.state and end.sink.used_gib_minutes", got)
+	}
+}
+
+// A sink that was not asked has why in skipped and no error; one that was
+// asked and failed has why in error and no skipped.
+func TestSinkStatusJSON(t *testing.T) {
+	for _, c := range []struct {
+		s          SinkStatus
+		has, lacks string
+	}{
+		{SinkStatus{Skipped: "not asked (--no-sink)"}, `"skipped":"not asked (--no-sink)"`, `"error"`},
+		{SinkStatus{Name: "collector", Asked: true, Error: "the sink did not answer within 10s"}, `"error":"the sink did not answer within 10s"`, `"skipped"`},
+		{SinkStatus{Name: "collector", Asked: true, Answered: true}, `"answered":true`, `"error"`},
+	} {
+		got := mustJSON(t, c.s)
+		if !strings.Contains(got, c.has) || strings.Contains(got, c.lacks) {
+			t.Errorf("%+v is %s; want %s and no %s", c.s, got, c.has, c.lacks)
+		}
+	}
+}
+
+// A runner the sink said nothing of has every field the sink gives null,
+// its state too.
+func TestHealthJSONWhenTheSinkIsSilent(t *testing.T) {
+	f := &fakeLaptop{
+		sink: "collector",
+		info: healthInfo(nil, testNow.Add(10*time.Hour), testNow.Add(30*24*time.Hour)),
+		answer: func(context.Context, sinkquery.Request) ([]byte, error) {
+			return nil, context.DeadlineExceeded
+		},
+	}
+	hl, err := newTestHoard(t, f, testNow).Health(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Runners []map[string]json.RawMessage `json:"runners"`
+	}
+	if err := json.Unmarshal([]byte(mustJSON(t, hl)), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if len(doc.Runners) == 0 {
+		t.Fatalf("health = %s; want runners", mustJSON(t, hl))
+	}
+	for _, r := range doc.Runners {
+		for _, key := range []string{"state", "last_heartbeat", "age_seconds", "hoardable_bytes"} {
+			if v, ok := r[key]; !ok || string(v) != "null" {
+				t.Errorf("runner %s: %s is %s (present %v); want null", r["name"], key, v, ok)
+			}
+		}
+	}
+}

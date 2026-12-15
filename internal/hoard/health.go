@@ -5,6 +5,7 @@ package hoard
 
 import (
 	"context"
+	"encoding/json"
 	"math"
 	"time"
 
@@ -13,9 +14,9 @@ import (
 
 // The states of a runner.
 const (
-	RunnerUp    = "up"
-	RunnerQuiet = "quiet" // no heartbeat for more than QuietAfter: asleep or off
-	RunnerLost  = "lost"  // quiet with a run in flight
+	RunnerUp    RunnerState = "up"
+	RunnerQuiet RunnerState = "quiet" // no heartbeat for more than QuietAfter: asleep or off
+	RunnerLost  RunnerState = "lost"  // quiet with a run in flight
 )
 
 // Health is `hoard --json`, and later GET /v1/hoard.
@@ -26,10 +27,22 @@ type Health struct {
 	Laptop  LaptopHealth   `json:"laptop"`
 }
 
+// RunnerState is a runner's state: RunnerUp, RunnerQuiet, RunnerLost, or
+// "" when the sink did not answer, which JSON gives as null, as it does the
+// other fields the sink gives.
+type RunnerState string
+
+func (s RunnerState) MarshalJSON() ([]byte, error) {
+	if s == "" {
+		return []byte("null"), nil
+	}
+	return json.Marshal(string(s))
+}
+
 type RunnerHealth struct {
 	Name string `json:"name"`
-	// State is absent when the sink did not answer.
-	State string `json:"state,omitempty"`
+	// State is "", null in JSON, when the sink did not answer.
+	State RunnerState `json:"state"`
 	// LastHeartbeat and AgeSeconds are null when the sink has no heartbeat
 	// from the runner in the last 7 days, or did not answer.
 	LastHeartbeat  *Time    `json:"last_heartbeat"`

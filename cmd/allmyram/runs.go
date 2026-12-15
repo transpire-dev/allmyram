@@ -166,9 +166,13 @@ func printRuns(stdout, stderr io.Writer, list hoard.RunList, asJSON bool) int {
 		case r.Submit != nil:
 			command = strings.Join(r.Submit.Command, " ")
 		}
+		// An ended run's peak, or a running or unknown one's memory so far.
 		memory := "-"
-		if r.MemoryBytes != nil {
-			memory = client.FormatBytes(*r.MemoryBytes)
+		switch {
+		case r.PeakMemoryBytes != nil:
+			memory = client.FormatBytes(*r.PeakMemoryBytes)
+		case r.Live != nil:
+			memory = client.FormatBytes(r.Live.MemoryBytes)
 		}
 		cells := []string{
 			runWhenText(r), orDash(r.Runner), runStateText(r), runIDText(r.Run),
