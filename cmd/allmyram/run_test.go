@@ -843,6 +843,46 @@ func TestRunComposeFile(t *testing.T) {
 	}
 }
 
+// The ledger's service and Compose files come from the run's Compose job,
+// with the files named from the repo's top level.
+func TestRunComposeServiceAndFilesForTheLedger(t *testing.T) {
+	repoWith(t, map[string]string{
+		"compose.yaml":          "services:\n  job:\n    image: a\n  web:\n    image: w\n",
+		"compose.allmyram.yaml": "services:\n  job:\n    image: b\n",
+		"ci/c.yaml":             "services:\n  web:\n    image: c\n",
+		"sub/.keep":             "",
+	})
+	t.Chdir("sub")
+	parse := func(args ...string) runOptions {
+		t.Helper()
+		var stderr bytes.Buffer
+		opts, code, ok := parseRunFlags(args, &stderr)
+		if !ok {
+			t.Fatalf("parseRunFlags %q refused (%d): %s", args, code, stderr.String())
+		}
+		return opts
+	}
+	for _, c := range []struct {
+		args    []string
+		service string
+		files   []string
+	}{
+		{[]string{"--runner", "smaug", "--", "true"}, "job", []string{"compose.yaml", "compose.allmyram.yaml"}},
+		{[]string{"--runner", "smaug", "--service", "web", "--compose-file", "../ci/c.yaml", "--", "true"}, "web", []string{"ci/c.yaml"}},
+		{[]string{"--runner", "smaug", "--no-compose", "--image", "alpine", "--", "true"}, "", nil},
+	} {
+		opts := parse(c.args...)
+		if opts.service != c.service || !reflect.DeepEqual(opts.composeFiles, c.files) {
+			t.Errorf("%q: service %q, Compose files %q; want %q and %q", c.args, opts.service, opts.composeFiles, c.service, c.files)
+		}
+	}
+	// Compose files with no job service, and --image: the job is the flags'.
+	repoWith(t, map[string]string{"compose.yaml": "services:\n  db:\n    image: postgres:18\n"})
+	if opts := parse("--runner", "smaug", "--image", "x", "--", "true"); opts.service != "" || opts.composeFiles != nil {
+		t.Errorf("no job service: service %q, Compose files %q; want neither", opts.service, opts.composeFiles)
+	}
+}
+
 func TestMergePads(t *testing.T) {
 	uv := job.Pad{Name: "uv-cache", Scope: job.PadGlobal, Path: "/cache/uv", SoftMaxBytes: 10 << 30}
 	ro := job.Pad{Name: "ref", Scope: job.PadRepo, Path: "/ref", ReadOnly: true}

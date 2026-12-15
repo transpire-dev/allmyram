@@ -340,7 +340,7 @@ With `--json`, each line is one object. Control characters in the table show as 
 | `runner` | the runner |
 | `state` | `no_reply`, `started` or `ended` |
 | `submitted`, `started`, `ended` | times of the submit, the runner's answer and the end |
-| `submit` | what was submitted: `repo_path`, `repo_key`, `origin`, `branch`, `snapshot`, `image`, `entrypoint`, `command`, `command_truncated`, `services` (each `name` and `image`), `limits`, `time_limit_seconds`, `gpu` and `client_version` |
+| `submit` | what was submitted: `repo_path`, `repo_key`, `origin`, `branch`, `snapshot`, `service` and `compose_files` (the Compose service and files the job came from, the files from the repo's top level; absent for a job from the flags alone), `image`, `entrypoint`, `command`, `command_truncated`, `services` (each `name` and `image`), `limits`, `time_limit_seconds`, `gpu` and `client_version` |
 | `end` | how it ended: `state`, `reason`, `exit_code`, `detail`, `detail_truncated`, `usage` (as in [`status` output](#allmyram-status-output)) and `from`. A failure detail over 1 KiB is cut to 1 KiB, and `detail_truncated` is then true |
 
 The ledger is the directory `ledger/` in the config directory, mode 0700,

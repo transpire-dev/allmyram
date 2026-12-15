@@ -282,22 +282,23 @@ func (c *Client) record(line ledger.Line) {
 // path and origin, so a hung git cannot hold up the submit for long.
 var repoDetailsTimeout = 5 * time.Second
 
-// submitRecord is the ledger's account of the job submitted from dir as
+// submitRecord is the ledger's account of the job req submitted as
 // snapshot sha. A repo detail that cannot be found is left empty: the
 // record never stops a run.
-func submitRecord(ctx context.Context, dir string, j job.Job, repo, branch, sha string) *ledger.Submit {
+func submitRecord(ctx context.Context, req RunRequest, repo, branch, sha string) *ledger.Submit {
 	// An interrupt here still lets the submit go, so it must not blank
 	// what the ledger says of it.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), repoDetailsTimeout)
 	defer cancel()
-	s := ledger.SubmitOf(j)
-	if top, err := snapshot.TopLevel(ctx, dir); err == nil {
+	s := ledger.SubmitOf(req.Job)
+	if top, err := snapshot.TopLevel(ctx, req.Dir); err == nil {
 		s.RepoPath = top
 	}
-	if origin, err := snapshot.OriginURL(ctx, dir); err == nil {
+	if origin, err := snapshot.OriginURL(ctx, req.Dir); err == nil {
 		s.Origin = origin
 	}
 	s.RepoKey, s.Branch, s.Snapshot, s.ClientVersion = repo, branch, sha, version.Version()
+	s.Service, s.ComposeFiles = req.Service, req.ComposeFiles
 	return s
 }
 
@@ -859,6 +860,12 @@ type RunRequest struct {
 	Dir  string  // inside the git working tree to snapshot
 	Job  job.Job // the job to run on the snapshot
 	Self string  // the allmyram executable, which git runs as its ssh
+
+	// Service and ComposeFiles name the Compose service and files the job
+	// came from, the files from the repo's top level; empty for a job from
+	// the flags alone. Only the ledger records them; the runner gets the job.
+	Service      string
+	ComposeFiles []string
 }
 
 // Run snapshots the working tree, sends it to the runner, runs the job and
@@ -905,7 +912,7 @@ func (c *Client) Run(ctx context.Context, req RunRequest, stdout, stderr io.Writ
 	}
 	// Recorded before sending: a run whose submit reply is lost still has
 	// its submit in the ledger.
-	c.record(ledger.Line{Kind: ledger.KindSubmit, Key: key, Submit: submitRecord(ctx, req.Dir, req.Job, repo, branch, sha)})
+	c.record(ledger.Line{Kind: ledger.KindSubmit, Key: key, Submit: submitRecord(ctx, req, repo, branch, sha)})
 	f := &follower{c: c, key: key, stdout: stdout, stderr: stderr, offsets: map[string]int64{}}
 	// The runner starts the run (the image pull included) before it
 	// answers, so an interrupt here must not drop the submit: the run would

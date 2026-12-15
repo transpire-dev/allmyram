@@ -254,6 +254,11 @@ type runOptions struct {
 	verbose, dryRun bool
 	dir             string // the working directory, where the snapshot and Compose discovery start
 	job             job.Job
+	// service and composeFiles name the Compose service and files the job
+	// came from, the files from the repo's top level; empty when the job
+	// is the flags' alone.
+	service      string
+	composeFiles []string
 }
 
 // parseRunFlags parses `allmyram run`'s arguments and builds the job from
@@ -392,9 +397,10 @@ flags:
 		wd = &clean
 	}
 	var j job.Job
+	var fromFiles []string
 	fromCompose := false
 	if !*noCompose {
-		j, fromCompose, err = composeJob(context.Background(), compose.Options{
+		j, fromFiles, fromCompose, err = composeJob(context.Background(), compose.Options{
 			Dir: dir, Files: composeFiles, Service: *service, Command: fs.Args(), WorkingDir: wd,
 		}, given["service"], given["image"], stderr)
 		if err != nil {
@@ -437,7 +443,11 @@ flags:
 	if err := j.Validate(); err != nil {
 		return usage("%v", err)
 	}
-	return runOptions{config: *config, runner: *runner, verbose: *verbose, dryRun: *dryRun, dir: dir, job: j}, 0, true
+	opts = runOptions{config: *config, runner: *runner, verbose: *verbose, dryRun: *dryRun, dir: dir, job: j}
+	if fromCompose {
+		opts.service, opts.composeFiles = *service, fromFiles
+	}
+	return opts, 0, true
 }
 
 // composeJob builds the job from the Compose files opts finds or names, in
@@ -445,10 +455,11 @@ flags:
 // fromCompose is false when the job is to come from the flags alone: there
 // are no Compose files, or they have no job service and --image (imageGiven)
 // was given without --service (serviceGiven), which composeJob says on
-// stderr.
-func composeJob(ctx context.Context, opts compose.Options, serviceGiven, imageGiven bool, stderr io.Writer) (j job.Job, fromCompose bool, err error) {
+// stderr. files are the Compose files the job came from, named from the
+// repo's top level.
+func composeJob(ctx context.Context, opts compose.Options, serviceGiven, imageGiven bool, stderr io.Writer) (j job.Job, files []string, fromCompose bool, err error) {
 	if opts.RepoTop, err = snapshot.TopLevel(ctx, opts.Dir); err != nil {
-		return job.Job{}, false, err
+		return job.Job{}, nil, false, err
 	}
 	res, err := compose.Load(ctx, opts)
 	for _, w := range res.Warnings {
@@ -457,31 +468,31 @@ func composeJob(ctx context.Context, opts compose.Options, serviceGiven, imageGi
 	var notFound *compose.ServiceNotFoundError
 	switch {
 	case err == nil:
-		return res.Job, true, nil
+		return res.Job, repoRelative(opts.RepoTop, res.Files), true, nil
 	case errors.Is(err, compose.ErrNoCompose):
 		if serviceGiven {
-			return job.Job{}, false, fmt.Errorf("--service %q: no Compose files found in this repo", opts.Service)
+			return job.Job{}, nil, false, fmt.Errorf("--service %q: no Compose files found in this repo", opts.Service)
 		}
-		return job.Job{}, false, nil
+		return job.Job{}, nil, false, nil
 	case errors.As(err, &notFound):
-		files := repoRelative(opts.RepoTop, notFound.Files)
+		files := strings.Join(repoRelative(opts.RepoTop, notFound.Files), ", ")
 		switch {
 		case serviceGiven:
-			return job.Job{}, false, fmt.Errorf("no service %q in %s", notFound.Service, files)
+			return job.Job{}, nil, false, fmt.Errorf("no service %q in %s", notFound.Service, files)
 		case imageGiven:
 			fmt.Fprintf(stderr, "allmyram run: found Compose files (%s) but no service named %q; running --image without services\n", files, notFound.Service)
-			return job.Job{}, false, nil
+			return job.Job{}, nil, false, nil
 		default:
-			return job.Job{}, false, fmt.Errorf("no service %q in %s; name one with --service, or pass --image to run without services", notFound.Service, files)
+			return job.Job{}, nil, false, fmt.Errorf("no service %q in %s; name one with --service, or pass --image to run without services", notFound.Service, files)
 		}
 	default:
-		return job.Job{}, false, err
+		return job.Job{}, nil, false, err
 	}
 }
 
-// repoRelative lists files by their paths from the repo's top level, as the
+// repoRelative names files by their paths from the repo's top level, as the
 // user knows them; a file it can't place there keeps its path.
-func repoRelative(top string, files []string) string {
+func repoRelative(top string, files []string) []string {
 	resolve := func(p string) string {
 		if real, err := filepath.EvalSymlinks(p); err == nil {
 			return real
@@ -496,7 +507,7 @@ func repoRelative(top string, files []string) string {
 			names[i] = filepath.ToSlash(rel)
 		}
 	}
-	return strings.Join(names, ", ")
+	return names
 }
 
 func runRun(args []string, stdout, stderr io.Writer) int {
@@ -529,7 +540,9 @@ func runRun(args []string, stdout, stderr io.Writer) int {
 	intr := client.NotifyInterrupts()
 	defer intr.Stop()
 	c.AbortWaitOn(intr.Abort)
-	return c.Run(intr.Cancel, client.RunRequest{Dir: opts.dir, Job: opts.job, Self: self}, stdout, stderr)
+	return c.Run(intr.Cancel, client.RunRequest{
+		Dir: opts.dir, Job: opts.job, Self: self, Service: opts.service, ComposeFiles: opts.composeFiles,
+	}, stdout, stderr)
 }
 
 // printNotices tells the user what to know about the job before it runs.

@@ -197,6 +197,46 @@ func TestRunRecordsNoEnv(t *testing.T) {
 	}
 }
 
+// A job from Compose records its service and Compose files; one from the
+// flags alone records neither.
+func TestRunRecordsComposeServiceAndFiles(t *testing.T) {
+	g := newRig(t)
+	g.writeLog()
+	g.exited(0)
+	dir := workRepo(t, map[string]string{"a.txt": "a\n"})
+	var stdout, stderr lockedBuffer
+	files := []string{"compose.yaml", "ci/compose.allmyram.yaml"}
+	req := RunRequest{Dir: dir, Job: testJob(), Self: os.Args[0], Service: "web", ComposeFiles: files}
+	if code := g.client(runnerName).Run(context.Background(), req, &stdout, &stderr); code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr.String())
+	}
+	if code := g.client(runnerName).Run(context.Background(), RunRequest{Dir: dir, Job: testJob(), Self: os.Args[0]}, &stdout, &stderr); code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr.String())
+	}
+	lines, all := g.readLedger()
+	var submits []ledger.Line
+	for _, l := range lines {
+		if l.Kind == ledger.KindSubmit {
+			submits = append(submits, l)
+		}
+	}
+	if len(submits) != 2 || submits[0].Submit == nil || submits[1].Submit == nil {
+		t.Fatalf("ledger %+v; want two submit lines", lines)
+	}
+	if s := submits[0].Submit; s.Service != "web" || !reflect.DeepEqual(s.ComposeFiles, files) {
+		t.Errorf("Compose submit: service %q, compose files %q; want web and %q", s.Service, s.ComposeFiles, files)
+	}
+	if s := submits[1].Submit; s.Service != "" || s.ComposeFiles != nil {
+		t.Errorf("flags-only submit: service %q, compose files %q; want neither", s.Service, s.ComposeFiles)
+	}
+	if n := bytes.Count(all, []byte(`"service":`)); n != 1 {
+		t.Errorf("the ledger names a service %d times, want once: %s", n, all)
+	}
+	if n := bytes.Count(all, []byte(`"compose_files":`)); n != 1 {
+		t.Errorf("the ledger lists Compose files %d times, want once: %s", n, all)
+	}
+}
+
 func TestRunRecordsOriginWithoutCredentials(t *testing.T) {
 	g := newRig(t)
 	g.writeLog()
@@ -343,7 +383,7 @@ func TestSubmitRecordIgnoresAnInterrupt(t *testing.T) {
 	testGit(t, dir, "remote", "add", "origin", "https://example.org/x.git")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	s := submitRecord(ctx, dir, testJob(), "rk", "main", "sha")
+	s := submitRecord(ctx, RunRequest{Dir: dir, Job: testJob()}, "rk", "main", "sha")
 	if s.RepoPath != dir || s.Origin != "https://example.org/x.git" {
 		t.Errorf("repo path %q, origin %q; want %q and https://example.org/x.git", s.RepoPath, s.Origin, dir)
 	}
@@ -374,7 +414,7 @@ func TestSubmitRecordBoundsAHungGit(t *testing.T) {
 	defer func(d time.Duration) { repoDetailsTimeout = d }(repoDetailsTimeout)
 	repoDetailsTimeout = time.Second // long enough for the fake git to fork
 	start := time.Now()
-	s := submitRecord(context.Background(), t.TempDir(), testJob(), "rk", "main", "sha")
+	s := submitRecord(context.Background(), RunRequest{Dir: t.TempDir(), Job: testJob()}, "rk", "main", "sha")
 	if took := time.Since(start); took > 5*time.Second {
 		t.Errorf("submitRecord took %v with a hung git", took)
 	}

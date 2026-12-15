@@ -68,6 +68,8 @@ type Submit struct {
 	Origin           string     `json:"origin,omitempty"`
 	Branch           string     `json:"branch,omitempty"`
 	Snapshot         string     `json:"snapshot"`
+	Service          string     `json:"service,omitempty"`       // the Compose service the job ran in
+	ComposeFiles     []string   `json:"compose_files,omitempty"` // from the repo's top level
 	Image            string     `json:"image"`
 	Entrypoint       *[]string  `json:"entrypoint,omitempty"`
 	Command          []string   `json:"command"`
