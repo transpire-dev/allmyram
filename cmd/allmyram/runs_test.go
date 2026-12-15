@@ -382,6 +382,8 @@ func TestRunsRepoName(t *testing.T) {
 		{"git@[2001:db8::1]:x.git", "", "x"},
 		{"[2001:db8::1]:team/x.git", "", "x"},
 		{"git@example.org:project[old].git", "", "project[old]"},
+		{"[2001:db8::1]:project@old.git", "", "project@old"},
+		{"git@example.org:project@old.git", "", "project@old"},
 		{"/srv/project/.git", "/home/me/src/y", "y"},
 		{"", "/home/me/src/y", "y"},
 		{"", "", "-"},

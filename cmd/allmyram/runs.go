@@ -222,9 +222,11 @@ func originPath(origin string) string {
 	// brackets, [user@][host]:path, may hold ":" itself. Anything else is a
 	// local path.
 	hostEnd := 0
+	// A user comes before the first ":", which a bracketed host can hold, so
+	// an origin that starts with "[" has no user.
 	host := origin
-	if _, h, ok := strings.Cut(origin, "@"); ok {
-		host = h
+	if at, colon := strings.Index(origin, "@"), strings.Index(origin, ":"); !strings.HasPrefix(origin, "[") && at >= 0 && at < colon {
+		host = origin[at+1:]
 	}
 	if close := strings.Index(host, "]:"); strings.HasPrefix(host, "[") && close > 0 {
 		hostEnd = len(origin) - len(host) + close
