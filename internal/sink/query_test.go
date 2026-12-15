@@ -225,9 +225,13 @@ func TestQueryUsage(t *testing.T) {
 		h := hb(time.Now().Add(-ago), 1<<30)
 		h.HoardableGiBMinutes, h.IdleCoreMinutes = 60, 30
 		d.heartbeat("alpha", h)
+		// A runner restarting with a backlog sends batches the sink already
+		// stored; a record stored twice counts once.
+		d.heartbeat("alpha", h)
 	}
 	e := runEnd(1, time.Now().Add(-5*time.Minute))
 	e.UsedGiBMinutes, e.ReservedGiBMinutes, e.CoreMinutes = 30, 60, 15
+	d.runEnd("alpha", e)
 	d.runEnd("alpha", e)
 
 	rows := query[sinkquery.UsageRow](t, d.querier(), sinkquery.Request{Name: sinkquery.Usage, Hours: 1})
@@ -494,7 +498,7 @@ func TestQueryStopsWithItsContext(t *testing.T) {
 	script := filepath.Join(dir, "duckdb")
 	// exec, so no child outlives the killed process holding its stdout; the
 	// full path, since DuckDB's environment has no PATH.
-	must(t, os.WriteFile(script, []byte("#!/bin/sh\necho $$ > "+pidFile+"\nexec /bin/sleep 30\n"), 0o755))
+	must(t, os.WriteFile(script, []byte("#!/bin/sh\necho $$ > '"+pidFile+"'\nexec /bin/sleep 30\n"), 0o755))
 	q := &Querier{Dir: t.TempDir(), DuckDB: script}
 
 	// A shell slow to start (the first process a test binary starts, on
@@ -552,7 +556,7 @@ func TestSinkSQLByHand(t *testing.T) {
 	d.heartbeat("alpha", h)
 	d.runEnd("alpha", runEnd(1, at))
 
-	script := "set variable sink_dir = '" + d.dir + "';\n" + deploy.SinkSQL +
+	script := "set variable sink_dir = " + sqlString(d.dir) + ";\n" + deploy.SinkSQL +
 		"\nfrom runners; from jobs(24); from usage(24); from active;\n"
 	cmd := exec.Command(sinktest.DuckDB(t), "-no-init", "-bail")
 	cmd.Stdin = strings.NewReader(script)

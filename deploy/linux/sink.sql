@@ -195,15 +195,26 @@ order by runner, run_id;
 -- hours, how much jobs used. hoardable and idle come from heartbeats; used
 -- and reserved from the runs that ended in the window, so a long run counts
 -- in the window it ends in. api_usage, for `allmyram sink`, has the figures
--- unrounded; usage, below it, rounds them to read.
+-- unrounded; usage, below it, rounds them to read. A runner restarting with
+-- a backlog can send batches the sink already stored, so each heartbeat
+-- interval (runner, metric, start and end) and each run end counts once.
 create or replace macro api_usage(hours) as table
-with idle as (
+with intervals as (
+    select distinct on (runner, name, start_time, time) runner, name, value
+    from metric_points
+    where time > now() - to_hours(cast(hours as bigint))
+),
+idle as (
     select runner,
            sum(value) filter (where name = 'allmyram.host.memory.hoardable_gib_minutes') / 60 as hoardable_gib_h,
            sum(value) filter (where name = 'allmyram.host.cpu.idle_core_minutes') / 60 as idle_core_h
-    from metric_points
-    where time > now() - to_hours(cast(hours as bigint))
+    from intervals
     group by runner
+),
+ends as (
+    select distinct on (run_id) runner, used_gib_minutes, reserved_gib_minutes, core_minutes
+    from run_ends
+    where finished > now() - to_hours(cast(hours as bigint))
 ),
 used as (
     select runner,
@@ -211,8 +222,7 @@ used as (
            sum(used_gib_minutes) / 60 as used_gib_h,
            sum(reserved_gib_minutes) / 60 as reserved_gib_h,
            sum(core_minutes) / 60 as used_core_h
-    from run_ends
-    where finished > now() - to_hours(cast(hours as bigint))
+    from ends
     group by runner
 )
 select cast(runner as varchar) as runner,

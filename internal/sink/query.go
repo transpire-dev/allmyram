@@ -252,7 +252,7 @@ func (q *Querier) runScript(ctx context.Context, req sinkquery.Request, files qu
 		return duckRun{}, fmt.Errorf("the answer was too large: more than %d bytes", answerCap)
 	case ctx.Err() != nil:
 		return duckRun{}, ctx.Err()
-	case errors.Is(err, exec.ErrNotFound), errors.Is(err, fs.ErrNotExist), errors.Is(err, fs.ErrPermission):
+	case errors.Is(err, exec.ErrNotFound), errors.Is(err, exec.ErrDot), errors.Is(err, fs.ErrNotExist), errors.Is(err, fs.ErrPermission):
 		return duckRun{}, noDuckDB(path)
 	case errors.As(err, &exit):
 		msg, _, _ := strings.Cut(strings.TrimSpace(stderr.buf.String()), "\n")
