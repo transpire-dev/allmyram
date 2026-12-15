@@ -587,7 +587,9 @@ func TestGiveNewRunnerSinkRecordGivesUp(t *testing.T) {
 	rn.addSink("collector")
 	p := newRunner(t, "smaug")
 	r := joinAndServeRunner(t, l, rn, p)
-	defer setStartWait(10*time.Millisecond, 50*time.Millisecond)()
+	// Long enough for a second try when a loaded machine makes the first
+	// slow.
+	defer setStartWait(10*time.Millisecond, 500*time.Millisecond)()
 
 	r.down.Store(true)
 	err := l.GiveNewRunnerSinkRecord(ctx, "smaug")

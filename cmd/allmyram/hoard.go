@@ -1,0 +1,163 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"strings"
+	"text/tabwriter"
+	"time"
+
+	"allmyram.org/internal/client"
+	"allmyram.org/internal/hoard"
+	"allmyram.org/internal/sinkquery"
+)
+
+// sinkQueryBudget is all the time sink-query gives the sink, connecting
+// included.
+const sinkQueryBudget = 30 * time.Second
+
+func runHoard(args []string, stdout, stderr io.Writer) int {
+	fs := newFlagSet("hoard", fmt.Sprintf("to see the health of the hoard: each runner's state (up, quiet: asleep or off, or lost: quiet with a run in flight), its last heartbeat, hoardable bytes and runs in flight, as the sink knows them, and the host certificates, the day key and the client certificate, as the laptop's own files say. It asks the sink for at most %s and never prompts.", hoard.SinkBudget), stderr)
+	configPath := configFlag(fs)
+	asJSON := fs.Bool("json", false, "print the health as one JSON object")
+	if code, ok := parseFlags(fs, args); !ok {
+		return code
+	}
+	h, err := openHoard(*configPath)
+	if err == nil {
+		var health hoard.Health
+		if health, err = h.Health(context.Background()); err == nil {
+			return printHoard(stdout, health, *asJSON, time.Now())
+		}
+	}
+	fmt.Fprintf(stderr, "allmyram hoard: %v\n", err)
+	return 1
+}
+
+// printHoard writes h as one JSON object, or as a table of the runners
+// followed by a line for the sink and one for the laptop. now decides which
+// heartbeats were today.
+func printHoard(stdout io.Writer, h hoard.Health, asJSON bool, now time.Time) int {
+	if asJSON {
+		if err := json.NewEncoder(stdout).Encode(h); err != nil {
+			return 1
+		}
+		return 0
+	}
+	tw := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(tw, "RUNNER\tSTATE\tHEARTBEAT\tHOARDABLE\tRUNS\tHOST CERT")
+	for _, r := range h.Runners {
+		state, beat, runs := "unknown", "-", "-"
+		switch r.State {
+		case hoard.RunnerUp:
+			state, runs = r.State, "idle"
+			if r.LastHeartbeat != nil {
+				beat = r.LastHeartbeat.Local().Format("15:04:05")
+			}
+			if n := len(r.ActiveRuns); n > 0 {
+				runs = fmt.Sprintf("%d running", n)
+			}
+		case hoard.RunnerQuiet:
+			state, beat = r.State, "asleep or off, "+lastSeenText(r.LastHeartbeat, now)
+		case hoard.RunnerLost:
+			state, beat = r.State, lastSeenText(r.LastHeartbeat, now)
+			runs = fmt.Sprintf("%d unknown", len(r.ActiveRuns))
+			if r.LastHeartbeat != nil {
+				runs += " since " + r.LastHeartbeat.Local().Format("15:04")
+			}
+		}
+		hoardable := "-"
+		if r.HoardableBytes != nil {
+			hoardable = client.FormatBytes(*r.HoardableBytes)
+		}
+		cells := []string{r.Name, state, beat, hoardable, runs, certText(r.HostCert, now)}
+		for i := range cells {
+			cells[i] = displayText(cells[i])
+		}
+		fmt.Fprintln(tw, strings.Join(cells, "\t"))
+	}
+	if err := tw.Flush(); err != nil {
+		return 1
+	}
+
+	switch s := h.Sink; {
+	case !s.Asked:
+		fmt.Fprintln(stdout, "sink: none")
+	default:
+		sink := "sink"
+		if s.Name != "" {
+			sink += " " + s.Name
+		}
+		said := "answered"
+		if !s.Answered {
+			said = "did not answer: " + s.Error
+		}
+		fmt.Fprintln(stdout, displayText(fmt.Sprintf("%s: %s; host certificate %s", sink, said, certText(s.HostCert, now))))
+	}
+	fmt.Fprintf(stdout, "laptop: day key %s; client certificate %s\n", certText(h.Laptop.DayKey, now), certText(h.Laptop.ClientCert, now))
+	return 0
+}
+
+// lastSeenText is "last seen 15:04", with the date when it was not today
+// (by now), or "not seen in 7 days" when the sink has no heartbeat.
+func lastSeenText(beat *time.Time, now time.Time) string {
+	if beat == nil {
+		return "not seen in 7 days"
+	}
+	at := beat.Local()
+	if y, m, d := at.Date(); now.Local().Year() != y || now.Local().Month() != m || now.Local().Day() != d {
+		return "last seen " + at.Format("2006-01-02 15:04")
+	}
+	return "last seen " + at.Format("15:04")
+}
+
+// certText is when a certificate ends, as describeExpiry says it, or "not
+// seen yet".
+func certText(c hoard.Cert, now time.Time) string {
+	if c.Expires == nil {
+		return "not seen yet"
+	}
+	return describeExpiry(*c.Expires, now)
+}
+
+// runSinkQuery sends the sink one of its named queries, checked first, and
+// prints the rows it answers with as they came.
+func runSinkQuery(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	fs := newFlagSetWithArgs("sink-query", "NAME [ARG...]", fmt.Sprintf("to run one of the sink's named queries and print its rows, one JSON object a line, as the sink sent them: runners, active, runs [HOURS] (with the run IDs on stdin, one a line), usage HOURS, or output RUN [STDOUT_OFFSET STDERR_OFFSET [HOURS]]. It gives the sink %s and never prompts.", sinkQueryBudget), stderr)
+	configPath := configFlag(fs)
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	req, err := sinkquery.Parse(fs.Args(), stdin)
+	if err != nil {
+		fmt.Fprintf(stderr, "allmyram sink-query: %v\n", err)
+		return 2
+	}
+	h, err := openHoard(*configPath)
+	if err != nil {
+		fmt.Fprintf(stderr, "allmyram sink-query: %v\n", err)
+		return 1
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), sinkQueryBudget)
+	defer cancel()
+	rows, err := h.SinkQuery(ctx, req)
+	if errors.Is(err, context.DeadlineExceeded) {
+		err = fmt.Errorf("the sink did not answer within %s (%w)", sinkQueryBudget, err)
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "allmyram sink-query: %v\n", err)
+		return 1
+	}
+	if _, err := stdout.Write(rows); err != nil {
+		fmt.Fprintf(stderr, "allmyram sink-query: %v\n", err)
+		return 1
+	}
+	return 0
+}

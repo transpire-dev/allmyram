@@ -1,0 +1,209 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"allmyram.org/internal/hoard"
+)
+
+// hoardNow is the laptop's clock in the hoard tests: midday, so an hour
+// either side is the same day.
+var hoardNow = time.Date(2026, 12, 15, 12, 0, 0, 0, time.Local)
+
+// testHealth has an up runner with two runs in flight, a quiet runner last
+// seen today, one never seen, a lost runner with one run in flight, and a
+// sink that answered.
+func testHealth() hoard.Health {
+	upBeat, quietBeat, lostBeat := hoardNow.Add(-10*time.Second), hoardNow.Add(-90*time.Minute), hoardNow.Add(-20*time.Minute)
+	cert := func(d time.Duration) hoard.Cert {
+		t := hoardNow.Add(d)
+		days := int(d / (24 * time.Hour))
+		return hoard.Cert{Expires: &t, DaysLeft: &days}
+	}
+	return hoard.Health{
+		Time: hoardNow,
+		Runners: []hoard.RunnerHealth{
+			{Name: "alpha", State: hoard.RunnerUp, LastHeartbeat: &upBeat, AgeSeconds: ptr(10.0), HoardableBytes: ptr(int64(44_238_372_864)),
+				ActiveRuns: []hoard.ActiveRun{{RunID: "r-00000000000000a1"}, {RunID: "r-00000000000000a2"}}, HostCert: cert(30 * 24 * time.Hour)},
+			{Name: "bravo", State: hoard.RunnerQuiet, LastHeartbeat: &quietBeat, AgeSeconds: ptr(5400.0), ActiveRuns: []hoard.ActiveRun{}, HostCert: cert(29 * 24 * time.Hour)},
+			{Name: "charlie", State: hoard.RunnerQuiet, ActiveRuns: []hoard.ActiveRun{}},
+			{Name: "delta", State: hoard.RunnerLost, LastHeartbeat: &lostBeat, AgeSeconds: ptr(1200.0),
+				ActiveRuns: []hoard.ActiveRun{{RunID: "r-00000000000000d1"}}, HostCert: cert(28 * 24 * time.Hour)},
+		},
+		Sink: hoard.SinkHealth{
+			SinkStatus: hoard.SinkStatus{Name: "collector", Asked: true, Answered: true},
+			HostCert:   cert(80*24*time.Hour + 2*time.Hour),
+		},
+		Laptop: hoard.LaptopHealth{DayKey: cert(9*time.Hour + 12*time.Minute), ClientCert: cert(9*time.Hour + 12*time.Minute)},
+	}
+}
+
+// hoardLines prints h as a table and returns its lines, by their first word.
+func hoardLines(t *testing.T, h hoard.Health) (map[string]string, string) {
+	t.Helper()
+	var out bytes.Buffer
+	if code := printHoard(&out, h, false, hoardNow); code != 0 {
+		t.Fatalf("code %d", code)
+	}
+	lines := map[string]string{}
+	for _, l := range strings.Split(strings.TrimRight(out.String(), "\n"), "\n") {
+		first, _, _ := strings.Cut(l, " ")
+		lines[first] = l
+	}
+	return lines, out.String()
+}
+
+func TestPrintHoardTable(t *testing.T) {
+	lines, out := hoardLines(t, testHealth())
+	if f := strings.Fields(lines["RUNNER"]); strings.Join(f, " ") != "RUNNER STATE HEARTBEAT HOARDABLE RUNS HOST CERT" {
+		t.Errorf("header %q", lines["RUNNER"])
+	}
+	at := func(d time.Duration) string { return hoardNow.Add(d).Format("15:04") }
+	for name, want := range map[string][]string{
+		"alpha":   {" up ", hoardNow.Add(-10 * time.Second).Format("15:04:05"), "41.2 GiB", "2 running", "ends "},
+		"bravo":   {" quiet ", "asleep or off, last seen " + at(-90*time.Minute) + " ", "ends "},
+		"charlie": {" quiet ", "asleep or off, not seen in 7 days", "not seen yet"},
+		"delta":   {" lost ", "last seen " + at(-20*time.Minute) + " ", "1 unknown since " + at(-20*time.Minute)},
+		"sink":    {"sink collector: answered; host certificate " + describeExpiry(hoardNow.Add(80*24*time.Hour+2*time.Hour), hoardNow)},
+		"laptop:": {"laptop: day key " + describeExpiry(hoardNow.Add(9*time.Hour+12*time.Minute), hoardNow) + "; client certificate " + describeExpiry(hoardNow.Add(9*time.Hour+12*time.Minute), hoardNow)},
+	} {
+		for _, w := range want {
+			if !strings.Contains(lines[name], w) {
+				t.Errorf("line %q lacks %q\n%s", lines[name], w, out)
+			}
+		}
+	}
+	if strings.Contains(lines["delta"], "asleep") {
+		t.Errorf("a lost runner is not asleep: %q", lines["delta"])
+	}
+}
+
+func TestPrintHoardQuietRunnerSeenOnAnotherDay(t *testing.T) {
+	h := testHealth()
+	before := hoardNow.Add(-36 * time.Hour)
+	h.Runners[1].LastHeartbeat = &before
+	lines, _ := hoardLines(t, h)
+	if want := "asleep or off, last seen " + before.Format("2006-01-02 15:04"); !strings.Contains(lines["bravo"], want) {
+		t.Errorf("line %q lacks %q", lines["bravo"], want)
+	}
+}
+
+func TestPrintHoardWhenTheSinkDidNotAnswer(t *testing.T) {
+	h := testHealth()
+	for i := range h.Runners {
+		r := &h.Runners[i]
+		r.State, r.LastHeartbeat, r.AgeSeconds, r.HoardableBytes, r.ActiveRuns = "", nil, nil, nil, []hoard.ActiveRun{}
+	}
+	h.Sink.SinkStatus = hoard.SinkStatus{Name: "collector", Asked: true, Error: "the sink did not answer within 10s"}
+	lines, out := hoardLines(t, h)
+	for _, name := range []string{"alpha", "bravo", "charlie", "delta"} {
+		f := strings.Fields(lines[name])
+		if len(f) < 5 || f[1] != "unknown" || f[2] != "-" || f[3] != "-" || f[4] != "-" {
+			t.Errorf("line %q; want unknown and - for heartbeat, hoardable and runs", lines[name])
+		}
+	}
+	if !strings.Contains(lines["alpha"], "ends ") || !strings.Contains(lines["charlie"], "not seen yet") {
+		t.Errorf("the certificates are missing:\n%s", out)
+	}
+	if want := "sink collector: did not answer: the sink did not answer within 10s; host certificate ends "; !strings.HasPrefix(lines["sink"], want) {
+		t.Errorf("sink line %q, want it to start %q", lines["sink"], want)
+	}
+	if !strings.HasPrefix(lines["laptop:"], "laptop: day key ends ") {
+		t.Errorf("laptop line %q", lines["laptop:"])
+	}
+}
+
+func TestPrintHoardNoSink(t *testing.T) {
+	h := testHealth()
+	h.Sink = hoard.SinkHealth{SinkStatus: hoard.SinkStatus{Error: "the laptop has no sink"}}
+	for i := range h.Runners {
+		h.Runners[i].State = ""
+	}
+	lines, _ := hoardLines(t, h)
+	if lines["sink:"] != "sink: none" {
+		t.Errorf("sink line %q, want sink: none", lines["sink:"])
+	}
+}
+
+func TestPrintHoardJSON(t *testing.T) {
+	h := testHealth()
+	// JSON keeps the instant and its offset, not the Location.
+	h.Time = h.Time.UTC()
+	for i := range h.Runners {
+		r := &h.Runners[i]
+		if r.LastHeartbeat != nil {
+			r.LastHeartbeat = ptr(r.LastHeartbeat.UTC())
+		}
+		if r.HostCert.Expires != nil {
+			r.HostCert.Expires = ptr(r.HostCert.Expires.UTC())
+		}
+	}
+	for _, c := range []*hoard.Cert{&h.Sink.HostCert, &h.Laptop.DayKey, &h.Laptop.ClientCert} {
+		c.Expires = ptr(c.Expires.UTC())
+	}
+	var out bytes.Buffer
+	if code := printHoard(&out, h, true, hoardNow); code != 0 {
+		t.Fatalf("code %d", code)
+	}
+	if strings.Count(out.String(), "\n") != 1 || !strings.HasSuffix(out.String(), "\n") {
+		t.Fatalf("want one JSON object and a newline: %q", out.String())
+	}
+	var got hoard.Health
+	if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, h) {
+		t.Errorf("decoded\n%+v\nwant\n%+v", got, h)
+	}
+}
+
+func TestHoardOnABareDirectory(t *testing.T) {
+	config := ledgerConfig(t)
+	code, out, errs := runCmd(t, "hoard", "--config", config)
+	if code != 1 || out != "" || !strings.HasPrefix(errs, "allmyram hoard: ") || !strings.Contains(errs, "client.json") {
+		t.Errorf("code %d, stdout %q, stderr %q; want 1 naming client.json", code, out, errs)
+	}
+}
+
+func TestSinkQueryRefusesBadWords(t *testing.T) {
+	// The config's directory does not exist: a query that got past Parse
+	// would fail to open it and exit 1.
+	config := filepath.Join(t.TempDir(), "absent", "client.json")
+	for _, words := range [][]string{{"nope"}, {"usage"}, {}} {
+		code, out, errs := runCmd(t, append([]string{"sink-query", "--config", config}, words...)...)
+		if code != 2 || out != "" || !strings.HasPrefix(errs, "allmyram sink-query: query: ") {
+			t.Errorf("%v: code %d, stdout %q, stderr %q; want 2 with Parse's line", words, code, out, errs)
+		}
+	}
+	if _, err := os.Stat(filepath.Dir(config)); !os.IsNotExist(err) {
+		t.Errorf("the config directory was made: %v", err)
+	}
+}
+
+func TestSinkQueryWithoutASink(t *testing.T) {
+	config, _ := laptopWithDayKey(t, time.Hour)
+	code, out, errs := runCmd(t, "sink-query", "--config", config, "runners")
+	if code != 1 || out != "" || errs != "allmyram sink-query: the laptop has no sink\n" {
+		t.Errorf("code %d, stdout %q, stderr %q", code, out, errs)
+	}
+}
+
+func TestUsageListsHoardAndSinkQuery(t *testing.T) {
+	var errOut bytes.Buffer
+	run(nil, nil, &bytes.Buffer{}, &errOut)
+	for _, want := range []string{
+		"hoard              show the health of every runner, the sink and this laptop's keys",
+		"sink-query         run one of the sink's named queries and print its rows",
+	} {
+		if !strings.Contains(errOut.String(), want) {
+			t.Errorf("usage lacks %q:\n%s", want, errOut.String())
+		}
+	}
+}
