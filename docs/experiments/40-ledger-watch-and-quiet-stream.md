@@ -1,8 +1,8 @@
 ## 40. Watching the ledger directory, and a quiet stream through the holder
 
-**Result (fsnotify): one watch on the ledger directory sees every change the ledger makes, on
-both systems, and costs nothing while idle.** Every append gave an event, on macOS (kqueue) and
-Linux (inotify); a burst of appends gave at most one event each, often fewer; ten idle seconds
+**Result (fsnotify): one watch on the ledger directory reports each kind of change the ledger
+makes, on both systems, and costs nothing while idle.** A single append gave one event, on macOS
+(kqueue) and Linux (inotify); 100 appends in a loop gave 76 to 100, never more than 100; ten idle seconds
 gave none. `chmod` gives a `Chmod` event on both. On macOS fsnotify holds an open descriptor for
 every file in the watched directory, as its documentation says, `compress.lock` included; on
 Linux it holds one inotify descriptor whatever the directory holds. Two things the plan did not
@@ -113,7 +113,9 @@ before the watcher, since the test framework had already used timers).
   real pending file was written in the temporary directory and renamed into the ledger
   directory, which is the `CREATE 2026-W04.jsonl.zst`. Where the two differ, the pending file is
   made in the ledger directory itself and shows as one more hidden name.
-- Bursts are coalesced, never split: 100 appends gave 77 to 100 events, and one append one.
+- One append gave one event. 100 appends gave 76 to 100 events in all; the spike counts them in
+  aggregate and does not tie an event to a write, so it shows a burst was never reported as more
+  events than writes, not which writes each event stands for.
 
 ### Quiet stream through the holder
 
@@ -137,7 +139,7 @@ go test -tags integration -run TestHolderKeepsAQuietStreamOpenToASink -v ./inter
 | An append to a file in the watched directory gives no event on either system | No: every append gave an event on both | Nothing; the single directory watch works |
 | kqueue holds one descriptor per file in the directory | Yes, on macOS, `compress.lock` included; on Linux, none | Task 4's leak test checks descriptors over appends and failed reads only, and `TestWatchAcrossAWeekTurn` expects exactly one more for each new file on darwin, none on linux. A real week turn through `ledger.Append` also compresses the old week, which on the first turn makes `compress.lock` (one more file) and swaps the plain file for its `.zst` (no change) |
 | `chmod` gives an event | Yes, on both | Task 4's loop ignores events whose only op is `Chmod` |
-| One append gives several events | No: one append, one event; a burst gives at most one per append | None: the 100 ms gathering absorbs them; the burst test stays |
+| One append gives several events | No: one append, one event; 100 appends, 76 to 100 events | None: the 100 ms gathering absorbs them; the burst test stays |
 | (new) A new file gives only `Create` on macOS | Yes | Task 4's loop must read on `Create` as well as `Write` |
 | (new) A second kqueue opens on macOS during the first case and outlives `Close` | Yes | Task 4's leak test takes its starting count after the process has used a timer (a test binary has, by the time a test runs), or it may see one more on darwin |
 | The quiet stream is cut, or the holder closes its Client while it is open | Not known: not run | Task 7 waits on this run |
