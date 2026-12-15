@@ -729,6 +729,23 @@ func TestQueryOverSSHWithDuckDB(t *testing.T) {
 	}
 }
 
+// Over SSH, a query that finds no rows answers with no bytes, so a reader
+// that parses each line never meets a blank one.
+func TestQueryOverSSHWithNoRowsAnswersNothing(t *testing.T) {
+	q := &sink.Querier{Dir: t.TempDir(), DuckDB: sinktest.DuckDB(t)}
+	s := newSinkSSH(t, q.Run, sinkQueryLimits)
+	for _, cmd := range []string{"query active", "query runners"} {
+		out, errs, status := s.run(cmd, nil)
+		if status != 0 || out != "" || errs != "" {
+			t.Errorf("%s: status %d stdout %q stderr %q; want success and nothing", cmd, status, out, errs)
+		}
+	}
+	out, errs, status := s.run("query runs", []byte("r-0000000000000001\n"))
+	if status != 0 || out != "" || errs != "" {
+		t.Errorf("query runs with an unknown ID: status %d stdout %q stderr %q; want success and nothing", status, out, errs)
+	}
+}
+
 // The sink warns once at start, naming --duckdb, when it cannot find
 // DuckDB, and keeps going; with DuckDB it says nothing.
 func TestSinkWarnsWhenDuckDBIsMissing(t *testing.T) {

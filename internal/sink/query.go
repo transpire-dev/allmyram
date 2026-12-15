@@ -80,9 +80,14 @@ type duckRun struct {
 }
 
 // Run answers req with JSON lines. It obeys ctx: when ctx ends, DuckDB is
-// killed and ctx's error returned. A missing DuckDB wraps ErrNoDuckDB.
+// killed and ctx's error returned. A missing DuckDB wraps ErrNoDuckDB. An
+// answer with no rows is no bytes: DuckDB prints a blank line for it, which
+// a reader of one JSON object a line would take for a row.
 func (q *Querier) Run(ctx context.Context, req sinkquery.Request) ([]byte, error) {
 	r, err := q.run(ctx, req)
+	if len(bytes.TrimSpace(r.out)) == 0 {
+		return nil, err
+	}
 	return r.out, err
 }
 

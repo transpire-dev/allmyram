@@ -503,11 +503,10 @@ func TestQueryNoFiles(t *testing.T) {
 		{Name: sinkquery.Runs, RunIDs: []string{runID(1)}},
 		outputRequest(1, 0, 0),
 	} {
-		// DuckDB answers no rows with an empty line.
+		// No rows is an empty answer: no bytes, not a blank line.
 		out, err := q.Run(context.Background(), req)
-		rows, decodeErr := sinkquery.Decode[map[string]any](out)
-		if err != nil || decodeErr != nil || len(rows) != 0 {
-			t.Errorf("%s = %q, %v; want no rows and no error", req.Name, out, errors.Join(err, decodeErr))
+		if err != nil || len(out) != 0 {
+			t.Errorf("%s = %q, %v; want no bytes and no error", req.Name, out, err)
 		}
 	}
 }

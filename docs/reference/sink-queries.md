@@ -35,7 +35,8 @@ query output RUN [STDOUT_OFFSET STDERR_OFFSET [HOURS]]
   frame's `offset` plus its `bytes`, from the previous page. Both default to
   0.
 
-On success `query` exits 0 and prints the rows. On failure it exits 1 and
+On success `query` exits 0 and prints the rows; a query that finds none
+prints nothing, not even a blank line. On failure it exits 1 and
 prints one line on stderr.
 
 ## Rows
