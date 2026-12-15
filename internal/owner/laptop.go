@@ -160,6 +160,11 @@ func (l *Laptop) CurrentDayKey() (trust.DayKey, error) {
 	if err != nil {
 		return trust.DayKey{}, err
 	}
+	return l.currentDayKeyLocked(ownerPub)
+}
+
+// currentDayKeyLocked is CurrentDayKey for a caller holding the day key lock.
+func (l *Laptop) currentDayKeyLocked(ownerPub ssh.PublicKey) (trust.DayKey, error) {
 	day, err := l.loadDayKey(ownerPub, l.Now())
 	switch {
 	case errors.Is(err, errNoDayKey):
@@ -174,16 +179,22 @@ func (l *Laptop) CurrentDayKey() (trust.DayKey, error) {
 // key, as EnsureClientCert does, but never asks the owner key for anything:
 // a missing or expired day key is an error that names `allmyram renew-day-key`.
 func (l *Laptop) RefreshClientCert() error {
-	day, err := l.CurrentDayKey()
+	// Signing under the lock too: RotateClientKey writes the client key and
+	// its approval under it, and a certificate signed between those writes
+	// would pair the new key with the old approval and look current.
+	unlock, err := filelock.Lock(l.Dir.File(laptopdir.DayKeyLock))
 	if err != nil {
-		return fmt.Errorf("%w (or run `%s`)", err, l.command("renew-day-key"))
+		return err
 	}
+	defer unlock()
 	ownerPub, err := l.Dir.OwnerPub()
 	if err != nil {
 		return err
 	}
-	// Outside CurrentDayKey's lock: a renewal racing this only means the
-	// next call signs again.
+	day, err := l.currentDayKeyLocked(ownerPub)
+	if err != nil {
+		return fmt.Errorf("%w (or run `%s`)", err, l.command("renew-day-key"))
+	}
 	return l.signClientCert(ownerPub, day, l.Now())
 }
 

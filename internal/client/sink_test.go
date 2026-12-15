@@ -357,10 +357,36 @@ func TestQueryDeadSink(t *testing.T) {
 	defer cancel()
 	start := time.Now()
 	_, err = g.clientWith("collector", Options{}).Query(ctx, sinkquery.Request{Name: sinkquery.Runners})
-	if err == nil {
-		t.Fatal("Query of a silent sink succeeded")
+	if !errors.Is(err, context.DeadlineExceeded) || strings.Count(err.Error(), "collector") != 1 {
+		t.Errorf("Query of a silent sink = %v, want context.DeadlineExceeded naming the sink once", err)
 	}
 	if took := time.Since(start); took > 3*time.Second {
 		t.Errorf("Query took %s, want under 3s", took)
+	}
+}
+
+// A sink that takes the query and does not answer in time: Query's error is
+// the context's, naming the sink once, so the caller can tell a slow sink
+// from a broken connection.
+func TestQuerySlowSink(t *testing.T) {
+	g := newRig(t)
+	release := make(chan struct{})
+	c := g.querySink(func(ctx context.Context, _ sshsrv.Session) error {
+		select {
+		case <-ctx.Done():
+		case <-release:
+		}
+		return nil
+	})
+	t.Cleanup(func() { close(release) }) // runs before the sink's own cleanup
+
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	_, err := c.Query(ctx, sinkquery.Request{Name: sinkquery.Runners})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Query of a slow sink = %v, want context.DeadlineExceeded", err)
+	}
+	if n := strings.Count(err.Error(), "collector"); n != 1 {
+		t.Errorf("Query = %q, naming the sink %d times, want once", err.Error(), n)
 	}
 }
