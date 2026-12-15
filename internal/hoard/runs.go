@@ -85,6 +85,10 @@ type runsQuery struct {
 	lines  []ledger.Line
 	// allWeeks is set once lines holds every week of the ledger.
 	allWeeks bool
+	// chosen, once set, names the runs selectRuns keeps in place of Since's
+	// window: those chosen before the sink's endings were folded in, whose
+	// finish times are by the runner's clock.
+	chosen map[string]bool
 }
 
 // Runs lists the laptop's runs with the sink's figures and live state. It
@@ -116,14 +120,20 @@ func (h *Hoard) Runs(ctx context.Context, f RunsFilter) RunList {
 		if err == nil {
 			ctx, cancel := context.WithTimeout(ctx, h.budget)
 			defer cancel()
+			q.chosen = map[string]bool{}
+			for _, r := range runs {
+				q.chosen[runIdentity(r.Run)] = true
+			}
 			err = q.askEndings(ctx, runs)
 			runs = q.selectRuns()
 			// active is asked even after runs failed, while the budget
 			// lasts; the first failure is the one reported.
-			if ctx.Err() == nil {
-				if aerr := q.askActive(ctx, &runs); err == nil {
-					err = aerr
-				}
+			aerr := ctx.Err()
+			if aerr == nil {
+				aerr = q.askActive(ctx, &runs)
+			}
+			if err == nil {
+				err = aerr
 			}
 		}
 		q.list.Sink = h.sinkStatus(name, err)
@@ -162,12 +172,16 @@ func (q *runsQuery) read(since time.Time) {
 	}
 }
 
-// selectRuns folds q.lines and keeps the runs in Since's window that pass
-// the Runner and RepoKey filters.
+// selectRuns folds q.lines and keeps the runs in Since's window (or in
+// q.chosen) that pass the Runner and RepoKey filters.
 func (q *runsQuery) selectRuns() []Run {
 	var runs []Run
 	for _, r := range ledger.Runs(q.lines) {
-		if r.Earliest().Before(q.f.Since) ||
+		inWindow := !r.Earliest().Before(q.f.Since)
+		if q.chosen != nil {
+			inWindow = q.chosen[runIdentity(r)]
+		}
+		if !inWindow ||
 			q.f.Runner != "" && r.Runner != q.f.Runner ||
 			q.f.RepoKey != "" && (r.Submit == nil || r.Submit.RepoKey != q.f.RepoKey) {
 			continue
@@ -177,10 +191,18 @@ func (q *runsQuery) selectRuns() []Run {
 	return runs
 }
 
+// runIdentity names a run of the ledger by its run ID, else its key.
+func runIdentity(r ledger.Run) string {
+	if r.RunID != "" {
+		return "run " + r.RunID
+	}
+	return "key " + r.Key
+}
+
 // askEndings asks the sink how each of runs ended that the ledger has no
 // sink ending for (a run ID that is not one, which the sink would refuse
-// with its whole batch, is left out), newest first, sinkquery.MaxRunIDs at a time, and appends
-// each answer to q.lines and to the ledger. It stops at the first batch that
+// with its whole batch, is left out), newest first, sinkquery.MaxRunIDs at
+// a time, and appends each answer to q.lines and to the ledger. It stops at the first batch that
 // fails and returns its error, wrapped with how many runs were not asked
 // about when an earlier batch was answered.
 func (q *runsQuery) askEndings(ctx context.Context, runs []Run) error {
@@ -295,19 +317,20 @@ func (q *runsQuery) askActive(ctx context.Context, runs *[]Run) error {
 			}
 			continue
 		}
+		if q.f.Runner != "" && a.Runner != q.f.Runner || q.f.RepoKey != "" {
+			continue // no run of the ledger could pass, so neither can this
+		}
 		if known == nil {
 			known = q.knownRunIDs()
 		}
 		if known[a.RunID] {
 			continue // this laptop's run, outside the window or the filters
 		}
-		if q.f.Runner != "" && a.Runner != q.f.Runner || q.f.RepoKey != "" {
-			continue
-		}
 		*runs = append(*runs, Run{
 			Run: ledger.Run{RunID: a.RunID, Runner: a.Runner, State: state},
-			// An unreadable ledger cannot say where a run came from.
-			Elsewhere: q.list.Ledger.Error == "",
+			// A ledger that could not be read whole cannot say where a run
+			// came from.
+			Elsewhere: q.list.Ledger.Error == "" && len(q.list.Ledger.UnreadFiles) == 0,
 			Live:      live,
 		})
 	}
@@ -315,12 +338,18 @@ func (q *runsQuery) askActive(ctx context.Context, runs *[]Run) error {
 }
 
 // knownRunIDs is every run ID in the ledger's lines, read from every week
-// if q.lines does not hold them all.
+// if q.lines does not hold them all. That read's skipped lines and unread
+// files, which include those of every earlier read, become q.list.Ledger's.
 func (q *runsQuery) knownRunIDs() map[string]bool {
 	lines := q.lines
 	if !q.allWeeks && q.list.Ledger.Error == "" {
-		if all, _, _, err := q.ledger.Read(time.Time{}); err == nil {
+		all, skipped, unread, err := q.ledger.Read(time.Time{})
+		if err == nil {
 			lines = all
+			q.list.Ledger.SkippedLines = skipped
+			if unread != nil {
+				q.list.Ledger.UnreadFiles = unread
+			}
 		}
 	}
 	known := map[string]bool{}

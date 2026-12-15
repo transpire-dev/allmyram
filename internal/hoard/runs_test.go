@@ -812,3 +812,75 @@ func TestRunListJSON(t *testing.T) {
 		t.Errorf("duration_seconds = %s, memory_bytes = %s; want 3540 and 1234", run["duration_seconds"], run["memory_bytes"])
 	}
 }
+
+func TestRunsWithTheBudgetGoneBeforeActive(t *testing.T) {
+	f := &fakeLaptop{sink: "collector", answer: sinkWith(t, nil, nil)}
+	h := newTestHoard(t, f, testNow)
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+
+	list := h.Runs(ctx, RunsFilter{})
+	if s := list.Sink; !s.Asked || s.Answered || !strings.Contains(s.Error, "did not answer within") {
+		t.Errorf("Sink = %+v; want asked, not answered within the budget", s)
+	}
+	if got := f.requests(); len(got) != 0 {
+		t.Errorf("the sink was asked %+v; want nothing", got)
+	}
+}
+
+func TestRunsKeepsARunWhoseRunnerClockIsBehind(t *testing.T) {
+	// The runner's clock says the run finished before the laptop sent it.
+	f := &fakeLaptop{sink: "collector", answer: sinkWith(t, []sinkquery.RunEnd{{
+		Runner: "alpha", RunID: rid(1), Reason: "Completed", Created: testNow.Add(-2*time.Hour - time.Minute), Finished: testNow.Add(-2 * time.Hour),
+	}}, nil)}
+	h := newTestHoard(t, f, testNow)
+	appendLines(t, h, startedRun("k1", rid(1), testNow.Add(-30*time.Minute))...)
+
+	list := h.Runs(context.Background(), RunsFilter{Since: testNow.Add(-time.Hour)})
+	if len(list.Runs) != 1 || list.Runs[0].End == nil || list.Runs[0].End.From != ledger.FromSink {
+		t.Errorf("runs = %s; want k1 with the sink's ending", mustJSON(t, list.Runs))
+	}
+}
+
+func TestRunsWithAnUnreadableOlderWeek(t *testing.T) {
+	f := &fakeLaptop{sink: "collector", answer: sinkWith(t, nil, []sinkquery.ActiveRun{activeRow("alpha", rid(1), 5, 1)})}
+	h := newTestHoard(t, f, testNow)
+	// The run is this laptop's, in a week whose file cannot be read.
+	if err := os.MkdirAll(h.dir.File("ledger"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(h.dir.File(filepath.Join("ledger", "2026-W40.jsonl.zst")), []byte("this is not zstd data at all"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	list := h.Runs(context.Background(), RunsFilter{Since: testNow.Add(-2 * time.Hour)})
+	if len(list.Runs) != 1 || list.Runs[0].Elsewhere || list.Runs[0].State != StateRunning {
+		t.Errorf("runs = %s; want one running run, not marked elsewhere", mustJSON(t, list.Runs))
+	}
+	if !slices.Equal(list.Ledger.UnreadFiles, []string{"2026-W40.jsonl.zst"}) {
+		t.Errorf("Ledger = %+v; want 2026-W40.jsonl.zst unread", list.Ledger)
+	}
+}
+
+func TestRunsReadsOlderWeeksOnlyForARunItCouldList(t *testing.T) {
+	skipAsRoot(t)
+	// active lists bravo's run; asked for alpha's runs, Runs has no need to
+	// read last week's file, which it cannot.
+	f := &fakeLaptop{sink: "collector", answer: sinkWith(t, nil, []sinkquery.ActiveRun{activeRow("bravo", rid(9), 5, 1)})}
+	h := newTestHoard(t, f, testNow)
+	appendLines(t, h, startedRun("k1", rid(1), testNow.Add(-time.Hour))...)
+	old := h.dir.File(filepath.Join("ledger", "2026-W40.jsonl"))
+	if err := os.WriteFile(old, nil, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, filter := range []RunsFilter{
+		{Since: testNow.Add(-2 * time.Hour), Runner: "alpha"},
+		{Since: testNow.Add(-2 * time.Hour), RepoKey: "repo-a"},
+	} {
+		list := h.Runs(context.Background(), filter)
+		if got := runIDs(list); got != rid(1) || len(list.Ledger.UnreadFiles) != 0 {
+			t.Errorf("Runs(%+v) = %s, Ledger %+v; want %s and nothing unread", filter, got, list.Ledger, rid(1))
+		}
+	}
+}
