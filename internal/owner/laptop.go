@@ -178,11 +178,13 @@ func (l *Laptop) currentDayKeyLocked(ownerPub ssh.PublicKey) (trust.DayKey, erro
 // RefreshClientCert makes the client certificate follow the current day
 // key, as EnsureClientCert does, but never asks the owner key for anything:
 // a missing or expired day key is an error that names `allmyram renew-day-key`.
-func (l *Laptop) RefreshClientCert() error {
+// It waits for the day key lock only until ctx ends, so another process's
+// unanswered Touch ID prompt cannot hold it past its caller's deadline.
+func (l *Laptop) RefreshClientCert(ctx context.Context) error {
 	// Signing under the lock too: RotateClientKey writes the client key and
 	// its approval under it, and a certificate signed between those writes
 	// would pair the new key with the old approval and look current.
-	unlock, err := filelock.Lock(l.Dir.File(laptopdir.DayKeyLock))
+	unlock, err := l.Dir.LockDayKey(ctx)
 	if err != nil {
 		return err
 	}

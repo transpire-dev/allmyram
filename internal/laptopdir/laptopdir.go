@@ -8,6 +8,7 @@ package laptopdir
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,6 +22,7 @@ import (
 
 	"github.com/google/renameio/v2"
 	"golang.org/x/crypto/ssh"
+	"golang.org/x/sys/unix"
 
 	"allmyram.org/internal/filelock"
 	"allmyram.org/internal/trust"
@@ -370,6 +372,42 @@ func (d Dir) UpdateRevocations(f func(*trust.Revocations) error) error {
 type RevocationsReset struct {
 	d      Dir
 	unlock func()
+}
+
+// dayKeyLockPoll is how often LockDayKey tries the lock again.
+const dayKeyLockPoll = 50 * time.Millisecond
+
+// LockDayKey takes DayKeyLock, as filelock.Lock does, but gives up when ctx
+// ends: another allmyram process holds that lock across a Touch ID prompt,
+// which may sit unanswered. It is for callers that never prompt and must
+// keep their caller's deadline, such as a sink query; the others wait with
+// filelock.Lock. Call unlock to release it.
+func (d Dir) LockDayKey(ctx context.Context) (unlock func(), err error) {
+	path := d.File(DayKeyLock)
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("open lock file: %w", err)
+	}
+	tick := time.NewTicker(dayKeyLockPoll)
+	defer tick.Stop()
+	for {
+		// Non-blocking, so the wait can end with ctx: the flock interface
+		// has no timeout.
+		err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+		switch {
+		case err == nil:
+			return func() { f.Close() }, nil // closing releases the flock
+		case err != unix.EWOULDBLOCK && err != unix.EINTR:
+			f.Close()
+			return nil, fmt.Errorf("lock %s: %w", path, err)
+		}
+		select {
+		case <-ctx.Done():
+			f.Close()
+			return nil, fmt.Errorf("the day key is in use by another allmyram process, which may be waiting for Touch ID: %w", ctx.Err())
+		case <-tick.C:
+		}
+	}
 }
 
 // LockRevocationsForReset takes the revocations lock without reading

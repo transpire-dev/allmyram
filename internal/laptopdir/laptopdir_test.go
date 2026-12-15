@@ -4,6 +4,7 @@
 package laptopdir
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -755,5 +756,53 @@ func TestShellWord(t *testing.T) {
 		if got := ShellWord(in); got != want {
 			t.Errorf("ShellWord(%q) = %s, want %s", in, got, want)
 		}
+	}
+}
+
+// While another process holds the day key lock, LockDayKey waits only until
+// ctx ends, and says why; once the lock is free it takes it.
+func TestLockDayKeyGivesUpAtTheDeadline(t *testing.T) {
+	d, _ := newDir(t)
+	held, err := filelock.Lock(d.File(DayKeyLock))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err = d.LockDayKey(ctx)
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("LockDayKey took %v", elapsed)
+	}
+	if err == nil || !strings.Contains(err.Error(), "day key") || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("LockDayKey = %v, want an error naming the day key and wrapping context.DeadlineExceeded", err)
+	}
+
+	held()
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel2()
+	unlock, err := d.LockDayKey(ctx2)
+	if err != nil {
+		t.Fatalf("LockDayKey after release = %v", err)
+	}
+	// It excludes the blocking lock the other paths take.
+	got := make(chan struct{})
+	go func() {
+		u, err := filelock.Lock(d.File(DayKeyLock))
+		if err == nil {
+			u()
+		}
+		close(got)
+	}()
+	select {
+	case <-got:
+		t.Fatal("filelock.Lock returned while LockDayKey held the lock")
+	case <-time.After(100 * time.Millisecond):
+	}
+	unlock()
+	select {
+	case <-got:
+	case <-time.After(5 * time.Second):
+		t.Fatal("filelock.Lock did not return after unlock")
 	}
 }

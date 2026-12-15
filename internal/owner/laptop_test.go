@@ -21,6 +21,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"allmyram.org/internal/filelock"
 	"allmyram.org/internal/laptopdir"
 	"allmyram.org/internal/trust"
 	"allmyram.org/internal/trust/trusttest"
@@ -202,7 +203,7 @@ func TestMissingClientCertIsSignedWithoutAgent(t *testing.T) {
 func TestRefreshClientCertNeverAsksTheAgent(t *testing.T) {
 	l, agent := newLaptop(t, 20*time.Hour)
 	must(t, os.Remove(l.Dir.File(laptopdir.ClientCertFile)))
-	must(t, l.RefreshClientCert())
+	must(t, l.RefreshClientCert(ctx))
 	wantSigns(t, agent, 0)
 	owner, err := l.Dir.OwnerPub()
 	must(t, err)
@@ -217,11 +218,39 @@ func TestRefreshClientCertWithAnExpiredDayKey(t *testing.T) {
 	l, agent := newLaptop(t, 20*time.Hour)
 	later := now.Add(21 * time.Hour)
 	l.Now = func() time.Time { return later }
-	err := l.RefreshClientCert()
+	err := l.RefreshClientCert(ctx)
 	if want := laptopdir.Command(l.Dir.ConfigPath, "renew-day-key"); err == nil || !contains(err.Error(), want) {
 		t.Fatalf("RefreshClientCert = %v, want an error naming %q", err, want)
 	}
 	wantSigns(t, agent, 0)
+}
+
+// While another allmyram process holds the day key lock (as across a Touch
+// ID prompt), RefreshClientCert, under QuerySink, waits only until ctx ends.
+func TestRefreshClientCertGivesUpWhileTheDayKeyIsLocked(t *testing.T) {
+	l, agent := newLaptop(t, 20*time.Hour)
+	must(t, os.Remove(l.Dir.File(laptopdir.ClientCertFile)))
+	held, err := filelock.Lock(l.Dir.File(laptopdir.DayKeyLock))
+	must(t, err)
+	short, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	err = l.RefreshClientCert(short)
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("RefreshClientCert took %v", elapsed)
+	}
+	if err == nil || !contains(err.Error(), "day key") || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("RefreshClientCert = %v, want an error naming the day key and wrapping context.DeadlineExceeded", err)
+	}
+
+	held()
+	again, cancel2 := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel2()
+	must(t, l.RefreshClientCert(again))
+	wantSigns(t, agent, 0)
+	if cc := clientCert(t, l); cc.ValidBefore == 0 {
+		t.Fatal("no client cert written")
+	}
 }
 
 func TestRenewDayKeyForces(t *testing.T) {
