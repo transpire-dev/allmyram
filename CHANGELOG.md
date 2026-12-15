@@ -13,10 +13,13 @@ number means anything else.
 
 - **`allmyram runs` lists the jobs this laptop submitted**, from a ledger
   the client now keeps in its config directory.
-- **`run` and `attach` now keep a record of every job on the laptop:** its
-  command line, repo path and origin, in `ledger/` in the config directory,
-  which only you can read. No environment values are kept. Nothing prunes
-  it; delete old weeks yourself if you want them gone.
+- **`run` and `attach` now keep a record of every job on the laptop**, in
+  `ledger/` in the config directory, which only you can read: `run` keeps
+  each job's command line, repo path and origin, and `run` and `attach`
+  keep how the runs they saw ended. The job's and its services' environment
+  maps are not kept, but a value Compose put into a kept field, such as an
+  image name, is. Nothing prunes the ledger; delete old weeks yourself if
+  you want them gone.
 
 ## v0.1.2 (2026-12-10)
 

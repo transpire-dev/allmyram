@@ -294,8 +294,8 @@ allmyram runs [--since 24h] [--repo PATH] [--runner NAME] [--state STATE] [--jso
 Lists the runs this laptop submitted, newest first. It reads the laptop's
 ledger and needs no runner and no connection, so it works with every runner
 away. It lists what this laptop submitted. A run another laptop submitted
-appears only once you `attach` to it from this one, as a row with no repo or
-command. When nothing matches it prints `no runs in the last
+appears only once an `attach` from this one sees it end, as an ended row
+with no repo or command. When nothing matches it prints `no runs in the last
 24h` (naming the `--since` value) to stderr and exits 0.
 
 | Flag | Default | Meaning |
@@ -315,8 +315,8 @@ The table has these columns:
 | `RUNNER` | the runner, or `-` when none is known |
 | `STATE` | the run's state, as below |
 | `RUN` | the run ID, `-` for a refused submit, or `key` and the submit's idempotency key for a run with no reply |
-| `REPO` | the last element of the origin's path without a trailing `.git` (`x` for `git@example.org:team/x.git`), or with no origin the last element of the repo's path; `-` for a run this laptop did not submit (one `attach` saw end) |
-| `COMMAND` | the command, joined with spaces and cut to 40 characters with `…`; `-` as for `REPO` |
+| `REPO` | the last element of the origin's path without a trailing `.git` (`x` for `git@example.org:team/x.git`); for an origin with no path, or none, the last element of the repo's path; `-` when neither gives a name, as for a run this laptop did not submit (one `attach` saw end) |
+| `COMMAND` | the command, joined with spaces and cut to 40 characters with `…`; `-` for a run this laptop did not submit |
 
 A run is in one of three states:
 
@@ -341,7 +341,7 @@ With `--json`, each line is one object. Control characters in the table show as 
 | `runner` | the runner |
 | `state` | `no_reply`, `started` or `ended` |
 | `submitted`, `started`, `ended` | times of the submit, the runner's answer and the end |
-| `submit` | what was submitted: `repo_path`, `repo_key`, `origin`, `branch`, `snapshot`, `service` and `compose_files` (the Compose service and files the job came from, the files from the repo's top level; absent for a job from the flags alone), `image`, `entrypoint`, `command`, `command_truncated`, `services` (each `name` and `image`), `limits`, `time_limit_seconds`, `gpu` and `client_version` |
+| `submit` | what was submitted: `repo_path`, `repo_key`, `origin`, `branch`, `snapshot`, `service` and `compose_files` (the Compose service the job ran in, and the Compose files that discovery, `--compose-file` or `COMPOSE_FILE` chose, in merge order and named from the repo's top level; files they `include` or `extends` are not listed. Both are absent for a job from the flags alone), `image`, `entrypoint`, `command`, `command_truncated`, `services` (each `name` and `image`), `limits`, `time_limit_seconds`, `gpu` and `client_version` |
 | `end` | how it ended: `state`, `reason`, `exit_code`, `detail`, `detail_truncated`, `usage` (as in [`status` output](#allmyram-status-output)) and `from`. A failure detail over 1 KiB is cut to 1 KiB, and `detail_truncated` is then true |
 
 The ledger is the directory `ledger/` in the config directory, mode 0700,
@@ -357,8 +357,8 @@ time.
 
 A ledger that cannot be written never fails a run; the client warns once
 and goes on. Keeping it costs each submit two quick local git calls, for the
-repo path and origin, and the first line of a new week also compresses the
-week before. When `runs` meets lines it cannot read, it skips
+repo path and origin, and the first line of a new week also compresses
+every earlier week still in plain text. When `runs` meets lines it cannot read, it skips
 them, says `skipped N unreadable ledger lines` on stderr and exits 0. A ledger
 file it cannot open, decompress or read to the end is a problem too: `runs` keeps
 the records read before the fault, lists the rest of the ledger, says `could not read N ledger files:` and the file names on stderr,
@@ -538,7 +538,7 @@ The files beside `client.json`, by default in `~/.config/allmyram`, with a
 | `sink-record` | the owner-signed record naming the sink, once there is one |
 | `host-expiry.json`, `clock-offset.json` | each runner's and the sink's host-certificate expiry as last seen, and the laptop's last clock check |
 | `sink-renew-tried` | when `run`, `attach` or `status` last tried to renew the sink's host certificate, which they do at most once an hour |
-| `ledger/` | the ledger of jobs this laptop submitted, which [`runs`](#allmyram-runs) lists |
+| `ledger/` | the ledger of jobs this laptop submitted, and of the ends `attach` saw of runs other laptops submitted, which [`runs`](#allmyram-runs) lists |
 
 A name belongs to a runner or a sink, never both. `allmyram` refuses a
 config directory, `client.json` or key file that others can read or write

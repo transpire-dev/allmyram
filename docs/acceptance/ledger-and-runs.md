@@ -89,8 +89,9 @@ After this trial the line format gained UTC times, `submit.service`,
 refuses. Unit tests cover all four. Of them, only UTC times were tried on a
 real runner, with one more job:
 
-- `just test-linux-unit alpha` passed `./internal/ledger` (48 PASS, 0 FAIL)
-  and `./internal/client` (108 PASS, 0 FAIL), at bf55e11.
+- At bf55e11, `just test-linux-unit alpha ./internal/ledger -test.v` passed
+  (48 PASS, 0 FAIL), and so did `just test-linux-unit alpha
+  ./internal/client -test.v` (108 PASS, 0 FAIL).
 - A scratch client built from bf55e11 ran `run --runner alpha --no-compose
   --image docker.io/library/alpine:3.20 --cpus 1 --memory 1G --time-limit 2m
   -- sh -c 'echo again'` from the same scratch repository, first try. It
