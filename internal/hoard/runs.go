@@ -144,7 +144,7 @@ func (h *Hoard) Runs(ctx context.Context, f RunsFilter) RunList {
 
 	runs = slices.DeleteFunc(runs, func(r Run) bool { return f.State != "" && r.State != f.State })
 	for i := range runs {
-		q.fillFigures(&runs[i])
+		fillFigures(&runs[i], q.now)
 	}
 	slices.SortStableFunc(runs, func(a, b Run) int {
 		return cmp.Or(sortTime(b).Compare(sortTime(a)), cmp.Compare(a.RunID, b.RunID), cmp.Compare(a.Key, b.Key))
@@ -331,16 +331,8 @@ func (q *runsQuery) askActive(ctx context.Context, runs *[]Run) error {
 	}
 	var known map[string]bool // every run ID in the lines read
 	for _, a := range rows {
-		live := &Live{Seen: Time{a.Seen.Time}, AgeSeconds: a.AgeSeconds, MemoryBytes: a.MemoryBytes, CPUSeconds: a.CPUSeconds}
-		state := StateRunning
-		// Age is by the sink's clock, as Health has it.
-		if a.AgeSeconds > QuietAfter.Seconds() {
-			state = StateUnknown
-		}
 		if i, ok := byID[a.RunID]; ok {
-			if r := &(*runs)[i]; r.State != ledger.StateEnded {
-				r.State, r.Live = state, live
-			}
+			(*runs)[i] = liveRun((*runs)[i], &a)
 			continue
 		}
 		if q.f.Runner != "" && a.Runner != q.f.Runner || q.f.RepoKey != "" {
@@ -352,15 +344,30 @@ func (q *runsQuery) askActive(ctx context.Context, runs *[]Run) error {
 		if known[a.RunID] {
 			continue // this laptop's run, outside the window or the filters
 		}
-		*runs = append(*runs, Run{
-			Run: ledger.Run{RunID: a.RunID, Runner: a.Runner, State: state},
+		*runs = append(*runs, liveRun(Run{
+			Run: ledger.Run{RunID: a.RunID, Runner: a.Runner},
 			// A ledger that could not be read whole cannot say where a run
 			// came from.
 			Elsewhere: q.list.Ledger.Error == "" && len(q.list.Ledger.UnreadFiles) == 0 && q.list.Ledger.SkippedLines == 0,
-			Live:      live,
-		})
+		}, &a))
 	}
 	return nil
+}
+
+// liveRun is r as its runner's latest heartbeat a, which lists it, leaves
+// it: running with a's reading as Live, or unknown when a is older than
+// QuietAfter by the sink's clock, as Health has it. An ended run, or a nil
+// a, leaves r as it is.
+func liveRun(r Run, a *sinkquery.ActiveRun) Run {
+	if a == nil || r.State == ledger.StateEnded {
+		return r
+	}
+	r.State = StateRunning
+	if a.AgeSeconds > QuietAfter.Seconds() {
+		r.State = StateUnknown
+	}
+	r.Live = &Live{Seen: Time{a.Seen.Time}, AgeSeconds: a.AgeSeconds, MemoryBytes: a.MemoryBytes, CPUSeconds: a.CPUSeconds}
+	return r
 }
 
 // knownRunIDs is every run ID in the ledger's lines, read from every week
@@ -390,8 +397,8 @@ func (q *runsQuery) knownRunIDs() map[string]bool {
 }
 
 // fillFigures sets r's DurationSeconds and PeakMemoryBytes by the rules on
-// Run.
-func (q *runsQuery) fillFigures(r *Run) {
+// Run, a running run's duration by the laptop's now.
+func fillFigures(r *Run, now time.Time) {
 	var d time.Duration
 	switch {
 	case r.End != nil && r.End.Sink != nil && !r.End.Sink.Created.IsZero() && !r.End.Sink.Finished.IsZero():
@@ -399,7 +406,7 @@ func (q *runsQuery) fillFigures(r *Run) {
 	case r.State == ledger.StateEnded && r.Ended != nil && r.Started != nil:
 		d = r.Ended.Sub(*r.Started)
 	case r.State == StateRunning && r.Started != nil:
-		d = q.now.Sub(*r.Started)
+		d = now.Sub(*r.Started)
 	default:
 		d = -1
 	}

@@ -9,6 +9,7 @@ import (
 	"math"
 	"time"
 
+	"allmyram.org/internal/owner"
 	"allmyram.org/internal/sinkquery"
 )
 
@@ -85,34 +86,38 @@ func (h *Hoard) Health(ctx context.Context) (Health, error) {
 		return Health{}, err
 	}
 	now := h.now()
-	hl := Health{
-		Time: Time{now},
-		Laptop: LaptopHealth{
-			DayKey:     certAt(ex.DayKey, now),
-			ClientCert: certAt(ex.ClientCert, now),
-		},
-	}
-
 	name, err := h.currentSink()
 	var rows []sinkquery.Runner
 	var active []sinkquery.ActiveRun
 	if err == nil {
 		rows, active, err = h.askRunners(ctx)
 	}
-	hl.Sink.SinkStatus = h.sinkStatus(name, err)
-	if hl.Sink.Asked {
+	sink := h.sinkStatus(name, err)
+	if sink.Asked {
 		// Asking the sink can write a new client certificate. A read that
 		// fails keeps what Expiries said.
 		if expires, err := h.laptop.ClientCertExpires(); err == nil {
-			hl.Laptop.ClientCert = certAt(expires, now)
+			ex.ClientCert = expires
 		}
 	}
-	for _, s := range ex.Sinks {
-		if s.Name == name {
-			hl.Sink.HostCert = certAt(s.HostCertExpires, now)
-		}
-	}
+	return healthOf(ex, now, sink, sinkHostCert(ex, name, now), rows, active, RunnerQuiet), nil
+}
 
+// healthOf is the hoard's health at the laptop's now, from the laptop's
+// files ex, the sink's status and host certificate, and, when the sink
+// answered, its runner rows and active runs. A runner of ex with no row and
+// no active run is in state unheard: RunnerQuiet for the sink's runners
+// query, which looks back 7 days, and "" from a young follow snapshot,
+// which cannot yet tell.
+func healthOf(ex owner.Expiries, now time.Time, sink SinkStatus, hostCert Cert, rows []sinkquery.Runner, active []sinkquery.ActiveRun, unheard RunnerState) Health {
+	hl := Health{
+		Time: Time{now},
+		Sink: SinkHealth{SinkStatus: sink, HostCert: hostCert},
+		Laptop: LaptopHealth{
+			DayKey:     certAt(ex.DayKey, now),
+			ClientCert: certAt(ex.ClientCert, now),
+		},
+	}
 	byName := map[string]sinkquery.Runner{}
 	for _, r := range rows {
 		byName[r.Runner] = r
@@ -123,7 +128,7 @@ func (h *Hoard) Health(ctx context.Context) (Health, error) {
 	}
 	for _, m := range ex.Runners {
 		r := RunnerHealth{Name: m.Name, ActiveRuns: []ActiveRun{}, HostCert: certAt(m.HostCertExpires, now)}
-		if hl.Sink.Answered {
+		if sink.Answered {
 			if len(runs[m.Name]) > 0 {
 				r.ActiveRuns = runs[m.Name]
 			}
@@ -133,20 +138,44 @@ func (h *Hoard) Health(ctx context.Context) (Health, error) {
 				r.AgeSeconds = &row.AgeSeconds
 				r.HoardableBytes = row.HoardableBytes
 			}
-			// Age is by the sink's clock, so the laptop's own clock does
-			// not decide whether a runner is up.
 			switch {
-			case ok && row.AgeSeconds <= QuietAfter.Seconds():
-				r.State = RunnerUp
+			case ok:
+				r.State = runnerState(row.AgeSeconds, len(r.ActiveRuns))
 			case len(r.ActiveRuns) > 0:
 				r.State = RunnerLost
 			default:
-				r.State = RunnerQuiet
+				r.State = unheard
 			}
 		}
 		hl.Runners = append(hl.Runners, r)
 	}
-	return hl, nil
+	return hl
+}
+
+// runnerState is the state of a runner whose latest heartbeat is
+// ageSeconds old and lists activeRuns runs that have not ended. Age is by
+// the sink's clock, so the laptop's own clock does not decide whether a
+// runner is up.
+func runnerState(ageSeconds float64, activeRuns int) RunnerState {
+	switch {
+	case ageSeconds <= QuietAfter.Seconds():
+		return RunnerUp
+	case activeRuns > 0:
+		return RunnerLost
+	default:
+		return RunnerQuiet
+	}
+}
+
+// sinkHostCert is the host certificate of the sink named name, as of now.
+func sinkHostCert(ex owner.Expiries, name string, now time.Time) Cert {
+	var c Cert
+	for _, s := range ex.Sinks {
+		if s.Name == name {
+			c = certAt(s.HostCertExpires, now)
+		}
+	}
+	return c
 }
 
 // askRunners asks the sink runners and then active, both within h.budget.

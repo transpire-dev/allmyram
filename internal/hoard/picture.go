@@ -1,0 +1,426 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
+package hoard
+
+import (
+	"encoding/json"
+	"maps"
+	"math"
+	"slices"
+	"time"
+
+	"allmyram.org/internal/ledger"
+	"allmyram.org/internal/owner"
+	"allmyram.org/internal/sinkquery"
+)
+
+// pictureSpan is how far back the ledger lines a picture starts from reach,
+// and so the runs of this laptop's that a snapshot asks the sink about.
+const pictureSpan = 8 * 24 * time.Hour
+
+// picture is what `allmyram watch` knows of the hoard: the sink's follow
+// lines and the laptop's ledger lines go in, and the events a viewer
+// applies by key come out. It builds every object with the code Health and
+// Runs use, so an event holds what they would give at that moment. It does
+// no I/O and is not safe for concurrent use: one goroutine owns it.
+type picture struct {
+	ex          owner.Expiries
+	sinkName    string
+	ledgerWhole bool            // the ledger was read with no error, skipped line or unread file
+	known       map[string]bool // every run ID of the ledger, older lines' too
+
+	lines []ledger.Line   // the ledger's lines of the last pictureSpan, and the sink endings saved
+	seen  map[string]bool // the ledger's lines among lines, by their JSON
+	runs  []ledger.Run    // lines folded, newest first
+	byID  map[string]int  // run ID → index in runs
+	byKey map[string]int  // key → index in runs
+
+	runners map[string]*heard // by name: the runners the sink has heard since it started
+	unheard RunnerState       // the state of a runner it has not: "" while the sink is young
+	due     time.Time         // laptop time when unheard becomes RunnerQuiet; zero when none is due
+
+	held           map[string]Run  // by identity: the run each run event last sent
+	endedElsewhere map[string]bool // run IDs of runs from elsewhere that have ended
+}
+
+// heard is a runner's latest heartbeat as the picture knows it.
+type heard struct {
+	hb sinkquery.Heartbeat
+	// age is seconds from the heartbeat's time to the sink's clock at the
+	// line that last told of the runner.
+	age float64
+	// quiet is set once the sink has said the runner went quiet, and
+	// cleared by its next heartbeat.
+	quiet bool
+}
+
+// newPicture is a picture over the laptop's files ex, the sink sinkName and
+// the ledger's lines of the last pictureSpan. known is every run ID of the
+// ledger; ledgerWhole says it was read with no error, skipped line or
+// unread file, so a run ID it lacks is from elsewhere. The picture sends
+// nothing for these lines: a viewer reads `runs --json` for the history.
+func newPicture(ex owner.Expiries, sinkName string, lines []ledger.Line, known map[string]bool, ledgerWhole bool) *picture {
+	p := &picture{
+		ex: ex, sinkName: sinkName, ledgerWhole: ledgerWhole, known: maps.Clone(known),
+		lines: slices.Clone(lines), seen: map[string]bool{},
+		runners: map[string]*heard{}, unheard: RunnerQuiet,
+		held: map[string]Run{}, endedElsewhere: map[string]bool{},
+	}
+	if p.known == nil {
+		p.known = map[string]bool{}
+	}
+	for _, l := range lines {
+		p.seen[lineID(l)] = true
+	}
+	p.refold()
+	return p
+}
+
+// setExpiries replaces the laptop's files the picture's objects are built
+// from.
+func (p *picture) setExpiries(ex owner.Expiries) { p.ex = ex }
+
+// follow takes one line of the sink's follow stream, at the laptop's now.
+// It returns the events to send, the lines to append to the ledger (the
+// sink's ending of a run of this laptop's that the ledger has no sink
+// ending for), and after a snapshot the run IDs to ask the sink's runs
+// query about: every run of this laptop's from the last pictureSpan that
+// has not ended and that the snapshot does not list. A line of a type it
+// does not know gives nothing.
+func (p *picture) follow(l sinkquery.FollowLine, now time.Time) (events []Event, save []ledger.Line, ask []string) {
+	switch l.Type {
+	case sinkquery.FollowSnapshot:
+		events, ask = p.snapshot(l, now)
+	case sinkquery.FollowHeartbeat:
+		if l.Heartbeat != nil {
+			events = p.heartbeat(*l.Heartbeat, now)
+		}
+	case sinkquery.FollowRunEnd:
+		if l.RunEnd != nil {
+			events, save = p.runEnd(*l.RunEnd, now)
+		}
+	case sinkquery.FollowRunnerQuiet:
+		if l.Quiet != nil {
+			events = p.runnerQuiet(*l.Quiet, now)
+		}
+	}
+	return events, save, ask
+}
+
+// ledgerLines takes lines the ledger gained, and gives one run event for
+// each run they change. A line the picture already holds changes nothing.
+// Nothing here writes: a sink ending read back is shown and no more.
+func (p *picture) ledgerLines(lines []ledger.Line, now time.Time) []Event {
+	var fresh []ledger.Line
+	for _, l := range lines {
+		id := lineID(l)
+		if p.seen[id] {
+			continue
+		}
+		p.seen[id] = true
+		p.lines = append(p.lines, l)
+		if l.RunID != "" {
+			p.known[l.RunID] = true
+		}
+		fresh = append(fresh, l)
+	}
+	if len(fresh) == 0 {
+		return nil
+	}
+	p.refold()
+	var events []Event
+	done := map[int]bool{}
+	for _, l := range fresh {
+		i, ok := p.byKey[l.Key]
+		if !ok {
+			if i, ok = p.byID[l.RunID]; !ok {
+				continue
+			}
+		}
+		if !done[i] {
+			done[i] = true
+			events = append(events, p.send(viewerIdentity(p.runs[i]), p.ledgerRun(i, now), now))
+		}
+	}
+	return events
+}
+
+// settleDue is the laptop's time when the runners a young sink has not
+// heard from become quiet; false when no settle is due.
+func (p *picture) settleDue() (time.Time, bool) { return p.due, !p.due.IsZero() }
+
+// settle makes the runners the sink has not heard from quiet once the
+// settle is due, with a runner event for each.
+func (p *picture) settle(now time.Time) []Event {
+	if p.due.IsZero() || now.Before(p.due) {
+		return nil
+	}
+	p.due, p.unheard = time.Time{}, RunnerQuiet
+	var events []Event
+	for _, r := range p.health(now).Runners {
+		if p.runners[r.Name] == nil {
+			events = append(events, Event{Type: EventRunner, Time: Time{now}, Runner: &r})
+		}
+	}
+	return events
+}
+
+// snapshot replaces the picture of the runners with l's, and gives the
+// snapshot event, a run event for each run it lists in a state other than
+// the one last sent, and one for each run last sent as running or unknown
+// that it no longer lists. Ages go by the snapshot's time, the sink's clock.
+func (p *picture) snapshot(l sinkquery.FollowLine, now time.Time) ([]Event, []string) {
+	var sinkTime time.Time
+	if l.Time != nil {
+		sinkTime = l.Time.Time
+	}
+	p.runners = map[string]*heard{}
+	for _, hb := range l.Runners {
+		p.runners[hb.Runner] = &heard{hb: hb, age: sinkTime.Sub(hb.Time.Time).Seconds()}
+	}
+	p.unheard, p.due = RunnerQuiet, time.Time{}
+	if l.SinkStarted != nil {
+		// A runner the sink has not heard from is not known to be quiet
+		// until the sink has listened for as long as it waits for one.
+		if wait := l.SinkStarted.Add(sinkquery.QuietAfter).Sub(sinkTime); wait > 0 {
+			p.unheard, p.due = "", now.Add(wait)
+		}
+	}
+	hl := p.health(now)
+	events := []Event{{Type: EventSnapshot, Time: Time{now}, Health: &hl}}
+
+	listed := map[string]bool{}
+	for _, hb := range l.Runners {
+		for _, a := range hb.ActiveRuns {
+			id, r, ok := p.sinkRun(a.RunID, hb.Runner, now)
+			if !ok {
+				continue
+			}
+			listed[id] = true
+			if p.held[id].State != r.State {
+				events = append(events, p.send(id, r, now))
+			}
+		}
+	}
+	for _, id := range slices.Sorted(maps.Keys(p.held)) {
+		was := p.held[id]
+		if listed[id] || was.State != StateRunning && was.State != StateUnknown {
+			continue
+		}
+		if i, ok := p.byID[was.RunID]; ok && viewerIdentity(p.runs[i]) == id {
+			events = append(events, p.send(id, p.ledgerRun(i, now), now))
+			continue
+		}
+		// A run from elsewhere that is no longer listed has ended: sent
+		// once more as ended, with no end, so a viewer drops it.
+		gone := Run{Run: ledger.Run{RunID: was.RunID, Runner: was.Runner, State: ledger.StateEnded}, Elsewhere: was.Elsewhere}
+		events = append(events, Event{Type: EventRun, Time: Time{now}, Run: &gone})
+		delete(p.held, id)
+		p.endedElsewhere[was.RunID] = true
+	}
+
+	var ask []string
+	for _, r := range p.runs {
+		if r.State == ledger.StateStarted && sinkquery.ValidRunID(r.RunID) && !listed[viewerIdentity(r)] && !r.Earliest().Before(now.Add(-pictureSpan)) {
+			ask = append(ask, r.RunID)
+		}
+	}
+	return events, ask
+}
+
+// heartbeat takes a runner's heartbeat, aged by its received time, the
+// sink's clock. It gives the runner's event, and a run event for each run
+// it lists in a state other than the one last sent.
+func (p *picture) heartbeat(hb sinkquery.Heartbeat, now time.Time) []Event {
+	p.runners[hb.Runner] = &heard{hb: hb, age: hb.Received.Sub(hb.Time.Time).Seconds()}
+	return p.runnerChanged(hb.Runner, now)
+}
+
+// runnerQuiet takes the sink's word that a runner has gone quiet. The
+// runner's age is then the sink's quiet wait past its latest heartbeat's
+// arrival. It gives the runner's event, and a run event unknown for each run
+// that heartbeat lists.
+func (p *picture) runnerQuiet(q sinkquery.RunnerQuiet, now time.Time) []Event {
+	h := p.runners[q.Runner]
+	if h == nil {
+		return nil
+	}
+	h.quiet = true
+	h.age = (h.hb.Received.Sub(h.hb.Time.Time) + sinkquery.QuietAfter).Seconds()
+	return p.runnerChanged(q.Runner, now)
+}
+
+// runnerChanged is the events for a change to the runner name: its runner
+// event when it is one of the laptop's, and a run event for each run its
+// latest heartbeat lists in a state other than the one last sent.
+func (p *picture) runnerChanged(name string, now time.Time) []Event {
+	var events []Event
+	for _, r := range p.health(now).Runners {
+		if r.Name == name {
+			events = append(events, Event{Type: EventRunner, Time: Time{now}, Runner: &r})
+		}
+	}
+	for _, a := range p.runners[name].hb.ActiveRuns {
+		id, r, ok := p.sinkRun(a.RunID, name, now)
+		if ok && p.held[id].State != r.State {
+			events = append(events, p.send(id, r, now))
+		}
+	}
+	return events
+}
+
+// runEnd takes the sink's ending of a run. An ending with no finished time
+// gives nothing, as Runs leaves it unused. A run of this laptop's gets its
+// run event, and the ending is saved when the ledger has none from the
+// sink. A run from elsewhere gets its last event, ended, and is not saved.
+func (p *picture) runEnd(e sinkquery.RunEnd, now time.Time) ([]Event, []ledger.Line) {
+	if e.Finished == nil {
+		return nil, nil
+	}
+	line := sinkEndLine(e)
+	if i, ok := p.byID[e.RunID]; ok {
+		var save []ledger.Line
+		if end := p.runs[i].End; end == nil || end.From != ledger.FromSink {
+			// Held, not seen: when the ledger gives the line back it is
+			// new to the viewer's history, and is shown again.
+			save = []ledger.Line{line}
+			p.lines = append(p.lines, line)
+			p.refold()
+			i = p.byID[e.RunID]
+		}
+		return []Event{p.send(viewerIdentity(p.runs[i]), p.ledgerRun(i, now), now)}, save
+	}
+	if p.known[e.RunID] {
+		return nil, nil // this laptop's run, older than the picture's lines
+	}
+	r := Run{Run: ledger.Runs([]ledger.Line{line})[0], Elsewhere: p.ledgerWhole}
+	fillFigures(&r, now)
+	delete(p.held, "run "+e.RunID)
+	p.endedElsewhere[e.RunID] = true
+	return []Event{{Type: EventRun, Time: Time{now}, Run: &r}}, nil
+}
+
+// health is the hoard's health as the picture has it at the laptop's now.
+func (p *picture) health(now time.Time) Health {
+	var rows []sinkquery.Runner
+	var active []sinkquery.ActiveRun
+	for _, name := range slices.Sorted(maps.Keys(p.runners)) {
+		h := p.runners[name]
+		rows = append(rows, sinkquery.Runner{
+			Runner: name, LastHeartbeat: h.hb.Time, AgeSeconds: h.age, UptimeSeconds: h.hb.UptimeSeconds,
+			HoardableBytes: h.hb.HoardableBytes, IdleCores: h.hb.IdleCores,
+			MemoryPressureSome: h.hb.MemoryPressureSome, CPUPressureSome: h.hb.CPUPressureSome,
+		})
+		for _, a := range h.hb.ActiveRuns {
+			if !p.ended(a.RunID) {
+				active = append(active, sinkquery.ActiveRun{
+					Runner: name, RunID: a.RunID, Seen: h.hb.Time, AgeSeconds: h.age, MemoryBytes: a.MemoryBytes, CPUSeconds: a.CPUSeconds,
+				})
+			}
+		}
+	}
+	hl := healthOf(p.ex, now, SinkStatus{Name: p.sinkName, Asked: true, Answered: true}, sinkHostCert(p.ex, p.sinkName, now), rows, active, p.unheard)
+	for i, r := range hl.Runners {
+		if h := p.runners[r.Name]; h != nil && h.quiet {
+			// The sink said the runner went quiet, by its own clock:
+			// past QuietAfter, whatever a runner's clock put in the ages.
+			hl.Runners[i].State = runnerState(math.Inf(1), len(r.ActiveRuns))
+		}
+	}
+	return hl
+}
+
+// sinkRun is the run the sink knows by runID, on runner, as Runs would give
+// it now, and its identity for a viewer. It is false for a run that has
+// ended, and for a run of this laptop's older than the picture's lines,
+// which the picture leaves out as Runs leaves out a run outside its window.
+func (p *picture) sinkRun(runID, runner string, now time.Time) (string, Run, bool) {
+	if p.ended(runID) {
+		return "", Run{}, false
+	}
+	if i, ok := p.byID[runID]; ok {
+		return viewerIdentity(p.runs[i]), p.ledgerRun(i, now), true
+	}
+	if p.known[runID] {
+		return "", Run{}, false
+	}
+	r := p.withLive(Run{Run: ledger.Run{RunID: runID, Runner: runner}, Elsewhere: p.ledgerWhole})
+	fillFigures(&r, now)
+	return "run " + runID, r, true
+}
+
+// ledgerRun is the ledger's run at index i of p.runs as Runs would give it
+// now: folded, with its runner's latest reading, and its figures.
+func (p *picture) ledgerRun(i int, now time.Time) Run {
+	r := Run{Run: p.runs[i]}
+	if r.RunID != "" {
+		r = p.withLive(r)
+	}
+	fillFigures(&r, now)
+	return r
+}
+
+// withLive is r with the reading of the latest heartbeat that lists it.
+func (p *picture) withLive(r Run) Run {
+	for _, name := range slices.Sorted(maps.Keys(p.runners)) {
+		h := p.runners[name]
+		for _, a := range h.hb.ActiveRuns {
+			if a.RunID != r.RunID {
+				continue
+			}
+			r = liveRun(r, &sinkquery.ActiveRun{
+				Runner: name, RunID: a.RunID, Seen: h.hb.Time, AgeSeconds: h.age, MemoryBytes: a.MemoryBytes, CPUSeconds: a.CPUSeconds,
+			})
+			if h.quiet && r.State == StateRunning {
+				r.State = StateUnknown // as its runner's state, in health
+			}
+			return r
+		}
+	}
+	return r
+}
+
+// ended says whether the picture knows the run runID has ended.
+func (p *picture) ended(runID string) bool {
+	if i, ok := p.byID[runID]; ok {
+		return p.runs[i].State == ledger.StateEnded
+	}
+	return p.endedElsewhere[runID]
+}
+
+// send is the run event for r, whose identity is id, and remembers it as
+// what the viewer holds.
+func (p *picture) send(id string, r Run, now time.Time) Event {
+	p.held[id] = r
+	return Event{Type: EventRun, Time: Time{now}, Run: &r}
+}
+
+// refold folds p.lines into p.runs and indexes them.
+func (p *picture) refold() {
+	p.runs = ledger.Runs(p.lines)
+	p.byID, p.byKey = map[string]int{}, map[string]int{}
+	for i, r := range p.runs {
+		if r.RunID != "" {
+			p.byID[r.RunID] = i
+		}
+		if r.Key != "" {
+			p.byKey[r.Key] = i
+		}
+	}
+}
+
+// runIdentity is a run's identity for a viewer: its key when it has one,
+// else its run ID.
+func viewerIdentity(r ledger.Run) string {
+	if r.Key != "" {
+		return "key " + r.Key
+	}
+	return "run " + r.RunID
+}
+
+// lineID tells ledger lines apart: two lines with the same JSON are one.
+func lineID(l ledger.Line) string {
+	b, _ := json.Marshal(l) // a Line always marshals
+	return string(b)
+}
