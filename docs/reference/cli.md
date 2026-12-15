@@ -344,7 +344,7 @@ A run is in one of five states:
 
 A submit whose refusal the client takes as final, because the runner
 refused it on a fresh connection too or because a second interrupt stopped
-the client waiting to try again, is `ended` with reason `Refused`, no `run_id`, an empty `end.state`,
+the client waiting to try again, is `ended` with reason `Refused`, no `run_id`, no `end.state`,
 exit code 0 and the runner's refusal as `end.detail`; the table shows
 `Refused` and `RUN` shows `-`. A submit the client gave up on, or one
 interrupted before any answer, may have started a run and stays `no reply`.
@@ -374,7 +374,7 @@ sink alone:` and why, and exits 0.
 
 With `--json`, `runs` prints one object, a `RunList`, and a newline, also
 when the list is empty (`"runs":[]`); [Runs and hoard JSON](hoard-json.md)
-has every field. Control characters in the table show as spaces; `--json` keeps every value as recorded. A `submit` object always holds `repo_path`, `repo_key`, `snapshot`, `image`, `command`, `limits` and `client_version`, and an `end` object always holds `reason`, `exit_code` and `from`, and `state` unless only the sink saw the end; a run with no reply has no `end`, and one this laptop did not submit has no `submit`. Every other field of a run is left out when empty, except that `submit.entrypoint` is `[]` when the job cleared its entrypoint and absent when it kept the image's.
+has every field. Control characters in the table show as spaces; `--json` keeps every value as recorded. A `submit` object always holds `repo_path`, `repo_key`, `snapshot`, `image`, `command`, `limits` and `client_version`, and an `end` object always holds `reason`, `exit_code` and `from`, and `state` when the laptop saw the runner's state (a refused submit and an ending only the sink gave have none); a run with no reply has no `end`, and one this laptop did not submit has no `submit`. Every other field of a run is left out when empty, except that `submit.entrypoint` is `[]` when the job cleared its entrypoint and absent when it kept the image's.
 
 | Field | Meaning |
 |---|---|

@@ -748,6 +748,12 @@ func TestRunsDurationAndMemory(t *testing.T) {
 			t.Errorf("%s (%s): memory = %s; want %s", c.id, r.State, got, c.memory)
 		}
 	}
+	// The running and the unknown run carry their heartbeat's memory in live.
+	for id, want := range map[string]int64{rid(3): 1 << 20, rid(4): 5} {
+		if r := runByID(t, list, id); r.Live == nil || r.Live.MemoryBytes != want {
+			t.Errorf("%s (%s): live = %+v; want memory_bytes %d", id, r.State, r.Live, want)
+		}
+	}
 }
 
 func TestRunsReportsSkippedAndUnread(t *testing.T) {
