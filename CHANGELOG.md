@@ -23,8 +23,8 @@ number means anything else.
 - **`runs` asks the sink about each run**: it shows how long each took and
   its peak memory, whether it is still running (or `unknown since` a time,
   when its runner went quiet), and the runs sent from another machine that
-  are running now. It writes the sink's endings to the ledger, so it does
-  not ask about an ended run again. When the sink cannot answer, `runs` lists the ledger
+  are running now. It writes the sink's endings to the ledger, and does
+  not ask again about a run whose ending it holds from the sink. When the sink cannot answer, `runs` lists the ledger
   alone and says why; `--no-sink` makes no connection.
 - **`runs --json` is now one object, not one line per run.** The runs are
   in its `runs` list, beside what of the ledger and the sink could not be

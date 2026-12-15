@@ -229,15 +229,31 @@ func TestSinkQueryErrorSaysWhenTheSinkWasLate(t *testing.T) {
 	}
 }
 
-// failingWriter fails every write.
-type failingWriter struct{}
+// fullWriter takes room bytes, then fails every write, as a full disk does.
+type fullWriter struct{ room int }
 
-func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("disk full") }
+func (w *fullWriter) Write(p []byte) (int, error) {
+	if len(p) > w.room {
+		n := w.room
+		w.room = 0
+		return n, errors.New("disk full")
+	}
+	w.room -= len(p)
+	return len(p), nil
+}
 
+// A write that fails anywhere, the table or either line after it, exits 1.
 func TestPrintHoardWriteError(t *testing.T) {
-	for _, asJSON := range []bool{false, true} {
-		if code := printHoard(failingWriter{}, testHealth(), asJSON, hoardNow); code != 1 {
-			t.Errorf("json %v: code %d, want 1", asJSON, code)
+	var out bytes.Buffer
+	printHoard(&out, testHealth(), false, hoardNow)
+	lines := strings.SplitAfter(out.String(), "\n")
+	table := len(out.String()) - len(lines[len(lines)-2]) - len(lines[len(lines)-3])
+	for _, room := range []int{0, table, table + len(lines[len(lines)-3])} {
+		if code := printHoard(&fullWriter{room: room}, testHealth(), false, hoardNow); code != 1 {
+			t.Errorf("room for %d of %d bytes: code %d, want 1", room, out.Len(), code)
 		}
+	}
+	if code := printHoard(&fullWriter{}, testHealth(), true, hoardNow); code != 1 {
+		t.Errorf("--json: code %d, want 1", code)
 	}
 }

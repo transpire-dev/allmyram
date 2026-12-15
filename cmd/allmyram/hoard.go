@@ -96,9 +96,13 @@ func printHoard(stdout io.Writer, h hoard.Health, asJSON bool, now time.Time) in
 		}
 		sinkLine = displayText(fmt.Sprintf("%s: %s; host certificate %s", sink, said, certText(s.HostCert, now)))
 	}
-	fmt.Fprintln(tw, sinkLine)
-	fmt.Fprintf(tw, "laptop: day key %s; client certificate %s\n", certText(h.Laptop.DayKey, now), certText(h.Laptop.ClientCert, now))
 	if err := tw.Flush(); err != nil {
+		return 1
+	}
+	if _, err := fmt.Fprintln(stdout, sinkLine); err != nil {
+		return 1
+	}
+	if _, err := fmt.Fprintf(stdout, "laptop: day key %s; client certificate %s\n", certText(h.Laptop.DayKey, now), certText(h.Laptop.ClientCert, now)); err != nil {
 		return 1
 	}
 	return 0
