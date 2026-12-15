@@ -125,6 +125,25 @@ first hears of it at the runner's next heartbeat, up to 30 seconds later.
   event for each run they change: `started` when the runner answered, `no_reply`
   when its answer never arrived, `ended` when this laptop saw the end.
 - This is the only way a submit whose reply was lost shows up live.
+- A bug in this loop would be very bad: `watch` runs for as long as the app
+  does, on a laptop, and a loop that spins or feeds itself burns battery and
+  disk without anyone seeing why. So the loop is held to these, each pinned
+  by a test:
+    - **It cannot feed itself.** `watch` also writes to the ledger, when it
+      saves an ending the sink gave. Reading a line never causes a write: a
+      sink ending read back from the ledger is sent as an event and nothing
+      more.
+    - **An idle `watch` does nothing.** With no ledger change and no event
+      from the sink, it makes no read and no wake-up of its own. The test
+      counts them over several seconds and wants zero.
+    - **A burst is one read.** Notifications that arrive together are
+      gathered for 100 ms and answered with one read of the new bytes, so a
+      hundred runs started at once cost one pass, never a hundred.
+    - **It reads only what is new.** It keeps its place in the file and
+      reads from there; it never rereads a week's file because one line was
+      added.
+    - **An error does not spin.** A file that cannot be read is retried on
+      the next change, never in a tight loop.
 - If the directory cannot be watched, `watch` says so once on stderr and
   goes on with the sink's events alone.
 - The events are the same `run` events as the sink's, so a viewer cannot
