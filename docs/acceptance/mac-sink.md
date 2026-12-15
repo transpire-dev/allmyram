@@ -16,9 +16,10 @@ The machines, with the names this page uses:
 
 **Decide first.** A hoard has one sink. Inviting `collector` makes it the
 hoard's sink in place of any sink the laptop already lists, and the runners
-send it their telemetry from then on. To keep the current sink, run this
-trial with a second laptop config instead (`--config` on every laptop
-command), with no runners; steps 8 and 9 then show no runner's data.
+send it their telemetry from then on; the old sink stays listed nowhere.
+This page does not cover a trial that keeps the current sink: a second
+laptop config beside the live one shares its sink record, so it would need
+its own config directory, set up from scratch.
 
 Every command on `charlie` runs in Terminal at its console (or a screen
 sharing session), not over plain ssh: `launchctl bootstrap` of a
@@ -37,7 +38,10 @@ pmset -g | grep -w sleep
 
 ## 2. Build and copy
 
-On the laptop, in the checkout at the commit under test:
+On the laptop, in the checkout at the commit under test. Every laptop
+command on this page then runs this build as `./dist/darwin-arm64/allmyram`,
+in the checkout, with the default config: `hoard` and `sink-query` are newer
+than v0.1.2.
 
 ```sh
 just build-darwin
@@ -50,7 +54,7 @@ scp dist/darwin-arm64/allmyram charlie:allmyram-sink-trial/allmyram
 On the laptop:
 
 ```sh
-allmyram invite --sink
+./dist/darwin-arm64/allmyram invite --sink
 ```
 
 On `charlie`, pasting the invite at `Invite: `:
@@ -65,7 +69,7 @@ asks once); `joined as collector`; a `warning: no DuckDB CLI` line if step 1
 found no `duckdb`; `sink: collecting`; `Its log:
 .../Library/Logs/allmyram-sink/sink.log`; the version; `exit 0`. On the
 laptop, `sink collector joined`, the runners reached, and no warning about
-the runner list (else run `allmyram sync-sink`).
+the runner list (else run `./dist/darwin-arm64/allmyram sync-sink`).
 
 ## 4. The agent and its files
 
@@ -78,7 +82,9 @@ tail -n 20 ~/Library/Logs/allmyram-sink/sink.log
 ```
 
 Expected: `state = running`; `state/` and the directory itself `drwx------`;
-the log has `sink collecting runners=N` with N the number of runners.
+the log has a `sink collecting` line (on a first join it says
+`runners=0`: the laptop sends the list once the sink listens), then
+`runner list applied` with `runners=N`, N the number of runners.
 
 ## 5. Telemetry arrives
 
@@ -88,8 +94,10 @@ Wait 2 minutes, then on `charlie`:
 ls ~/Library/Application\ Support/allmyram-sink/data
 ```
 
-Expected: `logs-*.jsonl` and `metrics-*.jsonl` files for this hour. On the
-laptop, `allmyram hoard` shows the sink and each runner `up`.
+Expected: `logs-*.jsonl` and `metrics-*.jsonl` files for this hour. If
+DuckDB was already there in step 1, `./dist/darwin-arm64/allmyram hoard` on
+the laptop shows the sink and each runner `up`; otherwise check that in
+step 8.
 
 ## 6. The runner was left alone
 
@@ -112,9 +120,12 @@ with + if it has no entry), then:
 launchctl kickstart -k gui/$(id -u)/name.allmyram.sink
 ```
 
-Run a short job on a runner on the same network as `charlie`, wait 2
-minutes, and count the failures in the lines the restart added. Expected:
-fewer than before, ideally 0. Record whether the list had an entry for the
+From the laptop, on the same network as `charlie`, run
+`./dist/darwin-arm64/allmyram sink-query runners` a few times, then count the
+failures in the lines the restart added. Expected: fewer than before,
+ideally 0. These lines come only from the side that serves the laptop; the
+sink's connections to runners log nothing of tailcat's, so this step cannot
+show whether those go direct. Record whether the list had an entry for the
 sink before you added one, and under what name.
 
 ## 8. DuckDB
@@ -122,12 +133,13 @@ sink before you added one, and under what name.
 If step 1 found no `duckdb`, first on the laptop:
 
 ```sh
-allmyram sink-query runners
+./dist/darwin-arm64/allmyram sink-query runners
 ```
 
 Expected: exit 1 with `DuckDB is not installed where the sink can run it`.
 Then on `charlie` run `brew install duckdb`, and with no restart run the
-query again. Expected: one JSON line per runner. Then copy `deploy/linux/sink.sql` from the checkout to `charlie` (`scp deploy/linux/sink.sql charlie:`), and on `charlie`, by hand:
+query again. Expected: one JSON line per runner, and `hoard` shows each
+runner `up`. Then copy `deploy/linux/sink.sql` from the checkout to `charlie` (`scp deploy/linux/sink.sql charlie:`), and on `charlie`, by hand:
 
 ```sh
 echo 'from runners;' | duckdb -cmd "set variable sink_dir = '$HOME/Library/Application Support/allmyram-sink/data'" -cmd ".read sink.sql"
@@ -155,7 +167,7 @@ records from the sleep, as the runners resend them.
 
 ## 11. Remove (only if the trial ends here)
 
-On the laptop: `allmyram remove collector`. On `charlie`:
+On the laptop: `./dist/darwin-arm64/allmyram remove collector`. On `charlie`:
 
 ```sh
 launchctl bootout gui/$(id -u)/name.allmyram.sink

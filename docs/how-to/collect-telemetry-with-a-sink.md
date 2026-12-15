@@ -71,7 +71,9 @@ or removing either leaves the other alone.
 1. On the Mac, make a directory for the release and download the
    darwin/arm64 tarball and `SHA512SUMS` from the newest `vX.Y.Z` release
    on the [releases page](https://github.com/transpire-dev/allmyram/releases),
-   with the release's version in place of `vX.Y.Z`. Use `gh` or `curl`, not
+   with the release's version in place of `vX.Y.Z`. It must be a release
+   whose CHANGELOG lists "The sink runs on a Mac"; until there is one, build
+   from a checkout as step 4 says and skip steps 1 and 2. Use `gh` or `curl`, not
    a browser: macOS quarantines a file a browser downloads, and the
    release's binary is unsigned, so macOS then refuses to run it.
 
@@ -145,13 +147,15 @@ Install puts everything under your home:
 
 ### Allow the sink under Local Network
 
-macOS's Local Network privacy applies to a LaunchAgent, as it does to the
-Mac runner's: until the sink is allowed, many of the packets it sends to
-machines on your own network fail, and its connections to runners there go
-through tailcat's relay more often. It keeps collecting either way, more
-slowly. macOS records this setting against the program's path ([experiment
-39](../experiments/39-mac-runner-local-network.md)), so the sink needs its
-own entry even when this Mac's runner is already allowed.
+macOS's Local Network privacy applies to every LaunchAgent, the sink as
+well as the Mac runner: until the sink is allowed, packets it starts sending
+to machines on your own network fail, so its connections to runners there,
+and the laptop's to it, go through tailcat's relay more often. It keeps
+collecting either way, more slowly. This follows from what [experiment
+39](../experiments/39-mac-runner-local-network.md) found for the runner; it
+has not been measured for the sink. macOS records the setting against the
+program's path, so the sink needs its own entry even when this Mac's runner
+is already allowed.
 
 Open System Settings > Privacy & Security > Local Network. If the list has
 an entry for the sink, turn it on. If it has none, macOS 27.2 and later
@@ -169,6 +173,10 @@ lines of the sink's log; any count above 0 is a reason to check the list:
 ```sh
 tail -n 1000 ~/Library/Logs/allmyram-sink/sink.log | grep -c 'no route to host'
 ```
+
+The log has only the failures of the side that serves the laptop. The
+sink's own connections to runners log nothing of tailcat's, so a count of 0
+does not show that those go direct.
 
 [The runner is slow to reach from the same
 network](add-a-mac-runner.md#the-runner-is-slow-to-reach-from-the-same-network)
