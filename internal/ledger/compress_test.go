@@ -8,6 +8,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -237,5 +239,68 @@ func TestCompressFinishedCarriesOnPastAFailingWeek(t *testing.T) {
 	}
 	if !exists(filepath.Join(l.dir, "2026-W49.jsonl")) {
 		t.Error("week 49's plain file is gone")
+	}
+}
+
+func TestCompressStagesInTmpOutsideTheWatchedDirectory(t *testing.T) {
+	l, _ := openLedger(t)
+	l.now = func() time.Time { return week51 }
+	writeWeek(t, l, week50, jsonLine(t, KindSubmit, week50, "a"))
+	if err := l.CompressFinished(); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(filepath.Join(l.dir, "tmp"))
+	if err != nil || !fi.IsDir() || fi.Mode().Perm() != 0o700 {
+		t.Fatalf("tmp: %v, %v; want a directory with mode 0700", fi, err)
+	}
+	entries, err := os.ReadDir(l.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	if got := strings.Join(names, ","); got != "2026-W50.jsonl.zst,compress.lock,tmp" {
+		t.Errorf("ledger holds %s, want the compressed week, the lock and tmp", got)
+	}
+}
+
+func TestATmpDirectoryChangesNoReading(t *testing.T) {
+	l, _ := openLedger(t)
+	l.now = func() time.Time { return week51 }
+	writeWeek(t, l, week50, jsonLine(t, KindSubmit, week50, "a")+jsonLine(t, KindStarted, week50, "a"))
+	writeWeek(t, l, week51, jsonLine(t, KindSubmit, week51, "b"))
+	if err := l.CompressFinished(); err != nil {
+		t.Fatal(err)
+	}
+	read := func() ([]Line, []string) {
+		lines := readAll(t, l, time.Time{})
+		weeks, err := l.weekNames()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return lines, weeks
+	}
+	lines, weeks := read()
+	tail := l.Tail()
+
+	// A pending file left in tmp, named as a week file would be.
+	tmp := filepath.Join(l.dir, "tmp")
+	if err := os.MkdirAll(tmp, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tmp, "2026-W51.jsonl"), []byte(jsonLine(t, KindSubmit, week51, "stray")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	lines2, weeks2 := read()
+	if !reflect.DeepEqual(lines2, lines) || !slices.Equal(weeks2, weeks) {
+		t.Errorf("with tmp: lines %q weeks %v, want %q %v", keys(lines2), weeks2, keys(lines), weeks)
+	}
+	if !reflect.DeepEqual(Runs(lines2), Runs(lines)) {
+		t.Errorf("with tmp, Runs differs")
+	}
+	if n := tail.ReadNew(); len(n.Lines) != 0 || n.Skipped != 0 || len(n.Unread) != 0 || tail.opens.Load() != 0 {
+		t.Errorf("with tmp, the tail read %d lines, %d skipped, unread %v, from %d opens", len(n.Lines), n.Skipped, n.Unread, tail.opens.Load())
 	}
 }

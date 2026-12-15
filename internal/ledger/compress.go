@@ -60,8 +60,18 @@ func (l *Ledger) compressWeek(w string) error {
 	}
 	defer src.Close()
 
+	// The pending file is made in a subdirectory, on the same filesystem, so
+	// nothing short-lived appears in the ledger directory itself: on macOS a
+	// watch of the directory (watch) holds a descriptor for each file in it,
+	// and can keep one for a file removed as soon as it was made. The
+	// directory also spares renameio its probe for a same-filesystem
+	// temporary directory, a file it would make and remove there.
+	tmp := filepath.Join(l.dir, "tmp")
+	if err := os.MkdirAll(tmp, 0o700); err != nil {
+		return err
+	}
 	dst := filepath.Join(l.dir, w+compressedSuffix)
-	out, err := renameio.NewPendingFile(dst, renameio.WithPermissions(0o600))
+	out, err := renameio.NewPendingFile(dst, renameio.WithPermissions(0o600), renameio.WithTempDir(tmp))
 	if err != nil {
 		return err
 	}

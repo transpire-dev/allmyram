@@ -18,18 +18,10 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// openFDs counts the process's open descriptors.
-func openFDs(t *testing.T) int { return countFDs(t, false) }
-
-// linkedFDs counts the process's open descriptors other than those of files
-// that have been removed.
-func linkedFDs(t *testing.T) int { return countFDs(t, true) }
-
-// countFDs counts the process's open descriptors, leaving out removed files
-// when skipUnlinked is set. Reading /dev/fd takes a descriptor of its own (two
-// on macOS), so only the numbers still open after the listing is closed are
-// counted.
-func countFDs(t *testing.T, skipUnlinked bool) int {
+// openFDs counts the process's open descriptors. Reading /dev/fd takes a
+// descriptor of its own (two on macOS), so only the numbers still open after
+// the listing is closed are counted.
+func openFDs(t *testing.T) int {
 	t.Helper()
 	d, err := os.Open("/dev/fd")
 	if err != nil {
@@ -46,14 +38,9 @@ func countFDs(t *testing.T, skipUnlinked bool) int {
 		if err != nil {
 			continue
 		}
-		var st unix.Stat_t
-		if err := unix.Fstat(fd, &st); err != nil {
-			continue // closed since the listing, or the listing's own
+		if _, err := unix.FcntlInt(uintptr(fd), unix.F_GETFD, 0); err == nil {
+			n++
 		}
-		if skipUnlinked && st.Mode&unix.S_IFMT == unix.S_IFREG && st.Nlink == 0 {
-			continue
-		}
-		n++
 	}
 	return n
 }
@@ -340,6 +327,11 @@ func TestWatchCannotBeAddedIsAnError(t *testing.T) {
 	})
 }
 
+// The line before the turn is read before the turn is made. Were the two
+// appends under Settle apart, the first new-week append would compress and
+// remove the old week's plain file before the read, and the live read would
+// miss the old week's last line; it stays in the ledger, where a starting
+// read finds it. That window is accepted: once a week, under 100 ms.
 func TestWatchAcrossAWeekTurn(t *testing.T) {
 	l, _ := openLedger(t)
 	lastOfWeek := time.Date(2026, 12, 20, 23, 59, 59, 900_000_000, time.UTC) // Sunday of 2026-W51
@@ -359,7 +351,7 @@ func TestWatchAcrossAWeekTurn(t *testing.T) {
 		}
 		return len(entries)
 	}
-	baseFDs, baseFiles := linkedFDs(t), files()
+	baseFDs, baseFiles := openFDs(t), files()
 
 	now = lastOfWeek.Add(100 * time.Millisecond) // Monday of 2026-W52
 	appendAll(t, l, Line{Kind: KindSubmit, Key: "after"})
@@ -371,18 +363,17 @@ func TestWatchAcrossAWeekTurn(t *testing.T) {
 	}
 	r.nothingMore(t)
 
-	// kqueue holds a descriptor for each file in the directory; inotify holds
-	// one for the directory whatever is in it. Files that are gone are left
-	// out of the count: on macOS fsnotify can keep a descriptor for one that
-	// was removed between its opening the file and registering it with
-	// kqueue, as renameio's same-filesystem probe file is, so no removal is
-	// ever reported for it. That descriptor is fsnotify's until Close.
+	// kqueue holds a descriptor for each entry in the directory; inotify holds
+	// one for the directory whatever is in it. Every descriptor is counted,
+	// those of removed files too: on macOS fsnotify keeps one for a file
+	// removed between its opening the file and registering it with kqueue,
+	// so a short-lived file in the directory would leak one.
 	want := baseFDs
 	if runtime.GOOS == "darwin" {
 		want += files() - baseFiles
 	}
-	if got := fdsReach(t, linkedFDs, want); got != want {
-		t.Errorf("%d descriptors of files present after the turn, want %d (%d before)", got, want, baseFDs)
+	if got := fdsReach(t, openFDs, want); got != want {
+		t.Errorf("%d descriptors after the turn, want %d (%d before)", got, want, baseFDs)
 	}
 }
 
