@@ -1,0 +1,161 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
+package hoard
+
+import (
+	"context"
+	"encoding/json"
+	"reflect"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"allmyram.org/internal/ledger"
+	"allmyram.org/internal/sinkquery"
+)
+
+// apiTimeShape is the one shape of a time in RunList and Health.
+var apiTimeShape = regexp.MustCompile(`^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$`)
+
+// oddZone is a zone that is neither UTC nor a whole hour off it.
+var oddZone = time.FixedZone("odd", -(7*3600 + 30*60))
+
+// oddTime is t in oddZone with nanoseconds no layout rounds away.
+func oddTime(t time.Time) time.Time {
+	return t.Truncate(time.Second).Add(123456789 * time.Nanosecond).In(oddZone)
+}
+
+// checkAPITimes fails t for every string in v's JSON that parses as an RFC
+// 3339 time and is not in apiTimeShape, and returns how many times it found.
+// It walks the whole document, so a time added later is checked too.
+func checkAPITimes(t *testing.T, v any) int {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc any
+	if err := json.Unmarshal(b, &doc); err != nil {
+		t.Fatal(err)
+	}
+	found := 0
+	var walk func(path string, v any)
+	walk = func(path string, v any) {
+		switch v := v.(type) {
+		case map[string]any:
+			for k, e := range v {
+				walk(path+"."+k, e)
+			}
+		case []any:
+			for _, e := range v {
+				walk(path+"[]", e)
+			}
+		case string:
+			if _, err := time.Parse(time.RFC3339Nano, v); err != nil {
+				return
+			}
+			found++
+			if !apiTimeShape.MatchString(v) {
+				t.Errorf("%s is %q; want UTC with three fractional digits and Z", path, v)
+			}
+		}
+	}
+	walk("", doc)
+	return found
+}
+
+// Every time in a RunList is UTC with milliseconds, whatever zone and
+// precision the ledger and the sink gave it in.
+func TestRunListTimesHaveOneShape(t *testing.T) {
+	base := oddTime(testNow.Add(-2 * time.Hour))
+	end := sinkquery.RunEnd{
+		Runner: "alpha", RunID: rid(1), Reason: "Completed",
+		Created: base.Add(time.Minute), Finished: base.Add(30 * time.Minute),
+		MemoryPeakBytes: 200, UsedGiBMinutes: 1.5,
+	}
+	seen := oddTime(testNow.Add(-5 * time.Second))
+	active := []sinkquery.ActiveRun{
+		{Runner: "alpha", RunID: rid(2), Seen: seen, AgeSeconds: 5, MemoryBytes: 1 << 20},
+		{Runner: "bravo", RunID: rid(3), Seen: seen, AgeSeconds: 5, MemoryBytes: 2 << 20},
+	}
+	f := &fakeLaptop{sink: "collector", answer: sinkWith(t, []sinkquery.RunEnd{end}, active)}
+	h := newTestHoard(t, f, oddTime(testNow))
+	appendLines(t, h, startedRun("k1", rid(1), base)...)
+	appendLines(t, h, startedRun("k2", rid(2), base.Add(time.Hour))...)
+	appendLines(t, h, clientEndLine("k1", rid(1), "alpha", base.Add(31*time.Minute), ledger.End{Reason: "Completed"}))
+
+	list := h.Runs(context.Background(), RunsFilter{})
+	if !list.Sink.Answered || len(list.Runs) != 3 {
+		t.Fatalf("list = %s; want three runs, the sink answering", mustJSON(t, list))
+	}
+	// run 1: submitted, started, ended, end.sink.created and finished; run
+	// 2: submitted, started, live.seen; run 3: live.seen.
+	if n := checkAPITimes(t, list); n != 9 {
+		t.Errorf("found %d times in %s; want 9", n, mustJSON(t, list))
+	}
+	r := runByID(t, list, rid(1))
+	var got struct {
+		Submitted string `json:"submitted"`
+	}
+	if err := json.Unmarshal([]byte(mustJSON(t, r)), &got); err != nil {
+		t.Fatal(err)
+	}
+	if want := base.UTC().Format("2006-01-02T15:04:05") + ".123Z"; got.Submitted != want {
+		t.Errorf("submitted = %q; want %q", got.Submitted, want)
+	}
+}
+
+// jsonNames is the JSON names of struct type t's fields.
+func jsonNames(t reflect.Type) []string {
+	var names []string
+	for f := range t.Fields() {
+		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+		names = append(names, name)
+	}
+	return names
+}
+
+// The API's copies of the ledger's types have every field the ledger's
+// have, so a field added to the ledger cannot go missing from runs --json.
+func TestRunJSONHasEveryLedgerField(t *testing.T) {
+	for _, c := range []struct{ ledger, api reflect.Type }{
+		{reflect.TypeFor[ledger.Run](), reflect.TypeFor[runJSON]()},
+		{reflect.TypeFor[ledger.End](), reflect.TypeFor[endJSON]()},
+		{reflect.TypeFor[ledger.SinkEnd](), reflect.TypeFor[sinkEndJSON]()},
+	} {
+		api := jsonNames(c.api)
+		for _, name := range jsonNames(c.ledger) {
+			if !slices.Contains(api, name) {
+				t.Errorf("%s has no %q, which %s has", c.api, name, c.ledger)
+			}
+		}
+	}
+}
+
+// Every time in a Health is UTC with milliseconds, the laptop's clock and
+// its certificates' expiries included.
+func TestHealthTimesHaveOneShape(t *testing.T) {
+	clock := oddTime(testNow)
+	runners, active := statesRows(clock)
+	hosts := map[string]time.Time{}
+	for _, name := range []string{"alpha", "bravo", "charlie", "delta", "collector"} {
+		hosts[name] = oddTime(testNow.Add(40 * 24 * time.Hour))
+	}
+	f := &fakeLaptop{
+		sink:   "collector",
+		info:   healthInfo(hosts, oddTime(testNow.Add(10*time.Hour)), oddTime(testNow.Add(30*24*time.Hour))),
+		answer: sinkAnswers(t, runners, active),
+	}
+	hl, err := newTestHoard(t, f, clock).Health(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// time; alpha's, bravo's and charlie's heartbeats; four runners' host
+	// certificates and the sink's; the day key; the client certificate.
+	if n := checkAPITimes(t, hl); n != 11 {
+		t.Errorf("found %d times in %s; want 11", n, mustJSON(t, hl))
+	}
+}

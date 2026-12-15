@@ -651,19 +651,19 @@ func tableRunList() hoard.RunList {
 			{
 				Run: ledger.Run{Key: "k-run", RunID: "r-00000000000000a1", Runner: "bravo", State: hoard.StateRunning,
 					Submitted: &submitted, Started: &started, Submit: submit},
-				Live:            &hoard.Live{Seen: fixedSeen, AgeSeconds: 5, MemoryBytes: 1 << 20, CPUSeconds: 3},
+				Live:            &hoard.Live{Seen: hoard.Time{Time: fixedSeen}, AgeSeconds: 5, MemoryBytes: 1 << 20, CPUSeconds: 3},
 				DurationSeconds: ptr(120.0), MemoryBytes: ptr(int64(1 << 20)),
 			},
 			{
 				Run: ledger.Run{Key: "k-unk", RunID: "r-00000000000000b1", Runner: "charlie", State: hoard.StateUnknown,
 					Submitted: &submitted, Submit: submit},
-				Live:        &hoard.Live{Seen: fixedSeen, AgeSeconds: 600, MemoryBytes: 2 << 20},
+				Live:        &hoard.Live{Seen: hoard.Time{Time: fixedSeen}, AgeSeconds: 600, MemoryBytes: 2 << 20},
 				MemoryBytes: ptr(int64(2 << 20)),
 			},
 			{
 				Run:         ledger.Run{RunID: "r-00000000000000c1", Runner: "delta", State: hoard.StateRunning},
 				Elsewhere:   true,
-				Live:        &hoard.Live{Seen: fixedSeen, AgeSeconds: 5, MemoryBytes: 3 << 20},
+				Live:        &hoard.Live{Seen: hoard.Time{Time: fixedSeen}, AgeSeconds: 5, MemoryBytes: 3 << 20},
 				MemoryBytes: ptr(int64(3 << 20)),
 			},
 		},
@@ -754,7 +754,7 @@ func TestPrintRunsUnreadableLedger(t *testing.T) {
 	list := hoard.RunList{
 		Runs: []hoard.Run{{
 			Run:  ledger.Run{RunID: "r-00000000000000d1", Runner: "alpha", State: hoard.StateRunning},
-			Live: &hoard.Live{Seen: fixedSeen},
+			Live: &hoard.Live{Seen: hoard.Time{Time: fixedSeen}},
 		}},
 		Ledger: hoard.LedgerStatus{Error: "open ledger: permission denied", UnreadFiles: []string{}},
 		Sink:   hoard.SinkStatus{Name: "collector", Asked: true, Answered: true},
@@ -841,7 +841,7 @@ func TestPrintRunsCleansCells(t *testing.T) {
 		Runs: []hoard.Run{{
 			Run:       ledger.Run{RunID: "r-00000000000000f1", Runner: "al\x1bpha", State: hoard.StateRunning},
 			Elsewhere: true,
-			Live:      &hoard.Live{Seen: fixedSeen},
+			Live:      &hoard.Live{Seen: hoard.Time{Time: fixedSeen}},
 		}},
 		Ledger: hoard.LedgerStatus{UnreadFiles: []string{}},
 		Sink:   hoard.SinkStatus{Name: "collector", Asked: true, Answered: true},

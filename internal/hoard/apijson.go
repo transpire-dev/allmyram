@@ -1,0 +1,101 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
+package hoard
+
+import (
+	"encoding/json"
+	"time"
+
+	"allmyram.org/internal/ledger"
+)
+
+// TimeLayout is the one shape of every time in RunList and Health: UTC,
+// RFC 3339, exactly three fractional digits, and Z.
+const TimeLayout = "2006-01-02T15:04:05.000Z"
+
+// Time is a time as RunList and Health give it: in TimeLayout, whatever its
+// zone and precision. It reads back any RFC 3339 time.
+type Time struct{ time.Time }
+
+func (t Time) MarshalJSON() ([]byte, error) {
+	return []byte(`"` + t.UTC().Format(TimeLayout) + `"`), nil
+}
+
+// apiTime is t as a *Time; nil for nil.
+func apiTime(t *time.Time) *Time {
+	if t == nil {
+		return nil
+	}
+	return &Time{*t}
+}
+
+// MarshalJSON gives the run as the API has it: the ledger run's fields at
+// the top level, then the sink's. The ledger's own types keep the JSON the
+// ledger writes to its files, so the run is copied into runJSON, which has
+// the same fields with every time a Time.
+func (r Run) MarshalJSON() ([]byte, error) {
+	return json.Marshal(runJSON{
+		Key: r.Key, RunID: r.RunID, Runner: r.Runner, State: r.State,
+		Submitted: apiTime(r.Submitted), Started: apiTime(r.Started), Ended: apiTime(r.Ended),
+		Submit: r.Submit, End: endJSONOf(r.End),
+		Elsewhere: r.Elsewhere, Live: r.Live, DurationSeconds: r.DurationSeconds, MemoryBytes: r.MemoryBytes,
+	})
+}
+
+// runJSON is a Run's JSON: ledger.Run's fields, then Run's own.
+type runJSON struct {
+	Key       string         `json:"key,omitempty"`
+	RunID     string         `json:"run_id,omitempty"`
+	Runner    string         `json:"runner,omitempty"`
+	State     string         `json:"state"`
+	Submitted *Time          `json:"submitted,omitempty"`
+	Started   *Time          `json:"started,omitempty"`
+	Ended     *Time          `json:"ended,omitempty"`
+	Submit    *ledger.Submit `json:"submit,omitempty"`
+	End       *endJSON       `json:"end,omitempty"`
+
+	Elsewhere       bool     `json:"elsewhere,omitempty"`
+	Live            *Live    `json:"live,omitempty"`
+	DurationSeconds *float64 `json:"duration_seconds,omitempty"`
+	MemoryBytes     *int64   `json:"memory_bytes,omitempty"`
+}
+
+// endJSON is a ledger.End's JSON in the API.
+type endJSON struct {
+	State           string        `json:"state"`
+	Reason          string        `json:"reason"`
+	ExitCode        int           `json:"exit_code"`
+	Detail          string        `json:"detail,omitempty"`
+	DetailTruncated bool          `json:"detail_truncated,omitempty"`
+	Usage           *ledger.Usage `json:"usage,omitempty"`
+	From            string        `json:"from"`
+	Sink            *sinkEndJSON  `json:"sink,omitempty"`
+}
+
+func endJSONOf(e *ledger.End) *endJSON {
+	if e == nil {
+		return nil
+	}
+	j := &endJSON{
+		State: e.State, Reason: e.Reason, ExitCode: e.ExitCode, Detail: e.Detail,
+		DetailTruncated: e.DetailTruncated, Usage: e.Usage, From: e.From,
+	}
+	if s := e.Sink; s != nil {
+		j.Sink = &sinkEndJSON{
+			Created: Time{s.Created}, Finished: Time{s.Finished}, MemoryLimitBytes: s.MemoryLimitBytes,
+			UsedGiBMinutes: s.UsedGiBMinutes, ReservedGiBMinutes: s.ReservedGiBMinutes, CoreMinutes: s.CoreMinutes,
+		}
+	}
+	return j
+}
+
+// sinkEndJSON is a ledger.SinkEnd's JSON in the API.
+type sinkEndJSON struct {
+	Created            Time    `json:"created"`
+	Finished           Time    `json:"finished"`
+	MemoryLimitBytes   int64   `json:"memory_limit_bytes"`
+	UsedGiBMinutes     float64 `json:"used_gib_minutes"`
+	ReservedGiBMinutes float64 `json:"reserved_gib_minutes"`
+	CoreMinutes        float64 `json:"core_minutes"`
+}

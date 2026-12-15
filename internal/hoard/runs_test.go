@@ -421,7 +421,7 @@ func TestRunsMarksRunningAndUnknown(t *testing.T) {
 		}
 	}
 	a := runByID(t, list, rid(1))
-	if want := (Live{Seen: rows[0].Seen, AgeSeconds: 10, MemoryBytes: 1 << 20, CPUSeconds: 7.5}); a.Live == nil || *a.Live != want {
+	if want := (Live{Seen: Time{rows[0].Seen}, AgeSeconds: 10, MemoryBytes: 1 << 20, CPUSeconds: 7.5}); a.Live == nil || *a.Live != want {
 		t.Errorf("A's live = %+v; want %+v", a.Live, want)
 	}
 	if a.Elsewhere || a.Submit == nil {

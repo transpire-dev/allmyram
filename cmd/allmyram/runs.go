@@ -191,7 +191,7 @@ func printRuns(stdout, stderr io.Writer, list hoard.RunList, asJSON bool) int {
 func runWhenText(r hoard.Run) string {
 	t := r.Earliest()
 	if t.IsZero() && r.Live != nil {
-		t = r.Live.Seen
+		t = r.Live.Seen.Time
 	}
 	if t.IsZero() {
 		return "-"

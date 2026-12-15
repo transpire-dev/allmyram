@@ -43,10 +43,10 @@ type Run struct {
 
 // Live is a run's reading in its runner's latest heartbeat.
 type Live struct {
-	Seen        time.Time `json:"seen"`
-	AgeSeconds  float64   `json:"age_seconds"`
-	MemoryBytes int64     `json:"memory_bytes"`
-	CPUSeconds  float64   `json:"cpu_seconds"`
+	Seen        Time    `json:"seen"`
+	AgeSeconds  float64 `json:"age_seconds"`
+	MemoryBytes int64   `json:"memory_bytes"`
+	CPUSeconds  float64 `json:"cpu_seconds"`
 }
 
 // RunList is `runs --json`, and later GET /v1/runs.
@@ -319,7 +319,7 @@ func (q *runsQuery) askActive(ctx context.Context, runs *[]Run) error {
 	}
 	var known map[string]bool // every run ID in the lines read
 	for _, a := range rows {
-		live := &Live{Seen: a.Seen, AgeSeconds: a.AgeSeconds, MemoryBytes: a.MemoryBytes, CPUSeconds: a.CPUSeconds}
+		live := &Live{Seen: Time{a.Seen}, AgeSeconds: a.AgeSeconds, MemoryBytes: a.MemoryBytes, CPUSeconds: a.CPUSeconds}
 		state := StateRunning
 		// Age is by the sink's clock, as Health has it.
 		if a.AgeSeconds > QuietAfter.Seconds() {
@@ -410,5 +410,5 @@ func sortTime(r Run) time.Time {
 	if t := r.Earliest(); !t.IsZero() || r.Live == nil {
 		return t
 	}
-	return r.Live.Seen
+	return r.Live.Seen.Time
 }

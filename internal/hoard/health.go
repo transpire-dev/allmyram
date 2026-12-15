@@ -20,7 +20,7 @@ const (
 
 // Health is `hoard --json`, and later GET /v1/hoard.
 type Health struct {
-	Time    time.Time      `json:"time"`    // the laptop's clock when it asked
+	Time    Time           `json:"time"`    // the laptop's clock when it asked
 	Runners []RunnerHealth `json:"runners"` // every runner in client.json, by name
 	Sink    SinkHealth     `json:"sink"`
 	Laptop  LaptopHealth   `json:"laptop"`
@@ -32,9 +32,9 @@ type RunnerHealth struct {
 	State string `json:"state,omitempty"`
 	// LastHeartbeat and AgeSeconds are null when the sink has no heartbeat
 	// from the runner in the last 7 days, or did not answer.
-	LastHeartbeat  *time.Time `json:"last_heartbeat"`
-	AgeSeconds     *float64   `json:"age_seconds"`
-	HoardableBytes *int64     `json:"hoardable_bytes"`
+	LastHeartbeat  *Time    `json:"last_heartbeat"`
+	AgeSeconds     *float64 `json:"age_seconds"`
+	HoardableBytes *int64   `json:"hoardable_bytes"`
 	// ActiveRuns are the runs in the runner's latest heartbeat that have not
 	// ended. For a runner that is not up they are as of LastHeartbeat:
 	// unknown since then, not running.
@@ -50,8 +50,8 @@ type ActiveRun struct {
 
 // Cert is when a certificate ends, as the laptop's own files say.
 type Cert struct {
-	Expires  *time.Time `json:"expires"`   // null when the laptop has not seen it
-	DaysLeft *int       `json:"days_left"` // whole days, rounded down; negative once it has ended
+	Expires  *Time `json:"expires"`   // null when the laptop has not seen it
+	DaysLeft *int  `json:"days_left"` // whole days, rounded down; negative once it has ended
 }
 
 type SinkHealth struct {
@@ -75,7 +75,7 @@ func (h *Hoard) Health(ctx context.Context) (Health, error) {
 	}
 	now := h.now()
 	hl := Health{
-		Time: now,
+		Time: Time{now},
 		Laptop: LaptopHealth{
 			DayKey:     certAt(info.DayKeyExpires, now),
 			ClientCert: certAt(info.ClientCertExpires, now),
@@ -121,7 +121,7 @@ func (h *Hoard) Health(ctx context.Context) (Health, error) {
 			}
 			row, ok := byName[m.Name]
 			if ok {
-				r.LastHeartbeat = &row.LastHeartbeat
+				r.LastHeartbeat = &Time{row.LastHeartbeat}
 				r.AgeSeconds = &row.AgeSeconds
 				r.HoardableBytes = row.HoardableBytes
 			}
@@ -170,5 +170,5 @@ func certAt(expires, now time.Time) Cert {
 		return Cert{}
 	}
 	days := int(math.Floor(expires.Sub(now).Hours() / 24))
-	return Cert{Expires: &expires, DaysLeft: &days}
+	return Cert{Expires: &Time{expires}, DaysLeft: &days}
 }

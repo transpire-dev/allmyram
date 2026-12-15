@@ -31,16 +31,16 @@ func testHealth() hoard.Health {
 	cert := func(d time.Duration) hoard.Cert {
 		t := hoardNow.Add(d)
 		days := int(d / (24 * time.Hour))
-		return hoard.Cert{Expires: &t, DaysLeft: &days}
+		return hoard.Cert{Expires: &hoard.Time{Time: t}, DaysLeft: &days}
 	}
 	return hoard.Health{
-		Time: hoardNow,
+		Time: hoard.Time{Time: hoardNow},
 		Runners: []hoard.RunnerHealth{
-			{Name: "alpha", State: hoard.RunnerUp, LastHeartbeat: &upBeat, AgeSeconds: ptr(10.0), HoardableBytes: ptr(int64(44_238_372_864)),
+			{Name: "alpha", State: hoard.RunnerUp, LastHeartbeat: &hoard.Time{Time: upBeat}, AgeSeconds: ptr(10.0), HoardableBytes: ptr(int64(44_238_372_864)),
 				ActiveRuns: []hoard.ActiveRun{{RunID: "r-00000000000000a1"}, {RunID: "r-00000000000000a2"}}, HostCert: cert(30 * 24 * time.Hour)},
-			{Name: "bravo", State: hoard.RunnerQuiet, LastHeartbeat: &quietBeat, AgeSeconds: ptr(5400.0), ActiveRuns: []hoard.ActiveRun{}, HostCert: cert(29 * 24 * time.Hour)},
+			{Name: "bravo", State: hoard.RunnerQuiet, LastHeartbeat: &hoard.Time{Time: quietBeat}, AgeSeconds: ptr(5400.0), ActiveRuns: []hoard.ActiveRun{}, HostCert: cert(29 * 24 * time.Hour)},
 			{Name: "charlie", State: hoard.RunnerQuiet, ActiveRuns: []hoard.ActiveRun{}},
-			{Name: "delta", State: hoard.RunnerLost, LastHeartbeat: &lostBeat, AgeSeconds: ptr(1200.0),
+			{Name: "delta", State: hoard.RunnerLost, LastHeartbeat: &hoard.Time{Time: lostBeat}, AgeSeconds: ptr(1200.0),
 				ActiveRuns: []hoard.ActiveRun{{RunID: "r-00000000000000d1"}}, HostCert: cert(28 * 24 * time.Hour)},
 		},
 		Sink: hoard.SinkHealth{
@@ -94,7 +94,7 @@ func TestPrintHoardTable(t *testing.T) {
 func TestPrintHoardQuietRunnerSeenOnAnotherDay(t *testing.T) {
 	h := testHealth()
 	before := hoardNow.Add(-36 * time.Hour)
-	h.Runners[1].LastHeartbeat = &before
+	h.Runners[1].LastHeartbeat = &hoard.Time{Time: before}
 	lines, _ := hoardLines(t, h)
 	if want := "asleep or off, last seen " + before.Format("2006-01-02 15:04"); !strings.Contains(lines["bravo"], want) {
 		t.Errorf("line %q lacks %q", lines["bravo"], want)
@@ -141,18 +141,18 @@ func TestPrintHoardNoSink(t *testing.T) {
 func TestPrintHoardJSON(t *testing.T) {
 	h := testHealth()
 	// JSON keeps the instant and its offset, not the Location.
-	h.Time = h.Time.UTC()
+	h.Time = hoard.Time{Time: h.Time.UTC()}
 	for i := range h.Runners {
 		r := &h.Runners[i]
 		if r.LastHeartbeat != nil {
-			r.LastHeartbeat = ptr(r.LastHeartbeat.UTC())
+			r.LastHeartbeat = &hoard.Time{Time: r.LastHeartbeat.UTC()}
 		}
 		if r.HostCert.Expires != nil {
-			r.HostCert.Expires = ptr(r.HostCert.Expires.UTC())
+			r.HostCert.Expires = &hoard.Time{Time: r.HostCert.Expires.UTC()}
 		}
 	}
 	for _, c := range []*hoard.Cert{&h.Sink.HostCert, &h.Laptop.DayKey, &h.Laptop.ClientCert} {
-		c.Expires = ptr(c.Expires.UTC())
+		c.Expires = &hoard.Time{Time: c.Expires.UTC()}
 	}
 	var out bytes.Buffer
 	if code := printHoard(&out, h, true, hoardNow); code != 0 {

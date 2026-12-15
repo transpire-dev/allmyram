@@ -114,7 +114,7 @@ func printHoard(stdout io.Writer, h hoard.Health, asJSON bool, now time.Time) in
 
 // lastSeenText is "last seen 15:04", with the date when it was not today
 // (by now), or "not seen in 7 days" when the sink has no heartbeat.
-func lastSeenText(beat *time.Time, now time.Time) string {
+func lastSeenText(beat *hoard.Time, now time.Time) string {
 	if beat == nil {
 		return "not seen in 7 days"
 	}
@@ -131,7 +131,7 @@ func certText(c hoard.Cert, now time.Time) string {
 	if c.Expires == nil {
 		return "not seen yet"
 	}
-	return describeExpiry(*c.Expires, now)
+	return describeExpiry(c.Expires.Time, now)
 }
 
 // runSinkQuery sends the sink one of its named queries, checked first, and
