@@ -234,6 +234,22 @@ func TestSinkInstallRefusesARenameWithoutJoin(t *testing.T) {
 		t.Errorf("rerun after a refused rename: exit %d, plist changed %v\nstdout: %s\nstderr: %s", code, readFile(t, e.sinkPlist()) != plist, out, errs)
 	}
 
+	// A rename whose certificate was saved before the join failed (the
+	// laptop's last word lost) keeps the new name: it is the one the
+	// certificate holds now.
+	setInstallJoin(t, func(_ context.Context, _ join.Invite, _ join.RunnerParams, stateDir, _ string, _, _ io.Writer) ([]byte, error) {
+		if err := os.WriteFile(filepath.Join(stateDir, "host-cert.pub"), []byte("a certificate for other\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return nil, errors.New("the laptop did not confirm the join")
+	})
+	if code, _, _ := e.joinSink(t, h.inv, "--name", "renamed"); code != 1 {
+		t.Fatalf("a rename that lost its confirmation: exit %d, want 1", code)
+	}
+	if got, _ := readStored(e.sinkPath("sink-name")); got != "renamed" {
+		t.Errorf("after a rename that saved its certificate the stored name is %q, want renamed", got)
+	}
+
 	joinOverPipe(t, h)
 	if code, out, errs := e.joinSink(t, h.inv, "--name", "other"); code != 0 {
 		t.Fatalf("rename with --join = %d\nstdout: %s\nstderr: %s", code, out, errs)

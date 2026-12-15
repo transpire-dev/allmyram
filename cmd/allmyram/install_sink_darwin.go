@@ -148,6 +148,10 @@ func runSinkInstall(flags *flag.FlagSet, in installInputs, noLaunchd bool, stdin
 					}
 				} else {
 					msg = "the join already replaced the host certificate, so the sink stays stopped"
+					// The new certificate holds the new name.
+					if err := storeName(); err != nil {
+						return fail(err)
+					}
 				}
 			}
 			return fail(fmt.Errorf("the join failed: %w; %s. Run allmyram invite --sink on the laptop for a new invite and rerun with --join", err, msg))
