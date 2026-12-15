@@ -236,16 +236,18 @@ order by runner, run_id;
 create or replace macro api_usage(hours) as table
 with points as (
     -- Only the two summed metrics need deduplicating: deduplicating every
-    -- point did not fit in 256 MiB over 720 hours. The second half keeps a
-    -- row for each runner that reported in the window without them.
-    select runner, name, start_time, time, value
-    from metric_points
-    where time > now() - to_hours(cast(hours as bigint))
-      and name in ('allmyram.host.memory.hoardable_gib_minutes', 'allmyram.host.cpu.idle_core_minutes')
-    union all
-    select distinct runner, null, null, null, null
-    from metric_points
-    where time > now() - to_hours(cast(hours as bigint))
+    -- point did not fit in 256 MiB over 720 hours. Every other point becomes
+    -- one row per runner, which keeps a row for a runner that reported in
+    -- the window without them.
+    select runner, value,
+           case when summed then name end as name,
+           case when summed then start_time end as start_time,
+           case when summed then time end as time
+    from (
+        select *, name in ('allmyram.host.memory.hoardable_gib_minutes', 'allmyram.host.cpu.idle_core_minutes') as summed
+        from metric_points
+        where time > now() - to_hours(cast(hours as bigint))
+    )
 ),
 intervals as (
     select distinct on (runner, name, start_time, time) runner, name, value
