@@ -256,6 +256,16 @@ func TestRunsSpanningWeeks(t *testing.T) {
 			t.Errorf("since %v ago: runs = %s; want none", since, mustJSON(t, list.Runs))
 		}
 	}
+
+	// A run submitted nine days ago and ended an hour ago: its submit is
+	// more than a week before Since, so only reading every week finds it,
+	// and it keeps the run out.
+	old := newTestHoard(t, &fakeLaptop{}, testNow)
+	appendLines(t, old, startedRun("k2", rid(2), testNow.Add(-9*24*time.Hour))...)
+	appendLines(t, old, clientEndLine("k2", rid(2), "alpha", hourAgo, ledger.End{Reason: "Completed"}))
+	if list := old.Runs(context.Background(), RunsFilter{Since: testNow.Add(-2 * time.Hour), NoSink: true}); len(list.Runs) != 0 {
+		t.Errorf("a run submitted nine days ago: runs = %s; want none", mustJSON(t, list.Runs))
+	}
 }
 
 func TestRunsGetsAnEndingFromTheSink(t *testing.T) {
@@ -923,5 +933,46 @@ func TestRunsKeepsAnAttachedRunWhoseRunnerClockIsBehind(t *testing.T) {
 	list := h.Runs(context.Background(), RunsFilter{Since: testNow.Add(-time.Hour)})
 	if len(list.Runs) != 1 || list.Runs[0].End == nil || list.Runs[0].End.From != ledger.FromSink {
 		t.Errorf("runs = %s; want the run with the sink's ending", mustJSON(t, list.Runs))
+	}
+}
+
+func TestRunsReadsBackAnEndingCachedInTheWeekBeforeSince(t *testing.T) {
+	// testNow is Monday 22:00, so Since two hours before is in this week;
+	// the runner's clock puts the run's finish on Sunday, in last week.
+	finished := testNow.Add(-23 * time.Hour)
+	f := &fakeLaptop{sink: "collector", answer: sinkWith(t, []sinkquery.RunEnd{{
+		Runner: "alpha", RunID: rid(1), Reason: "Error", ExitCode: 3,
+		Created: finished.Add(-time.Minute), Finished: finished, MemoryPeakBytes: 200, CoreMinutes: 2,
+	}}, nil)}
+	h := newTestHoard(t, f, testNow)
+	appendLines(t, h, startedRun("k1", rid(1), testNow.Add(-time.Hour))...)
+	since := testNow.Add(-2 * time.Hour)
+
+	for i := 1; i <= 2; i++ {
+		r := runByID(t, h.Runs(context.Background(), RunsFilter{Since: since}), rid(1))
+		if r.End == nil || r.End.From != ledger.FromSink {
+			t.Errorf("Runs #%d: run = %s; want the sink's ending", i, mustJSON(t, r))
+		}
+	}
+	if got := requestNames(f.requests()); got != "runs active active" {
+		t.Errorf("asked %s; want runs active active", got)
+	}
+	ended := 0
+	for _, l := range ledgerLines(t, h) {
+		if l.Kind == ledger.KindEnded {
+			ended++
+			if !l.Time.Equal(finished) {
+				t.Errorf("the cached line is at %v; want the row's finished, %v", l.Time, finished)
+			}
+		}
+	}
+	if ended != 1 {
+		t.Errorf("the ledger holds %d ended lines; want 1", ended)
+	}
+
+	r := runByID(t, h.Runs(context.Background(), RunsFilter{Since: since, NoSink: true}), rid(1))
+	if r.State != ledger.StateEnded || r.End == nil || r.End.From != ledger.FromSink || r.End.ExitCode != 3 ||
+		r.End.Usage == nil || r.End.Usage.MemoryPeakBytes != 200 || r.End.Usage.CPUSeconds != 120 {
+		t.Errorf("with NoSink: run = %s; want ended with the sink's figures", mustJSON(t, r))
 	}
 }

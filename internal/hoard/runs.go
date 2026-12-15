@@ -95,7 +95,15 @@ func (h *Hoard) Runs(ctx context.Context, f RunsFilter) RunList {
 		h: h, f: f, now: h.now(), ledger: ledger.Open(h.dir),
 		list: RunList{Ledger: LedgerStatus{UnreadFiles: []string{}}},
 	}
-	q.read(f.Since)
+	// The sink's endings are cached at the runner's finish, which a runner
+	// clock that is behind can put in the week before Since's. Reading a
+	// week more lets them be read back; selectRuns windows by the laptop's
+	// own lines, so the extra week adds no run to the list.
+	from := f.Since
+	if !from.IsZero() {
+		from = from.Add(-7 * 24 * time.Hour)
+	}
+	q.read(from)
 	runs := q.selectRuns()
 	// A run's submit can be in a week before Since's, which Read leaves
 	// out, while its end is in the window: a run in flight as the week
@@ -208,9 +216,9 @@ func runIdentity(r ledger.Run) string {
 // askEndings asks the sink how each of runs ended that the ledger has no
 // sink ending for (a run ID that is not one, which the sink would refuse
 // with its whole batch, is left out), newest first, sinkquery.MaxRunIDs at
-// a time, and appends each answer to q.lines and to the ledger. It stops at the first batch that
-// fails and returns its error, wrapped with how many runs were not asked
-// about when an earlier batch was answered.
+// a time, and appends each answer to q.lines and to the ledger. It stops at
+// the first batch that fails and returns its error, wrapped with how many
+// runs were not asked about when an earlier batch was answered.
 func (q *runsQuery) askEndings(ctx context.Context, runs []Run) error {
 	var ask []Run
 	for _, r := range runs {
