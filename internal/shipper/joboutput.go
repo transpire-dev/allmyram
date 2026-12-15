@@ -109,12 +109,14 @@ func (s *Shipper) startFollower(ctx context.Context, runID, logPath string, acti
 		s.dirty = true
 	}
 	from := maps.Clone(p.From)
+	// Counted before s.mu is released, so whoever sees the run in
+	// s.following and then waits for the followers waits for this one.
+	s.followers.Add(1)
 	s.mu.Unlock()
 	// Saving now means a runner that dies before the first checkpoint
 	// still resumes this run.
 	s.save()
 
-	s.followers.Add(1)
 	go func() {
 		defer s.followers.Done()
 		defer cancel()
@@ -273,10 +275,11 @@ func (s *Shipper) deliver(ctx context.Context, body []byte) (*otlplink.RejectedE
 	}
 }
 
-// load reads the positions file once, and returns the runs it held, by
-// run ID, with their log paths. A file that can't be read is logged and
-// treated as empty: that output is not resent, and shipping goes on.
-func (s *Shipper) load() map[string]string {
+// load reads the positions file once, keeping the runs it held, by run ID,
+// with their log paths, in s.saved, which s.mu guards. A file that can't be
+// read is logged and treated as empty: that output is not resent, and
+// shipping goes on.
+func (s *Shipper) load() {
 	s.loadOnce.Do(func() {
 		s.following = map[string]bool{}
 		s.cancels = map[string]context.CancelFunc{}
@@ -296,7 +299,6 @@ func (s *Shipper) load() map[string]string {
 			s.saved[runID] = p.LogPath
 		}
 	})
-	return s.saved
 }
 
 // save writes the positions file if the positions changed since the last

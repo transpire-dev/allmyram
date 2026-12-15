@@ -12,6 +12,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -27,7 +28,10 @@ import (
 	"allmyram.org/internal/otlplink"
 	"allmyram.org/internal/runner"
 	"allmyram.org/internal/sink"
+	"allmyram.org/internal/sink/sinktest"
+	"allmyram.org/internal/sinkquery"
 	"allmyram.org/internal/sshsrv"
+	"allmyram.org/internal/telemetry"
 	"allmyram.org/internal/trust"
 	"allmyram.org/internal/trust/trusttest"
 )
@@ -90,11 +94,19 @@ type sinkSSH struct {
 	t           *testing.T
 	runnersPath string
 	dials       *dialRecorder
+	addr        string
+	auth        ssh.Signer
+	clientKey   ssh.PublicKey
 	client      *ssh.Client
-	log         bytes.Buffer
+	log         syncBuffer
 }
 
-func newSinkSSH(t *testing.T) *sinkSSH {
+// noQueries is a queryFunc for tests that ask no queries.
+func noQueries(context.Context, sinkquery.Request) ([]byte, error) {
+	return nil, errors.New("this test asks no queries")
+}
+
+func newSinkSSH(t *testing.T, query queryFunc, limit time.Duration) *sinkSSH {
 	t.Helper()
 	s := &sinkSSH{t: t, runnersPath: filepath.Join(t.TempDir(), "runners.json"), dials: newDialRecorder()}
 	owner := trusttest.Ed25519Signer(t)
@@ -113,8 +125,9 @@ func newSinkSSH(t *testing.T) *sinkSSH {
 	srv, err := sshsrv.NewServer(sshsrv.Config{
 		Role: trust.RoleSink, Name: "collector", Owner: owner.PublicKey(), HostKey: hostKey, HostCert: hostCert,
 		Revocations: trust.NewRevocations(owner.PublicKey()), Store: trusttest.DiscardStore{},
-		Commands: sinkCommands(ctx, s.runnersPath, pool, log),
-		Log:      log,
+		Commands:   sinkCommands(ctx, s.runnersPath, pool, log, query, limit),
+		OneAtATime: sinkOneAtATime,
+		Log:        log,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -123,6 +136,7 @@ func newSinkSSH(t *testing.T) *sinkSSH {
 	if err != nil {
 		t.Fatal(err)
 	}
+	s.addr = ln.Addr().String()
 	var served sync.WaitGroup
 	t.Cleanup(func() {
 		ln.Close()
@@ -149,29 +163,46 @@ func newSinkSSH(t *testing.T) *sinkSSH {
 	if err != nil {
 		t.Fatal(err)
 	}
-	certSigner, err := ssh.NewCertSigner(cert, clientKey)
-	if err != nil {
+	if s.auth, err = ssh.NewCertSigner(cert, clientKey); err != nil {
 		t.Fatal(err)
 	}
-	s.client, err = ssh.Dial("tcp", ln.Addr().String(), &ssh.ClientConfig{
+	s.clientKey = clientKey.PublicKey()
+	s.client = s.connect()
+	return s
+}
+
+// connect opens another connection to the sink, closed when the test ends.
+func (s *sinkSSH) connect() *ssh.Client {
+	s.t.Helper()
+	c, err := ssh.Dial("tcp", s.addr, &ssh.ClientConfig{
 		User:            trust.ClientPrincipal,
-		Auth:            []ssh.AuthMethod{ssh.PublicKeys(certSigner)},
+		Auth:            []ssh.AuthMethod{ssh.PublicKeys(s.auth)},
 		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
 		Timeout:         5 * time.Second,
 	})
 	if err != nil {
-		t.Fatal(err)
+		s.t.Fatal(err)
 	}
-	t.Cleanup(func() { s.client.Close() })
-	return s
+	s.t.Cleanup(func() { c.Close() })
+	return c
 }
 
 // run runs command with stdin on the sink and returns its output and exit status.
 func (s *sinkSSH) run(command string, stdin []byte) (stdout, stderr string, status int) {
 	s.t.Helper()
-	sess, err := s.client.NewSession()
+	stdout, stderr, status, err := runOn(s.client, command, stdin)
 	if err != nil {
 		s.t.Fatal(err)
+	}
+	return stdout, stderr, status
+}
+
+// runOn runs command with stdin over c. It does not touch a testing.T, so
+// a test's goroutines can call it.
+func runOn(c *ssh.Client, command string, stdin []byte) (stdout, stderr string, status int, err error) {
+	sess, err := c.NewSession()
+	if err != nil {
+		return "", "", 0, err
 	}
 	defer sess.Close()
 	var out, errb strings.Builder
@@ -179,12 +210,12 @@ func (s *sinkSSH) run(command string, stdin []byte) (stdout, stderr string, stat
 	sess.Stdout, sess.Stderr = &out, &errb
 	err = sess.Run(command)
 	if ee, ok := errors.AsType[*ssh.ExitError](err); ok {
-		return out.String(), errb.String(), ee.ExitStatus()
+		return out.String(), errb.String(), ee.ExitStatus(), nil
 	}
 	if err != nil {
-		s.t.Fatal(err)
+		return "", "", 0, err
 	}
-	return out.String(), errb.String(), 0
+	return out.String(), errb.String(), 0, nil
 }
 
 func runnerListJSON(t *testing.T, rs ...sink.RunnerEntry) []byte {
@@ -199,7 +230,7 @@ func runnerListJSON(t *testing.T, rs ...sink.RunnerEntry) []byte {
 // The runner list pushed over the sink's sshsrv is saved and applied at
 // once: new runners are dialed, removed ones stopped.
 func TestRunnerListApplied(t *testing.T) {
-	s := newSinkSSH(t)
+	s := newSinkSSH(t, noQueries, sink.QueryTimeLimit)
 	a, b := string(testAddr(t)), string(testAddr(t))
 	both := []sink.RunnerEntry{{Name: "alpha", Address: a}, {Name: "beta", Address: b}}
 	out, errs, status := s.run("runner-list", runnerListJSON(t, both...))
@@ -229,7 +260,7 @@ func TestRunnerListApplied(t *testing.T) {
 // A list with an address that does not parse, or one too large, is refused
 // whole: nothing is saved and the runners being dialed are unchanged.
 func TestRunnerListBadAddressRefused(t *testing.T) {
-	s := newSinkSSH(t)
+	s := newSinkSSH(t, noQueries, sink.QueryTimeLimit)
 	a := string(testAddr(t))
 	if _, errs, status := s.run("runner-list", runnerListJSON(t, sink.RunnerEntry{Name: "alpha", Address: a})); status != 0 {
 		t.Fatalf("runner-list: status %d stderr %q", status, errs)
@@ -350,7 +381,7 @@ func TestStoreBatchMapsMalformed(t *testing.T) {
 
 func TestSinkUsage(t *testing.T) {
 	code, _, errs := runCmd(t, "sink", "-h")
-	if code != 0 || !strings.Contains(errs, "-state-dir") || !strings.Contains(errs, "-retention") {
+	if code != 0 || !strings.Contains(errs, "-state-dir") || !strings.Contains(errs, "-retention") || !strings.Contains(errs, "-duckdb") {
 		t.Errorf("sink -h: code=%d stderr=%q", code, errs)
 	}
 	code, _, errs = runCmd(t, "sink", "--name", "collector", "--state-dir", t.TempDir())
@@ -364,5 +395,302 @@ func TestSinkUsage(t *testing.T) {
 	code, _, errs = runCmd(t, "sink", "--name", "collector", "--state-dir", t.TempDir(), "--dir", t.TempDir())
 	if code != 1 || !strings.Contains(errs, "sudo allmyram-warden install --role sink --name NAME --join") {
 		t.Errorf("sink before joining: code=%d stderr=%q", code, errs)
+	}
+}
+
+// fakeQuery is a queryFunc that records the requests it is asked and how
+// many it is answering at once. Until release is closed or sent to, each
+// call waits there (if block is set) before answering.
+type fakeQuery struct {
+	answer  []byte
+	block   bool
+	release chan struct{}
+	entered chan struct{}
+
+	mu     sync.Mutex
+	asked  []sinkquery.Request
+	inside int
+	most   int
+}
+
+func newFakeQuery(answer string, block bool) *fakeQuery {
+	return &fakeQuery{answer: []byte(answer), block: block, release: make(chan struct{}), entered: make(chan struct{}, 8)}
+}
+
+func (f *fakeQuery) run(ctx context.Context, req sinkquery.Request) ([]byte, error) {
+	f.mu.Lock()
+	f.asked = append(f.asked, req)
+	f.inside++
+	f.most = max(f.most, f.inside)
+	f.mu.Unlock()
+	defer func() {
+		f.mu.Lock()
+		f.inside--
+		f.mu.Unlock()
+	}()
+	f.entered <- struct{}{}
+	if f.block {
+		<-f.release
+	}
+	return f.answer, nil
+}
+
+func (f *fakeQuery) requests() []sinkquery.Request {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.asked)
+}
+
+func (f *fakeQuery) counts() (inside, most int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.inside, f.most
+}
+
+func (f *fakeQuery) waitEntered(t *testing.T, why string) {
+	t.Helper()
+	select {
+	case <-f.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("the query func was not called: %s", why)
+	}
+}
+
+func (f *fakeQuery) staysOut(t *testing.T, why string) {
+	t.Helper()
+	select {
+	case <-f.entered:
+		t.Fatalf("the query func was called: %s", why)
+	case <-time.After(200 * time.Millisecond):
+	}
+}
+
+// queryResult is one query's outcome, run from a goroutine.
+type queryResult struct {
+	stdout, stderr string
+	status         int
+	err            error
+}
+
+func startQuery(c *ssh.Client, command string) <-chan queryResult {
+	done := make(chan queryResult, 1)
+	go func() {
+		var r queryResult
+		r.stdout, r.stderr, r.status, r.err = runOn(c, command, nil)
+		done <- r
+	}()
+	return done
+}
+
+func waitQuery(t *testing.T, done <-chan queryResult) queryResult {
+	t.Helper()
+	select {
+	case r := <-done:
+		if r.err != nil {
+			t.Fatal(r.err)
+		}
+		return r
+	case <-time.After(10 * time.Second):
+		t.Fatal("the query did not end")
+		return queryResult{}
+	}
+}
+
+// oneLine fails t unless s is exactly one line, and returns it.
+func oneLine(t *testing.T, what, s string) string {
+	t.Helper()
+	line, ok := strings.CutSuffix(s, "\n")
+	if !ok || strings.Contains(line, "\n") {
+		t.Errorf("%s: stderr %q, want exactly one line", what, s)
+	}
+	return line
+}
+
+// query answers with what the func returned, which gets the parsed
+// request: arguments from the command line, run IDs from stdin.
+func TestQueryCommandRunsTheQuery(t *testing.T) {
+	f := newFakeQuery(`{"a":1}`+"\n", false)
+	s := newSinkSSH(t, f.run, sink.QueryTimeLimit)
+
+	out, errs, status := s.run("query usage 24", nil)
+	if status != 0 || out != `{"a":1}`+"\n" || errs != "" {
+		t.Errorf("query usage 24: status %d stdout %q stderr %q", status, out, errs)
+	}
+	ids := []string{"r-0000000000000001", "r-00000000000000ab"}
+	if _, errs, status := s.run("query runs 48", []byte(strings.Join(ids, "\n")+"\n")); status != 0 {
+		t.Errorf("query runs 48: status %d stderr %q", status, errs)
+	}
+	want := []sinkquery.Request{{Name: "usage", Hours: 24}, {Name: "runs", Hours: 48, RunIDs: ids}}
+	if got := f.requests(); !reflect.DeepEqual(got, want) {
+		t.Errorf("requests = %+v, want %+v", got, want)
+	}
+}
+
+// Arguments that do not parse are refused before the func is called, with
+// Parse's one line.
+func TestQueryCommandRefusesBadArguments(t *testing.T) {
+	f := newFakeQuery("", false)
+	s := newSinkSSH(t, f.run, sink.QueryTimeLimit)
+	for _, c := range []struct{ command, stdin string }{
+		{"query", ""},
+		{"query nope", ""},
+		{"query runs", "r-123\n"},
+	} {
+		out, errs, status := s.run(c.command, []byte(c.stdin))
+		if line := oneLine(t, c.command, errs); status != 1 || out != "" || !strings.HasPrefix(line, "query: ") {
+			t.Errorf("%s: status %d stdout %q stderr %q, want 1 and one line starting query: ", c.command, status, out, errs)
+		}
+	}
+	if got := f.requests(); len(got) != 0 {
+		t.Errorf("the func was asked %+v", got)
+	}
+}
+
+// A sink with no DuckDB says so, in one line, and names the flag.
+func TestQueryCommandWithoutDuckDB(t *testing.T) {
+	q := &sink.Querier{Dir: t.TempDir(), DuckDB: filepath.Join(t.TempDir(), "no-duckdb")}
+	query := func(ctx context.Context, req sinkquery.Request) ([]byte, error) {
+		out, err := q.Run(ctx, req)
+		if !errors.Is(err, sink.ErrNoDuckDB) {
+			t.Errorf("the Querier answered %v, want ErrNoDuckDB", err)
+		}
+		return out, err
+	}
+	s := newSinkSSH(t, query, sink.QueryTimeLimit)
+	out, errs, status := s.run("query runners", nil)
+	line := oneLine(t, "query runners", errs)
+	if status != 1 || out != "" || !strings.HasPrefix(line, "query: ") ||
+		!strings.Contains(line, "DuckDB is not installed") || !strings.Contains(line, "--duckdb") {
+		t.Errorf("query without DuckDB: status %d stdout %q stderr %q", status, out, errs)
+	}
+}
+
+// At most sink.MaxConcurrentQueries queries run at once across the sink's
+// connections; the next starts when one ends.
+func TestQueryCommandLimitsConcurrency(t *testing.T) {
+	f := newFakeQuery("", true)
+	s := newSinkSSH(t, f.run, sink.QueryTimeLimit)
+	var done []<-chan queryResult
+	for range 3 {
+		done = append(done, startQuery(s.connect(), "query runners"))
+	}
+	f.waitEntered(t, "the first query")
+	f.waitEntered(t, "the second query")
+	f.staysOut(t, "a third query while two run")
+	f.release <- struct{}{}
+	f.waitEntered(t, "the third query once one ended")
+	close(f.release)
+	for _, d := range done {
+		if r := waitQuery(t, d); r.status != 0 {
+			t.Errorf("a query: status %d stderr %q", r.status, r.stderr)
+		}
+	}
+	if _, most := f.counts(); most != sink.MaxConcurrentQueries {
+		t.Errorf("at most %d queries ran at once, want %d", most, sink.MaxConcurrentQueries)
+	}
+}
+
+// A query that cannot get a slot within the limit says the sink is busy.
+func TestQueryCommandSaysBusy(t *testing.T) {
+	f := newFakeQuery("", true)
+	s := newSinkSSH(t, f.run, 200*time.Millisecond)
+	held := []<-chan queryResult{startQuery(s.connect(), "query runners"), startQuery(s.connect(), "query runners")}
+	f.waitEntered(t, "the first query")
+	f.waitEntered(t, "the second query")
+
+	start := time.Now()
+	r := waitQuery(t, startQuery(s.connect(), "query active"))
+	line := oneLine(t, "a third query", r.stderr)
+	if r.status != 1 || line != "query: the sink is busy with other queries; try again" {
+		t.Errorf("a third query: status %d stderr %q, want 1 saying the sink is busy", r.status, r.stderr)
+	}
+	if took := time.Since(start); took > 2*time.Second {
+		t.Errorf("the busy answer took %v, want under 2s", took)
+	}
+	close(f.release)
+	for _, d := range held {
+		waitQuery(t, d)
+	}
+}
+
+// A query still running when the limit ends is stopped and says so.
+func TestQueryCommandTimeLimit(t *testing.T) {
+	query := func(ctx context.Context, req sinkquery.Request) ([]byte, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	s := newSinkSSH(t, query, 200*time.Millisecond)
+	out, errs, status := s.run("query runners", nil)
+	line := oneLine(t, "query runners", errs)
+	if status != 1 || out != "" || line != "query runners: took longer than 200ms, so the sink stopped it" {
+		t.Errorf("a slow query: status %d stdout %q stderr %q", status, out, errs)
+	}
+}
+
+// Each query is logged with its name, the client and how long it took, and
+// never with the run IDs it asked about.
+func TestQueryCommandLogsTheQuery(t *testing.T) {
+	f := newFakeQuery("", false)
+	s := newSinkSSH(t, f.run, sink.QueryTimeLimit)
+	id := "r-00000000000000cd"
+	if _, errs, status := s.run("query runs", []byte(id+"\n")); status != 0 {
+		t.Fatalf("query runs: status %d stderr %q", status, errs)
+	}
+	var found bool
+	for line := range strings.Lines(s.log.String()) {
+		if strings.Contains(line, "query=runs") {
+			found = true
+			if !strings.Contains(line, ssh.FingerprintSHA256(s.clientKey)) || !strings.Contains(line, "took=") {
+				t.Errorf("log line %q, want the client's key ID and a duration", line)
+			}
+		}
+	}
+	if !found {
+		t.Errorf("no log line names the query:\n%s", s.log.String())
+	}
+	if strings.Contains(s.log.String(), id) {
+		t.Errorf("the log holds the run ID:\n%s", s.log.String())
+	}
+}
+
+// Over SSH, with a real Querier and DuckDB, runners answers from the
+// telemetry directory.
+func TestQueryOverSSHWithDuckDB(t *testing.T) {
+	dir := t.TempDir()
+	store, err := sink.OpenStore(sink.StoreOptions{Dir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := telemetry.Heartbeat{At: time.Now().Add(-10 * time.Second), Uptime: time.Hour, Hoardable: 8 << 30, IdleCores: 2}
+	if err := store.Append("alpha", "metrics", telemetry.HeartbeatMetrics(telemetry.Resource{Runner: "alpha"}, h)); err != nil {
+		t.Fatal(err)
+	}
+	q := &sink.Querier{Dir: dir, DuckDB: sinktest.DuckDB(t)}
+	s := newSinkSSH(t, q.Run, sink.QueryTimeLimit)
+	out, errs, status := s.run("query runners", nil)
+	if status != 0 || errs != "" {
+		t.Fatalf("query runners: status %d stderr %q", status, errs)
+	}
+	rows, err := sinkquery.Decode[sinkquery.Runner]([]byte(out))
+	if err != nil || len(rows) != 1 || rows[0].Runner != "alpha" {
+		t.Errorf("query runners = %+v, %v; want one row for alpha\n%s", rows, err, out)
+	}
+}
+
+// The sink warns once at start, naming --duckdb, when it cannot find
+// DuckDB, and keeps going; with DuckDB it says nothing.
+func TestSinkWarnsWhenDuckDBIsMissing(t *testing.T) {
+	var logged syncBuffer
+	log := slog.New(slog.NewTextHandler(&logged, nil))
+	warnIfNoDuckDB(log, &sink.Querier{Dir: t.TempDir(), DuckDB: filepath.Join(t.TempDir(), "no-duckdb")})
+	lines := slices.Collect(strings.Lines(logged.String()))
+	if len(lines) != 1 || !strings.Contains(lines[0], "level=WARN") || !strings.Contains(lines[0], "--duckdb") {
+		t.Errorf("without DuckDB the sink logged %q, want one warning naming --duckdb", lines)
+	}
+
+	logged.take()
+	warnIfNoDuckDB(log, &sink.Querier{Dir: t.TempDir(), DuckDB: sinktest.DuckDB(t)})
+	if got := logged.String(); got != "" {
+		t.Errorf("with DuckDB the sink logged %q, want nothing", got)
 	}
 }

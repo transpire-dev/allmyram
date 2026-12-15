@@ -833,6 +833,19 @@ func TestResetBeforeRunResumesNothing(t *testing.T) {
 	assertNoPositionsFile(t, s.PositionsFile)
 }
 
+// A Reset while Run is starting, as the runner does when a sink record
+// arrives at start, is safe: neither reads what the other writes unlocked.
+func TestResetWhileRunStarts(t *testing.T) {
+	log, _ := testLogger(t, "shipper")
+	s := newShipper(t, filepath.Join(t.TempDir(), "telemetry"), otlplink.NewExporter(), log)
+	_, stop := start(t, s)
+	if err := s.Reset(); err != nil {
+		t.Fatal(err)
+	}
+	stop()
+	assertNoPositionsFile(t, s.PositionsFile)
+}
+
 // recordsPerRequest returns how many job output records each logs request
 // the sink stored held, in order: the sink stores each request as a line.
 func recordsPerRequest(t *testing.T, dir string) []int {
