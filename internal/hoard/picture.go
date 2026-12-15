@@ -125,6 +125,7 @@ func (p *picture) follow(l sinkquery.FollowLine, now time.Time) (events []Event,
 func (p *picture) ledgerLines(lines []ledger.Line, now time.Time) []Event {
 	p.trim()
 	var fresh []ledger.Line
+	added := map[string]bool{} // run IDs this batch makes known
 	for _, l := range lines {
 		id := lineID(l)
 		if p.seen[id] {
@@ -135,14 +136,15 @@ func (p *picture) ledgerLines(lines []ledger.Line, now time.Time) []Event {
 			delete(p.saved, id) // already in lines, and already sent
 			continue
 		}
-		if _, held := p.byID[l.RunID]; l.Key == "" && !held && p.known[l.RunID] {
-			// A keyless line, as attach writes, of this laptop's run older
-			// than the picture's lines: left out, as that run is.
+		if _, held := p.byID[l.RunID]; l.RunID != "" && !held && p.known[l.RunID] && !added[l.RunID] {
+			// A line of this laptop's run older than the picture's lines,
+			// such as the ending attach writes: left out, as that run is.
 			continue
 		}
 		p.lines = append(p.lines, l)
-		if l.RunID != "" {
+		if l.RunID != "" && !p.known[l.RunID] {
 			p.known[l.RunID] = true
+			added[l.RunID] = true
 		}
 		fresh = append(fresh, l)
 	}

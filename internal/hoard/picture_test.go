@@ -589,6 +589,9 @@ func TestPictureTrimsUnansweredAndUnendedRunsAndForgetsThem(t *testing.T) {
 	// out, as a run older than the picture's lines is.
 	attach := clientEndLine("", rid(4), "alpha", clock, ledger.End{State: "exited", Reason: "Completed"})
 	checkEvents(t, p.ledgerLines([]ledger.Line{attach}, clock))
+	// So is the keyed ending of a run trimmed before it ended.
+	never := clientEndLine("never", rid(3), "alpha", clock, ledger.End{State: "exited", Reason: "Completed"})
+	checkEvents(t, p.ledgerLines([]ledger.Line{never}, clock))
 	// A keyless ending of a run this laptop first saw by attach is shown.
 	attached := clientEndLine("", rid(5), "alpha", clock, ledger.End{State: "exited", Reason: "Completed"})
 	checkEvents(t, p.ledgerLines([]ledger.Line{attached}, clock), "run "+rid(5)+" ended")
@@ -604,5 +607,15 @@ func TestPictureKeepsAnOldRunShownLive(t *testing.T) {
 	p.ledgerLines(nil, clock)
 	if len(p.lines) != 2 {
 		t.Errorf("%d lines held; want k1's 2, shown running", len(p.lines))
+	}
+}
+
+func TestPictureNewRunAndItsKeylessEndingInOneBatch(t *testing.T) {
+	end := clientEndLine("", rid(1), "alpha", testNow, ledger.End{State: "exited", Reason: "Completed"})
+	for _, batch := range [][]ledger.Line{
+		append(startedRun("k1", rid(1), testNow.Add(-time.Minute)), end),
+		append([]ledger.Line{end}, startedRun("k1", rid(1), testNow.Add(-time.Minute))...),
+	} {
+		checkEvents(t, newTestPicture().ledgerLines(batch, testNow), "run k1 ended")
 	}
 }
