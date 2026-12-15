@@ -81,7 +81,7 @@ A run from another machine is listed only while it is `running` or
 
 | Field | Meaning |
 |---|---|
-| `name` | the sink's name in `client.json`; left out when the laptop has no sink |
+| `name` | the sink's name in `client.json`, read from the laptop's own files, so it is there with `--no-sink` too; left out when the laptop has no sink or those files cannot name it |
 | `asked` | whether the laptop set out to ask the sink: `false` with `--no-sink` or when the laptop has no sink. It is `true` when the day key was busy, though the query then stopped before it reached the sink |
 | `answered` | whether every query answered |
 | `day_key_busy` | `true` when the sink could not be asked because another `allmyram` process held the day key, as while it waits for Touch ID; `asked` is then `true`, `answered` `false`, and `error` says so. `false` otherwise |

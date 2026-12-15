@@ -1093,6 +1093,12 @@ func TestRunsLedgerAloneWithoutASinkName(t *testing.T) {
 		"unreadable sink": {sink: "collector", sinkErr: errors.New("owner.pub is missing")},
 	} {
 		h := newTestHoard(t, f, testNow)
+		if f.sinkErr != nil {
+			// A laptop with a client config whose sink name cannot be read.
+			if err := os.WriteFile(h.dir.ConfigPath, []byte("{}"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
 		list := h.Runs(context.Background(), RunsFilter{NoSink: true})
 		if want := (SinkStatus{Skipped: "not asked (--no-sink)"}); list.Sink != want {
 			t.Errorf("%s: Sink = %+v; want %+v", name, list.Sink, want)
