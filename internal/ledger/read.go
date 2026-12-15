@@ -75,28 +75,46 @@ func (l *Ledger) Read(since time.Time) (lines []Line, skipped int, unread []stri
 		if w < first {
 			continue
 		}
-		// The compressed part of a week holds the older lines.
-		for _, name := range []string{w + compressedSuffix, w + plainSuffix} {
-			n, err := l.readFile(name, &lines)
+		// The compressed part of a week holds the older lines, so it is
+		// read first. The plain file is opened before it all the same:
+		// compression writes the .zst and then removes the plain file, so
+		// a plain file opened first still holds its lines however the two
+		// race. At worst a line is read from both, which Runs tolerates; it
+		// is never lost.
+		plainName, zstName := w+plainSuffix, w+compressedSuffix
+		plain, perr := l.openFile(plainName)
+		zst, zerr := l.openFile(zstName)
+		for _, f := range []struct {
+			name string
+			file *os.File
+			err  error
+		}{{zstName, zst, zerr}, {plainName, plain, perr}} {
+			n, err := readFile(f.name, f.file, f.err, &lines)
 			skipped += n
 			if err != nil {
-				unread = append(unread, name)
+				unread = append(unread, f.name)
 			}
 		}
 	}
 	return lines, skipped, unread, nil
 }
 
-// readFile appends the lines of the named ledger file to lines and returns how
-// many it skipped. A file that is gone, because compression just replaced it,
-// holds nothing.
-func (l *Ledger) readFile(name string, lines *[]Line) (skipped int, err error) {
+// openFile opens the named ledger file, or returns nil and no error when it
+// is gone, because compression just replaced it.
+func (l *Ledger) openFile(name string) (*os.File, error) {
 	f, err := os.Open(filepath.Join(l.dir, name))
 	if errors.Is(err, fs.ErrNotExist) {
-		return 0, nil
+		return nil, nil
 	}
-	if err != nil {
-		return 0, err
+	return f, err
+}
+
+// readFile appends the lines of the named ledger file f to lines, closes f,
+// and returns how many lines it skipped. openErr is the error opening it
+// gave, returned as it is; a nil f holds nothing.
+func readFile(name string, f *os.File, openErr error, lines *[]Line) (skipped int, err error) {
+	if f == nil || openErr != nil {
+		return 0, openErr
 	}
 	defer f.Close()
 	var r io.Reader = f
