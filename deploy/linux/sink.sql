@@ -102,6 +102,10 @@ from points;
 -- past the memory limit. ignore_errors skips a line that is not UTF-8 (one
 -- being written, cut inside a character) or longer than that, and try()
 -- turns a line that is not JSON (one being written) into no records.
+-- strict_mode is off because in strict mode one line the CSV reader cannot
+-- frame, such as one with a stray carriage return, fails the whole query;
+-- off, such a line is read as best it can be and try() drops what is not
+-- JSON.
 create or replace macro log_records_containing(needle) as table
 with lines as (
     select line

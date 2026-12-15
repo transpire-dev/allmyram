@@ -79,7 +79,7 @@ ID. A run the sink has no end for has no row.
 | Field | Meaning |
 |---|---|
 | `runner`, `run_id` | the runner and the run |
-| `reason` | how it ended, such as `exited` |
+| `reason` | how it ended, such as `Completed`, `Error` or `OOMKilled` |
 | `exit_code` | the job's exit code |
 | `created`, `finished` | when the run was created and when it ended |
 | `memory_peak_bytes`, `memory_limit_bytes` | the most memory it held, and its limit, in bytes |
