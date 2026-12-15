@@ -101,41 +101,85 @@ func TestEd25519Owner(t *testing.T) {
 	}
 }
 
-// An agent that accepts the connection and never answers holds AgentKeys
-// only until the caller's deadline.
-func TestAgentKeysGivesUpAtTheDeadline(t *testing.T) {
+// silentAgent serves a unix socket that reads requests and never answers,
+// until the test ends. asked receives once, when the first request arrives.
+func silentAgent(t *testing.T) (socket string, asked <-chan struct{}) {
+	t.Helper()
 	// macOS limits unix socket paths to about 104 bytes, which t.TempDir
 	// often exceeds, so use a short directory.
 	dir, err := os.MkdirTemp("", "agent")
 	must(t, err)
 	t.Cleanup(func() { os.RemoveAll(dir) })
-	socket := filepath.Join(dir, "s")
+	socket = filepath.Join(dir, "s")
 	ln, err := net.Listen("unix", socket)
 	must(t, err)
-	t.Cleanup(func() { ln.Close() })
+	done := make(chan struct{})
+	t.Cleanup(func() { close(done); ln.Close() })
+	got := make(chan struct{}, 1)
 	go func() {
 		for {
 			conn, err := ln.Accept()
 			if err != nil {
 				return
 			}
-			// Read the request and never answer, until the client hangs up.
+			// Hang up when the test ends, so a client still stuck is freed.
+			go func() { <-done; conn.Close() }()
 			go func() {
-				defer conn.Close()
+				buf := make([]byte, 1)
+				if _, err := conn.Read(buf); err != nil {
+					return
+				}
+				select {
+				case got <- struct{}{}:
+				default:
+				}
 				io.Copy(io.Discard, conn)
 			}()
 		}
 	}()
+	return socket, got
+}
 
+// An agent that accepts the connection and never answers holds AgentKeys
+// only until the caller's deadline.
+func TestAgentKeysGivesUpAtTheDeadline(t *testing.T) {
+	socket, _ := silentAgent(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
 	start := time.Now()
-	_, err = trust.AgentKeys(ctx, socket)
+	_, err := trust.AgentKeys(ctx, socket)
 	if elapsed := time.Since(start); elapsed > 2*time.Second {
 		t.Fatalf("AgentKeys took %v", elapsed)
 	}
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("AgentKeys = %v, want an error wrapping context.DeadlineExceeded", err)
+	}
+}
+
+// Cancelling a context that has no deadline ends a listing the agent never
+// answers.
+func TestAgentKeysGivesUpWhenCancelled(t *testing.T) {
+	socket, asked := silentAgent(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	result := make(chan error, 1)
+	go func() {
+		_, err := trust.AgentKeys(ctx, socket)
+		result <- err
+	}()
+	select {
+	case <-asked:
+	case <-time.After(5 * time.Second):
+		t.Fatal("AgentKeys never sent its request")
+	}
+	cancel()
+	select {
+	case err := <-result:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("AgentKeys = %v, want an error wrapping context.Canceled", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("AgentKeys did not return within 2s of the cancel")
 	}
 }
 
