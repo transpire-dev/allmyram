@@ -354,7 +354,9 @@ reply`.
 
 `runs` then lists what the ledger holds, exits 0, and says on stderr
 `allmyram runs: the sink did not answer, so this is the ledger alone:` and
-the reason. The reasons an owner will meet:
+the reason; when another `allmyram` process held the day key, it says
+`allmyram runs: the sink could not be asked, so this is the ledger alone:`
+instead. The reasons an owner will meet:
 
 | Reason | What to do |
 |---|---|
@@ -455,8 +457,9 @@ laptop: day key ends 2026-12-15 21:12 PST (9h12m left); client certificate ends 
 heartbeat, or `-`. `HOST CERT` is when the runner's host certificate ends,
 as the laptop last saw it, or `not seen yet`. A sink that did not answer
 prints `sink collector: did not answer:` and the reason (the same reasons
-as [`runs`](#when-the-sink-cannot-answer)), and the certificates still
-print; a laptop with no sink prints `sink: none`.
+as [`runs`](#when-the-sink-cannot-answer)), or `sink collector: could not
+be asked:` and the reason when another `allmyram` process held the day key,
+and the certificates still print; a laptop with no sink prints `sink: none`.
 
 | Exit | Meaning |
 |---|---|

@@ -786,6 +786,12 @@ func TestPrintRunsSaysWhenTheSinkDidNotAnswer(t *testing.T) {
 		t.Errorf("stderr %q, want %q", got, want)
 	}
 
+	busy := "the day key is in use by another allmyram process, which may be waiting for Touch ID; 100 runs were not asked about"
+	list.Sink = hoard.SinkStatus{Name: "collector", Asked: true, DayKeyBusy: true, Error: busy}
+	if got, want := stderrOf(list), "allmyram runs: the sink could not be asked, so this is the ledger alone: "+busy+"\n"; got != want {
+		t.Errorf("day key busy: stderr %q, want %q", got, want)
+	}
+
 	list.Sink = hoard.SinkStatus{Asked: false, Answered: false, Skipped: "the laptop has no sink"}
 	if got := stderrOf(list); got != "" {
 		t.Errorf("no sink: stderr %q, want none", got)

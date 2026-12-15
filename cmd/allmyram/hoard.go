@@ -96,7 +96,10 @@ func printHoard(stdout io.Writer, h hoard.Health, asJSON bool, now time.Time) in
 			sink += " " + s.Name
 		}
 		said := "answered"
-		if !s.Answered {
+		switch {
+		case s.DayKeyBusy:
+			said = "could not be asked: " + s.Error
+		case !s.Answered:
 			said = "did not answer: " + s.Error
 		}
 		sinkLine = displayText(fmt.Sprintf("%s: %s; host certificate %s", sink, said, certText(s.HostCert, now)))

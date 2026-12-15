@@ -128,7 +128,9 @@ func openHoard(configPath string) (*hoard.Hoard, error) {
 // stderr for each part of the picture that is missing. An empty list prints
 // no table.
 func printRuns(stdout, stderr io.Writer, list hoard.RunList, asJSON bool) int {
-	if list.Sink.Asked && !list.Sink.Answered {
+	if list.Sink.DayKeyBusy {
+		fmt.Fprintf(stderr, "allmyram runs: the sink could not be asked, so this is the ledger alone: %s\n", displayText(list.Sink.Error))
+	} else if list.Sink.Asked && !list.Sink.Answered {
 		fmt.Fprintf(stderr, "allmyram runs: the sink did not answer, so this is the ledger alone: %s\n", displayText(list.Sink.Error))
 	}
 	if list.Ledger.CacheError != "" {

@@ -92,7 +92,7 @@ func TestSinkStatus(t *testing.T) {
 	_, busy := h.dir.LockDayKey(ctx)
 	for _, err := range []error{busy, fmt.Errorf("%w; 100 runs were not asked about", busy)} {
 		got := h.sinkStatus("collector", err)
-		if got.Name != "collector" || !got.Asked || got.Answered || got.Error != err.Error() ||
+		if got.Name != "collector" || !got.Asked || got.Answered || !got.DayKeyBusy || got.Error != err.Error() ||
 			!strings.HasPrefix(got.Error, "the day key is in use by another allmyram process") || strings.Contains(got.Error, "did not answer") {
 			t.Errorf("sinkStatus(%v) = %+v; want the day key in use, and nothing of the sink not answering", err, got)
 		}
@@ -100,6 +100,14 @@ func TestSinkStatus(t *testing.T) {
 
 	unsupported := fmt.Errorf("%w; 100 runs were not asked about", sinkquery.ErrUnsupported)
 	want := SinkStatus{Name: "collector", Asked: true, Error: unsupported.Error()}
+	if got := h.sinkStatus("collector", unsupported); got != want {
+		t.Errorf("sinkStatus(unsupported) = %+v; want %+v", got, want)
+	}
+	// A query that ran out of time while it waited for the day key, with
+	// no day key error in it, is the sink's lateness alone.
+	if got := h.sinkStatus("collector", context.DeadlineExceeded); got.DayKeyBusy {
+		t.Errorf("sinkStatus(DeadlineExceeded) = %+v; want DayKeyBusy false", got)
+	}
 	if got := h.sinkStatus("collector", unsupported); got != want {
 		t.Errorf("sinkStatus(unsupported) = %+v; want %+v", got, want)
 	}

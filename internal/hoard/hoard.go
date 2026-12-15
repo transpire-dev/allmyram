@@ -65,6 +65,10 @@ type SinkStatus struct {
 	// laptop has no sink. A reader warns only when Asked and not Answered.
 	Asked    bool `json:"asked"`
 	Answered bool `json:"answered"`
+	// DayKeyBusy is true when the query stopped before it reached the sink
+	// because another allmyram process held the day key: the sink was not
+	// slow or unable, only never reached. Error then says so.
+	DayKeyBusy bool `json:"day_key_busy"`
 	// Error is why the sink, asked, did not answer, in words; set only then.
 	Error string `json:"error,omitempty"`
 	// Skipped is why the sink was not asked, in words; set only then.
@@ -106,7 +110,7 @@ func (h *Hoard) currentSink() (string, error) {
 // (a caller may wrap it to add words, such as how many runs were left
 // unasked). ErrNoSink gives Asked false and its text in Skipped. Every
 // other error gives Asked true and: for laptopdir.ErrDayKeyBusy, which also
-// wraps the context's error, its own text; for context.DeadlineExceeded,
+// wraps the context's error, DayKeyBusy and its own text; for context.DeadlineExceeded,
 // "the sink did not answer within 10s" (h.budget), with any words the
 // caller wrapped around it; for any other, a failed CurrentSink included,
 // its text.
@@ -119,7 +123,7 @@ func (h *Hoard) sinkStatus(name string, err error) SinkStatus {
 	case errors.Is(err, laptopdir.ErrDayKeyBusy):
 		// The wait for the day key ran out before the sink was reached:
 		// its words say so, and nothing of the sink not answering.
-		return SinkStatus{Name: name, Asked: true, Error: err.Error()}
+		return SinkStatus{Name: name, Asked: true, DayKeyBusy: true, Error: err.Error()}
 	case errors.Is(err, context.DeadlineExceeded):
 		// Put the budget in place of the context's words, keeping any the
 		// caller wrapped around them.

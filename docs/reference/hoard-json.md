@@ -80,6 +80,7 @@ A run from another machine is listed only while it is `running` or
 | `name` | the sink's name in `client.json`; left out when the laptop has no sink |
 | `asked` | whether the sink was asked: `false` with `--no-sink` or when the laptop has no sink |
 | `answered` | whether every query answered |
+| `day_key_busy` | `true` when the sink could not be asked because another `allmyram` process held the day key, as while it waits for Touch ID; `asked` is then `true`, `answered` `false`, and `error` says so. `false` otherwise |
 | `error` | why the sink, asked, did not answer, in words: an older sink's `the sink is too old to answer queries; upgrade it`, the sink's DuckDB line, `the sink is busy with other queries; try again`, an expired day key's (naming `allmyram renew-day-key`), or `the sink did not answer within 10s`. Present only when `asked` is true and `answered` false |
 | `skipped` | why the sink was not asked, in words: `not asked (--no-sink)`, or `the laptop has no sink`, also when it has no client config. Present only when `asked` is false |
 

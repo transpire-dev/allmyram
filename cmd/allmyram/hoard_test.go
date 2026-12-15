@@ -126,6 +126,13 @@ func TestPrintHoardWhenTheSinkDidNotAnswer(t *testing.T) {
 	if !strings.HasPrefix(lines["laptop:"], "laptop: day key ends ") {
 		t.Errorf("laptop line %q", lines["laptop:"])
 	}
+
+	busy := "the day key is in use by another allmyram process, which may be waiting for Touch ID"
+	h.Sink.SinkStatus = hoard.SinkStatus{Name: "collector", Asked: true, DayKeyBusy: true, Error: busy}
+	lines, _ = hoardLines(t, h)
+	if want := "sink collector: could not be asked: " + busy + "; host certificate ends "; !strings.HasPrefix(lines["sink"], want) {
+		t.Errorf("day key busy: sink line %q, want it to start %q", lines["sink"], want)
+	}
 }
 
 func TestPrintHoardNoSink(t *testing.T) {

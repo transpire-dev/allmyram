@@ -465,7 +465,7 @@ func TestHealthJSON(t *testing.T) {
 			t.Errorf("runner %v has no %q", doc.Runners[0], key)
 		}
 	}
-	for _, key := range []string{"name", "asked", "answered", "host_cert"} {
+	for _, key := range []string{"name", "asked", "answered", "day_key_busy", "host_cert"} {
 		if _, ok := doc.Sink[key]; !ok {
 			t.Errorf("sink %s has no %q", b, key)
 		}
