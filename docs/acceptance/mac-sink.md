@@ -12,12 +12,13 @@ The machines, with the names this page uses:
 |---|---|
 | the laptop | the owner's Mac, holding the owner key |
 | `charlie` | the always-on Mac, already a runner (`name.allmyram.runner`), which becomes the sink too |
-| `collector` | the sink's name |
+| `collector-mac` | the trial sink's name; it must differ from every sink the laptop lists (`./dist/darwin-arm64/allmyram info`), since a sink joining under a listed name replaces that entry |
 
 **Decide first.** A hoard has one sink at a time: the one the laptop's
-signed sink record names. Joining `collector` makes it that sink in place of
-the current one, here called `OLDNAME` (the sink `allmyram info` lists
-now). While it is displaced, `OLDNAME` keeps running, keeps its data and
+signed sink record names. Joining `collector-mac` makes it that sink in place of
+the current one, here called `OLDNAME`: the name on the `sink` line of
+`./dist/darwin-arm64/allmyram hoard` before the trial (`info` lists every
+sink, not which is current). While it is displaced, `OLDNAME` keeps running, keeps its data and
 stays in `client.json`; the runners turn its connections away, and its log
 says so. Step 11 is the way back. This page does not cover a trial that
 keeps the current sink: a second laptop config beside the live one shares
@@ -63,15 +64,15 @@ On the laptop:
 On `charlie`, pasting the invite at `Invite: `:
 
 ```sh
-~/allmyram-sink-trial/allmyram install --role sink --name collector --join
+~/allmyram-sink-trial/allmyram install --role sink --name collector-mac --join
 echo "exit $?"
 ```
 
 Expected: the fingerprint, matching the laptop's (approve there; Touch ID
-asks once); `joined as collector`; a `warning: no DuckDB CLI` line if step 1
+asks to sign the sink record); `joined as collector-mac`; a `warning: no DuckDB CLI` line if step 1
 found no `duckdb`; `sink: collecting`; `Its log:
 .../Library/Logs/allmyram-sink/sink.log`; the version; `exit 0`. On the
-laptop, `sink collector joined`, the runners reached, and no warning about
+laptop, `sink collector-mac joined`, the runners reached, and no warning about
 the runner list (else run `./dist/darwin-arm64/allmyram sync-sink`).
 
 ## 4. The agent and its files
@@ -162,7 +163,7 @@ On `charlie`, the same binary again, as an upgrade:
 ```
 
 Expected: the first stops and starts the sink, prints `sink: collecting`
-and exits 0; the second exits 1 with `this sink is joined as "collector"`
+and exits 0; the second exits 1 with `this sink is joined as "collector-mac"`
 and changes nothing (`launchctl print` still shows the sink running). Step
 7's count stays where it ended.
 
@@ -174,7 +175,7 @@ records from the sleep, as the runners resend them.
 
 ## 11. Way back: make `OLDNAME` the sink again
 
-In this order; removing `collector` first would sign a record naming no
+In this order; removing `collector-mac` first would sign a record naming no
 sink, and every runner would delete the telemetry it holds.
 
 1. On the laptop, `./dist/darwin-arm64/allmyram invite --sink`. On
@@ -185,14 +186,22 @@ sink, and every runner would delete the telemetry it holds.
     ```
 
     Approve on the laptop. The runners take the new record, send what they
-    still hold to `OLDNAME`, and turn `collector` away. `OLDNAME` keeps the
+    still hold to `OLDNAME`, and turn `collector-mac` away. `OLDNAME` keeps the
     data it had and gets a new host certificate.
 
-2. On the laptop, `./dist/darwin-arm64/allmyram remove collector`. The
-   record names `OLDNAME`, so this only drops `collector` from
+2. Check before going on: the invite ended with `sink OLDNAME joined` and
+   no error saying making it the runners' sink failed (if it did, repeat
+   step 1), any runner it reported on stderr as not reached has since been
+   reached, and `./dist/darwin-arm64/allmyram hoard` shows `sink OLDNAME`
+   on its `sink` line with every runner `up` (that needs DuckDB on
+   `OLDNAME`). `sudo journalctl -u allmyram-sink` on `OLDNAME`'s host shows
+   `runner list applied`.
+
+3. On the laptop, `./dist/darwin-arm64/allmyram remove collector-mac`. The
+   record names `OLDNAME`, so this only drops `collector-mac` from
    `client.json`.
 
-3. On `charlie`, to keep the trial's telemetry, move
+4. On `charlie`, to keep the trial's telemetry, move
    `~/Library/Application Support/allmyram-sink/data` elsewhere first. Then:
 
     ```sh
@@ -203,7 +212,5 @@ sink, and every runner would delete the telemetry it holds.
 
     Remove its Local Network entry too.
 
-4. Rerun step 6 on `charlie`. Expected: the runner unchanged. On the
-   laptop, `./dist/darwin-arm64/allmyram hoard` shows `OLDNAME` as the sink
-   and the runners `up`; `sudo journalctl -u allmyram-sink` on `OLDNAME`'s
-   host shows `runner list applied`.
+5. Rerun step 6 on `charlie`. Expected: the runner unchanged, and
+   `./dist/darwin-arm64/allmyram hoard` still shows `sink OLDNAME`.

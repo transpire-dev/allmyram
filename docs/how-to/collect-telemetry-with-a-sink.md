@@ -147,7 +147,7 @@ so the sink starts at your next login, or when you rerun install in one.
     ```
 
     If the name and the fingerprint match, type `y` or `yes`; anything else
-    refuses the join. Touch ID asks once, to sign the record naming the
+    refuses the join. Touch ID asks to sign the record naming the
     sink, which the laptop sends to every runner. The laptop prints `sink
     NAME joined`, then `reached: ` and the runners that took the record; a
     runner it couldn't reach is reported on stderr. It then waits up to 2
@@ -422,7 +422,10 @@ hint `info` prints says so).
 ## Move the sink, or switch back
 
 A hoard has one sink at a time: the one the laptop's signed sink record
-names. Joining a sink makes it that one, in place of the sink before.
+names, which `allmyram hoard` shows on its `sink` line. Joining a sink makes
+it that one, in place of the sink before. Give a new sink a name of its own:
+a sink that joins under a name the laptop already lists replaces that entry
+in `client.json`.
 
 1. Join the sink you want: a new one as [on Linux](#add-the-sink-on-linux)
    or [on a Mac](#add-the-sink-on-a-mac) above. To switch back to an earlier
@@ -430,16 +433,25 @@ names. Joining a sink makes it that one, in place of the sink before.
    and its install again with `--join`, under its own name: on Linux,
    from the directory of the release it runs,
    `sudo ~/allmyram-install/allmyram-warden install --role sink --name NAME --join`;
-   on a Mac, `allmyram install --role sink --name NAME --join`. The rejoin
-   keeps its data and gives it a new host certificate.
+   on a Mac, logged in to its desktop, the same release's
+   `allmyram-vX.Y.Z-darwin-arm64/allmyram install --role sink --name NAME --join`.
+   The rejoin keeps its data and gives it a new host certificate.
 
     The runners take the new record, send what they still hold to the sink
-    it names, and turn the other sink away from then on.
+    it names, and turn the other sink away from then on. A runner the
+    invite could not reach, which it reports on stderr, gets the record at
+    the laptop's next connection to it, and until then keeps its telemetry
+    for the sink before.
 
-2. The sink you left keeps running unless you stop it: it dials the
+2. Check before you go on. The invite must have ended with `sink NAME
+   joined` and no error saying that making it the runners' sink failed (if
+   it did, invite and join it again), and `allmyram hoard` must show it on
+   its `sink` line with every runner `up`. A runner shows `up` there once
+   the new sink hears from it; this needs DuckDB on the new sink.
+3. The sink you left keeps running unless you stop it: it dials the
    runners, they turn it away, and its log says so. It keeps the telemetry
    it collected, and the laptop still lists it in `client.json`.
-3. On the laptop, `allmyram remove OLDNAME` drops the sink you left from
+4. On the laptop, `allmyram remove OLDNAME` drops the sink you left from
    `client.json`. The sink record names the other sink, so this changes
    nothing for the runners and signs nothing.
    Then remove what install added on its machine, as in step 2 of [Retire
