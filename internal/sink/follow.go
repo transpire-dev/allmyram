@@ -161,7 +161,8 @@ func (h *Hub) sendQuietLocked() (next time.Time, ok bool) {
 // it, one JSON object a line, to w. It returns ErrTooManyFollowers at once,
 // leaving w alone, when MaxFollowers are already served. Otherwise it closes
 // w before it returns: nil when ctx ends, ErrFellBehind when the follower's
-// queue was full at a send, or the error of a write that failed.
+// queue was full at a send, or the error of a write that failed or of a
+// snapshot that could not be marshalled.
 func (h *Hub) Serve(ctx context.Context, w io.WriteCloser) error {
 	f := &hubFollower{queue: make(chan []byte, h.queueLines), dropped: make(chan struct{})}
 	// The snapshot is taken and the follower joins under one lock, so the
@@ -174,6 +175,7 @@ func (h *Hub) Serve(ctx context.Context, w io.WriteCloser) error {
 	snapshot, err := h.snapshotLocked()
 	if err != nil {
 		h.mu.Unlock()
+		w.Close()
 		return err
 	}
 	h.followers[f] = struct{}{}

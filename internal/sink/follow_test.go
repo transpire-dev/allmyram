@@ -733,8 +733,13 @@ func TestHubSkipsALineItCannotMarshal(t *testing.T) {
 	if l := f.next(); l.Type != sinkquery.FollowRunEnd {
 		t.Errorf("line = %+v, want the run_end, the heartbeats skipped", l)
 	}
-	if err := follow(t, w.hub).result(time.Second); err == nil || !strings.Contains(err.Error(), "cannot") {
+	failed := follow(t, w.hub)
+	if err := failed.result(time.Second); err == nil || !strings.Contains(err.Error(), "cannot") {
 		t.Errorf("Serve with a snapshot it cannot marshal = %v, want the error", err)
+	}
+	// Serve has closed its end, so this read returns at once.
+	if _, err := failed.r.ReadByte(); err != io.EOF {
+		t.Errorf("reading the follower that got no snapshot: %v, want EOF", err)
 	}
 	if n := strings.Count(logged.String(), "type=heartbeat"); n != 1 {
 		t.Errorf("log has %d lines for heartbeat, want 1:\n%s", n, logged.String())
