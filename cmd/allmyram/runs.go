@@ -11,6 +11,7 @@ import (
 	"io"
 	"math"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"text/tabwriter"
@@ -101,10 +102,32 @@ func runRuns(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	cutoff := time.Now().Add(-window)
-	lines, skipped, unread, err := ledger.Open(dir).Read(cutoff)
+	l := ledger.Open(dir)
+	lines, skipped, unread, err := l.Read(cutoff)
 	if err != nil {
 		fmt.Fprintf(stderr, "allmyram runs: %v\n", err)
 		return 1
+	}
+	inWindow := func(lines []ledger.Line) []ledger.Run {
+		var runs []ledger.Run
+		for _, r := range ledger.Runs(lines) {
+			if !r.Earliest().Before(cutoff) {
+				runs = append(runs, r)
+			}
+		}
+		return runs
+	}
+	runs := inWindow(lines)
+	// A run's submit can be in a week before the cutoff's, which Read
+	// leaves out, while its end is in the window: a run in flight as the
+	// week turned, or one attached to later. Folded without its submit, it
+	// would count from its end. Every week holds the run's real start.
+	if slices.ContainsFunc(runs, func(r ledger.Run) bool { return r.Submit == nil }) {
+		if lines, skipped, unread, err = l.Read(time.Time{}); err != nil {
+			fmt.Fprintf(stderr, "allmyram runs: %v\n", err)
+			return 1
+		}
+		runs = inWindow(lines)
 	}
 	if skipped > 0 {
 		fmt.Fprintf(stderr, "allmyram runs: skipped %d unreadable ledger lines\n", skipped)
@@ -118,17 +141,11 @@ func runRuns(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "allmyram runs: could not read %d ledger files: %s\n", len(unread), strings.Join(names, ", "))
 	}
 
-	var runs []ledger.Run
-	for _, r := range ledger.Runs(lines) {
-		switch {
-		case r.Earliest().Before(cutoff),
-			*runnerName != "" && r.Runner != *runnerName,
-			wantState != "" && r.State != wantState,
-			wantRepoKey != "" && (r.Submit == nil || r.Submit.RepoKey != wantRepoKey):
-			continue
-		}
-		runs = append(runs, r)
-	}
+	runs = slices.DeleteFunc(runs, func(r ledger.Run) bool {
+		return *runnerName != "" && r.Runner != *runnerName ||
+			wantState != "" && r.State != wantState ||
+			wantRepoKey != "" && (r.Submit == nil || r.Submit.RepoKey != wantRepoKey)
+	})
 	if len(runs) == 0 {
 		fmt.Fprintf(stderr, "no runs in the last %s\n", *since)
 		return 0

@@ -242,6 +242,98 @@ func appendRaw(t *testing.T, name, text string) {
 	}
 }
 
+// writeWeek writes lines to the named week's file in config's ledger,
+// whatever their times, so a test can put a run's lines in two weeks on any
+// weekday.
+func writeWeek(t *testing.T, config string, week time.Time, lines ...ledger.Line) {
+	t.Helper()
+	d, err := laptopdir.Open(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := d.File("ledger")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(filepath.Join(dir, isoWeekFile(week)), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	enc := json.NewEncoder(f)
+	for _, l := range lines {
+		if err := enc.Encode(l); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// A run whose submit is in a week before the --since cutoff's week, and
+// whose end is in a later one, is one run with its submit: listed when the
+// submit is in the window, and left out when it is not.
+func TestRunsRunAcrossWeeks(t *testing.T) {
+	now := time.Now()
+	spanning := func(t *testing.T) string {
+		config := ledgerConfig(t)
+		writeWeek(t, config, now.AddDate(0, 0, -7),
+			submitted(48*time.Hour, "k-span", "alpha", "rk", "make", "span"),
+			startedLine(48*time.Hour-time.Minute, "k-span", "run-span", "alpha"),
+		)
+		writeWeek(t, config, now, endedLine(time.Hour, "run-span", "Completed", 0))
+		return config
+	}
+	rowsOf := func(t *testing.T, config string, args ...string) []string {
+		t.Helper()
+		code, out, errs := runsCmd(t, config, args...)
+		if code != 0 {
+			t.Fatalf("%v: code %d, stderr %q", args, code, errs)
+		}
+		var rows []string
+		for _, r := range strings.Split(strings.TrimRight(out, "\n"), "\n") {
+			if r != "" && !strings.HasPrefix(r, "WHEN") {
+				rows = append(rows, r)
+			}
+		}
+		return rows
+	}
+
+	t.Run("in the window", func(t *testing.T) {
+		config := spanning(t)
+		rows := rowsOf(t, config, "--since", "3d")
+		when := now.Add(-48 * time.Hour).Local().Format("2006-01-02 15:04")
+		if len(rows) != 1 || !strings.Contains(rows[0], "run-span") || !strings.Contains(rows[0], "make span") ||
+			!strings.Contains(rows[0], "k-span") || !strings.HasPrefix(rows[0], when) {
+			t.Errorf("--since 3d rows %q; want one row for run-span at %s with its repo and command", rows, when)
+		}
+	})
+	t.Run("started before the window", func(t *testing.T) {
+		config := spanning(t)
+		if rows := rowsOf(t, config); len(rows) != 0 {
+			t.Errorf("rows %q; want none, the run began two days ago", rows)
+		}
+	})
+	t.Run("attached since", func(t *testing.T) {
+		config := spanning(t)
+		writeWeek(t, config, now, endedLine(10*time.Minute, "run-span", "Completed", 0))
+		if rows := rowsOf(t, config); len(rows) != 0 {
+			t.Errorf("rows %q; want none, the run began two days ago", rows)
+		}
+	})
+	t.Run("no submit anywhere", func(t *testing.T) {
+		config := spanning(t)
+		writeWeek(t, config, now, endedLine(10*time.Minute, "run-other", "Completed", 0))
+		rows := rowsOf(t, config)
+		if len(rows) != 1 {
+			t.Fatalf("rows %q; want one, for run-other", rows)
+		}
+		f := strings.Fields(rows[0])
+		// WHEN and STATE are two fields each; then RUNNER, RUN, REPO, COMMAND.
+		if len(f) != 8 || f[5] != "run-other" || f[6] != "-" || f[7] != "-" {
+			t.Errorf("row %q; want run-other with - for repo and command", rows[0])
+		}
+	})
+}
+
 func TestRunsEmpty(t *testing.T) {
 	code, out, errs := runsCmd(t, ledgerConfig(t))
 	if code != 0 || out != "" || !strings.Contains(errs, "no runs in the last 24h") {
