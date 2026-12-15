@@ -133,6 +133,46 @@ test-hoard RUNNER $ARGS="./...":
     esac
     exit $rc
 
+# Run the unit tests under Go's race detector on RUNNER, as an allmyram job against a snapshot of the working tree, COUNT
+# passes. Use after changing code that shares state between goroutines, and before a release. A race shows only when
+# two goroutines really run at once, so pick the runner with the most cores and give the job most of them (CPUS); one
+# pass proves little (one race here showed about 1 run in 30), which is what COUNT is for. `just test` and CI run without
+# the detector, so this recipe is the only place races are looked for.
+# The job (scripts/race-job.sh) puts the DuckDB the sink is tested with on the PATH, so the sink's query tests run and
+# are not skipped, and lists the tests that did skip themselves, with their reasons. It shares test-hoard's pads, so
+# the Go caches are kept between runs; ALLMYRAM_FRESH_PADS, ALLMYRAM_CLIENT and ALLMYRAM_CONFIG work as they do there.
+# PKGS, one string split on spaces, goes to `go test`. Like test-hoard, it cannot run the integration-tagged tests.
+[doc("Run the unit tests under the race detector on RUNNER as an allmyram job, COUNT passes on CPUS cores. Use after changing concurrent code and before a release; pick the runner with the most cores.")]
+test-race RUNNER COUNT="3" CPUS="16" $PKGS="./...":
+    #!/usr/bin/env bash
+    set -uo pipefail
+    client=${ALLMYRAM_CLIENT:-allmyram}
+    command -v "$client" >/dev/null || { echo "test-race: no $client on PATH; install it or set ALLMYRAM_CLIENT to a client binary" >&2; exit 1; }
+    [[ {{quote(COUNT)}} =~ ^[1-9][0-9]*$ ]] || { echo "test-race: COUNT must be a whole number of passes, 1 or more; got {{COUNT}}" >&2; exit 1; }
+    config=()
+    [[ -z ${ALLMYRAM_CONFIG:-} ]] || config=(--config "$ALLMYRAM_CONFIG")
+    read -r -a pkgs <<<"$PKGS"
+    fresh=
+    [[ -z ${ALLMYRAM_FRESH_PADS:-} ]] || fresh=:fresh
+    toolchain=$(sed -n 's/^toolchain go//p' go.mod)
+    [[ -n $toolchain ]] || { echo "test-race: no toolchain line in go.mod to pick the image from" >&2; exit 1; }
+    # The detector multiplies memory use: one pass over ./... on 24 cores peaked near 5 GiB.
+    "$client" run ${config[@]+"${config[@]}"} --runner {{quote(RUNNER)}} --no-compose \
+        --image "docker.io/library/golang:$toolchain-trixie" --memory 12G --cpus {{quote(CPUS)}} \
+        --global-pad "go-mod:/cache/go-mod$fresh" --pad "go-build:/cache/go-build$fresh" \
+        --env GOMODCACHE=/cache/go-mod --env GOCACHE=/cache/go-build \
+        -- sh scripts/race-job.sh {{quote(COUNT)}} ${pkgs[@]+"${pkgs[@]}"}
+    rc=$?
+    case $rc in
+        0) ;;
+        1) echo "test-race: a test failed or the detector found a race on {{RUNNER}} (see above)" >&2 ;;
+        124) echo "test-race: the job hit its time limit on {{RUNNER}}" >&2 ;;
+        125) echo "test-race: allmyram failed, {{RUNNER}} refused the job or it never started (see allmyram's message above); check the runner name against: $client info ${config[*]-}" >&2 ;;
+        130) echo "test-race: cancelled" >&2 ;;
+        *) echo "test-race: exit status $rc from allmyram or the job (see above)" >&2 ;;
+    esac
+    exit $rc
+
 # Run the warden's GPU integration tests on HOST (a runner installed with a GPU) as allmyram-warden, after changing how the
 # warden runs GPU jobs. Asks for sudo there.
 [doc("Run the warden's GPU integration tests on installed runner HOST as allmyram-warden. Use after changing how the warden runs GPU jobs; asks for sudo there.")]
