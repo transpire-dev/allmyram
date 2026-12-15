@@ -5,7 +5,8 @@ laptop can show what the runners reported without copying their data. The
 laptop sends a query's name, run IDs and numbers; no SQL crosses from the
 laptop to the sink. The sink answers by running the DuckDB CLI over its data
 directory with the fixed queries in `deploy/linux/sink.sql`, and replies
-with JSON lines, one row a line.
+with JSON lines, one row a line. The sink's [`follow`](#follow) command
+streams what it hears as it hears it, without DuckDB.
 
 ## Who may ask
 
@@ -186,3 +187,108 @@ on the PATH. The default is `duckdb`, which the sink's unit finds in
 no restart. Without it the sink logs a warning at start, still collects
 everything, and every query fails with the line above. DuckDB 2.0.1 is the
 version tested.
+
+## `follow`
+
+`follow` streams what the sink hears from the runners, as it hears it, so a
+laptop can keep a picture of the hoard current without asking again. It is
+the stream under [`allmyram watch`](hoard-json.md#events-allmyram-watch). It
+is admitted exactly as `query` is, takes no arguments, and reads nothing
+from stdin:
+
+```text
+follow
+```
+
+The sink keeps the latest heartbeat of each runner in memory. Nothing reads
+the telemetry files and DuckDB is not involved, so `follow` works on a sink
+without DuckDB. That memory is empty when the sink starts.
+
+### Lines
+
+The sink writes one JSON object a line, until the laptop hangs up or the
+sink drops the follower. Every line has `type`; a reader ignores a type or
+a field it does not know, as later sinks may add them. Times are JSON
+integers of nanoseconds since the Unix epoch, as in the [rows](#rows).
+
+| `type` | Carries | Sent when |
+|---|---|---|
+| `snapshot` | `time`, `sink_started`, `runners` | first, once |
+| `heartbeat` | `heartbeat`: one runner's heartbeat | a metrics batch from a runner holds a heartbeat newer than the one the sink holds for it |
+| `run_end` | `run_end`: how one run ended | a logs batch holds a run's end; a line for each |
+| `runner_quiet` | `runner_quiet`: the runner and its last heartbeat | 60 seconds pass, by the sink's clock, with no heartbeat arriving from a runner |
+
+A `snapshot` has these fields:
+
+| Field | Meaning |
+|---|---|
+| `time` | the sink's clock as it sent the snapshot |
+| `sink_started` | when the sink started listening. A runner the sink has not heard from since is not in `runners`; the laptop shows it with a null state until 60 seconds after `sink_started`, and `quiet` after |
+| `runners` | for each runner the sink has heard from since it started, its latest heartbeat, as below, by runner name; left out when there are none |
+
+A heartbeat, in `heartbeat` and in a snapshot's `runners`:
+
+| Field | Meaning |
+|---|---|
+| `runner` | the runner's name |
+| `time` | the heartbeat's own time, by the runner's clock |
+| `received` | the sink's clock when the batch holding it arrived |
+| `uptime_seconds` | how long the runner had run at that heartbeat |
+| `hoardable_bytes`, `idle_cores`, `memory_pressure_some`, `cpu_pressure_some` | as in the [`runners`](#runners) row; each null when the heartbeat had no reading of the host |
+| `active_runs` | the runs the heartbeat lists as running, each `run_id`, `memory_bytes` (the run's memory, in bytes) and `cpu_seconds` (its CPU time so far); `[]` when none |
+
+A batch that holds several heartbeats of one runner, as a resent backlog
+does, gives one line, for the newest. A heartbeat older than the one the
+sink holds for that runner gives none.
+
+A `run_end` holds the fields of a [`runs`](#runs) row, with the same
+meanings. A `runner_quiet` holds `runner` and `last_heartbeat`, the time of
+the latest heartbeat the sink holds for it. It is sent once for each
+silence: any heartbeat that arrives from the runner, even an older one,
+starts the 60 seconds again.
+
+One line of each type:
+
+```json
+{"type":"snapshot","time":1765807620500000000,"sink_started":1765800000000000000,"runners":[{"runner":"alpha","time":1765807620250000000,"received":1765807620400000000,"uptime_seconds":3600,"hoardable_bytes":8589934592,"idle_cores":2.5,"memory_pressure_some":0.1,"cpu_pressure_some":0,"active_runs":[{"run_id":"r-0000000000000001","memory_bytes":1048576,"cpu_seconds":12.5}]}]}
+{"type":"heartbeat","heartbeat":{"runner":"alpha","time":1765807620250000000,"received":1765807620400000000,"uptime_seconds":3600,"hoardable_bytes":8589934592,"idle_cores":2.5,"memory_pressure_some":0.1,"cpu_pressure_some":0,"active_runs":[{"run_id":"r-0000000000000001","memory_bytes":1048576,"cpu_seconds":12.5}]}}
+{"type":"run_end","run_end":{"runner":"alpha","run_id":"r-0000000000000001","reason":"Completed","exit_code":0,"created":1765807500000000000,"finished":1765807615000000000,"memory_peak_bytes":268435456,"memory_limit_bytes":1073741824,"used_gib_minutes":0.5,"reserved_gib_minutes":1.75,"core_minutes":1.25,"tmp_peak_bytes":4096,"overlay_peak_bytes":null}}
+{"type":"runner_quiet","runner_quiet":{"runner":"bravo","last_heartbeat":1765807560000000000}}
+```
+
+A snapshot of a sink that has heard from no runner yet:
+
+```json
+{"type":"snapshot","time":1765807620500000000,"sink_started":1765800000000000000}
+```
+
+Job output and usage totals are not in the stream: they stay the
+[`output`](#output) and [`usage`](#usage) queries.
+
+### Followers
+
+| Limit | Value |
+|---|---|
+| followers at once, across the sink | 8 |
+| lines waiting for one follower | 64 |
+| the longest line the laptop reads | 1 MiB |
+
+A laptop holds one `follow` stream. The ninth follower is refused at once,
+with exit status 1 and this line on stderr:
+
+```text
+follow: the sink already serves 8 followers, the most it takes
+```
+
+The sink's work of storing what the runners send never waits for a
+follower. Each follower has a queue of 64 lines; a follower that falls so
+far behind that its queue is full when a line is due is dropped: the sink
+sends it nothing more and ends its stream. Its reason, in the sink's log,
+is `follow: this follower fell behind and was dropped; reconnect for a new
+snapshot`. A laptop whose stream ends, for that or any other reason,
+reconnects and starts again from a new snapshot, so no line ever needs
+sending twice.
+
+A sink older than this command answers `follow` with `unknown command` and
+exit status 127. The laptop reads that as `the sink is too old to follow;
+upgrade it`.

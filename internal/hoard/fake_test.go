@@ -5,6 +5,7 @@ package hoard
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -28,6 +29,9 @@ type fakeLaptop struct {
 	clientCert func() (time.Time, error)
 	// answer answers each query; nil answers every query with no rows.
 	answer func(ctx context.Context, req sinkquery.Request) ([]byte, error)
+	// follow serves FollowSink; nil answers ErrNoSink, as a laptop with no
+	// sink does.
+	follow func(ctx context.Context, line func([]byte) error) error
 
 	mu    sync.Mutex
 	asked []sinkquery.Request // every request QuerySink was given, in order
@@ -52,6 +56,32 @@ func (f *fakeLaptop) ClientCertExpires() (time.Time, error) {
 		return f.clientCert()
 	}
 	return f.expiries.ClientCert, nil
+}
+
+func (f *fakeLaptop) FollowSink(ctx context.Context, line func([]byte) error) error {
+	if f.follow == nil {
+		return ErrNoSink
+	}
+	return f.follow(ctx, line)
+}
+
+// followWith is a follow that sends each of lines, then holds the stream
+// open until ctx ends. It returns line's error at once, as a real stream
+// does.
+func followWith(lines ...sinkquery.FollowLine) func(ctx context.Context, line func([]byte) error) error {
+	return func(ctx context.Context, line func([]byte) error) error {
+		for _, l := range lines {
+			b, err := json.Marshal(l)
+			if err != nil {
+				return err
+			}
+			if err := line(b); err != nil {
+				return err
+			}
+		}
+		<-ctx.Done()
+		return ctx.Err()
+	}
 }
 
 // requests is every request QuerySink was given, in order.

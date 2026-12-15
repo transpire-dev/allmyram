@@ -4,6 +4,8 @@
 --json` one `Health` object, each on one line. These are the documents
 `allmyram serve` will serve to the Mac app, as `GET /v1/runs` and `GET
 /v1/hoard`, and this page is the one place their shapes are written down.
+`allmyram watch` prints the same objects as they change, as a stream of
+[events](#events-allmyram-watch).
 
 Every time in both documents has one shape: UTC, RFC 3339, with exactly
 nine fractional digits and a `Z`, such as `2026-12-15T14:07:00.250000000Z`.
@@ -128,3 +130,89 @@ A runner is in one of three states:
 
 The certificates come from the laptop's files, so they are there also when
 the sink did not answer.
+
+## Events: `allmyram watch`
+
+`allmyram watch` prints the hoard as it changes, one event a line, each a
+JSON object, so a viewer can keep its picture current without asking
+again. `allmyram serve` will send the same events as WebSocket messages.
+Under it, the sink's [`follow`](sink-queries.md#follow) command feeds the
+laptop, and `watch` also reads the laptop's own ledger as it grows.
+
+**Every event carries a whole object in a shape this page defines, and a
+viewer replaces what it holds by key.** There are no deltas and nothing to
+replay: a viewer that understands `hoard --json` and `runs --json`
+understands the events. Times have the one shape above, fields may be added
+and none renamed, and a reader ignores event types and fields it does not
+know.
+
+Every event has `type` and `time`, the laptop's clock when it printed the
+event.
+
+| `type` | Carries | Sent when | A viewer does |
+|---|---|---|---|
+| `snapshot` | `health`: a whole [`Health`](#health) | first on every connection to the sink, and so after every reconnect | replaces everything it holds about the runners, the sink and the certificates |
+| `runner` | `runner`: one runner, as in `Health`'s `runners` | a heartbeat from it arrives; or its state changes to `quiet` or `lost` | replaces that runner by `name` |
+| `run` | `run`: one [`Run`](#run), as in `RunList`'s `runs` | this laptop's ledger gains a line for it; a heartbeat first lists it; the sink sees it end; its runner goes quiet while it runs (state `unknown`); a snapshot changes it, as below | replaces that run by `run_id`, or adds it |
+| `disconnected` | `error`: why, in words | the stream to the sink is lost, or could not be opened | marks its picture stale, and keeps showing it |
+| `connected` | nothing more | the stream is back; a `snapshot` follows at once | waits for the snapshot |
+
+### What the events mean
+
+- A `runner` event arrives about every 30 seconds for each runner that is
+  up. Its `active_runs` is the whole list, so a run that left the list
+  without a `run` event is gone from it.
+- Runner states are judged as for `hoard`: `up` within 60 seconds of a
+  heartbeat by the sink's clock, then `quiet`, or `lost` with a run in
+  flight. A runner the sink has not heard from since it started has a null
+  state until the sink has listened for 60 seconds, and is `quiet` after,
+  with a `runner` event saying so.
+- A `run` event has the fields `runs --json` would give that run at that
+  moment: the ledger's `submit` when this laptop sent it, `elsewhere` when
+  it did not, `live` while it runs, `end` once it has ended.
+- A run's ending the sink gives is saved to the ledger, as `runs` saves it.
+- A run from elsewhere gets a last event with state `ended` when it ends,
+  so a viewer can drop it, as `runs` does.
+- A `snapshot` does not carry the run history. A viewer that shows history
+  reads `runs --json` once and applies `run` events to it. After the
+  snapshot come `run` events for the runs it newly lists as running, and
+  for each run `watch` last sent as `running` or `unknown` that the
+  snapshot no longer lists: such a run of this laptop's is sent with no
+  `live`, as `started`, and one from elsewhere as `ended` with no `end`.
+  `watch` then asks the sink's [`runs`](sink-queries.md#runs) query once
+  for those runs' endings, and sends a `run` event for each ending it gets.
+  If that query fails, the runs stay as the snapshot left them.
+- Runs this laptop submits appear at once, from its ledger: `no_reply`
+  when the runner's answer never arrived, `started` when it answered,
+  `ended` when this laptop saw the end. A submit whose reply was lost shows
+  up live only this way, and these events come with the sink out of reach
+  too. They are the same `run` events as the sink's, so when both tell of
+  the same change, a viewer gets two events with the same run.
+- If the ledger directory cannot be watched, `watch` says so once on stderr
+  and goes on with the sink's events alone.
+- Job output and usage totals are not in the events. A viewer reads them
+  with `runs` and the sink's [`output`](sink-queries.md#output) and
+  [`usage`](sink-queries.md#usage) queries.
+
+### Connecting
+
+`watch` never prompts for the owner key, and does not hold the day key
+while the stream is open. With no sink, a busy or expired day key, or a
+sink that cannot be reached, it prints `disconnected` with the reason and
+keeps trying: after 1 second, then 2, 4 and so on up to 30, starting again
+from 1 once a snapshot arrives. A sink that drops `watch` for falling
+behind ends the stream the same way, and the next connection brings a new
+snapshot. Against a sink too old to follow, the reason is
+`sink "collector": the sink is too old to follow; upgrade it`, and `watch`
+tries again every 5 minutes. `watch` exits only when its output closes or
+it is interrupted.
+
+### One event of each type
+
+```json
+{"type":"snapshot","time":"2026-12-15T14:07:00.250000000Z","health":{"time":"2026-12-15T14:07:00.250000000Z","runners":[{"name":"alpha","state":"up","last_heartbeat":"2026-12-15T14:06:59.850000000Z","age_seconds":0.4,"hoardable_bytes":8589934592,"active_runs":[{"run_id":"r-0000000000000001","memory_bytes":1048576,"cpu_seconds":12.5}],"host_cert":{"expires":"2027-01-14T00:00:00.000000000Z","days_left":29}}],"sink":{"name":"collector","asked":true,"answered":true,"day_key_busy":false,"host_cert":{"expires":"2027-01-14T00:00:00.000000000Z","days_left":29}},"laptop":{"day_key":{"expires":"2026-12-16T09:00:00.000000000Z","days_left":0},"client_cert":{"expires":"2026-12-16T09:00:00.000000000Z","days_left":0}}}}
+{"type":"runner","time":"2026-12-15T14:07:00.250000000Z","runner":{"name":"bravo","state":"quiet","last_heartbeat":"2026-12-15T14:05:59.000000000Z","age_seconds":61.25,"hoardable_bytes":null,"active_runs":[],"host_cert":{"expires":"2027-01-14T00:00:00.000000000Z","days_left":29}}}
+{"type":"run","time":"2026-12-15T14:07:00.250000000Z","run":{"run_id":"r-0000000000000001","runner":"alpha","state":"running","elsewhere":true,"live":{"seen":"2026-12-15T14:06:59.850000000Z","age_seconds":0.4,"memory_bytes":1048576,"cpu_seconds":12.5}}}
+{"type":"disconnected","time":"2026-12-15T14:07:00.250000000Z","error":"the laptop has no sink"}
+{"type":"connected","time":"2026-12-15T14:07:00.250000000Z"}
+```
