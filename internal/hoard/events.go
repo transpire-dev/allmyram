@@ -7,7 +7,7 @@ package hoard
 const (
 	EventSnapshot     = "snapshot"     // Health: the whole picture, first on every connection to the sink
 	EventRunner       = "runner"       // Runner: one runner, replacing the one of that name
-	EventRun          = "run"          // Run: one run, replacing or adding the one of that run_id
+	EventRun          = "run"          // Run: one run, replacing or adding the one of that key, or of that run_id when it has no key
 	EventDisconnected = "disconnected" // Error: why the stream to the sink is lost
 	EventConnected    = "connected"    // the stream is back; a snapshot follows
 )
