@@ -6,6 +6,7 @@ package ledger
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"io/fs"
 	"maps"
@@ -16,11 +17,20 @@ import (
 	"sync/atomic"
 )
 
+// maxRead caps one read of a file. A line that has not ended within it of
+// the file's place is skipped past, so a writer that never finishes a line
+// cannot make every change reread a growing tail. Ledger lines are at most
+// MaxLineBytes.
+const maxRead = 1 << 20
+
 // NewLines is what one ReadNew found.
 type NewLines struct {
 	Lines   []Line
-	Skipped int      // lines that were not a JSON object with a kind
-	Unread  []string // files that could not be read; tried again on the next change
+	Skipped int // lines that were not a JSON object with a kind, or too long
+	// Unread names the files that could not be read, or the ledger
+	// directory's own name when it could not be listed; each is tried
+	// again on the next change.
+	Unread []string
 }
 
 // Tail reads the lines appended to the ledger's plain week files since it
@@ -33,28 +43,36 @@ type Tail struct {
 	opens, bytesRead atomic.Int64
 }
 
-// place is how far a file has been read: offset is just past its last whole
-// line read. info is the file it was, so one compressed and recreated
-// between two reads is known for another file.
+// place is how far a file has been read. offset is just past its last whole
+// line read, or past the part read of a line being skipped. size is how much
+// of the file the last read saw, so a file that has not grown since, even
+// one ending in a partial line, is not opened again. info is the file it
+// was, so one compressed and recreated between two reads is known for
+// another file.
 type place struct {
-	offset int64
-	info   fs.FileInfo
+	offset, size int64
+	skipping     bool // offset is inside a line longer than maxRead
+	info         fs.FileInfo
 }
 
 // Tail starts at each plain week file's present size, so it gives only lines
 // appended from now on.
 func (l *Ledger) Tail() *Tail {
 	t := &Tail{dir: l.dir, files: map[string]place{}}
-	for name, info := range t.plainFiles() {
-		t.files[name] = place{offset: info.Size(), info: info}
+	present, _ := t.plainFiles()
+	for name, info := range present {
+		t.files[name] = place{offset: info.Size(), size: info.Size(), info: info}
 	}
 	return t
 }
 
 // plainFiles lists the plain week files in the directory with what lstat
-// says of them. A directory it cannot list has none.
-func (t *Tail) plainFiles() map[string]fs.FileInfo {
-	entries, _ := os.ReadDir(t.dir)
+// says of them. A missing directory has none.
+func (t *Tail) plainFiles() (map[string]fs.FileInfo, error) {
+	entries, err := os.ReadDir(t.dir)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
 	files := map[string]fs.FileInfo{}
 	for _, e := range entries {
 		name := e.Name()
@@ -65,18 +83,22 @@ func (t *Tail) plainFiles() map[string]fs.FileInfo {
 			files[name] = info
 		}
 	}
-	return files
+	return files, nil
 }
 
 // ReadNew lists the directory once, then reads only the plain files that
 // grew, each from its place. It forgets a file that is gone, and reads one
-// that is shorter than its place, or is another file, from the start. Each
+// that is shorter than it was, or is another file, from the start. Each
 // file is read up to its last newline; a partial line is left for the next
 // read. Compressed files are not read: compression only moves lines already
-// read.
+// read. A directory it cannot list keeps every place.
 func (t *Tail) ReadNew() NewLines {
 	var n NewLines
-	present := t.plainFiles()
+	present, err := t.plainFiles()
+	if err != nil {
+		n.Unread = []string{filepath.Base(t.dir)}
+		return n
+	}
 	for name := range t.files {
 		if _, ok := present[name]; !ok {
 			delete(t.files, name)
@@ -86,39 +108,74 @@ func (t *Tail) ReadNew() NewLines {
 	for _, name := range slices.Sorted(maps.Keys(present)) {
 		info := present[name]
 		p, known := t.files[name]
-		if !known || info.Size() < p.offset || !os.SameFile(info, p.info) {
+		if !known || info.Size() < p.size || !os.SameFile(info, p.info) {
 			p = place{}
 		}
 		p.info = info
-		if info.Size() > p.offset {
-			read, err := t.readFrom(name, p.offset, &n)
-			if err != nil {
+		if info.Size() > p.size {
+			var err error
+			if p, err = t.readFrom(name, p, &n); err != nil {
 				n.Unread = append(n.Unread, name)
 			}
-			p.offset += read
 		}
 		t.files[name] = p
 	}
 	return n
 }
 
-// readFrom adds the whole lines of the named file from offset on to n, and
-// returns how many bytes they took. On an error it adds nothing and
-// returns 0, so the file keeps its place.
-func (t *Tail) readFrom(name string, offset int64, n *NewLines) (int64, error) {
+// readFrom adds the whole lines of the named file from p on to n, at most
+// maxRead at a time, and returns the place they lead to. After an error the
+// place keeps what was read before it, and its size is unchanged, so the
+// file is read again on the next change.
+func (t *Tail) readFrom(name string, p place, n *NewLines) (place, error) {
 	t.opens.Add(1)
 	f, err := os.Open(filepath.Join(t.dir, name))
 	if err != nil {
-		return 0, err
+		return p, err
 	}
 	defer f.Close()
-	b, err := io.ReadAll(io.NewSectionReader(f, offset, 1<<62))
-	t.bytesRead.Add(int64(len(b)))
-	if err != nil {
-		return 0, err
+	buf := make([]byte, maxRead)
+	for {
+		at := p.offset
+		k, err := f.ReadAt(buf, at)
+		t.bytesRead.Add(int64(k))
+		if err != nil && !errors.Is(err, io.EOF) {
+			return p, err
+		}
+		b := buf[:k]
+		switch end := bytes.LastIndexByte(b, '\n') + 1; {
+		case p.skipping:
+			if i := bytes.IndexByte(b, '\n'); i >= 0 {
+				p.offset += int64(i + 1)
+				p.skipping = false
+				continue // read what follows the line from its own place
+			}
+			p.offset += int64(k)
+		case end > 0:
+			addLines(b[:end], n)
+			p.offset += int64(end)
+		case k == len(buf):
+			// A line has not ended within maxRead: skip past it.
+			n.Skipped++
+			p.offset += int64(k)
+			p.skipping = true
+		}
+		if err != nil { // io.EOF: read to the end
+			p.size = at + int64(k)
+			return p, nil
+		}
 	}
-	end := bytes.LastIndexByte(b, '\n') + 1
-	for raw := range bytes.Lines(b[:end]) {
+}
+
+// addLines adds the lines of b, each ending in a newline, to n, skipping as
+// Ledger.Read does those that are too long or are not a JSON object with a
+// kind.
+func addLines(b []byte, n *NewLines) {
+	for raw := range bytes.Lines(b) {
+		if len(raw) > MaxLineBytes {
+			n.Skipped++
+			continue
+		}
 		raw = bytes.TrimSpace(raw)
 		if len(raw) == 0 {
 			continue
@@ -130,5 +187,4 @@ func (t *Tail) readFrom(name string, offset int64, n *NewLines) (int64, error) {
 		}
 		n.Lines = append(n.Lines, line)
 	}
-	return int64(end), nil
 }

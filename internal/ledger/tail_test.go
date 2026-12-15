@@ -189,3 +189,115 @@ func TestTailIgnoresNamesThatAreNotWeeks(t *testing.T) {
 		t.Errorf("gave %d lines from %d opens, want none", len(n.Lines), tl.opens.Load())
 	}
 }
+
+// lineOfSize is a submit line for week50 that is exactly size bytes with its
+// newline.
+func lineOfSize(t *testing.T, size int) string {
+	t.Helper()
+	short := jsonLine(t, KindSubmit, week50, "k")
+	s := jsonLine(t, KindSubmit, week50, strings.Repeat("k", size-len(short)+1))
+	if len(s) != size {
+		t.Fatalf("made a line of %d bytes, want %d", len(s), size)
+	}
+	return s
+}
+
+func TestTailHoldsAPartialLineUnderTheReadCap(t *testing.T) {
+	l, _ := openLedger(t)
+	writeWeek(t, l, week50, "")
+	tl := l.Tail()
+	writeWeek(t, l, week50, strings.Repeat("x", maxRead-1))
+	if n := readNew(t, tl); len(n.Lines) != 0 || n.Skipped != 0 {
+		t.Fatalf("a partial line under the cap gave %d lines, %d skipped; want it held back", len(n.Lines), n.Skipped)
+	}
+	writeWeek(t, l, week50, "\n"+jsonLine(t, KindSubmit, week50, "a"))
+	n := readNew(t, tl)
+	if got := keys(n.Lines); got != "a" || n.Skipped != 1 {
+		t.Errorf("keys %q, %d skipped; want a, and the finished long line skipped once", got, n.Skipped)
+	}
+}
+
+func TestTailSkipsPastAPartialLineOverTheReadCap(t *testing.T) {
+	l, _ := openLedger(t)
+	writeWeek(t, l, week50, "")
+	tl := l.Tail()
+	writeWeek(t, l, week50, strings.Repeat("x", maxRead+1))
+	if n := readNew(t, tl); len(n.Lines) != 0 || n.Skipped != 1 {
+		t.Fatalf("a partial line over the cap gave %d lines, %d skipped; want it skipped once", len(n.Lines), n.Skipped)
+	}
+	// The writer goes on with the same line; none of it is read again.
+	writeWeek(t, l, week50, strings.Repeat("x", 100))
+	before := tl.bytesRead.Load()
+	if n := readNew(t, tl); len(n.Lines) != 0 || n.Skipped != 0 {
+		t.Fatalf("more of the skipped line gave %d lines, %d skipped; want nothing", len(n.Lines), n.Skipped)
+	}
+	if got := tl.bytesRead.Load() - before; got != 100 {
+		t.Errorf("read %d bytes for 100 appended", got)
+	}
+	writeWeek(t, l, week50, "end\n"+jsonLine(t, KindSubmit, week50, "a"))
+	n := readNew(t, tl)
+	if got := keys(n.Lines); got != "a" || n.Skipped != 0 {
+		t.Errorf("keys %q, %d skipped; want a, and the long line not counted again", got, n.Skipped)
+	}
+}
+
+func TestTailSkipsALineOverMaxLineBytes(t *testing.T) {
+	l, _ := openLedger(t)
+	writeWeek(t, l, week50, "")
+	tl := l.Tail()
+	writeWeek(t, l, week50, lineOfSize(t, MaxLineBytes+1)+lineOfSize(t, MaxLineBytes))
+	n := readNew(t, tl)
+	if len(n.Lines) != 1 || n.Skipped != 1 {
+		t.Errorf("%d lines, %d skipped; want the line of MaxLineBytes kept and the longer one skipped, as Read does", len(n.Lines), n.Skipped)
+	}
+	if lines := readAll2(t, l); len(lines) != len(n.Lines) {
+		t.Errorf("Read keeps %d lines, the tail %d", len(lines), len(n.Lines))
+	}
+}
+
+// readAll2 is every line Read gives, ignoring skipped ones.
+func readAll2(t *testing.T, l *Ledger) []Line {
+	t.Helper()
+	lines, _, unread, err := l.Read(time.Time{})
+	if err != nil || len(unread) != 0 {
+		t.Fatalf("err %v, unread %v", err, unread)
+	}
+	return lines
+}
+
+func TestTailDoesNotReopenAnUnchangedPartialLine(t *testing.T) {
+	l, _ := openLedger(t)
+	writeWeek(t, l, week50, "")
+	tl := l.Tail()
+	writeWeek(t, l, week50, `{"kind":"sub`)
+	readNew(t, tl)
+	before := tl.opens.Load()
+	writeWeek(t, l, week51, jsonLine(t, KindSubmit, week51, "b"))
+	if got := keys(readNew(t, tl).Lines); got != "b" {
+		t.Errorf("keys %q, want b", got)
+	}
+	if got := tl.opens.Load() - before; got != 1 {
+		t.Errorf("%d files opened, want 1: the week that grew", got)
+	}
+}
+
+func TestTailKeepsItsPlacesWhenTheDirectoryCannotBeListed(t *testing.T) {
+	l, _ := openLedger(t)
+	writeWeek(t, l, week50, jsonLine(t, KindSubmit, week50, "a"))
+	tl := l.Tail()
+	if err := os.Chmod(l.dir, 0o300); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(l.dir, 0o700) })
+	writeWeek(t, l, week50, jsonLine(t, KindStarted, week50, "b"))
+	n := tl.ReadNew()
+	if len(n.Lines) != 0 || !slices.Equal(n.Unread, []string{"ledger"}) {
+		t.Fatalf("gave %d lines, unread %v; want none and [ledger]", len(n.Lines), n.Unread)
+	}
+	if err := os.Chmod(l.dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if got := keys(readNew(t, tl).Lines); got != "b" {
+		t.Errorf("keys %q, want b alone", got)
+	}
+}
