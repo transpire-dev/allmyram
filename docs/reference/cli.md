@@ -314,7 +314,7 @@ The table has these columns:
 | `RUNNER` | the runner, or `-` when none is known |
 | `STATE` | the run's state, as below |
 | `RUN` | the run ID, `-` for a refused submit, or `key` and the submit's idempotency key for a run with no reply |
-| `REPO` | the last element of the repo's path, or `-` for a run this laptop did not submit (one `attach` saw end) |
+| `REPO` | the last element of the origin's path without a trailing `.git` (`x` for `git@example.org:team/x.git`), or with no origin the last element of the repo's path; `-` for a run this laptop did not submit (one `attach` saw end) |
 | `COMMAND` | the command, joined with spaces and cut to 40 characters with `…`; `-` as for `REPO` |
 
 A run is in one of three states:

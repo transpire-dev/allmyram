@@ -356,6 +356,37 @@ func TestRunsRefusedSubmit(t *testing.T) {
 	}
 }
 
+// REPO is the repo's name from its origin, else from its path, else -.
+func TestRunsRepoName(t *testing.T) {
+	for _, c := range []struct {
+		origin, repoPath, want string
+	}{
+		{"https://example.org/team/x.git", "/home/me/src/y", "x"},
+		{"git@example.org:team/x.git", "/home/me/src/y", "x"},
+		{"git@example.org:x.git", "", "x"},
+		{"https://example.org/team/x/", "", "x"},
+		{"https://example.org/team/x", "", "x"},
+		{"", "/home/me/src/y", "y"},
+		{"", "", "-"},
+		{"", "/", "-"},
+	} {
+		if got := repoName(&ledger.Submit{Origin: c.origin, RepoPath: c.repoPath}); got != c.want {
+			t.Errorf("origin %q, repo path %q: REPO %q, want %q", c.origin, c.repoPath, got, c.want)
+		}
+	}
+	if got := repoName(nil); got != "-" {
+		t.Errorf("no submit: REPO %q, want -", got)
+	}
+
+	config := ledgerConfig(t)
+	s := submitted(time.Minute, "k1", "alpha", "rk", "make")
+	s.Submit.Origin = "git@example.org:team/from-origin.git"
+	appendLines(t, config, s)
+	if code, out, errs := runsCmd(t, config); code != 0 || !strings.Contains(out, "from-origin") || strings.Contains(out, "/home/me") {
+		t.Errorf("code %d, stderr %q; table\n%s\nwant REPO from-origin", code, errs, out)
+	}
+}
+
 func TestRunsEmpty(t *testing.T) {
 	code, out, errs := runsCmd(t, ledgerConfig(t))
 	if code != 0 || out != "" || !strings.Contains(errs, "no runs in the last 24h") {

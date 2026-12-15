@@ -164,14 +164,13 @@ func runRuns(args []string, stdout, stderr io.Writer) int {
 	tw := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(tw, "WHEN\tRUNNER\tSTATE\tRUN\tREPO\tCOMMAND")
 	for _, r := range runs {
-		repoName, command := "-", "-"
+		command := "-"
 		if r.Submit != nil {
-			repoName = path.Base(r.Submit.RepoPath)
 			command = strings.Join(r.Submit.Command, " ")
 		}
 		cells := []string{
 			r.Earliest().Local().Format("2006-01-02 15:04"),
-			orDash(r.Runner), runStateText(r), runIDText(r), repoName, shortCommand(command),
+			orDash(r.Runner), runStateText(r), runIDText(r), repoName(r.Submit), shortCommand(command),
 		}
 		for i := range cells {
 			cells[i] = displayText(cells[i])
@@ -183,6 +182,25 @@ func runRuns(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	return 0
+}
+
+// repoName is the table's REPO: the last element of the origin's path
+// without a trailing .git, so that every clone shows the same name; else the
+// last element of the repo's path on this laptop; else "-".
+func repoName(s *ledger.Submit) string {
+	if s == nil {
+		return "-"
+	}
+	// An scp-like origin, git@example.org:team/x.git, has ":" before its
+	// path, which may have no "/".
+	origin := strings.TrimRight(s.Origin, "/")
+	if name := strings.TrimSuffix(origin[strings.LastIndexAny(origin, "/:")+1:], ".git"); name != "" {
+		return name
+	}
+	if base := path.Base(s.RepoPath); base != "." && base != "/" {
+		return base
+	}
+	return "-"
 }
 
 func orDash(s string) string {
