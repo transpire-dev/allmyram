@@ -24,6 +24,7 @@ import (
 	"golang.org/x/crypto/ssh"
 	"google.golang.org/protobuf/proto"
 
+	"allmyram.org/internal/hoard"
 	"allmyram.org/internal/hosttrust"
 	"allmyram.org/internal/otlplink"
 	"allmyram.org/internal/runner"
@@ -106,7 +107,7 @@ func noQueries(context.Context, sinkquery.Request) ([]byte, error) {
 	return nil, errors.New("this test asks no queries")
 }
 
-func newSinkSSH(t *testing.T, query queryFunc, limit time.Duration) *sinkSSH {
+func newSinkSSH(t *testing.T, query queryFunc, limits queryLimits) *sinkSSH {
 	t.Helper()
 	s := &sinkSSH{t: t, runnersPath: filepath.Join(t.TempDir(), "runners.json"), dials: newDialRecorder()}
 	owner := trusttest.Ed25519Signer(t)
@@ -125,7 +126,7 @@ func newSinkSSH(t *testing.T, query queryFunc, limit time.Duration) *sinkSSH {
 	srv, err := sshsrv.NewServer(sshsrv.Config{
 		Role: trust.RoleSink, Name: "collector", Owner: owner.PublicKey(), HostKey: hostKey, HostCert: hostCert,
 		Revocations: trust.NewRevocations(owner.PublicKey()), Store: trusttest.DiscardStore{},
-		Commands:   sinkCommands(ctx, s.runnersPath, pool, log, query, limit),
+		Commands:   sinkCommands(ctx, s.runnersPath, pool, log, query, limits),
 		OneAtATime: sinkOneAtATime,
 		Log:        log,
 	})
@@ -230,7 +231,7 @@ func runnerListJSON(t *testing.T, rs ...sink.RunnerEntry) []byte {
 // The runner list pushed over the sink's sshsrv is saved and applied at
 // once: new runners are dialed, removed ones stopped.
 func TestRunnerListApplied(t *testing.T) {
-	s := newSinkSSH(t, noQueries, sink.QueryTimeLimit)
+	s := newSinkSSH(t, noQueries, sinkQueryLimits)
 	a, b := string(testAddr(t)), string(testAddr(t))
 	both := []sink.RunnerEntry{{Name: "alpha", Address: a}, {Name: "beta", Address: b}}
 	out, errs, status := s.run("runner-list", runnerListJSON(t, both...))
@@ -260,7 +261,7 @@ func TestRunnerListApplied(t *testing.T) {
 // A list with an address that does not parse, or one too large, is refused
 // whole: nothing is saved and the runners being dialed are unchanged.
 func TestRunnerListBadAddressRefused(t *testing.T) {
-	s := newSinkSSH(t, noQueries, sink.QueryTimeLimit)
+	s := newSinkSSH(t, noQueries, sinkQueryLimits)
 	a := string(testAddr(t))
 	if _, errs, status := s.run("runner-list", runnerListJSON(t, sink.RunnerEntry{Name: "alpha", Address: a})); status != 0 {
 		t.Fatalf("runner-list: status %d stderr %q", status, errs)
@@ -510,7 +511,7 @@ func oneLine(t *testing.T, what, s string) string {
 // request: arguments from the command line, run IDs from stdin.
 func TestQueryCommandRunsTheQuery(t *testing.T) {
 	f := newFakeQuery(`{"a":1}`+"\n", false)
-	s := newSinkSSH(t, f.run, sink.QueryTimeLimit)
+	s := newSinkSSH(t, f.run, sinkQueryLimits)
 
 	out, errs, status := s.run("query usage 24", nil)
 	if status != 0 || out != `{"a":1}`+"\n" || errs != "" {
@@ -530,7 +531,7 @@ func TestQueryCommandRunsTheQuery(t *testing.T) {
 // Parse's one line.
 func TestQueryCommandRefusesBadArguments(t *testing.T) {
 	f := newFakeQuery("", false)
-	s := newSinkSSH(t, f.run, sink.QueryTimeLimit)
+	s := newSinkSSH(t, f.run, sinkQueryLimits)
 	for _, c := range []struct{ command, stdin string }{
 		{"query", ""},
 		{"query nope", ""},
@@ -556,7 +557,7 @@ func TestQueryCommandWithoutDuckDB(t *testing.T) {
 		}
 		return out, err
 	}
-	s := newSinkSSH(t, query, sink.QueryTimeLimit)
+	s := newSinkSSH(t, query, sinkQueryLimits)
 	out, errs, status := s.run("query runners", nil)
 	line := oneLine(t, "query runners", errs)
 	if status != 1 || out != "" || !strings.HasPrefix(line, "query: ") ||
@@ -569,7 +570,7 @@ func TestQueryCommandWithoutDuckDB(t *testing.T) {
 // connections; the next starts when one ends.
 func TestQueryCommandLimitsConcurrency(t *testing.T) {
 	f := newFakeQuery("", true)
-	s := newSinkSSH(t, f.run, sink.QueryTimeLimit)
+	s := newSinkSSH(t, f.run, sinkQueryLimits)
 	var done []<-chan queryResult
 	for range 3 {
 		done = append(done, startQuery(s.connect(), "query runners"))
@@ -590,10 +591,26 @@ func TestQueryCommandLimitsConcurrency(t *testing.T) {
 	}
 }
 
-// A query that cannot get a slot within the limit says the sink is busy.
+// The sink says it is busy before the laptop stops waiting for it, so a
+// busy sink is not taken for one that is asleep or off.
+func TestQuerySlotWaitEndsBeforeTheLaptopGivesUp(t *testing.T) {
+	if sink.QuerySlotWait != 3*time.Second {
+		t.Errorf("QuerySlotWait = %v, want 3s", sink.QuerySlotWait)
+	}
+	if sink.QuerySlotWait >= hoard.SinkBudget || sink.QuerySlotWait >= sink.QueryTimeLimit {
+		t.Errorf("QuerySlotWait %v, want it under the laptop's budget %v and the query's limit %v",
+			sink.QuerySlotWait, hoard.SinkBudget, sink.QueryTimeLimit)
+	}
+	if sinkQueryLimits != (queryLimits{slotWait: sink.QuerySlotWait, whole: sink.QueryTimeLimit}) {
+		t.Errorf("the sink serves queries with %+v", sinkQueryLimits)
+	}
+}
+
+// A query that cannot get a slot within the slot wait says the sink is
+// busy, though the query's whole limit is longer.
 func TestQueryCommandSaysBusy(t *testing.T) {
 	f := newFakeQuery("", true)
-	s := newSinkSSH(t, f.run, 200*time.Millisecond)
+	s := newSinkSSH(t, f.run, queryLimits{slotWait: 200 * time.Millisecond, whole: sink.QueryTimeLimit})
 	held := []<-chan queryResult{startQuery(s.connect(), "query runners"), startQuery(s.connect(), "query runners")}
 	f.waitEntered(t, "the first query")
 	f.waitEntered(t, "the second query")
@@ -619,7 +636,7 @@ func TestQueryCommandTimeLimit(t *testing.T) {
 		<-ctx.Done()
 		return nil, ctx.Err()
 	}
-	s := newSinkSSH(t, query, 200*time.Millisecond)
+	s := newSinkSSH(t, query, queryLimits{slotWait: sink.QuerySlotWait, whole: 200 * time.Millisecond})
 	out, errs, status := s.run("query runners", nil)
 	line := oneLine(t, "query runners", errs)
 	if status != 1 || out != "" || line != "query runners: took longer than 200ms, so the sink stopped it" {
@@ -631,7 +648,7 @@ func TestQueryCommandTimeLimit(t *testing.T) {
 // never with the run IDs it asked about.
 func TestQueryCommandLogsTheQuery(t *testing.T) {
 	f := newFakeQuery("", false)
-	s := newSinkSSH(t, f.run, sink.QueryTimeLimit)
+	s := newSinkSSH(t, f.run, sinkQueryLimits)
 	id := "r-00000000000000cd"
 	if _, errs, status := s.run("query runs", []byte(id+"\n")); status != 0 {
 		t.Fatalf("query runs: status %d stderr %q", status, errs)
@@ -666,7 +683,7 @@ func TestQueryOverSSHWithDuckDB(t *testing.T) {
 		t.Fatal(err)
 	}
 	q := &sink.Querier{Dir: dir, DuckDB: sinktest.DuckDB(t)}
-	s := newSinkSSH(t, q.Run, sink.QueryTimeLimit)
+	s := newSinkSSH(t, q.Run, sinkQueryLimits)
 	out, errs, status := s.run("query runners", nil)
 	if status != 0 || errs != "" {
 		t.Fatalf("query runners: status %d stderr %q", status, errs)

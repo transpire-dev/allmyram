@@ -167,7 +167,7 @@ func serveSink(ctx context.Context, name, stateDir string, storeOpts sink.StoreO
 		HostCert:    st.hostCert,
 		Revocations: st.revocations,
 		Store:       runner.FileStore{Config: runner.Config{StateDir: stateDir}},
-		Commands:    sinkCommands(ctx, runnersPath, pool, log, querier.Run, sink.QueryTimeLimit),
+		Commands:    sinkCommands(ctx, runnersPath, pool, log, querier.Run, sinkQueryLimits),
 		OneAtATime:  sinkOneAtATime,
 		Log:         log,
 	})
@@ -216,6 +216,13 @@ func storeBatch(store *sink.Store) func(runner, kind string, body []byte) error 
 	}
 }
 
+// queryLimits bound a query on the sink: slotWait its wait for one of
+// sink.MaxConcurrentQueries slots, whole its wait and its run together.
+type queryLimits struct{ slotWait, whole time.Duration }
+
+// sinkQueryLimits are the limits the sink serves queries with.
+var sinkQueryLimits = queryLimits{slotWait: sink.QuerySlotWait, whole: sink.QueryTimeLimit}
+
 // queryFunc answers one validated query with JSON lines.
 type queryFunc func(ctx context.Context, req sinkquery.Request) ([]byte, error)
 
@@ -225,9 +232,9 @@ type queryFunc func(ctx context.Context, req sinkquery.Request) ([]byte, error)
 //	runner-list           the whole runner list as JSON on stdin; saves it and applies it
 //	query NAME [ARG...]   a named query over the telemetry; rows as JSON lines
 //
-// Collectors the list starts run until ctx is done. A query has limit to
-// wait for one of sink.MaxConcurrentQueries slots and run.
-func sinkCommands(ctx context.Context, runnersPath string, pool *sink.Pool, log *slog.Logger, query queryFunc, limit time.Duration) map[string]sshsrv.Handler {
+// Collectors the list starts run until ctx is done. A query waits for a
+// slot and runs within limits.
+func sinkCommands(ctx context.Context, runnersPath string, pool *sink.Pool, log *slog.Logger, query queryFunc, limits queryLimits) map[string]sshsrv.Handler {
 	// mu keeps the saved list and the applied one the same when two lists
 	// arrive at once.
 	var mu sync.Mutex
@@ -240,7 +247,7 @@ func sinkCommands(ctx context.Context, runnersPath string, pool *sink.Pool, log 
 				return err
 			}
 			start := time.Now()
-			out, err := runQuery(ctx, slots, query, req, limit)
+			out, err := runQuery(ctx, slots, query, req, limits)
 			attrs := []any{"query", req.Name, "client", s.KeyID(), "took", time.Since(start)}
 			if err != nil {
 				log.Info("query failed", append(attrs, "err", err)...)
@@ -277,17 +284,24 @@ func sinkCommands(ctx context.Context, runnersPath string, pool *sink.Pool, log 
 	}
 }
 
-// runQuery answers req with query once it holds one of slots, all within
-// limit, and gives each way it can fail its one line for the laptop.
-func runQuery(ctx context.Context, slots chan struct{}, query queryFunc, req sinkquery.Request, limit time.Duration) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, limit)
+// errBusy is a query's answer when no slot came free in time.
+var errBusy = errors.New("query: the sink is busy with other queries; try again")
+
+// runQuery answers req with query once it holds one of slots, within
+// limits, and gives each way it can fail its one line for the laptop.
+func runQuery(ctx context.Context, slots chan struct{}, query queryFunc, req sinkquery.Request, limits queryLimits) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, limits.whole)
 	defer cancel()
+	waited := time.NewTimer(limits.slotWait)
+	defer waited.Stop()
 	select {
 	case slots <- struct{}{}:
 		defer func() { <-slots }()
+	case <-waited.C:
+		return nil, errBusy
 	case <-ctx.Done():
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return nil, errors.New("query: the sink is busy with other queries; try again")
+			return nil, errBusy
 		}
 		// The session closed while waiting: no one reads the answer.
 		return nil, fmt.Errorf("query %s: %w", req.Name, ctx.Err())
@@ -299,7 +313,7 @@ func runQuery(ctx context.Context, slots chan struct{}, query queryFunc, req sin
 	case errors.Is(err, sink.ErrNoDuckDB):
 		return nil, fmt.Errorf("query: %w", err)
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
-		return nil, fmt.Errorf("query %s: took longer than %v, so the sink stopped it", req.Name, limit)
+		return nil, fmt.Errorf("query %s: took longer than %v, so the sink stopped it", req.Name, limits.whole)
 	default:
 		return nil, fmt.Errorf("query %s: %w", req.Name, err)
 	}

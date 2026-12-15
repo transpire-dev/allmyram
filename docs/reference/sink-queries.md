@@ -141,6 +141,7 @@ hour.
 
 | Limit | Value |
 |---|---|
+| a query's wait for a sink-wide slot | 3 s; then the sink answers that it is busy, well within the laptop's 10 s |
 | a query's wait for a sink-wide slot and its run, together | 20 s; the wait for its connection's turn and the reading of its request come before and are not counted |
 | queries at once, across the sink | 2 |
 | queries at once on one SSH connection | 1; the next waits its turn, for as long as that takes |
@@ -158,7 +159,7 @@ Each is one line on stderr, with exit status 1.
 |---|---|
 | bad arguments | starts `query: `, then what is wrong |
 | no DuckDB | `query: DuckDB is not installed where the sink can run it (looked for "duckdb"): put the DuckDB CLI on the sink's PATH or start the sink with --duckdb PATH` |
-| no slot within the time limit | `query: the sink is busy with other queries; try again` |
+| no slot within 3 s | `query: the sink is busy with other queries; try again` |
 | the time limit ended while DuckDB ran | `query NAME: took longer than 20s, so the sink stopped it` |
 | anything else | `query NAME: ` and the error, such as `the answer was too large` or `DuckDB failed: ` and DuckDB's first line |
 

@@ -27,6 +27,11 @@ const (
 	MaxConcurrentQueries = 2
 )
 
+// QuerySlotWait is the most a query waits for a sink-wide slot, within
+// QueryTimeLimit. It is well under the laptop's budget for the sink, so a
+// busy sink says so rather than looking asleep.
+const QuerySlotWait = 3 * time.Second
+
 // recentHours is how far back runners and active read: a week of hourly
 // files, counting the current one.
 const recentHours = 7 * 24

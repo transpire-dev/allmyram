@@ -360,6 +360,7 @@ the reason. The reasons an owner will meet:
 | `sink "NAME": the sink is too old to answer queries; upgrade it` | upgrade the sink |
 | `sink "NAME": query: DuckDB is not installed where the sink can run it ...` | put the DuckDB CLI on the sink (see [Collect telemetry with a sink](../how-to/collect-telemetry-with-a-sink.md#let-the-laptop-ask-the-sink)) |
 | `the day key has expired; ...`, naming `allmyram renew-day-key` | run `allmyram renew-day-key` at a terminal; `runs` never prompts for it |
+| `sink "NAME": query: the sink is busy with other queries; try again` | other queries hold every slot on the sink; try again in a moment |
 | `the sink did not answer within 10s` | the sink is asleep, off or out of reach; try again later |
 
 Nothing is said with `--no-sink`, or when the laptop has no sink. When an
