@@ -10,10 +10,11 @@ with JSON lines, one row a line.
 ## Who may ask
 
 `query` is admitted exactly as `runner-list` is: the laptop reaches the
-sink over tailcat from a node key the sink's `trust.json` allows, and its
-SSH client key carries the owner's approval and a certificate, valid now,
-from a day key the owner signed, and is not revoked. Any such client may run
-any query; every query reads only telemetry.
+sink over tailcat from a node key the sink's `trust.json` allows, with an
+SSH client certificate that holds the owner's approval of its key, is valid
+now, and comes from a day key the owner signed that is valid now too; the
+key must not be revoked. Any such client may run any query; every query
+reads only telemetry.
 
 ## The command
 
