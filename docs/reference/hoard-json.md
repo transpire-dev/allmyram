@@ -185,9 +185,10 @@ event.
   for those runs' endings, and sends a `run` event for each ending it gets.
   If that query fails, the runs stay as the snapshot left them.
 - A runner's heartbeat that no longer lists a run `watch` last sent as
-  `running` or `unknown` on it, with no ending known, settles that run the
-  same way: a run of this laptop's is sent with no `live`, as `runs` gives
-  it then, and one from elsewhere as `ended` with no `end`. An ending that
+  `running` or `unknown` on it, with no ending known, settles that run: a
+  run of this laptop's is sent as its ledger has it, with no `live`
+  (usually `started`), and one from elsewhere as `ended` with no `end`.
+  Unlike after a snapshot, `watch` asks the sink nothing; an ending that
   arrives after is still sent.
 - Runs this laptop submits appear at once, from its ledger: `no_reply`
   when the runner's answer never arrived, `started` when it answered,
