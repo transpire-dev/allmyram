@@ -326,8 +326,9 @@ A run is in one of three states:
 | `started` | `started` | the runner answered, and this laptop has not seen the run end. It may still be going, or it ended while the laptop was not watching |
 | `ended` | `ended` | this laptop saw the run end. The table shows the end's reason (see [`status` output](#allmyram-status-output)) and, for `Completed`, `Error` and `OOMKilled`, the exit code, as `Completed 0` or `Error 3`; any other reason shows alone, as `TimedOut` |
 
-A submit the runner refused, on a fresh connection too, started no run. It
-is `ended` with reason `Refused`, no `run_id`, an empty `end.state`,
+A submit whose refusal the client takes as final, because the runner
+refused it on a fresh connection too or because a second interrupt stopped
+the client waiting to try again, is `ended` with reason `Refused`, no `run_id`, an empty `end.state`,
 exit code 0 and the runner's refusal as `end.detail`; the table shows
 `Refused` and `RUN` shows `-`. A submit the client gave up on, or one
 interrupted before any answer, may have started a run and stays `no reply`.
@@ -348,7 +349,7 @@ The ledger is the directory `ledger/` in the config directory, mode 0700,
 with a file for each ISO week of the line's time in UTC, such as
 `2026-W51.jsonl` (mode 0600). `run` appends a line just before it first
 tries to send the submit and another when the runner answers with a run ID
-or a final refusal, and `run` and `attach` each append one when they see a
+or a refusal it takes as final, and `run` and `attach` each append one when they see a
 run end. Once
 a week is over, the next write compresses it with zstd to
 `2026-W50.jsonl.zst`; the current week stays plain text. Nothing prunes the
