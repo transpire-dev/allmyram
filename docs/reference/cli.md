@@ -337,7 +337,7 @@ A run is in one of five states:
 | State | JSON | Meaning |
 |---|---|---|
 | `no reply` | `no_reply` | the client submitted the job and the runner's answer never arrived, so the run may or may not exist on the runner. `RUN` shows the key |
-| `started` | `started` | the runner answered, and `runs` has no ending for the run it can use (this laptop saw none, and the sink gave none with a finished time) and no heartbeat listing it as running. It may still be running, as with `--no-sink` or before a heartbeat lists it, or it ended while the laptop was not watching |
+| `started` | `started` | the runner answered, and `runs` has no ending for the run it can use (this laptop saw none, and the sink gave none with a finished time) and no heartbeat listing it as running. It may still be in progress, as with `--no-sink`, while it waits for its services, or before a heartbeat lists it; or it ended with no ending that `runs` can use, as while the laptop was not watching |
 | `running` | `running` | the latest heartbeat of the run's runner lists it, and the runner is up |
 | `unknown since 15:04` | `unknown` | the run was running when its runner went quiet, last seen at that local time; it may have ended since |
 | `ended` | `ended` | this laptop or the sink saw the run end. The table shows the end's reason (see [`status` output](#allmyram-status-output)) and, for `Completed`, `Error` and `OOMKilled`, the exit code, as `Completed 0` or `Error 3`; any other reason shows alone, as `TimedOut` |
