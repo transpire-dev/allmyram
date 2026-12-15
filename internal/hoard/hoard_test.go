@@ -103,12 +103,8 @@ func TestSinkStatus(t *testing.T) {
 	if got := h.sinkStatus("collector", unsupported); got != want {
 		t.Errorf("sinkStatus(unsupported) = %+v; want %+v", got, want)
 	}
-	// A query that ran out of time while it waited for the day key, with
-	// no day key error in it, is the sink's lateness alone.
+	// A deadline with no busy day key in it is the sink being late.
 	if got := h.sinkStatus("collector", context.DeadlineExceeded); got.DayKeyBusy {
 		t.Errorf("sinkStatus(DeadlineExceeded) = %+v; want DayKeyBusy false", got)
-	}
-	if got := h.sinkStatus("collector", unsupported); got != want {
-		t.Errorf("sinkStatus(unsupported) = %+v; want %+v", got, want)
 	}
 }

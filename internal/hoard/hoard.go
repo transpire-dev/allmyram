@@ -69,7 +69,8 @@ type SinkStatus struct {
 	// because another allmyram process held the day key: the sink was not
 	// slow or unable, only never reached. Error then says so.
 	DayKeyBusy bool `json:"day_key_busy"`
-	// Error is why the sink, asked, did not answer, in words; set only then.
+	// Error is why the sink, asked, gave no answer (a busy day key included),
+	// in words; set only then.
 	Error string `json:"error,omitempty"`
 	// Skipped is why the sink was not asked, in words; set only then.
 	Skipped string `json:"skipped,omitempty"`
