@@ -43,6 +43,7 @@ type StoreOptions struct {
 	Retention time.Duration    // zero means 30 days
 	MaxBytes  int64            // zero means no size budget
 	Now       func() time.Time // zero means time.Now
+	Hub       *Hub             // nil: no follow stream
 }
 
 // Store appends OTLP JSON lines to hourly files in one directory.
@@ -51,6 +52,7 @@ type Store struct {
 	retention time.Duration
 	maxBytes  int64
 	now       func() time.Time
+	hub       *Hub
 
 	mu sync.Mutex // serialises appends against pruning
 }
@@ -69,7 +71,7 @@ func OpenStore(o StoreOptions) (*Store, error) {
 	if err := os.Chmod(o.Dir, dirMode); err != nil {
 		return nil, err
 	}
-	s := &Store{dir: o.Dir, retention: o.Retention, maxBytes: o.MaxBytes, now: o.Now}
+	s := &Store{dir: o.Dir, retention: o.Retention, maxBytes: o.MaxBytes, now: o.Now, hub: o.Hub}
 	if s.retention == 0 {
 		s.retention = defaultRetention
 	}
@@ -82,7 +84,8 @@ func OpenStore(o StoreOptions) (*Store, error) {
 // Append stamps every resource in body with the runner's name and writes the
 // batch as one line to the current hour's file for kind ("logs" or
 // "metrics"). A body that does not parse wraps ErrMalformed; any other error is
-// a write failure.
+// a write failure. A batch written is then handed to the hub, if there is
+// one, outside the store's lock.
 func (s *Store) Append(runner, kind string, body []byte) error {
 	var msg proto.Message
 	var resources []*resourcepb.Resource
@@ -130,6 +133,17 @@ func (s *Store) Append(runner, kind string, body []byte) error {
 	}
 	line.WriteByte('\n')
 
+	if err := s.write(kind, line.Bytes()); err != nil {
+		return err
+	}
+	if s.hub != nil {
+		s.hub.observe(runner, kind, msg)
+	}
+	return nil
+}
+
+// write appends line to the current hour's file for kind.
+func (s *Store) write(kind string, line []byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	name := fmt.Sprintf("%s-%s%s", kind, s.now().UTC().Format(hourLayout), fileSuffix)
@@ -142,7 +156,7 @@ func (s *Store) Append(runner, kind string, body []byte) error {
 		f.Close()
 		return err
 	}
-	if _, err := f.Write(line.Bytes()); err != nil {
+	if _, err := f.Write(line); err != nil {
 		f.Close()
 		return err
 	}
