@@ -568,3 +568,41 @@ func TestPictureTrimsRunsThatEndedLongAgo(t *testing.T) {
 		t.Errorf("after the trim:\n%s\nwant\n%s", mustJSON(t, got), mustJSON(t, want))
 	}
 }
+
+func TestPictureTrimsUnansweredAndUnendedRunsAndForgetsThem(t *testing.T) {
+	long := testNow.Add(-10 * 24 * time.Hour)
+	lines := []ledger.Line{submitLine("lost", "alpha", "repo-a", long)}
+	lines = append(lines, startedRun("never", rid(3), long)...)
+	lines = append(lines, startedRun("old", rid(4), long)...)
+	lines = append(lines, clientEndLine("old", rid(4), "alpha", long.Add(time.Hour), ledger.End{State: "exited", Reason: "Completed"}))
+	current := startedRun("k1", rid(1), testNow.Add(-time.Hour))
+	p := newTestPicture(append(lines, current...)...)
+	clock := testNow
+	p.clock = func() time.Time { return clock }
+	p.ledgerLines(nil, clock)
+	clock = clock.Add(2 * time.Hour)
+	p.ledgerLines(nil, clock)
+	if len(p.lines) != len(current) {
+		t.Errorf("%d lines held; want %d, k1's", len(p.lines), len(current))
+	}
+	// An attach to a trimmed run writes a keyless ending: the run is left
+	// out, as a run older than the picture's lines is.
+	attach := clientEndLine("", rid(4), "alpha", clock, ledger.End{State: "exited", Reason: "Completed"})
+	checkEvents(t, p.ledgerLines([]ledger.Line{attach}, clock))
+	// A keyless ending of a run this laptop first saw by attach is shown.
+	attached := clientEndLine("", rid(5), "alpha", clock, ledger.End{State: "exited", Reason: "Completed"})
+	checkEvents(t, p.ledgerLines([]ledger.Line{attached}, clock), "run "+rid(5)+" ended")
+}
+
+func TestPictureKeepsAnOldRunShownLive(t *testing.T) {
+	long := testNow.Add(-10 * 24 * time.Hour)
+	p := newTestPicture(startedRun("k1", rid(1), long)...)
+	clock := testNow
+	p.clock = func() time.Time { return clock }
+	checkEvents(t, followLine(t, p, snapshotLine(sinkNow, sinkNow.Add(-time.Hour), beat("alpha", sinkNow, hbRun(rid(1)))), testNow), "snapshot", "run k1 running")
+	clock = clock.Add(2 * time.Hour)
+	p.ledgerLines(nil, clock)
+	if len(p.lines) != 2 {
+		t.Errorf("%d lines held; want k1's 2, shown running", len(p.lines))
+	}
+}

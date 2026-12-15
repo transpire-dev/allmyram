@@ -135,6 +135,11 @@ func (p *picture) ledgerLines(lines []ledger.Line, now time.Time) []Event {
 			delete(p.saved, id) // already in lines, and already sent
 			continue
 		}
+		if _, held := p.byID[l.RunID]; l.Key == "" && !held && p.known[l.RunID] {
+			// A keyless line, as attach writes, of this laptop's run older
+			// than the picture's lines: left out, as that run is.
+			continue
+		}
 		p.lines = append(p.lines, l)
 		if l.RunID != "" {
 			p.known[l.RunID] = true
@@ -454,8 +459,10 @@ func (p *picture) lineRun(l ledger.Line) (int, bool) {
 }
 
 // trim drops the lines of runs that ended more than pictureSpan ago, by
-// the picture's clock, at most once every trimEvery. The first call only
-// starts the count.
+// the picture's clock, at most once every trimEvery, and of runs that never
+// ended and began before that, unless last sent live. Their run IDs stay
+// known, so the picture leaves them out from then on, as it does a run
+// older than its lines at the start. The first call only starts the count.
 func (p *picture) trim() {
 	now := p.clock()
 	if p.lastTrim.IsZero() || now.Sub(p.lastTrim) < trimEvery {
@@ -473,7 +480,9 @@ func (p *picture) trim() {
 	}
 	old := map[int]bool{}
 	for i, r := range p.runs {
-		if r.State == ledger.StateEnded && r.Ended != nil && r.Ended.Before(cutoff) {
+		live := p.held[viewerIdentity(r)].State
+		if r.State == ledger.StateEnded && r.Ended != nil && r.Ended.Before(cutoff) ||
+			r.State != ledger.StateEnded && live != StateRunning && live != StateUnknown && r.Earliest().Before(cutoff) {
 			old[i] = true
 			delete(p.held, viewerIdentity(r))
 		}
