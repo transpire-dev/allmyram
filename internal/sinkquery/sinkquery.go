@@ -314,19 +314,20 @@ type Runner struct {
 
 // RunEnd is a row of runs: how one run ended, as its runner reported it.
 type RunEnd struct {
-	Runner             string    `json:"runner"`
-	RunID              string    `json:"run_id"`
-	Reason             string    `json:"reason"`
-	ExitCode           int       `json:"exit_code"`
-	Created            time.Time `json:"created"`
-	Finished           time.Time `json:"finished"`
-	MemoryPeakBytes    int64     `json:"memory_peak_bytes"`
-	MemoryLimitBytes   int64     `json:"memory_limit_bytes"`
-	UsedGiBMinutes     float64   `json:"used_gib_minutes"` // 0 means unknown, as sink.sql says
-	ReservedGiBMinutes float64   `json:"reserved_gib_minutes"`
-	CoreMinutes        float64   `json:"core_minutes"`
-	TmpPeakBytes       *int64    `json:"tmp_peak_bytes"` // null when no probe measured it
-	OverlayPeakBytes   *int64    `json:"overlay_peak_bytes"`
+	Runner   string `json:"runner"`
+	RunID    string `json:"run_id"`
+	Reason   string `json:"reason"`
+	ExitCode int    `json:"exit_code"`
+	// Created and Finished are null when the record lacks them.
+	Created            *time.Time `json:"created"`
+	Finished           *time.Time `json:"finished"`
+	MemoryPeakBytes    int64      `json:"memory_peak_bytes"`
+	MemoryLimitBytes   int64      `json:"memory_limit_bytes"`
+	UsedGiBMinutes     float64    `json:"used_gib_minutes"` // 0 means unknown, as sink.sql says
+	ReservedGiBMinutes float64    `json:"reserved_gib_minutes"`
+	CoreMinutes        float64    `json:"core_minutes"`
+	TmpPeakBytes       *int64     `json:"tmp_peak_bytes"` // null when no probe measured it
+	OverlayPeakBytes   *int64     `json:"overlay_peak_bytes"`
 }
 
 // ActiveRun is a row of active: a run its runner's latest heartbeat listed.

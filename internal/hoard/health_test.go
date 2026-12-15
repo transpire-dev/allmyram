@@ -62,6 +62,8 @@ func sinkAnswers(t *testing.T, runners []sinkquery.Runner, active []sinkquery.Ac
 
 func int64p(n int64) *int64 { return &n }
 
+func timep(t time.Time) *time.Time { return &t }
+
 // statesRows are TestHealthStates's rows, with heartbeats at clock less
 // each row's age.
 func statesRows(clock time.Time) ([]sinkquery.Runner, []sinkquery.ActiveRun) {

@@ -262,10 +262,13 @@ func (q *runsQuery) hoursSince(t time.Time) int {
 
 // cacheEndings adds the sink's endings of the runs asked about to q.lines
 // and writes them to the ledger, so no later Runs asks again. A row for a
-// run that was not asked about is dropped.
+// run that was not asked about is dropped, and so is one with no finished
+// time: the ledger times an ending by it, so without it the run would show
+// as ended in year 1, and cached it would never be asked about again. Such
+// a run stays as the laptop's own lines have it, and the next Runs asks.
 func (q *runsQuery) cacheEndings(asked []string, ends []sinkquery.RunEnd) {
 	for _, e := range ends {
-		if !slices.Contains(asked, e.RunID) {
+		if !slices.Contains(asked, e.RunID) || e.Finished == nil {
 			continue
 		}
 		line := sinkEndLine(e)
@@ -278,18 +281,24 @@ func (q *runsQuery) cacheEndings(asked []string, ends []sinkquery.RunEnd) {
 	}
 }
 
-// sinkEndLine is the ledger's keyless ended line for the sink's ending e.
+// sinkEndLine is the ledger's keyless ended line for the sink's ending e,
+// which has a finished time. A created time e lacks is zero, which the
+// ledger leaves out.
 func sinkEndLine(e sinkquery.RunEnd) ledger.Line {
+	var created time.Time
+	if e.Created != nil {
+		created = *e.Created
+	}
 	usage := &ledger.Usage{MemoryPeakBytes: e.MemoryPeakBytes, CPUSeconds: e.CoreMinutes * 60}
 	if e.TmpPeakBytes != nil && e.OverlayPeakBytes != nil {
 		usage.Discarded = &ledger.Discarded{TmpPeakBytes: *e.TmpPeakBytes, OverlayPeakBytes: *e.OverlayPeakBytes}
 	}
 	return ledger.Line{
-		Kind: ledger.KindEnded, Time: e.Finished, RunID: e.RunID, Runner: e.Runner,
+		Kind: ledger.KindEnded, Time: *e.Finished, RunID: e.RunID, Runner: e.Runner,
 		End: &ledger.End{
 			Reason: e.Reason, ExitCode: e.ExitCode, Usage: usage, From: ledger.FromSink,
 			Sink: &ledger.SinkEnd{
-				Created: e.Created, Finished: e.Finished, MemoryLimitBytes: e.MemoryLimitBytes,
+				Created: created, Finished: *e.Finished, MemoryLimitBytes: e.MemoryLimitBytes,
 				UsedGiBMinutes: e.UsedGiBMinutes, ReservedGiBMinutes: e.ReservedGiBMinutes, CoreMinutes: e.CoreMinutes,
 			},
 		},

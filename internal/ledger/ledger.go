@@ -107,10 +107,11 @@ const (
 	FromSink   = "sink"   // the sink's run-end record, cached by `allmyram runs`
 )
 
-// SinkEnd is the part of the sink's run-end record that Usage has no place for.
+// SinkEnd is the part of the sink's run-end record that Usage has no place
+// for. A time the record lacked is zero, and left out of the line.
 type SinkEnd struct {
-	Created            time.Time `json:"created"`
-	Finished           time.Time `json:"finished"`
+	Created            time.Time `json:"created,omitzero"`
+	Finished           time.Time `json:"finished,omitzero"`
 	MemoryLimitBytes   int64     `json:"memory_limit_bytes"`
 	UsedGiBMinutes     float64   `json:"used_gib_minutes"`
 	ReservedGiBMinutes float64   `json:"reserved_gib_minutes"`

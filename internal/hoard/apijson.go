@@ -31,6 +31,15 @@ func apiTime(t *time.Time) *Time {
 	return &Time{*t}
 }
 
+// apiTimeUnlessZero is t as a *Time; nil for the zero time, which a ledger
+// line holds for a time the sink's record lacked.
+func apiTimeUnlessZero(t time.Time) *Time {
+	if t.IsZero() {
+		return nil
+	}
+	return &Time{t}
+}
+
 // MarshalJSON gives the run as the API has it: the ledger run's fields at
 // the top level, then the sink's. The ledger's own types keep the JSON the
 // ledger writes to its files, so the run is copied into runJSON, which has
@@ -84,7 +93,7 @@ func endJSONOf(e *ledger.End) *endJSON {
 	}
 	if s := e.Sink; s != nil {
 		j.Sink = &sinkEndJSON{
-			Created: Time{s.Created}, Finished: Time{s.Finished}, MemoryLimitBytes: s.MemoryLimitBytes,
+			Created: apiTimeUnlessZero(s.Created), Finished: apiTimeUnlessZero(s.Finished), MemoryLimitBytes: s.MemoryLimitBytes,
 			ReservedGiBMinutes: s.ReservedGiBMinutes, CoreMinutes: s.CoreMinutes,
 		}
 		// The sink says it does not know with 0.
@@ -98,8 +107,8 @@ func endJSONOf(e *ledger.End) *endJSON {
 
 // sinkEndJSON is a ledger.SinkEnd's JSON in the API.
 type sinkEndJSON struct {
-	Created            Time     `json:"created"`
-	Finished           Time     `json:"finished"`
+	Created            *Time    `json:"created,omitempty"`  // absent when the sink's record lacked it
+	Finished           *Time    `json:"finished,omitempty"` // as created
 	MemoryLimitBytes   int64    `json:"memory_limit_bytes"`
 	UsedGiBMinutes     *float64 `json:"used_gib_minutes,omitempty"` // absent when the sink did not give it
 	ReservedGiBMinutes float64  `json:"reserved_gib_minutes"`

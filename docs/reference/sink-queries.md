@@ -81,7 +81,7 @@ ID. A run the sink has no end for has no row.
 | `runner`, `run_id` | the runner and the run |
 | `reason` | how it ended, such as `Completed`, `Error` or `OOMKilled` |
 | `exit_code` | the job's exit code |
-| `created`, `finished` | when the run was created and when it ended |
+| `created`, `finished` | when the run was created and when it ended; each null when the runner's record lacks it |
 | `memory_peak_bytes`, `memory_limit_bytes` | the most memory it held, and its limit, in bytes |
 | `used_gib_minutes` | memory it used times the minutes it held it; 0 means unknown (a run that ended before the runner's first one-second poll, or that a restarted runner finished) |
 | `reserved_gib_minutes` | its memory limit times the minutes it ran |

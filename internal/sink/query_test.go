@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -28,6 +29,10 @@ import (
 	"allmyram.org/internal/sink/sinktest"
 	"allmyram.org/internal/sinkquery"
 	"allmyram.org/internal/telemetry"
+
+	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
+	logspb "go.opentelemetry.io/proto/otlp/logs/v1"
+	"google.golang.org/protobuf/proto"
 )
 
 var sinkData = flag.String("sink-data", "", "a copy of a sink's data directory for TestMeasureRealData to read")
@@ -95,6 +100,8 @@ func query[T any](t *testing.T, q *Querier, req sinkquery.Request) []T {
 	}
 	return rows
 }
+
+func timep(t time.Time) *time.Time { return &t }
 
 func near(a, b float64) bool { return math.Abs(a-b) < 1e-9 }
 
@@ -194,7 +201,7 @@ func TestQueryRuns(t *testing.T) {
 	tmp, overlay := int64(5<<20), int64(7<<20)
 	want := sinkquery.RunEnd{
 		Runner: "alpha", RunID: runID(1), Reason: "oom", ExitCode: 137,
-		Created: one.Created, Finished: one.Finished,
+		Created: timep(one.Created), Finished: timep(one.Finished),
 		MemoryPeakBytes: 3 << 30, MemoryLimitBytes: 4 << 30,
 		UsedGiBMinutes: 4.5, ReservedGiBMinutes: 6, CoreMinutes: 2.25,
 		TmpPeakBytes: &tmp, OverlayPeakBytes: &overlay,
@@ -208,6 +215,40 @@ func TestQueryRuns(t *testing.T) {
 	}
 	if two.TmpPeakBytes != nil || two.OverlayPeakBytes != nil {
 		t.Errorf("run 2 peaks = %v, %v, want null", two.TmpPeakBytes, two.OverlayPeakBytes)
+	}
+}
+
+// runEndWithout stores e's run-end record with its attribute named attr
+// taken out, as a record from a runner that did not send it.
+func (d *telemetryDir) runEndWithout(runner string, e telemetry.RunEnd, attr string) {
+	d.t.Helper()
+	var data logspb.LogsData
+	must(d.t, proto.Unmarshal(telemetry.RunEndLog(telemetry.Resource{Runner: runner}, e), &data))
+	r := data.ResourceLogs[0].ScopeLogs[0].LogRecords[0]
+	r.Attributes = slices.DeleteFunc(r.Attributes, func(a *commonpb.KeyValue) bool { return a.Key == attr })
+	b, err := proto.Marshal(&data)
+	must(d.t, err)
+	d.clock.t = e.Finished
+	must(d.t, d.Append(runner, "logs", b))
+}
+
+// A record without a created or a finished time answers with it null, not
+// a zero time.
+func TestQueryRunsMissingATime(t *testing.T) {
+	d := newTelemetryDir(t)
+	t0 := nowMicros().Add(-time.Hour)
+	d.runEndWithout("alpha", runEnd(1, t0), "created")
+	d.runEndWithout("alpha", runEnd(2, t0), "finished")
+
+	rows := query[sinkquery.RunEnd](t, d.querier(), sinkquery.Request{Name: sinkquery.Runs, RunIDs: []string{runID(1), runID(2)}})
+	if len(rows) != 2 || rows[0].RunID != runID(1) || rows[1].RunID != runID(2) {
+		t.Fatalf("rows = %+v, want runs 1 and 2", rows)
+	}
+	if one := rows[0]; one.Created != nil || one.Finished == nil || !one.Finished.Equal(t0) {
+		t.Errorf("run 1 created %v, finished %v; want no created and finished %v", one.Created, one.Finished, t0)
+	}
+	if two := rows[1]; two.Finished != nil || two.Created == nil || !two.Created.Equal(t0.Add(-time.Minute)) {
+		t.Errorf("run 2 created %v, finished %v; want created %v and no finished", two.Created, two.Finished, t0.Add(-time.Minute))
 	}
 }
 

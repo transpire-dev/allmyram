@@ -73,7 +73,7 @@ func TestRunListTimesHaveOneShape(t *testing.T) {
 	base := oddTime(testNow.Add(-2 * time.Hour))
 	end := sinkquery.RunEnd{
 		Runner: "alpha", RunID: rid(1), Reason: "Completed",
-		Created: base.Add(time.Minute), Finished: base.Add(30 * time.Minute),
+		Created: timep(base.Add(time.Minute)), Finished: timep(base.Add(30 * time.Minute)),
 		MemoryPeakBytes: 200, UsedGiBMinutes: 1.5,
 	}
 	seen := oddTime(testNow.Add(-5 * time.Second))
