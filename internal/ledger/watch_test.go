@@ -330,9 +330,10 @@ func TestWatchCannotBeAddedIsAnError(t *testing.T) {
 
 // The line before the turn is read before the turn is made. The first
 // new-week append compresses the old week and removes its plain file, so an
-// old-week line the live read has not reached by then is missed by it: with
-// reads Settle after a change, a line appended just before the turn. It stays
-// in the ledger, where a starting read finds it. That is accepted.
+// old-week line is missed by the live read if the file is gone before the
+// read opens it: with reads Settle after a change, a line appended just
+// before the turn. It stays in the ledger, where a starting read finds it.
+// That is accepted.
 func TestWatchAcrossAWeekTurn(t *testing.T) {
 	l, _ := openLedger(t)
 	lastOfWeek := time.Date(2026, 12, 20, 23, 59, 59, 900_000_000, time.UTC) // Sunday of 2026-W51
@@ -458,6 +459,13 @@ func TestWatchErrorStormWakesAtMostOncePerSettle(t *testing.T) {
 		}
 	}()
 	t.Cleanup(stopStorm)
+	// The append comes after a first read has finished, so only a later
+	// read, from an error taken after it, can find the line.
+	for deadline := time.Now().Add(2 * time.Second); r.passes.Load() == 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("no read within 2s of the storm starting")
+		}
+	}
 	time.Sleep(time.Second)
 	appendAll(t, l, run(week50, 1)[0])
 	time.Sleep(time.Second)
