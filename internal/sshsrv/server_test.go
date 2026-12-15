@@ -737,3 +737,66 @@ func TestOneAtATimeRechecksExpiryAfterWaiting(t *testing.T) {
 		t.Errorf("slow ran %d times, want 1", runs)
 	}
 }
+
+// Session.Close, called from another goroutine, makes a Write blocked on a
+// client that does not read return an error, and the session ends.
+func TestSessionCloseEndsABlockedWrite(t *testing.T) {
+	sessions := make(chan Session, 1)
+	written := make(chan error, 1)
+	r := newRigConfig(t, func(_ *rig, cfg *Config) {
+		cfg.Commands["flood"] = func(ctx context.Context, s Session) error {
+			sessions <- s
+			// Twice the SSH channel's window: a client that does not read
+			// leaves this Write blocked.
+			_, err := s.Stdout().Write(make([]byte, 4<<20))
+			written <- err
+			return err
+		}
+	}, nil)
+	auth, _ := r.client()
+	c := r.mustConnect(auth)
+	sess, err := c.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+	// Taken and never read, so the client sends no window adjustments.
+	if _, err := sess.StdoutPipe(); err != nil {
+		t.Fatal(err)
+	}
+	if err := sess.Start("flood"); err != nil {
+		t.Fatal(err)
+	}
+	var s Session
+	select {
+	case s = <-sessions:
+	case <-time.After(5 * time.Second):
+		t.Fatal("flood never started")
+	}
+	select {
+	case err := <-written:
+		t.Fatalf("the write returned %v while the client read nothing; want it blocked", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	go s.Close()
+	select {
+	case err := <-written:
+		if err == nil {
+			t.Error("the blocked write returned no error after Close")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the blocked write did not return after Close")
+	}
+	ended := make(chan error, 1)
+	go func() { ended <- sess.Wait() }()
+	select {
+	case <-ended:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the session did not end after Close")
+	}
+	// Close ended the session, not the connection.
+	if out, _, status := run(t, c, "echo-args still here"); status != 0 || out != "still here" {
+		t.Errorf("after Close, echo-args on the same connection: status %d stdout %q", status, out)
+	}
+}

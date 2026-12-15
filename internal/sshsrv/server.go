@@ -39,6 +39,10 @@ type Session interface {
 	Stderr() io.Writer
 	// KeyID is the key ID of the client certificate that authenticated the session.
 	KeyID() string
+	// Close closes the session's channel, so a Write blocked on a client
+	// that does not read returns an error once the client answers the close.
+	// The session ends; the exit status that follows is not delivered.
+	Close() error
 }
 
 // Store keeps what the owner signed and the runner received, so it survives
@@ -439,6 +443,7 @@ func (s *session) Stdin() io.Reader  { return s.ch }
 func (s *session) Stdout() io.Writer { return s.ch }
 func (s *session) Stderr() io.Writer { return s.ch.Stderr() }
 func (s *session) KeyID() string     { return s.keyID }
+func (s *session) Close() error      { return s.ch.Close() }
 
 // splitCommand splits a command line into words the way a POSIX shell would for
 // quoting only: single quotes are literal, double quotes honour \" and \\,

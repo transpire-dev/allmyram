@@ -37,7 +37,7 @@ events are read; the idle case waits ten.
 
 1. One 200-byte line appended to W01: `open(O_WRONLY|O_APPEND)`, `write`, `close`, as
    `ledger.Append` does.
-2. 100 such appends to W02 in a loop (about 1 to 9 ms in all).
+2. 100 such appends to W02 in a loop.
 3. W03 made with `O_WRONLY|O_APPEND|O_CREATE|O_EXCL` and written in the same `open`, as `Append`
    starts a week.
 4. W04 compressed as `ledger.compressWeek` does it, under `compress.lock` as `CompressFinished`
@@ -85,8 +85,9 @@ At the end `lsof` showed the directory and each of the six files in it (five wee
   is most likely the Go runtime's network poller, which starts on the first timer, and the first
   case's one-second wait is the program's first `time.Sleep`; that is inferred, not traced. A
   descriptor count taken before a program's first timer is one short of one taken after.
-- **A new file gives only `Create`.** The line written in the creating `open` lands before
-  fsnotify has opened the new file to watch it, so no `Write` follows.
+- **A new file gives only `Create`.** No `Write` follows for the line written in the creating
+  `open`. The likely cause, not traced, is that the line lands before fsnotify has opened the new
+  file to watch it.
 
 ### Linux (inotify)
 

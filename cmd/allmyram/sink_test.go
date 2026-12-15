@@ -4,10 +4,12 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"os"
@@ -101,6 +103,7 @@ type sinkSSH struct {
 	clientKey   ssh.PublicKey
 	client      *ssh.Client
 	log         syncBuffer
+	hub         *sink.Hub // fed by the stores openStore returns
 }
 
 // noQueries is a queryFunc for tests that ask no queries.
@@ -124,10 +127,11 @@ func newSinkSSH(t *testing.T, query queryFunc, limits queryLimits) *sinkSSH {
 	ctx, cancel := context.WithCancel(context.Background())
 	log := slog.New(slog.NewTextHandler(&s.log, nil))
 	pool := &sink.Pool{Dial: s.dials.dial, Handle: func(string, string, []byte) error { return nil }, Log: log}
+	s.hub = sink.NewHub(sink.HubOptions{Log: log})
 	srv, err := sshsrv.NewServer(sshsrv.Config{
 		Role: trust.RoleSink, Name: "collector", Owner: owner.PublicKey(), HostKey: hostKey, HostCert: hostCert,
 		Revocations: trust.NewRevocations(owner.PublicKey()), Store: trusttest.DiscardStore{},
-		Commands:   sinkCommands(ctx, s.runnersPath, pool, log, query, limits),
+		Commands:   sinkCommands(ctx, s.runnersPath, pool, s.hub, log, query, limits),
 		OneAtATime: sinkOneAtATime,
 		Log:        log,
 	})
@@ -146,6 +150,7 @@ func newSinkSSH(t *testing.T, query queryFunc, limits queryLimits) *sinkSSH {
 		served.Wait()
 		pool.Set(ctx, nil)
 	})
+	served.Go(func() { s.hub.Run(ctx) })
 	go func() {
 		for {
 			c, err := ln.Accept()
@@ -761,5 +766,213 @@ func TestSinkWarnsWhenDuckDBIsMissing(t *testing.T) {
 	warnIfNoDuckDB(log, &sink.Querier{Dir: t.TempDir(), DuckDB: sinktest.DuckDB(t)})
 	if got := logged.String(); got != "" {
 		t.Errorf("with DuckDB the sink logged %q, want nothing", got)
+	}
+}
+
+// openStore opens a store over dir that feeds s's hub, as serveSink's does.
+func (s *sinkSSH) openStore(dir string) *sink.Store {
+	s.t.Helper()
+	store, err := sink.OpenStore(sink.StoreOptions{Dir: dir, Hub: s.hub})
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	return store
+}
+
+// heartbeatBody is a metrics batch holding a heartbeat of runner at at,
+// listing runs runs.
+func heartbeatBody(runner string, at time.Time, runs int) []byte {
+	h := telemetry.Heartbeat{At: at, Uptime: time.Hour, Hoardable: 8 << 30, IdleCores: 2}
+	for i := range runs {
+		h.Runs = append(h.Runs, telemetry.RunGauge{RunID: fmt.Sprintf("r-%016x", i+1), Memory: 1 << 20, CPU: time.Second})
+	}
+	return telemetry.HeartbeatMetrics(telemetry.Resource{Runner: runner}, h)
+}
+
+// appendHeartbeat stores a heartbeat of runner at at, listing runs runs.
+func appendHeartbeat(t *testing.T, store *sink.Store, runner string, at time.Time, runs int) {
+	t.Helper()
+	if err := store.Append(runner, "metrics", heartbeatBody(runner, at, runs)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// following is one follow session whose stdout lines arrive on lines.
+type following struct {
+	sess   *ssh.Session
+	lines  chan string
+	stderr strings.Builder
+}
+
+// startFollow runs follow over c and reads its lines as they come.
+func startFollow(t *testing.T, c *ssh.Client) *following {
+	t.Helper()
+	sess, err := c.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { sess.Close() })
+	f := &following{sess: sess, lines: make(chan string, 16)}
+	sess.Stderr = &f.stderr
+	out, err := sess.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sess.Start(sinkquery.FollowCommand); err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		defer close(f.lines)
+		sc := bufio.NewScanner(out)
+		sc.Buffer(nil, sinkquery.MaxFollowLineBytes)
+		for sc.Scan() {
+			f.lines <- sc.Text()
+		}
+	}()
+	return f
+}
+
+// next returns the follower's next line, decoded.
+func (f *following) next(t *testing.T) sinkquery.FollowLine {
+	t.Helper()
+	select {
+	case line, ok := <-f.lines:
+		if !ok {
+			t.Fatal("the follow stream ended")
+		}
+		l, err := sinkquery.DecodeFollowLine([]byte(line))
+		if err != nil {
+			t.Fatalf("%v: %q", err, line)
+		}
+		return l
+	case <-time.After(5 * time.Second):
+		t.Fatal("no follow line within 5s")
+	}
+	panic("unreachable")
+}
+
+// waitLog waits until the sink's log holds a line with every one of want.
+func (s *sinkSSH) waitLog(want ...string) {
+	s.t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		for line := range strings.Lines(s.log.String()) {
+			if !slices.ContainsFunc(want, func(w string) bool { return !strings.Contains(line, w) }) {
+				return
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	s.t.Fatalf("no log line holds all of %q:\n%s", want, s.log.String())
+}
+
+// follow's first line is a snapshot; a heartbeat the store then appends is
+// its next line.
+func TestFollowOverSSH(t *testing.T) {
+	s := newSinkSSH(t, noQueries, sinkQueryLimits)
+	store := s.openStore(t.TempDir())
+	f := startFollow(t, s.client)
+	if l := f.next(t); l.Type != sinkquery.FollowSnapshot {
+		t.Fatalf("first line is a %s, want a snapshot", l.Type)
+	}
+	at := time.Now().UTC()
+	appendHeartbeat(t, store, "alpha", at, 1)
+	l := f.next(t)
+	if l.Type != sinkquery.FollowHeartbeat || l.Heartbeat.Runner != "alpha" || l.Heartbeat.Time.UnixNano() != at.UnixNano() {
+		t.Fatalf("next line = %+v, want alpha's heartbeat at %v", l, at)
+	}
+	s.waitLog("follower joined", "client=")
+}
+
+func TestFollowTakesNoArguments(t *testing.T) {
+	s := newSinkSSH(t, noQueries, sinkQueryLimits)
+	out, errs, status := s.run("follow x", nil)
+	if status != 1 || out != "" || errs != "usage: follow\n" {
+		t.Errorf("follow x: status %d stdout %q stderr %q; want 1 and usage: follow", status, out, errs)
+	}
+}
+
+// With eight followers, the ninth is refused at once, in words.
+func TestFollowNinthIsRefusedOverSSH(t *testing.T) {
+	s := newSinkSSH(t, noQueries, sinkQueryLimits)
+	for range sinkquery.MaxFollowers {
+		if l := startFollow(t, s.client).next(t); l.Type != sinkquery.FollowSnapshot {
+			t.Fatalf("a follower's first line is a %s, want a snapshot", l.Type)
+		}
+	}
+	out, errs, status := s.run("follow", nil)
+	if status != 1 || out != "" || errs != sinkquery.ErrTooManyFollowers.Error()+"\n" {
+		t.Errorf("the ninth follow: status %d stdout %q stderr %q; want 1 and %q", status, out, errs, sinkquery.ErrTooManyFollowers)
+	}
+	s.waitLog("follower refused", sinkquery.ErrTooManyFollowers.Error())
+}
+
+// A follower that never reads is dropped without making the store wait, and
+// its session ends.
+func TestFollowerThatNeverReadsIsDroppedOverSSH(t *testing.T) {
+	s := newSinkSSH(t, noQueries, sinkQueryLimits)
+	store := s.openStore(t.TempDir())
+	sess, err := s.client.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+	// Taken and never read, so the client opens no more of its window once
+	// the first 2 MiB arrive.
+	if _, err := sess.StdoutPipe(); err != nil {
+		t.Fatal(err)
+	}
+	if err := sess.Start(sinkquery.FollowCommand); err != nil {
+		t.Fatal(err)
+	}
+	s.waitLog("follower joined")
+
+	// Each line lists 40 runs, about 2 KiB, so 2000 of them overfill the
+	// client's 2 MiB window and then the follower's queue. A store that
+	// waited for this follower would wait for good, so a second is a wide
+	// enough bound; a tighter one meets the disk's own pauses, which reach
+	// 50 ms on a Mac with no follower at all.
+	start := time.Now().UTC()
+	for i := range 2000 {
+		body := heartbeatBody("alpha", start.Add(time.Duration(i)*time.Millisecond), 40)
+		appended := make(chan error, 1)
+		// In its own goroutine, so an append that waits for good fails the
+		// test here rather than hanging it.
+		go func() { appended <- store.Append("alpha", "metrics", body) }()
+		select {
+		case err := <-appended:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(time.Second):
+			t.Fatalf("append %d took over a second; the store waited for the follower", i)
+		}
+	}
+	ended := make(chan error, 1)
+	go func() { ended <- sess.Wait() }()
+	select {
+	case err := <-ended:
+		if _, ok := errors.AsType[*ssh.ExitMissingError](err); !ok {
+			t.Errorf("the dropped follower's session ended with %v, want no exit status", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the dropped follower's session did not end within 5s")
+	}
+	s.waitLog("follower left", "fell behind")
+}
+
+// follow needs no DuckDB: it serves from the hub's memory.
+func TestFollowWorksWithoutDuckDB(t *testing.T) {
+	dir := t.TempDir()
+	q := &sink.Querier{Dir: dir, DuckDB: filepath.Join(t.TempDir(), "no-duckdb")}
+	s := newSinkSSH(t, q.Run, sinkQueryLimits)
+	store := s.openStore(dir)
+	f := startFollow(t, s.client)
+	if l := f.next(t); l.Type != sinkquery.FollowSnapshot {
+		t.Fatalf("first line is a %s, want a snapshot", l.Type)
+	}
+	appendHeartbeat(t, store, "alpha", time.Now().UTC(), 0)
+	if l := f.next(t); l.Type != sinkquery.FollowHeartbeat || l.Heartbeat.Runner != "alpha" {
+		t.Fatalf("next line = %+v, want alpha's heartbeat", l)
 	}
 }

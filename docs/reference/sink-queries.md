@@ -283,9 +283,10 @@ follow: the sink already serves 8 followers, the most it takes
 The sink's work of storing what the runners send never waits for a
 follower. Each follower has a queue of 64 lines; a follower that falls so
 far behind that its queue is full when a line is due is dropped: the sink
-sends it nothing more and ends its stream. Its reason, in the sink's log,
-is `follow: this follower fell behind and was dropped; reconnect for a new
-snapshot`. A laptop whose stream ends, for that or any other reason,
+sends it nothing more and closes its session, which ends with no exit
+status, even when the laptop had stopped reading. Its reason, in the sink's
+`follower left` log line, is `follow: this follower fell behind and was
+dropped; reconnect for a new snapshot`. A laptop whose stream ends, for that or any other reason,
 reconnects and starts again from a new snapshot, so no line ever needs
 sending twice.
 
