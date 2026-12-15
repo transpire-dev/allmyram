@@ -144,6 +144,16 @@ first hears of it at the runner's next heartbeat, up to 30 seconds later.
       added.
     - **An error does not spin.** A file that cannot be read is retried on
       the next change, never in a tight loop.
+    - **One watch, added once.** `watch` adds a single watch, on the ledger
+      directory, when it starts, and never adds another. A ledger directory
+      that does not exist yet (no run has been sent) is created, empty and
+      private, so there is something to watch; there is no loop that looks
+      for it. If the watch cannot be added, that is the "cannot be watched"
+      case below: said once, not retried. The test runs many changes and
+      many failed reads through the loop and checks the count of watches and
+      open files is the same at the end as at the start. (Gavin has met the
+      other version: a loop that added a watch each time it could not find
+      its file, until the machine had none left for anything else.)
 - If the directory cannot be watched, `watch` says so once on stderr and
   goes on with the sink's events alone.
 - The events are the same `run` events as the sink's, so a viewer cannot
