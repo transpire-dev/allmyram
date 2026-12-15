@@ -5,6 +5,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	_ "embed"
 	"errors"
@@ -99,7 +100,7 @@ func runSinkInstall(flags *flag.FlagSet, in installInputs, noLaunchd bool, stdin
 		return fail(err)
 	}
 	l := newSinkLayout(home)
-	name, err := sinkInstallName(l, in.name)
+	name, err := sinkInstallName(l, in.name, in.join)
 	if err != nil {
 		return fail(err)
 	}
@@ -188,10 +189,16 @@ then here, pasting the invite when asked:
 
 // sinkInstallName is the name given, else the one an earlier install
 // stored, else the short host name, lowercased: the Linux sink's default.
-func sinkInstallName(l sinkLayout, given string) (string, error) {
-	name, err := inputOrStored(given, l.nameFile())
+// A joined sink keeps its name unless it rejoins: another would not match
+// its host certificate.
+func sinkInstallName(l sinkLayout, given string, rejoin bool) (string, error) {
+	stored, err := readStored(l.nameFile())
 	if err != nil {
 		return "", err
+	}
+	name := cmp.Or(given, stored)
+	if !rejoin && l.joined() && stored != "" && name != stored {
+		return "", fmt.Errorf("this sink is joined as %q, so --name %q would not match its certificate; rejoin it with --join, or drop --name", stored, name)
 	}
 	if name == "" {
 		host, err := os.Hostname()

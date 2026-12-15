@@ -207,6 +207,29 @@ func TestSinkInstallRerunKeepsNameAndJoin(t *testing.T) {
 	}
 }
 
+// A joined sink keeps its name: another one without --join would not match
+// its certificate, so install refuses it before changing anything, as the
+// Linux installer does. With --join it is a rename.
+func TestSinkInstallRefusesARenameWithoutJoin(t *testing.T) {
+	e := newSinkEnv(t)
+	h := newJoinOwner(t)
+	sinkJoined(t, e, h)
+	plist := readFile(t, e.sinkPlist())
+	code, _, errs := e.installSink(t, "--name", "other")
+	if code != 1 || !strings.Contains(errs, `joined as "collector"`) || !strings.Contains(errs, "--join") {
+		t.Errorf("rename without --join: exit %d, stderr %q; want 1 naming the joined name and --join", code, errs)
+	}
+	if readFile(t, e.sinkPlist()) != plist || strings.TrimSpace(readFile(t, e.sinkPath("sink-name"))) != "collector" {
+		t.Error("a refused rename changed the plist or the stored name")
+	}
+	if code, out, errs := e.joinSink(t, h.inv, "--name", "other"); code != 0 {
+		t.Fatalf("rename with --join = %d\nstdout: %s\nstderr: %s", code, out, errs)
+	}
+	if got := plistValue(t, e.sinkPlist(), "ProgramArguments.3"); got != "other" {
+		t.Errorf("after the rename the plist names %q, want other", got)
+	}
+}
+
 // A runner and a sink on one Mac keep apart: each install and join leaves
 // the other's files as they were, and the sink keeps nothing where the
 // runner's removal deletes.
