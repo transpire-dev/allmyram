@@ -1,0 +1,191 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
+package ledger
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+// fillWeek writes about size bytes of whole submit lines to the plain file of
+// week50, for a file that already holds a lot when a tail starts.
+func fillWeek(t *testing.T, l *Ledger, size int) {
+	t.Helper()
+	one := jsonLine(t, KindSubmit, week50, "old")
+	writeWeek(t, l, week50, strings.Repeat(one, size/len(one)+1))
+}
+
+// readNew is t.ReadNew, failing the test on a file it could not read.
+func readNew(t *testing.T, tl *Tail) NewLines {
+	t.Helper()
+	n := tl.ReadNew()
+	if len(n.Unread) != 0 {
+		t.Fatalf("unread %v", n.Unread)
+	}
+	return n
+}
+
+func TestTailStartsAtTheEnd(t *testing.T) {
+	l, _ := openLedger(t)
+	writeWeek(t, l, week49, jsonLine(t, KindSubmit, week49, "a"))
+	writeWeek(t, l, week50, jsonLine(t, KindSubmit, week50, "b"))
+	tl := l.Tail()
+	if n := readNew(t, tl); len(n.Lines) != 0 || n.Skipped != 0 {
+		t.Fatalf("first read gave %d lines, %d skipped; want nothing", len(n.Lines), n.Skipped)
+	}
+	if got := tl.opens.Load(); got != 0 {
+		t.Errorf("%d files opened with nothing new, want 0", got)
+	}
+	writeWeek(t, l, week50, jsonLine(t, KindSubmit, week50, "c"))
+	if got := keys(readNew(t, tl).Lines); got != "c" {
+		t.Errorf("keys %q, want c", got)
+	}
+}
+
+func TestTailReadsOnlyNewBytes(t *testing.T) {
+	l, _ := openLedger(t)
+	fillWeek(t, l, 1<<20)
+	tl := l.Tail()
+	added := jsonLine(t, KindStarted, week50, "new")
+	writeWeek(t, l, week50, added)
+	if got := keys(readNew(t, tl).Lines); got != "new" {
+		t.Errorf("keys %q, want new", got)
+	}
+	if got := tl.bytesRead.Load(); got != int64(len(added)) {
+		t.Errorf("read %d bytes, want %d (the line appended)", got, len(added))
+	}
+}
+
+func TestTailHoldsBackAPartialLine(t *testing.T) {
+	l, _ := openLedger(t)
+	writeWeek(t, l, week50, jsonLine(t, KindSubmit, week50, "a"))
+	tl := l.Tail()
+	whole := jsonLine(t, KindSubmit, week50, "b")
+	half := len(whole) / 2
+	writeWeek(t, l, week50, whole[:half])
+	if n := readNew(t, tl); len(n.Lines) != 0 || n.Skipped != 0 {
+		t.Fatalf("half a line gave %d lines, %d skipped; want nothing", len(n.Lines), n.Skipped)
+	}
+	writeWeek(t, l, week50, whole[half:])
+	if got := keys(readNew(t, tl).Lines); got != "b" {
+		t.Errorf("keys %q, want b", got)
+	}
+}
+
+func TestTailReadsANewWeekFromTheStart(t *testing.T) {
+	l, _ := openLedger(t)
+	writeWeek(t, l, week50, jsonLine(t, KindSubmit, week50, "a"))
+	tl := l.Tail()
+	writeWeek(t, l, week51, jsonLine(t, KindSubmit, week51, "b")+jsonLine(t, KindStarted, week51, "c"))
+	if got := keys(readNew(t, tl).Lines); got != "b,c" {
+		t.Errorf("keys %q, want b,c", got)
+	}
+}
+
+func TestTailForgetsARemovedFileAndReadsARecreatedOneFromTheStart(t *testing.T) {
+	l, _ := openLedger(t)
+	l.now = func() time.Time { return week51 }
+	writeWeek(t, l, week50, jsonLine(t, KindSubmit, week50, "a")+jsonLine(t, KindStarted, week50, "b"))
+	tl := l.Tail()
+	if err := l.CompressFinished(); err != nil {
+		t.Fatal(err)
+	}
+	if n := readNew(t, tl); len(n.Lines) != 0 {
+		t.Fatalf("compression gave %d lines, want none", len(n.Lines))
+	}
+	// The week's file comes back shorter than the place the tail had in it.
+	writeWeek(t, l, week50, jsonLine(t, KindEnded, week50, "c"))
+	if got := keys(readNew(t, tl).Lines); got != "c" {
+		t.Errorf("keys %q, want c", got)
+	}
+}
+
+func TestTailReadsAFileReplacedBetweenReadsFromTheStart(t *testing.T) {
+	l, _ := openLedger(t)
+	l.now = func() time.Time { return week51 }
+	writeWeek(t, l, week50, jsonLine(t, KindSubmit, week50, "a"))
+	tl := l.Tail()
+	if err := l.CompressFinished(); err != nil {
+		t.Fatal(err)
+	}
+	// Compressed and recreated with more than it held before, all between
+	// two reads: its size says nothing, only that it is another file.
+	writeWeek(t, l, week50, jsonLine(t, KindEnded, week50, "b")+jsonLine(t, KindEnded, week50, "c"))
+	if got := keys(readNew(t, tl).Lines); got != "b,c" {
+		t.Errorf("keys %q, want b,c", got)
+	}
+}
+
+func TestTailIgnoresCompressedFiles(t *testing.T) {
+	l, _ := openLedger(t)
+	l.now = func() time.Time { return week51 }
+	tl := l.Tail()
+	writeWeek(t, l, week50, jsonLine(t, KindSubmit, week50, "a"))
+	if err := l.CompressFinished(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(l.dir, "2026-W50.jsonl.zst")); err != nil {
+		t.Fatal(err)
+	}
+	if n := readNew(t, tl); len(n.Lines) != 0 || n.Skipped != 0 {
+		t.Errorf("gave %d lines, %d skipped; want nothing", len(n.Lines), n.Skipped)
+	}
+	if got := tl.opens.Load(); got != 0 {
+		t.Errorf("%d files opened, want 0", got)
+	}
+}
+
+func TestTailUnreadableFileKeepsItsPlace(t *testing.T) {
+	l, _ := openLedger(t)
+	writeWeek(t, l, week50, jsonLine(t, KindSubmit, week50, "a"))
+	tl := l.Tail()
+	path := filepath.Join(l.dir, weekFile(week50))
+	if err := os.Chmod(path, 0o200); err != nil {
+		t.Fatal(err)
+	}
+	writeWeek(t, l, week50, jsonLine(t, KindStarted, week50, "b"))
+	n := tl.ReadNew()
+	if len(n.Lines) != 0 || !slices.Equal(n.Unread, []string{weekFile(week50)}) {
+		t.Fatalf("gave %d lines, unread %v; want none and [%s]", len(n.Lines), n.Unread, weekFile(week50))
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeWeek(t, l, week50, jsonLine(t, KindEnded, week50, "c"))
+	if got := keys(readNew(t, tl).Lines); got != "b,c" {
+		t.Errorf("keys %q, want b,c", got)
+	}
+}
+
+func TestTailCountsSkippedLines(t *testing.T) {
+	l, _ := openLedger(t)
+	writeWeek(t, l, week50, "")
+	tl := l.Tail()
+	writeWeek(t, l, week50, "not json\n"+`{"time":"2026-12-09T10:00:00Z"}`+"\n\n"+jsonLine(t, KindSubmit, week50, "a"))
+	n := readNew(t, tl)
+	if got := keys(n.Lines); got != "a" {
+		t.Errorf("keys %q, want a", got)
+	}
+	if n.Skipped != 2 {
+		t.Errorf("skipped %d, want 2", n.Skipped)
+	}
+}
+
+func TestTailIgnoresNamesThatAreNotWeeks(t *testing.T) {
+	l, _ := openLedger(t)
+	writeWeek(t, l, week50, "")
+	tl := l.Tail()
+	for _, name := range []string{"compress.lock", "2026-W50.before-edit.jsonl", ".2026-W50.jsonl.zst123"} {
+		if err := os.WriteFile(filepath.Join(l.dir, name), []byte(jsonLine(t, KindSubmit, week50, "x")), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := readNew(t, tl); len(n.Lines) != 0 || tl.opens.Load() != 0 {
+		t.Errorf("gave %d lines from %d opens, want none", len(n.Lines), tl.opens.Load())
+	}
+}

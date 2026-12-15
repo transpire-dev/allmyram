@@ -1,0 +1,415 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
+package ledger
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/fsnotify/fsnotify"
+	"golang.org/x/sys/unix"
+)
+
+// openFDs counts the process's open descriptors.
+func openFDs(t *testing.T) int { return countFDs(t, false) }
+
+// linkedFDs counts the process's open descriptors other than those of files
+// that have been removed.
+func linkedFDs(t *testing.T) int { return countFDs(t, true) }
+
+// countFDs counts the process's open descriptors, leaving out removed files
+// when skipUnlinked is set. Reading /dev/fd takes a descriptor of its own (two
+// on macOS), so only the numbers still open after the listing is closed are
+// counted.
+func countFDs(t *testing.T, skipUnlinked bool) int {
+	t.Helper()
+	d, err := os.Open("/dev/fd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	names, err := d.Readdirnames(-1)
+	d.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, name := range names {
+		fd, err := strconv.Atoi(name)
+		if err != nil {
+			continue
+		}
+		var st unix.Stat_t
+		if err := unix.Fstat(fd, &st); err != nil {
+			continue // closed since the listing, or the listing's own
+		}
+		if skipUnlinked && st.Mode&unix.S_IFMT == unix.S_IFREG && st.Nlink == 0 {
+			continue
+		}
+		n++
+	}
+	return n
+}
+
+// fdsReach waits up to two seconds for count to give want, since fsnotify's
+// own goroutine opens and closes descriptors after the event that causes it
+// has been handed over, and returns the last count.
+func fdsReach(t *testing.T, count func(*testing.T) int, want int) int {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		got := count(t)
+		if got == want || time.Now().After(deadline) {
+			return got
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// running is a Watcher whose Run is going in a goroutine, handing what it
+// reads to got.
+type running struct {
+	*Watcher
+	got    chan NewLines
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
+func runWatch(t *testing.T, l *Ledger) *running {
+	t.Helper()
+	w, err := l.StartWatch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	r := &running{Watcher: w, got: make(chan NewLines, 100), cancel: cancel, done: make(chan struct{})}
+	go func() {
+		defer close(r.done)
+		w.Run(ctx, func(n NewLines) { r.got <- n })
+	}()
+	t.Cleanup(r.stop)
+	return r
+}
+
+// stop cancels Run and waits for it to return.
+func (r *running) stop() {
+	r.cancel()
+	<-r.done
+}
+
+// next is the next NewLines Run hands over, within two seconds.
+func (r *running) next(t *testing.T) NewLines {
+	t.Helper()
+	select {
+	case n := <-r.got:
+		return n
+	case <-time.After(2 * time.Second):
+		t.Fatal("nothing read within 2s")
+		return NewLines{}
+	}
+}
+
+// nothingMore fails if Run hands anything over in the next few Settle periods.
+func (r *running) nothingMore(t *testing.T) {
+	t.Helper()
+	select {
+	case n := <-r.got:
+		t.Errorf("read again: %d lines, unread %v", len(n.Lines), n.Unread)
+	case <-time.After(3 * Settle):
+	}
+}
+
+// run is the submit, started and ended lines of one run at at.
+func run(at time.Time, i int) []Line {
+	key := fmt.Sprintf("k%03d", i)
+	id := fmt.Sprintf("r%03d", i)
+	return []Line{
+		{Kind: KindSubmit, Time: at, Key: key, Runner: "alpha", Submit: &Submit{
+			RepoPath: "/work/alpha", RepoKey: "rk", Snapshot: "snap", Image: "example.org/img",
+			Command: []string{"make", "test"}, ClientVersion: "v1",
+		}},
+		{Kind: KindStarted, Time: at, Key: key, RunID: id, Runner: "alpha"},
+		{Kind: KindEnded, Time: at, Key: key, RunID: id, Runner: "alpha", End: &End{State: "exited", Reason: "Completed", From: FromClient}},
+	}
+}
+
+func appendAll(t *testing.T, l *Ledger, lines ...Line) {
+	t.Helper()
+	for _, ln := range lines {
+		if err := l.Append(ln); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestWatchIdleMakesNoReadsOrWakeups(t *testing.T) {
+	t.Parallel()
+	l, _ := openLedger(t)
+	writeWeek(t, l, week50, jsonLine(t, KindSubmit, week50, "a"))
+	r := runWatch(t, l)
+	time.Sleep(3 * time.Second)
+	if w, p, o := r.wakeups.Load(), r.passes.Load(), r.tail.opens.Load(); w != 0 || p != 0 || o != 0 {
+		t.Errorf("idle for 3s: %d wakeups, %d passes, %d opens; want 0 of each", w, p, o)
+	}
+}
+
+func TestWatchBurstIsOneRead(t *testing.T) {
+	l, _ := openLedger(t)
+	writeWeek(t, l, week50, "")
+	r := runWatch(t, l)
+	var lines []Line
+	for i := range 100 {
+		lines = append(lines, run(week50, i)...)
+	}
+	start := time.Now()
+	appendAll(t, l, lines...)
+	if took := time.Since(start); took > Settle/2 {
+		t.Fatalf("300 appends took %v, over Settle/2 (%v): the burst test cannot tell one gathering from several", took, Settle/2)
+	}
+	if n := r.next(t); len(n.Lines) != 300 {
+		t.Errorf("first read gave %d lines, want 300", len(n.Lines))
+	}
+	r.nothingMore(t)
+	if p := r.passes.Load(); p != 1 {
+		t.Errorf("%d passes, want 1", p)
+	}
+}
+
+func TestWatchReadsOnlyWhatIsNew(t *testing.T) {
+	t.Parallel()
+	l, _ := openLedger(t)
+	fillWeek(t, l, 1<<20)
+	path := filepath.Join(l.dir, weekFile(week50))
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := runWatch(t, l)
+	appendAll(t, l, run(week50, 1)...)
+	after, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := keys(r.next(t).Lines); got != "k001,k001,k001" {
+		t.Errorf("keys %q, want the three lines of k001", got)
+	}
+	if got, want := r.tail.bytesRead.Load(), after.Size()-before.Size(); got != want {
+		t.Errorf("read %d bytes, want %d (the three lines appended)", got, want)
+	}
+}
+
+func TestWatchUnreadableFileIsRetriedOnTheNextChangeOnly(t *testing.T) {
+	t.Parallel()
+	l, _ := openLedger(t)
+	writeWeek(t, l, week50, "")
+	path := filepath.Join(l.dir, weekFile(week50))
+	r := runWatch(t, l)
+	if err := os.Chmod(path, 0o200); err != nil {
+		t.Fatal(err)
+	}
+	appendAll(t, l, run(week50, 1)[0])
+	if n := r.next(t); len(n.Lines) != 0 || !slices.Equal(n.Unread, []string{weekFile(week50)}) {
+		t.Fatalf("gave %d lines, unread %v; want none and the week's file", len(n.Lines), n.Unread)
+	}
+	time.Sleep(2 * time.Second)
+	if p := r.passes.Load(); p != 1 {
+		t.Fatalf("%d passes 2s after a failed read with no change, want 1", p)
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	appendAll(t, l, run(week50, 1)[1])
+	n := r.next(t)
+	if got := keys(n.Lines); got != "k001,k001" || len(n.Unread) != 0 {
+		t.Errorf("keys %q, unread %v; want both lines of k001 and nothing unread", got, n.Unread)
+	}
+	if p := r.passes.Load(); p != 2 {
+		t.Errorf("%d passes, want 2", p)
+	}
+}
+
+func TestWatchAddsOneWatchAndLeaksNothing(t *testing.T) {
+	l, _ := openLedger(t)
+	writeWeek(t, l, week50, "")
+	path := filepath.Join(l.dir, weekFile(week50))
+	r := runWatch(t, l)
+	if n := len(r.fs.WatchList()); n != 1 {
+		t.Fatalf("%d watches after start, want 1", n)
+	}
+	base := openFDs(t)
+	// 50 failed reads, each of a file four lines longer.
+	for i := range 50 {
+		if err := os.Chmod(path, 0o200); err != nil {
+			t.Fatal(err)
+		}
+		for j := range 4 {
+			appendAll(t, l, run(week50, i*4+j)[0])
+		}
+		if n := r.next(t); len(n.Unread) != 1 {
+			t.Fatalf("read %d: unread %v, want the week's file", i, n.Unread)
+		}
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	appendAll(t, l, run(week50, 200)[0])
+	if n := r.next(t); len(n.Lines) != 201 {
+		t.Errorf("read %d lines once readable, want all 201", len(n.Lines))
+	}
+	if got := openFDs(t); got != base {
+		t.Errorf("%d descriptors open, %d after start", got, base)
+	}
+	if n := len(r.fs.WatchList()); n != 1 {
+		t.Errorf("%d watches at the end, want 1", n)
+	}
+	if a := r.adds.Load(); a != 1 {
+		t.Errorf("Add called %d times, want once", a)
+	}
+}
+
+func TestWatchCreatesAMissingLedgerDirectoryPrivately(t *testing.T) {
+	t.Parallel()
+	l, _ := openLedger(t)
+	r := runWatch(t, l)
+	fi, err := os.Stat(l.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !fi.IsDir() || fi.Mode().Perm() != 0o700 {
+		t.Errorf("ledger directory %v, want a directory with mode 0700", fi.Mode())
+	}
+	appendAll(t, l, Line{Kind: KindSubmit, Key: "a"})
+	if got := keys(r.next(t).Lines); got != "a" {
+		t.Errorf("keys %q, want a", got)
+	}
+}
+
+func TestWatchCannotBeAddedIsAnError(t *testing.T) {
+	t.Run("the ledger is a file", func(t *testing.T) {
+		l, _ := openLedger(t)
+		if err := os.WriteFile(l.dir, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		base := openFDs(t)
+		if w, err := l.StartWatch(); err == nil {
+			w.fs.Close()
+			t.Fatal("StartWatch on a regular file succeeded")
+		}
+		if got := fdsReach(t, openFDs, base); got != base {
+			t.Errorf("%d descriptors open after the failure, %d before", got, base)
+		}
+	})
+	t.Run("the ledger cannot be read", func(t *testing.T) {
+		l, _ := openLedger(t)
+		if err := os.Mkdir(l.dir, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.Chmod(l.dir, 0o700) })
+		base := openFDs(t)
+		if w, err := l.StartWatch(); err == nil {
+			w.fs.Close()
+			t.Fatal("StartWatch on a directory it cannot read succeeded")
+		}
+		if got := fdsReach(t, openFDs, base); got != base {
+			t.Errorf("%d descriptors open after the failure, %d before", got, base)
+		}
+	})
+}
+
+func TestWatchAcrossAWeekTurn(t *testing.T) {
+	l, _ := openLedger(t)
+	lastOfWeek := time.Date(2026, 12, 20, 23, 59, 59, 900_000_000, time.UTC) // Sunday of 2026-W51
+	now := lastOfWeek
+	l.now = func() time.Time { return now }
+	r := runWatch(t, l)
+
+	appendAll(t, l, Line{Kind: KindSubmit, Key: "before"})
+	if got := keys(r.next(t).Lines); got != "before" {
+		t.Fatalf("keys %q, want before", got)
+	}
+	r.nothingMore(t)
+	files := func() int {
+		entries, err := os.ReadDir(l.dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(entries)
+	}
+	baseFDs, baseFiles := linkedFDs(t), files()
+
+	now = lastOfWeek.Add(100 * time.Millisecond) // Monday of 2026-W52
+	appendAll(t, l, Line{Kind: KindSubmit, Key: "after"})
+	if _, err := os.Stat(filepath.Join(l.dir, "2026-W51.jsonl.zst")); err != nil {
+		t.Fatalf("the turn did not compress the old week: %v", err)
+	}
+	if got := keys(r.next(t).Lines); got != "after" {
+		t.Errorf("keys %q, want after", got)
+	}
+	r.nothingMore(t)
+
+	// kqueue holds a descriptor for each file in the directory; inotify holds
+	// one for the directory whatever is in it. Files that are gone are left
+	// out of the count: on macOS fsnotify can keep a descriptor for one that
+	// was removed between its opening the file and registering it with
+	// kqueue, as renameio's same-filesystem probe file is, so no removal is
+	// ever reported for it. That descriptor is fsnotify's until Close.
+	want := baseFDs
+	if runtime.GOOS == "darwin" {
+		want += files() - baseFiles
+	}
+	if got := fdsReach(t, linkedFDs, want); got != want {
+		t.Errorf("%d descriptors of files present after the turn, want %d (%d before)", got, want, baseFDs)
+	}
+}
+
+func TestWatchStopsWithItsContext(t *testing.T) {
+	l, _ := openLedger(t)
+	writeWeek(t, l, week50, "")
+	base := openFDs(t)
+	r := runWatch(t, l)
+	appendAll(t, l, run(week50, 1)[0])
+	if got := keys(r.next(t).Lines); got != "k001" {
+		t.Errorf("keys %q, want k001", got)
+	}
+	r.cancel()
+	select {
+	case <-r.done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Run still going 2s after its context ended")
+	}
+	if got := fdsReach(t, openFDs, base); got != base {
+		t.Errorf("%d descriptors after Run returned, %d before StartWatch", got, base)
+	}
+}
+
+func TestWatchWakesForWeekFilesCreatedOrWrittenOnly(t *testing.T) {
+	dir := "ledger"
+	for _, c := range []struct {
+		name string
+		op   fsnotify.Op
+		want bool
+	}{
+		{"2026-W51.jsonl", fsnotify.Write, true},
+		{"2026-W51.jsonl", fsnotify.Create, true}, // macOS: created and written in one open
+		{"2026-W51.jsonl", fsnotify.Write | fsnotify.Chmod, true},
+		{"2026-W51.jsonl", fsnotify.Chmod, false},
+		{"2026-W51.jsonl", fsnotify.Remove, false},
+		{"2026-W51.jsonl", fsnotify.Rename, false},
+		{"2026-W51.jsonl.zst", fsnotify.Create, false},
+		{".2026-W51.jsonl.zst3197027265", fsnotify.Create, false},
+		{"compress.lock", fsnotify.Create, false},
+		{"2026-W51.before-edit.jsonl", fsnotify.Write, false},
+	} {
+		ev := fsnotify.Event{Name: filepath.Join(dir, c.name), Op: c.op}
+		if got := mayHaveNewLines(ev); got != c.want {
+			t.Errorf("%v: %v, want %v", ev, got, c.want)
+		}
+	}
+}
