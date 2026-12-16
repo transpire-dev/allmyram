@@ -165,26 +165,41 @@ func TestWatchIdleMakesNoReadsOrWakeups(t *testing.T) {
 	}
 }
 
+// TestWatchBurstIsOneRead: notifications that come together are gathered
+// for Settle and answered with one read. The proof holds only for a burst
+// that ends well inside one Settle, so a burst the machine slowed past
+// Settle/2 (a disk pause under a loaded suite) proves nothing either way
+// and is tried again, on a fresh ledger, up to burstTries times. A burst
+// that did fit must still give exactly one pass: a loop that read per
+// notification makes dozens.
 func TestWatchBurstIsOneRead(t *testing.T) {
-	l, _ := openLedger(t)
-	writeWeek(t, l, week50, "")
-	r := runWatch(t, l)
+	const burstTries = 5
 	var lines []Line
 	for i := range 100 {
 		lines = append(lines, run(week50, i)...)
 	}
-	start := time.Now()
-	appendAll(t, l, lines...)
-	if took := time.Since(start); took > Settle/2 {
-		t.Fatalf("300 appends took %v, over Settle/2 (%v): the burst test cannot tell one gathering from several", took, Settle/2)
+	var slow []time.Duration
+	for range burstTries {
+		l, _ := openLedger(t)
+		writeWeek(t, l, week50, "")
+		r := runWatch(t, l)
+		start := time.Now()
+		appendAll(t, l, lines...)
+		if took := time.Since(start); took > Settle/2 {
+			slow = append(slow, took)
+			r.stop(t)
+			continue
+		}
+		if n := r.next(t); len(n.Lines) != 300 {
+			t.Errorf("first read gave %d lines, want 300", len(n.Lines))
+		}
+		r.nothingMore(t)
+		if p := r.passes.Load(); p != 1 {
+			t.Errorf("%d passes, want 1", p)
+		}
+		return
 	}
-	if n := r.next(t); len(n.Lines) != 300 {
-		t.Errorf("first read gave %d lines, want 300", len(n.Lines))
-	}
-	r.nothingMore(t)
-	if p := r.passes.Load(); p != 1 {
-		t.Errorf("%d passes, want 1", p)
-	}
+	t.Fatalf("300 appends took over Settle/2 (%v) in each of %d tries (%v): no burst fit one gathering", Settle/2, burstTries, slow)
 }
 
 func TestWatchReadsOnlyWhatIsNew(t *testing.T) {
