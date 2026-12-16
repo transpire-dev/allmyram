@@ -1252,16 +1252,16 @@ func TestFollowSinkNeverAsksTheAgent(t *testing.T) {
 }
 
 // While another allmyram process holds the day key lock (as across a Touch
-// ID prompt), FollowSink waits for it only followLockWait, and says why;
+// ID prompt), FollowSink waits for it only lockWait, and says why;
 // once the lock is free it streams.
 func TestFollowSinkGivesUpWhileTheDayKeyIsLocked(t *testing.T) {
 	l, _ := newJoinLaptop(t, 20*time.Hour)
 	rn := newRunnerNet(t, l)
 	followHub(t, rn)
 	sink := rn.addSink("collector")
-	was := followLockWait
-	followLockWait = 200 * time.Millisecond
-	t.Cleanup(func() { followLockWait = was })
+	was := lockWait
+	lockWait = 200 * time.Millisecond
+	t.Cleanup(func() { lockWait = was })
 	release, err := filelock.Lock(l.Dir.File(laptopdir.DayKeyLock))
 	must(t, err)
 

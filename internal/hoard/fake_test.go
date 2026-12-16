@@ -32,9 +32,32 @@ type fakeLaptop struct {
 	// follow serves FollowSink; nil answers ErrNoSink, as a laptop with no
 	// sink does.
 	follow func(ctx context.Context, line func([]byte) error) error
+	// cancel serves CancelRun; nil cancels every run.
+	cancel func(ctx context.Context, runner, runID string) error
 
-	mu    sync.Mutex
-	asked []sinkquery.Request // every request QuerySink was given, in order
+	mu        sync.Mutex
+	asked     []sinkquery.Request // every request QuerySink was given, in order
+	cancelled []cancelCall        // every run CancelRun was given, in order
+}
+
+// cancelCall is one call to CancelRun.
+type cancelCall struct{ runner, runID string }
+
+func (f *fakeLaptop) CancelRun(ctx context.Context, runner, runID string) error {
+	f.mu.Lock()
+	f.cancelled = append(f.cancelled, cancelCall{runner, runID})
+	f.mu.Unlock()
+	if f.cancel == nil {
+		return nil
+	}
+	return f.cancel(ctx, runner, runID)
+}
+
+// cancels is every run CancelRun was given, in order.
+func (f *fakeLaptop) cancels() []cancelCall {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.cancelled)
 }
 
 func (f *fakeLaptop) CurrentSink() (string, error) { return f.sink, f.sinkErr }

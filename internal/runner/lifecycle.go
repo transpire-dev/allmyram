@@ -1477,9 +1477,16 @@ func exitReason(st warden.StatusResponse) string {
 	return "Error"
 }
 
+// StillStopping is in the words of every Cancel refusal for a run whose
+// sandbox is not stopped yet, and in no other: the laptop tells that refusal
+// apart by it, as it reaches the laptop as words alone. Older runners say
+// the same.
+const StillStopping = "the runner keeps trying"
+
 // Cancel stops a run and waits (up to stopWait) for it to be stopped.
 // Cancelling a run that has already ended does nothing. If the sandbox cannot
-// be stopped yet, Cancel says so and the runner keeps trying.
+// be stopped yet, Cancel says so, with StillStopping, and the runner keeps
+// trying.
 func (r *Runner) Cancel(ctx context.Context, runID string) error {
 	rec, err := r.getRun(runID)
 	if err != nil {
@@ -1487,7 +1494,7 @@ func (r *Runner) Cancel(ctx context.Context, runID string) error {
 	}
 	if !active(rec.State) {
 		if rec.TeardownPending {
-			return fmt.Errorf("run %s has ended (%s), but its sandbox is not stopped yet; the runner keeps trying (details in the runner's log)", runID, rec.Reason)
+			return fmt.Errorf("run %s has ended (%s), but its sandbox is not stopped yet; %s (details in the runner's log)", runID, rec.Reason, StillStopping)
 		}
 		return nil
 	}
@@ -1517,7 +1524,7 @@ func (r *Runner) Cancel(ctx context.Context, runID string) error {
 		return err
 	}
 	if active(rec.State) || rec.TeardownPending {
-		return fmt.Errorf("run %s is not stopped yet: the warden could not stop it, and the runner keeps trying (details in the runner's log)", runID)
+		return fmt.Errorf("run %s is not stopped yet: the warden could not stop it, and %s (details in the runner's log)", runID, StillStopping)
 	}
 	return nil
 }

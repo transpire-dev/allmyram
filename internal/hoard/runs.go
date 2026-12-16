@@ -91,10 +91,7 @@ type runsQuery struct {
 // never fails: a ledger that cannot be read is in the list's Ledger, a sink
 // that cannot answer in its Sink.
 func (h *Hoard) Runs(ctx context.Context, f RunsFilter) RunList {
-	q := &runsQuery{
-		h: h, f: f, now: h.now(), ledger: ledger.Open(h.dir),
-		list: RunList{Ledger: LedgerStatus{UnreadFiles: []string{}}},
-	}
+	q := h.newRunsQuery(f)
 	// The sink's endings are cached at the runner's finish, which a runner
 	// clock that is behind can put in the week before Since's. Reading a
 	// week more lets them be read back; selectRuns windows by the laptop's
@@ -123,23 +120,7 @@ func (h *Hoard) Runs(ctx context.Context, f RunsFilter) RunList {
 		}
 		q.list.Sink = SinkStatus{Name: name, Skipped: "not asked (--no-sink)"}
 	} else {
-		name, err := h.currentSink()
-		if err == nil {
-			ctx, cancel := context.WithTimeout(ctx, h.budget)
-			defer cancel()
-			err = q.askEndings(ctx, runs)
-			runs = q.selectRuns()
-			// active is asked even after runs failed, while the budget
-			// lasts; the first failure is the one reported.
-			aerr := ctx.Err()
-			if aerr == nil {
-				aerr = q.askActive(ctx, &runs)
-			}
-			if err == nil {
-				err = aerr
-			}
-		}
-		q.list.Sink = h.sinkStatus(name, err)
+		runs = q.askSink(ctx, runs)
 	}
 
 	runs = slices.DeleteFunc(runs, func(r Run) bool { return f.State != "" && r.State != f.State })
@@ -154,6 +135,39 @@ func (h *Hoard) Runs(ctx context.Context, f RunsFilter) RunList {
 		q.list.Runs = []Run{}
 	}
 	return q.list
+}
+
+// newRunsQuery is the state of one call to Runs, or Run, with filter f.
+func (h *Hoard) newRunsQuery(f RunsFilter) *runsQuery {
+	return &runsQuery{
+		h: h, f: f, now: h.now(), ledger: ledger.Open(h.dir),
+		list: RunList{Ledger: LedgerStatus{UnreadFiles: []string{}}},
+	}
+}
+
+// askSink asks the sink, within h.budget, how each of runs ended and which
+// runs are active, and returns the runs selected again with what it
+// answered: q.lines folded, with the live runs marked and those from
+// elsewhere added. q.list.Sink says how the asking went.
+func (q *runsQuery) askSink(ctx context.Context, runs []Run) []Run {
+	name, err := q.h.currentSink()
+	if err == nil {
+		ctx, cancel := context.WithTimeout(ctx, q.h.budget)
+		defer cancel()
+		err = q.askEndings(ctx, runs)
+		runs = q.selectRuns()
+		// active is asked even after runs failed, while the budget lasts;
+		// the first failure is the one reported.
+		aerr := ctx.Err()
+		if aerr == nil {
+			aerr = q.askActive(ctx, &runs)
+		}
+		if err == nil {
+			err = aerr
+		}
+	}
+	q.list.Sink = q.h.sinkStatus(name, err)
+	return runs
 }
 
 // read replaces q.lines with the ledger's lines from since's week on, and
