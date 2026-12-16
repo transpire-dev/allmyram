@@ -299,13 +299,14 @@ docs-serve *ARGS:
 # its own Go module) into app/macos/.build/test-bin. The test against a real `allmyram serve` skips itself, saying so,
 # while allmyram has no serve command. No test reads ~/.config/allmyram or can prompt for Touch ID.
 [group('app')]
+[positional-arguments]
 [doc("Test the Mac app's core, HoardKit (app/macos), with swift test, and vet fakeserve. Use after changing app/macos. ARGS go to swift test, such as --filter HoardStoreTests.")]
 app-test *ARGS:
     #!/usr/bin/env bash
     set -euo pipefail
     (cd app/macos/fakeserve && go vet ./...)
     # Leave out the line for each test started and passed; failures, skips with their reasons, and the count stay.
-    cd app/macos && swift test {{ARGS}} 2>&1 | grep -vE '^(◇ |✔ Test [^ (]+\(|✔ Suite |\[[0-9]+/[0-9]+\] |Building for|Build complete|Test Suite .All tests|	 Executed 0 tests)'
+    cd app/macos && swift test "$@" 2>&1 | grep -vE '^(◇ |✔ Test [^ (]+\(|✔ Suite |\[[0-9]+/[0-9]+\] |Building for|Build complete|Test Suite .All tests|	 Executed 0 tests)'
 
 # Run PKG's integration tests on this Mac against a real Lima VM. Use for limavm changes.
 test-mac PKG:

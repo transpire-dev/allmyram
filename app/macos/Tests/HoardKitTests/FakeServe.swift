@@ -181,7 +181,7 @@ final class Collector<T: Sendable>: Sendable {
     @discardableResult
     func wait(after: Int = 0, timeout: Duration = .seconds(10),
               sourceLocation: SourceLocation = #_sourceLocation,
-              for match: (T) -> Bool) async throws -> (T, Int) {
+              for match: @Sendable (T) -> Bool) async throws -> (T, Int) {
         let deadline = ContinuousClock.now + timeout
         while true {
             let all = self.all
