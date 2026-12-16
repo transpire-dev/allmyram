@@ -1472,12 +1472,15 @@ func TestWatchStrangerHeartbeatsRereadAtMostOnceAMinute(t *testing.T) {
 			return err
 		}
 		sent := sinkNow
-		// Ten minutes of charlie heartbeating every 30 s, a stranger.
+		// Ten minutes of two strangers heartbeating every 30 s, 15 s apart:
+		// charlie, and echo, which no roster here names.
 		for range 20 {
-			clock.add(30 * time.Second)
-			sent = sent.Add(30 * time.Second)
-			if err := sendLines(line, heartbeatLine(beat("charlie", sent))); err != nil {
-				return err
+			for _, r := range []string{"charlie", "echo"} {
+				clock.add(15 * time.Second)
+				sent = sent.Add(15 * time.Second)
+				if err := sendLines(line, heartbeatLine(beat(r, sent))); err != nil {
+					return err
+				}
 			}
 		}
 		// Handed over only once the loop is done with the last heartbeat.
@@ -1505,9 +1508,10 @@ func TestWatchStrangerHeartbeatsRereadAtMostOnceAMinute(t *testing.T) {
 	if c := runnerByName(t, *got[len(got)-1].Health, "charlie"); c.State != RunnerUp {
 		t.Errorf("charlie is %q in the snapshot; want up", c.State)
 	}
-	// Watch's start and the connection's snapshot read once each; then at
-	// most one read a minute over the ten minutes.
-	if n := readsBefore; n > 2+10 {
-		t.Errorf("%d reads of the laptop's files in ten minutes of a stranger's heartbeats; want at most %d", n, 2+10)
+	// Watch's start and the connection's snapshot read once each, and each
+	// stranger's first heartbeat once; then at most one read a minute over
+	// the ten minutes.
+	if n := readsBefore; n > 2+2+10 {
+		t.Errorf("%d reads of the laptop's files in ten minutes of strangers' heartbeats; want at most %d", n, 2+2+10)
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -212,9 +213,9 @@ type watchLoop struct {
 	disconnected bool      // a disconnected event was sent and no snapshot has come since
 	lastWords    string    // the error of the last disconnected event sent since the last snapshot
 	lastRead     time.Time // when the laptop's files were last read, by h.now
-	// strangers are the runners heard from that the last read of the
-	// laptop's files did not find: their heartbeats have the files read
-	// again only as any other's do.
+	// strangers are the runners heard from that the laptop's files did not
+	// name when last read: their heartbeats have the files read again only
+	// as any other's do.
 	strangers map[string]bool
 
 	settle   *time.Timer // armed for the picture's settleDue, else nil
@@ -327,13 +328,14 @@ func (wl *watchLoop) fromStream(ctx context.Context, item streamItem) error {
 // followed sink's until the next connection.
 func (wl *watchLoop) readLaptop(now time.Time) bool {
 	wl.lastRead = now
-	wl.strangers = map[string]bool{}
 	ex, err := wl.h.laptop.Expiries()
 	if err != nil {
 		return false
 	}
 	changed := !sameExpiries(wl.p.ex, ex)
 	wl.p.setExpiries(ex)
+	// A stranger the files now name is a stranger no more.
+	maps.DeleteFunc(wl.strangers, func(name string, _ bool) bool { return wl.p.knowsRunner(name) })
 	return changed
 }
 
