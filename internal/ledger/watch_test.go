@@ -324,7 +324,9 @@ func TestWatchCannotBeAddedIsAnError(t *testing.T) {
 			w.fs.Close()
 			t.Fatal("StartWatch on a regular file succeeded")
 		}
-		if got := fdsReach(t, openFDs, base); got != base {
+		// More is a leak. Fewer is an earlier test's watcher closing its
+		// own late, as fsnotify's goroutine does (see fdsReach).
+		if got := fdsReach(t, openFDs, base); got > base {
 			t.Errorf("%d descriptors open after the failure, %d before", got, base)
 		}
 	})
@@ -351,7 +353,9 @@ func TestWatchCannotBeAddedIsAnError(t *testing.T) {
 			w.fs.Close()
 			t.Fatal("StartWatch on a directory it cannot read succeeded")
 		}
-		if got := fdsReach(t, openFDs, base); got != base {
+		// More is a leak. Fewer is an earlier test's watcher closing its
+		// own late, as fsnotify's goroutine does (see fdsReach).
+		if got := fdsReach(t, openFDs, base); got > base {
 			t.Errorf("%d descriptors open after the failure, %d before", got, base)
 		}
 	})
