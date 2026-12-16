@@ -34,6 +34,10 @@ struct ActionButton: View {
 
 /// The general pasteboard, as plain text.
 enum Clipboard {
+    /// Changes whenever anything is put on the pasteboard, by any app.
+    @MainActor
+    static var changeCount: Int { NSPasteboard.general.changeCount }
+
     @MainActor
     static func put(_ text: String) {
         NSPasteboard.general.clearContents()
