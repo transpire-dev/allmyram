@@ -104,9 +104,10 @@ public final class RunDetailModel {
     public private(set) var cancelState: CancelState = .idle
     /// For each stream, stderr or not, the end of its last frame that the
     /// next frame may finish: an escape sequence cut short, or a carriage
-    /// return whose newline may come next. It goes before that stream's
-    /// next frame.
-    @ObservationIgnored private var unfinished: [Bool: String] = [:]
+    /// return whose newline may come next; and the offset that next frame
+    /// starts at. It goes before that frame only if the frame follows on
+    /// and is text; otherwise it is dropped.
+    @ObservationIgnored private var unfinished: [Bool: (text: String, next: Int64)] = [:]
 
     public enum CancelState: Sendable, Hashable {
         case idle, cancelling, sent
@@ -155,13 +156,15 @@ public final class RunDetailModel {
         more = page.more
         for f in page.frames {
             let err = f.stream == .stderr
-            var whole = (unfinished[err] ?? "") + f.text
-            if let i = Self.unfinishedStart(whole) {
+            var whole = f.text
+            if let held = unfinished.removeValue(forKey: err), held.next == f.offset, !f.binary {
+                whole = held.text + whole
+            }
+            // A binary frame's text is an escaped rendering, not the bytes.
+            if !f.binary, let i = Self.unfinishedStart(whole) {
                 let scalars = whole.unicodeScalars
-                unfinished[err] = String(String.UnicodeScalarView(scalars[i...]))
+                unfinished[err] = (String(String.UnicodeScalarView(scalars[i...])), f.nextOffset)
                 whole = String(String.UnicodeScalarView(scalars[..<i]))
-            } else {
-                unfinished[err] = nil
             }
             let text = Self.plain(whole)
             if text.isEmpty { continue }
@@ -264,6 +267,18 @@ public final class RunDetailModel {
     static func unfinishedStart(_ s: String) -> String.Index? {
         let u = s.unicodeScalars
         guard let last = u.last else { return nil }
+        // An operating system command, as a title, runs from ESC ] to BEL
+        // or ESC \; held whole until it ends, whatever it holds.
+        var i = u.endIndex
+        while let esc = u[..<i].lastIndex(of: "\u{1B}") {
+            i = esc
+            let after = u.index(after: esc)
+            guard after < u.endIndex, u[after] == "]" else { continue }
+            let rest = u[u.index(after: after)...]
+            let ended = rest.contains("\u{07}") || zip(rest, rest.dropFirst()).contains { $0 == "\u{1B}" && $1 == "\\" }
+            if !ended { return esc }
+            break
+        }
         if last == "\r" { return u.index(before: u.endIndex) }
         guard let esc = u.lastIndex(of: "\u{1B}") else { return nil }
         let rest = u[u.index(after: esc)...]
@@ -273,10 +288,6 @@ public final class RunDetailModel {
         case "["?:
             // A control sequence ends with its one byte in @ to ~.
             return rest.dropFirst().contains { (0x40...0x7E).contains($0.value) } ? nil : esc
-        case "]"?:
-            // An operating system command ends with BEL, or with ESC \,
-            // whose ESC would be the last one.
-            return rest.contains("\u{07}") ? nil : esc
         default:
             return nil
         }

@@ -323,33 +323,69 @@ import Testing
         #expect(m.blocks.map(\.text) == ["FAIL\ndone\n"])
     }
 
-    /// A page of frames, each (stream, text).
-    static func page(_ frames: [(String, String)]) -> OutputAnswer {
-        let json = frames.map { stream, text in
-            #"{"stream":"\#(stream)","offset":0,"bytes":1,"time":1797343620000000000,"text":\#(String(data: try! JSONEncoder().encode(text), encoding: .utf8)!)}"#
+    /// Makes pages of frames that follow on: each frame's offset is where
+    /// its stream's last one ended, unless a gap is given.
+    final class Frames {
+        private var next: [String: Int] = [:]
+
+        /// A page of frames, each (stream, text), or (stream, text, gap
+        /// bytes before it, binary).
+        func page(_ frames: [(String, String)]) -> OutputAnswer {
+            page(frames.map { ($0.0, $0.1, 0, false) })
         }
-        return Fixtures.decode(OutputAnswer.self, #"{"frames":[\#(json.joined(separator: ","))],"more":false}"#)
+
+        func page(_ frames: [(String, String, Int, Bool)]) -> OutputAnswer {
+            let json = frames.map { stream, text, gap, binary in
+                let offset = next[stream, default: 0] + gap
+                let bytes = text.utf8.count
+                next[stream] = offset + bytes
+                let quoted = String(data: try! JSONEncoder().encode(text), encoding: .utf8)!
+                return #"{"stream":"\#(stream)","offset":\#(offset),"bytes":\#(bytes),"time":1797343620000000000,"text":\#(quoted),"binary":\#(binary)}"#
+            }
+            return Fixtures.decode(OutputAnswer.self, #"{"frames":[\#(json.joined(separator: ","))],"more":false}"#)
+        }
     }
 
     @Test func anEscapeSplitAcrossFramesIsTakenOut() {
         let m = RunDetailModel(runID: "k", actions: { nil })
-        m.take(Self.page([("stdout", "\u{1B}[3")]))
-        m.take(Self.page([("stdout", "1mred")]))
+        let f = Frames()
+        m.take(f.page([("stdout", "\u{1B}[3")]))
+        m.take(f.page([("stdout", "1mred")]))
         #expect(m.blocks.map(\.text) == ["red"])
     }
 
     @Test func aCarriageReturnSplitFromItsNewlineIsTakenOut() {
         let m = RunDetailModel(runID: "k", actions: { nil })
-        m.take(Self.page([("stdout", "one\r"), ("stdout", "\ntwo\n")]))
+        m.take(Frames().page([("stdout", "one\r"), ("stdout", "\ntwo\n")]))
         #expect(m.blocks.map(\.text) == ["one\ntwo\n"])
     }
 
     @Test func eachStreamKeepsItsOwnUnfinishedEscape() {
         let m = RunDetailModel(runID: "k", actions: { nil })
-        m.take(Self.page([("stdout", "a\u{1B}[3"), ("stderr", "warn\u{1B}]0;ti"), ("stdout", "1mb\n")]))
-        m.take(Self.page([("stderr", "tle\u{07}ing\n")]))
+        let f = Frames()
+        m.take(f.page([("stdout", "a\u{1B}[3"), ("stderr", "warn\u{1B}]0;ti"), ("stdout", "1mb\n")]))
+        m.take(f.page([("stderr", "tle\u{07}ing\n")]))
         #expect(m.blocks.map(\.stderr) == [false, true, false, true])
         #expect(m.blocks.map(\.text) == ["a", "warn", "b\n", "ing\n"])
+    }
+
+    @Test func aTitleIsHeldWhole() {
+        // Cut in its ESC \\ ending, and after a carriage return inside it.
+        let m = RunDetailModel(runID: "k", actions: { nil })
+        let f = Frames()
+        m.take(f.page([("stdout", "a\u{1B}]0;title\u{1B}"), ("stdout", "\\b"),
+                       ("stdout", "\u{1B}]0;ti\r"), ("stdout", "tle\u{07}c\n")]))
+        #expect(m.blocks.map(\.text) == ["abc\n"])
+    }
+
+    @Test func aHeldEscapeIsDroppedAtAGapOrABinaryFrame() {
+        let m = RunDetailModel(runID: "k", actions: { nil })
+        let f = Frames()
+        // Bytes the sink did not keep come between: FAIL is not its end.
+        m.take(f.page([("stdout", "\u{1B}[3", 0, false), ("stdout", "FAIL\n", 10, false)]))
+        #expect(m.blocks.map(\.text) == ["FAIL\n"])
+        m.take(f.page([("stdout", "\u{1B}[3", 0, false), ("stdout", "\\xff\\xfe", 0, true)]))
+        #expect(m.blocks.map(\.text) == ["FAIL\n\\xff\\xfe"])
     }
 
     @Test func tabStopsAndNewlinesCarryAcrossFramesAndPages() {

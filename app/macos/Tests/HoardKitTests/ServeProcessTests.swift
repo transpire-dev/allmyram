@@ -73,7 +73,7 @@ func readyOf(_ u: ServeUpdate) -> Ready? { if case .ready(let r) = u { r } else 
         try await FakeControl(ready: first).exit(status: 3)
         let (exited, j) = try await updates.wait(after: i + 1, for: isExited)
         #expect(exited == .exited(status: 3, reason: "it exited",
-                                  said: "fakeserve: a warning on stderr, as serve gives", restartIn: .milliseconds(50)))
+                                  said: "fakeserve: exiting with status 3, as asked", restartIn: .milliseconds(50)))
         let (again, _) = try await updates.wait(after: j + 1, for: isReady)
         let second = try #require(readyOf(again))
         #expect(second.token != first.token)
@@ -95,7 +95,7 @@ func readyOf(_ u: ServeUpdate) -> Ready? { if case .ready(let r) = u { r } else 
         try await FakeControl(ready: try #require(readyOf(u))).exit(status: 3)
         let (first, j) = try await updates.wait(after: i + 1, for: isExited)
         #expect(first == .exited(status: 3, reason: "it exited",
-                                 said: "fakeserve: a warning on stderr, as serve gives", restartIn: .milliseconds(50)))
+                                 said: "fakeserve: exiting with status 3, as asked", restartIn: .milliseconds(50)))
         let (second, _) = try await updates.wait(after: j + 1, for: isExited)
         await p.stop()
         #expect(second == .exited(status: 4, reason: "it exited before it was ready", said: nil,

@@ -39,7 +39,8 @@
 //	POST /fake/route?key=K&status=N[&hold=FILE]  the body becomes route K's
 //	                         answer, given once FILE exists if hold is set
 //	POST /fake/close?code=N  close every viewer with status N
-//	POST /fake/exit?status=N exit with status N after answering
+//	POST /fake/exit?status=N exit with status N after answering, saying so
+//	                         on stderr
 //	GET  /fake/log           what was asked, logged as it arrives:
 //	                         {"requests":[...],"viewers":N,"connections":N,"args":[...]}
 //
@@ -275,6 +276,9 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		go func() {
 			time.Sleep(50 * time.Millisecond)
+			if !s.sc.Silent {
+				fmt.Fprintf(os.Stderr, "fakeserve: exiting with status %d, as asked\n", code)
+			}
 			os.Exit(code)
 		}()
 	case r.URL.Path == "/fake/log":
