@@ -93,6 +93,26 @@ func TestPrintHoardTable(t *testing.T) {
 	}
 }
 
+// The verdict and its problems come first, before the table.
+func TestPrintHoardProblemsFirst(t *testing.T) {
+	h := testHealth()
+	h.Verdict = hoard.VerdictWrong
+	h.Problems = []hoard.Problem{
+		{Level: hoard.VerdictWrong, Text: "delta is lost, with 1 run in flight when last seen 11:40 UTC"},
+		{Level: hoard.VerdictAttention, Text: "alpha's certificate expires in 3 days"},
+	}
+	_, out := hoardLines(t, h)
+	want := "hoard: wrong\n  wrong: delta is lost, with 1 run in flight when last seen 11:40 UTC\n  attention: alpha's certificate expires in 3 days\nRUNNER"
+	if !strings.HasPrefix(out, want) {
+		t.Errorf("output starts\n%s\nwant it to start\n%s", out, want)
+	}
+
+	h.Verdict, h.Problems = hoard.VerdictOK, []hoard.Problem{}
+	if _, out = hoardLines(t, h); !strings.HasPrefix(out, "hoard: ok\nRUNNER") {
+		t.Errorf("output starts\n%s\nwant hoard: ok, then the table", out)
+	}
+}
+
 func TestPrintHoardQuietRunnerSeenOnAnotherDay(t *testing.T) {
 	h := testHealth()
 	before := hoardNow.Add(-36 * time.Hour)

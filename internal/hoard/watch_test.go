@@ -1515,3 +1515,53 @@ func TestWatchStrangerHeartbeatsRereadAtMostOnceAMinute(t *testing.T) {
 		t.Errorf("%d reads of the laptop's files in ten minutes of strangers' heartbeats; want at most %d", n, 2+2+10)
 	}
 }
+
+// A runner event that changes the verdict or its problems is followed by a
+// snapshot, so a viewer that replaces runners by name does not keep a stale
+// verdict; one that changes neither is not.
+func TestWatchSendsASnapshotWhenTheVerdictChanges(t *testing.T) {
+	hb := beat("alpha", sinkNow, hbRun(rid(1)))
+	f := &fakeLaptop{sink: "collector", expiries: pictureEx(), follow: followWith(
+		snapshotLine(sinkNow, sinkNow.Add(-time.Hour), hb),
+		heartbeatLine(beat("alpha", sinkNow.Add(30*time.Second), hbRun(rid(1)))),
+		quietLine(hb, rowTimep(sinkNow.Add(100*time.Second))),
+		heartbeatLine(beat("alpha", sinkNow.Add(2*time.Minute))),
+	)}
+	w := startWatch(t, watchHoard(t, f))
+	first := w.next(t)
+	if first.Type != EventSnapshot || first.Health.Verdict != VerdictOK {
+		t.Fatalf("first event = %+v; want a snapshot, ok", first)
+	}
+	got := w.until(t, func(e Event) bool { return e.Type == EventSnapshot })
+	checkEvents(t, got, "run "+rid(1)+" running", "runner alpha up", "runner alpha lost", "run "+rid(1)+" unknown", EventSnapshot)
+	if hl := got[len(got)-1].Health; hl.Verdict != VerdictWrong || len(hl.Problems) != 1 || hl.Problems[0].Level != VerdictWrong || !strings.HasPrefix(hl.Problems[0].Text, "alpha is lost") {
+		t.Errorf("snapshot verdict %q, problems %q; want wrong, alpha lost", hl.Verdict, hl.Problems)
+	}
+	got = w.until(t, func(e Event) bool { return e.Type == EventSnapshot })
+	checkEvents(t, got, "runner alpha up", "run "+rid(1)+" ended", EventSnapshot)
+	if hl := got[len(got)-1].Health; hl.Verdict != VerdictOK || len(hl.Problems) != 0 {
+		t.Errorf("snapshot verdict %q, problems %q; want ok, none", hl.Verdict, hl.Problems)
+	}
+	w.quiet(t, 100*time.Millisecond)
+}
+
+// A viewer drops every run from elsewhere that no runner of a snapshot
+// lists, and a snapshot lists only the laptop's runners: a run on a runner
+// the laptop's files lack is sent again after every snapshot, so the viewer
+// keeps it while it runs.
+func TestWatchSnapshotsKeepRunsOnARunnerTheLaptopLacks(t *testing.T) {
+	hb := beat("alpha", sinkNow, hbRun(rid(1)))
+	zulu := beat("zulu", sinkNow, hbRun(rid(5)))
+	f := &fakeLaptop{sink: "collector", expiries: pictureEx(), follow: followWith(
+		snapshotLine(sinkNow, sinkNow.Add(-time.Hour), hb, zulu),
+		quietLine(hb, rowTimep(sinkNow.Add(100*time.Second))),
+	)}
+	w := startWatch(t, watchHoard(t, f))
+	got := w.until(t, func(e Event) bool { return e.Type == EventSnapshot })
+	checkEvents(t, got, EventSnapshot)
+	got = w.until(t, isRun(rid(5), StateRunning))
+	checkEvents(t, got, "run "+rid(1)+" running", "run "+rid(5)+" running")
+	got = w.until(t, isRun(rid(5), StateRunning))
+	checkEvents(t, got, "runner alpha lost", "run "+rid(1)+" unknown", EventSnapshot, "run "+rid(5)+" running")
+	w.quiet(t, 100*time.Millisecond)
+}

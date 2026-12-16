@@ -432,12 +432,16 @@ and exits 0.
 allmyram hoard [--json]
 ```
 
-Shows the health of the hoard: each runner's state as the sink knows it,
-the sink, and this laptop's keys. It gives the sink 10 seconds in all and
+Shows the health of the hoard: first its verdict, `ok`, `attention` or
+`wrong`, with a line for each problem, worst first, starting with its level (see
+[Verdict](hoard-json.md#verdict)); then each runner's state as the sink
+knows it, the sink, and this laptop's keys. It gives the sink 10 seconds in all and
 never prompts for Touch ID. With `--json` it prints one `Health` object and
 a newline (see [Runs and hoard JSON](hoard-json.md)).
 
 ```
+hoard: wrong
+  wrong: delta is lost, with 1 run in flight when last seen 19:40 UTC
 RUNNER   STATE  HEARTBEAT                          HOARDABLE  RUNS                   HOST CERT
 alpha    up     11:59:50                           41.2 GiB   2 running              ends 2027-01-14 12:00 PST (30d0h left)
 bravo    quiet  asleep or off, last seen 10:30     -          -                      ends 2027-01-13 12:00 PST (29d0h left)

@@ -43,6 +43,10 @@ type Laptop interface {
 	// ctx ends or the stream does. It never prompts and always returns an
 	// error.
 	FollowSink(ctx context.Context, line func([]byte) error) error
+	// CancelRun cancels the run runID on the runner named runner, as
+	// `allmyram cancel` does, but never prompts: with no usable day key it
+	// fails as QuerySink does.
+	CancelRun(ctx context.Context, runner, runID string) error
 }
 
 // Hoard answers runs and hoard for one laptop.

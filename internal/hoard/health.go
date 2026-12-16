@@ -22,10 +22,15 @@ const (
 
 // Health is `hoard --json`, and later GET /v1/hoard.
 type Health struct {
-	Time    Time           `json:"time"`    // the laptop's clock when it asked
-	Runners []RunnerHealth `json:"runners"` // every runner in client.json, by name
-	Sink    SinkHealth     `json:"sink"`
-	Laptop  LaptopHealth   `json:"laptop"`
+	Time Time `json:"time"` // the laptop's clock when it asked
+	// Verdict is VerdictOK, VerdictAttention or VerdictWrong: the worst
+	// level of Problems, or VerdictOK when there are none. Problems say why,
+	// worst first; [] when there are none. See judge.
+	Verdict  string         `json:"verdict"`
+	Problems []Problem      `json:"problems"`
+	Runners  []RunnerHealth `json:"runners"` // every runner in client.json, by name
+	Sink     SinkHealth     `json:"sink"`
+	Laptop   LaptopHealth   `json:"laptop"`
 }
 
 // RunnerState is a runner's state: RunnerUp, RunnerQuiet, RunnerLost, or
@@ -94,10 +99,14 @@ func (h *Hoard) Health(ctx context.Context) (Health, error) {
 	}
 	sink := h.sinkStatus(name, err)
 	if sink.Asked {
-		// Asking the sink can write a new client certificate. A read that
-		// fails keeps what Expiries said.
+		// Asking the sink can write a new client certificate, and notes
+		// the host certificate the sink presents. A read that fails keeps
+		// what Expiries said.
 		if expires, err := h.laptop.ClientCertExpires(); err == nil {
 			ex.ClientCert = expires
+		}
+		if again, err := h.laptop.Expiries(); err == nil {
+			ex.Sinks = again.Sinks
 		}
 	}
 	return healthOf(ex, now, sink, sinkHostCert(ex, name, now), rows, active, RunnerQuiet), nil
@@ -149,6 +158,7 @@ func healthOf(ex owner.Expiries, now time.Time, sink SinkStatus, hostCert Cert, 
 		}
 		hl.Runners = append(hl.Runners, r)
 	}
+	hl.Verdict, hl.Problems = judge(hl)
 	return hl
 }
 
