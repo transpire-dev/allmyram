@@ -41,10 +41,14 @@ type Server struct {
 }
 
 // New is a Server over b, with a new token. version is this binary's, for
-// the ready line.
-func New(b Backend, version string) *Server {
-	return &Server{b: b, version: version, token: newToken(), events: newEventHub(b)}
+// the ready line. warn takes the warnings of the events' watch and serve's
+// own, one a line.
+func New(b Backend, version string, warn io.Writer) *Server {
+	return &Server{b: b, version: version, token: newToken(), events: newEventHub(b, warn)}
 }
+
+// ErrNotLoopback is Listen refusing an address that is not loopback.
+var ErrNotLoopback = errors.New("not loopback: serve answers this machine alone")
 
 // newToken is 32 random bytes, base64url without padding.
 func newToken() string {
@@ -61,7 +65,7 @@ func Listen(addr string) (net.Listener, error) {
 		return nil, fmt.Errorf("listen address %q: %w", addr, err)
 	}
 	if ip := net.ParseIP(host); !strings.EqualFold(host, "localhost") && (ip == nil || !ip.IsLoopback()) {
-		return nil, fmt.Errorf("listen address %q is not loopback: serve answers this machine alone", addr)
+		return nil, fmt.Errorf("listen address %q is %w", addr, ErrNotLoopback)
 	}
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
@@ -70,7 +74,7 @@ func Listen(addr string) (net.Listener, error) {
 	// localhost resolves through the system, which could name anything.
 	if tcp, ok := ln.Addr().(*net.TCPAddr); !ok || !tcp.IP.IsLoopback() {
 		ln.Close()
-		return nil, fmt.Errorf("listen address %q resolved to %v, which is not loopback", addr, ln.Addr())
+		return nil, fmt.Errorf("listen address %q resolved to %v, which is %w", addr, ln.Addr(), ErrNotLoopback)
 	}
 	return ln, nil
 }

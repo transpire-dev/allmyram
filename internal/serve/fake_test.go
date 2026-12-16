@@ -125,7 +125,7 @@ func serveFor(t *testing.T, b Backend) *served {
 		// A redirect is an answer serve must not give: show it as it is.
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}
-	go func() { sv.done <- New(b, "v-test").Serve(ctx, ln, pw) }()
+	go func() { sv.done <- New(b, "v-test", warnings(t)).Serve(ctx, ln, pw) }()
 	line, err := bufio.NewReader(pr).ReadString('\n')
 	if err != nil {
 		t.Fatal(err)
@@ -189,4 +189,15 @@ func (sv *served) send(method, path string, edit func(*http.Request)) (int, http
 func itoa(n int64) string {
 	b, _ := json.Marshal(n)
 	return string(b)
+}
+
+// warnings is a warn writer that fails the test on any warning: the fake
+// backend's watch gives none.
+func warnings(t *testing.T) io.Writer { return unexpectedWarnings{t} }
+
+type unexpectedWarnings struct{ t *testing.T }
+
+func (w unexpectedWarnings) Write(p []byte) (int, error) {
+	w.t.Errorf("unexpected warning: %q", p)
+	return len(p), nil
 }

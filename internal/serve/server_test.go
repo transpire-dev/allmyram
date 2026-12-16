@@ -67,10 +67,22 @@ func TestListenRefusesAnAddressThatIsNotLoopback(t *testing.T) {
 		}
 		ln.Close()
 	}
-	for _, addr := range []string{":0", "0.0.0.0:0", "[::]:0", "192.0.2.1:0", "example.org:0", "127.0.0.1", ""} {
+	for _, addr := range []string{":0", "0.0.0.0:0", "[::]:0", "192.0.2.1:0", "example.org:0"} {
 		if ln, err := Listen(addr); err == nil {
 			ln.Close()
 			t.Errorf("Listen(%q) listens on %v; want refused", addr, ln.Addr())
+		} else if !errors.Is(err, ErrNotLoopback) {
+			t.Errorf("Listen(%q) = %v; want ErrNotLoopback", addr, err)
+		}
+	}
+	// An address that cannot be read is refused, but is not called a
+	// non-loopback one.
+	for _, addr := range []string{"127.0.0.1", ""} {
+		if ln, err := Listen(addr); err == nil {
+			ln.Close()
+			t.Errorf("Listen(%q) listens on %v; want refused", addr, ln.Addr())
+		} else if errors.Is(err, ErrNotLoopback) {
+			t.Errorf("Listen(%q) = %v; want an error other than ErrNotLoopback", addr, err)
 		}
 	}
 }
@@ -238,7 +250,7 @@ func TestServeStopsWhileTheReadyLineWaits(t *testing.T) {
 	defer pr.Close()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- New(&fakeBackend{}, "v-test").Serve(ctx, ln, pw) }()
+	go func() { done <- New(&fakeBackend{}, "v-test", warnings(t)).Serve(ctx, ln, pw) }()
 	cancel()
 	select {
 	case err := <-done:
@@ -256,7 +268,7 @@ func TestServeFailsWhenTheReadyLineCannotBeWritten(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = New(&fakeBackend{}, "v-test").Serve(context.Background(), ln, failingWriter{})
+	err = New(&fakeBackend{}, "v-test", warnings(t)).Serve(context.Background(), ln, failingWriter{})
 	if err == nil || !strings.Contains(err.Error(), "ready line") || !strings.Contains(err.Error(), "disk full") {
 		t.Errorf("Serve = %v; want the ready line's error", err)
 	}

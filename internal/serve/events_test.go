@@ -131,8 +131,7 @@ type eventsRig struct {
 func newEventsRig(t *testing.T, tune func(*eventHub)) *eventsRig {
 	t.Helper()
 	r := &eventsRig{t: t, src: newScriptedWatch(), warn: &lockedBuffer{}}
-	r.hub = newEventHub(r.src)
-	r.hub.warn = r.warn
+	r.hub = newEventHub(r.src, r.warn)
 	if tune != nil {
 		tune(r.hub)
 	}
@@ -734,8 +733,7 @@ func TestEventsNoGoroutinesLeak(t *testing.T) {
 	before := runtime.NumGoroutine()
 	func() {
 		src := newScriptedWatch()
-		h := newEventHub(src)
-		h.warn = &lockedBuffer{}
+		h := newEventHub(src, &lockedBuffer{})
 		h.pingEvery = 5 * time.Millisecond
 		h.silentAfter = 5 * time.Second // pings go unanswered, and no viewer is closed for it
 		srv := httptest.NewServer(http.HandlerFunc((&Server{events: h}).handleEvents))

@@ -12,7 +12,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -94,12 +93,12 @@ type eventViewer struct {
 	dropped chan struct{}
 }
 
-// newEventHub returns a hub with the contract's numbers. Its watch starts
-// with the first viewer.
-func newEventHub(b Backend) *eventHub {
+// newEventHub returns a hub with the contract's numbers, its warnings to
+// warn. Its watch starts with the first viewer.
+func newEventHub(b Backend, warn io.Writer) *eventHub {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &eventHub{
-		backend: b, warn: os.Stderr,
+		backend: b, warn: warn,
 		pingEvery: eventsPingEvery, silentAfter: eventsSilentAfter,
 		maxBehind: eventsMaxBehind, maxViewers: eventsMaxViewers,
 		restartFirst: watchRestartFirst, restartMax: watchRestartMax, restartResetAfter: watchRestartResetAfter,
@@ -124,9 +123,7 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	h := s.events
 	v, err := h.join()
 	if err != nil {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusServiceUnavailable)
-		json.NewEncoder(w).Encode(ErrorBody{Error: err.Error()})
+		writeError(w, http.StatusServiceUnavailable, err.Error())
 		return
 	}
 	defer h.wg.Done()
