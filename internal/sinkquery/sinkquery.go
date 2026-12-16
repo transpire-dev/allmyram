@@ -327,7 +327,7 @@ type Runner struct {
 	LastHeartbeat      Time     `json:"last_heartbeat"`
 	AgeSeconds         float64  `json:"age_seconds"` // by the sink's clock when it answered
 	UptimeSeconds      float64  `json:"uptime_seconds"`
-	HoardableBytes     *int64   `json:"hoardable_bytes"` // null when no heartbeat in the window read the host
+	HoardableBytes     *int64   `json:"hoardable_bytes"` // null, as the next three, when the latest heartbeat did not read the host
 	IdleCores          *float64 `json:"idle_cores"`
 	MemoryPressureSome *float64 `json:"memory_pressure_some"`
 	CPUPressureSome    *float64 `json:"cpu_pressure_some"`

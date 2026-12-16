@@ -320,21 +320,22 @@ order by runner;
 
 -- sinkquery.Runner. Each host reading is the latest heartbeat's, null when
 -- that heartbeat had none: an earlier heartbeat's is not given in its
--- place. Every point of a heartbeat has the heartbeat's time.
+-- place. Every point of a heartbeat has the heartbeat's time, matched in
+-- nanoseconds, as two heartbeats can fall in one microsecond.
 create or replace macro api_runners() as table
 select cast(runner as varchar) as runner,
        max(time_ns) as last_heartbeat,
        cast(epoch(now() - max(time)) as double) as age_seconds,
        cast(arg_max(value, time) filter (where name = 'allmyram.runner.uptime') as double) as uptime_seconds,
-       cast(arg_max(value, time) filter (where name = 'allmyram.host.memory.hoardable' and time = latest) as bigint)
+       cast(arg_max(value, time) filter (where name = 'allmyram.host.memory.hoardable' and time_ns = latest) as bigint)
            as hoardable_bytes,
-       cast(arg_max(value, time) filter (where name = 'allmyram.host.cpu.idle_cores' and time = latest) as double)
+       cast(arg_max(value, time) filter (where name = 'allmyram.host.cpu.idle_cores' and time_ns = latest) as double)
            as idle_cores,
        cast(arg_max(value, time) filter (where name = 'allmyram.host.memory.pressure' and "window" = 'some'
-                                          and time = latest) as double) as memory_pressure_some,
+                                          and time_ns = latest) as double) as memory_pressure_some,
        cast(arg_max(value, time) filter (where name = 'allmyram.host.cpu.pressure' and "window" = 'some'
-                                          and time = latest) as double) as cpu_pressure_some
-from (select *, max(time) over (partition by runner) as latest
+                                          and time_ns = latest) as double) as cpu_pressure_some
+from (select *, max(time_ns) over (partition by runner) as latest
       from metric_points
       where name like 'allmyram.%')
 group by runner

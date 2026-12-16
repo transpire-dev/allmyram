@@ -56,7 +56,7 @@ One row per runner with a heartbeat in the window, by runner name.
 | `last_heartbeat` | the time of its latest heartbeat |
 | `age_seconds` | seconds since that heartbeat, by the sink's clock when it answered |
 | `uptime_seconds` | how long the runner had run at that heartbeat |
-| `hoardable_bytes` | bytes of memory the runner could lend to jobs; null when no heartbeat in the window could read the host |
+| `hoardable_bytes` | bytes of memory the runner could lend to jobs, at its latest heartbeat; null when that heartbeat could not read the host, whatever earlier ones read |
 | `idle_cores` | average idle cores since the heartbeat before; null as above |
 | `memory_pressure_some` | memory pressure stall, `some`, 10-second average, in percent; null as above |
 | `cpu_pressure_some` | CPU pressure stall, `some`, 10-second average, in percent; null as above |
