@@ -128,10 +128,12 @@ import Testing
         try apply(Fixture.runEvent(Fixture.ownRun(key: "k-old", runId: "r-old", state: "ended", reason: "Completed")))
         try apply(Fixture.runEvent(#"{"run_id":"r-gone","runner":"bravo","state":"running","elsewhere":true,"live":{"seen":"2026-12-15T14:00:00Z","age_seconds":1,"memory_bytes":1,"cpu_seconds":1}}"#))
         store.beginRunList()
-        store.applyRunList(try Fixture.decode(RunList.self, Fixture.runList))
+        let answered = Fixture.runList.replacingOccurrences(of: #""answered":false,"day_key_busy":true"#,
+                                                            with: #""answered":true,"day_key_busy":false"#)
+        store.applyRunList(try Fixture.decode(RunList.self, answered))
         #expect(Set(store.runs.map(\.id)) == ["k-old", "k-ended", "r-0000000000000001", "k-noreply"])
         #expect(store.ledger?.skippedLines == 2)
-        #expect(store.runsSink?.dayKeyBusy == true)
+        #expect(store.runsSink?.answered == true)
     }
 
     @Test func eventsThatArriveWhileTheListIsAskedForWin() throws {
@@ -175,6 +177,88 @@ import Testing
         #expect(store.applyHealth(older).isEmpty)
         #expect(store.verdict == .ok)
         #expect(store.health?.time.text == "2026-12-15T14:08:00Z")
+    }
+
+    static let noSinkList = #"""
+    {"runs":[\#(Fixture.ownRun(key: "k1", runId: "r-1", state: "started"))],"ledger":{"skipped_lines":0,"unread_files":[]},
+     "sink":{"name":"collector","asked":true,"answered":false,"day_key_busy":false,"error":"the sink did not answer within 10s"}}
+    """#
+
+    @Test func aListWithoutTheSinkKeepsWhatTheStreamSaysIsRunning() throws {
+        try apply(Fixture.snapshot())
+        try apply(Fixture.runEvent(Fixture.runningElsewhere))
+        try apply(Fixture.runEvent(Fixture.ownRun(key: "k1", runId: "r-1", state: "running", live: true)))
+        store.beginRunList()
+        store.applyRunList(try Fixture.decode(RunList.self, Self.noSinkList))
+        #expect(store.runs.first { $0.id == "k1" }?.state == .running)
+        #expect(store.runs.contains { $0.id == "r-0000000000000001" })
+        #expect(store.runsSink?.error == "the sink did not answer within 10s")
+    }
+
+    @Test func aListWithoutTheSinkStillTakesAnEnding() throws {
+        try apply(Fixture.runEvent(Fixture.ownRun(key: "k1", runId: "r-1", state: "running", live: true)))
+        let ended = Fixture.ownRun(key: "k1", runId: "r-1", state: "ended", reason: "Completed")
+        let list = Self.noSinkList.replacingOccurrences(of: Fixture.ownRun(key: "k1", runId: "r-1", state: "started"), with: ended)
+        store.beginRunList()
+        store.applyRunList(try Fixture.decode(RunList.self, list))
+        #expect(store.runs.first { $0.id == "k1" }?.state == .ended)
+    }
+
+    @Test func aSnapshotWhileTheListIsAskedForStillDropsRunsFromElsewhere() throws {
+        try apply(Fixture.runEvent(#"{"run_id":"r-2","runner":"bravo","state":"running","elsewhere":true,"live":{"seen":"2026-12-15T14:00:00Z","age_seconds":1,"memory_bytes":1,"cpu_seconds":1}}"#))
+        store.beginRunList()
+        // bravo lists no run in this snapshot, so r-2 goes; the list, asked
+        // for before, still has it.
+        try apply(Fixture.snapshot())
+        let list = #"{"runs":[{"run_id":"r-2","runner":"bravo","state":"running","elsewhere":true,"live":{"seen":"2026-12-15T14:00:00Z","age_seconds":1,"memory_bytes":1,"cpu_seconds":1}}],"ledger":{"skipped_lines":0,"unread_files":[]},"sink":{"asked":true,"answered":true,"day_key_busy":false}}"#
+        store.applyRunList(try Fixture.decode(RunList.self, list))
+        #expect(!store.runs.contains { $0.id == "r-2" })
+    }
+
+    @Test func aRunEventAfterTheSnapshotAddsTheRunBack() throws {
+        store.beginRunList()
+        try apply(Fixture.snapshot())
+        try apply(Fixture.runEvent(#"{"run_id":"r-2","runner":"bravo","state":"running","elsewhere":true,"live":{"seen":"2026-12-15T14:08:00Z","age_seconds":1,"memory_bytes":1,"cpu_seconds":1}}"#))
+        store.applyRunList(try Fixture.decode(RunList.self, Fixture.runList))
+        #expect(store.runs.contains { $0.id == "r-2" })
+    }
+
+    @Test func aRunSeenRunningIsToldOfThoughTheListEndsItFirst() throws {
+        // The runner's clock is behind: the ending's time is before the
+        // snapshot, but the stream saw the run running.
+        try apply(Fixture.runEvent(Fixture.ownRun(key: "k1", runId: "r-1", state: "running", live: true)))
+        try apply(Fixture.snapshot())
+        store.beginRunList()
+        let ended = Fixture.ownRun(key: "k1", runId: "r-1", state: "ended", reason: "Error", exitCode: 1)
+        let list = #"{"runs":[\#(ended)],"ledger":{"skipped_lines":0,"unread_files":[]},"sink":{"asked":true,"answered":true,"day_key_busy":false}}"#
+        store.applyRunList(try Fixture.decode(RunList.self, list))
+        #expect(try apply(Fixture.runEvent(ended)).count == 1)
+    }
+
+    @Test func healthAskedForBeforeARunnerEventKeepsThatRunner() throws {
+        try apply(Fixture.snapshot())
+        // bravo comes up at 14:08 with a run; a GET /v1/hoard asked at
+        // 14:07:30 answers after, with bravo still quiet.
+        let up = Fixture.runner("bravo", state: "up", activeRunIds: ["r-2"])
+        try apply(#"{"type":"runner","time":"2026-12-15T14:08:00Z","runner":\#(up)}"#)
+        try apply(Fixture.runEvent(#"{"run_id":"r-2","runner":"bravo","state":"running","elsewhere":true,"live":{"seen":"2026-12-15T14:08:00Z","age_seconds":1,"memory_bytes":1,"cpu_seconds":1}}"#))
+        let slow = Fixture.health().replacingOccurrences(of: #""time":"2026-12-15T14:07:00.250000000Z""#, with: #""time":"2026-12-15T14:07:30Z""#)
+        store.applyHealth(try Fixture.decode(Health.self, slow))
+        #expect(store.health?.time.text == "2026-12-15T14:07:30Z")
+        #expect(store.health?.runners.first { $0.name == "bravo" }?.state == .up)
+        #expect(store.runs.contains { $0.id == "r-2" })
+    }
+
+    @Test func aRunnerEventBringsItsRunsFiguresUpToDate() throws {
+        try apply(Fixture.snapshot())
+        try apply(Fixture.runEvent(Fixture.runningElsewhere)) // seen 14:06:59.85, 1 MiB
+        var r = Fixture.runner("alpha", state: "up", activeRunIds: ["r-0000000000000001"])
+        r = r.replacingOccurrences(of: "2026-12-15T14:06:59.850000000Z", with: "2026-12-15T14:07:29.850000000Z")
+            .replacingOccurrences(of: #""memory_bytes":1048576"#, with: #""memory_bytes":2097152"#)
+        try apply(Fixture.runnerEvent(r))
+        let live = try #require(store.runs.first?.live)
+        #expect(live.seen.text == "2026-12-15T14:07:29.850000000Z")
+        #expect(live.memoryBytes == 2_097_152)
     }
 
     // MARK: notices

@@ -18,6 +18,9 @@ public enum Notice: Hashable, Sendable {
 public struct NotifierState: Hashable, Sendable {
     /// The keys of runs whose ending has been decided on, told of or not.
     public var settledKeys: Set<String> = []
+    /// The keys of runs the stream has shown in flight, not ended: their
+    /// first ending is told of, though a run list gives it first.
+    public var watchedKeys: Set<String> = []
     /// The last verdict seen; nil before the first.
     public var verdict: Verdict?
 
@@ -34,7 +37,11 @@ public enum Notifier {
     /// viewer": the first event for a `key` whose state is `ended` and that
     /// carries an `end` decides, and no later event for that key.
     public static func notice(forRun run: Run, state: inout NotifierState) -> Notice? {
-        guard let key = run.key, run.state == .ended, let end = run.end else { return nil }
+        guard let key = run.key else { return nil }
+        guard run.state == .ended, let end = run.end else {
+            if run.state != .ended { state.watchedKeys.insert(key) }
+            return nil
+        }
         guard state.settledKeys.insert(key).inserted else { return nil }
         if isFailure(end) { return .runFailed(run) }
         if let d = duration(of: run), d > longRunSeconds { return .longRunEnded(run) }
@@ -57,11 +64,13 @@ public enum Notifier {
     /// from `GET /v1/runs` is never told of. With `endedBy`, a run that
     /// ended after it is left undecided: it ended while the event stream was
     /// open, and its own event is still to be told of, though the list may
-    /// answer before that event arrives. A run with no `ended` time counts
+    /// answer before that event arrives. So is a run the stream showed in
+    /// flight, whatever its clock says. A run with no `ended` time counts
     /// as history.
     public static func settle(_ runs: [Run], endedBy cutoff: APITime? = nil, state: inout NotifierState) {
         for r in runs where r.state == .ended && r.end != nil {
             guard let key = r.key else { continue }
+            if state.watchedKeys.contains(key) { continue }
             if let cutoff, let ended = r.ended, ended > cutoff { continue }
             state.settledKeys.insert(key)
         }
