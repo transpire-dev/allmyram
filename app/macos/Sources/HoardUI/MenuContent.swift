@@ -95,7 +95,7 @@ public struct MenuContent: Sendable, Hashable {
         }
 
         let live = p.isLive
-        let asOf = live ? "" : p.health.map { ", as of \(Format.clock($0.time.date, clock))" } ?? ""
+        let asOf = live || p.health == nil ? "" : p.newestNews.map { ", as of \(Format.clock($0.date, clock))" } ?? ""
         runnersHeading = "Runners" + asOf
         runningHeading = "Running now" + asOf
 

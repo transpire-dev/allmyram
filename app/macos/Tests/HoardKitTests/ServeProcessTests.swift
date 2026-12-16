@@ -64,18 +64,22 @@ func readyOf(_ u: ServeUpdate) -> Ready? { if case .ready(let r) = u { r } else 
         var sc = Scenario()
         sc.silent = true
         let n = ProcessInfo.processInfo.activeProcessorCount + 1
-        var processes: [ServeProcess] = []
+        let configuration = try sc.configuration(readyTimeout: .seconds(20))
+        let processes = (0..<n).map { _ in ServeProcess(configuration) }
         var collectors: [Collector<ServeUpdate>] = []
-        for _ in 0..<n {
-            let p = ServeProcess(try sc.configuration(readyTimeout: .seconds(20)))
-            processes.append(p)
-            collectors.append(Collector(await p.start()))
+        for p in processes { collectors.append(Collector(await p.start())) }
+        // Stopped whether or not each became ready, so none outlives the test.
+        func stopAll() async { for p in processes { await p.stop() } }
+        do {
+            for c in collectors {
+                let (u, _) = try await c.wait(timeout: .seconds(15), for: { isReady($0) || isExited($0) })
+                #expect(isReady(u), "got \(c.all)")
+            }
+        } catch {
+            await stopAll()
+            throw error
         }
-        for c in collectors {
-            let (u, _) = try await c.wait(timeout: .seconds(15), for: { isReady($0) || isExited($0) })
-            #expect(isReady(u), "got \(c.all)")
-        }
-        for p in processes { await p.stop() }
+        await stopAll()
     }
 
     @Test func findsAllmyramOnTheSearchPath() throws {

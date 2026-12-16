@@ -32,7 +32,8 @@ enum RealServe {
     })
     func talksToARealServeOverATempConfig() async throws {
         // A config directory as allmyram wants it (0700) with an empty
-        // client.json (0600): no runner, no sink, no keys, so nothing that
+        // client.json (0600) and an owner public key whose private half no
+        // one has: no runner, no sink, no private keys, so nothing that
         // could ask for Touch ID.
         let home = Scenario().dir
         let configDir = home.appendingPathComponent(".config/allmyram")
@@ -41,6 +42,8 @@ enum RealServe {
         let config = configDir.appendingPathComponent("client.json")
         try Data("{}\n".utf8).write(to: config)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: config.path)
+        try Data("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKgzxAzjXr7Zmmfx/KKvRnd/Ng6s+JQXhvT7kZUkJ0Ma\n".utf8)
+            .write(to: configDir.appendingPathComponent("owner.pub"))
         let configuration = ServeConfiguration(
             executable: try GoBuild.allmyram, configPath: config.path,
             environment: ["HOME": home.path, "PATH": "/usr/bin:/bin", "TMPDIR": home.path])
@@ -55,12 +58,11 @@ enum RealServe {
 
         let health = try await client.health()
         #expect(health.runners.isEmpty)
-        // A laptop with no sink is to be reported as not asked. Until serve
-        // does so, it may ask and say why no answer came; either way the
-        // sink did not answer, and words say why.
+        // A laptop with no sink: not asked, and said why.
         let sink = health.sink.status
-        #expect(!sink.answered)
-        #expect(!sink.asked || sink.error != nil, "\(sink)")
+        #expect(sink.asked == false, "\(sink)")
+        #expect(sink.answered == false)
+        #expect(sink.skipped != nil, "\(sink)")
         #expect(health.verdict != nil)
         let list = try await client.runs(RunsQuery(sink: false))
         #expect(list.runs.isEmpty)

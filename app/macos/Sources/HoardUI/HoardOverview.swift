@@ -102,8 +102,8 @@ public struct HoardOverview: Sendable, Hashable {
         problems = Verdicts.lines(p)
         headline = problems.isEmpty ? [NoticeLine(Mark(Symbols.allWell, .ok), "All well")] : problems
         let live = p.isLive
-        if let h = p.health {
-            asOf = (live ? "Live, as of " : "Not live; as of ") + Format.clock(h.time.date, clock)
+        if p.health != nil, let t = p.newestNews {
+            asOf = (live ? "Live, as of " : "Not live; as of ") + Format.clock(t.date, clock)
         } else {
             asOf = "No picture yet"
         }

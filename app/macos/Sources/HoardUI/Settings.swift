@@ -78,9 +78,9 @@ public final class SettingsModel {
         case .success(let url):
             return NoticeLine(Mark(Symbols.allWell, .ok), searched ? "Found allmyram" : "This file can be run",
                               detail: url.path)
-        case .failure(.notFound):
+        case .failure(.notFound(let searched)):
             return NoticeLine(Mark(Symbols.notFound, .attention), "allmyram was not found",
-                              detail: "Looked on \(Verdicts.searchedPlaces)")
+                              detail: Verdicts.lookedIn(searched))
         case .failure(.notExecutable(let path)):
             return NoticeLine(Mark(Symbols.wrong, .wrong), "Not an executable file", detail: path)
         }

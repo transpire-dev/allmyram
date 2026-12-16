@@ -63,7 +63,8 @@ import Testing
         let empty = SettingsModel(path: "", environmentPATH: "/nonexistent", home: "/nonexistent-home",
                                   extraDirectories: ["/nonexistent-fallback"])
         #expect(empty.status.text == "allmyram was not found")
-        #expect(empty.status.detail == "Looked on the PATH, then in\n~/.local/bin\n/usr/local/bin\n/opt/homebrew/bin")
+        // Each place it looked, in order, a line each.
+        #expect(empty.status.detail == "Looked in\n/nonexistent\n/nonexistent-fallback")
     }
 
     @Test func theFieldAndFooterWords() {

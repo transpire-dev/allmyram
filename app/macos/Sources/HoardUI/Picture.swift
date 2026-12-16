@@ -53,6 +53,18 @@ public struct HoardPicture: Sendable, Hashable {
         self.serve = serve
     }
 
+    /// The newest time the picture holds: the snapshot's, or later, as
+    /// runner and run events after it move the picture on. What a picture
+    /// that is not live is as of.
+    public var newestNews: APITime? {
+        var times: [APITime] = health.map { [$0.time] } ?? []
+        times += (health?.runners ?? []).compactMap(\.lastHeartbeat)
+        for r in runs {
+            times += [r.submitted, r.started, r.ended, r.live?.seen].compactMap { $0 }
+        }
+        return times.max()
+    }
+
     /// Whether the picture is live: serve is ready and its stream is up.
     public var isLive: Bool {
         guard case .ready = serve else { return false }
@@ -100,6 +112,12 @@ public enum Verdicts {
     /// broken.
     public static let searchedPlaces = "the PATH, then in\n~/.local/bin\n/usr/local/bin\n/opt/homebrew/bin"
 
+    /// The directories a search went through, from its PATH-style list,
+    /// in order, a line each so none is broken.
+    public static func lookedIn(_ searched: String) -> String {
+        (["Looked in"] + searched.split(separator: ":").map(String.init)).joined(separator: "\n")
+    }
+
     /// The lines saying what is wrong; empty when nothing is.
     public static func lines(_ p: HoardPicture) -> [NoticeLine] {
         var lines = (p.health?.problems ?? []).map { problem in
@@ -113,9 +131,9 @@ public enum Verdicts {
     /// Why the picture is not live, or nil when it is.
     public static func notLive(_ p: HoardPicture) -> NoticeLine? {
         switch p.serve {
-        case .notFound:
+        case .notFound(let searched):
             return NoticeLine(Mark(Symbols.notFound, .attention), "allmyram was not found",
-                              detail: "Looked on \(searchedPlaces)\nSet where it is in Settings.")
+                              detail: lookedIn(searched) + "\nSet where it is in Settings.")
         case .failed(let why):
             return NoticeLine(Mark(Symbols.wrong, .wrong), "allmyram serve could not be started", detail: why)
         case .notStarted, .starting:

@@ -89,6 +89,22 @@ import Testing
         #expect(m.running.map(\.duration) == ["since 05:55 PST", "since 06:05 PST", "–"])
     }
 
+    @Test func aStalePictureIsAsOfItsNewestNews() throws {
+        // A run event came after the snapshot, then the stream was lost.
+        let s = Fixtures.store(health: Fixtures.healthAllWell, runs: Fixtures.runsAllWell)
+        s.serveLost("the event stream closed")
+        var runs = s.runs
+        var late = Fixtures.decode(Run.self, Fixtures.runRunningCheck)
+        late.key = "k-late"
+        late.submitted = try APITime(parsing: "2026-12-15T14:11:58Z")
+        late.started = try APITime(parsing: "2026-12-15T14:12:00Z")
+        runs.insert(late, at: 0)
+        let p = HoardPicture(health: s.health, runs: runs, freshness: s.freshness, serve: ready)
+        let m = MenuContent(p, ViewClock(now: clock.now.addingTimeInterval(900), timeZone: clock.timeZone))
+        #expect(m.runnersHeading == "Runners, as of 14:12 UTC")
+        #expect(m.runningHeading == "Running now, as of 14:12 UTC")
+    }
+
     @Test func aStaleWrongPictureStaysWrongAndCountsTheStaleLine() {
         let s = Fixtures.store(health: Fixtures.healthWrong, runs: Fixtures.runsWrong)
         s.serveLost("the event stream closed")
@@ -106,7 +122,7 @@ import Testing
         #expect(m.badge.state == .needsAttention)
         #expect(m.badge.count == 1)
         #expect(m.headline.map(\.text) == ["allmyram was not found"])
-        #expect(m.headline[0].detail == "Looked on the PATH, then in\n~/.local/bin\n/usr/local/bin\n/opt/homebrew/bin\nSet where it is in Settings.")
+        #expect(m.headline[0].detail == "Looked in\n/usr/bin\n/bin\nSet where it is in Settings.")
         #expect(m.offersSettings)
         #expect(m.runners.isEmpty)
         #expect(m.runnersEmpty == "Nothing known of the runners yet")
