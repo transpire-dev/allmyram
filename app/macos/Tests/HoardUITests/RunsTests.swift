@@ -441,13 +441,47 @@ import Testing
         #expect(m.blocks.map(\.shown) == ["ok      pkg     0.4s\nFAIL    pkg/x   1.0s", "oops\n"])
     }
 
-    @Test func cancelIsOfferedOnlyWhileTheRunRuns() {
+    @Test func cancelIsOfferedWhileTheRunMayRunAsTheCommandLineAllows() {
         let m = RunDetailModel(runID: "k", actions: { nil })
-        #expect(m.cancelControls(for: run(Fixtures.runRunningCheck)).shows)
-        for json in [Fixtures.runFailed, Fixtures.runPassed, Fixtures.runNoReply, Fixtures.runUnknown] {
+        var started = run(Fixtures.runRunningCheck)
+        started.state = .started
+        started.live = nil
+        // charlie's run of unknown fate is this laptop's own.
+        for r in [run(Fixtures.runRunningCheck), started, run(Fixtures.runUnknown)] {
+            #expect(m.cancelControls(for: r).shows, "\(r.state)")
+            #expect(m.cancelControls(for: r).enabled, "\(r.state)")
+        }
+        for json in [Fixtures.runFailed, Fixtures.runPassed, Fixtures.runNoReply, Fixtures.runElsewhere] {
             #expect(!m.cancelControls(for: run(json)).shows)
         }
         #expect(m.cancelQuestion(for: run(Fixtures.runRunningCheck)) == "Cancel just check on alpha?")
+    }
+
+    @Test func aStartedOrUnknownRunCanBeCancelled() async {
+        let api = FixedActions()
+        var started = run(Fixtures.runRunningCheck)
+        started.state = .started
+        await RunDetailModel(runID: "k-check", actions: { api }).cancel(started)
+        let unknown = run(Fixtures.runUnknown)
+        await RunDetailModel(runID: unknown.id, actions: { api }).cancel(unknown)
+        #expect(api.cancelled == ["k-check", unknown.id])
+    }
+
+    @Test func cancelIsOfferedAgainOnceALaterEventShowsTheRunNotEnded() async {
+        let api = FixedActions()
+        let m = RunDetailModel(runID: "k-check", actions: { api })
+        let before = run(Fixtures.runRunningCheck)
+        await m.cancel(before)
+        #expect(!m.cancelControls(for: before).enabled)
+        // The runner's next heartbeat: still running.
+        var after = before
+        after.live?.seen = try! APITime(parsing: "2026-12-15T14:07:30Z")
+        let c = m.cancelControls(for: after)
+        #expect(c.shows && c.enabled)
+        #expect(c.notice == NoticeLine(Mark(Symbols.attention, .attention),
+                                       "A cancel was sent, and the run has not ended yet."))
+        await m.cancel(after)
+        #expect(api.cancelled == ["k-check", "k-check"])
     }
 
     @Test func aCancelThatWorksSaysItWasSent() async {

@@ -80,12 +80,12 @@ public struct OutputControls: Sendable, Hashable {
 
 /// The Cancel button.
 public struct CancelControls: Sendable, Hashable {
-    /// Shown only while the run runs.
+    /// Shown only while the run may run: running, started or unknown.
     public var shows: Bool
     public var title: String
     public var enabled: Bool
     /// serve's words when the cancel failed, or that it was sent; only
-    /// while the run runs.
+    /// while the run may run.
     public var notice: NoticeLine?
 }
 
@@ -215,9 +215,16 @@ public final class RunDetailModel {
 
     // MARK: cancel
 
-    /// Asks serve to cancel the run, while it runs and was sent from here.
+    /// Whether a run may be cancelled from here: sent from this laptop, and
+    /// in a state `allmyram cancel` acts on, one that may still run.
+    static func cancellable(_ run: Run) -> Bool {
+        !run.elsewhere && (run.state == .running || run.state == .started || run.state == .unknown)
+    }
+
+    /// Asks serve to cancel the run, while it may run and was sent from
+    /// here.
     public func cancel(_ run: Run) async {
-        guard cancelState != .cancelling, run.state == .running, !run.elsewhere else { return }
+        guard cancelState != .cancelling, Self.cancellable(run) else { return }
         guard let api = actions() else {
             cancelState = .failed("allmyram serve is not running, so the run cannot be cancelled.")
             return
@@ -226,18 +233,27 @@ public final class RunDetailModel {
         do {
             _ = try await api.cancel(runID)
             cancelState = .sent
+            cancelledAs = run
         } catch {
             cancelState = .failed(Self.words(error))
         }
     }
 
+    /// The run as it was when the last cancel was sent.
+    private var cancelledAs: Run?
+
     public func cancelControls(for run: Run) -> CancelControls {
-        let shows = run.state == .running && !run.elsewhere
+        let shows = Self.cancellable(run)
         switch cancelState {
         case .idle:
             return CancelControls(shows: shows, title: "Cancel Run…", enabled: shows, notice: nil)
         case .cancelling:
             return CancelControls(shows: shows, title: "Cancelling…", enabled: false, notice: nil)
+        case .sent where shows && run != cancelledAs:
+            // News of the run since the cancel, and it has not ended: the
+            // cancel may not have reached it, so it is offered again.
+            return CancelControls(shows: true, title: "Cancel Run…", enabled: true, notice:
+                NoticeLine(Mark(Symbols.attention, .attention), "A cancel was sent, and the run has not ended yet."))
         case .sent:
             return CancelControls(shows: shows, title: "Cancel Run…", enabled: false, notice: shows
                 ? NoticeLine(Mark(Symbols.waiting, .neutral), "Cancelled; waiting for the runner to say it has ended.")

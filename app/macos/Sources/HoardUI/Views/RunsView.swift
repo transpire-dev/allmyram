@@ -139,7 +139,7 @@ struct RunsTable: View {
 }
 
 /// The selected run: its details and usage, its output in pages, and
-/// Cancel while it runs.
+/// Cancel while it may run.
 public struct RunDetailView: View {
     let run: Run?
     let detail: RunDetailModel?
