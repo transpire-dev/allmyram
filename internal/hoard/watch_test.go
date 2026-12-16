@@ -327,16 +327,20 @@ func TestWatchDisconnectedThenConnectedThenSnapshot(t *testing.T) {
 }
 
 // steppedClock is a laptop clock a test moves by hand, safe for Watch's
-// goroutines to read.
+// goroutines to read. Each reading moves it on by tick, as a real clock
+// moves between two readings.
 type steppedClock struct {
-	mu sync.Mutex
-	t  time.Time
+	mu   sync.Mutex
+	t    time.Time
+	tick time.Duration
 }
 
 func (c *steppedClock) now() time.Time {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.t
+	t := c.t
+	c.t = c.t.Add(c.tick)
+	return t
 }
 
 func (c *steppedClock) add(d time.Duration) {
@@ -1245,11 +1249,12 @@ type rereadStep struct {
 }
 
 // watchRereads runs Watch over a stream that sends aSnapshot and then each
-// of steps, with the laptop's files first ex, and returns the events of
-// the steps: want of them, and fails if more come.
-func watchRereads(t *testing.T, ex owner.Expiries, steps []rereadStep, want int) []Event {
+// of steps, with the laptop's files first ex and the laptop's clock moving
+// tick at each reading, and returns the events of the steps: want of them,
+// and fails if more come.
+func watchRereads(t *testing.T, ex owner.Expiries, tick time.Duration, steps []rereadStep, want int) []Event {
 	t.Helper()
-	clock := &steppedClock{t: testNow}
+	clock := &steppedClock{t: testNow, tick: tick}
 	f := &fakeLaptop{sink: "collector", expiries: ex}
 	sent := sinkNow
 	f.follow = func(ctx context.Context, line func([]byte) error) error {
@@ -1299,7 +1304,7 @@ func without(ex owner.Expiries, name string) owner.Expiries {
 
 func TestWatchRereadsTheLaptopsFilesForANewRunner(t *testing.T) {
 	added := func(ex *owner.Expiries) { *ex = pictureEx() }
-	got := watchRereads(t, without(pictureEx(), "charlie"), []rereadStep{{change: added, after: time.Second, beats: []string{"charlie"}}}, 1)
+	got := watchRereads(t, without(pictureEx(), "charlie"), 0, []rereadStep{{change: added, after: time.Second, beats: []string{"charlie"}}}, 1)
 	checkEvents(t, got, EventSnapshot)
 	// The snapshot is the picture's whole health, as the first one is.
 	if c := runnerByName(t, *got[0].Health, "charlie"); c.State != RunnerUp {
@@ -1312,7 +1317,7 @@ func TestWatchRereadsTheLaptopsFilesForANewRunner(t *testing.T) {
 
 func TestWatchRereadsTheLaptopsFilesAtMostOnceAMinute(t *testing.T) {
 	removed := func(ex *owner.Expiries) { *ex = without(pictureEx(), "bravo") }
-	got := watchRereads(t, pictureEx(), []rereadStep{
+	got := watchRereads(t, pictureEx(), 0, []rereadStep{
 		{change: removed, after: 30 * time.Second, beats: []string{"alpha"}},
 		{after: 30 * time.Second, beats: []string{"alpha"}},
 	}, 3)
@@ -1331,7 +1336,7 @@ func TestWatchRereadsARenewedCertificate(t *testing.T) {
 		ex.Runners[0].HostCertExpires = renewed
 		ex.DayKey = renewed
 	}
-	got := watchRereads(t, pictureEx(), []rereadStep{
+	got := watchRereads(t, pictureEx(), 0, []rereadStep{
 		{change: renew, after: 30 * time.Second, beats: []string{"alpha"}},
 		{after: 31 * time.Second, beats: []string{"alpha"}},
 	}, 3)
@@ -1346,11 +1351,45 @@ func TestWatchRereadsARenewedCertificate(t *testing.T) {
 }
 
 func TestWatchUnchangedFilesSendNothing(t *testing.T) {
-	got := watchRereads(t, without(pictureEx(), "charlie"), []rereadStep{
+	// The laptop's clock moves between any two readings, so a runner's age
+	// does too.
+	got := watchRereads(t, without(pictureEx(), "charlie"), time.Millisecond, []rereadStep{
 		{after: 61 * time.Second, beats: []string{"alpha", "charlie"}},
 		{after: time.Second, beats: []string{"charlie"}},
 	}, 1)
 	checkEvents(t, got, "runner alpha up")
+}
+
+// Reading the files again while following one sink does not give the
+// picture the name of another the laptop has since chosen: the stream is
+// still the first one's. The next connection's snapshot takes the new name.
+func TestWatchRereadKeepsTheFollowedSinksName(t *testing.T) {
+	clock := &steppedClock{t: testNow}
+	f := &fakeLaptop{sink: "collector", expiries: pictureEx()}
+	f.follow = func(ctx context.Context, line func([]byte) error) error {
+		if err := sendLines(line, aSnapshot()); err != nil {
+			return err
+		}
+		if err := line([]byte(`{"type":"later"}`)); err != nil {
+			return err
+		}
+		clock.add(61 * time.Second)
+		f.sink = "yankee"
+		f.expiries.DayKey = testNow.Add(20 * time.Hour)
+		if err := sendLines(line, heartbeatLine(beat("alpha", sinkNow.Add(61*time.Second)))); err != nil {
+			return err
+		}
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	h := watchHoard(t, f)
+	h.now = clock.now
+	w := startWatch(t, h)
+	w.next(t)
+	got := w.until(t, isType(EventSnapshot))
+	if name := got[len(got)-1].Health.Sink.Name; name != "collector" {
+		t.Errorf("the snapshot's sink is %q; want collector, the one followed", name)
+	}
 }
 
 // A disconnected event's sink is the SinkStatus Health gives for the same

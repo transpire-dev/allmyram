@@ -278,6 +278,11 @@ func (wl *watchLoop) fromStream(ctx context.Context, item streamItem) error {
 		}
 		wl.disconnected, wl.lastWords = false, ""
 		wl.readLaptop(now)
+		// A new connection: the sink it follows is the one the laptop
+		// names now.
+		if name, err := wl.h.currentSink(); err == nil {
+			wl.p.sinkName = name
+		}
 	}
 	// A heartbeat from a runner the picture does not know, and otherwise
 	// one at most every rereadEvery, has the laptop's files read again; a
@@ -286,12 +291,9 @@ func (wl *watchLoop) fromStream(ctx context.Context, item streamItem) error {
 	reread := item.line.Type == sinkquery.FollowHeartbeat && item.line.Heartbeat != nil &&
 		(!wl.p.knowsRunner(item.line.Heartbeat.Runner) || now.Sub(wl.lastRead) >= rereadEvery)
 	more, save, ask := wl.p.follow(item.line, now)
-	if reread {
-		before := mustMarshal(wl.p.health(now))
-		wl.readLaptop(now)
-		if hl := wl.p.health(now); mustMarshal(hl) != before {
-			more = append(more, Event{Type: EventSnapshot, Time: Time{now}, Health: &hl})
-		}
+	if reread && wl.readLaptop(now) {
+		hl := wl.p.health(now)
+		more = append(more, Event{Type: EventSnapshot, Time: Time{now}, Health: &hl})
 	}
 	wl.save(save)
 	if err := wl.send(ctx, append(events, more...)); err != nil {
@@ -304,23 +306,21 @@ func (wl *watchLoop) fromStream(ctx context.Context, item streamItem) error {
 	return nil
 }
 
-// readLaptop reads the laptop's files and current sink again, for the
-// picture to build its objects from. A failed read keeps what the picture
-// has.
-func (wl *watchLoop) readLaptop(now time.Time) {
+// readLaptop reads the laptop's files again, for the picture to build its
+// objects from, and says whether what they give changed. A failed read
+// keeps what the picture has. The sink's name is left alone: it is the
+// followed sink's until the next connection.
+func (wl *watchLoop) readLaptop(now time.Time) bool {
 	wl.lastRead = now
-	if ex, err := wl.h.laptop.Expiries(); err == nil {
-		wl.p.setExpiries(ex)
+	ex, err := wl.h.laptop.Expiries()
+	if err != nil {
+		return false
 	}
-	if name, err := wl.h.currentSink(); err == nil {
-		wl.p.sinkName = name
-	}
-}
-
-// mustMarshal is h as JSON, which it always is.
-func mustMarshal(h Health) string {
-	b, _ := json.Marshal(h)
-	return string(b)
+	// As JSON, so equal times read from the files twice compare equal.
+	before, _ := json.Marshal(wl.p.ex)
+	after, _ := json.Marshal(ex)
+	wl.p.setExpiries(ex)
+	return string(before) != string(after)
 }
 
 // askEndings asks the sink's runs query how the runs ask ended, at most
