@@ -37,10 +37,10 @@ public struct RunsView: View {
                         }
                     }
             }
-            .frame(minWidth: 740, idealWidth: 800, maxWidth: .infinity)
+            .frame(minWidth: 780, idealWidth: 860, maxWidth: .infinity)
 
             RunDetailView(run: runs.selectedRun, detail: runs.detail, clock: clock)
-                .frame(minWidth: 360, idealWidth: 420, maxWidth: 640, maxHeight: .infinity)
+                .frame(minWidth: 360, idealWidth: 400, maxWidth: 640, maxHeight: .infinity)
         }
     }
 
@@ -85,16 +85,17 @@ struct RunsTable: View {
     var body: some View {
         Table(rows, selection: $selection) {
             TableColumn("When") { r in
-                Text(r.when).monospacedDigit()
+                Text(r.when).monospacedDigit().help(r.when)
             }
-            .width(min: 40, ideal: 42, max: 110)
-            TableColumn("Repository") { r in
+            // Wide enough at most for "2026-12-31 23:54 GMT+9".
+            .width(min: 60, ideal: 104, max: 200)
+            TableColumn("Repo") { r in
                 Text(r.repo)
                     .italic(r.elsewhere)
                     .foregroundStyle(r.elsewhere ? .secondary : .primary)
                     .help(r.repoPath ?? "")
             }
-            .width(min: 60, ideal: 76)
+            .width(min: 56, ideal: 60)
             TableColumn("Command") { r in
                 Text(r.command)
                     .italic(r.elsewhere)
@@ -102,9 +103,9 @@ struct RunsTable: View {
                     .truncationMode(.middle)
                     .help(r.command)
             }
-            .width(min: 90, ideal: 150)
+            .width(min: 90, ideal: 126)
             TableColumn("Runner") { r in Text(r.runner) }
-                .width(min: 44, ideal: 54)
+                .width(min: 44, ideal: 50)
             TableColumn("State") { r in
                 HStack(spacing: 5) {
                     MarkImage(r.mark)
@@ -112,15 +113,15 @@ struct RunsTable: View {
                 }
                 .help(r.state)
             }
-            .width(min: 90, ideal: 158)
+            .width(min: 90, ideal: 172)
             TableColumn("Duration") { r in
                 Text(r.duration).monospacedDigit().frame(maxWidth: .infinity, alignment: .trailing)
             }
-            .width(min: 50, ideal: 56)
+            .width(min: 50, ideal: 52)
             TableColumn("Peak memory") { r in
                 Text(r.memory).monospacedDigit().frame(maxWidth: .infinity, alignment: .trailing)
             }
-            .width(min: 70, ideal: 84)
+            .width(min: 70, ideal: 86)
         }
         .tableStyle(.inset(alternatesRowBackgrounds: true))
     }

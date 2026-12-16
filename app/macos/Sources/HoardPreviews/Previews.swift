@@ -66,9 +66,12 @@ struct Previews {
         func picture(_ store: HoardStore, _ serve: ServeCondition = .ready(version: "v0.9.0")) -> HoardPicture {
             HoardPicture(health: store.health, runs: store.runs, freshness: store.freshness, serve: serve)
         }
-        func menu(_ name: String, _ p: HoardPicture) -> Scene {
-            Scene(name: "menu-\(name)", size: nil, view: AnyView(MenuPreview(content: MenuContent(p, clock))))
+        func menu(_ name: String, _ p: HoardPicture, at c: ViewClock = clock) -> Scene {
+            Scene(name: "menu-\(name)", size: nil, view: AnyView(MenuPreview(content: MenuContent(p, c))))
         }
+        // Twelve minutes after the stale picture was last live.
+        let later = ViewClock(now: clock.now.addingTimeInterval(720), timeZone: clock.timeZone)
+        let losAngeles = ViewClock(now: clock.now, timeZone: TimeZone(identifier: "America/Los_Angeles")!)
         let allWell = Fixtures.store(health: Fixtures.healthAllWell, runs: Fixtures.runsAllWell)
         let attention = Fixtures.store(health: Fixtures.healthAttention, runs: Fixtures.runsAllWell)
         let wrong = Fixtures.store(health: Fixtures.healthWrong, runs: Fixtures.runsWrong)
@@ -79,13 +82,20 @@ struct Previews {
             menu("all-well", picture(allWell)),
             menu("needs-attention", picture(attention)),
             menu("wrong", picture(wrong)),
-            menu("stale", picture(stale)),
+            menu("wrong-los-angeles", picture(wrong), at: losAngeles),
+            menu("stale", picture(stale), at: later),
             menu("not-found", HoardPicture(health: nil, runs: [], freshness: .waiting,
                                            serve: .notFound(searched: "/usr/bin:/bin:/usr/sbin:/sbin"))),
             menu("no-serve-yet", HoardPicture(health: nil, runs: [], freshness: .serveLost("x"), serve: ServeCondition(
                 .exited(status: 2, reason: "it exited before it was ready",
                         said: #"allmyram: unknown command "serve""#, restartIn: .seconds(8))))),
         ]
+
+        // A run sent from elsewhere, selected: no output or cancel here.
+        let elsewhere = appModel(Fixtures.store(health: Fixtures.healthAllWell, runs: Fixtures.runsAllWell))
+        elsewhere.runs.select("r-00000000000000e1")
+        scenes.append(Scene(name: "runs-elsewhere-run", size: windowSize,
+                            view: AnyView(HoardWindow(model: elsewhere, clock: clock))))
 
         // Runs, with a failed run selected and two pages of its output read.
         let failed = appModel(Fixtures.store(health: Fixtures.healthAllWell, runs: Fixtures.runsAllWell))

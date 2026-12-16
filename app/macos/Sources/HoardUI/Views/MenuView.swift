@@ -28,7 +28,7 @@ public struct MenuView: View {
     let content: MenuContent
     let actions: MenuActions
 
-    public static let width: CGFloat = 400
+    public static let width: CGFloat = 440
 
     public init(_ content: MenuContent, actions: MenuActions) {
         self.content = content
@@ -52,19 +52,25 @@ public struct MenuView: View {
                 if let empty = content.runnersEmpty {
                     placeholder(empty)
                 } else {
-                    Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 5) {
+                    // Mark and name are columns; the rest of each row is its
+                    // own, so a long sentence on one row widens no column.
+                    Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 10, verticalSpacing: 5) {
                         ForEach(content.runners) { r in
                             GridRow {
                                 MarkImage(r.mark).frame(width: 18)
                                 Text(r.name).fontWeight(.medium)
-                                Text(r.activity)
                                     .foregroundStyle(r.dimmed ? .secondary : .primary)
-                                    .gridCellColumns(r.memory == nil ? 2 : 1)
-                                if let m = r.memory {
-                                    Text(m)
-                                        .foregroundStyle(.secondary)
-                                        .monospacedDigit()
-                                        .gridColumnAlignment(.trailing)
+                                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                                    Text(r.activity)
+                                        .foregroundStyle(r.dimmed ? .secondary : .primary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                    Spacer(minLength: 0)
+                                    if let m = r.memory {
+                                        Text(m)
+                                            .foregroundStyle(.secondary)
+                                            .monospacedDigit()
+                                            .fixedSize()
+                                    }
                                 }
                             }
                             .accessibilityElement(children: .combine)
