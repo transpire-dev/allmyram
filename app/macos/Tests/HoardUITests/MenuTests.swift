@@ -179,7 +179,13 @@ import Testing
         let h = Fixtures.health(verdict: "attention", problems: [("attention", "the sink did not answer: busy")],
                                 runners: [Fixtures.runner("alpha", state: nil, lastHeartbeat: nil, age: nil, hoardable: nil)],
                                 sinkAnswered: false, sinkError: "busy")
-        #expect(MenuContent(picture(h, runs: []), clock).runningEmpty == "Not known: the sink did not answer")
+        #expect(MenuContent(picture(h, runs: []), clock).runningEmpty == "Not known: busy")
+        let noSink = Fixtures.decode(Health.self, Fixtures.health(verdict: "ok", problems: [], runners: []))
+        var p = picture(Fixtures.healthAllWell, runs: [])
+        p.health = noSink
+        p.health?.sink.status = Fixtures.decode(SinkStatus.self,
+            #"{"asked":false,"answered":false,"day_key_busy":false,"skipped":"the laptop has no sink"}"#)
+        #expect(MenuContent(p, clock).runningEmpty == "Not known: the laptop has no sink")
     }
 
     @Test func everySymbolExists() {

@@ -8,16 +8,19 @@ import SwiftUI
 public struct RunsView: View {
     @Bindable var runs: RunsModel
     let warnings: [String]
-    let clock: ViewClock
+    let fixedClock: ViewClock?
 
-    public init(runs: RunsModel, warnings: [String], clock: ViewClock) {
+    /// `clock` nil draws for the moment each change of the runs redraws
+    /// this view; previews give a fixed one.
+    public init(runs: RunsModel, warnings: [String], clock: ViewClock?) {
         self.runs = runs
         self.warnings = warnings
-        self.clock = clock
+        self.fixedClock = clock
     }
 
     public var body: some View {
-        HSplitView {
+        let clock = fixedClock ?? ViewClock()
+        return HSplitView {
             VStack(spacing: 0) {
                 filters
                 ForEach(warnings, id: \.self) { w in

@@ -102,9 +102,6 @@ public final class RunDetailModel {
     public private(set) var loading = false
     public private(set) var outputError: String?
     public private(set) var cancelState: CancelState = .idle
-    /// Whether the run was still going on when the last page was asked for:
-    /// that page's `more: false` said nothing of what it printed after.
-    public private(set) var readWhileGoingOn = false
 
     public enum CancelState: Sendable, Hashable {
         case idle, cancelling, sent
@@ -124,7 +121,6 @@ public final class RunDetailModel {
     /// read. Does nothing while a read is under way.
     public func loadOutput(for run: Run) async {
         guard !loading else { return }
-        readWhileGoingOn = Self.goingOn(run)
         guard let api = actions() else {
             outputError = "allmyram serve is not running, so the output cannot be read."
             return
@@ -178,24 +174,21 @@ public final class RunDetailModel {
         } else {
             note = nil
         }
-        // A run going on may have printed more since; so may one that has
-        // ended since the last page was read.
-        let goingOn = Self.goingOn(run) || readWhileGoingOn
-        if more {
-            return OutputControls(shows: true, title: loading ? "Loading…" : "Load more", enabled: !loading, note: note)
+        let title: String
+        if outputError != nil {
+            // A failed read is tried again from the same cursor.
+            title = "Try again"
+        } else if more {
+            title = "Load more"
+        } else if pagesRead > 0 {
+            // `more: false` covers only what had reached the sink: a run
+            // going on prints more, and an ended run's last frames may
+            // arrive after its ending.
+            title = "Load newer output"
+        } else {
+            return OutputControls(shows: false, title: "", enabled: false, note: note)
         }
-        if pagesRead > 0 && goingOn {
-            // The run may have printed more since.
-            return OutputControls(shows: true, title: loading ? "Loading…" : "Load newer output", enabled: !loading, note: note)
-        }
-        if pagesRead == 0 && outputError != nil {
-            return OutputControls(shows: true, title: loading ? "Loading…" : "Try again", enabled: !loading, note: note)
-        }
-        return OutputControls(shows: false, title: "", enabled: false, note: note)
-    }
-
-    static func goingOn(_ run: Run) -> Bool {
-        run.state == .running || run.state == .unknown || run.state == .started
+        return OutputControls(shows: true, title: loading ? "Loading…" : title, enabled: !loading, note: note)
     }
 
     // MARK: cancel

@@ -242,7 +242,8 @@ import Testing
         #expect(api.asked.last == OutputCursor(stdout: 250, stderr: 141))
         #expect(m.blocks.count == 3)
         #expect(m.blocks[2].text.hasSuffix("FAIL\n"))
-        #expect(m.outputControls(for: failed).shows == false)
+        // Late frames may still reach the sink after the ending.
+        #expect(m.outputControls(for: failed).title == "Load newer output")
     }
 
     @Test func aRunningRunOffersNewerOutputOnceReadToTheEnd() async {
@@ -252,18 +253,18 @@ import Testing
         #expect(m.outputControls(for: run(Fixtures.runRunningCheck)).title == "Load newer output")
     }
 
-    @Test func aRunThatEndedSinceTheLastReadOffersOneMoreRead() async {
-        let empty = Fixtures.decode(OutputAnswer.self, #"{"frames":[],"more":false}"#)
-        let api = FixedActions(pages: [secondPage, empty])
+    @Test func aFailedReadAfterOutputWasReadCanBeTriedAgainFromTheSameCursor() async {
+        let api = FixedActions(pages: [secondPage])
         let m = RunDetailModel(runID: "k-check", actions: { api })
-        let running = run(Fixtures.runRunningCheck)
-        var ended = running
-        ended.state = .ended
-        await m.loadOutput(for: running)
-        #expect(m.outputControls(for: ended).title == "Load newer output")
-        await m.loadOutput(for: ended)
+        let r = run(Fixtures.runRunningCheck)
+        await m.loadOutput(for: r)
+        await m.loadOutput(for: r)
+        let c = m.outputControls(for: r)
+        #expect(c.title == "Try again")
+        #expect(c.note == "run \"k-check\": no output")
+        // The failed read asked from where the first page ended, as a retry will.
         #expect(api.asked.count == 2)
-        #expect(!m.outputControls(for: ended).shows)
+        #expect(api.asked.last == m.cursor)
     }
 
     @Test func aReadThatFailsShowsServesWordsAndOffersToTryAgain() async {

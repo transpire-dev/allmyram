@@ -97,7 +97,8 @@ public struct MenuContent: Sendable, Hashable {
         if running.isEmpty {
             if let h = p.health {
                 if !h.sink.status.answered {
-                    runningEmpty = "Not known: the sink did not answer"
+                    let st = h.sink.status
+                    runningEmpty = "Not known: " + ((st.asked ? st.error : st.skipped) ?? "the sink did not answer")
                 } else if h.runners.contains(where: { $0.state == .up && !$0.activeRuns.isEmpty }) {
                     // The snapshot lists runs whose run events have not come.
                     runningEmpty = "Runs listed by runners, not known here yet"
