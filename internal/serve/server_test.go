@@ -339,11 +339,16 @@ func TestEventsThroughTheServer(t *testing.T) {
 		{"a plain GET", http.MethodGet, nil, http.StatusBadRequest, ""},
 		{"a HEAD", http.MethodHead, nil, http.StatusMethodNotAllowed, "GET"},
 		{"a HEAD asking to upgrade", http.MethodHead, upgradeHeader("13"), http.StatusMethodNotAllowed, "GET"},
+		{"a HEAD with a parameter", http.MethodHead, nil, http.StatusMethodNotAllowed, "GET"},
 		{"a POST asking to upgrade", http.MethodPost, upgradeHeader("13"), http.StatusMethodNotAllowed, "GET"},
 		{"another WebSocket version", http.MethodGet, upgradeHeader("8"), http.StatusBadRequest, ""},
 		{"no WebSocket key", http.MethodGet, func() http.Header { h := upgradeHeader("13"); h.Del("Sec-WebSocket-Key"); return h }(), http.StatusBadRequest, ""},
 	} {
-		status, header, body := sv.do(r.method, "/v1/events", func(req *http.Request) {
+		path := "/v1/events"
+		if strings.HasSuffix(r.name, "a parameter") {
+			path += "?x=1"
+		}
+		status, header, body := sv.do(r.method, path, func(req *http.Request) {
 			for k, v := range r.header {
 				req.Header[k] = v
 			}

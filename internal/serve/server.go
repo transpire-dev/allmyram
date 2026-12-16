@@ -82,8 +82,9 @@ func Listen(addr string) (net.Listener, error) {
 
 // Serve answers requests on ln, which Listen made, and writes the ready
 // line on ready once it is taking them. When ctx ends it stops taking
-// connections, gives requests in flight 2 seconds, stops the events and
-// returns nil. Any other end is an error.
+// connections and ends every request's ctx, gives requests in flight a
+// second while the events stop beside them, and returns nil. Any other end
+// is an error.
 func (s *Server) Serve(ctx context.Context, ln net.Listener, ready io.Writer) error {
 	addr, ok := ln.Addr().(*net.TCPAddr)
 	if !ok {
@@ -250,9 +251,15 @@ func (s *Server) hostAllowed(host string) bool {
 	return false
 }
 
-// handleEventsRequest is GET /v1/events once its parameters are checked:
-// it takes none.
+// handleEventsRequest is GET /v1/events once its method and parameters
+// are checked: it takes GET alone, though its pattern takes HEAD too, and
+// no parameter.
 func (s *Server) handleEventsRequest(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
+		writeError(w, http.StatusMethodNotAllowed, fmt.Sprintf("/v1/events takes GET, not %s", r.Method))
+		return
+	}
 	if _, ok := params(w, r); ok {
 		s.handleEvents(w, r)
 	}
