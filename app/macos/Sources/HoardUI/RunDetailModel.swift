@@ -102,6 +102,11 @@ public final class RunDetailModel {
     public private(set) var loading = false
     public private(set) var outputError: String?
     public private(set) var cancelState: CancelState = .idle
+    /// For each stream, stderr or not, the end of its last frame that the
+    /// next frame may finish: an escape sequence cut short, or a carriage
+    /// return whose newline may come next. It goes before that stream's
+    /// next frame.
+    @ObservationIgnored private var unfinished: [Bool: String] = [:]
 
     public enum CancelState: Sendable, Hashable {
         case idle, cancelling, sent
@@ -150,7 +155,16 @@ public final class RunDetailModel {
         more = page.more
         for f in page.frames {
             let err = f.stream == .stderr
-            let text = Self.plain(f.text)
+            var whole = (unfinished[err] ?? "") + f.text
+            if let i = Self.unfinishedStart(whole) {
+                let scalars = whole.unicodeScalars
+                unfinished[err] = String(String.UnicodeScalarView(scalars[i...]))
+                whole = String(String.UnicodeScalarView(scalars[..<i]))
+            } else {
+                unfinished[err] = nil
+            }
+            let text = Self.plain(whole)
+            if text.isEmpty { continue }
             if let last = blocks.indices.last, blocks[last].stderr == err {
                 blocks[last].append(text)
             } else {
@@ -238,10 +252,34 @@ public final class RunDetailModel {
         return String(describing: error)
     }
 
+    /// Where, at the end of `s`, an escape sequence or a carriage return
+    /// starts that the next frame may finish; nil when `s` ends whole.
+    static func unfinishedStart(_ s: String) -> String.Index? {
+        let u = s.unicodeScalars
+        guard let last = u.last else { return nil }
+        if last == "\r" { return u.index(before: u.endIndex) }
+        guard let esc = u.lastIndex(of: "\u{1B}") else { return nil }
+        let rest = u[u.index(after: esc)...]
+        switch rest.first {
+        case nil:
+            return esc
+        case "["?:
+            // A control sequence ends with its one byte in @ to ~.
+            return rest.dropFirst().contains { (0x40...0x7E).contains($0.value) } ? nil : esc
+        case "]"?:
+            // An operating system command ends with BEL, or with ESC \,
+            // whose ESC would be the last one.
+            return rest.contains("\u{07}") ? nil : esc
+        default:
+            return nil
+        }
+    }
+
     /// Output text without terminal escape sequences, which would show as
     /// junk: colours, cursor moves, and carriage returns before a newline.
     static func plain(_ s: String) -> String {
-        guard s.contains("\u{1B}") || s.contains("\r") else { return s }
+        // By scalar: as a String, "\r\n" is one character, which holds no "\r".
+        guard s.unicodeScalars.contains(where: { $0 == "\u{1B}" || $0 == "\r" }) else { return s }
         var t = s.replacingOccurrences(of: #"\x{1B}\[[0-9;?]*[ -/]*[@-~]"#, with: "", options: .regularExpression)
         t = t.replacingOccurrences(of: #"\x{1B}\][^\x{07}\x{1B}]*(\x{07}|\x{1B}\\)"#, with: "", options: .regularExpression)
         return t.replacingOccurrences(of: "\r\n", with: "\n")

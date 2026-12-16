@@ -306,6 +306,35 @@ import Testing
         #expect(m.blocks.map(\.text) == ["FAIL\ndone\n"])
     }
 
+    /// A page of frames, each (stream, text).
+    static func page(_ frames: [(String, String)]) -> OutputAnswer {
+        let json = frames.map { stream, text in
+            #"{"stream":"\#(stream)","offset":0,"bytes":1,"time":1797343620000000000,"text":\#(String(data: try! JSONEncoder().encode(text), encoding: .utf8)!)}"#
+        }
+        return Fixtures.decode(OutputAnswer.self, #"{"frames":[\#(json.joined(separator: ","))],"more":false}"#)
+    }
+
+    @Test func anEscapeSplitAcrossFramesIsTakenOut() {
+        let m = RunDetailModel(runID: "k", actions: { nil })
+        m.take(Self.page([("stdout", "\u{1B}[3")]))
+        m.take(Self.page([("stdout", "1mred")]))
+        #expect(m.blocks.map(\.text) == ["red"])
+    }
+
+    @Test func aCarriageReturnSplitFromItsNewlineIsTakenOut() {
+        let m = RunDetailModel(runID: "k", actions: { nil })
+        m.take(Self.page([("stdout", "one\r"), ("stdout", "\ntwo\n")]))
+        #expect(m.blocks.map(\.text) == ["one\ntwo\n"])
+    }
+
+    @Test func eachStreamKeepsItsOwnUnfinishedEscape() {
+        let m = RunDetailModel(runID: "k", actions: { nil })
+        m.take(Self.page([("stdout", "a\u{1B}[3"), ("stderr", "warn\u{1B}]0;ti"), ("stdout", "1mb\n")]))
+        m.take(Self.page([("stderr", "tle\u{07}ing\n")]))
+        #expect(m.blocks.map(\.stderr) == [false, true, false, true])
+        #expect(m.blocks.map(\.text) == ["a", "warn", "b\n", "ing\n"])
+    }
+
     @Test func tabStopsAndNewlinesCarryAcrossFramesAndPages() {
         let m = RunDetailModel(runID: "k", actions: { nil })
         func page(_ texts: [String]) -> OutputAnswer {
