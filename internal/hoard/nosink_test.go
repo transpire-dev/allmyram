@@ -43,30 +43,14 @@ func TestNoSinkWithoutAnOwnerKey(t *testing.T) {
 		t.Errorf("Runs' sink = %+v; want %+v", list.Sink, want)
 	}
 
-	first := make(chan Event, 1)
-	watchCtx, stop := context.WithCancel(ctx)
-	defer stop()
-	go h.Watch(watchCtx, func(e Event) error {
-		select {
-		case first <- e:
-		default:
-		}
-		return nil
-	}, testWarn{t})
-	select {
-	case e := <-first:
-		if e.Type != EventDisconnected || e.Error != ErrNoSink.Error() || e.Sink == nil || *e.Sink != want {
-			t.Errorf("Watch's first event = %+v (sink %+v); want disconnected: %s", e, e.Sink, ErrNoSink)
-		}
-	case <-ctx.Done():
-		t.Fatal("Watch sent no event")
+	w := startWatch(t, h)
+	if e := w.next(t); e.Type != EventDisconnected || e.Error != ErrNoSink.Error() || e.Sink == nil || *e.Sink != want {
+		t.Errorf("Watch's first event = %+v (sink %+v); want disconnected: %s", e, e.Sink, ErrNoSink)
 	}
-}
-
-// testWarn fails the test on any warning.
-type testWarn struct{ t *testing.T }
-
-func (w testWarn) Write(p []byte) (int, error) {
-	w.t.Errorf("unexpected warning: %q", p)
-	return len(p), nil
+	if err := w.stop(t); err != nil {
+		t.Errorf("Watch = %v; want nil", err)
+	}
+	if warned := w.warn.String(); warned != "" {
+		t.Errorf("warnings %q; want none", warned)
+	}
 }
