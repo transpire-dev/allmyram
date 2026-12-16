@@ -1565,3 +1565,61 @@ func TestWatchSnapshotsKeepRunsOnARunnerTheLaptopLacks(t *testing.T) {
 	checkEvents(t, got, "runner alpha lost", "run "+rid(1)+" unknown", EventSnapshot, "run "+rid(5)+" running")
 	w.quiet(t, 100*time.Millisecond)
 }
+
+// A new connection's snapshot still lists a run on a runner the laptop's
+// files lack, and that run is sent again after it: the viewer drops the
+// runs no snapshot runner lists, so it would drop this one.
+func TestWatchReconnectResendsRunsOnARunnerTheLaptopLacks(t *testing.T) {
+	first := snapshotLine(sinkNow, sinkNow.Add(-time.Hour), beat("alpha", sinkNow, hbRun(rid(1))), beat("zulu", sinkNow, hbRun(rid(5))))
+	tries := &followTries{try: func(n int, ctx context.Context, line func([]byte) error) error {
+		if n == 1 {
+			if err := sendLines(line, first); err != nil {
+				return err
+			}
+			return errors.New("lost")
+		}
+		return followWith(first)(ctx, line)
+	}}
+	f := &fakeLaptop{sink: "collector", expiries: pictureEx(), follow: tries.follow}
+	h := watchHoard(t, f)
+	recordedPauses(h)
+	w := startWatch(t, h)
+	got := w.until(t, isRun(rid(5), StateRunning))
+	checkEvents(t, got, EventSnapshot, "run "+rid(1)+" running", "run "+rid(5)+" running")
+	got = w.until(t, isRun(rid(5), StateRunning))
+	checkEvents(t, got, EventDisconnected, EventConnected, EventSnapshot, "run "+rid(5)+" running")
+	w.quiet(t, 100*time.Millisecond)
+}
+
+// A heartbeat whose reread finds the laptop's files changed sends a
+// snapshot, and after it the runs on runners those files lack.
+func TestWatchRereadResendsRunsOnARunnerTheLaptopLacks(t *testing.T) {
+	f := &fakeLaptop{sink: "collector", expiries: without(pictureEx(), "charlie")}
+	f.follow = func(ctx context.Context, line func([]byte) error) error {
+		err := sendLines(line, snapshotLine(sinkNow, sinkNow.Add(-time.Hour), beat("alpha", sinkNow), beat("zulu", sinkNow, hbRun(rid(5)))))
+		if err != nil {
+			return err
+		}
+		// A line of a type watch does not know: its handing over waits
+		// until the loop is done with the snapshot, so the files change
+		// while the loop does not read them.
+		if err := line([]byte(`{"type":"later"}`)); err != nil {
+			return err
+		}
+		f.expiries = pictureEx()
+		if err := sendLines(line, heartbeatLine(beat("charlie", sinkNow.Add(time.Second)))); err != nil {
+			return err
+		}
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	w := startWatch(t, watchHoard(t, f))
+	got := w.until(t, isRun(rid(5), StateRunning))
+	checkEvents(t, got, EventSnapshot, "run "+rid(5)+" running")
+	got = w.until(t, isRun(rid(5), StateRunning))
+	checkEvents(t, got, EventSnapshot, "run "+rid(5)+" running")
+	if c := runnerByName(t, *got[0].Health, "charlie"); c.State != RunnerUp {
+		t.Errorf("charlie is %q; want up", c.State)
+	}
+	w.quiet(t, 100*time.Millisecond)
+}
