@@ -71,6 +71,13 @@ number means anything else.
   another `Host`, and any request from a browser page. It exits when its
   standard input closes, so it stops with the viewer that started it.
   [The hoard over HTTP](docs/reference/serve-api.md) is its contract.
+- **A Mac app, Hoard**, in `app/macos`: a menu bar item that shows the
+  hoard's state and what is running, and a window with the runs, each
+  run's details and output, and the runners. It can cancel a run, copy a
+  run as JSON, copy or save its output, open the output in a window of
+  its own with find, and notify when a run fails or a long one ends. It
+  starts `allmyram serve` and shows only what `serve` tells it. Build it
+  with `just app`; it is signed ad hoc and not distributed.
 - `runs`, `hoard` and `sink-query` never prompt for Touch ID. When an
   expired day key stops them asking the sink, `runs` and `hoard` leave the
   sink out and `sink-query` exits 1, each naming `allmyram renew-day-key`.

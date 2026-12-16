@@ -19,8 +19,7 @@ merges, so none are listed; git history keeps them.
 - [Acceptance: the sink's queries, `runs` and `hoard` on three runners and the sink](../acceptance/sink-queries-and-hoard.md) (2026-12-15)
 - [Acceptance: `follow` and `allmyram watch` on three runners and the sink](../acceptance/follow-and-watch.md) (2026-12-15)
 - [Acceptance: `allmyram serve` on the laptop, one runner and the sink](../acceptance/serve.md) (2026-12-16)
-- [The API over HTTP: `allmyram serve`](specs/2026-12-15-serve-api-design.md) (2026-12-15; part 4; draft)
-- [Plan: `serve` and the Mac app](plans/2026-12-15-serve-and-app.md) (2026-12-15; parts 4 and 5)
+- [The API over HTTP: `allmyram serve`](specs/2026-12-15-serve-api-design.md) (2026-12-15; part 4)
 
 ## Client tunnel sharing
 
