@@ -62,10 +62,10 @@ number means anything else.
   connection a command has closed: once it sees the close, it releases the
   connection when the other end has sent nothing for 5 s. A write to the
   other end that has not finished in 60 s ends the connection too, since
-  while it waits the tunnel cannot see the command close. A stale tailcat
-  Client, one a dial has failed through, is then replaced when no other
-  command is still using it. Before,
-  the tunnel could refuse that runner or sink for minutes, by estimate about
+  while it waits the tunnel cannot see the command close. A tailcat Client
+  still marked stale (a dial through it failed and nothing has come back
+  through it since) is then closed when its last connection ends, and the
+  next dial makes a new one. Before, the tunnel could refuse that runner or sink for minutes, by estimate about
   18 when an upload had filled the buffers.
   [The tunnel's acceptance record](docs/acceptance/client-tunnel.md) has
   the details.
