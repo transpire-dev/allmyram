@@ -171,6 +171,12 @@ public struct SinkStatus: Codable, Hashable, Sendable {
 
     /// A reader warns only when the sink was asked and did not answer.
     public var shouldWarn: Bool { asked && !answered }
+
+    /// `skipped`'s words when the laptop has no sink (hoard.ErrNoSink).
+    public static let noSinkWords = "the laptop has no sink"
+
+    /// The sink was not asked because the laptop has none.
+    public var laptopHasNoSink: Bool { !asked && skipped == Self.noSinkWords }
 }
 
 public struct Run: Codable, Hashable, Sendable, Identifiable {

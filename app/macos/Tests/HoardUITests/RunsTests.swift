@@ -183,6 +183,8 @@ import Testing
                                            detail: "the event stream closed"))
         #expect(m.runsNotice == Verdicts.notLive(m.picture))
         #expect(!m.runsLive)
+        m.store.apply(Fixtures.event("disconnected", #""error":"the laptop has no sink","sink":{"asked":false,"answered":false,"day_key_busy":false,"skipped":"the laptop has no sink"}"#))
+        #expect(m.runsNotice?.text == "This laptop has no sink: showing its own runs only")
     }
 
     @Test func warningsSayWhatTheListMayLack() {

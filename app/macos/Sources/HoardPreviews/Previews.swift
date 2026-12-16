@@ -91,6 +91,26 @@ struct Previews {
                         said: #"allmyram: unknown command "serve""#, restartIn: .seconds(8))))),
         ]
 
+        // A laptop with no sink: its own runs only, nothing wrong.
+        let noSink = Fixtures.store(health: Fixtures.health(verdict: "ok", problems: [], runners: []),
+                                    runs: [Fixtures.runPassed, Fixtures.runFailed])
+        noSink.apply(Fixtures.event("disconnected", #""error":"the laptop has no sink","sink":{"asked":false,"answered":false,"day_key_busy":false,"skipped":"the laptop has no sink"}"#))
+        scenes.append(menu("no-sink", picture(noSink)))
+
+        // A runner up, the sink lost from the start: one line, not two.
+        let lostAtStart = HoardStore()
+        _ = lostAtStart.applyHealth(Fixtures.decode(Health.self, Fixtures.health(
+            verdict: "attention", problems: [("attention", "the sink did not answer: no route to host")],
+            runners: [Fixtures.runner("alpha", state: nil, lastHeartbeat: nil, age: nil, hoardable: nil)],
+            sinkAnswered: false, sinkError: "no route to host")), asked: lostAtStart.beginHealth())
+        lostAtStart.apply(Fixtures.event("disconnected", #""error":"sink \"collector\": no route to host","sink":{"name":"collector","asked":true,"answered":false,"day_key_busy":false,"error":"no route to host"}"#))
+        scenes.append(menu("sink-lost-at-start", picture(lostAtStart)))
+
+        // An allmyram that cannot be launched: tried again.
+        scenes.append(menu("cannot-launch", HoardPicture(health: nil, runs: [], freshness: .waiting, serve: ServeCondition(
+            .exited(status: -1, reason: "/opt/tools/allmyram could not be started: bad CPU type in executable",
+                    said: nil, restartIn: .seconds(4))))))
+
         // A run sent from elsewhere, selected: no output or cancel here.
         let elsewhere = appModel(Fixtures.store(health: Fixtures.healthAllWell, runs: Fixtures.runsAllWell))
         elsewhere.runs.select("r-00000000000000e1")

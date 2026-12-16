@@ -18,6 +18,10 @@ public enum ServeCondition: Sendable, Hashable {
     /// It cannot be started; it is not tried again until the settings
     /// change.
     case failed(String)
+    /// The executable was found but could not be launched, as when it is
+    /// for another CPU; it is tried again after `retryIn`, and Settings is
+    /// where to point at another.
+    case launchFailed(String, retryIn: Duration)
 
     /// From what `HoardSession` last saw.
     public init(_ update: ServeUpdate?) {
@@ -25,10 +29,11 @@ public enum ServeCondition: Sendable, Hashable {
         case nil: self = .notStarted
         case .starting?: self = .starting
         case .ready(let r)?: self = .ready(version: r.version)
-        case .exited(-1, let reason, _, _)?:
+        case .exited(-1, let reason, _, let retryIn)?:
             // ServeProcess's status for a child that could not be launched
-            // at all: the path is wrong, so Settings is where to fix it.
-            self = .failed(reason)
+            // at all. ServeProcess tries it again with backoff, as when it
+            // exits; the path is likely wrong, so Settings is offered.
+            self = .launchFailed(reason, retryIn: retryIn)
         case .exited(let status, let reason, let said, _)?:
             self = .restarting(reason: "exit status \(status): \(reason)", said: said)
         case .failed(let why)?: self = .failed(why)
@@ -69,6 +74,13 @@ public struct HoardPicture: Sendable, Hashable {
     public var isLive: Bool {
         guard case .ready = serve else { return false }
         return freshness == .live
+    }
+
+    /// Whether serve is ready and its stream says the laptop has no sink:
+    /// nothing is lost, there is only the laptop's own ledger to show.
+    public var hasNoSink: Bool {
+        guard case .ready = serve, case .sinkLost(_, let sink?) = freshness else { return false }
+        return sink.laptopHasNoSink
     }
 }
 
@@ -120,7 +132,15 @@ public enum Verdicts {
 
     /// The lines saying what is wrong; empty when nothing is.
     public static func lines(_ p: HoardPicture) -> [NoticeLine] {
-        var lines = (p.health?.problems ?? []).map { problem in
+        var problems = p.health?.problems ?? []
+        if case .sinkLost = p.freshness, p.health?.sink.status.shouldWarn == true,
+           let i = problems.lastIndex(where: { $0.level == .attention }) {
+            // "Not live: lost the sink" says it already. serve lists the
+            // sink not answering last of all, as hoard-json.md says, and
+            // only when it was asked and did not answer.
+            problems.remove(at: i)
+        }
+        var lines = problems.map { problem in
             NoticeLine(problem.level == .wrong ? Mark(Symbols.wrong, .wrong) : Mark(Symbols.attention, .attention),
                        problem.text)
         }
@@ -128,7 +148,21 @@ public enum Verdicts {
         return lines
     }
 
-    /// Why the picture is not live, or nil when it is.
+    /// The menu's and the window's first lines: what is wrong, and that the
+    /// laptop has no sink; "All well" when neither.
+    public static func headline(_ p: HoardPicture) -> [NoticeLine] {
+        let all = lines(p) + [note(p)].compactMap { $0 }
+        return all.isEmpty ? [NoticeLine(Mark(Symbols.allWell, .ok), "All well")] : all
+    }
+
+    /// A plain line, not counted as a thing wrong: the laptop has no sink,
+    /// so only its own runs are known.
+    public static func note(_ p: HoardPicture) -> NoticeLine? {
+        p.hasNoSink ? NoticeLine(Mark(Symbols.noSink, .neutral), "This laptop has no sink: showing its own runs only") : nil
+    }
+
+    /// Why the picture is not live, or nil when it is, or when the laptop
+    /// has no sink and so nothing to follow.
     public static func notLive(_ p: HoardPicture) -> NoticeLine? {
         switch p.serve {
         case .notFound(let searched):
@@ -136,8 +170,12 @@ public enum Verdicts {
                               detail: lookedIn(searched) + "\nSet where it is in Settings.")
         case .failed(let why):
             return NoticeLine(Mark(Symbols.wrong, .wrong), "allmyram serve could not be started", detail: why)
+        case .launchFailed(let why, let retryIn):
+            let seconds = Double(retryIn.components.seconds) + Double(retryIn.components.attoseconds) / 1e18
+            return NoticeLine(Mark(Symbols.wrong, .wrong), "allmyram serve could not be started",
+                              detail: "\(why)\nTrying again in \(Format.duration(seconds)).")
         case .notStarted, .starting:
-            return NoticeLine(Mark(Symbols.waiting, .attention), "Starting allmyram serve…")
+            return starting
         case .restarting(let reason, let said):
             let detail = said.map { "\(reason). It said: \($0)" } ?? reason
             return NoticeLine(Mark(Symbols.stale, .attention), "allmyram serve stopped; starting it again", detail: detail)
@@ -147,12 +185,18 @@ public enum Verdicts {
             case .waiting:
                 return NoticeLine(Mark(Symbols.waiting, .attention), "Waiting for the hoard's first picture")
             case .sinkLost(let error, _):
+                if p.hasNoSink { return nil }
                 return NoticeLine(Mark(Symbols.stale, .attention), "Not live: lost the sink", detail: error)
             case .serveLost(let reason):
+                // With no picture held, nothing was lost: HoardSession marks
+                // the store lost as each serve is ready, the first too.
+                if p.health == nil { return starting }
                 return NoticeLine(Mark(Symbols.stale, .attention), "Not live: lost allmyram serve", detail: reason)
             }
         }
     }
+
+    private static let starting = NoticeLine(Mark(Symbols.waiting, .attention), "Starting allmyram serve…")
 
     public static func badge(_ p: HoardPicture) -> StatusBadge {
         let lines = lines(p)

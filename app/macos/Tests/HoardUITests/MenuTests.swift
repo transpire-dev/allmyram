@@ -158,13 +158,65 @@ import Testing
         #expect(m.offersSettings)
     }
 
-    @Test func aChildThatCouldNotBeLaunchedOffersSettings() {
+    @Test func aChildThatCouldNotBeLaunchedOffersSettingsAndSaysItIsTriedAgain() {
         let serve = ServeCondition(.exited(status: -1, reason: "/x/allmyram could not be started: bad CPU type",
                                            said: nil, restartIn: .seconds(2)))
         let m = MenuContent(HoardPicture(health: nil, runs: [], freshness: .waiting, serve: serve), clock)
         #expect(m.headline.map(\.text) == ["allmyram serve could not be started"])
-        #expect(m.headline[0].detail == "/x/allmyram could not be started: bad CPU type")
+        #expect(m.headline[0].detail == "/x/allmyram could not be started: bad CPU type\nTrying again in 2s.")
+        #expect(m.headline[0].mark == Mark(Symbols.wrong, .wrong))
         #expect(m.offersSettings)
+        let o = HoardOverview(HoardPicture(health: nil, runs: [], freshness: .waiting, serve: serve), clock)
+        #expect(o.serve == "allmyram serve could not be started; trying again")
+    }
+
+    @Test func aSinkLostAtStartIsOneLineNotTwo() {
+        // GET /v1/hoard said the sink did not answer, and so did the stream.
+        let h = Fixtures.health(verdict: "attention",
+                                problems: [("attention", "alpha's certificate expires in 3 days"),
+                                           ("attention", "the sink did not answer: no route to host")],
+                                runners: [Fixtures.runner("alpha", state: nil, lastHeartbeat: nil, age: nil, hoardable: nil)],
+                                sinkAnswered: false, sinkError: "no route to host")
+        let s = HoardStore()
+        _ = s.applyHealth(Fixtures.decode(Health.self, h), asked: s.beginHealth())
+        s.apply(Fixtures.event("disconnected", #""error":"no route to host","sink":{"name":"collector","asked":true,"answered":false,"day_key_busy":false,"error":"no route to host"}"#))
+        let m = MenuContent(HoardPicture(health: s.health, runs: [], freshness: s.freshness, serve: ready), clock)
+        #expect(m.headline.map(\.text) == ["alpha's certificate expires in 3 days", "Not live: lost the sink"])
+        #expect(m.badge.count == 2)
+        // While the picture is live the sink's problem is the only line for it.
+        let live = MenuContent(HoardPicture(health: s.health, runs: [], freshness: .live, serve: ready), clock)
+        #expect(live.headline.map(\.text) == ["alpha's certificate expires in 3 days", "the sink did not answer: no route to host"])
+    }
+
+    @Test func beforeAnyPictureANewServeIsStartingNotLost() {
+        // HoardSession marks the store lost when a serve is ready, so a
+        // later serve's picture is known to be old until its snapshot.
+        let p = HoardPicture(health: nil, runs: [], freshness: .serveLost("waiting for the new serve's first snapshot"),
+                             serve: ready)
+        let m = MenuContent(p, clock)
+        #expect(m.headline == [NoticeLine(Mark(Symbols.waiting, .attention), "Starting allmyram serve…")])
+    }
+
+    @Test func aLaptopWithNoSinkIsOnePlainLineAndNotCounted() {
+        let noSink = Fixtures.decode(Health.self, Fixtures.health(verdict: "ok", problems: [], runners: []))
+        let s = HoardStore()
+        var h = noSink
+        h.sink.status = Fixtures.decode(SinkStatus.self,
+            #"{"asked":false,"answered":false,"day_key_busy":false,"skipped":"the laptop has no sink"}"#)
+        _ = s.applyHealth(h, asked: s.beginHealth())
+        s.apply(Fixtures.event("disconnected", #""error":"the laptop has no sink","sink":{"asked":false,"answered":false,"day_key_busy":false,"skipped":"the laptop has no sink"}"#))
+        let p = HoardPicture(health: s.health, runs: [], freshness: s.freshness, serve: ready)
+        let m = MenuContent(p, clock)
+        let line = NoticeLine(Mark(Symbols.noSink, .neutral), "This laptop has no sink: showing its own runs only")
+        #expect(m.headline == [line])
+        #expect(m.badge.state == .allWell)
+        #expect(m.badge.count == nil)
+        #expect(Verdicts.lines(p).isEmpty)
+        #expect(Verdicts.notLive(p) == nil)
+        #expect(HoardOverview(p, clock).headline == [line])
+        #expect(m.runnersHeading == "Runners")
+        // Its own shape.
+        #expect(Symbols.all.filter { $0 == Symbols.noSink }.count == 1)
     }
 
     @Test func waitingForTheFirstPicture() {

@@ -66,8 +66,8 @@ public final class AppModel {
     public var runsWarnings: [String] { runs.warnings(runsError: link?.runsError) }
 
     /// Said above the runs while the picture is not live, as the menu says
-    /// it; nil while it is.
-    public var runsNotice: NoticeLine? { Verdicts.notLive(picture) }
+    /// it, or that the laptop has no sink; nil while it is live.
+    public var runsNotice: NoticeLine? { Verdicts.notLive(picture) ?? Verdicts.note(picture) }
 
     /// Whether the runs are followed live, so a running run's time grows.
     public var runsLive: Bool { picture.isLive }

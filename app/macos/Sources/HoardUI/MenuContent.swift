@@ -87,15 +87,15 @@ public struct MenuContent: Sendable, Hashable {
 
     public init(_ p: HoardPicture, _ clock: ViewClock) {
         badge = Verdicts.badge(p)
-        let lines = Verdicts.lines(p)
-        headline = lines.isEmpty ? [NoticeLine(Mark(Symbols.allWell, .ok), "All well")] : lines
+        headline = Verdicts.headline(p)
         switch p.serve {
-        case .notFound, .failed: offersSettings = true
+        case .notFound, .failed, .launchFailed: offersSettings = true
         default: offersSettings = false
         }
 
         let live = p.isLive
-        let asOf = live || p.health == nil ? "" : p.newestNews.map { ", as of \(Format.clock($0.date, clock))" } ?? ""
+        // A laptop with no sink has nothing to follow, so nothing is old.
+        let asOf = live || p.hasNoSink || p.health == nil ? "" : p.newestNews.map { ", as of \(Format.clock($0.date, clock))" } ?? ""
         runnersHeading = "Runners" + asOf
         runningHeading = "Running now" + asOf
 

@@ -100,7 +100,7 @@ public struct HoardOverview: Sendable, Hashable {
 
     public init(_ p: HoardPicture, _ clock: ViewClock) {
         problems = Verdicts.lines(p)
-        headline = problems.isEmpty ? [NoticeLine(Mark(Symbols.allWell, .ok), "All well")] : problems
+        headline = Verdicts.headline(p)
         let live = p.isLive
         if p.health != nil, let t = p.newestNews {
             asOf = (live ? "Live, as of " : "Not live; as of ") + Format.clock(t.date, clock)
@@ -136,6 +136,7 @@ public struct HoardOverview: Sendable, Hashable {
         case .notStarted, .starting: serve = "allmyram serve starting"
         case .restarting: serve = "allmyram serve stopped; starting it again"
         case .failed: serve = "allmyram serve could not be started"
+        case .launchFailed: serve = "allmyram serve could not be started; trying again"
         }
     }
 }

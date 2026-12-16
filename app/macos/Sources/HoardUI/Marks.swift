@@ -49,9 +49,11 @@ public enum Symbols {
     public static let ended = "stop.circle"
     // The sink and certificates.
     public static let sink = "tray.full"
+    /// A laptop with no sink: its own runs only.
+    public static let noSink = "laptopcomputer"
     public static let certificate = "checkmark.seal"
 
     public static let all = [allWell, attention, wrong, stale, waiting, notFound, runnerUp, runnerQuiet,
                              runnerLost, runnerUnheard, running, unknown, started, noReply, passed, failed,
-                             cancelled, ended, sink, certificate]
+                             cancelled, ended, sink, noSink, certificate]
 }
