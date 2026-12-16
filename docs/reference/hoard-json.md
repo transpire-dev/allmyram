@@ -2,8 +2,9 @@
 
 `allmyram runs --json` prints one `RunList` object and `allmyram hoard
 --json` one `Health` object, each on one line. These are the documents
-`allmyram serve` will serve to the Mac app, as `GET /v1/runs` and `GET
-/v1/hoard`, and this page is the one place their shapes are written down.
+`allmyram serve` serves to the Mac app, as `GET /v1/runs` and `GET
+/v1/hoard` (see [The hoard over HTTP](serve-api.md)), and this page is the
+one place their shapes are written down.
 `allmyram watch` prints the same objects as they change, as a stream of
 [events](#events-allmyram-watch).
 
@@ -167,7 +168,8 @@ connecting notes the certificate it presents.
 
 `allmyram watch` prints the hoard as it changes, one event a line, each a
 JSON object, so a viewer can keep its picture current without asking
-again. `allmyram serve` will send the same events as WebSocket messages.
+again. `allmyram serve` sends the same events as WebSocket messages (see
+[`GET /v1/events`](serve-api.md#get-v1events)).
 Under it, the sink's [`follow`](sink-queries.md#follow) command feeds the
 laptop, and `watch` also reads the laptop's own ledger as it grows. The
 new week's first line compresses and removes the old week's plain file, so
