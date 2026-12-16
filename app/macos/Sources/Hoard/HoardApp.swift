@@ -1,0 +1,158 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
+// The Hoard app: a menu bar item and a window over `allmyram serve`. It
+// starts serve as a child, follows its events, and shows what HoardUI's
+// view models say.
+
+import AppKit
+import HoardKit
+import HoardUI
+import SwiftUI
+
+@main
+struct HoardApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
+
+    var body: some Scene {
+        MenuBarExtra {
+            MenuContentView(model: delegate.model)
+        } label: {
+            StatusLabel(delegate.model.badge)
+        }
+        .menuBarExtraStyle(.window)
+
+        Window("Hoard", id: HoardApp.windowID) {
+            HoardWindow(model: delegate.model, clock: ViewClock())
+        }
+        .defaultSize(width: 1280, height: 760)
+
+        Settings {
+            SettingsView(settings: delegate.model.settings)
+        }
+    }
+
+    static let windowID = "hoard"
+}
+
+/// The menu, with the app's actions.
+struct MenuContentView: View {
+    let model: AppModel
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.openSettings) private var openSettings
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        MenuView(model.menu(ViewClock()), actions: MenuActions(
+            openHoard: {
+                dismiss()
+                openWindow(id: HoardApp.windowID)
+                NSApplication.shared.activate()
+            },
+            openSettings: {
+                dismiss()
+                openSettings()
+                NSApplication.shared.activate()
+            },
+            showRun: { id in
+                model.show(run: id)
+                dismiss()
+                openWindow(id: HoardApp.windowID)
+                NSApplication.shared.activate()
+            },
+            quit: { NSApplication.shared.terminate(nil) }
+        ))
+    }
+}
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    let model: AppModel
+    private var session: HoardSession?
+    private let notifications = Notifications()
+    private var sigterm: DispatchSourceSignal?
+    /// Set when the quit comes from SIGTERM: no question is asked then.
+    private var quittingForSignal = false
+
+    static let pathKey = "allmyramPath"
+
+    override init() {
+        let env = ProcessInfo.processInfo.environment
+        let settings = SettingsModel(path: UserDefaults.standard.string(forKey: Self.pathKey) ?? "",
+                                     environmentPATH: env["PATH"], home: NSHomeDirectory())
+        model = AppModel(store: HoardStore(), settings: settings)
+        super.init()
+        settings.onApply = { [weak self] path in
+            UserDefaults.standard.set(path, forKey: Self.pathKey)
+            self?.restart()
+        }
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        // SIGTERM would end the process without the delegate's quit; route
+        // it through a normal quit so serve is stopped the same way.
+        signal(SIGTERM, SIG_IGN)
+        let source = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+        source.setEventHandler { [weak self] in
+            self?.quittingForSignal = true
+            // Not from inside this main-queue block: terminate waits in a
+            // nested run loop for the stop task, which runs on the main
+            // queue and could not start until this block returned.
+            RunLoop.main.perform { MainActor.assumeIsolated { NSApplication.shared.terminate(nil) } }
+        }
+        source.resume()
+        sigterm = source
+
+        notifications.setUp()
+        restart()
+    }
+
+    /// Starts serve, or starts it again with the settings as they are now.
+    private func restart() {
+        let old = session
+        session = nil
+        model.link = nil
+        Task {
+            await old?.stop()
+            start()
+        }
+    }
+
+    private func start() {
+        let config = model.settings.configuration
+        if case .failure(.notFound(let searched)) = ServeProcess.find(config) {
+            model.notFound = searched
+            return
+        }
+        model.notFound = nil
+        let s = HoardSession(configuration: config, store: model.store)
+        s.onNotice = { [notifications] notice in notifications.post(notice) }
+        session = s
+        model.link = s
+        s.start()
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if notifications.asking && !quittingForSignal && !confirmQuitWhileAsking() {
+            return .terminateCancel
+        }
+        guard let s = session else { return .terminateNow }
+        Task {
+            await s.stop()
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
+
+    /// Quitting while macOS asks whether Hoard may notify leaves it unable
+    /// to, with no second question; the owner is told and decides.
+    private func confirmQuitWhileAsking() -> Bool {
+        let alert = NSAlert()
+        alert.messageText = "Hoard is waiting for your answer about notifications"
+        alert.informativeText = "If you quit now, macOS turns Hoard's notifications off and does not ask again. You can turn them on later in System Settings › Notifications."
+        alert.addButton(withTitle: "Keep Running")
+        alert.addButton(withTitle: "Quit Anyway")
+        NSApplication.shared.activate()
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+}

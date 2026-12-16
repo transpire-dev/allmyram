@@ -14,6 +14,8 @@ public struct RunnerLine: Sendable, Hashable, Identifiable {
     public var memory: String?
 
     public var id: String { name }
+    /// Drawn quieter: a runner asleep, or one the sink said nothing of.
+    public var dimmed: Bool { mark.tone == .neutral }
 
     public init(_ r: RunnerHealth, _ clock: ViewClock) {
         name = r.name

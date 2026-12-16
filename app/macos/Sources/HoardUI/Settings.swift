@@ -86,6 +86,9 @@ public final class SettingsModel {
         onApply?(applied)
     }
 
+    /// "Search Instead" is offered while a path is set or typed.
+    public var canUseSearch: Bool { !normalized(path).isEmpty || !normalized(applied).isEmpty }
+
     /// Back to searching the PATH and the usual places.
     public func useSearch() {
         path = ""

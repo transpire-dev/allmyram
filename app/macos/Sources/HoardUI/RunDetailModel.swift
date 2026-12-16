@@ -18,7 +18,45 @@ extension APIClient: RunActions {}
 public struct OutputBlock: Sendable, Hashable, Identifiable {
     public var id: Int
     public var stderr: Bool
-    public var text: String
+    /// The text as the job wrote it, without terminal escapes.
+    public var text: String {
+        didSet { shown = Self.shown(text) }
+    }
+    /// The text as the pane shows it: tabs set to stops every eight
+    /// columns, since a text view draws a tab as nothing, and without the
+    /// last newline, which the next block's own line stands for.
+    public private(set) var shown: String
+
+    init(id: Int, stderr: Bool, text: String) {
+        self.id = id
+        self.stderr = stderr
+        self.text = text
+        self.shown = Self.shown(text)
+    }
+
+    static func shown(_ text: String) -> String {
+        var t = text.hasSuffix("\n") ? String(text.dropLast()) : text
+        guard t.contains("\t") else { return t }
+        var out = ""
+        out.reserveCapacity(t.utf8.count)
+        var column = 0
+        for c in t {
+            switch c {
+            case "\t":
+                let n = 8 - column % 8
+                out += String(repeating: " ", count: n)
+                column += n
+            case "\n":
+                out.append(c)
+                column = 0
+            default:
+                out.append(c)
+                column += 1
+            }
+        }
+        t = out
+        return t
+    }
 }
 
 /// The "load more" button under the output.
@@ -86,6 +124,13 @@ public final class RunDetailModel {
         } catch {
             outputError = Self.words(error)
         }
+    }
+
+    /// Reads the first page when the run has output to ask for and none
+    /// has been read; for when the pane first shows the run.
+    public func loadFirstPage(for run: Run) async {
+        guard run.runId != nil, pagesRead == 0, outputError == nil else { return }
+        await loadOutput()
     }
 
     /// Adds a page of output, joining frames of one stream that come in a

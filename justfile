@@ -308,6 +308,60 @@ app-test *ARGS:
     # Leave out the line for each test started and passed; failures, skips with their reasons, and the count stay.
     cd app/macos && swift test "$@" 2>&1 | grep -vE '^(◇ |✔ Test [^ (]+\(|✔ Suite |\[[0-9]+/[0-9]+\] |Building for|Build complete|Test Suite .All tests|	 Executed 0 tests)'
 
+# The bundle is signed ad hoc after its Info.plist is written: without that signature macOS never asks whether the app
+# may notify (spike/mac-app on wip/mac-app-spike). LSUIElement keeps it out of the Dock; it lives in the menu bar. The
+# bundle identifier is local.allmyram.hoard: macOS keeps the notification answer under it.
+[group('app')]
+[doc("Build the Mac app into build/Hoard.app, signed ad hoc. Use to run the app: open build/Hoard.app.")]
+app:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # The build's output is shown only when it fails, or for its warnings.
+    log=$(mktemp)
+    trap 'rm -f "$log"' EXIT
+    if ! swift build -c release --package-path app/macos --product Hoard >"$log" 2>&1; then cat "$log" >&2; exit 1; fi
+    grep -E 'warning:' "$log" || true
+    bin=$(swift build -c release --package-path app/macos --show-bin-path)/Hoard
+    [[ -x $bin ]] || { echo "app: no binary at $bin" >&2; exit 1; }
+    app=build/Hoard.app
+    rm -rf "$app"
+    mkdir -p "$app/Contents/MacOS"
+    cp "$bin" "$app/Contents/MacOS/Hoard"
+    cat > "$app/Contents/Info.plist" <<'EOF'
+    <?xml version="1.0" encoding="UTF-8"?>
+    <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+    <plist version="1.0">
+    <dict>
+        <key>CFBundleIdentifier</key><string>local.allmyram.hoard</string>
+        <key>CFBundleExecutable</key><string>Hoard</string>
+        <key>CFBundleName</key><string>Hoard</string>
+        <key>CFBundlePackageType</key><string>APPL</string>
+        <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+        <key>CFBundleShortVersionString</key><string>0.1.0</string>
+        <key>CFBundleVersion</key><string>1</string>
+        <key>LSMinimumSystemVersion</key><string>15.0</string>
+        <key>LSUIElement</key><true/>
+    </dict>
+    </plist>
+    EOF
+    plutil -lint "$app/Contents/Info.plist" >/dev/null
+    codesign --force --sign - "$app"
+    codesign --verify --strict "$app"
+    echo "app: built $app, signed ad hoc"
+
+# Renders with HoardFixtures' made-up hoard and no network, so nothing here reads the real hoard or ~/.config/allmyram.
+[group('app')]
+[doc("Render the Mac app's menu, window and settings to PNG files in build/app-previews/, light and dark. Use to judge the look after changing a view.")]
+app-previews:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    rm -rf build/app-previews
+    log=$(mktemp)
+    trap 'rm -f "$log"' EXIT
+    if ! swift build --package-path app/macos --product HoardPreviews >"$log" 2>&1; then cat "$log" >&2; exit 1; fi
+    grep -E 'warning:' "$log" || true
+    "$(swift build --package-path app/macos --show-bin-path)/HoardPreviews" build/app-previews
+
 # Run PKG's integration tests on this Mac against a real Lima VM. Use for limavm changes.
 test-mac PKG:
     go test -tags integration -v {{PKG}}

@@ -249,6 +249,16 @@ import Testing
         #expect(m.blocks.map(\.text) == ["FAIL\ndone\n"])
     }
 
+    @Test func tabsAreSetToEightColumnStopsAndABlocksLastNewlineIsNotShown() {
+        let m = RunDetailModel(runID: "k", actions: { nil })
+        m.take(Fixtures.decode(OutputAnswer.self, #"""
+        {"frames":[{"stream":"stdout","offset":0,"bytes":1,"time":1797343620000000000,"text":"ok  \tpkg\t0.4s\n"},
+                   {"stream":"stdout","offset":1,"bytes":1,"time":1797343620000000000,"text":"FAIL\tpkg/x\t1.0s\n"},
+                   {"stream":"stderr","offset":0,"bytes":1,"time":1797343620000000000,"text":"oops\n\n"}],"more":false}
+        """#))
+        #expect(m.blocks.map(\.shown) == ["ok      pkg     0.4s\nFAIL    pkg/x   1.0s", "oops\n"])
+    }
+
     @Test func cancelIsOfferedOnlyWhileTheRunRuns() {
         let m = RunDetailModel(runID: "k", actions: { nil })
         #expect(m.cancelControls(for: run(Fixtures.runRunningCheck)).shows)

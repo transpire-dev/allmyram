@@ -216,6 +216,16 @@ public enum Fixtures {
     ],"more":false}
     """#
 
+    /// The first page of a running run's output: all there is so far.
+    public static let outputRunningPage = #"""
+    {"frames":[
+     {"stream":"stdout","offset":0,"bytes":40,"time":1797342900100000000,"text":"just check\n==> go vet ./...\n"},
+     {"stream":"stdout","offset":40,"bytes":60,"time":1797343000100000000,"text":"==> go test ./...\nok  \texample.org/team/example/internal/config\t0.398s\n"},
+     {"stream":"stderr","offset":0,"bytes":70,"time":1797343100100000000,"text":"warning: example.org/team/example/internal/replay: test cache disabled\n"},
+     {"stream":"stdout","offset":100,"bytes":60,"time":1797343500100000000,"text":"ok  \texample.org/team/example/internal/store\t3.114s\n"}
+    ],"more":false}
+    """#
+
     // MARK: stores
 
     public static func decode<T: Decodable>(_ type: T.Type, _ json: String) -> T {
