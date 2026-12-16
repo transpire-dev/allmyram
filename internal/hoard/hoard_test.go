@@ -99,9 +99,21 @@ func TestSinkStatus(t *testing.T) {
 	}
 
 	unsupported := fmt.Errorf("%w; 100 runs were not asked about", sinkquery.ErrUnsupported)
-	want := SinkStatus{Name: "collector", Asked: true, Error: unsupported.Error()}
+	want := SinkStatus{Name: "collector", Asked: true, TooOld: true, Error: unsupported.Error()}
 	if got := h.sinkStatus("collector", unsupported); got != want {
 		t.Errorf("sinkStatus(unsupported) = %+v; want %+v", got, want)
+	}
+	noFollow := fmt.Errorf(`sink "collector": %w`, sinkquery.ErrFollowUnsupported)
+	want = SinkStatus{Name: "collector", Asked: true, TooOld: true, Error: noFollow.Error()}
+	if got := h.sinkStatus("collector", noFollow); got != want {
+		t.Errorf("sinkStatus(follow unsupported) = %+v; want %+v", got, want)
+	}
+	// too_old is left out of JSON when false, and there when true.
+	if b := mustJSON(t, h.sinkStatus("collector", errors.New("lost"))); strings.Contains(b, "too_old") {
+		t.Errorf("an unreachable sink's status is %s; want no too_old", b)
+	}
+	if b := mustJSON(t, h.sinkStatus("collector", unsupported)); !strings.Contains(b, `"too_old":true`) {
+		t.Errorf("a too old sink's status is %s; want too_old true", b)
 	}
 	// A deadline with no busy day key in it is the sink being late.
 	if got := h.sinkStatus("collector", context.DeadlineExceeded); got.DayKeyBusy {

@@ -82,6 +82,9 @@ type SinkStatus struct {
 	// because another allmyram process held the day key: the sink was not
 	// slow or unable, only never reached. Error then says so.
 	DayKeyBusy bool `json:"day_key_busy"`
+	// TooOld is true when the sink is too old for what the laptop asked: its
+	// query or follow command. Error then says so. Left out when false.
+	TooOld bool `json:"too_old,omitempty"`
 	// Error is why the sink, asked, gave no answer (a busy day key included),
 	// in words; set only then.
 	Error string `json:"error,omitempty"`
@@ -138,6 +141,8 @@ func (h *Hoard) sinkStatus(name string, err error) SinkStatus {
 		// The wait for the day key ran out before the sink was reached:
 		// its words say so, and nothing of the sink not answering.
 		return SinkStatus{Name: name, Asked: true, DayKeyBusy: true, Error: err.Error()}
+	case errors.Is(err, sinkquery.ErrUnsupported) || errors.Is(err, sinkquery.ErrFollowUnsupported):
+		return SinkStatus{Name: name, Asked: true, TooOld: true, Error: err.Error()}
 	case errors.Is(err, context.DeadlineExceeded):
 		// Put the budget in place of the context's words, keeping any the
 		// caller wrapped around them.

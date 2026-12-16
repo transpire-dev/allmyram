@@ -296,8 +296,8 @@ func TestHealthSinkDidNotAnswer(t *testing.T) {
 	}
 	checkNoStates(t, hl, alphaExpires)
 	s := hl.Sink
-	if s.Name != "collector" || !s.Asked || s.Answered {
-		t.Errorf("Sink = %+v; want collector, asked, not answered", s)
+	if s.Name != "collector" || !s.Asked || s.Answered || !s.TooOld {
+		t.Errorf("Sink = %+v; want collector, asked, not answered, too old", s)
 	}
 	if !strings.Contains(s.Error, "too old") {
 		t.Errorf("Sink.Error = %q; want it to say the sink is too old", s.Error)

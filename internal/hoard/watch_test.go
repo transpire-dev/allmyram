@@ -1415,7 +1415,7 @@ func TestWatchDisconnectedCarriesTheSinkStatus(t *testing.T) {
 			SinkStatus{Name: "collector", Asked: true, DayKeyBusy: true}},
 		{"no sink", "", ErrNoSink, SinkStatus{Skipped: ErrNoSink.Error()}},
 		{"too old", "collector", fmt.Errorf(`sink "collector": %w`, sinkquery.ErrFollowUnsupported),
-			SinkStatus{Name: "collector", Asked: true}},
+			SinkStatus{Name: "collector", Asked: true, TooOld: true}},
 		{"unreachable", "collector", errors.New(`lost the connection to sink "collector"`),
 			SinkStatus{Name: "collector", Asked: true}},
 	} {
@@ -1437,7 +1437,7 @@ func TestWatchDisconnectedCarriesTheSinkStatus(t *testing.T) {
 				t.Errorf("disconnected's sink = %s; want Health's, %s", got, want)
 			}
 			// What tells the causes apart is in the status itself.
-			if e.Sink.DayKeyBusy != c.want.DayKeyBusy || e.Sink.Skipped != c.want.Skipped || e.Sink.Name != c.want.Name ||
+			if e.Sink.DayKeyBusy != c.want.DayKeyBusy || e.Sink.TooOld != c.want.TooOld || e.Sink.Skipped != c.want.Skipped || e.Sink.Name != c.want.Name ||
 				e.Sink.Asked != c.want.Asked || e.Sink.Answered {
 				t.Errorf("disconnected's sink = %+v; want %+v", *e.Sink, c.want)
 			}

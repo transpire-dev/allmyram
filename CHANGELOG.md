@@ -50,8 +50,10 @@ number means anything else.
   ID, keeps trying while the sink cannot be reached, and keeps running until
   you interrupt it. When it loses the sink, its `disconnected` event
   carries the sink's status in the shape of `runs --json`'s `sink`, so a
-  viewer can tell a busy day key and no sink from other failures without
-  reading words. [Runs and hoard
+  viewer can tell a busy day key, no sink and a sink too old to follow
+  from other failures without reading words. That status, in `runs --json`
+  and `hoard --json` too, has `too_old` true for a sink too old for what
+  was asked of it. [Runs and hoard
   JSON](docs/reference/hoard-json.md) has the events.
 - `runs`, `hoard` and `sink-query` never prompt for Touch ID. When an
   expired day key stops them asking the sink, `runs` and `hoard` leave the

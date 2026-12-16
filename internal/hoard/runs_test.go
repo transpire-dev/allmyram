@@ -589,12 +589,13 @@ func TestRunsOlderRunOfThisLaptopIsNotElsewhere(t *testing.T) {
 
 func TestRunsDegradesWhenTheSinkCannotAnswer(t *testing.T) {
 	for _, c := range []struct {
-		err  error
-		says string
+		err    error
+		says   string
+		tooOld bool
 	}{
-		{fmt.Errorf("collector: %w", sinkquery.ErrUnsupported), sinkquery.ErrUnsupported.Error()},
-		{errors.New("query: DuckDB is not installed where the sink can run it"), "DuckDB is not installed"},
-		{context.DeadlineExceeded, "did not answer within"},
+		{fmt.Errorf("collector: %w", sinkquery.ErrUnsupported), sinkquery.ErrUnsupported.Error(), true},
+		{errors.New("query: DuckDB is not installed where the sink can run it"), "DuckDB is not installed", false},
+		{context.DeadlineExceeded, "did not answer within", false},
 	} {
 		f := &fakeLaptop{sink: "collector", answer: func(context.Context, sinkquery.Request) ([]byte, error) { return nil, c.err }}
 		h := newTestHoard(t, f, testNow)
@@ -607,8 +608,8 @@ func TestRunsDegradesWhenTheSinkCannotAnswer(t *testing.T) {
 		if got, want := mustJSON(t, ledgerRuns(list)), mustJSON(t, ledger.Runs(before)); got != want {
 			t.Errorf("%v: runs = %s; want the ledger's %s", c.err, got, want)
 		}
-		if s := list.Sink; s.Name != "collector" || !s.Asked || s.Answered || !strings.Contains(s.Error, c.says) {
-			t.Errorf("%v: Sink = %+v; want asked, not answered, saying %q", c.err, s, c.says)
+		if s := list.Sink; s.Name != "collector" || !s.Asked || s.Answered || !strings.Contains(s.Error, c.says) || s.TooOld != c.tooOld {
+			t.Errorf("%v: Sink = %+v; want asked, not answered, saying %q, too old %v", c.err, s, c.says, c.tooOld)
 		}
 		if after := ledgerLines(t, h); len(after) != len(before) {
 			t.Errorf("%v: the ledger went from %d lines to %d", c.err, len(before), len(after))

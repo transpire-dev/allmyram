@@ -87,7 +87,8 @@ A run from another machine is listed only while it is `running` or
 | `asked` | whether the laptop set out to ask the sink: `false` with `--no-sink` or when the laptop has no sink. It is `true` when the day key was busy, though the query then stopped before it reached the sink |
 | `answered` | whether every query answered |
 | `day_key_busy` | `true` when the sink could not be asked because another `allmyram` process held the day key, as while it waits for Touch ID; `asked` is then `true`, `answered` `false`, and `error` says so. `false` otherwise |
-| `error` | why the sink's part is missing, in words, whether the query stopped before it reached the sink or the sink did not answer. Read it as words for a person; test `day_key_busy` to tell a busy day key. Those an owner will meet: an older sink's `the sink is too old to answer queries; upgrade it`, the sink's DuckDB line, `the sink is busy with other queries; try again`, an expired day key's (naming `allmyram renew-day-key`), `the day key is in use by another allmyram process, which may be waiting for Touch ID` (with `day_key_busy` true), or `the sink did not answer within 10s`, each perhaps ending with how many runs were not asked about when an earlier batch was answered; or a fault in the laptop's own files, such as a missing `owner.pub` beside `client.json`. Present only when `asked` is true and `answered` false |
+| `too_old` | `true` when the sink is too old for what the laptop asked of it: the `query` command behind `runs` and `hoard`, or `watch`'s `follow`. `asked` is then `true`, `answered` `false`, and `error` says so. Left out otherwise |
+| `error` | why the sink's part is missing, in words, whether the query stopped before it reached the sink or the sink did not answer. Read it as words for a person; test `day_key_busy` to tell a busy day key, and `too_old` to tell a sink too old. Those an owner will meet: an older sink's `the sink is too old to answer queries; upgrade it`, the sink's DuckDB line, `the sink is busy with other queries; try again`, an expired day key's (naming `allmyram renew-day-key`), `the day key is in use by another allmyram process, which may be waiting for Touch ID` (with `day_key_busy` true), or `the sink did not answer within 10s`, each perhaps ending with how many runs were not asked about when an earlier batch was answered; or a fault in the laptop's own files, such as a missing `owner.pub` beside `client.json`. Present only when `asked` is true and `answered` false |
 | `skipped` | why the sink was not asked, in words: `not asked (--no-sink)`, or `the laptop has no sink`, also when it has no client config. Present only when `asked` is false |
 
 A reader warns only when `asked` is true and `answered` false.
@@ -260,7 +261,8 @@ window `runs` lists, since no event tells it they have.
 while the stream is open. With no sink, a busy or expired day key, or a
 sink that cannot be reached, it prints `disconnected` with the reason, in
 `error` and in `sink`: `skipped` with no sink, `day_key_busy` true with a
-busy day key, and otherwise `asked` true with the words in `error`. It
+busy day key, `too_old` true with a sink too old to follow, and otherwise
+`asked` true with the words in `error`. It
 keeps trying: after 1 second, then 2, 4 and so on up to 30, starting again
 from 1 after an attempt that lasted longer than 30 seconds, connecting
 included, so a sink that
