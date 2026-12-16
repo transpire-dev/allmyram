@@ -65,8 +65,9 @@ number means anything else.
   while it waits the tunnel cannot see the command close. A tailcat Client
   still marked stale (a dial through it failed and nothing has come back
   through it since) is then closed when its last connection ends, and the
-  next dial makes a new one. Before, the tunnel could refuse that runner or sink for minutes, by estimate about
-  18 when an upload had filled the buffers.
+  next dial makes a new one. Before, the tunnel could refuse that runner
+  or sink for minutes, by estimate about 18 when an upload had filled the
+  buffers.
   [The tunnel's acceptance record](docs/acceptance/client-tunnel.md) has
   the details.
 
