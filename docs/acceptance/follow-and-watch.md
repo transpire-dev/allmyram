@@ -302,7 +302,22 @@ Dropped at the owner's decision. The tunnel's own acceptance covers a sleep
 (`docs/acceptance/client-tunnel.md`), a test covers an unanswered keepalive,
 and Step 7 exercises the same reconnect path.
 
-## Step 9: a Touch ID prompt held open — not yet run
+## Step 9: a Touch ID prompt held open
+
+Passed. The owner started `allmyram renew-day-key` from the installed v0.1.2
+client and left its Touch ID prompt unanswered. A second `watch` from the
+2da856f scratch client was started at 04:35:30, standing in for a
+reconnection: the first connection and every later one are the same loop
+(`followSink` in `internal/hoard/watch.go`).
+
+| Event | Time |
+|---|---|
+| `disconnected`, "the day key is in use by another allmyram process, which may be waiting for Touch ID", with `sink.day_key_busy` true | 04:35:40.433 |
+| the owner answers the prompt | between the two |
+| `connected` and a `snapshot` | 04:35:53.497 |
+
+`watch` raised no prompt of its own here or anywhere in the trial, and its
+stderr was empty. Both scratch `watch` processes were then stopped.
 
 ## Findings
 
