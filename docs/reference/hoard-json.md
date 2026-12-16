@@ -229,8 +229,9 @@ event.
   runner `client.json` lacks, as another laptop's runner, lists and that
   has not ended, `running` or `unknown`, even when its state is unchanged,
   so a viewer following rule 2 below keeps it. A run of this laptop's
-  older than the 8 days of ledger `watch` holds is left out, as `watch`
-  leaves it out everywhere.
+  whose ledger lines `watch` no longer holds is left out, as `watch`
+  leaves it out everywhere: it holds 8 days of them, and longer those of a
+  run last sent live or still listed by a heartbeat it holds.
 - A `run` event has the fields `runs --json` would give that run at that
   moment: the ledger's `submit` when this laptop sent it, `elsewhere` when
   it did not, `live` while it runs, `end` once it has ended.

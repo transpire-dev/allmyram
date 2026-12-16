@@ -113,8 +113,8 @@ first: see [Verdict](hoard-json.md#verdict).
 
 The run is the one `runs` would list, found however old it is, joined with
 the sink as `runs` joins it: within 10 seconds the sink is asked whether it
-is running and, unless the ledger already holds the sink's ending, how it
-ended. `sink` says how that went.
+is running and, when the run has a run ID and the ledger holds no ending
+from the sink for it, how it ended. `sink` says how that went.
 
 ### `GET /v1/runs/ID/output`
 

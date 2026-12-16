@@ -600,7 +600,10 @@ func (p *picture) trim() {
 	old := map[int]bool{}
 	for i, r := range p.runs {
 		live := p.held[viewerIdentity(r)].State
-		if r.State == ledger.StateEnded && r.Ended != nil && r.Ended.Before(cutoff) ||
+		// An ended run a held heartbeat still lists, as the last one of a
+		// runner gone offline, is kept: dropped, it would count as in
+		// flight again.
+		if r.State == ledger.StateEnded && r.Ended != nil && r.Ended.Before(cutoff) && !listed[r.RunID] ||
 			r.State != ledger.StateEnded && live != StateRunning && live != StateUnknown && r.Earliest().Before(cutoff) {
 			old[i] = true
 			delete(p.held, viewerIdentity(r))

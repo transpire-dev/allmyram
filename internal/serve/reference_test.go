@@ -73,13 +73,23 @@ func TestReferenceExamplesAreWhatServeSends(t *testing.T) {
 			// A frame is the sink's output row: its own fields, its time
 			// whole nanoseconds, and no more of its own.
 			for _, frame := range out.Frames {
+				var fields map[string]json.RawMessage
+				if err := json.Unmarshal(frame, &fields); err != nil {
+					t.Fatal(err)
+				}
 				dec := json.NewDecoder(bytes.NewReader(frame))
 				dec.DisallowUnknownFields()
-				var row struct {
-					sinkquery.OutputFrame
-					More *bool `json:"more"`
+				var row sinkquery.OutputFrame
+				err := dec.Decode(&row)
+				// Written back as the sink writes a row, less more, it is
+				// the same: every field there, the time an integer.
+				var want map[string]json.RawMessage
+				if err == nil {
+					b, _ := json.Marshal(row)
+					err = json.Unmarshal(b, &want)
+					delete(want, "more")
 				}
-				if err := dec.Decode(&row); err != nil || row.More != nil {
+				if _, more := fields["more"]; err != nil || more || mustJSON(t, fields) != mustJSON(t, want) {
 					t.Errorf("frame %s is not the sink's row without more: %v", frame, err)
 				}
 			}
