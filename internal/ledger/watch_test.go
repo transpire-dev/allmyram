@@ -337,6 +337,15 @@ func TestWatchCannotBeAddedIsAnError(t *testing.T) {
 		if _, err := os.ReadDir(l.dir); err == nil {
 			t.Skip("this user reads a directory whatever its mode, as root and a sandbox's user do")
 		}
+		// gVisor adds a watch on a directory the user cannot read, where
+		// Linux and macOS refuse.
+		if probe, err := fsnotify.NewWatcher(); err == nil {
+			added := probe.Add(l.dir) == nil
+			probe.Close()
+			if added {
+				t.Skip("this kernel adds a watch on a directory the user cannot read")
+			}
+		}
 		base := openFDs(t)
 		if w, err := l.StartWatch(); err == nil {
 			w.fs.Close()
