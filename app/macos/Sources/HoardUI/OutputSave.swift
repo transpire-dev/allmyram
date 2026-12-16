@@ -18,6 +18,8 @@ public final class OutputSave {
     public enum State: Sendable, Hashable {
         case idle
         case reading(pages: Int, bytes: Int)
+        /// All is read and the file is being written; past cancelling.
+        case writing(name: String)
         case saved(name: String)
         case failed(String)
     }
@@ -27,6 +29,11 @@ public final class OutputSave {
     /// latest was cancelled, and stops at its next page without a word.
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private let actions: @MainActor () -> (any RunActions)?
+    /// Writes the file; a test gives one it can hold.
+    @ObservationIgnored var write: @Sendable (Data, URL) async throws -> Void = { data, url in
+        // Off the main actor: a slow disk must not stop the app.
+        try await Task.detached { try data.write(to: url, options: .atomic) }.value
+    }
 
     public init(runID: String, actions: @escaping @MainActor () -> (any RunActions)?) {
         self.runID = runID
@@ -43,7 +50,7 @@ public final class OutputSave {
     /// is there. Does nothing while a save is under way, or for a run
     /// with no output to ask for.
     public func save(to url: URL, for run: Run) async {
-        if case .reading = state { return }
+        if busy { return }
         guard RunDetailModel.asksForOutput(run) else { return }
         guard let api = actions() else {
             state = .failed("allmyram serve is not running, so the output cannot be read.")
@@ -76,8 +83,8 @@ public final class OutputSave {
             return
         }
         do {
-            // Off the main actor: a slow disk must not stop the app.
-            try await Task.detached { [text] in try text.write(to: url, options: .atomic) }.value
+            state = .writing(name: url.lastPathComponent)
+            try await write(text, url)
             state = .saved(name: url.lastPathComponent)
         } catch {
             state = .failed(error.localizedDescription)
@@ -91,9 +98,22 @@ public final class OutputSave {
         state = .idle
     }
 
+    /// Reading or writing.
+    private var busy: Bool {
+        switch state {
+        case .reading, .writing: true
+        default: false
+        }
+    }
+
+    /// Cancel shows while the pages are read; once writing, it is too late.
+    public var canCancel: Bool {
+        if case .reading = state { return true }
+        return false
+    }
+
     public func controls(for run: Run) -> ActionControls {
-        var reading = false
-        if case .reading = state { reading = true }
+        let reading = busy
         return ActionControls(title: "Save Output…", symbol: Symbols.save,
                               enabled: RunDetailModel.asksForOutput(run) && !reading,
                               help: "Save all the output the sink has for this run as a text file, reading every page.")
@@ -101,6 +121,7 @@ public final class OutputSave {
 
     /// How far the read has gone, while it goes; Cancel shows beside it.
     public var progress: String? {
+        if case .writing(let name) = state { return "Writing \(name)…" }
         guard case .reading(let pages, let bytes) = state else { return nil }
         return "Reading the output: \(pages) page\(pages == 1 ? "" : "s"), \(Format.bytes(Int64(bytes)))"
     }
@@ -108,7 +129,7 @@ public final class OutputSave {
     /// How the last save went.
     public var notice: NoticeLine? {
         switch state {
-        case .idle, .reading: nil
+        case .idle, .reading, .writing: nil
         case .saved(let name): NoticeLine(Mark(Symbols.passed, .ok), "Saved the output to \(name).")
         case .failed(let words): NoticeLine(Mark(Symbols.wrong, .wrong), "Could not save the output: \(words)")
         }

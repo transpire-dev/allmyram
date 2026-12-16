@@ -9,9 +9,11 @@ import Testing
 
 /// Waits, yielding, until `ready` holds; fails the test after many tries.
 @MainActor
-func settle(_ ready: () -> Bool, sourceLocation: SourceLocation = #_sourceLocation) async {
+@discardableResult
+func settle(_ ready: () -> Bool, sourceLocation: SourceLocation = #_sourceLocation) async -> Bool {
     for _ in 0..<1000 where !ready() { await Task.yield() }
     #expect(ready(), "never settled", sourceLocation: sourceLocation)
+    return ready()
 }
 
 /// Copy as JSON and Copy Output in the detail pane.
@@ -54,7 +56,10 @@ func settle(_ ready: () -> Bool, sourceLocation: SourceLocation = #_sourceLocati
         let asking = Task { await m.runJSON(for: failed) }
         // The first request holds the gate's one place before the second
         // click, so a second request could only be answered at once.
-        await settle { gate.waiting == 1 }
+        guard await settle({ gate.waiting == 1 }) else {
+            gate.open()
+            return
+        }
         #expect(!m.copyJSONControls(for: failed).enabled)
         // A second click while the first is under way asks nothing more.
         #expect(await m.runJSON(for: failed) == nil)
@@ -263,6 +268,52 @@ func settle(_ ready: () -> Bool, sourceLocation: SourceLocation = #_sourceLocati
         runs.select("k-pass")
         runs.select("k-fail")
         #expect(runs.detail !== first)
+    }
+
+    @Test func onceWritingTheSaveCannotBeCancelled() async throws {
+        let dir = try scratch()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("out.log")
+        let gate = Gate()
+        let m = RunDetailModel(runID: "k-fail", actions: { FixedActions(pages: [self.secondPage]) })
+        m.save.write = { data, url in
+            await gate.wait()
+            try data.write(to: url)
+        }
+        let saving = Task { await m.save.save(to: url, for: self.run(Fixtures.runFailed)) }
+        guard await settle({ gate.waiting == 1 }) else {
+            gate.open()
+            return
+        }
+        #expect(m.save.progress == "Writing out.log…")
+        #expect(!m.save.canCancel)
+        #expect(!m.save.controls(for: run(Fixtures.runFailed)).enabled)
+        m.save.cancel()
+        #expect(m.save.progress == "Writing out.log…")
+        gate.open()
+        await saving.value
+        #expect(m.save.notice?.text == "Saved the output to out.log.")
+    }
+
+    @Test func aSaveUnderWayOutlivesItsClosedWindow() async {
+        let gate = Gate()
+        let api = FixedActions(pages: [firstPage, secondPage])
+        api.gate = gate
+        api.gateFrom = 1
+        let m = AppModel(store: Fixtures.store(health: Fixtures.healthAllWell, runs: Fixtures.runsAllWell),
+                         settings: SettingsModel(path: "", environmentPATH: nil, home: "/nonexistent"), actions: { api })
+        let w = m.runWindow("k-fail")
+        let saving = Task { await w.detail.save.save(to: URL(fileURLWithPath: "/nonexistent/out.log"), for: self.run(Fixtures.runFailed)) }
+        guard await settle({ w.detail.save.progress != nil }) else {
+            gate.open()
+            return
+        }
+        m.closeRunWindow("k-fail")
+        m.runs.select("k-fail")
+        #expect(m.runs.detail === w.detail)
+        w.detail.save.cancel()
+        gate.open()
+        await saving.value
     }
 
     @Test func aRunWithNoOutputToAskForIsNotRead() async {

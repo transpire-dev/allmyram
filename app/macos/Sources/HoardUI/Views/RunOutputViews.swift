@@ -46,7 +46,9 @@ struct OutputSection: View {
                     ProgressView().controlSize(.small)
                     Text(p).monospacedDigit()
                     Spacer(minLength: 0)
-                    Button("Cancel") { save.cancel() }
+                    if save.canCancel {
+                        Button("Cancel") { save.cancel() }
+                    }
                 }
                 .font(.callout)
             }

@@ -56,6 +56,12 @@ public final class RunsModel {
     /// back to the run shows its progress and Cancel.
     @ObservationIgnored private var saving: [String: RunDetailModel] = [:]
 
+    /// Keeps a detail whose save is under way, as when its run's window
+    /// closes, so the pane shows the save when the run is selected.
+    func keepWhileSaving(_ d: RunDetailModel) {
+        if d.save.progress != nil { saving[d.runID] = d }
+    }
+
     func newDetail(_ id: String) -> RunDetailModel {
         RunDetailModel(runID: id, actions: actions)
     }

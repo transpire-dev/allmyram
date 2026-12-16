@@ -163,10 +163,14 @@ public final class RunDetailModel {
     /// Reads the first page when the run has output to ask for and none
     /// has been read; for when the pane first shows the run.
     public func loadFirstPage(for run: Run) async {
-        guard run.runId != nil, !run.elsewhere, pagesRead == 0, outputError == nil else { return }
         // Not cancelled with the view that asked: the pane and the run's
         // window share this model, and one may go while the other stays.
-        await Task { await loadOutput(for: run) }.value
+        // Checked inside the task, so a page that arrived meanwhile is not
+        // followed by a second, unasked for.
+        await Task {
+            guard run.runId != nil, !run.elsewhere, pagesRead == 0, outputError == nil else { return }
+            await loadOutput(for: run)
+        }.value
     }
 
     /// Adds a page of output, joining frames of one stream that come in a

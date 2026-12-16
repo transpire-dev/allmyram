@@ -64,6 +64,7 @@ public final class AppModel {
 
     /// The run's window closed.
     public func closeRunWindow(_ id: String) {
+        if let w = runWindows[id] { runs.keepWhileSaving(w.detail) }
         runWindows[id] = nil
     }
 
