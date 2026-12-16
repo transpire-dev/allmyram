@@ -39,7 +39,8 @@ type Tail struct {
 	dir   string
 	files map[string]place // by name, the plain week files it has a place in
 
-	// For the tests: files opened, and bytes read from them.
+	// For the tests: files ReadNew opened, and bytes of lines read from
+	// them. Checking a place's remembered bytes is not counted.
 	opens, bytesRead atomic.Int64
 }
 
@@ -47,13 +48,21 @@ type Tail struct {
 // line read, or past the part read of a line being skipped. size is how much
 // of the file the last read saw, so a file that has not grown since, even
 // one ending in a partial line, is not opened again. info is the file it
-// was, so one compressed and recreated between two reads is known for
-// another file.
+// was, and before is the file's last bytes ahead of offset, at most
+// beforeBytes of them: a file compressed and recreated between two reads is
+// known for another file by either. info alone is not enough, as a
+// filesystem may give the new file the old one's number (ext4 does).
 type place struct {
 	offset, size int64
 	skipping     bool // offset is inside a line longer than maxRead
 	info         fs.FileInfo
+	before       []byte
 }
+
+// beforeBytes is how much of a file a place remembers. A ledger line carries
+// its time to the nanosecond and its run's key, so another file does not
+// hold the same bytes at the same place.
+const beforeBytes = 64
 
 // Tail starts at each plain week file's present size, so it gives only lines
 // appended from now on.
@@ -61,9 +70,35 @@ func (l *Ledger) Tail() *Tail {
 	t := &Tail{dir: l.dir, files: map[string]place{}}
 	present, _ := t.plainFiles()
 	for name, info := range present {
-		t.files[name] = place{offset: info.Size(), size: info.Size(), info: info}
+		t.files[name] = place{offset: info.Size(), size: info.Size(), info: info, before: lastBytes(filepath.Join(t.dir, name), info.Size())}
 	}
 	return t
+}
+
+// lastBytes reads the at most beforeBytes of the named file that end at
+// offset. A file it cannot read has none, and is then known only by its
+// info.
+func lastBytes(path string, offset int64) []byte {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	b := make([]byte, min(offset, beforeBytes))
+	if _, err := f.ReadAt(b, offset-int64(len(b))); err != nil {
+		return nil
+	}
+	return b
+}
+
+// remember returns the at most beforeBytes that now end at a place's offset:
+// read is what was just read up to it, and before what the place held.
+func remember(before, read []byte) []byte {
+	if len(read) >= beforeBytes {
+		return slices.Clone(read[len(read)-beforeBytes:])
+	}
+	b := append(slices.Clone(before), read...)
+	return b[max(0, len(b)-beforeBytes):]
 }
 
 // plainFiles lists the plain week files in the directory with what lstat
@@ -134,6 +169,13 @@ func (t *Tail) readFrom(name string, p place, n *NewLines) (place, error) {
 		return p, err
 	}
 	defer f.Close()
+	if len(p.before) > 0 {
+		// Another file under this name: read it from the start.
+		held := make([]byte, len(p.before))
+		if _, err := f.ReadAt(held, p.offset-int64(len(held))); err != nil || !bytes.Equal(held, p.before) {
+			p = place{info: p.info}
+		}
+	}
 	buf := make([]byte, maxRead)
 	for {
 		at := p.offset
@@ -147,17 +189,21 @@ func (t *Tail) readFrom(name string, p place, n *NewLines) (place, error) {
 		case p.skipping:
 			if i := bytes.IndexByte(b, '\n'); i >= 0 {
 				p.offset += int64(i + 1)
+				p.before = remember(p.before, b[:i+1])
 				p.skipping = false
 				continue // read what follows the line from its own place
 			}
 			p.offset += int64(k)
+			p.before = remember(p.before, b)
 		case end > 0:
 			addLines(b[:end], n)
 			p.offset += int64(end)
+			p.before = remember(p.before, b[:end])
 		case k == len(buf):
 			// A line has not ended within maxRead: skip past it.
 			n.Skipped++
 			p.offset += int64(k)
+			p.before = remember(p.before, b)
 			p.skipping = true
 		}
 		if err != nil { // io.EOF: read to the end

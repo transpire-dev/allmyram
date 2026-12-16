@@ -121,6 +121,31 @@ func TestTailReadsAFileReplacedBetweenReadsFromTheStart(t *testing.T) {
 	}
 }
 
+// A filesystem may give a recreated file the number of the one just removed
+// (ext4 does), so the file's identity cannot tell them apart. Rewriting in
+// place gives the same condition everywhere.
+func TestTailReadsAFileRewrittenInPlaceFromTheStart(t *testing.T) {
+	l, _ := openLedger(t)
+	l.now = func() time.Time { return week51 }
+	writeWeek(t, l, week50, jsonLine(t, KindSubmit, week50, "a"))
+	tl := l.Tail()
+	rewritten := jsonLine(t, KindEnded, week50, "b") + jsonLine(t, KindEnded, week50, "c")
+	if err := os.WriteFile(filepath.Join(l.dir, weekFile(week50)), []byte(rewritten), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := keys(readNew(t, tl).Lines); got != "b,c" {
+		t.Errorf("keys %q, want b,c", got)
+	}
+	// And again once the tail has read from it.
+	rewritten = jsonLine(t, KindEnded, week50, "d") + jsonLine(t, KindEnded, week50, "e") + jsonLine(t, KindEnded, week50, "f")
+	if err := os.WriteFile(filepath.Join(l.dir, weekFile(week50)), []byte(rewritten), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := keys(readNew(t, tl).Lines); got != "d,e,f" {
+		t.Errorf("keys %q, want d,e,f", got)
+	}
+}
+
 func TestTailIgnoresCompressedFiles(t *testing.T) {
 	l, _ := openLedger(t)
 	l.now = func() time.Time { return week51 }
