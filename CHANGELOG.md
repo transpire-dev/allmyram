@@ -41,6 +41,15 @@ number means anything else.
   laptop's certificates. `--json` prints it as one object.
 - **`allmyram sink-query`** runs one of the sink's named queries and prints
   its rows, for checking the sink by hand.
+- **`allmyram watch`** prints the hoard as it changes, one JSON event a
+  line: each runner's state, and each run as it starts, runs and ends, so a
+  viewer keeps its picture current without asking again. It reads this
+  laptop's own ledger as it grows, so the laptop's runs show with any sink,
+  and takes the sink's half (the runners' heartbeats and the runs of other
+  laptops) from a sink upgraded to this version. It never prompts for Touch
+  ID, keeps trying while the sink cannot be reached, and keeps running until
+  you interrupt it. [Runs and hoard JSON](docs/reference/hoard-json.md) has
+  the events.
 - `runs`, `hoard` and `sink-query` never prompt for Touch ID. When an
   expired day key stops them asking the sink, `runs` and `hoard` leave the
   sink out and `sink-query` exits 1, each naming `allmyram renew-day-key`.
@@ -52,6 +61,11 @@ number means anything else.
   place), and collects as before without it.
 - An older sink keeps working: the laptop says it cannot answer queries
   and shows what it knows without it.
+- **The sink streams what it hears with `follow`**, for `allmyram watch`:
+  a snapshot of the runners, then each heartbeat and run ending as it
+  arrives. It takes at most 8 followers at once and drops one that falls
+  behind. `follow` needs no DuckDB. An older laptop is unaffected, and a
+  laptop that follows an older sink is told the sink is too old.
 
 ## v0.1.2 (2026-12-10)
 

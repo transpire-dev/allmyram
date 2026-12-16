@@ -23,6 +23,7 @@ commands:
   cancel             stop a run
   runs               list the runs this laptop submitted
   hoard              show the health of every runner, the sink and this laptop's keys
+  watch              print the hoard as it changes, one JSON event a line
   client-key         print this client's tailcat node key, creating it the first time
 
   init               set up this laptop from the owner key in an ssh-agent
@@ -75,6 +76,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return runRuns(args[1:], stdout, stderr)
 	case "hoard":
 		return runHoard(args[1:], stdout, stderr)
+	case "watch":
+		return runWatch(args[1:], stdout, stderr)
 	case "client-key":
 		return runClientKey(args[1:], stdout, stderr)
 	case "git-ssh":

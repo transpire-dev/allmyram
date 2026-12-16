@@ -25,6 +25,7 @@ message printed on a runner, such as the one that says to run
 | `cancel RUN` | stops a run |
 | `runs` | lists the runs this laptop submitted, with what the sink knows of them (see [`allmyram runs`](#allmyram-runs)) |
 | `hoard` | shows the health of every runner, the sink and this laptop's keys (see [`allmyram hoard`](#allmyram-hoard)) |
+| `watch` | prints the hoard as it changes, one JSON event a line, until interrupted (see [`allmyram watch`](#allmyram-watch)) |
 | `init` | sets up the laptop from the owner key in an ssh-agent |
 | `invite` | invites a runner, or with `--sink` the sink, and approves its join |
 | `info` | prints the keys, certificates, runners, sink and revocations; never prompts |
@@ -465,6 +466,55 @@ and the certificates still print; a laptop with no sink prints `sink: none`.
 |---|---|
 | 0 | printed, also when the sink did not answer |
 | 1 | the laptop's own files could not be read, such as a missing `client.json`, or the output could not be written |
+| 2 | a usage error |
+
+## `allmyram watch`
+
+```
+allmyram watch [--config FILE]
+```
+
+Prints the hoard as it changes, one event a line, each line one JSON object
+with no spaces and a newline, written in a single write. The events and
+what a viewer does with each are in [Runs and hoard
+JSON](hoard-json.md#events-allmyram-watch); the `snapshot`, `runner` and
+`run` events each carry a whole `Health`, runner or run object, so a viewer
+replaces what it holds by key.
+Stdout carries events and nothing else; the command's own messages go to
+stderr.
+
+```sh
+allmyram watch | jq -c 'select(.type == "run") | .run.state'
+```
+
+It reads this laptop's ledger as it grows, so the laptop's own runs show
+without a sink, and it holds one [`follow`](sink-queries.md#follow) stream
+to the sink for the runners' heartbeats and the sink's view of each run. A
+laptop with no sink, or a sink it cannot reach, prints a `disconnected`
+event saying why and keeps showing what the ledger tells.
+
+While the sink cannot be reached, `watch` tries again after 1, 2, 4 seconds
+and so on up to 30 seconds, and starts again from 1 second once a snapshot
+arrives. A sink too old to have `follow` gives `disconnected` with `the
+sink is too old to follow; upgrade it`, and `watch` tries again every 5
+minutes. If the ledger cannot be watched, `watch` says so on stderr
+(`allmyram: warning: cannot watch the ledger, ...`) and goes on with the
+sink's events alone.
+
+`watch` never prompts for Touch ID. It takes the day-key lock only to
+refresh the client certificate before each connection to the sink, and
+does not hold it while the stream is open, so `run`, `runs` and `hoard`
+work beside it. When interrupted in the middle of writing a line, it gives
+the reader up to 1 second to take the line whole, then exits. It runs until it is interrupted (Ctrl-C or SIGTERM) or the
+reader of its output goes away. It finds that the reader has gone when it
+next writes an event, so with nothing to report it can keep running for a
+while after the reader has left; a sink's heartbeats arrive about every 30
+seconds.
+
+| Exit | Meaning |
+|---|---|
+| 0 | interrupted, or the output was closed (such as `| head` ending) |
+| 1 | the client config (`client.json`) cannot be read, or the output cannot be written for a reason other than a closed reader; `allmyram watch:` and the reason are on stderr. A ledger that cannot be read does not end the command: it is reported once on standard error and the command carries on with the sink's events |
 | 2 | a usage error |
 
 ## `allmyram sink-query`
