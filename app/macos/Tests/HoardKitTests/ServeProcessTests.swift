@@ -171,6 +171,42 @@ func readyOf(_ u: ServeUpdate) -> Ready? { if case .ready(let r) = u { r } else 
         await #expect(throws: (any Error).self) { try await FakeControl(ready: first).log() }
     }
 
+    @Test func triesAgainWhenTheExecutableCannotBeRun() async throws {
+        // Executable by its mode, but no program: the spawn itself fails.
+        let sc = Scenario()
+        let notAProgram = sc.dir.appendingPathComponent("allmyram")
+        try Data("not a program\n".utf8).write(to: notAProgram)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: notAProgram.path)
+        var configuration = try sc.configuration(backoff: Backoff(initial: .milliseconds(20), maximum: .milliseconds(40)))
+        configuration.executable = notAProgram
+        let p = ServeProcess(configuration)
+        defer { Task { await p.stop() } }
+        let updates = Collector(await p.start())
+        try await updates.wait { _ in updates.all.filter(isExited).count >= 2 }
+        #expect(!updates.all.contains { if case .failed = $0 { true } else { false } })
+        guard case .exited(let status, let reason, let wait) = updates.all.first(where: isExited) else { return }
+        #expect(status == -1)
+        #expect(reason.hasPrefix("it could not be started: "))
+        #expect(wait == .milliseconds(20))
+    }
+
+    @Test func serveSeesItsInputEndThoughAnotherChildWasSpawned() async throws {
+        // A process spawned with every descriptor this one has open must
+        // not hold serve's input open: serve's input ends when stop closes
+        // it, and serve exits for that, before any signal.
+        let sc = Scenario()
+        let p = ServeProcess(try sc.configuration())
+        _ = try await Collector(await p.start()).wait(for: isReady)
+        var pid: pid_t = 0
+        let argv: [UnsafeMutablePointer<CChar>?] = [strdup("/bin/sleep"), strdup("30"), nil]
+        defer { argv.forEach { free($0) } }
+        #expect(posix_spawn(&pid, "/bin/sleep", nil, nil, argv, environ) == 0)
+        defer { kill(pid, SIGKILL); waitpid(pid, nil, 0) }
+        await p.stop()
+        #expect(sc.notes().contains("eof"))
+        #expect(!sc.notes().contains("signal"), "serve needed a signal: \(sc.notes())")
+    }
+
     @Test func startsAgainWhenServeGivesNoReadyLineInTime() async throws {
         var sc = Scenario()
         sc.noReady = true

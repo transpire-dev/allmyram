@@ -89,6 +89,27 @@ func eventOf(_ u: StreamUpdate) -> Event? { if case .event(let e) = u { e } else
         #expect(try await control.log().connections >= 2)
     }
 
+    @Test func aDeadSocketIsGivenUpWithoutWaitingOutAPing() async throws {
+        // serve answers no ping, and a ping waits up to a minute; the socket
+        // dies meanwhile, and the stream says so at once.
+        var sc = Scenario()
+        sc.events = [Fixture.snapshot()]
+        sc.unread = true
+        let (p, client, control) = try await startFake(sc)
+        defer { Task { await p.stop() } }
+        var options = fast
+        options.pingInterval = .milliseconds(10)
+        options.pingTimeout = .seconds(60)
+        let updates = Collector(client.events(options))
+        try await updates.wait(for: isOpened)
+        // Long enough for a ping to be sent and wait for its pong.
+        try await Task.sleep(for: .milliseconds(100))
+        try await control.close(code: 1001)
+        let (closed, _) = try await updates.wait(timeout: .seconds(10), for: isClosed)
+        guard case .closed(let reason, _) = closed else { return }
+        #expect(!reason.contains("ping"))
+    }
+
     @Test func saysWhenServeRefusesTheStream() async throws {
         var sc = Scenario()
         sc.routes = ["GET /v1/events": (503, #"{"error":"too many viewers"}"#)]

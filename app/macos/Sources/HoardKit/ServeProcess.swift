@@ -63,8 +63,8 @@ public enum ServeUpdate: Sendable, Hashable {
     case ready(Ready)
     /// A line it wrote on stderr: a warning.
     case warning(String)
-    /// It ended, or was stopped for giving no ready line; it is started
-    /// again after `restartIn`.
+    /// It ended, or was stopped for giving no ready line, or could not be
+    /// started (status -1); it is started again after `restartIn`.
     case exited(status: Int32, reason: String, restartIn: Duration)
     /// It cannot be started at all, as when `allmyram` is not found. It is
     /// not tried again until `start` is called again.
@@ -163,9 +163,13 @@ public actor ServeProcess {
             do {
                 c = try Child(executable: executable, configuration: configuration, warnings: { out.yield(.warning($0)) })
             } catch {
-                out.yield(.failed("could not start \(executable.path): \(error.localizedDescription)"))
-                out.finish()
-                return
+                // Found and executable, yet not started: tried again, as
+                // when it exits.
+                let next = configuration.backoff.next(after: wait, lasted: ContinuousClock.now - began)
+                wait = next
+                out.yield(.exited(status: -1, reason: "it could not be started: \(error.localizedDescription)", restartIn: next))
+                try? await Task.sleep(for: next)
+                continue
             }
             child = c
 
@@ -258,6 +262,15 @@ private final class Child: Sendable {
         p.standardInput = input
         p.standardOutput = output
         p.standardError = errors
+        // Close on exec, so no other process this one spawns holds them:
+        // one holding the write end of serve's input would keep it from
+        // ever seeing end of file. serve gets its ends as 0, 1 and 2, which
+        // the spawn makes afresh without the flag.
+        for pipe in [input, output, errors] {
+            for fd in [pipe.fileHandleForReading.fileDescriptor, pipe.fileHandleForWriting.fileDescriptor] {
+                _ = fcntl(fd, F_SETFD, fcntl(fd, F_GETFD) | FD_CLOEXEC)
+            }
+        }
         let exit = self.exit
         p.terminationHandler = { p in exit.set(p.terminationStatus) }
         process = p

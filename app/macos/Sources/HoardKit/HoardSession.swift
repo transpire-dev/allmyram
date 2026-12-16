@@ -101,6 +101,8 @@ public final class HoardSession {
             client = c
             follow(c)
             askHealth(c)
+        case .exited(-1, let reason, _):
+            dropStream("allmyram serve: \(reason)")
         case .exited(let status, let reason, _):
             dropStream("allmyram serve exited with status \(status): \(reason)")
         case .failed(let why):

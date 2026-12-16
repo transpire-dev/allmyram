@@ -312,29 +312,69 @@ extension APIClient {
 
     enum Ping: Sendable { case pong, failed, timedOut }
 
+    /// One ping. Cancellation answers `.failed` at once, so a socket being
+    /// given up never waits out the timeout: URLSession may never call the
+    /// ping's handler once the socket has closed.
     private static func ping(_ socket: URLSessionWebSocketTask, timeout: Duration) async -> Ping {
         let once = Once()
-        let answer = await withCheckedContinuation { (c: CheckedContinuation<Ping, Never>) in
-            once.set(c)
-            socket.sendPing { error in once.resume(error == nil ? .pong : .failed) }
-            once.timer = Task {
-                try? await Task.sleep(for: timeout)
-                once.resume(.timedOut)
+        let answer = await withTaskCancellationHandler {
+            await withCheckedContinuation { (c: CheckedContinuation<Ping, Never>) in
+                once.set(c)
+                socket.sendPing { error in once.resume(error == nil ? .pong : .failed) }
+                once.timer = Task {
+                    try? await Task.sleep(for: timeout)
+                    once.resume(.timedOut)
+                }
             }
+        } onCancel: {
+            once.resume(.failed)
         }
         once.timer?.cancel()
         return answer
     }
 }
 
-/// A continuation resumed by whichever comes first: the pong or the timer.
+/// A continuation resumed by whichever comes first: the pong, the timer or
+/// cancellation. An answer that comes before the continuation is set, as
+/// cancellation can, is kept for it.
 private final class Once: Sendable {
-    private let c = Mutex<CheckedContinuation<APIClient.Ping, Never>?>(nil)
+    private enum State {
+        case waiting(CheckedContinuation<APIClient.Ping, Never>?)
+        case answered(APIClient.Ping)
+        case done
+    }
+    private let state = Mutex<State>(.waiting(nil))
     private let t = Mutex<Task<Void, Never>?>(nil)
     var timer: Task<Void, Never>? {
         get { t.withLock { $0 } }
         set { t.withLock { $0 = newValue } }
     }
-    func set(_ continuation: CheckedContinuation<APIClient.Ping, Never>) { c.withLock { $0 = continuation } }
-    func resume(_ value: APIClient.Ping) { c.withLock { $0.take() }?.resume(returning: value) }
+
+    func set(_ continuation: CheckedContinuation<APIClient.Ping, Never>) {
+        let early: APIClient.Ping? = state.withLock { s in
+            if case .answered(let value) = s {
+                s = .done
+                return value
+            }
+            s = .waiting(continuation)
+            return nil
+        }
+        if let early { continuation.resume(returning: early) }
+    }
+
+    func resume(_ value: APIClient.Ping) {
+        let c: CheckedContinuation<APIClient.Ping, Never>? = state.withLock { s in
+            switch s {
+            case .waiting(let c?):
+                s = .done
+                return c
+            case .waiting(nil):
+                s = .answered(value)
+                return nil
+            case .answered, .done:
+                return nil
+            }
+        }
+        c?.resume(returning: value)
+    }
 }
