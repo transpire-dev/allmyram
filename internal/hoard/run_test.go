@@ -152,6 +152,30 @@ func TestOutput(t *testing.T) {
 	}
 }
 
+// A frame is the sink's row byte for byte, less its more field: its keys
+// keep their order and its text is not escaped.
+func TestOutputFramesAreTheSinksRows(t *testing.T) {
+	rows := outputRows(false, "a <b> & c\n", "plain")
+	f := &fakeLaptop{sink: "collector", answer: func(context.Context, sinkquery.Request) ([]byte, error) {
+		return rows, nil
+	}}
+	h := newTestHoard(t, f, testNow)
+	appendLines(t, h, startedRun("k1", rid(1), testNow.Add(-time.Hour))...)
+	out, err := h.Output(context.Background(), "k1", 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := strings.Split(strings.TrimSuffix(strings.ReplaceAll(string(rows), `,"more":false`, ""), "\n"), "\n")
+	if len(out.Frames) != len(want) {
+		t.Fatalf("frames = %d; want %d", len(out.Frames), len(want))
+	}
+	for i, fr := range out.Frames {
+		if string(fr) != want[i] {
+			t.Errorf("frame %d = %s; want %s", i, fr, want[i])
+		}
+	}
+}
+
 func TestOutputWithNoFrames(t *testing.T) {
 	f := &fakeLaptop{sink: "collector"}
 	h := newTestHoard(t, f, testNow)

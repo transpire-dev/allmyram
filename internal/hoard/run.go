@@ -155,25 +155,62 @@ func (h *Hoard) Output(ctx context.Context, id string, stdout, stderr int64) (Ou
 	out := Output{Frames: []json.RawMessage{}}
 	dec := json.NewDecoder(bytes.NewReader(rows))
 	for {
-		var row map[string]json.RawMessage
+		var row json.RawMessage
 		if err := dec.Decode(&row); errors.Is(err, io.EOF) {
 			return out, nil
 		} else if err != nil {
 			return Output{}, fmt.Errorf("decoding the sink's answer: row %d: %w", len(out.Frames)+1, err)
 		}
-		if more, ok := row["more"]; ok {
+		frame, more, err := withoutMember(row, "more")
+		if err != nil {
+			return Output{}, fmt.Errorf("decoding the sink's answer: row %d: %w", len(out.Frames)+1, err)
+		}
+		if more != nil {
 			// The same on every row.
 			if err := json.Unmarshal(more, &out.More); err != nil {
 				return Output{}, fmt.Errorf("decoding the sink's answer: row %d: more: %w", len(out.Frames)+1, err)
 			}
-			delete(row, "more")
-		}
-		frame, err := json.Marshal(row)
-		if err != nil {
-			return Output{}, err
 		}
 		out.Frames = append(out.Frames, frame)
 	}
+}
+
+// withoutMember is the JSON object obj without its member name, and that
+// member's value, nil when obj has none. The other members are obj's own
+// bytes, in obj's order: nothing is decoded and encoded again, so nothing is
+// escaped, reordered or rounded.
+func withoutMember(obj json.RawMessage, name string) (json.RawMessage, json.RawMessage, error) {
+	dec := json.NewDecoder(bytes.NewReader(obj))
+	if tok, err := dec.Token(); err != nil {
+		return nil, nil, err
+	} else if tok != json.Delim('{') {
+		return nil, nil, fmt.Errorf("a row is not an object: %s", obj)
+	}
+	kept := []byte{'{'}
+	var value json.RawMessage
+	for dec.More() {
+		start := dec.InputOffset()
+		key, err := dec.Token()
+		if err != nil {
+			return nil, nil, err
+		}
+		var v json.RawMessage
+		if err := dec.Decode(&v); err != nil {
+			return nil, nil, err
+		}
+		if key == name {
+			value = v
+			continue
+		}
+		// From the end of the last value: the comma and spaces before
+		// this member, then the member itself.
+		member := bytes.TrimLeft(obj[start:dec.InputOffset()], ", \t\r\n")
+		if len(kept) > 1 {
+			kept = append(kept, ',')
+		}
+		kept = append(kept, member...)
+	}
+	return append(kept, '}'), value, nil
 }
 
 // Cancel cancels the run whose key or run ID is id on the runner the ledger
