@@ -72,7 +72,15 @@ Separate jobs are right when the pieces are **independent and each is worth a jo
 
    That default config is often not the one in use. If `info` lists no runners, ask the user which config they use. Every command takes the flag (`run`, `status`, `attach`, `cancel`, `runs`, `hoard`, `watch`, `serve`): pass it each time. `runs` lists the runs this laptop sent, `hoard` shows each runner's state and the sink's, `watch` prints the hoard's changes as JSON lines, and `serve` answers the same over HTTP for the Mac app.
 
-   **`--runner NAME` is required; nothing picks one for you.** `info` gives names only: it does not say which runner is big, which is a Mac, or which is awake or busy. Ask the user once and write the answer down. To check that a runner is awake, send a probe from a small git repository (one without Git LFS files):
+   **`--runner NAME` is required; nothing picks one for you.** `allmyram hoard --config PATH` shows what to choose from:
+
+   ```
+   RUNNER   STATE  HEARTBEAT                       HOARDABLE  RUNS
+   alpha    up     11:45:32                        9.6 GiB    idle
+   bravo    quiet  asleep or off, last seen 09:34  48.8 GiB   -
+   ```
+
+   Send only to a runner that is `up`. `quiet` means asleep or off; `lost` means it went quiet with a run in flight. `HOARDABLE` is the memory it could lend at its last heartbeat, so keep `--memory` under it; for a `quiet` runner it is an old figure. `RUNS` is what is running there now. `hoard` does not say which runner is fast or which is a Mac: ask the user once and write the answer down. If the sink cannot answer, `hoard` says so and the states are unknown; then check a runner with a probe from a small git repository (one without Git LFS files):
 
    ```sh
    allmyram run --config PATH --runner NAME --no-compose --image docker.io/library/alpine:3.20 --cpus 1 --memory 1G --time-limit 1m -- uname -m
@@ -91,6 +99,7 @@ Defaults are 4 CPUs, 4G of memory and the runner's time limit (normally 2h). Mem
 
 - **First run:** if you know the local peak, ask for about twice that memory (services and `/tmp` are extra), 8 CPUs, and leave the time limit at its default. With no figure, start at 16G for a suite with a database. Expect it to be slow: pads are empty. Do not judge speed from it.
 - The time limit counts from submit, so it includes services starting and set-up.
+- **The verdict is the job's exit status, and nothing else.** `runs`, `hoard` and the user's app call a run passed when it exits 0. A script that runs several steps, prints a summary and exits 0 is recorded as passed even when steps failed: make it exit non-zero if any step did (reference.md's driver does).
 - **Every run** ends with a usage line on stderr. Read it:
 
   ```
@@ -114,7 +123,7 @@ Defaults are 4 CPUs, 4G of memory and the runner's time limit (normally 2h). Mem
 
 A job that itself exits with one of these numbers looks the same; `status` tells them apart by `reason`.
 
-**Long runs.** Run `allmyram run` as a background command and send its output to a file on the laptop (`> check.log 2>&1`) so you keep a copy; the usage line is on stderr. To have the run ID from the start, have the job print `hostname` first: a job's hostname is its run ID. Otherwise it appears in the final usage line and in start-failure messages. With the ID, `allmyram status --config PATH --runner NAME RUN` (flags before the ID) shows state and usage so far, and `allmyram attach --config PATH --runner NAME RUN` replays the output from the start if the client died. A job outlives its client. Ctrl-C cancels the run, and a cancelled run saves no pads.
+**Long runs.** Run `allmyram run` as a background command and send its output to a file on the laptop (`> check.log 2>&1`) so you keep a copy; the usage line is on stderr. `allmyram runs --config PATH` lists every job this laptop sent, newest first, with its run ID, runner, state, how long it took and its peak memory, so it gives you a running job's ID and tells you how an earlier one ended (`--since 3h`, `--repo`, `--runner`, `--state` narrow it; `--json` for a program). A row with no run ID and `no reply` is a submit whose answer was lost: it may be running, so tell the user before sending it again. With the ID, `allmyram status --config PATH --runner NAME RUN` (flags before the ID) shows state and usage so far, and `allmyram attach --config PATH --runner NAME RUN` replays the output from the start if the client died. A job outlives its client. Ctrl-C cancels the run, and a cancelled run saves no pads.
 
 A failure before the job's command starts (exit 125) is almost always one of: a Compose field allmyram refuses, a service that never became healthy, an image that cannot be pulled without credentials, or a runner that is asleep.
 
@@ -145,5 +154,7 @@ Automatic runner choice, labels or job kinds, returning files, secrets, building
 | `env -u NO_PROXY` or setting proxy variables | Localhost and service traffic refused by the proxy | Leave them alone |
 | No timeout inside the job | One hang burns the whole time limit | `timeout` per step and per test |
 | Treating 123 to 126 as test failures | Wrong diagnosis | Use the table above and `status` |
-| Assuming a runner is up | About 20 s of dial timeouts, then exit 125, nothing submitted | Ask, or send the probe first |
+| Assuming a runner is up | About 20 s of dial timeouts, then exit 125, nothing submitted | `allmyram hoard` first |
+| A driver script that always exits 0 | The run is recorded as passed with failed steps inside | Exit non-zero when any step fails |
+| Running from a stale checkout or an old command | Failures that are not the code's | Send from the branch under test, with the repo's documented job command |
 | Timing the first run | Measures empty caches | Time the second |
