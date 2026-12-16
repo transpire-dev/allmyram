@@ -14,6 +14,27 @@ import Testing
         #expect(Notifier.notice(forRun: r, state: &s) == .runFailed(r))
     }
 
+    @Test func tellsOfNoEndingBeforeItsCutoff() throws {
+        // ownRun ends at 2026-12-15T13:10:00Z.
+        let r = try run(Fixture.ownRun(key: "k1", state: "ended", reason: "Error", exitCode: 3))
+        var after = NotifierState(notBefore: try APITime(parsing: "2026-12-15T13:10:00.001Z").date)
+        #expect(Notifier.notice(forRun: r, state: &after) == nil)
+        #expect(after.settledKeys == ["k1"])
+        var at = NotifierState(notBefore: try APITime(parsing: "2026-12-15T13:10:00Z").date)
+        #expect(Notifier.notice(forRun: r, state: &at) == .runFailed(r))
+        // A nanosecond before the cutoff is before it, though a Date
+        // cannot tell the two apart.
+        let justBefore = try run(Fixture.ownRun(key: "k3", state: "ended", reason: "Error", exitCode: 3)
+            .replacingOccurrences(of: "2026-12-15T13:10:00.000000000Z", with: "2026-12-15T13:09:59.999999999Z"))
+        var cut = NotifierState(notBefore: try APITime(parsing: "2026-12-15T13:10:00Z").date)
+        #expect(Notifier.notice(forRun: justBefore, state: &cut) == nil)
+        // An ending with no time cannot be placed, so it is told of.
+        var noTime = NotifierState(notBefore: .distantFuture)
+        let untimed = try run(Fixture.ownRun(key: "k2", state: "ended", reason: "Error", exitCode: 3)
+            .replacingOccurrences(of: #","ended":"2026-12-15T13:10:00.000000000Z""#, with: ""))
+        #expect(Notifier.notice(forRun: untimed, state: &noTime) == .runFailed(untimed))
+    }
+
     @Test(arguments: [("Completed", 1), ("OOMKilled", 137), ("TimedOut", 0), ("StartFailed", 0),
                       ("Refused", 0), ("RunnerRestarted", 0), ("DiskFull", 0)])
     func countsEveryEndingButAPassOrACancelAsAFailure(reason: String, exitCode: Int) throws {

@@ -20,8 +20,13 @@ public struct NotifierState: Hashable, Sendable {
     public var settledKeys: Set<String> = []
     /// The last verdict seen; nil before the first.
     public var verdict: Verdict?
+    /// Endings before this time are not told of: they happened before the
+    /// session began, and are shown in the run list only. Nil for none.
+    public var notBefore: Date?
 
-    public init() {}
+    public init(notBefore: Date? = nil) {
+        self.notBefore = notBefore
+    }
 }
 
 /// When to tell the owner, as pure functions of an event and what came
@@ -34,14 +39,13 @@ public enum Notifier {
     /// viewer": the first event for a `key` whose state is `ended` and that
     /// carries an `end` decides, and no later event for that key.
     ///
-    /// Only events are told of, never a run list. The stream sends no
-    /// history: `watch` sends an ending only as it learns of it, and a
-    /// viewer that connects, or a `serve` that starts, gets a snapshot and
-    /// what changes after. So an ending event is news even when a run list
-    /// asked for at the same time already had the ending.
+    /// An ending whose `ended` is before `state.notBefore` is settled and
+    /// not told of. `HoardStore` also passes here a run a list ends that it
+    /// held unended, as when the stream was down when it ended.
     public static func notice(forRun run: Run, state: inout NotifierState) -> Notice? {
         guard let key = run.key, run.state == .ended, let end = run.end else { return nil }
         guard state.settledKeys.insert(key).inserted else { return nil }
+        if let cutoff = state.notBefore, let ended = run.ended, isBefore(ended, cutoff) { return nil }
         if isFailure(end) { return .runFailed(run) }
         if let d = duration(of: run), d > longRunSeconds { return .longRunEnded(run) }
         return nil
@@ -57,6 +61,17 @@ public enum Notifier {
         state.verdict = new
         guard let old, old != new, new == .attention || new == .wrong else { return nil }
         return .verdictChanged(new, problems: health.problems ?? [])
+    }
+
+    /// Whether `time` is before `cutoff`, by `time`'s exact nanoseconds: a
+    /// Date of today cannot hold them, and rounding would let an ending a
+    /// nanosecond before the cutoff through.
+    static func isBefore(_ time: APITime, _ cutoff: Date) -> Bool {
+        let t = cutoff.timeIntervalSince1970
+        let seconds = t.rounded(.down)
+        // Up, so a cutoff between two nanoseconds is after the first.
+        let nanoseconds = min(Int64(((t - seconds) * 1e9).rounded(.up)), 999_999_999)
+        return (time.seconds, Int64(time.nanoseconds)) < (Int64(seconds), nanoseconds)
     }
 
     /// Every ending but `Completed` with exit code 0, and `Cancelled`, which

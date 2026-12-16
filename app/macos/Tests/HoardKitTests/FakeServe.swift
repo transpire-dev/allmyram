@@ -75,8 +75,9 @@ struct Scenario {
     var exitBeforeReady: Int32?
     var readyLine: String?
     var noReady = false
-    /// How long fakeserve keeps running after its input closes.
-    var lingerMS = 0
+    /// Whether fakeserve, once its input closes, waits for `release()`
+    /// before it exits.
+    var waitForRelease = false
 
     let dir: URL = {
         let d = FileManager.default.temporaryDirectory.appendingPathComponent("hoardkit-\(UUID().uuidString)")
@@ -86,6 +87,23 @@ struct Scenario {
 
     var startsFile: URL { dir.appendingPathComponent("starts") }
     var configFile: URL { dir.appendingPathComponent("scenario.json") }
+    var releaseFile: URL { dir.appendingPathComponent("release") }
+
+    /// Lets a fakeserve waiting for release exit.
+    func release() throws { try Data().write(to: releaseFile) }
+
+    /// The lines fakeserve wrote to the starts file: a time for each start,
+    /// "eof" when its input ended, "signal" on SIGTERM or SIGINT.
+    func notes() -> [String] {
+        ((try? String(contentsOf: startsFile, encoding: .utf8)) ?? "").split(separator: "\n").map(String.init)
+    }
+
+    /// How many times fakeserve started.
+    func starts() -> Int { notes().filter { $0 != "eof" && $0 != "signal" }.count }
+
+    /// A file that does not exist yet, for a held route; create it to let
+    /// the answer go.
+    func holdFile(_ name: String) -> URL { dir.appendingPathComponent("hold-\(name)") }
 
     /// Writes the scenario and gives the configuration that runs fakeserve
     /// on it, with a home in the temporary directory.
@@ -103,8 +121,8 @@ struct Scenario {
             "\"unread\":\(unread)",
             "\"no_ready\":\(noReady)",
             "\"starts_file\":\(quote(startsFile.path))",
-            "\"linger_ms\":\(lingerMS)",
         ]
+        if waitForRelease { fields.append("\"release_file\":\(quote(releaseFile.path))") }
         if let e = exitBeforeReady { fields.append("\"exit_before_ready\":\(e)") }
         if let r = readyLine { fields.append("\"ready_line\":\(quote(r))") }
         try Data("{\(fields.joined(separator: ","))}".utf8).write(to: configFile)
@@ -149,9 +167,13 @@ struct FakeControl {
     func send(_ line: String) async throws { _ = try await request("POST", "/fake/send", body: line) }
     func close(code: Int) async throws { _ = try await request("POST", "/fake/close?code=\(code)") }
     func exit(status: Int) async throws { _ = try await request("POST", "/fake/exit?status=\(status)") }
-    func route(_ key: String, status: Int, body: String, delayMS: Int = 0) async throws {
+    /// Sets route `key`'s answer; with `hold`, each answer waits until that
+    /// file exists.
+    func route(_ key: String, status: Int, body: String, hold: URL? = nil) async throws {
         let k = key.addingPercentEncoding(withAllowedCharacters: .alphanumerics)!
-        let (code, _) = try await request("POST", "/fake/route?key=\(k)&status=\(status)&delay_ms=\(delayMS)", body: body)
+        var path = "/fake/route?key=\(k)&status=\(status)"
+        if let hold { path += "&hold=" + hold.path.addingPercentEncoding(withAllowedCharacters: .alphanumerics)! }
+        let (code, _) = try await request("POST", path, body: body)
         #expect(code == 204, "fakeserve took the route")
     }
 
@@ -214,6 +236,21 @@ func waitUntil(timeout: Duration = .seconds(10), sourceLocation: SourceLocation 
     }
 }
 
+/// Waits until an async `condition` holds, such as fakeserve's log or an
+/// actor's state; records an issue after `timeout`.
+func eventually(isolation: isolated (any Actor)? = #isolation,
+                timeout: Duration = .seconds(10), sourceLocation: SourceLocation = #_sourceLocation,
+                _ what: String, _ condition: () async throws -> Bool) async throws {
+    let deadline = ContinuousClock.now + timeout
+    while try await !condition() {
+        if ContinuousClock.now > deadline {
+            Issue.record("not within \(timeout): \(what)", sourceLocation: sourceLocation)
+            throw CancellationError()
+        }
+        try await Task.sleep(for: .milliseconds(10))
+    }
+}
+
 /// Whether a process whose arguments name this path is running, as pgrep
 /// says: status 0 for yes, 1 for no; anything else is an error.
 func fakeserveRuns(_ configPath: String) throws -> Bool {
@@ -228,4 +265,11 @@ func fakeserveRuns(_ configPath: String) throws -> Bool {
         throw PgrepFailed(status: p.terminationStatus, reason: p.terminationReason)
     }
     return p.terminationStatus == 0
+}
+
+/// A flag a task sets and a test reads.
+final class Flag: Sendable {
+    private let value = Mutex(false)
+    func set() { value.withLock { $0 = true } }
+    var isSet: Bool { value.withLock { $0 } }
 }

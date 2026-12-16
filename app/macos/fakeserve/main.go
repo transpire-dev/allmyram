@@ -25,16 +25,22 @@
 //	exit_before_ready exit at once with this status, before the ready line
 //	ready_line        print this line instead of the ready line
 //	no_ready          print no ready line at all
-//	starts_file       a file to which each start appends one line
+//	starts_file       a file to which each start appends one line, and
+//	                  "eof" when its input ends or "signal" on SIGINT or
+//	                  SIGTERM
+//	release_file      once its input ends, wait for this file to exist
+//	                  before exiting
 //
 // Control endpoints, which need the token too:
 //
 //	POST /fake/send          the body, one event line, goes to every viewer; a
 //	                         viewer 256 behind is closed with 1013, as serve does
-//	POST /fake/route?key=K&status=N  the body becomes route K's answer
+//	POST /fake/route?key=K&status=N[&hold=FILE]  the body becomes route K's
+//	                         answer, given once FILE exists if hold is set
 //	POST /fake/close?code=N  close every viewer with status N
 //	POST /fake/exit?status=N exit with status N after answering
-//	GET  /fake/log           what was asked: {"requests":[...],"viewers":N,"connections":N,"args":[...]}
+//	GET  /fake/log           what was asked, logged as it arrives:
+//	                         {"requests":[...],"viewers":N,"connections":N,"args":[...]}
 //
 // It exits 0 when its standard input ends, and on SIGINT or SIGTERM.
 package main
@@ -72,10 +78,21 @@ func validRouteKey(key string) bool {
 	return methodPattern.MatchString(method) && strings.HasPrefix(path, "/")
 }
 
+// waitFor returns once the file exists; at once for no file. The tests
+// create it to let fakeserve go on, so what they check never hangs on time.
+func waitFor(file string) {
+	for file != "" {
+		if _, err := os.Stat(file); err == nil {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
 type route struct {
-	Status  int             `json:"status"`
-	Body    json.RawMessage `json:"body"`
-	DelayMS int             `json:"delay_ms"`
+	Status   int             `json:"status"`
+	Body     json.RawMessage `json:"body"`
+	HoldFile string          `json:"hold_file"`
 }
 
 type scenario struct {
@@ -88,7 +105,7 @@ type scenario struct {
 	ReadyLine       string           `json:"ready_line"`
 	NoReady         bool             `json:"no_ready"`
 	StartsFile      string           `json:"starts_file"`
-	LingerMS        int              `json:"linger_ms"`
+	ReleaseFile     string           `json:"release_file"`
 }
 
 type logged struct {
@@ -142,13 +159,17 @@ func main() {
 			os.Exit(1)
 		}
 	}
-	if sc.StartsFile != "" {
+	note := func(line string) {
+		if sc.StartsFile == "" {
+			return
+		}
 		f, err := os.OpenFile(sc.StartsFile, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 		if err == nil {
-			fmt.Fprintln(f, time.Now().UTC().Format(time.RFC3339Nano))
+			fmt.Fprintln(f, line)
 			f.Close()
 		}
 	}
+	note(time.Now().UTC().Format(time.RFC3339Nano))
 	if sc.ExitBeforeReady != nil {
 		fmt.Fprintln(os.Stderr, "fakeserve: exiting before ready, as the scenario says")
 		os.Exit(*sc.ExitBeforeReady)
@@ -177,13 +198,15 @@ func main() {
 
 	go func() {
 		_, _ = io.Copy(io.Discard, os.Stdin)
-		time.Sleep(time.Duration(sc.LingerMS) * time.Millisecond)
+		note("eof")
+		waitFor(sc.ReleaseFile)
 		os.Exit(0)
 	}()
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
 	go func() {
 		<-sig
+		note("signal")
 		os.Exit(0)
 	}()
 	_ = http.Serve(ln, s)
@@ -204,7 +227,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 	switch {
 	case routed:
-		time.Sleep(time.Duration(rt.DelayMS) * time.Millisecond)
+		waitFor(rt.HoldFile)
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(rt.Status)
 		_, _ = w.Write(rt.Body)
@@ -231,8 +254,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if s.sc.Routes == nil {
 			s.sc.Routes = map[string]route{}
 		}
-		delay, _ := strconv.Atoi(r.URL.Query().Get("delay_ms"))
-		s.sc.Routes[r.URL.Query().Get("key")] = route{Status: code, Body: b, DelayMS: delay}
+		s.sc.Routes[r.URL.Query().Get("key")] = route{Status: code, Body: b, HoldFile: r.URL.Query().Get("hold")}
 		s.mu.Unlock()
 		w.WriteHeader(204)
 	case r.URL.Path == "/fake/close":

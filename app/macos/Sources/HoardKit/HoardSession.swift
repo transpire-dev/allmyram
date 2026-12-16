@@ -24,7 +24,7 @@ public final class HoardSession {
     /// Called on the main actor for each notice.
     @ObservationIgnored public var onNotice: (@MainActor (Notice) -> Void)?
 
-    @ObservationIgnored private let process: ServeProcess
+    @ObservationIgnored let process: ServeProcess
     @ObservationIgnored private let streamOptions: StreamOptions
     @ObservationIgnored private var serveTask: Task<Void, Never>?
     @ObservationIgnored private var streamTask: Task<Void, Never>?
@@ -32,6 +32,11 @@ public final class HoardSession {
     /// stream changes for one list; each read waits for the one before.
     @ObservationIgnored private var lastRead: Task<Void, Never>?
     @ObservationIgnored private var queuedRead: Task<Void, Never>?
+
+    /// For tests to wait on: stops under way, and callers waiting for a
+    /// run list.
+    @ObservationIgnored private(set) var stopsInProgress = 0
+    @ObservationIgnored private(set) var runListWaiters = 0
 
     static let keptWarnings = 50
 
@@ -63,6 +68,8 @@ public final class HoardSession {
     /// Stops following events and stops `serve`, and returns once it has
     /// exited.
     public func stop() async {
+        stopsInProgress += 1
+        defer { stopsInProgress -= 1 }
         let t = serveTask
         serveTask = nil
         t?.cancel()
@@ -94,6 +101,8 @@ public final class HoardSession {
             client = c
             follow(c)
             askHealth(c)
+        case .exited(-1, let reason, _):
+            dropStream("allmyram serve: \(reason)")
         case .exited(let status, let reason, _):
             dropStream("allmyram serve exited with status \(status): \(reason)")
         case .failed(let why):
@@ -143,6 +152,8 @@ public final class HoardSession {
     /// the session's own task, so a caller that is cancelled does not cut
     /// it short.
     private func readRuns() async {
+        runListWaiters += 1
+        defer { runListWaiters -= 1 }
         // Callers that come while a read waits for its turn share it.
         if let q = queuedRead {
             await q.value
@@ -168,7 +179,7 @@ public final class HoardSession {
                 store.abandonRunList()
                 return
             }
-            store.applyRunList(list)
+            tell(store.applyRunList(list))
             runsError = nil
         } catch {
             store.abandonRunList()

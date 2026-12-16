@@ -190,6 +190,8 @@ public struct StreamOptions: Sendable, Hashable {
     public var backoff: Backoff
     /// The largest message taken; a snapshot is a few kB.
     public var maximumMessageSize: Int
+    /// Counts the pings sent, for tests to wait on.
+    var pingProbe: PingProbe?
 
     public init(pingInterval: Duration = .seconds(15), pingTimeout: Duration = .seconds(15),
                 backoff: Backoff = Backoff(), maximumMessageSize: Int = 4 << 20) {
@@ -198,6 +200,15 @@ public struct StreamOptions: Sendable, Hashable {
         self.backoff = backoff
         self.maximumMessageSize = maximumMessageSize
     }
+}
+
+/// How many pings a stream has sent; compared by identity.
+final class PingProbe: Sendable, Hashable {
+    private let count = Mutex(0)
+    var sent: Int { count.withLock { $0 } }
+    func add() { count.withLock { $0 += 1 } }
+    static func == (a: PingProbe, b: PingProbe) -> Bool { a === b }
+    func hash(into h: inout Hasher) { h.combine(ObjectIdentifier(self)) }
 }
 
 extension APIClient {
@@ -298,7 +309,7 @@ extension APIClient {
     private static func keepPinging(_ socket: URLSessionWebSocketTask, _ options: StreamOptions) async -> Bool {
         while !Task.isCancelled {
             do { try await Task.sleep(for: options.pingInterval) } catch { return false }
-            switch await ping(socket, timeout: options.pingTimeout) {
+            switch await ping(socket, timeout: options.pingTimeout, probe: options.pingProbe) {
             case .pong: continue
             case .failed: return false
             case .timedOut:
@@ -312,29 +323,70 @@ extension APIClient {
 
     enum Ping: Sendable { case pong, failed, timedOut }
 
-    private static func ping(_ socket: URLSessionWebSocketTask, timeout: Duration) async -> Ping {
+    /// One ping. Cancellation answers `.failed` at once, so a socket being
+    /// given up never waits out the timeout: URLSession may never call the
+    /// ping's handler once the socket has closed.
+    private static func ping(_ socket: URLSessionWebSocketTask, timeout: Duration, probe: PingProbe?) async -> Ping {
         let once = Once()
-        let answer = await withCheckedContinuation { (c: CheckedContinuation<Ping, Never>) in
-            once.set(c)
-            socket.sendPing { error in once.resume(error == nil ? .pong : .failed) }
-            once.timer = Task {
-                try? await Task.sleep(for: timeout)
-                once.resume(.timedOut)
+        let answer = await withTaskCancellationHandler {
+            await withCheckedContinuation { (c: CheckedContinuation<Ping, Never>) in
+                once.set(c)
+                socket.sendPing { error in once.resume(error == nil ? .pong : .failed) }
+                probe?.add()
+                once.timer = Task {
+                    try? await Task.sleep(for: timeout)
+                    once.resume(.timedOut)
+                }
             }
+        } onCancel: {
+            once.resume(.failed)
         }
         once.timer?.cancel()
         return answer
     }
 }
 
-/// A continuation resumed by whichever comes first: the pong or the timer.
+/// A continuation resumed by whichever comes first: the pong, the timer or
+/// cancellation. An answer that comes before the continuation is set, as
+/// cancellation can, is kept for it.
 private final class Once: Sendable {
-    private let c = Mutex<CheckedContinuation<APIClient.Ping, Never>?>(nil)
+    private enum State {
+        case waiting(CheckedContinuation<APIClient.Ping, Never>?)
+        case answered(APIClient.Ping)
+        case done
+    }
+    private let state = Mutex<State>(.waiting(nil))
     private let t = Mutex<Task<Void, Never>?>(nil)
     var timer: Task<Void, Never>? {
         get { t.withLock { $0 } }
         set { t.withLock { $0 = newValue } }
     }
-    func set(_ continuation: CheckedContinuation<APIClient.Ping, Never>) { c.withLock { $0 = continuation } }
-    func resume(_ value: APIClient.Ping) { c.withLock { $0.take() }?.resume(returning: value) }
+
+    func set(_ continuation: CheckedContinuation<APIClient.Ping, Never>) {
+        let early: APIClient.Ping? = state.withLock { s in
+            if case .answered(let value) = s {
+                s = .done
+                return value
+            }
+            s = .waiting(continuation)
+            return nil
+        }
+        if let early { continuation.resume(returning: early) }
+    }
+
+    func resume(_ value: APIClient.Ping) {
+        let c: CheckedContinuation<APIClient.Ping, Never>? = state.withLock { s in
+            switch s {
+            case .waiting(let c?):
+                s = .done
+                return c
+            case .waiting(nil):
+                s = .answered(value)
+                return nil
+            case .answered, .done:
+                return nil
+            }
+        }
+        c?.resume(returning: value)
+    }
 }

@@ -7,7 +7,90 @@ import Testing
 
 @MainActor
 @Suite struct HoardStoreTests {
-    let store = HoardStore()
+    // The fixtures' runs end on 2026-12-15, before any session these tests
+    // run in; the tests of that rule make their own store.
+    let store = HoardStore(notifyEndingsAfter: .distantPast)
+
+    static func runID(_ n: Notice) -> String {
+        switch n {
+        case .runFailed(let r), .longRunEnded(let r): r.id
+        case .verdictChanged: "verdict"
+        }
+    }
+
+    func applyList(_ json: String) throws -> [Notice] {
+        store.beginRunList()
+        return store.applyRunList(try Fixture.decode(RunList.self, json))
+    }
+
+    @Test func tellsOfARunHeldUnendedThatAListEnds() throws {
+        // As when the stream was down when it ended.
+        _ = try applyList(Fixture.list(Fixture.ownRun(key: "k1", runId: "r-1", state: "running"),
+                                       Fixture.ownRun(key: "k2", state: "started")))
+        let n = try applyList(Fixture.list(
+            Fixture.ownRun(key: "k1", runId: "r-1", state: "ended", reason: "Error", exitCode: 2),
+            Fixture.ownRun(key: "k2", state: "ended", reason: "Completed"),
+            // Not held before: shown, not told of.
+            Fixture.ownRun(key: "k3", state: "ended", reason: "Error", exitCode: 1)))
+        #expect(n.map(Self.runID) == ["k1"])
+        if case .runFailed = n.first {} else { Issue.record("not runFailed: \(n)") }
+        // A later list, or event, for the same ending tells nothing more.
+        #expect(try applyList(Fixture.list(Fixture.ownRun(key: "k1", runId: "r-1", state: "ended", reason: "Error", exitCode: 2))).isEmpty)
+        #expect(try apply(Fixture.runEvent(Fixture.ownRun(key: "k1", runId: "r-1", state: "ended", reason: "Error", exitCode: 2))).isEmpty)
+    }
+
+    @Test func tellsOfARunHeldByItsRunIDAloneThatAListEndsUnderItsKey() throws {
+        // A heartbeat showed it running before the ledger gave its key.
+        try apply(Fixture.runEvent(#"{"run_id":"r-1","state":"running","elsewhere":true,"live":\#(Self.live("2026-12-15T13:05:00Z"))}"#))
+        let n = try applyList(Fixture.list(Fixture.ownRun(key: "k1", runId: "r-1", state: "ended", reason: "Error", exitCode: 2)))
+        #expect(n.map(Self.runID) == ["k1"])
+        #expect(store.runs.map(\.id) == ["k1"])
+    }
+
+    @Test func anOlderRunningEventDoesNotUndoAnEndingTheListTellsOf() throws {
+        _ = try applyList(Fixture.list(Fixture.ownRun(key: "k1", runId: "r-1", state: "running")))
+        store.beginRunList()
+        try apply(Fixture.runEvent(Fixture.ownRun(key: "k1", runId: "r-1", state: "running")))
+        let n = store.applyRunList(try Fixture.decode(RunList.self, Fixture.list(
+            Fixture.ownRun(key: "k1", runId: "r-1", state: "ended", reason: "Error", exitCode: 2))))
+        #expect(store.runs.map(\.state) == [.ended])
+        guard case .runFailed(let r) = n.first, n.count == 1 else { Issue.record("not one runFailed: \(n)"); return }
+        #expect(r.state == .ended)
+    }
+
+    @Test func tellsOfNoEndingFromBeforeTheSessionBegan() throws {
+        // The fixtures end at 13:10 on 2026-12-15.
+        let store = HoardStore(notifyEndingsAfter: try APITime(parsing: "2026-12-15T13:30:00Z").date)
+        store.beginRunList()
+        store.applyRunList(try Fixture.decode(RunList.self, Fixture.list(Fixture.ownRun(key: "k1", state: "running"),
+                                                                         Fixture.ownRun(key: "k2", state: "running"))))
+        let failed = Fixture.ownRun(key: "k1", state: "ended", reason: "Error", exitCode: 2)
+        #expect(store.apply(try Event(json: Data(Fixture.runEvent(failed).utf8))).isEmpty)
+        store.beginRunList()
+        let n = store.applyRunList(try Fixture.decode(RunList.self, Fixture.list(
+            Fixture.ownRun(key: "k2", state: "ended", reason: "Error", exitCode: 2))))
+        #expect(n.isEmpty)
+        #expect(store.runs.allSatisfy { $0.state == .ended }) // shown in the list all the same
+
+        // An ending after the session began is told of.
+        let later = failed.replacingOccurrences(of: "k1", with: "k4")
+            .replacingOccurrences(of: "2026-12-15T13:10:00", with: "2026-12-15T13:40:00")
+        #expect(store.apply(try Event(json: Data(Fixture.runEvent(later).utf8))).count == 1)
+    }
+
+    @Test func takesARunnerBeforeAnyHealthThenTheSnapshot() throws {
+        // A runner event before any Health has nothing to join; the
+        // snapshot that follows is the whole picture, and later runner
+        // events change it.
+        try apply(Fixture.runnerEvent(Fixture.runner("charlie", state: "up")))
+        #expect(store.health == nil)
+        try apply(Fixture.snapshot())
+        #expect(store.health?.runners.map(\.name) == ["alpha", "bravo"])
+        #expect(store.freshness == .live)
+        try apply(Fixture.runnerEvent(Fixture.runner("bravo", state: "lost")))
+        #expect(store.health?.runners.map(\.name) == ["alpha", "bravo"])
+        #expect(store.health?.runners.last?.state == .lost)
+    }
 
     @discardableResult
     func apply(_ line: String) throws -> [Notice] {
@@ -266,7 +349,7 @@ import Testing
         #expect(store.runs.contains { $0.id == "r-2" })
     }
 
-    @Test func aRunSeenRunningIsToldOfThoughTheListEndsItFirst() throws {
+    @Test func aRunSeenRunningIsToldOfOnceWhenTheListEndsItFirst() throws {
         // The runner's clock is behind: the ending's time is before the
         // snapshot, but the stream saw the run running.
         try apply(Fixture.runEvent(Fixture.ownRun(key: "k1", runId: "r-1", state: "running", live: true)))
@@ -274,8 +357,10 @@ import Testing
         store.beginRunList()
         let ended = Fixture.ownRun(key: "k1", runId: "r-1", state: "ended", reason: "Error", exitCode: 1)
         let list = #"{"runs":[\#(ended)],"ledger":{"skipped_lines":0,"unread_files":[]},"sink":{"asked":true,"answered":true,"day_key_busy":false}}"#
-        store.applyRunList(try Fixture.decode(RunList.self, list))
-        #expect(try apply(Fixture.runEvent(ended)).count == 1)
+        // The list tells of it, since the store held it running; the event
+        // that follows tells nothing more.
+        #expect(store.applyRunList(try Fixture.decode(RunList.self, list)).count == 1)
+        #expect(try apply(Fixture.runEvent(ended)).isEmpty)
     }
 
     @Test func aRunnerEventBringsItsRunsFiguresUpToDate() throws {

@@ -67,7 +67,11 @@ public final class HoardStore {
         let snapshots: Int
     }
 
-    public init() {}
+    /// Endings before `notifyEndingsAfter`, the time the session began, are
+    /// shown but never told of, so a launch does not tell of old endings.
+    public init(notifyEndingsAfter: Date = Date()) {
+        notifier = NotifierState(notBefore: notifyEndingsAfter)
+    }
 
     /// Applies one event and returns what to tell the owner of.
     @discardableResult
@@ -165,10 +169,21 @@ public final class HoardStore {
     /// list ends it, and runs from elsewhere stay.
     ///
     /// What the stream changed since `beginRunList` is done again on top.
-    /// Nothing in the list is told of: notices come from events alone.
-    public func applyRunList(_ list: RunList) {
+    ///
+    /// Returns what to tell the owner of: a run of this laptop's the store
+    /// held unended that the list ends, as when the stream was down when
+    /// it ended. A run the store did not hold is not told of.
+    @discardableResult
+    public func applyRunList(_ list: RunList) -> [Notice] {
         let withSink = list.sink.answered
         let ids = Set(list.runs.map(\.id))
+        // Held unended by its key, or by its run ID alone from a heartbeat
+        // before the ledger gave the key, as put merges them.
+        let endedNow = list.runs.filter { r in
+            guard r.key != nil, r.state == .ended, r.end != nil,
+                  let held = runsByID[r.id] ?? r.runId.flatMap({ runsByID[$0] }) else { return false }
+            return held.state != .ended
+        }.map(\.id)
         if withSink {
             for (id, r) in runsByID where r.elsewhere && !ids.contains(id) {
                 runsByID[id] = nil
@@ -196,6 +211,10 @@ public final class HoardStore {
         ledger = list.ledger
         runsSink = list.sink
         sortRuns()
+        // Told of as the store now holds it, so the notice and the row agree.
+        return endedNow.compactMap { id in
+            runsByID[id].flatMap { Notifier.notice(forRun: $0, state: &notifier) }
+        }
     }
 
     /// The app lost `serve` or its event stream.
@@ -251,6 +270,11 @@ public final class HoardStore {
         if r.state == .ended && ((r.end == nil && r.key == nil) || r.elsewhere) {
             if let runId = r.runId { runsByID[runId] = nil }
             runsByID[r.id] = nil
+            return
+        }
+        // A known ending stands: a keyed event without one, replayed over
+        // a list that has it, is older news.
+        if r.key != nil, r.end == nil, let held = runsByID[r.id], held.state == .ended, held.end != nil {
             return
         }
         if r.key != nil, let runId = r.runId, runsByID[runId]?.key == nil {
