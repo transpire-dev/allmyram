@@ -242,6 +242,19 @@ public final class RunDetailModel {
     /// The run as it was when the last cancel was sent.
     private var cancelledAs: Run?
 
+    /// Whether `now` says more of the run than `then`: another state, or a
+    /// newer reading. An age or duration worked out afresh for the same
+    /// reading, as a list read again gives, is no news.
+    static func newsSince(_ then: Run?, _ now: Run) -> Bool {
+        guard let then else { return true }
+        if now.state != then.state { return true }
+        switch (then.live?.seen, now.live?.seen) {
+        case (nil, _?): return true
+        case let (a?, b?): return b > a
+        default: return false
+        }
+    }
+
     public func cancelControls(for run: Run) -> CancelControls {
         let shows = Self.cancellable(run)
         switch cancelState {
@@ -249,14 +262,14 @@ public final class RunDetailModel {
             return CancelControls(shows: shows, title: "Cancel Run…", enabled: shows, notice: nil)
         case .cancelling:
             return CancelControls(shows: shows, title: "Cancelling…", enabled: false, notice: nil)
-        case .sent where shows && run != cancelledAs:
+        case .sent where shows && Self.newsSince(cancelledAs, run):
             // News of the run since the cancel, and it has not ended: the
             // cancel may not have reached it, so it is offered again.
             return CancelControls(shows: true, title: "Cancel Run…", enabled: true, notice:
                 NoticeLine(Mark(Symbols.attention, .attention), "A cancel was sent, and the run has not ended yet."))
         case .sent:
             return CancelControls(shows: shows, title: "Cancel Run…", enabled: false, notice: shows
-                ? NoticeLine(Mark(Symbols.waiting, .neutral), "Cancelled; waiting for the runner to say it has ended.")
+                ? NoticeLine(Mark(Symbols.waiting, .neutral), "Cancel sent; waiting for the runner to say how the run ended.")
                 : nil)
         case .failed(let words):
             return CancelControls(shows: shows, title: "Cancel Run…", enabled: shows, notice: shows

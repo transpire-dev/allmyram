@@ -482,6 +482,12 @@ import Testing
         let before = run(Fixtures.runRunningCheck)
         await m.cancel(before)
         #expect(!m.cancelControls(for: before).enabled)
+        // The same reading again, as a list read after a reconnect gives
+        // it with a fresh age: no news.
+        var same = before
+        same.live?.ageSeconds += 30
+        same.durationSeconds = (same.durationSeconds ?? 0) + 30
+        #expect(!m.cancelControls(for: same).enabled)
         // The runner's next heartbeat: still running.
         var after = before
         after.live?.seen = try! APITime(parsing: "2026-12-15T14:07:30Z")
@@ -501,7 +507,7 @@ import Testing
         let c = m.cancelControls(for: run(Fixtures.runRunningCheck))
         #expect(!c.enabled)
         #expect(c.notice == NoticeLine(Mark(Symbols.waiting, .neutral),
-                                       "Cancelled; waiting for the runner to say it has ended."))
+                                       "Cancel sent; waiting for the runner to say how the run ended."))
     }
 
     @Test func theCancelMessageGoesOnceTheRunHasEnded() async {

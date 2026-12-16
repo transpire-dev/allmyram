@@ -103,6 +103,13 @@ public final class HoardStore {
             return Notifier.notice(forRun: r, state: &notifier).map { [$0] } ?? []
         case .disconnected(_, let error, let sink):
             freshness = .sinkLost(error: error, sink: sink)
+            if sink?.laptopHasNoSink == true {
+                // The sink was removed: what it said of runs from elsewhere
+                // is no longer part of the picture. A sink merely lost
+                // keeps them, as they were when last known.
+                for (id, r) in runsByID where r.elsewhere { runsByID[id] = nil }
+                sortRuns()
+            }
             return []
         case .connected, .unknown:
             // After connected a snapshot follows at once; until then the

@@ -23,6 +23,15 @@ import Testing
         return store.applyRunList(try Fixture.decode(RunList.self, json))
     }
 
+    @Test func aLaptopFoundToHaveNoSinkKeepsNoRunsFromElsewhere() throws {
+        _ = try applyList(Fixture.list(Fixture.runningElsewhere, Fixture.endedRun))
+        // A sink lost is not a sink removed: what it said is kept.
+        store.apply(try Fixture.decode(Event.self, Fixture.event("disconnected", #""error":"no route to host","sink":{"asked":true,"answered":false,"day_key_busy":false,"error":"no route to host"}"#)))
+        #expect(store.runs.map(\.id) == ["r-0000000000000001", "k-ended"])
+        store.apply(try Fixture.decode(Event.self, Fixture.disconnected))
+        #expect(store.runs.map(\.id) == ["k-ended"])
+    }
+
     @Test func tellsOfARunHeldUnendedThatAListEnds() throws {
         // As when the stream was down when it ended.
         _ = try applyList(Fixture.list(Fixture.ownRun(key: "k1", runId: "r-1", state: "running"),

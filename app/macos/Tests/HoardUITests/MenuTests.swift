@@ -163,7 +163,7 @@ import Testing
                                            said: nil, restartIn: .seconds(2)))
         let m = MenuContent(HoardPicture(health: nil, runs: [], freshness: .waiting, serve: serve), clock)
         #expect(m.headline.map(\.text) == ["allmyram serve could not be started"])
-        #expect(m.headline[0].detail == "/x/allmyram could not be started: bad CPU type\nTrying again in 2s.")
+        #expect(m.headline[0].detail == "/x/allmyram could not be started: bad CPU type\nTrying again, 2s apart.")
         #expect(m.headline[0].mark == Mark(Symbols.wrong, .wrong))
         #expect(m.offersSettings)
         let o = HoardOverview(HoardPicture(health: nil, runs: [], freshness: .waiting, serve: serve), clock)
@@ -186,6 +186,11 @@ import Testing
         // While the picture is live the sink's problem is the only line for it.
         let live = MenuContent(HoardPicture(health: s.health, runs: [], freshness: .live, serve: ready), clock)
         #expect(live.headline.map(\.text) == ["alpha's certificate expires in 3 days", "the sink did not answer: no route to host"])
+        // A stream lost for another reason than the query leaves both said.
+        s.apply(Fixtures.event("disconnected", #""error":"too many followers","sink":{"name":"collector","asked":true,"answered":false,"day_key_busy":false,"error":"too many followers"}"#))
+        let both = MenuContent(HoardPicture(health: s.health, runs: [], freshness: s.freshness, serve: ready), clock)
+        #expect(both.headline.map(\.text) == ["alpha's certificate expires in 3 days",
+                                              "the sink did not answer: no route to host", "Not live: lost the sink"])
     }
 
     @Test func beforeAnyPictureANewServeIsStartingNotLost() {
@@ -215,6 +220,9 @@ import Testing
         #expect(Verdicts.notLive(p) == nil)
         #expect(HoardOverview(p, clock).headline == [line])
         #expect(m.runnersHeading == "Runners")
+        // The headline says why once; nothing below repeats it.
+        #expect(m.runningEmpty == "Nothing running here")
+        #expect(HoardOverview(p, clock).sink == nil)
         // Its own shape.
         #expect(Symbols.all.filter { $0 == Symbols.noSink }.count == 1)
     }

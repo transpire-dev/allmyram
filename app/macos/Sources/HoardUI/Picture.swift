@@ -133,11 +133,12 @@ public enum Verdicts {
     /// The lines saying what is wrong; empty when nothing is.
     public static func lines(_ p: HoardPicture) -> [NoticeLine] {
         var problems = p.health?.problems ?? []
-        if case .sinkLost = p.freshness, p.health?.sink.status.shouldWarn == true,
-           let i = problems.lastIndex(where: { $0.level == .attention }) {
-            // "Not live: lost the sink" says it already. serve lists the
-            // sink not answering last of all, as hoard-json.md says, and
-            // only when it was asked and did not answer.
+        if case .sinkLost(_, let lost?) = p.freshness, let st = p.health?.sink.status, st.shouldWarn,
+           st.error == lost.error, let i = problems.lastIndex(where: { $0.level == .attention }) {
+            // "Not live: lost the sink" says it already, for the same
+            // failure. serve lists the sink not answering last of all, as
+            // hoard-json.md says, and only when it was asked and did not
+            // answer.
             problems.remove(at: i)
         }
         var lines = problems.map { problem in
@@ -173,7 +174,7 @@ public enum Verdicts {
         case .launchFailed(let why, let retryIn):
             let seconds = Double(retryIn.components.seconds) + Double(retryIn.components.attoseconds) / 1e18
             return NoticeLine(Mark(Symbols.wrong, .wrong), "allmyram serve could not be started",
-                              detail: "\(why)\nTrying again in \(Format.duration(seconds)).")
+                              detail: "\(why)\nTrying again, \(Format.duration(seconds)) apart.")
         case .notStarted, .starting:
             return starting
         case .restarting(let reason, let said):

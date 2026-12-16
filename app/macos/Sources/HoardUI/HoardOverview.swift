@@ -123,7 +123,8 @@ public struct HoardOverview: Sendable, Hashable {
         } else if runners.isEmpty {
             runnersEmpty = "This laptop has invited no runners."
         }
-        if let s = p.health?.sink {
+        // A laptop with no sink: the headline says so, and there is no row.
+        if let s = p.health?.sink, !s.status.laptopHasNoSink {
             let st = s.status
             let words: String
             let mark: Mark

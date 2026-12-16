@@ -109,7 +109,11 @@ public struct MenuContent: Sendable, Hashable {
 
         running = Self.runningNow(p.runs, live: live, clock)
         if running.isEmpty {
-            if case .sinkLost(let error, let sink) = p.freshness {
+            if p.hasNoSink {
+                // The headline says why; the ledger alone knows of nothing
+                // running.
+                runningEmpty = "Nothing running here"
+            } else if case .sinkLost(let error, let sink) = p.freshness {
                 // The held health still says the sink answered, as it did then.
                 let why = sink.flatMap { $0.asked ? $0.error : $0.skipped } ?? error
                 runningEmpty = "Not known: \(why)"
