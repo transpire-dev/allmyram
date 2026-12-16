@@ -17,7 +17,9 @@ merges, so none are listed; git history keeps them.
 - [Live events design](specs/2026-12-15-hoard-events-design.md) (2026-12-15; the format of `follow` and `watch`, part 3; built)
 - [Acceptance: the ledger and `allmyram runs` on a real runner](../acceptance/ledger-and-runs.md) (2026-12-14)
 - [Acceptance: the sink's queries, `runs` and `hoard` on three runners and the sink](../acceptance/sink-queries-and-hoard.md) (2026-12-15)
-- [Acceptance: `follow` and `allmyram watch` on three runners and the sink](../acceptance/follow-and-watch.md) (2026-12-15; steps 7 to 9, with the owner at the keyboard, not yet run)
+- [Acceptance: `follow` and `allmyram watch` on three runners and the sink](../acceptance/follow-and-watch.md) (2026-12-15)
+- [The API over HTTP: `allmyram serve`](specs/2026-12-15-serve-api-design.md) (2026-12-15; part 4; draft)
+- [Plan: `serve` and the Mac app](plans/2026-12-15-serve-and-app.md) (2026-12-15; parts 4 and 5)
 
 ## Client tunnel sharing
 
