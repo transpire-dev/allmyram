@@ -23,18 +23,12 @@ enum RealServe {
         p.waitUntilExit()
         return !text.contains(#"unknown command "serve""#)
     }
-}
 
-@MainActor
-@Suite struct RealServeTests {
-    @Test(.enabled("allmyram built from this checkout has no serve command yet") {
-        try RealServe.available()
-    })
-    func talksToARealServeOverATempConfig() async throws {
-        // A config directory as allmyram wants it (0700) with an empty
-        // client.json (0600) and an owner public key whose private half no
-        // one has: no runner, no sink, no private keys, so nothing that
-        // could ask for Touch ID.
+    /// A configuration that runs it over a temporary config directory, as
+    /// allmyram wants it (0700), with an empty client.json (0600) and an
+    /// owner public key whose private half no one has: no runner, no sink,
+    /// no private keys, so nothing that could ask for Touch ID.
+    static func configuration() throws -> ServeConfiguration {
         let home = Scenario().dir
         let configDir = home.appendingPathComponent(".config/allmyram")
         try FileManager.default.createDirectory(at: configDir, withIntermediateDirectories: true,
@@ -44,9 +38,19 @@ enum RealServe {
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: config.path)
         try Data("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKgzxAzjXr7Zmmfx/KKvRnd/Ng6s+JQXhvT7kZUkJ0Ma\n".utf8)
             .write(to: configDir.appendingPathComponent("owner.pub"))
-        let configuration = ServeConfiguration(
+        return ServeConfiguration(
             executable: try GoBuild.allmyram, configPath: config.path,
             environment: ["HOME": home.path, "PATH": "/usr/bin:/bin", "TMPDIR": home.path])
+    }
+}
+
+@MainActor
+@Suite struct RealServeTests {
+    @Test(.enabled("allmyram built from this checkout has no serve command yet") {
+        try RealServe.available()
+    })
+    func talksToARealServeOverATempConfig() async throws {
+        let configuration = try RealServe.configuration()
         let session = HoardSession(configuration: configuration)
         session.start()
         var stopped = false
@@ -96,5 +100,32 @@ enum RealServe {
         stopped = true
         #expect(ContinuousClock.now - began < .seconds(2), "serve ends within 2 s of its input closing")
         await #expect(throws: APIError.self) { try await client.health() }
+    }
+}
+
+/// Whether an event stream with nothing to send stays open: the WebSocket's
+/// request has a 30 s timeout, and only pings flow. Run by hand, as it
+/// takes 90 s: HOARDKIT_IDLE_STREAM=1 just app-test --filter IdleStream.
+@Suite struct IdleStreamTests {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["HOARDKIT_IDLE_STREAM"] == "1"))
+    func anIdleStreamToARealServeStaysOpenFor90Seconds() async throws {
+        let p = ServeProcess(try RealServe.configuration())
+        defer { Task { await p.stop() } }
+        let updates = Collector(await p.start())
+        let (u, _) = try await updates.wait(for: isReady)
+        let client = APIClient(ready: try #require(readyOf(u)))
+        let began = ContinuousClock.now
+        let stream = Collector(client.events())
+        try await Task.sleep(for: .seconds(90))
+        let all = stream.all
+        let opened = all.filter { $0 == .opened }.count
+        let closed = all.compactMap { u -> String? in if case .closed(let r, _) = u { r } else { nil } }
+        let events = all.filter { if case .event = $0 { true } else { false } }.count
+        // With no sink, serve sends its one disconnected and then nothing:
+        // the stream is idle but for pings, or this proves nothing.
+        #expect(events == 1, "\(events) events: the stream was not idle")
+        #expect(opened == 1 && closed.isEmpty,
+                "over \(ContinuousClock.now - began): opened \(opened), closed \(closed), \(events) events")
+        await p.stop()
     }
 }
