@@ -1352,3 +1352,49 @@ func TestWatchUnchangedFilesSendNothing(t *testing.T) {
 	}, 1)
 	checkEvents(t, got, "runner alpha up")
 }
+
+// A disconnected event's sink is the SinkStatus Health gives for the same
+// failure, so a viewer can tell the causes apart without reading words.
+func TestWatchDisconnectedCarriesTheSinkStatus(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		sink string
+		err  error
+		want SinkStatus
+	}{
+		{"day key in use", "collector", fmt.Errorf("refreshing the client certificate: %w", laptopdir.ErrDayKeyBusy),
+			SinkStatus{Name: "collector", Asked: true, DayKeyBusy: true}},
+		{"no sink", "", ErrNoSink, SinkStatus{Skipped: ErrNoSink.Error()}},
+		{"too old", "collector", fmt.Errorf(`sink "collector": %w`, sinkquery.ErrFollowUnsupported),
+			SinkStatus{Name: "collector", Asked: true}},
+		{"unreachable", "collector", errors.New(`lost the connection to sink "collector"`),
+			SinkStatus{Name: "collector", Asked: true}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := &fakeLaptop{sink: c.sink, expiries: pictureEx(),
+				answer: func(context.Context, sinkquery.Request) ([]byte, error) { return nil, c.err },
+				follow: func(ctx context.Context, line func([]byte) error) error { return c.err },
+			}
+			hl, err := newTestHoard(t, f, testNow).Health(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			w := startWatch(t, watchHoard(t, f))
+			e := w.next(t)
+			if e.Type != EventDisconnected || e.Sink == nil {
+				t.Fatalf("event = %+v; want disconnected with the sink's status", e)
+			}
+			if got, want := mustJSON(t, e.Sink), mustJSON(t, hl.Sink.SinkStatus); got != want {
+				t.Errorf("disconnected's sink = %s; want Health's, %s", got, want)
+			}
+			// What tells the causes apart is in the status itself.
+			if e.Sink.DayKeyBusy != c.want.DayKeyBusy || e.Sink.Skipped != c.want.Skipped || e.Sink.Name != c.want.Name ||
+				e.Sink.Asked != c.want.Asked || e.Sink.Answered {
+				t.Errorf("disconnected's sink = %+v; want %+v", *e.Sink, c.want)
+			}
+			if c.want.Skipped == "" && e.Sink.Error != c.err.Error() {
+				t.Errorf("disconnected's sink error = %q; want %q", e.Sink.Error, c.err.Error())
+			}
+		})
+	}
+}

@@ -101,8 +101,13 @@ func TestEventsMarshalAsWritten(t *testing.T) {
 			`{"type":"runner","time":"2026-12-15T14:07:00.250000000Z","runner":` + eventBravoJSON + `}`},
 		{"run", Event{Type: EventRun, Time: Time{eventTime}, Run: &run},
 			`{"type":"run","time":"2026-12-15T14:07:00.250000000Z","run":` + eventRunJSON + `}`},
-		{"disconnected", Event{Type: EventDisconnected, Time: Time{eventTime}, Error: "the laptop has no sink"},
-			`{"type":"disconnected","time":"2026-12-15T14:07:00.250000000Z","error":"the laptop has no sink"}`},
+		{"disconnected", Event{Type: EventDisconnected, Time: Time{eventTime}, Error: "the laptop has no sink", Sink: &SinkStatus{Skipped: "the laptop has no sink"}},
+			`{"type":"disconnected","time":"2026-12-15T14:07:00.250000000Z","error":"the laptop has no sink",` +
+				`"sink":{"asked":false,"answered":false,"day_key_busy":false,"skipped":"the laptop has no sink"}}`},
+		{"disconnected, day key in use", Event{Type: EventDisconnected, Time: Time{eventTime}, Error: "the day key is in use",
+			Sink: &SinkStatus{Name: "collector", Asked: true, DayKeyBusy: true, Error: "the day key is in use"}},
+			`{"type":"disconnected","time":"2026-12-15T14:07:00.250000000Z","error":"the day key is in use",` +
+				`"sink":{"name":"collector","asked":true,"answered":false,"day_key_busy":true,"error":"the day key is in use"}}`},
 		{"connected", Event{Type: EventConnected, Time: Time{eventTime}},
 			`{"type":"connected","time":"2026-12-15T14:07:00.250000000Z"}`},
 	} {

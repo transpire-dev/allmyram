@@ -261,7 +261,10 @@ func (wl *watchLoop) fromStream(ctx context.Context, item streamItem) error {
 			return nil
 		}
 		wl.lastWords = words
-		return wl.send(ctx, []Event{{Type: EventDisconnected, Time: Time{now}, Error: words}})
+		// The status Health gives for the same failure.
+		name, _ := wl.h.currentSink()
+		sink := wl.h.sinkStatus(name, item.ended)
+		return wl.send(ctx, []Event{{Type: EventDisconnected, Time: Time{now}, Error: words, Sink: &sink}})
 	}
 	if item.undecodable {
 		// The line's bytes are not repeated: they may be anything.

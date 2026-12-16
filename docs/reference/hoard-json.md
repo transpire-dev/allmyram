@@ -158,7 +158,7 @@ event.
 | `snapshot` | `health`: a whole [`Health`](#health) | first on every connection to the sink, and so after every reconnect; and when the laptop's files have changed, such as a runner added or removed or a certificate renewed. `watch` reads them again when a heartbeat arrives from a runner it does not know, and otherwise at most once a minute when a heartbeat arrives | replaces everything it holds about the runners, the sink and the certificates |
 | `runner` | `runner`: one runner, as in `Health`'s `runners` | a heartbeat from it arrives; or its state changes to `quiet` or `lost` | replaces that runner by `name` |
 | `run` | `run`: one [`Run`](#run), as in `RunList`'s `runs` | this laptop's ledger gains a line for it; a heartbeat first lists it, or its runner's next heartbeat no longer lists it, as below; the sink sees it end; its runner goes quiet while it runs (state `unknown`); a snapshot changes it, as below | replaces that run, or adds it. `watch` sends no `run` event for an ending the sink sends again for a run the sink already ended, nor for the sink's ending `watch` saved, read back from the ledger. A run's identity is its `key` when it has one (every run this laptop sent, from before it has a `run_id`), else its `run_id` (a run from elsewhere). An event that carries both `key` and `run_id` also replaces any row the viewer holds under that `run_id` alone |
-| `disconnected` | `error`: why, in words | the stream to the sink is lost, or could not be opened | marks its picture stale, and keeps showing it |
+| `disconnected` | `error`: why, in words; `sink`: the sink's status, in the shape of `RunList`'s [`sink`](#sink), as `hoard` would give it for the same failure | the stream to the sink is lost, or could not be opened | marks its picture stale, and keeps showing it |
 | `connected` | nothing more | the stream is back; a `snapshot` follows at once | waits for the snapshot |
 
 ### What the events mean
@@ -219,7 +219,9 @@ event.
 
 `watch` never prompts for the owner key, and does not hold the day key
 while the stream is open. With no sink, a busy or expired day key, or a
-sink that cannot be reached, it prints `disconnected` with the reason and
+sink that cannot be reached, it prints `disconnected` with the reason, in
+`error` and in `sink`: `skipped` with no sink, `day_key_busy` true with a
+busy day key, and otherwise `asked` true with the words in `error`. It
 keeps trying: after 1 second, then 2, 4 and so on up to 30, starting again
 from 1 after a stream that lasted longer than 30 seconds, so a sink that
 sends a snapshot and ends the stream at once is not tried every second. A sink that drops `watch` for falling
@@ -235,6 +237,6 @@ it is interrupted.
 {"type":"snapshot","time":"2026-12-15T14:07:00.250000000Z","health":{"time":"2026-12-15T14:07:00.250000000Z","runners":[{"name":"alpha","state":"up","last_heartbeat":"2026-12-15T14:06:59.850000000Z","age_seconds":0.4,"hoardable_bytes":8589934592,"active_runs":[{"run_id":"r-0000000000000001","memory_bytes":1048576,"cpu_seconds":12.5}],"host_cert":{"expires":"2027-01-14T00:00:00.000000000Z","days_left":29}}],"sink":{"name":"collector","asked":true,"answered":true,"day_key_busy":false,"host_cert":{"expires":"2027-01-14T00:00:00.000000000Z","days_left":29}},"laptop":{"day_key":{"expires":"2026-12-16T09:00:00.000000000Z","days_left":0},"client_cert":{"expires":"2026-12-16T09:00:00.000000000Z","days_left":0}}}}
 {"type":"runner","time":"2026-12-15T14:07:00.250000000Z","runner":{"name":"bravo","state":"quiet","last_heartbeat":"2026-12-15T14:05:59.000000000Z","age_seconds":61.25,"hoardable_bytes":null,"active_runs":[],"host_cert":{"expires":"2027-01-14T00:00:00.000000000Z","days_left":29}}}
 {"type":"run","time":"2026-12-15T14:07:00.250000000Z","run":{"run_id":"r-0000000000000001","runner":"alpha","state":"running","elsewhere":true,"live":{"seen":"2026-12-15T14:06:59.850000000Z","age_seconds":0.4,"memory_bytes":1048576,"cpu_seconds":12.5}}}
-{"type":"disconnected","time":"2026-12-15T14:07:00.250000000Z","error":"the laptop has no sink"}
+{"type":"disconnected","time":"2026-12-15T14:07:00.250000000Z","error":"the laptop has no sink","sink":{"asked":false,"answered":false,"day_key_busy":false,"skipped":"the laptop has no sink"}}
 {"type":"connected","time":"2026-12-15T14:07:00.250000000Z"}
 ```

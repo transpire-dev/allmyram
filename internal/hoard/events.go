@@ -8,7 +8,7 @@ const (
 	EventSnapshot     = "snapshot"     // Health: the whole picture, first on every connection to the sink
 	EventRunner       = "runner"       // Runner: one runner, replacing the one of that name
 	EventRun          = "run"          // Run: one run, replacing or adding the one of that key, or of that run_id when it has no key
-	EventDisconnected = "disconnected" // Error: why the stream to the sink is lost
+	EventDisconnected = "disconnected" // Error: why the stream to the sink is lost; Sink: the same as a SinkStatus
 	EventConnected    = "connected"    // the stream is back; a snapshot follows
 )
 
@@ -22,4 +22,5 @@ type Event struct {
 	Runner *RunnerHealth `json:"runner,omitempty"`
 	Run    *Run          `json:"run,omitempty"`
 	Error  string        `json:"error,omitempty"`
+	Sink   *SinkStatus   `json:"sink,omitempty"` // disconnected: as Health's sink would be for the same failure
 }
