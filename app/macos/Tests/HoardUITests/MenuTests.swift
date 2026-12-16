@@ -139,10 +139,10 @@ import Testing
         #expect(m.runners[0].activity == "2 running")
         #expect(m.runners[0].memory == "41 GiB hoardable")
         #expect(m.runners[1].mark == Mark(Symbols.runnerQuiet, .neutral))
-        #expect(m.runners[1].activity == "asleep or off, last seen 14:02")
+        #expect(m.runners[1].activity == "asleep or off, last seen 14:02 UTC")
         #expect(m.runners[1].memory == nil)
         #expect(m.runners[2].mark == Mark(Symbols.runnerLost, .wrong))
-        #expect(m.runners[2].activity == "lost, 1 run in flight when last seen 13:58")
+        #expect(m.runners[2].activity == "lost, 1 run in flight when last seen 13:58 UTC")
     }
 
     @Test func anIdleRunnerAndOneTheSinkSaidNothingOf() {
@@ -168,7 +168,7 @@ import Testing
     @Test func aRunOfUnknownFateSaysSinceWhen() {
         let m = MenuContent(picture(Fixtures.healthWrong, runs: Fixtures.runsWrong), clock)
         let unknown = m.running.first { $0.id == "k-build" }
-        #expect(unknown?.duration == "since 13:58")
+        #expect(unknown?.duration == "since 13:58 UTC")
         #expect(unknown?.mark.symbol == Symbols.unknown)
     }
 

@@ -19,26 +19,26 @@ import Testing
 
     @Test func aRowPerRunnerWithHoardsFigures() {
         let o = overview(Fixtures.healthWrong, runs: Fixtures.runsWrong)
-        #expect(o.asOf == "Live, as of 14:07")
+        #expect(o.asOf == "Live, as of 14:07 UTC")
         #expect(o.serve == "allmyram serve v0.9.0")
         #expect(o.runners.map(\.name) == ["alpha", "bravo", "charlie"])
         let alpha = o.runners[0]
         #expect(alpha.state == "up")
-        #expect(alpha.lastHeartbeat == "just now, at 14:06")
+        #expect(alpha.lastHeartbeat == "just now, at 14:06 UTC")
         #expect(alpha.hoardable == "41 GiB")
         #expect(alpha.activeRuns == "2 running")
         #expect(alpha.cert == CertLine(Fixtures.decode(Cert.self, Fixtures.longCert), host: true, clock))
-        #expect(alpha.cert.words == "29 days left, ends 2027-01-14 00:00")
+        #expect(alpha.cert.words == "29 days left, ends 2027-01-14 00:00 UTC")
         #expect(alpha.cert.mark.tone == .ok)
         let bravo = o.runners[1]
         #expect(bravo.state == "asleep or off")
-        #expect(bravo.lastHeartbeat == "5m ago, at 14:02")
+        #expect(bravo.lastHeartbeat == "5m ago, at 14:02 UTC")
         #expect(bravo.hoardable == "–")
-        #expect(bravo.cert.words == "ended Dec 12 09:00")
+        #expect(bravo.cert.words == "ended Dec 12 09:00 UTC")
         #expect(bravo.cert.mark == Mark(Symbols.wrong, .wrong))
         let charlie = o.runners[2]
         #expect(charlie.state == "lost")
-        #expect(charlie.activeRuns == "1 unknown since 13:58")
+        #expect(charlie.activeRuns == "1 unknown since 13:58 UTC")
         #expect(charlie.mark.symbol == Symbols.runnerLost)
     }
 
@@ -46,12 +46,12 @@ import Testing
         let o = overview(Fixtures.healthWrong, runs: Fixtures.runsWrong)
         #expect(o.sink?.name == "collector")
         #expect(o.sink?.words == "answered")
-        #expect(o.sink?.cert.words == "5 days left, ends Dec 20 12:00")
+        #expect(o.sink?.cert.words == "5 days left, ends Dec 20 12:00 UTC")
         #expect(o.sink?.cert.mark.tone == .attention)
         // The day key lasts a day by design: not marked as a problem.
-        #expect(o.dayKey?.words == "ends in 18h, Dec 16 09:00")
+        #expect(o.dayKey?.words == "ends in 18h, Dec 16 09:00 UTC")
         #expect(o.dayKey?.mark.tone == .ok)
-        #expect(o.clientCert?.words == "ends in 18h, Dec 16 09:00")
+        #expect(o.clientCert?.words == "ends in 18h, Dec 16 09:00 UTC")
     }
 
     @Test func aSinkThatDidNotAnswerSaysWhy() {
@@ -79,7 +79,7 @@ import Testing
         let s = Fixtures.store(health: Fixtures.healthAllWell, runs: [])
         s.serveLost("gone")
         let o = HoardOverview(HoardPicture(health: s.health, runs: [], freshness: s.freshness, serve: .ready(version: "v0.9.0")), clock)
-        #expect(o.asOf == "Not live; as of 14:07")
+        #expect(o.asOf == "Not live; as of 14:07 UTC")
     }
 }
 

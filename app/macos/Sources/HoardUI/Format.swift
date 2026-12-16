@@ -61,8 +61,8 @@ public enum Format {
         return d > 0 ? "\(amount) ago" : "in \(amount)"
     }
 
-    /// 14:02 today, Dec 12 14:02 this year, 2025-11-03 09:00 before, in the
-    /// clock's time zone, on a 24-hour clock.
+    /// 14:02 UTC today, Dec 12 14:02 UTC this year, 2025-11-03 09:00 UTC
+    /// before, in the clock's time zone, named, on a 24-hour clock.
     public static func clock(_ date: Date, _ clock: ViewClock) -> String {
         var cal = Calendar(identifier: .gregorian)
         cal.timeZone = clock.timeZone
@@ -74,15 +74,22 @@ public enum Format {
         } else {
             pattern = "yyyy-MM-dd HH:mm"
         }
-        return formatter(pattern, clock.timeZone).string(from: date)
+        return formatter(pattern, clock.timeZone).string(from: date) + " " + zone(clock.timeZone, at: date)
     }
 
-    /// The whole time, nanoseconds kept, in the clock's time zone:
-    /// 2026-12-15 13:55:00.000000001.
+    /// The whole time, nanoseconds kept, in the clock's time zone, named:
+    /// 2026-12-15 13:55:00.000000001 UTC.
     public static func full(_ t: APITime, _ clock: ViewClock) -> String {
         let whole = Date(timeIntervalSince1970: TimeInterval(t.seconds))
         let base = formatter("yyyy-MM-dd HH:mm:ss", clock.timeZone).string(from: whole)
-        return base + "." + String(format: "%09d", t.nanoseconds)
+        return base + "." + String(format: "%09d", t.nanoseconds) + " " + zone(clock.timeZone, at: whole)
+    }
+
+    /// The zone's short name at that time: UTC, PST or PDT, GMT+1. UTC is
+    /// called UTC, though Foundation names it GMT.
+    static func zone(_ zone: TimeZone, at date: Date) -> String {
+        let name = zone.abbreviation(for: date) ?? zone.identifier
+        return name == "GMT" ? "UTC" : name
     }
 
     /// A certificate's end: "29 days left, ends Jan 14 00:00", "ends in

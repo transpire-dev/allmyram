@@ -46,25 +46,38 @@ import Testing
     }
 
     @Test func clockTimesGiveTheDateOnlyWhenItIsNotToday() {
-        #expect(Format.clock(at("2026-12-15T14:02:00Z"), clock) == "14:02")
-        #expect(Format.clock(at("2026-12-12T09:00:00Z"), clock) == "Dec 12 09:00")
-        #expect(Format.clock(at("2025-11-03T09:00:00Z"), clock) == "2025-11-03 09:00")
-        // In the owner's zone, not UTC.
+        #expect(Format.clock(at("2026-12-15T14:02:00Z"), clock) == "14:02 UTC")
+        #expect(Format.clock(at("2026-12-12T09:00:00Z"), clock) == "Dec 12 09:00 UTC")
+        #expect(Format.clock(at("2025-11-03T09:00:00Z"), clock) == "2025-11-03 09:00 UTC")
+    }
+
+    @Test func clockTimesAreInTheOwnersZoneAndSayWhichItIs() {
+        let la = ViewClock(now: clock.now, timeZone: TimeZone(identifier: "America/Los_Angeles")!)
+        #expect(Format.clock(at("2026-12-15T13:58:00Z"), la) == "05:58 PST")
+        // Today is the owner's day: 03:00 here is yesterday evening there.
+        #expect(Format.clock(at("2026-12-15T03:00:00Z"), la) == "Dec 14 19:00 PST")
+        // Summer time where the time falls, not where now falls.
+        #expect(Format.clock(at("2026-07-01T12:00:00Z"), la) == "Jul 1 05:00 PDT")
         let tokyo = ViewClock(now: clock.now, timeZone: TimeZone(identifier: "Asia/Tokyo")!)
-        #expect(Format.clock(at("2026-12-15T14:02:00Z"), tokyo) == "23:02")
+        #expect(Format.clock(at("2026-12-15T14:02:00Z"), tokyo) == "23:02 GMT+9")
+        // A zone that is at UTC's offset but is not UTC keeps its own name.
+        let london = ViewClock(now: clock.now, timeZone: TimeZone(identifier: "Europe/London")!)
+        #expect(Format.clock(at("2026-12-15T14:02:00Z"), london) == "14:02 GMT+0")
     }
 
     @Test func fullTimesKeepEveryNanosecond() throws {
         let t = try APITime(parsing: "2026-12-15T13:55:00.000000001Z")
-        #expect(Format.full(t, clock) == "2026-12-15 13:55:00.000000001")
+        #expect(Format.full(t, clock) == "2026-12-15 13:55:00.000000001 UTC")
+        let la = ViewClock(now: clock.now, timeZone: TimeZone(identifier: "America/Los_Angeles")!)
+        #expect(Format.full(t, la) == "2026-12-15 05:55:00.000000001 PST")
     }
 
     @Test func certificatesSayWhenTheyEnd() throws {
         func cert(_ json: String) -> Cert { Fixtures.decode(Cert.self, json) }
-        #expect(Format.cert(cert(Fixtures.longCert), clock) == "29 days left, ends 2027-01-14 00:00")
-        #expect(Format.cert(cert(Fixtures.cert(Fixtures.t("20:00", day: 16), daysLeft: 1)), clock) == "1 day left, ends Dec 16 20:00")
-        #expect(Format.cert(cert(Fixtures.cert(Fixtures.t("09:00", day: 16), daysLeft: 0)), clock) == "ends in 18h, Dec 16 09:00")
-        #expect(Format.cert(cert(Fixtures.cert(Fixtures.t("09:00", day: 12), daysLeft: -4)), clock) == "ended Dec 12 09:00")
+        #expect(Format.cert(cert(Fixtures.longCert), clock) == "29 days left, ends 2027-01-14 00:00 UTC")
+        #expect(Format.cert(cert(Fixtures.cert(Fixtures.t("20:00", day: 16), daysLeft: 1)), clock) == "1 day left, ends Dec 16 20:00 UTC")
+        #expect(Format.cert(cert(Fixtures.cert(Fixtures.t("09:00", day: 16), daysLeft: 0)), clock) == "ends in 18h, Dec 16 09:00 UTC")
+        #expect(Format.cert(cert(Fixtures.cert(Fixtures.t("09:00", day: 12), daysLeft: -4)), clock) == "ended Dec 12 09:00 UTC")
         #expect(Format.cert(cert(Fixtures.cert(nil, daysLeft: nil)), clock) == "not seen yet")
     }
 

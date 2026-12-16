@@ -23,7 +23,7 @@ import Testing
         // A run from elsewhere is placed by when it was last seen.
         #expect(rows.map(\.id) == ["r-00000000000000e1", "k-test", "k-check", "k-fail", "k-pass", "k-bench", "k-oom", "k-lint"])
         let check = rows[2]
-        #expect(check.when == "13:54")
+        #expect(check.when == "13:54 UTC")
         #expect(check.repo == "example")
         #expect(check.repoPath == "/src/example")
         #expect(check.command == "just check")
@@ -203,7 +203,7 @@ import Testing
         #expect(job["Limits"] == "8 GiB, 4 CPUs, 1024 processes, 1h00m at most")
         #expect(job["Commit"] == "9fceb02d0ae598e95dc970b74767f19372d61af8")
         let runFields = Dictionary(uniqueKeysWithValues: d.groups[0].fields.map { ($0.label, $0.value) })
-        #expect(runFields["Started"] == "13:20 (47m ago)")
+        #expect(runFields["Started"] == "13:20 UTC (47m ago)")
         #expect(runFields["Told by"] == nil)
         #expect(d.groups[1].fields.last?.value == "the sink")
     }
