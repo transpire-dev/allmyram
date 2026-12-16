@@ -175,9 +175,10 @@ event.
   or since the sink received it when that is longer, as for a runner whose
   clock runs ahead, and never 60 or less. In a snapshot, a runner whose
   latest heartbeat the sink received more than 60 seconds before is
-  `quiet` or `lost`, its age reckoned the same way. A runner the sink has not heard from since it started has a null
-  state until the sink has listened for 60 seconds, and is `quiet` after,
-  with a `runner` event saying so.
+  `quiet` or `lost`, its age reckoned the same way. A runner the sink has
+  not heard from since it started has a null state until the sink has
+  listened for 60 seconds, and is `quiet` after, with a `runner` event
+  saying so.
 - A `run` event has the fields `runs --json` would give that run at that
   moment: the ledger's `submit` when this laptop sent it, `elsewhere` when
   it did not, `live` while it runs, `end` once it has ended.
@@ -188,9 +189,9 @@ event.
   so a viewer can drop it, as `runs` does. Its ending is not saved.
 - A `snapshot` does not carry the run history. A viewer that shows history
   reads `runs --json` once and applies `run` events to it. After the
-  snapshot that opens a connection come `run` events for the runs it newly lists as running, and
-  for each run `watch` last sent as `running` or `unknown` that the
-  snapshot no longer lists: such a run of this laptop's is sent with no
+  snapshot that opens a connection come `run` events for the runs it newly
+  lists as running, and for each run `watch` last sent as `running` or
+  `unknown` that the snapshot no longer lists: such a run of this laptop's is sent with no
   `live`, as `started`, and one from elsewhere as `ended` with no `end`.
   `watch` then asks the sink's [`runs`](sink-queries.md#runs) query once
   for those runs' endings, and sends a `run` event for each ending it gets.
@@ -216,6 +217,30 @@ event.
 - Job output and usage totals are not in the events. A viewer reads them
   with `runs` and the sink's [`output`](sink-queries.md#output) and
   [`usage`](sink-queries.md#usage) queries.
+
+### Rules for a viewer
+
+A viewer that follows these rules holds what `hoard --json` and
+`runs --json` would give at each moment:
+
+1. Its first run list comes from `runs --json`, read once as it starts.
+   `watch` sends no run history.
+2. A `snapshot` replaces the runners, the sink and the certificates. After
+   each snapshot, the viewer drops every run from elsewhere (a run with no
+   `key`) that no runner's `active_runs` in the snapshot lists.
+3. A `runner` event replaces the runner of that `name`, and adds it when
+   the viewer holds no runner of that name, as for a runner added to
+   `client.json`.
+4. A `run` event replaces the run of the same identity, as the table
+   above gives it, or adds it.
+5. To tell its user that a run of this laptop's ended, a viewer notifies on
+   the first event for a `key` whose state is `ended` and that carries an
+   `end`, and on no later event for that `key`.
+6. A `run` event with state `ended` and neither `end` nor `key` means "drop
+   this run from elsewhere": `watch` no longer sees it running, and does
+   not know how it ended. A sink that restarts can cause this for a run
+   that is still running; the runner's next heartbeat lists the run again,
+   and its `run` event adds it back.
 
 ### Connecting
 
