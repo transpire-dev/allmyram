@@ -296,3 +296,40 @@ func readyOf(_ u: ServeUpdate) -> Ready? { if case .ready(let r) = u { r } else 
         #expect(!updates.all.contains(where: isExited))
     }
 }
+
+/// What `serve`, and anything it starts, gets of the app's SIGTERM handling:
+/// signals ignored in a process stay ignored in what it executes.
+@Suite(.serialized) struct TerminationSignalTests {
+    @Test func aChildGetsTheDefaultSIGTERMWhileTheAppRoutesIt() async throws {
+        let sc = Scenario()
+        // A shell keeps the dispositions it was started with: it notes it
+        // started, sends itself SIGTERM, and notes it survived.
+        let probe = sc.dir.appendingPathComponent("probe")
+        let out = sc.dir.appendingPathComponent("disposition")
+        try Data("""
+        #!/bin/sh
+        echo started > '\(out.path)'
+        kill -TERM $$
+        echo survived >> '\(out.path)'
+        """.utf8).write(to: probe)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: probe.path)
+
+        let source = TerminationSignal.route(on: .main) {}
+        defer {
+            source.cancel()
+            signal(SIGTERM, SIG_DFL)
+        }
+        // This process ignores it now, as the app does.
+        var now = sigaction()
+        sigaction(SIGTERM, nil, &now)
+        #expect(unsafeBitCast(now.__sigaction_u.__sa_handler, to: Int.self) == unsafeBitCast(SIG_IGN, to: Int.self))
+        let p = ServeProcess(ServeConfiguration(executable: probe, environment: ["PATH": "/usr/bin:/bin"],
+                                                backoff: Backoff(initial: .seconds(60))))
+        defer { Task { await p.stop() } }
+        let updates = Collector(await p.start())
+        try await updates.wait(for: isExited)
+        await p.stop()
+        let said = try String(contentsOf: out, encoding: .utf8).split(separator: "\n")
+        #expect(said == ["started"], "the child ignored SIGTERM")
+    }
+}

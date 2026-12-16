@@ -105,17 +105,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         // SIGTERM would end the process without the delegate's quit; route
         // it through a normal quit so serve is stopped the same way.
-        signal(SIGTERM, SIG_IGN)
-        let source = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
-        source.setEventHandler { [weak self] in
-            self?.quittingForSignal = true
-            // Not from inside this main-queue block: terminate waits in a
-            // nested run loop for the stop task, which runs on the main
-            // queue and could not start until this block returned.
-            RunLoop.main.perform { MainActor.assumeIsolated { NSApplication.shared.terminate(nil) } }
+        // serve and what it starts still get SIGTERM's default action:
+        // Process sets it back in the child (TerminationSignalTests).
+        sigterm = TerminationSignal.route(on: .main) { [weak self] in
+            MainActor.assumeIsolated {
+                self?.quittingForSignal = true
+                // Not from inside this main-queue block: terminate waits in
+                // a nested run loop for the stop task, which runs on the
+                // main queue and could not start until this block returned.
+                RunLoop.main.perform { MainActor.assumeIsolated { NSApplication.shared.terminate(nil) } }
+            }
         }
-        source.resume()
-        sigterm = source
 
         notifications.setUp()
         restart()
