@@ -31,16 +31,16 @@ func TestRunByKeyOrRunID(t *testing.T) {
 	appendLines(t, h, startedRun("k2", rid(2), testNow.Add(-10*time.Minute))...)
 
 	for _, id := range []string{"k1", rid(1)} {
-		r, sink, ok := h.Run(context.Background(), id)
-		if !ok || r.Key != "k1" || r.RunID != rid(1) || r.State != ledger.StateStarted || r.Submit == nil {
-			t.Errorf("Run(%s) = %s, %v; want k1, started, with its submit", id, mustJSON(t, r), ok)
+		r, sink, err := h.Run(context.Background(), id)
+		if err != nil || r.Key != "k1" || r.RunID != rid(1) || r.State != ledger.StateStarted || r.Submit == nil {
+			t.Errorf("Run(%s) = %s, %v; want k1, started, with its submit", id, mustJSON(t, r), err)
 		}
 		if !sink.Answered || sink.Name != "collector" {
 			t.Errorf("Run(%s): sink = %+v; want answered by collector", id, sink)
 		}
 	}
-	r, _, ok := h.Run(context.Background(), "k2")
-	if !ok || r.State != StateRunning || r.Live == nil || r.Live.MemoryBytes != 1<<20 || r.DurationSeconds == nil {
+	r, _, err := h.Run(context.Background(), "k2")
+	if err != nil || r.State != StateRunning || r.Live == nil || r.Live.MemoryBytes != 1<<20 || r.DurationSeconds == nil {
 		t.Errorf("Run(k2) = %s; want running, with live and a duration", mustJSON(t, r))
 	}
 }
@@ -53,8 +53,8 @@ func TestRunGetsItsEndingFromTheSink(t *testing.T) {
 	appendLines(t, h, startedRun("k1", rid(1), testNow.Add(-time.Hour-time.Minute))...)
 	appendLines(t, h, startedRun("k2", rid(2), testNow.Add(-time.Hour))...)
 
-	r, _, ok := h.Run(context.Background(), "k1")
-	if !ok || r.State != ledger.StateEnded || r.End == nil || r.End.From != ledger.FromSink || r.PeakMemoryBytes == nil {
+	r, _, err := h.Run(context.Background(), "k1")
+	if err != nil || r.State != ledger.StateEnded || r.End == nil || r.End.From != ledger.FromSink || r.PeakMemoryBytes == nil {
 		t.Fatalf("Run = %s; want ended by the sink, with its peak memory", mustJSON(t, r))
 	}
 	var asked []string
@@ -77,8 +77,8 @@ func TestRunNotInTheLedger(t *testing.T) {
 	appendLines(t, h, startedRun("k1", rid(1), testNow.Add(-time.Hour))...)
 	// A run from elsewhere is the sink's, not the ledger's.
 	for _, id := range []string{"k9", rid(9), ""} {
-		if r, _, ok := h.Run(context.Background(), id); ok {
-			t.Errorf("Run(%q) = %s; want none", id, mustJSON(t, r))
+		if r, _, err := h.Run(context.Background(), id); !errors.Is(err, ErrNoSuchRun) || errors.Is(err, ErrLaptopFiles) {
+			t.Errorf("Run(%q) = %s, %v; want ErrNoSuchRun", id, mustJSON(t, r), err)
 		}
 	}
 	if got := requestNames(f.requests()); got != "" {
@@ -93,9 +93,9 @@ func TestRunWhenTheSinkCannotAnswer(t *testing.T) {
 	}}
 	h := newTestHoard(t, f, testNow)
 	appendLines(t, h, startedRun("k1", rid(1), testNow.Add(-time.Hour))...)
-	r, sink, ok := h.Run(context.Background(), "k1")
-	if !ok || r.State != ledger.StateStarted {
-		t.Errorf("Run = %s, %v; want started", mustJSON(t, r), ok)
+	r, sink, err := h.Run(context.Background(), "k1")
+	if err != nil || r.State != ledger.StateStarted {
+		t.Errorf("Run = %s, %v; want started", mustJSON(t, r), err)
 	}
 	if !sink.Asked || sink.Answered || sink.Error != "no route" {
 		t.Errorf("sink = %+v; want asked, not answered, no route", sink)
@@ -148,6 +148,30 @@ func TestOutput(t *testing.T) {
 	for _, req := range f.requests() {
 		if !slices.Equal(req.RunIDs, want.RunIDs) || req.StdoutOffset != 10 || req.StderrOffset != 20 || req.Hours != 0 {
 			t.Errorf("asked %+v; want %+v", req, want)
+		}
+	}
+}
+
+// A frame is the sink's row byte for byte, less its more field: its keys
+// keep their order and its text is not escaped.
+func TestOutputFramesAreTheSinksRows(t *testing.T) {
+	rows := outputRows(false, "a <b> & c\n", "plain")
+	f := &fakeLaptop{sink: "collector", answer: func(context.Context, sinkquery.Request) ([]byte, error) {
+		return rows, nil
+	}}
+	h := newTestHoard(t, f, testNow)
+	appendLines(t, h, startedRun("k1", rid(1), testNow.Add(-time.Hour))...)
+	out, err := h.Output(context.Background(), "k1", 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := strings.Split(strings.TrimSuffix(strings.ReplaceAll(string(rows), `,"more":false`, ""), "\n"), "\n")
+	if len(out.Frames) != len(want) {
+		t.Fatalf("frames = %d; want %d", len(out.Frames), len(want))
+	}
+	for i, fr := range out.Frames {
+		if string(fr) != want[i] {
+			t.Errorf("frame %d = %s; want %s", i, fr, want[i])
 		}
 	}
 }
@@ -263,7 +287,7 @@ func TestLedgerRunIDWithALedgerReadInPart(t *testing.T) {
 	}
 	for _, id := range []string{"k2", "k9"} {
 		err := h.Cancel(context.Background(), id)
-		if err == nil || errors.Is(err, ErrNoSuchRun) || errors.Is(err, ErrNeverStarted) || !strings.Contains(err.Error(), "2026-W50.jsonl.zst") {
+		if !errors.Is(err, ErrLaptopFiles) || errors.Is(err, ErrNoSuchRun) || errors.Is(err, ErrNeverStarted) || !strings.Contains(err.Error(), "2026-W50.jsonl.zst") {
 			t.Errorf("Cancel(%s) = %v; want an error naming the unread file, with neither sentinel", id, err)
 		}
 	}
@@ -278,5 +302,101 @@ func TestLedgerRunIDWithALedgerReadInPart(t *testing.T) {
 	}
 	if got := f.cancels(); !slices.Equal(got, []cancelCall{{"alpha", rid(1)}}) {
 		t.Errorf("cancelled %v; want k1's run alone", got)
+	}
+}
+
+// unreadableLedger makes h's ledger directory unreadable until the test ends.
+func unreadableLedger(t *testing.T, h *Hoard) {
+	t.Helper()
+	skipAsRoot(t)
+	dir := h.dir.File("ledger")
+	if err := os.Chmod(dir, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(dir, 0o700) })
+}
+
+// partLedger adds a ledger week that cannot be read to h's ledger.
+func partLedger(t *testing.T, h *Hoard) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(h.dir.File("ledger"), "2026-W50.jsonl.zst"), []byte("this is not zstd data at all"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// What the laptop's own files cannot tell is ErrLaptopFiles, for Run,
+// Output and Cancel alike: a ledger that cannot be listed, and one read in
+// part that does not settle the lookup.
+func TestRunOutputCancelLaptopFiles(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		spoil func(*testing.T, *Hoard)
+	}{{"unreadable", unreadableLedger}, {"read in part", partLedger}} {
+		t.Run(c.name, func(t *testing.T) {
+			f := &fakeLaptop{sink: "collector"}
+			h := newTestHoard(t, f, testNow)
+			appendLines(t, h, submitLine("k2", "alpha", "repo-a", testNow.Add(-time.Hour)))
+			c.spoil(t, h)
+			for _, id := range []string{"k9", "k2"} {
+				if _, err := h.Output(context.Background(), id, 0, 0); !errors.Is(err, ErrLaptopFiles) {
+					t.Errorf("Output(%s) = %v; want ErrLaptopFiles", id, err)
+				}
+				if err := h.Cancel(context.Background(), id); !errors.Is(err, ErrLaptopFiles) {
+					t.Errorf("Cancel(%s) = %v; want ErrLaptopFiles", id, err)
+				}
+			}
+			// k2 is found, with its submit alone.
+			if _, _, err := h.Run(context.Background(), "k9"); !errors.Is(err, ErrLaptopFiles) || errors.Is(err, ErrNoSuchRun) {
+				t.Errorf("Run(k9) = %v; want ErrLaptopFiles alone", err)
+			}
+			if n := len(f.requests()) + len(f.cancels()); n != 0 {
+				t.Errorf("asked the sink or a runner %d times; want none", n)
+			}
+		})
+	}
+}
+
+// A run the ledger read in part still finds is found.
+func TestRunFoundInALedgerReadInPart(t *testing.T) {
+	h := newTestHoard(t, &fakeLaptop{sink: "collector"}, testNow)
+	appendLines(t, h, startedRun("k1", rid(1), testNow.Add(-time.Hour))...)
+	partLedger(t, h)
+	if r, _, err := h.Run(context.Background(), "k1"); err != nil || r.RunID != rid(1) {
+		t.Errorf("Run(k1) = %s, %v; want k1", mustJSON(t, r), err)
+	}
+}
+
+// Output's other classes: the laptop's sink files are ErrLaptopFiles, no
+// sink is ErrNoSink, and the sink's own failure is neither.
+func TestOutputErrorClasses(t *testing.T) {
+	f := &fakeLaptop{sink: "collector", answer: func(context.Context, sinkquery.Request) ([]byte, error) {
+		return nil, errors.New("no route")
+	}}
+	h := newTestHoard(t, f, testNow)
+	appendLines(t, h, startedRun("k1", rid(1), testNow.Add(-time.Hour))...)
+	if _, err := h.Output(context.Background(), "k1", 0, 0); err == nil || errors.Is(err, ErrLaptopFiles) || errors.Is(err, ErrNoSink) {
+		t.Errorf("sink failing: Output = %v; want the sink's error alone", err)
+	}
+	// A client config that is there, with a sink record that cannot be read.
+	if err := os.WriteFile(h.dir.ConfigPath, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.sinkErr = errors.New("owner.pub: permission denied")
+	if _, err := h.Output(context.Background(), "k1", 0, 0); !errors.Is(err, ErrLaptopFiles) {
+		t.Errorf("sink files failing: Output = %v; want ErrLaptopFiles", err)
+	}
+	f.sink, f.sinkErr = "", nil
+	if _, err := h.Output(context.Background(), "k1", 0, 0); !errors.Is(err, ErrNoSink) || errors.Is(err, ErrLaptopFiles) {
+		t.Errorf("no sink: Output = %v; want ErrNoSink", err)
+	}
+}
+
+// Cancel's runner and day key failures are not the laptop's files.
+func TestCancelRunnerFailureIsNotLaptopFiles(t *testing.T) {
+	f := &fakeLaptop{cancel: func(context.Context, string, string) error { return fmt.Errorf("alpha: %w", laptopdir.ErrDayKeyBusy) }}
+	h := newTestHoard(t, f, testNow)
+	appendLines(t, h, startedRun("k1", rid(1), testNow.Add(-time.Hour))...)
+	if err := h.Cancel(context.Background(), "k1"); errors.Is(err, ErrLaptopFiles) || !errors.Is(err, laptopdir.ErrDayKeyBusy) {
+		t.Errorf("Cancel = %v; want the day key's error alone", err)
 	}
 }
