@@ -1,0 +1,204 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
+// Renders the app's views with HoardFixtures' made-up hoard to PNG files,
+// light and dark, for the owner to judge the look. No network, no serve:
+// the view models are fed fixture events and pages directly.
+//
+// Usage: HoardPreviews OUTPUT-DIRECTORY
+//
+// Each view is drawn by an NSHostingView in an off-screen window and
+// captured with cacheDisplay. ImageRenderer is not used: it cannot draw
+// controls backed by AppKit, such as Table, Picker, TextField and the tab
+// view, which it replaces with a placeholder.
+
+import AppKit
+import HoardFixtures
+import HoardKit
+import HoardUI
+import SwiftUI
+
+@main
+@MainActor
+struct Previews {
+    static func main() {
+        let args = CommandLine.arguments
+        guard args.count == 2, !args[1].hasPrefix("-") else {
+            FileHandle.standardError.write(Data("usage: HoardPreviews OUTPUT-DIRECTORY\n".utf8))
+            exit(2)
+        }
+        let out = URL(fileURLWithPath: args[1], isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+        } catch {
+            FileHandle.standardError.write(Data("HoardPreviews: \(error.localizedDescription)\n".utf8))
+            exit(1)
+        }
+        NSApplication.shared.setActivationPolicy(.prohibited)
+
+        var written: [String] = []
+        for scene in scenes() {
+            for dark in [false, true] {
+                let name = "\(scene.name)-\(dark ? "dark" : "light").png"
+                do {
+                    try render(scene, dark: dark, to: out.appendingPathComponent(name))
+                    written.append(name)
+                } catch {
+                    FileHandle.standardError.write(Data("HoardPreviews: \(name): \(error)\n".utf8))
+                    exit(1)
+                }
+            }
+        }
+        print("HoardPreviews: wrote \(written.count) files to \(out.path)")
+    }
+
+    struct Scene {
+        let name: String
+        /// nil to fit the view.
+        let size: CGSize?
+        let view: AnyView
+    }
+
+    static let windowSize = CGSize(width: 1280, height: 760)
+
+    static func scenes() -> [Scene] {
+        let clock = Fixtures.clock
+        func picture(_ store: HoardStore, _ serve: ServeCondition = .ready(version: "v0.9.0")) -> HoardPicture {
+            HoardPicture(health: store.health, runs: store.runs, freshness: store.freshness, serve: serve)
+        }
+        func menu(_ name: String, _ p: HoardPicture, at c: ViewClock = clock) -> Scene {
+            Scene(name: "menu-\(name)", size: nil, view: AnyView(MenuPreview(content: MenuContent(p, c))))
+        }
+        // Twelve minutes after the stale picture was last live.
+        let later = ViewClock(now: clock.now.addingTimeInterval(720), timeZone: clock.timeZone)
+        let losAngeles = ViewClock(now: clock.now, timeZone: TimeZone(identifier: "America/Los_Angeles")!)
+        let allWell = Fixtures.store(health: Fixtures.healthAllWell, runs: Fixtures.runsAllWell)
+        let attention = Fixtures.store(health: Fixtures.healthAttention, runs: Fixtures.runsAllWell)
+        let wrong = Fixtures.store(health: Fixtures.healthWrong, runs: Fixtures.runsWrong)
+        let stale = Fixtures.store(health: Fixtures.healthAllWell, runs: Fixtures.runsAllWell)
+        stale.apply(Fixtures.event("disconnected", #""error":"sink \"collector\": the sink did not answer within 10s""#))
+
+        var scenes = [
+            menu("all-well", picture(allWell)),
+            menu("needs-attention", picture(attention)),
+            menu("wrong", picture(wrong)),
+            menu("wrong-los-angeles", picture(wrong), at: losAngeles),
+            menu("stale", picture(stale), at: later),
+            menu("not-found", HoardPicture(health: nil, runs: [], freshness: .waiting,
+                                           serve: .notFound(searched: "/usr/bin:/bin:/usr/sbin:/sbin"))),
+            menu("no-serve-yet", HoardPicture(health: nil, runs: [], freshness: .serveLost("x"), serve: ServeCondition(
+                .exited(status: 2, reason: "it exited before it was ready",
+                        said: #"allmyram: unknown command "serve""#, restartIn: .seconds(8))))),
+        ]
+
+        // A run sent from elsewhere, selected: no output or cancel here.
+        let elsewhere = appModel(Fixtures.store(health: Fixtures.healthAllWell, runs: Fixtures.runsAllWell))
+        elsewhere.runs.select("r-00000000000000e1")
+        scenes.append(Scene(name: "runs-elsewhere-run", size: windowSize,
+                            view: AnyView(HoardWindow(model: elsewhere, clock: clock))))
+
+        // Runs, with a failed run selected and two pages of its output read.
+        let failed = appModel(Fixtures.store(health: Fixtures.healthAllWell, runs: Fixtures.runsAllWell))
+        failed.runs.select("k-fail")
+        failed.runs.detail?.take(Fixtures.decode(OutputAnswer.self, Fixtures.outputFirstPage))
+        scenes.append(Scene(name: "runs-failed-run", size: windowSize,
+                            view: AnyView(HoardWindow(model: failed, clock: clock))))
+
+        // Runs, with a running run selected: Cancel shows.
+        let running = appModel(Fixtures.store(health: Fixtures.healthAllWell, runs: Fixtures.runsAllWell))
+        running.runs.select("k-check")
+        running.runs.detail?.take(Fixtures.decode(OutputAnswer.self, Fixtures.outputRunningPage))
+        scenes.append(Scene(name: "runs-running-run", size: windowSize,
+                            view: AnyView(HoardWindow(model: running, clock: clock))))
+
+        // Runs, filtered to failures, nothing selected.
+        let filtered = appModel(Fixtures.store(health: Fixtures.healthAllWell, runs: Fixtures.runsAllWell))
+        filtered.runs.outcome = .failed
+        scenes.append(Scene(name: "runs-filtered", size: windowSize,
+                            view: AnyView(HoardWindow(model: filtered, clock: clock))))
+
+        for (name, store) in [("hoard-wrong", wrong), ("hoard-all-well", allWell)] {
+            let m = appModel(store)
+            m.tab = .hoard
+            scenes.append(Scene(name: name, size: windowSize, view: AnyView(HoardWindow(model: m, clock: clock))))
+        }
+
+        let notFound = SettingsModel(path: "", environmentPATH: "/nonexistent", home: "/nonexistent",
+                                     extraDirectories: ["/nonexistent"])
+        scenes.append(Scene(name: "settings-not-found", size: nil, view: AnyView(SettingsView(settings: notFound))))
+        let badPath = SettingsModel(path: "/opt/tools/allmyram", environmentPATH: "/nonexistent", home: "/nonexistent")
+        scenes.append(Scene(name: "settings-bad-path", size: nil, view: AnyView(SettingsView(settings: badPath))))
+        return scenes
+    }
+
+    static func appModel(_ store: HoardStore) -> AppModel {
+        let m = AppModel(store: store, settings: SettingsModel(path: "", environmentPATH: nil, home: "/nonexistent"),
+                         actions: { nil })
+        m.link = FixedLink.ready
+        return m
+    }
+
+    static func render(_ scene: Scene, dark: Bool, to url: URL) throws {
+        let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)!
+        // AppKit controls inside SwiftUI, such as the tab view's segments,
+        // follow the application's appearance, not only the window's.
+        NSApplication.shared.appearance = appearance
+        let root = scene.view
+            .environment(\.colorScheme, dark ? .dark : .light)
+            .background(Color(nsColor: .windowBackgroundColor))
+        let hosting = NSHostingView(rootView: root)
+        hosting.appearance = appearance
+        let size = scene.size ?? hosting.fittingSize
+        let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.borderless],
+                              backing: .buffered, defer: false)
+        window.appearance = appearance
+        window.contentView = hosting
+        hosting.frame = CGRect(origin: .zero, size: size)
+        // Let SwiftUI and the table lay out and fill in.
+        for _ in 0..<5 {
+            hosting.layoutSubtreeIfNeeded()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        }
+        // Twice the points, as on a Retina screen.
+        guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size.width * 2), pixelsHigh: Int(size.height * 2),
+                                         bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                         colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else {
+            throw RenderError("no bitmap for \(size)")
+        }
+        rep.size = size
+        appearance.performAsCurrentDrawingAppearance {
+            hosting.cacheDisplay(in: hosting.bounds, to: rep)
+        }
+        guard let png = rep.representation(using: .png, properties: [:]) else { throw RenderError("no PNG") }
+        try png.write(to: url)
+        window.close()
+    }
+
+    struct RenderError: Error, CustomStringConvertible {
+        let description: String
+        init(_ d: String) { description = d }
+    }
+}
+
+/// The menu as the window-style menu bar extra shows it: on a menu's
+/// rounded background.
+struct MenuPreview: View {
+    let content: MenuContent
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Text("Menu bar item:").foregroundStyle(.secondary)
+                StatusLabel(content.badge)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(RoundedRectangle(cornerRadius: 4).fill(Color.primary.opacity(0.08)))
+            }
+            .font(.callout)
+            MenuView(content, actions: .none)
+                .background(RoundedRectangle(cornerRadius: 10).fill(Color(nsColor: .controlBackgroundColor)))
+                .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color(nsColor: .separatorColor)))
+        }
+        .padding(16)
+    }
+}

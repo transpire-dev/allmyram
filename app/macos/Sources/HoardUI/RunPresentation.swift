@@ -1,0 +1,208 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
+import Foundation
+import HoardKit
+
+/// How a run turned out, as the owner tells runs apart: the API's five
+/// states, with `ended` split by its ending.
+public enum RunOutcome: String, Sendable, Hashable, CaseIterable, Identifiable {
+    case running, unknown, started, noReply, passed, failed, cancelled
+    /// Ended with no ending known.
+    case ended
+
+    public var id: String { rawValue }
+
+    public init(_ run: Run) {
+        switch run.state {
+        case .running: self = .running
+        case .unknown: self = .unknown
+        case .started: self = .started
+        case .noReply: self = .noReply
+        case .ended:
+            guard let end = run.end else { self = .ended; return }
+            if end.reason == "Cancelled" {
+                self = .cancelled
+            } else {
+                self = Notifier.isFailure(end) ? .failed : .passed
+            }
+        default: self = .ended
+        }
+    }
+
+    /// The word for a filter: "running", "no reply".
+    public var title: String {
+        switch self {
+        case .noReply: "no reply"
+        default: rawValue
+        }
+    }
+
+    public var mark: Mark {
+        switch self {
+        case .running: Mark(Symbols.running, .active)
+        case .unknown: Mark(Symbols.unknown, .attention)
+        case .started: Mark(Symbols.started, .neutral)
+        case .noReply: Mark(Symbols.noReply, .attention)
+        case .passed: Mark(Symbols.passed, .ok)
+        case .failed: Mark(Symbols.failed, .wrong)
+        case .cancelled: Mark(Symbols.cancelled, .neutral)
+        case .ended: Mark(Symbols.ended, .neutral)
+        }
+    }
+}
+
+/// What the views show of one run.
+public enum RunPresentation {
+    /// The repository's name, as the command line's REPO: the last element
+    /// of the origin's path without `.git`, so every clone shows the same
+    /// name; else the last element of its path on this laptop. nil for a
+    /// run from elsewhere, or one with no submit.
+    public static func repo(_ run: Run) -> String? {
+        guard let s = run.submit else { return nil }
+        if let origin = s.origin {
+            let name = lastElement(originPath(origin))
+            let bare = name.hasSuffix(".git") ? String(name.dropLast(4)) : name
+            if !bare.isEmpty { return bare }
+        }
+        let base = lastElement(s.repoPath)
+        return base.isEmpty ? nil : base
+    }
+
+    /// The repo column: its name; empty for a run sent from another
+    /// machine, whose command column says so.
+    public static func repoTitle(_ run: Run) -> String {
+        repo(run) ?? (run.elsewhere ? "" : "–")
+    }
+
+    /// The command column: the command, or "sent from elsewhere".
+    public static func commandTitle(_ run: Run) -> String {
+        if let s = run.submit { return Format.command(s.command) + (s.commandTruncated ? " …" : "") }
+        return run.elsewhere ? "sent from elsewhere" : "–"
+    }
+
+    /// The state in words: "running", "unknown since 13:58", "no reply",
+    /// "passed", "failed, exit 1", "out of memory, exit 137", "timed out".
+    public static func stateWords(_ run: Run, _ clock: ViewClock) -> String {
+        switch RunOutcome(run) {
+        case .unknown:
+            guard let seen = run.live?.seen else { return "unknown" }
+            return "unknown since \(Format.clock(seen.date, clock))"
+        case .passed: return "passed"
+        case .cancelled: return "cancelled"
+        case .failed: return endingWords(run.end!)
+        case .ended: return "ended"
+        case let o: return o.title
+        }
+    }
+
+    /// A failed ending in words.
+    static func endingWords(_ end: End) -> String {
+        switch end.reason {
+        case "Completed", "Error": "failed, exit \(end.exitCode)"
+        case "OOMKilled": "out of memory, exit \(end.exitCode)"
+        case "TimedOut": "timed out"
+        case "DiskFull": "disk full"
+        case "RunnerRestarted": "runner restarted"
+        case "StartFailed": "could not start"
+        case "Refused": "refused by the runner"
+        default: end.reason
+        }
+    }
+
+    /// How long it ran: for a running run, from its start to now; else the
+    /// API's `duration_seconds`. nil when not known.
+    public static func duration(_ run: Run, _ clock: ViewClock) -> Double? {
+        if run.state == .running, let started = run.started {
+            return max(0, clock.now.timeIntervalSince(started.date))
+        }
+        return run.durationSeconds
+    }
+
+    public static func durationTitle(_ run: Run, _ clock: ViewClock) -> String {
+        duration(run, clock).map(Format.duration) ?? "–"
+    }
+
+    /// The memory column: an ended run's peak; a running or unknown run's
+    /// memory at its last reading, marked "now" or "last".
+    public static func memoryTitle(_ run: Run) -> String {
+        if let peak = run.peakMemoryBytes { return Format.bytes(peak) }
+        if let live = run.live {
+            return Format.bytes(live.memoryBytes) + (run.state == .running ? " now" : " last")
+        }
+        return "–"
+    }
+
+    /// When the run began, as the command line's WHEN: its earliest time;
+    /// "seen 14:06 UTC" for a run, as from elsewhere, known only from when
+    /// it was last seen.
+    public static func whenTitle(_ run: Run, _ clock: ViewClock) -> String {
+        if let t = [run.submitted, run.started, run.ended].compactMap({ $0 }).min() {
+            return Format.clock(t.date, clock)
+        }
+        return run.live.map { "seen \(Format.clock($0.seen.date, clock))" } ?? "–"
+    }
+
+    // The repository path in a git origin, without its transport or host,
+    // as the command line's originPath reads it (cmd/allmyram/runs.go):
+    // team/x.git from https://example.org/team/x.git,
+    // git@example.org:team/x.git or helper::https://example.org/team/x.git.
+    static func originPath(_ origin: String) -> String {
+        var o = origin
+        if let r = o.range(of: "::"), o[..<r.lowerBound].wholeMatch(of: /[A-Za-z0-9][A-Za-z0-9+.\-]*/) != nil {
+            o = String(o[r.upperBound...])
+        }
+        if o.prefixMatch(of: /[A-Za-z][A-Za-z0-9+.\-]*:\/\//) != nil {
+            return URLComponents(string: o)?.path ?? ""
+        }
+        // scp-like, [user@]host:path, has its ":" before any "/"; a host in
+        // brackets may hold ":" itself. Anything else is a local path.
+        var hostStart = o.startIndex
+        if !o.hasPrefix("["), let at = o.firstIndex(of: "@"), let colon = o.firstIndex(of: ":"), at < colon {
+            hostStart = o.index(after: at)
+        }
+        var searchFrom = o.startIndex
+        if o[hostStart...].hasPrefix("["), let close = o[hostStart...].range(of: "]:") {
+            searchFrom = close.lowerBound
+        }
+        if let colon = o[searchFrom...].firstIndex(of: ":"), !o[..<colon].contains("/") {
+            return String(o[o.index(after: colon)...])
+        }
+        return o
+    }
+
+    private static func lastElement(_ path: String) -> String {
+        path.split(separator: "/").last.map(String.init) ?? ""
+    }
+}
+
+/// One row of the runs list.
+public struct RunRow: Sendable, Hashable, Identifiable {
+    public var id: String
+    public var when: String
+    public var repo: String
+    /// The repository's path on this laptop, for a tooltip.
+    public var repoPath: String?
+    public var command: String
+    public var runner: String
+    public var mark: Mark
+    public var state: String
+    public var duration: String
+    public var memory: String
+    /// A run sent from another machine: its repo and command are not known.
+    public var elsewhere: Bool
+
+    public init(_ run: Run, _ clock: ViewClock) {
+        id = run.id
+        when = RunPresentation.whenTitle(run, clock)
+        repo = RunPresentation.repoTitle(run)
+        repoPath = run.submit?.repoPath
+        command = RunPresentation.commandTitle(run)
+        runner = run.runner ?? "–"
+        mark = RunOutcome(run).mark
+        state = RunPresentation.stateWords(run, clock)
+        duration = RunPresentation.durationTitle(run, clock)
+        memory = RunPresentation.memoryTitle(run)
+        elsewhere = run.elsewhere
+    }
+}

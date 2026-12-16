@@ -1,0 +1,253 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
+// A made-up hoard, written by hand in the shapes of
+// docs/reference/hoard-json.md, for the view models' tests and the
+// previews. Runners are alpha, bravo and charlie; the sink is collector;
+// repositories live under /src. The clock stands at 14:07:00 UTC on
+// 2026-12-15.
+
+import Foundation
+import HoardKit
+import HoardUI
+
+public enum Fixtures {
+    /// The fixtures' "now".
+    public static let now = APITime(nanosecondsSinceEpoch: 1_797_343_620_000_000_000)
+
+    /// The clock the fixtures are drawn with: their now, in UTC.
+    public static let clock = ViewClock(now: now.date, timeZone: TimeZone(identifier: "UTC")!)
+
+    /// A time on the fixtures' day, as the API writes it: `t("13:55")`.
+    public static func t(_ hhmm: String, day: Int = 15, month: Int = 12, year: Int = 2026) -> String {
+        let parts = hhmm.split(separator: ":")
+        let s = parts.count > 2 ? String(parts[2]) : "00"
+        return String(format: "%04d-%02d-%02dT%@:%@:%@.000000000Z", year, month, day, String(parts[0]), String(parts[1]), s)
+    }
+
+    public static let gib: Int64 = 1 << 30
+    public static let mib: Int64 = 1 << 20
+
+    // MARK: runners
+
+    public static func cert(_ expires: String?, daysLeft: Int?) -> String {
+        guard let expires, let daysLeft else { return #"{"expires":null,"days_left":null}"# }
+        return #"{"expires":"\#(expires)","days_left":\#(daysLeft)}"#
+    }
+
+    public static let longCert = cert(t("00:00", day: 14, month: 1, year: 2027), daysLeft: 29)
+
+    public static func runner(_ name: String, state: String?, lastHeartbeat: String? = t("14:06:59"), age: Double? = 1,
+                              hoardable: Int64? = 41 << 30, active: [(String, Int64, Double)] = [],
+                              hostCert: String = longCert) -> String {
+        func q(_ s: String?) -> String { s.map { "\"\($0)\"" } ?? "null" }
+        let runs = active.map { #"{"run_id":"\#($0.0)","memory_bytes":\#($0.1),"cpu_seconds":\#($0.2)}"# }
+            .joined(separator: ",")
+        return #"""
+        {"name":"\#(name)","state":\#(q(state)),"last_heartbeat":\#(q(lastHeartbeat)),"age_seconds":\#(age.map { String($0) } ?? "null"),
+         "hoardable_bytes":\#(hoardable.map { String($0) } ?? "null"),"active_runs":[\#(runs)],"host_cert":\#(hostCert)}
+        """#
+    }
+
+    public static func health(verdict: String, problems: [(String, String)], runners: [String],
+                              sinkAnswered: Bool = true, sinkError: String? = nil, sinkCert: String = longCert) -> String {
+        let ps = problems.map { #"{"level":"\#($0.0)","text":"\#($0.1)"}"# }.joined(separator: ",")
+        let err = sinkError.map { #","error":"\#($0)""# } ?? ""
+        return #"""
+        {"time":"\#(t("14:07"))","verdict":"\#(verdict)","problems":[\#(ps)],"runners":[\#(runners.joined(separator: ","))],
+         "sink":{"name":"collector","asked":true,"answered":\#(sinkAnswered),"day_key_busy":false\#(err),"host_cert":\#(sinkCert)},
+         "laptop":{"day_key":\#(cert(t("09:00", day: 16), daysLeft: 0)),"client_cert":\#(cert(t("09:00", day: 16), daysLeft: 0))}}
+        """#
+    }
+
+    // The runs alpha's heartbeat lists in every state but wrong.
+    static let alphaActive: [(String, Int64, Double)] = [("r-00000000000000a1", 3_435_973_837, 1520), ("r-00000000000000a2", 512 << 20, 95)]
+    static let charlieActive: [(String, Int64, Double)] = [("r-00000000000000e1", 2 << 30, 610)]
+
+    /// alpha up running two, bravo asleep, charlie up running one from
+    /// elsewhere; nothing wrong.
+    public static let healthAllWell = health(verdict: "ok", problems: [], runners: [
+        runner("alpha", state: "up", active: alphaActive),
+        runner("bravo", state: "quiet", lastHeartbeat: t("14:02"), age: 300, hoardable: nil),
+        runner("charlie", state: "up", hoardable: 12 << 30, active: charlieActive),
+    ])
+
+    /// As all well, but alpha's certificate ends in 3 days.
+    public static let healthAttention = health(verdict: "attention", problems: [
+        ("attention", "alpha's certificate expires in 3 days"),
+    ], runners: [
+        runner("alpha", state: "up", active: alphaActive, hostCert: cert(t("20:00", day: 18), daysLeft: 3)),
+        runner("bravo", state: "quiet", lastHeartbeat: t("14:02"), age: 300, hoardable: nil),
+        runner("charlie", state: "up", hoardable: 12 << 30, active: charlieActive),
+    ])
+
+    /// charlie lost with a run in flight, bravo's certificate ended, and the
+    /// sink's ends in 5 days.
+    public static let healthWrong = health(verdict: "wrong", problems: [
+        ("wrong", "charlie is lost, with 1 run in flight when last seen 13:58 UTC"),
+        ("wrong", "bravo's certificate expired 2026-12-12 09:00 UTC"),
+        ("attention", "the sink collector's certificate expires in 5 days"),
+    ], runners: [
+        runner("alpha", state: "up", active: alphaActive),
+        runner("bravo", state: "quiet", lastHeartbeat: t("14:02"), age: 300, hoardable: nil,
+               hostCert: cert(t("09:00", day: 12), daysLeft: -4)),
+        runner("charlie", state: "lost", lastHeartbeat: t("13:58"), age: 540, hoardable: 12 << 30,
+               active: [("r-00000000000000c9", 7 << 30, 2210)]),
+    ], sinkCert: cert(t("12:00", day: 20), daysLeft: 5))
+
+    // MARK: runs
+
+    public static func submit(repo: String, command: [String], image: String = "golang:1.27",
+                              memory: Int64 = 8 << 30, cpuMillis: Int64 = 4000) -> String {
+        let cmd = command.map { "\"\($0)\"" }.joined(separator: ",")
+        return #"""
+        {"repo_path":"/src/\#(repo)","repo_key":"3b18e512dba79e4c8300dd08aeb37f8e728b8dad",
+         "origin":"git@example.org:team/\#(repo).git","branch":"main","snapshot":"9fceb02d0ae598e95dc970b74767f19372d61af8",
+         "image":"\#(image)","command":[\#(cmd)],"limits":{"memory_bytes":\#(memory),"cpu_millis":\#(cpuMillis),"pids":1024},
+         "time_limit_seconds":3600,"client_version":"v0.9.0"}
+        """#
+    }
+
+    public static func end(reason: String, exitCode: Int, detail: String? = nil, peak: Int64, cpu: Double,
+                           from: String = "client", created: String? = nil, finished: String? = nil) -> String {
+        let d = detail.map { #","detail":"\#($0)""# } ?? ""
+        var sink = ""
+        if from == "sink", let created, let finished {
+            sink = #","sink":{"created":"\#(created)","finished":"\#(finished)","memory_limit_bytes":8589934592,"used_gib_minutes":41.5,"reserved_gib_minutes":88,"core_minutes":36.2}"#
+        }
+        let state = from == "client" ? #""state":"Exited","# : ""
+        return #"""
+        {\#(state)"reason":"\#(reason)","exit_code":\#(exitCode)\#(d),"from":"\#(from)",
+         "usage":{"memory_peak_bytes":\#(peak),"cpu_seconds":\#(cpu),
+                  "discarded":{"tmp_peak_bytes":\#(120 << 20),"overlay_peak_bytes":\#(1 << 30)}}\#(sink)}
+        """#
+    }
+
+    public static let runRunningCheck = #"""
+    {"key":"k-check","run_id":"r-00000000000000a1","runner":"alpha","state":"running",
+     "submitted":"\#(t("13:54:58"))","started":"\#(t("13:55"))","submit":\#(submit(repo: "example", command: ["just", "check"])),
+     "live":{"seen":"\#(t("14:06:59"))","age_seconds":1,"memory_bytes":3435973837,"cpu_seconds":1520},"duration_seconds":720}
+    """#
+
+    public static let runRunningTest = #"""
+    {"key":"k-test","run_id":"r-00000000000000a2","runner":"alpha","state":"running",
+     "submitted":"\#(t("14:04:58"))","started":"\#(t("14:05"))","submit":\#(submit(repo: "toolkit", command: ["just", "test-linux"])),
+     "live":{"seen":"\#(t("14:06:59"))","age_seconds":1,"memory_bytes":536870912,"cpu_seconds":95},"duration_seconds":120}
+    """#
+
+    public static let runElsewhere = #"""
+    {"run_id":"r-00000000000000e1","runner":"charlie","state":"running","elsewhere":true,
+     "live":{"seen":"\#(t("14:06:59"))","age_seconds":1,"memory_bytes":2147483648,"cpu_seconds":610}}
+    """#
+
+    public static let runFailed = #"""
+    {"key":"k-fail","run_id":"r-00000000000000f1","runner":"charlie","state":"ended",
+     "submitted":"\#(t("13:19:58"))","started":"\#(t("13:20"))","ended":"\#(t("13:31:12"))",
+     "submit":\#(submit(repo: "example", command: ["go", "test", "./..."])),
+     "end":\#(end(reason: "Error", exitCode: 1, peak: 6_871_947_674, cpu: 2412.5, from: "sink", created: t("13:20"), finished: t("13:31:12"))),
+     "duration_seconds":672,"peak_memory_bytes":6871947674}
+    """#
+
+    public static let runPassed = #"""
+    {"key":"k-pass","run_id":"r-00000000000000b2","runner":"alpha","state":"ended",
+     "submitted":"\#(t("12:39:58"))","started":"\#(t("12:40"))","ended":"\#(t("12:48:30"))",
+     "submit":\#(submit(repo: "webshop", command: ["npm", "test"], image: "node:24")),
+     "end":\#(end(reason: "Completed", exitCode: 0, peak: 2_254_857_830, cpu: 801)),
+     "duration_seconds":510,"peak_memory_bytes":2254857830}
+    """#
+
+    public static let runCancelled = #"""
+    {"key":"k-bench","run_id":"r-00000000000000b3","runner":"bravo","state":"ended",
+     "submitted":"\#(t("10:59:58"))","started":"\#(t("11:00"))","ended":"\#(t("11:25:04"))",
+     "submit":\#(submit(repo: "example", command: ["just", "bench", "--count", "10"])),
+     "end":\#(end(reason: "Cancelled", exitCode: -1, peak: 9_663_676_416, cpu: 5822)),
+     "duration_seconds":1504,"peak_memory_bytes":9663676416}
+    """#
+
+    public static let runOutOfMemory = #"""
+    {"key":"k-oom","run_id":"r-00000000000000b4","runner":"charlie","state":"ended",
+     "submitted":"\#(t("10:01:58"))","started":"\#(t("10:02"))","ended":"\#(t("10:10:41"))",
+     "submit":\#(submit(repo: "toolkit", command: ["make", "all"], memory: 16 << 30)),
+     "end":\#(end(reason: "OOMKilled", exitCode: 137, detail: "the job used all 16 GiB it was given", peak: 17_179_869_184, cpu: 1904)),
+     "duration_seconds":521,"peak_memory_bytes":17179869184}
+    """#
+
+    public static let runNoReply = #"""
+    {"key":"k-lint","state":"no_reply","submitted":"\#(t("09:30"))",
+     "submit":\#(submit(repo: "example", command: ["just", "lint"]))}
+    """#
+
+    /// In the wrong state: charlie's run, unknown since 13:58.
+    public static let runUnknown = #"""
+    {"key":"k-build","run_id":"r-00000000000000c9","runner":"charlie","state":"unknown",
+     "submitted":"\#(t("13:40"))","started":"\#(t("13:40:02"))","submit":\#(submit(repo: "webshop", command: ["npm", "run", "build"], image: "node:24")),
+     "live":{"seen":"\#(t("13:58"))","age_seconds":540,"memory_bytes":7516192768,"cpu_seconds":2210}}
+    """#
+
+    public static func runList(_ runs: [String], sinkAnswered: Bool = true) -> String {
+        #"""
+        {"runs":[\#(runs.joined(separator: ","))],"ledger":{"skipped_lines":0,"unread_files":[]},
+         "sink":{"name":"collector","asked":true,"answered":\#(sinkAnswered),"day_key_busy":false}}
+        """#
+    }
+
+    /// The runs of every state but wrong.
+    public static let runsAllWell = [runRunningCheck, runRunningTest, runElsewhere, runFailed, runPassed,
+                                     runCancelled, runOutOfMemory, runNoReply]
+    /// The runs of the wrong state: charlie's are unknown, not running.
+    public static let runsWrong = [runRunningCheck, runRunningTest, runUnknown, runFailed, runPassed,
+                                   runCancelled, runOutOfMemory, runNoReply]
+
+    // MARK: output
+
+    /// The failed run's output, in two pages: the first says there is more.
+    public static let outputFirstPage = #"""
+    {"frames":[
+    {"stream":"stdout","offset":0,"bytes":91,"time":1797340800100000000,"text":"go: downloading github.com/example/assert v1.4.0\ngo: downloading golang.org/x/sync v0.12.0\n"},
+    {"stream":"stdout","offset":91,"bytes":105,"time":1797340860100000000,"text":"ok  \texample.org/team/example/internal/config\t0.412s\nok  \texample.org/team/example/internal/store\t3.207s\n"},
+    {"stream":"stderr","offset":0,"bytes":141,"time":1797341400100000000,"text":"--- FAIL: TestReplayAfterRestart (12.04s)\n    replay_test.go:88: got 41 entries, want 42\n    replay_test.go:91: last entry: key k-17 missing\n"},
+    {"stream":"stdout","offset":196,"bytes":54,"time":1797341400200000000,"text":"FAIL\texample.org/team/example/internal/replay\t14.551s\n"}
+    ],"more":true}
+    """#
+
+    public static let outputSecondPage = #"""
+    {"frames":[
+    {"stream":"stdout","offset":250,"bytes":54,"time":1797341460100000000,"text":"ok  \texample.org/team/example/cmd/example\t0.988s\nFAIL\n"}
+    ],"more":false}
+    """#
+
+    /// The first page of a running run's output: all there is so far.
+    public static let outputRunningPage = #"""
+    {"frames":[
+    {"stream":"stdout","offset":0,"bytes":28,"time":1797342900100000000,"text":"just check\n==> go vet ./...\n"},
+    {"stream":"stdout","offset":28,"bytes":71,"time":1797343000100000000,"text":"==> go test ./...\nok  \texample.org/team/example/internal/config\t0.398s\n"},
+    {"stream":"stderr","offset":0,"bytes":71,"time":1797343100100000000,"text":"warning: example.org/team/example/internal/replay: test cache disabled\n"},
+    {"stream":"stdout","offset":99,"bytes":52,"time":1797343500100000000,"text":"ok  \texample.org/team/example/internal/store\t3.114s\n"}
+    ],"more":false}
+    """#
+
+    // MARK: stores
+
+    public static func decode<T: Decodable>(_ type: T.Type, _ json: String) -> T {
+        do {
+            return try HoardJSON.decode(type, from: Data(json.utf8))
+        } catch {
+            fatalError("fixture does not decode as \(type): \(error)\n\(json)")
+        }
+    }
+
+    public static func event(_ type: String, _ body: String) -> Event {
+        decode(Event.self, #"{"type":"\#(type)","time":"\#(t("14:07"))",\#(body)}"#)
+    }
+
+    /// A store that has had a snapshot of `health` and the run list `runs`,
+    /// as the session gives them.
+    @MainActor
+    public static func store(health: String, runs: [String]) -> HoardStore {
+        let s = HoardStore()
+        s.apply(event("snapshot", #""health":\#(health)"#))
+        s.beginRunList()
+        s.applyRunList(decode(RunList.self, runList(runs)))
+        return s
+    }
+}

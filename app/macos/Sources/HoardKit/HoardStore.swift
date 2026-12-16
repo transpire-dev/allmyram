@@ -1,0 +1,319 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
+import Foundation
+import Observation
+
+/// How current the picture is.
+public enum Freshness: Hashable, Sendable {
+    /// No snapshot yet.
+    case waiting
+    /// Following the hoard as it changes.
+    case live
+    /// `serve` lost the sink (a `disconnected` event); the picture is as it
+    /// was then, until the next snapshot.
+    case sinkLost(error: String, sink: SinkStatus?)
+    /// The app lost `serve`, or the event stream from it; the picture is as
+    /// it was then.
+    case serveLost(String)
+}
+
+/// What the app knows of the hoard: what `hoard --json` and `runs --json`
+/// would give, kept current by the events of `/v1/events` as "Rules for a
+/// viewer" in docs/reference/hoard-json.md say. It decides nothing that
+/// `serve` decides: the verdict and the problems are `serve`'s.
+@MainActor
+@Observable
+public final class HoardStore {
+    /// The last `Health`, its runners replaced by later `runner` events.
+    public private(set) var health: Health?
+    /// The runs, newest first by their earliest time.
+    public private(set) var runs: [Run] = []
+    /// The last run list's ledger status; nil before the first list.
+    public private(set) var ledger: LedgerStatus?
+    /// The last run list's sink status; nil before the first list.
+    public private(set) var runsSink: SinkStatus?
+    public private(set) var freshness: Freshness = .waiting
+
+    public var verdict: Verdict? { health?.verdict }
+    public var problems: [Problem] { health?.problems ?? [] }
+    public var isStale: Bool { freshness != .live }
+    /// Whether the stream has sent a snapshot since the store began or
+    /// `serve` was lost.
+    public var hasSnapshot: Bool { snapshotSinceServeLost }
+
+    @ObservationIgnored private var runsByID: [String: Run] = [:]
+    @ObservationIgnored private var notifier = NotifierState()
+    /// What the stream changed since `beginRunList`, in order, done again
+    /// over the list when it comes, since the list was asked for before.
+    @ObservationIgnored private var sinceListAsked: [StreamStep]?
+
+    /// A snapshot has come since the store began or `serve` was lost.
+    @ObservationIgnored private var snapshotSinceServeLost = false
+    /// How many snapshots have come, so an answer to a GET asked before
+    /// one is known to be older than it.
+    @ObservationIgnored private var snapshots = 0
+
+    private enum StreamStep {
+        case run(Run)
+        /// A snapshot's rule 2, by the run IDs its runners list.
+        case prune(listed: Set<String>)
+        /// A runner's newest readings of its runs.
+        case readings(RunnerHealth)
+    }
+
+    /// When a `GET /v1/hoard` was asked, for `applyHealth`.
+    public struct HealthAsk: Sendable, Hashable {
+        let snapshots: Int
+    }
+
+    /// Endings before `notifyEndingsAfter`, the time the session began, are
+    /// shown but never told of, so a launch does not tell of old endings.
+    public init(notifyEndingsAfter: Date = Date()) {
+        notifier = NotifierState(notBefore: notifyEndingsAfter)
+    }
+
+    /// Applies one event and returns what to tell the owner of.
+    @discardableResult
+    public func apply(_ event: Event) -> [Notice] {
+        switch event {
+        case .snapshot(_, let h):
+            freshness = .live
+            snapshotSinceServeLost = true
+            snapshots += 1
+            return takeHealth(h)
+        case .runner(_, let r):
+            // Rule 3. serve sends a snapshot first, so health is set; a
+            // runner before it has nothing to join and waits for it.
+            guard var h = health else { return [] }
+            if let i = h.runners.firstIndex(where: { $0.name == r.name }) {
+                h.runners[i] = r
+            } else {
+                h.runners.append(r)
+            }
+            health = h
+            sinceListAsked?.append(.readings(r))
+            refreshLive(from: r)
+            sortRuns()
+            return []
+        case .run(_, let r):
+            sinceListAsked?.append(.run(r))
+            put(r)
+            sortRuns()
+            return Notifier.notice(forRun: r, state: &notifier).map { [$0] } ?? []
+        case .disconnected(_, let error, let sink):
+            freshness = .sinkLost(error: error, sink: sink)
+            return []
+        case .connected, .unknown:
+            // After connected a snapshot follows at once; until then the
+            // picture stays as stale as it was.
+            return []
+        }
+    }
+
+    /// Call just before asking `GET /v1/hoard`; give the result to
+    /// `applyHealth` with its answer.
+    public func beginHealth() -> HealthAsk {
+        HealthAsk(snapshots: snapshots)
+    }
+
+    /// Takes a whole `Health` from `GET /v1/hoard`, only while the stream
+    /// has given none: before its first snapshot, or after `serve` was lost
+    /// and before the new one's. Once a snapshot has come its events are
+    /// newer than any answer, which may have been asked for before them, so
+    /// the answer is ignored, as is one asked before a snapshot that has
+    /// come since. A stream with no sink sends `disconnected` and no
+    /// snapshot, so then the answer is the only `Health` there is.
+    @discardableResult
+    public func applyHealth(_ h: Health, asked: HealthAsk) -> [Notice] {
+        guard !snapshotSinceServeLost, asked.snapshots == snapshots else { return [] }
+        return takeHealth(h)
+    }
+
+    /// Rule 2, and the verdict's notice. A `Health` whose sink did not
+    /// answer lists no active run, which does not mean none runs, so it
+    /// drops nothing.
+    private func takeHealth(_ h: Health) -> [Notice] {
+        health = h
+        if h.sink.status.answered {
+            let listed = Set(h.runners.flatMap { $0.activeRuns.map(\.runId) })
+            sinceListAsked?.append(.prune(listed: listed))
+            prune(listed: listed)
+        }
+        sortRuns()
+        return Notifier.notice(forHealth: h, state: &notifier).map { [$0] } ?? []
+    }
+
+    /// Call just before asking `GET /v1/runs`, so what the stream changes
+    /// while it is asked for is done again over the list.
+    public func beginRunList() {
+        sinceListAsked = []
+    }
+
+    /// Call when `GET /v1/runs` failed, so the store stops keeping what
+    /// the stream changes for a list that will not come.
+    public func abandonRunList() {
+        sinceListAsked = nil
+    }
+
+    /// Takes a run list from `GET /v1/runs`. Each of its runs replaces the
+    /// run of the same identity. A run of this laptop's the list lacks is
+    /// kept, as it may have passed out of the list's window; a run from
+    /// elsewhere the list lacks is dropped, since `runs` lists those only
+    /// while they run.
+    ///
+    /// A list the sink did not answer for may lack what the sink knows: a
+    /// run's heartbeat, or its ending. Then a run the stream holds as
+    /// `running` or `unknown`, by its identity or by its run ID alone, keeps
+    /// that state and its readings under the list's other fields unless the
+    /// list ends it, and runs from elsewhere stay.
+    ///
+    /// What the stream changed since `beginRunList` is done again on top.
+    ///
+    /// Returns what to tell the owner of: a run of this laptop's the store
+    /// held unended that the list ends, as when the stream was down when
+    /// it ended. A run the store did not hold is not told of.
+    @discardableResult
+    public func applyRunList(_ list: RunList) -> [Notice] {
+        let withSink = list.sink.answered
+        let ids = Set(list.runs.map(\.id))
+        // Held unended by its key, or by its run ID alone from a heartbeat
+        // before the ledger gave the key, as put merges them.
+        let endedNow = list.runs.filter { r in
+            guard r.key != nil, r.state == .ended, r.end != nil,
+                  let held = runsByID[r.id] ?? r.runId.flatMap({ runsByID[$0] }) else { return false }
+            return held.state != .ended
+        }.map(\.id)
+        if withSink {
+            for (id, r) in runsByID where r.elsewhere && !ids.contains(id) {
+                runsByID[id] = nil
+            }
+        }
+        for var r in list.runs {
+            if !withSink, r.state != .ended, let held = heldInFlight(r) {
+                // The newer reading wins, and with it its state.
+                if r.live == nil || (held.live != nil && held.live!.seen > r.live!.seen) {
+                    r.state = held.state
+                    r.live = held.live
+                }
+                r.durationSeconds = r.durationSeconds ?? held.durationSeconds
+            }
+            put(r)
+        }
+        for step in sinceListAsked ?? [] {
+            switch step {
+            case .run(let r): put(r)
+            case .prune(let listed): prune(listed: listed)
+            case .readings(let runner): refreshLive(from: runner)
+            }
+        }
+        sinceListAsked = nil
+        ledger = list.ledger
+        runsSink = list.sink
+        sortRuns()
+        // Told of as the store now holds it, so the notice and the row agree.
+        return endedNow.compactMap { id in
+            runsByID[id].flatMap { Notifier.notice(forRun: $0, state: &notifier) }
+        }
+    }
+
+    /// The app lost `serve` or its event stream.
+    public func serveLost(_ reason: String) {
+        freshness = .serveLost(reason)
+        snapshotSinceServeLost = false
+    }
+
+    /// The row held for `r`, by its identity or by its run ID alone, that
+    /// is running or unknown.
+    private func heldInFlight(_ r: Run) -> Run? {
+        [runsByID[r.id], r.runId.flatMap { runsByID[$0] }]
+            .compactMap { $0 }
+            .first { $0.state == .running || $0.state == .unknown }
+    }
+
+    /// Rules 4 and 6: replace by identity, or add, or drop a run from
+    /// elsewhere that ended.
+    ///
+    /// A run ID alone, from a heartbeat, for a run held under its key, as
+    /// when the list gave the key first, updates the keyed row: its state,
+    /// readings and any ending, under the ledger's fields.
+    private func put(_ r: Run) {
+        if r.key == nil, let runId = r.runId,
+           let (key, held) = runsByID.first(where: { $0.value.key != nil && $0.value.runId == runId }) {
+            var merged = held
+            if r.state == .ended && r.end == nil {
+                // Rule 6's "no longer seen running": this run is the
+                // laptop's own, so it stays, as watch sends such a run:
+                // as its ledger has it, with no live.
+                if held.state == .running || held.state == .unknown {
+                    merged.state = .started
+                    merged.live = nil
+                    merged.durationSeconds = nil
+                    runsByID[key] = merged
+                }
+                return
+            }
+            // A heartbeat does not undo a known ending, nor a newer reading.
+            if held.state == .ended && held.end != nil && r.end == nil { return }
+            if let h = held.live, let n = r.live, h.seen > n.seen { return }
+            merged.state = r.state
+            merged.live = r.live
+            if r.end != nil {
+                merged.end = r.end
+                merged.ended = r.ended ?? held.ended
+            }
+            merged.durationSeconds = r.durationSeconds ?? held.durationSeconds
+            merged.peakMemoryBytes = r.peakMemoryBytes ?? held.peakMemoryBytes
+            runsByID[key] = merged
+            return
+        }
+        if r.state == .ended && ((r.end == nil && r.key == nil) || r.elsewhere) {
+            if let runId = r.runId { runsByID[runId] = nil }
+            runsByID[r.id] = nil
+            return
+        }
+        // A known ending stands: a keyed event without one, replayed over
+        // a list that has it, is older news.
+        if r.key != nil, r.end == nil, let held = runsByID[r.id], held.state == .ended, held.end != nil {
+            return
+        }
+        if r.key != nil, let runId = r.runId, runsByID[runId]?.key == nil {
+            runsByID[runId] = nil
+        }
+        runsByID[r.id] = r
+    }
+
+    /// Rule 2: drop every run from elsewhere that no runner lists.
+    private func prune(listed: Set<String>) {
+        for (id, r) in runsByID where r.elsewhere && !listed.contains(r.runId ?? id) {
+            runsByID[id] = nil
+        }
+    }
+
+    /// A `run` event carries a running run's `live` only when its state
+    /// changes; its runner's heartbeat has the newest figures. Copy them to
+    /// the runs it lists that are running or unknown.
+    private func refreshLive(from runner: RunnerHealth) {
+        guard let seen = runner.lastHeartbeat, let age = runner.ageSeconds else { return }
+        for a in runner.activeRuns {
+            for (id, r) in runsByID where r.runId == a.runId && (r.state == .running || r.state == .unknown) {
+                // Never back in time: a list may hold a newer reading than
+                // a runner event replayed over it.
+                if let held = r.live, held.seen > seen { continue }
+                runsByID[id]?.live = Live(seen: seen, ageSeconds: age, memoryBytes: a.memoryBytes, cpuSeconds: a.cpuSeconds)
+            }
+        }
+    }
+
+    private func sortRuns() {
+        // As `runs` orders: newest first, then by run ID, then by key.
+        runs = runsByID.values.sorted { a, b in
+            switch (a.earliest, b.earliest) {
+            case let (x?, y?) where x != y: return x > y
+            case (_?, nil): return true
+            case (nil, _?): return false
+            default: return (a.runId ?? "", a.key ?? "") < (b.runId ?? "", b.key ?? "")
+            }
+        }
+    }
+}

@@ -1,0 +1,305 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
+import Foundation
+import HoardKit
+import Observation
+
+/// What the detail pane asks of `serve` for a run.
+public protocol RunActions: Sendable {
+    func output(_ id: String, from cursor: OutputCursor) async throws(APIError) -> OutputAnswer
+    func cancel(_ id: String) async throws(APIError) -> CancelAnswer
+}
+
+extension APIClient: RunActions {}
+
+/// A stretch of output from one stream: frames in a row from the same
+/// stream, joined.
+public struct OutputBlock: Sendable, Hashable, Identifiable {
+    public var id: Int
+    public var stderr: Bool
+    /// The text as the job wrote it, without terminal escapes.
+    public private(set) var text = ""
+    /// The text as the pane shows it: tabs set to stops every eight
+    /// columns, since a text view draws a tab as nothing, and without the
+    /// last newline, which the next block's own line stands for.
+    public private(set) var shown = ""
+    /// The column the next character falls in, for the tab stops.
+    private var column = 0
+    /// The last newline, held back from `shown` until more text comes.
+    private var newlineHeld = false
+
+    init(id: Int, stderr: Bool, text: String) {
+        self.id = id
+        self.stderr = stderr
+        append(text)
+    }
+
+    /// Adds text, formatting only what is added, so a long block is not
+    /// walked again for each frame.
+    mutating func append(_ more: String) {
+        text += more
+        var out = ""
+        out.reserveCapacity(more.utf8.count)
+        if newlineHeld, !more.isEmpty {
+            out.append("\n")
+            newlineHeld = false
+        }
+        for c in more {
+            switch c {
+            case "\t":
+                let n = 8 - column % 8
+                out += String(repeating: " ", count: n)
+                column += n
+            case "\n":
+                out.append(c)
+                column = 0
+            default:
+                out.append(c)
+                column += 1
+            }
+        }
+        if out.hasSuffix("\n") {
+            out.removeLast()
+            newlineHeld = true
+        }
+        shown += out
+    }
+}
+
+/// The "load more" button under the output.
+public struct OutputControls: Sendable, Hashable {
+    /// Whether to show the button.
+    public var shows: Bool
+    public var title: String
+    public var enabled: Bool
+    /// Said in place of output when there is none to show, or why it could
+    /// not be read.
+    public var note: String?
+}
+
+/// The Cancel button.
+public struct CancelControls: Sendable, Hashable {
+    /// Shown only while the run runs.
+    public var shows: Bool
+    public var title: String
+    public var enabled: Bool
+    /// serve's words when the cancel failed, or that it was sent; only
+    /// while the run runs.
+    public var notice: NoticeLine?
+}
+
+/// The selected run's output, read in pages, and its Cancel button.
+@MainActor
+@Observable
+public final class RunDetailModel {
+    public let runID: String
+    public private(set) var blocks: [OutputBlock] = []
+    public private(set) var cursor = OutputCursor()
+    /// Pages remain, as the last answer said.
+    public private(set) var more = false
+    public private(set) var pagesRead = 0
+    public private(set) var loading = false
+    public private(set) var outputError: String?
+    public private(set) var cancelState: CancelState = .idle
+    /// For each stream, stderr or not, the end of its last frame that the
+    /// next frame may finish: an escape sequence cut short, or a carriage
+    /// return whose newline may come next; and the offset that next frame
+    /// starts at. It goes before that frame only if the frame follows on
+    /// and is text; otherwise it is dropped.
+    @ObservationIgnored private var unfinished: [Bool: (text: String, next: Int64)] = [:]
+
+    public enum CancelState: Sendable, Hashable {
+        case idle, cancelling, sent
+        case failed(String)
+    }
+
+    @ObservationIgnored private let actions: @MainActor () -> (any RunActions)?
+
+    /// `actions` gives the client of the `serve` running now, nil while
+    /// there is none.
+    public init(runID: String, actions: @escaping @MainActor () -> (any RunActions)?) {
+        self.runID = runID
+        self.actions = actions
+    }
+
+    /// Reads the next page of output: the first, or the one after the last
+    /// read. Does nothing while a read is under way.
+    public func loadOutput(for run: Run) async {
+        guard !loading, !run.elsewhere else { return }
+        guard let api = actions() else {
+            outputError = "allmyram serve is not running, so the output cannot be read."
+            return
+        }
+        loading = true
+        defer { loading = false }
+        do {
+            take(try await api.output(runID, from: cursor))
+        } catch {
+            outputError = Self.words(error)
+        }
+    }
+
+    /// Reads the first page when the run has output to ask for and none
+    /// has been read; for when the pane first shows the run.
+    public func loadFirstPage(for run: Run) async {
+        guard run.runId != nil, !run.elsewhere, pagesRead == 0, outputError == nil else { return }
+        await loadOutput(for: run)
+    }
+
+    /// Adds a page of output, joining frames of one stream that come in a
+    /// row, and moves the cursor past it.
+    public func take(_ page: OutputAnswer) {
+        outputError = nil
+        pagesRead += 1
+        cursor = page.next(after: cursor)
+        more = page.more
+        for f in page.frames {
+            let err = f.stream == .stderr
+            var whole = f.text
+            if let held = unfinished.removeValue(forKey: err), held.next == f.offset, !f.binary {
+                whole = held.text + whole
+            }
+            // A binary frame's text is an escaped rendering, not the bytes.
+            if !f.binary, let i = Self.unfinishedStart(whole) {
+                let scalars = whole.unicodeScalars
+                unfinished[err] = (String(String.UnicodeScalarView(scalars[i...])), f.nextOffset)
+                whole = String(String.UnicodeScalarView(scalars[..<i]))
+            }
+            let text = Self.plain(whole)
+            if text.isEmpty { continue }
+            if let last = blocks.indices.last, blocks[last].stderr == err {
+                blocks[last].append(text)
+            } else {
+                blocks.append(OutputBlock(id: blocks.count, stderr: err, text: text))
+            }
+        }
+    }
+
+    public func outputControls(for run: Run) -> OutputControls {
+        if run.elsewhere {
+            // serve gives output and cancels only for runs this laptop sent.
+            return OutputControls(shows: false, title: "", enabled: false,
+                                  note: "Output and cancel are only available on the machine that sent this run.")
+        }
+        if run.runId == nil {
+            let why = run.state == .noReply
+                ? "No output: the runner's answer never arrived, so this laptop does not know the run's ID."
+                : "No output: the run never started."
+            return OutputControls(shows: false, title: "", enabled: false, note: why)
+        }
+        let note: String?
+        if let e = outputError {
+            note = e
+        } else if pagesRead > 0 && blocks.isEmpty && !more {
+            note = "The run printed nothing."
+        } else {
+            note = nil
+        }
+        let title: String
+        if outputError != nil {
+            // A failed read is tried again from the same cursor.
+            title = "Try again"
+        } else if more {
+            title = "Load more"
+        } else if pagesRead > 0 {
+            // `more: false` covers only what had reached the sink: a run
+            // going on prints more, and an ended run's last frames may
+            // arrive after its ending.
+            title = "Load newer output"
+        } else {
+            return OutputControls(shows: false, title: "", enabled: false, note: note)
+        }
+        return OutputControls(shows: true, title: loading ? "Loading…" : title, enabled: !loading, note: note)
+    }
+
+    // MARK: cancel
+
+    /// Asks serve to cancel the run, while it runs and was sent from here.
+    public func cancel(_ run: Run) async {
+        guard cancelState != .cancelling, run.state == .running, !run.elsewhere else { return }
+        guard let api = actions() else {
+            cancelState = .failed("allmyram serve is not running, so the run cannot be cancelled.")
+            return
+        }
+        cancelState = .cancelling
+        do {
+            _ = try await api.cancel(runID)
+            cancelState = .sent
+        } catch {
+            cancelState = .failed(Self.words(error))
+        }
+    }
+
+    public func cancelControls(for run: Run) -> CancelControls {
+        let shows = run.state == .running && !run.elsewhere
+        switch cancelState {
+        case .idle:
+            return CancelControls(shows: shows, title: "Cancel Run…", enabled: shows, notice: nil)
+        case .cancelling:
+            return CancelControls(shows: shows, title: "Cancelling…", enabled: false, notice: nil)
+        case .sent:
+            return CancelControls(shows: shows, title: "Cancel Run…", enabled: false, notice: shows
+                ? NoticeLine(Mark(Symbols.waiting, .neutral), "Cancelled; waiting for the runner to say it has ended.")
+                : nil)
+        case .failed(let words):
+            return CancelControls(shows: shows, title: "Cancel Run…", enabled: shows, notice: shows
+                ? NoticeLine(Mark(Symbols.wrong, .wrong), "Could not cancel: \(words)")
+                : nil)
+        }
+    }
+
+    /// The question the owner confirms before a cancel.
+    public func cancelQuestion(for run: Run) -> String {
+        "Cancel \(RunPresentation.commandTitle(run)) on \(run.runner ?? "its runner")?"
+    }
+
+    // MARK: words
+
+    /// serve's own words for a refusal; otherwise what went wrong.
+    static func words(_ error: any Error) -> String {
+        if let e = error as? APIError, case .status(_, let words) = e { return words }
+        return String(describing: error)
+    }
+
+    /// Where, at the end of `s`, an escape sequence or a carriage return
+    /// starts that the next frame may finish; nil when `s` ends whole.
+    static func unfinishedStart(_ s: String) -> String.Index? {
+        let u = s.unicodeScalars
+        guard let last = u.last else { return nil }
+        // An operating system command, as a title, runs from ESC ] to BEL
+        // or ESC \; held whole until it ends, whatever it holds.
+        var i = u.endIndex
+        while let esc = u[..<i].lastIndex(of: "\u{1B}") {
+            i = esc
+            let after = u.index(after: esc)
+            guard after < u.endIndex, u[after] == "]" else { continue }
+            let rest = u[u.index(after: after)...]
+            let ended = rest.contains("\u{07}") || zip(rest, rest.dropFirst()).contains { $0 == "\u{1B}" && $1 == "\\" }
+            if !ended { return esc }
+            break
+        }
+        if last == "\r" { return u.index(before: u.endIndex) }
+        guard let esc = u.lastIndex(of: "\u{1B}") else { return nil }
+        let rest = u[u.index(after: esc)...]
+        switch rest.first {
+        case nil:
+            return esc
+        case "["?:
+            // A control sequence ends with its one byte in @ to ~.
+            return rest.dropFirst().contains { (0x40...0x7E).contains($0.value) } ? nil : esc
+        default:
+            return nil
+        }
+    }
+
+    /// Output text without terminal escape sequences, which would show as
+    /// junk: colours, cursor moves, and carriage returns before a newline.
+    static func plain(_ s: String) -> String {
+        // By scalar: as a String, "\r\n" is one character, which holds no "\r".
+        guard s.unicodeScalars.contains(where: { $0 == "\u{1B}" || $0 == "\r" }) else { return s }
+        var t = s.replacingOccurrences(of: #"\x{1B}\[[0-9;?]*[ -/]*[@-~]"#, with: "", options: .regularExpression)
+        t = t.replacingOccurrences(of: #"\x{1B}\][^\x{07}\x{1B}]*(\x{07}|\x{1B}\\)"#, with: "", options: .regularExpression)
+        return t.replacingOccurrences(of: "\r\n", with: "\n")
+    }
+}

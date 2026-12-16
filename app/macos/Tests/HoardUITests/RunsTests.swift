@@ -1,0 +1,457 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
+import Foundation
+import HoardFixtures
+import HoardKit
+import Testing
+@testable import HoardUI
+
+@MainActor
+@Suite struct RunsTests {
+    let clock = Fixtures.clock
+    let store = Fixtures.store(health: Fixtures.healthAllWell, runs: Fixtures.runsAllWell)
+
+    func model(_ actions: FixedActions? = nil) -> RunsModel {
+        RunsModel(store: store, actions: { actions })
+    }
+
+    func run(_ json: String) -> Run { Fixtures.decode(Run.self, json) }
+
+    @Test func rowsAreNewestFirstWithEveryColumn() {
+        let rows = model().rows(clock)
+        // A run from elsewhere is placed by when it was last seen.
+        #expect(rows.map(\.id) == ["r-00000000000000e1", "k-test", "k-check", "k-fail", "k-pass", "k-bench", "k-oom", "k-lint"])
+        let check = rows[2]
+        #expect(check.when == "13:54 UTC")
+        #expect(check.repo == "example")
+        #expect(check.repoPath == "/src/example")
+        #expect(check.command == "just check")
+        #expect(check.runner == "alpha")
+        #expect(check.state == "running")
+        #expect(check.mark == Mark(Symbols.running, .active))
+        #expect(check.duration == "12m")
+        #expect(check.memory == "3.2 GiB now")
+    }
+
+    @Test func endedRowsSayHowTheyEnded() {
+        let rows = Dictionary(uniqueKeysWithValues: model().rows(clock).map { ($0.id, $0) })
+        #expect(rows["k-fail"]?.state == "failed, exit 1")
+        #expect(rows["k-fail"]?.mark == Mark(Symbols.failed, .wrong))
+        #expect(rows["k-fail"]?.duration == "11m")
+        #expect(rows["k-fail"]?.memory == "6.4 GiB")
+        #expect(rows["k-pass"]?.state == "passed")
+        #expect(rows["k-pass"]?.mark == Mark(Symbols.passed, .ok))
+        #expect(rows["k-bench"]?.state == "cancelled")
+        #expect(rows["k-bench"]?.command == "just bench --count 10")
+        #expect(rows["k-oom"]?.state == "out of memory, exit 137")
+        #expect(rows["k-lint"]?.state == "no reply")
+        #expect(rows["k-lint"]?.duration == "–")
+        #expect(rows["k-lint"]?.memory == "–")
+        let elsewhere = rows["r-00000000000000e1"]
+        // Said once, in the command column; placed by when it was seen.
+        #expect(elsewhere?.repo == "")
+        #expect(elsewhere?.command == "sent from elsewhere")
+        #expect(elsewhere?.when == "seen 14:06 UTC")
+        #expect(elsewhere?.elsewhere == true)
+        #expect(elsewhere?.memory == "2 GiB now")
+    }
+
+    @Test func everyEndingHasWords() {
+        func words(_ reason: String, _ code: Int) -> String {
+            var r = run(Fixtures.runFailed)
+            r.end?.reason = reason
+            r.end?.exitCode = code
+            return RunPresentation.stateWords(r, clock)
+        }
+        #expect(words("Completed", 0) == "passed")
+        #expect(words("Completed", 2) == "failed, exit 2")
+        #expect(words("TimedOut", -1) == "timed out")
+        #expect(words("DiskFull", -1) == "disk full")
+        #expect(words("RunnerRestarted", -1) == "runner restarted")
+        #expect(words("StartFailed", -1) == "could not start")
+        #expect(words("Refused", -1) == "refused by the runner")
+        #expect(words("SomethingNew", -1) == "SomethingNew")
+    }
+
+    @Test func theRepoNameComesFromTheOriginElseThePath() {
+        var r = run(Fixtures.runPassed)
+        r.submit?.origin = "https://example.org/team/shop-front.git"
+        #expect(RunPresentation.repo(r) == "shop-front")
+        r.submit?.origin = nil
+        #expect(RunPresentation.repo(r) == "webshop")
+    }
+
+    @Test func originsAreReadAsTheCommandLineReadsThem() {
+        #expect(RunPresentation.originPath("https://example.org/team/a::b.git") == "/team/a::b.git")
+        #expect(RunPresentation.originPath("helper::https://example.org/team/x.git") == "/team/x.git")
+        #expect(RunPresentation.originPath("git@example.org:team/x.git") == "team/x.git")
+        #expect(RunPresentation.originPath("[::1]:team/x.git") == "team/x.git")
+        #expect(RunPresentation.originPath("/src/x") == "/src/x")
+        var r = run(Fixtures.runPassed)
+        r.submit?.origin = "https://example.org/team/a::b.git"
+        #expect(RunPresentation.repo(r) == "a::b")
+    }
+
+    @Test func aKeylessRunWithNoSubmitIsNotFromElsewhere() {
+        // As `attach` alone records one: no submit, not elsewhere.
+        let s = HoardStore()
+        s.beginRunList()
+        s.applyRunList(Fixtures.decode(RunList.self, Fixtures.runList([Fixtures.runPassed,
+            #"{"run_id":"r-00000000000000d1","runner":"alpha","state":"ended","ended":"2026-12-15T12:00:00.000000000Z","end":{"reason":"Completed","exit_code":0,"from":"client"}}"#])))
+        let m = RunsModel(store: s, actions: { nil })
+        #expect(m.repoChoices.map(\.title) == ["webshop"])
+        #expect(m.rows(clock).count == 2)
+        m.repo = RunsModel.elsewhere
+        #expect(m.rows(clock).isEmpty)
+    }
+
+    @Test func cpuLimitsKeepTheirMillicores() {
+        func limits(_ millis: Int64) -> String? {
+            var r = run(Fixtures.runPassed)
+            r.submit?.limits.cpuMillis = millis
+            return RunDetail(r, clock).groups.last?.fields.first { $0.label == "Limits" }?.value
+        }
+        #expect(limits(10) == "8 GiB, 0.01 CPUs, 1024 processes, 1h00m at most")
+        #expect(limits(1500)?.contains("1.5 CPUs") == true)
+        #expect(limits(1000)?.contains("1 CPU,") == true)
+    }
+
+    @Test func aTruncatedCommandIsMarkedInTheJobToo() {
+        var r = run(Fixtures.runPassed)
+        r.submit?.commandTruncated = true
+        let job = RunDetail(r, clock).groups.last?.fields.first { $0.label == "Command" }
+        #expect(job?.value == "npm test …")
+    }
+
+    @Test func filtersNarrowTheListAndTheCountSaysSo() {
+        let m = model()
+        #expect(m.countText == "8 runs")
+        m.repo = "example"
+        #expect(m.rows(clock).map(\.id) == ["k-check", "k-fail", "k-bench", "k-lint"])
+        m.runner = "alpha"
+        #expect(m.rows(clock).map(\.id) == ["k-check"])
+        #expect(m.countText == "1 of 8 runs")
+        m.clearFilters()
+        m.outcome = .failed
+        #expect(m.rows(clock).map(\.id) == ["k-fail", "k-oom"])
+        m.outcome = nil
+        m.repo = RunsModel.elsewhere
+        #expect(m.rows(clock).map(\.id) == ["r-00000000000000e1"])
+    }
+
+    @Test func filterChoicesComeFromTheRunsAndTheHoard() {
+        let m = model()
+        #expect(m.repoChoices.map(\.title) == ["example", "toolkit", "webshop", "sent from elsewhere"])
+        #expect(m.runnerChoices.map(\.value) == ["alpha", "bravo", "charlie"])
+        #expect(m.outcomeChoices.map(\.title) == ["running", "unknown", "started", "no reply", "passed", "failed", "cancelled"])
+    }
+
+    @Test func anEmptyListSaysWhy() {
+        let m = model()
+        #expect(m.emptyText == nil)
+        m.runner = "bravo"
+        m.outcome = .running
+        #expect(m.emptyText == "No run matches these filters.")
+        let empty = RunsModel(store: HoardStore(), actions: { nil })
+        #expect(empty.emptyText == "No runs in the last 24 hours.")
+    }
+
+    @Test func warningsSayWhatTheListMayLack() {
+        let s = HoardStore()
+        s.beginRunList()
+        s.applyRunList(Fixtures.decode(RunList.self, #"""
+        {"runs":[],"ledger":{"skipped_lines":2,"unread_files":["2026-W50.jsonl.zst"]},
+         "sink":{"name":"collector","asked":true,"answered":false,"day_key_busy":true,
+                 "error":"the day key is in use by another allmyram process, which may be waiting for Touch ID"}}
+        """#))
+        let m = RunsModel(store: s, actions: { nil })
+        #expect(m.warnings(runsError: nil) == [
+            "2 lines of the ledger could not be read.",
+            "Ledger files not read to the end: 2026-W50.jsonl.zst.",
+            "Without the sink's figures: the day key is in use by another allmyram process, which may be waiting for Touch ID.",
+        ])
+        #expect(model().warnings(runsError: "serve answered 500: boom") == ["The run list could not be read: serve answered 500: boom"])
+    }
+
+    @Test func selectingARunGivesItAFreshDetail() {
+        let m = model()
+        #expect(m.detail == nil)
+        m.select("k-fail")
+        #expect(m.selectedRun?.key == "k-fail")
+        let first = m.detail
+        #expect(first?.runID == "k-fail")
+        m.select("k-fail")
+        #expect(m.detail === first)
+        m.select("k-pass")
+        #expect(m.detail !== first)
+        m.select(nil)
+        #expect(m.detail == nil)
+        #expect(m.selectedRun == nil)
+    }
+
+    @Test func detailsOfAFailedRun() {
+        let d = RunDetail(run(Fixtures.runFailed), clock)
+        #expect(d.title == "example · go test ./...")
+        #expect(d.summary == "failed, exit 1 on charlie, after 11m")
+        #expect(d.mark == Mark(Symbols.failed, .wrong))
+        #expect(d.groups.map(\.title) == ["Run", "Ending", "Usage", "Job"])
+        let usage = Dictionary(uniqueKeysWithValues: d.groups[2].fields.map { ($0.label, $0.value) })
+        #expect(usage["Peak memory"] == "6.4 GiB")
+        #expect(usage["CPU time"] == "40m")
+        #expect(usage["Reserved"] == "88.0 GiB·min")
+        #expect(usage["CPU"] == "36.2 core·min")
+        let job = Dictionary(uniqueKeysWithValues: d.groups[3].fields.map { ($0.label, $0.value) })
+        #expect(job["Limits"] == "8 GiB, 4 CPUs, 1024 processes, 1h00m at most")
+        #expect(job["Commit"] == "9fceb02d0ae598e95dc970b74767f19372d61af8")
+        let runFields = Dictionary(uniqueKeysWithValues: d.groups[0].fields.map { ($0.label, $0.value) })
+        #expect(runFields["Started"] == "13:20 UTC (47m ago)")
+        #expect(runFields["Told by"] == nil)
+        #expect(d.groups[1].fields.last?.value == "the sink")
+    }
+
+    @Test func detailsOfARunningRunAndOneFromElsewhere() {
+        let d = RunDetail(run(Fixtures.runRunningCheck), clock)
+        #expect(d.summary == "running on alpha, for 12m so far")
+        #expect(d.groups.map(\.title) == ["Run", "Now", "Job"])
+        let e = RunDetail(run(Fixtures.runElsewhere), clock)
+        #expect(e.title == "sent from elsewhere")
+        #expect(e.groups.last?.fields.first?.label == "Sent from")
+    }
+}
+
+@MainActor
+@Suite struct RunDetailModelTests {
+    func run(_ json: String) -> Run { Fixtures.decode(Run.self, json) }
+    var firstPage: OutputAnswer { Fixtures.decode(OutputAnswer.self, Fixtures.outputFirstPage) }
+    var secondPage: OutputAnswer { Fixtures.decode(OutputAnswer.self, Fixtures.outputSecondPage) }
+
+    @Test func aRunFromElsewhereHasNoOutputOrCancel() async {
+        let api = FixedActions(pages: [firstPage])
+        let m = RunDetailModel(runID: "r-00000000000000e1", actions: { api })
+        let e = run(Fixtures.runElsewhere)
+        await m.loadFirstPage(for: e)
+        await m.loadOutput(for: e)
+        #expect(api.asked.isEmpty)
+        #expect(m.outputControls(for: e) == OutputControls(
+            shows: false, title: "", enabled: false,
+            note: "Output and cancel are only available on the machine that sent this run."))
+        #expect(m.cancelControls(for: e).shows == false)
+        await m.cancel(e)
+        #expect(api.cancelled.isEmpty)
+    }
+
+    @Test func outputIsReadInPagesFromWhereTheLastEnded() async {
+        let api = FixedActions(pages: [firstPage, secondPage])
+        let m = RunDetailModel(runID: "k-fail", actions: { api })
+        let failed = run(Fixtures.runFailed)
+        #expect(m.outputControls(for: failed).shows == false)
+
+        await m.loadOutput(for: failed)
+        #expect(api.asked == [OutputCursor()])
+        // stdout, stderr, stdout: three blocks, the first two frames joined.
+        #expect(m.blocks.map(\.stderr) == [false, true, false])
+        #expect(m.blocks[0].text.hasPrefix("go: downloading"))
+        #expect(m.blocks[0].text.hasSuffix("3.207s\n"))
+        #expect(m.outputControls(for: failed) == OutputControls(shows: true, title: "Load more", enabled: true, note: nil))
+
+        await m.loadOutput(for: failed)
+        #expect(api.asked.last == OutputCursor(stdout: 250, stderr: 141))
+        #expect(m.blocks.count == 3)
+        #expect(m.blocks[2].text.hasSuffix("FAIL\n"))
+        // Late frames may still reach the sink after the ending.
+        #expect(m.outputControls(for: failed).title == "Load newer output")
+    }
+
+    @Test func aRunningRunOffersNewerOutputOnceReadToTheEnd() async {
+        let api = FixedActions(pages: [secondPage])
+        let m = RunDetailModel(runID: "k-check", actions: { api })
+        await m.loadOutput(for: run(Fixtures.runRunningCheck))
+        #expect(m.outputControls(for: run(Fixtures.runRunningCheck)).title == "Load newer output")
+    }
+
+    @Test func aFailedReadAfterOutputWasReadCanBeTriedAgainFromTheSameCursor() async {
+        let api = FixedActions(pages: [secondPage])
+        let m = RunDetailModel(runID: "k-check", actions: { api })
+        let r = run(Fixtures.runRunningCheck)
+        await m.loadOutput(for: r)
+        await m.loadOutput(for: r)
+        let c = m.outputControls(for: r)
+        #expect(c.title == "Try again")
+        #expect(c.note == "run \"k-check\": no output")
+        // The failed read asked from where the first page ended, as a retry will.
+        #expect(api.asked.count == 2)
+        #expect(api.asked.last == m.cursor)
+    }
+
+    @Test func aReadThatFailsShowsServesWordsAndOffersToTryAgain() async {
+        let api = FixedActions(pages: [])
+        let m = RunDetailModel(runID: "k-fail", actions: { api })
+        await m.loadOutput(for: run(Fixtures.runFailed))
+        let c = m.outputControls(for: run(Fixtures.runFailed))
+        #expect(c.note == "run \"k-fail\": no output")
+        #expect(c.title == "Try again")
+    }
+
+    @Test func aRunThatPrintedNothingSaysSo() async {
+        let api = FixedActions(pages: [Fixtures.decode(OutputAnswer.self, #"{"frames":[],"more":false}"#)])
+        let m = RunDetailModel(runID: "k-pass", actions: { api })
+        await m.loadOutput(for: run(Fixtures.runPassed))
+        #expect(m.outputControls(for: run(Fixtures.runPassed)).note == "The run printed nothing.")
+    }
+
+    @Test func aRunWithNoRunIDHasNoOutputToAskFor() {
+        let m = RunDetailModel(runID: "k-lint", actions: { nil })
+        let c = m.outputControls(for: run(Fixtures.runNoReply))
+        #expect(!c.shows)
+        #expect(c.note == "No output: the runner's answer never arrived, so this laptop does not know the run's ID.")
+    }
+
+    @Test func withNoServeTheOutputCannotBeRead() async {
+        let m = RunDetailModel(runID: "k-fail", actions: { nil })
+        await m.loadOutput(for: run(Fixtures.runFailed))
+        #expect(m.outputError == "allmyram serve is not running, so the output cannot be read.")
+    }
+
+    @Test func terminalEscapesAreTakenOut() {
+        let m = RunDetailModel(runID: "k", actions: { nil })
+        // JSON escapes: ESC, BEL, CR.
+        m.take(Fixtures.decode(OutputAnswer.self, #"""
+        {"frames":[{"stream":"stdout","offset":0,"bytes":1,"time":1797343620000000000,
+          "text":"\u001b[1;31mFAIL\u001b[0m\r\n\u001b]0;title\u0007done\n"}],"more":false}
+        """#))
+        #expect(m.blocks.map(\.text) == ["FAIL\ndone\n"])
+    }
+
+    /// Makes pages of frames that follow on: each frame's offset is where
+    /// its stream's last one ended, unless a gap is given.
+    final class Frames {
+        private var next: [String: Int] = [:]
+
+        /// A page of frames, each (stream, text), or (stream, text, gap
+        /// bytes before it, binary).
+        func page(_ frames: [(String, String)]) -> OutputAnswer {
+            page(frames.map { ($0.0, $0.1, 0, false) })
+        }
+
+        func page(_ frames: [(String, String, Int, Bool)]) -> OutputAnswer {
+            let json = frames.map { stream, text, gap, binary in
+                let offset = next[stream, default: 0] + gap
+                let bytes = text.utf8.count
+                next[stream] = offset + bytes
+                let quoted = String(data: try! JSONEncoder().encode(text), encoding: .utf8)!
+                return #"{"stream":"\#(stream)","offset":\#(offset),"bytes":\#(bytes),"time":1797343620000000000,"text":\#(quoted),"binary":\#(binary)}"#
+            }
+            return Fixtures.decode(OutputAnswer.self, #"{"frames":[\#(json.joined(separator: ","))],"more":false}"#)
+        }
+    }
+
+    @Test func anEscapeSplitAcrossFramesIsTakenOut() {
+        let m = RunDetailModel(runID: "k", actions: { nil })
+        let f = Frames()
+        m.take(f.page([("stdout", "\u{1B}[3")]))
+        m.take(f.page([("stdout", "1mred")]))
+        #expect(m.blocks.map(\.text) == ["red"])
+    }
+
+    @Test func aCarriageReturnSplitFromItsNewlineIsTakenOut() {
+        let m = RunDetailModel(runID: "k", actions: { nil })
+        m.take(Frames().page([("stdout", "one\r"), ("stdout", "\ntwo\n")]))
+        #expect(m.blocks.map(\.text) == ["one\ntwo\n"])
+    }
+
+    @Test func eachStreamKeepsItsOwnUnfinishedEscape() {
+        let m = RunDetailModel(runID: "k", actions: { nil })
+        let f = Frames()
+        m.take(f.page([("stdout", "a\u{1B}[3"), ("stderr", "warn\u{1B}]0;ti"), ("stdout", "1mb\n")]))
+        m.take(f.page([("stderr", "tle\u{07}ing\n")]))
+        #expect(m.blocks.map(\.stderr) == [false, true, false, true])
+        #expect(m.blocks.map(\.text) == ["a", "warn", "b\n", "ing\n"])
+    }
+
+    @Test func aTitleIsHeldWhole() {
+        // Cut in its ESC \\ ending, and after a carriage return inside it.
+        let m = RunDetailModel(runID: "k", actions: { nil })
+        let f = Frames()
+        m.take(f.page([("stdout", "a\u{1B}]0;title\u{1B}"), ("stdout", "\\b"),
+                       ("stdout", "\u{1B}]0;ti\r"), ("stdout", "tle\u{07}c\n")]))
+        #expect(m.blocks.map(\.text) == ["abc\n"])
+    }
+
+    @Test func aHeldEscapeIsDroppedAtAGapOrABinaryFrame() {
+        let m = RunDetailModel(runID: "k", actions: { nil })
+        let f = Frames()
+        // Bytes the sink did not keep come between: FAIL is not its end.
+        m.take(f.page([("stdout", "\u{1B}[3", 0, false), ("stdout", "FAIL\n", 10, false)]))
+        #expect(m.blocks.map(\.text) == ["FAIL\n"])
+        m.take(f.page([("stdout", "\u{1B}[3", 0, false), ("stdout", "\\xff\\xfe", 0, true)]))
+        #expect(m.blocks.map(\.text) == ["FAIL\n\\xff\\xfe"])
+    }
+
+    @Test func tabStopsAndNewlinesCarryAcrossFramesAndPages() {
+        let m = RunDetailModel(runID: "k", actions: { nil })
+        func page(_ texts: [String]) -> OutputAnswer {
+            let frames = texts.map { #"{"stream":"stdout","offset":0,"bytes":1,"time":1797343620000000000,"text":\#(String(data: try! JSONEncoder().encode($0), encoding: .utf8)!)}"# }
+            return Fixtures.decode(OutputAnswer.self, #"{"frames":[\#(frames.joined(separator: ","))],"more":false}"#)
+        }
+        m.take(page(["abc", "\tx\n"]))
+        #expect(m.blocks.map(\.shown) == ["abc     x"])
+        m.take(page(["y\n"]))
+        #expect(m.blocks.map(\.shown) == ["abc     x\ny"])
+        #expect(m.blocks.map(\.text) == ["abc\tx\ny\n"])
+    }
+
+    @Test func tabsAreSetToEightColumnStopsAndABlocksLastNewlineIsNotShown() {
+        let m = RunDetailModel(runID: "k", actions: { nil })
+        m.take(Fixtures.decode(OutputAnswer.self, #"""
+        {"frames":[{"stream":"stdout","offset":0,"bytes":1,"time":1797343620000000000,"text":"ok  \tpkg\t0.4s\n"},
+                   {"stream":"stdout","offset":1,"bytes":1,"time":1797343620000000000,"text":"FAIL\tpkg/x\t1.0s\n"},
+                   {"stream":"stderr","offset":0,"bytes":1,"time":1797343620000000000,"text":"oops\n\n"}],"more":false}
+        """#))
+        #expect(m.blocks.map(\.shown) == ["ok      pkg     0.4s\nFAIL    pkg/x   1.0s", "oops\n"])
+    }
+
+    @Test func cancelIsOfferedOnlyWhileTheRunRuns() {
+        let m = RunDetailModel(runID: "k", actions: { nil })
+        #expect(m.cancelControls(for: run(Fixtures.runRunningCheck)).shows)
+        for json in [Fixtures.runFailed, Fixtures.runPassed, Fixtures.runNoReply, Fixtures.runUnknown] {
+            #expect(!m.cancelControls(for: run(json)).shows)
+        }
+        #expect(m.cancelQuestion(for: run(Fixtures.runRunningCheck)) == "Cancel just check on alpha?")
+    }
+
+    @Test func aCancelThatWorksSaysItWasSent() async {
+        let api = FixedActions()
+        let m = RunDetailModel(runID: "k-check", actions: { api })
+        await m.cancel(run(Fixtures.runRunningCheck))
+        #expect(api.cancelled == ["k-check"])
+        let c = m.cancelControls(for: run(Fixtures.runRunningCheck))
+        #expect(!c.enabled)
+        #expect(c.notice == NoticeLine(Mark(Symbols.waiting, .neutral),
+                                       "Cancelled; waiting for the runner to say it has ended."))
+    }
+
+    @Test func theCancelMessageGoesOnceTheRunHasEnded() async {
+        let api = FixedActions()
+        let m = RunDetailModel(runID: "k-check", actions: { api })
+        await m.cancel(run(Fixtures.runRunningCheck))
+        var ended = run(Fixtures.runCancelled)
+        ended.key = "k-check"
+        #expect(m.cancelControls(for: ended) == CancelControls(shows: false, title: "Cancel Run…", enabled: false, notice: nil))
+    }
+
+    @Test func aCancelThatFailsShowsServesWords() async {
+        let words = "runner \"alpha\": run r-00000000000000a1 is not stopped yet: the warden could not stop it, and the runner keeps trying (details in the runner's log)"
+        let api = FixedActions(cancelError: .status(409, words))
+        let m = RunDetailModel(runID: "k-check", actions: { api })
+        await m.cancel(run(Fixtures.runRunningCheck))
+        let c = m.cancelControls(for: run(Fixtures.runRunningCheck))
+        #expect(c.enabled)
+        #expect(c.notice == NoticeLine(Mark(Symbols.wrong, .wrong), "Could not cancel: " + words))
+
+        let unreachable = FixedActions(cancelError: .transport("connection refused"))
+        let m2 = RunDetailModel(runID: "k-check", actions: { unreachable })
+        await m2.cancel(run(Fixtures.runRunningCheck))
+        #expect(m2.cancelControls(for: run(Fixtures.runRunningCheck)).notice?.text == "Could not cancel: serve could not be reached: connection refused")
+    }
+}
