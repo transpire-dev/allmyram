@@ -222,16 +222,16 @@ func main() {
 func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	tokenOK := subtle.ConstantTimeCompare([]byte(r.Header.Get("Allmyram-Token")), []byte(s.token)) == 1
 	status := s.check(r, tokenOK)
+	// The route is taken as the request is logged, so a test that sees the
+	// request in the log may change the route without changing this answer.
 	s.mu.Lock()
 	s.requests = append(s.requests, logged{r.Method, r.URL.Path, r.URL.RawQuery, tokenOK, status})
+	rt, routed := s.sc.Routes[r.Method+" "+r.URL.Path]
 	s.mu.Unlock()
 	if status != 0 {
 		writeError(w, status, http.StatusText(status))
 		return
 	}
-	s.mu.Lock()
-	rt, routed := s.sc.Routes[r.Method+" "+r.URL.Path]
-	s.mu.Unlock()
 	switch {
 	case routed:
 		waitFor(rt.HoldFile)

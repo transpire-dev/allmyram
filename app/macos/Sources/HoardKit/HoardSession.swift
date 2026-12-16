@@ -138,10 +138,14 @@ public final class HoardSession {
                     // without the sink, or not read at all, lacks what it
                     // knows, so it is read again.
                     if case .snapshot = e {
-                        if self.store.runsSink?.answered != true || self.runsError != nil { listDue = true }
-                        // A read under way may have been answered before
-                        // the sink came back; it is judged when it ends.
-                        if self.readingRuns { self.snapshotDuringRead = true }
+                        if self.readingRuns {
+                            // A read under way may have been answered before
+                            // the sink came back; it is judged by its own
+                            // result when it ends, not by the list before it.
+                            self.snapshotDuringRead = true
+                        } else if self.store.runsSink?.answered != true || self.runsError != nil {
+                            listDue = true
+                        }
                     }
                     self.tell(self.store.apply(e))
                     // Rule 1: the run list, once the stream has given its
