@@ -157,11 +157,12 @@ import Testing
 
     @Test func runningNowIsTheLongestRunningFirstThenRunsFromElsewhere() {
         let m = MenuContent(picture(Fixtures.healthAllWell), clock)
-        #expect(m.running.map(\.repo) == ["example", "toolkit", "elsewhere"])
+        #expect(m.running.map(\.repo) == ["example", "toolkit", ""])
         #expect(m.running.map(\.command) == ["just check", "just test-linux", "sent from elsewhere"])
         #expect(m.running.map(\.duration) == ["12m", "2m", "–"])
         #expect(m.running.map(\.runner) == ["alpha", "alpha", "charlie"])
         #expect(m.running[2].elsewhere)
+        #expect(m.running[2].words == "sent from elsewhere, running on charlie")
         #expect(m.runningEmpty == nil)
     }
 

@@ -69,10 +69,10 @@ public enum RunPresentation {
         return base.isEmpty ? nil : base
     }
 
-    /// The repo column: its name, or "elsewhere" for a run sent from
-    /// another machine.
+    /// The repo column: its name; empty for a run sent from another
+    /// machine, whose command column says so.
     public static func repoTitle(_ run: Run) -> String {
-        repo(run) ?? (run.elsewhere ? "elsewhere" : "–")
+        repo(run) ?? (run.elsewhere ? "" : "–")
     }
 
     /// The command column: the command, or "sent from elsewhere".
@@ -133,9 +133,14 @@ public enum RunPresentation {
         return "–"
     }
 
-    /// When the run began, as the command line's WHEN: its earliest time.
+    /// When the run began, as the command line's WHEN: its earliest time;
+    /// "seen 14:06 UTC" for a run, as from elsewhere, known only from when
+    /// it was last seen.
     public static func whenTitle(_ run: Run, _ clock: ViewClock) -> String {
-        run.earliest.map { Format.clock($0.date, clock) } ?? "–"
+        if let t = [run.submitted, run.started, run.ended].compactMap({ $0 }).min() {
+            return Format.clock(t.date, clock)
+        }
+        return run.live.map { "seen \(Format.clock($0.seen.date, clock))" } ?? "–"
     }
 
     // The repository path in a git origin, without its transport or host,

@@ -138,9 +138,10 @@ public struct MenuContent: Sendable, Hashable {
             let command = RunPresentation.commandTitle(r)
             let runner = r.runner ?? "–"
             let state = RunPresentation.stateWords(r, clock)
+            let what = repo.isEmpty ? command : "\(repo): \(command)"
             return RunningLine(id: r.id, mark: RunOutcome(r).mark, repo: repo, command: command,
                                duration: duration, runner: runner, elsewhere: r.elsewhere,
-                               words: "\(repo): \(command), \(state) on \(runner), \(duration)")
+                               words: "\(what), \(state) on \(runner)" + (duration == "–" ? "" : ", \(duration)"))
         }
     }
 }

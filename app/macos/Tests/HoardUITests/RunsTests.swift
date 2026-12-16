@@ -49,8 +49,10 @@ import Testing
         #expect(rows["k-lint"]?.duration == "–")
         #expect(rows["k-lint"]?.memory == "–")
         let elsewhere = rows["r-00000000000000e1"]
-        #expect(elsewhere?.repo == "elsewhere")
+        // Said once, in the command column; placed by when it was seen.
+        #expect(elsewhere?.repo == "")
         #expect(elsewhere?.command == "sent from elsewhere")
+        #expect(elsewhere?.when == "seen 14:06 UTC")
         #expect(elsewhere?.elsewhere == true)
         #expect(elsewhere?.memory == "2 GiB now")
     }
@@ -213,7 +215,7 @@ import Testing
         #expect(d.summary == "running on alpha, for 12m so far")
         #expect(d.groups.map(\.title) == ["Run", "Now", "Job"])
         let e = RunDetail(run(Fixtures.runElsewhere), clock)
-        #expect(e.title == "elsewhere · sent from elsewhere")
+        #expect(e.title == "sent from elsewhere")
         #expect(e.groups.last?.fields.first?.label == "Sent from")
     }
 }
@@ -223,6 +225,21 @@ import Testing
     func run(_ json: String) -> Run { Fixtures.decode(Run.self, json) }
     var firstPage: OutputAnswer { Fixtures.decode(OutputAnswer.self, Fixtures.outputFirstPage) }
     var secondPage: OutputAnswer { Fixtures.decode(OutputAnswer.self, Fixtures.outputSecondPage) }
+
+    @Test func aRunFromElsewhereHasNoOutputOrCancel() async {
+        let api = FixedActions(pages: [firstPage])
+        let m = RunDetailModel(runID: "r-00000000000000e1", actions: { api })
+        let e = run(Fixtures.runElsewhere)
+        await m.loadFirstPage(for: e)
+        await m.loadOutput(for: e)
+        #expect(api.asked.isEmpty)
+        #expect(m.outputControls(for: e) == OutputControls(
+            shows: false, title: "", enabled: false,
+            note: "Output and cancel are only available on the machine that sent this run."))
+        #expect(m.cancelControls(for: e).shows == false)
+        await m.cancel(e)
+        #expect(api.cancelled.isEmpty)
+    }
 
     @Test func outputIsReadInPagesFromWhereTheLastEnded() async {
         let api = FixedActions(pages: [firstPage, secondPage])
@@ -370,27 +387,35 @@ import Testing
     @Test func aCancelThatWorksSaysItWasSent() async {
         let api = FixedActions()
         let m = RunDetailModel(runID: "k-check", actions: { api })
-        await m.cancel()
+        await m.cancel(run(Fixtures.runRunningCheck))
         #expect(api.cancelled == ["k-check"])
         let c = m.cancelControls(for: run(Fixtures.runRunningCheck))
         #expect(!c.enabled)
-        #expect(c.message == "Cancelled; waiting for the runner to say it has ended.")
-        #expect(!c.failed)
+        #expect(c.notice == NoticeLine(Mark(Symbols.waiting, .neutral),
+                                       "Cancelled; waiting for the runner to say it has ended."))
+    }
+
+    @Test func theCancelMessageGoesOnceTheRunHasEnded() async {
+        let api = FixedActions()
+        let m = RunDetailModel(runID: "k-check", actions: { api })
+        await m.cancel(run(Fixtures.runRunningCheck))
+        var ended = run(Fixtures.runCancelled)
+        ended.key = "k-check"
+        #expect(m.cancelControls(for: ended) == CancelControls(shows: false, title: "Cancel Run…", enabled: false, notice: nil))
     }
 
     @Test func aCancelThatFailsShowsServesWords() async {
         let words = "runner \"alpha\": run r-00000000000000a1 is not stopped yet: the warden could not stop it, and the runner keeps trying (details in the runner's log)"
         let api = FixedActions(cancelError: .status(409, words))
         let m = RunDetailModel(runID: "k-check", actions: { api })
-        await m.cancel()
+        await m.cancel(run(Fixtures.runRunningCheck))
         let c = m.cancelControls(for: run(Fixtures.runRunningCheck))
         #expect(c.enabled)
-        #expect(c.failed)
-        #expect(c.message == "Could not cancel: " + words)
+        #expect(c.notice == NoticeLine(Mark(Symbols.wrong, .wrong), "Could not cancel: " + words))
 
         let unreachable = FixedActions(cancelError: .transport("connection refused"))
         let m2 = RunDetailModel(runID: "k-check", actions: { unreachable })
-        await m2.cancel()
-        #expect(m2.cancelControls(for: run(Fixtures.runRunningCheck)).message == "Could not cancel: serve could not be reached: connection refused")
+        await m2.cancel(run(Fixtures.runRunningCheck))
+        #expect(m2.cancelControls(for: run(Fixtures.runRunningCheck)).notice?.text == "Could not cancel: serve could not be reached: connection refused")
     }
 }

@@ -198,7 +198,7 @@ public struct RunDetailView: View {
             }
         }
         .confirmationDialog(detail.cancelQuestion(for: run), isPresented: $confirmingCancel) {
-            Button("Cancel Run", role: .destructive) { Task { await detail.cancel() } }
+            Button("Cancel Run", role: .destructive) { Task { await detail.cancel(run) } }
             Button("Keep Running", role: .cancel) {}
         } message: {
             Text("The runner stops the job and its sandbox.")
@@ -222,8 +222,8 @@ public struct RunDetailView: View {
                         .disabled(!cancel.enabled)
                 }
             }
-            if let m = cancel.message {
-                NoticeRow(NoticeLine(cancel.failed ? Mark(Symbols.wrong, .wrong) : Mark(Symbols.waiting, .neutral), m))
+            if let n = cancel.notice {
+                NoticeRow(n)
                     .font(.callout)
                     .textSelection(.enabled)
             }

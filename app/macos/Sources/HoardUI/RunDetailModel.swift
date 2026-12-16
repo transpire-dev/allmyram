@@ -84,9 +84,9 @@ public struct CancelControls: Sendable, Hashable {
     public var shows: Bool
     public var title: String
     public var enabled: Bool
-    /// serve's words when the cancel failed; or that it was sent.
-    public var message: String?
-    public var failed: Bool
+    /// serve's words when the cancel failed, or that it was sent; only
+    /// while the run runs.
+    public var notice: NoticeLine?
 }
 
 /// The selected run's output, read in pages, and its Cancel button.
@@ -125,7 +125,7 @@ public final class RunDetailModel {
     /// Reads the next page of output: the first, or the one after the last
     /// read. Does nothing while a read is under way.
     public func loadOutput(for run: Run) async {
-        guard !loading else { return }
+        guard !loading, !run.elsewhere else { return }
         guard let api = actions() else {
             outputError = "allmyram serve is not running, so the output cannot be read."
             return
@@ -142,7 +142,7 @@ public final class RunDetailModel {
     /// Reads the first page when the run has output to ask for and none
     /// has been read; for when the pane first shows the run.
     public func loadFirstPage(for run: Run) async {
-        guard run.runId != nil, pagesRead == 0, outputError == nil else { return }
+        guard run.runId != nil, !run.elsewhere, pagesRead == 0, outputError == nil else { return }
         await loadOutput(for: run)
     }
 
@@ -174,6 +174,11 @@ public final class RunDetailModel {
     }
 
     public func outputControls(for run: Run) -> OutputControls {
+        if run.elsewhere {
+            // serve gives output and cancels only for runs this laptop sent.
+            return OutputControls(shows: false, title: "", enabled: false,
+                                  note: "Output and cancel are only available on the machine that sent this run.")
+        }
         if run.runId == nil {
             let why = run.state == .noReply
                 ? "No output: the runner's answer never arrived, so this laptop does not know the run's ID."
@@ -207,9 +212,9 @@ public final class RunDetailModel {
 
     // MARK: cancel
 
-    /// Asks serve to cancel the run.
-    public func cancel() async {
-        guard cancelState != .cancelling else { return }
+    /// Asks serve to cancel the run, while it runs and was sent from here.
+    public func cancel(_ run: Run) async {
+        guard cancelState != .cancelling, run.state == .running, !run.elsewhere else { return }
         guard let api = actions() else {
             cancelState = .failed("allmyram serve is not running, so the run cannot be cancelled.")
             return
@@ -224,18 +229,20 @@ public final class RunDetailModel {
     }
 
     public func cancelControls(for run: Run) -> CancelControls {
-        let shows = run.state == .running
+        let shows = run.state == .running && !run.elsewhere
         switch cancelState {
         case .idle:
-            return CancelControls(shows: shows, title: "Cancel Run…", enabled: true, message: nil, failed: false)
+            return CancelControls(shows: shows, title: "Cancel Run…", enabled: shows, notice: nil)
         case .cancelling:
-            return CancelControls(shows: shows, title: "Cancelling…", enabled: false, message: nil, failed: false)
+            return CancelControls(shows: shows, title: "Cancelling…", enabled: false, notice: nil)
         case .sent:
-            return CancelControls(shows: shows, title: "Cancel Run…", enabled: false,
-                                  message: "Cancelled; waiting for the runner to say it has ended.", failed: false)
+            return CancelControls(shows: shows, title: "Cancel Run…", enabled: false, notice: shows
+                ? NoticeLine(Mark(Symbols.waiting, .neutral), "Cancelled; waiting for the runner to say it has ended.")
+                : nil)
         case .failed(let words):
-            return CancelControls(shows: shows, title: "Cancel Run…", enabled: true,
-                                  message: "Could not cancel: \(words)", failed: true)
+            return CancelControls(shows: shows, title: "Cancel Run…", enabled: shows, notice: shows
+                ? NoticeLine(Mark(Symbols.wrong, .wrong), "Could not cancel: \(words)")
+                : nil)
         }
     }
 

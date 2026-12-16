@@ -39,7 +39,8 @@ public struct RunDetail: Sendable, Hashable {
 
     public init(_ run: Run, _ clock: ViewClock) {
         let repo = RunPresentation.repoTitle(run)
-        title = "\(repo) · \(RunPresentation.commandTitle(run))"
+        let command = RunPresentation.commandTitle(run)
+        title = repo.isEmpty ? command : "\(repo) · \(command)"
         mark = RunOutcome(run).mark
         var summary = RunPresentation.stateWords(run, clock)
         if let r = run.runner { summary += " on \(r)" }
