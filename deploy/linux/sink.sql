@@ -326,7 +326,7 @@ create or replace macro api_runners() as table
 select cast(runner as varchar) as runner,
        max(time_ns) as last_heartbeat,
        cast(epoch(now() - max(time)) as double) as age_seconds,
-       cast(arg_max(value, time) filter (where name = 'allmyram.runner.uptime') as double) as uptime_seconds,
+       cast(arg_max(value, time_ns) filter (where name = 'allmyram.runner.uptime') as double) as uptime_seconds,
        cast(arg_max(value, time) filter (where name = 'allmyram.host.memory.hoardable' and time_ns = latest) as bigint)
            as hoardable_bytes,
        cast(arg_max(value, time) filter (where name = 'allmyram.host.cpu.idle_cores' and time_ns = latest) as double)

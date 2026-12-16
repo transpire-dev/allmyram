@@ -139,7 +139,9 @@ func TestQueryRunnersWithoutAHostReading(t *testing.T) {
 	latest := time.Now().UTC().Truncate(time.Microsecond).Add(600 * time.Nanosecond)
 	for _, earlier := range []time.Duration{30 * time.Second, 400 * time.Nanosecond} {
 		d := newTelemetryDir(t)
-		d.heartbeat("alpha", hb(latest.Add(-earlier), 8<<30))
+		older := hb(latest.Add(-earlier), 8<<30)
+		older.Uptime = time.Hour - time.Second
+		d.heartbeat("alpha", older)
 		d.heartbeat("alpha", telemetry.Heartbeat{At: latest, Uptime: time.Hour, NoHost: true})
 
 		rows := query[sinkquery.Runner](t, d.querier(), sinkquery.Request{Name: sinkquery.Runners})
