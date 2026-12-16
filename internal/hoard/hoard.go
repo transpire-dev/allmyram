@@ -28,6 +28,10 @@ const QuietAfter = 2 * runner.DefaultHeartbeatInterval
 // SinkBudget is all the time Runs and Health give the sink, connecting included.
 const SinkBudget = 10 * time.Second
 
+// SinkQueryBudget is all the time one query of `allmyram sink-query`, or of
+// serve's output, gives the sink, connecting included.
+const SinkQueryBudget = 30 * time.Second
+
 // Laptop is what a Hoard reads the laptop's keys and reaches the sink
 // through. *owner.Laptop is the real one.
 type Laptop interface {
@@ -107,6 +111,23 @@ func (h *Hoard) SinkQuery(ctx context.Context, req sinkquery.Request) ([]byte, e
 		return nil, err
 	}
 	return h.laptop.QuerySink(ctx, req)
+}
+
+// SinkQueryErrorText is a failed SinkQuery's err in words: a query out of
+// time says "the sink did not answer within 30s" (SinkQueryBudget) in place
+// of the context's words, keeping any wrapped around them, such as the
+// sink's name. A day key another process held, which stopped the query
+// before the sink was reached, keeps its own words.
+func SinkQueryErrorText(err error) string {
+	msg := err.Error()
+	if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, laptopdir.ErrDayKeyBusy) {
+		return msg
+	}
+	late := fmt.Sprintf("the sink did not answer within %s", SinkQueryBudget)
+	if out := strings.Replace(msg, context.DeadlineExceeded.Error(), late, 1); out != msg {
+		return out
+	}
+	return late + ": " + msg
 }
 
 // currentSink is the laptop's sink, or ErrNoSink when it has none: no

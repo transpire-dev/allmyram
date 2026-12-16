@@ -9,11 +9,9 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"math"
 	"net/url"
 	"path"
 	"regexp"
-	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -26,35 +24,8 @@ import (
 	"allmyram.org/internal/snapshot"
 )
 
-// runsStates maps the --state values to the runs' states: each state's own
-// spelling, and no-reply for no_reply.
-var runsStates = map[string]string{
-	"no_reply": ledger.StateNoReply,
-	"no-reply": ledger.StateNoReply,
-	"started":  ledger.StateStarted,
-	"running":  hoard.StateRunning,
-	"unknown":  hoard.StateUnknown,
-	"ended":    ledger.StateEnded,
-}
-
 // maxCommandColumn is the width the table gives a run's command.
 const maxCommandColumn = 40
-
-// parseSince reads a Go duration, or a whole number of days such as 7d.
-func parseSince(s string) (time.Duration, error) {
-	if days, ok := strings.CutSuffix(s, "d"); ok {
-		n, err := strconv.Atoi(days)
-		if err != nil || n < 0 || n > math.MaxInt64/int(24*time.Hour) {
-			return 0, fmt.Errorf("%q is neither a duration nor a number of days", s)
-		}
-		return time.Duration(n) * 24 * time.Hour, nil
-	}
-	d, err := time.ParseDuration(s)
-	if err != nil || d < 0 {
-		return 0, fmt.Errorf("%q is neither a duration nor a number of days", s)
-	}
-	return d, nil
-}
 
 // runRuns lists the runs this laptop submitted, with what the sink knows of
 // them.
@@ -70,7 +41,7 @@ func runRuns(args []string, stdout, stderr io.Writer) int {
 	if code, ok := parseFlags(fs, args); !ok {
 		return code
 	}
-	window, err := parseSince(*since)
+	window, err := hoard.ParseSince(*since)
 	if err != nil {
 		fmt.Fprintf(stderr, "allmyram runs: --since: %v\n", err)
 		return 2
@@ -78,7 +49,7 @@ func runRuns(args []string, stdout, stderr io.Writer) int {
 	wantState := ""
 	if *state != "" {
 		var ok bool
-		if wantState, ok = runsStates[*state]; !ok {
+		if wantState, ok = hoard.ParseState(*state); !ok {
 			fmt.Fprintf(stderr, "allmyram runs: --state: %q is not no_reply, started, running, unknown or ended\n", *state)
 			return 2
 		}
