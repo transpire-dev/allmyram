@@ -494,8 +494,8 @@ laptop with no sink, or a sink it cannot reach, prints a `disconnected`
 event saying why and keeps showing what the ledger tells.
 
 While the sink cannot be reached, `watch` tries again after 1, 2, 4 seconds
-and so on up to 30 seconds, and starts again from 1 second once a snapshot
-arrives. A sink too old to have `follow` gives `disconnected` with `the
+and so on up to 30 seconds, and starts again from 1 second after a stream
+that lasted longer than 30 seconds. A sink too old to have `follow` gives `disconnected` with `the
 sink is too old to follow; upgrade it`, and `watch` tries again every 5
 minutes. If the ledger cannot be watched, `watch` says so on stderr
 (`allmyram: warning: cannot watch the ledger, ...`) and goes on with the

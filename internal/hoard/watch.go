@@ -18,8 +18,9 @@ import (
 )
 
 // How Watch follows the sink again after a stream ends: after FollowRetryMin,
-// doubling to FollowRetryMax, and from FollowRetryMin again once a snapshot
-// arrives; after TooOldRetry from a sink too old to follow.
+// doubling to FollowRetryMax, and from FollowRetryMin again after an attempt
+// that lasted longer than FollowRetryMax; after TooOldRetry from a sink too
+// old to follow.
 const (
 	FollowRetryMin = time.Second
 	FollowRetryMax = 30 * time.Second
@@ -118,19 +119,17 @@ type streamItem struct {
 // handing each line and the end of each attempt to to. After an attempt it
 // waits: h.tooOldRetry for a sink too old to follow; otherwise h.retryMin,
 // doubling after each attempt to h.retryMax, and h.retryMin again after an
-// attempt that brought a snapshot. A line that cannot be decoded ends its
-// attempt.
+// attempt that lasted longer than h.retryMax, by h.now: a sink that sends a
+// snapshot and ends the stream at once is not tried again every
+// h.retryMin. A line that cannot be decoded ends its attempt.
 func (h *Hoard) followSink(ctx context.Context, to chan<- streamItem) {
 	delay := h.retryMin
 	for {
-		snapshot := false
+		began := h.now()
 		err := h.followOnce(ctx, func(b []byte) error {
 			l, err := sinkquery.DecodeFollowLine(b)
 			if err != nil {
 				return err
-			}
-			if l.Type == sinkquery.FollowSnapshot {
-				snapshot = true
 			}
 			select {
 			case to <- streamItem{line: l}:
@@ -150,7 +149,7 @@ func (h *Hoard) followSink(ctx context.Context, to chan<- streamItem) {
 		case <-ctx.Done():
 			return
 		}
-		if snapshot {
+		if h.now().Sub(began) > h.retryMax {
 			delay = h.retryMin
 		}
 		wait := delay

@@ -325,34 +325,73 @@ func TestWatchDisconnectedThenConnectedThenSnapshot(t *testing.T) {
 	}
 }
 
-func TestWatchBacksOffAndResetsOnSnapshot(t *testing.T) {
-	enough := make(chan struct{})
-	tries := &followTries{try: func(n int, ctx context.Context, line func([]byte) error) error {
-		switch {
-		case n == 6:
-			if err := sendLines(line, aSnapshot()); err != nil {
-				return err
+// steppedClock is a laptop clock a test moves by hand, safe for Watch's
+// goroutines to read.
+type steppedClock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func (c *steppedClock) now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.t
+}
+
+func (c *steppedClock) add(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.t = c.t.Add(d)
+}
+
+// TestWatchBackoffResetsOnlyAfterALongAttempt steps through New's own
+// waits. A sink that sends a snapshot and then ends the stream at once is
+// tried again ever more slowly; only an attempt that lasted longer than
+// the longest wait brings the wait back to the shortest.
+func TestWatchBackoffResetsOnlyAfterALongAttempt(t *testing.T) {
+	s := time.Second
+	for _, tc := range []struct {
+		name string
+		// lasted is how long, by the laptop's clock, each attempt lasts
+		// before it ends; 0 for one not listed.
+		lasted map[int]time.Duration
+		want   []time.Duration
+	}{
+		{"snapshot then the end", nil, []time.Duration{1 * s, 2 * s, 4 * s, 8 * s, 16 * s, 30 * s, 30 * s, 30 * s, 30 * s}},
+		{"one attempt lasted over 30 s", map[int]time.Duration{6: 30*s + time.Nanosecond},
+			[]time.Duration{1 * s, 2 * s, 4 * s, 8 * s, 16 * s, 1 * s, 2 * s, 4 * s, 8 * s}},
+		{"one attempt lasted 30 s", map[int]time.Duration{6: 30 * s},
+			[]time.Duration{1 * s, 2 * s, 4 * s, 8 * s, 16 * s, 30 * s, 30 * s, 30 * s, 30 * s}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clock := &steppedClock{t: testNow}
+			enough := make(chan struct{})
+			tries := &followTries{try: func(n int, ctx context.Context, line func([]byte) error) error {
+				if n > len(tc.want) {
+					close(enough)
+					<-ctx.Done()
+					return ctx.Err()
+				}
+				if err := sendLines(line, aSnapshot()); err != nil {
+					return err
+				}
+				clock.add(tc.lasted[n])
+				return errors.New("the sink ended the follow stream")
+			}}
+			f := &fakeLaptop{sink: "collector", expiries: pictureEx(), follow: tries.follow}
+			h := newTestHoard(t, f, testNow)
+			h.now = clock.now
+			pauses := recordedPauses(h)
+			w := startWatch(t, h)
+			await(t, enough, "the last attempt")
+			w.stop(t)
+			if got := pauses(); !slices.Equal(got, tc.want) {
+				t.Errorf("waits between attempts = %v; want %v", got, tc.want)
 			}
-		case n == 10:
-			close(enough)
-			<-ctx.Done()
-			return ctx.Err()
-		}
-		return errors.New("lost")
-	}}
-	f := &fakeLaptop{sink: "collector", expiries: pictureEx(), follow: tries.follow}
-	h := watchHoard(t, f)
-	pauses := recordedPauses(h)
-	w := startWatch(t, h)
-	await(t, enough, "the last attempt")
-	w.stop(t)
-	ms := time.Millisecond
-	want := []time.Duration{10 * ms, 20 * ms, 40 * ms, 80 * ms, 80 * ms, 10 * ms, 20 * ms, 40 * ms, 80 * ms}
-	if got := pauses(); !slices.Equal(got, want) {
-		t.Errorf("waits between attempts = %v; want %v", got, want)
-	}
-	if tries.overlap.Load() {
-		t.Error("an attempt began while another was in progress")
+			if tries.overlap.Load() {
+				t.Error("an attempt began while another was in progress")
+			}
+		})
 	}
 }
 

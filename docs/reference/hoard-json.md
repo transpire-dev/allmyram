@@ -217,7 +217,8 @@ event.
 while the stream is open. With no sink, a busy or expired day key, or a
 sink that cannot be reached, it prints `disconnected` with the reason and
 keeps trying: after 1 second, then 2, 4 and so on up to 30, starting again
-from 1 once a snapshot arrives. A sink that drops `watch` for falling
+from 1 after a stream that lasted longer than 30 seconds, so a sink that
+sends a snapshot and ends the stream at once is not tried every second. A sink that drops `watch` for falling
 behind ends the stream the same way, and the next connection brings a new
 snapshot. Against a sink too old to follow, the reason is
 `sink "collector": the sink is too old to follow; upgrade it`, and `watch`
