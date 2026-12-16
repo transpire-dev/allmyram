@@ -11,7 +11,6 @@ import Testing
 @MainActor
 func settle(_ ready: () -> Bool, sourceLocation: SourceLocation = #_sourceLocation) async {
     for _ in 0..<1000 where !ready() { await Task.yield() }
-    // Not #require: a caller holding a gate still opens it after this.
     #expect(ready(), "never settled", sourceLocation: sourceLocation)
 }
 
@@ -43,7 +42,9 @@ func settle(_ ready: () -> Bool, sourceLocation: SourceLocation = #_sourceLocati
         #expect(m.jsonNotice == nil)
     }
 
-    @Test func copyAsJSONIsDisabledWhileServeIsAsked() async {
+    // The time limit fails a second click that asks again, which would
+    // wait on the closed gate.
+    @Test(.timeLimit(.minutes(1))) func copyAsJSONIsDisabledWhileServeIsAsked() async {
         let gate = Gate()
         let api = FixedActions(runJSONBody: #"{"key":"k-fail"}"#)
         api.gate = gate
@@ -52,14 +53,10 @@ func settle(_ ready: () -> Bool, sourceLocation: SourceLocation = #_sourceLocati
         let asking = Task { await m.runJSON(for: failed) }
         await settle { !m.copyJSONControls(for: failed).enabled }
         // A second click while the first is under way asks nothing more.
-        // It runs beside the first, and is counted before the gate opens,
-        // so a second request fails the count rather than waiting forever.
-        let again = Task { await m.runJSON(for: failed) }
-        for _ in 0..<20 { await Task.yield() }
-        #expect(api.askedJSON.count == 1)
+        #expect(await m.runJSON(for: failed) == nil)
         gate.open()
-        #expect(await again.value == nil)
         #expect(await asking.value == "{\n  \"key\": \"k-fail\"\n}")
+        #expect(api.askedJSON.count == 1)
         #expect(m.copyJSONControls(for: failed).enabled)
     }
 

@@ -238,10 +238,8 @@ public struct RunDetailView: View {
                 }
                 Spacer(minLength: 0)
                 ActionButton(detail.copyJSONControls(for: run), iconOnly: true) {
-                    // serve may take a while; anything copied meanwhile,
-                    // here or in another app, is the owner's latest wish.
-                    let asked = Clipboard.changeCount
-                    if let text = await detail.runJSON(for: run), Clipboard.changeCount == asked { Clipboard.put(text) }
+                    let ticket = Clipboard.ticket()
+                    if let text = await detail.runJSON(for: run) { Clipboard.put(text, ticket) }
                 }
                 if cancel.shows {
                     Button(cancel.title, role: .destructive) { confirmingCancel = true }

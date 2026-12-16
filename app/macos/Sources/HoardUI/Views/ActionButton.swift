@@ -32,14 +32,31 @@ struct ActionButton: View {
     }
 }
 
-/// The general pasteboard, as plain text.
+/// The general pasteboard, as plain text. A copy that must wait for
+/// serve takes a ticket when clicked and is put only if it is still the
+/// latest: no copy was clicked here since, and no app put anything there.
+@MainActor
 enum Clipboard {
-    /// Changes whenever anything is put on the pasteboard, by any app.
-    @MainActor
-    static var changeCount: Int { NSPasteboard.general.changeCount }
+    struct Ticket {
+        fileprivate let turn: Int
+        fileprivate let changeCount: Int
+    }
 
-    @MainActor
+    private static var turn = 0
+
+    static func ticket() -> Ticket {
+        turn += 1
+        return Ticket(turn: turn, changeCount: NSPasteboard.general.changeCount)
+    }
+
+    /// Puts `text` at once.
     static func put(_ text: String) {
+        put(text, ticket())
+    }
+
+    /// Puts `text` if `ticket` is still the latest.
+    static func put(_ text: String, _ ticket: Ticket) {
+        guard ticket.turn == turn, ticket.changeCount == NSPasteboard.general.changeCount else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
     }
