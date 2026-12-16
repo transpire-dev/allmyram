@@ -186,7 +186,7 @@ func (s *Server) handler() http.Handler {
 		}
 		mux.HandleFunc(r.path, func(w http.ResponseWriter, req *http.Request) {
 			w.Header().Set("Allow", allow)
-			writeError(w, http.StatusMethodNotAllowed, fmt.Sprintf("%s takes %s, not %s", r.path, allow, req.Method))
+			writeError(w, http.StatusMethodNotAllowed, fmt.Sprintf("%s takes %s, not %s", req.URL.Path, allow, req.Method))
 		})
 	}
 	notFound := func(w http.ResponseWriter, r *http.Request) {

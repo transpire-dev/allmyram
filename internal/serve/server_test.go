@@ -171,7 +171,9 @@ func TestPathsAndMethods(t *testing.T) {
 		if ct := header.Get("Content-Type"); ct != "application/json" {
 			t.Errorf("%s %s: Content-Type %q; want application/json", c.method, c.path, ct)
 		}
-		errorWords(t, body)
+		if words := errorWords(t, body); c.allow != "" && !strings.HasPrefix(words, c.path+" takes ") {
+			t.Errorf("%s %s: %q; want it to name the path", c.method, c.path, words)
+		}
 		if got := header.Get("Allow"); got != c.allow {
 			t.Errorf("%s %s: Allow %q; want %q", c.method, c.path, got, c.allow)
 		}
