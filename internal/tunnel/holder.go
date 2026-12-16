@@ -321,10 +321,6 @@ func relay(local, up net.Conn, heard func()) {
 		local.SetWriteDeadline(time.Now())
 	})
 	stall.Stop()
-	// The copy to up may end on a failed write with the timer armed. Should
-	// the timer fire as the relay ends, it only sets a deadline on a closed
-	// conn, which nothing else uses.
-	defer stall.Stop()
 	tailcat.ProxyConns(&localConn{Conn: local, heard: heard, readEnded: extend, stall: stall}, up)
 }
 
@@ -539,10 +535,7 @@ func (h *holder) closeClients() {
 // localConn is the local connection as relay sees it. It calls heard when
 // bytes are written to it, which are bytes the server sent. It calls
 // readEnded when a read from it ends the stream from the client, and again
-// for every write to it after that. It arms stall when a read returns bytes
-// and stops it at the next read, so stall fires only while those bytes are
-// being written to the server: ProxyConns's copy reads again only once its
-// write has finished.
+// for every write to it after that.
 type localConn struct {
 	net.Conn
 	heard     func()
@@ -551,17 +544,35 @@ type localConn struct {
 	stall     *time.Timer
 }
 
-func (c *localConn) Read(p []byte) (int, error) {
-	c.stall.Stop()
-	n, err := c.Conn.Read(p)
-	if n > 0 {
-		c.stall.Reset(writeStall)
+// WriteTo copies the client's bytes to w, the server, and is what
+// ProxyConns's io.Copy uses in that direction. It runs stall only while a
+// write to w is pending, so a write that fails at once leaves nothing armed.
+func (c *localConn) WriteTo(w io.Writer) (int64, error) {
+	buf := make([]byte, 32<<10)
+	var total int64
+	for {
+		n, rerr := c.Conn.Read(buf)
+		if n > 0 {
+			c.stall.Reset(writeStall)
+			m, werr := w.Write(buf[:n])
+			c.stall.Stop()
+			total += int64(m)
+			if werr != nil {
+				return total, werr
+			}
+			if m < n {
+				return total, io.ErrShortWrite
+			}
+		}
+		if rerr != nil {
+			c.ended.Store(true)
+			c.readEnded()
+			if rerr == io.EOF {
+				return total, nil
+			}
+			return total, rerr
+		}
 	}
-	if err != nil {
-		c.ended.Store(true)
-		c.readEnded()
-	}
-	return n, err
 }
 
 func (c *localConn) Write(p []byte) (int, error) {

@@ -276,6 +276,31 @@ func TestRelayEndsWhenBothDirectionsStall(t *testing.T) {
 	}
 }
 
+// The server sent a reply the client is slow to read, then closed: the
+// client's next bytes fail to reach it at once. That write did not stall, so
+// the reply must still reach the client in full however long it takes.
+func TestRelayDeliversAReplyAfterAPromptWriteFailure(t *testing.T) {
+	setWriteStall(t, 200*time.Millisecond)
+	h := testHolder()
+	d := h.dest("tcpbogus")
+	local, client := socketPair(t)
+	up, server := socketPair(t)
+	done := carryInBackground(t, d, h, local, up)
+	server.SetWriteDeadline(time.Now().Add(100 * time.Millisecond))
+	sent, _ := server.Write(make([]byte, 4<<20)) // until the buffers are full
+	server.Close()
+	if _, err := client.Write(make([]byte, 1024)); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(3 * writeStall)
+	got, err := io.Copy(io.Discard, client)
+	if err != nil || got != int64(sent) {
+		t.Errorf("the client read %d bytes, %v; want all %d the server sent", got, err, sent)
+	}
+	client.Close()
+	waitDone(t, done, 5*time.Second, "reply delivered")
+}
+
 // An upload that is slow but moving, longer in all than writeStall, is not
 // cut: the bound is on one write.
 func TestRelayKeepsASlowUploadThatMoves(t *testing.T) {
