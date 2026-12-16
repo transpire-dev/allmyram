@@ -155,6 +155,39 @@ for replacing a Client after a failed dial was not exercised. Whether the origin
 streams lived through the sleep or the CLI reattached is not known: the terminals were not
 captured. A sleep of several minutes is still not run.
 
+## Fault: a restarted server left its destination refused, 2026-12-15
+
+Found in the [follow and watch](follow-and-watch.md) trial, on v0.1.2's
+tunnel. `allmyram watch` had one stream open to the sink `collector` through
+the tunnel when the sink process was restarted. `watch` noticed within 20 s,
+closed its connection and dialled again, and was refused for minutes: the
+tunnel's log showed one `dial failed: context deadline exceeded`, then
+`an earlier connection to it failed, and it has not answered since; it will
+be retried once its other connections have ended` at each of `watch`'s
+retries. `lsof` showed the tunnel still holding an accepted connection on the
+sink's socket while `watch` held none.
+
+The cause: the tunnel copied each stream with tailcat's `ProxyConns`, which
+returns only when both directions have ended. When `watch` closed its end,
+the copy towards the server ended and passed the close on, but the copy from
+the server waited on a server process that no longer existed and would never
+send or close. The stream was never released, so the destination's Client,
+marked bad by the failed dial, was never replaced: a bad Client is replaced
+only once its last stream has ended. `attach` to a run whose runner restarted
+would have met the same.
+
+The fix: once a stream's local side has stopped sending (an SSH client never
+half-closes, so it has closed), the server gets 5 s to answer the close, and
+then the tunnel cuts the stream and releases it. The next connection gets a
+new Client. A stream whose server closes first still waits for its client, and
+a stream whose client is still connected is not cut because another dial
+failed. A client still connected to a server that is gone closes its end
+itself: every allmyram SSH connection sends a keepalive every 15 s and closes
+the connection when one goes unanswered for 15 s (5 minutes for git's), after
+which the 5 s bound applies. The fix is tested with Unix sockets standing in for both
+ends (`internal/tunnel/relay_test.go`); it was not rerun against the real
+sink.
+
 ## Manual check for Gavin: sleep and wake
 
 Run once on 2026-12-09 with a 33 second sleep (recorded above); a longer sleep is not run. With a run going to a runner on the
