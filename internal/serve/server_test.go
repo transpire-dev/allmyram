@@ -275,14 +275,19 @@ func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("disk ful
 // as every request is.
 func TestUncleanPathsAndAsterisk(t *testing.T) {
 	sv := serveFor(t, &fakeBackend{})
-	// ServeMux cleans the decoded path, so an escaped "/" is one too.
-	for _, p := range []string{"/v1//hoard", "/v1/./hoard", "/v1/runs/k1/../../hoard", "//v1/hoard", "/v1/runs/%2F/cancel"} {
+	for _, p := range []string{"/v1//hoard", "/v1/./hoard", "/v1/runs/k1/../../hoard", "//v1/hoard"} {
 		status, header, body := sv.do(http.MethodGet, p, nil)
 		if status != http.StatusNotFound || header.Get("Content-Type") != "application/json" {
 			t.Errorf("GET %s: %d %s; want a JSON 404", p, status, body)
 			continue
 		}
 		errorWords(t, body)
+	}
+	// An escaped "/" belongs to its element, as ServeMux reads it.
+	for _, p := range []string{"/v1/runs/k1%2F/cancel", "/v1/runs/a%2Fb/cancel"} {
+		if status, header, body := sv.do(http.MethodGet, p, nil); status != http.StatusMethodNotAllowed || header.Get("Allow") != "POST" {
+			t.Errorf("GET %s: %d %s; want 405 allowing POST", p, status, body)
+		}
 	}
 	for _, c := range []struct {
 		token string

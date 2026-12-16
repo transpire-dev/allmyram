@@ -174,7 +174,7 @@ func (s *Server) handler() http.Handler {
 	return s.checked(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// ServeMux would answer a path it cleans, such as /v1//hoard, with
 		// a redirect in HTML, and "*" with a 400 in text.
-		if !isCleanPath(r.URL.Path) {
+		if !isCleanPath(r.URL.EscapedPath()) {
 			notFound(w, r)
 			return
 		}
@@ -182,10 +182,10 @@ func (s *Server) handler() http.Handler {
 	}))
 }
 
-// isCleanPath says whether p, a request's decoded path, is one ServeMux
-// takes as it is, without redirecting: absolute, with no empty, "." or ".."
-// element, a final "/" aside. ServeMux judges the decoded path, so an
-// escaped "/" counts as one.
+// isCleanPath says whether p, a request's path as sent (escaped), is one
+// ServeMux takes as it is, without redirecting: absolute, with no empty,
+// "." or ".." element, a final "/" aside. An escaped "/" is part of its
+// element, as ServeMux reads it.
 func isCleanPath(p string) bool {
 	if !strings.HasPrefix(p, "/") {
 		return false
