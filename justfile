@@ -10,7 +10,7 @@ test-ansible:
 vet:
     go vet ./...
 
-# Check that every tracked Go file carries the SPDX Apache-2.0 header. Use before committing.
+# Check that every tracked Go and Swift file carries the SPDX Apache-2.0 header. Use before committing.
 license-check:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -19,14 +19,14 @@ license-check:
         if [[ $(head -n 2 "$f") != *"// SPDX-License-Identifier: Apache-2.0"* ]]; then
             missing+=("$f")
         fi
-    done < <(git ls-files '*.go')
+    done < <(git ls-files '*.go' '*.swift')
     if (( ${#missing[@]} > 0 )); then
         printf 'license-check: missing SPDX header in %d file(s) (run just license-add):\n' "${#missing[@]}" >&2
         printf '  %s\n' "${missing[@]}" >&2
         exit 1
     fi
 
-# Prepend the SPDX Apache-2.0 header to any tracked Go file missing it.
+# Prepend the SPDX Apache-2.0 header to any tracked Go or Swift file missing it.
 license-add:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -41,7 +41,7 @@ license-add:
             mv "$tmp" "$f"
             added=$((added + 1))
         fi
-    done < <(git ls-files '*.go')
+    done < <(git ls-files '*.go' '*.swift')
     echo "license-add: added header to $added file(s)"
 
 # Build both binaries for linux/amd64 into dist/linux-amd64/. Use to get binaries to run on a Linux host.
