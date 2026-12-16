@@ -168,7 +168,12 @@ event.
   without a `run` event is gone from it.
 - Runner states are judged as for `hoard`: `up` within 60 seconds of a
   heartbeat by the sink's clock, then `quiet`, or `lost` with a run in
-  flight. A runner the sink has not heard from since it started has a null
+  flight. When the sink says a runner has gone quiet, `watch` takes its
+  word: the runner is `quiet` or `lost`, with `age_seconds` over 60
+  reckoned from the sink's clock, until its next heartbeat or snapshot. In
+  a snapshot, a runner whose latest heartbeat the sink received more than
+  60 seconds before is `quiet` or `lost`, even when the heartbeat's own
+  time, by a runner's clock that runs ahead, is recent. A runner the sink has not heard from since it started has a null
   state until the sink has listened for 60 seconds, and is `quiet` after,
   with a `runner` event saying so.
 - A `run` event has the fields `runs --json` would give that run at that

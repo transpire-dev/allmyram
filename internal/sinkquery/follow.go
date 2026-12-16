@@ -48,7 +48,7 @@ var (
 // other fields it carries; a reader ignores a type it does not know.
 type FollowLine struct {
 	Type        string       `json:"type"`
-	Time        *Time        `json:"time,omitempty"`         // snapshot: the sink's clock as it sent it
+	Time        *Time        `json:"time,omitempty"`         // snapshot and runner_quiet: the sink's clock as it sent it; absent from a runner_quiet of an older sink
 	SinkStarted *Time        `json:"sink_started,omitempty"` // snapshot: when the sink started listening
 	Runners     []Heartbeat  `json:"runners,omitempty"`      // snapshot: each runner's latest heartbeat; absent when none
 	Heartbeat   *Heartbeat   `json:"heartbeat,omitempty"`

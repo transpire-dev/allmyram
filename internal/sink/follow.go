@@ -139,6 +139,7 @@ func (h *Hub) Run(ctx context.Context) {
 // when the next one is due, if any is.
 func (h *Hub) sendQuietLocked() (next time.Time, ok bool) {
 	now := h.now()
+	sent := sinkquery.Time{Time: now.UTC()}
 	for _, r := range h.runners {
 		if r.quiet {
 			continue
@@ -146,7 +147,7 @@ func (h *Hub) sendQuietLocked() (next time.Time, ok bool) {
 		due := r.heard.Add(h.quietAfter)
 		if !due.After(now) {
 			r.quiet = true
-			h.sendLocked(sinkquery.FollowLine{Type: sinkquery.FollowRunnerQuiet, Quiet: &sinkquery.RunnerQuiet{
+			h.sendLocked(sinkquery.FollowLine{Type: sinkquery.FollowRunnerQuiet, Time: &sent, Quiet: &sinkquery.RunnerQuiet{
 				Runner: r.latest.Runner, LastHeartbeat: r.latest.Time}})
 			continue
 		}

@@ -64,6 +64,11 @@ func TestFollowLinesMarshalAsWritten(t *testing.T) {
 				`"used_gib_minutes":0.5,"reserved_gib_minutes":1.75,"core_minutes":1.25,"tmp_peak_bytes":4096,"overlay_peak_bytes":null}}`,
 		},
 		{
+			FollowLine{Type: FollowRunnerQuiet, Time: ptr(at(1765807620500000000)), Quiet: &RunnerQuiet{Runner: "bravo", LastHeartbeat: at(1765807560000000000)}},
+			`{"type":"runner_quiet","time":1765807620500000000,"runner_quiet":{"runner":"bravo","last_heartbeat":1765807560000000000}}`,
+		},
+		{
+			// From a sink older than runner_quiet's time.
 			FollowLine{Type: FollowRunnerQuiet, Quiet: &RunnerQuiet{Runner: "bravo", LastHeartbeat: at(1765807560000000000)}},
 			`{"type":"runner_quiet","runner_quiet":{"runner":"bravo","last_heartbeat":1765807560000000000}}`,
 		},

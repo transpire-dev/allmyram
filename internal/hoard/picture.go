@@ -121,7 +121,7 @@ func (p *picture) follow(l sinkquery.FollowLine, now time.Time) (events []Event,
 		}
 	case sinkquery.FollowRunnerQuiet:
 		if l.Quiet != nil {
-			events = p.runnerQuiet(*l.Quiet, now)
+			events = p.runnerQuiet(*l.Quiet, l.Time, now)
 		}
 	}
 	return events, save, ask
@@ -240,7 +240,14 @@ func (p *picture) snapshot(l sinkquery.FollowLine, now time.Time) ([]Event, []st
 	}
 	p.runners = map[string]*heard{}
 	for _, hb := range l.Runners {
-		p.runners[hb.Runner] = &heard{hb: hb, ageAt: sinkTime.Sub(hb.Time.Time).Seconds(), arrived: p.clock()}
+		// A heartbeat the sink received more than QuietAfter ago is quiet,
+		// even when its own time, by a runner's clock running ahead, is
+		// recent: its age is then the sink's silence.
+		age := sinkTime.Sub(hb.Time.Time)
+		if silence := sinkTime.Sub(hb.Received.Time); silence > QuietAfter {
+			age = max(age, silence)
+		}
+		p.runners[hb.Runner] = &heard{hb: hb, ageAt: age.Seconds(), arrived: p.clock()}
 	}
 	p.unheard, p.due = RunnerQuiet, time.Time{}
 	if l.SinkStarted != nil {
@@ -328,14 +335,28 @@ func (p *picture) heartbeat(hb sinkquery.Heartbeat, now time.Time) []Event {
 	return events
 }
 
-// runnerQuiet takes the sink's word that a runner has gone quiet. Its age
-// then is as hoard would give it: the age its heartbeat had on arrival, and
-// the time since by the picture's clock. It gives the runner's event, and a
+// quietAge is the least age of a runner that is not up: the sink's times
+// are whole nanoseconds, and a runner is up at QuietAfter.
+const quietAge = QuietAfter + time.Nanosecond
+
+// runnerQuiet takes the sink's word that a runner has gone quiet: it is
+// not up until its next heartbeat or a snapshot, whatever the picture's
+// own clock says. Its age is reckoned from the line's time, the sink's
+// clock, as the sink's runners query would give it then, or from the
+// sink's silence when that is longer, as for a runner whose clock runs
+// ahead; from the picture's own clock for a line of a sink older than that
+// time; and never less than quietAge. It gives the runner's event, and a
 // run event for each run that heartbeat lists whose state that changes.
-func (p *picture) runnerQuiet(q sinkquery.RunnerQuiet, now time.Time) []Event {
-	if p.runners[q.Runner] == nil {
+func (p *picture) runnerQuiet(q sinkquery.RunnerQuiet, sent *sinkquery.Time, now time.Time) []Event {
+	h := p.runners[q.Runner]
+	if h == nil {
 		return nil
 	}
+	age := p.age(h)
+	if sent != nil {
+		age = max(sent.Sub(h.hb.Time.Time), sent.Sub(h.hb.Received.Time)).Seconds()
+	}
+	p.runners[q.Runner] = &heard{hb: h.hb, ageAt: max(age, quietAge.Seconds()), arrived: p.clock()}
 	return p.runnerChanged(q.Runner, now)
 }
 

@@ -379,6 +379,88 @@ func TestPictureRunnerQuietMakesRunsUnknown(t *testing.T) {
 	checkEvents(t, followLine(t, p, quiet, clock), "runner alpha quiet")
 }
 
+// quietLine is the sink's runner_quiet for hb's runner, sent at the sink
+// clock's sent; nil sent is a line from a sink older than its time.
+func quietLine(hb sinkquery.Heartbeat, sent *sinkquery.Time) sinkquery.FollowLine {
+	return sinkquery.FollowLine{Type: sinkquery.FollowRunnerQuiet, Time: sent, Quiet: &sinkquery.RunnerQuiet{Runner: hb.Runner, LastHeartbeat: hb.Time}}
+}
+
+// After runner_quiet the runner is not up, whatever the picture's own clock
+// says: the sink's word stands until the runner's next heartbeat.
+func TestPictureRunnerQuietTakesTheSinksWord(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		// gap is how long after the heartbeat the picture takes in the
+		// quiet line, by its own clock: a heartbeat taken in late leaves
+		// little time between them.
+		gap     time.Duration
+		sent    *sinkquery.Time
+		wantAge float64
+	}{
+		{"back to back", 0, rowTimep(sinkNow.Add(61 * time.Second)), 61},
+		{"heartbeat taken in late", 2 * time.Second, rowTimep(sinkNow.Add(61 * time.Second)), 61},
+		// The sink's quiet is due 60 s after it heard the runner, no later.
+		{"at the sink's due time", 0, rowTimep(sinkNow.Add(60 * time.Second)), (QuietAfter + time.Nanosecond).Seconds()},
+		{"an older sink's line, with no time", 0, nil, (QuietAfter + time.Nanosecond).Seconds()},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			p := newTestPicture(startedRun("k1", rid(1), testNow.Add(-10*time.Minute))...)
+			clock := testNow
+			p.clock = func() time.Time { return clock }
+			followLine(t, p, snapshotLine(sinkNow, sinkNow.Add(-time.Hour)), clock)
+			hb := beat("alpha", sinkNow, hbRun(rid(1)))
+			checkEvents(t, followLine(t, p, heartbeatLine(hb), clock), "runner alpha up", "run k1 running")
+
+			clock = clock.Add(c.gap)
+			events := followLine(t, p, quietLine(hb, c.sent), clock)
+			checkEvents(t, events, "runner alpha lost", "run k1 unknown")
+			if a := runnerEvent(t, events, "alpha"); a.AgeSeconds == nil || *a.AgeSeconds != c.wantAge {
+				t.Errorf("alpha's age = %v; want %v", a.AgeSeconds, c.wantAge)
+			}
+			// It stays lost as the picture's clock goes on, its age growing
+			// by that clock, until its next heartbeat.
+			clock = clock.Add(10 * time.Second)
+			if a := runnerByName(t, p.health(clock), "alpha"); a.State != RunnerLost || *a.AgeSeconds != c.wantAge+10 {
+				t.Errorf("10 s on, alpha = %s, %v s; want lost, %v s", a.State, *a.AgeSeconds, c.wantAge+10)
+			}
+			checkEvents(t, followLine(t, p, heartbeatLine(beat("alpha", sinkNow.Add(2*time.Minute), hbRun(rid(1)))), clock),
+				"runner alpha up", "run k1 running")
+		})
+	}
+}
+
+// A runner whose clock runs ahead and which then goes quiet is quiet too.
+func TestPictureRunnerQuietWithARunnerClockAhead(t *testing.T) {
+	p := newTestPicture()
+	followLine(t, p, snapshotLine(sinkNow, sinkNow.Add(-time.Hour)), testNow)
+	hb := beat("alpha", sinkNow.Add(5*time.Minute))
+	hb.Received = sinkquery.Time{Time: sinkNow}
+	followLine(t, p, heartbeatLine(hb), testNow)
+	events := followLine(t, p, quietLine(hb, rowTimep(sinkNow.Add(70*time.Second))), testNow)
+	if a := runnerEvent(t, events, "alpha"); a.State != RunnerQuiet || *a.AgeSeconds != 70 {
+		t.Errorf("alpha = %s, %v s; want quiet, 70 s, the sink's silence", a.State, *a.AgeSeconds)
+	}
+}
+
+// In a snapshot, a heartbeat received more than QuietAfter before the
+// snapshot's time is quiet, even when its own time, by a runner's clock that
+// runs ahead, is recent.
+func TestPictureSnapshotGoesByWhenTheSinkHeardARunner(t *testing.T) {
+	hb := beat("alpha", sinkNow.Add(-5*time.Second))
+	hb.Received = sinkquery.Time{Time: sinkNow.Add(-70 * time.Second)}
+	p := newTestPicture()
+	events := followLine(t, p, snapshotLine(sinkNow, sinkNow.Add(-time.Hour), hb), testNow)
+	if a := runnerByName(t, *events[0].Health, "alpha"); a.State != RunnerQuiet || *a.AgeSeconds != 70 {
+		t.Errorf("alpha = %s, %v s; want quiet, 70 s", a.State, *a.AgeSeconds)
+	}
+	// Received exactly QuietAfter before is still up.
+	hb.Received = sinkquery.Time{Time: sinkNow.Add(-QuietAfter)}
+	events = followLine(t, p, snapshotLine(sinkNow, sinkNow.Add(-time.Hour), hb), testNow)
+	if a := runnerByName(t, *events[0].Health, "alpha"); a.State != RunnerUp || *a.AgeSeconds != 5 {
+		t.Errorf("alpha = %s, %v s; want up, 5 s", a.State, *a.AgeSeconds)
+	}
+}
+
 func TestPictureLedgerBatchGivesOneEventPerRun(t *testing.T) {
 	p := newTestPicture()
 	var lines []ledger.Line

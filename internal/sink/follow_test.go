@@ -478,12 +478,18 @@ func TestHubRunnerQuiet(t *testing.T) {
 		at := time.Now().UTC().Add(-time.Second)
 		must(t, s.Append("alpha", "metrics", telemetry.HeartbeatMetrics(telemetry.Resource{Runner: "alpha"}, hb(at, 1<<30))))
 		sent := time.Now()
-		if got := f.heartbeat(); !got.Time.Equal(at) {
+		got := f.heartbeat()
+		if !got.Time.Equal(at) {
 			t.Fatalf("heartbeat %d at %v, want %v", i, got.Time, at)
 		}
 		l := f.next()
 		if l.Type != sinkquery.FollowRunnerQuiet || l.Quiet == nil {
 			t.Fatalf("line = %+v, want runner_quiet", l)
+		}
+		// The sink's own clock as it sent the line: QuietAfter or more after
+		// the heartbeat was received.
+		if l.Time == nil || l.Time.Sub(got.Received.Time) < 100*time.Millisecond {
+			t.Errorf("runner_quiet's time = %v, want 100 ms or more after received, %v", l.Time, got.Received)
 		}
 		if waited := time.Since(sent); waited > 500*time.Millisecond {
 			t.Errorf("runner_quiet came %v after the heartbeat, want within 500 ms", waited)

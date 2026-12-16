@@ -216,7 +216,7 @@ integers of nanoseconds since the Unix epoch, as in the [rows](#rows).
 | `snapshot` | `time`, `sink_started`, `runners` | first, once |
 | `heartbeat` | `heartbeat`: one runner's heartbeat | a metrics batch from a runner holds a heartbeat newer than the one the sink holds for it |
 | `run_end` | `run_end`: how one run ended | a logs batch holds a run's end; a line for each |
-| `runner_quiet` | `runner_quiet`: the runner and its last heartbeat | 60 seconds pass, by the sink's clock, with no heartbeat arriving from a runner |
+| `runner_quiet` | `time`; `runner_quiet`: the runner and its last heartbeat | 60 seconds pass, by the sink's clock, with no heartbeat arriving from a runner |
 
 A `snapshot` has these fields:
 
@@ -242,10 +242,13 @@ does, gives one line, for the newest. A heartbeat older than the one the
 sink holds for that runner gives none.
 
 A `run_end` holds the fields of a [`runs`](#runs) row, with the same
-meanings. A `runner_quiet` holds `runner` and `last_heartbeat`, the time of
-the latest heartbeat the sink holds for it. It is sent once for each
-silence: any heartbeat that arrives from the runner, even an older one,
-starts the 60 seconds again.
+meanings. A `runner_quiet` line has `time`, the sink's clock as it sent the
+line, and `runner_quiet`, which holds `runner` and `last_heartbeat`, the
+time of the latest heartbeat the sink holds for it. It is sent once for
+each silence: any heartbeat that arrives from the runner, even an older
+one, starts the 60 seconds again. A sink built before `runner_quiet` had
+`time` sends the line without it; the laptop then reckons the runner's age
+by its own clock.
 
 One line of each type:
 
@@ -253,7 +256,7 @@ One line of each type:
 {"type":"snapshot","time":1765807620500000000,"sink_started":1765800000000000000,"runners":[{"runner":"alpha","time":1765807620250000000,"received":1765807620400000000,"uptime_seconds":3600,"hoardable_bytes":8589934592,"idle_cores":2.5,"memory_pressure_some":0.1,"cpu_pressure_some":0,"active_runs":[{"run_id":"r-0000000000000001","memory_bytes":1048576,"cpu_seconds":12.5}]}]}
 {"type":"heartbeat","heartbeat":{"runner":"alpha","time":1765807620250000000,"received":1765807620400000000,"uptime_seconds":3600,"hoardable_bytes":8589934592,"idle_cores":2.5,"memory_pressure_some":0.1,"cpu_pressure_some":0,"active_runs":[{"run_id":"r-0000000000000001","memory_bytes":1048576,"cpu_seconds":12.5}]}}
 {"type":"run_end","run_end":{"runner":"alpha","run_id":"r-0000000000000001","reason":"Completed","exit_code":0,"created":1765807500000000000,"finished":1765807615000000000,"memory_peak_bytes":268435456,"memory_limit_bytes":1073741824,"used_gib_minutes":0.5,"reserved_gib_minutes":1.75,"core_minutes":1.25,"tmp_peak_bytes":4096,"overlay_peak_bytes":null}}
-{"type":"runner_quiet","runner_quiet":{"runner":"bravo","last_heartbeat":1765807560000000000}}
+{"type":"runner_quiet","time":1765807620500000000,"runner_quiet":{"runner":"bravo","last_heartbeat":1765807560000000000}}
 ```
 
 A snapshot of a sink that has heard from no runner yet:
