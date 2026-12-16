@@ -26,6 +26,7 @@ message printed on a runner, such as the one that says to run
 | `runs` | lists the runs this laptop submitted, with what the sink knows of them (see [`allmyram runs`](#allmyram-runs)) |
 | `hoard` | shows the health of every runner, the sink and this laptop's keys (see [`allmyram hoard`](#allmyram-hoard)) |
 | `watch` | prints the hoard as it changes, one JSON event a line, until interrupted (see [`allmyram watch`](#allmyram-watch)) |
+| `serve` | answers the hoard's questions over HTTP on loopback, for the Mac app; a viewer starts it (see [`allmyram serve`](#allmyram-serve)) |
 | `init` | sets up the laptop from the owner key in an ssh-agent |
 | `invite` | invites a runner, or with `--sink` the sink, and approves its join |
 | `info` | prints the keys, certificates, runners, sink and revocations; never prompts |
@@ -520,6 +521,37 @@ seconds.
 | 0 | interrupted, or the output was closed (such as `| head` ending) |
 | 1 | the client config (`client.json`) cannot be read, or the output cannot be written for a reason other than a closed reader; `allmyram watch:` and the reason are on stderr. A ledger that cannot be read does not end the command: it is reported once on standard error and the command carries on with the sink's events |
 | 2 | a usage error |
+
+## `allmyram serve`
+
+```
+allmyram serve [--config FILE] [--listen ADDR]
+```
+
+Answers the hoard's questions over HTTP on loopback: the health, the runs,
+one run, its output, cancel, and the events of `watch` over a WebSocket. It
+is for the Mac app, or another viewer, which starts it with a pipe for its
+standard input; a person has no reason to run it by hand. What it answers,
+and every status, is in [The hoard over HTTP](serve-api.md).
+
+`--listen` defaults to `127.0.0.1:0`, a port the system picks; an address
+that is not loopback is refused. Once listening it prints one JSON line on
+stdout, with the address, a token every request must carry, and its version,
+and nothing more there. Warnings go to stderr, one a line.
+
+It exits when its standard input reaches end of file, so it stops when the
+viewer that started it does, and on SIGINT or SIGTERM. Requests in flight
+are told to stop at once and given a second; viewers of the events are sent a
+close and cut a second later if they do not answer it. It never prompts for
+Touch ID or the owner key, and never renews the day key or a host
+certificate: a request that would need either is answered with the words the
+command line gives.
+
+| Exit | Meaning |
+|---|---|
+| 0 | its standard input reached end of file, or it was interrupted |
+| 1 | the client config (`client.json`) could not be opened, the address could not be listened on, or the ready line could not be written; `allmyram serve:` and the reason are on stderr |
+| 2 | a usage error, including a `--listen` address that is not loopback |
 
 ## `allmyram sink-query`
 
