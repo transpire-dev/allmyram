@@ -252,7 +252,8 @@ My calls:
   connections per origin for every open tab, and HTTP/2 would need a TLS
   certificate on loopback that nothing here can issue. A WebSocket has
   neither problem, and Swift and browsers both have a client built in. Every
-  new connection starts with the snapshot, so there is no replay. The token
+  new connection starts with the snapshot `serve` holds, or with none yet
+  the latest `disconnected`, so there is no replay (see the serve contract). The token
   cannot ride in a header from a browser; the Mac app sends it in the
   `Allmyram-Token` header, and how a web page sends it is left with the web app.
 - Go's standard library has no WebSocket server. The builder picks a small

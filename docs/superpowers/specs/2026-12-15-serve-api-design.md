@@ -80,12 +80,13 @@ object says so, as on the command line.
   has no sink") and no snapshot, so a viewer learns why
   (Gavin, 2026-12-15).
 - Runs are not in that snapshot, as with `watch`. A viewer connects to events
-  first, then asks `/v1/runs`, and applies events by key from then on.
+  first, waits for the first event of any type (a `disconnected` will do),
+  then asks `/v1/runs`, and applies events by key from then on.
 - Liveness: `serve` pings every 15 s and closes a viewer that has not
   answered within 30 s. The viewer may ping too. This is the "still alive"
   sign part 3 left for here.
 - A viewer that falls 256 events behind is closed with status 1013; it
-  reconnects and gets a snapshot. At most 16 viewers; the next is refused
+  reconnects and starts again as a new viewer, above. At most 16 viewers; the next is refused
   with 503.
 - Messages from the viewer are ignored.
 

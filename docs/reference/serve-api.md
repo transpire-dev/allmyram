@@ -166,13 +166,15 @@ A WebSocket over plain HTTP/1.1, carrying the hoard as it changes.
   sends it. A laptop with no sink gets one `disconnected`, with `error`
   `the laptop has no sink` and `sink.skipped` the same, and never a
   snapshot; `/v1/hoard` and `/v1/runs` still answer.
-- Runs are not in that snapshot. A viewer connects to events first, then
-  asks `/v1/runs`, and applies `run` events by key from then on, by the
+- Runs are not in that snapshot. A viewer connects to events first, waits
+  for the first event of any type (a `disconnected` will do: `watch` has
+  then read the ledger), then asks `/v1/runs`, and applies `run` events by
+  key from then on, by the
   [rules for a viewer](hoard-json.md#rules-for-a-viewer).
 - `serve` pings every 15 seconds and closes a viewer that has not answered
   within 30. The viewer may ping too.
 - A viewer that falls 256 events behind is closed with status `1013`; it
-  reconnects and gets a snapshot. At most 16 viewers; the next is refused
+  reconnects and starts again as a new viewer, above. At most 16 viewers; the next is refused
   with `503`.
 - Messages from the viewer are ignored.
 
