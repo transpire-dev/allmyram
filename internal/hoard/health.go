@@ -98,10 +98,14 @@ func (h *Hoard) Health(ctx context.Context) (Health, error) {
 	}
 	sink := h.sinkStatus(name, err)
 	if sink.Asked {
-		// Asking the sink can write a new client certificate. A read that
-		// fails keeps what Expiries said.
+		// Asking the sink can write a new client certificate, and notes
+		// the host certificate the sink presents. A read that fails keeps
+		// what Expiries said.
 		if expires, err := h.laptop.ClientCertExpires(); err == nil {
 			ex.ClientCert = expires
+		}
+		if again, err := h.laptop.Expiries(); err == nil {
+			ex.Sinks = again.Sinks
 		}
 	}
 	return healthOf(ex, now, sink, sinkHostCert(ex, name, now), rows, active, RunnerQuiet), nil

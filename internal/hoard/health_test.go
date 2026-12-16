@@ -543,3 +543,39 @@ func TestHealthReadsTheClientCertAfterTheSink(t *testing.T) {
 		t.Errorf("ClientCert = %+v; want Expiries' %v", c, before)
 	}
 }
+
+// Connecting to the sink notes the host certificate it presents, so its
+// end is read again after the sink is asked: an expired one the sink has
+// since replaced is not reported. A read that fails keeps the first.
+func TestHealthReadsTheSinkCertAfterTheSink(t *testing.T) {
+	runners, active := statesRows(testNow)
+	ended, renewed := testNow.Add(-time.Hour), testNow.Add(30*24*time.Hour)
+	f := &fakeLaptop{sink: "collector", expiries: healthInfo(map[string]time.Time{"collector": ended}, time.Time{}, time.Time{})}
+	f.answer = func(ctx context.Context, req sinkquery.Request) ([]byte, error) {
+		f.expiries = healthInfo(map[string]time.Time{"collector": renewed}, time.Time{}, time.Time{})
+		return sinkAnswers(t, runners, active)(ctx, req)
+	}
+	hl, err := newTestHoard(t, f, testNow).Health(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := hl.Sink.HostCert; c.Expires == nil || !c.Expires.Equal(renewed) {
+		t.Errorf("the sink's host certificate = %+v; want the renewed %v", c, renewed)
+	}
+	if slices.ContainsFunc(hl.Problems, func(p string) bool { return strings.Contains(p, "collector's certificate") }) {
+		t.Errorf("problems %q name the sink's certificate", hl.Problems)
+	}
+
+	f.expiries = healthInfo(map[string]time.Time{"collector": ended}, time.Time{}, time.Time{})
+	f.answer = func(ctx context.Context, req sinkquery.Request) ([]byte, error) {
+		f.expiriesErr = errors.New("client.json: permission denied")
+		return sinkAnswers(t, runners, active)(ctx, req)
+	}
+	hl, err = newTestHoard(t, f, testNow).Health(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := hl.Sink.HostCert; c.Expires == nil || !c.Expires.Equal(ended) {
+		t.Errorf("the sink's host certificate = %+v; want the first read's %v", c, ended)
+	}
+}

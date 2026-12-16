@@ -127,8 +127,10 @@ them are UTC, with the date when it is not the day of `time`:
 Read `problems` as words to show; test `verdict` and the fields themselves.
 A `quiet` runner is not a problem: one that sleeps when idle is quiet most of
 the day. Neither are the laptop's day key and client certificate, which last
-a day and are renewed by any command at a terminal; a query they stop shows
-as the sink not answering.
+a day and are renewed, with Touch ID, by `allmyram renew-day-key` or a
+command such as `run`; `hoard`, `watch` and `serve` never renew them, and a
+query they stop shows as the sink not answering, in words that name
+`allmyram renew-day-key`.
 
 ### A runner
 
@@ -158,7 +160,8 @@ A runner is in one of three states:
 | `days_left` | whole days left, rounded down; negative once it has ended; null with `expires` |
 
 The certificates come from the laptop's files, so they are there also when
-the sink did not answer.
+the sink did not answer. The sink's is read after the sink was asked, since
+connecting notes the certificate it presents.
 
 ## Events: `allmyram watch`
 
