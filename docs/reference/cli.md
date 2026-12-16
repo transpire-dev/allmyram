@@ -477,8 +477,9 @@ allmyram watch [--config FILE]
 Prints the hoard as it changes, one event a line, each line one JSON object
 with no spaces and a newline, written in a single write. The events and
 what a viewer does with each are in [Runs and hoard
-JSON](hoard-json.md#events-allmyram-watch); every event carries a whole
-runner, run or `Health` object, so a viewer replaces what it holds by key.
+JSON](hoard-json.md#events-allmyram-watch); the `snapshot`, `runner` and
+`run` events each carry a whole `Health`, runner or run object, so a viewer
+replaces what it holds by key.
 Stdout carries events and nothing else; the command's own messages go to
 stderr.
 
@@ -504,7 +505,10 @@ sink's events alone.
 refresh the client certificate before each connection to the sink, and
 does not hold it while the stream is open, so `run`, `runs` and `hoard`
 work beside it. It runs until it is interrupted (Ctrl-C or SIGTERM) or the
-reader of its output goes away.
+reader of its output goes away. It finds that the reader has gone when it
+next writes an event, so with nothing to report it can keep running for a
+while after the reader has left; a sink's heartbeats arrive about every 30
+seconds.
 
 | Exit | Meaning |
 |---|---|

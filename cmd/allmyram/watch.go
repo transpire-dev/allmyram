@@ -19,7 +19,7 @@ import (
 // runWatch prints the hoard's events as JSON lines until interrupted or its
 // output closes.
 func runWatch(args []string, stdout, stderr io.Writer) int {
-	fs := newFlagSet("watch", "to print the hoard as it changes, as JSON lines: one event a line, each a whole runner, run or health object, so a viewer keeps its picture current without asking again. It never prompts, holds one stream to the sink, and keeps trying while the sink cannot be reached. It runs until interrupted or its output closes.", stderr)
+	fs := newFlagSet("watch", "to print the hoard as it changes, as JSON lines: one event a line; the snapshot, runner and run events each carry a whole health, runner or run object, so a viewer keeps its picture current without asking again. It never prompts, holds one stream to the sink, and keeps trying while the sink cannot be reached. It runs until interrupted or its output closes.", stderr)
 	configPath := configFlag(fs)
 	if code, ok := parseFlags(fs, args); !ok {
 		return code
