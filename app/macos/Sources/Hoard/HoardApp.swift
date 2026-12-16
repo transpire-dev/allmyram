@@ -18,7 +18,7 @@ struct HoardApp: App {
         MenuBarExtra {
             MenuContentView(model: delegate.model)
         } label: {
-            StatusLabel(delegate.model.badge)
+            BadgeLabel(model: delegate.model)
         }
         .menuBarExtraStyle(.window)
 
@@ -33,6 +33,17 @@ struct HoardApp: App {
     }
 
     static let windowID = "hoard"
+}
+
+/// The menu bar item. The badge is read in a view's body, which SwiftUI
+/// tracks for the model's changes; read in the App's body it was not
+/// redrawn as the state changed.
+struct BadgeLabel: View {
+    let model: AppModel
+
+    var body: some View {
+        StatusLabel(model.badge)
+    }
 }
 
 /// The menu, with the app's actions.
