@@ -39,6 +39,13 @@ number means anything else.
   or `lost` (quiet with a run in flight), with its last heartbeat, the
   memory it could lend and its runs in flight, and the sink's and the
   laptop's certificates. `--json` prints it as one object.
+- **`hoard` gives a verdict**: its first line says whether the hoard is
+  `ok`, needs `attention` (a host certificate ends within 7 days, or the
+  sink did not answer) or is `wrong` (a runner lost, a host certificate
+  ended), then each problem, worst first. `hoard --json` and `watch`'s
+  snapshots carry the same as `verdict` and `problems`, each problem a
+  `level` and a sentence; [Runs and hoard
+  JSON](docs/reference/hoard-json.md#verdict) has the rules.
 - **`allmyram sink-query`** runs one of the sink's named queries and prints
   its rows, for checking the sink by hand.
 - **`allmyram watch`** prints the hoard as it changes, one JSON event a

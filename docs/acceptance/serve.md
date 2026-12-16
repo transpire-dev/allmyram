@@ -138,23 +138,31 @@ to point it elsewhere, so the app's package was copied beside this branch
 for the run and removed after. In the app's own checkout, with no `serve`,
 116 tests pass, that one skips and none fails.
 
-Against this `serve` it fails, waiting 10 s for a ready line, and every
-other test that starts a process fails beside it. Tracing showed `serve`
-writing its whole ready line at once; the app never read it. The app reads
-the child's stdout and stderr with `FileHandle.bytes`, and its stdout read
-did not deliver the line until something came on stderr: its stand-in for
-`serve` writes a warning at once, and `serve` writes nothing there. With a
-temporary line written to stderr at start, `serve` was ready in under
-40 ms, and 116 of the 117 tests passed in 2.4 s. That is for the app to fix;
-`serve` stays silent on stderr unless it has a warning.
+Against this `serve` it failed, waiting 10 s for a ready line, and every
+other test that starts a process failed beside it. Tracing showed `serve`
+writing its whole ready line at once; the app never read it. The app read
+the child's stdout and stderr with `FileHandle.bytes`, which holds a thread
+of Swift's shared pool while a pipe is quiet; its stand-in for `serve`
+writes a warning at once, while `serve` writes nothing on stderr, so each
+child held a thread for its life and none was left to read the ready line.
+With a temporary line written to stderr at start, `serve` was ready in
+under 40 ms, and 116 of the 117 tests passed in 2.4 s. `serve` stays silent
+on stderr unless it has a warning; the trial's finding was fixed in the app
+by `app: read serve's pipes without holding a pooled thread`, which reads
+each pipe with a readability handler on a dispatch queue.
 
-The last failure is the test's own assumption: with an empty `{}`
-`client.json`, `GET /v1/hoard` gives `sink.asked` true, `answered` false,
-because the laptop has no owner key, and the test expects `asked` false.
-The first event on the WebSocket is likewise a `disconnected` naming the
-missing owner key, not `the laptop has no sink`. Its other checks passed:
-404 with words for an unknown run's details, output and cancel; a first
-event; and `serve` gone within 2 s of its input closing.
+The last failure was the test's own assumption: with an empty `{}`
+`client.json` and no owner key, `GET /v1/hoard` gave `sink.asked` true,
+`answered` false, naming the missing owner key, where the test expected
+`asked` false, and the first event was a `disconnected` naming the owner
+key, not `the laptop has no sink`. Two commits fixed it: `owner: say a
+laptop has no sink before asking for its owner key`, so a laptop whose
+`client.json` names no sink is reported as having none, and `app: date a
+stale picture by its newest news, and list where it looked`, which gives
+the test an owner public key and checks `asked` false again. The test's
+other checks passed: 404 with words for an unknown run's details, output
+and cancel; a first event; and `serve` gone within 2 s of its input
+closing.
 
 ## Surprising
 

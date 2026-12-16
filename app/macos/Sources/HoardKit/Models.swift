@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // The JSON of docs/reference/hoard-json.md (RunList, Health) and the small
-// shapes of the serve contract (docs/superpowers/specs/2026-12-15-serve-api-design.md).
+// shapes of the serve contract (docs/reference/serve-api.md).
 // Read with HoardJSON.decoder: snake_case keys, unknown keys ignored. A
 // field the JSON leaves out when empty is optional here, or, for a flag
 // left out when false, `@DefaultFalse`.

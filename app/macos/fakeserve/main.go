@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Command fakeserve stands in for `allmyram serve` in HoardKit's tests. It
-// speaks the serve contract (docs/superpowers/specs/2026-12-15-serve-api-design.md)
+// speaks the serve contract (docs/reference/serve-api.md)
 // on the network: the ready line, the token, Host and Origin checks, JSON
 // answers and the /v1/events WebSocket with pings. What it answers comes
 // from a scenario file given as --config, so the Swift tests decide every
