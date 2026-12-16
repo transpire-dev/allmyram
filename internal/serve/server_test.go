@@ -4,9 +4,13 @@
 package serve
 
 import (
+	"bufio"
+	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"strings"
@@ -220,6 +224,85 @@ func TestServeGivesUpOnARequestAfterTwoSeconds(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Error("the request was neither answered nor dropped")
+	}
+}
+
+// A ready line nobody reads does not keep Serve from stopping when its
+// ctx ends.
+func TestServeStopsWhileTheReadyLineWaits(t *testing.T) {
+	ln, err := Listen("127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pr, pw := io.Pipe()
+	defer pr.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- New(&fakeBackend{}, "v-test").Serve(ctx, ln, pw) }()
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Errorf("Serve = %v; want nil", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Serve did not return within 5s of its ctx ending")
+	}
+}
+
+// A ready line that cannot be written is Serve's error, and it stops.
+func TestServeFailsWhenTheReadyLineCannotBeWritten(t *testing.T) {
+	ln, err := Listen("127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = New(&fakeBackend{}, "v-test").Serve(context.Background(), ln, failingWriter{})
+	if err == nil || !strings.Contains(err.Error(), "ready line") || !strings.Contains(err.Error(), "disk full") {
+		t.Errorf("Serve = %v; want the ready line's error", err)
+	}
+	if c, err := net.Dial("tcp", ln.Addr().String()); err == nil {
+		c.Close()
+		t.Error("still listening after Serve returned")
+	}
+}
+
+type failingWriter struct{}
+
+func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("disk full") }
+
+// A path ServeMux would clean and redirect to, or a request for "*", is a
+// JSON 404 like any other path that is not there; "OPTIONS *" is checked
+// as every request is.
+func TestUncleanPathsAndAsterisk(t *testing.T) {
+	sv := serveFor(t, &fakeBackend{})
+	for _, p := range []string{"/v1//hoard", "/v1/./hoard", "/v1/runs/k1/../../hoard", "//v1/hoard"} {
+		status, header, body := sv.do(http.MethodGet, p, nil)
+		if status != http.StatusNotFound || header.Get("Content-Type") != "application/json" {
+			t.Errorf("GET %s: %d %s; want a JSON 404", p, status, body)
+			continue
+		}
+		errorWords(t, body)
+	}
+	for _, c := range []struct {
+		token string
+		want  int
+	}{{"", http.StatusUnauthorized}, {sv.ready.Token, http.StatusNotFound}} {
+		conn, err := net.Dial("tcp", sv.ready.Listen)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fmt.Fprintf(conn, "OPTIONS * HTTP/1.1\r\nHost: %s\r\nAllmyram-Token: %s\r\nConnection: close\r\n\r\n", sv.ready.Listen, c.token)
+		resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		conn.Close()
+		if resp.StatusCode != c.want || resp.Header.Get("Content-Type") != "application/json" {
+			t.Errorf("OPTIONS * with token %q: %d %s; want %d", c.token, resp.StatusCode, body, c.want)
+			continue
+		}
+		errorWords(t, string(body))
 	}
 }
 

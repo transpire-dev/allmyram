@@ -121,7 +121,17 @@ func (s *Server) handleOutput(w http.ResponseWriter, r *http.Request) {
 		writeHoardError(w, err, hoard.SinkQueryErrorText(err))
 		return
 	}
-	writeJSON(w, http.StatusOK, OutputAnswer(out))
+	// Each frame goes on as the sink sent it, which encoding the answer
+	// whole would not keep: it escapes <, > and & and drops spaces.
+	body := []byte(`{"frames":[`)
+	for i, frame := range out.Frames {
+		if i > 0 {
+			body = append(body, ',')
+		}
+		body = append(body, frame...)
+	}
+	body = fmt.Appendf(body, `],"more":%t}`, out.More)
+	writeBody(w, http.StatusOK, body)
 }
 
 // POST /v1/runs/ID/cancel: cancel the run on its runner. `allmyram cancel`
@@ -196,6 +206,11 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	if err != nil {
 		status, body = http.StatusInternalServerError, []byte(`{"error":"the answer could not be written as JSON"}`)
 	}
+	writeBody(w, status, body)
+}
+
+// writeBody answers status with body, which is JSON, and a newline.
+func writeBody(w http.ResponseWriter, status int, body []byte) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	w.Write(append(body, '\n'))

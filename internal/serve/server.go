@@ -14,6 +14,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"path"
 	"strconv"
 	"strings"
 	"time"
@@ -85,29 +86,47 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener, ready io.Writer) er
 		return fmt.Errorf("serve listens on TCP, not %v", ln.Addr())
 	}
 	s.hosts = []string{addr.String(), net.JoinHostPort("localhost", strconv.Itoa(addr.Port))}
-	srv := &http.Server{Handler: s.handler()}
+	// No answer of net/http's own to OPTIONS *: it goes through the checks.
+	srv := &http.Server{Handler: s.handler(), DisableGeneralOptionsHandler: true}
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(ln) }()
 
 	// The socket has been listening since Listen; connections made from
-	// here on are taken once Serve runs.
-	line, err := json.Marshal(Ready{Listen: addr.String(), Token: s.token, Version: s.version})
-	if err == nil {
-		_, err = ready.Write(append(line, '\n'))
-	}
-	if err != nil {
-		srv.Close()
-		s.events.stop()
-		<-served
-		return fmt.Errorf("writing the ready line: %w", err)
-	}
+	// here on are taken once Serve runs. A reader slow to take the ready
+	// line does not keep ctx's end from stopping serve.
+	wrote := make(chan error, 1)
+	go func() {
+		line, err := json.Marshal(Ready{Listen: addr.String(), Token: s.token, Version: s.version})
+		if err == nil {
+			_, err = ready.Write(append(line, '\n'))
+		}
+		wrote <- err
+	}()
 
-	select {
-	case err := <-served:
-		s.events.stop()
-		return err
-	case <-ctx.Done():
+	for {
+		select {
+		case err := <-wrote:
+			if err == nil {
+				wrote = nil // written; wait on the rest
+				continue
+			}
+			srv.Close()
+			s.events.stop()
+			<-served
+			return fmt.Errorf("writing the ready line: %w", err)
+		case err := <-served:
+			s.events.stop()
+			return err
+		case <-ctx.Done():
+			return s.shutdown(srv, served)
+		}
 	}
+}
+
+// shutdown stops srv taking connections, gives requests in flight 2
+// seconds, drops what is left, stops the events and returns nil, or the
+// error srv.Serve, served, ended with other than its closing.
+func (s *Server) shutdown(srv *http.Server, served <-chan error) error {
 	grace, cancel := context.WithTimeout(context.Background(), shutdownGrace)
 	defer cancel()
 	if err := srv.Shutdown(grace); err != nil {
@@ -148,10 +167,32 @@ func (s *Server) handler() http.Handler {
 			writeError(w, http.StatusMethodNotAllowed, fmt.Sprintf("%s takes %s, not %s", r.path, allow, req.Method))
 		})
 	}
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+	notFound := func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, fmt.Sprintf("no such path: %s", r.URL.Path))
-	})
-	return s.checked(mux)
+	}
+	mux.HandleFunc("/", notFound)
+	return s.checked(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// ServeMux would answer a path it cleans, such as /v1//hoard, with
+		// a redirect in HTML, and "*" with a 400 in text.
+		if !isCleanPath(r.URL.Path) {
+			notFound(w, r)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	}))
+}
+
+// isCleanPath says whether p is a path ServeMux takes as it is: absolute,
+// with no empty, "." or ".." element, a final "/" aside.
+func isCleanPath(p string) bool {
+	if !strings.HasPrefix(p, "/") {
+		return false
+	}
+	clean := path.Clean(p)
+	if strings.HasSuffix(p, "/") && clean != "/" {
+		clean += "/"
+	}
+	return clean == p
 }
 
 // checked answers a request that lacks the token, names another Host or

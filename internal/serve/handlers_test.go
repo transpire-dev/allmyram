@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -56,7 +57,7 @@ func TestRunsParameters(t *testing.T) {
 		{"?since=7d&runner=alpha&state=no_reply&sink=0", 7 * 24 * time.Hour, hoard.RunsFilter{Runner: "alpha", State: ledger.StateNoReply, NoSink: true}},
 		{"?state=running&sink=1", 24 * time.Hour, hoard.RunsFilter{State: hoard.StateRunning}},
 		{"?state=&runner=", 24 * time.Hour, hoard.RunsFilter{}},
-		{"?repo=" + repo, 24 * time.Hour, hoard.RunsFilter{RepoKey: repoKey}},
+		{"?repo=" + url.QueryEscape(repo), 24 * time.Hour, hoard.RunsFilter{RepoKey: repoKey}},
 	} {
 		before := time.Now()
 		status, _, body := sv.do(http.MethodGet, "/v1/runs"+c.query, nil)
@@ -82,7 +83,7 @@ func TestRunsParameters(t *testing.T) {
 	n := len(f.called())
 	for _, query := range []string{
 		"?since=soon", "?since=", "?since=-1h", "?state=done", "?sink=2", "?sink=", "?sink=true",
-		"?repo=", "?repo=" + t.TempDir(), "?limit=5", "?Since=1h", "?since=1h&since=2h", "?since=%zz",
+		"?repo=", "?repo=" + url.QueryEscape(t.TempDir()), "?limit=5", "?Since=1h", "?since=1h&since=2h", "?since=%zz",
 	} {
 		status, header, body := sv.do(http.MethodGet, "/v1/runs"+query, nil)
 		if status != http.StatusBadRequest || header.Get("Content-Type") != "application/json" {
@@ -185,6 +186,21 @@ func TestOutput(t *testing.T) {
 	}
 	if got := len(f.called()); got != n {
 		t.Errorf("an offset that cannot be read still asked the hoard: %+v", f.called()[n:])
+	}
+}
+
+// Each frame is passed on byte for byte, as the sink sent it.
+func TestOutputFramesAsTheSinkSentThem(t *testing.T) {
+	frame := `{"stream":"stdout", "text":"a < b && c > d\n"}`
+	f := &fakeBackend{output: hoard.Output{Frames: []json.RawMessage{json.RawMessage(frame), json.RawMessage(`{"stream":"stderr"}`)}}}
+	sv := serveFor(t, f)
+	status, _, body := sv.do(http.MethodGet, "/v1/runs/k1/output", nil)
+	if want := `{"frames":[` + frame + `,{"stream":"stderr"}],"more":false}` + "\n"; status != http.StatusOK || body != want {
+		t.Errorf("GET output: %d %s; want 200 %s", status, body, want)
+	}
+	f.output = hoard.Output{Frames: []json.RawMessage{}, More: true}
+	if _, _, body := sv.do(http.MethodGet, "/v1/runs/k1/output", nil); body != `{"frames":[],"more":true}`+"\n" {
+		t.Errorf("GET output with no frames: %s", body)
 	}
 }
 
