@@ -124,6 +124,25 @@ func settle(_ ready: () -> Bool, sourceLocation: SourceLocation = #_sourceLocati
         """)
     }
 
+    @Test func theFirstPageIsReadEvenIfTheViewThatAskedGoes() async {
+        let gate = Gate()
+        let api = FixedActions(pages: [firstPage])
+        api.gate = gate
+        api.failsWhenCancelled = true
+        let m = RunDetailModel(runID: "k-fail", actions: { api })
+        let failed = run(Fixtures.runFailed)
+        // The pane's task, cancelled as another run is selected, while the
+        // run's window still shows this output.
+        let pane = Task { await m.loadFirstPage(for: failed) }
+        await settle { m.loading }
+        pane.cancel()
+        gate.open()
+        await pane.value
+        await settle { !m.loading }
+        #expect(m.outputError == nil)
+        #expect(m.blocks.count == 3)
+    }
+
     @Test func openInWindowIsForRunsWithOutputToAskFor() {
         let m = RunDetailModel(runID: "k-fail", actions: { nil })
         #expect(m.openWindowControls == ActionControls(
@@ -183,12 +202,13 @@ func settle(_ ready: () -> Bool, sourceLocation: SourceLocation = #_sourceLocati
         let failed = run(Fixtures.runFailed)
         let url = dir.appendingPathComponent("out.log")
         let saving = Task { await m.save.save(to: url, for: failed) }
-        await settle { m.save.progress != nil && api.asked.count == 2 }
-        #expect(m.save.progress == "Reading the output: 1 page, 391 B")
+        await settle { m.save.progress == "Reading the output: 1 page, 391 B" }
         #expect(!m.save.controls(for: failed).enabled)
         m.save.cancel()
         gate.open()
         await saving.value
+        // Cancelled before the second page was taken, whenever it came.
+        #expect(api.asked.count == 2)
         #expect(!FileManager.default.fileExists(atPath: url.path))
         #expect(m.save.progress == nil)
         #expect(m.save.notice == nil)
@@ -218,6 +238,28 @@ func settle(_ ready: () -> Bool, sourceLocation: SourceLocation = #_sourceLocati
         #expect(api.asked.count == 1)
         #expect(!FileManager.default.fileExists(atPath: url.path))
         #expect(m.save.notice?.text == "Could not save the output: serve said more output remains but gave none past where the last page ended.")
+    }
+
+    @Test func aSaveUnderWayIsShownAgainWhenItsRunIsSelectedAgain() async {
+        let gate = Gate()
+        let api = FixedActions(pages: [firstPage, secondPage])
+        api.gate = gate
+        api.gateFrom = 1
+        let runs = RunsModel(store: Fixtures.store(health: Fixtures.healthAllWell, runs: Fixtures.runsAllWell), actions: { api })
+        runs.select("k-fail")
+        let first = runs.detail!
+        let saving = Task { await first.save.save(to: URL(fileURLWithPath: "/nonexistent/out.log"), for: self.run(Fixtures.runFailed)) }
+        await settle { first.save.progress != nil }
+        runs.select("k-pass")
+        runs.select("k-fail")
+        #expect(runs.detail === first)
+        first.save.cancel()
+        gate.open()
+        await saving.value
+        // Once the save is over, the run gets a fresh detail as before.
+        runs.select("k-pass")
+        runs.select("k-fail")
+        #expect(runs.detail !== first)
     }
 
     @Test func aRunWithNoOutputToAskForIsNotRead() async {
@@ -289,6 +331,19 @@ func settle(_ ready: () -> Bool, sourceLocation: SourceLocation = #_sourceLocati
         #expect(!store.runs.contains { $0.id == "r-00000000000000e1" })
         #expect(w.run?.runId == "r-00000000000000e1")
         #expect(w.note == "This run is no longer in Hoard's list; this is how it was when last seen.")
+    }
+
+    @Test func theWindowFollowsARunFirstSeenByItsRunIDOnceItsKeyArrives() {
+        let unkeyed = #"{"run_id":"r-00000000000000d1","runner":"alpha","state":"running","live":{"seen":"\#(Fixtures.t("14:06"))","age_seconds":1,"memory_bytes":1024,"cpu_seconds":1}}"#
+        let keyed = #"{"key":"k-late","run_id":"r-00000000000000d1","runner":"alpha","state":"running","live":{"seen":"\#(Fixtures.t("14:07"))","age_seconds":1,"memory_bytes":2048,"cpu_seconds":2}}"#
+        let store = Fixtures.store(health: Fixtures.healthAllWell, runs: [unkeyed])
+        let m = appModel(store)
+        let w = m.runWindow("r-00000000000000d1")
+        #expect(w.run?.key == nil)
+        store.beginRunList()
+        store.applyRunList(Fixtures.decode(RunList.self, Fixtures.runList([keyed])))
+        #expect(w.run?.key == "k-late")
+        #expect(w.note == nil)
     }
 
     @Test func aRunHoardNeverHeldSaysSo() {

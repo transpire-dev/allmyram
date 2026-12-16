@@ -41,6 +41,9 @@ public final class FixedActions: RunActions, @unchecked Sendable {
     /// many it holds; those after are answered at once.
     public var gateFrom = 0
     public var gateCount = Int.max
+    /// Fails a request whose task was cancelled while it waited, as
+    /// URLSession does.
+    public var failsWhenCancelled = false
     private var requests = 0
     public private(set) var asked: [OutputCursor] = []
     public private(set) var askedJSON: [String] = []
@@ -55,6 +58,7 @@ public final class FixedActions: RunActions, @unchecked Sendable {
     public func output(_ id: String, from cursor: OutputCursor) async throws(APIError) -> OutputAnswer {
         asked.append(cursor)
         await held()
+        if failsWhenCancelled, Task.isCancelled { throw .transport("cancelled") }
         guard !pages.isEmpty else { throw .status(404, "run \"\(id)\": no output") }
         return pages.removeFirst()
     }

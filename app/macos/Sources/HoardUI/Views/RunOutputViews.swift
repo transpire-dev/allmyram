@@ -97,10 +97,13 @@ public struct RunWindowView: View {
                         HStack(alignment: .top, spacing: 10) {
                             MarkImage(d.mark, size: 22)
                             VStack(alignment: .leading, spacing: 3) {
+                                // At most three lines, so a long inline
+                                // script leaves room for the output.
                                 Text(d.title)
                                     .font(.title3.weight(.semibold))
                                     .textSelection(.enabled)
-                                    .fixedSize(horizontal: false, vertical: true)
+                                    .lineLimit(3)
+                                    .help(d.title)
                                 Text(d.summary).foregroundStyle(.secondary)
                             }
                             Spacer(minLength: 0)

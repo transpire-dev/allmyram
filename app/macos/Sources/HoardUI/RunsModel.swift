@@ -46,9 +46,15 @@ public final class RunsModel {
     /// window is open, whose detail the pane then shares.
     public func select(_ id: String?) {
         guard id != selection else { return }
+        if let d = detail, d.save.progress != nil { saving[d.runID] = d }
+        saving = saving.filter { $0.value.save.progress != nil }
         selection = id
-        detail = id.map { openDetail?($0) ?? newDetail($0) }
+        detail = id.map { openDetail?($0) ?? saving[$0] ?? newDetail($0) }
     }
+
+    /// Details left while their Save Output was reading, so that coming
+    /// back to the run shows its progress and Cancel.
+    @ObservationIgnored private var saving: [String: RunDetailModel] = [:]
 
     func newDetail(_ id: String) -> RunDetailModel {
         RunDetailModel(runID: id, actions: actions)

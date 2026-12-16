@@ -23,7 +23,13 @@ public final class RunWindowModel {
         held = store.runs.first { $0.id == runID }
     }
 
-    private var current: Run? { store.runs.first { $0.id == runID } }
+    private var current: Run? {
+        if let r = store.runs.first(where: { $0.id == runID }) { return r }
+        // A run first seen by its run ID alone, from a heartbeat, is held
+        // under its key once the ledger gives it.
+        let runId = held?.runId ?? runID
+        return store.runs.first { $0.runId == runId }
+    }
 
     /// The run, live while the store holds it.
     public var run: Run? {

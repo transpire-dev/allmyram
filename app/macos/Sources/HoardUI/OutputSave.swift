@@ -76,7 +76,8 @@ public final class OutputSave {
             return
         }
         do {
-            try text.write(to: url, options: .atomic)
+            // Off the main actor: a slow disk must not stop the app.
+            try await Task.detached { [text] in try text.write(to: url, options: .atomic) }.value
             state = .saved(name: url.lastPathComponent)
         } catch {
             state = .failed(error.localizedDescription)
