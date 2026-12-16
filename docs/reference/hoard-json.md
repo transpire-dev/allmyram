@@ -223,26 +223,33 @@ event.
 ### Rules for a viewer
 
 A viewer that follows these rules holds what `hoard --json` and
-`runs --json` would give at each moment:
+`runs --json` would give, but for the readings in a running run's `live`,
+which a `run` event carries only when the run's state changes. The
+newest readings are in its runner's `active_runs`, by `run_id`.
 
-1. Its first run list comes from `runs --json`, read once as it starts.
-   `watch` sends no run history.
+1. Its first run list comes from `runs --json`, read once after `watch`
+   has printed its first event: `watch` has then read the ledger, and
+   sends any change after that. `watch` sends no run history.
 2. A `snapshot` replaces the runners, the sink and the certificates. After
-   each snapshot, the viewer drops every run from elsewhere (a run with no
-   `key`) that no runner's `active_runs` in the snapshot lists.
+   each snapshot, the viewer drops every run from elsewhere (`elsewhere`
+   true) that no runner's `active_runs` in the snapshot lists.
 3. A `runner` event replaces the runner of that `name`, and adds it when
-   the viewer holds no runner of that name, as for a runner added to
-   `client.json`.
+   the viewer holds no runner of that name. A runner added to
+   `client.json` while `watch` runs comes in a `snapshot`.
 4. A `run` event replaces the run of the same identity, as the table
-   above gives it, or adds it.
+   above gives it, or adds it, but for the events of rule 6.
 5. To tell its user that a run of this laptop's ended, a viewer notifies on
    the first event for a `key` whose state is `ended` and that carries an
    `end`, and on no later event for that `key`.
-6. A `run` event with state `ended` and neither `end` nor `key` means "drop
-   this run from elsewhere": `watch` no longer sees it running, and does
-   not know how it ended. A sink that restarts can cause this for a run
-   that is still running; the runner's next heartbeat lists the run again,
-   and its `run` event adds it back.
+6. A `run` event with state `ended` and neither `end` nor `key` means
+   "drop this run from elsewhere": `watch` no longer sees it running and
+   does not know how it ended. A sink that restarts can send this for a
+   run that is still running; the runner's next heartbeat lists the run
+   again, and its `run` event adds it back. A `run` event with state
+   `ended` and `elsewhere` true is a run from elsewhere that ended: drop
+   it too, as `runs` lists a run from elsewhere only while it runs. A
+   keyless run in this laptop's ledger, as `attach` alone records one, has
+   no `elsewhere` and ends with an `end`, so it is kept.
 
 ### Connecting
 
