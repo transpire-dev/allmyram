@@ -761,10 +761,22 @@ func TestWatchWaitsForASlowConsumer(t *testing.T) {
 		events <- e
 		return nil
 	}
+	var releaseOnce sync.Once
+	letGo := func() { releaseOnce.Do(func() { close(release) }) }
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 	done := make(chan error, 1)
-	go func() { done <- h.Watch(ctx, out, &lockedBuffer{}) }()
+	stopped := make(chan struct{})
+	go func() { done <- h.Watch(ctx, out, &lockedBuffer{}); close(stopped) }()
+	// On any exit, a failure included: out let go, Watch ended and waited for.
+	t.Cleanup(func() {
+		letGo()
+		cancel()
+		select {
+		case <-stopped:
+		case <-time.After(time.Second):
+			t.Error("Watch did not return within 1s of its context ending")
+		}
+	})
 
 	waitFor(t, "the first event", func() bool { return calls.Load() == 1 })
 	for i := range 20 {
@@ -778,7 +790,7 @@ func TestWatchWaitsForASlowConsumer(t *testing.T) {
 		t.Errorf("out was called %d times while its first call was blocked", n)
 	}
 
-	close(release)
+	letGo()
 	seen := map[string]bool{}
 	deadline := time.After(5 * time.Second)
 	for len(seen) < 20 {
@@ -806,13 +818,21 @@ func TestWatchStopsAfterASlowOutReturns(t *testing.T) {
 		<-release
 		return nil
 	}
+	var releaseOnce sync.Once
+	letGo := func() { releaseOnce.Do(func() { close(release) }) }
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- h.Watch(ctx, out, &lockedBuffer{}) }()
+	stopped := make(chan struct{})
+	go func() { done <- h.Watch(ctx, out, &lockedBuffer{}); close(stopped) }()
+	t.Cleanup(func() {
+		letGo()
+		cancel()
+		<-stopped
+	})
 	waitFor(t, "the first event", func() bool { return calls.Load() == 1 })
 	cancel()
 	time.Sleep(50 * time.Millisecond)
-	close(release)
+	letGo()
 	select {
 	case err := <-done:
 		if err != nil {
