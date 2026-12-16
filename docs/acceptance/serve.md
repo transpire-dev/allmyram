@@ -151,15 +151,16 @@ on stderr unless it has a warning; the trial's finding was fixed in the app
 by `app: read serve's pipes without holding a pooled thread`, which reads
 each pipe with a readability handler on a dispatch queue.
 
-The last failure was the test's own assumption: with an empty `{}`
+The last failure was in `serve`, not the test: with an empty `{}`
 `client.json` and no owner key, `GET /v1/hoard` gave `sink.asked` true,
-`answered` false, naming the missing owner key, where the test expected
-`asked` false, and the first event was a `disconnected` naming the owner
-key, not `the laptop has no sink`. Two commits fixed it: `owner: say a
-laptop has no sink before asking for its owner key`, so a laptop whose
-`client.json` names no sink is reported as having none, and `app: date a
-stale picture by its newest news, and list where it looked`, which gives
-the test an owner public key and checks `asked` false again. The test's
+`answered` false, naming the missing owner key, where the contract and
+the test say `asked` false, and the first event was a `disconnected`
+naming the owner key, not `the laptop has no sink`. The build under test
+read the owner key before it looked for a sink. `owner: say a laptop has
+no sink before asking for its owner key` fixed both the answer and the
+event; `app: date a stale picture by its newest news, and list where it
+looked` then gave the test's config an owner public key and kept its
+check of `asked` false. The test's
 other checks passed: 404 with words for an unknown run's details, output
 and cancel; a first event; and `serve` gone within 2 s of its input
 closing.

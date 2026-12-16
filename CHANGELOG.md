@@ -41,7 +41,8 @@ number means anything else.
   laptop's certificates. `--json` prints it as one object.
 - **`hoard` gives a verdict**: its first line says whether the hoard is
   `ok`, needs `attention` (a host certificate ends within 7 days, or the
-  sink did not answer) or is `wrong` (a runner lost, a host certificate
+  sink was asked and gave no answer, as when a busy day key stopped the
+  question; a laptop with no sink is not asked) or is `wrong` (a runner lost, a host certificate
   ended), then each problem, worst first. `hoard --json` and `watch`'s
   snapshots carry the same as `verdict` and `problems`, each problem a
   `level` and a sentence; [Runs and hoard
