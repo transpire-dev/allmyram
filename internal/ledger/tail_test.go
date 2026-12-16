@@ -146,6 +146,50 @@ func TestTailReadsAFileRewrittenInPlaceFromTheStart(t *testing.T) {
 	}
 }
 
+// Two endings can differ only in their time and run and end in the same
+// bytes, so the end of what was read does not tell two files apart.
+func TestTailKnowsAReplacedFileWhoseLinesEndAlike(t *testing.T) {
+	l, _ := openLedger(t)
+	l.now = func() time.Time { return week51 }
+	path := filepath.Join(l.dir, weekFile(week50))
+	writeWeek(t, l, week50, jsonLine(t, KindEnded, week50, "a"))
+	tl := l.Tail()
+	later := week50.Add(time.Second)
+	if err := os.WriteFile(path, []byte(jsonLine(t, KindEnded, later, "a")+jsonLine(t, KindEnded, later, "b")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	n := readNew(t, tl)
+	if got := keys(n.Lines); got != "a,b" {
+		t.Fatalf("keys %q, want a,b", got)
+	}
+	if !n.Lines[0].Time.Equal(later) {
+		t.Errorf("first line's time %v, want the rewritten file's %v", n.Lines[0].Time, later)
+	}
+}
+
+// A rewrite that leaves the size as it was is still another file.
+func TestTailReadsAFileRewrittenToTheSameSizeFromTheStart(t *testing.T) {
+	l, _ := openLedger(t)
+	l.now = func() time.Time { return week51 }
+	path := filepath.Join(l.dir, weekFile(week50))
+	writeWeek(t, l, week50, jsonLine(t, KindEnded, week50, "a"))
+	tl := l.Tail()
+	if err := os.WriteFile(path, []byte(jsonLine(t, KindEnded, week50, "b")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, time.Time{}, time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if got := keys(readNew(t, tl).Lines); got != "b" {
+		t.Errorf("keys %q, want b", got)
+	}
+	// Unchanged since, it is not opened again.
+	before := tl.opens.Load()
+	if n := readNew(t, tl); len(n.Lines) != 0 || tl.opens.Load() != before {
+		t.Errorf("an unchanged file gave %d lines from %d opens", len(n.Lines), tl.opens.Load()-before)
+	}
+}
+
 func TestTailIgnoresCompressedFiles(t *testing.T) {
 	l, _ := openLedger(t)
 	l.now = func() time.Time { return week51 }
