@@ -12,8 +12,9 @@ import Foundation
 /// instant.
 ///
 /// `ISO8601DateFormatter` reads at most three fractional digits, so the text
-/// is parsed here by hand. Any RFC 3339 time is read, with 0 to 9
-/// fractional digits and `Z` or an offset. A JSON integer is read as whole
+/// is parsed here by hand. An RFC 3339 time is read with 0 to 9 fractional
+/// digits and `Z` or an offset, except a leap second (`:60`), which Unix
+/// time cannot order and the API, written in Go, never gives. A JSON integer is read as whole
 /// nanoseconds since the Unix epoch, as the sink's rows (an output frame's
 /// `time`) give it; its `text` is then the API's shape.
 public struct APITime: Sendable, Hashable, Comparable, Codable, CustomStringConvertible {

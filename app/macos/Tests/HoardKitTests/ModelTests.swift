@@ -89,6 +89,39 @@ import Testing
         #expect(h.problems == nil)
     }
 
+    @Test func decodesHealthOfALaptopWithNoRunner() throws {
+        // Go writes a nil slice as null.
+        var json = Fixture.health(runners: [])
+        json = json.replacingOccurrences(of: #""runners":[]"#, with: #""runners":null"#)
+        #expect(json.contains(#""runners":null"#))
+        let h = try Fixture.decode(Health.self, json)
+        #expect(h.runners.isEmpty)
+        let e = try Event(json: Data(Fixture.snapshot(json).utf8))
+        guard case .snapshot(_, let sh) = e else { Issue.record("not a snapshot"); return }
+        #expect(sh.runners.isEmpty)
+        #expect(sh.sink.status.name == "collector")
+    }
+
+    @Test func ordersALedgerRunByItsLedgerTimesNotItsHeartbeat() throws {
+        // A runner whose clock is behind gives a heartbeat older than the
+        // submit; the ledger's times still decide.
+        let r = try Fixture.decode(Run.self, #"""
+        {"key":"k1","state":"running","submitted":"2026-12-15T13:00:00Z",
+         "live":{"seen":"2026-12-15T12:00:00Z","age_seconds":1,"memory_bytes":1,"cpu_seconds":1}}
+        """#)
+        #expect(r.earliest?.text == "2026-12-15T13:00:00Z")
+        let elsewhere = try Fixture.decode(Run.self, Fixture.runningElsewhere)
+        #expect(elsewhere.earliest?.text == "2026-12-15T14:06:59.850000000Z")
+    }
+
+    @Test func decodesAnEventWithHoardJSONToo() throws {
+        let e = try HoardJSON.decode(Event.self, from: Data(Fixture.connected.utf8))
+        #expect(e == .connected(time: try APITime(parsing: "2026-12-15T14:07:00.250000000Z")))
+        #expect(throws: (any Error).self) {
+            try HoardJSON.decode(Event.self, from: Data(#"{"type":"run","time":"2026-12-15T14:07:00Z","run":{"key":1}}"#.utf8))
+        }
+    }
+
     @Test func decodesARunnerTheSinkDidNotAnswerFor() throws {
         let json = #"""
         {"name":"charlie","state":null,"last_heartbeat":null,"age_seconds":null,"hoardable_bytes":null,

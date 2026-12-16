@@ -33,6 +33,30 @@ extension KeyedDecodingContainer {
     }
 }
 
+// MARK: lists sent as null when empty
+
+/// An array the JSON may send as `null` or leave out when it is empty, as
+/// Go does for a nil slice: `Health.runners` of a laptop with no runner.
+@propertyWrapper
+public struct NullAsEmpty<Element: Codable & Hashable & Sendable>: Codable, Hashable, Sendable {
+    public var wrappedValue: [Element]
+    public init(wrappedValue: [Element] = []) { self.wrappedValue = wrappedValue }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        wrappedValue = c.decodeNil() ? [] : try c.decode([Element].self)
+    }
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(wrappedValue)
+    }
+}
+
+extension KeyedDecodingContainer {
+    public func decode<T>(_ type: NullAsEmpty<T>.Type, forKey key: Key) throws -> NullAsEmpty<T> {
+        try decodeIfPresent(type, forKey: key) ?? NullAsEmpty()
+    }
+}
+
 // MARK: states
 
 /// A run's state. One of five today; a state added later is kept as its
@@ -97,7 +121,7 @@ public struct Verdict: RawRepresentable, Codable, Hashable, Sendable, CustomStri
 
 public struct RunList: Codable, Hashable, Sendable {
     /// Newest first.
-    public var runs: [Run]
+    @NullAsEmpty public var runs: [Run]
     public var ledger: LedgerStatus
     public var sink: SinkStatus
 }
@@ -106,7 +130,7 @@ public struct LedgerStatus: Codable, Hashable, Sendable {
     /// Why the ledger could not be read at all.
     public var error: String?
     public var skippedLines: Int
-    public var unreadFiles: [String]
+    @NullAsEmpty public var unreadFiles: [String]
     /// Why an ending the sink gave could not be written to the ledger.
     public var cacheError: String?
 }
@@ -146,10 +170,11 @@ public struct Run: Codable, Hashable, Sendable, Identifiable {
     /// which the API never sends.
     public var id: String { key ?? runId ?? "" }
 
-    /// The run's earliest time, as `runs` orders by: submit, start, end, or
-    /// for a run from elsewhere when it was last seen.
+    /// The run's earliest time, as `runs` orders by: the earliest of submit,
+    /// start and end, or when none is known, as for a run from elsewhere,
+    /// when it was last seen.
     public var earliest: APITime? {
-        [submitted, started, ended, live?.seen].compactMap { $0 }.min()
+        [submitted, started, ended].compactMap { $0 }.min() ?? live?.seen
     }
 }
 
@@ -237,7 +262,7 @@ public struct Live: Codable, Hashable, Sendable {
 
 public struct Health: Codable, Hashable, Sendable {
     public var time: APITime
-    public var runners: [RunnerHealth]
+    @NullAsEmpty public var runners: [RunnerHealth]
     public var sink: SinkHealth
     public var laptop: LaptopHealth
     /// nil from a `serve` older than the verdict.
@@ -253,7 +278,7 @@ public struct RunnerHealth: Codable, Hashable, Sendable, Identifiable {
     public var lastHeartbeat: APITime?
     public var ageSeconds: Double?
     public var hoardableBytes: Int64?
-    public var activeRuns: [ActiveRun]
+    @NullAsEmpty public var activeRuns: [ActiveRun]
     public var hostCert: Cert
 
     public var id: String { name }
