@@ -120,7 +120,11 @@ func serveFor(t *testing.T, b Backend) *served {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	pr, pw := io.Pipe()
-	sv := &served{t: t, cancel: cancel, done: make(chan error, 1), client: &http.Client{Transport: http.DefaultTransport.(*http.Transport).Clone()}}
+	sv := &served{t: t, cancel: cancel, done: make(chan error, 1), client: &http.Client{
+		Transport: http.DefaultTransport.(*http.Transport).Clone(),
+		// A redirect is an answer serve must not give: show it as it is.
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}}
 	go func() { sv.done <- New(b, "v-test").Serve(ctx, ln, pw) }()
 	line, err := bufio.NewReader(pr).ReadString('\n')
 	if err != nil {

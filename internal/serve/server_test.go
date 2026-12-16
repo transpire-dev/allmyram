@@ -275,7 +275,8 @@ func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("disk ful
 // as every request is.
 func TestUncleanPathsAndAsterisk(t *testing.T) {
 	sv := serveFor(t, &fakeBackend{})
-	for _, p := range []string{"/v1//hoard", "/v1/./hoard", "/v1/runs/k1/../../hoard", "//v1/hoard"} {
+	// ServeMux cleans the decoded path, so an escaped "/" is one too.
+	for _, p := range []string{"/v1//hoard", "/v1/./hoard", "/v1/runs/k1/../../hoard", "//v1/hoard", "/v1/runs/%2F/cancel"} {
 		status, header, body := sv.do(http.MethodGet, p, nil)
 		if status != http.StatusNotFound || header.Get("Content-Type") != "application/json" {
 			t.Errorf("GET %s: %d %s; want a JSON 404", p, status, body)

@@ -182,8 +182,10 @@ func (s *Server) handler() http.Handler {
 	}))
 }
 
-// isCleanPath says whether p is a path ServeMux takes as it is: absolute,
-// with no empty, "." or ".." element, a final "/" aside.
+// isCleanPath says whether p, a request's decoded path, is one ServeMux
+// takes as it is, without redirecting: absolute, with no empty, "." or ".."
+// element, a final "/" aside. ServeMux judges the decoded path, so an
+// escaped "/" counts as one.
 func isCleanPath(p string) bool {
 	if !strings.HasPrefix(p, "/") {
 		return false
