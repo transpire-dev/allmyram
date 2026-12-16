@@ -6,6 +6,7 @@ package owner
 import (
 	"context"
 	"errors"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -50,6 +51,9 @@ func TestCancelRunReachesTheRunner(t *testing.T) {
 	rn.runnerCommands = map[string]sshsrv.Handler{"cancel": c.handle}
 	rn.add("a")
 	b := rn.add("b")
+	// The client certificate is made again from the day key before the
+	// runner is dialled.
+	must(t, os.Remove(l.Dir.File(laptopdir.ClientCertFile)))
 
 	var err error
 	if n := signsDuring(agent, func() { err = l.CancelRun(ctx, "a", "r-0000000000000001") }); n != 0 {

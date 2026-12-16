@@ -21,7 +21,7 @@ type Ready struct {
 	Version string `json:"version"` // this binary's version
 }
 
-// ErrorBody is the body of every answer that is not a 2xx.
+// ErrorBody is the body of every HTTP error answer, 4xx and 5xx.
 type ErrorBody struct {
 	Error string `json:"error"` // why, in words for a person
 }

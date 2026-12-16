@@ -60,22 +60,31 @@ func runWithID(runs []Run, id string) (Run, bool) {
 
 // ledgerRunID is the runner and run ID of the ledger's run whose key or run
 // ID is id: ErrNoSuchRun when there is none, ErrNeverStarted when it has
-// no run ID, and the ledger's error when it cannot be read at all.
+// no run ID, and the ledger's error when it cannot be read at all. When
+// part of the ledger could not be read and gives neither, the answer is not
+// known, and the error says what was not read instead.
 func (h *Hoard) ledgerRunID(id string) (runnerName, runID string, err error) {
-	lines, _, _, err := ledger.Open(h.dir).Read(time.Time{})
+	lines, skipped, unread, err := ledger.Open(h.dir).Read(time.Time{})
 	if err != nil {
 		return "", "", err
+	}
+	unsure := func(err error) error {
+		if skipped == 0 && len(unread) == 0 {
+			return err
+		}
+		return fmt.Errorf("run %q: no run ID for it in the ledger, which could not be read whole (%d lines skipped, unread: %s)",
+			id, skipped, strings.Join(unread, ", "))
 	}
 	for _, r := range ledger.Runs(lines) {
 		if id == "" || r.Key != id && r.RunID != id {
 			continue
 		}
 		if r.RunID == "" {
-			return "", "", fmt.Errorf("run %s: %w", id, ErrNeverStarted)
+			return "", "", unsure(fmt.Errorf("run %s: %w", id, ErrNeverStarted))
 		}
 		return r.Runner, r.RunID, nil
 	}
-	return "", "", fmt.Errorf("run %q: %w", id, ErrNoSuchRun)
+	return "", "", unsure(fmt.Errorf("run %q: %w", id, ErrNoSuchRun))
 }
 
 // Output is a run's output as the sink keeps it.

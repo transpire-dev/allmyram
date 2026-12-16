@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -245,5 +247,30 @@ func TestCancelErrors(t *testing.T) {
 	f.cancel = func(context.Context, string, string) error { return fmt.Errorf("alpha: %w", laptopdir.ErrDayKeyBusy) }
 	if err := h.Cancel(context.Background(), "k1"); !errors.Is(err, laptopdir.ErrDayKeyBusy) || errors.Is(err, ErrStillStopping) {
 		t.Errorf("Cancel = %v; want the day key's error alone", err)
+	}
+}
+
+// With part of the ledger unread, a run it gives no run ID for may have
+// one there: the error says so, with neither sentinel. A run ID found is
+// still used.
+func TestLedgerRunIDWithALedgerReadInPart(t *testing.T) {
+	f := &fakeLaptop{}
+	h := newTestHoard(t, f, testNow)
+	appendLines(t, h, startedRun("k1", rid(1), testNow.Add(-time.Hour))...)
+	appendLines(t, h, submitLine("k2", "alpha", "repo-a", testNow.Add(-time.Hour)))
+	if err := os.WriteFile(filepath.Join(h.dir.File("ledger"), "2026-W50.jsonl.zst"), []byte("this is not zstd data at all"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"k2", "k9"} {
+		err := h.Cancel(context.Background(), id)
+		if err == nil || errors.Is(err, ErrNoSuchRun) || errors.Is(err, ErrNeverStarted) || !strings.Contains(err.Error(), "2026-W50.jsonl.zst") {
+			t.Errorf("Cancel(%s) = %v; want an error naming the unread file, with neither sentinel", id, err)
+		}
+	}
+	if err := h.Cancel(context.Background(), "k1"); err != nil {
+		t.Errorf("Cancel(k1) = %v", err)
+	}
+	if got := f.cancels(); !slices.Equal(got, []cancelCall{{"alpha", rid(1)}}) {
+		t.Errorf("cancelled %v; want k1's run alone", got)
 	}
 }

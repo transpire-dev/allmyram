@@ -6,8 +6,10 @@ package serve
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -48,33 +50,45 @@ func TestWireShapes(t *testing.T) {
 // The WebSocket library upgrades a request over HTTP/1.1 and carries a text
 // message each way.
 func TestWebSocketEcho(t *testing.T) {
+	// The handler outlives the hijacked request, and httptest does not wait
+	// for it: it reports here, and the test waits for its report.
+	handled := make(chan error, 1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		c, err := websocket.Accept(w, r, nil)
-		if err != nil {
-			t.Errorf("accept: %v", err)
-			return
-		}
-		defer c.CloseNow()
-		typ, msg, err := c.Read(r.Context())
-		if err != nil {
-			t.Errorf("server read: %v", err)
-			return
-		}
-		if err := c.Write(r.Context(), typ, msg); err != nil {
-			t.Errorf("server write: %v", err)
-			return
-		}
-		c.Close(websocket.StatusNormalClosure, "")
+		handled <- func() error {
+			c, err := websocket.Accept(w, r, nil)
+			if err != nil {
+				return fmt.Errorf("accept: %w", err)
+			}
+			defer c.CloseNow()
+			typ, msg, err := c.Read(r.Context())
+			if err != nil {
+				return fmt.Errorf("server read: %w", err)
+			}
+			if err := c.Write(r.Context(), typ, msg); err != nil {
+				return fmt.Errorf("server write: %w", err)
+			}
+			return c.Close(websocket.StatusNormalClosure, "")
+		}()
 	}))
 	defer srv.Close()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	c, resp, err := websocket.Dial(ctx, "ws"+srv.URL[len("http"):], nil)
+	c, resp, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http"), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer c.CloseNow()
+	defer func() {
+		c.CloseNow()
+		select {
+		case err := <-handled:
+			if err != nil {
+				t.Error(err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Error("the handler did not return within 5s of the client closing")
+		}
+	}()
 	if resp.StatusCode != http.StatusSwitchingProtocols {
 		t.Errorf("status %d; want 101", resp.StatusCode)
 	}
