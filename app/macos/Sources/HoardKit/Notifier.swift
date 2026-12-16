@@ -69,7 +69,8 @@ public enum Notifier {
     static func isBefore(_ time: APITime, _ cutoff: Date) -> Bool {
         let t = cutoff.timeIntervalSince1970
         let seconds = t.rounded(.down)
-        let nanoseconds = min(Int64(((t - seconds) * 1e9).rounded()), 999_999_999)
+        // Up, so a cutoff between two nanoseconds is after the first.
+        let nanoseconds = min(Int64(((t - seconds) * 1e9).rounded(.up)), 999_999_999)
         return (time.seconds, Int64(time.nanoseconds)) < (Int64(seconds), nanoseconds)
     }
 

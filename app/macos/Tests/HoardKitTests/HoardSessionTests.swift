@@ -134,6 +134,8 @@ import Testing
         sc.waitForRelease = true
         let session = HoardSession(configuration: try sc.configuration(), streamOptions: options)
         session.start()
+        defer { Task { await session.stop() } }
+        defer { try? sc.release() } // so a serve left waiting exits even if the test ends early
         try await waitUntil("serve is ready") { session.client != nil }
         session.start()
         try await eventually("the second start waits for the first serve") { await session.process.stopsWaiting == 1 }
