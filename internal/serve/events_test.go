@@ -664,13 +664,11 @@ func TestEventsRestartBackoffResets(t *testing.T) {
 // reads nothing, and one dropped whose close frame cannot be written.
 func TestEventsStopWithinASecond(t *testing.T) {
 	r := newEventsRig(t, func(h *eventHub) { h.maxViewers = 2 })
-	r.dial() // reads nothing, so never answers the close
-	r.dial() // reads nothing either; filled up and dropped
-	for i := 0; r.hub.fedCount() > 1; i++ {
-		if i == 5000 {
-			t.Fatal("5000 events and no viewer was dropped")
-		}
-		r.src.emit(t, bigEvent(i))
+	r.dial() // reads nothing; filled up and dropped
+	fillStuckViewer(t, r)
+	r.dial() // reads nothing either, so never answers the close
+	if p, f := r.hub.viewerCount(), r.hub.fedCount(); p != 2 || f != 1 {
+		t.Fatalf("%d places and %d fed; want both viewers holding places and one fed", p, f)
 	}
 	start := time.Now()
 	r.hub.stop()
