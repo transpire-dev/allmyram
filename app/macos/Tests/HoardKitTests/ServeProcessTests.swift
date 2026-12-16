@@ -138,17 +138,23 @@ func readyOf(_ u: ServeUpdate) -> Ready? { if case .ready(let r) = u { r } else 
         #expect(Ready(listen: "[::1]:4000", token: token, version: "v").isUsable)
     }
 
-    @Test func aStopDuringStartsLeavesNoServe() async throws {
-        let sc = Scenario()
+    @Test func aStopWhileARestartWaitsHasTheLastWord() async throws {
+        // fakeserve takes 700 ms to exit once its input closes.
+        var sc = Scenario()
+        sc.lingerMS = 700
         let p = ServeProcess(try sc.configuration())
-        for _ in 0..<3 { Task { _ = await p.start() } }
+        _ = try await Collector(await p.start()).wait(for: isReady)
+        let restart = Task { await p.start() }
+        try await Task.sleep(for: .milliseconds(100)) // the restart is waiting for the first child
+        let began = ContinuousClock.now
         await p.stop()
+        #expect(ContinuousClock.now - began > .milliseconds(400), "stop waited for the first child")
+        let restarted = Collector(await restart.value)
         try await Task.sleep(for: .milliseconds(300))
+        let running = try fakeserveRuns(sc.configFile.path)
         await p.stop()
-        // Starts that came after the first stop may have launched; the last
-        // stop ended them, and none launched after it.
-        try await Task.sleep(for: .milliseconds(300))
-        #expect(!fakeserveRuns(sc.configFile.path), "a fakeserve is still running")
+        #expect(restarted.all.isEmpty, "the superseded restart launched: \(restarted.all)")
+        #expect(!running, "a fakeserve is running after the last stop")
     }
 
     @Test func aSecondStartEndsTheFirstServe() async throws {

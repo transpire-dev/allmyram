@@ -75,6 +75,8 @@ struct Scenario {
     var exitBeforeReady: Int32?
     var readyLine: String?
     var noReady = false
+    /// How long fakeserve keeps running after its input closes.
+    var lingerMS = 0
 
     let dir: URL = {
         let d = FileManager.default.temporaryDirectory.appendingPathComponent("hoardkit-\(UUID().uuidString)")
@@ -101,6 +103,7 @@ struct Scenario {
             "\"unread\":\(unread)",
             "\"no_ready\":\(noReady)",
             "\"starts_file\":\(quote(startsFile.path))",
+            "\"linger_ms\":\(lingerMS)",
         ]
         if let e = exitBeforeReady { fields.append("\"exit_before_ready\":\(e)") }
         if let r = readyLine { fields.append("\"ready_line\":\(quote(r))") }
@@ -146,9 +149,9 @@ struct FakeControl {
     func send(_ line: String) async throws { _ = try await request("POST", "/fake/send", body: line) }
     func close(code: Int) async throws { _ = try await request("POST", "/fake/close?code=\(code)") }
     func exit(status: Int) async throws { _ = try await request("POST", "/fake/exit?status=\(status)") }
-    func route(_ key: String, status: Int, body: String) async throws {
+    func route(_ key: String, status: Int, body: String, delayMS: Int = 0) async throws {
         let k = key.addingPercentEncoding(withAllowedCharacters: .alphanumerics)!
-        let (code, _) = try await request("POST", "/fake/route?key=\(k)&status=\(status)", body: body)
+        let (code, _) = try await request("POST", "/fake/route?key=\(k)&status=\(status)&delay_ms=\(delayMS)", body: body)
         #expect(code == 204, "fakeserve took the route")
     }
 
@@ -211,13 +214,18 @@ func waitUntil(timeout: Duration = .seconds(10), sourceLocation: SourceLocation 
     }
 }
 
-/// Whether a process whose arguments name this path is running.
-func fakeserveRuns(_ configPath: String) -> Bool {
+/// Whether a process whose arguments name this path is running, as pgrep
+/// says: status 0 for yes, 1 for no; anything else is an error.
+func fakeserveRuns(_ configPath: String) throws -> Bool {
     let p = Process()
     p.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
     p.arguments = ["-f", configPath]
     p.standardOutput = FileHandle.nullDevice
-    guard (try? p.run()) != nil else { return false }
+    try p.run()
     p.waitUntilExit()
+    struct PgrepFailed: Error { let status: Int32; let reason: Process.TerminationReason }
+    guard p.terminationReason == .exit, [0, 1].contains(p.terminationStatus) else {
+        throw PgrepFailed(status: p.terminationStatus, reason: p.terminationReason)
+    }
     return p.terminationStatus == 0
 }

@@ -52,6 +52,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -61,9 +62,13 @@ import (
 	"github.com/coder/websocket"
 )
 
+// methodPattern is an HTTP method as routes name them.
+var methodPattern = regexp.MustCompile(`^[A-Z]+$`)
+
 type route struct {
-	Status int             `json:"status"`
-	Body   json.RawMessage `json:"body"`
+	Status  int             `json:"status"`
+	Body    json.RawMessage `json:"body"`
+	DelayMS int             `json:"delay_ms"`
 }
 
 type scenario struct {
@@ -76,6 +81,7 @@ type scenario struct {
 	ReadyLine       string           `json:"ready_line"`
 	NoReady         bool             `json:"no_ready"`
 	StartsFile      string           `json:"starts_file"`
+	LingerMS        int              `json:"linger_ms"`
 }
 
 type logged struct {
@@ -158,6 +164,7 @@ func main() {
 
 	go func() {
 		_, _ = io.Copy(io.Discard, os.Stdin)
+		time.Sleep(time.Duration(sc.LingerMS) * time.Millisecond)
 		os.Exit(0)
 	}()
 	sig := make(chan os.Signal, 1)
@@ -184,6 +191,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 	switch {
 	case routed:
+		time.Sleep(time.Duration(rt.DelayMS) * time.Millisecond)
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(rt.Status)
 		_, _ = w.Write(rt.Body)
@@ -203,7 +211,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
 		code, err := strconv.Atoi(r.URL.Query().Get("status"))
 		method, path, _ := strings.Cut(r.URL.Query().Get("key"), " ")
-		if err != nil || code < 100 || code > 599 || method == "" || !strings.HasPrefix(path, "/") {
+		if err != nil || code < 100 || code > 599 || !methodPattern.MatchString(method) || !strings.HasPrefix(path, "/") {
 			writeError(w, 400, "a route needs a key of METHOD /path and a status from 100 to 599")
 			return
 		}
@@ -211,7 +219,8 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if s.sc.Routes == nil {
 			s.sc.Routes = map[string]route{}
 		}
-		s.sc.Routes[r.URL.Query().Get("key")] = route{Status: code, Body: b}
+		delay, _ := strconv.Atoi(r.URL.Query().Get("delay_ms"))
+		s.sc.Routes[r.URL.Query().Get("key")] = route{Status: code, Body: b, DelayMS: delay}
 		s.mu.Unlock()
 		w.WriteHeader(204)
 	case r.URL.Path == "/fake/close":
