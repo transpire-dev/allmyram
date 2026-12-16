@@ -175,6 +175,34 @@ func TestRelayEndsPromptlyWhenUpstreamAnswersTheClose(t *testing.T) {
 	}
 }
 
+// A client that half-closes (the tunnel's own connection allows it, and the
+// echo tests use it) still gets a reply that takes longer than the bound, as
+// long as the server keeps sending: the bound is on silence after the local
+// side ends.
+func TestRelayKeepsAHalfClosedStreamWhileUpstreamSends(t *testing.T) {
+	setLocalEndDrain(t, 200*time.Millisecond)
+	h := testHolder()
+	d := h.dest("tcpbogus")
+	local, client := socketPair(t)
+	up, server := socketPair(t)
+	done := carryInBackground(t, d, h, local, up)
+	go func() {
+		io.ReadAll(server) // until the client's half-close reaches it
+		for i := 0; i < 10; i++ {
+			server.Write([]byte("0123456789"))
+			time.Sleep(localEndDrain / 2)
+		}
+		server.Close()
+	}()
+	client.CloseWrite()
+	got, err := io.ReadAll(client)
+	if err != nil || len(got) != 100 {
+		t.Fatalf("the half-closed client read %d bytes, %v; want all 100 of the server's reply", len(got), err)
+	}
+	client.Close()
+	waitDone(t, done, 5*time.Second, "half-closed client, server done")
+}
+
 // A dial that fails marks the destination bad while another stream, whose
 // local side has closed, lingers on a server that will never answer. Once that
 // stream has ended under the bound, the next attempt gets a new Client rather
@@ -195,9 +223,7 @@ func TestBadDestinationGetsANewClientAfterAClosedStreamLingers(t *testing.T) {
 		d.carry(old, local, up)
 	}()
 
-	// The client notices, closes and redials; the redial through the old
-	// Client fails.
-	client.Close()
+	// A dial through the old Client fails while the old stream is open.
 	c, gen, err := d.acquire(h)
 	if err != nil {
 		t.Fatal(err)
@@ -207,6 +233,8 @@ func TestBadDestinationGetsANewClientAfterAClosedStreamLingers(t *testing.T) {
 		t.Fatalf("while the old stream lingers the destination gave %v, want errDestinationBad", err)
 	}
 
+	// Its client closes it; the server never answers.
+	client.Close()
 	waitDone(t, done, 5*time.Second, "the lingering stream")
 	fresh, _, err := d.acquire(h)
 	if err != nil {
