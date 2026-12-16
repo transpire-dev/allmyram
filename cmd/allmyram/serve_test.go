@@ -62,7 +62,8 @@ func TestServeOnAMissingConfigDirectory(t *testing.T) {
 }
 
 // serveConfig is a client.json, empty, in a fresh 0700 laptop directory:
-// the smallest config serve opens. It has no owner key, sink or runners.
+// the smallest config serve opens. It names no sink or runner, and the
+// laptop has no owner key.
 func serveConfig(t *testing.T) string {
 	t.Helper()
 	config := ledgerConfig(t)
@@ -203,9 +204,10 @@ func TestServeExitsWhenItsStdinCloses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The laptop has no owner key, so the sink cannot be asked.
-	if !strings.HasPrefix(string(first), `{"type":"disconnected"`) {
-		t.Errorf("first event %s; want a disconnected", first)
+	// client.json names no sink, so there is none to ask, though the laptop
+	// has no owner key either.
+	if !strings.HasPrefix(string(first), `{"type":"disconnected"`) || !strings.Contains(string(first), `"error":"the laptop has no sink"`) {
+		t.Errorf("first event %s; want disconnected: the laptop has no sink", first)
 	}
 
 	start := time.Now()
@@ -219,8 +221,8 @@ func TestServeExitsWhenItsStdinCloses(t *testing.T) {
 
 func TestServeExitsOnSIGTERM(t *testing.T) {
 	s := startServe(t, serveConfig(t))
-	if code, body := s.get(t, "/v1/hoard"); code != http.StatusOK {
-		t.Errorf("GET /v1/hoard: %d %s; want 200", code, body)
+	if code, body := s.get(t, "/v1/hoard"); code != http.StatusOK || !strings.Contains(body, `"sink":{"asked":false,"answered":false,"day_key_busy":false,"skipped":"the laptop has no sink",`) {
+		t.Errorf("GET /v1/hoard: %d %s; want 200 with no sink, not asked", code, body)
 	}
 	if err := s.cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatal(err)
