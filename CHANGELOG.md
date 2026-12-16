@@ -57,8 +57,8 @@ number means anything else.
   JSON](docs/reference/hoard-json.md) has the events.
 - **`allmyram serve`** answers the hoard's questions over HTTP on loopback,
   for the Mac app: the health, the runs, one run by key or run ID, its
-  output in pages, cancel, and `watch`'s events over a WebSocket shared by
-  every viewer. Each start prints a new token that every request must
+  output in pages, cancel, and `watch`'s events over a WebSocket, each
+  viewer on its own and one watch inside `serve` feeding them all. Each start prints a new token that every request must
   carry; it refuses an address that is not loopback, a request naming
   another `Host`, and any request from a browser page. It exits when its
   standard input closes, so it stops with the viewer that started it.

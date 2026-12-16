@@ -550,7 +550,7 @@ command line gives.
 | Exit | Meaning |
 |---|---|
 | 0 | its standard input reached end of file, or it was interrupted |
-| 1 | the client config (`client.json`) could not be opened, the address could not be listened on, or the ready line could not be written; `allmyram serve:` and the reason are on stderr |
+| 1 | the config directory could not be opened, the address could not be listened on, or the ready line could not be written; `allmyram serve:` and the reason are on stderr. A `client.json` that cannot be read once `serve` is up is answered per request, with `500` |
 | 2 | a usage error, including a `--listen` address that is not loopback |
 
 ## `allmyram sink-query`

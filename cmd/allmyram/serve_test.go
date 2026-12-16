@@ -108,15 +108,16 @@ func startServe(t *testing.T, config string) *startedServe {
 	}
 	// One goroutine reads stdout to its end and reaps the process, on
 	// every path; the ready line comes to the test through readyLine.
-	readyLine := make(chan string, 1)
+	type firstLine struct {
+		text string
+		err  error // set when stdout ended before a whole line
+	}
+	readyLine := make(chan firstLine, 1)
 	var extra []byte
 	go func() {
 		lines := bufio.NewReader(stdout)
-		line, err := lines.ReadString('\n')
-		if err != nil { // no whole line: show what came, which is no ready line
-			line += " (" + err.Error() + ")"
-		}
-		readyLine <- line
+		text, err := lines.ReadString('\n')
+		readyLine <- firstLine{text, err}
 		extra, _ = io.ReadAll(lines)
 		s.exited <- s.cmd.Wait()
 	}()
@@ -129,9 +130,12 @@ func startServe(t *testing.T, config string) *startedServe {
 		}
 	})
 	select {
-	case line := <-readyLine:
-		if err := json.Unmarshal([]byte(line), &s.ready); err != nil {
-			t.Fatalf("ready line %q: %v; stderr %q", line, err, s.stderr.String())
+	case l := <-readyLine:
+		if l.err != nil {
+			t.Fatalf("no whole ready line: stdout %q, %v; stderr %q", l.text, l.err, s.stderr.String())
+		}
+		if err := json.Unmarshal([]byte(l.text), &s.ready); err != nil {
+			t.Fatalf("ready line %q: %v; stderr %q", l.text, err, s.stderr.String())
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("no ready line within 10s")
