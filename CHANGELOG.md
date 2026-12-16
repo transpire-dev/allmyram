@@ -49,9 +49,9 @@ number means anything else.
   laptops) from a sink upgraded to this version. It never prompts for Touch
   ID, keeps trying while the sink cannot be reached, and keeps running until
   you interrupt it. When it loses the sink, its `disconnected` event
-  carries the sink's status in the shape `hoard --json` gives it, so a
-  viewer can tell a busy day key, no sink and a sink out of reach apart
-  without reading words. [Runs and hoard
+  carries the sink's status in the shape of `runs --json`'s `sink`, so a
+  viewer can tell a busy day key and no sink from other failures without
+  reading words. [Runs and hoard
   JSON](docs/reference/hoard-json.md) has the events.
 - `runs`, `hoard` and `sink-query` never prompt for Touch ID. When an
   expired day key stops them asking the sink, `runs` and `hoard` leave the
