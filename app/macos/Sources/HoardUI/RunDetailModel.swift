@@ -239,6 +239,17 @@ public final class RunDetailModel {
     /// escapes: stdout and stderr in the order shown, with no labels.
     public var loadedOutput: String { blocks.map(\.text).joined() }
 
+    /// Whether serve can be asked for the run's output: it has a run ID,
+    /// and was sent from this laptop.
+    public static func asksForOutput(_ run: Run) -> Bool {
+        run.runId != nil && !run.elsewhere
+    }
+
+    public var openWindowControls: ActionControls {
+        ActionControls(title: "Open in Window", symbol: Symbols.openWindow, enabled: true,
+                       help: "Open this run's output in a window of its own.")
+    }
+
     public var copyOutputControls: ActionControls {
         ActionControls(title: "Copy Output", symbol: Symbols.copy, enabled: !blocks.isEmpty,
                        help: "Copy the output loaded here, as plain text. Save Output reads all of it.")

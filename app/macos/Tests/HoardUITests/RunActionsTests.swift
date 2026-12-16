@@ -123,6 +123,16 @@ func settle(_ ready: () -> Bool, sourceLocation: SourceLocation = #_sourceLocati
         """)
     }
 
+    @Test func openInWindowIsForRunsWithOutputToAskFor() {
+        let m = RunDetailModel(runID: "k-fail", actions: { nil })
+        #expect(m.openWindowControls == ActionControls(
+            title: "Open in Window", symbol: Symbols.openWindow, enabled: true,
+            help: "Open this run's output in a window of its own."))
+        #expect(RunDetailModel.asksForOutput(run(Fixtures.runFailed)))
+        #expect(!RunDetailModel.asksForOutput(run(Fixtures.runElsewhere)))
+        #expect(!RunDetailModel.asksForOutput(run(Fixtures.runNoReply)))
+    }
+
     @Test func theKeyIsShownOnOneLine() {
         let d = RunDetail(run(Fixtures.runFailed), Fixtures.clock)
         let fields = d.groups[0].fields

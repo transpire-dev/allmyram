@@ -44,7 +44,7 @@ public final class OutputSave {
     /// with no output to ask for.
     public func save(to url: URL, for run: Run) async {
         if case .reading = state { return }
-        guard run.runId != nil, !run.elsewhere else { return }
+        guard RunDetailModel.asksForOutput(run) else { return }
         guard let api = actions() else {
             state = .failed("allmyram serve is not running, so the output cannot be read.")
             return
@@ -94,7 +94,7 @@ public final class OutputSave {
         var reading = false
         if case .reading = state { reading = true }
         return ActionControls(title: "Save Output…", symbol: Symbols.save,
-                              enabled: run.runId != nil && !run.elsewhere && !reading,
+                              enabled: RunDetailModel.asksForOutput(run) && !reading,
                               help: "Save all the output the sink has for this run as a text file, reading every page.")
     }
 

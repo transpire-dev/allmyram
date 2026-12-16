@@ -151,6 +151,8 @@ public struct RunDetailView: View {
     let detail: RunDetailModel?
     let clock: ViewClock
     @State private var confirmingCancel = false
+    /// The height the details need, as last laid out.
+    @State private var fieldsHeight: CGFloat = 0
 
     public init(run: Run?, detail: RunDetailModel?, clock: ViewClock) {
         self.run = run
@@ -174,47 +176,26 @@ public struct RunDetailView: View {
 
     private func content(_ run: Run, _ detail: RunDetailModel, _ d: RunDetail) -> some View {
         let cancel = detail.cancelControls(for: run)
-        let output = detail.outputControls(for: run)
         return VStack(alignment: .leading, spacing: 0) {
             header(run, detail, d, cancel)
                 .padding(16)
             Divider()
-            VSplitView {
-                ScrollView {
-                    fields(d)
+            GeometryReader { pane in
+                VStack(spacing: 0) {
+                    // The details take the height they need, up to half
+                    // of what is below the header, and scroll beyond it.
+                    ScrollView {
+                        fields(d)
+                            .padding(16)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { fieldsHeight = $0 }
+                    }
+                    .frame(height: min(fieldsHeight, pane.size.height / 2))
+                    Divider()
+                    OutputSection(run: run, detail: detail, inWindow: false)
                         .padding(16)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .frame(maxHeight: .infinity, alignment: .top)
                 }
-                .frame(minHeight: 120, idealHeight: 260)
-
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Text("Output").font(.headline)
-                        Spacer()
-                        if output.shows {
-                            Button(output.title) { Task { await detail.loadOutput(for: run) } }
-                                .disabled(!output.enabled)
-                        }
-                        ActionButton(detail.copyOutputControls, iconOnly: true) { Clipboard.put(detail.loadedOutput) }
-                    }
-                    if let note = output.note {
-                        Text(note)
-                            .foregroundStyle(.secondary)
-                            .textSelection(.enabled)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    if !detail.blocks.isEmpty {
-                        ScrollView {
-                            OutputView(blocks: detail.blocks)
-                        }
-                        .background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: .textBackgroundColor)))
-                        .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color(nsColor: .separatorColor)))
-                    } else {
-                        Spacer(minLength: 0)
-                    }
-                }
-                .padding(16)
-                .frame(minHeight: 160, idealHeight: 300, maxHeight: .infinity)
             }
         }
         .confirmationDialog(detail.cancelQuestion(for: run), isPresented: $confirmingCancel) {
