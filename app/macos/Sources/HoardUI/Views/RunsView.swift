@@ -72,8 +72,10 @@ public struct RunsView: View {
             Picker("State", selection: $runs.outcome) {
                 Text("All").tag(RunOutcome?.none)
                 Divider()
+                // Words only: a pop-up menu draws a symbol small enough to
+                // blur on a display that is not Retina.
                 ForEach(runs.outcomeChoices) { o in
-                    Label(o.title, systemImage: o.mark.symbol).tag(Optional(o))
+                    Text(o.title).tag(Optional(o))
                 }
             }
             .fixedSize()
@@ -106,7 +108,7 @@ struct RunsTable: View {
                     .foregroundStyle(r.elsewhere ? .secondary : .primary)
                     .help(r.repoPath ?? "")
             }
-            .width(min: 56, ideal: 60, max: 140)
+            .width(min: 56, ideal: 96, max: 160)
             TableColumn("Command") { r in
                 Text(r.command)
                     .italic(r.elsewhere)
