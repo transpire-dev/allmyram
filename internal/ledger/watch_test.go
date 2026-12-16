@@ -61,6 +61,25 @@ func fdsReach(t *testing.T, count func(*testing.T) int, want int) int {
 	}
 }
 
+// settledFDs is the count of open descriptors once it has held for 100ms,
+// up to two seconds: an earlier test's watcher, or the probe of a test,
+// may still be closing its own, as fsnotify's goroutine does after it is
+// handed over, and the count then falls under a baseline taken too soon.
+func settledFDs(t *testing.T) int {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	n := openFDs(t)
+	for time.Now().Before(deadline) {
+		time.Sleep(100 * time.Millisecond)
+		m := openFDs(t)
+		if m == n {
+			return n
+		}
+		n = m
+	}
+	return n
+}
+
 // running is a Watcher whose Run is going in a goroutine, handing what it
 // reads to got.
 type running struct {
@@ -319,14 +338,12 @@ func TestWatchCannotBeAddedIsAnError(t *testing.T) {
 		if err := os.WriteFile(l.dir, nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		base := openFDs(t)
+		base := settledFDs(t)
 		if w, err := l.StartWatch(); err == nil {
 			w.fs.Close()
 			t.Fatal("StartWatch on a regular file succeeded")
 		}
-		// More is a leak. Fewer is an earlier test's watcher closing its
-		// own late, as fsnotify's goroutine does (see fdsReach).
-		if got := fdsReach(t, openFDs, base); got > base {
+		if got := fdsReach(t, openFDs, base); got != base {
 			t.Errorf("%d descriptors open after the failure, %d before", got, base)
 		}
 	})
@@ -348,14 +365,12 @@ func TestWatchCannotBeAddedIsAnError(t *testing.T) {
 				t.Skip("this kernel adds a watch on a directory the user cannot read")
 			}
 		}
-		base := openFDs(t)
+		base := settledFDs(t)
 		if w, err := l.StartWatch(); err == nil {
 			w.fs.Close()
 			t.Fatal("StartWatch on a directory it cannot read succeeded")
 		}
-		// More is a leak. Fewer is an earlier test's watcher closing its
-		// own late, as fsnotify's goroutine does (see fdsReach).
-		if got := fdsReach(t, openFDs, base); got > base {
+		if got := fdsReach(t, openFDs, base); got != base {
 			t.Errorf("%d descriptors open after the failure, %d before", got, base)
 		}
 	})
