@@ -49,6 +49,14 @@ var dialTimeout = 10 * time.Second
 // a closing connection's FIN to be acknowledged.
 var localEndDrain = 5 * time.Second
 
+// writeStall bounds one write of the client's bytes to the server. A server
+// that has gone stops taking bytes, and once the buffers are full the write
+// blocks until tailcat's network stack (gVisor: 15 retries, backing off to
+// 120 s apart) gives up retransmitting, about 18 minutes; meanwhile the relay reads nothing from the client, so it would
+// never see the client close. A write is at most 32 KiB, so the bound cuts
+// only an upload slower than about 550 bytes a second.
+var writeStall = 60 * time.Second
+
 const (
 	// exitGrace is how long a winding-down holder keeps accepting after it has
 	// unlinked its sockets, so a connection that raced the exit is served.
@@ -281,17 +289,36 @@ func (d *dest) carry(c *tailcat.Client, local, up net.Conn) {
 // still sending to a client that only half-closed keeps its stream. When up
 // ends first the relay waits for the local side however long it takes: the
 // SSH client closes its end promptly once the server has.
+//
+// A write to up that takes longer than writeStall ends the relay both ways.
+//
+// Both bounds are deadlines on up, not Close, so that ProxyConns still closes
+// up the way it closes any other (it looks for tailcat's own conn type, so up
+// is not wrapped). Both copies and the stall timer set them; the lock keeps an
+// earlier read deadline from landing after a later one, and keeps a cut stream
+// cut.
 func relay(local, up net.Conn, heard func()) {
-	// A read deadline, not Close, so that ProxyConns still closes up the way
-	// it closes any other. Both copies set it; the lock keeps an earlier
-	// deadline from landing after a later one.
 	var mu sync.Mutex
+	cut := false
 	extend := func() {
 		mu.Lock()
 		defer mu.Unlock()
-		up.SetReadDeadline(time.Now().Add(localEndDrain))
+		if !cut {
+			up.SetReadDeadline(time.Now().Add(localEndDrain))
+		}
 	}
-	tailcat.ProxyConns(&localConn{Conn: local, heard: heard, readEnded: extend}, up)
+	stall := time.AfterFunc(writeStall, func() {
+		mu.Lock()
+		defer mu.Unlock()
+		cut = true
+		up.SetDeadline(time.Now())
+	})
+	stall.Stop()
+	// The copy to up may end on a failed write with the timer armed. Should
+	// the timer fire as the relay ends, it only sets a deadline on a closed
+	// conn, which nothing else uses.
+	defer stall.Stop()
+	tailcat.ProxyConns(&localConn{Conn: local, heard: heard, readEnded: extend, stall: stall}, up)
 }
 
 func (h *holder) dest(addr string) *dest {
@@ -505,16 +532,24 @@ func (h *holder) closeClients() {
 // localConn is the local connection as relay sees it. It calls heard when
 // bytes are written to it, which are bytes the server sent. It calls
 // readEnded when a read from it ends the stream from the client, and again
-// for every write to it after that.
+// for every write to it after that. It arms stall when a read returns bytes
+// and stops it at the next read, so stall fires only while those bytes are
+// being written to the server: ProxyConns's copy reads again only once its
+// write has finished.
 type localConn struct {
 	net.Conn
 	heard     func()
 	readEnded func()
 	ended     atomic.Bool
+	stall     *time.Timer
 }
 
 func (c *localConn) Read(p []byte) (int, error) {
+	c.stall.Stop()
 	n, err := c.Conn.Read(p)
+	if n > 0 {
+		c.stall.Reset(writeStall)
+	}
 	if err != nil {
 		c.ended.Store(true)
 		c.readEnded()
@@ -534,7 +569,6 @@ func (c *localConn) Write(p []byte) (int, error) {
 }
 
 // CloseWrite passes half-close on, which ProxyConns relies on.
-
 func (c *localConn) CloseWrite() error { return c.Conn.(*net.UnixConn).CloseWrite() }
 
 // tagWriter receives tailcat's log lines for one destination and writes each

@@ -209,6 +209,87 @@ func TestRelayKeepsAHalfClosedStreamWhileUpstreamSends(t *testing.T) {
 	waitDone(t, done, 5*time.Second, "half-closed client, server done")
 }
 
+func setWriteStall(t *testing.T, d time.Duration) {
+	t.Helper()
+	old := writeStall
+	writeStall = d
+	t.Cleanup(func() { writeStall = old })
+}
+
+// The server went away while the client was uploading: the holder's write
+// upstream blocks with nothing ever read, so it never reads the client's
+// close. The stalled write must end the stream within writeStall.
+func TestRelayEndsWhenAWriteUpstreamStalls(t *testing.T) {
+	setWriteStall(t, 200*time.Millisecond)
+	h := testHolder()
+	d := h.dest("tcpbogus")
+	local, client := socketPair(t)
+	up, _ := socketPair(t) // the server never reads, writes or closes
+	done := carryInBackground(t, d, h, local, up)
+	// Write until the buffers are full and the write blocks, or until the
+	// holder has already cut the stream.
+	chunk := make([]byte, 32<<10)
+	client.SetWriteDeadline(time.Now().Add(100 * time.Millisecond))
+	for {
+		if _, err := client.Write(chunk); err != nil {
+			if !errors.Is(err, os.ErrDeadlineExceeded) && !errors.Is(err, syscall.EPIPE) && !errors.Is(err, syscall.ECONNRESET) {
+				t.Fatalf("the client's write gave %v", err)
+			}
+			break
+		}
+	}
+	client.Close()
+	waitDone(t, done, 5*time.Second, "upload stalled, client closed")
+	assertClosed(t, "local", local)
+	assertClosed(t, "upstream", up)
+	if n := streams(d); n != 0 {
+		t.Errorf("the destination counts %d streams after the relay ended, want 0", n)
+	}
+}
+
+// An upload that is slow but moving, longer in all than writeStall, is not
+// cut: the bound is on one write.
+func TestRelayKeepsASlowUploadThatMoves(t *testing.T) {
+	setWriteStall(t, 300*time.Millisecond)
+	h := testHolder()
+	d := h.dest("tcpbogus")
+	local, client := socketPair(t)
+	up, server := socketPair(t)
+	done := carryInBackground(t, d, h, local, up)
+	const total = 2 << 20
+	read := make(chan int, 1)
+	go func() {
+		n := 0
+		buf := make([]byte, 8<<10)
+		for {
+			m, err := server.Read(buf)
+			n += m
+			if err != nil {
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		read <- n
+		server.Close()
+	}()
+	start := time.Now()
+	chunk := make([]byte, 32<<10)
+	for sent := 0; sent < total; sent += len(chunk) {
+		if _, err := client.Write(chunk); err != nil {
+			t.Fatalf("the upload was cut after %d bytes, %v in: %v", sent, time.Since(start), err)
+		}
+	}
+	client.CloseWrite()
+	if n := <-read; n != total {
+		t.Errorf("the server read %d bytes, want %d", n, total)
+	}
+	if took := time.Since(start); took < 2*writeStall {
+		t.Errorf("the upload took only %v; it does not show that a bound of %v leaves a long upload alone", took, writeStall)
+	}
+	client.Close()
+	waitDone(t, done, 5*time.Second, "slow upload done")
+}
+
 // A dial that fails marks the destination bad while another stream, whose
 // local side has closed, lingers on a server that will never answer. Once that
 // stream has ended under the bound, the next attempt gets a new Client rather
