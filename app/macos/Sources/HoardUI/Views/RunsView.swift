@@ -8,13 +8,18 @@ import SwiftUI
 public struct RunsView: View {
     @Bindable var runs: RunsModel
     let warnings: [String]
+    /// Why the picture is not live; nil while it is.
+    let notice: NoticeLine?
+    let live: Bool
     let fixedClock: ViewClock?
 
     /// `clock` nil draws for the moment each change of the runs redraws
     /// this view; previews give a fixed one.
-    public init(runs: RunsModel, warnings: [String], clock: ViewClock?) {
+    public init(runs: RunsModel, warnings: [String], notice: NoticeLine?, live: Bool, clock: ViewClock?) {
         self.runs = runs
         self.warnings = warnings
+        self.notice = notice
+        self.live = live
         self.fixedClock = clock
     }
 
@@ -23,6 +28,12 @@ public struct RunsView: View {
         return HSplitView {
             VStack(spacing: 0) {
                 filters
+                if let notice {
+                    NoticeRow(notice)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 12)
+                        .padding(.bottom, 8)
+                }
                 ForEach(warnings, id: \.self) { w in
                     NoticeRow(NoticeLine(Mark(Symbols.attention, .attention), w))
                         .font(.callout)
@@ -30,7 +41,7 @@ public struct RunsView: View {
                         .padding(.horizontal, 12)
                         .padding(.bottom, 6)
                 }
-                RunsTable(rows: runs.rows(clock), selection: Binding(get: { runs.selection }, set: { runs.select($0) }))
+                RunsTable(rows: runs.rows(clock, live: live), selection: Binding(get: { runs.selection }, set: { runs.select($0) }))
                     .overlay {
                         if let empty = runs.emptyText {
                             Text(empty).foregroundStyle(.secondary)

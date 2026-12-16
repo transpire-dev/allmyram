@@ -192,7 +192,9 @@ public struct RunRow: Sendable, Hashable, Identifiable {
     /// A run sent from another machine: its repo and command are not known.
     public var elsewhere: Bool
 
-    public init(_ run: Run, _ clock: ViewClock) {
+    /// `live` false: the picture is not live, so a running run's duration
+    /// is "since 13:55 UTC", as the menu says it.
+    public init(_ run: Run, _ clock: ViewClock, live: Bool = true) {
         id = run.id
         when = RunPresentation.whenTitle(run, clock)
         repo = RunPresentation.repoTitle(run)
@@ -201,7 +203,11 @@ public struct RunRow: Sendable, Hashable, Identifiable {
         runner = run.runner ?? "–"
         mark = RunOutcome(run).mark
         state = RunPresentation.stateWords(run, clock)
-        duration = RunPresentation.durationTitle(run, clock)
+        if !live && run.state == .running {
+            duration = run.started.map { "since \(Format.clock($0.date, clock))" } ?? "–"
+        } else {
+            duration = RunPresentation.durationTitle(run, clock)
+        }
         memory = RunPresentation.memoryTitle(run)
         elsewhere = run.elsewhere
     }

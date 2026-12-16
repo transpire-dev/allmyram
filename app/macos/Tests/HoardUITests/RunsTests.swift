@@ -153,8 +153,36 @@ import Testing
         m.runner = "bravo"
         m.outcome = .running
         #expect(m.emptyText == "No run matches these filters.")
-        let empty = RunsModel(store: HoardStore(), actions: { nil })
+        // Before a list was read, nothing is known to be missing.
+        let unread = HoardStore()
+        let empty = RunsModel(store: unread, actions: { nil })
+        #expect(empty.emptyText == "Run list not read yet")
+        unread.beginRunList()
+        unread.applyRunList(Fixtures.decode(RunList.self, Fixtures.runList([])))
         #expect(empty.emptyText == "No runs in the last 24 hours.")
+    }
+
+    @Test func runningRowsSaySinceWhenWhileThePictureIsNotLive() {
+        let later = ViewClock(now: clock.now.addingTimeInterval(720), timeZone: clock.timeZone)
+        let live = Dictionary(uniqueKeysWithValues: model().rows(later, live: true).map { ($0.id, $0) })
+        #expect(live["k-check"]?.duration == "24m")
+        let stale = Dictionary(uniqueKeysWithValues: model().rows(later, live: false).map { ($0.id, $0) })
+        #expect(stale["k-check"]?.duration == "since 13:55 UTC")
+        // Ended runs keep their duration.
+        #expect(stale["k-fail"]?.duration == "11m")
+    }
+
+    @Test func theRunsTabSaysWhenThePictureIsNotLive() {
+        let m = AppModel(store: Fixtures.store(health: Fixtures.healthAllWell, runs: Fixtures.runsAllWell),
+                         settings: SettingsModel(path: "", environmentPATH: nil, home: "/nonexistent"), actions: { nil })
+        m.link = FixedLink.ready
+        #expect(m.runsNotice == nil)
+        #expect(m.runsLive)
+        m.store.serveLost("the event stream closed")
+        #expect(m.runsNotice == NoticeLine(Mark(Symbols.stale, .attention), "Not live: lost allmyram serve",
+                                           detail: "the event stream closed"))
+        #expect(m.runsNotice == Verdicts.notLive(m.picture))
+        #expect(!m.runsLive)
     }
 
     @Test func warningsSayWhatTheListMayLack() {

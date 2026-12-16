@@ -143,7 +143,8 @@ public struct HoardWindow: View {
             .padding(.vertical, 8)
             Divider()
             switch model.tab {
-            case .runs: RunsView(runs: model.runs, warnings: model.runsWarnings, clock: fixedClock)
+            case .runs: RunsView(runs: model.runs, warnings: model.runsWarnings, notice: model.runsNotice,
+                                    live: model.runsLive, clock: fixedClock)
             case .hoard: HoardView(model.overview(clock))
             }
         }

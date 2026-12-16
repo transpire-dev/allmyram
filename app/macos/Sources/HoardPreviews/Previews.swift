@@ -117,6 +117,19 @@ struct Previews {
         scenes.append(Scene(name: "runs-filtered", size: windowSize,
                             view: AnyView(HoardWindow(model: filtered, clock: clock))))
 
+        // Runs, before the first list was read.
+        let unread = HoardStore()
+        unread.apply(Fixtures.event("snapshot", #""health":\#(Fixtures.healthAllWell)"#))
+        scenes.append(Scene(name: "runs-not-read-yet", size: windowSize,
+                            view: AnyView(HoardWindow(model: appModel(unread), clock: clock))))
+
+        // Runs, twelve minutes after the sink was lost: running runs say
+        // since when.
+        let staleRuns = Fixtures.store(health: Fixtures.healthAllWell, runs: Fixtures.runsAllWell)
+        staleRuns.apply(Fixtures.event("disconnected", #""error":"sink \"collector\": the sink did not answer within 10s""#))
+        scenes.append(Scene(name: "runs-not-live", size: windowSize,
+                            view: AnyView(HoardWindow(model: appModel(staleRuns), clock: later))))
+
         for (name, store) in [("hoard-wrong", wrong), ("hoard-all-well", allWell)] {
             let m = appModel(store)
             m.tab = .hoard

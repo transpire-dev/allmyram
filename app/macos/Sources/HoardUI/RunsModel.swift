@@ -50,9 +50,11 @@ public final class RunsModel {
         return store.runs.first { $0.id == s }
     }
 
-    /// The runs the filters let through, newest first.
-    public func rows(_ clock: ViewClock) -> [RunRow] {
-        filtered.map { RunRow($0, clock) }
+    /// The runs the filters let through, newest first. While the picture
+    /// is not `live`, a running run says since when it runs, not a time
+    /// that grows.
+    public func rows(_ clock: ViewClock, live: Bool = true) -> [RunRow] {
+        filtered.map { RunRow($0, clock, live: live) }
     }
 
     var filtered: [Run] {
@@ -103,6 +105,8 @@ public final class RunsModel {
     /// Said in place of the list when it is empty.
     public var emptyText: String? {
         if !filtered.isEmpty { return nil }
+        // Before a list was read, an empty store says nothing of the runs.
+        if store.ledger == nil && store.runs.isEmpty { return "Run list not read yet" }
         if store.runs.isEmpty { return "No runs in the last 24 hours." }
         return "No run matches these filters."
     }
