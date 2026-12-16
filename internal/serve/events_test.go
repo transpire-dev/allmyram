@@ -426,11 +426,12 @@ func TestEventsViewerMessagesIgnored(t *testing.T) {
 }
 
 // A viewer that answers pings is kept; one that does not is closed once it
-// has been silent for silentAfter.
+// has been silent for silentAfter. silentAfter is wide enough for a pong
+// under -race on a loaded machine.
 func TestEventsPings(t *testing.T) {
 	r := newEventsRig(t, func(h *eventHub) {
-		h.pingEvery = 10 * time.Millisecond
-		h.silentAfter = 40 * time.Millisecond
+		h.pingEvery = 50 * time.Millisecond
+		h.silentAfter = 500 * time.Millisecond
 	})
 	answering := r.dial()
 	// Reading answers pings; the reader's context ends with the test.
@@ -451,24 +452,27 @@ func TestEventsPings(t *testing.T) {
 	if st := readClose(t, silent); st != -1 && st != websocket.StatusPolicyViolation {
 		t.Errorf("the silent viewer closed with %v", st)
 	}
-	time.Sleep(200 * time.Millisecond) // many pings and silences
+	time.Sleep(1500 * time.Millisecond) // 30 pings, three times silentAfter
 	if n := r.hub.viewerCount(); n != 1 {
 		t.Errorf("%d viewers after the pings; want the answering one kept", n)
 	}
 }
 
 // A viewer that never answers is closed silentAfter after it connected,
-// not a ping interval later.
+// not a ping interval later. The ping interval is long, so the two differ
+// by more than a loaded machine under -race is late.
 func TestEventsSilentViewerClosedOnTime(t *testing.T) {
+	const pingEvery, silentAfter = time.Second, 2 * time.Second
 	r := newEventsRig(t, func(h *eventHub) {
-		h.pingEvery = 200 * time.Millisecond
-		h.silentAfter = 400 * time.Millisecond
+		h.pingEvery = pingEvery
+		h.silentAfter = silentAfter
 	})
 	start := time.Now()
 	r.dial() // never read, so never answers
 	waitFor(t, "the silent viewer being closed", func() bool { return r.hub.viewerCount() == 0 })
-	if took := time.Since(start); took < 400*time.Millisecond || took > 550*time.Millisecond {
-		t.Errorf("the silent viewer was closed after %v; want about 400ms", took)
+	// Closing at the ping after silentAfter would take silentAfter+pingEvery.
+	if took := time.Since(start); took < silentAfter || took >= silentAfter+pingEvery*3/4 {
+		t.Errorf("the silent viewer was closed after %v; want about %v", took, silentAfter)
 	}
 }
 
