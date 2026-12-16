@@ -294,13 +294,13 @@ func (d *dest) carry(c *tailcat.Client, local, up net.Conn) {
 // ends first the relay waits for the local side however long it takes: the
 // SSH client closes its end promptly once the server has.
 //
-// A write to up that takes longer than writeStall ends the relay both ways.
+// A write to up that takes longer than writeStall fails, and then the relay
+// ends both ways.
 //
-// Both bounds are deadlines on up, not Close, so that ProxyConns still closes
-// up the way it closes any other (it looks for tailcat's own conn type, so up
-// is not wrapped). Both copies and the stall timer set them; the lock keeps an
-// earlier read deadline from landing after a later one, and keeps a cut stream
-// cut.
+// Both bounds are deadlines, not Close, so that ProxyConns still closes up
+// the way it closes any other (it looks for tailcat's own conn type, so up is
+// not wrapped). The lock keeps an earlier read deadline from landing after a
+// later one, and keeps a cut stream cut.
 func relay(local, up net.Conn, heard func()) {
 	var mu sync.Mutex
 	cut := false
@@ -311,17 +311,16 @@ func relay(local, up net.Conn, heard func()) {
 			up.SetReadDeadline(time.Now().Add(localEndDrain))
 		}
 	}
-	stall := time.AfterFunc(writeStall, func() {
+	stalled := func() {
 		mu.Lock()
 		defer mu.Unlock()
 		cut = true
-		up.SetDeadline(time.Now())
+		up.SetReadDeadline(time.Now())
 		// The other copy may be blocked writing to a client that has
 		// stopped reading.
 		local.SetWriteDeadline(time.Now())
-	})
-	stall.Stop()
-	tailcat.ProxyConns(&localConn{Conn: local, heard: heard, readEnded: extend, stall: stall}, up)
+	}
+	tailcat.ProxyConns(&localConn{Conn: local, up: up, heard: heard, readEnded: extend, stalled: stalled}, up)
 }
 
 func (h *holder) dest(addr string) *dest {
@@ -538,26 +537,29 @@ func (h *holder) closeClients() {
 // for every write to it after that.
 type localConn struct {
 	net.Conn
+	up        net.Conn
 	heard     func()
 	readEnded func()
+	stalled   func()
 	ended     atomic.Bool
-	stall     *time.Timer
 }
 
 // WriteTo copies the client's bytes to w, the server, and is what
-// ProxyConns's io.Copy uses in that direction. It runs stall only while a
-// write to w is pending, so a write that fails at once leaves nothing armed.
+// ProxyConns's io.Copy uses in that direction. Each write to the server gets
+// writeStall to finish, and one that runs out calls stalled.
 func (c *localConn) WriteTo(w io.Writer) (int64, error) {
 	buf := make([]byte, 32<<10)
 	var total int64
 	for {
 		n, rerr := c.Conn.Read(buf)
 		if n > 0 {
-			c.stall.Reset(writeStall)
+			c.up.SetWriteDeadline(time.Now().Add(writeStall))
 			m, werr := w.Write(buf[:n])
-			c.stall.Stop()
 			total += int64(m)
 			if werr != nil {
+				if ne := net.Error(nil); errors.As(werr, &ne) && ne.Timeout() {
+					c.stalled()
+				}
 				return total, werr
 			}
 			if m < n {
