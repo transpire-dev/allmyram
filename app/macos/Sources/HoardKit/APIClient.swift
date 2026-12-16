@@ -190,6 +190,8 @@ public struct StreamOptions: Sendable, Hashable {
     public var backoff: Backoff
     /// The largest message taken; a snapshot is a few kB.
     public var maximumMessageSize: Int
+    /// Counts the pings sent, for tests to wait on.
+    var pingProbe: PingProbe?
 
     public init(pingInterval: Duration = .seconds(15), pingTimeout: Duration = .seconds(15),
                 backoff: Backoff = Backoff(), maximumMessageSize: Int = 4 << 20) {
@@ -198,6 +200,15 @@ public struct StreamOptions: Sendable, Hashable {
         self.backoff = backoff
         self.maximumMessageSize = maximumMessageSize
     }
+}
+
+/// How many pings a stream has sent; compared by identity.
+final class PingProbe: Sendable, Hashable {
+    private let count = Mutex(0)
+    var sent: Int { count.withLock { $0 } }
+    func add() { count.withLock { $0 += 1 } }
+    static func == (a: PingProbe, b: PingProbe) -> Bool { a === b }
+    func hash(into h: inout Hasher) { h.combine(ObjectIdentifier(self)) }
 }
 
 extension APIClient {
@@ -298,7 +309,7 @@ extension APIClient {
     private static func keepPinging(_ socket: URLSessionWebSocketTask, _ options: StreamOptions) async -> Bool {
         while !Task.isCancelled {
             do { try await Task.sleep(for: options.pingInterval) } catch { return false }
-            switch await ping(socket, timeout: options.pingTimeout) {
+            switch await ping(socket, timeout: options.pingTimeout, probe: options.pingProbe) {
             case .pong: continue
             case .failed: return false
             case .timedOut:
@@ -315,12 +326,13 @@ extension APIClient {
     /// One ping. Cancellation answers `.failed` at once, so a socket being
     /// given up never waits out the timeout: URLSession may never call the
     /// ping's handler once the socket has closed.
-    private static func ping(_ socket: URLSessionWebSocketTask, timeout: Duration) async -> Ping {
+    private static func ping(_ socket: URLSessionWebSocketTask, timeout: Duration, probe: PingProbe?) async -> Ping {
         let once = Once()
         let answer = await withTaskCancellationHandler {
             await withCheckedContinuation { (c: CheckedContinuation<Ping, Never>) in
                 once.set(c)
                 socket.sendPing { error in once.resume(error == nil ? .pong : .failed) }
+                probe?.add()
                 once.timer = Task {
                     try? await Task.sleep(for: timeout)
                     once.resume(.timedOut)

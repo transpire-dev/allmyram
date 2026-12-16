@@ -188,7 +188,7 @@ func readyOf(_ u: ServeUpdate) -> Ready? { if case .ready(let r) = u { r } else 
         #expect(!updates.all.contains { if case .failed = $0 { true } else { false } })
         guard case .exited(let status, let reason, let wait) = updates.all.first(where: isExited) else { return }
         #expect(status == -1)
-        #expect(reason.hasPrefix("it could not be started: "))
+        #expect(reason.hasPrefix("\(notAProgram.path) could not be started: "))
         #expect(wait == .milliseconds(20))
     }
 
@@ -198,11 +198,13 @@ func readyOf(_ u: ServeUpdate) -> Ready? { if case .ready(let r) = u { r } else 
         // it, and serve exits for that, before any signal.
         let sc = Scenario()
         let p = ServeProcess(try sc.configuration())
+        defer { Task { await p.stop() } }
         _ = try await Collector(await p.start()).wait(for: isReady)
         var pid: pid_t = 0
         let argv: [UnsafeMutablePointer<CChar>?] = [strdup("/bin/sleep"), strdup("30"), nil]
         defer { argv.forEach { free($0) } }
-        #expect(posix_spawn(&pid, "/bin/sleep", nil, nil, argv, environ) == 0)
+        try #require(posix_spawn(&pid, "/bin/sleep", nil, nil, argv, environ) == 0)
+        try #require(pid > 0)
         defer { kill(pid, SIGKILL); waitpid(pid, nil, 0) }
         await p.stop()
         #expect(sc.notes().contains("eof"))

@@ -167,7 +167,7 @@ public actor ServeProcess {
                 // when it exits.
                 let next = configuration.backoff.next(after: wait, lasted: ContinuousClock.now - began)
                 wait = next
-                out.yield(.exited(status: -1, reason: "it could not be started: \(error.localizedDescription)", restartIn: next))
+                out.yield(.exited(status: -1, reason: "\(executable.path) could not be started: \(error.localizedDescription)", restartIn: next))
                 try? await Task.sleep(for: next)
                 continue
             }

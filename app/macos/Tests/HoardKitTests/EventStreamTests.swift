@@ -100,10 +100,12 @@ func eventOf(_ u: StreamUpdate) -> Event? { if case .event(let e) = u { e } else
         var options = fast
         options.pingInterval = .milliseconds(10)
         options.pingTimeout = .seconds(60)
+        let probe = PingProbe()
+        options.pingProbe = probe
         let updates = Collector(client.events(options))
         try await updates.wait(for: isOpened)
-        // Long enough for a ping to be sent and wait for its pong.
-        try await Task.sleep(for: .milliseconds(100))
+        // A ping is sent; serve never reads, so it waits for a pong.
+        try await eventually("a ping is sent") { probe.sent >= 1 }
         try await control.close(code: 1001)
         let (closed, _) = try await updates.wait(timeout: .seconds(10), for: isClosed)
         guard case .closed(let reason, _) = closed else { return }
