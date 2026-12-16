@@ -130,6 +130,13 @@ public final class HoardSession {
                 case .opened:
                     listDue = true
                 case .event(let e):
+                    // A snapshot means the sink answers now (`connected`
+                    // always comes with one right after it); a list read
+                    // without the sink, or not read at all, lacks what it
+                    // knows, so it is read again.
+                    if case .snapshot = e, self.store.runsSink?.answered != true || self.runsError != nil {
+                        listDue = true
+                    }
                     self.tell(self.store.apply(e))
                     // Rule 1: the run list, once the stream has given its
                     // first event; again on each new stream, for what was
