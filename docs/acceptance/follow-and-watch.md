@@ -32,12 +32,15 @@ The sink on `alpha` had already been upgraded to this branch, with the owner's
 approval, before the trial began, so a new `watch` against a v0.1.2 sink could
 not be seen. What it would show, `disconnected` with `sink "collector": the
 sink is too old to follow; upgrade it` and a retry 5 minutes later, is covered
-by tests in which the sink answers `follow` as an unknown command, as v0.1.2
-does: `TestFollowOlderSink` (`internal/client`), `TestFollowSinkOlderSink`
-(`internal/owner`), `TestWatchOlderSinkRetriesSlowly` and the `too old` case
-of `TestWatchRetrySchedule` (`internal/hoard`), and the `disconnected` line of
-`cmd/allmyram/watch_test.go`. Those stand in a test server for the old sink;
-no v0.1.2 sink binary answered a `follow` in this trial.
+in parts. `TestFollowOlderSink` (`internal/client`) and
+`TestFollowSinkOlderSink` (`internal/owner`) have a test SSH server answer
+`follow` as an unknown command, as v0.1.2 does, and check that it becomes
+"too old". `TestWatchOlderSinkRetriesSlowly` and the `too old` case of
+`TestWatchRetrySchedule` (`internal/hoard`) start from that error, already
+classified, and check the event and the 5-minute retry. The `disconnected`
+case of `cmd/allmyram/watch_test.go` checks how the event is printed. No
+test runs `watch` end to end against a server that refuses `follow`, and no
+v0.1.2 sink binary answered a `follow` in this trial.
 
 ## Step 2: the sink upgraded
 
@@ -98,9 +101,10 @@ watcher's settling time (`ledger.Settle`, 100 ms). The failing job's events
 came in order, `no_reply`, `started`, `ended` from the laptop, then `ended`
 from the sink; its sink ending arrived 31 ms after the laptop's own ending
 and after its `started` line, and was not lost. It never appeared as
-`running`: no heartbeat came while it ran. Each ending from the sink was
-saved to the ledger once (`"from":"sink"`), by `watch`, as no `runs` ran in
-between.
+`running`: no heartbeat came while it ran. The sink's endings of the
+laptop's two runs were each saved to the ledger once (`"from":"sink"`), by
+`watch`, as no `runs` ran in between; the run from elsewhere's ending was
+sent and not saved, as the reference says.
 
 After the trial, the last `run` event for each of the laptop's two keys was
 compared with that run in `runs --json`: identical, field for field.
@@ -259,15 +263,20 @@ showed `charlie` still `quiet`.
    Without `watch` the tunnel exits a minute after its last use; with it, it
    never does. Step 5's pass is for `watch` alone; the whole cost is about
    2.8 s of CPU an hour and a wake-up a second. This bears on the plan's
-   question about the 15 s keepalive, though the tunnel's wake-ups are mostly
-   its own (tailcat's), not the keepalive's.
-2. **A run's ending sends a `runner` event with no heartbeat, and twice.**
-   When the 45 s job ended, `watch` sent a `runner` event for `alpha` with the
-   laptop's ending (02:11:50.583942) and another with the sink's
-   (02:11:50.659254), both with `last_heartbeat` 02:11:32.441699 and empty
-   `active_runs`, differing only in `age_seconds`; the run from elsewhere's
-   ending sent a third. [The reference](../reference/hoard-json.md#events-allmyram-watch)
-   says a `runner` event comes when a heartbeat arrives or the runner's state
+   question about the 15 s keepalive. The trial did not find where the
+   tunnel's wake-ups come from: its holder runs a one-second ticker
+   (`internal/tunnel/holder.go`), which alone would give about one a second,
+   and tailcat and the SSH keepalive add theirs.
+2. **A run's ending can send a `runner` event with no heartbeat, once for
+   each side's ending.** It happens while the runner's latest heartbeat still
+   lists the run. When the 45 s job ended, `watch` sent a `runner` event for
+   `alpha` with the laptop's ending (02:11:50.583942) and another with the
+   sink's (02:11:50.659254), both with `last_heartbeat` 02:11:32.441699 and
+   empty `active_runs`, differing only in `age_seconds`, as both endings came
+   before the next heartbeat; the run from elsewhere's ending sent a third.
+   The `false` job, never listed by a heartbeat, sent none. [The
+   reference](../reference/hoard-json.md#events-allmyram-watch) says a
+   `runner` event comes when a heartbeat arrives or the runner's state
    changes to `quiet` or `lost`; this case is not listed. The code means it
    (`runnersListing`: an ending takes the run out of the runner's active
    runs), so it is a gap in the reference, and the second event repeats the
