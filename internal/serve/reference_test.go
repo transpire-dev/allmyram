@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"allmyram.org/internal/hoard"
+	"allmyram.org/internal/sinkquery"
 )
 
 // exampleBlock is a JSON example in a fenced block of the reference page.
@@ -67,6 +68,21 @@ func TestReferenceExamplesAreWhatServeSends(t *testing.T) {
 		}
 		if !bytes.Equal(again, example) {
 			t.Errorf("example\n %s\nis written by %T as\n %s", example, v, again)
+		}
+		if out, ok := v.(*OutputAnswer); ok {
+			// A frame is the sink's output row: its own fields, its time
+			// whole nanoseconds, and no more of its own.
+			for _, frame := range out.Frames {
+				dec := json.NewDecoder(bytes.NewReader(frame))
+				dec.DisallowUnknownFields()
+				var row struct {
+					sinkquery.OutputFrame
+					More *bool `json:"more"`
+				}
+				if err := dec.Decode(&row); err != nil || row.More != nil {
+					t.Errorf("frame %s is not the sink's row without more: %v", frame, err)
+				}
+			}
 		}
 		seen[jsonTypeName(v)] = true
 	}

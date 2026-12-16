@@ -37,7 +37,8 @@ allmyram serve [--config FILE] [--listen ADDR]
   its port: else `403`.
 - A request with an `Origin` header is refused with `403`: no browser page
   is a client yet.
-- Every answer is `application/json`. An error is
+- Every HTTP answer is `application/json`, but for the `101` that upgrades
+  `/v1/events` to a WebSocket. An error is
 
   ```json
   {"error":"run \"k9\": no such run in this laptop's ledger"}
@@ -53,6 +54,7 @@ allmyram serve [--config FILE] [--listen ADDR]
 | `404` | no such path; no run with that key or run ID in this laptop's ledger; for output and cancel, a run that never started (it has no run ID) |
 | `405` | a method the path does not take |
 | `409` | cancel refused because the runner is still stopping the run's sandbox, with the runner's words |
+| `500` | the laptop's own files cannot be read, such as `client.json`, or the ledger, for a run's output or cancel, cannot be read enough to tell |
 | `502` | the runner or the sink could not be reached or asked, the day key's words included; the laptop has no sink, for output |
 | `503` | too many viewers of `/v1/events` |
 
@@ -75,9 +77,10 @@ ledger, every week of it. A run from elsewhere, which only the sink knows,
 is not found.
 
 The time each request takes is that of its command: the sink gets 10
-seconds for `hoard` and `runs`, and `serve` asks afresh every time, with no
-cache. A viewer that wants a list at once asks with `sink=0`, then again
-without it.
+seconds for `hoard` and `runs`. `serve` builds every answer afresh, with no
+cache of its own; like `runs`, it reads an ending the sink gave from the
+ledger, where `runs` saved it, and does not ask for it again. A viewer that
+wants a list at once asks with `sink=0`, then again without it.
 
 ### `GET /v1/hoard`
 
@@ -105,12 +108,13 @@ first: see [Verdict](hoard-json.md#verdict).
 ### `GET /v1/runs/ID`
 
 ```json
-{"run":{"key":"6f1c0e2a9b7d4c3e","run_id":"r-00000000000000a1","runner":"alpha","state":"ended","submitted":"2026-12-15T14:01:02.000000000Z","started":"2026-12-15T14:01:03.500000000Z","ended":"2026-12-15T14:09:11.000000000Z","submit":{"repo_path":"/src/example","repo_key":"3b18e512dba79e4c8300dd08aeb37f8e728b8dad","snapshot":"9fceb02d0ae598e95dc970b74767f19372d61af8","image":"busybox","command":["just","check"],"limits":{"memory_bytes":2147483648,"cpu_millis":2000,"pids":1024},"client_version":"v0.1.0"},"end":{"state":"exited","reason":"Completed","exit_code":0,"from":"client"},"duration_seconds":487.5},"sink":{"name":"collector","asked":true,"answered":true,"day_key_busy":false}}
+{"run":{"key":"6f1c0e2a9b7d4c3e","run_id":"r-00000000000000a1","runner":"alpha","state":"ended","submitted":"2026-12-15T14:01:02.000000000Z","started":"2026-12-15T14:01:03.500000000Z","ended":"2026-12-15T14:09:11.000000000Z","submit":{"repo_path":"/src/example","repo_key":"3b18e512dba79e4c8300dd08aeb37f8e728b8dad","snapshot":"9fceb02d0ae598e95dc970b74767f19372d61af8","image":"busybox","command":["just","check"],"limits":{"memory_bytes":2147483648,"cpu_millis":2000,"pids":1024},"client_version":"v0.1.0"},"end":{"state":"Exited","reason":"Completed","exit_code":0,"from":"client"},"duration_seconds":487.5},"sink":{"name":"collector","asked":true,"answered":true,"day_key_busy":false}}
 ```
 
 The run is the one `runs` would list, found however old it is, joined with
-the sink as `runs` joins it: the sink is asked how it ended, and whether it
-is running, within 10 seconds. `sink` says how that went.
+the sink as `runs` joins it: within 10 seconds the sink is asked whether it
+is running and, unless the ledger already holds the sink's ending, how it
+ended. `sink` says how that went.
 
 ### `GET /v1/runs/ID/output`
 
@@ -134,12 +138,12 @@ are none.
 ```
 
 Cancels the run on the runner the ledger names, as `allmyram cancel` does.
-Cancelling a run that has ended does nothing, and is still `200`. A run
-whose sandbox the runner is still stopping gives `409`, with the runner's
-words:
+Cancelling a run that has ended and whose sandbox is stopped does nothing,
+and is still `200`. A run whose sandbox the runner is still stopping, ended
+or not, gives `409`, with the runner's words:
 
 ```json
-{"error":"alpha: run r-00000000000000a1 is not stopped yet: the warden could not stop it, and the runner keeps trying (details in the runner's log)"}
+{"error":"runner \"alpha\": run r-00000000000000a1 is not stopped yet: the warden could not stop it, and the runner keeps trying (details in the runner's log)"}
 ```
 
 Unlike `allmyram cancel`, `serve` never renews the runner's host
@@ -173,5 +177,5 @@ A WebSocket over plain HTTP/1.1, carrying the hoard as it changes.
 
 ## Not served
 
-TLS, a browser client, a fixed port, more than one config, and any write
-other than cancel.
+TLS, a browser client, a fixed default port (`--listen` can name one),
+more than one config, and any write other than cancel.

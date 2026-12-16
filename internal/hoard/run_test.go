@@ -270,6 +270,12 @@ func TestLedgerRunIDWithALedgerReadInPart(t *testing.T) {
 	if err := h.Cancel(context.Background(), "k1"); err != nil {
 		t.Errorf("Cancel(k1) = %v", err)
 	}
+	// A refused submit's ending says for sure the run never started.
+	appendLines(t, h, submitLine("k3", "alpha", "repo-a", testNow.Add(-time.Hour)),
+		clientEndLine("k3", "", "alpha", testNow.Add(-time.Hour), ledger.End{Reason: ledger.ReasonRefused, Detail: "no room"}))
+	if err := h.Cancel(context.Background(), "k3"); !errors.Is(err, ErrNeverStarted) {
+		t.Errorf("Cancel(k3) = %v; want ErrNeverStarted", err)
+	}
 	if got := f.cancels(); !slices.Equal(got, []cancelCall{{"alpha", rid(1)}}) {
 		t.Errorf("cancelled %v; want k1's run alone", got)
 	}

@@ -128,9 +128,10 @@ them are UTC, with the date when it is not the day of `time`:
 Read `problems` as words to show; test `verdict` and the fields themselves.
 A `quiet` runner is not a problem: one that sleeps when idle is quiet most of
 the day. Neither are the laptop's day key and client certificate, which last
-a day. A new day key takes Touch ID, from `allmyram renew-day-key` or a
-command such as `run`; `hoard`, `watch` and `serve` never get one, though
-they re-sign the client certificate from a day key that is still valid. A
+a day. A new day key takes the owner key's signature (Touch ID, set up as
+recommended in Secretive), from `allmyram renew-day-key` or a command such
+as `run`; `hoard`, `watch` and `serve` never get one, though they re-sign
+the client certificate from a day key that is still valid. A
 query stopped by an expired day key shows as the sink not answering, in
 words that name `allmyram renew-day-key`.
 
@@ -227,7 +228,9 @@ event.
   followed by a `run` event for each run that the latest heartbeat of a
   runner `client.json` lacks, as another laptop's runner, lists and that
   has not ended, `running` or `unknown`, even when its state is unchanged,
-  so a viewer following rule 2 below keeps it.
+  so a viewer following rule 2 below keeps it. A run of this laptop's
+  older than the 8 days of ledger `watch` holds is left out, as `watch`
+  leaves it out everywhere.
 - A `run` event has the fields `runs --json` would give that run at that
   moment: the ledger's `submit` when this laptop sent it, `elsewhere` when
   it did not, `live` while it runs, `end` once it has ended.

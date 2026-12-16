@@ -584,10 +584,11 @@ func (p *picture) trim() {
 	if now.Sub(p.lastTrim) < trimEvery {
 		return
 	}
-	defer p.trimHeld()
 	p.lastTrim = now
 	cutoff := now.Add(-pictureSpan)
+	// The held heartbeats do not change while the trim runs.
 	listed := p.listedRuns()
+	defer p.trimHeld(listed)
 	for id, at := range p.endedElsewhere {
 		// An ending a held heartbeat still lists, as one of a runner gone
 		// offline, is kept: forgotten, the run would show as live again.
@@ -635,9 +636,8 @@ func (p *picture) dropRuns(old map[int]bool) {
 }
 
 // trimHeld forgets what was sent of runs the picture no longer holds lines
-// of and no runner's latest heartbeat lists.
-func (p *picture) trimHeld() {
-	listed := p.listedRuns()
+// of and no runner's latest heartbeat lists: those listed.
+func (p *picture) trimHeld(listed map[string]bool) {
 	for id, r := range p.held {
 		if i, ok := p.byID[r.RunID]; ok && viewerIdentity(p.runs[i]) == id {
 			continue

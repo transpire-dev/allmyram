@@ -61,8 +61,10 @@ func runWithID(runs []Run, id string) (Run, bool) {
 // ledgerRunID is the runner and run ID of the ledger's run whose key or run
 // ID is id: ErrNoSuchRun when there is none, ErrNeverStarted when it has
 // no run ID, and the ledger's error when it cannot be read at all. When
-// part of the ledger could not be read and gives neither, the answer is not
-// known, and the error says what was not read instead.
+// part of the ledger could not be read, a run not found, or one with no
+// run ID and no ending, may have its run ID in that part: the error then
+// says what was not read, with neither sentinel. An ending with no run ID,
+// as of a refused submit, settles it whatever was not read.
 func (h *Hoard) ledgerRunID(id string) (runnerName, runID string, err error) {
 	lines, skipped, unread, err := ledger.Open(h.dir).Read(time.Time{})
 	if err != nil {
@@ -80,7 +82,11 @@ func (h *Hoard) ledgerRunID(id string) (runnerName, runID string, err error) {
 			continue
 		}
 		if r.RunID == "" {
-			return "", "", unsure(fmt.Errorf("run %s: %w", id, ErrNeverStarted))
+			never := fmt.Errorf("run %s: %w", id, ErrNeverStarted)
+			if r.State == ledger.StateEnded {
+				return "", "", never
+			}
+			return "", "", unsure(never)
 		}
 		return r.Runner, r.RunID, nil
 	}
@@ -99,8 +105,9 @@ type Output struct {
 // Output is the output of the run whose key or run ID is id, from the
 // offsets stdout and stderr on, as the sink's output query gives it for the
 // run's run ID: ErrNoSuchRun or ErrNeverStarted when the ledger gives no
-// run ID, ErrNoSink when the laptop has none, and the sink's error when it
-// does not answer. A negative offset is refused before anything is asked.
+// run ID (or, with part of the ledger unread, an error saying so; see
+// ledgerRunID), ErrNoSink when the laptop has none, and the sink's error
+// when it does not answer. A negative offset is refused before anything is asked.
 // It never prompts. The caller's ctx bounds the time it takes.
 func (h *Hoard) Output(ctx context.Context, id string, stdout, stderr int64) (Output, error) {
 	if stdout < 0 || stderr < 0 {
@@ -143,7 +150,8 @@ func (h *Hoard) Output(ctx context.Context, id string, stdout, stderr int64) (Ou
 // names, as `allmyram cancel` does, but through the Laptop's CancelRun,
 // which never prompts: with no usable day key it fails with the error the
 // queries give. ErrNoSuchRun or ErrNeverStarted when the ledger gives no
-// run ID; ErrStillStopping, with the runner's words, when the runner is
+// run ID (or, with part of the ledger unread, an error saying so; see
+// ledgerRunID); ErrStillStopping, with the runner's words, when the runner is
 // still stopping the run's sandbox. Cancelling a run that has ended does
 // nothing.
 func (h *Hoard) Cancel(ctx context.Context, id string) error {
