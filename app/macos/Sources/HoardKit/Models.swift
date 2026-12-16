@@ -35,8 +35,8 @@ extension KeyedDecodingContainer {
 
 // MARK: lists sent as null when empty
 
-/// An array the JSON may send as `null` or leave out when it is empty, as
-/// Go does for a nil slice: `Health.runners` of a laptop with no runner.
+/// An array Go sends as `null` when it is empty, as `Health.runners` of a
+/// laptop with no runner. The key must be there.
 @propertyWrapper
 public struct NullAsEmpty<Element: Codable & Hashable & Sendable>: Codable, Hashable, Sendable {
     public var wrappedValue: [Element]
@@ -48,12 +48,6 @@ public struct NullAsEmpty<Element: Codable & Hashable & Sendable>: Codable, Hash
     public func encode(to encoder: Encoder) throws {
         var c = encoder.singleValueContainer()
         try c.encode(wrappedValue)
-    }
-}
-
-extension KeyedDecodingContainer {
-    public func decode<T>(_ type: NullAsEmpty<T>.Type, forKey key: Key) throws -> NullAsEmpty<T> {
-        try decodeIfPresent(type, forKey: key) ?? NullAsEmpty()
     }
 }
 
@@ -121,7 +115,7 @@ public struct Verdict: RawRepresentable, Codable, Hashable, Sendable, CustomStri
 
 public struct RunList: Codable, Hashable, Sendable {
     /// Newest first.
-    @NullAsEmpty public var runs: [Run]
+    public var runs: [Run]
     public var ledger: LedgerStatus
     public var sink: SinkStatus
 }
@@ -130,7 +124,7 @@ public struct LedgerStatus: Codable, Hashable, Sendable {
     /// Why the ledger could not be read at all.
     public var error: String?
     public var skippedLines: Int
-    @NullAsEmpty public var unreadFiles: [String]
+    public var unreadFiles: [String]
     /// Why an ending the sink gave could not be written to the ledger.
     public var cacheError: String?
 }
@@ -278,7 +272,7 @@ public struct RunnerHealth: Codable, Hashable, Sendable, Identifiable {
     public var lastHeartbeat: APITime?
     public var ageSeconds: Double?
     public var hoardableBytes: Int64?
-    @NullAsEmpty public var activeRuns: [ActiveRun]
+    public var activeRuns: [ActiveRun]
     public var hostCert: Cert
 
     public var id: String { name }

@@ -122,6 +122,15 @@ import Testing
         }
     }
 
+    @Test func refusesANullOrMissingListThatMustBeThere() {
+        #expect(throws: (any Error).self) {
+            try Fixture.decode(RunList.self, #"{"runs":null,"ledger":{"skipped_lines":0,"unread_files":[]},"sink":{"asked":false,"answered":false,"day_key_busy":false}}"#)
+        }
+        #expect(throws: (any Error).self) {
+            try Fixture.decode(Health.self, Fixture.health().replacingOccurrences(of: #""runners":["#, with: #""x":["#))
+        }
+    }
+
     @Test func decodesARunnerTheSinkDidNotAnswerFor() throws {
         let json = #"""
         {"name":"charlie","state":null,"last_heartbeat":null,"age_seconds":null,"hoardable_bytes":null,

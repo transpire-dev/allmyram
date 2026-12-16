@@ -44,12 +44,6 @@ public final class HoardStore {
     /// What the stream changed since `beginRunList`, in order, done again
     /// over the list when it comes, since the list was asked for before.
     @ObservationIgnored private var sinceListAsked: [StreamStep]?
-    /// When the last snapshot was sent: a run that ended after it ended
-    /// while the stream was open, and its event is still to be told of.
-    @ObservationIgnored private var snapshotTime: APITime?
-    /// When each runner's latest `runner` event since the last snapshot was
-    /// sent, so a slower `GET /v1/hoard` does not undo it.
-    @ObservationIgnored private var runnerEventTimes: [String: APITime] = [:]
 
     private enum StreamStep {
         case run(Run)
@@ -63,12 +57,10 @@ public final class HoardStore {
     @discardableResult
     public func apply(_ event: Event) -> [Notice] {
         switch event {
-        case .snapshot(let t, let h):
+        case .snapshot(_, let h):
             freshness = .live
-            snapshotTime = t
-            runnerEventTimes = [:]
             return takeHealth(h)
-        case .runner(let t, let r):
+        case .runner(_, let r):
             // Rule 3. serve sends a snapshot first, so health is set; a
             // runner before it has nothing to join and waits for it.
             guard var h = health else { return [] }
@@ -78,7 +70,6 @@ public final class HoardStore {
                 h.runners.append(r)
             }
             health = h
-            runnerEventTimes[r.name] = t
             refreshLive(from: r)
             sortRuns()
             return []
@@ -97,20 +88,16 @@ public final class HoardStore {
         }
     }
 
-    /// Takes a whole `Health` from `GET /v1/hoard`. One older than the
-    /// `Health` held is ignored, and a runner whose `runner` event was sent
-    /// after this one was asked for is kept as that event gave it.
+    /// Takes a whole `Health` from `GET /v1/hoard`, only while the stream
+    /// gives none: before its first snapshot, or with `serve` lost. While
+    /// the stream is open its events are newer than any answer, which may
+    /// have been asked for before them, so the answer is ignored.
     @discardableResult
     public func applyHealth(_ h: Health) -> [Notice] {
-        if let held = health, h.time < held.time { return [] }
-        var merged = h
-        for (i, r) in merged.runners.enumerated() {
-            if let t = runnerEventTimes[r.name], t > h.time,
-               let newer = health?.runners.first(where: { $0.name == r.name }) {
-                merged.runners[i] = newer
-            }
+        switch freshness {
+        case .waiting, .serveLost: return takeHealth(h)
+        case .live, .sinkLost: return []
         }
-        return takeHealth(merged)
     }
 
     /// Rule 2, and the verdict's notice.
@@ -141,8 +128,7 @@ public final class HoardStore {
     /// and runs from elsewhere stay.
     ///
     /// What the stream changed since `beginRunList` is done again on top.
-    /// No run of the list that ended before the last snapshot is told of,
-    /// then or later, unless the stream saw it in flight.
+    /// Nothing in the list is told of: notices come from events alone.
     public func applyRunList(_ list: RunList) {
         let withSink = list.sink.answered
         let ids = Set(list.runs.map(\.id))
@@ -158,7 +144,6 @@ public final class HoardStore {
             }
             put(r)
         }
-        Notifier.settle(list.runs, endedBy: snapshotTime, state: &notifier)
         for step in sinceListAsked ?? [] {
             switch step {
             case .run(let r): put(r)
@@ -210,12 +195,13 @@ public final class HoardStore {
     }
 
     private func sortRuns() {
+        // As `runs` orders: newest first, then by run ID, then by key.
         runs = runsByID.values.sorted { a, b in
             switch (a.earliest, b.earliest) {
             case let (x?, y?) where x != y: return x > y
             case (_?, nil): return true
             case (nil, _?): return false
-            default: return a.id < b.id
+            default: return (a.runId ?? "", a.key ?? "") < (b.runId ?? "", b.key ?? "")
             }
         }
     }

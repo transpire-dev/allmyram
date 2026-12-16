@@ -115,6 +115,13 @@ import Testing
         #expect(store.freshness == .live)
     }
 
+    @Test func ordersRunsOfOneTimeByRunIdThenKey() throws {
+        try apply(Fixture.runEvent(#"{"key":"a","run_id":"r-2","state":"started","submitted":"2026-12-15T10:00:00Z"}"#))
+        try apply(Fixture.runEvent(#"{"key":"b","run_id":"r-1","state":"started","submitted":"2026-12-15T10:00:00Z"}"#))
+        try apply(Fixture.runEvent(#"{"key":"c","state":"no_reply","submitted":"2026-12-15T10:00:00Z"}"#))
+        #expect(store.runs.map(\.id) == ["c", "b", "a"])
+    }
+
     @Test func listsRunsNewestFirst() throws {
         try apply(Fixture.runEvent(#"{"key":"old","state":"no_reply","submitted":"2026-12-15T10:00:00.000000001Z"}"#))
         try apply(Fixture.runEvent(#"{"key":"new","state":"no_reply","submitted":"2026-12-15T10:00:00.000000002Z"}"#))
@@ -148,10 +155,13 @@ import Testing
         #expect(r.runId == "r-5")
     }
 
-    @Test func runsReadAsHistoryAreNeverToldOf() throws {
+    @Test func aRunListIsNeverToldOfButALaterEventIs() throws {
+        // The stream sends no history, so an ending event after the list is
+        // news, though the list, asked for at the same time, had it.
         store.beginRunList()
         store.applyRunList(try Fixture.decode(RunList.self, Fixture.runList)) // k-ended failed
         let again = try run(Fixture.endedRun)
+        #expect(store.apply(.run(time: again.ended!, run: again)).count == 1)
         #expect(store.apply(.run(time: again.ended!, run: again)).isEmpty)
     }
 
@@ -168,15 +178,24 @@ import Testing
         #expect(try apply(Fixture.runEvent(ended)).count == 1)
     }
 
-    @Test func ignoresHealthOlderThanWhatItHolds() throws {
-        // A GET /v1/hoard asked before a newer snapshot answers after it.
-        let newer = Fixture.health(verdict: "ok", problems: [])
-            .replacingOccurrences(of: #""time":"2026-12-15T14:07:00.250000000Z""#, with: #""time":"2026-12-15T14:08:00Z""#)
-        try apply(Fixture.snapshot(newer))
-        let older = try Fixture.decode(Health.self, Fixture.health(verdict: "wrong", problems: ["expired"]))
-        #expect(store.applyHealth(older).isEmpty)
+    @Test func takesHealthFromAGetOnlyWhileTheStreamGivesNone() throws {
+        let wrong = try Fixture.decode(Health.self, Fixture.health(verdict: "wrong", problems: ["expired"]))
+        // Before the first snapshot. The first verdict seen is not told of.
+        #expect(store.applyHealth(wrong).isEmpty)
+        #expect(store.verdict == .wrong)
+        #expect(store.freshness == .waiting)
+        // While the stream is open, a GET asked before a newer snapshot may
+        // answer after it, so its answer is ignored.
+        try apply(Fixture.snapshot(Fixture.health(verdict: "ok", problems: [])))
+        #expect(store.applyHealth(wrong).isEmpty)
         #expect(store.verdict == .ok)
-        #expect(store.health?.time.text == "2026-12-15T14:08:00Z")
+        try apply(Fixture.disconnected)
+        #expect(store.applyHealth(wrong).isEmpty)
+        #expect(store.verdict == .ok)
+        // With serve lost, the answer of a new serve is the newest there is.
+        store.serveLost("gone")
+        #expect(store.applyHealth(wrong) == [.verdictChanged(.wrong, problems: ["expired"])])
+        #expect(store.verdict == .wrong)
     }
 
     static let noSinkList = #"""
@@ -235,20 +254,6 @@ import Testing
         #expect(try apply(Fixture.runEvent(ended)).count == 1)
     }
 
-    @Test func healthAskedForBeforeARunnerEventKeepsThatRunner() throws {
-        try apply(Fixture.snapshot())
-        // bravo comes up at 14:08 with a run; a GET /v1/hoard asked at
-        // 14:07:30 answers after, with bravo still quiet.
-        let up = Fixture.runner("bravo", state: "up", activeRunIds: ["r-2"])
-        try apply(#"{"type":"runner","time":"2026-12-15T14:08:00Z","runner":\#(up)}"#)
-        try apply(Fixture.runEvent(#"{"run_id":"r-2","runner":"bravo","state":"running","elsewhere":true,"live":{"seen":"2026-12-15T14:08:00Z","age_seconds":1,"memory_bytes":1,"cpu_seconds":1}}"#))
-        let slow = Fixture.health().replacingOccurrences(of: #""time":"2026-12-15T14:07:00.250000000Z""#, with: #""time":"2026-12-15T14:07:30Z""#)
-        store.applyHealth(try Fixture.decode(Health.self, slow))
-        #expect(store.health?.time.text == "2026-12-15T14:07:30Z")
-        #expect(store.health?.runners.first { $0.name == "bravo" }?.state == .up)
-        #expect(store.runs.contains { $0.id == "r-2" })
-    }
-
     @Test func aRunnerEventBringsItsRunsFiguresUpToDate() throws {
         try apply(Fixture.snapshot())
         try apply(Fixture.runEvent(Fixture.runningElsewhere)) // seen 14:06:59.85, 1 MiB
@@ -271,13 +276,11 @@ import Testing
         #expect(try apply(line).isEmpty)
     }
 
-    @Test func tellsOfAVerdictChangeFromASnapshotOrFromHealth() throws {
+    @Test func tellsOfAVerdictChangeFromASnapshot() throws {
         try apply(Fixture.snapshot(Fixture.health(verdict: "ok", problems: [])))
         let n = try apply(Fixture.snapshot(Fixture.health(verdict: "wrong", problems: ["charlie is lost"])))
         #expect(n == [.verdictChanged(.wrong, problems: ["charlie is lost"])])
-        let h = try Fixture.decode(Health.self, Fixture.health(verdict: "attention", problems: ["x"]))
-        #expect(store.applyHealth(h) == [.verdictChanged(.attention, problems: ["x"])])
-        #expect(store.verdict == .attention)
-        #expect(store.health == h)
+        #expect(store.verdict == .wrong)
+        #expect(store.problems == ["charlie is lost"])
     }
 }

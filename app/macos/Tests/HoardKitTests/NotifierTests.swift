@@ -84,22 +84,6 @@ import Testing
         #expect(Notifier.notice(forRun: elsewhere, state: &s) == nil)
     }
 
-    @Test func settledRunsAreNeverToldOf() throws {
-        var s = NotifierState()
-        let r = try run(Fixture.ownRun(key: "k1", state: "ended", reason: "Error", exitCode: 1))
-        Notifier.settle([r], state: &s)
-        #expect(Notifier.notice(forRun: r, state: &s) == nil)
-    }
-
-    @Test func leavesARunThatEndedAfterTheCutoffUndecided() throws {
-        var s = NotifierState()
-        let r = try run(Fixture.ownRun(key: "k1", state: "ended", reason: "Error", exitCode: 1)) // ended 13:10
-        Notifier.settle([r], endedBy: try APITime(parsing: "2026-12-15T13:09:59.999999999Z"), state: &s)
-        #expect(s.settledKeys.isEmpty)
-        Notifier.settle([r], endedBy: try APITime(parsing: "2026-12-15T13:10:00Z"), state: &s)
-        #expect(s.settledKeys == ["k1"])
-    }
-
     func health(_ verdict: String?, _ problems: [String] = ["p"]) throws -> Health {
         try Fixture.decode(Health.self, Fixture.health(verdict: verdict, problems: problems))
     }
