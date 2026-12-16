@@ -59,7 +59,9 @@ const installWhen = `on an Apple-silicon Mac, as its owner (never root or sudo),
 
 With --join it joins the owner's hoard by invite, as allmyram-warden install --join does on Linux: run allmyram invite on the laptop, paste the invite here when asked (or give it as one line of stdin), compare the fingerprint shown here with the laptop's, and approve on the laptop. The join keeps the host certificate, the revocations and trust.json (owner key, allowed client node keys) in that directory. Without a join (now or on an earlier run) it installs everything but the agent, says what to do next, and exits 2.
 
-Exit status: 0 when the self-check passed; 1 when anything failed, including the join, the self-check (after the runner rebuilt the VM and checked again), the agent stopping, or no verdict in 5 minutes (after the VM image is ready); 2 when the runner awaits a join. See docs/how-to/add-a-mac-runner.md, which also says how to undo it.`
+Exit status: 0 when the self-check passed; 1 when anything failed, including the join, the self-check (after the runner rebuilt the VM and checked again), the agent stopping, or no verdict in 5 minutes (after the VM image is ready); 2 when the runner awaits a join. See docs/how-to/add-a-mac-runner.md, which also says how to undo it.
+
+With --role sink it installs or upgrades the sink instead, which collects the runners' telemetry, apart from any runner on this Mac: it copies this binary into ~/Library/Application Support/allmyram-sink, which keeps the sink's name, its state (state/) and the telemetry (data/), writes the LaunchAgent name.allmyram.sink, logging to ~/Library/Logs/allmyram-sink/sink.log, restarts it and waits up to 2 minutes for it to collect. The sink runs the DuckDB CLI it finds on its PATH (Homebrew's directories, then the system's) to answer the laptop's queries; without one it collects anyway, and install warns. Its --join takes an invite from allmyram invite --sink. Exit status: 0 when the sink collects; 1 on a failure; 2 when it awaits a join. See docs/how-to/collect-telemetry-with-a-sink.md.`
 
 // installInputs are the flags given to `allmyram install`.
 type installInputs struct {
@@ -129,6 +131,8 @@ func runInstall(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs.BoolVar(&in.join, "join", false, "join the owner's hoard by invite from allmyram invite on the laptop, read from the terminal or one line of stdin; not stored: pass it on every join and rejoin")
 	fs.StringVar(&in.hostKey, "host-key", "", "use this host private key `file` (and its public half, FILE.pub) instead of the one install generates; a new key drops the stored host certificate, so the runner must join again")
 	fs.StringVar(&in.registries, "registries", "", "the owner's registry allowlist `file`, one host[:port] per line (# comments allowed), given to the VM's warden; without one the warden's defaults apply")
+	var role string
+	fs.StringVar(&role, "role", "runner", "what this Mac does for the owner: runner, or sink to collect the runners' telemetry (which takes only --name and --join). Not stored: a sink's every install, upgrades included, passes --role sink")
 	// For tests: write every file but never call launchctl or wait.
 	noLaunchd := fs.Bool("no-launchd", false, "")
 	hideFlags(fs, installWhen, stderr, "no-launchd")
@@ -143,20 +147,17 @@ func runInstall(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "allmyram install: %v\n", err)
 		return 1
 	}
+	switch role {
+	case "runner":
+	case "sink":
+		return runSinkInstall(fs, in, *noLaunchd, stdin, stdout, stderr)
+	default:
+		return fail(fmt.Errorf("--role must be runner or sink, got %q", role))
+	}
 
-	// The invite comes before anything else, so a bad paste fails before
-	// anything changes. It is read, never taken as an argument, so ps and
-	// shell history cannot show it.
-	var inv *join.Invite
-	if in.join {
-		if stdinIsTerminal() {
-			fmt.Fprint(stderr, "Invite: ")
-		}
-		v, err := hosttrust.CheckInvite(stdin)
-		if err != nil {
-			return fail(fmt.Errorf("%v; run allmyram invite on the laptop and paste the invite it prints", err))
-		}
-		inv = &v
+	inv, err := readInstallInvite(in.join, stdin, stderr, "allmyram invite")
+	if err != nil {
+		return fail(err)
 	}
 
 	home, err := os.UserHomeDir()
@@ -171,7 +172,7 @@ func runInstall(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	for _, w := range plan.warnings {
 		fmt.Fprintf(stdout, "warning: %s\n", w)
 	}
-	agent := launchAgentService{domain: fmt.Sprintf("gui/%d", os.Getuid())}
+	agent := runnerAgent()
 	if !*noLaunchd {
 		// Nothing below may rewrite the runner's binary, config or trust
 		// while it runs.
@@ -239,6 +240,24 @@ func runInstall(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 1
 	}
 	return 0
+}
+
+// readInstallInvite reads the invite when wanted, nil otherwise. It
+// comes before anything else, so a bad paste fails before anything changes.
+// It is read, never taken as an argument, so ps and shell history cannot
+// show it. invite is the laptop's command that makes one.
+func readInstallInvite(wanted bool, stdin io.Reader, stderr io.Writer, invite string) (*join.Invite, error) {
+	if !wanted {
+		return nil, nil
+	}
+	if stdinIsTerminal() {
+		fmt.Fprint(stderr, "Invite: ")
+	}
+	v, err := hosttrust.CheckInvite(stdin)
+	if err != nil {
+		return nil, fmt.Errorf("%v; run %s on the laptop and paste the invite it prints", err, invite)
+	}
+	return &v, nil
 }
 
 // hideFlags makes fs's -h text leave out the flags named.
@@ -501,17 +520,23 @@ func writeLaunchAgent(l installLayout) error {
 	if err != nil {
 		return err
 	}
-	tmp := l.plist() + ".new"
+	return writePlist(l.plist(), b)
+}
+
+// writePlist writes the plist b to path, checked by plutil first when it is
+// there, so a plist launchd can't read never replaces a working one.
+func writePlist(path string, b []byte) error {
+	tmp := path + ".new"
 	if err := os.WriteFile(tmp, b, 0o644); err != nil {
 		return err
 	}
 	if plutil, err := exec.LookPath("plutil"); err == nil {
 		if out, err := exec.Command(plutil, "-lint", tmp).CombinedOutput(); err != nil {
 			os.Remove(tmp)
-			return fmt.Errorf("the rendered plist does not parse (%s unchanged): %v: %s", l.plist(), err, bytes.TrimSpace(out))
+			return fmt.Errorf("the rendered plist does not parse (%s unchanged): %v: %s", path, err, bytes.TrimSpace(out))
 		}
 	}
-	return os.Rename(tmp, l.plist())
+	return os.Rename(tmp, path)
 }
 
 // printNextSteps tells the owner how to join the runner.
@@ -609,13 +634,22 @@ func xmlText(s string) (string, error) {
 	return b.String(), err
 }
 
-// launchAgentService runs launchctl on the runner's agent in domain, the
-// owner's gui/<uid>.
-type launchAgentService struct{ domain string }
+// launchAgentService runs launchctl on the agent label in domain, the
+// owner's gui/<uid>. stopNote says what the agent does on its way down.
+type launchAgentService struct{ domain, label, stopNote string }
+
+// runnerAgent is the runner's agent in the owner's domain.
+func runnerAgent() launchAgentService {
+	return launchAgentService{
+		domain:   fmt.Sprintf("gui/%d", os.Getuid()),
+		label:    launchAgentLabel,
+		stopNote: "it stops the VM first, up to 2 minutes",
+	}
+}
 
 const launchctl = "/bin/launchctl"
 
-func (s launchAgentService) target() string { return s.domain + "/" + launchAgentLabel }
+func (s launchAgentService) target() string { return s.domain + "/" + s.label }
 
 // loaded reports whether launchd knows the agent.
 func (s launchAgentService) loaded() bool {
@@ -623,27 +657,27 @@ func (s launchAgentService) loaded() bool {
 }
 
 // stop takes the agent down and waits until launchd has dropped it: on the
-// way down the runner stops its runs and the VM, and a bootstrap before it
-// has finished fails.
+// way down the runner stops its runs and the VM, and a bootstrap before an
+// agent has finished fails.
 func (s launchAgentService) stop(stdout io.Writer) error {
 	if !s.loaded() {
 		return nil
 	}
-	fmt.Fprintln(stdout, "stopping the running agent (it stops the VM first, up to 2 minutes)")
+	fmt.Fprintf(stdout, "stopping the running agent %s (%s)\n", s.label, s.stopNote)
 	// The wait below is the check: bootout can fail for an agent already
 	// on its way out.
 	exec.Command(launchctl, "bootout", s.target()).Run()
 	deadline := time.Now().Add(agentStopLimit)
 	for s.loaded() {
 		if time.Now().After(deadline) {
-			return fmt.Errorf("%s is still loaded %v after bootout", launchAgentLabel, agentStopLimit)
+			return fmt.Errorf("%s is still loaded %v after bootout", s.label, agentStopLimit)
 		}
 		time.Sleep(time.Second)
 	}
 	return nil
 }
 
-// start loads the agent from plist; RunAtLoad starts the runner.
+// start loads the agent from plist; RunAtLoad starts it.
 func (s launchAgentService) start(plist string) error {
 	if out, err := exec.Command(launchctl, "bootstrap", s.domain, plist).CombinedOutput(); err != nil {
 		return fmt.Errorf("launchctl bootstrap %s %s: %v: %s; the agent needs a logged-in graphical session (not plain ssh)", s.domain, plist, err, bytes.TrimSpace(out))

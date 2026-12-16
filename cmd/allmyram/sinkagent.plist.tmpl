@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- The Mac sink's LaunchAgent, written by the install of role sink.
+     It runs the sink as deploy/linux/allmyram-sink.service does on Linux. -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>{{xml .Label}}</string>
+	<!-- 10737418240 bytes is 10 GiB; the oldest files go first. Telemetry
+	     also expires after 30 days, the sink's default retention. -->
+	<key>ProgramArguments</key>
+	<array>
+		<string>{{xml .Binary}}</string>
+		<string>sink</string>
+		<string>--name</string>
+		<string>{{xml .Name}}</string>
+		<string>--state-dir</string>
+		<string>{{xml .StateDir}}</string>
+		<string>--dir</string>
+		<string>{{xml .DataDir}}</string>
+		<string>--max-bytes</string>
+		<string>10737418240</string>
+	</array>
+	<!-- The sink looks for the DuckDB CLI on this PATH at each query:
+	     Homebrew's directories first, so a `brew install duckdb` done after
+	     the install is found without one. -->
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PATH</key>
+		<string>{{xml .Path}}</string>
+	</dict>
+	<key>WorkingDirectory</key>
+	<string>{{xml .Root}}</string>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>StandardOutPath</key>
+	<string>{{xml .Log}}</string>
+	<key>StandardErrorPath</key>
+	<string>{{xml .Log}}</string>
+</dict>
+</plist>

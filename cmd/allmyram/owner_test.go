@@ -116,7 +116,7 @@ func TestInitReportsDroppedRunners(t *testing.T) {
 	if !strings.Contains(out, "smaug") || !strings.Contains(out, "rejoin") || !strings.Contains(out, "`allmyram invite --config "+laptopdir.ShellWord(configPath)+"`") {
 		t.Errorf("init --new-owner output %q should say smaug must rejoin, with `allmyram invite` for this config", out)
 	}
-	if !strings.Contains(out, "dropped sinks") || !strings.Contains(out, "collector") || !strings.Contains(out, "`allmyram invite --config "+laptopdir.ShellWord(configPath)+" --sink`") || !strings.Contains(out, "sudo allmyram-warden install --role sink --name NAME --join") || strings.Contains(out, "join --sink") {
+	if !strings.Contains(out, "dropped sinks") || !strings.Contains(out, "collector") || !strings.Contains(out, "`allmyram invite --config "+laptopdir.ShellWord(configPath)+" --sink`") || !strings.Contains(out, "`sudo allmyram-warden install --role sink --name NAME --join` (`allmyram install --role sink --name NAME --join` on a Mac)") || strings.Contains(out, "join --sink") {
 		t.Errorf("init --new-owner output %q should say the sink collector must rejoin", out)
 	}
 }
@@ -594,7 +594,7 @@ func TestInviteOutputNamesSink(t *testing.T) {
 	out.Reset()
 	errb.Reset()
 	if code := reportInvite("", collector, fmt.Errorf("lost: %w", join.ErrAckLost), &out, &errb); code != 0 ||
-		!strings.Contains(errb.String(), "If allmyram-warden install on collector did not finish, run `allmyram invite --sink` and `sudo allmyram-warden install --role sink --name collector --join` again.") {
+		!strings.Contains(errb.String(), "If the install on collector did not finish, run `allmyram invite --sink` and `sudo allmyram-warden install --role sink --name collector --join` (`allmyram install --role sink --name collector --join` on a Mac) again.") {
 		t.Errorf("ack lost: code=%d stderr=%q", code, errb.String())
 	}
 
@@ -682,7 +682,7 @@ func TestPushReportWarnsOfSinkRecordFailures(t *testing.T) {
 // install command, which is what runs the join on the sink.
 func TestInviteOutputNamesTheInstallCommand(t *testing.T) {
 	out := inviteOutput(true, join.Invite{})
-	if !strings.Contains(out, "sudo allmyram-warden install --role sink --name NAME --join") || strings.Contains(out, "join --sink") || !strings.HasSuffix(out, "\n"+join.Invite{}.String()+"\n") {
+	if !strings.Contains(out, "`sudo allmyram-warden install --role sink --name NAME --join` (`allmyram install --role sink --name NAME --join` on a Mac)") || strings.Contains(out, "join --sink") || !strings.HasSuffix(out, "\n"+join.Invite{}.String()+"\n") {
 		t.Errorf("invite --sink output = %q", out)
 	}
 }

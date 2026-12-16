@@ -67,6 +67,21 @@ number means anything else.
   behind. `follow` needs no DuckDB. An older laptop is unaffected, and a
   laptop that follows an older sink is told the sink is too old.
 
+- **The sink runs on a Mac.** `allmyram install --role sink --name NAME
+  --join` installs it as your LaunchAgent `name.allmyram.sink`, with no
+  `sudo`, so a hoard of Macs alone has a sink. It keeps its own copy of
+  `allmyram`, its state and its telemetry in
+  `~/Library/Application Support/allmyram-sink` and logs to
+  `~/Library/Logs/allmyram-sink/sink.log`, apart from a runner on the same
+  Mac: installing, upgrading or removing either leaves the other alone. It
+  finds DuckDB in Homebrew's directories. Upgrade it with
+  `allmyram install --role sink`; `just upgrade-runner` does not. It needs
+  its own Local Network allowance, and a Mac that stays awake and logged
+  in. See [How to collect telemetry with a
+  sink](docs/how-to/collect-telemetry-with-a-sink.md#add-the-sink-on-a-mac).
+- Messages that told you to run `allmyram-warden install --role sink` now
+  name the Mac's command beside it.
+
 ## v0.1.2 (2026-12-10)
 
 No message between machines changed in a way an older node cannot read.

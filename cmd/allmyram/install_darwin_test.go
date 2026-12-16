@@ -109,7 +109,8 @@ func newJoinOwner(t *testing.T) joinOwner {
 }
 
 // joinOverPipe makes install join through a pipe to h's laptop, which
-// approves, in place of tailcat, for the rest of the test. Everything else
+// approves, in place of tailcat, for the rest of the test. The laptop
+// invited the role the install joins as. Everything else
 // is the join the Linux installer's `allmyram join` runs.
 func joinOverPipe(t *testing.T, h joinOwner) {
 	t.Helper()
@@ -118,7 +119,7 @@ func joinOverPipe(t *testing.T, h joinOwner) {
 		if p.Owner, p.Revocations, err = previousTrust(trustFile, stateDir, p.Role, stderr); err != nil {
 			return nil, err
 		}
-		laptop := &laptopSide{inv: h.inv, priv: h.priv, owner: h.owner, revs: trust.NewRevocations(h.owner.PublicKey())}
+		laptop := &laptopSide{role: p.Role, inv: h.inv, priv: h.priv, owner: h.owner, revs: trust.NewRevocations(h.owner.PublicKey())}
 		laptopConn, runnerConn := net.Pipe()
 		runnerNode := key.NewNode().Public()
 		done := make(chan struct{})

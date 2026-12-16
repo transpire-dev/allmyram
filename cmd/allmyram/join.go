@@ -40,7 +40,7 @@ const (
 )
 
 func runJoin(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	fs := newFlagSet("join", "on a runner, from `allmyram-warden install --join`, which runs it as allmyram-runner. It reads the invite on stdin, connects to the laptop, and shows the fingerprint to compare with the laptop's on stderr, with its progress. Once the owner approves, it saves the host certificate and revocations in the state directory and writes the signed trust bundle on stdout, for the installer. With --sink it joins this machine as the sink instead, from an invite made by `allmyram invite --sink`: there is no root step, and it keeps everything, trust.json and its keys included, in the state directory.", stderr)
+	fs := newFlagSet("join", "on a runner, from `allmyram-warden install --join`, which runs it as allmyram-runner. It reads the invite on stdin, connects to the laptop, and shows the fingerprint to compare with the laptop's on stderr, with its progress. Once the owner approves, it saves the host certificate and revocations in the state directory and writes the signed trust bundle on stdout, for the installer. With --sink it joins this machine as the sink instead, from an invite made by `allmyram invite --sink` (on a Mac, `allmyram install --role sink --name NAME --join` joins in its own process instead): there is no root step, and it keeps everything, trust.json and its keys included, in the state directory.", stderr)
 	sink := fs.Bool("sink", false, "join as the sink, which collects the runners' telemetry: it makes its host key (host_key) and tailcat keys (tailcat-key.json, tailcat-client.json) in the state directory if missing, and writes trust.json there itself; --host-key and --trust-file do not apply")
 	name := fs.String("name", "", "this runner's (or sink's) name, a DNS label")
 	hostKeyPath := fs.String("host-key", "", "the runner's SSH host private key")
@@ -266,7 +266,7 @@ func previousTrust(trustFile, stateDir string, role trust.Role, stderr io.Writer
 	unusable := func(path string, err error) error {
 		again := "`sudo allmyram-warden install --join` (`allmyram install --join` on a Mac)"
 		if role == trust.RoleSink {
-			again = "`" + sinkInstallCommand("NAME") + "`"
+			again = sinkInstallCommand("NAME")
 		}
 		return fmt.Errorf("%s: %w; move it aside and rerun %s", path, err, again)
 	}
@@ -300,16 +300,17 @@ func previousTrust(trustFile, stateDir string, role trust.Role, stderr io.Writer
 	return owner, revs, nil
 }
 
-// sinkInstallCommand is the command a person runs on a sink's host to
-// install and join it; it runs `allmyram join --sink` itself.
+// sinkInstallCommand names, quoted, the commands a person runs on a sink's
+// host to install and join it, on Linux and on a Mac; each runs the sink's
+// join itself.
 func sinkInstallCommand(name string) string {
-	return "sudo allmyram-warden install --role sink --name " + name + " --join"
+	return "`sudo allmyram-warden install --role sink --name " + name + " --join` (`allmyram install --role sink --name " + name + " --join` on a Mac)"
 }
 
 // rejoinAdvice is what to do when the laptop never confirmed a join.
 func rejoinAdvice(role trust.Role, name string) string {
 	if role == trust.RoleSink {
-		return "run `allmyram invite --sink` and `" + sinkInstallCommand(name) + "` again"
+		return "run `allmyram invite --sink` and " + sinkInstallCommand(name) + " again"
 	}
 	return "run `allmyram invite` and `allmyram-warden install --join` again (`allmyram install --join` on a Mac)"
 }

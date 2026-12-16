@@ -201,7 +201,10 @@ allmyram-vX.Y.Z-darwin-arm64/allmyram install
 It stops the agent, which stops the VM, copies the new binary into place
 and starts the agent again. The runner then recreates the VM from the
 cached image, which downloads nothing unless the new release pins a new
-image. The job data disk is kept.
+image. The job data disk is kept. A sink on this Mac keeps its own copy of
+`allmyram`, which this leaves alone;
+[upgrade it](collect-telemetry-with-a-sink.md#upgrade-the-sink-on-a-mac)
+with its own install.
 
 Then check that the runner's copy is the new version. The first line is
 `allmyram vX.Y.Z`:
