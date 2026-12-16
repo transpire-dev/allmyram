@@ -391,17 +391,13 @@ func TestOutputErrorClasses(t *testing.T) {
 	}
 }
 
-// Run's sink files that cannot be read are ErrLaptopFiles; no sink, and a
-// sink that does not answer, are in its SinkStatus.
+// Run's sink files that cannot be read are ErrLaptopFiles; no sink is in
+// its SinkStatus, as a sink that does not answer is (see
+// TestRunWhenTheSinkCannotAnswer).
 func TestRunSinkErrorClasses(t *testing.T) {
-	f := &fakeLaptop{sink: "collector", answer: func(context.Context, sinkquery.Request) ([]byte, error) {
-		return nil, errors.New("no route")
-	}}
+	f := &fakeLaptop{sink: "collector"}
 	h := newTestHoard(t, f, testNow)
 	appendLines(t, h, startedRun("k1", rid(1), testNow.Add(-time.Hour))...)
-	if r, sink, err := h.Run(context.Background(), "k1"); err != nil || r.Key != "k1" || sink.Answered || sink.Error == "" {
-		t.Errorf("sink failing: Run = %s, %+v, %v; want the run and the sink's error in its status", mustJSON(t, r), sink, err)
-	}
 	if err := os.WriteFile(h.dir.ConfigPath, []byte("{}"), 0o600); err != nil {
 		t.Fatal(err)
 	}
