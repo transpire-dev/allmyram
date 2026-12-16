@@ -199,13 +199,12 @@ blocked writing to it (a push big enough to fill the buffers), the tunnel
 reads nothing more from the client, so it never sees the client close, and
 the write fails only when tailcat's network stack gives up retransmitting
 (gVisor's 15 retries, backing off to 120 s apart: about 18 minutes, worked
-out from its constants, not measured). Now one write to the server that takes
-longer than 60 s ends the stream both ways. The limit is on the gap between
-two successive writes to the server while the client is sending, never on
-the whole transfer, and time the client spends sending nothing does not
-count; nginx's `proxy_send_timeout` (60 s by default) is the same rule. A
-write is at most 32 KiB, so only an upload slower than about 550 bytes a
-second is cut.
+out from its constants, not measured). Now each write to the server (up to 32 KiB) has 60 s to finish;
+one that takes longer ends the stream both ways, including a write to a
+client that has stopped reading. Bytes the server takes part way through a
+write do not restart the 60 s. The limit never caps the whole transfer, and
+time spent waiting for the client to send is not timed; in that it is like
+nginx's `proxy_send_timeout` (60 s by default).
 
 The fix is tested with Unix sockets standing in for both ends
 (`internal/tunnel/relay_test.go`); it was not rerun against the real sink.

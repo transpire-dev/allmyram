@@ -59,11 +59,15 @@ number means anything else.
   expired day key stops them asking the sink, `runs` and `hoard` leave the
   sink out and `sink-query` exits 1, each naming `allmyram renew-day-key`.
 - After a runner or the sink restarts, the tunnel no longer keeps a
-  connection a command has closed: it releases it once the other end has
-  sent nothing for 5 s, or once a write to the other end has been stuck
-  for 60 s, so its stale tailcat Client is replaced when no other command
-  is still using it. Before, it could refuse that runner or sink until the
-  old connection timed out, up to about 18 minutes later.
+  connection a command has closed: once it sees the close, it releases the
+  connection when the other end has sent nothing for 5 s. A write to the
+  other end that has not finished in 60 s ends the connection too, since
+  while it waits the tunnel cannot see the command close. The stale tailcat
+  Client is then replaced when no other command is still using it. Before,
+  the tunnel could refuse that runner or sink for minutes, by estimate about
+  18 when an upload had filled the buffers.
+  [The tunnel's acceptance record](docs/acceptance/client-tunnel.md) has
+  the details.
 
 ### The sink
 
