@@ -567,12 +567,17 @@ func appendHeartbeats(t *testing.T, s testStore, from time.Time, n int) {
 	begun := time.Now()
 	for i := range n {
 		b := telemetry.HeartbeatMetrics(telemetry.Resource{Runner: "alpha"}, hb(from.Add(time.Duration(i)*time.Second), 1<<30))
-		start := time.Now()
-		must(t, s.Append("alpha", "metrics", b))
 		// A store that waited on a follower's writer would block for good,
-		// so 1 s still catches it while allowing a slow disk write.
-		if took := time.Since(start); took > time.Second {
-			t.Fatalf("append %d took %v, want under 1 s", i, took)
+		// so each append runs apart and the test fails at 1 s rather than
+		// hanging; 1 s still allows a slow disk write. An append left
+		// blocked is left behind: the test has failed.
+		appended := make(chan error, 1)
+		go func() { appended <- s.Append("alpha", "metrics", b) }()
+		select {
+		case err := <-appended:
+			must(t, err)
+		case <-time.After(time.Second):
+			t.Fatalf("append %d did not return within 1 s", i)
 		}
 	}
 	if took := time.Since(begun); took > 2*time.Second {
