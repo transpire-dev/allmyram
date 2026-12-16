@@ -125,20 +125,25 @@ func (l *Laptop) FollowSink(ctx context.Context, line func([]byte) error) error 
 }
 
 // CurrentSink is the name of the sink in client.json whose client key the
-// laptop's sink record names: the runners' sink. It is "" when the laptop
-// holds no record, the record names no sink, or no sink in client.json has
-// that key.
+// laptop's sink record names: the runners' sink. It is "" when client.json
+// names no sink, the laptop holds no record, the record names no sink, or
+// no sink in client.json has that key. client.json is read first, so a
+// laptop with no sink is told so without its owner key, which reading the
+// record needs.
 func (l *Laptop) CurrentSink() (string, error) {
+	cfg, err := l.Dir.ReadConfig()
+	if err != nil {
+		return "", err
+	}
+	if len(cfg.Sinks) == 0 {
+		return "", nil
+	}
 	ownerPub, err := l.Dir.OwnerPub()
 	if err != nil {
 		return "", err
 	}
 	rec, err := l.Dir.ReadSinkRecord(ownerPub)
 	if err != nil || rec == nil || rec.NodeKey.IsZero() {
-		return "", err
-	}
-	cfg, err := l.Dir.ReadConfig()
-	if err != nil {
 		return "", err
 	}
 	for name, sink := range cfg.Sinks {

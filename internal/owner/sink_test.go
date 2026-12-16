@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -1330,5 +1331,25 @@ func TestFollowSinkOlderSink(t *testing.T) {
 	}
 	if n := strings.Count(err.Error(), "collector"); n != 1 {
 		t.Errorf("FollowSink = %q, naming the sink %d times, want once", err.Error(), n)
+	}
+}
+
+// A client config that names no sink has none, whatever else the laptop
+// lacks: the owner key is not needed to say so. One that names a sink
+// still needs the owner key to read the sink record.
+func TestCurrentSinkWithoutAnOwnerKey(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "allmyram")
+	must(t, os.Mkdir(dir, 0o700))
+	config := filepath.Join(dir, "client.json")
+	must(t, os.WriteFile(config, []byte("{}\n"), 0o600))
+	l, err := Open(config)
+	must(t, err)
+	if name, err := l.CurrentSink(); err != nil || name != "" {
+		t.Errorf("no sink in client.json: CurrentSink = %q, %v; want none", name, err)
+	}
+
+	must(t, os.WriteFile(config, []byte(`{"sinks":{"collector":{"address":"collector:22"}}}`+"\n"), 0o600))
+	if name, err := l.CurrentSink(); err == nil || !strings.Contains(err.Error(), "owner key") {
+		t.Errorf("a sink in client.json, no owner key: CurrentSink = %q, %v; want the owner key's error", name, err)
 	}
 }
