@@ -1447,3 +1447,67 @@ func TestWatchDisconnectedCarriesTheSinkStatus(t *testing.T) {
 		})
 	}
 }
+
+// countingLaptop is a fakeLaptop that counts reads of the laptop's files.
+type countingLaptop struct {
+	*fakeLaptop
+	reads atomic.Int32
+}
+
+func (c *countingLaptop) Expiries() (owner.Expiries, error) {
+	c.reads.Add(1)
+	return c.fakeLaptop.Expiries()
+}
+
+// A runner the sink hears that this laptop's roster lacks has the files
+// read again at most once a minute, like any other; one added to the
+// roster later still shows within a minute of its heartbeats.
+func TestWatchStrangerHeartbeatsRereadAtMostOnceAMinute(t *testing.T) {
+	clock := &steppedClock{t: testNow}
+	f := &fakeLaptop{sink: "collector", expiries: without(pictureEx(), "charlie")}
+	counted := &countingLaptop{fakeLaptop: f}
+	var readsBefore int32
+	f.follow = func(ctx context.Context, line func([]byte) error) error {
+		if err := sendLines(line, aSnapshot()); err != nil {
+			return err
+		}
+		sent := sinkNow
+		// Ten minutes of charlie heartbeating every 30 s, a stranger.
+		for range 20 {
+			clock.add(30 * time.Second)
+			sent = sent.Add(30 * time.Second)
+			if err := sendLines(line, heartbeatLine(beat("charlie", sent))); err != nil {
+				return err
+			}
+		}
+		// Handed over only once the loop is done with the last heartbeat.
+		if err := line([]byte(`{"type":"later"}`)); err != nil {
+			return err
+		}
+		readsBefore = counted.reads.Load()
+		f.expiries = pictureEx()
+		for range 2 {
+			clock.add(30 * time.Second)
+			sent = sent.Add(30 * time.Second)
+			if err := sendLines(line, heartbeatLine(beat("charlie", sent))); err != nil {
+				return err
+			}
+		}
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	h := watchHoard(t, f)
+	h.laptop = counted
+	h.now = clock.now
+	w := startWatch(t, h)
+	w.next(t)
+	got := w.until(t, isType(EventSnapshot))
+	if c := runnerByName(t, *got[len(got)-1].Health, "charlie"); c.State != RunnerUp {
+		t.Errorf("charlie is %q in the snapshot; want up", c.State)
+	}
+	// Watch's start and the connection's snapshot read once each; then at
+	// most one read a minute over the ten minutes.
+	if n := readsBefore; n > 2+10 {
+		t.Errorf("%d reads of the laptop's files in ten minutes of a stranger's heartbeats; want at most %d", n, 2+10)
+	}
+}

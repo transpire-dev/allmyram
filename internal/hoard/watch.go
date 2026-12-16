@@ -110,7 +110,7 @@ func (h *Hoard) Watch(ctx context.Context, out func(Event) error, warn io.Writer
 	stream := make(chan streamItem)
 	wg.Go(func() { h.followSink(ctx, stream) })
 
-	wl := &watchLoop{h: h, p: p, ledger: l, out: out, warn: warn}
+	wl := &watchLoop{h: h, p: p, ledger: l, out: out, warn: warn, strangers: map[string]bool{}}
 	defer wl.stopSettle()
 	return wl.run(ctx, stream, reads)
 }
@@ -212,6 +212,10 @@ type watchLoop struct {
 	disconnected bool      // a disconnected event was sent and no snapshot has come since
 	lastWords    string    // the error of the last disconnected event sent since the last snapshot
 	lastRead     time.Time // when the laptop's files were last read, by h.now
+	// strangers are the runners heard from that the last read of the
+	// laptop's files did not find: their heartbeats have the files read
+	// again only as any other's do.
+	strangers map[string]bool
 
 	settle   *time.Timer // armed for the picture's settleDue, else nil
 	settleAt time.Time
@@ -288,12 +292,23 @@ func (wl *watchLoop) fromStream(ctx context.Context, item streamItem) error {
 	// one at most every rereadEvery, has the laptop's files read again; a
 	// change sends a new snapshot. Only a heartbeat does, so an idle watch
 	// does nothing.
-	reread := item.line.Type == sinkquery.FollowHeartbeat && item.line.Heartbeat != nil &&
-		(!wl.p.knowsRunner(item.line.Heartbeat.Runner) || now.Sub(wl.lastRead) >= rereadEvery)
+	var reread bool
+	var runner string
+	if item.line.Type == sinkquery.FollowHeartbeat && item.line.Heartbeat != nil {
+		runner = item.line.Heartbeat.Runner
+		unknown := !wl.p.knowsRunner(runner) && !wl.strangers[runner]
+		reread = unknown || now.Sub(wl.lastRead) >= rereadEvery
+	}
 	more, save, ask := wl.p.follow(item.line, now)
-	if reread && wl.readLaptop(now) {
-		hl := wl.p.health(now)
-		more = append(more, Event{Type: EventSnapshot, Time: Time{now}, Health: &hl})
+	if reread {
+		changed := wl.readLaptop(now)
+		if !wl.p.knowsRunner(runner) {
+			wl.strangers[runner] = true
+		}
+		if changed {
+			hl := wl.p.health(now)
+			more = append(more, Event{Type: EventSnapshot, Time: Time{now}, Health: &hl})
+		}
 	}
 	wl.save(save)
 	if err := wl.send(ctx, append(events, more...)); err != nil {
@@ -312,6 +327,7 @@ func (wl *watchLoop) fromStream(ctx context.Context, item streamItem) error {
 // followed sink's until the next connection.
 func (wl *watchLoop) readLaptop(now time.Time) bool {
 	wl.lastRead = now
+	wl.strangers = map[string]bool{}
 	ex, err := wl.h.laptop.Expiries()
 	if err != nil {
 		return false
