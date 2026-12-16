@@ -247,6 +247,35 @@ func TestRelayEndsWhenAWriteUpstreamStalls(t *testing.T) {
 	}
 }
 
+// Both copies blocked: the server takes no more of the upload, and the
+// client, still connected, has stopped reading what the server sent. The
+// stalled write must end the stream both ways.
+func TestRelayEndsWhenBothDirectionsStall(t *testing.T) {
+	setWriteStall(t, 200*time.Millisecond)
+	h := testHolder()
+	d := h.dest("tcpbogus")
+	local, client := socketPair(t)
+	up, server := socketPair(t)
+	done := carryInBackground(t, d, h, local, up)
+	fill := func(c *net.UnixConn) {
+		chunk := make([]byte, 32<<10)
+		c.SetWriteDeadline(time.Now().Add(100 * time.Millisecond))
+		for {
+			if _, err := c.Write(chunk); err != nil {
+				return
+			}
+		}
+	}
+	fill(server) // until the holder's write to the client blocks
+	fill(client) // until the holder's write to the server blocks
+	waitDone(t, done, 5*time.Second, "both directions stalled")
+	assertClosed(t, "local", local)
+	assertClosed(t, "upstream", up)
+	if n := streams(d); n != 0 {
+		t.Errorf("the destination counts %d streams after the relay ended, want 0", n)
+	}
+}
+
 // An upload that is slow but moving, longer in all than writeStall, is not
 // cut: the bound is on one write.
 func TestRelayKeepsASlowUploadThatMoves(t *testing.T) {
