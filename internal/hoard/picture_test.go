@@ -120,6 +120,17 @@ func followLine(t *testing.T, p *picture, l sinkquery.FollowLine, now time.Time)
 	return events
 }
 
+// readLedger gives p lines the ledger gained and fails the test on
+// anything to save.
+func readLedger(t *testing.T, p *picture, lines []ledger.Line, now time.Time) []Event {
+	t.Helper()
+	events, save := p.ledgerLines(lines, now)
+	if len(save) != 0 {
+		t.Fatalf("reading %d ledger lines saves %+v; want nothing", len(lines), save)
+	}
+	return events
+}
+
 func runEvent(t *testing.T, events []Event, id string) Run {
 	t.Helper()
 	for _, e := range events {
@@ -310,7 +321,7 @@ func TestPictureRunEndIsSavedOnceAndShown(t *testing.T) {
 	// The saved line read back from the ledger, and the same ending sent
 	// again, as a sink resending its backlog does, change nothing: no
 	// event, no save. Nor does another ending for the ended run.
-	checkEvents(t, p.ledgerLines(save, testNow))
+	checkEvents(t, readLedger(t, p, save, testNow))
 	checkEvents(t, followLine(t, p, runEndLine(end), testNow))
 	other := end
 	other.Reason, other.ExitCode = "Failed", 1
@@ -377,7 +388,7 @@ func TestPictureLedgerBatchGivesOneEventPerRun(t *testing.T) {
 		lines = append(lines, startedRun(key, rid(i+1), at)...)
 		lines = append(lines, clientEndLine(key, rid(i+1), "alpha", at.Add(2*time.Minute), ledger.End{State: "exited", Reason: "Completed"}))
 	}
-	events := p.ledgerLines(lines, testNow)
+	events := readLedger(t, p, lines, testNow)
 	if len(events) != 100 {
 		t.Fatalf("%d events; want 100", len(events))
 	}
@@ -390,17 +401,17 @@ func TestPictureLedgerBatchGivesOneEventPerRun(t *testing.T) {
 
 func TestPictureLedgerSubmitShowsNoReply(t *testing.T) {
 	p := newTestPicture()
-	events := p.ledgerLines([]ledger.Line{submitLine("k1", "alpha", "repo-a", testNow)}, testNow)
+	events := readLedger(t, p, []ledger.Line{submitLine("k1", "alpha", "repo-a", testNow)}, testNow)
 	checkEvents(t, events, "run k1 no_reply")
 
 	// Its run ID arrives later: the same run, by its key.
-	checkEvents(t, p.ledgerLines([]ledger.Line{startedLine("k1", rid(1), "alpha", testNow.Add(time.Second))}, testNow), "run k1 started")
+	checkEvents(t, readLedger(t, p, []ledger.Line{startedLine("k1", rid(1), "alpha", testNow.Add(time.Second))}, testNow), "run k1 started")
 }
 
 func TestPictureLedgerSinkEndingIsShown(t *testing.T) {
 	started := testNow.Add(-30 * time.Minute)
 	p := newTestPicture(startedRun("k1", rid(1), started.Add(-time.Minute))...)
-	events := p.ledgerLines([]ledger.Line{sinkEndLine(sinkEnd(rid(1), started))}, testNow)
+	events := readLedger(t, p, []ledger.Line{sinkEndLine(sinkEnd(rid(1), started))}, testNow)
 	checkEvents(t, events, "run k1 ended")
 	if r := runEvent(t, events, "k1"); r.End == nil || r.End.From != ledger.FromSink {
 		t.Errorf("end = %+v; want the sink's", r.End)
@@ -410,10 +421,10 @@ func TestPictureLedgerSinkEndingIsShown(t *testing.T) {
 func TestPictureRepeatedLedgerLineChangesNothing(t *testing.T) {
 	lines := startedRun("k1", rid(1), testNow.Add(-time.Minute))
 	p := newTestPicture(lines...)
-	checkEvents(t, p.ledgerLines(lines, testNow))
+	checkEvents(t, readLedger(t, p, lines, testNow))
 	end := clientEndLine("k1", rid(1), "alpha", testNow, ledger.End{State: "exited", Reason: "Completed"})
-	checkEvents(t, p.ledgerLines([]ledger.Line{end}, testNow), "run k1 ended")
-	checkEvents(t, p.ledgerLines([]ledger.Line{end}, testNow))
+	checkEvents(t, readLedger(t, p, []ledger.Line{end}, testNow), "run k1 ended")
+	checkEvents(t, readLedger(t, p, []ledger.Line{end}, testNow))
 }
 
 func TestPictureIgnoresUnknownLines(t *testing.T) {
@@ -499,7 +510,7 @@ func TestPictureEndingUpdatesTheRunnerListingIt(t *testing.T) {
 	}
 	// This laptop saw k2 end: alpha has nothing in flight and is quiet.
 	end := clientEndLine("k2", rid(2), "alpha", testNow, ledger.End{State: "exited", Reason: "Completed"})
-	checkEvents(t, p.ledgerLines([]ledger.Line{end}, testNow), "run k2 ended", "runner alpha quiet")
+	checkEvents(t, readLedger(t, p, []ledger.Line{end}, testNow), "run k2 ended", "runner alpha quiet")
 }
 
 func TestPictureLateReplyRunCarriesKeyAndRunID(t *testing.T) {
@@ -510,7 +521,7 @@ func TestPictureLateReplyRunCarriesKeyAndRunID(t *testing.T) {
 
 	// The keyed event carries the run ID too, so a viewer replaces the
 	// row it holds under the run ID alone.
-	events = p.ledgerLines([]ledger.Line{startedLine("k1", rid(1), "alpha", testNow)}, testNow)
+	events = readLedger(t, p, []ledger.Line{startedLine("k1", rid(1), "alpha", testNow)}, testNow)
 	checkEvents(t, events, "run k1 running")
 	if r := runEvent(t, events, "k1"); r.Key != "k1" || r.RunID != rid(1) || r.Elsewhere {
 		t.Errorf("k1 = %s; want key k1 and run ID %s, not from elsewhere", mustJSON(t, r), rid(1))
@@ -552,12 +563,12 @@ func TestPictureTrimsRunsThatEndedLongAgo(t *testing.T) {
 
 	followLine(t, p, snapshotLine(sinkNow, sinkNow.Add(-time.Hour)), testNow)
 	clock = testNow.Add(59 * time.Minute)
-	p.ledgerLines(nil, clock)
+	readLedger(t, p, nil, clock)
 	if len(p.lines) != before {
 		t.Fatalf("%d lines held within the hour; want %d", len(p.lines), before)
 	}
 	clock = testNow.Add(61 * time.Minute)
-	p.ledgerLines(nil, clock)
+	readLedger(t, p, nil, clock)
 	if len(p.lines) != len(current) {
 		t.Errorf("%d lines held after the hour; want %d, k0's and k1's", len(p.lines), len(current))
 	}
@@ -573,7 +584,7 @@ func TestPictureTrimsRunsThatEndedLongAgo(t *testing.T) {
 		t.Errorf("after the trim:\n%s\nwant\n%s", mustJSON(t, got), mustJSON(t, want))
 	}
 	endLine := clientEndLine("k1", rid(1), "alpha", clock, end)
-	if got, want := p.ledgerLines([]ledger.Line{endLine}, clock), twin.ledgerLines([]ledger.Line{endLine}, clock); mustJSON(t, got) != mustJSON(t, want) {
+	if got, want := readLedger(t, p, []ledger.Line{endLine}, clock), readLedger(t, twin, []ledger.Line{endLine}, clock); mustJSON(t, got) != mustJSON(t, want) {
 		t.Errorf("after the trim:\n%s\nwant\n%s", mustJSON(t, got), mustJSON(t, want))
 	}
 }
@@ -588,9 +599,9 @@ func TestPictureTrimsUnansweredAndUnendedRunsAndForgetsThem(t *testing.T) {
 	p := newTestPicture(append(lines, current...)...)
 	clock := testNow
 	p.clock = func() time.Time { return clock }
-	p.ledgerLines(nil, clock)
+	readLedger(t, p, nil, clock)
 	clock = clock.Add(2 * time.Hour)
-	p.ledgerLines(nil, clock)
+	readLedger(t, p, nil, clock)
 	if len(p.lines) != len(current) {
 		t.Errorf("%d lines held; want %d, k1's", len(p.lines), len(current))
 	}
@@ -600,7 +611,7 @@ func TestPictureTrimsUnansweredAndUnendedRunsAndForgetsThem(t *testing.T) {
 	}
 	// A keyless ending of a run this laptop first saw by attach is shown.
 	attached := clientEndLine("", rid(5), "alpha", clock, ledger.End{State: "exited", Reason: "Completed"})
-	checkEvents(t, p.ledgerLines([]ledger.Line{attached}, clock), "run "+rid(5)+" ended")
+	checkEvents(t, readLedger(t, p, []ledger.Line{attached}, clock), "run "+rid(5)+" ended")
 }
 
 func TestPictureKeepsAnOldRunShownLive(t *testing.T) {
@@ -610,7 +621,7 @@ func TestPictureKeepsAnOldRunShownLive(t *testing.T) {
 	p.clock = func() time.Time { return clock }
 	checkEvents(t, followLine(t, p, snapshotLine(sinkNow, sinkNow.Add(-time.Hour), beat("alpha", sinkNow, hbRun(rid(1)))), testNow), "snapshot", "run k1 running")
 	clock = clock.Add(2 * time.Hour)
-	p.ledgerLines(nil, clock)
+	readLedger(t, p, nil, clock)
 	if len(p.lines) != 2 {
 		t.Errorf("%d lines held; want k1's 2, shown running", len(p.lines))
 	}
@@ -622,7 +633,7 @@ func TestPictureNewRunAndItsKeylessEndingInOneBatch(t *testing.T) {
 		append(startedRun("k1", rid(1), testNow.Add(-time.Minute)), end),
 		append([]ledger.Line{end}, startedRun("k1", rid(1), testNow.Add(-time.Minute))...),
 	} {
-		checkEvents(t, newTestPicture().ledgerLines(batch, testNow), "run k1 ended")
+		checkEvents(t, readLedger(t, newTestPicture(), batch, testNow), "run k1 ended")
 	}
 }
 
@@ -684,7 +695,7 @@ func TestPictureMatchesHoardAndRuns(t *testing.T) {
 	// so it sends an event for every run.
 	p := newTestPicture()
 	events, _, _ := p.follow(snapshotLine(sinkNow, sinkNow.Add(-time.Hour), hbs...), testNow)
-	events = append(events, p.ledgerLines(lines, testNow)...)
+	events = append(events, readLedger(t, p, lines, testNow)...)
 	if got, want := mustJSON(t, events[0].Health), mustJSON(t, health); got != want {
 		t.Errorf("snapshot's health =\n%s\nwant Health's\n%s", got, want)
 	}
@@ -760,9 +771,9 @@ func TestPictureTrimsKnownAndHeldItCannotReach(t *testing.T) {
 	clock := testNow
 	p.clock = func() time.Time { return clock }
 	p.held["run "+rid(60)] = Run{Run: ledger.Run{RunID: rid(60), Runner: "bravo", State: StateRunning}}
-	p.ledgerLines(nil, clock)
+	readLedger(t, p, nil, clock)
 	clock = clock.Add(2 * time.Hour)
-	p.ledgerLines(nil, clock)
+	readLedger(t, p, nil, clock)
 	if !isKnown(p, rid(50)) {
 		t.Error("a known run ID is trimmed before 8 days pass")
 	}
@@ -770,7 +781,7 @@ func TestPictureTrimsKnownAndHeldItCannotReach(t *testing.T) {
 		t.Errorf("held = %v; want nothing: no runner lists %s", p.held, rid(60))
 	}
 	clock = clock.Add(8 * 24 * time.Hour)
-	p.ledgerLines(nil, clock)
+	readLedger(t, p, nil, clock)
 	if isKnown(p, rid(50)) {
 		t.Error("a known run ID with no lines is kept past 8 days")
 	}
@@ -779,4 +790,63 @@ func TestPictureTrimsKnownAndHeldItCannotReach(t *testing.T) {
 func isKnown(p *picture, runID string) bool {
 	_, ok := p.known[runID]
 	return ok
+}
+
+// TestPictureRunEndBeforeTheStartedLine: the sink's ending of one of this
+// laptop's runs arrives before the ledger's line that names its run ID.
+// The ending is kept; when that line is read, the run is sent once, ended,
+// with its figures, and the ending is saved once. The saved line read back
+// sends and saves nothing.
+func TestPictureRunEndBeforeTheStartedLine(t *testing.T) {
+	started := testNow.Add(-30 * time.Minute)
+	p := newTestPicture(submitLine("k1", "alpha", "repo-a", started.Add(-time.Minute)))
+	followLine(t, p, snapshotLine(sinkNow, sinkNow.Add(-time.Hour)), testNow)
+
+	end := sinkEnd(rid(1), started)
+	checkEvents(t, followLine(t, p, runEndLine(end), testNow), "run "+rid(1)+" ended")
+
+	events, save := p.ledgerLines([]ledger.Line{startedLine("k1", rid(1), "alpha", started)}, testNow)
+	checkEvents(t, events, "run k1 ended")
+	r := runEvent(t, events, "k1")
+	if r.RunID != rid(1) || r.End == nil || r.End.From != ledger.FromSink || r.DurationSeconds == nil || r.PeakMemoryBytes == nil || r.Elsewhere {
+		t.Errorf("k1 = %s; want ended by the sink, with its run ID and figures, not from elsewhere", mustJSON(t, r))
+	}
+	if len(save) != 1 || mustJSON(t, save[0]) != mustJSON(t, sinkEndLine(end)) {
+		t.Fatalf("save = %+v; want sinkEndLine's line alone", save)
+	}
+
+	checkEvents(t, readLedger(t, p, save, testNow))
+	checkEvents(t, followLine(t, p, runEndLine(end), testNow))
+	checkEvents(t, readLedger(t, p, []ledger.Line{startedLine("k1", rid(1), "alpha", started)}, testNow))
+}
+
+// TestPictureRunEndBeforeTheStartedLineAfterSavedElsewhere: another watch
+// saved the ending first; the ledger gives both lines, and nothing is
+// saved again.
+func TestPictureRunEndBeforeTheStartedLineAfterSavedElsewhere(t *testing.T) {
+	started := testNow.Add(-30 * time.Minute)
+	p := newTestPicture(submitLine("k1", "alpha", "repo-a", started.Add(-time.Minute)))
+	end := sinkEnd(rid(1), started)
+	followLine(t, p, runEndLine(end), testNow)
+	events, save := p.ledgerLines([]ledger.Line{startedLine("k1", rid(1), "alpha", started), sinkEndLine(end)}, testNow)
+	checkEvents(t, events, "run k1 ended")
+	if len(save) != 0 {
+		t.Errorf("save = %+v; want nothing: the ledger has the sink's ending", save)
+	}
+}
+
+// TestPictureTrimsAKeptEnding: an ending kept for a run ID the ledger has
+// not named is dropped by the trim, with endedElsewhere.
+func TestPictureTrimsAKeptEnding(t *testing.T) {
+	started := testNow.Add(-30 * time.Minute)
+	p := newTestPicture(submitLine("k1", "alpha", "repo-a", started.Add(-time.Minute)))
+	clock := testNow
+	p.clock = func() time.Time { return clock }
+	followLine(t, p, snapshotLine(sinkNow, sinkNow.Add(-time.Hour)), testNow)
+	followLine(t, p, runEndLine(sinkEnd(rid(1), started)), testNow)
+	clock = testNow.Add(pictureSpan + 2*time.Hour)
+	readLedger(t, p, nil, clock)
+	if len(p.endings) != 0 {
+		t.Errorf("%d endings kept after the trim; want none", len(p.endings))
+	}
 }

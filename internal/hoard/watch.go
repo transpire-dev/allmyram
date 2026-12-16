@@ -207,7 +207,9 @@ func (wl *watchLoop) run(ctx context.Context, stream <-chan streamItem, reads <-
 		case item := <-stream:
 			err = wl.fromStream(ctx, item)
 		case n := <-reads:
-			err = wl.send(ctx, wl.p.ledgerLines(n.Lines, wl.h.now()))
+			events, save := wl.p.ledgerLines(n.Lines, wl.h.now())
+			wl.save(save)
+			err = wl.send(ctx, events)
 		case <-settled:
 			wl.settle, wl.settleAt = nil, time.Time{}
 			err = wl.send(ctx, wl.p.settle(wl.h.now()))
@@ -316,13 +318,17 @@ func (wl *watchLoop) save(lines []ledger.Line) {
 }
 
 // send hands events to out in order, stopping, with nothing more sent, once
-// ctx has ended.
+// ctx has ended. out failing once ctx has ended, as a writer closed on an
+// interrupt does, is no failure.
 func (wl *watchLoop) send(ctx context.Context, events []Event) error {
 	for _, e := range events {
 		if ctx.Err() != nil {
 			return nil
 		}
 		if err := wl.out(e); err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
 			return err
 		}
 	}

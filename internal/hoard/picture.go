@@ -45,6 +45,10 @@ type picture struct {
 	held           map[string]Run       // by identity: the run each run event last sent
 	endedElsewhere map[string]time.Time // run IDs of runs from elsewhere that have ended, and when the picture heard so
 	saved          map[string]bool      // sink endings the picture saved, by their JSON, until the ledger gives them back
+	// endings are the sink's endings of the runs in endedElsewhere, kept
+	// in case the ledger later names one as this laptop's: the sink can
+	// tell of a run's end before this laptop's started line is read.
+	endings map[string]sinkquery.RunEnd
 
 	clock    func() time.Time // the picture's own clock, which times the trim
 	lastTrim time.Time        // zero until the first line arrives
@@ -75,7 +79,8 @@ func newPicture(ex owner.Expiries, sinkName string, lines []ledger.Line, known m
 		lines: slices.Clone(lines), seen: map[string]bool{},
 		runners: map[string]*heard{}, unheard: RunnerQuiet,
 		held: map[string]Run{}, endedElsewhere: map[string]time.Time{}, saved: map[string]bool{},
-		clock: time.Now,
+		endings: map[string]sinkquery.RunEnd{},
+		clock:   time.Now,
 	}
 	for id, ok := range known {
 		if ok {
@@ -124,8 +129,10 @@ func (p *picture) follow(l sinkquery.FollowLine, now time.Time) (events []Event,
 
 // ledgerLines takes lines the ledger gained, and gives one run event for
 // each run they change. A line the picture already holds changes nothing,
-// and neither does a sink ending it saved, read back. Nothing here writes.
-func (p *picture) ledgerLines(lines []ledger.Line, now time.Time) []Event {
+// and neither does a sink ending it saved, read back. Nothing it reads is
+// written back: save holds only the sink's endings kept from runEnd for
+// run IDs the lines show to be this laptop's.
+func (p *picture) ledgerLines(lines []ledger.Line, now time.Time) (events []Event, save []ledger.Line) {
 	p.trim()
 	var fresh []ledger.Line
 	added := map[string]bool{} // run IDs this batch makes known
@@ -153,10 +160,32 @@ func (p *picture) ledgerLines(lines []ledger.Line, now time.Time) []Event {
 		fresh = append(fresh, l)
 	}
 	if len(fresh) == 0 {
-		return nil
+		return nil, nil
 	}
 	p.refold()
-	var events []Event
+	// A run these lines show to be this laptop's whose ending the sink
+	// already gave, as from elsewhere: its kept ending is applied as a
+	// run_end would be, and saved once, unless the ledger has the sink's
+	// ending already. Only that kept ending is saved; nothing read is.
+	for _, l := range fresh {
+		e, kept := p.endings[l.RunID]
+		i, own := p.byID[l.RunID]
+		if !kept || !own {
+			continue
+		}
+		delete(p.endings, l.RunID)
+		delete(p.endedElsewhere, l.RunID)
+		if end := p.runs[i].End; end != nil && end.From == ledger.FromSink {
+			continue
+		}
+		line := sinkEndLine(e)
+		p.lines = append(p.lines, line)
+		p.saved[lineID(line)] = true
+		save = append(save, line)
+	}
+	if len(save) > 0 {
+		p.refold()
+	}
 	done := map[int]bool{}
 	ended := map[string]bool{}
 	for _, l := range fresh {
@@ -177,7 +206,7 @@ func (p *picture) ledgerLines(lines []ledger.Line, now time.Time) []Event {
 			ended[r.RunID] = true
 		}
 	}
-	return append(events, p.runnersListing(ended, now)...)
+	return append(events, p.runnersListing(ended, now)...), save
 }
 
 // settleDue is the laptop's time when the runners a young sink has not
@@ -362,6 +391,7 @@ func (p *picture) runEnd(e sinkquery.RunEnd, now time.Time) ([]Event, []ledger.L
 	fillFigures(&r, now)
 	delete(p.held, "run "+e.RunID)
 	p.endedElsewhere[e.RunID] = p.clock()
+	p.endings[e.RunID] = e
 	events := []Event{{Type: EventRun, Time: Time{now}, Run: &r}}
 	return append(events, p.runnersListing(map[string]bool{e.RunID: true}, now)...), nil
 }
@@ -511,6 +541,7 @@ func (p *picture) trim() {
 	for id, at := range p.endedElsewhere {
 		if at.Before(cutoff) {
 			delete(p.endedElsewhere, id)
+			delete(p.endings, id)
 		}
 	}
 	old := map[int]bool{}

@@ -268,6 +268,21 @@ func openDescriptors(t *testing.T) int {
 	return len(entries)
 }
 
+// settledDescriptors waits up to 2 s for the count of open descriptors to
+// fall to want, and returns it. fsnotify's kqueue backend closes its queue
+// and its pipe on its own goroutine just after Close returns.
+func settledDescriptors(t *testing.T, want int) int {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		n := openDescriptors(t)
+		if n == want || time.Now().After(deadline) {
+			return n
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 // settledGoroutines waits up to 2 s for the goroutine count to fall to at
 // most want, and returns it.
 func settledGoroutines(want int) int {
@@ -507,6 +522,46 @@ func TestWatchNeverWritesWhatItReads(t *testing.T) {
 	}
 }
 
+// TestWatchSinkEndingBeforeTheStartedLine: the sink tells of the end of
+// one of this laptop's runs before the ledger's started line is read. Once
+// it is, the run is sent ended, never started, and the ending is saved
+// once; the saved line read back sends nothing. Real ledger and watcher.
+func TestWatchSinkEndingBeforeTheStartedLine(t *testing.T) {
+	started := testNow.Add(-30 * time.Minute)
+	f := &fakeLaptop{sink: "collector", expiries: pictureEx()}
+	h := watchHoard(t, f)
+	appendLines(t, h, submitLine("k1", "alpha", "repo-a", started.Add(-time.Minute)))
+	f.follow = followWith(aSnapshot(), runEndLine(sinkEnd(rid(1), started)))
+	w := startWatch(t, h)
+	w.until(t, isRun(rid(1), ledger.StateEnded))
+
+	appendLines(t, h, startedLine("k1", rid(1), "alpha", started))
+	got := w.until(t, isRun("k1", ledger.StateEnded))
+	for _, e := range got {
+		if e.Type == EventRun && e.Run.Key == "k1" && e.Run.State != ledger.StateEnded {
+			t.Errorf("k1 was sent %s; want only ended", e.Run.State)
+		}
+	}
+	if n := len(sinkLines(t, h)); n != 1 {
+		t.Fatalf("the ledger holds %d sink endings; want 1", n)
+	}
+
+	appendLines(t, h, submitLine("k2", "alpha", "repo-a", testNow))
+	got = w.until(t, isRun("k2", ledger.StateNoReply))
+	for _, e := range got {
+		if e.Type == EventRun && e.Run.Key == "k1" {
+			t.Errorf("the saved ending, read back, sent %q; want nothing", eventsOf([]Event{e}))
+		}
+	}
+	w.quiet(t, time.Second)
+	if n := len(sinkLines(t, h)); n != 1 {
+		t.Errorf("the ledger holds %d sink endings after the read back; want 1", n)
+	}
+	if n := len(ledgerLines(t, h)); n != 4 {
+		t.Errorf("the ledger holds %d lines; want 4: k1's two, its sink ending, k2's submit", n)
+	}
+}
+
 func TestTwoWatchesShareALedger(t *testing.T) {
 	// Both watches have read the ledger (each sends its snapshot after
 	// its first read) before either is sent the ending: a watch that read
@@ -628,6 +683,22 @@ func TestWatchReturnsWhenOutputFails(t *testing.T) {
 	}
 }
 
+// TestWatchOutputFailingAfterItsContextEnds: an out that fails because
+// the context ended, as a writer closed on interrupt does, is no failure.
+func TestWatchOutputFailingAfterItsContextEnds(t *testing.T) {
+	f := &fakeLaptop{sink: "collector", expiries: pictureEx(), follow: followWith(aSnapshot())}
+	h := watchHoard(t, f)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	out := func(Event) error {
+		cancel()
+		return errClosed
+	}
+	if err := h.Watch(ctx, out, &lockedBuffer{}); err != nil {
+		t.Errorf("Watch = %v; want nil, as its context ended", err)
+	}
+}
+
 func TestWatchStopsWithItsContext(t *testing.T) {
 	warmUp(t)
 	f := &fakeLaptop{sink: "collector", expiries: pictureEx(), follow: followWith(aSnapshot())}
@@ -639,7 +710,7 @@ func TestWatchStopsWithItsContext(t *testing.T) {
 	if err := w.stop(t); err != nil {
 		t.Errorf("Watch = %v; want nil", err)
 	}
-	if after := openDescriptors(t); after != before {
+	if after := settledDescriptors(t, before); after != before {
 		t.Errorf("%d descriptors open after Watch; want %d, as before", after, before)
 	}
 }
@@ -723,7 +794,7 @@ func TestWatchLeavesNothingBehind(t *testing.T) {
 			if n := settledGoroutines(goroutines); n > goroutines {
 				t.Errorf("%d goroutines after Watch; want %d, as before", n, goroutines)
 			}
-			if n := openDescriptors(t); n != descriptors {
+			if n := settledDescriptors(t, descriptors); n != descriptors {
 				t.Errorf("%d descriptors open after Watch; want %d, as before", n, descriptors)
 			}
 		})
