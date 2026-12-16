@@ -157,8 +157,10 @@ captured. A sleep of several minutes is still not run.
 
 ## Fault: a restarted server left its destination refused, 2026-12-15
 
-Found in the [follow and watch](follow-and-watch.md) trial, on v0.1.2's
-tunnel. `allmyram watch` had one stream open to the sink `collector` through
+Found while restarting the sink under a running `allmyram watch`, the step
+the [follow and watch](follow-and-watch.md) record lists as needing the
+owner. The tunnel's code was as released in v0.1.2 (it had not changed
+since). `watch` had one stream open to the sink `collector` through
 the tunnel when the sink process was restarted. `watch` noticed within 20 s,
 closed its connection and dialled again, and was refused for minutes: the
 tunnel's log showed one `dial failed: context deadline exceeded`, then
@@ -177,16 +179,24 @@ only once its last stream has ended. `attach` to a run whose runner restarted
 would have met the same.
 
 The fix: once a stream's local side has stopped sending (an SSH client never
-half-closes, so it has closed), the server gets 5 s to answer the close, and
-then the tunnel cuts the stream and releases it. The next connection gets a
-new Client. A stream whose server closes first still waits for its client, and
-a stream whose client is still connected is not cut because another dial
-failed. A client still connected to a server that is gone closes its end
-itself: every allmyram SSH connection sends a keepalive every 15 s and closes
-the connection when one goes unanswered for 15 s (5 minutes for git's), after
-which the 5 s bound applies. The fix is tested with Unix sockets standing in for both
-ends (`internal/tunnel/relay_test.go`); it was not rerun against the real
-sink.
+half-closes, so it has closed), the tunnel ends the stream when the server has
+sent nothing for 5 s, and releases it. Once the bad Client's last stream has
+ended, the next connection gets a new Client. A stream whose server closes
+first still waits for its client, a client that only half-closed keeps
+receiving while the server sends, and a stream whose client is still
+connected is not cut because another dial failed. A client still connected
+to a server that is gone closes its end itself: every allmyram SSH
+connection sends a keepalive every 15 s and closes the connection when one
+goes unanswered for 15 s (5 minutes for git's), after which the 5 s bound
+applies. Until then the destination is refused, and the client retries.
+
+One case is left: if the server goes while the tunnel is blocked writing to
+it (a push whose upstream buffer is full), the tunnel does not read the
+client's close until that write fails, which happens only when tailcat's
+network stack gives up retransmitting. That wait was not measured.
+
+The fix is tested with Unix sockets standing in for both ends
+(`internal/tunnel/relay_test.go`); it was not rerun against the real sink.
 
 ## Manual check for Gavin: sleep and wake
 

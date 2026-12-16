@@ -59,8 +59,9 @@ number means anything else.
   expired day key stops them asking the sink, `runs` and `hoard` leave the
   sink out and `sink-query` exits 1, each naming `allmyram renew-day-key`.
 - The tunnel no longer refuses a runner or the sink for minutes after it
-  restarts: a connection the client closed is now released within 5 s,
-  so the tunnel's stale tailcat Client is replaced on the next attempt.
+  restarts: once a command has closed its connection, the tunnel releases
+  it after 5 s without a reply, so its stale tailcat Client is replaced
+  when no other command is still using it.
 
 ### The sink
 
