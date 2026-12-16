@@ -40,6 +40,15 @@ var (
 // it connects to the socket.
 var dialTimeout = 10 * time.Second
 
+// localEndDrain bounds how long a stream lives once its local side has
+// stopped sending. The local side is an SSH client, which never half-closes,
+// so by then nothing it is sent can be delivered; this is only the time the
+// server gets to answer the close. A server that has gone (restarted, or the
+// path to it lost) never answers, and without the bound its stream, and the
+// destination's Client with it, would be held open indefinitely. It matches
+// tailcat's own wait for a closing connection's FIN to be acknowledged.
+var localEndDrain = 5 * time.Second
+
 const (
 	// exitGrace is how long a winding-down holder keeps accepting after it has
 	// unlinked its sockets, so a connection that raced the exit is served.
@@ -256,8 +265,33 @@ func (h *holder) handle(local net.Conn, m Member) {
 			return
 		}
 	}
+	d.carry(c, local, up)
+}
+
+// carry relays one stream dialled through c, then ends it.
+func (d *dest) carry(c *tailcat.Client, local, up net.Conn) {
 	defer d.release(c)
-	tailcat.ProxyConns(&heardConn{Conn: local, heard: func() { d.heard(c) }}, up)
+	relay(local, up, func() { d.heard(c) })
+}
+
+// relay copies bytes both ways between local and up until both directions
+// have ended, then closes both. heard is called when bytes from up reach
+// local. Once the local side has stopped sending, up has localEndDrain to
+// finish before its reads are cut short, which ends the relay. When up ends
+// first the relay waits for the local side however long it takes: the SSH
+// client closes its end promptly once the server has.
+func relay(local, up net.Conn, heard func()) {
+	var cut *time.Timer
+	l := &localConn{Conn: local, heard: heard, readEnded: func() {
+		// A read deadline, not Close, so that ProxyConns still closes up
+		// the way it closes any other.
+		cut = time.AfterFunc(localEndDrain, func() { up.SetReadDeadline(time.Now()) })
+	}}
+	tailcat.ProxyConns(l, up)
+	// ProxyConns has waited for the copy that set cut.
+	if cut != nil {
+		cut.Stop()
+	}
 }
 
 func (h *holder) dest(addr string) *dest {
@@ -468,15 +502,26 @@ func (h *holder) closeClients() {
 	}
 }
 
-// heardConn tells its owner when bytes are written to the local connection,
-// which are bytes the server sent. It passes half-close on, which ProxyConns
-// relies on.
-type heardConn struct {
+// localConn is the local connection as relay sees it. It calls heard when
+// bytes are written to it, which are bytes the server sent, and readEnded,
+// once, when a read from it ends the stream from the client. It passes
+// half-close on, which ProxyConns relies on.
+type localConn struct {
 	net.Conn
-	heard func()
+	heard     func()
+	readEnded func()
+	ended     sync.Once
 }
 
-func (c *heardConn) Write(p []byte) (int, error) {
+func (c *localConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if err != nil {
+		c.ended.Do(c.readEnded)
+	}
+	return n, err
+}
+
+func (c *localConn) Write(p []byte) (int, error) {
 	n, err := c.Conn.Write(p)
 	if n > 0 {
 		c.heard()
@@ -484,7 +529,7 @@ func (c *heardConn) Write(p []byte) (int, error) {
 	return n, err
 }
 
-func (c *heardConn) CloseWrite() error { return c.Conn.(*net.UnixConn).CloseWrite() }
+func (c *localConn) CloseWrite() error { return c.Conn.(*net.UnixConn).CloseWrite() }
 
 // tagWriter receives tailcat's log lines for one destination and writes each
 // to the holder's log, behind the destination's tag. Lines have been through
