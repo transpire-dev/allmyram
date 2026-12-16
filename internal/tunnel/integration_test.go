@@ -110,6 +110,7 @@ func startEchoServer(t *testing.T, dir string, cfg string) (addr string, restart
 	start := func() {
 		os.Remove(addrFile)
 		cmd = exec.Command(os.Args[0], "echo-server", keyFile, pub.String(), addrFile)
+		cmd.Stderr = os.Stderr // why a server that never gives its address failed
 		if err := cmd.Start(); err != nil {
 			t.Fatal(err)
 		}
