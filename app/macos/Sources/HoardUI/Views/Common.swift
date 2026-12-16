@@ -59,15 +59,22 @@ public struct NoticeRow: View {
     }
 }
 
-/// The menu bar item: the state's symbol, and the count when there is one.
+/// The menu bar item: a ram, alone when all is well; otherwise the state's
+/// symbol follows it, and the count when there is one.
 public struct StatusLabel: View {
     let badge: StatusBadge
 
     public init(_ badge: StatusBadge) { self.badge = badge }
 
+    /// The app's mark: all my RAM.
+    static let ram = "\u{1F40F}"
+
     public var body: some View {
         HStack(spacing: 3) {
-            Image(systemName: badge.mark.symbol)
+            Text(StatusLabel.ram)
+            if badge.state != .allWell {
+                Image(systemName: badge.mark.symbol)
+            }
             if let n = badge.count {
                 Text("\(n)").monospacedDigit()
             }
