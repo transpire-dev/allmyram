@@ -39,6 +39,10 @@ type Laptop interface {
 	// ClientCertExpires is when the client certificate ends; zero when
 	// there is none.
 	ClientCertExpires() (time.Time, error)
+	// FollowSink follows the sink, handing line each line it sends, until
+	// ctx ends or the stream does. It never prompts and always returns an
+	// error.
+	FollowSink(ctx context.Context, line func([]byte) error) error
 }
 
 // Hoard answers runs and hoard for one laptop.
@@ -47,12 +51,21 @@ type Hoard struct {
 	laptop Laptop
 	now    func() time.Time
 	budget time.Duration // see SinkBudget
+
+	// How Watch waits between attempts to follow the sink: see
+	// FollowRetryMin, FollowRetryMax and TooOldRetry. pause waits d, or
+	// until ctx ends, and says whether d passed.
+	retryMin, retryMax, tooOldRetry time.Duration
+	pause                           func(ctx context.Context, d time.Duration) bool
 }
 
 // New returns a Hoard over the laptop directory dir, reaching the sink
 // through laptop.
 func New(dir laptopdir.Dir, laptop Laptop) *Hoard {
-	return &Hoard{dir: dir, laptop: laptop, now: time.Now, budget: SinkBudget}
+	return &Hoard{
+		dir: dir, laptop: laptop, now: time.Now, budget: SinkBudget,
+		retryMin: FollowRetryMin, retryMax: FollowRetryMax, tooOldRetry: TooOldRetry, pause: pause,
+	}
 }
 
 // ErrNoSink means the laptop has no sink to ask.

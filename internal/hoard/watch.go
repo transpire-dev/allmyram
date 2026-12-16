@@ -1,0 +1,356 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
+package hoard
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"allmyram.org/internal/ledger"
+	"allmyram.org/internal/sinkquery"
+)
+
+// How Watch follows the sink again after a stream ends: after FollowRetryMin,
+// doubling to FollowRetryMax, and from FollowRetryMin again once a snapshot
+// arrives; after TooOldRetry from a sink too old to follow.
+const (
+	FollowRetryMin = time.Second
+	FollowRetryMax = 30 * time.Second
+	TooOldRetry    = 5 * time.Minute
+)
+
+// Watch sends events to out until ctx ends (nil) or out fails (its error). warn gets one line
+// when the ledger cannot be watched, and one when a sink ending cannot be saved.
+//
+// Its error is otherwise only a laptop whose own files cannot be read, as
+// Health's is. It never prompts: it reaches the sink only through the
+// Laptop's FollowSink and QuerySink.
+//
+// out is called from one goroutine, one event at a time, and Watch waits
+// for it. While out has not returned, Watch takes nothing more in and holds
+// nothing more than the line or read in hand: the sink's stream waits to
+// hand over its next line (a sink drops a follower that falls that far
+// behind, and the next connection brings a new snapshot), and the ledger's
+// new lines wait in the ledger, read from where the last read stopped once
+// out returns. Watch returns no sooner than out does, so out must return
+// when ctx ends.
+func (h *Hoard) Watch(ctx context.Context, out func(Event) error, warn io.Writer) error {
+	ex, err := h.laptop.Expiries()
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	var wg sync.WaitGroup
+	// Every goroutine Watch starts has ended before it returns: cancel,
+	// then wait.
+	defer wg.Wait()
+	defer cancel()
+
+	l := ledger.Open(h.dir)
+	reads := make(chan ledger.NewLines)
+	// The watch starts before the whole read, so no line falls between the
+	// two; a line both give is one line to the picture.
+	if w, err := l.StartWatch(); err != nil {
+		fmt.Fprintf(warn, "allmyram: warning: cannot watch the ledger, so this laptop's runs show only as the sink tells of them: %s\n", oneLine(err))
+	} else {
+		wg.Go(func() {
+			w.Run(ctx, func(n ledger.NewLines) {
+				select {
+				case reads <- n:
+				case <-ctx.Done():
+				}
+			})
+		})
+	}
+	now := h.now()
+	lines, skipped, unread, rerr := l.Read(time.Time{})
+	known := map[string]bool{}
+	var recent []ledger.Line
+	for _, ln := range lines {
+		if ln.RunID != "" {
+			known[ln.RunID] = true
+		}
+		if !ln.Time.Before(now.Add(-pictureSpan)) {
+			recent = append(recent, ln)
+		}
+	}
+	name, _ := h.currentSink()
+	p := newPicture(ex, name, recent, known, rerr == nil && skipped == 0 && len(unread) == 0)
+	p.clock = h.now
+
+	stream := make(chan streamItem)
+	wg.Go(func() { h.followSink(ctx, stream) })
+
+	wl := &watchLoop{h: h, p: p, ledger: l, out: out, warn: warn}
+	defer wl.stopSettle()
+	return wl.run(ctx, stream, reads)
+}
+
+// streamItem is what the stream goroutine hands the loop: a line of the
+// sink's, or the end of an attempt to follow it.
+type streamItem struct {
+	line  sinkquery.FollowLine
+	ended error // set when an attempt has ended; line is then empty
+}
+
+// followSink follows the sink until ctx ends, one attempt at a time,
+// handing each line and the end of each attempt to to. After an attempt it
+// waits: h.tooOldRetry for a sink too old to follow; otherwise h.retryMin,
+// doubling after each attempt to h.retryMax, and h.retryMin again after an
+// attempt that brought a snapshot. A line that cannot be decoded ends its
+// attempt.
+func (h *Hoard) followSink(ctx context.Context, to chan<- streamItem) {
+	delay := h.retryMin
+	for {
+		snapshot := false
+		err := h.followOnce(ctx, func(b []byte) error {
+			l, err := sinkquery.DecodeFollowLine(b)
+			if err != nil {
+				return err
+			}
+			if l.Type == sinkquery.FollowSnapshot {
+				snapshot = true
+			}
+			select {
+			case to <- streamItem{line: l}:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		})
+		if ctx.Err() != nil {
+			return
+		}
+		if err == nil {
+			err = errors.New("the sink ended the follow stream")
+		}
+		select {
+		case to <- streamItem{ended: err}:
+		case <-ctx.Done():
+			return
+		}
+		if snapshot {
+			delay = h.retryMin
+		}
+		wait := delay
+		if errors.Is(err, sinkquery.ErrFollowUnsupported) {
+			wait = h.tooOldRetry
+		} else {
+			delay = min(2*delay, h.retryMax)
+		}
+		if !h.pause(ctx, wait) {
+			return
+		}
+	}
+}
+
+// followOnce is one attempt to follow the sink: ErrNoSink when the laptop
+// has none, as currentSink judges it.
+func (h *Hoard) followOnce(ctx context.Context, line func([]byte) error) error {
+	if _, err := h.currentSink(); err != nil {
+		return err
+	}
+	return h.laptop.FollowSink(ctx, line)
+}
+
+// pause waits d, or until ctx ends, and says whether d passed.
+func pause(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
+}
+
+// watchLoop is Watch's one goroutine that owns the picture and calls out.
+type watchLoop struct {
+	h      *Hoard
+	p      *picture
+	ledger *ledger.Ledger
+	out    func(Event) error
+	warn   io.Writer
+
+	disconnected bool   // a disconnected event was sent and no snapshot has come since
+	lastWords    string // the error of the last disconnected event sent since the last snapshot
+
+	settle   *time.Timer // armed for the picture's settleDue, else nil
+	settleAt time.Time
+}
+
+// run takes lines from the stream, reads from the ledger and the settle
+// timer, one at a time, until ctx ends or out fails.
+func (wl *watchLoop) run(ctx context.Context, stream <-chan streamItem, reads <-chan ledger.NewLines) error {
+	for {
+		// A select with several cases ready picks one at random: an ended
+		// ctx must win.
+		if ctx.Err() != nil {
+			return nil
+		}
+		var settled <-chan time.Time
+		if wl.settle != nil {
+			settled = wl.settle.C
+		}
+		var err error
+		select {
+		case <-ctx.Done():
+			return nil
+		case item := <-stream:
+			err = wl.fromStream(ctx, item)
+		case n := <-reads:
+			err = wl.send(ctx, wl.p.ledgerLines(n.Lines, wl.h.now()))
+		case <-settled:
+			wl.settle, wl.settleAt = nil, time.Time{}
+			err = wl.send(ctx, wl.p.settle(wl.h.now()))
+			wl.armSettle()
+		}
+		if err != nil {
+			return err
+		}
+	}
+}
+
+// fromStream handles one item from the stream goroutine.
+func (wl *watchLoop) fromStream(ctx context.Context, item streamItem) error {
+	now := wl.h.now()
+	if item.ended != nil {
+		wl.disconnected = true
+		words := item.ended.Error()
+		if words == wl.lastWords {
+			return nil
+		}
+		wl.lastWords = words
+		return wl.send(ctx, []Event{{Type: EventDisconnected, Time: Time{now}, Error: words}})
+	}
+	var events []Event
+	if item.line.Type == sinkquery.FollowSnapshot {
+		if wl.disconnected {
+			events = append(events, Event{Type: EventConnected, Time: Time{now}})
+		}
+		wl.disconnected, wl.lastWords = false, ""
+		// A failed read keeps what the picture has.
+		if ex, err := wl.h.laptop.Expiries(); err == nil {
+			wl.p.setExpiries(ex)
+		}
+		if name, err := wl.h.currentSink(); err == nil {
+			wl.p.sinkName = name
+		}
+	}
+	more, save, ask := wl.p.follow(item.line, now)
+	wl.save(save)
+	if err := wl.send(ctx, append(events, more...)); err != nil {
+		return err
+	}
+	wl.armSettle()
+	if len(ask) > 0 {
+		return wl.askEndings(ctx, ask)
+	}
+	return nil
+}
+
+// askEndings asks the sink's runs query how the runs ask ended, at most
+// sinkquery.MaxRunIDs at a time and all within h.budget, and gives each
+// ending it gets to the picture as the stream's run_end would be given. A
+// batch that fails ends the asking, quietly: the runs stay as the snapshot
+// left them. Meanwhile the loop takes nothing else.
+func (wl *watchLoop) askEndings(ctx context.Context, ask []string) error {
+	qctx, cancel := context.WithTimeout(ctx, wl.h.budget)
+	defer cancel()
+	for i := 0; i < len(ask); i += sinkquery.MaxRunIDs {
+		batch := ask[i:min(i+sinkquery.MaxRunIDs, len(ask))]
+		req := sinkquery.Request{Name: sinkquery.Runs, RunIDs: batch, Hours: wl.askHours(batch)}
+		b, err := wl.h.SinkQuery(qctx, req)
+		if err != nil {
+			return nil
+		}
+		ends, err := sinkquery.Decode[sinkquery.RunEnd](b)
+		if err != nil {
+			return nil
+		}
+		for _, e := range ends {
+			if !slices.Contains(batch, e.RunID) {
+				continue
+			}
+			events, save, _ := wl.p.follow(sinkquery.FollowLine{Type: sinkquery.FollowRunEnd, RunEnd: &e}, wl.h.now())
+			wl.save(save)
+			if err := wl.send(ctx, events); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// askHours is the runs query's window that reaches back to the earliest of
+// the runs in batch, as Runs gives it.
+func (wl *watchLoop) askHours(batch []string) int {
+	var earliest time.Time
+	for _, id := range batch {
+		if i, ok := wl.p.byID[id]; ok {
+			if t := wl.p.runs[i].Earliest(); earliest.IsZero() || t.Before(earliest) {
+				earliest = t
+			}
+		}
+	}
+	return (&runsQuery{now: wl.h.now()}).hoursSince(earliest)
+}
+
+// save appends the picture's lines to the ledger. ErrCompress means the
+// line was written. A line that cannot be written gets one line on warn;
+// the picture already holds it.
+func (wl *watchLoop) save(lines []ledger.Line) {
+	for _, l := range lines {
+		if err := wl.ledger.Append(l); err != nil && !errors.Is(err, ledger.ErrCompress) {
+			fmt.Fprintf(wl.warn, "allmyram: warning: could not save the sink's ending of run %s to the ledger: %s\n", l.RunID, oneLine(err))
+		}
+	}
+}
+
+// send hands events to out in order, stopping, with nothing more sent, once
+// ctx has ended.
+func (wl *watchLoop) send(ctx context.Context, events []Event) error {
+	for _, e := range events {
+		if ctx.Err() != nil {
+			return nil
+		}
+		if err := wl.out(e); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// armSettle keeps the one settle timer armed for the picture's settleDue,
+// or stopped when none is due. A timer that fires while the laptop's clock
+// says the settle is not yet due is armed again for the rest.
+func (wl *watchLoop) armSettle() {
+	due, ok := wl.p.settleDue()
+	if ok && wl.settle != nil && due.Equal(wl.settleAt) {
+		return
+	}
+	wl.stopSettle()
+	if ok {
+		wl.settle, wl.settleAt = time.NewTimer(max(due.Sub(wl.h.now()), 0)), due
+	}
+}
+
+func (wl *watchLoop) stopSettle() {
+	if wl.settle != nil {
+		wl.settle.Stop()
+		wl.settle, wl.settleAt = nil, time.Time{}
+	}
+}
+
+// oneLine is err's words on one line, for warn.
+func oneLine(err error) string {
+	return strings.Join(strings.Fields(err.Error()), " ")
+}
