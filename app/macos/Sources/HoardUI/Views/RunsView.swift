@@ -144,9 +144,10 @@ public struct RunDetailView: View {
     public var body: some View {
         if let run, let detail {
             content(run, detail, RunDetail(run, clock))
-                // The run ID too: a run selected before its runner
-                // answered gets its first page once it has one.
-                .task(id: "\(detail.runID) \(run.runId ?? "")") { await detail.loadFirstPage(for: run) }
+                // The run ID and whether it is from elsewhere too: a run
+                // selected before its output could be asked for gets its
+                // first page once it can be.
+                .task(id: "\(detail.runID) \(run.runId ?? "") \(run.elsewhere)") { await detail.loadFirstPage(for: run) }
         } else {
             Text("Select a run to see its details and output.")
                 .foregroundStyle(.secondary)
