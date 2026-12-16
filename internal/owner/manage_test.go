@@ -46,6 +46,9 @@ type runnerNet struct {
 	// sinkFollow, if set before addSink, is the follow command the sink
 	// offers; without it the sink is one older than follow.
 	sinkFollow sshsrv.Handler
+	// runnerCommands, if set before add, are the commands each runner
+	// offers.
+	runnerCommands map[string]sshsrv.Handler
 }
 
 // testRunner is one runner of a runnerNet.
@@ -122,7 +125,8 @@ func (n *runnerNet) add(name string) *testRunner {
 func (n *runnerNet) addWithCert(name string, hostKey ssh.Signer, cert *ssh.Certificate) *testRunner {
 	n.t.Helper()
 	r := n.serve(name, hostKey, cert, sshsrv.Config{
-		Role: trust.RoleRunner,
+		Role:     trust.RoleRunner,
+		Commands: n.runnerCommands,
 		// Saving is the store's job; nothing here acts on a new record.
 		OnSinkRecord: func(trust.SinkRecord) {},
 	})

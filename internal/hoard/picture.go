@@ -274,7 +274,9 @@ func (p *picture) snapshot(l sinkquery.FollowLine, now time.Time) ([]Event, []st
 				continue
 			}
 			listed[id] = true
-			if p.held[id].State != r.State {
+			// A run on a runner the laptop's files lack is sent again
+			// whatever it was: see strangersRuns.
+			if p.held[id].State != r.State || !p.knowsRunner(hb.Runner) {
 				events = append(events, p.send(id, r, now))
 			}
 		}
@@ -304,6 +306,26 @@ func (p *picture) snapshot(l sinkquery.FollowLine, now time.Time) ([]Event, []st
 		}
 	}
 	return events, ask
+}
+
+// strangersRuns is a run event for each run listed by the latest heartbeat
+// of a runner the laptop's files lack. A snapshot lists only the laptop's
+// runners, and a viewer drops every run from elsewhere that no runner of a
+// snapshot lists, so these follow every snapshot sent while the stream is
+// up, to keep such runs shown while they run.
+func (p *picture) strangersRuns(now time.Time) []Event {
+	var events []Event
+	for _, name := range slices.Sorted(maps.Keys(p.runners)) {
+		if p.knowsRunner(name) {
+			continue
+		}
+		for _, a := range p.runners[name].hb.ActiveRuns {
+			if id, r, ok := p.sinkRun(a.RunID, name, now); ok {
+				events = append(events, p.send(id, r, now))
+			}
+		}
+	}
+	return events
 }
 
 // heartbeat takes a runner's heartbeat, aged by its received time, the
@@ -562,11 +584,15 @@ func (p *picture) trim() {
 	if now.Sub(p.lastTrim) < trimEvery {
 		return
 	}
-	defer p.trimHeld()
 	p.lastTrim = now
 	cutoff := now.Add(-pictureSpan)
+	// The held heartbeats do not change while the trim runs.
+	listed := p.listedRuns()
+	defer p.trimHeld(listed)
 	for id, at := range p.endedElsewhere {
-		if at.Before(cutoff) {
+		// An ending a held heartbeat still lists, as one of a runner gone
+		// offline, is kept: forgotten, the run would show as live again.
+		if at.Before(cutoff) && !listed[id] {
 			delete(p.endedElsewhere, id)
 			delete(p.endings, id)
 		}
@@ -574,7 +600,10 @@ func (p *picture) trim() {
 	old := map[int]bool{}
 	for i, r := range p.runs {
 		live := p.held[viewerIdentity(r)].State
-		if r.State == ledger.StateEnded && r.Ended != nil && r.Ended.Before(cutoff) ||
+		// An ended run a held heartbeat still lists, as the last one of a
+		// runner gone offline, is kept: dropped, it would count as in
+		// flight again.
+		if r.State == ledger.StateEnded && r.Ended != nil && r.Ended.Before(cutoff) && !listed[r.RunID] ||
 			r.State != ledger.StateEnded && live != StateRunning && live != StateUnknown && r.Earliest().Before(cutoff) {
 			old[i] = true
 			delete(p.held, viewerIdentity(r))
@@ -610,14 +639,8 @@ func (p *picture) dropRuns(old map[int]bool) {
 }
 
 // trimHeld forgets what was sent of runs the picture no longer holds lines
-// of and no runner's latest heartbeat lists.
-func (p *picture) trimHeld() {
-	listed := map[string]bool{}
-	for _, h := range p.runners {
-		for _, a := range h.hb.ActiveRuns {
-			listed[a.RunID] = true
-		}
-	}
+// of and no runner's latest heartbeat lists: those listed.
+func (p *picture) trimHeld(listed map[string]bool) {
 	for id, r := range p.held {
 		if i, ok := p.byID[r.RunID]; ok && viewerIdentity(p.runs[i]) == id {
 			continue
@@ -629,6 +652,17 @@ func (p *picture) trimHeld() {
 			delete(p.held, id)
 		}
 	}
+}
+
+// listedRuns is the run IDs the latest heartbeats the picture holds list.
+func (p *picture) listedRuns() map[string]bool {
+	listed := map[string]bool{}
+	for _, h := range p.runners {
+		for _, a := range h.hb.ActiveRuns {
+			listed[a.RunID] = true
+		}
+	}
+	return listed
 }
 
 // know notes the run ID of the ledger line l, with the latest time it has

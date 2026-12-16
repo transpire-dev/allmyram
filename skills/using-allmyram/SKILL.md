@@ -70,7 +70,7 @@ Separate jobs are right when the pieces are **independent and each is worth a jo
    allmyram info --config ~/.config/allmyram/client.json
    ```
 
-   That default config is often not the one in use. If `info` lists no runners, ask the user which config they use. Every command takes the flag (`run`, `status`, `attach`, `cancel`): pass it each time.
+   That default config is often not the one in use. If `info` lists no runners, ask the user which config they use. Every command takes the flag (`run`, `status`, `attach`, `cancel`, `runs`, `hoard`, `watch`, `serve`): pass it each time. `runs` lists the runs this laptop sent, `hoard` shows each runner's state and the sink's, `watch` prints the hoard's changes as JSON lines, and `serve` answers the same over HTTP for the Mac app.
 
    **`--runner NAME` is required; nothing picks one for you.** `info` gives names only: it does not say which runner is big, which is a Mac, or which is awake or busy. Ask the user once and write the answer down. To check that a runner is awake, send a probe from a small git repository (one without Git LFS files):
 

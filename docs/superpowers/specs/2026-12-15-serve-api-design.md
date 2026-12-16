@@ -70,17 +70,23 @@ object says so, as on the command line.
 - `serve` runs one `watch` inside itself however many viewers connect, started
   with the first viewer and kept until `serve` exits (my call: stopping it
   with the last viewer saves little and makes the next connection slow).
-- A new viewer first receives a `snapshot` built from what `serve` holds: the
-  last `Health`, with each runner as the latest `runner` event gave it. If the
-  sink is out of reach it then receives the latest `disconnected`. Before
-  the first snapshot has arrived it waits for it.
+- A new viewer first receives a `snapshot` built from what `serve` holds, if
+  it holds one: the last `Health`, with each runner as the latest `runner`
+  event gave it. If the sink is out of reach it then receives the latest
+  `disconnected`. If `serve` holds no snapshot yet, the viewer receives the
+  latest `disconnected` if there is one. Either way it is not held back: it
+  gets live events at once, and the snapshot when `watch` sends it. With no
+  sink configured, `watch` sends one `disconnected` saying so ("the laptop
+  has no sink") and no snapshot, so a viewer learns why
+  (Gavin, 2026-12-15).
 - Runs are not in that snapshot, as with `watch`. A viewer connects to events
-  first, then asks `/v1/runs`, and applies events by key from then on.
+  first, waits for the first event of any type (a `disconnected` will do),
+  then asks `/v1/runs`, and applies events by key from then on.
 - Liveness: `serve` pings every 15 s and closes a viewer that has not
   answered within 30 s. The viewer may ping too. This is the "still alive"
   sign part 3 left for here.
 - A viewer that falls 256 events behind is closed with status 1013; it
-  reconnects and gets a snapshot. At most 16 viewers; the next is refused
+  reconnects and starts again as a new viewer, above. At most 16 viewers; the next is refused
   with 503.
 - Messages from the viewer are ignored.
 

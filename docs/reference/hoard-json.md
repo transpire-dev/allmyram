@@ -2,8 +2,9 @@
 
 `allmyram runs --json` prints one `RunList` object and `allmyram hoard
 --json` one `Health` object, each on one line. These are the documents
-`allmyram serve` will serve to the Mac app, as `GET /v1/runs` and `GET
-/v1/hoard`, and this page is the one place their shapes are written down.
+`allmyram serve` serves to the Mac app, as `GET /v1/runs` and `GET
+/v1/hoard` (see [The hoard over HTTP](serve-api.md)), and this page is the
+one place their shapes are written down.
 `allmyram watch` prints the same objects as they change, as a stream of
 [events](#events-allmyram-watch).
 
@@ -98,9 +99,42 @@ A reader warns only when `asked` is true and `answered` false.
 | Field | Meaning |
 |---|---|
 | `time` | the laptop's clock when it asked |
+| `verdict` | `ok`, `attention` or `wrong`: the hoard in one word, as [below](#verdict); the worst `level` in `problems`, or `ok` when there are none |
+| `problems` | why, worst first, each `{"level":"wrong","text":"…"}`: `level` is `wrong` or `attention`, `text` a sentence for a person; `[]` when the verdict is `ok` |
 | `runners` | every runner in `client.json`, by name |
 | `sink` | the sink: the fields of `RunList`'s `sink`, and `host_cert` |
 | `laptop` | `day_key` and `client_cert`, each a certificate as below |
+
+### Verdict
+
+| Verdict | When |
+|---|---|
+| `wrong` | a runner is `lost`, or a runner's or the sink's host certificate has ended |
+| `attention` | nothing is wrong, but a host certificate ends within 7 days, or the sink was asked and did not answer |
+| `ok` | neither |
+
+`problems` has one entry for each, everything `wrong` first, then
+everything that needs `attention`; within each, lost runners, then
+certificates, runners before the sink, then the sink not answering. Their
+`text`, with times in UTC and the date when it is not the day of `time`:
+
+- `alpha is lost, with 2 runs in flight when last seen 14:02 UTC`
+- `alpha's certificate expired 2026-12-12 09:00 UTC`
+- `alpha's certificate expires in 3 days` (`in 1 day`, `within a day`)
+- `the sink collector's certificate expires in 3 days`
+- `the sink did not answer: ` and the sink's `error`; with `day_key_busy`,
+  `the sink could not be asked: ` and the same
+
+Show `text` as words and draw by `level`; never parse `text`. Test
+`verdict`, `level` and the fields themselves.
+A `quiet` runner is not a problem: one that sleeps when idle is quiet most of
+the day. Neither are the laptop's day key and client certificate, which last
+a day. A new day key takes the owner key's signature (Touch ID, set up as
+recommended in Secretive), from `allmyram renew-day-key` or a command such
+as `run`; `hoard`, `watch` and `serve` never get one, though they re-sign
+the client certificate from a day key that is still valid. A
+query stopped by an expired day key shows as the sink not answering, in
+words that name `allmyram renew-day-key`.
 
 ### A runner
 
@@ -130,13 +164,15 @@ A runner is in one of three states:
 | `days_left` | whole days left, rounded down; negative once it has ended; null with `expires` |
 
 The certificates come from the laptop's files, so they are there also when
-the sink did not answer.
+the sink did not answer. The sink's is read after the sink was asked, since
+connecting notes the certificate it presents.
 
 ## Events: `allmyram watch`
 
 `allmyram watch` prints the hoard as it changes, one event a line, each a
 JSON object, so a viewer can keep its picture current without asking
-again. `allmyram serve` will send the same events as WebSocket messages.
+again. `allmyram serve` sends the same events as WebSocket messages (see
+[`GET /v1/events`](serve-api.md#get-v1events)).
 Under it, the sink's [`follow`](sink-queries.md#follow) command feeds the
 laptop, and `watch` also reads the laptop's own ledger as it grows. The
 new week's first line compresses and removes the old week's plain file, so
@@ -156,7 +192,7 @@ event.
 
 | `type` | Carries | Sent when | A viewer does |
 |---|---|---|---|
-| `snapshot` | `health`: a whole [`Health`](#health) | first on every connection to the sink, and so after every reconnect; and when the laptop's files have changed, such as a runner added or removed or a certificate renewed. `watch` reads them again when a heartbeat arrives from a runner it does not know, and otherwise at most once a minute when a heartbeat arrives; a runner the files still lack, as another laptop's, is then known until the next read. Such a snapshot comes on the same connection; no `run` events and no question to the sink follow it | replaces everything it holds about the runners, the sink and the certificates |
+| `snapshot` | `health`: a whole [`Health`](#health) | first on every connection to the sink, and so after every reconnect; and when the laptop's files have changed, such as a runner added or removed or a certificate renewed. `watch` reads them again when a heartbeat arrives from a runner it does not know, and otherwise at most once a minute when a heartbeat arrives; a runner the files still lack, as another laptop's, is then known until the next read. Such a snapshot comes on the same connection; no question to the sink follows it, and no `run` events but those of runs on runners `client.json` lacks, below. And after `runner` events that change the [verdict](#verdict) or its problems, as when a runner goes `lost` or a run on a lost runner ends, so a viewer that replaces runners by name never keeps a stale verdict; not while the stream is lost | replaces everything it holds about the runners, the sink and the certificates |
 | `runner` | `runner`: one runner, as in `Health`'s `runners` | a heartbeat from it arrives; its state changes to `quiet` or `lost`; or a run on it ends while its latest heartbeat still lists the run | replaces that runner by `name` |
 | `run` | `run`: one [`Run`](#run), as in `RunList`'s `runs` | this laptop's ledger gains a line for it; a heartbeat first lists it, or its runner's next heartbeat no longer lists it, as below; the sink sees it end; its runner goes quiet while it runs (state `unknown`); a snapshot changes it, as below | replaces that run, or adds it. `watch` sends no `run` event for an ending the sink sends again for a run the sink already ended, nor for the sink's ending `watch` saved, read back from the ledger. A run's identity is its `key` when it has one (every run this laptop sent, from before it has a `run_id`), else its `run_id` (a run from elsewhere). An event that carries both `key` and `run_id` also replaces any row the viewer holds under that `run_id` alone |
 | `disconnected` | `error`: why, in words; `sink`: the sink's status, in the shape of `RunList`'s [`sink`](#sink), as `hoard` would give it for the same failure | the stream to the sink is lost, or could not be opened | marks its picture stale, and keeps showing it |
@@ -182,6 +218,23 @@ event.
   not heard from since it started has a null state until the sink has
   listened for 60 seconds, and is `quiet` after, with a `runner` event
   saying so.
+- A snapshot's `verdict` and `problems` are as `hoard` would give them at
+  that moment. `watch` sends a new snapshot when a `runner` event changes
+  them, and has no timer: a certificate that comes within 7 days of its
+  end shows with the next `runner` event, as an up runner's heartbeat
+  every 30 seconds, or the next snapshot.
+  While the stream is lost, a viewer's picture is stale whatever the last
+  verdict said; `disconnected` carries the sink's status.
+- A snapshot lists only the runners in `client.json`. Every snapshot is
+  followed by a `run` event for each run that the latest heartbeat of a
+  runner `client.json` lacks, as another laptop's runner, lists and that
+  has not ended, `running` or `unknown`, even when its state is unchanged,
+  so a viewer following rule 2 below keeps it. A run of this laptop's
+  whose ledger lines `watch` does not hold gets no `run` event while
+  `watch` remembers its run ID, though a runner's `active_runs` may list
+  it. `watch` learns the run IDs of every ledger line it can read when it starts, and
+  holds the lines of the last 8 days, and keeps the lines of a run last
+  sent live, or still listed by a heartbeat it holds, past those 8 days.
 - A `run` event has the fields `runs --json` would give that run at that
   moment: the ledger's `submit` when this laptop sent it, `elsewhere` when
   it did not, `live` while it runs, `end` once it has ended.
@@ -276,7 +329,7 @@ it is interrupted.
 ### One event of each type
 
 ```json
-{"type":"snapshot","time":"2026-12-15T14:07:00.250000000Z","health":{"time":"2026-12-15T14:07:00.250000000Z","runners":[{"name":"alpha","state":"up","last_heartbeat":"2026-12-15T14:06:59.850000000Z","age_seconds":0.4,"hoardable_bytes":8589934592,"active_runs":[{"run_id":"r-0000000000000001","memory_bytes":1048576,"cpu_seconds":12.5}],"host_cert":{"expires":"2027-01-14T00:00:00.000000000Z","days_left":29}}],"sink":{"name":"collector","asked":true,"answered":true,"day_key_busy":false,"host_cert":{"expires":"2027-01-14T00:00:00.000000000Z","days_left":29}},"laptop":{"day_key":{"expires":"2026-12-16T09:00:00.000000000Z","days_left":0},"client_cert":{"expires":"2026-12-16T09:00:00.000000000Z","days_left":0}}}}
+{"type":"snapshot","time":"2026-12-15T14:07:00.250000000Z","health":{"time":"2026-12-15T14:07:00.250000000Z","verdict":"ok","problems":[],"runners":[{"name":"alpha","state":"up","last_heartbeat":"2026-12-15T14:06:59.850000000Z","age_seconds":0.4,"hoardable_bytes":8589934592,"active_runs":[{"run_id":"r-0000000000000001","memory_bytes":1048576,"cpu_seconds":12.5}],"host_cert":{"expires":"2027-01-14T00:00:00.000000000Z","days_left":29}}],"sink":{"name":"collector","asked":true,"answered":true,"day_key_busy":false,"host_cert":{"expires":"2027-01-14T00:00:00.000000000Z","days_left":29}},"laptop":{"day_key":{"expires":"2026-12-16T09:00:00.000000000Z","days_left":0},"client_cert":{"expires":"2026-12-16T09:00:00.000000000Z","days_left":0}}}}
 {"type":"runner","time":"2026-12-15T14:07:00.250000000Z","runner":{"name":"bravo","state":"quiet","last_heartbeat":"2026-12-15T14:05:59.000000000Z","age_seconds":61.25,"hoardable_bytes":null,"active_runs":[],"host_cert":{"expires":"2027-01-14T00:00:00.000000000Z","days_left":29}}}
 {"type":"run","time":"2026-12-15T14:07:00.250000000Z","run":{"run_id":"r-0000000000000001","runner":"alpha","state":"running","elsewhere":true,"live":{"seen":"2026-12-15T14:06:59.850000000Z","age_seconds":0.4,"memory_bytes":1048576,"cpu_seconds":12.5}}}
 {"type":"disconnected","time":"2026-12-15T14:07:00.250000000Z","error":"the laptop has no sink","sink":{"asked":false,"answered":false,"day_key_busy":false,"skipped":"the laptop has no sink"}}

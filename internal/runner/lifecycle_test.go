@@ -699,8 +699,8 @@ func TestCancelOfAnEndedRunWithTeardownPending(t *testing.T) {
 		t.Fatal(err)
 	}
 	err := g.r.Cancel(context.Background(), rec.RunID)
-	if err == nil || !strings.Contains(err.Error(), "not stopped yet") {
-		t.Errorf("Cancel = %v, want it to say the sandbox is not stopped yet", err)
+	if err == nil || !strings.Contains(err.Error(), "not stopped yet") || !strings.Contains(err.Error(), StillStopping) {
+		t.Errorf("Cancel = %v, want it to say the sandbox is not stopped yet, with StillStopping", err)
 	}
 }
 
@@ -1014,8 +1014,8 @@ func TestAttachWaitsForTheLogPathOfARunBeingEnded(t *testing.T) {
 		t.Fatal(err)
 	}
 	<-firstPoll
-	if err := s.r.Cancel(context.Background(), id); err == nil || !strings.Contains(err.Error(), "not stopped yet") {
-		t.Fatalf("Cancel err %v, want not stopped yet while the ending is held", err)
+	if err := s.r.Cancel(context.Background(), id); err == nil || !strings.Contains(err.Error(), "not stopped yet") || !strings.Contains(err.Error(), StillStopping) {
+		t.Fatalf("Cancel err %v, want not stopped yet, with StillStopping, while the ending is held", err)
 	}
 	releaseFirst()
 	<-endingAsks

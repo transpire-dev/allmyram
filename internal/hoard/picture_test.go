@@ -932,3 +932,47 @@ func TestPictureTrimsAKeptEnding(t *testing.T) {
 		t.Errorf("%d endings kept after the trim; want none", len(p.endings))
 	}
 }
+
+// A run whose ending the picture heard stays ended while a heartbeat it
+// holds still lists it, as one from a runner gone offline, however long
+// ago: the trim keeps that ending, so no snapshot sends the run again.
+func TestPictureKeepsAnEndingAHeldHeartbeatStillLists(t *testing.T) {
+	p := newTestPicture()
+	clock := testNow
+	p.clock = func() time.Time { return clock }
+	zulu := beat("zulu", sinkNow, hbRun(rid(5)))
+	followLine(t, p, snapshotLine(sinkNow, sinkNow.Add(-time.Hour), zulu), clock)
+	end := sinkEnd(rid(5), sinkNow.Add(-time.Minute))
+	end.Runner = "zulu"
+	followLine(t, p, runEndLine(end), clock)
+	if got := p.strangersRuns(clock); len(got) != 0 {
+		t.Fatalf("after the ending, strangersRuns = %q; want none", eventsOf(got))
+	}
+	clock = testNow.Add(pictureSpan + 2*time.Hour)
+	readLedger(t, p, nil, clock)
+	if got := p.strangersRuns(clock); len(got) != 0 {
+		t.Errorf("after the trim, strangersRuns = %q; want none", eventsOf(got))
+	}
+}
+
+// A run of this laptop's that ended while a heartbeat the picture holds
+// still lists it, as the last one of a runner gone offline, keeps its
+// lines through the trim: dropped, it would count as in flight again and
+// make that runner lost.
+func TestPictureKeepsALedgerEndingAHeldHeartbeatStillLists(t *testing.T) {
+	started := testNow.Add(-30 * time.Minute)
+	p := newTestPicture(startedRun("k1", rid(1), started)...)
+	clock := testNow
+	p.clock = func() time.Time { return clock }
+	followLine(t, p, snapshotLine(sinkNow, sinkNow.Add(-time.Hour), beat("alpha", sinkNow, hbRun(rid(1)))), clock)
+	end := clientEndLine("k1", rid(1), "alpha", testNow, ledger.End{State: "Exited", Reason: "Completed"})
+	readLedger(t, p, []ledger.Line{end}, clock)
+	if a := runnerByName(t, p.health(clock), "alpha"); len(a.ActiveRuns) != 0 {
+		t.Fatalf("after the ending, alpha's active runs = %+v; want none", a.ActiveRuns)
+	}
+	clock = testNow.Add(pictureSpan + 2*time.Hour)
+	readLedger(t, p, nil, clock)
+	if a := runnerByName(t, p.health(clock), "alpha"); a.State != RunnerQuiet || len(a.ActiveRuns) != 0 {
+		t.Errorf("after the trim, alpha = %s with %+v; want quiet with none", a.State, a.ActiveRuns)
+	}
+}

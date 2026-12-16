@@ -33,7 +33,9 @@ import (
 func TestMain(m *testing.M) {
 	// `allmyram run` starts git with this executable, the test binary, as
 	// its ssh: "<self> git-ssh HOST CMD".
-	if len(os.Args) > 1 && os.Args[1] == "git-ssh" {
+	// serve's tests start this executable as "<self> serve ...", to see it
+	// as a viewer does: its own process, pipes and signals.
+	if len(os.Args) > 1 && (os.Args[1] == "git-ssh" || os.Args[1] == "serve") {
 		os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 	}
 	// `allmyram run` reads the Compose files these name; the developer's

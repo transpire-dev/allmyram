@@ -5,10 +5,8 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -16,9 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"allmyram.org/internal/filelock"
 	"allmyram.org/internal/hoard"
-	"allmyram.org/internal/laptopdir"
 )
 
 // hoardNow is the laptop's clock in the hoard tests: midday, so an hour
@@ -90,6 +86,26 @@ func TestPrintHoardTable(t *testing.T) {
 	}
 	if strings.Contains(lines["delta"], "asleep") {
 		t.Errorf("a lost runner is not asleep: %q", lines["delta"])
+	}
+}
+
+// The verdict and its problems come first, before the table.
+func TestPrintHoardProblemsFirst(t *testing.T) {
+	h := testHealth()
+	h.Verdict = hoard.VerdictWrong
+	h.Problems = []hoard.Problem{
+		{Level: hoard.VerdictWrong, Text: "delta is lost, with 1 run in flight when last seen 11:40 UTC"},
+		{Level: hoard.VerdictAttention, Text: "alpha's certificate expires in 3 days"},
+	}
+	_, out := hoardLines(t, h)
+	want := "hoard: wrong\n  wrong: delta is lost, with 1 run in flight when last seen 11:40 UTC\n  attention: alpha's certificate expires in 3 days\nRUNNER"
+	if !strings.HasPrefix(out, want) {
+		t.Errorf("output starts\n%s\nwant it to start\n%s", out, want)
+	}
+
+	h.Verdict, h.Problems = hoard.VerdictOK, []hoard.Problem{}
+	if _, out = hoardLines(t, h); !strings.HasPrefix(out, "hoard: ok\nRUNNER") {
+		t.Errorf("output starts\n%s\nwant hoard: ok, then the table", out)
 	}
 }
 
@@ -220,41 +236,6 @@ func TestUsageListsHoardAndSinkQuery(t *testing.T) {
 		if !strings.Contains(errOut.String(), want) {
 			t.Errorf("usage lacks %q:\n%s", want, errOut.String())
 		}
-	}
-}
-
-func TestSinkQueryErrorSaysWhenTheSinkWasLate(t *testing.T) {
-	for _, c := range []struct {
-		err  error
-		want string
-	}{
-		{fmt.Errorf("sink %q: %w", "collector", context.DeadlineExceeded), `sink "collector": the sink did not answer within 30s`},
-		{context.DeadlineExceeded, "the sink did not answer within 30s"},
-		{hoard.ErrNoSink, "the laptop has no sink"},
-	} {
-		if got := sinkQueryError(c.err); got != c.want {
-			t.Errorf("%v: %q, want %q", c.err, got, c.want)
-		}
-	}
-}
-
-// A day key another process holds stops the query before the sink is
-// reached, and the words say only that.
-func TestSinkQueryErrorWhenTheDayKeyIsBusy(t *testing.T) {
-	d, err := laptopdir.Open(ledgerConfig(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	unlock, err := filelock.Lock(d.File(laptopdir.DayKeyLock))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer unlock()
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-	defer cancel()
-	_, busy := d.LockDayKey(ctx)
-	if got := sinkQueryError(busy); got != laptopdir.ErrDayKeyBusy.Error() {
-		t.Errorf("sinkQueryError = %q; want %q", got, laptopdir.ErrDayKeyBusy.Error())
 	}
 }
 

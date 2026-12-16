@@ -120,3 +120,35 @@ func TestSinkStatus(t *testing.T) {
 		t.Errorf("sinkStatus(DeadlineExceeded) = %+v; want DayKeyBusy false", got)
 	}
 }
+
+func TestSinkQueryErrorSaysWhenTheSinkWasLate(t *testing.T) {
+	for _, c := range []struct {
+		err  error
+		want string
+	}{
+		{fmt.Errorf("sink %q: %w", "collector", context.DeadlineExceeded), `sink "collector": the sink did not answer within 30s`},
+		{context.DeadlineExceeded, "the sink did not answer within 30s"},
+		{ErrNoSink, "the laptop has no sink"},
+	} {
+		if got := SinkQueryErrorText(c.err); got != c.want {
+			t.Errorf("%v: %q, want %q", c.err, got, c.want)
+		}
+	}
+}
+
+// A day key another process holds stops the query before the sink is
+// reached, and the words say only that.
+func TestSinkQueryErrorWhenTheDayKeyIsBusy(t *testing.T) {
+	d := newTestHoard(t, &fakeLaptop{}, testNow).dir
+	unlock, err := filelock.Lock(d.File(laptopdir.DayKeyLock))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	_, busy := d.LockDayKey(ctx)
+	if got := SinkQueryErrorText(busy); got != laptopdir.ErrDayKeyBusy.Error() {
+		t.Errorf("SinkQueryErrorText = %q; want %q", got, laptopdir.ErrDayKeyBusy.Error())
+	}
+}

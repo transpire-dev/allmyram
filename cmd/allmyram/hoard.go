@@ -16,17 +16,12 @@ import (
 
 	"allmyram.org/internal/client"
 	"allmyram.org/internal/hoard"
-	"allmyram.org/internal/laptopdir"
 	"allmyram.org/internal/sinkquery"
 )
 
-// sinkQueryBudget is all the time sink-query gives the sink, connecting
-// included.
-const sinkQueryBudget = 30 * time.Second
-
 // runHoard shows the health of every runner, the sink and the laptop's keys.
 func runHoard(args []string, stdout, stderr io.Writer) int {
-	fs := newFlagSet("hoard", fmt.Sprintf("to see the health of the hoard: each runner's state (up, quiet: asleep or off, or lost: quiet with a run in flight), its last heartbeat, hoardable bytes and runs in flight, as the sink knows them, and the host certificates, the day key and the client certificate, as the laptop's own files say. It asks the sink for at most %s and never prompts.", hoard.SinkBudget), stderr)
+	fs := newFlagSet("hoard", fmt.Sprintf("to see the health of the hoard: a verdict (ok, attention or wrong) with what is wrong, worst first; each runner's state (up, quiet: asleep or off, or lost: quiet with a run in flight), its last heartbeat, hoardable bytes and runs in flight, as the sink knows them, and the host certificates, the day key and the client certificate, as the laptop's own files say. It asks the sink for at most %s and never prompts.", hoard.SinkBudget), stderr)
 	configPath := configFlag(fs)
 	asJSON := fs.Bool("json", false, "print the health as one JSON object")
 	if code, ok := parseFlags(fs, args); !ok {
@@ -47,15 +42,22 @@ func runHoard(args []string, stdout, stderr io.Writer) int {
 	return 1
 }
 
-// printHoard writes h as one JSON object, or as a table of the runners
-// followed by a line for the sink and one for the laptop. now decides which
-// heartbeats were today.
+// printHoard writes h as one JSON object, or as its verdict with a line for
+// each of its problems, then a table of the runners, a line for the sink and
+// one for the laptop. now decides which heartbeats were today.
 func printHoard(stdout io.Writer, h hoard.Health, asJSON bool, now time.Time) int {
 	if asJSON {
 		if err := json.NewEncoder(stdout).Encode(h); err != nil {
 			return 1
 		}
 		return 0
+	}
+	verdict := "hoard: " + h.Verdict + "\n"
+	for _, p := range h.Problems {
+		verdict += "  " + p.Level + ": " + displayText(p.Text) + "\n"
+	}
+	if _, err := io.WriteString(stdout, verdict); err != nil {
+		return 1
 	}
 	tw := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(tw, "RUNNER\tSTATE\tHEARTBEAT\tHOARDABLE\tRUNS\tHOST CERT")
@@ -141,7 +143,7 @@ func certText(c hoard.Cert, now time.Time) string {
 // runSinkQuery sends the sink one of its named queries, checked first, and
 // prints the rows it answers with as they came.
 func runSinkQuery(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	fs := newFlagSetWithArgs("sink-query", "NAME [ARG...]", fmt.Sprintf("to run one of the sink's named queries and print its rows, one JSON object a line, as the sink sent them: runners, active, runs [HOURS] (with the run IDs on stdin, one a line), usage HOURS, or output RUN [STDOUT_OFFSET STDERR_OFFSET [HOURS]]. It gives the sink %s and never prompts.", sinkQueryBudget), stderr)
+	fs := newFlagSetWithArgs("sink-query", "NAME [ARG...]", fmt.Sprintf("to run one of the sink's named queries and print its rows, one JSON object a line, as the sink sent them: runners, active, runs [HOURS] (with the run IDs on stdin, one a line), usage HOURS, or output RUN [STDOUT_OFFSET STDERR_OFFSET [HOURS]]. It gives the sink %s and never prompts.", hoard.SinkQueryBudget), stderr)
 	configPath := configFlag(fs)
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -159,11 +161,11 @@ func runSinkQuery(args []string, stdin io.Reader, stdout, stderr io.Writer) int 
 		fmt.Fprintf(stderr, "allmyram sink-query: %v\n", err)
 		return 1
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), sinkQueryBudget)
+	ctx, cancel := context.WithTimeout(context.Background(), hoard.SinkQueryBudget)
 	defer cancel()
 	rows, err := h.SinkQuery(ctx, req)
 	if err != nil {
-		fmt.Fprintf(stderr, "allmyram sink-query: %s\n", sinkQueryError(err))
+		fmt.Fprintf(stderr, "allmyram sink-query: %s\n", hoard.SinkQueryErrorText(err))
 		return 1
 	}
 	if _, err := stdout.Write(rows); err != nil {
@@ -171,20 +173,4 @@ func runSinkQuery(args []string, stdin io.Reader, stdout, stderr io.Writer) int 
 		return 1
 	}
 	return 0
-}
-
-// sinkQueryError is err in words: a query out of time says "the sink did not
-// answer within 30s" in place of the context's words, keeping any wrapped
-// around them, such as the sink's name. A day key another process held,
-// which stopped the query before the sink was reached, keeps its own words.
-func sinkQueryError(err error) string {
-	msg := err.Error()
-	if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, laptopdir.ErrDayKeyBusy) {
-		return msg
-	}
-	late := fmt.Sprintf("the sink did not answer within %s", sinkQueryBudget)
-	if out := strings.Replace(msg, context.DeadlineExceeded.Error(), late, 1); out != msg {
-		return out
-	}
-	return late + ": " + msg
 }

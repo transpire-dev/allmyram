@@ -220,6 +220,10 @@ type watchLoop struct {
 
 	settle   *time.Timer // armed for the picture's settleDue, else nil
 	settleAt time.Time
+
+	// The verdict and problems of the last snapshot sent: see restate.
+	verdict  string
+	problems []Problem
 }
 
 // run takes lines from the stream, reads from the ledger and the settle
@@ -309,6 +313,7 @@ func (wl *watchLoop) fromStream(ctx context.Context, item streamItem) error {
 		if changed {
 			hl := wl.p.health(now)
 			more = append(more, Event{Type: EventSnapshot, Time: Time{now}, Health: &hl})
+			more = append(more, wl.p.strangersRuns(now)...)
 		}
 	}
 	wl.save(save)
@@ -407,11 +412,11 @@ func (wl *watchLoop) save(lines []ledger.Line) {
 	}
 }
 
-// send hands events to out in order, stopping, with nothing more sent, once
-// ctx has ended. out failing once ctx has ended, as a writer closed on an
-// interrupt does, is no failure.
+// send hands events to out in order, after restate, stopping, with nothing
+// more sent, once ctx has ended. out failing once ctx has ended, as a
+// writer closed on an interrupt does, is no failure.
 func (wl *watchLoop) send(ctx context.Context, events []Event) error {
-	for _, e := range events {
+	for _, e := range wl.restate(events) {
 		if ctx.Err() != nil {
 			return nil
 		}
@@ -423,6 +428,36 @@ func (wl *watchLoop) send(ctx context.Context, events []Event) error {
 		}
 	}
 	return nil
+}
+
+// restate is events, and after them a snapshot when they hold a runner
+// event and the picture's verdict or problems now differ from those of the
+// last snapshot sent. A viewer replaces runners by name and takes the
+// verdict only from a snapshot, so without it a runner going lost, or a run
+// ending on a lost runner, would leave the viewer's verdict stale. No
+// snapshot is added while the stream is lost: the picture's sink would say
+// it answered.
+func (wl *watchLoop) restate(events []Event) []Event {
+	runner := false
+	for _, e := range events {
+		switch {
+		case e.Type == EventSnapshot && e.Health != nil:
+			wl.verdict, wl.problems = e.Health.Verdict, e.Health.Problems
+		case e.Type == EventRunner:
+			runner = true
+		}
+	}
+	if !runner || wl.disconnected {
+		return events
+	}
+	now := wl.h.now()
+	hl := wl.p.health(now)
+	if hl.Verdict == wl.verdict && slices.Equal(hl.Problems, wl.problems) {
+		return events
+	}
+	wl.verdict, wl.problems = hl.Verdict, hl.Problems
+	events = append(events, Event{Type: EventSnapshot, Time: Time{now}, Health: &hl})
+	return append(events, wl.p.strangersRuns(now)...)
 }
 
 // armSettle keeps the one settle timer armed for the picture's settleDue,

@@ -24,6 +24,7 @@ commands:
   runs               list the runs this laptop submitted
   hoard              show the health of every runner, the sink and this laptop's keys
   watch              print the hoard as it changes, one JSON event a line
+  serve              answer the hoard's questions over HTTP on loopback, for the Mac app
   client-key         print this client's tailcat node key, creating it the first time
 
   init               set up this laptop from the owner key in an ssh-agent
@@ -78,6 +79,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return runHoard(args[1:], stdout, stderr)
 	case "watch":
 		return runWatch(args[1:], stdout, stderr)
+	case "serve":
+		return runServe(args[1:], stdin, stdout, stderr)
 	case "client-key":
 		return runClientKey(args[1:], stdout, stderr)
 	case "git-ssh":

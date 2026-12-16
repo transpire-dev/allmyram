@@ -55,9 +55,10 @@ Files: `internal/hoard/` (new `run.go`, `verdict.go`, tests),
   give. Distinguish, with sentinel errors, "no such run", "never started"
   and "the runner is still stopping the sandbox".
 - `Health` gains `verdict` (`ok`, `attention`, `wrong`) and `problems`, a
-  list of sentences, worst first. `wrong`: a runner `lost`, a certificate
-  expired. `attention`: a certificate within 7 days of expiry, the sink not
-  answered, a runner `quiet`. The same fields appear in `watch`'s snapshots.
+  list of `{"level","text"}` objects, worst first. `wrong`: a runner `lost`,
+  a host certificate expired. `attention`: a host certificate within 7 days
+  of expiry, the sink not answered. A `quiet` runner is not a problem (the
+  design spec, section 2). The same fields appear in `watch`'s snapshots.
   Write them into `hoard-json.md`; `hoard`'s text output prints the
   problems first.
 - `internal/serve/api.go`: the wire types of the contract (`Ready`,
@@ -98,7 +99,8 @@ Files: `internal/serve/events.go` and tests only.
 - One `Backend.Watch` for all viewers, started by the first, as the contract
   says. `serve` keeps the last `Health` with runners replaced by later
   `runner` events, and the latest `disconnected` while it holds.
-- A new viewer gets the snapshot, then live events; the rules for late
+- A new viewer gets the snapshot, or with none yet the latest
+  `disconnected` and is never held back waiting, then live events; the rules for late
   joiners, pings (15 s, closed at 30 s), a viewer 256 behind (closed 1013),
   16 viewers (503) are each pinned by a test with a real WebSocket client
   and a fake watch source. The watch goroutine never waits on a viewer.
