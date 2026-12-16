@@ -4,6 +4,7 @@
 package ledger
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -152,10 +153,24 @@ func TestTailKnowsAReplacedFileWhoseLinesEndAlike(t *testing.T) {
 	l, _ := openLedger(t)
 	l.now = func() time.Time { return week51 }
 	path := filepath.Join(l.dir, weekFile(week50))
-	writeWeek(t, l, week50, jsonLine(t, KindEnded, week50, "a"))
-	tl := l.Tail()
+	ending := func(at time.Time, key string) string {
+		t.Helper()
+		b, err := json.Marshal(Line{Kind: KindEnded, Time: at, Key: key, End: &End{
+			State: "exited", Reason: "the command ended", Detail: strings.Repeat("x", 80), From: FromSink,
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b) + "\n"
+	}
 	later := week50.Add(time.Second)
-	if err := os.WriteFile(path, []byte(jsonLine(t, KindEnded, later, "a")+jsonLine(t, KindEnded, later, "b")), 0o600); err != nil {
+	old, first := ending(week50, "a"), ending(later, "a")
+	if len(old) != len(first) || old[len(old)-100:] != first[len(first)-100:] {
+		t.Fatalf("the two endings must be as long and end alike:\n%s%s", old, first)
+	}
+	writeWeek(t, l, week50, old)
+	tl := l.Tail()
+	if err := os.WriteFile(path, []byte(first+ending(later, "b")), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	n := readNew(t, tl)
