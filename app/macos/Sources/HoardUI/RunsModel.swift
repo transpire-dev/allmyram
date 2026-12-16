@@ -135,6 +135,8 @@ public final class RunsModel {
 
     /// The count under the list: "8 runs", "3 of 8 runs".
     public var countText: String {
+        // Nothing is counted before a list was read.
+        if store.ledger == nil && store.runs.isEmpty { return "" }
         let all = store.runs.count
         let shown = filtered.count
         let noun = all == 1 ? "run" : "runs"

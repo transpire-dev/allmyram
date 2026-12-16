@@ -157,6 +157,7 @@ import Testing
         let unread = HoardStore()
         let empty = RunsModel(store: unread, actions: { nil })
         #expect(empty.emptyText == "Run list not read yet")
+        #expect(empty.countText == "")
         // A run the stream gave before the list, filtered out, is no reason
         // to say none matches.
         unread.apply(Fixtures.event("run", #""run":\#(Fixtures.runRunningCheck)"#))

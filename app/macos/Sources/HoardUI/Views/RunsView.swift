@@ -114,7 +114,7 @@ struct RunsTable: View {
                     .truncationMode(.middle)
                     .help(r.command)
             }
-            .width(min: 90, ideal: 126)
+            .width(min: 90, ideal: 98)
             TableColumn("Runner") { r in Text(r.runner) }
                 .width(min: 44, ideal: 50)
             TableColumn("State") { r in
@@ -124,13 +124,14 @@ struct RunsTable: View {
                 }
                 .help(r.state)
             }
-            .width(min: 90, ideal: 160)
+            .width(min: 90, ideal: 172)
             TableColumn("Duration") { r in
                 Text(r.duration).monospacedDigit().frame(maxWidth: .infinity, alignment: .trailing)
                     .help(r.duration)
             }
-            // Wide enough, while not live, for "since 13:55 GMT+9".
-            .width(min: 50, ideal: 120)
+            // "since 13:55 UTC", while not live, is cut short at the
+            // window's default width; its tooltip has it whole.
+            .width(min: 50, ideal: 80)
             TableColumn("Peak memory") { r in
                 Text(r.memory).monospacedDigit().frame(maxWidth: .infinity, alignment: .trailing)
             }
