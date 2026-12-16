@@ -1,0 +1,166 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
+import Foundation
+import Testing
+@testable import HoardKit
+
+@Suite struct ModelTests {
+    @Test func decodesARunListWithEveryField() throws {
+        let list = try Fixture.decode(RunList.self, Fixture.runList)
+        #expect(list.runs.count == 3)
+        #expect(list.ledger.skippedLines == 2)
+        #expect(list.ledger.unreadFiles == ["2026-W50.jsonl.zst"])
+        #expect(list.ledger.cacheError == "disk full")
+        #expect(list.ledger.error == nil)
+        #expect(list.sink.name == "collector")
+        #expect(list.sink.asked && !list.sink.answered && list.sink.dayKeyBusy)
+        #expect(!list.sink.tooOld)
+        #expect(list.sink.shouldWarn)
+
+        let ended = list.runs[1]
+        #expect(ended.id == "k-ended")
+        #expect(ended.runId == "r-00000000000000e1")
+        #expect(ended.state == .ended)
+        #expect(ended.submitted?.nanoseconds == 1)
+        #expect(ended.started?.text == "2026-12-15T13:00:01.5Z")
+        #expect(!ended.elsewhere)
+        #expect(ended.durationSeconds == 600)
+        #expect(ended.peakMemoryBytes == 104_857_600)
+
+        let submit = try #require(ended.submit)
+        #expect(submit.repoPath == "/src/example")
+        #expect(submit.origin == "git@example.org:team/example.git")
+        #expect(submit.composeFiles == ["compose.yaml"])
+        #expect(submit.entrypoint == [])
+        #expect(submit.command == ["just", "check"])
+        #expect(submit.services?.first?.image == "postgres:17")
+        #expect(submit.limits.memoryBytes == 4_294_967_296)
+        #expect(submit.limits.cpuMillis == 4000)
+        #expect(submit.timeLimitSeconds == 3600)
+        #expect(submit.gpu)
+        #expect(!submit.commandTruncated)
+
+        let end = try #require(ended.end)
+        #expect(end.reason == "Error" && end.exitCode == 3 && end.from == "sink" && end.state == "exited")
+        #expect(end.usage?.discarded?.largest?.first?.memory == true)
+        #expect(end.usage?.discarded?.largestTruncated == true)
+        #expect(end.sink?.usedGibMinutes == nil)
+        #expect(end.sink?.reservedGibMinutes == 40)
+        #expect(end.sink?.finished?.text == "2026-12-15T13:10:01.000000000Z")
+
+        let elsewhere = list.runs[0]
+        #expect(elsewhere.id == "r-0000000000000001")
+        #expect(elsewhere.key == nil)
+        #expect(elsewhere.elsewhere)
+        #expect(elsewhere.live?.memoryBytes == 1_048_576)
+        #expect(elsewhere.submit == nil)
+
+        let noReply = list.runs[2]
+        #expect(noReply.state == .noReply)
+        #expect(noReply.submit?.entrypoint == nil)
+        #expect(noReply.end == nil)
+    }
+
+    @Test func keepsAStateItDoesNotKnow() throws {
+        let run = try Fixture.decode(Run.self, #"{"run_id":"r-1","state":"paused"}"#)
+        #expect(run.state.rawValue == "paused")
+        #expect(run.state != .running)
+    }
+
+    @Test func decodesHealthWithAVerdict() throws {
+        let h = try Fixture.decode(Health.self, Fixture.health(verdict: "wrong", problems: ["charlie is lost", "x"]))
+        #expect(h.verdict == .wrong)
+        #expect(h.problems == ["charlie is lost", "x"])
+        #expect(h.runners.map(\.name) == ["alpha", "bravo"])
+        #expect(h.runners[0].state == .up)
+        #expect(h.runners[0].activeRuns.first?.runId == "r-0000000000000001")
+        #expect(h.runners[0].hostCert.daysLeft == 29)
+        #expect(h.sink.status.name == "collector")
+        #expect(h.sink.hostCert.expires?.text == "2027-01-14T00:00:00.000000000Z")
+        #expect(h.laptop.dayKey.daysLeft == 0)
+        #expect(h.laptop.clientCert.expires == nil)
+        #expect(h.laptop.clientCert.daysLeft == nil)
+    }
+
+    @Test func decodesHealthFromAnOlderServeWithNoVerdict() throws {
+        let h = try Fixture.decode(Health.self, Fixture.health(verdict: nil))
+        #expect(h.verdict == nil)
+        #expect(h.problems == nil)
+    }
+
+    @Test func decodesARunnerTheSinkDidNotAnswerFor() throws {
+        let json = #"""
+        {"name":"charlie","state":null,"last_heartbeat":null,"age_seconds":null,"hoardable_bytes":null,
+         "active_runs":[],"host_cert":{"expires":null,"days_left":null}}
+        """#
+        let r = try Fixture.decode(RunnerHealth.self, json)
+        #expect(r.state == nil)
+        #expect(r.lastHeartbeat == nil)
+        #expect(r.hoardableBytes == nil)
+    }
+
+    @Test func decodesOneEventOfEachType() throws {
+        // The lines of hoard-json.md's "One event of each type".
+        let lines = [
+            Fixture.snapshot(Fixture.health(verdict: "ok", problems: [])),
+            Fixture.runnerEvent(Fixture.runner("bravo", state: "quiet", age: 61.25)),
+            Fixture.runEvent(Fixture.runningElsewhere),
+            Fixture.disconnected,
+            Fixture.connected,
+        ]
+        let events = try lines.map { try Event(json: Data($0.utf8)) }
+        guard case .snapshot(let t, let h) = events[0] else { Issue.record("not a snapshot"); return }
+        #expect(t.text == "2026-12-15T14:07:00.250000000Z")
+        #expect(h.verdict == .ok && h.problems == [])
+        guard case .runner(_, let r) = events[1] else { Issue.record("not a runner"); return }
+        #expect(r.name == "bravo" && r.state == .quiet && r.ageSeconds == 61.25)
+        guard case .run(_, let run) = events[2] else { Issue.record("not a run"); return }
+        #expect(run.runId == "r-0000000000000001")
+        guard case .disconnected(_, let error, let sink) = events[3] else { Issue.record("not disconnected"); return }
+        #expect(error == "the laptop has no sink")
+        #expect(sink?.skipped == "the laptop has no sink")
+        #expect(sink?.shouldWarn == false)
+        guard case .connected = events[4] else { Issue.record("not connected"); return }
+    }
+
+    @Test func skipsAnEventTypeItDoesNotKnow() throws {
+        let e = try Event(json: Data(#"{"type":"weather","time":"2026-12-15T14:07:00.250000000Z","rain":true}"#.utf8))
+        #expect(e == .unknown(type: "weather"))
+    }
+
+    @Test func refusesAnEventThatIsNotJSON() {
+        #expect(throws: (any Error).self) { try Event(json: Data("not json".utf8)) }
+    }
+
+    @Test func decodesTheContractsSmallShapes() throws {
+        let ready = try Fixture.decode(Ready.self, #"{"listen":"127.0.0.1:49152","token":"abc_-","version":"v0.9.0"}"#)
+        #expect(ready.listen == "127.0.0.1:49152" && ready.token == "abc_-" && ready.version == "v0.9.0")
+
+        let answer = try Fixture.decode(RunAnswer.self, #"{"run":\#(Fixture.endedRun),"sink":{"asked":false,"answered":false,"day_key_busy":false,"skipped":"not asked (--no-sink)"}}"#)
+        #expect(answer.run.id == "k-ended")
+        #expect(answer.sink.skipped == "not asked (--no-sink)")
+
+        let output = try Fixture.decode(OutputAnswer.self, #"""
+        {"frames":[{"stream":"stdout","offset":0,"bytes":6,"time":1797343620123456789,"text":"hello\n","binary":false},
+                   {"stream":"stderr","offset":0,"bytes":3,"time":"2026-12-15T14:07:00.5Z","text":"\\x00","binary":true}],
+         "more":true}
+        """#)
+        #expect(output.more)
+        #expect(output.frames[0].stream == .stdout)
+        #expect(output.frames[0].time.nanoseconds == 123_456_789)
+        #expect(output.frames[0].nextOffset == 6)
+        #expect(output.frames[1].binary)
+        #expect(output.frames[1].stream == .stderr)
+
+        // The next page resumes each stream past its last frame here, and
+        // a stream with no frame here where it was.
+        let next = output.next(after: OutputCursor(stdout: 0, stderr: 0))
+        #expect(next == OutputCursor(stdout: 6, stderr: 3))
+        let onlyStdout = OutputAnswer(frames: [output.frames[0]], more: false)
+        #expect(onlyStdout.next(after: OutputCursor(stdout: 0, stderr: 40)) == OutputCursor(stdout: 6, stderr: 40))
+
+        #expect(try Fixture.decode(CancelAnswer.self, #"{"cancelled":true}"#).cancelled)
+        #expect(try Fixture.decode(ErrorBody.self, #"{"error":"no such run"}"#).error == "no such run")
+    }
+}
