@@ -126,8 +126,9 @@ public actor ServeProcess {
         await task.value
     }
 
-    /// The executable to run, or why there is none.
-    static func find(_ configuration: ServeConfiguration) -> Result<URL, ServeError> {
+    /// The executable to run, or why there is none. Public so the app can
+    /// tell the owner, before starting `serve`, that it is not found.
+    public static func find(_ configuration: ServeConfiguration) -> Result<URL, ServeError> {
         if let e = configuration.executable {
             return FileManager.default.isExecutableFile(atPath: e.path)
                 ? .success(e) : .failure(.notExecutable(e.path))

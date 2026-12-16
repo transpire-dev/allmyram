@@ -1,0 +1,78 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
+import Foundation
+import HoardFixtures
+import HoardKit
+import Testing
+@testable import HoardUI
+
+@Suite struct FormatTests {
+    let clock = Fixtures.clock
+
+    func at(_ s: String) -> Date { try! APITime(parsing: s).date }
+
+    @Test func durationsAreCutDownAsTheCommandLineCutsThem() {
+        #expect(Format.duration(0) == "0s")
+        #expect(Format.duration(45.9) == "45s")
+        #expect(Format.duration(60) == "1m")
+        #expect(Format.duration(720) == "12m")
+        #expect(Format.duration(3599) == "59m")
+        #expect(Format.duration(3840) == "1h04m")
+        #expect(Format.duration(26 * 3600 + 60) == "26h01m")
+        #expect(Format.duration(-3) == "0s")
+    }
+
+    @Test func bytesArePowersOf1024WithADecimalOnlyBelowTen() {
+        #expect(Format.bytes(0) == "0 B")
+        #expect(Format.bytes(1023) == "1023 B")
+        #expect(Format.bytes(1024) == "1 KiB")
+        #expect(Format.bytes(1536) == "1.5 KiB")
+        #expect(Format.bytes(512 << 20) == "512 MiB")
+        #expect(Format.bytes(41 << 30) == "41 GiB")
+        #expect(Format.bytes(3_435_973_837) == "3.2 GiB")
+        #expect(Format.bytes(Int64(9.97 * Double(1 << 30))) == "10 GiB")
+        #expect(Format.bytes(3 << 40) == "3 TiB")
+    }
+
+    @Test func relativeTimesSayHowLongAgoOrUntil() {
+        #expect(Format.relative(at("2026-12-15T14:06:55Z"), clock) == "just now")
+        #expect(Format.relative(at("2026-12-15T14:06:20Z"), clock) == "40s ago")
+        #expect(Format.relative(at("2026-12-15T14:02:00Z"), clock) == "5m ago")
+        #expect(Format.relative(at("2026-12-15T11:00:00Z"), clock) == "3h ago")
+        #expect(Format.relative(at("2026-12-12T09:00:00Z"), clock) == "3d ago")
+        #expect(Format.relative(at("2026-12-15T14:10:00Z"), clock) == "in 3m")
+        #expect(Format.relative(at("2026-12-16T09:00:00Z"), clock) == "in 18h")
+    }
+
+    @Test func clockTimesGiveTheDateOnlyWhenItIsNotToday() {
+        #expect(Format.clock(at("2026-12-15T14:02:00Z"), clock) == "14:02")
+        #expect(Format.clock(at("2026-12-12T09:00:00Z"), clock) == "Dec 12 09:00")
+        #expect(Format.clock(at("2025-11-03T09:00:00Z"), clock) == "2025-11-03 09:00")
+        // In the owner's zone, not UTC.
+        let tokyo = ViewClock(now: clock.now, timeZone: TimeZone(identifier: "Asia/Tokyo")!)
+        #expect(Format.clock(at("2026-12-15T14:02:00Z"), tokyo) == "23:02")
+    }
+
+    @Test func fullTimesKeepEveryNanosecond() throws {
+        let t = try APITime(parsing: "2026-12-15T13:55:00.000000001Z")
+        #expect(Format.full(t, clock) == "2026-12-15 13:55:00.000000001")
+    }
+
+    @Test func certificatesSayWhenTheyEnd() throws {
+        func cert(_ json: String) -> Cert { Fixtures.decode(Cert.self, json) }
+        #expect(Format.cert(cert(Fixtures.longCert), clock) == "29 days left, ends 2027-01-14 00:00")
+        #expect(Format.cert(cert(Fixtures.cert(Fixtures.t("20:00", day: 16), daysLeft: 1)), clock) == "1 day left, ends Dec 16 20:00")
+        #expect(Format.cert(cert(Fixtures.cert(Fixtures.t("09:00", day: 16), daysLeft: 0)), clock) == "ends in 18h, Dec 16 09:00")
+        #expect(Format.cert(cert(Fixtures.cert(Fixtures.t("09:00", day: 12), daysLeft: -4)), clock) == "ended Dec 12 09:00")
+        #expect(Format.cert(cert(Fixtures.cert(nil, daysLeft: nil)), clock) == "not seen yet")
+    }
+
+    @Test func commandsAreQuotedOnlyWhereTheyMustBe() {
+        #expect(Format.command(["just", "check"]) == "just check")
+        #expect(Format.command(["sh", "-c", "echo hi; exit 3"]) == "sh -c 'echo hi; exit 3'")
+        #expect(Format.command(["echo", "it's"]) == #"echo 'it'\''s'"#)
+        #expect(Format.command(["printf", "a\nb"]) == "printf 'a b'")
+        #expect(Format.command([]) == "")
+    }
+}

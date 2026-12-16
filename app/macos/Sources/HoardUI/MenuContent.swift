@@ -1,0 +1,122 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
+import Foundation
+import HoardKit
+
+/// A runner's line in the menu: "alpha  2 running  41 GiB hoardable".
+public struct RunnerLine: Sendable, Hashable, Identifiable {
+    public var name: String
+    public var mark: Mark
+    /// What it is doing: "idle", "2 running", "asleep or off, last seen 14:02".
+    public var activity: String
+    /// "41 GiB hoardable", while it is up and says.
+    public var memory: String?
+
+    public var id: String { name }
+
+    public init(_ r: RunnerHealth, _ clock: ViewClock) {
+        name = r.name
+        let lastSeen = r.lastHeartbeat.map { "last seen \(Format.clock($0.date, clock))" } ?? "not seen in 7 days"
+        let n = r.activeRuns.count
+        let runs = n == 1 ? "1 run" : "\(n) runs"
+        memory = nil
+        switch r.state {
+        case .up?:
+            mark = Mark(Symbols.runnerUp, .ok)
+            activity = n == 0 ? "idle" : "\(n) running"
+            memory = r.hoardableBytes.map { "\(Format.bytes($0)) hoardable" }
+        case .quiet?:
+            mark = Mark(Symbols.runnerQuiet, .neutral)
+            activity = "asleep or off, \(lastSeen)"
+        case .lost?:
+            mark = Mark(Symbols.runnerLost, .wrong)
+            activity = "lost, \(runs) in flight when \(lastSeen)"
+        case nil:
+            mark = Mark(Symbols.runnerUnheard, .neutral)
+            activity = "no word: the sink did not answer"
+        case let s?:
+            mark = Mark(Symbols.runnerUnheard, .neutral)
+            activity = s.rawValue
+        }
+    }
+}
+
+/// A line of the menu's "Running now".
+public struct RunningLine: Sendable, Hashable, Identifiable {
+    public var id: String
+    public var mark: Mark
+    public var repo: String
+    public var command: String
+    /// "12m"; "since 13:58" for a run on a runner gone quiet.
+    public var duration: String
+    public var runner: String
+    public var elsewhere: Bool
+    /// The whole line in words, for VoiceOver and the tooltip.
+    public var words: String
+}
+
+/// The menu, as section 5 of the app's design draws it: what is wrong,
+/// the runners, what is running now.
+public struct MenuContent: Sendable, Hashable {
+    public var badge: StatusBadge
+    /// What is wrong, worst first; "All well" when nothing is.
+    public var headline: [NoticeLine]
+    /// Whether to offer the button that opens Settings.
+    public var offersSettings: Bool
+    public var runners: [RunnerLine]
+    /// Said in place of the runners when there are none to show.
+    public var runnersEmpty: String?
+    public var running: [RunningLine]
+    /// Said in place of the running runs when there are none.
+    public var runningEmpty: String?
+
+    public init(_ p: HoardPicture, _ clock: ViewClock) {
+        badge = Verdicts.badge(p)
+        let lines = Verdicts.lines(p)
+        headline = lines.isEmpty ? [NoticeLine(Mark(Symbols.allWell, .ok), "All well")] : lines
+        switch p.serve {
+        case .notFound, .failed: offersSettings = true
+        default: offersSettings = false
+        }
+
+        runners = (p.health?.runners ?? []).map { RunnerLine($0, clock) }
+        if p.health == nil {
+            runnersEmpty = "Nothing known of the runners yet"
+        } else if runners.isEmpty {
+            runnersEmpty = "No runners: this laptop has invited none"
+        }
+
+        running = Self.runningNow(p.runs, clock)
+        if running.isEmpty {
+            runningEmpty = p.health == nil && p.runs.isEmpty ? "Not known yet" : "Nothing running"
+        }
+    }
+
+    /// Runs running or of unknown fate, the longest-running first; runs
+    /// from elsewhere, whose start is not known, last.
+    static func runningNow(_ runs: [Run], _ clock: ViewClock) -> [RunningLine] {
+        let shown = runs.filter { $0.state == .running || $0.state == .unknown }
+        let ordered = shown.sorted { a, b in
+            switch (a.started, b.started) {
+            case let (x?, y?): return x < y
+            case (_?, nil): return true
+            case (nil, _?): return false
+            case (nil, nil): return a.id < b.id
+            }
+        }
+        return ordered.map { r in
+            let unknown = r.state == .unknown
+            let duration = unknown
+                ? (r.live.map { "since \(Format.clock($0.seen.date, clock))" } ?? "unknown")
+                : RunPresentation.durationTitle(r, clock)
+            let repo = RunPresentation.repoTitle(r)
+            let command = RunPresentation.commandTitle(r)
+            let runner = r.runner ?? "–"
+            let state = RunPresentation.stateWords(r, clock)
+            return RunningLine(id: r.id, mark: RunOutcome(r).mark, repo: repo, command: command,
+                               duration: duration, runner: runner, elsewhere: r.elsewhere,
+                               words: "\(repo): \(command), \(state) on \(runner), \(duration)")
+        }
+    }
+}

@@ -1,0 +1,123 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
+import Foundation
+import HoardKit
+
+/// A labelled figure in the detail pane.
+public struct Field: Sendable, Hashable, Identifiable {
+    public var label: String
+    public var value: String
+    /// Set in a fixed-width face: IDs, paths, commits, commands.
+    public var code: Bool
+
+    public var id: String { label }
+
+    public init(_ label: String, _ value: String, code: Bool = false) {
+        self.label = label
+        self.value = value
+        self.code = code
+    }
+}
+
+public struct FieldGroup: Sendable, Hashable, Identifiable {
+    public var title: String
+    public var fields: [Field]
+    public var id: String { title }
+}
+
+/// The selected run's details and usage, as the detail pane shows them.
+public struct RunDetail: Sendable, Hashable {
+    /// "example · go test ./..."
+    public var title: String
+    public var mark: Mark
+    /// "failed, exit 1 on charlie after 11m"
+    public var summary: String
+    /// The runner's words about the ending, when it gave some.
+    public var endDetail: String?
+    public var groups: [FieldGroup]
+
+    public init(_ run: Run, _ clock: ViewClock) {
+        let repo = RunPresentation.repoTitle(run)
+        title = "\(repo) · \(RunPresentation.commandTitle(run))"
+        mark = RunOutcome(run).mark
+        var summary = RunPresentation.stateWords(run, clock)
+        if let r = run.runner { summary += " on \(r)" }
+        if let d = RunPresentation.duration(run, clock) {
+            summary += run.state == .running ? ", for \(Format.duration(d)) so far" : ", after \(Format.duration(d))"
+        }
+        self.summary = summary
+        endDetail = run.end?.detail.map { $0 + (run.end!.detailTruncated ? " …" : "") }
+
+        var groups: [FieldGroup] = []
+        func time(_ t: APITime?) -> String? {
+            t.map { "\(Format.clock($0.date, clock)) (\(Format.relative($0.date, clock)))" }
+        }
+
+        var runFields: [Field] = []
+        if let r = run.runner { runFields.append(Field("Runner", r)) }
+        if let id = run.runId { runFields.append(Field("Run ID", id, code: true)) }
+        if let k = run.key { runFields.append(Field("Key", k, code: true)) }
+        if let t = time(run.submitted) { runFields.append(Field("Submitted", t)) }
+        if let t = time(run.started) { runFields.append(Field("Started", t)) }
+        if let t = time(run.ended) { runFields.append(Field("Ended", t)) }
+        if let d = RunPresentation.duration(run, clock) { runFields.append(Field("Duration", Format.duration(d))) }
+        groups.append(FieldGroup(title: "Run", fields: runFields))
+
+        if let end = run.end {
+            var f = [Field("Reason", end.reason), Field("Exit code", String(end.exitCode))]
+            if let s = end.state { f.append(Field("Final state", s)) }
+            f.append(Field("Told by", end.from == "sink" ? "the sink" : "this laptop, watching"))
+            groups.append(FieldGroup(title: "Ending", fields: f))
+        }
+
+        if let live = run.live {
+            groups.append(FieldGroup(title: run.state == .running ? "Now" : "When last seen", fields: [
+                Field("Memory", Format.bytes(live.memoryBytes)),
+                Field("CPU time", Format.duration(live.cpuSeconds)),
+                Field("Reading", time(live.seen) ?? "–"),
+            ]))
+        }
+
+        if let u = run.end?.usage {
+            var f = [Field("Peak memory", Format.bytes(u.memoryPeakBytes)),
+                     Field("CPU time", Format.duration(u.cpuSeconds))]
+            if let d = u.discarded {
+                f.append(Field("Peak in /tmp", Format.bytes(d.tmpPeakBytes)))
+                f.append(Field("Peak written", Format.bytes(d.overlayPeakBytes)))
+            }
+            if let s = run.end?.sink {
+                f.append(Field("Memory limit", Format.bytes(s.memoryLimitBytes)))
+                if let used = s.usedGibMinutes { f.append(Field("Used", String(format: "%.1f GiB·min", used))) }
+                f.append(Field("Reserved", String(format: "%.1f GiB·min", s.reservedGibMinutes)))
+                f.append(Field("CPU", String(format: "%.1f core·min", s.coreMinutes)))
+            }
+            groups.append(FieldGroup(title: "Usage", fields: f))
+        }
+
+        if let s = run.submit {
+            var f = [Field("Command", Format.command(s.command), code: true),
+                     Field("Repository", s.repoPath, code: true)]
+            if let o = s.origin { f.append(Field("Origin", o, code: true)) }
+            if let b = s.branch { f.append(Field("Branch", b, code: true)) }
+            f.append(Field("Commit", s.snapshot, code: true))
+            f.append(Field("Image", s.image, code: true))
+            if let svc = s.service { f.append(Field("Service", svc, code: true)) }
+            f.append(Field("Limits", Self.limits(s)))
+            f.append(Field("Client", s.clientVersion))
+            groups.append(FieldGroup(title: "Job", fields: f))
+        } else if run.elsewhere {
+            groups.append(FieldGroup(title: "Job", fields: [Field("Sent from", "another machine; its repo and command are not known here")]))
+        }
+        self.groups = groups
+    }
+
+    private static func limits(_ s: Submit) -> String {
+        let cpus = Double(s.limits.cpuMillis) / 1000
+        let cpu = cpus == cpus.rounded() ? "\(Int(cpus)) CPUs" : String(format: "%.1f CPUs", cpus)
+        var parts = [Format.bytes(s.limits.memoryBytes), cpu, "\(s.limits.pids) processes"]
+        if let t = s.timeLimitSeconds { parts.append("\(Format.duration(Double(t))) at most") }
+        if s.gpu { parts.append("GPU") }
+        return parts.joined(separator: ", ")
+    }
+}

@@ -6,6 +6,9 @@
 // The Mac app for allmyram. HoardKit is its core: the JSON of
 // docs/reference/hoard-json.md, the `allmyram serve` child process, the
 // client of its HTTP and WebSocket API, and the picture the views show.
+// HoardUI holds the view models, which decide every word, symbol and button
+// the owner sees, and the SwiftUI views that draw them. Hoard is the app;
+// HoardPreviews renders the views to PNG files from HoardFixtures' data.
 
 import PackageDescription
 
@@ -15,9 +18,16 @@ let package = Package(
     platforms: [.macOS(.v15)],
     products: [
         .library(name: "HoardKit", targets: ["HoardKit"]),
+        .executable(name: "Hoard", targets: ["Hoard"]),
+        .executable(name: "HoardPreviews", targets: ["HoardPreviews"]),
     ],
     targets: [
         .target(name: "HoardKit"),
+        .target(name: "HoardUI", dependencies: ["HoardKit"]),
+        .target(name: "HoardFixtures", dependencies: ["HoardKit", "HoardUI"]),
+        .executableTarget(name: "Hoard", dependencies: ["HoardKit", "HoardUI"]),
+        .executableTarget(name: "HoardPreviews", dependencies: ["HoardKit", "HoardUI", "HoardFixtures"]),
         .testTarget(name: "HoardKitTests", dependencies: ["HoardKit"]),
+        .testTarget(name: "HoardUITests", dependencies: ["HoardKit", "HoardUI", "HoardFixtures"]),
     ]
 )

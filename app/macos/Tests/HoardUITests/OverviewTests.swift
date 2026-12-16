@@ -1,0 +1,118 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
+import Foundation
+import HoardFixtures
+import HoardKit
+import Testing
+@testable import HoardUI
+
+@MainActor
+@Suite struct OverviewTests {
+    let clock = Fixtures.clock
+
+    func overview(_ health: String, runs: [String] = Fixtures.runsAllWell,
+                  serve: ServeCondition = .ready(version: "v0.9.0")) -> HoardOverview {
+        let s = Fixtures.store(health: health, runs: runs)
+        return HoardOverview(HoardPicture(health: s.health, runs: s.runs, freshness: s.freshness, serve: serve), clock)
+    }
+
+    @Test func aRowPerRunnerWithHoardsFigures() {
+        let o = overview(Fixtures.healthWrong, runs: Fixtures.runsWrong)
+        #expect(o.asOf == "Live, as of 14:07")
+        #expect(o.serve == "allmyram serve v0.9.0")
+        #expect(o.runners.map(\.name) == ["alpha", "bravo", "charlie"])
+        let alpha = o.runners[0]
+        #expect(alpha.state == "up")
+        #expect(alpha.lastHeartbeat == "just now, at 14:06")
+        #expect(alpha.hoardable == "41 GiB")
+        #expect(alpha.activeRuns == "2 running")
+        #expect(alpha.cert == CertLine(Fixtures.decode(Cert.self, Fixtures.longCert), host: true, clock))
+        #expect(alpha.cert.words == "29 days left, ends 2027-01-14 00:00")
+        #expect(alpha.cert.mark.tone == .ok)
+        let bravo = o.runners[1]
+        #expect(bravo.state == "asleep or off")
+        #expect(bravo.lastHeartbeat == "5m ago, at 14:02")
+        #expect(bravo.hoardable == "–")
+        #expect(bravo.cert.words == "ended Dec 12 09:00")
+        #expect(bravo.cert.mark == Mark(Symbols.wrong, .wrong))
+        let charlie = o.runners[2]
+        #expect(charlie.state == "lost")
+        #expect(charlie.activeRuns == "1 unknown since 13:58")
+        #expect(charlie.mark.symbol == Symbols.runnerLost)
+    }
+
+    @Test func theSinkAndTheLaptopsKeys() {
+        let o = overview(Fixtures.healthWrong, runs: Fixtures.runsWrong)
+        #expect(o.sink?.name == "collector")
+        #expect(o.sink?.words == "answered")
+        #expect(o.sink?.cert.words == "5 days left, ends Dec 20 12:00")
+        #expect(o.sink?.cert.mark.tone == .attention)
+        // The day key lasts a day by design: not marked as a problem.
+        #expect(o.dayKey?.words == "ends in 18h, Dec 16 09:00")
+        #expect(o.dayKey?.mark.tone == .ok)
+        #expect(o.clientCert?.words == "ends in 18h, Dec 16 09:00")
+    }
+
+    @Test func aSinkThatDidNotAnswerSaysWhy() {
+        let h = Fixtures.health(verdict: "attention", problems: [("attention", "the sink did not answer: the sink is busy with other queries; try again")],
+                                runners: [Fixtures.runner("alpha", state: nil, lastHeartbeat: nil, age: nil, hoardable: nil)],
+                                sinkAnswered: false, sinkError: "the sink is busy with other queries; try again")
+        let o = overview(h, runs: [])
+        #expect(o.sink?.words == "the sink is busy with other queries; try again")
+        #expect(o.sink?.mark.tone == .attention)
+        #expect(o.runners[0].state == "no word from the sink")
+        #expect(o.runners[0].lastHeartbeat == "–")
+        #expect(o.problems.map(\.text) == ["the sink did not answer: the sink is busy with other queries; try again"])
+    }
+
+    @Test func withNoPictureItSaysSo() {
+        let o = HoardOverview(HoardPicture(health: nil, runs: [], freshness: .waiting, serve: .notFound(searched: "")), clock)
+        #expect(o.asOf == "No picture yet")
+        #expect(o.runnersEmpty == "Nothing known of the runners yet.")
+        #expect(o.sink == nil)
+        #expect(o.dayKey == nil)
+        #expect(o.serve == "allmyram not found")
+    }
+
+    @Test func aStalePictureIsNotLive() {
+        let s = Fixtures.store(health: Fixtures.healthAllWell, runs: [])
+        s.serveLost("gone")
+        let o = HoardOverview(HoardPicture(health: s.health, runs: [], freshness: s.freshness, serve: .ready(version: "v0.9.0")), clock)
+        #expect(o.asOf == "Not live; as of 14:07")
+    }
+}
+
+@MainActor
+@Suite struct NoticeContentTests {
+    let clock = Fixtures.clock
+
+    @Test func aFailedRun() {
+        let r = Fixtures.decode(Run.self, Fixtures.runFailed)
+        let n = NoticeContent(.runFailed(r), clock)
+        #expect(n.title == "Failed, exit 1: example · go test ./...")
+        #expect(n.body == "On charlie, after 11m.")
+        #expect(n.identifier == "run-k-fail")
+        let oom = NoticeContent(.runFailed(Fixtures.decode(Run.self, Fixtures.runOutOfMemory)), clock)
+        #expect(oom.title == "Out of memory, exit 137: toolkit · make all")
+        #expect(oom.body == "On charlie, after 8m. the job used all 16 GiB it was given")
+    }
+
+    @Test func aLongRunThatPassedOrWasCancelled() {
+        let n = NoticeContent(.longRunEnded(Fixtures.decode(Run.self, Fixtures.runPassed)), clock)
+        #expect(n.title == "Passed: webshop · npm test")
+        #expect(n.body == "On alpha, after 8m.")
+        let c = NoticeContent(.longRunEnded(Fixtures.decode(Run.self, Fixtures.runCancelled)), clock)
+        #expect(c.title == "Cancelled: example · just bench --count 10")
+    }
+
+    @Test func aChangeOfVerdict() {
+        let w = NoticeContent(.verdictChanged(.wrong, problems: [Problem(level: .wrong, text: "charlie is lost"),
+                                                                 Problem(level: .attention, text: "alpha's certificate expires in 3 days")]), clock)
+        #expect(w.title == "Something is wrong in the hoard")
+        #expect(w.body == "charlie is lost\nalpha's certificate expires in 3 days")
+        #expect(w.identifier == "verdict")
+        let a = NoticeContent(.verdictChanged(.attention, problems: []), clock)
+        #expect(a.title == "The hoard needs attention")
+    }
+}
