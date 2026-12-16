@@ -22,6 +22,12 @@ import Testing
         #expect(after.settledKeys == ["k1"])
         var at = NotifierState(notBefore: try APITime(parsing: "2026-12-15T13:10:00Z").date)
         #expect(Notifier.notice(forRun: r, state: &at) == .runFailed(r))
+        // A nanosecond before the cutoff is before it, though a Date
+        // cannot tell the two apart.
+        let justBefore = try run(Fixture.ownRun(key: "k3", state: "ended", reason: "Error", exitCode: 3)
+            .replacingOccurrences(of: "2026-12-15T13:10:00.000000000Z", with: "2026-12-15T13:09:59.999999999Z"))
+        var cut = NotifierState(notBefore: try APITime(parsing: "2026-12-15T13:10:00Z").date)
+        #expect(Notifier.notice(forRun: justBefore, state: &cut) == nil)
         // An ending with no time cannot be placed, so it is told of.
         var noTime = NotifierState(notBefore: .distantFuture)
         let untimed = try run(Fixture.ownRun(key: "k2", state: "ended", reason: "Error", exitCode: 3)

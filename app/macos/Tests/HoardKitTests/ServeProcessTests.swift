@@ -142,6 +142,8 @@ func readyOf(_ u: ServeUpdate) -> Ready? { if case .ready(let r) = u { r } else 
         var sc = Scenario()
         sc.waitForRelease = true
         let p = ServeProcess(try sc.configuration())
+        // Last, after what is checked, so a child it ends cannot hide one.
+        defer { Task { await p.stop() } }
         _ = try await Collector(await p.start()).wait(for: isReady)
         let restart = Task { await p.start() }
         try await eventually("the restart waits for the first child") { await p.stopsWaiting == 1 }

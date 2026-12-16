@@ -198,24 +198,28 @@ import Testing
         session.start()
         defer { Task { await session.stop() } }
 
-        /// Waits until this serve has read `lists` run lists and taken them.
-        func listsRead(_ ready: Ready, _ lists: Int) async throws {
+        /// Waits until this serve has read `lists` run lists and taken them,
+        /// and the stream has given all it gave before a marker sent now.
+        func caughtUp(_ ready: Ready, _ lists: Int, marker: String) async throws {
             try await eventually("\(lists) lists asked") { try await listsAsked(FakeControl(ready: ready)) >= lists }
             try await waitUntil("the list taken") { session.runListWaiters == 0 }
+            try await eventually("a viewer to send to") { try await FakeControl(ready: ready).log().viewers == 1 }
+            try await FakeControl(ready: ready).send(Fixture.runEvent(#"{"key":"\#(marker)","state":"no_reply"}"#))
+            try await waitUntil("the marker") { session.store.runs.contains { $0.id == marker } }
         }
         try await waitUntil("serve is ready") { session.client != nil }
         let first = try #require(session.client).ready
-        try await listsRead(first, 1)
+        try await caughtUp(first, 1, marker: "m1")
         #expect(notices.count == 1)
 
         try await FakeControl(ready: first).close(code: 1001)
         try await eventually("a second stream") { try await FakeControl(ready: first).log().connections == 2 }
-        try await listsRead(first, 2)
+        try await caughtUp(first, 2, marker: "m2")
         #expect(notices.count == 1, "after a reconnect: \(notices)")
 
         try await FakeControl(ready: first).exit(status: 1)
         try await waitUntil("a new serve") { session.client != nil && session.client?.ready != first }
-        try await listsRead(try #require(session.client).ready, 1)
+        try await caughtUp(try #require(session.client).ready, 1, marker: "m3")
         #expect(notices.count == 1, "after a restart: \(notices)")
     }
 

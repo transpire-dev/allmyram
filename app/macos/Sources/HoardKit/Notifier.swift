@@ -45,7 +45,7 @@ public enum Notifier {
     public static func notice(forRun run: Run, state: inout NotifierState) -> Notice? {
         guard let key = run.key, run.state == .ended, let end = run.end else { return nil }
         guard state.settledKeys.insert(key).inserted else { return nil }
-        if let cutoff = state.notBefore, let ended = run.ended, ended.date < cutoff { return nil }
+        if let cutoff = state.notBefore, let ended = run.ended, isBefore(ended, cutoff) { return nil }
         if isFailure(end) { return .runFailed(run) }
         if let d = duration(of: run), d > longRunSeconds { return .longRunEnded(run) }
         return nil
@@ -61,6 +61,16 @@ public enum Notifier {
         state.verdict = new
         guard let old, old != new, new == .attention || new == .wrong else { return nil }
         return .verdictChanged(new, problems: health.problems ?? [])
+    }
+
+    /// Whether `time` is before `cutoff`, by `time`'s exact nanoseconds: a
+    /// Date of today cannot hold them, and rounding would let an ending a
+    /// nanosecond before the cutoff through.
+    static func isBefore(_ time: APITime, _ cutoff: Date) -> Bool {
+        let t = cutoff.timeIntervalSince1970
+        let seconds = t.rounded(.down)
+        let nanoseconds = min(Int64(((t - seconds) * 1e9).rounded()), 999_999_999)
+        return (time.seconds, Int64(time.nanoseconds)) < (Int64(seconds), nanoseconds)
     }
 
     /// Every ending but `Completed` with exit code 0, and `Cancelled`, which

@@ -177,10 +177,13 @@ public final class HoardStore {
     public func applyRunList(_ list: RunList) -> [Notice] {
         let withSink = list.sink.answered
         let ids = Set(list.runs.map(\.id))
+        // Held unended by its key, or by its run ID alone from a heartbeat
+        // before the ledger gave the key, as put merges them.
         let endedNow = list.runs.filter { r in
-            guard r.key != nil, r.state == .ended, r.end != nil, let held = runsByID[r.id] else { return false }
+            guard r.key != nil, r.state == .ended, r.end != nil,
+                  let held = runsByID[r.id] ?? r.runId.flatMap({ runsByID[$0] }) else { return false }
             return held.state != .ended
-        }
+        }.map(\.id)
         if withSink {
             for (id, r) in runsByID where r.elsewhere && !ids.contains(id) {
                 runsByID[id] = nil
@@ -208,7 +211,10 @@ public final class HoardStore {
         ledger = list.ledger
         runsSink = list.sink
         sortRuns()
-        return endedNow.compactMap { Notifier.notice(forRun: $0, state: &notifier) }
+        // Told of as the store now holds it, so the notice and the row agree.
+        return endedNow.compactMap { id in
+            runsByID[id].flatMap { Notifier.notice(forRun: $0, state: &notifier) }
+        }
     }
 
     /// The app lost `serve` or its event stream.
@@ -264,6 +270,11 @@ public final class HoardStore {
         if r.state == .ended && ((r.end == nil && r.key == nil) || r.elsewhere) {
             if let runId = r.runId { runsByID[runId] = nil }
             runsByID[r.id] = nil
+            return
+        }
+        // A known ending stands: a keyed event without one, replayed over
+        // a list that has it, is older news.
+        if r.key != nil, r.end == nil, let held = runsByID[r.id], held.state == .ended, held.end != nil {
             return
         }
         if r.key != nil, let runId = r.runId, runsByID[runId]?.key == nil {

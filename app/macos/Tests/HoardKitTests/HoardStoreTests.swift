@@ -39,6 +39,25 @@ import Testing
         #expect(try apply(Fixture.runEvent(Fixture.ownRun(key: "k1", runId: "r-1", state: "ended", reason: "Error", exitCode: 2))).isEmpty)
     }
 
+    @Test func tellsOfARunHeldByItsRunIDAloneThatAListEndsUnderItsKey() throws {
+        // A heartbeat showed it running before the ledger gave its key.
+        try apply(Fixture.runEvent(#"{"run_id":"r-1","state":"running","elsewhere":true,"live":\#(Self.live("2026-12-15T13:05:00Z"))}"#))
+        let n = try applyList(Fixture.list(Fixture.ownRun(key: "k1", runId: "r-1", state: "ended", reason: "Error", exitCode: 2)))
+        #expect(n.map(Self.runID) == ["k1"])
+        #expect(store.runs.map(\.id) == ["k1"])
+    }
+
+    @Test func anOlderRunningEventDoesNotUndoAnEndingTheListTellsOf() throws {
+        _ = try applyList(Fixture.list(Fixture.ownRun(key: "k1", runId: "r-1", state: "running")))
+        store.beginRunList()
+        try apply(Fixture.runEvent(Fixture.ownRun(key: "k1", runId: "r-1", state: "running")))
+        let n = store.applyRunList(try Fixture.decode(RunList.self, Fixture.list(
+            Fixture.ownRun(key: "k1", runId: "r-1", state: "ended", reason: "Error", exitCode: 2))))
+        #expect(store.runs.map(\.state) == [.ended])
+        guard case .runFailed(let r) = n.first, n.count == 1 else { Issue.record("not one runFailed: \(n)"); return }
+        #expect(r.state == .ended)
+    }
+
     @Test func tellsOfNoEndingFromBeforeTheSessionBegan() throws {
         // The fixtures end at 13:10 on 2026-12-15.
         let store = HoardStore(notifyEndingsAfter: try APITime(parsing: "2026-12-15T13:30:00Z").date)
