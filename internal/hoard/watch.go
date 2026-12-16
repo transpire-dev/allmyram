@@ -5,6 +5,7 @@ package hoard
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -26,6 +27,11 @@ const (
 	FollowRetryMax = 30 * time.Second
 	TooOldRetry    = 5 * time.Minute
 )
+
+// rereadEvery is how often, at most, Watch reads the laptop's files again
+// when a heartbeat arrives, so a runner added or a certificate renewed while
+// the stream is healthy shows.
+const rereadEvery = time.Minute
 
 // Watch sends events to out until ctx ends (nil) or out fails (its error). warn gets one line
 // when the ledger cannot be watched or read whole at the start, one when a sink ending cannot be saved,
@@ -203,8 +209,9 @@ type watchLoop struct {
 	out    func(Event) error
 	warn   io.Writer
 
-	disconnected bool   // a disconnected event was sent and no snapshot has come since
-	lastWords    string // the error of the last disconnected event sent since the last snapshot
+	disconnected bool      // a disconnected event was sent and no snapshot has come since
+	lastWords    string    // the error of the last disconnected event sent since the last snapshot
+	lastRead     time.Time // when the laptop's files were last read, by h.now
 
 	settle   *time.Timer // armed for the picture's settleDue, else nil
 	settleAt time.Time
@@ -267,15 +274,22 @@ func (wl *watchLoop) fromStream(ctx context.Context, item streamItem) error {
 			events = append(events, Event{Type: EventConnected, Time: Time{now}})
 		}
 		wl.disconnected, wl.lastWords = false, ""
-		// A failed read keeps what the picture has.
-		if ex, err := wl.h.laptop.Expiries(); err == nil {
-			wl.p.setExpiries(ex)
-		}
-		if name, err := wl.h.currentSink(); err == nil {
-			wl.p.sinkName = name
+		wl.readLaptop(now)
+	}
+	// A heartbeat from a runner the picture does not know, and otherwise
+	// one at most every rereadEvery, has the laptop's files read again; a
+	// change sends a new snapshot. Only a heartbeat does, so an idle watch
+	// does nothing.
+	reread := item.line.Type == sinkquery.FollowHeartbeat && item.line.Heartbeat != nil &&
+		(!wl.p.knowsRunner(item.line.Heartbeat.Runner) || now.Sub(wl.lastRead) >= rereadEvery)
+	more, save, ask := wl.p.follow(item.line, now)
+	if reread {
+		before := mustMarshal(wl.p.health(now))
+		wl.readLaptop(now)
+		if hl := wl.p.health(now); mustMarshal(hl) != before {
+			more = append(more, Event{Type: EventSnapshot, Time: Time{now}, Health: &hl})
 		}
 	}
-	more, save, ask := wl.p.follow(item.line, now)
 	wl.save(save)
 	if err := wl.send(ctx, append(events, more...)); err != nil {
 		return err
@@ -285,6 +299,25 @@ func (wl *watchLoop) fromStream(ctx context.Context, item streamItem) error {
 		return wl.askEndings(ctx, ask)
 	}
 	return nil
+}
+
+// readLaptop reads the laptop's files and current sink again, for the
+// picture to build its objects from. A failed read keeps what the picture
+// has.
+func (wl *watchLoop) readLaptop(now time.Time) {
+	wl.lastRead = now
+	if ex, err := wl.h.laptop.Expiries(); err == nil {
+		wl.p.setExpiries(ex)
+	}
+	if name, err := wl.h.currentSink(); err == nil {
+		wl.p.sinkName = name
+	}
+}
+
+// mustMarshal is h as JSON, which it always is.
+func mustMarshal(h Health) string {
+	b, _ := json.Marshal(h)
+	return string(b)
 }
 
 // askEndings asks the sink's runs query how the runs ask ended, at most

@@ -99,6 +99,12 @@ func newPicture(ex owner.Expiries, sinkName string, lines []ledger.Line, known m
 // from.
 func (p *picture) setExpiries(ex owner.Expiries) { p.ex = ex }
 
+// knowsRunner says whether name is one of the runners of the laptop's files
+// the picture holds.
+func (p *picture) knowsRunner(name string) bool {
+	return slices.ContainsFunc(p.ex.Runners, func(m owner.MemberInfo) bool { return m.Name == name })
+}
+
 // follow takes one line of the sink's follow stream, at the laptop's now.
 // It returns the events to send, the lines to append to the ledger (the
 // sink's ending of a run of this laptop's that the ledger has no sink

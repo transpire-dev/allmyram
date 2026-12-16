@@ -21,6 +21,7 @@ import (
 
 	"allmyram.org/internal/laptopdir"
 	"allmyram.org/internal/ledger"
+	"allmyram.org/internal/owner"
 	"allmyram.org/internal/sinkquery"
 )
 
@@ -1233,4 +1234,121 @@ func TestWatchSkipsALineItCannotDecode(t *testing.T) {
 	if strings.Count(warn, "\n") != 2 || strings.Count(warn, `"collector"`) != 2 || strings.Contains(warn, "secret") {
 		t.Errorf("warn = %q; want one line a connection, naming the sink, without the line's bytes", warn)
 	}
+}
+
+// rereadStep is one step of a healthy stream: change the laptop's files,
+// move the laptop's clock, then send a heartbeat from each of beats.
+type rereadStep struct {
+	change func(*owner.Expiries)
+	after  time.Duration
+	beats  []string
+}
+
+// watchRereads runs Watch over a stream that sends aSnapshot and then each
+// of steps, with the laptop's files first ex, and returns the events of
+// the steps: want of them, and fails if more come.
+func watchRereads(t *testing.T, ex owner.Expiries, steps []rereadStep, want int) []Event {
+	t.Helper()
+	clock := &steppedClock{t: testNow}
+	f := &fakeLaptop{sink: "collector", expiries: ex}
+	sent := sinkNow
+	f.follow = func(ctx context.Context, line func([]byte) error) error {
+		if err := sendLines(line, aSnapshot()); err != nil {
+			return err
+		}
+		for _, s := range steps {
+			// A line of a type watch does not know: its handing over waits
+			// until the loop is done with the line before, so the files
+			// change while the loop does not read them.
+			if err := line([]byte(`{"type":"later"}`)); err != nil {
+				return err
+			}
+			if s.change != nil {
+				s.change(&f.expiries)
+			}
+			clock.add(s.after)
+			sent = sent.Add(s.after)
+			for _, r := range s.beats {
+				if err := sendLines(line, heartbeatLine(beat(r, sent))); err != nil {
+					return err
+				}
+			}
+		}
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	h := watchHoard(t, f)
+	h.now = clock.now
+	w := startWatch(t, h)
+	if e := w.next(t); e.Type != EventSnapshot {
+		t.Fatalf("first event %q; want the snapshot", eventsOf([]Event{e}))
+	}
+	var got []Event
+	for range want {
+		got = append(got, w.next(t))
+	}
+	w.quiet(t, 100*time.Millisecond)
+	return got
+}
+
+// without is ex without the runner name.
+func without(ex owner.Expiries, name string) owner.Expiries {
+	ex.Runners = slices.DeleteFunc(slices.Clone(ex.Runners), func(m owner.MemberInfo) bool { return m.Name == name })
+	return ex
+}
+
+func TestWatchRereadsTheLaptopsFilesForANewRunner(t *testing.T) {
+	added := func(ex *owner.Expiries) { *ex = pictureEx() }
+	got := watchRereads(t, without(pictureEx(), "charlie"), []rereadStep{{change: added, after: time.Second, beats: []string{"charlie"}}}, 1)
+	checkEvents(t, got, EventSnapshot)
+	// The snapshot is the picture's whole health, as the first one is.
+	if c := runnerByName(t, *got[0].Health, "charlie"); c.State != RunnerUp {
+		t.Errorf("charlie is %q; want up", c.State)
+	}
+	if !got[0].Time.Equal(testNow.Add(time.Second)) || !got[0].Health.Time.Equal(testNow.Add(time.Second)) {
+		t.Errorf("snapshot at %v, health at %v; want the laptop's clock, %v", got[0].Time, got[0].Health.Time, testNow.Add(time.Second))
+	}
+}
+
+func TestWatchRereadsTheLaptopsFilesAtMostOnceAMinute(t *testing.T) {
+	removed := func(ex *owner.Expiries) { *ex = without(pictureEx(), "bravo") }
+	got := watchRereads(t, pictureEx(), []rereadStep{
+		{change: removed, after: 30 * time.Second, beats: []string{"alpha"}},
+		{after: 30 * time.Second, beats: []string{"alpha"}},
+	}, 3)
+	checkEvents(t, got, "runner alpha up", "runner alpha up", EventSnapshot)
+	for _, r := range got[2].Health.Runners {
+		if r.Name == "bravo" {
+			t.Errorf("bravo is still in the snapshot")
+		}
+	}
+}
+
+func TestWatchRereadsARenewedCertificate(t *testing.T) {
+	renewed := testNow.Add(90 * 24 * time.Hour)
+	renew := func(ex *owner.Expiries) {
+		*ex = pictureEx()
+		ex.Runners[0].HostCertExpires = renewed
+		ex.DayKey = renewed
+	}
+	got := watchRereads(t, pictureEx(), []rereadStep{
+		{change: renew, after: 30 * time.Second, beats: []string{"alpha"}},
+		{after: 31 * time.Second, beats: []string{"alpha"}},
+	}, 3)
+	checkEvents(t, got, "runner alpha up", "runner alpha up", EventSnapshot)
+	hl := got[2].Health
+	if a := runnerByName(t, *hl, "alpha"); a.HostCert.Expires == nil || !a.HostCert.Expires.Equal(renewed) {
+		t.Errorf("alpha's host cert ends %v; want %v", a.HostCert.Expires, renewed)
+	}
+	if e := hl.Laptop.DayKey.Expires; e == nil || !e.Equal(renewed) {
+		t.Errorf("the day key ends %v; want %v", e, renewed)
+	}
+}
+
+func TestWatchUnchangedFilesSendNothing(t *testing.T) {
+	got := watchRereads(t, without(pictureEx(), "charlie"), []rereadStep{
+		{after: 61 * time.Second, beats: []string{"alpha", "charlie"}},
+		{after: time.Second, beats: []string{"charlie"}},
+	}, 1)
+	checkEvents(t, got, "runner alpha up")
 }
