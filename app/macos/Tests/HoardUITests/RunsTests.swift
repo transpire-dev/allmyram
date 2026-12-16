@@ -173,12 +173,13 @@ import Testing
         #expect(RunsModel(store: none, actions: { nil }).emptyText == "No runs in the last 24 hours.")
     }
 
-    @Test func runningRowsSaySinceWhenWhileThePictureIsNotLive() {
+    @Test func runningRowsSayHowLongAtTheLastReadingWhileThePictureIsNotLive() {
         let later = ViewClock(now: clock.now.addingTimeInterval(720), timeZone: clock.timeZone)
         let live = Dictionary(uniqueKeysWithValues: model().rows(later, live: true).map { ($0.id, $0) })
         #expect(live["k-check"]?.duration == "24m")
         let stale = Dictionary(uniqueKeysWithValues: model().rows(later, live: false).map { ($0.id, $0) })
-        #expect(stale["k-check"]?.duration == "since 13:55 UTC")
+        // Started 13:55, last heard from at 14:06:59: at least that long.
+        #expect(stale["k-check"]?.duration == "11m+")
         // Ended runs keep their duration.
         #expect(stale["k-fail"]?.duration == "11m")
     }

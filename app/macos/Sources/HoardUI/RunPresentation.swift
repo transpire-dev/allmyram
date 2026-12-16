@@ -193,7 +193,7 @@ public struct RunRow: Sendable, Hashable, Identifiable {
     public var elsewhere: Bool
 
     /// `live` false: the picture is not live, so a running run's duration
-    /// is "since 13:55 UTC", as the menu says it.
+    /// is how long it had run when it was last heard from, as "11m+".
     public init(_ run: Run, _ clock: ViewClock, live: Bool = true) {
         id = run.id
         when = RunPresentation.whenTitle(run, clock)
@@ -204,7 +204,11 @@ public struct RunRow: Sendable, Hashable, Identifiable {
         mark = RunOutcome(run).mark
         state = RunPresentation.stateWords(run, clock)
         if !live && run.state == .running {
-            duration = run.started.map { "since \(Format.clock($0.date, clock))" } ?? "–"
+            if let started = run.started, let seen = run.live?.seen {
+                duration = Format.duration(seen.date.timeIntervalSince(started.date)) + "+"
+            } else {
+                duration = "–"
+            }
         } else {
             duration = RunPresentation.durationTitle(run, clock)
         }
