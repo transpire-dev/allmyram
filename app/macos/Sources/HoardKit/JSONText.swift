@@ -97,7 +97,8 @@ public enum JSONText {
             guard i < b.count, b[i] == colon else { return nil }
             let start = skipSpace(b, from: i + 1)
             let end = valueEnd(b, from: start)
-            if key == name { return Data(b[start..<end]) }
+            // By scalar: Swift calls canonically equivalent strings equal.
+            if let key, key.unicodeScalars.elementsEqual(name.unicodeScalars) { return Data(b[start..<end]) }
             i = skipSpace(b, from: end)
             guard i < b.count, b[i] == comma else { return nil }
             i += 1

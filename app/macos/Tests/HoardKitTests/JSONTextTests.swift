@@ -77,7 +77,14 @@ import Testing
     }
 
     @Test func aMemberNameWrittenWithEscapesIsFound() {
+        // A raw string: the JSON holds the six characters u.
         #expect(member("run", #"{"run" : [1, 2] }"#) == "[1, 2]")
+    }
+
+    @Test func namesThatDifferInTheirScalarsAreDifferentMembers() {
+        // e and a combining acute, then a precomposed é: Swift calls the
+        // two equal, JSON does not.
+        #expect(member("\u{E9}", #"{"é":1,"é":2}"#) == "2")
     }
 
     @Test func onlyATopLevelObjectHasMembers() {
