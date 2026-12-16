@@ -32,6 +32,9 @@ public final class HoardSession {
     /// stream changes for one list; each read waits for the one before.
     @ObservationIgnored private var lastRead: Task<Void, Never>?
     @ObservationIgnored private var queuedRead: Task<Void, Never>?
+    /// A run list is being read, and a snapshot came while it was.
+    @ObservationIgnored private var readingRuns = false
+    @ObservationIgnored private var snapshotDuringRead = false
 
     /// For tests to wait on: stops under way, and callers waiting for a
     /// run list.
@@ -134,8 +137,11 @@ public final class HoardSession {
                     // always comes with one right after it); a list read
                     // without the sink, or not read at all, lacks what it
                     // knows, so it is read again.
-                    if case .snapshot = e, self.store.runsSink?.answered != true || self.runsError != nil {
-                        listDue = true
+                    if case .snapshot = e {
+                        if self.store.runsSink?.answered != true || self.runsError != nil { listDue = true }
+                        // A read under way may have been answered before
+                        // the sink came back; it is judged when it ends.
+                        if self.readingRuns { self.snapshotDuringRead = true }
                     }
                     self.tell(self.store.apply(e))
                     // Rule 1: the run list, once the stream has given its
@@ -179,6 +185,16 @@ public final class HoardSession {
 
     private func readRunsOnce() async {
         guard let c = client else { return }
+        readingRuns = true
+        defer {
+            readingRuns = false
+            if snapshotDuringRead {
+                snapshotDuringRead = false
+                if client?.ready == c.ready, runsError != nil || store.runsSink?.answered != true {
+                    Task { await self.readRuns() }
+                }
+            }
+        }
         store.beginRunList()
         do {
             let list = try await c.runs()

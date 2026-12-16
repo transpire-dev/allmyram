@@ -124,11 +124,13 @@ struct RunsTable: View {
                 }
                 .help(r.state)
             }
-            .width(min: 90, ideal: 172)
+            .width(min: 90, ideal: 160)
             TableColumn("Duration") { r in
                 Text(r.duration).monospacedDigit().frame(maxWidth: .infinity, alignment: .trailing)
+                    .help(r.duration)
             }
-            .width(min: 50, ideal: 52)
+            // Wide enough, while not live, for "since 13:55 GMT+9".
+            .width(min: 50, ideal: 120)
             TableColumn("Peak memory") { r in
                 Text(r.memory).monospacedDigit().frame(maxWidth: .infinity, alignment: .trailing)
             }

@@ -105,8 +105,9 @@ public final class RunsModel {
     /// Said in place of the list when it is empty.
     public var emptyText: String? {
         if !filtered.isEmpty { return nil }
-        // Before a list was read, an empty store says nothing of the runs.
-        if store.ledger == nil && store.runs.isEmpty { return "Run list not read yet" }
+        // Before a list was read, the stream's runs alone say nothing of
+        // the runs a filter would match.
+        if store.ledger == nil { return "Run list not read yet" }
         if store.runs.isEmpty { return "No runs in the last 24 hours." }
         return "No run matches these filters."
     }

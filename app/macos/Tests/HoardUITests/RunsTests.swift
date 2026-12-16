@@ -157,9 +157,18 @@ import Testing
         let unread = HoardStore()
         let empty = RunsModel(store: unread, actions: { nil })
         #expect(empty.emptyText == "Run list not read yet")
+        // A run the stream gave before the list, filtered out, is no reason
+        // to say none matches.
+        unread.apply(Fixtures.event("run", #""run":\#(Fixtures.runRunningCheck)"#))
+        empty.outcome = .failed
+        #expect(empty.emptyText == "Run list not read yet")
         unread.beginRunList()
         unread.applyRunList(Fixtures.decode(RunList.self, Fixtures.runList([])))
-        #expect(empty.emptyText == "No runs in the last 24 hours.")
+        #expect(empty.emptyText == "No run matches these filters.")
+        let none = HoardStore()
+        none.beginRunList()
+        none.applyRunList(Fixtures.decode(RunList.self, Fixtures.runList([])))
+        #expect(RunsModel(store: none, actions: { nil }).emptyText == "No runs in the last 24 hours.")
     }
 
     @Test func runningRowsSaySinceWhenWhileThePictureIsNotLive() {
