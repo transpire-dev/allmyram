@@ -595,6 +595,7 @@ func TestEventsWatchRestarted(t *testing.T) {
 	c := r.dial()
 	r.src.fail(t, errors.New("reading client.json:\n\tpermission denied"))
 	<-r.src.ended
+	readMessage(t, c) // the hub's disconnected; TestEventsWatchFailureIsDisconnected
 	e := runnerEvent(0, runnerHealth("alpha", hoard.RunnerUp, 1))
 	r.src.emit(t, e) // waits for the second watch
 	if got := readMessage(t, c); got != line(t, e) {
@@ -606,6 +607,75 @@ func TestEventsWatchRestarted(t *testing.T) {
 	want := "allmyram serve: warning: the watch ended (reading client.json: permission denied); starting it again in 5ms\n"
 	if got := r.warn.String(); got != want {
 		t.Errorf("warn got %q; want %q", got, want)
+	}
+}
+
+var hubDisconnected = regexp.MustCompile(`^\{"type":"disconnected","time":"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{9}Z","error":"allmyram serve could not watch the hoard: reading client\.json: permission denied"\}$`)
+
+// When the watch fails, the hub sends and holds a disconnected of its own,
+// so a viewer always gets a first event; the stream coming back clears it.
+func TestEventsWatchFailureIsDisconnected(t *testing.T) {
+	r := newEventsRig(t, func(h *eventHub) { h.restartFirst = time.Millisecond })
+	c := r.dial()
+	r.src.fail(t, errors.New("reading client.json:\n\tpermission denied"))
+	got := readMessage(t, c)
+	if !hubDisconnected.MatchString(got) {
+		t.Errorf("after the watch failed: %s; want the hub's disconnected", got)
+	}
+	late := r.dial()
+	if first := readMessage(t, late); first != got {
+		t.Errorf("a viewer after the failure first got %s; want %s", first, got)
+	}
+
+	r.src.emit(t, connectedEvent(0))
+	back := r.dial()
+	live := runnerEvent(1, runnerHealth("alpha", hoard.RunnerUp, 1))
+	r.src.emit(t, live)
+	if first := readMessage(t, back); first != line(t, live) {
+		t.Errorf("a viewer once connected first got %s; want the live event", first)
+	}
+}
+
+// The backoff starts again from restartFirst after a watch that ran longer
+// than restartResetAfter.
+func TestEventsRestartBackoffResets(t *testing.T) {
+	r := newEventsRig(t, func(h *eventHub) {
+		h.restartFirst = time.Millisecond
+		h.restartMax = 4 * time.Millisecond
+		h.restartResetAfter = 100 * time.Millisecond
+	})
+	r.dial()
+	r.src.fail(t, errors.New("no"))
+	r.src.fail(t, errors.New("no"))
+	r.src.emit(t, connectedEvent(0)) // the third watch is running
+	time.Sleep(150 * time.Millisecond)
+	r.src.fail(t, errors.New("no"))
+	r.src.emit(t, connectedEvent(1))
+	var waits []string
+	for _, l := range strings.Split(strings.TrimSpace(r.warn.String()), "\n") {
+		waits = append(waits, l[strings.LastIndex(l, " ")+1:])
+	}
+	if got := strings.Join(waits, " "); got != "1ms 2ms 1ms" {
+		t.Errorf("waits %s; want 1ms 2ms 1ms", got)
+	}
+}
+
+// stop is done within about a second whatever the viewers do: one that
+// reads nothing, and one dropped whose close frame cannot be written.
+func TestEventsStopWithinASecond(t *testing.T) {
+	r := newEventsRig(t, func(h *eventHub) { h.maxViewers = 2 })
+	r.dial() // reads nothing, so never answers the close
+	r.dial() // reads nothing either; filled up and dropped
+	for i := 0; r.hub.fedCount() > 1; i++ {
+		if i == 5000 {
+			t.Fatal("5000 events and no viewer was dropped")
+		}
+		r.src.emit(t, bigEvent(i))
+	}
+	start := time.Now()
+	r.hub.stop()
+	if took := time.Since(start); took > 1500*time.Millisecond {
+		t.Errorf("stop took %v; want about 1s at most", took)
 	}
 }
 

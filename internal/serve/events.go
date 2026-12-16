@@ -4,11 +4,13 @@
 package serve
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"slices"
@@ -29,9 +31,16 @@ const (
 	eventsMaxViewers  = 16               // the next viewer gets 503
 
 	// A watch that returns is started again after this, doubling up to
-	// watchRestartMax.
-	watchRestartFirst = time.Second
-	watchRestartMax   = 30 * time.Second
+	// watchRestartMax, and from watchRestartFirst again after a watch that
+	// ran longer than watchRestartResetAfter.
+	watchRestartFirst      = time.Second
+	watchRestartMax        = 30 * time.Second
+	watchRestartResetAfter = 30 * time.Second
+
+	// stopGrace is how long stop gives the viewers to take their close
+	// frames before their connections are cut, so serve is gone within 2 s
+	// of its stdin closing.
+	stopGrace = time.Second
 )
 
 var (
@@ -52,6 +61,8 @@ type eventHub struct {
 	pingEvery, silentAfter   time.Duration
 	maxBehind, maxViewers    int
 	restartFirst, restartMax time.Duration
+	restartResetAfter        time.Duration
+	stopGrace                time.Duration
 
 	ctx    context.Context // ends at stop
 	cancel context.CancelFunc
@@ -91,8 +102,9 @@ func newEventHub(b Backend) *eventHub {
 		backend: b, warn: os.Stderr,
 		pingEvery: eventsPingEvery, silentAfter: eventsSilentAfter,
 		maxBehind: eventsMaxBehind, maxViewers: eventsMaxViewers,
-		restartFirst: watchRestartFirst, restartMax: watchRestartMax,
-		ctx: ctx, cancel: cancel,
+		restartFirst: watchRestartFirst, restartMax: watchRestartMax, restartResetAfter: watchRestartResetAfter,
+		stopGrace: stopGrace,
+		ctx:       ctx, cancel: cancel,
 		viewers: map[*eventViewer]struct{}{},
 	}
 }
@@ -122,13 +134,32 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	// No options: compression stays off, so each message is one frame, and
 	// the library's Origin check passes the requests that reach here, which
 	// carry no Origin.
-	c, err := websocket.Accept(w, r, nil)
+	hw := &hijackRecorder{ResponseWriter: w}
+	c, err := websocket.Accept(hw, r, nil)
 	if err != nil { // Accept has answered the request
 		return
 	}
 	h.startWatch()
-	h.serve(c, v)
+	h.serve(c, hw.conn, v)
 }
+
+// hijackRecorder keeps the connection Accept hijacks, so that stop can cut
+// it when a close handshake would outlast stopGrace: the library's own close
+// waits up to 5 seconds to write its frame and 5 more for the answer, and
+// cannot be cut short otherwise.
+type hijackRecorder struct {
+	http.ResponseWriter
+	conn net.Conn
+}
+
+func (w *hijackRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	c, brw, err := http.NewResponseController(w.ResponseWriter).Hijack()
+	w.conn = c
+	return c, brw, err
+}
+
+// Unwrap lets http.ResponseController reach the writer underneath.
+func (w *hijackRecorder) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 // join gives a new viewer its place, with what the hub holds to send
 // first, before the upgrade, so the events from then on are queued for it.
@@ -189,6 +220,7 @@ func (h *eventHub) watch() {
 	defer h.wg.Done()
 	wait := h.restartFirst
 	for {
+		began := time.Now()
 		err := h.backend.Watch(h.ctx, h.publish, h.warn)
 		if h.ctx.Err() != nil {
 			return
@@ -196,7 +228,15 @@ func (h *eventHub) watch() {
 		if err == nil {
 			err = errors.New("no error given")
 		}
+		if time.Since(began) > h.restartResetAfter {
+			wait = h.restartFirst
+		}
 		fmt.Fprintf(h.warn, "allmyram serve: warning: the watch ended (%s); starting it again in %v\n", oneLine(err), wait)
+		// A disconnected of the hub's own, so that viewers learn why and a
+		// new one always gets a first event. The hub knows nothing of the
+		// sink here, so it gives no sink.
+		h.publish(hoard.Event{Type: hoard.EventDisconnected, Time: hoard.Time{Time: time.Now().UTC()},
+			Error: "allmyram serve could not watch the hoard: " + oneLine(err)})
 		t := time.NewTimer(wait)
 		select {
 		case <-h.ctx.Done():
@@ -282,7 +322,7 @@ func (h *eventHub) heldLineAfter(e hoard.Event, line []byte) []byte {
 // serve feeds one viewer until it leaves, falls behind, stops answering
 // pings, or the hub stops, then closes it and returns once its goroutines
 // are gone.
-func (h *eventHub) serve(c *websocket.Conn, v *eventViewer) {
+func (h *eventHub) serve(c *websocket.Conn, nc net.Conn, v *eventViewer) {
 	// Messages from a viewer are ignored, whatever their size.
 	c.SetReadLimit(-1)
 	quit := make(chan struct{})
@@ -318,11 +358,11 @@ func (h *eventHub) serve(c *websocket.Conn, v *eventViewer) {
 	case <-v.dropped:
 		// The writer may be blocked on a full connection: the close frame
 		// goes once the viewer reads up to it, or within the library's 5
-		// seconds the connection is cut.
-		c.Close(websocket.StatusTryAgainLater, fmt.Sprintf("fell %d events behind; connect again", h.maxBehind))
+		// seconds the connection is cut, or sooner if the hub stops.
+		h.close(c, nc, websocket.StatusTryAgainLater, fmt.Sprintf("fell %d events behind; connect again", h.maxBehind))
 	default:
 		if h.ctx.Err() != nil {
-			c.Close(websocket.StatusGoingAway, "allmyram serve is stopping")
+			h.close(c, nc, websocket.StatusGoingAway, "allmyram serve is stopping")
 		} else {
 			// The viewer left, its connection broke, or it stopped
 			// answering: there is no one to say goodbye to.
@@ -330,6 +370,32 @@ func (h *eventHub) serve(c *websocket.Conn, v *eventViewer) {
 		}
 	}
 	g.Wait()
+}
+
+// close closes c with code and reason. Once the hub is stopping, the
+// handshake gets stopGrace from then and nc, the connection under c, is
+// cut after it, so stop is not held up by a viewer that does not read.
+// Every viewer's close runs on its own goroutine, so the graces run
+// together.
+func (h *eventHub) close(c *websocket.Conn, nc net.Conn, code websocket.StatusCode, reason string) {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		c.Close(code, reason)
+	}()
+	select {
+	case <-done:
+		return
+	case <-h.ctx.Done():
+	}
+	t := time.NewTimer(h.stopGrace)
+	defer t.Stop()
+	select {
+	case <-done:
+	case <-t.C:
+		nc.Close()
+		<-done
+	}
 }
 
 // write sends the viewer what the hub held when it joined, then each

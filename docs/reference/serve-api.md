@@ -166,6 +166,14 @@ A WebSocket over plain HTTP/1.1, carrying the hoard as it changes.
   sends it. A laptop with no sink gets one `disconnected`, with `error`
   `the laptop has no sink` and `sink.skipped` the same, and never a
   snapshot; `/v1/hoard` and `/v1/runs` still answer.
+- If the watch inside `serve` stops, as it does when the laptop's own
+  files cannot be read, `serve` sends a `disconnected` of its own, with
+  `error` `allmyram serve could not watch the hoard: ` and the reason, and
+  no `sink`, since `serve` has not asked the sink. It holds that event as
+  the latest `disconnected`, so a viewer always gets a first event, until a
+  `connected` or `snapshot` follows. It starts the watch again after
+  1 second, then 2, 4 and so on up to 30, starting again from 1 after a
+  watch that ran longer than 30 seconds.
 - Runs are not in that snapshot. A viewer connects to events first, waits
   for the first event of any type (a `disconnected` will do: `watch` has
   then read the ledger), then asks `/v1/runs`, and applies `run` events by
