@@ -173,7 +173,9 @@ event.
   snapshot. Its `age_seconds`, and its runs' `live.age_seconds`, are then
   reckoned from the sink's clock: the time since the heartbeat's own time,
   or since the sink received it when that is longer, as for a runner whose
-  clock runs ahead, and never 60 or less. In a snapshot, a runner whose
+  clock runs ahead. From a sink too old to send its time with that word,
+  they go on by the laptop's clock instead. Either way they are never 60
+  or less. In a snapshot, a runner whose
   latest heartbeat the sink received more than 60 seconds before is
   `quiet` or `lost`, its age reckoned the same way. A runner the sink has
   not heard from since it started has a null state until the sink has
