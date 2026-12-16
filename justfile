@@ -36,8 +36,14 @@ license-add:
     while IFS= read -r f; do
         if [[ $(head -n 2 "$f") != *"// SPDX-License-Identifier: Apache-2.0"* ]]; then
             tmp=$(mktemp "${f}.XXXXXX")
-            printf '%s' "$header" > "$tmp"
-            cat "$f" >> "$tmp"
+            # SwiftPM needs `// swift-tools-version:` on a manifest's first
+            # line, so the header goes after it, with the SPDX line second.
+            if [[ $(head -n 1 "$f") == "// swift-tools-version:"* ]]; then
+                { head -n 1 "$f"; printf '// SPDX-License-Identifier: Apache-2.0\n// Copyright %s Gavin Carothers\n' "$year"; tail -n +2 "$f"; } > "$tmp"
+            else
+                printf '%s' "$header" > "$tmp"
+                cat "$f" >> "$tmp"
+            fi
             mv "$tmp" "$f"
             added=$((added + 1))
         fi

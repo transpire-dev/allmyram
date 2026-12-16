@@ -106,7 +106,10 @@ public struct APITime: Sendable, Hashable, Comparable, Codable, CustomStringConv
               let day = digits(8, 2), byte(10, "T"), let hour = digits(11, 2), byte(13, ":"),
               let minute = digits(14, 2), byte(16, ":"), let second = digits(17, 2)
         else { return nil }
-        guard (1...12).contains(month), (1...31).contains(day), hour < 24, minute < 60, second < 61
+        // No leap second: Unix time cannot order one, and Go, which writes
+        // these times, never gives one.
+        guard (1...12).contains(month), day >= 1, day <= daysIn(month: month, year: year),
+              hour < 24, minute < 60, second < 60
         else { return nil }
 
         var i = 19
@@ -150,6 +153,16 @@ public struct APITime: Sendable, Hashable, Comparable, Codable, CustomStringConv
             return String(repeating: "0", count: max(0, w - t.count)) + t
         }
         return "\(pad(y, 4))-\(pad(m, 2))-\(pad(d, 2))T\(pad(rest / 3600, 2)):\(pad(rest / 60 % 60, 2)):\(pad(rest % 60, 2)).\(pad(Int64(n), 9))Z"
+    }
+
+    private static func daysIn(month: Int64, year: Int64) -> Int64 {
+        switch month {
+        case 2:
+            let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+            return leap ? 29 : 28
+        case 4, 6, 9, 11: return 30
+        default: return 31
+        }
     }
 
     // Howard Hinnant's days_from_civil and civil_from_days: the proleptic

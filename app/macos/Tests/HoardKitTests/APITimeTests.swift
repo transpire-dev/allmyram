@@ -46,9 +46,19 @@ import Testing
     }
 
     @Test(arguments: ["", "yesterday", "2026-12-15T14:07:00", "2026-12-15T14:07:00.Z",
-                      "2026-12-15T14:07:00.1234567890Z", "2026-12-15T14:07:00.12a4Z"])
+                      "2026-12-15T14:07:00.1234567890Z", "2026-12-15T14:07:00.12a4Z",
+                      // No such day, and a leap second, which Unix time
+                      // cannot order and the API never sends.
+                      "2026-02-29T00:00:00Z", "2026-04-31T00:00:00Z", "2100-02-29T00:00:00Z",
+                      "2016-12-31T23:59:60Z"])
     func refusesWhatIsNotRFC3339(text: String) {
         #expect(throws: APITime.ParseError.self) { try APITime(parsing: text) }
+    }
+
+    @Test(arguments: ["2028-02-29T00:00:00Z", "2000-02-29T00:00:00Z"])
+    func readsALeapDay(text: String) throws {
+        let t = try APITime(parsing: text)
+        #expect(APITime(nanosecondsSinceEpoch: t.seconds * 1_000_000_000).text == text.dropLast() + ".000000000Z")
     }
 
     @Test func readsWholeNanosecondsSinceTheEpoch() throws {
