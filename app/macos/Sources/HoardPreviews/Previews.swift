@@ -162,6 +162,14 @@ struct Previews {
         scenes.append(Scene(name: "run-window", size: CGSize(width: 900, height: 640),
                             view: AnyView(RunWindowView(model: runWindow, clock: clock))))
 
+        // A run's own window on output longer than it, with stderr
+        // warnings among the stdout.
+        let longModel = appModel(Fixtures.store(health: Fixtures.healthAllWell, runs: Fixtures.runsAllWell))
+        let longWindow = longModel.runWindow("k-fail")
+        longWindow.detail.take(Fixtures.longOutput(bytes: 120_000))
+        scenes.append(Scene(name: "run-window-long-output", size: CGSize(width: 900, height: 640),
+                            view: AnyView(RunWindowView(model: longWindow, clock: clock))))
+
         // Runs, with a running run selected: Cancel shows.
         let running = appModel(Fixtures.store(health: Fixtures.healthAllWell, runs: Fixtures.runsAllWell))
         running.runs.select("k-check")

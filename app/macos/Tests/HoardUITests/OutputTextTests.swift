@@ -79,6 +79,21 @@ func block(_ id: Int, _ text: String, stderr: Bool = false) -> OutputBlock {
                                      [block(0, "a\n"), block(1, "cafe\u{301}\n", stderr: true)]) == .replace)
     }
 
+    @Test func textStartsWithItsUnitsWhereverItIsKept() {
+        let long = String(repeating: "line of output\n", count: 1000)
+        #expect(OutputChange.starts(long, with: long))
+        #expect(OutputChange.starts(long + "more", with: long))
+        #expect(!OutputChange.starts(long, with: long + "more"))
+        #expect(!OutputChange.starts("x" + long, with: long))
+        #expect(OutputChange.starts("abc", with: ""))
+        #expect(OutputChange.starts("abc", with: "ab"))
+        #expect(!OutputChange.starts("cafe\u{301}", with: "caf\u{E9}"))
+        // Text bridged from Foundation, which may not be kept as UTF-8.
+        let bridged = NSString(string: "caf\u{E9} " + long) as String
+        #expect(OutputChange.starts(bridged, with: "caf\u{E9} "))
+        #expect(!OutputChange.starts(bridged, with: "cafe\u{301} "))
+    }
+
     @Test func anOlderPageThatJoinsTheFirstBlockIsAReplace() {
         // Older stdout runs into the first block shown: the block changed
         // at its start, which is not an insertion of blocks.

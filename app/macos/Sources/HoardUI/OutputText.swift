@@ -26,7 +26,7 @@ public enum OutputChange: Equatable, Sendable {
         if new.count >= old.count,
            zip(old[..<last], new[..<last]).allSatisfy(sameShown),
            old[last].stderr == new[last].stderr,
-           new[last].shown.utf8.starts(with: old[last].shown.utf8) {
+           starts(new[last].shown, with: old[last].shown) {
             // old's text ends on a scalar boundary, so the rest is whole UTF-8.
             let grown = String(decoding: new[last].shown.utf8.dropFirst(old[last].shown.utf8.count), as: UTF8.self)
             return .append(growingLast: grown, blocks: Array(new[old.count...]))
@@ -40,8 +40,23 @@ public enum OutputChange: Equatable, Sendable {
     /// Whether two blocks show the same text, unit for unit: Swift's own
     /// string equality takes "é" and "e" with an accent to be equal.
     private static func sameShown(_ a: OutputBlock, _ b: OutputBlock) -> Bool {
-        guard a.stderr == b.stderr, a.shown.utf8.count == b.shown.utf8.count else { return false }
-        return a.shown.utf8.elementsEqual(b.shown.utf8)
+        a.stderr == b.stderr && a.shown.utf8.count == b.shown.utf8.count && starts(a.shown, with: b.shown)
+    }
+
+    /// Whether `s` starts with `prefix`'s UTF-8, compared as memory: each
+    /// page compares all the output shown, megabytes of it, and text not
+    /// changed is the same storage.
+    static func starts(_ s: String, with prefix: String) -> Bool {
+        let n = prefix.utf8.count
+        guard n > 0 else { return true }
+        guard s.utf8.count >= n else { return false }
+        let fast = s.utf8.withContiguousStorageIfAvailable { whole in
+            prefix.utf8.withContiguousStorageIfAvailable { start in
+                whole.baseAddress == start.baseAddress || memcmp(whole.baseAddress!, start.baseAddress!, n) == 0
+            }
+        }
+        if let same = fast ?? nil { return same }
+        return s.utf8.starts(with: prefix.utf8)
     }
 }
 

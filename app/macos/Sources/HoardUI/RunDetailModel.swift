@@ -256,6 +256,10 @@ public final class RunDetailModel {
                        help: "Open this run's output in a window of its own.")
     }
 
+    public var findControls: ActionControls {
+        ActionControls(title: "Find", symbol: Symbols.find, enabled: !blocks.isEmpty, help: "Find in the output (⌘F)")
+    }
+
     public var copyOutputControls: ActionControls {
         ActionControls(title: "Copy Output", symbol: Symbols.copy, enabled: !blocks.isEmpty,
                        help: "Copy the output loaded here, as plain text. Save Output reads all of it.")

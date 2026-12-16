@@ -6,8 +6,8 @@ import HoardKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// A run's Output: its paging button, Copy, Save and, in the pane, Open in
-/// Window; a save's progress; and the output, filling the rest.
+/// A run's Output: its paging button, Find, Copy, Save and, in the pane,
+/// Open in Window; a save's progress; and the output, filling the rest.
 struct OutputSection: View {
     let run: Run
     let detail: RunDetailModel
@@ -28,6 +28,9 @@ struct OutputSection: View {
                         .disabled(!output.enabled)
                 }
                 if RunDetailModel.asksForOutput(run) {
+                    ActionButton(detail.findControls, iconOnly: !inWindow) {
+                        OutputFinder.perform(.showFindInterface, in: NSApp.keyWindow)
+                    }
                     ActionButton(detail.copyOutputControls, iconOnly: !inWindow) { Clipboard.put(detail.loadedOutput) }
                     ActionButton(save.controls(for: run), iconOnly: !inWindow) {
                         SavePanel.ask(name: OutputSave.defaultName(for: run)) { url in
@@ -64,11 +67,10 @@ struct OutputSection: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             if !detail.blocks.isEmpty {
-                ScrollView {
-                    OutputView(blocks: detail.blocks)
-                }
-                .background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: .textBackgroundColor)))
-                .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color(nsColor: .separatorColor)))
+                OutputTextView(blocks: detail.blocks, source: detail.runID)
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                    .background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: .textBackgroundColor)))
+                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color(nsColor: .separatorColor)))
             } else {
                 Spacer(minLength: 0)
             }

@@ -282,35 +282,3 @@ extension RunDetailView {
         }
     }
 }
-
-/// A run's output: stdout as it is, stderr marked with a bar and a label,
-/// so the two differ by more than colour.
-struct OutputView: View {
-    let blocks: [OutputBlock]
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            ForEach(blocks) { b in
-                HStack(alignment: .top, spacing: 6) {
-                    Rectangle()
-                        .fill(b.stderr ? Color.orange : Color.clear)
-                        .frame(width: 3)
-                    VStack(alignment: .leading, spacing: 1) {
-                        if b.stderr {
-                            Text("stderr")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(.orange)
-                        }
-                        Text(b.shown)
-                            .font(.system(size: 11, design: .monospaced))
-                            .textSelection(.enabled)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-                .padding(.vertical, 2)
-            }
-        }
-        .padding(8)
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-}

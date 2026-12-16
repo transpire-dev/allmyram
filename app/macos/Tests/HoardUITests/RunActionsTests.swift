@@ -161,6 +161,15 @@ func settle(_ ready: () -> Bool, sourceLocation: SourceLocation = #_sourceLocati
         #expect(!RunDetailModel.asksForOutput(run(Fixtures.runNoReply)))
     }
 
+    @Test func findIsForOutputLoaded() {
+        let m = RunDetailModel(runID: "k-fail", actions: { nil })
+        #expect(m.findControls == ActionControls(
+            title: "Find", symbol: Symbols.find, enabled: false, help: "Find in the output (⌘F)"))
+        #expect(Symbols.all.contains(Symbols.find))
+        m.take(firstPage)
+        #expect(m.findControls.enabled)
+    }
+
     @Test func theKeyIsShownOnOneLine() {
         let d = RunDetail(run(Fixtures.runFailed), Fixtures.clock)
         let fields = d.groups[0].fields
