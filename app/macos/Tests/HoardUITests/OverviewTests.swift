@@ -54,6 +54,10 @@ import Testing
         #expect(CertLine(try cert(endsIn: week + 1), host: true, clock).mark.tone == .ok)
         #expect(CertLine(try cert(endsIn: week - 3600), host: true, clock).mark.tone == .attention)
         #expect(CertLine(try cert(endsIn: week), host: false, clock).mark.tone == .ok)
+        // Measured from the Health's time, as the verdict above it is: two
+        // hours before now, a week less an hour from now is not yet soon.
+        let asOf = clock.now.addingTimeInterval(-7200)
+        #expect(CertLine(try cert(endsIn: week - 3600), host: true, asOf: asOf, clock).mark.tone == .ok)
     }
 
     @Test func onlyARunnerThatIsUpShowsWhatItCanHoard() {

@@ -11,12 +11,14 @@ public struct CertLine: Sendable, Hashable {
 
     /// A host certificate is marked by the thresholds of `hoard`'s
     /// verdict (internal/hoard/verdict.go): ended is wrong, within
-    /// `soon` of its end, inclusive, needs attention. They are measured
-    /// from now, where serve measures from its Health's time. The laptop's
-    /// day key and client certificate last a day by design, so only an
-    /// ended one is marked. serve's problems are not read for this: their
-    /// text is for a person, never to be parsed.
-    public init(_ c: Cert, host: Bool, _ clock: ViewClock) {
+    /// `soon` of its end, inclusive, needs attention. "Soon" is measured
+    /// from `asOf`, the Health's time, as serve measures it, so the mark
+    /// agrees with the verdict above it until the next Health; nil for now.
+    /// Ended is measured from now: an ended certificate is shown so. The
+    /// laptop's day key and client certificate last a day by design, so
+    /// only an ended one is marked. serve's problems are not read for this:
+    /// their text is for a person, never to be parsed.
+    public init(_ c: Cert, host: Bool, asOf: Date? = nil, _ clock: ViewClock) {
         words = Format.cert(c, clock)
         guard c.daysLeft != nil, let expires = c.expires?.date else {
             mark = Mark(Symbols.certificate, .neutral)
@@ -24,7 +26,7 @@ public struct CertLine: Sendable, Hashable {
         }
         if expires <= clock.now {
             mark = Mark(Symbols.wrong, .wrong)
-        } else if host && expires.timeIntervalSince(clock.now) <= Self.soon {
+        } else if host && expires.timeIntervalSince(asOf ?? clock.now) <= Self.soon {
             mark = Mark(Symbols.attention, .attention)
         } else {
             mark = Mark(Symbols.certificate, .ok)
@@ -50,7 +52,8 @@ public struct RunnerRow: Sendable, Hashable, Identifiable {
 
     public var id: String { name }
 
-    public init(_ r: RunnerHealth, sinkAnswered: Bool, _ clock: ViewClock) {
+    /// `asOf`: the Health's time, as for `CertLine`.
+    public init(_ r: RunnerHealth, sinkAnswered: Bool, asOf: Date? = nil, _ clock: ViewClock) {
         name = r.name
         let line = RunnerLine(r, sinkAnswered: sinkAnswered, clock)
         mark = line.mark
@@ -73,7 +76,7 @@ public struct RunnerRow: Sendable, Hashable, Identifiable {
             let since = r.lastHeartbeat.map { " since \(Format.clock($0.date, clock))" } ?? ""
             activeRuns = "\(n) unknown\(since)"
         }
-        cert = CertLine(r.hostCert, host: true, clock)
+        cert = CertLine(r.hostCert, host: true, asOf: asOf, clock)
     }
 }
 
@@ -114,7 +117,7 @@ public struct HoardOverview: Sendable, Hashable {
             asOf = "No picture yet"
         }
         let answered = p.health?.sink.status.answered ?? false
-        runners = (p.health?.runners ?? []).map { RunnerRow($0, sinkAnswered: answered, clock) }
+        runners = (p.health?.runners ?? []).map { RunnerRow($0, sinkAnswered: answered, asOf: p.health?.time.date, clock) }
         if p.health == nil {
             runnersEmpty = "Nothing known of the runners yet."
         } else if runners.isEmpty {
@@ -132,7 +135,7 @@ public struct HoardOverview: Sendable, Hashable {
                 (words, mark) = (st.skipped ?? "not asked", Mark(Symbols.sink, .neutral))
             }
             sink = SinkRow(name: st.name ?? "no sink", mark: mark, words: words,
-                           cert: CertLine(s.hostCert, host: true, clock))
+                           cert: CertLine(s.hostCert, host: true, asOf: p.health?.time.date, clock))
         }
         dayKey = p.health.map { CertLine($0.laptop.dayKey, host: false, clock) }
         clientCert = p.health.map { CertLine($0.laptop.clientCert, host: false, clock) }

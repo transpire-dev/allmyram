@@ -12,7 +12,7 @@ import (
 )
 
 // exampleBlock is a JSON example in a fenced block of a reference page.
-var exampleBlock = regexp.MustCompile("(?ms)^[ \t]*```json\n(.*?)\n[ \t]*```")
+var exampleBlock = regexp.MustCompile("(?ms)^[ \t]*```json[ \t]*\n(.*?)\n[ \t]*```")
 
 // Every line of the event examples in docs/reference/hoard-json.md is an
 // Event exactly as watch writes it: decoded with no field left over and
@@ -32,6 +32,30 @@ func TestHoardJSONEventExamplesAreWhatWatchWrites(t *testing.T) {
 			if err := dec.Decode(&e); err != nil {
 				t.Errorf("example %s does not decode as an Event: %v", line, err)
 				continue
+			}
+			// What each type must carry, which omitempty would let an
+			// example drop and still be written back the same.
+			var lacks string
+			switch e.Type {
+			case "snapshot":
+				if e.Health == nil {
+					lacks = "health"
+				}
+			case "runner":
+				if e.Runner == nil {
+					lacks = "runner"
+				}
+			case "run":
+				if e.Run == nil || (e.Run.Key == "" && e.Run.RunID == "") {
+					lacks = "a run with a key or a run ID"
+				}
+			case "disconnected":
+				if e.Error == "" || e.Sink == nil {
+					lacks = "error and sink"
+				}
+			}
+			if lacks != "" {
+				t.Errorf("example %s lacks %s", line, lacks)
 			}
 			again, err := json.Marshal(e)
 			if err != nil {

@@ -18,7 +18,7 @@ import Testing
     /// The contents of each fenced ```json block of a page.
     static func blocks(_ page: String) throws -> [String] {
         let text = try String(contentsOf: reference.appendingPathComponent(page), encoding: .utf8)
-        let fence = /(?ms)^[ \t]*```json\n(.*?)\n[ \t]*```/
+        let fence = /(?ms)^[ \t]*```json[ \t]*\n(.*?)\n[ \t]*```/
         return text.matches(of: fence).map { String($0.output.1).trimmingCharacters(in: .whitespacesAndNewlines) }
     }
 
@@ -43,9 +43,9 @@ import Testing
                 case keys["frames"] != nil:
                     name = "OutputAnswer"; _ = try HoardJSON.decode(OutputAnswer.self, from: data)
                 case keys["run"] != nil && keys["type"] == nil:
-                    name = "RunAnswer"; _ = try HoardJSON.decode(RunAnswer.self, from: data)
+                    name = "RunAnswer"; try Self.expectIdentity(HoardJSON.decode(RunAnswer.self, from: data).run, example)
                 case keys["runs"] != nil:
-                    name = "RunList"; _ = try HoardJSON.decode(RunList.self, from: data)
+                    name = "RunList"; for r in try HoardJSON.decode(RunList.self, from: data).runs { try Self.expectIdentity(r, example) }
                 case keys["verdict"] != nil:
                     name = "Health"; _ = try HoardJSON.decode(Health.self, from: data)
                 case keys["type"] != nil:
@@ -81,9 +81,18 @@ import Testing
     struct UnknownEvent: Error { let type: String }
 
     /// An event of a type this reader does not know decodes too, as
-    /// `.unknown`; an example must be one it knows.
+    /// `.unknown`; an example must be one it knows, and a run in it must
+    /// have an identity.
     static func expectKnown(_ e: Event, _ example: String) throws {
         if case .unknown(let type) = e { throw UnknownEvent(type: type) }
+        if case .run(_, let r) = e { try expectIdentity(r, example) }
+    }
+
+    struct NoIdentity: Error {}
+
+    /// A run the store can hold: one with a key or a run ID.
+    static func expectIdentity(_ r: Run, _ example: String) throws {
+        if r.id.isEmpty { throw NoIdentity() }
     }
 
     static func typeName(_ e: Event) -> String {

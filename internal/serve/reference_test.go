@@ -15,7 +15,7 @@ import (
 )
 
 // exampleBlock is a JSON example in a fenced block of the reference page.
-var exampleBlock = regexp.MustCompile("(?ms)^[ \t]*```json\n(.*?)\n[ \t]*```")
+var exampleBlock = regexp.MustCompile("(?ms)^[ \t]*```json[ \t]*\n(.*?)\n[ \t]*```")
 
 // Every JSON example in docs/reference/serve-api.md is one of the shapes
 // serve sends, exactly as the Go types write it: decoded with no field
