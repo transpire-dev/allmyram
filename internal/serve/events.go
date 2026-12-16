@@ -1,0 +1,373 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
+package serve
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/coder/websocket"
+
+	"allmyram.org/internal/hoard"
+)
+
+// The contract's numbers for GET /v1/events.
+const (
+	eventsPingEvery   = 15 * time.Second // how often serve pings a viewer
+	eventsSilentAfter = 30 * time.Second // a ping not answered within this closes the viewer
+	eventsMaxBehind   = 256              // events queued for a viewer before it is closed with 1013
+	eventsMaxViewers  = 16               // the next viewer gets 503
+
+	// A watch that returns is started again after this, doubling up to
+	// watchRestartMax.
+	watchRestartFirst = time.Second
+	watchRestartMax   = 30 * time.Second
+)
+
+var (
+	errTooManyViewers = fmt.Errorf("too many viewers of /v1/events; at most %d", eventsMaxViewers)
+	errStopping       = errors.New("allmyram serve is stopping")
+)
+
+// eventHub runs the one Backend.Watch every viewer of GET /v1/events shares,
+// and keeps what a new viewer is sent first: the last snapshot, its runners
+// replaced by later runner events, and the latest disconnected while the
+// stream is down. The watch never waits on a viewer: each has a queue of
+// eventsMaxBehind lines, and one whose queue is full is closed.
+type eventHub struct {
+	backend Backend
+	warn    io.Writer // the watch's warnings and the hub's own, one a line
+
+	// The contract's numbers, fields so tests can shrink them.
+	pingEvery, silentAfter   time.Duration
+	maxBehind, maxViewers    int
+	restartFirst, restartMax time.Duration
+
+	ctx    context.Context // ends at stop
+	cancel context.CancelFunc
+	// wg counts the watch goroutine and every viewer's handleEvents, so
+	// stop returns only once they are gone.
+	wg sync.WaitGroup
+
+	// held is the snapshot as the hub keeps it, its runners patched. Only
+	// the watch goroutine reads or writes it; heldLine is it as a line.
+	held *hoard.Event
+
+	mu       sync.Mutex
+	watching bool // the watch goroutine has been started
+	stopped  bool
+	viewers  map[*eventViewer]struct{}
+	heldLine []byte // nil until the first snapshot
+	downLine []byte // the latest disconnected, until the stream is back
+}
+
+// eventViewer is one viewer's place in the hub.
+type eventViewer struct {
+	first [][]byte    // what the hub held when the viewer joined
+	queue chan []byte // live lines, after first
+	// dropped is closed, under the hub's lock, when the queue was full at a
+	// send. The viewer's own goroutine closes the connection.
+	dropped chan struct{}
+}
+
+// newEventHub returns a hub with the contract's numbers. Its watch starts
+// with the first viewer.
+func newEventHub(b Backend) *eventHub {
+	ctx, cancel := context.WithCancel(context.Background())
+	return &eventHub{
+		backend: b, warn: os.Stderr,
+		pingEvery: eventsPingEvery, silentAfter: eventsSilentAfter,
+		maxBehind: eventsMaxBehind, maxViewers: eventsMaxViewers,
+		restartFirst: watchRestartFirst, restartMax: watchRestartMax,
+		ctx: ctx, cancel: cancel,
+		viewers: map[*eventViewer]struct{}{},
+	}
+}
+
+// stop ends the watch and closes every viewer as going away, and returns
+// once their goroutines are gone. A viewer that comes after gets 503.
+func (h *eventHub) stop() {
+	h.mu.Lock()
+	h.stopped = true
+	h.mu.Unlock()
+	h.cancel()
+	h.wg.Wait()
+}
+
+// handleEvents is GET /v1/events: a WebSocket carrying the hoard's events.
+func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
+	h := s.events
+	v, err := h.join()
+	if err != nil {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		json.NewEncoder(w).Encode(ErrorBody{Error: err.Error()})
+		return
+	}
+	defer h.wg.Done()
+	// No options: compression stays off, so each message is one frame, and
+	// the library's Origin check passes the requests that reach here, which
+	// carry no Origin.
+	c, err := websocket.Accept(w, r, nil)
+	if err != nil { // Accept has answered the request
+		h.leave(v)
+		return
+	}
+	h.serve(c, v)
+}
+
+// join gives a new viewer its place, with what the hub holds to send
+// first, and starts the watch for the first viewer. The viewer must call
+// h.wg.Done when it has gone.
+func (h *eventHub) join() (*eventViewer, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.stopped {
+		return nil, errStopping
+	}
+	if len(h.viewers) >= h.maxViewers {
+		return nil, errTooManyViewers
+	}
+	v := &eventViewer{queue: make(chan []byte, h.maxBehind), dropped: make(chan struct{})}
+	if h.heldLine != nil {
+		v.first = append(v.first, h.heldLine)
+	}
+	if h.downLine != nil {
+		v.first = append(v.first, h.downLine)
+	}
+	h.viewers[v] = struct{}{}
+	h.wg.Add(1)
+	if !h.watching {
+		h.watching = true
+		h.wg.Add(1)
+		go h.watch()
+	}
+	return v, nil
+}
+
+// leave gives up v's place, if the hub has not already dropped it.
+func (h *eventHub) leave(v *eventViewer) {
+	h.mu.Lock()
+	delete(h.viewers, v)
+	h.mu.Unlock()
+}
+
+// watch runs Backend.Watch until stop, starting it again when it returns.
+func (h *eventHub) watch() {
+	defer h.wg.Done()
+	wait := h.restartFirst
+	for {
+		err := h.backend.Watch(h.ctx, h.publish, h.warn)
+		if h.ctx.Err() != nil {
+			return
+		}
+		if err == nil {
+			err = errors.New("no error given")
+		}
+		fmt.Fprintf(h.warn, "allmyram serve: warning: the watch ended (%v); starting it again in %v\n", err, wait)
+		t := time.NewTimer(wait)
+		select {
+		case <-h.ctx.Done():
+			t.Stop()
+			return
+		case <-t.C:
+		}
+		wait = min(wait*2, h.restartMax)
+	}
+}
+
+// publish is the watch's out: it keeps what a new viewer needs from e and
+// queues e for every viewer. It never blocks on a viewer.
+func (h *eventHub) publish(e hoard.Event) error {
+	line, err := json.Marshal(e)
+	if err != nil { // cannot happen with the types hoard sends
+		fmt.Fprintf(h.warn, "allmyram serve: warning: skipped a %s event that cannot be written as JSON: %v\n", e.Type, err)
+		return nil
+	}
+	heldLine := h.heldLineAfter(e, line)
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if heldLine != nil {
+		h.heldLine = heldLine
+	}
+	switch e.Type {
+	case hoard.EventDisconnected:
+		h.downLine = line
+	case hoard.EventConnected, hoard.EventSnapshot:
+		h.downLine = nil
+	}
+	for v := range h.viewers {
+		select {
+		case v.queue <- line:
+		default:
+			delete(h.viewers, v)
+			close(v.dropped)
+		}
+	}
+	return nil
+}
+
+// heldLineAfter updates the held snapshot with e, whose line is line, and
+// returns the held snapshot's new line, or nil when e did not change it. A
+// snapshot replaces it whole, verdict and all, as watch resends one when a
+// runner event changes the verdict; a runner event replaces or adds that
+// runner. The held Health has its own runner slice, so patching it never
+// touches what watch handed out.
+func (h *eventHub) heldLineAfter(e hoard.Event, line []byte) []byte {
+	switch {
+	case e.Type == hoard.EventSnapshot && e.Health != nil:
+		hl := *e.Health
+		hl.Runners = slices.Clone(hl.Runners)
+		h.held = &hoard.Event{Type: e.Type, Time: e.Time, Health: &hl}
+		return line
+	case e.Type == hoard.EventRunner && e.Runner != nil && h.held != nil:
+		hl := *h.held.Health
+		hl.Runners = slices.Clone(hl.Runners)
+		i := slices.IndexFunc(hl.Runners, func(r hoard.RunnerHealth) bool { return r.Name == e.Runner.Name })
+		if i < 0 {
+			hl.Runners = append(hl.Runners, *e.Runner)
+		} else {
+			hl.Runners[i] = *e.Runner
+		}
+		held := &hoard.Event{Type: h.held.Type, Time: h.held.Time, Health: &hl}
+		b, err := json.Marshal(held)
+		if err != nil { // cannot happen: its parts each marshalled before
+			fmt.Fprintf(h.warn, "allmyram serve: warning: kept the snapshot without a runner event that cannot be written as JSON: %v\n", err)
+			return nil
+		}
+		h.held = held
+		return b
+	}
+	return nil
+}
+
+// serve feeds one viewer until it leaves, falls behind, stops answering
+// pings, or the hub stops, then closes it and returns once its goroutines
+// are gone.
+func (h *eventHub) serve(c *websocket.Conn, v *eventViewer) {
+	// Messages from a viewer are ignored, whatever their size.
+	c.SetReadLimit(-1)
+	quit := make(chan struct{})
+	writeFailed := make(chan struct{})
+	readEnded := make(chan struct{})
+	silent := make(chan struct{})
+	var g sync.WaitGroup
+	g.Go(func() {
+		if v.write(c, quit) != nil {
+			close(writeFailed)
+		}
+	})
+	g.Go(func() {
+		defer close(readEnded)
+		discardMessages(c)
+	})
+	g.Go(func() {
+		if !h.ping(c, quit) {
+			close(silent)
+		}
+	})
+
+	select {
+	case <-h.ctx.Done():
+	case <-v.dropped:
+	case <-writeFailed:
+	case <-readEnded:
+	case <-silent:
+	}
+	h.leave(v)
+	close(quit)
+	select {
+	case <-v.dropped:
+		// The writer may be blocked on a full connection: the close frame
+		// goes once the viewer reads up to it, or within the library's 5
+		// seconds the connection is cut.
+		c.Close(websocket.StatusTryAgainLater, fmt.Sprintf("fell %d events behind; connect again", h.maxBehind))
+	default:
+		if h.ctx.Err() != nil {
+			c.Close(websocket.StatusGoingAway, "allmyram serve is stopping")
+		} else {
+			// The viewer left, its connection broke, or it stopped
+			// answering: there is no one to say goodbye to.
+			c.CloseNow()
+		}
+	}
+	g.Wait()
+}
+
+// write sends the viewer what the hub held when it joined, then each
+// queued line, until quit or the viewer is dropped (nil), or a write fails.
+// Its writes are not bound by a context: a blocked one ends when the
+// connection is closed.
+func (v *eventViewer) write(c *websocket.Conn, quit <-chan struct{}) error {
+	for _, line := range v.first {
+		if err := c.Write(context.Background(), websocket.MessageText, line); err != nil {
+			return err
+		}
+	}
+	for {
+		select {
+		case <-quit:
+			return nil
+		case <-v.dropped:
+			return nil
+		case line := <-v.queue:
+			// A viewer dropped or leaving while this line waited is sent
+			// nothing more.
+			select {
+			case <-quit:
+				return nil
+			case <-v.dropped:
+				return nil
+			default:
+			}
+			if err := c.Write(context.Background(), websocket.MessageText, line); err != nil {
+				return err
+			}
+		}
+	}
+}
+
+// discardMessages reads c until it ends, which also answers its pings and
+// takes in the pongs to serve's, and throws away every message.
+func discardMessages(c *websocket.Conn) {
+	for {
+		_, r, err := c.Reader(context.Background())
+		if err != nil {
+			return
+		}
+		if _, err := io.Copy(io.Discard, r); err != nil {
+			return
+		}
+	}
+}
+
+// ping pings the viewer pingEvery after its last answer until quit (true),
+// or until a ping goes unanswered for silentAfter (false).
+func (h *eventHub) ping(c *websocket.Conn, quit <-chan struct{}) bool {
+	t := time.NewTimer(h.pingEvery)
+	defer t.Stop()
+	for {
+		select {
+		case <-quit:
+			return true
+		case <-t.C:
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), h.silentAfter)
+		err := c.Ping(ctx)
+		cancel()
+		if err != nil {
+			return false
+		}
+		t.Reset(h.pingEvery)
+	}
+}
