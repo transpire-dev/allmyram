@@ -48,8 +48,11 @@ number means anything else.
   and takes the sink's half (the runners' heartbeats and the runs of other
   laptops) from a sink upgraded to this version. It never prompts for Touch
   ID, keeps trying while the sink cannot be reached, and keeps running until
-  you interrupt it. [Runs and hoard JSON](docs/reference/hoard-json.md) has
-  the events.
+  you interrupt it. When it loses the sink, its `disconnected` event
+  carries the sink's status in the shape `hoard --json` gives it, so a
+  viewer can tell a busy day key, no sink and a sink out of reach apart
+  without reading words. [Runs and hoard
+  JSON](docs/reference/hoard-json.md) has the events.
 - `runs`, `hoard` and `sink-query` never prompt for Touch ID. When an
   expired day key stops them asking the sink, `runs` and `hoard` leave the
   sink out and `sink-query` exits 1, each naming `allmyram renew-day-key`.
@@ -65,8 +68,9 @@ number means anything else.
   a snapshot of the runners, then each heartbeat and run ending as it
   arrives. It takes at most 8 followers at once and drops one that falls
   behind. `follow` needs no DuckDB. An older laptop is unaffected, and a
-  laptop that follows an older sink is told the sink is too old.
-
+  laptop that follows an older sink is told the sink is too old. When a
+  runner goes quiet, the line that says so carries the sink's own time, so
+  the laptop reckons the runner's age by the sink's clock.
 - **The sink runs on a Mac.** `allmyram install --role sink --name NAME
   --join` installs it as your LaunchAgent `name.allmyram.sink`, with no
   `sudo`, so a hoard of Macs alone has a sink. It keeps its own copy of
