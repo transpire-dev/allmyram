@@ -223,9 +223,12 @@ event.
 ### Rules for a viewer
 
 A viewer that follows these rules holds what `hoard --json` and
-`runs --json` would give, but for the readings in a running run's `live`,
-which a `run` event carries only when the run's state changes. The
-newest readings are in its runner's `active_runs`, by `run_id`.
+`runs --json` would give, with two differences. A `run` event carries a
+running run's `live` only when the run's state changes: the newest
+memory and CPU readings are in its runner's `active_runs`, by `run_id`,
+and their time and age are the runner's `last_heartbeat` and
+`age_seconds`. And the viewer keeps runs that have passed out of the
+window `runs` lists, since no event tells it they have.
 
 1. Its first run list comes from `runs --json`, read once after `watch`
    has printed its first event: `watch` has then read the ledger, and
