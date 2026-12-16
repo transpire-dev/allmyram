@@ -550,7 +550,7 @@ command line gives.
 | Exit | Meaning |
 |---|---|
 | 0 | its standard input reached end of file, or it was interrupted |
-| 1 | the config directory could not be opened, the address could not be listened on, or the ready line could not be written; `allmyram serve:` and the reason are on stderr. A `client.json` that cannot be read once `serve` is up is answered per request, with `500` |
+| 1 | the config directory could not be opened, the address could not be listened on, or the ready line could not be written; `allmyram serve:` and the reason are on stderr. A `client.json` that cannot be read once `serve` is up does not end it: each request answers as [The hoard over HTTP](serve-api.md) says, such as `500` for `GET /v1/hoard` |
 | 2 | a usage error, including a `--listen` address that is not loopback |
 
 ## `allmyram sink-query`

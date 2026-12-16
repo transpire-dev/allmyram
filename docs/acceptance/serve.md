@@ -36,10 +36,10 @@ prints each message with the time it arrived. Times in the tables are
 | `/v1/runs`, `/v1/runs/x`, `/v1/runs/x/output`, `/v1/events`, `/nowhere`, `POST …/cancel`, each without the token | 401 | 0.3 to 0.4 ms |
 | WebSocket to `/v1/events`: no token; an `Origin`; another `Host` | refused 401; 403; 403, each with an `ErrorBody` | |
 | plain `GET /v1/events` (no upgrade) | 400, JSON | |
-| `HEAD /v1/events` | 405, `Allow: GET`, JSON | |
+| `HEAD /v1/events` | 405, `Allow: GET`, `application/json`, no body (a HEAD answer has none) | |
 | `GET /v1/runs/x/cancel` | 405, `Allow: POST` | |
 
-Every refusal was `application/json` with words. **Pass.**
+Every refusal was `application/json`, and each but the HEAD's had words. **Pass.**
 
 ## `/v1/runs`
 
@@ -72,7 +72,7 @@ A job printed its run ID, then 4000 lines of about 85 bytes to stdout and
 | `GET /v1/runs/RUN_ID` | 200 | 0.73 s | the same run |
 | `GET /v1/runs/nosuchrun` | 404 | 1.1 ms | `run "nosuchrun": no such run in this laptop's ledger` |
 | output, page 1 (`stdout=0&stderr=0`) | 200 | 0.22 s | 541 KB of JSON, 2801 frames, `more` true |
-| output, page 2 (from the last frame of each stream) | 200 | 0.20 s | 263 KB, 1500 frames, `more` false |
+| output, page 2 (from each stream's last `offset` plus its `bytes`) | 200 | 0.20 s | 263 KB, 1500 frames, `more` false |
 | output past the end | 200 | 0.18 s | `{"frames":[],"more":false}` |
 | output with `stdout=-1`, `stdout=x`, `stdout` twice, `from=0` | 400 each | | |
 | output of `nosuchrun` | 404 | | |
@@ -136,7 +136,7 @@ The app core's test that starts a real `allmyram serve` builds
 `./cmd/allmyram` from the checkout that holds `app/macos`, with no setting
 to point it elsewhere, so the app's package was copied beside this branch
 for the run and removed after. In the app's own checkout, with no `serve`,
-all 117 tests pass and that one skips.
+116 tests pass, that one skips and none fails.
 
 Against this `serve` it fails, waiting 10 s for a ready line, and every
 other test that starts a process fails beside it. Tracing showed `serve`
