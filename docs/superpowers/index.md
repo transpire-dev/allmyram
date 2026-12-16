@@ -14,9 +14,10 @@ merges, so none are listed; git history keeps them.
 ## Ledger and runs
 
 - [Design](specs/2026-12-14-hoard-app-design.md) (2026-12-14; part 1, the ledger, and part 2, the sink's queries and `allmyram hoard`, are built)
-- [Live events design](specs/2026-12-15-hoard-events-design.md) (2026-12-15; the format of `follow` and `watch`, part 3; approved, not built)
+- [Live events design](specs/2026-12-15-hoard-events-design.md) (2026-12-15; the format of `follow` and `watch`, part 3; built)
 - [Acceptance: the ledger and `allmyram runs` on a real runner](../acceptance/ledger-and-runs.md) (2026-12-14)
 - [Acceptance: the sink's queries, `runs` and `hoard` on three runners and the sink](../acceptance/sink-queries-and-hoard.md) (2026-12-15)
+- [Acceptance: `follow` and `allmyram watch` on three runners and the sink](../acceptance/follow-and-watch.md) (2026-12-15; steps 7 to 9, with the owner at the keyboard, not yet run)
 
 ## Client tunnel sharing
 
