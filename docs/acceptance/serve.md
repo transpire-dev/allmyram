@@ -158,9 +158,11 @@ the test say `asked` false, and the first event was a `disconnected`
 naming the owner key, not `the laptop has no sink`. The build under test
 read the owner key before it looked for a sink. `owner: say a laptop has
 no sink before asking for its owner key` fixed both the answer and the
-event; `app: date a stale picture by its newest news, and list where it
-looked` then gave the test's config an owner public key and kept its
-check of `asked` false. The test's
+event. `app: read serve's pipes without holding a pooled thread` had
+meanwhile let the test accept `asked` true with an error; `app: date a
+stale picture by its newest news, and list where it looked` gave the
+test's config an owner public key and restored the strict check of
+`asked` false. The test's
 other checks passed: 404 with words for an unknown run's details, output
 and cancel; a first event; and `serve` gone within 2 s of its input
 closing.

@@ -49,7 +49,12 @@ import Testing
                 case keys["verdict"] != nil:
                     name = "Health"; _ = try HoardJSON.decode(Health.self, from: data)
                 case keys["type"] != nil:
-                    name = "Event"; try Self.expectKnown(Event(json: data), example)
+                    name = "Event"
+                    let e = try Event(json: data)
+                    try Self.expectKnown(e, example)
+                    // serve's own disconnected may lack a sink; one saying
+                    // the laptop has none carries it, as watch's does.
+                    if case .disconnected(_, SinkStatus.noSinkWords, nil) = e { throw MissingSink() }
                 default:
                     Issue.record("example \(example) is no shape serve sends")
                     continue

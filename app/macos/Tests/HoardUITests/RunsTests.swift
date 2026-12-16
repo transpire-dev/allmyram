@@ -163,6 +163,7 @@ import Testing
         unread.apply(Fixtures.event("run", #""run":\#(Fixtures.runRunningCheck)"#))
         empty.outcome = .failed
         #expect(empty.emptyText == "Run list not read yet")
+        #expect(empty.countText == "")
         unread.beginRunList()
         unread.applyRunList(Fixtures.decode(RunList.self, Fixtures.runList([])))
         #expect(empty.emptyText == "No run matches these filters.")

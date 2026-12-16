@@ -68,7 +68,7 @@ func TestReferenceExamplesAreWhatServeSends(t *testing.T) {
 			// disconnected, when its watch stops, may have no sink.
 			if (e.Type == "snapshot" && e.Health == nil) || (e.Type == "runner" && e.Runner == nil) ||
 				(e.Type == "run" && (e.Run == nil || e.Run.Key == "" && e.Run.RunID == "")) ||
-				(e.Type == "disconnected" && e.Error == "") {
+				(e.Type == "disconnected" && (e.Error == "" || e.Error == hoard.ErrNoSink.Error() && e.Sink == nil)) {
 				t.Errorf("example %s lacks what a %s event carries", example, e.Type)
 			}
 		}
