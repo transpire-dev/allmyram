@@ -5,7 +5,6 @@ package hoard
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -15,6 +14,7 @@ import (
 	"time"
 
 	"allmyram.org/internal/ledger"
+	"allmyram.org/internal/owner"
 	"allmyram.org/internal/sinkquery"
 )
 
@@ -316,11 +316,19 @@ func (wl *watchLoop) readLaptop(now time.Time) bool {
 	if err != nil {
 		return false
 	}
-	// As JSON, so equal times read from the files twice compare equal.
-	before, _ := json.Marshal(wl.p.ex)
-	after, _ := json.Marshal(ex)
+	changed := !sameExpiries(wl.p.ex, ex)
 	wl.p.setExpiries(ex)
-	return string(before) != string(after)
+	return changed
+}
+
+// sameExpiries says whether a and b name the same members with the same
+// ends, comparing times as instants.
+func sameExpiries(a, b owner.Expiries) bool {
+	same := func(x, y owner.MemberInfo) bool {
+		return x.Name == y.Name && x.HostCertExpires.Equal(y.HostCertExpires)
+	}
+	return a.DayKey.Equal(b.DayKey) && a.ClientCert.Equal(b.ClientCert) &&
+		slices.EqualFunc(a.Runners, b.Runners, same) && slices.EqualFunc(a.Sinks, b.Sinks, same)
 }
 
 // askEndings asks the sink's runs query how the runs ask ended, at most

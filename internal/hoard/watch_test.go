@@ -1329,6 +1329,16 @@ func TestWatchRereadsTheLaptopsFilesAtMostOnceAMinute(t *testing.T) {
 	}
 }
 
+// A time JSON cannot give, as a cached expiry written in the wrong unit
+// can be, does not hide a change elsewhere in the files.
+func TestWatchRereadWithATimeJSONCannotGive(t *testing.T) {
+	ex := pictureEx()
+	ex.Sinks[1].HostCertExpires = time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)
+	removed := func(ex *owner.Expiries) { *ex = without(*ex, "bravo") }
+	got := watchRereads(t, ex, 0, []rereadStep{{change: removed, after: 61 * time.Second, beats: []string{"alpha"}}}, 2)
+	checkEvents(t, got, "runner alpha up", EventSnapshot)
+}
+
 func TestWatchRereadsARenewedCertificate(t *testing.T) {
 	renewed := testNow.Add(90 * 24 * time.Hour)
 	renew := func(ex *owner.Expiries) {
