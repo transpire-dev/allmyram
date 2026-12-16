@@ -827,7 +827,11 @@ func TestWatchStopsAfterASlowOutReturns(t *testing.T) {
 	t.Cleanup(func() {
 		letGo()
 		cancel()
-		<-stopped
+		select {
+		case <-stopped:
+		case <-time.After(time.Second):
+			t.Error("Watch did not return within 1s of its context ending")
+		}
 	})
 	waitFor(t, "the first event", func() bool { return calls.Load() == 1 })
 	cancel()
