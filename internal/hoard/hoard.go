@@ -133,7 +133,7 @@ func SinkQueryErrorText(err error) string {
 // currentSink is the laptop's sink, or ErrNoSink when it has none: no
 // record names one, or there is no client config at all. Any other file
 // that is missing, such as the owner key beside a client config, is a fault
-// and its error is returned, as ErrLaptopFiles.
+// and its error is returned.
 func (h *Hoard) currentSink() (string, error) {
 	name, err := h.laptop.CurrentSink()
 	if err == nil && name == "" {
@@ -143,9 +143,8 @@ func (h *Hoard) currentSink() (string, error) {
 		if _, serr := os.Stat(h.dir.ConfigPath); errors.Is(serr, fs.ErrNotExist) {
 			return "", ErrNoSink
 		}
-		return name, laptopFiles{err}
 	}
-	return name, nil
+	return name, err
 }
 
 // sinkStatus is the one place a SinkStatus is filled from how a caller's

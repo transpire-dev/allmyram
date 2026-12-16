@@ -174,3 +174,4 @@ func runSinkQuery(args []string, stdin io.Reader, stdout, stderr io.Writer) int 
 	}
 	return 0
 }
+
