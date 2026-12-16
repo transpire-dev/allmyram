@@ -226,6 +226,50 @@ public enum Fixtures {
     ],"more":false}
     """#
 
+    /// A page of output made of `frames`, each stderr or not, whose
+    /// offsets follow on from `cursor`.
+    public static func outputPage(_ frames: [(stderr: Bool, text: String)], from cursor: OutputCursor = OutputCursor(),
+                                  more: Bool = false) -> OutputAnswer {
+        var next = cursor
+        var made: [[String: Any]] = []
+        for (i, f) in frames.enumerated() {
+            let bytes = Int64(f.text.utf8.count)
+            let offset = f.stderr ? next.stderr : next.stdout
+            if f.stderr { next.stderr += bytes } else { next.stdout += bytes }
+            made.append(["stream": f.stderr ? "stderr" : "stdout", "offset": offset, "bytes": bytes,
+                         "time": 1_797_340_800_100_000_000 + Int64(i) * 1_000_000, "text": f.text])
+        }
+        do {
+            let json = try JSONSerialization.data(withJSONObject: ["frames": made, "more": more])
+            return try HoardJSON.decode(OutputAnswer.self, from: json)
+        } catch {
+            fatalError("output page does not encode: \(error)")
+        }
+    }
+
+    /// A long build's output, about `bytes` long: lines of stdout in
+    /// frames of a hundred, with a stderr warning after every tenth frame.
+    public static func longOutput(bytes: Int) -> OutputAnswer {
+        var frames: [(stderr: Bool, text: String)] = []
+        var size = 0
+        var line = 0
+        while size < bytes {
+            var text = ""
+            for _ in 0..<100 {
+                line += 1
+                text += "alpha: [\(line)] compiled example.org/team/example/internal/package\(line % 97)\t0.\(line % 1000)s\n"
+            }
+            frames.append((false, text))
+            size += text.utf8.count
+            if frames.count % 11 == 10 {
+                let warning = "warning: example.org/team/example/internal/package\(line % 97): test cache disabled\n"
+                frames.append((true, warning))
+                size += warning.utf8.count
+            }
+        }
+        return outputPage(frames)
+    }
+
     // MARK: stores
 
     public static func decode<T: Decodable>(_ type: T.Type, _ json: String) -> T {

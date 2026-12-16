@@ -1,0 +1,151 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
+import AppKit
+
+/// How the output shown differs from the output now loaded, so the text
+/// view edits only what changed.
+public enum OutputChange: Equatable, Sendable {
+    case unchanged
+    /// Blocks before the first one shown, as an older page gives.
+    case prepend([OutputBlock])
+    /// Text at the end of the last block shown, then blocks after it, as
+    /// a newer page gives; either may be empty, not both.
+    case append(growingLast: String, blocks: [OutputBlock])
+    /// Anything else: the text is built again.
+    case replace
+
+    /// The change from `old` to `new`. Blocks are compared by what they
+    /// show, stream and text, not by ID: an older page renumbers them.
+    public static func between(_ old: [OutputBlock], _ new: [OutputBlock]) -> OutputChange {
+        if old.count == new.count, zip(old, new).allSatisfy(sameShown) { return .unchanged }
+        if old.isEmpty { return .replace }
+        if new.count > old.count, zip(old, new.suffix(old.count)).allSatisfy(sameShown) {
+            return .prepend(Array(new.prefix(new.count - old.count)))
+        }
+        guard new.count >= old.count else { return .replace }
+        let last = old.count - 1
+        guard zip(old[..<last], new[..<last]).allSatisfy(sameShown),
+              old[last].stderr == new[last].stderr,
+              new[last].shown.utf8.starts(with: old[last].shown.utf8) else { return .replace }
+        // old's text ends on a scalar boundary, so the rest is whole UTF-8.
+        let grown = String(decoding: new[last].shown.utf8.dropFirst(old[last].shown.utf8.count), as: UTF8.self)
+        return .append(growingLast: grown, blocks: Array(new[old.count...]))
+    }
+
+    private static func sameShown(_ a: OutputBlock, _ b: OutputBlock) -> Bool {
+        a.stderr == b.stderr && a.shown == b.shown
+    }
+}
+
+/// The output as attributed text for the text view: each block's text in
+/// a fixed-width face, one line between blocks, and each stderr block
+/// headed by a "stderr" label line and indented beside a bar, so the two
+/// streams differ by more than colour.
+@MainActor
+public enum OutputText {
+    /// Marks the characters of a stderr block, label included; the text
+    /// view draws the bar beside their lines.
+    public static let stderrKey = NSAttributedString.Key("HoardOutputStderr")
+    /// Marks a label line: shown, but left out of a copy.
+    public static let labelKey = NSAttributedString.Key("HoardOutputLabel")
+
+    /// The label heading each stderr block.
+    public static let stderrLabel = "stderr"
+    /// How far stderr's text and label sit in from stdout's.
+    public static let stderrIndent: CGFloat = 12
+    /// The bar beside stderr's lines.
+    public static let barWidth: CGFloat = 3
+
+    private static let font = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
+
+    private static let stderrParagraph: NSParagraphStyle = {
+        let p = NSMutableParagraphStyle()
+        p.firstLineHeadIndent = stderrIndent
+        p.headIndent = stderrIndent
+        return p
+    }()
+
+    private static let stdoutAttributes: [NSAttributedString.Key: Any] = [
+        .font: font,
+        .foregroundColor: NSColor.textColor,
+    ]
+
+    private static let stderrAttributes: [NSAttributedString.Key: Any] = [
+        .font: font,
+        .foregroundColor: NSColor.textColor,
+        .paragraphStyle: stderrParagraph,
+        stderrKey: true,
+    ]
+
+    private static let labelAttributes: [NSAttributedString.Key: Any] = [
+        .font: NSFont.systemFont(ofSize: 10, weight: .semibold),
+        .foregroundColor: NSColor.systemOrange,
+        .paragraphStyle: stderrParagraph,
+        stderrKey: true,
+        labelKey: true,
+    ]
+
+    static func attributes(_ block: OutputBlock) -> [NSAttributedString.Key: Any] {
+        block.stderr ? stderrAttributes : stdoutAttributes
+    }
+
+    /// `blocks` as text; `previous`, the block shown before them, if any,
+    /// whose line the first of them starts after.
+    public static func attributed<C: Collection<OutputBlock>>(_ blocks: C, after previous: OutputBlock? = nil) -> NSAttributedString {
+        let out = NSMutableAttributedString()
+        var before = previous
+        for b in blocks {
+            if let before {
+                // The line break between blocks ends the one before's last
+                // line, so it takes that block's look.
+                out.append(NSAttributedString(string: "\n", attributes: attributes(before)))
+            }
+            if b.stderr {
+                out.append(NSAttributedString(string: stderrLabel + "\n", attributes: labelAttributes))
+            }
+            out.append(NSAttributedString(string: b.shown, attributes: attributes(b)))
+            before = b
+        }
+        return out
+    }
+
+    /// Makes `text`, which shows `old`, show `new` by `change`, which is
+    /// the change between them. Returns how many UTF-16 units went in
+    /// before what was there, for the reader's place and selection.
+    @discardableResult
+    public static func apply(_ change: OutputChange, from old: [OutputBlock], to new: [OutputBlock],
+                             in text: NSMutableAttributedString) -> Int {
+        switch change {
+        case .unchanged:
+            return 0
+        case .replace:
+            text.setAttributedString(attributed(new))
+            return 0
+        case .prepend(let blocks):
+            let head = NSMutableAttributedString(attributedString: attributed(blocks))
+            if let last = blocks.last, !old.isEmpty {
+                head.append(NSAttributedString(string: "\n", attributes: attributes(last)))
+            }
+            text.insert(head, at: 0)
+            return head.length
+        case .append(let grown, let blocks):
+            if let last = old.last, !grown.isEmpty {
+                text.append(NSAttributedString(string: grown, attributes: attributes(last)))
+            }
+            text.append(attributed(blocks, after: old.last))
+            return 0
+        }
+    }
+
+    /// `text` without its label lines: what a copy from the text view
+    /// gives.
+    public static func plain(_ text: NSAttributedString) -> String {
+        var out = ""
+        let whole = text.string as NSString
+        text.enumerateAttribute(labelKey, in: NSRange(location: 0, length: text.length)) { label, range, _ in
+            if label == nil { out += whole.substring(with: range) }
+        }
+        return out
+    }
+}
