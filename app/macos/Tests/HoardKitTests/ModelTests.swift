@@ -71,7 +71,7 @@ import Testing
     @Test func decodesHealthWithAVerdict() throws {
         let h = try Fixture.decode(Health.self, Fixture.health(verdict: "wrong", problems: ["charlie is lost", "x"]))
         #expect(h.verdict == .wrong)
-        #expect(h.problems == ["charlie is lost", "x"])
+        #expect(h.problems == wrongs("charlie is lost", "x"))
         #expect(h.runners.map(\.name) == ["alpha", "bravo"])
         #expect(h.runners[0].state == .up)
         #expect(h.runners[0].activeRuns.first?.runId == "r-0000000000000001")
@@ -81,6 +81,13 @@ import Testing
         #expect(h.laptop.dayKey.daysLeft == 0)
         #expect(h.laptop.clientCert.expires == nil)
         #expect(h.laptop.clientCert.daysLeft == nil)
+    }
+
+    @Test func keepsAProblemLevelItDoesNotKnow() throws {
+        let json = Fixture.health(verdict: "ok", problems: [])
+            .replacingOccurrences(of: #""problems":[]"#, with: #""problems":[{"level":"curious","text":"odd","more":1}]"#)
+        let h = try Fixture.decode(Health.self, json)
+        #expect(h.problems == [Problem(level: ProblemLevel(rawValue: "curious"), text: "odd")])
     }
 
     @Test func decodesHealthFromAnOlderServeWithNoVerdict() throws {

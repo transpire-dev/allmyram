@@ -111,6 +111,35 @@ public struct Verdict: RawRepresentable, Codable, Hashable, Sendable, CustomStri
     public static let wrong = Verdict(rawValue: "wrong")
 }
 
+/// One thing `serve` found wrong with the hoard, in a sentence.
+public struct Problem: Codable, Hashable, Sendable {
+    public var level: ProblemLevel
+    public var text: String
+
+    public init(level: ProblemLevel, text: String) {
+        self.level = level
+        self.text = text
+    }
+}
+
+/// How bad a problem is: `wrong` or `attention`; a level added later is
+/// kept as its raw value.
+public struct ProblemLevel: RawRepresentable, Codable, Hashable, Sendable, CustomStringConvertible {
+    public let rawValue: String
+    public init(rawValue: String) { self.rawValue = rawValue }
+    public init(from decoder: Decoder) throws {
+        rawValue = try decoder.singleValueContainer().decode(String.self)
+    }
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
+    public var description: String { rawValue }
+
+    public static let wrong = ProblemLevel(rawValue: "wrong")
+    public static let attention = ProblemLevel(rawValue: "attention")
+}
+
 // MARK: RunList
 
 public struct RunList: Codable, Hashable, Sendable {
@@ -261,8 +290,8 @@ public struct Health: Codable, Hashable, Sendable {
     public var laptop: LaptopHealth
     /// nil from a `serve` older than the verdict.
     public var verdict: Verdict?
-    /// What is wrong, in sentences, worst first; nil as `verdict`.
-    public var problems: [String]?
+    /// What is wrong, worst first; nil as `verdict`.
+    public var problems: [Problem]?
 }
 
 public struct RunnerHealth: Codable, Hashable, Sendable, Identifiable {

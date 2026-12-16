@@ -11,7 +11,7 @@ public enum Notice: Hashable, Sendable {
     /// A run of this laptop's ended after more than five minutes.
     case longRunEnded(Run)
     /// `serve`'s verdict changed to `attention` or `wrong`.
-    case verdictChanged(Verdict, problems: [String])
+    case verdictChanged(Verdict, problems: [Problem])
 }
 
 /// What the notifier remembers between events.

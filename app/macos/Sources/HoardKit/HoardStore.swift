@@ -36,7 +36,7 @@ public final class HoardStore {
     public private(set) var freshness: Freshness = .waiting
 
     public var verdict: Verdict? { health?.verdict }
-    public var problems: [String] { health?.problems ?? [] }
+    public var problems: [Problem] { health?.problems ?? [] }
     public var isStale: Bool { freshness != .live }
     /// Whether the stream has sent a snapshot since the store began or
     /// `serve` was lost.

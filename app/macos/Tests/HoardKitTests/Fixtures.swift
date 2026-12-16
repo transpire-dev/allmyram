@@ -57,7 +57,8 @@ enum Fixture {
                        runners: [String]? = nil) -> String {
         let rs = runners ?? [runner("alpha", state: "up", activeRunIds: ["r-0000000000000001"]),
                              runner("bravo", state: "quiet")]
-        let v = verdict.map { #","verdict":"\#($0)","problems":["# + problems.map { "\"\($0)\"" }.joined(separator: ",") + "]" } ?? ""
+        let level = verdict == "wrong" ? "wrong" : "attention"
+        let v = verdict.map { #","verdict":"\#($0)","problems":["# + problems.map { #"{"level":"\#(level)","text":"\#($0)"}"# }.joined(separator: ",") + "]" } ?? ""
         return #"""
         {"time":"2026-12-15T14:07:00.250000000Z","runners":[\#(rs.joined(separator: ","))],
          "sink":{"name":"collector","asked":true,"answered":true,"day_key_busy":false,
@@ -100,3 +101,6 @@ enum Fixture {
         try HoardJSON.decode(type, from: Data(json.utf8))
     }
 }
+
+func wrongs(_ texts: String...) -> [Problem] { texts.map { Problem(level: .wrong, text: $0) } }
+func attentions(_ texts: String...) -> [Problem] { texts.map { Problem(level: .attention, text: $0) } }

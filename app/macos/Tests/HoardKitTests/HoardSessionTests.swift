@@ -47,7 +47,7 @@ import Testing
 
         try await control.send(Fixture.snapshot(Fixture.health(verdict: "wrong", problems: ["charlie is lost"])))
         try await waitUntil("the verdict's notice") { notices.count == 2 }
-        #expect(notices[1] == .verdictChanged(.wrong, problems: ["charlie is lost"]))
+        #expect(notices[1] == .verdictChanged(.wrong, problems: wrongs("charlie is lost")))
     }
 
     @Test func marksThePictureStaleWhileServeIsGoneAndFollowsTheNewOne() async throws {
@@ -93,7 +93,7 @@ import Testing
         #expect(session.store.health == nil)
         try await control.route("GET /v1/hoard", status: 200, body: Fixture.health(verdict: "attention", problems: ["no sink"]))
         try await waitUntil("the store holds a Health") { session.store.health != nil }
-        #expect(session.store.problems == ["no sink"])
+        #expect(session.store.problems.map(\.text) == ["no sink"])
         if case .sinkLost = session.store.freshness {} else { Issue.record("not sinkLost: \(session.store.freshness)") }
     }
 

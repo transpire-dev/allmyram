@@ -25,7 +25,7 @@ import Testing
         #expect(!store.isStale)
         #expect(store.health?.runners.map(\.name) == ["alpha", "bravo"])
         #expect(store.verdict == .attention)
-        #expect(store.problems == ["bravo's certificate expires in 3 days"])
+        #expect(store.problems.map(\.text) == ["bravo's certificate expires in 3 days"])
     }
 
     @Test func replacesARunnerByNameAndAddsANewOne() throws {
@@ -98,6 +98,21 @@ import Testing
         #expect(store.isStale) // until the snapshot that follows
         try apply(Fixture.snapshot())
         #expect(store.freshness == .live)
+    }
+
+    @Test func takesADisconnectedBeforeAnySnapshot() throws {
+        // serve, with no snapshot yet, may send a new viewer this first.
+        try apply(Fixture.disconnected)
+        #expect(store.health == nil)
+        if case .sinkLost(let error, _) = store.freshness { #expect(error == "the laptop has no sink") } else {
+            Issue.record("not sinkLost: \(store.freshness)")
+        }
+        try apply(Fixture.runnerEvent(Fixture.runner("alpha", state: "up"))) // nothing to join yet
+        try apply(Fixture.runEvent(Fixture.ownRun(key: "k1", state: "started")))
+        #expect(store.runs.map(\.id) == ["k1"])
+        try apply(Fixture.snapshot())
+        #expect(store.freshness == .live)
+        #expect(store.health?.runners.map(\.name) == ["alpha", "bravo"])
     }
 
     @Test func marksThePictureStaleWhenServeIsLost() throws {
@@ -203,7 +218,7 @@ import Testing
         #expect(store.verdict == .ok)
         // With serve lost, the answer of a new serve is the newest there is.
         store.serveLost("gone")
-        #expect(store.applyHealth(wrong, asked: store.beginHealth()) == [.verdictChanged(.wrong, problems: ["expired"])])
+        #expect(store.applyHealth(wrong, asked: store.beginHealth()) == [.verdictChanged(.wrong, problems: wrongs("expired"))])
         #expect(store.verdict == .wrong)
     }
 
@@ -390,8 +405,8 @@ import Testing
     @Test func tellsOfAVerdictChangeFromASnapshot() throws {
         try apply(Fixture.snapshot(Fixture.health(verdict: "ok", problems: [])))
         let n = try apply(Fixture.snapshot(Fixture.health(verdict: "wrong", problems: ["charlie is lost"])))
-        #expect(n == [.verdictChanged(.wrong, problems: ["charlie is lost"])])
+        #expect(n == [.verdictChanged(.wrong, problems: wrongs("charlie is lost"))])
         #expect(store.verdict == .wrong)
-        #expect(store.problems == ["charlie is lost"])
+        #expect(store.problems.map(\.text) == ["charlie is lost"])
     }
 }
