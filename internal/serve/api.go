@@ -41,15 +41,18 @@ type CancelAnswer struct {
 	Cancelled bool `json:"cancelled"`
 }
 
-// Backend is everything serve answers from. *hoard.Hoard is the real one;
-// tests stand in a fake for the network and the sink.
+// Backend is everything serve answers from. *hoard.Hoard is the real one.
+// A fake Backend tests only the HTTP layer's own rules (the token, Host and
+// Origin checks, parameters, statuses); the answers themselves are tested
+// with a real *hoard.Hoard.
 type Backend interface {
 	// Health is GET /v1/hoard.
 	Health(ctx context.Context) (hoard.Health, error)
 	// Runs is GET /v1/runs.
 	Runs(ctx context.Context, f hoard.RunsFilter) hoard.RunList
-	// Run is GET /v1/runs/ID; false is 404.
-	Run(ctx context.Context, id string) (hoard.Run, hoard.SinkStatus, bool)
+	// Run is GET /v1/runs/ID: hoard.ErrNoSuchRun is 404, hoard.ErrLaptopFiles
+	// 500.
+	Run(ctx context.Context, id string) (hoard.Run, hoard.SinkStatus, error)
 	// Output is GET /v1/runs/ID/output.
 	Output(ctx context.Context, id string, stdout, stderr int64) (hoard.Output, error)
 	// Cancel is POST /v1/runs/ID/cancel.

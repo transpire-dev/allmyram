@@ -28,24 +28,50 @@ var (
 	// ErrStillStopping: the runner refused a cancel because it is still
 	// stopping the run's sandbox. The error's words are the runner's.
 	ErrStillStopping = errors.New("the runner is still stopping the run's sandbox")
+	// ErrLaptopFiles: the laptop's own files, its ledger or the config that
+	// names its sink, could not be read well enough to answer. The error's
+	// words say which.
+	ErrLaptopFiles = errors.New("the laptop's own files could not be read")
 )
 
+// laptopFiles is err, a fault in the laptop's own files, which is also
+// ErrLaptopFiles.
+type laptopFiles struct{ err error }
+
+func (e laptopFiles) Error() string   { return e.err.Error() }
+func (e laptopFiles) Unwrap() []error { return []error{ErrLaptopFiles, e.err} }
+
 // Run is the run whose key or run ID is id, from the whole ledger, joined
-// with the sink as Runs joins it, and the sink's status. It is false when
-// the ledger has no such run, or cannot be read; the sink is then not
-// asked. A run the sink knows and the ledger does not, from elsewhere, is
-// not found.
-func (h *Hoard) Run(ctx context.Context, id string) (Run, SinkStatus, bool) {
+// with the sink as Runs joins it, and the sink's status, which says how
+// asking the sink went. Its error is ErrNoSuchRun when the whole ledger was
+// read and has no such run, and ErrLaptopFiles, saying what was not read,
+// when the run was not found in a ledger not read whole; the sink is then
+// not asked. A run the sink knows and the ledger does not, from elsewhere,
+// is not found.
+func (h *Hoard) Run(ctx context.Context, id string) (Run, SinkStatus, error) {
 	q := h.newRunsQuery(RunsFilter{})
 	q.read(time.Time{})
 	r, ok := runWithID(q.selectRuns(), id)
 	if !ok {
-		return Run{}, SinkStatus{}, false
+		switch l := q.list.Ledger; {
+		case l.Error != "":
+			return Run{}, SinkStatus{}, laptopFiles{fmt.Errorf("run %q: the ledger cannot be read: %s", id, l.Error)}
+		case l.SkippedLines > 0 || len(l.UnreadFiles) > 0:
+			return Run{}, SinkStatus{}, laptopFiles{notWhole(id, l.SkippedLines, l.UnreadFiles)}
+		}
+		return Run{}, SinkStatus{}, fmt.Errorf("run %q: %w", id, ErrNoSuchRun)
 	}
 	runs := q.askSink(ctx, []Run{r})
 	r, _ = runWithID(runs, id)
 	fillFigures(&r, q.now)
-	return r, q.list.Sink, true
+	return r, q.list.Sink, nil
+}
+
+// notWhole says that the ledger, read with skipped lines skipped and the
+// files unread unread, gives no run ID for id.
+func notWhole(id string, skipped int, unread []string) error {
+	return fmt.Errorf("run %q: no run ID for it in the ledger, which could not be read whole (%d lines skipped, unread: %s)",
+		id, skipped, strings.Join(unread, ", "))
 }
 
 // runWithID is the run of runs whose key or run ID is id.
@@ -64,18 +90,18 @@ func runWithID(runs []Run, id string) (Run, bool) {
 // part of the ledger could not be read, a run not found, or one with no
 // run ID and no ending, may have its run ID in that part: the error then
 // says what was not read, with neither sentinel. An ending with no run ID,
-// as of a refused submit, settles it whatever was not read.
+// as of a refused submit, settles it whatever was not read. Both ledger
+// faults are ErrLaptopFiles.
 func (h *Hoard) ledgerRunID(id string) (runnerName, runID string, err error) {
 	lines, skipped, unread, err := ledger.Open(h.dir).Read(time.Time{})
 	if err != nil {
-		return "", "", err
+		return "", "", laptopFiles{fmt.Errorf("run %q: the ledger cannot be read: %w", id, err)}
 	}
 	unsure := func(err error) error {
 		if skipped == 0 && len(unread) == 0 {
 			return err
 		}
-		return fmt.Errorf("run %q: no run ID for it in the ledger, which could not be read whole (%d lines skipped, unread: %s)",
-			id, skipped, strings.Join(unread, ", "))
+		return laptopFiles{notWhole(id, skipped, unread)}
 	}
 	for _, r := range ledger.Runs(lines) {
 		if id == "" || r.Key != id && r.RunID != id {
@@ -106,8 +132,9 @@ type Output struct {
 // offsets stdout and stderr on, as the sink's output query gives it for the
 // run's run ID: ErrNoSuchRun or ErrNeverStarted when the ledger gives no
 // run ID (or, with part of the ledger unread, an error saying so; see
-// ledgerRunID), ErrNoSink when the laptop has none, and the sink's error
-// when it does not answer. A negative offset is refused before anything is asked.
+// ledgerRunID), ErrLaptopFiles when the ledger or the files naming the
+// sink cannot be read, ErrNoSink when the laptop has none, and the sink's
+// error when it does not answer. A negative offset is refused before anything is asked.
 // It never prompts. The caller's ctx bounds the time it takes.
 func (h *Hoard) Output(ctx context.Context, id string, stdout, stderr int64) (Output, error) {
 	if stdout < 0 || stderr < 0 {
@@ -116,6 +143,9 @@ func (h *Hoard) Output(ctx context.Context, id string, stdout, stderr int64) (Ou
 	_, runID, err := h.ledgerRunID(id)
 	if err != nil {
 		return Output{}, err
+	}
+	if _, err := h.currentSink(); err != nil && !errors.Is(err, ErrNoSink) {
+		return Output{}, laptopFiles{fmt.Errorf("finding the laptop's sink: %w", err)}
 	}
 	req := sinkquery.Request{Name: sinkquery.Output, RunIDs: []string{runID}, StdoutOffset: stdout, StderrOffset: stderr}
 	rows, err := h.SinkQuery(ctx, req)

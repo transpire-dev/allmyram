@@ -51,11 +51,11 @@ allmyram serve [--config FILE] [--listen ADDR]
 | `400` | a parameter that cannot be read, such as `since=soon` or a negative offset |
 | `401` | no token, or the wrong one |
 | `403` | a `Host` that is not the listening address, or any `Origin` |
-| `404` | no such path; no run with that key or run ID in this laptop's ledger; for output and cancel, a run that never started (it has no run ID) |
+| `404` | no such path; no run with that key or run ID in this laptop's ledger, read whole; for output and cancel, a run that never started, or whose run ID this laptop never heard (its submit's reply was lost) |
 | `405` | a method the path does not take |
 | `409` | cancel refused because the runner is still stopping the run's sandbox, with the runner's words |
-| `500` | the laptop's own files cannot be read, such as `client.json`, or the ledger, for a run's output or cancel, cannot be read enough to tell |
-| `502` | the runner or the sink could not be reached or asked, the day key's words included; the laptop has no sink, for output |
+| `500` | the laptop's own files cannot be read well enough to answer: `client.json` or the files naming the sink, or the ledger, including a run not found in a ledger that could not be read whole |
+| `502` | the runner or the sink could not be reached or asked, the day key's words included; the laptop has no sink, for output; the runner refused a cancel for any reason but a sandbox still stopping, with its words |
 | `503` | too many viewers of `/v1/events` |
 
 A list, a health or a run whose sink could not be asked is still a `200`:
@@ -148,6 +148,11 @@ or not, gives `409`, with the runner's words:
 
 Unlike `allmyram cancel`, `serve` never renews the runner's host
 certificate on the way, and never renews the day key.
+
+A run with no run ID gives `404`: one the runner refused never started, and
+one whose submit got no reply has a run ID this laptop never heard, so it
+cannot name the run to its runner. Any other refusal from the runner is a
+`502` with the runner's words.
 
 ## `GET /v1/events`
 
