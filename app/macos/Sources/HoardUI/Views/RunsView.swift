@@ -37,10 +37,10 @@ public struct RunsView: View {
                         }
                     }
             }
-            .frame(minWidth: 780, idealWidth: 860, maxWidth: .infinity)
+            .frame(minWidth: 800, idealWidth: 880, maxWidth: .infinity)
 
             RunDetailView(run: runs.selectedRun, detail: runs.detail, clock: clock)
-                .frame(minWidth: 360, idealWidth: 400, maxWidth: 640, maxHeight: .infinity)
+                .frame(minWidth: 360, idealWidth: 380, maxWidth: 640, maxHeight: .infinity)
         }
     }
 
@@ -88,7 +88,7 @@ struct RunsTable: View {
                 Text(r.when).monospacedDigit().help(r.when)
             }
             // Wide enough at most for "2026-12-31 23:54 GMT+9".
-            .width(min: 60, ideal: 104, max: 200)
+            .width(min: 60, ideal: 126, max: 200)
             TableColumn("Repo") { r in
                 Text(r.repo)
                     .italic(r.elsewhere)
