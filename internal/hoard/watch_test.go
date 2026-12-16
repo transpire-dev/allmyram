@@ -627,6 +627,28 @@ func TestWatchGoesOnWithoutTheLedger(t *testing.T) {
 	}
 }
 
+func TestWatchSaysOnceWhenTheLedgerCannotBeRead(t *testing.T) {
+	skipAsRoot(t)
+	f := &fakeLaptop{sink: "collector", expiries: pictureEx(), follow: followWith(aSnapshot(), heartbeatLine(beat("alpha", sinkNow.Add(time.Second))))}
+	h := watchHoard(t, f)
+	appendLines(t, h, submitLine("k1", "alpha", "repo-a", testNow))
+	// The directory can be watched and listed; its week file cannot be read.
+	week, err := filepath.Glob(filepath.Join(h.dir.File("ledger"), "*.jsonl"))
+	if err != nil || len(week) != 1 {
+		t.Fatalf("week files %v, %v; want one", week, err)
+	}
+	if err := os.Chmod(week[0], 0); err != nil {
+		t.Fatal(err)
+	}
+	w := startWatch(t, h)
+	checkEvents(t, []Event{w.next(t), w.next(t)}, EventSnapshot, "runner alpha up")
+	w.stop(t)
+	warn := w.warn.String()
+	if strings.Count(warn, "\n") != 1 || !strings.Contains(warn, "ledger") || !strings.Contains(warn, filepath.Base(week[0])) {
+		t.Errorf("warn = %q; want one line naming the ledger and the file it could not read", warn)
+	}
+}
+
 func TestWatchSettlesAYoungSink(t *testing.T) {
 	// A sink that started listening 300 ms short of QuietAfter ago.
 	young := snapshotLine(sinkNow, sinkNow.Add(-sinkquery.QuietAfter+300*time.Millisecond))

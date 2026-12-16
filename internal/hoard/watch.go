@@ -27,7 +27,7 @@ const (
 )
 
 // Watch sends events to out until ctx ends (nil) or out fails (its error). warn gets one line
-// when the ledger cannot be watched, and one when a sink ending cannot be saved.
+// when the ledger cannot be watched or read whole at the start, and one when a sink ending cannot be saved.
 //
 // Its error is otherwise only a laptop whose own files cannot be read, as
 // Health's is. It never prompts: it reaches the sink only through the
@@ -57,8 +57,10 @@ func (h *Hoard) Watch(ctx context.Context, out func(Event) error, warn io.Writer
 	reads := make(chan ledger.NewLines)
 	// The watch starts before the whole read, so no line falls between the
 	// two; a line both give is one line to the picture.
+	// What is wrong with the ledger goes to warn in one line, once.
+	var faults []string
 	if w, err := l.StartWatch(); err != nil {
-		fmt.Fprintf(warn, "allmyram: warning: cannot watch the ledger, so this laptop's runs show only as the sink tells of them: %s\n", oneLine(err))
+		faults = append(faults, fmt.Sprintf("cannot watch it, so new runs show only as the sink tells of them (%s)", oneLine(err)))
 	} else {
 		wg.Go(func() {
 			w.Run(ctx, func(n ledger.NewLines) {
@@ -80,6 +82,18 @@ func (h *Hoard) Watch(ctx context.Context, out func(Event) error, warn io.Writer
 		if !ln.Time.Before(now.Add(-pictureSpan)) {
 			recent = append(recent, ln)
 		}
+	}
+	switch {
+	case rerr != nil:
+		faults = append(faults, fmt.Sprintf("cannot read it, so runs sent before now are not known (%s)", oneLine(rerr)))
+	case len(unread) > 0:
+		faults = append(faults, fmt.Sprintf("cannot read %s, so the runs in it are not known", strings.Join(unread, ", ")))
+	}
+	if skipped > 0 {
+		faults = append(faults, fmt.Sprintf("skipped %d lines that are not ledger lines", skipped))
+	}
+	if len(faults) > 0 {
+		fmt.Fprintf(warn, "allmyram: warning: the ledger in %s: %s\n", h.dir.File("ledger"), strings.Join(faults, "; "))
 	}
 	name, _ := h.currentSink()
 	p := newPicture(ex, name, recent, known, rerr == nil && skipped == 0 && len(unread) == 0)
