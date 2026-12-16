@@ -51,7 +51,7 @@ public struct RunsView: View {
             .frame(minWidth: 800, idealWidth: 880, maxWidth: .infinity)
 
             RunDetailView(run: runs.selectedRun, detail: runs.detail, clock: clock)
-                .frame(minWidth: 360, idealWidth: 380, maxWidth: 640, maxHeight: .infinity)
+                .frame(minWidth: 360, idealWidth: 400, maxWidth: 440, maxHeight: .infinity)
         }
     }
 
@@ -101,14 +101,14 @@ struct RunsTable: View {
                 Text(r.when).monospacedDigit().help(r.when)
             }
             // Wide enough at most for "2026-12-31 23:54 GMT+9".
-            .width(min: 60, ideal: 100, max: 150)
+            .width(min: 60, ideal: 122, max: 124)
             TableColumn("Repo") { r in
                 Text(r.repo)
                     .italic(r.elsewhere)
                     .foregroundStyle(r.elsewhere ? .secondary : .primary)
                     .help(r.repoPath ?? "")
             }
-            .width(min: 56, ideal: 96, max: 160)
+            .width(min: 56, ideal: 84, max: 120)
             TableColumn("Command") { r in
                 Text(r.command)
                     .italic(r.elsewhere)
@@ -118,7 +118,7 @@ struct RunsTable: View {
             }
             .width(min: 110, ideal: 130)
             TableColumn("Runner") { r in Text(r.runner) }
-                .width(min: 44, ideal: 48, max: 90)
+                .width(min: 44, ideal: 64, max: 110)
             TableColumn("State") { r in
                 HStack(spacing: 5) {
                     MarkImage(r.mark)
@@ -126,18 +126,18 @@ struct RunsTable: View {
                 }
                 .help(r.state)
             }
-            .width(min: 90, ideal: 128, max: 200)
+            .width(min: 90, ideal: 132, max: 170)
             TableColumn("Duration") { r in
                 Text(r.duration).monospacedDigit().frame(maxWidth: .infinity, alignment: .trailing)
                     .help(r.duration)
             }
             // "since 13:55 UTC", while not live, is cut short at the
             // window's default width; its tooltip has it whole.
-            .width(min: 50, ideal: 96, max: 120)
+            .width(min: 50, ideal: 72, max: 108)
             TableColumn("Peak memory") { r in
                 Text(r.memory).monospacedDigit().frame(maxWidth: .infinity, alignment: .trailing)
             }
-            .width(min: 70, ideal: 84, max: 110)
+            .width(min: 70, ideal: 84, max: 92)
         }
         .tableStyle(.inset(alternatesRowBackgrounds: true))
     }
