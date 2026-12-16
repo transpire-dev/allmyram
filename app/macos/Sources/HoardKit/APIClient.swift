@@ -1,0 +1,322 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
+import Foundation
+import Synchronization
+
+/// Why a request to `serve` failed.
+public enum APIError: Error, Hashable, Sendable, CustomStringConvertible {
+    /// `serve` answered with this status and, from its `{"error":…}` body,
+    /// these words.
+    case status(Int, String)
+    /// `serve` could not be reached, or the request did not finish.
+    case transport(String)
+    /// `serve` answered 200 with something that is not the shape asked for.
+    case badAnswer(String)
+
+    public var description: String {
+        switch self {
+        case .status(let code, let words): "serve answered \(code): \(words)"
+        case .transport(let words): "serve could not be reached: \(words)"
+        case .badAnswer(let words): "serve's answer could not be read: \(words)"
+        }
+    }
+}
+
+/// The filters of `GET /v1/runs`, as `runs`'s flags.
+public struct RunsQuery: Sendable, Hashable {
+    /// A Go duration such as `90m`, or whole days such as `7d`; nil for
+    /// serve's default, 24h.
+    public var since: String?
+    public var repo: String?
+    public var runner: String?
+    public var state: RunState?
+    /// False for `sink=0`: the ledger alone, answered at once.
+    public var sink: Bool
+
+    public init(since: String? = nil, repo: String? = nil, runner: String? = nil, state: RunState? = nil, sink: Bool = true) {
+        self.since = since
+        self.repo = repo
+        self.runner = runner
+        self.state = state
+        self.sink = sink
+    }
+
+    var items: [URLQueryItem] {
+        var q: [URLQueryItem] = []
+        if let since { q.append(.init(name: "since", value: since)) }
+        if let repo { q.append(.init(name: "repo", value: repo)) }
+        if let runner { q.append(.init(name: "runner", value: runner)) }
+        if let state { q.append(.init(name: "state", value: state.rawValue)) }
+        if !sink { q.append(.init(name: "sink", value: "0")) }
+        return q
+    }
+}
+
+/// A client of one `allmyram serve`, from its ready line.
+public struct APIClient: Sendable {
+    public let ready: Ready
+    private let session: URLSession
+
+    /// The header every request carries.
+    public static let tokenHeader = "Allmyram-Token"
+
+    public init(ready: Ready, session: URLSession = APIClient.defaultSession) {
+        self.ready = ready
+        self.session = session
+    }
+
+    /// No cache, no cookies: every answer is asked afresh, as serve keeps
+    /// no cache either.
+    public static let defaultSession: URLSession = {
+        let c = URLSessionConfiguration.ephemeral
+        c.requestCachePolicy = .reloadIgnoringLocalCacheData
+        c.urlCache = nil
+        c.httpCookieStorage = nil
+        return URLSession(configuration: c)
+    }()
+
+    /// `GET /v1/hoard`.
+    public func health() async throws(APIError) -> Health {
+        try await get(["v1", "hoard"])
+    }
+
+    /// `GET /v1/runs`.
+    public func runs(_ query: RunsQuery = RunsQuery()) async throws(APIError) -> RunList {
+        try await get(["v1", "runs"], query: query.items)
+    }
+
+    /// `GET /v1/runs/ID`; `id` is a run's key or run ID.
+    public func run(_ id: String) async throws(APIError) -> RunAnswer {
+        try await get(["v1", "runs", id])
+    }
+
+    /// `GET /v1/runs/ID/output`, one page from `cursor`. The next page
+    /// starts at `answer.next(after: cursor)`, while `answer.more`.
+    public func output(_ id: String, from cursor: OutputCursor = OutputCursor()) async throws(APIError) -> OutputAnswer {
+        try await get(["v1", "runs", id, "output"], query: [
+            .init(name: "stdout", value: String(cursor.stdout)),
+            .init(name: "stderr", value: String(cursor.stderr)),
+        ])
+    }
+
+    /// `POST /v1/runs/ID/cancel`. A refusal, such as 409 while the runner
+    /// is still stopping the sandbox, throws `.status` with serve's words.
+    public func cancel(_ id: String) async throws(APIError) -> CancelAnswer {
+        try await send(request(["v1", "runs", id, "cancel"], method: "POST", timeout: 60))
+    }
+
+    // MARK: requests
+
+    func url(scheme: String, _ path: [String], query: [URLQueryItem] = []) -> URL {
+        var c = URLComponents()
+        c.scheme = scheme
+        // The contract wants Host to be the listening address, as here.
+        let parts = ready.listen.split(separator: ":", omittingEmptySubsequences: false)
+        c.host = parts.dropLast().joined(separator: ":")
+        c.port = Int(parts.last ?? "")
+        // A key or run ID is one segment, so a "/" in it must not split it.
+        var segment = CharacterSet.urlPathAllowed
+        segment.remove("/")
+        c.percentEncodedPath = "/" + path.map { $0.addingPercentEncoding(withAllowedCharacters: segment) ?? $0 }
+            .joined(separator: "/")
+        c.queryItems = query.isEmpty ? nil : query
+        return c.url!
+    }
+
+    func request(_ path: [String], query: [URLQueryItem] = [], method: String = "GET",
+                 timeout: TimeInterval = 30, scheme: String = "http") -> URLRequest {
+        var r = URLRequest(url: url(scheme: scheme, path, query: query))
+        r.httpMethod = method
+        r.timeoutInterval = timeout
+        r.setValue(ready.token, forHTTPHeaderField: Self.tokenHeader)
+        return r
+    }
+
+    private func get<T: Decodable>(_ path: [String], query: [URLQueryItem] = []) async throws(APIError) -> T {
+        try await send(request(path, query: query))
+    }
+
+    private func send<T: Decodable>(_ r: URLRequest) async throws(APIError) -> T {
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.data(for: r)
+        } catch {
+            throw .transport(error.localizedDescription)
+        }
+        let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard code == 200 else {
+            let words = (try? HoardJSON.decode(ErrorBody.self, from: data))?.error
+                ?? String(decoding: data.prefix(200), as: UTF8.self)
+            throw .status(code, words)
+        }
+        do {
+            return try HoardJSON.decode(T.self, from: data)
+        } catch {
+            throw .badAnswer(String(describing: error))
+        }
+    }
+}
+
+// MARK: events
+
+/// What the event stream does.
+public enum StreamUpdate: Sendable, Hashable {
+    /// The WebSocket is open and its first message has come; the event
+    /// follows. Ask `GET /v1/runs` now (rule 1 of "Rules for a viewer").
+    case opened
+    case event(Event)
+    /// A message that is not an event this reader can read; skipped.
+    case unreadable(String)
+    /// The WebSocket closed or could not open; it is opened again after
+    /// `retryIn`.
+    case closed(reason: String, retryIn: Duration)
+}
+
+/// How the event stream keeps itself alive.
+public struct StreamOptions: Sendable, Hashable {
+    /// How often to ping serve. serve pings every 15 s and closes a viewer
+    /// silent for 30 s; this side pings too, to find a serve that has gone.
+    public var pingInterval: Duration
+    /// How long a ping may wait for its pong before the socket is given up.
+    public var pingTimeout: Duration
+    public var backoff: Backoff
+    /// The largest message taken; a snapshot is a few kB.
+    public var maximumMessageSize: Int
+
+    public init(pingInterval: Duration = .seconds(15), pingTimeout: Duration = .seconds(15),
+                backoff: Backoff = Backoff(), maximumMessageSize: Int = 4 << 20) {
+        self.pingInterval = pingInterval
+        self.pingTimeout = pingTimeout
+        self.backoff = backoff
+        self.maximumMessageSize = maximumMessageSize
+    }
+}
+
+extension APIClient {
+    /// `GET /v1/events`: the events, kept open, opened again with backoff
+    /// whenever it closes, until the stream is no longer iterated.
+    public func events(_ options: StreamOptions = StreamOptions()) -> AsyncStream<StreamUpdate> {
+        let (stream, out) = AsyncStream<StreamUpdate>.makeStream(bufferingPolicy: .unbounded)
+        let task = Task { await self.follow(options, out) }
+        out.onTermination = { _ in task.cancel() }
+        return stream
+    }
+
+    private func follow(_ options: StreamOptions, _ out: AsyncStream<StreamUpdate>.Continuation) async {
+        var wait: Duration?
+        while !Task.isCancelled {
+            let began = ContinuousClock.now
+            let reason = await connectOnce(options, out)
+            guard !Task.isCancelled else { break }
+            let next = options.backoff.next(after: wait, lasted: ContinuousClock.now - began)
+            wait = next
+            out.yield(.closed(reason: reason, retryIn: next))
+            try? await Task.sleep(for: next)
+        }
+        out.finish()
+    }
+
+    /// One WebSocket, until it closes; gives why it closed.
+    private func connectOnce(_ options: StreamOptions, _ out: AsyncStream<StreamUpdate>.Continuation) async -> String {
+        let socket = session.webSocketTask(with: request(["v1", "events"], timeout: 30, scheme: "ws"))
+        socket.maximumMessageSize = options.maximumMessageSize
+        socket.resume()
+        let pinger = Task { await Self.keepPinging(socket, options) }
+        defer {
+            pinger.cancel()
+            socket.cancel(with: .goingAway, reason: nil)
+        }
+        var opened = false
+        while true {
+            let message: URLSessionWebSocketTask.Message
+            do {
+                message = try await withTaskCancellationHandler {
+                    try await socket.receive()
+                } onCancel: {
+                    socket.cancel(with: .goingAway, reason: nil)
+                }
+            } catch {
+                pinger.cancel()
+                if await pinger.value {
+                    return "serve did not answer a ping within \(options.pingTimeout)"
+                }
+                return Self.closeReason(socket) ?? error.localizedDescription
+            }
+            if !opened {
+                opened = true
+                out.yield(.opened)
+            }
+            let data: Data
+            switch message {
+            case .string(let s): data = Data(s.utf8)
+            case .data(let d): data = d
+            @unknown default: continue
+            }
+            do {
+                out.yield(.event(try Event(json: data)))
+            } catch {
+                out.yield(.unreadable(String(decoding: data.prefix(200), as: UTF8.self)))
+            }
+        }
+    }
+
+    private static func closeReason(_ socket: URLSessionWebSocketTask) -> String? {
+        guard socket.closeCode != .invalid else { return nil }
+        let (code, words) = closeFrame(code: socket.closeCode.rawValue, reason: socket.closeReason ?? Data())
+        return "serve closed the stream (\(code))" + (words.isEmpty ? "" : ": \(words)")
+    }
+
+    /// The close status and words from what URLSessionWebSocketTask gives.
+    /// On macOS 27 it gives 1005, "no status", and the whole close payload
+    /// as the reason, status bytes included. 1005 is never sent in a close
+    /// frame, so a payload beside it is read as the frame: two bytes of
+    /// status, big-endian, then the words.
+    static func closeFrame(code: Int, reason: Data) -> (Int, String) {
+        let b = [UInt8](reason)
+        if code == 1005, b.count >= 2 {
+            return (Int(b[0]) << 8 | Int(b[1]), String(decoding: b[2...], as: UTF8.self))
+        }
+        return (code, String(decoding: b, as: UTF8.self))
+    }
+
+    /// Pings every `pingInterval`; a ping with no pong within `pingTimeout`
+    /// gives the socket up, which ends its receive. True when it gave up.
+    private static func keepPinging(_ socket: URLSessionWebSocketTask, _ options: StreamOptions) async -> Bool {
+        while !Task.isCancelled {
+            do { try await Task.sleep(for: options.pingInterval) } catch { return false }
+            if await ping(socket, timeout: options.pingTimeout) { continue }
+            if Task.isCancelled { return false }
+            socket.cancel(with: .goingAway, reason: Data("no pong".utf8))
+            return true
+        }
+        return false
+    }
+
+    private static func ping(_ socket: URLSessionWebSocketTask, timeout: Duration) async -> Bool {
+        let once = Once()
+        let answered = await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in
+            once.set(c)
+            socket.sendPing { error in once.resume(error == nil) }
+            once.timer = Task {
+                try? await Task.sleep(for: timeout)
+                once.resume(false)
+            }
+        }
+        once.timer?.cancel()
+        return answered
+    }
+}
+
+/// A continuation resumed by whichever comes first: the pong or the timer.
+private final class Once: Sendable {
+    private let c = Mutex<CheckedContinuation<Bool, Never>?>(nil)
+    private let t = Mutex<Task<Void, Never>?>(nil)
+    var timer: Task<Void, Never>? {
+        get { t.withLock { $0 } }
+        set { t.withLock { $0 = newValue } }
+    }
+    func set(_ continuation: CheckedContinuation<Bool, Never>) { c.withLock { $0 = continuation } }
+    func resume(_ value: Bool) { c.withLock { $0.take() }?.resume(returning: value) }
+}
