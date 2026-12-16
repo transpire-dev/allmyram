@@ -269,7 +269,7 @@ func TestCancelErrors(t *testing.T) {
 
 	// Any other failure, a busy day key's included, is passed on as it is.
 	f.cancel = func(context.Context, string, string) error { return fmt.Errorf("alpha: %w", laptopdir.ErrDayKeyBusy) }
-	if err := h.Cancel(context.Background(), "k1"); !errors.Is(err, laptopdir.ErrDayKeyBusy) || errors.Is(err, ErrStillStopping) {
+	if err := h.Cancel(context.Background(), "k1"); !errors.Is(err, laptopdir.ErrDayKeyBusy) || errors.Is(err, ErrStillStopping) || errors.Is(err, ErrLaptopFiles) {
 		t.Errorf("Cancel = %v; want the day key's error alone", err)
 	}
 }
@@ -391,12 +391,26 @@ func TestOutputErrorClasses(t *testing.T) {
 	}
 }
 
-// Cancel's runner and day key failures are not the laptop's files.
-func TestCancelRunnerFailureIsNotLaptopFiles(t *testing.T) {
-	f := &fakeLaptop{cancel: func(context.Context, string, string) error { return fmt.Errorf("alpha: %w", laptopdir.ErrDayKeyBusy) }}
+// Run's sink files that cannot be read are ErrLaptopFiles; no sink, and a
+// sink that does not answer, are in its SinkStatus.
+func TestRunSinkErrorClasses(t *testing.T) {
+	f := &fakeLaptop{sink: "collector", answer: func(context.Context, sinkquery.Request) ([]byte, error) {
+		return nil, errors.New("no route")
+	}}
 	h := newTestHoard(t, f, testNow)
 	appendLines(t, h, startedRun("k1", rid(1), testNow.Add(-time.Hour))...)
-	if err := h.Cancel(context.Background(), "k1"); errors.Is(err, ErrLaptopFiles) || !errors.Is(err, laptopdir.ErrDayKeyBusy) {
-		t.Errorf("Cancel = %v; want the day key's error alone", err)
+	if r, sink, err := h.Run(context.Background(), "k1"); err != nil || r.Key != "k1" || sink.Answered || sink.Error == "" {
+		t.Errorf("sink failing: Run = %s, %+v, %v; want the run and the sink's error in its status", mustJSON(t, r), sink, err)
+	}
+	if err := os.WriteFile(h.dir.ConfigPath, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.sinkErr = errors.New("sink.json: signature does not verify")
+	if _, _, err := h.Run(context.Background(), "k1"); !errors.Is(err, ErrLaptopFiles) {
+		t.Errorf("sink files failing: Run = %v; want ErrLaptopFiles", err)
+	}
+	f.sink, f.sinkErr = "", nil
+	if r, sink, err := h.Run(context.Background(), "k1"); err != nil || r.Key != "k1" || sink.Answered {
+		t.Errorf("no sink: Run = %s, %+v, %v; want the run, the sink not asked", mustJSON(t, r), sink, err)
 	}
 }

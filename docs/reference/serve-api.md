@@ -151,7 +151,8 @@ certificate on the way, and never renews the day key.
 
 A run with no run ID gives `404`: one the runner refused never started, and
 one whose submit got no reply has a run ID this laptop never heard, so it
-cannot name the run to its runner. Any other refusal from the runner is a
+cannot name the run to its runner. When part of the ledger cannot be read,
+and the run's run ID may be in that part, it is `500` instead. Any other refusal from the runner is a
 `502` with the runner's words.
 
 ## `GET /v1/events`
