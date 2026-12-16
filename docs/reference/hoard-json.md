@@ -169,11 +169,13 @@ event.
 - Runner states are judged as for `hoard`: `up` within 60 seconds of a
   heartbeat by the sink's clock, then `quiet`, or `lost` with a run in
   flight. When the sink says a runner has gone quiet, `watch` takes its
-  word: the runner is `quiet` or `lost`, with `age_seconds` over 60
-  reckoned from the sink's clock, until its next heartbeat or snapshot. In
-  a snapshot, a runner whose latest heartbeat the sink received more than
-  60 seconds before is `quiet` or `lost`, even when the heartbeat's own
-  time, by a runner's clock that runs ahead, is recent. A runner the sink has not heard from since it started has a null
+  word: the runner is `quiet` or `lost` until its next heartbeat or
+  snapshot. Its `age_seconds`, and its runs' `live.age_seconds`, are then
+  reckoned from the sink's clock: the time since the heartbeat's own time,
+  or since the sink received it when that is longer, as for a runner whose
+  clock runs ahead, and never 60 or less. In a snapshot, a runner whose
+  latest heartbeat the sink received more than 60 seconds before is
+  `quiet` or `lost`, its age reckoned the same way. A runner the sink has not heard from since it started has a null
   state until the sink has listened for 60 seconds, and is `quiet` after,
   with a `runner` event saying so.
 - A `run` event has the fields `runs --json` would give that run at that
@@ -223,7 +225,8 @@ sink that cannot be reached, it prints `disconnected` with the reason, in
 `error` and in `sink`: `skipped` with no sink, `day_key_busy` true with a
 busy day key, and otherwise `asked` true with the words in `error`. It
 keeps trying: after 1 second, then 2, 4 and so on up to 30, starting again
-from 1 after a stream that lasted longer than 30 seconds, so a sink that
+from 1 after an attempt that lasted longer than 30 seconds, connecting
+included, so a sink that
 sends a snapshot and ends the stream at once is not tried every second. A sink that drops `watch` for falling
 behind ends the stream the same way, and the next connection brings a new
 snapshot. Against a sink too old to follow, the reason is
