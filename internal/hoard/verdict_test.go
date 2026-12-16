@@ -117,7 +117,11 @@ func TestVerdictProblems(t *testing.T) {
 			h := verdictHealth()
 			tc.change(&h)
 			verdict, problems := judge(h)
-			if verdict != tc.verdict || !slices.Equal(problems, tc.want) {
+			want := []Problem{}
+			for _, text := range tc.want {
+				want = append(want, Problem{Level: tc.verdict, Text: text})
+			}
+			if verdict != tc.verdict || !slices.Equal(problems, want) {
 				t.Errorf("judge = %q, %q; want %q, %q", verdict, problems, tc.verdict, tc.want)
 			}
 		})
@@ -137,11 +141,11 @@ func TestVerdictWorstFirst(t *testing.T) {
 	}
 	h.Sink.SinkStatus = SinkStatus{Name: "collector", Asked: true, Error: "no route"}
 	verdict, problems := judge(h)
-	want := []string{
-		"bravo is lost, with 1 run in flight when last seen 21:40 UTC",
-		"charlie's certificate expired 2026-12-14 21:00 UTC",
-		"alpha's certificate expires in 2 days",
-		"the sink did not answer: no route",
+	want := []Problem{
+		{VerdictWrong, "bravo is lost, with 1 run in flight when last seen 21:40 UTC"},
+		{VerdictWrong, "charlie's certificate expired 2026-12-14 21:00 UTC"},
+		{VerdictAttention, "alpha's certificate expires in 2 days"},
+		{VerdictAttention, "the sink did not answer: no route"},
 	}
 	if verdict != VerdictWrong || !slices.Equal(problems, want) {
 		t.Errorf("judge = %q,\n%q\nwant wrong,\n%q", verdict, problems, want)
@@ -157,7 +161,7 @@ func TestHealthVerdict(t *testing.T) {
 		t.Fatal(err)
 	}
 	// statesRows: bravo quiet, charlie lost, delta quiet and never heard.
-	want := []string{"charlie is lost, with 1 run in flight when last seen 21:50 UTC"}
+	want := []Problem{{VerdictWrong, "charlie is lost, with 1 run in flight when last seen 21:50 UTC"}}
 	if hl.Verdict != VerdictWrong || !slices.Equal(hl.Problems, want) {
 		t.Errorf("Health = %q, %q; want wrong, %q", hl.Verdict, hl.Problems, want)
 	}
@@ -165,7 +169,7 @@ func TestHealthVerdict(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(b), `"verdict":"wrong","problems":["charlie is lost, with 1 run in flight when last seen 21:50 UTC"]`) {
+	if !strings.Contains(string(b), `"verdict":"wrong","problems":[{"level":"wrong","text":"charlie is lost, with 1 run in flight when last seen 21:50 UTC"}]`) {
 		t.Errorf("JSON %s lacks the verdict and problems", b)
 	}
 
@@ -179,7 +183,7 @@ func TestHealthVerdict(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"the sink did not answer: no route to the sink"}; hl.Verdict != VerdictAttention || !slices.Equal(hl.Problems, want) {
+	if want := []Problem{{VerdictAttention, "the sink did not answer: no route to the sink"}}; hl.Verdict != VerdictAttention || !slices.Equal(hl.Problems, want) {
 		t.Errorf("Health = %q, %q; want attention, %q", hl.Verdict, hl.Problems, want)
 	}
 }

@@ -85,11 +85,11 @@ wants a list at once asks with `sink=0`, then again without it.
 ### `GET /v1/hoard`
 
 ```json
-{"time":"2026-12-15T14:07:00.250000000Z","verdict":"attention","problems":["alpha's certificate expires in 3 days"],"runners":[{"name":"alpha","state":"up","last_heartbeat":"2026-12-15T14:06:59.850000000Z","age_seconds":0.4,"hoardable_bytes":8589934592,"active_runs":[],"host_cert":{"expires":"2026-12-18T20:00:00.000000000Z","days_left":3}}],"sink":{"name":"collector","asked":true,"answered":true,"day_key_busy":false,"host_cert":{"expires":"2027-01-14T00:00:00.000000000Z","days_left":29}},"laptop":{"day_key":{"expires":"2026-12-16T09:00:00.000000000Z","days_left":0},"client_cert":{"expires":"2026-12-16T09:00:00.000000000Z","days_left":0}}}
+{"time":"2026-12-15T14:07:00.250000000Z","verdict":"attention","problems":[{"level":"attention","text":"alpha's certificate expires in 3 days"}],"runners":[{"name":"alpha","state":"up","last_heartbeat":"2026-12-15T14:06:59.850000000Z","age_seconds":0.4,"hoardable_bytes":8589934592,"active_runs":[],"host_cert":{"expires":"2026-12-18T20:00:00.000000000Z","days_left":3}}],"sink":{"name":"collector","asked":true,"answered":true,"day_key_busy":false,"host_cert":{"expires":"2027-01-14T00:00:00.000000000Z","days_left":29}},"laptop":{"day_key":{"expires":"2026-12-16T09:00:00.000000000Z","days_left":0},"client_cert":{"expires":"2026-12-16T09:00:00.000000000Z","days_left":0}}}
 ```
 
-`verdict` and `problems` are the hoard in a word and in sentences, worst
-first: see [Verdict](hoard-json.md#verdict).
+`verdict` and `problems` are the hoard in a word and, worst first, each
+problem with its level and a sentence: see [Verdict](hoard-json.md#verdict).
 
 ### `GET /v1/runs`
 

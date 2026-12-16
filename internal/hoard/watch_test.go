@@ -1534,7 +1534,7 @@ func TestWatchSendsASnapshotWhenTheVerdictChanges(t *testing.T) {
 	}
 	got := w.until(t, func(e Event) bool { return e.Type == EventSnapshot })
 	checkEvents(t, got, "run "+rid(1)+" running", "runner alpha up", "runner alpha lost", "run "+rid(1)+" unknown", EventSnapshot)
-	if hl := got[len(got)-1].Health; hl.Verdict != VerdictWrong || len(hl.Problems) != 1 || !strings.HasPrefix(hl.Problems[0], "alpha is lost") {
+	if hl := got[len(got)-1].Health; hl.Verdict != VerdictWrong || len(hl.Problems) != 1 || hl.Problems[0].Level != VerdictWrong || !strings.HasPrefix(hl.Problems[0].Text, "alpha is lost") {
 		t.Errorf("snapshot verdict %q, problems %q; want wrong, alpha lost", hl.Verdict, hl.Problems)
 	}
 	got = w.until(t, func(e Event) bool { return e.Type == EventSnapshot })

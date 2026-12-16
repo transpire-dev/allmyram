@@ -54,7 +54,7 @@ func eventHealth() Health {
 	return Health{
 		Time:     Time{eventTime},
 		Verdict:  VerdictOK,
-		Problems: []string{},
+		Problems: []Problem{},
 		Runners:  []RunnerHealth{eventAlpha()},
 		Sink: SinkHealth{
 			SinkStatus: SinkStatus{Name: "collector", Asked: true, Answered: true},

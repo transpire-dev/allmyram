@@ -15,6 +15,12 @@ const (
 	VerdictWrong     = "wrong"     // something is wrong now
 )
 
+// Problem is one thing wrong with the hoard, or needing attention.
+type Problem struct {
+	Level string `json:"level"` // VerdictWrong or VerdictAttention
+	Text  string `json:"text"`  // a sentence for a person; never parse it
+}
+
 // CertWarning is how close to its end a host certificate must be for the
 // hoard to need attention. Host certificates last 30 days and are renewed
 // by any owner command that reaches the member with under 10 days left, so
@@ -35,7 +41,7 @@ const CertWarning = 7 * 24 * time.Hour
 // queries only re-sign the client certificate from a valid one. A query an
 // expired day key stops shows as the sink not answering, in words that name
 // renew-day-key.
-func judge(h Health) (verdict string, problems []string) {
+func judge(h Health) (verdict string, problems []Problem) {
 	now := h.Time.Time
 	var wrong, attention []string
 	cert := func(whose string, c Cert) {
@@ -74,14 +80,18 @@ func judge(h Health) (verdict string, problems []string) {
 		}
 		attention = append(attention, fmt.Sprintf("the sink %s: %s", said, s.Error))
 	}
-	problems = append(append([]string{}, wrong...), attention...)
-	switch {
-	case len(wrong) > 0:
-		return VerdictWrong, problems
-	case len(attention) > 0:
-		return VerdictAttention, problems
+	problems = []Problem{}
+	for _, text := range wrong {
+		problems = append(problems, Problem{Level: VerdictWrong, Text: text})
 	}
-	return VerdictOK, problems
+	for _, text := range attention {
+		problems = append(problems, Problem{Level: VerdictAttention, Text: text})
+	}
+	verdict = VerdictOK
+	if len(problems) > 0 {
+		verdict = problems[0].Level
+	}
+	return verdict, problems
 }
 
 // daysText is when a certificate with days whole days left ends, in words.

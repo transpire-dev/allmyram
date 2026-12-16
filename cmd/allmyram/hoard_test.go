@@ -97,14 +97,17 @@ func TestPrintHoardTable(t *testing.T) {
 func TestPrintHoardProblemsFirst(t *testing.T) {
 	h := testHealth()
 	h.Verdict = hoard.VerdictWrong
-	h.Problems = []string{"delta is lost, with 1 run in flight when last seen 11:40 UTC", "bravo is asleep or off, last seen 10:30 UTC"}
+	h.Problems = []hoard.Problem{
+		{Level: hoard.VerdictWrong, Text: "delta is lost, with 1 run in flight when last seen 11:40 UTC"},
+		{Level: hoard.VerdictAttention, Text: "alpha's certificate expires in 3 days"},
+	}
 	_, out := hoardLines(t, h)
-	want := "hoard: wrong\n  delta is lost, with 1 run in flight when last seen 11:40 UTC\n  bravo is asleep or off, last seen 10:30 UTC\nRUNNER"
+	want := "hoard: wrong\n  wrong: delta is lost, with 1 run in flight when last seen 11:40 UTC\n  attention: alpha's certificate expires in 3 days\nRUNNER"
 	if !strings.HasPrefix(out, want) {
 		t.Errorf("output starts\n%s\nwant it to start\n%s", out, want)
 	}
 
-	h.Verdict, h.Problems = hoard.VerdictOK, []string{}
+	h.Verdict, h.Problems = hoard.VerdictOK, []hoard.Problem{}
 	if _, out = hoardLines(t, h); !strings.HasPrefix(out, "hoard: ok\nRUNNER") {
 		t.Errorf("output starts\n%s\nwant hoard: ok, then the table", out)
 	}

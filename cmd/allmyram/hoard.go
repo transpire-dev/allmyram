@@ -59,7 +59,7 @@ func printHoard(stdout io.Writer, h hoard.Health, asJSON bool, now time.Time) in
 	}
 	verdict := "hoard: " + h.Verdict + "\n"
 	for _, p := range h.Problems {
-		verdict += "  " + displayText(p) + "\n"
+		verdict += "  " + p.Level + ": " + displayText(p.Text) + "\n"
 	}
 	if _, err := io.WriteString(stdout, verdict); err != nil {
 		return 1

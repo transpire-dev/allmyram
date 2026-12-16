@@ -23,10 +23,11 @@ const (
 // Health is `hoard --json`, and later GET /v1/hoard.
 type Health struct {
 	Time Time `json:"time"` // the laptop's clock when it asked
-	// Verdict is VerdictOK, VerdictAttention or VerdictWrong, and Problems
-	// say why in sentences, worst first; [] when there are none. See judge.
+	// Verdict is VerdictOK, VerdictAttention or VerdictWrong: the worst
+	// level of Problems, or VerdictOK when there are none. Problems say why,
+	// worst first; [] when there are none. See judge.
 	Verdict  string         `json:"verdict"`
-	Problems []string       `json:"problems"`
+	Problems []Problem      `json:"problems"`
 	Runners  []RunnerHealth `json:"runners"` // every runner in client.json, by name
 	Sink     SinkHealth     `json:"sink"`
 	Laptop   LaptopHealth   `json:"laptop"`

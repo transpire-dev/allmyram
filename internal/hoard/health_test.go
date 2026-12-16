@@ -562,7 +562,7 @@ func TestHealthReadsTheSinkCertAfterTheSink(t *testing.T) {
 	if c := hl.Sink.HostCert; c.Expires == nil || !c.Expires.Equal(renewed) {
 		t.Errorf("the sink's host certificate = %+v; want the renewed %v", c, renewed)
 	}
-	if slices.ContainsFunc(hl.Problems, func(p string) bool { return strings.Contains(p, "collector's certificate") }) {
+	if slices.ContainsFunc(hl.Problems, func(p Problem) bool { return strings.Contains(p.Text, "collector's certificate") }) {
 		t.Errorf("problems %q name the sink's certificate", hl.Problems)
 	}
 

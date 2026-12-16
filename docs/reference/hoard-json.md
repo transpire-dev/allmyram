@@ -99,8 +99,8 @@ A reader warns only when `asked` is true and `answered` false.
 | Field | Meaning |
 |---|---|
 | `time` | the laptop's clock when it asked |
-| `verdict` | `ok`, `attention` or `wrong`: the hoard in one word, as [below](#verdict) |
-| `problems` | why, in sentences for a person, worst first; `[]` when the verdict is `ok` |
+| `verdict` | `ok`, `attention` or `wrong`: the hoard in one word, as [below](#verdict); the worst `level` in `problems`, or `ok` when there are none |
+| `problems` | why, worst first, each `{"level":"wrong","text":"…"}`: `level` is `wrong` or `attention`, `text` a sentence for a person; `[]` when the verdict is `ok` |
 | `runners` | every runner in `client.json`, by name |
 | `sink` | the sink: the fields of `RunList`'s `sink`, and `host_cert` |
 | `laptop` | `day_key` and `client_cert`, each a certificate as below |
@@ -113,10 +113,10 @@ A reader warns only when `asked` is true and `answered` false.
 | `attention` | nothing is wrong, but a host certificate ends within 7 days, or the sink was asked and did not answer |
 | `ok` | neither |
 
-`problems` has one sentence for each, everything `wrong` first, then
+`problems` has one entry for each, everything `wrong` first, then
 everything that needs `attention`; within each, lost runners, then
-certificates, runners before the sink, then the sink not answering. Times in
-them are UTC, with the date when it is not the day of `time`:
+certificates, runners before the sink, then the sink not answering. Their
+`text`, with times in UTC and the date when it is not the day of `time`:
 
 - `alpha is lost, with 2 runs in flight when last seen 14:02 UTC`
 - `alpha's certificate expired 2026-12-12 09:00 UTC`
@@ -125,7 +125,8 @@ them are UTC, with the date when it is not the day of `time`:
 - `the sink did not answer: ` and the sink's `error`; with `day_key_busy`,
   `the sink could not be asked: ` and the same
 
-Read `problems` as words to show; test `verdict` and the fields themselves.
+Show `text` as words and draw by `level`; never parse `text`. Test
+`verdict`, `level` and the fields themselves.
 A `quiet` runner is not a problem: one that sleeps when idle is quiet most of
 the day. Neither are the laptop's day key and client certificate, which last
 a day. A new day key takes the owner key's signature (Touch ID, set up as

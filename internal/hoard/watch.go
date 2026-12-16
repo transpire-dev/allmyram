@@ -223,7 +223,7 @@ type watchLoop struct {
 
 	// The verdict and problems of the last snapshot sent: see restate.
 	verdict  string
-	problems []string
+	problems []Problem
 }
 
 // run takes lines from the stream, reads from the ledger and the settle
