@@ -52,8 +52,13 @@ public enum Symbols {
     /// A laptop with no sink: its own runs only.
     public static let noSink = "laptopcomputer"
     public static let certificate = "checkmark.seal"
+    // The detail pane's buttons.
+    public static let json = "curlybraces"
+    public static let copy = "doc.on.doc"
+    public static let save = "square.and.arrow.down"
+    public static let openWindow = "macwindow"
 
     public static let all = [allWell, attention, wrong, stale, waiting, notFound, runnerUp, runnerQuiet,
                              runnerLost, runnerUnheard, running, unknown, started, noReply, passed, failed,
-                             cancelled, ended, sink, noSink, certificate]
+                             cancelled, ended, sink, noSink, certificate, json, copy, save, openWindow]
 }

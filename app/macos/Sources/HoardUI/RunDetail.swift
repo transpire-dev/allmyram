@@ -10,13 +10,17 @@ public struct Field: Sendable, Hashable, Identifiable {
     public var value: String
     /// Set in a fixed-width face: IDs, paths, commits, commands.
     public var code: Bool
+    /// Kept to one line, cut in the middle, with the whole value in its
+    /// tooltip: a key, which wrapped is hard to read and to compare.
+    public var oneLine: Bool
 
     public var id: String { label }
 
-    public init(_ label: String, _ value: String, code: Bool = false) {
+    public init(_ label: String, _ value: String, code: Bool = false, oneLine: Bool = false) {
         self.label = label
         self.value = value
         self.code = code
+        self.oneLine = oneLine
     }
 }
 
@@ -58,7 +62,7 @@ public struct RunDetail: Sendable, Hashable {
         var runFields: [Field] = []
         if let r = run.runner { runFields.append(Field("Runner", r)) }
         if let id = run.runId { runFields.append(Field("Run ID", id, code: true)) }
-        if let k = run.key { runFields.append(Field("Key", k, code: true)) }
+        if let k = run.key { runFields.append(Field("Key", k, code: true, oneLine: true)) }
         if let t = time(run.submitted) { runFields.append(Field("Submitted", t)) }
         if let t = time(run.started) { runFields.append(Field("Started", t)) }
         if let t = time(run.ended) { runFields.append(Field("Ended", t)) }

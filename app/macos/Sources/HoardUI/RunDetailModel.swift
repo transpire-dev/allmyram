@@ -9,6 +9,23 @@ import Observation
 public protocol RunActions: Sendable {
     func output(_ id: String, from cursor: OutputCursor) async throws(APIError) -> OutputAnswer
     func cancel(_ id: String) async throws(APIError) -> CancelAnswer
+    /// The run as `GET /v1/runs/ID` gives it, its bytes as serve wrote them.
+    func runJSON(_ id: String) async throws(APIError) -> Data
+}
+
+/// A button that acts on the run: its words, symbol and tooltip.
+public struct ActionControls: Sendable, Hashable {
+    public var title: String
+    public var symbol: String
+    public var enabled: Bool
+    public var help: String
+
+    public init(title: String, symbol: String, enabled: Bool, help: String) {
+        self.title = title
+        self.symbol = symbol
+        self.enabled = enabled
+        self.help = help
+    }
 }
 
 extension APIClient: RunActions {}
@@ -211,6 +228,71 @@ public final class RunDetailModel {
             return OutputControls(shows: false, title: "", enabled: false, note: note)
         }
         return OutputControls(shows: true, title: loading ? "Loading…" : title, enabled: !loading, note: note)
+    }
+
+    // MARK: copying
+
+    /// The output loaded here, as the job wrote it but without terminal
+    /// escapes: stdout and stderr in the order shown, with no labels.
+    public var loadedOutput: String { blocks.map(\.text).joined() }
+
+    public var copyOutputControls: ActionControls {
+        ActionControls(title: "Copy Output", symbol: Symbols.copy, enabled: !blocks.isEmpty,
+                       help: "Copy the output loaded here, as plain text. Save Output reads all of it.")
+    }
+
+    public enum JSONState: Sendable, Hashable {
+        case idle, reading
+        case failed(String)
+    }
+
+    public private(set) var jsonState: JSONState = .idle
+
+    /// The run's JSON to copy: the run as serve gives it, laid out for
+    /// reading with its keys and numbers as served. serve cannot give a
+    /// run sent from elsewhere, so that is the run Hoard holds, encoded
+    /// with sorted keys. Nil when it could not be read, as `jsonNotice`
+    /// then says, or while a read is under way.
+    public func runJSON(for run: Run) async -> String? {
+        guard jsonState != .reading else { return nil }
+        if run.elsewhere {
+            do {
+                let e = JSONEncoder()
+                e.keyEncodingStrategy = .convertToSnakeCase
+                e.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+                jsonState = .idle
+                return JSONText.indented(try e.encode(run))
+            } catch {
+                jsonState = .failed(String(describing: error))
+                return nil
+            }
+        }
+        guard let api = actions() else {
+            jsonState = .failed("allmyram serve is not running, so it cannot be asked for the run.")
+            return nil
+        }
+        jsonState = .reading
+        do {
+            let bytes = try await api.runJSON(runID)
+            jsonState = .idle
+            return JSONText.indented(bytes)
+        } catch {
+            jsonState = .failed(Self.words(error))
+            return nil
+        }
+    }
+
+    public func copyJSONControls(for run: Run) -> ActionControls {
+        let help = run.elsewhere
+            ? "Copy this run's details as JSON. It was sent from another machine, so allmyram serve cannot give it: this is what Hoard holds, with its keys sorted."
+            : "Copy this run's details as JSON, as allmyram serve gives them."
+        return ActionControls(title: "Copy as JSON", symbol: Symbols.json, enabled: jsonState != .reading, help: help)
+    }
+
+    /// Why the last Copy as JSON failed, in serve's words.
+    public var jsonNotice: NoticeLine? {
+        guard case .failed(let words) = jsonState else { return nil }
+        return NoticeLine(Mark(Symbols.wrong, .wrong), "Could not copy the JSON: \(words)")
     }
 
     // MARK: cancel

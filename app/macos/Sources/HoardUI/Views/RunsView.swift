@@ -176,7 +176,7 @@ public struct RunDetailView: View {
         let cancel = detail.cancelControls(for: run)
         let output = detail.outputControls(for: run)
         return VStack(alignment: .leading, spacing: 0) {
-            header(d, cancel)
+            header(run, detail, d, cancel)
                 .padding(16)
             Divider()
             VSplitView {
@@ -195,6 +195,7 @@ public struct RunDetailView: View {
                             Button(output.title) { Task { await detail.loadOutput(for: run) } }
                                 .disabled(!output.enabled)
                         }
+                        ActionButton(detail.copyOutputControls, iconOnly: true) { Clipboard.put(detail.loadedOutput) }
                     }
                     if let note = output.note {
                         Text(note)
@@ -224,7 +225,7 @@ public struct RunDetailView: View {
         }
     }
 
-    private func header(_ d: RunDetail, _ cancel: CancelControls) -> some View {
+    private func header(_ run: Run, _ detail: RunDetailModel, _ d: RunDetail, _ cancel: CancelControls) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 10) {
                 MarkImage(d.mark, size: 22)
@@ -236,10 +237,18 @@ public struct RunDetailView: View {
                     Text(d.summary).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 0)
+                ActionButton(detail.copyJSONControls(for: run), iconOnly: true) {
+                    if let text = await detail.runJSON(for: run) { Clipboard.put(text) }
+                }
                 if cancel.shows {
                     Button(cancel.title, role: .destructive) { confirmingCancel = true }
                         .disabled(!cancel.enabled)
                 }
+            }
+            if let n = detail.jsonNotice {
+                NoticeRow(n)
+                    .font(.callout)
+                    .textSelection(.enabled)
             }
             if let n = cancel.notice {
                 NoticeRow(n)
@@ -266,15 +275,26 @@ public struct RunDetailView: View {
                                     .foregroundStyle(.secondary)
                                     .frame(minWidth: 96, alignment: .trailing)
                                     .gridColumnAlignment(.trailing)
-                                Text(f.value)
-                                    .font(f.code ? .system(.body, design: .monospaced) : .body)
-                                    .textSelection(.enabled)
-                                    .fixedSize(horizontal: false, vertical: true)
+                                value(f)
                             }
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+extension RunDetailView {
+    @ViewBuilder
+    fileprivate func value(_ f: Field) -> some View {
+        let text = Text(f.value)
+            .font(f.code ? .system(.body, design: .monospaced) : .body)
+            .textSelection(.enabled)
+        if f.oneLine {
+            text.lineLimit(1).truncationMode(.middle).help(f.value)
+        } else {
+            text.fixedSize(horizontal: false, vertical: true)
         }
     }
 }
