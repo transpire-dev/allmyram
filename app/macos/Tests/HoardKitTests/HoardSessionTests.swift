@@ -107,11 +107,11 @@ import Testing
             try await control.log().requests.filter { $0.path == "/v1/runs" }.count
         }
         try await waitUntil("the first list is read") { !session.store.runs.isEmpty }
-        // Each list now takes 500 ms. The first refresh's read is being
+        // Each list now takes 1.5 s. The first refresh's read is being
         // answered when the other four come, so they share one read after
         // it.
         let list = Fixture.runList.replacingOccurrences(of: #""answered":false"#, with: #""answered":true"#)
-        try await control.route("GET /v1/runs", status: 200, body: list, delayMS: 500)
+        try await control.route("GET /v1/runs", status: 200, body: list, delayMS: 1500)
         let before = try await listsAsked()
         let first = Task { await session.refreshRuns() }
         try await Task.sleep(for: .milliseconds(150))

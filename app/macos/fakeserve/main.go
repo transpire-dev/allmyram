@@ -65,6 +65,13 @@ import (
 // methodPattern is an HTTP method as routes name them.
 var methodPattern = regexp.MustCompile(`^[A-Z]+$`)
 
+// validRouteKey reports whether a route key is METHOD /path, the form a
+// request is looked up by.
+func validRouteKey(key string) bool {
+	method, path, _ := strings.Cut(key, " ")
+	return methodPattern.MatchString(method) && strings.HasPrefix(path, "/")
+}
+
 type route struct {
 	Status  int             `json:"status"`
 	Body    json.RawMessage `json:"body"`
@@ -128,6 +135,12 @@ func main() {
 	if err := json.Unmarshal(b, &sc); err != nil {
 		fmt.Fprintln(os.Stderr, "fakeserve: scenario:", err)
 		os.Exit(1)
+	}
+	for key := range sc.Routes {
+		if !validRouteKey(key) {
+			fmt.Fprintf(os.Stderr, "fakeserve: scenario: route %q is not METHOD /path\n", key)
+			os.Exit(1)
+		}
 	}
 	if sc.StartsFile != "" {
 		f, err := os.OpenFile(sc.StartsFile, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
@@ -210,8 +223,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/fake/route":
 		b, _ := io.ReadAll(r.Body)
 		code, err := strconv.Atoi(r.URL.Query().Get("status"))
-		method, path, _ := strings.Cut(r.URL.Query().Get("key"), " ")
-		if err != nil || code < 100 || code > 599 || !methodPattern.MatchString(method) || !strings.HasPrefix(path, "/") {
+		if err != nil || code < 100 || code > 599 || !validRouteKey(r.URL.Query().Get("key")) {
 			writeError(w, 400, "a route needs a key of METHOD /path and a status from 100 to 599")
 			return
 		}

@@ -139,16 +139,17 @@ func readyOf(_ u: ServeUpdate) -> Ready? { if case .ready(let r) = u { r } else 
     }
 
     @Test func aStopWhileARestartWaitsHasTheLastWord() async throws {
-        // fakeserve takes 700 ms to exit once its input closes.
+        // fakeserve takes 1.5 s to exit once its input closes (under the 2 s
+        // before SIGTERM), wide enough that the timing below is not close.
         var sc = Scenario()
-        sc.lingerMS = 700
+        sc.lingerMS = 1500
         let p = ServeProcess(try sc.configuration())
         _ = try await Collector(await p.start()).wait(for: isReady)
         let restart = Task { await p.start() }
         try await Task.sleep(for: .milliseconds(100)) // the restart is waiting for the first child
         let began = ContinuousClock.now
         await p.stop()
-        #expect(ContinuousClock.now - began > .milliseconds(400), "stop waited for the first child")
+        #expect(ContinuousClock.now - began > .milliseconds(800), "stop waited for the first child")
         let restarted = Collector(await restart.value)
         try await Task.sleep(for: .milliseconds(300))
         let running = try fakeserveRuns(sc.configFile.path)
