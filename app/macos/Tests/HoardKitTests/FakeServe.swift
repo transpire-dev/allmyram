@@ -148,7 +148,8 @@ struct FakeControl {
     func exit(status: Int) async throws { _ = try await request("POST", "/fake/exit?status=\(status)") }
     func route(_ key: String, status: Int, body: String) async throws {
         let k = key.addingPercentEncoding(withAllowedCharacters: .alphanumerics)!
-        _ = try await request("POST", "/fake/route?key=\(k)&status=\(status)", body: body)
+        let (code, _) = try await request("POST", "/fake/route?key=\(k)&status=\(status)", body: body)
+        #expect(code == 204, "fakeserve took the route")
     }
 
     func log() async throws -> Log {

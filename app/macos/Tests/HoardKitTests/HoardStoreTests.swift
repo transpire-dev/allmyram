@@ -382,6 +382,37 @@ import Testing
         #expect(!store.runs[0].elsewhere)
     }
 
+    @Test func aRunIdOnlyEventKeepsAKnownEndingAndANewerReading() throws {
+        let key = #"{"runs":[%@],"ledger":{"skipped_lines":0,"unread_files":[]},"sink":{"asked":true,"answered":true,"day_key_busy":false}}"#
+        // The list knows the ending; a heartbeat's event, older, comes after.
+        store.beginRunList()
+        let ended = Fixture.ownRun(key: "k1", runId: "r-1", state: "ended", reason: "Completed")
+        store.applyRunList(try Fixture.decode(RunList.self, key.replacingOccurrences(of: "%@", with: ended)))
+        try apply(Fixture.runEvent(#"{"run_id":"r-1","state":"running","elsewhere":true,"live":\#(Self.live("2026-12-15T13:05:00Z"))}"#))
+        #expect(store.runs.map(\.state) == [.ended])
+
+        // The list has a newer reading than a heartbeat event replayed over it.
+        var running = Fixture.ownRun(key: "k2", runId: "r-2", state: "running")
+        running.removeLast()
+        running += #","live":\#(Self.live("2026-12-15T14:10:00Z", memory: 9))}"#
+        store.beginRunList()
+        try apply(Fixture.runEvent(#"{"run_id":"r-2","state":"running","elsewhere":true,"live":\#(Self.live("2026-12-15T14:00:00Z", memory: 1))}"#))
+        store.applyRunList(try Fixture.decode(RunList.self, key.replacingOccurrences(of: "%@", with: running)))
+        #expect(store.runs.first { $0.id == "k2" }?.live?.memoryBytes == 9)
+        #expect(store.runs.count == 2)
+    }
+
+    @Test func aRunIdOnlyRemovalSettlesTheKeyedRow() throws {
+        var running = Fixture.ownRun(key: "k1", runId: "r-1", state: "running")
+        running.removeLast()
+        try apply(Fixture.runEvent(running + #","live":\#(Self.live("2026-12-15T14:00:00Z"))}"#))
+        // The heartbeat no longer lists it: rule 6's keyless ended event.
+        try apply(Fixture.runEvent(#"{"run_id":"r-1","state":"ended"}"#))
+        #expect(store.runs.map(\.id) == ["k1"])
+        #expect(store.runs[0].state == .started)
+        #expect(store.runs[0].live == nil)
+    }
+
     @Test func readingsNeverGoBackInTime() throws {
         try apply(Fixture.snapshot())
         var held = Fixture.ownRun(key: "k1", runId: "r-0000000000000001", state: "running")

@@ -184,8 +184,11 @@ extension Ready {
     /// Whether the ready line names a loopback address with a port, and a
     /// token, as the contract says it does.
     public var isUsable: Bool {
+        // The token is base64url, as the contract says.
+        let base64url = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_=")
         guard let colon = listen.lastIndex(of: ":"), let port = Int(listen[listen.index(after: colon)...]),
-              (1...65535).contains(port), !token.isEmpty else { return false }
+              (1...65535).contains(port), !token.isEmpty,
+              token.unicodeScalars.allSatisfy(base64url.contains) else { return false }
         let host = listen[..<colon]
         return host == "127.0.0.1" || host == "[::1]" || host == "localhost"
     }
@@ -211,6 +214,7 @@ private final class Child: Sendable {
     private let input: Pipe
     private let output: Pipe
     private let exit = ExitLatch()
+    private let shutdown = Mutex<Task<Void, Never>?>(nil)
 
     init(executable: URL, configuration: ServeConfiguration, warnings: @escaping @Sendable (String) -> Void) throws {
         let p = Process()
@@ -299,7 +303,18 @@ private final class Child: Sendable {
         if process.isRunning { Darwin.kill(process.processIdentifier, SIGKILL) }
     }
 
+    /// Ends the child: closes its input, then after 2 s SIGTERM, after 2
+    /// more SIGKILL. Every caller shares one shutdown, run in a task of its
+    /// own so that a caller's cancellation does not cut the grace periods.
     func stop() async {
+        let task = shutdown.withLock { t in
+            if t == nil { t = Task { await self.shutDown() } }
+            return t!
+        }
+        await task.value
+    }
+
+    private func shutDown() async {
         closeInput()
         for (wait, signal) in [(Duration.seconds(2), SIGTERM), (.seconds(2), SIGKILL)] {
             if await exited(within: wait) { return }

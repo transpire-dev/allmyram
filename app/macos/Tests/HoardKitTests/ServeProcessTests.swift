@@ -112,7 +112,8 @@ func readyOf(_ u: ServeUpdate) -> Ready? { if case .ready(let r) = u { r } else 
     @Test(arguments: [#"{"listen":"","token":"t","version":"v"}"#,
                       #"{"listen":"127.0.0.1:0","token":"t","version":"v"}"#,
                       #"{"listen":"192.0.2.1:80","token":"t","version":"v"}"#,
-                      #"{"listen":"127.0.0.1:4000","token":"","version":"v"}"#])
+                      #"{"listen":"127.0.0.1:4000","token":"","version":"v"}"#,
+                      #"{"listen":"127.0.0.1:4000","token":"   ","version":"v"}"#])
     func startsAgainWhenTheReadyLineNamesNothingToUse(line: String) async throws {
         var sc = Scenario()
         sc.readyLine = line

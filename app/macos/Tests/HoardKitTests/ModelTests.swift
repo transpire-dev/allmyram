@@ -83,6 +83,14 @@ import Testing
         #expect(h.laptop.clientCert.daysLeft == nil)
     }
 
+    @Test func keepsEachProblemsOwnLevelWorstFirst() throws {
+        let json = Fixture.health(verdict: "wrong", problems: [])
+            .replacingOccurrences(of: #""problems":[]"#, with: #""problems":[{"level":"wrong","text":"charlie is lost"},{"level":"attention","text":"bravo's certificate expires in 3 days"}]"#)
+        let h = try Fixture.decode(Health.self, json)
+        #expect(h.problems == [Problem(level: .wrong, text: "charlie is lost"),
+                               Problem(level: .attention, text: "bravo's certificate expires in 3 days")])
+    }
+
     @Test func keepsAProblemLevelItDoesNotKnow() throws {
         let json = Fixture.health(verdict: "ok", problems: [])
             .replacingOccurrences(of: #""problems":[]"#, with: #""problems":[{"level":"curious","text":"odd","more":1}]"#)

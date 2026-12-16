@@ -200,7 +200,11 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(204)
 	case r.URL.Path == "/fake/route":
 		b, _ := io.ReadAll(r.Body)
-		code, _ := strconv.Atoi(r.URL.Query().Get("status"))
+		code, err := strconv.Atoi(r.URL.Query().Get("status"))
+		if err != nil || code < 100 || code > 599 || r.URL.Query().Get("key") == "" {
+			writeError(w, 400, "a route needs a key and a status from 100 to 599")
+			return
+		}
 		s.mu.Lock()
 		if s.sc.Routes == nil {
 			s.sc.Routes = map[string]route{}

@@ -221,10 +221,21 @@ public final class HoardStore {
     private func put(_ r: Run) {
         if r.key == nil, let runId = r.runId,
            let (key, held) = runsByID.first(where: { $0.value.key != nil && $0.value.runId == runId }) {
-            // An ending with no end is rule 6's "drop this run from
-            // elsewhere"; this run is the laptop's own, so it stays.
-            if r.state == .ended && r.end == nil { return }
             var merged = held
+            if r.state == .ended && r.end == nil {
+                // Rule 6's "no longer seen running": this run is the
+                // laptop's own, so it stays, as watch sends such a run:
+                // as its ledger has it, with no live.
+                if held.state == .running || held.state == .unknown {
+                    merged.state = .started
+                    merged.live = nil
+                    runsByID[key] = merged
+                }
+                return
+            }
+            // A heartbeat does not undo a known ending, nor a newer reading.
+            if held.state == .ended && held.end != nil && r.end == nil { return }
+            if let h = held.live, let n = r.live, h.seen > n.seen { return }
             merged.state = r.state
             merged.live = r.live
             if r.end != nil {

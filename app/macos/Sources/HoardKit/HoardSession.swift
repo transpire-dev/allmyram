@@ -29,9 +29,8 @@ public final class HoardSession {
     @ObservationIgnored private var serveTask: Task<Void, Never>?
     @ObservationIgnored private var streamTask: Task<Void, Never>?
     /// One run list is asked for at a time, since the store keeps what the
-    /// stream changes for one list; another asked for meanwhile follows it.
-    @ObservationIgnored private var runsReading = false
-    @ObservationIgnored private var runsAgain = false
+    /// stream changes for one list; each read waits for the one before.
+    @ObservationIgnored private var lastRead: Task<Void, Never>?
 
     static let keptWarnings = 50
 
@@ -87,6 +86,9 @@ public final class HoardSession {
         case .starting:
             break
         case .ready(let r):
+            // A new serve: its first snapshot or Health replaces what the
+            // store holds, which is kept on show until then.
+            store.serveLost("waiting for the new serve's first snapshot")
             let c = APIClient(ready: r)
             client = c
             follow(c)
@@ -132,32 +134,35 @@ public final class HoardSession {
         }
     }
 
-    /// Asks the current serve for the run list, after the one being asked
-    /// for, if any.
+    /// Asks the current serve for the run list, after the read before it,
+    /// and returns once this one has been taken or has failed. The read is
+    /// the session's own task, so a caller that is cancelled does not cut
+    /// it short.
     private func readRuns() async {
-        if runsReading {
-            runsAgain = true
-            return
+        let previous = lastRead
+        let read = Task {
+            await previous?.value
+            await self.readRunsOnce()
         }
-        runsReading = true
-        defer { runsReading = false }
-        repeat {
-            runsAgain = false
-            guard let c = client else { return }
-            store.beginRunList()
-            do {
-                let list = try await c.runs()
-                guard client?.ready == c.ready else {
-                    store.abandonRunList()
-                    continue
-                }
-                store.applyRunList(list)
-                runsError = nil
-            } catch {
+        lastRead = read
+        await read.value
+    }
+
+    private func readRunsOnce() async {
+        guard let c = client else { return }
+        store.beginRunList()
+        do {
+            let list = try await c.runs()
+            guard client?.ready == c.ready else {
                 store.abandonRunList()
-                if client?.ready == c.ready { runsError = error.description }
+                return
             }
-        } while runsAgain
+            store.applyRunList(list)
+            runsError = nil
+        } catch {
+            store.abandonRunList()
+            if client?.ready == c.ready { runsError = error.description }
+        }
     }
 
     /// With no sink the stream sends no snapshot, so `GET /v1/hoard` is
