@@ -60,6 +60,8 @@ public final class HoardStore {
         case prune(listed: Set<String>)
         /// A runner's newest readings of its runs.
         case readings(RunnerHealth)
+        /// The laptop was found to have no sink.
+        case forgetSink
     }
 
     /// When a `GET /v1/hoard` was asked, for `applyHealth`.
@@ -111,9 +113,8 @@ public final class HoardStore {
                 // the ledger's own. The list held had the sink's word, so
                 // it is no longer taken as one that did. A sink merely lost
                 // keeps all this, as it was when last known.
-                for (id, r) in runsByID where r.elsewhere || (r.key == nil && r.state != .ended) {
-                    runsByID[id] = nil
-                }
+                sinceListAsked?.append(.forgetSink)
+                forgetSink()
                 runsSink = nil
                 sortRuns()
             }
@@ -219,6 +220,7 @@ public final class HoardStore {
             case .run(let r): put(r)
             case .prune(let listed): prune(listed: listed)
             case .readings(let runner): refreshLive(from: runner)
+            case .forgetSink: forgetSink()
             }
         }
         sinceListAsked = nil
@@ -295,6 +297,14 @@ public final class HoardStore {
             runsByID[runId] = nil
         }
         runsByID[r.id] = r
+    }
+
+    /// Drops what only a sink said: runs from elsewhere, and keyless runs
+    /// not ended.
+    private func forgetSink() {
+        for (id, r) in runsByID where r.elsewhere || (r.key == nil && r.state != .ended) {
+            runsByID[id] = nil
+        }
     }
 
     /// Rule 2: drop every run from elsewhere that no runner lists.

@@ -34,6 +34,14 @@ import Testing
         #expect(store.runsSink == nil)
     }
 
+    @Test func aSinkRemovedWhileAListIsAskedIsForgottenOverTheList() throws {
+        store.beginRunList()
+        store.apply(try Fixture.decode(Event.self, Fixture.disconnected))
+        // The list was answered before the sink was removed.
+        store.applyRunList(try Fixture.decode(RunList.self, Fixture.list(Fixture.runningElsewhere, Fixture.endedRun)))
+        #expect(store.runs.map(\.id) == ["k-ended"])
+    }
+
     @Test func aLaptopFoundToHaveNoSinkDropsRunsKnownOnlyFromTheSink() throws {
         // A ledger read in part leaves a run from elsewhere unmarked: no
         // key, running. A keyless ending attach recorded is the ledger's.
