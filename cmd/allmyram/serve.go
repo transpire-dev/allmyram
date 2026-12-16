@@ -46,14 +46,18 @@ func runServe(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	pipe := make(chan os.Signal, 1)
 	signal.Notify(pipe, syscall.SIGPIPE)
 	defer signal.Stop(pipe)
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	signals, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	// The viewer that started serve holds its stdin open; when the viewer
 	// ends, however it ends, the pipe closes and serve stops. Whatever comes
-	// on stdin is ignored. A read that fails is taken as the same end.
+	// on stdin is ignored. A read that fails is taken as the same end. The
+	// signals stay caught until serve returns, so one sent while it stops
+	// does not end it with another status.
+	ctx, stdinClosed := context.WithCancel(signals)
+	defer stdinClosed()
 	go func() {
 		io.Copy(io.Discard, stdin)
-		stop()
+		stdinClosed()
 	}()
 
 	if err := serve.New(h, version.Version(), stderr).Serve(ctx, ln, stdout); err != nil {

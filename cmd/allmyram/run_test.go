@@ -33,7 +33,9 @@ import (
 func TestMain(m *testing.M) {
 	// `allmyram run` starts git with this executable, the test binary, as
 	// its ssh: "<self> git-ssh HOST CMD".
-	if len(os.Args) > 1 && os.Args[1] == "git-ssh" {
+	// serve's tests start this executable as "<self> serve ...", to see it
+	// as a viewer does: its own process, pipes and signals.
+	if len(os.Args) > 1 && (os.Args[1] == "git-ssh" || os.Args[1] == "serve") {
 		os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 	}
 	// `allmyram run` reads the Compose files these name; the developer's
@@ -41,11 +43,7 @@ func TestMain(m *testing.M) {
 	for _, k := range []string{"COMPOSE_FILE", "COMPOSE_PATH_SEPARATOR", "COMPOSE_DISABLE_ENV_FILE"} {
 		os.Unsetenv(k)
 	}
-	code := m.Run()
-	if builtPath != "" {
-		os.RemoveAll(filepath.Dir(builtPath))
-	}
-	os.Exit(code)
+	os.Exit(m.Run())
 }
 
 func runCmd(t *testing.T, args ...string) (int, string, string) {

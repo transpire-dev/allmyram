@@ -14,7 +14,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -62,42 +61,6 @@ func TestServeOnAMissingConfigDirectory(t *testing.T) {
 	}
 }
 
-var (
-	builtOnce sync.Once
-	builtPath string
-	builtErr  error
-)
-
-// builtAllmyram is this package built as a binary, once per test run, so
-// that serve is tested as a viewer starts it: its own process, its own
-// signals.
-func builtAllmyram(t *testing.T) string {
-	t.Helper()
-	builtOnce.Do(func() {
-		dir, err := os.MkdirTemp("", "allmyram-serve-test-")
-		if err != nil {
-			builtErr = err
-			return
-		}
-		builtPath = filepath.Join(dir, "allmyram")
-		out, err := exec.Command("go", "build", "-o", builtPath, ".").CombinedOutput()
-		if err != nil {
-			builtErr = &buildError{err: err, out: string(out)}
-		}
-	})
-	if builtErr != nil {
-		t.Fatal(builtErr)
-	}
-	return builtPath
-}
-
-type buildError struct {
-	err error
-	out string
-}
-
-func (e *buildError) Error() string { return "go build: " + e.err.Error() + "\n" + e.out }
-
 // serveConfig is a client.json, empty, in a fresh 0700 laptop directory:
 // the smallest config serve opens. It has no owner key, sink or runners.
 func serveConfig(t *testing.T) string {
@@ -118,14 +81,21 @@ type startedServe struct {
 	exited chan error
 }
 
-// startServe starts the built binary on config and reads its ready line.
-// The test's end kills it if it is still running.
+// startServe starts `allmyram serve` on config as its own process (this
+// test binary, which TestMain turns into allmyram) and reads its ready
+// line. The test's end kills it if it is still running.
 func startServe(t *testing.T, config string) *startedServe {
 	t.Helper()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
 	s := &startedServe{stderr: &bytes.Buffer{}, exited: make(chan error, 1)}
-	s.cmd = exec.Command(builtAllmyram(t), "serve", "--config", config)
+	s.cmd = exec.Command(self, "serve", "--config", config)
 	s.cmd.Stderr = s.stderr
-	var err error
+	// A binary built with -race sleeps a second as it exits, unless told
+	// not to; serve's own time to exit is what is measured.
+	s.cmd.Env = append(os.Environ(), "GORACE=atexit_sleep_ms=0")
 	if s.stdin, err = s.cmd.StdinPipe(); err != nil {
 		t.Fatal(err)
 	}
@@ -136,27 +106,33 @@ func startServe(t *testing.T, config string) *startedServe {
 	if err := s.cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
-		s.cmd.Process.Kill()
-		<-s.exited
-	})
-	lines := bufio.NewReader(stdout)
-	line, err := lines.ReadString('\n')
-	if err != nil {
-		go func() { s.exited <- s.cmd.Wait() }()
-		t.Fatalf("reading the ready line: %v", err)
-	}
-	if err := json.Unmarshal([]byte(line), &s.ready); err != nil {
-		t.Fatalf("ready line %q: %v", line, err)
-	}
+	// One goroutine reads stdout to its end and reaps the process, on
+	// every path; the ready line comes to the test through readyLine.
+	readyLine := make(chan string, 1)
+	var extra []byte
 	go func() {
-		// Nothing more may come on stdout.
-		rest, _ := io.ReadAll(lines)
-		if len(rest) > 0 {
-			t.Errorf("serve wrote more on stdout after its ready line: %q", rest)
-		}
+		lines := bufio.NewReader(stdout)
+		line, _ := lines.ReadString('\n')
+		readyLine <- line
+		extra, _ = io.ReadAll(lines)
 		s.exited <- s.cmd.Wait()
 	}()
+	t.Cleanup(func() {
+		s.cmd.Process.Kill()
+		err := <-s.exited
+		s.exited <- err
+		if len(extra) > 0 { // written before Wait returned
+			t.Errorf("serve wrote more on stdout after its ready line: %q", extra)
+		}
+	})
+	select {
+	case line := <-readyLine:
+		if err := json.Unmarshal([]byte(line), &s.ready); err != nil {
+			t.Fatalf("ready line %q: %v; stderr %q", line, err, s.stderr.String())
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("no ready line within 10s")
+	}
 	return s
 }
 
@@ -171,7 +147,7 @@ func (s *startedServe) waitExit(t *testing.T, within time.Duration) {
 			t.Errorf("serve exited with %v; want 0; stderr %q", err, s.stderr.String())
 		}
 	case <-time.After(within):
-		t.Fatalf("serve still running %v later", within)
+		t.Fatalf("serve still running %v later; stderr so far %q", within, s.stderr.String())
 	}
 }
 
