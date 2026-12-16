@@ -32,13 +32,13 @@ import Testing
     }
 
     @Test func stringsAreKeptAsWrittenBracesQuotesAndEscapesIncluded() {
-        let s = #"{"a":"{[,:]}","b":"say \"hi\", {x}","c":"back\\","d":"é\n\t","e":"\\\""}"#
+        let s = #"{"a":"{[,:]}","b":"say \"hi\", {x}","c":"back\\","d":"\u00e9\n\t","e":"\\\""}"#
         #expect(indented(s) == #"""
         {
           "a": "{[,:]}",
           "b": "say \"hi\", {x}",
           "c": "back\\",
-          "d": "é\n\t",
+          "d": "\u00e9\n\t",
           "e": "\\\""
         }
         """#)
@@ -77,14 +77,14 @@ import Testing
     }
 
     @Test func aMemberNameWrittenWithEscapesIsFound() {
-        // A raw string: the JSON holds the six characters u.
-        #expect(member("run", #"{"run" : [1, 2] }"#) == "[1, 2]")
+        // A raw string: the JSON holds the escape for u, six characters.
+        #expect(member("run", #"{"r\u0075n" : [1, 2] }"#) == "[1, 2]")
     }
 
     @Test func namesThatDifferInTheirScalarsAreDifferentMembers() {
         // e and a combining acute, then a precomposed é: Swift calls the
         // two equal, JSON does not.
-        #expect(member("\u{E9}", #"{"é":1,"é":2}"#) == "2")
+        #expect(member("\u{E9}", #"{"e\u0301":1,"\u00e9":2}"#) == "2")
     }
 
     @Test func onlyATopLevelObjectHasMembers() {
