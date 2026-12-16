@@ -327,6 +327,9 @@ func TestWatchCannotBeAddedIsAnError(t *testing.T) {
 		}
 	})
 	t.Run("the ledger cannot be read", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root reads a directory whatever its mode")
+		}
 		l, _ := openLedger(t)
 		if err := os.Mkdir(l.dir, 0o000); err != nil {
 			t.Fatal(err)
