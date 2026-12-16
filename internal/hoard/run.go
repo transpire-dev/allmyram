@@ -45,8 +45,9 @@ func (e laptopFiles) Unwrap() []error { return []error{ErrLaptopFiles, e.err} }
 // with the sink as Runs joins it, and the sink's status, which says how
 // asking the sink went. Its error is ErrNoSuchRun when the whole ledger was
 // read and has no such run, and ErrLaptopFiles, saying what was not read,
-// when the run was not found in a ledger not read whole; the sink is then
-// not asked. A run the sink knows and the ledger does not, from elsewhere,
+// when the run was not found in a ledger not read whole, or when the files
+// naming the sink cannot be read; the sink is then not asked. No sink, or a
+// sink that does not answer, is in the SinkStatus. A run the sink knows and the ledger does not, from elsewhere,
 // is not found.
 func (h *Hoard) Run(ctx context.Context, id string) (Run, SinkStatus, error) {
 	q := h.newRunsQuery(RunsFilter{})
@@ -61,10 +62,22 @@ func (h *Hoard) Run(ctx context.Context, id string) (Run, SinkStatus, error) {
 		}
 		return Run{}, SinkStatus{}, fmt.Errorf("run %q: %w", id, ErrNoSuchRun)
 	}
+	if err := h.sinkFiles(); err != nil {
+		return Run{}, SinkStatus{}, err
+	}
 	runs := q.askSink(ctx, []Run{r})
 	r, _ = runWithID(runs, id)
 	fillFigures(&r, q.now)
 	return r, q.list.Sink, nil
+}
+
+// sinkFiles is ErrLaptopFiles when the laptop's files naming its sink
+// cannot be read, and nil when they can or the laptop has no sink.
+func (h *Hoard) sinkFiles() error {
+	if _, err := h.currentSink(); err != nil && !errors.Is(err, ErrNoSink) {
+		return laptopFiles{fmt.Errorf("finding the laptop's sink: %w", err)}
+	}
+	return nil
 }
 
 // notWhole says that the ledger, read with skipped lines skipped and the
@@ -144,8 +157,8 @@ func (h *Hoard) Output(ctx context.Context, id string, stdout, stderr int64) (Ou
 	if err != nil {
 		return Output{}, err
 	}
-	if _, err := h.currentSink(); err != nil && !errors.Is(err, ErrNoSink) {
-		return Output{}, laptopFiles{fmt.Errorf("finding the laptop's sink: %w", err)}
+	if err := h.sinkFiles(); err != nil {
+		return Output{}, err
 	}
 	req := sinkquery.Request{Name: sinkquery.Output, RunIDs: []string{runID}, StdoutOffset: stdout, StderrOffset: stderr}
 	rows, err := h.SinkQuery(ctx, req)
