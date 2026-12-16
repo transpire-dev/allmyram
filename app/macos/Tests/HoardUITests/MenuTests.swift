@@ -63,6 +63,32 @@ import Testing
         #expect(m.runners.count == 3)
     }
 
+    @Test func aLivePictureHasPlainHeadings() {
+        let m = MenuContent(picture(Fixtures.healthAllWell), clock)
+        #expect(m.runnersHeading == "Runners")
+        #expect(m.runningHeading == "Running now")
+        #expect(m.runners[0].activity == "2 running")
+        #expect(m.runners[0].mark == Mark(Symbols.runnerUp, .ok))
+    }
+
+    @Test func aStalePictureLooksStaleEverywhere() {
+        let s = Fixtures.store(health: Fixtures.healthAllWell, runs: Fixtures.runsAllWell)
+        s.serveLost("the event stream closed")
+        let p = HoardPicture(health: s.health, runs: s.runs, freshness: s.freshness, serve: ready)
+        // Twelve minutes on, in the owner's zone.
+        let later = ViewClock(now: clock.now.addingTimeInterval(720),
+                              timeZone: TimeZone(identifier: "America/Los_Angeles")!)
+        let m = MenuContent(p, later)
+        #expect(m.runnersHeading == "Runners, as of 06:07 PST")
+        #expect(m.runningHeading == "Running now, as of 06:07 PST")
+        // Up runners keep their shape, said in the past and drawn quieter.
+        #expect(m.runners.map(\.activity) == ["had 2 running", "asleep or off, last seen 06:02 PST", "had 1 running"])
+        #expect(m.runners.map(\.mark.symbol) == [Symbols.runnerUp, Symbols.runnerQuiet, Symbols.runnerUp])
+        #expect(m.runners.map(\.dimmed) == [true, true, true])
+        // Running runs say since when, not a time that keeps growing.
+        #expect(m.running.map(\.duration) == ["since 05:55 PST", "since 06:05 PST", "–"])
+    }
+
     @Test func aStaleWrongPictureStaysWrongAndCountsTheStaleLine() {
         let s = Fixtures.store(health: Fixtures.healthWrong, runs: Fixtures.runsWrong)
         s.serveLost("the event stream closed")

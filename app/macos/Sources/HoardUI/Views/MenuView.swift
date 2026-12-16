@@ -48,7 +48,7 @@ public struct MenuView: View {
             .padding(.vertical, 10)
 
             Divider().padding(.horizontal, 8)
-            section("Runners") {
+            section(content.runnersHeading) {
                 if let empty = content.runnersEmpty {
                     placeholder(empty)
                 } else {
@@ -75,7 +75,7 @@ public struct MenuView: View {
             }
 
             Divider().padding(.horizontal, 8)
-            section("Running now") {
+            section(content.runningHeading) {
                 if let empty = content.runningEmpty {
                     placeholder(empty)
                 } else {

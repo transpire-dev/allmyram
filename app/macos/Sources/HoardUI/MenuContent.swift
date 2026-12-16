@@ -19,17 +19,22 @@ public struct RunnerLine: Sendable, Hashable, Identifiable {
 
     /// `sinkAnswered`: whether the sink answered for the picture this
     /// runner is part of; a runner with no state is then one the sink has
-    /// not heard from yet.
-    public init(_ r: RunnerHealth, sinkAnswered: Bool, _ clock: ViewClock) {
+    /// not heard from yet. `live`: whether the picture is live; when it is
+    /// not, an up runner is said in the past and drawn quieter.
+    public init(_ r: RunnerHealth, sinkAnswered: Bool, live: Bool = true, _ clock: ViewClock) {
         name = r.name
         let lastSeen = r.lastHeartbeat.map { "last seen \(Format.clock($0.date, clock))" } ?? "not seen in 7 days"
         let n = r.activeRuns.count
         let runs = n == 1 ? "1 run" : "\(n) runs"
         memory = nil
         switch r.state {
-        case .up?:
+        case .up? where live:
             mark = Mark(Symbols.runnerUp, .ok)
             activity = n == 0 ? "idle" : "\(n) running"
+            memory = r.hoardableBytes.map { "\(Format.bytes($0)) hoardable" }
+        case .up?:
+            mark = Mark(Symbols.runnerUp, .neutral)
+            activity = n == 0 ? "was idle" : "had \(n) running"
             memory = r.hoardableBytes.map { "\(Format.bytes($0)) hoardable" }
         case .quiet?:
             mark = Mark(Symbols.runnerQuiet, .neutral)
@@ -65,6 +70,10 @@ public struct RunningLine: Sendable, Hashable, Identifiable {
 /// the runners, what is running now.
 public struct MenuContent: Sendable, Hashable {
     public var badge: StatusBadge
+    /// "Runners"; "Runners, as of 14:07 UTC" when the picture is not live.
+    public var runnersHeading: String
+    /// "Running now", with the same as-of.
+    public var runningHeading: String
     /// What is wrong, worst first; "All well" when nothing is.
     public var headline: [NoticeLine]
     /// Whether to offer the button that opens Settings.
@@ -85,15 +94,20 @@ public struct MenuContent: Sendable, Hashable {
         default: offersSettings = false
         }
 
+        let live = p.isLive
+        let asOf = live ? "" : p.health.map { ", as of \(Format.clock($0.time.date, clock))" } ?? ""
+        runnersHeading = "Runners" + asOf
+        runningHeading = "Running now" + asOf
+
         let answered = p.health?.sink.status.answered ?? false
-        runners = (p.health?.runners ?? []).map { RunnerLine($0, sinkAnswered: answered, clock) }
+        runners = (p.health?.runners ?? []).map { RunnerLine($0, sinkAnswered: answered, live: live, clock) }
         if p.health == nil {
             runnersEmpty = "Nothing known of the runners yet"
         } else if runners.isEmpty {
             runnersEmpty = "No runners: this laptop has invited none"
         }
 
-        running = Self.runningNow(p.runs, clock)
+        running = Self.runningNow(p.runs, live: live, clock)
         if running.isEmpty {
             if case .sinkLost(let error, let sink) = p.freshness {
                 // The held health still says the sink answered, as it did then.
@@ -106,7 +120,7 @@ public struct MenuContent: Sendable, Hashable {
                 } else if h.runners.contains(where: { $0.state == .up && !$0.activeRuns.isEmpty }) {
                     // The snapshot lists runs whose run events have not come.
                     runningEmpty = "Runs listed by runners, not known here yet"
-                } else if p.freshness == .live {
+                } else if live {
                     runningEmpty = "Nothing running"
                 } else {
                     runningEmpty = "Nothing running when last known"
@@ -118,8 +132,9 @@ public struct MenuContent: Sendable, Hashable {
     }
 
     /// Runs running or of unknown fate, the longest-running first; runs
-    /// from elsewhere, whose start is not known, last.
-    static func runningNow(_ runs: [Run], _ clock: ViewClock) -> [RunningLine] {
+    /// from elsewhere, whose start is not known, last. While the picture is
+    /// not live, a run says since when it runs, not a time that grows.
+    static func runningNow(_ runs: [Run], live: Bool, _ clock: ViewClock) -> [RunningLine] {
         let shown = runs.filter { $0.state == .running || $0.state == .unknown }
         let ordered = shown.sorted { a, b in
             switch (a.started, b.started) {
@@ -130,10 +145,14 @@ public struct MenuContent: Sendable, Hashable {
             }
         }
         return ordered.map { r in
-            let unknown = r.state == .unknown
-            let duration = unknown
-                ? (r.live.map { "since \(Format.clock($0.seen.date, clock))" } ?? "unknown")
-                : RunPresentation.durationTitle(r, clock)
+            let duration: String
+            if r.state == .unknown {
+                duration = r.live.map { "since \(Format.clock($0.seen.date, clock))" } ?? "unknown"
+            } else if !live {
+                duration = r.started.map { "since \(Format.clock($0.date, clock))" } ?? "–"
+            } else {
+                duration = RunPresentation.durationTitle(r, clock)
+            }
             let repo = RunPresentation.repoTitle(r)
             let command = RunPresentation.commandTitle(r)
             let runner = r.runner ?? "–"

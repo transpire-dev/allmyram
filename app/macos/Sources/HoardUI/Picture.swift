@@ -52,6 +52,12 @@ public struct HoardPicture: Sendable, Hashable {
         self.freshness = freshness
         self.serve = serve
     }
+
+    /// Whether the picture is live: serve is ready and its stream is up.
+    public var isLive: Bool {
+        guard case .ready = serve else { return false }
+        return freshness == .live
+    }
 }
 
 /// One line saying what is wrong, or that all is well.

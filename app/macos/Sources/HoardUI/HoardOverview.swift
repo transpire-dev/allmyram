@@ -97,7 +97,7 @@ public struct HoardOverview: Sendable, Hashable {
 
     public init(_ p: HoardPicture, _ clock: ViewClock) {
         problems = Verdicts.lines(p)
-        let live = p.freshness == .live && { if case .ready = p.serve { true } else { false } }()
+        let live = p.isLive
         if let h = p.health {
             asOf = (live ? "Live, as of " : "Not live; as of ") + Format.clock(h.time.date, clock)
         } else {
