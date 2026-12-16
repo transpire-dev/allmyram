@@ -47,11 +47,21 @@ public final class HoardStore {
 
     /// A snapshot has come since the store began or `serve` was lost.
     @ObservationIgnored private var snapshotSinceServeLost = false
+    /// How many snapshots have come, so an answer to a GET asked before
+    /// one is known to be older than it.
+    @ObservationIgnored private var snapshots = 0
 
     private enum StreamStep {
         case run(Run)
         /// A snapshot's rule 2, by the run IDs its runners list.
         case prune(listed: Set<String>)
+        /// A runner's newest readings of its runs.
+        case readings(RunnerHealth)
+    }
+
+    /// When a `GET /v1/hoard` was asked, for `applyHealth`.
+    public struct HealthAsk: Sendable, Hashable {
+        let snapshots: Int
     }
 
     public init() {}
@@ -63,6 +73,7 @@ public final class HoardStore {
         case .snapshot(_, let h):
             freshness = .live
             snapshotSinceServeLost = true
+            snapshots += 1
             return takeHealth(h)
         case .runner(_, let r):
             // Rule 3. serve sends a snapshot first, so health is set; a
@@ -74,6 +85,7 @@ public final class HoardStore {
                 h.runners.append(r)
             }
             health = h
+            sinceListAsked?.append(.readings(r))
             refreshLive(from: r)
             sortRuns()
             return []
@@ -92,24 +104,35 @@ public final class HoardStore {
         }
     }
 
+    /// Call just before asking `GET /v1/hoard`; give the result to
+    /// `applyHealth` with its answer.
+    public func beginHealth() -> HealthAsk {
+        HealthAsk(snapshots: snapshots)
+    }
+
     /// Takes a whole `Health` from `GET /v1/hoard`, only while the stream
     /// has given none: before its first snapshot, or after `serve` was lost
     /// and before the new one's. Once a snapshot has come its events are
     /// newer than any answer, which may have been asked for before them, so
-    /// the answer is ignored. A stream with no sink sends `disconnected`
-    /// and no snapshot, so then the answer is the only `Health` there is.
+    /// the answer is ignored, as is one asked before a snapshot that has
+    /// come since. A stream with no sink sends `disconnected` and no
+    /// snapshot, so then the answer is the only `Health` there is.
     @discardableResult
-    public func applyHealth(_ h: Health) -> [Notice] {
-        guard !snapshotSinceServeLost else { return [] }
+    public func applyHealth(_ h: Health, asked: HealthAsk) -> [Notice] {
+        guard !snapshotSinceServeLost, asked.snapshots == snapshots else { return [] }
         return takeHealth(h)
     }
 
-    /// Rule 2, and the verdict's notice.
+    /// Rule 2, and the verdict's notice. A `Health` whose sink did not
+    /// answer lists no active run, which does not mean none runs, so it
+    /// drops nothing.
     private func takeHealth(_ h: Health) -> [Notice] {
         health = h
-        let listed = Set(h.runners.flatMap { $0.activeRuns.map(\.runId) })
-        sinceListAsked?.append(.prune(listed: listed))
-        prune(listed: listed)
+        if h.sink.status.answered {
+            let listed = Set(h.runners.flatMap { $0.activeRuns.map(\.runId) })
+            sinceListAsked?.append(.prune(listed: listed))
+            prune(listed: listed)
+        }
         sortRuns()
         return Notifier.notice(forHealth: h, state: &notifier).map { [$0] } ?? []
     }
@@ -132,10 +155,11 @@ public final class HoardStore {
     /// elsewhere the list lacks is dropped, since `runs` lists those only
     /// while they run.
     ///
-    /// A list the sink did not answer for is the ledger alone: it knows no
-    /// heartbeat, so it cannot say a run is running. Then a run the stream
-    /// holds as `running` or `unknown` stays so unless the list ends it,
-    /// and runs from elsewhere stay.
+    /// A list the sink did not answer for may lack what the sink knows: a
+    /// run's heartbeat, or its ending. Then a run the stream holds as
+    /// `running` or `unknown`, by its identity or by its run ID alone, keeps
+    /// that state and its readings under the list's other fields unless the
+    /// list ends it, and runs from elsewhere stay.
     ///
     /// What the stream changed since `beginRunList` is done again on top.
     /// Nothing in the list is told of: notices come from events alone.
@@ -147,10 +171,12 @@ public final class HoardStore {
                 runsByID[id] = nil
             }
         }
-        for r in list.runs {
-            if !withSink, r.state != .ended, let held = runsByID[r.id],
+        for var r in list.runs {
+            if !withSink, r.state != .ended,
+               let held = runsByID[r.id] ?? r.runId.flatMap({ runsByID[$0] }),
                held.state == .running || held.state == .unknown {
-                continue
+                r.state = held.state
+                r.live = held.live
             }
             put(r)
         }
@@ -158,6 +184,7 @@ public final class HoardStore {
             switch step {
             case .run(let r): put(r)
             case .prune(let listed): prune(listed: listed)
+            case .readings(let runner): refreshLive(from: runner)
             }
         }
         sinceListAsked = nil

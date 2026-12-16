@@ -82,8 +82,9 @@ public final class HoardSession {
             // With no sink the stream sends no snapshot; this answer is
             // then the only Health there is. HoardStore ignores it once a
             // snapshot has come.
+            let asked = store.beginHealth()
             Task {
-                if let h = try? await c.health() { self.tell(self.store.applyHealth(h)) }
+                if let h = try? await c.health() { self.tell(self.store.applyHealth(h, asked: asked)) }
             }
         case .exited(let status, let reason, _):
             dropStream("allmyram serve exited with status \(status): \(reason)")

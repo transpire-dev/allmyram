@@ -182,7 +182,7 @@ import Testing
         // With no sink the stream says disconnected and sends no snapshot.
         try apply(Fixture.disconnected)
         let h = try Fixture.decode(Health.self, Fixture.health(verdict: "attention", problems: ["no sink"]))
-        store.applyHealth(h)
+        store.applyHealth(h, asked: store.beginHealth())
         #expect(store.health == h)
         #expect(store.isStale)
     }
@@ -190,20 +190,20 @@ import Testing
     @Test func takesHealthFromAGetOnlyWhileTheStreamGivesNone() throws {
         let wrong = try Fixture.decode(Health.self, Fixture.health(verdict: "wrong", problems: ["expired"]))
         // Before the first snapshot. The first verdict seen is not told of.
-        #expect(store.applyHealth(wrong).isEmpty)
+        #expect(store.applyHealth(wrong, asked: store.beginHealth()).isEmpty)
         #expect(store.verdict == .wrong)
         #expect(store.freshness == .waiting)
         // While the stream is open, a GET asked before a newer snapshot may
         // answer after it, so its answer is ignored.
         try apply(Fixture.snapshot(Fixture.health(verdict: "ok", problems: [])))
-        #expect(store.applyHealth(wrong).isEmpty)
+        #expect(store.applyHealth(wrong, asked: store.beginHealth()).isEmpty)
         #expect(store.verdict == .ok)
         try apply(Fixture.disconnected)
-        #expect(store.applyHealth(wrong).isEmpty)
+        #expect(store.applyHealth(wrong, asked: store.beginHealth()).isEmpty)
         #expect(store.verdict == .ok)
         // With serve lost, the answer of a new serve is the newest there is.
         store.serveLost("gone")
-        #expect(store.applyHealth(wrong) == [.verdictChanged(.wrong, problems: ["expired"])])
+        #expect(store.applyHealth(wrong, asked: store.beginHealth()) == [.verdictChanged(.wrong, problems: ["expired"])])
         #expect(store.verdict == .wrong)
     }
 
@@ -273,6 +273,47 @@ import Testing
         let live = try #require(store.runs.first?.live)
         #expect(live.seen.text == "2026-12-15T14:07:29.850000000Z")
         #expect(live.memoryBytes == 2_097_152)
+    }
+
+    @Test func ignoresAGetAskedBeforeASnapshotThatCameSince() throws {
+        // Asked, then a snapshot, then serve lost, then the answer.
+        let asked = store.beginHealth()
+        try apply(Fixture.snapshot(Fixture.health(verdict: "ok", problems: [])))
+        store.serveLost("gone")
+        let old = try Fixture.decode(Health.self, Fixture.health(verdict: "wrong", problems: ["expired"]))
+        #expect(store.applyHealth(old, asked: asked).isEmpty)
+        #expect(store.verdict == .ok)
+    }
+
+    @Test func healthWhoseSinkDidNotAnswerDropsNoRun() throws {
+        try apply(Fixture.runEvent(Fixture.runningElsewhere))
+        let h = Fixture.health(runners: [Fixture.runner("alpha", state: nil)])
+            .replacingOccurrences(of: #""answered":true"#, with: #""answered":false"#)
+        store.applyHealth(try Fixture.decode(Health.self, h), asked: store.beginHealth())
+        #expect(store.runs.map(\.id) == ["r-0000000000000001"])
+    }
+
+    @Test func readingsThatArriveWhileTheListIsAskedForWin() throws {
+        try apply(Fixture.snapshot())
+        store.beginRunList()
+        var r = Fixture.runner("alpha", state: "up", activeRunIds: ["r-0000000000000001"])
+        r = r.replacingOccurrences(of: "2026-12-15T14:06:59.850000000Z", with: "2026-12-15T14:09:00.000000000Z")
+        try apply(Fixture.runnerEvent(r))
+        let answered = Fixture.runList.replacingOccurrences(of: #""answered":false,"day_key_busy":true"#,
+                                                            with: #""answered":true,"day_key_busy":false"#)
+        store.applyRunList(try Fixture.decode(RunList.self, answered))
+        #expect(store.runs.first { $0.id == "r-0000000000000001" }?.live?.seen.text == "2026-12-15T14:09:00.000000000Z")
+    }
+
+    @Test func aListWithoutTheSinkKeepsARunningRunHeldByItsRunIdAlone() throws {
+        // Seen running through a heartbeat before the ledger had its key.
+        try apply(Fixture.runEvent(#"{"run_id":"r-1","runner":"alpha","state":"running","elsewhere":true,"live":{"seen":"2026-12-15T14:06:59.850000000Z","age_seconds":0.4,"memory_bytes":1,"cpu_seconds":1}}"#))
+        store.beginRunList()
+        store.applyRunList(try Fixture.decode(RunList.self, Self.noSinkList))
+        #expect(store.runs.map(\.id) == ["k1"])
+        #expect(store.runs[0].state == .running)
+        #expect(store.runs[0].live?.memoryBytes == 1)
+        #expect(store.runs[0].submitted != nil)
     }
 
     // MARK: notices
