@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -65,7 +66,10 @@ type eventHub struct {
 	mu       sync.Mutex
 	watching bool // the watch goroutine has been started
 	stopped  bool
-	viewers  map[*eventViewer]struct{}
+	viewers  map[*eventViewer]struct{} // the viewers events are queued for
+	// places counts the viewers whose connections are open or opening,
+	// dropped ones still closing included: the limit is on connections.
+	places   int
 	heldLine []byte // nil until the first snapshot
 	downLine []byte // the latest disconnected, until the stream is back
 }
@@ -114,27 +118,28 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer h.wg.Done()
+	defer h.leave(v)
 	// No options: compression stays off, so each message is one frame, and
 	// the library's Origin check passes the requests that reach here, which
 	// carry no Origin.
 	c, err := websocket.Accept(w, r, nil)
 	if err != nil { // Accept has answered the request
-		h.leave(v)
 		return
 	}
+	h.startWatch()
 	h.serve(c, v)
 }
 
 // join gives a new viewer its place, with what the hub holds to send
-// first, and starts the watch for the first viewer. The viewer must call
-// h.wg.Done when it has gone.
+// first, before the upgrade, so the events from then on are queued for it.
+// The viewer must call h.leave and then h.wg.Done when it has gone.
 func (h *eventHub) join() (*eventViewer, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.stopped {
 		return nil, errStopping
 	}
-	if len(h.viewers) >= h.maxViewers {
+	if h.places >= h.maxViewers {
 		return nil, errTooManyViewers
 	}
 	v := &eventViewer{queue: make(chan []byte, h.maxBehind), dropped: make(chan struct{})}
@@ -145,19 +150,37 @@ func (h *eventHub) join() (*eventViewer, error) {
 		v.first = append(v.first, h.downLine)
 	}
 	h.viewers[v] = struct{}{}
+	h.places++
 	h.wg.Add(1)
-	if !h.watching {
-		h.watching = true
-		h.wg.Add(1)
-		go h.watch()
-	}
 	return v, nil
 }
 
-// leave gives up v's place, if the hub has not already dropped it.
+// startWatch starts the watch for the first viewer whose upgrade
+// succeeded. The caller holds a count in h.wg, so adding to it is safe
+// even while stop waits.
+func (h *eventHub) startWatch() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.watching || h.stopped {
+		return
+	}
+	h.watching = true
+	h.wg.Add(1)
+	go h.watch()
+}
+
+// unfeed stops queuing events for v, if the hub has not already dropped it.
+func (h *eventHub) unfeed(v *eventViewer) {
+	h.mu.Lock()
+	delete(h.viewers, v)
+	h.mu.Unlock()
+}
+
+// leave gives up v's place once its connection is closed.
 func (h *eventHub) leave(v *eventViewer) {
 	h.mu.Lock()
 	delete(h.viewers, v)
+	h.places--
 	h.mu.Unlock()
 }
 
@@ -173,7 +196,7 @@ func (h *eventHub) watch() {
 		if err == nil {
 			err = errors.New("no error given")
 		}
-		fmt.Fprintf(h.warn, "allmyram serve: warning: the watch ended (%v); starting it again in %v\n", err, wait)
+		fmt.Fprintf(h.warn, "allmyram serve: warning: the watch ended (%s); starting it again in %v\n", oneLine(err), wait)
 		t := time.NewTimer(wait)
 		select {
 		case <-h.ctx.Done():
@@ -183,6 +206,11 @@ func (h *eventHub) watch() {
 		}
 		wait = min(wait*2, h.restartMax)
 	}
+}
+
+// oneLine is err's words on one line, for warn.
+func oneLine(err error) string {
+	return strings.Join(strings.Fields(err.Error()), " ")
 }
 
 // publish is the watch's out: it keeps what a new viewer needs from e and
@@ -284,7 +312,7 @@ func (h *eventHub) serve(c *websocket.Conn, v *eventViewer) {
 	case <-readEnded:
 	case <-silent:
 	}
-	h.leave(v)
+	h.unfeed(v)
 	close(quit)
 	select {
 	case <-v.dropped:
@@ -351,9 +379,12 @@ func discardMessages(c *websocket.Conn) {
 	}
 }
 
-// ping pings the viewer pingEvery after its last answer until quit (true),
-// or until a ping goes unanswered for silentAfter (false).
+// ping pings the viewer every pingEvery until quit (true), or until it has
+// been silentAfter since the viewer connected or last answered (false). A
+// ping waits for its answer, so one answered late is followed by the next
+// at once.
 func (h *eventHub) ping(c *websocket.Conn, quit <-chan struct{}) bool {
+	answered := time.Now()
 	t := time.NewTimer(h.pingEvery)
 	defer t.Stop()
 	for {
@@ -362,12 +393,14 @@ func (h *eventHub) ping(c *websocket.Conn, quit <-chan struct{}) bool {
 			return true
 		case <-t.C:
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), h.silentAfter)
+		sent := time.Now()
+		ctx, cancel := context.WithDeadline(context.Background(), answered.Add(h.silentAfter))
 		err := c.Ping(ctx)
 		cancel()
 		if err != nil {
 			return false
 		}
-		t.Reset(h.pingEvery)
+		answered = time.Now()
+		t.Reset(max(0, sent.Add(h.pingEvery).Sub(answered)))
 	}
 }

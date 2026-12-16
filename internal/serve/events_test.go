@@ -159,8 +159,16 @@ func (r *eventsRig) dial() *websocket.Conn {
 	return c
 }
 
-// viewerCount is how many viewers the hub holds.
+// viewerCount is how many viewers hold a place, connections still closing
+// included.
 func (h *eventHub) viewerCount() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.places
+}
+
+// fedCount is how many viewers the watch's events are queued for.
+func (h *eventHub) fedCount() int {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return len(h.viewers)
@@ -450,6 +458,41 @@ func TestEventsPings(t *testing.T) {
 	}
 }
 
+// A viewer that never answers is closed silentAfter after it connected,
+// not a ping interval later.
+func TestEventsSilentViewerClosedOnTime(t *testing.T) {
+	r := newEventsRig(t, func(h *eventHub) {
+		h.pingEvery = 200 * time.Millisecond
+		h.silentAfter = 400 * time.Millisecond
+	})
+	start := time.Now()
+	r.dial() // never read, so never answers
+	waitFor(t, "the silent viewer being closed", func() bool { return r.hub.viewerCount() == 0 })
+	if took := time.Since(start); took < 400*time.Millisecond || took > 550*time.Millisecond {
+		t.Errorf("the silent viewer was closed after %v; want about 400ms", took)
+	}
+}
+
+// A request that is no WebSocket starts no watch and holds no place.
+func TestEventsPlainRequestStartsNoWatch(t *testing.T) {
+	r := newEventsRig(t, nil)
+	resp, err := http.Get(r.srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode < 400 {
+		t.Errorf("a plain GET got %d; want refused", resp.StatusCode)
+	}
+	time.Sleep(20 * time.Millisecond)
+	if n := r.src.calls.Load(); n != 0 {
+		t.Errorf("%d watches after a plain GET; want none", n)
+	}
+	if n := r.hub.viewerCount(); n != 0 {
+		t.Errorf("%d viewers after a plain GET; want none", n)
+	}
+}
+
 // bigEvent is an event about 64 KiB long, so a few fill a socket's buffers.
 func bigEvent(i int) hoard.Event {
 	return disconnectedEvent(i%10, strings.Repeat("x", 64<<10))
@@ -460,7 +503,7 @@ func bigEvent(i int) hoard.Event {
 func fillStuckViewer(t *testing.T, r *eventsRig) time.Duration {
 	t.Helper()
 	var longest time.Duration
-	for i := 0; r.hub.viewerCount() > 0; i++ {
+	for i := 0; r.hub.fedCount() > 0; i++ {
 		if i == 5000 {
 			t.Fatal("5000 events and the stuck viewer is still held")
 		}
@@ -498,6 +541,24 @@ func TestEventsViewerFallingBehindClosed(t *testing.T) {
 	}
 }
 
+// A dropped viewer keeps its place until its connection is closed, so no
+// more than maxViewers connections are ever open.
+func TestEventsDroppedViewerHoldsItsPlace(t *testing.T) {
+	r := newEventsRig(t, func(h *eventHub) { h.maxViewers = 1 })
+	stuck := r.dial()
+	fillStuckViewer(t, r)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, resp, err := websocket.Dial(ctx, r.url, nil); err == nil || resp == nil || resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("a viewer while the dropped one closes: %v, %v; want 503", resp, err)
+	}
+	if st := readClose(t, stuck); st != websocket.StatusTryAgainLater {
+		t.Errorf("the dropped viewer closed with %v", st)
+	}
+	waitFor(t, "the dropped viewer's place freed", func() bool { return r.hub.viewerCount() == 0 })
+	r.dial()
+}
+
 // At most 16 viewers; the next is refused with 503 before any upgrade.
 func TestEventsSeventeenthViewerRefused(t *testing.T) {
 	r := newEventsRig(t, nil)
@@ -532,7 +593,7 @@ func TestEventsWatchRestarted(t *testing.T) {
 		h.restartMax = 20 * time.Millisecond
 	})
 	c := r.dial()
-	r.src.fail(t, errors.New("reading client.json: permission denied"))
+	r.src.fail(t, errors.New("reading client.json:\n\tpermission denied"))
 	<-r.src.ended
 	e := runnerEvent(0, runnerHealth("alpha", hoard.RunnerUp, 1))
 	r.src.emit(t, e) // waits for the second watch
@@ -608,7 +669,7 @@ func TestEventsNoGoroutinesLeak(t *testing.T) {
 		h := newEventHub(src)
 		h.warn = &lockedBuffer{}
 		h.pingEvery = 5 * time.Millisecond
-		h.silentAfter = 50 * time.Millisecond
+		h.silentAfter = 5 * time.Second // pings go unanswered, and no viewer is closed for it
 		srv := httptest.NewServer(http.HandlerFunc((&Server{events: h}).handleEvents))
 		defer srv.Close()
 		url := "ws" + strings.TrimPrefix(srv.URL, "http")
