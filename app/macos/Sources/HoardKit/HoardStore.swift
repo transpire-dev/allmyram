@@ -104,10 +104,17 @@ public final class HoardStore {
         case .disconnected(_, let error, let sink):
             freshness = .sinkLost(error: error, sink: sink)
             if sink?.laptopHasNoSink == true {
-                // The sink was removed: what it said of runs from elsewhere
-                // is no longer part of the picture. A sink merely lost
-                // keeps them, as they were when last known.
-                for (id, r) in runsByID where r.elsewhere { runsByID[id] = nil }
+                // The sink was removed: what only it said is no longer part
+                // of the picture, so runs from elsewhere go, and so do
+                // keyless runs not ended, which a ledger read in part may
+                // have left unmarked; a keyless ending attach recorded is
+                // the ledger's own. The list held had the sink's word, so
+                // it is no longer taken as one that did. A sink merely lost
+                // keeps all this, as it was when last known.
+                for (id, r) in runsByID where r.elsewhere || (r.key == nil && r.state != .ended) {
+                    runsByID[id] = nil
+                }
+                runsSink = nil
                 sortRuns()
             }
             return []

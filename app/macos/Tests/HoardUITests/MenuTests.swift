@@ -221,8 +221,13 @@ import Testing
         #expect(HoardOverview(p, clock).headline == [line])
         #expect(m.runnersHeading == "Runners")
         // The headline says why once; nothing below repeats it.
-        #expect(m.runningEmpty == "Nothing running here")
+        // A run just sent is started, not known to run: none is said to.
+        #expect(m.runningEmpty == "No run known to be running")
         #expect(HoardOverview(p, clock).sink == nil)
+        // Nor a sink row from a Health held from before the sink was removed.
+        let before = Fixtures.store(health: Fixtures.healthAllWell, runs: [])
+        before.apply(Fixtures.event("disconnected", #""error":"the laptop has no sink","sink":{"asked":false,"answered":false,"day_key_busy":false,"skipped":"the laptop has no sink"}"#))
+        #expect(HoardOverview(HoardPicture(health: before.health, runs: [], freshness: before.freshness, serve: ready), clock).sink == nil)
         // Its own shape.
         #expect(Symbols.all.filter { $0 == Symbols.noSink }.count == 1)
     }

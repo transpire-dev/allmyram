@@ -30,6 +30,18 @@ import Testing
         #expect(store.runs.map(\.id) == ["r-0000000000000001", "k-ended"])
         store.apply(try Fixture.decode(Event.self, Fixture.disconnected))
         #expect(store.runs.map(\.id) == ["k-ended"])
+        // The list held had the sink's word; a sink added later is asked.
+        #expect(store.runsSink == nil)
+    }
+
+    @Test func aLaptopFoundToHaveNoSinkDropsRunsKnownOnlyFromTheSink() throws {
+        // A ledger read in part leaves a run from elsewhere unmarked: no
+        // key, running. A keyless ending attach recorded is the ledger's.
+        let unmarked = #"{"run_id":"r-0000000000000002","runner":"alpha","state":"running","live":{"seen":"2026-12-15T14:06:59.850000000Z","age_seconds":0.4,"memory_bytes":1,"cpu_seconds":1}}"#
+        let attached = #"{"run_id":"r-0000000000000003","runner":"alpha","state":"ended","ended":"2026-12-15T13:10:00.000000000Z","end":{"state":"exited","reason":"Completed","exit_code":0,"from":"client"}}"#
+        _ = try applyList(Fixture.list(unmarked, attached))
+        store.apply(try Fixture.decode(Event.self, Fixture.disconnected))
+        #expect(store.runs.map(\.id) == ["r-0000000000000003"])
     }
 
     @Test func tellsOfARunHeldUnendedThatAListEnds() throws {
