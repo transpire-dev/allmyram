@@ -504,7 +504,8 @@ sink's events alone.
 `watch` never prompts for Touch ID. It takes the day-key lock only to
 refresh the client certificate before each connection to the sink, and
 does not hold it while the stream is open, so `run`, `runs` and `hoard`
-work beside it. It runs until it is interrupted (Ctrl-C or SIGTERM) or the
+work beside it. When interrupted in the middle of writing a line, it gives
+the reader up to 1 second to take the line whole, then exits. It runs until it is interrupted (Ctrl-C or SIGTERM) or the
 reader of its output goes away. It finds that the reader has gone when it
 next writes an event, so with nothing to report it can keep running for a
 while after the reader has left; a sink's heartbeats arrive about every 30
@@ -513,7 +514,7 @@ seconds.
 | Exit | Meaning |
 |---|---|
 | 0 | interrupted, or the output was closed (such as `| head` ending) |
-| 1 | the laptop's own files could not be read, such as a missing `client.json`, or the output could not be written for another reason; `allmyram watch:` and the reason are on stderr |
+| 1 | the client config (`client.json`) cannot be read, or the output cannot be written for a reason other than a closed reader; `allmyram watch:` and the reason are on stderr. A ledger that cannot be read does not end the command: it is reported once on standard error and the command carries on with the sink's events |
 | 2 | a usage error |
 
 ## `allmyram sink-query`

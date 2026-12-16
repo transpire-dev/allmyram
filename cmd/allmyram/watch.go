@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"allmyram.org/internal/hoard"
 )
@@ -42,25 +43,8 @@ func runWatch(args []string, stdout, stderr io.Writer) int {
 // watchUntil prints h's events to stdout until ctx ends or stdout closes
 // (both exit 0), or stdout fails or h's files cannot be read (exit 1).
 func watchUntil(ctx context.Context, h *hoard.Hoard, stdout, stderr io.Writer) int {
-	print := watchPrinter(stdout)
 	var writeErr error
-	// Watch cannot interrupt a blocked out, and a stdout nobody reads can
-	// block a write for good. The write therefore runs on its own
-	// goroutine, which is abandoned when ctx ends; the process is ending.
-	out := func(e hoard.Event) error {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		done := make(chan error, 1)
-		go func() { done <- print(e) }()
-		select {
-		case err := <-done:
-			writeErr = err
-			return err
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	}
+	out := interruptibleOut(ctx, watchPrinter(stdout), watchWriteGrace, &writeErr)
 	err := h.Watch(ctx, out, stderr)
 	switch {
 	case ctx.Err() != nil, errors.Is(writeErr, syscall.EPIPE), errors.Is(writeErr, io.ErrClosedPipe):
@@ -85,5 +69,37 @@ func watchPrinter(w io.Writer) func(hoard.Event) error {
 		}
 		_, err = w.Write(append(b, '\n'))
 		return err
+	}
+}
+
+// watchWriteGrace is how long an interrupted watch waits for the line it is
+// writing, so a reader that is reading gets the line whole.
+const watchWriteGrace = time.Second
+
+// interruptibleOut is an out function for hoard.Watch that returns when ctx
+// ends, which Watch needs, since a write to a stdout nobody reads can block
+// for good. The write runs on its own goroutine. When ctx ends mid-write, out
+// waits up to grace for it, then abandons it; the process is ending. A
+// failed write is saved in *writeErr.
+func interruptibleOut(ctx context.Context, write func(hoard.Event) error, grace time.Duration, writeErr *error) func(hoard.Event) error {
+	return func(e hoard.Event) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		done := make(chan error, 1)
+		go func() { done <- write(e) }()
+		select {
+		case err := <-done:
+			*writeErr = err
+			return err
+		case <-ctx.Done():
+			t := time.NewTimer(grace)
+			defer t.Stop()
+			select {
+			case <-done:
+			case <-t.C:
+			}
+			return ctx.Err()
+		}
 	}
 }

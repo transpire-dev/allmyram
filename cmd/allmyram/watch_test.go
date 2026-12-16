@@ -4,6 +4,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -211,5 +212,69 @@ func TestUsageListsWatch(t *testing.T) {
 	run(nil, nil, &bytes.Buffer{}, &errOut)
 	if want := "watch              print the hoard as it changes, one JSON event a line"; !strings.Contains(errOut.String(), want) {
 		t.Errorf("usage lacks %q:\n%s", want, errOut.String())
+	}
+}
+
+func bigEvent() hoard.Event {
+	return hoard.Event{Type: hoard.EventDisconnected, Error: strings.Repeat("x", 1<<20)}
+}
+
+func TestWatchInterruptedMidWriteDeliversTheLineWhole(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	defer w.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	var werr error
+	out := interruptibleOut(ctx, watchPrinter(w), 5*time.Second, &werr)
+	got := make(chan []byte, 1)
+	returned := make(chan error, 1)
+	go func() { returned <- out(bigEvent()) }()
+	time.Sleep(100 * time.Millisecond) // the write is blocked on the full pipe
+	cancel()
+	go func() {
+		// The reader starts reading after the cancel.
+		time.Sleep(100 * time.Millisecond)
+		b, _ := bufio.NewReader(r).ReadBytes('\n')
+		got <- b
+	}()
+	select {
+	case err := <-returned:
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("out = %v, want context.Canceled", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("out did not return")
+	}
+	b := <-got
+	if !bytes.HasSuffix(b, []byte("\n")) || json.Unmarshal(b, new(hoard.Event)) != nil {
+		t.Errorf("read %d bytes that are not one whole JSON line", len(b))
+	}
+}
+
+func TestWatchInterruptedWithAStalledReaderReturnsAfterTheGrace(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	defer w.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	var werr error
+	out := interruptibleOut(ctx, watchPrinter(w), 300*time.Millisecond, &werr)
+	returned := make(chan error, 1)
+	go func() { returned <- out(bigEvent()) }()
+	time.Sleep(100 * time.Millisecond)
+	start := time.Now()
+	cancel()
+	select {
+	case <-returned:
+		if d := time.Since(start); d < 250*time.Millisecond || d > 2*time.Second {
+			t.Errorf("returned after %v, want about the 300ms grace", d)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("out stayed blocked on a stalled reader")
 	}
 }
