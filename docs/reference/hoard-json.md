@@ -231,7 +231,7 @@ event.
   so a viewer following rule 2 below keeps it. A run of this laptop's
   whose ledger lines `watch` does not hold gets no `run` event while
   `watch` remembers its run ID, though a runner's `active_runs` may list
-  it. `watch` learns every run ID from the whole ledger when it starts and
+  it. `watch` learns the run IDs of every ledger line it can read when it starts, and
   holds the lines of the last 8 days, and keeps the lines of a run last
   sent live, or still listed by a heartbeat it holds, past those 8 days.
 - A `run` event has the fields `runs --json` would give that run at that
