@@ -130,7 +130,7 @@ Check in this order, and change one thing at a time:
 
 ## Not built: do not plan around these
 
-Automatic runner choice, listing or finding your runs, labels or job kinds, history of what a job used, returning files, secrets, building an image from a Dockerfile, stdin or a shell in a job, long-lived services, pads on a Mac runner. If a plan needs one of these, say so and choose another way.
+Automatic runner choice, labels or job kinds, returning files, secrets, building an image from a Dockerfile, stdin or a shell in a job, long-lived services, pads on a Mac runner. If a plan needs one of these, say so and choose another way.
 
 ## Common mistakes
 
