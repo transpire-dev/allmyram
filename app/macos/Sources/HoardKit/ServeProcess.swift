@@ -1,0 +1,338 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
+import Foundation
+import Synchronization
+
+/// How to start `allmyram serve`.
+public struct ServeConfiguration: Sendable {
+    /// The `allmyram` binary; nil to look for it on `searchPath`.
+    public var executable: URL?
+    /// The directories to look in, `:`-separated; nil for this process's
+    /// `PATH`. An app started from the Finder has a short `PATH`, so the
+    /// owner may need to set `executable`.
+    public var searchPath: String?
+    /// Given to `serve` as `--config`; nil for its default.
+    public var configPath: String?
+    /// The child's environment; nil for this process's.
+    public var environment: [String: String]?
+    /// How long `serve` may take to print its ready line before it is
+    /// stopped and started again.
+    public var readyTimeout: Duration
+    public var backoff: Backoff
+
+    public init(executable: URL? = nil, searchPath: String? = nil, configPath: String? = nil,
+                environment: [String: String]? = nil, readyTimeout: Duration = .seconds(10),
+                backoff: Backoff = Backoff()) {
+        self.executable = executable
+        self.searchPath = searchPath
+        self.configPath = configPath
+        self.environment = environment
+        self.readyTimeout = readyTimeout
+        self.backoff = backoff
+    }
+}
+
+/// How long to wait before trying again: `initial`, doubling up to
+/// `maximum`, and from `initial` again after an attempt that lasted at
+/// least `resetAfter`, as `watch` backs off.
+public struct Backoff: Sendable, Hashable {
+    public var initial: Duration
+    public var maximum: Duration
+    public var resetAfter: Duration
+
+    public init(initial: Duration = .seconds(1), maximum: Duration = .seconds(30), resetAfter: Duration = .seconds(30)) {
+        self.initial = initial
+        self.maximum = maximum
+        self.resetAfter = resetAfter
+    }
+
+    /// The wait after an attempt that lasted `lasted`, the wait before it
+    /// having been `previous` (nil for the first).
+    public func next(after previous: Duration?, lasted: Duration) -> Duration {
+        guard let previous, lasted < resetAfter else { return initial }
+        return min(previous * 2, maximum)
+    }
+}
+
+/// What the `serve` child is doing.
+public enum ServeUpdate: Sendable, Hashable {
+    /// Started; waiting for its ready line.
+    case starting(executable: String)
+    /// Listening; talk to it with `APIClient(ready:)`.
+    case ready(Ready)
+    /// A line it wrote on stderr: a warning.
+    case warning(String)
+    /// It ended, or was stopped for giving no ready line; it is started
+    /// again after `restartIn`.
+    case exited(status: Int32, reason: String, restartIn: Duration)
+    /// It cannot be started at all, as when `allmyram` is not found. It is
+    /// not tried again until `start` is called again.
+    case failed(String)
+}
+
+/// Runs `allmyram serve` as a child, as the serve contract says: with a
+/// pipe as its standard input, so it exits when this process does, even
+/// killed; reading its one ready line; and starting it again with backoff
+/// when it dies.
+public actor ServeProcess {
+    private let configuration: ServeConfiguration
+    private var supervisor: Task<Void, Never>?
+    private var child: Child?
+    private var continuation: AsyncStream<ServeUpdate>.Continuation?
+
+    public init(_ configuration: ServeConfiguration) {
+        self.configuration = configuration
+    }
+
+    /// Starts `serve` and gives what it does. A second call stops the
+    /// first's child and stream.
+    public func start() -> AsyncStream<ServeUpdate> {
+        stopSupervisor()
+        let (stream, continuation) = AsyncStream<ServeUpdate>.makeStream()
+        self.continuation = continuation
+        supervisor = Task { await self.supervise(continuation) }
+        return stream
+    }
+
+    /// Stops `serve`: closes its standard input, which the contract says
+    /// ends it, and after 2 seconds sends SIGTERM, after 2 more SIGKILL.
+    /// Returns once it has exited.
+    public func stop() async {
+        let c = child
+        stopSupervisor()
+        if let c { await c.stop() }
+    }
+
+    private func stopSupervisor() {
+        supervisor?.cancel()
+        supervisor = nil
+        continuation?.finish()
+        continuation = nil
+        if let c = child {
+            // Closing stdin is enough; stop() waits, start() need not.
+            c.closeInput()
+        }
+        child = nil
+    }
+
+    /// The executable to run, or why there is none.
+    static func find(_ configuration: ServeConfiguration) -> Result<URL, ServeError> {
+        if let e = configuration.executable {
+            return FileManager.default.isExecutableFile(atPath: e.path)
+                ? .success(e) : .failure(.notExecutable(e.path))
+        }
+        let path = configuration.searchPath ?? ProcessInfo.processInfo.environment["PATH"] ?? ""
+        for dir in path.split(separator: ":") where !dir.isEmpty {
+            let candidate = URL(fileURLWithPath: String(dir)).appendingPathComponent("allmyram")
+            if FileManager.default.isExecutableFile(atPath: candidate.path) { return .success(candidate) }
+        }
+        return .failure(.notFound(path))
+    }
+
+    private func supervise(_ out: AsyncStream<ServeUpdate>.Continuation) async {
+        let executable: URL
+        switch Self.find(configuration) {
+        case .success(let e): executable = e
+        case .failure(let e):
+            out.yield(.failed(e.description))
+            out.finish()
+            return
+        }
+        var wait: Duration?
+        while !Task.isCancelled {
+            let began = ContinuousClock.now
+            let c: Child
+            do {
+                c = try Child(executable: executable, configuration: configuration, warnings: { out.yield(.warning($0)) })
+            } catch {
+                out.yield(.failed("could not start \(executable.path): \(error.localizedDescription)"))
+                out.finish()
+                return
+            }
+            child = c
+            out.yield(.starting(executable: executable.path))
+
+            var reason: String
+            switch await c.waitForReady(timeout: configuration.readyTimeout) {
+            case .ready(let r):
+                out.yield(.ready(r))
+                reason = "it exited"
+            case .badLine(let line):
+                reason = "its first line was not a ready line: \(line.prefix(200))"
+                c.terminate()
+            case .timedOut:
+                reason = "it gave no ready line within \(configuration.readyTimeout)"
+                c.terminate()
+            case .exited:
+                reason = "it exited before it was ready"
+            }
+            guard let status = await c.exitStatus(), !Task.isCancelled else { return }
+            child = nil
+            let next = configuration.backoff.next(after: wait, lasted: ContinuousClock.now - began)
+            wait = next
+            out.yield(.exited(status: status, reason: reason, restartIn: next))
+            try? await Task.sleep(for: next)
+        }
+    }
+}
+
+public enum ServeError: Error, Hashable, CustomStringConvertible {
+    case notFound(String)
+    case notExecutable(String)
+
+    public var description: String {
+        switch self {
+        case .notFound(let path): "allmyram was not found on the PATH (\(path)); set its path in the settings"
+        case .notExecutable(let path): "\(path) is not an executable file"
+        }
+    }
+}
+
+/// One `allmyram serve` process.
+private final class Child: Sendable {
+    enum Start: Sendable { case ready(Ready), badLine(String), timedOut, exited }
+
+    private let process: Process
+    private let input: Pipe
+    private let output: Pipe
+    private let exit = ExitLatch()
+
+    init(executable: URL, configuration: ServeConfiguration, warnings: @escaping @Sendable (String) -> Void) throws {
+        let p = Process()
+        p.executableURL = executable
+        var args = ["serve"]
+        if let c = configuration.configPath { args += ["--config", c] }
+        p.arguments = args
+        if let env = configuration.environment { p.environment = env }
+        input = Pipe()
+        output = Pipe()
+        let errors = Pipe()
+        // The child holds the only read end of this pipe and this process
+        // the only write end, so the child sees end of file on stdin when
+        // this process ends, however it ends.
+        p.standardInput = input
+        p.standardOutput = output
+        p.standardError = errors
+        let exit = self.exit
+        p.terminationHandler = { p in exit.set(p.terminationStatus) }
+        process = p
+        try p.run()
+        // Not ours to read: the child's ends of the pipes.
+        try? input.fileHandleForReading.close()
+        try? output.fileHandleForWriting.close()
+        try? errors.fileHandleForWriting.close()
+        Task.detached {
+            do {
+                for try await line in errors.fileHandleForReading.bytes.lines { warnings(line) }
+            } catch {}
+        }
+    }
+
+    func waitForReady(timeout: Duration) async -> Start {
+        let output = self.output
+        return await withTaskGroup(of: Start.self) { g in
+            g.addTask {
+                // The ready line is the first and only line on stdout.
+                do {
+                    for try await line in output.fileHandleForReading.bytes.lines {
+                        if let r = try? HoardJSON.decode(Ready.self, from: Data(line.utf8)) {
+                            return .ready(r)
+                        }
+                        return .badLine(line)
+                    }
+                } catch {}
+                return .exited
+            }
+            g.addTask {
+                try? await Task.sleep(for: timeout)
+                return .timedOut
+            }
+            let first = await g.next() ?? .timedOut
+            g.cancelAll()
+            if case .timedOut = first {
+                // The reader is still blocked on the pipe; ending the child
+                // ends it with end of file. A serve that has not answered
+                // in this long is not trusted to heed SIGTERM.
+                self.kill()
+            }
+            return first
+        }
+    }
+
+    /// The child's exit status once it has exited; nil if the waiting task
+    /// is cancelled first.
+    func exitStatus() async -> Int32? {
+        await exit.wait()
+    }
+
+    func closeInput() {
+        try? input.fileHandleForWriting.close()
+    }
+
+    func terminate() {
+        if process.isRunning { process.terminate() }
+    }
+
+    func kill() {
+        if process.isRunning { Darwin.kill(process.processIdentifier, SIGKILL) }
+    }
+
+    func stop() async {
+        closeInput()
+        for (wait, signal) in [(Duration.seconds(2), SIGTERM), (.seconds(2), SIGKILL)] {
+            if await exited(within: wait) { return }
+            if process.isRunning { Darwin.kill(process.processIdentifier, signal) }
+        }
+        _ = await exitStatus()
+    }
+
+    private func exited(within wait: Duration) async -> Bool {
+        await withTaskGroup(of: Bool.self) { g in
+            g.addTask { await self.exitStatus() != nil }
+            g.addTask { try? await Task.sleep(for: wait); return false }
+            let first = await g.next() ?? false
+            g.cancelAll()
+            return first
+        }
+    }
+}
+
+/// A child's exit status, set once, for any number of waiters.
+private final class ExitLatch: Sendable {
+    private struct State {
+        var status: Int32?
+        var waiters: [UUID: CheckedContinuation<Int32?, Never>] = [:]
+    }
+
+    private let state = Mutex(State())
+
+    var value: Int32? { state.withLock { $0.status } }
+
+    func set(_ status: Int32) {
+        let waiters = state.withLock { st in
+            st.status = status
+            defer { st.waiters = [:] }
+            return Array(st.waiters.values)
+        }
+        for w in waiters { w.resume(returning: status) }
+    }
+
+    /// The status once set, or nil if the waiting task is cancelled first.
+    func wait() async -> Int32? {
+        let id = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { (c: CheckedContinuation<Int32?, Never>) in
+                let now: Int32?? = state.withLock { st in
+                    if let s = st.status { return .some(s) }
+                    if Task.isCancelled { return .some(nil) }
+                    st.waiters[id] = c
+                    return nil
+                }
+                if let now { c.resume(returning: now) }
+            }
+        } onCancel: {
+            state.withLock { $0.waiters.removeValue(forKey: id) }?.resume(returning: nil)
+        }
+    }
+}

@@ -1,0 +1,130 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
+import Foundation
+import Testing
+@testable import HoardKit
+
+@Suite struct BackoffTests {
+    @Test func doublesUpToTheMostAndStartsAgainAfterALongAttempt() {
+        let b = Backoff()
+        var wait: Duration? = nil
+        var waits: [Duration] = []
+        for _ in 0..<7 {
+            let w = b.next(after: wait, lasted: .seconds(1))
+            waits.append(w)
+            wait = w
+        }
+        #expect(waits == [.seconds(1), .seconds(2), .seconds(4), .seconds(8), .seconds(16), .seconds(30), .seconds(30)])
+        #expect(b.next(after: .seconds(30), lasted: .seconds(30)) == .seconds(1))
+        #expect(b.next(after: .seconds(30), lasted: .seconds(29)) == .seconds(30))
+    }
+}
+
+func isReady(_ u: ServeUpdate) -> Bool { if case .ready = u { true } else { false } }
+func isExited(_ u: ServeUpdate) -> Bool { if case .exited = u { true } else { false } }
+func readyOf(_ u: ServeUpdate) -> Ready? { if case .ready(let r) = u { r } else { nil } }
+
+@Suite(.serialized) struct ServeProcessTests {
+    @Test func startsServeWithItsConfigAndReadsTheReadyLine() async throws {
+        let sc = Scenario()
+        let p = ServeProcess(try sc.configuration())
+        let updates = Collector(await p.start())
+        let (u, _) = try await updates.wait(for: isReady)
+        let ready = try #require(readyOf(u))
+        #expect(ready.version == "fake")
+        #expect(ready.listen.hasPrefix("127.0.0.1:"))
+        #expect(!ready.token.isEmpty)
+        let log = try await FakeControl(ready: ready).log()
+        #expect(log.args == ["serve", "--config", sc.configFile.path])
+        try await updates.wait { $0 == .warning("fakeserve: a warning on stderr, as serve gives") }
+        if case .starting(let e) = updates.all.first { #expect(e.hasSuffix("/fakeserve")) } else {
+            Issue.record("the first update was not starting: \(updates.all)")
+        }
+        await p.stop()
+    }
+
+    @Test func findsAllmyramOnTheSearchPath() throws {
+        let dir = Scenario().dir
+        let bin = dir.appendingPathComponent("allmyram")
+        try FileManager.default.copyItem(at: try GoBuild.fakeserve, to: bin)
+        let found = ServeProcess.find(ServeConfiguration(searchPath: "/nonexistent:\(dir.path)"))
+        #expect(try found.get().path == bin.path)
+    }
+
+    @Test func saysSoAndStopsWhenAllmyramIsNotFound() async throws {
+        let empty = Scenario().dir
+        let p = ServeProcess(ServeConfiguration(searchPath: empty.path))
+        var all: [ServeUpdate] = []
+        for await u in await p.start() { all.append(u) }
+        #expect(all.count == 1)
+        guard case .failed(let why) = all.first else { Issue.record("not failed: \(all)"); return }
+        #expect(why.contains("allmyram was not found on the PATH (\(empty.path))"))
+    }
+
+    @Test func startsServeAgainWhenItDies() async throws {
+        let p = ServeProcess(try Scenario().configuration())
+        let updates = Collector(await p.start())
+        let (u, i) = try await updates.wait(for: isReady)
+        let first = try #require(readyOf(u))
+        try await FakeControl(ready: first).exit(status: 3)
+        let (exited, j) = try await updates.wait(after: i + 1, for: isExited)
+        #expect(exited == .exited(status: 3, reason: "it exited", restartIn: .milliseconds(50)))
+        let (again, _) = try await updates.wait(after: j + 1, for: isReady)
+        let second = try #require(readyOf(again))
+        #expect(second.token != first.token)
+        // A new process: it has seen only this request.
+        #expect(try await FakeControl(ready: second).log().requests.map(\.path) == ["/fake/log"])
+        await p.stop()
+    }
+
+    @Test func backsOffWhileServeKeepsDyingBeforeItIsReady() async throws {
+        var sc = Scenario()
+        sc.exitBeforeReady = 1
+        let p = ServeProcess(try sc.configuration(backoff: Backoff(initial: .milliseconds(20), maximum: .milliseconds(80))))
+        let updates = Collector(await p.start())
+        try await updates.wait { u in updates.all.filter(isExited).count >= 4 }
+        await p.stop()
+        let waits = updates.all.compactMap { u -> Duration? in
+            if case .exited(1, "it exited before it was ready", let d) = u { d } else { nil }
+        }
+        #expect(Array(waits.prefix(4)) == [.milliseconds(20), .milliseconds(40), .milliseconds(80), .milliseconds(80)])
+        let starts = try String(contentsOf: sc.startsFile, encoding: .utf8).split(separator: "\n").count
+        #expect(starts >= 4)
+    }
+
+    @Test func startsAgainWhenTheFirstLineIsNotAReadyLine() async throws {
+        var sc = Scenario()
+        sc.readyLine = "hello"
+        let p = ServeProcess(try sc.configuration())
+        let updates = Collector(await p.start())
+        let (u, _) = try await updates.wait(for: isExited)
+        guard case .exited(_, let reason, _) = u else { return }
+        #expect(reason == "its first line was not a ready line: hello")
+        await p.stop()
+    }
+
+    @Test func startsAgainWhenServeGivesNoReadyLineInTime() async throws {
+        var sc = Scenario()
+        sc.noReady = true
+        let p = ServeProcess(try sc.configuration(readyTimeout: .milliseconds(300)))
+        let updates = Collector(await p.start())
+        let (u, _) = try await updates.wait(for: isExited)
+        guard case .exited(let status, let reason, _) = u else { return }
+        #expect(reason == "it gave no ready line within 0.3 seconds")
+        #expect(status == 9) // killed
+        await p.stop()
+    }
+
+    @Test func stopEndsServeByClosingItsInput() async throws {
+        let p = ServeProcess(try Scenario().configuration())
+        let updates = Collector(await p.start())
+        let ready = try #require(readyOf(try await updates.wait(for: isReady).0))
+        let began = ContinuousClock.now
+        await p.stop()
+        // Well under the 2 s after which stop sends SIGTERM.
+        #expect(ContinuousClock.now - began < .seconds(1.5))
+        await #expect(throws: (any Error).self) { try await FakeControl(ready: ready).log() }
+        #expect(!updates.all.contains(where: isExited))
+    }
+}

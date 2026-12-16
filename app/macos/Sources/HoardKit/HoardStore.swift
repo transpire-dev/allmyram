@@ -45,6 +45,9 @@ public final class HoardStore {
     /// over the list when it comes, since the list was asked for before.
     @ObservationIgnored private var sinceListAsked: [StreamStep]?
 
+    /// A snapshot has come since the store began or `serve` was lost.
+    @ObservationIgnored private var snapshotSinceServeLost = false
+
     private enum StreamStep {
         case run(Run)
         /// A snapshot's rule 2, by the run IDs its runners list.
@@ -59,6 +62,7 @@ public final class HoardStore {
         switch event {
         case .snapshot(_, let h):
             freshness = .live
+            snapshotSinceServeLost = true
             return takeHealth(h)
         case .runner(_, let r):
             // Rule 3. serve sends a snapshot first, so health is set; a
@@ -89,15 +93,15 @@ public final class HoardStore {
     }
 
     /// Takes a whole `Health` from `GET /v1/hoard`, only while the stream
-    /// gives none: before its first snapshot, or with `serve` lost. While
-    /// the stream is open its events are newer than any answer, which may
-    /// have been asked for before them, so the answer is ignored.
+    /// has given none: before its first snapshot, or after `serve` was lost
+    /// and before the new one's. Once a snapshot has come its events are
+    /// newer than any answer, which may have been asked for before them, so
+    /// the answer is ignored. A stream with no sink sends `disconnected`
+    /// and no snapshot, so then the answer is the only `Health` there is.
     @discardableResult
     public func applyHealth(_ h: Health) -> [Notice] {
-        switch freshness {
-        case .waiting, .serveLost: return takeHealth(h)
-        case .live, .sinkLost: return []
-        }
+        guard !snapshotSinceServeLost else { return [] }
+        return takeHealth(h)
     }
 
     /// Rule 2, and the verdict's notice.
@@ -114,6 +118,12 @@ public final class HoardStore {
     /// while it is asked for is done again over the list.
     public func beginRunList() {
         sinceListAsked = []
+    }
+
+    /// Call when `GET /v1/runs` failed, so the store stops keeping what
+    /// the stream changes for a list that will not come.
+    public func abandonRunList() {
+        sinceListAsked = nil
     }
 
     /// Takes a run list from `GET /v1/runs`. Each of its runs replaces the
@@ -159,6 +169,7 @@ public final class HoardStore {
     /// The app lost `serve` or its event stream.
     public func serveLost(_ reason: String) {
         freshness = .serveLost(reason)
+        snapshotSinceServeLost = false
     }
 
     /// Rules 4 and 6: replace by identity, or add, or drop a run from

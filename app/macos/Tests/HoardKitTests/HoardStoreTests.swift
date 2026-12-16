@@ -178,6 +178,15 @@ import Testing
         #expect(try apply(Fixture.runEvent(ended)).count == 1)
     }
 
+    @Test func takesHealthFromAGetWhenTheStreamHasNoSinkToSnapshot() throws {
+        // With no sink the stream says disconnected and sends no snapshot.
+        try apply(Fixture.disconnected)
+        let h = try Fixture.decode(Health.self, Fixture.health(verdict: "attention", problems: ["no sink"]))
+        store.applyHealth(h)
+        #expect(store.health == h)
+        #expect(store.isStale)
+    }
+
     @Test func takesHealthFromAGetOnlyWhileTheStreamGivesNone() throws {
         let wrong = try Fixture.decode(Health.self, Fixture.health(verdict: "wrong", problems: ["expired"]))
         // Before the first snapshot. The first verdict seen is not told of.
