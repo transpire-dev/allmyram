@@ -42,12 +42,13 @@ func settle(_ ready: () -> Bool, sourceLocation: SourceLocation = #_sourceLocati
         #expect(m.jsonNotice == nil)
     }
 
-    // The time limit fails a second click that asks again, which would
-    // wait on the closed gate.
-    @Test(.timeLimit(.minutes(1))) func copyAsJSONIsDisabledWhileServeIsAsked() async {
+    @Test func copyAsJSONIsDisabledWhileServeIsAsked() async {
         let gate = Gate()
         let api = FixedActions(runJSONBody: #"{"key":"k-fail"}"#)
+        // Only the first request waits: a second click that asked again
+        // would be answered at once and fail the checks below.
         api.gate = gate
+        api.gateCount = 1
         let m = RunDetailModel(runID: "k-fail", actions: { api })
         let failed = run(Fixtures.runFailed)
         let asking = Task { await m.runJSON(for: failed) }

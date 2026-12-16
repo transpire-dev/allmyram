@@ -219,6 +219,9 @@ public struct RunDetailView: View {
                 }
                 Spacer(minLength: 0)
                 ActionButton(detail.copyJSONControls(for: run), iconOnly: true) {
+                    // A click queued before the button was disabled takes
+                    // no ticket, which would void the copy under way.
+                    guard detail.copyJSONControls(for: run).enabled else { return }
                     let ticket = Clipboard.ticket()
                     if let text = await detail.runJSON(for: run) { Clipboard.put(text, ticket) }
                 }

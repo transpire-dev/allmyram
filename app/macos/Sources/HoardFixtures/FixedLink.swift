@@ -37,8 +37,10 @@ public final class FixedActions: RunActions, @unchecked Sendable {
     /// While set, each output and run JSON request waits for it to open,
     /// so a test can see what is shown while one is under way.
     public var gate: Gate?
-    /// How many requests are answered before the gate holds them.
+    /// How many requests are answered before the gate holds them, and how
+    /// many it holds; those after are answered at once.
     public var gateFrom = 0
+    public var gateCount = Int.max
     private var requests = 0
     public private(set) var asked: [OutputCursor] = []
     public private(set) var askedJSON: [String] = []
@@ -66,7 +68,7 @@ public final class FixedActions: RunActions, @unchecked Sendable {
 
     private func held() async {
         requests += 1
-        if requests > gateFrom { await gate?.wait() }
+        if requests > gateFrom, requests - gateFrom <= gateCount { await gate?.wait() }
     }
 
     public func cancel(_ id: String) async throws(APIError) -> CancelAnswer {
