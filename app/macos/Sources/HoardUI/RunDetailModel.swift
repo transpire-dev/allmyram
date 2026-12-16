@@ -9,6 +9,23 @@ import Observation
 public protocol RunActions: Sendable {
     func output(_ id: String, from cursor: OutputCursor) async throws(APIError) -> OutputAnswer
     func cancel(_ id: String) async throws(APIError) -> CancelAnswer
+    /// The run as `GET /v1/runs/ID` gives it, its bytes as serve wrote them.
+    func runJSON(_ id: String) async throws(APIError) -> Data
+}
+
+/// A button that acts on the run: its words, symbol and tooltip.
+public struct ActionControls: Sendable, Hashable {
+    public var title: String
+    public var symbol: String
+    public var enabled: Bool
+    public var help: String
+
+    public init(title: String, symbol: String, enabled: Bool, help: String) {
+        self.title = title
+        self.symbol = symbol
+        self.enabled = enabled
+        self.help = help
+    }
 }
 
 extension APIClient: RunActions {}
@@ -102,6 +119,8 @@ public final class RunDetailModel {
     public private(set) var loading = false
     public private(set) var outputError: String?
     public private(set) var cancelState: CancelState = .idle
+    /// Save Output, for the pane and the run's window alike.
+    public let save: OutputSave
     /// For each stream, stderr or not, the end of its last frame that the
     /// next frame may finish: an escape sequence cut short, or a carriage
     /// return whose newline may come next; and the offset that next frame
@@ -121,6 +140,7 @@ public final class RunDetailModel {
     public init(runID: String, actions: @escaping @MainActor () -> (any RunActions)?) {
         self.runID = runID
         self.actions = actions
+        save = OutputSave(runID: runID, actions: actions)
     }
 
     /// Reads the next page of output: the first, or the one after the last
@@ -143,8 +163,14 @@ public final class RunDetailModel {
     /// Reads the first page when the run has output to ask for and none
     /// has been read; for when the pane first shows the run.
     public func loadFirstPage(for run: Run) async {
-        guard run.runId != nil, !run.elsewhere, pagesRead == 0, outputError == nil else { return }
-        await loadOutput(for: run)
+        // Not cancelled with the view that asked: the pane and the run's
+        // window share this model, and one may go while the other stays.
+        // Checked inside the task, so a page that arrived meanwhile is not
+        // followed by a second, unasked for.
+        await Task {
+            guard run.runId != nil, !run.elsewhere, pagesRead == 0, outputError == nil else { return }
+            await loadOutput(for: run)
+        }.value
     }
 
     /// Adds a page of output, joining frames of one stream that come in a
@@ -211,6 +237,82 @@ public final class RunDetailModel {
             return OutputControls(shows: false, title: "", enabled: false, note: note)
         }
         return OutputControls(shows: true, title: loading ? "Loading…" : title, enabled: !loading, note: note)
+    }
+
+    // MARK: copying
+
+    /// The output loaded here, as the job wrote it but without terminal
+    /// escapes: stdout and stderr in the order shown, with no labels.
+    public var loadedOutput: String { blocks.map(\.text).joined() }
+
+    /// Whether serve can be asked for the run's output: it has a run ID,
+    /// and was sent from this laptop.
+    public static func asksForOutput(_ run: Run) -> Bool {
+        run.runId != nil && !run.elsewhere
+    }
+
+    public var openWindowControls: ActionControls {
+        ActionControls(title: "Open in Window", symbol: Symbols.openWindow, enabled: true,
+                       help: "Open this run's output in a window of its own.")
+    }
+
+    public var copyOutputControls: ActionControls {
+        ActionControls(title: "Copy Output", symbol: Symbols.copy, enabled: !blocks.isEmpty,
+                       help: "Copy the output loaded here, as plain text. Save Output reads all of it.")
+    }
+
+    public enum JSONState: Sendable, Hashable {
+        case idle, reading
+        case failed(String)
+    }
+
+    public private(set) var jsonState: JSONState = .idle
+
+    /// The run's JSON to copy: the run as serve gives it, laid out for
+    /// reading with its keys and numbers as served. serve cannot give a
+    /// run sent from elsewhere, so that is the run Hoard holds, encoded
+    /// with sorted keys. Nil when it could not be read, as `jsonNotice`
+    /// then says, or while a read is under way.
+    public func runJSON(for run: Run) async -> String? {
+        guard jsonState != .reading else { return nil }
+        if run.elsewhere {
+            do {
+                let e = JSONEncoder()
+                e.keyEncodingStrategy = .convertToSnakeCase
+                e.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+                jsonState = .idle
+                return JSONText.indented(try e.encode(run))
+            } catch {
+                jsonState = .failed(String(describing: error))
+                return nil
+            }
+        }
+        guard let api = actions() else {
+            jsonState = .failed("allmyram serve is not running, so it cannot be asked for the run.")
+            return nil
+        }
+        jsonState = .reading
+        do {
+            let bytes = try await api.runJSON(runID)
+            jsonState = .idle
+            return JSONText.indented(bytes)
+        } catch {
+            jsonState = .failed(Self.words(error))
+            return nil
+        }
+    }
+
+    public func copyJSONControls(for run: Run) -> ActionControls {
+        let help = run.elsewhere
+            ? "Copy this run's details as JSON. It was sent from another machine, so allmyram serve cannot give it: this is what Hoard holds, with its keys sorted."
+            : "Copy this run's details as JSON, as allmyram serve gives them."
+        return ActionControls(title: "Copy as JSON", symbol: Symbols.json, enabled: jsonState != .reading, help: help)
+    }
+
+    /// Why the last Copy as JSON failed, in serve's words.
+    public var jsonNotice: NoticeLine? {
+        guard case .failed(let words) = jsonState else { return nil }
+        return NoticeLine(Mark(Symbols.wrong, .wrong), "Could not copy the JSON: \(words)")
     }
 
     // MARK: cancel

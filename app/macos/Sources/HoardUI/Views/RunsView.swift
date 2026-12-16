@@ -150,6 +150,8 @@ public struct RunDetailView: View {
     let detail: RunDetailModel?
     let clock: ViewClock
     @State private var confirmingCancel = false
+    /// The height the details need, as last laid out.
+    @State private var fieldsHeight: CGFloat = 0
 
     public init(run: Run?, detail: RunDetailModel?, clock: ViewClock) {
         self.run = run
@@ -173,46 +175,26 @@ public struct RunDetailView: View {
 
     private func content(_ run: Run, _ detail: RunDetailModel, _ d: RunDetail) -> some View {
         let cancel = detail.cancelControls(for: run)
-        let output = detail.outputControls(for: run)
         return VStack(alignment: .leading, spacing: 0) {
-            header(d, cancel)
+            header(run, detail, d, cancel)
                 .padding(16)
             Divider()
-            VSplitView {
-                ScrollView {
-                    fields(d)
+            GeometryReader { pane in
+                VStack(spacing: 0) {
+                    // The details take the height they need, up to half
+                    // of what is below the header, and scroll beyond it.
+                    ScrollView {
+                        fields(d)
+                            .padding(16)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { fieldsHeight = $0 }
+                    }
+                    .frame(height: min(fieldsHeight, pane.size.height / 2))
+                    Divider()
+                    OutputSection(run: run, detail: detail, inWindow: false)
                         .padding(16)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .frame(maxHeight: .infinity, alignment: .top)
                 }
-                .frame(minHeight: 120, idealHeight: 260)
-
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Text("Output").font(.headline)
-                        Spacer()
-                        if output.shows {
-                            Button(output.title) { Task { await detail.loadOutput(for: run) } }
-                                .disabled(!output.enabled)
-                        }
-                    }
-                    if let note = output.note {
-                        Text(note)
-                            .foregroundStyle(.secondary)
-                            .textSelection(.enabled)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    if !detail.blocks.isEmpty {
-                        ScrollView {
-                            OutputView(blocks: detail.blocks)
-                        }
-                        .background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: .textBackgroundColor)))
-                        .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color(nsColor: .separatorColor)))
-                    } else {
-                        Spacer(minLength: 0)
-                    }
-                }
-                .padding(16)
-                .frame(minHeight: 160, idealHeight: 300, maxHeight: .infinity)
             }
         }
         .confirmationDialog(detail.cancelQuestion(for: run), isPresented: $confirmingCancel) {
@@ -223,7 +205,7 @@ public struct RunDetailView: View {
         }
     }
 
-    private func header(_ d: RunDetail, _ cancel: CancelControls) -> some View {
+    private func header(_ run: Run, _ detail: RunDetailModel, _ d: RunDetail, _ cancel: CancelControls) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 10) {
                 MarkImage(d.mark, size: 22)
@@ -235,10 +217,22 @@ public struct RunDetailView: View {
                     Text(d.summary).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 0)
+                ActionButton(detail.copyJSONControls(for: run), iconOnly: true) {
+                    // A click queued before the button was disabled takes
+                    // no ticket, which would void the copy under way.
+                    guard detail.copyJSONControls(for: run).enabled else { return }
+                    let ticket = Clipboard.ticket()
+                    if let text = await detail.runJSON(for: run) { Clipboard.put(text, ticket) }
+                }
                 if cancel.shows {
                     Button(cancel.title, role: .destructive) { confirmingCancel = true }
                         .disabled(!cancel.enabled)
                 }
+            }
+            if let n = detail.jsonNotice {
+                NoticeRow(n)
+                    .font(.callout)
+                    .textSelection(.enabled)
             }
             if let n = cancel.notice {
                 NoticeRow(n)
@@ -265,15 +259,26 @@ public struct RunDetailView: View {
                                     .foregroundStyle(.secondary)
                                     .frame(minWidth: 96, alignment: .trailing)
                                     .gridColumnAlignment(.trailing)
-                                Text(f.value)
-                                    .font(f.code ? .system(.body, design: .monospaced) : .body)
-                                    .textSelection(.enabled)
-                                    .fixedSize(horizontal: false, vertical: true)
+                                value(f)
                             }
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+extension RunDetailView {
+    @ViewBuilder
+    fileprivate func value(_ f: Field) -> some View {
+        let text = Text(f.value)
+            .font(f.code ? .system(.body, design: .monospaced) : .body)
+            .textSelection(.enabled)
+        if f.oneLine {
+            text.lineLimit(1).truncationMode(.middle).help(f.value)
+        } else {
+            text.fixedSize(horizontal: false, vertical: true)
         }
     }
 }

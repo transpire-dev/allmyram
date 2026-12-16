@@ -91,6 +91,21 @@ public struct APIClient: Sendable {
         try await get(["v1", "runs", id])
     }
 
+    /// The `run` member of `GET /v1/runs/ID`, its bytes as serve wrote
+    /// them, for a viewer that shows the JSON itself. The answer is read as
+    /// `run(_:)` reads it first, so a run that is not a Run is refused the
+    /// same way.
+    public func runJSON(_ id: String) async throws(APIError) -> Data {
+        let data = try await body(request(["v1", "runs", id]))
+        do {
+            _ = try HoardJSON.decode(RunAnswer.self, from: data)
+        } catch {
+            throw .badAnswer(String(describing: error))
+        }
+        guard let run = JSONText.member("run", of: data) else { throw .badAnswer("no run in the answer") }
+        return run
+    }
+
     /// `GET /v1/runs/ID/output`, one page from `cursor`. The next page
     /// starts at `answer.next(after: cursor)`, while `answer.more`.
     public func output(_ id: String, from cursor: OutputCursor = OutputCursor()) async throws(APIError) -> OutputAnswer {
@@ -151,6 +166,16 @@ public struct APIClient: Sendable {
     }
 
     private func send<T: Decodable>(_ r: URLRequest) async throws(APIError) -> T {
+        let data = try await body(r)
+        do {
+            return try HoardJSON.decode(T.self, from: data)
+        } catch {
+            throw .badAnswer(String(describing: error))
+        }
+    }
+
+    /// The body of a 200 answer; any other status throws with serve's words.
+    private func body(_ r: URLRequest) async throws(APIError) -> Data {
         let data: Data
         let response: URLResponse
         do {
@@ -164,11 +189,7 @@ public struct APIClient: Sendable {
                 ?? String(decoding: data.prefix(200), as: UTF8.self)
             throw .status(code, words)
         }
-        do {
-            return try HoardJSON.decode(T.self, from: data)
-        } catch {
-            throw .badAnswer(String(describing: error))
-        }
+        return data
     }
 }
 

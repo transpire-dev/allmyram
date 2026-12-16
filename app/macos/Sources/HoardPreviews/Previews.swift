@@ -124,6 +124,44 @@ struct Previews {
         scenes.append(Scene(name: "runs-failed-run", size: windowSize,
                             view: AnyView(HoardWindow(model: failed, clock: clock))))
 
+        // The detail pane's buttons, a key too long for one line, and a
+        // Copy as JSON that serve refused.
+        let longKey = Fixtures.runFailed.replacingOccurrences(
+            of: #""key":"k-fail""#, with: #""key":"3b18e512dba79e4c8300dd08aeb37f8e728b8dad-k-fail""#)
+        let refusing = FixedActions(pages: [Fixtures.decode(OutputAnswer.self, Fixtures.outputFirstPage)])
+        let actionsModel = appModel(Fixtures.store(health: Fixtures.healthAllWell,
+                                                   runs: Fixtures.runsAllWell.filter { $0 != Fixtures.runFailed } + [longKey]),
+                                    actions: refusing)
+        let longKeyID = "3b18e512dba79e4c8300dd08aeb37f8e728b8dad-k-fail"
+        actionsModel.runs.select(longKeyID)
+        if let d = actionsModel.runs.detail, let r = actionsModel.runs.selectedRun {
+            Task { _ = await d.runJSON(for: r) }
+        }
+        scenes.append(Scene(name: "runs-detail-actions", size: windowSize,
+                            view: AnyView(HoardWindow(model: actionsModel, clock: clock))))
+
+        // Save Output part-way: one page read, the next one asked for.
+        let saving = FixedActions(pages: [Fixtures.decode(OutputAnswer.self, Fixtures.outputFirstPage),
+                                          Fixtures.decode(OutputAnswer.self, Fixtures.outputSecondPage)])
+        saving.gate = Gate()
+        saving.gateFrom = 1
+        let savingModel = appModel(Fixtures.store(health: Fixtures.healthAllWell, runs: Fixtures.runsAllWell), actions: saving)
+        savingModel.runs.select("k-fail")
+        if let d = savingModel.runs.detail, let r = savingModel.runs.selectedRun {
+            d.take(Fixtures.decode(OutputAnswer.self, Fixtures.outputFirstPage))
+            Task { await d.save.save(to: URL(fileURLWithPath: "/nonexistent/example.log"), for: r) }
+        }
+        scenes.append(Scene(name: "runs-save-in-progress", size: windowSize,
+                            view: AnyView(HoardWindow(model: savingModel, clock: clock))))
+
+        // A run's own window, with two pages of its output read.
+        let windowModel = appModel(Fixtures.store(health: Fixtures.healthAllWell, runs: Fixtures.runsAllWell))
+        let runWindow = windowModel.runWindow("k-fail")
+        runWindow.detail.take(Fixtures.decode(OutputAnswer.self, Fixtures.outputFirstPage))
+        runWindow.detail.take(Fixtures.decode(OutputAnswer.self, Fixtures.outputSecondPage))
+        scenes.append(Scene(name: "run-window", size: CGSize(width: 900, height: 640),
+                            view: AnyView(RunWindowView(model: runWindow, clock: clock))))
+
         // Runs, with a running run selected: Cancel shows.
         let running = appModel(Fixtures.store(health: Fixtures.healthAllWell, runs: Fixtures.runsAllWell))
         running.runs.select("k-check")
@@ -164,9 +202,9 @@ struct Previews {
         return scenes
     }
 
-    static func appModel(_ store: HoardStore) -> AppModel {
+    static func appModel(_ store: HoardStore, actions: FixedActions? = nil) -> AppModel {
         let m = AppModel(store: store, settings: SettingsModel(path: "", environmentPATH: nil, home: "/nonexistent"),
-                         actions: { nil })
+                         actions: { actions })
         m.link = FixedLink.ready
         return m
     }

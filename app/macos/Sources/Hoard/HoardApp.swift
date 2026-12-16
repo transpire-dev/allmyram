@@ -27,6 +27,18 @@ struct HoardApp: App {
         }
         .defaultSize(width: 1280, height: 760)
 
+        // A run's output in a window of its own; one per run, as opening
+        // a value already shown brings its window forward.
+        WindowGroup(id: RunWindowModel.sceneID, for: String.self) { $id in
+            if let id {
+                RunWindowView(model: delegate.model.runWindow(id))
+                    .onDisappear { delegate.model.closeRunWindow(id) }
+            }
+        }
+        .defaultSize(width: 900, height: 640)
+        // No File › New Window: a run's window opens from its run.
+        .commandsRemoved()
+
         Settings {
             SettingsView(settings: delegate.model.settings)
         }

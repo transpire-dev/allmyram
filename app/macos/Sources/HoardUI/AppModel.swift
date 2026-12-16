@@ -45,6 +45,27 @@ public final class AppModel {
         weak var me: AppModel?
         self.runs = RunsModel(store: store, actions: actions ?? { me?.link?.client })
         me = self
+        runs.openDetail = { me?.runWindows[$0]?.detail }
+    }
+
+    /// The model of each run's open window, by the run's ID.
+    @ObservationIgnored private var runWindows: [String: RunWindowModel] = [:]
+
+    /// The model for a run's window: the same each time while the window
+    /// is open, so asking again shows what it has. It shares the pane's
+    /// output when the pane shows that run.
+    public func runWindow(_ id: String) -> RunWindowModel {
+        if let w = runWindows[id] { return w }
+        let detail = runs.detail?.runID == id ? runs.detail! : runs.newDetail(id)
+        let w = RunWindowModel(runID: id, detail: detail, store: store)
+        runWindows[id] = w
+        return w
+    }
+
+    /// The run's window closed.
+    public func closeRunWindow(_ id: String) {
+        if let w = runWindows[id] { runs.keepWhileSaving(w.detail) }
+        runWindows[id] = nil
     }
 
     public var serve: ServeCondition {

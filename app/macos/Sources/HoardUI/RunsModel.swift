@@ -37,12 +37,33 @@ public final class RunsModel {
         self.actions = actions
     }
 
+    /// The detail of a run's open window, if it has one, for the pane to
+    /// share.
+    @ObservationIgnored var openDetail: (@MainActor (String) -> RunDetailModel?)?
+
     /// Selects a run, or none; a new run gets a fresh detail, so output and
-    /// a cancel's words never carry over from another.
+    /// a cancel's words never carry over from another, unless the run's
+    /// window is open, whose detail the pane then shares.
     public func select(_ id: String?) {
         guard id != selection else { return }
+        if let d = detail, d.save.progress != nil { saving[d.runID] = d }
+        saving = saving.filter { $0.value.save.progress != nil }
         selection = id
-        detail = id.map { RunDetailModel(runID: $0, actions: actions) }
+        detail = id.map { openDetail?($0) ?? saving[$0] ?? newDetail($0) }
+    }
+
+    /// Details left while their Save Output was reading, so that coming
+    /// back to the run shows its progress and Cancel.
+    @ObservationIgnored private var saving: [String: RunDetailModel] = [:]
+
+    /// Keeps a detail whose save is under way, as when its run's window
+    /// closes, so the pane shows the save when the run is selected.
+    func keepWhileSaving(_ d: RunDetailModel) {
+        if d.save.progress != nil { saving[d.runID] = d }
+    }
+
+    func newDetail(_ id: String) -> RunDetailModel {
+        RunDetailModel(runID: id, actions: actions)
     }
 
     public var selectedRun: Run? {

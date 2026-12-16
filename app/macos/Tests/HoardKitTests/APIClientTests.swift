@@ -87,6 +87,24 @@ func startFake(_ scenario: Scenario) async throws -> (ServeProcess, APIClient, F
         }
     }
 
+    @Test func givesARunsJSONAsServeWroteIt() async throws {
+        let (p, client, control) = try await startFake(scenario)
+        defer { Task { await p.stop() } }
+        // Keys out of order, spaces, and numbers a Double would round or reword.
+        let run = #"{"state":"ended", "key":"k-big","duration_seconds":487.50,"live":{"seen":"2026-12-15T13:00:00Z","age_seconds":0.4,"memory_bytes":9007199254740993,"cpu_seconds":1.0}}"#
+        try await control.route("GET /v1/runs/k-big", status: 200, body: #"{"sink":\#(Self.noSink), "run" : \#(run)}"#)
+        let bytes = try await client.runJSON("k-big")
+        #expect(String(decoding: bytes, as: UTF8.self) == run)
+
+        await #expect(throws: APIError.status(502, "the sink did not answer within 10s")) { try await client.runJSON("k-faraway") }
+        do {
+            _ = try await client.runJSON("k-junk")
+            Issue.record("no error")
+        } catch {
+            guard case .badAnswer = error else { Issue.record("not badAnswer: \(error)"); return }
+        }
+    }
+
     @Test func saysWhenServeCannotBeReached() async throws {
         let (p, client, _) = try await startFake(scenario)
         await p.stop()
