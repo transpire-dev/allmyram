@@ -264,9 +264,9 @@ showed `charlie` still `quiet`.
    never does. Step 5's pass is for `watch` alone; the whole cost is about
    2.8 s of CPU an hour and a wake-up a second. This bears on the plan's
    question about the 15 s keepalive. The trial did not find where the
-   tunnel's wake-ups come from: its holder runs a one-second ticker
-   (`internal/tunnel/holder.go`), which alone would give about one a second,
-   and tailcat and the SSH keepalive add theirs.
+   tunnel's wake-ups come from. Possible sources are its holder's one-second
+   ticker (`internal/tunnel/holder.go`), tailcat's own traffic and the SSH
+   keepalives it forwards; a count of idle wake-ups cannot separate them.
 2. **A run's ending can send a `runner` event with no heartbeat, once for
    each side's ending.** It happens while the runner's latest heartbeat still
    lists the run. When the 45 s job ended, `watch` sent a `runner` event for
