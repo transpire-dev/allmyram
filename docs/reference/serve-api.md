@@ -48,7 +48,7 @@ allmyram serve [--config FILE] [--listen ADDR]
 
 | Status | When |
 |---|---|
-| `400` | a parameter that cannot be read, such as `since=soon` or a negative offset |
+| `400` | a parameter that cannot be read, such as `since=soon` or a negative offset; one the path does not take, so that a typo is seen; one given twice |
 | `401` | no token, or the wrong one |
 | `403` | a `Host` that is not the listening address, or any `Origin` |
 | `404` | no such path; no run with that key or run ID in this laptop's ledger, read whole; for output and cancel, a run that never started, or whose run ID this laptop never heard (its submit's reply was lost) |
@@ -77,7 +77,9 @@ ledger, every week of it. A run from elsewhere, which only the sink knows,
 is not found.
 
 The time each request takes is that of its command: the sink gets 10
-seconds for `hoard` and `runs`. `serve` builds every answer afresh, with no
+seconds for `hoard`, `runs` and one run, and 30 for output, as
+`sink-query` gives it; cancel, like `allmyram cancel`, has no limit of its
+own beyond the runner connection's. `serve` builds every answer afresh, with no
 cache of its own; like `runs`, it reads an ending the sink gave from the
 ledger, where `runs` saved it, and does not ask for it again. A viewer that
 wants a list at once asks with `sink=0`, then again without it.
@@ -100,7 +102,7 @@ problem with its level and a sentence: see [Verdict](hoard-json.md#verdict).
 | Parameter | Default | As `runs` |
 |---|---|---|
 | `since` | `24h` | `--since`: a Go duration such as `90m`, or whole days such as `7d` |
-| `repo` | | `--repo` |
+| `repo` | | `--repo`: a path on this machine, to any clone or worktree of the repo |
 | `runner` | | `--runner` |
 | `state` | | `--state`: `no_reply`, `started`, `running`, `unknown` or `ended` |
 | `sink` | `1` | `0` is `--no-sink`: the ledger alone, with no connection |
