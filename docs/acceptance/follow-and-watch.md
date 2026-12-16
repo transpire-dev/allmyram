@@ -19,7 +19,9 @@ The machines, with the names this page uses:
 | `bravo` | the desktop runner | v0.1.2 at the part 2 trial; not checked again |
 | `charlie` | the Mac runner | v0.1.2 at the part 2 trial; not checked again |
 
-The trial administered nothing on any host: over ssh it only read
+Steps 3 to 6 administered nothing on any host; Step 7 restarted the sink's
+service twice, at 02:43 and 04:30 UTC, and was run with a client built at
+2da856f. Otherwise the trial only read over ssh
 (`systemctl is-active`, `systemctl show`, `journalctl -u allmyram-sink`,
 `allmyram version`). Its jobs ran `docker.io/library/alpine:3.20` on `alpha`
 from a scratch git repository with `--no-compose --cpus 1 --memory 1G
@@ -246,14 +248,61 @@ Over the trial the sink logged 6 `follower joined` and 6 `follower left`, one
 pair for each `watch` against the real config, before the last one below was
 started.
 
-## Steps 7, 8 and 9: not yet run
+## Step 7: the sink restarted under a watching laptop
 
-They need the owner at the keyboard: restarting the sink under a watching
-laptop, sleeping the laptop, and a Touch ID prompt. A `watch` from the scratch
-client was left running for them from 02:29:51, started with `nohup` and
-writing to `events-live.jsonl`, stderr to `events-live.err`, in the scratch
-directory. Unlike the earlier ones, it started its own tunnel. Its snapshot
-showed `charlie` still `quiet`.
+Run twice, each time with `sudo systemctl restart allmyram-sink` on `alpha`
+and one `watch` from a scratch client already connected.
+
+### First run: failed, a fault in the laptop's tunnel
+
+The sink was restarted at 02:43:01. `watch` printed `disconnected` 20 s
+later and again at 31 s, as it should. Every retry after that was refused by
+the laptop's own tunnel, and `watch` printed `connected` and a snapshot only
+13 min 31 s after the restart, unaided. The snapshot showed all three runners
+`up`.
+
+The cause was in the tunnel holder (`internal/tunnel/holder.go`), in released
+v0.1.2 as well. The sink's network stack lives in its process, so a restarted
+sink sends no reset. The tunnel's read from the old connection never
+returned, the stream stayed counted as open, and a destination with an open
+stream was not redialled. It cleared when the networking library gave up on
+the old connection.
+
+Two fixes followed, both on the laptop side, each with tests that hang on the
+old code:
+
+- Once the local end of a stream has gone, the far side has 5 s of silence
+  before the stream is dropped. Each byte that reaches the local side renews
+  it, so a client that has finished sending and still reads is not cut.
+- Each write to the far side has 60 s, never the whole transfer. A slow
+  upload that keeps moving is not cut; one that has stopped is dropped.
+
+`docs/acceptance/client-tunnel.md` has the dated note.
+
+### Second run: passed
+
+With a `watch` and tunnel built from `2da856f` and connected for 55 minutes,
+the sink (unchanged, still the build of Step 2) was restarted at 04:30:17.
+
+| Event | Time | After the restart |
+|---|---|---|
+| sink logs `follower left`, stops and starts | 04:30:17 | 0 s |
+| `disconnected`, "lost the connection to sink" | 04:30:45.003 | 27 s |
+| `connected` and a `snapshot` | 04:30:56.157 | 39 s |
+| sink logs `follower joined` | 04:30:56 | 39 s |
+
+One `disconnected`, one `connected`, one snapshot; `watch` and its tunnel
+kept their process IDs. The tunnel's tests use ordinary sockets, so that the
+real networking library honours the new deadlines was confirmed by reading
+its code and by this run.
+
+## Step 8: sleep and wake — not run
+
+Dropped at the owner's decision. The tunnel's own acceptance covers a sleep
+(`docs/acceptance/client-tunnel.md`), a test covers an unanswered keepalive,
+and Step 7 exercises the same reconnect path.
+
+## Step 9: a Touch ID prompt held open — not yet run
 
 ## Findings
 
