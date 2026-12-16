@@ -31,8 +31,12 @@ type fakeBackend struct {
 	output    hoard.Output
 	outputErr error
 	cancelErr error
-	// block, when set, makes Output wait for it, or for its ctx to end.
+	// block, when set, makes Output wait for it, or for its ctx to end
+	// unless deaf.
 	block chan struct{}
+	deaf  bool
+	// events are what Watch sends before it waits for its ctx to end.
+	events []hoard.Event
 
 	mu    sync.Mutex
 	calls []call
@@ -81,9 +85,13 @@ func (f *fakeBackend) Run(ctx context.Context, id string) (hoard.Run, hoard.Sink
 func (f *fakeBackend) Output(ctx context.Context, id string, stdout, stderr int64) (hoard.Output, error) {
 	f.record(ctx, call{method: "Output", args: strings.Join([]string{id, itoa(stdout), itoa(stderr)}, " ")})
 	if f.block != nil {
+		done := ctx.Done()
+		if f.deaf {
+			done = nil
+		}
 		select {
 		case <-f.block:
-		case <-ctx.Done():
+		case <-done:
 			return hoard.Output{}, ctx.Err()
 		}
 	}
@@ -96,6 +104,11 @@ func (f *fakeBackend) Cancel(ctx context.Context, id string) error {
 }
 
 func (f *fakeBackend) Watch(ctx context.Context, out func(hoard.Event) error, warn io.Writer) error {
+	for _, e := range f.events {
+		if err := out(e); err != nil {
+			return err
+		}
+	}
 	<-ctx.Done()
 	return ctx.Err()
 }

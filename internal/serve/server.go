@@ -24,8 +24,9 @@ import (
 const TokenHeader = "Allmyram-Token"
 
 // shutdownGrace is how long Serve gives requests in flight once its ctx
-// ends.
-const shutdownGrace = 2 * time.Second
+// ends; their own ctx has ended by then, so only a call that does not heed
+// it is still running.
+const shutdownGrace = time.Second
 
 // Server answers the contract of docs/reference/serve-api.md from a
 // Backend.
@@ -90,8 +91,20 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener, ready io.Writer) er
 		return fmt.Errorf("serve listens on TCP, not %v", ln.Addr())
 	}
 	s.hosts = []string{addr.String(), net.JoinHostPort("localhost", strconv.Itoa(addr.Port))}
+	// Every request's ctx ends with ctx, so a backend call in flight
+	// returns at once when serve stops.
+	base, endRequests := context.WithCancel(context.Background())
+	defer endRequests()
+	go func() {
+		select {
+		case <-ctx.Done():
+			endRequests()
+		case <-base.Done():
+		}
+	}()
 	// No answer of net/http's own to OPTIONS *: it goes through the checks.
-	srv := &http.Server{Handler: s.handler(), DisableGeneralOptionsHandler: true}
+	srv := &http.Server{Handler: s.handler(), DisableGeneralOptionsHandler: true,
+		BaseContext: func(net.Listener) context.Context { return base }}
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(ln) }()
 
@@ -127,18 +140,22 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener, ready io.Writer) er
 	}
 }
 
-// shutdown stops srv taking connections, gives requests in flight 2
-// seconds, drops what is left, stops the events and returns nil, or the
-// error srv.Serve, served, ended with other than its closing.
+// shutdown stops srv taking connections, gives requests in flight a
+// second while the events stop beside them, drops what is left and returns
+// nil, or the error srv.Serve, served, ended with other than its closing.
 func (s *Server) shutdown(srv *http.Server, served <-chan error) error {
+	eventsStopped := make(chan struct{})
+	go func() {
+		defer close(eventsStopped)
+		s.events.stop()
+	}()
 	grace, cancel := context.WithTimeout(context.Background(), shutdownGrace)
 	defer cancel()
 	if err := srv.Shutdown(grace); err != nil {
-		// Out of time: drop what is left. A handler sees its request's
-		// ctx end and returns on its own.
+		// Out of time: drop what is left.
 		srv.Close()
 	}
-	s.events.stop()
+	<-eventsStopped
 	if err := <-served; !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
@@ -163,8 +180,8 @@ func (s *Server) handler() http.Handler {
 	} {
 		mux.HandleFunc(r.method+" "+r.path, r.h)
 		allow := r.method
-		if r.method == http.MethodGet {
-			allow = "GET, HEAD" // a GET pattern takes HEAD too
+		if r.method == http.MethodGet && r.path != "/v1/events" {
+			allow = "GET, HEAD" // a GET pattern takes HEAD too; events refuses it
 		}
 		mux.HandleFunc(r.path, func(w http.ResponseWriter, req *http.Request) {
 			w.Header().Set("Allow", allow)

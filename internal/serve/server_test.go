@@ -16,6 +16,10 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/coder/websocket"
+
+	"allmyram.org/internal/hoard"
 )
 
 // errorWords is the error of an ErrorBody answer; it fails the test when
@@ -117,7 +121,7 @@ func TestEveryRequestIsChecked(t *testing.T) {
 		for _, path := range []string{"/v1/hoard", "/v1/events"} {
 			want := c.want
 			if path == "/v1/events" && want == http.StatusOK {
-				continue // what events answers is events.go's to test
+				want = http.StatusBadRequest // passed the checks, but a plain GET is no upgrade
 			}
 			status, header, body := sv.do(http.MethodGet, path, c.edit)
 			if status != want {
@@ -157,7 +161,7 @@ func TestPathsAndMethods(t *testing.T) {
 		{http.MethodPut, "/v1/runs/k1", http.StatusMethodNotAllowed, "GET, HEAD"},
 		{http.MethodPost, "/v1/runs/k1/output", http.StatusMethodNotAllowed, "GET, HEAD"},
 		{http.MethodGet, "/v1/runs/k1/cancel", http.StatusMethodNotAllowed, "POST"},
-		{http.MethodPost, "/v1/events", http.StatusMethodNotAllowed, "GET, HEAD"},
+		{http.MethodPost, "/v1/events", http.StatusMethodNotAllowed, "GET"},
 	} {
 		status, header, body := sv.do(c.method, c.path, nil)
 		if status != c.want {
@@ -171,71 +175,6 @@ func TestPathsAndMethods(t *testing.T) {
 		if got := header.Get("Allow"); got != c.allow {
 			t.Errorf("%s %s: Allow %q; want %q", c.method, c.path, got, c.allow)
 		}
-	}
-}
-
-// When its ctx ends, Serve stops taking connections, gives a request in
-// flight 2 seconds to finish, and returns nil.
-func TestServeFinishesARequestInFlight(t *testing.T) {
-	f := &fakeBackend{block: make(chan struct{})}
-	sv := serveFor(t, f)
-	answered := make(chan error, 1)
-	go func() {
-		status, _, body, err := sv.send(http.MethodGet, "/v1/runs/k1/output", nil)
-		if err == nil && status != http.StatusOK {
-			err = fmt.Errorf("%d %s; want 200", status, body)
-		}
-		answered <- err
-	}()
-	waitForCall(t, f, "Output")
-	stopped := make(chan error, 1)
-	go func() { stopped <- sv.stop(5 * time.Second) }()
-	// Once Serve has stopped listening, a new connection is refused.
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		c, err := net.Dial("tcp", sv.ready.Listen)
-		if err != nil {
-			break
-		}
-		c.Close()
-		if time.Now().After(deadline) {
-			t.Fatal("still taking connections 2s after its ctx ended")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	close(f.block)
-	if err := <-answered; err != nil {
-		t.Errorf("the request in flight: %v", err)
-	}
-	if err := <-stopped; err != nil {
-		t.Errorf("Serve = %v; want nil", err)
-	}
-}
-
-func TestServeGivesUpOnARequestAfterTwoSeconds(t *testing.T) {
-	f := &fakeBackend{block: make(chan struct{})} // never closed
-	sv := serveFor(t, f)
-	answered := make(chan error, 1)
-	go func() {
-		_, _, _, err := sv.send(http.MethodGet, "/v1/runs/k1/output", nil)
-		answered <- err
-	}()
-	waitForCall(t, f, "Output")
-	start := time.Now()
-	if err := sv.stop(5 * time.Second); err != nil {
-		t.Fatalf("Serve = %v; want nil", err)
-	}
-	if took := time.Since(start); took < 2*time.Second || took > 3*time.Second {
-		t.Errorf("Serve returned %v after its ctx ended; want about 2s", took)
-	}
-	// The connection is dropped, unanswered.
-	select {
-	case err := <-answered:
-		if err == nil {
-			t.Error("the request was answered; want its connection dropped")
-		}
-	case <-time.After(5 * time.Second):
-		t.Error("the request was neither answered nor dropped")
 	}
 }
 
@@ -259,6 +198,173 @@ func TestServeStopsWhileTheReadyLineWaits(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("Serve did not return within 5s of its ctx ending")
+	}
+}
+
+// When its ctx ends, Serve stops taking connections and ends the ctx of
+// each request in flight, so a backend call returns at once and its
+// request is answered; Serve returns nil.
+func TestServeEndsTheRequestsInFlight(t *testing.T) {
+	f := &fakeBackend{block: make(chan struct{})} // never closed: only the ctx ends Output
+	sv := serveFor(t, f)
+	type answer struct {
+		status int
+		body   string
+		err    error
+	}
+	answered := make(chan answer, 1)
+	go func() {
+		status, _, body, err := sv.send(http.MethodGet, "/v1/runs/k1/output", nil)
+		answered <- answer{status, body, err}
+	}()
+	waitForCall(t, f, "Output")
+	start := time.Now()
+	stopped := make(chan error, 1)
+	go func() { stopped <- sv.stop(5 * time.Second) }()
+	select {
+	case a := <-answered:
+		if a.err != nil || a.status != http.StatusBadGateway {
+			t.Errorf("the request in flight: %d %s %v; want 502", a.status, a.body, a.err)
+		} else {
+			errorWords(t, a.body)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the request in flight was not answered")
+	}
+	if err := <-stopped; err != nil {
+		t.Errorf("Serve = %v; want nil", err)
+	}
+	if took := time.Since(start); took > 500*time.Millisecond {
+		t.Errorf("Serve returned %v after its ctx ended; want at once", took)
+	}
+	// Once Serve has returned, a new connection is refused.
+	if c, err := net.Dial("tcp", sv.ready.Listen); err == nil {
+		c.Close()
+		t.Error("still taking connections after Serve returned")
+	}
+}
+
+// A backend call that does not end with its ctx, and a viewer that reads
+// nothing, hold Serve up for at most a second between them: the request's
+// connection is dropped unanswered, the viewer's cut.
+func TestServeGivesUpAfterOneSecond(t *testing.T) {
+	f := &fakeBackend{block: make(chan struct{}), deaf: true}
+	t.Cleanup(func() { close(f.block) })
+	sv := serveFor(t, f)
+	answered := make(chan error, 1)
+	go func() {
+		_, _, _, err := sv.send(http.MethodGet, "/v1/runs/k1/output", nil)
+		answered <- err
+	}()
+	waitForCall(t, f, "Output")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	viewer, _, err := websocket.Dial(ctx, "ws://"+sv.ready.Listen+"/v1/events", &websocket.DialOptions{
+		HTTPHeader: http.Header{TokenHeader: {sv.ready.Token}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer viewer.CloseNow()
+	// The viewer reads nothing from here on, so its close handshake is
+	// never answered.
+
+	start := time.Now()
+	if err := sv.stop(5 * time.Second); err != nil {
+		t.Fatalf("Serve = %v; want nil", err)
+	}
+	if took := time.Since(start); took < 900*time.Millisecond || took > 1500*time.Millisecond {
+		t.Errorf("Serve returned %v after its ctx ended; want about 1s", took)
+	}
+	select {
+	case err := <-answered:
+		if err == nil {
+			t.Error("the request was answered; want its connection dropped")
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("the request was neither answered nor dropped")
+	}
+}
+
+// GET /v1/events through the whole Server: the checks every request
+// passes come first, and every refusal is an ErrorBody with a status of
+// the contract.
+func TestEventsThroughTheServer(t *testing.T) {
+	f := &fakeBackend{events: []hoard.Event{{Type: hoard.EventDisconnected, Error: "the laptop has no sink"}}}
+	sv := serveFor(t, f)
+	url := "ws://" + sv.ready.Listen + "/v1/events"
+	dial := func(h http.Header) (*websocket.Conn, *http.Response, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		return websocket.Dial(ctx, url, &websocket.DialOptions{HTTPHeader: h})
+	}
+
+	c, _, err := dial(http.Header{TokenHeader: {sv.ready.Token}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, msg, err := c.Read(ctx)
+	if err != nil || !strings.HasPrefix(string(msg), `{"type":"disconnected"`) {
+		t.Errorf("first event %s, %v; want the fake's disconnected", msg, err)
+	}
+	c.CloseNow()
+
+	for _, d := range []struct {
+		name   string
+		header http.Header
+		want   int
+	}{
+		{"without the token", http.Header{}, http.StatusUnauthorized},
+		{"with an Origin", http.Header{TokenHeader: {sv.ready.Token}, "Origin": {"http://" + sv.ready.Listen}}, http.StatusForbidden},
+	} {
+		c, resp, err := dial(d.header)
+		if err == nil {
+			c.CloseNow()
+			t.Errorf("dial %s: upgraded; want %d", d.name, d.want)
+			continue
+		}
+		if resp == nil || resp.StatusCode != d.want || resp.Header.Get("Content-Type") != "application/json" {
+			t.Errorf("dial %s: %v, %v; want %d in JSON", d.name, resp, err, d.want)
+		}
+	}
+
+	for _, r := range []struct {
+		name, method string
+		header       http.Header
+		want         int
+		allow        string
+	}{
+		{"a plain GET", http.MethodGet, nil, http.StatusBadRequest, ""},
+		{"a HEAD", http.MethodHead, nil, http.StatusMethodNotAllowed, "GET"},
+		{"a HEAD asking to upgrade", http.MethodHead, upgradeHeader("13"), http.StatusMethodNotAllowed, "GET"},
+		{"a POST asking to upgrade", http.MethodPost, upgradeHeader("13"), http.StatusMethodNotAllowed, "GET"},
+		{"another WebSocket version", http.MethodGet, upgradeHeader("8"), http.StatusBadRequest, ""},
+		{"no WebSocket key", http.MethodGet, func() http.Header { h := upgradeHeader("13"); h.Del("Sec-WebSocket-Key"); return h }(), http.StatusBadRequest, ""},
+	} {
+		status, header, body := sv.do(r.method, "/v1/events", func(req *http.Request) {
+			for k, v := range r.header {
+				req.Header[k] = v
+			}
+		})
+		if status != r.want || header.Get("Content-Type") != "application/json" || header.Get("Allow") != r.allow {
+			t.Errorf("%s: %d, Content-Type %q, Allow %q, %s; want %d in JSON, Allow %q", r.name, status, header.Get("Content-Type"), header.Get("Allow"), body, r.want, r.allow)
+			continue
+		}
+		if r.method != http.MethodHead { // a HEAD answer has no body
+			errorWords(t, body)
+		}
+	}
+}
+
+// upgradeHeader asks for a WebSocket of the given version.
+func upgradeHeader(version string) http.Header {
+	return http.Header{
+		"Connection":            {"Upgrade"},
+		"Upgrade":               {"websocket"},
+		"Sec-Websocket-Version": {version},
+		"Sec-Websocket-Key":     {"dGhlIHNhbXBsZSBub25jZQ=="},
 	}
 }
 

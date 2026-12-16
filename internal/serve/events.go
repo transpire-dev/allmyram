@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"golang.org/x/net/http/httpguts"
 
 	"allmyram.org/internal/hoard"
 )
@@ -119,7 +120,18 @@ func (h *eventHub) stop() {
 }
 
 // handleEvents is GET /v1/events: a WebSocket carrying the hoard's events.
+// Its only answers are 101, and an ErrorBody with a status of the contract.
 func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet { // a GET pattern takes HEAD too
+		w.Header().Set("Allow", http.MethodGet)
+		writeError(w, http.StatusMethodNotAllowed, fmt.Sprintf("/v1/events takes GET, not %s", r.Method))
+		return
+	}
+	if !httpguts.HeaderValuesContainsToken(r.Header["Connection"], "upgrade") ||
+		!httpguts.HeaderValuesContainsToken(r.Header["Upgrade"], "websocket") {
+		writeError(w, http.StatusBadRequest, "/v1/events is a WebSocket: the request must ask to upgrade to one")
+		return
+	}
 	h := s.events
 	v, err := h.join()
 	if err != nil {
@@ -133,7 +145,17 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	// carry no Origin.
 	hw := &hijackRecorder{ResponseWriter: w}
 	c, err := websocket.Accept(hw, r, nil)
-	if err != nil { // Accept has answered the request
+	if err != nil {
+		// Accept refused, as for a WebSocket version or key it cannot take,
+		// and its answer in text was held back: answer in JSON instead.
+		status := hw.refused
+		if status == 0 {
+			return // it failed after sending the 101: no answer can go
+		}
+		if !contractStatus(status) {
+			status = http.StatusBadRequest
+		}
+		writeError(w, status, err.Error())
 		return
 	}
 	h.startWatch()
@@ -143,10 +165,42 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 // hijackRecorder keeps the connection Accept hijacks, so that stop can cut
 // it when a close handshake would outlast stopGrace: the library's own close
 // waits up to 5 seconds to write its frame and 5 more for the answer, and
-// cannot be cut short otherwise.
+// cannot be cut short otherwise. It also holds back a refusal Accept writes,
+// which is in text, recording its status in refused, so that handleEvents
+// can answer in JSON.
 type hijackRecorder struct {
 	http.ResponseWriter
-	conn net.Conn
+	conn    net.Conn
+	sent    bool // a status went through: the 101
+	refused int
+}
+
+func (w *hijackRecorder) WriteHeader(status int) {
+	if status >= http.StatusBadRequest && !w.sent {
+		w.refused = status
+		return
+	}
+	w.sent = true
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *hijackRecorder) Write(p []byte) (int, error) {
+	if w.refused != 0 {
+		return len(p), nil
+	}
+	return w.ResponseWriter.Write(p)
+}
+
+// contractStatus says whether status is one serve-api.md lists for an
+// error.
+func contractStatus(status int) bool {
+	switch status {
+	case http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound,
+		http.StatusMethodNotAllowed, http.StatusConflict, http.StatusInternalServerError,
+		http.StatusBadGateway, http.StatusServiceUnavailable:
+		return true
+	}
+	return false
 }
 
 func (w *hijackRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
