@@ -220,6 +220,10 @@ event.
   every 30 seconds, or the next snapshot.
   While the stream is lost, a viewer's picture is stale whatever the last
   verdict said; `disconnected` carries the sink's status.
+- A snapshot lists only the runners in `client.json`. Every snapshot is
+  followed by a `run` event for each run a runner `client.json` lacks is
+  running, as another laptop's runner, so a viewer following rule 2 below
+  keeps it.
 - A `run` event has the fields `runs --json` would give that run at that
   moment: the ledger's `submit` when this laptop sent it, `elsewhere` when
   it did not, `live` while it runs, `end` once it has ended.

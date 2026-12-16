@@ -274,7 +274,9 @@ func (p *picture) snapshot(l sinkquery.FollowLine, now time.Time) ([]Event, []st
 				continue
 			}
 			listed[id] = true
-			if p.held[id].State != r.State {
+			// A run on a runner the laptop's files lack is sent again
+			// whatever it was: see strangersRuns.
+			if p.held[id].State != r.State || !p.knowsRunner(hb.Runner) {
 				events = append(events, p.send(id, r, now))
 			}
 		}
@@ -304,6 +306,26 @@ func (p *picture) snapshot(l sinkquery.FollowLine, now time.Time) ([]Event, []st
 		}
 	}
 	return events, ask
+}
+
+// strangersRuns is a run event for each run listed by the latest heartbeat
+// of a runner the laptop's files lack. A snapshot lists only the laptop's
+// runners, and a viewer drops every run from elsewhere that no runner of a
+// snapshot lists, so these follow every snapshot sent while the stream is
+// up, to keep such runs shown while they run.
+func (p *picture) strangersRuns(now time.Time) []Event {
+	var events []Event
+	for _, name := range slices.Sorted(maps.Keys(p.runners)) {
+		if p.knowsRunner(name) {
+			continue
+		}
+		for _, a := range p.runners[name].hb.ActiveRuns {
+			if id, r, ok := p.sinkRun(a.RunID, name, now); ok {
+				events = append(events, p.send(id, r, now))
+			}
+		}
+	}
+	return events
 }
 
 // heartbeat takes a runner's heartbeat, aged by its received time, the

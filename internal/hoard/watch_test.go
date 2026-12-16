@@ -1544,3 +1544,24 @@ func TestWatchSendsASnapshotWhenTheVerdictChanges(t *testing.T) {
 	}
 	w.quiet(t, 100*time.Millisecond)
 }
+
+// A viewer drops every run from elsewhere that no runner of a snapshot
+// lists, and a snapshot lists only the laptop's runners: a run on a runner
+// the laptop's files lack is sent again after every snapshot, so the viewer
+// keeps it while it runs.
+func TestWatchSnapshotsKeepRunsOnARunnerTheLaptopLacks(t *testing.T) {
+	hb := beat("alpha", sinkNow, hbRun(rid(1)))
+	zulu := beat("zulu", sinkNow, hbRun(rid(5)))
+	f := &fakeLaptop{sink: "collector", expiries: pictureEx(), follow: followWith(
+		snapshotLine(sinkNow, sinkNow.Add(-time.Hour), hb, zulu),
+		quietLine(hb, rowTimep(sinkNow.Add(100*time.Second))),
+	)}
+	w := startWatch(t, watchHoard(t, f))
+	got := w.until(t, func(e Event) bool { return e.Type == EventSnapshot })
+	checkEvents(t, got, EventSnapshot)
+	got = w.until(t, isRun(rid(5), StateRunning))
+	checkEvents(t, got, "run "+rid(1)+" running", "run "+rid(5)+" running")
+	got = w.until(t, isRun(rid(5), StateRunning))
+	checkEvents(t, got, "runner alpha lost", "run "+rid(1)+" unknown", EventSnapshot, "run "+rid(5)+" running")
+	w.quiet(t, 100*time.Millisecond)
+}

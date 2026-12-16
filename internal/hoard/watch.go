@@ -313,6 +313,7 @@ func (wl *watchLoop) fromStream(ctx context.Context, item streamItem) error {
 		if changed {
 			hl := wl.p.health(now)
 			more = append(more, Event{Type: EventSnapshot, Time: Time{now}, Health: &hl})
+			more = append(more, wl.p.strangersRuns(now)...)
 		}
 	}
 	wl.save(save)
@@ -455,7 +456,8 @@ func (wl *watchLoop) restate(events []Event) []Event {
 		return events
 	}
 	wl.verdict, wl.problems = hl.Verdict, hl.Problems
-	return append(events, Event{Type: EventSnapshot, Time: Time{now}, Health: &hl})
+	events = append(events, Event{Type: EventSnapshot, Time: Time{now}, Health: &hl})
+	return append(events, wl.p.strangersRuns(now)...)
 }
 
 // armSettle keeps the one settle timer armed for the picture's settleDue,
