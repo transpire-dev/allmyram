@@ -45,6 +45,39 @@ func readyOf(_ u: ServeUpdate) -> Ready? { if case .ready(let r) = u { r } else 
         await p.stop()
     }
 
+    @Test func readsTheReadyLineWhileStderrIsSilent() async throws {
+        // Real serve writes nothing on stderr when all goes well.
+        var sc = Scenario()
+        sc.silent = true
+        let p = ServeProcess(try sc.configuration(readyTimeout: .seconds(5)))
+        defer { Task { await p.stop() } }
+        let updates = Collector(await p.start())
+        let (u, _) = try await updates.wait(timeout: .seconds(4), for: { isReady($0) || isExited($0) })
+        #expect(isReady(u), "got \(updates.all)")
+        await p.stop()
+    }
+
+    @Test func silentChildrenDoNotHoldTheThreadsTheReadyLinesNeed() async throws {
+        // Reading a pipe must not hold a thread of the shared pool while
+        // the pipe is quiet: with one more silent serve than the pool has
+        // threads, each still becomes ready.
+        var sc = Scenario()
+        sc.silent = true
+        let n = ProcessInfo.processInfo.activeProcessorCount + 1
+        var processes: [ServeProcess] = []
+        var collectors: [Collector<ServeUpdate>] = []
+        for _ in 0..<n {
+            let p = ServeProcess(try sc.configuration(readyTimeout: .seconds(20)))
+            processes.append(p)
+            collectors.append(Collector(await p.start()))
+        }
+        for c in collectors {
+            let (u, _) = try await c.wait(timeout: .seconds(15), for: { isReady($0) || isExited($0) })
+            #expect(isReady(u), "got \(c.all)")
+        }
+        for p in processes { await p.stop() }
+    }
+
     @Test func findsAllmyramOnTheSearchPath() throws {
         let dir = Scenario().dir
         let bin = dir.appendingPathComponent("allmyram")

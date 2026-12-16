@@ -286,14 +286,13 @@ private final class Child: Sendable {
         try? input.fileHandleForReading.close()
         try? output.fileHandleForWriting.close()
         try? errors.fileHandleForWriting.close()
+        let errorLines = Self.lines(of: errors.fileHandleForReading)
         errorReader = Task.detached {
             var last: String?
-            do {
-                for try await line in errors.fileHandleForReading.bytes.lines {
-                    warnings(line)
-                    last = line
-                }
-            } catch {}
+            for await line in errorLines {
+                warnings(line)
+                last = line
+            }
             return last
         }
     }
@@ -303,14 +302,12 @@ private final class Child: Sendable {
         return await withTaskGroup(of: Start.self) { g in
             g.addTask {
                 // The ready line is the first and only line on stdout.
-                do {
-                    for try await line in output.fileHandleForReading.bytes.lines {
-                        if let r = try? HoardJSON.decode(Ready.self, from: Data(line.utf8)) {
-                            return .ready(r)
-                        }
-                        return .badLine(line)
+                for await line in Self.lines(of: output.fileHandleForReading) {
+                    if let r = try? HoardJSON.decode(Ready.self, from: Data(line.utf8)) {
+                        return .ready(r)
                     }
-                } catch {}
+                    return .badLine(line)
+                }
                 return .exited
             }
             g.addTask {
@@ -333,6 +330,44 @@ private final class Child: Sendable {
                 break
             }
             return first
+        }
+    }
+
+    /// The lines a pipe gives, the last one even without its newline, until
+    /// it ends. Read as data comes, on a dispatch queue: `FileHandle.bytes`
+    /// would block a thread of the shared pool in read(2) for as long as
+    /// the pipe is quiet, and serve's stderr is quiet for its whole life,
+    /// so with enough of them no thread is left to read its ready line.
+    static func lines(of handle: FileHandle) -> AsyncStream<String> {
+        final class Pending: Sendable { let data = Mutex(Data()) }
+        let pending = Pending()
+        @Sendable func text(_ d: Data.SubSequence) -> String {
+            String(decoding: d.last == 0x0D ? d.dropLast() : d, as: UTF8.self)
+        }
+        return AsyncStream { continuation in
+            continuation.onTermination = { _ in handle.readabilityHandler = nil }
+            handle.readabilityHandler = { h in
+                let more = h.availableData
+                let (lines, ended) = pending.data.withLock { buffer -> ([String], Bool) in
+                    if more.isEmpty {
+                        // End of file: what is left is the last line.
+                        defer { buffer = Data() }
+                        return (buffer.isEmpty ? [] : [text(buffer[...])], true)
+                    }
+                    buffer.append(more)
+                    var lines: [String] = []
+                    while let newline = buffer.firstIndex(of: 0x0A) {
+                        lines.append(text(buffer[..<newline]))
+                        buffer.removeSubrange(...newline)
+                    }
+                    return (lines, false)
+                }
+                for line in lines { continuation.yield(line) }
+                if ended {
+                    h.readabilityHandler = nil
+                    continuation.finish()
+                }
+            }
         }
     }
 
