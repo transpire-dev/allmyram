@@ -87,7 +87,7 @@ func (h *Hoard) Watch(ctx context.Context, out func(Event) error, warn io.Writer
 	case rerr != nil:
 		faults = append(faults, fmt.Sprintf("cannot read it, so runs sent before now are not known (%s)", oneLine(rerr)))
 	case len(unread) > 0:
-		faults = append(faults, fmt.Sprintf("cannot read %s, so the runs in it are not known", strings.Join(unread, ", ")))
+		faults = append(faults, fmt.Sprintf("cannot read all of %s, so some runs may not be known", strings.Join(unread, ", ")))
 	}
 	if skipped > 0 {
 		faults = append(faults, fmt.Sprintf("skipped %d lines that are not ledger lines", skipped))

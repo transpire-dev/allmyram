@@ -622,8 +622,9 @@ func TestWatchGoesOnWithoutTheLedger(t *testing.T) {
 	}
 	w.stop(t)
 	warn := w.warn.String()
-	if strings.Count(warn, "\n") != 1 || !strings.HasSuffix(warn, "\n") || !strings.Contains(warn, "ledger") {
-		t.Errorf("warn = %q; want one line naming the ledger", warn)
+	if strings.Count(warn, "\n") != 1 || !strings.HasSuffix(warn, "\n") || !strings.Contains(warn, "ledger") ||
+		!strings.Contains(warn, "cannot watch it") || !strings.Contains(warn, "cannot read it") {
+		t.Errorf("warn = %q; want one line naming the ledger, saying it can be neither watched nor read", warn)
 	}
 }
 
@@ -646,6 +647,32 @@ func TestWatchSaysOnceWhenTheLedgerCannotBeRead(t *testing.T) {
 	warn := w.warn.String()
 	if strings.Count(warn, "\n") != 1 || !strings.Contains(warn, "ledger") || !strings.Contains(warn, filepath.Base(week[0])) {
 		t.Errorf("warn = %q; want one line naming the ledger and the file it could not read", warn)
+	}
+}
+
+func TestWatchSaysOnceWhenLedgerLinesAreSkipped(t *testing.T) {
+	f := &fakeLaptop{sink: "collector", expiries: pictureEx(), follow: followWith(aSnapshot())}
+	h := watchHoard(t, f)
+	appendLines(t, h, submitLine("k1", "alpha", "repo-a", testNow))
+	week, err := filepath.Glob(filepath.Join(h.dir.File("ledger"), "*.jsonl"))
+	if err != nil || len(week) != 1 {
+		t.Fatalf("week files %v, %v; want one", week, err)
+	}
+	file, err := os.OpenFile(week[0], os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := file.WriteString("not a ledger line\n{\"kind\":\"\"}\n"); err != nil {
+		t.Fatal(err)
+	}
+	file.Close()
+	w := startWatch(t, h)
+	if e := w.next(t); e.Type != EventSnapshot {
+		t.Fatalf("event = %q; want the snapshot", eventsOf([]Event{e}))
+	}
+	w.stop(t)
+	if warn := w.warn.String(); strings.Count(warn, "\n") != 1 || !strings.Contains(warn, "skipped 2 lines") {
+		t.Errorf("warn = %q; want one line saying 2 lines were skipped", warn)
 	}
 }
 
@@ -712,12 +739,22 @@ func TestWatchOutputFailingAfterItsContextEnds(t *testing.T) {
 	h := watchHoard(t, f)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	var called atomic.Bool
 	out := func(Event) error {
+		called.Store(true)
 		cancel()
 		return errClosed
 	}
-	if err := h.Watch(ctx, out, &lockedBuffer{}); err != nil {
-		t.Errorf("Watch = %v; want nil, as its context ended", err)
+	done := make(chan error, 1)
+	go func() { done <- h.Watch(ctx, out, &lockedBuffer{}) }()
+	select {
+	case err := <-done:
+		if err != nil || !called.Load() {
+			t.Errorf("Watch = %v, out called %v; want nil after out was called", err, called.Load())
+		}
+	case <-time.After(5 * time.Second):
+		cancel()
+		t.Fatal("Watch did not return within 5s")
 	}
 }
 
