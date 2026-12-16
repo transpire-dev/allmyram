@@ -412,6 +412,8 @@ func TestUncleanPathsAndAsterisk(t *testing.T) {
 	for _, p := range []string{"/v1/runs/k1%2F/cancel", "/v1/runs/a%2Fb/cancel"} {
 		if status, header, body := sv.do(http.MethodGet, p, nil); status != http.StatusMethodNotAllowed || header.Get("Allow") != "POST" {
 			t.Errorf("GET %s: %d %s; want 405 allowing POST", p, status, body)
+		} else if words := errorWords(t, body); !strings.HasPrefix(words, p+" takes ") {
+			t.Errorf("GET %s: %q; want it to name the path as sent", p, words)
 		}
 	}
 	for _, c := range []struct {
