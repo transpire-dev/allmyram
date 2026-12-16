@@ -70,6 +70,8 @@ import Testing
             do {
                 let e = try Event(json: Data(line.utf8))
                 try Self.expectKnown(e, line)
+                // watch's disconnected always says the sink's status.
+                if case .disconnected(_, _, nil) = e { throw MissingSink() }
                 types.insert(Self.typeName(e))
             } catch {
                 Issue.record("example \(line) does not decode as an Event: \(error)")
@@ -79,6 +81,7 @@ import Testing
     }
 
     struct UnknownEvent: Error { let type: String }
+    struct MissingSink: Error {}
 
     /// An event of a type this reader does not know decodes too, as
     /// `.unknown`; an example must be one it knows, and a run in it must

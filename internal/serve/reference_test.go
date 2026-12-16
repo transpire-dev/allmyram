@@ -62,6 +62,16 @@ func TestReferenceExamplesAreWhatServeSends(t *testing.T) {
 			t.Errorf("example %s does not decode as %T: %v", example, v, err)
 			continue
 		}
+		if e, ok := v.(*hoard.Event); ok {
+			// What each type must carry, which omitempty would let an
+			// example drop and still be written back the same. serve's own
+			// disconnected, when its watch stops, may have no sink.
+			if (e.Type == "snapshot" && e.Health == nil) || (e.Type == "runner" && e.Runner == nil) ||
+				(e.Type == "run" && (e.Run == nil || e.Run.Key == "" && e.Run.RunID == "")) ||
+				(e.Type == "disconnected" && e.Error == "") {
+				t.Errorf("example %s lacks what a %s event carries", example, e.Type)
+			}
+		}
 		again, err := json.Marshal(v)
 		if err != nil {
 			t.Fatal(err)
