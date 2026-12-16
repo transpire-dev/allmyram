@@ -130,3 +130,161 @@ func settle(_ ready: () -> Bool, sourceLocation: SourceLocation = #_sourceLocati
         #expect(fields.filter(\.oneLine).map(\.label) == ["Key"])
     }
 }
+
+/// Save Output: all the sink has, read page by page, written as one file.
+@MainActor
+@Suite struct SaveOutputTests {
+    func run(_ json: String) -> Run { Fixtures.decode(Run.self, json) }
+    func page(_ json: String) -> OutputAnswer { Fixtures.decode(OutputAnswer.self, json) }
+    var firstPage: OutputAnswer { page(Fixtures.outputFirstPage) }
+    var secondPage: OutputAnswer { page(Fixtures.outputSecondPage) }
+
+    func scratch() throws -> URL {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("hoard-save-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    @Test func everyPageIsReadAndWrittenAsTheJobWroteIt() async throws {
+        let dir = try scratch()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        // Escapes stay: the file has the job's bytes, not the pane's text.
+        let colour = page(#"{"frames":[{"stream":"stderr","offset":141,"bytes":9,"time":1,"text":"\u001b[31mx\u001b[0m"}],"more":false}"#)
+        let api = FixedActions(pages: [firstPage, page(Fixtures.outputSecondPage.replacingOccurrences(of: #""more":false"#, with: #""more":true"#)), colour])
+        let m = RunDetailModel(runID: "k-fail", actions: { api })
+        let url = dir.appendingPathComponent("out.log")
+        await m.save.save(to: url, for: run(Fixtures.runFailed))
+        #expect(api.asked == [OutputCursor(), OutputCursor(stdout: 250, stderr: 141), OutputCursor(stdout: 304, stderr: 141)])
+        let written = try String(contentsOf: url, encoding: .utf8)
+        #expect(written == firstPage.frames.map(\.text).joined() + secondPage.frames.map(\.text).joined() + "\u{1B}[31mx\u{1B}[0m")
+        #expect(m.save.notice == NoticeLine(Mark(Symbols.passed, .ok), "Saved the output to out.log."))
+        #expect(m.save.progress == nil)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func readingShowsHowMuchIsReadAndCanBeCancelled() async throws {
+        let dir = try scratch()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let gate = Gate()
+        let api = FixedActions(pages: [firstPage, secondPage])
+        api.gate = gate
+        api.gateFrom = 1
+        let m = RunDetailModel(runID: "k-fail", actions: { api })
+        let failed = run(Fixtures.runFailed)
+        let url = dir.appendingPathComponent("out.log")
+        let saving = Task { await m.save.save(to: url, for: failed) }
+        await settle { m.save.progress != nil && api.asked.count == 2 }
+        #expect(m.save.progress == "Reading the output: 1 page, 391 B")
+        #expect(!m.save.controls(for: failed).enabled)
+        m.save.cancel()
+        gate.open()
+        await saving.value
+        #expect(!FileManager.default.fileExists(atPath: url.path))
+        #expect(m.save.progress == nil)
+        #expect(m.save.notice == nil)
+        #expect(m.save.controls(for: failed).enabled)
+    }
+
+    @Test func aFailurePartWayWritesNothingAndShowsServesWords() async throws {
+        let dir = try scratch()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("out.log")
+        try Data("older".utf8).write(to: url)
+        // One page with more to come, then no answer: the fake's 404.
+        let m = RunDetailModel(runID: "k-fail", actions: { FixedActions(pages: [self.firstPage]) })
+        await m.save.save(to: url, for: run(Fixtures.runFailed))
+        #expect(try String(contentsOf: url, encoding: .utf8) == "older")
+        #expect(m.save.notice == NoticeLine(Mark(Symbols.wrong, .wrong), "Could not save the output: run \"k-fail\": no output"))
+    }
+
+    @Test func aPageThatSaysMoreButMovesNowhereStopsTheRead() async throws {
+        let dir = try scratch()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("out.log")
+        let stuck = page(#"{"frames":[],"more":true}"#)
+        let api = FixedActions(pages: [stuck, stuck, stuck])
+        let m = RunDetailModel(runID: "k-fail", actions: { api })
+        await m.save.save(to: url, for: run(Fixtures.runFailed))
+        #expect(api.asked.count == 1)
+        #expect(!FileManager.default.fileExists(atPath: url.path))
+        #expect(m.save.notice?.text == "Could not save the output: serve said more output remains but gave none past where the last page ended.")
+    }
+
+    @Test func aRunWithNoOutputToAskForIsNotRead() async {
+        let api = FixedActions(pages: [firstPage])
+        let m = RunDetailModel(runID: "r-00000000000000e1", actions: { api })
+        await m.save.save(to: URL(fileURLWithPath: "/nonexistent/out.log"), for: run(Fixtures.runElsewhere))
+        #expect(api.asked.isEmpty)
+        #expect(m.save.state == .idle)
+    }
+
+    @Test func withNoServeNothingIsSaved() async throws {
+        let dir = try scratch()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("out.log")
+        let m = RunDetailModel(runID: "k-fail", actions: { nil })
+        await m.save.save(to: url, for: run(Fixtures.runFailed))
+        #expect(!FileManager.default.fileExists(atPath: url.path))
+        #expect(m.save.notice?.text == "Could not save the output: allmyram serve is not running, so the output cannot be read.")
+    }
+
+    @Test func theButtonIsForRunsWithOutputToAskFor() {
+        let m = RunDetailModel(runID: "k", actions: { nil })
+        #expect(m.save.controls(for: run(Fixtures.runFailed)) == ActionControls(
+            title: "Save Output…", symbol: Symbols.save, enabled: true,
+            help: "Save all the output the sink has for this run as a text file, reading every page."))
+        #expect(!m.save.controls(for: run(Fixtures.runElsewhere)).enabled)
+        #expect(!m.save.controls(for: run(Fixtures.runNoReply)).enabled)
+    }
+
+    @Test func theFileIsNamedForTheRepoAndTheRunID() {
+        #expect(OutputSave.defaultName(for: run(Fixtures.runFailed)) == "example-r-00000000000000f1.log")
+        #expect(OutputSave.defaultName(for: run(Fixtures.runElsewhere)) == "run-r-00000000000000e1.log")
+    }
+}
+
+/// A run's own output window.
+@MainActor
+@Suite struct RunWindowTests {
+    func appModel(_ store: HoardStore) -> AppModel {
+        AppModel(store: store, settings: SettingsModel(path: "", environmentPATH: nil, home: "/nonexistent"), actions: { nil })
+    }
+
+    @Test func oneModelPerRunSharingThePanesOutputWhenItShowsThatRun() {
+        let m = appModel(Fixtures.store(health: Fixtures.healthAllWell, runs: Fixtures.runsAllWell))
+        m.runs.select("k-fail")
+        let w = m.runWindow("k-fail")
+        #expect(w.detail === m.runs.detail)
+        #expect(m.runWindow("k-fail") === w)
+        let other = m.runWindow("k-pass")
+        #expect(other !== w)
+        #expect(other.detail.runID == "k-pass")
+        // Selecting the run later shows the window's output in the pane.
+        m.runs.select("k-pass")
+        #expect(m.runs.detail === other.detail)
+        // A closed window's model goes; asked again, it is new.
+        m.closeRunWindow("k-pass")
+        #expect(m.runWindow("k-pass") !== other)
+    }
+
+    @Test func theWindowFollowsTheRunAndKeepsItOnceItLeavesTheList() {
+        let store = Fixtures.store(health: Fixtures.healthAllWell, runs: Fixtures.runsAllWell)
+        let m = appModel(store)
+        let w = m.runWindow("r-00000000000000e1")
+        #expect(w.run?.state == .running)
+        #expect(w.title(Fixtures.clock) == "sent from elsewhere")
+        // A list without the run from elsewhere drops it from the store.
+        store.beginRunList()
+        store.applyRunList(Fixtures.decode(RunList.self, Fixtures.runList([Fixtures.runFailed])))
+        #expect(!store.runs.contains { $0.id == "r-00000000000000e1" })
+        #expect(w.run?.runId == "r-00000000000000e1")
+        #expect(w.note == "This run is no longer in Hoard's list; this is how it was when last seen.")
+    }
+
+    @Test func aRunHoardNeverHeldSaysSo() {
+        let m = appModel(Fixtures.store(health: Fixtures.healthAllWell, runs: []))
+        let w = m.runWindow("k-gone")
+        #expect(w.run == nil)
+        #expect(w.title(Fixtures.clock) == "Run k-gone")
+        #expect(w.note == "Hoard has no run k-gone in its list.")
+    }
+}

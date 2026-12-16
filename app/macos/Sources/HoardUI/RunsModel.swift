@@ -37,12 +37,21 @@ public final class RunsModel {
         self.actions = actions
     }
 
+    /// The detail of a run's open window, if it has one, for the pane to
+    /// share.
+    @ObservationIgnored var openDetail: (@MainActor (String) -> RunDetailModel?)?
+
     /// Selects a run, or none; a new run gets a fresh detail, so output and
-    /// a cancel's words never carry over from another.
+    /// a cancel's words never carry over from another, unless the run's
+    /// window is open, whose detail the pane then shares.
     public func select(_ id: String?) {
         guard id != selection else { return }
         selection = id
-        detail = id.map { RunDetailModel(runID: $0, actions: actions) }
+        detail = id.map { openDetail?($0) ?? newDetail($0) }
+    }
+
+    func newDetail(_ id: String) -> RunDetailModel {
+        RunDetailModel(runID: id, actions: actions)
     }
 
     public var selectedRun: Run? {

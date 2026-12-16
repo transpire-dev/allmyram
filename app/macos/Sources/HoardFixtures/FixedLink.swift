@@ -37,6 +37,9 @@ public final class FixedActions: RunActions, @unchecked Sendable {
     /// While set, each output and run JSON request waits for it to open,
     /// so a test can see what is shown while one is under way.
     public var gate: Gate?
+    /// How many requests are answered before the gate holds them.
+    public var gateFrom = 0
+    private var requests = 0
     public private(set) var asked: [OutputCursor] = []
     public private(set) var askedJSON: [String] = []
     public private(set) var cancelled: [String] = []
@@ -49,16 +52,21 @@ public final class FixedActions: RunActions, @unchecked Sendable {
 
     public func output(_ id: String, from cursor: OutputCursor) async throws(APIError) -> OutputAnswer {
         asked.append(cursor)
-        await gate?.wait()
+        await held()
         guard !pages.isEmpty else { throw .status(404, "run \"\(id)\": no output") }
         return pages.removeFirst()
     }
 
     public func runJSON(_ id: String) async throws(APIError) -> Data {
         askedJSON.append(id)
-        await gate?.wait()
+        await held()
         guard let body = runJSONBody else { throw .status(404, "run \"\(id)\": no such run in this laptop's ledger") }
         return Data(body.utf8)
+    }
+
+    private func held() async {
+        requests += 1
+        if requests > gateFrom { await gate?.wait() }
     }
 
     public func cancel(_ id: String) async throws(APIError) -> CancelAnswer {

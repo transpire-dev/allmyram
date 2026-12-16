@@ -119,6 +119,8 @@ public final class RunDetailModel {
     public private(set) var loading = false
     public private(set) var outputError: String?
     public private(set) var cancelState: CancelState = .idle
+    /// Save Output, for the pane and the run's window alike.
+    public let save: OutputSave
     /// For each stream, stderr or not, the end of its last frame that the
     /// next frame may finish: an escape sequence cut short, or a carriage
     /// return whose newline may come next; and the offset that next frame
@@ -138,6 +140,7 @@ public final class RunDetailModel {
     public init(runID: String, actions: @escaping @MainActor () -> (any RunActions)?) {
         self.runID = runID
         self.actions = actions
+        save = OutputSave(runID: runID, actions: actions)
     }
 
     /// Reads the next page of output: the first, or the one after the last
