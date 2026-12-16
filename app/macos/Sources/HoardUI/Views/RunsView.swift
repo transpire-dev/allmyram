@@ -48,10 +48,11 @@ public struct RunsView: View {
                         }
                     }
             }
-            .frame(minWidth: 800, idealWidth: 880, maxWidth: .infinity)
+            .frame(minWidth: 800, maxWidth: .infinity)
 
             RunDetailView(run: runs.selectedRun, detail: runs.detail, clock: clock)
-                .frame(minWidth: 360, idealWidth: 400, maxWidth: 440, maxHeight: .infinity)
+                .frame(width: 420)
+                .frame(maxHeight: .infinity)
         }
     }
 
@@ -62,13 +63,13 @@ public struct RunsView: View {
                 Divider()
                 ForEach(runs.repoChoices) { Text($0.title).tag(Optional($0.value)) }
             }
-            .fixedSize()
+            .frame(width: 220)
             Picker("Runner", selection: $runs.runner) {
                 Text("All").tag(String?.none)
                 Divider()
                 ForEach(runs.runnerChoices) { Text($0.title).tag(Optional($0.value)) }
             }
-            .fixedSize()
+            .frame(width: 200)
             Picker("State", selection: $runs.outcome) {
                 Text("All").tag(RunOutcome?.none)
                 Divider()
@@ -78,7 +79,7 @@ public struct RunsView: View {
                     Text(o.title).tag(Optional(o))
                 }
             }
-            .fixedSize()
+            .frame(width: 180)
             Spacer(minLength: 0)
             Text(runs.countText)
                 .foregroundStyle(.secondary)
@@ -101,14 +102,14 @@ struct RunsTable: View {
                 Text(r.when).monospacedDigit().help(r.when)
             }
             // Wide enough at most for "2026-12-31 23:54 GMT+9".
-            .width(min: 60, ideal: 122, max: 124)
+            .width(120)
             TableColumn("Repo") { r in
                 Text(r.repo)
                     .italic(r.elsewhere)
                     .foregroundStyle(r.elsewhere ? .secondary : .primary)
                     .help(r.repoPath ?? "")
             }
-            .width(min: 56, ideal: 84, max: 120)
+            .width(96)
             TableColumn("Command") { r in
                 Text(r.command)
                     .italic(r.elsewhere)
@@ -116,9 +117,9 @@ struct RunsTable: View {
                     .truncationMode(.middle)
                     .help(r.command)
             }
-            .width(min: 110, ideal: 130)
+            .width(min: 96, ideal: 130)
             TableColumn("Runner") { r in Text(r.runner) }
-                .width(min: 44, ideal: 64, max: 110)
+                .width(84)
             TableColumn("State") { r in
                 HStack(spacing: 5) {
                     MarkImage(r.mark)
@@ -126,18 +127,18 @@ struct RunsTable: View {
                 }
                 .help(r.state)
             }
-            .width(min: 90, ideal: 132, max: 170)
+            .width(134)
             TableColumn("Duration") { r in
                 Text(r.duration).monospacedDigit().frame(maxWidth: .infinity, alignment: .trailing)
                     .help(r.duration)
             }
             // "since 13:55 UTC", while not live, is cut short at the
             // window's default width; its tooltip has it whole.
-            .width(min: 50, ideal: 72, max: 108)
+            .width(70)
             TableColumn("Peak memory") { r in
                 Text(r.memory).monospacedDigit().frame(maxWidth: .infinity, alignment: .trailing)
             }
-            .width(min: 70, ideal: 84, max: 92)
+            .width(88)
         }
         .tableStyle(.inset(alternatesRowBackgrounds: true))
     }
