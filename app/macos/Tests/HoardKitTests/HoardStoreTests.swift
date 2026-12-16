@@ -40,6 +40,7 @@ import Testing
         // The list was answered before the sink was removed.
         store.applyRunList(try Fixture.decode(RunList.self, Fixture.list(Fixture.runningElsewhere, Fixture.endedRun)))
         #expect(store.runs.map(\.id) == ["k-ended"])
+        #expect(store.runsSink == nil, "the removed sink's answer is not kept")
     }
 
     @Test func aLaptopFoundToHaveNoSinkDropsRunsKnownOnlyFromTheSink() throws {

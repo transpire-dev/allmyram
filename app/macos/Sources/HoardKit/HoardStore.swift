@@ -215,17 +215,22 @@ public final class HoardStore {
             }
             put(r)
         }
+        // A sink removed since the list was asked: its word in the list is
+        // no longer the sink's answer.
+        var forgotSink = false
         for step in sinceListAsked ?? [] {
             switch step {
             case .run(let r): put(r)
             case .prune(let listed): prune(listed: listed)
             case .readings(let runner): refreshLive(from: runner)
-            case .forgetSink: forgetSink()
+            case .forgetSink:
+                forgetSink()
+                forgotSink = true
             }
         }
         sinceListAsked = nil
         ledger = list.ledger
-        runsSink = list.sink
+        runsSink = forgotSink ? nil : list.sink
         sortRuns()
         // Told of as the store now holds it, so the notice and the row agree.
         return endedNow.compactMap { id in
