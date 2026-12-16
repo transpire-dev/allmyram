@@ -157,10 +157,15 @@ A WebSocket over plain HTTP/1.1, carrying the hoard as it changes.
   [`allmyram watch`](hoard-json.md#events-allmyram-watch) would print.
 - `serve` runs one watch inside itself however many viewers connect,
   started with the first viewer and kept until `serve` exits.
-- A new viewer first receives a `snapshot` built from what `serve` holds:
-  the last `Health`, with each runner as the latest `runner` event gave
-  it. If the sink is out of reach it then receives the latest
-  `disconnected`. Before the first snapshot has arrived it waits for it.
+- A new viewer first receives a `snapshot` built from what `serve` holds,
+  if it holds one: the last `Health`, with each runner as the latest
+  `runner` event gave it. If the sink is out of reach it then receives the
+  latest `disconnected`. If `serve` holds no snapshot yet, the viewer
+  receives the latest `disconnected`, if there is one. Either way it is not
+  held back: live events follow at once, and the snapshot when `watch`
+  sends it. A laptop with no sink gets one `disconnected`, with `error`
+  `the laptop has no sink` and `sink.skipped` the same, and never a
+  snapshot; `/v1/hoard` and `/v1/runs` still answer.
 - Runs are not in that snapshot. A viewer connects to events first, then
   asks `/v1/runs`, and applies `run` events by key from then on, by the
   [rules for a viewer](hoard-json.md#rules-for-a-viewer).

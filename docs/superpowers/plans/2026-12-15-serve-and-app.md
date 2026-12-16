@@ -99,7 +99,8 @@ Files: `internal/serve/events.go` and tests only.
 - One `Backend.Watch` for all viewers, started by the first, as the contract
   says. `serve` keeps the last `Health` with runners replaced by later
   `runner` events, and the latest `disconnected` while it holds.
-- A new viewer gets the snapshot, then live events; the rules for late
+- A new viewer gets the snapshot, or with none yet the latest
+  `disconnected` and is never held back waiting, then live events; the rules for late
   joiners, pings (15 s, closed at 30 s), a viewer 256 behind (closed 1013),
   16 viewers (503) are each pinned by a test with a real WebSocket client
   and a fake watch source. The watch goroutine never waits on a viewer.
