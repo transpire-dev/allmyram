@@ -58,10 +58,13 @@ number means anything else.
 - `runs`, `hoard` and `sink-query` never prompt for Touch ID. When an
   expired day key stops them asking the sink, `runs` and `hoard` leave the
   sink out and `sink-query` exits 1, each naming `allmyram renew-day-key`.
-- The tunnel no longer refuses a runner or the sink for minutes after it
-  restarts: once a command has closed its connection, the tunnel releases
-  it after 5 s without a reply, so its stale tailcat Client is replaced
-  when no other command is still using it.
+- After a runner or the sink restarts, the tunnel no longer keeps a
+  connection a command has closed: it releases it once the other end has
+  sent nothing for 5 s, so its stale tailcat Client is replaced when no
+  other command is still using it. Before, it could refuse that runner or
+  sink until the old connection timed out, minutes later.
+  [The tunnel's acceptance record](docs/acceptance/client-tunnel.md) has
+  the one case left.
 
 ### The sink
 

@@ -188,7 +188,10 @@ connected is not cut because another dial failed. A client still connected
 to a server that is gone closes its end itself: every allmyram SSH
 connection sends a keepalive every 15 s and closes the connection when one
 goes unanswered for 15 s (5 minutes for git's), after which the 5 s bound
-applies. Until then the destination is refused, and the client retries.
+applies. Until then, once a dial through the stale Client has failed, new
+connections to that destination are refused; `run` and `watch` reconnect by
+themselves and get through once the old streams have ended, and a command
+that does not reconnect, such as a push cut short, has to be run again.
 
 One case is left: if the server goes while the tunnel is blocked writing to
 it (a push whose upstream buffer is full), the tunnel does not read the
