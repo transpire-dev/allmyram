@@ -7,8 +7,9 @@ import Testing
 @testable import HoardKit
 
 /// Go binaries the tests run, built once per test run from this checkout
-/// into a temporary directory: fakeserve (app/macos/fakeserve), which
-/// stands in for `allmyram serve` on the network, and allmyram itself.
+/// into .build/test-bin (go's build cache makes a rebuild quick):
+/// fakeserve (app/macos/fakeserve), which stands in for `allmyram serve`
+/// on the network, and allmyram itself.
 enum GoBuild {
     /// app/macos, found from this file's path.
     static let packageDir = URL(fileURLWithPath: #filePath)
@@ -16,7 +17,7 @@ enum GoBuild {
     static let repoDir = packageDir.deletingLastPathComponent().deletingLastPathComponent()
 
     private static let outDir: URL = {
-        let d = FileManager.default.temporaryDirectory.appendingPathComponent("hoardkit-tests-\(UUID().uuidString)")
+        let d = packageDir.appendingPathComponent(".build/test-bin")
         try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
         return d
     }()
