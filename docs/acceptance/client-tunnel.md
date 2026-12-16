@@ -194,10 +194,14 @@ snapshot has been pushed, reconnect by themselves and get through once the
 old streams have ended; a command that fails meanwhile, such as a `run` whose
 push is refused, has to be run again.
 
-One case is left: if the server goes while the tunnel is blocked writing to
-it (a push whose upstream buffer is full), the tunnel does not read the
-client's close until that write fails, which happens only when tailcat's
-network stack gives up retransmitting. That wait was not measured.
+A second case had the same effect: if the server goes while the tunnel is
+blocked writing to it (a push big enough to fill the buffers), the tunnel
+reads nothing more from the client, so it never sees the client close, and
+the write fails only when tailcat's network stack gives up retransmitting
+(gVisor's 15 retries, backing off to 120 s apart: about 18 minutes, worked
+out from its constants, not measured). Now one write to the server that takes
+longer than 60 s ends the stream both ways. A write is at most 32 KiB, so
+only an upload slower than about 550 bytes a second is cut.
 
 The fix is tested with Unix sockets standing in for both ends
 (`internal/tunnel/relay_test.go`); it was not rerun against the real sink.
