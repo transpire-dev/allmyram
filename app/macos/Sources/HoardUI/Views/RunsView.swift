@@ -101,14 +101,14 @@ struct RunsTable: View {
                 Text(r.when).monospacedDigit().help(r.when)
             }
             // Wide enough at most for "2026-12-31 23:54 GMT+9".
-            .width(min: 112, ideal: 120, max: 200)
+            .width(118)
             TableColumn("Repo") { r in
                 Text(r.repo)
                     .italic(r.elsewhere)
                     .foregroundStyle(r.elsewhere ? .secondary : .primary)
                     .help(r.repoPath ?? "")
             }
-            .width(min: 80, ideal: 96, max: 220)
+            .width(min: 64, ideal: 78, max: 260)
             TableColumn("Command") { r in
                 Text(r.command)
                     .italic(r.elsewhere)
@@ -116,9 +116,9 @@ struct RunsTable: View {
                     .truncationMode(.middle)
                     .help(r.command)
             }
-            .width(min: 96, ideal: 130)
+            .width(min: 96, ideal: 120)
             TableColumn("Runner") { r in Text(r.runner) }
-                .width(min: 64, ideal: 84, max: 160)
+                .width(min: 52, ideal: 60, max: 200)
             TableColumn("State") { r in
                 HStack(spacing: 5) {
                     MarkImage(r.mark)
@@ -126,18 +126,18 @@ struct RunsTable: View {
                 }
                 .help(r.state)
             }
-            .width(min: 110, ideal: 134, max: 240)
+            .width(min: 96, ideal: 120, max: 280)
             TableColumn("Duration") { r in
                 Text(r.duration).monospacedDigit().frame(maxWidth: .infinity, alignment: .trailing)
                     .help(r.duration)
             }
             // "since 13:55 UTC", while not live, is cut short at the
             // window's default width; its tooltip has it whole.
-            .width(min: 56, ideal: 70, max: 140)
+            .width(64)
             TableColumn("Peak memory") { r in
                 Text(r.memory).monospacedDigit().frame(maxWidth: .infinity, alignment: .trailing)
             }
-            .width(min: 80, ideal: 88, max: 140)
+            .width(84)
         }
         .tableStyle(.inset(alternatesRowBackgrounds: true))
     }
