@@ -95,15 +95,21 @@ public struct MenuContent: Sendable, Hashable {
 
         running = Self.runningNow(p.runs, clock)
         if running.isEmpty {
-            if let h = p.health {
+            if case .sinkLost(let error, let sink) = p.freshness {
+                // The held health still says the sink answered, as it did then.
+                let why = sink.flatMap { $0.asked ? $0.error : $0.skipped } ?? error
+                runningEmpty = "Not known: \(why)"
+            } else if let h = p.health {
                 if !h.sink.status.answered {
                     let st = h.sink.status
                     runningEmpty = "Not known: " + ((st.asked ? st.error : st.skipped) ?? "the sink did not answer")
                 } else if h.runners.contains(where: { $0.state == .up && !$0.activeRuns.isEmpty }) {
                     // The snapshot lists runs whose run events have not come.
                     runningEmpty = "Runs listed by runners, not known here yet"
-                } else {
+                } else if p.freshness == .live {
                     runningEmpty = "Nothing running"
+                } else {
+                    runningEmpty = "Nothing running when last known"
                 }
             } else {
                 runningEmpty = "Not known yet"

@@ -188,6 +188,17 @@ import Testing
         #expect(MenuContent(p, clock).runningEmpty == "Not known: the laptop has no sink")
     }
 
+    @Test func nothingRunningIsSaidOnlyOfALivePicture() {
+        let idle = Fixtures.health(verdict: "ok", problems: [], runners: [Fixtures.runner("alpha", state: "up")])
+        let s = Fixtures.store(health: idle, runs: [])
+        s.apply(Fixtures.event("disconnected", #""error":"the sink did not answer within 10s""#))
+        let lost = HoardPicture(health: s.health, runs: [], freshness: s.freshness, serve: ready)
+        #expect(MenuContent(lost, clock).runningEmpty == "Not known: the sink did not answer within 10s")
+        s.serveLost("gone")
+        let stale = HoardPicture(health: s.health, runs: [], freshness: s.freshness, serve: ready)
+        #expect(MenuContent(stale, clock).runningEmpty == "Nothing running when last known")
+    }
+
     @Test func everySymbolExists() {
         for s in Symbols.all {
             #expect(NSImage(systemSymbolName: s, accessibilityDescription: nil) != nil, "no SF Symbol \(s)")
