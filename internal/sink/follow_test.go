@@ -571,12 +571,16 @@ func appendHeartbeats(t *testing.T, s testStore, from time.Time, n int) {
 		// so each append runs apart and the test fails at 1 s rather than
 		// hanging; 1 s still allows a slow disk write. An append left
 		// blocked is left behind: the test has failed.
+		start := time.Now()
 		appended := make(chan error, 1)
 		go func() { appended <- s.Append("alpha", "metrics", b) }()
 		select {
 		case err := <-appended:
 			must(t, err)
-		case <-time.After(time.Second):
+			if took := time.Since(start); took > time.Second {
+				t.Fatalf("append %d took %v, want under 1 s", i, took)
+			}
+		case <-time.After(time.Second - time.Since(start)):
 			t.Fatalf("append %d did not return within 1 s", i)
 		}
 	}
@@ -632,8 +636,14 @@ func TestAppendNeverWaitsForAWriterThatNeverReturns(t *testing.T) {
 	go func() { served <- w.hub.Serve(context.Background(), stuckWriter{release}) }()
 	t.Cleanup(func() {
 		close(release)
-		if err := <-served; !errors.Is(err, sinkquery.ErrFellBehind) {
-			t.Errorf("Serve = %v, want ErrFellBehind", err)
+		// Bounded: an append left blocked holds the hub, and Serve with it.
+		select {
+		case err := <-served:
+			if !errors.Is(err, sinkquery.ErrFellBehind) {
+				t.Errorf("Serve = %v, want ErrFellBehind", err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Error("Serve did not return within 2 s of its writer's release")
 		}
 	})
 
