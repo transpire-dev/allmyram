@@ -94,15 +94,14 @@ type Output struct {
 // does not answer. A negative offset is refused before anything is asked.
 // It never prompts. The caller's ctx bounds the time it takes.
 func (h *Hoard) Output(ctx context.Context, id string, stdout, stderr int64) (Output, error) {
-	req := sinkquery.Request{Name: sinkquery.Output, RunIDs: []string{"r-0000000000000000"}, StdoutOffset: stdout, StderrOffset: stderr}
-	if err := req.Validate(); err != nil {
-		return Output{}, err
+	if stdout < 0 || stderr < 0 {
+		return Output{}, fmt.Errorf("an output offset is negative: stdout %d, stderr %d", stdout, stderr)
 	}
 	_, runID, err := h.ledgerRunID(id)
 	if err != nil {
 		return Output{}, err
 	}
-	req.RunIDs = []string{runID}
+	req := sinkquery.Request{Name: sinkquery.Output, RunIDs: []string{runID}, StdoutOffset: stdout, StderrOffset: stderr}
 	rows, err := h.SinkQuery(ctx, req)
 	if err != nil {
 		return Output{}, err
