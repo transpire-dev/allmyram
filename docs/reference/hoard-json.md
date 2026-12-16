@@ -98,9 +98,37 @@ A reader warns only when `asked` is true and `answered` false.
 | Field | Meaning |
 |---|---|
 | `time` | the laptop's clock when it asked |
+| `verdict` | `ok`, `attention` or `wrong`: the hoard in one word, as [below](#verdict) |
+| `problems` | why, in sentences for a person, worst first; `[]` when the verdict is `ok` |
 | `runners` | every runner in `client.json`, by name |
 | `sink` | the sink: the fields of `RunList`'s `sink`, and `host_cert` |
 | `laptop` | `day_key` and `client_cert`, each a certificate as below |
+
+### Verdict
+
+| Verdict | When |
+|---|---|
+| `wrong` | a runner is `lost`, or a runner's or the sink's host certificate has ended |
+| `attention` | nothing is wrong, but a host certificate ends within 7 days, or the sink was asked and did not answer |
+| `ok` | neither |
+
+`problems` has one sentence for each, everything `wrong` first, then
+everything that needs `attention`; within each, lost runners, then
+certificates, runners before the sink, then the sink not answering. Times in
+them are UTC, with the date when it is not the day of `time`:
+
+- `alpha is lost, with 2 runs in flight when last seen 14:02 UTC`
+- `alpha's certificate expired 2026-12-12 09:00 UTC`
+- `alpha's certificate expires in 3 days` (`in 1 day`, `within a day`)
+- `the sink collector's certificate expires in 3 days`
+- `the sink did not answer: ` and the sink's `error`; with `day_key_busy`,
+  `the sink could not be asked: ` and the same
+
+Read `problems` as words to show; test `verdict` and the fields themselves.
+A `quiet` runner is not a problem: one that sleeps when idle is quiet most of
+the day. Neither are the laptop's day key and client certificate, which last
+a day and are renewed by any command at a terminal; a query they stop shows
+as the sink not answering.
 
 ### A runner
 
@@ -276,7 +304,7 @@ it is interrupted.
 ### One event of each type
 
 ```json
-{"type":"snapshot","time":"2026-12-15T14:07:00.250000000Z","health":{"time":"2026-12-15T14:07:00.250000000Z","runners":[{"name":"alpha","state":"up","last_heartbeat":"2026-12-15T14:06:59.850000000Z","age_seconds":0.4,"hoardable_bytes":8589934592,"active_runs":[{"run_id":"r-0000000000000001","memory_bytes":1048576,"cpu_seconds":12.5}],"host_cert":{"expires":"2027-01-14T00:00:00.000000000Z","days_left":29}}],"sink":{"name":"collector","asked":true,"answered":true,"day_key_busy":false,"host_cert":{"expires":"2027-01-14T00:00:00.000000000Z","days_left":29}},"laptop":{"day_key":{"expires":"2026-12-16T09:00:00.000000000Z","days_left":0},"client_cert":{"expires":"2026-12-16T09:00:00.000000000Z","days_left":0}}}}
+{"type":"snapshot","time":"2026-12-15T14:07:00.250000000Z","health":{"time":"2026-12-15T14:07:00.250000000Z","verdict":"ok","problems":[],"runners":[{"name":"alpha","state":"up","last_heartbeat":"2026-12-15T14:06:59.850000000Z","age_seconds":0.4,"hoardable_bytes":8589934592,"active_runs":[{"run_id":"r-0000000000000001","memory_bytes":1048576,"cpu_seconds":12.5}],"host_cert":{"expires":"2027-01-14T00:00:00.000000000Z","days_left":29}}],"sink":{"name":"collector","asked":true,"answered":true,"day_key_busy":false,"host_cert":{"expires":"2027-01-14T00:00:00.000000000Z","days_left":29}},"laptop":{"day_key":{"expires":"2026-12-16T09:00:00.000000000Z","days_left":0},"client_cert":{"expires":"2026-12-16T09:00:00.000000000Z","days_left":0}}}}
 {"type":"runner","time":"2026-12-15T14:07:00.250000000Z","runner":{"name":"bravo","state":"quiet","last_heartbeat":"2026-12-15T14:05:59.000000000Z","age_seconds":61.25,"hoardable_bytes":null,"active_runs":[],"host_cert":{"expires":"2027-01-14T00:00:00.000000000Z","days_left":29}}}
 {"type":"run","time":"2026-12-15T14:07:00.250000000Z","run":{"run_id":"r-0000000000000001","runner":"alpha","state":"running","elsewhere":true,"live":{"seen":"2026-12-15T14:06:59.850000000Z","age_seconds":0.4,"memory_bytes":1048576,"cpu_seconds":12.5}}}
 {"type":"disconnected","time":"2026-12-15T14:07:00.250000000Z","error":"the laptop has no sink","sink":{"asked":false,"answered":false,"day_key_busy":false,"skipped":"the laptop has no sink"}}

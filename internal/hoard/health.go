@@ -22,10 +22,14 @@ const (
 
 // Health is `hoard --json`, and later GET /v1/hoard.
 type Health struct {
-	Time    Time           `json:"time"`    // the laptop's clock when it asked
-	Runners []RunnerHealth `json:"runners"` // every runner in client.json, by name
-	Sink    SinkHealth     `json:"sink"`
-	Laptop  LaptopHealth   `json:"laptop"`
+	Time Time `json:"time"` // the laptop's clock when it asked
+	// Verdict is VerdictOK, VerdictAttention or VerdictWrong, and Problems
+	// say why in sentences, worst first; [] when there are none. See judge.
+	Verdict  string         `json:"verdict"`
+	Problems []string       `json:"problems"`
+	Runners  []RunnerHealth `json:"runners"` // every runner in client.json, by name
+	Sink     SinkHealth     `json:"sink"`
+	Laptop   LaptopHealth   `json:"laptop"`
 }
 
 // RunnerState is a runner's state: RunnerUp, RunnerQuiet, RunnerLost, or
@@ -149,6 +153,7 @@ func healthOf(ex owner.Expiries, now time.Time, sink SinkStatus, hostCert Cert, 
 		}
 		hl.Runners = append(hl.Runners, r)
 	}
+	hl.Verdict, hl.Problems = judge(hl)
 	return hl
 }
 

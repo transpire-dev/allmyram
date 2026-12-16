@@ -52,8 +52,10 @@ const eventBravoJSON = `{"name":"bravo","state":"quiet","last_heartbeat":"2026-1
 
 func eventHealth() Health {
 	return Health{
-		Time:    Time{eventTime},
-		Runners: []RunnerHealth{eventAlpha()},
+		Time:     Time{eventTime},
+		Verdict:  VerdictOK,
+		Problems: []string{},
+		Runners:  []RunnerHealth{eventAlpha()},
 		Sink: SinkHealth{
 			SinkStatus: SinkStatus{Name: "collector", Asked: true, Answered: true},
 			HostCert:   Cert{Expires: &Time{time.Date(2027, 1, 14, 0, 0, 0, 0, time.UTC)}, DaysLeft: intp(29)},
@@ -65,7 +67,7 @@ func eventHealth() Health {
 	}
 }
 
-const eventHealthJSON = `{"time":"2026-12-15T14:07:00.250000000Z","runners":[` + eventAlphaJSON + `],` +
+const eventHealthJSON = `{"time":"2026-12-15T14:07:00.250000000Z","verdict":"ok","problems":[],"runners":[` + eventAlphaJSON + `],` +
 	`"sink":{"name":"collector","asked":true,"answered":true,"day_key_busy":false,"host_cert":{"expires":"2027-01-14T00:00:00.000000000Z","days_left":29}},` +
 	`"laptop":{"day_key":{"expires":"2026-12-16T09:00:00.000000000Z","days_left":0},"client_cert":{"expires":"2026-12-16T09:00:00.000000000Z","days_left":0}}}`
 
