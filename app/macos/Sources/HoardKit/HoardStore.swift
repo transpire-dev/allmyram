@@ -44,6 +44,9 @@ public final class HoardStore {
     /// The run events applied since `beginRunList`, applied again over the
     /// list when it comes, since the list was asked for before them.
     @ObservationIgnored private var runEventsDuringList: [Run]?
+    /// When the last snapshot was sent: a run that ended after it ended
+    /// while the stream was open, and its event is still to be told of.
+    @ObservationIgnored private var snapshotTime: APITime?
 
     public init() {}
 
@@ -51,8 +54,9 @@ public final class HoardStore {
     @discardableResult
     public func apply(_ event: Event) -> [Notice] {
         switch event {
-        case .snapshot(_, let h):
+        case .snapshot(let t, let h):
             freshness = .live
+            snapshotTime = t
             return applyHealth(h)
         case .runner(_, let r):
             // Rule 3. serve sends a snapshot first, so health is set; a
@@ -81,8 +85,11 @@ public final class HoardStore {
     }
 
     /// Takes a whole `Health`, from a snapshot or `GET /v1/hoard`: rule 2.
+    /// A `Health` older than the one held, as a `GET` asked for before a
+    /// newer snapshot and answered after it, is ignored.
     @discardableResult
     public func applyHealth(_ h: Health) -> [Notice] {
+        if let held = health, h.time < held.time { return [] }
         health = h
         let listed = Set(h.runners.flatMap { $0.activeRuns.map(\.runId) })
         for (id, r) in runsByID where r.elsewhere && !listed.contains(r.runId ?? id) {
@@ -103,14 +110,15 @@ public final class HoardStore {
     /// kept, as it may have passed out of the list's window; a run from
     /// elsewhere the list lacks is dropped, since `runs` lists those only
     /// while they run. The run events since `beginRunList` are applied
-    /// again on top. No run of the list is told of, then or later.
+    /// again on top. No run of the list that ended before the last snapshot
+    /// is told of, then or later.
     public func applyRunList(_ list: RunList) {
         let ids = Set(list.runs.map(\.id))
         for (id, r) in runsByID where r.elsewhere && !ids.contains(id) {
             runsByID[id] = nil
         }
         for r in list.runs { put(r) }
-        Notifier.settle(list.runs, state: &notifier)
+        Notifier.settle(list.runs, endedBy: snapshotTime, state: &notifier)
         for r in runEventsDuringList ?? [] { put(r) }
         runEventsDuringList = nil
         ledger = list.ledger

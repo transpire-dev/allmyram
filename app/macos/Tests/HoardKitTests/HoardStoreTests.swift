@@ -153,6 +153,30 @@ import Testing
         #expect(store.apply(.run(time: again.ended!, run: again)).isEmpty)
     }
 
+    @Test func aRunThatEndedAfterTheSnapshotIsStillToldOfFromItsEvent() throws {
+        // The snapshot opens the connection at 14:07:00.25; the run ends at
+        // 14:08 while the list is asked for, and the list, answered first,
+        // already has the ending. Its event, after, is still told of.
+        try apply(Fixture.snapshot())
+        store.beginRunList()
+        var ended = Fixture.ownRun(key: "k-late", runId: "r-7", state: "ended", reason: "Error", exitCode: 1)
+        ended = ended.replacingOccurrences(of: "2026-12-15T13:10:00.000000000Z", with: "2026-12-15T14:08:00.000000000Z")
+        let list = #"{"runs":[\#(ended)],"ledger":{"skipped_lines":0,"unread_files":[]},"sink":{"asked":false,"answered":false,"day_key_busy":false,"skipped":"not asked (--no-sink)"}}"#
+        store.applyRunList(try Fixture.decode(RunList.self, list))
+        #expect(try apply(Fixture.runEvent(ended)).count == 1)
+    }
+
+    @Test func ignoresHealthOlderThanWhatItHolds() throws {
+        // A GET /v1/hoard asked before a newer snapshot answers after it.
+        let newer = Fixture.health(verdict: "ok", problems: [])
+            .replacingOccurrences(of: #""time":"2026-12-15T14:07:00.250000000Z""#, with: #""time":"2026-12-15T14:08:00Z""#)
+        try apply(Fixture.snapshot(newer))
+        let older = try Fixture.decode(Health.self, Fixture.health(verdict: "wrong", problems: ["expired"]))
+        #expect(store.applyHealth(older).isEmpty)
+        #expect(store.verdict == .ok)
+        #expect(store.health?.time.text == "2026-12-15T14:08:00Z")
+    }
+
     // MARK: notices
 
     @Test func tellsOfAFailedRunOnce() throws {

@@ -54,10 +54,16 @@ public enum Notifier {
     }
 
     /// Marks the ended runs of a run list as decided, so that history read
-    /// from `GET /v1/runs` is never told of.
-    public static func settle(_ runs: [Run], state: inout NotifierState) {
+    /// from `GET /v1/runs` is never told of. With `endedBy`, a run that
+    /// ended after it is left undecided: it ended while the event stream was
+    /// open, and its own event is still to be told of, though the list may
+    /// answer before that event arrives. A run with no `ended` time counts
+    /// as history.
+    public static func settle(_ runs: [Run], endedBy cutoff: APITime? = nil, state: inout NotifierState) {
         for r in runs where r.state == .ended && r.end != nil {
-            if let key = r.key { state.settledKeys.insert(key) }
+            guard let key = r.key else { continue }
+            if let cutoff, let ended = r.ended, ended > cutoff { continue }
+            state.settledKeys.insert(key)
         }
     }
 
