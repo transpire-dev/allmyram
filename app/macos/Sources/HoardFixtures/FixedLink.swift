@@ -88,6 +88,9 @@ public final class Gate: Sendable {
 
     public init() {}
 
+    /// How many requests wait at the gate now.
+    public var waiting: Int { state.withLock { $0.waiting.count } }
+
     public func wait() async {
         await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
             let go = state.withLock { s in

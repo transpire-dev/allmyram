@@ -52,7 +52,10 @@ func settle(_ ready: () -> Bool, sourceLocation: SourceLocation = #_sourceLocati
         let m = RunDetailModel(runID: "k-fail", actions: { api })
         let failed = run(Fixtures.runFailed)
         let asking = Task { await m.runJSON(for: failed) }
-        await settle { !m.copyJSONControls(for: failed).enabled }
+        // The first request holds the gate's one place before the second
+        // click, so a second request could only be answered at once.
+        await settle { gate.waiting == 1 }
+        #expect(!m.copyJSONControls(for: failed).enabled)
         // A second click while the first is under way asks nothing more.
         #expect(await m.runJSON(for: failed) == nil)
         gate.open()
