@@ -314,10 +314,15 @@ func readyOf(_ u: ServeUpdate) -> Ready? { if case .ready(let r) = u { r } else 
         """.utf8).write(to: probe)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: probe.path)
 
+        // The test runner's own disposition is put back as it was. While
+        // this test runs, a SIGTERM to the runner is taken by the empty
+        // handler; the test lasts well under a second.
+        var before = sigaction()
+        sigaction(SIGTERM, nil, &before)
         let source = TerminationSignal.route(on: .main) {}
         defer {
             source.cancel()
-            signal(SIGTERM, SIG_DFL)
+            sigaction(SIGTERM, &before, nil)
         }
         // This process ignores it now, as the app does.
         var now = sigaction()
@@ -327,8 +332,10 @@ func readyOf(_ u: ServeUpdate) -> Ready? { if case .ready(let r) = u { r } else 
                                                 backoff: Backoff(initial: .seconds(60))))
         defer { Task { await p.stop() } }
         let updates = Collector(await p.start())
-        try await updates.wait(for: isExited)
+        let (exit, _) = try await updates.wait(for: isExited)
         await p.stop()
+        // Ended by its own SIGTERM, not by the ready timeout's SIGKILL.
+        if case .exited(let status, _, _, _) = exit { #expect(status == SIGTERM, "exit \(exit)") }
         let said = try String(contentsOf: out, encoding: .utf8).split(separator: "\n")
         #expect(said == ["started"], "the child ignored SIGTERM")
     }

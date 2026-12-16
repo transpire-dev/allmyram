@@ -114,13 +114,21 @@ enum RealServe {
         let updates = Collector(await p.start())
         let (u, _) = try await updates.wait(for: isReady)
         let client = APIClient(ready: try #require(readyOf(u)))
-        let began = ContinuousClock.now
         let stream = Collector(client.events())
+        // Idle from serve's first event, its one disconnected.
+        try await stream.wait { if case .event(.disconnected) = $0 { true } else { false } }
+        let began = ContinuousClock.now
         try await Task.sleep(for: .seconds(90))
         let all = stream.all
         let opened = all.filter { $0 == .opened }.count
         let closed = all.compactMap { u -> String? in if case .closed(let r, _) = u { r } else { nil } }
-        let events = all.filter { if case .event = $0 { true } else { false } }.count
+        // Any message, read or not, is traffic beyond the pings.
+        let events = all.filter { u in
+            switch u {
+            case .event, .unreadable: true
+            default: false
+            }
+        }.count
         // With no sink, serve sends its one disconnected and then nothing:
         // the stream is idle but for pings, or this proves nothing.
         #expect(events == 1, "\(events) events: the stream was not idle")
