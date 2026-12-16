@@ -28,6 +28,10 @@ var (
 	// ErrStillStopping: the runner refused a cancel because it is still
 	// stopping the run's sandbox. The error's words are the runner's.
 	ErrStillStopping = errors.New("the runner is still stopping the run's sandbox")
+	// ErrLaptopFiles: the laptop's own files cannot be read, such as its
+	// client config, or its ledger enough to tell which run is meant. The
+	// error's words are the files' own.
+	ErrLaptopFiles = errors.New("the laptop's own files cannot be read")
 )
 
 // Run is the run whose key or run ID is id, from the whole ledger, joined
@@ -60,22 +64,23 @@ func runWithID(runs []Run, id string) (Run, bool) {
 
 // ledgerRunID is the runner and run ID of the ledger's run whose key or run
 // ID is id: ErrNoSuchRun when there is none, ErrNeverStarted when it has
-// no run ID, and the ledger's error when it cannot be read at all. When
-// part of the ledger could not be read, a run not found, or one with no
-// run ID and no ending, may have its run ID in that part: the error then
-// says what was not read, with neither sentinel. An ending with no run ID,
+// no run ID, and the ledger's error, as ErrLaptopFiles, when it cannot be
+// read at all. When part of the ledger could not be read, a run not found,
+// or one with no run ID and no ending, may have its run ID in that part:
+// the error then says what was not read, as ErrLaptopFiles and with
+// neither other sentinel. An ending with no run ID,
 // as of a refused submit, settles it whatever was not read.
 func (h *Hoard) ledgerRunID(id string) (runnerName, runID string, err error) {
 	lines, skipped, unread, err := ledger.Open(h.dir).Read(time.Time{})
 	if err != nil {
-		return "", "", err
+		return "", "", laptopFiles{err}
 	}
 	unsure := func(err error) error {
 		if skipped == 0 && len(unread) == 0 {
 			return err
 		}
-		return fmt.Errorf("run %q: no run ID for it in the ledger, which could not be read whole (%d lines skipped, unread: %s)",
-			id, skipped, strings.Join(unread, ", "))
+		return laptopFiles{fmt.Errorf("run %q: no run ID for it in the ledger, which could not be read whole (%d lines skipped, unread: %s)",
+			id, skipped, strings.Join(unread, ", "))}
 	}
 	for _, r := range ledger.Runs(lines) {
 		if id == "" || r.Key != id && r.RunID != id {
@@ -105,9 +110,10 @@ type Output struct {
 // Output is the output of the run whose key or run ID is id, from the
 // offsets stdout and stderr on, as the sink's output query gives it for the
 // run's run ID: ErrNoSuchRun or ErrNeverStarted when the ledger gives no
-// run ID (or, with part of the ledger unread, an error saying so; see
-// ledgerRunID), ErrNoSink when the laptop has none, and the sink's error
-// when it does not answer. A negative offset is refused before anything is asked.
+// run ID (or, with the ledger unread in part or whole, ErrLaptopFiles; see
+// ledgerRunID), ErrNoSink when the laptop has none, ErrLaptopFiles when
+// its client config cannot be read, and the sink's error when it does not
+// answer. A negative offset is refused before anything is asked.
 // It never prompts. The caller's ctx bounds the time it takes.
 func (h *Hoard) Output(ctx context.Context, id string, stdout, stderr int64) (Output, error) {
 	if stdout < 0 || stderr < 0 {
@@ -150,7 +156,7 @@ func (h *Hoard) Output(ctx context.Context, id string, stdout, stderr int64) (Ou
 // names, as `allmyram cancel` does, but through the Laptop's CancelRun,
 // which never prompts: with no usable day key it fails with the error the
 // queries give. ErrNoSuchRun or ErrNeverStarted when the ledger gives no
-// run ID (or, with part of the ledger unread, an error saying so; see
+// run ID (or, with the ledger unread in part or whole, ErrLaptopFiles; see
 // ledgerRunID); ErrStillStopping, with the runner's words, when the runner is
 // still stopping the run's sandbox. Cancelling a run that has ended does
 // nothing.
@@ -165,6 +171,13 @@ func (h *Hoard) Cancel(ctx context.Context, id string) error {
 	}
 	return err
 }
+
+// laptopFiles is err, the laptop's own files failing, which is also
+// ErrLaptopFiles.
+type laptopFiles struct{ err error }
+
+func (e laptopFiles) Error() string   { return e.err.Error() }
+func (e laptopFiles) Unwrap() []error { return []error{ErrLaptopFiles, e.err} }
 
 // stillStopping is the runner's refusal err, which is also ErrStillStopping.
 type stillStopping struct{ err error }

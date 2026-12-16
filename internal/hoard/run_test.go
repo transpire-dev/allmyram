@@ -263,8 +263,8 @@ func TestLedgerRunIDWithALedgerReadInPart(t *testing.T) {
 	}
 	for _, id := range []string{"k2", "k9"} {
 		err := h.Cancel(context.Background(), id)
-		if err == nil || errors.Is(err, ErrNoSuchRun) || errors.Is(err, ErrNeverStarted) || !strings.Contains(err.Error(), "2026-W50.jsonl.zst") {
-			t.Errorf("Cancel(%s) = %v; want an error naming the unread file, with neither sentinel", id, err)
+		if err == nil || errors.Is(err, ErrNoSuchRun) || errors.Is(err, ErrNeverStarted) || !errors.Is(err, ErrLaptopFiles) || !strings.Contains(err.Error(), "2026-W50.jsonl.zst") {
+			t.Errorf("Cancel(%s) = %v; want ErrLaptopFiles naming the unread file, with neither other sentinel", id, err)
 		}
 	}
 	if err := h.Cancel(context.Background(), "k1"); err != nil {
@@ -278,5 +278,47 @@ func TestLedgerRunIDWithALedgerReadInPart(t *testing.T) {
 	}
 	if got := f.cancels(); !slices.Equal(got, []cancelCall{{"alpha", rid(1)}}) {
 		t.Errorf("cancelled %v; want k1's run alone", got)
+	}
+}
+
+// A ledger whose directory cannot be listed, or a client config that
+// cannot be read, is the laptop's own files failing: ErrLaptopFiles, with
+// their own words.
+func TestOutputAndCancelWhenTheLaptopsFilesCannotBeRead(t *testing.T) {
+	f := &fakeLaptop{sink: "collector"}
+	h := newTestHoard(t, f, testNow)
+	appendLines(t, h, startedRun("k1", rid(1), testNow.Add(-time.Hour))...)
+
+	// A config that is there but cannot be read.
+	if err := os.WriteFile(h.dir.ConfigPath, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	unreadable := errors.New("client.json: permission denied")
+	f.sinkErr = unreadable
+	_, err := h.Output(context.Background(), "k1", 0, 0)
+	if !errors.Is(err, ErrLaptopFiles) || !errors.Is(err, unreadable) || err.Error() != unreadable.Error() {
+		t.Errorf("Output with an unreadable config = %v; want ErrLaptopFiles in the config's words", err)
+	}
+	if n := len(f.requests()); n != 0 {
+		t.Errorf("asked the sink %d times; want none", n)
+	}
+	f.sinkErr = nil
+
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a directory whatever its mode")
+	}
+	ledgerDir := h.dir.File("ledger")
+	if err := os.Chmod(ledgerDir, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(ledgerDir, 0o700) })
+	if _, err := h.Output(context.Background(), "k1", 0, 0); !errors.Is(err, ErrLaptopFiles) || errors.Is(err, ErrNoSuchRun) {
+		t.Errorf("Output with an unlistable ledger = %v; want ErrLaptopFiles", err)
+	}
+	if err := h.Cancel(context.Background(), "k1"); !errors.Is(err, ErrLaptopFiles) || errors.Is(err, ErrNoSuchRun) {
+		t.Errorf("Cancel with an unlistable ledger = %v; want ErrLaptopFiles", err)
+	}
+	if got := f.cancels(); len(got) != 0 {
+		t.Errorf("cancelled %v; want nothing", got)
 	}
 }
