@@ -120,6 +120,14 @@ public struct MenuView: View {
                     }
                 }
                 .keyboardShortcut("o")
+                MenuItem(action: actions.openSettings) {
+                    HStack {
+                        Text("Settings…")
+                        Spacer()
+                        Text("⌘,").foregroundStyle(.secondary)
+                    }
+                }
+                .keyboardShortcut(",")
                 MenuItem(action: actions.quit) {
                     HStack {
                         Text("Quit Hoard")

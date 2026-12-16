@@ -57,15 +57,18 @@ public final class RunsModel {
 
     var filtered: [Run] {
         store.runs.filter { r in
-            if let repo, repoValue(r) != repo { return false }
+            if let repo, Self.repoValue(r) != repo { return false }
             if let runner, r.runner != runner { return false }
             if let outcome, RunOutcome(r) != outcome { return false }
             return true
         }
     }
 
-    private func repoValue(_ r: Run) -> String {
-        RunPresentation.repo(r) ?? Self.elsewhere
+    /// A run's value in the repo filter: its repository's name, or
+    /// `elsewhere` for a run sent from another machine. A run with neither,
+    /// as a keyless run `attach` alone recorded, matches no choice.
+    static func repoValue(_ r: Run) -> String? {
+        RunPresentation.repo(r) ?? (r.elsewhere ? elsewhere : nil)
     }
 
     /// Every repository the runs name, in order, and "sent from elsewhere"
@@ -73,7 +76,7 @@ public final class RunsModel {
     public var repoChoices: [FilterChoice] {
         let names = Set(store.runs.compactMap(RunPresentation.repo)).sorted()
         var c = names.map { FilterChoice(value: $0, title: $0) }
-        if store.runs.contains(where: { RunPresentation.repo($0) == nil }) {
+        if store.runs.contains(where: \.elsewhere) {
             c.append(FilterChoice(value: Self.elsewhere, title: "sent from elsewhere"))
         }
         return c

@@ -99,7 +99,7 @@ struct RunsTable: View {
                     .truncationMode(.middle)
                     .help(r.command)
             }
-            .width(min: 90, ideal: 130)
+            .width(min: 90, ideal: 150)
             TableColumn("Runner") { r in Text(r.runner) }
                 .width(min: 44, ideal: 54)
             TableColumn("State") { r in
@@ -109,7 +109,7 @@ struct RunsTable: View {
                 }
                 .help(r.state)
             }
-            .width(min: 90, ideal: 168)
+            .width(min: 90, ideal: 158)
             TableColumn("Duration") { r in
                 Text(r.duration).monospacedDigit().frame(maxWidth: .infinity, alignment: .trailing)
             }
@@ -140,7 +140,9 @@ public struct RunDetailView: View {
     public var body: some View {
         if let run, let detail {
             content(run, detail, RunDetail(run, clock))
-                .task(id: detail.runID) { await detail.loadFirstPage(for: run) }
+                // The run ID too: a run selected before its runner
+                // answered gets its first page once it has one.
+                .task(id: "\(detail.runID) \(run.runId ?? "")") { await detail.loadFirstPage(for: run) }
         } else {
             Text("Select a run to see its details and output.")
                 .foregroundStyle(.secondary)
@@ -168,7 +170,7 @@ public struct RunDetailView: View {
                         Text("Output").font(.headline)
                         Spacer()
                         if output.shows {
-                            Button(output.title) { Task { await detail.loadOutput() } }
+                            Button(output.title) { Task { await detail.loadOutput(for: run) } }
                                 .disabled(!output.enabled)
                         }
                     }

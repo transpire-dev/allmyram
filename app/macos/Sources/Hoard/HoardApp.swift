@@ -23,7 +23,7 @@ struct HoardApp: App {
         .menuBarExtraStyle(.window)
 
         Window("Hoard", id: HoardApp.windowID) {
-            HoardWindow(model: delegate.model, clock: ViewClock())
+            HoardWindow(model: delegate.model)
         }
         .defaultSize(width: 1280, height: 760)
 
@@ -69,6 +69,9 @@ struct MenuContentView: View {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let model: AppModel
     private var session: HoardSession?
+    /// The restart under way: each waits for the one before, so only the
+    /// last setting's serve is left running, and a quit waits for them.
+    private var restarting: Task<Void, Never>?
     private let notifications = Notifications()
     private var sigterm: DispatchSourceSignal?
     /// Set when the quit comes from SIGTERM: no question is asked then.
@@ -109,10 +112,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Starts serve, or starts it again with the settings as they are now.
     private func restart() {
-        let old = session
-        session = nil
-        model.link = nil
-        Task {
+        let previous = restarting
+        restarting = Task {
+            await previous?.value
+            let old = session
+            session = nil
+            model.link = nil
             await old?.stop()
             start()
         }
@@ -136,9 +141,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if notifications.asking && !quittingForSignal && !confirmQuitWhileAsking() {
             return .terminateCancel
         }
-        guard let s = session else { return .terminateNow }
+        let pending = restarting
         Task {
-            await s.stop()
+            await pending?.value
+            await session?.stop()
             sender.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater

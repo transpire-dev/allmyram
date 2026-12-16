@@ -17,7 +17,10 @@ public struct RunnerLine: Sendable, Hashable, Identifiable {
     /// Drawn quieter: a runner asleep, or one the sink said nothing of.
     public var dimmed: Bool { mark.tone == .neutral }
 
-    public init(_ r: RunnerHealth, _ clock: ViewClock) {
+    /// `sinkAnswered`: whether the sink answered for the picture this
+    /// runner is part of; a runner with no state is then one the sink has
+    /// not heard from yet.
+    public init(_ r: RunnerHealth, sinkAnswered: Bool, _ clock: ViewClock) {
         name = r.name
         let lastSeen = r.lastHeartbeat.map { "last seen \(Format.clock($0.date, clock))" } ?? "not seen in 7 days"
         let n = r.activeRuns.count
@@ -36,7 +39,7 @@ public struct RunnerLine: Sendable, Hashable, Identifiable {
             activity = "lost, \(runs) in flight when \(lastSeen)"
         case nil:
             mark = Mark(Symbols.runnerUnheard, .neutral)
-            activity = "no word: the sink did not answer"
+            activity = sinkAnswered ? "not heard from yet" : "no word: the sink did not answer"
         case let s?:
             mark = Mark(Symbols.runnerUnheard, .neutral)
             activity = s.rawValue
@@ -82,7 +85,8 @@ public struct MenuContent: Sendable, Hashable {
         default: offersSettings = false
         }
 
-        runners = (p.health?.runners ?? []).map { RunnerLine($0, clock) }
+        let answered = p.health?.sink.status.answered ?? false
+        runners = (p.health?.runners ?? []).map { RunnerLine($0, sinkAnswered: answered, clock) }
         if p.health == nil {
             runnersEmpty = "Nothing known of the runners yet"
         } else if runners.isEmpty {
@@ -91,7 +95,18 @@ public struct MenuContent: Sendable, Hashable {
 
         running = Self.runningNow(p.runs, clock)
         if running.isEmpty {
-            runningEmpty = p.health == nil && p.runs.isEmpty ? "Not known yet" : "Nothing running"
+            if let h = p.health {
+                if !h.sink.status.answered {
+                    runningEmpty = "Not known: the sink did not answer"
+                } else if h.runners.contains(where: { $0.state == .up && !$0.activeRuns.isEmpty }) {
+                    // The snapshot lists runs whose run events have not come.
+                    runningEmpty = "Runs listed by runners, not known here yet"
+                } else {
+                    runningEmpty = "Nothing running"
+                }
+            } else {
+                runningEmpty = "Not known yet"
+            }
         }
     }
 

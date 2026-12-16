@@ -12,9 +12,10 @@ public enum AllmyramLocator {
     public static let extraDirectories = ["~/.local/bin", "/usr/local/bin", "/opt/homebrew/bin"]
 
     /// The PATH, then the extra directories it lacks, `~` expanded.
-    public static func searchPath(environmentPATH: String?, home: String) -> String {
+    public static func searchPath(environmentPATH: String?, home: String,
+                                  extra: [String] = extraDirectories) -> String {
         var dirs = (environmentPATH ?? "").split(separator: ":").map(String.init).filter { !$0.isEmpty }
-        for d in extraDirectories {
+        for d in extra {
             let full = expand(d, home: home)
             if !dirs.contains(full) { dirs.append(full) }
         }
@@ -23,12 +24,13 @@ public enum AllmyramLocator {
 
     /// How to start `serve`: from `setting` when the owner set a path, else
     /// by searching.
-    public static func configuration(setting: String, environmentPATH: String?, home: String) -> ServeConfiguration {
+    public static func configuration(setting: String, environmentPATH: String?, home: String,
+                                     extra: [String] = extraDirectories) -> ServeConfiguration {
         let path = setting.trimmingCharacters(in: .whitespaces)
         if !path.isEmpty {
             return ServeConfiguration(executable: URL(fileURLWithPath: expand(path, home: home)))
         }
-        return ServeConfiguration(searchPath: searchPath(environmentPATH: environmentPATH, home: home))
+        return ServeConfiguration(searchPath: searchPath(environmentPATH: environmentPATH, home: home, extra: extra))
     }
 
     static func expand(_ path: String, home: String) -> String {
@@ -49,22 +51,28 @@ public final class SettingsModel {
 
     @ObservationIgnored private let environmentPATH: String?
     @ObservationIgnored private let home: String
+    @ObservationIgnored private let extra: [String]
     @ObservationIgnored public var onApply: (@MainActor (String) -> Void)?
 
-    public init(path: String, environmentPATH: String?, home: String) {
+    /// `extraDirectories` are looked in after the PATH; tests and
+    /// previews give their own, so what this Mac has installed does not
+    /// matter.
+    public init(path: String, environmentPATH: String?, home: String,
+                extraDirectories: [String] = AllmyramLocator.extraDirectories) {
         self.path = path
         self.applied = path
         self.environmentPATH = environmentPATH
         self.home = home
+        self.extra = extraDirectories
     }
 
     public var configuration: ServeConfiguration {
-        AllmyramLocator.configuration(setting: applied, environmentPATH: environmentPATH, home: home)
+        AllmyramLocator.configuration(setting: applied, environmentPATH: environmentPATH, home: home, extra: extra)
     }
 
     /// What the field's path would find, in words, with a mark.
     public var status: NoticeLine {
-        let c = AllmyramLocator.configuration(setting: path, environmentPATH: environmentPATH, home: home)
+        let c = AllmyramLocator.configuration(setting: path, environmentPATH: environmentPATH, home: home, extra: extra)
         let searched = path.trimmingCharacters(in: .whitespaces).isEmpty
         switch ServeProcess.find(c) {
         case .success(let url):

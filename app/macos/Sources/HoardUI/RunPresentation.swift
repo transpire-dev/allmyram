@@ -139,15 +139,28 @@ public enum RunPresentation {
     }
 
     // The repository path in a git origin, without its transport or host,
-    // as the command line reads it.
-    private static func originPath(_ origin: String) -> String {
+    // as the command line's originPath reads it (cmd/allmyram/runs.go):
+    // team/x.git from https://example.org/team/x.git,
+    // git@example.org:team/x.git or helper::https://example.org/team/x.git.
+    static func originPath(_ origin: String) -> String {
         var o = origin
-        if let r = o.range(of: "::") { o = String(o[r.upperBound...]) }
-        if let r = o.range(of: "://") {
-            let rest = o[r.upperBound...]
-            return rest.firstIndex(of: "/").map { String(rest[$0...]) } ?? ""
+        if let r = o.range(of: "::"), o[..<r.lowerBound].wholeMatch(of: /[A-Za-z0-9][A-Za-z0-9+.\-]*/) != nil {
+            o = String(o[r.upperBound...])
         }
-        if let colon = o.firstIndex(of: ":"), !o[..<colon].contains("/") {
+        if o.prefixMatch(of: /[A-Za-z][A-Za-z0-9+.\-]*:\/\//) != nil {
+            return URLComponents(string: o)?.path ?? ""
+        }
+        // scp-like, [user@]host:path, has its ":" before any "/"; a host in
+        // brackets may hold ":" itself. Anything else is a local path.
+        var hostStart = o.startIndex
+        if !o.hasPrefix("["), let at = o.firstIndex(of: "@"), let colon = o.firstIndex(of: ":"), at < colon {
+            hostStart = o.index(after: at)
+        }
+        var searchFrom = o.startIndex
+        if o[hostStart...].hasPrefix("["), let close = o[hostStart...].range(of: "]:") {
+            searchFrom = close.lowerBound
+        }
+        if let colon = o[searchFrom...].firstIndex(of: ":"), !o[..<colon].contains("/") {
             return String(o[o.index(after: colon)...])
         }
         return o

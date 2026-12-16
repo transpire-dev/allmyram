@@ -107,6 +107,15 @@ import Testing
         #expect(m.offersSettings)
     }
 
+    @Test func aChildThatCouldNotBeLaunchedOffersSettings() {
+        let serve = ServeCondition(.exited(status: -1, reason: "/x/allmyram could not be started: bad CPU type",
+                                           restartIn: .seconds(2)), warnings: [])
+        let m = MenuContent(HoardPicture(health: nil, runs: [], freshness: .waiting, serve: serve), clock)
+        #expect(m.headline.map(\.text) == ["allmyram serve could not be started"])
+        #expect(m.headline[0].detail == "/x/allmyram could not be started: bad CPU type")
+        #expect(m.offersSettings)
+    }
+
     @Test func waitingForTheFirstPicture() {
         let p = HoardPicture(health: nil, runs: [], freshness: .waiting, serve: ready)
         #expect(MenuContent(p, clock).headline.map(\.text) == ["Waiting for the hoard's first picture"])
@@ -129,10 +138,12 @@ import Testing
 
     @Test func anIdleRunnerAndOneTheSinkSaidNothingOf() {
         let r = Fixtures.decode(RunnerHealth.self, Fixtures.runner("charlie", state: "up", hoardable: 12 << 30))
-        #expect(RunnerLine(r, clock).activity == "idle")
+        #expect(RunnerLine(r, sinkAnswered: true, clock).activity == "idle")
         let unheard = Fixtures.decode(RunnerHealth.self, Fixtures.runner("charlie", state: nil, lastHeartbeat: nil, age: nil, hoardable: nil))
-        #expect(RunnerLine(unheard, clock).activity == "no word: the sink did not answer")
-        #expect(RunnerLine(unheard, clock).mark.symbol == Symbols.runnerUnheard)
+        #expect(RunnerLine(unheard, sinkAnswered: false, clock).activity == "no word: the sink did not answer")
+        #expect(RunnerLine(unheard, sinkAnswered: false, clock).mark.symbol == Symbols.runnerUnheard)
+        // A young sink that answered but has not heard from it yet.
+        #expect(RunnerLine(unheard, sinkAnswered: true, clock).activity == "not heard from yet")
     }
 
     @Test func runningNowIsTheLongestRunningFirstThenRunsFromElsewhere() {
@@ -153,9 +164,22 @@ import Testing
     }
 
     @Test func nothingRunning() {
-        let m = MenuContent(picture(Fixtures.healthAllWell, runs: [Fixtures.runPassed]), clock)
+        let idle = Fixtures.health(verdict: "ok", problems: [], runners: [Fixtures.runner("alpha", state: "up")])
+        let m = MenuContent(picture(idle, runs: [Fixtures.runPassed]), clock)
         #expect(m.running.isEmpty)
         #expect(m.runningEmpty == "Nothing running")
+    }
+
+    @Test func noRunningRunsKnownWhileRunnersListSomeSaysSo() {
+        // The snapshot has come and lists active runs; their run events and
+        // the run list have not.
+        let m = MenuContent(picture(Fixtures.healthAllWell, runs: []), clock)
+        #expect(m.running.isEmpty)
+        #expect(m.runningEmpty == "Runs listed by runners, not known here yet")
+        let h = Fixtures.health(verdict: "attention", problems: [("attention", "the sink did not answer: busy")],
+                                runners: [Fixtures.runner("alpha", state: nil, lastHeartbeat: nil, age: nil, hoardable: nil)],
+                                sinkAnswered: false, sinkError: "busy")
+        #expect(MenuContent(picture(h, runs: []), clock).runningEmpty == "Not known: the sink did not answer")
     }
 
     @Test func everySymbolExists() {

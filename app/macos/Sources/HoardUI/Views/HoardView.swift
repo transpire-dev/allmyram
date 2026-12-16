@@ -125,15 +125,18 @@ public struct HoardView: View {
 /// The window: Runs and Hoard, as tabs.
 public struct HoardWindow: View {
     @Bindable var model: AppModel
-    let clock: ViewClock
+    let fixedClock: ViewClock?
 
-    public init(model: AppModel, clock: ViewClock) {
+    /// `clock` nil draws for the moment each change of the model redraws
+    /// the window; previews give a fixed one.
+    public init(model: AppModel, clock: ViewClock? = nil) {
         self.model = model
-        self.clock = clock
+        self.fixedClock = clock
     }
 
     public var body: some View {
-        VStack(spacing: 0) {
+        let clock = fixedClock ?? ViewClock()
+        return VStack(spacing: 0) {
             Picker("Show", selection: $model.tab) {
                 ForEach(AppModel.WindowTab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
             }

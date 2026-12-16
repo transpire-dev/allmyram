@@ -58,7 +58,10 @@ import Testing
         #expect(m.status.text == "\(home.path)/nothing is not an executable file")
         #expect(m.status.mark.tone == .wrong)
 
-        let empty = SettingsModel(path: "", environmentPATH: "/nonexistent", home: "/nonexistent-home")
+        // Its own fallback directories, so an allmyram installed on this
+        // Mac is not found.
+        let empty = SettingsModel(path: "", environmentPATH: "/nonexistent", home: "/nonexistent-home",
+                                  extraDirectories: ["/nonexistent-fallback"])
         #expect(empty.status.text == "allmyram was not found")
         #expect(empty.status.detail == "Looked in the PATH, ~/.local/bin, /usr/local/bin and /opt/homebrew/bin.")
     }

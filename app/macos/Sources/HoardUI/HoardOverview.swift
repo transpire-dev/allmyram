@@ -44,15 +44,15 @@ public struct RunnerRow: Sendable, Hashable, Identifiable {
 
     public var id: String { name }
 
-    public init(_ r: RunnerHealth, _ clock: ViewClock) {
+    public init(_ r: RunnerHealth, sinkAnswered: Bool, _ clock: ViewClock) {
         name = r.name
-        let line = RunnerLine(r, clock)
+        let line = RunnerLine(r, sinkAnswered: sinkAnswered, clock)
         mark = line.mark
         switch r.state {
         case .up?: state = "up"
         case .quiet?: state = "asleep or off"
         case .lost?: state = "lost"
-        case nil: state = "no word from the sink"
+        case nil: state = sinkAnswered ? "not heard from yet" : "no word from the sink"
         case let s?: state = s.rawValue
         }
         lastHeartbeat = r.lastHeartbeat.map { "\(Format.relative($0.date, clock)), at \(Format.clock($0.date, clock))" } ?? "–"
@@ -103,7 +103,8 @@ public struct HoardOverview: Sendable, Hashable {
         } else {
             asOf = "No picture yet"
         }
-        runners = (p.health?.runners ?? []).map { RunnerRow($0, clock) }
+        let answered = p.health?.sink.status.answered ?? false
+        runners = (p.health?.runners ?? []).map { RunnerRow($0, sinkAnswered: answered, clock) }
         if p.health == nil {
             runnersEmpty = "Nothing known of the runners yet."
         } else if runners.isEmpty {

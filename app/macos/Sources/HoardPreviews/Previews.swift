@@ -113,7 +113,8 @@ struct Previews {
             scenes.append(Scene(name: name, size: windowSize, view: AnyView(HoardWindow(model: m, clock: clock))))
         }
 
-        let notFound = SettingsModel(path: "", environmentPATH: "/nonexistent", home: "/nonexistent")
+        let notFound = SettingsModel(path: "", environmentPATH: "/nonexistent", home: "/nonexistent",
+                                     extraDirectories: ["/nonexistent"])
         scenes.append(Scene(name: "settings-not-found", size: nil, view: AnyView(SettingsView(settings: notFound))))
         let badPath = SettingsModel(path: "/opt/tools/allmyram", environmentPATH: "/nonexistent", home: "/nonexistent")
         scenes.append(Scene(name: "settings-bad-path", size: nil, view: AnyView(SettingsView(settings: badPath))))

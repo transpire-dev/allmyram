@@ -19,28 +19,33 @@ public struct OutputBlock: Sendable, Hashable, Identifiable {
     public var id: Int
     public var stderr: Bool
     /// The text as the job wrote it, without terminal escapes.
-    public var text: String {
-        didSet { shown = Self.shown(text) }
-    }
+    public private(set) var text = ""
     /// The text as the pane shows it: tabs set to stops every eight
     /// columns, since a text view draws a tab as nothing, and without the
     /// last newline, which the next block's own line stands for.
-    public private(set) var shown: String
+    public private(set) var shown = ""
+    /// The column the next character falls in, for the tab stops.
+    private var column = 0
+    /// The last newline, held back from `shown` until more text comes.
+    private var newlineHeld = false
 
     init(id: Int, stderr: Bool, text: String) {
         self.id = id
         self.stderr = stderr
-        self.text = text
-        self.shown = Self.shown(text)
+        append(text)
     }
 
-    static func shown(_ text: String) -> String {
-        var t = text.hasSuffix("\n") ? String(text.dropLast()) : text
-        guard t.contains("\t") else { return t }
+    /// Adds text, formatting only what is added, so a long block is not
+    /// walked again for each frame.
+    mutating func append(_ more: String) {
+        text += more
         var out = ""
-        out.reserveCapacity(t.utf8.count)
-        var column = 0
-        for c in t {
+        out.reserveCapacity(more.utf8.count)
+        if newlineHeld, !more.isEmpty {
+            out.append("\n")
+            newlineHeld = false
+        }
+        for c in more {
             switch c {
             case "\t":
                 let n = 8 - column % 8
@@ -54,8 +59,11 @@ public struct OutputBlock: Sendable, Hashable, Identifiable {
                 column += 1
             }
         }
-        t = out
-        return t
+        if out.hasSuffix("\n") {
+            out.removeLast()
+            newlineHeld = true
+        }
+        shown += out
     }
 }
 
@@ -94,6 +102,9 @@ public final class RunDetailModel {
     public private(set) var loading = false
     public private(set) var outputError: String?
     public private(set) var cancelState: CancelState = .idle
+    /// Whether the run was still going on when the last page was asked for:
+    /// that page's `more: false` said nothing of what it printed after.
+    public private(set) var readWhileGoingOn = false
 
     public enum CancelState: Sendable, Hashable {
         case idle, cancelling, sent
@@ -111,8 +122,9 @@ public final class RunDetailModel {
 
     /// Reads the next page of output: the first, or the one after the last
     /// read. Does nothing while a read is under way.
-    public func loadOutput() async {
+    public func loadOutput(for run: Run) async {
         guard !loading else { return }
+        readWhileGoingOn = Self.goingOn(run)
         guard let api = actions() else {
             outputError = "allmyram serve is not running, so the output cannot be read."
             return
@@ -130,7 +142,7 @@ public final class RunDetailModel {
     /// has been read; for when the pane first shows the run.
     public func loadFirstPage(for run: Run) async {
         guard run.runId != nil, pagesRead == 0, outputError == nil else { return }
-        await loadOutput()
+        await loadOutput(for: run)
     }
 
     /// Adds a page of output, joining frames of one stream that come in a
@@ -144,7 +156,7 @@ public final class RunDetailModel {
             let err = f.stream == .stderr
             let text = Self.plain(f.text)
             if let last = blocks.indices.last, blocks[last].stderr == err {
-                blocks[last].text += text
+                blocks[last].append(text)
             } else {
                 blocks.append(OutputBlock(id: blocks.count, stderr: err, text: text))
             }
@@ -166,7 +178,9 @@ public final class RunDetailModel {
         } else {
             note = nil
         }
-        let goingOn = run.state == .running || run.state == .unknown || run.state == .started
+        // A run going on may have printed more since; so may one that has
+        // ended since the last page was read.
+        let goingOn = Self.goingOn(run) || readWhileGoingOn
         if more {
             return OutputControls(shows: true, title: loading ? "Loading…" : "Load more", enabled: !loading, note: note)
         }
@@ -178,6 +192,10 @@ public final class RunDetailModel {
             return OutputControls(shows: true, title: loading ? "Loading…" : "Try again", enabled: !loading, note: note)
         }
         return OutputControls(shows: false, title: "", enabled: false, note: note)
+    }
+
+    static func goingOn(_ run: Run) -> Bool {
+        run.state == .running || run.state == .unknown || run.state == .started
     }
 
     // MARK: cancel

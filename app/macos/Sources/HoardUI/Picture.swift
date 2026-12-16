@@ -25,6 +25,10 @@ public enum ServeCondition: Sendable, Hashable {
         case nil: self = .notStarted
         case .starting?: self = .starting
         case .ready(let r)?: self = .ready(version: r.version)
+        case .exited(-1, let reason, _)?:
+            // ServeProcess's status for a child that could not be launched
+            // at all: the path is wrong, so Settings is where to fix it.
+            self = .failed(reason)
         case .exited(let status, let reason, _)?:
             self = .restarting(reason: "exit status \(status): \(reason)", said: warnings.last)
         case .failed(let why)?: self = .failed(why)

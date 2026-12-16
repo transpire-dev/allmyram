@@ -96,7 +96,7 @@ public struct RunDetail: Sendable, Hashable {
         }
 
         if let s = run.submit {
-            var f = [Field("Command", Format.command(s.command), code: true),
+            var f = [Field("Command", RunPresentation.commandTitle(run), code: true),
                      Field("Repository", s.repoPath, code: true)]
             if let o = s.origin { f.append(Field("Origin", o, code: true)) }
             if let b = s.branch { f.append(Field("Branch", b, code: true)) }
@@ -113,8 +113,11 @@ public struct RunDetail: Sendable, Hashable {
     }
 
     private static func limits(_ s: Submit) -> String {
-        let cpus = Double(s.limits.cpuMillis) / 1000
-        let cpu = cpus == cpus.rounded() ? "\(Int(cpus)) CPUs" : String(format: "%.1f CPUs", cpus)
+        // To the millicore, as the limit was set: 0.01, 1.5, 4.
+        var cpus = String(format: "%.3f", Double(s.limits.cpuMillis) / 1000)
+        while cpus.hasSuffix("0") { cpus.removeLast() }
+        if cpus.hasSuffix(".") { cpus.removeLast() }
+        let cpu = "\(cpus) CPU\(cpus == "1" ? "" : "s")"
         var parts = [Format.bytes(s.limits.memoryBytes), cpu, "\(s.limits.pids) processes"]
         if let t = s.timeLimitSeconds { parts.append("\(Format.duration(Double(t))) at most") }
         if s.gpu { parts.append("GPU") }

@@ -203,26 +203,26 @@ public enum Fixtures {
     /// The failed run's output, in two pages: the first says there is more.
     public static let outputFirstPage = #"""
     {"frames":[
-     {"stream":"stdout","offset":0,"bytes":112,"time":1797340800100000000,"text":"go: downloading github.com/example/assert v1.4.0\ngo: downloading golang.org/x/sync v0.12.0\n"},
-     {"stream":"stdout","offset":112,"bytes":120,"time":1797340860100000000,"text":"ok  \texample.org/team/example/internal/config\t0.412s\nok  \texample.org/team/example/internal/store\t3.207s\n"},
-     {"stream":"stderr","offset":0,"bytes":150,"time":1797341400100000000,"text":"--- FAIL: TestReplayAfterRestart (12.04s)\n    replay_test.go:88: got 41 entries, want 42\n    replay_test.go:91: last entry: key k-17 missing\n"},
-     {"stream":"stdout","offset":232,"bytes":64,"time":1797341400200000000,"text":"FAIL\texample.org/team/example/internal/replay\t14.551s\n"}
+    {"stream":"stdout","offset":0,"bytes":91,"time":1797340800100000000,"text":"go: downloading github.com/example/assert v1.4.0\ngo: downloading golang.org/x/sync v0.12.0\n"},
+    {"stream":"stdout","offset":91,"bytes":105,"time":1797340860100000000,"text":"ok  \texample.org/team/example/internal/config\t0.412s\nok  \texample.org/team/example/internal/store\t3.207s\n"},
+    {"stream":"stderr","offset":0,"bytes":141,"time":1797341400100000000,"text":"--- FAIL: TestReplayAfterRestart (12.04s)\n    replay_test.go:88: got 41 entries, want 42\n    replay_test.go:91: last entry: key k-17 missing\n"},
+    {"stream":"stdout","offset":196,"bytes":54,"time":1797341400200000000,"text":"FAIL\texample.org/team/example/internal/replay\t14.551s\n"}
     ],"more":true}
     """#
 
     public static let outputSecondPage = #"""
     {"frames":[
-     {"stream":"stdout","offset":296,"bytes":66,"time":1797341460100000000,"text":"ok  \texample.org/team/example/cmd/example\t0.988s\nFAIL\n"}
+    {"stream":"stdout","offset":250,"bytes":54,"time":1797341460100000000,"text":"ok  \texample.org/team/example/cmd/example\t0.988s\nFAIL\n"}
     ],"more":false}
     """#
 
     /// The first page of a running run's output: all there is so far.
     public static let outputRunningPage = #"""
     {"frames":[
-     {"stream":"stdout","offset":0,"bytes":40,"time":1797342900100000000,"text":"just check\n==> go vet ./...\n"},
-     {"stream":"stdout","offset":40,"bytes":60,"time":1797343000100000000,"text":"==> go test ./...\nok  \texample.org/team/example/internal/config\t0.398s\n"},
-     {"stream":"stderr","offset":0,"bytes":70,"time":1797343100100000000,"text":"warning: example.org/team/example/internal/replay: test cache disabled\n"},
-     {"stream":"stdout","offset":100,"bytes":60,"time":1797343500100000000,"text":"ok  \texample.org/team/example/internal/store\t3.114s\n"}
+    {"stream":"stdout","offset":0,"bytes":28,"time":1797342900100000000,"text":"just check\n==> go vet ./...\n"},
+    {"stream":"stdout","offset":28,"bytes":71,"time":1797343000100000000,"text":"==> go test ./...\nok  \texample.org/team/example/internal/config\t0.398s\n"},
+    {"stream":"stderr","offset":0,"bytes":71,"time":1797343100100000000,"text":"warning: example.org/team/example/internal/replay: test cache disabled\n"},
+    {"stream":"stdout","offset":99,"bytes":52,"time":1797343500100000000,"text":"ok  \texample.org/team/example/internal/store\t3.114s\n"}
     ],"more":false}
     """#
 

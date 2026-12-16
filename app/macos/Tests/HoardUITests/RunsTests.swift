@@ -80,6 +80,48 @@ import Testing
         #expect(RunPresentation.repo(r) == "webshop")
     }
 
+    @Test func originsAreReadAsTheCommandLineReadsThem() {
+        #expect(RunPresentation.originPath("https://example.org/team/a::b.git") == "/team/a::b.git")
+        #expect(RunPresentation.originPath("helper::https://example.org/team/x.git") == "/team/x.git")
+        #expect(RunPresentation.originPath("git@example.org:team/x.git") == "team/x.git")
+        #expect(RunPresentation.originPath("[::1]:team/x.git") == "team/x.git")
+        #expect(RunPresentation.originPath("/src/x") == "/src/x")
+        var r = run(Fixtures.runPassed)
+        r.submit?.origin = "https://example.org/team/a::b.git"
+        #expect(RunPresentation.repo(r) == "a::b")
+    }
+
+    @Test func aKeylessRunWithNoSubmitIsNotFromElsewhere() {
+        // As `attach` alone records one: no submit, not elsewhere.
+        let s = HoardStore()
+        s.beginRunList()
+        s.applyRunList(Fixtures.decode(RunList.self, Fixtures.runList([Fixtures.runPassed,
+            #"{"run_id":"r-00000000000000d1","runner":"alpha","state":"ended","ended":"2026-12-15T12:00:00.000000000Z","end":{"reason":"Completed","exit_code":0,"from":"client"}}"#])))
+        let m = RunsModel(store: s, actions: { nil })
+        #expect(m.repoChoices.map(\.title) == ["webshop"])
+        #expect(m.rows(clock).count == 2)
+        m.repo = RunsModel.elsewhere
+        #expect(m.rows(clock).isEmpty)
+    }
+
+    @Test func cpuLimitsKeepTheirMillicores() {
+        func limits(_ millis: Int64) -> String? {
+            var r = run(Fixtures.runPassed)
+            r.submit?.limits.cpuMillis = millis
+            return RunDetail(r, clock).groups.last?.fields.first { $0.label == "Limits" }?.value
+        }
+        #expect(limits(10) == "8 GiB, 0.01 CPUs, 1024 processes, 1h00m at most")
+        #expect(limits(1500)?.contains("1.5 CPUs") == true)
+        #expect(limits(1000)?.contains("1 CPU,") == true)
+    }
+
+    @Test func aTruncatedCommandIsMarkedInTheJobToo() {
+        var r = run(Fixtures.runPassed)
+        r.submit?.commandTruncated = true
+        let job = RunDetail(r, clock).groups.last?.fields.first { $0.label == "Command" }
+        #expect(job?.value == "npm test …")
+    }
+
     @Test func filtersNarrowTheListAndTheCountSaysSo() {
         let m = model()
         #expect(m.countText == "8 runs")
@@ -188,7 +230,7 @@ import Testing
         let failed = run(Fixtures.runFailed)
         #expect(m.outputControls(for: failed).shows == false)
 
-        await m.loadOutput()
+        await m.loadOutput(for: failed)
         #expect(api.asked == [OutputCursor()])
         // stdout, stderr, stdout: three blocks, the first two frames joined.
         #expect(m.blocks.map(\.stderr) == [false, true, false])
@@ -196,8 +238,8 @@ import Testing
         #expect(m.blocks[0].text.hasSuffix("3.207s\n"))
         #expect(m.outputControls(for: failed) == OutputControls(shows: true, title: "Load more", enabled: true, note: nil))
 
-        await m.loadOutput()
-        #expect(api.asked.last == OutputCursor(stdout: 296, stderr: 150))
+        await m.loadOutput(for: failed)
+        #expect(api.asked.last == OutputCursor(stdout: 250, stderr: 141))
         #expect(m.blocks.count == 3)
         #expect(m.blocks[2].text.hasSuffix("FAIL\n"))
         #expect(m.outputControls(for: failed).shows == false)
@@ -206,14 +248,28 @@ import Testing
     @Test func aRunningRunOffersNewerOutputOnceReadToTheEnd() async {
         let api = FixedActions(pages: [secondPage])
         let m = RunDetailModel(runID: "k-check", actions: { api })
-        await m.loadOutput()
+        await m.loadOutput(for: run(Fixtures.runRunningCheck))
         #expect(m.outputControls(for: run(Fixtures.runRunningCheck)).title == "Load newer output")
+    }
+
+    @Test func aRunThatEndedSinceTheLastReadOffersOneMoreRead() async {
+        let empty = Fixtures.decode(OutputAnswer.self, #"{"frames":[],"more":false}"#)
+        let api = FixedActions(pages: [secondPage, empty])
+        let m = RunDetailModel(runID: "k-check", actions: { api })
+        let running = run(Fixtures.runRunningCheck)
+        var ended = running
+        ended.state = .ended
+        await m.loadOutput(for: running)
+        #expect(m.outputControls(for: ended).title == "Load newer output")
+        await m.loadOutput(for: ended)
+        #expect(api.asked.count == 2)
+        #expect(!m.outputControls(for: ended).shows)
     }
 
     @Test func aReadThatFailsShowsServesWordsAndOffersToTryAgain() async {
         let api = FixedActions(pages: [])
         let m = RunDetailModel(runID: "k-fail", actions: { api })
-        await m.loadOutput()
+        await m.loadOutput(for: run(Fixtures.runFailed))
         let c = m.outputControls(for: run(Fixtures.runFailed))
         #expect(c.note == "run \"k-fail\": no output")
         #expect(c.title == "Try again")
@@ -222,7 +278,7 @@ import Testing
     @Test func aRunThatPrintedNothingSaysSo() async {
         let api = FixedActions(pages: [Fixtures.decode(OutputAnswer.self, #"{"frames":[],"more":false}"#)])
         let m = RunDetailModel(runID: "k-pass", actions: { api })
-        await m.loadOutput()
+        await m.loadOutput(for: run(Fixtures.runPassed))
         #expect(m.outputControls(for: run(Fixtures.runPassed)).note == "The run printed nothing.")
     }
 
@@ -235,7 +291,7 @@ import Testing
 
     @Test func withNoServeTheOutputCannotBeRead() async {
         let m = RunDetailModel(runID: "k-fail", actions: { nil })
-        await m.loadOutput()
+        await m.loadOutput(for: run(Fixtures.runFailed))
         #expect(m.outputError == "allmyram serve is not running, so the output cannot be read.")
     }
 
@@ -247,6 +303,19 @@ import Testing
           "text":"\u001b[1;31mFAIL\u001b[0m\r\n\u001b]0;title\u0007done\n"}],"more":false}
         """#))
         #expect(m.blocks.map(\.text) == ["FAIL\ndone\n"])
+    }
+
+    @Test func tabStopsAndNewlinesCarryAcrossFramesAndPages() {
+        let m = RunDetailModel(runID: "k", actions: { nil })
+        func page(_ texts: [String]) -> OutputAnswer {
+            let frames = texts.map { #"{"stream":"stdout","offset":0,"bytes":1,"time":1797343620000000000,"text":\#(String(data: try! JSONEncoder().encode($0), encoding: .utf8)!)}"# }
+            return Fixtures.decode(OutputAnswer.self, #"{"frames":[\#(frames.joined(separator: ","))],"more":false}"#)
+        }
+        m.take(page(["abc", "\tx\n"]))
+        #expect(m.blocks.map(\.shown) == ["abc     x"])
+        m.take(page(["y\n"]))
+        #expect(m.blocks.map(\.shown) == ["abc     x\ny"])
+        #expect(m.blocks.map(\.text) == ["abc\tx\ny\n"])
     }
 
     @Test func tabsAreSetToEightColumnStopsAndABlocksLastNewlineIsNotShown() {
