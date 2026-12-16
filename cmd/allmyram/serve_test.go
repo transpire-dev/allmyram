@@ -76,7 +76,7 @@ func serveConfig(t *testing.T) string {
 type startedServe struct {
 	cmd    *exec.Cmd
 	stdin  io.WriteCloser
-	stderr *bytes.Buffer
+	stderr *syncBuffer // read while the child may still write it
 	ready  serve.Ready
 	exited chan error
 }
@@ -90,7 +90,7 @@ func startServe(t *testing.T, config string) *startedServe {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &startedServe{stderr: &bytes.Buffer{}, exited: make(chan error, 1)}
+	s := &startedServe{stderr: &syncBuffer{}, exited: make(chan error, 1)}
 	s.cmd = exec.Command(self, "serve", "--config", config)
 	s.cmd.Stderr = s.stderr
 	// A binary built with -race sleeps a second as it exits, unless told
@@ -112,7 +112,10 @@ func startServe(t *testing.T, config string) *startedServe {
 	var extra []byte
 	go func() {
 		lines := bufio.NewReader(stdout)
-		line, _ := lines.ReadString('\n')
+		line, err := lines.ReadString('\n')
+		if err != nil { // no whole line: show what came, which is no ready line
+			line += " (" + err.Error() + ")"
+		}
 		readyLine <- line
 		extra, _ = io.ReadAll(lines)
 		s.exited <- s.cmd.Wait()
@@ -205,7 +208,7 @@ func TestServeExitsWhenItsStdinCloses(t *testing.T) {
 	s.stdin.Close()
 	s.waitExit(t, 2*time.Second)
 	t.Logf("serve exited %v after its stdin closed", time.Since(start).Round(time.Millisecond))
-	if s.stderr.Len() != 0 {
+	if s.stderr.String() != "" {
 		t.Errorf("stderr %q; want nothing", s.stderr.String())
 	}
 }
