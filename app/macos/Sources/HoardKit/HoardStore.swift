@@ -67,7 +67,11 @@ public final class HoardStore {
         let snapshots: Int
     }
 
-    public init() {}
+    /// Endings before `notifyEndingsAfter`, the time the session began, are
+    /// shown but never told of, so a launch does not tell of old endings.
+    public init(notifyEndingsAfter: Date = Date()) {
+        notifier = NotifierState(notBefore: notifyEndingsAfter)
+    }
 
     /// Applies one event and returns what to tell the owner of.
     @discardableResult
@@ -165,10 +169,18 @@ public final class HoardStore {
     /// list ends it, and runs from elsewhere stay.
     ///
     /// What the stream changed since `beginRunList` is done again on top.
-    /// Nothing in the list is told of: notices come from events alone.
-    public func applyRunList(_ list: RunList) {
+    ///
+    /// Returns what to tell the owner of: a run of this laptop's the store
+    /// held unended that the list ends, as when the stream was down when
+    /// it ended. A run the store did not hold is not told of.
+    @discardableResult
+    public func applyRunList(_ list: RunList) -> [Notice] {
         let withSink = list.sink.answered
         let ids = Set(list.runs.map(\.id))
+        let endedNow = list.runs.filter { r in
+            guard r.key != nil, r.state == .ended, r.end != nil, let held = runsByID[r.id] else { return false }
+            return held.state != .ended
+        }
         if withSink {
             for (id, r) in runsByID where r.elsewhere && !ids.contains(id) {
                 runsByID[id] = nil
@@ -196,6 +208,7 @@ public final class HoardStore {
         ledger = list.ledger
         runsSink = list.sink
         sortRuns()
+        return endedNow.compactMap { Notifier.notice(forRun: $0, state: &notifier) }
     }
 
     /// The app lost `serve` or its event stream.

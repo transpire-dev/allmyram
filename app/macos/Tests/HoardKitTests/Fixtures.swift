@@ -97,6 +97,11 @@ enum Fixture {
         return "{" + fields.joined(separator: ",") + "}"
     }
 
+    /// A run list of these rows, whose sink answered.
+    static func list(_ rows: String...) -> String {
+        #"{"runs":[\#(rows.joined(separator: ","))],"ledger":{"skipped_lines":0,"unread_files":[]},"sink":{"name":"collector","asked":true,"answered":true,"day_key_busy":false}}"#
+    }
+
     static func decode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T {
         try HoardJSON.decode(type, from: Data(json.utf8))
     }

@@ -123,8 +123,14 @@ public actor ServeProcess {
             await c?.stop()
         }
         stopping = task
+        stopsWaiting += 1
         await task.value
+        stopsWaiting -= 1
     }
+
+    /// How many stops, `start`'s own included, are waiting for a child to
+    /// exit; tests wait on it.
+    private(set) var stopsWaiting = 0
 
     /// The executable to run, or why there is none.
     static func find(_ configuration: ServeConfiguration) -> Result<URL, ServeError> {

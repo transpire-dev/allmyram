@@ -22,7 +22,8 @@ import Testing
     }
 
     @Test func followsServeIntoTheStoreAndTellsOfAFailedRun() async throws {
-        let session = HoardSession(configuration: try scenario().configuration(), streamOptions: options)
+        let session = HoardSession(configuration: try scenario().configuration(),
+                                   store: HoardStore(notifyEndingsAfter: .distantPast), streamOptions: options)
         var notices: [Notice] = []
         session.onNotice = { notices.append($0) }
         session.start()
@@ -97,40 +98,125 @@ import Testing
         if case .sinkLost = session.store.freshness {} else { Issue.record("not sinkLost: \(session.store.freshness)") }
     }
 
+    func listsAsked(_ control: FakeControl) async throws -> Int {
+        try await control.log().requests.filter { $0.path == "/v1/runs" }.count
+    }
+
     @Test func refreshesThatComeTogetherShareAQueuedRead() async throws {
-        let session = HoardSession(configuration: try scenario().configuration(), streamOptions: options)
+        let sc = scenario()
+        let session = HoardSession(configuration: try sc.configuration(), streamOptions: options)
         session.start()
         defer { Task { await session.stop() } }
         try await waitUntil("serve is ready") { session.client != nil }
         let control = FakeControl(ready: try #require(session.client).ready)
-        func listsAsked() async throws -> Int {
-            try await control.log().requests.filter { $0.path == "/v1/runs" }.count
-        }
-        try await waitUntil("the first list is read") { !session.store.runs.isEmpty }
-        // Each list now takes 1.5 s. The first refresh's read is being
-        // answered when the other four come, so they share one read after
-        // it.
-        let list = Fixture.runList.replacingOccurrences(of: #""answered":false"#, with: #""answered":true"#)
-        try await control.route("GET /v1/runs", status: 200, body: list, delayMS: 1500)
-        let before = try await listsAsked()
+        try await waitUntil("the first list is read") { !session.store.runs.isEmpty && session.runListWaiters == 0 }
+
+        // The next list is held until the test lets it go: the first
+        // refresh's read is in flight while the other four come, so they
+        // share one read after it.
+        let hold = sc.holdFile("runs")
+        try await control.route("GET /v1/runs", status: 200, body: Fixture.list(Fixture.endedRun), hold: hold)
+        let before = try await listsAsked(control)
         let first = Task { await session.refreshRuns() }
-        try await Task.sleep(for: .milliseconds(150))
-        await withTaskGroup(of: Void.self) { g in
-            for _ in 0..<4 { g.addTask { await session.refreshRuns() } }
-        }
+        try await eventually("the first read is in flight") { try await listsAsked(control) == before + 1 }
+        let rest = (0..<4).map { _ in Task { await session.refreshRuns() } }
+        try await waitUntil("all five wait for a list") { session.runListWaiters == 5 }
+        try Data().write(to: hold)
         await first.value
-        let asked = try await listsAsked() - before
-        #expect(asked == 2, "five refreshes together asked \(asked) times")
+        for t in rest { await t.value }
+        #expect(try await listsAsked(control) - before == 2)
     }
 
-    @Test func stopRightAfterStartLeavesNoServe() async throws {
-        let sc = scenario()
+    @Test func stopWhileAStartIsOnItsWayLeavesNoServe() async throws {
+        // The first serve waits, once its input closes, until released; so
+        // a second start is held inside ServeProcess.start while it exits.
+        var sc = scenario()
+        sc.waitForRelease = true
         let session = HoardSession(configuration: try sc.configuration(), streamOptions: options)
         session.start()
-        await session.stop()
-        // Any serve it started has gone; give one started late a moment.
-        try await Task.sleep(for: .milliseconds(300))
+        try await waitUntil("serve is ready") { session.client != nil }
+        session.start()
+        try await eventually("the second start waits for the first serve") { await session.process.stopsWaiting == 1 }
+        let stopping = Task { await session.stop() }
+        try await waitUntil("the stop is under way") { session.stopsInProgress == 1 }
+        try sc.release()
+        await stopping.value
         #expect(try !fakeserveRuns(sc.configFile.path), "a fakeserve is still running")
+        #expect(session.client == nil)
+    }
+
+    @Test func asksForTheRunListOnlyAfterTheStreamsFirstEvent() async throws {
+        var sc = scenario()
+        sc.events = []
+        let session = HoardSession(configuration: try sc.configuration(), streamOptions: options)
+        session.start()
+        defer { Task { await session.stop() } }
+        try await waitUntil("serve is ready") { session.client != nil }
+        let control = FakeControl(ready: try #require(session.client).ready)
+        try await eventually("the stream is open and Health asked") {
+            let log = try await control.log()
+            return log.viewers == 1 && log.requests.contains { $0.path == "/v1/hoard" }
+        }
+        #expect(try await listsAsked(control) == 0)
+        try await control.send(Fixture.snapshot())
+        try await eventually("the list is asked") { try await listsAsked(control) == 1 }
+    }
+
+    @Test func tellsOnceOfARunThatEndedWhileServeWasGone() async throws {
+        var sc = scenario()
+        sc.routes["GET /v1/runs"] = (200, Fixture.list(Fixture.ownRun(key: "k-1", runId: "r-1", state: "running")))
+        let session = HoardSession(configuration: try sc.configuration(),
+                                   store: HoardStore(notifyEndingsAfter: .distantPast), streamOptions: options)
+        var notices: [Notice] = []
+        session.onNotice = { notices.append($0) }
+        session.start()
+        defer { Task { await session.stop() } }
+        try await waitUntil("the run is held running") { session.store.runs.first?.state == .running }
+        let first = try #require(session.client)
+
+        // The serve that starts next has it failed in its list.
+        sc.routes["GET /v1/runs"] = (200, Fixture.list(
+            Fixture.ownRun(key: "k-1", runId: "r-1", state: "ended", reason: "Error", exitCode: 2)))
+        _ = try sc.configuration()
+        try await FakeControl(ready: first.ready).exit(status: 1)
+        try await waitUntil("the new serve's list") { session.store.runs.first?.state == .ended }
+        #expect(notices.count == 1)
+        guard case .runFailed(let r) = notices.first else { Issue.record("not runFailed: \(notices)"); return }
+        #expect(r.id == "k-1")
+    }
+
+    @Test func tellsOnceAcrossAReconnectAndARestart() async throws {
+        // Each stream gives the ending, and each list has it.
+        var sc = scenario()
+        let failed = Fixture.ownRun(key: "k-1", runId: "r-1", state: "ended", reason: "Error", exitCode: 2)
+        sc.events = [Fixture.snapshot(Fixture.health(verdict: "ok", problems: [])), Fixture.runEvent(failed)]
+        sc.routes["GET /v1/runs"] = (200, Fixture.list(failed))
+        let session = HoardSession(configuration: try sc.configuration(),
+                                   store: HoardStore(notifyEndingsAfter: .distantPast), streamOptions: options)
+        var notices: [Notice] = []
+        session.onNotice = { notices.append($0) }
+        session.start()
+        defer { Task { await session.stop() } }
+
+        /// Waits until this serve has read `lists` run lists and taken them.
+        func listsRead(_ ready: Ready, _ lists: Int) async throws {
+            try await eventually("\(lists) lists asked") { try await listsAsked(FakeControl(ready: ready)) >= lists }
+            try await waitUntil("the list taken") { session.runListWaiters == 0 }
+        }
+        try await waitUntil("serve is ready") { session.client != nil }
+        let first = try #require(session.client).ready
+        try await listsRead(first, 1)
+        #expect(notices.count == 1)
+
+        try await FakeControl(ready: first).close(code: 1001)
+        try await eventually("a second stream") { try await FakeControl(ready: first).log().connections == 2 }
+        try await listsRead(first, 2)
+        #expect(notices.count == 1, "after a reconnect: \(notices)")
+
+        try await FakeControl(ready: first).exit(status: 1)
+        try await waitUntil("a new serve") { session.client != nil && session.client?.ready != first }
+        try await listsRead(try #require(session.client).ready, 1)
+        #expect(notices.count == 1, "after a restart: \(notices)")
     }
 
     @Test func stopEndsServeAndTheStream() async throws {
