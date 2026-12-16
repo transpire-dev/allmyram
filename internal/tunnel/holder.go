@@ -283,8 +283,14 @@ func (d *dest) carry(c *tailcat.Client, local, up net.Conn) {
 // SSH client closes its end promptly once the server has.
 func relay(local, up net.Conn, heard func()) {
 	// A read deadline, not Close, so that ProxyConns still closes up the way
-	// it closes any other.
-	extend := func() { up.SetReadDeadline(time.Now().Add(localEndDrain)) }
+	// it closes any other. Both copies set it; the lock keeps an earlier
+	// deadline from landing after a later one.
+	var mu sync.Mutex
+	extend := func() {
+		mu.Lock()
+		defer mu.Unlock()
+		up.SetReadDeadline(time.Now().Add(localEndDrain))
+	}
 	tailcat.ProxyConns(&localConn{Conn: local, heard: heard, readEnded: extend}, up)
 }
 

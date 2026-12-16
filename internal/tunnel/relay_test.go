@@ -180,17 +180,23 @@ func TestRelayEndsPromptlyWhenUpstreamAnswersTheClose(t *testing.T) {
 // long as the server keeps sending: the bound is on silence after the local
 // side ends.
 func TestRelayKeepsAHalfClosedStreamWhileUpstreamSends(t *testing.T) {
-	setLocalEndDrain(t, 200*time.Millisecond)
+	const drain, every = 200 * time.Millisecond, 100 * time.Millisecond
+	setLocalEndDrain(t, drain)
 	h := testHolder()
 	d := h.dest("tcpbogus")
 	local, client := socketPair(t)
 	up, server := socketPair(t)
 	done := carryInBackground(t, d, h, local, up)
+	sent := make(chan struct{})
+	t.Cleanup(func() { server.Close(); <-sent })
 	go func() {
+		defer close(sent)
 		io.ReadAll(server) // until the client's half-close reaches it
 		for i := 0; i < 10; i++ {
-			server.Write([]byte("0123456789"))
-			time.Sleep(localEndDrain / 2)
+			if _, err := server.Write([]byte("0123456789")); err != nil {
+				return
+			}
+			time.Sleep(every)
 		}
 		server.Close()
 	}()
