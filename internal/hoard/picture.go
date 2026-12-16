@@ -587,8 +587,11 @@ func (p *picture) trim() {
 	defer p.trimHeld()
 	p.lastTrim = now
 	cutoff := now.Add(-pictureSpan)
+	listed := p.listedRuns()
 	for id, at := range p.endedElsewhere {
-		if at.Before(cutoff) {
+		// An ending a held heartbeat still lists, as one of a runner gone
+		// offline, is kept: forgotten, the run would show as live again.
+		if at.Before(cutoff) && !listed[id] {
 			delete(p.endedElsewhere, id)
 			delete(p.endings, id)
 		}
@@ -634,12 +637,7 @@ func (p *picture) dropRuns(old map[int]bool) {
 // trimHeld forgets what was sent of runs the picture no longer holds lines
 // of and no runner's latest heartbeat lists.
 func (p *picture) trimHeld() {
-	listed := map[string]bool{}
-	for _, h := range p.runners {
-		for _, a := range h.hb.ActiveRuns {
-			listed[a.RunID] = true
-		}
-	}
+	listed := p.listedRuns()
 	for id, r := range p.held {
 		if i, ok := p.byID[r.RunID]; ok && viewerIdentity(p.runs[i]) == id {
 			continue
@@ -651,6 +649,17 @@ func (p *picture) trimHeld() {
 			delete(p.held, id)
 		}
 	}
+}
+
+// listedRuns is the run IDs the latest heartbeats the picture holds list.
+func (p *picture) listedRuns() map[string]bool {
+	listed := map[string]bool{}
+	for _, h := range p.runners {
+		for _, a := range h.hb.ActiveRuns {
+			listed[a.RunID] = true
+		}
+	}
+	return listed
 }
 
 // know notes the run ID of the ledger line l, with the latest time it has

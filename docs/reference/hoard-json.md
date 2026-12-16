@@ -128,10 +128,11 @@ them are UTC, with the date when it is not the day of `time`:
 Read `problems` as words to show; test `verdict` and the fields themselves.
 A `quiet` runner is not a problem: one that sleeps when idle is quiet most of
 the day. Neither are the laptop's day key and client certificate, which last
-a day and are renewed, with Touch ID, by `allmyram renew-day-key` or a
-command such as `run`; `hoard`, `watch` and `serve` never renew them, and a
-query they stop shows as the sink not answering, in words that name
-`allmyram renew-day-key`.
+a day. A new day key takes Touch ID, from `allmyram renew-day-key` or a
+command such as `run`; `hoard`, `watch` and `serve` never get one, though
+they re-sign the client certificate from a day key that is still valid. A
+query stopped by an expired day key shows as the sink not answering, in
+words that name `allmyram renew-day-key`.
 
 ### A runner
 
@@ -189,7 +190,7 @@ event.
 
 | `type` | Carries | Sent when | A viewer does |
 |---|---|---|---|
-| `snapshot` | `health`: a whole [`Health`](#health) | first on every connection to the sink, and so after every reconnect; and when the laptop's files have changed, such as a runner added or removed or a certificate renewed. `watch` reads them again when a heartbeat arrives from a runner it does not know, and otherwise at most once a minute when a heartbeat arrives; a runner the files still lack, as another laptop's, is then known until the next read. Such a snapshot comes on the same connection; no `run` events and no question to the sink follow it. And after `runner` events that change the [verdict](#verdict) or its problems, as when a runner goes `lost` or a run on a lost runner ends, so a viewer that replaces runners by name never keeps a stale verdict; not while the stream is lost | replaces everything it holds about the runners, the sink and the certificates |
+| `snapshot` | `health`: a whole [`Health`](#health) | first on every connection to the sink, and so after every reconnect; and when the laptop's files have changed, such as a runner added or removed or a certificate renewed. `watch` reads them again when a heartbeat arrives from a runner it does not know, and otherwise at most once a minute when a heartbeat arrives; a runner the files still lack, as another laptop's, is then known until the next read. Such a snapshot comes on the same connection; no question to the sink follows it, and no `run` events but those of runs on runners `client.json` lacks, below. And after `runner` events that change the [verdict](#verdict) or its problems, as when a runner goes `lost` or a run on a lost runner ends, so a viewer that replaces runners by name never keeps a stale verdict; not while the stream is lost | replaces everything it holds about the runners, the sink and the certificates |
 | `runner` | `runner`: one runner, as in `Health`'s `runners` | a heartbeat from it arrives; its state changes to `quiet` or `lost`; or a run on it ends while its latest heartbeat still lists the run | replaces that runner by `name` |
 | `run` | `run`: one [`Run`](#run), as in `RunList`'s `runs` | this laptop's ledger gains a line for it; a heartbeat first lists it, or its runner's next heartbeat no longer lists it, as below; the sink sees it end; its runner goes quiet while it runs (state `unknown`); a snapshot changes it, as below | replaces that run, or adds it. `watch` sends no `run` event for an ending the sink sends again for a run the sink already ended, nor for the sink's ending `watch` saved, read back from the ledger. A run's identity is its `key` when it has one (every run this laptop sent, from before it has a `run_id`), else its `run_id` (a run from elsewhere). An event that carries both `key` and `run_id` also replaces any row the viewer holds under that `run_id` alone |
 | `disconnected` | `error`: why, in words; `sink`: the sink's status, in the shape of `RunList`'s [`sink`](#sink), as `hoard` would give it for the same failure | the stream to the sink is lost, or could not be opened | marks its picture stale, and keeps showing it |
@@ -223,9 +224,10 @@ event.
   While the stream is lost, a viewer's picture is stale whatever the last
   verdict said; `disconnected` carries the sink's status.
 - A snapshot lists only the runners in `client.json`. Every snapshot is
-  followed by a `run` event for each run a runner `client.json` lacks is
-  running, as another laptop's runner, so a viewer following rule 2 below
-  keeps it.
+  followed by a `run` event for each run that the latest heartbeat of a
+  runner `client.json` lacks, as another laptop's runner, lists and that
+  has not ended, `running` or `unknown`, even when its state is unchanged,
+  so a viewer following rule 2 below keeps it.
 - A `run` event has the fields `runs --json` would give that run at that
   moment: the ledger's `submit` when this laptop sent it, `elsewhere` when
   it did not, `live` while it runs, `end` once it has ended.

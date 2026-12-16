@@ -29,9 +29,10 @@ const CertWarning = 7 * 24 * time.Hour
 //
 // A quiet runner is not a problem: one that sleeps when idle, like a
 // desktop, is quiet most of the day. The laptop's day key and client
-// certificate do not count either: they last a day and are renewed with
-// Touch ID by `allmyram renew-day-key` or a command such as `run`, and a
-// query they stop shows as the sink not answering, in words that name
+// certificate do not count either: they last a day. A new day key takes
+// Touch ID, from `allmyram renew-day-key` or a command such as `run`; the
+// queries only re-sign the client certificate from a valid one. A query an
+// expired day key stops shows as the sink not answering, in words that name
 // renew-day-key.
 func judge(h Health) (verdict string, problems []string) {
 	now := h.Time.Time
