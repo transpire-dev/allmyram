@@ -20,21 +20,28 @@ public enum OutputChange: Equatable, Sendable {
     public static func between(_ old: [OutputBlock], _ new: [OutputBlock]) -> OutputChange {
         if old.count == new.count, zip(old, new).allSatisfy(sameShown) { return .unchanged }
         if old.isEmpty { return .replace }
+        // Newer output is tried first: output that ends as it began fits
+        // both, and only newer pages are read today.
+        let last = old.count - 1
+        if new.count >= old.count,
+           zip(old[..<last], new[..<last]).allSatisfy(sameShown),
+           old[last].stderr == new[last].stderr,
+           new[last].shown.utf8.starts(with: old[last].shown.utf8) {
+            // old's text ends on a scalar boundary, so the rest is whole UTF-8.
+            let grown = String(decoding: new[last].shown.utf8.dropFirst(old[last].shown.utf8.count), as: UTF8.self)
+            return .append(growingLast: grown, blocks: Array(new[old.count...]))
+        }
         if new.count > old.count, zip(old, new.suffix(old.count)).allSatisfy(sameShown) {
             return .prepend(Array(new.prefix(new.count - old.count)))
         }
-        guard new.count >= old.count else { return .replace }
-        let last = old.count - 1
-        guard zip(old[..<last], new[..<last]).allSatisfy(sameShown),
-              old[last].stderr == new[last].stderr,
-              new[last].shown.utf8.starts(with: old[last].shown.utf8) else { return .replace }
-        // old's text ends on a scalar boundary, so the rest is whole UTF-8.
-        let grown = String(decoding: new[last].shown.utf8.dropFirst(old[last].shown.utf8.count), as: UTF8.self)
-        return .append(growingLast: grown, blocks: Array(new[old.count...]))
+        return .replace
     }
 
+    /// Whether two blocks show the same text, unit for unit: Swift's own
+    /// string equality takes "é" and "e" with an accent to be equal.
     private static func sameShown(_ a: OutputBlock, _ b: OutputBlock) -> Bool {
-        a.stderr == b.stderr && a.shown == b.shown
+        guard a.stderr == b.stderr, a.shown.utf8.count == b.shown.utf8.count else { return false }
+        return a.shown.utf8.elementsEqual(b.shown.utf8)
     }
 }
 
@@ -46,16 +53,16 @@ public enum OutputChange: Equatable, Sendable {
 public enum OutputText {
     /// Marks the characters of a stderr block, label included; the text
     /// view draws the bar beside their lines.
-    public static let stderrKey = NSAttributedString.Key("HoardOutputStderr")
+    public nonisolated static let stderrKey = NSAttributedString.Key("HoardOutputStderr")
     /// Marks a label line: shown, but left out of a copy.
-    public static let labelKey = NSAttributedString.Key("HoardOutputLabel")
+    public nonisolated static let labelKey = NSAttributedString.Key("HoardOutputLabel")
 
     /// The label heading each stderr block.
-    public static let stderrLabel = "stderr"
+    public nonisolated static let stderrLabel = "stderr"
     /// How far stderr's text and label sit in from stdout's.
-    public static let stderrIndent: CGFloat = 12
+    public nonisolated static let stderrIndent: CGFloat = 12
     /// The bar beside stderr's lines.
-    public static let barWidth: CGFloat = 3
+    public nonisolated static let barWidth: CGFloat = 3
 
     private static let font = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
 

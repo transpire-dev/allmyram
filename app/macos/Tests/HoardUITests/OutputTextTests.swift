@@ -63,6 +63,22 @@ func block(_ id: Int, _ text: String, stderr: Bool = false) -> OutputBlock {
         #expect(OutputChange.between(old, new) == .prepend(Array(new[..<2])))
     }
 
+    @Test func newerOutputThatRepeatsTheOldIsAnAppend() {
+        // The new text ends as the old one does, but it is newer output:
+        // what is shown stays where it is.
+        let old = [block(0, "step\n")]
+        let new = [block(0, "step\n"), block(1, "warn\n", stderr: true), block(2, "step\n")]
+        #expect(OutputChange.between(old, new) == .append(growingLast: "", blocks: Array(new[1...])))
+    }
+
+    @Test func textTheSameOnlyWhenNormalisedIsAReplace() {
+        // "é" as one scalar, and as "e" with a combining accent: equal as
+        // Swift strings, but not the same text to show or copy.
+        #expect(OutputChange.between([block(0, "caf\u{E9}\n")], [block(0, "cafe\u{301}\n")]) == .replace)
+        #expect(OutputChange.between([block(0, "a\n"), block(1, "caf\u{E9}\n", stderr: true)],
+                                     [block(0, "a\n"), block(1, "cafe\u{301}\n", stderr: true)]) == .replace)
+    }
+
     @Test func anOlderPageThatJoinsTheFirstBlockIsAReplace() {
         // Older stdout runs into the first block shown: the block changed
         // at its start, which is not an insertion of blocks.
