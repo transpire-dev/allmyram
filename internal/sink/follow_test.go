@@ -571,17 +571,29 @@ func appendHeartbeats(t *testing.T, s testStore, from time.Time, n int) {
 		// so each append runs apart and the test fails at 1 s rather than
 		// hanging; 1 s still allows a slow disk write. An append left
 		// blocked is left behind: the test has failed.
+		type result struct {
+			err  error
+			took time.Duration // timed by the append's own goroutine
+		}
 		start := time.Now()
-		appended := make(chan error, 1)
-		go func() { appended <- s.Append("alpha", "metrics", b) }()
+		appended := make(chan result, 1)
+		go func() {
+			err := s.Append("alpha", "metrics", b)
+			appended <- result{err, time.Since(start)}
+		}()
+		var r result
 		select {
-		case err := <-appended:
-			must(t, err)
-			if took := time.Since(start); took > time.Second {
-				t.Fatalf("append %d took %v, want under 1 s", i, took)
+		case r = <-appended:
+		case <-time.After(time.Second):
+			select {
+			case r = <-appended: // came in time, but this goroutine was late
+			default:
+				t.Fatalf("append %d did not return within 1 s", i)
 			}
-		case <-time.After(time.Second - time.Since(start)):
-			t.Fatalf("append %d did not return within 1 s", i)
+		}
+		must(t, r.err)
+		if r.took > time.Second {
+			t.Fatalf("append %d took %v, want under 1 s", i, r.took)
 		}
 	}
 	if took := time.Since(begun); took > 2*time.Second {
