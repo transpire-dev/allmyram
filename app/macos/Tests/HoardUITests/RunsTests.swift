@@ -463,6 +463,11 @@ import Testing
         for json in [Fixtures.runFailed, Fixtures.runPassed, Fixtures.runNoReply, Fixtures.runElsewhere] {
             #expect(!m.cancelControls(for: run(json)).shows)
         }
+        // A run with no key is not known to be this laptop's, even when a
+        // ledger read only in part could not mark it from elsewhere.
+        var keyless = run(Fixtures.runUnknown)
+        keyless.key = nil
+        #expect(!m.cancelControls(for: keyless).shows)
         #expect(m.cancelQuestion(for: run(Fixtures.runRunningCheck)) == "Cancel just check on alpha?")
     }
 

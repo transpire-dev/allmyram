@@ -215,10 +215,12 @@ public final class RunDetailModel {
 
     // MARK: cancel
 
-    /// Whether a run may be cancelled from here: sent from this laptop, and
-    /// in a state `allmyram cancel` acts on, one that may still run.
+    /// Whether a run may be cancelled from here: sent from this laptop, as
+    /// its key shows (serve finds the run in this laptop's ledger), and in
+    /// a state `allmyram cancel` acts on, one that may still run.
     static func cancellable(_ run: Run) -> Bool {
-        !run.elsewhere && (run.state == .running || run.state == .started || run.state == .unknown)
+        run.key != nil && !run.elsewhere
+            && (run.state == .running || run.state == .started || run.state == .unknown)
     }
 
     /// Asks serve to cancel the run, while it may run and was sent from
