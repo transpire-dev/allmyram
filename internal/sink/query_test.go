@@ -134,14 +134,18 @@ func TestQueryRunners(t *testing.T) {
 
 func TestQueryRunnersWithoutAHostReading(t *testing.T) {
 	d := newTelemetryDir(t)
+	// An earlier heartbeat's readings are not the latest's: the latest had
+	// none, as the hub gives it.
+	d.heartbeat("alpha", hb(time.Now().Add(-30*time.Second), 8<<30))
 	d.heartbeat("alpha", telemetry.Heartbeat{At: time.Now(), Uptime: time.Hour, NoHost: true})
 
 	rows := query[sinkquery.Runner](t, d.querier(), sinkquery.Request{Name: sinkquery.Runners})
 	if len(rows) != 1 {
 		t.Fatalf("rows = %+v, want one", rows)
 	}
-	if rows[0].HoardableBytes != nil {
-		t.Errorf("hoardable_bytes = %d, want null", *rows[0].HoardableBytes)
+	r := rows[0]
+	if r.HoardableBytes != nil || r.IdleCores != nil || r.MemoryPressureSome != nil || r.CPUPressureSome != nil {
+		t.Errorf("readings = %v, %v, %v, %v; want all null", r.HoardableBytes, r.IdleCores, r.MemoryPressureSome, r.CPUPressureSome)
 	}
 	if rows[0].UptimeSeconds != 3600 {
 		t.Errorf("uptime_seconds = %v, want 3600", rows[0].UptimeSeconds)
