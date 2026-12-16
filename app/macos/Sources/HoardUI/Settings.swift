@@ -76,14 +76,23 @@ public final class SettingsModel {
         let searched = path.trimmingCharacters(in: .whitespaces).isEmpty
         switch ServeProcess.find(c) {
         case .success(let url):
-            return NoticeLine(Mark(Symbols.allWell, .ok), searched ? "Found \(url.path)" : "\(url.path) is executable")
+            return NoticeLine(Mark(Symbols.allWell, .ok), searched ? "Found allmyram" : "This file can be run",
+                              detail: url.path)
         case .failure(.notFound):
             return NoticeLine(Mark(Symbols.notFound, .attention), "allmyram was not found",
-                              detail: "Looked in \(Verdicts.searchedPlaces).")
-        case .failure(let e):
-            return NoticeLine(Mark(Symbols.wrong, .wrong), e.description)
+                              detail: "Looked on \(Verdicts.searchedPlaces)")
+        case .failure(.notExecutable(let path)):
+            return NoticeLine(Mark(Symbols.wrong, .wrong), "Not an executable file", detail: path)
         }
     }
+
+    /// Shown in the empty field.
+    public let placeholder = "/usr/local/bin/allmyram"
+
+    /// Under the field: where Hoard looks with no path set, and why to set
+    /// one.
+    public let footer = "With no path set, Hoard looks on \(Verdicts.searchedPlaces)\n"
+        + "An app started from the Finder has a short PATH, so set the path here if allmyram is somewhere else."
 
     /// Apply is offered once the field differs from the setting in use.
     public var canApply: Bool { normalized(path) != normalized(applied) }

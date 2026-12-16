@@ -42,6 +42,20 @@ import Testing
         #expect(charlie.mark.symbol == Symbols.runnerLost)
     }
 
+    @Test func onlyARunnerThatIsUpShowsWhatItCanHoard() {
+        let h = Fixtures.health(verdict: "wrong", problems: [("wrong", "charlie is lost")], runners: [
+            Fixtures.runner("bravo", state: "quiet", lastHeartbeat: Fixtures.t("14:02"), age: 300, hoardable: 8 << 30),
+            Fixtures.runner("charlie", state: "lost", lastHeartbeat: Fixtures.t("13:58"), age: 540, hoardable: 8 << 30),
+        ])
+        #expect(overview(h, runs: []).runners.map(\.hoardable) == ["–", "–"])
+    }
+
+    @Test func allWellIsSaidInWords() {
+        #expect(overview(Fixtures.healthAllWell).headline == [NoticeLine(Mark(Symbols.allWell, .ok), "All well")])
+        let wrong = overview(Fixtures.healthWrong, runs: Fixtures.runsWrong)
+        #expect(wrong.headline == wrong.problems)
+    }
+
     @Test func theSinkAndTheLaptopsKeys() {
         let o = overview(Fixtures.healthWrong, runs: Fixtures.runsWrong)
         #expect(o.sink?.name == "collector")

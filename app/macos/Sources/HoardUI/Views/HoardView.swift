@@ -13,10 +13,7 @@ public struct HoardView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 VStack(alignment: .leading, spacing: 8) {
-                    if overview.problems.isEmpty {
-                        NoticeRow(NoticeLine(Mark(Symbols.allWell, .ok), "All well"))
-                    }
-                    ForEach(overview.problems) { NoticeRow($0) }
+                    ForEach(overview.headline) { NoticeRow($0) }
                 }
                 .font(.body)
 

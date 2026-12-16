@@ -106,7 +106,7 @@ import Testing
         #expect(m.badge.state == .needsAttention)
         #expect(m.badge.count == 1)
         #expect(m.headline.map(\.text) == ["allmyram was not found"])
-        #expect(m.headline[0].detail == "Looked in the PATH, ~/.local/bin, /usr/local/bin and /opt/homebrew/bin. Set where it is in Settings.")
+        #expect(m.headline[0].detail == "Looked on the PATH, then in\n~/.local/bin\n/usr/local/bin\n/opt/homebrew/bin\nSet where it is in Settings.")
         #expect(m.offersSettings)
         #expect(m.runners.isEmpty)
         #expect(m.runnersEmpty == "Nothing known of the runners yet")

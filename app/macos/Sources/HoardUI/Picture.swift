@@ -96,7 +96,9 @@ public struct StatusBadge: Sendable, Hashable {
 /// not live. The menu's first lines, the badge's count, and the Hoard
 /// window's head all come from here.
 public enum Verdicts {
-    public static let searchedPlaces = "the PATH, ~/.local/bin, /usr/local/bin and /opt/homebrew/bin"
+    /// Where the app looks for allmyram, a path to a line so none is
+    /// broken.
+    public static let searchedPlaces = "the PATH, then in\n~/.local/bin\n/usr/local/bin\n/opt/homebrew/bin"
 
     /// The lines saying what is wrong; empty when nothing is.
     public static func lines(_ p: HoardPicture) -> [NoticeLine] {
@@ -113,7 +115,7 @@ public enum Verdicts {
         switch p.serve {
         case .notFound:
             return NoticeLine(Mark(Symbols.notFound, .attention), "allmyram was not found",
-                              detail: "Looked in \(searchedPlaces). Set where it is in Settings.")
+                              detail: "Looked on \(searchedPlaces)\nSet where it is in Settings.")
         case .failed(let why):
             return NoticeLine(Mark(Symbols.wrong, .wrong), "allmyram serve could not be started", detail: why)
         case .notStarted, .starting:

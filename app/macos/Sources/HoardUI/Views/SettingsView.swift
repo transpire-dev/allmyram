@@ -13,10 +13,11 @@ public struct SettingsView: View {
     public var body: some View {
         Form {
             Section {
-                LabeledContent("Path to allmyram") {
-                    TextField("Path to allmyram", text: $settings.path,
-                              prompt: Text("empty: search the usual places"))
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Path to allmyram")
+                    TextField("Path to allmyram", text: $settings.path, prompt: Text(settings.placeholder))
                         .labelsHidden()
+                        .textFieldStyle(.roundedBorder)
                         .font(.system(.body, design: .monospaced))
                         .multilineTextAlignment(.leading)
                 }
@@ -32,7 +33,7 @@ public struct SettingsView: View {
                         .disabled(!settings.canApply)
                 }
             } footer: {
-                Text("With no path set, Hoard looks on the PATH, then in ~/.local/bin, /usr/local/bin and /opt/homebrew/bin. An app started from the Finder has a short PATH, so set the path here if allmyram is somewhere else.")
+                Text(settings.footer)
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.leading)

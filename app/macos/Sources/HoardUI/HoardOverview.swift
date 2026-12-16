@@ -56,7 +56,8 @@ public struct RunnerRow: Sendable, Hashable, Identifiable {
         case let s?: state = s.rawValue
         }
         lastHeartbeat = r.lastHeartbeat.map { "\(Format.relative($0.date, clock)), at \(Format.clock($0.date, clock))" } ?? "–"
-        hoardable = r.hoardableBytes.map(Format.bytes) ?? "–"
+        // Only an up runner's figure is now; a quiet or lost one's is old.
+        hoardable = r.state == .up ? r.hoardableBytes.map(Format.bytes) ?? "–" : "–"
         let n = r.activeRuns.count
         if r.state == .up || r.state == nil {
             activeRuns = n == 0 ? "none" : "\(n) running"
@@ -84,6 +85,8 @@ public struct SinkRow: Sendable, Hashable {
 public struct HoardOverview: Sendable, Hashable {
     /// What is wrong, as the menu's first lines; empty when all is well.
     public var problems: [NoticeLine]
+    /// What is wrong; "All well" when nothing is.
+    public var headline: [NoticeLine]
     /// "Live, as of 14:07" or "Not live: …, as of 14:07".
     public var asOf: String
     public var runners: [RunnerRow]
@@ -97,6 +100,7 @@ public struct HoardOverview: Sendable, Hashable {
 
     public init(_ p: HoardPicture, _ clock: ViewClock) {
         problems = Verdicts.lines(p)
+        headline = problems.isEmpty ? [NoticeLine(Mark(Symbols.allWell, .ok), "All well")] : problems
         let live = p.isLive
         if let h = p.health {
             asOf = (live ? "Live, as of " : "Not live; as of ") + Format.clock(h.time.date, clock)

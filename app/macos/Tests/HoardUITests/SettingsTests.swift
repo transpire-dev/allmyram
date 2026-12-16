@@ -51,19 +51,26 @@ import Testing
     @Test func statusSaysWhatTheFieldWouldFind() throws {
         let home = try Home()
         let m = SettingsModel(path: "", environmentPATH: "/usr/bin", home: home.path)
-        #expect(m.status == NoticeLine(Mark(Symbols.allWell, .ok), "Found \(home.binary)"))
+        // Each path on a line of its own, so none is broken.
+        #expect(m.status == NoticeLine(Mark(Symbols.allWell, .ok), "Found allmyram", detail: home.binary))
         m.path = home.binary
-        #expect(m.status.text == "\(home.binary) is executable")
+        #expect(m.status == NoticeLine(Mark(Symbols.allWell, .ok), "This file can be run", detail: home.binary))
         m.path = home.path + "/nothing"
-        #expect(m.status.text == "\(home.path)/nothing is not an executable file")
-        #expect(m.status.mark.tone == .wrong)
+        #expect(m.status == NoticeLine(Mark(Symbols.wrong, .wrong), "Not an executable file", detail: home.path + "/nothing"))
 
         // Its own fallback directories, so an allmyram installed on this
         // Mac is not found.
         let empty = SettingsModel(path: "", environmentPATH: "/nonexistent", home: "/nonexistent-home",
                                   extraDirectories: ["/nonexistent-fallback"])
         #expect(empty.status.text == "allmyram was not found")
-        #expect(empty.status.detail == "Looked in the PATH, ~/.local/bin, /usr/local/bin and /opt/homebrew/bin.")
+        #expect(empty.status.detail == "Looked on the PATH, then in\n~/.local/bin\n/usr/local/bin\n/opt/homebrew/bin")
+    }
+
+    @Test func theFieldAndFooterWords() {
+        let m = SettingsModel(path: "", environmentPATH: "/nonexistent", home: "/nonexistent-home")
+        #expect(m.placeholder == "/usr/local/bin/allmyram")
+        #expect(m.footer == "With no path set, Hoard looks on the PATH, then in\n~/.local/bin\n/usr/local/bin\n/opt/homebrew/bin\n"
+            + "An app started from the Finder has a short PATH, so set the path here if allmyram is somewhere else.")
     }
 
     @Test func applyIsOfferedOnlyForAChangeAndTellsTheApp() throws {
