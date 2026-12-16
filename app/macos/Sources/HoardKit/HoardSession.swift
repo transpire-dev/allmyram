@@ -26,25 +26,33 @@ public final class HoardSession {
 
     @ObservationIgnored private let process: ServeProcess
     @ObservationIgnored private let streamOptions: StreamOptions
-    @ObservationIgnored private let runsQuery: RunsQuery
     @ObservationIgnored private var serveTask: Task<Void, Never>?
     @ObservationIgnored private var streamTask: Task<Void, Never>?
+    /// One run list is asked for at a time, since the store keeps what the
+    /// stream changes for one list; another asked for meanwhile follows it.
+    @ObservationIgnored private var runsReading = false
+    @ObservationIgnored private var runsAgain = false
 
     static let keptWarnings = 50
 
+    /// The store holds every run of the default list (`GET /v1/runs`, the
+    /// last 24 hours) and what the stream adds; views filter what they
+    /// show, or ask the client for other lists.
     public init(configuration: ServeConfiguration, store: HoardStore = HoardStore(),
-                streamOptions: StreamOptions = StreamOptions(), runsQuery: RunsQuery = RunsQuery()) {
+                streamOptions: StreamOptions = StreamOptions()) {
         self.store = store
         self.process = ServeProcess(configuration)
         self.streamOptions = streamOptions
-        self.runsQuery = runsQuery
     }
 
     /// Starts `serve`, or starts it again after `stop` or a failure to
     /// start, as when the owner has set the path to `allmyram`.
     public func start() {
-        serveTask?.cancel()
+        let previous = serveTask
+        previous?.cancel()
         serveTask = Task {
+            await previous?.value
+            guard !Task.isCancelled else { return }
             let updates = await process.start()
             for await u in updates {
                 self.take(u)
@@ -52,19 +60,22 @@ public final class HoardSession {
         }
     }
 
-    /// Stops following events and stops `serve`.
+    /// Stops following events and stops `serve`, and returns once it has
+    /// exited.
     public func stop() async {
-        serveTask?.cancel()
+        let t = serveTask
         serveTask = nil
+        t?.cancel()
+        // A start still on its way to ServeProcess gets there first, so the
+        // stop below finds its child.
+        await t?.value
         dropStream("stopped")
         await process.stop()
     }
 
-    /// Reads the run list again, as a view may ask after changing filters
-    /// elsewhere or to be sure.
+    /// Reads the run list again.
     public func refreshRuns() async {
-        guard let client else { return }
-        await readRuns(client)
+        await readRuns()
     }
 
     private func take(_ u: ServeUpdate) {
@@ -79,13 +90,7 @@ public final class HoardSession {
             let c = APIClient(ready: r)
             client = c
             follow(c)
-            // With no sink the stream sends no snapshot; this answer is
-            // then the only Health there is. HoardStore ignores it once a
-            // snapshot has come.
-            let asked = store.beginHealth()
-            Task {
-                if let h = try? await c.health() { self.tell(self.store.applyHealth(h, asked: asked)) }
-            }
+            askHealth(c)
         case .exited(let status, let reason, _):
             dropStream("allmyram serve exited with status \(status): \(reason)")
         case .failed(let why):
@@ -116,7 +121,7 @@ public final class HoardSession {
                     // missed while it was closed.
                     if listDue {
                         listDue = false
-                        Task { await self.readRuns(c) }
+                        Task { await self.readRuns() }
                     }
                 case .unreadable:
                     break
@@ -127,16 +132,55 @@ public final class HoardSession {
         }
     }
 
-    private func readRuns(_ c: APIClient) async {
-        store.beginRunList()
-        do {
-            let list = try await c.runs(runsQuery)
-            guard client?.ready == c.ready else { return }
-            store.applyRunList(list)
-            runsError = nil
-        } catch {
-            store.abandonRunList()
-            runsError = error.description
+    /// Asks the current serve for the run list, after the one being asked
+    /// for, if any.
+    private func readRuns() async {
+        if runsReading {
+            runsAgain = true
+            return
+        }
+        runsReading = true
+        defer { runsReading = false }
+        repeat {
+            runsAgain = false
+            guard let c = client else { return }
+            store.beginRunList()
+            do {
+                let list = try await c.runs()
+                guard client?.ready == c.ready else {
+                    store.abandonRunList()
+                    continue
+                }
+                store.applyRunList(list)
+                runsError = nil
+            } catch {
+                store.abandonRunList()
+                if client?.ready == c.ready { runsError = error.description }
+            }
+        } while runsAgain
+    }
+
+    /// With no sink the stream sends no snapshot, so `GET /v1/hoard` is
+    /// then the only Health there is. Asked once serve is ready, and again
+    /// with the stream's backoff while it fails, until a snapshot comes or
+    /// this serve is gone. HoardStore ignores an answer once a snapshot has
+    /// come.
+    private func askHealth(_ c: APIClient) {
+        Task {
+            var wait: Duration?
+            while client?.ready == c.ready, !store.hasSnapshot {
+                let asked = store.beginHealth()
+                do {
+                    let h = try await c.health()
+                    guard client?.ready == c.ready else { return }
+                    tell(store.applyHealth(h, asked: asked))
+                    return
+                } catch {
+                    let next = streamOptions.backoff.next(after: wait, lasted: .zero)
+                    wait = next
+                    try? await Task.sleep(for: next)
+                }
+            }
         }
     }
 

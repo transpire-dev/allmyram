@@ -75,6 +75,44 @@ import Testing
         }
     }
 
+    @Test func asksForHealthAgainUntilAStreamWithNoSinkHasOne() async throws {
+        var sc = Scenario()
+        sc.routes = ["GET /v1/hoard": (502, #"{"error":"the ledger could not be read"}"#),
+                     "GET /v1/runs": (200, Fixture.runList)]
+        sc.events = [Fixture.disconnected]
+        let session = HoardSession(configuration: try sc.configuration(), streamOptions: options)
+        session.start()
+        defer { Task { await session.stop() } }
+        try await waitUntil("serve is ready") { session.client != nil }
+        let control = FakeControl(ready: try #require(session.client).ready)
+        let deadline = ContinuousClock.now + .seconds(10)
+        while try await control.log().requests.filter({ $0.path == "/v1/hoard" }).count < 2 {
+            if ContinuousClock.now > deadline { Issue.record("health was not asked again"); return }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(session.store.health == nil)
+        try await control.route("GET /v1/hoard", status: 200, body: Fixture.health(verdict: "attention", problems: ["no sink"]))
+        try await waitUntil("the store holds a Health") { session.store.health != nil }
+        #expect(session.store.problems == ["no sink"])
+        if case .sinkLost = session.store.freshness {} else { Issue.record("not sinkLost: \(session.store.freshness)") }
+    }
+
+    @Test func stopRightAfterStartLeavesNoServe() async throws {
+        let sc = scenario()
+        let session = HoardSession(configuration: try sc.configuration(), streamOptions: options)
+        session.start()
+        await session.stop()
+        // Any serve it started has gone; give one started late a moment.
+        try await Task.sleep(for: .milliseconds(300))
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
+        p.arguments = ["-f", sc.configFile.path]
+        p.standardOutput = FileHandle.nullDevice
+        try p.run()
+        p.waitUntilExit()
+        #expect(p.terminationStatus == 1, "pgrep found a fakeserve still running")
+    }
+
     @Test func stopEndsServeAndTheStream() async throws {
         let session = HoardSession(configuration: try scenario().configuration(), streamOptions: options)
         session.start()

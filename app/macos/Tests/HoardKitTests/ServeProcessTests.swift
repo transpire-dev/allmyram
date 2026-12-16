@@ -29,6 +29,7 @@ func readyOf(_ u: ServeUpdate) -> Ready? { if case .ready(let r) = u { r } else 
     @Test func startsServeWithItsConfigAndReadsTheReadyLine() async throws {
         let sc = Scenario()
         let p = ServeProcess(try sc.configuration())
+        defer { Task { await p.stop() } }
         let updates = Collector(await p.start())
         let (u, _) = try await updates.wait(for: isReady)
         let ready = try #require(readyOf(u))
@@ -55,6 +56,7 @@ func readyOf(_ u: ServeUpdate) -> Ready? { if case .ready(let r) = u { r } else 
     @Test func saysSoAndStopsWhenAllmyramIsNotFound() async throws {
         let empty = Scenario().dir
         let p = ServeProcess(ServeConfiguration(searchPath: empty.path))
+        defer { Task { await p.stop() } }
         var all: [ServeUpdate] = []
         for await u in await p.start() { all.append(u) }
         #expect(all.count == 1)
@@ -64,6 +66,7 @@ func readyOf(_ u: ServeUpdate) -> Ready? { if case .ready(let r) = u { r } else 
 
     @Test func startsServeAgainWhenItDies() async throws {
         let p = ServeProcess(try Scenario().configuration())
+        defer { Task { await p.stop() } }
         let updates = Collector(await p.start())
         let (u, i) = try await updates.wait(for: isReady)
         let first = try #require(readyOf(u))
@@ -82,6 +85,7 @@ func readyOf(_ u: ServeUpdate) -> Ready? { if case .ready(let r) = u { r } else 
         var sc = Scenario()
         sc.exitBeforeReady = 1
         let p = ServeProcess(try sc.configuration(backoff: Backoff(initial: .milliseconds(20), maximum: .milliseconds(80))))
+        defer { Task { await p.stop() } }
         let updates = Collector(await p.start())
         try await updates.wait { u in updates.all.filter(isExited).count >= 4 }
         await p.stop()
@@ -97,6 +101,7 @@ func readyOf(_ u: ServeUpdate) -> Ready? { if case .ready(let r) = u { r } else 
         var sc = Scenario()
         sc.readyLine = "hello"
         let p = ServeProcess(try sc.configuration())
+        defer { Task { await p.stop() } }
         let updates = Collector(await p.start())
         let (u, _) = try await updates.wait(for: isExited)
         guard case .exited(_, let reason, _) = u else { return }
@@ -104,10 +109,36 @@ func readyOf(_ u: ServeUpdate) -> Ready? { if case .ready(let r) = u { r } else 
         await p.stop()
     }
 
+    @Test(arguments: [#"{"listen":"","token":"t","version":"v"}"#,
+                      #"{"listen":"127.0.0.1:0","token":"t","version":"v"}"#,
+                      #"{"listen":"192.0.2.1:80","token":"t","version":"v"}"#,
+                      #"{"listen":"127.0.0.1:4000","token":"","version":"v"}"#])
+    func startsAgainWhenTheReadyLineNamesNothingToUse(line: String) async throws {
+        var sc = Scenario()
+        sc.readyLine = line
+        let p = ServeProcess(try sc.configuration())
+        defer { Task { await p.stop() } }
+        let updates = Collector(await p.start())
+        let (u, _) = try await updates.wait(for: isExited)
+        guard case .exited(_, let reason, _) = u else { return }
+        #expect(reason.hasPrefix("its ready line names no address and token to use"))
+        #expect(!updates.all.contains(where: isReady))
+    }
+
+    @Test func aSecondStartEndsTheFirstServe() async throws {
+        let p = ServeProcess(try Scenario().configuration())
+        defer { Task { await p.stop() } }
+        let first = try #require(readyOf(try await Collector(await p.start()).wait(for: isReady).0))
+        let second = try #require(readyOf(try await Collector(await p.start()).wait(for: isReady).0))
+        #expect(first.token != second.token)
+        await #expect(throws: (any Error).self) { try await FakeControl(ready: first).log() }
+    }
+
     @Test func startsAgainWhenServeGivesNoReadyLineInTime() async throws {
         var sc = Scenario()
         sc.noReady = true
         let p = ServeProcess(try sc.configuration(readyTimeout: .milliseconds(300)))
+        defer { Task { await p.stop() } }
         let updates = Collector(await p.start())
         let (u, _) = try await updates.wait(for: isExited)
         guard case .exited(let status, let reason, _) = u else { return }
@@ -118,6 +149,7 @@ func readyOf(_ u: ServeUpdate) -> Ready? { if case .ready(let r) = u { r } else 
 
     @Test func stopEndsServeByClosingItsInput() async throws {
         let p = ServeProcess(try Scenario().configuration())
+        defer { Task { await p.stop() } }
         let updates = Collector(await p.start())
         let ready = try #require(readyOf(try await updates.wait(for: isReady).0))
         let began = ContinuousClock.now

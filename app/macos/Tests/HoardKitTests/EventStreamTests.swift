@@ -89,6 +89,16 @@ func eventOf(_ u: StreamUpdate) -> Event? { if case .event(let e) = u { e } else
         #expect(try await control.log().connections >= 2)
     }
 
+    @Test func saysWhenServeRefusesTheStream() async throws {
+        var sc = Scenario()
+        sc.routes = ["GET /v1/events": (503, #"{"error":"too many viewers"}"#)]
+        let (p, client, _) = try await startFake(sc)
+        defer { Task { await p.stop() } }
+        let updates = Collector(client.events(fast))
+        let (closed, _) = try await updates.wait(for: isClosed)
+        #expect(closed == .closed(reason: "serve refused the stream (503)", retryIn: .milliseconds(50)))
+    }
+
     @Test func readsTheCloseFrameURLSessionGivesAsTheReason() {
         #expect(APIClient.closeFrame(code: 1005, reason: Data([0x03, 0xF5]) + Data("behind".utf8)) == (1013, "behind"))
         #expect(APIClient.closeFrame(code: 1005, reason: Data()) == (1005, ""))

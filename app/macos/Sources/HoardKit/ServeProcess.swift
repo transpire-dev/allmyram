@@ -85,10 +85,10 @@ public actor ServeProcess {
         self.configuration = configuration
     }
 
-    /// Starts `serve` and gives what it does. A second call stops the
-    /// first's child and stream.
-    public func start() -> AsyncStream<ServeUpdate> {
-        stopSupervisor()
+    /// Starts `serve` and gives what it does. A second call first stops
+    /// the first's child, waiting for it to exit, and ends its stream.
+    public func start() async -> AsyncStream<ServeUpdate> {
+        await stop()
         let (stream, continuation) = AsyncStream<ServeUpdate>.makeStream()
         self.continuation = continuation
         supervisor = Task { await self.supervise(continuation) }
@@ -100,20 +100,12 @@ public actor ServeProcess {
     /// Returns once it has exited.
     public func stop() async {
         let c = child
-        stopSupervisor()
-        if let c { await c.stop() }
-    }
-
-    private func stopSupervisor() {
+        child = nil
         supervisor?.cancel()
         supervisor = nil
         continuation?.finish()
         continuation = nil
-        if let c = child {
-            // Closing stdin is enough; stop() waits, start() need not.
-            c.closeInput()
-        }
-        child = nil
+        if let c { await c.stop() }
     }
 
     /// The executable to run, or why there is none.
@@ -142,6 +134,7 @@ public actor ServeProcess {
         var wait: Duration?
         while !Task.isCancelled {
             let began = ContinuousClock.now
+            out.yield(.starting(executable: executable.path))
             let c: Child
             do {
                 c = try Child(executable: executable, configuration: configuration, warnings: { out.yield(.warning($0)) })
@@ -151,21 +144,31 @@ public actor ServeProcess {
                 return
             }
             child = c
-            out.yield(.starting(executable: executable.path))
 
-            var reason: String
+            // Each way but a ready line ends the child, within the bounds
+            // of Child.stop, so a child that ignores its closed input or
+            // SIGTERM cannot hold up the restart.
+            let reason: String
             switch await c.waitForReady(timeout: configuration.readyTimeout) {
-            case .ready(let r):
+            case .ready(let r) where r.isUsable:
                 out.yield(.ready(r))
                 reason = "it exited"
+            case .ready(let r):
+                reason = "its ready line names no address and token to use: \(r.listen)"
+                await c.stop()
             case .badLine(let line):
                 reason = "its first line was not a ready line: \(line.prefix(200))"
-                c.terminate()
+                await c.stop()
             case .timedOut:
                 reason = "it gave no ready line within \(configuration.readyTimeout)"
-                c.terminate()
+                // Not trusted to heed its input or SIGTERM by now.
+                c.kill()
             case .exited:
                 reason = "it exited before it was ready"
+                await c.stop()
+            case .cancelled:
+                // stop() ends the child.
+                return
             }
             guard let status = await c.exitStatus(), !Task.isCancelled else { return }
             child = nil
@@ -174,6 +177,17 @@ public actor ServeProcess {
             out.yield(.exited(status: status, reason: reason, restartIn: next))
             try? await Task.sleep(for: next)
         }
+    }
+}
+
+extension Ready {
+    /// Whether the ready line names a loopback address with a port, and a
+    /// token, as the contract says it does.
+    public var isUsable: Bool {
+        guard let colon = listen.lastIndex(of: ":"), let port = Int(listen[listen.index(after: colon)...]),
+              (1...65535).contains(port), !token.isEmpty else { return false }
+        let host = listen[..<colon]
+        return host == "127.0.0.1" || host == "[::1]" || host == "localhost"
     }
 }
 
@@ -191,7 +205,7 @@ public enum ServeError: Error, Hashable, CustomStringConvertible {
 
 /// One `allmyram serve` process.
 private final class Child: Sendable {
-    enum Start: Sendable { case ready(Ready), badLine(String), timedOut, exited }
+    enum Start: Sendable { case ready(Ready), badLine(String), timedOut, exited, cancelled }
 
     private let process: Process
     private let input: Pipe
@@ -245,16 +259,23 @@ private final class Child: Sendable {
                 return .exited
             }
             g.addTask {
-                try? await Task.sleep(for: timeout)
+                do { try await Task.sleep(for: timeout) } catch { return .cancelled }
                 return .timedOut
             }
-            let first = await g.next() ?? .timedOut
+            let first = await g.next() ?? .cancelled
             g.cancelAll()
-            if case .timedOut = first {
+            switch first {
+            case .timedOut:
                 // The reader is still blocked on the pipe; ending the child
                 // ends it with end of file. A serve that has not answered
                 // in this long is not trusted to heed SIGTERM.
                 self.kill()
+            case .cancelled:
+                // stop() closes the child's input, and the reader ends with
+                // its stdout; this waits no longer.
+                break
+            default:
+                break
             }
             return first
         }

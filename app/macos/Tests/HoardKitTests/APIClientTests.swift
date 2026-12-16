@@ -37,7 +37,7 @@ func startFake(_ scenario: Scenario) async throws -> (ServeProcess, APIClient, F
 
         let h = try await client.health()
         #expect(h.runners.count == 2)
-        let list = try await client.runs(RunsQuery(since: "7d", repo: "/src/my repo", runner: "alpha", state: .running, sink: false))
+        let list = try await client.runs(RunsQuery(since: "7d", repo: "/src/my C++ repo", runner: "alpha", state: .running, sink: false))
         #expect(list.runs.count == 3)
         let one = try await client.run("k-ended")
         #expect(one.run.id == "k-ended")
@@ -53,7 +53,7 @@ func startFake(_ scenario: Scenario) async throws -> (ServeProcess, APIClient, F
             "GET /v1/hoard", "GET /v1/runs", "GET /v1/runs/k-ended", "GET /v1/runs/k-ended/output",
             "POST /v1/runs/k-running/cancel",
         ])
-        #expect(asked[1].query == "since=7d&repo=/src/my%20repo&runner=alpha&state=running&sink=0")
+        #expect(asked[1].query == "since=7d&repo=/src/my%20C%2B%2B%20repo&runner=alpha&state=running&sink=0")
         #expect(asked[3].query == "stdout=6&stderr=3")
         #expect(asked[0].query == "")
     }

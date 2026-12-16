@@ -316,6 +316,67 @@ import Testing
         #expect(store.runs[0].submitted != nil)
     }
 
+    static func live(_ seen: String, memory: Int = 1) -> String {
+        #"{"seen":"\#(seen)","age_seconds":1,"memory_bytes":\#(memory),"cpu_seconds":1}"#
+    }
+
+    @Test func aListWithoutTheSinkPicksTheHeldRowThatIsRunning() throws {
+        // The ledger's no_reply row under the key, and the heartbeat's
+        // running row under the run ID, before the ledger caught up.
+        try apply(Fixture.runEvent(#"{"key":"k1","runner":"alpha","state":"no_reply","submitted":"2026-12-15T13:00:00Z"}"#))
+        try apply(Fixture.runEvent(#"{"run_id":"r-1","runner":"alpha","state":"running","elsewhere":true,"live":\#(Self.live("2026-12-15T14:00:00Z", memory: 7))}"#))
+        store.beginRunList()
+        store.applyRunList(try Fixture.decode(RunList.self, Self.noSinkList))
+        #expect(store.runs.map(\.id) == ["k1"])
+        #expect(store.runs[0].state == .running)
+        #expect(store.runs[0].live?.memoryBytes == 7)
+    }
+
+    @Test func aListWithoutTheSinkKeepsTheNewerReadingAndTheDuration() throws {
+        var held = Fixture.ownRun(key: "k1", runId: "r-1", state: "running", duration: 60)
+        held.removeLast()
+        try apply(Fixture.runEvent(held + #","live":\#(Self.live("2026-12-15T14:00:00Z", memory: 1))}"#))
+        // A partial list: endings failed, active answered with a newer reading.
+        var row = Fixture.ownRun(key: "k1", runId: "r-1", state: "unknown")
+        row.removeLast()
+        row += #","live":\#(Self.live("2026-12-15T14:05:00Z", memory: 9))}"#
+        let list = Self.noSinkList.replacingOccurrences(of: Fixture.ownRun(key: "k1", runId: "r-1", state: "started"), with: row)
+        store.beginRunList()
+        store.applyRunList(try Fixture.decode(RunList.self, list))
+        #expect(store.runs[0].state == .unknown)
+        #expect(store.runs[0].live?.memoryBytes == 9)
+        #expect(store.runs[0].durationSeconds == 60)
+
+        // A ledger-only row keeps the held state, readings and duration.
+        store.beginRunList()
+        store.applyRunList(try Fixture.decode(RunList.self, Self.noSinkList))
+        #expect(store.runs[0].state == .unknown)
+        #expect(store.runs[0].live?.memoryBytes == 9)
+        #expect(store.runs[0].durationSeconds == 60)
+    }
+
+    @Test func aRunIdOnlyEventUpdatesTheRowHeldUnderTheKey() throws {
+        store.beginRunList()
+        try apply(Fixture.runEvent(#"{"run_id":"r-1","runner":"alpha","state":"running","elsewhere":true,"live":\#(Self.live("2026-12-15T14:00:00Z", memory: 5))}"#))
+        let list = #"{"runs":[\#(Fixture.ownRun(key: "k1", runId: "r-1", state: "started"))],"ledger":{"skipped_lines":0,"unread_files":[]},"sink":{"asked":true,"answered":true,"day_key_busy":false}}"#
+        store.applyRunList(try Fixture.decode(RunList.self, list))
+        #expect(store.runs.map(\.id) == ["k1"])
+        #expect(store.runs[0].state == .running)
+        #expect(store.runs[0].live?.memoryBytes == 5)
+        #expect(store.runs[0].submitted != nil)
+        #expect(!store.runs[0].elsewhere)
+    }
+
+    @Test func readingsNeverGoBackInTime() throws {
+        try apply(Fixture.snapshot())
+        var held = Fixture.ownRun(key: "k1", runId: "r-0000000000000001", state: "running")
+        held.removeLast()
+        try apply(Fixture.runEvent(held + #","live":\#(Self.live("2026-12-15T14:10:00Z", memory: 9))}"#))
+        // alpha's heartbeat in this runner event is from 14:06:59.85.
+        try apply(Fixture.runnerEvent(Fixture.runner("alpha", state: "up", activeRunIds: ["r-0000000000000001"])))
+        #expect(store.runs[0].live?.memoryBytes == 9)
+    }
+
     // MARK: notices
 
     @Test func tellsOfAFailedRunOnce() throws {

@@ -38,6 +38,9 @@ public final class HoardStore {
     public var verdict: Verdict? { health?.verdict }
     public var problems: [String] { health?.problems ?? [] }
     public var isStale: Bool { freshness != .live }
+    /// Whether the stream has sent a snapshot since the store began or
+    /// `serve` was lost.
+    public var hasSnapshot: Bool { snapshotSinceServeLost }
 
     @ObservationIgnored private var runsByID: [String: Run] = [:]
     @ObservationIgnored private var notifier = NotifierState()
@@ -172,11 +175,13 @@ public final class HoardStore {
             }
         }
         for var r in list.runs {
-            if !withSink, r.state != .ended,
-               let held = runsByID[r.id] ?? r.runId.flatMap({ runsByID[$0] }),
-               held.state == .running || held.state == .unknown {
-                r.state = held.state
-                r.live = held.live
+            if !withSink, r.state != .ended, let held = heldInFlight(r) {
+                // The newer reading wins, and with it its state.
+                if r.live == nil || (held.live != nil && held.live!.seen > r.live!.seen) {
+                    r.state = held.state
+                    r.live = held.live
+                }
+                r.durationSeconds = r.durationSeconds ?? held.durationSeconds
             }
             put(r)
         }
@@ -199,9 +204,38 @@ public final class HoardStore {
         snapshotSinceServeLost = false
     }
 
+    /// The row held for `r`, by its identity or by its run ID alone, that
+    /// is running or unknown.
+    private func heldInFlight(_ r: Run) -> Run? {
+        [runsByID[r.id], r.runId.flatMap { runsByID[$0] }]
+            .compactMap { $0 }
+            .first { $0.state == .running || $0.state == .unknown }
+    }
+
     /// Rules 4 and 6: replace by identity, or add, or drop a run from
     /// elsewhere that ended.
+    ///
+    /// A run ID alone, from a heartbeat, for a run held under its key, as
+    /// when the list gave the key first, updates the keyed row: its state,
+    /// readings and any ending, under the ledger's fields.
     private func put(_ r: Run) {
+        if r.key == nil, let runId = r.runId,
+           let (key, held) = runsByID.first(where: { $0.value.key != nil && $0.value.runId == runId }) {
+            // An ending with no end is rule 6's "drop this run from
+            // elsewhere"; this run is the laptop's own, so it stays.
+            if r.state == .ended && r.end == nil { return }
+            var merged = held
+            merged.state = r.state
+            merged.live = r.live
+            if r.end != nil {
+                merged.end = r.end
+                merged.ended = r.ended ?? held.ended
+            }
+            merged.durationSeconds = r.durationSeconds ?? held.durationSeconds
+            merged.peakMemoryBytes = r.peakMemoryBytes ?? held.peakMemoryBytes
+            runsByID[key] = merged
+            return
+        }
         if r.state == .ended && ((r.end == nil && r.key == nil) || r.elsewhere) {
             if let runId = r.runId { runsByID[runId] = nil }
             runsByID[r.id] = nil
@@ -227,6 +261,9 @@ public final class HoardStore {
         guard let seen = runner.lastHeartbeat, let age = runner.ageSeconds else { return }
         for a in runner.activeRuns {
             for (id, r) in runsByID where r.runId == a.runId && (r.state == .running || r.state == .unknown) {
+                // Never back in time: a list may hold a newer reading than
+                // a runner event replayed over it.
+                if let held = r.live, held.seen > seen { continue }
                 runsByID[id]?.live = Live(seen: seen, ageSeconds: age, memoryBytes: a.memoryBytes, cpuSeconds: a.cpuSeconds)
             }
         }

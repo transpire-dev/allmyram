@@ -120,7 +120,13 @@ public struct APIClient: Sendable {
         segment.remove("/")
         c.percentEncodedPath = "/" + path.map { $0.addingPercentEncoding(withAllowedCharacters: segment) ?? $0 }
             .joined(separator: "/")
-        c.queryItems = query.isEmpty ? nil : query
+        // URLComponents leaves "+" as it is in a query, and Go reads it as
+        // a space, so a value is encoded here, "+" included.
+        var value = CharacterSet.urlQueryAllowed
+        value.remove(charactersIn: "+&=;")
+        c.percentEncodedQueryItems = query.isEmpty ? nil : query.map {
+            URLQueryItem(name: $0.name, value: $0.value?.addingPercentEncoding(withAllowedCharacters: value))
+        }
         return c.url!
     }
 
@@ -242,6 +248,10 @@ extension APIClient {
                 if await pinger.value {
                     return "serve did not answer a ping within \(options.pingTimeout)"
                 }
+                if let code = (socket.response as? HTTPURLResponse)?.statusCode, code != 101 {
+                    // As 503 for a seventeenth viewer.
+                    return "serve refused the stream (\(code))"
+                }
                 return Self.closeReason(socket) ?? error.localizedDescription
             }
             if !opened {
@@ -283,40 +293,48 @@ extension APIClient {
 
     /// Pings every `pingInterval`; a ping with no pong within `pingTimeout`
     /// gives the socket up, which ends its receive. True when it gave up.
+    /// A ping that could not be sent stops the pinging: the socket has
+    /// failed, and its receive says why.
     private static func keepPinging(_ socket: URLSessionWebSocketTask, _ options: StreamOptions) async -> Bool {
         while !Task.isCancelled {
             do { try await Task.sleep(for: options.pingInterval) } catch { return false }
-            if await ping(socket, timeout: options.pingTimeout) { continue }
-            if Task.isCancelled { return false }
-            socket.cancel(with: .goingAway, reason: Data("no pong".utf8))
-            return true
+            switch await ping(socket, timeout: options.pingTimeout) {
+            case .pong: continue
+            case .failed: return false
+            case .timedOut:
+                if Task.isCancelled { return false }
+                socket.cancel(with: .goingAway, reason: Data("no pong".utf8))
+                return true
+            }
         }
         return false
     }
 
-    private static func ping(_ socket: URLSessionWebSocketTask, timeout: Duration) async -> Bool {
+    enum Ping: Sendable { case pong, failed, timedOut }
+
+    private static func ping(_ socket: URLSessionWebSocketTask, timeout: Duration) async -> Ping {
         let once = Once()
-        let answered = await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in
+        let answer = await withCheckedContinuation { (c: CheckedContinuation<Ping, Never>) in
             once.set(c)
-            socket.sendPing { error in once.resume(error == nil) }
+            socket.sendPing { error in once.resume(error == nil ? .pong : .failed) }
             once.timer = Task {
                 try? await Task.sleep(for: timeout)
-                once.resume(false)
+                once.resume(.timedOut)
             }
         }
         once.timer?.cancel()
-        return answered
+        return answer
     }
 }
 
 /// A continuation resumed by whichever comes first: the pong or the timer.
 private final class Once: Sendable {
-    private let c = Mutex<CheckedContinuation<Bool, Never>?>(nil)
+    private let c = Mutex<CheckedContinuation<APIClient.Ping, Never>?>(nil)
     private let t = Mutex<Task<Void, Never>?>(nil)
     var timer: Task<Void, Never>? {
         get { t.withLock { $0 } }
         set { t.withLock { $0 = newValue } }
     }
-    func set(_ continuation: CheckedContinuation<Bool, Never>) { c.withLock { $0 = continuation } }
-    func resume(_ value: Bool) { c.withLock { $0.take() }?.resume(returning: value) }
+    func set(_ continuation: CheckedContinuation<APIClient.Ping, Never>) { c.withLock { $0 = continuation } }
+    func resume(_ value: APIClient.Ping) { c.withLock { $0.take() }?.resume(returning: value) }
 }

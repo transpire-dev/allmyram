@@ -13,7 +13,8 @@
 // The scenario is a JSON object:
 //
 //	routes            "METHOD /path" -> {"status": N, "body": JSON}; the query is
-//	                  not part of the match. Anything else is 404.
+//	                  not part of the match. Anything else is 404. A route for
+//	                  "GET /v1/events" answers instead of the WebSocket.
 //	events            event lines sent to each viewer as it connects
 //	ping_interval_ms  how often to ping each viewer; 0 for never
 //	ping_timeout_ms   how long a ping may wait for its pong before the
@@ -28,7 +29,9 @@
 //
 // Control endpoints, which need the token too:
 //
-//	POST /fake/send          the body, one event line, goes to every viewer
+//	POST /fake/send          the body, one event line, goes to every viewer; a
+//	                         viewer 256 behind is closed with 1013, as serve does
+//	POST /fake/route?key=K&status=N  the body becomes route K's answer
 //	POST /fake/close?code=N  close every viewer with status N
 //	POST /fake/exit?status=N exit with status N after answering
 //	GET  /fake/log           what was asked: {"requests":[...],"viewers":N,"connections":N,"args":[...]}
@@ -175,23 +178,41 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeError(w, status, http.StatusText(status))
 		return
 	}
-	switch r.URL.Path {
-	case "/v1/events":
+	s.mu.Lock()
+	rt, routed := s.sc.Routes[r.Method+" "+r.URL.Path]
+	s.mu.Unlock()
+	switch {
+	case routed:
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(rt.Status)
+		_, _ = w.Write(rt.Body)
+	case r.URL.Path == "/v1/events":
 		s.events(w, r)
-	case "/fake/send":
+	case r.URL.Path == "/fake/send":
 		b, _ := io.ReadAll(r.Body)
 		s.each(func(v *viewer) {
 			select {
 			case v.send <- string(b):
 			default:
+				go v.conn.Close(websocket.StatusTryAgainLater, "too far behind")
 			}
 		})
 		w.WriteHeader(204)
-	case "/fake/close":
+	case r.URL.Path == "/fake/route":
+		b, _ := io.ReadAll(r.Body)
+		code, _ := strconv.Atoi(r.URL.Query().Get("status"))
+		s.mu.Lock()
+		if s.sc.Routes == nil {
+			s.sc.Routes = map[string]route{}
+		}
+		s.sc.Routes[r.URL.Query().Get("key")] = route{Status: code, Body: b}
+		s.mu.Unlock()
+		w.WriteHeader(204)
+	case r.URL.Path == "/fake/close":
 		code, _ := strconv.Atoi(r.URL.Query().Get("code"))
 		s.each(func(v *viewer) { go v.conn.Close(websocket.StatusCode(code), "closed by the test") })
 		w.WriteHeader(204)
-	case "/fake/exit":
+	case r.URL.Path == "/fake/exit":
 		code, _ := strconv.Atoi(r.URL.Query().Get("status"))
 		w.WriteHeader(204)
 		if f, ok := w.(http.Flusher); ok {
@@ -201,7 +222,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			time.Sleep(50 * time.Millisecond)
 			os.Exit(code)
 		}()
-	case "/fake/log":
+	case r.URL.Path == "/fake/log":
 		s.mu.Lock()
 		b, _ := json.Marshal(map[string]any{
 			"requests": s.requests, "viewers": len(s.viewers), "connections": s.connections, "args": s.args,
@@ -210,14 +231,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(b)
 	default:
-		rt, ok := s.sc.Routes[r.Method+" "+r.URL.Path]
-		if !ok {
-			writeError(w, 404, "no such path")
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(rt.Status)
-		_, _ = w.Write(rt.Body)
+		writeError(w, 404, "no such path")
 	}
 }
 
@@ -230,7 +244,7 @@ func (s *server) check(r *http.Request, tokenOK bool) int {
 	if r.Host != s.listen && r.Host != "localhost:"+port {
 		return 403
 	}
-	if r.Header.Get("Origin") != "" {
+	if _, ok := r.Header["Origin"]; ok {
 		return 403
 	}
 	return 0

@@ -146,6 +146,10 @@ struct FakeControl {
     func send(_ line: String) async throws { _ = try await request("POST", "/fake/send", body: line) }
     func close(code: Int) async throws { _ = try await request("POST", "/fake/close?code=\(code)") }
     func exit(status: Int) async throws { _ = try await request("POST", "/fake/exit?status=\(status)") }
+    func route(_ key: String, status: Int, body: String) async throws {
+        let k = key.addingPercentEncoding(withAllowedCharacters: .alphanumerics)!
+        _ = try await request("POST", "/fake/route?key=\(k)&status=\(status)", body: body)
+    }
 
     func log() async throws -> Log {
         try HoardJSON.decode(Log.self, from: try await request("GET", "/fake/log").1)
