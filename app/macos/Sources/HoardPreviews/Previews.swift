@@ -83,8 +83,8 @@ struct Previews {
             menu("not-found", HoardPicture(health: nil, runs: [], freshness: .waiting,
                                            serve: .notFound(searched: "/usr/bin:/bin:/usr/sbin:/sbin"))),
             menu("no-serve-yet", HoardPicture(health: nil, runs: [], freshness: .serveLost("x"), serve: ServeCondition(
-                .exited(status: 2, reason: "it exited before it was ready", restartIn: .seconds(8)),
-                warnings: [#"allmyram: unknown command "serve""#]))),
+                .exited(status: 2, reason: "it exited before it was ready",
+                        said: #"allmyram: unknown command "serve""#, restartIn: .seconds(8))))),
         ]
 
         // Runs, with a failed run selected and two pages of its output read.

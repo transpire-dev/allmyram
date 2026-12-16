@@ -64,8 +64,9 @@ public enum ServeUpdate: Sendable, Hashable {
     /// A line it wrote on stderr: a warning.
     case warning(String)
     /// It ended, or was stopped for giving no ready line, or could not be
-    /// started (status -1); it is started again after `restartIn`.
-    case exited(status: Int32, reason: String, restartIn: Duration)
+    /// started (status -1); it is started again after `restartIn`. `said`
+    /// is the last line this child wrote on stderr, if it wrote any.
+    case exited(status: Int32, reason: String, said: String?, restartIn: Duration)
     /// It cannot be started at all, as when `allmyram` is not found. It is
     /// not tried again until `start` is called again.
     case failed(String)
@@ -168,7 +169,8 @@ public actor ServeProcess {
                 // when it exits.
                 let next = configuration.backoff.next(after: wait, lasted: ContinuousClock.now - began)
                 wait = next
-                out.yield(.exited(status: -1, reason: "\(executable.path) could not be started: \(error.localizedDescription)", restartIn: next))
+                out.yield(.exited(status: -1, reason: "\(executable.path) could not be started: \(error.localizedDescription)",
+                                  said: nil, restartIn: next))
                 try? await Task.sleep(for: next)
                 continue
             }
@@ -200,10 +202,12 @@ public actor ServeProcess {
                 return
             }
             guard let status = await c.exitStatus(), !Task.isCancelled else { return }
+            let said = await c.lastSaid()
+            guard !Task.isCancelled else { return }
             child = nil
             let next = configuration.backoff.next(after: wait, lasted: ContinuousClock.now - began)
             wait = next
-            out.yield(.exited(status: status, reason: reason, restartIn: next))
+            out.yield(.exited(status: status, reason: reason, said: said, restartIn: next))
             try? await Task.sleep(for: next)
         }
     }
@@ -246,6 +250,8 @@ private final class Child: Sendable {
     private let output: Pipe
     private let exit = ExitLatch()
     private let shutdown = Mutex<Task<Void, Never>?>(nil)
+    /// Reads stderr to its end, passing each line on, and gives the last.
+    private let errorReader: Task<String?, Never>
 
     init(executable: URL, configuration: ServeConfiguration, warnings: @escaping @Sendable (String) -> Void) throws {
         let p = Process()
@@ -280,10 +286,15 @@ private final class Child: Sendable {
         try? input.fileHandleForReading.close()
         try? output.fileHandleForWriting.close()
         try? errors.fileHandleForWriting.close()
-        Task.detached {
+        errorReader = Task.detached {
+            var last: String?
             do {
-                for try await line in errors.fileHandleForReading.bytes.lines { warnings(line) }
+                for try await line in errors.fileHandleForReading.bytes.lines {
+                    warnings(line)
+                    last = line
+                }
             } catch {}
+            return last
         }
     }
 
@@ -329,6 +340,12 @@ private final class Child: Sendable {
     /// is cancelled first.
     func exitStatus() async -> Int32? {
         await exit.wait()
+    }
+
+    /// The last line the child wrote on stderr, once stderr has ended, as
+    /// it does when the child exits.
+    func lastSaid() async -> String? {
+        await errorReader.value
     }
 
     func closeInput() {

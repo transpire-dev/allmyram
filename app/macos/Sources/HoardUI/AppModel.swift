@@ -12,7 +12,6 @@ public protocol ServeLink: AnyObject {
     var serve: ServeUpdate? { get }
     var client: APIClient? { get }
     var runsError: String? { get }
-    var warnings: [String] { get }
 }
 
 extension HoardSession: ServeLink {}
@@ -51,7 +50,7 @@ public final class AppModel {
     public var serve: ServeCondition {
         if let searched = notFound { return .notFound(searched: searched) }
         guard let link else { return .notStarted }
-        return ServeCondition(link.serve, warnings: link.warnings)
+        return ServeCondition(link.serve)
     }
 
     public var picture: HoardPicture {

@@ -13,12 +13,10 @@ public final class FixedLink: ServeLink {
     public var serve: ServeUpdate?
     public var client: APIClient? { nil }
     public var runsError: String?
-    public var warnings: [String]
 
-    public init(serve: ServeUpdate?, runsError: String? = nil, warnings: [String] = []) {
+    public init(serve: ServeUpdate?, runsError: String? = nil) {
         self.serve = serve
         self.runsError = runsError
-        self.warnings = warnings
     }
 
     /// serve as it is once ready.

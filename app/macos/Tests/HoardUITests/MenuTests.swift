@@ -88,9 +88,8 @@ import Testing
     }
 
     @Test func aServeThatKeepsExitingSaysWhatItSaid() {
-        let warnings = ["allmyram: unknown command \"serve\""]
-        let serve = ServeCondition(.exited(status: 2, reason: "it exited before it was ready", restartIn: .seconds(4)),
-                                   warnings: warnings)
+        let serve = ServeCondition(.exited(status: 2, reason: "it exited before it was ready",
+                                           said: "allmyram: unknown command \"serve\"", restartIn: .seconds(4)))
         let p = HoardPicture(health: nil, runs: [], freshness: .serveLost("x"), serve: serve)
         let m = MenuContent(p, clock)
         #expect(m.headline == [NoticeLine(Mark(Symbols.stale, .attention), "allmyram serve stopped; starting it again",
@@ -98,18 +97,28 @@ import Testing
         #expect(!m.offersSettings)
     }
 
+    @Test func aServeThatExitedSilentlyQuotesNothing() {
+        let serve = ServeCondition(.exited(status: 2, reason: "it exited before it was ready", said: nil,
+                                           restartIn: .seconds(4)))
+        let m = MenuContent(HoardPicture(health: nil, runs: [], freshness: .serveLost("x"), serve: serve), clock)
+        #expect(m.headline.map(\.detail) == ["exit status 2: it exited before it was ready"])
+    }
+
     @Test func aServeThatCannotStartOffersSettings() {
         let p = HoardPicture(health: nil, runs: [], freshness: .waiting,
-                             serve: ServeCondition(.failed("/x/allmyram is not an executable file"), warnings: []))
+                             serve: ServeCondition(.failed("/x/allmyram is not an executable file")))
         let m = MenuContent(p, clock)
         #expect(m.headline.map(\.text) == ["allmyram serve could not be started"])
+        // As wrong as Settings says it is.
+        #expect(m.headline[0].mark == Mark(Symbols.wrong, .wrong))
+        #expect(m.badge.state == .wrong)
         #expect(m.headline[0].detail == "/x/allmyram is not an executable file")
         #expect(m.offersSettings)
     }
 
     @Test func aChildThatCouldNotBeLaunchedOffersSettings() {
         let serve = ServeCondition(.exited(status: -1, reason: "/x/allmyram could not be started: bad CPU type",
-                                           restartIn: .seconds(2)), warnings: [])
+                                           said: nil, restartIn: .seconds(2)))
         let m = MenuContent(HoardPicture(health: nil, runs: [], freshness: .waiting, serve: serve), clock)
         #expect(m.headline.map(\.text) == ["allmyram serve could not be started"])
         #expect(m.headline[0].detail == "/x/allmyram could not be started: bad CPU type")

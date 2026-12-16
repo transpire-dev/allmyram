@@ -25,6 +25,7 @@
 //	exit_before_ready exit at once with this status, before the ready line
 //	ready_line        print this line instead of the ready line
 //	no_ready          print no ready line at all
+//	silent            write nothing on stderr
 //	starts_file       a file to which each start appends one line, and
 //	                  "eof" when its input ends or "signal" on SIGINT or
 //	                  SIGTERM
@@ -104,6 +105,7 @@ type scenario struct {
 	ExitBeforeReady *int             `json:"exit_before_ready"`
 	ReadyLine       string           `json:"ready_line"`
 	NoReady         bool             `json:"no_ready"`
+	Silent          bool             `json:"silent"`
 	StartsFile      string           `json:"starts_file"`
 	ReleaseFile     string           `json:"release_file"`
 }
@@ -171,7 +173,9 @@ func main() {
 	}
 	note(time.Now().UTC().Format(time.RFC3339Nano))
 	if sc.ExitBeforeReady != nil {
-		fmt.Fprintln(os.Stderr, "fakeserve: exiting before ready, as the scenario says")
+		if !sc.Silent {
+			fmt.Fprintln(os.Stderr, "fakeserve: exiting before ready, as the scenario says")
+		}
 		os.Exit(*sc.ExitBeforeReady)
 	}
 
@@ -194,7 +198,9 @@ func main() {
 	default:
 		fmt.Fprintf(os.Stdout, "%s\n", ready)
 	}
-	fmt.Fprintln(os.Stderr, "fakeserve: a warning on stderr, as serve gives")
+	if !sc.Silent {
+		fmt.Fprintln(os.Stderr, "fakeserve: a warning on stderr, as serve gives")
+	}
 
 	go func() {
 		_, _ = io.Copy(io.Discard, os.Stdin)

@@ -72,13 +72,34 @@ func readyOf(_ u: ServeUpdate) -> Ready? { if case .ready(let r) = u { r } else 
         let first = try #require(readyOf(u))
         try await FakeControl(ready: first).exit(status: 3)
         let (exited, j) = try await updates.wait(after: i + 1, for: isExited)
-        #expect(exited == .exited(status: 3, reason: "it exited", restartIn: .milliseconds(50)))
+        #expect(exited == .exited(status: 3, reason: "it exited",
+                                  said: "fakeserve: a warning on stderr, as serve gives", restartIn: .milliseconds(50)))
         let (again, _) = try await updates.wait(after: j + 1, for: isReady)
         let second = try #require(readyOf(again))
         #expect(second.token != first.token)
         // A new process: it has seen only this request.
         #expect(try await FakeControl(ready: second).log().requests.map(\.path) == ["/fake/log"])
         await p.stop()
+    }
+
+    @Test func anExitQuotesOnlyWhatThatChildSaid() async throws {
+        var sc = Scenario()
+        let p = ServeProcess(try sc.configuration())
+        defer { Task { await p.stop() } }
+        let updates = Collector(await p.start())
+        let (u, i) = try await updates.wait(for: isReady)
+        // The next child reads this scenario: it says nothing and exits.
+        sc.silent = true
+        sc.exitBeforeReady = 4
+        _ = try sc.configuration()
+        try await FakeControl(ready: try #require(readyOf(u))).exit(status: 3)
+        let (first, j) = try await updates.wait(after: i + 1, for: isExited)
+        #expect(first == .exited(status: 3, reason: "it exited",
+                                 said: "fakeserve: a warning on stderr, as serve gives", restartIn: .milliseconds(50)))
+        let (second, _) = try await updates.wait(after: j + 1, for: isExited)
+        await p.stop()
+        #expect(second == .exited(status: 4, reason: "it exited before it was ready", said: nil,
+                                  restartIn: .milliseconds(100)))
     }
 
     @Test func backsOffWhileServeKeepsDyingBeforeItIsReady() async throws {
@@ -90,7 +111,7 @@ func readyOf(_ u: ServeUpdate) -> Ready? { if case .ready(let r) = u { r } else 
         try await updates.wait { u in updates.all.filter(isExited).count >= 4 }
         await p.stop()
         let waits = updates.all.compactMap { u -> Duration? in
-            if case .exited(1, "it exited before it was ready", let d) = u { d } else { nil }
+            if case .exited(1, "it exited before it was ready", _, let d) = u { d } else { nil }
         }
         #expect(Array(waits.prefix(4)) == [.milliseconds(20), .milliseconds(40), .milliseconds(80), .milliseconds(80)])
         #expect(sc.starts() >= 4)
@@ -103,7 +124,7 @@ func readyOf(_ u: ServeUpdate) -> Ready? { if case .ready(let r) = u { r } else 
         defer { Task { await p.stop() } }
         let updates = Collector(await p.start())
         let (u, _) = try await updates.wait(for: isExited)
-        guard case .exited(_, let reason, _) = u else { return }
+        guard case .exited(_, let reason, _, _) = u else { return }
         #expect(reason == "its first line was not a ready line: hello")
         await p.stop()
     }
@@ -126,7 +147,7 @@ func readyOf(_ u: ServeUpdate) -> Ready? { if case .ready(let r) = u { r } else 
         defer { Task { await p.stop() } }
         let updates = Collector(await p.start())
         let (u, _) = try await updates.wait(for: isExited)
-        guard case .exited(_, let reason, _) = u else { return }
+        guard case .exited(_, let reason, _, _) = u else { return }
         #expect(reason.hasPrefix("its ready line names no address and token to use"))
         #expect(!updates.all.contains(where: isReady))
     }
@@ -187,7 +208,7 @@ func readyOf(_ u: ServeUpdate) -> Ready? { if case .ready(let r) = u { r } else 
         let updates = Collector(await p.start())
         try await updates.wait { _ in updates.all.filter(isExited).count >= 2 }
         #expect(!updates.all.contains { if case .failed = $0 { true } else { false } })
-        guard case .exited(let status, let reason, let wait) = updates.all.first(where: isExited) else { return }
+        guard case .exited(let status, let reason, _, let wait) = updates.all.first(where: isExited) else { return }
         #expect(status == -1)
         #expect(reason.hasPrefix("\(notAProgram.path) could not be started: "))
         #expect(wait == .milliseconds(20))
@@ -219,7 +240,7 @@ func readyOf(_ u: ServeUpdate) -> Ready? { if case .ready(let r) = u { r } else 
         defer { Task { await p.stop() } }
         let updates = Collector(await p.start())
         let (u, _) = try await updates.wait(for: isExited)
-        guard case .exited(let status, let reason, _) = u else { return }
+        guard case .exited(let status, let reason, _, _) = u else { return }
         #expect(reason == "it gave no ready line within 0.3 seconds")
         #expect(status == 9) // killed
         await p.stop()

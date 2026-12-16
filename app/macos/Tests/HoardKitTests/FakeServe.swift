@@ -75,6 +75,8 @@ struct Scenario {
     var exitBeforeReady: Int32?
     var readyLine: String?
     var noReady = false
+    /// Whether fakeserve writes nothing on stderr.
+    var silent = false
     /// Whether fakeserve, once its input closes, waits for `release()`
     /// before it exits.
     var waitForRelease = false
@@ -120,6 +122,7 @@ struct Scenario {
             "\"ping_timeout_ms\":\(pingTimeoutMS)",
             "\"unread\":\(unread)",
             "\"no_ready\":\(noReady)",
+            "\"silent\":\(silent)",
             "\"starts_file\":\(quote(startsFile.path))",
         ]
         if waitForRelease { fields.append("\"release_file\":\(quote(releaseFile.path))") }

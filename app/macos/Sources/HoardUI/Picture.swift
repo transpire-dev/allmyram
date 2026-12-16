@@ -12,25 +12,25 @@ public enum ServeCondition: Sendable, Hashable {
     case notStarted
     case starting
     case ready(version: String)
-    /// It stopped and is being started again. `said` is its last line on
-    /// stderr, which says why when `allmyram` has no `serve`.
+    /// It stopped and is being started again. `said` is that child's last
+    /// line on stderr, which says why when `allmyram` has no `serve`.
     case restarting(reason: String, said: String?)
     /// It cannot be started; it is not tried again until the settings
     /// change.
     case failed(String)
 
     /// From what `HoardSession` last saw.
-    public init(_ update: ServeUpdate?, warnings: [String]) {
+    public init(_ update: ServeUpdate?) {
         switch update {
         case nil: self = .notStarted
         case .starting?: self = .starting
         case .ready(let r)?: self = .ready(version: r.version)
-        case .exited(-1, let reason, _)?:
+        case .exited(-1, let reason, _, _)?:
             // ServeProcess's status for a child that could not be launched
             // at all: the path is wrong, so Settings is where to fix it.
             self = .failed(reason)
-        case .exited(let status, let reason, _)?:
-            self = .restarting(reason: "exit status \(status): \(reason)", said: warnings.last)
+        case .exited(let status, let reason, let said, _)?:
+            self = .restarting(reason: "exit status \(status): \(reason)", said: said)
         case .failed(let why)?: self = .failed(why)
         case .warning?: self = .starting
         }
@@ -109,7 +109,7 @@ public enum Verdicts {
             return NoticeLine(Mark(Symbols.notFound, .attention), "allmyram was not found",
                               detail: "Looked in \(searchedPlaces). Set where it is in Settings.")
         case .failed(let why):
-            return NoticeLine(Mark(Symbols.notFound, .attention), "allmyram serve could not be started", detail: why)
+            return NoticeLine(Mark(Symbols.wrong, .wrong), "allmyram serve could not be started", detail: why)
         case .notStarted, .starting:
             return NoticeLine(Mark(Symbols.waiting, .attention), "Starting allmyram serve…")
         case .restarting(let reason, let said):
