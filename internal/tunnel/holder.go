@@ -49,12 +49,17 @@ var dialTimeout = 10 * time.Second
 // a closing connection's FIN to be acknowledged.
 var localEndDrain = 5 * time.Second
 
-// writeStall bounds one write of the client's bytes to the server. A server
-// that has gone stops taking bytes, and once the buffers are full the write
-// blocks until tailcat's network stack (gVisor: 15 retries, backing off to
-// 120 s apart) gives up retransmitting, about 18 minutes; meanwhile the relay reads nothing from the client, so it would
-// never see the client close. A write is at most 32 KiB, so the bound cuts
-// only an upload slower than about 550 bytes a second.
+// writeStall is the longest one write of the client's bytes to the server
+// may take: the limit is on the gap between two successive writes to the
+// server while the client is sending, never on the whole transfer, and time
+// the client spends sending nothing does not count. It is the same rule as
+// nginx's proxy_send_timeout, which is also 60 s by default. A server that
+// has gone stops taking bytes, and once the buffers are full the write blocks
+// until tailcat's network stack (gVisor: 15 retries, backing off to 120 s
+// apart) gives up retransmitting, about 18 minutes; meanwhile the relay reads
+// nothing from the client, so it would never see the client close. A write
+// is at most 32 KiB, so only an upload slower than about 550 bytes a second
+// is cut.
 var writeStall = 60 * time.Second
 
 const (
