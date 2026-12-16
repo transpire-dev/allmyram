@@ -1195,21 +1195,42 @@ func TestWatchWarnsWhenAnEndingCannotBeSaved(t *testing.T) {
 	}
 }
 
-func TestWatchBadLineEndsTheAttempt(t *testing.T) {
+// A line that cannot be decoded is skipped and said once a connection on
+// warn, naming the sink and not echoing the line; the stream goes on.
+func TestWatchSkipsALineItCannotDecode(t *testing.T) {
+	bad := [][]byte{[]byte("not json secret-one"), []byte(`{"type":"heartbeat","heartbeat":"secret-two"}`)}
 	tries := &followTries{try: func(n int, ctx context.Context, line func([]byte) error) error {
 		if n == 1 {
-			if err := line([]byte("not json")); err != nil {
+			if err := sendLines(line, aSnapshot()); err != nil {
 				return err
 			}
-			t.Error("a line that is not JSON was taken")
+			for _, b := range bad {
+				if err := line(b); err != nil {
+					return err
+				}
+			}
+			if err := sendLines(line, heartbeatLine(beat("alpha", sinkNow.Add(30*time.Second)))); err != nil {
+				return err
+			}
+			return errors.New("lost")
+		}
+		if err := line(bad[0]); err != nil {
+			return err
 		}
 		return followWith(aSnapshot())(ctx, line)
 	}}
 	f := &fakeLaptop{sink: "collector", expiries: pictureEx(), follow: tries.follow}
-	w := startWatch(t, watchHoard(t, f))
-	got := []Event{w.next(t), w.next(t), w.next(t)}
-	checkEvents(t, got, EventDisconnected, EventConnected, EventSnapshot)
-	if !strings.Contains(got[0].Error, "decoding a follow line") {
-		t.Errorf("disconnected error = %q; want the decoding error", got[0].Error)
+	h := watchHoard(t, f)
+	recordedPauses(h)
+	w := startWatch(t, h)
+	got := w.until(t, isType(EventConnected))
+	got = append(got, w.next(t))
+	checkEvents(t, got, EventSnapshot, "runner alpha up", EventDisconnected, EventConnected, EventSnapshot)
+	if got[2].Error != "lost" {
+		t.Errorf("disconnected error = %q; want lost, the attempt's own end", got[2].Error)
+	}
+	warn := w.warn.String()
+	if strings.Count(warn, "\n") != 2 || strings.Count(warn, `"collector"`) != 2 || strings.Contains(warn, "secret") {
+		t.Errorf("warn = %q; want one line a connection, naming the sink, without the line's bytes", warn)
 	}
 }

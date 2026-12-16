@@ -28,7 +28,8 @@ const (
 )
 
 // Watch sends events to out until ctx ends (nil) or out fails (its error). warn gets one line
-// when the ledger cannot be watched or read whole at the start, and one when a sink ending cannot be saved.
+// when the ledger cannot be watched or read whole at the start, one when a sink ending cannot be saved,
+// and one for each connection to the sink that sends a line that cannot be decoded.
 //
 // Its error is otherwise only a laptop whose own files cannot be read, as
 // Health's is. It never prompts: it reaches the sink only through the
@@ -109,10 +110,12 @@ func (h *Hoard) Watch(ctx context.Context, out func(Event) error, warn io.Writer
 }
 
 // streamItem is what the stream goroutine hands the loop: a line of the
-// sink's, or the end of an attempt to follow it.
+// sink's, the first line of an attempt that could not be decoded, or the end
+// of an attempt to follow it.
 type streamItem struct {
-	line  sinkquery.FollowLine
-	ended error // set when an attempt has ended; line is then empty
+	line        sinkquery.FollowLine
+	undecodable bool  // set for an attempt's first line that could not be decoded; line is then empty
+	ended       error // set when an attempt has ended; line is then empty
 }
 
 // followSink follows the sink until ctx ends, one attempt at a time,
@@ -121,18 +124,25 @@ type streamItem struct {
 // doubling after each attempt to h.retryMax, and h.retryMin again after an
 // attempt that lasted longer than h.retryMax, by h.now: a sink that sends a
 // snapshot and ends the stream at once is not tried again every
-// h.retryMin. A line that cannot be decoded ends its attempt.
+// h.retryMin. A line that cannot be decoded is skipped; the first of an
+// attempt is handed on, for the loop to say so.
 func (h *Hoard) followSink(ctx context.Context, to chan<- streamItem) {
 	delay := h.retryMin
 	for {
 		began := h.now()
+		told := false // an undecodable line of this attempt was handed on
 		err := h.followOnce(ctx, func(b []byte) error {
 			l, err := sinkquery.DecodeFollowLine(b)
+			item := streamItem{line: l}
 			if err != nil {
-				return err
+				if told {
+					return nil
+				}
+				told = true
+				item = streamItem{undecodable: true}
 			}
 			select {
-			case to <- streamItem{line: l}:
+			case to <- item:
 				return nil
 			case <-ctx.Done():
 				return ctx.Err()
@@ -245,6 +255,11 @@ func (wl *watchLoop) fromStream(ctx context.Context, item streamItem) error {
 		}
 		wl.lastWords = words
 		return wl.send(ctx, []Event{{Type: EventDisconnected, Time: Time{now}, Error: words}})
+	}
+	if item.undecodable {
+		// The line's bytes are not repeated: they may be anything.
+		fmt.Fprintf(wl.warn, "allmyram: warning: skipped a line from sink %q that cannot be read as a follow line; others like it on this connection are skipped without a word\n", wl.p.sinkName)
+		return nil
 	}
 	var events []Event
 	if item.line.Type == sinkquery.FollowSnapshot {

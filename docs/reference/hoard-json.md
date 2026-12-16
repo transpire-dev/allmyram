@@ -207,6 +207,10 @@ event.
   the same change, a viewer gets two events with the same run.
 - If the ledger directory cannot be watched, `watch` says so once on stderr
   and goes on with the sink's events alone.
+- A line from the sink that `watch` cannot read is skipped, and the stream
+  goes on. `watch` says so on stderr once for each connection, naming the
+  sink but not repeating the line. A line longer than 1 MiB ends the
+  stream, and `watch` connects again.
 - Job output and usage totals are not in the events. A viewer reads them
   with `runs` and the sink's [`output`](sink-queries.md#output) and
   [`usage`](sink-queries.md#usage) queries.
