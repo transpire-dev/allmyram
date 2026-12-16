@@ -10,23 +10,29 @@ public struct CertLine: Sendable, Hashable {
     public var words: String
 
     /// A host certificate is marked by the thresholds of `hoard`'s
-    /// verdict: ended is wrong, within 7 days needs attention. The laptop's
+    /// verdict (internal/hoard/verdict.go): ended is wrong, within
+    /// `soon` of its end, inclusive, needs attention. They are measured
+    /// from now, where serve measures from its Health's time. The laptop's
     /// day key and client certificate last a day by design, so only an
-    /// ended one is marked.
+    /// ended one is marked. serve's problems are not read for this: their
+    /// text is for a person, never to be parsed.
     public init(_ c: Cert, host: Bool, _ clock: ViewClock) {
         words = Format.cert(c, clock)
-        guard let days = c.daysLeft, let expires = c.expires?.date else {
+        guard c.daysLeft != nil, let expires = c.expires?.date else {
             mark = Mark(Symbols.certificate, .neutral)
             return
         }
         if expires <= clock.now {
             mark = Mark(Symbols.wrong, .wrong)
-        } else if host && days < 7 {
+        } else if host && expires.timeIntervalSince(clock.now) <= Self.soon {
             mark = Mark(Symbols.attention, .attention)
         } else {
             mark = Mark(Symbols.certificate, .ok)
         }
     }
+
+    /// hoard.CertWarning.
+    static let soon: TimeInterval = 7 * 24 * 3600
 }
 
 /// A runner's row in the Hoard window, with the figures `hoard` shows.

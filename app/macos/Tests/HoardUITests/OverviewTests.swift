@@ -42,6 +42,20 @@ import Testing
         #expect(charlie.mark.symbol == Symbols.runnerLost)
     }
 
+    @Test func aHostCertificateIsMarkedSoonByHoardsRule() throws {
+        // hoard.CertWarning: within 7×24 h of its end, inclusive.
+        func cert(endsIn seconds: TimeInterval) throws -> Cert {
+            // The fixtures' now is a whole second.
+            let expires = ISO8601DateFormatter().string(from: clock.now.addingTimeInterval(seconds))
+            return Fixtures.decode(Cert.self, #"{"expires":"\#(expires)","days_left":\#(Int(seconds / 86_400))}"#)
+        }
+        let week: TimeInterval = 7 * 24 * 3600
+        #expect(CertLine(try cert(endsIn: week), host: true, clock).mark.tone == .attention)
+        #expect(CertLine(try cert(endsIn: week + 1), host: true, clock).mark.tone == .ok)
+        #expect(CertLine(try cert(endsIn: week - 3600), host: true, clock).mark.tone == .attention)
+        #expect(CertLine(try cert(endsIn: week), host: false, clock).mark.tone == .ok)
+    }
+
     @Test func onlyARunnerThatIsUpShowsWhatItCanHoard() {
         let h = Fixtures.health(verdict: "wrong", problems: [("wrong", "charlie is lost")], runners: [
             Fixtures.runner("bravo", state: "quiet", lastHeartbeat: Fixtures.t("14:02"), age: 300, hoardable: 8 << 30),
