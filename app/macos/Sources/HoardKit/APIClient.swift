@@ -94,10 +94,17 @@ public struct APIClient: Sendable {
     /// `GET /v1/runs/ID/output`, one page from `cursor`. The next page
     /// starts at `answer.next(after: cursor)`, while `answer.more`.
     public func output(_ id: String, from cursor: OutputCursor = OutputCursor()) async throws(APIError) -> OutputAnswer {
-        try await get(["v1", "runs", id, "output"], query: [
+        try await send(outputRequest(id, from: cursor))
+    }
+
+    /// serve gives the sink's output query 30 s (hoard.SinkQueryBudget)
+    /// before it answers in its own words; this waits longer, so those
+    /// words arrive in place of a timeout of its own.
+    func outputRequest(_ id: String, from cursor: OutputCursor) -> URLRequest {
+        request(["v1", "runs", id, "output"], query: [
             .init(name: "stdout", value: String(cursor.stdout)),
             .init(name: "stderr", value: String(cursor.stderr)),
-        ])
+        ], timeout: 40)
     }
 
     /// `POST /v1/runs/ID/cancel`. A refusal, such as 409 while the runner
