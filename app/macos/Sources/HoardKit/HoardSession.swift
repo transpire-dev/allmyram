@@ -31,6 +31,7 @@ public final class HoardSession {
     /// One run list is asked for at a time, since the store keeps what the
     /// stream changes for one list; each read waits for the one before.
     @ObservationIgnored private var lastRead: Task<Void, Never>?
+    @ObservationIgnored private var queuedRead: Task<Void, Never>?
 
     static let keptWarnings = 50
 
@@ -113,6 +114,9 @@ public final class HoardSession {
         streamTask = Task {
             var listDue = false
             for await u in c.events(streamOptions) {
+                // What an earlier serve's stream gives after a new serve
+                // is ready is no longer news.
+                guard self.client?.ready == c.ready else { break }
                 switch u {
                 case .opened:
                     listDue = true
@@ -139,11 +143,18 @@ public final class HoardSession {
     /// the session's own task, so a caller that is cancelled does not cut
     /// it short.
     private func readRuns() async {
+        // Callers that come while a read waits for its turn share it.
+        if let q = queuedRead {
+            await q.value
+            return
+        }
         let previous = lastRead
         let read = Task {
             await previous?.value
+            self.queuedRead = nil
             await self.readRunsOnce()
         }
+        queuedRead = read
         lastRead = read
         await read.value
     }

@@ -97,6 +97,24 @@ import Testing
         if case .sinkLost = session.store.freshness {} else { Issue.record("not sinkLost: \(session.store.freshness)") }
     }
 
+    @Test func refreshesThatComeTogetherShareAQueuedRead() async throws {
+        let session = HoardSession(configuration: try scenario().configuration(), streamOptions: options)
+        session.start()
+        defer { Task { await session.stop() } }
+        try await waitUntil("serve is ready") { session.client != nil }
+        let control = FakeControl(ready: try #require(session.client).ready)
+        func listsAsked() async throws -> Int {
+            try await control.log().requests.filter { $0.path == "/v1/runs" }.count
+        }
+        try await waitUntil("the first list is read") { !session.store.runs.isEmpty }
+        let before = try await listsAsked()
+        await withTaskGroup(of: Void.self) { g in
+            for _ in 0..<5 { g.addTask { await session.refreshRuns() } }
+        }
+        let asked = try await listsAsked() - before
+        #expect((1...2).contains(asked), "five refreshes together asked \(asked) times")
+    }
+
     @Test func stopRightAfterStartLeavesNoServe() async throws {
         let sc = scenario()
         let session = HoardSession(configuration: try sc.configuration(), streamOptions: options)
@@ -104,13 +122,7 @@ import Testing
         await session.stop()
         // Any serve it started has gone; give one started late a moment.
         try await Task.sleep(for: .milliseconds(300))
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
-        p.arguments = ["-f", sc.configFile.path]
-        p.standardOutput = FileHandle.nullDevice
-        try p.run()
-        p.waitUntilExit()
-        #expect(p.terminationStatus == 1, "pgrep found a fakeserve still running")
+        #expect(!fakeserveRuns(sc.configFile.path), "a fakeserve is still running")
     }
 
     @Test func stopEndsServeAndTheStream() async throws {

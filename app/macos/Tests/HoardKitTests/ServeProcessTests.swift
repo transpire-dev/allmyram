@@ -109,11 +109,17 @@ func readyOf(_ u: ServeUpdate) -> Ready? { if case .ready(let r) = u { r } else 
         await p.stop()
     }
 
-    @Test(arguments: [#"{"listen":"","token":"t","version":"v"}"#,
-                      #"{"listen":"127.0.0.1:0","token":"t","version":"v"}"#,
-                      #"{"listen":"192.0.2.1:80","token":"t","version":"v"}"#,
+    // A good token is 43 base64url characters (32 bytes); each line but
+    // the last spoils one thing.
+    static let goodToken = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQ"
+    @Test(arguments: [#"{"listen":"","token":"\#(goodToken)","version":"v"}"#,
+                      #"{"listen":"127.0.0.1:0","token":"\#(goodToken)","version":"v"}"#,
+                      #"{"listen":"192.0.2.1:80","token":"\#(goodToken)","version":"v"}"#,
                       #"{"listen":"127.0.0.1:4000","token":"","version":"v"}"#,
-                      #"{"listen":"127.0.0.1:4000","token":"   ","version":"v"}"#])
+                      #"{"listen":"127.0.0.1:4000","token":"   ","version":"v"}"#,
+                      #"{"listen":"127.0.0.1:4000","token":"=","version":"v"}"#,
+                      #"{"listen":"127.0.0.1:4000","token":"\#(goodToken.dropLast())","version":"v"}"#,
+                      #"{"listen":"127.0.0.1:4000","token":"\#(goodToken.dropLast())+","version":"v"}"#])
     func startsAgainWhenTheReadyLineNamesNothingToUse(line: String) async throws {
         var sc = Scenario()
         sc.readyLine = line
@@ -124,6 +130,25 @@ func readyOf(_ u: ServeUpdate) -> Ready? { if case .ready(let r) = u { r } else 
         guard case .exited(_, let reason, _) = u else { return }
         #expect(reason.hasPrefix("its ready line names no address and token to use"))
         #expect(!updates.all.contains(where: isReady))
+    }
+
+    @Test(arguments: ["AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQ", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQ="])
+    func acceptsAWellFormedToken(token: String) {
+        #expect(Ready(listen: "127.0.0.1:4000", token: token, version: "v").isUsable)
+        #expect(Ready(listen: "[::1]:4000", token: token, version: "v").isUsable)
+    }
+
+    @Test func aStopDuringStartsLeavesNoServe() async throws {
+        let sc = Scenario()
+        let p = ServeProcess(try sc.configuration())
+        for _ in 0..<3 { Task { _ = await p.start() } }
+        await p.stop()
+        try await Task.sleep(for: .milliseconds(300))
+        await p.stop()
+        // Starts that came after the first stop may have launched; the last
+        // stop ended them, and none launched after it.
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(!fakeserveRuns(sc.configFile.path), "a fakeserve is still running")
     }
 
     @Test func aSecondStartEndsTheFirstServe() async throws {

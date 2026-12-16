@@ -210,3 +210,14 @@ func waitUntil(timeout: Duration = .seconds(10), sourceLocation: SourceLocation 
         try await Task.sleep(for: .milliseconds(10))
     }
 }
+
+/// Whether a process whose arguments name this path is running.
+func fakeserveRuns(_ configPath: String) -> Bool {
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
+    p.arguments = ["-f", configPath]
+    p.standardOutput = FileHandle.nullDevice
+    guard (try? p.run()) != nil else { return false }
+    p.waitUntilExit()
+    return p.terminationStatus == 0
+}

@@ -78,6 +78,8 @@ public enum ServeUpdate: Sendable, Hashable {
 public actor ServeProcess {
     private let configuration: ServeConfiguration
     private var supervisor: Task<Void, Never>?
+    private var stopping: Task<Void, Never>?
+    private var generation = 0
     private var child: Child?
     private var continuation: AsyncStream<ServeUpdate>.Continuation?
 
@@ -88,8 +90,15 @@ public actor ServeProcess {
     /// Starts `serve` and gives what it does. A second call first stops
     /// the first's child, waiting for it to exit, and ends its stream.
     public func start() async -> AsyncStream<ServeUpdate> {
+        let mine = generation + 1
         await stop()
         let (stream, continuation) = AsyncStream<ServeUpdate>.makeStream()
+        // A stop or start that came while this one waited has the last
+        // word; this start launches nothing.
+        guard generation == mine else {
+            continuation.finish()
+            return stream
+        }
         self.continuation = continuation
         supervisor = Task { await self.supervise(continuation) }
         return stream
@@ -99,13 +108,22 @@ public actor ServeProcess {
     /// ends it, and after 2 seconds sends SIGTERM, after 2 more SIGKILL.
     /// Returns once it has exited.
     public func stop() async {
+        generation += 1
         let c = child
         child = nil
         supervisor?.cancel()
         supervisor = nil
         continuation?.finish()
         continuation = nil
-        if let c { await c.stop() }
+        // Each stop also waits for the stops before it, so none returns
+        // while an earlier child is still exiting.
+        let previous = stopping
+        let task = Task {
+            await previous?.value
+            await c?.stop()
+        }
+        stopping = task
+        await task.value
     }
 
     /// The executable to run, or why there is none.
@@ -184,11 +202,13 @@ extension Ready {
     /// Whether the ready line names a loopback address with a port, and a
     /// token, as the contract says it does.
     public var isUsable: Bool {
-        // The token is base64url, as the contract says.
-        let base64url = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_=")
+        // The token is 32 bytes in base64url, as the contract says: 43
+        // characters, with or without its one "=" of padding.
+        let base64url = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_")
+        let bare = token.hasSuffix("=") ? token.dropLast() : Substring(token)
         guard let colon = listen.lastIndex(of: ":"), let port = Int(listen[listen.index(after: colon)...]),
-              (1...65535).contains(port), !token.isEmpty,
-              token.unicodeScalars.allSatisfy(base64url.contains) else { return false }
+              (1...65535).contains(port), bare.unicodeScalars.count == 43,
+              bare.unicodeScalars.allSatisfy(base64url.contains) else { return false }
         let host = listen[..<colon]
         return host == "127.0.0.1" || host == "[::1]" || host == "localhost"
     }

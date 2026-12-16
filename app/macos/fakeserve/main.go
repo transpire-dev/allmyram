@@ -53,6 +53,7 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -201,8 +202,9 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/fake/route":
 		b, _ := io.ReadAll(r.Body)
 		code, err := strconv.Atoi(r.URL.Query().Get("status"))
-		if err != nil || code < 100 || code > 599 || r.URL.Query().Get("key") == "" {
-			writeError(w, 400, "a route needs a key and a status from 100 to 599")
+		method, path, _ := strings.Cut(r.URL.Query().Get("key"), " ")
+		if err != nil || code < 100 || code > 599 || method == "" || !strings.HasPrefix(path, "/") {
+			writeError(w, 400, "a route needs a key of METHOD /path and a status from 100 to 599")
 			return
 		}
 		s.mu.Lock()

@@ -229,6 +229,7 @@ public final class HoardStore {
                 if held.state == .running || held.state == .unknown {
                     merged.state = .started
                     merged.live = nil
+                    merged.durationSeconds = nil
                     runsByID[key] = merged
                 }
                 return
