@@ -11,6 +11,10 @@ the alternatives weighed, the evidence. Records are grouped by the work they
 belong to, newest first. Implementation plans are deleted once their branch
 merges, so none are listed; git history keeps them.
 
+## Job artifacts
+
+- [Design](specs/2026-12-17-job-artifacts-design.md) (2026-12-17)
+
 ## Ledger and runs
 
 - [Design](specs/2026-12-14-hoard-app-design.md) (2026-12-14; part 1, the ledger, and part 2, the sink's queries and `allmyram hoard`, are built)

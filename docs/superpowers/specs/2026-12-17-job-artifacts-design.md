@@ -1,6 +1,6 @@
 # Job artifacts: design
 
-Date: 2026-12-17. Status: proposed.
+Date: 2026-12-17. Status: approved (Gavin, 2026-12-17).
 
 ## Why
 
