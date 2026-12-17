@@ -59,6 +59,7 @@ jobs:
       - name: Install xcodegen
         run: brew install xcodegen
       # XCUITest takes over the screen, so it runs here only because GitHub's macOS runners are VMs
-      # (app-e2e refuses to run unless kern.hv_vmm_present is 1).
+      # (app-e2e-local refuses to run unless kern.hv_vmm_present is 1). Developers use app-e2e,
+      # which sends the tests to an allmyram macOS guest.
       - name: UI tests
-        run: just app-e2e
+        run: just app-e2e-local

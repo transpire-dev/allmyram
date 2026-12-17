@@ -361,6 +361,13 @@ app-e2e *ARGS:
     #!/bin/bash
     exec bash app/macos/UITests/run-ui submit "$@"
 
+[group('app')]
+[positional-arguments]
+[doc("Run Hoard XCUITest on this machine, for CI and VMs: it refuses unless this Mac is a VM. Use app-e2e from a developer Mac (requires xcodegen).")]
+app-e2e-local *ARGS:
+    #!/bin/bash
+    exec bash app/macos/UITests/run-ui local "$@"
+
 # Run PKG's integration tests on this Mac against a real Lima VM. Use for limavm changes.
 test-mac PKG:
     go test -tags integration -v {{PKG}}

@@ -1,5 +1,6 @@
 # XcodeGen spec for running XCUITest (HoardE2ETests) against Hoard.app.
-# Generated into the staged app/macos/Hoard.xcodeproj by `just app-e2e`; never checked in.
+# Generated into app/macos/Hoard.xcodeproj, in the staged copy by `just app-e2e` or in the
+# checkout by `just app-e2e-local`; never checked in.
 name: Hoard
 options:
   bundleIdPrefix: org.allmyram

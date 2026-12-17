@@ -421,3 +421,8 @@ Only the disposable VM runs XCUITest. If the runner is unavailable the
 command fails. The result count comes from the guest's XCTest result
 bundle. Zero tests or any skipped test fails the run. The bundle goes
 away with the VM, so use the job log to investigate failures.
+
+CI runs the same tests with `just app-e2e-local` on GitHub's macOS
+runner, which is itself a VM. That recipe builds and tests in the
+checkout on the machine it starts on, and refuses unless that machine
+is a VM.

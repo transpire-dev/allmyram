@@ -1,12 +1,18 @@
 #!/bin/bash
-# Prepare Hoard's UI fixture on the developer Mac. Only Xcode runs in the VM.
+# Run Hoard's UI tests. submit prepares the fixture on the developer Mac and
+# sends it to an allmyram macOS guest; only Xcode runs in the guest. local
+# prepares and runs everything on this machine, which must be a VM (CI).
 set -euo pipefail
 
 usage() {
-    echo "Usage: just app-e2e [XCODEBUILD_ARGS...]"
+    echo "Usage: just app-e2e [XCODEBUILD_ARGS...]        (run-ui submit)"
+    echo "       just app-e2e-local [XCODEBUILD_ARGS...]  (run-ui local)"
+    echo "app-e2e runs the tests in an allmyram macOS guest."
     echo "Select a macOS runner with ALLMYRAM_UI_RUNNER or git config --local allmyram.uiRunner NAME."
     echo "Remote runs need Go and XcodeGen here. The client builds from this checkout."
     echo "Set ALLMYRAM_CLIENT or ALLMYRAM_CONFIG to override the client or config."
+    echo "app-e2e-local runs the tests on this machine, from this checkout, and refuses"
+    echo "unless it is a VM, such as GitHub's macOS runners. It needs Go and XcodeGen."
 }
 
 prepare() {
@@ -43,6 +49,17 @@ case ${1:-} in
     guest)
         [[ $(/usr/sbin/sysctl -n hw.model) == VirtualMac* ]] || { echo "Expected a macOS VM" >&2; exit 1; }
         shift
+        test_ui "$@"
+        exit ;;
+    local)
+        shift
+        if [[ ${1:-} == --help ]]; then usage; exit 0; fi
+        # XCUITest drives the real screen, keyboard and mouse.
+        if [[ $(/usr/sbin/sysctl -n kern.hv_vmm_present 2>/dev/null) != 1 ]]; then
+            echo "run-ui local: XCUITest takes over the screen; run it only in a VM, such as GitHub's macOS runners. This Mac is not a VM. To test from here, use just app-e2e, which runs the tests in an allmyram macOS guest." >&2
+            exit 1
+        fi
+        prepare
         test_ui "$@"
         exit ;;
     submit) shift ;;

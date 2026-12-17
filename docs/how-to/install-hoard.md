@@ -99,5 +99,8 @@ Hoard first. The `allmyram` command follows, as above.
 
 `just app` builds the app for yourself, and `just app-test` runs its unit
 tests. `just app-e2e` drives the app with XCUITest, which takes over the
-whole screen, so it refuses to run unless the Mac is a VM. CI runs the app's
-tests on a Mac.
+whole screen, so it runs the tests in a disposable allmyram macOS guest:
+see [Run Hoard UI tests in the VM](add-a-mac-runner.md#run-hoard-ui-tests-in-the-vm).
+CI runs them with `just app-e2e-local`, which runs them on the machine
+itself and refuses unless that machine is a VM, as GitHub's macOS runners
+are.
