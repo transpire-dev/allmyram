@@ -563,3 +563,60 @@ func TestJSONRoundTripNilSlicePointer(t *testing.T) {
 		t.Errorf("round-tripped job rejected: %v", err)
 	}
 }
+
+func TestMacOSTarget(t *testing.T) {
+	native := Job{Target: TargetMacOS, Command: []string{"xcodebuild", "test", "", "-quiet"}, TimeLimit: time.Hour}
+	if err := native.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(native)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded Job
+	if err := json.Unmarshal(data, &decoded); err != nil || !reflect.DeepEqual(native, decoded) {
+		t.Fatalf("round trip %s: %#v, %v", data, decoded, err)
+	}
+	legacy := decoded
+	legacy.Target = ""
+	if err := legacy.Validate(); err == nil || !strings.Contains(err.Error(), "image is empty") {
+		t.Fatalf("runner ignoring target should refuse missing image: %v", err)
+	}
+	if legacy.ContentHash("snapshot") == decoded.ContentHash("snapshot") {
+		t.Fatal("target missing from hash")
+	}
+	for name, change := range map[string]func(*Job){
+		"target":     func(j *Job) { j.Target = "unknown" },
+		"image":      func(j *Job) { j.Image = "alpine" },
+		"entrypoint": func(j *Job) { j.Entrypoint = &[]string{} },
+		"command":    func(j *Job) { j.Command = nil },
+		"program":    func(j *Job) { j.Command = []string{""} },
+		"NUL":        func(j *Job) { j.Command = []string{"echo", "x\x00y"} },
+		"timeout":    func(j *Job) { j.TimeLimit = -1 },
+		"env":        func(j *Job) { j.Env = map[string]string{"A": "x"} },
+		"workdir":    func(j *Job) { j.WorkingDir = "dir" },
+		"limits":     func(j *Job) { j.Limits.Pids = 50 },
+		"services":   func(j *Job) { j.Services = []Service{{Name: "db"}} },
+		"gpu":        func(j *Job) { j.GPU = true },
+		"pads":       func(j *Job) { j.Pads = []Pad{{Name: "build"}} },
+		"depends":    func(j *Job) { j.DependsOn = []Dependency{{}} },
+		"aliases":    func(j *Job) { j.Aliases = []string{"app"} },
+	} {
+		j := native
+		change(&j)
+		if j.Validate() == nil {
+			t.Errorf("accepted %s", name)
+		}
+	}
+}
+
+func TestContainerJobHashStaysCompatible(t *testing.T) {
+	j := Job{Image: "alpine", Command: []string{"true"}, Limits: Limits{MemoryBytes: 4096, CPUMillis: 1000, Pids: 10}}
+	if got := j.ContentHash("snapshot"); got != "7aa4e3ba690d3d6a255881eec57eaa634aeb8969adc0098069531fb304d05782" {
+		t.Fatalf("hash %s", got)
+	}
+	j.Target = "other"
+	if j.Validate() == nil {
+		t.Fatal("accepted unknown target as Linux")
+	}
+}

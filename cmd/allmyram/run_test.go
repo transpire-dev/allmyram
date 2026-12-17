@@ -1095,3 +1095,25 @@ func TestRunnerCommandsRenewSink(t *testing.T) {
 		t.Errorf("git-ssh tried the sink: %q", errs)
 	}
 }
+
+func TestRunTargetMacOS(t *testing.T) {
+	t.Chdir(t.TempDir())
+	if err := os.WriteFile("compose.yaml", []byte("not: [valid"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	j, stderr := parseRun(t, "--dry-run", "--target", "macos", "--time-limit", "1h", "--", "xcodebuild", "test", "--image")
+	want := job.Job{Target: job.TargetMacOS, TimeLimit: time.Hour, Command: []string{"xcodebuild", "test", "--image"}}
+	if stderr != "" || !reflect.DeepEqual(j, want) {
+		t.Fatalf("job %+v, stderr %q", j, stderr)
+	}
+	for _, arg := range []string{"--image=x", "--memory=4G", "--cpus=4", "--pids=4096", "--gpu", "--entrypoint=", "--workdir=.", "--env=A=x", "--service=job", "--compose-file=x", "--pad=name:/tmp", "--global-pad=name:/tmp"} {
+		errs := refuseRun(t, "--runner", "mini", "--target", "macos", arg, "--", "true")
+		flag, _, _ := strings.Cut(arg, "=")
+		if !strings.Contains(errs, flag) || !strings.Contains(errs, "macos") {
+			t.Errorf("%s: %q", arg, errs)
+		}
+	}
+	if errs := refuseRun(t, "--runner", "mini", "--target", "other", "--", "true"); !strings.Contains(errs, "--target") {
+		t.Errorf("unknown target: %s", errs)
+	}
+}

@@ -74,9 +74,14 @@ type Healthcheck struct {
 	Retries int
 }
 
+// TargetMacOS requests a command in an offline macOS VM.
+const TargetMacOS = "macos"
+
 // Job is everything needed to run one command in a sandbox.
 type Job struct {
-	Image string `json:"image"`
+	// Target is empty for Linux containers.
+	Target string `json:"target,omitempty"`
+	Image  string `json:"image"`
 	// Entrypoint replaces the image's entrypoint, as Service.Entrypoint does:
 	// a nil pointer keeps the image's; a pointer to an empty or nil slice
 	// runs Command directly and is written as [] on the wire.
@@ -140,7 +145,10 @@ var serviceName = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 
 // Validate reports the first reason the job cannot be run.
 func (j Job) Validate() error {
-	if j.Image == "" {
+	if j.Target != "" && j.Target != TargetMacOS {
+		return fmt.Errorf("job: unknown target %q", j.Target)
+	}
+	if j.Target == "" && j.Image == "" {
 		return fmt.Errorf("job: image is empty")
 	}
 	if len(j.Command) == 0 {
@@ -151,6 +159,20 @@ func (j Job) Validate() error {
 	}
 	if j.TimeLimit < 0 {
 		return fmt.Errorf("job: time_limit %v is negative", j.TimeLimit)
+	}
+	if j.Target == TargetMacOS {
+		// Keep the image empty so a runner unaware of target refuses this job.
+		if j.Image != "" || j.Entrypoint != nil || len(j.Env) != 0 || j.WorkingDir != "" ||
+			j.Limits != (Limits{}) || len(j.Services) != 0 || j.GPU || len(j.Pads) != 0 ||
+			len(j.DependsOn) != 0 || len(j.Aliases) != 0 {
+			return fmt.Errorf("job: macos accepts only command and time_limit")
+		}
+		for i, arg := range j.Command {
+			if strings.IndexByte(arg, 0) >= 0 {
+				return fmt.Errorf("job: command[%d] contains NUL", i)
+			}
+		}
+		return nil
 	}
 	if j.Limits.MemoryBytes <= 0 || j.Limits.CPUMillis <= 0 || j.Limits.Pids <= 0 {
 		return fmt.Errorf("job: memory, cpu and pids limits must all be positive")
@@ -434,6 +456,7 @@ func CheckEnvKey(k string) error {
 
 // jobWire is Job's JSON form, with TimeLimit as a Go duration string ("2h0m0s").
 type jobWire struct {
+	Target     string            `json:"target,omitempty"`
 	Image      string            `json:"image"`
 	Entrypoint *[]string         `json:"entrypoint,omitempty"`
 	Command    []string          `json:"command"`
@@ -450,7 +473,7 @@ type jobWire struct {
 
 // MarshalJSON writes TimeLimit as a duration string so it reads well on the wire.
 func (j Job) MarshalJSON() ([]byte, error) {
-	w := jobWire{Image: j.Image, Entrypoint: explicitArgv(j.Entrypoint), Command: j.Command, Env: j.Env,
+	w := jobWire{Target: j.Target, Image: j.Image, Entrypoint: explicitArgv(j.Entrypoint), Command: j.Command, Env: j.Env,
 		WorkingDir: j.WorkingDir, Limits: j.Limits, TimeLimit: durationString(j.TimeLimit),
 		Services: j.Services, GPU: j.GPU, Pads: j.Pads, DependsOn: j.DependsOn, Aliases: j.Aliases}
 	return json.Marshal(w)
@@ -466,7 +489,7 @@ func (j *Job) UnmarshalJSON(b []byte) error {
 	if err != nil {
 		return err
 	}
-	*j = Job{Image: w.Image, Entrypoint: w.Entrypoint, Command: w.Command, Env: w.Env,
+	*j = Job{Target: w.Target, Image: w.Image, Entrypoint: w.Entrypoint, Command: w.Command, Env: w.Env,
 		WorkingDir: w.WorkingDir, Limits: w.Limits, TimeLimit: d, Services: w.Services,
 		GPU: w.GPU, Pads: w.Pads, DependsOn: w.DependsOn, Aliases: w.Aliases}
 	return nil

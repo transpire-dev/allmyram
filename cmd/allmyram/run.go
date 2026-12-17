@@ -283,7 +283,11 @@ Ctrl-C or SIGTERM cancels the run and waits for the runner to confirm; a
 second one stops waiting. A client killed outright leaves the run going, to
 follow again with allmyram attach.
 
-The job comes from the repo's Compose files, found as docker compose finds
+Use --target macos for an offline macOS VM on a configured Mac runner.
+It runs COMMAND directly in the repository root and skips Compose. Only
+--time-limit applies to this job.
+
+By default the job comes from the repo's Compose files, found as docker compose finds
 them: compose.yaml, compose.yml, docker-compose.yaml or docker-compose.yml,
 looking from the current directory up to the repo's top level, with the
 matching override file, then compose.allmyram.yaml (or .yml) beside them,
@@ -307,7 +311,8 @@ flags:
 	config := configFlag(fs)
 	runner := fs.String("runner", "", "the runner, by its name in the client config (required unless --dry-run)")
 	verbose := verboseFlag(fs)
-	image := fs.String("image", "", "container image to run COMMAND in; replaces the Compose job service's (required without one)")
+	target := fs.String("target", "", "execution target: macos for a native VM (default: Linux container)")
+	image := fs.String("image", "", "container image to run COMMAND in (required for container jobs without a Compose image)")
 	memory := fs.String("memory", "4G", "memory limit: bytes, or a number with K, M, G or T (powers of 1024)")
 	cpus := fs.String("cpus", "4", "CPU limit in CPUs; fractions allowed, such as 0.5")
 	pids := fs.Int64("pids", 4096, "limit on the job's processes and threads")
@@ -373,6 +378,25 @@ flags:
 	if fs.NArg() == 0 {
 		return usage("no command to run; put it after the flags (usage: allmyram run [flags] -- COMMAND [ARG...])")
 	}
+	dir, err := os.Getwd()
+	if err != nil {
+		return usage("%v", err)
+	}
+	if given["target"] {
+		if *target != job.TargetMacOS {
+			return usage("unknown --target %q (expected macos)", *target)
+		}
+		for _, name := range []string{"image", "memory", "cpus", "pids", "gpu", "entrypoint", "workdir", "env", "service", "compose-file", "pad", "global-pad"} {
+			if given[name] {
+				return usage("--target macos does not support --%s", name)
+			}
+		}
+		j := job.Job{Target: *target, Command: fs.Args(), TimeLimit: *timeLimit}
+		if err := j.Validate(); err != nil {
+			return usage("%v", err)
+		}
+		return runOptions{config: *config, runner: *runner, verbose: *verbose, dryRun: *dryRun, dir: dir, job: j}, 0, true
+	}
 	mem, err := job.ParseBytes(*memory)
 	if err != nil {
 		return usage("--memory: %v", err)
@@ -380,10 +404,6 @@ flags:
 	millis, err := parseCPUs(*cpus)
 	if err != nil {
 		return usage("--cpus: %v", err)
-	}
-	dir, err := os.Getwd()
-	if err != nil {
-		return usage("%v", err)
 	}
 
 	// --workdir is cleaned, so one directory makes one job, with the top
