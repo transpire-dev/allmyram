@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -749,5 +750,67 @@ exec sleep 300`
 	}
 	if !tmpNamed || !diskNamed {
 		t.Errorf("largest = %+v, want /tmp/cache in memory and /var on disk", resp.Largest)
+	}
+}
+
+// A real job writes its artifacts where ALLMYRAM_ARTIFACTS says, which no
+// service is told; after Stop the warden archives the file, leaves the link
+// out, and the client key opens what it wrote.
+func TestJobArtifactsEndToEnd(t *testing.T) {
+	client, cfg := startTestWarden(t)
+	runID := stage(t, client, cfg)
+	staged := filepath.Join(cfg.StagingRoot, runID+job.ArtifactsStagingSuffix)
+	if err := os.Mkdir(staged, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		for _, p := range []string{staged, filepath.Join(cfg.StagingRoot, runID+job.ArtifactsArchiveSuffix)} {
+			if err := os.RemoveAll(p); err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	k := newLaptopKey(t)
+	j := job.Job{
+		Image:   "docker.io/library/alpine:3.20",
+		Command: []string{"sh", "-c", `echo hi > "$ALLMYRAM_ARTIFACTS/out.txt"; ln -s /etc/passwd "$ALLMYRAM_ARTIFACTS/l"`},
+		Limits:  limits(256),
+		Services: []job.Service{{
+			Name: "svc", Image: "docker.io/library/alpine:3.20",
+			Command: &[]string{"sh", "-c", `test -z "$ALLMYRAM_ARTIFACTS" && sleep 300`},
+			Healthcheck: &job.Healthcheck{Test: []string{"CMD", "true"},
+				Interval: time.Second, Timeout: 5 * time.Second, StartInterval: time.Second, Retries: 3},
+		}},
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	if _, err := client.Create(ctx, CreateRequest{RunID: runID, Job: j, Artifacts: true}); err != nil {
+		t.Fatal(err)
+	}
+	var st StatusResponse
+	waitFor(t, 2*time.Minute, func() bool {
+		var err error
+		if st, err = client.Status(ctx, runID); err != nil {
+			t.Fatal(err)
+		}
+		return st.State == StateExited
+	})
+	if st.ExitCode != 0 {
+		log, _ := os.ReadFile(st.LogPath)
+		t.Fatalf("job exited %d (%s); log:\n%s", st.ExitCode, st.Reason, log)
+	}
+	// The service runs on only if it was not told where the artifacts go.
+	if resp, err := client.Healthcheck(ctx, HealthcheckRequest{RunID: runID, Job: j, Service: "svc"}); err != nil || resp.Exited || !resp.Healthy {
+		t.Fatalf("service = %+v, %v; want it still running", resp, err)
+	}
+	if _, err := client.Stop(ctx, runID); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := client.Artifacts(ctx, ArtifactsRequest{RunID: runID, Recipient: k.recipient})
+	if err != nil || resp.Files != 1 || resp.Skipped != 1 {
+		t.Fatalf("Artifacts = %+v, %v; want one file and one entry left out", resp, err)
+	}
+	if got, want := unpackArchive(t, cfg, runID, k), map[string]string{"out.txt": "hi\n"}; !maps.Equal(got, want) {
+		t.Errorf("unpacked %v, want %v", got, want)
 	}
 }

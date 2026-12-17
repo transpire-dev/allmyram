@@ -2385,14 +2385,3 @@ func TestStopMovesArtifactsDirBack(t *testing.T) {
 		t.Errorf("second Stop: %v", err)
 	}
 }
-
-// Until the warden archives artifacts, it refuses the operation rather than
-// answer with an empty response that reads as success.
-func TestArtifactsRefusedUntilServed(t *testing.T) {
-	client, _, _ := liveServer(t)
-	_, err := client.Artifacts(context.Background(), ArtifactsRequest{RunID: job.NewRunID(), Discard: true})
-	var werr *Error
-	if !errors.As(err, &werr) || !strings.Contains(werr.Error(), "not supported") {
-		t.Errorf("Artifacts = %v, want a refusal", err)
-	}
-}
