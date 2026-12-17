@@ -34,6 +34,8 @@ import (
 // TeardownPending set, and either a monitor in this process keeps retrying
 // the Stop or, after a restart, Reconcile does.
 type Runner struct {
+	native  NativeBackend
+	linuxVM linuxMachine
 	cfg     Config
 	backend Backend
 	store   *Store
@@ -126,6 +128,7 @@ type Runner struct {
 // runCtl is this process's handle on a run it owns, from Submit until the run
 // is stopped and recorded (or the runner shuts down).
 type runCtl struct {
+	native       bool
 	createCtx    context.Context
 	cancelCreate context.CancelFunc
 	cancelOnce   sync.Once
@@ -353,9 +356,9 @@ func (r *Runner) clearPodMap() {
 	}
 }
 
-func (r *Runner) newCtl(runID string) *runCtl {
+func (r *Runner) newCtl(runID string, native bool) *runCtl {
 	ctx, cancel := context.WithCancel(r.ctx)
-	c := &runCtl{createCtx: ctx, cancelCreate: cancel, cancelReq: make(chan struct{}), diskFull: make(chan struct{}), done: make(chan struct{})}
+	c := &runCtl{native: native, createCtx: ctx, cancelCreate: cancel, cancelReq: make(chan struct{}), diskFull: make(chan struct{}), done: make(chan struct{})}
 	r.ctlMu.Lock()
 	defer r.ctlMu.Unlock()
 	r.ctls[runID] = c
@@ -383,7 +386,12 @@ func (r *Runner) releaseCtl(c *runCtl, runID string) {
 
 func active(s State) bool { return s == Starting || s == WaitingForServices || s == Running }
 
-func (r *Runner) stagingDir(runID string) string { return filepath.Join(r.cfg.StagingRoot, runID) }
+func (r *Runner) stagingDir(runID string) string {
+	if ctl := r.ctl(runID); ctl != nil && ctl.native {
+		return filepath.Join(r.nativeRoot(), runID)
+	}
+	return filepath.Join(r.cfg.StagingRoot, runID)
+}
 
 // padsDir is where a run's pads are staged, one directory per pad, beside
 // its workspace so pads never appear inside /workspace.
@@ -521,7 +529,11 @@ func applyEnd(rec *Record, o outcome, teardownPending bool) bool {
 // its record (Stopped, StartFailed, once its sandbox is stopped), and Submit
 // returns its ID along with the error.
 func (r *Runner) Submit(ctx context.Context, req SubmitRequest) (string, error) {
-	if !r.egressReady.Load() {
+	native := req.Job.Target == job.TargetMacOS
+	if native && r.native == nil {
+		return "", errors.New("native macOS jobs are not enabled on this runner")
+	}
+	if !native && !r.egressReady.Load() {
 		return "", errors.New("egress self-check has not passed")
 	}
 	r.closeMu.Lock()
@@ -582,7 +594,7 @@ func (r *Runner) Submit(ctx context.Context, req SubmitRequest) (string, error) 
 		// Owned and recorded before anything is started, so a cancel always
 		// finds an owner and a crash from here on leaves a record for
 		// Reconcile.
-		ctl = r.newCtl(rec.RunID)
+		ctl = r.newCtl(rec.RunID, native)
 		if err = r.store.Put(rec); err != nil {
 			r.releaseCtl(ctl, rec.RunID)
 		}
@@ -787,7 +799,18 @@ func (r *Runner) start(rec Record, ctl *runCtl) error {
 	// Create started only the containers that wait on no healthcheck. If the
 	// job's own is not among them, the run waits for its services.
 	waits := !slices.Contains(rec.Job.InitialStarts(), job.MainContainer)
-	resp, err := r.backend.Create(ctl.createCtx, warden.CreateRequest{RunID: id, Job: rec.Job})
+	if ctl.native {
+		if err := r.linuxVM.Pause(ctl.createCtx); err != nil {
+			if ctl.cancelRequested() {
+				r.endUnstarted(ctl, id, outcomeCancelled)
+				return nil
+			}
+			o, failure := startFailed("could not pause the Linux VM: " + err.Error())
+			r.endUnstarted(ctl, id, o)
+			return failure
+		}
+	}
+	resp, err := r.sandbox(ctl.native).Create(ctl.createCtx, warden.CreateRequest{RunID: id, Job: rec.Job})
 	// From here a sandbox may exist, so every way out goes through a Stop.
 	// The Create call has returned, so no Stop below can be overtaken by it.
 	if ctl.cancelRequested() {
@@ -814,7 +837,9 @@ func (r *Runner) start(rec Record, ctl *runCtl) error {
 		r.testHookCreated(id)
 	}
 	// Registered first, so the proxy's log names the run from the pod's first connection.
-	r.registerPod(resp.PodIP, id)
+	if !ctl.native {
+		r.registerPod(resp.PodIP, id)
+	}
 	recorded, err := r.update(id, func(cur *Record) bool {
 		if cur.State != Starting {
 			return false
@@ -1018,7 +1043,7 @@ func (r *Runner) launch(ctl *runCtl, runID, podIP string, limit time.Duration, e
 		if end != nil {
 			o = *end
 		}
-		if err := r.endStep(&ending{runID: runID, podIP: podIP, o: o}); err != nil {
+		if err := r.endStep(&ending{native: ctl.native, runID: runID, podIP: podIP, o: o}); err != nil {
 			r.log.Error("could not end run while shutting down; Reconcile will stop it", "run_id", runID, "err", err)
 		}
 		r.releaseCtl(ctl, runID)
@@ -1043,6 +1068,7 @@ func (r *Runner) stopCtx() (context.Context, context.CancelFunc) {
 // its outcome. Each is retried until it is done; the outcome is recorded on
 // the first attempt whether or not the Stop worked.
 type ending struct {
+	native       bool
 	runID, podIP string
 	o            outcome
 	stopped      bool // the warden's Stop has succeeded
@@ -1129,7 +1155,7 @@ func (r *Runner) endStep(e *ending) error {
 // so a run the runner stops on its way out keeps its log too.
 func (r *Runner) learnLogPath(e *ending) {
 	r.recordPendingLogPath(e)
-	if e.logPathAsked || e.podIP == "" {
+	if e.logPathAsked || (!e.native && e.podIP == "") {
 		return
 	}
 	e.logPathAsked = true
@@ -1139,7 +1165,7 @@ func (r *Runner) learnLogPath(e *ending) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), r.logPathWait)
 	defer cancel()
-	st, err := r.backend.Status(ctx, e.runID)
+	st, err := r.sandbox(e.native).Status(ctx, e.runID)
 	if err != nil {
 		r.log.Warn("could not learn the log path of a run being ended", "run_id", e.runID, "err", err)
 		return
@@ -1168,6 +1194,16 @@ func (r *Runner) recordPendingLogPath(e *ending) {
 // restoreWorkspaceAccess): when the runner had to restore them, it asks
 // once more.
 func (r *Runner) stopSandbox(e *ending) (warden.Usage, error) {
+	if e.native {
+		ctx, cancel := r.stopCtx()
+		defer cancel()
+		resp, err := r.native.Stop(ctx, e.runID)
+		e.heard(resp.JobStarted)
+		if err == nil && r.ctl(e.runID) != nil {
+			r.linuxVM.Resume()
+		}
+		return resp.Usage, err
+	}
 	runID := e.runID
 	resp, err := r.stopOnce(runID)
 	e.heard(resp.JobStarted)
@@ -1273,7 +1309,15 @@ func (r *Runner) cleanup(runID, podIP string) {
 // published). A job may have left directories it can't be removed from, so
 // each gets u+rwx first. A failure is logged: it leaves only files behind.
 func (r *Runner) removeStaged(runID string) {
-	for _, dir := range []string{r.stagingDir(runID), r.padsDir(runID)} {
+	dirs := []string{filepath.Join(r.cfg.StagingRoot, runID), r.padsDir(runID)}
+	if r.cfg.Backend == BackendLima {
+		// Native support may have been disabled since the last run. Avoid
+		// following a replacement symlink while cleaning an old workspace.
+		if info, err := os.Lstat(r.nativeRoot()); err == nil && info.IsDir() {
+			dirs = append(dirs, filepath.Join(r.nativeRoot(), runID))
+		}
+	}
+	for _, dir := range dirs {
 		if err := makeRemovable(dir); err != nil {
 			r.log.Error("remove staged workspace", "run_id", runID, "dir", dir, "err", err)
 		}
@@ -1346,7 +1390,7 @@ func (r *Runner) monitor(ctl *runCtl, runID, podIP string, limit time.Duration, 
 			end = r.watch(ctl, runID, deadline.C)
 		}
 	}
-	r.retryEnd(&ending{runID: runID, podIP: podIP, o: *end})
+	r.retryEnd(&ending{native: ctl.native, runID: runID, podIP: podIP, o: *end})
 }
 
 // watch polls a running run's status until it ends, runs out of time (when
@@ -1383,7 +1427,7 @@ func (r *Runner) watch(ctl *runCtl, runID string, deadline <-chan time.Time) *ou
 			// Ended by someone else; its sandbox may still exist.
 			return &outcome{state: rec.State, reason: rec.Reason, exitCode: rec.ExitCode}
 		}
-		st, err := r.backend.Status(r.ctx, runID)
+		st, err := r.sandbox(ctl.native).Status(r.ctx, runID)
 		if err != nil {
 			if !statusFailing {
 				r.log.Warn("run status unavailable; retrying", "run_id", runID, "err", err)
@@ -1398,7 +1442,9 @@ func (r *Runner) watch(ctl *runCtl, runID string, deadline <-chan time.Time) *ou
 		}
 		switch st.State {
 		case warden.StateRunning:
-			r.sampleDiscarded(ctx, &probes, runID)
+			if !ctl.native {
+				r.sampleDiscarded(ctx, &probes, runID)
+			}
 		case warden.StateExited:
 			return &outcome{state: Exited, reason: exitReason(st), exitCode: st.ExitCode, logPath: st.LogPath}
 		default:
@@ -1501,7 +1547,10 @@ func (r *Runner) Cancel(ctx context.Context, runID string) error {
 	ctl := r.ctl(runID)
 	if ctl == nil {
 		// Nothing in this process owns the run (it outlived a Close).
-		if err := r.endStep(&ending{runID: runID, podIP: rec.PodIP, o: outcomeCancelled}); err != nil {
+		if rec.Job.Target == job.TargetMacOS && r.native == nil {
+			return errors.New("native macOS backend unavailable for cancellation")
+		}
+		if err := r.endStep(&ending{native: rec.Job.Target == job.TargetMacOS, runID: runID, podIP: rec.PodIP, o: outcomeCancelled}); err != nil {
 			r.log.Error("cancel run", "run_id", runID, "err", err)
 			return fmt.Errorf("failed to cancel run %s: the warden could not stop it (details in the runner's log)", runID)
 		}
@@ -1587,6 +1636,11 @@ func (r *Runner) Reconcile(ctx context.Context) error {
 			continue
 		}
 		e := &ending{runID: rec.RunID, podIP: rec.PodIP, o: outcomeRunnerRestarted}
+		if rec.Job.Target == job.TargetMacOS {
+			// The Mac runner reaps all native clones before Reconcile.
+			e.stopped = true
+			r.removeStaged(rec.RunID)
+		}
 		if err := r.endStep(e); err != nil {
 			r.log.Error("could not stop run left from before the restart; retrying in the background", "run_id", rec.RunID, "err", err)
 			r.retryInBackground(e)
