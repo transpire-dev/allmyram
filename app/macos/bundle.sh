@@ -45,7 +45,7 @@ if [[ -z $binary || -z $id || -z $version || -z $out ]]; then
 fi
 # OUT is removed before it is written, so a mistyped one must not name a
 # directory that holds anything else.
-if [[ ${out%/} != *.app ]]; then
+if [[ $out != *.app ]]; then
   echo "bundle.sh: --out must end in .app, as it is replaced: $out" >&2
   usage
   exit 2

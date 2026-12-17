@@ -8,10 +8,10 @@ import Testing
 @Suite struct BundleScriptTests {
     /// Runs bundle.sh with `/usr/bin/true` as the binary and `out` as --out;
     /// gives the exit status and stderr.
-    static func bundle(out: URL) throws -> (status: Int32, stderr: String) {
+    static func bundle(out: String) throws -> (status: Int32, stderr: String) {
         let p = Process()
         p.executableURL = GoBuild.packageDir.appendingPathComponent("bundle.sh")
-        p.arguments = ["--binary", "/usr/bin/true", "--id", "org.allmyram.hoard.test", "--version", "0.0.0", "--out", out.path]
+        p.arguments = ["--binary", "/usr/bin/true", "--id", "org.allmyram.hoard.test", "--version", "0.0.0", "--out", out]
         let errors = Pipe()
         p.standardOutput = FileHandle.nullDevice
         p.standardError = errors
@@ -34,10 +34,25 @@ import Testing
         defer { try? FileManager.default.removeItem(at: dir) }
         let kept = dir.appendingPathComponent("keep.txt")
         try Data("mine".utf8).write(to: kept)
-        let (status, stderr) = try Self.bundle(out: dir)
+        let (status, stderr) = try Self.bundle(out: dir.path)
         #expect(status == 2)
         #expect(stderr.contains("must end in .app"))
         #expect(stderr.contains("usage: app/macos/bundle.sh"))
+        #expect(FileManager.default.fileExists(atPath: kept.path))
+    }
+
+    /// The check is on --out as given: `Hoard.app/` is refused, though it
+    /// names a directory ending in .app.
+    @Test func refusesAnOutWithATrailingSlash() throws {
+        let dir = try Self.tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let app = dir.appendingPathComponent("Hoard.app")
+        try FileManager.default.createDirectory(at: app, withIntermediateDirectories: true)
+        let kept = app.appendingPathComponent("keep.txt")
+        try Data("mine".utf8).write(to: kept)
+        let (status, stderr) = try Self.bundle(out: app.path + "/")
+        #expect(status == 2)
+        #expect(stderr.contains("must end in .app"))
         #expect(FileManager.default.fileExists(atPath: kept.path))
     }
 
@@ -45,7 +60,7 @@ import Testing
         let dir = try Self.tempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
         let app = dir.appendingPathComponent("Hoard.app")
-        let (status, stderr) = try Self.bundle(out: app)
+        let (status, stderr) = try Self.bundle(out: app.path)
         #expect(status == 0, "\(stderr)")
         #expect(stderr.isEmpty)
         #expect(FileManager.default.isExecutableFile(atPath: app.appendingPathComponent("Contents/MacOS/Hoard").path))
