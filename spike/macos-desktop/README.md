@@ -180,3 +180,20 @@ first launch with `tart exec base sudo xcodebuild -runFirstLaunch`.
 Stop the VM with `tart stop base` before running jobs. New job clones
 must boot without the provisioning share. Remove the temporary tool
 archive and its XcodeGen copy after verifying the image.
+
+### Lean base verification on a MacBook Pro
+
+Tart reported 48 GB for the stopped image after Xcode first launch.
+The private Tart directory occupied 45 GiB after removing the OCI
+download cache. No simulator runtimes were downloaded.
+
+On the first boot the agent's control socket existed before the agent
+could answer. The harness retries that connection error during its
+bounded startup window. Xcode's first version check also exceeded the
+original 20-second limit, so guest checks now have 120 seconds.
+
+The fresh clone on the active laptop recorded one passing XCUITest.
+Tart was frontmost in zero of 1,533 samples. In 602 samples a different
+app was frontmost than at the start, so the stricter focus check failed.
+The sampler cannot attribute those changes to the test or user activity.
+Run on an idle desktop for an unchanged-focus measurement.

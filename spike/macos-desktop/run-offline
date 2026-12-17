@@ -40,14 +40,14 @@ until { guest 40 /usr/bin/true </dev/null; } 2>"$bootlog"; do
         echo "Guest agent unavailable: $vm" >&2
         exit 1
     fi
-    if ! grep -Eq "is not running|Alarm clock|not yet running" "$bootlog"; then
+    if ! grep -Eq "is not running|Alarm clock|not yet running|^Failed to connect to the VM using its control socket: .*GRPCConnectionPoolError" "$bootlog"; then
         cat "$bootlog" >&2
         exit 1
     fi
     sleep 3
 done
 echo "Agent ready after $((SECONDS - started)) seconds"
-guest 20 /bin/bash -ec '
+guest 120 /bin/bash -ec '
     sw_vers
     /usr/sbin/sysctl hw.model hw.memsize hw.ncpu
     id -un
