@@ -132,3 +132,87 @@ func TestLinkCLIUsage(t *testing.T) {
 		t.Fatalf("exit %d, want 2", code)
 	}
 }
+
+func writeScript(t *testing.T, body string, mode os.FileMode) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "allmyram")
+	if err := os.WriteFile(p, []byte(body), mode); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestCommandVersion(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+		mode os.FileMode
+		want string
+	}{
+		{"answers", "#!/bin/sh\necho 'allmyram v9.9.9'\necho 'go1.27'\n", 0o755, "v9.9.9"},
+		{"no output", "#!/bin/sh\nexit 0\n", 0o755, "unknown"},
+		{"garbage", "#!/bin/sh\necho garbage\n", 0o755, "unknown"},
+		{"fails", "#!/bin/sh\necho 'allmyram v1.0.0'\nexit 3\n", 0o755, "unknown"},
+		{"not executable", "#!/bin/sh\necho 'allmyram v9.9.9'\n", 0o644, "unknown"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := commandVersion(writeScript(t, c.body, c.mode)); got != c.want {
+				t.Fatalf("commandVersion = %q, want %q", got, c.want)
+			}
+		})
+	}
+	t.Run("missing", func(t *testing.T) {
+		if got := commandVersion(filepath.Join(t.TempDir(), "nope")); got != "unknown" {
+			t.Fatalf("commandVersion = %q", got)
+		}
+	})
+}
+
+func TestCommandVersionHangs(t *testing.T) {
+	p := writeScript(t, "#!/bin/sh\nexec sleep 10\n", 0o755)
+	start := time.Now()
+	got := commandVersion(p)
+	if took := time.Since(start); got != "unknown" || took > 6500*time.Millisecond {
+		t.Fatalf("commandVersion = %q after %v, want unknown within about 5 s", got, took)
+	}
+}
+
+func TestShadowThatHangsOrBabblesIsUnknown(t *testing.T) {
+	home := linkCLIEnv(t, "")
+	versionOf = commandVersion
+	bin := filepath.Join(home, ".local", "bin")
+	hang, babble := filepath.Join(home, "hang"), filepath.Join(home, "babble")
+	for dir, body := range map[string]string{hang: "#!/bin/sh\nexec sleep 10\n", babble: "#!/bin/sh\necho garbage\n"} {
+		os.MkdirAll(dir, 0o755)
+		os.WriteFile(filepath.Join(dir, "allmyram"), []byte(body), 0o755)
+	}
+	shell := "#!/bin/sh\nexec /usr/bin/env -i PATH='" + hang + ":" + babble + ":" + bin + "' /usr/bin/env\n"
+	os.WriteFile(os.Getenv("SHELL"), []byte(shell), 0o755)
+	start := time.Now()
+	code, out, _ := runCmd(t, "link-cli", "--check", "--json")
+	s := decodeState(t, out)
+	if code != 0 || len(s.ShadowedBy) != 2 || s.ShadowedBy[0].Version != "unknown" || s.ShadowedBy[1].Version != "unknown" {
+		t.Fatalf("exit %d, state %+v", code, s)
+	}
+	if took := time.Since(start); took > 6500*time.Millisecond {
+		t.Fatalf("took %v", took)
+	}
+}
+
+func TestResolveBinaryFollowsSymlinks(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(dir, "real")
+	os.WriteFile(target, []byte("x"), 0o755)
+	link := filepath.Join(dir, "link")
+	os.Symlink(target, link)
+	if got, err := resolveBinary(link); err != nil || got != target {
+		t.Fatalf("resolveBinary = %q, %v; want %q", got, err, target)
+	}
+	if got, err := runningBinary(); err != nil || !filepath.IsAbs(got) {
+		t.Fatalf("runningBinary = %q, %v", got, err)
+	}
+}

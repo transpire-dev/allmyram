@@ -124,8 +124,11 @@ func runningBinary() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return filepath.EvalSymlinks(p)
+	return resolveBinary(p)
 }
+
+// resolveBinary is runningBinary for a given executable path.
+func resolveBinary(p string) (string, error) { return filepath.EvalSymlinks(p) }
 
 // loginPATH asks the owner's login shell for its PATH. It reads the PATH=
 // line of env's output, so a greeting or other noise the shell prints (fish
