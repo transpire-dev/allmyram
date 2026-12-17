@@ -905,6 +905,16 @@ func TestUnreadableRecordDiscardsArtifacts(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, true},
+		"bad field": {func(t *testing.T, path string) {
+			if err := os.WriteFile(path, []byte(`{"Job":{"time_limit":"bad"}}`), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}, true},
+		"a directory": {func(t *testing.T, path string) {
+			if err := os.Mkdir(path, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}, true},
 		"unreadable": {func(t *testing.T, path string) {
 			skipIfRoot(t)
 			if err := os.WriteFile(path, []byte("{}"), 0); err != nil {

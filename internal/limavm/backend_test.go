@@ -915,6 +915,10 @@ func TestArtifactsNeedsRunningVM(t *testing.T) {
 func TestArtifactsHoldsTheVM(t *testing.T) {
 	f := newFixture(t, Stopped, 50*time.Millisecond)
 	f.create(t, run1)
+	f.create(t, run2)
+	// run1 ends as the warden requires before its archive; run2 keeps the
+	// VM counted until the archive holds it.
+	f.stop(t, run1)
 	gate, entered := make(chan struct{}), make(chan struct{})
 	var open sync.Once
 	t.Cleanup(func() { open.Do(func() { close(gate) }) })
@@ -937,9 +941,7 @@ func TestArtifactsHoldsTheVM(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("Artifacts never reached the warden")
 	}
-	// The run is counted until here, so no idle stop can come before the
-	// archive holds the VM; from here only the archive does.
-	f.stop(t, run1)
+	f.stop(t, run2)                    // from here only the archive holds the VM
 	time.Sleep(200 * time.Millisecond) // four idle periods
 	if s := f.m.state(); s != Running {
 		t.Fatalf("VM %s during an archive, want running", s)

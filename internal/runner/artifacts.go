@@ -5,7 +5,6 @@ package runner
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -150,9 +149,7 @@ func (r *Runner) keepArtifacts(e *ending) error {
 		// read for another reason may be later, so a non-native ending is
 		// tried again with its files left in staging; a native run's guest
 		// goes at the Stop that follows either way.
-		var syntax *json.SyntaxError
-		var badType *json.UnmarshalTypeError
-		gone := errors.Is(err, fs.ErrNotExist) || errors.As(err, &syntax) || errors.As(err, &badType)
+		gone := errors.Is(err, fs.ErrNotExist) || errors.Is(err, errRecordDamaged)
 		if !gone && !e.native {
 			return fmt.Errorf("read run record: %w", err)
 		}

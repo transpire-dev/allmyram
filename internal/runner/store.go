@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"allmyram.org/job"
@@ -135,15 +136,23 @@ func (s *Store) Get(runID string) (Record, error) {
 		return Record{}, err
 	}
 	b, err := os.ReadFile(s.path(runID))
+	if errors.Is(err, syscall.EISDIR) {
+		return Record{}, fmt.Errorf("run %s: %w: %w", runID, errRecordDamaged, err)
+	}
 	if err != nil {
 		return Record{}, err
 	}
 	var r Record
 	if err := json.Unmarshal(b, &r); err != nil {
-		return Record{}, fmt.Errorf("run %s: %w", runID, err)
+		return Record{}, fmt.Errorf("run %s: %w: %w", runID, errRecordDamaged, err)
 	}
 	return r, nil
 }
+
+// errRecordDamaged is in the error Get returns for a record that is there
+// but will never read: it doesn't parse, or a directory holds its name.
+// Other read errors may pass.
+var errRecordDamaged = errors.New("run record is damaged")
 
 // List returns every readable record, ignoring temp files. An unreadable
 // one is logged and left out; ListAll names those too.
