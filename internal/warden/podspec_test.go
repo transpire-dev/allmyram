@@ -736,3 +736,11 @@ func TestServiceWorkingDir(t *testing.T) {
 		t.Errorf("service without a working_dir got %q, want the image's", got)
 	}
 }
+
+func TestPodSpecRefusesNativeJob(t *testing.T) {
+	j := job.Job{Target: job.TargetMacOS, Command: []string{"true"}}
+	_, err := BuildPodSpec(testRun, j, "cg", t.TempDir(), "/logs", "", testUID, testGID)
+	if err == nil || !strings.Contains(err.Error(), "target \"macos\"") {
+		t.Fatalf("native job rejection: %v", err)
+	}
+}

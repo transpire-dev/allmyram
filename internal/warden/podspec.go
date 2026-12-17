@@ -57,6 +57,13 @@ func (p PodSpec) Container(name string) *runtimeapi.ContainerConfig {
 
 var runIDPattern = regexp.MustCompile(`^r-[0-9a-f]{16}$`)
 
+func validateContainerJob(j job.Job) error {
+	if j.Target != "" {
+		return fmt.Errorf("warden: cannot run target %q in a Linux container", j.Target)
+	}
+	return j.Validate()
+}
+
 // BuildPodSpec builds the confined pod for a run. The warden holds containerd's
 // socket, so it never accepts a pod spec from the runner: every field here comes
 // from the validated job or from the warden's own arguments. Only Main mounts the
@@ -80,7 +87,7 @@ func BuildPodSpec(runID string, j job.Job, cgroupParent, workspaceRoot, logDir, 
 	if !runIDPattern.MatchString(runID) {
 		return PodSpec{}, fmt.Errorf("podspec: run id %q is not of the form r-<16 hex digits>", runID)
 	}
-	if err := j.Validate(); err != nil {
+	if err := validateContainerJob(j); err != nil {
 		return PodSpec{}, err
 	}
 	if j.GPU && cdiDevice == "" {

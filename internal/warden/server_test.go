@@ -2245,3 +2245,17 @@ func TestStatusWhileMainWaits(t *testing.T) {
 		t.Errorf("Status once main started = %+v, %v; want running with log path %s", st, err, want)
 	}
 }
+
+func TestWardenRefusesNativeJob(t *testing.T) {
+	s := newServer(ServerConfig{}, nil, nil)
+	j := job.Job{Target: job.TargetMacOS, Command: []string{"true"}}
+	_, create := s.doCreate(t.Context(), CreateRequest{RunID: testRun, Job: j})
+	start := s.doStart(t.Context(), StartRequest{RunID: testRun, Job: j, Container: job.MainContainer})
+	_, check := s.doHealthcheck(t.Context(), HealthcheckRequest{RunID: testRun, Job: j, Service: "db"})
+	for op, err := range map[string]error{"create": create, "start": start, "healthcheck": check} {
+		var ref *refusal
+		if !errors.As(err, &ref) || !strings.Contains(ref.detail, "target \"macos\"") {
+			t.Errorf("%s refusal: %v", op, err)
+		}
+	}
+}

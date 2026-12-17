@@ -471,7 +471,7 @@ func (s *server) doCreate(ctx context.Context, r CreateRequest) (ip string, err 
 		s.testHookCreateRegistered(r.RunID)
 	}
 
-	if err := r.Job.Validate(); err != nil {
+	if err := validateContainerJob(r.Job); err != nil {
 		return "", refuse(err.Error(), err)
 	}
 	// Before any pull: a GPU job this runner can't run is refused at once.
@@ -670,7 +670,7 @@ func (s *server) doStart(ctx context.Context, r StartRequest) error {
 	ctx, cancel := context.WithTimeout(ctx, s.createTimeout)
 	defer cancel()
 	defer s.startOperating(r.RunID, cancel)()
-	if err := r.Job.Validate(); err != nil {
+	if err := validateContainerJob(r.Job); err != nil {
 		return refuse(err.Error(), err)
 	}
 	image := ""
@@ -753,7 +753,7 @@ func (s *server) doHealthcheck(ctx context.Context, r HealthcheckRequest) (resp 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	defer s.startOperating(r.RunID, cancel)()
-	if err := r.Job.Validate(); err != nil {
+	if err := validateContainerJob(r.Job); err != nil {
 		return resp, refuse(err.Error(), err)
 	}
 	var check *job.Healthcheck
