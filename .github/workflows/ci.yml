@@ -45,6 +45,7 @@ jobs:
 
   app:
     runs-on: xcode-27
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -55,9 +56,9 @@ jobs:
         run: just app-test
       - name: Build app
         run: just app
-      # XCUITest takes over the screen, so it runs here only because GitHub's macOS runners are VMs
-      # (app-e2e refuses to run unless kern.hv_vmm_present is 1).
       - name: Install xcodegen
         run: brew install xcodegen
+      # XCUITest takes over the screen, so it runs here only because GitHub's macOS runners are VMs
+      # (app-e2e refuses to run unless kern.hv_vmm_present is 1).
       - name: UI tests
         run: just app-e2e
