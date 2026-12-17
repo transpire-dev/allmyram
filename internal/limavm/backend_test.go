@@ -915,8 +915,9 @@ func TestArtifactsNeedsRunningVM(t *testing.T) {
 func TestArtifactsHoldsTheVM(t *testing.T) {
 	f := newFixture(t, Stopped, 50*time.Millisecond)
 	f.create(t, run1)
-	f.stop(t, run1)
 	gate, entered := make(chan struct{}), make(chan struct{})
+	var open sync.Once
+	t.Cleanup(func() { open.Do(func() { close(gate) }) })
 	f.h.mu.Lock()
 	f.h.artifactsGate, f.h.artifactsEntered = gate, entered
 	f.h.mu.Unlock()
@@ -929,7 +930,16 @@ func TestArtifactsHoldsTheVM(t *testing.T) {
 		resp, err := f.b.Artifacts(context.Background(), warden.ArtifactsRequest{RunID: run1, Recipient: "ssh-ed25519 AAAA"})
 		done <- result{resp, err}
 	}()
-	<-entered
+	select {
+	case <-entered:
+	case res := <-done:
+		t.Fatalf("Artifacts settled before reaching the warden: %+v, %v", res.resp, res.err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("Artifacts never reached the warden")
+	}
+	// The run is counted until here, so no idle stop can come before the
+	// archive holds the VM; from here only the archive does.
+	f.stop(t, run1)
 	time.Sleep(200 * time.Millisecond) // four idle periods
 	if s := f.m.state(); s != Running {
 		t.Fatalf("VM %s during an archive, want running", s)
@@ -937,7 +947,7 @@ func TestArtifactsHoldsTheVM(t *testing.T) {
 	if err := f.b.Pause(context.Background()); err == nil {
 		t.Fatal("a native job paused the VM during an archive")
 	}
-	close(gate)
+	open.Do(func() { close(gate) })
 	if res := <-done; res.err != nil || res.resp != testArtifacts {
 		t.Fatalf("Artifacts = %+v, %v", res.resp, res.err)
 	}

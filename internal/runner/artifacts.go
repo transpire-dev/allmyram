@@ -5,6 +5,7 @@ package runner
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -144,8 +145,17 @@ func (r *Runner) keepArtifacts(e *ending) error {
 	}
 	rec, err := r.store.Get(e.runID)
 	if err != nil {
-		// With no record there is no key to archive to; the run is ended as
-		// one whose record is damaged is.
+		// A record that is missing or malformed holds no key to archive to:
+		// the run's artifacts go as a damaged run's do. One that can't be
+		// read for another reason may be later, so a non-native ending is
+		// tried again with its files left in staging; a native run's guest
+		// goes at the Stop that follows either way.
+		var syntax *json.SyntaxError
+		var badType *json.UnmarshalTypeError
+		gone := errors.Is(err, fs.ErrNotExist) || errors.As(err, &syntax) || errors.As(err, &badType)
+		if !gone && !e.native {
+			return fmt.Errorf("read run record: %w", err)
+		}
 		r.log.Error("read run record to archive its artifacts; discarding them", "run_id", e.runID, "err", err)
 		e.artifactsDone = true
 		r.discardArtifacts(e.runID, e.native)

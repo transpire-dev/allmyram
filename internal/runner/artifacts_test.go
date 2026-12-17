@@ -890,16 +890,50 @@ func TestArtifactsRefusalDuringShutdownSettles(t *testing.T) {
 	}
 }
 
-// A record that can't be read holds no key: the artifacts are discarded
-// and the ending goes on to clean up.
+// A record that is missing or malformed holds no key: the artifacts are
+// discarded and the ending goes on to clean up. One that can't be read for
+// another reason may be read later, so the ending is tried again and the
+// files stay.
 func TestUnreadableRecordDiscardsArtifacts(t *testing.T) {
-	g := newTestRig(t)
-	e := &ending{runID: job.NewRunID(), o: outcome{state: Exited, reason: "Completed"}, stopped: true}
-	if err := g.r.keepArtifacts(e); err != nil || !e.artifactsDone || e.artifacts != nil {
-		t.Fatalf("keepArtifacts: %v, done %v, %+v", err, e.artifactsDone, e.artifacts)
-	}
-	if calls := g.backend.artifactsRequests(); len(calls) != 1 || !calls[0].Discard {
-		t.Errorf("Artifacts calls %+v, want one Discard", calls)
+	for name, tc := range map[string]struct {
+		spoil   func(t *testing.T, path string)
+		discard bool
+	}{
+		"missing": {func(*testing.T, string) {}, true},
+		"malformed": {func(t *testing.T, path string) {
+			if err := os.WriteFile(path, []byte("{"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}, true},
+		"unreadable": {func(t *testing.T, path string) {
+			skipIfRoot(t)
+			if err := os.WriteFile(path, []byte("{}"), 0); err != nil {
+				t.Fatal(err)
+			}
+		}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newTestRig(t)
+			e := &ending{runID: job.NewRunID(), o: outcome{state: Exited, reason: "Completed"}, stopped: true}
+			if err := os.MkdirAll(g.r.store.Dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			tc.spoil(t, g.r.store.path(e.runID))
+			err := g.r.keepArtifacts(e)
+			calls := g.backend.artifactsRequests()
+			if tc.discard {
+				if err != nil || !e.artifactsDone || e.artifacts != nil {
+					t.Fatalf("keepArtifacts: %v, done %v, %+v", err, e.artifactsDone, e.artifacts)
+				}
+				if len(calls) != 1 || !calls[0].Discard {
+					t.Errorf("Artifacts calls %+v, want one Discard", calls)
+				}
+				return
+			}
+			if err == nil || e.artifactsDone || len(calls) != 0 {
+				t.Errorf("keepArtifacts: %v, done %v, calls %+v; want it tried again", err, e.artifactsDone, calls)
+			}
+		})
 	}
 }
 
