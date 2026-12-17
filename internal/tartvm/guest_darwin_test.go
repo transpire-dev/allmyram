@@ -10,6 +10,7 @@ import (
 	"crypto/rand"
 	"encoding/pem"
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -248,8 +249,9 @@ func TestGuestArchiveFails(t *testing.T) {
 		cmd       func(t *testing.T) *exec.Cmd
 		recipient string
 		says      string
+		is        error // when set, the error must wrap it
 	}{
-		"no directory": {func(t *testing.T) *exec.Cmd { return archiveCommand(t, filepath.Join(t.TempDir(), "missing")) }, k.recipient, "No such file or directory"},
+		"no directory": {func(t *testing.T) *exec.Cmd { return archiveCommand(t, filepath.Join(t.TempDir(), "missing")) }, k.recipient, "No such file or directory", nil},
 		"cut short": {func(t *testing.T) *exec.Cmd {
 			dest := unpackEmpty(t)
 			if err := os.WriteFile(filepath.Join(dest, "artifacts", "a"), []byte("a"), 0600); err != nil {
@@ -259,7 +261,7 @@ func TestGuestArchiveFails(t *testing.T) {
 			// reader sees a clean end, so only the exit status tells.
 			return exec.CommandContext(t.Context(), "/bin/bash", "-c",
 				`cd "$1/artifacts" && /usr/bin/tar --no-mac-metadata -cf - . | head -c 3584; exit 1`, "archive", dest)
-		}, k.recipient, "exit status 1"},
+		}, k.recipient, "exit status 1", nil},
 		"cut mid-file": {func(t *testing.T) *exec.Cmd {
 			dest := unpackEmpty(t)
 			if err := os.WriteFile(filepath.Join(dest, "artifacts", "a"), bytes.Repeat([]byte("a"), 2048), 0600); err != nil {
@@ -269,13 +271,13 @@ func TestGuestArchiveFails(t *testing.T) {
 			// and says so.
 			return exec.CommandContext(t.Context(), "/bin/bash", "-c",
 				`cd "$1/artifacts" && /usr/bin/tar --no-mac-metadata -cf - . | head -c 3584; echo guest gone >&2; exit 1`, "archive", dest)
-		}, k.recipient, "guest gone"},
-		"bad key": {func(t *testing.T) *exec.Cmd { return archiveCommand(t, unpackEmpty(t)) }, "ssh-rsa AAAA", "recipient"},
+		}, k.recipient, "guest gone", io.ErrUnexpectedEOF},
+		"bad key": {func(t *testing.T) *exec.Cmd { return archiveCommand(t, unpackEmpty(t)) }, "ssh-rsa AAAA", "recipient", nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			out := filepath.Join(t.TempDir(), "r.artifacts.age")
 			resp, err := collect(tt.cmd(t), tt.recipient, out)
-			if err == nil || !strings.Contains(err.Error(), tt.says) {
+			if err == nil || !strings.Contains(err.Error(), tt.says) || (tt.is != nil && !errors.Is(err, tt.is)) {
 				t.Fatalf("collect = %+v, %v; want an error saying %q", resp, err, tt.says)
 			}
 			assertNoFile(t, out)
