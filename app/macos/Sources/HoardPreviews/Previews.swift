@@ -323,7 +323,29 @@ struct Previews {
         appearance.performAsCurrentDrawingAppearance {
             capture.cacheDisplay(in: capture.bounds, to: rep)
         }
-        guard let png = rep.representation(using: .png, properties: [:]) else { throw RenderError("no PNG") }
+        // The window server paints a window's background, so cacheDisplay leaves
+        // it transparent. Put the window background colour behind the capture,
+        // as on screen.
+        guard let flat = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: rep.pixelsWide,
+                                          pixelsHigh: rep.pixelsHigh, bitsPerSample: 8, samplesPerPixel: 4,
+                                          hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+                                          bytesPerRow: 0, bitsPerPixel: 0),
+              let context = NSGraphicsContext(bitmapImageRep: flat) else {
+            throw RenderError("no bitmap for \(captureSize)")
+        }
+        // The context works in pixels until flat.size is set, so draw at full size first.
+        let pixels = CGRect(x: 0, y: 0, width: rep.pixelsWide, height: rep.pixelsHigh)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = context
+        appearance.performAsCurrentDrawingAppearance {
+            NSColor.windowBackgroundColor.setFill()
+            pixels.fill()
+        }
+        rep.draw(in: pixels, from: .zero, operation: .sourceOver,
+                 fraction: 1, respectFlipped: false, hints: nil)
+        NSGraphicsContext.restoreGraphicsState()
+        flat.size = captureSize
+        guard let png = flat.representation(using: .png, properties: [:]) else { throw RenderError("no PNG") }
         try png.write(to: url)
         window.close()
     }
