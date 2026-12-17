@@ -1,0 +1,35 @@
+name: Desktop
+options:
+  bundleIdPrefix: local.allmyram
+  deploymentTarget:
+    macOS: "15.0"
+settings:
+  base:
+    GENERATE_INFOPLIST_FILE: YES
+    CODE_SIGN_IDENTITY: "-"
+    SWIFT_VERSION: "6.0"
+targets:
+  Desktop:
+    type: application
+    platform: macOS
+    sources: [Desktop.swift]
+    settings:
+      base:
+        INFOPLIST_KEY_LSUIElement: YES
+  DesktopTests:
+    type: bundle.ui-testing
+    platform: macOS
+    sources: [DesktopTests.swift]
+    dependencies:
+      - target: Desktop
+    settings:
+      base:
+        TEST_TARGET_NAME: Desktop
+schemes:
+  Desktop:
+    build:
+      targets:
+        Desktop: all
+        DesktopTests: [test]
+    test:
+      targets: [DesktopTests]

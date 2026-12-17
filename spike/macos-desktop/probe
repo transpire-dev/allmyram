@@ -1,0 +1,25 @@
+#!/bin/bash
+# Compile on the host or exercise a disposable macOS guest's menu bar.
+set -euo pipefail
+cd "$(dirname "$0")"
+usage() {
+    echo "Usage: ./probe build | test | --help"
+    echo "build compiles without launching UI. test clicks the guest menu bar."
+    echo "Requires Xcode and XcodeGen. Results are in build/Logs/Test."
+}
+[[ $# == 1 ]] || { usage >&2; exit 2; }
+case "$1" in
+    --help) usage; exit 0 ;;
+    build) action=build-for-testing ;;
+    test)
+        model=$(/usr/sbin/sysctl -n hw.model)
+        case "$model" in
+            VirtualMac*) export TEST_RUNNER_DESKTOP_PROBE_GUEST=1; action=test ;;
+            *) echo "Refusing UI automation on $model. Use a disposable VirtualMac guest." >&2; exit 1 ;;
+        esac
+        ;;
+    *) usage >&2; exit 2 ;;
+esac
+xcodegen generate
+exec xcodebuild "$action" -project Desktop.xcodeproj -scheme Desktop \
+    -destination 'platform=macOS,arch=arm64' -derivedDataPath build -quiet
