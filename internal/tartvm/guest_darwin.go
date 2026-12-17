@@ -112,6 +112,8 @@ func archiveStream(cmd *exec.Cmd, dst io.Writer, recipient string) (artifacts.Su
 	if err != nil {
 		return artifacts.Summary{}, err
 	}
+	var stderr guestStderr
+	cmd.Stderr = &stderr
 	stdout, err := cmd.StdoutPipe()
 	if err == nil {
 		err = cmd.Start()
@@ -131,10 +133,28 @@ func archiveStream(cmd *exec.Cmd, dst io.Writer, recipient string) (artifacts.Su
 	_, err = io.Copy(io.Discard, stdout)
 	if err = errors.Join(err, cmd.Wait()); err != nil {
 		_, _ = w.Close()
-		return artifacts.Summary{}, fmt.Errorf("guest tar: %w", err)
+		return artifacts.Summary{}, fmt.Errorf("guest tar: %w: %s", err, bytes.TrimSpace(stderr.buf.Bytes()))
 	}
 	return w.Close()
 }
+
+// maxGuestStderr bounds what of a guest's diagnostics an error carries.
+const maxGuestStderr = 4 << 10
+
+// guestStderr keeps the start of a guest command's stderr. It never
+// fails a write, so a chatty guest cannot fail the command. The buffer is
+// a field, not embedded: an embedded one's ReadFrom would let io.Copy
+// pass the bound.
+type guestStderr struct{ buf bytes.Buffer }
+
+func (e *guestStderr) Write(p []byte) (int, error) {
+	if room := maxGuestStderr - e.buf.Len(); room > 0 {
+		e.buf.Write(p[:min(len(p), room)])
+	}
+	return len(p), nil
+}
+
+func (e *guestStderr) String() string { return e.buf.String() }
 
 // Wait for both sides before launching the command. A guest tar that sees
 // a short archive at a file boundary can still report success.

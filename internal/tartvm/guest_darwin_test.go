@@ -247,8 +247,9 @@ func TestGuestArchiveFails(t *testing.T) {
 	for name, tt := range map[string]struct {
 		cmd       func(t *testing.T) *exec.Cmd
 		recipient string
+		says      string
 	}{
-		"no directory": {func(t *testing.T) *exec.Cmd { return archiveCommand(t, filepath.Join(t.TempDir(), "missing")) }, k.recipient},
+		"no directory": {func(t *testing.T) *exec.Cmd { return archiveCommand(t, filepath.Join(t.TempDir(), "missing")) }, k.recipient, "No such file or directory"},
 		"cut short": {func(t *testing.T) *exec.Cmd {
 			dest := unpackEmpty(t)
 			if err := os.WriteFile(filepath.Join(dest, "artifacts", "a"), []byte("a"), 0600); err != nil {
@@ -258,17 +259,31 @@ func TestGuestArchiveFails(t *testing.T) {
 			// reader sees a clean end, so only the exit status tells.
 			return exec.CommandContext(t.Context(), "/bin/bash", "-c",
 				`cd "$1/artifacts" && /usr/bin/tar --no-mac-metadata -cf - . | head -c 1536; exit 1`, "archive", dest)
-		}, k.recipient},
-		"bad key": {func(t *testing.T) *exec.Cmd { return archiveCommand(t, unpackEmpty(t)) }, "ssh-rsa AAAA"},
+		}, k.recipient, "exit status 1"},
+		"bad key": {func(t *testing.T) *exec.Cmd { return archiveCommand(t, unpackEmpty(t)) }, "ssh-rsa AAAA", "recipient"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			out := filepath.Join(t.TempDir(), "r.artifacts.age")
 			resp, err := collect(tt.cmd(t), tt.recipient, out)
-			if err == nil {
-				t.Fatalf("collect = %+v, want an error", resp)
+			if err == nil || !strings.Contains(err.Error(), tt.says) {
+				t.Fatalf("collect = %+v, %v; want an error saying %q", resp, err, tt.says)
 			}
 			assertNoFile(t, out)
 		})
+	}
+}
+
+// TestGuestStderrBounded: a guest's diagnostics are kept for the error up
+// to a bound, and the command is never failed for writing more.
+func TestGuestStderrBounded(t *testing.T) {
+	var e guestStderr
+	cmd := exec.CommandContext(t.Context(), "/bin/bash", "-c", `head -c 100000 /dev/zero | tr '\0' x >&2`)
+	cmd.Stderr = &e
+	if err := cmd.Run(); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.String(); got != strings.Repeat("x", maxGuestStderr) {
+		t.Fatalf("kept %d bytes, want %d", len(got), maxGuestStderr)
 	}
 }
 
