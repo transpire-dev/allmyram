@@ -6,6 +6,7 @@ package tartvm
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 
@@ -64,5 +65,21 @@ func TestGuestState(t *testing.T) {
 		if st.State != tt.state || st.ExitCode != tt.exit || st.LogPath != "run.log" {
 			t.Fatal(st)
 		}
+	}
+}
+
+func TestRejectHostShare(t *testing.T) {
+	for _, kind := range []string{"AppleVirtIOFS", "virtiofs", "apfs"} {
+		t.Run(kind, func(t *testing.T) {
+			cmd := exec.Command("/bin/bash", "-ec", "mounts=$1; "+checkGuestMounts, "mount-check", "/dev/disk0 on /Volumes/My Shared Files ("+kind+", local, nodev)")
+			output, err := cmd.CombinedOutput()
+			if kind == "apfs" {
+				if err != nil || len(output) != 0 {
+					t.Fatalf("%v: %s", err, output)
+				}
+			} else if err == nil || string(output) != "unexpected guest share\n" {
+				t.Fatalf("wanted share refusal, got %v: %q", err, output)
+			}
+		})
 	}
 }

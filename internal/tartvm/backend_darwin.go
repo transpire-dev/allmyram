@@ -206,6 +206,10 @@ func (b *Backend) Create(ctx context.Context, req warden.CreateRequest) (warden.
 	return resp, nil
 }
 
+// The guest lists the macOS share as AppleVirtIOFS.
+const checkGuestMounts = `shopt -s nocasematch
+ if [[ $mounts == *virtiofs* ]]; then echo "unexpected guest share" >&2; exit 1; fi`
+
 func (b *Backend) ready(boot, live context.Context, id string) error {
 	ctx, cancel := context.WithCancel(boot)
 	defer cancel()
@@ -225,7 +229,7 @@ func (b *Backend) ready(boot, live context.Context, id string) error {
 	return b.call(ctx, "exec", id, "/bin/bash", "-ec", `
  test "$(id -un)" = "$(stat -f %Su /dev/console)"
  mounts=$(/sbin/mount)
- [[ $mounts != *virtiofs* ]]
+ `+checkGuestMounts+`
  for addr in 192.0.2.1 192.168.1.1 100.64.0.1 2001:db8::1; do
    family=-inet
    [[ $addr == *:* ]] && family=-inet6

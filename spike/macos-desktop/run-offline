@@ -63,6 +63,7 @@ guest 20 /bin/bash -ec '
         [[ $route == *"not in table"* ]] || exit 1
     done
     mounts=$(/sbin/mount)
+    shopt -s nocasematch
     if [[ $mounts == *virtiofs* ]]; then echo "Unexpected host share" >&2; exit 1; fi
     echo "No virtiofs mount"
     test ! -e /private/tmp/amr-desktop-marker
