@@ -81,10 +81,11 @@ here.
 
 **Which part builds the archive.**
 
-1. *The warden, on every platform.* It is the one part that can reach the
-   job's directory everywhere: on a Linux host, inside a Mac runner's Lima
-   VM, inside a native macOS guest. It gets the recipient key with the
-   job, and only ciphertext leaves it.
+1. *The warden, wherever there is one.* It is the part that can reach
+   the job's directory on a Linux host and inside a Mac runner's Lima VM.
+   It gets the recipient key with the job, and only ciphertext leaves it.
+   A native macOS guest has no warden; there the Mac side does the same
+   work over `tart exec` (see Constraints).
 2. *The runner, on the host.* The warden copies the plaintext out to the
    runner's staging directory and the runner archives it. The warden stays
    narrower, but plaintext sits on the Mac's disk, and the runner reads a
@@ -92,7 +93,7 @@ here.
 
 Chosen (Gavin): 1. A Lima VM's copy of a workspace never comes back out
 (the warden removes it at Stop), so 2 needs a new copy-out path anyway.
-1 gives Linux, Lima and native macOS one code path, and it follows the
+1 gives Linux and Lima one code path (native macOS does the same steps from the Mac side), and it follows the
 [scratch pads design](2026-11-25-scratch-pads-design.md)'s plan for Macs,
 where the warden in the VM keeps a job's data on the VM's own disk.
 
@@ -192,9 +193,20 @@ Per run: whether it had artifacts, the file count and the archive's size.
 - The archive is written atomically and survives a runner restart; a
   restart between the job's end and the archive's completion records the
   artifacts as lost, with that reason, and never serves half an archive.
-- A Mac runner with Lima and a native macOS guest: the warden removes its
-  copy of a workspace at Stop and nothing comes back, so the archive must
-  be made and handed to the runner before Stop.
+- A Mac runner with Lima: the warden removes its copy of a workspace at
+  Stop and nothing comes back, so the archive must be made and handed to
+  the runner before Stop.
+- A native macOS guest (`--target macos`) has no warden: the Mac side
+  drives the guest with `tart exec` and deletes it at Stop
+  (`internal/tartvm/guest_darwin.go`, found by the
+  [Mac pads design](2026-12-17-mac-pads-design.md)). There the Mac side
+  takes the warden's part before Stop: it runs `tar` in the guest over
+  `tart exec` with symlinks and special files left out, reads the stream,
+  and compresses and encrypts it in memory as it writes, so only
+  ciphertext reaches the Mac's disk. The guest's `tar` walks the job's
+  tree inside a guest that is deleted next, so the link rules that bind
+  the privileged warden matter less there; the 1 GiB limit is counted on
+  the stream.
 - Mac runners refuse scratch pads today; this design does not change that.
 
 ## What is left to the builder
