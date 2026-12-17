@@ -131,3 +131,52 @@ snapshot, literal arguments, both output streams, a deliberate exit 1,
 the guest-only menu bar test, cancellation after the first log line,
 Lima exclusion, staged workspace removal and startup cleanup of a stopped
 orphan. They do not install a LaunchAgent or contact a deployed runner.
+
+## Prepare the smaller offline Xcode base
+
+This is a provisioning boot. Use an empty, private Tart home and keep
+the runner stopped until provisioning is complete. Start with a Mac that
+already has Xcode 27.3 in Applications and XcodeGen on PATH. Run from
+this directory, with Tart 2.43.0 on PATH. Use the same TART_HOME for
+both terminals. The base download is about 34 GB. The 85 GB disk limit
+leaves room for temporary guest builds and allocates space on demand.
+
+```sh
+export TART_NO_AUTO_PRUNE=1
+tart clone ghcr.io/cirruslabs/macos-golden-gate-base@sha256:c0d35e8553bbf76548ee27eaf7399b87520ce9774c21d1872cfac3c41dee79f6 base
+tart set base --cpu 4 --memory 6144 --disk-size 85
+codesign --verify --strict /Applications/Xcode.app
+mkdir -p build
+mkdir -m 700 build/lean-tools
+COPYFILE_DISABLE=1 tar -cf build/lean-tools/Xcode.tar --no-xattrs \
+  --exclude='Xcode.app/Contents/_MASReceipt' -C /Applications Xcode.app
+cp -L "$(command -v xcodegen)" build/lean-tools/xcodegen
+python3 offline.py base --tools build/lean-tools
+```
+
+In the second terminal wait for `tart exec base sw_vers` to respond, then
+check that the guest has space with `tart exec base df -h /System/Volumes/Data`.
+The guest expanded its filesystem on boot during the experiment. Pass
+only these two files through the read-only share. Never mount the host's
+Applications directory, developer home or keychain.
+
+```sh
+tart exec base /bin/bash -ec '
+  cd "/Volumes/My Shared Files/tools"
+  sudo -n /usr/bin/tar -xf Xcode.tar -C /Applications
+  test ! -e /Applications/Xcode.app/Contents/_MASReceipt
+  codesign --verify --strict /Applications/Xcode.app
+  sudo -n xcode-select --switch /Applications/Xcode.app/Contents/Developer
+  sudo -n mkdir -p /usr/local/bin
+  sudo -n install -m 755 xcodegen /usr/local/bin/xcodegen
+  /usr/local/bin/xcodegen version
+  xcodebuild -version
+'
+```
+
+Review the Xcode and Apple SDKs license in the guest with
+`tart exec -i -t base sudo xcodebuild -license`. If you agree, complete
+first launch with `tart exec base sudo xcodebuild -runFirstLaunch`.
+Stop the VM with `tart stop base` before running jobs. New job clones
+must boot without the provisioning share. Remove the temporary tool
+archive and its XcodeGen copy after verifying the image.

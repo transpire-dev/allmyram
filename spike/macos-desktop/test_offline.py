@@ -4,6 +4,10 @@
 """Exercise the offline Ethernet sink with real Unix datagrams."""
 
 import socket
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
 import unittest
 
 from offline import discard
@@ -22,3 +26,26 @@ class OfflineTests(unittest.TestCase):
             nic.setblocking(False)
             with self.assertRaises(BlockingIOError):
                 nic.recv(2048)
+
+    def test_rejects_unsafe_provisioning(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in ("Xcode.tar", "xcodegen"):
+                (root / name).touch()
+
+            def refused(vm, diagnostic):
+                result = subprocess.run(
+                    [sys.executable, str(Path(__file__).with_name("offline.py")),
+                     vm, "--tools", directory],
+                    env={"PATH": ""}, capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn(diagnostic, result.stderr)
+                self.assertEqual(result.stdout, "")
+
+            refused("job", "VM named base")
+            (root / "extra").touch()
+            refused("base", "regular files")
+            (root / "extra").unlink()
+            (root / "xcodegen").unlink()
+            (root / "xcodegen").symlink_to(root / "Xcode.tar")
+            refused("base", "regular files")
