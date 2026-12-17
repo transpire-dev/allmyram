@@ -4,19 +4,24 @@
 // End-to-end UI tests for Hoard.app, running the real macOS app bundle
 // against fakeserve (the Go stand-in for `allmyram serve`).
 
+import Darwin
 import XCTest
 
 @MainActor
 final class HoardE2ETests: XCTestCase {
-    private var allmyramPath: String!
+    private let allmyramPath = ProcessInfo.processInfo.environment["HOARD_E2E_ALLMYRAM"] ?? ""
 
     override func setUpWithError() throws {
         continueAfterFailure = false
-        guard let path = ProcessInfo.processInfo.environment["HOARD_E2E_ALLMYRAM"],
-              !path.isEmpty else {
+        var model = [UInt8](repeating: 0, count: 256)
+        var size = model.count
+        guard sysctlbyname("hw.model", &model, &size, nil, 0) == 0,
+              model.starts(with: "VirtualMac".utf8) else {
+            throw XCTSkip("Hoard UI tests require a macOS VM. Run just app-e2e.")
+        }
+        guard !allmyramPath.isEmpty else {
             throw XCTSkip("HOARD_E2E_ALLMYRAM must be set (run via `just app-e2e`)")
         }
-        allmyramPath = path
     }
 
     private func launchAndOpenWindow() -> (XCUIApplication, XCUIElement) {
