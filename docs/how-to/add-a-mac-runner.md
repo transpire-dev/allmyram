@@ -382,3 +382,33 @@ Later installs keep the setting. To disable native jobs, wait for all
 guests to finish and run the installer with `--tart=`. The base stays
 on disk. If a crash left a job clone, restart with Tart enabled first
 so the runner can clean it up.
+
+## Run Hoard UI tests in the VM
+
+On a Mac with Go, XcodeGen and just installed, choose a macOS runner
+from your allmyram client config. Replace `ui-mac` with its name. The
+Git setting stays in this clone and applies to its linked worktrees.
+
+```sh
+git config --local allmyram.uiRunner ui-mac
+just app-e2e
+```
+
+For a single invocation, `ALLMYRAM_UI_RUNNER` takes precedence. With
+neither setting the recipe stops before building or submitting a job.
+
+```sh
+ALLMYRAM_UI_RUNNER=other-mac just app-e2e
+just app-e2e -only-testing:HoardE2ETests/HoardE2ETests/testTabSwitcherStaysPutAcrossTabs
+```
+
+The recipe builds the client from this checkout. Set `ALLMYRAM_CLIENT`
+to use another native-capable binary or `ALLMYRAM_CONFIG` to select a
+client config. It stages the app's working files, including non-ignored
+untracked files, with the generated project, scenario and arm64
+`fakeserve` binary. The guest needs Xcode and a logged-in desktop.
+
+Only the disposable VM runs XCUITest. If the runner is unavailable the
+command fails. The result count comes from the guest's XCTest result
+bundle. Zero tests or any skipped test fails the run. The bundle goes
+away with the VM, so use the job log to investigate failures.

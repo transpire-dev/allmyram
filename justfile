@@ -373,27 +373,12 @@ app-previews:
     grep -E 'warning:' "$log" || true
     "$(swift build --package-path app/macos --show-bin-path)/HoardPreviews" build/app-previews
 
-# Generates a disposable app/macos/Hoard.xcodeproj with xcodegen and runs HoardE2ETests (XCUITest) against fakeserve.
 [group('app')]
-[doc("Run XCUITest end-to-end tests against Hoard.app and fakeserve (requires xcodegen).")]
+[positional-arguments]
+[doc("Run Hoard XCUITest in an allmyram macOS VM. Set ALLMYRAM_UI_RUNNER or the local Git setting allmyram.uiRunner.")]
 app-e2e *ARGS:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    mkdir -p build/e2e
-    (cd app/macos/fakeserve && go build -o ../../../build/fakeserve .)
-    bash app/macos/UITests/generate-scenario.sh build/e2e/scenario.json
-    cat > build/e2e/allmyram <<EOF
-    #!/usr/bin/env bash
-    exec "$PWD/build/fakeserve" serve --config "$PWD/build/e2e/scenario.json"
-    EOF
-    chmod +x build/e2e/allmyram
-    xcodegen generate --spec app/macos/project.yml --project app/macos >/dev/null
-    TEST_RUNNER_HOARD_E2E_ALLMYRAM="$PWD/build/e2e/allmyram" xcodebuild test \
-        -project app/macos/Hoard.xcodeproj \
-        -scheme Hoard \
-        -destination 'platform=macOS' \
-        -derivedDataPath build/e2e-derived \
-        "$@"
+    #!/bin/bash
+    exec bash app/macos/UITests/run-ui submit "$@"
 
 # Run PKG's integration tests on this Mac against a real Lima VM. Use for limavm changes.
 test-mac PKG:

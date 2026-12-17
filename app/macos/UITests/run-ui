@@ -1,0 +1,90 @@
+#!/bin/bash
+# Prepare Hoard's UI fixture on the developer Mac. Only Xcode runs in the VM.
+set -euo pipefail
+
+usage() {
+    echo "Usage: just app-e2e [XCODEBUILD_ARGS...]"
+    echo "Select a macOS runner with ALLMYRAM_UI_RUNNER or git config --local allmyram.uiRunner NAME."
+    echo "Remote runs need Go and XcodeGen here. The client builds from this checkout."
+    echo "Set ALLMYRAM_CLIENT or ALLMYRAM_CONFIG to override the client or config."
+}
+
+prepare() {
+    mkdir -p build/e2e
+    (cd app/macos/fakeserve && go build -trimpath -o ../../../build/fakeserve .)
+    bash app/macos/UITests/generate-scenario.sh build/e2e/scenario.json
+    xcodegen generate --spec app/macos/project.yml --project app/macos >/dev/null
+}
+
+test_ui() {
+    cat > build/e2e/allmyram <<EOF
+#!/bin/bash
+exec "$PWD/build/fakeserve" serve --config "$PWD/build/e2e/scenario.json"
+EOF
+    chmod +x build/e2e/allmyram
+    export TEST_RUNNER_HOARD_E2E_ALLMYRAM="$PWD/build/e2e/allmyram"
+    # Keep the complete log on failure. On success omit only Xcode's known
+    # launch diagnostics for a test with no debugger attached.
+    xcodebuild test -quiet -project app/macos/Hoard.xcodeproj -scheme Hoard \
+        -destination 'platform=macOS,arch=arm64' -derivedDataPath build/e2e-derived "$@" > build/xcode.log 2>&1 || {
+        status=$?
+        cat build/xcode.log >&2
+        exit "$status"
+    }
+    grep -Ev "IDELaunchParametersSnapshot: (debugger version lookup failed for path '<nil>': noURL|no debugger version)$|IDETestOperationsObserverDebug:|^Testing started$|^$" build/xcode.log || [[ $? == 1 ]]
+    xcrun xcresulttool get test-results summary --path build/e2e-derived/Logs/Test/*.xcresult > build/summary.json
+    passed=$(plutil -extract passedTests raw build/summary.json)
+    total=$(plutil -extract totalTestCount raw build/summary.json)
+    echo "Hoard UI tests passed: $passed/$total"
+    [[ $passed -gt 0 && $passed == "$total" ]]
+}
+
+case ${1:-} in
+    guest)
+        [[ $(/usr/sbin/sysctl -n hw.model) == VirtualMac* ]] || { echo "Expected a macOS VM" >&2; exit 1; }
+        shift
+        test_ui "$@"
+        exit ;;
+    submit) shift ;;
+    --help) usage; exit 0 ;;
+    *) usage >&2; exit 2 ;;
+esac
+if [[ ${1:-} == --help ]]; then usage; exit 0; fi
+runner=${ALLMYRAM_UI_RUNNER:-}
+if [[ -z $runner ]]; then
+    runner=$(git config --local --get allmyram.uiRunner) || runner=
+fi
+if [[ -z $runner ]]; then
+    echo "Choose a macOS runner with ALLMYRAM_UI_RUNNER or git config --local allmyram.uiRunner NAME." >&2
+    exit 2
+fi
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+if [[ -n ${ALLMYRAM_CLIENT:-} ]]; then
+    client=$(command -v "$ALLMYRAM_CLIENT") || { echo "Cannot find $ALLMYRAM_CLIENT" >&2; exit 1; }
+    [[ $client == /* ]] || client=$PWD/$client
+else
+    client=$stage/allmyram
+    CGO_ENABLED=0 go build -trimpath -o "$client" ./cmd/allmyram
+fi
+config=()
+if [[ -n ${ALLMYRAM_CONFIG:-} ]]; then
+    path=$ALLMYRAM_CONFIG
+    [[ $path == /* ]] || path=$PWD/$path
+    config=(--config "$path")
+fi
+
+# The generated project and fixture binary are ignored in the developer's
+# checkout. Stage only the app in a disposable checkout with the same HEAD.
+git clone -q --local --no-checkout . "$stage/work"
+git ls-files -z --cached --others --exclude-standard -- app/macos |
+    while IFS= read -r -d '' file; do
+        if [[ -f $file || -L $file ]]; then printf '%s\0' "$file"; fi
+    done |
+    COPYFILE_DISABLE=1 tar -cf - --null -T - | tar -xf - -C "$stage/work"
+cd "$stage/work"
+export GOOS=darwin GOARCH=arm64 CGO_ENABLED=0
+prepare
+git add -f -- app/macos build
+"$client" run ${config[@]+"${config[@]}"} --runner "$runner" --target macos -- \
+    /bin/bash app/macos/UITests/run-ui guest "$@"
