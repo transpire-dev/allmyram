@@ -4,11 +4,15 @@
 import AppKit
 import SwiftUI
 
-/// Settings: the path to `allmyram`.
+/// Settings: the path to `allmyram`, and the command-line tool.
 public struct SettingsView: View {
     @Bindable var settings: SettingsModel
+    @Bindable var commandLineTool: CommandLineToolModel
 
-    public init(settings: SettingsModel) { self.settings = settings }
+    public init(settings: SettingsModel, commandLineTool: CommandLineToolModel) {
+        self.settings = settings
+        self.commandLineTool = commandLineTool
+    }
 
     public var body: some View {
         Form {
@@ -40,8 +44,30 @@ public struct SettingsView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            if commandLineTool.isShown {
+                Section("Command-Line Tool") {
+                    ForEach(commandLineTool.lines) { line in
+                        NoticeRow(line)
+                            .font(.callout)
+                    }
+                    HStack {
+                        Spacer()
+                        Button(commandLineTool.buttonTitle) {
+                            Task { await commandLineTool.installPressed() }
+                        }
+                        .disabled(!commandLineTool.canInstall)
+                    }
+                }
+                .confirmationDialog(commandLineTool.replaceQuestion ?? "", isPresented: $commandLineTool.isAskingToReplace,
+                                    titleVisibility: .visible) {
+                    Button(commandLineTool.replaceButtonTitle, role: .destructive) {
+                        Task { await commandLineTool.install(replace: true) }
+                    }
+                }
+            }
         }
         .formStyle(.grouped)
+        .task { await commandLineTool.refresh() }
         .frame(width: 540)
         .fixedSize(horizontal: false, vertical: true)
     }

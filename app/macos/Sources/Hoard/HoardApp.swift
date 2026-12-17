@@ -44,7 +44,7 @@ struct HoardApp: App {
         .commandsRemoved()
 
         Settings {
-            SettingsView(settings: delegate.model.settings)
+            SettingsView(settings: delegate.model.settings, commandLineTool: delegate.model.commandLineTool)
         }
     }
 
@@ -108,10 +108,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     override init() {
         let env = ProcessInfo.processInfo.environment
+        let bundled = AllmyramLocator.bundledCLI(in: .main)
         let settings = SettingsModel(path: UserDefaults.standard.string(forKey: Self.pathKey) ?? "",
-                                     bundled: AllmyramLocator.bundledCLI(in: .main),
+                                     bundled: bundled,
                                      environmentPATH: env["PATH"], home: NSHomeDirectory())
-        model = AppModel(store: HoardStore(), settings: settings)
+        // The command installed is always the one inside Hoard, whatever
+        // path serve runs from.
+        let commandLineTool = CommandLineToolModel(available: bundled != nil, home: NSHomeDirectory()) { check, replace in
+            guard let bundled else { throw CLILinkError("Hoard has no allmyram inside it") }
+            return try await CLILink.run(bundled, check: check, replace: replace)
+        }
+        model = AppModel(store: HoardStore(), settings: settings, commandLineTool: commandLineTool)
         super.init()
         settings.onApply = { [weak self] path in
             UserDefaults.standard.set(path, forKey: Self.pathKey)

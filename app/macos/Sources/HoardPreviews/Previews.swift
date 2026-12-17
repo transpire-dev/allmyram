@@ -202,15 +202,69 @@ struct Previews {
             scenes.append(Scene(name: name, size: windowSize, view: AnyView(HoardWindow(model: m, clock: clock))))
         }
 
+        let none = commandLineTool(nil)
         let notFound = SettingsModel(path: "", environmentPATH: "/nonexistent", home: "/nonexistent",
                                      extraDirectories: ["/nonexistent"])
-        scenes.append(Scene(name: "settings-not-found", size: nil, view: AnyView(SettingsView(settings: notFound))))
+        scenes.append(Scene(name: "settings-not-found", size: nil,
+                            view: AnyView(SettingsView(settings: notFound, commandLineTool: none))))
         let badPath = SettingsModel(path: "/opt/tools/allmyram", environmentPATH: "/nonexistent", home: "/nonexistent")
-        scenes.append(Scene(name: "settings-bad-path", size: nil, view: AnyView(SettingsView(settings: badPath))))
-        let bundled = SettingsModel(path: "", bundled: URL(fileURLWithPath: "/Applications/Hoard.app/Contents/Helpers/allmyram"),
-                                    environmentPATH: "/nonexistent", home: "/nonexistent")
-        scenes.append(Scene(name: "settings-bundled", size: nil, view: AnyView(SettingsView(settings: bundled))))
+        scenes.append(Scene(name: "settings-bad-path", size: nil,
+                            view: AnyView(SettingsView(settings: badPath, commandLineTool: none))))
+
+        // An executable that is on every Mac stands in for the allmyram
+        // inside Hoard, so the path line says it is found.
+        func bundled() -> SettingsModel {
+            SettingsModel(path: "", bundled: URL(fileURLWithPath: "/bin/sh"), environmentPATH: "/nonexistent", home: "/nonexistent")
+        }
+        let link = previewHome + "/.local/bin/allmyram"
+        let inHoard = "/Applications/Hoard.app/Contents/Helpers/allmyram"
+        func state(_ installed: CLILinkState.Installed = .init(kind: "link", pointsTo: inHoard, version: "v0.1.3"),
+                   linksHere: Bool = true, onPath: Bool? = true, reason: String = "",
+                   shadows: [CLILinkState.Shadow] = [], error: String = "") -> Result<CLILinkState, CLILinkError> {
+            .success(CLILinkState(path: link, selfPath: inHoard, selfVersion: "v0.1.3", installed: installed, linksHere: linksHere,
+                                  onPath: onPath, pathUnknownReason: reason, shadowedBy: shadows, changed: false, error: error))
+        }
+        let cliStates: [(String, Result<CLILinkState, CLILinkError>)] = [
+            ("bundled", state()),
+            ("cli-none", state(.init(kind: "none"), linksHere: false)),
+            ("cli-broken", state(.init(kind: "broken", pointsTo: previewHome + "/Downloads/Hoard.app/Contents/Helpers/allmyram"),
+                                 linksHere: false)),
+            ("cli-other-link", state(.init(kind: "link", pointsTo: previewHome + "/src/allmyram/allmyram", version: "v0.1.2"),
+                                     linksHere: false)),
+            ("cli-file", state(.init(kind: "file", version: "v0.1.2"), linksHere: false)),
+            ("cli-shadowed", state(shadows: [.init(path: "/usr/local/bin/allmyram", version: "v0.1.2")])),
+            ("cli-not-on-path", state(onPath: false)),
+            ("cli-path-unknown", state(onPath: nil, reason: "the login shell /bin/zsh did not answer within 5s")),
+            ("cli-refused", state(.init(kind: "none"), linksHere: false,
+                                  error: "Hoard is running from a temporary location macOS made because it was opened from Downloads or a disk image; move Hoard to Applications first, then open it from there")),
+            ("cli-failed", .failure(CLILinkError("allmyram link-cli exited with status 3"))),
+        ]
+        for (name, answer) in cliStates {
+            scenes.append(Scene(name: "settings-\(name)", size: nil,
+                                view: AnyView(SettingsView(settings: bundled(), commandLineTool: commandLineTool(answer)))))
+        }
         return scenes
+    }
+
+    /// The home of the made-up owner, shown as `~`.
+    static let previewHome = "/Users/someone"
+
+    /// The command-line tool section answering `answer`, or not shown for
+    /// nil. It is answered before the scene is measured, so the scene is
+    /// drawn at its full height.
+    static func commandLineTool(_ answer: Result<CLILinkState, CLILinkError>?) -> CommandLineToolModel {
+        let m = CommandLineToolModel(available: answer != nil, home: previewHome) { _, _ in
+            guard let answer else { throw CLILinkError("no allmyram inside Hoard") }
+            return try answer.get()
+        }
+        guard answer != nil else { return m }
+        Task { await m.refresh() }
+        let deadline = Date().addingTimeInterval(5)
+        while m.lines.isEmpty || m.isWorking {
+            guard Date() < deadline else { fatalError("the command-line tool preview did not answer") }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        return m
     }
 
     static func appModel(_ store: HoardStore, actions: FixedActions? = nil) -> AppModel {

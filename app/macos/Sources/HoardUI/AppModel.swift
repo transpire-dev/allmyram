@@ -28,6 +28,8 @@ public final class AppModel {
     public var notFound: String?
     public let runs: RunsModel
     public let settings: SettingsModel
+    /// Settings' command-line tool section.
+    public let commandLineTool: CommandLineToolModel
     /// Which tab the window shows.
     public var tab: WindowTab = .runs
     /// Whether the Runs tab's detail inspector is shown.
@@ -39,10 +41,15 @@ public final class AppModel {
     }
 
     /// `actions`, when given, stands in for the client of the running
-    /// `serve`, as for previews and tests.
-    public init(store: HoardStore, settings: SettingsModel, actions: (@MainActor () -> (any RunActions)?)? = nil) {
+    /// `serve`, as for previews and tests. With no `commandLineTool` the
+    /// section is not shown.
+    public init(store: HoardStore, settings: SettingsModel, commandLineTool: CommandLineToolModel? = nil,
+                actions: (@MainActor () -> (any RunActions)?)? = nil) {
         self.store = store
         self.settings = settings
+        self.commandLineTool = commandLineTool ?? CommandLineToolModel(available: false, home: "") { _, _ in
+            throw CLILinkError("no allmyram inside Hoard")
+        }
         // The closure reads self later, once init is done.
         weak var me: AppModel?
         self.runs = RunsModel(store: store, actions: actions ?? { me?.link?.client })
