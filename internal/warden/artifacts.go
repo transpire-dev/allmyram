@@ -87,12 +87,14 @@ func (s *server) doArtifacts(ctx context.Context, r ArtifactsRequest) (Artifacts
 	}
 	defer out.Close()
 	archive := r.RunID + job.ArtifactsArchiveSuffix
-	// One left by an attempt that was cut off is never a whole archive.
-	if err := out.Remove(archive); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return ArtifactsResponse{}, fmt.Errorf("warden: remove an earlier archive: %w", err)
+	removeStale := func() error {
+		if err := out.Remove(archive); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("warden: remove an earlier archive: %w", err)
+		}
+		return nil
 	}
 	if r.Discard {
-		return ArtifactsResponse{}, nil
+		return ArtifactsResponse{}, removeStale()
 	}
 	if _, err := artifacts.NewWriter(io.Discard, r.Recipient); err != nil {
 		return ArtifactsResponse{}, refuse(badRecipientDetail, err)
@@ -106,12 +108,25 @@ func (s *server) doArtifacts(ctx context.Context, r ArtifactsRequest) (Artifacts
 	// there: O_NOFOLLOW refuses it.
 	dirFD, err := unix.Open(filepath.Join(root, name), unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if errors.Is(err, unix.ENOENT) {
-		return ArtifactsResponse{}, nil
+		// In the VM an archive with no directory beside it is one an
+		// earlier call finished: that call removed the directory only
+		// after it closed the archive. A runner that lost the answer must
+		// not read the second answer as no artifacts.
+		if s.cfg.InRunnerVM {
+			if _, serr := out.Lstat(archive); serr == nil {
+				return ArtifactsResponse{}, fmt.Errorf("warden: run %s: artifacts already archived", r.RunID)
+			}
+		}
+		return ArtifactsResponse{}, removeStale()
 	}
 	if err != nil {
 		return ArtifactsResponse{}, fmt.Errorf("warden: open the artifacts directory: %w", err)
 	}
 	defer unix.Close(dirFD)
+	// One left by an attempt that was cut off is never a whole archive.
+	if err := removeStale(); err != nil {
+		return ArtifactsResponse{}, err
+	}
 
 	f, err := out.OpenFile(archive, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o640)
 	if err != nil {

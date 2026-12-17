@@ -484,3 +484,56 @@ func TestArchiveReplacesStaleOutput(t *testing.T) {
 		assertNoArchive(t, cfg, r.RunID)
 	}
 }
+
+// In the runner's VM a second call, after one that archived and removed the
+// directory, keeps the finished archive and says it was archived already,
+// rather than answer as a run with no artifacts.
+func TestVMArchiveTwiceKeepsArchive(t *testing.T) {
+	cfg, _ := vmConfig(t)
+	client := startFakeServer(t, cfg, newFakeCRI(false), nil)
+	k := newLaptopKey(t)
+	run := job.NewRunID()
+	writeTestFile(t, filepath.Join(newArtifactsDir(t, cfg, run), "out.txt"), "hi\n", 0o644)
+	if resp, err := requestArtifacts(t, client, ArtifactsRequest{RunID: run, Recipient: k.recipient}); err != nil || resp.Files != 1 {
+		t.Fatalf("first Artifacts = %+v, %v; want one file", resp, err)
+	}
+	resp, err := requestArtifacts(t, client, ArtifactsRequest{RunID: run, Recipient: k.recipient})
+	if err == nil || !strings.Contains(err.Error(), "artifacts already archived") {
+		t.Errorf("second Artifacts = %+v, %v; want an error saying they were archived already", resp, err)
+	}
+	if got, want := unpackArchive(t, cfg, run, k), map[string]string{"out.txt": "hi\n"}; !maps.Equal(got, want) {
+		t.Errorf("unpacked %v, want %v", got, want)
+	}
+}
+
+// A link in place of the run's artifacts directory is never followed: the
+// call fails and writes nothing; in the VM the link itself goes.
+func TestArchiveRefusesLinkedDir(t *testing.T) {
+	for _, inVM := range []bool{false, true} {
+		cfg, _ := testConfig(t)
+		cfg.InRunnerVM = inVM
+		client := startFakeServer(t, cfg, newFakeCRI(false), nil)
+		outside := t.TempDir()
+		writeTestFile(t, filepath.Join(outside, "secret"), "outside", 0o644)
+		run := job.NewRunID()
+		root := cfg.StagingRoot
+		if inVM {
+			root = cfg.WorkspaceRoot
+		}
+		link := filepath.Join(root, run+job.ArtifactsStagingSuffix)
+		if err := os.Symlink(outside, link); err != nil {
+			t.Fatal(err)
+		}
+		resp, err := requestArtifacts(t, client, ArtifactsRequest{RunID: run, Recipient: newLaptopKey(t).recipient})
+		if err == nil {
+			t.Errorf("in VM %v: Artifacts = %+v; want an error", inVM, resp)
+		}
+		assertNoArchive(t, cfg, run)
+		if _, err := os.Lstat(link); inVM != errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("in VM %v: link lstat err %v; want it removed only in the VM", inVM, err)
+		}
+		if _, err := os.Stat(filepath.Join(outside, "secret")); err != nil {
+			t.Errorf("in VM %v: the link's target was touched: %v", inVM, err)
+		}
+	}
+}
