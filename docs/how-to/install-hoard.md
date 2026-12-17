@@ -6,22 +6,27 @@ signed, notarized zip. It also carries its own copy of `allmyram`, so it
 runs with nothing else installed, and it can put that copy on your `PATH`
 for Terminal.
 
-You need an Apple-silicon Mac, and a laptop [set up](set-up-the-laptop.md)
-with `allmyram init`. Hoard shows what the laptop's `allmyram serve` shows.
+You need an Apple-silicon Mac. Hoard shows what the laptop's `allmyram
+serve` shows, so it has runs to show once the laptop is [set
+up](set-up-the-laptop.md) with `allmyram init`. You can install Hoard first
+and use its command-line tool for `allmyram init` and the rest of the set-up.
 
 ## Install
 
 1. Download `Hoard-vX.Y.Z.zip` from the newest `vX.Y.Z` release on the
    [releases page](https://github.com/transpire-dev/allmyram/releases). A
-   browser is fine: the app is signed and notarized, so macOS opens it
-   without a warning. To check the download first, use the `SHA512SUMS` file
-   from the release with `shasum -a 512 -c SHA512SUMS --ignore-missing`, and
+   browser is fine: the app is signed and notarized, so the first time you
+   open it macOS only asks you once to confirm opening an app downloaded
+   from the Internet, and gives no other warning. To check the download
+   first, use the `SHA512SUMS` file from the release with
+   `shasum -a 512 -c SHA512SUMS --ignore-missing`, and
    `gh attestation verify Hoard-vX.Y.Z.zip --repo transpire-dev/allmyram`.
 
 2. Open the zip, which unpacks `Hoard.app`, and move it to your
    Applications folder. Do this before you open it. If you open it from
    Downloads, macOS runs a temporary copy that moves away on the next
-   launch, and the command-line tool you install below would break.
+   launch, and Hoard refuses to install the command-line tool below from
+   it; move Hoard to Applications and open it from there.
 
 3. Open Hoard. A menu bar item appears, and the window opens.
 
@@ -53,9 +58,16 @@ Applications, the command is upgraded too. If you move the app, Settings says
 the link points to an app that has moved; choose Install Command-Line Tool
 again.
 
-If Settings says `~/.local/bin` is not on your PATH, add it in your shell's
-configuration, for example `export PATH="$HOME/.local/bin:$PATH"` in
-`~/.zshrc`. [`allmyram link-cli`](../reference/link-cli.md) is the command
+If Settings says `~/.local/bin` is not on your PATH, add it where your login
+shell reads it, since Hoard asks a login shell for the PATH:
+
+- zsh, the macOS default: add `export PATH="$HOME/.local/bin:$PATH"` to
+  `~/.zprofile`.
+- bash: add the same line to `~/.bash_profile`.
+- fish: run `fish_add_path ~/.local/bin` once.
+
+Then close Settings and open it again to see the change.
+[`allmyram link-cli`](../reference/link-cli.md) is the command
 behind the button, if you prefer a terminal.
 
 ## If Hoard says another allmyram comes first
@@ -71,8 +83,9 @@ sudo rm /usr/local/bin/allmyram
 ```
 
 Run what Settings shows, then open a new Terminal window. Make sure that
-copy is only yours to remove; a Mac runner or sink keeps its own copy under
-`~/Library/Application Support/allmyram/bin` and is unaffected.
+copy is only yours to remove. A Mac runner keeps its own copy under
+`~/Library/Application Support/allmyram/bin`, and a Mac sink under
+`~/Library/Application Support/allmyram-sink/bin`; neither is affected.
 
 ## Upgrade
 

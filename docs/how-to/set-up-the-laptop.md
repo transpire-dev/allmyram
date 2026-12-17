@@ -22,9 +22,9 @@ page](https://github.com/transpire-dev/allmyram/releases). The
 below, put the release's version in place of `vX.Y.Z`.
 
 The easiest way on a Mac is the Hoard app: [install
-Hoard](install-hoard.md), and its Settings has an Install Command-Line Tool
-button that puts `allmyram` on your `PATH`. Skip the rest of this section if
-you do. To install the binary alone, follow the steps below.
+Hoard](install-hoard.md), which needs nothing set up first, and its Settings
+has an Install Command-Line Tool button that puts `allmyram` on your `PATH`.
+Skip the rest of this section if you do. To install the binary alone, follow the steps below.
 
 1. Make a directory for the release and download the darwin/arm64 tarball
    and `SHA512SUMS` into it with `gh` or `curl`. The darwin binary is signed

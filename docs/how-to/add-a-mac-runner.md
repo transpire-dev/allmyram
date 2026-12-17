@@ -203,10 +203,10 @@ and starts the agent again. The darwin `allmyram` is signed as
 `org.allmyram.allmyram` from the first release that carries Hoard. macOS
 ties the Local Network allowance to the signing identity, so after the first
 signed upgrade the runner may have lost it: check the list as in step 7 of
-[Steps](#steps), and allow the runner again if it is off or missing. The runner then recreates the VM from the
-cached image, which downloads nothing unless the new release pins a new
-image. The job data disk is kept. A sink on this Mac keeps its own copy of
-`allmyram`, which this leaves alone;
+[Steps](#steps), and allow the runner again if it is off or missing. The
+runner then recreates the VM from the cached image, which downloads nothing
+unless the new release pins a new image. The job data disk is kept. A sink
+on this Mac keeps its own copy of `allmyram`, which this leaves alone;
 [upgrade it](collect-telemetry-with-a-sink.md#upgrade-the-sink-on-a-mac)
 with its own install.
 

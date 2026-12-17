@@ -37,27 +37,42 @@ gh workflow run release.yml --repo transpire-dev/allmyram --ref main
 gh run list --repo transpire-dev/allmyram --workflow release.yml --limit 1
 ```
 
-The rehearsal builds the app as version 0.0.0, signs it, has Apple notarize
+The rehearsal builds the app as version 0.0.0 (the CLI keeps Go's
+pseudo-version), signs it, has Apple notarize
 it as for a release, and leaves a `final` artifact on the run: the zip
 `Hoard-rehearsal-<short sha>.zip` and the signed `allmyram`. The run stops
 at `sign` and again at `notarize` until you approve them (see [Approve the
 signing](#approve-the-signing)).
 
-To check the result, download the artifact on a Mac other than the one that
-built it:
+To check the result, use a Mac other than the one that built it, and
+download with a browser, as an owner would, so that macOS quarantines the
+download and Gatekeeper checks it:
+
+1. Open the run's page on GitHub in Safari and download the `final`
+   artifact from its Artifacts list.
+2. Unzip it, if Safari has not already, then unzip the
+   `Hoard-rehearsal-<short sha>.zip` inside, and move `Hoard.app` to
+   Applications.
+3. Open Hoard. macOS should ask once to confirm opening an app downloaded
+   from the Internet, naming the developer, Transpire LLC. It must not say
+   that it cannot check the app for malicious software.
+4. Hoard should start its own `allmyram`, and its Settings button should
+   install the command.
+
+To try the signed `allmyram` alone in Terminal, `gh` is quicker; it does not
+quarantine, so it checks the signature but not Gatekeeper:
 
 ```sh
 gh run download RUN_ID --repo transpire-dev/allmyram --name final
 chmod +x allmyram
+codesign --verify --strict --verbose=2 allmyram
 ```
 
 The `chmod` is needed because a workflow artifact loses the executable
-bit. Then open the zip and Hoard, as in [Install Hoard](install-hoard.md).
-Hoard should open with no warning and start its own `allmyram`, and its
-Settings button should install the command.
+bit.
 
 To rehearse a failure, start the run with the box `bad_notary_key` ticked
-(`gh workflow run release.yml --ref main -f bad_notary_key=true`). `sign`
+(`gh workflow run release.yml --repo transpire-dev/allmyram --ref main -f bad_notary_key=true`). `sign`
 then submits with a notary key ID that does not exist, so the run must stop
 at `sign`, and nothing may reach `notarize` or `final`.
 
@@ -183,6 +198,19 @@ keeps working after, but the workflow can't sign with an expired
 certificate. Before it ends, make a new Developer ID Application certificate
 for Transpire LLC, replace the `release` environment's signing secrets with
 it, and rehearse.
+
+Set the secrets from your own terminal, so that none of them passes through
+a chat, a log or your shell history. Export the certificate with its key as
+a `.p12`; `gh` asks for the password at its prompt:
+
+```sh
+base64 -i DeveloperID.p12 | gh secret set DEVELOPER_ID_P12 --env release -R transpire-dev/allmyram
+gh secret set DEVELOPER_ID_P12_PASSWORD --env release -R transpire-dev/allmyram
+gh secret set NOTARY_KEY --env release -R transpire-dev/allmyram < AuthKey_KEYID.p8
+```
+
+The last line is needed only if the App Store Connect API key is renewed as
+well.
 
 ## If the release fails
 
