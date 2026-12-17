@@ -120,7 +120,7 @@ import Testing
         let m = await Self.model(Self.state(onPath: false))
         #expect(m.lines.count == 2)
         #expect(m.lines.last == NoticeLine(Mark(Symbols.attention, .attention), "~/.local/bin is not on your PATH",
-                                           detail: "Add it in your shell's configuration to run allmyram in Terminal."))
+                                           detail: "Add it to your PATH in ~/.zprofile (zsh) or with fish_add_path (fish), then reopen Settings."))
     }
 
     @Test func pathUnknown() async {
@@ -145,7 +145,34 @@ import Testing
         await m.refresh()
         #expect(m.lines == [NoticeLine(Mark(Symbols.wrong, .wrong), "Could not run allmyram link-cli",
                                        detail: "allmyram link-cli exited with status 3")])
+        // link-cli refuses to replace a file without --replace, so trying
+        // again is safe.
+        #expect(m.canInstall)
+    }
+
+    @Test func installCanBeRetriedAfterItFails() async {
+        let calls = Calls()
+        let fails = Mutex(true)
+        let m = CommandLineToolModel(available: true, home: Self.home) { check, replace in
+            calls.list.withLock { $0.append([check, replace]) }
+            if fails.withLock({ $0 }) { throw CLILinkError("allmyram link-cli did not finish within 30 seconds") }
+            return Self.state()
+        }
+        await m.install(replace: false)
+        #expect(m.canInstall)
+        fails.withLock { $0 = false }
+        await m.installPressed()
+        #expect(calls.all == [[false, false], [false, false]])
+        #expect(m.lines.first?.mark.symbol == Symbols.allWell)
         #expect(!m.canInstall)
+    }
+
+    @Test func aShadowPathWithASpaceIsQuoted() async {
+        let m = await Self.model(Self.state(shadows: [.init(path: "/Users/someone/My Tools/allmyram", version: "v0.1.2"),
+                                                      .init(path: "/opt/it's here/allmyram", version: "v0.1.1")]))
+        // The ~ stays outside the quotes, where the shell expands it.
+        #expect(m.lines[1].detail == "Remove it with: rm ~/'My Tools/allmyram'")
+        #expect(m.lines[2].detail == #"Remove it with: sudo rm '/opt/it'\''s here/allmyram'"#)
     }
 
     @Test func homeItselfIsATilde() async {

@@ -49,7 +49,9 @@ public final class CommandLineToolModel {
                 let shown = tilde(sh.path)
                 let version = sh.version == Self.unknownVersion ? "version unknown" : sh.version
                 // One in the owner's home is the owner's to remove.
-                let remove = shown.hasPrefix("~") ? "rm \(shown)" : "sudo rm \(sh.path)"
+                let remove = shown.hasPrefix("~/")
+                    ? "rm ~/" + Self.shellQuoted(String(shown.dropFirst(2)))
+                    : "sudo rm " + Self.shellQuoted(sh.path)
                 lines.append(NoticeLine(Mark(Symbols.attention, .attention), "\(shown) (\(version)) comes first on your PATH",
                                         detail: "Remove it with: \(remove)"))
             }
@@ -58,7 +60,7 @@ public final class CommandLineToolModel {
             case false?:
                 let dir = tilde((s.path as NSString).deletingLastPathComponent)
                 lines.append(NoticeLine(Mark(Symbols.attention, .attention), "\(dir) is not on your PATH",
-                                        detail: "Add it in your shell's configuration to run allmyram in Terminal."))
+                                        detail: "Add it to your PATH in ~/.zprofile (zsh) or with fish_add_path (fish), then reopen Settings."))
             case nil:
                 lines.append(NoticeLine(Mark(Symbols.unknown, .neutral), "Hoard could not read your shell's PATH",
                                         detail: s.pathUnknownReason.isEmpty ? nil : s.pathUnknownReason))
@@ -68,10 +70,16 @@ public final class CommandLineToolModel {
     }
 
     /// Install is offered once the state is known and the link is not
-    /// already to Hoard's `allmyram`.
+    /// already to Hoard's `allmyram`, and again after link-cli could not be
+    /// run: it refuses to replace a regular file without `--replace`, so
+    /// trying blind is safe.
     public var canInstall: Bool {
-        guard available, !isWorking, case .success(let s)? = result else { return false }
-        return !s.linksHere
+        guard available, !isWorking else { return false }
+        switch result {
+        case nil: return false
+        case .failure: return true
+        case .success(let s): return !s.linksHere
+        }
     }
 
     /// Asked before installing over a regular file, which a link would
@@ -151,6 +159,14 @@ public final class CommandLineToolModel {
     }
 
     private func tilde(_ path: String) -> String { Self.tilde(path, home: home) }
+
+    /// `word` as a shell word: as it is when it is only letters, digits and
+    /// `/._-`, otherwise in single quotes, each `'` in it written `'\''`.
+    static func shellQuoted(_ word: String) -> String {
+        let plain = Set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/._-")
+        if !word.isEmpty && word.allSatisfy(plain.contains) { return word }
+        return "'" + word.replacingOccurrences(of: "'", with: #"'\''"#) + "'"
+    }
 
     /// `path` with the home directory shown as `~`.
     static func tilde(_ path: String, home: String) -> String {

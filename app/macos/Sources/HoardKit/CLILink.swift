@@ -83,14 +83,14 @@ public enum CLILink {
     /// `error` set; anything else but a state with exit 0 throws, with the
     /// last line the command wrote on stderr.
     public static func run(_ cli: URL, check: Bool, replace: Bool) async throws -> CLILinkState {
-        try await run(cli, check: check, replace: replace, extraArguments: [], timeout: .seconds(15))
+        try await run(cli, check: check, replace: replace, extraArguments: [], timeout: .seconds(30))
     }
 
     /// `run`, with more arguments, the child's environment (nil for this
     /// process's) and how long it may take: link-cli limits each command
-    /// it runs to 5 s, and runs a few.
+    /// it runs to 5 s, and runs a few, one for each shadowing `allmyram`.
     static func run(_ cli: URL, check: Bool, replace: Bool, extraArguments: [String] = [],
-                    environment: [String: String]? = nil, timeout: Duration = .seconds(15)) async throws -> CLILinkState {
+                    environment: [String: String]? = nil, timeout: Duration = .seconds(30)) async throws -> CLILinkState {
         var args = ["link-cli", "--json"]
         if check { args.append("--check") }
         if replace { args.append("--replace") }
