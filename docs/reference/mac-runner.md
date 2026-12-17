@@ -210,7 +210,13 @@ reach from the same network](../how-to/add-a-mac-runner.md#the-runner-is-slow-to
 
 ## Native macOS jobs
 
-Experimental. One runner process and name handle both Linux and macOS.
+A runner installed with `--macos-only` accepts only `--target macos` jobs.
+It requires no Lima installation, Linux images or Linux warm-up. A Linux
+submission is refused, even when there is no native job running.
+
+With both job types enabled, the following admission rules apply.
+
+One runner process and name handle both Linux and macOS.
 Linux remains the default. To select a native guest from the laptop, use
 a client and runner with native job support.
 

@@ -80,6 +80,16 @@ func serveRunner(ctx context.Context, configPath string, proxyLog io.Writer) err
 	if cfg.Backend == runner.BackendLima {
 		return serveLimaRunner(ctx, configPath, cfg, id)
 	}
+	if cfg.Backend == runner.BackendMacOS {
+		native, err := prepareNative(ctx, cfg)
+		if err != nil {
+			return err
+		}
+		if native == nil {
+			return errors.New("macOS-only runner requires Tart")
+		}
+		return serveMacRunner(ctx, cfg, id, runner.New(cfg, nil), native, nil)
+	}
 	proxyAddr, err := netip.ParseAddrPort(cfg.ProxyListen)
 	if err != nil {
 		return fmt.Errorf("proxy_listen: %w", err)
@@ -357,6 +367,7 @@ const downloadTimeout = 30 * time.Minute
 const (
 	vmImageDownloadingMsg = "downloading the VM image"
 	vmImageReadyMsg       = "VM image ready"
+	nativeReadyMsg        = "native macOS runner ready"
 )
 
 // httpFetch GETs rawURL and returns the body of a 200; any other status is
@@ -478,8 +489,13 @@ func serveLimaRunner(ctx context.Context, configPath string, cfg runner.Config, 
 		return err
 	}
 
-	sinkRecord := runner.LoadSinkRecord(cfg, slog.Default())
 	r = runner.New(cfg, backend)
+	return serveMacRunner(ctx, cfg, id, r, native, backend)
+}
+
+// A native-only runner has no Linux VM to prepare, warm or probe.
+func serveMacRunner(ctx context.Context, cfg runner.Config, id runnerIdentity, r *runner.Runner, native runner.NativeBackend, linux warmer) error {
+	sinkRecord := runner.LoadSinkRecord(cfg, slog.Default())
 	if native != nil {
 		if err := r.EnableMacOS(native); err != nil {
 			r.Close()
@@ -505,22 +521,20 @@ func serveLimaRunner(ctx context.Context, configPath string, cfg runner.Config, 
 	if err := r.Reconcile(ctx); err != nil {
 		return fmt.Errorf("reconcile runs left from before the restart: %w", err)
 	}
-	// The gate is open from the start: the backend admits a run only into a
-	// VM that has passed the egress self-check since it last started, which
-	// replaces the gate's refusal. A gate closed until the first check would
-	// refuse the very run whose Create starts the VM and checks it.
-	r.SetEgressReady(true)
-
-	// Every runner runs the egress self-check when it starts. Clients are
-	// served meanwhile: their runs wait in the backend for the check. On the
-	// way out the warm-up is cancelled and waited for before r.Close and the
-	// VM's stop above.
-	warmCtx, cancelWarm := context.WithCancel(ctx)
-	waitWarm := warmInBackground(warmCtx, backend, slog.Default())
-	defer func() { cancelWarm(); waitWarm() }()
+	// Lima checks egress on each boot. A native guest checks its own
+	// isolation before it receives a snapshot and never opens the Linux gate.
+	if linux != nil {
+		r.SetEgressReady(true)
+		warmCtx, cancelWarm := context.WithCancel(ctx)
+		waitWarm := warmInBackground(warmCtx, linux, slog.Default())
+		defer func() { cancelWarm(); waitWarm() }()
+	}
 
 	if err := listenForClients(ctx, lnCtx, cfg, r, id, tel, sinkRecord); err != nil {
 		return err
+	}
+	if linux == nil {
+		slog.Info(nativeReadyMsg)
 	}
 	<-ctx.Done()
 	return nil

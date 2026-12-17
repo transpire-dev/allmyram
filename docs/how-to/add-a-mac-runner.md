@@ -326,6 +326,23 @@ workspaces and caches, so delete it and let the runner make a blank one.
     launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/name.allmyram.runner.plist
     ```
 
+## Install a macOS-only runner
+
+To run only native macOS jobs, skip the Lima prerequisite. Install Tart
+and prepare the private `base` using step 1 in the next section. Follow
+the invite and fingerprint steps above. In place of the Linux install
+command use this command on the Mac.
+
+```sh
+dist/darwin-arm64/allmyram install --macos-only --tart "$(command -v tart)" --name macbook --join
+```
+
+The installer waits for the native listener. No guest boots until the
+first native job. Use a client with `--target macos` support. The runner
+keeps this setting on reinstall. To enable Linux later, reinstall with
+`--macos-only=false` and supply `--limactl` as above. The native-only
+mode requires Tart.
+
 ## Enable offline macOS jobs on an existing runner
 
 Use an Apple silicon Mac with a working Linux runner. Finish any jobs

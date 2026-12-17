@@ -23,7 +23,7 @@ import (
 // TestSubmitTart requires a dedicated, disposable state directory holding
 // a stopped tart/vms/base. Never point this at a running runner's state.
 func TestSubmitTart(t *testing.T) {
-	testNativeSubmission(t, "", []string{"/bin/bash", "-ec", `cat input; echo "$1" >&2; exit 1`, "test", "literal $HOME; *"}, 1, "from snapshot\n", "literal $HOME; *\n")
+	testNativeSubmission(t, BackendLima, "", []string{"/bin/bash", "-ec", `cat input; echo "$1" >&2; exit 1`, "test", "literal $HOME; *"}, 1, "from snapshot\n", "literal $HOME; *\n")
 }
 
 // TestSubmitTartUI consumes the offline project from spike/macos-desktop/pack.
@@ -32,7 +32,7 @@ func TestSubmitTartUI(t *testing.T) {
 	if archive == "" {
 		t.Skip("set ALLMYRAM_TEST_DESKTOP to the packed desktop probe")
 	}
-	testNativeSubmission(t, archive, []string{"/bin/bash", "-ec", `
+	testNativeSubmission(t, BackendLima, archive, []string{"/bin/bash", "-ec", `
 tar -xzf desktop.tar.gz
 if ! ./probe test > build.log 2>&1; then cat build.log >&2; exit 1; fi
 grep -Ev "IDELaunchParametersSnapshot: (debugger version lookup failed for path .*: noURL|no debugger version)$|IDETestOperationsObserverDebug:|^Testing started$|^$" build.log >&2 || [[ $? == 1 ]]
@@ -43,9 +43,14 @@ plutil -extract passedTests raw summary.json
 }
 
 func TestSubmitTartCancel(t *testing.T) {
-	testNativeSubmission(t, "", []string{"/bin/bash", "-ec", "echo started; sleep 90; echo finished"}, -1, "started\n", "")
+	testNativeSubmission(t, BackendLima, "", []string{"/bin/bash", "-ec", "echo started; sleep 90; echo finished"}, -1, "started\n", "")
 }
-func testNativeSubmission(t *testing.T, archive string, argv []string, exit int, stdout, stderr string) {
+
+func TestSubmitTartMacOSOnly(t *testing.T) {
+	testNativeSubmission(t, BackendMacOS, "", []string{"/usr/bin/uname", "-s"}, 0, "Darwin\n", "")
+}
+
+func testNativeSubmission(t *testing.T, backend, archive string, argv []string, exit int, stdout, stderr string) {
 	tart, state := os.Getenv("ALLMYRAM_TEST_TART"), os.Getenv("ALLMYRAM_TEST_STATE")
 	if tart == "" && state == "" {
 		t.Skip("set ALLMYRAM_TEST_TART and ALLMYRAM_TEST_STATE for a disposable Tart runner")
@@ -53,25 +58,29 @@ func testNativeSubmission(t *testing.T, archive string, argv []string, exit int,
 	if !filepath.IsAbs(tart) || !filepath.IsAbs(state) {
 		t.Fatal("both test paths must be absolute")
 	}
-	limactl, err := exec.LookPath("limactl")
-	if err != nil {
-		t.Fatal(err)
+	cfg := Config{Backend: backend, StateDir: state, RepoDir: t.TempDir(), StagingRoot: filepath.Join(state, "macos-staging"), DefaultTimeLimit: 5 * time.Minute}
+	var linux Backend
+	if backend == BackendLima {
+		limactl, err := exec.LookPath("limactl")
+		if err != nil {
+			t.Fatal(err)
+		}
+		home, err := os.MkdirTemp("/private/tmp", "amr-lima-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer os.RemoveAll(home)
+		share := filepath.Join(home, "share")
+		cfg.StagingRoot = filepath.Join(share, "staging")
+		if err := os.MkdirAll(cfg.StagingRoot, 0700); err != nil {
+			t.Fatal(err)
+		}
+		vm, err := limavm.New(limavm.Config{Limactl: limactl, Home: filepath.Join(home, "lima"), ShareDir: share, BinDir: filepath.Join(home, "bin"), Image: vmimage.Raw(home), ImageSHA512: vmimage.SHA512, CPUs: 4, Memory: "8GiB"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		linux = limavm.NewBackend(vm, warden.Client{Socket: vm.WardenSocket()}, nil, time.Minute, share, limavm.GuestShare)
 	}
-	home, err := os.MkdirTemp("/private/tmp", "amr-lima-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer os.RemoveAll(home)
-	share := filepath.Join(home, "share")
-	cfg := Config{Backend: BackendLima, StateDir: state, RepoDir: t.TempDir(), StagingRoot: filepath.Join(share, "staging"), DefaultTimeLimit: 5 * time.Minute}
-	if err := os.MkdirAll(cfg.StagingRoot, 0700); err != nil {
-		t.Fatal(err)
-	}
-	vm, err := limavm.New(limavm.Config{Limactl: limactl, Home: filepath.Join(home, "lima"), ShareDir: share, BinDir: filepath.Join(home, "bin"), Image: vmimage.Raw(home), ImageSHA512: vmimage.SHA512, CPUs: 4, Memory: "8GiB"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	linux := limavm.NewBackend(vm, warden.Client{Socket: vm.WardenSocket()}, nil, time.Minute, share, limavm.GuestShare)
 	native, err := tartvm.New(t.Context(), tart, state)
 	if err != nil {
 		t.Fatal(err)
@@ -96,12 +105,14 @@ func testNativeSubmission(t *testing.T, archive string, argv []string, exit int,
 		if _, err := os.Stat(filepath.Join(r.nativeRoot(), id, "input")); err != nil {
 			t.Error(err)
 		}
-		if _, err := os.Stat(filepath.Join(cfg.StagingRoot, id)); !os.IsNotExist(err) {
-			t.Errorf("native job reached Lima staging: %v", err)
+		if backend == BackendLima {
+			if _, err := os.Stat(filepath.Join(cfg.StagingRoot, id)); !os.IsNotExist(err) {
+				t.Errorf("native job reached Lima staging: %v", err)
+			}
 		}
-		if err := linux.Pause(t.Context()); err == nil {
+		if err := r.reserveNative(t.Context()); err == nil {
 			t.Error("second VM reservation succeeded before teardown")
-			linux.Resume()
+			r.releaseNative()
 		}
 	}
 	id, err := r.Submit(t.Context(), req)
@@ -165,10 +176,10 @@ func testNativeSubmission(t *testing.T, archive string, argv []string, exit int,
 	if _, err := os.Stat(filepath.Join(r.nativeRoot(), id)); !os.IsNotExist(err) {
 		t.Fatalf("staged workspace remains: %v", err)
 	}
-	if err := linux.Pause(t.Context()); err != nil {
+	if err := r.reserveNative(t.Context()); err != nil {
 		t.Fatalf("Lima still paused after teardown: %v", err)
 	}
-	linux.Resume()
+	r.releaseNative()
 }
 
 // Leave a stopped clone behind as a process interrupted between stop and
