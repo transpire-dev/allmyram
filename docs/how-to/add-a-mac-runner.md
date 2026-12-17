@@ -41,7 +41,7 @@ release and `just build-darwin` carry inside it.
    on the [releases page](https://github.com/transpire-dev/allmyram/releases)
    into it, with the release's version in place of `vX.Y.Z`. Use `gh` or
    `curl`, not a browser: macOS quarantines a file a browser downloads, and
-   the release's binary is unsigned, so macOS then refuses to run it.
+   a quarantined binary can be refused even though it is signed.
 
     ```sh
     mkdir allmyram-vX.Y.Z && cd allmyram-vX.Y.Z
@@ -199,7 +199,11 @@ allmyram-vX.Y.Z-darwin-arm64/allmyram install
 ```
 
 It stops the agent, which stops the VM, copies the new binary into place
-and starts the agent again. The runner then recreates the VM from the
+and starts the agent again. The darwin `allmyram` is signed as
+`org.allmyram.allmyram` from the first release that carries Hoard. macOS
+ties the Local Network allowance to the signing identity, so after the first
+signed upgrade the runner may have lost it: check the list as in step 7 of
+[Steps](#steps), and allow the runner again if it is off or missing. The runner then recreates the VM from the
 cached image, which downloads nothing unless the new release pins a new
 image. The job data disk is kept. A sink on this Mac keeps its own copy of
 `allmyram`, which this leaves alone;
@@ -289,8 +293,13 @@ the count after allowing and restarting was 0; whether the restart was
 needed wasn't tested. Failures that remain for addresses of another machine
 in the hoard, on a network this Mac can't reach, aren't this problem.
 
-On that Mac mini the allowance was still in force after one upgrade. If the failures come back after an upgrade, check
-the Local Network list again.
+On that Mac mini the allowance was still in force after one upgrade of an
+unsigned binary. The first upgrade to a signed binary changes the signing
+identity, so allow it again then. Whether the allowance then survives later
+signed upgrades hasn't been tested. If the failures come back after an
+upgrade, check the Local Network list again
+([experiment 39](../experiments/39-mac-runner-local-network.md) has the
+evidence).
 
 ## The job data disk won't mount
 

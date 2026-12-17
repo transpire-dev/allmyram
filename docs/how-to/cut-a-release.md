@@ -1,12 +1,18 @@
 # How to cut a release
 
 A release is a `vX.Y.Z` tag on main. Pushing the tag to GitHub starts the
-release workflow (`.github/workflows/release.yml`), which builds, checks
-and publishes the binaries on the [releases
+release workflow (`.github/workflows/release.yml`), which builds, checks,
+signs and publishes the binaries and the Mac app, Hoard, on the [releases
 page](https://github.com/transpire-dev/allmyram/releases). Release builds
 happen only in GitHub Actions. You need a clean checkout of main, `gh`
 signed in to GitHub, and push access to both remotes: `github` (the public
 repository, `transpire-dev/allmyram`) and `origin`.
+
+The Mac app and the darwin `allmyram` are signed with Transpire LLC's
+Developer ID certificate, and Apple notarizes the app. The keys live in the
+repository's `release` environment on GitHub. Two jobs, `sign` and
+`notarize`, use it, and each waits for your approval, so you must be at
+GitHub twice during a release.
 
 ## Pick the version
 
@@ -19,6 +25,41 @@ While the version is 0.x:
 
 A version is used once. A pushed tag is never moved or deleted, so a
 release that fails gets the next patch version.
+
+## Rehearse first
+
+Rehearse before the first release that changes how it is built or signed,
+and whenever a key has been renewed. A rehearsal runs the whole workflow
+but publishes nothing, even if you start it on a tag:
+
+```sh
+gh workflow run release.yml --repo transpire-dev/allmyram --ref main
+gh run list --repo transpire-dev/allmyram --workflow release.yml --limit 1
+```
+
+The rehearsal builds the app as version 0.0.0, signs it, has Apple notarize
+it as for a release, and leaves a `final` artifact on the run: the zip
+`Hoard-rehearsal-<short sha>.zip` and the signed `allmyram`. The run stops
+at `sign` and again at `notarize` until you approve them (see [Approve the
+signing](#approve-the-signing)).
+
+To check the result, download the artifact on a Mac other than the one that
+built it:
+
+```sh
+gh run download RUN_ID --repo transpire-dev/allmyram --name final
+chmod +x allmyram
+```
+
+The `chmod` is needed because a workflow artifact loses the executable
+bit. Then open the zip and Hoard, as in [Install Hoard](install-hoard.md).
+Hoard should open with no warning and start its own `allmyram`, and its
+Settings button should install the command.
+
+To rehearse a failure, start the run with the box `bad_notary_key` ticked
+(`gh workflow run release.yml --ref main -f bad_notary_key=true`). `sign`
+then submits with a notary key ID that does not exist, so the run must stop
+at `sign`, and nothing may reach `notarize` or `final`.
 
 ## Steps
 
@@ -59,7 +100,8 @@ allmyram, with anything they must do before upgrading first.
     Then it makes an annotated tag, pushes it to `github` and then
     `origin`, and prints the command that finds the release run.
 
-4. Find the run and watch it:
+4. Find the run, watch it, and approve the signing when it asks (see
+   [Approve the signing](#approve-the-signing)):
 
     ```sh
     gh run list --repo transpire-dev/allmyram --workflow release.yml --limit 1
@@ -67,10 +109,11 @@ allmyram, with anything they must do before upgrading first.
     ```
 
     `RUN_ID` is the number in the list's ID column. The run vets and tests
-    the code, builds the linux/amd64 and darwin/arm64 binaries, checks that
-    each one's version is the tag, packages the tarballs and `SHA512SUMS`,
-    attests the tarballs' build provenance, and publishes the release as
-    the latest. It creates the release as a draft and publishes it only once
+    the code, builds the linux/amd64 and darwin/arm64 binaries and Hoard,
+    checks that each binary's version is the tag, signs the darwin binary
+    and the app, has Apple notarize the app and staples its ticket, packages
+    the tarballs, the app's zip and `SHA512SUMS`, attests their build
+    provenance, and publishes the release as the latest. It creates the release as a draft and publishes it only once
     every file is uploaded, so a run that fails leaves at most a draft that
     nobody else sees.
 
@@ -81,11 +124,24 @@ allmyram, with anything they must do before upgrading first.
     shasum -a 512 -c SHA512SUMS
     gh attestation verify allmyram-vX.Y.Z-linux-amd64.tar.gz --repo transpire-dev/allmyram
     gh attestation verify allmyram-vX.Y.Z-darwin-arm64.tar.gz --repo transpire-dev/allmyram
+    gh attestation verify Hoard-vX.Y.Z.zip --repo transpire-dev/allmyram
     ```
 
     The release holds `allmyram-vX.Y.Z-linux-amd64.tar.gz` (`allmyram` and
-    `allmyram-warden`), `allmyram-vX.Y.Z-darwin-arm64.tar.gz` (`allmyram`)
-    and `SHA512SUMS`. Both tarballs should check `OK` and verify.
+    `allmyram-warden`), `allmyram-vX.Y.Z-darwin-arm64.tar.gz` (`allmyram`),
+    `Hoard-vX.Y.Z.zip` and `SHA512SUMS`. All three files should check `OK`
+    and verify.
+
+    Check Apple's side of the zip too. Unzip it and ask Gatekeeper about the
+    app and the signature of the CLI inside it:
+
+    ```sh
+    unzip -q Hoard-vX.Y.Z.zip
+    spctl --assess --type execute --verbose Hoard.app
+    codesign --verify --strict --verbose=2 Hoard.app/Contents/Helpers/allmyram
+    ```
+
+    `spctl` should say `accepted` and `source=Notarized Developer ID`.
 
 6. Back in the checkout, replace the generated notes with the changelog's section:
 
@@ -98,6 +154,36 @@ runner](add-a-linux-runner.md#upgrade-a-runner), [Upgrade a Mac
 runner](add-a-mac-runner.md#upgrade-a-mac-runner) and [Upgrade the
 laptop](set-up-the-laptop.md#upgrade-the-laptop).
 
+## Approve the signing
+
+`sign` and `notarize` each stop with "Waiting" until you approve them. Open
+the run on GitHub, choose Review deployments, tick `release` and approve.
+Approve a run you started, and only one you recognize: approval hands the
+signing keys to that run's code. You are asked once for `sign`, and again
+for `notarize` after Apple has had the app for a while. Nobody else needs
+to approve, and a run you don't approve does nothing but wait.
+
+Apple usually accepts an app within minutes and sometimes takes much
+longer. `notarize` gives up after 3 hours. If it does, the submission is
+still with Apple: re-run only the failed jobs, which runs `notarize` and
+`publish` against the same submission, so nothing is signed or submitted
+twice:
+
+```sh
+gh run rerun RUN_ID --repo transpire-dev/allmyram --failed
+```
+
+You approve `notarize` again. Don't use a plain re-run for this; it would
+sign and submit again.
+
+## The certificate ends in January 2028
+
+The Developer ID certificate ends 2028-01-16. A release signed before then
+keeps working after, but the workflow can't sign with an expired
+certificate. Before it ends, make a new Developer ID Application certificate
+for Transpire LLC, replace the `release` environment's signing secrets with
+it, and rehearse.
+
 ## If the release fails
 
 The tag stays where it is. Never move or delete a pushed tag.
@@ -105,7 +191,9 @@ The tag stays where it is. Never move or delete a pushed tag.
 - If the run failed for a reason outside the code, such as a download that
   timed out, re-run it: `gh run rerun RUN_ID --repo
   transpire-dev/allmyram`. The re-run deletes the failed run's draft and
-  starts over.
+  starts over, and you approve `sign` and `notarize` again. If only
+  `notarize` timed out, use `--failed` as in [Approve the
+  signing](#approve-the-signing).
 - If the code or the workflow needs a fix, fix it on main, push main to
   GitHub, and cut the next patch version: after a failed `v0.2.5`, release
   `v0.2.6`. Rename the changelog's `v0.2.5` section to `v0.2.6` in the same

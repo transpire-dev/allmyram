@@ -274,7 +274,10 @@ allmyram-vX.Y.Z-darwin-arm64/allmyram install --role sink
 ```
 
 It stops the agent, copies the new binary into place, starts the agent
-again and waits for the sink to collect, as on a first install. The sink's
+again and waits for the sink to collect, as on a first install. The first
+signed release changes the binary's signing identity, so the sink may need
+its Local Network allowance granted again once, as for [a Mac
+runner](add-a-mac-runner.md#upgrade-a-mac-runner). The sink's
 identity and data are kept. `--role sink` is never remembered: without it,
 install upgrades this Mac's runner instead. Run it while you are logged in
 to the Mac's desktop, as for the first install: with no desktop login the

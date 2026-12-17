@@ -1,0 +1,87 @@
+# How to install Hoard
+
+Hoard is the Mac app for watching your hoard: a menu bar item and a window
+with the runs, their output and the runners. It comes in each release as a
+signed, notarized zip. It also carries its own copy of `allmyram`, so it
+runs with nothing else installed, and it can put that copy on your `PATH`
+for Terminal.
+
+You need an Apple-silicon Mac, and a laptop [set up](set-up-the-laptop.md)
+with `allmyram init`. Hoard shows what the laptop's `allmyram serve` shows.
+
+## Install
+
+1. Download `Hoard-vX.Y.Z.zip` from the newest `vX.Y.Z` release on the
+   [releases page](https://github.com/transpire-dev/allmyram/releases). A
+   browser is fine: the app is signed and notarized, so macOS opens it
+   without a warning. To check the download first, use the `SHA512SUMS` file
+   from the release with `shasum -a 512 -c SHA512SUMS --ignore-missing`, and
+   `gh attestation verify Hoard-vX.Y.Z.zip --repo transpire-dev/allmyram`.
+
+2. Open the zip, which unpacks `Hoard.app`, and move it to your
+   Applications folder. Do this before you open it. If you open it from
+   Downloads, macOS runs a temporary copy that moves away on the next
+   launch, and the command-line tool you install below would break.
+
+3. Open Hoard. A menu bar item appears, and the window opens.
+
+## Install the command-line tool
+
+Hoard runs its bundled `allmyram` unless you set a path to another one in
+Settings. To use `allmyram` in Terminal as well:
+
+1. Open Settings, and find the Command-Line Tool section. It says what is
+   at `~/.local/bin/allmyram` now, for instance that the command is not
+   installed.
+
+2. Choose Install Command-Line Tool. Hoard makes `~/.local/bin/allmyram` a
+   link to the copy inside Hoard, creating the directory if needed. When a
+   regular file is already there, Hoard says what it is and offers Replace.
+
+3. Open a new Terminal window, because a running shell doesn't see the
+   change, and check:
+
+    ```sh
+    allmyram version
+    ```
+
+    The first line is `allmyram vX.Y.Z`, the version of the Hoard you
+    installed.
+
+The link points into the app, so when you replace Hoard with a newer one in
+Applications, the command is upgraded too. If you move the app, Settings says
+the link points to an app that has moved; choose Install Command-Line Tool
+again.
+
+If Settings says `~/.local/bin` is not on your PATH, add it in your shell's
+configuration, for example `export PATH="$HOME/.local/bin:$PATH"` in
+`~/.zshrc`. [`allmyram link-cli`](../reference/link-cli.md) is the command
+behind the button, if you prefer a terminal.
+
+## If Hoard says another allmyram comes first
+
+Settings reports an older `allmyram` earlier on your PATH, because it would
+run instead of the one Hoard installed. The usual one is
+`/usr/local/bin/allmyram`, put there by the steps in [Set up the
+laptop](set-up-the-laptop.md#install-allmyram) before Hoard existed. Settings
+shows the command to remove it, for instance:
+
+```sh
+sudo rm /usr/local/bin/allmyram
+```
+
+Run what Settings shows, then open a new Terminal window. Make sure that
+copy is only yours to remove; a Mac runner or sink keeps its own copy under
+`~/Library/Application Support/allmyram/bin` and is unaffected.
+
+## Upgrade
+
+Download the new release's zip, and replace `Hoard.app` in Applications. Quit
+Hoard first. The `allmyram` command follows, as above.
+
+## Developing Hoard
+
+`just app` builds the app for yourself, and `just app-test` runs its unit
+tests. `just app-e2e` drives the app with XCUITest, which takes over the
+whole screen, so it refuses to run unless the Mac is a VM. CI runs the app's
+tests on a Mac.

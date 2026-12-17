@@ -9,6 +9,18 @@ number means anything else.
 
 ## Unreleased
 
+### Before you upgrade
+
+- **The darwin `allmyram` is now signed**, as `org.allmyram.allmyram` with
+  Transpire LLC's Developer ID. macOS ties the Local Network allowance to
+  the signing identity, so a Mac runner or sink may need it granted again
+  once after upgrading to the first signed release: System Settings >
+  Privacy & Security > Local Network. Whether the allowance then survives
+  signed upgrades has not been confirmed.
+  [Experiment 39](docs/experiments/39-mac-runner-local-network.md) has the
+  evidence; [Upgrade a Mac runner](docs/how-to/add-a-mac-runner.md#upgrade-a-mac-runner)
+  says what to check.
+
 ### The client
 
 - **`allmyram link-cli` makes `~/.local/bin/allmyram` a link to the running
@@ -81,7 +93,19 @@ number means anything else.
   run as JSON, copy or save its output, open the output in a window of
   its own with find, and notify when a run fails or a long one ends. It
   starts `allmyram serve` and shows only what `serve` tells it. Build it
-  with `just app`; it is signed ad hoc and not distributed.
+  with `just app`; that build is signed ad hoc. Releases carry it too, as
+  below.
+- **Hoard is released**, as `Hoard-vX.Y.Z.zip` beside the tarballs, signed
+  with Transpire LLC's Developer ID and notarized by Apple. It carries its
+  own `allmyram` and runs it unless Settings names another. Its Settings has
+  a Command-Line Tool section with an Install Command-Line Tool button, which
+  runs `allmyram link-cli`, and reports an older `allmyram` earlier on the
+  PATH with the command to remove it. [How to install
+  Hoard](docs/how-to/install-hoard.md) has the steps.
+- **The release workflow signs and notarizes**, each of the two jobs waiting
+  for the owner's approval, and a run started by hand rehearses it without
+  publishing. [How to cut a release](docs/how-to/cut-a-release.md) has the
+  steps.
 - `runs`, `hoard` and `sink-query` never prompt for Touch ID. When an
   expired day key stops them asking the sink, `runs` and `hoard` leave the
   sink out and `sink-query` exits 1, each naming `allmyram renew-day-key`.

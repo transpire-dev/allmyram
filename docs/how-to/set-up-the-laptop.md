@@ -21,10 +21,15 @@ page](https://github.com/transpire-dev/allmyram/releases). The
 `vmimage-...` releases there hold only the Mac VM image. In the commands
 below, put the release's version in place of `vX.Y.Z`.
 
+The easiest way on a Mac is the Hoard app: [install
+Hoard](install-hoard.md), and its Settings has an Install Command-Line Tool
+button that puts `allmyram` on your `PATH`. Skip the rest of this section if
+you do. To install the binary alone, follow the steps below.
+
 1. Make a directory for the release and download the darwin/arm64 tarball
-   and `SHA512SUMS` into it with `gh` or `curl`. Don't use a browser: macOS
-   quarantines a file a browser downloads, and the release's binary is
-   unsigned, so macOS then refuses to run it.
+   and `SHA512SUMS` into it with `gh` or `curl`. The darwin binary is signed
+   with Transpire LLC's Developer ID. `gh` and `curl` don't quarantine a
+   file the way a browser does.
 
     ```sh
     mkdir allmyram-vX.Y.Z && cd allmyram-vX.Y.Z
@@ -221,7 +226,9 @@ clocks](../reference/cli.md#certificates-and-clocks) has the rules.
 Upgrade your runners first: a runner refuses request fields it doesn't
 know, so a newer laptop's runs fail against an older runner.
 
-Download, check and unpack the new release as in [Install
+If you installed the command from Hoard, replace Hoard in Applications with
+the new release's, as in [Install Hoard](install-hoard.md#upgrade).
+Otherwise download, check and unpack the new release as in [Install
 allmyram](#install-allmyram), with its version in place of `vX.Y.Z`, so it
 gets a directory of its own, and
 copy its `allmyram` over the one in `/usr/local/bin`. Then check that the

@@ -27,7 +27,8 @@ Non-goals, for now:
 - Signing and notarizing the darwin binary. Gavin's Apple Developer account
   waits on a DUNS number; until then the binary is unsigned (Go's linker
   ad-hoc signs it), and the how-tos download it with `curl` or `gh`, which
-  don't quarantine it.
+  don't quarantine it. Later done: see the [Mac app release
+  design](2026-12-17-mac-app-release-design.md).
 - Compatibility rules beyond "the receiver understands it or fails loudly".
   A new field may be optional or required; an old receiver that gets one it
   doesn't know fails (Gavin: "a new field can be required in which case

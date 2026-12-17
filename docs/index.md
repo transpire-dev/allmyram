@@ -39,6 +39,8 @@ Runners are Debian 13 hosts and Apple-silicon Macs.
 
 - [How to set up the laptop](how-to/set-up-the-laptop.md): the owner key
   and `allmyram init`.
+- [How to install Hoard](how-to/install-hoard.md): the Mac app, and the
+  `allmyram` command from its Settings.
 - [How to add a Linux runner](how-to/add-a-linux-runner.md): install,
   join, upgrade, rejoin and remove.
 - [How to add a Mac runner](how-to/add-a-mac-runner.md): install, join,
@@ -58,6 +60,8 @@ Runners are Debian 13 hosts and Apple-silicon Macs.
 
 - [Command line](reference/cli.md): every command, `run`'s flags, exit
   codes, `status` output and `client.json`.
+- [link-cli](reference/link-cli.md): the command behind Hoard's Install
+  Command-Line Tool button, and its JSON.
 - [Compose files](reference/compose.md): which files and services a job
   reads, and what happens to every service field.
 - [Linux runner](reference/linux-runner.md): services, files, constraints,
