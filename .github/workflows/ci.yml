@@ -42,3 +42,22 @@ jobs:
       - uses: extractions/setup-just@v4
       - name: Build docs
         run: just docs-build
+
+  app:
+    runs-on: xcode-27
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - uses: extractions/setup-just@v4
+      - name: Swift tests
+        run: just app-test
+      - name: Build app
+        run: just app
+      # XCUITest takes over the screen, so it runs here only because GitHub's macOS runners are VMs
+      # (app-e2e refuses to run unless kern.hv_vmm_present is 1).
+      - name: Install xcodegen
+        run: brew install xcodegen
+      - name: UI tests
+        run: just app-e2e
