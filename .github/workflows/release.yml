@@ -1,22 +1,39 @@
 name: Release
 
-# Cut by `just release vX.Y.Z`, which pushes the tag. A failed run leaves at
-# most a draft release; re-running deletes the draft and starts over.
+# Cut by `just release vX.Y.Z`, which pushes the tag. Run by hand on main
+# (`gh workflow run release.yml --ref main`) to rehearse: every job but
+# publish runs, Apple notarizes the app as for a release, and the zip and
+# signed CLI stay behind as the run's `final` artifact.
+#
+# build and build-app hold no secrets. sign and notarize name the `release`
+# environment, which holds the signing and notary keys and needs the
+# owner's approval for each job; they run only GitHub's own actions, pinned
+# to commits. Each job hands its files to the next as workflow artifacts,
+# so "re-run failed jobs" after a slow Apple re-runs notarize and publish
+# against sign's submission, and nothing is signed or submitted twice.
+#
+# publish runs only on a tag. It creates the release as a draft and
+# publishes it once every file is uploaded, so a failed run leaves at most
+# a draft; re-running publish deletes the draft and starts over.
 on:
   push:
     tags: ['v[0-9]+.[0-9]+.[0-9]+']
+  workflow_dispatch:
+    inputs:
+      bad_notary_key:
+        description: 'Rehearse a failure: sign submits with the notary key ID INVALID'
+        type: boolean
+        default: false
 
 permissions:
-  contents: write
-  id-token: write
-  attestations: write
+  contents: read
 
 jobs:
-  release:
+  build:
     runs-on: ubuntu-latest
     steps:
       # Full history and tags, so Go's VCS stamping sees the tag at HEAD and gives the binaries its version.
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
           fetch-tags: true
@@ -34,21 +51,39 @@ jobs:
         run: just build-linux
       - name: Build (darwin/arm64)
         run: just build-darwin
-      # A +dirty or pseudo-version here means the build did not come from the clean tag.
-      - name: Check the binaries' version is the tag
+      # A +dirty version, or one naming another commit, means the build did not come from the clean checkout.
+      - name: Check the binaries' version
         run: |
-          tag=$GITHUB_REF_NAME
           fail=0
+          mod=$(go version -m dist/darwin-arm64/allmyram | awk -F'\t' '$2 == "mod" { print $2 "\t" $3 "\t" $4 }')
+          if [[ $GITHUB_REF == refs/tags/v* ]]; then
+            want=$GITHUB_REF_NAME
+          else
+            # A run by hand builds a commit with no tag, so Go stamps a
+            # pseudo-version: the next version after the nearest tag, then
+            # the commit's UTC time and the first 12 hex digits of its hash,
+            # as in v0.1.3-0.20261217182603-02dbc1b40748, and +dirty after
+            # that when the checkout was modified. Which base version Go
+            # picks is its business; this requires the version to end in
+            # the checked-out commit's time and hash, so +dirty or another
+            # commit fails. The linux and mod checks below then compare
+            # against this same version.
+            want=${mod##*$'\t'}
+            stamp=$(TZ=UTC git show -s --format=%cd --date=format-local:%Y%m%d%H%M%S "$GITHUB_SHA")
+            if [[ $want != v*[.-]"$stamp-${GITHUB_SHA:0:12}" ]]; then
+              echo "::error::go version -m dist/darwin-arm64/allmyram has version '$want', want a pseudo-version ending in $stamp-${GITHUB_SHA:0:12} with no + suffix"
+              exit 1
+            fi
+          fi
           for prog in allmyram allmyram-warden; do
             got=$("dist/linux-amd64/$prog" version | head -n 1)
-            if [[ $got != "$prog $tag" ]]; then
-              echo "::error::dist/linux-amd64/$prog version says '$got', want '$prog $tag'"
+            if [[ $got != "$prog $want" ]]; then
+              echo "::error::dist/linux-amd64/$prog version says '$got', want '$prog $want'"
               fail=1
             fi
           done
-          got=$(go version -m dist/darwin-arm64/allmyram | awk -F'\t' '$2 == "mod" { print $2 "\t" $3 "\t" $4 }')
-          if [[ $got != $'mod\tallmyram.org\t'"$tag" ]]; then
-            echo "::error::go version -m dist/darwin-arm64/allmyram has mod line '$got', want 'mod	allmyram.org	$tag'"
+          if [[ $mod != $'mod\tallmyram.org\t'"$want" ]]; then
+            echo "::error::go version -m dist/darwin-arm64/allmyram has mod line '$mod', want 'mod	allmyram.org	$want'"
             fail=1
           fi
           status=$(git status --porcelain)
@@ -57,13 +92,227 @@ jobs:
             fail=1
           fi
           exit $fail
+      # Artifacts drop file modes; the jobs that download these restore them.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: linux
+          path: |
+            dist/linux-amd64/allmyram
+            dist/linux-amd64/allmyram-warden
+          if-no-files-found: error
+          overwrite: true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: darwin-unsigned
+          path: dist/darwin-arm64/allmyram
+          if-no-files-found: error
+          overwrite: true
+
+  build-app:
+    runs-on: xcode-27
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - uses: extractions/setup-just@v4
+      - name: Test
+        run: just app-test
+      # Built as `just app` builds it, without its ad hoc signature: sign
+      # signs this bundle with the Developer ID. The -isysroot is explained
+      # in the justfile's app recipe.
+      - name: Build Hoard.app
+        run: |
+          if [[ $GITHUB_REF == refs/tags/v* ]]; then
+            version=${GITHUB_REF_NAME#v}
+          else
+            version=0.0.0
+          fi
+          sdk=$(xcrun --sdk macosx --show-sdk-path)
+          swift build -c release --package-path app/macos --product Hoard \
+            -Xswiftc -Xclang-linker -Xswiftc -isysroot -Xswiftc -Xclang-linker -Xswiftc "$sdk"
+          bin=$(swift build -c release --package-path app/macos --show-bin-path)/Hoard
+          app/macos/bundle.sh --binary "$bin" --id org.allmyram.hoard --version "$version" --out build/Hoard.app
+          # A tar keeps the executable's mode, which the artifact would drop.
+          COPYFILE_DISABLE=1 tar -cf build/Hoard.app.tar -C build Hoard.app
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: app-unsigned
+          path: build/Hoard.app.tar
+          if-no-files-found: error
+          overwrite: true
+
+  sign:
+    needs: [build, build-app]
+    runs-on: xcode-27
+    environment: release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: darwin-unsigned
+          path: signed
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: app-unsigned
+          path: ${{ runner.temp }}/app-unsigned
+      - name: Unpack
+        run: |
+          chmod 755 signed/allmyram
+          tar -xf "$RUNNER_TEMP/app-unsigned/Hoard.app.tar" -C signed
+      # macsign.sh's sign runs go version -m on the signed CLI. The image
+      # keeps each Go it carries under GOROOT_<major>_<minor>_ARM64; no
+      # setup action runs here, so take the one go.mod names.
+      - name: Put Go on the PATH
+        run: |
+          v=$(awk '$1 == "go" { split($2, p, "."); print p[1] "_" p[2] }' go.mod)
+          var=GOROOT_${v}_ARM64
+          goroot=${!var:-}
+          if [[ -z $goroot || ! -x $goroot/bin/go ]]; then
+            echo "::error::the runner image has no $var; go.mod's Go is not installed"
+            exit 1
+          fi
+          echo "$goroot/bin" >> "$GITHUB_PATH"
+      - name: Write the keys
+        env:
+          DEVELOPER_ID_P12: ${{ secrets.DEVELOPER_ID_P12 }}
+          NOTARY_KEY: ${{ secrets.NOTARY_KEY }}
+        run: |
+          umask 077
+          base64 --decode <<<"$DEVELOPER_ID_P12" > "$RUNNER_TEMP/developer-id.p12"
+          printf '%s\n' "$NOTARY_KEY" > "$RUNNER_TEMP/notary-key.p8"
+      - name: Import the signing identity
+        env:
+          DEVELOPER_ID_P12_PASSWORD: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
+        run: >-
+          deploy/release/macsign.sh keychain-import
+          --p12 "$RUNNER_TEMP/developer-id.p12"
+          --password-env DEVELOPER_ID_P12_PASSWORD
+          --keychain "$RUNNER_TEMP/release-signing.keychain-db"
+      - name: Sign
+        run: >-
+          deploy/release/macsign.sh sign
+          --identity 'Developer ID Application: Transpire LLC (NKU75CHVY2)'
+          --keychain "$RUNNER_TEMP/release-signing.keychain-db"
+          --cli signed/allmyram
+          --app signed/Hoard.app
+      # One submission covers both: Apple's ticket for the app also covers
+      # the bare CLI, which is the same binary as the app's helper.
+      - name: Submit to Apple
+        env:
+          NOTARY_KEY_ID: ${{ github.event_name == 'workflow_dispatch' && inputs.bad_notary_key && 'INVALID' || vars.NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ vars.NOTARY_ISSUER_ID }}
+        run: |
+          id=$(deploy/release/macsign.sh submit --app signed/Hoard.app \
+            --key "$RUNNER_TEMP/notary-key.p8" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER_ID")
+          if [[ -z $id ]]; then
+            echo "::error::macsign.sh submit printed no submission ID"
+            exit 1
+          fi
+          echo "submission $id"
+          printf '%s\n' "$id" > signed/submission-id
+          COPYFILE_DISABLE=1 tar -cf signed/Hoard.app.tar -C signed Hoard.app
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: signed
+          path: |
+            signed/allmyram
+            signed/Hoard.app.tar
+            signed/submission-id
+          if-no-files-found: error
+          overwrite: true
+      # keychain-delete needs the keychain's directory, so it runs before the files go.
+      - name: Delete the keychain and keys
+        if: always()
+        run: |
+          deploy/release/macsign.sh keychain-delete --keychain "$RUNNER_TEMP/release-signing.keychain-db"
+          rm -f "$RUNNER_TEMP/developer-id.p12" "$RUNNER_TEMP/notary-key.p8"
+
+  # Reads nothing from earlier jobs but the `signed` artifact, so a re-run
+  # waits for the same submission.
+  notarize:
+    needs: sign
+    runs-on: xcode-27
+    environment: release
+    # finish waits up to 3h for Apple; the rest is setup and stapling.
+    timeout-minutes: 200
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: signed
+          path: ${{ runner.temp }}/signed
+      - name: Unpack
+        run: |
+          mkdir final
+          cp "$RUNNER_TEMP/signed/allmyram" final/allmyram
+          chmod 755 final/allmyram
+          tar -xf "$RUNNER_TEMP/signed/Hoard.app.tar" -C "$RUNNER_TEMP/signed"
+      - name: Write the key
+        env:
+          NOTARY_KEY: ${{ secrets.NOTARY_KEY }}
+        run: |
+          umask 077
+          printf '%s\n' "$NOTARY_KEY" > "$RUNNER_TEMP/notary-key.p8"
+      - name: Wait for Apple, staple and zip
+        env:
+          NOTARY_KEY_ID: ${{ vars.NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ vars.NOTARY_ISSUER_ID }}
+        run: |
+          if [[ $GITHUB_REF == refs/tags/v* ]]; then
+            zip=Hoard-$GITHUB_REF_NAME.zip
+          else
+            zip=Hoard-rehearsal-${GITHUB_SHA:0:7}.zip
+          fi
+          deploy/release/macsign.sh finish --id "$(cat "$RUNNER_TEMP/signed/submission-id")" \
+            --app "$RUNNER_TEMP/signed/Hoard.app" --zip "final/$zip" \
+            --key "$RUNNER_TEMP/notary-key.p8" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER_ID" \
+            --timeout 3h
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: final
+          path: final/
+          if-no-files-found: error
+          overwrite: true
+      - name: Delete the key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/notary-key.p8"
+
+  publish:
+    needs: [build, notarize]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: linux
+          path: dist/linux-amd64
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: final
+          path: ${{ runner.temp }}/final
+      # The darwin tarball carries the signed CLI, byte for byte the one inside Hoard.app.
       - name: Package
-        run: deploy/release/package.sh "$GITHUB_REF_NAME" dist/release
+        run: |
+          mkdir -p dist/darwin-arm64
+          cp "$RUNNER_TEMP/final/allmyram" dist/darwin-arm64/allmyram
+          chmod 755 dist/linux-amd64/allmyram dist/linux-amd64/allmyram-warden dist/darwin-arm64/allmyram
+          deploy/release/package.sh "$GITHUB_REF_NAME" dist/release --hoard "$RUNNER_TEMP/final/Hoard-$GITHUB_REF_NAME.zip"
       - uses: actions/attest-build-provenance@v4
         with:
           subject-path: |
             dist/release/allmyram-${{ github.ref_name }}-linux-amd64.tar.gz
             dist/release/allmyram-${{ github.ref_name }}-darwin-arm64.tar.gz
+            dist/release/Hoard-${{ github.ref_name }}.zip
       # The release is created as a draft and published only once every asset is uploaded.
       - name: Publish
         env:
