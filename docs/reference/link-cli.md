@@ -28,6 +28,10 @@ an app that macOS is running from a temporary copy (the path has
 `/AppTranslocation/`, which happens when Hoard is opened from Downloads): the
 link would break on the next launch. Move Hoard to Applications first.
 
+When the binary that runs is the regular file at the link's path itself, the
+command changes nothing, even with `--replace`, and reports it as installed
+here. It never makes a link that points to itself.
+
 Whether the directory is on the PATH comes from the owner's login shell,
 run as `$SHELL -l -c env` (`/bin/zsh` when `SHELL` is unset) with a 5 second
 limit, reading only the `PATH=` line of its output, so a greeting the shell
@@ -36,6 +40,11 @@ left out and `path_unknown_reason` says why; that is not an error. Each
 `allmyram` asked for its `version`, the installed one and the shadowing
 ones, also has 5 seconds, and one that does not answer has version
 `unknown`.
+
+When the command makes the directory, it asks the login shell for its PATH
+again afterwards, since a shell's profile often adds `~/.local/bin` only
+when it exists. Each shadowing `allmyram` is still asked its version only
+once.
 
 ## JSON
 
@@ -59,7 +68,7 @@ meaning.
 | `installed.kind` | what is at `path`: `none`, `link`, `broken` (a link to something gone) or `file` (a regular file) |
 | `installed.points_to` | where a `link` or `broken` link points; left out otherwise |
 | `installed.version` | the version the command at `path` reports, or `unknown`; left out for `none` and `broken` |
-| `links_here` | `true` when `path` is a link that reaches `self` |
+| `links_here` | `true` when `path` is a link that reaches `self`, or is `self` itself |
 | `on_path` | whether the login shell's PATH has the directory; left out when unknown |
 | `path_unknown_reason` | why `on_path` is left out; empty otherwise |
 | `shadowed_by` | other `allmyram` commands in PATH entries before the directory, each with `path` and `version`; `[]` when none, and always `[]` when the PATH is unknown or lacks the directory |

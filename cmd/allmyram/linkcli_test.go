@@ -216,3 +216,42 @@ func TestResolveBinaryFollowsSymlinks(t *testing.T) {
 		t.Fatalf("runningBinary = %q, %v", got, err)
 	}
 }
+
+// Run from ~/.local/bin/allmyram itself, link-cli --replace leaves the
+// binary alone and says it is installed here.
+func TestLinkCLIRunFromTheLinkPath(t *testing.T) {
+	home := linkCLIEnv(t, "/usr/bin")
+	self := filepath.Join(home, ".local", "bin", "allmyram")
+	if err := os.MkdirAll(filepath.Dir(self), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(self, []byte("v0.1.3"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	selfPath = func() (string, error) { return self, nil }
+	code, out, errs := runCmd(t, "link-cli", "--replace", "--json")
+	s := decodeState(t, out)
+	if code != 0 || errs != "" || s.Error != "" || s.Changed || !s.LinksHere || s.Installed.Kind != "file" {
+		t.Fatalf("exit %d, stderr %q, state %+v", code, errs, s)
+	}
+	fi, err := os.Lstat(self)
+	if err != nil || !fi.Mode().IsRegular() || fi.Mode()&0o111 == 0 {
+		t.Fatalf("binary is now %v, %v", fi, err)
+	}
+}
+
+// A login shell that puts ~/.local/bin on PATH only when it exists: after
+// link-cli makes the directory, it reports the directory on PATH.
+func TestLinkCLIReadsPATHAfterMakingDir(t *testing.T) {
+	home := linkCLIEnv(t, "")
+	bin := filepath.Join(home, ".local", "bin")
+	shell := "#!/bin/sh\nP=/usr/bin\nif [ -d '" + bin + "' ]; then P=\"/usr/bin:" + bin + "\"; fi\nexec /usr/bin/env -i PATH=\"$P\" /usr/bin/env\n"
+	if err := os.WriteFile(os.Getenv("SHELL"), []byte(shell), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errs := runCmd(t, "link-cli", "--json")
+	s := decodeState(t, out)
+	if code != 0 || errs != "" || !s.Changed || s.OnPath == nil || !*s.OnPath {
+		t.Fatalf("exit %d, stderr %q, state %+v", code, errs, s)
+	}
+}

@@ -35,6 +35,10 @@ type Options struct {
 	PATH    string                   // the login shell's PATH; "" when unknown
 	PATHErr string                   // why PATH is unknown, when it is
 	Version func(path string) string // "v0.1.3", or "unknown"; 5 s limit in the real one
+	// RereadPATH reads the login shell's PATH again. Link calls it after
+	// making Dir, since a shell's profile often adds a directory to PATH
+	// only when it exists. nil keeps PATH as given.
+	RereadPATH func() (path, reason string)
 }
 
 // Installed is what is at Path.
@@ -67,6 +71,16 @@ type State struct {
 
 // Inspect reports the state without changing anything.
 func Inspect(o Options) (State, error) {
+	s, err := readInstalled(o)
+	if err != nil {
+		return s, err
+	}
+	scan(o, &s)
+	return s, nil
+}
+
+// readInstalled reports what is at the link path, without looking at PATH.
+func readInstalled(o Options) (State, error) {
 	path := filepath.Join(o.Dir, Name)
 	s := State{Path: path, Self: o.Self, ShadowedBy: []Shadow{}}
 
@@ -75,65 +89,86 @@ func Inspect(o Options) (State, error) {
 	case err == nil:
 	case errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR):
 		s.Installed.Kind = "none"
+		return s, nil
 	default:
 		s.Installed.Kind = "none"
 		return s, fmt.Errorf("look at %s: %w", path, err)
 	}
-	if err == nil {
-		if fi.Mode()&os.ModeSymlink != 0 {
-			s.Installed.PointsTo, _ = os.Readlink(path)
-			if _, serr := os.Stat(path); serr != nil {
-				s.Installed.Kind = "broken"
-			} else {
-				s.Installed.Kind = "link"
-				s.Installed.Version = o.Version(path)
-				s.LinksHere = sameFile(path, o.Self)
-			}
-		} else {
-			s.Installed.Kind = "file"
-			s.Installed.Version = o.Version(path)
+	if fi.Mode()&os.ModeSymlink != 0 {
+		s.Installed.PointsTo, _ = os.Readlink(path)
+		if _, serr := os.Stat(path); serr != nil {
+			s.Installed.Kind = "broken"
+			return s, nil
 		}
+		s.Installed.Kind = "link"
+	} else {
+		s.Installed.Kind = "file"
 	}
+	s.Installed.Version = o.Version(path)
+	// A file can be the running binary itself, when allmyram was copied to
+	// the link path and run from there.
+	s.LinksHere = sameFile(path, o.Self)
+	return s, nil
+}
 
+// scan fills in what PATH says: whether Dir is on it and what comes first.
+func scan(o Options, s *State) {
 	if o.PATH == "" {
 		s.PathUnknownReason = o.PATHErr
-		return s, nil
+		return
 	}
 	s.OnPath, s.ShadowedBy = scanPATH(o)
-	return s, nil
 }
 
 // Link makes Path a link to Self and reports the state afterwards. It
 // replaces a link to anything else, but a regular file only when replace is
-// set. On a refusal the state still describes what is there.
+// set. When Path is the running binary itself it changes nothing. On a
+// refusal the state still describes what is there. PATH is scanned once, so
+// each shadowing command is asked its version once.
 func Link(o Options, replace bool) (State, error) {
-	s, err := Inspect(o)
+	s, err := readInstalled(o)
 	if err != nil {
 		return s, err
 	}
+	refuse := func(err error) (State, error) {
+		scan(o, &s)
+		return s, err
+	}
 	if strings.Contains(o.Self, "/AppTranslocation/") {
-		return s, ErrTranslocated
+		return refuse(ErrTranslocated)
+	}
+	if s.Installed.Kind == "file" && s.LinksHere {
+		return refuse(nil)
 	}
 	if s.Installed.Kind == "file" && !replace {
-		return s, fmt.Errorf("%s: %w", s.Path, ErrRegularFile)
+		return refuse(fmt.Errorf("%s: %w", s.Path, ErrRegularFile))
 	}
 	if s.Installed.Kind == "link" && s.Installed.PointsTo == o.Self {
-		return s, nil
+		return refuse(nil)
 	}
+	if resolved(o.Self) == filepath.Join(resolved(o.Dir), Name) {
+		return refuse(fmt.Errorf("%s: will not make a link to itself", s.Path))
+	}
+	_, statErr := os.Stat(o.Dir)
+	madeDir := errors.Is(statErr, fs.ErrNotExist)
 	if err := os.MkdirAll(o.Dir, 0o755); err != nil {
-		return s, fmt.Errorf("make the directory %s: %w", o.Dir, err)
+		return refuse(fmt.Errorf("make the directory %s: %w", o.Dir, err))
 	}
 	tmp := filepath.Join(o.Dir, fmt.Sprintf(".%s.%d.tmp", Name, os.Getpid()))
 	os.Remove(tmp)
 	if err := os.Symlink(o.Self, tmp); err != nil {
-		return s, fmt.Errorf("link %s: %w", s.Path, err)
+		return refuse(fmt.Errorf("link %s: %w", s.Path, err))
 	}
 	if err := os.Rename(tmp, s.Path); err != nil {
 		os.Remove(tmp)
-		return s, fmt.Errorf("link %s: %w", s.Path, err)
+		return refuse(fmt.Errorf("link %s: %w", s.Path, err))
 	}
-	after, err := Inspect(o)
+	if madeDir && o.RereadPATH != nil {
+		o.PATH, o.PATHErr = o.RereadPATH()
+	}
+	after, err := readInstalled(o)
 	after.Changed = true
+	scan(o, &after)
 	return after, err
 }
 
@@ -165,6 +200,20 @@ func scanPATH(o Options) (*bool, []Shadow) {
 	}
 	f := false
 	return &f, []Shadow{}
+}
+
+// resolved is p with symlinks resolved. Where p does not exist, its
+// nearest existing parent is resolved and the rest kept as it is.
+func resolved(p string) string {
+	p = filepath.Clean(p)
+	if r, err := filepath.EvalSymlinks(p); err == nil {
+		return r
+	}
+	parent := filepath.Dir(p)
+	if parent == p {
+		return p
+	}
+	return filepath.Join(resolved(parent), filepath.Base(p))
 }
 
 // sameFile reports whether a and b resolve to the same path.

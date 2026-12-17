@@ -57,7 +57,7 @@ func runLinkCLI(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(fmt.Errorf("find the running binary: %w", err))
 	}
-	o := clilink.Options{Dir: *dir, Self: self, Version: versionOf}
+	o := clilink.Options{Dir: *dir, Self: self, Version: versionOf, RereadPATH: loginPATH}
 	o.PATH, o.PATHErr = loginPATH()
 
 	var s clilink.State

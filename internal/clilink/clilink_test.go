@@ -5,6 +5,7 @@ package clilink
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -265,5 +266,110 @@ func TestCheckChangesNothing(t *testing.T) {
 				t.Fatalf("Inspect changed the tree:\nbefore %v\nafter  %v", before, after)
 			}
 		})
+	}
+}
+
+// When the link path is itself the running binary, Link leaves it alone and
+// says it is already installed here, with or without replace.
+func TestLinkWhenPathIsSelf(t *testing.T) {
+	for _, replace := range []bool{false, true} {
+		t.Run(fmt.Sprintf("replace=%v", replace), func(t *testing.T) {
+			o, _ := setup(t)
+			path := filepath.Join(o.Dir, Name)
+			writeExe(t, path, "v0.1.3")
+			o.Self = path
+			s, err := Link(o, replace)
+			if err != nil {
+				t.Fatalf("Link: %v", err)
+			}
+			if s.Changed || !s.LinksHere || s.Installed.Kind != "file" {
+				t.Fatalf("state = %+v", s)
+			}
+			fi, err := os.Lstat(path)
+			if err != nil || !fi.Mode().IsRegular() || fi.Mode()&0o111 == 0 {
+				t.Fatalf("binary is now %v, %v", fi, err)
+			}
+			if b, _ := os.ReadFile(path); string(b) != "v0.1.3" {
+				t.Fatalf("binary changed to %q", b)
+			}
+			in, err := Inspect(o)
+			if err != nil || !in.LinksHere {
+				t.Fatalf("Inspect = %+v, %v", in, err)
+			}
+		})
+	}
+}
+
+// Link never makes a link that points at itself, even when Self names the
+// link path and nothing is there yet.
+func TestLinkRefusesLinkToItself(t *testing.T) {
+	o, _ := setup(t)
+	mkdir(t, o.Dir)
+	o.Self = filepath.Join(o.Dir, Name)
+	_, err := Link(o, true)
+	if err == nil || !strings.Contains(err.Error(), "itself") {
+		t.Fatalf("err = %v, want a refusal to link to itself", err)
+	}
+	if _, serr := os.Lstat(o.Self); !os.IsNotExist(serr) {
+		t.Fatalf("something was made at %s: %v", o.Self, serr)
+	}
+}
+
+// countVersions wraps Version and counts the calls per path.
+func countVersions(o *Options) map[string]int {
+	calls := map[string]int{}
+	inner := o.Version
+	o.Version = func(p string) string {
+		calls[p]++
+		return inner(p)
+	}
+	return calls
+}
+
+func TestLinkAsksEachShadowOnce(t *testing.T) {
+	o, root := setup(t)
+	dirA := filepath.Join(root, "a")
+	shadow := filepath.Join(dirA, Name)
+	writeExe(t, shadow, "v0.1.2")
+	o.PATH = dirA + ":" + o.Dir
+	calls := countVersions(&o)
+	s, err := Link(o, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s.ShadowedBy) != 1 || calls[shadow] != 1 {
+		t.Fatalf("shadowed_by %+v, version calls %v; want one call for %s", s.ShadowedBy, calls, shadow)
+	}
+}
+
+// When Link makes Dir, it reads the PATH again, since a login shell adds a
+// directory to PATH only once it exists.
+func TestLinkRereadsPATHWhenItMakesDir(t *testing.T) {
+	o, root := setup(t)
+	dirA := filepath.Join(root, "a")
+	shadow := filepath.Join(dirA, Name)
+	writeExe(t, shadow, "v0.1.2")
+	pathNow := func() (string, string) {
+		if _, err := os.Stat(o.Dir); err == nil {
+			return dirA + ":" + o.Dir, ""
+		}
+		return dirA, ""
+	}
+	o.PATH, o.PATHErr = pathNow()
+	rereads := 0
+	o.RereadPATH = func() (string, string) { rereads++; return pathNow() }
+	calls := countVersions(&o)
+	s, err := Link(o, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rereads != 1 || s.OnPath == nil || !*s.OnPath || len(s.ShadowedBy) != 1 || calls[shadow] != 1 {
+		t.Fatalf("rereads %d, state %+v, version calls %v", rereads, s, calls)
+	}
+
+	// With Dir already there, the PATH given is used as it is.
+	rereads = 0
+	if _, err := Link(o, false); err != nil || rereads != 0 {
+		t.Fatalf("second Link: err %v, rereads %d", err, rereads)
 	}
 }
